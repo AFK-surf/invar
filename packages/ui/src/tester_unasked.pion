@@ -35,23 +35,42 @@ fn unasked_from_norm(a : FixedArray[Float], n : Int, from : Int) -> (FixedArray[
 }
 
 ///|
-/// What of the screen of `c` a full-window cover leaves seen: looks_seen's from the cover on, its glass captures and
-/// what lies off the window found among what is from the cover on alone, as looks_compare finds them; with no cover,
-/// what it draws (`all`, `n` of them: looks_seen's of all of it).
-fn unasked_shown(c : Ctx, all : FixedArray[Float], n : Int) -> (FixedArray[Float], Int) {
-  if occlude_shown_from(c.inst, c.ninst, c.window_w, c.window_h, c.scale) == 0 {
+/// What of a screen (`inst`, `ninst` instances of a window `w` by `h` points, `scale` pixels to the point) a full-window
+/// cover leaves seen: looks_seen's from the cover on, its glass captures and what lies off the window found among what is
+/// from the cover on alone, as looks_compare finds them; with no cover, what it draws (`all`, `n` of them: looks_seen's of
+/// all of it).
+fn unasked_shown(inst : FixedArray[Float], ninst : Int, w : Double, h : Double, scale : Double, all : FixedArray[Float], n : Int) -> (FixedArray[Float], Int) {
+  if occlude_shown_from(inst, ninst, w, h, scale) == 0 {
     (all, n)
   } else {
-    looks_seen(c.inst, c.ninst, c.window_w, c.window_h, trim_occluded=true, scale=c.scale)
+    looks_seen(inst, ninst, w, h, trim_occluded=true, scale=scale)
   }
 }
 
 ///|
-/// The screen of `c` as it stands now (its groups drawn out as a host draws them: Ctx::flat_from).
-fn unasked_seen(c : Ctx, ext_wake_seq? : Int, drain_seq? : Int) -> UnaskedSeen {
+/// The screen as a frame left it before anything of it is looked at: an independent copy of its instances as drawn (its
+/// groups drawn out as a host draws them: Ctx::flat_from), the window it was drawn in, and what else unasked_said says of
+/// it. What is seen of it (UnaskedKept::seen) is worked out only where a frame drawn after it draws other bits
+/// (UnaskedKept::drawn_again).
+struct UnaskedKept {
+  inst : FixedArray[Float]
+  n : Int
+  w : Double
+  h : Double
+  scale : Double
+  nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)]
+  passed : Bool
+  ext_wake_seq : Int
+  drain_seq : Int
+}
+
+///|
+/// The screen of `c` as it stands now, kept.
+fn unasked_kept(c : Ctx, ext_wake_seq? : Int, drain_seq? : Int) -> UnaskedKept {
   c.flat_from(0)
-  let (inst, n) = looks_seen(c.inst, c.ninst, c.window_w, c.window_h)
-  let (shown, shown_n) = unasked_shown(c, inst, n)
+  let n = c.ninst
+  let inst = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(inst, len=n * inst_size)
   let ws = match ext_wake_seq {
     Some(v) => v
     Option::None => hostapi::external_wake_count()
@@ -60,16 +79,49 @@ fn unasked_seen(c : Ctx, ext_wake_seq? : Int, drain_seq? : Int) -> UnaskedSeen {
     Some(v) => v
     Option::None => worker_drained_seq.load()
   }
-  UnaskedSeen::{
+  UnaskedKept::{
     inst: inst,
     n: n,
+    w: c.window_w,
+    h: c.window_h,
+    scale: c.scale,
     nodes: looks_nodes_of(c),
-    shown: shown,
-    shown_n: shown_n,
     passed: occlude_hid_now(),
     ext_wake_seq: ws,
     drain_seq: ds,
   }
+}
+
+///|
+/// Whether `c` draws the very bits kept, in the same window. What is seen of either (looks_seen, unasked_shown) is worked
+/// out of those bits and that window alone, so both show the same (drawn_exact_same) and unasked_said has nothing to say.
+fn UnaskedKept::drawn_again(self : UnaskedKept, c : Ctx) -> Bool {
+  c.flat_from(0)
+  c.ninst == self.n && c.window_w == self.w && c.window_h == self.h && c.scale == self.scale && drawn_exact_same(self.inst, c.inst, self.n)
+}
+
+///|
+/// What is seen of the screen kept, for unasked_said to compare.
+fn UnaskedKept::seen(self : UnaskedKept) -> UnaskedSeen {
+  let (inst, n) = looks_seen(self.inst, self.n, self.w, self.h)
+  let (shown, shown_n) = unasked_shown(self.inst, self.n, self.w, self.h, self.scale, inst, n)
+  UnaskedSeen::{
+    inst: inst,
+    n: n,
+    nodes: self.nodes,
+    shown: shown,
+    shown_n: shown_n,
+    passed: self.passed,
+    ext_wake_seq: self.ext_wake_seq,
+    drain_seq: self.drain_seq,
+  }
+}
+
+///|
+/// The screen of `c` as it stands now (its groups drawn out as a host draws them: Ctx::flat_from), what is seen of it
+/// worked out.
+fn unasked_seen(c : Ctx, ext_wake_seq? : Int, drain_seq? : Int) -> UnaskedSeen {
+  unasked_kept(c, ext_wake_seq?=ext_wake_seq, drain_seq?=drain_seq).seen()
 }
 
 ///|
@@ -83,7 +135,7 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
   // (where the paint of either passed over what a full-window cover hides: both compared from the cover on, what is
   // under it never seen; else all of both)
   let (seen_inst, seen_n, now, m) = if seen.passed || occlude_hid_now() {
-    let (shown, shown_n) = unasked_shown(c, now, m)
+    let (shown, shown_n) = unasked_shown(c.inst, c.ninst, c.window_w, c.window_h, c.scale, now, m)
     let (si, sn) = unasked_from_norm(seen.shown, seen.shown_n, 0)
     let (ni, nm) = unasked_from_norm(shown, shown_n, 0)
     (si, sn, ni, nm)
@@ -157,7 +209,7 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
     if wall_read.v || !self.unasked_at(next_at) {
       return []
     }
-    let seen = unasked_seen(g(), ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load())
+    let seen = unasked_kept(g(), ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load())
     let frames = self.frames
     let quiet = self.quiet_frames
     let motion = motion_unjudged.v
@@ -218,7 +270,7 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
       return idle_lines
     }
     let at = self.fake.time
-    let said = self.unasked_said(seen, at, "a frame drawn again at its moment")
+    let said = if seen.drawn_again(g()) { Option::None } else { self.unasked_said(seen.seen(), at, "a frame drawn again at its moment") }
     let still_unasked = match said {
       Some(_) => true
       Option::None => self.unasked_at(self.at_due(self.tick_after(at)))
@@ -246,7 +298,7 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
 /// are checked (tester_checks, looks_check) and the frame is judged: kept to be compared with what the frame draws
 /// (Tester::unasked_after). None where the frame is asked for, the clock does not move on (a frame drawn again at its
 /// moment: Tester::frame_again's, judged by Tester::unasked_faults), or the time of day was read as it was drawn.
-fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
+fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedKept] {
   let c = g()
   // (and the old view's frame at rest as the next one begins: no clock read as it was built, laid out or painted, what
   // its build left laid out the same, its looks settled, what it told outside the same, nothing told its parts, what
@@ -268,7 +320,7 @@ fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
   looks_base.told_same &&
   !nodes_run.told &&
   hand_over_same(c) {
-    Some(unasked_seen(c, ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load()))
+    Some(unasked_kept(c, ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load()))
   } else {
     Option::None
   }
@@ -277,14 +329,17 @@ fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
 ///|
 /// The frame at `at` that nothing asked for, drawn: where it draws otherwise than the screen before it (`seen`,
 /// Tester::unasked_before), the test fails (looks_fail), saying what parts and where it was made.
-fn Tester::unasked_after(self : Tester, seen : Option[UnaskedSeen], at : Double) -> Unit {
+fn Tester::unasked_after(self : Tester, seen : Option[UnaskedKept], at : Double) -> Unit {
   guard seen is Some(seen) else { return }
   if wall_read.v ||
   hostapi::external_wake_count() != seen.ext_wake_seq ||
   worker_drained_seq.load() != seen.drain_seq {
     return
   }
-  match self.unasked_said(seen, at, "the frame nothing asked for after it") {
+  if seen.drawn_again(g()) {
+    return
+  }
+  match self.unasked_said(seen.seen(), at, "the frame nothing asked for after it") {
     Some(s) => looks_fail(s)
     Option::None => ()
   }

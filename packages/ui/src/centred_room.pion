@@ -112,18 +112,24 @@ fn CentreBook::clear(self : CentreBook) -> Unit {
 }
 
 ///|
-/// The tree of the frame to be judged: nothing kept of another's.
-fn CentreBook::begin(self : CentreBook, tree : Option[view::Tree]) -> Unit {
+/// The tree of the frame to be judged: nothing kept of another's. Whether it was laid out since the last (or is
+/// another's): until it is, a node asked then and standing since is to be asked no more (CentreBook::due, as_it_was).
+fn CentreBook::begin(self : CentreBook, tree : Option[view::Tree]) -> Bool {
+  let mut anew = false
   if tree is Some(tr) && tr.phys_id() != self.tree_id {
     self.clear()
     self.tree_id = tr.phys_id()
+    anew = true
   }
   self.frame = self.frame + 1
   self.tree = tree
-  self.laid = match tree {
+  let laid = match tree {
     Some(tr) => tr.layouts_run()
     Option::None => 0
   }
+  anew = anew || laid != self.laid
+  self.laid = laid
+  anew
 }
 
 ///|

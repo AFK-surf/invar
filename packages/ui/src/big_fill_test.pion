@@ -20,19 +20,29 @@ fn area_square(x0 : Double, y0 : Double, x1 : Double, y1 : Double, back : Bool) 
 }
 
 ///|
-/// Whether (`x`, `y`) is within `outlines`, by how often they go round it.
-fn area_within(outlines : Array[(Array[Double], Bool)], even_odd : Bool, x : Double, y : Double) -> Bool {
-  let mut wound = 0
+/// Where the sides of `outlines` cross the row at `y`, each with which way it goes there: what is right of one is gone
+/// round once more, or once less.
+fn area_crossings(outlines : Array[(Array[Double], Bool)], y : Double) -> Array[(Double, Int)] {
+  let row : Array[(Double, Int)] = []
   for o in outlines {
     let p = o.0
     let n = p.length() / 2
     for i in 0..<n {
       let j = (i + 1) % n
-      if (p[2 * i + 1] > y) != (p[2 * j + 1] > y) &&
-      p[2 * i] + (y - p[2 * i + 1]) * (p[2 * j] - p[2 * i]) / (p[2 * j + 1] - p[2 * i + 1]) > x {
-        wound += if p[2 * j + 1] > p[2 * i + 1] { 1 } else { -1 }
+      if (p[2 * i + 1] > y) != (p[2 * j + 1] > y) {
+        row.push((p[2 * i] + (y - p[2 * i + 1]) * (p[2 * j] - p[2 * i]) / (p[2 * j + 1] - p[2 * i + 1]), if p[2 * j + 1] > p[2 * i + 1] { 1 } else { -1 }))
       }
     }
+  }
+  row
+}
+
+///|
+/// Whether `x` in the row that crosses the sides at `row` (area_crossings) is within them, by how often they go round it.
+fn area_within(row : Array[(Double, Int)], even_odd : Bool, x : Double) -> Bool {
+  let mut wound = 0
+  for at in row {
+    if at.0 > x { wound += at.1 }
   }
   if even_odd { wound % 2 != 0 } else { wound != 0 }
 }
@@ -63,11 +73,13 @@ test "big fill: each pixel covered as far as the shape covers it" {
       Some(got) => {
         let mut worst = 0.0
         for y in 0..<40 {
+          let rows : Array[Array[(Double, Int)]] = []
+          for j in 0..<m { rows.push(area_crossings(c.1, y.to_double() + (j.to_double() + 0.5) / 40.0)) }
           for x in 0..<40 {
             let mut n = 0
-            for j in 0..<m {
+            for row in rows {
               for i in 0..<m {
-                if area_within(c.1, c.2, x.to_double() + (i.to_double() + 0.5) / 40.0, y.to_double() + (j.to_double() + 0.5) / 40.0) { n += 1 }
+                if area_within(row, c.2, x.to_double() + (i.to_double() + 0.5) / 40.0) { n += 1 }
               }
             }
             worst = dmax(worst, (got[y * 40 + x].to_int().to_double() - n.to_double() / 1600.0 * 255.0).abs())

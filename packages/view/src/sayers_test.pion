@@ -1,19 +1,57 @@
 // The nearest of what holds a node that says something to all it holds (Tree::nearest) against the walk up itself, as
 // nodes are made, held elsewhere, let go, linked, lend something or are said to move only for a cause.
 
-/// The nodes from `v` up that say something to all they hold, itself first, by the walk itself; `parts`: those said to
-/// move only for a cause.
-fn sayers_walk(v : View, lent : Lent[Int], parts~ : Array[View] = []) -> Array[Int] {
-  let by : Array[Int] = []
-  let lenders = lent.lenders()
+/// Which nodes are among some views of one tree, by index: of what was made there, the generation put in last. Of a node that
+/// lives, what looking through those views for it finds.
+struct SayersAmong {
+  gens : Array[Int]
+}
+
+fn SayersAmong::of(views : Array[View]) -> SayersAmong {
+  let among = SayersAmong::{ gens: [] }
+  for v in views { among.put(v) }
+  among
+}
+
+fn SayersAmong::put(self : SayersAmong, v : View) -> Unit {
+  while self.gens.length() <= v.at { self.gens.push(-1) }
+  self.gens[v.at] = v.gen
+}
+
+fn SayersAmong::has(self : SayersAmong, v : View) -> Bool {
+  v.at < self.gens.length() && self.gens[v.at] == v.gen
+}
+
+/// What the walk up from a node itself finds.
+struct SayersWalked {
+  /// The nodes that say something to all they hold, itself first.
+  by : Array[Int]
+  /// What the nearest of the lenders lends.
+  mut lent : Option[Int]
+  /// Whether one is said to move only for a cause.
+  mut only : Bool
+}
+
+/// The walk up from `v`, which lives; `lenders`: those of `lent`, `parts`: those said to move only for a cause.
+fn sayers_walk(v : View, lent : Lent[Int], lenders : SayersAmong, parts : SayersAmong) -> SayersWalked {
+  let found = SayersWalked::{ by: [], lent: Option::None, only: false }
   let mut cur : Option[View] = Some(v)
   while cur is Some(n) {
-    if lenders.contains(n) || n.tree.context_origins.get(n.at) is Some(_) || parts.contains(n) {
-      by.push(n.at)
+    let lends = lenders.has(n)
+    let part = parts.has(n)
+    if lends || part || n.tree.context_origins.get(n.at) is Some(_) {
+      found.by.push(n.at)
+    }
+    // Ask the node itself even if the lender list failed to mention it.
+    if found.lent is None {
+      found.lent = n.lends_own(lent)
+    }
+    if part {
+      found.only = true
     }
     cur = n.parent()
   }
-  by
+  found
 }
 
 /// Those from `v` up by what each keeps of the nearest.
@@ -38,34 +76,12 @@ fn sayers_taken(t : Tree) -> Int {
   t.sayers.length() - free
 }
 
-/// What the nearest of the lenders from `v` up lends, by the walk itself.
-fn sayers_lent(v : View, lent : Lent[Int]) -> Option[Int] {
-  let mut cur : Option[View] = Some(v)
-  while cur is Some(n) {
-    if n.lends_own(lent) is Some(x) {
-      return Some(x)
-    }
-    cur = n.parent()
-  }
-  Option::None
-}
-
-fn sayers_only(v : View, parts : Array[View]) -> Bool {
-  let mut cur : Option[View] = Some(v)
-  while cur is Some(n) {
-    if parts.contains(n) {
-      return true
-    }
-    cur = n.parent()
-  }
-  false
-}
-
 test "sayers: the nearest that says something is the one the walk up finds, whatever is made, moved, let go and said" {
   let lent : Lent[Int] = Lent::new()
   let t = Tree::new(fn(_) { () })
   let nodes : Array[View] = [t.root()]
   let parts : Array[View] = []
+  let among = SayersAmong::of([])
   let mut seed = 777
   let mut moved = 0
   let mut gone = 0
@@ -91,7 +107,7 @@ test "sayers: the nearest that says something is the one the walk up finds, what
         match v.parent() {
           Some(p) if !t.in_physical_subtree(w.at, v.at) => {
             p.park(v) |> ignore
-            debug_assert(sayers_kept(v) == sayers_walk(v, lent, parts=parts), "held by nothing, step \{step}")
+            debug_assert(sayers_kept(v) == sayers_walk(v, lent, SayersAmong::of(lent.lenders()), among).by, "held by nothing, step \{step}")
             w.take_in(v)
             moved = moved + 1
           }
@@ -113,23 +129,25 @@ test "sayers: the nearest that says something is the one the walk up finds, what
         }
         7 if step % 17 == 0 && v.at != 0 => {
           parts.push(v)
+          among.put(v)
           v.transitions_only() |> ignore
         }
         _ => ()
       }
     }
+    let lenders = SayersAmong::of(lent.lenders())
     for i in 0..<nodes.length() {
+      if (i + step) % 5 != 0 || !nodes[i].alive() { continue }
       let r = nodes[i]
-      if r.alive() && (i + step) % 5 == 0 {
-        debug_assert(sayers_kept(r) == sayers_walk(r, lent, parts=parts), "step \{step}, node \{r.at}: another than the walk's")
-        debug_assert(r.lent(lent) == sayers_lent(r, lent), "step \{step}, node \{r.at}: lent another's")
-        debug_assert(t.transitions_only_at(r.at) == sayers_only(r, parts), "step \{step}, node \{r.at}: moves only for a cause")
-        if r.lent(lent) is Some(_) {
-          lends = lends + 1
-        }
-        if sayers_only(r, parts) {
-          only = only + 1
-        }
+      let walked = sayers_walk(r, lent, lenders, among)
+      debug_assert(sayers_kept(r) == walked.by, "step \{step}, node \{r.at}: another than the walk's")
+      debug_assert(r.lent(lent) == walked.lent, "step \{step}, node \{r.at}: lent another's")
+      debug_assert(t.transitions_only_at(r.at) == walked.only, "step \{step}, node \{r.at}: moves only for a cause")
+      if walked.lent is Some(_) {
+        lends = lends + 1
+      }
+      if walked.only {
+        only = only + 1
       }
     }
   }
@@ -143,10 +161,11 @@ test "sayers: the nearest that says something is the one the walk up finds, what
   debug_assert(t.transitions_only_set == going.length(), "\{t.transitions_only_set} counted, \{going.length()} move only for a cause")
   t.drain_parked_garbage()
   let mut say = 0
+  let lenders = SayersAmong::of(lent.lenders())
   for r in nodes {
     if !r.alive() {
       debug_assert(t.nodes[r.at].is_live() || t.nearest[r.at] == -1, "node \{r.at}, let go: something said to it")
-    } else if sayers_walk(r, lent, parts=parts).contains(r.at) {
+    } else if sayers_walk(r, lent, lenders, among).by.contains(r.at) {
       say = say + 1
     }
   }
@@ -180,10 +199,11 @@ test "sayers: what flies on without what held it is told nothing that one said" 
   for p in 2..=4 {
     t.event(now.v, fn() { page.set(p) })
     t.frame(390.0, 844.0)
+    let lenders = SayersAmong::of(lent.lenders())
     for i in 0..<t.nodes.length() {
       if t.nodes[i].is_live() {
         let r = t.handle(i)
-        debug_assert(sayers_kept(r) == sayers_walk(r, lent), "page \{p}, node \{i}: another than the walk's")
+        debug_assert(sayers_kept(r) == sayers_walk(r, lent, lenders, SayersAmong::of([])).by, "page \{p}, node \{i}: another than the walk's")
         if i > 0 && r.parent() is None {
           held_by_none = held_by_none + 1
         }

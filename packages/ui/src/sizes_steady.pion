@@ -87,6 +87,26 @@ struct SizesScratch {
   mut ordered : FixedArray[Bool]
   mut reused_ep : FixedArray[Int]
   mut answered_in : FixedArray[Int]
+  // (what the last judged frame left of each place in the buffer, for the next to go by (SizesTreeBuf's `same`): whether
+  // all worked out of it there stood as in the one before; whether that hangs on more than the place's own record and what
+  // holds it (hangs_none, hangs_scrolled, hangs_put); the node's entry, where it was judged; and how that rests with the
+  // place standing, asked nothing more then (SizesSeen's `rest`; rest_none where it is to be asked each frame))
+  mut still : FixedArray[Bool]
+  mut hangs : FixedArray[Int]
+  mut seen_at : FixedArray[Option[SizesSeen]]
+  mut rest_at : FixedArray[Int]
+  // (the judged frame that left it, the buffer's own `mark`; whether all of it was worked out of the records alone; whether
+  // how far its columns are scrolled was; and which of the marks it put, cleared for the next)
+  mut mark : Int
+  mut plain : Bool
+  mut scrolled : Bool
+  mut any_put : Bool
+  mut any_stuck : Bool
+  mut any_clamp : Bool
+  // (of the frame just judged: whether of the window's tree alone; how many entries it met; whether each of them rests)
+  mut alone : Bool
+  mut met : Int
+  mut all_rest : Bool
   mut cnt_cap : Int
   mut cnt_epoch : Int
   mut cnt_keys : FixedArray[Int]
@@ -99,6 +119,17 @@ struct SizesScratch {
   puts_now : collections::OrderedMap[Int, (Double, Double)]
   laids_now : collections::OrderedMap[Int, Double]
 }
+
+///|
+/// Whether what is worked out of a node hangs on more than its place's own record and what holds it (SizesScratch's
+/// `hangs`): how far its column is scrolled, or a scroll put.
+let hangs_none : Int = 0
+
+///|
+let hangs_scrolled : Int = 1
+
+///|
+let hangs_put : Int = 2
 
 ///|
 fn SizesScratch::new() -> SizesScratch {
@@ -143,6 +174,19 @@ fn SizesScratch::new() -> SizesScratch {
     ordered: FixedArray::make(0, false),
     reused_ep: FixedArray::make(0, 0),
     answered_in: FixedArray::make(0, -1),
+    still: FixedArray::make(0, false),
+    hangs: FixedArray::make(0, 0),
+    seen_at: FixedArray::make(0, Option::None),
+    rest_at: FixedArray::make(0, 0),
+    mark: 0,
+    plain: false,
+    scrolled: false,
+    any_put: false,
+    any_stuck: false,
+    any_clamp: false,
+    alone: false,
+    met: 0,
+    all_rest: false,
     cnt_cap: 0,
     cnt_epoch: 0,
     cnt_keys: FixedArray::make(0, 0),
@@ -226,6 +270,7 @@ fn SizesScratch::count_get(self : SizesScratch, id : Int) -> Int {
 
 ///|
 fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
+  self.mark = 0
   if self.cap < k {
     let n = if k > self.cap * 2 { k } else { self.cap * 2 }
     self.cap = n
@@ -266,6 +311,10 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
     self.ordered = FixedArray::make(n, false)
     self.reused_ep = FixedArray::make(n, 0)
     self.answered_in = FixedArray::make(n, -1)
+    self.still = FixedArray::make(n, false)
+    self.hangs = FixedArray::make(n, 0)
+    self.seen_at = FixedArray::make(n, Option::None)
+    self.rest_at = FixedArray::make(n, 0)
   } else {
     let fid_at = self.fid_at
     let fid_gen = self.fid_gen
@@ -340,31 +389,46 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
 }
 
 ///|
-fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
+/// Room for `k` nodes of the tree's; false where it was made anew, nothing of the frame before left in it. What that one
+/// marked is let go of, where it marked any.
+fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Bool {
   if self.cap < k {
     self.prepare(k)
-    return
+    return false
   }
-  let clamp_at = self.clamp_at
-  let clamp_across = self.clamp_across
-  let put_now = self.put_now
-  let stuck = self.stuck
-  let answered_in = self.answered_in
-  for i in 0..<k {
-    clamp_at[i] = -1.0
-    clamp_across[i] = false
-    put_now[i] = false
-    stuck[i] = false
-    answered_in[i] = -1
+  if self.any_put {
+    let put_now = self.put_now
+    for i in 0..<self.cap {
+      put_now[i] = false
+    }
+    self.any_put = false
+  }
+  if self.any_stuck {
+    let stuck = self.stuck
+    for i in 0..<self.cap {
+      stuck[i] = false
+    }
+    self.any_stuck = false
+  }
+  if self.any_clamp {
+    let clamp_at = self.clamp_at
+    let clamp_across = self.clamp_across
+    for i in 0..<self.cap {
+      clamp_at[i] = -1.0
+      clamp_across[i] = false
+    }
+    self.any_clamp = false
   }
   self.gone.clear()
   self.rehead.clear()
   self.puts_now.clear()
   self.laids_now.clear()
+  true
 }
 
 ///|
 fn SizesScratch::reset(self : SizesScratch) -> Unit {
+  self.mark = 0
   let clamp_at = self.clamp_at
   let clamp_across = self.clamp_across
   for i in 0..<self.cap {
@@ -418,9 +482,14 @@ struct SizesSteady {
   mut sw_bindings_run : Int
   mut sw_passes : Int
   mut sw_computes : Int
-  mut skip_ts : FixedArray[Double]
-  mut skip_count : Int
-  mut skip_head : Int
+  // (the frames judged, those skipped as standing among them: how many, and of the last eight when each was drawn and
+  // under which of the hand's doings, by their number's last three bits: what a node at rest is told of when it is judged
+  // again, SizesSeen::tell_rest)
+  mut frames : Int
+  mut frames_t : FixedArray[Double]
+  mut frames_seq : FixedArray[Int]
+  // (how many entries `seen` holds)
+  mut entries : Int
   mut ran : Int
   mut steady_skipped : Int
   mut unheld_skipped : Int
@@ -455,6 +524,10 @@ let no_frame_id : view::NodeId = view::NodeId::{ at: -1, gen: 0 }
 
 // invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: how many frames of a window's tree alone were judged, of every window: which of them the shared
+// buffer holds (SizesTreeBuf's `mark`)
+let sizes_marks : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// What a node drawn was seen at in its last frames, each measure where it is (measure_slot): its samples
@@ -503,7 +576,27 @@ struct SizesSeen {
   mut scale_now_y : Double
   mut reused : Int
   mut visit_seq : Int
+  // (which measures may hold samples or a turn: the others are as made)
+  mut held_slots : Int
+  // (at rest: a frame more with it as it was tells nothing of it. rest_shown, each measure of it the same in all five of
+  // its samples; rest_empty, no sample of it kept (it shows nothing, or the hand holds something); rest_none, neither. It
+  // is told of the frames it stands through as it is judged again (tell_rest): `upto`, the last of them it knows)
+  mut rest : Int
+  mut upto : Int
 }
+
+///|
+let rest_none : Int = 0
+
+///|
+let rest_shown : Int = 1
+
+///|
+let rest_empty : Int = 2
+
+///|
+/// Of a place alone (SizesScratch's `rest_at`): empty for the hand holding something, while it does.
+let rest_held : Int = 3
 
 ///|
 fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
@@ -537,6 +630,9 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     scale_now_y: 1.0,
     reused: -1,
     visit_seq: 0,
+    held_slots: 0,
+    rest: 0,
+    upto: 0,
   }
 }
 
@@ -545,6 +641,145 @@ fn SizesSeen::reset_window(self : SizesSeen, slot : Int) -> Unit {
   if self.aside != 0 { room_aside_lapse(self, slot) }
   self.seen_len[slot] = 0
   self.accepted = self.accepted & (0x7fffffff ^ (1 << slot))
+}
+
+///|
+/// A measure not taken in the frame judged let go, as one never seen.
+fn SizesSeen::let_go_unmeasured(self : SizesSeen) -> Unit {
+  let left = self.held_slots & (0x3f ^ (self.touched & 0x3f))
+  if left != 0 {
+    for s in 0..<6 {
+      if (left & (1 << s)) != 0 {
+        self.reset_window(s)
+        self.turned[s] = -1.0e9
+        self.turned_seq[s] = -1
+        self.first_unasked[s] = false
+      }
+    }
+  }
+  self.held_slots = self.touched
+}
+
+///|
+/// The frame `frame` over for a node judged in it at `now`, under the hand's doing `seq`: what it was not measured by let
+/// go, and how it rests from here on (`rest`), a sample more of each of its measures the same as its five.
+fn SizesSeen::judged(self : SizesSeen, now : Double, seq : Int, frame : Int) -> Int {
+  self.let_go_unmeasured()
+  self.upto = frame
+  self.rest = self.rests(now, seq)
+  self.rest
+}
+
+///|
+fn SizesSeen::rests(self : SizesSeen, now : Double, seq : Int) -> Int {
+  if self.aside != 0 || self.accepted != 0 {
+    return rest_none
+  }
+  let shown = self.scale_at > -1.0e8
+  if shown && (self.scale_end != now || self.scale_prev_x != self.scale_now_x || self.scale_prev_y != self.scale_now_y) {
+    return rest_none
+  }
+  let touched = self.touched
+  let vals = self.seen_val
+  for s in 0..<6 {
+    if (touched & (1 << s)) == 0 {
+      continue
+    }
+    if self.first_unasked[s] || self.seen_len[s] != (if shown { 5 } else { 0 }) {
+      return rest_none
+    }
+    if shown {
+      let base = s * 5
+      let v = vals[base + 4]
+      if vals[base + 3] != v || vals[base + 2] != v || vals[base + 1] != v || vals[base] != v || self.seen_t1[base + 4] != now {
+        return rest_none
+      }
+      if self.turned[s] > -1.0e8 && self.turned_seq[s] >= seq && now < self.turned[s] + rows_turn_ms {
+        return rest_none
+      }
+      if self.seen_scroll.length() > 0 {
+        let scroll = self.seen_scroll
+        let held = self.seen_held
+        for j in 0..<4 {
+          if scroll[base + j] != scroll[base + 4] || held[base + j] != held[base + 4] {
+            return rest_none
+          }
+        }
+      }
+    }
+  }
+  if shown { rest_shown } else { rest_empty }
+}
+
+///|
+/// Whether one at rest is measured in this frame as it was in the last, as big, and as far scrolled and held off by its
+/// column (`boxed`: by its left edge alone).
+fn SizesSeen::as_it_rests(
+  self : SizesSeen,
+  boxed : Bool,
+  in_row : Bool,
+  height : Double,
+  top : Double,
+  width : Double,
+  left : Double,
+  sx : Double,
+  sy : Double,
+  scroll_x : Double,
+  scroll_y : Double,
+  held_x : Double,
+  held_y : Double,
+) -> Bool {
+  guard self.scale_now_x == sx && self.scale_now_y == sy else { return false }
+  let at_left = if in_row { 5 } else { 4 }
+  let at_top = if in_row { 3 } else { 2 }
+  guard self.touched == (if boxed { 1 << at_left } else { 3 | (1 << at_top) | (1 << at_left) }) else { return false }
+  if self.rest != rest_shown {
+    return true
+  }
+  let vals = self.seen_val
+  guard vals[at_left * 5 + 4] == left &&
+  (boxed || (vals[at_top * 5 + 4] == top && vals[4] == height && vals[9] == width)) else { return false }
+  if self.seen_scroll.length() == 0 {
+    return scroll_x == 0.0 && held_x == 0.0 && (boxed || (scroll_y == 0.0 && held_y == 0.0))
+  }
+  self.seen_scroll[at_left * 5 + 4] == scroll_x &&
+  self.seen_held[at_left * 5 + 4] == held_x &&
+  (boxed || (self.seen_scroll[at_top * 5 + 4] == scroll_y && self.seen_held[at_top * 5 + 4] == held_y))
+}
+
+///|
+/// One at rest told the frames it stood through, up to the judged frame `upto`, before it is judged again: each measure
+/// the same in every one, taken when that frame was drawn and under the doing it was drawn after.
+fn SizesSeen::tell_rest(self : SizesSeen, upto : Int) -> Unit {
+  let n = upto - self.upto
+  if n > 0 {
+    let ts = sizes_steady.frames_t
+    let seqs = sizes_steady.frames_seq
+    self.at = ts[upto & 7]
+    if self.rest == rest_shown {
+      self.scale_at = self.at
+      self.scale_end = self.at
+      let keep = if n < 5 { 5 - n } else { 0 }
+      for s in 0..<6 {
+        if self.seen_len[s] != 5 {
+          continue
+        }
+        let base = s * 5
+        for j in 0..<keep {
+          self.seen_t0[base + j] = self.seen_t0[base + j + n]
+          self.seen_t1[base + j] = self.seen_t1[base + j + n]
+          self.seen_seq[base + j] = self.seen_seq[base + j + n]
+        }
+        for j in keep..<5 {
+          let f = (upto - 4 + j) & 7
+          self.seen_t0[base + j] = ts[f]
+          self.seen_t1[base + j] = ts[f]
+          self.seen_seq[base + j] = seqs[f]
+        }
+      }
+    }
+  }
+  self.rest = rest_none
 }
 
 ///|
@@ -644,8 +879,8 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.sw_bindings_run = -1
   sizes_steady.sw_passes = -1
   sizes_steady.sw_computes = -1
-  sizes_steady.skip_count = 0
-  sizes_steady.skip_head = 0
+  sizes_steady.frames = 0
+  sizes_steady.entries = 0
   sizes_steady.ran = 0
   sizes_steady.steady_skipped = 0
   sizes_steady.unheld_skipped = 0
@@ -1060,57 +1295,80 @@ fn steady_messages(faults : Array[(Bool, String)]) -> Array[String] {
 }
 
 ///|
-/// Replay any steady-skipped frame timestamps back into `sizes_steady.seen` before a full `sizes_faults` pass,
-/// preserving exact 5-sample timestamp history and `scale_at`/`scale_end` so skipping 1 or N steady frames before
-/// a sudden jump produces byte-identical fault reports and timestamps without false `gap > 2.5 * period` resets.
-fn sizes_steady_replay_skipped() -> Unit {
-  let m = sizes_steady.skip_count
-  if m <= 0 {
-    return
-  }
-  let head = sizes_steady.skip_head
-  let skip_ts = sizes_steady.skip_ts
-  let last_ts = if m < 5 { skip_ts[m - 1] } else { skip_ts[(head + 4) % 5] }
-  sizes_steady.seen.each(fn(_, entry) {
-    let mut cur_opt : Option[SizesSeen] = Some(entry)
-    while cur_opt is Some(ns) {
-      ns.at = last_ts
-      if ns.scale_at > -1.0e8 {
-        ns.scale_at = last_ts
-        ns.scale_end = last_ts
-      }
-      for s in 0..<6 {
-        if ns.seen_len[s] == 5 {
-          ns.accepted = 0
-          let base = s * 5
-          if m == 5 {
-            for j in 0..<5 {
-              let tj = skip_ts[(head + j) % 5]
-              ns.seen_t0[base + j] = tj
-              ns.seen_t1[base + j] = tj
-              ns.seen_seq[base + j] = sizes_steady.action_seq
-            }
-          } else {
-            let keep = 5 - m
-            for j in 0..<keep {
-              ns.seen_t0[base + j] = ns.seen_t0[base + j + m]
-              ns.seen_t1[base + j] = ns.seen_t1[base + j + m]
-              ns.seen_seq[base + j] = ns.seen_seq[base + j + m]
-            }
-            for j in 0..<m {
-              let tj = skip_ts[j]
-              ns.seen_t0[base + keep + j] = tj
-              ns.seen_t1[base + keep + j] = tj
-              ns.seen_seq[base + keep + j] = sizes_steady.action_seq
-            }
-          }
-        }
-      }
-      cur_opt = ns.next
+/// What is kept of the node known as `ident`, of its kind and its ground: made where there is none yet.
+fn SizesSteady::seen_of(self : SizesSteady, ident : Int, kind : Int, bg : Int64, text : String) -> SizesSeen {
+  let mut last : Option[SizesSeen] = Option::None
+  let mut at = self.seen.get(ident)
+  while at is Some(e) {
+    if e.key_kind == kind && e.key_bg == bg {
+      return e
     }
-  })
-  sizes_steady.skip_count = 0
-  sizes_steady.skip_head = 0
+    last = at
+    at = e.next
+  }
+  let made = SizesSeen::new(kind, bg, text)
+  match last {
+    Some(e) => e.next = Some(made)
+    Option::None => self.seen.set(ident, made)
+  }
+  self.entries = self.entries + 1
+  made
+}
+
+///|
+/// Those not met in the frame `visit` let go, as seen no more; whether there were any.
+fn SizesSteady::let_go_unmet(self : SizesSteady, visit : Int) -> Bool {
+  let gone = self.scratch.gone
+  let rehead = self.scratch.rehead
+  let had = self.entries
+  for si in 0..<self.seen.slot_len() {
+    guard self.seen.slot_live(si) else { continue }
+    let k = self.seen.slot_key(si)
+    let head = self.seen.slot_val(si)
+    let mut new_head : Option[SizesSeen] = Option::None
+    let mut prev : Option[SizesSeen] = Option::None
+    let mut cur_opt : Option[SizesSeen] = Some(head)
+    while cur_opt is Some(ns) {
+      let nxt = ns.next
+      if ns.visit_seq != visit {
+        if ns.aside != 0 {
+          for s in 0..<6 { room_aside_lapse(ns, s) }
+        }
+        self.entries = self.entries - 1
+        match prev {
+          Some(p) => p.next = nxt
+          Option::None => ()
+        }
+      } else {
+        if new_head is Option::None {
+          new_head = Some(ns)
+        }
+        prev = Some(ns)
+      }
+      cur_opt = nxt
+    }
+    match new_head {
+      Option::None => gone.push(k)
+      Some(nh) => if !physical_equal(nh, head) { rehead.push((k, nh)) }
+    }
+  }
+  for pair in rehead {
+    self.seen.set(pair.0, pair.1)
+  }
+  for k in gone {
+    self.seen.remove(k)
+  }
+  rehead.clear()
+  gone.clear()
+  self.entries != had
+}
+
+///|
+/// One frame more judged, or skipped as standing, drawn at `now`: SizesSteady's `frames`.
+fn SizesSteady::frame_judged(self : SizesSteady, now : Double) -> Unit {
+  self.frames = self.frames + 1
+  self.frames_t[self.frames & 7] = now
+  self.frames_seq[self.frames & 7] = self.action_seq
 }
 
 ///|
@@ -1191,15 +1449,7 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   if !tr.boxes_changed_seen(sizes_steady.judged, now).is_empty() || !tr.props_answered_seen(sizes_steady.judged, now).is_empty() {
     return false
   }
-  let m = sizes_steady.skip_count
-  if m < 5 {
-    sizes_steady.skip_ts[m] = now
-    sizes_steady.skip_count = m + 1
-  } else {
-    let head = sizes_steady.skip_head
-    sizes_steady.skip_ts[head] = now
-    sizes_steady.skip_head = (head + 1) % 5
-  }
+  sizes_steady.frame_judged(now)
   sizes_steady.steady_looks_frames = looks_frames.v
   sizes_steady.judged = now
   sizes_steady.steady_skipped = sizes_steady.steady_skipped + 1
@@ -1577,7 +1827,32 @@ struct SizesTreeBuf {
   mut orig_idx : FixedArray[Int]
   mut node_to_tb : FixedArray[Int]
   box_at : Array[Int]
+  // (of each place, whether it stands as the last judged frame had it: place_same all of it, place_who whose it is and its
+  // ground alone, place_new neither; what was said of it by a flag, a bit each; and its words as they were read)
+  mut same : FixedArray[Int]
+  mut bits : FixedArray[Int]
+  mut words_from : FixedArray[String]
+  // (which judged frame's it holds (SizesScratch's `mark`; 0: none's), of which tree, its nodes from which place of the
+  // frame's on)
+  mut mark : Int
+  mut of_tree : Int
+  mut of_base : Int
+  // (as the walk goes: how many places hold the last judged frame's; the furthest node and the latest made; whether one of
+  // them is known as the old frame's root is)
+  mut known : Int
+  mut max_at : Int
+  mut max_gen : Int
+  mut clash : Bool
 }
+
+///|
+let place_new : Int = 0
+
+///|
+let place_who : Int = 1
+
+///|
+let place_same : Int = 2
 
 fn SizesTreeBuf::new() -> SizesTreeBuf {
   SizesTreeBuf::{
@@ -1609,6 +1884,16 @@ fn SizesTreeBuf::new() -> SizesTreeBuf {
     orig_idx: FixedArray::make(0, 0),
     node_to_tb: FixedArray::make(0, -1),
     box_at: [],
+    same: FixedArray::make(0, 0),
+    bits: FixedArray::make(0, 0),
+    words_from: FixedArray::make(0, ""),
+    mark: 0,
+    of_tree: -1,
+    of_base: 0,
+    known: 0,
+    max_at: 0,
+    max_gen: 0,
+    clash: false,
   }
 }
 
@@ -1644,6 +1929,9 @@ fn SizesTreeBuf::ensure(self : SizesTreeBuf, need : Int) -> Unit {
   let nls = FixedArray::make(n, -1.0)
   let noi = FixedArray::make(n, 0)
   let nnt = FixedArray::make(n, -1)
+  let nsm = FixedArray::make(n, 0)
+  let nbt = FixedArray::make(n, 0)
+  let nwf = FixedArray::make(n, "")
   if old > 0 {
     self.parent.blit_to(np, len=old)
     self.kind.blit_to(nk, len=old)
@@ -1668,10 +1956,15 @@ fn SizesTreeBuf::ensure(self : SizesTreeBuf, need : Int) -> Unit {
     self.is_scroller.blit_to(nis, len=old)
     self.list_set_out.blit_to(nls, len=old)
     self.orig_idx.blit_to(noi, len=old)
+    self.same.blit_to(nsm, len=old)
+    self.bits.blit_to(nbt, len=old)
     for i in 0..<old {
       ntx[i] = self.text[i]
+      nwf[i] = self.words_from[i]
     }
   }
+  // (what was past them went with the room it was in)
+  self.known = 0
   self.cap = n
   self.parent = np
   self.kind = nk
@@ -1698,13 +1991,25 @@ fn SizesTreeBuf::ensure(self : SizesTreeBuf, need : Int) -> Unit {
   self.list_set_out = nls
   self.orig_idx = noi
   self.node_to_tb = nnt
+  self.same = nsm
+  self.bits = nbt
+  self.words_from = nwf
 }
 
 ///|
-/// Populate the unified SoA buffer directly from a pure `view::Tree` (skipping `with_tree_nodes` / `ui::Node`).
+/// Populate the unified SoA buffer directly from a pure `view::Tree` (skipping `with_tree_nodes` / `ui::Node`), each
+/// place told whether it stands as the last judged frame had it (`same`), nothing of it written again then.
 /// Returns `true` when every node ident is guaranteed unique without hash-counting.
-fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off : Int, c : Ctx) -> Bool {
+fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off : Int, c : Ctx, scratch : SizesScratch) -> Bool {
   let prev_len = self.len
+  let tree_id = tr.phys_id()
+  self.known = if self.mark != 0 && self.mark == scratch.mark && self.of_tree == tree_id && self.of_base == base_off { prev_len } else { 0 }
+  self.mark = 0
+  self.of_tree = tree_id
+  self.of_base = base_off
+  self.max_at = 0
+  self.max_gen = 0
+  self.clash = false
   self.len = 0
   self.box_at.clear()
   let cap_gaps = gaps_tree_words_capture.v
@@ -1713,74 +2018,117 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   if cap_gaps {
     gaps_tree_words_buf.clear()
   }
-  let mut max_at = 0
-  let mut max_gen = 0
+  let root_ident = if base_off == 0 { 0 } else { c.nodes[0].ident }
   tr.each_drawn_sizes(fn(at, gen, holder, dx, dy, dw, dh, dalpha, s, draws_own, bg, clips, corr, rows, scroll_held, ga, scroll_by, has_gd, dwords, dwords_look, dwords_breaks, bones_zero) {
-    if at > max_at { max_at = at }
-    if gen > max_gen { max_gen = gen }
+    if at > self.max_at { self.max_at = at }
+    if gen > self.max_gen { self.max_gen = gen }
     let i = self.len
-    let add = if dwords != "" { 2 } else { 1 }
+    let has_words = dwords != ""
+    let add = if has_words { 2 } else { 1 }
     if i + add > self.cap {
       self.ensure(i + add)
     }
+    let known = self.known
+    let ident = -(at * 65599 + gen) - 1
+    if ident == root_ident { self.clash = true }
     let parent = if holder >= 0 { self.box_at[holder] } else { -1 }
     self.box_at.push(i)
-    self.parent[i] = parent
-    self.kind[i] = kind_box
-    self.ident[i] = -(at * 65599 + gen) - 1
-    self.x[i] = dx
-    self.y[i] = dy
-    self.fw[i] = dw
-    self.fh[i] = dh
-    self.bg[i] = bg
-    self.opacity[i] = dalpha
-    self.clip[i] = clips
-    self.draws_own[i] = draws_own
-    self.tree_corrected[i] = corr
-    self.tree_rows[i] = rows
-    self.scroll_held[i] = scroll_held
-    self.group_alpha[i] = ga
-    self.scroll_by[i] = scroll_by
-    self.has_gd[i] = has_gd
-    self.fid_at[i] = at
-    self.fid_gen[i] = gen
-    self.scale[i] = s
-    self.text[i] = ""
-    self.is_scroller[i] = false
-    self.list_set_out[i] = -1.0
-    self.orig_idx[i] = i + base_off
-    if dwords != "" {
+    let bits = (if draws_own { 1 } else { 0 }) |
+    (if clips { 2 } else { 0 }) |
+    (if rows { 4 } else { 0 }) |
+    (if scroll_held { 8 } else { 0 }) |
+    (if has_gd { 16 } else { 0 })
+    let who = i < known && self.fid_at[i] == at && self.fid_gen[i] == gen
+    if who &&
+    self.parent[i] == parent &&
+    self.bits[i] == bits &&
+    self.scroll_by[i] == scroll_by &&
+    self.bg[i] == bg &&
+    self.x[i] == dx &&
+    self.y[i] == dy &&
+    self.fw[i] == dw &&
+    self.fh[i] == dh &&
+    self.opacity[i] == dalpha &&
+    self.scale[i] == s &&
+    self.group_alpha[i] == ga &&
+    self.tree_corrected[i] == corr {
+      self.same[i] = place_same
+    } else {
+      self.same[i] = if who && self.bg[i] == bg { place_who } else { place_new }
+      self.parent[i] = parent
+      self.kind[i] = kind_box
+      self.ident[i] = ident
+      self.x[i] = dx
+      self.y[i] = dy
+      self.fw[i] = dw
+      self.fh[i] = dh
+      self.bg[i] = bg
+      self.opacity[i] = dalpha
+      self.clip[i] = clips
+      self.draws_own[i] = draws_own
+      self.tree_corrected[i] = corr
+      self.tree_rows[i] = rows
+      self.scroll_held[i] = scroll_held
+      self.group_alpha[i] = ga
+      self.scroll_by[i] = scroll_by
+      self.has_gd[i] = has_gd
+      self.fid_at[i] = at
+      self.fid_gen[i] = gen
+      self.scale[i] = s
+      self.bits[i] = bits
+      if !who {
+        self.text[i] = ""
+        self.words_from[i] = ""
+        self.is_scroller[i] = false
+        self.list_set_out[i] = -1.0
+        self.orig_idx[i] = i + base_off
+      }
+    }
+    if has_words {
       let wi = i + 1
-      self.parent[wi] = i
-      self.kind[wi] = kind_text
-      self.ident[wi] = 0
-      self.x[wi] = dx
-      self.y[wi] = dy
-      self.fw[wi] = 0.0
-      self.fh[wi] = 0.0
-      self.bg[wi] = 0L
-      self.opacity[wi] = 1.0
-      self.clip[wi] = false
-      self.draws_own[wi] = true
-      self.tree_corrected[wi] = 0.0
-      self.tree_rows[wi] = false
-      self.scroll_held[wi] = false
-      self.group_alpha[wi] = 1.0
-      self.scroll_by[wi] = -1
-      self.has_gd[wi] = false
-      self.fid_at[wi] = -1
-      self.fid_gen[wi] = 0
-      self.scale[wi] = s
-      self.text[wi] = view_words_set(dwords, dwords_look, dwords_breaks)
-      self.is_scroller[wi] = false
-      self.list_set_out[wi] = -1.0
-      self.orig_idx[wi] = wi + base_off
+      let set = if dwords_look.wrap || dwords_breaks { 33 } else { 32 }
+      let who = who && wi < known && self.fid_at[wi] < 0
+      if who && self.same[i] == place_same && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords) {
+        self.same[wi] = place_same
+      } else {
+        self.same[wi] = if who { place_who } else { place_new }
+        self.x[wi] = dx
+        self.y[wi] = dy
+        self.scale[wi] = s
+        if !(who && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords)) {
+          self.text[wi] = view_words_set(dwords, dwords_look, dwords_breaks)
+          self.words_from[wi] = dwords
+          self.bits[wi] = set
+        }
+        if !who {
+          self.parent[wi] = i
+          self.kind[wi] = kind_text
+          self.ident[wi] = 0
+          self.fw[wi] = 0.0
+          self.fh[wi] = 0.0
+          self.bg[wi] = 0L
+          self.opacity[wi] = 1.0
+          self.clip[wi] = false
+          self.draws_own[wi] = true
+          self.tree_corrected[wi] = 0.0
+          self.tree_rows[wi] = false
+          self.scroll_held[wi] = false
+          self.group_alpha[wi] = 1.0
+          self.scroll_by[wi] = -1
+          self.has_gd[wi] = false
+          self.fid_at[wi] = -1
+          self.fid_gen[wi] = 0
+          self.is_scroller[wi] = false
+          self.list_set_out[wi] = -1.0
+          self.orig_idx[wi] = wi + base_off
+        }
+      }
       self.len = wi + 1
     } else {
       self.len = i + 1
     }
     if cap_gaps && bones_zero &&
-    (dwords != "" || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
+    (has_words || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
       // (sizes are of where nodes are laid out, rooms between words of where their looks draw them)
       let (gx, gy, ga) = tr.node_look_drawn(at, dx, dy, dalpha, s)
       gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, gx, gy, dw, dh, ga, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
@@ -1791,8 +2139,9 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   }
   for i in self.len..<prev_len {
     self.text[i] = ""
+    self.words_from[i] = ""
   }
-  (base_off == 0 || c.nodes[0].ident == 0) && max_at < 32000 && max_gen < 65599
+  !self.clash && self.max_at < 32000 && self.max_gen < 65599
 }
 
 ///|
@@ -1801,6 +2150,7 @@ fn SizesTreeBuf::fill_from_ctx(self : SizesTreeBuf, c : Ctx, scratch : SizesScra
   let prev_len = self.len
   let k = c.count
   self.len = 0
+  self.mark = 0
   if k > self.cap {
     self.ensure(k)
   }
@@ -1934,9 +2284,8 @@ fn Ctx::sizes_faults_from_buf(
 ) -> Unit {
   let k = tb.len
   let scratch = sizes_steady.scratch
-  if !has_legacy {
-    scratch.prepare_pure_tree(k)
-  }
+  let kept = !has_legacy && scratch.prepare_pure_tree(k)
+  let t_same = tb.same
   let t_parent = tb.parent
   let t_kind = tb.kind
   let t_ident = tb.ident
@@ -2003,6 +2352,10 @@ fn Ctx::sizes_faults_from_buf(
   let clamp_across = scratch.clamp_across
   let stuck = scratch.stuck
   let reused_ep = scratch.reused_ep
+  let still = scratch.still
+  let hangs = scratch.hangs
+  let seen_at = scratch.seen_at
+  let rest_at = scratch.rest_at
   let puts_now = scratch.puts_now
   let laids_now = scratch.laids_now
   let has_thumbs = match tree {
@@ -2023,7 +2376,6 @@ fn Ctx::sizes_faults_from_buf(
   let crest_own = scratch.crest_own
   // (filled below only where a way's turn is kept; read only then: sizes_check_measure)
   scratch.crest_on = has_way_rev_measure
-  let mut scroll_on = false
   scratch.scroll_on = false
   let has_sticks = match tree {
     Some(tr) => tr.sticks_any()
@@ -2045,14 +2397,71 @@ fn Ctx::sizes_faults_from_buf(
     Some(tr) => tr.has_lifted()
     Option::None => false
   }
+  let has_particles = match tree {
+    Some(tr) => tr.has_particle_flights()
+    Option::None => false
+  }
   let has_placed = match tree {
     Some(tr) => tr.has_ways_placed()
     Option::None => false
   }
   let centres = sizes_steady.centres
-  centres.begin(tree)
+  let laid_anew = centres.begin(tree)
+  // (a place that stands as the last judged frame had it, what holds it too, is worked out as it was: gone by, where
+  // nothing but the places' own records told of any of them, then and now)
+  // A particle flight can hide a node without changing its place. Check both the flight and the frame after it.
+  let plain = !(has_legacy || has_way_rev || has_way_rev_measure || has_sticks || has_shakes || has_laids || has_lifted || has_particles || has_placed)
+  let quick = kept && plain && scratch.plain && unique_idents && tb.known > 0 && sizes_steady.skip_enabled
+  scratch.plain = plain
+  let mut scroll_on = quick && scratch.scrolled
+  let mut scroll_any = false
   for i in 0..<k {
     let p = t_parent[i]
+    let stands = quick && t_same[i] == place_same && (p < 0 || still[p])
+    if stands && hangs[i] == hangs_none {
+      let fat = t_fid_at[i]
+      let ep = if !has_reused {
+        0
+      } else if fat >= 0 && tree is Some(tr) {
+        match tr.reused_epoch_of(fat) {
+          Some(ep) => ep + 1
+          Option::None => 0
+        }
+      } else if p >= 0 {
+        reused_ep[p]
+      } else {
+        0
+      }
+      if ep == reused_ep[i] {
+        still[i] = true
+        if laid_anew && fat >= 0 && centres.due(fat) && tree is Some(tr) {
+          let (hx, hy) = if p >= 0 { (sx_at[p], sy_at[p]) } else { (1.0, 1.0) }
+          centres.see(tr, fat, t_fid_gen[i], ep, sx_at[i], sy_at[i], hx, hy, now)
+        }
+        continue
+      }
+    }
+    let mut hung = if t_scroll_held[i] { hangs_scrolled } else { hangs_none }
+    // (what a scroller holds, how far it is scrolled asked of the tree each frame: how it was, to tell whether that is new)
+    let held_stands = stands && t_scroll_held[i]
+    let mut was_ep = 0
+    let mut was_row = 0.0
+    let mut was_col = 0.0
+    let mut was_scroll_x = 0.0
+    let mut was_scroll_y = 0.0
+    let mut was_held_x = 0.0
+    let mut was_held_y = 0.0
+    if held_stands {
+      was_ep = reused_ep[i]
+      was_row = row_at[i]
+      was_col = col_at[i]
+      if scroll_on {
+        was_scroll_x = scroll_x_at[i]
+        was_scroll_y = scroll_y_at[i]
+        was_held_x = held_x_at[i]
+        was_held_y = held_y_at[i]
+      }
+    }
     let palpha = if p >= 0 && p < k { al[p] } else { 1.0 }
     let mut la = 1.0
     let mut lb = 0.0
@@ -2123,6 +2532,7 @@ fn Ctx::sizes_faults_from_buf(
       let by = t_scroll_by[i]
       let moved = by >= 0 && (if p >= 0 && p < k { t_fid_at[p] } else { -1 }) != by
       if moved {
+        hung = hangs_put
         match tree {
           Some(tr) => {
             let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
@@ -2158,6 +2568,7 @@ fn Ctx::sizes_faults_from_buf(
     }
     if put_now[i] {
       steady_flags[0] = true
+      scratch.any_put = true
     }
     if has_fid && has_sticks {
       match tree {
@@ -2187,37 +2598,6 @@ fn Ctx::sizes_faults_from_buf(
       -1.0
     }
     rev_at[i] = dmax(parent_rev, own_rev)
-    if has_thumbs {
-      match tree {
-        Some(tr) => {
-          let own_clamp = if has_fid {
-            tr.thumb_corner_clamp(view::NodeId::{ at: fat, gen: fgen })
-          } else {
-            (-1.0, false)
-          }
-          if own_clamp.0 >= 0.0 {
-            clamp_at[i] = own_clamp.0
-            clamp_across[i] = own_clamp.1
-          } else if p >= 0 && p < k && t_fid_at[p] >= 0 {
-            let parent_clamp = tr.thumb_corner_clamp(view::NodeId::{ at: t_fid_at[p], gen: t_fid_gen[p] })
-            if parent_clamp.0 >= 0.0 {
-              clamp_at[i] = parent_clamp.0
-              clamp_across[i] = parent_clamp.1
-            } else {
-              clamp_at[i] = -1.0
-              clamp_across[i] = false
-            }
-          } else {
-            clamp_at[i] = -1.0
-            clamp_across[i] = false
-          }
-        }
-        Option::None => {
-          clamp_at[i] = -1.0
-          clamp_across[i] = false
-        }
-      }
-    }
     // (a turn of a way that moves its holder, or it, across or down (all it holds with it): carried down, as a speed
     // crest of its left or top is that move's; one of its own measures alone, its own)
     if has_way_rev_measure {
@@ -2280,6 +2660,7 @@ fn Ctx::sizes_faults_from_buf(
       } else if t_scroll_held[i] && has_fid && tree is Some(tr) && tr.has_scroll_off_at(fat, fgen) {
         // List-style vertical scroller (`scroll_off`): subtract only `scroll_off` (scaled by scroller `p`'s scale,
         // plus list correction), keeping `p`'s transform as well as `i`'s own `drawn_off` and layout offset.
+        scroll_any = true
         if !scroll_on {
           scroll_on = true
           for z in 0..<k {
@@ -2341,6 +2722,7 @@ fn Ctx::sizes_faults_from_buf(
       }
       if stuck[i] {
         steady_flags[3] = true
+        scratch.any_stuck = true
       }
       if has_lifted && has_fid {
         match tree {
@@ -2373,6 +2755,12 @@ fn Ctx::sizes_faults_from_buf(
       c_right[i] = 1.0e9
       row_at[i] = 0.0
       col_at[i] = 0.0
+      if scroll_on {
+        scroll_x_at[i] = 0.0
+        scroll_y_at[i] = 0.0
+        held_x_at[i] = 0.0
+        held_y_at[i] = 0.0
+      }
       set_out[i] = -1.0
       in_row[i] = false
     }
@@ -2380,8 +2768,15 @@ fn Ctx::sizes_faults_from_buf(
     if has_placed && has_fid && tree is Some(tr) {
       placed_see(tr, fat, t_x[i] - col_at[i], ya[i] * t_y[i] + yb[i] - row_at[i], now)
     }
+    hangs[i] = hung
+    still[i] = held_stands && hung == hangs_scrolled &&
+    reused_ep[i] == was_ep && row_at[i] == was_row && col_at[i] == was_col &&
+    (!scroll_on ||
+      (scroll_x_at[i] == was_scroll_x && scroll_y_at[i] == was_scroll_y && held_x_at[i] == was_held_x && held_y_at[i] == was_held_y))
   }
-  scratch.scroll_on = scroll_on
+  scroll_on = scroll_any
+  scratch.scroll_on = scroll_any
+  scratch.scrolled = scroll_any
   if !puts_now.is_empty() {
     for si in 0..<puts_now.slot_len() {
       guard puts_now.slot_live(si) else { continue }
@@ -2496,22 +2891,39 @@ fn Ctx::sizes_faults_from_buf(
           if !on {
             put_now[i] = true
             steady_flags[0] = true
+            scratch.any_put = true
           }
         }
       }
     }
     Option::None => ()
   }
-  let has_particles = match tree {
-    Some(tr) => tr.has_particle_flights()
-    Option::None => false
-  }
   let px_val = if self.scale > 0.0 { 1.0 / self.scale } else { 0.0 }
   let reach_on = step_reach is Some(_)
   let holds_now = self.down || view_holds()
   let win_w = self.width
+  let frame = sizes_steady.frames
+  // (the frame after the last judged, nothing in it but what is drawn telling of a measure: one more sample of each)
+  let since = now - sizes_steady.judged
+  let calm = !resized && !holds_now && !hand_now && !has_particles && since >= 0.5 * period && since <= 2.5 * period
+  let mut met = 0
+  let mut all_rest = true
   for i in 0..<k {
-    if !t_draws_own[i] { continue }
+    if quick && still[i] {
+      // (as it rests, in a frame that tells nothing of it: not asked, told of it with the rest once it is)
+      let r = rest_at[i]
+      if r != rest_none && !resized &&
+      (r == rest_empty || (r == rest_shown && calm && !put_now[i]) || (r == rest_held && holds_now)) {
+        met = met + 1
+        continue
+      }
+    } else if !has_legacy {
+      rest_at[i] = rest_none
+    }
+    if !t_draws_own[i] {
+      if !has_legacy && seen_at[i] is Some(_) { seen_at[i] = Option::None }
+      continue
+    }
     let nkind = t_kind[i]
     let words = nkind == kind_text || nkind == kind_rich || nkind == kind_editor
     let p = t_parent[i]
@@ -2536,6 +2948,7 @@ fn Ctx::sizes_faults_from_buf(
       }
     }
     if !unique_idents && scratch.count_get(ident) != 1 {
+      if !has_legacy && seen_at[i] is Some(_) { seen_at[i] = Option::None }
       continue
     }
     let fat = t_fid_at[i]
@@ -2610,7 +3023,9 @@ fn Ctx::sizes_faults_from_buf(
     dmin(left0 + nw, c_right[i]) > dmax(left0, c_left[i]) &&
     left0 + nw > 0.0 &&
     left0 < win_w
-    let row_top = if !words && has_fid && p >= 0 && p < k && t_tree_rows[p] {
+    // (a list's row's own ground, measured from where its row stands: asked each frame)
+    let row_ground = !words && has_fid && p >= 0 && p < k && t_tree_rows[p]
+    let row_top = if row_ground {
       let holder_at = t_fid_at[p]
       if holder_at >= 0 &&
       (match tree {
@@ -2628,34 +3043,42 @@ fn Ctx::sizes_faults_from_buf(
     let row_left = if in_row_i { col_at[i] } else { 0.0 }
     let nbg = t_bg[i]
     let ntext = t_text[i]
-    let ns = match sizes_steady.seen.get(ident) {
-      Some(head) => {
-        let mut cur = head
-        let mut found : Option[SizesSeen] = Option::None
-        while true {
-          if cur.key_kind == nkind && cur.key_bg == nbg {
-            found = Some(cur)
-            break
-          }
-          match cur.next {
-            Some(nxt) => cur = nxt
-            Option::None => break
-          }
+    // (kept by its place where the last judged frame had the same there)
+    let here = if quick && t_same[i] != place_new { seen_at[i] } else { Option::None }
+    let ns = match here {
+      Some(e) => e
+      Option::None => sizes_steady.seen_of(ident, nkind, nbg, ntext)
+    }
+    if here is Option::None && !has_legacy { seen_at[i] = Some(ns) }
+    met = met + 1
+    if ns.rest != rest_none {
+      // (measured as it rests, though what holds it went, or its place is another in the frame: the same)
+      if quick && !resized && ns.reused == reused_ep[i] &&
+      (if ns.rest == rest_shown {
+        calm && shows && !put_now[i]
+      } else {
+        !shows || (holds_now && (ns.ever & ns.touched) == ns.touched)
+      }) &&
+      (!words || physical_equal(ns.text, ntext) || ns.text == ntext) &&
+      ns.as_it_rests(
+        boxed, in_row_i, bot0 - top0, top0 - row_top, nw, left0 - row_left, sx_at[i], sy_at[i],
+        if scroll_on { scroll_x_at[i] } else { 0.0 },
+        if scroll_on { scroll_y_at[i] } else { 0.0 },
+        if scroll_on { held_x_at[i] } else { 0.0 },
+        if scroll_on { held_y_at[i] } else { 0.0 },
+      ) {
+        rest_at[i] = if t_has_gd[i] || row_ground {
+          rest_none
+        } else if ns.rest == rest_shown {
+          rest_shown
+        } else if shows {
+          rest_held
+        } else {
+          rest_empty
         }
-        match found {
-          Some(s) => s
-          Option::None => {
-            let s = SizesSeen::new(nkind, nbg, ntext)
-            cur.next = Some(s)
-            s
-          }
-        }
+        continue
       }
-      Option::None => {
-        let s = SizesSeen::new(nkind, nbg, ntext)
-        sizes_steady.seen.set(ident, s)
-        s
-      }
+      ns.tell_rest(frame - 1)
     }
     ns.visit_seq = cur_visit_seq
     drawn_pos_x[i] = left0
@@ -2725,6 +3148,22 @@ fn Ctx::sizes_faults_from_buf(
       ns.turned_seq[5] = -1
       ns.first_unasked[5] = false
     }
+    if has_thumbs {
+      // (the round corner a scroll bar's thumb came to, its own or what holds it)
+      let mut clamp = (-1.0, false)
+      if tree is Some(tr) {
+        if has_fid {
+          clamp = tr.thumb_corner_clamp(view::NodeId::{ at: fat, gen: fgen })
+        }
+        if clamp.0 < 0.0 && p >= 0 && p < k && t_fid_at[p] >= 0 {
+          clamp = tr.thumb_corner_clamp(view::NodeId::{ at: t_fid_at[p], gen: t_fid_gen[p] })
+        }
+      }
+      let on = clamp.0 >= 0.0
+      clamp_at[i] = if on { clamp.0 } else { -1.0 }
+      clamp_across[i] = on && clamp.1
+      if on { scratch.any_clamp = true }
+    }
     if ns.aside != 0 && in_row_i && scroll_on && placed && !in_particle && al[i] > 0.05 &&
     nw > 0.0 && bot0 > top0 && !resized && !holds_now && !(hand_now && by_scroll[i]) && !put_now[i] {
       ns.check_start(i, now, period, px_val, shows, top0, bot0, left0, nw, row_top, row_left)
@@ -2746,6 +3185,29 @@ fn Ctx::sizes_faults_from_buf(
       sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_WIDTH, nw, in_row_i, shows, holds_now)
       sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
     }
+    if !has_legacy {
+      let r = ns.judged(now, cur_action_seq, frame)
+      if r == rest_none { all_rest = false }
+      rest_at[i] = if r == rest_none || t_has_gd[i] || row_ground {
+        rest_none
+      } else if r == rest_shown {
+        rest_shown
+      } else if !shows {
+        rest_empty
+      } else if holds_now {
+        rest_held
+      } else {
+        rest_none
+      }
+    }
+  }
+  scratch.alone = !has_legacy
+  scratch.met = met
+  scratch.all_rest = all_rest
+  if !has_legacy {
+    sizes_marks.v = sizes_marks.v + 1
+    scratch.mark = sizes_marks.v
+    tb.mark = sizes_marks.v
   }
   if !faults.is_empty() {
     let placed : collections::OrderedMap[(Int, Bool), Double] = collections::ordered_map_new_pair()
@@ -2829,7 +3291,6 @@ fn Ctx::sizes_faults_from_buf(
 /// The faults the frame just drawn (at `now`, the display's frames `period` apart) shows, each said once: whether it is
 /// along a row (measure_across), of whom, how.
 fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, String)] {
-  sizes_steady_replay_skipped()
   sizes_steady.steady_armed = false
   sizes_steady.ran = sizes_steady.ran + 1
   let out : Array[(Bool, String)] = []
@@ -2851,6 +3312,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   let cur_action_seq = rows_steady.action_seq
   let action_now = cur_action_seq != sizes_steady.action_seq
   sizes_steady.action_seq = cur_action_seq
+  sizes_steady.frame_judged(now)
   sizes_visit_seq.v = sizes_visit_seq.v + 1
   let cur_visit_seq = sizes_visit_seq.v
   let pure_tree_inert_ctx = self.count == 0 ||
@@ -2861,7 +3323,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   let tb = sizes_tree_buf
   match view_app.v {
     Some(tr) if pure_tree_inert_ctx && !old_whole.v && old_islands.is_empty() && !tree_nodes_scope.v.0 => {
-      let unique_idents = tb.fill_from_tree(tr, base_ctx_count, self)
+      let unique_idents = tb.fill_from_tree(tr, base_ctx_count, self, sizes_steady.scratch)
       self.sizes_faults_from_buf(tb, false, unique_idents, base_ctx_count, Some(tr), now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
     }
     _ =>
@@ -2872,9 +3334,28 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     })
   }
   sizes_steady.judged = now
-  let gone = sizes_steady.scratch.gone
-  let rehead = sizes_steady.scratch.rehead
-  let mut steady_ok = sizes_steady.skip_enabled &&
+  let scratch = sizes_steady.scratch
+  if scratch.alone {
+    // (each judged as it was met; those at rest not asked, told they were met only where some other was not)
+    if scratch.met != sizes_steady.entries {
+      for i in 0..<tb.len {
+        if scratch.seen_at[i] is Some(ns) { ns.visit_seq = cur_visit_seq }
+      }
+    }
+  } else {
+    scratch.met = 0
+    sizes_steady.seen.each(fn(_, head) {
+      let mut at = Some(head)
+      while at is Some(ns) {
+        if ns.visit_seq == cur_visit_seq {
+          scratch.met = scratch.met + 1
+          if ns.judged(now, cur_action_seq, sizes_steady.frames) == rest_none { scratch.all_rest = false }
+        }
+        at = ns.next
+      }
+    })
+  }
+  let steady_ok = sizes_steady.skip_enabled &&
   !resized &&
   !hand_now &&
   !action_now &&
@@ -2884,88 +3365,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   !steady_flags[3] &&
   !steady_flags[4] &&
   !steady_flags[5] &&
-  out.is_empty()
-  for si in 0..<sizes_steady.seen.slot_len() {
-    guard sizes_steady.seen.slot_live(si) else { continue }
-    let k = sizes_steady.seen.slot_key(si)
-    let head = sizes_steady.seen.slot_val(si)
-    let mut new_head : Option[SizesSeen] = Option::None
-    let mut prev : Option[SizesSeen] = Option::None
-    let mut cur_opt : Option[SizesSeen] = Some(head)
-    while cur_opt is Some(ns) {
-      let nxt = ns.next
-      if ns.visit_seq != cur_visit_seq {
-        steady_ok = false
-        // (seen no more)
-        if ns.aside != 0 {
-          for s in 0..<6 { room_aside_lapse(ns, s) }
-        }
-        match prev {
-          Some(p) => p.next = nxt
-          Option::None => ()
-        }
-      } else {
-        // (a measure not taken this frame is let go, as one never seen)
-        let mut any_visible = false
-        for s in 0..<6 {
-          if (ns.touched & (1 << s)) == 0 {
-            ns.reset_window(s)
-            ns.turned[s] = -1.0e9
-            ns.turned_seq[s] = -1
-            ns.first_unasked[s] = false
-          } else if steady_ok {
-            let slen = ns.seen_len[s]
-            if slen == 5 {
-              any_visible = true
-              let base = s * 5
-              let v0 = ns.seen_val[base]
-              if ns.first_unasked[s] ||
-              (ns.turned[s] > -1.0e8 && ns.turned_seq[s] >= cur_action_seq && now < ns.turned[s] + rows_turn_ms) ||
-              ns.seen_val[base + 1] != v0 ||
-              ns.seen_val[base + 2] != v0 ||
-              ns.seen_val[base + 3] != v0 ||
-              ns.seen_val[base + 4] != v0 ||
-              ns.seen_t1[base + 4] != now {
-                steady_ok = false
-              }
-            } else if slen != 0 || ns.first_unasked[s] {
-              steady_ok = false
-            }
-          }
-        }
-        if steady_ok {
-          if any_visible {
-            if ns.scale_at <= -1.0e8 ||
-            ns.scale_end != now ||
-            ns.scale_prev_x != ns.scale_now_x ||
-            ns.scale_prev_y != ns.scale_now_y {
-              steady_ok = false
-            }
-          } else if ns.scale_at > -1.0e8 {
-            steady_ok = false
-          }
-        }
-        if new_head is Option::None {
-          new_head = Some(ns)
-        }
-        prev = Some(ns)
-      }
-      cur_opt = nxt
-    }
-    match new_head {
-      Option::None => gone.push(k)
-      Some(nh) => if !physical_equal(nh, head) { rehead.push((k, nh)) }
-    }
-  }
-  for pair in rehead {
-    sizes_steady.seen.set(pair.0, pair.1)
-  }
-  for k in gone {
-    sizes_steady.seen.remove(k)
-  }
-  let had_pruned = !rehead.is_empty() || !gone.is_empty()
-  rehead.clear()
-  gone.clear()
+  out.is_empty() &&
+  scratch.all_rest
+  let had_pruned = scratch.met != sizes_steady.entries && sizes_steady.let_go_unmet(cur_visit_seq)
   if !rooms_aside.is_empty() {
     // Report the original stop first. Only the first fault for each
     // node and axis survives deduplication in sizes_steady_report.
@@ -3008,8 +3410,6 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         sizes_steady.sw_bindings_run = w.bindings_run
         sizes_steady.sw_passes = w.passes
         sizes_steady.sw_computes = w.computes
-        sizes_steady.skip_count = 0
-        sizes_steady.skip_head = 0
         sizes_steady.steady_armed = true
       }
       _ => ()

@@ -417,7 +417,31 @@ fn looks_seen(a : FixedArray[Float], n : Int, w : Double, h : Double, trim_occlu
 }
 
 ///|
-/// Bitwise fast-path equality for `n` packed instances (rejects NaN/Inf so the caller falls back to IEEE-754 `drawn_parted`).
+/// Where `a` and `b`, from `off` to `end`, first hold other bits: the first 64 bytes (from `off`) that do, or, where none
+/// do, where fewer than 64 are left. Read eight bytes at a time, asked once of the 64.
+unsafe fn bits_part_from(a : Ptr, b : Ptr, off : Int64, end : Int64) -> Int64 {
+  let mut o = off
+  while o + 64L <= end {
+    let d = (ptr_read_i64(a, o) ^ ptr_read_i64(b, o)) |
+    (ptr_read_i64(a, o + 8L) ^ ptr_read_i64(b, o + 8L)) |
+    (ptr_read_i64(a, o + 16L) ^ ptr_read_i64(b, o + 16L)) |
+    (ptr_read_i64(a, o + 24L) ^ ptr_read_i64(b, o + 24L)) |
+    (ptr_read_i64(a, o + 32L) ^ ptr_read_i64(b, o + 32L)) |
+    (ptr_read_i64(a, o + 40L) ^ ptr_read_i64(b, o + 40L)) |
+    (ptr_read_i64(a, o + 48L) ^ ptr_read_i64(b, o + 48L)) |
+    (ptr_read_i64(a, o + 56L) ^ ptr_read_i64(b, o + 56L))
+    if d != 0L {
+      break
+    }
+    o = o + 64L
+  }
+  o
+}
+
+///|
+/// Whether `n` packed instances hold the same bits in both. Two such draw the same whatever the numbers are: each is
+/// drawn_same as itself, one that is none (NaN) too, and what is seen of them (looks_seen_into) is worked out of those
+/// same bits. Where any bit differs the caller compares them number by number (drawn_parted).
 fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bool {
   let total = n * inst_size
   if total <= 0 {
@@ -428,42 +452,16 @@ fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bo
   }
   let pa = unsafe { fixed_array_data_ptr(a) }
   let pb = unsafe { fixed_array_data_ptr(b) }
-  let ex = 0x7F800000L
   let end = total.to_int64() * 4L
-  let mut off = 0L
-  while off + 32L <= end {
-    let a0 = unsafe { ptr_read_i64(pa, off) }
-    let a1 = unsafe { ptr_read_i64(pa, off + 8L) }
-    let a2 = unsafe { ptr_read_i64(pa, off + 16L) }
-    let a3 = unsafe { ptr_read_i64(pa, off + 24L) }
-    if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L ||
-    (a1 ^ unsafe { ptr_read_i64(pb, off + 8L) }) != 0L ||
-    (a2 ^ unsafe { ptr_read_i64(pb, off + 16L) }) != 0L ||
-    (a3 ^ unsafe { ptr_read_i64(pb, off + 24L) }) != 0L ||
-    (a0 & ex) == ex ||
-    ((a0 >> 32) & ex) == ex ||
-    (a1 & ex) == ex ||
-    ((a1 >> 32) & ex) == ex ||
-    (a2 & ex) == ex ||
-    ((a2 >> 32) & ex) == ex ||
-    (a3 & ex) == ex ||
-    ((a3 >> 32) & ex) == ex {
-      return false
-    }
-    off = off + 32L
+  let mut off = unsafe { bits_part_from(pa, pb, 0L, end) }
+  if off + 64L <= end {
+    return false
   }
-  while off + 8L <= end {
-    let a0 = unsafe { ptr_read_i64(pa, off) }
-    if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L || (a0 & ex) == ex || ((a0 >> 32) & ex) == ex {
+  while off < end {
+    if (unsafe { ptr_read_i32(pa, off) != ptr_read_i32(pb, off) }) {
       return false
     }
-    off = off + 8L
-  }
-  if off < end {
-    let a0 = unsafe { ptr_read_i32(pa, off) }
-    if a0 != (unsafe { ptr_read_i32(pb, off) }) || (a0 & 0x7F800000) == 0x7F800000 {
-      return false
-    }
+    off = off + 4L
   }
   true
 }
@@ -758,37 +756,19 @@ fn drawn_parted(a : FixedArray[Float], n : Int, b : FixedArray[Float], m : Int) 
   if total > 0 && a.length() >= total && b.length() >= total {
     let pa = unsafe { fixed_array_data_ptr(a) }
     let pb = unsafe { fixed_array_data_ptr(b) }
-    let ex = 0x7F800000L
     let end = total.to_int64() * 4L
-    let mut off = 0L
-    while off + 32L <= end {
-      let a0 = unsafe { ptr_read_i64(pa, off) }
-      let a1 = unsafe { ptr_read_i64(pa, off + 8L) }
-      let a2 = unsafe { ptr_read_i64(pa, off + 16L) }
-      let a3 = unsafe { ptr_read_i64(pa, off + 24L) }
-      if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L ||
-      (a1 ^ unsafe { ptr_read_i64(pb, off + 8L) }) != 0L ||
-      (a2 ^ unsafe { ptr_read_i64(pb, off + 16L) }) != 0L ||
-      (a3 ^ unsafe { ptr_read_i64(pb, off + 24L) }) != 0L ||
-      (a0 & ex) == ex ||
-      ((a0 >> 32) & ex) == ex ||
-      (a1 & ex) == ex ||
-      ((a1 >> 32) & ex) == ex ||
-      (a2 & ex) == ex ||
-      ((a2 >> 32) & ex) == ex ||
-      (a3 & ex) == ex ||
-      ((a3 >> 32) & ex) == ex {
-        let base_idx = (off >> 2).to_int()
-        for k in 0..<8 {
-          let p = base_idx + k
-          let av = a[p]
-          let bv = b[p]
-          if av != bv && !drawn_same(av, bv) {
-            return (p / inst_size, p % inst_size)
-          }
+    // (the same bits draw the same, those of a number that is none too: the numbers are looked at only where some differ)
+    let mut off = unsafe { bits_part_from(pa, pb, 0L, end) }
+    while off + 64L <= end {
+      let base_idx = (off >> 2).to_int()
+      for p in base_idx..<base_idx + 16 {
+        let av = a[p]
+        let bv = b[p]
+        if av != bv && !drawn_same(av, bv) {
+          return (p / inst_size, p % inst_size)
         }
       }
-      off = off + 32L
+      off = unsafe { bits_part_from(pa, pb, off + 64L, end) }
     }
     let mut idx = (off >> 2).to_int()
     while idx < total {

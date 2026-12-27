@@ -191,12 +191,12 @@ test "rows_steady: a window made anew keeps no row's frames or turns of another"
   if test_at_a_rate() {
     return
   }
-  rows_steady.seen.set("x/0", RowSeen::{ at: [(0.0, 0.0, 1.0)], seq: [rows_steady.action_seq] })
+  rows_steady.seen.set("x/0", RowSeen::{ at: [(0.0, 0.0, 1.0)], seq: [rows_steady.action_seq], met: 0 })
   rows_steady.turned.set("x/0", (0.0, rows_steady.action_seq))
   as_window(1, fn() {
     debug_assert(rows_steady.seen.get("x/0") is None, "a new window must not see another's rows")
     debug_assert(rows_steady.turned.get("x/0") is None, "a new window must not see another's turns")
-    rows_steady.seen.set("y/0", RowSeen::{ at: [], seq: [] })
+    rows_steady.seen.set("y/0", RowSeen::{ at: [], seq: [], met: 0 })
   })
   debug_assert(rows_steady.seen.get("x/0") is Some(_), "window 0 must keep its rows")
   debug_assert(rows_steady.seen.get("y/0") is None, "window 0 must not see window 1's rows")

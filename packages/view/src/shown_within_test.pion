@@ -25,15 +25,20 @@ test "some of a piece is within all that cuts it at once just where some way of 
     for a in 0..=steps {
       for b in 0..=steps {
         for c in 0..=steps {
+          // (where d has no part in it yet; a place as far out already as the best is no better, whatever cuts it after)
+          let last = bounds[2]
+          let last_x = q.0 + 12.0 * at(a) + last.goes.0 * at(c)
+          let last_y = q.1 + 12.0 * at(b) + last.goes.2 * at(c)
+          let last_out = dmax(0.0, out_of(last, last_x, last_y))
+          if last_out >= best { continue }
           for d in 0..=steps {
-            let mut x = q.0 + 12.0 * at(a)
-            let mut y = q.1 + 12.0 * at(b)
-            let mut out = 0.0
-            for let mut k = 2; k >= 0; k = k - 1 {
+            let mut x = last_x
+            let mut y = last_y
+            let mut out = last_out
+            for let mut k = 1; k >= 0 && out < best; k = k - 1 {
               let l = bounds[k]
-              let by = if k == 2 { at(c) } else { at(d) }
-              x += l.goes.0 * by
-              y += l.goes.2 * by
+              x += l.goes.0 * at(d)
+              y += l.goes.2 * at(d)
               out = dmax(out, out_of(l, x, y))
             }
             best = dmin(best, out)
@@ -52,13 +57,16 @@ test "some of a piece is within all that cuts it at once just where some way of 
 
 fn out_of(b : ReachBound, x : Double, y : Double) -> Double {
   let (x0, y0, x1, y1) = b.at
-  let mut out = dmax(dmax(x0 - x, x - x1), dmax(y0 - y, y - y1))
   let c = b.round
-  for k in [(x0 + c.0, y0 + c.0, -1.0, -1.0, c.0), (x1 - c.1, y0 + c.1, 1.0, -1.0, c.1), (x1 - c.2, y1 - c.2, 1.0, 1.0, c.2), (x0 + c.3, y1 - c.3, -1.0, 1.0, c.3)] {
-    let (dx, dy) = ((x - k.0) * k.2, (y - k.1) * k.3)
-    if dx > 0.0 && dy > 0.0 { out = dmax(out, (dx * dx + dy * dy).sqrt() - k.4) }
-  }
-  out
+  let edges = dmax(dmax(x0 - x, x - x1), dmax(y0 - y, y - y1))
+  let top = dmax(out_of_round(x0 + c.0 - x, y0 + c.0 - y, c.0), out_of_round(x - (x1 - c.1), y0 + c.1 - y, c.1))
+  let foot = dmax(out_of_round(x - (x1 - c.2), y - (y1 - c.2), c.2), out_of_round(x0 + c.3 - x, y - (y1 - c.3), c.3))
+  dmax(edges, dmax(top, foot))
+}
+
+/// How far out of a corner `r` round a place is, `dx` and `dy` past the middle of its round: in where it is not past it both ways.
+fn out_of_round(dx : Double, dy : Double, r : Double) -> Double {
+  if dx > 0.0 && dy > 0.0 { (dx * dx + dy * dy).sqrt() - r } else { -1.0e9 }
 }
 
 test "a corner is cut as round as it is, and a touch of it alone is no part of it" {

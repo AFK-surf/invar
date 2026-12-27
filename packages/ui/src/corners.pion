@@ -2231,10 +2231,35 @@ fn Ctx::corners_after_layout(self : Ctx) -> Unit {
 // moved to 00_init_order.pion: corners_look
 
 ///|
+/// Whether no node of the frame's own takes a corner from where it lies: none said `Inner`, `InnerOr` or `Around`, no
+/// box with a corner of its own (what corners_in_corners passes over), and no old view in the window's tree to carry
+/// back to where it is laid out (Ctx::with_old_laid). A page that is all tree: the pass then writes nothing of the
+/// frame's, with the tree's nodes as kept or as worked out anew.
+fn Ctx::corners_of_none(self : Ctx) -> Bool {
+  if !old_boxes.is_empty() || !self.inners.is_empty() || !self.arounds.is_empty() {
+    return false
+  }
+  for i in 0..<self.count {
+    let b = self.nodes[i]
+    // The Tester compares these fields even when no corner changes. A NaN still has to fail that comparison.
+    if b.x.is_nan() || b.y.is_nan() || b.radius.is_nan() || b.radii is Some(_) {
+      return false
+    }
+    if !(b.kind != kind_box || b.layer || b.radius < 0.5 || b.fw <= 0.0 || b.fh <= 0.0 || b.links is Some(_)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Ctx::corners_after_layout's work: with the window's tree's nodes as it keeps them (Ctx::with_tree_nodes `laid`), or
 /// each worked out anew (`fresh`).
 fn Ctx::corners_worked_out(self : Ctx, fresh~ : Bool) -> Unit {
   self.inner_faults.clear()
+  if self.corners_of_none() {
+    return
+  }
   // (among the window's tree's nodes where they are laid out, each old view's box held by the one it is drawn in: what
   // holds an old view's box a container of it as the corner rule finds it, Ctx::with_tree_nodes)
   self.with_tree_nodes(laid=true, fresh=fresh, fn() {

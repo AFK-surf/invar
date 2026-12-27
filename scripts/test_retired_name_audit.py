@@ -19,10 +19,12 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+# How the tests start it: test-invar-cli.sh hands them a wrapper that runs it from bytecode it keeps.
+INVAR_RUN = os.environ.get("INVAR_RUN") or os.path.join(HERE, "invar")
 
 
 def _load_cli():
-    loader = importlib.machinery.SourceFileLoader("invar_cli_retired_name", os.path.join(HERE, "invar"))
+    loader = importlib.machinery.SourceFileLoader("invar_cli_retired_name", INVAR_RUN)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
@@ -184,7 +186,7 @@ class RetiredAppKeys(unittest.TestCase):
 
     def run_cli_audit(self, target):
         r = subprocess.run(
-            [sys.executable, os.environ.get("INVAR_RUN") or os.path.join(HERE, "invar"), "audit", "--no-reactive", "--json", target],
+            [sys.executable, INVAR_RUN, "audit", "--no-reactive", "--json", target],
             capture_output=True,
             text=True,
         )

@@ -2612,6 +2612,7 @@ let rows_steady : RowsSteady = RowsSteady::{
   laids: collections::ordered_map_new(),
   tree_gens: collections::ordered_map_new(),
   anchors: collections::ordered_map_new(),
+  looks: 0,
 }
 
 // invar-process-global: process-wide shared runtime state
@@ -2988,9 +2989,10 @@ let sizes_steady : SizesSteady = SizesSteady::{
   sw_bindings_run: -1,
   sw_passes: -1,
   sw_computes: -1,
-  skip_ts: FixedArray::make(5, 0.0),
-  skip_count: 0,
-  skip_head: 0,
+  frames: 0,
+  frames_t: FixedArray::make(8, 0.0),
+  frames_seq: FixedArray::make(8, 0),
+  entries: 0,
   ran: 0,
   steady_skipped: 0,
   unheld_skipped: 0,

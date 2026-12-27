@@ -218,18 +218,20 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Python compiles a script it is given afresh on every start, which for scripts/invar is most of the start, and
 # this suite starts it dozens of times. INVAR_RUN runs that same file as the same `__main__`, only from bytecode Python
-# keeps under $TMP (checked against the source's time and size each time). Steps 1 and 10 start scripts/invar itself.
+# keeps under $TMP (checked against the source's time and size each time); loaded as a module it is that module.
+# INVAR_RUN_AS=<a copy of the file> runs it as that copy would run. Steps 1 and 10 start scripts/invar itself.
 export INVAR_RUN="$TMP/invar_run/invar"
 mkdir -p "$TMP/invar_run"
 cat > "$INVAR_RUN" <<PY
 #!/usr/bin/env python3
-import importlib.machinery, sys
-path = r"""$INVAR"""
-sys.argv[0], sys.path[0] = path, r"""$ROOT/scripts"""
+import importlib.machinery, os, sys
 kept, sys.pycache_prefix = sys.pycache_prefix, r"""$TMP/pycache"""
-code = importlib.machinery.SourceFileLoader("__main__", path).get_code("__main__")
+code = importlib.machinery.SourceFileLoader("__main__", r"""$INVAR""").get_code("__main__")
 sys.pycache_prefix = kept
-exec(code, {"__name__": "__main__", "__file__": path})
+__file__ = os.environ.pop("INVAR_RUN_AS", r"""$INVAR""")
+if __name__ == "__main__":
+    sys.argv[0], sys.path[0] = __file__, os.path.dirname(__file__)
+exec(code)
 PY
 chmod +x "$INVAR_RUN"
 "$INVAR_RUN" --help > /dev/null  # compile once, before the parallel groups start
@@ -400,7 +402,7 @@ assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override faile
 w, h, rgba = runpy.run_path(sys.argv[2])['decode_png_rgba'](p['file'])
 assert (w, h) == (195, 422) and any(min(ch) < max(ch) for ch in (rgba[i::4] for i in range(3))), 'expected rendered scene pixels'
 print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
-" "$shot_ok" "$INVAR"
+" "$shot_ok" "$INVAR_RUN"
 
     # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
     local shot_rel
@@ -853,9 +855,13 @@ import json, os, shutil, subprocess, sys, tempfile
 invar_cli, root = sys.argv[1], sys.argv[2]
 code = "INVAR_E017_RAW_GLES_INVALIDATE"
 
+def audit(cli, *args, cwd=None):
+    env = dict(os.environ, INVAR_RUN_AS=cli)
+    argv = [sys.executable, os.environ["INVAR_RUN"], "audit", "--no-reactive", "--json", *args]
+    return subprocess.run(argv, capture_output=True, text=True, cwd=cwd, env=env)
+
 def e017(cli, target=None, cwd=None):
-    argv = [sys.executable, cli, "audit", "--no-reactive", "--json"] + ([target] if target else [])
-    r = subprocess.run(argv, capture_output=True, text=True, cwd=cwd)
+    r = audit(cli, *([target] if target else []), cwd=cwd)
     d = json.loads(r.stdout)
     return r.returncode, sorted((x["file"], x["line"], x["severity"]) for x in d["diagnostics"] if x["code"] == code)
 
@@ -870,7 +876,7 @@ if precomputed_audit and os.path.isfile(precomputed_audit):
 else:
     # Step 3g checks the implicit root on its identical no-reactive CLI run.
     for target, cwd in ((root, None), (".", root)):
-        _, got = e017(os.environ["INVAR_RUN"], target, cwd)
+        _, got = e017(invar_cli, target, cwd)
         assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
 
 raw = "static void f(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"
@@ -892,9 +898,7 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["git", "add", "probe.txt"], cwd=rr, check=True)
 
     def checkout_hits(*args):
-        out = subprocess.run(
-            [sys.executable, "scripts/invar", "audit", "--no-reactive", "--json", *args],
-            cwd=rr, capture_output=True, text=True)
+        out = audit(os.path.join(rr, "scripts", "invar"), *args, cwd=rr)
         return {d["code"] for d in json.loads(out.stdout)["diagnostics"] if d["file"] == "probe.txt"}
 
     expected = {"INVAR_E025_RETIRED_NAME", "INVAR_W005_STALE_BRAND"}
@@ -905,7 +909,7 @@ with tempfile.TemporaryDirectory() as td:
     open(os.path.join(app, "pion.toml"), "w").write('[package]\nname = "app"\nversion = "0.1.0"\n')
     open(os.path.join(app, "packages", "host", "native", "other.c"), "w").write(raw)
     assert checkout_hits(app) == set()
-    _, got = e017(os.environ["INVAR_RUN"], app)
+    _, got = e017(invar_cli, app)
     assert got == [], f"external app audited for E017: {got}"
 
     ws = os.path.join(td, "ws")
@@ -913,7 +917,7 @@ with tempfile.TemporaryDirectory() as td:
     os.makedirs(native)
     gles = os.path.join(native, "gles_render.h")
     shutil.copyfile(os.path.join(root, "packages", "host", "native", "gles_render.h"), gles)
-    _, got = e017(os.environ["INVAR_RUN"], ws)
+    _, got = e017(invar_cli, ws)
     assert got == [], f"unexpected E017 on the helpers alone: {got}"
     n_gles = open(gles).read().count("\n")
     open(gles, "a").write(
@@ -943,7 +947,7 @@ with tempfile.TemporaryDirectory() as td:
         "glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0);\n"                      # 16 inside it: not reported
         "static void m(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"  # 17 reported (line kept after both)
     )
-    rc, got = e017(os.environ["INVAR_RUN"], ws)
+    rc, got = e017(invar_cli, ws)
     o = "packages/host/native/other_host.c"
     expected = sorted([
         ("packages/host/native/gles_render.h", n_gles + 3, "error"),
@@ -1028,7 +1032,7 @@ assert chk_reals == ws_members, (
     f'missing_from_toml={missing_from_toml} extra_in_toml={extra_in_toml}'
 )
 print('OK: pion.toml [workspace] members matches discover_workspace_pkgs(\"check\") (%d packages)' % len(ws_members))
-" "$INVAR"
+" "$INVAR_RUN"
   # A workspace run's failed assertion is told on stderr by the package's manifest name (`pion panic at
   # <name>/src/...`), not its directory: _filter_stderr_for_pkg must keep that line, and leave out another
   # package's panic and the GL logs around it.
@@ -1042,7 +1046,7 @@ err = 'invar: program rect made on the GL thread in 1.0 ms\\npion panic at film/
 got = mod._filter_stderr_for_pkg(err, os.path.join(mod.INVAR_ROOT, 'packages', 'lg_shots'), 'packages/lg_shots', pname='lg_shots')
 assert got == 'pion panic at lg_shots/src/x_test.pion:57: the sentinel failed', f'panic line not kept: {got!r}'
 print('OK: workspace test stderr keeps a package panic named by its manifest name')
-" "$INVAR"
+" "$INVAR_RUN"
 
   # A custom --html template keeps its own non-empty <title> unless a title is given (--title or boot.json's); the
   # package's name is written only where it has none, and the default template is filled as before.
@@ -1081,7 +1085,7 @@ with tempfile.TemporaryDirectory() as td:
     got = page(None)
     assert '<title>my_app — Invar</title>' in got, got[:400]
 print('OK: a custom --html template keeps its own <title> unless a title is given')
-" "$INVAR"
+" "$INVAR_RUN"
 
   wait_ready_file "${INVAR_CLI_WAIT_WS_CHECK_FILE:-}" "cli-wait-ws-check" "ws-check"
   if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
@@ -1189,7 +1193,7 @@ expected = (members - testable) | {'damage', 'jsx_app'}
 assert sorted(ex) == sorted(expected), f'wrong workspace exclusions: {ex!r}, expected {expected!r}'
 assert '--only-pkg' not in args, f'--exclude must stay one workspace call: {args!r}'
 print('OK: invar test --exclude forwards workspace excludes')
-" "$TMP/fake_pionc_ex_args.txt" "$INVAR"
+" "$TMP/fake_pionc_ex_args.txt" "$INVAR_RUN"
   # A test the one workspace call passed only when run again alone fails its package and the run, without a retry package
   # by package (step 6 has pionc's own report of such a test).
   RERUN_RC=0
@@ -1269,7 +1273,7 @@ clone_git() { git -C "$CLONE" -c user.name=t -c user.email=t@example.com -c comm
 new_app() {
   local from="$1/scripts/invar" to="$TMP/$2"
   shift 2
-  python3 "$from" new --template web-app --json "$@" "$to" >/dev/null
+  INVAR_RUN_AS="$from" "$INVAR_RUN" new --template web-app --json "$@" "$to" >/dev/null
 }
 new_refused() {
   if new_app "$CLONE" my_unpushed_app --git; then
@@ -2405,7 +2409,7 @@ PID_STEP11=$!
 set -euo pipefail
 SECONDS=0; trap 'cli_timing cli-step13 "$?"' EXIT
 echo "=== 13. invar docs (topics/catalog/design/symbols/search/misses) ==="
-python3 -B - "$INVAR" <<'PY'
+python3 -B - "$INVAR_RUN" <<'PY'
 import contextlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys
 
 invar_cli = sys.argv[1]

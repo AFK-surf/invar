@@ -76,25 +76,31 @@ struct RowsSteady {
   mut laids : collections::OrderedMap[Int, Double]
   mut tree_gens : collections::OrderedMap[Int, Int]
   mut anchors : collections::OrderedMap[String, (Double, Double, Double, Bool, Bool, Bool, Double, Bool, Double)]
+  mut looks : Int
 }
 
 ///|
 /// One row's last frames: where it stood (each frame's first time, its last position's time and that position, oldest
 /// first: rows_steady_fault's samples) and, beside each, how many things of its own the hand had done as it was taken
 /// (rows_steady_action's count): a turn back sampled before the hand last did one was the answer to what was asked
-/// before, not the one before this answer's.
+/// before, not the one before this answer's. And the look (`RowsSteady::looks`, each frame judged one) that last met it:
+/// one the look just made did not is gone.
 struct RowSeen {
   at : Array[(Double, Double, Double)]
   seq : Array[Int]
+  mut met : Int
 }
 
 ///|
-/// The row `key`'s frames, none yet where it was never seen.
+/// The row `key`'s frames, none yet where it was never seen, met by this look.
 fn rows_seen_of(key : String) -> RowSeen {
   match rows_steady.seen.get(key) {
-    Some(s) => s
+    Some(s) => {
+      s.met = rows_steady.looks
+      s
+    }
     Option::None => {
-      let s = RowSeen::{ at: [], seq: [] }
+      let s = RowSeen::{ at: [], seq: [], met: rows_steady.looks }
       rows_steady.seen.set(key, s)
       s
     }
@@ -106,7 +112,9 @@ fn rows_seen_of(key : String) -> RowSeen {
 fn RowSeen::forget(self : RowSeen, key : String) -> Unit {
   self.at.clear()
   self.seq.clear()
-  rows_steady.went.remove(key)
+  if !rows_steady.went.is_empty() {
+    rows_steady.went.remove(key)
+  }
 }
 
 ///|
@@ -139,6 +147,9 @@ fn RowSeen::sample(self : RowSeen, now : Double, y : Double, period : Double) ->
 /// answer to what was asked before and the next one this answer's first. A wheel's, a key's or a back gesture's moves
 /// go on as one doing: the turn before them still the one before.
 fn rows_steady_turned(key : String) -> Double {
+  if rows_steady.turned.is_empty() {
+    return -1.0e9
+  }
   match rows_steady.turned.get(key) {
     Some((at, seq)) =>
     if seq < rows_steady.action_seq {
@@ -214,7 +225,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
 /// said once: by whose row, how, when.
 fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[String] {
   let out : Array[String] = []
-  let here : collections::OrderedSet[String] = collections::ordered_set_new()
+  rows_steady.looks = rows_steady.looks + 1
   // (the window made another size, or words by the system's setting, since the last frame: what each list's rows are
   // laid out at for it is there at once, none of it a row's move; from this frame on anew, what was found kept)
   let words = signals::untracked(font_scale)
@@ -278,7 +289,6 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
     while r >= 0 {
       let n = self.nodes[r]
       let key = "\{ln.id}/" + (if n.item >= 0 && n.item < keys.length() { keys[n.item] } else { "#\{n.item}" })
-      here.insert(key)
       let y = n.y - ln.y
       // (only what shows: a row wholly out of the list's view, or with nothing in it, jolts no one)
       let shows = y + n.fh > 0.0 && y < view && n.first >= 0
@@ -428,10 +438,10 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
         rows_steady.anchors.set(list_key, (tl.start, tl.end, tl.reach, tl.at_foot, tl.follows_foot, tl.from_end, tl.scrolled, moving_now, follow_from))
         let set_out = if follow_from > tl.set_out { follow_from } else { tl.set_out }
         let mut said = false
+        let row_key = list_key + "/#"
         for row in tl.rows {
           let (num, y, _h, shows, anew, faint) = row
-          let key = "t\{tl.id}.\{tl.gen}/#\{num}"
-          here.insert(key)
+          let key = row_key + num.to_string()
           let rec = rows_seen_of(key)
           let seen = rec.at
           if held_by != 0.0 {
@@ -489,8 +499,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
   let gone : Array[String] = []
   for i in 0..<rows_steady.seen.slot_len() {
     guard rows_steady.seen.slot_live(i) else { continue }
-    let k = rows_steady.seen.slot_key(i)
-    if !here.contains(k) { gone.push(k) }
+    if rows_steady.seen.slot_val(i).met != rows_steady.looks { gone.push(rows_steady.seen.slot_key(i)) }
   }
   for k in gone {
     rows_steady.seen.remove(k)
@@ -540,6 +549,9 @@ fn rows_steady_action() -> Unit {
 /// A row drawn in even one of them is said as before.
 fn rows_steady_return(key : String, now : Double, d : Double, period : Double, left~ : Bool, faint~ : Bool) -> Option[String] {
   if d.abs() < 0.25 {
+    if rows_steady.went.is_empty() {
+      return Option::None
+    }
     // (standing on its way back: a frame of it all the same)
     match rows_steady.went.get(key) {
       Some((w, far, at, back, from, was_left, false)) if back > 0.0 && !faint =>
