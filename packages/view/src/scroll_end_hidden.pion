@@ -1,0 +1,256 @@
+// A scroller whose end can never be brought into sight: Tree::scroll_faults' third fault. In a column with fixed
+// siblings, a `show` / `pick` / `each` branch is a box of its own, as tall as the whole column's inside, not as what the
+// siblings leave of it: a scroller that fills it stands past the foot of what cuts it by the siblings' height. It
+// scrolls, so nothing looks wrong till its end: the last of what it holds stays out of sight however far it is scrolled.
+//
+// Every default audit holds a page to it, so it is said only where it is sure: of what is drawn, where it is drawn, as
+// that comes to stand with the scroller at its end. Room at the end (a padding, a margin, an empty box) is no loss.
+
+import "collections"
+import "flex"
+
+///|
+/// A scroller whose end never shows (Tree::scroll_end_hidden), in its own points: how far it goes on past what cuts it,
+/// how much of what it holds is lost there (less, where it ends with room), and what cuts it (-1 the window).
+struct EndHidden {
+  past : Double
+  lost : Double
+  by : Int
+}
+
+///|
+/// Whether the last of what scroller `at`, scrolled by `s`, holds stays out of sight with it scrolled to its end. None
+/// where it shows, and where that is not to be told as things stand:
+/// - nothing of the scroller shows;
+/// - it is not at its end, and how things stand there is not known yet (Tree::from_its_end);
+/// - what cuts it is round something that may move (Tree::may_move), or cuts it so for now only (Tree::cut_changes);
+/// - anything is on its way in or out: the room that takes pushes on what is beside it.
+fn Tree::scroll_end_hidden(self : Tree, at : Int, s : Scroll) -> Option[EndHidden] {
+  let n = self.nodes[at]
+  let side = self.scroll_side(at)
+  guard self.node_visible(at, allow_self_alpha_zero=false, pad=0.0) &&
+  !self.in_unseen_group(NodeId::{ at, gen: n.gen() }) &&
+  self.from_its_end(at, side, s) is Some(to_go) else {
+    return Option::None
+  }
+  let (start, end_, big) = self.drawn_along(at, side)
+  let (cut, by) = self.scroll_cut(at, side, start, end_)
+  // (nothing cuts it short of its end: what it holds need not be gone through)
+  guard end_ - cut > 0.5 else { return Option::None }
+  let lost = self.draws_to(n.scroll_held(), side, end_ + to_go, held=true) - to_go - cut
+  if lost > 0.5 && !self.room_changes() {
+    Some(EndHidden::{ past: (end_ - cut) / big, lost: lost / big, by })
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The way scroller `at` goes: 0 down, 1 to the right, 2 to the left (a row that runs right to left).
+fn Tree::scroll_side(self : Tree, at : Int) -> Int {
+  if !self.nodes[at].interact.motion.scroll_across() { 0 } else if self.dir_rtl_at(at) { 2 } else { 1 }
+}
+
+///|
+/// Where `box` (left, top, right, foot) starts and ends going `side` (Tree::scroll_side): an end further on is more.
+fn along(side : Int, box : (Double, Double, Double, Double)) -> (Double, Double) {
+  if side == 0 { (box.1, box.3) } else if side == 1 { (box.0, box.2) } else { (0.0 - box.2, 0.0 - box.0) }
+}
+
+///|
+/// Where node `i`'s box, drawn, starts and ends going `side`, and how big it is drawn.
+fn Tree::drawn_along(self : Tree, i : Int, side : Int) -> (Double, Double, Double) {
+  let f = self.nodes[i].flex
+  let (x, y, _, big) = self.projected(i, drawn=true)
+  let (start, end_) = along(side, (x, y, x + f.width * big, y + f.height * big))
+  (start, end_, big)
+}
+
+///|
+/// How much further on, going `side`, what scroller `at` holds is drawn now than with it scrolled to its end, `s` as far
+/// as it goes. None short of that end where how things stand there is not known yet: something follows how far it is
+/// scrolled (it may move the scroller, or give it more room, as it goes), or it makes its rows as they come (how tall
+/// they are is a guess till then).
+fn Tree::from_its_end(self : Tree, at : Int, side : Int, s : Scroll) -> Option[Double] {
+  let held = self.nodes[at].scroll_held()
+  let h = self.nodes[held].flex
+  let (x, y, _, big) = self.projected(at)
+  let (hx, hy, _, _) = self.projected(held)
+  let (dx, dy) = (hx - x - h.left * big, hy - y - h.top * big)
+  let on = s.most() * big + (if side == 0 { dy } else if side == 1 { dx } else { 0.0 - dx })
+  if on > 0.5 && (s.followed || s.shared || s.whole is Some(_)) { Option::None } else { Some(on) }
+}
+
+///|
+/// How far on, going `side`, what is round scroller `at` (from `start` to `end_`) lets it show, no further than its end,
+/// and what cuts it there (-1 the window). Looked for up to the first that may move: what is round that may cut it for
+/// now only. So may what is round one whose move is over (View::moved_by), brought on again (a sheet laid out low, a
+/// strip of pages), but where all of that one shows, and most of the scroller. An outer scroller cuts it as far on as
+/// that one can still bring it (one that runs the other way is taken to bring it further than it can: at most a fault
+/// not said).
+fn Tree::scroll_cut(self : Tree, at : Int, side : Int, start : Double, end_ : Double) -> (Double, Int) {
+  let mut cut = end_
+  let mut by = -1
+  let mut on = 0.0
+  // (short of this it may be cut for now only)
+  let mut least = -1.0e9
+  let mut stands = true
+  let mut i = at
+  while stands && i >= 0 {
+    if i != at && collections::ordered_map_get_mapkey(self.scrolls_at, i) is Some(o) && o.across == (side != 0) {
+      guard self.from_its_end(i, side, o) is Some(more) else { return (cut, by) }
+      on = on + more
+    }
+    if self.nodes[i].look.clips() && !self.cut_changes(i) {
+      let to = self.cut_at(i, side) + on
+      guard to >= least else { return (cut, by) }
+      if to < cut {
+        cut = to
+        by = i
+      }
+    }
+    if self.nodes[i].interact.motion.moved_by is Some(_) {
+      least = dmax(least, dmax(self.drawn_along(i, side).1 - 0.5, (start + end_) / 2.0))
+    }
+    stands = !self.may_move(i)
+    i = self.nodes[i].parent()
+  }
+  let window = along(side, (0.0, 0.0, self.last_w, self.last_h)).1 + on
+  if stands && window >= least && window < cut { (window, -1) } else { (cut, by) }
+}
+
+///|
+/// Where node `i`, which clips, cuts what it holds, going `side`.
+fn Tree::cut_at(self : Tree, i : Int, side : Int) -> Double {
+  along(side, self.clip_at(i, (-1.0e9, -1.0e9, 1.0e9, 1.0e9), true)).1
+}
+
+///|
+/// Whether something draws node `i` elsewhere than it is laid out, or may as it goes: a sheet, a strip of pages (the
+/// first shown, the next peeking in), what goes beside another. One whose move is over, in its place, stands
+/// (Tree::scroll_cut says what that is worth; when it is over is read as Tree::draws_to does). What a scroller holds is
+/// where it is scrolled to: its offset is the scroller's own.
+fn Tree::may_move(self : Tree, i : Int) -> Bool {
+  let n = self.nodes[i]
+  let m = n.interact.motion
+  let bound = fn(prop : Prop) { n.prop_is_live_bound(prop.ord()) }
+  let (_, down, across, _, _) = self.drawn_elsewhere(i)
+  let held = n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == i
+  (!held && (bound(Prop::Offset) || down || across)) ||
+  bound(Prop::Shift) ||
+  bound(Prop::Scale) ||
+  bound(Prop::DrawnOff) ||
+  (m.moved_by is Some(moves) && (moves.end > self.clock.untracked() || m.moved != (0.0, 0.0))) ||
+  m.lift is Some(_) ||
+  n.interact.input.extra.beside is Some(_)
+}
+
+///|
+/// Whether something that changes has node `i` cut what it holds elsewhere than at its box (a panel open so far, a
+/// flip). What is said once is how it stands.
+fn Tree::cut_changes(self : Tree, i : Int) -> Bool {
+  let n = self.nodes[i]
+  let bound = fn(prop : Prop) { n.prop_is_live_bound(prop.ord()) }
+  let g = self.ground_drawn_unsettled(i, n)
+  (g.reshaped() && (bound(Prop::GroundDrawn) || g != n.look.extra_part.xform.ground_drawn)) ||
+  (bound(Prop::CutAcross) && self.cut_across_of(NodeId::{ at: i, gen: n.gen() }) is Some(_))
+}
+
+///|
+/// Whether anything is on its way in or out.
+fn Tree::room_changes(self : Tree) -> Bool {
+  for d in self.timeline {
+    if d is .Leaves(_, _) {
+      return true
+    }
+  }
+  self.comes_end_in(0) > self.clock.untracked()
+}
+
+///|
+/// What draws nothing reaches this far (Tree::draws_to).
+let draws_nothing : Double = -1.0e9
+
+///|
+/// How far on, going `side` and no further than `most`, node `i` and what it holds draw as they stand now. A box is as
+/// long as what is drawn in it: past that its ground is room, as all of a scroller's own box is (`held`). Left out is
+/// what lies over the rest (View::over), is not seen, or does not stand where it comes to: on a way of its own. A move's
+/// end is read as it was last answered, never asked here: `ends` is given a laid-out size alone (View::moved_by), and is
+/// the app's to follow.
+fn Tree::draws_to(self : Tree, i : Int, side : Int, most : Double, held~ : Bool = false) -> Double {
+  let n = self.nodes[i]
+  let m = n.interact.motion
+  let now = self.clock.untracked()
+  if n.flex.style.position() == flex::PositionType::Absolute ||
+  n.draw_flag(node_spare_hidden) ||
+  n.look.alpha <= unseen_alpha ||
+  n.look.extra_part.group_alpha <= unseen_alpha ||
+  (m.moved_by is Some(moves) && moves.end > now) ||
+  m.lift is Some(_) ||
+  self.carried_active_at(i, now) {
+    return draws_nothing
+  }
+  let most = if n.look.clips() { dmin(most, self.cut_at(i, side)) } else { most }
+  let mut to = draws_nothing
+  for k in 0..<self.kid_count(i) {
+    to = dmax(to, self.draws_to(self.kid_at(i, k), side, most))
+  }
+  if to > draws_nothing {
+    return to
+  }
+  let (x, y, _, big) = self.projected(i, drawn=true)
+  let at = along(side, (x, y, x, y)).1
+  let start = at + along(side, (0.0, 0.0, n.flex.width, n.flex.height)).0 * big
+  let end_ = dmin(at + self.draws_own_to(i, side, ground=!held) * big, most)
+  // (a hairline is no loss)
+  if end_ - start >= 2.0 { end_ } else { draws_nothing }
+}
+
+///|
+/// How far on, going `side`, node `i` is sure to draw something of its own, in its points from its top left: its ground,
+/// its words. Left out is what may end short of its box: a drawing, an image shown whole in it, anything it draws turned.
+fn Tree::draws_own_to(self : Tree, i : Int, side : Int, ground~ : Bool) -> Double {
+  let n = self.nodes[i]
+  let l = n.look
+  let e = l.extra_part
+  let mut to = draws_nothing
+  guard e.xform.turn == 0.0 else { return to }
+  let (w, h) = (n.flex.width, n.flex.height)
+  let image = e.rare.image_part
+  if ground &&
+  ((l.ground & 0xFFL) != 0L ||
+    (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
+    e.glass is Some(_) ||
+    (image.image is Some(_) && !image.image_contain)) {
+    let g = self.ground_drawn_unsettled(i, n)
+    to = along(side, (g.dx, g.dy, g.dx + w + g.dw, g.dy + h + g.dh)).1
+  }
+  if text_has_non_blank(n.words) {
+    let (pl, pt, pr, pb, middle) = self.words_frame(NodeId::{ at: i, gen: n.gen() })
+    let (cw, ch) = (dmax(w - pl - pr, 0.0), dmax(h - pt - pb, 0.0))
+    let (mw, mh) = n.flex.call_measure(cw, flex::MeasureMode::AtMost, ch, flex::MeasureMode::AtMost)
+    let over = dmax(ch - mh, 0.0)
+    // (letters end over the foot of their line: by half of what it is taller than they are, and about a quarter of
+    // their size)
+    let size = l.words_look.size
+    let under = ((dmax(l.words_look.line, size) - size) / 2.0 + size / 4.0) * self.words_scale_at(i)
+    let foot = pt + ch - (if middle { over / 2.0 } else { over }) - under
+    // (across, as far as they are sure to go whichever side they stand at)
+    to = dmax(to, along(side, (w - pr - mw, pt, pl + mw, foot)).1)
+  }
+  to
+}
+
+///|
+/// The line Tree::scroll_faults says of a scroller `at` whose end never shows.
+fn Tree::scroll_end_said(self : Tree, at : Int, h : EndHidden) -> String {
+  let named = fn(i : Int) {
+    let (made, _) = self.source_of(NodeId::{ at: i, gen: self.nodes[i].gen() })
+    if made == "" { "node \{i}" } else { "node \{i} (\{made})" }
+  }
+  let points = fn(v : Double) { (v * 100.0).round() / 100.0 }
+  let side = self.scroll_side(at)
+  let end_ = if side == 0 { "foot" } else if side == 1 { "right end" } else { "left end" }
+  let what = if h.by < 0 { "the window" } else { "\{named(h.by)}, which clips it" }
+  "\{if side == 0 { "vertical" } else { "horizontal" }} scroller at \{named(at)} ends \{points(h.past)} past the \{end_} of \{what}: the last \{points(h.lost)} of what it holds never shows, however far it is scrolled; bound it to the room its siblings leave: .fill() on each box between them, a show/pick/each branch's own among them (or contents=true there: no box)"
+}

@@ -1,0 +1,51 @@
+import "paint"
+import "view"
+
+///|
+/// What the corner rule says of a list scrolled by `by`: a card 26 round with a picture in it, 10 in from its top and
+/// its sides and `round` round, and in the picture a row 10 round, 12 in from its sides and its foot.
+fn cscrolled_faults(by : Double, round : Double) -> Array[String] {
+  let theme = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [42.0, 26.0, 18.0, 10.0],
+      corner_fit: Some(paint::CornerFit::{ least: 10.0, most: 42.0, near: 4.0, far: 42.0 }),
+    }
+  }
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(300.0).clips(true)
+      scroll_box(panel, fn(s : view::View) {
+        s.box(fn(card : view::View) {
+          card.height(160.0).rigid().radius(26.0).ground(rgba(255, 255, 255, 255)).padding((10.0, 10.0, 10.0, 0.0))
+          card.box(fn(picture : view::View) {
+            picture.height(96.0).rigid().radius(round).ground(rgba(230, 230, 236, 255)).padding((12.0, 52.0, 12.0, 12.0))
+            picture.box(fn(row : view::View) { row.height(32.0).rigid().radius(10.0).ground(rgba(255, 255, 255, 255)) }) |> ignore
+          }) |> ignore
+        }) |> ignore
+        s.box(fn(rest : view::View) { rest.height(600.0).rigid() }) |> ignore
+      }, scroll=sc) |> ignore
+    }) |> ignore
+  }, w=420.0, h=420.0, theme=theme, corners_held=false)
+  t.frame()
+  sc.put(by)
+  t.draw()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+///|
+test "corners: a picture as round as its card makes it is so with the card's top scrolled off" {
+  for by in [0.0, 5.0, 15.0, 40.0, 60.0] {
+    let faults = cscrolled_faults(by, 16.0)
+    if faults != [] { panic("scrolled by \{by}: \{faults.join(" | ")}") }
+    // (round by itself, not by the card: said wherever it is scrolled to)
+    let own = cscrolled_faults(by, 14.0)
+    let mut said = false
+    for f in own { if f.contains("(corner 14): something lies in its bottom") { said = true } }
+    if !said { panic("round by itself, scrolled by \{by}: \{own.join(" | ")}") }
+  }
+}

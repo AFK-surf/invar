@@ -2135,7 +2135,7 @@ fn Ctx::follows_corner(self : Ctx, ct : Container, k : Int, grounds : collection
 /// concentric with it there (a panel 6 in from the window's corner, as round as the window's less that): its corner
 /// the outer one's, not one of the ladder's to keep. One past the window's side there (a pane beside the one in use,
 /// which comes over whole into the window's side) by how far it stands from the window's top and foot, where it will
-/// be in that corner.
+/// be in that corner. Seen there or not: a picture in a card is as round for it with the card scrolled past the top.
 fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : collections::OrderedMap[Int, Int]) -> Bool {
   if self.window_container(p) {
     return true
@@ -2143,7 +2143,7 @@ fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : c
   match self.corner_container(p, grounds) {
     Some(ct) => {
       let rq = self.container_r(ct, k)
-      match self.corner_inset_at(p, ct.node, k, rq) {
+      match self.corner_inset_at(p, ct.node, k, rq, seen=false) {
         Some(e) => (ra - dmax(paint::concentric(rq, e), dmin(self.ladder_least(), rq))).abs() <= 0.5
         Option::None => {
           let a = self.nodes[ct.node]
@@ -2517,8 +2517,8 @@ fn Ctx::corners_in_corners(self : Ctx, grounds : collections::OrderedMap[Int, In
 ///|
 /// How far box `i` stands from the two edges of container `p`'s corner `k` (`ra` round), where it lies in it (nearer
 /// to both than `ra`, not past either; not where a cut between them bounds it: cut_round_at) as far from both; None
-/// when it lies in none, or not as far from each.
-fn Ctx::corner_inset_at(self : Ctx, i : Int, p : Int, k : Int, ra : Double) -> Option[Double] {
+/// when it lies in none, or not as far from each; nor, `seen` asked, where it is cut off there (corner_cut_off).
+fn Ctx::corner_inset_at(self : Ctx, i : Int, p : Int, k : Int, ra : Double, seen~ : Bool = true) -> Option[Double] {
   let a = self.nodes[p]
   let b = self.nodes[i]
   let l = b.x - a.x
@@ -2526,7 +2526,7 @@ fn Ctx::corner_inset_at(self : Ctx, i : Int, p : Int, k : Int, ra : Double) -> O
   let r = a.x + a.fw - (b.x + b.fw)
   let d = a.y + a.fh - (b.y + b.fh)
   match corner_lies_in(k, l, t, r, d, ra) {
-    Some(v) if !self.cut_round_at(i, p, k) && !self.corner_cut_off(i, k) => Some(v)
+    Some(v) if !self.cut_round_at(i, p, k) && !(seen && self.corner_cut_off(i, k)) => Some(v)
     _ => Option::None
   }
 }

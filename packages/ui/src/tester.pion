@@ -5671,9 +5671,36 @@ fn Ctx::held_corner_faults(self : Ctx) -> Array[String] {
 /// Every list and scroller the last frame drew (an old view's, a node of the window's tree's that scrolls: the page's
 /// own, View::scrolls_window) scrolled to its end by a wheel over its middle, then a move's time run: what each screen
 /// shows at its end, for the rules held at rest (a card last in a panel ending in its foot corners: corner_faults).
-/// How many it scrolled.
+/// A page's list counts the rows it has not made at a guess: come there, they may put its end further on, so all are
+/// wheeled again while one that went on is short of its end still. How many it scrolled.
 pub fn Tester::scroll_all_to_end(self : Tester) -> Int {
   self.reads_own()
+  let lists = fn() {
+    match view_tree() {
+      Some(tree) => tree.lists_reckoned()
+      Option::None => []
+    }
+  }
+  let mut was = lists()
+  let n = self.wheel_all_to_end()
+  // (those of a list that brings in more at its end have none: no longer than this)
+  for _ in 0..<8 {
+    let now = lists()
+    let mut short = now.length() != was.length()
+    for i in 0..<collections::int_min(now.length(), was.length()) {
+      let (whole, shown, at, _) = now[i]
+      if at != was[i].2 && whole - shown - at > 0.5 { short = true }
+    }
+    guard short else { break }
+    was = now
+    self.wheel_all_to_end() |> ignore
+  }
+  n
+}
+
+///|
+/// Tester::scroll_all_to_end's one wheel over each.
+fn Tester::wheel_all_to_end(self : Tester) -> Int {
   let c = g()
   let at : Array[(Double, Double)] = c.with_tree_nodes(fn() {
     let out = []
