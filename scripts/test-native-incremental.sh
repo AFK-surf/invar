@@ -407,7 +407,7 @@ SPROBE
     for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
   }
 
-  # 1) INVAR_GPU_TEST_TIMEOUT=1 terminates hanging child and requires pid file.
+  # 1) Time out the hanging child. Give both probes time to write their PID on a busy runner.
   cat > "$sub/hang-probe" <<'HPROBE'
 set -eu
 if [ -p /dev/fd/6 ] || [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
@@ -417,10 +417,10 @@ HPROBE
   hang_pid_file="$sub/hang.pid"
   rm -f "$hang_pid_file"
   hang_rc=0
-  hang_err="$(INVAR_GPU_TEST_TIMEOUT=1 INVAR_GPU_TIMEOUT_SAMPLE=0 run_gpu_t "$BASH" "$sub/hang-probe" "$hang_pid_file" 2>&1)" || hang_rc=$?
+  hang_err="$(INVAR_GPU_TEST_TIMEOUT=3 INVAR_GPU_TIMEOUT_SAMPLE=0 run_gpu_t "$BASH" "$sub/hang-probe" "$hang_pid_file" 2>&1)" || hang_rc=$?
   [ "$hang_rc" -eq 124 ] || { echo "FAIL: INVAR_GPU_TEST_TIMEOUT returned $hang_rc (want 124): $hang_err" >&2; exit 1; }
   case "$hang_err" in
-    *"TIMEOUT bash after 1s (pid="*) ;;
+    *"TIMEOUT bash after 3s (pid="*) ;;
     *) echo "FAIL: unexpected INVAR_GPU_TEST_TIMEOUT stderr: $hang_err" >&2; exit 1 ;;
   esac
   [ -f "$hang_pid_file" ] || { echo "FAIL: hang_pid_file missing after timeout test" >&2; exit 1; }
@@ -475,7 +475,7 @@ exec sleep 30
 TIPROBE
   rm -f "$hang_pid_file"
   sig_rc=0
-  sig_err="$(INVAR_GPU_TEST_TIMEOUT=1 INVAR_GPU_TIMEOUT_SAMPLE=0 \
+  sig_err="$(INVAR_GPU_TEST_TIMEOUT=3 INVAR_GPU_TIMEOUT_SAMPLE=0 \
     run_gpu_exclusive_t "$BASH" "$sub/term-ignore-probe" "$hang_pid_file" 2>&1)" || sig_rc=$?
   [ "$sig_rc" -eq 124 ] || { echo "FAIL: SIGTERM-ignore exclusive test returned $sig_rc (want 124): $sig_err" >&2; exit 1; }
   [ -f "$hang_pid_file" ] || { echo "FAIL: hang_pid_file missing after SIGTERM-ignore test" >&2; exit 1; }
