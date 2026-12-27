@@ -2043,7 +2043,7 @@ test "gives_down: opens updated before first layout or from closed 0 does not in
 }
 
 ///|
-test "gives_down: by_room removing last list re-lays out same frame and unrelated column stays at 2 layouts" {
+test "gives_down: by_room removing last list re-lays out same frame and unrelated column stays at most 4 layouts" {
   // Removing last list via by_room updates immediately (both frame() and laid_place_now()) with clean root
   for read_now in [false, true] {
     let width = signals::signal(400.0)
@@ -2622,4 +2622,132 @@ test "gives_down: oscillating by_room recreating keeps=false branches terminates
     "keeps=false oscillation: made=\{made.v} laids=\{tree.laids - before} due=\{tree.layout_due} queued=\{tree.room_changed.length()}",
   )
   tree.dispose()
+}
+
+///|
+test "gives_down: closing or switching out last list inside by_room still corrects outer height same frame" {
+  // Closing list (goes=true) and outside measured_height_of sample inside by_room (direct and nested Room::tall)
+  for indirect in [false, true] {
+    let seen = GvdSeen::new()
+    let k = signals::signal(0.9)
+    let tree = Tree::new(fn(root : View) {
+      let make = fn(parent : View) {
+        let hdr = parent.by_room(fn(x : View, r : Room) {
+          seen.set("title", x.box(fn(t : View) {
+            t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
+          }))
+          x.box(fn(b : View) {
+            b.height(100.0).rigid().clips(true)
+            gvd_block(b, 20.0)
+            seen.set("open", b.box(fn(o : View) {
+              o.opens(fn() { Some(k.get()) }).clips(true)
+              gvd_list(o, seen, "list", 8)
+            }))
+          }) |> ignore
+        })
+        seen.set("hdr", hdr)
+        hdr
+      }
+      if indirect {
+        root.by_room(fn(outer : View, r : Room) {
+          let hdr = make(outer)
+          seen.set("copy", outer.box(fn(b : View) {
+            b.height(fn() { Some(r.tall(hdr)) }).rigid().ground(gvd_ink) |> ignore
+          }))
+        }) |> ignore
+      } else {
+        make(root) |> ignore
+      }
+      seen.set("after", root.box(fn(v : View) { v.height(50.0).rigid().ground(gvd_ink) |> ignore }))
+    })
+    tree.frame(360.0, 600.0, now=0.0)
+    tree.event(16.0, fn() { k.set(0.8) })
+    if seen.view("hdr") is Some(t) && t.live() is Some(n) {
+      let sample = tree.measured_height_of(n.flex, 180.0)
+      gvd_check(gvd_near(sample, 230.0), "indirect=\{indirect} outside sample=\{sample}")
+    }
+    tree.frame(360.0, 600.0, now=16.0)
+    tree.frame(180.0, 600.0, now=32.0)
+    let after_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
+    gvd_check(
+      gvd_near(seen.tall("hdr"), 230.0) &&
+      gvd_near(after_y, if indirect { 460.0 } else { 230.0 }) &&
+      (!indirect || gvd_near(seen.tall("copy"), 230.0)) &&
+      gvd_near(seen.tall("open"), 64.0) &&
+      !tree.layout_due,
+      "closing narrow indirect=\{indirect}: hdr=\{seen.tall("hdr")} copy=\{seen.tall("copy")} y=\{after_y} open=\{seen.tall("open")} due=\{tree.layout_due}",
+    )
+    tree.frame(360.0, 600.0, now=48.0)
+    let back_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
+    gvd_check(
+      gvd_near(seen.tall("hdr"), 130.0) && gvd_near(back_y, if indirect { 260.0 } else { 130.0 }),
+      "closing back wide indirect=\{indirect}: hdr=\{seen.tall("hdr")} y=\{back_y}",
+    )
+    tree.dispose()
+  }
+  // Switching out the last list via pick(keeps=false / keeps=true) across a width breakpoint
+  for keeps in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      seen.set("hdr", root.by_room(fn(x : View, r : Room) {
+        x.pick(fn() { r.width() >= 250.0 }, fn(q : View, wide : Bool) {
+          q.box(fn(t : View) { t.height(if wide { 30.0 } else { 230.0 }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          if wide {
+            q.box(fn(b : View) {
+              b.height(100.0).rigid().clips(true)
+              gvd_block(b, 20.0)
+              b.box(fn(o : View) { o.opens(0.9).clips(true); gvd_list(o, seen, "list", 8) }) |> ignore
+            }) |> ignore
+          }
+        }, keeps=keeps, at_once=true, contents=true)
+      }))
+      seen.set("after", root.box(fn(v : View) { v.height(50.0).rigid().ground(gvd_ink) |> ignore }))
+    })
+    tree.frame(360.0, 600.0, now=0.0)
+    tree.frame(180.0, 600.0, now=16.0)
+    let after_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
+    gvd_check(
+      gvd_near(seen.tall("hdr"), 230.0) && gvd_near(after_y, 230.0) && !tree.layout_due,
+      "switch keeps=\{keeps}: hdr=\{seen.tall("hdr")} y=\{after_y} due=\{tree.layout_due}",
+    )
+    tree.frame(360.0, 600.0, now=32.0)
+    let back_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
+    gvd_check(gvd_near(seen.tall("hdr"), 130.0) && gvd_near(back_y, 130.0), "switch back keeps=\{keeps}")
+    tree.dispose()
+  }
+}
+
+///|
+fn gvd_build_chain(p : View, d : Int, use_room : Bool) -> Unit {
+  if d > 1 {
+    p.box(fn(b : View) { gvd_build_chain(b, d - 1, use_room) }) |> ignore
+    return
+  }
+  let add = fn(x : View) {
+    x.box(fn(b : View) { b.width(55.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+  }
+  if use_room { p.by_room(fn(v : View, _ : Room) { add(v) }) |> ignore } else { p.scroll_box(add) |> ignore }
+}
+
+///|
+test "gives_down: 12-deep keeps_held column over scroll_box or by_room stays linear in flex misses" {
+  for use_room in [false, true] {
+    let tree = Tree::new(fn(root : View) {
+      root.row(true)
+      root.box(fn(q : View) {
+        q.fill().keeps_held(true)
+        gvd_build_chain(q, 12, use_room)
+      }) |> ignore
+    })
+    let s0 = flex::counters[0]
+    tree.frame(160.0, 100.0, now=0.0)
+    let s1 = flex::counters[0]
+    tree.frame(164.0, 100.0, now=16.0)
+    let s2 = flex::counters[0]
+    gvd_check(
+      s1 - s0 < 128 && s2 - s1 < 128,
+      "deep keeps_held use_room=\{use_room}: first=\{s1 - s0} resize=\{s2 - s1}",
+    )
+    tree.dispose()
+  }
 }

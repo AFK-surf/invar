@@ -668,6 +668,59 @@ fn Box::pbh(self : Box) -> Double {
 }
 
 ///|
+/// Saved per-evaluation room tracking state for paired enter/leave scoping across all layout entry points.
+struct RoomScope {
+  undef_seen : Bool
+  changed_hit : Bool
+  track_undef : Bool
+  undef_len : Int
+}
+
+///|
+fn enter_room_scope(st : LayoutState, track_undef : Bool) -> RoomScope {
+  let saved = RoomScope::{
+    undef_seen: st.room_undef_seen,
+    changed_hit: st.room_changed_hit,
+    track_undef: st.track_room_undef,
+    undef_len: st.room_undef_nodes.length(),
+  }
+  st.room_undef_seen = false
+  st.room_changed_hit = false
+  st.track_room_undef = track_undef
+  saved
+}
+
+///|
+fn flush_room_undef_nodes(st : LayoutState, from : Int) -> Unit {
+  let nodes = st.room_undef_nodes
+  if from >= nodes.length() {
+    return
+  }
+  let mut i = from
+  while i < nodes.length() {
+    let n = nodes[i]
+    n.set_cache_used(0)
+    if st.measuring_outside {
+      n.clear_extra_pre_gen()
+    } else {
+      n.clear_pre_gen()
+    }
+    i = i + 1
+  }
+  nodes.truncate(from)
+}
+
+///|
+fn leave_room_scope(st : LayoutState, saved : RoomScope, flush_undef : Bool) -> Unit {
+  if flush_undef {
+    flush_room_undef_nodes(st, saved.undef_len)
+  }
+  st.room_undef_seen = saved.undef_seen
+  st.room_changed_hit = saved.changed_hit
+  st.track_room_undef = saved.track_undef
+}
+
+///|
 /// A nested layout from a measure callback gets its own active generation
 /// and output slots. The ticket itself stays monotonic across nested calls.
 struct LayoutFrame {
@@ -684,7 +737,7 @@ struct LayoutFrame {
   told_mid : Double
   cap_w : Bool
   capped_hit : Bool
-  room_undef_hit : Bool
+  room_scope : RoomScope
   measuring_outside : Bool
   probe_active : Bool
   probe_cur : Option[Node]
@@ -791,7 +844,7 @@ fn start_layout() -> Option[LayoutFrame] {
       told_mid: st.first_told_mid,
       cap_w: st.measure_cap_w,
       capped_hit: st.measure_capped_hit,
-      room_undef_hit: st.room_undef_hit,
+      room_scope: enter_room_scope(st, true),
       measuring_outside: st.measuring_outside,
       probe_active: st.probe_active,
       probe_cur: st.probe_cur,
@@ -823,7 +876,9 @@ fn start_layout() -> Option[LayoutFrame] {
   }
   st.measure_cap_w = false
   st.measure_capped_hit = false
-  st.room_undef_hit = false
+  st.room_undef_seen = false
+  st.room_changed_hit = false
+  st.track_room_undef = true
   if outer is None && !st.probe_active {
     pre_slab.active = true
   }
@@ -857,7 +912,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     st.first_told_mid = frame.told_mid
     st.measure_cap_w = frame.cap_w
     st.measure_capped_hit = frame.capped_hit
-    st.room_undef_hit = frame.room_undef_hit
+    leave_room_scope(st, frame.room_scope, true)
     st.measuring_outside = frame.measuring_outside
     st.probe_active = frame.probe_active
     st.probe_cur = frame.probe_cur
@@ -869,9 +924,12 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     st.probe_next_cbw = frame.probe_next_cbw
     st.probe_next_cbh = frame.probe_next_cbh
   } else {
+    flush_room_undef_nodes(st, 0)
     st.measure_cap_w = false
     st.measure_capped_hit = false
-    st.room_undef_hit = false
+    st.room_undef_seen = false
+    st.room_changed_hit = false
+    st.track_room_undef = false
   }
 }
 
@@ -1033,14 +1091,13 @@ pub fn measured_height(node : Node, width : Double, outside? : Bool, within? : B
   if match outside { Some(x) => x, Option::None => true } && !was {
     st.measuring_outside = true
   }
-  let prev_room_undef = st.room_undef_hit
-  st.room_undef_hit = false
+  let room_scope = enter_room_scope(st, true)
   if known(given) {
     size_node(node, w, undef, w, undef, w, undef, false) |> ignore
   } else {
     size_node(node, w, undef, width, undef, undef, undef, false) |> ignore
   }
-  st.room_undef_hit = prev_room_undef
+  leave_room_scope(st, room_scope, true)
   st.measuring_outside = was
   let out = st.out_h
   if prev_probe_hook is Some(_) {
@@ -1070,10 +1127,9 @@ pub fn measured_width(node : Node, height : Double, outside? : Bool) -> Double {
   if match outside { Some(x) => x, Option::None => true } && !was {
     st.measuring_outside = true
   }
-  let prev_room_undef = st.room_undef_hit
-  st.room_undef_hit = false
+  let room_scope = enter_room_scope(st, true)
   let w = size_node(node, undef, h, undef, h, undef, h, false)
-  st.room_undef_hit = prev_room_undef
+  leave_room_scope(st, room_scope, true)
   st.measuring_outside = was
   if prev_probe_hook is Some(_) {
     probe_measure_hook.st = prev_probe_hook
@@ -1128,7 +1184,10 @@ fn new_probe_state(root : Node, grid : Double, can_reuse_live : Bool) -> LayoutS
     out_unread: 0,
     measure_cap_w: false,
     measure_capped_hit: false,
-    room_undef_hit: false,
+    room_undef_seen: false,
+    room_changed_hit: false,
+    track_room_undef: false,
+    room_undef_nodes: [],
     reusing: true,
     pre_enabled: false,
     pre_big_now: false,
@@ -1636,6 +1695,7 @@ pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
   let was_ncbh = st.probe_next_cbh
   st.measuring_outside = true
   st.probe_active = true
+  let room_scope = enter_room_scope(st, false)
   let mut total_y = 0.0
   let mut ok = true
   let mut step = 0
@@ -1661,6 +1721,7 @@ pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
     cur_cbh = st.probe_next_cbh
     step = step + 1
   }
+  leave_room_scope(st, room_scope, false)
   st.measuring_outside = was_outside
   st.probe_active = was_active
   st.probe_cur = was_cur
@@ -1851,6 +1912,9 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     let c = node.cache
     let k = kept_at(node, kw, kh, aw, ah, cb_w, cb_h)
     if k >= 0 {
+      if st.room_undef_nodes.length() > 0 && (node.cache_meta & (CACHE_HAS_KIDS | CACHE_ROOM)) != 0L {
+        st.room_undef_seen = true
+      }
       counters[1] = counters[1] + 1
       st.out_h = c[k + 7]
       return c[k + 6]
@@ -1887,8 +1951,10 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     }
   }
   counters[0] = counters[0] + 1
-  let prev_room_undef = st.room_undef_hit
-  if prev_room_undef { st.room_undef_hit = false }
+  let prev_room_undef = st.room_undef_seen
+  let prev_room_changed = st.room_changed_hit
+  if prev_room_undef { st.room_undef_seen = false }
+  if prev_room_changed { st.room_changed_hit = false }
   let w = if st.measure_cap_w {
     let prev_hit = st.measure_capped_hit
     if prev_hit { st.measure_capped_hit = false }
@@ -1896,15 +1962,18 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     let hit = st.measure_capped_hit
     if prev_hit { st.measure_capped_hit = true }
     if hit && !perform {
-      if prev_room_undef { st.room_undef_hit = true }
+      if prev_room_undef { st.room_undef_seen = true }
+      if prev_room_changed { st.room_changed_hit = true }
       return width
     }
     width
   } else {
     size_uncached_st(st, node, kw, kh, aw, ah, cb_w, cb_h, perform)
   }
-  let room_undef = st.room_undef_hit
-  if prev_room_undef { st.room_undef_hit = true }
+  let room_undef = st.room_undef_seen
+  let room_changed = st.room_changed_hit
+  if prev_room_undef { st.room_undef_seen = true }
+  if prev_room_changed { st.room_changed_hit = true }
   let h = st.out_h
   if perform {
     let meta = node.cache_meta
@@ -1938,7 +2007,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     st.out_h = h
     return w
   }
-  if room_undef {
+  if room_undef && room_changed {
     st.out_h = h
     return w
   }
@@ -1961,6 +2030,9 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     w,
     h,
   )
+  if room_undef && st.track_room_undef && !st.probe_active {
+    st.room_undef_nodes.push(node)
+  }
   st.out_h = h
   w
 }
@@ -3395,9 +3467,11 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     st.performing_now = was_performing
     if wm is Undefined {
-      st.room_undef_hit = true
+      st.room_undef_seen = true
     }
     if changed > 0.0 && !st.probe_active {
+      st.room_changed_hit = true
+      flush_room_undef_nodes(st, 0)
       if st.measuring_outside {
         node.clear_extra_pre_gen()
       } else {
@@ -4503,7 +4577,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     let can_pre = (if known(w0) { tall_unread } else { unread == (UNREAD_W | UNREAD_H) }) &&
     st.pre_enabled &&
     !st.measuring_outside &&
-    !st.room_undef_hit &&
+    !st.room_changed_hit &&
     pre_slab.active &&
     !b.of_cb_w &&
     !b.of_cb_h

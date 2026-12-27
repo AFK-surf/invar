@@ -51,7 +51,10 @@ struct LayoutState {
   mut out_unread : Int
   mut measure_cap_w : Bool
   mut measure_capped_hit : Bool
-  mut room_undef_hit : Bool
+  mut room_undef_seen : Bool
+  mut room_changed_hit : Bool
+  mut track_room_undef : Bool
+  room_undef_nodes : Array[Node]
   mut reusing : Bool
   mut pre_enabled : Bool
   mut pre_big_now : Bool
@@ -104,7 +107,10 @@ let ls : LayoutState = LayoutState::{
   out_unread: 0,
   measure_cap_w: false,
   measure_capped_hit: false,
-  room_undef_hit: false,
+  room_undef_seen: false,
+  room_changed_hit: false,
+  track_room_undef: false,
+  room_undef_nodes: [],
   reusing: false,
   pre_enabled: true,
   pre_big_now: false,

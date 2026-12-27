@@ -937,6 +937,9 @@ pub struct Tree {
   // (what comes or goes, or opens by a share of what it holds (View::opens), each from when it set out: those that are there
   // let go of as they are read, Tree::ways_now)
   on_ways : Array[OnWay]
+  priv mut rest_ancestors_dirty : Bool
+  priv mut rest_ancestors_any : Bool
+  priv rest_ancestors : Map[Int, Bool]
   mut binding_reading : Int
   alone_due : Array[Int]
   priv mut alone_at : Int
@@ -1699,6 +1702,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     room_watching: false,
     room_changed: [],
     on_ways: [],
+    rest_ancestors_dirty: true,
+    rest_ancestors_any: false,
+    rest_ancestors: Map::new(),
     binding_reading: -1,
     alone_due: [],
     alone_at: 0,
@@ -3297,6 +3303,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.retired_slots = 0
   self.scrolls_at.clear()
   self.on_ways.clear()
+  self.rest_ancestors.clear()
+  self.rest_ancestors_any = false
+  self.rest_ancestors_dirty = true
   self.room_watching = false
   self.room_changed.clear()
   self.slides_at.clear()
@@ -14698,6 +14707,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.set_parent(-1)
+  self.invalidate_rest_ancestors()
   // drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
   if !self.in_hand_nodes.is_empty() { self.in_hand_nodes.remove(at) }
   if !self.muted_icons.is_empty() { self.muted_icons.remove(at) }
@@ -14840,6 +14850,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     }
   }
   n.set_parent(-1)
+  self.invalidate_rest_ancestors()
   // invalidate reused_root and comes caches on parked detach
   self.reparent_invalidate()
   if (n.interact.input.bits & (input_inputs_own | input_holder)) != 0L || n.inputs_in() != 0 { self.release_held_inputs(at, n) }
@@ -15421,6 +15432,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     }
   }
   m.set_parent(-1)
+  self.tree.invalidate_rest_ancestors()
   self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
   // record parking source slot and notify scoped slot-order & physical-parent readers.
@@ -15914,6 +15926,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   // find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
   let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
   m.set_parent(self.at)
+  self.tree.invalidate_rest_ancestors()
   self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
   self.tree.add_kid(n, self.at, v.at)
@@ -17543,9 +17556,11 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       if to <= 0.0 {
         if !n.coming() {
           come.come_rest = if tree.gave_way(v.at) { from } else { 0.0 / 0.0 }
+          tree.invalidate_rest_ancestors()
         }
       } else {
         come.come_rest = 0.0 / 0.0
+        tree.invalidate_rest_ancestors()
       }
       come.come_from = from
       come.come_v = speed

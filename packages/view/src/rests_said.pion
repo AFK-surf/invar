@@ -44,6 +44,7 @@ fn Tree::opens_on_way(self : Tree, at : Int, share : Double) -> Unit {
   }
   self.on_ways.push(OnWay::new(id, self.cause_now(), goes=goes))
   if goes { n.flex.style_mut().come_mut().come_rest = if self.gave_way(at) { n.flex.height } else { 0.0 / 0.0 } }
+  self.invalidate_rest_ancestors()
 }
 
 ///|
@@ -58,6 +59,7 @@ fn Tree::come_on_way(self : Tree, id : NodeId, at : Double, goes : Bool) -> Unit
     }
   }
   self.on_ways.push(OnWay::new(id, at, goes=goes))
+  self.invalidate_rest_ancestors()
 }
 
 ///|
@@ -117,17 +119,11 @@ fn Tree::rests_snapshot(self : Tree) -> Array[Int64] {
     if !w.goes && self.alive_id(w.id) && self.held_from_root(w.id.at) {
       let r = self.nodes[w.id.at].flex.style.come_style().come_rest
       if r == r {
-        let bits = r.to_bits()
-        let mut pos = out.length()
-        out.push(bits)
-        while pos > 0 && out[pos - 1] > bits {
-          out[pos] = out[pos - 1]
-          pos -= 1
-        }
-        out[pos] = bits
+        out.push(r.to_bits())
       }
     }
   }
+  out.sort()
   out
 }
 
@@ -185,40 +181,6 @@ fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) ->
       break
     }
     self.mark_due_ways() |> ignore
-    let pass_rooms : Array[(Int, Int64, Int64)] = []
-    for idx in before..<self.room_changed.length() {
-      let (rx, rw, rh) = self.room_changed[idx]
-      if rx < 0 || rx >= self.nodes.length() || !self.nodes[rx].is_live() || !self.held_from_root(rx) {
-        continue
-      }
-      let wb = rw.to_bits()
-      let hb = match rh {
-        Some(v) => v.to_bits()
-        None => 0x7ff8000000000000L
-      }
-      let mut found = false
-      for j in 0..<pass_rooms.length() {
-        if pass_rooms[j].0 == rx {
-          pass_rooms[j] = (rx, wb, hb)
-          found = true
-          break
-        }
-      }
-      if !found {
-        let item = (rx, wb, hb)
-        let mut pos = pass_rooms.length()
-        pass_rooms.push(item)
-        while pos > 0 && pass_rooms[pos - 1].0 > rx {
-          pass_rooms[pos] = pass_rooms[pos - 1]
-          pos -= 1
-        }
-        pass_rooms[pos] = item
-      }
-    }
-    self.room_changed.truncate(before)
-    if pass_rooms.is_empty() {
-      break
-    }
     let mut has_way = false
     for way in self.on_ways {
       if way.goes || !self.held_from_root(way.id.at) {
@@ -232,6 +194,34 @@ fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) ->
     }
     if !has_way {
       break
+    }
+    let by_room : Map[Int, (Int64, Int64)] = Map::new()
+    let keys : Array[Int] = []
+    for idx in before..<self.room_changed.length() {
+      let (rx, rw, rh) = self.room_changed[idx]
+      if rx < 0 || rx >= self.nodes.length() || !self.nodes[rx].is_live() || !self.held_from_root(rx) {
+        continue
+      }
+      let wb = rw.to_bits()
+      let hb = match rh {
+        Some(v) => v.to_bits()
+        None => 0x7ff8000000000000L
+      }
+      if !by_room.contains(rx) {
+        keys.push(rx)
+      }
+      by_room.set(rx, (wb, hb))
+    }
+    self.room_changed.truncate(before)
+    if keys.is_empty() {
+      break
+    }
+    keys.sort()
+    let pass_rooms : Array[(Int, Int64, Int64)] = []
+    for rx in keys {
+      if by_room.get(rx) is Some((wb, hb)) {
+        pass_rooms.push((rx, wb, hb))
+      }
     }
     if !self.rests_said() {
       break
@@ -326,7 +316,10 @@ fn Tree::refresh_on_ways(self : Tree) -> Unit {
     self.on_ways[kept] = w
     kept += 1
   }
-  self.on_ways.truncate(kept)
+  if kept != self.on_ways.length() {
+    self.on_ways.truncate(kept)
+    self.invalidate_rest_ancestors()
+  }
 }
 
 ///|
@@ -447,6 +440,7 @@ fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
       let r = n.flex.style.come_style().come_rest
       if r == r {
         n.flex.style_mut().come_mut().come_rest = 0.0 / 0.0
+        self.invalidate_rest_ancestors()
         self.room_retry_path(w.id.at, 0)
         cleared = true
       }
@@ -480,6 +474,7 @@ fn Tree::way_as_now(self : Tree, w : OnWay) -> Unit {
   come.come_from = w.from
   come.come_now = w.now
   come.come_rest = w.rest
+  self.invalidate_rest_ancestors()
   st.set_content_share(w.share)
   if self.held_from_root(w.id.at) {
     self.room_retry_path(w.id.at, 0)

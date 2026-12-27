@@ -415,3 +415,74 @@ test "gives down: absolute box without vertical insets uses static alignment roo
     debug_assert(over.top >= -0.01 && bot <= 200.01, "align overflow: top=\{over.top} h=\{over.height} bot=\{bot}")
   }
 }
+
+///|
+test "gives down: deep room chain stays linear and measured_y_path never leaks room state" {
+  // 12 nested columns around an unchanged room node must deduplicate within a single evaluation
+  let room = Node::new()
+  room.set_room(true)
+  let mut hits = 0
+  room.set_measure(fn(_, wm, _, _) {
+    if wm is Undefined { hits += 1 }
+    (0.0, 0.0)
+  })
+  let leaf = Node::new()
+  leaf.style.set_width_pt(55.0)
+  leaf.style.set_height_pt(20.0)
+  room.add(leaf)
+  let mut top = room
+  for _ in 0..<12 {
+    let wrap = Node::new()
+    wrap.add(top)
+    top = wrap
+  }
+  debug_assert(measured_width(top, undef) == 55.0 && hits <= 4, "measured_width hits=\{hits}")
+  hits = 0
+  top.style.set_min_held(true)
+  top.style.set_basis(Dim::Pt(0.0))
+  top.style.grow = 1.0
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.add(top)
+  compute(row, width=160.0, height=100.0, round=false, reuse=true)
+  debug_assert(hits <= 4, "row compute hits=\{hits}")
+  // Childless placeholder measured at Undefined width does not poison ancestor cache after real placement
+  let r2 = Node::new()
+  r2.set_room(true)
+  let mut made = false
+  r2.set_measure(fn(_, wm, _, _) {
+    if !(wm is Undefined) && !made {
+      made = true
+      let item = Node::new()
+      item.style.set_width_pt(55.0)
+      item.style.set_height_pt(20.0)
+      r2.add(item)
+      return (1.0, 0.0)
+    }
+    (0.0, 0.0)
+  })
+  let p2 = Node::new()
+  p2.add(r2)
+  let old_w = measured_width(p2, undef)
+  let fresh_h = measured_height(r2, 100.0)
+  let now_w = measured_width(p2, undef)
+  debug_assert(old_w == 0.0 && fresh_h == 20.0 && now_w == 55.0, "placeholder: \{old_w}/\{fresh_h}/\{now_w}")
+  // Nested measured_y_path (both hit and miss) never leaks room state into an outer unrelated leaf
+  for hit_mode in [true, false] {
+    let outer_leaf = Node::new()
+    let mut calls = 0
+    outer_leaf.set_measure(fn(_, _, _, _) {
+      calls += 1
+      let target = if hit_mode { top } else { Node::new() }
+      measured_y_path([row, target], 160.0) |> ignore
+      (44.0, 50.0)
+    })
+    let mut chain = outer_leaf
+    for _ in 0..<8 {
+      let w = Node::new()
+      w.add(chain)
+      chain = w
+    }
+    debug_assert(measured_width(chain, undef) == 44.0 && measured_width(chain, undef) == 44.0 && calls == 1, "y_path hit=\{hit_mode} calls=\{calls}")
+  }
+}
