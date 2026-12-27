@@ -1284,6 +1284,8 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // (where a node said it yields to the list's thumb of an old view under it: that view's there, yield_thumbs)
   t.on_target(fn(picked, found, x, y) { view_retarget(t, picked, found, x, y) })
   t.on_through(view_through)
+  // (what is drawn for a node by the window's own books: a field's words, a page's veil, a tilt)
+  t.host_draws(tree_host_draws)
   // (a column of the tree's gliding on by itself, let go: said to move till its end, as an old view's list's fling is)
   // (told from another window's frame or event (a scroll said by code there): moved in this window, its movers and
   // clock, never the one in place's)

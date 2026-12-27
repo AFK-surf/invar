@@ -1,0 +1,50 @@
+///|
+test "host_draws: asked for a box that shows nothing itself, and for no other, its content kept or not" {
+  let clear = 0xFFFFFF00L
+  let boxes : Array[View] = []
+  let made : Array[(View) -> View] = [
+    fn(v) { v.ground(clear) },
+    fn(v) { v.edge((1.0, clear)) },
+    fn(v) { v.ground(0x00000001L) },
+    fn(v) { v.ground(clear).words("a") },
+    fn(v) { v },
+  ]
+  let t = Tree::new(fn(_) { })
+  for m in made {
+    // (each where one let go of was, told from it by its `gen` alone)
+    t.root().box(fn(_) { }).let_go()
+    boxes.push(m(t.root().box(fn(v) { v.size(20.0, 10.0) })))
+  }
+  debug_assert(boxes[0].gen != 0 && boxes[1].gen != 0, "in the places of others")
+  t.frame(100.0, 100.0, now=0.0)
+  // (which of the boxes are drawn, by their places in `made`)
+  let drawn = fn() -> String {
+    let said = StringBuilder::new()
+    t.each_drawn_sizes(fn(at, _, _, _, _, _, _, _, _, draws_own, _, _, _, _, _, _, _, _, _, _, _, _) {
+      for i, v in boxes {
+        if at == v.at && draws_own { said.write_string("\{i} ") }
+      }
+    })
+    said.to_string()
+  }
+  let asked : Array[(Int, Int, Int)] = []
+  for kept in [false, true] {
+    if kept {
+      for v in boxes { t.nodes[v.at].cache_content(t, v.at, t.nodes[v.at].read_content(t, v.at)) }
+    }
+    t.host_draws(fn(_, _, _) { false })
+    debug_assert(drawn() == "2 3 ", "nothing drawn for one, kept=\{kept}: \{drawn()}")
+    t.host_draws(fn(tree_id, at, gen) {
+      asked.push((tree_id, at, gen))
+      at == boxes[0].at
+    })
+    asked.clear()
+    debug_assert(drawn() == "0 2 3 ", "the first drawn for, kept=\{kept}: \{drawn()}")
+    debug_assert(asked[0] == (t.phys_id(), boxes[0].at, boxes[0].gen) && asked[1] == (t.phys_id(), boxes[1].at, boxes[1].gen), "asked by who each is, kept=\{kept}")
+  }
+  // (asked by its place: as much, and shown where the one named is gone)
+  let shown = fn(v : View, gen : Int) -> Bool { t.shows_more_at(v.at, gen) }
+  debug_assert(shown(boxes[0], boxes[0].gen) && !shown(boxes[1], boxes[1].gen), "by its place")
+  debug_assert(shown(boxes[1], boxes[1].gen + 1) && t.shows_more_at(-1, 0) && t.shows_more_at(1000000, 0), "one gone")
+  t.dispose()
+}

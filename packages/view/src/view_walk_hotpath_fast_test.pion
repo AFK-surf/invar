@@ -1,4 +1,7 @@
+import "paint"
+import "pixels"
 import "signals"
+import "text"
 
 test "retained walk reads committed geometry and the current press state" {
   let ids : Array[NodeId] = []
@@ -273,6 +276,76 @@ test "retained walk delivers the same snapshot to geometry and text visitors" {
     if visits.v != 4 { panic("missing geometry or text visit") }
   }
   n.cache_content(t, id.at, saved)
+  t.dispose()
+}
+
+test "retained walk counts a box as drawn where it has a ground or an edge and something of it shows, cached or not" {
+  let clear = 0xFFFFFF00L
+  let faint = 0x00000001L
+  let red = 0xFF0000FFL
+  let mark = text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+  // (what a box is told, given back; whether it is counted)
+  let looks : Array[(String, (View) -> View, Bool)] = [
+    ("a ground of no opacity", fn(v) { v.ground(clear) }, false),
+    ("an edge of no opacity", fn(v) { v.edge((1.0, clear)) }, false),
+    ("both, and a ground over them of no opacity", fn(v) { v.ground(clear).edge((1.0, clear)).ground_over(0x12345600L) }, false),
+    ("an edge of no width", fn(v) { v.ground(clear).edge((0.0, red)) }, false),
+    ("a ring of no opacity", fn(v) { v.ground(clear).ring((2.0, 1.0, clear)) }, false),
+    ("a soft shadow of no opacity", fn(v) { v.ground(clear).shadow((8.0, 2.0, clear)) }, false),
+    ("a sharp shadow of no opacity", fn(v) { v.ground(clear).shadow((0.0, 2.0, clear)) }, false),
+    ("faded, blurred and made grey", fn(v) { v.ground(clear).group_alpha(0.5).blur(2.0).saturation(0.5) }, false),
+    ("a picture, no ground nor edge", fn(v) { v.image(Some(("p.png", "", 1))) }, false),
+    ("the faintest ground", fn(v) { v.ground(faint) }, true),
+    ("the faintest edge", fn(v) { v.edge((1.0, faint)) }, true),
+    ("the faintest ground over", fn(v) { v.ground(clear).ground_over(faint) }, true),
+    ("a glass", fn(v) { v.glass(Some(paint::Glass::frosted(blur=8.0, tint=0L, solid=0L))) }, true),
+    ("a glass over a ground of no opacity", fn(v) { v.ground(clear).glass(Some(paint::Glass::frosted(blur=8.0, tint=0L, solid=0L))) }, true),
+    ("the faintest ring", fn(v) { v.ground(clear).ring((2.0, 1.0, faint)) }, true),
+    ("the theme's ring", fn(v) { v.ground(clear).ring((-1.0, 0.0, 0L)) }, true),
+    ("words", fn(v) { v.ground(clear).words("a") }, true),
+    ("a drawing among no words", fn(v) { v.ground(clear).words_runs([text::span("", drawing=Some(mark))]) }, true),
+    ("an image", fn(v) { v.ground(clear).image(Some(("p.png", "", 1))) }, true),
+    ("a picture", fn(v) { v.ground(clear).picture(Some(pixels::Vector::{ w: 2.0, h: 3.0, layers: [] })) }, true),
+    ("rects", fn(v) { v.ground(clear).rects([paint::rect(0.0, 0.0, 4.0, 4.0, color=red)]) }, true),
+    ("shapes", fn(v) { v.ground(clear).shapes([paint::shape_of([([0.0, 0.0, 9.0, 0.0, 9.0, 9.0], true)], fill=red)]) }, true),
+    ("lines", fn(v) { v.ground(clear).lines([paint::line([(0.0, 0.0), (9.0, 0.0)], width=1.0, color=red)]) }, true),
+    ("the faintest soft shadow", fn(v) { v.ground(clear).shadow((8.0, 2.0, faint)) }, true),
+    ("the faintest sharp shadow", fn(v) { v.ground(clear).shadow((0.0, 2.0, faint)) }, true),
+    ("a gradient", fn(v) { v.ground(clear).gradient(Some(paint::linear_gradient(from=red, to=clear))) }, true),
+    ("a shadow in it", fn(v) { v.ground(clear).inset_shadows([paint::inset_shadow(color=red, dy=1.0, blur=2.0)]) }, true),
+    ("a shadow it casts", fn(v) { v.ground(clear).shadows([paint::drop_shadow(color=red, dy=1.0, blur=2.0)]) }, true),
+    ("a lens", fn(v) { v.ground(clear).content_lens(paint::ContentLens::{ blur: 3.0, refraction: 0.0, bezel: 0.0, alpha: 1.0 }) }, true),
+    ("a magnifier", fn(v) { v.ground(clear).magnifies(Some((10.0, 5.0, 1.5))) }, true),
+    ("an old view in it", fn(v) { v.hosted().ground(clear) }, true),
+    ("one bone", fn(v) { v.ground(clear).bones(0xCCCCCCFFL).bone_whole(true) }, true),
+  ]
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    for l in looks {
+      root.box(fn(v) { boxes.push((l.1)(v.size(20.0, 10.0))) })
+    }
+  })
+  t.frame(400.0, 600.0, now=0.0)
+  for cached in [false, true] {
+    for i, v in boxes {
+      let n = t.nodes[v.at]
+      if cached { n.cache_content(t, v.at, n.read_content(t, v.at)) }
+      // (one in its bones always is)
+      debug_assert(((n.draw_flags & content_cached) != 0L) == (cached || looks[i].0 == "one bone"), "\{looks[i].0}: cached=\{cached}")
+    }
+    let mut seen = 0
+    t.each_drawn_sizes(fn(at, _, _, _, _, _, _, _, _, draws_own, ground, _, _, _, _, _, _, _, _, _, _, _) {
+      for i, v in boxes {
+        if at == v.at {
+          debug_assert(draws_own == looks[i].2, "\{looks[i].0}, cached=\{cached}: draws_own=\{draws_own}")
+          // (its ground is told as it is said, seen or not)
+          if i == 0 { debug_assert(ground == clear, "ground=\{ground}, cached=\{cached}") }
+          seen += 1
+        }
+      }
+    })
+    debug_assert(seen == looks.length(), "walked \{seen} of \{looks.length()}, cached=\{cached}")
+  }
   t.dispose()
 }
 

@@ -9,6 +9,7 @@ struct TreeSaid {
   mut hold_in_off : () -> Unit
   mut on_through : (Target, Double, Double, Double, Handed) -> Unit
   mut hosts_at : (NodeId, Double, Double) -> Option[Int]
+  mut draws : (Int, Int, Int) -> Bool
   mut retarget : (Target, Array[Target], Double, Double) -> Target
   mut glides : (Int, () -> Option[Double]) -> Unit
   mut glides_gone : (Int) -> Unit
@@ -50,6 +51,7 @@ fn TreeSaid::none() -> TreeSaid {
     hold_in_off: fn() { },
     on_through: fn(_, _, _, _, _) { },
     hosts_at: fn(_, _, _) { Option::None },
+    draws: fn(_, _, _) { false },
     retarget: fn(t, _, _, _) { t },
     glides: fn(_, _) { },
     glides_gone: fn(_) { },
