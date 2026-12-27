@@ -876,6 +876,7 @@ fn ride_let_go(id : view::NodeId) -> Unit {
       ride_kept.remove(id)
       let group = k.group()
       if group >= 0 {
+        sight_groups_go()
         ride_groups.remove(group)
         ride_groups_gone.push(group)
         let held = k.held
@@ -982,6 +983,7 @@ fn ride_let_go_all() -> Unit {
     ride_groups_gone.push(g)
   }, None => break } } }
   list_flat_notes.clear()
+  sight_groups_go()
   ride_groups.clear()
   ride_kept.clear()
   list_folded_node_looks.clear()

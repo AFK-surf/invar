@@ -20,12 +20,12 @@ import "view"
 // screen, a code to scan), nor what is in a widget said disabled (WCAG asks nothing of what cannot be used).
 
 ///|
-/// Which node drew each instance of a frame, kept only while a test asks (Tester::contrast_faults): `owner[k]`
+/// Which node drew each instance of a frame, kept while a test or a window asks (keep_drawn_sight): `owner[k]`
 /// instance k's (-1 none known), `painting` the node being painted; `own_colours` the nodes said to draw in their own
-/// colours (Ctx::own_colours). `track`: the owners kept on every frame a Tester draws, and nothing else of `on`'s (its
+/// colours (Ctx::own_colours). `track`: the owners alone, and nothing else of `on`'s (its
 /// frame drawn as measured, each loop at its start, no row kept): what words lie over whose (words_over.pion).
 struct InstOwners {
-  // (the switches: one for the run, whichever window is in place as a test turns them)
+  // (the switches for the run, track also set for the duration of a paint that keeps sight)
   mut on : Bool
   mut track : Bool
   // (the rest each window's own, put in place with it: window_kept.pion's InstOwners::window_put)
@@ -57,6 +57,9 @@ fn InstOwners::clear_entries(self : InstOwners) -> Unit {
 
 fn InstOwners::pad_to(self : InstOwners, target : Int) -> Unit {
   let o = self.owner
+  if o.length() >= target {
+    return
+  }
   let x0 = self.cell_x0
   let x1 = self.cell_x1
   let tat = self.tree_at
@@ -203,7 +206,7 @@ pub fn Ctx::own_colours(self : Ctx, node : Int) -> Unit {
 ///|
 /// Whether each instance's owner is kept (`on` or `track`).
 fn inst_owners_kept() -> Bool {
-  inst_owners.on || inst_owners.track
+  inst_owners.track || inst_owners.on
 }
 
 ///|
@@ -778,6 +781,14 @@ fn inst_in_round(a : FixedArray[Float], at : Int, radii : Int, px : Double, py :
   0.0
 }
 
+fn inst_corner_radius(a : FixedArray[Float], b : Int, dx : Double, dy : Double) -> Double {
+  if dy < 0.0 {
+    if dx < 0.0 { a[b + 36].to_double() } else { a[b + 37].to_double() }
+  } else {
+    if dx < 0.0 { a[b + 39].to_double() } else { a[b + 38].to_double() }
+  }
+}
+
 ///|
 /// Whether (`px`, `py`) is inside instance `b`'s drawn box and its clips. The renderer uses the radius of the
 /// point's quarter (36-39) and smooths that corner as far as the box has room for.
@@ -796,11 +807,7 @@ fn in_inst(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
   let hh = h * 0.5
   let dx = px - (x + hw)
   let dy = py - (y + hh)
-  let r = if dy < 0.0 {
-    if dx < 0.0 { a[b + 36].to_double() } else { a[b + 37].to_double() }
-  } else {
-    if dx < 0.0 { a[b + 39].to_double() } else { a[b + 38].to_double() }
-  }
+  let r = inst_corner_radius(a, b, dx, dy)
   if r == 0.0 {
     return true
   }
