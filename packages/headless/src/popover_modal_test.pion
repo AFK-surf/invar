@@ -1,0 +1,294 @@
+// `Popover::new(modal=true)`: the press that closes it by landing outside does nothing of what it lands on, and what is
+// under it takes the next one, its way out still drawn or not. Not modal, a press outside closes it and does what it
+// lands on.
+
+import "signals"
+import "view"
+
+///|
+/// A page (its back followed, a button at (200, 20), something dragged at (200, 120)), and a popover over it opened by
+/// its trigger or placed by its anchor at (20, 20), its panel at (20, 60) with a button in it.
+struct PopPage {
+  tree : view::Tree
+  open : signals::Signal[Bool]
+  /// What `set_open` was told, in order.
+  told : Array[Bool]
+  saves : signals::Ref[Int]
+  drags : signals::Ref[Int]
+  backs : Array[String]
+  /// The panel, each time it is made.
+  panels : Array[view::View]
+}
+
+fn pop_page(modal? : Bool, anchored~ : Bool = false, leave~ : Double = 0.0, close_on_outside~ : Bool = true, held_back_goes_on~ : Bool = false) -> PopPage {
+  let open = signals::signal(false)
+  let told : Array[Bool] = []
+  let backs : Array[String] = []
+  let panels : Array[view::View] = []
+  let saves = signals::ref_new(0)
+  let drags = signals::ref_new(0)
+  let tree = make_tree(fn(root) {
+    root.fill()
+    root.box(fn(page) {
+      page.fill().follows_back(fn(step) { backs.push(step.to_string()) })
+      button(page, fn() { "Save" }, fn(_) { saves.v += 1 }, fn(v, _) { v.over_xy(200.0, 20.0).fixed(80.0, 32.0) })
+      page.box(fn(v) { v.over_xy(200.0, 120.0).fixed(80.0, 32.0).on_drag(fn(_) { drags.v += 1 }) })
+    })
+    let set_open = fn(on : Bool) {
+      told.push(on)
+      open.set(on)
+    }
+    let pop = Popover::new(fn() { open.get() }, set_open, close_on_outside=close_on_outside, modal?=modal)
+    if anchored {
+      pop.anchor(root, fn(v) { v.over_xy(20.0, 20.0).fixed(80.0, 32.0) })
+    } else {
+      pop.trigger(root, fn() { "Details" }, fn(v, _) { v.over_xy(20.0, 20.0).fixed(80.0, 32.0) })
+    }
+    pop.layer(root, fn() { "Inspector" }, fn(v, _) {
+      panels.push(v.over_xy(20.0, 60.0).fixed(160.0, 100.0))
+      button(v, fn() { "Done" }, fn(_) { pop.close() }, fn(b, _) { b.fixed(80.0, 32.0) })
+    }, leave=leave, at_once=true, held_back_goes_on=held_back_goes_on)
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  PopPage::{ tree, open, told, saves, drags, backs, panels }
+}
+
+///|
+/// Opened by its caller, a frame drawn with it at `at`.
+fn PopPage::shown(self : PopPage, at : Double) -> Unit {
+  self.open.set(true)
+  self.tree.frame(400.0, 300.0, now=at)
+  assert(overlays_open(self.tree) == 1, "the popover is open")
+}
+
+///|
+/// A finger or the mouse down at (x, y) as a host takes it: the window told of the press and what it is for found in one
+/// event, so what the press closes goes once that is settled. What it went down on.
+fn host_down(tree : view::Tree, x : Double, y : Double, at : Double, finger~ : Bool = false) -> view::Target {
+  let on : signals::Ref[view::Target] = signals::ref_new(view::Target::Nothing)
+  tree.event(at, fn() {
+    tree.went_down(at, x=x, y=y, finger=finger)
+    on.v = tree.target_at(x, y)
+    match on.v {
+      .Pressed(id) => tree.hold_press(id)
+      .Dragged(id) => tree.drag_at(id, view::DragIs::Down, x, y, at) |> ignore
+      _ => ()
+    }
+  })
+  on.v
+}
+
+///|
+/// What went down on `on` let go at (x, y), as a host does it.
+fn host_up(tree : view::Tree, on : view::Target, x : Double, y : Double, at : Double) -> Unit {
+  tree.event(at, fn() {
+    tree.went_up(at)
+    match on {
+      .Pressed(id) => if tree.press_held(id) && tree.target_at(x, y) == on { tree.run_press_at(id, at, place=(x, y)) |> ignore }
+      .Dragged(id) => tree.drag_at(id, view::DragIs::Up, x, y, at) |> ignore
+      _ => ()
+    }
+  })
+}
+
+fn host_tap(tree : view::Tree, x : Double, y : Double, at : Double, finger~ : Bool = false) -> Unit {
+  let on = host_down(tree, x, y, at, finger=finger)
+  tree.frame(400.0, 300.0, now=at + 8.0)
+  host_up(tree, on, x, y, at + 16.0)
+  tree.frame(400.0, 300.0, now=at + 24.0)
+}
+
+test "popover: a press outside one that is not modal closes it and does what it lands on" {
+  for modal in [None, Some(false)] {
+    for finger in [false, true] {
+      let p = pop_page(modal?=modal)
+      p.shown(16.0)
+      assert(p.tree.modal_top() is None, "no modal layer")
+      host_tap(p.tree, 240.0, 36.0, 32.0, finger=finger)
+      assert(p.told == [false] && p.saves.v == 1, "finger=\{finger}: closed, the button pressed")
+      p.shown(80.0)
+      host_tap(p.tree, 240.0, 136.0, 96.0, finger=finger)
+      assert(p.told == [false, false] && p.drags.v == 2, "finger=\{finger}: closed, the drag taken")
+      p.tree.dispose()
+    }
+  }
+}
+
+test "popover: the press that closes a modal one reaches nothing under it, the next one does" {
+  for anchored in [false, true] {
+    for finger in [false, true] {
+      let said = "anchored=\{anchored} finger=\{finger}"
+      let p = pop_page(modal=true, anchored=anchored)
+      assert(p.tree.modal_top() is None, "\{said}: closed, it is no modal layer")
+      p.shown(16.0)
+      for stop in p.tree.focus_order() { assert(p.tree.holds(p.panels[0].id(), stop.id), "\{said}: Tab stays in it") }
+      host_tap(p.tree, 240.0, 36.0, 32.0, finger=finger)
+      assert(p.told == [false] && p.saves.v == 0, "\{said}: closed, the button under it not pressed")
+      host_tap(p.tree, 240.0, 36.0, 64.0, finger=finger)
+      assert(p.told == [false] && p.saves.v == 1, "\{said}: the next press is the button's")
+      p.shown(96.0)
+      host_tap(p.tree, 240.0, 136.0, 112.0, finger=finger)
+      assert(p.told == [false, false] && p.drags.v == 0, "\{said}: closed, no drag begun under it")
+      host_tap(p.tree, 240.0, 136.0, 144.0, finger=finger)
+      assert(p.told == [false, false] && p.drags.v == 2, "\{said}: the next drag is taken")
+      // (what it holds is pressed as ever)
+      p.shown(176.0)
+      host_tap(p.tree, 60.0, 76.0, 192.0, finger=finger)
+      assert(p.told == [false, false, false] && !p.open.get(), "\{said}: its own button closes it")
+      p.tree.dispose()
+    }
+  }
+}
+
+test "popover: a press on its trigger closes it and does not open it again, modal or not" {
+  for modal in [false, true] {
+    for finger in [false, true] {
+      let said = "modal=\{modal} finger=\{finger}"
+      let p = pop_page(modal=modal, leave=200.0)
+      host_tap(p.tree, 60.0, 36.0, 16.0, finger=finger)
+      assert(p.told == [true] && overlays_open(p.tree) == 1, "\{said}: its trigger opens it")
+      host_tap(p.tree, 60.0, 36.0, 48.0, finger=finger)
+      assert(p.told == [true, false] && overlays_open(p.tree) == 0, "\{said}: its trigger closes it once")
+      host_tap(p.tree, 60.0, 36.0, 80.0, finger=finger)
+      assert(p.told == [true, false, true] && overlays_open(p.tree) == 1, "\{said}: and opens it again")
+      p.tree.dispose()
+    }
+  }
+}
+
+test "popover: a modal one keeps nothing from input from the moment it closes, its way out still drawn" {
+  let p = pop_page(modal=true, leave=200.0)
+  p.shown(16.0)
+  let on = host_down(p.tree, 240.0, 36.0, 32.0)
+  assert(on is .Nothing && p.tree.modal_top() is None, "closed as the press went down on nothing")
+  host_up(p.tree, on, 240.0, 36.0, 34.0)
+  // (no frame drawn since: the next press is the button's all the same)
+  let on = host_down(p.tree, 240.0, 36.0, 36.0)
+  host_up(p.tree, on, 240.0, 36.0, 38.0)
+  assert(p.saves.v == 1, "the button takes the next press")
+  p.tree.frame(400.0, 300.0, now=64.0)
+  assert(p.panels[0].alive() && p.panels[0].leaving_now(), "its way out is still drawn")
+  // (opened again on its way out: over the page as before)
+  p.shown(80.0)
+  assert(p.tree.modal_top() == Some(p.panels[p.panels.length() - 1].id()), "open again, it is the modal layer")
+  host_tap(p.tree, 240.0, 36.0, 96.0)
+  assert(p.told == [false, false] && p.saves.v == 1, "and closes alone again")
+  p.tree.frame(400.0, 300.0, now=400.0)
+  assert(!p.panels[p.panels.length() - 1].alive(), "gone at the end of its way out")
+  p.tree.dispose()
+}
+
+test "popover: a modal one's content its caller keeps mounted keeps nothing from input while it is closed" {
+  let open = signals::signal(false)
+  let saves = signals::ref_new(0)
+  let tree = make_tree(fn(root) {
+    root.fill()
+    button(root, fn() { "Save" }, fn(_) { saves.v += 1 }, fn(v, _) { v.over_xy(200.0, 20.0).fixed(80.0, 32.0) })
+    let pop = Popover::new(fn() { open.get() }, fn(on) { open.set(on) }, modal=true)
+    pop.anchor(root, fn(v) { v.over_xy(20.0, 20.0).fixed(80.0, 32.0) })
+    pop.content(root, fn() { "Inspector" }, fn(v) { v.over_xy(20.0, 60.0).fixed(160.0, 100.0) })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  host_tap(tree, 240.0, 36.0, 16.0)
+  assert(tree.modal_top() is None && saves.v == 1, "closed, the button is pressed")
+  open.set(true)
+  host_tap(tree, 240.0, 36.0, 48.0)
+  assert(!open.get() && saves.v == 1, "open, a press outside only closes it")
+  host_tap(tree, 240.0, 36.0, 80.0)
+  assert(saves.v == 2, "closed again, the button is pressed")
+  tree.dispose()
+}
+
+test "popover: Escape and the system's back close a modal one, the page under it takes the next press at once" {
+  let p = pop_page(modal=true, leave=200.0)
+  p.shown(16.0)
+  assert(p.tree.key_at(menu_key_escape, 0, 32.0) && p.told == [false], "Escape closes it")
+  let on = host_down(p.tree, 240.0, 36.0, 36.0)
+  host_up(p.tree, on, 240.0, 36.0, 40.0)
+  assert(p.saves.v == 1, "the button is pressed at once")
+  // (a back button's, then a gesture's: the popover's as it is over the page, the page's as it closes)
+  for gesture in [false, true] {
+    let at = if gesture { 600.0 } else { 300.0 }
+    p.told.clear()
+    p.backs.clear()
+    p.shown(at)
+    guard p.tree.back_taker() is Some(layer) else { panic("the popover takes no back") }
+    if gesture {
+      assert(p.tree.back_step(layer, view::BackStep::Began(4.0, 20.0), at + 10.0), "the gesture is the popover's")
+      assert(p.tree.back_done(layer, at + 20.0), "and its end")
+    } else {
+      assert(p.tree.back_step(layer, view::BackStep::Back, at + 20.0), "the back is the popover's")
+    }
+    assert(p.told == [false] && p.backs.is_empty(), "gesture=\{gesture}: back closes it, the page stays")
+    guard p.tree.back_taker() is Some(page) else { panic("the page takes no back") }
+    assert(p.tree.back_step(page, view::BackStep::Back, at + 24.0) && p.backs == ["Back"], "gesture=\{gesture}: the next is the page's at once")
+  }
+  p.tree.dispose()
+}
+
+test "popover: held_back_goes_on says whether a back gesture under way goes on as a modal one opens" {
+  for goes_on in [true, false] {
+    let p = pop_page(modal=true, held_back_goes_on=goes_on)
+    guard p.tree.back_taker() is Some(page) else { panic("the page takes no back") }
+    assert(p.tree.back_step(page, view::BackStep::Began(4.0, 20.0), 10.0), "a back gesture begins")
+    p.shown(16.0)
+    assert(p.tree.modal_top() is Some(_) && p.tree.modal_top_lets_back() == goes_on, "goes_on=\{goes_on}: said of the modal layer")
+    assert(p.tree.back_step(page, view::BackStep::Moved(40.0, 20.0), 24.0) == goes_on, "goes_on=\{goes_on}: the gesture's next step")
+    assert(p.tree.back_done(page, 32.0) == goes_on, "goes_on=\{goes_on}: and its end")
+    assert(p.backs.length() == (if goes_on { 3 } else { 2 }), "goes_on=\{goes_on}: \{p.backs.join(", ")}")
+    assert(p.backs[p.backs.length() - 1] == (if goes_on { "Back" } else { "CalledOff" }), "goes_on=\{goes_on}: \{p.backs.join(", ")}")
+    // (that gesture alone: a press is kept from the page either way)
+    host_tap(p.tree, 240.0, 36.0, 48.0)
+    assert(p.told == [false] && p.saves.v == 0, "goes_on=\{goes_on}: the press outside only closes it")
+    p.tree.dispose()
+  }
+}
+
+test "popover: a press outside a modal one in a dialog reaches neither the dialog nor its close" {
+  for closes in [true, false] {
+    for finger in [false, true] {
+      let said = "close_on_outside=\{closes} finger=\{finger}"
+      let dialog_open = signals::signal(true)
+      let open = signals::signal(true)
+      let presses = signals::ref_new(0)
+      let tree = make_tree(fn(root) {
+        root.fill()
+        dialog(root, fn() { "Settings" }, fn() { dialog_open.get() }, fn() { dialog_open.set(false) }, fn(v, _) {
+          v.over_xy(20.0, 20.0).fixed(300.0, 200.0)
+          button(v, fn() { "Reset" }, fn(_) { presses.v += 1 }, fn(b, _) { b.over_xy(200.0, 20.0).fixed(80.0, 32.0) })
+          let pop = Popover::new(fn() { open.get() }, fn(on) { open.set(on) }, close_on_outside=closes, modal=true)
+          pop.anchor(v, fn(a) { a.over_xy(20.0, 20.0).fixed(80.0, 32.0) })
+          pop.layer(v, fn() { "Sort by" }, fn(panel, _) { panel.over_xy(20.0, 60.0).fixed(120.0, 80.0) }, at_once=true)
+        })
+      })
+      tree.frame(400.0, 300.0, now=0.0)
+      for i, at in [(260.0, 56.0), (380.0, 280.0)] {
+        // (on the dialog's button, then outside both)
+        open.set(true)
+        tree.frame(400.0, 300.0, now=100.0 * i.to_double() + 16.0)
+        host_tap(tree, at.0, at.1, 100.0 * i.to_double() + 32.0, finger=finger)
+        assert(open.get() != closes && dialog_open.get() && presses.v == 0, "\{said}: the popover's alone")
+      }
+      open.set(false)
+      host_tap(tree, 260.0, 56.0, 232.0, finger=finger)
+      assert(dialog_open.get() && presses.v == 1, "\{said}: closed, the dialog's button takes the presses")
+      host_tap(tree, 380.0, 280.0, 264.0, finger=finger)
+      assert(!dialog_open.get(), "\{said}: and one outside the dialog closes it")
+      tree.dispose()
+    }
+  }
+}
+
+test "popover: a modal one no press outside closes keeps every press from what is under it" {
+  let p = pop_page(modal=true, close_on_outside=false)
+  p.shown(16.0)
+  for finger in [false, true] {
+    host_tap(p.tree, 240.0, 36.0, 32.0, finger=finger)
+    host_tap(p.tree, 240.0, 136.0, 64.0, finger=finger)
+  }
+  assert(p.told.is_empty() && p.saves.v == 0 && p.drags.v == 0, "it stays open, nothing under it pressed")
+  p.open.set(false)
+  host_tap(p.tree, 240.0, 36.0, 96.0)
+  assert(p.saves.v == 1, "closed by its caller, the page takes the presses")
+  p.tree.dispose()
+}
