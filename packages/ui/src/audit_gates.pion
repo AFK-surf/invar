@@ -500,6 +500,7 @@ fn box_seen(tree : view::Tree, d : view::Drawn) -> Bool {
   d.bones != 0L ||
   d.hosted ||
   tree.gradient_of(d.id) is Some(_) ||
+  (match tree.dither_of(d.id) { Some(di) => di.cell.to_float() > 0.0f, Option::None => false }) ||
   !tree.inset_shadows_of(d.id).is_empty() ||
   !tree.shadows_of(d.id).is_empty()
 }

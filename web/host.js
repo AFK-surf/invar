@@ -4010,12 +4010,32 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // Plain non-adaptive kind-0 boxes share ONE_KIND=16 on the base VS; gate the gradient path on the instance's
     // real kind in v_p.y so kind-0 instances fall through to the fill/border/hollow path below.
     if (kind == 16 && int(v_p.y + 0.5) == 16) {
-      // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its
-      // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)
-      vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);
-      float gt = clamp(dot(p - c, gd) / max(abs(v_rect.z * gd.x) + abs(v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
-      vec4 gf = mix(vec4(col.rgb, 1.0) * col.a, vec4(v_c2.rgb, 1.0) * v_c2.a, gt);
-      gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));
+      // a linear gradient (CSS's) when v_p.z <= 0, or an ordered 8x8 Bayer dither / checkerboard fill when v_p.z > 0:
+      // col at start, c2 at end, along pad.yz through its middle, as long as its corners need; mixed premultiplied.
+      vec4 c0 = vec4(col.rgb, 1.0) * col.a;
+      vec4 c1 = vec4(v_c2.rgb, 1.0) * v_c2.a;
+      vec4 gf;
+      if (v_p.z > 0.0) {
+        vec2 dp = axis_aligned ? local_px / u_scale : (p - v_rect.xy);
+        vec2 cell_idx = floor(max(dp, vec2(0.0)) / v_p.z + vec2(1e-4));
+        vec2 dp_cell = (cell_idx + vec2(0.5)) * v_p.z - hs;
+        float ramp;
+        float dspan = length(v_pad.yz);
+        if (dspan > 1e-6) {
+          vec2 gd = v_pad.yz / dspan;
+          float gt = clamp(dot(dp_cell, gd) / max(abs(v_rect.z * gd.x) + abs(v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+          ramp = clamp((gt - v_p.w) / dspan, 0.0, 1.0);
+        } else {
+          ramp = clamp(v_p.w, 0.0, 1.0);
+        }
+        float thresh = mb_dither(cell_idx) + 0.5;
+        gf = (ramp < thresh) ? c0 : c1;
+      } else {
+        vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);
+        float gt = clamp(dot(p - c, gd) / max(abs(v_rect.z * gd.x) + abs(v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+        gf = mix(c0, c1, gt);
+        gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));
+      }
       o = gf * a;
       return;
     }

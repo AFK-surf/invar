@@ -2196,11 +2196,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
   if (kind == 16 && i32(floor(v_p.y + 0.5)) == 16) {
-    let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
-    let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
-    let gf = mix(vec4<f32>(col.rgb, 1.0) * col.a, vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a, gt);
-    let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
-    o = vec4<f32>(gfrgb, gf.a) * a;
+    let c0 = vec4<f32>(col.rgb, 1.0) * col.a;
+    let c1 = vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a;
+    var gf: vec4<f32>;
+    if (v_p.z > 0.0) {
+      let dp = select(p - in.v_rect.xy, local_px / u.scale, axis_aligned);
+      let cell_idx = floor(max(dp, vec2<f32>(0.0)) / v_p.z + vec2<f32>(1e-4));
+      let dp_cell = (cell_idx + vec2<f32>(0.5)) * v_p.z - hs;
+      var ramp: f32;
+      let dspan = length(in.v_pad.yz);
+      if (dspan > 1e-6) {
+        let gd = in.v_pad.yz / dspan;
+        let gt = clamp(dot(dp_cell, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+        ramp = clamp((gt - v_p.w) / dspan, 0.0, 1.0);
+      } else {
+        ramp = clamp(v_p.w, 0.0, 1.0);
+      }
+      let thresh = mb_dither(cell_idx) + 0.5;
+      gf = select(c1, c0, ramp < thresh);
+    } else {
+      let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
+      let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+      let gm = mix(c0, c1, gt);
+      let gfrgb = clamp(gm.rgb + vec3<f32>(mb_dither(p * u.scale) * gm.a / 255.0), vec3<f32>(0.0), vec3<f32>(gm.a));
+      gf = vec4<f32>(gfrgb, gm.a);
+    }
+    o = gf * a;
     return o * cover;
   }
 
@@ -4689,11 +4710,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return o * cover;
   }
   if (kind == 16 && i32(floor(v_p.y + 0.5)) == 16) {
-    let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
-    let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
-    let gf = mix(vec4<f32>(col.rgb, 1.0) * col.a, vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a, gt);
-    let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
-    o = vec4<f32>(gfrgb, gf.a) * a;
+    let c0 = vec4<f32>(col.rgb, 1.0) * col.a;
+    let c1 = vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a;
+    var gf: vec4<f32>;
+    if (v_p.z > 0.0) {
+      let dp = select(p - in.v_rect.xy, local_px / u.scale, axis_aligned);
+      let cell_idx = floor(max(dp, vec2<f32>(0.0)) / v_p.z + vec2<f32>(1e-4));
+      let dp_cell = (cell_idx + vec2<f32>(0.5)) * v_p.z - hs;
+      var ramp: f32;
+      let dspan = length(in.v_pad.yz);
+      if (dspan > 1e-6) {
+        let gd = in.v_pad.yz / dspan;
+        let gt = clamp(dot(dp_cell, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+        ramp = clamp((gt - v_p.w) / dspan, 0.0, 1.0);
+      } else {
+        ramp = clamp(v_p.w, 0.0, 1.0);
+      }
+      let thresh = mb_dither(cell_idx) + 0.5;
+      gf = select(c1, c0, ramp < thresh);
+    } else {
+      let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
+      let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+      let gm = mix(c0, c1, gt);
+      let gfrgb = clamp(gm.rgb + vec3<f32>(mb_dither(p * u.scale) * gm.a / 255.0), vec3<f32>(0.0), vec3<f32>(gm.a));
+      gf = vec4<f32>(gfrgb, gm.a);
+    }
+    o = gf * a;
     return o * cover;
   }
 

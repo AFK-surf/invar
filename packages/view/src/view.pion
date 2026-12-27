@@ -5146,6 +5146,7 @@ enum Prop {
   Gradient // View::gradient
   InsetShadows // View::inset_shadows
   DropShadows // View::shadows
+  Dither // View::dither
   RingGapColor // View::ring_gap_color
   RingInset // View::ring_inset
   GroupAlpha // View::group_alpha
@@ -5293,6 +5294,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .Gradient => "Gradient" // View::gradient
       .InsetShadows => "InsetShadows" // View::inset_shadows
       .DropShadows => "DropShadows" // View::shadows
+      .Dither => "Dither" // View::dither
       .RingGapColor => "RingGapColor" // View::ring_gap_color
       .RingInset => "RingInset" // View::ring_inset
       .GroupAlpha => "GroupAlpha" // View::group_alpha
@@ -5529,6 +5531,7 @@ fn Prop::ord(self : Prop) -> Int {
     .InHand => 136 // View::in_hand
     .MutedIcon => 137 // View::muted_icon
     .DropShadows => 138 // View::shadows
+    .Dither => 139 // View::dither
   }
 }
 

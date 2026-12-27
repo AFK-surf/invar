@@ -1054,6 +1054,9 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
     if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 16.0 {
       a[b + 6] = (a[b + 6].to_double() * sm).to_float()
       a[b + 7] = (a[b + 7].to_double() * sm).to_float()
+    } else if kind == 16.0 {
+      // (a dither fill scales its cell size in slot 6 while keeping dimensionless start/density in slot 7; smooth gradients have slot 6 == 0)
+      a[b + 6] = (a[b + 6].to_double() * sm).to_float()
     }
     // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
     if kind == 2.0 && a[b + 12].to_double() < -0.5 {

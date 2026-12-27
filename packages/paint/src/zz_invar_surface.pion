@@ -32,6 +32,63 @@ pub fn LinearGradient::direction(self : LinearGradient) -> (Double, Double) {
 }
 
 ///|
+/// Ordered 8x8 Bayer dither / checkerboard fill across a box, from `from` to `to` (RRGGBBAA),
+/// sampled in box-local `cell`-pt squares so scrolling or moving the box never shimmers.
+/// - `span > 0.0`: density ramps from `from` (0) to `to` (1) along CSS `angle` degrees (0 bottom-to-top,
+///   90 left-to-right, 180 top-to-bottom), starting at `start` (0..1) over `span` of the gradient line.
+/// - `span <= 0.0`: uniform ordered dither of density `start` (0..1); `start = 0.5` is an exact
+///   1x1-cell checkerboard of `from` and `to`.
+/// A non-positive (or NaN) `cell` draws nothing.
+#derive(Eq)
+pub struct Dither {
+  pub from : Int64
+  pub to : Int64
+  pub cell : Double
+  pub angle : Double
+  pub start : Double
+  pub span : Double
+}
+
+///|
+/// An ordered 8x8 Bayer dither fill from `from` to `to` (RRGGBBAA); defaults `cell = 1.0`, `angle = 90.0`,
+/// `start = 0.0`, `span = 1.0`.
+pub fn dither(
+  from~ : Int64,
+  to~ : Int64,
+  cell? : Double,
+  angle? : Double,
+  start? : Double,
+  span? : Double,
+) -> Dither {
+  let cell = match cell { Some(v) => v, None => 1.0 }
+  let angle = match angle { Some(v) => v, None => 90.0 }
+  let start = match start { Some(v) => v, None => 0.0 }
+  let span = match span { Some(v) => v, None => 1.0 }
+  Dither::{ from: from, to: to, cell: cell, angle: angle, start: start, span: span }
+}
+
+///|
+/// A uniform ordered-dither / checkerboard fill of `from` and `to` (RRGGBBAA); defaults `cell = 1.0`, `density = 0.5`
+/// (an exact 1x1-cell checkerboard).
+pub fn checker(from~ : Int64, to~ : Int64, cell? : Double, density? : Double) -> Dither {
+  let cell = match cell { Some(v) => v, None => 1.0 }
+  let density = match density { Some(v) => v, None => 0.5 }
+  Dither::{ from: from, to: to, cell: cell, angle: 90.0, start: density, span: 0.0 }
+}
+
+///|
+/// The unit direction of a dither ramp at `angle` degrees (CSS's), on the screen (y down): 180 is (0, 1).
+/// Non-finite angles fall back to (1.0, 0.0); angles are reduced modulo 360 before converting to radians.
+pub fn Dither::direction(self : Dither) -> (Double, Double) {
+  if dmath::is_nan(self.angle) || dmath::is_inf(self.angle) {
+    return (1.0, 0.0)
+  }
+  let deg = self.angle % 360.0
+  let a = deg * 3.141592653589793 / 180.0
+  (dmath::sin(a), -dmath::cos(a))
+}
+
+///|
 /// A shadow cast inside a box's outline (CSS `box-shadow: inset dx dy blur spread color`): the box's edge moved by
 /// (`dx`, `dy`) and pulled in by `spread` (its corners' radii less `spread`), what lies outside that inside the box
 /// shaded in `color` (RRGGBBAA), blurred by `blur` (CSS's blur radius: a Gaussian of half its deviation; 0 a sharp

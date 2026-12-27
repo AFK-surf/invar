@@ -58,3 +58,81 @@ test "view: gradient and inset shadows bind live, set their bits, draw without a
   tree.dispose()
   svl_check(!inset_shadow_sets.contains(side_key(tree, bid)), "dispose removes the entry")
 }
+
+test "view: dither shares paint_map_gradient with gradient, draws alone, and cleans up on dispose" {
+  let grad : signals::Signal[Option[paint::LinearGradient]] = signals::signal(Option::None)
+  let dith : signals::Signal[Option[paint::Dither]] = signals::signal(Some(paint::dither(from=0x112233FFL, to=0xAABBCCFFL, cell=2.0, angle=90.0, start=0.25, span=0.5)))
+  let box_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0)))
+      .gradient(By(fn() { grad.get() }))
+      .dither(By(fn() { dith.get() }))
+      |> ignore
+    })
+    root.box(fn(b) {
+      plain_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore
+    }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let bid = box_id.v
+  let pid = plain_id.v
+  svl_check(tree.paint_map_has(bid.at, paint_map_gradient), "dither sets shared paint_map_gradient bit")
+  svl_check(!tree.paint_map_has(pid.at, paint_map_gradient), "plain node has no paint_map_gradient bit")
+  svl_check(tree.dither_of(bid) == Some(paint::dither(from=0x112233FFL, to=0xAABBCCFFL, cell=2.0, angle=90.0, start=0.25, span=0.5)), "dither_of matches")
+  svl_check(tree.dither_of(pid) is Option::None, "plain node has no dither")
+  match tree.drawn_one(bid) {
+    Some(d) => svl_check(d.0.draws_any, "a node with only dither draws")
+    Option::None => svl_check(false, "the dither box is drawn")
+  }
+  let chk = paint::checker(from=0x000000FFL, to=0xFFFFFFFFL, cell=2.0)
+  svl_check(chk.cell == 2.0 && chk.start == 0.5 && chk.span == 0.0 && chk.angle == 90.0, "checker defaults")
+  let (dx, dy) = paint::dither(from=0L, to=0L, angle=180.0).direction()
+  svl_check(dx.abs() < 1.0e-9 && (dy - 1.0).abs() < 1.0e-9, "dither 180deg runs top to bottom")
+  // Coexist with gradient: clearing either alone must keep the shared bit set
+  grad.set(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L)))
+  tree.laid_out(200.0)
+  svl_check(tree.gradient_of(bid) is Some(_) && tree.dither_of(bid) is Some(_), "gradient and dither coexist")
+  grad.set(Option::None)
+  tree.laid_out(200.0)
+  svl_check(tree.paint_map_has(bid.at, paint_map_gradient), "clearing gradient leaves bit set while dither remains")
+  svl_check(tree.gradient_of(bid) is Option::None && tree.dither_of(bid) is Some(_), "gradient cleared, dither kept")
+  grad.set(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L)))
+  dith.set(Option::None)
+  tree.laid_out(200.0)
+  svl_check(tree.paint_map_has(bid.at, paint_map_gradient), "clearing dither leaves bit set while gradient remains")
+  svl_check(tree.dither_of(bid) is Option::None && tree.gradient_of(bid) is Some(_), "dither cleared, gradient kept")
+  grad.set(Option::None)
+  tree.laid_out(200.0)
+  svl_check(!tree.paint_map_has(bid.at, paint_map_gradient), "clearing both clears shared bit")
+  svl_check(!gradients.contains(side_key(tree, bid)) && !dithers.contains(side_key(tree, bid)), "both side tables cleared")
+  dith.set(Some(chk))
+  tree.laid_out(200.0)
+  svl_check(dithers.contains(side_key(tree, bid)), "dither set again")
+  // Non-positive cell (including float32 underflow like 1e-50) normalizes to None at bind time
+  dith.set(Some(paint::checker(from=0x000000FFL, to=0xFFFFFFFFL, cell=0.0)))
+  tree.laid_out(200.0)
+  svl_check(tree.dither_of(bid) is Option::None, "cell=0.0 normalizes to None")
+  svl_check(!tree.paint_map_has(bid.at, paint_map_gradient), "cell=0.0 clears shared paint_map_gradient bit")
+  svl_check(!dithers.contains(side_key(tree, bid)), "cell=0.0 removes dither entry")
+  match tree.drawn_one(bid) {
+    Some(d) => svl_check(!d.0.draws_any, "cell=0.0 alone does not set draws_any")
+    Option::None => ()
+  }
+  dith.set(Some(paint::checker(from=0x000000FFL, to=0xFFFFFFFFL, cell=1.0e-50)))
+  tree.laid_out(200.0)
+  svl_check(tree.dither_of(bid) is Option::None, "cell=1e-50 underflows float32 and normalizes to None")
+  svl_check(!tree.paint_map_has(bid.at, paint_map_gradient), "cell=1e-50 clears shared paint_map_gradient bit")
+  let (hx, hy) = paint::dither(from=0L, to=0L, angle=1.0e308).direction()
+  svl_check(!dmath::is_nan(hx) && !dmath::is_nan(hy) && (hx * hx + hy * hy - 1.0).abs() < 1.0e-6, "angle=1e308 reduces safely to unit direction")
+  let (nx, ny) = paint::dither(from=0L, to=0L, angle=0.0 / 0.0).direction()
+  svl_check((nx - 1.0).abs() < 1.0e-9 && ny.abs() < 1.0e-9, "NaN angle falls back to (1, 0)")
+  dith.set(Some(chk))
+  tree.laid_out(200.0)
+  svl_check(dithers.contains(side_key(tree, bid)), "dither restored before dispose")
+  tree.dispose()
+  svl_check(!dithers.contains(side_key(tree, bid)), "dispose removes dither entry")
+}

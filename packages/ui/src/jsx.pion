@@ -10,7 +10,7 @@ import "view"
 ///|
 /// Core flex container JSX component. Reactive props accept static values, signals, or closures
 /// via `into view::Live[...]` (`width`, `height`, `aspect`, `basis`, `fills_across`, `lined_up`,
-/// `order`, `margin_auto`, `over`, `offset`, `bg`, `gradient`, `shapes`, `border_color`, `alpha`,
+/// `order`, `margin_auto`, `over`, `offset`, `bg`, `gradient`, `dither`, `shapes`, `border_color`, `alpha`,
 /// `group_alpha`, `blur`, `shown`).
 /// `width` / `height` accept `Double` points, `view::Edge::Share(...)`, `view::Edge::Auto`, signals,
 /// or closures returning `view::Edge`.
@@ -65,6 +65,7 @@ pub fn Box(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
+  into dither? : view::Live[Option[paint::Dither]],
   into shapes? : view::Live[Array[paint::Shape]],
   radius? : Double,
   circular_corners? : Bool,
@@ -254,6 +255,10 @@ pub fn Box(
       Some(g) => v.gradient(g, loc=loc) |> ignore
       None => ()
     }
+    match dither {
+      Some(d) => v.dither(d, loc=loc) |> ignore
+      None => ()
+    }
     match shapes {
       Some(s) => v.shapes(s, loc=loc) |> ignore
       None => ()
@@ -395,6 +400,7 @@ pub fn Row(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
+  into dither? : view::Live[Option[paint::Dither]],
   into shapes? : view::Live[Array[paint::Shape]],
   radius? : Double,
   circular_corners? : Bool,
@@ -455,6 +461,7 @@ pub fn Row(
     bg?=bg,
     bg_by?=bg_by,
     gradient?=gradient,
+    dither?=dither,
     shapes?=shapes,
     radius?=radius,
     circular_corners?=circular_corners,
@@ -518,6 +525,7 @@ pub fn Col(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
+  into dither? : view::Live[Option[paint::Dither]],
   into shapes? : view::Live[Array[paint::Shape]],
   radius? : Double,
   circular_corners? : Bool,
@@ -578,6 +586,7 @@ pub fn Col(
     bg?=bg,
     bg_by?=bg_by,
     gradient?=gradient,
+    dither?=dither,
     shapes?=shapes,
     radius?=radius,
     circular_corners?=circular_corners,

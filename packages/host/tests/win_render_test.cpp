@@ -1878,6 +1878,152 @@ static int run_warp_smoke(int pass) {
     ok &= v16_ok;
   }
 
+  // V16b-Ordered-Dither: D3D11 WARP pixel regression for ordered 8x8 Bayer dither / checkerboard (kind == 16, slot 6 > 0):
+  // directional ramp (pure from / strictly binary transition / pure to), uniform 2pt checkerboard, 3x non-dyadic 2px
+  // shift invariance (x = 0 -> 2/3 pt across 192x48 px), and mb_host_render_dirty partial repaint == cold full frame.
+  {
+    const int W = 320, H = 240;
+    static uint8_t dbuf[320 * 240 * 4];
+    static uint8_t dbuf_b[320 * 240 * 4];
+    static uint8_t dpart[240 * 96 * 4];
+    static uint8_t dcold[240 * 96 * 4];
+    float d_sc[2 * INST_SIZE];
+    auto px_close = [](const uint8_t *p, int r, int g, int b, int tol) -> bool {
+      return abs((int)p[0] - r) <= tol && abs((int)p[1] - g) <= tol && abs((int)p[2] - b) <= tol;
+    };
+
+    // 1. Directional 90deg ramp: slot 6=1.0, slot 7=0.50, slot 20=0.0, pad.yz=(0.40, 0.0).
+    // Box [20..100) x [20..60) pt at 2x -> [40..200) x [40..120) px; ramp spans [120..184) px.
+    int ns = 0;
+    push_inst(d_sc, &ns, 20.0, 20.0, 80.0, 40.0, 0.0, 16.0, 1.0, 0.50,
+              30.0 / 255.0, 100.0 / 255.0, 240.0 / 255.0, 1.0,
+              245.0 / 255.0, 230.0 / 255.0, 211.0 / 255.0, 1.0,
+              0.0, 0.40, 0.0, 0.0);
+    if (!render_rgba(d_sc, ns, 0.0, 0.0, 0.0, 2.0, W, H, dbuf)) return 0;
+    int left_bad = 0, trans_blend = 0, trans_from = 0, trans_to = 0, right_bad = 0;
+    for (int py = 48; py < 112; py++) {
+      for (int px = 48; px < 116; px++) {
+        if (!px_close(dbuf + ((size_t)py * W + px) * 4u, 30, 100, 240, 2)) left_bad++;
+      }
+      for (int px = 120; px < 184; px++) {
+        const uint8_t *p = dbuf + ((size_t)py * W + px) * 4u;
+        bool is_f = px_close(p, 30, 100, 240, 2);
+        bool is_t = px_close(p, 245, 230, 211, 2);
+        if (is_f) trans_from++;
+        else if (is_t) trans_to++;
+        else trans_blend++;
+      }
+      for (int px = 188; px < 198; px++) {
+        if (!px_close(dbuf + ((size_t)py * W + px) * 4u, 245, 230, 211, 2)) right_bad++;
+      }
+    }
+
+    // 2. Uniform 2pt checkerboard: slot 6=2.0, slot 7=0.5, slot 20=0.0, pad.yz=(0.0, 0.0).
+    ns = 0;
+    push_inst(d_sc, &ns, 16.0, 16.0, 64.0, 4.0, 0.0, 16.0, 2.0, 0.5,
+              1.0, 1.0, 1.0, 1.0,
+              17.0 / 255.0, 24.0 / 255.0, 39.0 / 255.0, 1.0,
+              0.0, 0.0, 0.0, 0.0);
+    if (!render_rgba(d_sc, ns, 0.0, 0.0, 0.0, 2.0, W, H, dbuf)) return 0;
+    int checker_bad = 0;
+    for (int cy = 0; cy < 2; cy++) {
+      for (int cx = 0; cx < 32; cx++) {
+        int px = 32 + cx * 4 + 2;
+        int py = 32 + cy * 4 + 2;
+        const uint8_t *p = dbuf + ((size_t)py * W + px) * 4u;
+        bool want_to = ((cx + cy) & 1) == 0;
+        if (want_to ? !px_close(p, 17, 24, 39, 2) : !px_close(p, 255, 255, 255, 2)) checker_bad++;
+      }
+    }
+
+    // 2b. cell=2.0 horizontal ramp: every 4x4 physical pixel cell (2x scale) must be 100% uniform (no vertical sliver).
+    ns = 0;
+    push_inst(d_sc, &ns, 20.0, 20.0, 104.0, 14.0, 0.0, 16.0, 2.0, 0.25,
+              1.0, 1.0, 1.0, 1.0,
+              0.0, 0.0, 0.0, 0.0,
+              0.0, 0.5, 0.0, 0.0);
+    if (!render_rgba(d_sc, ns, 220.0 / 255.0, 40.0 / 255.0, 80.0 / 255.0, 2.0, W, H, dbuf)) return 0;
+    int cell_split = 0, cell_from = 0, cell_to = 0;
+    for (int cy = 0; cy < 7; cy++) {
+      for (int cx = 0; cx < 52; cx++) {
+        int x0 = 40 + cx * 4;
+        int y0 = 40 + cy * 4;
+        const uint8_t *p0 = dbuf + ((size_t)y0 * W + x0) * 4u;
+        if (px_close(p0, 255, 255, 255, 2)) cell_from++;
+        else if (px_close(p0, 220, 40, 80, 2)) cell_to++;
+        for (int dy = 0; dy < 4; dy++) {
+          for (int dx = 0; dx < 4; dx++) {
+            const uint8_t *q = dbuf + ((size_t)(y0 + dy) * W + (x0 + dx)) * 4u;
+            if (q[0] != p0[0] || q[1] != p0[1] || q[2] != p0[2] || q[3] != p0[3]) cell_split++;
+          }
+        }
+      }
+    }
+
+    // 3. 3x non-dyadic 2px shift (x = 0 -> 2/3 pt, 64x16 pt default black->white dither) across full 192x48 px.
+    const int W3 = 240, H3 = 96;
+    ns = 0;
+    push_inst(d_sc, &ns, 0.0, 4.0, 64.0, 16.0, 0.0, 16.0, 1.0, 0.0,
+              0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0);
+    if (!render_rgba(d_sc, ns, 24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 3.0, W3, H3, dbuf)) return 0;
+    ns = 0;
+    push_inst(d_sc, &ns, 2.0 / 3.0, 4.0, 64.0, 16.0, 0.0, 16.0, 1.0, 0.0,
+              0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0);
+    if (!render_rgba(d_sc, ns, 24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 3.0, W3, H3, dbuf_b)) return 0;
+    int shift3x_diff = 0, shift3x_black = 0, shift3x_white = 0;
+    for (int py = 0; py < 48; py++) {
+      for (int px = 0; px < 192; px++) {
+        const uint8_t *a = dbuf + ((size_t)(12 + py) * W3 + px) * 4u;
+        const uint8_t *b = dbuf_b + ((size_t)(12 + py) * W3 + (2 + px)) * 4u;
+        if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]) shift3x_diff++;
+        if (px_close(a, 0, 0, 0, 2)) shift3x_black++;
+        else if (px_close(a, 255, 255, 255, 2)) shift3x_white++;
+      }
+    }
+
+    // 4. Partial dirty repaint vs cold full frame on the shifted 3x scene.
+    int dirty_diff = -1;
+    int sw = 0, sh = 0, parts = 0;
+    if (invar_win_offscreen_resize(80.0, 32.0, 3.0)) {
+      float f0[INST_SIZE], f1[INST_SIZE];
+      int n0 = 0, n1 = 0;
+      push_inst(f0, &n0, 0.0, 4.0, 64.0, 16.0, 0.0, 16.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0);
+      push_inst(f1, &n1, 2.0 / 3.0, 4.0, 64.0, 16.0, 0.0, 16.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0);
+      invar_win_reset_canvas_kept();
+      mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
+      mb_render_present(f0, n0, 24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0);
+      mb_host_render_dirty(0.0, 2.0, 72.0, 20.0);
+      mb_render_present(f1, n1, 24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0);
+      parts = invar_win_last_part_rect(&sw, &sh);
+      int p_ok = invar_win_offscreen_read_rgba(dpart, sizeof dpart);
+      invar_win_reset_canvas_kept();
+      mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
+      mb_render_present(f1, n1, 24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0);
+      int c_ok = invar_win_offscreen_read_rgba(dcold, sizeof dcold);
+      if (p_ok && c_ok) {
+        dirty_diff = 0;
+        for (int i = 0; i < (int)sizeof dpart; i += 4) {
+          if (dpart[i] != dcold[i] || dpart[i + 1] != dcold[i + 1] ||
+              dpart[i + 2] != dcold[i + 2] || dpart[i + 3] != dcold[i + 3]) dirty_diff++;
+        }
+      }
+      invar_win_offscreen_resize(160.0, 120.0, 2.0);
+    }
+
+    int v16b_ok = (left_bad == 0) && (trans_blend == 0) && (trans_from > 500) && (trans_to > 500) &&
+                  (right_bad == 0) && (checker_bad == 0) &&
+                  (cell_split == 0 && cell_from > 20 && cell_to > 20) &&
+                  (shift3x_diff == 0 && shift3x_black > 100 && shift3x_white > 100) &&
+                  (parts == 1 && sw > 0 && sw < W3 && sh > 0 && sh < H3) && (dirty_diff == 0);
+    printf("  [%s] V16b-Ordered-Dither: left_bad=%d trans=(from:%d,to:%d,blend:%d) right_bad=%d checker_bad=%d cell=(from:%d,to:%d,split:%d) shift3x=(diff:%d,b:%d,w:%d) parts=%d scissor=%dx%d dirty_diff=%d\n",
+           v16b_ok ? "PASS" : "FAIL", left_bad, trans_from, trans_to, trans_blend,
+           right_bad, checker_bad, cell_from, cell_to, cell_split,
+           shift3x_diff, shift3x_black, shift3x_white, parts, sw, sh, dirty_diff);
+    ok &= v16b_ok;
+  }
+
   // V17-Frame-Snapshot: D3D11 WARP runtime pixel verification for mb_host_layer_render / MB_LAYER_TEX +
   // circular clip_out (orc < 0) eclipse transition (ground + top-left white + bottom-right green + frosted glass).
   {

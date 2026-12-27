@@ -8,6 +8,8 @@ import "paint"
 
 let gradients : collections::OrderedMap[SideKey, paint::LinearGradient] = collections::ordered_map_new()
 
+let dithers : collections::OrderedMap[SideKey, paint::Dither] = collections::ordered_map_new()
+
 let inset_shadow_sets : collections::OrderedMap[SideKey, Array[paint::InsetShadow]] = collections::ordered_map_new()
 
 let no_inset_shadows : Array[paint::InsetShadow] = []
@@ -15,6 +17,18 @@ let no_inset_shadows : Array[paint::InsetShadow] = []
 let drop_shadow_sets : collections::OrderedMap[SideKey, Array[paint::DropShadow]] = collections::ordered_map_new()
 
 let no_drop_shadows : Array[paint::DropShadow] = []
+
+///|
+/// Node `id`'s gradient bit (paint_map_gradient: shared by its linear gradient and ordered dither fill, so a node with
+/// neither is asked one bit) set while either side table holds it, cleared once neither does.
+fn sync_surface_gradient_bit(tree : Tree, id : NodeId) -> Unit {
+  let k = side_key(tree, id)
+  if gradients.contains(k) || dithers.contains(k) {
+    tree.paint_map_set(id.at, paint_map_gradient)
+  } else {
+    tree.paint_map_clear(id.at, paint_map_gradient)
+  }
+}
 
 ///|
 /// Node `id`'s shadow bit (paint_map_inset_shadows: one for its inset shadows and the shadows it casts, so a node with
@@ -38,18 +52,45 @@ pub fn View::gradient(self : View, into g : Live[Option[paint::LinearGradient]],
   self.owns(fn() {
     if gradients.contains(side_key(tree, id)) {
       gradients.remove(side_key(tree, id))
-      tree.paint_map_clear(id.at, paint_map_gradient)
+      sync_surface_gradient_bit(tree, id)
     }
   })
-  self.bind(loc=loc, .Gradient, g, .Paint, fn(tree, at, v) {
+  self.bind(loc=loc, .Gradient, g, .Paint, fn(tree, _, v) {
     match v {
       Some(v) => {
         gradients.set(side_key(tree, id), v)
-        tree.paint_map_set(at, paint_map_gradient)
+        sync_surface_gradient_bit(tree, id)
       }
       Option::None => {
         gradients.remove(side_key(tree, id))
-        tree.paint_map_clear(at, paint_map_gradient)
+        sync_surface_gradient_bit(tree, id)
+      }
+    }
+  })
+  self
+}
+
+///|
+/// An ordered 8x8 Bayer dither / checkerboard fill laid over its ground (and gradient, if both are set), inside its
+/// rounded outline and its edge, as it changes (None: none): paint's. Not drawn on glass.
+pub fn View::dither(self : View, into d : Live[Option[paint::Dither]], loc~ : String = "") -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if dithers.contains(side_key(tree, id)) {
+      dithers.remove(side_key(tree, id))
+      sync_surface_gradient_bit(tree, id)
+    }
+  })
+  self.bind(loc=loc, .Dither, d, .Paint, fn(tree, _, v) {
+    match v {
+      Some(v) if v.cell.to_float() > 0.0f => {
+        dithers.set(side_key(tree, id), v)
+        sync_surface_gradient_bit(tree, id)
+      }
+      _ => {
+        dithers.remove(side_key(tree, id))
+        sync_surface_gradient_bit(tree, id)
       }
     }
   })
@@ -128,6 +169,15 @@ pub fn Tree::gradient_of(self : Tree, id : NodeId) -> Option[paint::LinearGradie
     return Option::None
   }
   gradients.get(side_key(self, id))
+}
+
+///|
+/// Node `id`'s ordered dither fill (View::dither; None: none).
+pub fn Tree::dither_of(self : Tree, id : NodeId) -> Option[paint::Dither] {
+  if dithers.is_empty() || !self.paint_map_has(id.at, paint_map_gradient) || !self.alive_id(id) {
+    return Option::None
+  }
+  dithers.get(side_key(self, id))
 }
 
 ///|

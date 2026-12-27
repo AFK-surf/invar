@@ -865,7 +865,7 @@ fn clip_out_apply_inst(
   if kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
-  let pad = if kind == 17.0 || kind == 18.0 {
+  let pad = if kind == 16.0 || kind == 17.0 || kind == 18.0 {
     1.0
   } else if blur > 0.0 {
     3.0 * blur + 2.0
@@ -1999,6 +1999,32 @@ fn Ctx::emit_gradient(self : Ctx, x : Double, y : Double, w : Double, h : Double
   ui_write_rgb(self.inst, b + 12, to, self.frame_p3)
   self.inst[b + 21] = dx.to_float()
   self.inst[b + 22] = dy.to_float()
+}
+
+///|
+/// An ordered 8x8 Bayer dither / checkerboard fill (kind 16 with slot 6 = cell > 0) filling the rect (`x`, `y`, `w`,
+/// `h`), square cornered (its corners after it: corners_last_each): `d`'s colours (8-11 from, 12-15 to), cell size
+/// (6), start/density (7), and span encoded as length of direction vector (21, 22), keeping slot 20 strictly 0.0 so
+/// texture/glass scanners treat it as plain non-textured geometry. Returns false when non-positive (or NaN) cell
+/// emits nothing.
+fn Ctx::emit_dither(self : Ctx, x : Double, y : Double, w : Double, h : Double, d : paint::Dither, alpha : Double) -> Bool {
+  if !(d.cell.to_float() > 0.0f) {
+    return false
+  }
+  let to = d.to
+  self.push_inst(x, y, w, h, 0.0, 16.0, d.cell, d.start, d.from, alpha, 0.0, 0.0, 0.0, (to & 0xFFL).to_double() / 255.0 * alpha)
+  let b = (self.ninst - 1) * inst_size
+  ui_write_rgb(self.inst, b + 12, to, self.frame_p3)
+  if d.span > 0.0 {
+    let span = dmax(d.span, 1.0e-5)
+    let (ux, uy) = d.direction()
+    self.inst[b + 21] = (ux * span).to_float()
+    self.inst[b + 22] = (uy * span).to_float()
+  } else {
+    self.inst[b + 21] = 0.0f
+    self.inst[b + 22] = 0.0f
+  }
+  true
 }
 
 ///|

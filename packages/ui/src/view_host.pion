@@ -9595,12 +9595,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     }
     self.apply_corners_last(corners)
   }
-  // its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
-  // box: its corners' radii less the edge's width), under what it holds: none in bones or on glass
+  // its surface layers (View::gradient, View::dither, View::inset_shadows) over its ground, inside its edge (CSS's
+  // padding box: its corners' radii less the edge's width), under what it holds: none in bones or on glass
   if bones == 0L && raw_glass is Option::None {
     let grad = tree.gradient_of(cid)
+    let dith = tree.dither_of(cid)
     let insets = tree.inset_shadows_of(cid)
-    if grad is Some(_) || !insets.is_empty() {
+    if grad is Some(_) || dith is Some(_) || !insets.is_empty() {
       let inset = if ew > 0.0 { ew } else { 0.0 }
       let (r0, r1, r2, r3) = match corners {
         Some(cs) => cs
@@ -9620,6 +9621,14 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
             self.emit_gradient(px, py, pw, ph, g, 1.0)
             if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
             self.corners_last_each(r0, r1, r2, r3)
+          }
+          Option::None => ()
+        }
+        match dith {
+          Some(d) => {
+            if self.emit_dither(px, py, pw, ph, d, 1.0) {
+              self.corners_last_each(r0, r1, r2, r3)
+            }
           }
           Option::None => ()
         }

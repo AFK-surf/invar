@@ -2947,6 +2947,180 @@ function buildHarnessHtml() {
       }
     }
 
+    // E28: Ordered 8x8 Bayer dither / checkerboard (kind == 16, p.z > 0) WebGPU vs WebGL2 parity,
+    // binary transition check, exact 2-row checkerboard check, and partial-dirty / shifted box invariance.
+    {
+      const makeDither = (x, y, w, h, r, c0, c1, cell, start, span, dx, dy) => {
+        const it = makeInst(x, y, w, h, 16);
+        it[4] = r;
+        it[6] = cell; it[7] = start;
+        it[8] = c0[0]; it[9] = c0[1]; it[10] = c0[2]; it[11] = c0[3];
+        it[12] = c1[0]; it[13] = c1[1]; it[14] = c1[2]; it[15] = c1[3];
+        it[20] = 0; it[21] = span > 0 ? dx * span : 0; it[22] = span > 0 ? dy * span : 0;
+        it[36] = r; it[37] = r; it[38] = r; it[39] = r;
+        return it;
+      };
+      const makeDitherScene = (ox, oy) => pack(
+        makeRect(0, 0, W, Hh, 24 / 255, 24 / 255, 30 / 255, 1),
+        makeDither(ox, oy, 96, 32, 6, [30 / 255, 100 / 255, 240 / 255, 1], [245 / 255, 230 / 255, 211 / 255, 1], 1.0, 0.55, 0.40, 1.0, 0.0),
+        makeDither(ox, oy + 40, 64, 4, 0, [1, 1, 1, 1], [17 / 255, 24 / 255, 39 / 255, 1], 2.0, 0.5, 0.0, 1.0, 0.0),
+        makeDither(ox, oy + 52, 64, 16, 0, [1, 1, 1, 1], [0, 0, 0, 0], 2.0, 0.25, 0.5, 1.0, 0.0),
+      );
+      Hgpu.renderDirty(0, 0, -1, -1); Hgl.renderDirty(0, 0, -1, -1);
+      const s0 = makeDitherScene(8, 12);
+      const s1 = makeDitherScene(21, 19); // non-periodic shift (+13, +7) pt
+      await presentGpu(Hgpu, s0.buf, s0.n, 24 / 255, 24 / 255, 30 / 255);
+      const pxL0 = presentGl(Hgl, s0.buf, s0.n, 24 / 255, 24 / 255, 30 / 255);
+      const pxG0 = await Hgpu.renderPixelsAsync();
+      const dParity0 = diffPixels(pxG0, pxL0);
+
+      // Partial dirty shifted frame on both backends (do not use presentGpu/Gl which force full dirty -1,-1)
+      Hgpu.renderDirty(6, 10, 114, 80); Hgl.renderDirty(6, 10, 114, 80);
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (Hgpu.present(s1.buf, s1.n, 24 / 255, 24 / 255, 30 / 255) !== 'deferred') break;
+        await new Promise((res) => setTimeout(res, 15));
+      }
+      Hgl.present(s1.buf, s1.n, 24 / 255, 24 / 255, 30 / 255);
+      const pxLPartial = Hgl.renderPixels();
+      const pxGPartial = await Hgpu.renderPixelsAsync();
+
+      // Cold full frame for s1 (force full dirty redraw on both backends without tearing down GL state)
+      Hgpu.renderDirty(0, 0, -1, -1); Hgl.renderDirty(0, 0, -1, -1);
+      await presentGpu(Hgpu, s1.buf, s1.n, 24 / 255, 24 / 255, 30 / 255);
+      const pxLCold = presentGl(Hgl, s1.buf, s1.n, 24 / 255, 24 / 255, 30 / 255);
+      const pxGCold = await Hgpu.renderPixelsAsync();
+
+      const dParity1 = diffPixels(pxGCold, pxLCold);
+      const dPartG = diffPixels(pxGPartial, pxGCold);
+      const dPartL = diffPixels(pxLPartial, pxLCold);
+
+      // renderPixels() returns top-down rows
+      const rowS = pxGCold.w * 4;
+      const close3 = (px, idx, c, tol = 2) =>
+        Math.abs(px[idx] - c[0]) <= tol && Math.abs(px[idx + 1] - c[1]) <= tol && Math.abs(px[idx + 2] - c[2]) <= tol;
+      // Check box-local invariance across non-periodic shift (+13, +7)pt at SC
+      let shimmer = 0;
+      let nonBgMoved = 0;
+      const dxPx = Math.round(13 * SC), dyPx = Math.round(7 * SC);
+      for (let y = 0; y < Math.round(32 * SC); y++) {
+        for (let x = 0; x < Math.round(96 * SC); x++) {
+          const i0 = (Math.round(12 * SC) + y) * rowS + (Math.round(8 * SC) + x) * 4;
+          const i1 = (Math.round(12 * SC) + dyPx + y) * rowS + (Math.round(8 * SC) + dxPx + x) * 4;
+          if (pxG0.px[i0] !== pxGCold.px[i1] || pxG0.px[i0 + 1] !== pxGCold.px[i1 + 1] || pxG0.px[i0 + 2] !== pxGCold.px[i1 + 2]) shimmer++;
+          if (pxG0.px[i0] !== 24 || pxG0.px[i0 + 1] !== 24 || pxG0.px[i0 + 2] !== 30) nonBgMoved++;
+        }
+      }
+      // Check exact 2-row checkerboard at s1 checker box (21, 59), cell=2pt with exact RGBA (never confuse bg (24,24,30) with dark (17,24,39))
+      let checkerBad = 0;
+      for (let cy = 0; cy < 2; cy++) {
+        for (let cx = 0; cx < 16; cx++) {
+          const sx = Math.round((21 + cx * 2 + 1) * SC);
+          const sy = Math.round((59 + cy * 2 + 1) * SC);
+          const idx = sy * rowS + sx * 4;
+          const wantTo = ((cx + cy) & 1) === 0;
+          if (wantTo ? !close3(pxGCold.px, idx, [17, 24, 39], 1) : !close3(pxGCold.px, idx, [255, 255, 255], 1)) checkerBad++;
+        }
+      }
+      // Check transparent-end dither box at s1 (21, 71): left edge exact white, right edge exact composited bg (24, 24, 30)
+      let transBad = 0;
+      for (let py = 2; py < Math.round(16 * SC) - 2; py++) {
+        const yIdx = (Math.round(71 * SC) + py) * rowS;
+        const leftIdx = yIdx + Math.round((21 + 4) * SC) * 4;
+        const rightIdx = yIdx + Math.round((21 + 58) * SC) * 4;
+        if (!close3(pxGCold.px, leftIdx, [255, 255, 255], 1)) transBad++;
+        if (!close3(pxGCold.px, rightIdx, [24, 24, 30], 1)) transBad++;
+      }
+      // Every 2pt cell (4x4 physical px at 2x) inside the cell=2.0 horizontal ramp at s1 (21, 71) 64x16pt must be 100% uniform.
+      let cellSplitGpu = 0, cellSplitGl = 0, cellWhite = 0, cellBg = 0;
+      for (let cy = 0; cy < 8; cy++) {
+        for (let cx = 0; cx < 32; cx++) {
+          const x0 = Math.round((21 + cx * 2) * SC);
+          const y0 = Math.round((71 + cy * 2) * SC);
+          const i00 = y0 * rowS + x0 * 4;
+          if (close3(pxGCold.px, i00, [255, 255, 255], 1)) cellWhite++;
+          else if (close3(pxGCold.px, i00, [24, 24, 30], 1)) cellBg++;
+          for (let dy = 0; dy < 4; dy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              const ii = (y0 + dy) * rowS + (x0 + dx) * 4;
+              if (pxGCold.px[ii] !== pxGCold.px[i00] || pxGCold.px[ii + 1] !== pxGCold.px[i00 + 1] ||
+                  pxGCold.px[ii + 2] !== pxGCold.px[i00 + 2] || pxGCold.px[ii + 3] !== pxGCold.px[i00 + 3]) cellSplitGpu++;
+              if (pxLCold.px[ii] !== pxLCold.px[i00] || pxLCold.px[ii + 1] !== pxLCold.px[i00 + 1] ||
+                  pxLCold.px[ii + 2] !== pxLCold.px[i00 + 2] || pxLCold.px[ii + 3] !== pxLCold.px[i00 + 3]) cellSplitGl++;
+            }
+          }
+        }
+      }
+
+      // 3x non-dyadic 2px shift (x = 0 -> 2/3 pt) on 64x16 pt default black->white dither across full 192x48 px
+      let shift3xGpu = 0, shift3xGl = 0, parity3x = 0, black3x = 0, white3x = 0;
+      const W3 = 80, H3 = 32, SC3 = 3;
+      await Hgpu.renderInitAsync(W3, H3, SC3);
+      Hgl.renderInit(W3, H3, SC3);
+      const s3a = pack(
+        makeRect(0, 0, W3, H3, 24 / 255, 24 / 255, 30 / 255, 1),
+        makeDither(0, 4, 64, 16, 0, [0, 0, 0, 1], [1, 1, 1, 1], 1.0, 0.0, 1.0, 1.0, 0.0),
+      );
+      const s3b = pack(
+        makeRect(0, 0, W3, H3, 24 / 255, 24 / 255, 30 / 255, 1),
+        makeDither(2 / 3, 4, 64, 16, 0, [0, 0, 0, 1], [1, 1, 1, 1], 1.0, 0.0, 1.0, 1.0, 0.0),
+      );
+      Hgpu.renderDirty(0, 0, -1, -1); Hgl.renderDirty(0, 0, -1, -1);
+      await presentGpu(Hgpu, s3a.buf, s3a.n, 24 / 255, 24 / 255, 30 / 255);
+      const p3La = presentGl(Hgl, s3a.buf, s3a.n, 24 / 255, 24 / 255, 30 / 255);
+      const p3Ga = await Hgpu.renderPixelsAsync();
+      Hgpu.renderDirty(0, 0, -1, -1); Hgl.renderDirty(0, 0, -1, -1);
+      await presentGpu(Hgpu, s3b.buf, s3b.n, 24 / 255, 24 / 255, 30 / 255);
+      const p3Lb = presentGl(Hgl, s3b.buf, s3b.n, 24 / 255, 24 / 255, 30 / 255);
+      const p3Gb = await Hgpu.renderPixelsAsync();
+      parity3x = diffPixels(p3Ga, p3La).diffPixels + diffPixels(p3Gb, p3Lb).diffPixels;
+      const r3 = p3Ga.w * 4;
+      for (let py = 0; py < 48; py++) {
+        for (let px = 0; px < 192; px++) {
+          const ia = (12 + py) * r3 + px * 4;
+          const ib = (12 + py) * r3 + (2 + px) * 4;
+          if (p3Ga.px[ia] !== p3Gb.px[ib] || p3Ga.px[ia + 1] !== p3Gb.px[ib + 1] || p3Ga.px[ia + 2] !== p3Gb.px[ib + 2]) shift3xGpu++;
+          if (p3La.px[ia] !== p3Lb.px[ib] || p3La.px[ia + 1] !== p3Lb.px[ib + 1] || p3La.px[ia + 2] !== p3Lb.px[ib + 2]) shift3xGl++;
+          if (close3(p3Ga.px, ia, [0, 0, 0], 1)) black3x++;
+          else if (close3(p3Ga.px, ia, [255, 255, 255], 1)) white3x++;
+        }
+      }
+      // Restore 2x viewport for subsequent tests
+      await Hgpu.renderInitAsync(W, Hh, SC);
+      Hgl.renderInit(W, Hh, SC);
+
+      const pass = dParity0.diffPixels === 0 && dParity1.diffPixels === 0 &&
+        dPartG.diffPixels === 0 && dPartL.diffPixels === 0 &&
+        shimmer === 0 && nonBgMoved > 4000 && checkerBad === 0 && transBad === 0 &&
+        cellSplitGpu === 0 && cellSplitGl === 0 && cellWhite > 20 && cellBg > 20 &&
+        shift3xGpu === 0 && shift3xGl === 0 && parity3x === 0 && black3x > 100 && white3x > 100;
+      report.extras.push({
+        name: 'E28_dither_kind16_parity',
+        pass,
+        diffPixels: dParity0.diffPixels + dParity1.diffPixels + dPartG.diffPixels + dPartL.diffPixels + parity3x,
+        totalPixels: dParity0.totalPixels,
+        maxDiff: Math.max(dParity0.maxDiff, dParity1.maxDiff, dPartG.maxDiff, dPartL.maxDiff),
+        backend: 'webgpu',
+        shimmer,
+        nonBgMoved,
+        checkerBad,
+        transBad,
+        cellSplitGpu,
+        cellSplitGl,
+        cellWhite,
+        cellBg,
+        shift3xGpu,
+        shift3xGl,
+        parity3x,
+        black3x,
+        white3x,
+        diffs: { parity0: dParity0, parity1: dParity1, partialGpu: dPartG, partialGl: dPartL },
+      });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push('E28 failed: ' + JSON.stringify({ dParity0, dParity1, dPartG, dPartL, shimmer, nonBgMoved, checkerBad, transBad, shift3xGpu, shift3xGl, parity3x }));
+      }
+    }
+
     // A real capture track, sampled as a rounded kind-4 picture. The only
     // explicit damage is far from it. Compare each update to a whole draw.
     for (const [H, win, backend] of [[Hgpu, wGpu, 'webgpu'], [Hgl, wGl, 'webgl2']]) {
