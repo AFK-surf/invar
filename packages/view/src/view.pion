@@ -234,6 +234,50 @@ fn look_draws_any(l : Look, words : String, hosted : Bool, ring : (Double, Doubl
 }
 
 ///|
+/// Whether node `n`, drawing `c`, shows anything of its own beside a ground and an edge, as the window paints it. A ring or a
+/// shadow of no opacity shows nothing, nor does being faded, blurred or made grey with all it holds.
+fn Node::shows_more(n : Node, c : Content) -> Bool {
+  c.glass is Some(_) ||
+  c.ring.0 < 0.0 ||
+  (c.ring.0 > 0.0 && (c.ring.2 & 0xFFL) != 0L) ||
+  c.words != "" ||
+  !c.runs.is_empty() ||
+  c.image is Some(_) ||
+  c.picture is Some(_) ||
+  !c.rects.is_empty() ||
+  !c.shapes.is_empty() ||
+  !c.lines.is_empty() ||
+  c.hosted ||
+  (c.shadow.0 > 0.0 && (c.shadow.2 & 0xFFL) != 0L) ||
+  shadow_sharp(c.shadow) ||
+  (c.bones != 0L && c.bone_as == 1) ||
+  n.paint_map_has(paint_map_gradient | paint_map_inset_shadows | paint_map_magnifies) ||
+  n.content_lens_active()
+}
+
+///|
+/// What hosts the tree, asked whether it draws anything for a node that the node's content does not say (a field's words,
+/// strips of pictures): `f` given the tree's `phys_id`, the node's index and its `gen`. Not said: nothing.
+pub fn Tree::host_draws(self : Tree, f : (Int, Int, Int) -> Bool) -> Unit {
+  self.by_host.draws = f
+}
+
+///|
+/// Whether node `n`, at `at`, shows anything beside a ground and an edge: of its own, or drawn for it by what hosts the
+/// tree (Tree::host_draws).
+fn Tree::shows_more(self : Tree, n : Node, at : Int) -> Bool {
+  n.shows_more(n.read_content(self, at)) || (self.by_host.draws)(self.phys_id, at, n.gen())
+}
+
+///|
+/// Tree::shows_more of node `at`, for ui where it reads the tree's nodes as its own; true where that one is gone.
+pub fn Tree::shows_more_at(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return true }
+  let n = self.nodes[at]
+  !n.is_live() || n.gen() != gen || self.shows_more(n, at)
+}
+
+///|
 /// A node's content unfolded where the window draws it (what holds it drawn off and faded with it): for a test, or a
 /// host that takes the window whole.
 
@@ -24995,6 +25039,8 @@ pub fn Tree::each_drawn_held_box(
 ///|
 /// Zero-`NodeId`, zero-`Option` walk for `sizes_steady` checks on pure-tree frames.
 /// Delivers `(at, gen, holder, x, y, w, h, alpha, scale, draws_own, bg, clips, scroll_corrected, holds_rows, is_scroll_held, group_alpha, scroll_by, has_gd, words, words_look, words_breaks, bones_zero)`.
+/// `draws_own`: it has a glass, or a ground or an edge and shows. A ground or an edge of no opacity shows nothing itself: a
+/// node with only those shows by what else is painted of it (Tree::shows_more).
 pub fn Tree::each_drawn_sizes(
   self : Tree,
   f : (Int, Int, Int, Double, Double, Double, Double, Double, Double, Bool, Int64, Bool, Double, Bool, Bool, Double, Int, Bool, String, WordsLook, Bool, Bool) -> Unit,
@@ -25023,7 +25069,13 @@ pub fn Tree::each_drawn_sizes(
         let alive = n.is_live() && n.gen() == id_gen
         let cut = if alive && has_motion && n.interact.motion.flip_in.1 > 0.0 { self.grown_cut_at(id_at) } else { 0.0 }
         let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-        let draws_own = c.ground != 0L || c.edge.0 > 0.0 || c.glass is Some(_)
+        let draws_own = if (c.ground & 0xFFL) != 0L {
+          true
+        } else if c.ground != 0L || c.edge.0 > 0.0 {
+          (c.edge.0 > 0.0 && (c.edge.1 & 0xFFL) != 0L) || self.shows_more(n, node_at)
+        } else {
+          c.glass is Some(_)
+        }
         let corr = if alive && has_lists_scrolled {
           let si = lists_scrolled_index(self.lists_scrolled, id_at)
           if si >= 0 { self.lists_scrolled[si].1.corrected } else { 0.0 }
@@ -25053,10 +25105,17 @@ pub fn Tree::each_drawn_sizes(
         let alive = n.is_live()
         let cut = if alive && has_motion && n.interact.motion.flip_in.1 > 0.0 { self.grown_cut_at(node_at) } else { 0.0 }
         let dh = if cut > 0.0 { dmax(0.0, n.lh - cut) * s } else { n.lh * s }
-        let over = n.look.ground_over()
-        let ground = if (over & 0xFFL) == 0L { n.look.ground } else { blend_ground(n.look.ground, over) }
+        // (a look with no extra part of its own says no ground over)
         let plain_ext = physical_equal(n.look.extra_part, default_look_extra)
-        let draws_own = ground != 0L || n.look.edge.0 > 0.0 || (!plain_ext && n.look.extra_part.glass is Some(_))
+        let over = if plain_ext { 0L } else { n.look.ground_over() }
+        let ground = if (over & 0xFFL) == 0L { n.look.ground } else { blend_ground(n.look.ground, over) }
+        let draws_own = if (ground & 0xFFL) != 0L {
+          true
+        } else if ground != 0L || n.look.edge.0 > 0.0 {
+          (n.look.edge.0 > 0.0 && (n.look.edge.1 & 0xFFL) != 0L) || self.shows_more(n, node_at)
+        } else {
+          !plain_ext && n.look.extra_part.glass is Some(_)
+        }
         let corr = if alive && has_lists_scrolled {
           let si = lists_scrolled_index(self.lists_scrolled, node_at)
           if si >= 0 { self.lists_scrolled[si].1.corrected } else { 0.0 }

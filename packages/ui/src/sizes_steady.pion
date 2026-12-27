@@ -673,16 +673,44 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
 // moved to 00_init_order.pion: frame_quiet
 
 ///|
-/// Whether node `n` draws anything of its own (a ground, an edge, a glass, a shadow, words, a picture).
+/// Whether node `n` is said to have a ground, an edge or a shadow, seen or not.
+fn Node::boxed(n : Node) -> Bool {
+  n.bg != 0L || n.border_w > 0.0 || n.shadow > 0.0
+}
+
+///|
+/// Whether node `n` draws anything of its own (a ground, an edge, a glass, a shadow, words, a picture). A ground, an edge or
+/// a shadow of no opacity shows nothing itself: a node with only those draws where more is painted of it (scene.pion's
+/// paint_node).
 fn Node::draws_own(n : Node) -> Bool {
-  n.bg != 0L ||
-  n.border_w > 0.0 ||
+  (n.bg & 0xFFL) != 0L ||
+  (n.border_w > 0.0 && (n.border_c & 0xFFL) != 0L) ||
   n.glass is Some(_) ||
-  n.shadow > 0.0 ||
+  (n.shadow > 0.0 && (n.shadow_c & 0xFFL) != 0L) ||
   n.kind == kind_text ||
   n.kind == kind_rich ||
   n.kind == kind_editor ||
-  n.kind == kind_image
+  n.kind == kind_image ||
+  (n.boxed() && (
+    !n.shapes.is_empty() ||
+    !n.lines.is_empty() ||
+    n.paints is Some(_) ||
+    (n.bones != 0L && n.bone_whole) ||
+    // (a native view, a page, a list; what is scrolled sideways: a scroll bar)
+    (n.kind != kind_box && n.kind != kind_scroll) ||
+    n.sideways
+  ))
+}
+
+///|
+/// Whether the window paints more for node `at` of tree `tree_id` than its content says (view::Tree::host_draws): what hangs
+/// on it (tree_draws_overlay_at), a page's veil, strips of pictures, an effect or a tilt drawn over it and all it holds.
+fn tree_host_draws(tree_id : Int, at : Int, gen : Int) -> Bool {
+  let id = view::NodeId::{ at, gen }
+  tree_draws_overlay_at(at, gen) ||
+  nav_veils.contains_at(at, gen) ||
+  perspective_strip_has(tree_id, id) ||
+  perspective_node_active(tree_id, id)
 }
 
 ///|
@@ -1829,7 +1857,11 @@ fn SizesTreeBuf::fill_from_ctx(self : SizesTreeBuf, c : Ctx, scratch : SizesScra
     self.bg[tb_i] = n.bg
     self.opacity[tb_i] = n.opacity
     self.clip[tb_i] = n.clip
-    self.draws_own[tb_i] = n.draws_own()
+    // (what its node does not say: more of the tree's own node, or a ground worked out as it is painted)
+    self.draws_own[tb_i] = n.draws_own() || (n.boxed() && match tree {
+      Some(tr) if has_fid => tr.shows_more_at(fat, fgen)
+      _ => c.drawn_entry(orig_i) is Some(_)
+    })
     self.tree_corrected[tb_i] = n.tree_corrected
     self.tree_rows[tb_i] = n.tree_rows
     self.scroll_held[tb_i] = tree_scroll_held_at.contains(orig_i)

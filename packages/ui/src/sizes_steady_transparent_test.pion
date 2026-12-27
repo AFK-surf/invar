@@ -1,0 +1,264 @@
+import "paint"
+import "signals"
+import "text"
+import "view"
+
+///| A box painted with no opacity shows nothing, so a step it takes is not one seen on the screen. Painted with the
+///| least opacity there is (an alpha of 1 in 255), or with anything else of its own showing, it is held to the rule as
+///| any other.
+
+///|
+/// Where the box is: in the window's tree, in the tree beside an old view (the check then reads the tree's nodes as that
+/// view's), or in an old view itself.
+enum PaintedIn {
+  Tree
+  Beside
+  Old
+}
+
+///|
+/// How many steps the check finds, down and across, as a box goes from 100 by 40 to 150 by 95 in one frame.
+fn painted_box_steps(at : PaintedIn, ground : Int64, edge : (Double, Int64), over~ : Int64 = 0L) -> (Int, Int) {
+  let grown = signals::signal(false)
+  let w = fn() { if grown.get() { 150.0 } else { 100.0 } }
+  let h = fn() { if grown.get() { 95.0 } else { 40.0 } }
+  let t = match at {
+    Old =>
+    Tester::new(fn(c : Ctx) {
+      c.box(w=Size::Px(w()), h=Size::Px(h()), bg=ground, border=edge.0, border_color=edge.1, fn() { () })
+    }, w=400.0, h=300.0)
+    _ =>
+    Tester::tree(fn(root : view::View) {
+      if at is Beside { old_beside(root) }
+      root.box(fn(b : view::View) {
+        b.width(fn() { Some(w()) }).height(fn() { Some(h()) }).ground(ground).ground_over(over).edge(edge)
+      })
+    }, w=400.0, h=300.0, transitions_only=false)
+  }
+  t.motion = MotionJudged::Count
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  grown.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let found = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  found
+}
+
+///|
+/// A small old view in `root`.
+fn old_beside(root : view::View) -> Unit {
+  old(root, fn(c) { c.box(w=Size::Px(8.0), h=Size::Px(4.0), bg=0xFF0000FFL, fn() { () }) }).size(8.0, 4.0)
+}
+
+///|
+test "sizes_steady: a box whose ground and edge have no opacity steps unseen" {
+  for at in [PaintedIn::Tree, PaintedIn::Beside, PaintedIn::Old] {
+    for paint in [(0xFFFFFF00L, (0.0, 0L)), (0L, (1.0, 0xFFFFFF00L)), (0xFFFFFF00L, (1.0, 0xFFFFFF00L))] {
+      let (ground, edge) = paint
+      let found = painted_box_steps(at, ground, edge)
+      debug_assert(found == (0, 0), "ground=\{ground} edge=\{edge.0},\{edge.1}: found \{found.0} down, \{found.1} across")
+    }
+  }
+}
+
+///|
+test "sizes_steady: a box whose ground or edge has the least opacity is still held to its steps" {
+  for at in [PaintedIn::Tree, PaintedIn::Beside, PaintedIn::Old] {
+    for paint in [(0x00000001L, (0.0, 0L)), (0L, (1.0, 0x00000001L))] {
+      let (ground, edge) = paint
+      let found = painted_box_steps(at, ground, edge)
+      debug_assert(found == (1, 1), "ground=\{ground} edge=\{edge.0},\{edge.1}: found \{found.0} down, \{found.1} across")
+    }
+    // (a ground of no opacity, seen by what is laid over it: a node of the tree alone has one)
+    if !(at is Old) {
+      let found = painted_box_steps(at, 0xFFFFFF00L, (0.0, 0L), over=0x00000001L)
+      debug_assert(found == (1, 1), "ground over: found \{found.0} down, \{found.1} across")
+    }
+  }
+}
+
+///|
+/// Whether the check held a node to its steps on the frame last drawn: `v` of the tree, or an old view's node `old`. One
+/// not drawn in it was not.
+fn held_to_steps(v? : view::View, old~ : Int = -1) -> Bool {
+  let tb = sizes_tree_buf
+  for i in 0..<tb.len {
+    let here = match v {
+      Some(v) => tb.fid_at[i] == v.at && tb.fid_gen[i] == v.gen
+      None => tb.orig_idx[i] == old
+    }
+    if here { return tb.draws_own[i] }
+  }
+  false
+}
+
+///|
+/// Makes `what` in `root` as `made` is set, where boxes let go of were: a node of it is told from the one there before by its
+/// `gen` alone.
+fn where_others_were(root : view::View, made : signals::Signal[Bool], what : (view::View) -> Unit) -> Unit {
+  root.show(fn() { !made.get() }, fn(v) {
+    for _ in 0..<500 { v.box(fn(_) { () }) }
+  }, at_once=true)
+  root.show(fn() { made.get() }, what, at_once=true)
+}
+
+///|
+test "sizes_steady: a box of a clear ground is held to its steps just where the window paints something of it, whatever it is told" {
+  // (painted over the box and all it holds, by no node's name; or, a bone and a magnifier, only beside another look)
+  let unnamed : Array[(String, Array[Bool])] = [
+    ("content_lens", [false, true, true]),
+    ("effect", [false, true, true]),
+    ("perspective", [false, true, true]),
+    ("magnifies", [false, true, true]),
+    ("bone_whole", [false, true, false]),
+  ]
+  for beside in [false, true] {
+    let step = signals::broadcast_signal(0)
+    let boxes : Array[(String, view::View)] = []
+    let made = signals::signal(false)
+    let t = Tester::tree(fn(root) {
+      keep_drawn_sight(root)
+      if beside { old_beside(root) }
+      where_others_were(root, made, fn(root) {
+        for p in lpp_props() {
+          root.box(fn(row) {
+            row.size(150.0, 40.0)
+            row.box(fn(v) {
+              boxes.push((p.name, v))
+              v.size(90.0, 30.0).ground(0xFFFFFF00L)
+              (p.set)(v, fn() { step.get() })
+              // (a line between what it holds, or round each: two that show nothing themselves)
+              if p.name == "between" || p.name == "joined" {
+                v.box(fn(a) { a.size(9.0, 9.0) })
+                v.box(fn(a) { a.size(9.0, 9.0) })
+              }
+            })
+          })
+        }
+      })
+    }, w=200.0, h=8000.0, images=[("zp-a", 40, 40), ("zp-b", 60, 30)])
+    made.set(true)
+    for k in 0..<3 {
+      step.set(k)
+      t.frame(ms=16.0)
+      // (a picture asked for in the first is there in the next)
+      t.frame(ms=16.0)
+      for b in boxes {
+        let (name, v) = b
+        let mut shows = drawn_shows_in(v, (0.0, 0.0, 200.0, 8000.0))
+        for u in unnamed {
+          if u.0 == name { shows = u.1[k] }
+        }
+        let held = held_to_steps(v~)
+        debug_assert(held == shows && v.gen != 0, "\{name} = \{k}, beside=\{beside}: held=\{held} shows=\{shows} gen=\{v.gen}")
+      }
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "sizes_steady: a box of a clear ground is held to its steps by what is drawn over it" {
+  for beside in [false, true] {
+    let boxes : Array[(String, view::View, Bool)] = []
+    let made = signals::signal(false)
+    let t = Tester::tree(fn(root) {
+      if beside { old_beside(root) }
+      where_others_were(root, made, fn(root) {
+        boxes.push(("a field's words", field(root, Field::new(text="typed"), label="a").ground(0xFFFFFF00L), true))
+        // (one said to have no ground nor edge at all is not, whatever is drawn over it)
+        boxes.push(("a field's words, no ground", field(root, Field::new(text="typed"), label="b"), false))
+        for name in ["strips of pictures", "a page's veil"] {
+          root.box(fn(v) {
+            boxes.push((name, v.size(90.0, 30.0).ground(0xFFFFFF00L), true))
+            if name == "a page's veil" {
+              let id = v.id()
+              nav_veils.put(id, fn(x, y, w, h, _) { Some((x, y, w, h, 0x00000080L)) })
+              v.owns(fn() { nav_veils.remove(id) })
+            } else {
+              perspective_strips(v, fn(x, y, w, h) {
+                [PerspectiveStrip::of(PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.1, perspective=600.0, aa_pad=0.0), PerspectiveSource::Layer(502))]
+              })
+            }
+          })
+        }
+      })
+    }, w=200.0, h=200.0)
+    made.set(true)
+    t.frame(ms=16.0)
+    for b in boxes {
+      let held = held_to_steps(v=b.1)
+      debug_assert(held == b.2 && b.1.gen != 0, "\{b.0}, beside=\{beside}: held=\{held} gen=\{b.1.gen}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "sizes_steady: an old view's box of no opacity is held to its steps by what else it draws" {
+  let clear = 0xFFFFFF00L
+  let red = 0xFF0000FFL
+  let bare = fn(c : Ctx) -> Int { c.box(w=Size::Px(40.0), h=Size::Px(20.0), bg=clear, border=1.0, border_color=clear, shadow=8.0, shadow_color=clear, fn() { () }) }
+  let shadowed = fn(c : Ctx, i : Int) -> Int {
+    c.nodes[i].shadow = 8.0
+    c.nodes[i].shadow_c = clear
+    i
+  }
+  let edged = fn(c : Ctx, i : Int) -> Int {
+    c.nodes[i].border_w = 1.0
+    c.nodes[i].border_c = clear
+    i
+  }
+  let boned = fn(c : Ctx, whole : Bool) -> Int {
+    let at = [-1]
+    c.bones(0xCCCCCCFFL, fn() {
+      at[0] = bare(c)
+      if whole { c.bone_whole(at[0]) }
+    })
+    at[0]
+  }
+  let made : Array[(String, (Ctx) -> Int, Bool)] = [
+    ("nothing", bare, false),
+    ("an edge and a shadow of no size", fn(c) { c.box(w=Size::Px(40.0), h=Size::Px(20.0), bg=clear, border_color=red, shadow_color=red, fn() { () }) }, false),
+    ("a glass", fn(c) { c.box(w=Size::Px(40.0), h=Size::Px(20.0), glass=paint::Glass::frosted(blur=8.0, tint=0L, solid=0L), fn() { () }) }, true),
+    ("words", fn(c) { c.text("a") }, true),
+    ("rich words", fn(c) { c.rich([text::plain("a")]) }, true),
+    ("words being written", fn(c) {
+      let i = c.count
+      c.editor("e", w=Size::Px(80.0), plain=true)
+      i
+    }, true),
+    ("a picture", fn(c) { c.image("zp-a", w=Size::Px(20.0), h=Size::Px(20.0), bg=0L) }, true),
+    ("the faintest shadow", fn(c) { c.box(w=Size::Px(40.0), h=Size::Px(20.0), shadow=8.0, shadow_color=0x00000001L, fn() { () }) }, true),
+    ("shapes", fn(c) { shadowed(c, c.shapes([paint::shape_of([([1.0, 1.0, 19.0, 10.0, 1.0, 19.0], true)], fill=red)], w=Size::Px(20.0), h=Size::Px(20.0))) }, true),
+    ("lines", fn(c) { edged(c, c.lines([paint::line([(1.0, 1.0), (19.0, 9.0)], width=1.5, color=red)], w=Size::Px(20.0), h=Size::Px(20.0))) }, true),
+    ("what it paints itself", fn(c) {
+      let i = bare(c)
+      c.nodes[i].paints = Some(fn(n, a) { c.emit_rect(n.x, n.y, 5.0, 5.0, 0.0, red, 0.0, 0L, a) })
+      i
+    }, true),
+    ("a ground worked out as it is painted", fn(c) {
+      let i = bare(c)
+      c.bg_by(i, fn() { red })
+      i
+    }, true),
+    ("its bones", fn(c) { boned(c, false) }, false),
+    ("one bone", fn(c) { boned(c, true) }, true),
+    ("a list", fn(c) { shadowed(c, c.list("l", 9, 20.0, fn(i) { c.text("row \{i}") }, w=Size::Px(80.0), h=Size::Px(60.0))) }, true),
+    ("what scrolls sideways", fn(c) { shadowed(c, c.sideways("s", w=Size::Px(60.0), fn() { c.box(w=Size::Px(300.0), h=Size::Px(10.0), bg=red, fn() { () }) })) }, true),
+  ]
+  let ats : Array[Int] = []
+  let t = Tester::new(fn(c : Ctx) {
+    ats.clear()
+    for m in made { ats.push((m.1)(c)) }
+  }, w=400.0, h=600.0)
+  t.frame(ms=16.0)
+  for i, m in made {
+    let held = held_to_steps(old=ats[i])
+    debug_assert(held == m.2, "\{m.0}: held=\{held}")
+  }
+  t.dispose()
+}
