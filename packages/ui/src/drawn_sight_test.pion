@@ -1212,6 +1212,9 @@ test "drawn sight lets a row with a running animation return at either edge of t
   }, w=390.0, h=360.0, scale=2.0)
   t.set_groups(true)
   t.set_rows_on_pixels(true)
+  // Disable looks_ref_pass so Tester does not overwrite c.inst with a differently culled reference pass
+  // between looks frames while DrawnSight skips re-indexing owners (head_drive.looks == true).
+  t.check_looks(false)
   sight_on_device(t, fn() {
     t.draw()
     for dir in [1.0, -1.0] {
