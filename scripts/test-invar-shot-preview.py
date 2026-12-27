@@ -19,6 +19,8 @@ from unittest import mock
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 INVAR_ROOT = os.path.dirname(SCRIPT_DIR)
 INVAR_CLI = os.path.join(SCRIPT_DIR, "invar")
+# How the tests start it: test-invar-cli.sh hands them a wrapper that runs it from bytecode it keeps.
+INVAR_RUN = os.environ.get("INVAR_RUN") or INVAR_CLI
 
 
 def _load_invar_module():
@@ -278,7 +280,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
 
             bad_utf8_arg = os.fsdecode(b"@missing-\xff.drive")
             r7 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--drive", bad_utf8_arg, "--out", td, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--drive", bad_utf8_arg, "--out", td, "--json"],
                 capture_output=True,
             )
             self.assertNotEqual(r7.returncode, 0)
@@ -312,7 +314,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 json.dump({"ok": True}, af)
 
             res = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", mock_bin, "--sizes", "200x120", "--out", out_dir, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", mock_bin, "--sizes", "200x120", "--out", out_dir, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -431,7 +433,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
             )
             for flags, want in (([], note), (["--all"], "one: " + note)):
                 r = subprocess.run(
-                    [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", mock, *flags, "--out", os.path.join(td, "out"), "--json"],
+                    [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", mock, *flags, "--out", os.path.join(td, "out"), "--json"],
                     capture_output=True,
                     text=True,
                 )
@@ -464,7 +466,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
             env = os.environ.copy()
             env["INVAR_SHOT_FONT_REPORT"] = "0"
             r_prev = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", prev_bin, "--sizes", "120x80", "--themes", "light", "--out", prev_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", prev_bin, "--sizes", "120x80", "--themes", "light", "--out", prev_out, "--json"],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -507,7 +509,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "]))\n",
             )
             r_f0 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", prev_f0_bin, "--sizes", "120x80", "--themes", "light", "--frames", "0", "--out", prev_f0_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", prev_f0_bin, "--sizes", "120x80", "--themes", "light", "--frames", "0", "--out", prev_f0_out, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -536,7 +538,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "]))\n",
             )
             r_np_two = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_two_shot_bin, "--out", np_two_shot_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", np_two_shot_bin, "--out", np_two_shot_out, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -559,7 +561,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "]))\n",
             )
             r_np_ok = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_ok_bin, "--out", np_ok_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", np_ok_bin, "--out", np_ok_out, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -580,7 +582,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "]))\n",
             )
             r_np_fail = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_fail_bin, "--out", np_fail_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", np_fail_bin, "--out", np_fail_out, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -610,7 +612,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "        print('INVAR_FONT_JSON:[]')\n",
             )
             r_all = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", all_bin, "--all", "--out", all_out, "--json"],
+                [sys.executable, INVAR_RUN, "shot", "--prebuilt-bin", all_bin, "--all", "--out", all_out, "--json"],
                 capture_output=True,
                 text=True,
             )
@@ -761,7 +763,7 @@ pub fn main() -> Int {
 
             def _run_shot(args, env=None):
                 return subprocess.run(
-                    [sys.executable, INVAR_CLI, "shot", *args],
+                    [sys.executable, INVAR_RUN, "shot", *args],
                     env={**os.environ, "INVAR_TEST_SEM_MIX": "0", **(env or {})},
                     capture_output=True,
                     text=True,

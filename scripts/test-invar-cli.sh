@@ -348,8 +348,7 @@ run_step11_shot() {
   wait_ready_file "${INVAR_CLI_WAIT_APT_FILE:-}" "cli-wait-apt" "apt" 1
   (
     set -euo pipefail
-    # Only lg_shots belongs to the workspace whose CAS is warming. The
-    # external preview package has its own workspace and can start immediately.
+    # lg_shots belongs to the workspace whose CAS is warming.
     wait_native_cas
     local shot_bin="$TMP/lg_shots_bin"
     local shot_list
@@ -422,6 +421,9 @@ print('OK: invar shot relative --prebuilt-bin works across cwd')
 
   (
     set -euo pipefail
+    # The external preview package has its own workspace, but its objects (ui, lg, film, host) have the CAS keys of the
+    # root workspace's: started at once it compiles what ws-test is compiling too. macos-smoke has it start at once.
+    [ "$ONLY_MACOS_NATIVE" -eq 1 ] || wait_native_cas quiet
     python3 "$ROOT/scripts/test-invar-shot-preview.py"
   ) > "$TMP/step11_preview.log" 2>&1 &
   local pid_preview=$!

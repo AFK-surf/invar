@@ -188,12 +188,102 @@ struct SpRaster {
   h : Int
   s : Double
   px : FixedArray[Double]
+  /// Whether all drawn on it so far were small numbers: what is opaque then leaves nothing of what is under it.
+  mut plain : Bool
+}
+
+/// The pixels of pictures done with, by how many: one at 3x is 16 MB, which a new one pays for page by page.
+let sp_spare : Map[Int, Array[FixedArray[Double]]] = Map::new()
+
+/// Room for `n` pixels one done with had, whatever is in it.
+fn sp_spare_room(n : Int) -> Option[FixedArray[Double]] {
+  match sp_spare.get(n) {
+    Some(spare) => spare.pop()
+    None => None
+  }
+}
+
+/// Room for `n` pixels, whatever is in it.
+fn sp_room(n : Int) -> FixedArray[Double] {
+  match sp_spare_room(n) { Some(px) => px, None => FixedArray::make(n, 0.95) }
+}
+
+fn sp_room_done(px : FixedArray[Double]) -> Unit {
+  match sp_spare.get(px.length()) {
+    Some(spare) => spare.push(px)
+    None => sp_spare.set(px.length(), [px])
+  }
 }
 
 fn SpRaster::new(scale : Double) -> SpRaster {
   let w = (sp_w * scale).to_int()
   let h = (sp_h * scale).to_int()
-  SpRaster::{ w, h, s: scale, px: FixedArray::make(w * h, 0.95) }
+  let px = match sp_spare_room(w * h) {
+    Some(px) => {
+      px.fill(0.95)
+      px
+    }
+    None => FixedArray::make(w * h, 0.95)
+  }
+  SpRaster::{ w, h, s: scale, px, plain: true }
+}
+
+/// Done with, what it is drawn on left for the next.
+fn SpRaster::done(self : SpRaster) -> Unit {
+  sp_room_done(self.px)
+}
+
+/// The pixels to draw: of each line the runs of them, each from one to before another, in their order and apart.
+struct SpMask {
+  all : Bool
+  runs : Array[Array[(Int, Int)]]
+}
+
+/// All of `r`.
+fn SpMask::all(r : SpRaster) -> SpMask {
+  let line = [(0, r.w)]
+  let runs : Array[Array[(Int, Int)]] = []
+  for _ in 0..<r.h { runs.push(line) }
+  SpMask::{ all: true, runs }
+}
+
+/// The pixels of `r` that `parts` have some of.
+fn SpMask::of(r : SpRaster, parts : Array[(Double, Double, Double, Double)]) -> SpMask {
+  let runs : Array[Array[(Int, Int)]] = []
+  for _ in 0..<r.h { runs.push([]) }
+  for p in parts {
+    let x0 = (p.0 * r.s).floor().to_int()
+    let y0 = (p.1 * r.s).floor().to_int()
+    let x1 = ((p.0 + p.2) * r.s).ceil().to_int()
+    let y1 = ((p.1 + p.3) * r.s).ceil().to_int()
+    let x0 = if x0 < 0 { 0 } else { x0 }
+    let x1 = if x1 > r.w { r.w } else { x1 }
+    if x1 <= x0 { continue }
+    for y in (if y0 < 0 { 0 } else { y0 })..<(if y1 > r.h { r.h } else { y1 }) {
+      // (one run with those it meets)
+      let mut from = x0
+      let mut to = x1
+      let line : Array[(Int, Int)] = []
+      let mut put = false
+      for run in runs[y] {
+        if run.1 < from {
+          line.push(run)
+        } else if run.0 > to {
+          if !put {
+            line.push((from, to))
+            put = true
+          }
+          line.push(run)
+        } else {
+          if run.0 < from { from = run.0 }
+          if run.1 > to { to = run.1 }
+        }
+      }
+      if !put { line.push((from, to)) }
+      runs[y] = line
+    }
+  }
+  SpMask::{ all: false, runs }
 }
 
 /// Trim a conservative interval by the original centre tests. Keep the comparisons
@@ -215,7 +305,7 @@ fn sp_centres(lo : Int, hi : Int, scale : Double, start : Double, end : Double, 
 }
 
 /// One instance (`a` at `o`) moved by `mx`, `my`, cut also to `cut`, drawn where `mask` holds.
-fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : FixedArray[Bool]) -> Unit {
+fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : SpMask) -> Unit {
   let kind = a[o + 5].to_int()
   let x0 = a[o].to_double() + mx
   let y0 = a[o + 1].to_double() + my
@@ -242,27 +332,27 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
     return
   }
   let glass = kind == 5 || kind == 6 || kind == 7
-  let all = mask.length() == 0
   let over = tone * alpha
   let remain = 1.0 - alpha
+  self.plain = self.plain && over.abs() < 1.0e6 && remain.abs() <= 1.0
+  let px = self.px
   if rot == 0.0 && !glass {
     let (left, right) = sp_centres(bx0, bx1, self.s, x0, x1, c0, c2)
     let (top, bottom) = sp_centres(by0, by1, self.s, y0, y1, c1, c3)
-    let px = self.px
-    if all {
-      for y in top..<bottom {
-        let base = y * self.w
-        for i in (base + left)..<(base + right) {
-          px[i] = over + px[i] * remain
-        }
+    let first = top * self.w + left
+    // (all of a box that lets nothing through: a line of it as the first)
+    let covers = mask.all && remain == 0.0 && self.plain && right > left
+    for y in top..<bottom {
+      let base = y * self.w
+      if covers && y > top {
+        px.blit_to(px, len=right - left, src_offset=first, dst_offset=base + left)
+        continue
       }
-    } else {
-      for y in top..<bottom {
-        let base = y * self.w
-        for i in (base + left)..<(base + right) {
-          if mask[i] {
-            px[i] = over + px[i] * remain
-          }
+      for run in mask.runs[y] {
+        let from = if run.0 > left { run.0 } else { left }
+        let to = if run.1 < right { run.1 } else { right }
+        for i in (base + from)..<(base + to) {
+          px[i] = over + px[i] * remain
         }
       }
     }
@@ -272,56 +362,64 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
   let sin = (-rot).sin()
   let d = (2.0 * self.s).to_int()
   let taps = [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)]
-  // (glass: what is under it as its capture takes it, before any of it is drawn)
-  let taken = if glass { self.px.copy() } else { self.px }
+  // (glass: what is under it as its capture takes it, before any of it is drawn, as far round it as it reads)
+  let taken = if glass { sp_room(px.length()) } else { px }
+  if glass {
+    let from = if by0 > d { by0 - d } else { 0 }
+    let to = if by1 + d < self.h { by1 + d } else { self.h }
+    px.blit_to(taken, len=(to - from) * self.w, src_offset=from * self.w, dst_offset=from * self.w)
+  }
   for py in by0..<by1 {
-    for qx in bx0..<bx1 {
-      let i = py * self.w + qx
-      if !all && !mask[i] {
-        continue
-      }
-      let fx = (qx.to_double() + 0.5) / self.s
-      let fy = (py.to_double() + 0.5) / self.s
-      if fx < c0 || fx >= c2 || fy < c1 || fy >= c3 {
-        continue
-      }
-      let (ux, uy) = if rot != 0.0 {
-        let dxp = fx - cx
-        let dyp = fy - cy
-        (cx + dxp * cos - dyp * sin, cy + dxp * sin + dyp * cos)
-      } else {
-        (fx, fy)
-      }
-      if ux < x0 || ux >= x1 || uy < y0 || uy >= y1 {
-        continue
-      }
-      let under = if glass {
-        // (two points round it each way, as far as the window goes)
-        let mut sum = 0.0
-        let mut n = 0.0
-        for e in taps {
-          let gx = qx + e.0
-          let gy = py + e.1
-          if gx >= 0 && gx < self.w && gy >= 0 && gy < self.h {
-            sum += taken[gy * self.w + gx]
-            n += 1.0
-          }
+    for run in mask.runs[py] {
+      for qx in (if run.0 > bx0 { run.0 } else { bx0 })..<(if run.1 < bx1 { run.1 } else { bx1 }) {
+        let i = py * self.w + qx
+        let fx = (qx.to_double() + 0.5) / self.s
+        let fy = (py.to_double() + 0.5) / self.s
+        if fx < c0 || fx >= c2 || fy < c1 || fy >= c3 {
+          continue
         }
-        sum / n
-      } else {
-        self.px[i]
+        let (ux, uy) = if rot != 0.0 {
+          let dxp = fx - cx
+          let dyp = fy - cy
+          (cx + dxp * cos - dyp * sin, cy + dxp * sin + dyp * cos)
+        } else {
+          (fx, fy)
+        }
+        if ux < x0 || ux >= x1 || uy < y0 || uy >= y1 {
+          continue
+        }
+        let under = if glass {
+          // (two points round it each way, as far as the window goes)
+          let mut sum = 0.0
+          let mut n = 0.0
+          for e in taps {
+            let gx = qx + e.0
+            let gy = py + e.1
+            if gx >= 0 && gx < self.w && gy >= 0 && gy < self.h {
+              sum += taken[gy * self.w + gx]
+              n += 1.0
+            }
+          }
+          sum / n
+        } else {
+          px[i]
+        }
+        px[i] = over + under * remain
       }
-      self.px[i] = over + under * remain
     }
   }
+  if glass { sp_room_done(taken) }
 }
 
 /// Frame `a` (its headers' groups those of `groups`) drawn where `mask` holds, over its ground colour.
-fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, FixedArray[Float]], ground : Double, mask : FixedArray[Bool]) -> Unit {
-  // An empty mask draws the entire fresh raster, already filled with ground.
-  for i in 0..<mask.length() {
-    if mask[i] {
-      self.px[i] = ground
+fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, FixedArray[Float]], ground : Double, mask : SpMask) -> Unit {
+  // All of it is drawn on a fresh raster, already filled with ground.
+  if !mask.all {
+    let px = self.px
+    for y in 0..<self.h {
+      for run in mask.runs[y] {
+        for i in (y * self.w + run.0)..<(y * self.w + run.1) { px[i] = ground }
+      }
     }
   }
   let n = a.length() / 64
@@ -341,7 +439,7 @@ fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, Fix
 
 /// Group `g` (`depth` deep) moved by `mx`, `my` and cut to `cut`, drawn where `mask` holds: a header in it its group
 /// moved by it as well and cut also to its clip where it has one (all 0: none), as groups.h draws them.
-fn SpRaster::group(self : SpRaster, g : FixedArray[Float], groups : Map[Int, FixedArray[Float]], mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : FixedArray[Bool], depth : Int) -> Unit {
+fn SpRaster::group(self : SpRaster, g : FixedArray[Float], groups : Map[Int, FixedArray[Float]], mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : SpMask, depth : Int) -> Unit {
   for j in 0..<(g.length() / 64) {
     let o = j * 64
     if g[o + 5] != 13.0 {
@@ -366,10 +464,6 @@ fn SpRaster::group(self : SpRaster, g : FixedArray[Float], groups : Map[Int, Fix
   }
 }
 
-fn sp_mask(r : SpRaster, all : Bool) -> FixedArray[Bool] {
-  FixedArray::make(r.w * r.h, all)
-}
-
 /// The groups `sp_groups` sets, for the renderer.
 fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
   let m : Map[Int, FixedArray[Float]] = Map::new()
@@ -392,12 +486,12 @@ fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
 }
 
 /// What a host keeping its pixels shows of frame `b` after `a`, told `parts` and the shift said: `a` drawn whole (or
-/// copied from `prev_whole`, drawn whole for `a` with the same `scale` and `groups`), its clip's pixels moved, what the
-/// move bares left unknown (-1), then `parts` drawn of `b`; returns how many pixels differ from `b` drawn whole and `b`
-/// drawn whole for reuse by the next step.
+/// `prev_whole`, that drawn whole for `a` with the same `scale` and `groups`, drawn on here), its clip's pixels moved, what
+/// the move bares left unknown (-1), then `parts` drawn of `b`; returns how many pixels differ from `b` drawn whole and `b`
+/// drawn whole for the next step to go on from.
 fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> (Int, Option[SpRaster]) {
   let whole = SpRaster::new(scale)
-  let full = FixedArray::make(0, false)
+  let full = SpMask::all(whole)
   whole.frame(b, groups, 0.95, full)
   if sp_whole(parts) {
     // A full-frame redraw resets every pixel to ground and rasterizes `b` identically; only NaN pixels disagree (`NaN != NaN`).
@@ -407,12 +501,13 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
         differ += 1
       }
     }
+    if prev_whole is Some(pw) { pw.done() }
     return (differ, Some(whole))
   }
   let kept = match prev_whole {
     Some(pw) => {
       debug_assert(pw.s == scale, "prev_whole scale")
-      SpRaster::{ w: pw.w, h: pw.h, s: pw.s, px: pw.px.copy() }
+      pw
     }
     None => {
       let r = SpRaster::new(scale)
@@ -420,42 +515,43 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
       r
     }
   }
+  let px = kept.px
   match sh {
     Some(s) => {
       let x0 = (s.clip_x * scale - 1.0e-6).ceil().to_int()
       let y0 = (s.clip_y * scale - 1.0e-6).ceil().to_int()
       let x1 = ((s.clip_x + s.clip_w) * scale + 1.0e-6).floor().to_int()
       let y1 = ((s.clip_y + s.clip_h) * scale + 1.0e-6).floor().to_int()
-      let was = kept.px.copy()
-      for py in y0..<y1 {
-        for qx in x0..<x1 {
-          let sx = qx - s.dx_px
+      if x1 > x0 && y1 > y0 {
+        let was = sp_room(px.length())
+        px.blit_to(was, len=(y1 - y0) * kept.w, src_offset=y0 * kept.w, dst_offset=y0 * kept.w)
+        // (what of a line is moved there from the line it is of)
+        let from = if s.dx_px > 0 { x0 + s.dx_px } else { x0 }
+        let to = if s.dx_px < 0 { x1 + s.dx_px } else { x1 }
+        for py in y0..<y1 {
           let sy = py - s.dy_px
-          kept.px[py * kept.w + qx] = if sx >= x0 && sx < x1 && sy >= y0 && sy < y1 { was[sy * kept.w + sx] } else { -1.0 }
+          let base = py * kept.w
+          let moved = sy >= y0 && sy < y1 && from < to
+          for qx in x0..<(if moved { from } else { x1 }) { px[base + qx] = -1.0 }
+          if moved {
+            was.blit_to(px, len=to - from, src_offset=sy * kept.w + from - s.dx_px, dst_offset=base + from)
+            for qx in to..<x1 { px[base + qx] = -1.0 }
+          }
         }
+        sp_room_done(was)
       }
     }
     None => ()
   }
-  let mask = sp_mask(kept, false)
-  for p in parts {
-    let x0 = (p.0 * scale).floor().to_int()
-    let y0 = (p.1 * scale).floor().to_int()
-    let x1 = ((p.0 + p.2) * scale).ceil().to_int()
-    let y1 = ((p.1 + p.3) * scale).ceil().to_int()
-    for py in (if y0 < 0 { 0 } else { y0 })..<(if y1 > kept.h { kept.h } else { y1 }) {
-      for qx in (if x0 < 0 { 0 } else { x0 })..<(if x1 > kept.w { kept.w } else { x1 }) {
-        mask[py * kept.w + qx] = true
-      }
-    }
-  }
-  kept.frame(b, groups, 0.95, mask)
+  kept.frame(b, groups, 0.95, SpMask::of(kept, parts))
+  let of = whole.px
   let mut differ = 0
   for i in 0..<(kept.w * kept.h) {
-    if kept.px[i] != whole.px[i] {
+    if px[i] != of[i] {
       differ += 1
     }
   }
+  kept.done()
   (differ, Some(whole))
 }
 
@@ -463,7 +559,9 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
 /// clip's pixels moved, what the move bares left unknown (-1), then `parts` drawn of `b`; how many pixels differ from
 /// `b` drawn whole.
 fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
-  sp_kept_differs_from(None, a, b, parts, sh, scale, groups).0
+  let (differ, whole) = sp_kept_differs_from(None, a, b, parts, sh, scale, groups)
+  if whole is Some(whole) { whole.done() }
+  differ
 }
 
 test "span shift: a list drawn unit by unit, scrolled, is one shift at 1x, 2x and 3x" {

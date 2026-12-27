@@ -29,7 +29,7 @@ def load_invar_module():
 
 def run_diff_subproc(*args):
     proc = subprocess.run(
-        [sys.executable, INVAR_SCRIPT, "diff", *args],
+        [sys.executable, os.environ.get("INVAR_RUN") or INVAR_SCRIPT, "diff", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
