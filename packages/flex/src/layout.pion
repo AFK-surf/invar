@@ -3622,6 +3622,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     let was_performing = st.performing_now
     st.performing_now = perform
     measures_called.n = measures_called.n + 1
+    let cb_nested = st.nested_change_epoch
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     st.performing_now = was_performing
     if wm is Undefined {
@@ -3641,7 +3642,9 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
       node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
       node.set_p_ok(false)
-      st.own_measure_epoch = st.nested_change_epoch
+      if st.nested_change_epoch == cb_nested {
+        st.own_measure_epoch = st.nested_change_epoch
+      }
     }
   }
   // flex items, from the pool of this depth

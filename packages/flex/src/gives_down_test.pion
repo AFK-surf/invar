@@ -1303,3 +1303,90 @@ test "gives down: undef_memo isolates measuring_outside side effects for come_re
     )
   }
 }
+
+///|
+test "gives down: room self-change after nested sibling mutation skips persistent cache" {
+  for cfg in [(false, false), (true, false), (true, true)] {
+    let (ret_first, own_kid) = cfg
+    for mark in [0, 1, 2] {
+      for outside in [false, true] {
+        let x = Node::new()
+        x.set_room(true)
+        let item = Node::new()
+        item.style.set_height_pt(10.0)
+        x.add(item)
+        let b = Node::new()
+        b.set_room(true)
+        let copy = Node::new()
+        copy.style.set_height_pt(10.0)
+        b.add(copy)
+        let p = Node::new()
+        p.add(b)
+        p.add(x)
+        let mut made = false
+        let mut bcalls = 0
+        let mut old = 10.0
+        x.set_measure(fn(w, wm, _, _) {
+          if !made && !(wm is .Undefined) && w == 140.0 {
+            made = true
+            let extra = Node::new()
+            extra.style.set_height_pt(20.0)
+            x.add(extra)
+            if mark > 0 {
+              for n in [x, b, p] {
+                n.set_dirty(true)
+                if mark > 1 {
+                  n.set_cache_gen(-1)
+                  n.set_pre_gen(-1)
+                  n.set_m_out_gen(-1)
+                }
+              }
+            }
+            return (1.0, 0.0)
+          }
+          (0.0, 0.0)
+        })
+        let restyle = fn(h : Double) {
+          copy.set_style_height_pt(h)
+          copy.set_dirty(true)
+          copy.set_cache_gen(-1)
+          copy.set_m_out_gen(-1)
+          copy.set_pre_gen(-1)
+        }
+        b.set_measure(fn(_, _, _, _) {
+          bcalls += 1
+          let h = measured_height(x, 180.0, outside=outside)
+          if !made {
+            measured_height(x, 140.0) |> ignore
+          }
+          if bcalls == 1 && ret_first {
+            if own_kid {
+              let k = Node::new()
+              k.style.set_height_pt(5.0)
+              b.add(k)
+            }
+            old = h
+            restyle(h)
+            return (1.0, 0.0)
+          }
+          if h != old {
+            old = h
+            restyle(h)
+            return (1.0, 0.0)
+          }
+          (0.0, 0.0)
+        })
+        let first = measured_height(p, 360.0, outside=outside)
+        let second = measured_height(p, 360.0, outside=outside)
+        let bh = measured_height(b, 360.0)
+        let xh = measured_height(x, 180.0)
+        let want_b = (if ret_first && own_kid { 5.0 } else { 0.0 }) + 30.0
+        let want_p = want_b + 30.0
+        assert(
+          made && xh == 30.0 && second == want_p && bh == want_b,
+          "ret1=\{ret_first} kid=\{own_kid} mark=\{mark} out=\{outside}: P=\{first},\{second} B=\{bh} X=\{xh} want=\{want_p}/\{want_b}",
+        )
+      }
+    }
+  }
+}
