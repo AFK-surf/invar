@@ -13,6 +13,7 @@ import "utf16"
 //   INPUT {"k":"pointer-flush","t":T,"a":[]} (unrouted finger ending a batched touch-move)
 //   INPUT {"k":"wheel","t":T,"a":[x,y,dx,dy,phase]}   "key" [code,mods]
 //   INPUT {"k":"text","t":T,"a":[kind,a,b],"s":TEXT}    "back" [kind,x,progress,edge]   "app" [state]
+//   (a back asked of a node of the window's tree read out: [4,x,progress,at,gen], that node)
 
 ///|
 fn draw_logging() -> Bool {
@@ -139,7 +140,11 @@ fn replay_input(f : FakeHost, line : String) -> Unit {
       }
       on_text(n(0).to_int(), s, n(1).to_int(), n(2).to_int())
     }
-    Option::Some(String("back")) => on_back(n(0).to_int(), n(1), n(2), n(3).to_int())
+    Option::Some(String("back")) => {
+      // (one asked of a node read out: what it is read out by here, back_taped)
+      let edge = if a.length() > 4 { tree_said_id(view::NodeId::{ at: n(3).to_int(), gen: n(4).to_int() }) } else { n(3).to_int() }
+      on_back(n(0).to_int(), n(1), n(2), edge)
+    }
     Option::Some(String("app")) => on_app_state(n(0).to_int())
     _ => ()
   }

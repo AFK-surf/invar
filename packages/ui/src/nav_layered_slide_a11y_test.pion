@@ -48,6 +48,7 @@ test "layered slides tell the screen reader where both pages are on every frame"
     }
     t.dispose()
   }
+  set_reduced_motion(None)
 }
 
 test "a sliding tree root keeps its children's accessible bounds current" {

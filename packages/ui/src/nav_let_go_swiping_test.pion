@@ -1,0 +1,26 @@
+// A window let go of while a finger swipes back from the edge of a page, each way a stack is drawn: nothing of it is left.
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+import "signals"
+
+///|
+test "nav: a window let go of as a finger swipes back leaves nothing behind, the swipe its stack's or another's around it" {
+  // (bo_layered: how the stack is drawn, and what takes back around it, if anything)
+  for way in 0..<6 {
+    for around in 0..<3 {
+      // (its pages under the finger; or its first alone, where the swipe is what is around it's)
+      for pages in [3, 1] {
+        let (links, nodes) = (signals::live_link_count(), signals::live_node_count())
+        let (t, nav, _) = bo_layered(way, around)
+        while nav.depth() > pages {
+          nav.pop() |> ignore
+          t.run_for(move_most_ms)
+        }
+        bo_swipe(t, 130.0)
+        t.dispose()
+        let (links, nodes) = (signals::live_link_count() - links, signals::live_node_count() - nodes)
+        bo_check(links == 0 && nodes == 0, "way \{way}, \{around} around, \{pages} pages: \{links} links and \{nodes} nodes left")
+      }
+    }
+  }
+}

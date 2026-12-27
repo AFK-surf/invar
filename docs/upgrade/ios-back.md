@@ -27,9 +27,9 @@ Nothing is to be changed in an app. What may be noticed:
   again. What the app does itself is as it was: its own back button goes back as often as it is pressed, and a page it
   sent off, or a finger did, holds up no back of iOS's. On other systems a back is a key's or a gesture's, and each
   still goes back.
-- A back closes a menu of the system's (a button's, a bar item's) without the app being told, and iOS does not say what
-  closed one. So a tap within 300 ms of one closing does nothing, also where a finger closed it (a row chosen, a tap
-  beside it). A tap after those 300 ms goes back.
+- A back closes a menu of the system's (a button's, a bar item's) without the app being told, and iOS does not say of
+  one closed with no row chosen what closed it. So a tap within 300 ms of that does nothing, also where a finger closed
+  it by a tap beside it. A tap after those 300 ms goes back, and one after a row was chosen at once.
 - A run's tape (`INVAR_DRAW_LOG=1`, `Tester::start_tape`) has every back the host hands to the app, one that then does
   nothing too. One the host keeps to itself, as with such a menu, is none of the app's input and is not on it. A tape
   does not say which system it was made on: play it again on a `Tester` of iOS (`platform=1`), as on any other each of
@@ -42,6 +42,10 @@ Nothing is to be changed in an app. What may be noticed:
   `ui::Nav` is swiped back by the system's own gesture.)
 - XCUITest finds one more element in the app's window while VoiceOver and Switch Control are off: a point with no name
   in its corner, which AssistiveTouch looks for to have something to ask.
+- What stands between a host and `ui` as `hostapi::set_back`'s callback may be told a fifth kind on iOS, 4: a back asked
+  of a dialog that VoiceOver or Switch Control reads (`edge` its number in `hostapi::a11y_tree`). It is handed on as the
+  others are. Before, it came as a `dismiss` on `hostapi::a11y_channel`, where it still comes for an app that calls no
+  `set_back`.
 
 `pop` and the like are as they were: each goes back as often as it is called, and says whether it did.
 

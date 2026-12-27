@@ -1537,6 +1537,8 @@ static double ime_over(void) {
 static BOOL ime_moving(void) { return the_keyboard.mark.layer.animationKeys.count > 0; }
 
 static void ime_resign_if_idle(void);
+// (when a back was last taken that back_cb was not told of: back_taken)
+static double back_taken_at;
 // the system's own bars, the app's tabs and actions in them (@hostapi.nav_bar): an iPhone Duo's alone, ios_nav.h
 #include "ios_nav.h"
 
@@ -1581,16 +1583,14 @@ static BOOL ios_other_subview_focused(void) {
 // Observe hardware keys in the window even when the canvas has no text responder (e.g. iPad keyboard without IME).
 #include "ios_key_physical.h"
 
-// (when a back was last taken that the app is not told of, or hears of at its next frame only: back_taken)
-static double back_taken_at;
-
 @interface MBInputWindow : UIWindow
 @end
 @implementation MBInputWindow
 // A menu of the system's (a button's, a bar item's, a bar's own of what it has no room for) takes a back itself, the app
 // told nothing: what it was presented in leaves as it shuts, the menu fading over the page yet, and it is presented no
 // more. (That takes no touch, where an alert's or a sheet's takes them all: it leaves once the alert is gone, and a back
-// from then on is another.)
+// from then on is another.) A finger shuts one the same way: a row chosen says so right after (nav_chosen), a tap beside
+// the menu nothing.
 - (void)willRemoveSubview:(UIView *)subview {
   [super willRemoveSubview:subview];
   UIViewController *up = self.rootViewController.presentedViewController;
@@ -3214,18 +3214,21 @@ double mb_host_mem_bytes(void) {
 
 // Back (host_native.pion `set_back`): the left edge's swipe back is the app's, a page's own (packages/ui/src/nav.pion:
 // from the touches, within 20 points of the edge, as UINavigationController's); told from here is the system's, always
-// one with no gesture (kind 2): AssistiveTouch's Back (iOS 27.3: what a tap of its button can be set to do), VoiceOver's
-// two-finger scrub, Full Keyboard Access's Escape. Each asks an element of the app to escape
-// (accessibilityPerformEscape), then what holds it, and on up, a view's controller asked after its view, until one says
-// it did: the element with the accessibility focus, or where none has it the first AssistiveTouch finds in the app.
+// one with no gesture: AssistiveTouch's Back (iOS 27.3: what a tap of its button can be set to do), VoiceOver's two-finger
+// scrub, Full Keyboard Access's Escape. Each asks an element of the app to escape (accessibilityPerformEscape), then
+// what holds it, and on up, a view's controller asked after its view, until one says it did: the element with the
+// accessibility focus, or where none has it the first AssistiveTouch finds in the app. So one widget read out may be
+// asked and the next tap ask the page (kinds 4 and 2): the app is told of both the same way, at once, in their order, and
+// which of them is the one before said again is the app's to say (packages/ui/src/nav.pion's back_tapped).
 static mb_back_fn back_cb;
 static int back_on;
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) { back_on = on; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) { if (wid == 0) mb_host_back_enabled(on); }
-// Whether a back now is one already taken, nothing going back for it: as the system's sheet or alert over the app is
-// closing; or tapped twice, as near as a double tap is (app.pion's double_tap_ms), what took the first a menu, going yet or
-// gone, or an element read out that was asked to go. Asked by each that would hand it on: go_back, and such an element.
+// Whether a back now is one already taken that back_cb was not told of, nothing going back for it: as the system's sheet or
+// alert over the app is closing; or tapped twice, as near as a double tap is (app.pion's double_tap_ms), what took the first
+// a menu, going yet or gone, or a widget of an app with no back_cb. Asked by each that would hand it on: go_back, and an
+// element read out that can be told to go.
 static BOOL back_taken(void) {
   UIViewController *over = the_controller.presentedViewController;
   return over ? over.isBeingDismissed : mb_now_ms() - back_taken_at < 300;
@@ -3701,10 +3704,11 @@ int32_t mb_host_keyboard(void) {
 // hold their holder's). One that holds others and is a group (a dialog, a menu, a list, a region...) is a container of
 // them and no element itself, as UIKit's own are; separate text and links under a leaf follow that element in the same
 // container. Its traits by its role and state, its label, value, hint and frame on the screen. What is asked of it
-// (activate, a step up or down, escape) goes to the app on @hostapi.a11y_channel. The app tells its widgets while VoiceOver or Switch Control runs; as
-// either comes on, a frame is asked for. As they change, VoiceOver is told the layout changed (and the screen, as a
-// modal one comes); a view made again that is told a part asks for all of it again. INVAR_A11Y_SELFCHECK=1: told as
-// though one read them, walked and pressed through as VoiceOver would (a11y_selfcheck).
+// (activate, a step up or down) goes to the app on @hostapi.a11y_channel, an escape as the back it is (back_cb). The
+// app tells its widgets while VoiceOver or Switch Control runs; as either comes on, a frame is asked for. As they
+// change, VoiceOver is told the layout changed (and the screen, as a modal one comes); a view made again that is told a
+// part asks for all of it again. INVAR_A11Y_SELFCHECK=1: told as though one read them, walked and pressed through as
+// VoiceOver would (a11y_selfcheck).
 
 @interface MBA11yNode : NSObject
 @property(nonatomic) int nid, parent, widget, controls, activeDescendant;
@@ -3943,10 +3947,15 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (BOOL)accessibilityPerformEscape {
   MBA11yNode *n = self.node;
-  if (!n || !a11y_has(n.actions, 'x')) return NO;
+  if (!n || !n.widget || !a11y_has(n.actions, 'x')) return NO;
   if (back_taken()) return YES;
-  a11y_ask(n, @"dismiss");
-  back_taken_at = mb_now_ms();
+  if (back_cb) {
+    back_cb(0, 4, 0, 1, n.widget);
+  } else {
+    // (an app that takes no back is asked as for the widget's other actions, once for two taps)
+    a11y_ask(n, @"dismiss");
+    back_taken_at = mb_now_ms();
+  }
   return YES;
 }
 // Independent prose in a row is not an extra table column.

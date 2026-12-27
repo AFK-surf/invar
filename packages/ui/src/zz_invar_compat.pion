@@ -2068,6 +2068,9 @@ pub fn view_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit 
   on_back(kind, x, progress, edge)
 }
 
+///|
+/// The system's back as a host hands it on (hostapi::set_back), window `wid`'s: where the app has said it takes back, or it
+/// is asked of a widget read out (`kind` 4). Whether it was, which is what the system is answered.
 pub fn fake_host_dispatch_back(wid : Int, kind : Int, x : Double, progress : Double, edge : Int) -> Bool {
   let enabled = match fake.v {
     Some(f) => match f.back_on_by_wid.get(wid) {
@@ -2076,7 +2079,7 @@ pub fn fake_host_dispatch_back(wid : Int, kind : Int, x : Double, progress : Dou
     }
     Option::None => false
   }
-  if !enabled {
+  if !enabled && kind != 4 {
     return false
   }
   let prev_at = match fake.v {

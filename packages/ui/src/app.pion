@@ -2591,6 +2591,9 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       _ => ()
     }
     c.edge = if c.on_edge(x, y) { 1 } else { 0 }
+    if c.edge == 1 {
+      c.edge_whose = c.edge_whose_now()
+    }
     // a drag area under it (a sheet's top, the bottom bar, a row or a card swiped across): no edge swipe under it
     for id in c.press_chain {
       if drag_down(id, x, y) {
@@ -3231,12 +3234,18 @@ pub struct BackHeld {
 ///|
 /// A finger that went down on the left edge: once it has moved sideways
 /// more than up or down, it moves the page back (and nothing under it sees
-/// it); up or down first, it is the list's. True while it is the page's.
+/// it), the one it went down on: none that came on top as it rested there, nor
+/// what came over it (Ctx::edge_whose_now); up or down first, it is the list's.
+/// True while it is the page's.
 fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
   if self.edge == 1 {
     let dx = x - self.press_x
     let dy = y - self.press_y
     if dx > 6.0 && dx.abs() > dy.abs() {
+      if self.edge_whose_now() != self.edge_whose {
+        self.edge = 0
+        return false
+      }
       self.edge = 2
       self.active = 0
       self.dragging = true
@@ -3261,7 +3270,8 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
 ///|
 /// The system's back (host_native.pion set_back): its gesture followed (x
 /// from the edge it came from), let go to go back, called off; or a back
-/// with no gesture (a mouse's back button; iOS's, always so: its floating button's Back, a screen reader's escape). Its
+/// with no gesture (a mouse's back button; iOS's, always so: its floating button's Back, a screen reader's escape), iOS's
+/// asked of a widget read out where it can be told to go (kind 4), else of the app. Its
 /// steps are the hand's events but where it is as it goes: that is where what follows it reads it (Nav's `finger`), as a
 /// pointer moved is (inputrec.pion).
 fn on_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
@@ -3274,15 +3284,42 @@ fn on_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   let c = g()
   // (one event, at its own moment: view_host.pion)
   view_event(fn() {
-    let step = fn() { on_back_now(kind, x, progress, edge) }
-    if kind != 2 {
+    let step = fn() {
+      if kind == 4 {
+        // (told to go now, as the app itself goes back; what that changes is drawn with the next frame; before a tree
+        // is installed, ordinary batch nests into any outer batch and defers flush until Ctx::asked finishes input_came)
+        back_taped(kind, x, progress, edge)
+        if view_app.v is Some(_) {
+          c.ask_action(edge, .Dismiss)
+        } else {
+          signals::batch(fn() { c.ask_action(edge, .Dismiss) })
+        }
+        h_request_frame()
+      } else {
+        on_back_now(kind, x, progress, edge)
+      }
+    }
+    if kind != 2 && kind != 4 {
       step()
-    } else if !c.back_tapped(step) && taping() {
+    } else if !c.back_tapped(step) {
       // (the last one said again: nobody's, on the tape all the same)
-      input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
+      back_taped(kind, x, progress, edge)
     }
   }, what="back", input=true)
   c.back_tapping = false
+}
+
+///|
+/// A back written on the tape being made, as on_back had it: one asked of a node of the window's tree read out (kind 4) by
+/// that node, for the number it is read out by is this process's alone (tree_said_id); an old view's widget by its own.
+fn back_taped(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
+  if taping() {
+    let node = if kind == 4 { tree_said_ids.get(edge) } else { Option::None }
+    input_taped("back", h_now(), match node {
+      Some(id) => [kind.to_double(), x, progress, id.at.to_double(), id.gen.to_double()]
+      Option::None => [kind.to_double(), x, progress, edge.to_double()]
+    })
+  }
 }
 
 ///|
@@ -3297,9 +3334,7 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   // (words a finger picked: back lets go of them first, and nothing else, as Android's back puts away a text's pick and
   // its menu, the field being written in keeping the keyboard; a gesture begun so, all of it theirs)
   if (kind == 0 || (kind == 2 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {
-    if taping() {
-      input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
-    }
+    back_taped(kind, x, progress, edge)
     select_none()
     c.back_held = Option::None
     c.back_off = kind == 0
@@ -3325,8 +3360,8 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
     if kind != 1 {
       hand_event()
     }
-  } else if taping() {
-    input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
+  } else {
+    back_taped(kind, x, progress, edge)
   }
   // (the event's own moment, taken once as it began: view_host.pion)
   let t = view_moment()

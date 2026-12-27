@@ -98,12 +98,14 @@ fn nav_stack_core(
       let edge_w = core.transition.edge_width
       let drag_slop = core.transition.drag_slop
       stack_v.claims(
+        // (a finger swipes the page it went down on, none that came on top since)
         fn(dx : Double, dy : Double) -> Bool {
-          core.can_swipe_back() && claims_horizontal_swipe(dx, dy, slop=drag_slop)
+          core.can_swipe_back() && core.drag_on == core.foreground() && claims_horizontal_swipe(dx, dy, slop=drag_slop)
         },
         from=fn(x : Double, _y : Double) -> Bool {
           if core.can_swipe_back() && is_edge_zone(x, edge_width=edge_w) {
             core.drag_origin_x = x
+            core.drag_on = core.foreground()
             true
           } else {
             false

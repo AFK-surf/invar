@@ -28,11 +28,12 @@ static NSDictionary *sb_said(id element) {
   };
 }
 
-// The app in front asked to go back, `times` in a row as a finger taps for it, `gap` ms between. `went`: how many
-// something took, the rest nothing to go back from; `first` the element asked first, `asked` the last; of a single one,
-// `all` there was to ask; of the last, `tries` how often one was looked for again (accessibility only just turned on),
-// `ms` till one was found, and `apart` how long after the first it was asked.
-static NSDictionary *sb_back(int times, double gap) {
+// The app in front asked to go back, `times` in a row as a finger taps for it, `gap` ms between, the first of them after
+// what was done at `since` (0: nothing). `went`: how many something took, the rest nothing to go back from; `first` the
+// element asked first, `asked` the last; of one alone, `all` there was to ask; of the last, `tries` how often one was
+// looked for again (accessibility only just turned on), `ms` till one was found, and `apart` how long after `since`, or
+// before the first was asked, it was answered: they came to the app no further apart than that.
+static NSDictionary *sb_back(int times, double gap, CFAbsoluteTime since) {
   void *acc = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
   void *run = dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW);
   int (*is_on)(void) = acc ? dlsym(acc, "_AXSApplicationAccessibilityEnabled") : NULL;
@@ -47,7 +48,7 @@ static NSDictionary *sb_back(int times, double gap) {
     turn_app(1);
   }
   NSMutableDictionary *said = [@{@"was_on" : @(was_on)} mutableCopy];
-  CFAbsoluteTime first = 0;
+  BOOL alone = times == 1 && !since;
   int went = 0;
   for (int i = 0; i < times; i++) {
     if (i) [NSThread sleepForTimeInterval:gap / 1000];
@@ -64,29 +65,28 @@ static NSDictionary *sb_back(int times, double gap) {
     said[@"tries"] = @(tries);
     said[@"asked"] = sb_said(asked);
     if (!i) said[@"first"] = said[@"asked"];
-    if (times == 1) {
+    if (alone) {
       NSMutableArray *all = [NSMutableArray array];
       for (id e in (NSArray *)sb_ask(app, "explorerElements")) [all addObject:sb_said(e)];
       said[@"all"] = all;
     }
-    if (!i) first = CFAbsoluteTimeGetCurrent();
-    said[@"apart"] = @((int)((CFAbsoluteTimeGetCurrent() - first) * 1000));
-    if (asked && ((BOOL(*)(id, SEL, int))objc_msgSend)(asked, sel_registerName("performAction:"), 2013)) {
-      went++;
-      continue;
-    }
-    for (id e in (NSArray *)sb_ask(app, "explorerElements")) {
-      if (!((BOOL(*)(id, SEL, unsigned long long))objc_msgSend)(e, sel_registerName("hasAnyTraits:"), *back_button)) continue;
-      went += ((BOOL(*)(id, SEL))objc_msgSend)(e, sel_registerName("press"));
-      break;
-    }
+    if (!since) since = CFAbsoluteTimeGetCurrent();
+    BOOL took = asked && ((BOOL(*)(id, SEL, int))objc_msgSend)(asked, sel_registerName("performAction:"), 2013);
+    if (!took)
+      for (id e in (NSArray *)sb_ask(app, "explorerElements")) {
+        if (!((BOOL(*)(id, SEL, unsigned long long))objc_msgSend)(e, sel_registerName("hasAnyTraits:"), *back_button)) continue;
+        took = ((BOOL(*)(id, SEL))objc_msgSend)(e, sel_registerName("press"));
+        break;
+      }
+    went += took;
+    if (!alone) said[@"apart"] = @((int)((CFAbsoluteTimeGetCurrent() - since) * 1000));
   }
   said[@"went"] = @(went);
   return said;
 }
 
-// The first element of the app in front with that label pressed, as a finger's tap on it does: `went` whether it was,
-// `asked` that element, or `all` there were where it is not there.
+// The first element of the app in front with that label pressed, as a finger's tap on it does: `went` whether it was, `at`
+// when, `asked` that element, or `all` there were where it is not there.
 static NSDictionary *sb_press(NSString *label) {
   dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW);
   id app = ((id(*)(id, SEL, id))objc_msgSend)(NSClassFromString(@"AXElement"),
@@ -94,11 +94,24 @@ static NSDictionary *sb_press(NSString *label) {
   NSMutableArray *all = [NSMutableArray array];
   for (id e in (NSArray *)sb_ask(app, "explorerElements")) {
     NSDictionary *it = sb_said(e);
-    if ([it[@"label"] isEqual:label])
-      return @{@"went" : @(((BOOL(*)(id, SEL))objc_msgSend)(e, sel_registerName("press"))), @"asked" : it};
+    if ([it[@"label"] isEqual:label]) {
+      CFAbsoluteTime at = CFAbsoluteTimeGetCurrent();
+      return @{@"went" : @(((BOOL(*)(id, SEL))objc_msgSend)(e, sel_registerName("press"))), @"at" : @(at), @"asked" : it};
+    }
     [all addObject:it];
   }
   return @{@"error" : [@"not there to press: " stringByAppendingString:label], @"all" : all};
+}
+
+// That, a menu's row, and back asked for `gap` ms after: what sb_back says of it, the row its `first`, `chosen` whether
+// that was pressed.
+static NSDictionary *sb_choose(NSString *row, double gap) {
+  NSDictionary *pressed = sb_press(row);
+  [NSThread sleepForTimeInterval:gap / 1000];
+  NSMutableDictionary *said = [sb_back(1, 0, [pressed[@"at"] doubleValue]) mutableCopy];
+  said[@"first"] = pressed[@"asked"] ?: @{};
+  said[@"chosen"] = pressed[@"went"] ?: @NO;
+  return said;
 }
 
 // One of the system's own that reads an app out turned on or off ("VoiceOverTouch", "AssistiveTouchScanner": Switch
@@ -118,8 +131,9 @@ __attribute__((constructor)) static void sb_beside(void) {
     NSArray<NSString *> *a = NSProcessInfo.processInfo.arguments;
     if (a.count < 2 || ![a[1] hasPrefix:@"--system-"]) return;
     NSDictionary *d = [a[1] isEqualToString:@"--system-press"]  ? sb_press(a[2])
+                      : [a[1] isEqualToString:@"--system-choose"] ? sb_choose(a[2], a[3].doubleValue)
                       : [a[1] isEqualToString:@"--system-turn"] ? sb_turn(a[2], a[3].intValue)
-                                                                : sb_back(a.count > 2 ? a[2].intValue : 1, a.count > 3 ? a[3].doubleValue : 120);
+                                                                : sb_back(a.count > 2 ? a[2].intValue : 1, a.count > 3 ? a[3].doubleValue : 120, 0);
     NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:NULL];
     fwrite(json.bytes, 1, json.length, stdout);
     fflush(stdout);

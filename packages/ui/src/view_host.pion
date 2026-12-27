@@ -16181,6 +16181,33 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
 }
 
 ///|
+/// Whose a swipe from the left edge is, told from any other's: the page's on top of an old view's stack, by its serial
+/// (unique across every Nav), or a node's of the window's tree.
+
+#derive(Eq)
+enum EdgeWhose {
+  Page(Int)
+  Node(view::NodeId)
+}
+
+///|
+/// Whose one is now, as back is (Ctx::back_taker); None, nobody's: nothing takes it, or an old view with no edge for one
+/// (Ctx::take_back, a layer's close).
+fn Ctx::edge_whose_now(self : Ctx) -> Option[EdgeWhose] {
+  match (self.back_taker(), self.back_chain) {
+    (Some(h), _) if h.tree => match h.owner {
+      Some(id) => Some(EdgeWhose::Node(id))
+      Option::None => Option::None
+    }
+    (Some(_), BackList::Said(e, _)) => match (e.page)() {
+      0 => Option::None
+      page => Some(EdgeWhose::Page(page))
+    }
+    _ => Option::None
+  }
+}
+
+///|
 /// Whether what takes back now may take input (Ctx::back_taker, its owner: old_owner_open). Its owner found as
 /// Ctx::back_taker finds it, nothing more: asked as each frame is painted (back_told_host), where it is and what its
 /// steps do are not worked out for it.

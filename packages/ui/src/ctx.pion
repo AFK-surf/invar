@@ -454,6 +454,7 @@ pub struct Ctx {
   mut forward_off : Bool
   mut back_told : Bool
   mut edge : Int
+  mut edge_whose : Option[EdgeWhose]
   mut theme : Theme
   mut theme_wide : Theme
   mut theme_narrow : Option[Theme]
@@ -750,6 +751,7 @@ fn Ctx::new() -> Ctx {
     back_edge_next: 20.0,
     back_told: false,
     edge: 0,
+    edge_whose: Option::None,
     theme: Theme::light(),
     theme_wide: Theme::light(),
     theme_narrow: Option::None,

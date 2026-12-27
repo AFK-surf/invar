@@ -2909,6 +2909,8 @@ pub fn mem_bytes() -> Double {
 /// edge)`, kind 0 a back gesture started at x (logical pixels), 1 it moved
 /// (to x, `progress` 0-1 as the system has it), 2 let go to go back (or a
 /// back with no gesture), 3 called off; edge 0 the left, 1 the right.
+/// 4 (iOS's alone): one with no gesture, asked of a widget read out that can
+/// be told to go (a dialog), `edge` which: its number in `a11y_tree`.
 /// Called before `run`.
 pub fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
   (current.v.set_back)(back)
@@ -3089,7 +3091,8 @@ pub fn a11y_tree(tree : String) -> Unit {
 
 ///|
 /// The channel what the system's accessibility asks of a widget is posted on (`{"id": widget, "action": name}`; a host
-/// that lost what it kept, `{"action": "resend"}`): the framework's own (@ui takes it).
+/// that lost what it kept, `{"action": "resend"}`): the framework's own (@ui takes it). iOS's asking one to go is its
+/// back, and goes where that does (`set_back`, kind 4), where that was called.
 // moved to 00_init_order.pion: a11y_channel
 
 ///|

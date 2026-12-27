@@ -1,0 +1,107 @@
+// A page on its way to its place, let go short of going back or still coming in, and gone back from: it goes off from
+// where it is and as fast as it goes there, whoever asks (the system's back, the app) and however far, not put in its
+// place first.
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+import "signals"
+
+///|
+/// The page on top followed back to `x` and let go there, held still first: by a finger, or by Android's own gesture.
+fn nb_let_down(t : Tester, platform : Int, x : Double) -> Unit {
+  if platform == 2 {
+    fake_host_dispatch_back(0, 0, 5.0, 0.0, 0) |> ignore
+    for i in 1..=8 {
+      t.advance(input_step_ms)
+      fake_host_dispatch_back(0, 1, 5.0 + (x - 5.0) * i.to_double() / 8.0, 0.1, 0) |> ignore
+      t.draw()
+    }
+    t.advance(input_step_ms * 20.0)
+    fake_host_dispatch_back(0, 3, x, 0.0, 0) |> ignore
+  } else {
+    bo_swipe(t, x)
+    t.advance(input_step_ms * 20.0)
+    t.touch(2, x, 400.0)
+  }
+}
+
+///|
+/// Where the page on top is now, in its widths off to its side, and how fast it goes there, in those per ms.
+fn nb_motion(t : Tester, nav : Nav[String]) -> (Double, Double) {
+  if nav.t0 >= 0.0 { nav.slid_motion_at(t.time()) } else { (nav.p, nav.v0) }
+}
+
+///|
+/// Gone back from by `go`: on its way off from where it was, as fast as it went.
+fn nb_goes_on(t : Tester, nav : Nav[String], go : (Nav[String]) -> Unit, what : String) -> Unit {
+  let (was, fast) = nb_motion(t, nav)
+  go(nav)
+  bo_check(nav.mode == 2, "\{what}: on its way off, got mode \{nav.mode}")
+  bo_check((bo_at(t, nav) - was).abs() < 1.0e-9, "\{what}: from where it was, \{was}, not \{bo_at(t, nav)}")
+  bo_check((nav.v0 - fast).abs() < 1.0e-9, "\{what}: as fast as it went, \{fast}, not \{nav.v0}")
+}
+
+///|
+/// Who goes back from a page and how, each going from where the page on top is; the pages left of three.
+fn nb_goes() -> Array[(String, (Nav[String]) -> Unit, Int)] {
+  [
+    ("the system's back", fn(_) { bo_check(bo_back(), "taken") }, 2),
+    ("pop", fn(nav) { bo_check(nav.pop(), "taken") }, 2),
+    ("pop_to the one under it", fn(nav) { bo_check(nav.pop_to(2), "taken") }, 2),
+    ("pop_to the first", fn(nav) { bo_check(nav.pop_to(1), "taken") }, 1),
+    ("pop_onto", fn(nav) { nav.pop_onto("under") }, 3),
+  ]
+}
+
+///|
+test "nav: a page let go short of back and gone back from as it springs to its place goes from where it is, whoever asks" {
+  for platform in [1, 2, 4] {
+    for old in [false, true] {
+      // (a while after it is let go, and before any frame drew it since)
+      for later in [32.0, 0.0] {
+        for go in nb_goes() {
+          let (who, go, left) = go
+          let what = "platform \{platform}, an old view's \{old}, \{later} ms after, \{who}"
+          let (t, nav) = if old { bo_old_pages(platform) } else { bo_pages(platform) }
+          nb_let_down(t, platform, 100.0)
+          if later > 0.0 {
+            t.draw()
+            t.run_for(later)
+          }
+          bo_check(nav.mode == 4 && nav.depth() == 3, "\{what}: on its way to its place, got mode \{nav.mode} with \{nav.depth()} pages")
+          let in_gesture = signals::computed(fn(_) { nav.in_gesture() })
+          bo_check(in_gesture.get(), "\{what}: a gesture's still, as it is told")
+          let (was, fast) = nb_motion(t, nav)
+          bo_check(was > 0.05 && (later == 0.0 || fast < 0.0), "\{what}: a way off its place, going there, got \{was} at \{fast}")
+          nb_goes_on(t, nav, go, what)
+          bo_check(!in_gesture.get(), "\{what}: no gesture's any more, as it is told")
+          t.run_for(move_most_ms)
+          bo_rests(nav, left, "\{what}: gone back once")
+          in_gesture.dispose()
+          t.dispose()
+        }
+      }
+    }
+  }
+}
+
+///|
+test "nav: a page still coming in and gone back from goes from where it is, whoever asks" {
+  for old in [false, true] {
+    for go in nb_goes() {
+      let (who, go, left) = go
+      let what = "an old view's \{old}, \{who}"
+      let (t, nav) = if old { bo_old_pages(4) } else { bo_pages(4) }
+      nav.pop() |> ignore
+      t.run_for(move_most_ms)
+      nav.push("d")
+      t.draw()
+      t.run_for(100.0)
+      let (was, fast) = nb_motion(t, nav)
+      bo_check(nav.mode == 1 && nav.depth() == 3 && was > 0.05 && was < 0.95 && fast < 0.0, "\{what}: on its way in, got mode \{nav.mode} at \{was}, \{fast}, with \{nav.depth()} pages")
+      nb_goes_on(t, nav, go, what)
+      t.run_for(move_most_ms)
+      bo_rests(nav, left, "\{what}: gone back once")
+      t.dispose()
+    }
+  }
+}

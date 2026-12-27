@@ -715,6 +715,50 @@ test "iOS: with less motion, nothing sliding, the system's back tapped twice goe
   ui::set_reduced_motion(None)
 }
 
+test "a finger resting on a page's edge swipes back no page that came on top meanwhile; put down again, it does" {
+  ui::set_reduced_motion(Some(false))
+  // (the finger that is down on to 300 across, a frame each step, and let go there)
+  let across = fn(t : ui::Tester) {
+    for x in [40.0, 90.0, 150.0, 220.0, 300.0] {
+      t.advance(ui::input_step_ms)
+      t.touch(1, x, 300.0)
+      t.draw()
+    }
+    t.touch(2, 300.0, 300.0)
+    t.run_for(1000.0)
+  }
+  let elsewhere = NavController::new("elsewhere", "Elsewhere")
+  // (what changes under the finger, the pages there then, and whether the finger still takes the one on top)
+  let changes : Array[(String, (NavController[String]) -> Unit, Int, Bool)] = [
+    ("nothing", fn(_) { () }, 3, true),
+    ("a stack shown nowhere", fn(_) { elsewhere.push("away", "Away") }, 3, true),
+    ("the system's back", fn(_) { nav_system_back() |> ignore }, 2, false),
+    ("pop", fn(c) { c.pop() |> ignore }, 2, false),
+    ("push", fn(c) { c.push("more", "More") }, 4, false),
+    ("replace", fn(c) { c.replace("other", "Other") }, 3, false),
+  ]
+  for platform in [1, 4] {
+    for change in changes {
+      let (what, change, there, goes) = change
+      let what = "platform \{platform}, \{what}"
+      let (t, ctrl) = nav_three_pages(platform)
+      t.touch(0, 5.0, 300.0)
+      t.advance(ui::input_step_ms)
+      change(ctrl)
+      t.run_for(1000.0)
+      assert(ctrl.depth() == there && !ctrl.is_transitioning(), "\{what}: \{there} pages as the finger rests, got \{ctrl.depth()}")
+      across(t)
+      let left = if goes { there - 1 } else { there }
+      assert(ctrl.depth() == left && !ctrl.is_transitioning(), "\{what}: \{left} pages after the finger, got \{ctrl.depth()}")
+      t.touch(0, 5.0, 300.0)
+      across(t)
+      assert(ctrl.depth() == left - 1, "\{what}: put down again it swipes the page there, got \{ctrl.depth()}")
+      t.dispose()
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
 test "offstage: the page under the top at rest is laid out a whole width off the window, found by no press, read out by nothing" {
   ui::set_reduced_motion(Some(false))
   let ctrl = NavController::new("home", "Home")

@@ -114,8 +114,10 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
 /// LetGo, CalledOff) to the one holding it alone, as it said it then, the gesture let go as it is let go or called off,
 /// or as a back with no gesture comes to the one holding it.
 /// What takes back once (View::takes_back) is told back done as the gesture is let go, or with no gesture; what follows
-/// it (View::follows_back) each step. Whether it took it.
+/// it (View::follows_back) each step. Whether it took it. A tree let go of takes none: an event of its own for a swipe
+/// called off as it goes would bind again what nothing lets go of after.
 pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -> Bool {
+  guard !self.gone else { return false }
   let took = signals::ref_new(false)
   self.event(at, fn() {
     guard self.alive_id(id) else { return }

@@ -1,0 +1,233 @@
+// A finger down on a page's left edge swipes that page back or none: not one that comes on top while the finger rests,
+// nor what comes over it. What a stack elsewhere does changes nothing of it.
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+/// Pages "a", "b", "c" at rest, an old view drawing the stack and a node over it setting its slides out (Nav::held_over).
+fn ne_held_pages(platform : Int) -> (Tester, Nav[String]) {
+  let nav = Nav::new("a")
+  nav.push_over("b")
+  nav.push_over("c")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let s = old(root, fn(c) { c.nav_flat(nav, fn(p) { c.text(p) |> ignore }, stacks=true) |> ignore })
+      nav.held_over(s.fill(), fn(_) { true }, 0.0)
+    },
+    w=390.0,
+    h=844.0,
+    platform=platform,
+  )
+  t.run_for(move_most_ms)
+  bo_check(nav.depth() == 3 && nav.mode == 0, "three pages at rest, got \{nav.depth()} in mode \{nav.mode}")
+  (t, nav)
+}
+
+///|
+/// The finger that is down on to 250 across, a frame each step, and let go there.
+fn ne_across(t : Tester) -> Unit {
+  for x in [40.0, 90.0, 150.0, 220.0, 250.0] {
+    t.advance(input_step_ms)
+    t.touch(1, x, 400.0)
+    t.draw()
+  }
+  t.touch(2, 250.0, 400.0)
+  t.run_for(move_most_ms)
+}
+
+///|
+test "nav: a finger resting on a page's edge swipes back no page that came on top meanwhile; put down again, it does" {
+  let ways : Array[(String, (Int) -> (Tester, Nav[String]))] = [
+    ("the tree's", fn(platform) { bo_pages(platform) }),
+    ("old pages in the tree's", fn(platform) { bo_pages(platform, old=true) }),
+    ("an old view's", fn(platform) { bo_old_pages(platform) }),
+    ("an old view's its node holds", ne_held_pages),
+  ]
+  let elsewhere = Nav::new("elsewhere")
+  // (what changes under the finger, the pages there then, and whether the finger still takes the one on top)
+  let changes : Array[(String, (Nav[String]) -> Unit, Int, Bool)] = [
+    ("nothing", fn(_) { () }, 3, true),
+    ("a stack shown nowhere", fn(_) { elsewhere.push("away") }, 3, true),
+    ("the system's back", fn(_) { bo_back() |> ignore }, 2, false),
+    ("pop", fn(nav) { nav.pop() |> ignore }, 2, false),
+    ("pop_onto", fn(nav) { nav.pop_onto("under") }, 3, false),
+    ("push", fn(nav) { nav.push("d") }, 4, false),
+    ("replace", fn(nav) { nav.replace("d") }, 3, false),
+  ]
+  // (a phone's, a browser's; the finger moving long after, and before any frame is drawn since)
+  for platform in [1, 4] {
+    for way in ways {
+      for later in [move_most_ms, 0.0] {
+        for change in changes {
+          let (drawn, pages) = way
+          let (what, change, there, goes) = change
+          // (drawn flat, that stack has swiped back only what was pushed over it, which these do not put on top)
+          if drawn == "an old view's its node holds" && (what == "pop_onto" || what == "push") { continue }
+          let what = "\{drawn}, platform \{platform}, \{what}, the finger moving \{later} ms after"
+          let (t, nav) = pages(platform)
+          t.touch(0, 5.0, 400.0)
+          t.advance(input_step_ms)
+          change(nav)
+          if later > 0.0 {
+            t.run_for(later)
+            bo_rests(nav, there, "\{what}: as the finger rests")
+          }
+          ne_across(t)
+          let left = if goes { there - 1 } else { there }
+          bo_rests(nav, left, "\{what}: after the finger")
+          t.touch(0, 5.0, 400.0)
+          ne_across(t)
+          bo_rests(nav, left - 1, "\{what}: put down again it swipes the page there")
+          t.dispose()
+        }
+      }
+    }
+  }
+}
+
+///|
+test "nav: a finger resting on a page's edge as another stack is shown in its place swipes back a page of neither" {
+  for platform in [1, 4] {
+    for way in ["an old view's, one or the other", "old pages in the tree's", "the tree's"] {
+      let a = Nav::new("a")
+      a.push("b")
+      a.push("c")
+      let b = Nav::new("x")
+      b.push("y")
+      let second = signals::signal(false)
+      let t = if way == "an old view's, one or the other" {
+        Tester::new(fn(c) { c.nav(if second.get() { b } else { a }, fn(p) { c.text(p) |> ignore }) |> ignore }, w=390.0, h=844.0, platform=platform)
+      } else {
+        let stack = fn(nav : Nav[String]) {
+          fn(v : view::View) {
+            nav_view(v.fill(), nav, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+              if way == "the tree's" { Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.words(p) }) })) } else { None }
+            })
+            |> ignore
+          }
+        }
+        Tester::tree(fn(root : view::View) {
+          root.show(fn() { !second.get() }, stack(a))
+          root.show(fn() { second.get() }, stack(b))
+        }, w=390.0, h=844.0, platform=platform)
+      }
+      let what = "\{way}, platform \{platform}"
+      t.run_for(move_most_ms)
+      t.touch(0, 5.0, 400.0)
+      t.advance(input_step_ms)
+      second.set(true)
+      t.run_for(move_most_ms)
+      ne_across(t)
+      bo_check(a.depth() == 3 && b.depth() == 2, "\{what}: all of both there, got \{a.depth()} and \{b.depth()}")
+      t.touch(0, 5.0, 400.0)
+      ne_across(t)
+      bo_check(a.depth() == 3 && b.depth() == 1, "\{what}: put down again it swipes the page there, got \{a.depth()} and \{b.depth()}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "nav: a finger resting on a page's edge as a layer comes over the page does not take that back" {
+  for way in 0..<6 {
+    for own in 0..<3 {
+      for modal in [true, false] {
+        let what = "way \{way}, back the app's \{own}, the layer modal \{modal}"
+        let (t, nav, open) = bo_layered(way, own, modal=modal)
+        t.touch(0, 5.0, 400.0)
+        t.advance(input_step_ms)
+        open.set(true)
+        t.run_for(move_most_ms)
+        ne_across(t)
+        bo_check(open.untracked(), "\{what}: the layer stays")
+        // (under one that is not modal a page the tree draws is still swiped by its own edge, as by a finger put down since)
+        bo_rests(nav, if way == 0 && !modal { 2 } else { 3 }, what)
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "nav: a finger resting on a page's edge as the page begins to take back itself does not swipe it" {
+  for way in ["the tree's", "old pages in the tree's", "an old view's"] {
+    let holds = signals::signal(false)
+    let told = signals::ref_new(0)
+    let own = fn() { told.v = told.v + 1 }
+    let nav = Nav::new("a")
+    nav.push("b")
+    nav.set_back_held(Some(fn() { holds.get() }))
+    let old_page = fn(c : Ctx, p : String) {
+      c.text(p) |> ignore
+      if holds.get() { c.take_back(own) }
+    }
+    let t = if way == "an old view's" {
+      Tester::new(fn(c) { c.nav(nav, fn(p) { old_page(c, p) }) |> ignore }, w=390.0, h=844.0, platform=1)
+    } else {
+      Tester::tree(fn(root : view::View) {
+        nav_view(root, nav, old_page, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+          if way == "the tree's" {
+            Some(("page", fn(m, _, _, _, _) {
+              m.box(fn(w) { w.words(p) })
+              m.show(fn() { holds.get() }, fn(v) { v.over(true).takes_back(own) |> ignore })
+            }))
+          } else {
+            None
+          }
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=1)
+    }
+    t.run_for(move_most_ms)
+    t.touch(0, 5.0, 400.0)
+    t.advance(input_step_ms)
+    holds.set(true)
+    t.run_for(move_most_ms)
+    ne_across(t)
+    bo_rests(nav, 2, "\{way}: taking back itself")
+    bo_check(told.v == 0, "\{way}: the page told of a swipe not its own")
+    holds.set(false)
+    t.run_for(move_most_ms)
+    t.touch(0, 5.0, 400.0)
+    ne_across(t)
+    bo_rests(nav, 1, "\{way}: put down again, the stack taking back again")
+    nav.clear_side_tables()
+    t.dispose()
+  }
+}
+
+///|
+test "nav: a finger resting on the edge of a page whose back is another's moves that one, nothing that came over it meanwhile" {
+  for comes in [false, true] {
+    let nav = Nav::new("a")
+    let first : Array[String] = []
+    let second : Array[String] = []
+    let there = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.follows_back(fn(s) { first.push(s.to_string()) })
+      nav_view(root, nav, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.words(p) }) }))
+      })
+      |> ignore
+      root.show(fn() { there.get() }, fn(v) { v.over(true).follows_back(fn(s) { second.push(s.to_string()) }) |> ignore })
+    }, w=390.0, h=844.0, platform=1)
+    t.run_for(move_most_ms)
+    t.touch(0, 5.0, 400.0)
+    t.advance(input_step_ms)
+    there.set(comes)
+    t.run_for(move_most_ms)
+    ne_across(t)
+    bo_check(second.is_empty(), "came over \{comes}: what came over it told of a swipe not its own: \{second.join(" ")}")
+    bo_check(first.is_empty() == comes, "came over \{comes}: the one it went down on told \{first.join(" ")}")
+    let gets = if comes { second } else { first }
+    gets.clear()
+    t.touch(0, 5.0, 400.0)
+    ne_across(t)
+    let n = gets.length()
+    bo_check(n > 2 && gets[0].starts_with("Began") && gets[n - 1].starts_with("LetGo"), "came over \{comes}: put down again it moves what takes back then, told \{gets.join(" ")}")
+    t.dispose()
+  }
+}

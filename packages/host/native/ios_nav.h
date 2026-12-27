@@ -663,6 +663,10 @@ static UIColor *nav_color(id rgbaVal, id p3Val) {
   return nav_rgba(rgbaVal);
 }
 
+// A row of a menu of the system's was chosen, or an action it folded into its own "…": the menu that left just before
+// (MBInputWindow) went for that, no back shut it, so the next back is a new one.
+static void nav_chosen(void) { back_taken_at = 0; }
+
 // The title of what is up over the whole window (a picture's name) over it: on a glass of its own, as the bar's items
 // are (iOS 26's UIGlassEffect, a capsule round the words), not bare words over the picture; iOS
 // 18's bar its words. None: none.
@@ -679,7 +683,10 @@ static UIMenu *nav_menu(NSArray<NSDictionary *> *rows, void (^chosen)(NSString *
     NSString *ident = m[@"id"];
     if ([ident isEqualToString:@"-"]) { close(); continue; }
     UIImage *img = [m[@"icon"] length] ? nav_any(m[@"icon"], 22) : nil;
-    UIAction *action = [UIAction actionWithTitle:m[@"title"] image:img identifier:nil handler:^(UIAction *a) { chosen(ident); }];
+    UIAction *action = [UIAction actionWithTitle:m[@"title"] image:img identifier:nil handler:^(UIAction *a) {
+      nav_chosen();
+      chosen(ident);
+    }];
     action.state = [m[@"checked"] boolValue] ? UIMenuElementStateOn : UIMenuElementStateOff;
     [actions addObject:action];
   }
@@ -984,6 +991,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
                                              image:icon
                                         identifier:nil
                                            handler:^(UIAction *a) {
+                                             nav_chosen();
                                              UIBarButtonItem *it = weak;
                                              UIView *v = the_view;
                                              if (it && v) {

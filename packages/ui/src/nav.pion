@@ -80,6 +80,12 @@ fn next_stint() -> Int {
 }
 
 ///|
+/// The page on top, by its serial.
+fn Nav::top_serial[P](self : Nav[P]) -> Int {
+  self.pages[self.pages.length() - 1].serial
+}
+
+///|
 /// The page now on top (the one under a page that went) put there anew.
 fn Nav::topped[P](self : Nav[P]) -> Unit {
   if self.pages.length() > 0 {
@@ -1362,14 +1368,16 @@ fn Nav::pop_now[P](self : Nav[P]) -> Bool {
     self.shown_told()
     return true
   }
-  // (one still coming in: turned back from where it is, as fast as it goes there, not put in place first)
+  // (one on its way to its place: turned back from where it is, as fast as it goes there, not put in place first)
   let mut carry_v = 0.0
-  if self.mode == 1 && self.t0 >= 0.0 && self.leaving is Option::None {
+  let let_down = self.mode == 4
+  if self.arriving() {
     let now = match self.hosted {
       Some(h) => (h.now)()
       Option::None => g().clock
     }
-    let (cur_p, cur_v) = self.slid_motion_at(now)
+    // (let go between frames, no frame since: where the finger left it)
+    let (cur_p, cur_v) = if self.t0 >= 0.0 { self.slid_motion_at(now) } else { (self.p, self.v0) }
     self.p = cur_p
     carry_v = cur_v
     self.settle_swap()
@@ -1383,7 +1391,17 @@ fn Nav::pop_now[P](self : Nav[P]) -> Bool {
   self.topped()
   self.told()
   self.go(2, 1.0, brings=true, v=carry_v)
+  if let_down {
+    self.gesture_told()
+  }
   true
+}
+
+///|
+/// Whether the page on top is on its way to its place: still coming in, or springing back from a finger that let it go
+/// short of back.
+fn Nav::arriving[P](self : Nav[P]) -> Bool {
+  self.mode == 4 || (self.mode == 1 && self.t0 >= 0.0 && self.leaving is Option::None)
 }
 
 ///|
@@ -1398,7 +1416,8 @@ fn Nav::pop_to_now[P](self : Nav[P], depth : Int) -> Bool {
   if depth < 1 || self.pages.length() <= depth {
     return false
   }
-  if self.mode != 0 && self.mode != 3 {
+  // (one on its way to its place left there, to go back from where it is: Nav::pop_now)
+  if self.mode != 0 && self.mode != 3 && !self.arriving() {
     self.settle()
   }
   while self.pages.length() > depth + 1 {
@@ -1416,7 +1435,10 @@ pub fn Nav::pop_onto[P](self : Nav[P], page : P) -> Unit {
 
 ///|
 fn Nav::pop_onto_now[P](self : Nav[P], page : P) -> Unit {
-  self.settle()
+  // (one on its way to its place left there, to go back from where it is: Nav::pop_now)
+  if !self.arriving() {
+    self.settle()
+  }
   let at = self.pages.length() - 1
   let under = if at > 0 { Some(self.pages[at - 1].page) } else { Option::None }
   collections::arr_insert(self.pages, at, self.take_kept_left(page, under))
@@ -1961,6 +1983,7 @@ pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, ed
     stack: self.back_stack_said(),
     stack_in: Option::None,
     within: self.back_within,
+    page: fn() { nav.top_serial() },
   }
   if self.back_next is Some(_) && !leaving && takes_back {
     // (what the top page said first, the stack under it, what was before it under that: what takes back as each over

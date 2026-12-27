@@ -68,11 +68,14 @@ static void on_pointer(int32_t wid, int32_t k, double x, double y, int32_t id) {
 static void on_wheel(int32_t wid, double a, double b, double c, double d, int32_t e) {
   (void)wid, (void)a, (void)b, (void)c, (void)d, (void)e;
 }
-// (what the host told the app to go back, since the last look: `app` each, one with no gesture)
+// (what the host told the app to go back, since the last look: `app` each, one with no gesture, or `widget` and its number,
+// one asked of a widget read out)
 static NSMutableArray<NSString *> *backs;
 static void on_back(int32_t wid, int32_t kind, double x, double progress, int32_t edge) {
-  BOOL plain = wid == 0 && kind == 2 && x == 0 && progress == 1 && edge == 0;
-  [backs addObject:plain ? @"app" : [NSString stringWithFormat:@"app %d %d %g %g %d", wid, kind, x, progress, edge]];
+  BOOL plain = wid == 0 && x == 0 && progress == 1;
+  [backs addObject:plain && kind == 2 && edge == 0 ? @"app"
+                   : plain && kind == 4            ? [NSString stringWithFormat:@"widget %d", edge]
+                                                   : [NSString stringWithFormat:@"app %d %d %g %g %d", wid, kind, x, progress, edge]];
 }
 
 // ---- what is on screen ----
@@ -129,14 +132,20 @@ static void sheet(void) {
 static void words(void) { tell(@[ widget(0, @"Window", @"", @"", @"", @"3"), widget(3, @"Text", @"", @"words", @"", @"") ]); }
 static void nothing(void) { tell(@[ widget(0, @"Window", @"", @"", @"", @"") ]); }
 static NSArray *told(void) { return view_of(@"MBView").accessibilityElements; }
-// (what the host asked of a widget since this was last asked)
+static BOOL has_back;
+static void set_back(mb_back_fn f) {
+  has_back = f != NULL;
+  mb_host_set_back(f);
+}
+// (what the host asked of a widget since this was last asked: `"<action> <id>"`)
 static NSArray<NSString *> *asked_of_widgets(void) {
   NSMutableArray *out = [NSMutableArray array];
   mb_host_post_take();
   for (NSString *ch; (ch = mb_ns_from_string(mb_host_post_next())).length;) {
     NSData *d = [mb_ns_from_string(mb_host_post_json()) dataUsingEncoding:NSUTF8StringEncoding];
     if (![ch isEqualToString:@"a11y"]) continue;
-    [out addObject:[NSJSONSerialization JSONObjectWithData:d options:0 error:NULL][@"action"] ?: @""];
+    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+    [out addObject:[NSString stringWithFormat:@"%@ %d", j[@"action"] ?: @"", [j[@"id"] intValue]]];
   }
   return out;
 }
@@ -173,7 +182,8 @@ static void once_there(int tries, dispatch_block_t then) {
   then();
 }
 // (what has to be so to a look's end, where the system may undo it meanwhile: put there and looked at again then, 3 times
-// at most; two taps too, where a loaded machine had them further apart than a double tap's, but both have to be taken)
+// at most; two taps too, or a back after a row chosen, where a loaded machine had them further apart than a double tap's.
+// Of two taps both have to be taken all the same. Not so the last time either, it failed: nothing is known of what it is for)
 static BOOL (^still)(void);
 static int again;
 static void go(NSUInteger i) {
@@ -190,14 +200,16 @@ static void go(NSUInteger i) {
     first_of = nil;
     Then done = ^(NSDictionary *said) {
       BOOL undone = still && !still(), late = [said[@"apart"] doubleValue] > 280;
+      const char *why = undone ? "undone by the system meanwhile" : late ? "tapped too late" : NULL;
       still = nil;
       if (first && !undone)
         CHECK([said[@"first"][@"label"] hasPrefix:first] && [said[@"went"] intValue] == 2, "%s: not both taken, the first by %s: %s",
               what.UTF8String, first.UTF8String, [said description].UTF8String);
-      if ((undone || late) && again++ < 3) {
-        fprintf(stderr, "SYSBACK %s: %s, looked at again\n", what.UTF8String, undone ? "undone by the system meanwhile" : "tapped too late");
+      if (why && again++ < 3) {
+        fprintf(stderr, "SYSBACK %s: %s (%d ms), looked at again\n", what.UTF8String, why, [said[@"apart"] intValue]);
         return after(1500, ^{ go(i); });
       }
+      CHECK(!why, "%s: %s each time (%d ms), nothing known of it", what.UTF8String, why, [said[@"apart"] intValue]);
       again = 0;
       if (took.length) {
         NSString *who = backs.count ? [backs componentsJoinedByString:@" + "] : [said[@"went"] boolValue] ? @"system" : @"none";
@@ -210,8 +222,18 @@ static void go(NSUInteger i) {
         CHECK(!said[@"error"], "%s: %s", what.UTF8String, [said[@"error"] UTF8String]);
         CHECK([who isEqualToString:took], "%s: taken by %s, not %s", what.UTF8String, who.UTF8String, took.UTF8String);
         CHECK(!backs.count || [said[@"went"] boolValue], "%s: the system told it was not taken", what.UTF8String);
+        if (has_back) {
+          NSArray *asked = asked_of_widgets();
+          CHECK(!asked.count, "%s: widget asked beside back callback: %s", what.UTF8String,
+                [asked componentsJoinedByString:@", "].UTF8String);
+        }
       }
       ((Then)l[4])(said);
+      if (has_back) {
+        NSArray *asked = asked_of_widgets();
+        CHECK(!asked.count, "%s (after): widget asked beside back callback: %s", what.UTF8String,
+              [asked componentsJoinedByString:@", "].UTF8String);
+      }
       after(100, ^{ go(i + 1); });
     };
     if (took.length) sb_run(ask, done);
@@ -262,7 +284,7 @@ static int drawn, frames_left;
 static void run(void) {
   UIViewController *app = app_controller(tabs());
   static int32_t page;
-  mb_host_set_back(on_back);
+  set_back(on_back);
   mb_host_back_enabled(1);
 
   // (a simulator of its own, where nothing turned accessibility on yet: as a person's first press of it is)
@@ -383,20 +405,30 @@ static void run(void) {
     for (int i = 0; i < 8; i++) [many addObject:item([NSString stringWithFormat:@"row/%d", i])];
     NSDictionary *place = @{@"items" : @[ item(@"place/a") ]};
     NSArray *menus = @[
-      @[ @"a floating button's menu", @"page/more", floats ],
-      @[ @"a top button's menu", @"page/more", @{@"bare" : @YES, @"groups" : @[ place, @{@"foldable" : @YES, @"items" : @[ opens ]} ]} ],
-      @[ @"the menu of the top's own", @"More", @{@"bare" : @YES, @"groups" : @[ place, @{@"foldable" : @YES, @"items" : many} ]} ],
+      @[ @"a floating button's menu", @"page/more", floats, @"row/b" ],
+      @[ @"a top button's menu", @"page/more", @{@"bare" : @YES, @"groups" : @[ place, @{@"foldable" : @YES, @"items" : @[ opens ]} ]}, @"row/b" ],
+      @[ @"the menu of the top's own", @"More", @{@"bare" : @YES, @"groups" : @[ place, @{@"foldable" : @YES, @"items" : many} ]}, @"row/7" ],
     ];
     for (NSArray *m in menus) {
-      look([m[0] stringByAppendingString:@", back tapped twice"], ^{
+      dispatch_block_t open = ^{
         there = menu_shown();
-        twice(@"row/");
         bars(m[2]);
         after(1200, ^{ sb_run(@[ @"--system-press", m[1] ], ^(NSDictionary *said) {
           CHECK([said[@"went"] boolValue], "%s to open: %s", [m[1] UTF8String], [said description].UTF8String);
         }); });
+      };
+      look([m[0] stringByAppendingString:@", back tapped twice"], ^{
+        open();
+        twice(@"row/");
       }, 1300, @"system", nil);
       look(@"that menu gone", nil, 1500, @"app", nil);
+      // (shut by a row chosen it is no back's: one right after goes to the page)
+      look([m[0] stringByAppendingString:@", a row chosen, then back"], ^{
+        open();
+        asks = @[ @"--system-choose", m[3], @"100" ];
+      }, 1300, @"app", ^(NSDictionary *said) {
+        CHECK([said[@"chosen"] boolValue], "%s to choose: %s", [m[3] UTF8String], [said description].UTF8String);
+      });
     }
   }
   if (@available(iOS 26.0, *)) {
@@ -436,15 +468,27 @@ static void run(void) {
         turned = YES;
       });
     };
-    look([reader stringByAppendingString:@" turned on"], ^{ turn(YES); }, 2500, @"system", ^(NSDictionary *said) {
+    look([reader stringByAppendingString:@" turned on"], ^{ turn(YES); }, 2500, @"widget 1", ^(NSDictionary *said) {
       CHECK(mb_host_a11y_on() && !spot().isAccessibilityElement, "read out, the view no element");
       CHECK([said[@"asked"][@"label"] isEqual:@"in the sheet"], "the app's own asked: %s", [said[@"asked"] description].UTF8String);
-      CHECK([asked_of_widgets() isEqual:@[ @"dismiss" ]], "its sheet told to go");
-      // (told so at the app's next frame, of a back at once: one that comes sooner is that same back's)
-      CHECK([told().firstObject accessibilityPerformEscape] && [app accessibilityPerformEscape] && !backs.count, "the page not gone back under it");
+      // (what one tap does may have the next ask another: a page's back opens the sheet, which the next two are asked of. The
+      // app is told of each, at once and in their order: which of them is the last one said again is its alone to say)
+      [backs removeAllObjects];
+      asked_of_widgets();
+      words();
+      BOOL took = [app accessibilityPerformEscape];
+      sheet();
+      for (int i = 0; i < 2; i++) {
+        usleep(170000);
+        took = [told().firstObject accessibilityPerformEscape] && took;
+      }
+      NSArray *direct_asked = asked_of_widgets();
+      CHECK(took && [backs isEqual:(@[ @"app", @"widget 1", @"widget 1" ])] && !direct_asked.count,
+            "told of %s, a11y: %s", [backs componentsJoinedByString:@" + "].UTF8String,
+            [direct_asked componentsJoinedByString:@", "].UTF8String);
     });
     // (a menu over the sheet shuts by itself for the first tap of two; the second finds the sheet read out under it, which
-    // is not asked to go for it. For two once that is over it is, once)
+    // is not asked to go for it. Of two once that is over the app is told both)
     if (@available(iOS 26.0, *)) {
       look([reader stringByAppendingString:@": a menu over the sheet, back tapped twice"], ^{
         turn(YES);
@@ -457,15 +501,12 @@ static void run(void) {
             if ([b.accessibilityIdentifier isEqual:@"page/more"]) [b performPrimaryAction];
         });
       }, 1300, @"system", ^(NSDictionary *said) {
-        CHECK([said[@"asked"][@"label"] isEqual:@"in the sheet"] && !asked_of_widgets().count, "the sheet told to go too, or not asked: %s", [said[@"asked"] description].UTF8String);
+        CHECK([said[@"asked"][@"label"] isEqual:@"in the sheet"], "the sheet not asked: %s", [said[@"asked"] description].UTF8String);
       });
       look([reader stringByAppendingString:@": that menu gone, back tapped twice"], ^{
         turn(YES);
         twice(@"in the sheet");
-      }, 1500, @"system", ^(NSDictionary *said) {
-        CHECK([asked_of_widgets() isEqual:@[ @"dismiss" ]], "the sheet told to go, once");
-        bars(@{@"bare" : @YES, @"title" : @""});
-      });
+      }, 1500, @"widget 1 + widget 1", ^(NSDictionary *said) { bars(@{@"bare" : @YES, @"title" : @""}); });
     }
     // (nor as the system's alert over it is closing: nothing is asked of it then but here)
     look([reader stringByAppendingString:@": an alert over the sheet closing"], ^{
@@ -477,17 +518,28 @@ static void run(void) {
       after(400, ^{ [tabs() presentViewController:a animated:NO completion:^{
         [a dismissViewControllerAnimated:YES completion:^{ looked = YES; }];
         after(50, ^{
+          [backs removeAllObjects];
           asked_of_widgets();
-          CHECK(a.isBeingDismissed && [told().firstObject accessibilityPerformEscape] && !asked_of_widgets().count, "the sheet told to go too");
+          CHECK(a.isBeingDismissed && [told().firstObject accessibilityPerformEscape] && !backs.count && !asked_of_widgets().count,
+                "the sheet told to go too");
         });
       }]; });
-    }, 500, @"system", ^(NSDictionary *said) { CHECK([asked_of_widgets() isEqual:@[ @"dismiss" ]], "the sheet told to go, the alert gone"); });
+    }, 500, @"widget 1", nil);
+    // (an app that takes no back is asked of its widget as for any other action of it, once for two taps)
+    look([reader stringByAppendingString:@": an app that takes no back, tapped twice"], ^{
+      turn(YES);
+      set_back(NULL);
+      twice(@"in the sheet");
+    }, 500, @"system", ^(NSDictionary *said) {
+      set_back(on_back);
+      NSArray *asked = asked_of_widgets();
+      CHECK([asked isEqual:@[ @"dismiss 1" ]], "the sheet told to go, once (id 1): %s", [asked componentsJoinedByString:@", "].UTF8String);
+    });
     look([reader stringByAppendingString:@": words alone"], ^{
       turn(YES);
       words();
     }, 300, @"app", ^(NSDictionary *said) {
       CHECK([said[@"asked"][@"label"] isEqual:@"words"], "the app's own asked: %s", [said[@"asked"] description].UTF8String);
-      CHECK(!asked_of_widgets().count, "nothing asked of them");
     });
     look([reader stringByAppendingString:@": nothing to read"], ^{
       turn(YES);

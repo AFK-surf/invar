@@ -62,6 +62,7 @@ struct NavCore {
   ver : signals::Signal[Int]
   drag_progress : signals::Signal[Double]
   mut drag_origin_x : Double
+  mut drag_on : Int
   mut drag_last_x : Double
   mut drag_last_t : Double
   mut drag_vel_pt_ms : Double
@@ -100,6 +101,7 @@ fn NavCore::new(transition : NavTransition, root : Int) -> NavCore {
     ver: signals::signal(0),
     drag_progress: signals::signal(0.0),
     drag_origin_x: 0.0,
+    drag_on: -1,
     drag_last_x: 0.0,
     drag_last_t: -1.0,
     drag_vel_pt_ms: 0.0,

@@ -874,7 +874,7 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
       match at {
         BackList::Said(e, under) => {
           let mine = e.node >= r && e.node < r + rn.n
-          over.push(({ let base_1 : BackEntry = e; BackEntry::{ f: base_1.f, node: if mine { e.node - r } else { e.node }, edge: base_1.edge, island: base_1.island, layer: base_1.layer, stack: base_1.stack, stack_in: base_1.stack_in, within: base_1.within } }, mine))
+          over.push(({ let base_1 : BackEntry = e; BackEntry::{ f: base_1.f, node: if mine { e.node - r } else { e.node }, edge: base_1.edge, island: base_1.island, layer: base_1.layer, stack: base_1.stack, stack_in: base_1.stack_in, within: base_1.within, page: base_1.page } }, mine))
           at = under
         }
         .Unsaid => {
@@ -1060,7 +1060,7 @@ fn Ctx::nodes_said_again(self : Ctx, rn : RowNodes) -> Unit {
       // (what it said, over what is said now: its own nodes where they are now)
       for k = b.over.length() - 1; k >= 0; k = k - 1 {
         let (e, mine) = b.over[k]
-        self.back_chain_next = BackList::Said({ let base_3 : BackEntry = e; BackEntry::{ f: base_3.f, node: if mine { rn.base + e.node } else { e.node }, edge: base_3.edge, island: base_3.island, layer: base_3.layer, stack: base_3.stack, stack_in: base_3.stack_in, within: base_3.within } }, self.back_chain_next)
+        self.back_chain_next = BackList::Said({ let base_3 : BackEntry = e; BackEntry::{ f: base_3.f, node: if mine { rn.base + e.node } else { e.node }, edge: base_3.edge, island: base_3.island, layer: base_3.layer, stack: base_3.stack, stack_in: base_3.stack_in, within: base_3.within, page: base_3.page } }, self.back_chain_next)
       }
     }
     Option::None => ()

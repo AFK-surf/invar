@@ -722,7 +722,7 @@ fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> U
       c.back_node_next = c.cur
       c.back_edge_next = edge
       c.back_island_next = c.island_said()
-      c.back_says()
+      c.back_says(page=fn() { self.top_serial() })
     }
     // (the page's own back first, then the stack's: a page going back off it takes none of its own)
     if takes && self.leaving is Option::None {
@@ -919,9 +919,19 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
   let swiped = signals::ref_new(false)
   let other : signals::Ref[Option[(view::NodeId, Double)]] = signals::ref_new(None)
   let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) { m.tree.back_step(id, step, at) |> ignore }
+  // (whose the swipe was to be as it went down, another's or the page's own: once that is not what takes back it is
+  // nobody's, so that a finger resting on the edge swipes no page that came on top since)
+  let whose : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let its_still = fn() {
+    match (whose.v, elsewhere()) {
+      (Some(id), Some(now)) => id == now
+      (Option::None, Option::None) => backs(false)
+      _ => false
+    }
+  }
   m
   .claims(fn(dx, dy) {
-    swiped.v = dx > 6.0 && dx.abs() > dy.abs()
+    swiped.v = dx > 6.0 && dx.abs() > dy.abs() && its_still()
     swiped.v
   }, from=fn(x, _) {
     down_x.v = x
@@ -939,7 +949,8 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       }
     }
     down_wx.v = down_left.v + x * down_scale.v
-    h_platform() != 2 && desk.mouse_drags && x < edge && (backs(false) || elsewhere() is Some(_))
+    whose.v = elsewhere()
+    h_platform() != 2 && desk.mouse_drags && x < edge && (backs(false) || whose.v is Some(_))
   }, before=true)
   .on_drag(fn(d) {
     if swiped.v {
