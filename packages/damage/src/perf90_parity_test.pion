@@ -87,6 +87,7 @@ test "perf90: zero-alloc cross_into and meet_into match reference bit-for-bit in
   let out_a = FixedArray::make(8, 0.0)
   let out_b = FixedArray::make(8, 0.0)
   let out_m = FixedArray::make(8, 0.0)
+  let s = Scratch::new()
   for i in 0..<cases.length() {
     let c0 = cases[i]
     cross_into(out_a, c0.0, c0.1, c0.2, c0.3, c0.4, c0.5, c0.6, c0.7, c0.8, 390.0, 844.0)
@@ -103,7 +104,7 @@ test "perf90: zero-alloc cross_into and meet_into match reference bit-for-bit in
       let c1 = cases[j]
       cross_into(out_b, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5, c1.6, c1.7, c1.8, 390.0, 844.0)
       let rb = perf90_ref_cross(c1.0, c1.1, c1.2, c1.3, c1.4, c1.5, c1.6, c1.7, c1.8, 390.0, 844.0)
-      meet_into(out_m, out_a, out_b)
+      s.meet_into(out_m, out_a, out_b)
       let rm = perf90_ref_meet(ra, rb)
       d90_eq_f64(out_m[0], rm.0.x0, "meet r0.x0")
       d90_eq_f64(out_m[1], rm.0.y0, "meet r0.y0")

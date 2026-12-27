@@ -61,18 +61,19 @@ fn kg_check(a : FixedArray[Float], b : FixedArray[Float], scale : Double, dx : D
 fn kg_pairs(a : FixedArray[Float], b : FixedArray[Float], scale : Double, from~ : Int = 1) -> Option[(Int, Int)] {
   let d = Damage::new()
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  list_scratch.reset()
+  let list = d.scratch.list
   let win = d.moved_as_one(a, sp_units(a, from), b, sp_units(b, from), scale, exact, false)
-  for p in 0..<list_scratch.run_old.length() {
-    let i = list_scratch.run_old[p]
-    let j = list_scratch.run_new[p]
-    debug_assert(look_hash(a, i) == look_hash(b, j) && (p == 0 || (list_scratch.run_old[p - 1] < i && list_scratch.run_new[p - 1] < j)), "each with its like, in order")
+  for p in 0..<list.run_old.length() {
+    let i = list.run_old[p]
+    let j = list.run_new[p]
+    debug_assert(look_hash(a, i) == look_hash(b, j) && (p == 0 || (list.run_old[p - 1] < i && list.run_new[p - 1] < j)), "each with its like, in order")
   }
-  list_scratch.reset()
   win
 }
 
-let kg_scales : Array[Double] = [1.0, 2.0, 2.625, 2.75, 3.0]
+fn kg_scales() -> Array[Double] {
+  [1.0, 2.0, 2.625, 2.75, 3.0]
+}
 
 test "span shift kgram: text whose every glyph is drawn in many places, scrolled as lines come and go, is one shift" {
   // (no glyph alone in either frame: none votes alone)
@@ -87,7 +88,7 @@ test "span shift kgram: text whose every glyph is drawn in many places, scrolled
     }
     debug_assert(again >= 2, "every shape drawn again: #\{i}")
   }
-  for scale in kg_scales {
+  for scale in kg_scales() {
     for p in [(0.0, -32.0), (-32.0, 0.0), (0.0, 40.0), (-40.0, -8.0), (-8.0, -72.0)] {
       let a = kg_frame(p.0)
       let b = kg_frame(p.1)
@@ -102,7 +103,7 @@ test "span shift kgram: one glyph alone in the kept frame, twice in this one, do
   // (a mark alone among the lines, moved with them 40 down; another like it drawn under them 16 above where it was:
   // one vote each, the wrong one first)
   let mark = fn(off : Double) { fn(f : SpFrame) { let _ = f.put(1, 300.0, 10.0 + 5.0 * 24.0 + 7.0 + off, 12.0, 12.0, 0.9, (0.0, 0.0, 351.0, 640.0)) } }
-  for scale in kg_scales {
+  for scale in kg_scales() {
     let a = kg_frame(0.0, more=mark(0.0))
     let b = kg_frame(40.0, pre=mark(-16.0), more=mark(40.0))
     debug_assert(kg_pairs(a, b, scale) == Some((0, (40.0 * scale).to_int())), "the lines' move at \{scale}x")
@@ -113,7 +114,7 @@ test "span shift kgram: one glyph alone in the kept frame, twice in this one, do
 test "span shift kgram: one mark moved alone across the page does not outvote the lines" {
   // (a cursor alone in both frames, moved 12 across while the lines move 32 up)
   let cursor = fn(x : Double) { fn(f : SpFrame) { let _ = f.put(0, x, 300.0, 2.0, 14.0, 0.15, (0.0, 0.0, 351.0, 640.0)) } }
-  for scale in kg_scales {
+  for scale in kg_scales() {
     let a = kg_frame(0.0, more=cursor(100.0))
     let b = kg_frame(-32.0, more=cursor(112.0))
     debug_assert(kg_pairs(a, b, scale) == Some((0, (-32.0 * scale).to_int())), "the lines' move at \{scale}x")
@@ -122,7 +123,7 @@ test "span shift kgram: one mark moved alone across the page does not outvote th
 }
 
 test "span shift kgram: one or two units moved, too few to run three, keep the move each says" {
-  for scale in kg_scales {
+  for scale in kg_scales() {
     for n in [1, 2] {
       // (n boxes, each unlike the others, moved 32 up; one more above them going out of the viewport)
       let frame = fn(off : Double) {
@@ -145,7 +146,7 @@ test "span shift kgram: one or two units moved, too few to run three, keep the m
 }
 
 test "span shift kgram: a glyph recoloured in a line scrolled is drawn again, to the pixel" {
-  for scale in kg_scales {
+  for scale in kg_scales() {
     let a = kg_frame(0.0)
     let b = kg_frame(-32.0, tone=fn(i, k) { if i == 9 && k == 2 { 0.75 } else { -1.0 } })
     kg_check(a, b, scale, 0.0, -32.0, "recoloured")
@@ -154,7 +155,7 @@ test "span shift kgram: a glyph recoloured in a line scrolled is drawn again, to
 
 test "span shift kgram: a bar fixed over the text, and glass under it, are never taken with it" {
   let bar = fn(f : SpFrame) { let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0)) }
-  for scale in kg_scales {
+  for scale in kg_scales() {
     kg_check(kg_frame(0.0, top=70.0, lo=60.0, pre=bar), kg_frame(-32.0, top=70.0, lo=60.0, pre=bar), scale, 0.0, -32.0, "bar")
   }
   let glass = fn(f : SpFrame) {
@@ -162,7 +163,7 @@ test "span shift kgram: a bar fixed over the text, and glass under it, are never
     f.set(g, 11, 0.5)
     f.set(g, 20, -1.0)
   }
-  for scale in kg_scales {
+  for scale in kg_scales() {
     for p in [(0.0, -32.0), (-32.0, 0.0)] {
       let a = kg_frame(p.0, pre=glass)
       let b = kg_frame(p.1, pre=glass)
@@ -180,7 +181,7 @@ test "span shift kgram: a bar fixed over the text, and glass under it, are never
 }
 
 test "span shift kgram: text not moved says no shift" {
-  for scale in kg_scales {
+  for scale in kg_scales() {
     let a = kg_frame(0.0)
     // (the same again, and one glyph recoloured in place)
     for b in [kg_frame(0.0), kg_frame(0.0, tone=fn(i, k) { if i == 4 && k == 1 { 0.75 } else { -1.0 } })] {

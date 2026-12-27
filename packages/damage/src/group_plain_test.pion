@@ -10,7 +10,7 @@ fn check_shift_coords(a : Array[Float], b : Array[Float]) -> Unit {
 
 /// What is known of the first `n` instances of `inst` as a group, against what each says of itself.
 fn check_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int], what : String) -> Unit {
-  let g = group_info(inst, n, moves~)
+  let g = Scratch::new().group_info(inst, n, moves~)
   let own = Rect::none()
   let mut live = false
   let mut turned = false
@@ -76,13 +76,14 @@ test "group: a shift is told of still pictures' origins, rounded edges that move
   a[2 * inst_size + 60] = 2.0f
   a[2 * inst_size + 62] = 29.0f
   let ms = FixedArray::make(n, 16 * 15 | 16384 * 15)
-  let f = group_info(a, n, moves=ms).shift_note()
+  let s = Scratch::new()
+  let f = s.group_info(a, n, moves=ms).shift_note()
   shift_check(f.qx.length() == 1 && f.qx[0] == f1 && f.qy.length() == 1, "a still picture's origin")
   shift_check(f.rx.length() == 2 && f.ry.length() == 1, "a rounded cut's edges")
   let nan = Float::from_bits(0x7fc00001)
   for v in [f_stream_tex_base - 0.25f, f_stream_tex_base, f_stream_tex_base + 0.5f, nan] {
     a[20] = v
-    let g = group_info(a, n, moves=ms)
+    let g = s.group_info(a, n, moves=ms)
     let live = v >= f_stream_tex_base
     shift_check(g.live == live && g.shift_note().loose.length() == (if live { 1 } else { 0 }), "a stream")
   }
@@ -102,7 +103,7 @@ test "a box's moving fade, noted before any glyph, along either way, is kept wit
     let ms = FixedArray::make(3, 0)
     ms[0] = bit
     check_group(a, 3, ms, "a fade")
-    let f = group_info(a, 3, moves=ms).shift_note()
+    let f = Scratch::new().group_info(a, 3, moves=ms).shift_note()
     check_shift_coords(f.px, if across { [90.0f, 11.0f, 12.0f] } else { [11.0f, 12.0f] })
     check_shift_coords(f.py, if across { [43.0f, 44.0f] } else { [90.0f, 43.0f, 44.0f] })
   }

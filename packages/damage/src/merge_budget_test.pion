@@ -9,11 +9,12 @@ fn check_batch(more : Array[Rect], at : Array[Int], input : Double, unbounded : 
   let before : Array[Rect] = []
   let parts : Array[Rect] = []
   let orders : Array[Int] = []
-  add_parts_batch(before, more, [], at)
-  add_parts_batch(parts, more, orders, at, limit~)
-  debug_assert((parts_area(more) - input).abs() < 0.001 && input < limit, "input fits")
-  debug_assert((parts_area(before) - unbounded).abs() < 0.001 && unbounded > limit, "unbounded merges force full redraw")
-  debug_assert(parts_area(parts) <= limit && parts.length() <= most_parts, "bounded partial redraw")
+  let s = Scratch::new()
+  s.add_parts_batch(before, more, [], at)
+  s.add_parts_batch(parts, more, orders, at, limit~)
+  debug_assert((s.parts_area(more) - input).abs() < 0.001 && input < limit, "input fits")
+  debug_assert((s.parts_area(before) - unbounded).abs() < 0.001 && unbounded > limit, "unbounded merges force full redraw")
+  debug_assert(s.parts_area(parts) <= limit && parts.length() <= most_parts, "bounded partial redraw")
   debug_assert(orders.length() == parts.length(), "aligned orders")
   for i, r in more {
     let mut covered = false
@@ -293,26 +294,29 @@ test "damage budget: grid batch" {
 test "damage budget: containment and adjacent edges merge at the limit" {
   let parts = [budget_rect(0.0, 0.0, 5.0, 5.0), budget_rect(0.0, 0.0, 10.0, 10.0), budget_rect(10.0, 0.0, 20.0, 10.0)]
   let orders = [9, 5, 7]
-  settle(parts, orders~, limit=200.0)
-  debug_assert(parts.length() == 1 && parts_area(parts) == 200.0 && orders[0] == 5, "lossless joins")
+  let s = Scratch::new()
+  s.settle(parts, orders~, limit=200.0)
+  debug_assert(parts.length() == 1 && s.parts_area(parts) == 200.0 && orders[0] == 5, "lossless joins")
 }
 
 test "damage budget: a third part covers the gap between two neighbors" {
   let parts = [budget_rect(0.0, 0.0, 5.0, 10.0), budget_rect(10.0, 0.0, 15.0, 10.0), budget_rect(5.0, 0.0, 10.0, 40.0)]
   let orders = [7, 3, 1]
-  settle(parts, orders~, limit=300.0)
+  let s = Scratch::new()
+  s.settle(parts, orders~, limit=300.0)
   debug_assert(parts.length() == 2 && parts[0].x1 == 15.0 && orders[0] == 3 && orders[1] == 1, "exact union allows first join")
-  debug_assert(parts_area(parts) == 300.0, "no inflation")
+  debug_assert(s.parts_area(parts) == 300.0, "no inflation")
 }
 
 test "damage budget: preserve separate orders through capture closure" {
   let parts = [budget_rect(0.0, 0.0, 10.0, 10.0), budget_rect(5.0, 5.0, 15.0, 15.0)]
   let orders = [9, 4]
-  settle(parts, orders~, limit=200.0)
-  debug_assert(parts.length() == 2 && orders[0] == 9 && orders[1] == 4 && parts_area(parts) == 175.0, "overlap restored")
+  let d = Damage::new()
+  d.scratch.settle(parts, orders~, limit=200.0)
+  debug_assert(parts.length() == 2 && orders[0] == 9 && orders[1] == 4 && d.scratch.parts_area(parts) == 175.0, "overlap restored")
   let window = budget_rect(0.0, 0.0, 20.0, 20.0)
   let groups = [budget_rect(0.0, 0.0, 4.0, 4.0), budget_rect(11.0, 11.0, 13.0, 13.0)]
-  Damage::new().close_captures(parts, orders, groups, [(1, 6), (2, 6)], window)
+  d.close_captures(parts, orders, groups, [(1, 6), (2, 6)], window)
   debug_assert(parts.length() == 2 && orders[0] == 9 && orders[1] == 2, "only earlier damage reaches capture")
 }
 
@@ -324,7 +328,8 @@ test "damage budget: leave the cheapest forced join to fewer" {
     parts.push(budget_rect(x, 0.0, x + 1.0, 1.0))
     orders.push(10 - i)
   }
-  settle(parts, orders~, limit=250.0)
-  debug_assert(parts.length() == most_parts && parts_area(parts) == 246.0, "cheapest distant pair")
+  let s = Scratch::new()
+  s.settle(parts, orders~, limit=250.0)
+  debug_assert(parts.length() == most_parts && s.parts_area(parts) == 246.0, "cheapest distant pair")
   debug_assert(orders[0] == 3 && orders[1] == 2 && orders[2] == 9, "rejected pair unchanged")
 }

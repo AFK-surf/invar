@@ -124,19 +124,20 @@ test "list scratch survives failed matches, insertion, deletion and oversized fr
   let d = Damage::new()
   for i in 10..<1040 { d.group_set(i, ss_rows(), 2, moves=ss_moves_all(2)) }
   let w = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let list = d.scratch.list
   for n in [3, 4, 2, 1025, 3] {
     let a = ga_head(1, 2 * n)
     let b = ga_head(2, 2 * (n + 1))
     d.group_set(1, ga_rows(n, 10), n)
     d.group_set(2, ga_rows(n + 1, 4000), n + 1)
     debug_assert(!d.list_diff_try(a, 1, b, 1, 0, 2.0, w, [], [], 0, true), "no pair")
-    debug_assert(list_scratch.rows_old.is_empty(), "clean on rejection")
+    debug_assert(list.rows_old.is_empty(), "clean on rejection")
     d.group_set(2, ga_rows(n + 1, 10), n + 1)
     b[1] = -2.0f
-    let before = list_scratch.rows_new
+    let before = list.rows_new
     debug_assert(d.list_diff_try(a, 1, b, 1, 0, 2.0, w, [], [], 0, true), "insert")
-    debug_assert(physical_equal(before, list_scratch.rows_new) == (n <= 1024), "oversize buffer released")
+    debug_assert(physical_equal(before, list.rows_new) == (n <= 1024), "oversize buffer released")
     debug_assert(d.list_diff_try(b, 1, a, 1, 0, 2.0, w, [], [], 0, true), "delete")
-    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty(), "clean on success")
+    debug_assert(list.rows_new.is_empty() && list.pair_key.is_empty(), "clean on success")
   }
 }

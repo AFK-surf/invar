@@ -190,47 +190,36 @@ struct SpRaster {
   px : FixedArray[Double]
   /// Whether all drawn on it so far were small numbers: what is opaque then leaves nothing of what is under it.
   mut plain : Bool
+  /// The pixels of pictures done with, for those drawn after this one: one at 3x is 16 MB, which a new one pays for page
+  /// by page.
+  spare : Array[FixedArray[Double]]
 }
-
-/// The pixels of pictures done with, by how many: one at 3x is 16 MB, which a new one pays for page by page.
-let sp_spare : Map[Int, Array[FixedArray[Double]]] = Map::new()
 
 /// Room for `n` pixels one done with had, whatever is in it.
-fn sp_spare_room(n : Int) -> Option[FixedArray[Double]] {
-  match sp_spare.get(n) {
-    Some(spare) => spare.pop()
-    None => None
+fn sp_spare_room(spare : Array[FixedArray[Double]], n : Int) -> Option[FixedArray[Double]] {
+  match spare.pop() {
+    Some(px) if px.length() == n => Some(px)
+    _ => None
   }
 }
 
-/// Room for `n` pixels, whatever is in it.
-fn sp_room(n : Int) -> FixedArray[Double] {
-  match sp_spare_room(n) { Some(px) => px, None => FixedArray::make(n, 0.95) }
+/// As many pixels as there are of it, whatever is in them.
+fn SpRaster::room(self : SpRaster) -> FixedArray[Double] {
+  let n = self.px.length()
+  match sp_spare_room(self.spare, n) { Some(px) => px, None => FixedArray::make(n, 0.95) }
 }
 
-fn sp_room_done(px : FixedArray[Double]) -> Unit {
-  match sp_spare.get(px.length()) {
-    Some(spare) => spare.push(px)
-    None => sp_spare.set(px.length(), [px])
-  }
-}
-
-fn SpRaster::new(scale : Double) -> SpRaster {
+fn SpRaster::new(scale : Double, spare : Array[FixedArray[Double]]) -> SpRaster {
   let w = (sp_w * scale).to_int()
   let h = (sp_h * scale).to_int()
-  let px = match sp_spare_room(w * h) {
+  let px = match sp_spare_room(spare, w * h) {
     Some(px) => {
       px.fill(0.95)
       px
     }
     None => FixedArray::make(w * h, 0.95)
   }
-  SpRaster::{ w, h, s: scale, px, plain: true }
-}
-
-/// Done with, what it is drawn on left for the next.
-fn SpRaster::done(self : SpRaster) -> Unit {
-  sp_room_done(self.px)
+  SpRaster::{ w, h, s: scale, px, plain: true, spare }
 }
 
 /// The pixels to draw: of each line the runs of them, each from one to before another, in their order and apart.
@@ -363,7 +352,7 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
   let d = (2.0 * self.s).to_int()
   let taps = [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)]
   // (glass: what is under it as its capture takes it, before any of it is drawn, as far round it as it reads)
-  let taken = if glass { sp_room(px.length()) } else { px }
+  let taken = if glass { self.room() } else { px }
   if glass {
     let from = if by0 > d { by0 - d } else { 0 }
     let to = if by1 + d < self.h { by1 + d } else { self.h }
@@ -408,7 +397,7 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
       }
     }
   }
-  if glass { sp_room_done(taken) }
+  if glass { self.spare.push(taken) }
 }
 
 /// Frame `a` (its headers' groups those of `groups`) drawn where `mask` holds, over its ground colour.
@@ -490,7 +479,11 @@ fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
 /// the move bares left unknown (-1), then `parts` drawn of `b`; returns how many pixels differ from `b` drawn whole and `b`
 /// drawn whole for the next step to go on from.
 fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> (Int, Option[SpRaster]) {
-  let whole = SpRaster::new(scale)
+  let spare = match prev_whole {
+    Some(pw) => pw.spare
+    None => []
+  }
+  let whole = SpRaster::new(scale, spare)
   let full = SpMask::all(whole)
   whole.frame(b, groups, 0.95, full)
   if sp_whole(parts) {
@@ -501,7 +494,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
         differ += 1
       }
     }
-    if prev_whole is Some(pw) { pw.done() }
+    if prev_whole is Some(pw) { spare.push(pw.px) }
     return (differ, Some(whole))
   }
   let kept = match prev_whole {
@@ -510,7 +503,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
       pw
     }
     None => {
-      let r = SpRaster::new(scale)
+      let r = SpRaster::new(scale, spare)
       r.frame(a, groups, 0.95, full)
       r
     }
@@ -523,7 +516,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
       let x1 = ((s.clip_x + s.clip_w) * scale + 1.0e-6).floor().to_int()
       let y1 = ((s.clip_y + s.clip_h) * scale + 1.0e-6).floor().to_int()
       if x1 > x0 && y1 > y0 {
-        let was = sp_room(px.length())
+        let was = kept.room()
         px.blit_to(was, len=(y1 - y0) * kept.w, src_offset=y0 * kept.w, dst_offset=y0 * kept.w)
         // (what of a line is moved there from the line it is of)
         let from = if s.dx_px > 0 { x0 + s.dx_px } else { x0 }
@@ -538,7 +531,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
             for qx in to..<x1 { px[base + qx] = -1.0 }
           }
         }
-        sp_room_done(was)
+        spare.push(was)
       }
     }
     None => ()
@@ -551,7 +544,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
       differ += 1
     }
   }
-  kept.done()
+  spare.push(px)
   (differ, Some(whole))
 }
 
@@ -559,9 +552,7 @@ fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b 
 /// clip's pixels moved, what the move bares left unknown (-1), then `parts` drawn of `b`; how many pixels differ from
 /// `b` drawn whole.
 fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
-  let (differ, whole) = sp_kept_differs_from(None, a, b, parts, sh, scale, groups)
-  if whole is Some(whole) { whole.done() }
-  differ
+  sp_kept_differs_from(None, a, b, parts, sh, scale, groups).0
 }
 
 test "span shift: a list drawn unit by unit, scrolled, is one shift at 1x, 2x and 3x" {
@@ -1033,16 +1024,14 @@ test "span shift: a changing count at 3x skips glass, turns and streams between 
   let nb = b.length() / inst_size
   let d = Damage::new()
   sp_groups(d, 13)
-  list_scratch.reset()
   let win = d.moved_as_one(a, sp_units(a, 1), b, sp_units(b, 1), 3.0, false, false)
-  let run = list_scratch.run_new
+  let run = d.scratch.list.run_new
   debug_assert(win == Some((0, -27)), "scroll by nine points")
   debug_assert(run.contains(nb - 6) && run.contains(nb - 4), "both neighbours match")
   debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1, false, Map::new()), "stream and glass excluded")
   for j in run {
     debug_assert(b[j * inst_size + 32] == f0, "no turned mark")
   }
-  list_scratch.reset()
   let (shifts, differ) = sp_run([a, b], 3.0, -27)
   debug_assert(shifts == 1 && differ == 0, "same pixels as a full redraw")
 }

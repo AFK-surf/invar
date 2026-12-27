@@ -39,11 +39,6 @@ fn Rect::none() -> Rect {
   Rect::{ x0: 1.0e18, y0: 1.0e18, x1: -1.0e18, y1: -1.0e18 }
 }
 
-// kept across runs: non-reentrant scratch rects cleared before every use in Damage::moved and Damage::changed
-let dmg_was : Rect = Rect::none()
-let dmg_now : Rect = Rect::none()
-let dmg_win : Rect = Rect::none()
-
 /// Units drawn again one after another, near each other, as the one part they make: `box` as far as they reach, `area` of
 /// it (none: 0), `at` the first of them in the order they are drawn.
 struct PartRun {
@@ -51,14 +46,6 @@ struct PartRun {
   mut area : Double
   mut at : Int
 }
-
-// kept across runs: non-reentrant, emptied as Damage::changed starts: what it has drawn again and not yet put among the
-// parts, where the units were and where they are (Damage::run_add)
-let run_was : PartRun = PartRun::{ box: Rect::none(), area: 0.0, at: 0 }
-let run_now : PartRun = PartRun::{ box: Rect::none(), area: 0.0, at: 0 }
-
-/// No parts known (Damage::next and Damage::moved given none): read alone, never written.
-let empty_known : Array[(Double, Double, Double, Double)] = []
 
 fn Rect::clear(self : Rect) -> Unit {
   self.x0 = 1.0e18
@@ -275,6 +262,7 @@ pub struct Damage {
   scratch_shift_more : Array[Rect]
   scratch_shift_more_at : Array[Int]
   scratch_shift_keep : ShiftKeep
+  scratch : Scratch
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -362,6 +350,7 @@ pub fn Damage::new() -> Damage {
     scratch_shift_more: [],
     scratch_shift_more_at: [],
     scratch_shift_keep: ShiftKeep::new(),
+    scratch: Scratch::new(),
   }
 }
 
@@ -416,7 +405,7 @@ pub fn Damage::next(
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
-    None => empty_known
+    None => self.scratch.empty_known
   }
   let given = count
   if !self.heads_at.is_empty() {
@@ -498,7 +487,7 @@ pub fn Damage::group_set(
 ) -> Unit {
   self.set_aside(id)
   self.groups_uncount(id)
-  let next = group_info(inst, n, moves?=moves, frozen~)
+  let next = self.scratch.group_info(inst, n, moves?=moves, frozen~)
   if !next.layers.is_empty() {
     self.groups_layers_n += 1
   }
@@ -636,7 +625,7 @@ pub fn Damage::moved(
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
-    None => empty_known
+    None => self.scratch.empty_known
   }
   guard self.has &&
   count == self.given_n &&
@@ -747,7 +736,7 @@ pub fn Damage::moved(
   if self.kept_streams || !self.dirty_tids.is_empty() {
     return None
   }
-  let window = dmg_win
+  let window = self.scratch.dmg_win
   window.x0 = 0.0
   window.y0 = 0.0
   window.x1 = w
@@ -792,12 +781,12 @@ pub fn Damage::moved(
     let (x0, y0, x1, y1) = kr
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    let _ = add_part(parts, p, orders=orders, limit=most_area)
+    let _ = self.scratch.add_part(parts, p, orders=orders, limit=most_area)
   }
-  let whole_from_known = parts_area(parts) > most_area
+  let whole_from_known = self.scratch.parts_area(parts) > most_area
   let mut whole_sub = if whole_from_known { 3 } else { 0 }
-  let was = dmg_was
-  let now = dmg_now
+  let was = self.scratch.dmg_was
+  let now = self.scratch.dmg_now
   was.clear()
   now.clear()
   // (the layers of the moved headers' groups where they were)
@@ -822,9 +811,9 @@ pub fn Damage::moved(
         self.header_layers(prev, u, layers_were, spans_were, true)
       }
       blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
-      add_parts_batch(parts, more, orders, more_at, limit=most_area)
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
+      if whole_sub == 0 && self.scratch.parts_area(parts) > most_area { whole_sub = 4 }
+      self.scratch.add_parts_batch(parts, more, orders, more_at, limit=most_area)
+      if whole_sub == 0 && self.scratch.parts_area(parts) > most_area { whole_sub = 5 }
       self.shift_now = shift_val
       continue
     }
@@ -845,23 +834,23 @@ pub fn Damage::moved(
     shows = shows || (lens >= 0 && self.shown_by_lens(prev, u, self.kept_layers[lens].0, false))
     if shows {
       let (of, first, _) = self.kept_layers[lens]
-      let _ = add_part(parts, of.within(window), orders=orders, order=first, limit=most_area)
+      let _ = self.scratch.add_part(parts, of.within(window), orders=orders, order=first, limit=most_area)
     }
     self.reach_of(prev, u, now)
     now.cut_to(window)
     if !was.empty() && !now.empty() && was.near(now) {
       was.add(now.x0, now.y0, now.x1, now.y1)
-      let _ = add_part(parts, was, orders=orders, order=u, limit=most_area)
+      let _ = self.scratch.add_part(parts, was, orders=orders, order=u, limit=most_area)
     } else {
-      let _ = add_part(parts, was, orders=orders, order=u, limit=most_area)
-      let _ = add_part(parts, now, orders=orders, order=u, limit=most_area)
+      let _ = self.scratch.add_part(parts, was, orders=orders, order=u, limit=most_area)
+      let _ = self.scratch.add_part(parts, now, orders=orders, order=u, limit=most_area)
     }
   }
   match was_bound {
     Some(wb) => {
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
+      if whole_sub == 0 && self.scratch.parts_area(parts) > most_area { whole_sub = 4 }
       if self.rebound(wb, self.binds_of(prev, self.n, false), parts, orders, window, -1) {
-        if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 6 }
+        if whole_sub == 0 && self.scratch.parts_area(parts) > most_area { whole_sub = 6 }
         self.step_known = false
       }
     }
@@ -879,7 +868,7 @@ pub fn Damage::moved(
   self.kept_layers.is_empty() &&
   !self.has_group_layers(false) &&
   layers_were.is_empty() {
-    if parts_area(parts) > most_area {
+    if self.scratch.parts_area(parts) > most_area {
       self.whole_sub = if whole_sub != 0 { whole_sub } else { 4 }
       self.why = 5
       self.step_known = false
@@ -903,9 +892,9 @@ pub fn Damage::moved(
     groups.push(br)
     spans.push(spans_were[i])
   }
-  let whole_before_capture = parts_area(parts) > most_area
+  let whole_before_capture = self.scratch.parts_area(parts) > most_area
   self.close_captures(parts, orders, groups, spans, window)
-  if parts_area(parts) > most_area {
+  if self.scratch.parts_area(parts) > most_area {
     self.whole_sub = if whole_sub != 0 { whole_sub } else if whole_before_capture { 4 } else { 8 }
     self.why = 5
     self.step_known = false
@@ -997,9 +986,6 @@ fn Damage::reach_kind(self : Damage, a : FixedArray[Float], k : Int, kind : Int,
   self.reach_walk(a[o + 12].to_int(), span_of(a, k), a[o].to_double(), a[o + 1].to_double(), cut, cx0, cy0, cx1, cy1, 0, into, old)
 }
 
-// kept across runs: non-reentrant ids of the groups Damage::reach_walk is in, as Damage::each_group's path
-let reach_path : FixedArray[Int] = FixedArray::make(group_depth, 0)
-
 /// Damage::reach_of of a header of group `id` drawing `n`, moved by `dx` `dy` and, where `cut`, cut to `cx0` `cy0`
 /// `cx1` `cy1`, `depth` groups in (their ids in `reach_path`): each group it draws walked as Damage::each_group walks
 /// it and added as Damage::reach_of adds it, its header as GroupAt::inner makes it.
@@ -1021,7 +1007,7 @@ fn Damage::reach_walk(
   let mut over = depth >= group_depth
   if !over {
     for i in 0..<depth {
-      if reach_path[i] == id {
+      if self.scratch.reach_path[i] == id {
         over = true
         break
       }
@@ -1041,7 +1027,7 @@ fn Damage::reach_walk(
         add_fixed_rot_moved(fr, dx, dy, cut, cx0, cy0, cx1, cy1, into)
       }
       if g.heads.length() > 0 {
-        reach_path[depth] = id
+        self.scratch.reach_path[depth] = id
         let mut extra = 0
         for it in g.items {
           if it.kind == 13 {
@@ -2062,7 +2048,7 @@ fn Damage::unit_diff(
     return 0
   }
   let diff = pair_diff(prev, k_old, inst, k)
-  if diff >= 0 && !idle_cuts(prev, k_old, inst, k, diff) && !self.idle_head_cut(prev, k_old, inst, k, diff) {
+  if diff >= 0 && !self.scratch.idle_cuts(prev, k_old, inst, k, diff) && !self.idle_head_cut(prev, k_old, inst, k, diff) {
     return diff
   }
   let kind = inst[o + 5]
@@ -2085,7 +2071,7 @@ fn plain_paper(a : FixedArray[Float], o : Int) -> Bool {
 
 // Only translations of broad sheets under the same hard cut. Keeping the
 // perpendicular geometry identical also keeps its shader arithmetic identical.
-fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int) -> Bool {
+fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int, window : Rect) -> Bool {
   // An empty cut can still have a padded reach. Keep that bookkeeping
   // for degenerate instances and require an actual translation.
   guard a[o + 18] > a[o + 16] && a[o + 19] > a[o + 17] &&
@@ -2093,7 +2079,7 @@ fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int) -> Bool {
   a[o + 2] > f0 && a[o + 3] > f0 &&
   a[o] == a[o] && b[o] == b[o] && a[o + 1] == a[o + 1] && b[o + 1] == b[o + 1] &&
   ((a[o] == b[o]) != (a[o + 1] == b[o + 1])) &&
-  (a[o + 2].to_double() >= dmg_win.x1 || a[o + 3].to_double() >= dmg_win.y1) &&
+  (a[o + 2].to_double() >= window.x1 || a[o + 3].to_double() >= window.y1) &&
   plain_paper(a, o) && plain_paper(b, o) else { return false }
   for j in 8..<12 {
     if a[o + j].reinterpret_as_int() != b[o + j].reinterpret_as_int() || a[o + j + 8] != b[o + j + 8] {
@@ -2108,7 +2094,7 @@ fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int) -> Bool {
 // way. The first sample is half a pixel inside the window, so a leading
 // edge at zero is already fully covering it. A positive hard cut can
 // sample a fractional edge, even when the visible bounds did not move.
-fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : Double, was : Rect, now : Rect) -> Unit {
+fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : Double, window : Rect, was : Rect, now : Rect) -> Unit {
   let o = k * inst_size
   let vertical = a[o] == b[o]
   let i = if vertical { o + 1 } else { o }
@@ -2118,7 +2104,7 @@ fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : D
   let lo = dmin(start, end)
   let hi = dmax(start, end)
   let first = dmax(a[i + 16].to_double(), 0.0)
-  let last = dmin(a[i + 18].to_double(), if vertical { dmg_win.y1 } else { dmg_win.x1 })
+  let last = dmin(a[i + 18].to_double(), if vertical { window.y1 } else { window.x1 })
   let l = dmax(first, lo - reach_pad)
   // Bound cancellation in the shader's half-size subtraction near
   // the first sample. For very long sheets retain the edge padding.
@@ -2129,8 +2115,8 @@ fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : D
   if r <= l && r2 <= l2 { return }
   reach(a, k, was)
   reach(b, k, now)
-  was.cut_to(dmg_win)
-  now.cut_to(dmg_win)
+  was.cut_to(window)
+  now.cut_to(window)
   if was.empty() || now.empty() { return }
   if vertical {
     was.y0 = l
@@ -2147,8 +2133,8 @@ fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : D
 
 fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   let prev = self.prev
-  let was = dmg_was
-  let now = dmg_now
+  let was = self.scratch.dmg_was
+  let now = self.scratch.dmg_now
   let old_changed = self.scratch_old_changed
   let order = if count == n_old && k >= 0 { k } else { common_prefix }
   if k_old >= 0 {
@@ -2166,20 +2152,20 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, n_
     self.pair_step_from(prev, k_old, inst, k, diff)
   }
   self.changed_reach(inst, k_old, k, was, now)
-  if !was.empty() { self.run_add(run_was, was, order, most_area) }
-  self.run_add(run_now, now, order, most_area)
+  if !was.empty() { self.run_add(self.scratch.run_was, was, order, most_area) }
+  self.run_add(self.scratch.run_now, now, order, most_area)
 }
 
 /// What is drawn again where unit `k_old` of the kept frame became unit `k` of this one (-1: none): where it was put in `was` and where it is in `now`, or both in `now` where they are near.
 fn Damage::changed_reach(self : Damage, inst : FixedArray[Float], k_old : Int, k : Int, was : Rect, now : Rect) -> Unit {
   let prev = self.prev
-  let window = dmg_win
+  let window = self.scratch.dmg_win
   was.clear()
   now.clear()
   if k >= 0 && k == k_old && inst[k * inst_size + 5] == f0 &&
-  self.scale >= 1.0 && paper_pair(prev, inst, k * inst_size) {
+  self.scale >= 1.0 && paper_pair(prev, inst, k * inst_size, window) {
     self.paper_moved = true
-    paper_sweeps(prev, inst, k, self.scale, was, now)
+    paper_sweeps(prev, inst, k, self.scale, window, was, now)
     if was.empty() && now.empty() { return }
   } else {
     if k_old >= 0 {
@@ -2242,10 +2228,10 @@ fn Damage::run_end(self : Damage, run : PartRun, most_area : Double) -> Unit {
     return
   }
   let parts = self.scratch_parts
-  let grew = add_part(parts, run.box, orders=self.scratch_orders, order=run.at, limit=most_area)
+  let grew = self.scratch.add_part(parts, run.box, orders=self.scratch_orders, order=run.at, limit=most_area)
   run.area = 0.0
   if grew {
-    self.scratch_area = parts_area(parts)
+    self.scratch_area = self.scratch.parts_area(parts)
     if self.scratch_area > most_area {
       self.scratch_whole = true
       if self.whole_sub == 0 { self.whole_sub = 4 }
@@ -2256,15 +2242,15 @@ fn Damage::run_end(self : Damage, run : PartRun, most_area : Double) -> Unit {
 /// The runs put among the parts once all drawn again so far, their areas added up, may come to more than `most_area`
 /// (Damage::run_end asks whether it does).
 fn Damage::runs_ask(self : Damage, most_area : Double) -> Unit {
-  if self.scratch_area + run_was.area + run_now.area > most_area {
+  if self.scratch_area + self.scratch.run_was.area + self.scratch.run_now.area > most_area {
     self.runs_end(most_area)
   }
 }
 
 /// All that is drawn again so far among the parts.
 fn Damage::runs_end(self : Damage, most_area : Double) -> Unit {
-  self.run_end(run_was, most_area)
-  self.run_end(run_now, most_area)
+  self.run_end(self.scratch.run_was, most_area)
+  self.run_end(self.scratch.run_now, most_area)
 }
 
 fn exp_draw(tag : Int) -> Int {
@@ -2326,7 +2312,7 @@ fn Damage::try_expanded_diff(
       return false
     }
     let diff = same_pair_diff(ea, ia, eb, ib)
-    if diff != -1 && !idle_cuts(ea, ia, eb, ib, diff) {
+    if diff != -1 && !self.scratch.idle_cuts(ea, ia, eb, ib, diff) {
       return false
     }
     let o = ib * inst_size
@@ -2353,8 +2339,8 @@ fn Damage::try_expanded_diff(
   let advance = count != n_old && head == common_prefix && p > 0
   let old_prefix = if !advance { common_prefix } else if p < na { exp_draw(ta[p]) } else { head + n_a }
   let emit_order = if !advance { common_prefix } else if p < nb { exp_draw(tb[p]) } else { head + n_b }
-  let window = dmg_win
-  let r = dmg_was
+  let window = self.scratch.dmg_win
+  let r = self.scratch.dmg_was
   let emit_one = fn(buf : FixedArray[Float], k : Int, tag : Int, old : Bool) -> Unit {
     if tag >= 0 {
       self.next_changed_far(inst, count, n_old, emit_order, most_area, step_skip,
@@ -2366,7 +2352,7 @@ fn Damage::try_expanded_diff(
     r.cut_to(window)
     if !r.empty() {
       self.step_known = false
-      self.run_add(if old { run_was } else { run_now }, r, emit_order, most_area)
+      self.run_add(if old { self.scratch.run_was } else { self.scratch.run_now }, r, emit_order, most_area)
     }
   }
   let ha = self.scratch_ha
@@ -2379,14 +2365,14 @@ fn Damage::try_expanded_diff(
   for j in 0..<rb_n {
     hb.push(inst_hash(eb, p + j))
   }
-  match_runs(ha, hb, fn(i, j, n) {
+  self.scratch.match_runs(ha, hb, fn(i, j, n) {
     let ko = p + i
     let kn = p + j
     if j < 0 {
-      if span { exp_units(ta, ko, n, span_olds) }
+      if span { exp_units(ta, ko, n, self.scratch.span_olds) }
       self.alone_changed(ea, ko, n, true, emit_order, most_area, fn(k) { emit_one(ea, k, ta[k], true) })
     } else if i < 0 {
-      if span { exp_units(tb, kn, n, span_news) }
+      if span { exp_units(tb, kn, n, self.scratch.span_news) }
       self.alone_changed(eb, kn, n, false, emit_order, most_area, fn(k) { emit_one(eb, k, tb[k], false) })
     } else if self.scratch_whole {
       ()
@@ -2410,8 +2396,8 @@ fn Damage::try_expanded_diff(
 /// reaches, at `order`; one holding glass, a blur layer, a lens or a group left to `other`, which is told where it is.
 fn Damage::alone_changed(self : Damage, a : FixedArray[Float], from : Int, n : Int, old : Bool, order : Int, most_area : Double, other : (Int) -> Unit) -> Unit {
   self.step_known = false
-  let run = if old { run_was } else { run_now }
-  let r = dmg_was
+  let run = if old { self.scratch.run_was } else { self.scratch.run_now }
+  let r = self.scratch.dmg_was
   for k in from..<(from + n) {
     if self.scratch_whole {
       return
@@ -2422,7 +2408,7 @@ fn Damage::alone_changed(self : Damage, a : FixedArray[Float], from : Int, n : I
     } else {
       r.clear()
       reach_kind(a, k, kind, r, true)
-      r.cut_to(dmg_win)
+      r.cut_to(self.scratch.dmg_win)
       self.run_add(run, r, order, most_area)
     }
   }
@@ -2432,9 +2418,9 @@ fn Damage::alone_changed(self : Damage, a : FixedArray[Float], from : Int, n : I
 /// unit not the same drawn again as far as it reaches by itself, where it was and where it is, the frame whole where a
 /// shift is said too. A lens shows what it holds in its own box alone, so a unit let out of it or taken in is another
 /// picture beyond the box, though none of its numbers changed. `order`: where the frames begin to differ (as many units
-/// in both: each at its own place); `was`, `now`: the lenses of each frame (lens_spans).
+/// in both: each at its own place); `was`, `now`: the lenses of each frame (Scratch::lens_spans).
 fn Damage::lenses_changed(self : Damage, prev : FixedArray[Float], n_old : Int, inst : FixedArray[Float], count : Int, was : Array[(Int, Int)], now : Array[(Int, Int)], order : Int, most_area : Double) -> Unit {
-  let r = dmg_was
+  let r = self.scratch.dmg_was
   for i in 0..<(if was.length() > now.length() { was.length() } else { now.length() }) {
     let (a, a_end) = if i < was.length() { was[i] } else { (0, 0) }
     let (b, b_end) = if i < now.length() { now[i] } else { (0, 0) }
@@ -2452,14 +2438,14 @@ fn Damage::lenses_changed(self : Damage, prev : FixedArray[Float], n_old : Int, 
       if held {
         r.clear()
         self.reach_of(prev, a + j, r, old=true)
-        r.cut_to(dmg_win)
-        self.run_add(run_was, r, if count == n_old { a + j } else { order }, most_area)
+        r.cut_to(self.scratch.dmg_win)
+        self.run_add(self.scratch.run_was, r, if count == n_old { a + j } else { order }, most_area)
       }
       if holds {
         r.clear()
         self.reach_of(inst, b + j, r)
-        r.cut_to(dmg_win)
-        self.run_add(run_now, r, if count == n_old { b + j } else { order }, most_area)
+        r.cut_to(self.scratch.dmg_win)
+        self.run_add(self.scratch.run_now, r, if count == n_old { b + j } else { order }, most_area)
       }
     }
   }
@@ -2472,11 +2458,11 @@ fn Damage::lenses_changed(self : Damage, prev : FixedArray[Float], n_old : Int, 
 fn Damage::shown_by_lens(self : Damage, a : FixedArray[Float], u : Int, lens : Rect, was : Bool) -> Bool {
   let r = Rect::none()
   self.reach_of(a, u, r, old=was)
-  !dmg_win.holds(r) && r.meets(lens)
+  !self.scratch.dmg_win.holds(r) && r.meets(lens)
 }
 
 /// Each lens that reaches past the window whose content changed out of it (Damage::shown_by_lens) taken in: the lenses of
-/// the two frames (`was`, `now`: lens_spans) one after the other as they are drawn, what they hold likewise.
+/// the two frames (`was`, `now`: Scratch::lens_spans) one after the other as they are drawn, what they hold likewise.
 fn Damage::lenses_past(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], was : Array[(Int, Int)], now : Array[(Int, Int)], parts : Array[Rect], orders : Array[Int], most_area : Double) -> Unit {
   for i in 0..<(if was.length() < now.length() { was.length() } else { now.length() }) {
     let (a, a_end) = was[i]
@@ -2485,13 +2471,13 @@ fn Damage::lenses_past(self : Damage, prev : FixedArray[Float], inst : FixedArra
     reach(prev, a, ra)
     let rb = Rect::none()
     reach(inst, b, rb)
-    if dmg_win.holds(ra) && dmg_win.holds(rb) { continue }
+    if self.scratch.dmg_win.holds(ra) && self.scratch.dmg_win.holds(rb) { continue }
     for j in 1..=(if a_end - a > b_end - b { a_end - a } else { b_end - b }) {
       let held = a + j <= a_end
       let holds = b + j <= b_end
       if held && holds && self.unit_diff(prev, a + j, inst, b + j, self.dirty_tids) == -2 { continue }
       if (held && self.shown_by_lens(prev, a + j, ra, true)) || (holds && self.shown_by_lens(inst, b + j, rb, false)) {
-        for r in [ra, rb] { let _ = add_part(parts, r.within(dmg_win), orders=orders, order=if a < b { a } else { b }, limit=most_area) }
+        for r in [ra, rb] { let _ = self.scratch.add_part(parts, r.within(self.scratch.dmg_win), orders=orders, order=if a < b { a } else { b }, limit=most_area) }
         break
       }
     }
@@ -2526,7 +2512,7 @@ fn Damage::changed(
   if !self.seen.is_empty() {
     self.seen.clear()
   }
-  let window = dmg_win
+  let window = self.scratch.dmg_win
   window.x0 = 0.0
   window.y0 = 0.0
   window.x1 = w
@@ -2535,14 +2521,14 @@ fn Damage::changed(
   parts.clear()
   let orders = self.scratch_orders
   orders.clear()
-  run_was.area = 0.0
-  run_now.area = 0.0
+  self.scratch.run_was.area = 0.0
+  self.scratch.run_now.area = 0.0
   let most_area = whole_share * w * h
   for r in known {
     let (x0, y0, x1, y1) = r
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    if add_part(parts, p, orders=orders, limit=most_area) && parts_area(parts) > most_area {
+    if self.scratch.add_part(parts, p, orders=orders, limit=most_area) && self.scratch.parts_area(parts) > most_area {
       self.whole_sub = 3
       self.why = 5
       self.step_known = false
@@ -2583,9 +2569,9 @@ fn Damage::changed(
   let mut spanned = false
   // (a lens may hold other units than it did: Damage::lenses_changed)
   let mut lenses = count != n_old
-  let olds = span_olds
+  let olds = self.scratch.span_olds
   olds.clear()
-  let news = span_news
+  let news = self.scratch.span_news
   news.clear()
   if count == n_old {
     let complete = count > 0 && count <= prev.length() / inst_size && count <= inst.length() / inst_size
@@ -2613,7 +2599,7 @@ fn Damage::changed(
           continue
         }
         // (drawn as it was, its numbers alone to be kept)
-        if d >= 16 && (idle_cuts(prev, k, inst, k, d) || self.idle_head_cut(prev, k, inst, k, d)) {
+        if d >= 16 && (self.scratch.idle_cuts(prev, k, inst, k, d) || self.idle_head_cut(prev, k, inst, k, d)) {
           d = -3
         }
         if d >= 0 {
@@ -2734,7 +2720,7 @@ fn Damage::changed(
       // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
       self.note_rebind(prev, head, inst, head)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -2754,7 +2740,7 @@ fn Damage::changed(
     // Pair only at the common edit boundary, before the position hash
     // can split a translation into a deletion and an insertion. No unit
     // matched later can cross this pair in either drawing order.
-    while !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size) {
+    while !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size, window) {
       self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, head, head, 0)
       head += 1
     }
@@ -2770,7 +2756,7 @@ fn Damage::changed(
       hashes_into(prev, head, n_a, ha)
       let hb = self.scratch_hb
       hashes_into(inst, head, n_b, hb)
-      match_runs(ha, hb, fn(i, j, n) {
+      self.scratch.match_runs(ha, hb, fn(i, j, n) {
         if j < 0 {
           if span_ok { for q in 0..<n { olds.push(head + i + q) } }
           self.alone_changed(prev, head + i, n, true, common_prefix, most_area, fn(k) {
@@ -2799,7 +2785,7 @@ fn Damage::changed(
       if self.step_known && !step_skipped(step_skip, shift_k) {
         self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
       }
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -2808,7 +2794,7 @@ fn Damage::changed(
       // (a list moved whole as rows of it came, went or changed: said by its rows)
       self.note_rebind(prev, shift_k, inst, shift_k)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -2825,7 +2811,7 @@ fn Damage::changed(
     if self.list_diff_try(prev, n_old, inst, count, k, scale, window, parts, orders, k, shift_ok && self.shift_now is None) {
       self.note_rebind(prev, k, inst, k)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -2846,19 +2832,19 @@ fn Damage::changed(
       if count != n_old {
         old_prefix = common_prefix
         new_prefix = common_prefix
-      } else if !self.scratch_whole && span_order_kept(prev, inst, span_first, count, list_scratch.run_old, list_scratch.run_new) {
+      } else if !self.scratch_whole && span_order_kept(prev, inst, span_first, count, self.scratch.list.run_old, self.scratch.list.run_new) {
         span_first = count
       }
     }
-    list_scratch.reset()
+    self.scratch.list.reset()
   }
   if (lenses || any_lens) && !self.scratch_whole {
-    let were = lens_spans(prev, n_old)
-    let are = lens_spans(inst, count)
+    let were = self.scratch.lens_spans(prev, n_old)
+    let are = self.scratch.lens_spans(inst, count)
     if lenses { self.lenses_changed(prev, n_old, inst, count, were, are, common_prefix, most_area) }
     if !self.scratch_whole && !were.is_empty() && !are.is_empty() {
       self.lenses_past(prev, inst, were, are, parts, orders, most_area)
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 8 }
       }
@@ -2871,7 +2857,7 @@ fn Damage::changed(
     let now_bound = self.binds_of(inst, count, false)
     if self.rebound(was_bound, now_bound, parts, orders, window, if count == n_old { -1 } else { new_prefix }) {
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 6 }
       }
@@ -2892,7 +2878,7 @@ fn Damage::changed(
       lit.push(gr)
     }
     for gr in lit {
-      if add_part(parts, gr.within(window), orders=orders, limit=most_area) && parts_area(parts) > most_area {
+      if self.scratch.add_part(parts, gr.within(window), orders=orders, limit=most_area) && self.scratch.parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 7 }
         break
@@ -2990,7 +2976,7 @@ fn Damage::changed(
     }
     if groups.length() > 0 {
       self.close_captures(parts, orders, groups, spans, window)
-      if parts_area(parts) > most_area {
+      if self.scratch.parts_area(parts) > most_area {
         self.whole_sub = 8
         self.why = 5
         self.step_known = false
@@ -3062,20 +3048,19 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
         }
       }
       if grew {
-        settle(parts, orders=orders, limit=whole_share * window.area())
+        self.scratch.settle(parts, orders=orders, limit=whole_share * window.area())
         break
       }
     }
   }
 }
 
-// The render thread computes one settled union at a time. Sort its x edges
-// and the rectangles by their lower y edge once, then sweep each x slab.
+/// Parts put in together (Scratch::add_parts_batch) are merged each time they are this many.
 let compact_at : Int = 2 * most_parts
-let area_edges : FixedArray[Double] = FixedArray::make(2 * compact_at, 0.0)
-let area_by_y : FixedArray[Int] = FixedArray::make(compact_at, 0)
 
-fn parts_area(parts : Array[Rect]) -> Double {
+// Sort the x edges and the rectangles by their lower y edge once, then
+// sweep each x slab.
+fn Scratch::parts_area(self : Scratch, parts : Array[Rect]) -> Double {
   let n = parts.length()
   if n == 0 { return 0.0 }
   if n == 1 { return parts[0].area() }
@@ -3084,8 +3069,8 @@ fn parts_area(parts : Array[Rect]) -> Double {
     let b = parts[1]
     return a.area() + b.area() - band_area(dmax(a.x0, b.x0), dmax(a.y0, b.y0), dmin(a.x1, b.x1), dmin(a.y1, b.y1))
   }
-  let xs = if n <= compact_at { area_edges } else { FixedArray::make(2 * n, 0.0) }
-  let ys = if n <= compact_at { area_by_y } else { FixedArray::make(n, 0) }
+  let xs = if n <= compact_at { self.area_edges } else { FixedArray::make(2 * n, 0.0) }
+  let ys = if n <= compact_at { self.area_by_y } else { FixedArray::make(n, 0) }
   for i, p in parts {
     xs[2 * i] = p.x0
     xs[2 * i + 1] = p.x1
@@ -3142,31 +3127,31 @@ fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ 
   true
 }
 
-fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0, limit~ : Double = 1.0e300) -> Bool {
+fn Scratch::add_part(self : Scratch, parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0, limit~ : Double = 1.0e300) -> Bool {
   if !append_part(parts, r, orders~, order~) { return false }
-  settle(parts, orders~, limit~)
+  self.settle(parts, orders~, limit~)
   true
 }
 
-fn add_parts_batch(parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int], limit~ : Double = 1.0e300) -> Unit {
+fn Scratch::add_parts_batch(self : Scratch, parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int], limit~ : Double = 1.0e300) -> Unit {
   let mut grew = false
   for i, r in more {
     if append_part(parts, r, orders~, order=more_at[i]) {
       grew = true
       if parts.length() >= compact_at {
-        merge_near(parts, orders~, limit~)
+        self.merge_near(parts, orders~, limit~)
         if parts.length() >= compact_at { fewer(parts, orders~) }
       }
     }
   }
-  if grew { settle(parts, orders~, limit~) }
+  if grew { self.settle(parts, orders~, limit~) }
 }
 
-fn settle(parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
-  merge_near(parts, orders~, limit~)
+fn Scratch::settle(self : Scratch, parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
+  self.merge_near(parts, orders~, limit~)
   if parts.length() > most_parts {
     fewer(parts, orders=orders)
-    merge_near(parts, orders~, limit~)
+    self.merge_near(parts, orders~, limit~)
   }
 }
 
@@ -3187,7 +3172,7 @@ fn compact(joined : Double, sum : Double) -> Bool {
 
 // Zero means no bound computed yet. A negative result rejects this pair.
 // The gap can be smaller than the pair's extra area if a third part covers it.
-fn merge_bound(parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Double) -> Double {
+fn Scratch::merge_bound(self : Scratch, parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Double) -> Double {
   let a = parts[i]
   let b = parts[j]
   let overlap = band_area(dmax(a.x0, b.x0), dmax(a.y0, b.y0), dmin(a.x1, b.x1), dmin(a.y1, b.y1))
@@ -3199,7 +3184,7 @@ fn merge_bound(parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Do
   }
   if area + extra <= limit { return area + extra }
   if area > limit {
-    area = parts_area(parts)
+    area = self.parts_area(parts)
     if area > limit || area + extra <= limit { return area + extra }
   }
   // Probe in place. Duplicate the joined rectangle to omit b's interior
@@ -3210,7 +3195,7 @@ fn merge_bound(parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Do
   let y1 = a.y1
   a.add(b.x0, b.y0, b.x1, b.y1)
   parts[j] = a
-  let trial = parts_area(parts)
+  let trial = self.parts_area(parts)
   parts[j] = b
   a.x0 = x0
   a.y0 = y0
@@ -3219,7 +3204,7 @@ fn merge_bound(parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Do
   if trial > limit { -area } else { trial }
 }
 
-fn merge_near(parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
+fn Scratch::merge_near(self : Scratch, parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
   // Sum of areas bounds the union. Tighten it only when a join risks
   // crossing the whole-frame threshold. Each join keeps the bound valid.
   let mut bound = 0.0
@@ -3233,7 +3218,7 @@ fn merge_near(parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 
         let b = parts[j]
         if a.near(b) && compact_pair(a, b) {
           if limit < 1.0e299 {
-            let next = merge_bound(parts, i, j, bound, limit)
+            let next = self.merge_bound(parts, i, j, bound, limit)
             if next < 0.0 {
               bound = -next
               continue
@@ -3469,12 +3454,9 @@ fn layer_put(a : FixedArray[Float], k : Int, kind : Int, count : Int, out : Arra
   if !r.empty() { out.push((r, first, last)) }
 }
 
-// Never write to this shared array: lens_spans.
-let no_lens_spans : Array[(Int, Int)] = []
-
 /// Each lens (kind 8) among the first `count` units of `a`, with the last it holds.
-fn lens_spans(a : FixedArray[Float], count : Int) -> Array[(Int, Int)] {
-  let mut out = no_lens_spans
+fn Scratch::lens_spans(self : Scratch, a : FixedArray[Float], count : Int) -> Array[(Int, Int)] {
+  let mut out = self.no_lens_spans
   for k in 0..<count {
     if a[k * inst_size + 5] == f8 {
       if out.is_empty() { out = [] }
@@ -3599,6 +3581,8 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_shift_more: [],
     scratch_shift_more_at: [],
     scratch_shift_keep: ShiftKeep::new(),
+    // (nothing a frame leaves in it is read again, and the two are never asked at once)
+    scratch: self.scratch,
   }
 }
 

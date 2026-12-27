@@ -136,7 +136,7 @@ fn Damage::row_kept(self : Damage, rows : Array[GroupAt], i : Int, list : Int) -
       }
     }
   }
-  walk_path[0] = list
+  self.scratch.walk_path[0] = list
   self.groups_pass(rows[i].id, rows[i].n, true, 1, GroupCheck::Kept)
 }
 
@@ -154,7 +154,7 @@ fn Damage::row_still(self : Damage, r : GroupAt, list : Int) -> Bool {
       return !g.live
     }
   }
-  walk_path[0] = list
+  self.scratch.walk_path[0] = list
   self.groups_pass(r.id, r.n, false, 1, GroupCheck::Still)
 }
 
@@ -171,7 +171,7 @@ fn Damage::row_known(self : Damage, r : GroupAt, list : Int, old : Bool) -> Bool
       return true
     }
   }
-  walk_path[0] = list
+  self.scratch.walk_path[0] = list
   self.groups_pass(r.id, r.n, old, 1, GroupCheck::Known)
 }
 
@@ -189,7 +189,7 @@ fn Damage::row_untold(self : Damage, r : GroupAt, list : Int, old : Bool) -> Boo
       return g.unsafe_reach || g.layers.length() > 0
     }
   }
-  walk_path[0] = list
+  self.scratch.walk_path[0] = list
   !self.groups_pass(r.id, r.n, old, 1, GroupCheck::RowShift)
 }
 
@@ -252,7 +252,7 @@ struct ListScratch {
   mut chg_old : Array[Int]
   mut chg_new : Array[Int]
   mut chg_diff : Array[Int]
-  /// An open table of hashes (own_ht_begin, own_ht_find) of `own_ht_keys` to `own_ht_vals`, a slot held where its
+  /// An open table of hashes (ListScratch::own_ht_begin, own_ht_find) of `own_ht_keys` to `own_ht_vals`, a slot held where its
   /// `own_ht_gen` is `own_ht_stamp` (one more each time it is asked, so none cleared).
   mut own_ht_keys : FixedArray[Int]
   mut own_ht_vals : FixedArray[Int]
@@ -260,23 +260,25 @@ struct ListScratch {
   mut own_ht_stamp : Int
 }
 
-let list_scratch : ListScratch = ListScratch::{
-  glass: [],
-  rows_old: [],
-  rows_new: [],
-  pair_new: [],
-  pair_key: [],
-  cuts: [],
-  cut_n: [],
-  run_old: [],
-  run_new: [],
-  chg_old: [],
-  chg_new: [],
-  chg_diff: [],
-  own_ht_keys: FixedArray::make(0, 0),
-  own_ht_vals: FixedArray::make(0, 0),
-  own_ht_gen: FixedArray::make(0, 0),
-  own_ht_stamp: 0,
+fn ListScratch::new() -> ListScratch {
+  ListScratch::{
+    glass: [],
+    rows_old: [],
+    rows_new: [],
+    pair_new: [],
+    pair_key: [],
+    cuts: [],
+    cut_n: [],
+    run_old: [],
+    run_new: [],
+    chg_old: [],
+    chg_new: [],
+    chg_diff: [],
+    own_ht_keys: FixedArray::make(0, 0),
+    own_ht_vals: FixedArray::make(0, 0),
+    own_ht_gen: FixedArray::make(0, 0),
+    own_ht_stamp: 0,
+  }
 }
 
 fn ListScratch::reset(self : ListScratch) -> Unit {
@@ -325,7 +327,7 @@ fn Damage::list_diff_try(
   } else {
     self.list_diff_rows(prev, n_old, inst, count, k, scale, window, parts, orders, order, shift_ok)
   }
-  list_scratch.reset()
+  self.scratch.list.reset()
   result
 }
 
@@ -353,8 +355,8 @@ fn Damage::leaf_list_diff_try(
     (Some(a), Some(b)) => (a, b)
     _ => return false
   }
-  let was = OwnSide::of(g_old, h_old, own_no_kept, window)
-  let now = OwnSide::of(g_new, h_new, own_no_kept, window)
+  let was = OwnSide::of(g_old, h_old, self.scratch.own_no_kept, window)
+  let now = OwnSide::of(g_new, h_new, self.scratch.own_no_kept, window)
   let still = own_still(h_old, h_new)
   if still {
     self.own_match(was, now)
@@ -371,8 +373,8 @@ fn Damage::leaf_list_diff_try(
   }
   let more : Array[Rect] = []
   let more_at : Array[Int] = []
-  own_redraw(was, now, window, more, more_at, order)
-  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  self.scratch.own_redraw(was, now, window, more, more_at, order)
+  self.scratch.add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
   true
 }
 
@@ -400,7 +402,7 @@ fn Damage::leaf_list_shift_try(
   }
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
   let covers = fn(i : Int) -> Double {
-    let r = own_now
+    let r = self.scratch.own_now
     r.clear()
     own_seen_reach(now, i, r)
     r.cut_to(window)
@@ -409,9 +411,9 @@ fn Damage::leaf_list_shift_try(
   if lone_covers(was.inst, was.differ, now.inst, now.differ, whole_share * window.area(), covers) {
     return false
   }
-  self.own_movers(movers_was, was, was.differ, scale, exact)
-  self.own_movers(movers_now, now, now.differ, scale, exact)
-  let (win_x, win_y) = match moved_most(movers_was, movers_now, scale, exact) {
+  self.own_movers(self.scratch.movers_was, was, was.differ, scale, exact)
+  self.own_movers(self.scratch.movers_now, now, now.differ, scale, exact)
+  let (win_x, win_y) = match self.scratch.moved_most(self.scratch.movers_was, self.scratch.movers_now, scale, exact) {
     Some(w) => w
     None => return false
   }
@@ -442,10 +444,10 @@ fn Damage::leaf_list_shift_try(
     return false
   }
   add_excluded_strips(clip, clean, more, more_at)
-  own_left(was, true, clean, dx, dy, window, more, more_at, order)
-  own_left(now, false, clean, dx, dy, window, more, more_at, order)
+  self.scratch.own_left(was, true, clean, dx, dy, window, more, more_at, order)
+  self.scratch.own_left(now, false, clean, dx, dy, window, more, more_at, order)
   self.list_told(inst, k, more.length())
-  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  self.scratch.add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
   self.shift_now = Some(ScrollShift::{
     clip_x: clean.x0,
     clip_y: clean.y0,
@@ -499,9 +501,9 @@ fn Damage::list_diff_rows(
   if !list_group_diffable(g_old) || !list_group_diffable(g_new) {
     return false
   }
-  let rows_old = list_scratch.rows_old
+  let rows_old = self.scratch.list.rows_old
   list_rows_into(h_old, g_old, rows_old)
-  let rows_new = list_scratch.rows_new
+  let rows_new = self.scratch.list.rows_new
   list_rows_into(h_new, g_new, rows_new)
   let n_a = rows_old.length()
   let n_b = rows_new.length()
@@ -509,7 +511,7 @@ fn Damage::list_diff_rows(
     return false
   }
   // (the kept frame's rows but those that draw another group since, none of which is one of this frame's)
-  let was = movers_was
+  let was = self.scratch.movers_was
   was.begin()
   for i in 0..<n_a {
     if self.row_kept(rows_old, i, h_old.id) { was.put_row(i, rows_old[i], scale) }
@@ -517,7 +519,7 @@ fn Damage::list_diff_rows(
   if was.at.is_empty() {
     return false
   }
-  let now = movers_now
+  let now = self.scratch.movers_now
   now.begin()
   for j in 0..<n_b {
     now.put_row(j, rows_new[j], scale)
@@ -526,7 +528,7 @@ fn Damage::list_diff_rows(
   h_old.clip_y0 == h_new.clip_y0 && h_old.clip_x1 == h_new.clip_x1 && h_old.clip_y1 == h_new.clip_y1
   let exact_scale = scale > 0.0 && (1.0 / scale).to_float().to_double() * scale == 1.0
   // (none moved: those drawn where they were are kept)
-  let most = if can_shift { moved_most(was, now, scale, exact_scale) } else { None }
+  let most = if can_shift { self.scratch.moved_most(was, now, scale, exact_scale) } else { None }
   let (win_x, win_y) = match most {
     Some(w) => w
     None => (0, 0)
@@ -537,7 +539,7 @@ fn Damage::list_diff_rows(
   let kept_new = FixedArray::make(n_b, false)
   let paired = FixedArray::make(n_b, -1)
   let mut any = false
-  moved_by(was, now, win_x, win_y, scale, exact_scale, fn(i, j) {
+  self.scratch.moved_by(was, now, win_x, win_y, scale, exact_scale, fn(i, j) {
     let a = rows_old[i]
     let b = rows_new[j]
     let there = shifting || (row_place_x(a) == row_place_x(b) && row_place_y(a) == row_place_y(b))
@@ -617,7 +619,7 @@ fn Damage::list_diff_rows(
       self.own_diff(g_old, h_old, rows_old, stay_old, g_new, h_new, rows_new, stay_new, window, more, more_at, order)
     }
     self.list_told(inst, k, more.length())
-    add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+    self.scratch.add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
     return true
   }
   // (a shift of the list's clip by whole pixels, less than the clip, as a list moved whole is said)
@@ -689,8 +691,8 @@ fn Damage::list_diff_rows(
   let now = OwnSide::of(g_new, h_new, kept_new, window)
   let told = own_told(g_old, h_old, n_a) && own_told(g_new, h_new, n_b) && prev[k * inst_size + 11] == f0 && inst[k * inst_size + 11] == f0
   if told {
-    self.own_movers(movers_was, was, was.seen, scale, exact_scale)
-    self.own_movers(movers_now, now, now.seen, scale, exact_scale)
+    self.own_movers(self.scratch.movers_was, was, was.seen, scale, exact_scale)
+    self.own_movers(self.scratch.movers_now, now, now.seen, scale, exact_scale)
     self.own_carried(prev, inst, k, was, now, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, exact_scale, keep)
   }
   if !self.shift_parts(prev, n_old, inst, count, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
@@ -716,8 +718,8 @@ fn Damage::list_diff_rows(
     }
   }
   if told {
-    own_left(was, true, clean, dx, dy, window, more, more_at, order)
-    own_left(now, false, clean, dx, dy, window, more, more_at, order)
+    self.scratch.own_left(was, true, clean, dx, dy, window, more, more_at, order)
+    self.scratch.own_left(now, false, clean, dx, dy, window, more, more_at, order)
   } else {
     if has_own(g_old) {
       r.clear()
@@ -735,7 +737,7 @@ fn Damage::list_diff_rows(
     }
   }
   self.list_told(inst, k, more.length())
-  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  self.scratch.add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
   self.shift_now = Some(ScrollShift::{
     clip_x: clean.x0,
     clip_y: clean.y0,
@@ -747,35 +749,35 @@ fn Damage::list_diff_rows(
   true
 }
 
-/// When list_scratch's table is set back (each of its slots let go) rather than its stamp counted on.
+/// When the table is set back (each of its slots let go) rather than its stamp counted on.
 let own_ht_stamp_max : Int = 0x3FFFFFFF
 
-/// Prepare `list_scratch`'s generational open-addressed Int->Int table for at least `need` distinct entries
+/// Prepare the generational open-addressed Int->Int table for at least `need` distinct entries
 /// (load factor <= 0.5), bumping `own_ht_stamp` (clearing `gen` only on wrap). Returns `(keys, vals, gen, stamp, mask)`.
-fn own_ht_begin(need : Int) -> (FixedArray[Int], FixedArray[Int], FixedArray[Int], Int, Int) {
+fn ListScratch::own_ht_begin(self : ListScratch, need : Int) -> (FixedArray[Int], FixedArray[Int], FixedArray[Int], Int, Int) {
   let mut cap = 16
   while cap < 2 * need {
     cap *= 2
   }
-  if list_scratch.own_ht_keys.length() < cap {
-    list_scratch.own_ht_keys = FixedArray::make(cap, 0)
-    list_scratch.own_ht_vals = FixedArray::make(cap, 0)
-    list_scratch.own_ht_gen = FixedArray::make(cap, 0)
+  if self.own_ht_keys.length() < cap {
+    self.own_ht_keys = FixedArray::make(cap, 0)
+    self.own_ht_vals = FixedArray::make(cap, 0)
+    self.own_ht_gen = FixedArray::make(cap, 0)
   }
-  let keys = list_scratch.own_ht_keys
-  let vals = list_scratch.own_ht_vals
-  let gen = list_scratch.own_ht_gen
-  if list_scratch.own_ht_stamp >= own_ht_stamp_max {
+  let keys = self.own_ht_keys
+  let vals = self.own_ht_vals
+  let gen = self.own_ht_gen
+  if self.own_ht_stamp >= own_ht_stamp_max {
     for s in 0..<gen.length() {
       gen[s] = 0
     }
-    list_scratch.own_ht_stamp = 0
+    self.own_ht_stamp = 0
   }
-  list_scratch.own_ht_stamp += 1
-  (keys, vals, gen, list_scratch.own_ht_stamp, cap - 1)
+  self.own_ht_stamp += 1
+  (keys, vals, gen, self.own_ht_stamp, cap - 1)
 }
 
-/// Where `key` is in list_scratch's table (`keys`, held where `gen` is `stamp`, `mask` one less than its size), or the
+/// Where `key` is in ListScratch's table (`keys`, held where `gen` is `stamp`, `mask` one less than its size), or the
 /// free slot it would take.
 fn own_ht_find(keys : FixedArray[Int], gen : FixedArray[Int], stamp : Int, mask : Int, key : Int) -> Int {
   let mut at = (key ^ (key >> 16)) & mask
@@ -821,7 +823,7 @@ fn Damage::row_shift_verdict(
     }
     return if shift_fits_from(g, b, ax, ay, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { 0 } else { 1 }
   }
-  walk_path[0] = list
+  self.scratch.walk_path[0] = list
   self.row_shift_walk(b.with_shift_from(ax, ay), 1, 0, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
 }
 

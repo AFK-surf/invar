@@ -35,7 +35,7 @@ fn td_list_frames(seed : Int, frames : Int) -> Array[TdFrame] {
   let in_one_place = r.one_in(4)
   let rowcut = r.one_in(4)
   let icons = r.below(4)
-  let cut = if r.one_in(2) { clip } else { td_open }
+  let cut = if r.one_in(2) { clip } else { td_open() }
   let ground = td_plain(r, 0, 0.0, 0.0, 200.0, 140.0, [0.0, 0.0, 1.0e6, 1.0e6])
   td_put(ground, 11, 1.0)
   let ground = w.new_unit(ground)
@@ -44,7 +44,7 @@ fn td_list_frames(seed : Int, frames : Int) -> Array[TdFrame] {
     let own : Array[TdUnit] = []
     let n = if r.one_in(3) { r.below(4) } else { icons }
     for k in 0..<n { own.push(td_list_icon(w, if in_one_place { 170.0 } else { 150.0 + k.to_double() * 11.0 }, alike, cut)) }
-    let units = w.row(0.0, td_open)
+    let units = w.row(0.0, td_open())
     // (as wide as the list)
     td_put(units[0].a, 2, 180.0)
     if alike { for u in units { for j in 8..<12 { td_put(u.a, j, 0.375) } } }

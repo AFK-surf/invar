@@ -79,17 +79,12 @@ struct ShiftNote {
   mut qy : Array[Float]
 }
 
-// Never write to this shared array. The first coordinate owns its storage.
-let empty_shift_floats : Array[Float] = []
-
-// Never write to this shared array: ShiftNote::loosen.
-let empty_shift_rects : Array[Rect] = []
-
 /// How many boxes a group's `loose` holds at most.
 let loose_most : Int = 64
 
+// An empty one is shared (ShiftNote::new): the first coordinate owns its storage.
 fn shift_push_coord(a : Array[Float], v : Float) -> Array[Float] {
-  if physical_equal(a, empty_shift_floats) { return [v] }
+  if a.is_empty() { return [v] }
   shift_append_coord(a, v)
   a
 }
@@ -174,9 +169,11 @@ fn shift_dedup_sorted(a : Array[Float]) -> Unit {
 }
 
 fn ShiftNote::new() -> ShiftNote {
+  // (never written: shift_push_coord, ShiftNote::box_at)
+  let none : Array[Float] = []
   ShiftNote::{
     round: 0.0,
-    loose: empty_shift_rects,
+    loose: [],
     loose_untold: false,
     fx0: -1.0e18,
     fy0: -1.0e18,
@@ -186,18 +183,18 @@ fn ShiftNote::new() -> ShiftNote {
     cy0: -1.0e18,
     cx1: 1.0e18,
     cy1: 1.0e18,
-    px: empty_shift_floats,
-    py: empty_shift_floats,
-    bx: empty_shift_floats,
-    by: empty_shift_floats,
-    mx: empty_shift_floats,
-    my: empty_shift_floats,
-    rx: empty_shift_floats,
-    ry: empty_shift_floats,
-    hx: empty_shift_floats,
-    hy: empty_shift_floats,
-    qx: empty_shift_floats,
-    qy: empty_shift_floats,
+    px: none,
+    py: none,
+    bx: none,
+    by: none,
+    mx: none,
+    my: none,
+    rx: none,
+    ry: none,
+    hx: none,
+    hy: none,
+    qx: none,
+    qy: none,
   }
 }
 
@@ -245,7 +242,6 @@ fn ShiftNote::loosen(self : ShiftNote, r : Rect) -> Unit {
     self.loose_untold = true
     return
   }
-  if physical_equal(self.loose, empty_shift_rects) { self.loose = [] }
   self.loose.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
 }
 
@@ -1386,9 +1382,6 @@ fn add_excluded_strips(clip : Rect, clean : Rect, more : Array[Rect], more_at : 
   }
 }
 
-// shift_reach clears this before every read. Only clipped copies escape.
-let overlay_reach : Rect = Rect::none()
-
 fn put_shift_part(clip : Rect, more : Array[Rect], more_at : Array[Int], x0 : Double, y0 : Double, x1 : Double, y1 : Double, at : Int) -> Unit {
   let left = dmax(x0, clip.x0)
   let top = dmax(y0, clip.y0)
@@ -1507,7 +1500,7 @@ fn Damage::shift_parts(
     put_shift_part(clip, more, more_at, c1, clip.y0, clip.x1, clip.y1, k)
   }
   // what is drawn over it in its clip: where it is, and where its pixels were moved to
-  let r = overlay_reach
+  let r = self.scratch.overlay_reach
   for j in (k + 1)..<count {
     if !self.shift_reach(inst, j, r, scale) { return false }
     put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
@@ -1542,7 +1535,7 @@ fn Damage::shift_try(
   more_at.clear()
   match self.shift_find(prev, n_old, inst, count, k, inst, k, scale, window, more, more_at) {
     Some(sh) => {
-      add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+      self.scratch.add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
       self.shift_now = Some(sh)
       true
     }
@@ -1658,15 +1651,13 @@ fn group_whole_n(g : GroupInfo) -> Int {
   n
 }
 
-let shift_path_arr : FixedArray[Int] = FixedArray::make(group_depth, 0)
-
 /// Whether nested subtree `(id, n)` at `depth` is safe to repaint as dirty parts (no cycle, missing group, unsafe_reach,
 /// blur/opacity layer, or rotation anywhere inside it).
 fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int, depth : Int) -> Bool {
   if first != 0 { return false }
   if depth >= group_depth { return false }
   for i in 0..<depth {
-    if shift_path_arr[i] == id { return false }
+    if self.scratch.shift_path_arr[i] == id { return false }
   }
   let g = match self.groups.get(id) {
     Some(g) => g
@@ -1676,7 +1667,7 @@ fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int
     return false
   }
   if g.heads.is_empty() { return true }
-  shift_path_arr[depth] = id
+  self.scratch.shift_path_arr[depth] = id
   let mut extra = 0
   for it in g.items {
     if it.kind != 13 { continue }
@@ -1729,7 +1720,7 @@ fn Damage::shift_child_again(
     clip_x1: clip.x1,
     clip_y1: clip.y1,
   }
-  let r = overlay_reach
+  let r = self.scratch.overlay_reach
   r.clear()
   self.reach_of_at(at_old, r, true)
   if !r.empty() {
@@ -1786,7 +1777,7 @@ fn Damage::shift_find_walk(
 ) -> Bool {
   if depth >= group_depth { return false }
   for i in 0..<depth {
-    if shift_path_arr[i] == id { return false }
+    if self.scratch.shift_path_arr[i] == id { return false }
   }
   let g = match self.groups.get(id) {
     Some(g) => g
@@ -1809,7 +1800,7 @@ fn Damage::shift_find_walk(
     }
   }
   if g.heads.is_empty() { return true }
-  shift_path_arr[depth] = id
+  self.scratch.shift_path_arr[depth] = id
   let mut extra = 0
   let mut layers = 0
   for it in g.items {
