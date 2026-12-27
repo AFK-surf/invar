@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, ImageMipsTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, HighTextContrastTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, InputMarkTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, HostInputCacheTest, OrientationStateTest, SitePolicyTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, ImageMipsTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, HighTextContrastTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, InputMarkTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, HostInputCacheTest, OrientationStateTest, SitePolicyTest, NativeViewsPictureTest (step 4, against android.jar + cached jars), NativeViewsStateTest (step 4, against android.jar + cached jars + stubs), ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang and syntax-check android_host.c for API 24 when available
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -296,7 +296,80 @@ if [ -n "$NDK_CC" ]; then
   NDK_CC24="$PREBUILT/bin/aarch64-linux-android24-clang"
   if [ -x "$NDK_CC24" ]; then
     echo "  Checking android_host.c for API 24"
-    "$NDK_CC24" "${HOST_FLAGS[@]}" -fsyntax-only -Werror=implicit-function-declaration packages/host/native/android_host.c
+    API24_TMP="$(mktemp -d /tmp/invar-android-api24.XXXXXX)"
+    TMP_DIRS+=("$API24_TMP")
+    "$NDK_CC24" -O2 -fPIC -ffp-contract=off "${HOST_FLAGS[@]}" -Werror=implicit-function-declaration \
+      -c packages/host/native/android_host.c -o "$API24_TMP/android_host_24.o"
+    NDK_OBJDUMP="$PREBUILT/bin/llvm-objdump"
+    if [ -x "$NDK_NM" ] && [ -x "$NDK_OBJDUMP" ]; then
+      NDK_NM="$NDK_NM" NDK_OBJDUMP="$NDK_OBJDUMP" API24_OBJ="$API24_TMP/android_host_24.o" python3 - <<'PY'
+import os, re, subprocess, sys
+
+nm = os.environ["NDK_NM"]
+objdump = os.environ["NDK_OBJDUMP"]
+obj = os.environ["API24_OBJ"]
+
+undef = subprocess.check_output([nm, "-u", obj], text=True)
+if "AHardwareBuffer_fromHardwareBuffer" in undef:
+    print("ERROR: API 24 android_host.o must not hard-link AHardwareBuffer_fromHardwareBuffer", file=sys.stderr)
+    sys.exit(1)
+for sym in ("dlopen", "dlsym"):
+    if not re.search(rf"\bU\s+{sym}(?:@|\s|$)", undef):
+        print(f"ERROR: API 24 android_host.o missing runtime loader symbol {sym}", file=sys.stderr)
+        sys.exit(1)
+
+data = open(obj, "rb").read()
+for needle in (
+    b"AHardwareBuffer_fromHardwareBuffer",
+    b"libandroid.so",
+    b"eglGetNativeClientBufferANDROID",
+    b"eglCreateImageKHR",
+    b"eglDestroyImageKHR",
+    b"glEGLImageTargetTexture2DOES",
+    b"EGL_ANDROID_get_native_client_buffer",
+    b"GL_OES_EGL_image_external_essl3",
+):
+    if needle not in data:
+        print(f"ERROR: API 24 android_host.o missing runtime lookup string {needle.decode()}", file=sys.stderr)
+        sys.exit(1)
+
+imp = subprocess.check_output(
+    [objdump, "-dr", "--disassemble-symbols=Java_dev_invar_NativeViews_importHardwareBuffer", obj],
+    text=True,
+)
+for req in ("eglGetCurrentDisplay", "eglGetCurrentContext", "glActiveTexture"):
+    if req not in imp:
+        print(f"ERROR: API 24 importHardwareBuffer is missing {req} (compiled as stub?)", file=sys.stderr)
+        sys.exit(1)
+if not ("dlsym" in imp or "ahb_egl_ready" in imp):
+    print("ERROR: API 24 importHardwareBuffer missing runtime symbol lookup path", file=sys.stderr)
+    sys.exit(1)
+if "dlsym" not in imp:
+    ready = subprocess.check_output(
+        [objdump, "-dr", "--disassemble-symbols=ahb_egl_ready", obj],
+        text=True,
+    )
+    if "dlsym" not in ready or "dlopen" not in ready:
+        print("ERROR: API 24 ahb_egl_ready missing dlsym/dlopen lookup", file=sys.stderr)
+        sys.exit(1)
+
+des = subprocess.check_output(
+    [objdump, "-dr", "--disassemble-symbols=Java_dev_invar_NativeViews_destroyEglImage", obj],
+    text=True,
+)
+if "eglGetCurrentDisplay" not in des:
+    print("ERROR: API 24 destroyEglImage is missing eglGetCurrentDisplay (compiled as stub?)", file=sys.stderr)
+    sys.exit(1)
+print("  OK   API 24 android_host.o compiles real runtime-lookup EGLImage import/destroy paths (no AHB hard link)")
+PY
+    else
+      echo "ERROR: API 24 EGLImage gate requires llvm-nm and llvm-objdump in $PREBUILT/bin" >&2
+      exit 1
+    fi
+  fi
+  if [ "$CI_FAST" -eq 1 ]; then
+    echo "  Checking android_host.c for API 26"
+    "$NDK_CC" "${HOST_FLAGS[@]}" -fsyntax-only -Werror=implicit-function-declaration packages/host/native/android_host.c
   fi
 fi
 
@@ -476,6 +549,8 @@ elif [ "$CI_FAST" -eq 0 ]; then
     Java_dev_invar_MBView_glPresentDelta
     Java_dev_invar_NativeViews_part
     Java_dev_invar_NativeViews_texture
+    Java_dev_invar_NativeViews_importHardwareBuffer
+    Java_dev_invar_NativeViews_destroyEglImage
     Java_dev_invar_Streams_avcLengthSize
     Java_dev_invar_Streams_avcCsd
     Java_dev_invar_Streams_annexB
@@ -910,6 +985,39 @@ EOF
       android/api/ExternalHostApiCompileTest.java \
       android/api/ExternalNativeViewsApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against all 9 dev.invar.* extension APIs"
+    mkdir -p "$JAVAC_TMP/views-test"
+    "${JAVAC[@]}" -proc:none -Xlint:none -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/views-test" \
+      android/views/NativeViewsPictureTest.java
+    "${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}" -cp "$JAVAC_TMP/views-test:$JAVAC_TMP/classes:$CP" \
+      dev.invar.NativeViewsPictureTest
+    if [ -n "${HOST_CC:-}" ] && [ -n "${JNI_INC:-}" ]; then
+      mkdir -p "$JAVAC_TMP/views-state-stubs" "$JAVAC_TMP/views-state-test" "$JAVAC_TMP/views-state-lib"
+      case "$(uname -s)" in
+        Darwin) VIEWS_SO_FLAG=-dynamiclib; VIEWS_SO_EXT=dylib ;;
+        *) VIEWS_SO_FLAG=-shared; VIEWS_SO_EXT=so ;;
+      esac
+      VIEWS_TEST_LIB="$JAVAC_TMP/views-state-lib/libinvar_views_test.$VIEWS_SO_EXT"
+      "$HOST_CC" -std=c99 -O1 -fPIC "$VIEWS_SO_FLAG" -Wall -Wextra -Werror \
+        -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" \
+        android/views/stubs/native_views_stubs.c -o "$VIEWS_TEST_LIB"
+      VIEWS_STUB_SRCS=()
+      while IFS= read -r f; do
+        VIEWS_STUB_SRCS+=("$f")
+      done < <(find android/views/stubs -name '*.java' | sort)
+      "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/views-state-stubs" \
+        "${VIEWS_STUB_SRCS[@]}"
+      "${JAVAC[@]}" -proc:none -Xlint:none -cp "$JAVAC_TMP/views-state-stubs:$JAVAC_TMP/classes:$CP" \
+        -d "$JAVAC_TMP/views-state-test" android/views/NativeViewsStateTest.java
+      "${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}" \
+        -Dinvar.views.test.lib="$VIEWS_TEST_LIB" \
+        -cp "$JAVAC_TMP/views-state-test:$JAVAC_TMP/views-state-stubs:$JAVAC_TMP/classes:$CP" \
+        dev.invar.NativeViewsStateTest
+    elif [ "$CI_FAST" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
+      echo "ERROR: NativeViewsStateTest needs a host C compiler (${HOST_CC:-none}) and jni.h (${JNI_INC:-none})" >&2
+      exit 1
+    else
+      echo "  SKIP: NativeViewsStateTest (no host C compiler or jni.h)"
+    fi
     # Also verify the pure-SDK (no-AAR) classpath & stub path so it never bitrots when CI always fetches AARs.
     compile_pure_sdk_subset "$ANDROID_JAR" "$JAVAC_TMP/sdk-gen" "$JAVAC_TMP/sdk-classes" "$JAVAC_TMP/sdk-ext-classes"
   else
