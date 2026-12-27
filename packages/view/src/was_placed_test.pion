@@ -45,3 +45,176 @@ test "was_placed: a placed branch taken into a new box waits for that box to be 
   debug_assert(row.was_placed() && child.was_placed(), "the whole branch has a position again")
   t.dispose()
 }
+
+///|
+/// A `switch_kept` of two pages, 0 shown first, each holding a row: the pages and the rows as they are made.
+fn wp_pages(shown : signals::Signal[Int]) -> (Tree, Array[Option[View]], Array[Option[View]]) {
+  let pages : Array[Option[View]] = [Option::None, Option::None]
+  let rows : Array[Option[View]] = [Option::None, Option::None]
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(p : View) { p.height(Live::Is(Some(40.0))) |> ignore })
+    root.switch_kept(fn() { shown.get() }, fn(p : View, k : Int) {
+      pages[k] = Some(p)
+      let _ = p.box(fn(r : View) {
+        let _ = r.width(Live::Is(Some(120.0))).height(Live::Is(Some(24.0)))
+        rows[k] = Some(r)
+      })
+    })
+  })
+  (t, pages, rows)
+}
+
+///|
+test "was_placed: a page switched away and kept, and what is in it, stands nowhere; taken in again, nowhere till it is laid out" {
+  let shown = signals::signal(0)
+  let (t, pages, rows) = wp_pages(shown)
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  guard pages[0] is Some(p) && rows[0] is Some(r) else { halt::saying("not built") }
+  debug_assert(p.was_placed() && r.was_placed() && r.placed_window_now().1 == 40.0, "placed")
+  shown.set(1)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  guard rows[1] is Some(r1) else { halt::saying("not built") }
+  debug_assert(p.alive() && r.alive() && r1.was_placed(), "kept, the other in its place")
+  debug_assert(!p.was_placed() && !r.was_placed(), "kept, held by nothing: neither the page nor what it holds stands anywhere")
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  shown.set(0)
+  debug_assert(!r.shown_nowhere() && !p.was_placed() && !r.was_placed(), "taken in again, not laid out yet: where it stood is nowhere")
+  let _ = t.frame(300.0, 200.0, now=48.0)
+  debug_assert(p.was_placed() && r.was_placed() && r.placed_window_now().1 == 40.0, "laid out somewhere again")
+  debug_assert(!r1.was_placed(), "and the other nowhere")
+}
+
+///|
+test "was_placed: what goes from one that holds it to another in one change stood where it did, till it is put by over a layout" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    for _ in 0..<2 {
+      held.push(root.box(fn(b : View) { b.height(Live::Is(Some(40.0))) |> ignore }))
+    }
+    held.push(held[0].box(fn(v : View) {
+      let _ = v.width(Live::Is(Some(20.0))).height(Live::Is(Some(20.0)))
+      held.push(v.box(fn(k : View) { k.height(Live::Is(Some(10.0))) |> ignore }))
+    }))
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let (a, b, k, v) = (held[0], held[1], held[2], held[3])
+  debug_assert(v.was_placed() && k.was_placed(), "placed")
+  let _ = a.park(v)
+  debug_assert(!v.was_placed() && !k.was_placed(), "held by nothing")
+  b.take_in(v)
+  debug_assert(v.was_placed() && k.was_placed(), "moved in one change: it stood where it was")
+  let _ = b.park(v)
+  a.take_in(v)
+  debug_assert(v.was_placed() && k.was_placed(), "and moved again in it")
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  debug_assert(v.was_placed(), "placed there")
+  let _ = a.park(v)
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  b.take_in(v)
+  debug_assert(!v.was_placed() && !k.was_placed(), "put by as things were last placed: it stood nowhere")
+  let _ = b.park(v)
+  a.take_in(v)
+  debug_assert(!v.was_placed() && !k.was_placed(), "nor moved again before it is laid out")
+  let _ = t.frame(300.0, 200.0, now=48.0)
+  debug_assert(v.was_placed() && k.was_placed(), "laid out somewhere again")
+}
+
+///|
+test "was_placed: what is moved out of what was put by before it in that change stood where it did" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    for _ in 0..<2 {
+      held.push(root.box(fn(b : View) { b.height(Live::Is(Some(40.0))) |> ignore }))
+    }
+    held.push(held[0].box(fn(v : View) {
+      let _ = v.width(Live::Is(Some(20.0))).height(Live::Is(Some(20.0)))
+      held.push(v.box(fn(k : View) { k.height(Live::Is(Some(10.0))) |> ignore }))
+    }))
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let (a, b, k, v) = (held[0], held[1], held[2], held[3])
+  let _ = a.park(v)
+  let _ = v.park(k)
+  debug_assert(!k.was_placed(), "held by nothing")
+  b.take_in(k)
+  debug_assert(k.was_placed() && !v.was_placed(), "held again, what held it put by still: it stood where it was")
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let _ = b.park(k)
+  v.take_in(k)
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  let _ = v.park(k)
+  b.take_in(k)
+  debug_assert(!k.was_placed(), "out of what was put by as things were last placed: it stood nowhere")
+}
+
+///|
+test "was_placed: what goes into what is laid out nowhere has no place there to go from" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    held.push(root.box(fn(_b) { () }))
+    held.push(root.box(fn(b : View) { b.laid_nowhere(Live::Is(true)) |> ignore }))
+    held.push(held[0].box(fn(v : View) { v.width(Live::Is(Some(20.0))).height(Live::Is(Some(20.0))) |> ignore }))
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let (a, b, v) = (held[0], held[1], held[2])
+  debug_assert(v.was_placed(), "placed")
+  let _ = a.park(v)
+  b.take_in(v)
+  debug_assert(!v.was_placed(), "held by what is nowhere")
+}
+
+///|
+test "was_placed: a row let go and come again in a kept row that does the same, in one change, stood where it did" {
+  let outer = signals::signal([1])
+  let inner = signals::signal([7])
+  let made : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.each(
+      fn() { outer.get() },
+      fn(k) { k },
+      fn(o, _) {
+        o.each(
+          fn() { inner.get() },
+          fn(k) { k },
+          fn(r, _) {
+            let _ = r.height(Live::Is(Some(20.0)))
+            made.push(r)
+          },
+          keeps=fn() { [7] },
+          keeps_holds=fn(_) { true },
+        )
+      },
+      keeps=fn() { [1] },
+      keeps_holds=fn(_) { true },
+    )
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  debug_assert(made.length() == 1 && made[0].was_placed(), "placed")
+  outer.set([])
+  inner.set([])
+  inner.set([7])
+  outer.set([1])
+  debug_assert(made.length() == 1 && !made[0].shown_nowhere(), "the same row, held again")
+  debug_assert(made[0].was_placed(), "it stood where it was")
+}
+
+///|
+test "was_placed: what has no box of its own put by over a layout, what it holds stands nowhere till it is laid out" {
+  let t = Tree::new(fn(_ : View) { () })
+  let from = t.root().slot("from")
+  let inner = from.slot("inner")
+  let row = inner.box(fn(v : View) { v.height(Live::Is(Some(20.0))) |> ignore })
+  let kid = row.box(fn(v : View) { v.height(Live::Is(Some(10.0))) |> ignore })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  debug_assert(row.was_placed() && kid.was_placed(), "placed")
+  let _ = t.root().park(from)
+  t.root().take_in(from)
+  debug_assert(row.was_placed() && kid.was_placed(), "put by and held again in one change: it stood where it does")
+  let _ = t.root().park(from)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  debug_assert(!row.was_placed() && !kid.was_placed(), "held by nothing")
+  t.root().take_in(from)
+  debug_assert(!row.was_placed() && !kid.was_placed(), "held again, not laid out yet")
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  debug_assert(row.was_placed() && kid.was_placed(), "laid out somewhere again")
+}
