@@ -487,6 +487,33 @@ test "21 touch_slop, env, haptic, platform, pointing, stable_hash, and codec end
   t.dispose()
 }
 
+test "haptic Soft and Heavy map to hostapi codes 6 and 7 and honor set_haptics" {
+  debug_assert(Haptic::Soft.code() == 6 && Haptic::Soft.code() == hostapi::haptic_soft, "Soft code is 6")
+  debug_assert(Haptic::Heavy.code() == 7 && Haptic::Heavy.code() == hostapi::haptic_heavy, "Heavy code is 7")
+  let t = Tester::tree(fn(_root : view::View) { })
+  let seen : Array[Int] = []
+  let h = hostapi::host()
+  let orig_haptic = h.dv_haptic
+  h.dv_haptic = fn(kind : Int) {
+    seen.push(kind)
+    orig_haptic(kind)
+  }
+  haptic(Haptic::Soft)
+  haptic(Haptic::Heavy)
+  debug_assert(seen.length() == 2 && seen[0] == 6 && seen[1] == 7, "Soft and Heavy forwarded as 6 and 7")
+  debug_assert(
+    t.haptics().length() == 2 && t.haptics()[0] == Haptic::Soft && t.haptics()[1] == Haptic::Heavy,
+    "FakeHost records Soft and Heavy",
+  )
+  set_haptics(false)
+  haptic(Haptic::Soft)
+  haptic(Haptic::Heavy)
+  debug_assert(seen.length() == 2 && t.haptics().length() == 2, "set_haptics(false) suppresses Soft and Heavy")
+  set_haptics(true)
+  h.dv_haptic = orig_haptic
+  t.dispose()
+}
+
 test "22 resize updates scene dimensions and glass node encodes into FakeHost" {
   let gl = paint::Glass::liquid(blur=3.0, rim=0.5)
   let t = Tester::tree(fn(root : view::View) {

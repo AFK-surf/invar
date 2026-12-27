@@ -626,7 +626,7 @@ pub fn ProgressRing(
   )
 }
 
-/// 21. Modal centered Liquid Glass confirmation dialog.
+/// 21. Modal centered Liquid Glass confirmation dialog (`destructive=true` styles the action button in accessible red).
 pub fn Dialog(
   parent : view::View,
   open_by~ : () -> Bool,
@@ -639,6 +639,7 @@ pub fn Dialog(
   into cancel~ : view::Live[String] = .Is("Cancel"),
   into action~ : view::Live[String] = .Is("Okay"),
   action_by? : () -> String,
+  destructive~ : Bool = false,
   width~ : Double = 480.0,
   loc~ : String = "",
 ) -> view::View {
@@ -655,6 +656,7 @@ pub fn Dialog(
     on_action=act_fn,
     cancel=cancel.to_getter(),
     action=live_getter(action, action_by),
+    destructive=destructive,
     width=width,
     loc=loc,
   )

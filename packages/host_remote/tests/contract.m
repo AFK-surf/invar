@@ -46,20 +46,22 @@ static int haptics(void) {
     return perf;
   }));
   ivr_test_haptic(-1);
-  for (int k = 0; k <= 5; ++k) ivr_test_haptic(k);
-  ivr_test_haptic(6);
+  for (int k = 0; k <= 7; ++k) ivr_test_haptic(k);
+  ivr_test_haptic(8);
   IMP fake = method_setImplementation(m, orig);
   imp_removeBlock(fake);
-  if (perf->count != 6) return 0;
-  static const NSHapticFeedbackPattern want[6] = {
+  if (perf->count != 8) return 0;
+  static const NSHapticFeedbackPattern want[8] = {
     NSHapticFeedbackPatternLevelChange,
     NSHapticFeedbackPatternGeneric,
     NSHapticFeedbackPatternAlignment,
     NSHapticFeedbackPatternLevelChange,
     NSHapticFeedbackPatternGeneric,
     NSHapticFeedbackPatternGeneric,
+    NSHapticFeedbackPatternGeneric,
+    NSHapticFeedbackPatternLevelChange,
   };
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 8; ++i) {
     if (perf->patterns[i] != want[i] || perf->times[i] != NSHapticFeedbackPerformanceTimeNow) return 0;
   }
   return 1;

@@ -97,10 +97,10 @@ int ivr_clipboard_set(const char *p, int n) {
 
 // Force Touch trackpad haptic (nothing without one); matches apple_device.h mb_host_haptic.
 void ivr_haptic(int kind) {
-  if (kind < 0 || kind > 5) return;
+  if (kind < 0 || kind > 7) return;
   NSHapticFeedbackPattern p = kind == 2 ? NSHapticFeedbackPatternAlignment
-                              : (kind == 0 || kind == 3) ? NSHapticFeedbackPatternLevelChange
-                                                         : NSHapticFeedbackPatternGeneric;
+                              : (kind == 0 || kind == 3 || kind == 7) ? NSHapticFeedbackPatternLevelChange
+                                                                      : NSHapticFeedbackPatternGeneric;
   if (NSThread.isMainThread) {
     [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:p
                                                      performanceTime:NSHapticFeedbackPerformanceTimeNow];

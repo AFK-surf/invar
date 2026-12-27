@@ -28,8 +28,10 @@ import "view"
 //   CLIPSAID {"text":T,"html":T,"picture":"none"|"png"|"too_large"|"unreadable","png":HEX}   the clipboard as the app took it
 
 ///|
-/// A haptic (@ui.haptic), as the app's Android app has them: Android's constant for each (Compose's
-/// HapticFeedbackType.LongPress is LONG_PRESS, TextHandleMove TEXT_HANDLE_MOVE), the nearest elsewhere.
+/// A haptic (@ui.haptic): 0–5 follow Android's constants (Compose's HapticFeedbackType.LongPress is LONG_PRESS,
+/// TextHandleMove TEXT_HANDLE_MOVE) with the nearest elsewhere; `Soft` and `Heavy` come from Apple's
+/// UIImpactFeedbackStyleSoft/Heavy and map to the nearest haptic elsewhere (Android CLOCK_TICK/LONG_PRESS;
+/// macOS Generic/LevelChange).
 
 #derive(Eq)
 pub enum Haptic {
@@ -39,6 +41,8 @@ pub enum Haptic {
   Confirm
   Reject
   KeyboardTap
+  Soft
+  Heavy
 }
 
 ///|
@@ -50,6 +54,8 @@ fn Haptic::code(self : Haptic) -> Int {
     Haptic::Confirm => hostapi::haptic_confirm
     Haptic::Reject => hostapi::haptic_reject
     Haptic::KeyboardTap => hostapi::haptic_keyboard_tap
+    Haptic::Soft => hostapi::haptic_soft
+    Haptic::Heavy => hostapi::haptic_heavy
   }
 }
 

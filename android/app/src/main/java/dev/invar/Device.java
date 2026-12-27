@@ -406,7 +406,7 @@ final class Device {
         imeAction = kind;
     }
 
-    /** device.mbt's haptic_* as the constants Compose's AndroidHapticFeedback performs for them. */
+    /** hostapi's haptic_*: 0..5 use Compose's AndroidHapticFeedback constants; 6 is soft (CLOCK_TICK), 7 is heavy (LONG_PRESS). */
     static void haptic(int kind) {
         int constant;
         switch (kind) {
@@ -416,6 +416,8 @@ final class Device {
             case 3: constant = Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY; break;
             case 4: constant = Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS; break;
             case 5: constant = HapticFeedbackConstants.KEYBOARD_TAP; break;
+            case 6: constant = HapticFeedbackConstants.CLOCK_TICK; break;
+            case 7: constant = HapticFeedbackConstants.LONG_PRESS; break;
             default: return;
         }
         Host.main.post(() -> {

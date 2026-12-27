@@ -4,7 +4,7 @@ import "collections"
 // apps/android/.../remote): the keyboard taken by a key catcher (a focus with no text of its own: what is typed is
 // the app's, keys and all), the soft keyboard's height, the clipboard read (its words, its picture as PNG) and
 // written (words or a PNG, with a label), the screen kept awake, a haptic. The backends' calls are device_native.pion's
-// and the web host's; each host has them all (android_device.h, apple_device.h, win_device.h, web/host.js).
+// and the web host's; each host has them all (android_device.h, apple_device.h, linux_device.h, win_device.h, web/host.js, web/pion_host_bridge.mjs).
 
 ///|
 /// A read of the clipboard under way (`clip_read`): the host reads it off the app's thread (a picture of another kind
@@ -168,8 +168,8 @@ pub fn keep_awake(on : Bool) -> Unit {
 }
 
 ///|
-/// A haptic of `kind` (haptic_*): Android's View.performHapticFeedback with the constant Compose uses for it, iOS's
-/// feedback generators, a Mac's trackpad; nothing on Windows and in a browser.
+/// A haptic of `kind` (haptic_*): Android's View.performHapticFeedback (Compose's constant for 0–5, CLOCK_TICK for
+/// soft, LONG_PRESS for heavy), iOS's feedback generators, a Mac's trackpad; nothing on Linux, Windows and in a browser.
 pub fn haptic(kind : Int) -> Unit {
   dv_haptic(kind)
 }
@@ -275,3 +275,11 @@ pub fn ime_action_own_key(kind : Int) -> Bool {
 ///|
 /// A key tapped (KEYBOARD_TAP).
 // moved to 00_init_order.pion: haptic_keyboard_tap
+
+///|
+/// A soft impact haptic (iOS UIImpactFeedbackStyleSoft, Android CLOCK_TICK, macOS Generic).
+// moved to 00_init_order.pion: haptic_soft
+
+///|
+/// A heavy impact haptic (iOS UIImpactFeedbackStyleHeavy, Android LONG_PRESS, macOS LevelChange).
+// moved to 00_init_order.pion: haptic_heavy

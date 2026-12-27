@@ -180,6 +180,7 @@ fn dialog_scroll_keys(card : view::View, body : view::View, scroll : view::Scrol
 
 /// A LiquidDialog in `parent` (the window's root, or a layer over all of it), open while `open` says.
 /// Only the message scrolls. The title and the two actions stay in place.
+/// Pass `destructive=true` to style the action button in accessible red.
 pub fn liquid_dialog_node(
   parent : view::View,
   open : () -> Bool,
@@ -189,6 +190,7 @@ pub fn liquid_dialog_node(
   on_action~ : () -> Unit = lg_no_op,
   cancel~ : () -> String = fn() { "Cancel" },
   action~ : () -> String = fn() { "Okay" },
+  destructive~ : Bool = false,
   width~ : Double = 320.0,
   loc~ : String = "",
 ) -> view::View {
@@ -273,7 +275,16 @@ pub fn liquid_dialog_node(
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .padding(view::Live::Is((dialog_btn_inset, 0.0, dialog_btn_inset, dialog_btn_inset)))
             dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
-            let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
+            let _ = dialog_button(
+              r,
+              action,
+              on_action,
+              fn() {
+                let d = is_dark_in(r)
+                if destructive { dialog_destructive_ground(d) } else { dialog_action_ground(d) }
+              },
+              fn() { white },
+            )
           })
         })
         // Keep presses on the card, but let the message claim a vertical drag past the touch slop.
@@ -293,4 +304,12 @@ fn cancel_ground(d : Bool) -> Int64 {
 /// (`#0066CC` 5.57:1 in Light, `#0071E3` 4.70:1 in Dark).
 fn dialog_action_ground(d : Bool) -> Int64 {
   if d { 0x0071E3FFL } else { 0x0066CCFFL }
+}
+
+/// The destructive Action button's ground: Apple system red, >= 4.5:1 against white label ink at rest, hovered,
+/// and pressed (a mouse press lies over the hover). `#D70015` (`surface_light.danger`) in Light (5.38:1 at rest,
+/// darker when hovered or pressed); `#CC0014` in Dark, where both overlays lighten it (5.87:1 at rest, 5.42:1 hovered,
+/// 5.08:1 finger-pressed, 4.54:1 mouse hovered and pressed).
+fn dialog_destructive_ground(d : Bool) -> Int64 {
+  if d { 0xCC0014FFL } else { surface_light.danger }
 }

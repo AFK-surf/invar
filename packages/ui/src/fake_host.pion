@@ -5114,7 +5114,7 @@ fn FakeHost::wa_end(_ : FakeHost, _ : Int) -> Unit {
 ///|
 /// A haptic fired, kept (Tester::haptics).
 fn FakeHost::dv_haptic(self : FakeHost, kind : Int) -> Unit {
-  let all : Array[Haptic] = [Haptic::LongPress, Haptic::ContextClick, Haptic::TextHandleMove, Haptic::Confirm, Haptic::Reject, Haptic::KeyboardTap]
+  let all : Array[Haptic] = [Haptic::LongPress, Haptic::ContextClick, Haptic::TextHandleMove, Haptic::Confirm, Haptic::Reject, Haptic::KeyboardTap, Haptic::Soft, Haptic::Heavy]
   for h in all {
     if h.code() == kind {
       self.dev.haptics.push(h)

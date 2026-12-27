@@ -454,7 +454,7 @@ void mb_host_keep_awake(int32_t on) {
 #endif
 }
 
-// device.pion's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped.
+// device.pion's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped, soft, heavy.
 // the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's: the decimal pad, 8 a document's whose paste takes HTML: the keyboard as 0's): iOS's keyboard and return key
 // (ios_app.m returnKeyType), the keyboard told again as it changes; on a Mac whether a paste takes HTML alone, each
 // window's own (as its key catcher)
@@ -494,14 +494,16 @@ void mb_host_haptic(int32_t kind) {
     case 3: [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess]; break;
     case 4: [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError]; break;
     case 5: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred]; break;
+    case 6: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred]; break;
+    case 7: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred]; break;
     default: break;
   }
 #else
   // a Force Touch trackpad's (nothing without one)
   NSHapticFeedbackPattern p = kind == 2 ? NSHapticFeedbackPatternAlignment
-                              : (kind == 0 || kind == 3) ? NSHapticFeedbackPatternLevelChange
-                                                         : NSHapticFeedbackPatternGeneric;
-  if (kind < 0 || kind > 5) return;
+                              : (kind == 0 || kind == 3 || kind == 7) ? NSHapticFeedbackPatternLevelChange
+                                                                      : NSHapticFeedbackPatternGeneric;
+  if (kind < 0 || kind > 7) return;
   [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:p performanceTime:NSHapticFeedbackPerformanceTimeNow];
 #endif
 }
