@@ -602,3 +602,265 @@ test "answer due: cascading mark during inner answering inside a due moment is n
   )
   debug_assert(!answer_marks_left(), "no mark left after cascading inner answering")
 }
+
+///|
+// Told anew by what its own change makes, a structure does that once the change it is doing is done, the answer's still:
+// not inside it, where what it had begun with is gone on with after it.
+test "an answer told as a structure makes what it shows is that structure's next change, at once: what is there is what it reads" {
+  for how in ["show", "pick", "each"] {
+    for first in [true, false] {
+      let keys = signals::signal(if first { [1, 2] } else { [9] })
+      // (what was made, and whether as an answer's)
+      let made : Array[(Int, Bool)] = []
+      let make = fn(v : View, k : Int) {
+        made.push((k, answering_now()))
+        v.box(fn(b) { b.height(Some(10.0)).words("\{k}") })
+        if k == 1 { answering(fn() { keys.set([7, 8]) }) }
+      }
+      let tree = Tree::new(fn(root : View) {
+        match how {
+          "show" => {
+            root.show(fn() { keys.get()[0] == 1 }, fn(v) { make(v, 1) })
+            root.show(fn() { keys.get()[0] == 7 }, fn(v) { make(v, 7) })
+          }
+          "pick" => root.pick(fn() { keys.get()[0] }, make)
+          _ => root.each(fn() { keys.get() }, fn(k) { k }, fn(v, k) { make(v, k.untracked()) })
+        }
+      })
+      tree.frame(100.0, 200.0, now=0.0)
+      if !first {
+        made.clear()
+        keys.set([1, 2])
+        tree.frame(100.0, 200.0, now=16.0)
+      }
+      let what = "\{how}, \{if first { "as it is first made" } else { "as it changes" }}"
+      // (9 is on its way out by then, where one leaves so)
+      let there : Array[String] = []
+      for r in drawn_word_rows(tree) { if r.0 != "9" { there.push(r.0) } }
+      debug_assert(there == (if how == "each" { ["7", "8"] } else { ["7"] }), "\{what}: \{there.join(",")} there")
+      let sevens : Array[Bool] = []
+      for m in made { if m.0 == 7 { sevens.push(m.1) } }
+      // (shown by another, the change's own: made with it, or marked by it before the answer)
+      debug_assert(sevens == [how != "show"], "\{what}: 7 made \{sevens.length()} times, as the answer's")
+      // (told by no answer, the next is no answer's)
+      made.clear()
+      keys.set([1, 3])
+      debug_assert(made[0] == (1, false), "\{what}: what is told by no answer after it, as ever")
+      tree.dispose()
+      debug_assert(!answer_marks_left(), "\{what}: no mark left")
+    }
+  }
+}
+
+///|
+test "answer scope: an answer that leaves a computed pick unchanged ends with that change" {
+  let n = signals::signal(1)
+  let key = signals::computed(fn(_ : Option[Int]) { if n.get() > 0 { 1 } else { 2 } })
+  let made : Array[(Int, Bool)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { key.get() }, fn(_, k) {
+      made.push((k, answering_now()))
+      if k == 1 { answering(fn() { n.set(2) }) }
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  debug_assert(made == [(1, false)], "the computed key stayed put")
+  tree.event(16.0, fn() { transition(fn() { n.set(-1) }) })
+  debug_assert(made == [(1, false), (2, false)], "the next key was picked by the event")
+  tree.dispose()
+}
+
+///|
+test "answer scope: an answer that puts the same key back leaves the next pick alone" {
+  let key = signals::signal(1)
+  let made : Array[(Int, Bool)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { key.get() }, fn(_, k) {
+      made.push((k, answering_now()))
+      if k == 1 {
+        answering(fn() {
+          key.set(2)
+          key.set(1)
+        })
+      }
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  debug_assert(made == [(1, false)], "no change of key")
+  tree.event(16.0, fn() { key.set(3) })
+  debug_assert(made == [(1, false), (3, false)], "the next pick was the event's")
+  tree.dispose()
+}
+
+///|
+test "answer scope: a pick changed again after an answer in its own callback takes the last write" {
+  let key = signals::signal(1)
+  let made : Array[(Int, Bool)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { key.get() }, fn(_, k) {
+      made.push((k, answering_now()))
+      if k == 1 {
+        answering(fn() { key.set(7) })
+        key.set(9)
+      }
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  debug_assert(made == [(1, false), (9, false)], "only the last write, outside the answer, picked a new page")
+  tree.dispose()
+}
+
+///|
+test "answer scope: putting a value back after an answer in its own reaction does not repeat the reaction" {
+  for custom in [false, true] {
+    let key = signals::signal(1)
+    let reads = signals::ref_new(0)
+    let read = fn() {
+      reads.v += 1
+      key.get()
+    }
+    let made : Array[(Int, Bool)] = []
+    let tree = Tree::new(fn(root : View) {
+      let react = fn(k : Int) {
+        made.push((k, answering_now()))
+        if made.length() == 1 {
+          answering(fn() { key.set(7) })
+          key.set(1)
+        }
+      }
+      if custom {
+        root.reacts_by(read, fn(a, b) { a == b }, react)
+      } else {
+        root.reacts(read, react)
+      }
+    })
+    tree.frame(100.0, 100.0, now=0.0)
+    debug_assert(made == [(1, false)], "the value stayed put")
+    debug_assert(reads.v == 3, "read at first, at the answer and on the way back, got \{reads.v}")
+    tree.event(16.0, fn() { key.set(3) })
+    debug_assert(made == [(1, false), (3, false)], "still watching for the next change")
+    tree.dispose()
+  }
+}
+
+///|
+test "answer scope: a picked page changes height on the next transition after an unchanged answer" {
+  let n = signals::signal(1)
+  let key = signals::computed(fn(_ : Option[Int]) { if n.get() > 0 { 1 } else { 2 } })
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.pick(fn() { key.get() }, fn(v, k) {
+      v.box(fn(b) { b.height(if k == 1 { 30.0 } else { 90.0 }).words("page-\{k}") })
+      if k == 1 { answering(fn() { n.set(2) }) }
+    }, at_once=false)
+    root.box(fn(b) { b.height(8.0).words("below") })
+  })
+  tree.frame(160.0, 100.0, now=0.0)
+  tree.frame(160.0, 100.0, now=32.0)
+  tree.event(48.0, fn() { transition(fn() { n.set(-1) }) })
+  tree.frame(160.0, 100.0, now=64.0)
+  let y = p4_row_screen_y(tree, "below").unwrap_or(-1.0)
+  debug_assert(y > 30.0 && y < 90.0, "the page should be growing, below at \{y}")
+  tree.frame(160.0, 100.0, now=1048.0)
+  debug_assert(p4_row_screen_y(tree, "below") == Some(90.0), "the second page at rest")
+  tree.dispose()
+}
+
+///|
+test "answer scope: a due event in a second tree can change a pick while its page is being made" {
+  let now = signals::ref_new(0.0)
+  let key = signals::signal(0)
+  let other = signals::signal(0)
+  let seen : Array[Int] = []
+  let first = Tree::new(
+    fn(root : View) {
+      root.pick(fn() { key.get() }, fn(_, k) {
+        seen.push(k)
+        if k == 1 { answering(fn() { other.set(2) }) }
+      })
+    },
+    time=fn() { now.v },
+  )
+  let second = Tree::new(
+    fn(root : View) {
+      root.at_moment(50.0, fn() { key.set(2) })
+      root.reacts(fn() { other.get() }, fn(_) { }, at_start=false)
+    },
+    time=fn() { now.v },
+  )
+  first.frame(100.0, 100.0, now=0.0)
+  second.frame(100.0, 100.0, now=0.0)
+  now.v = 100.0
+  key.set(1)
+  key.set(3)
+  debug_assert(seen == [0, 1, 2, 3], "the next page follows the one made by the due event")
+  first.dispose()
+  second.dispose()
+}
+
+///|
+test "answer scope: a due event during the initial reaction leaves the new value in place" {
+  let now = signals::ref_new(0.0)
+  let key = signals::signal(1)
+  let other = signals::signal(0)
+  let seen : Array[Int] = []
+  let tree = Tree::new(
+    fn(root : View) {
+      root.at_moment(50.0, fn() { key.set(2) })
+      root.reacts(fn() { other.get() }, fn(_) { }, at_start=false)
+    },
+    time=fn() { now.v },
+  )
+  tree.frame(100.0, 100.0, now=0.0)
+  now.v = 100.0
+  tree.root().reacts_by(fn() { key.get() }, fn(a, b) { a == b }, fn(k) {
+    seen.push(k)
+    if k == 1 { answering(fn() { other.set(1) }) }
+  })
+  key.set(3)
+  debug_assert(seen == [1, 2, 3], "the first reaction cannot undo a change made inside it")
+  tree.dispose()
+}
+
+///|
+test "answer scope: a reaction in an isolated turn leaves the next change observable" {
+  for custom in [false, true] {
+    let key = signals::signal(0)
+    let seen : Array[Int] = []
+    let tree = Tree::new(fn(root : View) {
+      let changed = fn(k : Int) {
+        seen.push(k)
+        if k == 1 { signals::isolate_turn(fn() { key.set(2) }) }
+      }
+      if custom {
+        root.reacts_by(fn() { key.get() }, fn(a, b) { a % 10 == b % 10 }, changed, at_start=false)
+      } else {
+        root.reacts(fn() { key.get() }, changed, at_start=false)
+      }
+    })
+    if custom { key.set(10) }
+    key.set(1)
+    key.set(3)
+    debug_assert(seen == [1, 2, 3], "each change delivered once, custom equality \{custom}")
+    tree.dispose()
+  }
+}
+
+///|
+test "answer scope: an ordinary write that keeps the computed key leaves the answer quiet" {
+  let n = signals::signal(1)
+  let key = signals::computed(fn(_ : Option[Int]) { if n.get() > 0 { 1 } else { 2 } })
+  let seen : Array[(Int, Bool)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { key.get() }, fn(_, k) {
+      seen.push((k, answering_now()))
+      if k == 1 {
+        answering(fn() { n.set(-1) })
+        n.set(-2)
+      }
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  debug_assert(seen == [(1, false), (2, true)], "changing the input alone keeps the answer quiet")
+  tree.dispose()
+}

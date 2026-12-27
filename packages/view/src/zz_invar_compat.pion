@@ -1265,26 +1265,19 @@ pub fn View::reacts_by[T](
   at_start~ : Bool = true,
 ) -> Unit {
   self.owning(fn() {
-    let last : signals::Ref[Option[T]] = ref_new(None)
-    let changes = ref_new(0)
+    let cell : StructuredVal[T] = StructuredVal::{ shown: Option::None, shown_change: 0, pending: Option::None }
     let stop = self.tree.structured_by(
       fn() {
         let v = read()
-        let eq = match last.v {
+        let eq = match cell.shown {
           Some(prev) => same(prev, v)
           None => false
         }
-        if !eq {
-          last.v = Some(v)
-          changes.v = changes.v + 1
-        }
-        changes.v
+        cell.read(v, eq)
       },
-      fn(_) {
-        match last.v {
-          Some(v) => run_in_window_action_hook(fn() { self.owning(fn() { f(v) }) })
-          None => ()
-        }
+      fn(change) {
+        let v = cell.commit(change)
+        run_in_window_action_hook(fn() { self.owning(fn() { f(v) }) })
       },
       at_start=at_start,
       draws=true,

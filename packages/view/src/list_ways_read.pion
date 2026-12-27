@@ -1,0 +1,169 @@
+import "flex"
+
+// What a page's list counted its places by (View::scrolls_window's `places`) while blocks are on their way in or out:
+// which they are, and what their Styles say of their ways. The count stands as long as all of that is as it was.
+
+///|
+/// A group's way (flex::ComeGroup) as the places were counted by it.
+struct GroupRead {
+  group : flex::ComeGroup
+  set : Bool
+  v : Int64
+  d : Int64
+  s : Int64
+  t1 : Int64
+  a : Int64
+  w : Int64
+  dur : Int64
+}
+
+///|
+fn GroupRead::of(g : flex::ComeGroup) -> GroupRead {
+  GroupRead::{
+    group: g,
+    set: g.set,
+    v: g.v.to_bits(),
+    d: g.d.to_bits(),
+    s: g.s.to_bits(),
+    t1: g.t1.to_bits(),
+    a: g.a.to_bits(),
+    w: g.w.to_bits(),
+    dur: g.dur.to_bits(),
+  }
+}
+
+///|
+/// Whether that is `g`, said as it was.
+fn GroupRead::stands(self : GroupRead, g : flex::ComeGroup) -> Bool {
+  physical_equal(self.group, g) &&
+  g.spec is Option::None &&
+  g.set == self.set &&
+  g.v.to_bits() == self.v &&
+  g.d.to_bits() == self.d &&
+  g.s.to_bits() == self.s &&
+  g.t1.to_bits() == self.t1 &&
+  g.a.to_bits() == self.a &&
+  g.w.to_bits() == self.w &&
+  g.dur.to_bits() == self.dur
+}
+
+///|
+/// A block on its way as the places were counted by it: its node, its key and the one it stands over going (-1: none),
+/// the moment it was read at, and its way as its Style (come_*) said it then. Numbers by their bits: one not said (NaN)
+/// is as it was too.
+struct WayRead {
+  at : Int
+  gen : Int
+  key : Int
+  over : Int
+  now : Int64
+  to : Int64
+  from : Int64
+  set_off : Int64
+  ends : Int64
+  v : Int64
+  goal : Int64
+  whole : Int64
+  plan : Int64
+  grid : Int64
+  fill : Bool
+  turn : Option[flex::ComeTurn]
+  group : Option[GroupRead]
+}
+
+///|
+/// The moment a block's way is read at: the one its column is laid out at (`laying`) where that was said, else `t`.
+fn list_way_now(come : flex::ComeStyle, laying : Bool, t : Double) -> Double {
+  if laying && come.come_now == come.come_now { come.come_now } else { t }
+}
+
+///|
+/// `ways` (each block's view, its key and the one it stands over going) read into `read`. False where the places
+/// counted by them cannot be kept: one let go of, or on a way nothing here tells the change of (a curtain's, a spec's).
+fn list_ways_read(read : Array[WayRead], ways : Array[(View, Int, Option[Int])], laying : Bool, t : Double) -> Bool {
+  read.clear()
+  for w in ways {
+    guard w.0.live() is Some(n) else { return false }
+    let c = n.flex.style.come_style()
+    if c.come_spec is Some(_) || c.come_turn is Some(turn) && turn.curtain is Some(_) { return false }
+    let group = match c.come_group {
+      Some(g) => {
+        if g.spec is Some(_) { return false }
+        // (most are of one group: read once)
+        match collections::arr_last(read) {
+          Some(over) if over.group is Some(r) && physical_equal(r.group, g) => over.group
+          _ => Some(GroupRead::of(g))
+        }
+      }
+      Option::None => Option::None
+    }
+    read.push(WayRead::{
+      at: w.0.at,
+      gen: w.0.gen,
+      key: w.1,
+      over: match w.2 { Some(b) => b, Option::None => -1 },
+      now: list_way_now(c, laying, t).to_bits(),
+      to: c.come_to.to_bits(),
+      from: c.come_from.to_bits(),
+      set_off: c.come_at.to_bits(),
+      ends: c.come_ends.to_bits(),
+      v: c.come_v.to_bits(),
+      goal: c.come_goal.to_bits(),
+      whole: c.come_whole.to_bits(),
+      plan: c.come_plan.to_bits(),
+      grid: c.come_grid.to_bits(),
+      fill: c.come_fill,
+      turn: c.come_turn,
+      group,
+    })
+  }
+  true
+}
+
+///|
+/// Whether `ways` are as `read` has them.
+fn list_ways_stand(tree : Tree, read : Array[WayRead], ways : Array[(View, Int, Option[Int])], laying : Bool, t : Double) -> Bool {
+  guard ways.length() == read.length() else { return false }
+  let nodes = tree.nodes
+  let mut group : Option[GroupRead] = Option::None
+  for i, w in ways {
+    let r = read[i]
+    guard w.0.at == r.at && w.0.gen == r.gen && r.at < nodes.length() else { return false }
+    let n = nodes[r.at]
+    guard n.is_live() && n.gen() == r.gen else { return false }
+    let c = n.flex.style.come_style()
+    guard w.1 == r.key &&
+    (match w.2 { Some(b) => b, Option::None => -1 }) == r.over &&
+    list_way_now(c, laying, t).to_bits() == r.now &&
+    c.come_to.to_bits() == r.to &&
+    c.come_from.to_bits() == r.from &&
+    c.come_at.to_bits() == r.set_off &&
+    c.come_ends.to_bits() == r.ends &&
+    c.come_v.to_bits() == r.v &&
+    c.come_goal.to_bits() == r.goal &&
+    c.come_whole.to_bits() == r.whole &&
+    c.come_plan.to_bits() == r.plan &&
+    c.come_grid.to_bits() == r.grid &&
+    c.come_fill == r.fill &&
+    c.come_spec is Option::None else {
+      return false
+    }
+    match (c.come_turn, r.turn) {
+      (Option::None, Option::None) => ()
+      (Some(a), Some(b)) if physical_equal(a, b) => ()
+      _ => return false
+    }
+    match (c.come_group, r.group) {
+      (Option::None, Option::None) => ()
+      (Some(g), Some(was)) => {
+        // (one the block before it was found by as it was)
+        if !(group is Some(found) && physical_equal(found, was) && physical_equal(was.group, g)) {
+          guard was.stands(g) else { return false }
+          group = r.group
+        }
+      }
+      _ => return false
+    }
+  }
+  true
+}

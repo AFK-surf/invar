@@ -1014,9 +1014,12 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
 ///
 /// Where it is put is where it is in what it holds as that is counted now: a page's list (View::scrolls_window) reads
 /// it there, not as moved by as much from where its anchor was, so blocks counted otherwise since they were measured
-/// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was). What was asked of that
-/// list (ListPlace) before it was put and is not done yet (a block not among its keys, or one it is being laid out for
-/// as a block it makes puts it) is done no more; what is asked after it, in the same callback too, is.
+/// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was). It is there, or at its
+/// end where that is nearer, as the change that puts it is laid out, however tall the blocks that come to show there
+/// are: among its keys as that change leaves them, as much further down as its head grows in it. What a later change
+/// does over what shows there is no move of that: the list goes with it, laid out between the two or not. What was
+/// asked of that list (ListPlace) before it was put and is not done yet (a block not among its keys, or one it is being
+/// laid out for as a block it makes puts it) is done no more; what is asked after it, in the same callback too, is.
 pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
   self.moved_now()
   // (scrolled in nothing itself: by one beside it that is, whose moment is the one what they are on is stopped at)

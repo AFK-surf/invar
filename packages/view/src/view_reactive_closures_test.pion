@@ -1,6 +1,6 @@
 // What a tree's reactive context costs and holds: the hook hands every Computed / Effect / Watch made in one tree's
 // room one cached `enter` (never another tree's, let go of with the tree); a structure's binding (StructuredState) is
-// seven words, an 80 B slab, its four yes/no states in one word beside react_at, its last beside react_gen, its watch
+// seven words, an 80 B slab, its flags in one word beside react_at, its last beside react_gen, its watch
 // bare (no Option), stopped it holds nothing of what it reads and does;
 // a signal compared by plain `==` is given `view_eq_same`, a function, not a closure.
 
@@ -26,7 +26,7 @@ fn vrc_cached_is(t : Tree) -> Bool {
   }
 }
 
-test "view reactive closures: StructuredState is seven fields (a literal naming every one), its five flags apart" {
+test "view reactive closures: StructuredState is seven fields (a literal naming every one), its seven flags apart" {
   let t = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore })
   // (a field added fails to build here: a literal must name every field)
   let st : StructuredState = StructuredState::{
@@ -38,7 +38,8 @@ test "view reactive closures: StructuredState is seven fields (a literal naming 
     last_gen: pack_i32_pair(0, 0),
     flags_at: pack_i32_pair(0, -1),
   }
-  let all = [structured_live, structured_has_last, structured_queued, structured_draws, structured_in_window]
+  let all = [structured_live, structured_has_last, structured_queued, structured_draws, structured_in_window, structured_doing,
+    structured_answered]
   for i, f in all {
     vrc_check(f == 1 << i, "flag \{i} its own bit")
     st.set_flags(0)
@@ -46,7 +47,7 @@ test "view reactive closures: StructuredState is seven fields (a literal naming 
     for j, g in all {
       vrc_check(st.flag(g) == (i == j), "flag \{i} set alone: \{j}")
     }
-    st.set_flags(31)
+    st.set_flags(127)
     st.set_flag(f, false)
     for j, g in all {
       vrc_check(st.flag(g) == (i != j), "flag \{i} cleared alone: \{j}")
