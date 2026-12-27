@@ -567,10 +567,10 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   let seen_vis : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for p in parts {
     let row_vis = match p.v.row_named() {
-      Some((p_row, _, _)) => p_row.was_placed() && !p_row.shown_nowhere() && !p_row.is_spare_hidden()
+      Some((p_row, _, _)) => p_row.was_placed() && !p_row.is_spare_hidden()
       Option::None => true
     }
-    let vis = p.v.was_placed() && !p.v.shown_nowhere() && !p.v.is_spare_hidden() && row_vis
+    let vis = p.v.was_placed() && !p.v.is_spare_hidden() && row_vis
     seen_vis.set(p.v.id().at, vis)
     parts_placed.push(if vis { Some(p.v.placed_window_now()) } else { None })
   }

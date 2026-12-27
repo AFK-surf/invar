@@ -775,6 +775,9 @@ pub struct Tree {
   // View::joined_member, View::line_before_inset)
   priv mut holders_said : Int
   priv parked_slots : collections::OrderedMap[Int, Int]
+  // (each node put by or held again (View::park, View::take_in) since things were last placed: whether it stood
+  // somewhere then, whatever holds it now; let go as they are placed again: Tree::stood_at)
+  priv stood_as_placed : collections::OrderedMap[Int, Bool]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
   // (how many of its nodes say a face for the words of what they hold, View::words_face: none, none looked for; and the
   // face as it is at each node asked for it, View::words_face_now, by node)
@@ -1568,6 +1571,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     holders_due: [],
     holders_said: 0,
     parked_slots: collections::ordered_map_new(),
+    stood_as_placed: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
     faces_said: 0,
     faces_ever: false,
@@ -3162,6 +3166,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_any = false
   self.holders_due.clear()
   self.parked_slots.clear()
+  self.stood_as_placed.clear()
   self.context_origins.clear()
   self.ways_placed.clear()
   self.words_face_reads.clear()
@@ -9879,10 +9884,12 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
 ///|
 /// Whether it was placed: where it stood before a change told now (placed_window_now) is somewhere, not nowhere (none of
 /// what is made for that change, or since the last was placed; nor what was laid out nowhere then, or what held it:
-/// View::laid_nowhere, a page under the one on top), so it is what may go from there.
+/// View::laid_nowhere, a page under the one on top; nor what is put by, held by nothing, or was then, though held again
+/// now: a page switched away and kept, View::switch_kept), so it is what may go from there. What only goes from one that
+/// holds it to another in that change stood where it did, unless the other is laid out nowhere: no place in it is one.
 pub fn View::was_placed(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.placed() && !self.tree.out_at(self.at)
+  n.placed() && self.tree.stood_at(self.at, held=true)
 }
 
 ///|
@@ -15311,6 +15318,9 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     answering(fn() { wake() })
     return fn() { }
   }
+  if !self.tree.stood_as_placed.contains(v.at) {
+    self.tree.stood_as_placed.set(v.at, self.tree.stood_at(v.at, held=false))
+  }
   self.tree.remove_kid(self.at, v.at)
   // (what takes a point in it held by what held it no more)
   if m.inputs_in() != 0 {
@@ -15844,6 +15854,10 @@ fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent() < 0 else { return }
   // find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
   let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
+  // (put by before things were last placed: it stood nowhere then)
+  if !self.tree.stood_as_placed.contains(v.at) {
+    self.tree.stood_as_placed.set(v.at, false)
+  }
   m.set_parent(self.at)
   self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
@@ -18688,6 +18702,33 @@ fn Tree::out_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at`, placed once, stood somewhere as things were last placed: in one walk up, neither it nor what holds
+/// it left out of its row (Tree::out_at), and as it is kept of the first put by or held again since
+/// (Tree::stood_as_placed), or held from the root where none was. `held`: and is held from the root now, by nothing left
+/// out of its row.
+fn Tree::stood_at(self : Tree, at : Int, held~ : Bool) -> Bool {
+  let mut stood : Option[Bool] = if self.stood_as_placed.is_empty() { Some(true) } else { Option::None }
+  let mut i = at
+  while true {
+    let n = self.nodes[i]
+    if n.out() {
+      return false
+    }
+    if stood is Option::None {
+      stood = self.stood_as_placed.get(i)
+      if !held && stood is Some(s) {
+        return s
+      }
+    }
+    if n.parent() < 0 {
+      break
+    }
+    i = n.parent()
+  }
+  i == 0 && stood != Some(false)
+}
+
+///|
 /// Whether node `at` or an ancestor is parked as a hidden spare slot (`node_spare_hidden`).
 fn Tree::spare_hidden_at(self : Tree, at : Int) -> Bool {
   let mut i = at
@@ -20763,6 +20804,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.alone_laid.clear()
+  }
+  if !self.stood_as_placed.is_empty() {
+    self.stood_as_placed.clear()
   }
   self.part_ended("tree layout", t_laid)
   // (the words measured since this was last said, in that layout or as something asked a size: how long in all)
