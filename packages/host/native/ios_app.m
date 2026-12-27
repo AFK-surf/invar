@@ -174,7 +174,7 @@ static void link_rate(CADisplayLink *l);
 static void link_stop(CADisplayLink *l);
 void mb_ios_drive_away(void);
 // How far the soft keyboard reaches over the view's foot past the safe area's, in points, where it is on the screen
-// now (its motion followed frame by frame: the controller's), and whether it is moving.
+// now (its motion followed frame by frame: the_keyboard's), and whether it is moving.
 static double ime_over(void);
 static BOOL ime_moving(void);
 // whether the share extension's inbox is to be looked into (shared_in, below)
@@ -1147,11 +1147,9 @@ _Static_assert(MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN == UIInterfaceOrientationMaskAl
 _Static_assert(MB_IOS_ORIENT_ALL == UIInterfaceOrientationMaskAll, "all mask mismatch");
 
 @interface MBController : UIViewController
+// not edge to edge: the app's view's foot, above the safe area's as far as the keyboard reaches past that
 @property(nonatomic, strong) NSLayoutConstraint *bottom;
 @property(nonatomic) BOOL dark;
-// edge to edge: where the soft keyboard's top is (a mark the keyboard's layout guide moves with it: its presentation
-// layer is where the keyboard is in each frame of its motion)
-@property(nonatomic, strong) UIView *kbMark;
 // the bars last said to the app (edge to edge), in points
 @property(nonatomic) UIEdgeInsets saidBars;
 @property(nonatomic) BOOL barsSaid;
@@ -1165,6 +1163,7 @@ _Static_assert(MB_IOS_ORIENT_ALL == UIInterfaceOrientationMaskAll, "all mask mis
 // the app (`fold`)
 @property(nonatomic) NSInteger hinge;
 @property(nonatomic, copy) NSDictionary *saidFold;
+- (void)keyboardMoved;
 @end
 
 static MBController *the_controller;
@@ -1353,27 +1352,16 @@ static _Atomic int32_t ios_is_phone_cached = -1;
     // edge to edge, as Android's app is: from the screen's top to its foot and from side to side, under the status bar,
     // the home indicator and what is at a side (an iPhone Duo's outer screen has its status bar down its side, iOS
     // 27.1; a phone on its side its cutout): all said to the app (viewSafeAreaInsetsDidChange), which keeps clear of them.
-    // The keyboard's guide reaches the screen's foot (not the safe area's) while it is down, its mark with it.
-    if (@available(iOS 17.0, *)) root.keyboardLayoutGuide.usesBottomSafeArea = NO;
-    self.kbMark = [UIView new];
-    self.kbMark.translatesAutoresizingMaskIntoConstraints = NO;
-    // (shown, though nothing to see: a hidden view's moves may not be animated)
-    self.kbMark.userInteractionEnabled = NO;
-    [root addSubview:self.kbMark];
     [NSLayoutConstraint activateConstraints:[@[
       [the_view.topAnchor constraintEqualToAnchor:root.topAnchor],
       [the_view.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
       [the_view.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
       [the_view.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-      [self.kbMark.topAnchor constraintEqualToAnchor:root.keyboardLayoutGuide.topAnchor],
-      [self.kbMark.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-      [self.kbMark.widthAnchor constraintEqualToConstant:1],
-      [self.kbMark.heightAnchor constraintEqualToConstant:1],
     ] arrayByAddingObjectsFromArray:under_view]];
     return;
   }
-  // the view ends above the keyboard
-  self.bottom = [the_view.bottomAnchor constraintEqualToAnchor:root.keyboardLayoutGuide.topAnchor];
+  // the view ends above the keyboard (keyboardMoved)
+  self.bottom = [the_view.bottomAnchor constraintEqualToAnchor:g.bottomAnchor];
   [NSLayoutConstraint activateConstraints:[@[
     [the_view.topAnchor constraintEqualToAnchor:g.topAnchor],
     [the_view.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
@@ -1413,10 +1401,56 @@ static _Atomic int32_t ios_is_phone_cached = -1;
   [self sayBars];
   [self saySizeClasses];
   [self sayFold];
-  // the keyboard's guide moved (it is coming or going): its motion drawn frame by frame (MBView's tick)
+  [self keyboardMoved];
+}
+// The keyboard is coming or going, or the page's size or safe area changed: its motion drawn frame by frame (MBView's
+// tick), or the view's foot moved with it where that ends above it.
+- (void)keyboardMoved {
+  double over = self.bottom ? ime_over() : 0;
+  if (self.bottom && self.bottom.constant != -over) {
+    self.bottom.constant = -over;
+    [self.view layoutIfNeeded];
+  }
   [the_view requestFrame];
 }
 @end
+
+// The soft keyboard's place: a view as large as the root controller's, behind all that is in it, and in it a mark whose
+// top is the keyboard's (the screen's foot while it is down), moved by the keyboard's layout guide: its presentation
+// layer is where the keyboard is in each frame of its motion. Not in the app's page: the tabs' controller given its tabs
+// anew with the same one chosen (UITabBarController.tabs), the guide of every view in the page it shows is dead (seen on
+// iOS 27.0: no size, till the view leaves the window and comes back), and the keyboard came up over what was typed into.
+// A view of that controller's own keeps its guide.
+@interface MBKeyboardPlace : UIView
+@property(nonatomic, readonly) UIView *mark;
+@end
+@implementation MBKeyboardPlace
+- (instancetype)initWithFrame:(CGRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.userInteractionEnabled = NO;
+    // (down, it reaches the screen's foot, not the safe area's)
+    if (@available(iOS 17.0, *)) self.keyboardLayoutGuide.usesBottomSafeArea = NO;
+    // (shown, though nothing to see: a hidden view's moves may not be animated)
+    _mark = [UIView new];
+    _mark.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_mark];
+    [NSLayoutConstraint activateConstraints:@[
+      [_mark.topAnchor constraintEqualToAnchor:self.keyboardLayoutGuide.topAnchor],
+      [_mark.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+      [_mark.widthAnchor constraintEqualToConstant:1],
+      [_mark.heightAnchor constraintEqualToConstant:1],
+    ]];
+  }
+  return self;
+}
+// (its mark moved, in the keyboard's own motion: what follows is moved in that)
+- (void)layoutSubviews {
+  [super layoutSubviews];
+  [the_controller keyboardMoved];
+}
+@end
+static MBKeyboardPlace *the_keyboard;
 
 // Edge to edge, the soft keyboard's top where it is on the screen now: its mark's presentation (mid-motion, where the
 // system has drawn the keyboard in this frame), measured from the window's bottom edge (`foot = 0`, matching Android's
@@ -1441,21 +1475,23 @@ static double kb_safe_foot(MBController *c) {
   return foot;
 }
 
-static double ime_over(void) {
-  MBController *c = the_controller;
-  UIView *root = c.view;
-  if (!root) return 0;
-  CALayer *mark = edge ? (c.kbMark.layer.presentationLayer ?: c.kbMark.layer) : nil;
-  return mb_ime_over_pt(
-      edge ? 1 : 0,
-      root.bounds.size.height,
-      root.safeAreaInsets.bottom,
-      edge ? 0.0 : root.keyboardLayoutGuide.layoutFrame.origin.y,
-      mark ? mark.frame.origin.y : 0.0,
-      kb_said_y);
+// The soft keyboard's top in the app's page, in points: where it is on the screen in this frame of its motion (`now`),
+// or where that takes it.
+static double kb_top(BOOL now) {
+  UIView *root = the_controller.view;
+  CALayer *mark = the_keyboard.mark.layer;
+  CGPoint at = ((now ? mark.presentationLayer : nil) ?: mark).frame.origin;
+  // (the page is out of the window as it goes from one tab to another; it fills it wherever it is)
+  return root.window == the_keyboard.window ? [root convertPoint:at fromView:the_keyboard].y : at.y;
 }
 
-static BOOL ime_moving(void) { return the_controller.kbMark.layer.animationKeys.count > 0; }
+static double ime_over(void) {
+  if (!the_keyboard) return 0;
+  UIView *root = the_controller.view;
+  return mb_ime_over_pt(edge ? 1 : 0, root.bounds.size.height, root.safeAreaInsets.bottom, kb_top(edge), kb_said_y);
+}
+
+static BOOL ime_moving(void) { return the_keyboard.mark.layer.animationKeys.count > 0; }
 
 static void ime_resign_if_idle(void);
 // the system's own bars, the app's tabs and actions in them (@hostapi.nav_bar): an iPhone Duo's alone, ios_nav.h
@@ -1573,6 +1609,8 @@ static BOOL ios_other_subview_focused(void) {
     the_root = the_controller;
   }
   self.window.rootViewController = the_root;
+  the_keyboard = [[MBKeyboardPlace alloc] initWithFrame:the_root.view.bounds];
+  [the_root.view insertSubview:the_keyboard atIndex:0];
   [self.window makeKeyAndVisible];
   [the_view requestFrame];
   for (UIOpenURLContext *u in opts.URLContexts) say_link(u.URL);
@@ -3222,13 +3260,12 @@ static void kb_said(double y) {
 // The keyboard come to rest at `end` (the system's, on the screen): kept (kb_said_y) where its guide's mark is not there;
 // none where it is, or the keyboard is not over the app's foot (beside it, floating, gone).
 static void kb_rested(CGRect end) {
-  MBController *c = the_controller;
-  UIView *root = c.view;
-  if (!root.window || !c.kbMark) return;
+  UIView *root = the_controller.view;
+  if (!root.window || !edge) return;
   CGRect at = [root convertRect:end fromCoordinateSpace:root.window.screen.coordinateSpace];
   double h = root.bounds.size.height;
   BOOL over = at.origin.y < h && CGRectGetMaxY(at) >= h - 1;
-  kb_said(over && fabs(c.kbMark.frame.origin.y - at.origin.y) > 2 ? at.origin.y : -1);
+  kb_said(over && fabs(kb_top(NO) - at.origin.y) > 2 ? at.origin.y : -1);
 }
 
 static BOOL kb_is_local(NSDictionary *info) {
@@ -3327,13 +3364,13 @@ static void watch_keyboard(void) {
                             root.bounds, kb_safe_foot(c));
     kb_rested(end);
     CGRect at = [root convertRect:end fromCoordinateSpace:root.window.screen.coordinateSpace];
-    double guide = root.keyboardLayoutGuide.layoutFrame.origin.y;
-    double mark = c.kbMark ? c.kbMark.frame.origin.y : -1;
+    double guide = [root convertRect:the_keyboard.keyboardLayoutGuide.layoutFrame fromView:the_keyboard].origin.y;
+    double mark = kb_top(NO);
     double over = ime_over();
     double h = root.bounds.size.height;
     // (none of it over the app, a keyboard beside it or floating: nothing to compare)
     if (at.origin.y >= h || CGRectGetMaxY(at) < h - 1) return;
-    BOOL off = fabs(guide - at.origin.y) > 2 || (c.kbMark && fabs(mark - at.origin.y) > 2) || over < 1;
+    BOOL off = fabs(guide - at.origin.y) > 2 || fabs(mark - at.origin.y) > 2 || over < 1;
     if (!off) return;
     mb_perf_note([NSString stringWithFormat:@"keyboard: up at %.0f of %.0f, the guide at %.0f, its mark at %.0f, the app above %.0f; edge=%d parent=%@ window=%@ key=%d",
                                             at.origin.y, h, guide, mark, over, edge, NSStringFromClass(c.parentViewController.class),
