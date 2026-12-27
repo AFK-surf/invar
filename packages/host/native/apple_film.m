@@ -14,6 +14,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #import "apple.h"
+#include "offscreen_gamut_api.h"
 
 int mb_render_init_offscreen(double w, double h, double scale);
 void mb_render_set_size(double w, double h, double scale);
@@ -46,104 +47,231 @@ static moonbit_string_t mb(NSString *s) {
   return out;
 }
 
-static AVAssetWriter *writer;
-static AVAssetWriterInput *input;
-static AVAssetWriterInputPixelBufferAdaptor *adaptor;
-// Write beside the destination and replace it only after the whole run succeeds. A failed take must not destroy the
-// previous good one or leave a partial video where the caller expects the finished film.
+// Bounded per-step timeout (seconds) so a stalled VideoToolbox / XPC encoder can never wedge the caller forever.
+static const int64_t film_step_timeout_s = 20;
+
+@interface FilmSession : NSObject {
+@public
+  atomic_int _abandoned;
+}
+@property(nonatomic, strong) dispatch_queue_t q;
+@property(nonatomic, strong) AVAssetWriter *writer;
+@property(nonatomic, strong) AVAssetWriterInput *input;
+@property(nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor *adaptor;
+@property(nonatomic, strong) NSURL *destination;
+@property(nonatomic, strong) NSURL *temporary;
+@property(nonatomic, assign) int32_t w;
+@property(nonatomic, assign) int32_t h;
+@property(nonatomic, assign) int32_t fps;
+@property(nonatomic, assign) int p3;
+@property(nonatomic, assign) int frame_p3;
+@property(nonatomic, assign) int fresh;
+@property(nonatomic, assign) int32_t last_k;
+@property(nonatomic, assign) CVPixelBufferRef shown;
+@end
+
+@implementation FilmSession
+- (void)dealloc {
+  if (_shown) {
+    CVPixelBufferRelease(_shown);
+    _shown = NULL;
+  }
+}
+@end
+
+// Active writer session (only touched on caller thread; all AVFoundation calls run exclusively on `s.q`).
+static FilmSession *cur_film;
+// Published/discarded paths for the most recent opened take (caller-thread owned, decoupled from abandoned sessions).
 static NSURL *film_destination;
 static NSURL *film_temporary;
-// the picture drawn last, what the next frames written are
-static CVPixelBufferRef shown;
-static int32_t film_w, film_h, film_fps;
-static int film_fresh;
-static int film_p3;
-static int film_frame_p3;
-static int32_t film_last_k = -1;
 
-// How long the writer may take to want the next frame, or to finish (s): what it has not done by then failed.
-static const double writer_most = 60;
+static void film_schedule_abandon_cleanup(FilmSession *s) {
+  if (!s) return;
+  atomic_store(&s->_abandoned, 1);
+  if (s.temporary) {
+    [[NSFileManager defaultManager] removeItemAtURL:s.temporary error:nil];
+  }
+  dispatch_queue_t q = s.q;
+  if (!q) return;
+  dispatch_async(q, ^{
+    @autoreleasepool {
+      if (s.writer) {
+        if (s.writer.status == AVAssetWriterStatusWriting) {
+          [s.writer cancelWriting];
+        }
+      }
+      if (s.shown) {
+        CVPixelBufferRelease(s.shown);
+        s.shown = NULL;
+      }
+      s.adaptor = nil;
+      s.input = nil;
+      s.writer = nil;
+      if (s.temporary) {
+        [[NSFileManager defaultManager] removeItemAtURL:s.temporary error:nil];
+      }
+    }
+  });
+}
 
-// A writer that could not be opened must not leave its temporary file or state behind.
-static void mbf_discard_open(void) {
+// Run `work` on `s.q`, waiting at most `film_step_timeout_s` seconds.
+// On timeout, marks `s` abandoned, clears `cur_film`, removes any temp file, and never touches `s.writer` again
+// from the caller thread (not even `.status` or `.error`). The queued cleanup block cancels and drops references
+// once the blocked system call returns.
+static int film_run_step(FilmSession *s, const char *step, void (^work)(void)) {
+  if (!s || !s.q || atomic_load(&s->_abandoned)) return 0;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  dispatch_async(s.q, ^{
+    @autoreleasepool {
+      if (!atomic_load(&s->_abandoned)) {
+        work();
+      }
+      dispatch_semaphore_signal(done);
+    }
+  });
+  long late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, film_step_timeout_s * NSEC_PER_SEC));
+  if (!late) return 1;
+  fprintf(stderr, "film: writer timed out after %llds in %s\n", (long long)film_step_timeout_s, step);
+  if (cur_film == s) cur_film = nil;
+  if (film_temporary && s.temporary && [film_temporary isEqual:s.temporary]) {
+    film_temporary = nil;
+    film_destination = nil;
+  }
+  film_schedule_abandon_cleanup(s);
+  return 0;
+}
+
+// Cancel and discard `s` on its own queue with bounded wait; clears `cur_film` and caller-owned temp paths.
+static int32_t film_cancel_session(FilmSession *s) {
   mb_render_set_fixed_dt(0.0);
-  if (writer.status == AVAssetWriterStatusWriting) [writer cancelWriting];
-  if (film_temporary) [[NSFileManager defaultManager] removeItemAtURL:film_temporary error:nil];
-  writer = nil;
-  input = nil;
-  adaptor = nil;
+  if (cur_film == s) cur_film = nil;
+  NSURL *tmp = film_temporary;
   film_temporary = nil;
   film_destination = nil;
-  film_fresh = 0;
-  film_p3 = 0;
-  film_frame_p3 = 0;
-  film_last_k = -1;
+  if (s) {
+    if (!tmp) tmp = s.temporary;
+    if (!film_run_step(s, "cancel", ^{
+          if (s.writer && s.writer.status == AVAssetWriterStatusWriting) {
+            [s.writer cancelWriting];
+          }
+          if (s.shown) {
+            CVPixelBufferRelease(s.shown);
+            s.shown = NULL;
+          }
+          s.adaptor = nil;
+          s.input = nil;
+          s.writer = nil;
+          if (s.temporary) {
+            [[NSFileManager defaultManager] removeItemAtURL:s.temporary error:nil];
+          }
+        })) {
+      return 0;
+    }
+  }
+  if (tmp) [[NSFileManager defaultManager] removeItemAtURL:tmp error:nil];
+  return 1;
+}
+
+int32_t mbf_cancel(void) {
+  @autoreleasepool {
+    return film_cancel_session(cur_film);
+  }
 }
 
 // A film begun for `path`, `w` × `h` pixels (to even numbers, as H.264's 4:2:0 has them),
-// `fps` frames a second: 1, or 0 with what went wrong said. (mbf_open_path: the same, the path an NSString; mbf_open, below, takes the app's
-// UTF-16 string and calls it)
+// `fps` frames a second: 1, or 0 with what went wrong said.
 int32_t mbf_open_path(NSString *path, int32_t w, int32_t h, int32_t fps) {
   @autoreleasepool {
+    if (cur_film) {
+      film_cancel_session(cur_film);
+    }
+    if (film_temporary) {
+      [[NSFileManager defaultManager] removeItemAtURL:film_temporary error:nil];
+      film_temporary = nil;
+      film_destination = nil;
+    }
     NSURL *url = [NSURL fileURLWithPath:path];
-    film_destination = url;
     NSString *temporary = [NSString stringWithFormat:@".%@.%@.tmp.mp4", url.lastPathComponent, NSUUID.UUID.UUIDString];
-    film_temporary = [[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:temporary];
-    NSError *err = nil;
-    writer = [[AVAssetWriter alloc] initWithURL:film_temporary fileType:AVFileTypeMPEG4 error:&err];
-    if (!writer) {
-      fprintf(stderr, "film: %s\n", err.localizedDescription.UTF8String);
-      mbf_discard_open();
+    NSURL *tmp_url = [[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:temporary];
+    FilmSession *s = [[FilmSession alloc] init];
+    atomic_init(&s->_abandoned, 0);
+    s.q = dispatch_queue_create("invar.film.writer", DISPATCH_QUEUE_SERIAL);
+    s.destination = url;
+    s.temporary = tmp_url;
+    s.w = w & ~1;
+    s.h = h & ~1;
+    s.fps = fps;
+    s.p3 = mb_render_color_gamut_requested() ? 1 : 0;
+    s.frame_p3 = s.p3;
+    s.fresh = 0;
+    s.last_k = -1;
+    cur_film = s;
+    film_destination = url;
+    film_temporary = tmp_url;
+
+    __block int opened = 0;
+    __block NSString *open_err = nil;
+    int ran = film_run_step(s, "open/startWriting", ^{
+      NSError *err = nil;
+      AVAssetWriter *wr = [[AVAssetWriter alloc] initWithURL:s.temporary fileType:AVFileTypeMPEG4 error:&err];
+      if (!wr) {
+        open_err = err ? [err.localizedDescription copy] : @"could not create writer";
+        return;
+      }
+      // (the renderer's pixels as a screen's: BT.709 by default, or Display P3 when wide-gamut film is requested)
+      NSDictionary *color = @{
+        AVVideoColorPrimariesKey : s.p3 ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
+      };
+      NSDictionary *settings = @{
+        AVVideoCodecKey : AVVideoCodecTypeH264,
+        AVVideoWidthKey : @(s.w),
+        AVVideoHeightKey : @(s.h),
+        AVVideoColorPropertiesKey : color,
+        AVVideoCompressionPropertiesKey : @{
+          AVVideoAverageBitRateKey : @(s.w * s.h * 6),
+          AVVideoProfileLevelKey : AVVideoProfileLevelH264HighAutoLevel,
+          AVVideoMaxKeyFrameIntervalKey : @(s.fps),
+          AVVideoAllowFrameReorderingKey : @NO,
+        },
+      };
+      AVAssetWriterInput *inp = [AVAssetWriterInput assetWriterInputWithMediaType:MB_MEDIA_VIDEO outputSettings:settings];
+      inp.expectsMediaDataInRealTime = NO;
+      NSDictionary *px = @{
+        (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+        (id)kCVPixelBufferWidthKey : @(s.w),
+        (id)kCVPixelBufferHeightKey : @(s.h),
+      };
+      AVAssetWriterInputPixelBufferAdaptor *adp =
+          [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:inp
+                                                                           sourcePixelBufferAttributes:px];
+      s.writer = wr;
+      s.input = inp;
+      s.adaptor = adp;
+      if (![wr canAddInput:inp]) {
+        open_err = [NSString stringWithFormat:@"the writer takes no H.264 of %d x %d", s.w, s.h];
+        return;
+      }
+      [wr addInput:inp];
+      if (![wr startWriting]) {
+        open_err = wr.error ? [wr.error.localizedDescription copy] : @"startWriting failed";
+        return;
+      }
+      [wr startSessionAtSourceTime:kCMTimeZero];
+      opened = 1;
+    });
+    if (!ran) {
+      mb_render_set_fixed_dt(0.0);
       return 0;
     }
-    film_w = w & ~1;
-    film_h = h & ~1;
-    film_fps = fps;
-    film_p3 = mb_render_color_gamut_requested() ? 1 : 0;
-    film_frame_p3 = film_p3;
-    // (the renderer's pixels as a screen's: BT.709 by default, or Display P3 when wide-gamut film is requested)
-    NSDictionary *color = @{
-      AVVideoColorPrimariesKey : film_p3 ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_709_2,
-      AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
-      AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
-    };
-    NSDictionary *settings = @{
-      AVVideoCodecKey : AVVideoCodecTypeH264,
-      AVVideoWidthKey : @(film_w),
-      AVVideoHeightKey : @(film_h),
-      AVVideoColorPropertiesKey : color,
-      AVVideoCompressionPropertiesKey : @{
-        AVVideoAverageBitRateKey : @(film_w * film_h * 6),
-        AVVideoProfileLevelKey : AVVideoProfileLevelH264HighAutoLevel,
-        AVVideoMaxKeyFrameIntervalKey : @(fps),
-        AVVideoAllowFrameReorderingKey : @NO,
-      },
-    };
-    input = [AVAssetWriterInput assetWriterInputWithMediaType:MB_MEDIA_VIDEO outputSettings:settings];
-    input.expectsMediaDataInRealTime = NO;
-    NSDictionary *px = @{
-      (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-      (id)kCVPixelBufferWidthKey : @(film_w),
-      (id)kCVPixelBufferHeightKey : @(film_h),
-    };
-    adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input
-                                                                               sourcePixelBufferAttributes:px];
-    if (![writer canAddInput:input]) {
-      fprintf(stderr, "film: the writer takes no H.264 of %d x %d\n", film_w, film_h);
-      mbf_discard_open();
+    if (!opened) {
+      fprintf(stderr, "film: %s\n", (open_err ?: @"open failed").UTF8String);
+      film_cancel_session(s);
       return 0;
     }
-    [writer addInput:input];
-    if (![writer startWriting]) {
-      fprintf(stderr, "film: %s\n", writer.error.localizedDescription.UTF8String);
-      mbf_discard_open();
-      return 0;
-    }
-    [writer startSessionAtSourceTime:kCMTimeZero];
     mb_render_set_fixed_dt(fps > 0 ? 1.0 / (double)fps : 0.0);
     mb_render_adaptive_reset();
-    film_fresh = 0;
-    film_last_k = -1;
     return 1;
   }
 }
@@ -169,11 +297,14 @@ int32_t mbf_finish(int32_t publish) {
   }
 }
 
-static int film_set_shown_px(uint8_t *px, int w, int h, int px_p3) {
+// Runs exclusively on `s.q`. Takes ownership of `px` (frees it).
+static int film_set_shown_px_on_q(FilmSession *s, uint8_t *px, int w, int h, int px_p3) {
   if (!px) return 0;
   CVPixelBufferRef pb = NULL;
-  if (adaptor.pixelBufferPool) CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pb);
-  if (!pb) CVPixelBufferCreate(NULL, film_w, film_h, kCVPixelFormatType_32BGRA, NULL, &pb);
+  if (s.adaptor && s.adaptor.pixelBufferPool) {
+    CVPixelBufferPoolCreatePixelBuffer(NULL, s.adaptor.pixelBufferPool, &pb);
+  }
+  if (!pb) CVPixelBufferCreate(NULL, s.w, s.h, kCVPixelFormatType_32BGRA, NULL, &pb);
   if (!pb) {
     free(px);
     return 0;
@@ -181,13 +312,13 @@ static int film_set_shown_px(uint8_t *px, int w, int h, int px_p3) {
   CVPixelBufferLockBaseAddress(pb, 0);
   uint8_t *dst = CVPixelBufferGetBaseAddress(pb);
   size_t bpr = CVPixelBufferGetBytesPerRow(pb);
-  int rows = film_h < h ? film_h : h, cols = film_w < w ? film_w : w;
+  int rows = s.h < h ? s.h : h, cols = s.w < w ? s.w : w;
   int ok_copy = 1;
-  if (px_p3 == film_p3) {
+  if (px_p3 == s.p3) {
     for (int y = 0; y < rows; y++) memcpy(dst + (size_t)y * bpr, px + (size_t)y * w * 4, (size_t)cols * 4);
   } else {
     CGColorSpaceRef src_cs = CGColorSpaceCreateWithName(px_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
-    CGColorSpaceRef dst_cs = CGColorSpaceCreateWithName(film_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+    CGColorSpaceRef dst_cs = CGColorSpaceCreateWithName(s.p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
     CGBitmapInfo info = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
     CGContextRef src_ctx =
         src_cs ? CGBitmapContextCreate(px, (size_t)w, (size_t)h, 8, (size_t)w * 4, src_cs, info) : NULL;
@@ -197,11 +328,11 @@ static int film_set_shown_px(uint8_t *px, int w, int h, int px_p3) {
       draw_img = CGImageCreateWithImageInRect(src_img, CGRectMake(0, 0, cols, rows));
     }
     CGContextRef dst_ctx =
-        dst_cs ? CGBitmapContextCreate(dst, (size_t)film_w, (size_t)film_h, 8, bpr, dst_cs, info) : NULL;
+        dst_cs ? CGBitmapContextCreate(dst, (size_t)s.w, (size_t)s.h, 8, bpr, dst_cs, info) : NULL;
     if (dst_ctx && draw_img) {
-      if (cols != film_w || rows != film_h) memset(dst, 0, (size_t)film_h * bpr);
+      if (cols != s.w || rows != s.h) memset(dst, 0, (size_t)s.h * bpr);
       CGContextSetBlendMode(dst_ctx, kCGBlendModeCopy);
-      CGContextDrawImage(dst_ctx, CGRectMake(0, film_h - rows, cols, rows), draw_img);
+      CGContextDrawImage(dst_ctx, CGRectMake(0, s.h - rows, cols, rows), draw_img);
     } else {
       ok_copy = 0;
     }
@@ -218,48 +349,98 @@ static int film_set_shown_px(uint8_t *px, int w, int h, int px_p3) {
     free(px);
     return 0;
   }
-  if (film_p3) {
+  if (s.p3) {
     CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65,
                           kCVAttachmentMode_ShouldPropagate);
     CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
                           kCVAttachmentMode_ShouldPropagate);
   }
   free(px);
-  if (shown) CVPixelBufferRelease(shown);
-  shown = pb;
+  if (s.shown) CVPixelBufferRelease(s.shown);
+  s.shown = pb;
   return 1;
 }
 
-static int film_append_at(int32_t k) {
-  // (the writer takes frames as its encoder has room: told on its own queue)
-  double waited = 0;
-  while (!input.readyForMoreMediaData && writer.status == AVAssetWriterStatusWriting && waited < writer_most) {
-    usleep(1000);
-    waited += 0.001;
-  }
-  if (!input.readyForMoreMediaData) {
-    fprintf(stderr, "film: frame %d: the writer took no more (%s)\n", k,
-            writer.error ? writer.error.localizedDescription.UTF8String : "no word why");
+static int film_set_shown_px(FilmSession *s, uint8_t *px, int w, int h, int px_p3) {
+  if (!s || !s.q || atomic_load(&s->_abandoned) || !px) {
+    free(px);
     return 0;
   }
-  if (![adaptor appendPixelBuffer:shown withPresentationTime:CMTimeMake(k, film_fps)]) {
-    fprintf(stderr, "film: frame %d: %s\n", k, writer.error.localizedDescription.UTF8String);
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block int ok = 0;
+  uint8_t *owned_px = px;
+  dispatch_async(s.q, ^{
+    @autoreleasepool {
+      if (!atomic_load(&s->_abandoned)) {
+        ok = film_set_shown_px_on_q(s, owned_px, w, h, px_p3);
+      } else {
+        free(owned_px);
+      }
+      dispatch_semaphore_signal(done);
+    }
+  });
+  long late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, film_step_timeout_s * NSEC_PER_SEC));
+  if (!late) return ok;
+  fprintf(stderr, "film: writer timed out after %llds in draw/pixelBuffer\n", (long long)film_step_timeout_s);
+  if (cur_film == s) cur_film = nil;
+  if (film_temporary && s.temporary && [film_temporary isEqual:s.temporary]) {
+    film_temporary = nil;
+    film_destination = nil;
+  }
+  film_schedule_abandon_cleanup(s);
+  mb_render_set_fixed_dt(0.0);
+  return 0;
+}
+
+static int film_append_at(FilmSession *s, int32_t k) {
+  if (!s) return 0;
+  __block int ok = 0;
+  __block NSString *err_msg = nil;
+  int ran = film_run_step(s, "append", ^{
+    if (!s.writer || !s.input || !s.adaptor || !s.shown) {
+      err_msg = @"writer not ready";
+      return;
+    }
+    double waited = 0;
+    const double max_wait = (double)(film_step_timeout_s > 2 ? film_step_timeout_s - 2 : film_step_timeout_s);
+    while (!s.input.readyForMoreMediaData && s.writer.status == AVAssetWriterStatusWriting &&
+           !atomic_load(&s->_abandoned) && waited < max_wait) {
+      usleep(1000);
+      waited += 0.001;
+    }
+    if (atomic_load(&s->_abandoned)) return;
+    if (!s.input.readyForMoreMediaData) {
+      err_msg = s.writer.error ? [s.writer.error.localizedDescription copy] : @"the writer took no more";
+      return;
+    }
+    if (![s.adaptor appendPixelBuffer:s.shown withPresentationTime:CMTimeMake(k, s.fps)]) {
+      err_msg = s.writer.error ? [s.writer.error.localizedDescription copy] : @"appendPixelBuffer failed";
+      return;
+    }
+    ok = 1;
+  });
+  if (!ran) {
+    mb_render_set_fixed_dt(0.0);
     return 0;
   }
-  return 1;
+  if (!ok) {
+    fprintf(stderr, "film: frame %d: %s\n", k, (err_msg ?: @"no word why").UTF8String);
+  }
+  return ok;
 }
 
 // The instances drawn offscreen and read back into a picture of the film's (the picture the next frames written
 // are): 1, or 0 when nothing could be drawn or kept.
 int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b) {
   @autoreleasepool {
-    if (!writer) return 0;
+    FilmSession *s = cur_film;
+    if (!s) return 0;
     int frame_p3 = mb_render_color_gamut_requested() ? 1 : 0;
-    film_frame_p3 = frame_p3;
+    s.frame_p3 = frame_p3;
     int w = 0, h = 0;
     uint8_t *px = mb_render_read(inst, count, r, g, b, &w, &h);
-    if (!film_set_shown_px(px, w, h, frame_p3)) return 0;
-    film_fresh = 1;
+    if (!film_set_shown_px(s, px, w, h, frame_p3)) return 0;
+    s.fresh = 1;
     return 1;
   }
 }
@@ -267,25 +448,26 @@ int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b)
 // The picture drawn last written as frame `k` (k / fps s in): 1, or 0 with what went wrong said.
 int32_t mbf_put(int32_t k) {
   @autoreleasepool {
-    if (!writer || !shown) return 0;
-    if (film_last_k >= 0 && k > film_last_k + 1 && mb_render_adaptive_settling()) {
-      for (int32_t j = film_last_k + 1; j < k && mb_render_adaptive_settling(); j++) {
-        mb_render_set_offscreen_gamut(film_frame_p3);
+    FilmSession *s = cur_film;
+    if (!s) return 0;
+    if (s.last_k >= 0 && k > s.last_k + 1 && mb_render_adaptive_settling()) {
+      for (int32_t j = s.last_k + 1; j < k && mb_render_adaptive_settling(); j++) {
+        mb_render_set_offscreen_gamut(s.frame_p3);
         int w = 0, h = 0;
         uint8_t *px = mb_render_read_step(&w, &h);
-        if (!film_set_shown_px(px, w, h, film_frame_p3)) return 0;
-        if (!film_append_at(j)) return 0;
+        if (!film_set_shown_px(s, px, w, h, s.frame_p3)) return 0;
+        if (!film_append_at(s, j)) return 0;
       }
     }
-    if (!film_fresh && mb_render_adaptive_settling()) {
-      mb_render_set_offscreen_gamut(film_frame_p3);
+    if (!s.fresh && mb_render_adaptive_settling()) {
+      mb_render_set_offscreen_gamut(s.frame_p3);
       int w = 0, h = 0;
       uint8_t *px = mb_render_read_step(&w, &h);
-      if (!film_set_shown_px(px, w, h, film_frame_p3)) return 0;
+      if (!film_set_shown_px(s, px, w, h, s.frame_p3)) return 0;
     }
-    film_fresh = 0;
-    if (!film_append_at(k)) return 0;
-    film_last_k = k;
+    s.fresh = 0;
+    if (!film_append_at(s, k)) return 0;
+    s.last_k = k;
     return 1;
   }
 }
@@ -293,41 +475,83 @@ int32_t mbf_put(int32_t k) {
 // The film ended after `frames` frames and written out whole: 1, or 0 with what went wrong said.
 int32_t mbf_close(int32_t frames) {
   @autoreleasepool {
+    FilmSession *s = cur_film;
     int ok_tail = 1;
-    if (writer && shown && film_last_k >= 0 && film_last_k + 1 < frames && mb_render_adaptive_settling()) {
-      for (int32_t j = film_last_k + 1; j < frames && mb_render_adaptive_settling(); j++) {
-        mb_render_set_offscreen_gamut(film_frame_p3);
+    if (s && s.last_k >= 0 && s.last_k + 1 < frames && mb_render_adaptive_settling()) {
+      for (int32_t j = s.last_k + 1; j < frames && mb_render_adaptive_settling(); j++) {
+        mb_render_set_offscreen_gamut(s.frame_p3);
         int w = 0, h = 0;
         uint8_t *px = mb_render_read_step(&w, &h);
-        if (!film_set_shown_px(px, w, h, film_frame_p3) || !film_append_at(j)) {
+        if (!film_set_shown_px(s, px, w, h, s.frame_p3) || !film_append_at(s, j)) {
           ok_tail = 0;
           break;
         }
-        film_last_k = j;
+        s.last_k = j;
+        if (cur_film != s) {
+          ok_tail = 0;
+          break;
+        }
       }
     }
     mb_render_set_fixed_dt(0.0);
-    if (!writer) return 0;
-    [input markAsFinished];
-    [writer endSessionAtSourceTime:CMTimeMake(frames, film_fps)];
+    if (!s || cur_film != s) return 0;
+    cur_film = nil;
+
+    if (!film_run_step(s, "close/endSession", ^{
+          if (s.input) [s.input markAsFinished];
+          if (s.writer) [s.writer endSessionAtSourceTime:CMTimeMake(frames, s.fps)];
+        })) {
+      return 0;
+    }
+
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [writer finishWritingWithCompletionHandler:^{
-      dispatch_semaphore_signal(done);
-    }];
-    long late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(writer_most * NSEC_PER_SEC)));
-    int ok = ok_tail && !late && writer.status == AVAssetWriterStatusCompleted;
-    if (!ok)
-      fprintf(stderr, "film: not written out (%s)\n",
-              writer.error ? writer.error.localizedDescription.UTF8String : "the writer took too long");
-    if (shown) CVPixelBufferRelease(shown);
-    shown = NULL;
-    writer = nil;
-    input = nil;
-    adaptor = nil;
-    film_fresh = 0;
-    film_p3 = 0;
-    film_frame_p3 = 0;
-    film_last_k = -1;
+    __block BOOL finished_ok = NO;
+    __block NSString *err_desc = nil;
+    dispatch_async(s.q, ^{
+      @autoreleasepool {
+        AVAssetWriter *wr = s.writer;
+        if (atomic_load(&s->_abandoned) || !wr) {
+          dispatch_semaphore_signal(done);
+          return;
+        }
+        [wr finishWritingWithCompletionHandler:^{
+          @autoreleasepool {
+            if (!atomic_load(&s->_abandoned)) {
+              finished_ok = (wr.status == AVAssetWriterStatusCompleted);
+              if (!finished_ok) {
+                err_desc = wr.error ? [wr.error.localizedDescription copy] : nil;
+              }
+            }
+            dispatch_semaphore_signal(done);
+          }
+        }];
+      }
+    });
+    long late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, film_step_timeout_s * NSEC_PER_SEC));
+    if (late) {
+      fprintf(stderr, "film: writer timed out after %llds in close/finishWriting\n", (long long)film_step_timeout_s);
+      if (film_temporary && s.temporary && [film_temporary isEqual:s.temporary]) {
+        film_temporary = nil;
+        film_destination = nil;
+      }
+      film_schedule_abandon_cleanup(s);
+      return 0;
+    }
+
+    int ok = ok_tail && finished_ok;
+    if (!ok) {
+      fprintf(stderr, "film: not written out (%s)\n", (err_desc ?: @"finishWriting failed").UTF8String);
+    }
+    // Release encoder objects cleanly on `s.q` with bounded wait.
+    film_run_step(s, "close/release", ^{
+      if (s.shown) {
+        CVPixelBufferRelease(s.shown);
+        s.shown = NULL;
+      }
+      s.adaptor = nil;
+      s.input = nil;
+      s.writer = nil;
+    });
     return ok;
   }
 }
@@ -472,6 +696,49 @@ int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, 
     if (ok && rename(temp_path, destination.fileSystemRepresentation) != 0) ok = 0;
     if (!ok) [[NSFileManager defaultManager] removeItemAtURL:temporary error:nil];
     return ok;
+  }
+}
+
+// Draw `inst` offscreen and write straight RGBA8 pixels (rows from the top) into `out`.
+// When `transparent` is non-zero, clears to (0, 0, 0, 0) and unpremultiplies alpha identically to
+// `mb_png_write_bgra_fast`; otherwise `mb_render_read_snapshot_inst` flattens opaque frames to alpha 255.
+int32_t mbf_read_rgba_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
+                           uint8_t *out, int32_t out_len) {
+  if (!out || out_len < 0 || count < 0 || (count > 0 && !inst)) return 0;
+  @autoreleasepool {
+    int w = 0, h = 0;
+    uint8_t *px = mb_render_read_snapshot_inst(inst, count, r, g, b, transparent != 0, &w, &h);
+    if (!px || w <= 0 || h <= 0) {
+      free(px);
+      return 0;
+    }
+    size_t n_px = (size_t)w * (size_t)h;
+    if ((size_t)w > SIZE_MAX / 4u / (size_t)h || n_px > (size_t)out_len / 4u) {
+      free(px);
+      return 0;
+    }
+    for (size_t i = 0, end = n_px * 4u; i < end; i += 4u) {
+      unsigned bb = px[i + 0], gg = px[i + 1], rr = px[i + 2], a = transparent ? px[i + 3] : 255u;
+      if (a == 255u) {
+        out[i + 0] = (uint8_t)rr;
+        out[i + 1] = (uint8_t)gg;
+        out[i + 2] = (uint8_t)bb;
+        out[i + 3] = 255u;
+      } else if (a == 0u) {
+        out[i + 0] = out[i + 1] = out[i + 2] = out[i + 3] = 0u;
+      } else {
+        unsigned half = a >> 1;
+        unsigned ur = (rr * 255u + half) / a;
+        unsigned ug = (gg * 255u + half) / a;
+        unsigned ub = (bb * 255u + half) / a;
+        out[i + 0] = (uint8_t)(ur > 255u ? 255u : ur);
+        out[i + 1] = (uint8_t)(ug > 255u ? 255u : ug);
+        out[i + 2] = (uint8_t)(ub > 255u ? 255u : ub);
+        out[i + 3] = (uint8_t)a;
+      }
+    }
+    free(px);
+    return 1;
   }
 }
 
