@@ -4590,13 +4590,44 @@ pub fn Tree::bindings_held(self : Tree) -> Int {
   self.bindings
 }
 
+// A read can renew the watch without committing a change. Compare it with what the callback has
+// received, even if another read followed a different path through the signals in the meantime.
 struct StructuredVal[T] {
-  mut last : Option[T]
-  mut changes : Int
+  mut shown : Option[T]
+  mut shown_change : Int
+  mut pending : Option[T]
+}
+
+///|
+fn StructuredVal::read[T](self : StructuredVal[T], v : T, same : Bool) -> Int {
+  if same {
+    self.pending = Option::None
+    return self.shown_change
+  }
+  let next = self.shown_change + 1
+  if self.shown is Option::None {
+    // The first read establishes the starting value even when the callback skips it (at_start=false).
+    self.shown = Some(v)
+    self.shown_change = next
+  } else {
+    self.pending = Some(v)
+  }
+  next
+}
+
+///|
+/// Commit before calling out. A change made inside the callback can commit a newer value of its own.
+fn StructuredVal::commit[T](self : StructuredVal[T], change : Int) -> T {
+  if self.pending is Some(_) {
+    self.shown = self.pending
+    self.pending = Option::None
+    self.shown_change = change
+  }
+  collections::opt_unwrap(self.shown)
 }
 
 // A structure's binding (Tree::structured_by) in one 80 B slab (seven words): what it reads and does and the tree it is
-// of kept here, its four yes/no states in one word, so the one callback it hangs on its watch captures this alone. Its
+// of kept here, its yes/no states in one word, so the one callback it hangs on its watch captures this alone. Its
 // watch bare (`signals::Watch::none()` once stopped: no Option boxed); the node of a View::reacts it does `then` as
 // (`react_at`, -1 for none, and `react_gen`) packed beside `flags` and `last`, so no closure wraps `then` for it.
 struct StructuredState {
@@ -4607,7 +4638,8 @@ struct StructuredState {
   mut moved : Array[TransitionScope]
   // low half: last (what `read` came out as last); high half: react_gen
   mut last_gen : Int64
-  // low half: flags (bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws, bit 4 in_window); high half: react_at
+  // low half: flags (bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws, bit 4 in_window, bit 5 doing, bit 6
+  // answered); high half: react_at
   mut flags_at : Int64
 }
 
@@ -4622,6 +4654,12 @@ let structured_draws : Int = 8
 // (a structure of the tree's own (what shows, which is picked, which rows: View::show, pick, each): what it makes made
 // in the window its tree is drawn in, a change told in another window's frame or with another window in place)
 let structured_in_window : Int = 16
+
+// (its `then` under way: what that makes may tell it anew before it is done)
+let structured_doing : Int = 32
+
+// (told so by an answer: its next change that answer's still, StructuredState::settle)
+let structured_answered : Int = 64
 
 /// What a stopped structure reads and does in place of its own (nothing of what it was given held once stopped).
 fn structured_read_none() -> Int {
@@ -4676,24 +4714,26 @@ fn StructuredState::react_gen(self : StructuredState) -> Int {
 /// View::reacts as that node's, as View::reacts would wrap it (in the window acted in, owned by its node's scope, held
 /// as its answer where one is): no closure made per reaction for it.
 fn StructuredState::invoke_then(self : StructuredState, then : (Int) -> Unit, v : Int) -> Unit {
-  let at = self.react_at()
-  if at < 0 {
+  let doing_was = self.flag(structured_doing)
+  self.set_flag(structured_doing, true)
+  if self.react_at() < 0 {
     // (a structure's (structured_in_window): in the window its tree is drawn in, as View::reacts' below, a change told
     // in another window's frame making what it makes in its own, not in the one it was told in; a prop's, bare)
-    if (self.flags() & structured_in_window) != 0 {
+    if self.flag(structured_in_window) {
       run_in_window_action_hook(fn() { then(v) })
     } else {
       then(v)
     }
-    return
-  }
-  // (each closure capturing `self` for its tree and node, not each of them: as small as the wrapper's were)
-  let st = self
-  run_in_window_action_hook(fn() {
-    View::{ tree: st.tree, at: st.react_at(), gen: st.react_gen() }.owning(fn() {
-      st.tree.with_answer_held(st.react_at(), fn() { then(v) })
+  } else {
+    // (each closure capturing `self` for its tree and node, not each of them: as small as the wrapper's were)
+    let st = self
+    run_in_window_action_hook(fn() {
+      View::{ tree: st.tree, at: st.react_at(), gen: st.react_gen() }.owning(fn() {
+        st.tree.with_answer_held(st.react_at(), fn() { then(v) })
+      })
     })
-  })
+  }
+  self.set_flag(structured_doing, doing_was)
 }
 
 ///|
@@ -4716,24 +4756,17 @@ fn Tree::structured[T : Eq](
   let at_start = at_start.unwrap_or(true)
   let draws = draws.unwrap_or(true)
 
-  // (its work done once for every type it reads, by the count of the times what it read came out otherwise: each read
-  // compared with the one before here alone, `then` given what was read last, the read that told it, as it is done at
-  // once after it (Tree::structured_by). Compiled as one, not once a type: 385 of them were 15 MB of a program's C)
-  let cell : StructuredVal[T] = StructuredVal::{ last: Option::None, changes: 0 }
+  // (only the value and its comparison depend on T. The watch follows the count of committed changes)
+  let cell : StructuredVal[T] = StructuredVal::{ shown: Option::None, shown_change: 0, pending: Option::None }
   self.structured_by(fn() {
     let v = read()
-    let changed = match cell.last {
-      Some(prev) => !(prev == v)
-      Option::None => true
+    let same = match cell.shown {
+      Some(prev) => prev == v
+      Option::None => false
     }
-    if changed {
-      cell.last = Some(v)
-      cell.changes = cell.changes + 1
-    }
-    cell.changes
-  }, fn(_) {
-    guard cell.last is Some(v) else { return }
-    then(v)
+    cell.read(v, same)
+  }, fn(change) {
+    then(cell.commit(change))
   }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen, in_window=in_window)
 }
 
@@ -4752,8 +4785,27 @@ fn StructuredState::settle(self : StructuredState) -> Unit {
     let prev_room = current_tree_room_ref.v
     current_tree_room_ref.v = tree.room_some()
     let v = w.read(st.read)
-    // (settled as an answer: what it was marked within is done with)
+    // Read the answer even while its own callback is running. This lets the watch mark a later write in the
+    // same batch. Calling the callback here would let a list dispose rows it is still mounting.
     st.moved = empty_transition_scopes
+    if st.flag(structured_doing) {
+      let before = st.last()
+      if v == before {
+        st.set_flag(structured_answered, false)
+      } else if !st.flag(structured_answered) {
+        st.set_flag(structured_answered, true)
+        signals::after_flush(fn() {
+          // An ordinary change consumes the pending answer, even when the value comes back to the one
+          // shown. A mark alone need not change anything (a computed key can stay the same).
+          if st.flag(structured_answered) && st.last() == before {
+            st.on_changed(true)
+          }
+        })
+      }
+      current_tree_room_ref.v = prev_room
+      return false
+    }
+    st.set_flag(structured_answered, false)
     let out = if !st.flag(structured_has_last) || st.last() != v {
       st.set_flag(structured_has_last, true)
       st.set_last(v)
@@ -4777,7 +4829,7 @@ fn StructuredState::settle(self : StructuredState) -> Unit {
 
 ///|
 /// What its watch does as what it read is told changed (Tree::structured_by).
-fn StructuredState::on_changed(self : StructuredState) -> Unit {
+fn StructuredState::on_changed(self : StructuredState, from_answer : Bool) -> Unit {
   let st = self
   let w = st.watch
   guard st.live() && !w.is_none() else { return }
@@ -4786,8 +4838,10 @@ fn StructuredState::on_changed(self : StructuredState) -> Unit {
   // yet): nothing more made in it. What one made then was held by a node already gone, so never let go, its
   // bindings told on by what outlives the tree (an app's state) and read against nodes that are no more)
   guard !tree.gone else { return }
-  // (told while an answer is: a watch woken from rest tells as it wakes, answering.pion)
-  let quiet = answering_depth.v > 0
+  // (told while an answer is: a watch woken from rest tells as it wakes, answering.pion; or by one inside its own change,
+  // which it waited for: settle)
+  let quiet = answering_depth.v > 0 || from_answer
+  st.set_flag(structured_answered, false)
   // (read and done as of one moment, the change's that told it: what the read works out at the cause's moment is
   // of the same moment the change is committed at)
   tree.at_cause(fn() {
@@ -4887,7 +4941,7 @@ fn Tree::structured_by(
     if marked {
       st.on_marked()
     } else {
-      st.on_changed()
+      st.on_changed(false)
     }
   })
   current_tree_room_ref.v = room_at_make

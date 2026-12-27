@@ -403,10 +403,18 @@ fn lil_later() -> Array[(String, (LilList) -> Unit, (Double) -> Double)] {
 }
 
 ///|
-/// Whether what is done later (lil_later) is asked alone, the list moved by it as it is next laid out, not there and
-/// then: all that a box made by its room may do as it is made (the row that holds it let go of meanwhile is a fault).
-fn lil_asks_alone(later : String) -> Bool {
-  !later.contains("put") && later != "bring gliding" && later != "spring_to"
+/// A box made by its room may put the list too. Exercise each way of doing that in a glide and in a fill for the
+/// middle of a row. And where it must lay out more rows to find its end or to bring another in sight, for each kind
+/// of jump to a row.
+fn lil_in_room(earlier : String, later : String) -> Bool {
+  if earlier == "bring gliding" || earlier == "centre" { return true }
+  match later {
+    "put past its end" | "put, then bring_in_view" =>
+    earlier == "put" || earlier == "bring" || earlier == "bring_sought" || earlier == "bring_in_view"
+    "put" | "put where it is" | "put by a scroll beside it" | "bring_in_view, then put" | "bring gliding" | "spring_to" =>
+    earlier == "bring_in_view gliding"
+    _ => true
+  }
 }
 
 ///|
@@ -415,7 +423,7 @@ test "list ask in its layout: what a row puts or asks stands over what the list 
   for when in ["made", "let go of", "told where it is", "made by its room"] {
     for earlier in lil_earlier() {
       for later in lil_later() {
-        if when == "made by its room" && !lil_asks_alone(later.0) { continue }
+        if when == "made by its room" && !lil_in_room(earlier.0, later.0) { continue }
         let what = "\{earlier.0}, \{when}: \{later.0}"
         let key = if when == "let go of" { earlier.3 } else { earlier.2 }
         let l = lil_list(LilKind::{ ..lil_kind(), by_room: when == "made by its room" })
@@ -460,7 +468,7 @@ test "list ask in its layout: with time for a row or two in each frame" {
   for when in ["made", "let go of", "told where it is", "made by its room"] {
     for earlier in lil_earlier() {
       for later in lil_later() {
-        if when == "made by its room" && !lil_asks_alone(later.0) { continue }
+        if when == "made by its room" && !lil_in_room(earlier.0, later.0) { continue }
         let what = "\{earlier.0}, \{when}: \{later.0}"
         let key = if when == "let go of" { earlier.3 } else { earlier.2 }
         let l = lil_list(LilKind::{ ..lil_kind(), by_room: when == "made by its room" })
@@ -673,9 +681,6 @@ test "list ask in its layout: as a row is taken for another key too" {
   let bad : Array[String] = []
   for earlier in lil_earlier() {
     for later in lil_later() {
-      // (put past its end by the row that comes for another, the sliver of a row at the top of what shows then is not
-      // drawn: reuse's, whatever is asked)
-      if earlier.0 == "a row come for another" && later.0 == "put past its end" { continue }
       let what = "\{earlier.0}: \{later.0}"
       let l = lil_list(LilKind::{ ..lil_kind(), reuses: true })
       let from = signals::ref_new(-1.0)
@@ -1603,9 +1608,11 @@ test "list ask: rows on their ways in are made, and kept, no longer than they sh
   l.does(fn() { transition(fn() { l.comes(3, 700) }) })
   l.frames(2)
   l.once.v = Some(("let go of", 700, fn() { }))
-  l.tree.wheel_at(100.0, 200.0, 0.0, 1500.0, 0, l.now)
+  // (as tall as it is at once then: the list further down by what was not in of it)
+  let there = 1500.0 + 4.0 * 44.0 - l.row_at(3)
+  l.tree.wheel_at(100.0, 200.0, 0.0, 1500.0, 0, l.now - 16.0)
   l.frames(1)
-  debug_assert(l.once.v is Option::None && l.at() == 1500.0, "there still, the list at \{l.at()}")
+  debug_assert(l.once.v is Option::None && (l.at() - there).abs() < 0.001, "there still, the list at \{l.at()}, not \{there}")
   l.tree.dispose()
 }
 

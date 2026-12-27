@@ -414,6 +414,14 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at`, or anything it holds, is being told its room (Tree::in_room): a page's list its rows are filled
+/// in, a box of one of them made by the room it is given (View::by_room), a list in one.
+fn Tree::rooming_in(self : Tree, at : Int) -> Bool {
+  let now = self.rooming
+  now == at || (now >= 0 && self.under_node(now, at))
+}
+
+///|
 /// On the walk that checks room membership, find the first ancestor above
 /// the last cache that still needs clearing. A dirty descendant alone says
 /// nothing about a holder measured again in the same generation.

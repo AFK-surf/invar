@@ -94,6 +94,7 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
 /// in it or was not laid out in it yet.
 fn Tree::start_laid(self : Tree, mark : Int, block : Int) -> Option[Double] {
   guard mark >= 0 && mark < self.nodes.length() && self.nodes[mark].is_live() else { return Option::None }
+  guard self.nodes[mark].flex.laid_out_at() >= 0 else { return Option::None }
   let mut y = 0.0
   let mut i = mark
   while i != block {

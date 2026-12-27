@@ -1,0 +1,294 @@
+import "signals"
+
+// Where a page's list is once its caller has put it (Scroll::put): at that number in that frame, however tall the rows
+// that come to show there are, whatever else the change that puts it does to the list; at its end, put past that. What a
+// later change does over what shows there moves none of it. And what shows of one moved by the hand past rows on their
+// way in.
+
+///|
+/// What is wrong with what a list shows of its rows, each as tall as `tall` says: one that is not right under the one
+/// before it, or room with none in it.
+fn lput_amiss(l : LilList, tall : (Int) -> Double) -> String {
+  let ks = l.keys.untracked()
+  let shows = l.shows()
+  guard shows.length() > 0 else { return "none of its rows" }
+  let mut i = 0
+  while i < ks.length() - 1 && "row-\{ks[i]}" != shows[0].0 { i = i + 1 }
+  let mut y = shows[0].1
+  if y > 0.001 && i > 0 { return "room over \{shows[0].0}" }
+  for s in shows {
+    if i == ks.length() || s.0 != "row-\{ks[i]}" || (s.1 - y).abs() > 0.001 { return "\{s.0} at \{s.1}, not \{y}" }
+    y = y + tall(ks[i])
+    i = i + 1
+  }
+  if y < l.within.untracked() - 0.001 && i < ks.length() { "room under \{shows[shows.length() - 1].0}" } else { "" }
+}
+
+///|
+/// In the change that puts the list, then as it rests. The same with time for just a row or two in each frame.
+fn lput_check(from : Int, to : Double, change : (LilList) -> Unit, follows~ : Bool = false, grows~ : Double = 0.0) -> Unit {
+  for few in [false, true] {
+    let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven, follows })
+    l.place.bring(from)
+    l.settles()
+    let put = fn() {
+      l.does(fn() {
+        change(l)
+        l.sc.put(to)
+      })
+    }
+    if few {
+      l.few_a_frame(first=put)
+    } else {
+      put()
+      l.frames(1)
+    }
+    for rest in [false, true] {
+      if rest { l.settles() }
+      let (at, most) = (l.at(), l.sc.most())
+      let amiss = lput_amiss(l, lil_uneven)
+      let want = dmin(to + grows, most)
+      debug_assert(at == want && amiss == "", "from row \{from}, put \{to}, few \{few}, at rest \{rest}: at \{at} of \{most}, not \{want}; \{amiss}")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list put: at its number among rows as tall as they come out there, at its end put past that" {
+  // (up past unmeasured rows to its head, or just short of it; and to just over where it was)
+  lput_check(9, 0.0, fn(_) { }, follows=true)
+  lput_check(3, 100.0, fn(_) { }, follows=true)
+  lput_check(40, 1500.5, fn(_) { })
+  // (in the keys the change leaves it, however far its end comes out; as much further down as its head grows)
+  lput_check(0, 9999.0, fn(l) { l.adds(1000, 1040) })
+  lput_check(20, 0.0, fn(l) { l.comes(0, 700) })
+  lput_check(0, 1500.5, fn(l) { l.loses(10, 14) })
+  lput_check(0, 1500.5, fn(l) { l.head.set(130.0) }, grows=130.0)
+}
+
+///|
+test "list put: what a later change does over it is held by what shows there, all of that made by then or not" {
+  // Put at row 20's top; then, in a change of its own, rows over it come or go, or its head grows: after a frame, in
+  // the same one, or with a frame between that had time for one row of what shows there.
+  let bad : Array[String] = []
+  for between in ["a frame", "none", "a frame with time for one row"] {
+    for with in [("a row comes", 44.0, fn(l : LilList) { l.comes(3, 700) }), ("rows go", -220.0, fn(l : LilList) { l.loses(5, 9) }), ("its head grows", 130.0, fn(l : LilList) { l.head.set(130.0) })] {
+      let l = lil_list(lil_kind())
+      l.does(fn() { l.sc.put(880.0) })
+      match between {
+        "a frame" => l.frames(1)
+        "none" => ()
+        _ => {
+          l.tree.begin_frame_budget(l.now_ms.v + 1.0, fn() { l.now_ms.v })
+          l.frames(1)
+          l.tree.end_frame_budget()
+        }
+      }
+      l.does(fn() { (with.2)(l) })
+      l.frames(1)
+      let (at, y) = (l.at(), l.row_at(20))
+      if at != 880.0 + with.1 || y != 0.0 { bad.push("\{between} between, \{with.0}: at \{at}, row 20 at \{y}") }
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list put: its keys changed by a row it makes there, it shows what that change after it would have it show" {
+  for when in ["made", "made by its room"] {
+    for act in [("a row comes over it", fn(l : LilList) { l.comes(2, 700) }), ("all but a few go", fn(l : LilList) { l.loses(3, 58) }), ("all go", fn(l : LilList) { l.loses(0, 59) })] {
+      let seen : Array[String] = []
+      for in_it in [true, false] {
+        let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven, by_room: when == "made by its room" })
+        l.once.v = Some((when, 24, fn() { if in_it { (act.1)(l) } }))
+        l.does(fn() { l.sc.put(1056.0) })
+        l.frames(1)
+        if !in_it { l.does(fn() { (act.1)(l) }) }
+        l.settles()
+        let shows = l.shows()
+        seen.push(if l.once.v is Some(_) { "never made" } else if shows.is_empty() { "none" } else { "\{l.at()}, \{shows.length()} from \{shows[0].0} at \{shows[0].1}" })
+        l.tree.dispose()
+      }
+      debug_assert(seen[0] == seen[1] && seen[0] != "never made", "row 24 \{when}, \{act.0}: \{seen[0]}, not \{seen[1]}")
+    }
+  }
+}
+
+///|
+test "list put: a reading mark from before its keys changed cannot move where it was put in the new rows" {
+  let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven, reads: true })
+  l.place.bring(5)
+  l.settles()
+  l.does(fn() {
+    l.loses(4, 7)
+    l.grows(8, 130.0)
+    l.sc.put(222.0)
+  })
+  l.frames(1)
+  let at = l.at()
+  l.settles()
+  debug_assert(at == 222.0 && l.at() == at && l.row_at(8) == -50.0, "at \{at}, then \{l.at()}, row 8 at \{l.row_at(8)}")
+  l.tree.dispose()
+}
+
+///|
+test "list put: a tucked header hides a position only while it stays tucked" {
+  let sc = Scroll::list()
+  let kept = signals::signal(true)
+  let keys = liv_keys(60)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.scrolls_window(
+      sc,
+      fn() { keys },
+      fn(row : View, _) { row.height(44.0) },
+      est_by=fn() { 44.0 },
+      at_once=true,
+      head=fn(h : View) {
+        h.box(fn(bar : View) {
+          bar.height(80.0)
+          sc.tucks(bar, fn() { 0.0 }, kept=fn() { kept.get() })
+        })
+      },
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  sc.put(900.0)
+  tree.frame(300.0, 400.0, now=16.0)
+  sc.put(32.0)
+  tree.frame(300.0, 400.0, now=32.0)
+  debug_assert(sc.at(tree) == 80.0, "the header is still tucked")
+  kept.set(false)
+  tree.frame(300.0, 400.0, now=48.0)
+  debug_assert(sc.at(tree) == 32.0, "the requested position is visible again")
+  tree.dispose()
+}
+
+///|
+test "list scrolled by the hand: a reading mark first laid out there adds nothing to the move" {
+  let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven, reads: true })
+  l.place.bring(24)
+  l.settles()
+  let wanted = l.at() - 1100.0
+  l.tree.wheel_at(150.0, 200.0, 0.0, -1100.0, 0, l.now - 8.0) |> ignore
+  l.frames(1)
+  let at = l.at()
+  l.settles()
+  debug_assert(wanted == 10.0 && at == wanted && l.at() == wanted && l.row_at(0) == -wanted, "at \{at}, then \{l.at()}, row 0 at \{l.row_at(0)}")
+  l.tree.dispose()
+}
+
+///|
+test "list scrolled by the hand past rows on their way in: what shows moves by the hand alone" {
+  for wait in [1, 3] {
+    let l = lil_list(LilKind::{ ..lil_kind(), ways: true })
+    l.does(fn() { l.sc.put(1443.0) })
+    l.settles()
+    let was = l.row_at(33)
+    l.does(fn() { transition(fn() { for i in 0..<3 { l.comes(33, 700 + i) } }) })
+    l.frames(wait)
+    // (how much of the three is in, as the wheel turns)
+    let came = l.row_at(33) - was
+    l.tree.wheel_at(150.0, 200.0, 0.0, 500.0, 0, l.now - 16.0) |> ignore
+    l.frames(1)
+    let (y, there) = (l.row_at(44), was + came + 484.0 - 500.0)
+    debug_assert(came > 0.0 && came < 132.0 && (y - there).abs() < 0.001, "\{wait} frames on their way, \{came} of them in: row 44 at \{y}, not \{there}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ways: places counted at one moment must be read again at the next" {
+  let tree = Tree::new(fn(_) { })
+  let ways : Array[(View, Int, Option[Int])] = [(tree.root(), 7, Option::None)]
+  let read : Array[WayRead] = []
+  debug_assert(list_ways_read(read, ways, false, 4.0), "read the row")
+  debug_assert(list_ways_stand(tree, read, ways, false, 4.0), "same row and moment")
+  debug_assert(!list_ways_stand(tree, read, ways, false, 5.0), "the next moment")
+  tree.dispose()
+}
+
+///|
+test "list ask: near its foot as rows come there on their ways, it rests at that foot, by how tall those are at last" {
+  // One comes where a list that follows its foot, far over it, shows its first row there: let go of for that, it is as
+  // tall as it is at once, the list at its foot from that frame. One at the foot of a list there already that follows
+  // none: it goes down with it.
+  let asks : Array[(String, (LilList) -> Unit)] = [
+    ("its foot", fn(l) { l.place.to_end(glide=false) }),
+    ("its foot, gliding", fn(l) { l.place.to_end() }),
+    ("its last row", fn(l) { l.place.bring(59) }),
+    ("its last row in the middle", fn(l) { l.place.centre(59) }),
+  ]
+  for follows in [true, false] {
+    for ask in asks {
+      let l = lil_list(LilKind::{ ..lil_kind(), follows, ways: true })
+      l.does(fn() { l.sc.put(if follows { 1443.0 } else { lil_foot }) })
+      l.settles()
+      l.does(fn() {
+        transition(fn() {
+          l.comes(if follows { 40 } else { 56 }, 700)
+          (ask.1)(l)
+        })
+      })
+      l.frames(1)
+      let (at, foot) = (l.at(), lil_foot + 44.0)
+      l.settles()
+      debug_assert(l.at() == foot && l.row_at(59) == 356.0 && (at == foot || !follows), "\{ask.0}, following its foot \{follows}: at \{at}, then \{l.at()}, not \{foot}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask: a list that follows no foot stays put when another row comes after its glide is done" {
+  let l = lil_list(LilKind::{ ..lil_kind(), ways: true })
+  l.does(fn() { l.place.to_end() })
+  l.settles()
+  debug_assert(!l.place.asking() && l.at() == lil_foot, "there")
+  l.does(fn() { transition(fn() { l.comes(60, 700) }) })
+  l.settles()
+  debug_assert(l.at() == lil_foot && l.sc.most() == lil_foot + 44.0 && l.row_at(59) == 356.0, "still there, at \{l.at()} of \{l.sc.most()}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: its middle asked before it is made is there from its first frame, made as a row of another is laid out too" {
+  let ks : Array[Int] = []
+  for i in 0..<60 { ks.push(i) }
+  let list = fn(v : View, sc : Scroll, place : ListPlace[Int], made : (Int) -> Unit) {
+    v.height(400.0)
+    v.scrolls_window(sc, fn() { ks }, fn(row : View, k : Int) {
+      row.height(44.0).words("row-\{k}")
+      made(k)
+    }, est_by=fn() { 44.0 }, place=place, at_once=true)
+  }
+  let place : ListPlace[Int] = ListPlace::new()
+  let sc = Scroll::list()
+  let there = signals::signal(false)
+  place.centre(25)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0)
+    root.box(fn(v : View) { list(v, Scroll::list(), ListPlace::new(), fn(k) { if k == 3 { there.set(true) } }) })
+    root.box(fn(v : View) { v.show(fn() { there.get() }, fn(page : View) { list(page, sc, place, fn(_) { }) }, at_once=true) })
+  })
+  for f in 0..<3 {
+    tree.frame(300.0, 800.0, now=f.to_double() * 16.0)
+    debug_assert(sc.at(tree) == 922.0, "frame \{f}: at \{sc.at(tree)}")
+  }
+  tree.dispose()
+}
+
+///|
+test "list ask: asked its end just after the change that adds a row there" {
+  let l = lil_list(LilKind::{ ..lil_kind(), follows: false, ways: true })
+  l.does(fn() { l.sc.put(lil_foot) })
+  l.settles()
+  l.does(fn() { transition(fn() { l.comes(56, 700) }) })
+  debug_assert(signals::batch_depth() == 0 && l.at() == lil_foot, "the change ended at the old foot")
+  l.place.to_end()
+  l.settles()
+  debug_assert(!l.place.asking() && l.at() == lil_foot + 44.0 && l.row_at(59) == 356.0, "at \{l.at()} of \{l.sc.most()}")
+  l.tree.dispose()
+}
