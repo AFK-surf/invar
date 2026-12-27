@@ -30,6 +30,7 @@ struct Shelf {
   mut x : Int
   keys : Array[Int]
   mut drawn : Int
+  mut soft : Int
 }
 
 ///|
@@ -67,13 +68,39 @@ pub fn Atlas::new(side : Int) -> Atlas {
 ///|
 /// The next frame begins: what it draws from is kept through it.
 pub fn Atlas::next_frame(self : Atlas) -> Unit {
-  self.frame = self.frame + 1
+  if self.frame >= 2147483647 || self.frame < 0 {
+    // Rebase all timestamps into a fresh small positive epoch while preserving
+    // current-frame vs older relative liveness; frame never wraps negative.
+    for s in self.shelves {
+      if s.drawn == self.frame {
+        s.drawn = 1
+      } else if s.drawn >= 0 {
+        s.drawn = 0
+      }
+      if s.soft == self.frame {
+        s.soft = 1
+      } else if s.soft >= 0 {
+        s.soft = 0
+      }
+    }
+    self.full_frame = -1
+    self.frame = 2
+  } else {
+    self.frame = self.frame + 1
+  }
 }
 
 ///|
 /// Shelf `plot` (Atlas::place's) drawn from in this frame.
 pub fn Atlas::drawn(self : Atlas, plot : Int) -> Unit {
   self.shelves[plot].drawn = self.frame
+}
+
+///|
+/// Shelf `plot` soft-pinned for this frame: reclaimed only after every unreferenced shelf and plot has been tried,
+/// and never touches `drawn` so a hard pin in this frame cannot be downgraded.
+pub fn Atlas::drawn_soft(self : Atlas, plot : Int) -> Unit {
+  self.shelves[plot].soft = self.frame
 }
 
 ///|
@@ -173,70 +200,110 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
     }
     _ => ()
   }
-  // a shelf emptied: drawn from longest ago, of those not much taller than the glyph, else of any tall enough
+  // Pass 1: reclaim unreferenced shelves/plots (`drawn != frame && soft != frame`).
+  // Pass 2: reclaim soft-pinned shelves/plots (`drawn != frame`) only when no dead slot remains.
+  match self.room_shelf(h, false, gone) {
+    Some(s) => return Some(s)
+    Option::None => ()
+  }
+  match self.room_plot(h, false, gone) {
+    Some(s) => return Some(s)
+    Option::None => ()
+  }
+  match self.room_shelf(h, true, gone) {
+    Some(s) => return Some(s)
+    Option::None => ()
+  }
+  self.room_plot(h, true, gone)
+}
+
+fn Atlas::room_shelf(self : Atlas, h : Int, allow_soft : Bool, gone : (Int) -> Unit) -> Option[Int] {
   let mut best = -1
+  let mut best_used = -1
   let mut fit = false
   for i, s in self.shelves {
-    if s.h < h || s.drawn >= self.frame || s.plot < 0 {
+    if s.h < h || s.plot < 0 {
       continue
     }
+    if s.drawn == self.frame || (!allow_soft && s.soft == self.frame) {
+      continue
+    }
+    let used = if s.drawn >= s.soft { s.drawn } else { s.soft }
     let close = s.h <= h * 2 + 8
     if best < 0 ||
     (close && !fit) ||
-    (close == fit && s.drawn < self.shelves[best].drawn) {
+    (close == fit && (used < best_used || (used == best_used && s.drawn < self.shelves[best].drawn))) {
       best = i
+      best_used = used
       fit = close
     }
   }
-  if best >= 0 {
-    let mut write = 0
-    for read in 0..<self.opens.length() {
-      let i = self.opens[read]
-      if i != best {
-        if write != read {
-          self.opens[write] = i
-        }
-        write += 1
+  guard best >= 0 else { return Option::None }
+  let mut write = 0
+  for read in 0..<self.opens.length() {
+    let i = self.opens[read]
+    if i != best {
+      if write != read {
+        self.opens[write] = i
       }
+      write += 1
     }
-    self.opens.truncate(write)
-    let s = self.shelves[best]
-    for k in s.keys {
-      gone(k)
-    }
-    s.keys.clear()
-    s.x = 0
-    // (the last of its plot gives what is under it back to the plot's room, to be made as tall as what comes)
-    let pi = s.plot
-    let p = self.plots[pi]
-    if p.free_y == s.y + s.h + 1 {
-      p.free_y = s.y
-      p.shelves.pop() |> ignore
-      self.spare.push(best)
-      s.plot = -1
-      let n = self.shelf(pi, p.free_y, h)
-      p.shelves.push(n)
-      p.free_y = p.free_y + h + 1
-      return Some(n)
-    }
-    return Some(best)
   }
-  // a plot emptied whole: none of its shelves drawn from in this frame, the last drawn from longest ago
+  self.opens.truncate(write)
+  let s = self.shelves[best]
+  for k in s.keys {
+    gone(k)
+  }
+  s.keys.clear()
+  s.x = 0
+  s.soft = -1
+  // (the last of its plot gives what is under it back to the plot's room, to be made as tall as what comes)
+  let pi = s.plot
+  let p = self.plots[pi]
+  if p.free_y == s.y + s.h + 1 {
+    p.free_y = s.y
+    p.shelves.pop() |> ignore
+    self.spare.push(best)
+    s.plot = -1
+    s.drawn = -1
+    let n = self.shelf(pi, p.free_y, h)
+    p.shelves.push(n)
+    p.free_y = p.free_y + h + 1
+    return Some(n)
+  }
+  Some(best)
+}
+
+fn Atlas::room_plot(self : Atlas, h : Int, allow_soft : Bool, gone : (Int) -> Unit) -> Option[Int] {
   let mut at = -1
-  let mut at_last = self.frame
+  let mut has_at = false
+  let mut at_last = -1
   for pi, p in self.plots {
+    let mut busy = false
     let mut last = -1
     for i in p.shelves {
-      if self.shelves[i].drawn > last {
-        last = self.shelves[i].drawn
+      let s = self.shelves[i]
+      let hard = s.drawn == self.frame
+      let soft = s.soft == self.frame
+      if hard || (!allow_soft && soft) {
+        busy = true
+        break
+      }
+      let used = if s.drawn >= s.soft { s.drawn } else { s.soft }
+      if used > last {
+        last = used
       }
     }
-    if last < at_last {
+    if busy {
+      continue
+    }
+    if !has_at || last < at_last {
       at = pi
+      has_at = true
       at_last = last
     }
   }
-  guard at >= 0 else { return Option::None }
+  guard has_at else { return Option::None }
   let p = self.plots[at]
   let mut write = 0
   for read in 0..<self.opens.length() {
@@ -256,6 +323,8 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
     }
     s.keys.clear()
     s.plot = -1
+    s.drawn = -1
+    s.soft = -1
     self.spare.push(i)
   }
   p.shelves.clear()
@@ -278,10 +347,11 @@ fn Atlas::shelf(self : Atlas, p : Int, y : Int, h : Int) -> Int {
       s.x = 0
       s.keys.clear()
       s.drawn = -1
+      s.soft = -1
       i
     }
     Option::None => {
-      self.shelves.push(Shelf::{ plot: p, y: y, h: h, x: 0, keys: [], drawn: -1 })
+      self.shelves.push(Shelf::{ plot: p, y: y, h: h, x: 0, keys: [], drawn: -1, soft: -1 })
       self.shelves.length() - 1
     }
   }

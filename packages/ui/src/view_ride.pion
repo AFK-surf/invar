@@ -2582,23 +2582,6 @@ fn ride_reached(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
 }
 
 ///|
-/// Whether part `e` of the row being drawn, come to at (x, y), may be copied from what the row drew (`k`), moved by (dx,
-/// dy) from where it drew it: it draws what moving it draws, and lay and lies wholly within the row's clip the way it
-/// moved.
-fn ride_part_moves(k : RideKept, e : PaintedNode, x : Double, y : Double, dx : Double, dy : Double) -> Bool {
-  let (ax, ay) = list_moves()
-  let x0 = x + ax + e.x0
-  let y0 = y + ay + e.y0
-  let x1 = x + ax + e.x1
-  let y1 = y + ay + e.y1
-  let c = k.clip
-  let px = ride_clip_room(edge_sets_scale.v)
-  !e.stays &&
-  (dx == 0.0 || (ride_side(x0, x1, c[0], c[2]) == 0 && ride_side_clear(x0 - dx, x1 - dx, c[0], c[2], px) == 0)) &&
-  (dy == 0.0 || (ride_side(y0, y1, c[1], c[3]) == 0 && ride_side_clear(y0 - dy, y1 - dy, c[1], c[3], px) == 0))
-}
-
-///|
 /// How far the list being drawn whole, if any, draws what it holds from where the walk has it (its anchor).
 fn list_moves() -> (Double, Double) {
   match list_riding.v {
@@ -2793,9 +2776,9 @@ fn Ctx::spot_picture(self : Ctx, sp : RideSpot, p : PaintedPicture) -> Unit {
 
 ///|
 /// Whether the glyphs of each of `kept` are where they were in the atlas still (glyphs_still), drawn `sc` times as big.
-fn ride_kept_glyphs_still(kept : Array[KeptGlyphs], sc : Double) -> Bool {
+fn ride_kept_glyphs_still(kept : Array[KeptGlyphs], sc : Double, shape_sc~ : Double = 0.0) -> Bool {
   for g in kept {
-    if !glyphs_still(g, sc) {
+    if !glyphs_still(g, sc, shape_sc=shape_sc) {
       return false
     }
   }
@@ -2804,8 +2787,8 @@ fn ride_kept_glyphs_still(kept : Array[KeptGlyphs], sc : Double) -> Bool {
 
 ///|
 /// Whether the glyphs row or list kept `k` draws from are all where they were in the atlas still.
-fn RideKept::glyphs_still(self : RideKept, sc : Double) -> Bool {
-  self.told && ride_kept_glyphs_still(self.kept, sc)
+fn RideKept::glyphs_still(self : RideKept, sc : Double, shape_sc~ : Double = 0.0) -> Bool {
+  self.told && ride_kept_glyphs_still(self.kept, sc, shape_sc=shape_sc)
 }
 
 ///|
@@ -2843,7 +2826,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   let lost = glyphs_lost.v
   if lost {
     guard (ux == k.ux || ride_whole(ux - k.ux, sc)) && (uy == k.uy || ride_whole(uy - k.uy, sc)) &&
-    k.glyphs_still(sc / words_zoom.v) else { return Option::None }
+    k.glyphs_still(sc / words_zoom.v, shape_sc=sc) else { return Option::None }
   }
   guard inst_owners_kept() == ((kb & rk_owned) != 0L) &&
   ride_scrims() == (if counts_extra { ex.scrims } else { ((kb >> rk_scrims_shift) & rk_scrims_most.to_int64()).to_int() }) &&
@@ -5178,7 +5161,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   self.scale * s == k.scale &&
   words_zoom.v == k.zoom() &&
   ride_glyphs_gone.v == k.glyphs() &&
-  (!glyphs_lost.v || k.glyphs_still(self.scale / words_zoom.v)) &&
+  (!glyphs_lost.v || k.glyphs_still(self.scale / words_zoom.v, shape_sc=self.scale)) &&
   inst_owners_kept() == k.owned() &&
   tree.drawn_rev(id) <= k.rev() &&
   ride_scrims() == k.scrims() &&
@@ -5203,7 +5186,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
         "words zoom changed"
       } else if a != k.a() {
         "alpha changed"
-      } else if ride_glyphs_gone.v != k.glyphs() || (glyphs_lost.v && !k.glyphs_still(self.scale / words_zoom.v)) {
+      } else if ride_glyphs_gone.v != k.glyphs() || (glyphs_lost.v && !k.glyphs_still(self.scale / words_zoom.v, shape_sc=self.scale)) {
         "glyph atlas evicted"
       } else if inst_owners_kept() != k.owned() {
         "owner tracking changed"

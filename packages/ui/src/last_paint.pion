@@ -19,8 +19,9 @@ import "view"
 // Such a node says so as it is drawn (ride_spoil, last_paint_leans); it and what holds it are gone through every time.
 //
 // A row (Riding) moves as one with what scrolls it. What it drew is kept apart (RideKept), and drawn again where it is
-// moved while nothing of it changed; where something did, each part of it that did not is copied from there, moved as
-// the row is (last_paint_row). A list drawn whole as one (ListRiding) keeps what it holds itself, but for its rows.
+// moved while nothing of it changed; where something did, each part of it that did not is copied from there only while
+// the row stays where it was drawn (last_paint_row, last_paint_again). A list drawn whole as one (ListRiding) keeps
+// what it holds itself, but for its rows.
 
 ///|
 /// A picture a node drew in the last paint, or asked for ahead: done again in every paint, so that its decode is asked for
@@ -284,6 +285,8 @@ struct LastPaint {
   // is so (last_paint_begin), none of it to be looked through again
   mut plain : Bool
   mut was_plain : Bool
+  // count of `nodes` entries whose `tiles` are non-empty, so non-shape trees skip `nodes.get_at` on invalidation/cull
+  mut tiles_held : Int
 }
 
 ///|
@@ -314,6 +317,7 @@ fn LastPaint::new() -> LastPaint {
     since: 0L,
     plain: false,
     was_plain: false,
+    tiles_held: 0,
   }
 }
 
@@ -375,6 +379,7 @@ fn last_paint_let_go() -> Unit {
   let last = last_paint.v
   last.stands = false
   last.nodes.clear()
+  last.tiles_held = 0
   last.pics = []
   last.owners.clear()
 }
@@ -852,6 +857,7 @@ fn Ctx::last_paint_enter(self : Ctx, last : LastPaint, st : ViewPaintScratch, tr
   f.pad = sb[4]
   if !e.tiles.is_empty() {
     e.tiles = empty_kept_glyphs
+    last.tiles_held = last.tiles_held - 1
   }
   last.depth = d + 1
 }
@@ -1111,10 +1117,11 @@ fn last_paint_walked(id : view::NodeId) -> Int64 {
 }
 
 ///|
-/// The node being gone through is row `id`, drawn anew at (x, y), laid out at (ux, uy), in the clip open now. What it
-/// drew the last time it was gone through is copied from where nothing of it changed, moved as the row is: where that
-/// is kept (RideKept) as it was then, drawn under what this paint is, in the same clip, and the row is moved by whole
-/// pixels. The clip is all that rows are drawn in: the scope of what it holds is the one it was then.
+/// The node being gone through is row `id`, drawn anew at (x, y), laid out at (ux, uy), in the clip open now. Where
+/// what it drew the last time it was gone through is kept (RideKept) under what this paint is in the same clip, parts
+/// of it that did not change are copied when the row stays where it was drawn (moved rows repaint freshly in
+/// last_paint_again to avoid Float32 drift). The clip is all that rows are drawn in: the scope of what it holds is
+/// the one it was then.
 fn Ctx::last_paint_row(self : Ctx, id : view::NodeId, x : Double, y : Double, ux : Double, uy : Double) -> Unit {
   let last = last_paint.v
   guard last.on && last.depth > 0 else { return }
@@ -1203,6 +1210,38 @@ fn last_paint_folded(id : view::NodeId) -> Unit {
 }
 
 ///|
+/// Clears cached shape atlas tiles on a `last_paint` node when its content changes or stops drawing.
+fn last_paint_clear_tiles_at(at : Int, gen : Int) -> Unit {
+  let last = last_paint.v
+  if last.tiles_held == 0 {
+    return
+  }
+  match last.nodes.get_at(at, gen) {
+    Option::Some(e) if !e.tiles.is_empty() => {
+      e.tiles = empty_kept_glyphs
+      last.tiles_held = last.tiles_held - 1
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Removes a `last_paint` node entry and keeps `tiles_held` exact.
+fn last_paint_remove_at(at : Int, gen : Int) -> Unit {
+  let last = last_paint.v
+  if last.tiles_held != 0 {
+    match last.nodes.get_at(at, gen) {
+      Option::Some(e) if !e.tiles.is_empty() => {
+        e.tiles = empty_kept_glyphs
+        last.tiles_held = last.tiles_held - 1
+      }
+      _ => ()
+    }
+  }
+  last.nodes.remove_at(at, gen)
+}
+
+///|
 /// The glyphs of the atlas the node being gone through draws its shapes from, held for it while it is copied
 /// (glyphs_held_drawn).
 fn last_paint_tiles(kept : KeptGlyphs) -> Unit {
@@ -1211,6 +1250,7 @@ fn last_paint_tiles(kept : KeptGlyphs) -> Unit {
     let e = last.open[last.depth - 1].e
     if e.tiles.is_empty() {
       e.tiles = kept.copy()
+      last.tiles_held = last.tiles_held + 1
     } else {
       e.tiles.extend(kept)
     }
@@ -1254,7 +1294,7 @@ fn Ctx::last_paint_picture_still(self : Ctx, l : LastPicture) -> Bool {
 ///|
 /// Whether node (`at`, `gen`), `e` what is kept of it, come to where the walk hands it so (last_paint_enter's), draws
 /// what it drew in the last paint, with all it holds: copied from it then, its pictures asked for again, nothing it
-/// holds gone through. In a row, what the row drew, moved as it is. What it left behind it (`past`) is said as were it
+/// holds gone through. In a row, what the row drew when it stays where RideKept drew it. What it left behind it (`past`) is said as were it
 /// gone through.
 fn Ctx::last_paint_again(self : Ctx, last : LastPaint, e : PaintedNode, st : ViewPaintScratch, tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, past : FixedArray[Bool]) -> Bool {
   let over = last.open[last.depth - 1]
@@ -1285,15 +1325,12 @@ fn Ctx::last_paint_again(self : Ctx, last : LastPaint, e : PaintedNode, st : Vie
   let pic_at = last.pics_now.length() - over.pic_now
   match row {
     Some(k) => {
-      // (moved by more than its list's scroll while something is on its way: gone through again. By part of a pixel its edges
-      // and words are drawn as they are laid out, not as they were set (Ctx::edges_set, Ctx::view_glyph_phase_ok); by whole
-      // ones, copied frame after frame, its place is added up in single floats, and what ends at the window's edge is not
-      // cut as it is where it is worked out)
-      if over.moved != 0 &&
-      ((view_slide_moving.v && !self.list_sets(view::NodeId::{ at, gen })) || !ride_part_moves(k, e, x, y, over.dx, over.dy)) {
+      // (a row moved from where k drew it cannot copy k's already-quantized Float32 instances by adding dx/dy in Float32:
+      // even whole-pixel shifts across an anchor change drift from a fresh paint at (x, y) by 1 ULP, e.g. 2^-15 at y~600)
+      if over.moved != 0 {
         return false
       }
-      self.ride_copy(k, then, then + n, over.dx, over.dy)
+      self.ride_copy(k, then, then + n, 0.0, 0.0)
       ride_part_copied(e, x, y)
     }
     Option::None => {

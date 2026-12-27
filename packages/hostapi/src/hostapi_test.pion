@@ -147,6 +147,246 @@ test "Atlas shelf packing, LRU eviction, and before_full callback" {
   a.clear()
 }
 
+test "Atlas two-tier pin keeps soft-pinned shelves ahead of dead slots and never downgrades hard pins" {
+  let a = Atlas::new(128)
+  debug_assert(a.frame == 0, "frame starts at 0 with explicit Shelf.soft")
+  let evicted : Array[Int] = []
+  let gone = fn(k : Int) -> Unit { evicted.push(k) }
+  a.next_frame()
+  // Four 120x30 glyphs create 4 distinct shelves in a single 128x128 plot (30+1 each = 124px <= 128).
+  let p1 = a.place(1, 120, 30, gone)
+  let p2 = a.place(2, 120, 30, gone)
+  let p3 = a.place(3, 120, 30, gone)
+  let p4 = a.place(4, 120, 30, gone)
+  match (p1, p2, p3, p4) {
+    (Some((s1, _, _)), Some((s2, _, _)), Some((s3, _, _)), Some((s4, _, _))) => {
+      debug_assert(s1 != s2 && s2 != s3 && s3 != s4, "expected 4 distinct shelves")
+      // Next frame: s1 hard-pinned then drawn_soft (must stay hard-pinned), s2 soft-pinned, s3/s4 left dead.
+      a.next_frame()
+      a.drawn(s1)
+      a.drawn_soft(s1)
+      a.drawn_soft(s2)
+      let g1 = a.place(10, 120, 30, gone)
+      let g2 = a.place(11, 120, 30, gone)
+      let g3 = a.place(12, 120, 30, gone)
+      let g4 = a.place(13, 120, 30, gone)
+      debug_assert(g1.is_some() && g2.is_some() && g3.is_some() && g4.is_none(), "expected 2 dead + 1 soft reclaimed, 1 hard preserved")
+      debug_assert(evicted.length() == 3 && evicted[0] == 3 && evicted[1] == 4 && evicted[2] == 2, "expected dead (3,4) evicted before soft (2), got \{evicted.length()}")
+      debug_assert(a.shelves[s1].drawn == a.frame && a.shelves[s1].soft == a.frame, "drawn_soft must not downgrade hard-pinned shelf")
+    }
+    _ => panic("setup failed")
+  }
+  a.clear()
+}
+
+test "PagedAtlas reclaims soft-pinned shelves before growing pages" {
+  let saved_use = page_use.side
+  set_atlas_page_use(64)
+  let pa = PagedAtlas::new(false, 64, fn() -> Unit {})
+  let evicted : Array[Int] = []
+  let gone = fn(k : Int) -> Unit { evicted.push(k) }
+  pa.next_frame()
+  let p1 = pa.place(1, 60, 30, gone)
+  let p2 = pa.place(2, 60, 30, gone)
+  match (p1, p2) {
+    (Some((s1, _, _)), Some((s2, _, _))) => {
+      pa.next_frame()
+      pa.drawn_soft(s1)
+      pa.drawn(s2)
+      let g1 = pa.place(3, 60, 30, gone)
+      debug_assert(g1.is_some() && pa.pages() == 1 && evicted.length() == 1 && evicted[0] == 1, "soft shelf should be reclaimed in place before growing")
+    }
+    _ => panic("setup failed")
+  }
+  set_atlas_page_use(saved_use)
+}
+
+test "Atlas hard shelf survives first signed 32-bit half-range boundary" {
+  let a = Atlas::new(71)
+  let origin = a.frame
+  a.next_frame()
+  let step = a.frame - origin
+  a.frame = origin + 1073741822 * step
+  let gone : Array[Int] = []
+  let report = fn(k : Int) { gone.push(k) }
+  guard a.place(73, 67, 68, report) is Some((id, _, _)) else { panic("setup") }
+  a.next_frame()
+  a.drawn(id)
+  let replaced = a.place(91, 66, 65, report).is_some()
+  debug_assert(!replaced && gone.is_empty(), "frame=\{a.frame} stride=\{step} replaced=\{replaced} evictions=\{gone.length()}")
+}
+
+test "PagedAtlas newly placed shelf survives first signed 32-bit half-range boundary" {
+  let a = PagedAtlas::new(false, 71, fn() {})
+  let origin = a.atlas.frame
+  a.next_frame()
+  let step = a.atlas.frame - origin
+  a.atlas.frame = origin + 1073741822 * step
+  a.next_frame()
+  let gone : Array[Int] = []
+  let report = fn(k : Int) { gone.push(k) }
+  guard a.place(811, 69, 65, report) is Some(_) else { panic("setup") }
+  a.place(812, 68, 66, report) |> ignore
+  debug_assert(gone.is_empty(), "frame=\{a.atlas.frame} evicted newly placed k=811, pages=\{a.pages()}")
+}
+
+test "Atlas pre-boundary inactive shelf remains reusable after signed 32-bit half-range boundary" {
+  let a = Atlas::new(87)
+  let origin = a.frame
+  a.next_frame()
+  let step = a.frame - origin
+  a.frame = origin + 1073741822 * step
+  let gone : Array[Int] = []
+  let report = fn(k : Int) { gone.push(k) }
+  guard a.place(113, 84, 83, report) is Some(_) else { panic("setup") }
+  a.next_frame()
+  for i in 0..<64 {
+    a.next_frame()
+    if a.place(297, 81, 81, report).is_some() { break }
+  }
+  debug_assert(gone.length() == 1 && gone[0] == 113, "no reuse frame=\{a.frame} over 64 frames")
+}
+
+test "PagedAtlas whole plot reclaimed after signed 32-bit half-range boundary" {
+  let a = PagedAtlas::new(false, 110, fn() {})
+  let origin = a.atlas.frame
+  a.next_frame()
+  let step = a.atlas.frame - origin
+  a.atlas.frame = origin + 1073741822 * step
+  a.next_frame()
+  a.next_frame()
+  let gone : Array[Int] = []
+  let report = fn(k : Int) { gone.push(k) }
+  for i in 0..<3 {
+    guard a.place(100 + i, 107, 35, report) is Some(_) else { panic("setup") }
+  }
+  a.next_frame()
+  let fit = a.place(799, 108, 105, report).is_some()
+  debug_assert(fit && gone.length() == 3, "frame=\{a.atlas.frame} fit=\{fit} evictions=\{gone.length()}")
+}
+
+test "Atlas and PagedAtlas stay positive and preserve semantics across INT32_MAX" {
+  for start in [2147483646, 2147483647] {
+    // 1. Hard-pinned shelf survives at and past INT32_MAX.
+    let a1 = Atlas::new(71)
+    a1.frame = start
+    let gone1 : Array[Int] = []
+    let r1 = fn(k : Int) { gone1.push(k) }
+    guard a1.place(73, 67, 68, r1) is Some((id1, _, _)) else { panic("setup a1") }
+    a1.next_frame()
+    debug_assert(a1.frame >= 2, "frame wrapped non-positive: \{a1.frame}")
+    a1.drawn(id1)
+    let rep1 = a1.place(91, 66, 65, r1).is_some()
+    debug_assert(!rep1 && gone1.is_empty(), "start=\{start} frame=\{a1.frame} rep1=\{rep1} gone=\{gone1.length()}")
+
+    // 2. PagedAtlas newly placed shelf survives and painted_now rebases cleanly.
+    let pa2 = PagedAtlas::new(false, 71, fn() {})
+    pa2.atlas.frame = start
+    pa2.next_frame()
+    debug_assert(pa2.atlas.frame >= 2, "paged frame wrapped non-positive: \{pa2.atlas.frame}")
+    let gone2 : Array[Int] = []
+    let r2 = fn(k : Int) { gone2.push(k) }
+    guard pa2.place(811, 69, 65, r2) is Some(_) else { panic("setup pa2") }
+    pa2.painted_now()
+    pa2.place(812, 68, 66, r2) |> ignore
+    debug_assert(gone2.is_empty(), "start=\{start} frame=\{pa2.atlas.frame} evicted k=811")
+
+    // 3. Pre-boundary inactive shelf is immediately reusable after next_frame.
+    let a3 = Atlas::new(87)
+    a3.frame = start
+    let gone3 : Array[Int] = []
+    let r3 = fn(k : Int) { gone3.push(k) }
+    guard a3.place(113, 84, 83, r3) is Some(_) else { panic("setup a3") }
+    a3.next_frame()
+    debug_assert(a3.frame >= 2, "a3 frame wrapped: \{a3.frame}")
+    let fit3 = a3.place(297, 81, 81, r3).is_some()
+    debug_assert(fit3 && gone3.length() == 1 && gone3[0] == 113, "start=\{start} frame=\{a3.frame} fit3=\{fit3}")
+
+    // 4. Whole plot reclaimed after crossing INT32_MAX.
+    let pa4 = PagedAtlas::new(false, 110, fn() {})
+    pa4.atlas.frame = start
+    pa4.next_frame()
+    pa4.next_frame()
+    debug_assert(pa4.atlas.frame >= 2, "pa4 frame wrapped: \{pa4.atlas.frame}")
+    let gone4 : Array[Int] = []
+    let r4 = fn(k : Int) { gone4.push(k) }
+    for i in 0..<3 {
+      guard pa4.place(100 + i, 107, 35, r4) is Some(_) else { panic("setup pa4") }
+    }
+    pa4.next_frame()
+    let fit4 = pa4.place(799, 108, 105, r4).is_some()
+    debug_assert(fit4 && gone4.length() == 3, "start=\{start} frame=\{pa4.atlas.frame} fit4=\{fit4} gone=\{gone4.length()}")
+  }
+
+  // Negative frame recovery via next_frame() resets cleanly to positive epoch 2.
+  let an = Atlas::new(71)
+  an.frame = -5
+  let gonen : Array[Int] = []
+  guard an.place(1, 67, 68, fn(k) { gonen.push(k) }) is Some((sn, _, _)) else { panic("setup an") }
+  an.next_frame()
+  debug_assert(an.frame == 2 && an.shelves[sn].drawn == 1, "negative frame did not rebase: frame=\{an.frame}")
+}
+
+test "Atlas and PagedAtlas three-tier pin priority survives INT32_MAX epoch rebase" {
+  // Single-atlas: hard, soft, dead, plus drawn->drawn_soft and drawn_soft->drawn on frame after INT32_MAX.
+  let a = Atlas::new(128)
+  a.frame = 2147483647
+  let gone : Array[Int] = []
+  let report = fn(k : Int) { gone.push(k) }
+  let p1 = a.place(1, 120, 30, report)
+  let p2 = a.place(2, 120, 30, report)
+  let p3 = a.place(3, 120, 30, report)
+  let p4 = a.place(4, 120, 30, report)
+  match (p1, p2, p3, p4) {
+    (Some((s1, _, _)), Some((s2, _, _)), Some((s3, _, _)), Some((s4, _, _))) => {
+      // Soft-pin s3 on INT32_MAX before rebasing so soft==1, drawn==1 while dead s4 stays older after next frame.
+      a.drawn_soft(s3)
+      a.next_frame()
+      debug_assert(a.frame == 2, "expected rebase to 2, got \{a.frame}")
+      // s1: drawn then drawn_soft -> stays hard-pinned.
+      a.drawn(s1)
+      a.drawn_soft(s1)
+      // s2: drawn_soft then drawn -> upgrades to hard-pinned.
+      a.drawn_soft(s2)
+      a.drawn(s2)
+      // s3: soft-pinned only on frame 2.
+      a.drawn_soft(s3)
+      // s4: unreferenced dead on frame 2.
+      let g1 = a.place(10, 120, 30, report)
+      let g2 = a.place(11, 120, 30, report)
+      let g3 = a.place(12, 120, 30, report)
+      debug_assert(g1.is_some() && g2.is_some() && g3.is_none(), "expected dead (4) then soft (3), keeping hard (1,2)")
+      debug_assert(gone.length() == 2 && gone[0] == 4 && gone[1] == 3, "unexpected eviction order: \{gone.length()}")
+      debug_assert(a.shelves[s1].drawn == 2 && a.shelves[s2].drawn == 2, "hard pins lost after rebase")
+    }
+    _ => panic("setup failed")
+  }
+
+  // PagedAtlas: rebase preserves painted_now/checked_in relative order and reclaims dead -> soft before growing.
+  let saved_use = page_use.side
+  set_atlas_page_use(64)
+  let pa = PagedAtlas::new(false, 64, fn() {})
+  pa.atlas.frame = 2147483647
+  let pgone : Array[Int] = []
+  let preport = fn(k : Int) { pgone.push(k) }
+  let q1 = pa.place(1, 60, 30, preport)
+  let q2 = pa.place(2, 60, 30, preport)
+  pa.painted_now()
+  pa.checked_in = 2147483646
+  match (q1, q2) {
+    (Some((sp1, _, _)), Some((sp2, _, _))) => {
+      pa.next_frame()
+      debug_assert(pa.atlas.frame == 2 && pa.painted == 1 && pa.checked_in == 0, "paged rebase mismatch: frame=\{pa.atlas.frame} painted=\{pa.painted} checked=\{pa.checked_in}")
+      pa.drawn_soft(sp1)
+      pa.drawn(sp2)
+      let r1 = pa.place(3, 60, 30, preport)
+      debug_assert(r1.is_some() && pa.pages() == 1 && pgone.length() == 1 && pgone[0] == 1, "soft shelf should be reclaimed in place before growing after rebase")
+    }
+    _ => panic("setup paged failed")
+  }
+  set_atlas_page_use(saved_use)
+}
+
 test "url_failed: which link nothing took, from a host that says it and from one that does not" {
   ha_assert(url_failed("{\"url_failed\":true,\"url_said\":\"myapp://back\"}") == Some("myapp://back"), "the link it names")
   ha_assert(url_failed("{\"url_failed\":true}") == Some(""), "no name said")
