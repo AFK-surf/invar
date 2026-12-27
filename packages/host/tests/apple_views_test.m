@@ -3704,6 +3704,74 @@ static void run_page_needs_tap(void) {
   mb_views_use(0);
 }
 
+// A window that says itself whether it is seen, whatever is over it on the screen (locked, on some machines).
+@interface CoveredWindow : NSWindow
+@property(nonatomic) BOOL covered;
+@end
+@implementation CoveredWindow
+- (NSWindowOcclusionState)occlusionState { return self.covered ? 0 : NSWindowOcclusionStateVisible; }
+@end
+// Whether the page comes to say `js` (8 s at most).
+static BOOL page_comes_to(MBNative *v, NSString *js) {
+  NSString *ask = [NSString stringWithFormat:@"%@?1:0", js];
+  for (double t0 = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t0 < 8; pump_for(0.02))
+    if (page_number(v, ask) == 1) return YES;
+  return NO;
+}
+// A page that sounds, put away by the app and shown again, its window seen or covered (by another, say) at either
+// moment: it is still while away, and plays on once shown, in a covered window as well. (Not its muted video: WebKit
+// itself keeps one still where the page is not seen.)
+static void run_page_sound_covered(void) {
+  mb_views_forget(9);
+  CoveredWindow *w = [[CoveredWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 200)
+                                                      styleMask:NSWindowStyleMaskTitled
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 160, 200))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  // (told as AppKit tells it)
+  void (^cover)(BOOL) = ^(BOOL covered) {
+    w.covered = covered;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
+  };
+  int32_t vid = mb_host_view_open(2, u16(@MEDIA_TAP_PAGE));
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil);
+  void (^show)(int) = ^(int s) { mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, s); };
+  show(1);
+  int all = TAP_SOUNDS | TAP_MUTED_PLAYS;
+  CHECK((tap_until(v, 0, all) & all) == all);
+  const char *said[] = {"seen", "covered"};
+  for (int k = 0; k < 4; k++) {
+    BOOL as_away = k & 1, as_shown = k >> 1;
+    cover(NO);
+    CHECK(page_comes_to(v, @"!document.hidden&&!a.paused&&!v.paused&&!m.paused&&c.state=='running'"));
+    cover(as_away);
+    CHECK(page_comes_to(v, as_away ? @"document.hidden" : @"!document.hidden"));
+    show(0);
+    CHECK(v.mediaSuspended && page_comes_to(v, @"document.hidden&&a.paused&&v.paused&&m.paused&&c.state!='running'"));
+    cover(as_shown);
+    show(1);
+    double t0 = CFAbsoluteTimeGetCurrent();
+    CHECK(!v.mediaSuspended);
+    // (not the elements' time: a sound this short, begun again at its end, WebKit now and then leaves standing there)
+    BOOL on = page_comes_to(v, @"!a.paused&&!v.paused&&c.state=='running'") && page_clock_goes(v) >= 0.2;
+    BOOL told = page_comes_to(v, as_shown ? @"document.hidden" : @"!document.hidden");
+    int now = page_number(v, @"(a.paused?1:0)+(v.paused?2:0)+(c.state=='running'?4:0)+(document.hidden?8:0)");
+    fprintf(stderr, "page sound: its window %s as it was put away, %s as it was shown again: goes on %d in %.2f s, "
+                    "<audio> paused %d, <video> paused %d, Web Audio runs %d, page hidden %d\n",
+            said[as_away], said[as_shown], on, CFAbsoluteTimeGetCurrent() - t0, now & 1, now >> 1 & 1, now >> 2 & 1,
+            now >> 3 & 1);
+    CHECK(on && told);
+  }
+  mb_host_view_close(vid);
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 // VoiceOver's press on a page that needs a tap: by the accessibility client's calls (AXUIElement) to the page's own
 // process, where the system sends it, with no event of the app's; and a script's presses (its click(), a label's passed
 // on, events it makes). The first is a person's: the page's word after it is told with its age, and the page, put away and
@@ -4108,6 +4176,7 @@ static const struct {
     C(3, run_page_sound_out_of_sight),
     C(4, run_browser_reload_past_cache),
     C(4, run_page_needs_tap),
+    C(3, run_page_sound_covered),
     C(3, run_page_reader_press),
     C(1, run_native_view_backing),
     C(1, run_browser_dialogs),

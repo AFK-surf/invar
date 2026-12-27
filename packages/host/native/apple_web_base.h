@@ -87,7 +87,8 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) int htmlLen;
 // a page's: nothing in it sounds before a person's tap (ui's NativeView::page `media_needs_tap`)
 @property(nonatomic) BOOL needsTap;
-@property(nonatomic) BOOL mediaSuspended;
+@property(nonatomic) BOOL mediaSuspended;  // put away: its media is to stand still (sync_page_media)
+@property(nonatomic) BOOL mediaStopped;    // and WebKit was told to stop it (stop_page_media)
 @property(nonatomic) BOOL pageHovered;
 @property(nonatomic) BOOL ignoringMouseMove;
 @property(nonatomic) BOOL needsSnap;
