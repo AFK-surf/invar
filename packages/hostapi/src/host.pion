@@ -3584,8 +3584,10 @@ pub fn install_package(name : String, data : Bytes) -> Unit {
 /// 12 input to the screen measured by the host, `text` "MODE X Y" (macOS's mac_latency.h, Android's Latency.java: its
 /// own events from then on, the process ending with what it measured); 13 files let go on the window, `text` "X Y
 /// PATH|PATH…", as the system's drop of them (Linux's linux_app.c drop_drive); 14 confirms no notification matches
-/// `text` (returns false if one matches or if the query fails or times out). False where
-/// the host has no such path (the caller sends it to the app itself).
+/// `text` (returns false if one matches or if the query fails or times out); 15 no step but the answer to a host that
+/// asked what the field holds (text kind 16), "N A B CARET WORDS": how many UTF-16 units its words are without those
+/// composed, what is picked of them, the caret in those composed, and these. False where the host has no such path (the
+/// caller sends it to the app itself).
 pub fn drive(kind : Int, text : String) -> Bool {
   (current.v.drive)(kind, text)
 }

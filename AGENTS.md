@@ -1,11 +1,12 @@
 # Working on `AFK-surf/invar` (for agents)
 
-Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**native Pion runtime, zero DOM widgets**), targeting six native/web hosts (58 packages across core layers, `editor`, `nav`, `code_field`, `terminal`, `player`, `media`, `figure`, `webpage`, `updater`, `textdiff`, `runfs`, `lg`, and automated UI craft audit gates including `corner_clearance_faults` + `InputTape` replay in `ui`):
+Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**native Pion runtime, zero DOM widgets**), targeting seven native/web hosts (58 packages across core layers, `editor`, `nav`, `code_field`, `terminal`, `player`, `media`, `figure`, `webpage`, `updater`, `textdiff`, `runfs`, `lg`, and automated UI craft audit gates including `corner_clearance_faults` + `InputTape` replay in `ui`):
 
 - **macOS** — Apple Metal + CoreText (`packages/host/native/apple_*.m`, `mac_app.m`)
 - **iOS** — Apple Metal + CoreText (`packages/host/native/apple_*.m`, `ios_app.m`, `ios_share.m`)
 - **Android** — EGL / GLES3 + NDK / JNI + FramePacer (`packages/host/native/gles_render.h`, `android_host.c`, `packages/host/native/android/`)
 - **Linux** — EGL / GLES3 + GTK4 + Pango/Cairo (`packages/host/native/gles_render.h`, `linux_*.c`)
+- **HarmonyOS** — EGL / GLES3 + ArkTS shell (`ohos/`) (`packages/host/native/gles_render.h`, `linux_render.c`, `ohos_*.c`)
 - **Windows** — Direct3D 11 (`packages/host/native/win_render.cpp`, `win_*.c*`)
 - **Web** — `wasm32` + WebGPU primary (`web/host_webgpu.js`) / WebGL2 legacy fallback (`web/host.js`, `packages/host_web`, `web/pion_host_bridge.mjs`)
 
@@ -107,6 +108,7 @@ bash scripts/check-ios-host.sh # macOS: compiles 13 iOS Metal host sources -> li
 python3 scripts/fetch-android-compile-jars.py # fetch & SHA-256 verify AndroidX/Media3 compile jars (~4.8 MB)
 bash scripts/check-android-host.sh [--static-only|--ci] [--require-aars] # Android host gate (INVAR_ANDROID_JARS_DIR)
 PIONC=$PIONC bash scripts/check-linux-host.sh # Linux: compiles 11 EGL/GLES3+GTK4 sources + llvmpipe host test
+OHOS_NDK_HOME=<sdk>/native bash scripts/check-ohos-host.sh # HarmonyOS host sources, both architectures, linked
 
 # Unified Layer-1 CPU + Layer-2 GPU + wasm32 benchmark suite
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
@@ -118,6 +120,6 @@ PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] 
 
 ## 3. Key References
 
-- [`README.md`](README.md) — 58-package overview, `invar` CLI, 6-platform host matrix.
+- [`README.md`](README.md) — 58-package overview, `invar` CLI, 7-platform host matrix.
 - [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md) / [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) — Liquid Glass optical laws, `lg::*` catalog & audit gates.
 - [`examples/jsx_app/`](examples/jsx_app/) / [`examples/worker_app/`](examples/worker_app/) — Pion-JSX + `ui::Worker` + `packages/lg` reference apps.

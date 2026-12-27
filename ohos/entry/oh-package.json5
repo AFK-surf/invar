@@ -1,0 +1,5 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "dependencies": { "libinvar_app.so": "file:./src/main/cpp/types/libinvar_app" }
+}

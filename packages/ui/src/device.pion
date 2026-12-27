@@ -813,6 +813,8 @@ fn DeviceState::new() -> DeviceState {
 /// last read it, what this frame reads, and which frame that is.
 struct Catcher {
   mut composing : String
+  // the caret in it, in UTF-16 units
+  mut composing_caret : Int
   composing_sig : signals::Signal[String]
   came : Array[KeyIn]
   mut keys : Array[KeyIn]
@@ -830,7 +832,8 @@ struct Catcher {
 }
 
 ///|
-fn Catcher::set_composing(self : Catcher, s : String) -> Unit {
+fn Catcher::set_composing(self : Catcher, s : String, caret : Int) -> Unit {
+  self.composing_caret = imax(0, imin(caret, utf16::len(s)))
   if self.composing != s {
     self.composing = s
     self.composing_sig.set(s)
@@ -844,6 +847,7 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
     Option::None => {
       let st = Catcher::{
         composing: "",
+        composing_caret: 0,
         composing_sig: signals::signal(""),
         came: [],
         keys: [],
@@ -1120,6 +1124,7 @@ fn Ctx::ime_catcher_leaving(self : Ctx) -> Unit {
   self.ime_session_catcher = Option::None
   if st.composing != "" {
     st.composing = ""
+    st.composing_caret = 0
     self.ime_catchers_owed.push(st)
     h_ime_let_go()
   }
@@ -1233,13 +1238,13 @@ fn catcher_text(c : Ctx, kind : Int, s : String, a : Int, b : Int) -> Bool {
   guard c.dev.catchers.get(c.focus_allowed()) is Option::Some(st) else { return false }
   match kind {
     0 => {
-      st.set_composing("")
+      st.set_composing("", 0)
       st.type_words(s)
     }
-    1 => st.set_composing(s)
+    1 => st.set_composing(s, a)
     2 => {
       let had = st.composing
-      st.set_composing("")
+      st.set_composing("", 0)
       if had != "" {
         st.type_words(had)
       }
@@ -1251,7 +1256,7 @@ fn catcher_text(c : Ctx, kind : Int, s : String, a : Int, b : Int) -> Bool {
         ""
       } else {
         utf16::substr(st.composing, start=0, end=n)
-      })
+      }, n)
     } else {
       for _ in 0..<a {
         st.tap("Backspace", "Backspace", 0)
@@ -1261,7 +1266,7 @@ fn catcher_text(c : Ctx, kind : Int, s : String, a : Int, b : Int) -> Bool {
       }
     }
     8 => {
-      st.set_composing("")
+      st.set_composing("", 0)
       if s != "" {
         match st.paste_told {
           Some(f) => f(s)

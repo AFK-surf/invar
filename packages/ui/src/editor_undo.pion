@@ -80,8 +80,9 @@ fn step_of(code : Int, mods : Int, platform : Int) -> Option[Step] {
 ///|
 /// An edit made, the field having been `text` with its anchor and caret there before it: kept to undo, what was undone
 /// let go of. Typing from where the last run left the field goes on in that step if it is still the same word, kind
-/// and burst. Nothing when its words are as they were.
-fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : Int, before_spans : Array[AtomicSpan], typing : Bool, now : Double, composing? : Bool) -> Unit {
+/// and burst. `same_step`: more of the edit just made, in its step whatever it is, unless the app wrote its words since.
+/// Nothing when its words are as they were.
+fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : Int, before_spans : Array[AtomicSpan], typing : Bool, now : Double, composing? : Bool, same_step~ : Bool = false) -> Unit {
   let composing = composing.unwrap_or(false)
   let spans_changed = !spans_eq(self.spans, before_spans)
 
@@ -104,6 +105,7 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
     }
     _ => false
   }
+  let goes_on = goes_on || (same_step && !self.undos.is_empty())
   if !goes_on {
     self.undos.push(UndoEntry::{ text: text, anchor: anchor, caret: caret, spans: before_spans.copy() })
     if self.undos.length() > undo_depth {

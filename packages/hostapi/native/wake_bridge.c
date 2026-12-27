@@ -940,7 +940,7 @@ static const char *hostapi_getenv(const char *name) {
 #pragma warning(suppress : 4996)
 #endif
   const char *v = getenv(name);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
   if (!v && strcmp(name, "INVAR_APP_ID") == 0) return getenv("MBUI_APP_ID");
   if (!v && strcmp(name, "INVAR_APP_NAME") == 0) return getenv("MBUI_APP_NAME");
 #endif

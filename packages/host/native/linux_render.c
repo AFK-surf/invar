@@ -2,8 +2,17 @@
 // makes (OpenGL ES 3, asked for: linux_app.c) and makes current while it renders; its functions through epoxy, as
 // GTK's own. Without a window (an offscreen render) a context of its own on EGL's surfaceless platform (Mesa's),
 // drawn into a framebuffer of its own.
+// The HarmonyOS host's too (__OHOS__): in the context of ohos_app.c, through the system's own headers, with no
+// offscreen render.
+#ifdef __OHOS__
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+#else
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +22,17 @@
 #include "linux.h"
 #include "corner_sl.h"
 
+#ifdef __OHOS__
+// (its log takes a format of its own, where what is not said public is not shown: the line made first)
+#include <hilog/log.h>
+#define LOG(...) do { \
+    char line_[512]; \
+    snprintf(line_, sizeof line_, __VA_ARGS__); \
+    OH_LOG_Print(LOG_APP, LOG_INFO, 0x1A7A, "invar", "%{public}s", line_); \
+  } while (0)
+#else
 #define LOG(...) (fprintf(stderr, "invar: " __VA_ARGS__), fputc('\n', stderr))
+#endif
 
 // The native views' pages are under the canvas (linux_views.c): where one shows, the canvas is taken away
 // (gles_render.h); a player's picture is drawn in it (linux_player.h), as Android's views' are.
@@ -57,7 +76,10 @@ static int atlas_upload(void);
 static int ready;  // gl_setup done in the context now current
 int mb_app_gl_current(void);
 void mb_images_upload(void);
-static EGLContext canvas_ctx, off_ctx;
+static EGLContext canvas_ctx;
+#ifndef __OHOS__
+static EGLContext off_ctx;
+#endif
 
 static int render_current(void) {
   if (!ready) return 0;
@@ -759,6 +781,15 @@ void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
 double mb_host_now(void);
 void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 
+#ifdef __OHOS__
+void mb_render_programs_kept_in(const char *dir) { gl_set_prog_cache_dir(dir); }
+
+// (a window's app alone here: no picture without one)
+int mb_render_init_offscreen(double w, double h, double scale) {
+  (void)w, (void)h, (void)scale;
+  return 0;
+}
+#else
 int mb_render_init_offscreen(double w, double h, double scale) {
   if (!(w > 0.0 && h > 0.0 && scale > 0.0 && isfinite(w) && isfinite(h) && isfinite(scale))) return 0;
   static EGLDisplay off_dpy = EGL_NO_DISPLAY;
@@ -792,6 +823,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   mb_text_set_scale(scale);
   return 1;
 }
+#endif
 
 void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   double t0 = mb_host_now();

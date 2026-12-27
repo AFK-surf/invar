@@ -462,3 +462,131 @@ test "field focus sync: a button the app moved the focus to from a Field, gone, 
   debug_assert(!t.fake.ime_active, "input method off")
   t.dispose()
 }
+
+test "field focus sync: a host asking what the field holds hears of the one the app has just gone to, its session first" {
+  let a = Field::new(text="abc")
+  let b = Field::new(text="wxyz")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, a, max_lines=1, label="A")
+    let _ = field(root, b, max_lines=1, label="B")
+  })
+  t.click(view::Role::TextField, label="A")
+  let was = t.ime_field_session()
+  guard b.st.tree_in is Some(tree) else { panic("no tree") }
+  tree.focus_to(b.st.tree_node)
+  debug_assert(t.ime_field_session() == was, "not told of yet: no frame since")
+  on_text(text_ime_ask, "", 0, 0)
+  let told = t.fake.ime_trace[t.fake.ime_trace.length() - 1]
+  debug_assert(told.starts_with("told:4 "), "B's words, got \{told}")
+  debug_assert(t.ime_field_session() > was, "what is still on its way to A is another session's by now")
+  t.dispose()
+}
+
+test "ime deletes: characters of what is composed, then the field's, what is left composed shown again" {
+  let f = Field::new(text="ab😀cd")
+  let next = Field::new(text="next")
+  let hop = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, f, max_lines=1, label="F", edit=fn(_) { if hop.v { next.focus() } })
+    let _ = field(root, next, max_lines=1, label="N")
+  })
+  t.click(view::Role::TextField, label="F")
+  on_text(3, "", 4, 4)
+  on_text(1, "x😀yz", 3, 0)
+  on_text(text_ime_delete, "", 1, 1)
+  debug_assert(f.st.marked == "xz" && f.st.marked_caret == 1 && f.st.text == "ab😀cd", "got \{f.st.marked}")
+  on_text(text_ime_delete, "", 3, 0)
+  debug_assert(f.st.text == "acd" && f.st.marked == "z" && f.st.marked_caret == 0, "got \{f.st.text}, \{f.st.marked}")
+  on_text(text_ime_delete, "", 5, 2)
+  debug_assert(f.st.text == "d" && f.st.marked == "", "got \{f.st.text}, \{f.st.marked}")
+  on_text(0, "ef", 0, 0)
+  hop.v = true
+  on_text(text_ime_delete, "", 2, 0)
+  debug_assert(f.text() == "ed" && next.text() == "next", "one taken, none of the next field's, got \{f.text()}, \{next.text()}")
+  t.dispose()
+}
+
+test "ime deletes: many at once are two edits however many, one step to undo, spans and emoji one each" {
+  let edits : Array[FieldEdit] = []
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, f, label="F", edit=fn(e) { edits.push(e) })
+  })
+  t.click(view::Role::TextField, label="F")
+  let mut long = "ab😀\n"
+  for _ in 0..<11 {
+    long = long + long
+  }
+  // (2048 of `ab😀` and a line break: four characters each)
+  f.set("p" + long + "q@Bob😀z")
+  let n = utf16::len(f.text())
+  f.set("p" + long + "q@Bob😀z", spans=[AtomicSpan::new(n - 7, n - 3, 7)])
+  let whole = f.text()
+  on_text(3, "", n - 8, n - 8)
+  on_text(1, "xy", 1, 0)
+  edits.clear()
+  on_text(text_ime_delete, "", 1 + 4 * 2048, 1 + 3)
+  debug_assert(f.text() == "pz", "got \{utf16::len(f.text())} left")
+  debug_assert(f.st.marked == "" && f.caret() == 1, "caret where it was")
+  debug_assert(f.spans().is_empty(), "the span gone whole")
+  debug_assert(edits.length() <= 3, "told of a key's and of the rest's, got \{edits.length()}")
+  debug_assert(edits[edits.length() - 1].removed_spans.length() == 1, "told the span went")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(f.text() == whole && f.spans() == [AtomicSpan::new(n - 7, n - 3, 7)], "one step back")
+  t.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  debug_assert(f.text() == "pz", "and on again")
+  // (more than there are, and a selection alone)
+  on_text(text_ime_delete, "", 9, 9)
+  debug_assert(f.text() == "", "as many as there are")
+  on_text(0, "abcdef", 0, 0)
+  on_text(3, "", 2, 4)
+  on_text(text_ime_delete, "", 3, 3)
+  debug_assert(f.text() == "abef" && f.caret() == 2, "what is picked alone, got \{f.text()}")
+  t.dispose()
+}
+
+test "ime deletes: a Backspace the app takes for itself is asked of it each time" {
+  let f = Field::new(text="abcd")
+  let taken = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(k) {
+      if k.code == key_backspace {
+        taken.v += 1
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    field(root, f, max_lines=1, leaves=[key_backspace], label="F")
+  })
+  t.click(view::Role::TextField, label="F")
+  on_text(3, "", 4, 4)
+  on_text(text_ime_delete, "", 3, 0)
+  debug_assert(f.text() == "abcd" && taken.v == 3, "got \{f.text()}, \{taken.v}")
+  t.dispose()
+}
+
+test "ime deletes: one line, on_change told of the two edits, nothing of words only read or in a secret's way" {
+  let said : Array[String] = []
+  let f = Field::new(text="ab😀cdef")
+  let ro = Field::new(text="abcd")
+  let pw = Field::new(text="abcdef")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, f, max_lines=1, label="F", edited=fn(s) { said.push(s) })
+    field(root, ro, max_lines=1, label="RO", read_only=true)
+    field(root, pw, max_lines=1, label="PW", secret=true)
+  })
+  t.click(view::Role::TextField, label="F")
+  on_text(3, "", 6, 6)
+  on_text(text_ime_delete, "", 4, 2)
+  debug_assert(f.text() == "a" && f.caret() == 1, "got \{f.text()}")
+  debug_assert(said.length() == 2 && said[1] == "a", "told \{said.length()} times")
+  t.click(view::Role::TextField, label="RO")
+  on_text(text_ime_delete, "", 3, 3)
+  debug_assert(ro.text() == "abcd", "only read: \{ro.text()}")
+  t.click(view::Role::TextField, label="PW")
+  on_text(3, "", 4, 4)
+  on_text(text_ime_delete, "", 3, 2)
+  debug_assert(pw.text() == "a", "a secret: \{pw.text()}")
+  t.dispose()
+}

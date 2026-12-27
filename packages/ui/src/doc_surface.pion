@@ -383,6 +383,20 @@ fn ensure_doc_surface_hooks() -> Unit {
         Option::None => ()
       }
     },
+    ime_told: fn(focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) => {
+          let (words, a, b) = doc_surface_ime_words(ds)
+          let at = match signals::untracked(fn() { (ds.model.selection)() }) {
+            Some(sel) if ds.marked != "" => doc_clamp_int(sel.focus.offset, 0, utf16::len(words))
+            _ => -1
+          }
+          let (a, b) = if at < 0 { (a, b) } else { (at, at) }
+          (utf16::len(words), a, b, ds.marked_caret, ds.marked)
+        }
+        Option::None => (0, 0, 0, 0, "")
+      }
+    },
     sync_ime: fn(c, focus, next_ime_seq) {
       match doc_surface_for_said(focus) {
         Some(ds) => {
@@ -2419,6 +2433,17 @@ fn doc_surface_focus_went(was : Int) -> Unit {
 }
 
 ///|
+/// The words of the block the caret is in, and what is picked of them (the caret alone where that began in another).
+fn doc_surface_ime_words(ds : DocSurface) -> (String, Int, Int) {
+  guard signals::untracked(fn() { (ds.model.selection)() }) is Some(sel) else { return ("", 0, 0) }
+  let words = signals::untracked(fn() { (ds.model.block_text)(sel.focus.block) })
+  let n = utf16::len(words)
+  let to = doc_clamp_int(sel.focus.offset, 0, n)
+  let from = if sel.anchor.block == sel.focus.block { doc_clamp_int(sel.anchor.offset, 0, n) } else { to }
+  if from <= to { (words, from, to) } else { (words, to, from) }
+}
+
+///|
 fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : () -> Int) -> Unit {
   // (its paste takes HTML: a native host asks for a clipboard read where there is some)
   let action_changed = c.ime_action_told != hostapi::ime_action_rich
@@ -2443,31 +2468,16 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
     c.ime_session_was_secret = false
     h_ime_field_session(next_sess)
   }
-  let sel_opt = signals::untracked(fn() { (ds.model.selection)() })
-  let (blk_text, a, b, ix, iy, ih) = match sel_opt {
-    Some(sel) => {
-      let bt = signals::untracked(fn() { (ds.model.block_text)(sel.focus.block) })
-      let blen = utf16::len(bt)
-      let (la, lb) = if sel.anchor.block == sel.focus.block {
-        let p0 = doc_clamp_int(sel.anchor.offset, 0, blen)
-        let p1 = doc_clamp_int(sel.focus.offset, 0, blen)
-        if p0 <= p1 { (p0, p1) } else { (p1, p0) }
-      } else {
-        let p = doc_clamp_int(sel.focus.offset, 0, blen)
-        (p, p)
-      }
-      let (rx, ry, rh) = match ds.caret_rect() {
-        Some((cx, cy, _, ch)) => {
-          ds.last_ime_x = cx
-          ds.last_ime_y = cy
-          ds.last_ime_h = ch
-          (cx, cy, ch)
-        }
-        Option::None => (ds.last_ime_x, ds.last_ime_y, dmax(ds.last_ime_h, 20.0))
-      }
-      (bt, la, lb, rx, ry, rh)
+  let (blk_text, a, b) = doc_surface_ime_words(ds)
+  let picked = signals::untracked(fn() { (ds.model.selection)() }) is Some(_)
+  let (ix, iy, ih) = match (if picked { ds.caret_rect() } else { Option::None }) {
+    Some((cx, cy, _, ch)) => {
+      ds.last_ime_x = cx
+      ds.last_ime_y = cy
+      ds.last_ime_h = ch
+      (cx, cy, ch)
     }
-    Option::None => ("", 0, 0, ds.last_ime_x, ds.last_ime_y, dmax(ds.last_ime_h, 20.0))
+    Option::None => (ds.last_ime_x, ds.last_ime_y, dmax(ds.last_ime_h, 20.0))
   }
   let sig = "doc:\{focus},\{ime_sig_coord(ix)},\{ime_sig_coord(iy)},\{ime_sig_coord(ih)},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(blk_text)},\{stable_hash(blk_text)}"
   if sig != c.ime_sig || ds.retell || ds.let_go || need_new_epoch || action_changed {
@@ -4451,6 +4461,102 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
 }
 
 ///|
+/// The input method's deleting counted in characters (ime_deletes), as one edit of its own: its session goes on, as it
+/// does through what it types, and what is left composed stays shown. A block joined to another by it is other words
+/// than those it knows: what is composed is put in, and a session begun anew, nothing more deleted.
+fn doc_surface_ime_deletes(c : Ctx, ds : DocSurface, before : Int, after : Int) -> Unit {
+  let (kept, at, before, after) = marked_cut(ds.marked, ds.marked_caret, before, after)
+  let more = before + after > 0
+  // (put away while words of the document go, so that no blur nor new session of the app's by it puts it in elsewhere)
+  if kept != ds.marked || more {
+    ds.marked = if more { "" } else { kept }
+    ds.marked_caret = if more { 0 } else { at }
+    ds.bump_marked()
+  }
+  ds.touch_sel_handles = false
+  ds.touch_caret_handle = false
+  ds.touch_menu = false
+  ds.pref_x = -1.0
+  ds.blink0 = view_moment()
+  let focus = c.focus
+  let rev = ds.app_edit_rev
+  // (what it calls may change the document or go elsewhere: nothing more is done to that)
+  let still = fn() -> Bool {
+    sync_ctx_focus_from_tree()
+    ds.app_edit_rev == rev && c.focus == focus
+  }
+  // (the block the caret is in, and how many there are: others once two are joined, whichever stays)
+  let blocks = fn() -> (String, Int) {
+    signals::untracked(fn() {
+      let at = match (ds.model.selection)() {
+        Some(sel) => sel.focus.block
+        Option::None => ""
+      }
+      (at, (ds.model.block_keys)().length())
+    })
+  }
+  let mut before = before
+  let mut after = after
+  let mut first = true
+  let mut goes_on = more
+  while before + after > 0 {
+    guard signals::untracked(fn() { (ds.model.selection)() }) is Some(sel) else { break }
+    doc_reveal_if_unmounted(ds, sel.focus.block)
+    guard still() else {
+      goes_on = false
+      break
+    }
+    let back = before > 0
+    let picked = !sel.is_collapsed()
+    let (words, at, _) = doc_surface_ime_words(ds)
+    if picked || first || (if back { at > 0 } else { at < utf16::len(words) }) {
+      if picked {
+        before = 0
+        after = 0
+      } else if back {
+        before -= 1
+      } else {
+        after -= 1
+      }
+      let was = blocks()
+      (ds.model.on_delete)(if picked {
+        DocDelete::Selection
+      } else if back {
+        DocDelete::BackwardChar
+      } else {
+        DocDelete::ForwardChar
+      })
+      guard still() else {
+        goes_on = false
+        break
+      }
+      if blocks() != was {
+        goes_on = false
+        if kept != "" {
+          ds.let_go = true
+          (ds.model.on_insert)(kept)
+        }
+        ds.app_edit_rev = ds.app_edit_rev + 1
+        ds.retell = true
+        break
+      }
+    } else if back {
+      before = 0
+    } else {
+      after = 0
+    }
+    first = false
+  }
+  if goes_on && kept != "" {
+    ds.marked = kept
+    ds.marked_caret = at
+    ds.bump_marked()
+  }
+  ds.cut_token = ds.cut_token + 1
+  ds.redraw()
+}
+
+///|
 /// Handle text / IME / paste input (`on_text_now`) for focused `DocSurface`. Returns `true` if handled.
 fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b : Int) -> Bool {
   if kind == text_keyboard_gone {
@@ -4504,6 +4610,12 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
       if !building.v {
         c.sync_ime()
       }
+    }
+    return true
+  }
+  if kind == text_ime_delete {
+    if !(ds.read_only)() {
+      doc_surface_ime_deletes(c, ds, a, b)
     }
     return true
   }

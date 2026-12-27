@@ -4045,8 +4045,17 @@ fn key_types(code : Int, mods : Int) -> Bool {
 
 ///|
 fn on_text(kind : Int, s : String, a : Int, b : Int) -> Unit {
+  // (made of a field's own keys and words, each an event of its own)
+  if kind == text_ime_delete && ime_deletes(a, b) {
+    return
+  }
+  on_text_part(kind, s, a, b)
+}
+
+///|
+/// A text event as it is taken (on_text): one event, at its own moment (view_host.pion).
+fn on_text_part(kind : Int, s : String, a : Int, b : Int) -> Unit {
   rows_steady_hand()
-  // (one event, at its own moment: view_host.pion)
   view_event(fn() {
     on_text_now(kind, s, a, b)
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
@@ -4058,6 +4067,10 @@ fn on_text(kind : Int, s : String, a : Int, b : Int) -> Unit {
 fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   if kind == text_ime_resync {
     g().sync_ime_resync()
+    return
+  }
+  if kind == text_ime_ask {
+    g().ime_told()
     return
   }
   if kind == text_static_menu_action {
@@ -4150,6 +4163,11 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
     return
   }
   match c.editors.get(c.focus) {
+    // (more of a deleting, its first a key: ime_deletes)
+    Some(st) if kind == text_ime_delete => {
+      st.erase_more(a, b, h_now())
+      h_request_frame()
+    }
     Some(st) if kind == text_float_begin || kind == text_float_move || kind == text_float_end => {
       if tree_field_read_only_st(st) {
         return

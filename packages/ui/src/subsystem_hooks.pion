@@ -27,6 +27,7 @@ struct DocSurfaceHooks {
   menu_compute : (Int) -> (Option[FieldMenuNow], Bool)
   dismiss_menu_if_outside : (view::Tree, Double, Double, Int) -> Unit
   ime_resync : (Ctx, Int) -> Unit
+  ime_told : (Int) -> (Int, Int, Int, Int, String)
   sync_ime : (Ctx, Int, () -> Int) -> Bool
   can_for_said : (Int) -> Option[Int]
   forget : () -> Unit
@@ -172,6 +173,14 @@ fn doc_surface_hook_ime_resync(c : Ctx, focus : Int) -> Unit {
   match doc_surface_hooks.v {
     Some(h) => (h.ime_resync)(c, focus)
     Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_ime_told(focus : Int) -> (Int, Int, Int, Int, String) {
+  match doc_surface_hooks.v {
+    Some(h) => (h.ime_told)(focus)
+    Option::None => (0, 0, 0, 0, "")
   }
 }
 

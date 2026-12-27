@@ -1,0 +1,17 @@
+// What packages/host/native/ohos_app.c gives the shell.
+
+/** Once, before the page is loaded: the app's directories, the user's languages ("zh-Hans-CN,en-US"), its version, and
+ * what the shell does for the app: `openUrl` (a URL), `dark` ("1": light words on the bars), `menu` (the text menu over
+ * "x,y,w,h,offers,session,plain" in pixels, offers 1 cut, 2 copy, 4 paste, 8 select all; "": put away), `exit`. */
+export const start: (files: string, cache: string, languages: string, version: string,
+  tell: (what: string, words: string) => void) => void;
+/** As the app starts and as any changes: pixels a point, the system's dark look, its font scale. */
+export const device: (density: number, dark: boolean, fontScale: number) => void;
+/** The app shown (1), also in front (3), or neither (0): @hostapi.set_app_state's. */
+export const state: (n: number) => void;
+/** The system's back: whether the app takes it. */
+export const back: () => boolean;
+/** Chosen in the text menu: 0 paste, 12 select all, 13 copy, 14 cut; `session` and `plain` as the menu was told with. */
+export const menu: (what: number, session: number, plain: number) => void;
+/** What the system says, for the app's handler of `channel`. */
+export const post: (channel: string, json: string) => void;

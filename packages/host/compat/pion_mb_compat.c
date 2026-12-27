@@ -13,7 +13,7 @@
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
 #include <time.h>
 extern void mb_images_upload(void);
 extern void mb_images_wait_decoded(double ms);
@@ -344,7 +344,7 @@ extern moonbit_string_t mb_host_local_font_families(void);
 extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
 extern void mb_host_face_set_features(int32_t face, int32_t declared, moonbit_string_t spec);
 extern void mb_host_face_set_fallback(int32_t face, int32_t fallback);
-#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
 #define INVAR_HOST_LOCAL_FONT_INFO 1
 extern moonbit_string_t mb_host_local_font_info(void);
 #endif
@@ -352,7 +352,7 @@ extern moonbit_string_t mb_host_local_font_info(void);
 // What pointing devices the machine has (@hostapi.pointer_kinds, @hostapi.hover_kinds): Windows' and Linux's hosts
 // read them (pointer_kinds.h); the Apple and Android hosts do not say (-1), the ui taking its system's (a Mac's fine
 // pointer that hovers; a phone's or a tablet's finger that does not).
-#if defined(__APPLE__) || defined(__ANDROID__)
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__OHOS__)
 int32_t mb_host_pointer_kinds(void) { return -1; }
 int32_t mb_host_hover_kinds(void) { return -1; }
 #endif
@@ -675,7 +675,7 @@ void pion_host_pump_main_loop(double ms) {
 #ifdef __APPLE__
   double sec = ms > 0.0 ? ms / 1000.0 : 0.001;
   CFRunLoopRunInMode(kCFRunLoopDefaultMode, sec, true);
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
   if (pion_offscreen_active) {
     mb_images_wait_decoded(ms > 0.0 ? ms : 1.0);
     mb_images_upload();
@@ -1155,7 +1155,7 @@ void pion_host_set_ime(int32_t active, double x, double y, double w, double h,
   moonbit_decref(ms);
 }
 
-#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
 #include "clipboard_files.h"
 int32_t pion_host_clipboard_files_start(const char *paths, int64_t len, int32_t count, int64_t expected) {
   return file_copy_start(paths, len, count, expected);
@@ -1309,7 +1309,7 @@ int32_t pion_host_clipboard_secret_result_async(const char *s, int64_t len, doub
 }
 
 void pion_host_log(const char *s, int64_t len) {
-#if (defined(__APPLE__) && (!defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE)) || (defined(__linux__) && !defined(__ANDROID__))
+#if (defined(__APPLE__) && (!defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE)) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__))
   // macOS & Linux desktop `mb_host_log` write UTF-8 + '\n' to stdout and flush; writing directly
   // under `flockfile(stdout)` avoids UTF-16 roundtrips and ObjC autorelease pools on worker threads.
   flockfile(stdout);
