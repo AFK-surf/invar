@@ -24,6 +24,7 @@ int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b)
 }
 int32_t mbf_put(int32_t k) { (void)k; return 0; }
 int32_t mbf_close(int32_t frames) { (void)frames; return 0; }
+int32_t mbf_cancel(void) { return 0; }
 int32_t mbf_finish(int32_t publish) { (void)publish; return 0; }
 void mbf_spin(double ms) { (void)ms; }
 moonbit_string_t mbf_arg(moonbit_string_t name) { (void)name; return none(); }
@@ -41,6 +42,11 @@ int32_t mbf_snapshot_drawn(moonbit_string_t path) { (void)path; return 0; }
 int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                           int32_t async_write, moonbit_string_t path) {
   (void)inst; (void)count; (void)r; (void)g; (void)b; (void)transparent; (void)async_write; (void)path;
+  return 0;
+}
+int32_t mbf_read_rgba_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
+                           uint8_t *out, int32_t out_len) {
+  (void)inst; (void)count; (void)r; (void)g; (void)b; (void)transparent; (void)out; (void)out_len;
   return 0;
 }
 int32_t mbf_flush_snapshots(void) { return 1; }

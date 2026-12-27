@@ -24,6 +24,8 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
 void mb_host_render_dirty(double x, double y, double w, double h);
 int mb_render_snapshot_transparent(const char *path);
 int mb_render_snapshot_drawn(const char *path);
+uint64_t mb_render_kept_present_gen(void);
+int32_t mb_render_read_snapshot_rgba(int32_t transparent, uint8_t *out, int32_t out_len);
 
 static char *utf8_of(moonbit_string_t s) {
   char *out = g_utf16_to_utf8((const gunichar2 *)s, Moonbit_array_length(s), NULL, NULL, NULL);
@@ -134,7 +136,9 @@ int32_t mbf_open(moonbit_string_t path, int32_t w, int32_t h, int32_t fps) {
   // a key frame each second, no B-frames, about the bit rate Apple's writer is asked for)
   char *cmd = g_strdup_printf(
       "%s -hide_banner -loglevel error -nostdin -y -f rawvideo -pix_fmt rgba -s %dx%d -framerate %d -i - "
-      "-vf scale=out_color_matrix=bt709:out_range=tv -c:v libx264 -preset medium -profile:v high -pix_fmt yuv420p "
+      "-vf scale=out_color_matrix=bt709:out_range=tv,"
+      "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv "
+      "-c:v libx264 -preset medium -profile:v high -pix_fmt yuv420p "
       "-b:v %d -g %d -bf 0 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "
       "-movflags +faststart -f mp4 %s",
       exe, film_w, film_h, fps, film_w * film_h * 6, fps, out);
@@ -251,6 +255,11 @@ int32_t mbf_close(int32_t frames) {
   return ok;
 }
 
+int32_t mbf_cancel(void) {
+  film_discard_open();
+  return 1;
+}
+
 // Publish a completed take by an atomic rename, or discard an unsuccessful one. The old destination is untouched on
 // failure. Both paths are in the same directory, so the rename does not cross filesystems.
 int32_t mbf_finish(int32_t publish) {
@@ -330,6 +339,20 @@ int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, 
   mb_host_render_dirty(0, 0, -1, -1);
   mb_host_present((float *)inst, count, r, g, b);
   return transparent ? mbf_snapshot_transparent(path) : mbf_snapshot(path);
+}
+
+// Draw `inst` offscreen and write straight RGBA8 pixels (rows from the top) into `out`,
+// matching Apple's `mbf_read_rgba_inst` byte layout for both opaque and transparent captures.
+void mb_render_drop_stale_errors(void);
+int32_t mbf_read_rgba_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
+                           uint8_t *out, int32_t out_len) {
+  if (!out || out_len < 0 || count < 0 || (count > 0 && !inst)) return 0;
+  mb_render_drop_stale_errors();
+  uint64_t before_gen = mb_render_kept_present_gen();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_host_present((float *)inst, count, r, g, b);
+  if (mb_render_kept_present_gen() == before_gen) return 0;
+  return mb_render_read_snapshot_rgba(transparent != 0, out, out_len);
 }
 
 // (no picture is written behind here)

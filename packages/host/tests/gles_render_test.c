@@ -5425,6 +5425,148 @@ static void vertex_attrib_budget_test(GLuint fb) {
     CHECK(mb_render_take_gpu_error() == 0);
     CHECK(epoxy_glGetError() == GL_NO_ERROR);
 
+    // gles_pixels_of must fail closed on hard inst_upload OOM without modifying `out` or leaking GL bindings,
+    // and must succeed cleanly on a subsequent same-size retry once the failure clears.
+    {
+      const int pw = 16, ph = 16;
+      const size_t nbytes = (size_t)pw * (size_t)ph * 4u;
+      uint8_t out_px[16 * 16 * 4];
+      memset(out_px, 0xA5, nbytes);
+      mb_render_trim();
+      GLint saved_draw = 0, saved_read = 0, saved_pack = 0;
+      glPixelStorei(GL_PACK_ALIGNMENT, 2);
+      glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &saved_draw);
+      glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &saved_read);
+      glGetIntegerv(GL_PACK_ALIGNMENT, &saved_pack);
+      sim_inst_storage_fail = 1;
+      int32_t ok_fail = gles_pixels_of(one, 1, 0.2, 0.4, 0.6, 1.0, pw, ph, out_px);
+      sim_inst_storage_fail = 0;
+      CHECK(ok_fail == 0);
+      int untouched = 1;
+      for (size_t i = 0; i < nbytes; i++) {
+        if (out_px[i] != 0xA5) {
+          untouched = 0;
+          break;
+        }
+      }
+      CHECK(untouched);
+      GLint after_draw = 0, after_read = 0, after_pack = 0;
+      glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &after_draw);
+      glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &after_read);
+      glGetIntegerv(GL_PACK_ALIGNMENT, &after_pack);
+      CHECK(after_draw == saved_draw && after_read == saved_read && after_pack == saved_pack);
+      (void)mb_render_take_gpu_error();
+      int32_t ok_retry = gles_pixels_of(one, 1, 0.2, 0.4, 0.6, 1.0, pw, ph, out_px);
+      CHECK(ok_retry == 1);
+      CHECK(abs((int)out_px[0] - 51) <= 3 && abs((int)out_px[1] - 153) <= 3 &&
+            abs((int)out_px[2] - 230) <= 3 && out_px[3] == 255);
+      glPixelStorei(GL_PACK_ALIGNMENT, 4);
+      CHECK(mb_render_take_gpu_error() == 0);
+      CHECK(epoxy_glGetError() == GL_NO_ERROR);
+    }
+
+    // Same fail-closed contract when the main inst_tex_ring slots are already warm and only the blur-layer
+    // composite texture (`bl_comp_ring`) allocation fails inside `draw_comp`.
+    {
+      const int lw = 120, lh = 64;
+      const size_t lbytes = (size_t)lw * (size_t)lh * 4u;
+      uint8_t *lout = (uint8_t *)malloc(lbytes);
+      CHECK(lout != NULL);
+      if (lout) {
+        mb_render_trim();
+        for (int i = 0; i < MB_INST_RING; i++) {
+          CHECK(gles_pixels_of(one, 1, 0.2, 0.4, 0.6, 1.0, 16, 16, lout) == 1);
+        }
+        float lsc[5 * MB_INST];
+        memset(lsc, 0, sizeof lsc);
+        layer_scene(lsc, lw, lh);
+        memset(lout, 0xA5, lbytes);
+        sim_inst_storage_fail = 1;
+        int32_t ok_comp_fail = gles_pixels_of(lsc, 5, 0.2, 0.4, 0.6, 1.0, lw, lh, lout);
+        sim_inst_storage_fail = 0;
+        CHECK(ok_comp_fail == 0);
+        int comp_untouched = 1;
+        for (size_t i = 0; i < lbytes; i++) {
+          if (lout[i] != 0xA5) {
+            comp_untouched = 0;
+            break;
+          }
+        }
+        CHECK(comp_untouched);
+        (void)mb_render_take_gpu_error();
+        int32_t ok_comp_retry = gles_pixels_of(lsc, 5, 0.2, 0.4, 0.6, 1.0, lw, lh, lout);
+        CHECK(ok_comp_retry == 1);
+        size_t bg_off = (size_t)(lh - 2) * (size_t)lw * 4u + 8u;
+        CHECK(lout[bg_off + 3] == 255 && (lout[bg_off] != 0xA5 || lout[bg_off + 1] != 0xA5 || lout[bg_off + 2] != 0xA5));
+        // Confirm the blur layer itself composited back (green child inside the (10,10,40,40) layer, not only ground).
+        size_t layer_off = (size_t)25 * (size_t)lw * 4u + (size_t)25 * 4u;
+        CHECK(lout[layer_off + 3] == 255 && lout[layer_off + 1] > lout[layer_off] && lout[layer_off + 1] > lout[layer_off + 2]);
+        free(lout);
+      }
+      CHECK(mb_render_take_gpu_error() == 0);
+      CHECK(epoxy_glGetError() == GL_NO_ERROR);
+    }
+
+    // Offscreen frosted glass with `blur_post_fail` must never cache the unfiltered fallback into a glass slot:
+    // two consecutive readbacks must both return 0 leaving `out` untouched, and the first readback after clearing
+    // `blur_post_fail` must succeed with zero pixel difference from the clean baseline.
+    {
+      const int gw = 120, gh = 80;
+      const size_t gbytes = (size_t)gw * (size_t)gh * 4u;
+      uint8_t *base_px = (uint8_t *)malloc(gbytes);
+      uint8_t *gout = (uint8_t *)malloc(gbytes);
+      CHECK(base_px != NULL && gout != NULL);
+      if (base_px && gout) {
+        float gsc[4 * MB_INST];
+        memset(gsc, 0, sizeof gsc);
+        rect_at(gsc + 0 * MB_INST, 0, 0, 40, gh, 0, 0.90, 0.25, 0.20, 0, gw, gh);
+        rect_at(gsc + 1 * MB_INST, 40, 0, 40, gh, 0, 0.20, 0.80, 0.30, 0, gw, gh);
+        rect_at(gsc + 2 * MB_INST, 80, 0, 40, gh, 0, 0.20, 0.35, 0.90, 0, gw, gh);
+        float *gd = gsc + 3 * MB_INST;
+        rect_at(gd, 16, 12, 88, 56, 5, 0.96, 0.96, 0.94, -1, gw, gh);
+        gd[6] = 1.0f; gd[7] = 8.5f; gd[11] = 0.96f; gd[15] = 1.0f; gd[22] = -1.0f; gd[54] = 56.0f; gd[55] = 40.0f;
+        slots_invalidate();
+        CHECK(gles_pixels_of(gsc, 4, 0.98, 0.98, 0.99, 1.0, gw, gh, base_px) == 1);
+        slots_invalidate();
+        blur_post_fail = 1;
+        for (int attempt = 0; attempt < 2; attempt++) {
+          memset(gout, 0xA5, gbytes);
+          CHECK(gles_pixels_of(gsc, 4, 0.98, 0.98, 0.99, 1.0, gw, gh, gout) == 0);
+          int untouched = 1;
+          for (size_t i = 0; i < gbytes; i++) {
+            if (gout[i] != 0xA5) {
+              untouched = 0;
+              break;
+            }
+          }
+          CHECK(untouched);
+        }
+        blur_post_fail = 0;
+        gl_glass_failed = 0;
+        (void)mb_render_take_gpu_error();
+        // Direct reuse before invalidating slots still hits the `raw == 1` unfiltered slot and must stay failed.
+        memset(gout, 0xA5, gbytes);
+        CHECK(gles_pixels_of(gsc, 4, 0.98, 0.98, 0.99, 1.0, gw, gh, gout) == 0);
+        int still_untouched = 1;
+        for (size_t i = 0; i < gbytes; i++) {
+          if (gout[i] != 0xA5) {
+            still_untouched = 0;
+            break;
+          }
+        }
+        CHECK(still_untouched);
+        // After invalidating slots (e.g. init_offscreen / fresh capture), readback must match the clean baseline.
+        slots_invalidate();
+        memset(gout, 0xA5, gbytes);
+        CHECK(gles_pixels_of(gsc, 4, 0.98, 0.98, 0.99, 1.0, gw, gh, gout) == 1);
+        CHECK(memcmp(gout, base_px, gbytes) == 0);
+      }
+      free(base_px);
+      free(gout);
+      CHECK(mb_render_take_gpu_error() == 0);
+      CHECK(epoxy_glGetError() == GL_NO_ERROR);
+    }
+
     // a native view's picture of a part of its content (a tall page's, view_parts_in): its c2 made that part as drawn,
     // in the instances' texture; where the part is outside the picture, nothing drawn. The view a 64 x 64 point rect
     // over a ground: drawn whole, then holding the content's lower half (top 0.5, height 0.5): its upper half not drawn.

@@ -565,10 +565,30 @@ pub fn install() -> Unit {
   unsafe { hostapi::set_native_glyph_ink_bbox(glyph_ink_bbox_detached_ptr()) }
 }
 
+struct OffscreenScale {
+  mut v : Double
+}
+
+let offscreen_text_scale_state : OffscreenScale = OffscreenScale::{ v: 0.0 }
+
+/// Return the text scale configured by the most recent successful `init_offscreen` call (`0.0` if unset).
+pub fn offscreen_text_scale() -> Double {
+  offscreen_text_scale_state.v
+}
+
+/// Record the text scale configured for offscreen rendering (used by `film::init_offscreen` after `c_film_set_view`).
+pub fn set_offscreen_text_scale(s : Double) -> Unit {
+  offscreen_text_scale_state.v = s
+}
+
 /// Initializes the offscreen Apple Metal render surface (`w` x `h` points at `scale` px/pt)
 /// and sets the CoreText glyph scale.
 pub fn init_offscreen(w : Double, h : Double, scale : Double) -> Bool {
-  unsafe { c_init_offscreen(w, h, scale) } != 0
+  let ok = unsafe { c_init_offscreen(w, h, scale) } != 0
+  if ok {
+    offscreen_text_scale_state.v = scale
+  }
+  ok
 }
 
 /// Saves the last presented frame as a PNG file at `path`.

@@ -12,6 +12,7 @@ extern "C" fn c_film_open(path : Ptr, path_len : Int64, w : Int, h : Int, fps : 
 extern "C" fn c_film_draw(inst : Ptr, count : Int, r : Double, g : Double, b : Double) -> Int = "pion_film_draw"
 extern "C" fn c_film_put(k : Int) -> Int = "pion_film_put"
 extern "C" fn c_film_close(frames : Int) -> Int = "pion_film_close"
+extern "C" fn c_film_cancel() -> Int = "pion_film_cancel"
 extern "C" fn c_film_finish(publish : Int) -> Int = "pion_film_finish"
 extern "C" fn c_film_snapshot(path : Ptr, path_len : Int64, transparent : Int) -> Int = "pion_film_snapshot"
 extern "C" fn c_film_snapshot_drawn(path : Ptr, path_len : Int64) -> Int = "pion_film_snapshot_drawn"
@@ -27,6 +28,16 @@ extern "C" fn c_film_snapshot_inst(
   path : Ptr,
   path_len : Int64,
 ) -> Int = "pion_film_snapshot_inst"
+extern "C" fn c_film_read_rgba_inst(
+  inst : Ptr,
+  count : Int,
+  r : Double,
+  g : Double,
+  b : Double,
+  transparent : Int,
+  out : Ptr,
+  out_len : Int,
+) -> Int = "pion_film_read_rgba_inst"
 extern "C" fn c_film_flush_snapshots() -> Int = "pion_film_flush_snapshots"
 extern "C" fn c_film_png_pair(
   bgra : Ptr,
@@ -57,11 +68,15 @@ pub fn init_offscreen(w : Double, h : Double, scale : Double) -> Bool {
     return false
   }
   unsafe { c_film_set_view(w, h, scale) }
+  host::set_offscreen_text_scale(scale)
   true
 }
 
 pub fn set_offscreen_view(w : Double, h : Double, scale : Double) -> Unit {
   unsafe { c_film_set_view(w, h, scale) }
+  if scale > 0.0 && (scale - scale) == 0.0 {
+    host::set_offscreen_text_scale(scale)
+  }
 }
 
 pub fn mark_dirty_full() -> Unit {
@@ -90,6 +105,10 @@ pub fn film_put_frame(k : Int) -> Bool {
 
 pub fn film_close(frames : Int) -> Bool {
   unsafe { c_film_close(frames) } != 0
+}
+
+pub fn film_cancel() -> Bool {
+  unsafe { c_film_cancel() } != 0
 }
 
 pub fn film_finish(publish : Bool) -> Bool {
@@ -142,6 +161,34 @@ pub fn save_snapshot_inst(
     if async_write { 1 } else { 0 },
     str_data_ptr(path),
     path.length().to_int64(),
+  ) } !=
+  0
+}
+
+/// Draws `inst` (`count` instances, on the ground `r`, `g`, `b`) offscreen and writes straight RGBA8 pixels
+/// (rows from the top) into `out`. When `transparent=true`, clears to `(0, 0, 0, 0)` and unpremultiplies
+/// alpha; otherwise flattens opaque frames to `alpha = 255`.
+pub fn read_rgba_inst(
+  inst : FixedArray[Float],
+  count : Int,
+  r : Double,
+  g : Double,
+  b : Double,
+  out : FixedArray[Byte],
+  transparent~ : Bool = false,
+) -> Bool {
+  if count < 0 || count > inst.length() / 64 || out.length() <= 0 {
+    return false
+  }
+  unsafe { c_film_read_rgba_inst(
+    array_data_ptr(inst),
+    count,
+    r,
+    g,
+    b,
+    if transparent { 1 } else { 0 },
+    array_data_ptr(out),
+    out.length(),
   ) } !=
   0
 }

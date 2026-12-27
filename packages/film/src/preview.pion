@@ -28,6 +28,8 @@ struct PreviewConfig {
   audit : Bool
   strict : Bool
   contrast : Bool
+  font_scale : Double
+  pointing : Option[ui::Pointing]
 }
 
 struct PreviewFrameCapture {
@@ -286,6 +288,8 @@ fn preview_truncate_utf8(s : String, max_bytes : Int) -> String {
 fn preview_parse_config(
   env : (String) -> String,
   default_name : String,
+  default_font_scale~ : Double = 0.0,
+  default_pointing~ : Option[ui::Pointing] = None,
 ) -> (Option[PreviewConfig], String) {
   let legacy_list = env("INVAR_LG_LIST").trim()
   if legacy_list != "" && legacy_list != "0" {
@@ -531,6 +535,27 @@ fn preview_parse_config(
     return (None, "INVAR_SHOT_AUDIT=0 cannot be combined with INVAR_SHOT_STRICT=1 or INVAR_SHOT_CONTRAST=1")
   }
 
+  let font_scale_raw = env("INVAR_SHOT_FONT_SCALE").trim()
+  let font_scale = if font_scale_raw == "" {
+    default_font_scale
+  } else {
+    match preview_parse_pos_double(font_scale_raw) {
+      Some(fs) => fs
+      None => return (None, "invalid INVAR_SHOT_FONT_SCALE \"\{font_scale_raw}\" (expected positive finite number)")
+    }
+  }
+
+  let pointing_raw = env("INVAR_SHOT_POINTING").trim()
+  let pointing = if pointing_raw == "" {
+    default_pointing
+  } else if pointing_raw == "finger" {
+    Some(ui::Pointing::Finger)
+  } else if pointing_raw == "mouse" {
+    Some(ui::Pointing::Mouse)
+  } else {
+    return (None, "invalid INVAR_SHOT_POINTING \"\{pointing_raw}\" (expected \"finger\" or \"mouse\")")
+  }
+
   (
     Some(PreviewConfig::{
       out_dir: out_dir,
@@ -544,6 +569,8 @@ fn preview_parse_config(
       audit: audit,
       strict: strict,
       contrast: contrast,
+      font_scale: font_scale,
+      pointing: pointing,
     }),
     "",
   )
@@ -868,6 +895,7 @@ fn preview_run_viewport(
   }
 
   let fault_scope = view::faults_enter()
+  let prev_pointing = enter_pointing(cfg.pointing)
   let preview_fanout_faults : Array[String] = []
   let t = native_tester(
     tree,
@@ -882,6 +910,8 @@ fn preview_run_viewport(
     0.0,
     keeps_sources=cfg.audit,
     nav_able=nav_able,
+    font_scale=cfg.font_scale,
+    pointing=cfg.pointing,
     on_begun=fn() {
       if cfg.audit && effective_policy.a11y {
         hostapi::host().a11y_on = fn() { true }
@@ -1141,6 +1171,7 @@ fn preview_run_viewport(
 
   bars.release()
   dispose_keeping_atlas(t, vp.scale)
+  restore_pointing(cfg.pointing, prev_pointing)
   if cfg.audit && effective_policy.fanout {
     signals::fanout_limit.v = 0
     signals::on_fanout.v = None
@@ -1247,6 +1278,8 @@ fn preview_with_env(
   fps~ : Int = film_fps,
   max~ : Int = 3000,
   nav_able~ : Bool = false,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Int {
   if !is_supported() {
     say("INVAR_PREVIEW_ERROR:offscreen rendering is not supported on this host")
@@ -1258,7 +1291,12 @@ fn preview_with_env(
     emit_shot_font_report()
     return 1
   }
-  let (cfg_opt, err) = preview_parse_config(env, name)
+  let (cfg_opt, err) = preview_parse_config(
+    env,
+    name,
+    default_font_scale=font_scale,
+    default_pointing=pointing,
+  )
   let cfg = match cfg_opt {
     Some(c) => c
     None => {
@@ -1311,6 +1349,8 @@ pub fn preview(
   fps~ : Int = film_fps,
   max~ : Int = 3000,
   nav_able~ : Bool = false,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Int {
   let native_env = host::native_host().env
   preview_with_env(
@@ -1326,5 +1366,7 @@ pub fn preview(
     fps=fps,
     max=max,
     nav_able=nav_able,
+    font_scale=font_scale,
+    pointing=pointing,
   )
 }

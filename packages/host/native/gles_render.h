@@ -5030,7 +5030,11 @@ static int shift_has;
 static double shift_cx, shift_cy, shift_cw, shift_ch;
 static int32_t shift_dx_px, shift_dy_px;
 // a picture the frame drawn last had none of yet (drawn without it): the next drawn whole
-static int pictures_missing, encode_missing;
+static int pictures_missing, encode_missing, draw_hard_failed;
+static inline void mark_draw_hard_failed(void) {
+  encode_missing = 1;
+  draw_hard_failed = 1;
+}
 static int cut_on;
 static int cut[4];
 // (any: the parts a frame drawn in part draws in one go, each instance into each before the next
@@ -5964,8 +5968,9 @@ static void blit_half_of_grab(const Grab *m, int from_target, level *dst) {
 // (1: every level drawn and every Gaussian in two passes, as before modes 7 and 8: gles_render_test's, to compare)
 static int blur_fused_off;
 // (1: blur_into as if the post program could not be made, its fallback taken: gles_render_test's)
-static int blur_post_fail;
+static int blur_post_fail, blur_last_raw;
 static int blur_into(const Grab *m, level *out) {
+  blur_last_raw = 0;
   if (!out->fb || !lv[0].fb) return 0;
   blurs_made++;
   int w = m->w, h = m->h, k = m->k, contained = m->contained;
@@ -6033,6 +6038,8 @@ static int blur_into(const Grab *m, level *out) {
   if (raw_copy) return 1;
   if (blur_post_fail || !ensure_post()) {
     gl_glass_failed = 1;
+    draw_hard_failed = 1;
+    blur_last_raw = 1;
     // Keep the unfiltered capture until recovery. The slot may be padded, and progressive
     // glass samples level zero even when the blur pyramid would have reached a smaller level.
     int lw[4], lh[4];
@@ -6266,6 +6273,7 @@ typedef struct {
   Grab grab;
   double key[9];
   int valid;
+  int raw;
   int tid;
   unsigned used;
   uint64_t gen;
@@ -7255,7 +7263,10 @@ static void veil_finalize_frame(int whole_frame, uint64_t serial) {
 }
 
 static void slots_invalidate(void) {
-  for (int i = 0; i < MB_GLASS_SLOTS; i++) slots[i].valid = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    slots[i].valid = 0;
+    slots[i].raw = 0;
+  }
   kept_ok = 0;
 }
 
@@ -9046,6 +9057,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
   }
   glass_slot *s = &slots[idx];
   s->valid = 0;
+  s->raw = 0;
   s->gen = ++slots_gen;
   if (!(s->bt != 0 && s->bf == fmt && s->bw >= gw && s->bh >= gh &&
         (size_t)s->bw * (size_t)s->bh <= 2 * b_area)) {
@@ -9061,11 +9073,13 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
   s->tid = tid;
   level out = {s->bt, s->bfb, s->bw, s->bh, s->bf};
   if (!blur_into(m, &out)) return NULL;
+  s->raw = blur_last_raw;
   slots_evict_budget(idx, frame_clock, 0);
   return s;
 }
 
 static void slot_show(const Grab *m, glass_slot *s) {
+  if (s->raw) draw_hard_failed = 1;
   s->used = ++slots_clock;
   show_blur(m, s->bt, s->bw, s->bh);
 }
@@ -9593,7 +9607,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
           lookahead_slot_mask = prev_pre_mask;
           // A speculative miss alone need not affect the frame. Only report a missing visible capture.
           if (!gl_oom_trim_pending) gl_glass_failed = 1;
-          encode_missing = 1;
+          mark_draw_hard_failed();
           kept_ok = 0;
           bd_tex = 0;
           main_state();
@@ -9901,7 +9915,7 @@ static int use_prog(int group) {
     if (!k->p) {
       if (g == MB_PROG_FROSTED || g == MB_PROG_LIQUID_MERGED || g == MB_PROG_LIQUID_SINGLE ||
           g == MB_PROG_LIQUID_PLAIN) gl_glass_failed = 1;
-      encode_missing = 1;
+      mark_draw_hard_failed();
       return 0;
     }
   }
@@ -12357,11 +12371,14 @@ static void canvas_shown(void) {
 static GLuint read_fb, read_tex;
 static int read_w, read_h;
 
-static void draw_kept_read(void) {
+static int draw_kept_read(void) {
+  if (fb_w <= 0 || fb_h <= 0) return 0;
   if (!read_fb || read_w != fb_w || read_h != fb_h) {
     if (read_fb) {
       glDeleteFramebuffers(1, &read_fb);
       glDeleteTextures(1, &read_tex);
+      read_fb = read_tex = 0;
+      read_w = read_h = 0;
     }
     glGenTextures(1, &read_tex);
     glBindTexture(GL_TEXTURE_2D, read_tex);
@@ -12369,6 +12386,15 @@ static void draw_kept_read(void) {
     glGenFramebuffers(1, &read_fb);
     gl_bind_fb(GL_FRAMEBUFFER, read_fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, read_tex, 0);
+    if (!read_fb || !read_tex || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+      gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+      if (read_fb) glDeleteFramebuffers(1, &read_fb);
+      if (read_tex) glDeleteTextures(1, &read_tex);
+      read_fb = read_tex = 0;
+      read_w = read_h = 0;
+      gl_drain_errors();
+      return 0;
+    }
     read_w = fb_w;
     read_h = fb_h;
   }
@@ -12377,6 +12403,7 @@ static void draw_kept_read(void) {
   draw_into(read_fb, 0);
   ad_mode = prev_ad_mode;
   gl_bind_fb(GL_FRAMEBUFFER, read_fb);
+  return !draw_hard_failed;
 }
 
 // Records sticky GL_OUT_OF_MEMORY; actual VRAM eviction is deferred to frame boundary (gl_finish_oom_trim)
@@ -12484,22 +12511,55 @@ void mb_render_trim(void) {
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from
 // the top (host_native.pion drawn_pixels; on the thread the app runs on, its context current): 1 when read, 0 where the
 // rectangle is not all in the frame.
-static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out) {
-  if (!out || kept_count <= 0 || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > fb_w ||
-      y + h > fb_h)
+static int32_t gles_drawn_pixels_as(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out, int allow_empty) {
+  if (!out || (allow_empty ? kept_count < 0 : kept_count <= 0) || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 ||
+      x < 0 || y < 0 || x + w > fb_w || y + h > fb_h)
     return 0;
   GLuint was = target_fb;
-  draw_kept_read();
   size_t row = (size_t)w * 4;
   unsigned char *px = malloc(row * h);
+  if (!px) return 0;
+  GLint was_draw = 0, was_read = 0, was_pack = 4;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &was_draw);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &was_read);
+  glGetIntegerv(GL_PACK_ALIGNMENT, &was_pack);
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+  int drawn_ok = draw_kept_read();
+  GLenum draw_err = glGetError();
+  if (!drawn_ok || draw_err != GL_NO_ERROR) {
+    free(px);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+    target_fb = was;
+    return 0;
+  }
   gl_bind_fb(GL_READ_FRAMEBUFFER, read_fb);
+  if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    free(px);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+    target_fb = was;
+    return 0;
+  }
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   // (GL's rows from the foot: the app's top is the surface's)
   glReadPixels(x, fb_h - y - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  GLenum err = glGetError();
+  glPixelStorei(GL_PACK_ALIGNMENT, was_pack);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+  target_fb = was;
+  if (err != GL_NO_ERROR) {
+    free(px);
+    return 0;
+  }
   for (int r = 0; r < h; r++) memcpy(out + row * r, px + row * (h - 1 - r), row);
   free(px);
-  gl_bind_fb(GL_FRAMEBUFFER, was);
   return 1;
+}
+
+static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out) {
+  return gles_drawn_pixels_as(x, y, w, h, out, 0);
 }
 
 // Instances never presented (a shot's, packages/ui/src/shot.pion) drawn as a frame is, but `scale` pixels a point into a
@@ -12508,7 +12568,7 @@ static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uin
 // drawn in its place, then put back (what a native view's picture redraws is the frame as it was). 1 when read.
 static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
                               int32_t w, int32_t h, uint8_t *out) {
-  if (!out || count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
+  if (!out || count < 0 || (count > 0 && !inst) || !(scale > 0 && isfinite(scale)) || w <= 0 || h <= 0) return 0;
 #ifdef GL_ATLAS_FLUSH
   GL_ATLAS_FLUSH();
 #endif
@@ -12523,9 +12583,14 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   // (two extra slots for ground + blur-layer composite, plus a row of the shapes' pieces: segs_upload reads whole rows)
   fcap = n + 2 * MB_INST;
   fbuf = malloc(fcap * sizeof(float));
-  memcpy(fbuf, inst, n * sizeof(float));
+  if (!fbuf) {
+    fbuf = kf;
+    fcap = kc;
+    return 0;
+  }
+  if (n > 0) memcpy(fbuf, inst, n * sizeof(float));
   kept_count = count;
-  kept_scan_flags = active_scan_flags = ~0u;
+  kept_scan_flags = active_scan_flags = count > 0 ? ~0u : 0u;
   kept_r = r;
   kept_g = g;
   kept_b = b;
@@ -12536,7 +12601,7 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   cur_h = h / scale;
   int prev_ad_mode = ad_mode;
   ad_mode = -1;
-  int32_t ok = gles_drawn_pixels(0, 0, w, h, out);
+  int32_t ok = gles_drawn_pixels_as(0, 0, w, h, out, 1);
   ad_mode = prev_ad_mode;
   free(fbuf);
   fbuf = kf;
@@ -12634,7 +12699,7 @@ static void draw_comp(const float *comp, int32_t gs_first) {
     *ct = inst_tex_make(16, 1);
     if (!*ct) {
       // (the layer not drawn back: the frame not kept as whole)
-      encode_missing = 1;
+      mark_draw_hard_failed();
       glActiveTexture(GL_TEXTURE7);
       glBindTexture(GL_TEXTURE_2D, inst_tex ? inst_tex : stand_tex);
       return;
@@ -12788,6 +12853,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   GLuint was = target_fb;
   target_fb = fb;
   encode_missing = 0;
+  draw_hard_failed = 0;
   level_failed = 0;
   cut_on = 0;
   // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
@@ -12797,7 +12863,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               : (fb != canvas_fb && fb != canvas_fb2 && !(offscreen && fb == was))) {
     gl_bind_fb(GL_FRAMEBUFFER, fb);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-      encode_missing = 1;
+      mark_draw_hard_failed();
       target_fb = was;
       return;
     }
@@ -12995,7 +13061,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         glClear(GL_COLOR_BUFFER_BIT);
       }
       glViewport(0, vy0, fb_w, vhp);
-      encode_missing = 1;
+      mark_draw_hard_failed();
       target_fb = was;
       return;
     }
@@ -13208,7 +13274,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glScissor(px0, pb0, bw, bh);
         } else {
           if (visible) {
-            encode_missing = 1;
+            mark_draw_hard_failed();
             main_state();
           }
           cut_on = 1;
@@ -13240,8 +13306,9 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           continue;
         }
         int blur = L.sigma >= 0.0f && ensure_post();
+        if (L.sigma >= 0.0f && !blur) draw_hard_failed = 1;
         if (blur && !ensure_blur_py(L.w, L.h, L.full_w, L.full_h)) {
-          encode_missing = 1;
+          mark_draw_hard_failed();
           blur = 0;
         }
         if (!blur) {
@@ -13473,7 +13540,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
         }
         if (!ensure_lens_levels(pw, ph)) {
-          encode_missing = 1;
+          mark_draw_hard_failed();
           main_state();
           start += 1 + child_n;
           continue;
@@ -13547,6 +13614,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             post_pass(&lens_lv[3], lw[lk], lh[lk], &lens_lv[lk], lw[lk], lh[lk], 2, sg, 0.0f, 1.0f);
           }
         } else {
+          if (sp > 0.25f) draw_hard_failed = 1;
           lk = 0;
         }
         // Pass 3: composite refracted & SDF-clipped foreground lens onto target

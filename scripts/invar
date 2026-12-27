@@ -19,6 +19,7 @@ import plistlib
 import posixpath
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -1297,6 +1298,44 @@ def _fail_isolated_reruns(result, reruns):
     }
 
 
+def _unfinished_event_units(events_path):
+    """Return human-readable descriptions of `pionc test --events` units started without a matching unit_done."""
+    started = {}
+    done = set()
+    try:
+        with open(events_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                kind = ev.get("event")
+                uid = ev.get("unit")
+                if uid is None:
+                    continue
+                if kind == "unit_start":
+                    started[uid] = ev
+                elif kind == "unit_done":
+                    done.add(uid)
+    except OSError:
+        return []
+    out = []
+    for uid in sorted(started):
+        if uid in done:
+            continue
+        ev = started[uid]
+        pkg = ev.get("pkg", "")
+        tests = ev.get("tests") or []
+        names = ", ".join(str(t) for t in tests) if isinstance(tests, list) else str(tests)
+        out.append(f"unit={uid} pkg={pkg} tests=[{names}]")
+    return out
+
+
 def cmd_test(args):
     no_run = getattr(args, "no_run", False)
     excludes = list(getattr(args, "exclude", None) or [])
@@ -1524,10 +1563,51 @@ def cmd_test(args):
                     cmd += ["--jobs", str(inner_jobs)]
                 elif req_jobs > 0:
                     cmd += ["--jobs", str(req_jobs)]
+            use_events = (not no_run) and os.path.basename(pdir) == "film"
+            ev_dir_obj = None
+            ev_path = ""
+            if use_events:
+                ev_dir_obj = tempfile.TemporaryDirectory(prefix="invar_test_events_")
+                ev_path = os.path.join(ev_dir_obj.name, "events.jsonl")
+                cmd += ["--events", ev_path]
             cmd += run_jobs
             cmd.append(pdir)
 
-            rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
+            rc, out, err = 1, "", ""
+            prev_term = None
+            term_seen = False
+
+            def _dump_unfinished():
+                nonlocal err
+                if use_events and os.path.isfile(ev_path):
+                    unfinished = _unfinished_event_units(ev_path)
+                    if unfinished:
+                        note = "unfinished test unit(s) from --events: " + "; ".join(unfinished)
+                        err = (err + "\n" + note).strip()
+                        print(note, file=sys.stderr, flush=True)
+
+            if use_events and threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+                def _on_term(_signum, _frame):
+                    nonlocal term_seen
+                    term_seen = True
+                    raise KeyboardInterrupt("SIGTERM")
+
+                prev_term = signal.signal(signal.SIGTERM, _on_term)
+
+            try:
+                rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
+                if rc != 0:
+                    _dump_unfinished()
+            except KeyboardInterrupt:
+                _dump_unfinished()
+                if term_seen:
+                    raise SystemExit(143)
+                raise
+            finally:
+                if prev_term is not None:
+                    signal.signal(signal.SIGTERM, prev_term)
+                if ev_dir_obj is not None:
+                    ev_dir_obj.cleanup()
             ms = int((time.monotonic() - t0) * 1000)
             data = _parse_json_tail(out)
             if no_run:
@@ -7730,8 +7810,8 @@ def _parse_shot_presets(text):
 
 # film::preview's own INVAR_SHOT_* switches, cleared from what the shell hands a preview (cmd_shot).
 _PREVIEW_SHOT_KEYS = frozenset("INVAR_SHOT_" + k for k in (
-    "AUDIT", "CONTRAST", "DRIVE", "DRIVE_FILE", "FONT_REPORT", "FRAMES", "NAME", "OUT", "SCALE", "SIZES", "STRICT",
-    "THEMES", "VIDEO", "UNIT_ONLY"))
+    "AUDIT", "CONTRAST", "DRIVE", "DRIVE_FILE", "FONT_REPORT", "FONT_SCALE", "FRAMES", "NAME", "OUT", "POINTING",
+    "SCALE", "SIZES", "STRICT", "THEMES", "VIDEO", "UNIT_ONLY"))
 
 
 def _clear_preview_shot_env(env):
@@ -8644,6 +8724,10 @@ def cmd_shot(args):
         env["INVAR_SHOT_CONTRAST"] = "1"
     if getattr(args, "no_audit", False):
         env["INVAR_SHOT_AUDIT"] = "0"
+    if getattr(args, "font_scale", ""):
+        env["INVAR_SHOT_FONT_SCALE"] = str(args.font_scale)
+    if getattr(args, "pointing", ""):
+        env["INVAR_SHOT_POINTING"] = str(args.pointing)
     if name_arg:
         env["INVAR_SHOT_NAME"] = name_arg
 
@@ -11009,6 +11093,8 @@ def build_parser():
     sp.add_argument("--strict", action="store_true", help="Enable strict audit policy (INVAR_SHOT_STRICT=1)")
     sp.add_argument("--contrast", action="store_true", help="Enable contrast audit gate (INVAR_SHOT_CONTRAST=1)")
     sp.add_argument("--no-audit", action="store_true", help="Disable automatic audit gates (INVAR_SHOT_AUDIT=0)")
+    sp.add_argument("--font-scale", default="", help="Override host font scale factor (INVAR_SHOT_FONT_SCALE)")
+    sp.add_argument("--pointing", default="", help="Override pointing device: finger or mouse (INVAR_SHOT_POINTING)")
     sp.add_argument("--name", default="", help="Override output file prefix (INVAR_SHOT_NAME)")
     sp.add_argument("--sheet", action="store_true", help="Force annotated sheet.png generation")
     sp.add_argument("--no-sheet", action="store_true", help="Disable sheet.png and strip_*.png generation")
