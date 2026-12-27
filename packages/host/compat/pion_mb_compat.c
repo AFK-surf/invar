@@ -8,6 +8,7 @@
 #include "invar_env.h"
 #include "app_calls_api.h"
 #include "utf8_sanitize.h"
+#include "offscreen_gamut_api.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
@@ -366,6 +367,7 @@ void mb_host_set_win_text_tuning(int32_t on) { (void)on; }
 int32_t mb_host_set_color_gamut(int32_t code) { return code == 0 ? 1 : 0; }
 int32_t mb_host_surface_gamut(void) { return 0; }
 void mb_render_set_offscreen_gamut(int32_t mode) { (void)mode; }
+int32_t mb_render_get_offscreen_gamut(void) { return -1; }
 #endif
 
 extern void mb_host_text_menu_own(moonbit_string_t words);

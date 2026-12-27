@@ -164,6 +164,7 @@ static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
 static uint64_t render_gen_next = 1;
 static int kept_presented;
+static uint64_t kept_present_gen;
 
 static void render_flip_other_windows(int tid) {
   for (int i = 0; i < MB_WINS; i++) {
@@ -340,7 +341,18 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   mb_images_upload();
   mb_streams_upload();
   gl_present(inst, count, r, g, b);
-  kept_presented = 1;
+  if (!draw_hard_failed) {
+    kept_presented = 1;
+    kept_present_gen++;
+  }
+}
+
+uint64_t mb_render_kept_present_gen(void) { return kept_present_gen; }
+
+void mb_render_drop_stale_errors(void) {
+  if (ready) {
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+  }
 }
 
 void mb_render_set_fixed_dt(double dt) { gl_set_fixed_dt(dt); }
@@ -409,7 +421,10 @@ int mb_render_snapshot(const char *path) {
   if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0) return 0;
   GLint was = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
-  draw_kept_read();
+  if (!draw_kept_read()) {
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
+    return 0;
+  }
   // Native views are absent from read_fb. Composite its premultiplied pixels over black by setting only alpha.
   GLboolean had_scissor = glIsEnabled(GL_SCISSOR_TEST);
   glDisable(GL_SCISSOR_TEST);
@@ -429,11 +444,91 @@ int mb_render_snapshot_transparent(const char *path) {
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
   int prev_over = over_other;
   over_other = 1;
-  draw_kept_read();
+  int drawn_ok = draw_kept_read();
   over_other = prev_over;
-  int ok = gl_png(path, read_fb);
+  int ok = drawn_ok ? gl_png(path, read_fb) : 0;
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
   return ok;
+}
+
+// Read back the kept offscreen frame as straight RGBA8 (rows from the top) into `out`.
+// When `transparent` is non-zero, clears to (0, 0, 0, 0) via `over_other` and unpremultiplies alpha
+// identically to Apple's `mbf_read_rgba_inst`; otherwise flattens alpha to 255.
+int32_t mb_render_read_snapshot_rgba(int32_t transparent, uint8_t *out, int32_t out_len) {
+  if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0 || !out || out_len < 0) return 0;
+  size_t n_px = (size_t)fb_w * (size_t)fb_h;
+  if ((size_t)fb_w > SIZE_MAX / 4u / (size_t)fb_h || n_px > (size_t)out_len / 4u) return 0;
+  size_t row = (size_t)fb_w * 4u;
+  uint8_t *px = malloc(row * (size_t)fb_h);
+  if (!px) return 0;
+  if (glGetError() != GL_NO_ERROR) {
+    gl_drain_errors();
+    free(px);
+    return 0;
+  }
+  GLint was_draw = 0, was_read = 0, was_pack = 4;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &was_draw);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &was_read);
+  glGetIntegerv(GL_PACK_ALIGNMENT, &was_pack);
+  int drawn_ok = 0;
+  if (transparent) {
+    int prev_over = over_other;
+    over_other = 1;
+    drawn_ok = draw_kept_read();
+    over_other = prev_over;
+  } else {
+    drawn_ok = draw_kept_read();
+  }
+  GLenum draw_err = glGetError();
+  if (!drawn_ok || draw_err != GL_NO_ERROR) {
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+    free(px);
+    return 0;
+  }
+  gl_bind_fb(GL_READ_FRAMEBUFFER, read_fb);
+  if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+    free(px);
+    return 0;
+  }
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  GLenum err = glGetError();
+  glPixelStorei(GL_PACK_ALIGNMENT, was_pack);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)was_draw);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)was_read);
+  if (err != GL_NO_ERROR) {
+    free(px);
+    return 0;
+  }
+  for (int y = 0; y < fb_h; y++) {
+    const uint8_t *s = px + row * (size_t)(fb_h - 1 - y);
+    uint8_t *d = out + row * (size_t)y;
+    for (int x = 0; x < fb_w; x++, s += 4, d += 4) {
+      unsigned rr = s[0], gg = s[1], bb = s[2], a = transparent ? s[3] : 255u;
+      if (a == 255u) {
+        d[0] = (uint8_t)rr;
+        d[1] = (uint8_t)gg;
+        d[2] = (uint8_t)bb;
+        d[3] = 255u;
+      } else if (a == 0u) {
+        d[0] = d[1] = d[2] = d[3] = 0u;
+      } else {
+        unsigned half = a >> 1;
+        unsigned ur = (rr * 255u + half) / a;
+        unsigned ug = (gg * 255u + half) / a;
+        unsigned ub = (bb * 255u + half) / a;
+        d[0] = (uint8_t)(ur > 255u ? 255u : ur);
+        d[1] = (uint8_t)(ug > 255u ? 255u : ug);
+        d[2] = (uint8_t)(ub > 255u ? 255u : ub);
+        d[3] = (uint8_t)a;
+      }
+    }
+  }
+  free(px);
+  return 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -652,6 +747,7 @@ double mb_host_now(void);
 void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 
 int mb_render_init_offscreen(double w, double h, double scale) {
+  if (!(w > 0.0 && h > 0.0 && scale > 0.0 && isfinite(w) && isfinite(h) && isfinite(scale))) return 0;
   static EGLDisplay off_dpy = EGL_NO_DISPLAY;
   if (off_ctx == EGL_NO_CONTEXT) {
     EGLDisplay d = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);

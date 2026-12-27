@@ -76,7 +76,7 @@ if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
 # Run Metal tests at GPU_JOBS=2 while isolating sensitive tests on the Paravirtual GPU:
-# apple_render_retry_test, apple_render_veil_test, apple_spin_test, and gpu3d_tex_lifetime_test
+# apple_color_gamut_test, apple_render_retry_test, apple_render_veil_test, apple_spin_test, and gpu3d_tex_lifetime_test
 # use run_gpu_exclusive_t so concurrent Metal work does not trigger GPU hangs or memory pressure.
 GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
 if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
@@ -886,7 +886,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
       -framework AVFoundation -framework CoreMedia -framework CoreVideo -lz \
       -o "$OUT_DIR/apple_color_gamut_test"
-    run_gpu_t "$OUT_DIR/apple_color_gamut_test"
+    run_gpu_exclusive_t "$OUT_DIR/apple_color_gamut_test"
   ) > "$TEST_LOG_DIR/apple-color-gamut.log" 2>&1 &
   PID_APPLE_GAMUT=$!
 

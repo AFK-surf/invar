@@ -145,6 +145,12 @@ pub fn native_pointing() -> Pointing {
 // moved to 00_init_order.pion: said_pointing
 
 ///|
+/// The current program-level pointing override set by `set_pointing`, if any.
+pub fn pointing_override() -> Option[Pointing] {
+  said_pointing.v
+}
+
+///|
 /// The hand this program is pointed at with from now on, over its system's (None: its system's again): a run on one
 /// system made as another's (a phone's screens drawn on a Mac, pointed at as a phone is: sffix's INVAR_POINTING): a
 /// program's, said as it starts (a Tester's own is Tester::new's `pointing`).

@@ -1,4 +1,5 @@
 #import "apple.h"
+#include "offscreen_gamut_api.h"
 #include "invar_env.h"
 #if TARGET_OS_IOS
 // (iOS draws a slide's frames alone, the app asleep: its drive kept here, below; ios_app.m's mb_host_ways_here)
@@ -363,6 +364,10 @@ int mb_render_set_window_screen_p3(int wid, int screen_p3) {
 void mb_render_set_offscreen_gamut(int32_t mode) {
   int v = (mode < 0) ? -1 : (mode ? 1 : 0);
   atomic_store(&offscreen_gamut_mode, v);
+}
+
+int32_t mb_render_get_offscreen_gamut(void) {
+  return atomic_load(&offscreen_gamut_mode);
 }
 
 int32_t mb_render_color_gamut_requested(void) {
@@ -3305,6 +3310,11 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
 #endif
   [cb commit];
   [cb waitUntilCompleted];
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    fprintf(stderr, "apple_render: read_of command buffer failed (status=%ld): %s\n", (long)cb.status,
+            cb.error ? cb.error.localizedDescription.UTF8String : "unknown");
+    return NULL;
+  }
   size_t bpr = (size_t)w * 4;
   uint8_t *px = malloc(bpr * h);
   if (!px) return NULL;
@@ -3781,11 +3791,23 @@ int mb_render_init_offscreen(double w, double h, double scale) {
     if (has_own_pipe(k)) kind_pipe_ask(k);
   }
   dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  if (!(w > 0.0 && h > 0.0 && scale > 0.0 && isfinite(w) && isfinite(h) && isfinite(scale))) return 0;
+  double dw = round(w * scale);
+  double dh = round(h * scale);
+  NSUInteger max_dim = 8192;
+  if ([dev supportsFamily:(MTLGPUFamily)1010]) {
+    max_dim = 32768;  // Apple10 (M5 / A19)
+  } else if ([dev supportsFamily:MTLGPUFamilyApple3] || [dev supportsFamily:MTLGPUFamilyMac2]) {
+    max_dim = 16384;
+  }
+  if (!(dw >= 1.0 && dh >= 1.0 && dw <= (double)max_dim && dh <= (double)max_dim)) {
+    fprintf(stderr, "invar gpu: offscreen size %.0f x %.0f exceeds limit %lu\n", dw, dh, (unsigned long)max_dim);
+    return 0;
+  }
+  NSUInteger pw = (NSUInteger)dw;
+  NSUInteger ph = (NSUInteger)dh;
   mb_render_set_size(w, h, scale);
   mb_text_set_scale(scale);
-  NSUInteger pw = (NSUInteger)round(w * scale);
-  NSUInteger ph = (NSUInteger)round(h * scale);
-  if (pw == 0 || ph == 0) return 0;
   off_ok = 0;
   mb_render_adaptive_reset();
   slots_invalidate();

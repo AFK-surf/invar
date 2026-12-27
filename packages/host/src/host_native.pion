@@ -236,6 +236,7 @@ extern "C" fn c_set_win_text_tuning(on : Int) -> Unit = "mb_host_set_win_text_tu
 extern "C" fn c_set_color_gamut(code : Int) -> Int = "mb_host_set_color_gamut"
 extern "C" fn c_surface_gamut() -> Int = "mb_host_surface_gamut"
 extern "C" fn c_set_offscreen_gamut(p3 : Int) -> Unit = "mb_render_set_offscreen_gamut"
+extern "C" fn c_get_offscreen_gamut() -> Int = "mb_render_get_offscreen_gamut"
 extern "C" fn c_local_font_families() -> Ptr = "pion_host_local_font_families"
 extern "C" fn c_local_font_info() -> Ptr = "pion_host_local_font_info"
 extern "C" fn c_atlas_generation() -> Int = "mb_host_atlas_generation"
@@ -1138,6 +1139,19 @@ pub fn set_offscreen_gamut(mode : Option[Bool]) -> Unit {
     None => -1
   }
   unsafe { c_set_offscreen_gamut(code) }
+}
+
+/// Return the current offscreen rendering gamut override (`Some(true)` = Display P3, `Some(false)` = sRGB,
+/// `None` = follow active window gamut).
+pub fn offscreen_gamut() -> Option[Bool] {
+  let code = unsafe { c_get_offscreen_gamut() }
+  if code == 1 {
+    Some(true)
+  } else if code == 0 {
+    Some(false)
+  } else {
+    None
+  }
 }
 
 fn set_win_text_tuning(on : Bool) -> Unit {

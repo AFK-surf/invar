@@ -594,7 +594,7 @@ int main(void) {
       // (a) P3 track switching mid-film to sRGB: both frames stay in P3 track encoding ~(234,51,35)
       mb_render_set_offscreen_gamut(1);
       CHECK(mbf_open_path([NSString stringWithUTF8String:mp4_p3_sw], 64, 64, 30) == 1);
-      CHECK(film_p3 == 1);
+      CHECK(cur_film != nil && cur_film.p3 == 1);
       CHECK(mbf_draw(r_p3, 1, 0.0, 0.0, 0.0) == 1);
       CHECK(mbf_put(0) == 1);
       mb_render_set_offscreen_gamut(0);
@@ -619,7 +619,7 @@ int main(void) {
       // (b) sRGB track switching mid-film to P3: both frames stay in sRGB track encoding ~(255,0,0)
       mb_render_set_offscreen_gamut(0);
       CHECK(mbf_open_path([NSString stringWithUTF8String:mp4_srgb_sw], 64, 64, 30) == 1);
-      CHECK(film_p3 == 0);
+      CHECK(cur_film != nil && cur_film.p3 == 0);
       CHECK(mbf_draw(r_srgb, 1, 0.0, 0.0, 0.0) == 1);
       CHECK(mbf_put(0) == 1);
       mb_render_set_offscreen_gamut(1);

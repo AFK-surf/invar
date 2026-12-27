@@ -1,0 +1,504 @@
+// Tests for film studio primitives:
+// 1. host_ext().glyph_ink_bbox forwarding in patch_native_text_and_images
+// 2. font_scale and pointing options across picture / picture_tree / picture_bytes / film / film_tree / preview
+// 3. read_rgba_inst and render_scene_rgba / render_scene_rgba_into (opaque, transparent, semi-transparent, count == 0)
+// 4. MP4 white/gray/black colr/nclx color metadata probe
+
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn fsp_tmp_env(pairs : Array[(String, String)]) -> (String) -> String {
+  let m : Map[String, String] = Map::new()
+  for p in pairs {
+    m.set(p.0, p.1)
+  }
+  fn(k : String) -> String {
+    match m.get(k) {
+      Some(v) => v
+      None => ""
+    }
+  }
+}
+
+test "film studio: patch_native_text_and_images forwards host_ext glyph_ink_bbox" {
+  let seen_ink_n = signals::ref_new(-1)
+  let seen_ink_h = signals::ref_new(0.0)
+  let seen_native_n = signals::ref_new(-1)
+  let seen_native_h = signals::ref_new(0.0)
+  let out_path = film_test_tmp("invar_film_studio_glyph_ink_bbox.png")
+  let ok = picture(fn(root : view::View) {
+    root.width(80.0).height(40.0)
+    let ext_out = FixedArray::make(112, 0.0)
+    let n_ext = (hostapi::host_ext().glyph_ink_bbox)("Hello", 14.0, 400, 0, ext_out)
+    seen_ink_n.v = n_ext
+    if n_ext > 0 {
+      let mut hmax = 0.0
+      for i = 0; i < n_ext; i = i + 1 {
+        let h = ext_out[i * 7 + 6] - ext_out[i * 7 + 4]
+        if h > hmax {
+          hmax = h
+        }
+      }
+      seen_ink_h.v = hmax
+    }
+    let nat_out = FixedArray::make(112, 0.0)
+    let n_nat = (host::native_host_ext().glyph_ink_bbox)("Hello", 14.0, 400, 0, nat_out)
+    seen_native_n.v = n_nat
+    if n_nat > 0 {
+      let mut hmax = 0.0
+      for i = 0; i < n_nat; i = i + 1 {
+        let h = nat_out[i * 7 + 6] - nat_out[i * 7 + 4]
+        if h > hmax {
+          hmax = h
+        }
+      }
+      seen_native_h.v = hmax
+    }
+  }, path=out_path, w=80.0, h=40.0, scale=1.0, perf_sidecar=false)
+  if !is_supported() {
+    return
+  }
+  debug_assert(ok, "picture must succeed")
+  debug_assert(seen_ink_n.v > 0 && seen_ink_h.v > 0.0, "host_ext().glyph_ink_bbox must return non-zero metrics")
+  debug_assert(seen_ink_n.v == seen_native_n.v, "host_ext().glyph_ink_bbox count must match native_host_ext")
+  debug_assert((seen_ink_h.v - seen_native_h.v).abs() < 0.001, "host_ext().glyph_ink_bbox height must match native_host_ext")
+}
+
+test "film studio: font_scale and pointing options apply and restore cleanly" {
+  if !is_supported() {
+    return
+  }
+  // Pre-set an explicit pointing override and verify it is restored after every call.
+  ui::set_pointing(Some(ui::Pointing::Mouse))
+  let seen_fs = signals::ref_new(0.0)
+  let seen_pt = signals::ref_new(ui::Pointing::Mouse)
+  let seen_hpt = signals::ref_new(-1)
+  let png_path = film_test_tmp("invar_film_studio_fs_pt.png")
+  let ok_pic = picture(fn(root : view::View) {
+    root.width(32.0).height(16.0).ground(ui::rgba(255, 255, 255, 255))
+    seen_fs.v = hostapi::font_scale()
+    seen_pt.v = signals::untracked(fn() { ui::pointing() })
+    seen_hpt.v = hostapi::pointing()
+  }, path=png_path, w=32.0, h=16.0, scale=1.0, font_scale=1.5, pointing=Some(ui::Pointing::Finger), perf_sidecar=false)
+  debug_assert(ok_pic, "picture with font_scale/pointing must succeed")
+  debug_assert((seen_fs.v - 1.5).abs() < 0.0001, "picture must apply font_scale=1.5, got \{seen_fs.v}")
+  debug_assert(seen_pt.v == ui::Pointing::Finger, "picture must apply pointing=Finger")
+  debug_assert(seen_hpt.v == 1, "picture must pass pointing=Finger into hostapi::pointing()")
+  debug_assert(ui::pointing_override() == Some(ui::Pointing::Mouse), "picture must restore prior pointing override")
+
+  // picture_bytes with defaults must leave font_scale=1.0 and pointing override intact.
+  let seen_def_fs = signals::ref_new(0.0)
+  let seen_def_pt = signals::ref_new(ui::Pointing::Finger)
+  let bytes = picture_bytes(fn(root : view::View) {
+    root.width(16.0).height(16.0).ground(ui::rgba(255, 255, 255, 255))
+    seen_def_fs.v = hostapi::font_scale()
+    seen_def_pt.v = signals::untracked(fn() { ui::pointing() })
+  }, w=16.0, h=16.0, scale=1.0)
+  debug_assert(bytes is Some(_), "picture_bytes must succeed")
+  debug_assert((seen_def_fs.v - 1.0).abs() < 0.0001, "default font_scale must stay 1.0")
+  debug_assert(seen_def_pt.v == ui::Pointing::Mouse, "default pointing must respect existing override")
+
+  // picture_tree with font_scale & pointing.
+  let seen_tree_fs = signals::ref_new(0.0)
+  let seen_tree_pt = signals::ref_new(ui::Pointing::Mouse)
+  let ok_tree = picture_tree(fn(root : view::View) {
+    root.width(16.0).height(16.0).ground(ui::rgba(255, 255, 255, 255))
+    seen_tree_fs.v = hostapi::font_scale()
+    seen_tree_pt.v = signals::untracked(fn() { ui::pointing() })
+  }, path=png_path, w=16.0, h=16.0, scale=1.0, font_scale=1.25, pointing=Some(ui::Pointing::Finger), perf_sidecar=false)
+  debug_assert(ok_tree, "picture_tree with font_scale/pointing must succeed")
+  debug_assert((seen_tree_fs.v - 1.25).abs() < 0.0001, "picture_tree must apply font_scale=1.25")
+  debug_assert(seen_tree_pt.v == ui::Pointing::Finger, "picture_tree must apply pointing=Finger")
+  debug_assert(ui::pointing_override() == Some(ui::Pointing::Mouse), "picture_tree must restore prior pointing override")
+
+  // Single combined film_tree run verifying font_scale, pointing, restoration, and BT.709 colr/nclx (1/1/1/0)
+  // at standard 64x64 / 30 fps (keeps AVAssetWriter open/close count to 1 per test file).
+  let out_env = host::native_host().env("INVAR_COLOR_PROBE_MP4").trim()
+  let mp4_path = if out_env != "" { out_env } else { film_test_tmp("invar_film_studio_color_probe.mp4") }
+  let seen_film_fs = signals::ref_new(0.0)
+  let seen_film_pt = signals::ref_new(ui::Pointing::Mouse)
+  let ok_film = film_tree(fn(root : view::View) {
+    root.width(64.0).height(64.0).as_row()
+    root.box(fn(b) {
+      b.width(20.0).height(64.0).ground(ui::rgba(255, 255, 255, 255))
+    })
+    root.box(fn(b) {
+      b.width(24.0).height(64.0).ground(ui::rgba(128, 128, 128, 255))
+    })
+    root.box(fn(b) {
+      b.width(20.0).height(64.0).ground(ui::rgba(0, 0, 0, 255))
+    })
+    seen_film_fs.v = hostapi::font_scale()
+    seen_film_pt.v = signals::untracked(fn() { ui::pointing() })
+  }, script="wait 50", out=mp4_path, w=64.0, h=64.0, scale=1.0, fps=30, font_scale=1.75, pointing=Some(ui::Pointing::Finger), perf_sidecar=false)
+  debug_assert(ok_film, "film_tree with font_scale/pointing and color probe must succeed")
+  debug_assert((seen_film_fs.v - 1.75).abs() < 0.0001, "film_tree must apply font_scale=1.75")
+  debug_assert(seen_film_pt.v == ui::Pointing::Finger, "film_tree must apply pointing=Finger")
+  debug_assert(ui::pointing_override() == Some(ui::Pointing::Mouse), "film_tree must restore prior pointing override")
+  match read_file_bytes(mp4_path) {
+    None => panic("color probe MP4 unreadable")
+    Some(data) => {
+      let n = data.length()
+      debug_assert(n > 64, "color probe MP4 too small: \{n}")
+      let mut found_colr = false
+      let mut i = 0
+      while i + 15 <= n {
+        if data[i].to_int() == 99 &&
+        data[i + 1].to_int() == 111 &&
+        data[i + 2].to_int() == 108 &&
+        data[i + 3].to_int() == 114 &&
+        data[i + 4].to_int() == 110 &&
+        data[i + 5].to_int() == 99 &&
+        data[i + 6].to_int() == 108 &&
+        data[i + 7].to_int() == 120 {
+          let cp = (data[i + 8].to_int() << 8) | data[i + 9].to_int()
+          let tc = (data[i + 10].to_int() << 8) | data[i + 11].to_int()
+          let mc = (data[i + 12].to_int() << 8) | data[i + 13].to_int()
+          let fr = (data[i + 14].to_int() >> 7) & 1
+          debug_assert(cp == 1 && tc == 1 && mc == 1 && fr == 0, "expected BT.709 TV nclx (1/1/1/0), got \{cp}/\{tc}/\{mc}/\{fr}")
+          found_colr = true
+          break
+        }
+        i += 1
+      }
+      debug_assert(found_colr, "color probe MP4 missing colr/nclx atom")
+    }
+  }
+
+  // preview env validation and propagation.
+  let out_dir = film_test_tmp("invar_film_studio_preview")
+  let bad_envs : Array[(String, Array[(String, String)])] = [
+    ("zero font_scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_FONT_SCALE", "0")]),
+    ("neg font_scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_FONT_SCALE", "-1.5")]),
+    ("alpha font_scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_FONT_SCALE", "big")]),
+    ("bad pointing", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_POINTING", "stylus")]),
+  ]
+  for bc in bad_envs {
+    let rc_bad = preview_with_env(fn(root : view::View) {
+      root.width(64.0).height(48.0).ground(ui::rgba(255, 255, 255, 255))
+    }, fsp_tmp_env(bc.1), name="bad")
+    debug_assert(rc_bad == 1, "preview must reject invalid env case: \{bc.0}")
+  }
+  let seen_prev_fs = signals::ref_new(0.0)
+  let seen_prev_pt = signals::ref_new(ui::Pointing::Mouse)
+  let rc_ok = preview_with_env(fn(root : view::View) {
+    root.width(32.0).height(24.0).ground(ui::rgba(255, 255, 255, 255))
+    seen_prev_fs.v = hostapi::font_scale()
+    seen_prev_pt.v = signals::untracked(fn() { ui::pointing() })
+  }, fsp_tmp_env([
+    ("INVAR_SHOT_OUT", out_dir),
+    ("INVAR_SHOT_SIZES", "32x24@1"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_AUDIT", "0"),
+    ("INVAR_SHOT_FONT_SCALE", "1.35"),
+    ("INVAR_SHOT_POINTING", "finger"),
+  ]), name="good")
+  debug_assert(rc_ok == 0, "preview with INVAR_SHOT_FONT_SCALE/POINTING must succeed")
+  debug_assert((seen_prev_fs.v - 1.35).abs() < 0.0001, "preview must apply INVAR_SHOT_FONT_SCALE=1.35")
+  debug_assert(seen_prev_pt.v == ui::Pointing::Finger, "preview must apply INVAR_SHOT_POINTING=finger")
+  debug_assert(ui::pointing_override() == Some(ui::Pointing::Mouse), "preview must restore prior pointing override")
+
+  // preview_with_env parameter defaults work when env vars are unset.
+  let seen_prev_param_fs = signals::ref_new(0.0)
+  let seen_prev_param_pt = signals::ref_new(ui::Pointing::Mouse)
+  let rc_param = preview_with_env(fn(root : view::View) {
+    root.width(32.0).height(24.0).ground(ui::rgba(255, 255, 255, 255))
+    seen_prev_param_fs.v = hostapi::font_scale()
+    seen_prev_param_pt.v = signals::untracked(fn() { ui::pointing() })
+  }, fsp_tmp_env([
+    ("INVAR_SHOT_OUT", out_dir),
+    ("INVAR_SHOT_SIZES", "32x24@1"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_AUDIT", "0"),
+  ]), name="param", font_scale=1.6, pointing=Some(ui::Pointing::Finger))
+  debug_assert(rc_param == 0, "preview with font_scale/pointing params must succeed")
+  debug_assert((seen_prev_param_fs.v - 1.6).abs() < 0.0001, "preview must apply font_scale=1.6 param")
+  debug_assert(seen_prev_param_pt.v == ui::Pointing::Finger, "preview must apply pointing=Finger param")
+  debug_assert(ui::pointing_override() == Some(ui::Pointing::Mouse), "preview param call must restore prior pointing override")
+  ui::set_pointing(None)
+}
+
+test "film studio: read_rgba_inst and render_scene_rgba handle opaque, transparent, semi-transparent, and empty scenes" {
+  if !is_supported() {
+    return
+  }
+  let w = 32.0
+  let h = 24.0
+  let scale = 1.0
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(w, h, scale)
+  hostapi::set_host(prev_init)
+  debug_assert(ok_init, "init_offscreen must succeed")
+
+  let pw = 32
+  let ph = 24
+  let buf = FixedArray::make(pw * ph * 4, 0 as Byte)
+
+  // 1. Empty scene (count == 0), opaque solid ground.
+  let empty_inst = FixedArray::make(0, 0.0f)
+  let ok_empty_op = read_rgba_inst(empty_inst, 0, 1.0, 0.0, 0.5, buf, transparent=false)
+  debug_assert(ok_empty_op, "read_rgba_inst opaque count==0 must succeed")
+  let eo = (12 * pw + 16) * 4
+  debug_assert(
+    buf[eo].to_int() >= 254 && buf[eo + 1].to_int() <= 1 && (buf[eo + 2].to_int() - 128).abs() <= 2 && buf[eo + 3].to_int() == 255,
+    "empty opaque pixel mismatch: (\{buf[eo].to_int()},\{buf[eo + 1].to_int()},\{buf[eo + 2].to_int()},\{buf[eo + 3].to_int()})",
+  )
+
+  // 2. Empty scene (count == 0), transparent background.
+  let ok_empty_tr = read_rgba_inst(empty_inst, 0, 1.0, 0.0, 0.5, buf, transparent=true)
+  debug_assert(ok_empty_tr, "read_rgba_inst transparent count==0 must succeed")
+  debug_assert(
+    buf[eo].to_int() == 0 && buf[eo + 1].to_int() == 0 && buf[eo + 2].to_int() == 0 && buf[eo + 3].to_int() == 0,
+    "empty transparent pixel must be (0,0,0,0), got (\{buf[eo].to_int()},\{buf[eo + 1].to_int()},\{buf[eo + 2].to_int()},\{buf[eo + 3].to_int()})",
+  )
+
+  // 3. Semi-transparent red rect over transparent background -> straight RGBA8.
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h)
+    root.box(fn(b) {
+      b.over(true, edges=(Some(8.0), Some(6.0), None, None))
+      b.width(16.0).height(12.0).ground(ui::rgba(200, 40, 20, 128))
+    })
+  }, w=w, h=h, scale=scale)
+  let scene = t.scene()
+  t.dispose()
+  let res_tr = render_scene_rgba(scene, w, h, scale, transparent=true)
+  match res_tr {
+    None => panic("render_scene_rgba transparent failed")
+    Some((rw, rh, px)) => {
+      debug_assert(rw == pw && rh == ph, "render_scene_rgba size mismatch")
+      // Outside rect: transparent (0,0,0,0)
+      let bg = (2 * pw + 2) * 4
+      debug_assert(
+        px[bg].to_int() == 0 && px[bg + 1].to_int() == 0 && px[bg + 2].to_int() == 0 && px[bg + 3].to_int() == 0,
+        "outside pixel must be transparent, got (\{px[bg].to_int()},\{px[bg + 1].to_int()},\{px[bg + 2].to_int()},\{px[bg + 3].to_int()})",
+      )
+      // Inside semi-transparent rect: straight RGBA8 close to (200, 40, 20, 128)
+      let fg = (12 * pw + 16) * 4
+      let a = px[fg + 3].to_int()
+      debug_assert(a > 0 && a < 255 && (a - 128).abs() <= 2, "expected alpha ~128, got \{a}")
+      debug_assert(
+        (px[fg].to_int() - 200).abs() <= 4 && (px[fg + 1].to_int() - 40).abs() <= 4 && (px[fg + 2].to_int() - 20).abs() <= 4,
+        "expected straight RGBA ~(200,40,20,128), got (\{px[fg].to_int()},\{px[fg + 1].to_int()},\{px[fg + 2].to_int()},\{a})",
+      )
+    }
+  }
+
+  // 4. Opaque render_scene_rgba_into reuses caller buffer, preserves host/share streams & offscreen_gamut.
+  let reuse_buf = FixedArray::make(pw * ph * 4, 0 as Byte)
+  let ok_reuse = render_scene_rgba_into(scene, w, h, scale, reuse_buf, dark=false, transparent=false)
+  debug_assert(ok_reuse, "render_scene_rgba_into opaque must succeed")
+  let bg = (2 * pw + 2) * 4
+  debug_assert(reuse_buf[bg + 3].to_int() == 255, "opaque render_scene_rgba_into background alpha must be 255")
+  let fg = (12 * pw + 16) * 4
+  debug_assert(reuse_buf[fg + 3].to_int() == 255, "opaque render_scene_rgba_into rect alpha must be 255")
+
+  // 5. Verify render_scene_rgba_into does not call hostapi::set_host (never closes open share streams)
+  //    and restores caller's host::offscreen_gamut() override verbatim.
+  let prev_h = hostapi::host()
+  let sh_ended = signals::ref_new(0)
+  let test_h = hostapi::Host::{
+    ..prev_h,
+    sh_begin: fn(_name : String, _mime : String) { 42 },
+    sh_end: fn(_id : Int) { sh_ended.v = sh_ended.v + 1 },
+  }
+  hostapi::set_host(test_h)
+  let share = match hostapi::share_begin("probe.bin", "application/octet-stream") {
+    Some(s) => s
+    None => panic("expected open share stream")
+  }
+  let prev_g = host::offscreen_gamut()
+  host::set_offscreen_gamut(Some(true))
+  let want_p3 = host::offscreen_gamut()
+  if host::host_platform() == 0 || host::host_platform() == 1 {
+    debug_assert(want_p3 == Some(true), "Apple must retain offscreen_gamut Some(true)")
+  }
+  let ok_keep_p3 = render_scene_rgba_into(scene, w, h, scale, reuse_buf, dark=false, transparent=false)
+  debug_assert(ok_keep_p3, "render_scene_rgba_into with gamut Some(true) must succeed")
+  debug_assert(host::offscreen_gamut() == want_p3, "render_scene_rgba_into must restore offscreen_gamut")
+  debug_assert(sh_ended.v == 0, "render_scene_rgba_into must not swap host or close open share streams")
+  host::set_offscreen_gamut(Some(false))
+  let want_srgb = host::offscreen_gamut()
+  if host::host_platform() == 0 || host::host_platform() == 1 {
+    debug_assert(want_srgb == Some(false), "Apple must retain offscreen_gamut Some(false)")
+  }
+  let ok_keep_srgb = render_scene_rgba_into(scene, w, h, scale, reuse_buf, dark=false, transparent=false)
+  debug_assert(ok_keep_srgb, "render_scene_rgba_into with gamut Some(false) must succeed")
+  debug_assert(host::offscreen_gamut() == want_srgb, "render_scene_rgba_into must restore offscreen_gamut")
+  host::set_offscreen_gamut(prev_g)
+  share.end()
+  debug_assert(sh_ended.v == 1, "expected share.end() to close the surviving share stream once")
+  hostapi::set_host(prev_h)
+
+  // 6. Top-down row order: top half red, bottom half blue (must not flip vertically).
+  let tb_t = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h)
+    root.box(fn(top) {
+      top.over(true, edges=(Some(0.0), Some(0.0), None, None))
+      top.width(w).height(h / 2.0).ground(ui::rgba(230, 20, 20, 255))
+    })
+    root.box(fn(bot) {
+      bot.over(true, edges=(Some(0.0), Some(h / 2.0), None, None))
+      bot.width(w).height(h / 2.0).ground(ui::rgba(20, 40, 230, 255))
+    })
+  }, w=w, h=h, scale=scale)
+  let tb_scene = tb_t.scene()
+  tb_t.dispose()
+  let tb_buf = FixedArray::make(pw * ph * 4, 0 as Byte)
+  debug_assert(render_scene_rgba_into(tb_scene, w, h, scale, tb_buf), "top/bottom scene render must succeed")
+  let top_px = (4 * pw + 16) * 4
+  let bot_px = ((ph - 5) * pw + 16) * 4
+  debug_assert(
+    tb_buf[top_px].to_int() > 210 && tb_buf[top_px + 2].to_int() < 40,
+    "top row must be red, got (\{tb_buf[top_px].to_int()},\{tb_buf[top_px + 1].to_int()},\{tb_buf[top_px + 2].to_int()})",
+  )
+  debug_assert(
+    tb_buf[bot_px + 2].to_int() > 210 && tb_buf[bot_px].to_int() < 40,
+    "bottom row must be blue, got (\{tb_buf[bot_px].to_int()},\{tb_buf[bot_px + 1].to_int()},\{tb_buf[bot_px + 2].to_int()})",
+  )
+
+  // 7. Deterministic dark/light empty-scene clear colors & explicit clear_rgb (independent of global tree_theme().bg).
+  let empty_t = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h)
+  }, w=w, h=h, scale=scale, dark=false)
+  let empty_scene = empty_t.scene()
+  empty_t.dispose()
+  match render_scene_rgba(empty_scene, w, h, scale, dark=true) {
+    None => panic("empty dark render_scene_rgba failed")
+    Some((_, _, px)) => {
+      let c = (10 * pw + 10) * 4
+      debug_assert(
+        px[c].to_int() < 30 && px[c + 1].to_int() < 30 && px[c + 2].to_int() < 35 && px[c + 3].to_int() == 255,
+        "dark=true empty scene must clear dark regardless of global theme, got (\{px[c].to_int()},\{px[c + 1].to_int()},\{px[c + 2].to_int()},\{px[c + 3].to_int()})",
+      )
+    }
+  }
+  match render_scene_rgba(empty_scene, w, h, scale, dark=false) {
+    None => panic("empty light render_scene_rgba failed")
+    Some((_, _, px)) => {
+      let c = (10 * pw + 10) * 4
+      debug_assert(
+        px[c].to_int() > 245 && px[c + 1].to_int() > 245 && px[c + 2].to_int() > 245 && px[c + 3].to_int() == 255,
+        "dark=false empty scene must clear light, got (\{px[c].to_int()},\{px[c + 1].to_int()},\{px[c + 2].to_int()},\{px[c + 3].to_int()})",
+      )
+    }
+  }
+  match render_scene_rgba(empty_scene, w, h, scale, clear_rgb=Some((0.0, 1.0, 0.0))) {
+    None => panic("empty clear_rgb render_scene_rgba failed")
+    Some((_, _, px)) => {
+      let c = (10 * pw + 10) * 4
+      debug_assert(
+        px[c].to_int() <= 2 && px[c + 1].to_int() >= 253 && px[c + 2].to_int() <= 2 && px[c + 3].to_int() == 255,
+        "clear_rgb=(0,1,0) mismatch, got (\{px[c].to_int()},\{px[c + 1].to_int()},\{px[c + 2].to_int()},\{px[c + 3].to_int()})",
+      )
+    }
+  }
+
+  // 8. Buffer size checks: short (-1 byte) rejected, exact succeeds, oversized trailing sentinel untouched.
+  let need = pw * ph * 4
+  let short_buf = FixedArray::make(need - 1, 0x5A as Byte)
+  debug_assert(!render_scene_rgba_into(empty_scene, w, h, scale, short_buf), "short buffer must be rejected")
+  debug_assert(short_buf[0].to_int() == 0x5A, "short buffer must not be modified")
+  let over_buf = FixedArray::make(need + 16, 0xA5 as Byte)
+  debug_assert(
+    render_scene_rgba_into(empty_scene, w, h, scale, over_buf, clear_rgb=Some((0.0, 0.0, 1.0))),
+    "oversized buffer must succeed",
+  )
+  debug_assert(over_buf[need].to_int() == 0xA5 && over_buf[need + 15].to_int() == 0xA5, "sentinel bytes past frame end must stay untouched")
+
+  // 9. Overflow / non-finite / invalid scene guards.
+  let inf = 1.0 / 0.0
+  debug_assert(render_scene_rgba(empty_scene, inf, h, scale) is None, "inf width must be rejected")
+  debug_assert(render_scene_rgba(empty_scene, w, h, inf) is None, "inf scale must be rejected")
+  debug_assert(render_scene_rgba(empty_scene, 50000.0, 50000.0, 1.0) is None, "overflow dims must be rejected")
+  let bad_scene = ui::Scene::{ ..empty_scene, ninst: 100 }
+  debug_assert(render_scene_rgba(bad_scene, w, h, scale) is None, "out-of-bounds scene.ninst must be rejected")
+
+  // 10. Direct native drawn_pixels_of(count=0) covers gles_render.h gles_pixels_of empty branch.
+  let nat_buf = FixedArray::make(need, 0 as Byte)
+  let ok_nat_empty = (host::native_host().drawn_pixels_of)(empty_inst, 0, 0.0, 0.5, 1.0, scale, pw, ph, nat_buf)
+  debug_assert(ok_nat_empty, "native drawn_pixels_of(count=0) must succeed")
+  let ne = (10 * pw + 10) * 4
+  debug_assert(
+    nat_buf[ne].to_int() <= 2 && (nat_buf[ne + 1].to_int() - 128).abs() <= 2 && nat_buf[ne + 2].to_int() >= 253 && nat_buf[ne + 3].to_int() == 255,
+    "drawn_pixels_of(count=0) color mismatch: (\{nat_buf[ne].to_int()},\{nat_buf[ne + 1].to_int()},\{nat_buf[ne + 2].to_int()},\{nat_buf[ne + 3].to_int()})",
+  )
+}
+
+test "film studio: render_scene_rgba rejects mismatched text scale and renders live glyphs" {
+  if !is_supported() {
+    return
+  }
+  let prev_text_scale = host::offscreen_text_scale()
+  let w = 160.0
+  let h = 40.0
+  // 1. Initialize offscreen at scale 1.0, then try rendering a scale 2.0 scene -> must return None.
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init1 = init_offscreen(w, h, 1.0)
+  hostapi::set_host(prev_init)
+  debug_assert(ok_init1, "init_offscreen(160, 40, 1.0) must succeed")
+  let t2_bad = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h).ground(ui::rgba(255, 255, 255, 255))
+  }, w=w, h=h, scale=2.0)
+  let sc2_bad = t2_bad.scene()
+  t2_bad.dispose()
+  debug_assert(render_scene_rgba(sc2_bad, w, h, 2.0) is None, "mismatched scale 2.0 vs init_offscreen 1.0 must return None")
+
+  // 2. Uninitialized target scale 3.0 -> must return None.
+  let t3_bad = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h).ground(ui::rgba(255, 255, 255, 255))
+  }, w=w, h=h, scale=3.0)
+  let sc3_bad = t3_bad.scene()
+  t3_bad.dispose()
+  debug_assert(render_scene_rgba(sc3_bad, w, h, 3.0) is None, "uninitialized scale 3.0 must return None")
+
+  // 3. Call host::init_offscreen directly at scale 2.0 (must update host::offscreen_text_scale()),
+  //    then build a live white-ground/black-ink "Hello World" tree and assert real glyph pixels appear.
+  debug_assert(host::init_offscreen(w, h, 2.0), "host::init_offscreen(160, 40, 2.0) must succeed")
+  debug_assert((host::offscreen_text_scale() - 2.0).abs() <= 0.001, "host::offscreen_text_scale must record 2.0")
+  let live = ui::Live::{ host: host::native_host(), turn: fn() { () } }
+  let t_txt = ui::Tester::tree(fn(root : view::View) {
+    root.width(w).height(h).ground(ui::rgba(255, 255, 255, 255))
+    root.box(fn(b) {
+      b.over_xy(8.0, 8.0).size(144.0, 24.0)
+      .words("Hello World", look=view::WordsLook::of(18.0))
+      .ink(ui::rgba(0, 0, 0, 255))
+    })
+  }, w=w, h=h, scale=2.0, dark=false, live=live)
+  let txt_scene = t_txt.scene()
+  t_txt.dispose()
+  match render_scene_rgba(txt_scene, w, h, 2.0, dark=false) {
+    None => panic("render_scene_rgba with matching host::init_offscreen(2.0) and live text failed")
+    Some((rw, rh, px)) => {
+      debug_assert(rw == 320 && rh == 80, "expected 320x80 output at scale 2.0, got \{rw}x\{rh}")
+      let mut dark_px = 0
+      let mut white_px = 0
+      let n_px = rw * rh
+      for i = 0; i < n_px; i = i + 1 {
+        let o = i * 4
+        let r = px[o].to_int()
+        let g = px[o + 1].to_int()
+        let b = px[o + 2].to_int()
+        let a = px[o + 3].to_int()
+        if a == 255 && r < 80 && g < 80 && b < 80 {
+          dark_px = dark_px + 1
+        }
+        if a == 255 && r > 240 && g > 240 && b > 240 {
+          white_px = white_px + 1
+        }
+      }
+      debug_assert(white_px > 0 && dark_px > 0, "expected both white ground and dark glyph pixels, got white=\{white_px} dark=\{dark_px}")
+    }
+  }
+  // Restore prior offscreen text scale state so subsequent tests start cleanly.
+  if prev_text_scale > 0.0 {
+    let _ = init_offscreen(w, h, prev_text_scale)
+  } else {
+    host::set_offscreen_text_scale(0.0)
+  }
+}

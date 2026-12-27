@@ -146,6 +146,7 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   ext.layer_supported = native_ext.layer_supported
   ext.layer_render = native_ext.layer_render
   ext.layer_destroy = native_ext.layer_destroy
+  ext.glyph_ink_bbox = native_ext.glyph_ink_bbox
   hostapi::set_shader_hooks(host::shader_create, host::shader_destroy, host::shader_run)
   hostapi::set_gpu3d_hooks(
     host::gpu3d_caps,
@@ -248,6 +249,26 @@ fn native_atlas_kept(scale : Double) -> Bool {
   film_native_atlas_gen.v == native_atlas_generation()
 }
 
+fn is_pos_finite_d(x : Double) -> Bool {
+  x > 0.0 && !is_nan_d(x) && !is_inf_d(x)
+}
+
+fn enter_pointing(pointing : Option[ui::Pointing]) -> Option[ui::Pointing] {
+  let prev = ui::pointing_override()
+  match pointing {
+    Some(p) => ui::set_pointing(Some(p))
+    None => ()
+  }
+  prev
+}
+
+fn restore_pointing(pointing : Option[ui::Pointing], prev : Option[ui::Pointing]) -> Unit {
+  match pointing {
+    Some(_) => ui::set_pointing(prev)
+    None => ()
+  }
+}
+
 /// A Tester whose tree is measured and drawn by the native host's text and pictures from its first frame, with no
 /// in-frame reference-scene verification (a picture's frames are not a test's).
 fn native_tester(
@@ -265,11 +286,16 @@ fn native_tester(
   keeps_sources~ : Bool = false,
   p3~ : Bool = false,
   nav_able~ : Bool = false,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
   on_begun? : () -> Unit,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
   let run_begun = fn() {
     patch_native_text_and_images(hostapi::host())
+    if is_pos_finite_d(font_scale) {
+      hostapi::host().font_scale = fn() { font_scale }
+    }
     if p3 {
       let _ = hostapi::set_color_gamut(hostapi::ColorGamut::DisplayP3)
     }
@@ -288,6 +314,7 @@ fn native_tester(
       theme=tf,
       transitions_only=transitions_only,
       platform=platform,
+      pointing?=pointing,
       dark=dark,
       window_inset=inset,
       window_corner=window_corner,
@@ -314,6 +341,7 @@ fn native_tester(
       scale=scale,
       transitions_only=transitions_only,
       platform=platform,
+      pointing?=pointing,
       dark=dark,
       window_inset=inset,
       window_corner=window_corner,
@@ -445,6 +473,125 @@ fn offscreen_native_host(prev : hostapi::Host) -> hostapi::Host {
   h.hover_kinds = prev.hover_kinds
   h.exit = prev.exit
   h
+}
+
+fn scene_rgba_dims(scene : ui::Scene, w : Double, h : Double, scale : Double) -> Option[(Int, Int, Int)] {
+  if !is_supported() || !is_pos_finite_d(w) || !is_pos_finite_d(h) || !is_pos_finite_d(scale) {
+    return None
+  }
+  if scene.ninst < 0 || scene.ninst > scene.inst.length() / inst_size {
+    return None
+  }
+  let wf = (w * scale).round()
+  let hf = (h * scale).round()
+  if is_nan_d(wf) || is_inf_d(wf) || is_nan_d(hf) || is_inf_d(hf) ||
+  wf < 1.0 || hf < 1.0 || wf > 2147483647.0 || hf > 2147483647.0 {
+    return None
+  }
+  let pw = wf.to_int()
+  let ph = hf.to_int()
+  if pw <= 0 || ph <= 0 || pw > (2147483647 / 4) / ph {
+    return None
+  }
+  Some((pw, ph, pw * ph * 4))
+}
+
+fn scene_rgba_clear_rgb(dark : Bool, clear_rgb : Option[(Double, Double, Double)]) -> Option[(Double, Double, Double)] {
+  let (r, g, b) = match clear_rgb {
+    Some(rgb) => rgb
+    None => if dark { (0.08, 0.09, 0.11) } else { (0.98, 0.98, 0.99) }
+  }
+  if is_nan_d(r) || is_inf_d(r) || is_nan_d(g) || is_inf_d(g) || is_nan_d(b) || is_inf_d(b) {
+    None
+  } else {
+    Some((r, g, b))
+  }
+}
+
+/// Render `scene` offscreen at `w` x `h` points (`scale` pixels per point), reusing the caller-owned output
+/// buffer `out` (`pw * ph * 4` bytes of straight RGBA8, rows from the top) to avoid per-frame allocation.
+///
+/// Preconditions:
+/// 1. Call `init_offscreen(w, h, scale)` (or `host::init_offscreen(w, h, scale)`) before building the tree whose
+///    `Scene` is rendered, so text layout and glyph rasterization match `scale`.
+/// 2. Read back `scene` before building the next tree (glyph atlas state is shared across offscreen renders).
+/// 3. Pass `live=` when constructing a `ui::Tester::tree` so real glyph metrics and bitmaps are populated.
+/// 4. `clear_rgb` and output color values are interpreted in `scene.frame_p3`'s gamut (Display P3 when `true`, sRGB
+///    when `false`).
+///
+/// Must only be used serially with an exclusive offscreen renderer (never re-entrantly or concurrently with a
+/// live window sharing the offscreen target). Does not swap `hostapi::host()` (preserving caller streams) and
+/// saves/restores `host::offscreen_gamut()`. When `clear_rgb` is `None`, clears to a deterministic default
+/// based solely on `dark` rather than reading global `ui::tree_theme().bg`.
+pub fn render_scene_rgba_into(
+  scene : ui::Scene,
+  w : Double,
+  h : Double,
+  scale : Double,
+  out : FixedArray[Byte],
+  dark~ : Bool = false,
+  transparent~ : Bool = false,
+  clear_rgb~ : Option[(Double, Double, Double)] = None,
+) -> Bool {
+  let (_, _, need_bytes) = match scene_rgba_dims(scene, w, h, scale) {
+    Some(d) => d
+    None => return false
+  }
+  if out.length() < need_bytes {
+    return false
+  }
+  let (r, g, b) = match scene_rgba_clear_rgb(dark, clear_rgb) {
+    Some(c) => c
+    None => return false
+  }
+  if (host::offscreen_text_scale() - scale).abs() > 0.001 {
+    say("render_scene_rgba: init_offscreen(w, h, \{scale}) comes before the tree whose scene is rendered is built")
+    return false
+  }
+  if !init_offscreen(w, h, scale) {
+    return false
+  }
+  let (inst, count) = prepare_metal_instances(scene)
+  let prev_gamut = host::offscreen_gamut()
+  host::set_offscreen_gamut(Some(scene.frame_p3))
+  let ok = read_rgba_inst(inst, count, r, g, b, out, transparent=transparent)
+  host::set_offscreen_gamut(prev_gamut)
+  ok
+}
+
+/// Render `scene` offscreen at `w` x `h` points (`scale` pixels per point) and return `(pw, ph, rgba8)`
+/// with straight RGBA8 pixels (rows from the top). See `render_scene_rgba_into` for preconditions
+/// (`init_offscreen` before tree build, readback before the next tree, `live=` for glyphs, and `scene.frame_p3`
+/// gamut interpretation) as well as exclusive offscreen usage and deterministic `clear_rgb` semantics.
+pub fn render_scene_rgba(
+  scene : ui::Scene,
+  w : Double,
+  h : Double,
+  scale : Double,
+  dark~ : Bool = false,
+  transparent~ : Bool = false,
+  clear_rgb~ : Option[(Double, Double, Double)] = None,
+) -> Option[(Int, Int, FixedArray[Byte])] {
+  let (pw, ph, need_bytes) = match scene_rgba_dims(scene, w, h, scale) {
+    Some(d) => d
+    None => return None
+  }
+  if scene_rgba_clear_rgb(dark, clear_rgb) is None {
+    return None
+  }
+  if (host::offscreen_text_scale() - scale).abs() > 0.001 {
+    say("render_scene_rgba: init_offscreen(w, h, \{scale}) comes before the tree whose scene is rendered is built")
+    return None
+  }
+  if !init_offscreen(w, h, scale) {
+    return None
+  }
+  let out = FixedArray::make(need_bytes, 0 as Byte)
+  if render_scene_rgba_into(scene, w, h, scale, out, dark=dark, transparent=transparent, clear_rgb=clear_rgb) {
+    Some((pw, ph, out))
+  } else {
+    None
+  }
 }
 
 /// The Tester's tree settled (`settle_images`) and written to `path` as a PNG in one step (`save_snapshot_inst`):
@@ -638,6 +785,8 @@ pub fn picture(
   p3~ : Bool = false,
   nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Bool {
   if !is_supported() || path == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
   is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
@@ -675,9 +824,25 @@ pub fn picture(
   }
   // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; isolated and restored once the Tester is gone)
   let fault_scope = view::faults_enter()
+  let prev_pointing = enter_pointing(pointing)
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, p3=eff_p3, nav_able=nav_able)
+  let t = native_tester(
+    tree,
+    w,
+    h,
+    scale,
+    theme,
+    transitions_only,
+    platform,
+    dark,
+    inset,
+    window_corner,
+    p3=eff_p3,
+    nav_able=nav_able,
+    font_scale=font_scale,
+    pointing=pointing,
+  )
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
   if prepare != "" {
@@ -754,6 +919,7 @@ pub fn picture(
   let pic_elapsed = now_ms() - t_perf_start
   bars.release()
   dispose_keeping_atlas(t, scale)
+  restore_pointing(pointing, prev_pointing)
   let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
   if saved && !ok_faults && !async_write {
     let _ = remove_file(path)
@@ -808,6 +974,8 @@ pub fn picture_tree(
   p3~ : Bool = false,
   nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Bool {
   picture(
     tree,
@@ -838,6 +1006,8 @@ pub fn picture_tree(
     p3=p3,
     nav_able=nav_able,
     perf_sidecar=perf_sidecar,
+    font_scale=font_scale,
+    pointing=pointing,
   )
 }
 
@@ -869,6 +1039,8 @@ pub fn picture_bytes(
   solid_glass~ : Bool = false,
   p3~ : Bool = false,
   nav_able~ : Bool = false,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Option[Bytes] {
   picture_bytes_seq.v = picture_bytes_seq.v + 1
   let dir = run_dir()
@@ -897,6 +1069,8 @@ pub fn picture_bytes(
     p3=p3,
     nav_able=nav_able,
     perf_sidecar=false,
+    font_scale=font_scale,
+    pointing=pointing,
   )
   let res = if ok { read_file_bytes(tmp_path) } else { None }
   let _ = remove_file(tmp_path)
@@ -934,6 +1108,8 @@ pub fn film(
   p3~ : Bool = false,
   nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Bool {
   let _ = (copied, allow_incomplete)
   if !is_supported() || out == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
@@ -965,9 +1141,26 @@ pub fn film(
   }
   // (drawn as the app runs, as picture's)
   let fault_scope = view::faults_enter()
+  let prev_pointing = enter_pointing(pointing)
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed, p3=eff_p3, nav_able=nav_able)
+  let t = native_tester(
+    tree,
+    w,
+    h,
+    scale,
+    theme,
+    transitions_only,
+    platform,
+    dark,
+    inset,
+    window_corner,
+    list_motion_overlap_allowed=list_motion_overlap_allowed,
+    p3=eff_p3,
+    nav_able=nav_able,
+    font_scale=font_scale,
+    pointing=pointing,
+  )
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
@@ -975,6 +1168,7 @@ pub fn film(
       say("film: preparation did not pass")
       host::set_offscreen_gamut(None)
       dispose_keeping_atlas(t, scale)
+      restore_pointing(pointing, prev_pointing)
       let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
       emit_shot_font_report()
       return false
@@ -985,6 +1179,7 @@ pub fn film(
   if !film_open(out, pw, ph, fps) {
     host::set_offscreen_gamut(None)
     dispose_keeping_atlas(t, scale)
+    restore_pointing(pointing, prev_pointing)
     let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
     emit_shot_font_report()
     return false
@@ -1040,11 +1235,13 @@ pub fn film(
     hostapi::set_host(prev_h)
     ok_draw
   }
+  let put_failed = ui::ref_new(false)
   let put_frame = fn(k : Int) -> Bool {
     if film_put_frame(k) {
       written.v = k + 1
       true
     } else {
+      put_failed.v = true
       false
     }
   }
@@ -1079,13 +1276,19 @@ pub fn film(
   if has_drawn.v {
     host::set_offscreen_gamut(Some(last_frame_p3.v))
   }
-  let closed = film_close(written.v)
+  let closed = if !ok_run || put_failed.v {
+    let _ = film_cancel()
+    false
+  } else {
+    film_close(written.v)
+  }
   host::set_offscreen_gamut(None)
   let film_counts = ui::perf_budget_counts()
   let film_sp = ui::perf_budget_surface_part()
   let film_elapsed = now_ms() - t_perf_start
   bars.release()
   dispose_keeping_atlas(t, scale)
+  restore_pointing(pointing, prev_pointing)
   let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
   if saved_last && !ok_faults {
     let _ = remove_file(last)
@@ -1140,6 +1343,8 @@ pub fn film_tree(
   p3~ : Bool = false,
   nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
+  font_scale~ : Double = 0.0,
+  pointing~ : Option[ui::Pointing] = None,
 ) -> Bool {
   film(
     tree,
@@ -1167,5 +1372,7 @@ pub fn film_tree(
     p3=p3,
     nav_able=nav_able,
     perf_sidecar=perf_sidecar,
+    font_scale=font_scale,
+    pointing=pointing,
   )
 }
