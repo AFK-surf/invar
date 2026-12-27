@@ -207,6 +207,8 @@ final class FrameMail<G> {
     private int dropped;
     /** Set while the view is pausing or its surface is being destroyed so awaitFresh never blocks onPause/surfaceDestroyed. */
     private boolean waitCancelled;
+    /** The app's thread waits for something it asked of the GL thread (glAsked), and awaitFresh did not look since. */
+    private boolean glAsked;
     /** Max published frames carrying 3D work waiting for GL take() before pausing new app frames. */
     static final int MAX_PENDING_3D_FRAMES = 2;
     private int pending3dFrames;
@@ -396,31 +398,54 @@ final class FrameMail<G> {
         return ++contextGen;
     }
 
-    /** Wakes any GL thread blocked in {@link #awaitFresh(int)} immediately so pause/surface teardown never stalls. */
+    /** Wakes any GL thread blocked in {@link #awaitFresh} immediately so pause/surface teardown never stalls. */
     synchronized void cancelWait() {
         waitCancelled = true;
         notifyAll();
     }
 
-    /** Re-enables {@link #awaitFresh(int)} once the surface/view is active again. */
+    /** Re-enables {@link #awaitFresh} once the surface/view is active again. */
     synchronized void resumeWait() {
         waitCancelled = false;
     }
 
     /**
      * Waits up to {@code ms} for a frame of the app's for the context now, unless one is already there to draw (a new
-     * surface's first, one at a new size: drawn rather than the frame kept).
+     * surface's first, one at a new size: drawn rather than the frame kept). The app's thread may need something of the
+     * GL thread to make it (a shader made, a layer read back: glSync) and wait for that: {@code asked} does it, run
+     * here with the lock let go, or the two would wait for each other till the time is up.
      */
-    synchronized void awaitFresh(int ms) {
-        if (ms <= 0 || waitCancelled || pendingSeq >= 0 || redrawOwed) return;
-        long until = System.nanoTime() + ms * 1_000_000L, from = made;
-        for (long left = ms; !waitCancelled && pendingSeq < 0 && made == from && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
+    void awaitFresh(int ms, Runnable asked) {
+        final long from, until = System.nanoTime() + ms * 1_000_000L;
+        synchronized (this) {
+            if (ms <= 0 || waitCancelled || pendingSeq >= 0 || redrawOwed) return;
+            from = made;
+        }
+        while (askedInstead(from, until)) asked.run();
+    }
+
+    /** Whether the GL thread was asked for something before the frame waited for came; false: the wait is over. */
+    private synchronized boolean askedInstead(long from, long until) {
+        while (!waitCancelled && pendingSeq < 0 && made == from) {
+            long left = (until - System.nanoTime()) / 1_000_000L;
+            if (left <= 0) break;
+            if (glAsked) {
+                glAsked = false;
+                return true;
+            }
             try {
                 wait(left);
             } catch (InterruptedException e) {
                 break;
             }
         }
+        return false;
+    }
+
+    /** (the app's thread) It asked something of the GL thread and waits for that now: done before its next frame. */
+    synchronized void glAsked() {
+        glAsked = true;
+        notifyAll();
     }
 
     /**

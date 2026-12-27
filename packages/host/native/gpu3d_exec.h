@@ -140,10 +140,14 @@ typedef struct mb_gpu3d_host_api {
   int (*pipeline_job_run)(int64_t job);
   int (*pipeline_job_finish)(int64_t dev, int64_t job, int64_t *out, int64_t cap, int32_t *failed_index, char **err);
   void (*pipeline_job_drop)(int64_t job);
+  // Nor these: read only where `mb_gpu3d_api_has_gles3_batch` says so.
+  int (*gles3_batch_begin)(int64_t dev, char **err);
+  int (*gles3_batch_end)(int64_t dev, char **err);
 } mb_gpu3d_host_api;
 
-// A table made before the pipeline jobs ends here.
+// A table made before the pipeline jobs ends here, one made before the GLES3 batches where they begin.
 #define MB_GPU3D_HOST_API_MIN_SIZE offsetof(mb_gpu3d_host_api, pipeline_job_new)
+#define MB_GPU3D_HOST_API_JOBS_SIZE offsetof(mb_gpu3d_host_api, gles3_batch_begin)
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(offsetof(mb_gpu3d_host_device, struct_size) == 0 &&
@@ -490,12 +494,17 @@ static inline int mb_gpu3d_api_valid(const mb_gpu3d_host_api *api) {
 }
 
 static inline int mb_gpu3d_api_has_jobs(const mb_gpu3d_host_api *api) {
-  return api && api->struct_size >= (uint32_t)sizeof(mb_gpu3d_host_api) && api->pipelines_new &&
+  return api && api->struct_size >= (uint32_t)MB_GPU3D_HOST_API_JOBS_SIZE && api->pipelines_new &&
          api->pipeline_job_new && api->pipeline_job_run && api->pipeline_job_finish && api->pipeline_job_drop;
 }
 
+static inline int mb_gpu3d_api_has_gles3_batch(const mb_gpu3d_host_api *api) {
+  return api && api->struct_size >= (uint32_t)sizeof(mb_gpu3d_host_api) && api->gles3_batch_begin &&
+         api->gles3_batch_end;
+}
+
 // Copies a table for a host that wraps some of its functions, which then compiles every pipeline itself: the copy has
-// no jobs, whether or not `api` does.
+// neither jobs nor batches, whether or not `api` does.
 static inline void mb_gpu3d_api_copy_without_jobs(mb_gpu3d_host_api *out, const mb_gpu3d_host_api *api) {
   memset(out, 0, sizeof(*out));
   memcpy(out, api, MB_GPU3D_HOST_API_MIN_SIZE);
@@ -1517,6 +1526,21 @@ static inline void mb_gpu3d_tmp_tex_destroy_all(mb_gpu3d_exec *ex, size_t count)
   }
 }
 
+static inline int mb_gpu3d_rt_is(const mb_gpu3d_rt_entry *e, const mb_gpu3d_host_texture *target, int depth_fmt,
+                                 int samples) {
+  return e->native_tex == target->texture && e->w == target->w && e->h == target->h && e->fmt == target->fmt &&
+         e->levels == target->levels && e->depth_fmt == depth_fmt && e->samples == samples;
+}
+
+// Whether a pass into the layer finds its target wrapped, and so has nothing to make for it.
+static inline int mb_gpu3d_exec_rt_wrapped(const mb_gpu3d_exec *ex, int32_t layer_id,
+                                           const mb_gpu3d_host_texture *target, int depth_fmt, int samples) {
+  for (size_t i = 0; i < ex->rt_len; i++) {
+    if (ex->rts[i].layer_id == layer_id) return mb_gpu3d_rt_is(&ex->rts[i], target, depth_fmt, samples);
+  }
+  return 0;
+}
+
 static inline int64_t mb_gpu3d_exec_get_or_wrap_rt(mb_gpu3d_exec *ex, int32_t layer_id,
                                                    const mb_gpu3d_host_texture *target, int depth_fmt, int samples) {
   // Keep at most one wrapped RT per layer: evict any existing entry for `layer_id` whose
@@ -1524,12 +1548,7 @@ static inline int64_t mb_gpu3d_exec_get_or_wrap_rt(mb_gpu3d_exec *ex, int32_t la
   for (size_t i = 0; i < ex->rt_len;) {
     mb_gpu3d_rt_entry *e = &ex->rts[i];
     if (e->layer_id == layer_id) {
-      int exact = (e->native_tex == target->texture && e->w == target->w && e->h == target->h &&
-                   e->fmt == target->fmt && e->levels == target->levels && e->depth_fmt == depth_fmt &&
-                   e->samples == samples);
-      if (exact) {
-        return e->rt_handle;
-      }
+      if (mb_gpu3d_rt_is(e, target, depth_fmt, samples)) return e->rt_handle;
       if (e->rt_handle > 0) ex->api->rt_destroy(ex->dev, e->rt_handle);
       if (ex->rt_mem_bytes >= e->mem_bytes) ex->rt_mem_bytes -= e->mem_bytes;
       else ex->rt_mem_bytes = 0;

@@ -5,6 +5,8 @@ static mb_gpu3d_exec gl3d;
 static EGLContext gl3d_context;
 static mb_gpu3d_id_map gl3d_mips, gl3d_warnings;
 static int gl3d_top_count;
+static int gl3d_batch_open, gl3d_batch_off;
+static GLint gl3d_batch_fb, gl3d_batch_vp[4];
 #ifdef MB_GL3D_SYNC
 static atomic_int gl3d_cached_caps;
 static pthread_mutex_t gl3d_pending_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -48,7 +50,47 @@ static void gl3d_layer_written_2d(MBOffLayer *l) {
   mb_gpu3d_exec_invalidate_layer(&gl3d, l->id);
 }
 
+static void gl3d_dispose(MBOffLayer *l) {
+  if (l->fb) glDeleteFramebuffers(1, &l->fb);
+  if (l->tex) glDeleteTextures(1, &l->tex);
+}
+
+// A failed batch may have left old or partial pixels. Dropping the bridge's wrapper alone would still let
+// the window sample them and a read back return them. Hide the layer immediately, even if the context is
+// away. A negative id holds its names for deletion on that context only, without allocating on failure.
+static int gl3d_retired;
+static void gl3d_remove_target(MBOffLayer *l, int id) {
+  mb_gpu3d_exec_invalidate_layer(&gl3d, id);
+  gl3d_dispose(l);
+  *l = gl_layers[--gl_layers_n];
+}
+
+static void gl3d_batch_lost_layer(int id) {
+  MBOffLayer *l = gl_layer_find(id);
+  if (!l || id <= 0) return;
+  gl3d_rows(l, 0);
+  layer_changed(id);
+  if (gl3d_batch_open) {
+    l->id = -id;
+    gl3d_retired = 1;
+  } else {
+    gl3d_remove_target(l, id);
+  }
+}
+
+static void gl3d_collect_retired(int lost) {
+  if (!gl3d_retired) return;
+  for (int i = gl_layers_n - 1; i >= 0; --i) {
+    MBOffLayer *l = &gl_layers[i];
+    if (l->id >= 0) continue;
+    if (lost) *l = gl_layers[--gl_layers_n];
+    else gl3d_remove_target(l, -l->id);
+  }
+  gl3d_retired = 0;
+}
+
 static void gl3d_reset(int lost) {
+  gl3d_collect_retired(lost);
   mb_gpu3d_exec_reset(&gl3d);
   if (!lost) {
     for (size_t i = 0; i < gl3d_mips.cap; i++) {
@@ -60,6 +102,66 @@ static void gl3d_reset(int lost) {
   mb_gpu3d_map_free(&gl3d_mips);
   mb_gpu3d_map_free(&gl3d_warnings);
   gl3d_context = EGL_NO_CONTEXT;
+  gl3d_batch_open = gl3d_batch_off = 0;
+}
+
+// The bridge puts back whatever a pass changes, and to do so asks GL for it first: 129 questions a pass and 13 more
+// for each texture it reads, each a wait for the driver. In a batch (its gles3_batch_begin) a pass asks none: the
+// framebuffer and the viewport are read here before the first, and the renderer's state is set again after the last.
+// No other GL call may be made in between: only a pass that needs none goes into one, and it is ended before the call
+// from the app, or the drain of its queue, that opened it returns.
+//
+// What went wrong in a batch GL tells at its end alone, not of which pass. So one that fails is the last on this
+// device: from then on each pass goes by itself, checked, as with a bridge that has no batches.
+static void gl3d_batch_failed(const char *at, const char *err) {
+  LOG("gles3_batch_%s failed, no more batches: %s", at, err ? err : "no reason given");
+  gl3d_batch_off = 1;
+}
+
+static int gl3d_batches(void) { return !gl3d_batch_off && mb_gpu3d_api_has_gles3_batch(gl3d.api); }
+
+static int gl3d_batch_begin(void) {
+  if (gl3d_batch_open) return 1;
+  if (!gl3d_batches()) return 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &gl3d_batch_fb);
+  glGetIntegerv(GL_VIEWPORT, gl3d_batch_vp);
+  gl_use(0);
+  prog_now = 0;
+  prog_cur = NULL;
+  char *err = NULL;
+  gl3d_batch_open = gl3d.api->gles3_batch_begin(gl3d.dev, &err) == MB_GPU3D_OK;
+  if (!gl3d_batch_open) gl3d_batch_failed("begin", err);
+  if (err && gl3d.api->free_fn) gl3d.api->free_fn(err);
+  return gl3d_batch_open;
+}
+
+// 1: none is open any more, and all that went into it stands. 0: nothing drawn or written in it can be relied on.
+static int gl3d_batch_end(void) {
+  if (!gl3d_batch_open) return 1;
+  // (ended on its own context alone: until that is current again it stays open)
+  if (eglGetCurrentContext() != gl3d_context) return 0;
+  gl3d_batch_open = 0;
+  char *err = NULL;
+  int ok = gl3d.api->gles3_batch_end(gl3d.dev, &err) == MB_GPU3D_OK;
+  if (!ok) gl3d_batch_failed("end", err);
+  if (err && gl3d.api->free_fn) gl3d.api->free_fn(err);
+  // As gl_shader_run and gl_mesh_draw_batch leave it, and what the renderer never touches as GL has it at the start.
+  glEnable(GL_DITHER);
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_CULL_FACE);
+  glFrontFace(GL_CCW);
+  glEnable(GL_BLEND);
+  glBlendEquation(GL_FUNC_ADD);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  for (int i = 3; i >= 0; i--) {
+    glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+    glBindTexture(GL_TEXTURE_2D, stand_tex);
+  }
+  glViewport(gl3d_batch_vp[0], gl3d_batch_vp[1], gl3d_batch_vp[2], gl3d_batch_vp[3]);
+  gl_bind_fb(GL_FRAMEBUFFER, (GLuint)gl3d_batch_fb);
+  gl3d_collect_retired(0);
+  return ok;
 }
 
 static void gl3d_lost(void) {
@@ -92,11 +194,6 @@ static mb_gpu3d_host_texture gl3d_texture(GLuint name, int w, int h, int fmt, in
 static mb_gpu3d_host_texture gl3d_color(const MBOffLayer *l) {
   return gl3d_texture(l->tex, l->pw, l->ph, l->is_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_RGBA8_UNORM,
                       l->mipmaps ? mb_gpu3d_mip_count(l->pw, l->ph) : 1);
-}
-
-static void gl3d_dispose(MBOffLayer *l) {
-  if (l->fb) glDeleteFramebuffers(1, &l->fb);
-  if (l->tex) glDeleteTextures(1, &l->tex);
 }
 
 // Allocate before replacing. A row conversion blits in the same context and never maps pixels.
@@ -185,13 +282,26 @@ static int gl3d_lookup(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
 #endif
 }
 
-static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len) {
+// (of a pass's scan: whether gl3d_lookup will find each picture and layer it reads without a GL call, there already and
+// no layer's rows to be turned)
+static int gl3d_reads_ready(void *ready, int kind, int32_t id) {
+  if (kind != MB_GPU3D_SCAN_TEXTURE || id >= MB_LAYER_DEPTH_TEX) return 1;
+  mb_gpu3d_host_texture t;
+  MBOffLayer *l = id > MB_LAYER_TEX ? gl_layer_find(id - MB_LAYER_TEX) : NULL;
+  if (id > MB_LAYER_TEX ? !l || !l->top_down : !gl3d_lookup(NULL, id, &t)) *(int *)ready = 0;
+  return 1;
+}
+
+// A pass that needs no GL call but the bridge's goes into a batch: the one open, or, not `queued`, one of its own.
+// `queued`: the caller ends the batch, and is told -1, with nothing done, of a pass that cannot go into one.
+static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len, int queued) {
   if (id <= 0 || id >= MB_LAYER_DEPTH_TEX - MB_LAYER_TEX || w <= 0 || h <= 0 ||
       w > gl3d.caps.max_texture_dim || h > gl3d.caps.max_texture_dim || (flags & ~15)) return 0;
   int depth = flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
   int samples = flags & MB_GPU3D_TARGET_MSAA_4X ? 4 : 1;
-  int has_clear = 0;
-  if (!mb_gpu3d_pass_scan(data, len, w, h, depth, samples, MB_LAYER_TEX + id, &has_clear, NULL, NULL)) return 0;
+  int has_clear = 0, batch = 1;
+  if (!mb_gpu3d_pass_scan(data, len, w, h, depth, samples, MB_LAYER_TEX + id, &has_clear, gl3d_reads_ready, &batch))
+    return 0;
   int f16 = !!(flags & MB_GPU3D_TARGET_FLOAT16);
   int mips = (flags & MB_GPU3D_TARGET_MIPMAPS) && (w > 1 || h > 1);
   MBOffLayer *l = gl_layer_find(id);
@@ -204,12 +314,24 @@ static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64
   }
   int fresh = !l || !l->fb || l->pw != w || l->ph != h || l->is_f16 != f16 || l->mipmaps != mips;
   MBOffLayer next = {.id=id, .pw=w, .ph=h, .is_f16=f16, .mipmaps=mips, .top_down=1};
-  if (fresh) {
-    if (!gl3d_alloc(&next, NULL)) return 0;
-  } else if (!has_clear && !gl3d_orient(l, 1)) return 0;
+  batch = batch && !fresh && l->top_down && !mips;
+  if (batch) {
+    mb_gpu3d_host_texture into = gl3d_color(l);
+    batch = mb_gpu3d_exec_rt_wrapped(&gl3d, id, &into, depth, samples) && gl3d_batch_begin();
+  }
+  if (!batch) {
+    if (queued) return -1;
+    if (fresh) {
+      if (!gl3d_alloc(&next, NULL)) return 0;
+    } else if (!has_clear && !gl3d_orient(l, 1)) return 0;
+  }
   MBOffLayer *dst = fresh ? &next : l;
   mb_gpu3d_host_texture target = gl3d_color(dst);
   int ok = mb_gpu3d_exec_pass(&gl3d, id, &target, fresh, depth, samples, data, len, gl3d_lookup, NULL, NULL);
+  if (batch && !queued && !gl3d_batch_end()) {
+    gl3d_batch_lost_layer(id);
+    return 0;
+  }
   if (ok && mips) {
     GLint prev;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
@@ -402,9 +524,12 @@ static int gl3d_pipelines(const GL3DRequest *a) {
   return 0;
 }
 
-static int gl3d_run(const GL3DRequest *a) {
+// Before anything is done on the context that is current. 0: nothing can be.
+static int gl3d_enter(void) {
   EGLContext ctx = eglGetCurrentContext();
   if (!ctx || (gl3d.dev && ctx != gl3d_context)) return 0;
+  // A synchronous pass may have lost the context before it could end its batch.
+  if (gl3d_batch_open && !gl3d_batch_end()) return 0;
   GL3D_PEND_LOCK();
   int do_reset = gl3d_pending_reset;
   struct GL3DDrop *pend = gl3d_pending;
@@ -416,12 +541,18 @@ static int gl3d_run(const GL3DRequest *a) {
   if (do_reset) gl3d_reset(0);
   for (size_t i = 0; i < npend; i++) gl3d_drop(pend[i].op, pend[i].id);
   free(pend);
+  return 1;
+}
+
+static int gl3d_run(const GL3DRequest *a) {
+  if (!gl3d_enter()) return 0;
   if (a->op >= G3_DROP_BUFFER) {
     gl3d_drop(a->op, a->id);
     return 1;
   }
   if (!gl3d.dev) {
     const mb_gpu3d_host_api *api = gl3d_api_load();
+    EGLContext ctx = eglGetCurrentContext();
     if (!api || !mb_gpu3d_exec_init(&gl3d, api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
                                     ctx, MB_GPU3D_FMT_RGBA8_UNORM, MB_LAYER_TEX)) return 0;
     gl3d_context = ctx;
@@ -446,7 +577,7 @@ static int gl3d_run(const GL3DRequest *a) {
 #ifdef MB_GL3D_IMAGES
       mb_images_upload();
 #endif
-      return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len);
+      return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len, 0);
     case G3_MEMORY: *(uint64_t *)a->out = mb_gpu3d_exec_rt_mem_bytes(&gl3d); return 1;
     case G3_COUNTS: {
       mb_gpu3d_live_counts c = mb_gpu3d_exec_live_counts(&gl3d);
@@ -457,6 +588,25 @@ static int gl3d_run(const GL3DRequest *a) {
     default: return 0;
   }
 }
+
+#if defined(MB_GL3D_ASYNC) || defined(MB_GLES_TEST_HOOKS)
+// One of the ops of a queue, in the batch that is open or one opened for it. The caller ends it (gl3d_batch_end) before
+// it does anything else on the context. 1: done, if the batch ends well. 0: failed. -1: not done, for gl3d_run once the
+// batch is ended. `more`: a pass or a write to a buffer comes next.
+static int gl3d_run_queued(const GL3DRequest *a, int more) {
+  if ((a->op != G3_PASS && a->op != G3_UPDATE) || eglGetCurrentContext() != gl3d_context) return -1;
+  if (!gl3d_batch_open) {
+    // (a write alone asks GL less than a batch would; a reset that waited leaves no device)
+    if (!gl3d_batches() || (a->op == G3_UPDATE && !more) || !gl3d_enter() || !gl3d.dev) return -1;
+#ifdef MB_GL3D_IMAGES
+    mb_images_upload();
+#endif
+  }
+  if (a->op == G3_PASS) return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len, 1);
+  // (one to an index buffer is refused in a batch, before any GL call)
+  return gl3d_batch_begin() && mb_gpu3d_exec_buffer_update(&gl3d, a->id, a->offset, a->data, a->len) ? 1 : -1;
+}
+#endif
 
 static int gl3d_op_is_async(GL3DOp op) {
   return op >= G3_BUFFER && op != G3_COUNTS && op != G3_MEMORY;

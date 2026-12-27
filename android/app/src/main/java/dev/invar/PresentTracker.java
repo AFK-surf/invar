@@ -62,7 +62,8 @@ final class PresentTracker {
     interface Times {
         /**
          * Fills {@code out} with frame {@code id}'s rendering complete, composition latch, first composition start
-         * and display present (ns, CLOCK_MONOTONIC; -1 never, -2 not yet): 1, else 0 (its id no longer kept, no EGL).
+         * and display present (ns, CLOCK_MONOTONIC; -1 never, or not said by this device at all; -2 not yet): 1, else 0
+         * (its id no longer kept, no EGL).
          */
         int read(long id, long[] out);
     }
@@ -255,7 +256,8 @@ final class PresentTracker {
 
     /**
      * What the system says of the frames in flight now (GL thread, its EGL surface current; never blocks): those whose
-     * display present is said settled, oldest first, up to the first still pending. Whether anything settled counts.
+     * display present is said settled, oldest first, up to the first still pending. A display that never says it leaves
+     * a frame's GPU work to wait for. Whether anything settled counts.
      */
     boolean poll(Times times, long nowNs) {
         while (count > 0) {
@@ -265,13 +267,13 @@ final class PresentTracker {
                 continue;
             }
             long present = t[3];
+            boolean waits = present == PENDING || (present == INVALID && !sawPresent && t[0] == PENDING);
+            if (waits && nowNs - submitted[i] <= RETIRE_NS) break;
+            gpu(i, t[0]);
             if (present == PENDING) {
-                if (nowNs - submitted[i] <= RETIRE_NS) break;
-                gpu(i, t[0]);
                 retire(true);
                 continue;
             }
-            gpu(i, t[0]);
             settle(i, present, t[0]);
             retire(false);
         }

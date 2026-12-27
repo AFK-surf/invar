@@ -9,20 +9,31 @@ import java.util.function.LongSupplier;
  * <ul>
  *   <li>{@code aliveCheck} is evaluated inside the same lock that registers the waiter, so
  *       {@link #abortAll()} cannot slip between the check and registration.
- *   <li>The timeout applies only while the task has not started yet; once GL work begins, only an
+ *   <li>The limit ({@link #BEGIN_MS}) applies only while the task has not started yet; once GL work begins, only an
  *       explicit {@link #abortAll()} ({@code onPause} / {@code surfaceDestroyed}) wakes the waiter
  *       early so slow cold shader compilations still succeed when the app stays foregrounded.
  *   <li>{@link Slot#tryFinish()} linearizes completion against abort: if abort won, the GL thread
  *       invokes {@code onUndo} while its context is still current so created objects do not leak.
  *   <li>Unstarted slots are tracked separately so {@link #discardUnstarted()} can release jobs
- *       dropped when {@code GLSurfaceView}'s GL thread exits.
+ *       dropped when {@code GLSurfaceView}'s GL thread exits, and {@link #runUnstarted()} can do them
+ *       before the GL thread takes its queue.
  * </ul>
  * Pure JDK (no Android imports) so {@code FrameMailTest} runs it deterministically.
  */
 final class GlSyncCoordinator {
+    // What submit answers (android_host.c gl_sync). NOT_ENQUEUED alone says that no callback ran or will.
     static final int NOT_ENQUEUED = 0;
     static final int COMPLETED = 1;
-    static final int ABORTED_OR_TIMED_OUT = 2;
+    static final int ABORTED = 2;
+    static final int TIMED_OUT = 3;
+
+    /**
+     * How long a call waits for the GL thread to begin it. The GL thread takes what is queued between two frames, so a
+     * call waits for the end of the one being drawn: seconds, where it is the first to use many shaders or draws much
+     * 3D. Nothing else can be shown meanwhile and the caller has no other way to what it asked, so giving up then only
+     * loses it. This is no measure of a slow GL thread, then, but the end of a stuck one (a driver that hangs).
+     */
+    static final long BEGIN_MS = 30_000L;
 
     interface AliveCheck {
         boolean isAlive();
@@ -44,7 +55,10 @@ final class GlSyncCoordinator {
         private int state = PENDING;
         private boolean finished;
         private boolean aborted;
+        private boolean timedOut;
         final Runnable onSkip;
+        /** What is queued for it: does it, or lets it go, the first time it is run. Set before it is registered. */
+        Runnable task;
 
         Slot(Runnable onSkip) {
             this.onSkip = onSkip;
@@ -110,7 +124,7 @@ final class GlSyncCoordinator {
                 long now = nanoClock.getAsLong();
                 long left = (until - now) / 1_000_000L;
                 if (left <= 0L) {
-                    aborted = true;
+                    aborted = timedOut = true;
                     return true;
                 }
                 if (now - start >= notice) return false;
@@ -145,8 +159,8 @@ final class GlSyncCoordinator {
             }
         }
 
-        synchronized boolean wasStarted() {
-            return state == RUNNING;
+        synchronized boolean timedOut() {
+            return timedOut;
         }
     }
 
@@ -195,6 +209,24 @@ final class GlSyncCoordinator {
         }
     }
 
+    /**
+     * (GL thread, between two frames) Everything asked and not begun, done now in its order: for a GL thread that is
+     * about to wait for the app's thread, which may be waiting here ({@link FrameMail#awaitFresh}). What the GL
+     * thread's own queue holds for each finds it begun, and does nothing. {@code before} does what else was asked of
+     * the GL thread: run once the next is known, so nothing asked before that one is left for after it.
+     */
+    void runUnstarted(Runnable before) {
+        while (true) {
+            final Slot next;
+            synchronized (this) {
+                if (unstarted.isEmpty()) return;
+                next = unstarted.get(0);
+            }
+            before.run();
+            next.task.run();
+        }
+    }
+
     int submit(AliveCheck aliveCheck, long timeoutMs, Enqueuer enqueuer, GlWork work,
                Runnable onSkip, Runnable onUndo, Runnable onCommit, Runnable afterRun) {
         return submit(aliveCheck, timeoutMs, System::nanoTime, enqueuer, work, onSkip, onUndo, onCommit, afterRun);
@@ -203,6 +235,30 @@ final class GlSyncCoordinator {
     int submit(AliveCheck aliveCheck, long timeoutMs, LongSupplier nanoClock, Enqueuer enqueuer,
                GlWork work, Runnable onSkip, Runnable onUndo, Runnable onCommit, Runnable afterRun) {
         final Slot slot = new Slot(onSkip);
+        slot.task = () -> {
+            boolean begin = slot.tryBegin();
+            synchronized (this) {
+                unstarted.remove(slot);
+            }
+            if (!begin) {
+                if (slot.trySkip() && slot.onSkip != null) {
+                    slot.onSkip.run();
+                }
+                return;
+            }
+            boolean ranOk = false;
+            try {
+                ranOk = work.run();
+            } finally {
+                boolean committed = slot.tryFinish();
+                if (committed) {
+                    if (onCommit != null) onCommit.run();
+                } else {
+                    if (onUndo != null) onUndo.run();
+                }
+            }
+            if (ranOk && afterRun != null) afterRun.run();
+        };
         synchronized (this) {
             if (!aliveCheck.isAlive()) return NOT_ENQUEUED;
             active.add(slot);
@@ -210,34 +266,13 @@ final class GlSyncCoordinator {
         }
         boolean queued = false;
         try {
-            queued = enqueuer.enqueue(() -> {
-                boolean begin = slot.tryBegin();
-                synchronized (this) {
-                    unstarted.remove(slot);
-                }
-                if (!begin) {
-                    if (slot.trySkip() && slot.onSkip != null) {
-                        slot.onSkip.run();
-                    }
-                    return;
-                }
-                boolean ranOk = false;
-                try {
-                    ranOk = work.run();
-                } finally {
-                    boolean committed = slot.tryFinish();
-                    if (committed) {
-                        if (onCommit != null) onCommit.run();
-                    } else {
-                        if (onUndo != null) onUndo.run();
-                    }
-                }
-                if (ranOk && afterRun != null) afterRun.run();
-            });
-        } catch (RuntimeException e) {
-            queued = false;
+            queued = enqueuer.enqueue(slot.task);
+        } catch (RuntimeException | Error e) {
+            // (one that could not take it, out of memory for one, is one that did not)
         }
-        if (!queued) {
+        // Not queued, and no thread took it up or let it go meanwhile: from here on nobody will, so its caller may free
+        // what it is made of. Else it is waited for as any.
+        if (!queued && slot.trySkip()) {
             synchronized (this) {
                 active.remove(slot);
                 unstarted.remove(slot);
@@ -245,7 +280,8 @@ final class GlSyncCoordinator {
             return NOT_ENQUEUED;
         }
         try {
-            return slot.await(timeoutMs, nanoClock, stillWaiting) ? COMPLETED : ABORTED_OR_TIMED_OUT;
+            if (slot.await(timeoutMs, nanoClock, stillWaiting)) return COMPLETED;
+            return slot.timedOut() ? TIMED_OUT : ABORTED;
         } finally {
             synchronized (this) {
                 active.remove(slot);

@@ -330,6 +330,35 @@ public final class PresentTrackerTest {
         check(p.inFlight() == 0, "all settled");
     }
 
+    /** A display that cannot say when it shows a frame, only when the GPU finished it: waited for, no jank told. */
+    static void shownNeverSaidTellsGpuAlone() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long base = 10_000 * MS;
+        frame(p, 1, base, base + P120, true, false);
+        frame(p, 2, base + P120, base + 2 * P120, true, true);
+        t.say(1, PresentTracker.PENDING, PresentTracker.INVALID);
+        t.say(2, PresentTracker.PENDING, PresentTracker.INVALID);
+        check(!p.poll(t, base + 2 * P120) && p.inFlight() == 2, "their GPU work not done: both kept");
+        t.say(1, base + 5 * MS, PresentTracker.INVALID);
+        check(p.poll(t, base + 3 * P120) && p.inFlight() == 1, "the first's done");
+        double[] d = taken(p);
+        check(d[6] == 1 && Math.abs(d[9] - 5.0) < 1e-6, "its GPU time: " + d[6] + " " + d[9]);
+        check(d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 0, "no frame's showing: " + d[0] + " " + d[1]);
+        // (never done: let go at the limit, as one whose showing is never said)
+        p.poll(t, base + P120 + 2 * MS + PresentTracker.RETIRE_NS);
+        check(p.inFlight() == 1, "kept up to the limit");
+        check(!p.poll(t, base + P120 + 2 * MS + PresentTracker.RETIRE_NS + 1) && p.inFlight() == 0, "let go past it");
+        // (one that does say it: a frame never shown is told at once, whatever its GPU work does)
+        frame(p, 3, base + 700 * MS, base + 700 * MS + P120, true, false);
+        t.say(3, base + 703 * MS, base + 700 * MS + P120);
+        frame(p, 4, base + 700 * MS + P120, base + 700 * MS + 2 * P120, true, true);
+        t.say(4, PresentTracker.PENDING, PresentTracker.INVALID);
+        p.poll(t, base + 750 * MS);
+        d = taken(p);
+        check(p.inFlight() == 0 && d[0] == 2 && d[1] == 1, "never shown, told: " + d[0] + " " + d[1]);
+    }
+
     /** Paced frames alone: their GPU times told, no frame's showing (present frames 0), the top rate with them. */
     static void pacedOnlyTellsGpuAlone() {
         PresentTracker p = new PresentTracker();
@@ -1040,6 +1069,7 @@ public final class PresentTrackerTest {
         rateDiagnostics();
         quietFramesNotMissed();
         silentDeviceTellsNothing();
+        shownNeverSaidTellsGpuAlone();
         pacedOnlyTellsGpuAlone();
         ltpoRampFirstActiveFrame();
         restGapChecksOwnDeadline();

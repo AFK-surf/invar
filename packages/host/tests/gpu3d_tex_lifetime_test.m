@@ -68,6 +68,8 @@ ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_new, pion_gpu_host_api, pipeline
 ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_run, pion_gpu_host_api, pipeline_job_run);
 ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_finish, pion_gpu_host_api, pipeline_job_finish);
 ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_drop, pion_gpu_host_api, pipeline_job_drop);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, gles3_batch_begin, pion_gpu_host_api, gles3_batch_begin);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, gles3_batch_end, pion_gpu_host_api, gles3_batch_end);
 #undef ABI_CHECK_FIELD
 
 static id<MTLTexture> g_temp_in_tex = nil;

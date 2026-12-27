@@ -1,12 +1,17 @@
 #include "gles_gpu3d_wire.h"
 
-// Run Android's synchronous requests inline on this fixture's EGL thread.
-static int sync_count3;
+// Run Android's synchronous requests inline on this fixture's EGL thread, or (queued3) as it drains the app's queue
+// there: into batches, each ended before anything that cannot go into one.
+static int sync_count3, queued3;
 static int sync3(int kind, int id, const void *request, ...) {
   (void)id;
   REQUIRE3(kind == 12);
   sync_count3++;
-  return eglGetCurrentContext() ? gl3d_run(request) : 0;
+  if (!eglGetCurrentContext()) return 0;
+  int ok = queued3 ? gl3d_run_queued(request, 1) : -1;
+  if (ok >= 0) return ok;
+  REQUIRE3(gl3d_batch_end());
+  return gl3d_run(request);
 }
 
 static void bands3(int layer, int corner) {
@@ -87,6 +92,246 @@ static int layer_write_pass_refused3(void) {
   int ok = mb_host_gpu3d_pass_run(LAYER_ID, SIDE3, SIDE3, MB_GPU3D_TARGET_FLOAT16 | MB_GPU3D_TARGET_MIPMAPS, b.bytes, b.n);
   REQUIRE3(sim_gl_err == GL_NO_ERROR);
   return ok;
+}
+
+// ---- Batches: the same frames drawn three ways, by the real bridge ----
+//
+// Each pass by itself, all it changes asked of GL first and put back; each in a batch of its own (gl3d_run); and as
+// Android's GL thread drains the app's queue. Into the same layers, each frame's number in its colors: one left undrawn
+// shows the frame before, one drawn with another pass's color or corners shows that.
+
+enum { TINT3 = HALF3 + 1, OVER3, BEHIND3, FIRST3 = 11, LAYERS3 = 11, FRAMES3 = 8, PASSES3 = 12 };
+
+static const mb_gpu3d_host_api *bridge3;
+static int opened3, ended3, inside3, alone3;
+static int begin3(int64_t dev, char **err) { return opened3++, bridge3->gles3_batch_begin(dev, err); }
+static int end3(int64_t dev, char **err) { return ended3++, bridge3->gles3_batch_end(dev, err); }
+static int render3(int64_t dev, int64_t rt, const void *pass, int64_t len, void *cmd, char **err) {
+  ++*(gl3d_batch_open ? &inside3 : &alone3);
+  return bridge3->render_pass_host(dev, rt, pass, len, cmd, err);
+}
+
+// A uniform's color: opaque; half over what is there, back faces cut; tested against depth but not written there.
+static void tint_pipe3(int id) {
+  int over = id == OVER3, depth = id == BEHIND3;
+  Wire3 b = {0};
+  str3(&b, "#version 300 es\nlayout(location=0) in vec2 pos; void main(){gl_Position=vec4(pos,0.,1.);}");
+  str3(&b, "#version 300 es\nprecision highp float; layout(std140) uniform Tint{vec4 tint;}; out vec4 col;\n"
+           "void main(){col=tint;}");
+  INTS3(&b, 0,0,0, 1,0);
+  str3(&b, "Tint");
+  INTS3(&b, 0, 8,1,0,1,0, 0,depth,1,0, over ? 2 : 0,0, depth,0,2,
+        over,over ? 4 : 1,over ? 5 : 0,0,1,over ? 5 : 0,over ? 4 : 0);
+  REQUIRE3(mb_host_gpu3d_pipeline_create(id, b.bytes, b.n));
+}
+
+static void tint3(int frame, int pass) {
+  float v[] = {(float)frame / 255, (float)pass / 255, (float)(255 - frame) / 255, pass == 2 ? .5f : 1};
+  REQUIRE3(mb_host_gpu3d_buffer_update(2, 0, (const uint8_t *)v, sizeof v));
+}
+
+// All of the target right of so many of its columns.
+static void right_of3(float *v, int columns) {
+  float x = 2.f * (float)columns / SIDE3 - 1;
+  float all[] = {x,-1, x+4,-1, x,3};
+  memcpy(v, all, sizeof all);
+}
+static void corners3(int columns) {
+  float v[6];
+  right_of3(v, columns);
+  REQUIRE3(mb_host_gpu3d_buffer_update(3, 0, (const uint8_t *)v, sizeof v));
+}
+
+static void tinted3(int layer, int pipe, int verts, int indices) {
+  int depth = pipe == BEHIND3;
+  Wire3 b = {0};
+  INTS3(&b, pipe != OVER3,0,0,0,0,depth,0x3f800000,0,0,SIDE3,SIDE3,1);
+  INTS3(&b, pipe,1,verts,indices,0,3,0,1, 1,0,2, 0, 0,0,0,0,0);
+  REQUIRE3(mb_host_gpu3d_pass_run(layer, SIDE3, SIDE3, depth ? MB_GPU3D_TARGET_DEPTH : 0, b.bytes, b.n));
+}
+
+static void resources3(void) {
+  float two[12], tint[4] = {0};
+  uint16_t which[4] = {0};
+  right_of3(two, 0);
+  right_of3(two + 6, SIDE3 / 2);
+  triangle3();
+  REQUIRE3(mb_host_gpu3d_buffer_create(2, 3, (const uint8_t *)tint, sizeof tint));
+  REQUIRE3(mb_host_gpu3d_buffer_create(3, 0, (const uint8_t *)two, 6 * sizeof *two));
+  REQUIRE3(mb_host_gpu3d_buffer_create(4, 1, (const uint8_t *)which, sizeof which));
+  REQUIRE3(mb_host_gpu3d_buffer_create(5, 0, (const uint8_t *)two, sizeof two));
+  REQUIRE3(mb_host_gpu3d_sampler_create(1,0,0,0,0,0));
+  for (int i = BANDS3; i <= HALF3; i++) pipe3(i);
+  for (int i = TINT3; i <= BEHIND3; i++) tint_pipe3(i);
+  REQUIRE3(gl_shader_create(9, "vec4 invar_frag(vec2 uv){return vec4(invar_u(0).x,step(uv.y,.25),1.-uv.x,1);}"));
+}
+
+// (what is written between two passes, or drawn by one for the next, must be there for it and not for the one before)
+static void frame3(int f) {
+  int asked = int_reads;
+  tint3(f, 0);
+  tinted3(11, TINT3, 1, 0);
+  tint3(f, 1);
+  tinted3(12, TINT3, 1, 0);
+  corners3(f);
+  tinted3(13, TINT3, 3, 0);
+  tint3(f, 2);
+  corners3(SIDE3 - 1 - f);
+  tinted3(14, TINT3, 3, 0);
+  tinted3(15, BEHIND3, 1, 0);
+  tinted3(11, OVER3, 1, 0);
+  pass3(16, COPY3, 11);
+  pass3(16, GREEN3, 0);
+  pass3(17, NEAR3, 0);
+  // (nine passes and what is written between them, for the host's two questions; then a layer the 2D renderer draws,
+  // its rows turned for the pass that reads it)
+  if (gl3d_batch_open) REQUIRE3(inside3 == 9 && opened3 == 1 && int_reads - asked == 2);
+  REQUIRE3(gl3d_batch_end());
+  double red = f / 255.;
+  REQUIRE3(gl_shader_run(9,20,SIDE3,SIDE3,&red,1,NULL,0,0));
+  pass3(21, COPY3, 20);
+  pass3(18, HALF3, 0);  // (its mip chain made by the host: never in a batch)
+  uint16_t second = f & 1 ? 3 : 0, which[] = {second, (uint16_t)(second+1), (uint16_t)(second+2), 0};
+  REQUIRE3(mb_host_gpu3d_buffer_update(4, 0, (const uint8_t *)which, sizeof which));  // (nor an index buffer's write)
+  tint3(f, 3);
+  tinted3(19, TINT3, 5, 4);
+}
+
+static int is_tint3(const uint8_t *pix, int column, int frame, int pass) {
+  const uint8_t *p = pix + (size_t)(9 * SIDE3 + column) * 4;
+  return p[0] == frame && p[1] == pass && p[2] == 255 - frame;
+}
+
+// A frame of the 2D renderer's, one of them in it.
+static void show3(void) {
+  float q[2 * MB_INST];
+  rect_at(q, 0,0,SIDE3,SIDE3,4,1,1,1,MB_LAYER_TEX+16,SIDE3,SIDE3);
+  q[12] = q[13] = 0;
+  q[14] = q[15] = 1;
+  rect_at(q + MB_INST, 3,3,SIDE3/2,SIDE3/3,0,0,.5,1,0,SIDE3,SIDE3);
+  gl_present(q, 2, 0, 0, 0);
+}
+
+// Its layers, then what that shows.
+static void picture3(uint8_t (*pix)[BYTES3], int f) {
+  static const uint8_t none[4];
+  for (int i = 0; i < LAYERS3; i++) REQUIRE3(gl_layer_read_rgba(FIRST3 + i, pix[i], BYTES3) == BYTES3);
+  REQUIRE3(pix[9][0] == f && !memcmp(pix[9], pix[10], BYTES3));
+  REQUIRE3(is_tint3(pix[1], 0, f, 1) && is_tint3(pix[8], SIDE3 - 1, f, 3) && is_tint3(pix[8], 0, f, 3) == !(f & 1));
+  REQUIRE3(is_tint3(pix[2], f, f, 1) && (!f || !memcmp(pix[2] + (9 * SIDE3 + f - 1) * 4, none, 4)));
+  REQUIRE3(is_tint3(pix[3], SIDE3 - 1 - f, f, 2) && !memcmp(pix[3] + (9 * SIDE3 + SIDE3 - 2 - f) * 4, none, 4));
+  show3();
+  uint8_t *shown = pixels_of_fb(target_fb);
+  REQUIRE3(shown);
+  memcpy(pix[LAYERS3], shown, BYTES3);
+  free(shown);
+}
+
+// What the renderer takes GL's state to be between its draws: all else it sets before each use.
+static void state3(GLint *s) {
+  static const GLenum on[] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_DITHER, GL_POLYGON_OFFSET_FILL,
+                              GL_RASTERIZER_DISCARD, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_SAMPLE_COVERAGE, GL_SCISSOR_TEST,
+                              GL_STENCIL_TEST};
+  static const GLenum is[] = {GL_ACTIVE_TEXTURE, GL_BLEND_SRC_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_RGB,
+                              GL_BLEND_DST_ALPHA, GL_BLEND_EQUATION_RGB, GL_BLEND_EQUATION_ALPHA, GL_DEPTH_WRITEMASK,
+                              GL_FRONT_FACE, GL_DRAW_FRAMEBUFFER_BINDING, GL_READ_FRAMEBUFFER_BINDING,
+                              GL_VERTEX_ARRAY_BINDING, GL_UNPACK_ALIGNMENT, GL_PIXEL_UNPACK_BUFFER_BINDING};
+  for (size_t i = 0; i < sizeof on / sizeof *on; i++) *s++ = glIsEnabled(on[i]);
+  for (size_t i = 0; i < sizeof is / sizeof *is; i++) glGetIntegerv(is[i], s++);
+  glGetIntegerv(GL_VIEWPORT, s);
+  glGetIntegerv(GL_COLOR_WRITEMASK, s + 4);
+  for (int i = 0; i < 4; i++) {
+    glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, s + 8 + i);
+    glGetIntegerv(GL_SAMPLER_BINDING, s + 12 + i);
+  }
+  glActiveTexture(GL_TEXTURE0);
+}
+enum { STATE3 = 10 + 14 + 16 };
+
+static int as_left3(const GLint *want) {
+  GLint is[STATE3], program;
+  state3(is);
+  for (int i = 0; i < STATE3; i++)
+    if (is[i] != want[i]) return fprintf(stderr, "state %d: %d, not %d\n", i, is[i], want[i]), 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  return (GLuint)program == prog_now && glGetError() == GL_NO_ERROR;
+}
+
+// GL between two draws of the renderer's own, its program of a frame still bound or, after a shader's run, none; a
+// viewport set that no pass has.
+static void rest3(int after_frame) {
+  if (after_frame) show3();
+  else REQUIRE3(gl_shader_run(9,20,SIDE3,SIDE3,NULL,0,NULL,0,0));
+  REQUIRE3(!prog_now == !after_frame);
+  gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+  glViewport(3, 5, SIDE3 + 7, SIDE3 - 7);
+}
+
+static void batches3(void) {
+  static uint8_t want[FRAMES3][LAYERS3 + 1][BYTES3], got[LAYERS3 + 1][BYTES3];
+  static mb_gpu3d_host_api counted;
+  bridge3 = gl3d_api_load();
+  counted = *bridge3;
+  counted.gles3_batch_begin = begin3;
+  counted.gles3_batch_end = end3;
+  counted.render_pass_host = render3;
+  mb_host_gpu3d_reset();
+  gl3d_api_store(&counted);
+  REQUIRE3(mb_host_gpu3d_caps() && gl3d_batches());
+  resources3();
+  GLint left[STATE3];
+  for (int way = 0; way < 3; way++) {
+    gl3d_batch_off = !way;
+    queued3 = way == 2;
+    for (int f = 0; f < FRAMES3; f++) {
+      opened3 = ended3 = inside3 = alone3 = 0;
+      frame3(f);
+      REQUIRE3(gl3d_batch_end() && opened3 == ended3 && inside3 + alone3 == PASSES3);
+      // (queued: the frame's first nine, the index buffer's write, which cannot go into the one it opens, the last)
+      if (!way) REQUIRE3(!opened3);
+      else REQUIRE3(alone3 == 2 && opened3 == (way == 1 ? PASSES3 - 2 : 3));
+      picture3(way ? got : want[f], f);
+      if (way) REQUIRE3(!memcmp(got, want[f], sizeof got));
+    }
+    if (way) continue;
+    rest3(0);  // (before any batch: what one left otherwise would stay so)
+    state3(left);
+  }
+  // After a batch, whatever its last pass was, GL is as a shader's run leaves it.
+  for (int i = BANDS3; i <= BEHIND3; i++) {
+    if (i == FAR3 || i == HALF3) continue;
+    rest3(1);
+    opened3 = inside3 = 0;
+    if (i >= TINT3) tinted3(i == BEHIND3 ? 15 : 11, i, 1, 0);
+    else pass3(i == NEAR3 ? 17 : 16, i, i == COPY3 ? 11 : 0);
+    REQUIRE3(opened3 == 1 && inside3 == 1 && gl3d_batch_open && gl3d_batch_end() && as_left3(left));
+  }
+  // One whose end fails is off, and the last on this device: the frames after it are drawn all the same.
+  rest3(1);
+  tinted3(11, OVER3, 1, 0);
+  epoxy_glEnable(0xdead);
+  REQUIRE3(gl3d_batch_open && !gl3d_batch_end() && gl3d_batch_off && as_left3(left));
+  gl3d_batch_lost_layer(11);
+  REQUIRE3(!mb_layer_gl_tex(11) && !gl_layer_read_rgba(11, got[0], BYTES3) && mb_layer_gl_tex(12));
+  for (int again = 0; again < 2; again++) {
+    opened3 = inside3 = alone3 = 0;
+    frame3(5);
+    REQUIRE3(gl3d_batch_end() && (again ? opened3 == 3 && alone3 == 2 : !opened3 && alone3 == PASSES3));
+    picture3(got, 5);
+    REQUIRE3(!memcmp(got, want[5], sizeof got));
+    if (again) break;
+    mb_host_gpu3d_reset();
+    REQUIRE3(mb_host_gpu3d_caps() && gl3d_batches());
+    resources3();
+    queued3 = 0;
+    frame3(4);  // (a target is wrapped by its first pass on a device, by itself)
+    queued3 = 1;
+  }
+  queued3 = 0;
+  mb_host_gpu3d_reset();
+  gl3d_api_store(bridge3);
+  puts("gles_gpu3d: batches ok");
 }
 
 static int test_gpu3d(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx, const EGLint *attrs) {
@@ -228,6 +473,7 @@ static int test_gpu3d(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx, const EGLin
   pass3(1, BANDS3, 0);
   bands3(1, 0);
   REQUIRE3(glIsTexture(stale) && glIsTexture(replacement));
+  batches3();
   mb_host_gpu3d_set_api(NULL);
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, next);
