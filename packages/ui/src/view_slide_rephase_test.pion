@@ -1382,3 +1382,166 @@ test "a grown card with a halo moved whole window pixels, not whole pixels of it
     }
   }
 }
+
+// A motion only the paint reads the clock for (a look worked out as it is painted: a field's placeholder fading into the
+// next one) says that it is over by not reading it again: known as that paint ends, not as it begins.
+
+///|
+/// `text` centred in a column `w` wide, over a field whose placeholder follows `hint`: said another, the one shown fades
+/// out and the next one in, worked out as the field is painted (placeholder_crossfade). Nothing else reads the clock. A
+/// strip at the window's foot takes a drag, which moves nothing.
+fn slide_by_fade(w : signals::Signal[Double], hint : signals::Signal[String], text : String) -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=240.0, scale=1.5)
+  let st = Field::new()
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(fn() { Some(w.get()) }).align_items(view::Along::Middle) |> ignore
+      p.box(fn(v) { v.words(text, look=view::words_plain) |> ignore }) |> ignore
+    }) |> ignore
+    field(root, st, placeholder_by=fn() { hint.get() }, label_by=fn() { "Name" }) |> ignore
+    root.box(fn(v) { v.over_xy(0.0, 200.0).size(600.0, 40.0).on_drag(fn(_) { () }, captures=true) |> ignore }) |> ignore
+  })
+  t.draw()
+  t.check_looks(true)
+  t.frame(ms=16.0)
+  t
+}
+
+///|
+/// What each paint of a frame left, the Tester's reference one not among them: whether anything was taken to move, how
+/// many blocks were drawn off their phase; and whether the frame was painted alone (paint_frame), nothing built.
+struct SlidePaints {
+  moving : Array[Bool]
+  pending : Array[Int]
+  mut alone : Bool
+}
+
+///|
+/// The next frame of `t` 16 ms on, and what each paint of it left.
+fn slide_frame_paints(t : Tester) -> SlidePaints {
+  let seen = SlidePaints::{ moving: [], pending: [], alone: false }
+  let alone = paints_alone.v
+  let hook = frame_hook.v
+  frame_hook.v = Some(fn() {
+    seen.moving.push(view_slide_moving.v)
+    seen.pending.push(slide_pending())
+  })
+  t.frame(ms=16.0)
+  frame_hook.v = hook
+  seen.alone = paints_alone.v == alone + 1
+  seen
+}
+
+///|
+/// The placeholder of slide_by_fade's field said another, `t` brought to less than view_slide_still ms before its fade
+/// is over.
+fn slide_fade_near_end(t : Tester, hint : signals::Signal[String]) -> Unit {
+  hint.set("Second")
+  t.frame(ms=16.0)
+  let end = t.time() + 2.0 * placeholder_fade_ms
+  while t.time() < end - 96.0 {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+/// The words moved as the fade nears its end, then still: on their way while it goes, each frame painted once, and set
+/// on the pixels in the frame it ends (`whole`: each frame built whole, else painted alone), nothing owed after it.
+fn slide_fade_ends(whole : Bool) -> Unit {
+  let w = signals::signal(300.0)
+  let hint = signals::signal("First")
+  let t = slide_by_fade(w, hint, "Come to rest with the fade")
+  slide_fade_near_end(t, hint)
+  let glyphs = slide_glyph_count()
+  w.set(300.0 + slide_px)
+  let moved = t.time() + 16.0
+  let mut ended = false
+  while !ended {
+    if whole { frame_watch_of().touch() }
+    let seen = slide_frame_paints(t)
+    let at = t.time() - moved
+    debug_assert(at < view_slide_still, "expected the fade over less than \{view_slide_still} ms after the words moved")
+    debug_assert(seen.alone == !whole, "\{at} ms: built: \{built_why.v}, painted: \{painted_why.v}")
+    let last = seen.moving.length() - 1
+    // (the Tester's reference paint of the frame came after its own: what it took to move, the frame did)
+    debug_assert(seen.moving[last] == view_slide_moving.v, "\{at} ms: moving \{seen.moving[last]}, in the reference paint \{view_slide_moving.v}")
+    if seen.moving[last] {
+      debug_assert(last == 0, "\{at} ms: expected one paint while the fade goes on, \{last + 1} made")
+      debug_assert(seen.pending[0] == 1 && slide_glyph_count() == glyphs, "\{at} ms: expected the words drawn from the glyphs they had")
+    } else {
+      ended = true
+      debug_assert(at > 0.0 && last == 1 && seen.moving[0] && seen.pending[0] == 1, "\{at} ms: expected the frame painted once more as the fade is over")
+      debug_assert(seen.pending[1] == 0, "\{at} ms: expected the words on the pixels in that frame")
+    }
+  }
+  for b in slide_blocks_with_glyphs() {
+    debug_assert(b.ux == b.want_ux() || ride_whole(b.want_ux() - b.ux, 1.5), "expected the block at the phase it was asked for")
+  }
+  debug_assert(paint_base.wake < 0.0, "expected no paint owed")
+  let settled = t.drawn_glyphs()
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest() && !t.frame_requested(), "expected rest: \{t.rest_why()}")
+  t.dispose()
+  // (the same drawn from nothing where it ended: the same glyphs in the same places)
+  let t2 = slide_by_fade(signals::signal(300.0 + slide_px), signals::signal("Second"), "Come to rest with the fade")
+  let fresh = t2.drawn_glyphs()
+  debug_assert(fresh.length() == settled.length(), "expected as many glyphs as drawn fresh")
+  for i in 0..<fresh.length() {
+    debug_assert((fresh[i].0 - settled[i].0).abs() < 1.0e-4 && (fresh[i].1 - settled[i].1).abs() < 1.0e-4, "glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}), fresh (\{fresh[i].0}, \{fresh[i].1})")
+  }
+  t2.dispose()
+}
+
+test "words moved a moment before a motion only the paint reads ends are set on the pixels in that frame, painted alone" {
+  slide_fade_ends(false)
+}
+
+test "words moved a moment before a motion only the paint reads ends are set on the pixels in that frame, built whole" {
+  slide_fade_ends(true)
+}
+
+test "words slide on their glyphs while a motion only the paint reads goes on, each frame painted once" {
+  let w = signals::signal(300.0)
+  let hint = signals::signal("First")
+  let t = slide_by_fade(w, hint, "Sliding beside the fade")
+  hint.set("Second")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let glyphs = slide_glyph_count()
+  let x0 = slide_row_xs(t)[0]
+  // (till the next placeholder comes in, its glyphs drawn then)
+  for i in 1..=7 {
+    w.set(300.0 + i.to_double() * slide_px)
+    let seen = slide_frame_paints(t)
+    debug_assert(seen.alone, "frame \{i}: expected it painted alone, built: \{built_why.v}")
+    debug_assert(seen.moving.length() == 1, "frame \{i}: expected one paint, \{seen.moving.length()} made")
+    debug_assert(seen.moving[0] && view_slide_moving.v, "frame \{i}: expected the fade taken as moving, in the reference paint too")
+    debug_assert(slide_glyph_count() == glyphs, "frame \{i}: expected no glyph drawn by the host, \{slide_glyph_count() - glyphs} drawn")
+    let px = (slide_row_xs(t)[0] - x0) * 1.5
+    debug_assert((px - i.to_double() * 0.5).abs() < 1.0e-3, "frame \{i}: expected the words \{i.to_double() * 0.5} px on, got \{px} px")
+  }
+  t.dispose()
+}
+
+test "words still held by a drag as a motion only the paint reads ends are owed a frame by the hand" {
+  let w = signals::signal(300.0)
+  let hint = signals::signal("First")
+  let t = slide_by_fade(w, hint, "Held as the fade ends")
+  t.press_at(100.0, 220.0)
+  t.hold_move(120.0, 220.0)
+  debug_assert(view_dragging(), "expected the strip dragged")
+  slide_fade_near_end(t, hint)
+  w.set(300.0 + slide_px)
+  let moved = t.time() + 16.0
+  while slide_frame_paints(t).moving.length() == 1 {
+    debug_assert(t.time() - moved < view_slide_still, "expected the fade over less than \{view_slide_still} ms after the words moved")
+  }
+  debug_assert(slide_pending() == 1 && view_slide_hand_owed.v, "expected the words on their way with the hand, owed a frame as it lets go")
+  debug_assert((paint_base.wake - moved - view_slide_still).abs() < 1.0e-6, "expected a paint owed once they stood \{view_slide_still} ms, at \{paint_base.wake - moved}")
+  t.set_frame_requested(false)
+  finger(2, 120.0, 220.0)
+  debug_assert(t.frame_requested(), "expected a frame asked for as the drag ended")
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 0, "expected the words on the pixels in that frame")
+  t.dispose()
+}
