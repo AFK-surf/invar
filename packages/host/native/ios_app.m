@@ -1174,6 +1174,13 @@ static MBIOSOrientationState orientation_state = MB_IOS_ORIENTATION_STATE_INIT;
 // Cached device idiom (1 phone, 0 iPad, -1 unknown yet) for off-main-thread mb_host_set_turnable returns.
 static _Atomic int32_t ios_is_phone_cached = -1;
 
+// Where the soft keyboard is: its mark's top (below).
+@interface MBKeyboardPlace : UIView
+@property(nonatomic, readonly) UIView *mark;
+@end
+static MBKeyboardPlace *the_keyboard;
+static double kb_highest;  // the highest its mark was sent to since it was last found at rest (kb_top)
+
 @implementation MBController
 - (instancetype)initWithNibName:(NSString *)nibNameOrNil bundle:(NSBundle *)nibBundleOrNil {
   self = [super initWithNibName:nibNameOrNil bundle:nibBundleOrNil];
@@ -1403,6 +1410,9 @@ static _Atomic int32_t ios_is_phone_cached = -1;
   [self sayBars];
   [self saySizeClasses];
   [self sayFold];
+  // (the screen turned, the page is laid out before the keyboard's place is: that one first, or the app is told its room
+  // by where the keyboard was)
+  [the_keyboard layoutIfNeeded];
   [self keyboardMoved];
 }
 // The keyboard is coming or going, or the page's size or safe area changed: its motion drawn frame by frame (MBView's
@@ -1423,9 +1433,6 @@ static _Atomic int32_t ios_is_phone_cached = -1;
 // anew with the same one chosen (UITabBarController.tabs), the guide of every view in the page it shows is dead (seen on
 // iOS 27.0: no size, till the view leaves the window and comes back), and the keyboard came up over what was typed into.
 // A view of that controller's own keeps its guide.
-@interface MBKeyboardPlace : UIView
-@property(nonatomic, readonly) UIView *mark;
-@end
 @implementation MBKeyboardPlace
 - (instancetype)initWithFrame:(CGRect)frame {
   if ((self = [super initWithFrame:frame])) {
@@ -1446,13 +1453,14 @@ static _Atomic int32_t ios_is_phone_cached = -1;
   }
   return self;
 }
-// (its mark moved, in the keyboard's own motion: what follows is moved in that)
+// (its mark moved, in the keyboard's own motion: what follows is moved in that; and how high it was sent is kept, for it
+// may be sent elsewhere before a frame is drawn)
 - (void)layoutSubviews {
   [super layoutSubviews];
+  kb_highest = MIN(kb_highest, self.mark.frame.origin.y);
   [the_controller keyboardMoved];
 }
 @end
-static MBKeyboardPlace *the_keyboard;
 
 // Edge to edge, the soft keyboard's top where it is on the screen now: its mark's presentation (mid-motion, where the
 // system has drawn the keyboard in this frame), measured from the window's bottom edge (`foot = 0`, matching Android's
@@ -1481,8 +1489,9 @@ static double kb_safe_foot(MBController *c) {
 // or where that takes it.
 static double kb_top(BOOL now) {
   UIView *root = the_controller.view;
-  CALayer *mark = the_keyboard.mark.layer;
-  CGPoint at = ((now ? mark.presentationLayer : nil) ?: mark).frame.origin;
+  CALayer *mark = the_keyboard.mark.layer, *shown = now ? mark.presentationLayer : nil;
+  CGPoint at = mark.frame.origin;
+  if (shown) at.y = mb_ime_top_pt(shown.frame.origin.y, at.y, ime_moving(), &kb_highest);
   // (the page is out of the window as it goes from one tab to another; it fills it wherever it is)
   return root.window == the_keyboard.window ? [root convertPoint:at fromView:the_keyboard].y : at.y;
 }

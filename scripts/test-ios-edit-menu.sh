@@ -34,7 +34,7 @@ if [ -n "${INVAR_IOS_TEST_PKG:-}" ]; then
     >"$OUT/$NAME.build.log" 2>&1 || { tail -40 "$OUT/$NAME.build.log" >&2; exit 1; }
 else
   xcrun --sdk iphonesimulator clang -isysroot "$SDK" -arch arm64 -mios-simulator-version-min=16.0 -fobjc-arc -O2 \
-    -Wall -Werror -Ipackages/host/compat -Ipackages/host/native "$SRC" \
+    -Wall -Werror -Ipackages/host/compat -Ipackages/host/native "$SRC" packages/host/tests/ios_last_words.m \
     "$OUT/libinvar_host_ios.a" "${LINK[@]}" -lz -o "$APP/$NAME"
 fi
 cat >"$APP/Info.plist" <<PLIST
