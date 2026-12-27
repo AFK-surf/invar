@@ -120,6 +120,13 @@ pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of
   // (where each stands as a change comes laid out and placed then, whatever changed it before, frame or none; under
   // View::transitions_only, settled lazily on frame or @view.transition entry)
   owner.laid_before_moves()
+  owner.owns(fn() {
+    m.last_move = Option::None
+    m.clear_pending_ends()
+    if m.launch_pending.untracked() {
+      m.launch_pending.set(false)
+    }
+  }) |> ignore
   // (done first with what `by` is as it is made, none of it said yet, nothing drawn: nothing goes; each change after it
   // with what it changed from, its own)
   let from : signals::Ref[Option[T]] = signals::ref_new(Option::None)
@@ -977,7 +984,14 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     if in_row { has_rows = true }
     s.start = if s.missed_seq == previous || s.v.leaving_now() || !s.v.was_placed() {
       None
-    } else if launching || (pending && in_row) { s.start } else { Some(s.v.placed_window_now()) }
+    } else if launching || (pending && in_row) { s.start } else {
+      let r = s.v.placed_window_now()
+      // `placed_window_now` already includes row-internal `flip_in`/`flip_across` position offsets
+      // (via `off_x`/`off_y`), but excludes the row slot's `FlipWay` `drawn_off` and `ground_drawn_core`'s
+      // `flip_across`/`flip_in` size deltas (`-lw`, `-g`).
+      let (fox, foy, fow, foh) = s.v.flip_offset_at(at, include_inner=false)
+      Some((r.0 + fox, r.1 + foy, r.2 + fow, r.3 + foh))
+    }
     s.missed_seq = 0
   }
   for p in self.parts {
@@ -985,7 +999,11 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     if in_row { has_rows = true }
     p.start = if p.missed_seq == previous || p.v.leaving_now() || !p.v.was_placed() {
       None
-    } else if launching || (pending && in_row) { p.start } else { Some(p.v.placed_window_now()) }
+    } else if launching || (pending && in_row) { p.start } else {
+      let r = p.v.placed_window_now()
+      let (fox, foy, _, _) = p.v.flip_offset_at(at, include_inner=false)
+      Some((r.0 + fox, r.1 + foy, r.2, r.3))
+    }
     p.missed_seq = 0
   }
   // Say each is setting off (at infinity: its end not known yet) while measuring the new layout, so a virtualized
@@ -1004,6 +1022,9 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     signals::after_flush(fn() {
       if self.move_seq == seq {
         if self.owner.alive() {
+          self.owner.laid_window_now()
+          for s in self.shapes { s.v.flush_flip_now() }
+          for p in self.parts { p.v.flush_flip_now() }
           self.launch(at, spec, carries)
         } else {
           self.last_move = None
@@ -1033,6 +1054,7 @@ struct ShapeStart {
   laid : (Double, Double, Double, Double)
   placed : (Double, Double, Double, Double)
   moved : Double
+  foy : Double
   carry : Bool
 }
 
@@ -1055,16 +1077,18 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
       continue
     }
     let laid = s.v.laid_window_now()
+    let (fox, foy, fow, foh) = s.v.flip_offset_at(at)
+    let laid_drawn = (laid.0 + fox, laid.1 + foy, laid.2 + fow, laid.3 + foh)
     let carry = carries && signals::untracked(s.carry)
     // (where its ground was drawn as the change came: as far off where it stood as its ways had it off where they
     // went, moved since by what holds it; how far its corners had got)
     let (gx, gy, gw, gh) = if s.goes_at(at) { shape_held(s.at(at), s.to, placed) } else { placed }
-    let moved = if s.foot && !carry { foot_moved_by(placed, laid) } else { 0.0 }
-    let g = (gx, gy + moved, gw, gh)
-    let far = way_far(placed.0 - laid.0, placed.1 - laid.1, laid.2 - placed.2, laid.3 - placed.3, shape_far(g, laid))
+    let moved = if s.foot && !carry { foot_moved_by(placed, laid_drawn) } else { 0.0 }
+    let g = (gx - fox, gy - foy + moved, gw - fow, gh - foh)
+    let far = way_far(placed.0 - laid_drawn.0, placed.1 - laid_drawn.1, laid_drawn.2 - placed.2, laid_drawn.3 - placed.3, shape_far(g, laid))
     let row = s.v.row_named()
     if row is Some((v, list, _)) {
-      s.start = Some(laid)
+      s.start = Some(laid_drawn)
       let r = moving_row(rows, v, list, Joining::Ground(s))
       let entry = RowEntry::{
         ref_w: laid.2, ref_h: laid.3,
@@ -1078,7 +1102,7 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
         r.slots.push(RowSlot::{ path: s.v.row_place_with(list, 0).1, shape: true, centered: false, reference: 0, entry })
       }
     }
-    if shape_changed(placed, laid) {
+    if shape_changed(placed, laid_drawn) {
       changed = true
     } else if !(row is Some(_) && s.goes_at(at)) {
       // (what holds it moved or resized it, or nothing: its way going on as it was, as far off its new shape)
@@ -1089,7 +1113,7 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
       foot = moved
     }
     if carry != s.carrying { changed = true }
-    set.push(ShapeStart::{ shape: s, drawn: g, laid, placed, moved, carry })
+    set.push(ShapeStart::{ shape: s, drawn: g, laid, placed, moved, foy, carry })
   }
   // parts: from where each was drawn as the change came (its offset then and where it stood) to its place
   let moving : Array[(Part, Double, Double)] = []
@@ -1113,7 +1137,9 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
         }
       }
       Some(placed) => {
-        let laid = p.v.laid_window_now()
+        let laid_raw = p.v.laid_window_now()
+        let (fox, foy, _, _) = p.v.flip_offset_at(at)
+        let laid = (laid_raw.0 + fox, laid_raw.1 + foy, laid_raw.2, laid_raw.3)
         p.ride.set(Option::None)
         let ox = p.x.value_at(at)
         let oy = p.y.value_at(at)
@@ -1223,7 +1249,7 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
     let p0 = s.round.value_at(at)
     let wr = corners_in(signals::untracked(fn() { s.v.corners_drawn() }), placed.2, placed.3)
     s.from_r = corners_mix(s.from_r, wr, p0)
-    s.carried_y = carried_y_from(s.carrying, g.1 - moved, placed.1, s.carried_y, p0)
+    s.carried_y = carried_y_from(s.carrying, g.1 - moved + e.foy, placed.1, s.carried_y, p0)
     s.carrying = e.carry
     // (each edge from where it was drawn, as fast as it went then, to where it is laid out; its corners from none of
     // their way)

@@ -1,0 +1,1386 @@
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn flips_word_y(t : ui::Tester, text : String) -> Option[Double] {
+  for w in t.drawn_words_found() {
+    if w.3 == text {
+      return Some(w.0.y)
+    }
+  }
+  Option::None
+}
+
+///|
+fn flips_require_word_y(t : ui::Tester, text : String, label : String) -> Double {
+  match flips_word_y(t, text) {
+    Some(y) => y
+    None => halt::saying("\{label}: missing \{text}")
+  }
+}
+
+///|
+fn flips_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+///|
+test "moves_for: flips=true row growth with scroll does not double-deduct" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)),
+    )
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+          b.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+            z.size(240.0, 120.0)
+          })
+          b.box(fn(v : view::View) {
+            v.size(120.0, 24.0)
+            <ui::Text in={v} text={"Badge\{k}."} />
+            m.moves_with(v)
+          })
+        })
+      },
+      est=110.0,
+      at_once=false,
+      flips=true,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(200.0)
+  let b2_0 = flips_require_word_y(t, "Badge2.", "init")
+  let b3_0 = flips_require_word_y(t, "Badge3.", "init")
+  let b4_0 = flips_require_word_y(t, "Badge4.", "init")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      on.set(true)
+      sc.put(50.0)
+    })
+  })
+  let mut prev2 = b2_0
+  let mut prev3 = b3_0
+  for i in 1..<40 {
+    t.run_for(16.0)
+    let y2 = flips_require_word_y(t, "Badge2.", "scroll f\{i}")
+    let y3 = flips_require_word_y(t, "Badge3.", "scroll f\{i}")
+    let y4 = flips_require_word_y(t, "Badge4.", "scroll f\{i}")
+    if i == 1 {
+      // Frame 1 must not teleport -34pt (Badge3) or -120pt (Badge2) upward.
+      flips_assert((y3 - b3_0).abs() < 8.0, "scroll f1 Badge3 jumped: \{b3_0} -> \{y3}")
+      flips_assert((y2 - b2_0).abs() < 15.0, "scroll f1 Badge2 jumped: \{b2_0} -> \{y2}")
+    }
+    // Badge3 and Badge4 ride the same FlipWay and Moves offsets: gap stays 110pt on every frame.
+    flips_assert(((y4 - y3) - (b4_0 - b3_0)).abs() < 1.5, "scroll f\{i} Badge3-4 gap drifted: \{y4 - y3} vs \{b4_0 - b3_0}")
+    flips_assert((y3 - prev3).abs() < 10.0, "scroll f\{i} Badge3 step too large: \{prev3} -> \{y3}")
+    flips_assert((y2 - prev2).abs() < 25.0, "scroll f\{i} Badge2 step too large: \{prev2} -> \{y2}")
+    prev2 = y2
+    prev3 = y3
+  }
+  // Rest positions: Badge2 moved +120 - 50 = +70, Badge3 moved +34 - 50 = -16.
+  flips_assert((prev2 - (b2_0 + 70.0)).abs() < 1.0, "scroll rest Badge2=\{prev2}, want \{b2_0 + 70.0}")
+  flips_assert((prev3 - (b3_0 - 16.0)).abs() < 1.0, "scroll rest Badge3=\{prev3}, want \{b3_0 - 16.0}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=true row growth without scroll moves monotonically" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)),
+    )
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+          b.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+            z.size(240.0, 120.0)
+          })
+          b.box(fn(v : view::View) {
+            v.size(120.0, 24.0)
+            <ui::Text in={v} text={"Badge\{k}."} />
+            m.moves_with(v)
+          })
+        })
+      },
+      est=110.0,
+      at_once=false,
+      flips=true,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(200.0)
+  let b2_0 = flips_require_word_y(t, "Badge2.", "init")
+  let b3_0 = flips_require_word_y(t, "Badge3.", "init")
+  t.by_hand(fn() {
+    view::transition(fn() { on.set(true) })
+  })
+  let mut prev2 = b2_0
+  let mut prev3 = b3_0
+  for i in 1..<40 {
+    t.run_for(16.0)
+    let y2 = flips_require_word_y(t, "Badge2.", "noscroll f\{i}")
+    let y3 = flips_require_word_y(t, "Badge3.", "noscroll f\{i}")
+    // Both must move monotonically downward (no -34pt or -120pt upward dip).
+    flips_assert(y3 >= prev3 - 0.5, "noscroll f\{i} Badge3 dipped upward: \{prev3} -> \{y3}")
+    flips_assert(y2 >= prev2 - 0.5, "noscroll f\{i} Badge2 dipped upward: \{prev2} -> \{y2}")
+    prev2 = y2
+    prev3 = y3
+  }
+  flips_assert((prev2 - (b2_0 + 120.0)).abs() < 1.0, "noscroll rest Badge2=\{prev2}, want \{b2_0 + 120.0}")
+  flips_assert((prev3 - (b3_0 + 34.0)).abs() < 1.0, "noscroll rest Badge3=\{prev3}, want \{b3_0 + 34.0}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=true mid-flight reversal stays continuous with and without scroll" {
+  for reverse_scroll in [true, false] {
+    ui::set_reduced_motion(Some(false))
+    let on = signals::signal(false)
+    let sc = view::Scroll::list()
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let m = moves_for(
+        root,
+        fn() { on.get() },
+        spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)),
+      )
+      root.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+            b.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+              z.size(240.0, 120.0)
+            })
+            b.box(fn(v : view::View) {
+              v.size(120.0, 24.0)
+              <ui::Text in={v} text={"Badge\{k}."} />
+              m.moves_with(v)
+            })
+          })
+        },
+        est=110.0,
+        at_once=false,
+        flips=true,
+      )
+    }, w=300.0, h=600.0)
+    t.run_for(200.0)
+    let b3_0 = flips_require_word_y(t, "Badge3.", "rev init")
+    t.by_hand(fn() {
+      view::transition(fn() {
+        on.set(true)
+        sc.put(50.0)
+      })
+    })
+    // Advance mid-flight while both FlipWay and Moves are actively animating.
+    for _ in 0..<5 {
+      t.run_for(16.0)
+    }
+    let mid2 = flips_require_word_y(t, "Badge2.", "rev mid")
+    let mid3 = flips_require_word_y(t, "Badge3.", "rev mid")
+    // Reversing an active C1 FlipWay spring mid-flight produces a smooth turn-around crest;
+    // verify zero frame-0 discontinuity, bounded frame steps, and exact rest targets.
+    t.motion = ui::MotionJudged::Count
+    t.by_hand(fn() {
+      view::transition(fn() {
+        on.set(false)
+        if reverse_scroll { sc.put(0.0) }
+      })
+    })
+    // At the exact reversal timestamp (0ms elapsed), both Badge2 and Badge3 must stay continuous (zero jump).
+    t.frame_at(t.time())
+    let at0_2 = flips_require_word_y(t, "Badge2.", "rev(\{reverse_scroll}) f0")
+    let at0_3 = flips_require_word_y(t, "Badge3.", "rev(\{reverse_scroll}) f0")
+    flips_assert((at0_3 - mid3).abs() < 1.0, "rev(\{reverse_scroll}) f0 Badge3 jumped: \{mid3} -> \{at0_3}")
+    flips_assert((at0_2 - mid2).abs() < 1.0, "rev(\{reverse_scroll}) f0 Badge2 jumped: \{mid2} -> \{at0_2}")
+    let mut prev3 = at0_3
+    for i in 1..<45 {
+      t.run_for(16.0)
+      let y3 = flips_require_word_y(t, "Badge3.", "rev(\{reverse_scroll}) f\{i}")
+      flips_assert((y3 - prev3).abs() < 15.0, "rev(\{reverse_scroll}) f\{i} Badge3 step too large: \{prev3} -> \{y3}")
+      prev3 = y3
+    }
+    let want3 = if reverse_scroll { b3_0 } else { b3_0 - 50.0 }
+    flips_assert((prev3 - want3).abs() < 1.0, "rev(\{reverse_scroll}) rest Badge3=\{prev3}, want \{want3}")
+    t.dispose()
+    ui::set_reduced_motion(None)
+  }
+}
+
+///|
+test "moves_for: flips=true reshapes inside row stays continuous" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::list()
+  let card3_color : Int64 = 0x336699FFL
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(360.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)),
+    )
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+          b.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+            z.size(240.0, 120.0)
+          })
+          b.box(fn(v : view::View) {
+            let color = if k == 3 { card3_color } else { 0x224466FFL }
+            v.size(120.0, 24.0).ground(color)
+            m.reshapes(v)
+          })
+        })
+      },
+      est=110.0,
+      at_once=false,
+      flips=true,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(200.0)
+  let card3_y = fn(label : String) -> Double {
+    for r in t.drawn_rects() {
+      if r.4 == card3_color {
+        return r.1
+      }
+    }
+    halt::saying("\{label}: missing card3 ground")
+  }
+  let c3_0 = card3_y("shape init")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      on.set(true)
+      sc.put(50.0)
+    })
+  })
+  t.frame_at(t.time())
+  let c3_f0 = card3_y("shape f0")
+  flips_assert((c3_f0 - c3_0).abs() < 1.0, "shape f0 Card3 ground jumped: \{c3_0} -> \{c3_f0}")
+  let mut prev = c3_f0
+  for i in 1..<40 {
+    t.run_for(16.0)
+    let y3 = card3_y("shape f\{i}")
+    flips_assert((y3 - prev).abs() < 10.0, "shape f\{i} Card3 ground jumped: \{prev} -> \{y3}")
+    prev = y3
+  }
+  flips_assert((prev - (c3_0 - 16.0)).abs() < 1.0, "shape rest Card3=\{prev}, want \{c3_0 - 16.0}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=false row growth with scroll remains unaffected" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(300.0, ease=ui::Ease::Out),
+    )
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+          b.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+            z.size(240.0, 120.0)
+          })
+          b.box(fn(v : view::View) {
+            v.size(120.0, 24.0)
+            <ui::Text in={v} text={"Plain\{k}."} />
+            m.moves_with(v)
+          })
+        })
+      },
+      est=110.0,
+      at_once=false,
+      flips=false,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(200.0)
+  let p3_0 = flips_require_word_y(t, "Plain3.", "plain init")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      on.set(true)
+      sc.put(50.0)
+    })
+  })
+  let mut prev3 = p3_0
+  for i in 1..<35 {
+    t.run_for(16.0)
+    let y3 = flips_require_word_y(t, "Plain3.", "plain f\{i}")
+    flips_assert((y3 - prev3).abs() < 10.0, "plain f\{i} Plain3 jumped: \{prev3} -> \{y3}")
+    prev3 = y3
+  }
+  flips_assert((prev3 - (p3_0 - 16.0)).abs() < 1.0, "plain rest Plain3=\{prev3}, want \{p3_0 - 16.0}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=true un-animated sibling jump is still detected" {
+  // Negative control: a genuine un-animated jump inside a row (outside transition)
+  // must still register as a real jump in drawn coordinates.
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let jump = signals::signal(0.0)
+  let sc = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(300.0, ease=ui::Ease::Out),
+    )
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(110.0).box(fn(b : view::View) {
+          b.box(fn(v : view::View) {
+            v.size(120.0, 24.0)
+            if k == 3 {
+              v.offset(fn() { (0.0, jump.get()) })
+            }
+            <ui::Text in={v} text={"Jump\{k}."} />
+            m.moves_with(v)
+          })
+        })
+      },
+      est=110.0,
+      at_once=false,
+      flips=true,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(200.0)
+  let before3 = flips_require_word_y(t, "Jump3.", "bad_jump init")
+  // Mutate offset outside any transition -> genuine un-animated 40pt jump.
+  t.by_hand(fn() { jump.set(40.0) })
+  t.run_for(16.0)
+  let after3 = flips_require_word_y(t, "Jump3.", "bad_jump after")
+  flips_assert((after3 - before3 - 40.0).abs() < 1.0, "expected un-animated 40pt jump, got \{after3 - before3}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+struct FlipsCard {
+  t : ui::Tester
+  on : signals::Signal[Bool]
+  color : Int64
+}
+
+///|
+fn flips_card(
+  flips~ : Bool,
+  open~ : Bool = false,
+  foot~ : Bool = false,
+  carry~ : Bool = false,
+  wider~ : Bool = false,
+) -> FlipsCard {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(open)
+  let color : Int64 = 0x336699FFL
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(
+      root,
+      fn() { on.get() },
+      spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)),
+    )
+    root.scrolls_window(
+      view::Scroll::list(),
+      fn() { [0, 1, 2, 3, 4, 5] },
+      fn(row : view::View, k : Int) {
+        row.width(300.0).min_height(60.0).box(fn(line : view::View) {
+          line.row(true)
+          line.box(fn(card : view::View) {
+            card.row(wider).ground(if k == 2 { color } else { 0x224466FFL })
+            card.box(fn(b : view::View) { b.size(100.0, 24.0) })
+            card.show(fn() { k == 2 && on.get() }, fn(z : view::View) {
+              if wider { z.size(100.0, 24.0) } else { z.size(100.0, 120.0) }
+            })
+            m.reshapes(card, carry=fn() { carry }, foot~)
+          })
+        })
+      },
+      est=60.0,
+      at_once=false,
+      flips~,
+    )
+  }, w=300.0, h=600.0)
+  t.run_for(300.0)
+  FlipsCard::{ t, on, color }
+}
+
+///|
+fn FlipsCard::ground(self : FlipsCard) -> Option[(Double, Double, Double, Double)] {
+  for r in self.t.drawn_rects() {
+    if r.4 == self.color { return Some((r.0, r.1, r.2, r.3)) }
+  }
+  None
+}
+
+///|
+fn flips_card_said(g : Option[(Double, Double, Double, Double)]) -> String {
+  match g {
+    Some((x, y, w, h)) => "\{x.round()},\{y.round()} \{w.round()}x\{h.round()}"
+    None => "not drawn at all"
+  }
+}
+
+///|
+fn FlipsCard::turns(self : FlipsCard, what : String) -> Unit {
+  self.t.frame_at(self.t.time())
+  let was = self.ground()
+  self.t.by_hand(fn() { view::transition(fn() { self.on.toggle() }) })
+  self.t.frame_at(self.t.time())
+  let now = self.ground()
+  let same = match (was, now) {
+    (Some(a), Some(b)) =>
+    (a.0 - b.0).abs() < 1.5 &&
+    (a.1 - b.1).abs() < 1.5 &&
+    (a.2 - b.2).abs() < 1.5 &&
+    (a.3 - b.3).abs() < 1.5
+    _ => false
+  }
+  if !same {
+    halt::saying("\{what}: its ground was \{flips_card_said(was)}, at the moment of the change it is \{flips_card_said(now)}")
+  }
+}
+
+///|
+fn FlipsCard::done(self : FlipsCard) -> Unit {
+  self.t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=false reshaping card ground stays continuous" {
+  for wider in [false, true] {
+    for open in [false, true] {
+      let c = flips_card(flips=false, open~, wider~)
+      c.turns("flips=false")
+      c.t.run_for(80.0)
+      c.turns("flips=false, turned back")
+      c.done()
+    }
+  }
+}
+
+///|
+test "moves_for: flips=true reshaping card opens without double-deducting height" {
+  let c = flips_card(flips=true)
+  c.turns("opens")
+  c.done()
+}
+
+///|
+test "moves_for: flips=true reshaping card shuts without double-deducting height" {
+  let c = flips_card(flips=true, open=true)
+  c.turns("shuts")
+  c.done()
+}
+
+///|
+test "moves_for: flips=true reshaping card mid-flight reversal stays continuous" {
+  let c = flips_card(flips=true)
+  c.t.by_hand(fn() { view::transition(fn() { c.on.set(true) }) })
+  c.t.run_for(80.0)
+  c.turns("turned back")
+  c.done()
+}
+
+///|
+test "moves_for: flips=true reshaping card shuts from foot without jump" {
+  let c = flips_card(flips=true, open=true, foot=true)
+  c.turns("shuts, foot")
+  c.done()
+}
+
+///|
+test "moves_for: flips=true reshaping card shuts while carrying without jump" {
+  let c = flips_card(flips=true, open=true, carry=true)
+  c.turns("shuts, carry")
+  c.done()
+}
+
+///|
+test "moves_for: flips=true reshaping card narrows without double-deducting width" {
+  let c = flips_card(flips=true, open=true, wider=true)
+  c.turns("narrower")
+  c.done()
+}
+
+///|
+struct FlipsTabs {
+  t : ui::Tester
+  tab : signals::Signal[Int]
+  banner : signals::Signal[Bool]
+  sc : view::Scroll
+  group : Array[Moves]
+}
+
+///|
+fn flips_tabs(flips~ : Bool) -> FlipsTabs {
+  ui::set_reduced_motion(Some(false))
+  let tab = signals::signal(0)
+  let banner = signals::signal(false)
+  let sc = view::Scroll::list()
+  let group : Array[Moves] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { tab.get() }, spec=tween(400.0, ease=ui::Ease::Move))
+    group.push(m)
+    root.show(fn() { banner.get() }, fn(b : view::View) { b.size(300.0, 40.0) }, at_once=true)
+    root.box(fn(l : view::View) {
+      l.fill().min_height(0.0)
+      l.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(80.0).box(fn(card : view::View) {
+            card.width(280.0).ground(if k == 2 { 0x336699FFL } else { 0x224466FFL })
+            card.box(fn(v : view::View) {
+              v.size(120.0, 24.0)
+              <ui::Text in={v} text={"Badge\{k}."} />
+              m.moves_with(v)
+            })
+          })
+        },
+        est=80.0,
+        at_once=false,
+        flips~,
+      )
+    })
+  }, w=300.0, h=650.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(300.0)
+  FlipsTabs::{ t, tab, banner, sc, group }
+}
+
+///|
+fn FlipsTabs::in_card(self : FlipsTabs) -> Double {
+  let mut card = -999.0
+  for r in self.t.drawn_rects() {
+    if r.4 == 0x336699FFL { card = r.1 }
+  }
+  for w in self.t.drawn_words_found() {
+    if w.3 == "Badge2." { return w.0.y - card }
+  }
+  halt::saying("no badge")
+}
+
+///|
+fn FlipsTabs::stays(self : FlipsTabs, was : Double, what : String) -> Unit {
+  self.t.frame_at(self.t.time())
+  for i in 0..<12 {
+    let now = self.in_card()
+    if (now - was).abs() > 1.5 {
+      halt::saying("\{what}: frame \{i}: badge drawn \{now.round()} from card top, was \{was.round()}")
+    }
+    self.t.run_for(16.0)
+  }
+  self.t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=true banner after transition in same turn is not absorbed" {
+  for flips in [false, true] {
+    let p = flips_tabs(flips~)
+    let was = p.in_card()
+    p.t.by_hand(fn() {
+      view::transition(fn() { p.tab.set(1) })
+      flips_assert(p.group[0].over(), "flips=\{flips}: over() should be true immediately when nothing moved")
+      p.banner.set(true)
+    })
+    p.stays(was, "flips=\{flips}")
+  }
+}
+
+///|
+test "moves_for: flips=true banner 5ms after transition before next frame is not absorbed" {
+  for flips in [false, true] {
+    let p = flips_tabs(flips~)
+    let was = p.in_card()
+    p.t.by_hand(fn() { view::transition(fn() { p.tab.set(1) }) })
+    flips_assert(p.group[0].over(), "flips=\{flips}: over() should be true before next frame")
+    p.t.input_at(p.t.time() + 5.0)
+    p.banner.set(true)
+    p.stays(was, "flips=\{flips}")
+  }
+}
+
+///|
+test "moves_for: flips=true worker reply banner on next frame is not absorbed" {
+  for flips in [false, true] {
+    let w : ui::Worker[Int, Bool] = ui::Worker::inline(fn(_n : Int, emit : (Bool) -> Unit) { emit(true) })
+    let p = flips_tabs(flips~)
+    w.bind(fn(on : Bool) { p.banner.set(on) })
+    let was = p.in_card()
+    p.t.by_hand(fn() {
+      view::transition(fn() { p.tab.set(1) })
+      w.send(1)
+    })
+    p.t.run_for(16.0)
+    p.stays(was, "flips=\{flips}")
+    w.close()
+  }
+}
+
+///|
+test "moves_for: flips=true scroll put after transition in same turn is not absorbed" {
+  for flips in [false, true] {
+    let p = flips_tabs(flips~)
+    let was = p.in_card()
+    p.t.by_hand(fn() {
+      view::transition(fn() { p.tab.set(1) })
+      p.sc.put(60.0)
+    })
+    p.stays(was, "flips=\{flips}")
+  }
+}
+
+///|
+test "moves_for: flips=true banner after row-expanding transition is not absorbed" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let banner = signals::signal(false)
+  let sc = view::Scroll::list()
+  let card3_color : Int64 = 0x336699FFL
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(360.0, ease=ui::Ease::Move))
+    root.show(fn() { banner.get() }, fn(b : view::View) { b.size(300.0, 40.0) }, at_once=true)
+    root.box(fn(l : view::View) {
+      l.fill().min_height(0.0)
+      l.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(80.0).box(fn(card : view::View) {
+            card.width(280.0).ground(if k == 3 { card3_color } else { 0x224466FFL })
+            card.show(fn() { k == 2 && on.get() }, fn(z : view::View) { z.size(200.0, 80.0) })
+            card.box(fn(v : view::View) {
+              v.size(120.0, 24.0)
+              <ui::Text in={v} text={"GrowBadge\{k}."} />
+              m.moves_with(v)
+            })
+          })
+        },
+        est=80.0,
+        at_once=false,
+        flips=true,
+      )
+    })
+  }, w=300.0, h=650.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(300.0)
+  let card3_y = fn() -> Double {
+    for r in t.drawn_rects() {
+      if r.4 == card3_color { return r.1 }
+    }
+    halt::saying("no card3")
+  }
+  let badge3_y = fn() -> Double {
+    for w in t.drawn_words_found() {
+      if w.3 == "GrowBadge3." { return w.0.y }
+    }
+    halt::saying("no GrowBadge3.")
+  }
+  let before_card = card3_y()
+  let was_gap = badge3_y() - before_card
+  t.by_hand(fn() {
+    view::transition(fn() { on.set(true) })
+    banner.set(true)
+  })
+  t.frame_at(t.time())
+  for i in 0..<12 {
+    let cy = card3_y()
+    let by = badge3_y()
+    flips_assert((by - cy - was_gap).abs() < 1.5, "frame \{i}: GrowBadge3 drifted from card3: \{by - cy}, want \{was_gap}")
+    t.run_for(16.0)
+  }
+  t.run_for(1200.0)
+  let end_card = card3_y()
+  let end_badge = badge3_y()
+  flips_assert((end_card - (before_card + 64.0)).abs() < 1.5, "card3 settled at \{end_card}, want \{before_card + 64.0}")
+  flips_assert((end_badge - (before_card + 64.0 + was_gap)).abs() < 1.5, "GrowBadge3 settled at \{end_badge}, want \{before_card + 64.0 + was_gap}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+fn flips_owner_unmount(flips~ : Bool, how~ : Int, expand_row~ : Bool = false) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(true)
+  let chosen = signals::signal(0)
+  let group : Array[Moves] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(at : view::View) {
+      at.box(fn(panel : view::View) {
+        panel.height(20.0)
+        group.push(moves_for(panel, fn() { chosen.get() }, spec=tween(240.0, ease=ui::Ease::Linear)))
+      })
+    }, at_once=true)
+    if how == 1 {
+      root.reacts(fn() { chosen.get() }, fn(c) { if c != 0 { open.set(false) } }) |> ignore
+    }
+    root.show(fn() { !group[0].over() }, fn(v : view::View) {
+      v.height(20.0)
+      <ui::Text in={v} text={"Moving"} />
+    }, at_once=true)
+    root.box(fn(list : view::View) {
+      list.fill()
+      list.scrolls_window(
+        view::Scroll::list(),
+        fn() { [0, 1, 2, 3] },
+        fn(row : view::View, k : Int) {
+          row.min_height(40.0)
+          if expand_row {
+            row.show(fn() { k == 1 && chosen.get() != 0 }, fn(z : view::View) { z.size(100.0, 60.0) })
+          }
+          row.box(fn(b : view::View) {
+            b.size(100.0, 20.0)
+            group[0].moves_with(b)
+          })
+        },
+        est=40.0,
+        flips~,
+      )
+    })
+  }, w=280.0, h=300.0)
+  t.run_for(200.0)
+  t.by_hand(fn() {
+    view::transition(fn() {
+      chosen.set(1)
+      if how == 0 { open.set(false) }
+    })
+  })
+  t.run_for(5000.0)
+  if !group[0].over() || t.drawn_of("Moving") is Some(_) {
+    halt::saying("flips=\{flips} expand=\{expand_row}: after owner closed over()=\{group[0].over()}")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=true owner closed in same transition settles over()" {
+  for flips in [false, true] {
+    flips_owner_unmount(flips~, how=0)
+  }
+  flips_owner_unmount(flips=true, how=0, expand_row=true)
+}
+
+///|
+test "moves_for: flips=true owner closed by reaction settles over()" {
+  for flips in [false, true] {
+    flips_owner_unmount(flips~, how=1)
+  }
+  flips_owner_unmount(flips=true, how=1, expand_row=true)
+}
+
+///|
+test "view: flush_flip_now and flip_offset_at reflect active flips=true row state" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let card2 : Array[view::View] = []
+  let badge3 : Array[view::View] = []
+  let plain3 : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.height(400.0)
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { [0, 1, 2, 3, 4] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(60.0).box(fn(card : view::View) {
+            card.width(200.0)
+            card.box(fn(b : view::View) { b.size(100.0, 24.0) })
+            card.show(fn() { k == 2 && on.get() }, fn(z : view::View) { z.size(100.0, 120.0) })
+            if k == 2 { card2.push(card) }
+            if k == 3 { badge3.push(card) }
+          })
+        },
+        est=60.0,
+        at_once=false,
+        flips=true,
+      )
+    })
+    root.box(fn(col : view::View) {
+      col.height(400.0)
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { [0, 1, 2, 3] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(60.0).box(fn(card : view::View) {
+            card.size(100.0, 24.0)
+            if k == 3 { plain3.push(card) }
+          })
+        },
+        est=60.0,
+        at_once=false,
+        flips=false,
+      )
+    })
+  }, w=300.0, h=800.0)
+  t.run_for(200.0)
+  // At rest: offsets are zero and flush_flip_now is a no-op.
+  card2[0].flush_flip_now()
+  plain3[0].flush_flip_now()
+  let rest_off = card2[0].flip_offset_at(t.time())
+  flips_assert(rest_off == (0.0, 0.0, 0.0, 0.0), "card2 rest offset should be zero")
+  let plain_off = plain3[0].flip_offset_at(t.time())
+  flips_assert(plain_off == (0.0, 0.0, 0.0, 0.0), "plain3 offset should be zero")
+  // Expand row 2: flush_flip_now installs FlipWay and flip_in offsets synchronously before frame_at.
+  t.by_hand(fn() { view::transition(fn() { on.set(true) }) })
+  let at = t.time()
+  card2[0].flush_flip_now()
+  let c2_full = card2[0].flip_offset_at(at, include_inner=true)
+  let c2_slot = card2[0].flip_offset_at(at, include_inner=false)
+  // Card 2 grew +120px in height -> dh = -120px in both include_inner=true and include_inner=false.
+  flips_assert((c2_full.3 + 120.0).abs() < 1.5, "card2 full dh=\{c2_full.3}, want -120")
+  flips_assert((c2_slot.3 + 120.0).abs() < 1.5, "card2 slot dh=\{c2_slot.3}, want -120")
+  // Row 3 shifted down by +84px (144 - 60) -> slot FlipWay dy = -84px.
+  let b3_off = badge3[0].flip_offset_at(at, include_inner=false)
+  flips_assert((b3_off.1 + 84.0).abs() < 1.5, "badge3 slot dy=\{b3_off.1}, want -84")
+  flips_assert(b3_off.3.abs() < 0.5, "badge3 did not resize, dh=\{b3_off.3}")
+  // After settling, offsets return to zero.
+  t.run_for(1000.0)
+  let settled = badge3[0].flip_offset_at(t.time())
+  flips_assert(settled == (0.0, 0.0, 0.0, 0.0), "badge3 settled offset should be zero")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: flips=false vh shrink with moves_with inside scrolls_reused keeps bottom rows alive on frame 0" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row6 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 760.0) |> ignore
+    root.box(fn(head : view::View) -> Unit {
+      head.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 440.0 } else { 140.0 }) })).ground(0x20242CFFL) |> ignore
+      m.reshapes(head)
+    }) |> ignore
+    root.box(fn(vp : view::View) -> Unit {
+      vp.width(250.0).fill().min_height(view::Live::Is(Some(0.0))).ground(0x181A20FFL).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          if signals::untracked(key_by) == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).row(true).lines_up(Some(view::Along::Middle)) |> ignore
+          row.box(fn(tile : view::View) -> Unit {
+            tile.size(24.0, 24.0).ground(0x3A86FFFFL) |> ignore
+            m.moves_with(tile)
+          }) |> ignore
+          <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } /> |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+      ) |> ignore
+      m.reshapes(vp)
+    }) |> ignore
+  }, w=250.0, h=760.0)
+  t.run_for(300.0)
+  flips_assert(t.drawn_of("Row 6") is Some(_), "rest: Row 6 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let spare = match row6.v {
+    Some(r) => r.is_spare_hidden()
+    None => true
+  }
+  flips_assert(!spare && t.drawn_of("Row 6") is Some(_), "frame 0 (+0.05ms): Row 6 vanished during vh shrink (is_spare_hidden=\{spare})")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+fn flips_side_scroll(flips~ : Bool, member~ : Int, trigger~ : Bool, later~ : Bool, strip_row~ : Int = 1) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let active = signals::signal(false)
+  let sc = view::Scroll::across()
+  let ms : Array[Moves] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { active.get() }, spec=tween(360.0, ease=ui::Ease::Move))
+    ms.push(m)
+    root.scrolls_window(
+      view::Scroll::list(),
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(row : view::View, k : Int) {
+        row.min_height(60.0).width(300.0)
+        if k == strip_row {
+          row.box(fn(strip : view::View) {
+            strip.size(300.0, 56.0)
+            strip.scrolls(sc, fn(track : view::View) {
+              track.row(true)
+              track.box(fn(z : view::View) { z.size(120.0, 50.0) })
+              track.box(fn(item : view::View) {
+                item.size(100.0, 50.0).ground(0x446688FFL)
+                item.box(fn(badge : view::View) {
+                  badge.size(70.0, 20.0).ground(0x88AACCFFL)
+                  if member == 1 { m.moves_with(badge) }
+                  if member == 2 { m.reshapes(badge) }
+                })
+              })
+              track.box(fn(z : view::View) { z.size(480.0, 50.0) })
+            })
+          })
+        }
+        if trigger && k == 2 {
+          row.show(fn() { active.get() }, fn(p : view::View) { p.size(100.0, 120.0) })
+        }
+      },
+      est=60.0,
+      flips~,
+    )
+  }, w=300.0, h=450.0)
+  t.run_for(300.0)
+  let x = fn(ink : Int64) -> Double {
+    for r in t.drawn_rects() {
+      if r.4 == ink { return r.0 }
+    }
+    halt::saying("no rect")
+  }
+  let was = x(0x446688FFL)
+  t.by_hand(fn() { view::transition(fn() { active.set(true) }) })
+  let idle = ms[0].over()
+  if later { t.input_at(t.time() + 5.0) }
+  sc.put(45.0)
+  t.frame_at(t.time())
+  let card = x(0x446688FFL)
+  let badge = x(0x88AACCFFL)
+  t.run_for(1500.0)
+  let done = x(0x88AACCFFL)
+  let over = ms[0].over()
+  t.dispose()
+  ui::set_reduced_motion(None)
+  flips_assert(over && (done - was + 45.0).abs() <= 0.5, "horizontal scroll rest: \{was}->\{done}, over=\{over}")
+  flips_assert(
+    (badge - card).abs() <= 0.5 && (card - was + 45.0).abs() <= 0.5 && (trigger || idle),
+    "member=\{member} trigger=\{trigger} later=\{later} row=\{strip_row}: x=\{was}->\{card} badge=\{badge}",
+  )
+}
+
+///|
+test "moves_for: flips=true embedded horizontal scroll after transition is not absorbed" {
+  flips_side_scroll(flips=true, member=1, trigger=false, later=false)
+  flips_side_scroll(flips=false, member=1, trigger=true, later=false)
+  flips_side_scroll(flips=true, member=0, trigger=true, later=false)
+  flips_side_scroll(flips=true, member=1, trigger=true, later=false)
+  flips_side_scroll(flips=true, member=2, trigger=true, later=false)
+  flips_side_scroll(flips=true, member=1, trigger=true, later=true)
+  // Row 3 sits below expanding row 2: vertical FlipWay is active while horizontal scroll is outside transition.
+  flips_side_scroll(flips=true, member=1, trigger=true, later=false, strip_row=3)
+  flips_side_scroll(flips=true, member=2, trigger=true, later=false, strip_row=3)
+}
+
+///|
+fn flips_dual_list_non_transition(
+  shared~ : Bool,
+  how~ : Int,
+  flips~ : Bool = true,
+  repeats~ : Int = 1,
+  shape~ : Bool = false,
+) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let banner = signals::signal(false)
+  let sc = view::Scroll::list()
+  let ma : Array[Moves] = []
+  let mb : Array[Moves] = []
+  let worker : ui::Worker[Int, Bool] = ui::Worker::inline(fn(_i : Int, emit : (Bool) -> Unit) { emit(true) })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let a = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Move))
+    let b = if shared { a } else { moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Move)) }
+    ma.push(a)
+    mb.push(b)
+    root.box(fn(v : view::View) {
+      v.size(300.0, 300.0)
+      v.scrolls_window(
+        view::Scroll::list(),
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(row : view::View, key : Int) {
+          row.min_height(60.0).width(300.0)
+          if key == 2 {
+            row.show(fn() { on.get() }, fn(p : view::View) { p.size(200.0, 120.0) })
+            row.box(fn(x : view::View) { x.size(50.0, 20.0); a.moves_with(x) })
+          }
+        },
+        est=60.0,
+        at_once=false,
+        flips~,
+      )
+    })
+    root.show(fn() { banner.get() }, fn(p : view::View) { p.size(300.0, 40.0) }, at_once=true)
+    root.box(fn(v : view::View) {
+      v.fill().min_height(0.0)
+      v.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(row : view::View, key : Int) {
+          row.min_height(60.0).width(300.0)
+          if key == 1 {
+            row.ground(0x958540FFL).box(fn(badge : view::View) {
+              badge.size(60.0, 24.0).ground(0x4065CCFFL)
+              if shape { b.reshapes(badge) } else { b.moves_with(badge) }
+            })
+          }
+        },
+        est=60.0,
+        at_once=false,
+        flips~,
+      )
+    })
+  }, w=300.0, h=700.0)
+  let read = fn(ink : Int64) -> Double {
+    for r in t.drawn_rects() {
+      if r.4 == ink { return r.1 }
+    }
+    halt::saying("no rect \{ink}")
+  }
+  t.run_for(300.0)
+  worker.bind(fn(v : Bool) { banner.set(v) })
+  let before = read(0x958540FFL)
+  let gap = read(0x4065CCFFL) - before
+  t.by_hand(fn() {
+    for _ in 0..<repeats { view::transition(fn() { on.toggle() }) }
+    if how == 0 { banner.set(true) }
+    if how == 1 { sc.put(45.0) }
+    if how == 2 { worker.send(1) }
+  })
+  if how == 3 { t.input_at(t.time() + 5.0); banner.set(true) }
+  if how == 2 { t.run_for(16.0) } else { t.frame_at(t.time()) }
+  let card = read(0x958540FFL)
+  let badge = read(0x4065CCFFL)
+  let shift = if how == 1 { -45.0 } else if how == 4 { 0.0 } else { 40.0 }
+  let mut worst = 0.0
+  for _ in 0..<10 {
+    let delta = (read(0x4065CCFFL) - read(0x958540FFL) - gap).abs()
+    if delta > worst { worst = delta }
+    t.run_for(16.0)
+  }
+  t.run_for(1500.0)
+  let end = read(0x4065CCFFL)
+  let over = ma[0].over() && mb[0].over()
+  worker.close()
+  t.dispose()
+  ui::set_reduced_motion(None)
+  flips_assert(over && (end - before - gap - shift).abs() <= 1.5, "how=\{how} final=\{end} want=\{before + gap + shift} over=\{over}")
+  flips_assert(
+    (card - before - shift).abs() <= 1.5 && worst <= 1.5,
+    "shared=\{shared} how=\{how} repeats=\{repeats} shape=\{shape}: card=\{card} badge=\{badge} drift=\{worst}",
+  )
+}
+
+///|
+test "moves_for: flips=true shared group isolates idle sibling list from non-transition shifts" {
+  for how in 0..<5 {
+    flips_dual_list_non_transition(shared=true, how~)
+    flips_dual_list_non_transition(shared=false, how~)
+    flips_dual_list_non_transition(shared=true, how~, flips=false)
+  }
+  for how in 0..<3 {
+    flips_dual_list_non_transition(shared=true, how~, shape=true)
+  }
+  flips_dual_list_non_transition(shared=true, how=1, repeats=2)
+  flips_dual_list_non_transition(shared=true, how=1, repeats=3)
+}
+
+///|
+struct FlipsOrderPage {
+  t : ui::Tester
+  root : view::View
+  sc : view::Scroll
+  sx : view::Scroll
+  open : signals::Signal[Bool]
+  tab : signals::Signal[Int]
+  banner : signals::Signal[Bool]
+  line : signals::Signal[Bool]
+  pressed : signals::Ref[() -> Unit]
+  replies : ui::Worker[Int, Int]
+  resized : Array[view::View]
+}
+
+///|
+fn flips_order_card(at : view::View, m : Moves, ink : Int64) -> Unit {
+  at.box(fn(card : view::View) {
+    card.width(200.0).ground(ink) |> ignore
+    card.box(fn(v : view::View) {
+      v.size(60.0, 24.0).ground(ink + 0x80000000L) |> ignore
+      m.moves_with(v)
+    }) |> ignore
+  }) |> ignore
+}
+
+///|
+let flips_ink_outside : Int64 = 0x203011FFL
+
+///|
+let flips_ink_row1 : Int64 = 0x203001FFL
+
+///|
+let flips_ink_row3 : Int64 = 0x203003FFL
+
+///|
+fn flips_order_page(
+  flips~ : Bool,
+  opened~ : Bool = false,
+  grow~ : Double = 120.0,
+  scrolls~ : Bool = false,
+  across~ : Bool = false,
+  sized~ : Bool = false,
+) -> FlipsOrderPage {
+  ui::set_reduced_motion(Some(false))
+  let sc = view::Scroll::list()
+  let sx = view::Scroll::across()
+  let open = signals::signal(opened)
+  let tab = signals::signal(0)
+  let banner = signals::signal(false)
+  let line = signals::signal(false)
+  let pressed : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let roots : Array[view::View] = []
+  let resized : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    roots.push(root)
+    root.on_key(fn(_k : view::Key) -> Bool { (pressed.v)(); true }) |> ignore
+    let m = moves_for(root, fn() { "\{open.get()} \{tab.get()}" }, spec=tween(400.0, ease=ui::Ease::Move))
+    root.show(fn() { banner.get() }, fn(b : view::View) { b.size(300.0, 40.0) |> ignore }, at_once=true) |> ignore
+    flips_order_card(root, m, flips_ink_outside)
+    let make_list = fn(host : view::View) {
+      host.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(row : view::View, k : Int) {
+          row.width(300.0).min_height(60.0) |> ignore
+          if k == 2 {
+            if sized {
+              row.box(fn(z : view::View) {
+                resized.push(z)
+                z.width(200.0).height(fn() { Some(if open.get() { grow } else { 0.0 }) }) |> ignore
+              }) |> ignore
+            } else {
+              row.show(fn() { open.get() }, fn(z : view::View) { z.size(200.0, grow) |> ignore }) |> ignore
+            }
+          }
+          if k == 2 && scrolls {
+            row.on_layout(fn(_x, _y, _w, h) {
+              if h > 61.0 && sc.drawn_now() < 45.0 { sc.put(45.0) }
+            }) |> ignore
+          }
+          if k == 3 {
+            row.show(fn() { line.get() }, fn(z : view::View) { z.size(200.0, 20.0) |> ignore }, at_once=true) |> ignore
+          }
+          if k == 1 || k == 3 {
+            flips_order_card(row, m, if k == 1 { flips_ink_row1 } else { flips_ink_row3 })
+          } else {
+            row.box(fn(z : view::View) { z.size(200.0, 24.0) |> ignore }) |> ignore
+          }
+        },
+        est=60.0,
+        at_once=false,
+        flips~,
+      ) |> ignore
+    }
+    root.box(fn(l : view::View) {
+      l.fill().min_height(0.0) |> ignore
+      if across {
+        l.scrolls(sx, fn(track : view::View) {
+          track.row(true) |> ignore
+          track.box(fn(inner : view::View) {
+            inner.width(300.0).height(300.0) |> ignore
+            make_list(inner)
+          }) |> ignore
+          track.box(fn(pad : view::View) { pad.size(200.0, 300.0) |> ignore }) |> ignore
+        }) |> ignore
+      } else {
+        make_list(l)
+      }
+    }) |> ignore
+  }, w=300.0, h=330.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(300.0)
+  let replies : ui::Worker[Int, Int] = ui::Worker::inline(fn(n : Int, emit : (Int) -> Unit) { emit(n) })
+  replies.bind(fn(n : Int) { view::transition(fn() { tab.set(n) }) })
+  FlipsOrderPage::{ t, root: roots[0], sc, sx, open, tab, banner, line, pressed, replies, resized }
+}
+
+///|
+fn FlipsOrderPage::press(self : FlipsOrderPage, f : () -> Unit) -> Unit {
+  self.pressed.v = f
+  self.t.key_told(65, 0, self.t.time())
+}
+
+///|
+fn FlipsOrderPage::toggles(self : FlipsOrderPage) -> Unit {
+  view::transition(fn() { self.open.set(!self.open.untracked()) })
+}
+
+///|
+fn FlipsOrderPage::pos(self : FlipsOrderPage, ink : Int64) -> (Double, Double) {
+  for r in self.t.drawn_rects() {
+    if r.4 == ink { return (r.0, r.1) }
+  }
+  halt::saying("nothing drawn in \{ink}")
+}
+
+///|
+fn FlipsOrderPage::holds(self : FlipsOrderPage, card : Int64, label : String) -> Unit {
+  let mut worst = 0.0
+  self.t.frame_at(self.t.time())
+  for _ in 0..<12 {
+    let (cx, cy) = self.pos(card)
+    let (bx, by) = self.pos(card + 0x80000000L)
+    let dx = (bx - cx).abs()
+    let dy = (by - cy).abs()
+    let d = if dx > dy { dx } else { dy }
+    if d > worst { worst = d }
+    self.t.run_for(16.0)
+  }
+  self.replies.close()
+  self.t.dispose()
+  ui::set_reduced_motion(None)
+  flips_assert(worst <= 1.5, "\{label}: badge drifted \{worst} from card")
+}
+
+///|
+test "moves_for: flips=true banner between two transitions before frame does not shift outside member" {
+  for flips in [false, true] {
+    for how in 0..<4 {
+      let p = flips_order_page(flips~)
+      let tab = fn() { view::transition(fn() { p.tab.set(1) }) }
+      if how == 0 {
+        p.press(fn() { p.toggles() })
+        p.press(fn() { p.banner.set(true) })
+        p.press(tab)
+      } else if how == 1 {
+        p.press(fn() { p.toggles() })
+        p.t.input_at(p.t.time() + 5.0)
+        p.press(fn() { p.banner.set(true) })
+        p.t.input_at(p.t.time() + 5.0)
+        p.press(tab)
+      } else if how == 2 {
+        p.t.by_hand(fn() { p.toggles(); p.banner.set(true); tab() })
+      } else {
+        p.press(fn() { p.toggles(); p.replies.send(1) |> ignore })
+        p.t.input_at(p.t.time() + 5.0)
+        p.press(fn() { p.banner.set(true) })
+        p.t.run_for(16.0)
+      }
+      p.holds(flips_ink_outside, "two transitions flips=\{flips} how=\{how}")
+    }
+  }
+}
+
+///|
+test "moves_for: flips=true late layout scroll, inner line, and cancelling banner keep badge on card" {
+  for flips in [false, true] {
+    for watch in [false, true] {
+      for over in [false, true] {
+        let p = flips_order_page(flips~, scrolls=watch)
+        p.press(fn() {
+          p.toggles()
+          if !watch { p.root.after_layout(fn() { p.sc.put(45.0) }) |> ignore }
+        })
+        if over { p.press(fn() { p.banner.set(true) }) }
+        p.holds(if over { flips_ink_row1 } else { flips_ink_row3 }, "late scroll flips=\{flips} watch=\{watch} over=\{over}")
+      }
+    }
+    let p_line = flips_order_page(flips~)
+    p_line.press(fn() { p_line.toggles() })
+    p_line.press(fn() { p_line.line.set(true) })
+    p_line.holds(flips_ink_row3, "inner line flips=\{flips}")
+    let p_cancel = flips_order_page(flips~, opened=true, grow=76.0)
+    p_cancel.press(fn() { p_cancel.toggles() })
+    p_cancel.press(fn() { p_cancel.banner.set(true) })
+    p_cancel.holds(flips_ink_row3, "cancelling banner flips=\{flips}")
+    let p_across = flips_order_page(flips~, across=true)
+    p_across.press(fn() { p_across.toggles() })
+    p_across.press(fn() { p_across.sx.put(45.0) })
+    p_across.holds(flips_ink_row3, "outer across scroll flips=\{flips}")
+  }
+  // Unflipped resized row + banner matches flips=false behavior.
+  let run_unflipped = fn(flips : Bool) -> Double {
+    let p = flips_order_page(flips~, sized=true)
+    p.t.by_hand(fn() {
+      view::transition(fn() {
+        p.resized[0].resizes() |> ignore
+        p.open.set(true)
+      })
+      p.banner.set(true)
+    })
+    p.t.frame_at(p.t.time())
+    let (_, cy) = p.pos(flips_ink_row3)
+    let (_, by) = p.pos(flips_ink_row3 + 0x80000000L)
+    p.replies.close()
+    p.t.dispose()
+    ui::set_reduced_motion(None)
+    by - cy
+  }
+  let on_off = run_unflipped(true)
+  let off_off = run_unflipped(false)
+  flips_assert((on_off - off_off).abs() <= 1.5, "unflipped row mismatch: on=\{on_off} off=\{off_off}")
+}
+
+///|
+test "view: carries_until settled in after_layout does not spin after_flush during vh shrink" {
+  for flips in [false, true] {
+    for cap in [32, 512] {
+      let views : Array[view::View] = []
+      let calls = signals::ref_new(0)
+      let pending = signals::ref_new(false)
+      let ended = signals::ref_new(false)
+      let tree = view::Tree::new(fn(root : view::View) {
+        views.push(root)
+        root.carries_until(fn() {
+          if pending.v {
+            calls.v += 1
+            if calls.v <= cap { return Double::from_bits(0x7ff0000000000000L) }
+          }
+          -1.0
+        })
+        root.scrolls_window(
+          view::Scroll::list(),
+          fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+          fn(row : view::View, _ : Int) { row.height(40.0) |> ignore },
+          est=40.0,
+          flips~,
+        ) |> ignore
+      })
+      tree.frame(240.0, 300.0, now=0.0)
+      tree.frame(240.0, 300.0, now=16.0)
+      pending.v = true
+      views[0].after_layout(fn() { pending.v = false; ended.v = true }) |> ignore
+      tree.frame(240.0, 140.0, now=32.0)
+      flips_assert(ended.v, "flips=\{flips} cap=\{cap}: after_layout did not run")
+      flips_assert(calls.v <= 10, "flips=\{flips} cap=\{cap}: after_flush spun \{calls.v} reads")
+      tree.dispose()
+    }
+  }
+}

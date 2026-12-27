@@ -4793,6 +4793,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let clear_prefetch_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let flip_setting_out : signals::Ref[Bool] = signals::ref_new(false)
   let flip_pending_at : signals::Ref[Double] = signals::ref_new(-1.0)
+  let flip_flush_now : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let flip_pending_qhf_conflict : signals::Ref[Bool] = signals::ref_new(false)
   let flip_deferred : signals::Ref[Bool] = signals::ref_new(false)
   let flip_gen : signals::Ref[Int] = signals::ref_new(0)
@@ -7031,11 +7032,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       trans_refresh_due.v = false
       guard self.alive() && trans_vh.v > 0.0 else { return }
       let now = self.tree.cause_now()
-      let (end_t, _) = self.tree.on_way_end_at(self.at, now)
+      let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
       if end_t > now {
         if (end_t - trans_end.v).abs() > 0.0001 {
           schedule_trans_end(end_t)
         }
+      } else if sets_off {
+        signals::after_flush(fn() { (trans_prune.v)() })
       } else {
         (trans_prune.v)()
       }
@@ -7047,9 +7050,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     let now = self.tree.cause_now()
-    let (end_t, _) = self.tree.on_way_end_at(self.at, now)
+    let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
     if end_t > now {
       schedule_trans_end(end_t)
+      return
+    }
+    if sets_off {
+      self.after_layout(fn() { (trans_prune.v)() }) |> ignore
       return
     }
     if self.tree.rooming_in(self.at) {
@@ -11068,8 +11075,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         } }
         Option::None => ()
       }
-      signals::after_flush(fn() {
-        signals::after_flush(fn() {
+      let run_set_out = fn(eager : Bool) -> Unit {
+        guard self.alive() && my_gen == flip_gen.v else { return }
+        if !eager || flip_pending_at.v == at || flip_deferred.v {
           let came_once : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
           // (the keys come by data its page says come, as the change ended: those alone grow open from none; kept for the
           // set-out worked out again as it is first placed, flip_came emptied by then)
@@ -12150,7 +12158,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               })
             }
           }
-          if pending_foot_old.v && !pending_inner.v && !pending_quiet.v && self.tree.old_builds <= pending_builds.v {
+          if eager {
+            flip_deferred.v = false
+            execute(false)
+          } else if pending_foot_old.v && !pending_inner.v && !pending_quiet.v && self.tree.old_builds <= pending_builds.v {
             schedule_set_out()
           } else if self.tree.moment_goes_on(at) {
             // (another change due at this same moment still to come (what a block holds made as one more of the
@@ -12160,6 +12171,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           } else {
             schedule_set_out()
           }
+        }
+      }
+      flip_flush_now.v = fn() { run_set_out(true) }
+      signals::after_flush(fn() {
+        signals::after_flush(fn() {
+          run_set_out(false)
         })
       })
     }
@@ -12197,6 +12214,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     self.owns(fn() {
       cancel_pending_flip(true)
+      flip_flush_now.v = fn() { }
       (flip_end_off.v)()
       clear_flip_state()
     }) |> ignore
@@ -12503,7 +12521,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if flips {
       let held_at = held.at
       self.tree.flip_lists.set(held_at, fn(at) { (flip_inner_tell.v)(at) })
-      held.owns(fn() { self.tree.flip_lists.remove(held_at) }) |> ignore
+      let aux = self.tree.motion_aux()
+      aux.flip_flush.set(held_at, fn() { (flip_flush_now.v)() })
+      held.owns(fn() {
+        self.tree.flip_lists.remove(held_at)
+        aux.flip_flush.remove(held_at)
+      }) |> ignore
     }
     // (short of what shows, its blocks at its foot: at least as tall as the room it shows them in, they at its end; with
     // a head, the head at its top, the room left under it, over its blocks)
@@ -12850,7 +12873,54 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             Option::None => 1.0
           }
         })
-        slot.owns(fn() { aux.flip_gone.remove(slot_at) }) |> ignore
+        aux.flip_off.set(slot_at, fn(node_at, at, include_inner) {
+          guard flip_way.untracked() is Some(w) else { return (0.0, 0.0, 0.0, 0.0) }
+          let (a, b, _, d) = flip_at(k, at)
+          let d = if collections::ordered_map_contains_mapkey(flip_whole, k) { 0.0 } else { d }
+          let g = self.tree.rows_grid_now()
+          let open = if d > 0.0 && collections::ordered_map_contains_mapkey(flip_new, k) && !collections::ordered_map_contains_mapkey(flip_whole, k) {
+            match collections::ordered_map_get_mapkey(tall, k) {
+              Some(c) =>
+              match c.untracked() {
+                Some(h) if h > 0.0 => dmax(0.0, (h - d) / h)
+                _ => 1.0
+              }
+              Option::None => 1.0
+            }
+          } else {
+            1.0
+          }
+          let near = if open == 1.0 && g > 0.0 { 1.0 / g } else { 0.0 }
+          let mut ox = if a.abs() < near { 0.0 } else { a }
+          let mut oy = if b.abs() < near { 0.0 } else { b }
+          let mut ow = 0.0
+          let mut oh = 0.0
+          if !flip_in_amts.is_empty() {
+            let left = w.left(at).0
+            if left != 0.0 {
+              if collections::ordered_map_get_mapkey(flip_in_amts, node_at) is Some(amt) && amt.gen == self.tree.nodes[node_at].gen() {
+                ow = -amt.lw * left
+                oh = -amt.g * left
+              }
+              if include_inner {
+                let mut p = node_at
+                while p >= 0 {
+                  if collections::ordered_map_get_mapkey(flip_in_amts, p) is Some(amt) && amt.gen == self.tree.nodes[p].gen() {
+                    ox = ox + amt.dx * left
+                    oy = oy + amt.dy * left
+                  }
+                  if p == slot_at { break }
+                  p = self.tree.nodes[p].parent()
+                }
+              }
+            }
+          }
+          (ox, oy, ow, oh)
+        })
+        slot.owns(fn() {
+          aux.flip_gone.remove(slot_at)
+          aux.flip_off.remove(slot_at)
+        }) |> ignore
       }
       slot.owns(fn() { if collections::ordered_map_get_mapkey(slot_views, k) is Some(v) && physical_equal(v, slot) { slot_views.remove(k) } })
       let my_tall = signals::signal_by(collections::ordered_map_get_mapkey(heights, k), same=view_eq_same)

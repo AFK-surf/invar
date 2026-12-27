@@ -3703,6 +3703,8 @@ struct TreeMotionAux {
   tree_id : Int
   flip_rows : collections::OrderedMap[Int, ((Double, (Double) -> Double), Bool, Bool) -> Unit]
   flip_gone : collections::OrderedMap[Int, (View, Double) -> Double]
+  flip_off : collections::OrderedMap[Int, (Int, Double, Bool) -> (Double, Double, Double, Double)]
+  flip_flush : collections::OrderedMap[Int, () -> Unit]
   feet_resized : collections::OrderedMap[Int, Double]
   feet_lead : collections::OrderedMap[Int, (Double, Bool)]
   flight_cells : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
@@ -3741,6 +3743,8 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     tree_id: tid,
     flip_rows: collections::ordered_map_new(),
     flip_gone: collections::ordered_map_new(),
+    flip_off: collections::ordered_map_new(),
+    flip_flush: collections::ordered_map_new(),
     feet_resized: collections::ordered_map_new(),
     feet_lead: collections::ordered_map_new(),
     flight_cells: collections::ordered_map_new(),
@@ -3775,6 +3779,8 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     let aux = collections::arr_remove(tree_motion_auxs.v, i)
     aux.flip_rows.clear()
     aux.flip_gone.clear()
+    aux.flip_off.clear()
+    aux.flip_flush.clear()
     aux.feet_resized.clear()
     aux.feet_lead.clear()
     aux.flight_cells.clear()
@@ -4288,6 +4294,58 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
   // invalidate comes_end_flow cache on lead_way come_ends update
   self.comes_invalidate()
   self.marked()
+}
+
+///|
+/// Synchronously settles any pending `flips=true` list transition containing `self`, installing its
+/// `FlipWay` and row-internal `flip_in`/`flip_across` offsets before `View::flip_offset_at` is queried.
+pub fn View::flush_flip_now(self : View) -> Unit {
+  guard self.live() is Some(_) && !self.tree.flip_lists.is_empty() && !tree_motion_auxs.v.is_empty() else {
+    return
+  }
+  let aux = self.tree.motion_aux()
+  guard !aux.flip_flush.is_empty() else { return }
+  let mut cur = self.at
+  while cur >= 0 {
+    if collections::ordered_map_get_mapkey(aux.flip_flush, cur) is Some(f) {
+      f()
+    }
+    cur = self.tree.nodes[cur].parent()
+  }
+}
+
+///|
+/// Active `flips=true` list offsets affecting `self` at moment `at` as `(dx, dy, dw, dh)`:
+/// `(dx, dy)` sums `FlipWay` slot `drawn_off` and (when `include_inner` is true) row-internal
+/// `flip_in`/`flip_across` position offsets; `(dw, dh)` is `self`'s own `flip_across`/`flip_in`
+/// ground-size delta (`-lw * left`, `-g * left`) applied by `ground_drawn_core`.
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when `self` is not inside an animating `flips=true` row.
+pub fn View::flip_offset_at(self : View, at : Double, include_inner~ : Bool = true) -> (Double, Double, Double, Double) {
+  guard self.live() is Some(_) && !self.tree.flip_lists.is_empty() && !tree_motion_auxs.v.is_empty() else {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  let aux = self.tree.motion_aux()
+  guard !aux.flip_off.is_empty() else { return (0.0, 0.0, 0.0, 0.0) }
+  let mut ox = 0.0
+  let mut oy = 0.0
+  let mut ow = 0.0
+  let mut oh = 0.0
+  let mut cur = self.at
+  let mut start = self.at
+  while cur >= 0 {
+    if collections::ordered_map_get_mapkey(aux.flip_off, cur) is Some(f) {
+      let (dx, dy, dw, dh) = f(start, at, include_inner)
+      ox = ox + dx
+      oy = oy + dy
+      if start == self.at {
+        ow = ow + dw
+        oh = oh + dh
+      }
+      start = self.tree.nodes[cur].parent()
+    }
+    cur = self.tree.nodes[cur].parent()
+  }
+  (ox, oy, ow, oh)
 }
 
 ///|
