@@ -477,15 +477,25 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 /// Keeps window `wid` (`0` = primary window, or a secondary window id) out of screen sharing, recording,
 /// screenshots and `display_capture_*`, or lets it be captured again: `window_open_id`'s
 /// `"excludeFromCapture"` at runtime (`hostapi::window_set_exclude_from_capture`). Whether it was done or accepted
-/// (macOS, Windows 10 2004+, and Android primary window `wid == 0` via `FLAG_SECURE`; `false` on iOS, Linux, the Web
-/// and for an embedded or unknown window). On Android, UI-thread calls apply `FLAG_SECURE` synchronously; non-UI
-/// `exclude = true` calls return `true` immediately when the current live target is already protected, and otherwise
-/// wait up to 150 ms for the UI thread to write `FLAG_SECURE` to the `Window` parameters (compositor enforcement still
-/// takes roughly 1–3 frames). Non-UI `exclude = true` returns `false` (fail-closed) on timeout, thread interruption,
-/// missing/destroyed target, concurrent override to `false`, or `setSecure` failure/exception — on timeout `desired`
-/// stays `true` and the queued UI task will still apply protection once drained unless the caller explicitly calls with
-/// `false`, and a cold-start/resize three-thread cycle (render -> UI -> logic) unwinds via the 150 ms timeout without
-/// deadlocking. Non-UI `exclude = false` returns `true` once queued.
+/// (macOS, Windows 10 2004+, Android primary window `wid == 0` via `FLAG_SECURE`, and iOS primary window `wid == 0`
+/// via a synchronous QA1838 app-switcher privacy overlay window on `sceneWillResignActive:` /
+/// `sceneDidEnterBackground:`; `false` on Linux, the Web and for an embedded or unknown window). On Android,
+/// UI-thread calls apply `FLAG_SECURE` synchronously; non-UI `exclude = true` calls return `true` immediately when the
+/// current live target is already protected, and otherwise wait up to 150 ms for the UI thread to write `FLAG_SECURE`
+/// to the `Window` parameters (compositor enforcement still takes roughly 1–3 frames). Non-UI `exclude = true` returns
+/// `false` (fail-closed) on timeout, thread interruption, missing/destroyed target, concurrent override to `false`, or
+/// `setSecure` failure/exception — on timeout `desired` stays `true` and the queued UI task will still apply
+/// protection once drained unless the caller explicitly calls with `false`, and a cold-start/resize three-thread cycle
+/// (render -> UI -> logic) unwinds via the 150 ms timeout without deadlocking. Non-UI `exclude = false` returns `true`
+/// once queued. On iOS, `true` targets background / App Switcher snapshots (QA1838) via an overlay window at
+/// `UIWindowLevelAlert + 1000` (`3000`, delegating orientation and system chrome from the available `underWindow`
+/// falling back to the primary window via `topmostController`); it does not block foreground screenshots, screen
+/// recording, or AirPlay mirroring, nor does it cover higher custom-level windows (such as `5000`) or the system
+/// keyboard window (`10000001`) when swiping up directly from the app into the App Switcher with the keyboard open.
+/// Main-thread calls update the overlay window synchronously; pure off-main bursts coalesce onto a single pending
+/// main-queue sync (interleaved main-thread syncs may leave queued blocks to drain), and enabling from a non-main
+/// thread after entering the background, or a prolonged main-thread stall that delays enabling the overlay past when
+/// iOS captures its snapshot, may miss that snapshot.
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.

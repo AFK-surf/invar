@@ -263,6 +263,7 @@ REQUIRED_SYMS=(
   _mb_host_picked_release
   _mb_host_window_set_frame
   _mb_host_window_set_visible
+  _mb_host_window_set_exclude_from_capture
   _mb_host_window_set_hit_rects
   _mb_host_present_sample
   _mb_host_present_stages
@@ -1274,6 +1275,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one ios_open_tab_test "$OUT_DIR/ios_open_tab_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_open_tab_test.c \
       -o "$OUT_DIR/ios_open_tab_test"
+    build_one ios_capture_shield_test "$OUT_DIR/ios_capture_shield_test" \
+      cc -std=c11 -Wall -Wextra -Werror -O2 -pthread -Ipackages/host/native packages/host/tests/ios_capture_shield_test.c \
+      -o "$OUT_DIR/ios_capture_shield_test"
     build_one compat_int32_stride_compat "$OUT_DIR/compat_int32_stride_compat.o" \
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
@@ -1294,6 +1298,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/frame_late_test"
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
+    run_t "$OUT_DIR/ios_capture_shield_test"
     GPU_NATIVE_DIR="$(python3 6<&- 7<&- 8<&- 9<&- - "$OUT_DIR" <<'PY'
 import json, os, pathlib, re, subprocess, sys
 out_dir = pathlib.Path(sys.argv[1])

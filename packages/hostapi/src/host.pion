@@ -3472,8 +3472,10 @@ pub fn web_view_available() -> Bool {
 /// Keeps window `wid` out of what is captured of the screen (other apps' screen sharing, recording and screenshots, and
 /// `display_capture_*`), or lets it be captured again: `"excludeFromCapture"` of `window_open_id`, at any time. macOS
 /// (`NSWindowSharingNone`, back to `NSWindowSharingReadOnly`), Windows 10 2004 and later
-/// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`), and Android (primary window `wid == 0` via
-/// `WindowManager.LayoutParams.FLAG_SECURE`). The first window's (`wid` 0), said before it is
+/// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`), Android (primary window `wid == 0` via
+/// `WindowManager.LayoutParams.FLAG_SECURE`), and iOS (primary window `wid == 0` via a synchronous QA1838
+/// app-switcher privacy overlay `UIWindow` on `sceneWillResignActive:` / `sceneDidEnterBackground:`, hidden on
+/// `sceneDidBecomeActive:`). The first window's (`wid` 0), said before it is
 /// made, is kept and put before it is shown on desktop hosts. On Android, calls on the UI thread apply `FLAG_SECURE`
 /// synchronously. Calls off the UI thread with `exclude = true` take a zero-blocking fast path when the current live
 /// window target is already protected with no pending update, and otherwise wait with a bounded 150 ms timeout until
@@ -3483,10 +3485,18 @@ pub fn web_view_available() -> Bool {
 /// `setSecure` failure/exception; on timeout `desired` remains `true` so the queued UI update will still protect the
 /// window once drained unless the caller explicitly calls with `false` afterward. If cold start or continuous resize
 /// creates a three-thread wait cycle (render -> UI -> logic), the 150 ms bound returns `false` instead of deadlocking.
-/// Off-UI `exclude = false` returns `true` once queued. Whether it was done or accepted: false for a window that is not
-/// there or one embedded in another app's, a system that refused it, a Windows click-through retry that could not put
-/// the click-through style back (the host does not undo the capture state the system accepted), and where it cannot be
-/// done (iOS, Linux, the Web).
+/// Off-UI `exclude = false` returns `true` once queued. On iOS, a `true` return targets background / App Switcher
+/// snapshots (QA1838) using an overlay window at `UIWindowLevelAlert + 1000` (`3000`, which delegates orientation and
+/// system chrome from the available `underWindow` falling back to the primary window via `topmostController`); it does
+/// not block foreground screenshots, screen recording, or AirPlay mirroring, nor does it cover higher custom-level
+/// windows (such as `5000`) or the system keyboard window (`10000001`) when swiping up directly from the app into the
+/// App Switcher with the keyboard open. Main-thread calls update the overlay synchronously; pure off-main bursts
+/// coalesce onto a single pending main-queue sync (interleaved main-thread syncs may still leave queued blocks to
+/// drain), and enabling off the main thread after already entering the background, or a prolonged main-thread stall
+/// that delays enabling the overlay past when iOS captures its snapshot, may miss that snapshot. Whether it was done
+/// or accepted: false for a window that is not there or one embedded in another app's, a
+/// system that refused it, a Windows click-through retry that could not put the click-through style back (the host does
+/// not undo the capture state the system accepted), and where it cannot be done (Linux, the Web).
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.
