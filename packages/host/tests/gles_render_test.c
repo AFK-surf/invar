@@ -323,7 +323,9 @@ static void checked_delete_fbs(GLsizei n, const GLuint *names) {
   epoxy_glDeleteFramebuffers(n, names);
 }
 
+static int int_reads;
 static void checked_get_integerv(GLenum pname, GLint *params) {
+  int_reads++;
   if (pname == GL_MAX_TEXTURE_SIZE && sim_max_2d > 0) {
     *params = sim_max_2d;
     return;

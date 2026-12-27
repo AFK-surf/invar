@@ -177,6 +177,7 @@ int main(void) {
   vm = &a_vm;
   one_thread = 0;
   host_cls = native_cls = mbview_cls = (jclass)&an_object;
+  m_gl_sync_job = (jmethodID)&waits;
   m_request_frame = (jmethodID)&frames_asked;
   m_tell = (jmethodID)&lost_told;
   gl_mesh_prog = gl_mesh_vao = gl_mesh_vbo = gl_mesh_ibo = 800;

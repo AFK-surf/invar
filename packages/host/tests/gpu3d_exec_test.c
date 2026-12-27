@@ -700,6 +700,18 @@ static void test_all_validations_and_lifecycle(void) {
   CHECK(g_live[4] == 1 && ex.rt_len == 1);
   CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 64u * 48u * 4u);
 
+  // Only a pass into the same target makes nothing for it: the same in every part, of the same layer.
+  CHECK(mb_gpu3d_exec_rt_wrapped(&ex, 1, &tgt, MB_GPU3D_FMT_DEPTH32_FLOAT, 1));
+  CHECK(!mb_gpu3d_exec_rt_wrapped(&ex, 2, &tgt, MB_GPU3D_FMT_DEPTH32_FLOAT, 1));
+  CHECK(!mb_gpu3d_exec_rt_wrapped(&ex, 1, &tgt, MB_GPU3D_FMT_NONE, 1));
+  CHECK(!mb_gpu3d_exec_rt_wrapped(&ex, 1, &tgt, MB_GPU3D_FMT_DEPTH32_FLOAT, 4));
+  for (int part = 0; part < 5; part++) {
+    mb_gpu3d_host_texture other = tgt;
+    if (part == 0) other.texture = &g_tex_b;
+    else *(part == 1 ? &other.w : part == 2 ? &other.h : part == 3 ? &other.fmt : &other.levels) += 1;
+    CHECK(!mb_gpu3d_exec_rt_wrapped(&ex, 1, &other, MB_GPU3D_FMT_DEPTH32_FLOAT, 1));
+  }
+
   // Swap backing texture on same layer -> old RT evicted
   int64_t rt_del_before = g_destroyed[4];
   tgt.texture = &g_tex_b;
@@ -710,6 +722,7 @@ static void test_all_validations_and_lifecycle(void) {
   // X12 & X26: invalidate_layer calls rt_destroy and zeros attachment bytes
   mb_gpu3d_exec_invalidate_layer(&ex, 1);
   CHECK(g_live[4] == 0 && ex.rt_len == 0 && mb_gpu3d_exec_rt_mem_bytes(&ex) == 0);
+  CHECK(!mb_gpu3d_exec_rt_wrapped(&ex, 1, &tgt, MB_GPU3D_FMT_DEPTH32_FLOAT, 1));
   CHECK(g_created[4] == g_destroyed[4]);
 
   // Full reset leaves zero live objects across all 5 handle kinds
@@ -3352,6 +3365,23 @@ static void test_jobs_not_to_be_had(void) {
     CHECK(jt_all(1, 4, 1) && jt_n == 0 && jt_kept_n == 0 && g_batch_calls == 1);
     jt_end();
   }
+  // a table with jobs that ends before the GLES3 batches, with rubbish after it, and one that has those as well
+  jt_begin();
+  memset((char *)&jt_api + MB_GPU3D_HOST_API_JOBS_SIZE, 0x5a, sizeof(jt_api) - MB_GPU3D_HOST_API_JOBS_SIZE);
+  jt_api.struct_size = (uint32_t)MB_GPU3D_HOST_API_JOBS_SIZE;
+  CHECK(!mb_gpu3d_api_has_gles3_batch(&jt_api) && jt_start(1, 3) && jt_n == 1 && jt_work() && jt_all(1, 3, 1));
+  jt_api.struct_size = sizeof(jt_api);
+  CHECK(mb_gpu3d_api_has_gles3_batch(&jt_api) && mb_gpu3d_api_has_jobs(&jt_api) && !mb_gpu3d_api_has_gles3_batch(NULL));
+  mb_gpu3d_host_api copy;
+  mb_gpu3d_api_copy_without_jobs(&copy, &jt_api);
+  CHECK(!mb_gpu3d_api_has_gles3_batch(&copy) && !copy.gles3_batch_begin && !copy.gles3_batch_end);
+  for (int gone = 0; gone < 2; gone++) {
+    copy = jt_api;
+    if (gone) copy.gles3_batch_end = NULL;
+    else copy.gles3_batch_begin = NULL;
+    CHECK(!mb_gpu3d_api_has_gles3_batch(&copy) && mb_gpu3d_api_has_jobs(&copy));
+  }
+  jt_end();
   // what is no batch
   jt_begin();
   int32_t id = 1, zero = 0;

@@ -434,7 +434,7 @@ public final class FrameMailTest {
         final long[] elapsedMs = {-1L};
         Thread waiter = new Thread(() -> {
             long t0 = System.nanoTime();
-            m.awaitFresh(5000);
+            m.awaitFresh(5000, () -> fail("nothing asked"));
             elapsedMs[0] = (System.nanoTime() - t0) / 1_000_000L;
         });
         waiter.start();
@@ -454,7 +454,7 @@ public final class FrameMailTest {
 
         // While cancelled (surfaceDestroyed / onPause), awaitFresh returns immediately without sleeping.
         long t1 = System.nanoTime();
-        m.awaitFresh(1000);
+        m.awaitFresh(1000, () -> fail("nothing asked"));
         long immediateMs = (System.nanoTime() - t1) / 1_000_000L;
         check(immediateMs < 100, "cancelled awaitFresh returned immediately: " + immediateMs + "ms");
 
@@ -467,7 +467,7 @@ public final class FrameMailTest {
         final long[] elapsed2 = {-1L};
         Thread waiter2 = new Thread(() -> {
             long t0 = System.nanoTime();
-            m.awaitFresh(2000);
+            m.awaitFresh(2000, () -> fail("nothing asked"));
             elapsed2[0] = (System.nanoTime() - t0) / 1_000_000L;
             synchronized (m) {
                 wokeAfterHandOver[0] = handedOver[0];
@@ -724,7 +724,7 @@ public final class FrameMailTest {
         int rc = coord.submit(() -> true, 50L, r -> { queued.set(r); return true; },
                 () -> { fail("timed-out glSync must not run"); return true; },
                 skipped::incrementAndGet, null, null, null);
-        check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "glSync timed out before GL drained");
+        check(rc == GlSyncCoordinator.TIMED_OUT, "glSync timed out before GL drained");
         queued.get().run();
         check(skipped.get() == 1, "skip ran on cancelled glSync");
         // Recovery path mirrors MBView.glSyncJob: runForRead(t) then MBText.upload(t.glyphs).
@@ -815,7 +815,7 @@ public final class FrameMailTest {
                     () -> { fail("must not run after pre-abort"); return true; },
                     skipped::incrementAndGet, undone::incrementAndGet,
                     committed::incrementAndGet, afterRuns::incrementAndGet);
-            check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "pre-abort wakes waiter");
+            check(rc == GlSyncCoordinator.ABORTED, "pre-abort wakes waiter");
         });
         preAbortWaiter.start();
         while (queued.get() == null) Thread.yield();
@@ -834,7 +834,7 @@ public final class FrameMailTest {
                 skipped::incrementAndGet, undone::incrementAndGet,
                 committed::incrementAndGet, afterRuns::incrementAndGet);
         long timeoutMs = (System.nanoTime() - t0) / 1_000_000L;
-        check(timeoutRc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && timeoutMs < 1000L, "unstarted job times out");
+        check(timeoutRc == GlSyncCoordinator.TIMED_OUT && timeoutMs < 1000L, "unstarted job times out");
         // Simulate GL thread exiting without running queued runnable -> discardUnstarted releases once.
         coord.discardUnstarted();
         coord.discardUnstarted();
@@ -888,7 +888,7 @@ public final class FrameMailTest {
             aborter.join(1000L);
             check(!aborter.isAlive(), "abortAll returned immediately without waiting on GL work");
             waiter.join(1000L);
-            check(!waiter.isAlive() && result.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+            check(!waiter.isAlive() && result.get() == GlSyncCoordinator.ABORTED,
                     "waiter returned immediately while GL task still blocked");
             check(glDone.getCount() == 1, "GL task still blocked when abort and waiter already returned");
             release.countDown();
@@ -936,7 +936,7 @@ public final class FrameMailTest {
             check(!aborter2.isAlive(), "concurrent abortAll did not block");
             wA.join(1000L);
             wB.join(1000L);
-            check(rcA.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && rcB.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+            check(rcA.get() == GlSyncCoordinator.ABORTED && rcB.get() == GlSyncCoordinator.ABORTED,
                     "both concurrent waiters aborted immediately");
             releaseBoth.countDown();
             glA.get().join(2000L);
@@ -1192,6 +1192,133 @@ public final class FrameMailTest {
     }
 
     /**
+     * What is asked while the GL thread is in a long frame waits for its end: only a GL thread that no longer goes on
+     * is given up. The clock is the test's, read by the waiting thread: at each look past the next time the wait is
+     * said, so nothing here sleeps; the GL thread is played as it is said.
+     */
+    static void glSyncOutlastsLongFrame() {
+        final long[] looks = {0L, 2L, 5L, 17L, 31L};
+        final int never = 4, paused = 5;
+        for (int way = 1; way <= paused; way++) {
+            final int end = way;
+            final int[] look = {0}, said = {0}, ran = {0}, skipped = {0};
+            final Runnable[] queued = {null};
+            final GlSyncCoordinator[] coord = {null};
+            coord[0] = new GlSyncCoordinator(() -> {
+                said[0]++;
+                if (end == paused && said[0] == 2) coord[0].abortAll();
+                else if (said[0] == end) queued[0].run();
+            });
+            int rc = coord[0].submit(() -> true, GlSyncCoordinator.BEGIN_MS, () -> looks[look[0]++] * 1_000_000_000L,
+                    r -> { queued[0] = r; return true; }, () -> { ran[0]++; return true; },
+                    () -> skipped[0]++, null, null, null);
+            String at = end == paused ? "paused at 5 s" : end == never ? "never" : "at " + looks[end] + " s";
+            boolean done = end < never;
+            check(rc == (done ? GlSyncCoordinator.COMPLETED : end == never ? GlSyncCoordinator.TIMED_OUT
+                    : GlSyncCoordinator.ABORTED), "the GL thread takes it up " + at + ": " + rc);
+            check(look[0] == (end == paused ? 3 : end + 1), at + ", no look after that: " + look[0]);
+            queued[0].run();
+            check(ran[0] == (done ? 1 : 0) && skipped[0] == (done ? 0 : 1), at + ": done or let go, once: " + ran[0]
+                    + " " + skipped[0]);
+        }
+    }
+
+    /**
+     * A call said not to be queued is never done nor let go of after: its caller frees what it is made of. One that the
+     * GL thread took up, or the view's end let go of, before its queuing failed is waited for as any.
+     */
+    static void glSyncNotQueued() {
+        final int[] ran = {0}, skipped = {0}, committed = {0}, undone = {0};
+        final Runnable[] queued = {null};
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+        final List<GlSyncCoordinator.Enqueuer> ways = Arrays.asList(
+                r -> { queued[0] = r; return false; },
+                r -> { queued[0] = r; throw new IllegalStateException("no GL thread"); },
+                r -> { queued[0] = r; throw new OutOfMemoryError("test"); },
+                r -> { coord.abortAll(); queued[0] = r; return false; },
+                r -> { coord.runUnstarted(() -> {}); throw new IllegalStateException("begun before"); },
+                r -> { coord.discardUnstarted(); return false; });
+        for (int i = 0; i < ways.size(); i++) {
+            ran[0] = skipped[0] = committed[0] = undone[0] = 0;
+            int rc = coord.submit(() -> true, GlSyncCoordinator.BEGIN_MS, ways.get(i), () -> { ran[0]++; return true; },
+                    () -> skipped[0]++, () -> undone[0]++, () -> committed[0]++, null);
+            int want = i < 4 ? GlSyncCoordinator.NOT_ENQUEUED : i == 4 ? GlSyncCoordinator.COMPLETED
+                    : GlSyncCoordinator.ABORTED;
+            coord.runUnstarted(() -> {});
+            coord.discardUnstarted();
+            if (queued[0] != null) queued[0].run();
+            queued[0] = null;
+            check(rc == want && ran[0] == (i == 4 ? 1 : 0) && committed[0] == ran[0] && undone[0] == 0
+                    && skipped[0] == (i == 5 ? 1 : 0),
+                    "way " + i + ": " + rc + ", done " + ran[0] + ", let go " + skipped[0]);
+        }
+    }
+
+    /**
+     * The GL thread waiting for the app's frame does what the app's thread asks of it before it makes that frame,
+     * instead of both waiting till the time is up: in its order, once, its own queue then finding it done.
+     */
+    static void freshFrameWaitDoesWhatIsAsked() {
+        final List<String> log = java.util.Collections.synchronizedList(new ArrayList<>());
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+        // (GLSurfaceView's queue, taken between two frames alone)
+        final List<Runnable> queue = java.util.Collections.synchronizedList(new ArrayList<>());
+        final Thread gl = Thread.currentThread();
+        // The first drain may also take a second request that arrives while it runs. Issue the second only
+        // after that drain returns, so this test requires a second wake during the same wait for a frame.
+        final java.util.concurrent.CountDownLatch firstDrained = new java.util.concurrent.CountDownLatch(1);
+        Thread app = new Thread(() -> {
+            for (String what : Arrays.asList("shader", "read back")) {
+                m.task(() -> log.add("before the " + what));
+                int rc = coord.submit(() -> true, GlSyncCoordinator.BEGIN_MS, r -> {
+                    queue.add(r);
+                    m.glAsked();
+                    return true;
+                }, () -> log.add(Thread.currentThread() == gl ? what : what + " on another thread"),
+                        null, null, null, null);
+                if (rc != GlSyncCoordinator.COMPLETED) log.add("lost the " + what);
+                try {
+                    firstDrained.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            frame(m, n, 1, "a");
+        });
+        app.setDaemon(true);
+        app.start();
+        final int[] done = {0};
+        m.awaitFresh(10_000, () -> {
+            done[0]++;
+            coord.runUnstarted(() -> m.runTasks(m.pendingSeqNow()));
+            firstDrained.countDown();
+        });
+        check(m.pending() && done[0] == 2, "the app's frame came, looked at as it is asked alone: " + done[0]);
+        for (Runnable r : queue.toArray(new Runnable[0])) r.run();
+        check(log.equals(Arrays.asList("before the shader", "shader", "before the read back", "read back")),
+                "each done once, in order: " + log);
+
+        // Asked before the GL thread came to wait: done as well. Not where the frame is there already.
+        done[0] = 0;
+        m.take();
+        m.glAsked();
+        m.awaitFresh(10_000, () -> { done[0]++; frame(m, n, 2, "b"); });
+        m.glAsked();
+        m.awaitFresh(10_000, () -> done[0]++);
+        check(done[0] == 1 && m.pending(), "asked before: " + done[0]);
+
+        // The view paused as it is done: no more waiting.
+        m.take();
+        final boolean[] cancelled = {false};
+        m.awaitFresh(10_000, () -> { cancelled[0] = true; m.cancelWait(); });
+        check(cancelled[0] && !m.pending(), "paused meanwhile");
+    }
+
+    /**
      * Non-window glSync (kinds != 1) must not consume pendingSeq, set redrawOwed, or hide dropped frames;
      * queued glyphs are still drained once in order. Window readback (kind == 1) still uses takeForSync().
      */
@@ -1369,6 +1496,9 @@ public final class FrameMailTest {
         threeDBacklogRaceNoLostWakeup();
         threeDBacklogPauseResumeAndClear();
         glSyncWaitsSaid();
+        glSyncOutlastsLongFrame();
+        glSyncNotQueued();
+        freshFrameWaitDoesWhatIsAsked();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);

@@ -601,7 +601,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /**
      * How long the next frame drawn waits for one the app makes (ms; 0: none): the first a surface shows, and one at a
      * new size, are the app's made for it, not the frame kept (none yet, or at the old size) drawn again. A while at
-     * most: the app's thread may be busy (a long first frame), or wait on this thread itself (glSync).
+     * most: the app's thread may be busy (a long first frame).
      */
     private final java.util.concurrent.atomic.AtomicInteger fresh = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -1263,7 +1263,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             Native.trim();
         }
         presentPoll();
-        mail.awaitFresh(fresh.getAndSet(0));
+        mail.awaitFresh(fresh.getAndSet(0), MBView::glSyncDue);
         long d0 = System.nanoTime();
         long cpu0 = android.os.Debug.threadCpuTimeNanos();
         boolean pacedAtStart = pacer.isPacedActive();
@@ -1375,12 +1375,18 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         glSyncCoord.abortAll();
     }
 
+    /** What the app's thread waits for of the GL thread (glSyncJob) done ahead of the queue, which finds it done. */
+    private static void glSyncDue() {
+        glSyncCoord.runUnstarted(MBView::glTasksDue);
+    }
+
     /**
      * What the app's thread waits for of the GL context (android_host.c gl_sync: readbacks and queries): executed on
      * the GL thread with an owned native job handle so timeout/pause can return immediately without aliasing caller
-     * memory. Returns {@link GlSyncCoordinator#NOT_ENQUEUED} (0) if not queued (caller drops both refs),
-     * {@link GlSyncCoordinator#COMPLETED} (1) if completed, or {@link GlSyncCoordinator#ABORTED_OR_TIMED_OUT} (2) if
-     * aborted or timed out after enqueue (caller cancels and drops its ref; GL task frees on completion).
+     * memory. Returns {@link GlSyncCoordinator#NOT_ENQUEUED} (0) if not queued (caller drops both refs; as it does
+     * where this throws, which is only ever before it is), {@link GlSyncCoordinator#COMPLETED} (1) if completed, or
+     * {@link GlSyncCoordinator#ABORTED} (2) or {@link GlSyncCoordinator#TIMED_OUT} (3) after enqueue (caller cancels
+     * and drops its ref; GL task frees on completion).
      */
     static int glSyncJob(final long job, final int kind) {
         final MBView v = Host.view;
@@ -1402,9 +1408,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         };
         int rc = glSyncCoord.submit(
                 () -> v.glAlive && !v.paused,
-                2_000L,
+                GlSyncCoordinator.BEGIN_MS,
                 r -> {
                     v.queueEvent(r);
+                    mail.glAsked();
                     return true;
                 },
                 () -> {

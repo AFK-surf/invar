@@ -42,6 +42,7 @@
 #include "layer_op_queue.h"
 #include "android_glsync_job.h"
 #include "android_corners.h"
+#include "android_frame_times.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
 #include "key_physical.h"  // the keys as the keyboard has them, for a key catcher that asks
@@ -68,8 +69,10 @@ static struct {
 } cb;
 
 static JavaVM *vm;
-static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls;
+static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls,
+    mbview_cls;
 static jmethodID m_tell;
+static jmethodID m_gl_sync_job;
 static jmethodID m_bbox, m_bbox_detached;
 static jmethodID m_reduce_motion, m_increase_contrast;
 static jmethodID m_text_menu;
@@ -155,6 +158,15 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   host_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Host"));
   native_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Native"));
   m_tell = (*env)->GetStaticMethodID(env, native_cls, "tell", "(III)V");
+  // (here, as the rest are, not as gl_sync first needs it: it may be any thread's, two at once, or one whose class
+  // loader does not know the app's classes)
+  jclass view = (*env)->FindClass(env, "dev/invar/MBView");
+  if (view) {
+    mbview_cls = (*env)->NewGlobalRef(env, view);
+    m_gl_sync_job = (*env)->GetStaticMethodID(env, view, "glSyncJob", "(JI)I");
+    (*env)->DeleteLocalRef(env, view);
+  }
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   text_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/MBText"));
   images_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Images"));
   m_request_frame = (*env)->GetStaticMethodID(env, host_cls, "requestFrame", "()V");
@@ -1056,6 +1068,9 @@ static int32_t run_layer_2d_write(const MBLayerOp *op) {
 }
 
 static void push_lost_layer(int32_t **ids, size_t *n, size_t *cap, int32_t id) {
+  for (size_t i = 0; i < *n; ++i) {
+    if ((*ids)[i] == id) return;
+  }
   if (*n == *cap) {
     size_t nc = *cap ? *cap * 2 : 8;
     int32_t *g = (int32_t *)realloc(*ids, nc * sizeof *g);
@@ -1066,21 +1081,69 @@ static void push_lost_layer(int32_t **ids, size_t *n, size_t *cap, int32_t id) {
   (*ids)[(*n)++] = id;
 }
 
+// (GL thread) one drain of the queue: what its ops have to tell, told once all have run
+typedef struct {
+  int ok;  // 0: a layer is without what was to be drawn into it
+  MBG3dFailEvt *evts;
+  size_t evts_n, evts_cap;
+  int32_t *lost;
+  size_t lost_n, lost_cap;
+  size_t batch;  // the first op of the batch that is open (gles_gpu3d.h gl3d_batch_begin)
+} MBLayerDrain;
+
+static void drain_tell(MBLayerDrain *d, MBG3dFailEvt ev) {
+  if (d->evts_n == d->evts_cap) {
+    size_t nc = d->evts_cap ? d->evts_cap * 2 : 16;
+    MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(d->evts, nc * sizeof *g);
+    if (!g) return;
+    d->evts = g;
+    d->evts_cap = nc;
+  }
+  d->evts[d->evts_n++] = ev;
+}
+
+static void drain_lost(MBLayerDrain *d, int32_t id) {
+  d->ok = 0;
+  push_lost_layer(&d->lost, &d->lost_n, &d->lost_cap, id);
+}
+
+static void drain_3d_failed(MBLayerDrain *d, const MBLayerOp *op) {
+  if (op->kind == MB_LAYER_OP_G3_PASS) {
+    drain_lost(d, op->id);
+    return;
+  }
+  uint8_t rk = (op->kind == MB_LAYER_OP_G3_BUFFER || op->kind == MB_LAYER_OP_G3_UPDATE) ? MB_GPU3D_RES_BUFFER
+               : op->kind == MB_LAYER_OP_G3_SAMPLER ? MB_GPU3D_RES_SAMPLER
+               : MB_GPU3D_RES_TEXTURE;
+  drain_tell(d, (MBG3dFailEvt){.op = 0, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen});
+}
+
+// Before anything but the batch's own passes and writes runs on the context: the batch ended, if one is open, with
+// the ops up to `to` in it. Of one that failed nothing says which op it was, so each is told as failed.
+static void drain_batch_end(MBLayerDrain *d, const MBLayerOp *ops, size_t to) {
+  if (!gl3d_batch_end()) {
+    for (size_t i = d->batch; i < to; ++i) {
+      if (ops[i].kind == MB_LAYER_OP_G3_PASS) gl3d_batch_lost_layer(ops[i].id);
+      drain_3d_failed(d, &ops[i]);
+    }
+  }
+  d->batch = to + 1;
+}
+
 enum layer_drain { LAYERS_FRAME, LAYERS_REJECTED, LAYERS_OTHER };
 static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain mode) {
   MBLayerOp *ops;
   size_t n = 0, batch_cap = 0;
   pthread_mutex_lock(&layer_op_mu);
-  int ok = mb_layer_op_take_up_to_cap(&layer_ops, max_seq, &ops, &n, &batch_cap);
+  MBLayerDrain d = {.ok = mb_layer_op_take_up_to_cap(&layer_ops, max_seq, &ops, &n, &batch_cap)};
   pthread_mutex_unlock(&layer_op_mu);
-  MBG3dFailEvt *fevts = NULL;
-  size_t fevts_n = 0, fevts_cap = 0;
-  int32_t *lost_layers = NULL;
-  size_t lost_n = 0, lost_cap = 0;
   int has_3d_fail = 0;
   int has_pipe_done = 0;
+  // A prior drain lost the context and already reported its failed ops. Retry the close before using GL again.
+  if (!gl3d_batch_end()) d.ok = 0;
   for (size_t i = 0; i < n; ++i) {
     MBLayerOp *op = &ops[i];
+    if (!mb_layer_op_is_3d(op->kind)) drain_batch_end(&d, ops, i);
     if (op->kind == MB_LAYER_OP_DESTROY) {
       gl_layer_destroy(op->id);
       continue;
@@ -1092,8 +1155,7 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain
     if (mb_layer_op_is_2d_write(op->kind)) {
       if (!run_layer_2d_write(op)) {
         op->failed = 1;
-        ok = 0;
-        push_lost_layer(&lost_layers, &lost_n, &lost_cap, op->id);
+        drain_lost(&d, op->id);
       }
       continue;
     }
@@ -1127,93 +1189,49 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain
       } else if (op->g3.data_bytes) {
         req.data = op->payload;
       }
-      int r = gl3d_run(&req);
+      int more = i + 1 < n && (ops[i + 1].kind == MB_LAYER_OP_G3_PASS || ops[i + 1].kind == MB_LAYER_OP_G3_UPDATE);
+      if (!gl3d_batch_open) d.batch = i;
+      int r = gl3d_run_queued(&req, more);
+      if (r < 0) {
+        drain_batch_end(&d, ops, i);
+        r = gl3d_run(&req);
+      }
       if (op->kind == MB_LAYER_OP_G3_RESET) {
-        MBG3dFailEvt ev = {.op = 2};
-        if (fevts_n == fevts_cap) {
-          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-          if (g) { fevts = g; fevts_cap = nc; }
-        }
-        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+        drain_tell(&d, (MBG3dFailEvt){.op = 2});
       } else if (op->kind == MB_LAYER_OP_G3_DROP_PIPE) {
-        MBG3dFailEvt ev = {.op = 4, .id = op->id, .ctx_gen = op->ctx_gen};
-        if (fevts_n == fevts_cap) {
-          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-          if (g) { fevts = g; fevts_cap = nc; }
-        }
-        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+        drain_tell(&d, (MBG3dFailEvt){.op = 4, .id = op->id, .ctx_gen = op->ctx_gen});
       } else if (mb_layer_op_is_g3d_drop_or_reset(op->kind)) {
         uint8_t rk = op->kind == MB_LAYER_OP_G3_DROP_BUFFER ? MB_GPU3D_RES_BUFFER
                      : op->kind == MB_LAYER_OP_G3_DROP_SAMPLER ? MB_GPU3D_RES_SAMPLER
                      : MB_GPU3D_RES_TEXTURE;
-        MBG3dFailEvt ev = {.op = 1, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen};
-        if (fevts_n == fevts_cap) {
-          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-          if (g) { fevts = g; fevts_cap = nc; }
-        }
-        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+        drain_tell(&d, (MBG3dFailEvt){.op = 1, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen});
       } else if (op->kind == MB_LAYER_OP_G3_PIPE) {
         // Pipelines report exclusively via pipeline_status (-1 failed, 1 ready), never by that event.
-        MBG3dFailEvt ev = {.op = 3, .status = r ? 1 : -1, .id = op->id, .ctx_gen = op->ctx_gen};
-        if (fevts_n == fevts_cap) {
-          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-          if (g) { fevts = g; fevts_cap = nc; }
-        }
-        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+        drain_tell(&d, (MBG3dFailEvt){.op = 3, .status = r ? 1 : -1, .id = op->id, .ctx_gen = op->ctx_gen});
       } else if (op->kind == MB_LAYER_OP_G3_BATCH) {
-        int cnt = req.w;
-        int8_t pst = r ? 1 : -1;
-        for (int k = 0; k < cnt; ++k) {
-          int32_t pid = req.ids ? req.ids[k] : 0;
-          if (pid <= 0) continue;
-          if (fevts_n == fevts_cap) {
-            size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-            MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-            if (g) { fevts = g; fevts_cap = nc; }
-            else break;
-          }
-          fevts[fevts_n++] = (MBG3dFailEvt){.op = 3, .status = pst, .id = pid, .ctx_gen = op->ctx_gen};
+        for (int k = 0; req.ids && k < req.w; ++k) {
+          if (req.ids[k] <= 0) continue;
+          drain_tell(&d, (MBG3dFailEvt){.op = 3, .status = r ? 1 : -1, .id = req.ids[k], .ctx_gen = op->ctx_gen});
         }
       } else if (!r) {
-        if (op->kind == MB_LAYER_OP_G3_PASS) {
-          ok = 0;
-          push_lost_layer(&lost_layers, &lost_n, &lost_cap, op->id);
-        } else {
-          uint8_t rk = (op->kind == MB_LAYER_OP_G3_BUFFER || op->kind == MB_LAYER_OP_G3_UPDATE)
-                           ? MB_GPU3D_RES_BUFFER
-                       : op->kind == MB_LAYER_OP_G3_SAMPLER ? MB_GPU3D_RES_SAMPLER
-                       : MB_GPU3D_RES_TEXTURE;
-          if (fevts_n == fevts_cap) {
-            size_t nc = fevts_cap ? fevts_cap * 2 : 16;
-            MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
-            if (g) { fevts = g; fevts_cap = nc; }
-          }
-          if (fevts_n < fevts_cap) {
-            fevts[fevts_n++] = (MBG3dFailEvt){.op = 0, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen};
-          }
-        }
+        drain_3d_failed(&d, op);
       }
       continue;
     }
     // Layers using the frame's instances have the same atlas coordinates as the window.
     if (mode == LAYERS_REJECTED) {
-      size_t k = 0;
-      while (k < dropped_n && dropped_layers[k] != op->id) k++;
-      if (k == dropped_n) push_lost_layer(&dropped_layers, &dropped_n, &dropped_cap, op->id);
-      ok = 0;
+      push_lost_layer(&dropped_layers, &dropped_n, &dropped_cap, op->id);
+      d.ok = 0;
     } else if (!gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) || encode_missing) {
-      ok = 0;
+      d.ok = 0;
     }
   }
+  drain_batch_end(&d, ops, n);
   pthread_mutex_lock(&layer_op_mu);
   uint64_t cur_gen = layer_ops.ctx_gen;
-  if (fevts_n) {
-    for (size_t i = 0; i < fevts_n; ++i) {
-      MBG3dFailEvt *ev = &fevts[i];
+  if (d.evts_n) {
+    for (size_t i = 0; i < d.evts_n; ++i) {
+      MBG3dFailEvt *ev = &d.evts[i];
       if (ev->op == 2) {
         mb_gpu3d_fail_clear(&gpu3d_fails);
       } else if (ev->op == 1) {
@@ -1239,13 +1257,13 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain
   }
   mb_layer_op_free_batch_q(&layer_ops, ops, n, batch_cap);
   pthread_mutex_unlock(&layer_op_mu);
-  free(fevts);
+  free(d.evts);
   // fm_keep skips the flip when the first layer is still waiting to be created.
   if (!kept_layer_uvs_flipped && gl_layers_n > 0 && fbuf && kept_count > 0 && (kept_scan_flags & MB_SCAN_POS_TEX)) {
     flip_layer_uvs(fbuf, kept_count);
     kept_layer_uvs_flipped = 1;
   }
-  if (!ok) {
+  if (!d.ok) {
     encode_missing = 1;
     surface_forget();
   }
@@ -1256,8 +1274,8 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain
     if (has_3d_fail) {
       (*env)->CallStaticVoidMethod(env, native_cls, m_tell, MB_OUTSIDE_GPU3D_FAILED, 0, 0);
     }
-    for (size_t i = 0; i < lost_n; ++i) {
-      (*env)->CallStaticVoidMethod(env, native_cls, m_tell, MB_OUTSIDE_LAYER_LOST, lost_layers[i], 0);
+    for (size_t i = 0; i < d.lost_n; ++i) {
+      (*env)->CallStaticVoidMethod(env, native_cls, m_tell, MB_OUTSIDE_LAYER_LOST, d.lost[i], 0);
     }
     if (mode == LAYERS_FRAME) {
       for (size_t i = 0; i < dropped_n; ++i) {
@@ -1266,8 +1284,8 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, enum layer_drain
       dropped_n = 0;
     }
   }
-  free(lost_layers);
-  return ok;
+  free(d.lost);
+  return d.ok;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
@@ -1953,8 +1971,6 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint 
 // What the app's thread asks of the GL context and waits for (a read back or query), done there (Native.glSyncJob,
 // from MBView.glSyncJob: the frame pending taken first, as the one presented last) with owned per-call input/output
 // buffers so an aborted or timed-out waiter never aliases the GL thread, or inline with both on one thread.
-static jclass mbview_cls;
-static jmethodID m_gl_sync_job;
 static int32_t image_pixels_gl(int32_t id, int w, int h, moonbit_bytes_t out);
 
 typedef struct {
@@ -2301,6 +2317,25 @@ int32_t mb_host_gl_sync_took(double *out) {
   return 0;
 }
 
+// What MBView.glSyncJob answers (GlSyncCoordinator's).
+enum { GL_SYNC_REFUSED = 0, GL_SYNC_DONE = 1, GL_SYNC_ABORTED = 2, GL_SYNC_TIMED_OUT = 3 };
+
+// A call that ends with nothing for its caller (0, as one that failed on the GL thread) said to the system's log with
+// why, or what it was for (a layer's pixels, a shader) is missing with no trace. An app in the background may go on
+// asking with no surface to draw on: of those refused in a row the first alone is said.
+static void gl_sync_note(int kind, int id, int status, const char *why, int64_t t0) {
+  static atomic_int refused;
+  int was = atomic_exchange_explicit(&refused, status == GL_SYNC_REFUSED, memory_order_relaxed);
+  if (status == GL_SYNC_DONE || (was && status == GL_SYNC_REFUSED)) return;
+  if (!why) {
+    why = status == GL_SYNC_REFUSED     ? "not queued: the view is paused or has no surface"
+          : status == GL_SYNC_TIMED_OUT ? "given up: the GL thread did not take it up"
+                                        : "given up: the view paused or lost its surface";
+  }
+  LOG("gl_sync lost: kind=%d (%s) id=%d ms=%.2f %s", kind, mb_glsync_kind_name(kind), id,
+      (double)(android_monotonic_ns() - t0) / 1e6, why);
+}
+
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out) {
   int64_t t0 = android_monotonic_ns();
@@ -2314,40 +2349,38 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
     MBGlSyncJob *job = gl_sync_build_job(kind, id, in, count, r, g, b, scale, x, y, w, h, out);
     if (!job) return 0;
     JNIEnv *env = env_();
-    if (!mbview_cls) {
-      jclass v = (*env)->FindClass(env, "dev/invar/MBView");
-      mbview_cls = (*env)->NewGlobalRef(env, v);
-      (*env)->DeleteLocalRef(env, v);
-      m_gl_sync_job = (*env)->GetStaticMethodID(env, mbview_cls, "glSyncJob", "(JI)I");
+    jint status = GL_SYNC_REFUSED;
+    const char *why = NULL;
+    if (!env || !mbview_cls || !m_gl_sync_job) {
+      why = env ? "not queued: no MBView.glSyncJob" : "not queued: not a thread of Java's";
+    } else {
+      mb_glsync_wait_begin(&gl_sync_wait, job, t0);
+      uint64_t wait = job->wait;
+      status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job, (jint)kind);
+      mb_glsync_wait_end(&gl_sync_wait, wait);
+      if ((*env)->ExceptionCheck(env)) {
+        // (it throws nothing once the job is queued: GlSyncCoordinator.submit)
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        status = GL_SYNC_REFUSED;
+        why = "not queued: MBView.glSyncJob threw";
+      }
     }
-    mb_glsync_wait_begin(&gl_sync_wait, job, t0);
-    uint64_t wait = job->wait;
-    jint status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job, (jint)kind);
-    mb_glsync_wait_end(&gl_sync_wait, wait);
     // (this thread still holds its own reference here, whatever became of the job)
     began = atomic_load_explicit(&job->began_ns, memory_order_acquire);
-    if ((*env)->ExceptionCheck(env)) {
-      (*env)->ExceptionClear(env);
-      status = 0;
-    }
-    if (status == 1) {
+    if (status == GL_SYNC_DONE) {
       gl_sync_last_started = mb_glsync_job_started(job);
       res = job->result;
       gl_sync_copy_out(job, out);
-      mb_glsync_job_release(job);
-    } else if (status == 0) {
-      // Not enqueued (paused/no surface): caller owns both refs.
-      (void)mb_glsync_job_try_cancel(job);
-      mb_glsync_job_release(job);
-      mb_glsync_job_release(job);
-      res = 0;
     } else {
-      // Aborted or timed out after enqueue: single CAS PENDING -> CANCELLED decides ownership.
+      // Single CAS PENDING -> CANCELLED: what the GL thread has not started by now it never does.
       (void)mb_glsync_job_try_cancel(job);
       gl_sync_last_started = mb_glsync_job_started(job);
-      mb_glsync_job_release(job);
-      res = 0;
+      // Never queued: the GL thread's reference is this one's to drop too.
+      if (status == GL_SYNC_REFUSED) mb_glsync_job_release(job);
     }
+    mb_glsync_job_release(job);
+    gl_sync_note(kind, id, status, why, t0);
   }
   int64_t elapsed_ns = android_monotonic_ns() - t0;
   if (elapsed_ns > 4000000LL) {
@@ -3575,54 +3608,39 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
   return r;
 }
 
-// Input to the screen measured (Latency.java): the frame the next swap presents, and what the system says of it
-// (EGL_ANDROID_get_frame_timestamps: when the GPU finished it, when the compositor latched it, composited it, and when
-// the display showed it, CLOCK_MONOTONIC's ns as System.nanoTime's; -1 none, -2 not yet). EGL is GLSurfaceView's,
-// in the process already: its calls looked up there, nothing linked for them. A frame with no id says why: -2 no EGL,
-// -3 no such extension, -4 the surface keeps no timestamps, -5 the system gave no id.
-typedef unsigned long long lat_u64;
-static unsigned (*lat_next_id)(void *, void *, lat_u64 *);
-static unsigned (*lat_times)(void *, void *, lat_u64, int, const int *, long long *);
-static void *(*lat_display)(void);
-static void *(*lat_surface)(int);
-static unsigned (*lat_attrib)(void *, void *, int, int);
-static unsigned (*lat_query)(void *, void *, int, int *);
+// Input to the screen measured (Latency.java), and what the screen did with each frame (PresentTracker.java): the frame
+// the next swap presents, and what the system says of it (android_frame_times.h). EGL is GLSurfaceView's, in the
+// process already: its calls looked up there, nothing linked for them. A frame with no id says why: -2 no EGL, -3 no
+// such extension, -4 the surface keeps no timestamps, -5 the system gave no id.
+static MBFrameTimes frame_times = {.n = -1};
 
 JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c) {
-  if (!lat_next_id) {
+  MBFrameTimes *f = &frame_times;
+  if (!f->next_id) {
     void *egl = dlopen("libEGL.so", RTLD_NOW);
     if (!egl) return -2;
     void *(*proc)(const char *) = (void *(*)(const char *))dlsym(egl, "eglGetProcAddress");
-    lat_display = (void *(*)(void))dlsym(egl, "eglGetCurrentDisplay");
-    lat_surface = (void *(*)(int))dlsym(egl, "eglGetCurrentSurface");
-    lat_attrib = (unsigned (*)(void *, void *, int, int))dlsym(egl, "eglSurfaceAttrib");
-    lat_query = (unsigned (*)(void *, void *, int, int *))dlsym(egl, "eglQuerySurface");
-    if (!proc || !lat_display || !lat_surface || !lat_attrib || !lat_query) return -2;
-    lat_times = (unsigned (*)(void *, void *, lat_u64, int, const int *, long long *))proc("eglGetFrameTimestampsANDROID");
-    lat_next_id = (unsigned (*)(void *, void *, lat_u64 *))proc("eglGetNextFrameIdANDROID");
-    if (!lat_times || !lat_next_id) {
-      lat_next_id = NULL;
+    f->display = (void *(*)(void))dlsym(egl, "eglGetCurrentDisplay");
+    f->surface = (void *(*)(int))dlsym(egl, "eglGetCurrentSurface");
+    f->attrib = (unsigned (*)(void *, void *, int, int))dlsym(egl, "eglSurfaceAttrib");
+    f->query = (unsigned (*)(void *, void *, int, int *))dlsym(egl, "eglQuerySurface");
+    if (!proc || !f->display || !f->surface || !f->attrib || !f->query) return -2;
+    f->times = (unsigned (*)(void *, void *, unsigned long long, int, const int *, long long *))proc(
+        "eglGetFrameTimestampsANDROID");
+    f->supported = (unsigned (*)(void *, void *, int))proc("eglGetFrameTimestampSupportedANDROID");
+    f->next_id = (unsigned (*)(void *, void *, unsigned long long *))proc("eglGetNextFrameIdANDROID");
+    if (!f->times || !f->supported || !f->next_id) {
+      f->next_id = NULL;
       return -3;
     }
   }
-  void *d = lat_display(), *s = lat_surface(0x3059 /* EGL_DRAW */);
-  // (EGL_TIMESTAMPS_ANDROID: kept for the surface's frames from now on. Asked of the surface itself each time, never
-  // remembered by its address: one made anew as the app comes back may have the address of the one gone, and would be
-  // left untimed)
-  int kept = 0;
-  if (!lat_query(d, s, 0x3430, &kept) || !kept) {
-    if (!lat_attrib(d, s, 0x3430, 1)) return -4;
-  }
-  lat_u64 id;
-  return lat_next_id(d, s, &id) ? (jlong)id : -5;
+  return mb_frame_times_next(f);
 }
 
 JNIEXPORT jint JNICALL Java_dev_invar_Native_latencyTimes(JNIEnv *env, jclass c, jlong id, jlongArray out) {
-  // rendering complete, composition latch, first composition start, display present
-  static const int names[] = {0x3435, 0x3436, 0x3437, 0x343A};
-  long long v[4];
-  if (!lat_times || !lat_times(lat_display(), lat_surface(0x3059), (lat_u64)id, 4, names, v)) return 0;
-  (*env)->SetLongArrayRegion(env, out, 0, 4, (const jlong *)v);
+  long long v[MB_FRAME_TIMES];
+  if (!mb_frame_times_read(&frame_times, (unsigned long long)id, v)) return 0;
+  (*env)->SetLongArrayRegion(env, out, 0, MB_FRAME_TIMES, (const jlong *)v);
   return 1;
 }
 

@@ -201,6 +201,6 @@ public final class Native {
     static native int awaiting();
     /** The frame the next swap presents (GL thread), its timestamps kept from now on; -1 where the system says none. */
     static native long latencyFrame();
-    /** What the system says of frame `id` (Latency): its GPU done, latched, composited, shown (ns); false: nothing. */
+    /** What the system says of frame `id` (PresentTracker.Times): GPU done, latched, composited, shown; 0: nothing. */
     static native int latencyTimes(long id, long[] out);
 }
