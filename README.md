@@ -1,8 +1,8 @@
 # Invar
 
-Invar 是一个纯 Pion 编写的「细粒度 Signals + 保留模式纯节点树」跨端 GPU UI 框架：**零 MoonBit 运行时依赖、零 DOM 控件**，直接驱动六端原生/Web GPU 宿主渲染与排版。
+Invar 是一个纯 Pion 编写的「细粒度 Signals + 保留模式纯节点树」跨端 GPU UI 框架：**纯 Pion 原生运行时、零 DOM 控件**，直接驱动六端原生/Web GPU 宿主渲染与排版。
 
-Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**zero MoonBit runtime, zero DOM widgets**), targeting six native and web GPU hosts.
+Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**native Pion runtime, zero DOM widgets**), targeting six native and web GPU hosts.
 
 ## For AI Agents
 
@@ -63,7 +63,7 @@ iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](ht
 | **领域组件与系统扩展** | `code_field`、`terminal`、`player`、`media`、`figure`、`webpage`、`updater`、`textdiff`、`runfs` | 9 | 语法高亮代码编辑器、VT100/ANSI 终端、媒体播放状态机、媒体容器与转码、图表/插图组件、网页容器与桥接、SHA-512 + Ed25519 自更新验签、Myers 文本差分、沙箱文件系统 |
 | **Liquid Glass 组件与展台** | `glass`、`lg`、`lg_pages`、`lg_shots`、`lg_web` | 5 | Liquid Glass 原语层（`glass`）与高层 iOS 27 液态玻璃组件库（`lg`，含单层液态玻璃编辑条 `edit_bar` 与 `audit_glass` 门禁）构成两层架构，以及展厅页面、Metal 离屏出图器、WebAssembly 展台 |
 | **站点与性能基准** | `site`、`bench`、`bench_gpu` | 3 | 官方展示站点、Layer-1 CPU 基准套件、Layer-2 同步 GPU 帧时基准套件 |
-| **合计** | `packages/*` | **56** | 全量纯 Pion 构建，零 MoonBit / `mbt_compat` 依赖 |
+| **合计** | `packages/*` | **56** | 全量纯 Pion 原生构建 |
 
 ---
 
