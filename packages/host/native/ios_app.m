@@ -22,6 +22,7 @@
 #import "url_parts.h"
 #import "ios_theme_pref.h"
 #include "ios_window_state.h"
+#include "ios_font_scale.h"
 #include "ios_open_tab_state.h"
 #import "ios_push_hook.h"  // mb_core_pushed_info: the full remote notification to the app core
 #include "web_auth.h"
@@ -221,6 +222,8 @@ void mb_host_gpu_failed(void) {
 
 @implementation MBView
 
+static void ios_font_scale_refresh_tc(UITraitCollection *tc, BOOL request_frame);
+
 + (Class)layerClass { return [CAMetalLayer class]; }
 
 - (instancetype)initWithFrame:(CGRect)f {
@@ -233,6 +236,16 @@ void mb_host_gpu_failed(void) {
   self.multipleTouchEnabled = YES;
   self.editMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
   [self addInteraction:self.editMenu];
+  if (@available(iOS 17.0, *)) {
+    __weak MBView *weakSelf = self;
+    [self registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
+                       withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) {
+                         (void)was;
+                         MBView *v = weakSelf;
+                         if (!v || v != the_view) return;
+                         ios_font_scale_refresh_tc(env.traitCollection, YES);
+                       }];
+  }
   self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
   // (past 60 on an iPhone only as its Info.plist allows: scripts/ios.sh sets CADisableMinimumFrameDurationOnPhone)
   link_rate(self.link);
@@ -343,11 +356,24 @@ static double drawn_for;
   if (self == the_view && !self.window) gesture_cancel();
   if (self == the_view && self.window) {
     ios_sync_gamut(self.traitCollection);
+    ios_font_scale_refresh_tc(self.traitCollection, YES);
     double top = (double)ios_screen_effective_max_hz(self.window.windowScene.screen);
     if (top > 0) mb_ios_wake_display(&wk, top, 0);
     link_rate(self.link);
   }
 }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (void)traitCollectionDidChange:(UITraitCollection *)was {
+  [super traitCollectionDidChange:was];
+  if (@available(iOS 17.0, *)) return;
+  if (self != the_view) return;
+  UITraitCollection *now = self.traitCollection;
+  if (!was || (now.preferredContentSizeCategory != was.preferredContentSizeCategory &&
+               ![now.preferredContentSizeCategory isEqualToString:was.preferredContentSizeCategory]))
+    ios_font_scale_refresh_tc(now, YES);
+}
+#pragma clang diagnostic pop
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGSize s = self.bounds.size;
@@ -3476,13 +3502,127 @@ void mb_host_set_app_state(void (*f)(int32_t)) {
   dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
 }
 
-// Whether the system is set to dark (@hostapi.system_dark): the screen's interface style.
-// Words as the app sizes them (@hostapi.font_scale): the system's own size of words not followed here yet.
+// Words as the app sizes them (@hostapi.font_scale): iOS Dynamic Type Body font point size
+// (Large body = 17 pt -> 1.0), clamped to [MB_IOS_FONT_SCALE_MIN, MB_IOS_FONT_SCALE_MAX] and refreshed on
+// UIContentSizeCategoryDidChangeNotification, view mount, and trait changes.
+static _Atomic(double) ios_font_scale_cached = -1.0;
+
+static BOOL ios_font_scale_valid_category(NSString *category) {
+  if (!category || category.length == 0 || [category isEqualToString:UIContentSizeCategoryUnspecified]) return NO;
+  static NSSet<NSString *> *known;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    known = [NSSet setWithObjects:
+        UIContentSizeCategoryExtraSmall,
+        UIContentSizeCategorySmall,
+        UIContentSizeCategoryMedium,
+        UIContentSizeCategoryLarge,
+        UIContentSizeCategoryExtraLarge,
+        UIContentSizeCategoryExtraExtraLarge,
+        UIContentSizeCategoryExtraExtraExtraLarge,
+        UIContentSizeCategoryAccessibilityMedium,
+        UIContentSizeCategoryAccessibilityLarge,
+        UIContentSizeCategoryAccessibilityExtraLarge,
+        UIContentSizeCategoryAccessibilityExtraExtraLarge,
+        UIContentSizeCategoryAccessibilityExtraExtraExtraLarge,
+        nil];
+  });
+  return [known containsObject:category];
+}
+
+static double ios_font_scale_measure_tc(UITraitCollection *tc, BOOL *ready_out) {
+  UITraitCollection *use = nil;
+  if (tc && ios_font_scale_valid_category(tc.preferredContentSizeCategory)) {
+    use = tc;
+  }
+  if (!use && NSThread.isMainThread) {
+    UITraitCollection *vt = the_view ? the_view.traitCollection : nil;
+    if (vt && ios_font_scale_valid_category(vt.preferredContentSizeCategory)) {
+      use = vt;
+    } else {
+      UIContentSizeCategory appCat = UIApplication.sharedApplication.preferredContentSizeCategory;
+      if (ios_font_scale_valid_category(appCat)) {
+        use = [UITraitCollection traitCollectionWithPreferredContentSizeCategory:appCat];
+      }
+    }
+  }
+  if (ready_out) *ready_out = (use != nil);
+  if (!use) return 1.0;
+  UIFont *body = [UIFont preferredFontForTextStyle:UIFontTextStyleBody compatibleWithTraitCollection:use];
+  return mb_ios_font_scale_from_body_pt((double)body.pointSize);
+}
+
+static void ios_font_scale_refresh_tc(UITraitCollection *tc, BOOL request_frame) {
+  BOOL ready = NO;
+  double next = ios_font_scale_measure_tc(tc, &ready);
+  if (!ready) return;
+  double prev = atomic_exchange_explicit(&ios_font_scale_cached, next, memory_order_acq_rel);
+  double baseline = prev > 0.0 ? prev : 1.0;
+  if (request_frame && fabs(next - baseline) > 1e-6) {
+    mb_host_request_frame();
+  }
+}
+
+static void ios_font_scale_refresh(NSString *category, BOOL request_frame) {
+  UITraitCollection *tc = ios_font_scale_valid_category(category)
+      ? [UITraitCollection traitCollectionWithPreferredContentSizeCategory:category]
+      : nil;
+  ios_font_scale_refresh_tc(tc, request_frame);
+}
+
+static void ios_font_scale_setup_main(void) {
+  static BOOL observing = NO;
+  if (!observing) {
+    observing = YES;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIContentSizeCategoryDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) {
+      id raw = n.userInfo[UIContentSizeCategoryNewValueKey];
+      NSString *cat = [raw isKindOfClass:NSString.class] ? (NSString *)raw : nil;
+      if (!ios_font_scale_valid_category(cat)) return;
+      if (the_view && the_view.window) {
+        // Once mounted, the canvas traitCollection is the sole source of truth so
+        // maximum/minimumContentSizeCategory clamps, setOverrideTraitCollection:, and
+        // traitOverrides are never overwritten by the global system category.
+        dispatch_async(dispatch_get_main_queue(), ^{
+          MBView *v = the_view;
+          if (v && v.window && ios_font_scale_valid_category(v.traitCollection.preferredContentSizeCategory)) {
+            ios_font_scale_refresh_tc(v.traitCollection, YES);
+          }
+        });
+        return;
+      }
+      ios_font_scale_refresh(cat, YES);
+    }];
+  }
+  ios_font_scale_refresh(nil, NO);
+}
+
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
 void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
 void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
-double mb_host_font_scale(void) { return 1.0; }
+double mb_host_font_scale(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    if (NSThread.isMainThread) {
+      ios_font_scale_setup_main();
+    } else {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        ios_font_scale_setup_main();
+        double s = atomic_load_explicit(&ios_font_scale_cached, memory_order_acquire);
+        if (s > 0.0 && fabs(s - 1.0) > 1e-6) mb_host_request_frame();
+      });
+    }
+  });
+  double s = atomic_load_explicit(&ios_font_scale_cached, memory_order_acquire);
+  if (s <= 0.0 && NSThread.isMainThread) {
+    ios_font_scale_refresh(nil, NO);
+    s = atomic_load_explicit(&ios_font_scale_cached, memory_order_acquire);
+  }
+  return s > 0.0 ? s : 1.0;
+}
 // What the app was started to be used with (@hostapi.native_pointing): keyboard and mouse where a mouse or a trackpad is
 // connected as it starts (GCMouse: an iPad's Magic Keyboard, a mouse), else touch.
 int32_t mb_host_native_pointing(void) {

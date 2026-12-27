@@ -306,6 +306,11 @@ REQUIRED_SYMS=(
   _pion_host_clipboard_image_result
   _mb_host_close_tab
   _pion_host_close_tab
+  _mb_host_native_register
+  _mb_host_native_unregister
+  _mb_host_native_register_default
+  _mb_host_native_reply
+  _mb_host_native_push
 )
 
 MISSING=0
@@ -1461,6 +1466,25 @@ PY
   ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
   PID_APPLE_SHARE_PICK=$!
 
+  (
+    set -euo pipefail
+    wait_for_gate_files apple_native_test \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
+    build_one apple_native_test "$OUT_DIR/apple_native_test" \
+      cc -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc \
+      -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/apple_native_test.m \
+      -framework Foundation \
+      -o "$OUT_DIR/apple_native_test"
+    run_t "$OUT_DIR/apple_native_test"
+    build_one ios_font_scale_test "$OUT_DIR/ios_font_scale_test" \
+      cc -std=c11 -Wall -Wextra -Werror -Ipackages/host/native \
+      packages/host/tests/ios_font_scale_test.c -lm \
+      -o "$OUT_DIR/ios_font_scale_test"
+    run_t "$OUT_DIR/ios_font_scale_test"
+  ) > "$TEST_LOG_DIR/apple-native.log" 2>&1 &
+  PID_APPLE_NATIVE=$!
+
   PID_MAC_SYNTAX=""
   : > "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$REUSE_ARCHIVE" != "1" ]; then
@@ -1533,6 +1557,7 @@ PY
   wait "$PID_MAC_PAGE_KEYS" || AN_FAIL=1
   wait "$PID_MAC_BACKDROP_WARP" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
+  wait "$PID_APPLE_NATIVE" || AN_FAIL=1
   wait "$PID_APPLE_MIDI" || AN_FAIL=1
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
@@ -1544,7 +1569,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-retry.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/apple-webview.log" "$TEST_LOG_DIR/apple-webview-syms.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-glass-view.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/apple-webview.log" "$TEST_LOG_DIR/apple-webview-syms.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-glass-view.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-native.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \

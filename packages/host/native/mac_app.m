@@ -12271,8 +12271,6 @@ static void tell_state_with_rebind(BOOL already_rebound) {
 }
 static void tell_state(void) { tell_state_with_rebind(NO); }
 
-// Whether the system's appearance is dark (@hostapi.system_dark): the app's own (NSApp.appearance is never set, so this is
-// the system's even while the window is made to look otherwise below).
 // Words as the app sizes them (@hostapi.font_scale): the system's own size of words not followed here yet.
 double mb_host_font_scale(void) { return 1.0; }
 // What the app was started to be used with (@hostapi.native_pointing): a Mac's keyboard and mouse.
