@@ -24,6 +24,7 @@
 #include "ios_window_state.h"
 #include "ios_font_scale.h"
 #include "ios_open_tab_state.h"
+#include "ios_capture_shield.h"
 #import "ios_push_hook.h"  // mb_core_pushed_info: the full remote notification to the app core
 #include "web_auth.h"
 #include <fcntl.h>
@@ -1544,6 +1545,98 @@ static void ime_resign_if_idle(void);
 // the Info.plist's UIApplicationSceneManifest names MBSceneDelegate).
 @interface MBSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
+@property(nonatomic, strong) UIWindow *captureShieldWindow;
+@end
+
+static MBIosCaptureShieldHub ios_capture_shield_hub = MB_IOS_CAPTURE_SHIELD_HUB_INIT;
+static NSHashTable<MBSceneDelegate *> *ios_capture_scenes;
+static BOOL ios_capture_shield_reconciling = NO;
+static BOOL ios_capture_shield_sync_dirty = NO;
+static void ios_capture_shield_sync_all_main(void);
+
+static void ios_capture_scenes_register(MBSceneDelegate *d) {
+  if (!ios_capture_scenes) ios_capture_scenes = [NSHashTable weakObjectsHashTable];
+  [ios_capture_scenes addObject:d];
+}
+
+static void ios_capture_scenes_unregister(MBSceneDelegate *d) {
+  [ios_capture_scenes removeObject:d];
+}
+
+static UIColor *ios_capture_shield_resolved_color(UITraitCollection *tc) {
+  BOOL dark = initial_dark(tc);
+  UIColor *bg = dark ? ground_dark : ground_light;
+  if (!bg) bg = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:tc];
+  return [bg colorWithAlphaComponent:1.0];
+}
+
+static UIColor *ios_capture_shield_dynamic_color(void) {
+  return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+    return ios_capture_shield_resolved_color(tc);
+  }];
+}
+
+// Root view controller for the dedicated QA1838 privacy overlay UIWindow.
+// Delegates orientation, status-bar, and home-indicator appearance from the
+// available underWindow (falling back to primaryWindow) through
+// topmostController (the deepest non-dismissing full-window controller) so
+// showing/hiding the overlay preserves orientation and system chrome across
+// single- and multi-level fullscreen presentations while partial sheets,
+// alerts, and share sheets do not override full-window chrome.
+@interface MBCaptureShieldViewController : UIViewController
+@property(nonatomic, weak) UIWindow *primaryWindow;
+@property(nonatomic, weak) UIWindow *underWindow;
+@end
+
+@implementation MBCaptureShieldViewController
+- (UIWindow *)resolvedUnderWindow {
+  UIWindow *shieldWin = self.viewIfLoaded.window;
+  UIWindowScene *ws = shieldWin.windowScene ?: self.primaryWindow.windowScene;
+  UIWindow *w = self.underWindow;
+  if (ws && (!w || w.hidden || !w.isKeyWindow || !w.rootViewController)) {
+    for (UIWindow *cand in ws.windows) {
+      if (cand != shieldWin && !cand.hidden && cand.isKeyWindow && cand.rootViewController) {
+        w = cand;
+        self.underWindow = cand;
+        break;
+      }
+    }
+  }
+  if (!w || w.hidden || !w.rootViewController) w = self.primaryWindow;
+  return w;
+}
+- (UIViewController *)topmostController {
+  UIWindow *w = [self resolvedUnderWindow];
+  UIViewController *best = w.rootViewController;
+  CGRect wb = w.bounds;
+  MBIosCaptureShieldRect winRect = { wb.origin.x, wb.origin.y, wb.size.width, wb.size.height };
+  for (UIViewController *c = best, *p; (p = c.presentedViewController) != nil; c = p) {
+    if (p.isBeingDismissed) break;
+    UIView *v = p.viewIfLoaded;
+    CGRect pb = v ? [v convertRect:v.bounds toView:nil] : CGRectZero;
+    MBIosCaptureShieldRect presRect = { pb.origin.x, pb.origin.y, pb.size.width, pb.size.height };
+    if (mb_ios_capture_shield_presented_fills_window(
+            0, (v && v.window == w) ? 1 : 0, presRect, winRect)) {
+      best = p;
+    }
+  }
+  return best;
+}
+- (void)loadView {
+  UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
+  v.opaque = YES;
+  v.alpha = 1.0;
+  v.userInteractionEnabled = NO;
+  v.backgroundColor = ios_capture_shield_dynamic_color();
+  self.view = v;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+  UIViewController *top = self.topmostController;
+  return top ? [top supportedInterfaceOrientations] : UIInterfaceOrientationMaskAll;
+}
+- (UIViewController *)childViewControllerForStatusBarStyle { return self.topmostController; }
+- (UIViewController *)childViewControllerForStatusBarHidden { return self.topmostController; }
+- (UIViewController *)childViewControllerForHomeIndicatorAutoHidden { return self.topmostController; }
 @end
 
 // A link the system opened the app with (an https link of the app's own: a universal link; a URL of its scheme), said
@@ -1649,7 +1742,118 @@ static double back_taken_at;
 }
 @end
 
-@implementation MBSceneDelegate
+@implementation MBSceneDelegate {
+  MBIosCaptureShieldState _captureShieldState;
+}
+- (void)refreshCaptureShieldUnderWindow {
+  UIWindow *shieldWin = self.captureShieldWindow;
+  UIWindow *primary = self.window;
+  UIWindowScene *ws = primary.windowScene;
+  if (!shieldWin || !ws) return;
+  if (![shieldWin.rootViewController isKindOfClass:MBCaptureShieldViewController.class]) return;
+  MBCaptureShieldViewController *vc = (MBCaptureShieldViewController *)shieldWin.rootViewController;
+  vc.primaryWindow = primary;
+  UIWindow *under = nil;
+  for (UIWindow *w in ws.windows) {
+    if (w != shieldWin && !w.hidden && w.isKeyWindow && w.rootViewController) {
+      under = w;
+      break;
+    }
+  }
+  if (under) {
+    BOOL changed = (vc.underWindow != under);
+    vc.underWindow = under;
+    if (changed && !shieldWin.hidden) {
+      [vc setNeedsStatusBarAppearanceUpdate];
+      [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+      [vc setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
+  } else if (shieldWin.hidden) {
+    vc.underWindow = nil;
+  }
+}
+- (void)ensureCaptureShieldOnTop {
+  UIWindow *shieldWin = self.captureShieldWindow;
+  if (!shieldWin) return;
+  [self refreshCaptureShieldUnderWindow];
+  UIColor *dyn = ios_capture_shield_dynamic_color();
+  // Level UIWindowLevelAlert + 1000 (3000) sits above ordinary app scene windows
+  // (does not promise coverage over higher custom-level windows such as 5000, or
+  // UIRemoteKeyboardWindow at 10000001 when swiping directly into the App Switcher).
+  shieldWin.windowLevel = UIWindowLevelAlert + 1000.0;
+  shieldWin.opaque = YES;
+  shieldWin.alpha = 1.0;
+  shieldWin.userInteractionEnabled = NO;
+  shieldWin.backgroundColor = dyn;
+  if (shieldWin.rootViewController.isViewLoaded) {
+    shieldWin.rootViewController.view.opaque = YES;
+    shieldWin.rootViewController.view.alpha = 1.0;
+    shieldWin.rootViewController.view.backgroundColor = dyn;
+  }
+  if (shieldWin.hidden) shieldWin.hidden = NO;
+  [shieldWin layoutIfNeeded];
+}
+- (void)teardownCaptureShieldWindow {
+  UIWindow *oldWin = self.captureShieldWindow;
+  if (!oldWin) return;
+  // Detach before hidden = YES so synchronous UIWindowDidBecomeHiddenNotification
+  // observers re-entering capture-shield APIs never reuse or get cleared by oldWin.
+  self.captureShieldWindow = nil;
+  if ([oldWin.rootViewController isKindOfClass:MBCaptureShieldViewController.class]) {
+    ((MBCaptureShieldViewController *)oldWin.rootViewController).underWindow = nil;
+  }
+  oldWin.hidden = YES;
+  oldWin.rootViewController = nil;
+}
+- (void)applyCaptureShieldAction:(MBIosCaptureShieldAction)act {
+  if (act == MB_IOS_SHIELD_SHOW) {
+    UIWindow *primary = self.window;
+    UIWindowScene *ws = primary.windowScene;
+    if (!primary || !ws) {
+      _captureShieldState.shown = 0;
+      return;
+    }
+    UIWindow *shieldWin = self.captureShieldWindow;
+    if (!shieldWin) {
+      shieldWin = [[UIWindow alloc] initWithWindowScene:ws];
+      MBCaptureShieldViewController *vc = [MBCaptureShieldViewController new];
+      vc.primaryWindow = primary;
+      shieldWin.rootViewController = vc;
+      self.captureShieldWindow = shieldWin;
+    }
+    // Always refresh underWindow before showing (covers both creation and reuse).
+    [self refreshCaptureShieldUnderWindow];
+    // Never call makeKeyAndVisible: preserve keyWindow and first responder.
+    [self ensureCaptureShieldOnTop];
+  } else if (act == MB_IOS_SHIELD_HIDE) {
+    [self teardownCaptureShieldWindow];
+  }
+}
+- (void)applyCaptureShieldActionWithRebuild:(MBIosCaptureShieldAction)act {
+  if (act == MB_IOS_SHIELD_NONE && _captureShieldState.shown && !self.captureShieldWindow) {
+    act = MB_IOS_SHIELD_SHOW;
+  }
+  [self applyCaptureShieldAction:act];
+  if (act == MB_IOS_SHIELD_NONE && _captureShieldState.shown) [self ensureCaptureShieldOnTop];
+}
+- (void)runCaptureShieldLifecycleAction:(MBIosCaptureShieldAction)act {
+  if (ios_capture_shield_reconciling) {
+    ios_capture_shield_sync_dirty = YES;
+    [self applyCaptureShieldActionWithRebuild:act];
+    return;
+  }
+  ios_capture_shield_reconciling = YES;
+  ios_capture_shield_sync_dirty = NO;
+  [self applyCaptureShieldActionWithRebuild:act];
+  ios_capture_shield_reconciling = NO;
+  if (ios_capture_shield_sync_dirty) {
+    ios_capture_shield_sync_all_main();
+  }
+}
+- (void)applyCaptureShieldDesired:(int32_t)desired {
+  MBIosCaptureShieldAction act = mb_ios_capture_shield_set_desired(&_captureShieldState, desired);
+  [self applyCaptureShieldActionWithRebuild:act];
+}
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
   if (![scene isKindOfClass:UIWindowScene.class]) return;
   self.window = [[MBInputWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
@@ -1668,6 +1872,10 @@ static double back_taken_at;
   the_keyboard = [[MBKeyboardPlace alloc] initWithFrame:the_root.view.bounds];
   [the_root.view insertSubview:the_keyboard atIndex:0];
   [self.window makeKeyAndVisible];
+  ios_capture_scenes_register(self);
+  int32_t desired = mb_ios_capture_shield_hub_load_desired(&ios_capture_shield_hub);
+  int32_t is_active = scene.activationState == UISceneActivationStateForegroundActive ? 1 : 0;
+  [self runCaptureShieldLifecycleAction:mb_ios_capture_shield_connect(&_captureShieldState, is_active, desired)];
   [the_view requestFrame];
   for (UIOpenURLContext *u in opts.URLContexts) say_link(u.URL);
   for (NSUserActivity *a in opts.userActivities) say_activity(a);
@@ -1680,8 +1888,17 @@ static double back_taken_at;
 - (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)a {
   say_activity(a);
 }
+- (void)sceneWillResignActive:(UIScene *)scene {
+  (void)scene;
+  int32_t desired = mb_ios_capture_shield_hub_load_desired(&ios_capture_shield_hub);
+  MBIosCaptureShieldAction act = mb_ios_capture_shield_resign_active(&_captureShieldState, desired);
+  [self runCaptureShieldLifecycleAction:act];
+}
 - (void)sceneDidEnterBackground:(UIScene *)scene {
   (void)scene;
+  int32_t desired = mb_ios_capture_shield_hub_load_desired(&ios_capture_shield_hub);
+  MBIosCaptureShieldAction act = mb_ios_capture_shield_enter_background(&_captureShieldState, desired);
+  [self runCaptureShieldLifecycleAction:act];
   mb_ios_drive_away();
   link_stop(the_view.link);
   mb_render_background();
@@ -1694,11 +1911,46 @@ static double back_taken_at;
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
   (void)scene;
+  int32_t desired = mb_ios_capture_shield_hub_load_desired(&ios_capture_shield_hub);
+  [self runCaptureShieldLifecycleAction:mb_ios_capture_shield_become_active(&_captureShieldState, desired)];
   mb_render_foreground();
   tell_state();
   if (the_view.wantFrame) [the_view requestFrame];
 }
+- (void)sceneDidDisconnect:(UIScene *)scene {
+  (void)scene;
+  [self runCaptureShieldLifecycleAction:mb_ios_capture_shield_disconnect(&_captureShieldState)];
+  [self teardownCaptureShieldWindow];
+  ios_capture_scenes_unregister(self);
+}
 @end
+
+static void ios_capture_shield_sync_all_main(void) {
+  if (ios_capture_shield_reconciling) {
+    ios_capture_shield_sync_dirty = YES;
+    return;
+  }
+  ios_capture_shield_reconciling = YES;
+  do {
+    ios_capture_shield_sync_dirty = NO;
+    int32_t desired = mb_ios_capture_shield_hub_take_main_desired(&ios_capture_shield_hub);
+    if (ios_capture_scenes) {
+      for (MBSceneDelegate *d in ios_capture_scenes.allObjects) {
+        [d applyCaptureShieldDesired:desired];
+        if (ios_capture_shield_sync_dirty) break;
+      }
+    }
+  } while (ios_capture_shield_sync_dirty);
+  ios_capture_shield_reconciling = NO;
+}
+
+static void ios_capture_shield_refresh_all_main(void) {
+  if (!ios_capture_scenes) return;
+  for (MBSceneDelegate *d in ios_capture_scenes.allObjects) {
+    [d ensureCaptureShieldOnTop];
+    [d.captureShieldWindow.rootViewController setNeedsStatusBarAppearanceUpdate];
+  }
+}
 
 @interface MBAppDelegate : UIResponder <UIApplicationDelegate>
 @end
@@ -4451,6 +4703,7 @@ void mb_host_set_dark(int32_t dark) {
     dark_explicit = next;
     MBController *c = the_controller;
     if (c) [c applyDark:next != 0];
+    ios_capture_shield_refresh_all_main();
   };
   if ([NSThread isMainThread]) {
     apply();
@@ -4769,10 +5022,25 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
-// (no capture of a window of its own to keep it out of on iOS: done, never)
+// Primary window (wid == 0) app-switcher privacy overlay (QA1838): synchronously covers the scene
+// with a dedicated opaque UIWindow at UIWindowLevelAlert + 1000 (3000, above ordinary app scene
+// windows including fullscreen WKWebView and presented controllers, but not higher custom-level
+// windows such as 5000 or UIRemoteKeyboardWindow at 10000001) on sceneWillResignActive: /
+// sceneDidEnterBackground:, and hides it on sceneDidBecomeActive:. Intended for background /
+// App Switcher snapshots; does not block foreground screenshots, screen recording, or AirPlay.
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
-  (void)wid; (void)exclude;
-  return 0;
+  if (!mb_ios_capture_shield_valid_wid(wid)) return 0;
+  BOOL on_main = NSThread.isMainThread;
+  if (mb_ios_capture_shield_hub_set_desired(&ios_capture_shield_hub, exclude, on_main ? 1 : 0)) {
+    if (on_main) {
+      ios_capture_shield_sync_all_main();
+    } else {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        ios_capture_shield_sync_all_main();
+      });
+    }
+  }
+  return 1;
 }
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   (void)wid; (void)rects; (void)count;
