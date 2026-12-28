@@ -13463,6 +13463,47 @@ static void mac_default_updater_ls_unregister(NSString *path) {
 #define MB_MAC_UPDATER_LS_UNREGISTER(path) mac_default_updater_ls_unregister(path)
 #endif
 
+// Re-register a replaced `.app` bundle with LaunchServices so macOS 27.3+ refreshes its cached
+// executable inode and Launch Constraint even when consecutive archives share an identical mtime.
+#ifndef MB_MAC_UPDATER_LS_REGISTER
+static void mac_default_updater_ls_register(NSString *path) {
+  if (!path.length) return;
+  static OSStatus (*ls_register_url)(CFURLRef, Boolean);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+    if (cs) ls_register_url = dlsym(cs, "LSRegisterURL");
+  });
+  if (!ls_register_url) return;
+  NSURL *url = [NSURL fileURLWithPath:path];
+  if (url) (void)ls_register_url((__bridge CFURLRef)url, true);
+}
+#define MB_MAC_UPDATER_LS_REGISTER(path) mac_default_updater_ls_register(path)
+#endif
+
+static void update_refresh_bundle(NSURL *bundleURL, BOOL hasPrev, time_t prevSec) {
+  NSString *path = bundleURL.path;
+  if (!path.length || ![path.pathExtension.lowercaseString isEqualToString:@"app"]) return;
+  const char *p = path.fileSystemRepresentation;
+  struct stat cur, pst;
+  if (lstat(p, &cur) != 0 || !S_ISDIR(cur.st_mode)) return;
+  NSString *plist = [path stringByAppendingPathComponent:@"Contents/Info.plist"];
+  if (lstat(plist.fileSystemRepresentation, &pst) != 0 || !S_ISREG(pst.st_mode)) return;
+  time_t curSec = cur.st_mtimespec.tv_sec;
+  time_t nowSec = time(NULL);
+  if (nowSec <= 0) nowSec = 1;
+  time_t want = nowSec;
+  if ((hasPrev && want == prevSec) || want == curSec) {
+    time_t hi = curSec;
+    if (hasPrev && prevSec > hi) hi = prevSec;
+    if (want > hi) hi = want;
+    want = (hi < INT64_MAX) ? (hi + 1) : hi;
+  }
+  struct timespec ts[2] = {{want, 0}, {want, 0}};
+  (void)utimensat(AT_FDCWD, p, ts, AT_SYMLINK_NOFOLLOW);
+  MB_MAC_UPDATER_LS_REGISTER(path);
+}
+
 // A directory of the updater's kept out of Spotlight's index (`.metadata_never_index` in it).
 static void update_never_index(NSString *dir) {
   if (!dir.length) return;
@@ -14806,11 +14847,15 @@ static void update_apply_at_quit(void) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSURL *here = update_home();
   if (!MB_MAC_UPDATER_HELPER_CONFIGURED()) {
+    struct stat prevSt;
+    BOOL hasPrev = (lstat(here.fileSystemRepresentation, &prevSt) == 0 && S_ISDIR(prevSt.st_mode));
     NSError *e = nil;
-    if ([fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e])
+    if ([fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e]) {
+      update_refresh_bundle(here, hasPrev, hasPrev ? prevSt.st_mtimespec.tv_sec : 0);
       update_log([NSString stringWithFormat:@"build %lld replaced in place as this one quits (no updater helper)", newBuild]);
-    else
+    } else {
       update_log([NSString stringWithFormat:@"not put in place as this one quits: %@", e.localizedDescription]);
+    }
     [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
     return;
   }
@@ -14985,9 +15030,13 @@ void mb_host_update_apply(moonbit_string_t said) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     NSString *why = nil;
     if (!helperConfigured) {
+      struct stat prevSt;
+      BOOL hasPrev = (lstat(here.fileSystemRepresentation, &prevSt) == 0 && S_ISDIR(prevSt.st_mode));
       NSError *e = nil;
       if (![fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e]) {
         why = [NSString stringWithFormat:@"can't replace %@: %@", here.path, e.localizedDescription];
+      } else {
+        update_refresh_bundle(here, hasPrev, hasPrev ? prevSt.st_mtimespec.tv_sec : 0);
       }
       [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
       if (why) {

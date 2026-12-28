@@ -1364,6 +1364,11 @@ int32_t up_mac_ls_unregister(const char *path) {
   return 0;
 }
 
+int32_t up_mac_refresh_bundle(const char *path) {
+  (void)path;
+  return 0;
+}
+
 int32_t up_mac_pid_image_in_bundle(int64_t pid, const char *app_path) {
   (void)pid;
   (void)app_path;

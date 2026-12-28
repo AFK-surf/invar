@@ -26,12 +26,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/event.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <crt_externs.h>
 #include <spawn.h>
 #include <unistd.h>
@@ -122,19 +124,78 @@ int32_t up_same_volume(const char *path_a, const char *path_b) {
   return (a.f_fsid.val[0] == b.f_fsid.val[0] && a.f_fsid.val[1] == b.f_fsid.val[1]) ? 1 : 0;
 }
 
+static int mac_is_app_bundle_dir(const char *path) {
+  if (!path || !*path) return 0;
+  size_t len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') len--;
+  if (len < 4 || strncasecmp(path + len - 4, ".app", 4) != 0) return 0;
+  struct stat st;
+  if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+  char plist[PATH_MAX];
+  int n = snprintf(plist, sizeof plist, "%.*s/Contents/Info.plist", (int)len, path);
+  if (n <= 0 || (size_t)n >= sizeof plist) return 0;
+  struct stat pst;
+  return lstat(plist, &pst) == 0 && S_ISREG(pst.st_mode);
+}
+
+// LaunchServices validates its cached AppRecord (including the executable inode and Launch Constraint
+// on macOS 27.3+) by comparing the `.app` directory's mtime. Deterministic-timestamp archives (e.g.
+// DOS epoch 1980-01-01) or same-second swaps leave that mtime unchanged, causing subsequent launches
+// to fail with OS_REASON_CODESIGNING / Launch Constraint Violation. Advance the replaced `.app`
+// directory's mtime strictly away from both the previous and current mtime, and re-register it
+// with LaunchServices. Never touches non-`.app` paths (staged/backup `.bundle` copies stay unregistered).
+static int32_t mac_refresh_app_bundle(const char *path, int has_prev, time_t prev_sec) {
+  if (!mac_is_app_bundle_dir(path)) return 0;
+  struct stat cur;
+  if (lstat(path, &cur) != 0 || !S_ISDIR(cur.st_mode)) return 0;
+  time_t cur_sec = cur.st_mtimespec.tv_sec;
+  time_t now_sec = time(NULL);
+  if (now_sec <= 0) now_sec = 1;
+  time_t want = now_sec;
+  if ((has_prev && want == prev_sec) || want == cur_sec) {
+    time_t hi = cur_sec;
+    if (has_prev && prev_sec > hi) hi = prev_sec;
+    if (want > hi) hi = want;
+    want = (hi < INT64_MAX) ? (hi + 1) : hi;
+  }
+  struct timespec ts[2] = {{want, 0}, {want, 0}};
+  int touched = (utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW) == 0);
+  int registered = 0;
+  @autoreleasepool {
+    static OSStatus (*ls_register_url)(CFURLRef, Boolean);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+      if (cs) ls_register_url = dlsym(cs, "LSRegisterURL");
+    });
+    if (ls_register_url) {
+      NSURL *url = [NSURL fileURLWithPath:@(path)];
+      if (url && ls_register_url((__bridge CFURLRef)url, true) == noErr) registered = 1;
+    }
+  }
+  return (touched || registered) ? 1 : 0;
+}
+
 int32_t up_atomic_swap(const char *path_a, const char *path_b, char *err_buf, int64_t err_cap) {
   if (!path_a || !*path_a || !path_b || !*path_b) {
     mac_set_err(err_buf, err_cap, "empty path for atomic swap");
     return -EINVAL;
   }
+  struct stat prev_a;
+  int has_prev_a = (lstat(path_a, &prev_a) == 0 && S_ISDIR(prev_a.st_mode));
   if (renameatx_np(AT_FDCWD, path_a, AT_FDCWD, path_b, RENAME_SWAP) == 0) {
     mac_fsync_parent(path_a);
     mac_fsync_parent(path_b);
+    (void)mac_refresh_app_bundle(path_a, has_prev_a, has_prev_a ? prev_a.st_mtimespec.tv_sec : 0);
     return 0;
   }
   int e = errno;
   mac_set_err(err_buf, err_cap, strerror(e));
   return -e;
+}
+
+int32_t up_mac_refresh_bundle(const char *path) {
+  return mac_refresh_app_bundle(path, 0, 0);
 }
 
 #define MAC_QUARANTINE "com.apple.quarantine"

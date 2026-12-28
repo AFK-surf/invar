@@ -696,6 +696,7 @@ fn move_good_build_back(state_dir : String, st : updater_pkg::UpdateMachine) -> 
     if !updater_sys::rename(source, target) {
       return RestoreMove::Failed("rename restore from " + source + " failed")
     }
+    let _ = updater_sys::mac_refresh_bundle(target)
     log_msg(state_dir, "restore: moved good build to missing target from " + source)
     return RestoreMove::Moved(build, "")
   }
