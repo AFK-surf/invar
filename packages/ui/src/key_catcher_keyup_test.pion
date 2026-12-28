@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "view"
 
@@ -227,5 +228,575 @@ test "key_catcher_node releases held keys on unmount during build and handles sy
   t.key_release(key_backspace)
   debug_assert(events.length() == 2, "post-unmount key_release does not double-fire")
 
+  t.dispose()
+}
+
+// A key catcher in a page where Enter gives it the keyboard; over both a modal layer while `covered`, and while `menu` one
+// that leaves the focus where it is. `built`: done as the next frame is built. `said`: what it is told, as kp_old says it,
+// and what the page is, and the app of keys nothing took.
+struct KcRig {
+  t : Tester
+  kc : view::View
+  covered : signals::Signal[Bool]
+  menu : signals::Signal[Bool]
+  built : signals::Ref[Option[() -> Unit]]
+  said : Array[String]
+}
+
+fn kc_rig(physical : Bool, platform~ : Int = 0) -> KcRig {
+  let said : Array[String] = []
+  let (covered, menu) = (signals::signal(false), signals::signal(false))
+  let refs : Array[view::View] = []
+  let asked : Option[(KeyPhysical) -> Unit] = if physical { Some(fn(_k : KeyPhysical) { () }) } else { None }
+  let built : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
+  let t = Tester::new(fn(_c : Ctx) {
+    guard built.v is Some(f) else { return }
+    built.v = None
+    f()
+  }, tree=fn(root : view::View) {
+    root.on_key(fn(k : view::Key) {
+      guard k.code == key_enter else {
+        said.push("page \{k.code}")
+        return false
+      }
+      key_catcher_focus_set(refs[0], true)
+      true
+    })
+    let size = fn(v : view::View) { v.width(200.0).height(100.0) |> ignore }
+    refs.push(key_catcher_node(root, "remote", fn(k : KeyIn) { said.push(kp_old(k)) }, size, physical?=asked))
+    root.box(fn(m : view::View) { m.stacked(10).modal(fn() { covered.get() }).width(120.0).height(60.0) |> ignore })
+    root.box(fn(m : view::View) { m.stacked(20).leaves_typing().modal(fn() { menu.get() }).width(120.0).height(60.0) |> ignore })
+  }, w=300.0, h=200.0, platform=platform)
+  t.draw()
+  set_window_key_left_handler(fn(code, _) {
+    said.push("left \{code}")
+    false
+  })
+  KcRig::{ t: t, kc: refs[0], covered: covered, menu: menu, built: built, said: said }
+}
+
+fn KcRig::want(self : KcRig, words : Array[String], loc~ : String = "") -> Unit {
+  debug_assert(self.said == words, "\{loc} said \{self.said.join(" | ")} want \{words.join(" | ")}")
+  self.said.clear()
+}
+
+// What comes to a key catcher of `t` that is no key held on: nothing, words pasted, some picked, a composition let go of,
+// or finished with nothing in it, nothing typed, a character taken back by the input method, the host asking whether the
+// app is to be asked about keys, a mouse's forward button, a menu's Copy; and keys pressed and let go of at once, one the
+// host makes up (the web's ⌘V where files are pasted) and one a page had first.
+fn kc_no_key(t : Tester) -> Array[() -> Unit] {
+  [
+    fn() { () },
+    fn() { on_text(text_paste, "abc", 0, 0) },
+    fn() { t.ime_select(0, 0) },
+    fn() { t.compose("") },
+    fn() { on_text(2, "", 0, 0) },
+    fn() { t.type_text("") },
+    fn() { on_text(text_delete_around, "", 1, 0) },
+    fn() { window_key_asked(0, key_left_over) |> ignore },
+    fn() { on_key(key_forward, 0) },
+    fn() { on_key(13, mod_cmd) },
+    fn() {
+      on_key(key_of_char('v'), mod_ctrl)
+      on_outside(outside_key_up, key_of_char('v'), mod_ctrl)
+    },
+    fn() {
+      t.page_key(key_up) |> ignore
+      t.key_release(key_up)
+    },
+  ]
+}
+
+test "key_catcher_node is told nothing of a key that went elsewhere as it was pressed, or was let go of with the focus, as it repeats" {
+  for physical in [false, true] {
+    let r = kc_rig(physical)
+    let (t, k, z) = (r.t, key_of_char('k'), key_of_char('z'))
+    // Enter in the page gives it the keyboard: nothing of that key is its, held on or let go of, whatever comes to it
+    // meanwhile that says no key
+    for comes in kc_no_key(t) {
+      key_catcher_focus_set(r.kc, false)
+      t.draw()
+      t.key(key_enter)
+      comes()
+      let words = r.said.copy()
+      t.key(key_enter, repeat=true)
+      t.key_release(key_enter)
+      debug_assert(key_catching(), "the keyboard is not its")
+      r.want(words)
+    }
+    // its own as it is pressed there
+    t.key(key_enter)
+    t.key(key_enter, repeat=true)
+    t.key_release(key_enter)
+    r.want(["key+Enter/Enter/0", "key+Enter/Enter/0", "key-Enter/Enter/0"])
+    // held on while the focus goes and comes back, in two frames or as one is built, or while a modal layer is over it,
+    // which takes the focus or leaves it there, or while another window is in front, the host letting go of it as this one
+    // goes: let go of once, and no more
+    let leaves = fn(gone : Bool) { key_catcher_focus_set(r.kc, !gone) }
+    let ways : Array[() -> Unit] = [
+      fn() {
+        leaves(true)
+        t.draw()
+        debug_assert(!key_catching(), "the keyboard is its still")
+        leaves(false)
+      },
+      fn() {
+        r.built.v = Some(fn() {
+          leaves(true)
+          leaves(false)
+        })
+        t.draw()
+        debug_assert(r.built.v is None, "no frame built")
+      },
+      fn() {
+        r.covered.set(true)
+        t.draw()
+        debug_assert(!key_catching(), "the keyboard is its still under a layer")
+        r.covered.set(false)
+        t.draw()
+        leaves(false)
+      },
+      fn() {
+        r.menu.set(true)
+        t.draw()
+        debug_assert(!key_catching(), "the keyboard is its still under a menu")
+        r.menu.set(false)
+      },
+      fn() {
+        t.key_release(key_right)
+        t.set_window_state(0, true, false)
+        t.set_window_state(0, true, true)
+      },
+    ]
+    for way in ways {
+      let away = fn() {
+        way()
+        t.draw()
+        debug_assert(key_catching(), "the keyboard is not its again")
+      }
+      t.key(key_right)
+      away()
+      t.key(key_right, repeat=true)
+      t.key_release(key_right)
+      r.want(["key+ArrowRight/ArrowRight/0", "key-ArrowRight/ArrowRight/0"])
+      // (nor as another of its own, pressed after it, is let go of then)
+      t.key(key_right)
+      t.key(key_left)
+      away()
+      t.key_release(key_left)
+      t.key(key_right, repeat=true)
+      t.key_release(key_right)
+      r.want(["key+ArrowRight/ArrowRight/0", "key+ArrowLeft/ArrowLeft/0", "key-ArrowRight/ArrowRight/0", "key-ArrowLeft/ArrowLeft/0"])
+      // (what a character's key typed says nothing of its key: that it is no shortcut of its either)
+      t.type_text("z")
+      away()
+      t.key(z, mods=mod_ctrl, repeat=true)
+      t.key_release(z)
+      r.want(["text z"])
+    }
+    // pressed for the window with one of its own down, the app asked about each as it comes or by the host before that:
+    // each key's repeats where it was pressed
+    set_window_key_handler(fn(code, _) { (code == z || code == key_down) && !window_key_is_repeat() })
+    for before in [false, true] {
+      let key = fn(code : Int, mods : Int, repeat : Bool) {
+        if before { t.page_key(code, mods=mods, repeat=repeat) |> ignore } else { t.key(code, mods=mods, repeat=repeat) }
+      }
+      for taken in [z, key_down] {
+        key(k, mod_ctrl, false)
+        key(k, mod_ctrl, true)
+        key(taken, mod_ctrl, false)
+        key(taken, mod_ctrl, true)
+        key(taken, mod_ctrl | mod_shift_key, true)
+        t.key_release(taken)
+        t.key_release(k)
+        r.want(["key+k/KeyK/2", "key+k/KeyK/2", "key-k/KeyK/0"], loc="\{taken} taken:")
+      }
+    }
+    t.dispose()
+  }
+}
+
+test "key_catcher_node is told nothing of a key pressed in another window and held on in its own" {
+  let said : Array[String] = []
+  let refs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) { root.on_key(fn(_k : view::Key) { true }) }, w=300.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, _) {
+    fn(root : view::View) {
+      let size = fn(v : view::View) { v.width(200.0).height(100.0) |> ignore }
+      refs.push(key_catcher_node(root, "remote", fn(k : KeyIn) { said.push(kp_old(k)) }, size))
+    }
+  })
+  let beside = window_open_here("remote")
+  let in_front = fn(wid : Int, keys : () -> Unit) {
+    t.set_window_state(wid, true, true)
+    t.in_window(wid, fn() {
+      t.draw()
+      keys()
+    })
+  }
+  in_front(beside, fn() {
+    key_catcher_focus_set(refs[0], true)
+    t.draw()
+    t.key(key_right)
+    t.key_release(key_right)
+  })
+  in_front(0, fn() { t.key(key_enter) })
+  in_front(beside, fn() {
+    debug_assert(key_catching(), "the keyboard is not its")
+    t.key(key_enter, repeat=true)
+    t.key_release(key_enter)
+  })
+  debug_assert(said == ["key+ArrowRight/ArrowRight/0", "key-ArrowRight/ArrowRight/0"], "said \{said.join(" | ")}")
+  t.dispose()
+}
+
+test "key_catcher_node is told each repeat of its own key, whatever name the key goes by then" {
+  for physical in [false, true] {
+    let r = kc_rig(physical)
+    let (t, z) = (r.t, key_of_char('z'))
+    // the first key since it has the keyboard, typed by its key, or by the input method, which says no key, or composed
+    // and let go of: the shortcut as Ctrl is pressed with it down
+    let anew = fn() {
+      key_catcher_focus_set(r.kc, false)
+      t.draw()
+      key_catcher_focus_set(r.kc, true)
+      t.draw()
+    }
+    let types : Array[(String, () -> Unit)] = [
+      ("text z", fn() { t.key(z) }),
+      ("text z", fn() { t.type_text("z") }),
+      ("", fn() {
+        t.compose("z")
+        t.compose("")
+      }),
+    ]
+    for by in types {
+      anew()
+      by.1()
+      r.want(if by.0 == "" { [] } else { [by.0] })
+      t.key(z, mods=mod_ctrl, repeat=true)
+      t.key(z, mods=mod_ctrl, repeat=true)
+      t.key_release(z)
+      r.want(["key+z/KeyZ/2", "key+z/KeyZ/2", "key-z/KeyZ/0"])
+    }
+    // typed with a shortcut's down, that let go of first
+    anew()
+    t.key(key_of_char('k'), mods=mod_ctrl)
+    t.type_text("z")
+    t.key_release(key_of_char('k'))
+    t.key(z, mods=mod_ctrl, repeat=true)
+    t.key_release(z)
+    r.want(["key+k/KeyK/2", "text z", "key-k/KeyK/0", "key+z/KeyZ/2", "key-z/KeyZ/0"])
+    // both Enters down, one code for the two: the other is down still as one is let go of
+    anew()
+    t.key(key_enter)
+    t.key(key_enter)
+    t.key_release(key_enter)
+    t.key(key_enter, repeat=true)
+    t.key_release(key_enter)
+    r.want(["key+Enter/Enter/0", "key+Enter/Enter/0", "key-Enter/Enter/0", "key+Enter/Enter/0", "key-Enter/Enter/0"])
+    t.dispose()
+  }
+}
+
+test "Ctx::key_catcher keeps each repeat of its own key for the frame that reads it, and none of a key pressed before" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=300.0, h=200.0, platform=0)
+  t.draw()
+  let (c, z) = (g(), key_of_char('z'))
+  let said : Array[String] = []
+  let reads = fn() { for k in c.key_catcher("term").keys { said.push(kp_old(k)) } }
+  t.key(key_enter)
+  c.catch_keys("term", true)
+  t.draw()
+  t.key(key_enter, repeat=true)
+  reads()
+  t.key_release(key_enter)
+  reads()
+  debug_assert(key_catching() && said.is_empty(), "of a key pressed before: \{said.join(" | ")}")
+  t.key(key_enter)
+  reads()
+  t.key(key_enter, repeat=true)
+  reads()
+  t.key_release(key_enter)
+  reads()
+  debug_assert(said == ["key+Enter/Enter/0", "key+Enter/Enter/0", "key-Enter/Enter/0"], "said \{said.join(" | ")}")
+  said.clear()
+  // typed, then a shortcut as Ctrl is pressed with it down
+  t.key(z)
+  reads()
+  t.key(z, mods=mod_ctrl, repeat=true)
+  reads()
+  t.key_release(z)
+  reads()
+  debug_assert(said == ["text z", "key+z/KeyZ/2", "key-z/KeyZ/0"], "typed: said \{said.join(" | ")}")
+  t.dispose()
+}
+
+test "key_catcher_node is told each repeat of its own key, whatever comes meanwhile that is no key held on" {
+  let (one, bang, z) = (key_of_char('1'), key_of_char('!'), key_of_char('z'))
+  let shift = mod_ctrl | mod_shift_key
+  for physical in [false, true] {
+    let r = kc_rig(physical)
+    let t = r.t
+    key_catcher_focus_set(r.kc, true)
+    t.draw()
+    // each left to the catcher, or taken for the window as it comes; and a shortcut of the window's never said to be let
+    // go of, as a Mac's browsers say nothing of a key let go of while ⌘ is held
+    let taken = signals::ref_new(false)
+    set_window_key_handler(fn(code, _) { (taken.v || code == z) && !window_key_is_repeat() })
+    let comes : Array[() -> Unit] = []
+    for came in kc_no_key(t) {
+      comes.push(came)
+      comes.push(fn() {
+        taken.v = true
+        came()
+        taken.v = false
+      })
+    }
+    for i, came in comes {
+      t.key(key_left)
+      came()
+      let told = r.said.copy()
+      t.key(key_left, repeat=true)
+      t.key_release(key_left)
+      told.push("key+ArrowLeft/ArrowLeft/0")
+      told.push("key-ArrowLeft/ArrowLeft/0")
+      r.want(told, loc="held, \{i}:")
+      // by another character than it was pressed by, as Shift is pressed with it down
+      t.key(one, mods=mod_ctrl)
+      came()
+      let named = r.said.copy()
+      t.key(bang, mods=shift, repeat=true)
+      named.push("key+!//10")
+      r.want(named, loc="by another name, \{i}:")
+      // (one of the window's is no more its own for what comes)
+      taken.v = true
+      t.key(one, mods=mod_ctrl)
+      taken.v = false
+      came()
+      let others = r.said.copy()
+      t.key(bang, mods=shift, repeat=true)
+      r.want(others, loc="the window's by another name, \{i}:")
+      key_catcher_focus_set(r.kc, false)
+      t.draw()
+      key_catcher_focus_set(r.kc, true)
+      t.draw()
+      r.said.clear()
+    }
+    t.key(key_left)
+    t.key(z, mods=mod_cmd)
+    t.key(key_left, repeat=true)
+    t.key_release(key_left)
+    r.want(["key+ArrowLeft/ArrowLeft/0", "key+ArrowLeft/ArrowLeft/0", "key-ArrowLeft/ArrowLeft/0"])
+    t.dispose()
+  }
+}
+
+test "key_catcher_node holds a key by the name it was pressed by, whatever is repeated for a page or the window meanwhile" {
+  let (one, bang, g) = (key_of_char('1'), key_of_char('!'), key_of_char('g'))
+  let shift = mod_ctrl | mod_shift_key
+  for platform in [0, 3, 5] {
+    let r = kc_rig(false, platform=platform)
+    let t = r.t
+    set_window_key_handler(fn(code, _) { code == g && window_key_is_repeat() })
+    set_window_key_left_handler(fn(_, _) { false })
+    // the page's, by the name Shift gives it; the window's, of a key that the page alone heard pressed
+    let repeats : Array[() -> Bool] = [
+      fn() { !t.page_key(bang, mods=shift, repeat=true, page_takes=true) },
+      fn() { t.page_key(g, mods=mod_ctrl, repeat=true, page_takes=true) },
+    ]
+    for i, repeated in repeats {
+      key_catcher_focus_set(r.kc, true)
+      t.draw()
+      t.key(one, mods=mod_ctrl)
+      debug_assert(repeated(), "platform \{platform}: whose the repeat \{i} is")
+      t.key_release(g, mods=mod_ctrl)
+      r.want(["key+1/Digit1/2"], loc="platform \{platform}, repeat \{i}:")
+      t.key_release(one, mods=mod_ctrl)
+      key_catcher_focus_set(r.kc, false)
+      t.draw()
+      r.want(["key-1/Digit1/2"], loc="platform \{platform}, let go of after \{i}:")
+    }
+    t.dispose()
+  }
+}
+
+// Every order of `xs`.
+fn kc_orders(xs : Array[Int]) -> Array[Array[Int]] {
+  if xs.length() < 2 {
+    return [xs]
+  }
+  let all : Array[Array[Int]] = []
+  for x in xs {
+    for rest in kc_orders(collections::arr_filter(xs, fn(y) { y != x })) {
+      all.push(collections::arr_concat([x], rest))
+    }
+  }
+  all
+}
+
+test "key_catcher_node is told each repeat of its own keys and none of the others', in whatever order they go down and up" {
+  let r = kc_rig(false)
+  let (t, k) = (r.t, key_of_char('k'))
+  // Enter is pressed in the page and gives it the keyboard; the window takes the right arrow as it is pressed
+  let keys = [(key_enter, 0, ""), (key_left, 0, "key+ArrowLeft/ArrowLeft/0"), (key_right, 0, ""), (k, mod_ctrl, "key+k/KeyK/2")]
+  set_window_key_handler(fn(code, _) { code == key_right && !window_key_is_repeat() })
+  let words = fn(xs : Array[Int]) { collections::arr_map(xs, fn(x) { x.to_string() }).join(" ") }
+  for downs in kc_orders([1, 2, 3]) {
+    for ups in kc_orders([0, 1, 2, 3]) {
+      key_catcher_focus_set(r.kc, false)
+      t.draw()
+      let down : Array[Int] = []
+      for step, i in collections::arr_concat(collections::arr_concat([0], downs), ups) {
+        let (code, mods, _) = keys[i]
+        if step < keys.length() {
+          t.key(code, mods=mods)
+          down.push(i)
+        } else {
+          t.key_release(code)
+          collections::arr_retain(down, fn(j) { j != i })
+        }
+        r.said.clear()
+        for j in down {
+          let (code, mods, told) = keys[j]
+          t.key(code, mods=mods, repeat=true)
+          r.want(if told == "" { [] } else { [told] }, loc="down \{words(downs)}, up \{words(ups)}, \{words(down)} are, \{j} repeats:")
+        }
+      }
+    }
+  }
+  t.dispose()
+}
+
+test "key_catcher_node is told the repeats of its own key though the host has said that one of its name is let go of" {
+  let r = kc_rig(false, platform=4)
+  let t = r.t
+  let takes = signals::ref_new(false)
+  set_window_key_handler(fn(_, _) { takes.v && !window_key_is_repeat() })
+  let of_the_window = fn(code : Int) {
+    takes.v = true
+    t.key(code)
+    takes.v = false
+  }
+  // a Mac's browser has every key let go of with ⌘, and one that is down still repeats on, whatever is pressed since
+  key_catcher_focus_set(r.kc, true)
+  t.draw()
+  t.key(key_left, mods=mod_cmd)
+  t.key(0)
+  t.key_release(key_left)
+  t.key(key_left, repeat=true)
+  of_the_window(key_right)
+  t.key_release(key_right)
+  t.key(key_left, repeat=true)
+  t.key_release(key_left)
+  let (down, up) = ("key+ArrowLeft/ArrowLeft/0", "key-ArrowLeft/ArrowLeft/0")
+  r.want(["key+ArrowLeft/ArrowLeft/4", up, down, down, up])
+  // it says nothing of one let go of while ⌘ is held: pressed anew, for the window, the key is the window's
+  t.key(key_left)
+  of_the_window(key_left)
+  t.key(key_left, repeat=true)
+  t.key_release(key_left)
+  r.want([down, up])
+  // two keys of one code: what repeats is the last pressed, whichever is let go of
+  let (enter, no_enter) = ("key+Enter/Enter/0", "key-Enter/Enter/0")
+  key_catcher_focus_set(r.kc, false)
+  t.draw()
+  t.key(key_enter)
+  t.key(key_enter)
+  t.key_release(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  r.want([enter, no_enter, enter, no_enter])
+  t.key(key_enter)
+  of_the_window(key_enter)
+  t.key_release(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  r.want([enter, no_enter])
+  t.dispose()
+}
+
+test "key_catcher_node is told a repeat by a name that no key was pressed by where the last pressed of those down is its own" {
+  let r = kc_rig(false)
+  let t = r.t
+  let (semicolon, colon) = (key_of_char(';'), key_of_char(':'))
+  let (ctrl, shift) = (mod_ctrl, mod_ctrl | mod_shift_key)
+  let takes = signals::ref_new(false)
+  set_window_key_handler(fn(_, _) { takes.v && !window_key_is_repeat() })
+  let press = fn(code : Int, mods : Int, own : Bool) {
+    takes.v = !own
+    t.key(code, mods=mods)
+    takes.v = false
+  }
+  // `;` with Ctrl, which Shift makes `:`, or the other way round, is its own or not; another key comes and goes meanwhile,
+  // let go of by the host or by the app
+  let cases : Array[(String, () -> Unit, Int, Bool)] = [
+    ("its own, one of the window's meanwhile", fn() {
+      press(semicolon, ctrl, true)
+      press(key_right, 0, false)
+      t.key_release(key_right)
+    }, colon, true),
+    ("the window's, one of its own meanwhile", fn() {
+      press(semicolon, ctrl, false)
+      press(key_left, 0, true)
+      t.key_release(key_left)
+    }, colon, false),
+    ("the window's, one of its own meanwhile that the app lets go of", fn() {
+      press(semicolon, ctrl, false)
+      press(key_left, 0, true)
+      view_key_up(key_left, 0) |> ignore
+    }, colon, false),
+    ("the window's, of one name with its own before it", fn() {
+      press(semicolon, ctrl, true)
+      t.key_release(semicolon)
+      press(colon, shift, false)
+    }, semicolon, false),
+    ("its own, let go of for all the host says", fn() {
+      press(key_right, 0, false)
+      press(semicolon, ctrl | mod_cmd, true)
+      t.key_release(key_right)
+      t.key_release(semicolon)
+    }, colon, true),
+  ]
+  for case in cases {
+    let (label, before, code, told) = case
+    key_catcher_focus_set(r.kc, false)
+    t.draw()
+    key_catcher_focus_set(r.kc, true)
+    t.draw()
+    before()
+    r.said.clear()
+    t.key(code, mods=if code == colon { shift } else { ctrl }, repeat=true)
+    debug_assert(r.said.is_empty() != told, "\{label}: said \{r.said.join(" | ")}")
+    t.key_release(code)
+    t.key_release(semicolon)
+    t.key_release(colon)
+    r.said.clear()
+  }
+  t.dispose()
+}
+
+test "key_catcher_node is told nothing of a key held on while its window was in the back, though the host says nothing of it" {
+  let r = kc_rig(false)
+  let (t, z) = (r.t, key_of_char('z'))
+  let to_the_back = fn() {
+    t.set_window_state(0, true, false)
+    t.set_window_state(0, true, true)
+    debug_assert(key_catching(), "the keyboard is not its")
+  }
+  key_catcher_focus_set(r.kc, true)
+  t.draw()
+  t.key(key_right)
+  to_the_back()
+  t.key(key_right, repeat=true)
+  t.key(key_left)
+  t.key_release(key_left)
+  t.key(key_right, repeat=true)
+  t.key_release(key_right)
+  r.want(["key+ArrowRight/ArrowRight/0", "key+ArrowLeft/ArrowLeft/0", "key-ArrowLeft/ArrowLeft/0", "key-ArrowRight/ArrowRight/0"])
+  t.type_text("z")
+  to_the_back()
+  t.key(z, mods=mod_ctrl, repeat=true)
+  r.want(["text z"])
   t.dispose()
 }

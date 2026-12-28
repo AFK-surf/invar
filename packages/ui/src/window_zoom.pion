@@ -93,6 +93,9 @@ pub fn window_key_is_repeat() -> Bool {
 /// key, whether anyone is there to ask).
 fn window_key_asked(code : Int, said : Int) -> Bool {
   let is_repeat = (said & key_repeat) != 0
+  if !is_repeat {
+    g().dev.key_comes(code)
+  }
   let clean_said = said & (key_repeat - 1)
   guard (clean_said & key_left_over) != 0 else {
     return window_key_taken(code, clean_said & (key_offered - 1), repeat=is_repeat)

@@ -21,6 +21,8 @@ import "view"
 //                             Enter, Backspace, Delete, Tab, Escape, the arrows, Home, End, Page Up, Page Down, Insert,
 //                             F1–F12, ContextMenu, Space
 //   a character with Ctrl, Alt or ⌘ held   down on keydown, up on paired keyup/blur (a shortcut: Ctrl+C is "c", KeyC, ctrl)
+//   a key held on             down again at each repeat, where its press came here too and the focus has not left since
+//                             (DeviceState::key_caught). A character's text says nothing of its key, nor that it repeats
 // Keys and codes are named as the DOM's KeyboardEvent names them (`key`, `code`); `mods` are a remote screen's bits
 // (key_in_alt, key_in_ctrl, key_in_meta, key_in_shift). Text-originated synthetic keys (IME multi-line Enter, delete-around-caret)
 // still arrive as an immediate down+up tap.
@@ -801,11 +803,75 @@ pub struct KeyCatch {
 pub struct DeviceState {
   priv catchers : collections::OrderedMap[Int, Catcher]
   priv mut ime_inset : Double
+  // the keys that were down as the last of them was pressed, that one too, in the order they were pressed
+  priv keys : Array[KeyPressed]
+}
+
+///|
+/// A key pressed: its code (0: one that typed, whose code no host says), whether its press came to a key catcher that has
+/// had the focus ever since, and whether it is down still, for all the host says.
+struct KeyPressed {
+  code : Int
+  mut caught : Bool
+  mut down : Bool
 }
 
 ///|
 fn DeviceState::new() -> DeviceState {
-  DeviceState::{ catchers: collections::ordered_map_new(), ime_inset: 0.0 }
+  DeviceState::{ catchers: collections::ordered_map_new(), ime_inset: 0.0, keys: [] }
+}
+
+///|
+/// Key `code` pressed, and `caught` by the key catcher with the focus or not.
+fn DeviceState::key_pressed(self : DeviceState, code : Int, caught : Bool) -> Unit {
+  collections::arr_retain(self.keys, fn(k) { k.down && k.code != code })
+  self.keys.push(KeyPressed::{ code: code, caught: caught, down: true })
+}
+
+///|
+/// Key `code` pressed, as the host says it, before anything has it: caught by none yet. (A page's is said twice: as the
+/// app is asked before the page has it, and as the page leaves it.)
+fn DeviceState::key_comes(self : DeviceState, code : Int) -> Unit {
+  if catcher_hears(code) {
+    self.key_pressed(code, false)
+  }
+}
+
+///|
+/// Key `code` let go of, for all the host says.
+fn DeviceState::key_goes(self : DeviceState, code : Int) -> Unit {
+  for k in self.keys {
+    if k.code == code {
+      k.down = false
+    }
+  }
+}
+
+///|
+/// Whether the key that repeats as `code` was caught as it was pressed. It is the key of that code, let go of or not: a
+/// Mac's browser says that every key is let go of as ⌘ is, and two keys can have one code. With none of that code it goes
+/// by another name than it was pressed by (`:` of `;` with Shift, a character typed that Ctrl makes a shortcut), and it is
+/// the last pressed of those down, else the last pressed.
+fn DeviceState::key_caught(self : DeviceState, code : Int) -> Bool {
+  let mut last : Option[KeyPressed] = None
+  for k in self.keys {
+    if k.code == code {
+      k.down = true
+      return k.caught
+    }
+    if k.down || !(last is Some(l) && l.down) {
+      last = Some(k)
+    }
+  }
+  last is Some(k) && k.caught
+}
+
+///|
+/// The focus gone from the key catcher that had it, or its window to the back: no key pressed is caught from here on.
+fn DeviceState::keys_uncaught(self : DeviceState) -> Unit {
+  for k in self.keys {
+    k.caught = false
+  }
 }
 
 ///|
@@ -999,6 +1065,12 @@ fn named_key(code : Int) -> Option[(String, String)] {
 }
 
 ///|
+/// Whether a key catcher is told of `code`: not of what else comes as a key, a mouse's forward button or a menu's command.
+fn catcher_hears(code : Int) -> Bool {
+  code > 1000 || named_key(code) is Some(_)
+}
+
+///|
 /// The DOM's `code` of a character typed with a modifier held (c: KeyC); "" for one with no key of its own.
 fn code_of_char(ch : Int) -> String {
   if ch >= 'a'.to_int() && ch <= 'z'.to_int() {
@@ -1101,6 +1173,7 @@ fn catcher_release_safe(st : Catcher) -> Unit {
 /// Called when focus moves away from `was`: releases any keys held by that catcher so remote screens
 /// never remain stuck repeating while focus is elsewhere in the app.
 fn catcher_focus_went(c : Ctx, was : Int) -> Unit {
+  c.dev.keys_uncaught()
   if was == 0 {
     return
   }
@@ -1142,6 +1215,7 @@ fn catcher_commit_composing(c : Ctx) -> Unit {
 /// Called when IME/catcher focus allowance changes (e.g. a modal or sheet opens over a focused catcher):
 /// releases held keys on every catcher other than the currently allowed `focus`.
 fn catcher_release_unfocused(c : Ctx, focus : Int) -> Unit {
+  c.dev.keys_uncaught()
   let to_release : Array[Catcher] = []
   c.dev.catchers.each(fn(id, st) {
     if id != focus && !(st.held.is_empty() && st.physical_held.is_empty()) {
@@ -1200,9 +1274,17 @@ fn Catcher::type_words(self : Catcher, s : String) -> Unit {
 ///|
 /// A key with the focus a key catcher's: the catcher's (and seen by Ctx::key_pressed's `in_field` only). False when
 /// the focus is not one's, or is where a modal layer of the window's tree keeps it from input (Ctx::focus_allowed).
-fn catcher_key(c : Ctx, code : Int, mods : Int) -> Bool {
+/// A `repeat` of a key that did not come here as it was pressed, or was let go of with the focus, is told to nothing.
+fn catcher_key(c : Ctx, code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
   guard c.dev.catchers.get(c.focus_allowed()) is Option::Some(st) else { return false }
   desk_key(code, mods, true)
+  if repeat {
+    if !c.dev.key_caught(code) {
+      return true
+    }
+  } else if catcher_hears(code) {
+    c.dev.key_pressed(code, true)
+  }
   let m = key_in_mods(mods)
   match named_key(code) {
     Some((k, kc)) => st.down(code, k, kc, m)
@@ -1231,6 +1313,11 @@ fn catcher_key(c : Ctx, code : Int, mods : Int) -> Bool {
 /// (or is kept from input: Ctx::focus_allowed).
 fn catcher_text(c : Ctx, kind : Int, s : String, a : Int, b : Int) -> Bool {
   guard c.dev.catchers.get(c.focus_allowed()) is Option::Some(st) else { return false }
+  // (what is typed or composed came by a key pressed here, for all the host says of it. What is pasted, picked or taken
+  // back, or a composition let go of, says no key)
+  if (kind == 0 || kind == 1) && s != "" {
+    c.dev.key_pressed(0, true)
+  }
   match kind {
     0 => {
       st.set_composing("")

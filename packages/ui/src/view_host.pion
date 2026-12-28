@@ -14756,7 +14756,8 @@ fn window_loses_focus(wid : Int, s : Int, prev_app : Int) -> Bool {
 ///|
 /// The app's state `s` told (app_state_taken, as the app's or any one window's changes): each window losing front,
 /// key, or visibility (or any non-front window when the whole app loses focus or visibility) releases its Space
-/// modifier, contacts, active holds/claims, old-view captures, secondary/middle buttons, wheel sweeps, and pinches;
+/// modifier, the keys pressed in it, contacts, active holds/claims, old-view captures, secondary/middle buttons, wheel
+/// sweeps, and pinches;
 /// the window in front and unrelated shown non-front panels keep their own.
 fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
   let lose = fn(wid : Int) {
@@ -14768,6 +14769,7 @@ fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
       let was_losing = view_losing_focus.v
       view_losing_focus.v = true
       g().space_held.set(false)
+      g().dev.keys_uncaught()
       window_contacts_lost()
       tree_finger_off()
       view_forget_claims()
