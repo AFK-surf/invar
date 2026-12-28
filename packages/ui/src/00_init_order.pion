@@ -2604,6 +2604,7 @@ let rows_steady : RowsSteady = RowsSteady::{
   lists: collections::ordered_map_new(),
   window: (-1.0, -1.0),
   words: -1.0,
+  bars: SystemBars::{ top: -1.0, bottom: -1.0, left: -1.0, right: -1.0 },
   turned: collections::ordered_map_new(),
   went: collections::ordered_map_new(),
   hand: -1.0e9,

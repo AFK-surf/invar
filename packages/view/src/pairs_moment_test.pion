@@ -32,6 +32,7 @@ fn pm_room_start(period : Double, reader : PmReader, by : PmBy) -> Double {
     })
     if by is .Timer { root.at_moment(1110.0, fn() { width.set(150.0) }) |> ignore }
   }, time=fn() { now.v })
+  if !(reader is .Moves) { t.point_at(10.0, 10.0) }
   let mut start = -1.0
   let mut told = false
   let mut at = 1000.0

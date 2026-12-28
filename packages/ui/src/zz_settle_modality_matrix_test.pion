@@ -420,7 +420,8 @@ test "modality matrix 6: with no mouse ever over it, a change and then an input 
       "row \{rows_now[i].0} at \{rows_now[i].1} drawn as framed: \{rows_framed[i].0} at \{rows_framed[i].1}")
   }
 
-  // (a page switched at once, then a key: the key's handler finds the new page's list laid out)
+  // (a page switched at once, then a key with no mouse and no deferred scroll: the key itself brings no eager settle;
+  // deferred scroll followed by a key is covered by modality matrix 7b below)
   let page = signals::signal(0)
   let seen = signals::ref_new(-1)
   let page1_made = signals::ref_new(0)
@@ -465,10 +466,11 @@ test "modality matrix 6: with no mouse ever over it, a change and then an input 
   let computes_before = tree.work().computes
   page.set(1)
   t.key_told(65, 0, t0 + 4.0)
-  debug_assert(tree.work().computes > computes_before, "the key settled the switch before it was taken")
+  debug_assert(tree.work().computes == computes_before, "the key did not settle the switch before it was taken")
   debug_assert(!tree.event_settle_deferred(), "the key left nothing deferred")
-  debug_assert(seen.v >= 5, "the key's handler found the new page's rows in sight made: \{seen.v}")
+  debug_assert(seen.v == 0, "the key's handler ran before the next frame laid out the new page: \{seen.v}")
   t.frame_at(t0 + 8.0)
+  debug_assert(page1_made.v >= 5, "the next frame made the new page's rows in sight: \{page1_made.v}")
   debug_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "page1-row0" }), "the new page drawn")
   t.dispose()
 }

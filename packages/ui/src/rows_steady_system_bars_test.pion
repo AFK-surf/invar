@@ -1,0 +1,95 @@
+// Regression test: changing `system_bars` resizes a viewport without a window resize or font-scale
+// change, so `rows_steady` must track `SystemBars` and reset row history on that frame instead of
+// faulting on the inset jump.
+
+import "collections"
+import "hostapi"
+import "view"
+
+test "rows_steady: system_bars inset change with no pointer resets row history instead of faulting" {
+  let sc = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(outer : view::View) {
+        outer
+        .width(fn() { Some(outer.window_w()) })
+        .height(fn() { Some(outer.window_h()) })
+        .padding(fn() {
+          let b = system_bars()
+          (b.left, b.top, b.right, b.bottom)
+        })
+        .box(fn(shell : view::View) {
+          shell
+          .grow(1.0)
+          .shrink(1.0)
+          .basis(0.0)
+          .min_height(0.0)
+          .scrolls_window(
+            sc,
+            fn() { collections::arr_makei(30, fn(i) { i }) },
+            fn(slot : view::View, k : Int) {
+              slot.box(fn(row : view::View) {
+                row.height(40.0).words("msg-\{k}") |> ignore
+              })
+            },
+            est=40.0,
+            from_end=true,
+            follows=fn() { true },
+            bar=tree_scroll_bar(),
+            slop=touch_slop(),
+          ) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=600.0,
+    pointing=.Finger,
+  )
+  t.motion = MotionJudged::Count
+  for _ in 0..<24 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(rows_steady.found.length() == 0, "steady before system_bars change: \{rows_steady.found.length()}")
+  debug_assert(
+    rows_steady.bars == SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 },
+    "initial bars tracked",
+  )
+
+  // Verify `rows_steady` resets row history strictly via `rows_steady.bars != bars` even on a
+  // stationary list where layout props did not move inside the list itself.
+  let mut before_len = 0
+  let mut tracked_key = ""
+  rows_steady.seen.each(fn(k, rec) {
+    if tracked_key == "" && k.contains("/#20") {
+      tracked_key = k
+      before_len = rec.at.length()
+    }
+  })
+  debug_assert(tracked_key != "" && before_len == 4, "row #20 has full 4-frame history before inset change: \{before_len}")
+
+  // Force a pure `system_bars` mismatch without changing window size or font scale.
+  rows_steady.bars = SystemBars::{ top: 10.0, bottom: 0.0, left: 0.0, right: 0.0 }
+  t.frame(ms=16.0)
+  let reset_len = match rows_steady.seen.get(tracked_key) {
+    Some(rec) => rec.at.length()
+    Option::None => 0
+  }
+  debug_assert(reset_len == 1, "system_bars mismatch must reset row history to 1 sample, got \{reset_len}")
+
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":24,\"bottom\":56,\"left\":0,\"right\":0}}")
+  t.frame_at(t.time())
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let faults = rows_steady.found.length()
+  let tracked = rows_steady.bars
+  t.dispose()
+  debug_assert(
+    tracked == SystemBars::{ top: 24.0, bottom: 56.0, left: 0.0, right: 0.0 },
+    "updated system_bars recorded: (\{tracked.top}, \{tracked.bottom}, \{tracked.left}, \{tracked.right})",
+  )
+  debug_assert(faults == 0, "system_bars inset change must report 0 rows_steady faults, got \{faults}")
+}

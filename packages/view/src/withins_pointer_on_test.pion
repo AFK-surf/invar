@@ -1,0 +1,257 @@
+// Tests that eager pointer layout passes (`withins_settled`, `withins_owed_now`, `withins_restored`)
+// skip layout when no pointer is active (`!pointer_on()`), while still running `hand_now()`,
+// updating `pointer_within` / `bar_near` immediately when a pointer is active, and clearing state
+// cleanly when the pointer leaves.
+
+import "signals"
+
+fn wpo_count_via(t : Tree, target : Int) -> Int {
+  let mut n = 0
+  for p in t.pass_log {
+    if p.via == target {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn wpo_has_withins_via(t : Tree) -> Bool {
+  for p in t.pass_log {
+    if p.via == 4 || p.via == 5 || p.via == 6 {
+      return true
+    }
+  }
+  false
+}
+
+test "withins pointer_on: no pointer skips withins_settled, withins_owed_now, and withins_restored layout (pointer_within and bar_near)" {
+  for use_bar in [false, true] {
+    let now = ref_new(100.0)
+    let shift = signals::signal(0.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+    let wide = signals::signal(100.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+    let within_seen = ref_new(false)
+    let bar_seen = ref_new(false)
+    let root_ref : signals::Ref[Option[View]] = ref_new(Option::None)
+    let t = Tree::new(
+      fn(root : View) {
+        root_ref.v = Some(root)
+        root.lines_up(Is(Some(Along::Start)))
+        root.box(fn(b : View) {
+          b.width(By(fn() { Some(wide.get()) })).height(Is(Some(100.0))).offset(By(fn() { (0.0, shift.get()) }))
+          if use_bar {
+            b.reacts(fn() { b.bar_near(16.0) }, fn(v : Bool) { bar_seen.v = v })
+          } else {
+            b.reacts(fn() { b.pointer_within() }, fn(v : Bool) { within_seen.v = v })
+          }
+        })
+      },
+      time=fn() { now.v },
+      sources=true,
+    )
+    t.frame(300.0, 300.0, now=100.0) |> ignore
+    debug_assert(!t.pointer_on(), "pointer starts off")
+
+    // 1. Event-triggered layout change with no pointer: 0 via=5 passes (withins_settled).
+    t.pass_log.clear()
+    let passes0 = t.passes_run()
+    now.v = 110.0
+    t.event(110.0, fn() { shift.set(10.0) })
+    debug_assert(
+      t.passes_run() == passes0 && !wpo_has_withins_via(t),
+      "no pointer (bar=\{use_bar}): event must skip withins_settled laid_now, passes=\{t.passes_run() - passes0} via5=\{wpo_count_via(t, 5)}",
+    )
+
+    // 2. Timeline timer layout change with no pointer: 0 via=6 passes (withins_settled).
+    t.frame(300.0, 300.0, now=120.0) |> ignore
+    t.pass_log.clear()
+    let passes1 = t.passes_run()
+    match root_ref.v {
+      Some(r) => { r.at_moment(130.0, fn() { shift.set(20.0) }) |> ignore }
+      Option::None => ()
+    }
+    now.v = 140.0
+    t.advance(140.0)
+    debug_assert(
+      t.passes_run() == passes1 && !wpo_has_withins_via(t),
+      "no pointer (bar=\{use_bar}): timer must skip withins_settled laid_now, passes=\{t.passes_run() - passes1} via6=\{wpo_count_via(t, 6)}",
+    )
+
+    // 3. Outside-event signal change followed by withins_owed_now() directly: 0 via=5 passes.
+    t.frame(300.0, 300.0, now=150.0) |> ignore
+    t.pass_log.clear()
+    let passes2 = t.passes_run()
+    now.v = 155.0
+    wide.set(140.0)
+    t.withins_owed_now()
+    debug_assert(
+      t.passes_run() == passes2 && !wpo_has_withins_via(t),
+      "no pointer (bar=\{use_bar}): withins_owed_now must skip laid_now, passes=\{t.passes_run() - passes2} via5=\{wpo_count_via(t, 5)}",
+    )
+
+    // 4. Direct withins_restored() with pending geometry work and no pointer: 0 via=4 passes.
+    t.frame(300.0, 300.0, now=160.0) |> ignore
+    t.pass_log.clear()
+    let passes3 = t.passes_run()
+    shift.set(30.0)
+    t.withins_restored()
+    debug_assert(
+      t.passes_run() == passes3 && !wpo_has_withins_via(t),
+      "no pointer (bar=\{use_bar}): withins_restored must skip laid_out, passes=\{t.passes_run() - passes3} via4=\{wpo_count_via(t, 4)}",
+    )
+    debug_assert(!within_seen.v && !bar_seen.v, "hover/bar flags stay false with no pointer")
+    t.dispose()
+  }
+}
+
+test "withins pointer_on: withins_owed_now still calls hand_now when no pointer is active" {
+  let now = ref_new(10.0)
+  let shift = signals::signal(0.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let hand_calls = ref_new(0)
+  let hand_at = ref_new(-1.0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(b : View) {
+        b.width(Is(Some(100.0))).height(Is(Some(100.0))).offset(By(fn() { (0.0, shift.get()) }))
+        b.reacts(fn() { b.pointer_within() }, fn(_ : Bool) { () })
+      })
+    },
+    time=fn() { now.v },
+    sources=true,
+  )
+  t.on_hand(fn(at : Double) {
+    hand_calls.v = hand_calls.v + 1
+    hand_at.v = at
+  })
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+  debug_assert(!t.pointer_on(), "pointer is inactive")
+
+  t.pass_log.clear()
+  let passes0 = t.passes_run()
+  now.v = 20.0
+  shift.set(12.0)
+  hand_calls.v = 0
+  hand_at.v = -1.0
+  t.withins_owed = true
+  t.hand_owed = true
+  t.hand_owed_at = 20.0
+  t.withins_owed_now()
+  debug_assert(hand_calls.v == 1 && hand_at.v == 20.0, "hand_now must still run without active pointer: calls=\{hand_calls.v} at=\{hand_at.v}")
+  debug_assert(t.passes_run() == passes0 && !wpo_has_withins_via(t), "withins_owed_now must not run laid_now without active pointer")
+  t.dispose()
+}
+
+test "withins pointer_on: active mouse pointer updates pointer_within and bar_near immediately on layout and list change" {
+  let now = ref_new(10.0)
+  let show_head = signals::signal(false)
+  let width = signals::signal(100.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let within_seen = ref_new(false)
+  let bar_seen = ref_new(false)
+  let t = Tree::new(
+    fn(root : View) {
+      root.lines_up(Is(Some(Along::Start)))
+      root.show(
+        fn() { show_head.get() },
+        fn(h : View) { h.width(Is(Some(100.0))).height(Is(Some(80.0))) |> ignore },
+        at_once=true,
+      )
+      root.box(fn(b : View) {
+        b.width(By(fn() { Some(width.get()) })).height(Is(Some(60.0)))
+        b.reacts(fn() { b.pointer_within() }, fn(v : Bool) { within_seen.v = v })
+        b.reacts(fn() { b.bar_near(16.0) }, fn(v : Bool) { bar_seen.v = v })
+      })
+    },
+    time=fn() { now.v },
+    sources=true,
+  )
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+  // Inside target and along its right edge [84, 100).
+  t.point_at(92.0, 20.0)
+  debug_assert(t.pointer_on() && within_seen.v && bar_seen.v, "active pointer starts inside and near right edge")
+
+  // Layout change (width grows so right edge moves away from x=92) updates bar_near immediately before next frame.
+  now.v = 15.0
+  t.event(15.0, fn() { width.set(160.0) })
+  debug_assert(within_seen.v && !bar_seen.v, "width change updates bar_near immediately while keeping pointer_within")
+
+  // Shrink width back so right edge is near x=92 again.
+  now.v = 20.0
+  t.event(20.0, fn() { width.set(100.0) })
+  debug_assert(within_seen.v && bar_seen.v, "width shrink restores bar_near immediately")
+
+  // List change pushing target down past y=20 updates both immediately before next frame.
+  now.v = 25.0
+  t.event(25.0, fn() { show_head.set(true) })
+  debug_assert(!within_seen.v && !bar_seen.v, "list insertion shifts target away and clears both immediately")
+  t.dispose()
+}
+
+test "withins pointer_on: pointer leave (including re-entrant and bars_due) clears state and stops eager laid_now" {
+  let now = ref_new(10.0)
+  let shift = signals::signal(0.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let leave_once = ref_new(false)
+  let bar_width = signals::signal(16.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let within_seen = ref_new(false)
+  let bar_seen = ref_new(false)
+  let t_ref : signals::Ref[Option[Tree]] = ref_new(Option::None)
+  let root_ref : signals::Ref[Option[View]] = ref_new(Option::None)
+  let t = Tree::new(
+    fn(root : View) {
+      root_ref.v = Some(root)
+      root.lines_up(Is(Some(Along::Start)))
+      root.box(fn(b : View) {
+        b.width(Is(Some(100.0))).height(Is(Some(100.0))).offset(By(fn() { (0.0, shift.get()) }))
+        b.reacts(fn() { b.pointer_within() }, fn(v : Bool) { within_seen.v = v })
+        b.reacts(
+          fn() { b.bar_near(bar_width.get()) },
+          fn(v : Bool) {
+            bar_seen.v = v
+            if v && leave_once.v {
+              leave_once.v = false
+              match t_ref.v {
+                Some(tr) => { tr.pointer_now(-1.0, -1.0) |> ignore }
+                Option::None => ()
+              }
+            }
+          },
+        )
+      })
+    },
+    time=fn() { now.v },
+    sources=true,
+  )
+  t_ref.v = Some(t)
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+
+  // Enter then normal leave.
+  t.pointer_now(92.0, 20.0) |> ignore
+  debug_assert(within_seen.v && bar_seen.v, "entered target and bar edge")
+  t.pointer_now(-1.0, -1.0) |> ignore
+  debug_assert(!t.pointer_on() && !within_seen.v && !bar_seen.v, "normal leave clears hover and bar_near")
+
+  // Re-entrant leave triggered during withins_told / bars_near_told.
+  leave_once.v = true
+  t.pointer_now(92.0, 20.0) |> ignore
+  debug_assert(!t.pointer_on() && !within_seen.v && !bar_seen.v, "re-entrant leave during pointer_now clears hover and bar_near")
+
+  // bars_due path while pointer is already off must keep bar_near false and clear bars_due without laid_now.
+  t.pass_log.clear()
+  let passes0 = t.passes_run()
+  now.v = 20.0
+  t.event(20.0, fn() { bar_width.set(24.0) })
+  debug_assert(!t.bars_due && !bar_seen.v && !within_seen.v, "bars_due settles cleanly to false when pointer is off")
+  debug_assert(t.passes_run() == passes0 && !wpo_has_withins_via(t), "bars_due without pointer triggers no laid_now")
+
+  // Subsequent geometry events and timeline advances after leaving trigger zero via=5/6 passes.
+  t.pass_log.clear()
+  let passes1 = t.passes_run()
+  now.v = 30.0
+  t.event(30.0, fn() { shift.set(15.0) })
+  match root_ref.v {
+    Some(r) => { r.at_moment(40.0, fn() { shift.set(30.0) }) |> ignore }
+    Option::None => ()
+  }
+  now.v = 50.0
+  t.advance(50.0)
+  debug_assert(t.passes_run() == passes1 && !wpo_has_withins_via(t), "post-leave changes trigger zero eager withins laid_now passes")
+  t.dispose()
+}

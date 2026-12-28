@@ -10733,6 +10733,7 @@ fn Tree::withins_settled(self : Tree) -> Unit {
   if self.committing == 0 &&
   !self.standing &&
   !self.withins_passing &&
+  self.pointer_on() &&
   (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) &&
   self.has_withins_work() {
     if self.in_events == 0 && !self.advancing {
@@ -10782,6 +10783,7 @@ fn Tree::withins_owed_now(self : Tree) -> Unit {
   if self.committing == 0 &&
   !self.standing &&
   !self.withins_passing &&
+  self.pointer_on() &&
   (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) &&
   self.has_withins_work() {
     self.withins_laid()
@@ -10796,7 +10798,7 @@ fn Tree::withins_restored(self : Tree) -> Unit {
   if self.committing != 0 || self.withins_passing || self.last_w <= 0.0 {
     return
   }
-  if (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) && self.has_withins_work() {
+  if self.pointer_on() && (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) && self.has_withins_work() {
     let was_standing = self.standing
     self.standing = true
     signals::untracked(fn() {

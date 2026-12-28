@@ -452,6 +452,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         lists: collections::ordered_map_new(),
         window: (-1.0, -1.0),
         words: -1.0,
+        bars: SystemBars::{ top: -1.0, bottom: -1.0, left: -1.0, right: -1.0 },
         turned: collections::ordered_map_new(),
         went: collections::ordered_map_new(),
         hand: -1.0e9,
@@ -840,6 +841,7 @@ fn RowsSteady::window_put(self : RowsSteady, o : RowsSteady) -> Unit {
   self.lists = o.lists
   self.window = o.window
   self.words = o.words
+  self.bars = o.bars
   self.turned = o.turned
   self.went = o.went
   self.hand = o.hand
