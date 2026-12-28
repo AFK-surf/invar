@@ -257,7 +257,7 @@ fn apply_ground_drawn_to_nodes(
   tree : view::Tree,
 ) -> Unit {
   for k, id in held_ids {
-    let gd = tree.ground_drawn_of(id)
+    let gd = tree.ground_drawn_at(id.at, id.gen)
     if gd.reshaped() {
       let n = nodes[at[k]]
       let s = scales[k]
@@ -469,7 +469,7 @@ fn Ctx::tree_nodes_enter(self : Ctx, laid : Bool, fresh : Bool, facts : Bool, gr
       None => ()
     }
     if !laid && ground_drawn {
-      let gd = tree.ground_drawn_of(id)
+      let gd = tree.ground_drawn_at(id.at, id.gen)
       if gd.reshaped() {
         n.x = n.x + gd.dx * s
         n.y = n.y + gd.dy * s

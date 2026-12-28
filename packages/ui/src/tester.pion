@@ -305,6 +305,9 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   frame_quiet.v = false
   corners_hold.v = true
   corners_known_now.v = []
+  corners_steady_begin()
+  corner_tree_buf.reset()
+  corners_marks.v = 0
   presses_hold.v = true
   tester_checks_put(false)
   inst_owners.on = false
@@ -1148,6 +1151,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   words_over_begin(loc.to_string(), words_over_held, list_motion_allowed=list_motion_overlap_allowed)
   rows_steady_begin(loc.to_string(), words_over_held)
   sizes_steady_begin(loc.to_string(), words_over_held)
+  corners_steady_begin()
   gaps_steady_begin(loc.to_string(), words_over_held)
   seen_whole.v = ""
   said_log.on = false
@@ -1991,6 +1995,7 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
     gaps_tree_words_valid.v = false
     if run_corners {
       if !sizes_steady.held {
+        corners_steady.disarm()
         sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
         let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
         self.hold_gaps_steady()
@@ -1999,27 +2004,28 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
         gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
-      } else if self.sizes_same_steady(c) {
-        let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
-        gaps_tree_words_capture.v = false
-        gaps_tree_words_valid.v = false
-        gaps_tree_words_buf.clear()
-        self.hold_seen_whole_now()
-        self.report_corners(corner_faults)
       } else {
-        let (size_faults, corner_faults) = c.with_tree_nodes_then_ground_drawn(
-          fn() { c.sizes_faults(self.fake.time, self.motion_period()) },
-          fn() { c.corner_faults() },
-        )
-        self.report_sizes_steady(size_faults)
-        self.hold_gaps_steady()
-        gaps_tree_words_capture.v = false
-        gaps_tree_words_valid.v = false
-        gaps_tree_words_buf.clear()
-        self.hold_seen_whole_now()
-        self.report_corners(corner_faults)
+        let prev_judged = sizes_steady.judged
+        if self.sizes_same_steady(c) {
+          let corner_faults = self.corners_steady_or_run(c, prev_judged)
+          gaps_tree_words_capture.v = false
+          gaps_tree_words_valid.v = false
+          gaps_tree_words_buf.clear()
+          self.hold_seen_whole_now()
+          self.report_corners(corner_faults)
+        } else {
+          let (size_faults, corner_faults) = self.sizes_and_corners_frame(c)
+          self.report_sizes_steady(size_faults)
+          self.hold_gaps_steady()
+          gaps_tree_words_capture.v = false
+          gaps_tree_words_valid.v = false
+          gaps_tree_words_buf.clear()
+          self.hold_seen_whole_now()
+          self.report_corners(corner_faults)
+        }
       }
     } else {
+      corners_steady.disarm()
       if !self.hold_sizes_steady() {
         self.hold_gaps_steady()
       }

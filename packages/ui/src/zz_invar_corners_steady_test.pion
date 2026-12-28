@@ -1,0 +1,1547 @@
+// Negative, invalidation, and byte-exact parity tests for:
+// - Part A: stepped/idle cycle_look no longer blocking sizes_try_skip_steady while resident_read and continuous cycling still fail open
+// - Part B: CornersSteady reuse under sizes_same_steady and invalidation across theme/ladder/radius/link/visual/dt/multi-window changes
+// - Part C: Single-pass zero-Node sizes_and_corners_fast + corner_faults_from_buf exact parity with reference with_tree_nodes_then_ground_drawn
+
+import "paint"
+import "signals"
+import "view"
+
+fn cs_theme() -> Theme {
+  Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] }
+}
+
+fn cs_capture_corner_faults(run : () -> Unit) -> Array[String] {
+  let caught : Array[String] = []
+  let prev = tester_halt_intercept.v
+  tester_halt_intercept.v = Some(fn(msg : String) { caught.push(msg) })
+  run()
+  tester_halt_intercept.v = prev
+  caught
+}
+
+test "sizes_steady_skip: idle cycle_look allows steady skip while continuous cycle_look and resident_read still fail open" {
+  if test_at_a_rate() {
+    return
+  }
+  // 1. Stepped/sleeping resident cycle_look (only wakes inside [4250, 5000)) must allow steady skip AND still catch mid-animation jumps
+  let run_stepped = fn(skip_on : Bool) -> (Array[(Bool, String)], (Int, Int, Int)) {
+    let h_sig = signals::signal(40.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(300.0).box(fn(b : view::View) {
+          b.width(100.0).height(fn() { Some(h_sig.get()) }).ground(0x336699FFL)
+          cycle_look(b, 5000.0, fn(p) { look(alpha=if p >= 0.85 { 0.6 } else { 1.0 }) }, resident=true, wake_from=4250.0)
+          |> ignore
+        }) |> ignore
+      },
+      w=400.0,
+      h=300.0,
+      corners_held=false,
+      transitions_only=false,
+    )
+    sizes_steady.skip_enabled = skip_on
+    t.motion = MotionJudged::Count
+    for _ in 0..<18 {
+      t.frame(ms=16.0)
+    }
+    let stats = t.sizes_steady_stats()
+    h_sig.set(92.0)
+    t.frame(ms=16.0)
+    let next_t = t.fake.time + t.motion_period()
+    let faults = g().sizes_faults(next_t, t.motion_period())
+    t.dispose()
+    (faults, stats)
+  }
+  let (faults_skip, stats_skip) = run_stepped(true)
+  let (faults_full, stats_full) = run_stepped(false)
+  debug_assert(!view_cycle_looks.is_empty() || stats_skip.1 > 0, "expected cycle_look test setup to run")
+  debug_assert(stats_skip.1 > 8, "idle cycle_look must no longer block steady skip, got ran=\{stats_skip.0} skipped=\{stats_skip.1}")
+  debug_assert(stats_full.1 == 0, "forced full run must not skip")
+  debug_assert(!faults_skip.is_empty(), "sudden jump after skipped frames with cycle_look must be caught")
+  debug_assert(faults_skip == faults_full, "fault strings must match verbatim between skip and full under cycle_look")
+
+  // 2. Continuous per-frame cycle_look (resident=false) sets self.cycling and must stay fail-open
+  let t_cont = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(200.0).box(fn(b : view::View) {
+        b.width(24.0).height(24.0).ground(0x336699FFL)
+        cycle_look(b, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=false)
+        |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+    corners_held=false,
+  )
+  t_cont.motion = MotionJudged::Count
+  for _ in 0..<12 {
+    t_cont.frame(ms=16.0)
+  }
+  let (_, cont_skipped, _) = t_cont.sizes_steady_stats()
+  debug_assert(cont_skipped == 0, "continuous cycling look must still fail open, got skipped=\{cont_skipped}")
+  t_cont.dispose()
+
+  // 3. Tree::cycle_resident read sets view_resident_read() and must still fail open
+  let t_res = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(200.0).box(fn(b : view::View) {
+        b.width(24.0).height(24.0).ground(0x336699FFL).alpha(fn() { 0.5 + 0.5 * b.cycle_resident(1000.0) })
+        |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+    corners_held=false,
+  )
+  t_res.motion = MotionJudged::Count
+  for _ in 0..<12 {
+    t_res.frame(ms=16.0)
+  }
+  let (_, res_skipped, _) = t_res.sizes_steady_stats()
+  debug_assert(res_skipped == 0, "view_resident_read must still fail open, got skipped=\{res_skipped}")
+  t_res.dispose()
+}
+
+test "corners_steady: skips steady frames and invalidates on theme, radius, link, ground_drawn, clip, opacity, dt, and window switch" {
+  if test_at_a_rate() {
+    return
+  }
+  let theme_sig = signals::signal(cs_theme())
+  let inner_r = signals::signal(16.0)
+  let inner_op = signals::signal(1.0)
+  let clips_sig = signals::signal(false)
+  let gd_sig = signals::signal(view::ground_as_laid)
+  let link_sig : signals::Signal[Option[FixedArray[paint::CornerOf]]] = signals::signal(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(300.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card : view::View) {
+        card
+        .width(240.0)
+        .height(140.0)
+        .pad(8.0)
+        .radius(24.0)
+        .clips(fn() { clips_sig.get() })
+        .ground(0xFFFFFFFFL)
+        .ground_drawn(fn() { gd_sig.get() })
+        .box(fn(inner : view::View) {
+          inner
+          .width(120.0)
+          .height(60.0)
+          .radius(fn() { inner_r.get() })
+          .alpha(fn() { inner_op.get() })
+          .ground(0xDDE4F0FFL)
+          tree_corners_linked(inner, fn() { link_sig.get() })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    theme=fn() { theme_sig.get() },
+  )
+  t.motion = MotionJudged::Count
+  // Steady frames: card r=24, pad=8, inner r=16 is concentric -> arms and skips both sizes and corners
+  for _ in 0..<12 {
+    t.frame(ms=16.0)
+  }
+  let skip_after_steady = corners_steady.skipped
+  let ran_after_steady = corners_steady.ran
+  let ss_stats = t.sizes_steady_stats()
+  let c0 = g()
+  debug_assert(skip_after_steady > 0, "expected corners_steady.skipped > 0, got ran=\{ran_after_steady} skipped=\{skip_after_steady} ss_ran=\{ss_stats.0} ss_skip=\{ss_stats.1} ss_armed=\{sizes_steady.steady_armed} cs_armed=\{corners_steady.armed} count=\{c0.count} old_whole=\{old_whole.v} islands=\{old_islands.length()} boxes=\{old_boxes.length()} cuts=\{old_cuts.length()} sems=\{c0.sems.length()} side=\{sideways.length()} built=\{built_why.v} painted=\{painted_why.v} dt=\{t.fake.time - sizes_steady.judged} lf=\{looks_frames.v}/\{sizes_steady.steady_looks_frames} pa=\{paints_alone.v}/\{sizes_steady.steady_paints_alone} cyc=\{c0.cycling}/\{looks_own.cycling}/\{c0.motion_left} res=\{view_resident_read()}")
+
+  // (a) Non-steady dt (< 0.5*period and > 2.5*period) must exit steady skip and run full check
+  let ran_before_low = corners_steady.ran
+  t.frame(ms=4.0)
+  debug_assert(corners_steady.ran > ran_before_low, "dt < 0.5*period must exit corners_steady skip")
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let ran_before_high = corners_steady.ran
+  t.frame(ms=60.0)
+  debug_assert(corners_steady.ran > ran_before_high, "dt > 2.5*period must exit corners_steady skip")
+
+  // Re-arm steady
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  // (b) Theme / corner_ladder change invalidates corners_steady and catches off-ladder container corner
+  let caught_theme = cs_capture_corner_faults(fn() {
+    theme_sig.set(Theme::{ ..Theme::light(), corner_ladder: [20.0, 12.0, 4.0] })
+    t.frame(ms=16.0)
+  })
+  debug_assert(!caught_theme.is_empty(), "corner_ladder change must invalidate corners_steady and catch off-ladder corner")
+  theme_sig.set(cs_theme())
+  t.frame(ms=16.0)
+
+  // (c) Corner radius change caught immediately
+  let caught_r = cs_capture_corner_faults(fn() {
+    inner_r.set(4.0)
+    t.frame(ms=16.0)
+  })
+  debug_assert(!caught_r.is_empty(), "corner radius change must be caught")
+  inner_r.set(16.0)
+  t.frame(ms=16.0)
+
+  // (d) Linked corner mismatch caught immediately
+  let caught_link = cs_capture_corner_faults(fn() {
+    let bad = paint::CornerOf::Follow(paint::CornerOf::Own(20.0), 6.0, 16.0)
+    link_sig.set(Some([bad, bad, bad, bad]))
+    t.frame(ms=16.0)
+  })
+  debug_assert(!caught_link.is_empty(), "linked corner mismatch must be caught")
+  link_sig.set(Option::None)
+  t.frame(ms=16.0)
+
+  // (e) ground_drawn reshape into violation caught immediately
+  let caught_gd = cs_capture_corner_faults(fn() {
+    gd_sig.set(view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Some((18.0, 18.0, 18.0, 18.0)) })
+    t.frame(ms=16.0)
+  })
+  debug_assert(!caught_gd.is_empty(), "ground_drawn corner reshape must be caught")
+  gd_sig.set(view::ground_as_laid)
+  t.frame(ms=16.0)
+
+  // (f) Opacity-only reveal of broken child corner caught immediately
+  inner_op.set(0.0)
+  inner_r.set(4.0)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let caught_op = cs_capture_corner_faults(fn() {
+    inner_op.set(1.0)
+    t.frame(ms=16.0)
+  })
+  debug_assert(!caught_op.is_empty(), "opacity-only reveal of broken corner must be caught")
+  inner_r.set(16.0)
+  t.frame(ms=16.0)
+
+  // (g) Clip-only change exits clean cache and keeps parity
+  let ran_before_clip = corners_steady.ran
+  clips_sig.set(true)
+  t.frame(ms=16.0)
+  debug_assert(corners_steady.ran > ran_before_clip, "clip-only change must re-run corner evaluation")
+
+  // (h) Multi-window isolation: window 1 must start completely clean
+  let saved_ran = corners_steady.ran
+  let saved_skipped = corners_steady.skipped
+  as_window(1, fn() {
+    debug_assert(!corners_steady.armed && !corners_steady.cb_clean && corners_steady.cb_mark == 0, "fresh window must not inherit corners_steady state")
+    debug_assert(corners_steady.ran == 0 && corners_steady.skipped == 0, "fresh window must have zero corners_steady counters")
+  })
+  debug_assert(corners_steady.ran == saved_ran && corners_steady.skipped == saved_skipped, "window 0 corners_steady counters must survive window 1 switch")
+  t.dispose()
+}
+
+test "sizes_and_corners_fast matches reference with_tree_nodes_then_ground_drawn verbatim across positive and negative cases" {
+  if test_at_a_rate() {
+    return
+  }
+  let compare_scenario = fn(name : String, build : (view::View, signals::Signal[Int]) -> Unit, steps : Array[Int], w : Double, h : Double) -> Unit {
+    let run_one = fn(fast_on : Bool) -> Array[Array[String]] {
+      let step_sig = signals::signal(0)
+      let all_faults : Array[Array[String]] = []
+      let prev_int = tester_halt_intercept.v
+      let step_faults : Array[String] = []
+      tester_halt_intercept.v = Some(fn(msg : String) { step_faults.push(msg) })
+      let t = Tester::tree(
+        fn(root : view::View) { build(root, step_sig) },
+        w=w,
+        h=h,
+        theme=cs_theme,
+      )
+      corners_steady.skip_enabled = fast_on
+      t.motion = MotionJudged::Count
+      for s in steps {
+        step_faults.clear()
+        step_sig.set(s)
+        t.frame(ms=16.0)
+        // Also compare raw corner_faults directly through fast path vs reference
+        let c = g()
+        let direct_ref = c.with_tree_nodes(fn() { c.corner_faults() })
+        if step_faults.is_empty() {
+          all_faults.push(direct_ref)
+        } else {
+          let merged = step_faults.copy()
+          for d in direct_ref {
+            merged.push(d)
+          }
+          all_faults.push(merged)
+        }
+      }
+      tester_halt_intercept.v = prev_int
+      t.dispose()
+      all_faults
+    }
+    let fast_out = run_one(true)
+    let ref_out = run_one(false)
+    debug_assert(fast_out == ref_out, "parity mismatch in scenario \{name}: fast=\{fast_out.length()} vs ref=\{ref_out.length()}")
+  }
+
+  // 1. Clean concentric + nested rounded card + Role::Image picture exemption
+  compare_scenario(
+    "clean_and_picture",
+    fn(root, step) {
+      root.width(400.0).height(300.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL)
+        card.box(fn(inner) {
+          inner.width(100.0).height(48.0).radius(fn() { if step.get() == 0 { 16.0 } else { 10.0 } }).ground(0xE0E8F5FFL)
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(pic) {
+        pic
+        .width(120.0)
+        .height(80.0)
+        .pad(4.0)
+        .radius(24.0)
+        .ground(0xFFFFFFFFL)
+        .says(Some(view::said(view::Role::Image, label="Preview")))
+        .box(fn(bad) {
+          bad.width(40.0).height(30.0).radius(2.0).ground(0x222222FFL) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 1, 1],
+    400.0,
+    300.0,
+  )
+
+  // 2. Lit square row inside rounded container
+  compare_scenario(
+    "lit_square_row",
+    fn(root, step) {
+      root.width(320.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(120.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL)
+        card.box(fn(row) {
+          row
+          .width(200.0)
+          .height(36.0)
+          .radius(fn() { if step.get() == 0 { 16.0 } else { 0.0 } })
+          .on_press(fn() { () })
+          .says(Some(view::said(view::Role::Button, label="Row")))
+          .ground(0x00000000L)
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 1, 0],
+    320.0,
+    240.0,
+  )
+
+  // 3. Reshaped ground_drawn + opacity toggle + clip toggle
+  compare_scenario(
+    "gd_opacity_clip",
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card
+        .width(220.0)
+        .height(120.0)
+        .pad(8.0)
+        .radius(24.0)
+        .clips(fn() { step.get() == 2 })
+        .ground(0xFFFFFFFFL)
+        .ground_drawn(fn() {
+          if step.get() == 1 {
+            view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Some((18.0, 18.0, 18.0, 18.0)) }
+          } else {
+            view::ground_as_laid
+          }
+        })
+        .box(fn(child) {
+          child
+          .width(100.0)
+          .height(48.0)
+          .radius(fn() { if step.get() == 3 { 4.0 } else { 16.0 } })
+          .alpha(fn() { if step.get() == 2 { 0.0 } else { 1.0 } })
+          .ground(0xCCDDEE00L | 0xFFL)
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 1, 2, 3, 0],
+    360.0,
+    240.0,
+  )
+
+  // 4. Scrolled list container (cards passing corner mid-scroll vs at ends)
+  let sc = view::Scroll::new()
+  compare_scenario(
+    "scrolled_list_corners",
+    fn(root, step) {
+      let keys = [0, 1, 2, 3, 4, 5]
+      root.width(360.0).height(200.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(panel) {
+        panel.width(260.0).height(140.0).radius(24.0).clips(true).ground(0xFFFFFFFFL)
+        panel.scrolls_window(
+          sc,
+          fn() { keys },
+          fn(row, _k) {
+            row.width(260.0).height(44.0).pad(8.0).box(fn(b) {
+              b.width(244.0).height(32.0).radius(fn() { if step.get() == 1 { 4.0 } else { 16.0 } }).ground(0xDDE4F0FFL)
+              |> ignore
+            })
+            |> ignore
+          },
+          est=44.0,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 1, 0],
+    360.0,
+    200.0,
+  )
+
+  // 5. Window corner container + linked corner
+  compare_scenario(
+    "window_and_linked",
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(8.0).box(fn(panel) {
+        panel.width(180.0).height(100.0).radius(fn() { if step.get() == 0 { 16.0 } else { 4.0 } }).ground(0xFFFFFFFFL)
+        tree_corners_linked(panel, fn() {
+          if step.get() == 2 {
+            let link = paint::CornerOf::Follow(paint::CornerOf::Own(20.0), 8.0, 16.0)
+            Some([link, link, link, link])
+          } else {
+            Option::None
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 1, 2, 0],
+    360.0,
+    240.0,
+  )
+
+  // 6. Pure-tree window with a `field` populating global `sideways` still takes fast path with exact parity
+  let fld = Field::new(text="Line 1\nLine 2\nLine 3\nLine 4")
+  compare_scenario(
+    "tree_field_sideways_fast_path",
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(260.0).height(160.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL).box(fn(inner) {
+          inner.width(180.0).height(44.0).radius(fn() { if step.get() == 1 { 4.0 } else { 16.0 } }).ground(0xDDE4F0FFL)
+          |> ignore
+        })
+        |> ignore
+        field(card, fld, font_size=14.0, line=20.0, min_lines=1, max_lines=3, label="Draft").width(220.0)
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 1, 0],
+    360.0,
+    240.0,
+  )
+}
+
+test "corners_steady: non-empty sideways map from tree field does not block fast path or steady skip" {
+  let fld = Field::new(text="Alpha\nBeta\nGamma\nDelta")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(280.0).height(160.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL).box(fn(inner) {
+          inner.width(180.0).height(44.0).radius(16.0).ground(0xDDE4F0FFL)
+          |> ignore
+        })
+        |> ignore
+        field(card, fld, font_size=14.0, line=20.0, min_lines=1, max_lines=3, label="Draft").width(240.0)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=240.0,
+    theme=fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] } },
+  )
+  t.motion = MotionJudged::Count
+  for _ in 0..<12 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(!sideways.is_empty(), "expected tree field to populate sideways map")
+  debug_assert(corners_steady.cb_fail_open == 0, "expected zero fail-opens with tree field sideways entry")
+  debug_assert(corners_steady.cb_skipped > 0 || corners_steady.skipped > 0, "expected fast-path corner reuse with tree field sideways entry: ran=\{corners_steady.ran} skipped=\{corners_steady.skipped} cb_skipped=\{corners_steady.cb_skipped} cb_fail_open=\{corners_steady.cb_fail_open} armed=\{corners_steady.armed} ss_armed=\{sizes_steady.steady_armed} cb_clean=\{corners_steady.cb_clean} all_same=\{corner_tree_buf.all_same} len=\{corner_tree_buf.len} known=\{corner_tree_buf.known} sideways=\{sideways.length()} count=\{g().count} old_whole=\{old_whole.v} islands=\{old_islands.length()} boxes=\{old_boxes.length()} cuts=\{old_cuts.length()} sems=\{g().sems.length()}")
+  debug_assert(corners_steady.armed, "expected corners_steady to remain armed with tree field sideways entry")
+}
+
+test "corners_steady: asymmetric dcorners, link None slot, and reset_globals clearing" {
+  // (1) Asymmetric container corners (dradius == 0, only top corners 24) must still compute cr=24 and catch faults
+  let compare_asym = fn(step_vals : Array[Int]) {
+    let build = fn(root : view::View, step : signals::Signal[Int]) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).pad(8.0).corners((24.0, 24.0, 0.0, 0.0)).clips(true).ground(0xFFFFFFFFL).box(fn(inner) {
+          inner.width(120.0).height(60.0).radius(fn() { if step.get() == 1 { 4.0 } else { 16.0 } }).ground(0xDDE4F0FFL)
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+    let step_ref = signals::signal(0)
+    let t_ref = Tester::tree(
+      fn(root) { build(root, step_ref) },
+      w=360.0,
+      h=240.0,
+      theme=fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] } },
+    )
+    corners_steady.skip_enabled = false
+    t_ref.motion = MotionJudged::Count
+    let ref_logs : Array[Array[String]] = []
+    for s in step_vals {
+      step_ref.set(s)
+      ref_logs.push(cs_capture_corner_faults(fn() { t_ref.frame(ms=16.0) }))
+    }
+    t_ref.dispose()
+    let step_fast = signals::signal(0)
+    let t_fast = Tester::tree(
+      fn(root) { build(root, step_fast) },
+      w=360.0,
+      h=240.0,
+      theme=fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] } },
+    )
+    corners_steady.skip_enabled = true
+    t_fast.motion = MotionJudged::Count
+    let mut saw_fault = false
+    for idx in 0..<step_vals.length() {
+      let s = step_vals[idx]
+      step_fast.set(s)
+      let got = cs_capture_corner_faults(fn() { t_fast.frame(ms=16.0) })
+      debug_assert(got == ref_logs[idx], "asymmetric dcorners parity mismatch at step \{idx}: got=\{got.join(", ")} ref=\{ref_logs[idx].join(", ")}")
+      if !got.is_empty() {
+        saw_fault = true
+      }
+    }
+    debug_assert(saw_fault, "expected asymmetric dcorners container to report concentricity fault on step 1")
+    debug_assert(corner_tree_buf.any_rounded, "expected corner_tree_buf.any_rounded true for asymmetric dcorners container")
+    t_fast.dispose()
+  }
+  compare_asym([0, 1, 0])
+
+  // (2) tree_corners_linked toggling Some -> None -> Some on container must match reference and leave no link_slot on None
+  let link_on = signals::signal(true)
+  let build_link = fn(root : view::View, on : signals::Signal[Bool], child_bad : signals::Signal[Bool]) {
+    root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+    root.box(fn(card) {
+      card.width(240.0).height(140.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL)
+      tree_corners_linked(card, fn() {
+        if on.get() {
+          let lk = paint::CornerOf::Own(24.0)
+          Some([lk, lk, lk, lk])
+        } else {
+          Option::None
+        }
+      })
+      |> ignore
+      card.box(fn(inner) {
+        inner.width(120.0).height(60.0).radius(fn() { if child_bad.get() { 4.0 } else { 16.0 } }).ground(0xDDE4F0FFL)
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  let on_ref = signals::signal(true)
+  let bad_ref = signals::signal(false)
+  let t_ref = Tester::tree(
+    fn(root) { build_link(root, on_ref, bad_ref) },
+    w=360.0,
+    h=240.0,
+    theme=fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] } },
+  )
+  corners_steady.skip_enabled = false
+  t_ref.motion = MotionJudged::Count
+  let states : Array[(Bool, Bool)] = [(true, false), (false, false), (false, true), (true, true), (false, false)]
+  let ref_link_logs : Array[Array[String]] = []
+  for st in states {
+    on_ref.set(st.0)
+    bad_ref.set(st.1)
+    ref_link_logs.push(cs_capture_corner_faults(fn() { t_ref.frame(ms=16.0) }))
+  }
+  t_ref.dispose()
+  let bad_fast = signals::signal(false)
+  let t_fast = Tester::tree(
+    fn(root) { build_link(root, link_on, bad_fast) },
+    w=360.0,
+    h=240.0,
+    theme=fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] } },
+  )
+  corners_steady.skip_enabled = true
+  t_fast.motion = MotionJudged::Count
+  for idx in 0..<states.length() {
+    let st = states[idx]
+    link_on.set(st.0)
+    bad_fast.set(st.1)
+    let got = cs_capture_corner_faults(fn() { t_fast.frame(ms=16.0) })
+    debug_assert(got == ref_link_logs[idx], "link toggle parity mismatch at step \{idx}: got=\{got.join(", ")} ref=\{ref_link_logs[idx].join(", ")}")
+    if st.0 {
+      debug_assert(corner_tree_buf.link_count == 1, "expected link_count=1 when callback returns Some, got \{corner_tree_buf.link_count}")
+    } else {
+      debug_assert(corner_tree_buf.link_count == 0, "expected link_count=0 when callback returns None, got \{corner_tree_buf.link_count}")
+      for i in 0..<corner_tree_buf.len {
+        debug_assert(corner_tree_buf.link_slot[i] < 0, "expected no link_slot occupied when callback returns None")
+      }
+    }
+  }
+
+  // (3) reset_globals() clears corners_steady, corner_tree_buf, and corners_marks
+  link_on.set(true)
+  bad_fast.set(false)
+  for _ in 0..<6 {
+    t_fast.frame(ms=16.0)
+  }
+  debug_assert(corner_tree_buf.len > 0 && corner_tree_buf.link_count == 1 && corners_marks.v > 0, "expected populated buffers before reset_globals")
+  t_fast.dispose()
+  reset_globals()
+  debug_assert(!corners_steady.armed && !corners_steady.cb_clean && corners_steady.cb_mark == 0, "expected corners_steady cleared after reset_globals")
+  debug_assert(corner_tree_buf.mark == 0 && corner_tree_buf.of_tree == -1 && corner_tree_buf.known == 0 && corner_tree_buf.len == 0 && corner_tree_buf.link_count == 0 && corner_tree_buf.prev_link_count == 0 && corner_tree_buf.link_vals.is_empty() && !corner_tree_buf.holds_built && corner_tree_buf.clip_epoch == 0 && corner_tree_buf.facts_epoch == 0, "expected corner_tree_buf cleared after reset_globals")
+  for i in 0..<corner_tree_buf.facts_state.length() {
+    debug_assert(corner_tree_buf.facts_state[i] == 0, "expected corner_tree_buf.facts_state[\{i}] == 0 after reset_globals")
+  }
+  debug_assert(corners_marks.v == 0, "expected corners_marks cleared after reset_globals")
+  debug_assert(corner_tree_buf.read_placed_node.is_empty() && corner_tree_buf.read_laid_node.is_empty(), "expected corner_tree_buf read logs cleared after reset_globals")
+}
+
+fn cs_run_parity(
+  name : String,
+  w : Double,
+  h : Double,
+  window_corner : Double,
+  theme_fn : () -> Theme,
+  build : (view::View, signals::Signal[Int]) -> Unit,
+  steps : Array[Int],
+  expect_fault_step : Int,
+) -> Unit {
+  let run_one = fn(fast_on : Bool) -> (Array[Array[String]], Int) {
+    let step = signals::signal(steps[0])
+    let logs : Array[Array[String]] = []
+    let prev_skip = corners_steady.skip_enabled
+    let prev_int = tester_halt_intercept.v
+    let init_faults : Array[String] = []
+    tester_halt_intercept.v = Some(fn(msg : String) { init_faults.push(msg) })
+    let t = Tester::tree(
+      fn(root) { build(root, step) },
+      w=w,
+      h=h,
+      window_corner=window_corner,
+      theme=theme_fn,
+    )
+    tester_halt_intercept.v = prev_int
+    corners_steady.skip_enabled = fast_on
+    t.motion = MotionJudged::Count
+    for i in 0..<steps.length() {
+      let s = steps[i]
+      step.set(s)
+      let got = cs_capture_corner_faults(fn() { t.frame(ms=16.0) })
+      if i == 0 && !init_faults.is_empty() && got.is_empty() {
+        logs.push(init_faults.copy())
+      } else {
+        logs.push(got)
+      }
+    }
+    let fail_opens = corners_steady.cb_fail_open
+    corners_steady.skip_enabled = prev_skip
+    t.dispose()
+    (logs, fail_opens)
+  }
+  let (ref_logs, _) = run_one(false)
+  let (fast_logs, fast_fail_opens) = run_one(true)
+  for i in 0..<steps.length() {
+    debug_assert(
+      fast_logs[i] == ref_logs[i],
+      "parity mismatch in \{name} at step \{i}: fast=[\{fast_logs[i].join(", ")}] ref=[\{ref_logs[i].join(", ")}]",
+    )
+  }
+  if expect_fault_step >= 0 {
+    debug_assert(
+      !ref_logs[expect_fault_step].is_empty(),
+      "expected reference fault in \{name} at step \{expect_fault_step}",
+    )
+  } else {
+    debug_assert(
+      fast_fail_opens == 0,
+      "expected zero cb_fail_open in \{name}, got \{fast_fail_opens}",
+    )
+  }
+}
+
+test "corners_steady: window-sized root rounder than window corner" {
+  if test_at_a_rate() {
+    return
+  }
+  cs_run_parity(
+    "window_sized_root_rounder_than_window",
+    300.0,
+    200.0,
+    10.0,
+    fn() { Theme::{ ..Theme::light(), corner_ladder: [30.0, 24.0, 16.0, 8.0] } },
+    fn(root, _step) {
+      root.width(300.0).height(200.0).pad(4.0).radius(30.0).clips(true).ground(0xFFFFFFFFL)
+      root.box(fn(child) {
+        child.width(80.0).height(60.0).ground(0x222222FFL) |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 0],
+    0,
+  )
+}
+
+test "corners_steady: mark over host put into flow with same drawn rect" {
+  if test_at_a_rate() {
+    return
+  }
+  cs_run_parity(
+    "over_to_flow_same_rect",
+    360.0,
+    240.0,
+    0.0,
+    cs_theme,
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL)
+        card.box(fn(host) {
+          host.width(40.0).height(40.0)
+          host.box(fn(mark) {
+            mark
+            .over(fn() { step.get() == 0 }, edges=(Some(0.0), Some(0.0), None, None))
+            .width(20.0)
+            .height(20.0)
+            .ground(0x222222FFL)
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+    6,
+  )
+}
+
+test "corners_steady: mark offset swapped for margin with same drawn rect" {
+  if test_at_a_rate() {
+    return
+  }
+  cs_run_parity(
+    "offset_swapped_for_margin_same_rect",
+    360.0,
+    240.0,
+    0.0,
+    cs_theme,
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL)
+        card.box(fn(host) {
+          host.width(40.0).height(40.0)
+          host.box(fn(mark) {
+            mark
+            .offset(fn() { if step.get() == 0 { (2.0, 2.0) } else { (0.0, 0.0) } })
+            .margin(fn() { if step.get() == 0 { (0.0, 0.0, 0.0, 0.0) } else { (2.0, 2.0, 0.0, 0.0) } })
+            .width(20.0)
+            .height(20.0)
+            .ground(0x222222FFL)
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+    6,
+  )
+}
+
+test "corners_steady: short-foot padding and margin changes with same drawn rect" {
+  if test_at_a_rate() {
+    return
+  }
+  let sf_theme = fn() { Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 4.0], corner_fit: Some(paint::CornerFit::{ least: 4.0, most: 24.0, near: 4.0, far: 24.0 }) } }
+  let sf_scroll = view::Scroll::new()
+  cs_run_parity(
+    "short_foot_pad_same_rect",
+    360.0,
+    240.0,
+    0.0,
+    sf_theme,
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).radius(24.0).clips(true).ground(0xFFFFFFFFL).box(fn(scroller) {
+          scroller
+          .width(240.0)
+          .height(140.0)
+          .padding(fn() { if step.get() == 0 { (0.0, 0.0, 0.0, 20.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+          .scrolls(sf_scroll, fn(page) {
+            page.width(240.0).height(120.0).lies_along(.End).box(fn(foot) {
+              foot.margin((20.0, 0.0, 0.0, 0.0)).width(80.0).height(30.0).radius(4.0).ground(0x222222FFL)
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+    6,
+  )
+  let sf_scroll2 = view::Scroll::new()
+  cs_run_parity(
+    "short_foot_margin_same_rect",
+    360.0,
+    240.0,
+    0.0,
+    sf_theme,
+    fn(root, step) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).radius(24.0).clips(true).ground(0xFFFFFFFFL).box(fn(scroller) {
+          scroller
+          .width(240.0)
+          .height(140.0)
+          .scrolls(sf_scroll2, fn(page) {
+            page
+            .width(240.0)
+            .height(120.0)
+            .margin(fn() { if step.get() == 0 { (0.0, 0.0, 0.0, 20.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+            .lies_along(.End)
+            .box(fn(foot) {
+              foot.margin((20.0, 0.0, 0.0, 0.0)).width(80.0).height(30.0).radius(4.0).ground(0x222222FFL)
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+    6,
+  )
+}
+
+test "corners_steady: direct says change between Image and None invalidates steady reuse" {
+  if test_at_a_rate() {
+    return
+  }
+  let run_said = fn(from : Option[view::Said], to : Option[view::Said]) -> (Int, Int) {
+    let caught : Array[String] = []
+    let prev = tester_halt_intercept.v
+    tester_halt_intercept.v = Some(fn(msg : String) { caught.push(msg) })
+    let panel_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(300.0).height(200.0).pad(12.0).ground(0xF5F5F7FFL)
+        root.box(fn(panel : view::View) {
+          panel_view.v = Some(panel)
+          panel.width(240.0).height(140.0).pad(8.0).radius(24.0).ground(0xFFFFFFFFL).says(from)
+          panel.box(fn(kid : view::View) {
+            kid.width(100.0).height(60.0).radius(4.0).ground(0x336699FFL) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=300.0,
+      h=200.0,
+      theme=cs_theme,
+    )
+    corners_steady.skip_enabled = true
+    t.motion = MotionJudged::Count
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+    }
+    let before = caught.length()
+    if panel_view.v is Some(p) {
+      p.says(view::Live::Is(to)) |> ignore
+    }
+    t.frame(ms=16.0)
+    let after = caught.length() - before
+    tester_halt_intercept.v = prev
+    t.dispose()
+    (before, after)
+  }
+  let (img_before, img_after) = run_said(Some(view::said(view::Role::Image, label="i")), Option::None)
+  debug_assert(img_before == 0, "expected no fault while role is Image, got \{img_before}")
+  debug_assert(img_after == 1, "expected fault immediately after Image role removed, got \{img_after}")
+  let (box_before, box_after) = run_said(Option::None, Some(view::said(view::Role::Image, label="i")))
+  debug_assert(box_before > 0, "expected faults while role is None")
+  debug_assert(box_after == 0, "expected no fault immediately after role changed to Image, got \{box_after}")
+}
+
+struct CsRand {
+  mut x : Int64
+}
+
+fn CsRand::next(self : CsRand, n : Int) -> Int {
+  self.x = (self.x * 6364136223846793005L + 1442695040888963407L) & 0x7fffffffffffffffL
+  ((self.x >> 33) % n.to_int64()).to_int()
+}
+
+fn CsRand::one(self : CsRand, a : Array[Double]) -> Double {
+  a[self.next(a.length())]
+}
+
+struct CsRandBox {
+  id : Int
+  depth : Int
+  kind : Int
+  w : signals::Signal[Double]
+  h : signals::Signal[Double]
+  pad : signals::Signal[(Double, Double, Double, Double)]
+  mar : signals::Signal[(Double, Double, Double, Double)]
+  r : signals::Signal[Double]
+  rs : signals::Signal[Option[(Double, Double, Double, Double)]]
+  bg : signals::Signal[Int64]
+  edge : signals::Signal[(Double, Int64)]
+  glass : signals::Signal[Bool]
+  clip : signals::Signal[Bool]
+  press : signals::Signal[Bool]
+  over : signals::Signal[Bool]
+  off : signals::Signal[(Double, Double)]
+  alpha : signals::Signal[Double]
+  scale : signals::Signal[Double]
+  gd : signals::Signal[Int]
+  link : signals::Signal[Int]
+  gone : signals::Signal[Bool]
+  words : signals::Signal[String]
+  uses : Int
+  scroll : view::Scroll
+  mut v : Option[view::View]
+  foot : signals::Signal[Double]
+  pic : signals::Signal[Int]
+  kids : Array[CsRandBox]
+}
+
+fn cs_rand_bgs() -> Array[Int64] {
+  [0xFFFFFFFFL, 0xF5F5F7FFL, 0x336699FFL, 0xDDE4F0FFL, 0x00000000L, 0x336699FFL, 0x33669980L, 0xFFFFFFFFL]
+}
+
+fn cs_rand_radii() -> Array[Double] {
+  [0.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 30.0, 999.0]
+}
+
+fn cs_rand_make(r : CsRand, all : Array[CsRandBox], depth : Int, pw : Double, ph : Double, pr : Double, most : Int) -> CsRandBox {
+  let p = r.one([0.0, 4.0, 8.0, 8.0, 12.0, 16.0])
+  let raw_w = match r.next(6) {
+    0 => pw
+    1 => pw / 2.0
+    2 => 40.0
+    3 => 20.0
+    _ => pw - 2.0 * r.one([0.0, 4.0, 8.0, 16.0])
+  }
+  let raw_h = match r.next(6) {
+    0 => ph
+    1 => ph / 2.0
+    2 => 40.0
+    3 => 20.0
+    _ => ph - 2.0 * r.one([0.0, 4.0, 8.0, 16.0])
+  }
+  let w = if raw_w < 8.0 { 8.0 } else { raw_w }
+  let h = if raw_h < 8.0 { 8.0 } else { raw_h }
+  let rad = match r.next(4) {
+    0 => r.one(cs_rand_radii())
+    1 => pr
+    _ => {
+      let x = pr - r.one([4.0, 8.0, 12.0, 16.0])
+      if x < 0.0 { 0.0 } else { x }
+    }
+  }
+  let kind = if depth > 0 && r.next(6) == 0 { 1 } else if r.next(5) == 0 { 2 } else { 0 }
+  let id = all.length()
+  let kids : Array[CsRandBox] = []
+  let b = CsRandBox::{
+    id,
+    depth,
+    kind,
+    w: signals::signal(w),
+    h: signals::signal(h),
+    pad: signals::signal(if r.next(5) == 0 { (p, p, p, 0.0) } else { (p, p, p, p) }),
+    mar: signals::signal(if r.next(6) == 0 { (4.0, 4.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }),
+    r: signals::signal(rad),
+    rs: signals::signal(if r.next(8) == 0 { Some((rad, rad, 0.0, 0.0)) } else { Option::None }),
+    bg: signals::signal(cs_rand_bgs()[r.next(8)]),
+    edge: signals::signal(if r.next(8) == 0 { (1.0, 0x000000FFL) } else { (0.0, 0L) }),
+    glass: signals::signal(r.next(4) == 0),
+    clip: signals::signal(r.next(3) == 0),
+    press: signals::signal(r.next(2) == 0),
+    over: signals::signal(r.next(2) == 0),
+    off: signals::signal(if r.next(2) == 0 { (2.0, 2.0) } else { (0.0, 0.0) }),
+    alpha: signals::signal(1.0),
+    scale: signals::signal(1.0),
+    gd: signals::signal(0),
+    link: signals::signal(r.next(4)),
+    gone: signals::signal(false),
+    words: signals::signal(""),
+    uses: r.next(65536),
+    scroll: view::Scroll::new(),
+    v: Option::None,
+    foot: signals::signal(0.0),
+    pic: signals::signal(r.next(3)),
+    kids,
+  }
+  all.push(b)
+  if depth < 4 && all.length() < most {
+    let n = if depth == 0 { 1 + r.next(3) } else { r.next(3) }
+    for _ in 0..<n {
+      if all.length() < most {
+        kids.push(cs_rand_make(r, all, depth + 1, w - 2.0 * p, h - 2.0 * p, rad, most))
+      }
+    }
+  }
+  if kids.is_empty() && r.next(3) == 0 {
+    b.words.set("t\{id}")
+  }
+  b
+}
+
+fn CsRandBox::has(self : CsRandBox, bit : Int, one_in : Int) -> Bool {
+  ((self.uses >> bit) & 7) % one_in == 0
+}
+
+fn cs_rand_shape(k : Int) -> view::GroundShape {
+  match k {
+    1 => view::GroundShape::{ dx: 2.0, dy: 2.0, dw: -4.0, dh: -4.0, corners: Option::None }
+    2 => view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Some((18.0, 18.0, 18.0, 18.0)) }
+    3 => view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: -6.0, corners: Some((16.0, 16.0, 4.0, 4.0)) }
+    _ => view::ground_as_laid
+  }
+}
+
+fn cs_rand_build(v : view::View, b : CsRandBox) -> Unit {
+  b.v = Some(v)
+  v.width(fn() { Some(b.w.get()) }).height(fn() { Some(b.h.get()) }).padding(fn() { b.pad.get() }).margin(fn() { b.mar.get() }).radius(fn() { b.r.get() }) |> ignore
+  if b.has(0, 4) {
+    v.ground(fn() { if v.pointed() { 0xFF0000FFL } else { b.bg.get() } }) |> ignore
+  } else {
+    v.ground(fn() { b.bg.get() }) |> ignore
+  }
+  if b.has(1, 4) {
+    v.corners(fn() { b.rs.get() }) |> ignore
+  } else if b.has(9, 5) && b.depth > 0 {
+    tree_corners_linked(v, fn() {
+      match b.link.get() {
+        0 => Option::None
+        1 => {
+          let l = paint::CornerOf::Follow(paint::CornerOf::Own(24.0), 8.0, 16.0)
+          Some([l, l, l, l])
+        }
+        2 => {
+          let l = paint::CornerOf::Follow(paint::CornerOf::Window, 8.0, 16.0)
+          Some([l, l, l, l])
+        }
+        _ => {
+          let l = paint::CornerOf::Follow(paint::CornerOf::Own(16.0), 4.0, 12.0)
+          Some([l, l, l, l])
+        }
+      }
+    })
+  }
+  if b.has(2, 4) {
+    v.edge(fn() { b.edge.get() }) |> ignore
+  }
+  if b.has(3, 6) {
+    v.glass(fn() { if b.glass.get() { Some(paint::Glass::liquid(blur=2.0)) } else { Option::None } }) |> ignore
+  }
+  if b.has(4, 2) {
+    v.clips(fn() { b.clip.get() }) |> ignore
+  }
+  if b.has(5, 3) {
+    v.presses(fn() { b.press.get() }).says(Some(view::said(view::Role::Button, label="b\{b.id}"))) |> ignore
+  } else if b.has(8, 7) {
+    v.says(fn() {
+      match b.pic.get() {
+        0 => Some(view::said(view::Role::Image, label="i\{b.id}"))
+        1 => Some(view::said(view::Role::Group, label="i\{b.id}"))
+        _ => Option::None
+      }
+    })
+    |> ignore
+  }
+  if b.depth > 0 && b.has(6, 4) {
+    v.over(fn() { b.over.get() }, edges=(Some(0.0), Some(0.0), Option::None, Option::None)) |> ignore
+  }
+  if b.depth > 0 && b.has(7, 3) {
+    v.offset(fn() { b.off.get() }) |> ignore
+  }
+  if b.has(10, 5) {
+    v.alpha(fn() { b.alpha.get() }) |> ignore
+  }
+  if b.has(11, 7) {
+    v.scale(fn() { b.scale.get() }) |> ignore
+  }
+  if b.has(12, 4) {
+    v.ground_drawn(fn() { cs_rand_shape(b.gd.get()) }) |> ignore
+  }
+  if b.depth > 0 && b.has(13, 4) {
+    v.laid_nowhere(fn() { b.gone.get() }) |> ignore
+  }
+  if b.words.untracked() != "" {
+    v.box(fn(x : view::View) { x.words(fn() { b.words.get() }) |> ignore }) |> ignore
+  }
+  if b.has(14, 6) {
+    cycle_look(v, 5000.0, fn(p) { look(alpha=if p >= 0.85 { 0.6 } else { 1.0 }) }, resident=true, wake_from=4250.0)
+  }
+  if b.kind == 1 {
+    v.scrolls(b.scroll, fn(s : view::View) {
+      s.margin(fn() { (0.0, 0.0, 0.0, b.foot.get()) }) |> ignore
+      for k in b.kids {
+        s.box(fn(x : view::View) { cs_rand_build(x, k) }) |> ignore
+      }
+    })
+    |> ignore
+  } else {
+    if b.kind == 2 {
+      v.row(true) |> ignore
+    }
+    for k in b.kids {
+      v.box(fn(x : view::View) { cs_rand_build(x, k) }) |> ignore
+    }
+  }
+}
+
+fn cs_rand_theme(k : Int) -> Theme {
+  match k {
+    0 => Theme::{ ..Theme::light(), corner_ladder: [24.0, 16.0, 8.0] }
+    1 => Theme::{ ..Theme::light(), corner_ladder: [42.0, 26.0, 18.0, 10.0, 6.0], corner_fit: Some(paint::CornerFit::{ least: 6.0, most: 42.0, near: 4.0, far: 42.0 }) }
+    2 => Theme::{ ..Theme::light(), corner_ladder: [30.0, 24.0, 16.0, 12.0, 8.0, 4.0], corner_fit: Some(paint::CornerFit::{ least: 4.0, most: 30.0, near: 6.0, far: 24.0 }) }
+    _ => Theme::{ ..Theme::light(), corner_ladder: [16.0, 8.0] }
+  }
+}
+
+fn cs_rand_change(r : CsRand, b : CsRandBox) -> () -> Unit {
+  match r.next(36) {
+    0 => {
+      let x = b.w.untracked() + r.one([-8.0, -4.0, 4.0, 8.0, 0.4])
+      fn() { b.w.set(x) }
+    }
+    1 => {
+      let x = b.h.untracked() + r.one([-8.0, -4.0, 4.0, 8.0, 0.4])
+      fn() { b.h.set(x) }
+    }
+    2 => {
+      let p = r.one([0.0, 4.0, 8.0, 12.0])
+      let q = r.one([0.0, 4.0, 8.0, 12.0])
+      fn() { b.pad.set((p, p, p, q)) }
+    }
+    3 => {
+      let m = r.one([0.0, 2.0, 4.0, 8.0])
+      let n = r.one([0.0, 2.0, 8.0])
+      fn() { b.mar.set((m, m, 0.0, n)) }
+    }
+    4 | 5 => {
+      let x = r.one(cs_rand_radii())
+      fn() { b.r.set(x) }
+    }
+    6 => {
+      let x = r.one([0.0, 4.0, 8.0, 16.0, 24.0])
+      let k = r.next(3)
+      fn() {
+        b.rs.set(match k {
+          0 => Option::None
+          1 => Some((x, x, 0.0, 0.0))
+          _ => Some((x, 0.0, x, 4.0))
+        })
+      }
+    }
+    7 | 8 => {
+      let x = cs_rand_bgs()[r.next(8)]
+      fn() { b.bg.set(x) }
+    }
+    9 => {
+      let k = r.next(3)
+      fn() {
+        b.edge.set(match k {
+          0 => (0.0, 0L)
+          1 => (1.0, 0x000000FFL)
+          _ => (2.0, 0x00000000L)
+        })
+      }
+    }
+    10 => fn() { b.glass.set(!b.glass.untracked()) }
+    11 | 12 => fn() { b.clip.set(!b.clip.untracked()) }
+    13 => fn() { b.press.set(!b.press.untracked()) }
+    14 => fn() { b.over.set(!b.over.untracked()) }
+    15 => {
+      let k = r.next(4)
+      fn() {
+        b.off.set(match k {
+          0 => (0.0, 0.0)
+          1 => (2.0, 2.0)
+          2 => (-4.0, 0.0)
+          _ => (0.3, 0.3)
+        })
+      }
+    }
+    16 => {
+      let x = r.one([0.0, 0.005, 0.5, 1.0])
+      fn() { b.alpha.set(x) }
+    }
+    17 => {
+      let x = r.one([1.0, 0.5, 1.5, 1.0])
+      fn() { b.scale.set(x) }
+    }
+    18 => {
+      let k = r.next(4)
+      fn() { b.gd.set(k) }
+    }
+    19 => {
+      let k = r.next(4)
+      fn() { b.link.set(k) }
+    }
+    20 => fn() { b.gone.set(!b.gone.untracked()) }
+    21 => {
+      let k = r.next(3)
+      fn() { b.pic.set(k) }
+    }
+    22 => {
+      let x = r.one([0.0, 4.0, 8.0])
+      fn() { b.foot.set(x) }
+    }
+    23 => {
+      let d = r.one([2.0, 4.0, 8.0])
+      let way = r.next(2)
+      fn() {
+        if way == 0 {
+          b.off.set((d, d))
+          b.mar.set((0.0, 0.0, 0.0, 0.0))
+        } else {
+          b.off.set((0.0, 0.0))
+          b.mar.set((d, d, 0.0, 0.0))
+        }
+      }
+    }
+    24 => {
+      let (l, t, rr, d) = b.pad.untracked()
+      let q = r.one([0.0, 4.0, 8.0])
+      fn() {
+        ignore(d)
+        b.pad.set((l, t, rr, q))
+      }
+    }
+    25 => {
+      let k = r.next(3)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.says(view::Live::Is(match k {
+            0 => Some(view::said(view::Role::Image, label="d\{b.id}"))
+            1 => Some(view::said(view::Role::Group, label="d\{b.id}"))
+            _ => Option::None
+          }))
+          |> ignore
+        }
+      }
+    }
+    26 => {
+      let x = r.one(cs_rand_radii())
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.radius(view::Live::Is(x)) |> ignore
+        }
+      }
+    }
+    27 => {
+      let x = cs_rand_bgs()[r.next(8)]
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.ground(view::Live::Is(x)) |> ignore
+        }
+      }
+    }
+    28 => {
+      let k = r.next(2)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.clips(view::Live::Is(k == 0)) |> ignore
+        }
+      }
+    }
+    29 => {
+      let k = r.next(4)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.ground_drawn(view::Live::Is(cs_rand_shape(k))) |> ignore
+        }
+      }
+    }
+    30 => {
+      let k = r.next(3)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.edge(view::Live::Is(match k {
+            0 => (0.0, 0L)
+            1 => (1.0, 0x000000FFL)
+            _ => (2.0, 0x00000000L)
+          }))
+          |> ignore
+        }
+      }
+    }
+    31 => {
+      let x = r.one([0.0, 0.005, 0.5, 1.0])
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.alpha(view::Live::Is(x)) |> ignore
+        }
+      }
+    }
+    32 => {
+      let k = r.next(2)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.glass(view::Live::Is(if k == 0 { Some(paint::Glass::liquid(blur=2.0)) } else { Option::None })) |> ignore
+        }
+      }
+    }
+    33 => {
+      let k = r.next(2)
+      fn() {
+        if b.v is Some(v) && v.alive() {
+          v.presses(view::Live::Is(k == 0)) |> ignore
+        }
+      }
+    }
+    34 => {
+      let k = r.next(2)
+      fn() {
+        if b.v is Some(v) && v.alive() && b.depth > 0 {
+          v.over(view::Live::Is(k == 0), edges=(Some(0.0), Some(0.0), Option::None, Option::None)) |> ignore
+        }
+      }
+    }
+    _ => {
+      let x = r.one([0.0, 6.0, 20.0, 400.0])
+      fn() { b.scroll.put(x) }
+    }
+  }
+}
+
+fn cs_rand_seed_hash(seed : Int, check_ref : Bool) -> Int64 {
+  let r = CsRand::{ x: seed.to_int64() * 7919L + 17L }
+  let all : Array[CsRandBox] = []
+  let corner = r.one([0.0, 0.0, 6.0, 10.0, 16.0, 30.0, 44.0])
+  let w = 300.0
+  let h = 220.0
+  let top = cs_rand_make(r, all, 0, w, h, r.one([0.0, 16.0, 24.0, 30.0]), 2 + r.next(5))
+  if r.next(4) != 0 {
+    top.w.set(w)
+    top.h.set(h)
+  }
+  let theme = signals::signal(r.next(4))
+  let corners = FixedArray::make(4, corner)
+  if r.next(5) == 0 && corner > 0.0 {
+    corners[2] = 0.0
+  }
+  let caught : Array[String] = []
+  let motion : Array[String] = []
+  let prev = tester_halt_intercept.v
+  let prev_sink = tester_diag_sink.v
+  tester_halt_intercept.v = Some(fn(msg : String) { caught.push(msg) })
+  tester_diag_sink.v = Some(fn(line : String) { motion.push(line) })
+  let t = Tester::tree(
+    fn(root : view::View) { cs_rand_build(root, top) },
+    w=w,
+    h=h,
+    theme=fn() { cs_rand_theme(theme.get()) },
+    window_corner=corner,
+    window_corners=corners,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    presses_held=false,
+    words_beside_held=false,
+  )
+  t.motion = MotionJudged::Count
+  tester_diag_sink.v = Some(fn(line : String) { motion.push(line) })
+  let mut frames = 0
+  let mut hash = 7L
+  let mix = fn(x : String) {
+    for i in 0..<x.length() {
+      hash = (hash * 1000003L + x[i].to_int64()) & 0x7fffffffffffffffL
+    }
+  }
+  let ms = signals::ref_new(16.0)
+  let draw = fn() {
+    caught.clear()
+    motion.clear()
+    sizes_steady.found.clear()
+    sizes_steady.found_across.clear()
+    gaps_steady.found.clear()
+    sizes_steady.counts = true
+    t.frame(ms=ms.v)
+    frames += 1
+    let mut said = ""
+    for m in caught {
+      if m.contains("the corner rule broken") {
+        said = m
+      } else {
+        mix("HALT \{m}")
+      }
+    }
+    let mut line = ""
+    let parts = said.split("\n")
+    for i in 1..<parts.length() {
+      line = line + (if i > 1 { " | " } else { "" }) + parts[i]
+    }
+    if said != "" {
+      mix("C \{frames} \{line}")
+    }
+    for m in motion {
+      mix("M \{frames} \{m}")
+    }
+    if check_ref {
+      let c = g()
+      if !c.motion_left {
+        let want = c.with_tree_nodes(fn() { c.corner_faults() })
+        let got = want.join(" | ")
+        debug_assert(
+          line == got,
+          "random corner parity mismatch seed=\{seed} frame=\{frames}: got=[\{line}] want=[\{got}]",
+        )
+      }
+    }
+  }
+  draw()
+  draw()
+  for _ in 0..<12 {
+    if r.next(5) == 0 {
+      let b = all[r.next(all.length())]
+      let what = r.next(4)
+      let hop = r.next(3)
+      let by = r.one([1.0, 2.0, 5.0])
+      for i in 0..<7 {
+        let d = if hop == 0 && i == 3 { -2.0 * by } else { by }
+        match what {
+          0 => b.w.set(b.w.untracked() + d)
+          1 => b.h.set(b.h.untracked() + d)
+          2 => {
+            let (x, y) = b.off.untracked()
+            b.off.set((x + d, y))
+          }
+          _ => {
+            let (x, y, z, u) = b.pad.untracked()
+            b.pad.set((x + d, y, z, u))
+          }
+        }
+        draw()
+      }
+    } else {
+      let n = 1 + r.next(2)
+      let ops : Array[() -> Unit] = []
+      for _ in 0..<n {
+        ops.push(cs_rand_change(r, all[r.next(all.length())]))
+      }
+      if r.next(12) == 0 {
+        let k = r.next(4)
+        ops.push(fn() { theme.set(k) })
+      }
+      for f in ops {
+        f()
+      }
+      if r.next(10) == 0 {
+        let x = r.next(300).to_double()
+        let y = r.next(220).to_double()
+        t.move_to(x, y)
+      }
+      if r.next(20) == 0 {
+        let x = r.one([0.0, -20.0, 20.0])
+        t.resize_next(w + x, h)
+      }
+      ms.v = r.one([16.0, 16.0, 16.0, 8.0, 32.0, 50.0])
+      for _ in 0..<(1 + r.one([0.0, 1.0, 2.0, 5.0, 9.0]).to_int()) {
+        draw()
+      }
+      ms.v = 16.0
+    }
+  }
+  tester_halt_intercept.v = prev
+  tester_diag_sink.v = prev_sink
+  t.dispose()
+  hash
+}
+
+test "corners_steady: deterministic random differential parity matches reference" {
+  if test_at_a_rate() {
+    return
+  }
+  for seed in 10000..<10060 {
+    let held_hash = cs_rand_seed_hash(seed, true)
+    let plain_hash = cs_rand_seed_hash(seed, false)
+    debug_assert(
+      held_hash == plain_hash,
+      "reference check perturbed output on seed=\{seed}: held=\{held_hash} plain=\{plain_hash}",
+    )
+  }
+}
+
+test "corners_steady: scroll-end check includes nested descendant" {
+  if test_at_a_rate() {
+    return
+  }
+  let end_scroll = view::Scroll::new()
+  let t_ref = Tester::tree(
+    fn(root) {
+      root.width(360.0).height(240.0).pad(12.0).ground(0xF5F5F7FFL)
+      root.box(fn(card) {
+        card.width(240.0).height(140.0).radius(24.0).clips(true).ground(0xFFFFFFFFL).scrolls(end_scroll, fn(page) {
+          page.width(240.0).height(160.0).lies_along(.End).box(fn(row) {
+            row.width(220.0).height(36.0).margin((10.0, 0.0, 10.0, 8.0)).radius(4.0).ground(0xDDE4F0FFL)
+            |> ignore
+            row.box(fn(tail) {
+              tail.over(true, edges=(Some(0.0), Some(36.0), None, None)).width(10.0).height(40.0)
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=240.0,
+    theme=cs_theme,
+  )
+  corners_steady.skip_enabled = true
+  t_ref.motion = MotionJudged::Count
+  t_ref.frame(ms=16.0)
+  end_scroll.put(20.0)
+  let faults = cs_capture_corner_faults(fn() { t_ref.frame(ms=16.0) })
+  let fail_opens = corners_steady.cb_fail_open
+  t_ref.dispose()
+  debug_assert(faults.is_empty(), "expected no fault while nested descendant extends past scroll foot, got [\{faults.join(", ")}]")
+  debug_assert(fail_opens == 0, "expected zero cb_fail_open with nested descendant past scroll foot, got \{fail_opens}")
+}
