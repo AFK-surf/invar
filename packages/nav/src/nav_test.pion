@@ -1210,3 +1210,246 @@ test "nav_stack: a pending edge claimer does not claim after replace and nested 
     halt::saying(bad.join(" / "))
   }
 }
+
+///|
+test "nav_stack: entries_ver guards animated popping, mid-swipe outer mutations, transient root pop, and direct round-trips" {
+  let bad : Array[String] = []
+  let routes_of = fn(n : NavController[String]) -> String {
+    let out : Array[String] = []
+    for e in n.entries() {
+      out.push(e.route)
+    }
+    out.join("")
+  }
+  for platform in [1, 4] {
+    // 1. Animated pop keeps outgoing serial as foreground(): entries_ver must invalidate forwarded swipes.
+    ui::set_reduced_motion(Some(false))
+    for change in ["control", "before", "off"] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      n.push("c", "c")
+      let inner = ui::Nav::new("x")
+      let calls : Array[String] = []
+      let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = ui::Tester::tree(fn(root : view::View) {
+        saved.v = Some(root)
+        nav_stack(root, n, edge_swipe_back=false, fn(m, p) {
+          m.box(fn(c) {
+            c.fill() |> ignore
+            c.words(p.route)
+          })
+        })
+        |> ignore
+        root.box(fn(s) {
+          s.over(true).fill() |> ignore
+          ui::nav_view(s, inner, fn(_, _) { () }, made=fn(_) {
+            Some(("page", fn(a, _, _, _, _) {
+              a.box(fn(c) {
+                c
+                .fill()
+                .gesture(55.0, press=fn(_) { calls.push("press") }, drag=fn(d) {
+                  if d.kind is view::DragIs::Off {
+                    calls.push("off")
+                    if change == "off" {
+                      n.pop() |> ignore
+                    }
+                  }
+                })
+                |> ignore
+                c.words("inner")
+              })
+            }))
+          })
+          |> ignore
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1200.0)
+      guard saved.v is Some(v) else { halt::saying("missing root"); return }
+      guard v.tree.back_taker_token() is Some(first) else { halt::saying("missing token"); return }
+      t.touch(0, 5.0, 400.0)
+      if change == "before" {
+        n.pop() |> ignore
+      }
+      t.advance(16.0)
+      t.touch(1, 40.0, 400.0)
+      let pre = calls.join(",")
+      let same = v.tree.back_taker_token() == Some(first)
+      let same_front = first.stay.0 == n.core.foreground()
+      for x in [90.0, 160.0, 245.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+      }
+      t.touch(2, 245.0, 400.0)
+      t.run_for(1000.0)
+      let want_pre = if change == "before" { "press" } else { "press,off" }
+      if n.depth() != 2 || pre != want_pre || (change == "control") != same || !same_front {
+        bad.push("anim-pop os=\{platform} \{change} front=\{same_front} same=\{same} pre=\{pre}/\{want_pre} depth=\{n.depth()}")
+      }
+      saved.v = None
+      t.dispose()
+    }
+    ui::set_reduced_motion(None)
+
+    // 2. Stable forwarding nav_view over nav_stack(edge_swipe_back=false): mid-drag / post-last-move mutations do not pop the new page.
+    for change in ["control", "mid", "push", "pop", "afterLastMove"] {
+      let outer = NavController::new("a", "a")
+      outer.push("b", "b")
+      outer.push("c", "c")
+      let inner = ui::Nav::new("x")
+      let t = ui::Tester::tree(fn(root : view::View) {
+        nav_stack(root, outer, edge_swipe_back=false, fn(m, p) {
+          m.box(fn(c) {
+            c.fill() |> ignore
+            c.words(p.route)
+          })
+        })
+        |> ignore
+        root.box(fn(s) {
+          s.over(true).fill() |> ignore
+          ui::nav_view(s, inner, fn(_, _) { () }, made=fn(_) {
+            Some(("page", fn(a, _, _, _, _) {
+              a.box(fn(c) {
+                c.fill().gesture(10.0, press=fn(_) { () }, drag=fn(_) { () }) |> ignore
+                c.words("inner")
+              })
+            }))
+          })
+          |> ignore
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1200.0)
+      t.touch(0, 5.0, 400.0)
+      let mutate = fn() {
+        if change == "push" {
+          outer.push("d", "d")
+        } else if change == "pop" {
+          outer.pop() |> ignore
+        } else {
+          outer.replace("c", "d")
+        }
+      }
+      for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        if x == 40.0 && (change == "mid" || change == "push" || change == "pop") {
+          mutate()
+        }
+        t.draw()
+      }
+      if change == "afterLastMove" {
+        mutate()
+      }
+      t.touch(2, 270.0, 400.0)
+      t.run_for(1200.0)
+      let want = if change == "control" || change == "pop" { "ab" } else if change == "push" { "abcd" } else { "abd" }
+      let got = routes_of(outer)
+      if got != want {
+        bad.push("fwd-active os=\{platform} \{change} got=\{got}/\{want}")
+      }
+      t.dispose()
+    }
+
+    // 3. A nav_stack popped to root in the same batch as Down must not mask a lower old Ctx::nav stack.
+    for path in ["batch", "ordinary"] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      let old_nav = ui::Nav::new("base")
+      old_nav.push("top")
+      let t = ui::Tester::tree(fn(root : view::View) {
+        ui::old(root, fn(c) { c.nav(old_nav, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+        root.box(fn(m) {
+          m.over(true).width(100.0).height(60.0) |> ignore
+          nav_stack(m, n, edge_swipe_back=false, fn(q, _) { q.box(fn(k) { k.fill() |> ignore }) }) |> ignore
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1200.0)
+      if path == "batch" {
+        signals::batch(fn() {
+          n.pop() |> ignore
+          t.touch(0, 5.0, 400.0)
+        })
+      } else {
+        n.pop() |> ignore
+        t.touch(0, 5.0, 400.0)
+      }
+      for x in [40.0, 90.0, 160.0, 245.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+      }
+      t.touch(2, 245.0, 400.0)
+      t.run_for(1000.0)
+      if old_nav.depth() != 1 {
+        bad.push("transient os=\{platform} \{path} old=\{old_nav.depth()}/1")
+      }
+      t.dispose()
+    }
+
+    // 4. Direct nav_stack swipe: pushing d and popping back to c invalidates drag_on, while a fresh press still pops c.
+    for kind in ["control", "batch", "separate", "off"] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      n.push("c", "c")
+      let swapped = signals::ref_new(false)
+      let t = ui::Tester::tree(fn(root : view::View) {
+        nav_stack(root, n, fn(m, p) {
+          m.box(fn(c) {
+            c.fill() |> ignore
+            if kind == "off" && p.route == "c" {
+              c
+              .gesture(80.0, press=fn(_) { () }, drag=fn(d) {
+                if d.kind is view::DragIs::Off && !swapped.v {
+                  swapped.v = true
+                  n.push("d", "d")
+                  n.pop() |> ignore
+                }
+              })
+              |> ignore
+            }
+            c.words(p.route)
+          })
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1200.0)
+      let swipe = fn() {
+        for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1200.0)
+      }
+      t.touch(0, 5.0, 400.0)
+      if kind == "batch" {
+        signals::batch(fn() {
+          n.push("d", "d")
+          n.pop() |> ignore
+        })
+        t.run_for(1000.0)
+      } else if kind == "separate" {
+        n.push("d", "d")
+        t.run_for(1000.0)
+        n.pop() |> ignore
+        t.run_for(1000.0)
+      }
+      swipe()
+      let after_old = n.depth()
+      let want = if kind == "control" { 2 } else { 3 }
+      t.touch(0, 5.0, 400.0)
+      swipe()
+      if after_old != want || n.depth() != want - 1 {
+        bad.push("direct-rt os=\{platform} \{kind} old=\{after_old}/\{want} fresh=\{n.depth()}")
+      }
+      t.dispose()
+    }
+  }
+  if bad.length() > 0 {
+    halt::saying(bad.join(" / "))
+  }
+}

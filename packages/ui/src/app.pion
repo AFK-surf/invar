@@ -3109,9 +3109,16 @@ fn Ctx::on_edge(self : Ctx, x : Double, y : Double) -> Bool {
 /// said with no gesture) goes to what takes back now.
 let back_gesture_gen : signals::Ref[Int] = signals::ref_new(0)
 
-fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int) -> Bool {
+fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int, swipe? : Bool, expect? : view::BackToken) -> Bool {
   let progress = progress.unwrap_or(-1.0)
   let edge = edge.unwrap_or(0)
+  let picking_edge = swipe.unwrap_or(false)
+  let pick_taker = fn() {
+    match expect {
+      Some(tok) => self.back_taker(swipe=picking_edge, expect=tok)
+      Option::None => self.back_taker(swipe=picking_edge)
+    }
+  }
   let rel = fn(h : BackHeld) -> Double {
     if edge == 1 { (h.left + h.w) - x } else { x - h.left }
   }
@@ -3128,7 +3135,7 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
         self.back_told_host()
         return true
       }
-      guard self.back_taker() is Some(h) else {
+      guard pick_taker() is Some(h) else {
         self.back_told_host()
         return false
       }
@@ -3148,7 +3155,7 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
         return false
       }
       // (what takes back now: a node of the window's tree's, else what the old views said: Ctx::back_taker)
-      guard self.back_taker() is Some(h) else { return false }
+      guard pick_taker() is Some(h) else { return false }
       if kind == 0 {
         back_gesture_gen.v = back_gesture_gen.v + 1
         self.back_off = false
@@ -3230,6 +3237,7 @@ pub struct BackHeld {
   priv w : Double
   priv owner : Option[view::NodeId]
   priv tree : Bool
+  priv token : Option[view::BackToken]
   priv done : (Double, Double, Double) -> Unit
 }
 
@@ -3254,7 +3262,10 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
       self.drag_scroll = 0
       self.editor_drag = false
       self.editor_drag_moved = false
-      self.back_gesture(0, self.press_x, self.last_t) |> ignore
+      match self.edge_whose {
+        Some(EdgeWhose::Node(tok)) => self.back_gesture(0, self.press_x, self.last_t, swipe=true, expect=tok) |> ignore
+        _ => self.back_gesture(0, self.press_x, self.last_t, swipe=true) |> ignore
+      }
     } else if dy.abs() > 6.0 || dx < -6.0 {
       self.edge = 0
     }

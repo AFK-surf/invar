@@ -16094,8 +16094,9 @@ pub fn view_keys_for(action : String) -> Array[Array[view::Stroke]] {
 /// stack was laid out, the old view it was said in its owner), the one drawn over the other (Tree::drawn_later). None
 /// where nothing does. `brought`: the tree brought to back's moment first (an event's; else where it is, as a change to it is
 /// committed or a frame is painted).
-fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
+fn Ctx::back_taker(self : Ctx, brought? : Bool, swipe? : Bool, expect? : view::BackToken) -> Option[BackHeld] {
   let brought = brought.unwrap_or(true)
+  let picking_edge = swipe.unwrap_or(false)
 
   let old : Option[BackHeld] = match self.back {
     Some(f) => {
@@ -16111,6 +16112,7 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
         w: w,
         owner: self.back_owner(),
         tree: false,
+        token: Option::None,
         done: fn(x, t, p) { f(4, x, w, t, p) },
       })
     }
@@ -16124,12 +16126,24 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
   if brought {
     tree.bring_to(view_moment())
   }
-  let node : Option[BackHeld] = match tree.back_taker() {
+  let (chosen_id, chosen_tok) = if picking_edge {
+    match tree.back_taker_token() {
+      Some(tok) => (Some(tok.id), Some(tok))
+      Option::None => (Option::None, Option::None)
+    }
+  } else {
+    (tree.back_taker(), Option::None)
+  }
+  let node : Option[BackHeld] = match chosen_id {
     Some(id) => {
       // (where it is: x from its left, as a stack's page has it)
       let (left, w) = match tree.drawn_of(id) {
         Some(d) => (d.x, d.w)
         None => (0.0, self.width)
+      }
+      let start = match expect {
+        Some(tok) => Some(tok)
+        Option::None => chosen_tok
       }
       Some(BackHeld::{
         // (each step its, as one event at its moment, to it as it said it as the gesture began: Tree::back_step)
@@ -16143,7 +16157,10 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
             3 => .CalledOff
             _ => view::BackStep::Back
           }
-          tree.back_step(id, step, t)
+          match start {
+            Some(tok) if kind == 0 => tree.back_step(id, step, t, expect=tok) |> ignore
+            _ => tree.back_step(id, step, t) |> ignore
+          }
           if kind >= 2 {
             back_progress.v = -1.0
           }
@@ -16152,6 +16169,7 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
         w: w,
         owner: Some(id),
         tree: true,
+        token: chosen_tok,
         done: fn(_x, t, _p) { tree.back_done(id, t) |> ignore },
       })
     }
@@ -16194,13 +16212,10 @@ enum EdgeWhose {
 /// Whose one is now, as back is (Ctx::back_taker); None, nobody's: nothing takes it, or an old view with no edge for one
 /// (Ctx::take_back, a layer's close).
 fn Ctx::edge_whose_now(self : Ctx) -> Option[EdgeWhose] {
-  match (self.back_taker(), self.back_chain) {
-    (Some(h), _) if h.tree => match (h.owner, view_app.v) {
-      (Some(id), Some(tree)) => match tree.back_token(id) {
-        Some(tok) => Some(EdgeWhose::Node(tok))
-        Option::None => Option::None
-      }
-      _ => Option::None
+  match (self.back_taker(swipe=true), self.back_chain) {
+    (Some(h), _) if h.tree => match h.token {
+      Some(tok) => Some(EdgeWhose::Node(tok))
+      Option::None => Option::None
     }
     (Some(_), BackList::Said(e, _)) => match (e.page)() {
       (0, 0) => Option::None
@@ -16280,6 +16295,7 @@ fn Ctx::forward_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
         w: w,
         owner: Some(id),
         tree: true,
+        token: Option::None,
         done: fn(_x, t, _p) { tree.forward_step(id, view::BackStep::Back, t) |> ignore },
       })
     }

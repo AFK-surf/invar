@@ -74,3 +74,77 @@ test "back: BackToken tracks registration version and stay, rejecting stale expe
   holder.v = Option::None
   t.dispose()
 }
+
+///|
+test "back: a held BackToken stops Moved, LetGo, back_done, CalledOff and pressless once stay changes or becomes None" {
+  let bad : Array[String] = []
+  for action in ["none", "change", "takes", "follows", "control"] {
+    for step in ["move", "up", "done", "cancel", "pressless"] {
+      let stay : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Some((7, 8)))
+      let calls : Array[String] = []
+      let holder : signals::Ref[Option[View]] = signals::ref_new(None)
+      let t = Tree::new(fn(root : View) {
+        root.width(390.0).height(520.0)
+        root.box(fn(v : View) {
+          holder.v = Some(v)
+          let who = fn() { stay.v }
+          v
+          .width(100.0)
+          .height(44.0)
+          .follows_back(stay=who, fn(s) {
+            match s {
+              BackStep::Began(_, _) => {
+                calls.push("began")
+                if action == "none" {
+                  stay.v = Option::None
+                } else if action == "change" {
+                  stay.v = Some((7, 9))
+                } else if action == "takes" {
+                  v.takes_back(stay=who, fn() { calls.push("new") }) |> ignore
+                } else if action == "follows" {
+                  v.follows_back(stay=who, fn(_) { calls.push("new") }) |> ignore
+                }
+              }
+              _ => calls.push(s.to_string())
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      t.frame(390.0, 520.0, now=0.0)
+      guard holder.v is Some(v) else { back_check(false, "missing receiver"); return }
+      guard t.back_taker_token() is Some(tok) else { back_check(false, "missing token"); return }
+      let began = t.back_step(v.id(), BackStep::Began(5.0, 10.0), 10.0, expect=tok)
+      let ok = if step == "move" {
+        t.back_step(v.id(), BackStep::Moved(40.0, 10.0), 10.0)
+      } else if step == "up" {
+        t.back_step(v.id(), BackStep::LetGo(200.0, 20.0), 20.0)
+      } else if step == "done" {
+        t.back_done(v.id(), 20.0)
+      } else if step == "cancel" {
+        t.back_step(v.id(), BackStep::CalledOff, 20.0)
+      } else {
+        v.presses(false) |> ignore
+        calls.length() == 2
+      }
+      let valid = action == "control"
+      if !began || ok != valid || calls.length() != (if valid { 2 } else { 1 }) {
+        bad.push("\{action}.\{step}=\{calls.join(",")} ok=\{ok}")
+      }
+      // A fresh registration afterward works normally.
+      v.presses(true).takes_back(fn() { calls.push("fresh") }) |> ignore
+      guard t.back_taker_token() is Some(fresh) else { back_check(false, "missing fresh token"); return }
+      let prior = calls.length()
+      if !t.back_step(v.id(), BackStep::Began(5.0, 40.0), 40.0, expect=fresh) ||
+      !t.back_step(v.id(), BackStep::LetGo(240.0, 50.0), 50.0) ||
+      calls.length() != prior + 1 ||
+      calls[prior] != "fresh" {
+        bad.push("fresh.\{action}.\{step}")
+      }
+      holder.v = Option::None
+      t.dispose()
+    }
+  }
+  back_check(bad.is_empty(), bad.join(" | "))
+}

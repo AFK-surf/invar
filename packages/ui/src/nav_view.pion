@@ -993,8 +993,12 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
             (Some(EdgeTarget::Other(tok)), Some(EdgeTarget::Other(now))) if tok == now => {
               let left = match m.tree.drawn_of(tok.id) { Some(o) => o.x; Option::None => 0.0 }
               if m.tree.back_step(tok.id, view::BackStep::Began(down_wx.v - left, d.at), d.at, expect=tok) {
-                other.v = Some((tok.id, left))
-                to_other(tok.id, view::BackStep::Moved(d.wx - left, d.at), d.at)
+                if m.tree.back_step(tok.id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
+                  other.v = Some((tok.id, left))
+                } else {
+                  swiped.v = false
+                  other.v = None
+                }
               } else {
                 swiped.v = false
                 other.v = None
@@ -1013,7 +1017,11 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
         }
         view::DragIs::Moved =>
         match other.v {
-          Some((id, left)) => to_other(id, view::BackStep::Moved(d.wx - left, d.at), d.at)
+          Some((id, left)) =>
+          if !m.tree.back_step(id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
+            swiped.v = false
+            other.v = None
+          }
           Option::None => on_gesture(1, from_down(d), w, d.at, -1.0)
         }
         view::DragIs::Up => {

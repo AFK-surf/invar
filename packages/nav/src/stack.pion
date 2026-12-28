@@ -118,6 +118,7 @@ fn NavCore::bump(self : NavCore) -> Unit {
 }
 
 fn NavCore::sync_entries(self : NavCore) -> Unit {
+  self.drag_on = -1
   self.entries_ver.set(self.entries_ver.untracked() + 1)
 }
 
@@ -171,6 +172,7 @@ fn NavCore::detach(self : NavCore) -> Unit {
   self.clear_leaving = nav_noop
   self.host_now = None
   self.host_schedule = None
+  self.drag_on = -1
   self.drag_active = false
   if interrupted {
     self.mode = NavMode::Idle

@@ -948,3 +948,279 @@ test "nav: a stale edge press does not cancel a live child gesture before claimi
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }
+
+///|
+test "nav: an ineligible top back taker does not hide an eligible lower edge target" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for legacy in [true, false] {
+      for below in [true, false] {
+        if !legacy && !below {
+          continue
+        }
+        for scenario in ["control", "none", "present", "lost"] {
+          let n = Nav::new("a")
+          if legacy {
+            n.push("b")
+          }
+          let low = signals::ref_new(0)
+          let high = signals::ref_new(0)
+          let show = signals::signal(true)
+          let top = signals::ref_new(scenario == "present" || scenario == "lost")
+          let t = Tester::tree(fn(root : view::View) {
+            if legacy {
+              old(root, fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+            }
+            if below {
+              root.box(fn(m) { m.over(true).takes_back(fn() { low.v += 1 }) |> ignore }) |> ignore
+            }
+            if scenario != "control" {
+              root.show(fn() { show.get() }, fn(m) {
+                m
+                .over(true)
+                .takes_back(stay=fn() { if top.v { Some((71, 1)) } else { Option::None } }, fn() { high.v += 1 })
+                |> ignore
+              }, at_once=true)
+            }
+            if !legacy {
+              nav_view(root, n, fn(_, _) { () }, made=fn(_) {
+                Some(("page", fn(v, _, _, _, _) { v.words("inner") }))
+              })
+              |> ignore
+            }
+          }, w=390.0, h=844.0, platform=platform)
+          t.run_for(1200.0)
+          t.touch(0, 5.0, 400.0)
+          if scenario == "lost" {
+            top.v = false
+            show.set(false)
+            t.frame()
+          }
+          ne_across(t)
+          let acts = scenario != "lost" && scenario != "present"
+          let want_lo = if acts && below { 1 } else { 0 }
+          let want_hi = if scenario == "present" { 1 } else { 0 }
+          let want_depth = if !legacy || (acts && !below) { 1 } else { 2 }
+          if low.v != want_lo || high.v != want_hi || n.depth() != want_depth {
+            bad.push("os=\{platform} old=\{legacy} below=\{below} \{scenario} calls=\{low.v}/\{high.v} depth=\{n.depth()} want=\{want_lo}/\{want_hi}/\{want_depth}")
+          }
+          t.dispose()
+        }
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: a live back receiver whose stay changes in Began or mid-drag stops receiving the old swipe" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for legacy in [false, true] {
+      for scenario in ["control", "began", "mid", "none", "rebind", "one"] {
+        let stack = Nav::new("a")
+        stack.push("b")
+        stack.push("c")
+        let enabled = signals::ref_new(true)
+        let log : Array[String] = []
+        let inner = Nav::new("x")
+        if legacy {
+          inner.push("y")
+        }
+        let t = Tester::tree(fn(root : view::View) {
+          if legacy {
+            old(root, fn(c) { c.nav(inner, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+          }
+          root.box(fn(v) {
+            let stay = fn() { if enabled.v { Some(stack.top_stay()) } else { Option::None } }
+            let take = fn() {
+              log.push("end-\{stack.top()}")
+              stack.pop() |> ignore
+            }
+            v.over(true) |> ignore
+            if scenario == "one" {
+              v.takes_back(stay=stay, take) |> ignore
+            } else {
+              v.follows_back(stay=stay, fn(s) {
+                match s {
+                  .Began(_, _) => {
+                    log.push("begin-\{stack.top()}")
+                    if scenario == "began" {
+                      stack.replace("d")
+                    }
+                    if scenario == "none" {
+                      enabled.v = false
+                    }
+                    if scenario == "rebind" {
+                      stack.replace("d")
+                      v.takes_back(stay=stay, take) |> ignore
+                    }
+                  }
+                  .Moved(_, _) => log.push("move-\{stack.top()}")
+                  .LetGo(_, _) => take()
+                  .CalledOff => log.push("off")
+                  .Back => log.push("back")
+                }
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+          if !legacy {
+            nav_view(root, inner, fn(_, _) { () }, made=fn(_) {
+              Some(("inner", fn(v, _, _, _, _) { v.words("inner") }))
+            })
+            |> ignore
+          }
+        }, w=390.0, h=844.0, platform=platform)
+        t.run_for(1200.0)
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          if x == 40.0 && (scenario == "mid" || scenario == "one") {
+            stack.replace("d")
+          }
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1000.0)
+        let want = if scenario == "control" { "ab" } else if scenario == "none" { "abc" } else { "abd" }
+        let trace = log.join(",")
+        if stack.pages().join("") != want || trace.contains("move-d") || (scenario == "none" && trace.contains("move-c")) {
+          bad.push("os=\{platform} old=\{legacy} \{scenario} got=\{stack.pages().join("")}/\{want} \{trace}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: pressed-time token guards enforce expect handoff, non-empty edge identity, and legacy stint round-trips" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    // 1. A token expiring right after the post-Off lookup is rejected by back_step(..., expect=tok).
+    for change in [false, true] {
+      let reads = signals::ref_new(0)
+      let lost = signals::ref_new(false)
+      let began = signals::ref_new(0)
+      let finished = signals::ref_new(0)
+      let n = Nav::new("a")
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(v) {
+          v
+          .over(true)
+          .follows_back(stay=fn() {
+            let old = reads.v
+            if lost.v {
+              reads.v += 1
+            }
+            Some((7, if change && old > 0 { 2 } else { 1 }))
+          }, fn(s) {
+            match s {
+              .Began(_, _) => began.v += 1
+              .LetGo(_, _) => finished.v += 1
+              _ => ()
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+        nav_view(root, n, fn(_, _) { () }, made=fn(_) {
+          Some(("inner", fn(m, _, _, _, _) {
+            m.box(fn(v) {
+              v
+              .fill()
+              .gesture(55.0, press=fn(_) { () }, drag=fn(d) {
+                if d.kind is view::DragIs::Off {
+                  lost.v = true
+                }
+              })
+              |> ignore
+              v.words("child")
+            })
+          }))
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1000.0)
+      t.touch(0, 5.0, 400.0)
+      ne_across(t)
+      let want = if change { 0 } else { 1 }
+      if !lost.v || began.v != want || finished.v != want {
+        bad.push("expect os=\{platform} change=\{change} off=\{lost.v} began=\{began.v} up=\{finished.v} want=\{want}")
+      }
+      t.dispose()
+    }
+
+    // 2. An old view with an edge rect but no page identity (0, 0) neither arms Down nor dispatches Move.
+    for arm_pending in [false, true] {
+      let called = signals::ref_new(0)
+      let t = Tester::tree(fn(root : view::View) {
+        old(root, fn(c) {
+          c.box(fn() { c.text("x") |> ignore }) |> ignore
+          c.back_next = Some(fn(k, _, _, _, _) {
+            if k == 2 {
+              called.v += 1
+            }
+          })
+          c.back_node_next = 0
+          c.back_island_next = c.island_said()
+          c.back_says()
+        })
+        .fill()
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1000.0)
+      let on_edge = g().on_edge(5.0, 400.0)
+      let who = g().edge_whose_now()
+      t.touch(0, 5.0, 400.0)
+      let down_edge = g().edge
+      if arm_pending {
+        g().edge = 1
+        g().edge_whose = Option::None
+      }
+      ne_across(t)
+      if !on_edge || who is Some(_) || down_edge != 0 || called.v != 0 {
+        bad.push("none-id os=\{platform} arm=\{arm_pending} edge=\{on_edge} down=\{down_edge} calls=\{called.v}")
+      }
+      t.dispose()
+    }
+
+    // 3. Returning to the same page serial via push+pop starts a new stint in both standalone Ctx::nav and ui::old bridge.
+    for legacy in [true, false] {
+      for batch in [false, true] {
+        for change in [false, true] {
+          let (t, n) = if legacy { bo_old_pages(platform) } else { bo_pages(platform, old=true) }
+          let (id0, v0) = n.top_stay()
+          t.touch(0, 5.0, 400.0)
+          let capture = g().edge_whose_now()
+          if change {
+            if batch {
+              signals::batch(fn() {
+                n.push("d")
+                n.pop() |> ignore
+              })
+            } else {
+              n.push("d")
+              t.run_for(800.0)
+              n.pop() |> ignore
+              t.run_for(1100.0)
+            }
+          }
+          let (id1, v1) = n.top_stay()
+          let same = capture == g().edge_whose_now()
+          ne_across(t)
+          let want = if change { "abc" } else { "ab" }
+          if id0 != id1 || (v0 != v1) != change || same == change || n.pages().join("") != want {
+            bad.push("roundtrip os=\{platform} legacy=\{legacy} batch=\{batch} change=\{change} same=\{same} got=\{n.pages().join("")}/\{want}")
+          }
+          t.dispose()
+        }
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
