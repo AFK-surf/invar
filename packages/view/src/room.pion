@@ -309,30 +309,32 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
 
 ///|
 /// `f` done as node `at`'s room is told (View::by_room), in its layout: what it marks laid out again marked in it alone
-/// (its own and what is outside it a fault), nothing laid out or settled meanwhile, of the logic's moment, nothing due
-/// on the timeline done in it (what it makes said due now done in its turn as the layout is done, each a change of its
-/// own: Tree::advance). Whether it marked anything.
+/// (its own and what is outside it a fault), nothing laid out or settled meanwhile, keeping any active cause moment (or
+/// using the logic's moment when called during a brought layout pass), nothing due on the timeline done in it (what it
+/// makes said due now done in its turn as the layout is done, each a change of its own: Tree::advance). Whether it
+/// marked anything.
 fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   let was_room = self.rooming
   let was_marks = self.room_marks
   let was_standing = self.standing
-  let was_cause = self.cause_at
   let was_advancing = self.advancing
+  let was_cause = self.cause_at
+  // (the pass that brings the tree to a moment (Tree::brought): what is made in it is of that moment, not of the host's now)
+  if self.cause_at < 0.0 && self.laying { self.cause_at = self.logic }
   self.rooming = at
   self.room_marks = 0
   self.standing = true
   self.advancing = true
   self.committing += 1
-  self.cause_at = self.logic
   signals::untracked(f)
   self.boxes_flushed()
   let marked = self.room_marks > 0
   self.committing -= 1
-  self.cause_at = was_cause
   self.advancing = was_advancing
   self.standing = was_standing
   self.room_marks = was_marks
   self.rooming = was_room
+  self.cause_at = was_cause
   // (what is bound outside it, told meanwhile, worked out once all of it is laid out, in this same pass; what was
   // marked outside it marked then: `scroll_spill` before `laid_waits`, `room_spill` after it)
   if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.moves_due.is_empty() || !self.scroll_spill.is_empty() || !self.room_spill.is_empty()) {

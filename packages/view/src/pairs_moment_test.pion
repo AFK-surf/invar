@@ -1,0 +1,553 @@
+// The moment a flight sets out at, whatever frames are drawn and whatever else is pending. Driven through the public
+// API, reading internal `Tree::flights`, `Tree::nodes`, `Tree::lift_cut`, `Tree::lift_rect`, and `Tree::laid_as_now`
+// to inspect what was started and where it stands.
+import "signals"
+
+fn pm_flight() -> Flight {
+  Flight::{ way: fn(_) { (400.0, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { ms / 400.0 } }) } }
+}
+
+enum PmBy { Timer; Signal }
+
+enum PmReader { Within; Bar; Moves }
+
+// A box made wider at 1110 opens, in its room, a branch that flies in. Frames every `period` from 1000. When the flight
+// set out.
+fn pm_room_start(period : Double, reader : PmReader, by : PmBy) -> Double {
+  let width = signals::signal(100.0)
+  let now = signals::ref_new(0.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0)
+      match reader {
+        .Within => b.ground(fn() { if b.pointer_within() { 0x222222FFL } else { 0x111111FFL } }) |> ignore
+        .Bar => b.ground(fn() { if b.bar_near(10.0) { 0x222222FFL } else { 0x111111FFL } }) |> ignore
+        .Moves => b.laid_before_moves()
+      }
+      b.by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          v.width(40.0).height(40.0).flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+        })
+      })
+    })
+    if by is .Timer { root.at_moment(1110.0, fn() { width.set(150.0) }) |> ignore }
+  }, time=fn() { now.v })
+  let mut start = -1.0
+  let mut told = false
+  let mut at = 1000.0
+  while at <= 1400.0 {
+    if !told && at > 1110.0 {
+      told = true
+      now.v = 1110.0
+      if by is .Signal { width.set(150.0) }
+    }
+    now.v = at
+    t.at(at)
+    t.frame(400.0, 400.0, now=at) |> ignore
+    if start < 0.0 && t.flights.length() > 0 { start = t.flights[0].start }
+    at = at + period
+  }
+  t.dispose()
+  start
+}
+
+fn pm_starts(reader : PmReader, by : PmBy) -> Array[Double] {
+  let out : Array[Double] = []
+  for p in [142.0, 100.0, 50.0, 16.0, 8.0] { out.push(pm_room_start(p, reader, by)) }
+  out
+}
+
+fn pm_said(xs : Array[Double]) -> String {
+  let mut s = ""
+  for x in xs { s = s + " \{x}" }
+  s
+}
+
+fn pm_all(xs : Array[Double], ok : (Double) -> Bool) -> Bool {
+  for x in xs { if !ok(x) { return false } }
+  true
+}
+
+test "pairs moment: a room opened by a timer flies from the timer's moment at 7, 10, 20, 60 and 125 Hz (pointer_within)" {
+  let s = pm_starts(PmReader::Within, PmBy::Timer)
+  debug_assert(pm_all(s, fn(x) { x == 1110.0 }), "timer at 1110, flights set out at\{pm_said(s)}")
+}
+
+test "pairs moment: a room opened by a timer flies from the timer's moment at 7, 10, 20, 60 and 125 Hz (a scroll bar)" {
+  let s = pm_starts(PmReader::Bar, PmBy::Timer)
+  debug_assert(pm_all(s, fn(x) { x == 1110.0 }), "timer at 1110, flights set out at\{pm_said(s)}")
+}
+
+test "pairs moment: no flight sets out before the timer that caused it (laid_before_moves)" {
+  let s = pm_starts(PmReader::Moves, PmBy::Timer)
+  debug_assert(pm_all(s, fn(x) { x >= 1110.0 }), "timer at 1110, flights set out at\{pm_said(s)}")
+}
+
+test "pairs moment: no flight sets out before the signal that caused it (laid_before_moves)" {
+  let s = pm_starts(PmReader::Moves, PmBy::Signal)
+  debug_assert(pm_all(s, fn(x) { x >= 1110.0 }), "signal set at 1110, flights set out at\{pm_said(s)}")
+}
+
+// A reply (signals set outside every event, at 100) opens a room's branch that flies in; an event at 130 shows a thing
+// of its own that flies in. When the event's own flight set out.
+fn pm_event_start(frame_between : Bool) -> Double {
+  let width = signals::signal(100.0)
+  let note = signals::signal(false)
+  let mine = signals::signal(false)
+  let now = signals::ref_new(0.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(fn() { Some(if b.pointer_within() { 101.0 } else { 100.0 }) }).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          v.width(40.0).height(40.0).flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+        })
+      })
+    })
+    root.show(fn() { note.get() }, fn(v) { v.width(5.0).height(5.0) |> ignore }, at_once=true)
+    root.show(fn() { mine.get() }, fn(v) {
+      v.width(60.0).height(60.0).flies_in(pm_flight(), fn(_) { Some((300.0, 300.0, 10.0, 10.0)) })
+    })
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 400.0, now=at) |> ignore }
+  frame(0.0)
+  frame(100.0)
+  signals::batch(fn() { width.set(150.0); note.set(true) })
+  if frame_between { frame(108.0) }
+  now.v = 130.0
+  t.event(130.0, fn() { mine.set(true) })
+  let mut start = -1.0
+  for f in t.flights { if t.nodes[f.node.at].flex.width == 60.0 { start = f.start } }
+  t.dispose()
+  start
+}
+
+test "pairs moment: an event's own flight sets out at the event's moment, a frame drawn since an earlier reply or not" {
+  let (with_frame, without) = (pm_event_start(true), pm_event_start(false))
+  debug_assert(with_frame == 130.0 && without == 130.0, "event at 130: \{with_frame} with a frame between, \{without} without")
+}
+
+// One event tells two bindings; each writes the signal of its own show: one lets go of "x", the other makes it anew.
+fn pm_split_pair(input_first : Bool) -> Int {
+  let open = signals::signal(false)
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(false)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.height(100.0)
+      b.sets_together(fn() { open.get() }, fn(o) { b.width(if o { 90.0 } else { 100.0 }); show_a.set(!o) })
+    })
+    root.box(fn(b) {
+      b.height(100.0)
+      b.sets_together(fn() { open.get() }, fn(o) { b.width(if o { 90.0 } else { 100.0 }); show_b.set(o) })
+    })
+    root.show(fn() { show_a.get() }, fn(v) { v.width(20.0).height(20.0).shared("x", pm_flight()) })
+    root.show(fn() { show_b.get() }, fn(v) { v.width(80.0).height(80.0).shared("x", pm_flight()) })
+  })
+  t.frame(400.0, 400.0, now=0.0) |> ignore
+  t.frame(400.0, 400.0, now=16.0) |> ignore
+  t.event(20.0, fn() { open.set(true) })
+  if input_first { t.bring_to(33.0) }
+  t.frame(400.0, 400.0, now=33.0) |> ignore
+  let n = t.flights.length()
+  t.dispose()
+  n
+}
+
+test "pairs split: one pair told through two bindings flies, an input taken before the frame or not" {
+  let (frame_first, input_first) = (pm_split_pair(false), pm_split_pair(true))
+  debug_assert(frame_first == 1 && input_first == 1, "flights: \{frame_first} frame first, \{input_first} input first")
+}
+
+test "pairs read: a computed that reads a size is not run again by what the app's `from` closure read" {
+  let width = signals::signal(100.0)
+  let origin = signals::signal(0.0)
+  let probe : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          v.width(40.0).height(40.0).flies_in(pm_flight(), fn(_) { Some((origin.get(), 0.0, 10.0, 10.0)) }, container=true)
+        })
+      })
+      probe.v = Some(b)
+    })
+  })
+  t.frame(200.0, 200.0, now=50.0) |> ignore
+  let runs = signals::ref_new(0)
+  let size = signals::computed(fn(_p : Option[Double]) {
+    runs.v += 1
+    match probe.v { Some(v) => v.laid_size().0, None => 0.0 }
+  })
+  width.set(150.0)
+  size.get() |> ignore
+  let before = runs.v
+  origin.set(30.0)
+  size.get() |> ignore
+  let after = runs.v
+  t.dispose()
+  debug_assert(after == before, "run \{before} times, then \{after} after an unrelated signal")
+}
+
+// The same pair told the other way round: the first binding makes the new end, the second lets go of the old.
+fn pm_split_pair_turned(input_first : Bool) -> Int {
+  let open = signals::signal(false)
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(false)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.height(100.0)
+      b.sets_together(fn() { open.get() }, fn(o) { b.width(if o { 90.0 } else { 100.0 }); show_b.set(o) })
+    })
+    root.box(fn(b) {
+      b.height(100.0)
+      b.sets_together(fn() { open.get() }, fn(o) { b.width(if o { 90.0 } else { 100.0 }); show_a.set(!o) })
+    })
+    root.show(fn() { show_a.get() }, fn(v) { v.width(20.0).height(20.0).shared("x", pm_flight()) })
+    root.show(fn() { show_b.get() }, fn(v) { v.width(80.0).height(80.0).shared("x", pm_flight()) })
+  })
+  t.frame(400.0, 400.0, now=0.0) |> ignore
+  t.frame(400.0, 400.0, now=16.0) |> ignore
+  t.event(20.0, fn() { open.set(true) })
+  if input_first { t.bring_to(33.0) }
+  t.frame(400.0, 400.0, now=33.0) |> ignore
+  let n = t.flights.length()
+  t.dispose()
+  n
+}
+
+test "pairs split: the new end made in the first binding, the old let go of in the second, an input taken before the frame" {
+  let (frame_first, input_first) = (pm_split_pair_turned(false), pm_split_pair_turned(true))
+  debug_assert(frame_first == 1 && input_first == 1, "flights: \{frame_first} frame first, \{input_first} input first")
+}
+
+// A room's branch opened at 100 and shut at 105, laid out between; nothing drawn; an event at `then` shows a thing of
+// its own that flies in. When that set out, and whether it still flies at the next frame, 10 ms on.
+fn pm_after_shut(shut : Bool, then : Double) -> (Double, Bool) {
+  let width = signals::signal(100.0)
+  let mine = signals::signal(false)
+  let now = signals::ref_new(0.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          v.width(40.0).height(40.0).flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+        }, at_once=true)
+      })
+    })
+    root.show(fn() { mine.get() }, fn(v) {
+      v.width(60.0).height(60.0).flies_in(pm_flight(), fn(_) { Some((300.0, 300.0, 10.0, 10.0)) })
+    })
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 400.0, now=at) |> ignore }
+  let mine_start = fn() {
+    let mut s = -1.0
+    for f in t.flights { if t.nodes[f.node.at].flex.width == 60.0 { s = f.start } }
+    s
+  }
+  frame(0.0)
+  frame(100.0)
+  width.set(150.0)
+  t.laid_as_now()
+  if shut { now.v = 105.0; width.set(100.0); t.laid_as_now() }
+  now.v = then
+  t.event(then, fn() { mine.set(true) })
+  let start = mine_start()
+  frame(then + 10.0)
+  let flies = mine_start() >= 0.0
+  t.dispose()
+  (start, flies)
+}
+
+test "pairs moment: what was asked for and let go of again before any frame gives its moment to nothing later" {
+  let (start, _) = pm_after_shut(true, 130.0)
+  debug_assert(start == 130.0, "event at 130, its flight set out at \{start}")
+}
+
+test "pairs moment: no frame drawn for 900 ms, an event's own flight is still seen" {
+  let (start, flies) = pm_after_shut(false, 1000.0)
+  debug_assert(start == 1000.0 && flies, "event at 1000, its flight set out at \{start}, still flying 10 ms later: \{flies}")
+}
+
+// A card with a thing hung 30 past its right and 20 past its bottom goes from one box's room to the other's. How far
+// past the card it is still drawn on the way (Tree::lift_cut), a size read before the frame or not.
+fn pm_hung_past(read : Bool) -> (Double, Double) {
+  let width = signals::signal(100.0)
+  let probe : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let now = signals::ref_new(0.0)
+  let make = fn(v : View, w : Double) -> Unit {
+    v.width(w).height(40.0)
+    v.box(fn(c) { c.over(true, edges=(Option::None, Option::None, Some(-30.0), Some(-20.0))).width(10.0).height(10.0).ground(0xFF0000FFL) })
+    v.shared("k", pm_flight(), container=true)
+    ()
+  }
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      probe.v = Some(b)
+      b.width(fn() { Some(width.get()) }).height(100.0).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() <= 120.0 }, fn(v) { make(v, 40.0) }, at_once=true)
+      })
+    })
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) { make(v, 40.0) }, at_once=true)
+      })
+    })
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 400.0, now=at) |> ignore }
+  frame(0.0)
+  frame(16.0)
+  now.v = 20.0
+  t.event(20.0, fn() { width.set(150.0) })
+  if read && probe.v is Some(b) { b.laid_size() |> ignore }
+  frame(33.0)
+  let mut out = (-1.0, -1.0)
+  if t.flights.length() == 1 {
+    let id = t.flights[0].node
+    if t.lift_cut(id) is Some((_, _, x1, y1)) && t.nodes[id.at].interact.motion.lift is Some(l) {
+      let (x, y, w, h) = t.lift_rect(l)
+      out = (x1 - x - w, y1 - y - h)
+    }
+  }
+  t.dispose()
+  out
+}
+
+test "pairs cut: what hangs past a flying card's corner is drawn whole, a size read before the frame or not" {
+  let (plain, read) = (pm_hung_past(false), pm_hung_past(true))
+  let near = fn(p : (Double, Double)) { (p.0 - 30.0).abs() < 0.001 && (p.1 - 20.0).abs() < 0.001 }
+  debug_assert(near(plain) && near(read), "room past its corner: (\{plain.0}, \{plain.1}), and (\{read.0}, \{read.1}) after a size read")
+}
+
+test "pairs moment: two independent trees keep isolated pairing moments" {
+  let b1 = signals::ref_new(Option::None)
+  let b2 = signals::ref_new(Option::None)
+  let t1 = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(40.0).height(40.0)
+      b1.v = Some(b)
+    })
+  })
+  let t2 = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(40.0).height(40.0)
+      b2.v = Some(b)
+    })
+  })
+  t1.frame(200.0, 200.0, now=0.0) |> ignore
+  t2.frame(200.0, 200.0, now=0.0) |> ignore
+  t1.event(100.0, fn() {
+    if b1.v is Some(v) {
+      let _ = v.flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+    }
+    t2.event(500.0, fn() {
+      if b2.v is Some(v) {
+        let _ = v.flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+      }
+    })
+    debug_assert(!t2.pairs_asked && t2.flights.length() == 1 && (t2.flights[0].start - 500.0).abs() <= 0.001, "t2 paired at 500.0")
+    debug_assert(t1.pairs_asked, "t1 still pending until its own event ends")
+  })
+  debug_assert(!t1.pairs_asked && t1.flights.length() == 1 && (t1.flights[0].start - 100.0).abs() <= 0.001, "t1 paired at 100.0")
+  t1.dispose()
+  t2.dispose()
+}
+
+// A `by_room` branch mounted via `laid_before_causes()` during an event at `200.0` must start its flight at `200.0`
+// regardless of when the next frame arrives (7 / 60 / 120 Hz).
+fn pm_room_before_causes_flight_start(next_frame : Double) -> Double {
+  let width = signals::signal(100.0)
+  let card : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let now = signals::ref_new(0.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0)
+      b.laid_before_causes()
+      b.by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          card.v = Some(v)
+          v.width(40.0).height(40.0).flies_in(pm_flight(), fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+        })
+      })
+    })
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 400.0, now=at) |> ignore }
+  frame(0.0)
+  frame(100.0)
+  now.v = 200.0
+  t.event(200.0, fn() { width.set(150.0) })
+  frame(next_frame)
+  let start = signals::untracked(fn() {
+    match card.v {
+      Some(v) => match v.flight_ends_now() { Some(end) => end - 400.0, None => -1.0 }
+      None => -2.0
+    }
+  })
+  t.dispose()
+  start
+}
+
+test "pairs moment: room-mounted flight after laid_before_causes starts at event moment across 7, 60 and 120 Hz" {
+  let s120 = pm_room_before_causes_flight_start(208.33)
+  let s60 = pm_room_before_causes_flight_start(216.67)
+  let s7 = pm_room_before_causes_flight_start(342.86)
+  debug_assert(s120 == 200.0 && s60 == 200.0 && s7 == 200.0, "flight start drifted: 120Hz=\{s120}, 60Hz=\{s60}, 7Hz=\{s7}")
+}
+
+test "pairs moment: an earlier laid_size room mount does not pull a later show flight back" {
+  let now = signals::ref_new(0.0)
+  let wide = signals::signal(false)
+  let on = signals::signal(false)
+  let box : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let fresh : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let old_reads = signals::ref_new(0)
+  let new_reads = signals::ref_new(0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box.v = Some(b)
+      b.width(fn() { Some(if wide.get() { 200.0 } else { 60.0 }) }).height(80.0)
+      b.by_room(fn(slot, room) {
+        slot.show(fn() { room.width() > 100.0 }, fn(v) {
+          v.width(50.0).height(30.0).flies_in(pm_flight(), fn(_) { old_reads.v += 1; None }, container=true)
+        }, at_once=true)
+      })
+    }) |> ignore
+    root.show(fn() { on.get() }, fn(v) {
+      fresh.v = Some(v)
+      v.width(60.0).height(40.0).flies_in(pm_flight(), fn(to) { new_reads.v += 1; Some((to.0 + 100.0, to.1, to.2, to.3)) }, container=true)
+    }) |> ignore
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 300.0, now=at) |> ignore }
+  let end_of = fn() -> Double {
+    signals::untracked(fn() {
+      match fresh.v {
+        Some(v) => match v.flight_ends_now() { Some(e) => e, None => -1.0 }
+        None => -2.0
+      }
+    })
+  }
+  frame(0.0)
+  frame(100.0)
+  now.v = 100.0
+  wide.set(true)
+  if box.v is Some(b) { b.laid_size() |> ignore }
+  debug_assert(old_reads.v == 0, "pure laid_size must not invoke flight from closure")
+  now.v = 1000.0
+  on.set(true)
+  let on_signal = end_of()
+  frame(1010.0)
+  let on_frame = end_of()
+  debug_assert((on_signal - 1400.0).abs() <= 0.001, "expected 1400.0 on signal, got \{on_signal}")
+  debug_assert((on_frame - 1400.0).abs() <= 0.001, "expected 1400.0 on frame, got \{on_frame}")
+  debug_assert(old_reads.v == 1 && new_reads.v == 1, "each from closure runs once: old=\{old_reads.v} new=\{new_reads.v}")
+  t.dispose()
+}
+
+fn pm_cascade_branch(v : View, left : Int, cells : Array[View]) -> Unit {
+  cells.push(v)
+  v.width(120.0).height(80.0)
+  v.flies_in(pm_flight(), fn(to) { Some((to.0 + 80.0, to.1 + 40.0, to.2, to.3)) }, container=true)
+  if left > 1 {
+    v.show(fn() { v.flying_now() }, fn(child) { pm_cascade_branch(child, left - 1, cells) }, at_once=true)
+  }
+}
+
+fn pm_cascade_check(depth : Int, use_room : Bool, use_event_second : Bool) -> (Double, Double) {
+  let now = signals::ref_new(0.0)
+  let open = signals::signal(false)
+  let on = signals::signal(false)
+  let cells : Array[View] = []
+  let other : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root) {
+    if use_room {
+      root.box(fn(b) {
+        b.width(fn() { Some(if open.get() { 200.0 } else { 60.0 }) }).height(100.0)
+        b.laid_before_causes()
+        b.by_room(fn(slot, room) {
+          slot.show(fn() { room.width() > 99.0 }, fn(v) { pm_cascade_branch(v, depth, cells) })
+        })
+      }) |> ignore
+    } else {
+      root.show(fn() { open.get() }, fn(v) { pm_cascade_branch(v, depth, cells) }) |> ignore
+    }
+    root.show(fn() { on.get() }, fn(v) {
+      other.v = Some(v)
+      v.width(75.0).height(50.0).flies_in(pm_flight(), fn(to) { Some((to.0 + 150.0, to.1 + 80.0, to.2, to.3)) })
+    }) |> ignore
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(520.0, 480.0, now=at) |> ignore }
+  frame(0.0)
+  frame(50.0)
+  now.v = 100.0
+  t.event(100.0, fn() { open.set(true) })
+  now.v = 140.0
+  if use_event_second {
+    t.event(140.0, fn() { on.set(true) })
+  } else {
+    on.set(true)
+  }
+  frame(158.0)
+  let old_start = signals::untracked(fn() {
+    let idx = if use_room { 0 } else { 1 }
+    if idx < cells.length() {
+      match cells[idx].flight_ends_now() { Some(e) => e - 400.0, None => -1.0 }
+    } else {
+      -2.0
+    }
+  })
+  let new_start = signals::untracked(fn() {
+    match other.v {
+      Some(v) => match v.flight_ends_now() { Some(e) => e - 400.0, None => -1.0 }
+      None => -2.0
+    }
+  })
+  t.dispose()
+  (old_start, new_start)
+}
+
+test "pairs moment: cascading mounts across the pairing round limit keep per-item moments" {
+  for use_event_second in [false, true] {
+    let (old_r, new_r) = pm_cascade_check(5, true, use_event_second)
+    debug_assert((old_r - 100.0).abs() <= 0.001, "room tail shifted: \{old_r} (event=\{use_event_second})")
+    debug_assert((new_r - 140.0).abs() <= 0.001, "new card shifted (room): \{new_r} (event=\{use_event_second})")
+    let (old_d, new_d) = pm_cascade_check(9, false, use_event_second)
+    debug_assert((old_d - 100.0).abs() <= 0.001, "deep tail shifted: \{old_d} (event=\{use_event_second})")
+    debug_assert((new_d - 140.0).abs() <= 0.001, "new card shifted (deep): \{new_d} (event=\{use_event_second})")
+  }
+}
+
+test "pairs moment: laid_size after idle gap uses current cause instead of last frame" {
+  for delay in [110.0, 900.0] {
+    let now = signals::ref_new(0.0)
+    let wide = signals::signal(false)
+    let box : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let card : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let t = Tree::new(fn(root) {
+      root.box(fn(b) {
+        box.v = Some(b)
+        b.width(fn() { Some(if wide.get() { 230.0 } else { 80.0 }) }).height(90.0)
+        b.by_room(fn(branch, room) {
+          branch.show(fn() { room.width() > 137.0 }, fn(v) {
+            card.v = Some(v)
+            v.width(65.0).height(41.0).flies_in(pm_flight(), fn(to) { Some((to.0 + 125.0, to.1 + 140.0, to.2, to.3)) }, container=true)
+          }, at_once=true)
+        })
+      }) |> ignore
+    }, time=fn() { now.v })
+    let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(460.0, 360.0, now=at) |> ignore }
+    frame(0.0)
+    frame(1500.0)
+    let cause = 1500.0 + delay
+    now.v = cause
+    wide.set(true)
+    if box.v is Some(b) { b.laid_size() |> ignore }
+    frame(cause + 8.0)
+    let start = signals::untracked(fn() {
+      match card.v {
+        Some(v) => match v.flight_ends_now() { Some(e) => e - 400.0, None => -1.0 }
+        None => -2.0
+      }
+    })
+    debug_assert((start - cause).abs() <= 0.001, "expected start=\{cause} after idle \{delay}ms, got \{start}")
+    t.dispose()
+  }
+}

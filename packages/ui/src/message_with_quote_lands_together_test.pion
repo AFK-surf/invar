@@ -1,0 +1,120 @@
+// A message sent with a quote in a chat's list: the quoted card goes from the composer to the message as a pair
+// (`shared`), the words fly in from the field and lead (`flies_in(lead=true)`), both on one Flight. They land as one and
+// the words are never drawn over the quote on the way, whatever reads a size between the send and the next frame.
+import "signals"
+import "view"
+
+fn mq_way(ms_all : Double) -> view::Flight {
+  view::Flight::{ way: fn(_) {
+    (ms_all, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= ms_all { 1.0 } else { let x = ms / ms_all; x * x * (3.0 - 2.0 * x) } })
+  } }
+}
+
+fn mq_rect(t : Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  match t.query(view::Role::Button, label=label) {
+    Some(n) => Some(n.rect)
+    None => Option::None
+  }
+}
+
+// Sent `after` ms past the frame at 2000, a size read 1 ms later or not: when the words land, when the quote does, and
+// the most the words are drawn over the quote on the way.
+fn mq_send(hz : Double, after : Double, read : Bool) -> (Double, Double, Double) {
+  let keys = signals::signal([0, 1])
+  let quoting = signals::signal(true)
+  let scroll = view::Scroll::list()
+  let page : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let quote : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let flight = mq_way(520.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        page.v = Some(col)
+        col.width(400.0).height(800.0)
+        col.box(fn(list : view::View) {
+          list.width(400.0).height(680.0)
+          list.scrolls_window(scroll, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+            slot.box(fn(row : view::View) {
+              row.width(380.0)
+              if k == 2 {
+                row.box(fn(q : view::View) {
+                  quote.v = Some(q)
+                  q.width(300.0).height(40.0).ground(0x168B67FFL).says(view::said(view::Role::Button, label="quote"))
+                  q.shared("quote", flight, container=true) |> ignore
+                })
+                row.box(fn(m : view::View) {
+                  words.v = Some(m)
+                  m.width(300.0).height(40.0).ground(0x3E58F7FFL).says(view::said(view::Role::Button, label="words"))
+                  m.flies_in(flight, fn(_) { Some((10.0, 740.0, 300.0, 40.0)) }, lead=true, container=true) |> ignore
+                })
+              } else {
+                row.height(52.0).ground(0x2A2D32FFL)
+              }
+            })
+            ()
+          }, est=52.0, flips=true, follows=fn() { true }, comes=fn(k) { k == 2 })
+          ()
+        })
+        col.box(fn(comp : view::View) {
+          comp.width(400.0).height(120.0).padding((20.0, 10.0, 20.0, 10.0)).ground(0x1F2124FFL)
+          comp.show(fn() { quoting.get() }, fn(q : view::View) {
+            q.width(300.0).height(40.0).ground(0x168B67FFL)
+            q.shared("quote", flight, container=true) |> ignore
+          }, at_once=true)
+          ()
+        })
+        ()
+      })
+    },
+    w=400.0,
+    h=800.0,
+    transitions_only=true,
+  )
+  t.draw()
+  t.frame_at(1500.0)
+  t.frame_at(2000.0)
+  t.advance(after)
+  view_event(fn() { view::transition(fn() { signals::batch(fn() { keys.set([0, 1, 2]); quoting.set(false) }) }) })
+  if read {
+    t.advance(1.0)
+    if page.v is Some(p) { p.laid_size() |> ignore }
+  }
+  let period = 1000.0 / hz
+  let end_of = fn(v : signals::Ref[Option[view::View]]) {
+    signals::untracked(fn() { match v.v { Some(x) => match x.flight_ends_now() { Some(e) => e, None => -1.0 }, None => -2.0 } })
+  }
+  let mut ends = (-1.0, -1.0)
+  let mut over = 0.0
+  let mut n = 1
+  while 2000.0 + n.to_double() * period < 2800.0 {
+    let at = 2000.0 + n.to_double() * period
+    n = n + 1
+    guard at > t.time() else { continue }
+    t.frame_at(at)
+    if ends.0 < 0.0 { ends = (end_of(words), end_of(quote)) }
+    match (mq_rect(t, "quote"), mq_rect(t, "words")) {
+      (Some((_, qy, _, qh)), Some((_, wy, _, _))) => {
+        let o = qy + qh - wy
+        if o > over { over = o }
+      }
+      _ => ()
+    }
+  }
+  t.dispose()
+  (ends.0, ends.1, over)
+}
+
+fn mq_check(read : Bool) -> Unit {
+  let mut said = ""
+  let mut ok = true
+  for hz in [120.0, 60.0, 30.0, 7.0] {
+    let (w, q, over) = mq_send(hz, 0.5, read)
+    said = said + "\n\{hz} Hz: the words land at \{w}, the quote at \{q}; the words over the quote by \{over} px at most"
+    if (q - w).abs() > 0.001 || q < 0.0 || over > 0.5 { ok = false }
+  }
+  debug_assert(ok, "sent at 2000.5" + said)
+}
+
+test "a message and its quote land as one, nothing read before the next frame" { mq_check(false) }
+test "a message and its quote land as one, a size read before the next frame" { mq_check(true) }

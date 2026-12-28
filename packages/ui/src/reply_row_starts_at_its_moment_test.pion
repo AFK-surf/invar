@@ -1,0 +1,120 @@
+// A change told between two frames while the mouse rests in the window, by none of that window's own events: a signal set
+// that brings a row to a list, one set by a key in the window beside it, a panel widened in a transition that brings a
+// card to its room (View::by_room) as it puts a line away. What it brings is of the change's moment (View::cause_at:
+// "the same whatever frame takes it"): its flight sets out from that moment and a timer asked for in it counts from it,
+// at any rate of frames.
+import "signals"
+import "view"
+
+fn rsm_flight() -> view::Flight {
+  view::Flight::{ way: fn(_) {
+    (400.0, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { let x = ms / 400.0; x * x * (3.0 - 2.0 * x) } })
+  } }
+}
+
+// What one change 0.5 ms past the frame at 2000 brings (`room`: a card to a panel's room, else a row to a list; `beside`:
+// told by a key in the window beside): the moment it is made of, the one its flight sets out at, and the one a timer it
+// asks for 300 ms on is done at.
+fn rsm_brought(hz : Double, room : Bool, beside : Bool) -> (Double, Double, Double) {
+  let keys = signals::signal([0, 1, 2])
+  let wide = signals::signal(100.0)
+  let busy = signals::signal(true)
+  let scroll = view::Scroll::list()
+  let came : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let made : signals::Ref[Double] = signals::ref_new(-1.0)
+  let timer : signals::Ref[Double] = signals::ref_new(-1.0)
+  let flight = rsm_flight()
+  let fill = fn(v : view::View) {
+    came.v = Some(v)
+    made.v = v.cause_at()
+    v.flies_in(flight, fn(to) { Some((to.0 + 200.0, to.1, to.2, to.3)) }, container=true) |> ignore
+    v.at_moment(v.cause_at() + 300.0, fn() { timer.v = v.cause_at() }) |> ignore
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(400.0).height(600.0)
+        if room {
+          col.box(fn(panel : view::View) {
+            panel.width(fn() { Some(wide.get()) }).height(400.0)
+            panel.by_room(fn(inner, r) {
+              inner.show(fn() { r.width() > 150.0 }, fn(v : view::View) {
+                v.width(80.0).height(40.0).ground(0x3E58F7FFL)
+                fill(v)
+              })
+              ()
+            })
+            ()
+          })
+          col.show(fn() { busy.get() }, fn(v : view::View) { v.width(100.0).height(20.0).ground(0x555555FFL) }, at_once=true)
+        } else {
+          col.box(fn(list : view::View) {
+            list.width(400.0).height(400.0)
+            list.scrolls_window(scroll, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+              slot.box(fn(row : view::View) {
+                row.width(180.0).height(52.0).ground(0x2A2D32FFL)
+                if k == 3 { fill(row) }
+              })
+              ()
+            }, est=52.0, follows=fn() { true })
+            ()
+          })
+        }
+        ()
+      })
+      ()
+    },
+    w=400.0,
+    h=600.0,
+    transitions_only=true,
+    windows_beside=beside,
+    platform=if beside { 4 } else { 0 },
+  )
+  let mut wid = -1
+  if beside {
+    set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+    wid = window_open_here("sender")
+  }
+  t.draw()
+  t.move_to(300.0, 580.0)
+  t.frame_at(1500.0)
+  t.frame_at(2000.0)
+  t.advance(0.5)
+  if beside {
+    t.in_window(wid, fn() {
+      set_window_key_handler(fn(_, _) { keys.set([0, 1, 2, 3]); true })
+      t.key_told(key_enter, 0, 2000.5)
+    })
+  } else if room {
+    view::transition(fn() { signals::batch(fn() { wide.set(200.0); busy.set(false) }) })
+  } else {
+    keys.set([0, 1, 2, 3])
+  }
+  let mut start = -1.0
+  let mut n = 1
+  while 2000.0 + n.to_double() * 1000.0 / hz < 2600.0 {
+    t.frame_at(2000.0 + n.to_double() * 1000.0 / hz)
+    n = n + 1
+    if start < 0.0 {
+      start = signals::untracked(fn() { match came.v { Some(r) => match r.flight_ends_now() { Some(e) => e - 400.0, None => -1.0 }, None => -1.0 } })
+    }
+  }
+  if beside { t.close_window_beside(wid) }
+  t.dispose()
+  (made.v, start, timer.v)
+}
+
+fn rsm_check(room : Bool, beside : Bool) -> Unit {
+  let mut said = ""
+  let mut ok = true
+  for hz in [120.0, 60.0, 30.0, 7.0] {
+    let (made, start, timer) = rsm_brought(hz, room, beside)
+    said = said + "\n\{hz} Hz: it is of \{made}, its flight sets out at \{start}, its 300 ms timer is done as of \{timer}"
+    if (made - 2000.5).abs() > 0.001 || (start - 2000.5).abs() > 0.001 || (timer - 2300.5).abs() > 0.001 { ok = false }
+  }
+  debug_assert(ok, "the change was told at 2000.5" + said)
+}
+
+test "what a change between frames brings is of its moment, the mouse in the window: a list's row" { rsm_check(false, false) }
+test "what a change between frames brings is of its moment, the mouse in the window: a card in a room" { rsm_check(true, false) }
+test "what a change between frames brings is of its moment, the mouse in the window: a list's row, by a key in the window beside" { rsm_check(false, true) }

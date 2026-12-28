@@ -1,0 +1,356 @@
+// A message that flies in and leads its list (`flies_in(lead=true)`): the rows over it rise on the flight's own way.
+import "signals"
+import "view"
+
+fn lcm_row_y(t : Tester, label : String) -> Double {
+  guard t.query(view::Role::Button, label=label) is Some(n) else { abort("missing \{label}") }
+  n.rect.1
+}
+
+fn lcm_way(ms_all : Double) -> view::Flight {
+  view::Flight::{ way: fn(_) {
+    (ms_all, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= ms_all { 1.0 } else { let x = ms / ms_all; x * x * (3.0 - 2.0 * x) } })
+  } }
+}
+
+fn lcm_list(col : view::View, scroll : view::Scroll, keys : signals::Signal[Array[Int]], bar : Bool) -> Unit {
+  col.width(360.0).height(420.0)
+  let make = fn(slot : view::View, k : Int) -> Unit {
+    slot.box(fn(row : view::View) {
+      row.width(320.0).height(if k == 8 { 96.0 } else { 52.0 }).ground(if k == 8 { 0x3E58F7FFL } else { 0x2A2D32FFL })
+      row.says(view::said(view::Role::Button, label="r\{k}"))
+      if k == 8 {
+        row.flies_in(lcm_way(520.0), fn(to) { Some((to.0, to.1 + 120.0, to.2, to.3)) }, lead=true, container=true)
+      }
+    })
+    ()
+  }
+  if bar {
+    col.scrolls_window(scroll, fn() { keys.get() }, make, est=52.0, flips=true, follows=fn() { true }, comes=fn(k) { k == 8 }, bar=tree_scroll_bar())
+  } else {
+    col.scrolls_window(scroll, fn() { keys.get() }, make, est=52.0, flips=true, follows=fn() { true }, comes=fn(k) { k == 8 })
+  }
+  ()
+}
+
+// A timer due at 1310 brings row 8. Where row 7 is drawn 100 and 220 ms after.
+fn lcm_by_timer(period : Double, bar : Bool) -> (Double, Double) {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7])
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) { lcm_list(col, scroll, keys, bar) })
+      root.at_moment(1310.0, fn() { view::transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) }) }) |> ignore
+    },
+    w=360.0,
+    h=420.0,
+  )
+  t.draw()
+  t.set_frame_period(period)
+  let to = fn(moment : Double) {
+    while t.time() + period <= moment { t.frame(ms=period) }
+    if moment - t.time() > 0.001 { t.frame(ms=moment - t.time()) }
+  }
+  to(1410.0)
+  let a = lcm_row_y(t, "r7")
+  to(1530.0)
+  let b = lcm_row_y(t, "r7")
+  t.dispose()
+  (a, b)
+}
+
+test "list carry moment: a message brought by a timer carries its list the same with a scroll bar as without, at 60 Hz" {
+  let (a0, b0) = lcm_by_timer(16.0, false)
+  let (a1, b1) = lcm_by_timer(16.0, true)
+  debug_assert((a0 - a1).abs() <= 4.0 && (b0 - b1).abs() <= 4.0, "row 7 at +100 and +220 ms: \{a0} and \{b0} with no bar, \{a1} and \{b1} with one")
+}
+
+test "list carry moment: a message brought by a timer carries its list the same with a scroll bar as without, at 125 Hz" {
+  let (a0, b0) = lcm_by_timer(8.0, false)
+  let (a1, b1) = lcm_by_timer(8.0, true)
+  debug_assert((a0 - a1).abs() <= 4.0 && (b0 - b1).abs() <= 4.0, "row 7 at +100 and +220 ms: \{a0} and \{b0} with no bar, \{a1} and \{b1} with one")
+}
+
+// A person sends a message 10 ms after a reply, set outside every event, opened a card in a room beside the list; no
+// frame came between (60 Hz). Where row 7 is drawn 102 ms after the send.
+fn lcm_send_after_reply(reply : Bool) -> Double {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7])
+  let width = signals::signal(100.0)
+  let note = signals::signal(false)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(all : view::View) {
+        all.row(true)
+        all.box(fn(col : view::View) { lcm_list(col, scroll, keys, false) })
+        all.box(fn(side : view::View) {
+          side.width(fn() { Some(width.get()) }).height(100.0)
+          side.ground(fn() { if side.pointer_within() { 0x222222FFL } else { 0x111111FFL } })
+          side.by_room(fn(inner : view::View, room : view::Room) {
+            inner.show(fn() { room.width() > 120.0 }, fn(v : view::View) {
+              v.width(40.0).height(40.0).ground(0x168B67FFL).flies_in(lcm_way(400.0), fn(_) { Some((500.0, 300.0, 10.0, 10.0)) }, container=true)
+            })
+          })
+        })
+        all.show(fn() { note.get() }, fn(v : view::View) { v.width(5.0).height(5.0) |> ignore }, at_once=true)
+      })
+    },
+    w=600.0,
+    h=420.0,
+  )
+  t.draw()
+  t.set_frame_period(16.0)
+  while t.time() < 1200.0 { t.frame(ms=16.0) }
+  if reply { signals::batch(fn() { width.set(150.0); note.set(true) }) }
+  t.advance(10.0)
+  view_event(fn() { view::transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) }) })
+  t.frame(ms=6.0)
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  let y = lcm_row_y(t, "r7")
+  t.dispose()
+  y
+}
+
+test "list carry moment: a message sent 10 ms after a reply carries its list as one sent with no reply before it" {
+  let (alone, after) = (lcm_send_after_reply(false), lcm_send_after_reply(true))
+  debug_assert((alone - after).abs() <= 4.0, "row 7 at 102 ms: \{alone} with no reply, \{after} after one")
+}
+
+test "list carry moment: sibling show growth with pick switch in one transition keeps moving rows continuous" {
+  let side = signals::signal(1)
+  let extra = signals::signal(false)
+  let tall = signals::signal(40.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(600.0)
+        p.scrolls_window(
+          view::Scroll::list(),
+          fn() { [0, 1, 2, 3, 4, 5] },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(b : view::View) {
+              b.gap(6.0)
+              b.box(fn(l : view::View) {
+                l.width(200.0).height(fn() { Some(if k == 1 { tall.get() } else { 40.0 }) })
+                l.says(view::said(view::Role::Button, label="g\{k}"))
+              })
+              if k == 2 {
+                b.show(fn() { extra.get() }, fn(v : view::View) {
+                  v.width(120.0).height(60.0).bg(0x3B82F6FFL)
+                })
+                b.pick(fn() { side.get() }, fn(x : view::View, s : Int) {
+                  x.box(fn(f : view::View) { f.width(120.0).height(if s == 1 { 80.0 } else { 30.0 }).bg(0x168B67FFL) })
+                }, leave=200.0)
+              }
+            })
+          },
+          est=40.0,
+          flips=true,
+        )
+      })
+    },
+    w=300.0,
+    h=600.0,
+  )
+  t.draw()
+  t.set_frame_period(1000.0 / 60.0)
+  t.frame()
+  view::transition(fn() { tall.set(120.0) })
+  let start = t.time()
+  while t.time() < start + 60.0 {
+    t.frame()
+  }
+  let y_before = lcm_row_y(t, "g3")
+  view::transition(fn() {
+    signals::batch(fn() {
+      extra.set(true)
+      side.set(2)
+    })
+  })
+  t.frame()
+  let y_after = lcm_row_y(t, "g3")
+  let step = (y_after - y_before).abs()
+  debug_assert(step <= 15.0, "row 3 jumped \{step}pt in one frame (\{y_before} -> \{y_after})")
+  t.dispose()
+}
+
+fn lcm_sidebar_append_sample(hz : Double, with_sidebar_read : Bool) -> (Double, Double) {
+  let items = signals::signal([0, 1, 2, 3, 4, 5, 6, 7])
+  let wide = signals::signal(false)
+  let side_box : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let fresh : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let prior : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let flight = view::Flight::{
+    way: fn(_) { (600.0, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= 600.0 { 1.0 } else { ms / 600.0 } }) },
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.row(true)
+      let s = view::Scroll::list()
+      root.box(fn(list : view::View) {
+        list.width(340.0).height(416.0)
+        list.scrolls_window(
+          s,
+          fn() { items.get() },
+          fn(slot : view::View, id : Int) {
+            slot.box(fn(row : view::View) {
+              row.width(306.0).height(if id == 8 { 96.0 } else { 52.0 })
+              if id == 7 { prior.v = Some(row) }
+              if id == 8 {
+                fresh.v = Some(row)
+                row.ground(0x31B077FFL)
+                row.flies_in(flight, fn(to) { Some((to.0 + 20.0, to.1 + 68.0, to.2, to.3)) }, container=true, lead=true)
+              }
+            })
+            ()
+          },
+          est=52.0,
+          flips=true,
+          follows=fn() { true },
+          comes=fn(k) { k == 8 },
+          bar=tree_scroll_bar(),
+        )
+      })
+      root.box(fn(b : view::View) {
+        side_box.v = Some(b)
+        b.width(fn() { Some(if wide.get() { 152.0 } else { 80.0 }) }).height(100.0)
+        b.by_room(fn(slot, room) {
+          slot.show(fn() { room.width() > 137.0 }, fn(v) {
+            v.width(65.0).height(41.0).flies_in(flight, fn(_) { None }, container=true)
+          }, at_once=true)
+        })
+      })
+      ()
+    },
+    w=520.0,
+    h=480.0,
+  )
+  t.draw()
+  t.set_frame_period(1000.0 / hz)
+  t.frame_at(1600.0)
+  t.frame_at(1800.0)
+  t.frame_at(1910.0)
+  if with_sidebar_read {
+    wide.set(true)
+    if side_box.v is Some(b) { b.laid_size() |> ignore }
+  }
+  t.advance(100.0)
+  view::transition(fn() { items.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) })
+  t.frame_at(2016.666666666667)
+  t.frame_at(2110.0)
+  let start = signals::untracked(fn() {
+    match fresh.v {
+      Some(v) => match v.flight_ends_now() { Some(e) => e - 600.0, None => -1.0 }
+      None => -2.0
+    }
+  })
+  let prior_y = match prior.v {
+    Some(v) => v.placed_window_now().1
+    None => -1.0
+  }
+  t.dispose()
+  (start, prior_y)
+}
+
+test "list carry moment: an earlier sidebar laid_size does not shift a later transition list append" {
+  for hz in [7.0, 60.0, 120.0] {
+    let (start_read, y_read) = lcm_sidebar_append_sample(hz, true)
+    let (start_ctrl, y_ctrl) = lcm_sidebar_append_sample(hz, false)
+    debug_assert((start_read - 2010.0).abs() <= 0.001, "sidebar read shifted flight start at \{hz}Hz: \{start_read}")
+    debug_assert(start_ctrl >= 2010.0 && start_ctrl <= 2017.0, "control flight start out of range at \{hz}Hz: \{start_ctrl}")
+    debug_assert((y_read - y_ctrl).abs() <= 5.0, "prior row drifted at \{hz}Hz: read=\{y_read} ctrl=\{y_ctrl}")
+  }
+}
+
+test "list carry moment: peer window key followed by main window laid_size uses current cause" {
+  for delay in [110.0, 900.0] {
+    let wide = signals::signal(false)
+    let box : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let flight = view::Flight::{
+      way: fn(_) { (600.0, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= 600.0 { 1.0 } else { ms / 600.0 } }) },
+    }
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(b : view::View) {
+          box.v = Some(b)
+          b.width(fn() { Some(if wide.get() { 230.0 } else { 80.0 }) }).height(90.0)
+          b.by_room(fn(branch, room) {
+            branch.show(fn() { room.width() > 137.0 }, fn(v) {
+              card.v = Some(v)
+              v.width(65.0).height(41.0).ground(0x31B077FFL)
+              v.flies_in(flight, fn(to) { Some((to.0 + 125.0, to.1 + 140.0, to.2, to.3)) }, container=true)
+            }, at_once=true)
+          })
+        })
+        ()
+      },
+      w=460.0,
+      h=360.0,
+      windows_beside=true,
+      platform=4,
+    )
+    set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+    let wid = window_open_here("sender")
+    t.draw()
+    t.frame_at(1500.0)
+    t.advance(delay)
+    let cause = t.time()
+    t.in_window(wid, fn() {
+      set_window_key_handler(fn(_, _) { wide.set(true); true })
+      t.key_told(key_enter, 0, cause)
+    })
+    if box.v is Some(b) { b.laid_size() |> ignore }
+    t.frame_at(cause + 8.0)
+    let start = signals::untracked(fn() {
+      match card.v {
+        Some(v) => match v.flight_ends_now() { Some(e) => e - 600.0, None => -1.0 }
+        None => -2.0
+      }
+    })
+    debug_assert((start - cause).abs() <= 0.001, "expected start=\{cause} after peer key + \{delay}ms idle, got \{start}")
+    t.close_window_beside(wid)
+    t.dispose()
+  }
+}
+
+// A list append with `flies_in(lead=true)` followed by `laid_size()` before the next frame: at 7 Hz the carried rows
+// over it must rise from the change's moment just as at 60 Hz (not from the late frame's moment).
+fn lcm_lead_after_size_y(hz : Double) -> Double {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7])
+  let scroll = view::Scroll::list()
+  let host : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        host.v = Some(col)
+        lcm_list(col, scroll, keys, false)
+      })
+    },
+    w=360.0,
+    h=420.0,
+    transitions_only=true,
+  )
+  t.draw()
+  t.frame_at(1500.0)
+  t.frame_at(2000.0)
+  t.advance(0.5)
+  view::transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) })
+  if host.v is Some(b) { b.laid_size() |> ignore }
+  let step = 1000.0 / hz
+  let mut at = 2000.0 + step
+  while at < 2300.0 {
+    t.frame_at(at)
+    at = at + step
+  }
+  t.frame_at(2300.0)
+  let y = lcm_row_y(t, "r7")
+  t.dispose()
+  y
+}
+
+test "list carry moment: lead=true list append with laid_size before frame carries rows at 7 Hz as at 60 Hz" {
+  let y60 = lcm_lead_after_size_y(60.0)
+  let y7 = lcm_lead_after_size_y(7.0)
+  debug_assert((y7 - y60).abs() <= 1.0, "row 7 at 2300 ms drifted across frame rates: 60Hz=\{y60}, 7Hz=\{y7}")
+}
