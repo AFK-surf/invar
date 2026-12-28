@@ -2586,15 +2586,17 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     // (a moment: the frame at it woken, wake_in)
     let held = self.clock - self.press_at
     if held >= long_press_ms {
-      self.held_told = self.press_at
-      self.take_press()
-      self.editor_tap = 0
-      self.focus_moved(id)
-      if (match st.local_point(self.press_x, self.press_y) { Some((lx, ly)) => st.pick_word(lx, ly, self.clock); Option::None => false }) {
-        self.word_drag = id
+      if !self.touch_hold_waits() {
+        self.held_told = self.press_at
+        self.take_press()
+        self.editor_tap = 0
+        self.focus_moved(id)
+        if (match st.local_point(self.press_x, self.press_y) { Some((lx, ly)) => st.pick_word(lx, ly, self.clock); Option::None => false }) {
+          self.word_drag = id
+        }
+        st.selection_told()
+        haptic(Haptic::LongPress)
       }
-      st.selection_told()
-      haptic(Haptic::LongPress)
     } else {
       self.wake_in(long_press_ms - held)
     }

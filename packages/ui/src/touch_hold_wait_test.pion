@@ -1,0 +1,72 @@
+import "hostapi"
+import "signals"
+
+///|
+test "Ctx::press and Ctx::held_for defer during post-stall touch_hold_wait across 150-500ms" {
+  let grace = signals::ref_new(0.0)
+  let press_long = signals::ref_new(false)
+  let held_150 = signals::ref_new(false)
+  let held_320 = signals::ref_new(false)
+  let held_500 = signals::ref_new(false)
+  let t = Tester::new(fn(c : Ctx) {
+    let p = c.press()
+    if p.long {
+      press_long.v = true
+    }
+    if c.held_for(150.0) {
+      held_150.v = true
+    }
+    if c.held_for(320.0) {
+      held_320.v = true
+    }
+    if c.held_for(500.0) {
+      held_500.v = true
+    }
+    c.box(w=Size::Px(200.0), h=Size::Px(120.0), fn() { })
+  }, w=240.0, h=200.0)
+  hostapi::host().touch_hold_wait = fn() { grace.v }
+  t.frame()
+  grace.v = 70.0
+  t.touch(0, 60.0, 60.0)
+  // Jump past all thresholds while grace is active: none should fire yet.
+  t.frame(ms=520.0)
+  if press_long.v || held_150.v || held_320.v || held_500.v {
+    panic("Ctx long press fired while touch_hold_wait > 0")
+  }
+  // Grace expires while finger stays still: all thresholds now fire.
+  grace.v = 0.0
+  t.frame(ms=70.0)
+  if !press_long.v || !held_150.v || !held_320.v || !held_500.v {
+    panic("Ctx long press did not fire after touch_hold_wait expired")
+  }
+  t.touch(2, 60.0, 60.0)
+  t.frame(ms=16.0)
+}
+
+///|
+test "Ctx::press cancels when swipe arrives during post-stall touch_hold_wait" {
+  let grace = signals::ref_new(70.0)
+  let press_long = signals::ref_new(false)
+  let t = Tester::new(fn(c : Ctx) {
+    if c.press().long {
+      press_long.v = true
+    }
+    c.box(w=Size::Px(200.0), h=Size::Px(120.0), fn() { })
+  }, w=240.0, h=200.0)
+  hostapi::host().touch_hold_wait = fn() { grace.v }
+  t.frame()
+  t.touch(0, 60.0, 60.0)
+  t.frame(ms=430.0)
+  if press_long.v {
+    panic("press.long fired during grace")
+  }
+  // Late swipe arrives during grace window, then grace ends.
+  t.touch(1, 60.0, 120.0)
+  grace.v = 0.0
+  t.frame(ms=70.0)
+  if press_long.v {
+    panic("press.long fired after swipe cancelled it during grace")
+  }
+  t.touch(2, 60.0, 120.0)
+  t.frame(ms=16.0)
+}

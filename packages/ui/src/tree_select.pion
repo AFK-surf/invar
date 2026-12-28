@@ -1278,15 +1278,25 @@ fn tree_finger_down(tree : view::Tree, x : Double, y : Double, at : Double) -> U
   guard pointing() is Pointing::Finger else { return }
   // (this press's: downs_made counts it once the tree has routed it, pointer_in_now)
   let down = downs_made.v + 1
+  tree_finger_schedule(tree, x, y, at, down, at + long_press_ms)
+}
+
+///|
+fn tree_finger_schedule(tree : view::Tree, x : Double, y : Double, at : Double, down : Int, target : Double) -> Unit {
   tree_finger_hold.v = Some(
     tree
     .root()
-    .at_moment(at + long_press_ms, fn() {
+    .at_moment(target, fn() {
       tree_finger_hold.v = None
       if downs_made.v != down {
         return
       }
       if tree.hold_guard_breaks(x, y, touch_slop()) {
+        return
+      }
+      let until = tree.hold_wait_until()
+      if until >= 0.0 {
+        tree_finger_schedule(tree, x, y, at, down, until)
         return
       }
       let words = tree_sel_at(x, y, finger=true)

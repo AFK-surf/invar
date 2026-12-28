@@ -165,10 +165,16 @@ pub fn Tree::hold_in_let_go(self : Tree) -> Unit {
 fn Tree::hold_in_due(self : Tree) -> Unit {
   guard self.hold_in is Some(h) else { return }
   self.by_host.hold_in_off = fn() { }
-  self.hold_in = Option::None
   if self.hold_guard_breaks(h.x0, h.y0, h.slop) {
+    self.hold_in = Option::None
     return
   }
+  let until = self.hold_wait_until()
+  if until >= 0.0 {
+    self.by_host.hold_in_off = self.handle(0).at_moment(until, fn() { self.hold_in_due() })
+    return
+  }
+  self.hold_in = Option::None
   self.laid_now(via=10)
   guard self.alive_id(h.node) && self.nodes[h.node.at].interact.input.extra.hold_only is Some(_) else { return }
   // (what a finger held where it is holds as things are now: it, on it or in its room round it, Tree::hold_found; else

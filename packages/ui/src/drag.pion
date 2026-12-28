@@ -123,19 +123,21 @@ pub fn Ctx::drag_of(self : Ctx, id : Int) -> Option[Drag] {
         // (a moment: the frame at it woken, wake_in)
         let held = self.clock - self.press_at
         if held >= long_press_ms {
-          d.held = true
-          d.moving = true
-          self.claimed = true
-          self.drag_scroll = id
-          for other in self.press_chain {
-            if other != id {
-              drag_cancel(other)
+          if !self.touch_hold_waits() {
+            d.held = true
+            d.moving = true
+            self.claimed = true
+            self.drag_scroll = id
+            for other in self.press_chain {
+              if other != id {
+                drag_cancel(other)
+              }
             }
+            self.active = 0
+            self.dragging = true
+            self.edge = 0
+            haptic(Haptic::LongPress)
           }
-          self.active = 0
-          self.dragging = true
-          self.edge = 0
-          haptic(Haptic::LongPress)
         } else {
           self.wake_in(long_press_ms - held)
         }

@@ -360,10 +360,16 @@
     }, ms);
   }
   function frameAsksDue(ts) {
+    const entered = performance.now();
+    if (frameAskedAt > 0 && entered - frameAskedAt >= TOUCH_HOLD_STALL_TASK_MS) {
+      noteStall(frameAskedAt, entered);
+    } else if (typeof ts === 'number' && ts > 0 && entered - ts >= TOUCH_HOLD_STALL_RAF_MS) {
+      noteStall(ts, entered);
+    }
     if (frameAskRaf) { cancelAnimationFrame(frameAskRaf); frameAskRaf = 0; }
     frameAsked = 0;
     // (never past now: the worker waits for one after it)
-    frameDrawnAt = Math.min(ts, performance.now());
+    frameDrawnAt = Math.min(ts, entered);
     fingersDue(ts);
     // (what the moves asked for just now too: drawn with them)
     const due = frameAsks;
@@ -465,16 +471,39 @@
     frameAsk();
   }
   function fingersDue(ts) {
-    const at = ts - FINGER_BEFORE_MS, tell = [];
+    const now = performance.now();
+    const behind = now - ts >= FRAME_BEHIND_MS;
+    const recentStall = lastStallEnd > 0 && now - lastStallEnd < TOUCH_HOLD_GRACE_MS;
+    const frameAt = displayTime(ts, now);
+    const interpAt = ts - FINGER_BEFORE_MS, tell = [];
     let more = false;
     for (const [id, f] of fingers) {
       const had = tell.length;
+      let raw = behind || (!f.slopped && recentStall);
+      if (!raw && !f.slopped && f.down) {
+        for (let i = 0; i < f.next.length; i++) {
+          const s = f.next[i];
+          if (s.timeStamp > frameAt) break;
+          if (Math.abs(s.clientX - f.down.clientX) >= FINGER_SLOP ||
+              Math.abs(s.clientY - f.down.clientY) >= FINGER_SLOP) { raw = true; break; }
+        }
+      }
+      const at = raw ? frameAt : interpAt;
       let came = false;
-      while (f.next.length > 0 && f.next[0].timeStamp <= at) {
+      while (f.next.length > 0 && (behind || f.next[0].timeStamp <= at)) {
         f.before = f.last;
         f.last = f.next.shift();
         came = true;
         if (f.last.timeStamp > f.said) tell.push({ id, f, e: f.last });
+      }
+      if (raw) {
+        // Pre-slop or post-stall: deliver every arrived sample up to the frame clock without extrapolating past it.
+        if (f.past && tell.length === had && f.last) {
+          tell.push({ id, f, e: { ...f.last, timeStamp: Math.max(f.last.timeStamp, f.said) } });
+        }
+        f.past = false;
+        more = more || f.next.length > 0;
+        continue;
       }
       const a = f.next.length > 0 ? f.last : f.before, b = f.next.length > 0 ? f.next[0] : f.last;
       const span = a && b ? b.timeStamp - a.timeStamp : 0;
@@ -520,6 +549,12 @@
       if (fingers.get(m.id) !== m.f) continue;
       m.f.said = m.e.timeStamp;
       m.f.at = m.e;
+      if (!m.f.slopped && m.f.down &&
+          (Math.abs(m.e.clientX - m.f.down.clientX) >= FINGER_SLOP ||
+           Math.abs(m.e.clientY - m.f.down.clientY) >= FINGER_SLOP)) {
+        m.f.slopped = true;
+        resetTouchHoldGrace();
+      }
       // 14 records a move with more samples to come. Only the last (11) settles layout.
       ptr(last.get(m.id) === m ? 11 : 14, m.e, m.id);
     }
@@ -584,8 +619,77 @@
   function displayTime(ts, now) {
     return ts <= now && now - ts < FRAME_BEHIND_MS ? ts : now;
   }
+  // Post-stall touch-hold grace: never delays cb.frame(); instead reports how long a touch long-press
+  // should wait after a transient main-thread stall ends so late queued move/up events arrive first
+  // (at most once per press, skipped when the main thread is continuously saturated with back-to-back long tasks).
+  const TOUCH_HOLD_GRACE_MS = 70;
+  const TOUCH_HOLD_STALL_TASK_MS = 45;
+  const TOUCH_HOLD_STALL_RAF_MS = 30;
+  const TOUCH_HOLD_STALL_WAKE_MS = 25;
+  const TOUCH_HOLD_STALL_EV_MS = 35;
+  const TOUCH_HOLD_SATURATED_GAP_MS = 130;
+  const TOUCH_HOLD_SATURATED_STREAK = 3;
+  const perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0);
+  let lastStallEnd = -1e9;
+  let lastStreakEnd = -1e9;
+  let stallStreak = 0;
+  let reqFrameAt = 0;
+  let touchHoldGraceUntil = -1;
+  let touchHoldGraceUsed = false;
+  function noteStall(startAt, endAt, exactStart = false) {
+    if (endAt > lastStallEnd) lastStallEnd = endAt;
+    if (endAt <= lastStreakEnd + 80) {
+      if (exactStart && endAt > lastStreakEnd) lastStreakEnd = endAt;
+      return;
+    }
+    const backToBack = exactStart
+      ? (startAt - lastStreakEnd < TOUCH_HOLD_SATURATED_GAP_MS)
+      : (endAt - lastStreakEnd < 450);
+    stallStreak = backToBack ? stallStreak + 1 : 1;
+    lastStreakEnd = endAt;
+  }
+  function resetTouchHoldGrace() {
+    touchHoldGraceUntil = -1;
+    touchHoldGraceUsed = false;
+  }
+  if (typeof PerformanceObserver === 'function' && PerformanceObserver.supportedEntryTypes &&
+      PerformanceObserver.supportedEntryTypes.includes('longtask')) {
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) noteStall(e.startTime, e.startTime + e.duration, true);
+      }).observe({ entryTypes: ['longtask'] });
+    } catch {}
+  }
+  H.touchHoldWaitMs = () => {
+    if (stopped || shotAt >= 0) return 0;
+    let hasTouch = false;
+    for (const p of activePointers.values()) { if (p.isTouch) { hasTouch = true; break; } }
+    if (!hasTouch) return 0;
+    const now = perfNow();
+    if (touchHoldGraceUntil >= 0) {
+      if (now < touchHoldGraceUntil) return Math.max(1, touchHoldGraceUntil - now);
+      touchHoldGraceUntil = -1;
+      touchHoldGraceUsed = true;
+      return 0;
+    }
+    const saturated = stallStreak >= TOUCH_HOLD_SATURATED_STREAK && (now - lastStreakEnd < 450);
+    if (touchHoldGraceUsed || saturated) return 0;
+    if (now - lastStallEnd < TOUCH_HOLD_GRACE_MS) {
+      touchHoldGraceUntil = lastStallEnd + TOUCH_HOLD_GRACE_MS;
+      const wait = touchHoldGraceUntil - now;
+      if (wait > 0) return Math.max(1, wait);
+      touchHoldGraceUntil = -1;
+      touchHoldGraceUsed = true;
+    }
+    return 0;
+  };
   function tick(rafTs) {
     const entered = performance.now();
+    if (reqFrameAt > 0) {
+      if (entered - reqFrameAt >= TOUCH_HOLD_STALL_TASK_MS) noteStall(reqFrameAt, entered);
+      reqFrameAt = 0;
+    }
+    if (typeof rafTs === 'number' && rafTs > 0 && entered - rafTs >= TOUCH_HOLD_STALL_RAF_MS) noteStall(rafTs, entered);
     pending = false;
     pendingRaf = 0;
     if (typeof rafTs === 'number' && rafTs >= 0) {
@@ -613,6 +717,8 @@
     cb.frame(cssW, Math.max(1, cssH - keyboardOver()), dpr, t);
     buildingFor = -1;
     inFrame = false;
+    const frameDoneAt = performance.now();
+    if (frameDoneAt - entered >= TOUCH_HOLD_STALL_TASK_MS) noteStall(entered, frameDoneAt);
     if (stopped) return;
     flushStreamLayers();
     if (shotAt === -2) {
@@ -722,6 +828,9 @@
     }
     dirtyStreamLayers.clear();
     frameWorkerEnd();
+    resetTouchHoldGrace();
+    stallStreak = 0;
+    reqFrameAt = 0;
     pending = false;
     pendingRaf = 0;
     for (let i = 1; i < MB_WINS; i++) {
@@ -750,6 +859,7 @@
     if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
     if (!pending) {
       pending = true;
+      reqFrameAt = performance.now();
       pendingRaf = pageFrame(tick);
     }
     if (winsOpen) slotFrames();
@@ -796,12 +906,20 @@
     if (wake.at >= 0 && wake.at <= at) return;
     wake.at = at;
     const due = (ts) => {
+      const entered = performance.now();
+      if (wakeRafAt > 0 && entered - wakeRafAt >= TOUCH_HOLD_STALL_TASK_MS) {
+        noteStall(wakeRafAt, entered);
+      } else if (typeof ts === 'number' && ts > 0 && entered - ts >= TOUCH_HOLD_STALL_RAF_MS) {
+        noteStall(ts, entered);
+      }
+      wakeRafAt = 0;
       if (stopped) { wake.at = -1; lastDue = -1; return; }
       if (lastDue >= 0 && ts - lastDue > 0 && ts - lastDue < 100) displayFrame = ts - lastDue;
       lastDue = ts;
       if (wake.at !== at) return;
       // (by the time it would be drawn for, not when it is come to: late, it is still a frame before what is waited for)
-      if (displayTime(slot ? evClock(ts, slot.win) : ts, performance.now()) < at - 0.5) {
+      if (displayTime(slot ? evClock(ts, slot.win) : ts, entered) < at - 0.5) {
+        wakeRafAt = entered;
         raf(due);
         return;
       }
@@ -816,7 +934,15 @@
       }
     };
     const lead = Math.max(0, at - performance.now() - 2 * displayFrame);
-    setTimeout(() => { if (!stopped) raf(due); }, lead);
+    const wakeTargetAt = performance.now() + lead;
+    let wakeRafAt = 0;
+    setTimeout(() => {
+      if (stopped) return;
+      const firedAt = performance.now();
+      if (firedAt - wakeTargetAt >= TOUCH_HOLD_STALL_WAKE_MS) noteStall(wakeTargetAt, firedAt);
+      wakeRafAt = firedAt;
+      raf(due);
+    }, lead);
   };
   H.now = () => {
     if (shotAt >= 0) return clock;
@@ -22133,7 +22259,18 @@ void main() {
         if (cap && typeof cap.setPointerCapture === 'function') {
           try { cap.setPointerCapture(e.pointerId); } catch {}
         }
-        if (touch(e)) { ptr(10, e, e.pointerId); if (isIOS()) frameInGesture(); }
+        if (touch(e)) {
+          resetTouchHoldGrace();
+          const downNow = performance.now();
+          if (e.timeStamp > 0) {
+            const evAt = evClock(e.timeStamp, evWin(e));
+            if (downNow - evAt >= TOUCH_HOLD_STALL_EV_MS) noteStall(evAt, downNow);
+          }
+          ptr(10, e, e.pointerId);
+          const downDone = performance.now();
+          if (downDone - downNow >= TOUCH_HOLD_STALL_TASK_MS) noteStall(downNow, downDone);
+          if (isIOS()) frameInGesture();
+        }
         else if (btn === 2) askMenu(() => ptr(0, e, 2), pid);
         else if (e.button === 0 || e.button === 1) ptr(0, e, btn);
         // keep the keyboard on the input method's field while an editor has focus
@@ -22143,6 +22280,15 @@ void main() {
         if (touch(e)) {
           // (told already, or with the next frame: fingersDue)
           if (wid === 0 && fingers.has(e.pointerId)) return;
+          const moveNow = performance.now();
+          if (e.timeStamp > 0) {
+            const evAt = evClock(e.timeStamp, evWin(e));
+            if (moveNow - evAt >= TOUCH_HOLD_STALL_EV_MS) noteStall(evAt, moveNow);
+          }
+          const ap = activePointers.get(e.pointerId | 0);
+          if (ap && (Math.abs(e.clientX - ap.clientX) >= FINGER_SLOP || Math.abs(e.clientY - ap.clientY) >= FINGER_SLOP)) {
+            resetTouchHoldGrace();
+          }
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
             // 14 records a move with more samples to come. Only the last (11) settles layout.
@@ -22152,6 +22298,8 @@ void main() {
           } else {
             ptr(11, e, e.pointerId);
           }
+          const moveDone = performance.now();
+          if (moveDone - moveNow >= TOUCH_HOLD_STALL_TASK_MS) noteStall(moveNow, moveDone);
         } else {
           ptr(1, e, 0);
         }
@@ -22161,7 +22309,7 @@ void main() {
           if (!frameWorker || !touch(e) || !activePointers.has(e.pointerId | 0)) return;
           if (!fingers.has(e.pointerId)) {
             fingers.set(e.pointerId, { down: activePointers.get(e.pointerId | 0), before: null, last: null, next: [], at: null,
-              newest: -1, said: -1, past: false });
+              newest: -1, said: -1, past: false, slopped: false });
           }
           fingerSample(e);
         }, withSignal(undefined, signal));
@@ -22172,6 +22320,7 @@ void main() {
         fingersTold();
         resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
+        if (touch(e)) resetTouchHoldGrace();
         if (menuLetGo === pid) { menuLetGo = null; return; }
         if (touch(e)) { ptr(12, e, e.pointerId); if (isIOS()) frameInGesture(); }
         // (the button it went down as, Control let go before it or not)
@@ -22200,6 +22349,7 @@ void main() {
         fingersTold();
         resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
+        if (touch(e)) resetTouchHoldGrace();
         return touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0);
       }, withSignal(undefined, signal));
       // A move or a capture transfer between the app's own input layers is not leaving the window. Leaving them for

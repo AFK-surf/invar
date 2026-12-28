@@ -13531,47 +13531,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
             // (as long since the finger went down (a hold handed on from what held it first counts from then), never
             // before this down: one handed on later than that is held now, at the moment it was handed)
             let due = if d.since + ms > d.at { d.since + ms } else { d.at }
-            cancel_hold.v = self.at_moment(due, fn() {
-              let holding = match self.tree.held {
-                Some(h) => h == id
-                Option::None => false
-              }
-              if !dead.v && holding && down.v is Some(o) && !moved.v {
-                match hold {
-                  Some((_, f)) => {
-                    let is_hold_only = match self.live() {
-                      Some(n) => n.interact.input.extra.hold_only is Some(_)
-                      Option::None => false
-                    }
-                    if (is_hold_only && self.tree.hold_guard_cancelled()) ||
-                    (!is_hold_only && self.tree.hold_guard_breaks(o.wx, o.wy, slop)) {
-                      return
-                    }
-                    held.v = true
-                    if !hold_yields {
-                      match self.live() {
-                        Some(n) => n.set_yields(false)
-                        Option::None => ()
-                      }
-                    }
-                    self.tree.from_person(fn() {
-                      self.tree.with_acted(id, Option::None, fn() { word(f, Drag::{ ..o, at: due }, o) })
-                    })
-                  }
-                  // (handed through: its own hold ended by it, Off, the finger what lies under it's; nothing there to take
-                  // it then, a hold still, no tap)
-                  Option::None => {
-                    if self.tree.hold_guard_cancelled() {
-                      return
-                    }
-                    if !self.tree.hand_through(id, last.v.0, last.v.1) &&
-                    !self.tree.hold_guard_breaks(o.wx, o.wy, slop) {
-                      held.v = true
-                    }
-                  }
-                }
-              }
-            })
+            view_gesture_schedule_hold(self, id, slop, hold, hold_yields, dead, down, moved, held, last, cancel_hold, due, due, word)
           }
           None => ()
         }
@@ -20076,6 +20036,102 @@ fn Tree::hold_guard_cancelled(self : Tree) -> Bool {
 }
 
 ///|
+/// Registers the host callback reporting remaining post-stall grace (ms) before a touch hold fires.
+pub fn Tree::on_hold_wait(self : Tree, f : () -> Double) -> Unit {
+  self.by_host.hold_wait = Some(f)
+}
+
+///|
+/// Remaining post-stall grace (ms) before a touch hold should fire; 0 when no wait is owed.
+pub fn Tree::hold_wait_ms(self : Tree) -> Double {
+  match self.by_host.hold_wait {
+    Some(f) => f()
+    Option::None => 0.0
+  }
+}
+
+///|
+/// Target timeline moment (ms) to defer a touch hold to while post-stall grace is owed, or `< 0.0` when ready now.
+/// Uses the current `advance` upper bound so a hold fired late after a stall reschedules past the current frame clock
+/// instead of re-entering the same `advance_loop` at a stale due moment.
+pub fn Tree::hold_wait_until(self : Tree) -> Double {
+  let wait = self.hold_wait_ms()
+  if wait > 0.0 {
+    let base = if self.by_host.advance_upto > self.logic { self.by_host.advance_upto } else { self.logic }
+    base + wait
+  } else {
+    -1.0
+  }
+}
+
+///|
+fn view_gesture_schedule_hold(
+  self : View,
+  id : NodeId,
+  slop : Double,
+  hold : Option[(Double, (Drag) -> Unit)],
+  hold_yields : Bool,
+  dead : signals::Ref[Bool],
+  down : signals::Ref[Option[Drag]],
+  moved : signals::Ref[Bool],
+  held : signals::Ref[Bool],
+  last : signals::Ref[(Double, Double)],
+  cancel_hold : signals::Ref[() -> Unit],
+  due : Double,
+  target : Double,
+  word : ((Drag) -> Unit, Drag, Drag) -> Unit,
+) -> Unit {
+  cancel_hold.v = self.at_moment(target, fn() {
+    let holding = match self.tree.held {
+      Some(h) => h == id
+      Option::None => false
+    }
+    if !dead.v && holding && down.v is Some(o) && !moved.v {
+      let is_hold_only = match self.live() {
+        Some(n) => n.interact.input.extra.hold_only is Some(_)
+        Option::None => false
+      }
+      let broken = match hold {
+        Some(_) =>
+        (is_hold_only && self.tree.hold_guard_cancelled()) ||
+        (!is_hold_only && self.tree.hold_guard_breaks(o.wx, o.wy, slop))
+        Option::None => self.tree.hold_guard_cancelled()
+      }
+      if broken {
+        return
+      }
+      let until = self.tree.hold_wait_until()
+      if until >= 0.0 {
+        view_gesture_schedule_hold(self, id, slop, hold, hold_yields, dead, down, moved, held, last, cancel_hold, due, until, word)
+        return
+      }
+      match hold {
+        Some((_, f)) => {
+          held.v = true
+          if !hold_yields {
+            match self.live() {
+              Some(n) => n.set_yields(false)
+              Option::None => ()
+            }
+          }
+          self.tree.from_person(fn() {
+            self.tree.with_acted(id, Option::None, fn() { word(f, Drag::{ ..o, at: due }, o) })
+          })
+        }
+        // (handed through: its own hold ended by it, Off, the finger what lies under it's; nothing there to take
+        // it then, a hold still, no tap)
+        Option::None => {
+          if !self.tree.hand_through(id, last.v.0, last.v.1) &&
+          !self.tree.hold_guard_breaks(o.wx, o.wy, slop) {
+            held.v = true
+          }
+        }
+      }
+    }
+  })
+}
+
+///|
 /// What was due before a new change, committed before that change reads or writes anything. The drawing clock is
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
@@ -20089,12 +20145,15 @@ fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
     return
   }
   self.advancing = true
+  let prev_upto = self.by_host.advance_upto
+  self.by_host.advance_upto = upto
   self.advance_host_clock = match self.host_clock {
     Some(f) => f()
     Option::None => false
   }
   self.advance_loop(upto)
   self.advance_host_clock = false
+  self.by_host.advance_upto = prev_upto
   self.advancing = false
   // (where its logic now stands: what is said next is of this moment, not of the last frame; what is drawn is drawn
   // at no moment before it)

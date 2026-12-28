@@ -137,6 +137,9 @@ fn Ctx::long_press(self : Ctx, id : Int) -> Bool {
   }
   let held = self.clock - self.press_at
   if held >= long_press_ms {
+    if self.touch_hold_waits() {
+      return false
+    }
     self.held_told = self.press_at
     self.held_on = id
     self.held_build = self.build_no
@@ -201,7 +204,7 @@ pub fn Ctx::held_for(self : Ctx, ms : Double) -> Bool {
   }
   let held = self.clock - self.press_at
   if held >= ms {
-    true
+    !self.touch_hold_waits()
   } else {
     self.wake_in(ms - held)
     false

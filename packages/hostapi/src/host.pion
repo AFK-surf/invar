@@ -123,6 +123,7 @@ pub struct Host {
   pub mut relaunch : Option[() -> Bool]
   pub mut render_composed : Option[(Int) -> Bool]
   pub mut wake_after : (Double) -> Unit
+  pub mut touch_hold_wait : () -> Double
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   // (font_metrics without the font a Han ideograph falls back to: -1 for its ascent and descent unless known already;
   // none where the host has no cheaper way, font_metrics answering)
@@ -584,6 +585,7 @@ pub fn Host::noop() -> Host {
     relaunch: Option::None,
     render_composed: Option::None,
     wake_after: local_unit_double,
+    touch_hold_wait: local_zero_double,
     font_metrics: fn(_, _, _, _) { () },
     font_metrics_base: Option::None,
     font_cap_height: Option::None,
@@ -2305,6 +2307,13 @@ pub fn ime_owed(wid : Int, owed : Bool) -> Unit {
 ///|
 pub fn wake_after(ms : Double) -> Unit {
   (current.v.wake_after)(ms)
+}
+
+///|
+/// Remaining post-stall grace window (ms) before a touch long-press should fire, so late queued
+/// move/up events arriving right after a main-thread stall can cancel it first; 0 when no wait is owed.
+pub fn touch_hold_wait() -> Double {
+  (current.v.touch_hold_wait)()
 }
 
 ///|

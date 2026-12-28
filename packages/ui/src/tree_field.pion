@@ -1477,6 +1477,11 @@ fn tree_field_held(id : view::NodeId) -> Unit {
   if tf.view.tree.hold_guard_breaks(x, y, touch_slop()) {
     return
   }
+  let until = tf.view.tree.hold_wait_until()
+  if until >= 0.0 {
+    tf.hold_off = tf.view.at_moment(until, fn() { pointed_edits(fn() { tree_field_held(id) }) })
+    return
+  }
   let c = g()
   c.focus_moved(tree_said_id(id))
   let st = tf.st

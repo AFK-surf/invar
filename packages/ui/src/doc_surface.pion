@@ -3116,6 +3116,11 @@ fn doc_surface_held(sid : view::NodeId) -> Unit {
   if sv.tree.hold_guard_breaks(x, y, touch_slop()) {
     return
   }
+  let until = sv.tree.hold_wait_until()
+  if until >= 0.0 {
+    ds.touch_hold_off = sv.at_moment(until, fn() { pointed_edits(fn() { doc_surface_held(sid) }) })
+    return
+  }
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""

@@ -1344,6 +1344,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // (a column of it moving what it scrolls by its offset alone: moved by its header as the next frame comes, nothing
   // painted for it (frame_watch.pion's list_looks); painted anew where the last paint drew it in the window's terms)
   t.on_offset(fn(at) { in_tree_wired(t, fn() { view_offset_moved(at) }) })
+  t.on_hold_wait(fn() { h_touch_hold_wait() })
   view_app.v = Some(t)
   // (a layer of the tree's giving the focus as it opens, given back as it goes: either side's, as the old frame's
   // layers do)

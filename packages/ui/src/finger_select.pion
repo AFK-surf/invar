@@ -156,6 +156,9 @@ fn Ctx::finger_hold(self : Ctx) -> Unit {
     self.wake_in(long_press_ms - held)
     return
   }
+  if self.touch_hold_waits() {
+    return
+  }
   self.finger_pick(t, x, y)
 }
 

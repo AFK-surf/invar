@@ -3360,6 +3360,9 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
         self.wake_in(long_press_ms - held)
         break
       }
+      if self.touch_hold_waits() {
+        break
+      }
       self.held_told = self.press_at
       let piece = link_piece(self, id, self.press_x, self.press_y)
       self.take_press()

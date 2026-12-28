@@ -1,0 +1,128 @@
+import "signals"
+
+///|
+test "View::gesture hold defers during post-stall touch_hold_wait and cancels on late swipe across 150-500ms" {
+  let durations : Array[Double] = [150.0, 200.0, 320.0, 380.0, 400.0, 500.0]
+  for ms in durations {
+    // 1. Idle (wait == 0): fires on time with zero extra delay.
+    let held_idle = signals::ref_new(0)
+    let box_id : Array[NodeId] = []
+    let t1 = Tree::new(fn(root : View) {
+      root.width(200.0).height(200.0)
+      let b = root.box(fn(b : View) {
+        b.width(100.0).height(100.0)
+        b.gesture(8.0, tap=fn(_) { }, hold=(ms, fn(_) { held_idle.v = held_idle.v + 1 })) |> ignore
+      })
+      box_id.push(b.id())
+    })
+    t1.on_hold_wait(fn() { 0.0 })
+    t1.frame(200.0, 200.0, now=0.0)
+    t1.drag_at(box_id[0], DragIs::Down, 50.0, 50.0, 10.0) |> ignore
+    t1.frame(200.0, 200.0, now=10.0 + ms - 1.0)
+    if held_idle.v != 0 {
+      panic("idle hold fired early for \{ms}ms")
+    }
+    t1.frame(200.0, 200.0, now=10.0 + ms)
+    if held_idle.v != 1 {
+      panic("idle hold did not fire on time for \{ms}ms")
+    }
+
+    // 2. Post-stall grace active: defers hold without stalling frame, and late swipe during grace cancels it.
+    let held_cancel = signals::ref_new(0)
+    let grace_until = signals::ref_new(0.0)
+    let cur_now = signals::ref_new(0.0)
+    let box_id2 : Array[NodeId] = []
+    let t2 = Tree::new(fn(root : View) {
+      root.width(200.0).height(200.0)
+      let b = root.box(fn(b : View) {
+        b.width(100.0).height(100.0)
+        b.gesture(8.0, tap=fn(_) { }, hold=(ms, fn(_) { held_cancel.v = held_cancel.v + 1 })) |> ignore
+      })
+      box_id2.push(b.id())
+    })
+    t2.on_hold_wait(fn() {
+      let rem = grace_until.v - cur_now.v
+      if rem > 0.0 { rem } else { 0.0 }
+    })
+    t2.frame(200.0, 200.0, now=0.0)
+    t2.drag_at(box_id2[0], DragIs::Down, 50.0, 50.0, 10.0) |> ignore
+    let stall_end = 10.0 + ms + 20.0
+    grace_until.v = stall_end + 70.0
+    cur_now.v = stall_end
+    t2.frame(200.0, 200.0, now=stall_end)
+    if held_cancel.v != 0 {
+      panic("hold fired during post-stall grace for \{ms}ms")
+    }
+    // Late swipe arrives 57ms after stall end (within 70ms grace) with earlier event timestamp.
+    cur_now.v = stall_end + 57.0
+    t2.drag_at(box_id2[0], DragIs::Moved, 50.0, 10.0, 10.0 + ms - 40.0) |> ignore
+    cur_now.v = stall_end + 100.0
+    t2.frame(200.0, 200.0, now=stall_end + 100.0)
+    if held_cancel.v != 0 {
+      panic("hold fired after late swipe cancelled it for \{ms}ms")
+    }
+
+    // 3. Post-stall grace active, finger stays still: fires once grace expires.
+    let held_fire = signals::ref_new(0)
+    let box_id3 : Array[NodeId] = []
+    let t3 = Tree::new(fn(root : View) {
+      root.width(200.0).height(200.0)
+      let b = root.box(fn(b : View) {
+        b.width(100.0).height(100.0)
+        b.gesture(8.0, tap=fn(_) { }, hold=(ms, fn(_) { held_fire.v = held_fire.v + 1 })) |> ignore
+      })
+      box_id3.push(b.id())
+    })
+    t3.on_hold_wait(fn() {
+      let rem = grace_until.v - cur_now.v
+      if rem > 0.0 { rem } else { 0.0 }
+    })
+    t3.frame(200.0, 200.0, now=0.0)
+    t3.drag_at(box_id3[0], DragIs::Down, 50.0, 50.0, 10.0) |> ignore
+    grace_until.v = stall_end + 70.0
+    cur_now.v = stall_end
+    t3.frame(200.0, 200.0, now=stall_end)
+    if held_fire.v != 0 {
+      panic("still hold fired before grace ended for \{ms}ms")
+    }
+    cur_now.v = stall_end + 70.0
+    t3.frame(200.0, 200.0, now=stall_end + 70.0)
+    if held_fire.v != 1 {
+      panic("still hold did not fire after grace ended for \{ms}ms")
+    }
+  }
+}
+
+///|
+test "hold_in defers during post-stall touch_hold_wait and cancels on swipe" {
+  let held = signals::ref_new(0)
+  let grace = signals::ref_new(70.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root
+    .box(fn(row : View) {
+      row.width(180.0).height(80.0)
+      row.on_press(fn() { }) |> ignore
+      row
+      .box(fn(avatar : View) {
+        avatar.width(60.0).height(60.0)
+        avatar.gesture(8.0, hold=(400.0, fn(_) { held.v = held.v + 1 })) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.on_hold_wait(fn() { grace.v })
+  t.frame(200.0, 200.0, now=0.0)
+  t.hold_in_found(30.0, 30.0, 10.0)
+  // Post-stall frame past 400ms: deferred by grace.
+  t.frame(200.0, 200.0, now=430.0)
+  if held.v != 0 {
+    panic("hold_in fired during grace")
+  }
+  // Swipe arrives during grace: cancels hold_in.
+  t.hold_in_moved(30.0, 120.0)
+  grace.v = 0.0
+  t.frame(200.0, 200.0, now=520.0)
+  if held.v != 0 {
+    panic("hold_in fired after swipe during grace")
+  }
+}

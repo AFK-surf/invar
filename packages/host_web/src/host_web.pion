@@ -430,6 +430,7 @@ pub fn web_host() -> hostapi::Host {
   h.request_frame_on = Some(fn() -> Unit { unsafe { mb_web_request_frame() } })
   h.frames_paced = Some(fn(hz : Double) -> Unit { unsafe { mb_web_frames_paced(hz) } })
   h.wake_after = fn(ms : Double) -> Unit { unsafe { mb_web_wake_after(ms) } }
+  h.touch_hold_wait = fn() -> Double { unsafe { mb_web_touch_hold_wait() } }
   h.own_clock = fn() -> Bool { unsafe { mb_web_own_clock() } != 0 }
 
   // Text shaping & glyph atlas

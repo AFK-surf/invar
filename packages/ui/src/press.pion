@@ -83,7 +83,9 @@ pub fn Ctx::press(self : Ctx) -> Press {
     // (a moment: the frame at it woken, wake_in)
     let held = self.clock - (if self.press_at >= 0.0 { self.press_at } else { self.press_seen_at })
     if held >= long_press_ms - held_slack_ms {
-      p = Press::{ ..p, long: true }
+      if !self.touch_hold_waits() {
+        p = Press::{ ..p, long: true }
+      }
     } else {
       self.wake_in(long_press_ms - held)
     }
@@ -91,4 +93,17 @@ pub fn Ctx::press(self : Ctx) -> Press {
   self.press_was_down = down
   self.press_seen = p
   p
+}
+
+///|
+/// Whether a touch long-press that reached its threshold should wait out a host post-stall grace window;
+/// schedules a wake when waiting so the hold fires once the grace expires.
+fn Ctx::touch_hold_waits(self : Ctx) -> Bool {
+  let wait = h_touch_hold_wait()
+  if wait > 0.0 {
+    self.wake_in(wait)
+    true
+  } else {
+    false
+  }
 }
