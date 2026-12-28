@@ -93,7 +93,7 @@ fn visited_contains[S : Eq, C : Eq](visited : Array[(S, Array[C])], st : S, pend
 /// Explore all interleavings of `user_msgs` and pending command outcomes up to `max_depth`
 /// steps and `max_states` distinct `(state, pending)` configurations.
 ///
-/// - `step(state, msg) -> (next_state, issued_cmds)` is your pure `#verify`-ready transition fn.
+/// - `step(state, msg) -> (next_state, issued_cmds)` is your pure transition fn.
 /// - `invariant(state, pending)` returns `Some(reason)` on violation, `None` when valid.
 /// - `transition_spec(before, msg, after)` optionally checks a refinement relation on every step.
 pub fn explore_bfs[S : Eq, M, C : Eq](
