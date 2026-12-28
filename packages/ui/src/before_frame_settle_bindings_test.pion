@@ -1,0 +1,135 @@
+// Regression tests for duplicate clock-bound GroundDrawn/Edge binding evaluations on settle frames
+// when a before-frame hook is registered (`run_before_frame_hooks` calling `tree.settle`).
+
+import "signals"
+import "view"
+
+fn bfsb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("before_frame_settle_bindings_test failed: " + msg)
+  }
+}
+
+fn bfsb_run(with_hook : Bool, multi_once : Bool) -> Int {
+  let evals = signals::ref_new(0)
+  let changed = signals::signal(0, same=fn(a : Int, b : Int) -> Bool { a == b })
+  let start = signals::ref_new(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.laid_before_causes()
+    start.v = root.cause_at()
+    root.box(fn(b : view::View) {
+      b.width(fn() { Some(40.0 + changed.get().to_double()) }).height(20.0)
+    })
+    let mut i = 0
+    while i < 10 {
+      root.box(fn(b : view::View) {
+        b
+        .width(20.0)
+        .height(20.0)
+        .ground_drawn(fn() {
+          evals.v = evals.v + 1
+          let p = b.cycle(1000.0)
+          view::GroundShape::{ dx: p, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None }
+        })
+        .edge(fn() {
+          evals.v = evals.v + 1
+          let p = b.cycle(1000.0)
+          (1.0 + p * 0.5, 0xFF112233L)
+        })
+      })
+      i = i + 1
+    }
+    if multi_once {
+      let _ = root.at_moment(start.v + 95.0, fn() { changed.set(1) })
+      let _ = root.at_moment(start.v + 100.0, fn() { changed.set(2) })
+    } else {
+      let _ = root.at_moment(start.v + 100.0, fn() { changed.set(1) })
+    }
+  }, w=320.0, h=240.0)
+  let hook = if with_hook { on_before_frame(fn() { () }) } else { -1 }
+  // Advance to 90ms (the frame right before the 100ms settle frame).
+  t.frame_at(start.v + 90.0)
+  evals.v = 0
+  // Step one frame to 100ms (the settle frame, exact moment of Once expiry).
+  t.frame_at(start.v + 100.0)
+  let count = evals.v
+  if hook >= 0 {
+    remove_before_frame(hook)
+  }
+  t.dispose()
+  count
+}
+
+test "before_frame_settle_bindings: single Once on settle frame does not duplicate clock bindings" {
+  let no_hook = bfsb_run(false, false)
+  let with_hook = bfsb_run(true, false)
+  bfsb_check(
+    no_hook == 20 && with_hook == 20,
+    "single Once: expected 20 each, got with_hook=\{with_hook} no_hook=\{no_hook}",
+  )
+}
+
+test "before_frame_settle_bindings: multiple Once on settle frame do not duplicate clock bindings" {
+  let no_hook = bfsb_run(false, true)
+  let with_hook = bfsb_run(true, true)
+  bfsb_check(
+    no_hook == 20 && with_hook == 20,
+    "multi Once: expected 20 each, got with_hook=\{with_hook} no_hook=\{no_hook}",
+  )
+}
+
+test "before_frame_settle_bindings: drawn_while animations ending on settle frame evaluate once and layout settles" {
+  let evals = signals::ref_new(0)
+  let changed = signals::signal(0, same=fn(a : Int, b : Int) -> Bool { a == b })
+  let start = signals::ref_new(0.0)
+  let laid_seen = signals::ref_new(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.laid_before_causes()
+    start.v = root.cause_at()
+    let target = root.box(fn(b : view::View) {
+      b.width(fn() { Some(40.0 + changed.get().to_double() * 20.0) }).height(20.0)
+    })
+    let mut i = 0
+    while i < 10 {
+      root.box(fn(b : view::View) {
+        b
+        .width(20.0)
+        .height(20.0)
+        .ground_drawn(fn() {
+          evals.v = evals.v + 1
+          let now = b.drawn_while(fn(at : Double) { at < start.v + 100.0 })
+          let p = (now - start.v) / 100.0
+          view::GroundShape::{ dx: p * 10.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None }
+        })
+        .edge(fn() {
+          evals.v = evals.v + 1
+          let now = b.drawn_while(fn(at : Double) { at < start.v + 100.0 })
+          let p = (now - start.v) / 100.0
+          (1.0 + p * 0.5, 0xFF112233L)
+        })
+      })
+      i = i + 1
+    }
+    let _ = root.at_moment(start.v + 95.0, fn() { changed.set(1) })
+    let _ = root.at_moment(start.v + 100.0, fn() {
+      // Layout settled at 95ms must be visible to the 100ms callback.
+      laid_seen.v = target.placed_window_now().2
+      changed.set(2)
+    })
+  }, w=320.0, h=240.0)
+  let hook = on_before_frame(fn() { () })
+  t.frame_at(start.v + 90.0)
+  evals.v = 0
+  t.frame_at(start.v + 100.0)
+  let count = evals.v
+  remove_before_frame(hook)
+  t.dispose()
+  bfsb_check(
+    laid_seen.v == 60.0,
+    "expected 95ms layout width 60.0 visible at 100ms callback, got \{laid_seen.v}",
+  )
+  bfsb_check(
+    count == 20,
+    "drawn_while settle frame: expected 20 evals (1x), got \{count}",
+  )
+}
