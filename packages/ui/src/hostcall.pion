@@ -269,6 +269,7 @@ pub struct FakeHost {
   // a site's (kind 3) media capture requests, as its host keeps them (`media_ask`: tester_browser.pion's site_media_*)
   priv site_medias : collections::OrderedMap[Int, FakeSiteMedia]
   priv browser_drops : Array[String]
+  priv browser_prewarms : Array[(String, Bool)]
   // marks turned by the compositor (@hostapi.spin_layers_*): whether this host says it turns them, whether it takes
   // one put, those of the frame being said, those shown since the last frame said them, and how many frames said
   // them (Tester::set_spin_layers_able, Tester::spin_layers)
@@ -1820,6 +1821,12 @@ fn h_view_close(id : Int) -> Unit {
 /// The browsers' data of a partition let go of (@hostapi.browser_drop_partition).
 fn h_browser_drop_partition(partition : String) -> Unit {
   hostapi::browser_drop_partition(partition)
+}
+
+///|
+/// Opt-in hint to prewarm the host's embedded browser engine (@hostapi.browser_prewarm).
+fn h_browser_prewarm(partition : String, persistent : Bool) -> Unit {
+  hostapi::browser_prewarm(partition, persistent)
 }
 
 ///|

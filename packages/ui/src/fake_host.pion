@@ -149,6 +149,9 @@ fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.window_set_visible = fn(wid : Int, visible : Bool) -> Unit { self.window_shown_by_app(wid, visible) }
   // (the browsers' data of a partition let go of: noted, its browsers open cleared as a host clears them)
   ext.browser_drop_partition = fn(partition : String) -> Unit { self.browser_drop_partition(partition) }
+  ext.browser_prewarm = fn(partition : String, persistent : Bool) -> Unit {
+    self.browser_prewarms.push((partition, persistent))
+  }
 }
 
 ///|

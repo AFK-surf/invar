@@ -192,3 +192,28 @@ test "request_frame_for routes targeted window requests and falls back to broadc
   debug_assert(targets.length() == 2 && targets[0] == 2 && targets[1] == 1, "targeted wids recorded in order")
   set_host(old)
 }
+
+test "browser_prewarm dispatches through HostExt, validates partition, and normalizes default" {
+  let old_ext = host_ext()
+  // Default noop does not trap
+  set_host_ext(HostExt::noop())
+  browser_prewarm("", false)
+  // Custom hook receives normalized valid calls only
+  let calls : Array[(String, Bool)] = []
+  let ext = HostExt::noop()
+  ext.browser_prewarm = fn(p, keep) { calls.push((p, keep)) }
+  set_host_ext(ext)
+  debug_assert(calls.length() == 0, "zero overhead before opt-in call")
+  browser_prewarm("", false)
+  browser_prewarm("", true)
+  browser_prewarm("acct-1", true)
+  browser_prewarm("acct-ephemeral", false)
+  browser_prewarm("bad\npart", true)
+  browser_prewarm("bad\u{0}part", false)
+  debug_assert(calls.length() == 4, "invalid control-char partitions ignored")
+  debug_assert(calls[0] == ("", false), "default partition forwarded as non-persistent")
+  debug_assert(calls[1] == ("", false), "default partition normalizes persistent=true to false")
+  debug_assert(calls[2] == ("acct-1", true), "persistent named partition forwarded")
+  debug_assert(calls[3] == ("acct-ephemeral", false), "non-persistent named partition forwarded")
+  set_host_ext(old_ext)
+}

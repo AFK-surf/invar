@@ -1773,6 +1773,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     browsers: collections::ordered_map_new(),
     site_medias: collections::ordered_map_new(),
     browser_drops: [],
+    browser_prewarms: [],
     spin_able: false,
     spin_put_ok: true,
     spin_said: [],

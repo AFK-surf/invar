@@ -2877,6 +2877,12 @@ void mb_views_set_app_hidden(int hidden) {
 }
 #endif
 
+void mb_views_prewarm_release(void) {
+#if TARGET_OS_IOS
+  prewarm_release_ios();
+#endif
+}
+
 int mb_views_count(void) { return views ? (int)views.count : 0; }
 
 int mb_views_stream_window(int sid) {
