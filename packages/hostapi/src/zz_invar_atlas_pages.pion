@@ -161,6 +161,21 @@ pub fn PagedAtlas::first_page_used_fraction(self : PagedAtlas) -> Double {
 }
 
 ///|
+/// Total plot-row pixel area reserved across all allocated pages (`sum(min(free_y, plot)) * plot`).
+pub fn PagedAtlas::used_pixel_area(self : PagedAtlas) -> Int64 {
+  if !self.atlas.sized() || self.atlas.plot <= 0 {
+    return 0L
+  }
+  let plot = self.atlas.plot
+  let mut used_h = 0L
+  for p in self.atlas.plots {
+    let fy = if p.free_y > plot { plot } else if p.free_y > 0 { p.free_y } else { 0 }
+    used_h = used_h + fy.to_int64()
+  }
+  used_h * plot.to_int64()
+}
+
+///|
 pub fn Atlas::shelf_count(self : Atlas) -> Int {
   self.shelves.length()
 }
@@ -403,36 +418,63 @@ pub fn PagedAtlas::place(self : PagedAtlas, key : Int, w : Int, h : Int, gone : 
 }
 
 ///|
-/// Place a glyph `w` × `h` (`key`) only into existing open shelves or free row height on page 0.
-/// Never invokes `before_full`, evicts any shelf/plot, or grows to another page.
-pub fn PagedAtlas::place_without_evict(self : PagedAtlas, key : Int, w : Int, h : Int) -> Option[(Int, Int, Int)] {
+/// Place a glyph `w` × `h` (`key`) into existing open shelves or free row height on pages `0..<max_pages`
+/// (default `max_pages = 1`, i.e., page 0 only). When `max_pages > 1` and existing pages are full, grows by at most
+/// one page at a time up to `min(max_pages, self.most())`. Never invokes `before_full` or evicts any shelf/plot.
+pub fn PagedAtlas::place_without_evict(self : PagedAtlas, key : Int, w : Int, h : Int, max_pages~ : Int = 1) -> Option[(Int, Int, Int)] {
   let a = self.atlas
   if !a.holds(w, h) || self.per_page <= 0 {
     return Option::None
   }
+  let limit = if max_pages < 1 { 1 } else { max_pages }
+  let scan_pages = if self.pages < limit { self.pages } else { limit }
   let mut at = -1
   let mut at_h = 0
+  let mut at_page = 0
   for i in a.opens {
-    if self.page_of(a.shelves[i].plot) != 0 {
+    let pg = self.page_of(a.shelves[i].plot)
+    if pg >= scan_pages {
       continue
     }
     let ih = if a.shelves[i].h > h { a.shelves[i].h } else { h }
-    if a.fits(i, w, h) && (at < 0 || ih < at_h) {
+    if a.fits(i, w, h) && (at < 0 || pg < at_page || (pg == at_page && ih < at_h)) {
       at = i
       at_h = ih
+      at_page = pg
     }
   }
   if at < 0 {
     let last_plot = match collections::arr_last(a.opens) {
-      Some(i) if self.page_of(a.shelves[i].plot) == 0 => a.shelves[i].plot
+      Some(i) if self.page_of(a.shelves[i].plot) < scan_pages => a.shelves[i].plot
       _ => 0
     }
-    guard self.room_free(0, last_plot, h) is Some(s) else { return Option::None }
-    a.opens.push(s)
+    for pg in 0..<scan_pages {
+      match self.room_free(pg, last_plot, h) {
+        Some(s) => {
+          at = s
+          break
+        }
+        Option::None => ()
+      }
+    }
+    if at < 0 {
+      if self.pages < limit && self.pages < self.most() && atlas_pages(self.colour, self.pages + 1) {
+        let first_new = self.pages * self.per_page
+        self.add_page(self.pages)
+        self.pages = self.pages + 1
+        let p = a.plots[first_new]
+        let s = a.shelf(first_new, 0, h)
+        p.shelves.push(s)
+        p.free_y = h + 1
+        at = s
+      } else {
+        return Option::None
+      }
+    }
+    a.opens.push(at)
     if a.opens.length() > atlas_open_most {
       collections::arr_remove(a.opens, 0) |> ignore
     }
-    at = s
   }
   let s = a.shelves[at]
   let p = a.plots[s.plot]

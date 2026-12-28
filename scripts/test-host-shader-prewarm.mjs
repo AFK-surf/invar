@@ -5106,13 +5106,15 @@ test('a glyph is put over in the atlas only once the layers that wait and show i
 });
 
 test('a page of the atlas is given back only once the layers that wait and show a glyph on it are drawn', () => {
-  for (const y of [4095, 4096]) {
+  for (const onPage1 of [false, true]) {
     const p = layerPage();
+    const side = p.b.H.atlasSize(false);
+    const y = onPage1 ? side : side - 1;
     assert.equal(p.b.H.atlasPages(false, 2), true);
     p.on.linked = false;
     p.render(5, 64, 64, glyphAt(1, 0, y, 20, 1));
     assert.equal(p.b.H.atlasPages(false, 1), true);
-    assert.equal(p.layerDraws() > 0, y === 4096);
+    assert.equal(p.layerDraws() > 0, onPage1);
   }
 });
 

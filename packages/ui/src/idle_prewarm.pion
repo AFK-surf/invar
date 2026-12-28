@@ -42,13 +42,44 @@ fn idle_prewarm_upload_record(pk : Int, draw_sc : Double) -> Unit {
   idle_prewarm_upload_scales.push(draw_sc)
 }
 
+fn idle_prewarm_atlas_max_pages(a : hostapi::PagedAtlas) -> Int {
+  let side = a.side()
+  let per = a.page_plots()
+  let most = if per > 0 { a.most_plots() / per } else { 1 }
+  // Smaller mobile-web pages (e.g. 1024²) span the same total pixel area budget as one 2048² desktop-web page
+  // (4 × 1024² = 4,194,304 px²), while 2048²/4096² desktop/native and synthetic small test atlases (<512) stay on 1 page.
+  let want = if side >= 512 && side < 2048 {
+    let ratio = 2048 / side
+    ratio * ratio
+  } else {
+    1
+  }
+  if want < 1 { 1 } else if want > most { most } else { want }
+}
+
+fn idle_prewarm_atlas_over_watermark_one(a : hostapi::PagedAtlas) -> Bool {
+  if !a.sized() {
+    return false
+  }
+  let max_pages = idle_prewarm_atlas_max_pages(a)
+  if a.pages() > max_pages {
+    return true
+  }
+  let side = a.side().to_int64()
+  let cap_px = side * side * max_pages.to_int64()
+  if cap_px <= 0L {
+    return true
+  }
+  a.used_pixel_area().to_double() / cap_px.to_double() > 0.75
+}
+
 fn idle_prewarm_atlas_over_watermark() -> Bool {
   match text_cache.atlas {
-    Some(a) if a.sized() && (a.pages() > 1 || a.first_page_used_fraction() > 0.75) => return true
+    Some(a) if idle_prewarm_atlas_over_watermark_one(a) => return true
     _ => ()
   }
   match text_cache.colour_atlas {
-    Some(ca) if ca.sized() && (ca.pages() > 1 || ca.first_page_used_fraction() > 0.75) => return true
+    Some(ca) if idle_prewarm_atlas_over_watermark_one(ca) => return true
     _ => ()
   }
   false

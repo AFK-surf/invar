@@ -10,6 +10,7 @@
       AD_MAX,
       AD_PEAK_W,
       ATLAS,
+      atlasDesiredSide,
       BLUR_LAYERS,
       FRAME_SNAP_ID_MAX,
       FRAME_SNAP_ID_MIN,
@@ -5661,7 +5662,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   function wgpuPutGlyph(x, y, img) {
     const st = B.wgpuState;
     if (!st || st.lost || !st.atlasTex || !img) return false;
-    const side = st.atlasSide || B.atlasSide || ATLAS;
+    const side = st.atlasSide || B.atlasSide || atlasDesiredSide();
     const page = Math.floor(y / side);
     const pw = img.width | 0, ph = img.height | 0;
     if (page < 0 || page >= B.atlasPagesN || !(pw > 0 && ph > 0)) return false;
@@ -5694,7 +5695,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   function wgpuAtlasPut(x, y, w, h, rgba) {
     const st = B.wgpuState;
     if (!st || st.lost || !st.atlasTex) return false;
-    const side = st.atlasSide || B.atlasSide || ATLAS;
+    const side = st.atlasSide || B.atlasSide || atlasDesiredSide();
     const page = Math.floor(y / side);
     try {
       st.queue.writeTexture(
@@ -5712,7 +5713,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   function wgpuAtlasResizePages(n) {
     const st = B.wgpuState;
     if (!st || st.lost) return false;
-    const side = st.atlasSide || B.atlasSide || ATLAS;
+    const side = st.atlasSide || B.atlasSide || atlasDesiredSide();
     const keep = Math.min(n, B.atlasPagesN);
     const oldTex = st.atlasTex;
     const dev = st.device;
@@ -6069,7 +6070,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       chosenAtlasSide = probe.atlasSide;
     } else {
       if (probe.atlasTex) { try { probe.atlasTex.destroy(); } catch {} }
-      const initialAtlasSide = probe.atlasSide || B.atlasSideInitial(ATLAS, lim.maxTextureDimension2D | 0);
+      const initialAtlasSide = probe.atlasSide || B.atlasSideInitial(atlasDesiredSide(), lim.maxTextureDimension2D | 0);
       chosenAtlasSide = initialAtlasSide;
       let lastAtlasErr = null;
       while (chosenAtlasSide > 0) {

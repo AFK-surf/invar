@@ -833,3 +833,47 @@ test "paged atlas: an initial square of half the page or more keeps the two-part
     }
   }
 }
+
+///|
+test "paged atlas: used_pixel_area and place_without_evict(max_pages) grow small pages up to cap without evicting" {
+  let _host = PageHost::install(8)
+  let h = Host::noop()
+  h.atlas_size = fn(_) { 1024 }
+  set_host(h)
+  let before_full_calls : Array[Int] = [0]
+  let a = PagedAtlas::new(false, 1024, fn() { before_full_calls[0] += 1 })
+  ha_assert(a.used_pixel_area() == 0L, "fresh atlas has 0 used_pixel_area")
+  let mut k = 1
+  // Fill page 0 (4 plots of 512x512 = 16 tiles of 250x250 fit across 2 rows x 2 cols per plot) with default max_pages=1.
+  let mut placed_p0 = 0
+  while true {
+    match a.place_without_evict(k, 250, 250) {
+      Some(_) => {
+        placed_p0 += 1
+        k += 1
+      }
+      Option::None => break
+    }
+  }
+  ha_assert(placed_p0 == 16, "page 0 holds 16 250x250 tiles, got \{placed_p0}")
+  ha_assert(a.pages() == 1, "default max_pages=1 must not grow past page 0")
+  ha_assert(before_full_calls[0] == 0, "place_without_evict must never call before_full")
+  ha_assert(a.used_pixel_area() > 0L && a.used_pixel_area() <= 1024L * 1024L, "page 0 used_pixel_area bounded")
+  // Allowing max_pages=3 grows one page at a time up to 3 pages without evicting page 0.
+  let mut placed_extra = 0
+  while true {
+    match a.place_without_evict(k, 250, 250, max_pages=3) {
+      Some((_, _, y)) => {
+        ha_assert(y >= 1024 && y < 3072, "extra tiles land on pages 1..2, got y=\{y}")
+        placed_extra += 1
+        k += 1
+      }
+      Option::None => break
+    }
+  }
+  ha_assert(placed_extra == 32, "pages 1..2 hold 32 more 250x250 tiles, got \{placed_extra}")
+  ha_assert(a.pages() == 3, "grew to exactly max_pages=3, got \{a.pages()}")
+  ha_assert(before_full_calls[0] == 0, "multi-page place_without_evict must never call before_full")
+  ha_assert(a.used_pixel_area() > 2L * 1024L * 1024L && a.used_pixel_area() <= 3L * 1024L * 1024L, "3-page used_pixel_area bounded")
+  page_host_done()
+}

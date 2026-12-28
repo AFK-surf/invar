@@ -8,7 +8,8 @@
   // the serif face (style bit 4): a reader's 宋体
   const SERIF = '"Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif';
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", monospace, "PingFang SC", "Noto Sans CJK SC"';
-  const ATLAS = 4096;
+  const ATLAS = 2048;
+  const ATLAS_MOBILE = 1024;
   const ATLAS_SIDE_MIN = 256;
   function atlasFloorPow2(v) {
     if (v <= 0) return 0;
@@ -142,6 +143,19 @@
       return false;
     }
   }
+  function atlasDesiredSide() {
+    if (isMobileBrowser()) return ATLAS_MOBILE;
+    try {
+      if (typeof window !== 'undefined') {
+        const iw = Number(window.innerWidth) || 0;
+        const ih = Number(window.innerHeight) || 0;
+        if (iw > 0 && iw <= 768) return ATLAS_MOBILE;
+        if (iw > 0 && ih > 0 && Math.min(iw, ih) <= 500) return ATLAS_MOBILE;
+      }
+    } catch {}
+    return ATLAS;
+  }
+  atlasSide = atlasDesiredSide();
   function isSafariDesktopBrowser() {
     try {
       const nav = (typeof window !== 'undefined' && window.navigator)
@@ -6328,7 +6342,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function atlasMakeInit(g, pages, rawMax2d, rawMax3d) {
-    const desired = atlasSizeRead ? atlasSide : ATLAS;
+    const desired = atlasSizeRead ? atlasSide : atlasDesiredSide();
     const initial = atlasSideInitial(desired, rawMax2d);
     let side = initial;
     while (side > 0) {
@@ -17246,9 +17260,14 @@ void main() {
       const c = document.createElement('canvas');
       c.width = tw;
       c.height = th;
-      c.getContext('2d').drawImage(img, 0, 0, tw, th);
-      const bmp = await createImageBitmap(c);
-      return { bmp, ow: Math.round(ow), oh: Math.round(oh), blob: typed };
+      try {
+        c.getContext('2d').drawImage(img, 0, 0, tw, th);
+        const bmp = await createImageBitmap(c);
+        return { bmp, ow: Math.round(ow), oh: Math.round(oh), blob: typed };
+      } finally {
+        c.width = 0;
+        c.height = 0;
+      }
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -17572,13 +17591,15 @@ void main() {
     if (im) {
       if (im.wgpuTex) {
         destroyWgpuTex(im.wgpuTex);
-        im.wgpuTex = null; im.wgpuView = null;
+        im.wgpuTex = null; im.wgpuView = null; im.wgpuView0 = null;
       }
       if (im.cpuPixelsOwned && im.cpuPixels) {
         cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
       }
       im.cpuPixels = null;
       im.cpuPixelsOwned = false;
+      im.bytes = null;
+      im.blob = null;
       if (im.tex) {
         const g = mainGl();
         if (g) g.deleteTexture(im.tex);
@@ -20632,6 +20653,7 @@ void main() {
   // (one atlas: colour glyphs in it with the others)
   H.atlasSize = (colour) => {
     if (colour) return 0;
+    if (!atlasSizeRead && !atlasTex && !wgpuState) atlasSide = atlasDesiredSide();
     atlasSizeRead = true;
     return atlasSide;
   };
@@ -22940,26 +22962,37 @@ void main() {
       bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
     if (isPng) return new Blob([bytes], { type: 'image/png' });
     if (typeof createImageBitmap !== 'function') return null;
-    return createImageBitmap(new Blob([bytes])).then((bmp) => {
+    return createImageBitmap(new Blob([bytes])).then(async (bmp) => {
+      let c = null;
+      let bmpClosed = false;
+      const closeBmp = () => {
+        if (!bmpClosed) {
+          bmpClosed = true;
+          bmp.close?.();
+        }
+      };
       try {
         const w = bmp.width, h = bmp.height;
         if (!(w > 0 && h > 0)) throw new Error('empty picture');
         if (typeof OffscreenCanvas !== 'undefined') {
-          const c = new OffscreenCanvas(w, h);
+          c = new OffscreenCanvas(w, h);
           const ctx = c.getContext('2d');
           if (!ctx) throw new Error('no 2d context');
           ctx.drawImage(bmp, 0, 0);
-          return c.convertToBlob({ type: 'image/png' });
+          closeBmp();
+          return await c.convertToBlob({ type: 'image/png' });
         }
-        const c = document.createElement('canvas');
+        c = document.createElement('canvas');
         c.width = w;
         c.height = h;
         const ctx = c.getContext('2d');
         if (!ctx) throw new Error('no 2d context');
         ctx.drawImage(bmp, 0, 0);
-        return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
+        closeBmp();
+        return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
       } finally {
-        bmp.close?.();
+        closeBmp();
+        if (c) { c.width = 0; c.height = 0; }
       }
     });
   }
@@ -24773,26 +24806,31 @@ void main() {
         : document.createElement('canvas');
       c.width = w;
       c.height = h;
-      const ctx2 = c.getContext('2d');
-      if (!ctx2) return null;
-      ctx2.drawImage(bmp, 0, 0);
-      const idata = ctx2.getImageData(0, 0, w, h);
-      const src = idata.data;
-      const out = new Uint8Array(w * h * 4);
-      for (let i = 0; i < out.length; i += 4) {
-        const a = src[i + 3];
-        if (a === 255) {
-          out[i] = src[i]; out[i + 1] = src[i + 1]; out[i + 2] = src[i + 2]; out[i + 3] = 255;
-        } else if (a === 0) {
-          out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
-        } else {
-          out[i] = ((src[i] * a + 127) / 255) | 0;
-          out[i + 1] = ((src[i + 1] * a + 127) / 255) | 0;
-          out[i + 2] = ((src[i + 2] * a + 127) / 255) | 0;
-          out[i + 3] = a;
+      try {
+        const ctx2 = c.getContext('2d', { willReadFrequently: true });
+        if (!ctx2) return null;
+        ctx2.drawImage(bmp, 0, 0);
+        const idata = ctx2.getImageData(0, 0, w, h);
+        const src = idata.data;
+        const out = new Uint8Array(w * h * 4);
+        for (let i = 0; i < out.length; i += 4) {
+          const a = src[i + 3];
+          if (a === 255) {
+            out[i] = src[i]; out[i + 1] = src[i + 1]; out[i + 2] = src[i + 2]; out[i + 3] = 255;
+          } else if (a === 0) {
+            out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
+          } else {
+            out[i] = ((src[i] * a + 127) / 255) | 0;
+            out[i + 1] = ((src[i + 1] * a + 127) / 255) | 0;
+            out[i + 2] = ((src[i + 2] * a + 127) / 255) | 0;
+            out[i + 3] = a;
+          }
         }
+        return out;
+      } finally {
+        c.width = 0;
+        c.height = 0;
       }
-      return out;
     } catch {
       return null;
     }
@@ -24803,6 +24841,7 @@ void main() {
       AD_MAX,
       AD_PEAK_W,
       ATLAS,
+      atlasDesiredSide,
       get atlasSide() { return atlasSide; },
       atlasSideInitial,
       atlasSideFallback,
@@ -25181,7 +25220,7 @@ void main() {
       atlasPagesN = 1;
       atlasUsed = [[0, 0]];
     }
-    if (!atlasSizeRead) atlasSide = ATLAS;
+    if (!atlasSizeRead) atlasSide = atlasDesiredSide();
 
     try {
       setupGL();
@@ -25519,7 +25558,7 @@ void main() {
       const gen = myGen;
       const atlasPages = Math.max(1, atlasPagesN);
       const devLim = device.limits || {};
-      const desiredAtlasSide = atlasSizeRead ? atlasSide : ATLAS;
+      const desiredAtlasSide = atlasSizeRead ? atlasSide : atlasDesiredSide();
       const initialAtlasSide = atlasSideInitial(desiredAtlasSide, devLim.maxTextureDimension2D | 0);
       const max3d = devLim.maxTextureDimension3D | 0;
       const rawAtlasScopeTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
@@ -26557,7 +26596,7 @@ void main() {
     fallbackLocked = true;
     atlasPagesN = 1;
     atlasUsed = [[0, 0]];
-    atlasSide = ATLAS;
+    atlasSide = atlasDesiredSide();
     atlasSizeRead = false;
     atlasTriedAt = -Infinity;
     renderBackend = webglBackend;
@@ -26656,16 +26695,29 @@ void main() {
     if (blob.type === 'image/png') return blob.size <= PNG_MAX ? [1, new Uint8Array(await blob.arrayBuffer())] : [2, null];
     if (blob.size > SOURCE_MAX) return [2, null];
     const bmp = await createImageBitmap(blob);
-    const c = document.createElement('canvas');
+    let c = null;
+    let bmpClosed = false;
+    const closeBmp = () => {
+      if (!bmpClosed) {
+        bmpClosed = true;
+        bmp.close?.();
+      }
+    };
+    let png;
     try {
       if (bmp.width * bmp.height > PIXELS_MAX) return [2, null];
+      c = document.createElement('canvas');
       c.width = bmp.width;
       c.height = bmp.height;
-      c.getContext('2d').drawImage(bmp, 0, 0);
+      const ctx = c.getContext('2d');
+      if (!ctx) return [3, null];
+      ctx.drawImage(bmp, 0, 0);
+      closeBmp();
+      png = await new Promise((r) => c.toBlob(r, 'image/png'));
     } finally {
-      bmp.close();
+      closeBmp();
+      if (c) { c.width = 0; c.height = 0; }
     }
-    const png = await new Promise((r) => c.toBlob(r, 'image/png'));
     if (!png) return [3, null];
     return png.size <= PNG_MAX ? [1, new Uint8Array(await png.arrayBuffer())] : [2, null];
   }

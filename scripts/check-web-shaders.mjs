@@ -3589,7 +3589,8 @@ function buildHtmlPage(programs) {
         // glyph in the atlas, the picture let go.
         {
           const w = 48, h = 16, buf = new Float64Array(3 * INST), show = new Float64Array(INST), dot = new Uint8Array(256).fill(255);
-          const put = (v) => H.atlasPut(1024, 1024, 16, 16, dot.fill(v));
+          const ax = Math.min(1024, Math.max(0, H.atlasSize(false) - 32));
+          const put = (v) => H.atlasPut(ax, ax, 16, 16, dot.fill(v));
           const driven = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
           const take = (id) => {
             const rgba = new Uint8Array(w * h * 4);
@@ -3598,7 +3599,7 @@ function buildHtmlPage(programs) {
           setRect(buf, 0, 0, 0, 16, 16, 1, 1, 1, 1);
           setRect(buf, 1, 16, 0, 16, 16, 1, 1, 1, 1);
           setRect(buf, 2, 32, 0, 16, 16, 1, 1, 1, 1);
-          for (const [i, kind] of [1, 7, 11].entries()) { buf[i * INST + 5] = kind; buf.set([1024, 1024, 16, 16], i * INST + 12); }
+          for (const [i, kind] of [1, 7, 11].entries()) { buf[i * INST + 5] = kind; buf.set([ax, ax, 16, 16], i * INST + 12); }
           const box = new Float64Array(INST);
           setRect(box, 0, 0, 0, w, h, 1, 1, 1, 1);
           H.layerRender(42, w, h, 1.0, box, 1);

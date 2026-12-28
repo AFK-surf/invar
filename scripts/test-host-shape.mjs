@@ -1231,7 +1231,7 @@ test('glyph ink bridge returns baseline-relative boxes and rejects incomplete ou
   }
 });
 
-async function atlasFallbackHost({ max2d = 0, max3d = 0, maxLayers = 256, failSides = {}, onFrame = null } = {}) {
+async function atlasFallbackHost({ max2d = 0, max3d = 0, maxLayers = 256, failSides = {}, onFrame = null, navigator: navOverrides = null, innerWidth = undefined, innerHeight = undefined } = {}) {
   let curMax2d = max2d;
   let curMax3d = max3d;
   let curFailSides = { ...failSides };
@@ -1306,7 +1306,9 @@ async function atlasFallbackHost({ max2d = 0, max3d = 0, maxLayers = 256, failSi
     getElementById: (id) => id === 'c' ? canvas : element(),
   };
   const win = {
-    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
+    ...element(), document, navigator: { platform: 'MacIntel', ...(navOverrides || {}) }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
+    ...(innerWidth !== undefined ? { innerWidth } : {}),
+    ...(innerHeight !== undefined ? { innerHeight } : {}),
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => curNow },
     setTimeout: (f) => { const id = nextTimerId++; timerIds.push(id); timers.push(f); return id; },
     clearTimeout: (id) => { const i = timerIds.indexOf(id); if (i >= 0) { timerIds.splice(i, 1); timers.splice(i, 1); } },
@@ -1335,20 +1337,20 @@ async function atlasFallbackHost({ max2d = 0, max3d = 0, maxLayers = 256, failSi
   };
 }
 
-test('WebGL2 atlas falls back by MAX_TEXTURE_SIZE, MAX_3D_TEXTURE_SIZE, and OOM before shaders compile', async () => {
-  // 1. max2d=2048 clamps straight to 2048 without trying 4096; fragment shader reads textureSize(u_atlas, 0)
+test('WebGL2 atlas starts small (2048 desktop / 1024 mobile-or-narrow) and falls back by MAX_TEXTURE_SIZE, MAX_3D_TEXTURE_SIZE, and OOM before shaders compile', async () => {
+  // 1. max2d=1024 clamps straight to 1024 without trying 2048; fragment shader reads textureSize(u_atlas, 0)
   //    dynamically (no MB_ATLAS_SIDE macro) while leaving unrelated 4096.0 bit-packing literals intact.
   {
-    const host = await atlasFallbackHost({ max2d: 2048, max3d: 2048 });
+    const host = await atlasFallbackHost({ max2d: 1024, max3d: 1024 });
     const inst = new Float64Array(64);
     inst[0] = 0; inst[1] = 0; inst[2] = 16; inst[3] = 16; inst[5] = 1;
     inst[8] = 1; inst[9] = 1; inst[10] = 1; inst[11] = 1;
     inst[12] = 10; inst[13] = 0; inst[14] = 12; inst[15] = 12;
     inst[16] = -1e9; inst[17] = -1e9; inst[18] = 1e9; inst[19] = 1e9;
     host.H.present(inst, 1, 256, 256, 1);
-    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
-    assert.equal(host.H.atlasSize(false), 2048);
-    assert.equal(host.H.atlasPagesMost(false), 8);
+    assert.deepEqual(host.texStorageCalls, [[1024, 1024, 1]]);
+    assert.equal(host.H.atlasSize(false), 1024);
+    assert.equal(host.H.atlasPagesMost(false), 32);
     const atlasFs = host.shaderSources.filter((s) => /textureSize\(\s*u_atlas\s*,\s*0\s*\)/.test(s));
     assert.ok(atlasFs.length > 0, 'glyph fragment shader reads dynamic textureSize(u_atlas, 0)');
     assert.ok(atlasFs.every((s) => !s.includes('MB_ATLAS_SIDE')), 'MB_ATLAS_SIDE removed in favor of textureSize');
@@ -1367,94 +1369,140 @@ test('WebGL2 atlas falls back by MAX_TEXTURE_SIZE, MAX_3D_TEXTURE_SIZE, and OOM 
     assert.equal(allAtlasSamples, atlasFs.length, 'every GLSL u_atlas sample uses dynamic textureSize');
     assert.equal(host.H.atlasPages(false, 2), true);
     assert.equal(host.H.atlasPagesNow(false), 2);
-    assert.deepEqual(host.copies, [[0, 0, 0, 0, 0, 2048, 2048]]);
-    assert.equal(host.put('A', 2048, 0), false, 'rejects glyph past 2048 page width');
-    assert.equal(host.put('A', 10, 2048), true, 'accepts glyph on page 1 at y=2048');
+    assert.deepEqual(host.copies, [[0, 0, 0, 0, 0, 1024, 1024]]);
+    assert.equal(host.put('A', 1024, 0), false, 'rejects glyph past 1024 page width');
+    assert.equal(host.put('A', 10, 1024), true, 'accepts glyph on page 1 at y=1024');
     assert.deepEqual(host.uploads[0].slice(0, 3), [10, 0, 1]);
-    assert.equal(host.H.atlasPut(2040, 0, 16, 4, new Uint8Array(64)), false);
-    assert.equal(host.H.atlasPut(12, 2060, 4, 4, new Uint8Array(16)), true);
+    assert.equal(host.H.atlasPut(1016, 0, 16, 4, new Uint8Array(64)), false);
+    assert.equal(host.H.atlasPut(12, 1036, 4, 4, new Uint8Array(16)), true);
     assert.deepEqual(host.uploads[1], [12, 12, 1, 4, 4]);
-    // Raising MAX_TEXTURE_SIZE to 4096 after atlasSize(false) was read must NOT jump back to 4096 on contextRestored.
+    // Raising MAX_TEXTURE_SIZE to 4096 after atlasSize(false) was read must NOT jump back to 2048 on contextRestored.
     host.setLimits({ max2d: 4096, max3d: 4096 });
     host.texStorageCalls.length = 0;
     host.restore();
-    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
-    assert.equal(host.H.atlasSize(false), 2048);
+    assert.deepEqual(host.texStorageCalls, [[1024, 1024, 1]]);
+    assert.equal(host.H.atlasSize(false), 1024);
     assert.equal(host.H.atlasPagesNow(false), 1);
-    // Grow to 2 pages at 2048, then call renderInit directly from multi-page state:
-    // renderInit must reset BOTH atlasPagesN (1) and atlasSizeRead/atlasSide (re-probing 4096).
+    // Grow to 2 pages at 1024, then call renderInit directly from multi-page state:
+    // renderInit must reset BOTH atlasPagesN (1) and atlasSizeRead/atlasSide (re-probing desktop default 2048).
     assert.equal(host.H.atlasPages(false, 2), true);
     assert.equal(host.H.atlasPagesNow(false), 2);
     host.texStorageCalls.length = 0;
     host.H.renderInit(256, 256, 1);
     assert.equal(host.H.atlasPagesNow(false), 1);
-    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1]]);
-    assert.equal(host.H.atlasSize(false), 4096);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
+    assert.equal(host.H.atlasPagesMost(false), 8);
   }
-  // 2. max2d=4096, max3d=2048 where texStorage3D(4096) fails INVALID_OPERATION jumps straight to 2048
+  // 2. max2d=4096, max3d=1024 where texStorage3D(2048) fails INVALID_OPERATION jumps straight to 1024
   {
     const host = await atlasFallbackHost({
       max2d: 4096,
-      max3d: 2048,
-      failSides: { 4096: GL_INVALID_OPERATION },
+      max3d: 1024,
+      failSides: { 2048: GL_INVALID_OPERATION },
     });
-    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1]]);
-    assert.equal(host.H.atlasSize(false), 2048);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1], [1024, 1024, 1]]);
+    assert.equal(host.H.atlasSize(false), 1024);
     assert.equal(host.timers.length, 0, 'intermediate failure must not arm atlasWatch');
   }
-  // 3. OOM at 4096 and 2048 settles at 1024 with 32 max pages
+  // 3. OOM at 2048 and 1024 settles at 512 with 32 max pages
   {
     const host = await atlasFallbackHost({
       max2d: 4096,
       max3d: 4096,
-      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY },
+      failSides: { 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY },
     });
-    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1], [1024, 1024, 1]]);
-    assert.equal(host.H.atlasSize(false), 1024);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1], [1024, 1024, 1], [512, 512, 1]]);
+    assert.equal(host.H.atlasSize(false), 512);
     assert.equal(host.H.atlasPagesMost(false), 32);
     assert.equal(host.timers.length, 0);
   }
-  // 4. Failing all sides down to 256 returns null, arms atlasWatch, and later recovers descending to 2048
+  // 4. Failing all sides down to 256 returns null, arms atlasWatch, and later recovers descending to 1024
   {
     const host = await atlasFallbackHost({
       max2d: 4096,
       max3d: 4096,
-      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
+      failSides: { 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
     });
-    assert.deepEqual(host.texStorageCalls.map((c) => c[0]), [4096, 2048, 1024, 512, 256]);
+    assert.deepEqual(host.texStorageCalls.map((c) => c[0]), [2048, 1024, 512, 256]);
     assert.equal(host.timers.length, 1, 'atlasWatch armed once all sides fail');
-    // Relax 2048 while keeping 4096 failing -> atlasAgain must probe 4096 -> 2048 and succeed at 2048
+    // Relax 1024 while keeping 2048 failing -> atlasAgain must probe 2048 -> 1024 and succeed at 1024
     host.texStorageCalls.length = 0;
-    host.setFailSides({ 4096: GL_OUT_OF_MEMORY });
+    host.setFailSides({ 2048: GL_OUT_OF_MEMORY });
     host.setNow(2000);
     host.timers.shift()();
-    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1]]);
-    assert.equal(host.H.atlasSize(false), 2048);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1], [1024, 1024, 1]]);
+    assert.equal(host.H.atlasSize(false), 1024);
     assert.equal(host.put('A', 10, 0), true, 'glyph upload succeeds after descending atlasAgain recovery');
     assert.deepEqual(host.uploads[0].slice(0, 3), [10, 0, 0]);
   }
-  // 5. renderInit resets pages even when max2d stays 2048 (no 2048x2 -> 4096x2 jump)
+  // 5. renderInit resets pages even when max2d stays 1024 (no 1024x2 -> 2048x2 jump)
   {
-    const host = await atlasFallbackHost({ max2d: 2048, max3d: 2048 });
+    const host = await atlasFallbackHost({ max2d: 1024, max3d: 1024 });
     assert.equal(host.H.atlasPages(false, 2), true);
     assert.equal(host.H.atlasPagesNow(false), 2);
     host.texStorageCalls.length = 0;
     host.H.renderInit(256, 256, 1);
     assert.equal(host.H.atlasPagesNow(false), 1);
-    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+    assert.deepEqual(host.texStorageCalls, [[1024, 1024, 1]]);
   }
-  // 6. Unreported max2d (0 / null) keeps 4096
+  // 6. Unreported max2d (0 / null) keeps desktop default 2048
   {
     const host = await atlasFallbackHost({ max2d: 0, max3d: 0 });
-    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1]]);
-    assert.equal(host.H.atlasSize(false), 4096);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
   }
-  // 7. H.stop() cancels atlasWatch timer and prevents further allocation even if stale callback fires
+  // 7. Mobile browser and narrow mobile viewport start at 1024 (4 MiB/page) and expand on demand up to 32 pages;
+  //    desktop viewport (1280x720) starts at 2048 (16 MiB/page) with 8 max pages.
+  {
+    const mob = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      navigator: { platform: 'Linux armv8l', userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' },
+      innerWidth: 1280,
+      innerHeight: 720,
+    });
+    assert.deepEqual(mob.texStorageCalls, [[1024, 1024, 1]]);
+    assert.equal(mob.H.atlasSize(false), 1024);
+    assert.equal(mob.H.atlasPagesMost(false), 32);
+    assert.equal(mob.H.atlasPages(false, 3), true);
+    assert.equal(mob.H.atlasPagesNow(false), 3);
+
+    const narrow = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      innerWidth: 412,
+      innerHeight: 915,
+    });
+    assert.deepEqual(narrow.texStorageCalls, [[1024, 1024, 1]]);
+    assert.equal(narrow.H.atlasSize(false), 1024);
+    assert.equal(narrow.H.atlasPagesMost(false), 32);
+
+    const landscapePhone = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      innerWidth: 915,
+      innerHeight: 412,
+    });
+    assert.deepEqual(landscapePhone.texStorageCalls, [[1024, 1024, 1]]);
+    assert.equal(landscapePhone.H.atlasSize(false), 1024);
+
+    const desk = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      innerWidth: 1280,
+      innerHeight: 720,
+    });
+    assert.deepEqual(desk.texStorageCalls, [[2048, 2048, 1]]);
+    assert.equal(desk.H.atlasSize(false), 2048);
+    assert.equal(desk.H.atlasPagesMost(false), 8);
+  }
+  // 8. H.stop() cancels atlasWatch timer and prevents further allocation even if stale callback fires
   {
     const host = await atlasFallbackHost({
       max2d: 4096,
       max3d: 4096,
-      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
+      failSides: { 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
     });
     assert.equal(host.timers.length, 1, 'atlasWatch armed after all sides fail');
     const staleTimer = host.timers[0];

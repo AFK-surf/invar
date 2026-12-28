@@ -5565,7 +5565,7 @@ fn glyph_idle_upload(key : Int, sc : Double) -> Int {
   if w <= 0 || h <= 0 || !a.holds(w, h) {
     return 0
   }
-  match a.place_without_evict(ck, w, h) {
+  match a.place_without_evict(ck, w, h, max_pages=idle_prewarm_atlas_max_pages(a)) {
     Some((plot, x, y)) => {
       h_glyph_put(raw_key, x + across, y)
       let g = Glyph::{

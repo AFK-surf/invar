@@ -893,7 +893,7 @@ test('F5: ?INVAR_WEB_BACKEND=webgl2 makes 0 requestAdapter calls, early queries 
   // Early synchronous queries before H.run
   assert.equal(env.H.backendKind(), 'pending');
   assert.equal(env.H.layerSupported(), 0);
-  assert.equal(env.H.atlasSize(false), 4096);
+  assert.equal(env.H.atlasSize(false), 2048);
   assert.ok(env.H.atlasPagesMost(false) >= 2);
   assert.equal(env.H.isShaderWaiting(), false);
   assert.equal(gpu.requestAdapterCalls, 0);
@@ -10650,7 +10650,7 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
       }
     },
   });
-  // 1. 4096x4096 2d-array sync throw -> shrinks to 2048 without recompiling invar-basic; all shaders use textureDimensions(u_atlas).
+  // 1. 2048x2048 2d-array sync throw -> shrinks to 1024 without recompiling invar-basic; all shaders use textureDimensions(u_atlas).
   {
     const texSizes = [];
     const destroyedSides = [];
@@ -10665,7 +10665,7 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
         if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
           const side = desc.size[0];
           texSizes.push(Array.from(desc.size));
-          if (side >= 4096) throw new Error('atlas size unsupported');
+          if (side >= 2048) throw new Error('atlas size unsupported');
           return { createView: () => ({}), destroy() { destroyedSides.push(side); } };
         }
       },
@@ -10679,9 +10679,9 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     env.H.run('wgpu-atlas-fb', () => {}, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     assert.equal(ready.backend, 'webgpu');
-    assert.deepEqual(texSizes, [[4096, 4096, 1], [2048, 2048, 1]]);
-    assert.equal(env.H.atlasSize(false), 2048);
-    assert.equal(env.H.atlasPagesMost(false), 8);
+    assert.deepEqual(texSizes, [[2048, 2048, 1], [1024, 1024, 1]]);
+    assert.equal(env.H.atlasSize(false), 1024);
+    assert.equal(env.H.atlasPagesMost(false), 32);
     const assertDynamicWgslAtlas = (mod, label) => {
       const code = mod.code;
       const samples = (code.match(/textureSampleLevel\(\s*u_atlas\s*,/g) || []).length;
@@ -10719,30 +10719,30 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
       return enc;
     };
 
-    // Grow to 2 pages -> creates [2048, 2048, 2] and copies [2048, 2048, 1]; old 1-page atlas destroyed only after scope confirms
+    // Grow to 2 pages -> creates [1024, 1024, 2] and copies [1024, 1024, 1]; old 1-page atlas destroyed only after scope confirms
     assert.equal(env.H.atlasPages(false, 2), true);
-    assert.deepEqual(texSizes[2], [2048, 2048, 2]);
-    assert.deepEqual(copyExtents, [[2048, 2048, 1]]);
+    assert.deepEqual(texSizes[2], [1024, 1024, 2]);
+    assert.deepEqual(copyExtents, [[1024, 1024, 1]]);
     assert.deepEqual(destroyedSides, [], 'old 1-page atlas kept alive until async error scope resolves');
     await flushMicrotasks(8);
-    assert.deepEqual(destroyedSides, [2048], 'old 1-page atlas destroyed after scope confirms grow');
+    assert.deepEqual(destroyedSides, [1024], 'old 1-page atlas destroyed after scope confirms grow');
 
-    // Glyph & cover put on page 1 (y = 2048+) use origin [x, y - 2048, 1]
+    // Glyph & cover put on page 1 (y = 1024+) use origin [x, y - 1024, 1]
     const out = new Float64Array(8);
     const k = env.H.textKey('A', 16, 400, 0);
     env.H.glyph(k, out);
-    assert.equal(env.H.glyphPut(k, 2048, 0), false);
+    assert.equal(env.H.glyphPut(k, 1024, 0), false);
     env.H.glyph(k, out);
-    assert.equal(env.H.glyphPut(k, 10, 2052), true);
+    assert.equal(env.H.glyphPut(k, 10, 1028), true);
     assert.deepEqual(writeOrigins[0], [10, 4, 1]);
-    assert.equal(env.H.atlasPut(2040, 0, 16, 4, new Uint8Array(64)), false);
-    assert.equal(env.H.atlasPut(12, 2060, 4, 4, new Uint8Array(16)), true);
+    assert.equal(env.H.atlasPut(1016, 0, 16, 4, new Uint8Array(64)), false);
+    assert.equal(env.H.atlasPut(12, 1036, 4, 4, new Uint8Array(16)), true);
     assert.deepEqual(writeOrigins[1], [12, 12, 1]);
 
     // Present a backdrop rect (kind=0), complete glyph (kind=1) with page-1 UV, and liquid glass island (kind=6, tid=-1)
     const bgInst = inst(0, 0, 256, 256, 0);
     const glyphInst = inst(0, 0, 12, 12, 1);
-    glyphInst[12] = 10; glyphInst[13] = 2052; glyphInst[14] = 12; glyphInst[15] = 12;
+    glyphInst[12] = 10; glyphInst[13] = 1028; glyphInst[14] = 12; glyphInst[15] = 12;
     const glassInst = liquid(20, 20, 48, 48, -1);
     const frame = new Float64Array(bgInst.length + glyphInst.length + glassInst.length);
     frame.set(bgInst, 0);
@@ -10759,7 +10759,7 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     assert.ok(coreMods[0].code.includes('4096.0'), 'unrelated 4096.0 bit-packing literals preserved in core WGSL');
     env.H.stop();
   }
-  // 2. Non-throwing async error-scope OOM at 4096 -> destroys invalid 4096 tex, retries and settles at 2048
+  // 2. Non-throwing async error-scope OOM at 2048 -> destroys invalid 2048 tex, retries and settles at 1024
   {
     const texSizes = [];
     const destroyedSides = [];
@@ -10776,8 +10776,8 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
         }
       },
       onPopErrorScope: (filter) => {
-        if (filter === 'out-of-memory' && pendingAtlasSide >= 4096) {
-          return { message: 'out of memory allocating 4096 atlas' };
+        if (filter === 'out-of-memory' && pendingAtlasSide >= 2048) {
+          return { message: 'out of memory allocating 2048 atlas' };
         }
         return null;
       },
@@ -10786,12 +10786,12 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     env.H.run('wgpu-atlas-async-oom', () => {}, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     assert.equal(ready.backend, 'webgpu');
-    assert.deepEqual(texSizes, [[4096, 4096, 1], [2048, 2048, 1]]);
-    assert.deepEqual(destroyedSides, [4096], 'OOM-invalidated 4096 texture must be destroyed');
-    assert.equal(env.H.atlasSize(false), 2048);
+    assert.deepEqual(texSizes, [[2048, 2048, 1], [1024, 1024, 1]]);
+    assert.deepEqual(destroyedSides, [2048], 'OOM-invalidated 2048 texture must be destroyed');
+    assert.equal(env.H.atlasSize(false), 1024);
     env.H.stop();
   }
-  // 3. Non-throwing async error-scope OOM on all 5 sides -> destroys all 5 and falls back to WebGL2
+  // 3. Non-throwing async error-scope OOM on all 4 sides -> destroys all 4 and falls back to WebGL2
   {
     const texSizes = [];
     const destroyedSides = [];
@@ -10812,11 +10812,11 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
     env.H.run('wgpu-atlas-async-oom-all', () => {}, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
-    assert.deepEqual(texSizes, [4096, 2048, 1024, 512, 256]);
-    assert.deepEqual(destroyedSides, [4096, 2048, 1024, 512, 256]);
+    assert.deepEqual(texSizes, [2048, 1024, 512, 256]);
+    assert.deepEqual(destroyedSides, [2048, 1024, 512, 256]);
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, 'wgpu-setup-error');
-    assert.equal(env.H.atlasSize(false), 4096);
+    assert.equal(env.H.atlasSize(false), 2048);
     env.H.stop();
   }
   // 4. All atlas sides throw -> WebGPU setup fails cleanly and falls back to WebGL2
@@ -10835,10 +10835,10 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
     env.H.run('wgpu-atlas-all-fail', () => {}, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
-    assert.deepEqual(texSizes, [4096, 2048, 1024, 512, 256]);
+    assert.deepEqual(texSizes, [2048, 1024, 512, 256]);
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, 'wgpu-setup-error');
-    assert.equal(env.H.atlasSize(false), 4096);
+    assert.equal(env.H.atlasSize(false), 2048);
     env.H.stop();
   }
   // 5. Timeout, H.stop(), and device.lost during pending async atlas scope destroy texture & unwind cleanly
@@ -10872,8 +10872,8 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     if (mode === 'stop') env.H.stop();
     if (mode === 'lost') gpu.triggerLost('unknown');
     const ready = await env.H.ready;
-    assert.deepEqual(texSizes, [4096], `${mode}: must not retry past aborted side`);
-    assert.deepEqual(destroyedSides, [4096], `${mode}: pending atlas texture must be destroyed`);
+    assert.deepEqual(texSizes, [2048], `${mode}: must not retry past aborted side`);
+    assert.deepEqual(destroyedSides, [2048], `${mode}: pending atlas texture must be destroyed`);
     if (mode === 'stop') {
       assert.equal(ready.backend, 'none');
       assert.equal(ready.fallbackReason, 'stopped');
@@ -10887,7 +10887,7 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     resolveScopeGate(null);
     if (mode !== 'stop') env.H.stop();
   }
-  // 6. Post-first-frame same-size WebGPU atlas resize async OOM (2048: 1 -> 2 -> 4 pages = 64 MiB)
+  // 6. Post-first-frame same-size WebGPU atlas resize async OOM (1024: 1 -> 2 -> 4 pages)
   //    keeps old 2-page texture alive until scope settles, then cleanly falls back to WebGL2 with zero leaked textures.
   for (const mode of ['oom', 'timeout', 'stop']) {
     const texLog = [];
@@ -10908,9 +10908,9 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
         }
       },
       onPopErrorScope: (filter) => {
-        if (pendingTex === '4096x1' && filter === 'out-of-memory') return { message: 'oom 4096x1' };
-        if (pendingTex === '2048x4') {
-          if (mode === 'oom') return filter === 'out-of-memory' ? { message: 'oom 2048x4' } : null;
+        if (pendingTex === '2048x1' && filter === 'out-of-memory') return { message: 'oom 2048x1' };
+        if (pendingTex === '1024x4') {
+          if (mode === 'oom') return filter === 'out-of-memory' ? { message: 'oom 1024x4' } : null;
           return resizeGate;
         }
         return null;
@@ -10925,23 +10925,23 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     env.H.run('wgpu-atlas-resize-' + mode, () => {}, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     assert.equal(ready.backend, 'webgpu');
-    assert.equal(env.H.atlasSize(false), 2048);
+    assert.equal(env.H.atlasSize(false), 1024);
     // Validate first frame at 256x256
     env.H.present(inst(0, 0, 16, 16, 0), 1, 256, 256, 1);
     await flushMicrotasks(12);
-    // Grow 1 -> 2 pages succeeds and retires 2048x1 only after scope settles
+    // Grow 1 -> 2 pages succeeds and retires 1024x1 only after scope settles
     assert.equal(env.H.atlasPages(false, 2), true);
-    assert.deepEqual(destroyed, ['4096x1'], `${mode}: 2048x1 must not be destroyed before 2048x2 scope settles`);
+    assert.deepEqual(destroyed, ['2048x1'], `${mode}: 1024x1 must not be destroyed before 1024x2 scope settles`);
     await flushMicrotasks(12);
-    assert.deepEqual(destroyed, ['4096x1', '2048x1']);
-    // Grow 2 -> 4 pages (64 MiB) triggers async scope failure / timeout / stop
+    assert.deepEqual(destroyed, ['2048x1', '1024x1']);
+    // Grow 2 -> 4 pages triggers async scope failure / timeout / stop
     assert.equal(env.H.atlasPages(false, 4), true);
-    assert.deepEqual(destroyed, ['4096x1', '2048x1'], `${mode}: old 2048x2 must stay alive while 2048x4 scope is pending`);
+    assert.deepEqual(destroyed, ['2048x1', '1024x1'], `${mode}: old 1024x2 must stay alive while 1024x4 scope is pending`);
     if (mode === 'stop') {
       env.H.stop();
       resolveResizeGate(null);
       await flushMicrotasks(12);
-      assert.ok(destroyed.includes('2048x2') && destroyed.includes('2048x4'), 'stop destroys both old and pending atlas textures');
+      assert.ok(destroyed.includes('1024x2') && destroyed.includes('1024x4'), 'stop destroys both old and pending atlas textures');
       assert.equal(env.H.stopped(), true);
       assert.equal(env.H.backendInfo().fallbackReason, null, 'stop must not trigger WebGL2 fallback');
       continue;
@@ -10951,8 +10951,8 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     } else {
       await flushMicrotasks(16);
     }
-    assert.deepEqual(texLog, ['4096x1', '2048x1', '2048x2', '2048x4']);
-    assert.ok(destroyed.includes('2048x2') && destroyed.includes('2048x4'), `${mode}: both old 2048x2 and failed 2048x4 destroyed`);
+    assert.deepEqual(texLog, ['2048x1', '1024x1', '1024x2', '1024x4']);
+    assert.ok(destroyed.includes('1024x2') && destroyed.includes('1024x4'), `${mode}: both old 1024x2 and failed 1024x4 destroyed`);
     assert.equal(env.H.backendInfo().backend, 'webgl2', `${mode}: falls back to WebGL2`);
     assert.equal(env.H.backendInfo().fallbackReason, mode === 'timeout' ? 'wgpu-atlas-resize-timeout' : 'wgpu-atlas-resize-error');
     assert.equal(env.H.atlasPagesNow(false), 1, `${mode}: atlas pages reset to 1 on fallback`);
@@ -10991,15 +10991,97 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     const ready = await env.H.ready;
     assert.equal(ready.backend, 'webgpu');
     assert.equal(env.H.atlasPagesNow(false), 1);
-    assert.deepEqual(texSizes, [[4096, 4096, 1]], 'no unvalidated 2-page atlas allocated');
+    assert.deepEqual(texSizes, [[2048, 2048, 1]], 'no unvalidated 2-page atlas allocated');
     assert.deepEqual(destroyedSides, [], 'validated initial atlas not leaked or replaced');
+    env.H.stop();
+  }
+  // 8. Narrow mobile viewport WebGPU starts directly at 1024x1024 (4 MiB/page) and expands pages on demand
+  {
+    const texSizes = [];
+    const gpu = makeMockGpu({
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          texSizes.push(Array.from(desc.size));
+          return { createView: () => ({}), destroy() {} };
+        }
+      },
+    });
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      windowExtra: { innerWidth: 412, innerHeight: 915 },
+    });
+    env.H.run('wgpu-atlas-narrow-mobile', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.deepEqual(texSizes, [[1024, 1024, 1]]);
+    assert.equal(env.H.atlasSize(false), 1024);
+    assert.equal(env.H.atlasPagesMost(false), 32);
+    assert.equal(env.H.atlasPages(false, 2), true);
+    assert.deepEqual(texSizes, [[1024, 1024, 1], [1024, 1024, 2]]);
+    env.H.stop();
+  }
+  // 9. WebGPU bitmap decode zeros temporary readback canvas and imageFree releases GPU + CPU pixel budget cleanly
+  {
+    const scratchCanvases = [];
+    let destroyedImageTex = 0;
+    const gpu = makeMockGpu({
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size[0] === 2048 && desc.size[1] === 2048 && desc.size[2] === 1 && desc.mipLevelCount > 1) {
+          return { createView: () => ({}), destroy() { destroyedImageTex++; } };
+        }
+      },
+    });
+    const FakeOffscreen = class {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+        this.ctxOpts = null;
+        scratchCanvases.push(this);
+      }
+      getContext(kind, opts) {
+        this.ctxOpts = opts || null;
+        return {
+          drawImage() {},
+          getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        };
+      }
+    };
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      windowExtra: {
+        OffscreenCanvas: FakeOffscreen,
+        createImageBitmap: async () => ({ width: 2048, height: 2048, close() {} }),
+      },
+    });
+    env.H.run('wgpu-image-free-budget-cycle', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    // 6 sequential 2048x2048 (16 MiB each = 96 MiB cumulative > 64 MiB CPU_IMAGE_PIXELS_BUDGET)
+    // freed after each decode must stay on WebGPU, destroy every GPU texture, and zero every scratch canvas.
+    for (let i = 0; i < 6; i++) {
+      const id = env.H.imageLoadBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, i]), 0);
+      await flushMicrotasks(12);
+      const info = new Float64Array(4);
+      assert.equal(env.H.imageInfo(id, info), 1, `image ${i} decoded on WebGPU`);
+      env.H.imageFree(id);
+    }
+    assert.equal(env.H.backendInfo().backend, 'webgpu', 'freeing images reclaims cpuImagePixelsBytes without WebGL2 fallback');
+    assert.equal(destroyedImageTex, 6, 'all 6 decoded GPU textures destroyed');
+    assert.equal(scratchCanvases.length, 6, 'extractPremulBitmapPixels ran 6 times');
+    for (const c of scratchCanvases) {
+      assert.equal(c.width, 0, 'scratch canvas width zeroed in finally');
+      assert.equal(c.height, 0, 'scratch canvas height zeroed in finally');
+      assert.equal(c.ctxOpts && c.ctxOpts.willReadFrequently, true, 'scratch 2d context uses willReadFrequently');
+    }
     env.H.stop();
   }
 });
 
 test('WebGL2 multi-window contextRestored and atlasAgain keep popup atlas size matched to main', async () => {
   const events = [];
-  let mainFail4096 = false;
+  let mainFail2048 = false;
   let mainFailAll = false;
   const env = createEnv({
     search: '?INVAR_WEB_BACKEND=webgl2',
@@ -11026,7 +11108,7 @@ test('WebGL2 multi-window contextRestored and atlasAgain keep popup atlas size m
         const origTex = ctx.texStorage3D.bind(ctx);
         ctx.texStorage3D = (target, levels, fmt, w, h, d) => {
           events.push([label, w, h, d]);
-          if (label === 'main' && (mainFailAll || (mainFail4096 && w >= 4096))) {
+          if (label === 'main' && (mainFailAll || (mainFail2048 && w >= 2048))) {
             errs.push(ctx.OUT_OF_MEMORY || 0x0505);
           }
           return origTex(target, levels, fmt, w, h, d);
@@ -11084,42 +11166,42 @@ test('WebGL2 multi-window contextRestored and atlasAgain keep popup atlas size m
   assert.ok(popupWid > 0);
   while (env.rafs.length > 0) env.rafs.shift()(16);
 
-  // 1. On contextRestored, main fails 4096 -> settles at 2048 BEFORE popup rebuilds at 2048.
+  // 1. On contextRestored, main fails 2048 -> settles at 1024 BEFORE popup rebuilds at 1024.
   events.length = 0;
-  mainFail4096 = true;
+  mainFail2048 = true;
   for (const fn of (canvasListeners.get('webglcontextlost') || [])) fn({ preventDefault() {} });
   for (const fn of (canvasListeners.get('webglcontextrestored') || [])) fn({});
   assert.deepEqual(events, [
-    ['main', 4096, 4096, 1],
     ['main', 2048, 2048, 1],
-    ['popup', 2048, 2048, 1],
+    ['main', 1024, 1024, 1],
+    ['popup', 1024, 1024, 1],
   ]);
-  assert.equal(env.H.atlasSize(false), 2048);
+  assert.equal(env.H.atlasSize(false), 1024);
 
-  // 2. If main fails ALL sides on contextRestored while popup stays at 2048, then atlasAgain recovers main at 1024,
-  //    popup must also be rebuilt at 1024.
+  // 2. If main fails ALL sides on contextRestored while popup stays at 1024, then atlasAgain recovers main at 512,
+  //    popup must also be rebuilt at 512.
   events.length = 0;
   timers.length = 0;
   mainFailAll = true;
   for (const fn of (canvasListeners.get('webglcontextlost') || [])) fn({ preventDefault() {} });
   for (const fn of (canvasListeners.get('webglcontextrestored') || [])) fn({});
   assert.deepEqual(events.map((e) => e[0] + ':' + e[1]), [
-    'main:2048', 'main:1024', 'main:512', 'main:256', 'popup:2048',
+    'main:1024', 'main:512', 'main:256', 'popup:1024',
   ]);
   assert.equal(env.H._debugAtlasTex(0), null);
   assert.ok(timers.length >= 1, 'atlasWatch armed');
 
   events.length = 0;
   mainFailAll = false;
-  mainFail4096 = false;
-  mainMax2d = 1024;
+  mainFail2048 = false;
+  mainMax2d = 512;
   now += 1000;
   timers.shift()();
   assert.deepEqual(events, [
-    ['main', 1024, 1024, 1],
-    ['popup', 1024, 1024, 1],
+    ['main', 512, 512, 1],
+    ['popup', 512, 512, 1],
   ]);
-  assert.equal(env.H.atlasSize(false), 1024);
+  assert.equal(env.H.atlasSize(false), 512);
   assert.ok(env.H._debugAtlasTex(0) !== null);
   assert.ok(env.H._debugAtlasTex(popupWid) !== null);
   env.H.stop();
@@ -12355,6 +12437,181 @@ test('Same-timestamp VideoDecoder re-submission across GPU reset keeps FIFO epoc
   assert.equal(sB.uploadedGen, sB.shownGen);
   assert.equal(glErr, 0);
   assert.equal(glGetErrorCalls, getErrBeforeB, 'newest post-reset same-ts frame uses zero-getError hot path');
+
+  env.H.stop();
+});
+
+test('clipboard bytesToPngBlob closes bitmap before async encode and zeroes canvas on sync throw or async reject', async () => {
+  const events = [];
+  const canvases = [];
+  let failMode = 'none'; // 'none' | 'sync-draw' | 'sync-convert' | 'async-reject'
+
+  class FakeOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+      canvases.push(this);
+    }
+    getContext(kind) {
+      if (kind !== '2d') return null;
+      return {
+        drawImage() {
+          events.push('draw');
+          if (failMode === 'sync-draw') throw new Error('sync draw failure');
+        },
+      };
+    }
+    convertToBlob() {
+      events.push('convert-start');
+      if (failMode === 'sync-convert') throw new Error('sync convert failure');
+      if (failMode === 'async-reject') return Promise.reject(new Error('async convert failure'));
+      return Promise.resolve(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }));
+    }
+  }
+
+  let writtenBlobPromise = null;
+  const env = createEnv({
+    navigatorExtra: {
+      clipboard: {
+        async write(items) {
+          await items[0].items['image/png'];
+        },
+      },
+    },
+    windowExtra: {
+      OffscreenCanvas: FakeOffscreenCanvas,
+      ClipboardItem: class FakeClipboardItem {
+        constructor(items) {
+          this.items = items;
+          writtenBlobPromise = items['image/png'];
+        }
+      },
+      createImageBitmap: async () => ({
+        width: 64,
+        height: 48,
+        close() { events.push('bmp-close'); },
+      }),
+    },
+  });
+
+  // Non-PNG bytes trigger bytesToPngBlob bitmap + OffscreenCanvas path.
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+
+  // 1. Success path: bmp.close() runs BEFORE convertToBlob(), and canvas is zeroed afterward.
+  failMode = 'none';
+  events.length = 0;
+  canvases.length = 0;
+  const ok1 = await env.H.clipboardImageThen(jpegBytes);
+  assert.equal(ok1, true, 'clipboardImageThen succeeds on valid OffscreenCanvas path');
+  assert.deepEqual(events, ['draw', 'bmp-close', 'convert-start'], 'bitmap closed immediately after drawImage before async encode');
+  assert.equal(canvases.length, 1);
+  assert.equal(canvases[0].width, 0, 'OffscreenCanvas width zeroed after encode');
+  assert.equal(canvases[0].height, 0, 'OffscreenCanvas height zeroed after encode');
+
+  // 2. Synchronous throw inside drawImage still closes bitmap and zeroes canvas.
+  failMode = 'sync-draw';
+  events.length = 0;
+  canvases.length = 0;
+  const ok2 = await env.H.clipboardImageThen(jpegBytes);
+  assert.equal(ok2, false, 'clipboardImageThen resolves false on sync draw throw');
+  assert.deepEqual(events, ['draw', 'bmp-close']);
+  assert.equal(canvases.length, 1);
+  assert.equal(canvases[0].width, 0, 'canvas width zeroed on sync draw throw');
+  assert.equal(canvases[0].height, 0, 'canvas height zeroed on sync draw throw');
+
+  // 3. Synchronous throw inside convertToBlob still zeroes canvas (bitmap closed once).
+  failMode = 'sync-convert';
+  events.length = 0;
+  canvases.length = 0;
+  const ok3 = await env.H.clipboardImageThen(jpegBytes);
+  assert.equal(ok3, false, 'clipboardImageThen resolves false on sync convertToBlob throw');
+  assert.deepEqual(events, ['draw', 'bmp-close', 'convert-start']);
+  assert.equal(canvases.length, 1);
+  assert.equal(canvases[0].width, 0, 'canvas width zeroed on sync convertToBlob throw');
+  assert.equal(canvases[0].height, 0, 'canvas height zeroed on sync convertToBlob throw');
+
+  // 4. Async rejection from convertToBlob still zeroes canvas.
+  failMode = 'async-reject';
+  events.length = 0;
+  canvases.length = 0;
+  const ok4 = await env.H.clipboardImageThen(jpegBytes);
+  assert.equal(ok4, false, 'clipboardImageThen resolves false on async convertToBlob rejection');
+  assert.deepEqual(events, ['draw', 'bmp-close', 'convert-start']);
+  assert.equal(canvases.length, 1);
+  assert.equal(canvases[0].width, 0, 'canvas width zeroed on async convertToBlob rejection');
+  assert.equal(canvases[0].height, 0, 'canvas height zeroed on async convertToBlob rejection');
+  assert.ok(writtenBlobPromise !== null);
+
+  env.H.stop();
+});
+
+test('clipboard paste asPng closes bitmap before toBlob and zeroes DOM canvas on both success and throw', async () => {
+  const events = [];
+  const tempCanvases = [];
+  let failDraw = false;
+
+  const fakeJpegBlob = {
+    type: 'image/jpeg',
+    size: 16,
+    async arrayBuffer() { return new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer; },
+  };
+  const env = createEnv({
+    navigatorExtra: {
+      clipboard: {
+        async read() {
+          return [{ types: ['image/jpeg'], async getType() { return fakeJpegBlob; } }];
+        },
+      },
+    },
+    on2dContext(c) {
+      tempCanvases.push(c);
+      c.toBlob = (cb) => {
+        events.push('toBlob');
+        cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' }));
+      };
+      return {
+        drawImage() {
+          events.push('draw');
+          if (failDraw) throw new Error('asPng draw failure');
+        },
+      };
+    },
+    windowExtra: {
+      createImageBitmap: async () => ({
+        width: 32,
+        height: 24,
+        close() { events.push('bmp-close'); },
+      }),
+    },
+  });
+
+  // 1. Success path: bmp closed before toBlob, canvas zeroed before clipRead finishes.
+  failDraw = false;
+  events.length = 0;
+  tempCanvases.length = 0;
+  const id1 = env.H.clipRead();
+  await flushMicrotasks(20);
+  assert.equal(env.H.clipState(id1), 1, 'clipRead finished');
+  assert.equal(env.H.clipPicture(id1), 1, 'asPng succeeded');
+  assert.deepEqual(events, ['draw', 'bmp-close', 'toBlob'], 'asPng closes bitmap before toBlob');
+  assert.equal(tempCanvases.length, 1);
+  assert.equal(tempCanvases[0].width, 0, 'asPng zeroes DOM canvas width on success');
+  assert.equal(tempCanvases[0].height, 0, 'asPng zeroes DOM canvas height on success');
+  env.H.clipEnd(id1);
+
+  // 2. Sync draw failure still closes bitmap once and zeroes DOM canvas.
+  failDraw = true;
+  events.length = 0;
+  tempCanvases.length = 0;
+  const id2 = env.H.clipRead();
+  await flushMicrotasks(20);
+  assert.equal(env.H.clipState(id2), 1, 'clipRead finished on throw');
+  assert.equal(env.H.clipPicture(id2), 3, 'asPng draw throw surfaces failure cleanly');
+  assert.deepEqual(events, ['draw', 'bmp-close'], 'bitmap closed once on sync draw throw');
+  assert.equal(tempCanvases.length, 1);
+  assert.equal(tempCanvases[0].width, 0, 'asPng zeroes DOM canvas width on throw');
+  assert.equal(tempCanvases[0].height, 0, 'asPng zeroes DOM canvas height on throw');
+  env.H.clipEnd(id2);
 
   env.H.stop();
 });

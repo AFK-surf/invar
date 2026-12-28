@@ -1060,3 +1060,67 @@ test "reset_globals clears idle prewarm upload queue and cursor" {
   debug_assert(idle_prewarm_upload_scales.is_empty(), "reset_globals clears upload scales")
   debug_assert(idle_prewarm_upload_cursor.v == 0, "reset_globals resets upload cursor")
 }
+
+///|
+test "mobile 1024x1024 atlas idle prewarm warms glyphs across small pages up to pixel-area watermark" {
+  for per_row in [10, 16, 21] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        scroll_box(root, fn(col : view::View) {
+          for r in 0..<60 {
+            col.box(fn(b : view::View) {
+              let s = StringBuilder::new()
+              for k in 0..<per_row {
+                s.write_char((0x4E00 + r * per_row + k).unsafe_to_char())
+              }
+              b.height(42.0).shrink(0.0).words(s.to_string(), look=view::WordsLook::of(17.0, wrap=false)) |> ignore
+            })
+          }
+        })
+      },
+      w=390.0,
+      h=844.0,
+      scale=3.0,
+      platform=4,
+      before=fn() {
+        let hh = hostapi::host()
+        hh.atlas_size = fn(colour) { if colour { 0 } else { 1024 } }
+        let prev = hh.glyph
+        hh.glyph = fn(key, out) {
+          prev(key, out)
+          out[2] = 16.2
+          out[3] = 16.2
+        }
+      },
+    )
+    let asked : Array[Int] = []
+    fake_ahead.v = Some(asked)
+    t.atlas_pages_most(32)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let a = collections::opt_unwrap(text_cache.atlas)
+    let shown = text_cache.glyphs.length()
+    debug_assert(
+      !idle_prewarm_atlas_over_watermark(),
+      "1024^2 \{per_row}/row must stay below pixel-area watermark (pages=\{a.pages()}, used=\{a.used_pixel_area()})",
+    )
+    let _ = ui_idle_prewarm_step(6)
+    let queued = idle_prewarm_upload_keys.length()
+    debug_assert(queued > 0, "1024^2 \{per_row}/row must queue offscreen glyphs")
+    let mut s = 7
+    while s <= 14 && ui_idle_prewarm_step(s) == 1 {
+      s = s + 1
+    }
+    let warmed = text_cache.glyphs.length() - shown
+    debug_assert(
+      warmed > 0,
+      "1024^2 \{per_row}/row must upload offscreen glyphs across small pages (warmed=\{warmed}, pages=\{a.pages()})",
+    )
+    debug_assert(
+      a.pages() > 1 && a.pages() <= 4,
+      "1024^2 \{per_row}/row idle prewarm must span multiple 1024^2 pages without exceeding 4-page pixel-area cap (pages=\{a.pages()})",
+    )
+    fake_ahead.v = Option::None
+    t.dispose()
+  }
+}
