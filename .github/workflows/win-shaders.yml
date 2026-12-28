@@ -16,6 +16,7 @@ permissions:
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "15"
+  PION_SHA: 5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50
 
 jobs:
   win-gate:
@@ -1158,11 +1159,11 @@ jobs:
     if: needs.win-gate.outputs.embed == 'true'
     runs-on: windows-2022
     timeout-minutes: 3
+    outputs:
+      cas_owed: ${{ github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.embed-cas-save.outcome != 'success' }}
     permissions:
       contents: read
       actions: write # Prune older main caches
-    env:
-      PION_SHA: 5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50
     steps:
       - name: Record job start & disable Defender real-time scan
         shell: pwsh
@@ -2620,18 +2621,18 @@ jobs:
           key: ${{ steps.win-cstub-env.outputs.cstub_key }}
 
       - name: Check CAS save budget
-        # The save below is optional: a trimmed Windows CAS is ~39 MB (~5-10s upload), and timeout-minutes: 1 +
-        # continue-on-error: true bound any stall. Save whenever at least 30s remain before the 170s mark (elapsed <= 140s)
-        # so a cold/partial run (~111s) still refreshes main's cache instead of starving subsequent runs.
+        # The save below is optional: a trimmed Windows CAS is ~57 MB (~5s upload), and timeout-minutes: 1 +
+        # continue-on-error: true bound any stall. Save whenever at least 15s remain before the 170s mark (elapsed <= 155s)
+        # so a cold/partial run (~147s) still refreshes main's cache instead of starving subsequent runs.
         id: embed-cas-budget
         if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
         shell: bash
         run: |
           rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
-          if [ "$rem" -ge 30 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
+          if [ "$rem" -ge 15 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 30s) or CAS empty"
+            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 15s) or CAS empty"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -2820,4 +2821,461 @@ jobs:
           Write-Host "Job win-embed-smoke duration: ${elapsed}s"
           if ($elapsed -gt 60) {
             Write-Host "::warning title=CI duration > 60s::win-embed-smoke took ${elapsed}s (target <= 60s, hard timeout 180s)"
+          }
+
+  win-embed-cas-seed:
+    # Saves main's Windows embed Pion CAS when win-embed-smoke could not (cas_owed or cancelled).
+    # A cold main run (e.g. after a PION_SHA bump) can reach its CAS save past the budget on every
+    # push, restoring the same stale CAS and skipping the save again. Compile only the four Pion
+    # targets (no E2E) and save under the exact same key so subsequent runs start warm.
+    needs: [win-gate, win-embed-smoke]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.win-embed-smoke.outputs.cas_owed == 'true' || needs.win-embed-smoke.result == 'cancelled') }}
+    runs-on: windows-2022
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
+    steps:
+      - name: Record job start & disable Defender real-time scan
+        shell: pwsh
+        run: |
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $ns = 'root/Microsoft/Windows/Defender'
+          $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+          $setVia = 'cim'
+          try {
+            $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+            if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+          } catch {
+            Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+            $setVia = 'cmdlet'
+            try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          }
+          $setMs = $tSet.ElapsedMilliseconds
+          $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+          $statVia = 'cim'
+          $rtp = try {
+            $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+            if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+            if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch {
+            Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+            $statVia = 'cmdlet'
+            try {
+              $st = Get-MpComputerStatus -ErrorAction Stop
+              if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+              if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+            } catch {
+              $statVia = 'failed'
+              "unknown ($($_.Exception.Message))"
+            }
+          }
+          $statMs = $tStat.ElapsedMilliseconds
+          $excluded = 0
+          $addMs = 0
+          $addVia = 'skipped'
+          if ($rtp -ne 'disabled') {
+            $paths = [string[]]@(@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+              $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+              'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ })
+            $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+            $addVia = 'cim'
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+              $excluded = $paths.Count
+            } catch {
+              Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+              $addVia = 'cmdlet'
+              try {
+                Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+                $excluded = $paths.Count
+              } catch {
+                $addVia = 'failed'
+                Write-Host "Defender exclusions failed: $($_.Exception.Message)"
+              }
+            }
+            $addMs = $tAdd.ElapsedMilliseconds
+          }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
+
+      - name: Checkout invar (sparse)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/android/
+            !/website/
+            !/docs/
+            !/scripts/
+            !/examples/
+            !/packages/
+            /scripts/ci-prune-caches.sh
+            /scripts/ci-prune-caches.py
+            /scripts/ci-trim-cas.py
+            /scripts/ci-win-*
+            /scripts/web_fail_stop_probe/pion.lock
+            /examples/embed_host/**
+            /examples/backdrop_probe/**
+            /packages/**/pion.toml
+            /packages/host/native/**
+            !/packages/host/native/webview2/**
+            !/packages/host/native/apple.h
+            !/packages/host/native/linux.h
+            !/packages/host/native/android/**
+            !/packages/host/native/apple_*
+            !/packages/host/native/mac_*
+            !/packages/host/native/ios_*
+            !/packages/host/native/linux_*
+            !/packages/host/native/android_*
+            !/packages/host/native/gles_*
+            !/packages/host/native/audio_session_plan.h
+            !/packages/host/native/avc.h
+            !/packages/host/native/egl_age.h
+            !/packages/host/native/frame_mail.h
+            !/packages/host/native/gpu_tier.h
+            !/packages/host/native/groups_test.c
+            !/packages/host/native/layer_op_queue.h
+            !/packages/host/native/present_settle.h
+            !/packages/host/native/scroll_phase.h
+            /packages/host/compat/**
+            /packages/host/tools/fetch-webview2.sh
+            /packages/host/remote/fetch_gpu_native.sh
+            /packages/host/remote/iv_d3d11.cpp
+            /packages/host/remote/iv_g3d_late.h
+            /packages/host/remote/iv_host.c
+            /packages/host/remote/iv_host.h
+            /packages/host/remote/iv_gpu.h
+            /packages/host/remote/iv_layout.h
+            /packages/host/wire/iv_wire.c
+            /packages/host/wire/iv_wire.h
+            /packages/host/tests/win_import_fixture.cpp
+            /packages/host/tests/win_import_fixture.h
+            /packages/hostapi/native/**
+            /packages/host_remote/native/iv_remote.h
+            /packages/host_remote/native/remote_common.*
+            /packages/host_remote/native/remote_ops.*
+            /packages/host_remote/native/remote_win.cpp
+            /packages/host_remote/native/iv_ax.*
+            /packages/host_remote/tests/guest/pion.lock
+            /packages/host_web/pion.lock
+            /packages/lg_web/pion.lock
+            /packages/updater_sys/native/updater_sys.h
+            /packages/updater_sys/native/updater_sys.c
+            /packages/updater_sys/native/updater_sys_win.c
+            /website/app/pion.lock
+            /packages/causal/**/*.pion
+            /packages/codec/**/*.pion
+            /packages/collections/**/*.pion
+            /packages/color/**/*.pion
+            /packages/damage/**/*.pion
+            /packages/flex/**/*.pion
+            /packages/halt/**/*.pion
+            /packages/headless/**/*.pion
+            /packages/headless_core/**/*.pion
+            /packages/host/**/*.pion
+            /packages/host_gpu3d/**/*.pion
+            /packages/host_remote/**/*.pion
+            /packages/hostapi/**/*.pion
+            /packages/icons/**/*.pion
+            /packages/lg/**/*.pion
+            /packages/motion/**/*.pion
+            /packages/paint/**/*.pion
+            /packages/pixels/**/*.pion
+            /packages/redacted/**/*.pion
+            /packages/shader_source/**/*.pion
+            /packages/signals/**/*.pion
+            /packages/skia/**/*.pion
+            /packages/text/**/*.pion
+            /packages/ui/**/*.pion
+            /packages/ui_context/**/*.pion
+            /packages/ui_effect/**/*.pion
+            /packages/updater_cli/**/*.pion
+            /packages/updater_sys/**/*.pion
+            /packages/view/**/*.pion
+            !/packages/**/*_test.pion
+            !/packages/**/*_wbtest.pion
+            /packages/host_remote/src/remote_test.pion
+            /packages/host_remote/src/unsupported_test.pion
+
+      - name: Read gpu commit from pion.lock
+        id: checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          GPU_REV=$(awk '
+            /^\[\[package\]\]/ { in_gpu = 0; next }
+            /^name = "gpu"$/ { in_gpu = 1; next }
+            in_gpu && /^rev = "/ { gsub(/^rev = "|"$/, ""); print; exit }
+          ' pion.lock)
+          if ! [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not extract 40-char gpu commit SHA from pion.lock (got: '$GPU_REV')"
+            exit 1
+          fi
+          echo "gpu_rev=$GPU_REV" >> "$GITHUB_OUTPUT"
+
+      - name: Restore bootstrapped Windows pionc toolchain and runtime
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .pion/out/pionc_win_s3.exe
+            .pion/out/qbe.exe
+            .pion/runtime
+            .pion/std
+          key: invar-pion-windows-x64-rt-v2-${{ env.PION_SHA }}
+
+      - name: Try official prebuilt Windows pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $tmp = Join-Path $env:RUNNER_TEMP 'pion-prebuilt'
+          $hit = 'false'
+          try {
+            $sha = $env:PION_SHA.ToLowerInvariant()
+            if ($sha -notmatch '^[0-9a-f]{40}$') { throw "invalid PION_SHA '$sha'" }
+            $name = "pion-$sha-windows-x86_64.zip"
+            $base = "https://github.com/AFK-surf/pion/releases/download/ci-toolchains-$($sha[0])/$name"
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            Invoke-WebRequest -Uri "$base.sha256" -OutFile "$tmp/zip.sha256" -TimeoutSec 10 -MaximumRetryCount 1 -RetryIntervalSec 1
+            $want = ((Get-Content -Raw "$tmp/zip.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
+            if ($want -notmatch '^[0-9a-f]{64}$') { throw 'malformed .sha256 file' }
+            Invoke-WebRequest -Uri $base -OutFile "$tmp/$name" -TimeoutSec 30 -MaximumRetryCount 1 -RetryIntervalSec 1
+            $got = (Get-FileHash -Algorithm SHA256 "$tmp/$name").Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "SHA-256 mismatch (want=$want, got=$got)" }
+            Expand-Archive -Path "$tmp/$name" -DestinationPath "$tmp/unpack" -Force
+            $root = Get-ChildItem -Directory "$tmp/unpack" | Where-Object { Test-Path (Join-Path $_.FullName 'bin/pionc.exe') } | Select-Object -First 1
+            if (-not $root) { throw 'bin/pionc.exe not found in zip' }
+            $r = $root.FullName
+            New-Item -ItemType Directory -Force -Path .pion/out, .pion/runtime | Out-Null
+            Copy-Item -Force "$r/bin/pionc.exe" .pion/out/pionc_win_s3.exe
+            Copy-Item -Force "$r/bin/qbe.exe" .pion/out/qbe.exe
+            Copy-Item -Recurse -Force "$r/share/pion/runtime/*" .pion/runtime/
+            if (Test-Path .pion/std) { Remove-Item -Recurse -Force .pion/std }
+            Copy-Item -Recurse -Force "$r/share/pion/std" .pion/std
+            foreach ($f in '.pion/out/pionc_win_s3.exe', '.pion/out/qbe.exe', '.pion/runtime/pion_rt.c', '.pion/std/json/pion.toml') {
+              if (-not (Test-Path $f -PathType Leaf)) { throw "missing $f" }
+            }
+            & .pion/out/pionc_win_s3.exe --version
+            if ($LASTEXITCODE -ne 0) { throw "pionc_win_s3.exe --version exited $LASTEXITCODE" }
+            $hit = 'true'
+          } catch {
+            Write-Host "pion-prebuilt: $($_.Exception.Message)"
+            Remove-Item -Recurse -Force .pion/out, .pion/runtime, .pion/std -ErrorAction SilentlyContinue
+          } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
+          "hit=$hit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "pion-prebuilt $([int]$sw.Elapsed.TotalSeconds)s hit=$hit"
+          if ($hit -ne 'true') { throw 'Windows pionc toolchain missing (cache miss and prebuilt fetch failed)' }
+
+      - name: Restore WebView2 SDK and gpu native sources cache
+        id: sources-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            packages/host/native/webview2
+            build_win_embed/gpu_native
+          key: invar-win-embed-sources-v1-${{ hashFiles('packages/host/tools/fetch-webview2.sh') }}-${{ steps.checkout.outputs.gpu_rev }}
+
+      - name: Fetch WebView2 SDK header and gpu native sources
+        id: sources-fetch
+        if: steps.sources-cache.outputs.cache-hit != 'true'
+        env:
+          GPU_REV: ${{ steps.checkout.outputs.gpu_rev }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packages/host/remote/fetch_gpu_native.sh "$GPU_REV" build_win_embed/gpu_native pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c &
+          gpu=$!
+          env -u GH_TOKEN sh packages/host/tools/fetch-webview2.sh
+          wait "$gpu"
+
+      - name: Compute MSVC vcvars cache key
+        id: vcvars-key
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py key || exit /b 0
+
+      - name: Restore MSVC vcvars env cache
+        id: vcvars-cache
+        if: steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
+
+      - name: Apply MSVC vcvars env cache
+        id: vcvars-apply
+        if: steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py apply || exit /b 0
+
+      - name: Setup MSVC Developer Environment
+        if: (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Restore Windows Pion CAS cache
+        id: embed-cas
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: invar-win-embed-cas-v2-${{ env.PION_SHA }}-${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'packages/causal/**/*.pion', 'packages/codec/**/*.pion', 'packages/collections/**/*.pion', 'packages/color/**/*.pion', 'packages/damage/**/*.pion', 'packages/flex/**/*.pion', 'packages/halt/**/*.pion', 'packages/headless/**/*.pion', 'packages/headless_core/**/*.pion', 'packages/host/**/*.pion', 'packages/host_gpu3d/**/*.pion', 'packages/host_remote/**/*.pion', 'packages/hostapi/**/*.pion', 'packages/icons/**/*.pion', 'packages/lg/**/*.pion', 'packages/motion/**/*.pion', 'packages/paint/**/*.pion', 'packages/pixels/**/*.pion', 'packages/redacted/**/*.pion', 'packages/shader_source/**/*.pion', 'packages/signals/**/*.pion', 'packages/skia/**/*.pion', 'packages/text/**/*.pion', 'packages/ui/**/*.pion', 'packages/ui_context/**/*.pion', 'packages/ui_effect/**/*.pion', 'packages/updater_cli/**/*.pion', 'packages/updater_sys/**/*.pion', 'packages/view/**/*.pion', '!packages/**/*_test.pion', '!packages/**/*_wbtest.pion', '!packages/damage/parity/**', '!packages/host_remote/tests/**', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple.h', '!packages/host/native/linux.h', '!packages/host/native/android/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', '!packages/host/native/audio_session_plan.h', '!packages/host/native/avc.h', '!packages/host/native/egl_age.h', '!packages/host/native/frame_mail.h', '!packages/host/native/gpu_tier.h', '!packages/host/native/groups_test.c', '!packages/host/native/layer_op_queue.h', '!packages/host/native/present_settle.h', '!packages/host/native/scroll_phase.h', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'packages/host/remote/iv_host.c', 'packages/host/remote/iv_host.h', 'packages/host/remote/iv_gpu.h', 'packages/host/remote/iv_layout.h', 'packages/host/wire/iv_wire.c', 'packages/host/wire/iv_wire.h', 'packages/host_remote/native/iv_remote.h', 'packages/host_remote/native/remote_common.*', 'packages/host_remote/native/remote_ops.*', 'packages/host_remote/native/remote_win.cpp', 'examples/embed_host/guest/**', 'examples/embed_host/remote_guest/**', 'examples/backdrop_probe/**') }}
+          restore-keys: |
+            invar-win-embed-cas-v2-${{ env.PION_SHA }}-
+            invar-win-embed-cas-v2-
+
+      - name: Check restored CAS for native objects
+        id: cstub-probe
+        if: steps.embed-cas.outputs.cache-hit != 'true'
+        shell: cmd
+        run: if exist "%RUNNER_TEMP%\pion-cas\obj\cstub_*.o" echo present=true>>"%GITHUB_OUTPUT%"
+
+      - name: Compute Windows cstub cache key
+        id: win-cstub-env
+        if: steps.embed-cas.outputs.cache-hit != 'true' && steps.cstub-probe.outputs.present != 'true'
+        shell: pwsh
+        env:
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/embed_host/guest/pion.toml', 'examples/embed_host/remote_guest/pion.toml', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple.h', '!packages/host/native/linux.h', '!packages/host/native/android/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', '!packages/host/native/audio_session_plan.h', '!packages/host/native/avc.h', '!packages/host/native/egl_age.h', '!packages/host/native/frame_mail.h', '!packages/host/native/gpu_tier.h', '!packages/host/native/groups_test.c', '!packages/host/native/layer_op_queue.h', '!packages/host/native/present_settle.h', '!packages/host/native/scroll_phase.h', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/hostapi/native/**', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'packages/host/remote/iv_host.c', 'packages/host/remote/iv_host.h', 'packages/host/remote/iv_gpu.h', 'packages/host/remote/iv_layout.h', 'packages/host/wire/iv_wire.c', 'packages/host/wire/iv_wire.h', 'packages/host_remote/native/iv_remote.h', 'packages/host_remote/native/remote_common.*', 'packages/host_remote/native/remote_ops.*', 'packages/host_remote/native/remote_win.cpp') }}
+        run: |
+          $ccVer = (& 'C:\Program Files\LLVM\bin\clang.exe' --version 2>&1 | Select-Object -First 1)
+          $ccFp = ($ccVer -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          if ($ccFp.Length -gt 36) { $ccFp = $ccFp.Substring(0, 36) }
+          $vcRaw = if ($env:VCToolsVersion) { $env:VCToolsVersion } else { 'unknown' }
+          $sdkRaw = if ($env:WindowsSDKVersion) { $env:WindowsSDKVersion } else { 'unknown' }
+          $vcFp = ($vcRaw -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          $sdkFp = ($sdkRaw -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          $prefix = "invar-win-cstub-v1-$ccFp-vc$vcFp-sdk$sdkFp"
+          "cstub_prefix=$prefix" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cstub_key=$prefix-$($env:CSTUB_HASH)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Restore Windows Pion cstub cache (reuse native C/C++ .o across PION_SHA bumps)
+        id: cstub-cache
+        if: steps.win-cstub-env.outputs.cstub_key != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.win-cstub-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.win-cstub-env.outputs.cstub_prefix }}-
+
+      - name: Build Windows embed Pion targets (seed only)
+        id: seed-build
+        if: steps.embed-cas.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          $env:CC = 'C:\Program Files\LLVM\bin\clang.exe'
+          $env:PION_WIN_ABI = 'msvc'
+          $env:PIONC = "$PWD\.pion\out\pionc_win_s3.exe"
+          $env:PION_QBE = "$PWD\.pion\out\qbe.exe"
+          $env:PION_RT_LIB = ''
+          $env:CPATH = "$PWD\.pion\runtime"
+          if (-not (Test-Path "$env:CPATH\pion_rt.c")) { throw 'Missing pinned runtime' }
+          $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
+          $env:PION_CACHE_MAX_MB = '1024'
+          New-Item -ItemType Directory -Force build_win_embed | Out-Null
+          $targets = @(
+            @{ Name = 'embed_guest.dll'; Args = @('build', '--no-main', '--emit-cdylib', 'build_win_embed\embed_guest.dll', 'examples\embed_host\guest') },
+            @{ Name = 'backdrop_probe.exe'; Args = @('build', 'examples/backdrop_probe', '-o', 'build_win_embed\backdrop_probe.exe') },
+            @{ Name = 'remote_guest.dll'; Args = @('build', '--no-main', '--emit-cdylib', 'build_win_embed\remote_guest.dll', 'examples\embed_host\remote_guest') },
+            @{ Name = 'invar-updater.exe'; Args = @('build', 'packages/updater_cli', '-o', 'build_win_embed\invar-updater.exe') }
+          )
+          $allOk = $true
+          $cutoff = [int64]$env:JOB_START_EPOCH + 135
+          $tAll = [System.Diagnostics.Stopwatch]::StartNew()
+          foreach ($t in $targets) {
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($now -ge $cutoff) {
+              Write-Host "::warning title=Windows CAS seed cutoff::Stopping before $($t.Name) (${now} >= ${cutoff}); skipping exact-key save so the next run retries"
+              $allOk = $false
+              break
+            }
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            & $env:PIONC @($t.Args)
+            $rc = $LASTEXITCODE
+            Write-Host "seed $($t.Name): $($sw.ElapsedMilliseconds)ms exit=$rc"
+            if ($rc -ne 0) {
+              Write-Host "::warning title=Windows CAS seed build failed::$($t.Name) exited $rc; skipping exact-key save"
+              $allOk = $false
+              break
+            }
+          }
+          Write-Host "seed total: $($tAll.ElapsedMilliseconds)ms all_ok=$allOk"
+          "all_ok=$($allOk.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Trim Windows Pion CAS
+        id: trim-cas
+        if: ${{ github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.seed-build.outputs.all_ok == 'true' }}
+        shell: pwsh
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
+          PION_CAS_TRIM_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
+          PION_CAS_TRIM_MAX_MB: 512
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
+          PIONC: ${{ github.workspace }}\.pion\out\pionc_win_s3.exe
+          PION_CACHE_DIR: ${{ runner.temp }}\pion-cas
+        run: python scripts/ci-trim-cas.py
+
+      - name: Check CAS save budget
+        id: embed-cas-budget
+        if: ${{ github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.seed-build.outputs.all_ok == 'true' }}
+        shell: bash
+        run: |
+          rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
+          if [ "$rem" -ge 15 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 15s) or CAS empty"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Windows Pion CAS cache
+        id: embed-cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.embed-cas-budget.outputs.ok == 'true' && steps.trim-cas.outputs.ok == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.embed-cas.outputs.cache-primary-key }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.embed-cas-save.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 invar-win-embed-cas-v2-
+
+      - name: Check 60s duration target
+        if: always()
+        shell: pwsh
+        run: |
+          $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:JOB_START_EPOCH
+          Write-Host "Job win-embed-cas-seed duration: ${elapsed}s"
+          if ($elapsed -gt 60) {
+            Write-Host "::warning title=CI duration > 60s::win-embed-cas-seed took ${elapsed}s (target <= 60s, hard timeout 180s)"
           }
