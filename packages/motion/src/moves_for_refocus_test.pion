@@ -1,0 +1,73 @@
+import "signals"
+import "ui"
+import "view"
+
+// A list over a composer. A press opens the composer in a transition; once that change is told whole, the composer's
+// field takes the keys. Both are the cause of one move, so the cause changes a second time in the same turn, before the
+// first frame. The list got 300 points shorter for the first change: its last rows are still in sight all along the way.
+fn refocus_world(on_the_press : Bool) -> (ui::Tester, signals::Ref[Array[(view::View, Int)]]) {
+  let open = signals::signal(false)
+  let field = ui::Field::new(text="")
+  let rows : signals::Ref[Array[(view::View, Int)]] = signals::ref_new([])
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { (open.get(), field.focused()) }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(250.0, 760.0)
+    let _ = root.box(fn(list : view::View) -> Unit {
+      let _ = list.width(250.0).fill().min_height(0.0).scrolls_reused(
+        view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6] },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          rows.v.push((row, signals::untracked(key_by)))
+          let _ = row.width(250.0).height(80.0)
+          m.moves_with(row)
+          let _ = <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}." } />
+        },
+        reuses=fn(_) { true }, est=80.0, slop=0.0, at_once=true, flips=false,
+      )
+      m.reshapes(list)
+    })
+    let _ = root.box(fn(composer : view::View) -> Unit {
+      let _ = composer.width(250.0).height(view::Live::By(fn() { Some(if open.get() { 440.0 } else { 140.0 }) }))
+      m.reshapes(composer)
+      let _ = composer.on_press(fn() {
+        view::transition(fn() { open.set(true) })
+        if on_the_press { signals::after_flush(fn() { field.focus() }) }
+      })
+      let _ = ui::field(composer, field, placeholder="Message", label="Message")
+      if !on_the_press {
+        composer.reacts(fn() { open.get() }, fn(on) { if on { signals::after_flush(fn() { field.focus() }) } }, at_start=false)
+      }
+    })
+  }, w=250.0, h=760.0)
+  t.run_for(300.0)
+  (t, rows)
+}
+
+fn refocus_check(on_the_press : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let (t, rows) = refocus_world(on_the_press)
+  for i in 0..<7 { if t.drawn_of("Row \{i}.") is None { panic("Row \{i} not drawn at rest") } }
+  t.tap(125.0, 740.0)
+  t.frame(ms=0.05)
+  for step in 0..<5 {
+    for i in 4..<7 {
+      if t.drawn_of("Row \{i}.") is None { panic("Row \{i} vanished on frame \{step} of the way") }
+    }
+    t.frame(ms=16.0)
+  }
+  t.run_for(400.0)
+  // (there: what the list has no room for is let go of)
+  for e in rows.v {
+    let (row, i) = e
+    if i >= 4 && !row.is_spare_hidden() { panic("Row \{i} still kept once the way is over") }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "rows on their way outlast a field given the keys once the change is told (by what follows it)" {
+  refocus_check(false)
+}
+
+test "rows on their way outlast a field given the keys once the change is told (by the press itself)" {
+  refocus_check(true)
+}

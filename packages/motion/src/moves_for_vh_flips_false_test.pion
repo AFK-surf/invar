@@ -1,0 +1,182 @@
+import "signals"
+import "ui"
+import "view"
+
+test "vh shrink with moves_with inside scrolls_reused (flips=false) keeps bottom rows alive on frame 0 and prunes after settle" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row6 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(250.0, 760.0)
+    let _ = root.box(fn(head : view::View) -> Unit {
+      let _ = head.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 440.0 } else { 140.0 }) })).ground(0x20242CFFL)
+      m.reshapes(head)
+    })
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(250.0).fill().min_height(0.0).ground(0x181A20FFL).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          if signals::untracked(key_by) == 6 { row6.v = Some(row) }
+          let _ = row.width(250.0).height(80.0).row(true).lines_up(Some(view::Along::Middle))
+          let _ = row.box(fn(tile : view::View) -> Unit {
+            let _ = tile.size(24.0, 24.0).ground(0x3A86FFFFL)
+            m.moves_with(tile)
+          })
+          let _ = <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } />
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+      )
+      m.reshapes(vp)
+    })
+  }, w=250.0, h=760.0)
+  t.run_for(300.0)
+  debug_assert(t.drawn_of("Row 6") is Some(_), "rest: Row 6 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let spare = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare && t.drawn_of("Row 6") is Some(_), "frame 0 (+0.05ms): Row 6 vanished during vh shrink (is_spare_hidden=\{spare})")
+  // Stay alive mid-transition, then prune cleanly after the 180ms transition settles.
+  t.frame(ms=90.0)
+  let spare_mid = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare_mid && t.drawn_of("Row 6") is Some(_), "mid-transition (+90ms): Row 6 vanished early (is_spare_hidden=\{spare_mid})")
+  t.run_for(300.0)
+  let spare_after = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(spare_after, "after settle: Row 6 should be recycled")
+  debug_assert(t.drawn_of("Row 6") is None, "after settle: Row 6 should not be drawn")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "vh shrink with moves_with inside scrolls_reused (flips=false) handles mid-flight reversal cleanly" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row6 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(250.0, 760.0)
+    let _ = root.box(fn(head : view::View) -> Unit {
+      let _ = head.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 440.0 } else { 140.0 }) })).ground(0x20242CFFL)
+      m.reshapes(head)
+    })
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(250.0).fill().min_height(0.0).ground(0x181A20FFL).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          if signals::untracked(key_by) == 6 { row6.v = Some(row) }
+          let _ = row.width(250.0).height(80.0).row(true).lines_up(Some(view::Along::Middle))
+          let _ = row.box(fn(tile : view::View) -> Unit {
+            let _ = tile.size(24.0, 24.0).ground(0x3A86FFFFL)
+            m.moves_with(tile)
+          })
+          let _ = <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } />
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+      )
+      m.reshapes(vp)
+    })
+  }, w=250.0, h=760.0)
+  t.run_for(300.0)
+  debug_assert(t.drawn_of("Row 6") is Some(_), "rest: Row 6 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let spare0 = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare0 && t.drawn_of("Row 6") is Some(_), "shrink frame 0: Row 6 vanished")
+  t.frame(ms=48.0)
+  let spare1 = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare1 && t.drawn_of("Row 6") is Some(_), "shrink mid-flight: Row 6 vanished")
+  // Reverse back to expanded=false mid-flight.
+  t.by_hand(fn() { view::transition(fn() { expanded.set(false) }) })
+  for f in 0..<15 {
+    t.frame(ms=16.0)
+    for k in 0..<7 {
+      debug_assert(t.drawn_of("Row \{k}") is Some(_), "reverse frame \{f}: Row \{k} missing")
+    }
+  }
+  t.run_for(300.0)
+  for k in 0..<7 {
+    debug_assert(t.drawn_of("Row \{k}") is Some(_), "restored: Row \{k} missing")
+  }
+  let spare_final = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare_final, "restored: Row 6 should not be spare-hidden")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn vh_retarget(n : Int, stage : signals::Signal[Int], restart : () -> Unit) -> Unit {
+  signals::after_flush(fn() {
+    if n == 1 {
+      restart()
+      return
+    }
+    vh_retarget(n - 1, stage, restart)
+    view::transition(fn() { stage.set(n) })
+  })
+}
+
+test "vh shrink restarted after 9 chained retargets keeps exiting rows alive on frame 0" {
+  ui::set_reduced_motion(Some(false))
+  let height = signals::signal(480.0)
+  let stage = signals::signal(0)
+  let refs : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { stage.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+    root.box(fn(list : view::View) -> Unit {
+      refs.push(list)
+      list.width(240.0).height(fn() { Some(height.get()) }).clips(true).ground(0x112244FFL)
+      m.reshapes(list)
+      list.scrolls_reused(
+        view::Scroll::list(),
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+        fn(row : view::View, key : () -> Int) -> Unit {
+          row.size(240.0, 48.0)
+          m.moves_with(row)
+          let _ = <ui::Text in={row} size={12.0} text_by=>{ "row\{key()}" } />
+        },
+        reuses=fn(_) { true },
+        est=48.0,
+        slop=0.0,
+        at_once=true,
+        flips=false,
+      )
+    })
+  }, w=240.0, h=620.0)
+  t.run_for(320.0)
+  t.by_hand(fn() {
+    signals::batch(fn() {
+      vh_retarget(9, stage, fn() {
+        view::transition(fn() {
+          stage.set(-1)
+          height.set(480.0)
+        })
+        view::transition(fn() { stage.set(100) })
+        view::transition(fn() { height.set(192.0) })
+        refs[0].laid_window_now() |> ignore
+      })
+      view::transition(fn() {
+        stage.set(1)
+        height.set(336.0)
+      })
+    })
+  })
+  for ms in [0.05, 15.95, 32.0] {
+    t.frame(ms=ms)
+    debug_assert(t.drawn_of("row5") is Some(_), "restarted shrink dt=\{ms}: row5 vanished early")
+  }
+  t.frame(ms=240.0)
+  debug_assert(t.drawn_of("row5") is None, "restarted shrink settled: row5 should be pruned")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
