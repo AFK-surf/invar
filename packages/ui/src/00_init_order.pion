@@ -3396,7 +3396,6 @@ let hidden_words_asked : collections::OrderedMap[Int, Bool] = collections::order
 
 let hidden_words_asked_most : Int = 1024
 
-// invar-process-global: process-wide shared runtime state
 let hidden_words_budget : signals::Ref[(Int, Int)] = signals::ref_new((-1, 0))
 
 let hidden_words_most : Int = 24

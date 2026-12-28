@@ -2,6 +2,7 @@
 // their glyphs handed to the host to draw ahead (words_ahead), as words culled outside the clip are, so the frame they
 // show in finds them drawn; not those far from the clip, nor at a passing scale's size.
 
+import "hostapi"
 import "signals"
 import "text"
 import "view"
@@ -119,4 +120,1227 @@ test "ui: more unseen words than a frame asks ahead are asked over the frames af
   )
   debug_assert(asked.length() > 0, "their glyphs asked of the host")
   t.dispose()
+}
+
+test "ui: hidden rich runs with words=true and theme tabular=true reuse rich_kept with zero shape calls" {
+  let show_hidden = signals::signal(false)
+  let runs = [text::plain("Body message 12345 with digits")]
+  let look = view::WordsLook::of(15.0, line=22.0)
+  let rlook = view::RunsLook::{ ..view::runs_plain, words: true }
+  let asked : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { show_hidden.get() }, fn(v : view::View) {
+        v.alpha(0.0)
+        v.box(fn(r : view::View) {
+          r
+          .width(Some(300.0))
+          .height(Some(30.0))
+          .words_runs(runs, ink=0x222222FFL, look=look)
+          .runs_look(rlook)
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+    theme=fn() { Theme::{ ..Theme::light(), tabular: true } },
+  )
+  let _ = t.frame(ms=16.0)
+  // Prewarm rich_kept with defer_glyphs=true so layout cache is 100% hot while glyphs remain unrasterized.
+  rich_kept.clear()
+  let prev_defer = text_cache.defer_glyphs
+  text_cache.defer_glyphs = true
+  let _ = view_runs_laid(runs, look, rlook, 300.0, 1.0, kept=false, tabular=Option::None, rtl=false, face=0)
+  text_cache.defer_glyphs = prev_defer
+  let kept_before = rich_kept.length()
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  fake_shape_calls.v = Some(0)
+  let log0 = t.fake.shape_log.length()
+  show_hidden.set(true)
+  let _ = t.frame(ms=16.0)
+  let calls = fake_shape_calls.v.unwrap_or(-1)
+  let kept_after = rich_kept.length()
+  let unique_asked = base_glyphs(asked, [])
+  fake_shape_calls.v = Option::None
+  fake_ahead.v = Option::None
+  let mut tab_calls = 0
+  for i = log0; i < t.fake.shape_log.length(); i = i + 1 {
+    if (t.fake.shape_log[i].1 & hostapi::style_tabular) != 0 {
+      tab_calls = tab_calls + 1
+    }
+  }
+  t.dispose()
+  debug_assert(calls == 0 && tab_calls == 0, "expected 0 shape calls (0 tabular), got calls=\{calls}, tab_calls=\{tab_calls}")
+  debug_assert(kept_before == 1 && kept_after == 1, "expected rich_kept hit (1 -> 1), got \{kept_before} -> \{kept_after}")
+  debug_assert(unique_asked > 0, "expected rich glyph keys enqueued ahead, got unique=\{unique_asked} total=\{asked.length()}")
+}
+
+test "ui: culled rich runs outside a list warm all on frame 1 without budget and deduplicate" {
+  let asked : Array[Int] = []
+  let tint = signals::signal(0xFFFFFFFFL)
+  let once = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(seen : view::View) {
+        seen.width(Some(40.0)).height(Some(4.0)).ground(fn() { tint.get() }) |> ignore
+      })
+      |> ignore
+      root.scroll_box(fn(body : view::View) {
+        // Keep all 40 culled 4pt rows below the 200pt viewport (y > 200) and inside view_near_clip (cy1 + my = 396).
+        body.box(fn(gap : view::View) { gap.width(Some(300.0)).height(Some(210.0)) |> ignore }) |> ignore
+        for i = 0; i < 40; i = i + 1 {
+          let label = (0x4E00 + i).unsafe_to_char().to_string()
+          body.box(fn(r : view::View) {
+            r
+            .width(Some(300.0))
+            .height(Some(4.0))
+            .ground(fn() { once.get() })
+            .words_runs([text::plain(label)], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=18.0))
+            |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+  )
+  let _ = t.frames(2, ms=16.0)
+  // Clear caches after initial layout so rich_kept counts reflect only view_words_ahead_at.
+  hidden_words_asked.clear()
+  rich_kept.clear()
+  clear_shapes()
+  hidden_words_budget.v = (-1, 0)
+  fake_ahead.v = Some(asked)
+  once.set(0xEEEEEEFFL)
+  let per : Array[Int] = []
+  let kept_per : Array[Int] = []
+  let cov_per : Array[Int] = []
+  let budget_per : Array[Int] = []
+  for i = 0; i < 4; i = i + 1 {
+    let n0 = hidden_words_asked.length()
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    let _ = t.frame(ms=16.0)
+    per.push(hidden_words_asked.length() - n0)
+    kept_per.push(rich_kept.length())
+    cov_per.push(base_glyphs(asked, []))
+    budget_per.push(if hidden_words_budget.v.0 == frame_serial.v { hidden_words_budget.v.1 } else { 0 })
+  }
+  fake_ahead.v = Option::None
+  t.dispose()
+  debug_assert(
+    per[0] == 40 && per[1] == 0 && per[2] == 0 && per[3] == 0,
+    "expected all 40 culled rich runs warmed on frame 1 and none repeated (40, 0, 0, 0), got \{per[0]}, \{per[1]}, \{per[2]}, \{per[3]}",
+  )
+  debug_assert(
+    budget_per[0] == 0 && budget_per[1] == 0 && budget_per[2] == 0 && budget_per[3] == 0,
+    "expected culled rich runs outside a list to consume 0 hidden_words_budget, got \{budget_per[0]}, \{budget_per[1]}, \{budget_per[2]}, \{budget_per[3]}",
+  )
+  debug_assert(
+    kept_per[0] == 40 && kept_per[1] == 40 && kept_per[2] == 40 && kept_per[3] == 40,
+    "expected rich_kept growth (40, 40, 40, 40), got \{kept_per[0]}, \{kept_per[1]}, \{kept_per[2]}, \{kept_per[3]}",
+  )
+  debug_assert(
+    cov_per[0] == 40 && cov_per[1] == 40 && cov_per[2] == 40 && cov_per[3] == 40,
+    "expected unique glyph coverage (40, 40, 40, 40), got \{cov_per[0]}, \{cov_per[1]}, \{cov_per[2]}, \{cov_per[3]}",
+  )
+}
+
+test "ui: prewarmed rich runs with styles, tabular=false, and rtl hit rich_kept on reveal" {
+  let shown = signals::signal(0.0)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let asked : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(seen : view::View) {
+        seen.width(Some(40.0)).height(Some(10.0)).ground(fn() { tint.get() }) |> ignore
+      })
+      |> ignore
+      root.box(fn(b : view::View) {
+        b.alpha(fn() { shown.get() })
+        b.box(fn(r : view::View) {
+          r
+          .width(Some(300.0))
+          .height(Some(30.0))
+          .words_runs(
+            [
+              text::bold("Bold "),
+              text::italic("ital "),
+              text::code("fn()"),
+              text::plain(" "),
+              text::span("mono", mono=true),
+            ],
+            ink=0x222222FFL,
+            look=view::WordsLook::of(14.0, line=20.0),
+          )
+          |> ignore
+        })
+        b.box(fn(r : view::View) {
+          r
+          .width(Some(300.0))
+          .height(Some(30.0))
+          .words_tabular(Some(false))
+          .words_runs([text::plain("11111 88888")], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=20.0))
+          |> ignore
+        })
+        b.box(fn(r : view::View) {
+          r
+          .width(Some(300.0))
+          .height(Some(30.0))
+          .dir(Some(view::Direction::Rtl))
+          .words_runs([text::plain("שלום עולם 123")], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=20.0))
+          |> ignore
+        })
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+    theme=fn() { Theme::{ ..Theme::light(), tabular: true } },
+  )
+  let _ = t.frames(2, ms=16.0)
+  // Clear caches while still hidden so only view_words_ahead_at warms rich_kept on the next paint.
+  rich_kept.clear()
+  clear_shapes()
+  hidden_words_asked.clear()
+  last_paint_let_go()
+  fake_ahead.v = Some(asked)
+  fake_shape_calls.v = Some(0)
+  tint.set(0xEEEEEEFFL)
+  let _ = t.frame(ms=16.0)
+  let prewarm_shapes = fake_shape_calls.v.unwrap_or(-1)
+  let kept_prewarm = rich_kept.length()
+  // Now reveal: every rich node must hit rich_kept with zero secondary shape calls.
+  fake_shape_calls.v = Some(0)
+  let log0 = t.fake.shape_log.length()
+  shown.set(1.0)
+  let _ = t.frame(ms=16.0)
+  let reveal_shapes = fake_shape_calls.v.unwrap_or(-1)
+  let reveal_log = t.fake.shape_log.length() - log0
+  let kept_reveal = rich_kept.length()
+  fake_shape_calls.v = Option::None
+  fake_ahead.v = Option::None
+  let mut drawn_rich = 0
+  for d in t.drawn() {
+    if d.alpha > 0.99 && !d.runs.is_empty() {
+      drawn_rich = drawn_rich + 1
+    }
+  }
+  t.dispose()
+  debug_assert(prewarm_shapes > 0, "expected hidden prewarm to populate rich_kept via view_runs_laid, got \{prewarm_shapes}")
+  debug_assert(kept_prewarm == 3 && kept_reveal == 3, "expected 3 rich_kept entries reused on reveal, got \{kept_prewarm} -> \{kept_reveal}")
+  debug_assert(reveal_shapes == 0 && reveal_log == 0, "expected 0 shape calls on reveal (100% rich_kept hit), got calls=\{reveal_shapes}, log=\{reveal_log}")
+  debug_assert(drawn_rich == 3, "expected all 3 rich nodes drawn on reveal, got \{drawn_rich}")
+}
+
+test "ui: culled rich runs deliver all forty distinct glyphs across frames" {
+  let tint = signals::signal(0xFFFFFFFFL)
+  let once = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(seen : view::View) {
+      seen.width(40.0).height(4.0).ground(fn() { tint.get() })
+    })
+    root.scroll_box(fn(body : view::View) {
+      body.box(fn(gap : view::View) { gap.width(300.0).height(260.0) })
+      for i in 0..<40 {
+        let label = (0x4E00+i).unsafe_to_char().to_string()
+        body.box(fn(r : view::View) {
+          r.width(300.0).height(4.0).ground(fn() { once.get() }).words_runs(
+            [text::plain(label)], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=18.0))
+        })
+      }
+    })
+  }, w=320.0, h=200.0, scale=3.0, platform=4)
+  t.frames(2, ms=16.0)
+  clear_shapes()
+  rich_kept.clear()
+  hidden_words_asked.clear()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  fake_shape_calls.v = Some(0)
+  once.set(0xEEEEEEFFL)
+  let per : Array[String] = []
+  for i in 0..<4 {
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    t.frame(ms=16.0)
+    per.push("\{hidden_words_asked.length()}/\{rich_kept.length()}/\{base_glyphs(asked, [])}/\{fake_shape_calls.v.unwrap_or(-1)}")
+  }
+  let covered_near = base_glyphs(asked, [])
+  last_paint_let_go()
+  tint.set(0xBBBBBBFFL)
+  t.frame(ms=16.0)
+  let covered_all = base_glyphs(asked, [])
+  per.push("\{hidden_words_asked.length()}/\{rich_kept.length()}/\{covered_all}/\{fake_shape_calls.v.unwrap_or(-1)}")
+  fake_ahead.v = None
+  fake_shape_calls.v = None
+  t.dispose()
+  let stats = per.join(", ")
+  // All 40 culled rich rows outside a list warm on frame 0 without spending the hidden budget or repeating on later frames.
+  debug_assert(covered_near == 40 && covered_all == 40, "marked/kept/unique asked/calls each frame, last is control: \{stats}")
+}
+
+test "ui: windows newly mounted hidden rich text with an ellipsis enqueues glyphs" {
+  let add = signals::signal(false)
+  let shown = signals::signal(0.0)
+  let asked : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { add.get() }, fn(b) {
+      b.alpha(fn() { shown.get() })
+      b.box(fn(v) {
+        v.width(62.0).height(30.0).words_runs([text::plain("Fresh 123 extra")], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=20.0, wrap=false))
+      })
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=3)
+  fake_ahead.v = Some(asked)
+  fake_shape_calls.v = Some(0)
+  add.set(true)
+  t.frame(ms=16.0)
+  let n = asked.length()
+  let calls = fake_shape_calls.v.unwrap_or(-1)
+  let kept = rich_kept.length()
+  let marked = hidden_words_asked.length()
+  let hot = gap_keys()
+  shown.set(1.0)
+  t.frame(ms=16.0)
+  let mut seen = 0
+  let mut missed = 0
+  for k in gap_keys().keys() {
+    if !hot.contains(k) {
+      seen += 1
+      let mut covered = false
+      for i in 0..<n {
+        if (asked[i] & glyph_key_mask) == (k & glyph_key_mask) { covered = true }
+      }
+      if !covered { missed += 1 }
+    }
+  }
+  fake_ahead.v = None
+  fake_shape_calls.v = None
+  t.dispose()
+  debug_assert(missed == 0 && seen > 0, "missing=\{missed}/\{seen} marked=\{marked} kept=\{kept} shaped=\{calls} asked=\{n}->\{asked.length()}")
+}
+
+test "ui: windows newly mounted hidden rich text without an ellipsis enqueues glyphs" {
+  let add = signals::signal(false)
+  let shown = signals::signal(0.0)
+  let asked : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { add.get() }, fn(b) {
+      b.alpha(fn() { shown.get() })
+      b.box(fn(v) {
+        v.width(300.0).height(30.0).words_runs([text::plain("Fresh 123 extra")], ink=0x222222FFL, look=view::WordsLook::of(14.0, line=20.0, wrap=false))
+      })
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=3)
+  fake_ahead.v = Some(asked)
+  fake_shape_calls.v = Some(0)
+  add.set(true)
+  t.frame(ms=16.0)
+  let n = asked.length()
+  let calls = fake_shape_calls.v.unwrap_or(-1)
+  let kept = rich_kept.length()
+  let marked = hidden_words_asked.length()
+  let hot = gap_keys()
+  shown.set(1.0)
+  t.frame(ms=16.0)
+  let mut seen = 0
+  let mut missed = 0
+  for k in gap_keys().keys() {
+    if !hot.contains(k) {
+      seen += 1
+      let mut covered = false
+      for i in 0..<n {
+        if (asked[i] & glyph_key_mask) == (k & glyph_key_mask) { covered = true }
+      }
+      if !covered { missed += 1 }
+    }
+  }
+  fake_ahead.v = None
+  fake_shape_calls.v = None
+  t.dispose()
+  debug_assert(missed == 0 && seen > 0, "missing=\{missed}/\{seen} marked=\{marked} kept=\{kept} shaped=\{calls} asked=\{n}->\{asked.length()}")
+}
+
+test "ui: two origins across glyph rounding must enqueue both phases" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.alpha(0.0).width(100.0).height(30.0).words_runs([text::plain("A")], look=view::WordsLook::of(14.0, line=20.0))
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=4)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let id = ids[0]
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  let request = fn(x : Double) {
+    asked.clear()
+    view_words_ahead_at(tree, id.at, id, 100.0, 30.0, x, 1.0, false)
+    glyphs_ahead()
+    if asked.is_empty() { -1 } else { (asked[0] >> 26) & 3 }
+  }
+  let first = request(0.0)
+  let next = request(0.08)
+  let marked = hidden_words_asked.length()
+  hidden_words_asked.clear()
+  let forced = request(0.08)
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(first == 0 && forced == 1 && next == forced, "DPR=2: 0pt=\{first} 0.08pt=\{next} forced=\{forced} marked=\{marked} (-1: no request)")
+}
+
+test "ui: same text with a pill needs its own glyphs" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for run in [text::plain("ABCDEFGH"), text::span("ABCDEFGH", bg=0xEEEEEEFFL, ground=Some(text::ground(room=0.17, height=1.2)))] {
+      root.box(fn(v) {
+        ids.push(v.id())
+        v.alpha(0.0).width(250.0).height(30.0).words_runs([run], look=view::WordsLook::of(14.0, line=20.0))
+      })
+    }
+  }, w=320.0, h=200.0, scale=2.0, platform=4)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  rich_kept.clear()
+  clear_shapes()
+  fake_ahead.v = Some(asked)
+  let request = fn(id : view::NodeId) {
+    asked.clear()
+    view_words_ahead_at(tree, id.at, id, 250.0, 30.0, 0.0, 1.0, false)
+    glyphs_ahead()
+    if asked.is_empty() { -1 } else { (asked[0] >> 26) & 3 }
+  }
+  let first = request(ids[0])
+  let next = request(ids[1])
+  let marked = hidden_words_asked.length()
+  let n = rich_kept.length()
+  hidden_words_asked.clear()
+  let forced = request(ids[1])
+  let n2 = rich_kept.length()
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(first >= 0 && next == forced && n == n2, "plain=\{first} pill=\{next} forced=\{forced}, marked=\{marked} rich_kept=\{n}->\{n2} (-1: no request)")
+}
+
+test "ui: truncated or deferred rich runs prewarm is not permanently marked asked" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.alpha(0.0).width(200.0).height(30.0).words_runs([text::plain("Retry me")], look=view::WordsLook::of(14.0, line=20.0))
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=4)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let id = ids[0]
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  rich_kept.clear()
+  fake_ahead.v = Some(asked)
+  // Deferred entry must neither enqueue nor mark asked.
+  let prev_defer = text_cache.defer_glyphs
+  text_cache.defer_glyphs = true
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, false)
+  text_cache.defer_glyphs = prev_defer
+  let after_defer = hidden_words_asked.length()
+  // Full glyphs_laid queue backs off before shaping or marking asked.
+  glyphs_laid.clear()
+  for i in 0..<glyphs_ahead_most {
+    glyphs_laid.push(100000 + i)
+  }
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, false)
+  let after_full = hidden_words_asked.length()
+  glyphs_laid.clear()
+  // Once room is available, retrying completes and marks asked.
+  asked.clear()
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, false)
+  glyphs_ahead()
+  let after_retry = hidden_words_asked.length()
+  let enqueued = asked.length()
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(after_defer == 0, "deferred prewarm must not mark asked, got \{after_defer}")
+  debug_assert(after_full == 0, "full queue prewarm must not mark asked, got \{after_full}")
+  debug_assert(after_retry == 1 && enqueued > 0, "retry must mark asked and enqueue glyphs: marked=\{after_retry} enqueued=\{enqueued}")
+}
+
+fn check_oversized_runs_once(platform : Int, runs : Array[text::Run], label : String) -> Unit {
+  let add = signals::signal(false)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v) { v.width(40.0).height(4.0).ground(fn() { tint.get() }) })
+      root.show(fn() { add.get() }, fn(body) {
+        body.alpha(0.0)
+        body.box(fn(v) {
+          v.width(300.0).height(6.0).words_runs(runs, look=view::WordsLook::of(14.0, line=20.0, wrap=true))
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+    platform=platform,
+  )
+  hidden_words_asked.clear()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  add.set(true)
+  let mut first_distinct = 0
+  let mut last = 0
+  let per : Array[String] = []
+  for i in 0..<4 {
+    let start = asked.length()
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    t.frame(ms=16.0)
+    if i == 0 {
+      first_distinct = base_glyphs(asked, [])
+    }
+    last = asked.length() - start
+    per.push("\{base_glyphs(asked, [])}/\{last}/\{hidden_words_budget.v.1}/\{hidden_words_asked.length()}")
+  }
+  let marked = hidden_words_asked.length()
+  let slots = hidden_words_budget.v.1
+  let stats = per.join(", ")
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(
+    first_distinct == 4096 && last == 0 && marked == 1 && slots < 24,
+    "\{label} platform=\{platform} first_distinct=\{first_distinct} distinct/new/budget/marked: \{stats}",
+  )
+}
+
+fn check_oversized_copies_keep_following_z(platform : Int) -> Unit {
+  let sb = StringBuilder::new()
+  for _ in 0..<4096 {
+    sb.write_string("一")
+  }
+  sb.write_string("二")
+  let words = sb.to_string()
+  let add = signals::signal(false)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v) { v.width(40.0).height(4.0).ground(fn() { tint.get() }) })
+      root.show(fn() { add.get() }, fn(body) {
+        body.alpha(0.0)
+        for _ in 0..<24 {
+          body.box(fn(v) {
+            v.width(300.0).height(6.0).words_runs([text::plain(words)], look=view::WordsLook::of(14.0, line=20.0, wrap=true))
+          })
+        }
+        body.box(fn(v) {
+          v.width(300.0).height(6.0).words_runs([text::plain("Z")], look=view::WordsLook::of(14.0, line=20.0))
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+    platform=platform,
+  )
+  hidden_words_asked.clear()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  add.set(true)
+  for i in 0..<4 {
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    t.frame(ms=16.0)
+  }
+  let mut found_z = false
+  for i in 0..<rich_kept.slot_len() {
+    if rich_kept.slot_live(i) {
+      let r = rich_kept.slot_val(i).r
+      if r.runs.length() == 1 && r.runs[0].text == "Z" {
+        found_z = true
+      }
+    }
+  }
+  let slots = hidden_words_budget.v.1
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(found_z && slots < 24, "platform=\{platform} expected Z in rich_kept and budget < 24, found_z=\{found_z} slots=\{slots}")
+}
+
+test "ui: oversized rich runs (4096 control, 4097 single and split runs) mark asked and stop resending" {
+  let sb4096 = StringBuilder::new()
+  let sb4097 = StringBuilder::new()
+  let sb2048a = StringBuilder::new()
+  let sb2048b = StringBuilder::new()
+  for i in 0..<4096 {
+    let ch = (0x4E00 + i).unsafe_to_char()
+    sb4096.write_char(ch)
+    sb4097.write_char(ch)
+    if i < 2048 {
+      sb2048a.write_char(ch)
+    } else {
+      sb2048b.write_char(ch)
+    }
+  }
+  let tail = (0x4E00 + 4096).unsafe_to_char().to_string()
+  sb4097.write_string(tail)
+  let s4096 = sb4096.to_string()
+  let s4097 = sb4097.to_string()
+  let s2048a = sb2048a.to_string()
+  let s2048b = sb2048b.to_string()
+  for platform in [1, 3, 4] {
+    check_oversized_runs_once(platform, [text::plain(s4096)], "4096 control")
+    check_oversized_runs_once(platform, [text::plain(s4097)], "4097 single")
+    check_oversized_runs_once(
+      platform,
+      [text::plain(s2048a), text::bold(s2048b), text::italic(tail)],
+      "2048+2048+1 split",
+    )
+  }
+}
+
+test "ui: 24 identical oversized rich runs do not starve a following short node" {
+  for platform in [1, 3, 4] {
+    check_oversized_copies_keep_following_z(platform)
+  }
+}
+
+fn check_partial_queue_flushes(platform : Int, zoom : Double, tail_mode : String) -> Unit {
+  let mark = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  let runs = [text::plain("ABC"), text::span("+", drawing=Some(mark))]
+  if tail_mode != "neg_only" {
+    runs.push(text::plain("DE"))
+  }
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v) {
+        ids.push(v.id())
+        v.alpha(0.0).width(200.0).height(30.0).words_runs(runs, look=view::WordsLook::of(14.0, line=20.0))
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+    platform=platform,
+  )
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let id = ids[0]
+  let prev_zoom = words_zoom.v
+  words_zoom.v = zoom
+  hidden_words_asked.clear()
+  rich_kept.clear()
+  clear_shapes()
+  glyphs_laid.clear()
+  glyphs_ahead_laid_keys.clear()
+  glyphs_ahead_laid_bases.clear()
+  let sc = g().scale
+  let draw_sc = glyph_draw_scale()
+  let right_sl = glyph_scale_slot(draw_sc)
+  debug_assert(right_sl >= 0, "expected valid glyph scale slot, got \{right_sl}")
+  let wrong_sl = if right_sl == 0 { 1 } else { 0 }
+  let c = tree.paint_content_at(id.at)
+  let (tx, _, tw, _, _) = words_box_of(tree, id, 200.0, 30.0)
+  let words_scale = tree.words_scale_of(id)
+  let ox = tx
+  let r0 = view_rich(
+    c.runs,
+    c.words_look,
+    c.runs_look,
+    words_scale,
+    c.words_breaks,
+    tabular=c.words_tabular,
+    rtl=c.words_rtl,
+    face=c.words_face,
+  )
+  let (r1, lay, _) = view_runs_cut(r0, layout_rich(r0, tw), tw)
+  let zoomed = if zoom != 1.0 { rich_zoomed_keys(r1, lay) } else { Option::None }
+  let center = words_align_in(c.words_center, c.words_rtl, tw)
+  let glyph_pks : Array[Int] = []
+  for i in 0..<lay.keys.length() {
+    if lay.keys[i] < 0 {
+      continue
+    }
+    let (gk, at_zoom) = match zoomed {
+      Some(big) if big[i] >= 0 => (big[i], zoom)
+      _ => (lay.keys[i], 1.0)
+    }
+    let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
+    let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
+    let px = ox + dx + lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] })
+    glyph_pks.push(glyph_sub_at(gk, px, sc, at_zoom))
+  }
+  // Reset any laid keys produced while computing expected keys above.
+  glyphs_laid.clear()
+  glyphs_ahead_laid_keys.clear()
+  glyphs_ahead_laid_bases.clear()
+  let dummy_g = Glyph::{ u: 0.0, v: 0.0, gw: 1.0, gh: 1.0, ox: 0.0, oy: 0.0, color: false, plot: 0, in_colour: false, sc: 1.0 }
+  text_cache.glyphs.clear()
+  if tail_mode == "cached" {
+    for i in 3..<glyph_pks.length() {
+      let pk = glyph_pks[i]
+      text_cache.glyphs.set(if pk < 0 { pk } else { (pk & glyph_key_mask) | (right_sl << 28) }, dummy_g)
+    }
+  } else if tail_mode == "wrong_slot" {
+    for i in 3..<glyph_pks.length() {
+      let pk = glyph_pks[i]
+      text_cache.glyphs.set(if pk < 0 { pk } else { (pk & glyph_key_mask) | (wrong_sl << 28) }, dummy_g)
+    }
+  } else if tail_mode == "all_hot" {
+    for pk in glyph_pks {
+      text_cache.glyphs.set(if pk < 0 { pk } else { (pk & glyph_key_mask) | (right_sl << 28) }, dummy_g)
+    }
+  }
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let fill = glyphs_ahead_most - 3
+  for i in 0..<fill {
+    glyphs_laid.push(100000 + i)
+  }
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, false)
+  glyphs_ahead()
+  let after_first_marked = hidden_words_asked.length()
+  let sent_real = asked.length() - fill
+  let second_start = asked.length()
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, false)
+  glyphs_ahead()
+  let sent_second = asked.length() - second_start
+  let expected_real = match tail_mode {
+    "cold" => 5
+    "cached" => 3
+    "neg_only" => 3
+    "wrong_slot" => 5
+    "all_hot" => 0
+    _ => panic("unknown tail_mode")
+  }
+  // Full-queue entry (4096) backs off without spending budget or marking asked, then completes once cleared.
+  hidden_words_asked.clear()
+  glyphs_ahead_laid_keys.clear()
+  glyphs_ahead_laid_bases.clear()
+  glyphs_laid.clear()
+  for i in 0..<glyphs_ahead_most {
+    glyphs_laid.push(200000 + i)
+  }
+  let serial = frame_serial.v + 1
+  frame_serial.v = serial
+  hidden_words_budget.v = (serial, 0)
+  let before_full_budget = hidden_words_budget.v.1
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, true)
+  let full_marked = hidden_words_asked.length()
+  let full_budget_used = hidden_words_budget.v.1 - before_full_budget
+  glyphs_laid.clear()
+  asked.clear()
+  view_words_ahead_at(tree, id.at, id, 200.0, 30.0, 0.0, 1.0, true)
+  glyphs_ahead()
+  let after_clear_marked = hidden_words_asked.length()
+  let after_clear_sent = asked.length()
+  words_zoom.v = prev_zoom
+  text_cache.glyphs.clear()
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(
+    after_first_marked == 1 && sent_real == expected_real && sent_second == 0,
+    "p=\{platform} z=\{zoom} mode=\{tail_mode}: marked=\{after_first_marked} sent=\{sent_real} (want \{expected_real}) second=\{sent_second}",
+  )
+  debug_assert(
+    full_marked == 0 && full_budget_used == 0 && after_clear_marked == 1 && after_clear_sent == expected_real,
+    "p=\{platform} z=\{zoom} mode=\{tail_mode}: full_marked=\{full_marked} full_budget=\{full_budget_used} retry_marked=\{after_clear_marked} retry_sent=\{after_clear_sent}",
+  )
+}
+
+test "ui: partially full queue flushes once and marks rich runs asked, full queue backs off without budget" {
+  for platform in [1, 3, 4] {
+    for zoom in [1.0, 1.5] {
+      for tail_mode in ["cold", "cached", "neg_only", "wrong_slot", "all_hot"] {
+        check_partial_queue_flushes(platform, zoom, tail_mode)
+      }
+    }
+  }
+}
+
+fn check_dynamic_leading_prefix(platform : Int, count : Int, drawing : Bool, leading : Int) -> Unit {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    sb.write_char((0x4E00 + i).unsafe_to_char())
+  }
+  let words = sb.to_string()
+  let runs = [text::plain(words)]
+  if drawing {
+    let mark = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+    runs.push(text::span("+", drawing=Some(mark)))
+  }
+  let lead = signals::signal("A")
+  let add = signals::signal(false)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v) { v.width(40.0).height(4.0).ground(fn() { tint.get() }) })
+      root.show(fn() { add.get() }, fn(body) {
+        body.alpha(0.0)
+        body.box(fn(v) {
+          v.width(300.0).height(6.0).words_runs(fn() { [text::plain(lead.get())] }, look=view::WordsLook::of(14.0, line=20.0, wrap=true))
+        })
+        body.box(fn(v) {
+          v.width(300.0).height(6.0).words_runs(runs, look=view::WordsLook::of(14.0, line=20.0, wrap=true))
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+    platform=platform,
+  )
+  hidden_words_asked.clear()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  add.set(true)
+  let mut first_distinct = 0
+  let mut max_after_first = 0
+  let mut before_stop = 0
+  let per : Array[String] = []
+  for i in 0..<8 {
+    let start = asked.length()
+    if i < 6 {
+      let s = StringBuilder::new()
+      for j in 0..<leading {
+        s.write_char((0x6000 + i * 50 + j).unsafe_to_char())
+      }
+      lead.set(s.to_string())
+    }
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    t.frame(ms=16.0)
+    let delta = asked.length() - start
+    if i == 0 {
+      first_distinct = base_glyphs(asked, [])
+    } else if i < 6 && delta > max_after_first {
+      max_after_first = delta
+    }
+    if i == 5 {
+      before_stop = base_glyphs(asked, [])
+    }
+    per.push("\{base_glyphs(asked, [])}/\{delta}/\{hidden_words_budget.v.1}/\{hidden_words_asked.length()}")
+  }
+  let after_stop = base_glyphs(asked, [])
+  let stats = per.join(", ")
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(
+    first_distinct == leading + count && max_after_first <= 2 * leading && after_stop == before_stop,
+    "p=\{platform} count=\{count} lead=\{leading} drawing=\{drawing}: first=\{first_distinct} (want \{leading + count}) max_after_first=\{max_after_first} stop=\{before_stop}->\{after_stop} stats=[\{stats}]",
+  )
+}
+
+test "ui: dynamic leading hidden node does not starve or retry following fixed rich runs" {
+  for platform in [1, 3, 4] {
+    check_dynamic_leading_prefix(platform, 4096, false, 1)
+    check_dynamic_leading_prefix(platform, 4095, true, 1)
+    check_dynamic_leading_prefix(platform, 4050, false, 47)
+  }
+}
+
+fn check_centered_prewarm_phase(platform : Int, both_rows : Bool, ground_first : Bool) -> Unit {
+  let add = signals::signal(false)
+  let alpha = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { add.get() }, fn(panel) {
+      panel.alpha(fn() { alpha.get() })
+      if both_rows {
+        let orders = if ground_first { [true, false] } else { [false, true] }
+        for has_bg in orders {
+          panel.box(fn(v) {
+            v.width(203.2).height(32.0)
+            if has_bg {
+              v.ground(0xEEEEEEFFL) |> ignore
+            }
+            v.words_runs([text::plain("ABCD")], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=21.0, wrap=false)).words_centered(true) |> ignore
+          })
+        }
+      } else {
+        panel.box(fn(v) {
+          v.width(203.2).height(32.0).ground(0xEEEEEEFFL)
+          .words_runs([text::plain("ABCD")], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=21.0, wrap=false))
+          .words_centered(true)
+        })
+      }
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=platform)
+  let h = hostapi::host()
+  let orig = h.glyph
+  let asked : Array[Int] = []
+  let seen : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  h.glyph = fn(k, out) { seen.push(k & glyph_key_mask); orig(k, out) }
+  add.set(true)
+  t.frame(ms=16.0)
+  let warmed = asked.length()
+  let hidden = seen.length()
+  alpha.set(1.0)
+  t.frame(ms=16.0)
+  h.glyph = orig
+  fake_ahead.v = None
+  t.dispose()
+  let want = if both_rows { 8 } else { 4 }
+  debug_assert(
+    warmed == want && hidden == 0 && seen.length() == want,
+    "p=\{platform} both=\{both_rows} first=\{ground_first}: warmed=\{warmed} hidden=\{hidden} seen=\{seen.length()} want=\{want}",
+  )
+  for k in seen {
+    let mut found = false
+    for i in 0..<warmed {
+      if (asked[i] & glyph_key_mask) == k { found = true }
+    }
+    debug_assert(found, "p=\{platform} both=\{both_rows} first=\{ground_first}: glyph=\{k & 0x03FFFFFF} phase=\{(k >> 26) & 3} not requested before reveal")
+  }
+}
+
+test "ui: hidden centered run matches exact visible phase with and without snapped ground" {
+  for platform in [3, 4] {
+    check_centered_prewarm_phase(platform, false, true)
+    check_centered_prewarm_phase(platform, true, true)
+    check_centered_prewarm_phase(platform, true, false)
+  }
+}
+
+fn hw_window_words(box : view::View, base : Int, n : Int, rich : Bool) -> Unit {
+  for i in 0..<n {
+    let label = (base + i).unsafe_to_char().to_string()
+    box.box(fn(v) {
+      v.over_xy((i % 10).to_double() * 30.0, (i / 10).to_double() * 20.0).width(24.0).height(18.0).alpha(0.0) |> ignore
+      if rich {
+        v.words_runs([text::plain(label)], look=view::WordsLook::of(14.0, line=18.0)) |> ignore
+      } else {
+        v.words(label, look=view::WordsLook::of(14.0, line=18.0)) |> ignore
+      }
+    })
+    |> ignore
+  }
+}
+
+fn hw_same_serial_windows(rich : Bool) -> (Int, Int, Int) {
+  let on0 = signals::signal(false)
+  let on1 = signals::signal(false)
+  let asked : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) { root.show(fn() { on0.get() }, fn(b) { hw_window_words(b, 0x5400, 24, rich) }) },
+    w=400.0, h=300.0, scale=2.0, platform=3, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { root.show(fn() { on1.get() }, fn(b) { hw_window_words(b, 0x5500, 4, rich) }) }
+  })
+  let wid = window_open_here("side")
+  let number = fn() { let n : Array[Int] = []; in_window(wid, fn() { n.push(frame_serial.v) }); n[0] }
+  let at = [t.time()]
+  let go = fn(w : Int) { at[0] = at[0] + 1.0; window_frame(w, 400.0, 300.0, 2.0, at[0]) |> ignore }
+  go(wid)
+  let n_side = number()
+  let target = if frame_serial.v > n_side { frame_serial.v } else { n_side }
+  frame_serial.v = target
+  in_window(wid, fn() { frame_serial.v = target })
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  on0.set(true)
+  go(0)
+  let n0 = frame_serial.v
+  asked.clear()
+  on1.set(true)
+  go(wid)
+  let n1 = number()
+  let hit = asked.length()
+  fake_ahead.v = None
+  t.dispose()
+  (hit, n0, n1)
+}
+
+test "ui: two windows with the same frame serial each keep their own 24-node budget (rich runs, Windows)" {
+  let r = hw_same_serial_windows(true)
+  debug_assert(r.1 == r.2 && r.0 == 4, "window 1 asked \{r.0} of 4; frame numbers \{r.1} and \{r.2}")
+}
+
+test "ui: two windows with the same frame serial each keep their own 24-node budget (plain words, Windows)" {
+  let r = hw_same_serial_windows(false)
+  debug_assert(r.1 == r.2 && r.0 == 4, "window 1 asked \{r.0} of 4; frame numbers \{r.1} and \{r.2}")
+}
+
+struct HiddenSeen { mut cold : Int, mut of : Int, mut asked : Int, mut count : Bool }
+
+fn hw_hear(asked : Array[Int], seen : HiddenSeen) -> () -> Unit {
+  let h = hostapi::host()
+  let orig = h.glyph
+  let had : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let drawn : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  h.glyph = fn(k, out) {
+    let k0 = k & glyph_key_mask
+    if !drawn.contains(k0) {
+      drawn.set(k0, true)
+      if seen.count {
+        seen.of += 1
+        if !had.contains(k0) { seen.cold += 1 }
+      }
+    }
+    orig(k, out)
+  }
+  fn() {
+    for k in asked { had.set(k & glyph_key_mask, true) }
+    seen.asked = asked.length()
+    asked.clear()
+  }
+}
+
+fn hw_page(v : view::View, alpha : signals::Signal[Double], base : Int, n : Int, rich : Bool) -> Unit {
+  v.over_xy(0.0, 0.0).width(400.0).height(260.0).alpha(fn() { alpha.get() }) |> ignore
+  for i in 0..<n {
+    let label = (base + i).unsafe_to_char().to_string()
+    v.box(fn(r) {
+      r.over_xy((i % 10).to_double() * 30.0, (i / 10).to_double() * 20.0).width(24.0).height(18.0) |> ignore
+      if rich {
+        r.words_runs([text::plain(label)], look=view::WordsLook::of(14.0, line=18.0)) |> ignore
+      } else {
+        r.words(label, look=view::WordsLook::of(14.0, line=18.0)) |> ignore
+      }
+    })
+    |> ignore
+  }
+}
+
+fn hw_two_pages(rich : Bool, gone : Bool, between : Int) -> (Int, Int, Int) {
+  let which = signals::signal(0)
+  let alpha = signals::signal(0.0)
+  let tint = signals::signal(0L)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) { v.over_xy(0.0, 290.0).width(10.0).height(4.0).ground(fn() { 0xFFFFFF00L | tint.get() }) })
+    root.show(fn() { which.get() == 1 }, fn(v) { hw_page(v, alpha, 0x5000, 60, rich) })
+    root.show(fn() { which.get() == 2 }, fn(v) { hw_page(v, alpha, 0x6000, 20, rich) })
+  }, w=400.0, h=300.0, scale=2.0, platform=3)
+  let h = hostapi::host()
+  let orig = h.glyph
+  let seen = HiddenSeen::{ cold: 0, of: 0, asked: 0, count: false }
+  let over = hw_hear([], seen)
+  let pass = fn() { tint.set(tint.get() + 1L); t.frame(ms=16.0); over() }
+  which.set(1)
+  pass()
+  if !gone { alpha.set(1.0); pass() }
+  for _ in 0..<between { pass() }
+  alpha.set(0.0)
+  which.set(2)
+  pass()
+  let asked = seen.asked
+  seen.count = true
+  alpha.set(1.0)
+  pass()
+  h.glyph = orig
+  fake_ahead.v = None
+  t.dispose()
+  (seen.cold, seen.of, asked)
+}
+
+test "ui: hidden rich words of a new page prewarm on frame 1 after a longer page was shown" {
+  let r = hw_two_pages(true, false, 30)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}; asked in the unseen frame: \{r.2} (24 slots free, 20 words waiting)")
+}
+
+test "ui: hidden plain words of a new page prewarm on frame 1 after a longer page was shown" {
+  let r = hw_two_pages(false, false, 30)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}; asked in the unseen frame: \{r.2} (24 slots free, 20 words waiting)")
+}
+
+test "ui: hidden rich words of a new page prewarm on frame 1 after a longer page unmounts unseen" {
+  let r = hw_two_pages(true, true, 0)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}; asked in the unseen frame: \{r.2} (24 slots free, 20 words waiting)")
+}
+
+fn hw_document(platform : Int, n : Int, up : Bool) -> (Int, Int) {
+  let s = view::Scroll::new()
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(w) {
+      w.over_xy(0.0, 0.0).width(720.0).height(600.0) |> ignore
+      w.scrolls(s, fn(body) {
+        body.gap(12.0) |> ignore
+        for i in 0..<n {
+          let mut label = ""
+          for j in 0..<40 { label = label + (0x4e00 + i * 13 + j).unsafe_to_char().to_string() }
+          body.box(fn(r) {
+            r.width(700.0).shrink(0.0).words_runs([text::plain(label), text::bold(" ok")], look=view::WordsLook::of(14.0, line=20.0)) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+  }, w=720.0, h=600.0, scale=2.0, platform~)
+  let h = hostapi::host()
+  let orig = h.glyph
+  let seen = HiddenSeen::{ cold: 0, of: 0, asked: 0, count: false }
+  let over = hw_hear([], seen)
+  on.set(true)
+  if up { s.put(1.0e7) }
+  t.frame(ms=16.0)
+  over()
+  for _ in 0..<60 { if t.frame_as_host() { over() } }
+  seen.count = true
+  if up {
+    for i in 1..<11 { s.put(s.most() - 60.0 * i.to_double()); t.frame(ms=16.0); over() }
+  } else {
+    s.put(s.most())
+    t.frame(ms=16.0)
+    over()
+  }
+  h.glyph = orig
+  fake_ahead.v = None
+  t.dispose()
+  (seen.cold, seen.of)
+}
+
+test "ui: culled rich paragraphs outside a list prewarm all paragraphs before jumping to end (browser)" {
+  let r = hw_document(4, 60, false)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+test "ui: culled rich paragraphs outside a list prewarm all paragraphs before scrolling up (browser)" {
+  let r = hw_document(4, 60, true)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+test "ui: culled rich paragraphs outside a list prewarm all paragraphs before scrolling up (Android)" {
+  let r = hw_document(2, 60, true)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+fn hw_panel(platform : Int, n : Int, wait : Int, before : Bool) -> (Int, Int) {
+  let s = view::Scroll::new()
+  let on = signals::signal(false)
+  let panel_on = signals::signal(false)
+  let alpha = signals::signal(0.0)
+  let tint = signals::signal(0L)
+  let panel = fn(root : view::View) {
+    root.show(fn() { panel_on.get() }, fn(w) {
+      w.over_xy(200.0, 100.0).width(300.0).height(260.0).alpha(fn() { alpha.get() }) |> ignore
+      for i in 0..<8 {
+        let mut label = ""
+        for j in 0..<20 { label = label + (0x9000 + i * 20 + j).unsafe_to_char().to_string() }
+        w.box(fn(r) { r.over_xy(0.0, i.to_double() * 24.0).width(300.0).height(20.0).words(label, look=view::WordsLook::of(14.0, line=20.0)) |> ignore }) |> ignore
+      }
+    })
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) { v.over_xy(714.0, 0.0).width(2.0).height(18.0).ground(fn() { 0xFFFFFF00L | tint.get() }) |> ignore }) |> ignore
+    if before { panel(root) }
+    root.show(fn() { on.get() }, fn(w) {
+      w.over_xy(0.0, 0.0).width(710.0).height(600.0) |> ignore
+      w.scrolls(s, fn(body) {
+        body.gap(12.0) |> ignore
+        for i in 0..<n {
+          let label = "Paragraph " + i.to_string() + " says how the quarterly report moved from travel into hiring."
+          body.box(fn(r) {
+            r.width(700.0).shrink(0.0).words_runs([text::plain(label), text::bold(" ok")], look=view::WordsLook::of(14.0, line=20.0)) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    if !before { panel(root) }
+  }, w=720.0, h=600.0, scale=2.0, platform~)
+  let h = hostapi::host()
+  let orig = h.glyph
+  let seen = HiddenSeen::{ cold: 0, of: 0, asked: 0, count: false }
+  let over = hw_hear([], seen)
+  let pass = fn() { tint.set(tint.get() + 1L); t.frame(ms=16.0); over() }
+  on.set(true)
+  for _ in 0..<wait { pass() }
+  panel_on.set(true)
+  pass()
+  seen.count = true
+  alpha.set(1.0)
+  pass()
+  h.glyph = orig
+  fake_ahead.v = None
+  t.dispose()
+  (seen.cold, seen.of)
+}
+
+test "ui: hidden panel prewarms alongside 60 culled rich paragraphs outside a list (browser)" {
+  let r = hw_panel(4, 60, 0, false)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+test "ui: hidden panel prewarms alongside 60 culled rich paragraphs outside a list (macOS)" {
+  let r = hw_panel(0, 60, 0, false)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+test "ui: hidden panel before 60 culled rich paragraphs prewarms after page opens (Windows)" {
+  let r = hw_panel(3, 60, 3, true)
+  debug_assert(r.0 == 0, "drawn cold \{r.0} of \{r.1}")
+}
+
+test "ui: hidden_runs_key distinguishes ground.room and prewarm honors lay.pre, words_face, and words_zoom" {
+  let ids : Array[view::NodeId] = []
+  let look = view::WordsLook::of(14.0, line=20.0)
+  let r_small = [text::span("HI", bg=0xEEEEEEFFL, ground=Some(text::ground(room=0.10, height=1.2)))]
+  let r_wide = [text::span("HI", bg=0xEEEEEEFFL, ground=Some(text::ground(room=0.35, height=1.2)))]
+  let r_faced = [text::plain("FZ")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.alpha(0.0).width(240.0).height(30.0).words_runs(r_small, look=look) |> ignore
+    })
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.alpha(0.0).width(240.0).height(30.0).words_runs(r_wide, look=look) |> ignore
+    })
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.alpha(0.0).width(240.0).height(30.0).words_face(Some(hostapi::face_code)).words_runs(r_faced, look=look) |> ignore
+    })
+  }, w=320.0, h=200.0, scale=2.0, platform=4)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let c0 = tree.paint_content_at(ids[0].at)
+  let c1 = tree.paint_content_at(ids[1].at)
+  let vr0 = view_rich(c0.runs, c0.words_look, c0.runs_look, 1.0, c0.words_breaks, tabular=c0.words_tabular, rtl=c0.words_rtl, face=c0.words_face)
+  let vr1 = view_rich(c1.runs, c1.words_look, c1.runs_look, 1.0, c1.words_breaks, tabular=c1.words_tabular, rtl=c1.words_rtl, face=c1.words_face)
+  let k0 = hidden_runs_key(vr0, 0.0, 240.0, 1.0, false)
+  let k1 = hidden_runs_key(vr1, 0.0, 240.0, 1.0, false)
+  let (_, lay1, _) = view_runs_cut(vr1, layout_rich(vr1, 240.0), 240.0)
+  let pre_x = if lay1.pre.is_empty() { 0.0 } else { lay1.pre[0] }
+  let want_pk = glyph_sub_at(lay1.keys[0], lay1.xs[0] + pre_x, g().scale, 1.0) & glyph_key_mask
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  view_words_ahead_at(tree, ids[0].at, ids[0], 240.0, 30.0, 0.0, 1.0, false)
+  view_words_ahead_at(tree, ids[1].at, ids[1], 240.0, 30.0, 0.0, 1.0, false)
+  glyphs_ahead()
+  let mut got_wide_pre = false
+  for ak in asked {
+    if (ak & glyph_key_mask) == want_pk { got_wide_pre = true }
+  }
+  let marked_after_both = hidden_words_asked.length()
+  // Check words_face + words_zoom produces the zoomed glyphs from the requested face.
+  let prev_zoom = words_zoom.v
+  words_zoom.v = 1.5
+  asked.clear()
+  hidden_words_asked.clear()
+  let c2 = tree.paint_content_at(ids[2].at)
+  let vr2 = view_rich(c2.runs, c2.words_look, c2.runs_look, 1.0, c2.words_breaks, tabular=c2.words_tabular, rtl=c2.words_rtl, face=c2.words_face)
+  let (vr2c, lay2, _) = view_runs_cut(vr2, layout_rich(vr2, 240.0), 240.0)
+  let want_face_zoom_pk = match rich_zoomed_keys(vr2c, lay2) {
+    Some(big) if big[0] >= 0 => glyph_sub_at(big[0], lay2.xs[0] + (if lay2.pre.is_empty() { 0.0 } else { lay2.pre[0] }), g().scale, 1.5) & glyph_key_mask
+    _ => -1
+  }
+  view_words_ahead_at(tree, ids[2].at, ids[2], 240.0, 30.0, 0.0, 1.0, false)
+  glyphs_ahead()
+  words_zoom.v = prev_zoom
+  let mut got_face_zoom = false
+  for ak in asked {
+    if (ak & glyph_key_mask) == want_face_zoom_pk { got_face_zoom = true }
+  }
+  fake_ahead.v = None
+  t.dispose()
+  debug_assert(k0 != k1 && marked_after_both == 2, "ground.room must produce distinct hidden_runs_key: k0=\{k0} k1=\{k1} marked=\{marked_after_both}")
+  debug_assert(pre_x > 0.0 && got_wide_pre, "expected lay.pre > 0 and exact pre-shifted glyph phase: pre_x=\{pre_x} got=\{got_wide_pre}")
+  debug_assert(c2.words_face == hostapi::face_code && want_face_zoom_pk >= 0 && got_face_zoom, "expected face_code zoomed glyph enqueued: face=\{c2.words_face} want=\{want_face_zoom_pk} got=\{got_face_zoom}")
 }
