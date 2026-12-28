@@ -14,7 +14,7 @@ import "view"
 fn view_placed_set(sp : text::PlacedSpan, look : view::WordsLook, scale : Double, tabular : Option[Bool], face : Int) -> (Double, Int, Int, Double, Int) {
   let mut style = view_words_style_for(tabular, look, face=face)
   match sp.face {
-    Some(f) => style = (style & hostapi::style_face_bits.lnot()) | words_face_style(f)
+    Some(f) => style = (style & (hostapi::style_face_bits | hostapi::style_mono).lnot()) | words_face_style(f)
     Option::None => ()
   }
   if sp.serif {

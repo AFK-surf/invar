@@ -814,11 +814,17 @@ fn faces_style(words : Bool, face : Int) -> Int {
 }
 
 ///|
-/// Strips unregistered `style_face` bits while keeping `0`, `face_sys_default`, given faces, and all non-face flags.
+/// Strips unregistered `style_face` bits while keeping `0`, `face_sys_default`, given faces, and all non-face flags;
+/// unregistered `face_code` falls back to `style_mono`, matching `words_face_style`.
 fn normalize_style_face(style_bits : Int) -> Int {
   let face = hostapi::face_of_style(style_bits)
   if face != 0 && face != hostapi::face_sys_default && !face_given(face) {
-    style_bits & hostapi::style_face_bits.lnot()
+    let stripped = style_bits & hostapi::style_face_bits.lnot()
+    if face == hostapi::face_code {
+      stripped | hostapi::style_mono
+    } else {
+      stripped
+    }
   } else {
     style_bits
   }
@@ -949,10 +955,13 @@ fn words_face_on(face : Int) -> Bool {
 }
 
 ///|
-/// What a node's plain words in `face` (View::words_face) add to their style: the face, where it is given.
+/// What a node's plain words in `face` (View::words_face) add to their style: the face where it is given, or
+/// `style_mono` when `face_code` is requested without a registered custom code face, else 0.
 fn words_face_style(face : Int) -> Int {
   if words_face_on(face) {
     hostapi::style_face(face)
+  } else if face == hostapi::face_code {
+    hostapi::style_mono
   } else {
     0
   }

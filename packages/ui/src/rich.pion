@@ -327,7 +327,7 @@ fn Rich::run_style(self : Rich, run : text::Run) -> Int {
   let mut faces = match run.face {
     Option::None => self.faces
     Some(face) =>
-    (self.faces & (hostapi::style_face_bits | hostapi::style_words).lnot()) |
+    (self.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono).lnot()) |
     (if face > 0 { hostapi::style_face(face) } else { faces_style(false, face) })
   }
   match run.tabular {

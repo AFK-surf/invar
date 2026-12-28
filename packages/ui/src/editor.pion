@@ -2882,15 +2882,18 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
 
 ///|
 /// The host face style for this editor's words with explicit `tabular` (`style_tabular`) bit: `style_mono` when `mono`
-/// is set (taking precedence over the rest), else the face the nearest of what holds its field says for words where it
-/// is given (View::words_face), otherwise `faces_style(self.words, 0)`.
+/// is set (taking precedence over the rest), else `words_face_style(self.words_face)` when non-zero (a registered face
+/// or system `style_mono` fallback for unregistered `face_code`), otherwise `faces_style(self.words, 0)`.
 fn EditorState::face_style_for(self : EditorState, tabular : Bool) -> Int {
   let base = if self.mono {
     hostapi::style_mono
-  } else if words_face_on(self.words_face) {
-    hostapi::style_face(self.words_face)
   } else {
-    faces_style(self.words, 0)
+    let wf = words_face_style(self.words_face)
+    if wf != 0 {
+      wf
+    } else {
+      faces_style(self.words, 0)
+    }
   }
   if tabular { base | hostapi::style_tabular } else { base }
 }

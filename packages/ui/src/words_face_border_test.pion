@@ -427,11 +427,19 @@ test "words_face: the code face, 3, given, sets plain words, prose pieces and th
     text::span("mono", mono=true),
     text::Run::{ ..text::span("own"), face: Some(6) },
   ]
-  // (not given: none, nothing copied)
-  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=hostapi::face_code)) == 0, "3 not given: none")
+  // (not given: falls back to system mono with no face slot, nothing copied)
+  let unregistered_code_style = view_words_style_for(Option::None, plain, face=hostapi::face_code)
+  wfb_check(
+    hostapi::face_of_style(unregistered_code_style) == 0 && (unregistered_code_style & hostapi::style_mono) != 0,
+    "3 not given: falls back to style_mono",
+  )
   wfb_check(physical_equal(words_face_runs(runs, hostapi::face_code), runs), "3 not given: as given, nothing copied")
   wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "code face given")
-  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=hostapi::face_code)) == 3, "plain words in 3")
+  let registered_code_style = view_words_style_for(Option::None, plain, face=hostapi::face_code)
+  wfb_check(
+    hostapi::face_of_style(registered_code_style) == 3 && (registered_code_style & hostapi::style_mono) == 0,
+    "plain words in 3, not style_mono",
+  )
   let set = words_face_runs(runs, hostapi::face_code)
   wfb_check(
     set[0].face == Some(3) && set[1].face is Option::None && set[2].face is Option::None && set[3].face == Some(6),
@@ -504,6 +512,113 @@ test "words_face: a run naming the code face, 3, not given takes the prose's CJK
   wfb_check(r.run_cjk_override(r.runs[1], r.run_style(r.runs[1])) == Some(code_ov), "code: the code's")
   wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "3 given")
   wfb_check(r.run_cjk_override(r.runs[0], s0) == Some(code_ov), "3 given: the code's companion")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: unregistered face_code falls back to style_mono across words, runs, field and placed without leaking to child faces" {
+  let plain = view::words_plain
+  let set_words = view::RunsLook::{ ..view::runs_plain, words: true }
+  let prose_ov = view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 }
+  let code_ov = view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 0.9, weight_off: 0 }
+  let words : Array[view::View] = []
+  let text_field = Field::new(text="typed")
+  let empty_field = Field::new()
+  let empty_node : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(Some(hostapi::face_code)) |> ignore
+    root.box(fn(b) { words.push(b.words("plain")) }) |> ignore
+    root.box(fn(b) { words.push(b.words_runs([text::span("pieces"), text::Run::{ ..text::span("own6"), face: Some(6) }, text::Run::{ ..text::span("own0"), face: Some(0) }])) }) |> ignore
+    root.box(fn(b) { words.push(b.words_runs([text::span("prose")]).runs_look(set_words)) }) |> ignore
+    root.box(fn(b) { words.push(b.words_placed([text::placed_span("p0", 0.0), text::placed_span("p6", 20.0, face=Some(6)), text::placed_span("p_def", 40.0, face=Some(0))])) }) |> ignore
+    field(root, text_field, placeholder="hint", max_lines=1) |> ignore
+    empty_node.push(field(root, empty_field, placeholder="hint", max_lines=1))
+  }, w=320.0, h=320.0)
+  wfb_check(!face_given(hostapi::face_code), "face_code starts unregistered")
+  wfb_check(!words_face_on(hostapi::face_code), "words_face_on(face_code) stays false when unregistered")
+  wfb_check(words_face_style(hostapi::face_code) == hostapi::style_mono, "words_face_style(face_code) falls back to style_mono")
+  wfb_check(face_add(6, "/fonts/face6.ttf"), "face 6 given")
+  t.frame(ms=16.0)
+
+  // Plain words: style_mono with no custom face slot
+  let plain_st = view_words_style_for(Option::None, plain, face=hostapi::face_code)
+  wfb_check((plain_st & hostapi::style_mono) != 0 && hostapi::face_of_style(plain_st) == 0, "unregistered plain words use style_mono")
+  wfb_check(wfb_drawn(words[0]).words_face == hostapi::face_code, "plain node records face_code")
+
+  // words_runs (set.words=false and set.words=true): zero-copy runs, paragraph uses style_mono, explicit child face clears style_mono
+  let runs = [
+    text::span("prose"),
+    text::span("code", code=true),
+    text::span("mono", mono=true),
+    text::Run::{ ..text::span("own6"), face: Some(6) },
+    text::Run::{ ..text::span("own0"), face: Some(0) },
+    text::Run::{ ..text::span("own0_code"), code: true, face: Some(0) },
+  ]
+  wfb_check(physical_equal(words_face_runs(runs, hostapi::face_code), runs), "unregistered face_code keeps words_face_runs zero-copy")
+  for sw in [false, true] {
+    let rlook = if sw { set_words } else { view::runs_plain }
+    let r = Rich::{ ..view_rich(runs, plain, rlook, 1.0, false, face=hostapi::face_code), cjk_override: Some(prose_ov), code_cjk_override: Some(code_ov) }
+    wfb_check((r.faces & hostapi::style_mono) != 0 && hostapi::face_of_style(r.faces) == 0, "Rich.faces falls back to style_mono (words=\{sw})")
+    if sw {
+      wfb_check((r.faces & hostapi::style_words) == 0, "set.words=true drops style_words when falling back to style_mono")
+    }
+    let s_prose = r.run_style(r.runs[0])
+    wfb_check((s_prose & hostapi::style_mono) != 0 && hostapi::face_of_style(s_prose) == 0, "prose run inherits style_mono (words=\{sw})")
+    wfb_check(r.run_cjk_override(r.runs[0], s_prose) == Some(code_ov), "prose run under unregistered face_code uses code CJK companion (words=\{sw})")
+    let s_code = r.run_style(r.runs[1])
+    wfb_check((s_code & hostapi::style_mono) != 0, "code run keeps style_mono (words=\{sw})")
+    let s_mono = r.run_style(r.runs[2])
+    wfb_check((s_mono & hostapi::style_mono) != 0, "mono run keeps style_mono (words=\{sw})")
+    let s_own6 = r.run_style(r.runs[3])
+    wfb_check((s_own6 & hostapi::style_mono) == 0 && hostapi::face_of_style(s_own6) == 6, "child face=Some(6) clears style_mono (words=\{sw})")
+    wfb_check(r.run_cjk_override(r.runs[3], s_own6) == Some(prose_ov), "child face=Some(6) uses prose CJK companion (words=\{sw})")
+    let s_own0 = r.run_style(r.runs[4])
+    wfb_check((s_own0 & hostapi::style_mono) == 0 && hostapi::face_of_style(s_own0) == 0, "child face=Some(0) clears style_mono (words=\{sw})")
+    wfb_check(r.run_cjk_override(r.runs[4], s_own0) == Some(prose_ov), "child face=Some(0) uses prose CJK companion (words=\{sw})")
+    let s_own0_code = r.run_style(r.runs[5])
+    wfb_check((s_own0_code & hostapi::style_mono) != 0 && hostapi::face_of_style(s_own0_code) == 0, "code run with face=Some(0) re-applies style_mono (words=\{sw})")
+    wfb_check(r.run_cjk_override(r.runs[5], s_own0_code) == Some(code_ov), "code run with face=Some(0) uses code CJK companion (words=\{sw})")
+  }
+
+  // Field and placeholder under unregistered face_code
+  let tf_st = text_field.st.face_style()
+  wfb_check((tf_st & hostapi::style_mono) != 0 && hostapi::face_of_style(tf_st) == 0, "field falls back to style_mono")
+  let tf_tab_st = text_field.st.face_style_for(true)
+  wfb_check((tf_tab_st & hostapi::style_mono) != 0 && (tf_tab_st & hostapi::style_tabular) != 0, "field preserves style_tabular with style_mono")
+  let ef_st = empty_field.st.face_style()
+  wfb_check((ef_st & hostapi::style_mono) != 0 && hostapi::face_of_style(ef_st) == 0, "empty field falls back to style_mono")
+  let hint_st = wfb_hint_style(empty_node[0], false)
+  wfb_check((hint_st & hostapi::style_mono) != 0 && hostapi::face_of_style(hint_st) == 0, "placeholder falls back to style_mono")
+
+  // words_placed: inherits style_mono, explicit child face clears style_mono
+  let (_, _, sp_inherit, _, _) = view_placed_set(text::placed_span("a", 0.0), plain, 1.0, Option::None, hostapi::face_code)
+  wfb_check((sp_inherit & hostapi::style_mono) != 0 && hostapi::face_of_style(sp_inherit) == 0, "placed span inherits style_mono")
+  let (_, _, sp_face6, _, _) = view_placed_set(text::placed_span("b", 10.0, face=Some(6)), plain, 1.0, Option::None, hostapi::face_code)
+  wfb_check((sp_face6 & hostapi::style_mono) == 0 && hostapi::face_of_style(sp_face6) == 6, "placed span face=Some(6) clears style_mono")
+  let (_, _, sp_face0, _, _) = view_placed_set(text::placed_span("c", 20.0, face=Some(0)), plain, 1.0, Option::None, hostapi::face_code)
+  wfb_check((sp_face0 & hostapi::style_mono) == 0 && hostapi::face_of_style(sp_face0) == 0, "placed span face=Some(0) clears style_mono")
+  let (_, _, sp_code, _, _) = view_placed_set(text::placed_span("d", 30.0, face=Some(hostapi::face_code)), plain, 1.0, Option::None, 0)
+  wfb_check((sp_code & hostapi::style_mono) != 0 && hostapi::face_of_style(sp_code) == 0, "placed span face=Some(face_code) falls back to style_mono")
+
+  // Once face_code is registered, all paths prefer style_face(3) over style_mono
+  wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "register face_code")
+  t.frame(ms=16.0)
+  wfb_check(words_face_on(hostapi::face_code), "words_face_on(face_code) becomes true once registered")
+  wfb_check(words_face_style(hostapi::face_code) == hostapi::style_face(hostapi::face_code), "words_face_style(face_code) prefers style_face(3)")
+  let reg_plain_st = view_words_style_for(Option::None, plain, face=hostapi::face_code)
+  wfb_check(hostapi::face_of_style(reg_plain_st) == 3 && (reg_plain_st & hostapi::style_mono) == 0, "registered plain words use style_face(3)")
+  for sw in [false, true] {
+    let rlook = if sw { set_words } else { view::runs_plain }
+    let r = view_rich(runs, plain, rlook, 1.0, false, face=hostapi::face_code)
+    wfb_check(hostapi::face_of_style(r.faces) == 3 && (r.faces & hostapi::style_mono) == 0, "registered Rich.faces uses style_face(3) (words=\{sw})")
+  }
+  let reg_tf_st = text_field.st.face_style()
+  wfb_check(hostapi::face_of_style(reg_tf_st) == 3 && (reg_tf_st & hostapi::style_mono) == 0, "registered field uses style_face(3)")
+  let reg_hint_st = wfb_hint_style(empty_node[0], false)
+  wfb_check(hostapi::face_of_style(reg_hint_st) == 3 && (reg_hint_st & hostapi::style_mono) == 0, "registered placeholder uses style_face(3)")
+  let (_, _, reg_sp, _, _) = view_placed_set(text::placed_span("a", 0.0), plain, 1.0, Option::None, hostapi::face_code)
+  wfb_check(hostapi::face_of_style(reg_sp) == 3 && (reg_sp & hostapi::style_mono) == 0, "registered placed span uses style_face(3)")
+
   t.dispose()
   faces_reset()
 }

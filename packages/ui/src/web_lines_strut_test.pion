@@ -584,7 +584,8 @@ test "rich strut: Tester::tree all-mono words_runs and JSX Text keep exact 20pt 
     let restore = wls_install_metrics()
     set_web_lines(true)
     wls_check(!face_given(hostapi::face_code), "face_code stays unregistered")
-    wls_check(words_face_style(hostapi::face_code) == 0, "words_face_style(face_code) remains 0 when unregistered")
+    wls_check(!words_face_on(hostapi::face_code), "words_face_on(face_code) remains false when unregistered")
+    wls_check(words_face_style(hostapi::face_code) == hostapi::style_mono, "words_face_style(face_code) falls back to style_mono when unregistered")
     r_tree.frame(ms=16.0)
     let runs = r_tree.text_runs()
     let bases : Array[Double] = []
@@ -627,7 +628,8 @@ test "rich strut: mixed prose, inline code pill, explicit run face and unregiste
   rich_kept.clear()
 
   wls_check(!face_given(hostapi::face_code), "face_code stays unregistered")
-  wls_check(words_face_style(hostapi::face_code) == 0, "unregistered words_face_style(face_code) must return 0")
+  wls_check(!words_face_on(hostapi::face_code), "unregistered words_face_on(face_code) must stay false")
+  wls_check(words_face_style(hostapi::face_code) == hostapi::style_mono, "unregistered words_face_style(face_code) falls back to style_mono")
 
   let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
   let set_same_scale = view::RunsLook::{ ..view::runs_plain, code_scale: 1.0 }

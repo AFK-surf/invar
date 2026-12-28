@@ -2224,7 +2224,17 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
     base: 0,
     select: false,
     max_lines: look.max_lines,
-    faces: if set.words { faces_style(true, eff_face) } else { view_words_style(tabular=tabular, look=look, face=face) },
+    faces: if set.words {
+      if words_face_on(face) {
+        faces_style(true, face)
+      } else if face == hostapi::face_code {
+        hostapi::style_mono
+      } else {
+        faces_style(true, 0)
+      }
+    } else {
+      view_words_style(tabular=tabular, look=look, face=face)
+    },
     shaped_in,
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
