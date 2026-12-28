@@ -925,6 +925,9 @@ static void popup_made(MBNative *v, int32_t vid);
 }
 
 - (void)dealloc {
+#if TARGET_OS_IOS
+  [self stopBrowserScroll];
+#endif
   [_fileCache close];
   if (_lastFrame) CVPixelBufferRelease(_lastFrame);
 }

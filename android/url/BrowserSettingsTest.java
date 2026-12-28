@@ -111,6 +111,10 @@ public final class BrowserSettingsTest {
         // cases as browser_settings_test.c); neither asked, none
         o = BrowserSettings.parse("{}");
         expect("bridge default", o != null && !o.bridge && o.preload.isEmpty(), true);
+        expect("scroll default", o != null && !o.scroll, true);
+        o = BrowserSettings.parse("{\"scroll\":true}");
+        expect("scroll opt-in", o != null && o.scroll, true);
+        expect("scroll invalid type", BrowserSettings.parse("{\"scroll\":1}"), null);
         o = BrowserSettings.parse("{\"bridge\":true}");
         expect("bridge read", o != null && o.bridge && o.preload.isEmpty(), true);
         o = BrowserSettings.parse("{\"bridge\":false,\"preload_b64\":\"YWxlcnQoMSk=\"}");

@@ -1315,7 +1315,7 @@ fn noop_browser_caps() -> Int {
 
 let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
 
-/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `32` = popups, `64` = isolated scripts).
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `4` = background playback, `8` = mute, `16` = audio playing, `32` = popups, `64` = isolated scripts, `128` = scroll events).
 pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
   browser_caps_hooks.caps = caps
 }
@@ -1370,6 +1370,11 @@ pub fn browser_popup_supported() -> Bool {
 /// Whether a browser can run app scripts in a separate JavaScript world in its main frame.
 pub fn browser_isolated_world_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 64) != 0
+}
+
+/// Whether the active host emits browser scroll callbacks (`on_scroll`).
+pub fn browser_scroll_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 128) != 0
 }
 
 struct BrowserPopupAsk {

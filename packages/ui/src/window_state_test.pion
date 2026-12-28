@@ -832,6 +832,128 @@ test "browser background_playback, muted/set_muted separation, and audio_playing
   t.dispose()
 }
 
+test "browser on_scroll callback: raw fields, same-frame coalescing, dragging edges, dedup, and post-close suppression" {
+  let events : Array[BrowserScroll] = []
+  let holder : Array[Option[NativeView]] = [Option::None]
+  let plain_holder : Array[Option[NativeView]] = [Option::None]
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser(
+      "https://example.com/scroll",
+      on_scroll=fn(s) { events.push(s) },
+    )
+    let plain = NativeView::browser("https://example.com/plain")
+    holder[0] = Some(v)
+    plain_holder[0] = Some(plain)
+    let _ = native(root, v, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+    let _ = native(root, plain, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+  })
+  debug_assert(browser_scroll_supported(), "Tester enables browser_scroll_supported by default")
+  t.set_browser_scroll_supported(false)
+  debug_assert(!browser_scroll_supported(), "set_browser_scroll_supported(false) clears bit")
+  t.set_browser_scroll_supported(true)
+  debug_assert(browser_scroll_supported(), "set_browser_scroll_supported(true) restores bit")
+
+  let v = collections::opt_unwrap(holder[0])
+  let plain = collections::opt_unwrap(plain_holder[0])
+  t.frame()
+  debug_assert(t.browser_scroll_enabled(v.id()), "on_scroll opts into host scroll setting")
+  debug_assert(!t.browser_scroll_enabled(plain.id()), "omitting on_scroll leaves scroll opt-in false")
+  t.browser_scroll(plain.id(), 40.0, 2000.0, 844.0, true)
+  t.frame()
+  debug_assert(events.length() == 0, "plain browser without on_scroll emits no scroll events")
+
+  // Same-frame coalescing for identical dragging state: only the latest position fires.
+  t.browser_scroll(v.id(), 10.0, 2400.0, 844.0, true)
+  t.browser_scroll(v.id(), 24.5, 2400.0, 844.0, true)
+  t.browser_scroll(v.id(), 48.0, 2400.0, 844.0, true)
+  t.frame()
+  debug_assert(
+    events == [BrowserScroll::{ y: 48.0, content_height: 2400.0, viewport_height: 844.0, dragging: true }],
+    "same-frame scroll events coalesce to latest position",
+  )
+
+  // A -> B -> A within one frame coalesces back to A and is suppressed as duplicate (never reports stale B).
+  t.browser_scroll(v.id(), 80.0, 2400.0, 844.0, true)
+  t.browser_scroll(v.id(), 48.0, 2400.0, 844.0, true)
+  t.frame()
+  debug_assert(events.length() == 1, "A -> B -> A within frame emits nothing")
+
+  // content_height 2400 -> 2800 -> 2400 within one frame also coalesces back and suppresses stale 2800.
+  t.browser_scroll(v.id(), 48.0, 2800.0, 844.0, true)
+  t.browser_scroll(v.id(), 48.0, 2400.0, 844.0, true)
+  t.frame()
+  debug_assert(events.length() == 1, "content_height A -> B -> A within frame emits nothing")
+
+  // Duplicate event across frames is suppressed.
+  t.browser_scroll(v.id(), 48.0, 2400.0, 844.0, true)
+  t.frame()
+  debug_assert(events.length() == 1, "duplicate scroll state suppressed")
+
+  // Dragging edge transitions within the same frame are preserved (start/end never dropped).
+  t.browser_scroll(v.id(), 60.0, 2400.0, 844.0, true)
+  t.browser_scroll(v.id(), 92.0, 2400.0, 844.0, true)
+  t.browser_scroll(v.id(), 92.0, 2400.0, 844.0, false)
+  t.browser_scroll(v.id(), 110.0, 2400.0, 844.0, false)
+  t.frame()
+  debug_assert(
+    events == [
+      BrowserScroll::{ y: 48.0, content_height: 2400.0, viewport_height: 844.0, dragging: true },
+      BrowserScroll::{ y: 92.0, content_height: 2400.0, viewport_height: 844.0, dragging: true },
+      BrowserScroll::{ y: 110.0, content_height: 2400.0, viewport_height: 844.0, dragging: false },
+    ],
+    "dragging edge transition preserved and subsequent deceleration coalesced",
+  )
+
+  // Negative content/viewport heights clamp to 0; negative overscroll y is preserved.
+  t.browser_scroll(v.id(), -12.0, -0.0, -1.0, true)
+  t.frame()
+  debug_assert(
+    events[3] == BrowserScroll::{ y: -12.0, content_height: 0.0, viewport_height: 0.0, dragging: true },
+    "overscroll y preserved and negative/-0.0 heights clamped",
+  )
+
+  // Closing the view from inside an earlier same-batch scroll callback suppresses the trailing flush_scroll.
+  let close_on_y : Array[Bool] = [false]
+  let closed_events : Array[BrowserScroll] = []
+  let close_holder : Array[Option[NativeView]] = [Option::None]
+  let t2 = Tester::tree(fn(root : view::View) {
+    let v2 = NativeView::browser(
+      "https://example.com/close-in-cb",
+      on_scroll=fn(s) {
+        closed_events.push(s)
+        if close_on_y[0] {
+          match close_holder[0] {
+            Some(nv) => nv.close()
+            Option::None => ()
+          }
+        }
+      },
+    )
+    close_holder[0] = Some(v2)
+    let _ = native(root, v2, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+  })
+  t2.frame()
+  let v2 = collections::opt_unwrap(close_holder[0])
+  close_on_y[0] = true
+  // First event (dragging=true) fires inside the loop and calls v2.close(); trailing dragging=false must be suppressed by flush_scroll.
+  t2.browser_scroll(v2.id(), 150.0, 2400.0, 844.0, true)
+  t2.browser_scroll(v2.id(), 160.0, 2400.0, 844.0, false)
+  t2.frame()
+  debug_assert(
+    closed_events == [BrowserScroll::{ y: 150.0, content_height: 2400.0, viewport_height: 844.0, dragging: true }],
+    "flush_scroll suppresses trailing scroll after view closes mid-batch",
+  )
+  t2.dispose()
+
+  // Closing the view suppresses all subsequent scroll callbacks.
+  let vid = v.id()
+  v.close()
+  t.browser_scroll(vid, 200.0, 2400.0, 844.0, false)
+  t.frame()
+  debug_assert(events.length() == 4, "no scroll callback after close")
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {
