@@ -1,0 +1,112 @@
+import "signals"
+
+test "list_window: persistent +inf carried_by across frames stays bounded without relayout loop" {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let vp_h = signals::signal(560.0)
+  let sc = Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(250.0).height(760.0)
+    let _ = root.box(fn(holder : View) {
+      holder.carried_by(fn() { inf })
+      let _ = holder.width(250.0).height(By(fn() { Some(vp_h.get()) })).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          if signals::untracked(key_by) == 6 { row6.v = Some(row) }
+          let _ = row.width(250.0).height(80.0)
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+      )
+    })
+  })
+  t.frame(250.0, 760.0)
+  let spare_init = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare_init, "initial: Row 6 should be mounted and visible")
+
+  // Shrink viewport while ancestor carried_by keeps returning +inf across multiple frames.
+  signals::batch(fn() { vp_h.set(320.0) })
+  t.frame(250.0, 760.0, now=16.0) |> ignore
+  debug_assert(t.laid_passes < laid_passes_most, "shrink frame exceeded layout pass bound: \{t.laid_passes}")
+  debug_assert(!t.due && t.laid_waits.length() == 0, "shrink frame left pending relayout work")
+
+  // Advance multiple subsequent frames with +inf still active: must not loop or keep re-laying out.
+  let mut relayout_frames = 0
+  for i in 0..<8 {
+    let at_ms = 32.0 + i.to_double() * 16.0
+    t.laid_passes = 0
+    t.frame(250.0, 760.0, now=at_ms) |> ignore
+    if t.laid_passes > 0 { relayout_frames = relayout_frames + 1 }
+    debug_assert(!t.due && t.laid_waits.length() == 0, "frame \{i}: unexpected pending relayout under persistent +inf carried_by")
+  }
+  debug_assert(relayout_frames == 0, "idle frames under persistent +inf carried_by should not relayout, got \{relayout_frames}")
+  let spare_after = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(spare_after, "Row 6 outside shrunk viewport should be pruned when carried_by never resolves to a finite end")
+  t.dispose()
+}
+
+fn trans_later(n : Int, cb : () -> Unit) -> Unit {
+  if n > 0 {
+    signals::after_flush(fn() { trans_later(n - 1, cb) })
+  } else {
+    cb()
+  }
+}
+
+test "list_window: fresh shrink after exhausted +inf deferrals invalidates stale trans_look" {
+  let h = signals::signal(480.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let bottom : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.carries_until(fn() { end.v })
+    root.box(fn(list : View) {
+      list.width(240.0).height(fn() { Some(h.get()) }).scrolls_reused(
+        Scroll::list(),
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+        fn(row : View, key : () -> Int) {
+          row.size(240.0, 48.0)
+          if signals::untracked(key) == 9 { bottom.push(row) }
+        },
+        reuses=fn(_) { true },
+        est=48.0,
+        slop=0.0,
+        at_once=true,
+        flips=false,
+      )
+    })
+  })
+  t.frame(240.0, 620.0, now=0.0) |> ignore
+  let resize = fn(next : Double) {
+    h.set(next)
+    t.root().laid_window_now() |> ignore
+  }
+  signals::batch(fn() {
+    signals::after_flush(fn() {
+      end.v = inf
+      trans_later(9, fn() {
+        end.v = -1.0
+        resize(480.0)
+        end.v = inf
+        signals::after_flush(fn() { end.v = 224.0 })
+        resize(192.0)
+      })
+      resize(336.0)
+    })
+  })
+  t.frame(240.0, 620.0, now=32.0) |> ignore
+  debug_assert(bottom[0].alive() && !bottom[0].is_spare_hidden(), "ms=32: bottom row pruned by stale deferral")
+  debug_assert(t.wake().unwrap_or(-1.0) == 224.0, "ms=32: expected wake=224.0, got \{t.wake().unwrap_or(-1.0)}")
+  t.frame(240.0, 620.0, now=64.0) |> ignore
+  debug_assert(bottom[0].alive() && !bottom[0].is_spare_hidden(), "ms=64: bottom row pruned early")
+  t.advance(224.0) |> ignore
+  t.frame(240.0, 620.0, now=224.0) |> ignore
+  let mounted_after = bottom[0].alive() && !bottom[0].is_spare_hidden()
+  debug_assert(!mounted_after, "ms=224: bottom row should be pruned after settle")
+  debug_assert(t.wake() is None, "ms=224: expected no wake left after settle")
+  t.dispose()
+}

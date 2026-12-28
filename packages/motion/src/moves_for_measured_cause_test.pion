@@ -1,0 +1,49 @@
+import "signals"
+import "ui"
+import "view"
+
+// A list over a composer in a tree every change moves (`transitions_only=false`). What moves goes for whether the
+// composer is open and for whether the list is left short: the first is told by the press, the second by the layout the
+// press leads to, in the same turn. The list's last rows are still in sight all along the way.
+test "rows on their way outlast a cause that reads how tall the list was laid out" {
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(false)
+  let listed : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let short = fn() -> Bool {
+      guard listed.v is Some(v) && v.laid_size_told() is Some((_, h)) else { return false }
+      h < 400.0
+    }
+    let m = moves_for(root, fn() { (open.get(), short()) }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(250.0, 760.0)
+    let _ = root.box(fn(list : view::View) -> Unit {
+      listed.v = Some(list)
+      let _ = list.width(250.0).fill().min_height(0.0).scrolls_reused(
+        view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6] },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let _ = row.width(250.0).height(80.0)
+          m.moves_with(row)
+          let _ = <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}." } />
+        },
+        reuses=fn(_) { true }, est=80.0, slop=0.0, at_once=true, flips=false,
+      )
+      m.reshapes(list)
+    })
+    let _ = root.box(fn(composer : view::View) -> Unit {
+      let _ = composer.width(250.0).height(view::Live::By(fn() { Some(if open.get() { 440.0 } else { 140.0 }) }))
+      m.reshapes(composer)
+    })
+  }, w=250.0, h=760.0, transitions_only=false)
+  t.run_for(300.0)
+  for i in 0..<7 { if t.drawn_of("Row \{i}.") is None { panic("Row \{i} not drawn at rest") } }
+  t.by_hand(fn() { open.set(true) })
+  t.frame(ms=0.05)
+  for step in 0..<5 {
+    for i in 4..<7 {
+      if t.drawn_of("Row \{i}.") is None { panic("Row \{i} vanished on frame \{step} of the way") }
+    }
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
