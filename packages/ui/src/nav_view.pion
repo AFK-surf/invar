@@ -884,6 +884,8 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
         nav.cancel_finger()
       }
     },
+    is_dragging=fn() { nav.mode == 3 },
+    can_drag=fn() { nav.mode == 0 || nav.mode == 4 },
     fn(kind, x, w, t, p) {
       nav.gesture(kind, x, w, t, progress=p, floor=floor())
     },
@@ -901,8 +903,10 @@ enum EdgeTarget {
 }
 
 ///|
-fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_abort? : ((Int, Int)) -> Unit, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
+fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_abort? : ((Int, Int)) -> Unit, is_dragging? : () -> Bool, can_drag? : () -> Bool, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
   let stay = match stay { Some(f) => f; Option::None => fn() { (0, 0) } }
+  let is_dragging = match is_dragging { Some(f) => f; Option::None => fn() { true } }
+  let can_drag = match can_drag { Some(f) => f; Option::None => fn() { true } }
   // (each step to the stack as one of the old frame's (Ctx::back_gesture's kinds), x from the page's left, as wide as it
   // is laid out)
   let size = nav_view_laid_size_fn(m)
@@ -937,7 +941,11 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
           let stay0 = stay()
           back_held_set_abort(b_id, fn() { abort_drag(stay0) })
         }
+        let g0 = if s is view::BackStep::Began(_, _) { g().back_held_gen } else { 0 }
         step(s)
+        if s is view::BackStep::Began(_, t) && !is_dragging() && g0 > 0 && g().back_held_gen == g0 {
+          g().back_gesture_release_lease(g0, true, t) |> ignore
+        }
       }, stay=fn() {
         if backs(leaving) {
           Some(stay())
@@ -1040,6 +1048,12 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
               }
             }
             (Some(EdgeTarget::Own(s0)), Some(EdgeTarget::Own(s1))) if s0 == s1 => {
+              if !can_drag() {
+                swiped.v = false
+                drag_gen.v = 0
+                drag_other.v = false
+                return
+              }
               let owner_id = back_id.v.unwrap_or(m_id)
               let gen = g().back_gesture_claim_raw(
                 owner_id,
@@ -1058,7 +1072,14 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
                   drag_gen.v = gen
                   drag_other.v = false
                   on_gesture(0, down_x.v, w, d.at, -1.0)
-                  on_gesture(1, from_down(d), w, d.at, -1.0)
+                  if is_dragging() {
+                    on_gesture(1, from_down(d), w, d.at, -1.0)
+                  } else {
+                    g().back_gesture_release_lease(gen, false, d.at) |> ignore
+                    swiped.v = false
+                    drag_gen.v = 0
+                    drag_other.v = false
+                  }
                 } else {
                   g().back_gesture_release_lease(gen, true, d.at) |> ignore
                   swiped.v = false

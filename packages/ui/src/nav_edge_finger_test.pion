@@ -1660,7 +1660,8 @@ test "nav: single-slot takeover prevents stale finger release or reused-node Off
       t.frame()
       outer.push("b")
       outer.push("c")
-      t.run_for(900.0)
+      outer.settle()
+      t.frame()
       let phase = if op.ends_with("1") { 1 } else { 0 }
       let host = op == "host" || op == "endHost"
       let stale = op == "host" || op == "wheel0" || op == "wheel1"
@@ -1705,7 +1706,7 @@ test "nav: single-slot takeover prevents stale finger release or reused-node Off
       if before {
         up()
       }
-      t.run_for(1100.0)
+      t.run_for(550.0)
       let after = outer.pages().join("")
       let want = if op == "finger" { "ab" } else { "abc" }
       if mid != want || after != want || outer.mode != 0 || (!single && first < 90.0) || (op != "finger" && (!started || !held_mid)) {
@@ -1730,7 +1731,8 @@ test "nav: single-slot takeover prevents stale finger release or reused-node Off
           })
           |> ignore
         }, platform=4, w=390.0, h=520.0)
-        t.run_for(900.0)
+        n.settle()
+        t.frame()
         if ending != "control" {
           t.touch(0, 5.0, 400.0)
           t.advance(16.0)
@@ -1761,7 +1763,7 @@ test "nav: single-slot takeover prevents stale finger release or reused-node Off
         if ending == "held" || ending == "move" {
           t.touch(3, 150.0, 400.0)
         }
-        t.run_for(1000.0)
+        t.run_for(550.0)
         let got = n.pages().join("")
         if at != 3 || before < 70.0 || after != 3 || x < 70.0 || got != "ab" || n.mode != 0 {
           bad.push("fresh reuse=\{reuse} \{moment} \{ending} mode=\{at}->\{after} x=\{before}->\{x} \{got}/ab")
@@ -1792,7 +1794,8 @@ test "nav: unmounting and remounting a dragged nav_view settles cleanly and old 
       t.frame()
       n.push("b")
       n.push("c")
-      t.run_for(900.0)
+      n.settle()
+      t.frame()
       match source {
         "finger" => {
           t.touch(0, 5.0, 400.0)
@@ -1842,7 +1845,7 @@ test "nav: unmounting and remounting a dragged nav_view settles cleanly and old 
         "wheel" => t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
         _ => ()
       }
-      t.run_for(1000.0)
+      t.run_for(550.0)
       let seen = n.pages().join("")
       let want = if replace { "abd" } else { "abc" }
       if start < 0.2 || seen != want || n.mode != 0 || n.offset().abs() > 0.01 {
@@ -1876,7 +1879,8 @@ test "nav: host confirm never degrades to standalone pop on a changed or held vi
         t.frame()
         n.push("b")
         n.push("c")
-        t.run_for(900.0)
+        n.settle()
+        t.frame()
         t.back_gesture_step(0, 5.0, 0.0, 0)
         t.advance(10.0)
         t.back_gesture_step(1, 150.0, 0.375, 0)
@@ -1902,7 +1906,7 @@ test "nav: host confirm never degrades to standalone pop on a changed or held vi
         } else {
           t.back_gesture_step(2, 150.0, 1.0, 0)
         }
-        t.run_for(1100.0)
+        t.run_for(550.0)
         let got = n.pages().join("")
         let want = if op == "clean" { "ab" } else { mid }
         if start < 0.2 || got != want || n.mode != 0 || n.offset().abs() > 0.01 {
@@ -1935,7 +1939,8 @@ test "nav: host confirm never degrades to standalone pop on a changed or held vi
         })
         |> ignore
       }, platform=if owner == "edge" { 4 } else { 2 }, w=390.0, h=520.0)
-      t.run_for(800.0)
+      n.settle()
+      t.frame()
       let cancel = fn() { t.back_gesture_step(3, 0.0, 0.0, 0) }
       if op == "paired" || op == "preempted" || op == "twice" {
         t.back_gesture_step(0, 5.0, 0.0, 0)
@@ -1994,7 +1999,8 @@ test "nav: host confirm never degrades to standalone pop on a changed or held vi
       })
       |> ignore
     }, platform=4, w=390.0, h=520.0)
-    t.run_for(800.0)
+    n.settle()
+    t.frame()
     t.touch(0, 5.0, 400.0)
     let armed = g().edge == 1
     t.advance(12.0)
@@ -2007,6 +2013,149 @@ test "nav: host confirm never degrades to standalone pop on a changed or held vi
     if !armed || (reject && (e != 0 || held || count != 0)) || (!reject && (e != 2 || !held || count < 1)) {
       bad.push("reject-began reject=\{reject} armed=\{armed} edge=\{e} held=\{held} steps=\{count}")
     }
+  }
+  // Rejected host Begin (hgen == -1) followed by concurrent wheel/edge gesture and paired host End (kind == 2)
+  // must not confirm or abort the concurrent gesture.
+  for owner in ["wheel", "edge"] {
+    let allow = signals::signal(false)
+    let events : Array[String] = []
+    let n = Nav::new("a")
+    n.push("b")
+    n.set_back_held(Some(fn() { !allow.get() }))
+    let t = Tester::tree(fn(root : view::View) {
+      old(root, fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+      root.box(fn(m) {
+        m.over(true).follows_back(stay=fn() { if allow.untracked() { Some((1, 1)) } else { None } }, fn(s) {
+          match s {
+            .Began(_, _) => events.push("+")
+            .Moved(_, _) => events.push("m")
+            .LetGo(_, _) => events.push("!")
+            .CalledOff => events.push("-")
+            .Back => events.push(".")
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }, platform=4, w=390.0, h=520.0)
+    n.settle()
+    t.frame()
+    t.back_gesture_step(0, 5.0, 0.0, 0)
+    let rej_hgen = g().host_back_gen
+    allow.set(true)
+    t.frame()
+    if owner == "wheel" {
+      t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+    } else {
+      t.touch(0, 5.0, 400.0)
+      t.advance(10.0)
+      t.touch(1, 50.0, 400.0)
+    }
+    let pre = events.join("")
+    t.back_gesture_step(2, 150.0, 1.0, 0)
+    let mid = events.join("")
+    let still_held = g().back_held is Some(_)
+    if owner == "wheel" {
+      t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+    } else {
+      t.touch(2, 150.0, 400.0)
+    }
+    n.set_back_held(None)
+    t.dispose()
+    if rej_hgen != -1 || !pre.ends_with("+m") || mid != pre || !still_held {
+      bad.push("hgen-neg1 \{owner} rej=\{rej_hgen} \{pre}->\{mid} held=\{still_held}")
+    }
+  }
+  // Standalone back (kind=2, hgen=0) while wheel/edge holds nav_view or stay-guarded node after a new visit
+  // (same node, changed stay) must not pop or invoke Back, and must clear back_held / back_progress.
+  for source in ["wheel", "edge"] {
+    let n = Nav::new("a")
+    n.push("b")
+    n.push("c")
+    let t = Tester::tree(fn(root : view::View) {
+      nav_view(root, n, fn(_, _) { () }, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.fill() |> ignore; w.words(p) }) |> ignore }))
+      })
+      |> ignore
+    }, platform=4, w=390.0, h=520.0)
+    n.settle()
+    t.frame()
+    if source == "wheel" {
+      t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-60.0)
+    } else {
+      t.touch(0, 5.0, 400.0)
+      t.advance(12.0)
+      t.touch(1, 140.0, 400.0)
+    }
+    signals::batch(fn() {
+      n.push("d")
+      n.pop() |> ignore
+      n.settle()
+    })
+    t.back_gesture_step(2, 0.0, 0.0, 0)
+    let held_after = g().back_held is Some(_)
+    let gen_after = g().back_held_gen
+    let prog_after = back_progress_now()
+    t.run_for(550.0)
+    let got = n.pages().join("")
+    if got != "abc" || held_after || gen_after != 0 || prog_after != -1.0 || n.mode != 0 {
+      bad.push("standalone-batch \{source} \{got}/abc held=\{held_after} gen=\{gen_after} p=\{prog_after} mode=\{n.mode}")
+    }
+    t.dispose()
+  }
+  let stay_ver = signals::ref_new(1)
+  let stay_backs = signals::ref_new(0)
+  let ts = Tester::tree(fn(root : view::View) {
+    root.box(fn(m) {
+      m.fill().follows_back(stay=fn() { Some((1, stay_ver.v)) }, fn(s) {
+        if s is view::BackStep::Back {
+          stay_backs.v += 1
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, platform=4, w=390.0, h=520.0)
+  ts.frame()
+  ts.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+  stay_ver.v = 2
+  ts.back_gesture_step(2, 0.0, 0.0, 0)
+  if stay_backs.v != 0 || g().back_held is Some(_) || g().back_held_gen != 0 || back_progress_now() != -1.0 {
+    bad.push("standalone-stay backs=\{stay_backs.v} held=\{g().back_held is Some(_)} gen=\{g().back_held_gen} p=\{back_progress_now()}")
+  }
+  ts.dispose()
+  // Edge or wheel swipe on nav_view while a push animation is in flight (mode == 1) must not hold an empty lease.
+  for src in ["edge", "wheel"] {
+    let np = Nav::new("a")
+    let tp = Tester::tree(fn(root : view::View) {
+      nav_view(root, np, fn(_, _) { () }, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.fill() |> ignore; w.words(p) }) |> ignore }))
+      })
+      |> ignore
+    }, platform=4, w=390.0, h=520.0)
+    tp.frame()
+    np.push("b")
+    tp.run_for(120.0)
+    let lx = np.offset() * 390.0 + 5.0
+    if src == "edge" {
+      tp.touch(0, lx, 400.0)
+      tp.advance(12.0)
+      tp.touch(1, lx + 80.0, 400.0)
+    } else {
+      tp.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+    }
+    let push_held = g().back_held is Some(_)
+    let push_mode = np.mode
+    if src == "edge" {
+      tp.touch(2, lx + 120.0, 400.0)
+    } else {
+      tp.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+    }
+    tp.run_for(500.0)
+    if push_mode != 1 || push_held || np.pages().join("") != "ab" {
+      bad.push("push-no-empty-lease \{src} mode=\{push_mode} held=\{push_held} pages=\{np.pages().join("")}")
+    }
+    tp.dispose()
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }
@@ -2115,6 +2264,34 @@ test "nav: re-entrant wheel bursts keep their timer and stale wheel deltas mark 
     if !active || !spent || !same || count < 4 {
       bad.push("spent \{phase} active=\{active} spent=\{spent} same=\{same} count=\{count}")
     }
+  }
+  // If wheel Began is preempted synchronously by a non-wheel gesture (without changing wheel_back.seq),
+  // wheel_back marks Spent so subsequent wheel deltas of the same burst do not leak to scroll underneath.
+  let preempted = signals::ref_new(false)
+  let tref2 : signals::Ref[Option[Tester]] = signals::ref_new(None)
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.box(fn(m) {
+      m.fill().follows_back(fn(s) {
+        if s is view::BackStep::Began(_, _) && !preempted.v {
+          preempted.v = true
+          guard tref2.v is Some(tt) else { return }
+          tt.back_gesture_step(0, 5.0, 0.0, 0)
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, platform=4, w=390.0, h=520.0)
+  tref2.v = Some(t2)
+  t2.frame()
+  t2.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+  let sweep_after = wheel_back.v.sweep
+  let host_live = g().back_held is Some(_) && g().host_back_gen == g().back_held_gen
+  t2.back_gesture_step(3, 5.0, 0.0, 0)
+  tref2.v = None
+  t2.dispose()
+  if !preempted.v || sweep_after != WheelSweep::Spent || !host_live {
+    bad.push("wheel-preempt-nonwheel preempted=\{preempted.v} sweep=\{sweep_after == WheelSweep::Spent} host=\{host_live}")
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }

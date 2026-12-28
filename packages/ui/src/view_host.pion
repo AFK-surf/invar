@@ -15359,9 +15359,10 @@ fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_go
     // (a swipe from the edge: called off with its press, below)
     // (its own: one the topmost modal layer lets go on kept, held_back_open)
     Some(h) if c.edge != 2 && back_gone(h.owner) => {
+      let gen = c.back_held_gen
       c.back_held = Option::None
       c.back_held_gen = 0
-      c.back_off = true
+      c.back_off = c.host_back_gen > 0 && c.host_back_gen == gen
       let g0 = back_gesture_gen.v
       if !(h.f)(3, 0.0, h.w, at, -1.0) {
         (h.on_abort)()

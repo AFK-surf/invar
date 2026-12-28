@@ -2020,7 +2020,13 @@ pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, ed
   }
   let stack_takes = takes_back && !held && (n > floor + 1 || nav.mode >= 3 || (floor == 0 && nav.mode != 0))
   let stack : BackEntry = BackEntry::{
-    f: fn(kind, x, w, t, progress) { nav.gesture(kind, x, w, t, progress=progress) },
+    f: fn(kind, x, w, t, progress) {
+      let g0 = if kind == 0 { self.back_held_gen } else { 0 }
+      nav.gesture(kind, x, w, t, progress=progress)
+      if kind == 0 && nav.mode != 3 && g0 > 0 && self.back_held_gen == g0 {
+        self.back_gesture_release_lease(g0, false, t) |> ignore
+      }
+    },
     node: i,
     edge: edge,
     island: self.island_said(),

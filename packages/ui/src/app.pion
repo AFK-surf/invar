@@ -3647,34 +3647,21 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
       c.host_back_gen = 0
       if hgen > 0 {
         c.back_gesture(4, 0.0, t, edge=edge, lease=hgen) |> ignore
-      } else if c.back_held is Some(h) {
-        match c.back_taker() {
-          Some(top) if top.tree == h.tree && top.owner == h.owner => {
-            if c.edge == 2 && c.edge_gen != 0 && c.edge_gen == c.back_held_gen {
-              c.edge = 0
-              c.edge_gen = 0
-              c.edge_whose = Option::None
-              c.take_press()
-            }
-            c.back_held = Option::None
-            c.back_held_gen = 0
-            c.back_off = false
-            let g0 = back_gesture_gen.v
-            (top.f)(4, -top.left, top.w, t, -1.0) |> ignore
-            if back_gesture_gen.v == g0 {
-              back_progress.v = -1.0
-            }
-            c.back_told_host()
+      } else if hgen == 0 {
+        if c.back_held is Some(_) {
+          if c.edge == 2 && c.edge_gen != 0 && c.edge_gen == c.back_held_gen {
+            c.edge = 0
+            c.edge_gen = 0
+            c.edge_whose = Option::None
+            c.take_press()
           }
-          Some(top) => {
-            (top.f)(4, -top.left, top.w, t, -1.0) |> ignore
-            c.back_told_host()
-          }
-          Option::None => ()
+          c.back_gesture(4, 0.0, t, edge=edge, lease=c.back_held_gen) |> ignore
+        } else if !c.back_off && c.back_open() {
+          c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+        } else {
+          c.back_off = false
         }
-      } else if !c.back_off && c.back_open() {
-        c.back_gesture(4, 0.0, t, edge=edge) |> ignore
-      } else {
+      } else if c.back_held is Option::None {
         c.back_off = false
       }
     }

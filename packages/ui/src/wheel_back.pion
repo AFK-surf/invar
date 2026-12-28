@@ -291,9 +291,16 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
             s.sweep = WheelSweep::Back
             s.back_gen = gen
             c.back_gesture(1, x0 + across, t, lease=gen) |> ignore
-            if s.seq == my_seq && s.back_gen == gen && c.back_held_gen == gen {
-              wheel_back_wait(t)
+            if s.seq == my_seq {
+              if s.back_gen == gen && c.back_held_gen == gen {
+                wheel_back_wait(t)
+              } else {
+                s.sweep = .Spent
+                s.back_gen = 0
+              }
             }
+          } else if c.back_held is Some(_) {
+            s.sweep = .Spent
           }
         } else {
           s.sweep = .Theirs

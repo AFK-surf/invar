@@ -152,7 +152,7 @@ fn nav_stack_core(
                   core.end_swipe(core.drag_last_x, core.last_width, 0.0, true, at, pop_swipe)
                 }
               },
-              on_confirm=fn(_at) {
+              on_confirm=fn(at) {
                 core.back_lease_release = nav_noop
                 drag_lease.v = Option::None
                 if core.drag_active &&
@@ -162,6 +162,8 @@ fn nav_stack_core(
                 core.foreground() == expected_on &&
                 core.entries_ver.untracked() == expected_ver {
                   pop_key()
+                } else if core.drag_active && core.mode == NavMode::Dragging && core.drag_on == expected_on {
+                  core.end_swipe(core.drag_last_x, core.last_width, 0.0, true, at, pop_swipe)
                 }
               },
             ) {
