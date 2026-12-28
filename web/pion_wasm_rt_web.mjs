@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@b50e85852ecb runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@5bb3d4d694ec runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -722,7 +722,7 @@ export function createPionRuntime(opts = {}) {
       return o;
     }
     const o = pion_bytes_from_ptr(dp, len); sync();
-    if (!(f & FLAG_IMMORTAL)) s64(p, 0n);
+    s64(p, 0n);
     return o;
   }
   function pion_bytes_copy_to_ptr(b, off, dp0, len) {
@@ -776,14 +776,15 @@ export function createPionRuntime(opts = {}) {
     const bs = enc.encode(String.fromCodePoint(c)), p = pNum(sb); sbEnsure(p, bs.length); sync();
     const l = Number(g64(p)); u8.set(bs, Number(g64(p + 16)) + l); s64(p, l + bs.length);
   }
-  function pion_strbuf_push_int(sb, v) {
-    const bs = enc.encode(BigInt(v).toString(10)), p = pNum(sb); sbEnsure(p, bs.length); sync();
-    const l = Number(g64(p)); u8.set(bs, Number(g64(p + 16)) + l); s64(p, l + bs.length);
+  // ASCII only: for a number's few characters TextEncoder costs more than this loop.
+  function sbPushAscii(sb, t) {
+    const n = t.length, p = pNum(sb); sbEnsure(p, n); sync();
+    const l = Number(g64(p)), d = Number(g64(p + 16)) + l;
+    for (let i = 0; i < n; i++) u8[d + i] = t.charCodeAt(i);
+    s64(p, l + n);
   }
-  function pion_strbuf_push_double(sb, v) {
-    const bs = enc.encode(fmtDoubleShort(v)), p = pNum(sb); sbEnsure(p, bs.length); sync();
-    const l = Number(g64(p)); u8.set(bs, Number(g64(p + 16)) + l); s64(p, l + bs.length);
-  }
+  const pion_strbuf_push_int = (sb, v) => sbPushAscii(sb, BigInt(v).toString(10));
+  const pion_strbuf_push_double = (sb, v) => sbPushAscii(sb, fmtDoubleShort(v));
   const pion_strbuf_reset = (sb) => { sync(); s64(pNum(sb), 0); };
   function pion_strbuf_to_str(sb) {
     const p = pNum(sb); sync(); const l = Number(g64(p)), dp = Number(g64(p + 16));
