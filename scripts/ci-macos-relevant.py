@@ -200,12 +200,6 @@ UPDATE_KILL = (
     "packages/updater_cli/**",
     "packages/updater_sys/pion.toml",
     "packages/updater_sys/src/**",
-    "packages/updater_sys/native/updater_sys.c",
-    "packages/updater_sys/native/updater_sys.h",
-    "packages/updater_sys/native/updater_sys_mac.m",
-    "packages/updater_sys/native/updater_sys_posix.c",
-    "packages/codec/**",
-    "packages/collections/**",
     "pion.lock",
     "scripts/check-mac-update-kill.sh",
     "scripts/ci-macos-relevant.py",
@@ -1272,7 +1266,7 @@ def main(argv):
             reuse = runpy.run_path(str(root / "scripts/ci-main-reuse.py"))
             files, unresolved = checks["include_closure"](root, UPDATE_KILL[:2], ("packages/host/compat", "packages/host/native"))
             deps, missing = checks["pion_dep_closure"](root, ["packages/updater_cli"])
-            if unresolved or missing or len(files) < 20 or len(deps) < 4:
+            if unresolved or missing or len(files) < 20 or len(deps) < 2:
                 bad.append(f"update_kill closure: {deps}, missing {missing}, unresolved {unresolved}; {files}")
             for p in [*files, *(d + f for d in deps for f in ("/pion.toml", "/src/a.pion")),
                       *(p.replace("**", "src/a.pion").replace("*", "mac_a") for p in UPDATE_KILL)]:
@@ -1332,7 +1326,7 @@ def main(argv):
             if scopes([path])["host_remote"] or (path.endswith(".md") and needs_macos(path)):
                 bad.append(f"unexpected check for {path}")
         for p in ("packages/host/native/apple_render.m", "packages/host/native/win_update.h", "packages/host/native/linux_update.h",
-                  "packages/host/DESKTOP.md", "packages/ui/src/app.pion", "packages/updater_sys/native/updater_sys_win.c",
+                  "packages/host/DESKTOP.md", "packages/ui/src/app.pion", "packages/updater/src/feed.pion",
                   "packages/host/tests/mac_updater_test.m"):
             if needs_update_kill(p):
                 bad.append(f"{p} runs check-mac-update-kill.sh")

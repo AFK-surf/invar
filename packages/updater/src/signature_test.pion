@@ -225,6 +225,10 @@ test "unsigned_or_untrusted_feeds_are_rejected_with_pinned_keys" {
   expect_err(check("{" + outer(evil_deltas()) + "}", 239), "unsigned feed rejected")
   let other_pk = codec::base64(codec::from_hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"))
   expect_err(
+    check_for_update(signed_feed(payload(""), outer("")), 239, pinned_pubkeys=[]),
+    "no key pinned, though the feed is signed",
+  )
+  expect_err(
     check_for_update(signed_feed(payload(""), outer("")), 239, pinned_pubkeys=[other_pk]),
     "untrusted signing key rejected",
   )
@@ -240,13 +244,8 @@ test "unsigned_or_untrusted_feeds_are_rejected_with_pinned_keys" {
   }
 }
 
-test "signed_expiry_revocation_and_min_os_are_enforced" {
+test "signed_revocation_and_min_os_are_enforced" {
   let pk = [pubkey_b64()]
-  let expiring = signed_feed(payload(",\"expires\":2000000000"), outer(""))
-  expect_err(check_for_update(expiring, 239, pinned_pubkeys=pk), "expiry needs a clock")
-  expect_err(check_for_update(expiring, 239, pinned_pubkeys=pk, now_unix=2000000001L), "expired feed rejected")
-  expect_full(check_for_update(expiring, 239, pinned_pubkeys=pk, now_unix=1900000000L), "unexpired feed accepted")
-
   let revoked_build = signed_feed(payload(",\"revoked_builds\":[240]"), outer(""))
   expect_err(check_for_update(revoked_build, 239, pinned_pubkeys=pk), "revoked build rejected")
   let revoked_version = signed_feed(payload(",\"revoked_versions\":[\"2.4.0\"]"), outer(""))
@@ -356,18 +355,38 @@ test "select_artifact_rejects_bad_trusted_raw_and_zero_from" {
   }
 }
 
-test "require_expiry_rejects_missing_or_zero_expires" {
+test "expiry_is_told_and_never_enforced" {
   let pk = [pubkey_b64()]
-  let none = signed_feed(payload(""), outer(""))
-  expect_err(check_for_update(none, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "missing expires")
-  let zero = signed_feed(payload(",\"expires\":0"), outer(""))
-  expect_err(check_for_update(zero, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "zero expires")
-  match parse_release_feed(none) {
-    Ok(f) => debug_assert(verify_feed_signature(f, pk, require_expiry=true).is_err(), "three-step require_expiry")
-    Err(e) => debug_assert(false, "parse: \{e}")
+  let past = signed_feed(payload(",\"expires\":1000000000"), outer(""))
+  for feed_json in [past, signed_feed(payload(",\"expires\":0"), outer("")), signed_feed(payload(""), outer(""))] {
+    expect_full(check_for_update(feed_json, 239, pinned_pubkeys=pk), "no clock")
+    expect_full(check_for_update(feed_json, 239, pinned_pubkeys=pk, now_unix=2000000000L), "a clock past it")
+    expect_full(
+      check_for_update(feed_json, 239, pinned_pubkeys=pk, now_unix=2000000000L, require_expiry=true),
+      "require_expiry ignored",
+    )
+    match parse_release_feed(feed_json) {
+      Ok(f) => assert(verify_feed_signature(f, pk, require_expiry=true).is_ok(), "three-step")
+      Err(e) => assert(false, "parse: \{e}")
+    }
   }
-  let ok = signed_feed(payload(",\"expires\":2000000000"), outer(""))
-  expect_full(check_for_update(ok, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "expires ok")
+  match verify_release_feed(past, pk) {
+    Ok(v) => assert(v.expires == 1000000000L, "told")
+    Err(e) => assert(false, "verify_release_feed: \{e}")
+  }
+}
+
+test "notes_url_comes_from_the_signed_payload_alone" {
+  let pk = [pubkey_b64()]
+  let notes = ",\"notes_url\":\"https://example.com/notes/240\""
+  match verify_release_feed(signed_feed(payload(notes), outer("")), pk) {
+    Ok(v) => assert(v.notes_url == "https://example.com/notes/240", "signed notes_url: \{v.notes_url}")
+    Err(e) => assert(false, "verify_release_feed: \{e}")
+  }
+  match verify_release_feed(signed_feed(payload(""), outer(notes)), pk) {
+    Ok(v) => assert(v.notes_url == "", "outer notes_url never used: \{v.notes_url}")
+    Err(_) => ()
+  }
 }
 
 test "outer_raw_without_signed_raw_is_rejected" {

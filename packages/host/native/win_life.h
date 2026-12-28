@@ -275,7 +275,7 @@ static BOOL CALLBACK data_said_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) 
       if (end > dir) end--;
       *end = 0;
       data_said_inside = mb_data_root_inside(data_said_dir, dir) ||
-                         (mb_install_root_of(dir, installed, (size_t)program_path_n + 1) &&
+                         (mb_install_root_of(dir, installed, (size_t)program_path_n + 1, NULL) &&
                           mb_data_root_inside(data_said_dir, installed));
       free(dir);
     }
@@ -460,7 +460,9 @@ static const WCHAR *started_with(void) {
   return link;
 }
 
-// Resolve the root thin stub launcher (`<install_dir>\<exe>.exe`) when running from an immutable release slot
+// The program's own path, `<root>\current\<exe>.exe` in the updater's fixed layout: the same from one build to the
+// next. Of an install from before that layout, the root thin stub launcher (`<install_dir>\<exe>.exe`) when running from
+// an immutable release slot
 // (`<install_dir>\releases\<build>\<exe>.exe`) so protocol links and login auto-launch always enter via the stub
 // and `*-updater launch-slot` instead of bypassing updates or breaking after old-slot GC.
 static int launcher_exe_path(WCHAR *out, size_t cap) {

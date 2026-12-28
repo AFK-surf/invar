@@ -134,10 +134,6 @@ LINUX_UPDATE_KILL = (
     "packages/updater_cli/**",
     "packages/updater_sys/pion.toml",
     "packages/updater_sys/src/**",
-    "packages/updater_sys/native/updater_sys.*",
-    "packages/updater_sys/native/updater_sys_posix.c",
-    "packages/codec/**",
-    "packages/collections/**",
 )
 LINUX_UPDATE_KILL_ROOTS = ("packages/host/tests/linux_updater_test.c", "packages/host/tests/linux_kill_step.c")
 # The inputs of gles_render_test (a standalone C program: it links no libinvar_host_linux.a): its source, the GLES
@@ -992,9 +988,8 @@ SELF_TEST = {
     "packages/host/compat/pion_mb_compat.c": (True, True, False, False, True, True, True),
     "scripts/check-linux-host.sh": (True, True, False, False, False, True, False),
     "scripts/check-linux-update-kill.sh": (False, False, False, False, False, True, True),
-    "packages/updater_cli/src/commands.pion": (False, False, False, False, False, True, True),
-    "packages/updater_sys/native/updater_sys_posix.c": (False, False, False, False, False, True, True),
-    "packages/updater_sys/native/updater_sys_win.c": (False, False, False, False, False, True, True),
+    "packages/updater_cli/src/main.pion": (False, False, False, False, False, True, True),
+    "packages/updater_sys/pion.toml": (False, False, False, False, False, True, True),
     "scripts/ci-linux-mesa-env.sh": (True, True, False, False, False, True, False),
     "scripts/ci-linux-relevant.py": (True, True, True, True, True, True, True),
     ".github/workflows/ci.yml": (True, True, True, True, True, True, True),
@@ -1435,12 +1430,12 @@ def self_test(root):
     for rel, name in unresolved:
         bad.append(f"update-kill include closure: {rel} includes \"{name}\", which resolves to no file")
     kill_deps, kill_missing = pion_dep_closure(root, ["packages/updater_cli"])
-    if kill_missing or len(kill_deps) < 4 or len(kill_files) < 8:
+    if kill_missing or len(kill_deps) < 2 or len(kill_files) < 8:
         bad.append(f"update-kill closure: {kill_deps}, missing {kill_missing}; {kill_files}")
     for p in [*kill_files, *(d + f for d in kill_deps for f in ("/pion.toml", "/src/a.pion"))]:
         if not decide([p])["linux_update_kill"]:
             bad.append(f"update-kill closure: {p} does not trigger linux_update_kill")
-    for p in ("packages/host/native/gles_render.h", "packages/ui/src/app.pion", "packages/updater_sys/native/updater_sys_win.c"):
+    for p in ("packages/host/native/gles_render.h", "packages/ui/src/app.pion", "packages/updater/src/feed.pion"):
         if decide([p])["linux_update_kill"]:
             bad.append(f"{p} triggers linux_update_kill")
     if not pr_files_decision("[]")["linux_update_kill"]:

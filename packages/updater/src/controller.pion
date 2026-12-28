@@ -1,0 +1,198 @@
+// A desktop app's update, from the check to the restart, as one signal. The feed is fetched and its signature checked on
+// a `ui::Worker` thread (`updates_native.pion` serves it), the package downloaded, checked and put in place by the host,
+// whose own events change `ui::update_state()`. Nothing here asks again on a timer: when to check is the app's to say.
+
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+
+/// Where the app's own update is.
+#derive(Eq)
+pub enum UpdateState {
+  Idle
+  Checking
+  UpToDate
+  Available(UpdateOffer)
+  /// Percent, `-1` while it is not known.
+  Downloading(Int)
+  Ready(UpdateOffer)
+  Restarting
+  Failed(String)
+}
+
+/// A newer release, every field from its signed payload but the directory the feed itself lies in.
+#derive(Eq)
+pub struct UpdateOffer {
+  pub version : String
+  pub build : Int
+  /// `https://`, or "" where the release names none.
+  pub notes_url : String
+  priv url : String
+  priv sha256 : String
+  priv size : Int64
+  priv name : String
+  priv delta : String
+}
+
+/// Where the releases are and whose they have to be. With no `pinned_pubkeys` every check fails.
+pub struct UpdateConfig {
+  pub feed_url : String
+  pub current_build : Int
+  pub pinned_pubkeys : ImmArray[String]
+  pub kind : String
+  pub channel : String
+  pub current_os : String
+}
+
+/// What the controller asks of its worker.
+pub enum UpdateCommand {
+  Check(UpdateConfig)
+}
+
+/// What the worker answers: the newer release, `None` where there is none, or why the feed was not taken.
+pub enum UpdateEvent {
+  Checked(Result[Option[UpdateOffer], String])
+}
+
+fn is_https(url : String) -> Bool {
+  url.length() > 8 && url.starts_with("https://") && url.code_unit_at(8) != 47
+}
+
+// `path` (safe and relative: the feed's checks) beside the feed at `feed_url`.
+fn beside_feed(feed_url : String, path : String) -> String {
+  let mut end = 8
+  for i in 8..<feed_url.length() {
+    let c = feed_url.code_unit_at(i)
+    if c == 63 || c == 35 { break }
+    if c == 47 { end = i }
+  }
+  if end == 8 { feed_url + "/" + path } else { feed_url.slice(0, end) + "/" + path }
+}
+
+fn checked_offer(cfg : UpdateConfig, fetch : (String) -> Result[String, String]) -> Result[Option[UpdateOffer], String] {
+  if !is_https(cfg.feed_url) { return Err("the update feed is not at an https:// address") }
+  if cfg.pinned_pubkeys.length() == 0 { return Err("no pinned release signing keys") }
+  let text = fetch(cfg.feed_url)?
+  let keys : Array[String] = []
+  for k in cfg.pinned_pubkeys { keys.push(k) }
+  let v = verify_release_feed(text, keys, expected_kind=cfg.kind, expected_channel=cfg.channel, current_os=cfg.current_os)?
+  let art = match select_artifact(v.feed, cfg.current_build, trusted_raw=v.feed.raw)? {
+    Some(a) => a
+    None => return Ok(None)
+  }
+  // The host takes the whole package, and beside it a delta that makes it.
+  let delta = match (art.is_delta, art.raw) {
+    (true, Some(raw)) => codec::Json::object(collections::ordered_map_from_array([
+      ("url", codec::Json::string(beside_feed(cfg.feed_url, art.file))),
+      ("sha256", codec::Json::string(art.sha256)),
+      ("size", codec::Json::number(art.size.to_double())),
+      ("makes_sha256", codec::Json::string(raw.sha256)),
+      ("makes_size", codec::Json::number(raw.size.to_double())),
+    ])).stringify()
+    _ => ""
+  }
+  let parts = v.feed.file.split("/")
+  Ok(Some(UpdateOffer::{
+    version: v.feed.version,
+    build: v.feed.version_code,
+    notes_url: if is_https(v.notes_url) { v.notes_url } else { "" },
+    url: beside_feed(cfg.feed_url, v.feed.file),
+    sha256: v.feed.sha256,
+    size: v.feed.size,
+    name: parts[parts.length() - 1],
+    delta,
+  }))
+}
+
+/// Answers `cmd` on the worker's thread, or at once in a `ui::Worker::inline`; `fetch` gives the text at an address.
+pub fn answer_update_command(cmd : UpdateCommand, fetch : (String) -> Result[String, String]) -> UpdateEvent {
+  match cmd {
+    UpdateCommand::Check(cfg) => UpdateEvent::Checked(checked_offer(cfg, fetch))
+  }
+}
+
+/// The app's update, on the render thread. `state` is a signal: what reads it follows it.
+pub struct UpdateController {
+  priv worker : ui::Worker[UpdateCommand, UpdateEvent]
+  priv config : UpdateConfig
+  priv found : signals::Signal[UpdateState]
+  priv handed : signals::Signal[Bool]
+}
+
+/// Binds `worker` for as long as the app runs.
+pub fn UpdateController::new(worker : ui::Worker[UpdateCommand, UpdateEvent], config : UpdateConfig) -> UpdateController {
+  let found = signals::signal(UpdateState::Idle)
+  worker.bind(fn(ev : UpdateEvent) -> Unit {
+    match ev {
+      UpdateEvent::Checked(Ok(Some(offer))) => found.set(UpdateState::Available(offer))
+      UpdateEvent::Checked(Ok(None)) => found.set(UpdateState::UpToDate)
+      UpdateEvent::Checked(Err(why)) => found.set(UpdateState::Failed(why))
+    }
+  })
+  UpdateController::{ worker, config, found, handed: signals::signal(false) }
+}
+
+/// Where the update is now. Once the download is the host's, what the host says of it.
+pub fn UpdateController::state(self : UpdateController) -> UpdateState {
+  match (self.handed.get(), self.found.get()) {
+    (true, UpdateState::Available(offer)) => {
+      let told = ui::update_state()
+      if told == "" { return UpdateState::Failed("this app does not update itself") }
+      let s = parse_update_state(told)
+      // (the host may have another package still, asked for by an earlier run or another part of the app: what it says of
+      // that one is not this offer's, and `restart` would put it in place. One already going in ends the app all the same)
+      let others = s.file != "" && s.file != offer.name
+      match s.phase {
+        UpdatePhase::Asking | UpdatePhase::Installing => UpdateState::Restarting
+        _ if others => UpdateState::Available(offer)
+        UpdatePhase::Idle => UpdateState::Available(offer)
+        UpdatePhase::Waiting | UpdatePhase::Downloading | UpdatePhase::Retrying => UpdateState::Downloading(s.percent)
+        UpdatePhase::Ready => UpdateState::Ready(offer)
+        UpdatePhase::Failed => UpdateState::Failed(s.error)
+      }
+    }
+    (_, found) => found
+  }
+}
+
+/// Asks for the newest release. `false` while one is asked for, downloaded, ready or put in place.
+pub fn UpdateController::check(self : UpdateController) -> Bool {
+  match signals::untracked(fn() { self.state() }) {
+    UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::Ready(_) | UpdateState::Restarting => return false
+    _ => ()
+  }
+  self.handed.set(false)
+  self.found.set(UpdateState::Checking)
+  if self.worker.send(UpdateCommand::Check(self.config)) { return true }
+  self.found.set(UpdateState::Failed("the update worker is closed"))
+  false
+}
+
+/// Has the host download and check the release found, again after a failure too. `false` where none waits for it.
+pub fn UpdateController::download(self : UpdateController) -> Bool {
+  let asked = match signals::untracked(fn() { self.state() }) {
+    UpdateState::Available(_) | UpdateState::Failed(_) => self.found.untracked()
+    _ => return false
+  }
+  match asked {
+    UpdateState::Available(o) => {
+      ui::update_fetch(o.url, o.sha256, o.size.to_double(), o.name, true, o.delta)
+      self.handed.set(true)
+      true
+    }
+    _ => false
+  }
+}
+
+/// Puts the release that is ready in this app's place: the app ends and is opened again as the new build. `said` as
+/// `ui::update_apply` has it. `false` where none is ready.
+pub fn UpdateController::restart(self : UpdateController, said~ : String = "") -> Bool {
+  match signals::untracked(fn() { self.state() }) {
+    UpdateState::Ready(_) => {
+      ui::update_apply(said)
+      true
+    }
+    _ => false
+  }
+}

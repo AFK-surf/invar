@@ -760,8 +760,8 @@ jobs:
               return "$rc"
             }
             RC=0
-            # updater_cli's tests mostly wait (health timeouts, processes that must end), about 30 s in all for some 5 s
-            # of CPU, and need nothing of ui or host: they start at once and wait beside the builds, two at a time.
+            # updater_cli (the updater's entry over its git dependency, whose own tests run there) needs nothing of ui or
+            # host: it starts at once, beside the builds.
             timed_test updater python3 scripts/invar test --jobs 2 --pkg updater_cli --json > "$CI_JSON_DIR/ws_test_updater.json" 2> "${{ runner.temp }}/ci-logs/ws-test-updater.err" &
             UPDATER_PID=$!
             if [ "${CAS_EXACT_HIT:-}" = "true" ]; then

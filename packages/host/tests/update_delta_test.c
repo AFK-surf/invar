@@ -1,6 +1,6 @@
 // update_delta.h, the desktop hosts' delta applier, held to the delta `invar-updater make-delta` makes
 // (packages/updater_cli, through updater_pkg's encoder): the committed fixture is that command's output for the tree
-// built below, and packages/updater_cli/src/publish_test.pion pins its SHA-256, so a change on either side fails one of
+// built below, and packages/updater_cli/src/fixture_test.pion pins its SHA-256, so a change on either side fails one of
 // the two tests. Refused deltas (cut short, wrong old files, unsafe paths, a size the feed does not say) are checked too.
 //   cc -O2 -Ipackages/host/native packages/host/tests/update_delta_test.c -o target/update_delta_test
 //   target/update_delta_test
@@ -22,7 +22,7 @@ static int failed;
   } while (0)
 
 static const char *FIXTURE = "packages/host/tests/fixtures/update_delta_tree.sfdelta";
-// make-delta's output for the tree below (publish_test.pion's FIXTURE_DELTA_SHA256).
+// make-delta's output for the tree below (fixture_test.pion's FIXTURE_DELTA_SHA256).
 static const char *FIXTURE_SHA256 = "23241b174049bfad5c0afffa2ed00de1197127d2c3c09998d9c9bf241918ee24";
 
 typedef struct {
@@ -42,7 +42,7 @@ static void buf_put(Buf *b, const unsigned char *p, size_t n) {
   b->n += n;
 }
 
-// publish_test.pion's lcg_bytes: x = x * 1103515245 + 12345 (mod 2^32), each byte (x >> 16) & 0xFF.
+// fixture_test.pion's lcg_bytes: x = x * 1103515245 + 12345 (mod 2^32), each byte (x >> 16) & 0xFF.
 static void lcg_put(Buf *b, uint32_t x, size_t n) {
   size_t i;
   for (i = 0; i < n; i++) {

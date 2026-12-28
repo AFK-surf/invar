@@ -58,8 +58,6 @@ static BOOL run_helper(NSString *exe, NSArray<NSString *> *args, BOOL detached, 
   NSMutableArray<NSString *> *a = [args mutableCopy];
   NSUInteger i = [a indexOfObject:@"--require-signed"];
   if (i != NSNotFound) a[i + 1] = @"0";
-  i = [a indexOfObject:@"--health-timeout-ms"];
-  if (i != NSNotFound) a[i + 1] = @(getenv("TEST_HEALTH_MS"));
   if (![a[0] isEqualToString:@"commit-health"]) [a addObjectsFromArray:@[ @"--launch-cmd", in_root(@"launch") ]];
   // (the older one of make_app is a script, and has its updater alone watched)
   if (![[NSData dataWithContentsOfFile:exe options:NSDataReadingMappedIfSafe error:NULL]
@@ -224,16 +222,17 @@ static int kill_at(const char *at, const char *kind) {
   BOOL sick = !strcmp(kind, "rollback") || !strcmp(kind, "recover"), legacy = !strcmp(kind, "legacy");
   BOOL alone = !strcmp(kind, "helper") || !strcmp(kind, "health");
   setenv("HELPER_PIDS", in_root(@"helpers").fileSystemRepresentation, 1);
-  // How long a build has to say it is well: waited through only by a sick one, and where that word is what is killed.
+  // How long a build has to say it is well (the updater's own hook for tests, handed on to it): waited through only by a
+  // sick one, and where that word is what is killed.
   const char *long_enough = "15000";
-  setenv("TEST_HEALTH_MS", sick ? "500" : !strcmp(kind, "health") ? "3000" : long_enough, 1);
+  setenv("INVAR_UPDATER_TEST_HEALTH_TIMEOUT_MS", sick ? "500" : !strcmp(kind, "health") ? "3000" : long_enough, 1);
   if (sick) setenv("TEST_SICK", "2043", 1);
   copy(NSProcessInfo.processInfo.arguments[0], in_root(@"launch"));
   make_app(in_root(@"Demo.app"), OLD, NO);
   stage(NEW, legacy);
 
   if (!strcmp(kind, "recover")) {
-    setenv("TEST_HEALTH_MS", "20000", 1);
+    setenv("INVAR_UPDATER_TEST_HEALTH_TIMEOUT_MS", "20000", 1);
     start();
     if (!wait_until(20, ^BOOL { return open_now() == NEW && [update_read_journal()[@"trialPid"] longLongValue] > 0; }))
       FAIL("no trial began");
@@ -285,7 +284,7 @@ static int kill_at(const char *at, const char *kind) {
   if (through && !sick && opened != NEW) FAIL("the update went through, build %d opened", opened);
   stop_apps();
 
-  setenv("TEST_HEALTH_MS", long_enough, 1);
+  setenv("INVAR_UPDATER_TEST_HEALTH_TIMEOUT_MS", long_enough, 1);
   stage(NEXT, NO);
   int next = open_app(1);
   if (next != NEXT || !wait_until(15, ^BOOL { return settled(); })) FAIL("%d opened, then the next update: %d", opened, next);

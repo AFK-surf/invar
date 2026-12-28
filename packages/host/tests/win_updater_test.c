@@ -409,6 +409,51 @@ static int run_mock_helper(int argc, wchar_t **argv) {
   return 0;
 }
 
+// Run from `<root>\current` (the fixed layout), or from any other folder (`root` itself): the install root it finds, and
+// what it has the updater do there. 0: as it must be.
+static int run_installed_in(const WCHAR *root) {
+  WCHAR self[MAX_PATH * 2], got[MAX_PATH * 2], cmd[MAX_PATH * 10], want[MAX_PATH * 3], current[MAX_PATH * 2];
+  int fixed = -1;
+  GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (!update_fmt_path(current, MAX_PATH * 2, L"%ls\\current\\", root)) return 20;
+  int in_current = !_wcsnicmp(self, current, wcslen(current));
+  if (!update_install_root(got, MAX_PATH * 2, &fixed) || _wcsicmp(got, root) || fixed != in_current) return 21;
+  if (!update_apply_command(cmd, MAX_PATH * 10, L"C:\\h.exe", L"C:\\state", got, fixed, L"App.exe", L"C:\\a.zip", "ab", 70010,
+                            L"C:\\ok"))
+    return 22;
+  if (!update_fmt_path(want, MAX_PATH * 3, L" %ls \"%ls\" --exe-name \"App.exe\" ", in_current ? L"--root" : L"--install-dir",
+                       root))
+    return 23;
+  if (!wcsstr(cmd, want) || wcsstr(cmd, in_current ? L"--install-dir" : L"--root") || wcsstr(cmd, L"--health-timeout-ms"))
+    return 24;
+  // The files beside the folder the program is in are found, for a delta: the installer's own lie in the root.
+  size_t size = 0;
+  unsigned char *b = update_old_file(in_current ? current : got, "Uninstall.txt", &size);
+  int found = b && size == 4 && !memcmp(b, "root", 4);
+  free(b);
+  return found ? 0 : 25;
+}
+
+// This program copied to `dir` and run there as run_installed_in: what it ended with.
+static int installed_in(const WCHAR *dir, const WCHAR *root) {
+  WCHAR self[MAX_PATH * 2], exe[MAX_PATH * 2], cmd[MAX_PATH * 5];
+  GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  SHCreateDirectoryExW(NULL, dir, NULL);
+  assert(update_fmt_path(exe, MAX_PATH * 2, L"%ls\\App.exe", dir));
+  assert(CopyFileW(self, exe, FALSE));
+  assert(update_fmt_path(cmd, MAX_PATH * 5, L"\"%ls\" installed-in \"%ls\"", exe, root));
+  STARTUPINFOW si = {0};
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi = {0};
+  assert(CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi));
+  DWORD code = 99;
+  assert(WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0);
+  assert(GetExitCodeProcess(pi.hProcess, &code));
+  CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+  DeleteFileW(exe);
+  return (int)code;
+}
+
 static int run_mock_exe_installer(int argc, wchar_t **argv) {
   const WCHAR *log_path = _wgetenv(L"TEST_EXE_INSTALLER_LOG");
   if (log_path && *log_path) {
@@ -1137,6 +1182,7 @@ int wmain(int argc, wchar_t **argv) {
                     wcscmp(argv[1], L"recover") == 0)) {
     return run_mock_helper(argc, argv);
   }
+  if (argc == 3 && wcscmp(argv[1], L"installed-in") == 0) return run_installed_in(argv[2]);
   if (argc >= 2 && wcscmp(argv[1], L"--updated") == 0) {
     return run_mock_exe_installer(argc, argv);
   }
@@ -1455,6 +1501,52 @@ int wmain(int argc, wchar_t **argv) {
   assert(update_startup_check() == 0);
   assert(GetFileAttributesW(pending_path) == INVALID_FILE_ATTRIBUTES);
   assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);
+
+  //    (g) the fixed layout is updated as one (`--root`), any other folder file by file (`--install-dir`): one called
+  //        `current` too, where no installer left its mark. A person's own `staged` and `lkg` beside it are not touched.
+  {
+    WCHAR layout[MAX_PATH * 2], inside[MAX_PATH * 2], beside[MAX_PATH * 2], mark[MAX_PATH * 2], own[MAX_PATH * 2];
+    WCHAR kept[2][MAX_PATH * 2], kept_file[2][MAX_PATH * 2];
+    assert(update_fmt_path(layout, MAX_PATH * 2, L"%ls\\layout", sdir));
+    assert(update_fmt_path(inside, MAX_PATH * 2, L"%ls\\current", layout));
+    assert(update_fmt_path(beside, MAX_PATH * 2, L"%ls\\Uninstall.txt", layout));
+    assert(update_fmt_path(own, MAX_PATH * 2, L"%ls\\Uninstall.txt", inside));
+    assert(update_fmt_path(mark, MAX_PATH * 2, L"%ls\\.updater-fixed-layout", layout));
+    SHCreateDirectoryExW(NULL, inside, NULL);
+    for (int i = 0; i < 2; i++) {
+      assert(update_fmt_path(kept[i], MAX_PATH * 2, L"%ls\\%ls", layout, i ? L"lkg" : L"staged"));
+      assert(update_fmt_path(kept_file[i], MAX_PATH * 2, L"%ls\\mine.txt", kept[i]));
+      assert(CreateDirectoryW(kept[i], NULL));
+      write_utf8_file(kept_file[i], "mine");
+    }
+    write_utf8_file(own, "root");
+    int code = installed_in(inside, inside);
+    if (code) fprintf(stderr, "run from a folder called current, no mark: %d\n", code);
+    assert(code == 0);
+    assert(CreateDirectoryW(mark, NULL));  // (a folder of that name is no mark)
+    code = installed_in(inside, inside);
+    if (code) fprintf(stderr, "run from a folder called current, a folder for the mark: %d\n", code);
+    assert(code == 0);
+    assert(RemoveDirectoryW(mark));
+    for (int i = 0; i < 2; i++) {
+      assert(GetFileAttributesW(kept_file[i]) != INVALID_FILE_ATTRIBUTES);
+      DeleteFileW(kept_file[i]);
+      RemoveDirectoryW(kept[i]);
+    }
+    DeleteFileW(own);
+    write_utf8_file(beside, "root");
+    write_utf8_file(mark, "");
+    code = installed_in(inside, layout);
+    if (code) fprintf(stderr, "run from current: %d\n", code);
+    assert(code == 0);
+    code = installed_in(layout, layout);
+    if (code) fprintf(stderr, "run from a folder of no layout: %d\n", code);
+    assert(code == 0);
+    DeleteFileW(beside);
+    DeleteFileW(mark);
+    RemoveDirectoryW(inside);
+    RemoveDirectoryW(layout);
+  }
 
   // 9. Existing `.exe` installer path zero regression: `mb_host_update_apply` invokes `.exe` with `--updated /S --force-run --wait-pid`.
   WCHAR self_copy_exe[MAX_PATH * 2], exe_log[MAX_PATH * 2];

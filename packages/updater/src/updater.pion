@@ -59,12 +59,12 @@ pub fn parse_update_state(json_text : String) -> UpdateStatus {
 
 /// End-to-end update check decision:
 /// 1. Parses and validates `feed_json`.
-/// 2. If `pinned_pubkeys` is non-empty, verifies the Ed25519 signature (`verify_release_feed`, whose parameter
-///    notes apply) and continues with the signed release only: its build, sha256, size, `raw` and the deltas
-///    inside the signed payload. Of the outer feed only `file`'s directory prefix is used (its basename is signed).
+/// 2. Verifies the Ed25519 signature against `pinned_pubkeys` (`verify_release_feed`, whose parameter notes apply; with
+///    no key every feed is an error) and continues with the signed release only: its build, sha256, size, `raw` and the
+///    deltas inside the signed payload. Of the outer feed only `file`'s directory prefix is used (its basename is signed).
 /// 3. Enforces monotonic version check (`version_code > current_version_code`).
-/// 4. Selects an incremental delta for `current_version_code` only when a target `raw` is known (signed when keys
-///    are pinned), otherwise the full artifact.
+/// 4. Selects an incremental delta for `current_version_code` only when a signed target `raw` is known, otherwise the
+///    full artifact.
 pub fn check_for_update(
   feed_json : String,
   current_version_code : Int,
@@ -75,12 +75,10 @@ pub fn check_for_update(
   require_expiry~ : Bool = false,
   current_os~ : String = "",
 ) -> Result[Option[SelectedArtifact], String] {
+  if pinned_pubkeys.length() == 0 { return Err("no pinned release signing keys") }
   let feed = match parse_release_feed(feed_json) {
     Ok(f) => f
     Err(e) => return Err(e)
-  }
-  if pinned_pubkeys.length() == 0 {
-    return select_artifact(feed, current_version_code, trusted_raw=feed.raw)
   }
   let verified = match
   verify_signed_feed(
@@ -89,8 +87,6 @@ pub fn check_for_update(
     pinned_pubkeys,
     expected_kind,
     expected_channel,
-    now_unix,
-    require_expiry,
     current_os,
   ) {
     Ok(v) => v
