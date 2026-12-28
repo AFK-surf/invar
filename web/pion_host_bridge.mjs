@@ -1578,6 +1578,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 5: return bridge.mb_web_gpu_ms();
         case 6: return bridge.mb_web_mem_bytes();
         case 7: return bridge.mb_web_perf_size();
+        case 8: return bridge.mb_web_touch_hold_wait();
         default: throw new RangeError(`mb_web_dispatch_metric: unknown opcode ${op}`);
       }
     },
@@ -2120,6 +2121,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_wake_after(ms) {
       const H = host();
       if (H && H.wakeAfter) H.wakeAfter(ms);
+    },
+    mb_web_touch_hold_wait() {
+      const H = host();
+      return H && H.touchHoldWaitMs ? H.touchHoldWaitMs() : 0;
     },
     mb_web_own_clock() {
       const H = host();

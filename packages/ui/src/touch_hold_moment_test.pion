@@ -1,0 +1,315 @@
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+// A finger's hold and what may say it has come: an event of the finger's by its own moment, whatever frames came
+// before it; a frame only once the host owes no event from before it (hostapi::touch_hold_wait).
+
+///|
+/// What a gesture answering a tap, a hold and a drag is told of a finger down at 0, the thread then stuck: a frame at
+/// 700 with the host owing events, then `events` (kind, how far across, moment), then a frame at 760 with it owing
+/// them still, one at 900 with it owing none.
+fn hold_told(events : Array[(Int, Double, Double)]) -> String {
+  let log : Array[String] = []
+  let owes = signals::ref_new(0.0)
+  let t = Tester::tree(fn(r) {
+    r.fill().box(fn(u) {
+      u
+      .width(320.0)
+      .height(180.0)
+      .gesture(
+        8.0,
+        tap=fn(_) { log.push("tap") },
+        hold=(400.0, fn(d) { log.push("held@\{d.at.to_int()}") }),
+        drag=fn(d) { log.push(d.kind.to_string()) },
+      )
+    })
+    |> ignore
+  }, w=400.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().touch_hold_wait = fn() { owes.v }
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 41, 100.0, 80.0, a)
+  owes.v = 60.0
+  t.frame_at(a + 700.0)
+  log.push("|")
+  for e in events {
+    t.touch_raw(e.0, 41, 100.0 + e.1, 80.0, a + e.2)
+  }
+  t.frame_at(a + 760.0)
+  log.push("|")
+  owes.v = 0.0
+  t.frame_at(a + 900.0)
+  let out = log.join(" ").replace("held@\{(a + 400.0).to_int()}", "held")
+  t.dispose()
+  out
+}
+
+test "finger hold: a frame leaves it due while the host owes events, and says it once it owes none" {
+  let said = hold_told([])
+  if said != "| | held" { panic(said) }
+}
+
+test "finger hold: a swipe from before its moment that comes after a frame past it is a drag" {
+  let said = hold_told([(1, 30.0, 200.0), (1, 60.0, 260.0), (2, 60.0, 300.0)])
+  if said.contains("held") || said.contains("tap") || !said.starts_with("| ") || said == "| |" { panic(said) }
+}
+
+test "finger hold: let go past its moment it is a hold, not a tap, whatever the host owes" {
+  let said = hold_told([(2, 0.0, 450.0)])
+  if said != "| held Up |" { panic(said) }
+}
+
+test "finger hold: let go before its moment it is a tap" {
+  let said = hold_told([(2, 0.0, 390.0)])
+  if said != "| tap |" { panic(said) }
+}
+
+test "finger hold: moved within the slop past its moment it is told at once" {
+  let said = hold_told([(1, 3.0, 300.0), (1, 5.0, 420.0), (1, 3.0, 470.0)])
+  if said != "| held |" { panic(said) }
+}
+
+///|
+/// The same of an old view (Ctx), which asks of a hold only as it is built: a finger down at 0, a frame at `drawn` with
+/// the host owing events, then `events`, then a frame at 480 with it owing them still and one at 600 with it owing none.
+/// A box pressed and held (Ctx::interact), or with `link` a link (Ctx::rich).
+fn old_hold_told(events : Array[(Int, Double, Double)], link~ : Bool, drawn~ : Double = 418.0) -> String {
+  let log : Array[String] = []
+  let owes = signals::ref_new(0.0)
+  let t = Tester::new(fn(c) {
+    if link {
+      c.rich([text::Run::{ ..text::plain("a link to hold"), link: "x" }], on_link=fn(_) { log.push("tap") }, on_link_hold=Some(fn(_, _) { log.push("held") })) |> ignore
+    } else {
+      let id = c.id("row")
+      let n = c.box(w=Size::Px(220.0), h=Size::Px(105.0), id=id, bg=0xff3366e6L, fn() { })
+      c.on_press(id, fn() { log.push("tap") })
+      if c.interact(id, node=n).long_pressed { log.push("held") }
+    }
+  }, w=300.0, h=200.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().touch_hold_wait = fn() { owes.v }
+  t.draw()
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 41, 20.0, 10.0, a)
+  owes.v = 100.0
+  t.frame_at(a + drawn)
+  log.push("|")
+  for e in events {
+    t.touch_raw(e.0, 41, 20.0 + e.1, 10.0, a + e.2)
+  }
+  t.frame_at(a + 480.0)
+  log.push("|")
+  owes.v = 0.0
+  t.frame_at(a + 600.0)
+  let out = log.join(" ")
+  t.dispose()
+  out
+}
+
+test "finger hold in an old view: by the finger's own moments, after a frame that left it due" {
+  for link in [false, true] {
+    let cases : Array[(Array[(Int, Double, Double)], String)] = [
+      ([], "| | held"),
+      // let go past its moment, the clock at the frame before past that too or not
+      ([(2, 0.0, 410.0)], "| held |"),
+      ([(2, 0.0, 450.0)], "| held |"),
+      ([(2, 0.0, 475.0)], "| held |"),
+      ([(1, 3.0, 440.0)], "| held |"),
+      ([(1, 3.0, 440.0), (2, 0.0, 470.0)], "| held |"),
+      // let go before it, or gone past the slop first
+      ([(2, 0.0, 390.0)], "| tap |"),
+      ([(1, 260.0, 300.0)], "| |"),
+      ([(1, 260.0, 300.0), (2, 260.0, 450.0)], "| |"),
+      ([(3, 0.0, 450.0)], "| |"),
+    ]
+    for k, c in cases {
+      let said = old_hold_told(c.0, link=link)
+      if said != c.1 { panic("link \{link.to_string()} case \{k.to_string()}: \{said}") }
+    }
+    // let go before any frame past its moment
+    for up in [390.0, 410.0, 450.0] {
+      let said = old_hold_told([(2, 0.0, up)], link=link, drawn=100.0)
+      if said != (if up < 400.0 { "| tap |" } else { "| held |" }) {
+        panic("link \{link.to_string()} up \{up.to_string()}: \{said}")
+      }
+    }
+  }
+}
+
+test "finger hold in an old view's field: let go past its moment, a word picked, not the caret put" {
+  for up in [390.0, 450.0] {
+    let owes = signals::ref_new(0.0)
+    let f = Field::new(text="hello there")
+    let t = Tester::new(
+      fn(c) { c.editor("words", field=f, enter_sends=false) |> ignore },
+      w=300.0,
+      h=200.0,
+      platform=4,
+      pointing=Pointing::Finger,
+    )
+    hostapi::host().touch_hold_wait = fn() { owes.v }
+    t.draw()
+    t.draw()
+    let a = t.time()
+    t.touch_raw(0, 41, 20.0, 12.0, a)
+    owes.v = 100.0
+    t.frame_at(a + 418.0)
+    let (s0, e0) = f.selection()
+    if s0 != e0 { panic("said while the host owes events") }
+    t.touch_raw(2, 41, 20.0, 12.0, a + up)
+    t.frame_at(a + 480.0)
+    let (s1, e1) = f.selection()
+    if (s1 != e1) != (up > 400.0) { panic("let go at \{up.to_string()}: \{s1.to_string()}..\{e1.to_string()}") }
+    t.dispose()
+  }
+}
+
+test "finger hold on an old view's words: let go past its moment, the word there picked" {
+  for up in [0.0, 390.0, 450.0] {
+    let owes = signals::ref_new(0.0)
+    let t = Tester::new(
+      fn(c) { c.selectable(fn() { c.rich([text::plain("hello there")]) |> ignore }) },
+      w=300.0,
+      h=200.0,
+      platform=4,
+      pointing=Pointing::Finger,
+    )
+    hostapi::host().touch_hold_wait = fn() { owes.v }
+    t.draw()
+    t.draw()
+    let a = t.time()
+    t.touch_raw(0, 41, 12.0, 8.0, a)
+    // (0: a page not stuck, held on)
+    owes.v = if up > 0.0 { 100.0 } else { 0.0 }
+    t.frame_at(a + 418.0)
+    let before = if up > 0.0 { picked_words() } else { "" }
+    if up > 0.0 { t.touch_raw(2, 41, 12.0, 8.0, a + up) }
+    t.frame_at(a + 480.0)
+    let after = picked_words()
+    if before != "" || after != (if up != 390.0 { "hello" } else { "" }) {
+      panic("let go at \{up.to_string()}: '\{before}' then '\{after}'")
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// What an old view `body` logs of a finger down at 0: a frame at `drawn` with the host owing events, then `events`,
+/// then how many builds those took, then a frame at 760 with the host owing none.
+fn old_asks_told(drawn : Double, events : Array[(Int, Double, Double)], body : (Ctx, Array[String]) -> Unit, owed~ : Double = 100.0) -> String {
+  let log : Array[String] = []
+  let owes = signals::ref_new(0.0)
+  let builds = signals::ref_new(0)
+  let t = Tester::new(fn(c) {
+    builds.v = builds.v + 1
+    body(c, log)
+  }, w=300.0, h=200.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().touch_hold_wait = fn() { owes.v }
+  t.draw()
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 41, 20.0, 10.0, a)
+  owes.v = owed
+  t.frame_at(a + drawn)
+  log.push("|")
+  builds.v = 0
+  for e in events {
+    t.touch_raw(e.0, 41, 20.0 + e.1, 10.0, a + e.2)
+  }
+  log.push("\{builds.v.to_string()} |")
+  owes.v = 0.0
+  t.frame_at(a + 760.0)
+  let out = log.join(" ")
+  t.dispose()
+  out
+}
+
+///|
+fn asks_held(c : Ctx, log : Array[String], ms : Array[Double]) -> Unit {
+  for m in ms {
+    let said = "held\{m.to_int().to_string()}"
+    if c.held_for(m) && !log.contains(said) { log.push(said) }
+  }
+}
+
+test "finger hold in an old view: a frame before a let go only for a hold come by then, and that alone said" {
+  // a hold said by a frame, or not come: nothing drawn for the let go, whatever else woke the view
+  let waking = fn(c : Ctx, log : Array[String]) {
+    asks_held(c, log, [400.0])
+    c.wake_in(5.0)
+  }
+  let said = old_asks_told(418.0, [(2, 0.0, 450.0)], waking, owed=0.0)
+  if said != "held400 | 0 |" { panic(said) }
+  let said = old_asks_told(100.0, [(2, 0.0, 390.0)], waking)
+  if said != "| 0 |" { panic(said) }
+  // held 450, though the frame before was drawn at 700
+  let two = fn(c : Ctx, log : Array[String]) { asks_held(c, log, [400.0, 600.0]) }
+  for order in [two, fn(c, log) { asks_held(c, log, [600.0, 400.0]) }] {
+    let said = old_asks_told(700.0, [(2, 0.0, 450.0)], order)
+    if !said.starts_with("| held400 ") || said.contains("600") { panic(said) }
+    let said = old_asks_told(700.0, [(2, 0.0, 650.0)], order)
+    if !said.contains("held400") || !said.contains("held600") { panic(said) }
+  }
+  // one of its own time, let go before any frame past it
+  let said = old_asks_told(100.0, [(2, 0.0, 300.0)], fn(c, log) { asks_held(c, log, [250.0]) })
+  if !said.starts_with("| held250 ") { panic(said) }
+}
+
+test "finger hold in an old view: come by a move within its slop, the next out of it, let go or called off does not undo it" {
+  let area = fn(c : Ctx, log : Array[String]) {
+    let id = c.id("area")
+    c.drag_on(id, axis=DragAxis::Horizontal, hold=true)
+    c.box(w=Size::Px(220.0), h=Size::Px(105.0), id=id, bg=0xff3366e6L, fn() { }) |> ignore
+    match c.drag_of(id) {
+      Some(d) => if d.held && !log.contains("held") { log.push("held") }
+      Option::None => ()
+    }
+  }
+  for last in [(1, 40.0, 460.0), (2, 3.0, 460.0), (3, 3.0, 460.0)] {
+    let said = old_asks_told(100.0, [(1, 3.0, 420.0), last], area)
+    if !said.starts_with("| held ") { panic("\{last.0.to_string()}: \{said}") }
+  }
+  // out of it first, or before its moment: never held
+  for events in [[(1, 40.0, 300.0), (1, 3.0, 420.0), (2, 3.0, 460.0)], [(1, 3.0, 300.0), (1, 40.0, 390.0), (2, 40.0, 460.0)]] {
+    let said = old_asks_told(100.0, events, area)
+    if said.contains("held") { panic(said) }
+  }
+}
+
+test "finger hold in an old view: each asked by its own slop" {
+  // (Ctx::press's 8, a hold's 6 or 8 by the platform, a drag area's 10)
+  let long = fn(c : Ctx, log : Array[String]) { if c.press().long && !log.contains("long") { log.push("long") } }
+  let said = old_asks_told(100.0, [(2, 7.0, 450.0)], long)
+  if !said.starts_with("| long ") { panic(said) }
+  let said = old_asks_told(100.0, [(2, 9.0, 450.0)], long)
+  if said.contains("long") { panic(said) }
+}
+
+test "finger hold in an old view: a frame before an event says none it does not, whatever the clock" {
+  let press = fn(c : Ctx, log : Array[String]) { if c.press().long && !log.contains("long") { log.push("long") } }
+  // past one's slop and within another's
+  let said = old_asks_told(100.0, [(2, 7.0, 450.0)], fn(c, log) {
+    press(c, log)
+    asks_held(c, log, [400.0])
+    let id = c.id("row")
+    let n = c.box(w=Size::Px(220.0), h=Size::Px(105.0), id=id, bg=0xff3366e6L, fn() { })
+    if c.interact(id, node=n).long_pressed { log.push("row") }
+  }, owed=0.0)
+  if !said.starts_with("| long ") || said.contains("held") || said.contains("row") { panic(said) }
+  // one come by the move before, a longer one not: called off, or moved off
+  for last in [(3, 3.0, 650.0), (1, 40.0, 650.0)] {
+    let said = old_asks_told(100.0, [(1, 3.0, 420.0), last], fn(c, log) { asks_held(c, log, [400.0, 600.0]) }, owed=0.0)
+    if !said.starts_with("| held400 ") || said.contains("600") { panic("\{last.0.to_string()}: \{said}") }
+  }
+  // gone past the slop and back
+  let said = old_asks_told(100.0, [(1, 40.0, 300.0), (1, 0.0, 420.0)], press, owed=0.0)
+  if said.contains("long") { panic(said) }
+  // one said so, another's slop not left and its moment yet to come: still to be said, at its own
+  let said = old_asks_told(100.0, [(1, 3.0, 300.0), (1, 7.0, 350.0)], fn(c, log) {
+    press(c, log)
+    asks_held(c, log, [250.0])
+  }, owed=0.0)
+  if !said.starts_with("| held250 ") || !said.ends_with("| long") { panic(said) }
+}

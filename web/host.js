@@ -464,17 +464,26 @@
     }
     frameAsk();
   }
+  // The sample `e` of the finger `f` as the app is told of it, null where it is not. One come late, from before what was
+  // told already, is left out, but not with the thread just stuck (holdRest), whatever came after it: only there may the
+  // finger have gone too far for the hold that waits to hear of it. It is told as of the last told, before any newer.
+  function fingerHeard(f, e) {
+    if (e.timeStamp > f.said) return e;
+    return holdRest() > 0 ? { ...e, timeStamp: f.said } : null;
+  }
   function fingersDue(ts) {
     const at = ts - FINGER_BEFORE_MS, tell = [];
     let more = false;
     for (const [id, f] of fingers) {
       const had = tell.length;
-      let came = false;
+      let came = false, late = false;
       while (f.next.length > 0 && f.next[0].timeStamp <= at) {
         f.before = f.last;
         f.last = f.next.shift();
         came = true;
-        if (f.last.timeStamp > f.said) tell.push({ id, f, e: f.last });
+        const e = fingerHeard(f, f.last);
+        if (e) tell.push({ id, f, e });
+        late = e !== null && e !== f.last;
       }
       const a = f.next.length > 0 ? f.last : f.before, b = f.next.length > 0 ? f.next[0] : f.last;
       const span = a && b ? b.timeStamp - a.timeStamp : 0;
@@ -503,7 +512,17 @@
         // (at rest: where its newest sample was)
         to = { ...f.last, timeStamp: at };
       }
-      if (to && to.timeStamp > (tell.length > had ? f.last.timeStamp : f.said)) tell.push({ id, f, e: to });
+      // (the thread just stuck, with more of it maybe on its way, holdRest: an event says for itself that none before it
+      // is to come, so it is told of nowhere past all that was heard of it till that is in; and with a late sample its
+      // newest, told above, it is there, not on from there)
+      if (late && f.next.length === 0) {
+        to = null;
+        past = false;
+      } else if (to && to.timeStamp > f.newest && holdRest() > 0) {
+        to = null;
+        past = true;
+      }
+      if (to && to.timeStamp > (tell.length > had ? tell[tell.length - 1].e.timeStamp : f.said)) tell.push({ id, f, e: to });
       f.past = past;
       more = more || f.next.length > 0 || f.past;
     }
@@ -514,8 +533,9 @@
   // the fingers be called off, by any of them.)
   function fingersTell(tell) {
     const last = new Map();
-    for (const m of tell) last.set(m.id, m);
+    // (of one time, as they came)
     tell.sort((a, b) => a.e.timeStamp - b.e.timeStamp);
+    for (const m of tell) last.set(m.id, m);
     for (const m of tell) {
       if (fingers.get(m.id) !== m.f) continue;
       m.f.said = m.e.timeStamp;
@@ -532,7 +552,10 @@
     const tell = [];
     for (const [id, f] of fingers) {
       const had = tell.length;
-      for (const e of f.next) if (e.timeStamp > f.said) tell.push({ id, f, e });
+      for (const s of f.next) {
+        const e = fingerHeard(f, s);
+        if (e) tell.push({ id, f, e });
+      }
       let owed = false;
       if (f.next.length > 0) {
         f.before = null;
@@ -574,6 +597,66 @@
   // frame, and the clock's own where the browser says none, or the page is far behind it.
   const FRAME_BEHIND_MS = 50;
   let toldAt = -1;  // the latest an event was told at, or H.now read outside a frame
+  // How long (ms) a finger's hold come due still waits, for a frame to say it has (view's Tree::hold_waits). With the
+  // page's thread just stuck, what the finger did meanwhile is still on its way: the browser hands it over some tens of
+  // ms after the first frame since (up to 58 seen), that frame itself up to 170 after the thread is free, and nothing
+  // here can say it is coming (isInputPending answers no till then). So a beat goes while a finger is down, one late
+  // says the thread was stuck, and a hold first asked of within HOLD_WAKE_MS of that waits HOLD_REST_MS from the asking,
+  // not from the thread free, which a late first frame would leave nothing of: once for a press, whatever comes after,
+  // so that a finger held through a busy page is still a hold. The frames wait for nothing, and an event that comes
+  // says for itself.
+  const HOLD_BEAT_MS = 40, HOLD_STUCK_MS = 100, HOLD_WAKE_MS = 250, HOLD_REST_MS = 100;
+  const hold = { timer: 0, beatAt: 0, freeAt: -1, until: -1, touches: new Map() };
+  // The fingers down on each window (`touches`, by window: the beat is the page's one thread's, whichever window is in
+  // place as it goes), from the press till let go, called off or taken, or the window left.
+  function holdBeat() {
+    if (stopped) { holdEnds(); return; }
+    const now = performance.now();
+    if (now - hold.beatAt > HOLD_BEAT_MS + HOLD_STUCK_MS) hold.freeAt = now;
+    hold.beatAt = now;
+  }
+  // (the touch `pid` down on window `wid`; `at`, its own time: the thread stuck as it came is so already)
+  function holdBegins(wid, pid, at) {
+    if (!hold.touches.has(wid)) hold.touches.set(wid, new Set());
+    hold.touches.get(wid).add(pid);
+    const now = performance.now();
+    hold.beatAt = now;
+    hold.freeAt = at > 0 && now - at > HOLD_STUCK_MS ? now : -1;
+    hold.until = -1;
+    holdEnds();
+    holdNext();
+  }
+  function holdEnds() {
+    if (hold.timer) clearTimeout(hold.timer);
+    hold.timer = 0;
+  }
+  // (the touch `pid` gone from window `wid`, or, none said, all of them, the window left: with none down on any, no hold
+  // waits, and a beat kept from going says nothing)
+  function holdLeaves(wid, pid) {
+    const down = hold.touches.get(wid);
+    if (!down) return;
+    if (pid === undefined) down.clear(); else down.delete(pid);
+    if (down.size === 0) hold.touches.delete(wid);
+    if (hold.touches.size > 0) return;
+    holdEnds();
+    hold.freeAt = hold.until = -1;
+  }
+  function holdNext() {
+    hold.timer = setTimeout(() => { holdBeat(); if (hold.timer) holdNext(); }, HOLD_BEAT_MS);
+  }
+  // (what is left of the rest: this press's own once a hold asked for it, all of it before that, the thread just free)
+  function holdRest() {
+    if (shotAt >= 0) return 0;
+    if (hold.timer) holdBeat();
+    if (!hold.timer) return 0;
+    if (hold.until >= 0) return Math.max(0, hold.until - hold.beatAt);
+    return hold.freeAt >= 0 && hold.beatAt - hold.freeAt < HOLD_WAKE_MS ? HOLD_REST_MS : 0;
+  }
+  H.touchHoldWaitMs = () => {
+    const left = holdRest();
+    if (left > 0 && hold.until < 0) hold.until = hold.beatAt + HOLD_REST_MS;
+    return left;
+  };
   // (`last`: the window's own last frame's, each window drawn at its own display's)
   function frameTime(ts, last) {
     const now = performance.now();
@@ -681,6 +764,7 @@
       if (s.canvasAbort) { try { s.canvasAbort.abort(); } catch {} s.canvasAbort = null; }
       if (s.sizeObserver) { try { s.sizeObserver.disconnect(); } catch {} s.sizeObserver = null; }
     }
+    holdEnds();
     stopIdlePrewarm();
     clearGlyphAhead();
     glyphWorkerEnd();
@@ -22133,7 +22217,7 @@ void main() {
         if (cap && typeof cap.setPointerCapture === 'function') {
           try { cap.setPointerCapture(e.pointerId); } catch {}
         }
-        if (touch(e)) { ptr(10, e, e.pointerId); if (isIOS()) frameInGesture(); }
+        if (touch(e)) { holdBegins(wid, pid, evClock(e.timeStamp, evWin(e))); ptr(10, e, e.pointerId); if (isIOS()) frameInGesture(); }
         else if (btn === 2) askMenu(() => ptr(0, e, 2), pid);
         else if (e.button === 0 || e.button === 1) ptr(0, e, btn);
         // keep the keyboard on the input method's field while an editor has focus
@@ -22170,6 +22254,7 @@ void main() {
         const pid = e.pointerId | 0, was = activePointers.get(pid);
         activePointers.delete(pid);
         fingersTold();
+        holdLeaves(wid, pid);
         resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
         if (menuLetGo === pid) { menuLetGo = null; return; }
@@ -22198,9 +22283,14 @@ void main() {
       onInput(el, 'pointercancel', (e) => {
         activePointers.delete(e.pointerId | 0);
         fingersTold();
+        holdLeaves(wid, e.pointerId | 0);
         resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
         return touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0);
+      }, withSignal(undefined, signal));
+      // (gone from here with no word of it let go or called off, which comes first)
+      onInput(el, 'lostpointercapture', (e) => {
+        holdLeaves(wid, e.pointerId | 0);
       }, withSignal(undefined, signal));
       // A move or a capture transfer between the app's own input layers is not leaving the window. Leaving them for
       // a site or the outside is: nothing of the app is hovered there.
@@ -22511,7 +22601,10 @@ void main() {
     });
     on(win, 'blur', () => dragEnd(true));
     on(win, 'pagehide', () => { physNonModKeys.clear(); nonModKeysByWin.delete(wid); });
-    on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
+    on(doc, 'visibilitychange', () => { if (doc.hidden) { resetKeys(); holdLeaves(wid); } });
+    on(win, 'blur', () => holdLeaves(wid));
+    on(win, 'pagehide', () => holdLeaves(wid));
+    on(doc, 'freeze', () => holdLeaves(wid));
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;
     const browserKey = (e, c) => command(e) && ((browsers.has(c) && !(c === 'l' && e.shiftKey)) ||
       (!e.altKey && !(e.ctrlKey && e.metaKey) && ['+', '=', '-', '0'].includes(c)));
@@ -25097,6 +25190,7 @@ void main() {
       const entries = [...activePointers.entries()];
       activePointers.clear();
       fingers.clear();
+      holdLeaves(targetWid);
       const pendingCalls = [];
       for (const [pid, info] of entries) {
         if (info && info.el && typeof info.el.releasePointerCapture === 'function') {
@@ -26045,6 +26139,7 @@ void main() {
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
     videoDamage[s.wid].clear();
     winsOpen--;
+    holdLeaves(s.wid);
     try {
       const w = s.win.innerWidth, h = s.win.innerHeight;
       if (s.role && w > 0 && h > 0) rolesKept.set(s.role, { w, h, left: s.win.screenX, top: s.win.screenY });

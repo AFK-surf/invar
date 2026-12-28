@@ -135,15 +135,13 @@ fn Ctx::long_press(self : Ctx, id : Int) -> Bool {
   if self.held_told == self.press_at {
     return false
   }
-  let held = self.clock - self.press_at
-  if held >= long_press_ms {
+  if self.hold_comes(long_press_ms, HoldOf::Long) {
     self.held_told = self.press_at
     self.held_on = id
     self.held_build = self.build_no
     self.take_press()
     true
   } else {
-    self.wake_in(long_press_ms - held)
     false
   }
 }
@@ -199,13 +197,7 @@ pub fn Ctx::held_for(self : Ctx, ms : Double) -> Bool {
   if !self.down || self.dragging || self.press_strayed || self.press_at < 0.0 {
     return false
   }
-  let held = self.clock - self.press_at
-  if held >= ms {
-    true
-  } else {
-    self.wake_in(ms - held)
-    false
-  }
+  self.hold_comes(ms, HoldOf::Long)
 }
 
 ///|

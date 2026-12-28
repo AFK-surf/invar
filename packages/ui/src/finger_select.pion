@@ -151,9 +151,7 @@ fn Ctx::finger_hold(self : Ctx) -> Unit {
   }
   let (x, y) = (self.press_x, self.press_y)
   guard self.sel_finger_at(x, y) is Some(t) else { return }
-  let held = self.clock - self.press_at
-  if held < long_press_ms {
-    self.wake_in(long_press_ms - held)
+  if !self.hold_comes(long_press_ms, HoldOf::Long) {
     return
   }
   self.finger_pick(t, x, y)

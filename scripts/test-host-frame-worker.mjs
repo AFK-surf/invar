@@ -74,8 +74,9 @@ async function makeHost({ ua = PHONE, search = '', refused = false, noHandover =
   H.run('test', (...a) => { drawn.push(a); if (hooks.onDrawn) hooks.onDrawn(); }, (...a) => { told.push(a); if (hooks.onTold) hooks.onTold(); }, () => {}, () => {}, () => {});
   for (let i = 0; i < 20; i++) await Promise.resolve();
   await new Promise((r) => setImmediate(r));
-  return Object.assign(hooks, { H, canvas, popup, surface, document, clock, drawn, told, workers, freed,
+  return Object.assign(hooks, { H, win, canvas, popup, surface, document, clock, drawn, told, workers, freed,
     rafs: () => rafs.length,
+    beats: () => timers.filter((t) => String(t.fn).includes('holdBeat')).length,
     wait(ms) { clock.now += ms; const due = timers.filter((t) => t.at <= clock.now); timers = timers.filter((t) => t.at > clock.now); for (const t of due) t.fn(); },
     turn(ts = clock.now) { const due = rafs; rafs = []; for (const r of due) r.fn(ts); },
     // (the window beside the page's own display frame, on its own clock: 300 ms behind the page's)
@@ -332,6 +333,197 @@ test('a finger gone one way is told no further the other way, where it is still 
     b.answer(1046);
     assert.deepEqual(took(), [[20, 7]]);
   }
+});
+
+test('the thread just stuck, a finger is told nowhere past its newest sample till what it did meanwhile is in', async () => {
+  const stuck = async () => {
+    const b = await finger();
+    b.clock.now = 1020;
+    b.say('pointerrawupdate', 1008, 108);
+    b.say('pointerrawupdate', 1016, 116);
+    b.answer(1024);
+    b.took();
+    b.clock.now = 1700;
+    return b;
+  };
+  // none comes: at rest where its newest sample was, the thread free a while (HOLD_WAKE_MS), no hold asking
+  let b = await stuck();
+  for (const at of [1700, 1716, 1796, 1870, 1946]) {
+    b.clock.now = at;
+    b.answer(at);
+    assert.deepEqual([b.took(), b.workers[0].asked > 0], [[], true], `at ${at}`);
+  }
+  b.clock.now = 1954;
+  b.answer(1954);
+  assert.deepEqual(b.took(), [[11, 116]]);
+  // one comes: told as it was made
+  b = await stuck();
+  b.answer(1700);
+  b.say('pointerrawupdate', 1030, 160);
+  b.clock.now = 1708;
+  b.answer(1708);
+  assert.deepEqual(b.took(), [[11, 160]]);
+});
+
+test('the thread just stuck, a sample from before what the finger was told is told at once, as of right after that', async () => {
+  // (`told`: at rest at 1055, or placed past its newest sample; `gap`: how long the thread is stuck then)
+  for (const rest of [true, false]) for (const gap of [160, 280, 700]) for (const y of [170, 104]) {
+    const b = await finger();
+    b.say('pointerrawupdate', 1019, 101);
+    b.say('pointerrawupdate', 1027, 102);
+    for (const at of rest ? [1036, 1044, 1052, 1060] : [1036]) { b.clock.now = at; b.answer(at); }
+    const said = b.H.eventTime();
+    const times = [];
+    b.took();
+    b.onTold = () => times.push(b.H.eventTime());
+    b.clock.now = 1063 + gap;
+    b.say('pointerrawupdate', rest ? 1054 : 1029, y);
+    b.clock.now += 5;
+    b.answer();
+    const what = JSON.stringify([rest, gap, y, times]);
+    assert.deepEqual(b.took(), [[11, y]], what);
+    assert.ok(times[0] < 1056, `not as of the frame: ${what}`);
+    assert.ok(said < 0 || times[0] >= said, what);
+    // and nothing more of it but its being let go
+    b.clock.now += 8;
+    b.answer();
+    b.say('pointerup', b.clock.now, 100);
+    assert.deepEqual(b.took(), [[12, 100]], what);
+  }
+});
+
+test('the thread just stuck, a sample come late is told though newer ones came with it, before them and before a let go', async () => {
+  // (told up to 1027 or a little past it, then stuck; `gap`: for how long)
+  const stuck = async (gap) => {
+    const b = await finger();
+    b.say('pointerrawupdate', 1019, 101);
+    b.say('pointerrawupdate', 1027, 102);
+    b.clock.now = 1036;
+    b.answer(1036);
+    b.took();
+    b.clock.now = 1063 + gap;
+    return b;
+  };
+  for (const gap of [160, 700]) {
+    // far off and back: the frame, then the finger up
+    let b = await stuck(gap);
+    const times = [];
+    b.onTold = () => times.push(b.H.eventTime());
+    b.say('pointerrawupdate', 1029, 170);
+    b.say('pointerrawupdate', 1060, 103);
+    b.clock.now += 5;
+    b.answer();
+    assert.deepEqual(b.took().map(([, y]) => y).slice(0, 2), [170, 103], `a frame, ${gap}`);
+    assert.deepEqual(times, [...times].sort((p, q) => p - q));
+    b = await stuck(gap);
+    b.say('pointerrawupdate', 1028, 170);
+    b.say('pointerrawupdate', 1029, 103);
+    b.say('pointerup', b.clock.now, 103);
+    assert.deepEqual(b.took().map(([, y]) => y), [170, 103, 103], `let go, ${gap}`);
+  }
+  // the newer one but a hair after the last told: after the late one still, and the last to be told
+  for (const up of [false, true]) {
+    const b = await stuck(160);
+    const said = b.H.eventTime();
+    b.say('pointerrawupdate', 1062, 104);
+    b.clock.now += 5;
+    b.answer();
+    b.took();
+    const times = [];
+    b.onTold = () => times.push(b.H.eventTime());
+    b.say('pointerrawupdate', 1061, 170);
+    b.say('pointerrawupdate', 1062.005, 103);
+    if (up) b.say('pointerup', b.clock.now, 103); else { b.clock.now += 5; b.answer(); }
+    const told = b.took();
+    assert.deepEqual(told.slice(0, 2), [[14, 170], [11, 103]], JSON.stringify([up, said, told]));
+    assert.deepEqual(times, [...times].sort((p, q) => p - q));
+  }
+  // never stuck: left out, as ever
+  const b = await stuck(-26);
+  b.say('pointerrawupdate', 1029, 170);
+  b.say('pointerrawupdate', 1036, 103);
+  b.clock.now += 8;
+  b.answer();
+  assert.ok(!b.took().some(([, y]) => y === 170));
+});
+
+test('no beat goes on, and no hold waits, once the page is left or the finger is gone', async () => {
+  const gone = {
+    pointerup: (b) => b.say('pointerup', 1010, 100),
+    pointercancel: (b) => b.say('pointercancel', 1010, 100),
+    lostpointercapture: (b) => b.say('lostpointercapture', 1010, 100),
+    blur: (b) => b.win.dispatch('blur', {}),
+    pagehide: (b) => b.win.dispatch('pagehide', {}),
+    freeze: (b) => b.document.dispatch('freeze', {}),
+    visibilitychange: (b) => { b.document.hidden = true; b.document.dispatch('visibilitychange', {}); },
+  };
+  for (const [name, go] of Object.entries(gone)) {
+    const b = await finger();
+    assert.equal(b.beats(), 1);
+    go(b);
+    b.wait(40);
+    assert.equal(b.beats(), 0, name);
+    b.wait(300);
+    assert.deepEqual([b.H.touchHoldWaitMs(), b.beats()], [0, 0], name);
+    // the next press has its own
+    b.say('pointerup', b.clock.now, 100);
+    b.say('pointerdown', b.clock.now, 100);
+    b.wait(300);
+    assert.deepEqual([b.H.touchHoldWaitMs(), b.beats()], [100, 1], name);
+  }
+  // and none goes on after a press since, the finger never told of again
+  for (const [name, go] of Object.entries(gone)) {
+    if (name === 'pointerup' || name === 'pointercancel') continue;
+    const b = await finger();
+    go(b);
+    b.say('pointerdown', 1020, 100, { pointerId: 2 });
+    b.wait(40);
+    assert.equal(b.beats(), 1, name);
+    b.say('pointerup', b.clock.now, 100, { pointerId: 2 });
+    b.wait(400);
+    assert.equal(b.beats(), 0, name);
+  }
+  // another finger gone, or a word of one not down: this one's goes on, its hold waiting
+  for (const down of [false, true]) for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    const b = await finger();
+    if (down) b.say('pointerdown', 1005, 200, { pointerId: 7 });
+    b.say(name, 1010, 200, { pointerId: 7 });
+    b.wait(40);
+    assert.equal(b.beats(), 1, name);
+    b.wait(300);
+    assert.deepEqual([b.H.touchHoldWaitMs(), b.beats()], [100, 1], name);
+    b.say('pointerup', b.clock.now, 100);
+    assert.equal(b.beats(), 0, name);
+  }
+});
+
+test('a finger down in a window beside the page has its beat, whichever window is in place', async () => {
+  const beside = async () => {
+    const b = await makeHost();
+    const wid = b.H.windows(1, 0, JSON.stringify({ w: 200, h: 200 }));
+    assert.ok(wid > 0, 'opened');
+    b.touch = (name, t) => b.popup.dispatch(name, { pointerType: 'touch', pointerId: 3, clientX: 60, clientY: 90, button: 0, timeStamp: t, target: b.popup });
+    b.touch('pointerdown', b.clock.now - 300);
+    b.wait(40);
+    assert.equal(b.beats(), 1);
+    return b;
+  };
+  let b = await beside();
+  b.wait(300);
+  assert.deepEqual([b.H.touchHoldWaitMs(), b.beats()], [100, 1]);
+  // (the page left is not it)
+  b.win.dispatch('blur', {});
+  assert.equal(b.beats(), 1);
+  b.touch('pointerup', b.clock.now - 300);
+  assert.equal(b.beats(), 0);
+  // and with a finger on the page too: the beat goes on till both are gone
+  b = await beside();
+  b.canvas.dispatch('pointerdown', { pointerType: 'touch', pointerId: 4, clientX: 5, clientY: 100, button: 0, timeStamp: b.clock.now, target: b.canvas });
+  b.win.dispatch('blur', {});
+  b.wait(40);
+  assert.equal(b.beats(), 1);
+  b.touch('pointercancel', b.clock.now - 300);
+  assert.equal(b.beats(), 0);
 });
 
 test('a sample come after the finger was brought to rest is told where it was, once', async () => {

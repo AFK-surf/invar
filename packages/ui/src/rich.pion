@@ -3354,10 +3354,8 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
       if moved {
         break
       }
-      // (a moment: the frame at it woken, wake_in)
-      let held = self.clock - self.press_at
-      if held < long_press_ms {
-        self.wake_in(long_press_ms - held)
+      // (a moment: the frame at it woken)
+      if !self.hold_comes(long_press_ms, HoldOf::Long) {
         break
       }
       self.held_told = self.press_at

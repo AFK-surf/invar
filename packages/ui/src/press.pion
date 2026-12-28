@@ -80,15 +80,119 @@ pub fn Ctx::press(self : Ctx) -> Press {
     p = Press::{ ..p, moved: true }
   }
   if down && !p.moved && !p.long {
-    // (a moment: the frame at it woken, wake_in)
-    let held = self.clock - (if self.press_at >= 0.0 { self.press_at } else { self.press_seen_at })
-    if held >= long_press_ms - held_slack_ms {
-      p = Press::{ ..p, long: true }
-    } else {
-      self.wake_in(long_press_ms - held)
-    }
+    // (a moment: the frame at it woken)
+    p = Press::{ ..p, long: self.hold_comes(long_press_ms, HoldOf::Press) }
   }
   self.press_was_down = down
   self.press_seen = p
   p
+}
+
+///|
+/// What a hold is of, which says how far the finger may go before it is none: a press's own (Ctx::press, press_slop), a
+/// hold on what is pressed (touch_slop, once past it for good), a drag area to be held first (hold_slop, round).
+#derive(Eq)
+enum HoldOf {
+  Press
+  Long
+  Drag
+}
+
+///|
+/// A hold asked of the press under way (Ctx::hold_comes): `come`, said by the clock or by an event of the finger's;
+/// `said`, whoever asked told so; `gone`, the finger past its slop at an event, so that nothing after it says it.
+struct HoldAsk {
+  ms : Double
+  of_ : HoldOf
+  mut come : Bool
+  mut said : Bool
+  mut gone : Bool
+}
+
+///|
+/// The moment the press under way went down, holds counted from it.
+fn Ctx::hold_since(self : Ctx) -> Double {
+  if self.press_at >= 0.0 { self.press_at } else { self.press_seen_at }
+}
+
+///|
+/// Whether the press under way has been held `ms`: a frame asked for when it will have been, or, the clock past it and
+/// the host maybe owing something of the finger from before (view's Tree::hold_waits), at the end of that; not once the
+/// finger went past its slop before. Said once, it is so for the rest of the press.
+fn Ctx::hold_comes(self : Ctx, ms : Double, of_ : HoldOf) -> Bool {
+  let since = self.hold_since()
+  if self.hold_asks_since != since {
+    self.hold_asks_since = since
+    self.hold_asks.clear()
+  }
+  let ask = match arr_find_first(self.hold_asks, fn(a) { a.ms == ms && a.of_ == of_ }) {
+    Some(a) => a
+    Option::None => {
+      let a = HoldAsk::{ ms, of_, come: false, said: false, gone: false }
+      self.hold_asks.push(a)
+      a
+    }
+  }
+  if ask.gone && !ask.come {
+    return false
+  }
+  if !ask.come {
+    // (a frame drawn before an event of the finger's is taken, frame_at_hold, says those come by that event alone: what
+    // is still to come is asked again after it)
+    let held = self.clock - since
+    if held < ms - held_slack_ms || self.hold_ends {
+      self.wake_in(ms - held)
+      return false
+    }
+    let wait = h_touch_hold_wait()
+    if wait > 0.0 {
+      // (the finger's next event may say it has come sooner: asked again then)
+      hand_presses_read()
+      self.wake_in(wait)
+      return false
+    }
+    ask.come = true
+  }
+  ask.said = true
+  true
+}
+
+///|
+/// Whether a finger at (x, y) is still where its press went down, as `of_` has it.
+fn Ctx::hold_still(self : Ctx, of_ : HoldOf, x : Double, y : Double) -> Bool {
+  let (dx, dy) = ((x - self.press_x).abs(), (y - self.press_y).abs())
+  match of_ {
+    HoldOf::Press => dx <= press_slop && dy <= press_slop
+    HoldOf::Long => !self.dragging && !self.press_strayed && dx <= touch_slop() && dy <= touch_slop()
+    HoldOf::Drag => (dx * dx + dy * dy).sqrt() <= hold_slop
+  }
+}
+
+///|
+/// What the finger's next event, at (x, y) at `t`, says of the holds asked of its press: each it is still for, past its
+/// moment, has come (not by one called off: `off`). Whether one come is yet to be said that the event, once taken, ends
+/// (`ends`: let go or called off; or gone past its slop): a frame before it is to say it.
+fn Ctx::holds_told(self : Ctx, x : Double, y : Double, t : Double, ends~ : Bool, off~ : Bool) -> Bool {
+  if !self.down || self.press_at < 0.0 || self.hold_asks_since != self.press_at {
+    return false
+  }
+  let mut came = false
+  let mut owed = false
+  for a in self.hold_asks {
+    let still = self.hold_still(a.of_, x, y)
+    if still && !off && !a.come && !a.gone && t - self.press_at >= a.ms {
+      a.come = true
+      came = true
+    }
+    if a.come && !a.said && (ends || !still) {
+      owed = true
+    }
+    if !still {
+      a.gone = true
+    }
+  }
+  if came {
+    hand_pressed()
+  }
+  owed
 }

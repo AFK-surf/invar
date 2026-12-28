@@ -3010,7 +3010,7 @@ fn doc_surface_down(pressed_id : view::NodeId, x : Double, y : Double, at : Doub
     ds.dragging = false
     match ds.surface_view {
       Some(sv) =>
-      ds.touch_hold_off = sv.at_moment(at + long_press_ms, fn() { pointed_edits(fn() { doc_surface_held(sid) }) })
+      ds.touch_hold_off = sv.at_moment(at + long_press_ms, hold=true, fn() { pointed_edits(fn() { doc_surface_held(sid) }) })
       Option::None => ()
     }
     return false

@@ -2012,6 +2012,22 @@ fn frame_at_press() -> Unit {
 }
 
 ///|
+/// What the finger's next event says of the holds old views asked of its press (Ctx::holds_told), before it is taken. An
+/// old view says a hold only as it is built, and only while the finger is down and still: one come and not said yet that
+/// the event ends is said by a frame drawn before it, and none else (`phase`: touch_in's).
+fn frame_at_hold(phase : Int, x : Double, y : Double) -> Unit {
+  let c = g()
+  let at = h_event_time()
+  if !c.holds_told(x, y, at, ends=phase != 1, off=phase == 3) || frame_running.v || in_frame.v || event_depth.v > 0 {
+    return
+  }
+  let z = window_zoom_drawn.v
+  c.hold_ends = true
+  on_frame(c.window_w * z, c.window_h * z, c.scale / z, dmax(at, c.last_now))
+  c.hold_ends = false
+}
+
+///|
 fn pointer_touch_slots_update(kind : Int, button : Int) -> Unit {
   if kind == 0 {
     pointer_touch_slots.v = pointer_touch_slots.v | 1
@@ -2515,8 +2531,9 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     c.press_y = y
     c.press_at = t
     c.press_strayed = false
-    // (not taken yet: one taken before at the same moment is not this one)
+    // (not taken yet, no hold asked of it: one taken before at the same moment is not this one)
     c.taken_at = -1.0
+    c.hold_asks_since = -1.0
     c.last_y = y
     c.last_x = x
     c.vel_x = 0.0

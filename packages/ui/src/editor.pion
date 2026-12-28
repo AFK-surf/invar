@@ -2583,9 +2583,8 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   self.down &&
   !self.dragging &&
   self.held_told != self.press_at {
-    // (a moment: the frame at it woken, wake_in)
-    let held = self.clock - self.press_at
-    if held >= long_press_ms {
+    // (a moment: the frame at it woken)
+    if self.hold_comes(long_press_ms, HoldOf::Long) {
       self.held_told = self.press_at
       self.take_press()
       self.editor_tap = 0
@@ -2595,8 +2594,6 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
       }
       st.selection_told()
       haptic(Haptic::LongPress)
-    } else {
-      self.wake_in(long_press_ms - held)
     }
   }
   st.color = color

@@ -168,6 +168,7 @@ unsafe fn mb_web_st_audio_wanted(id : Int) -> Double { dispatch_metric(4, 0.0, i
 unsafe fn mb_web_gpu_ms() -> Double { dispatch_metric(5, 0.0, 0, 0) }
 unsafe fn mb_web_mem_bytes() -> Double { dispatch_metric(6, 0.0, 0, 0) }
 unsafe fn mb_web_perf_size() -> Double { dispatch_metric(7, 0.0, 0, 0) }
+unsafe fn mb_web_touch_hold_wait() -> Double { dispatch_metric(8, 0.0, 0, 0) }
 
 extern "C" fn dispatch_buffer(
   op : Int,

@@ -475,7 +475,8 @@ function makeBrowser({ parallel = true, gpu = null, fenceSync = false, webdriver
     devicePixelRatio: 2,
     performance: { now: () => (nowRef ? nowRef.now : 0) },
     queueMicrotask,
-    setTimeout: (fn, ms = 0) => sched('timeout', fn, ms),
+    // (a finger's hold has a beat of its own while it is down, test-host-touch-hold.mjs: no task of the prewarm's)
+    setTimeout: (fn, ms = 0) => (String(fn).includes('holdBeat') ? 0 : sched('timeout', fn, ms)),
     clearTimeout: cancelSched,
     ...(useIdle ? {
       // Keep post-first-present idlePrewarm (opts === undefined during present/rAF) separate from shader prewarm's task queue.

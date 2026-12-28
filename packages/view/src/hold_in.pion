@@ -33,7 +33,7 @@ pub fn Tree::hold_in_found(self : Tree, x : Double, y : Double, at : Double) -> 
   self.hold_in_let_go()
   guard self.hold_found(x, y) is Some((id, ms, slop)) else { return }
   self.hold_in = Some(HoldIn::{ node: id, finger: 0, down_at: at, x0: x, y0: y, x: x, y: y, slop: slop })
-  self.by_host.hold_in_off = self.handle(0).at_moment(at + ms, fn() { self.hold_in_due() })
+  self.by_host.hold_in_off = self.handle(0).at_moment(at + ms, hold=true, fn() { self.hold_in_due() })
 }
 
 ///|
