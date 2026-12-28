@@ -4451,13 +4451,16 @@ static void run_browser_isolated(void) {
 static void run_browser_address_anywhere(void) { run_browser_address(NO); }
 static void run_browser_address_public(void) { run_browser_address(YES); }
 
-// Every check, once, in order, and the part (--part 1, 2, 3 or 4) that runs it: the four run as separate programs so
-// single-lane CI can run all four at once while dual-lane CI pairs them two at a time alongside WebGL shader checks.
-// (One not in here does not compile: a static function unused.) A part goes by a name of its own, so what the app and
-// WebKit keep on the device under the program's is the other's no more than another app's: the first browser a program
-// opens deletes every partition it finds left to delete. The checks that count or make files in the one temporary
-// folder (run_browser_downloads, run_keep_save_path) stay together in part 1.
-enum { PARTS = 4 };
+// Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks
+// (single-lane CI runs all four at once while dual-lane CI runs only part 3 alongside WebGL shader checks and
+// releases parts 1, 2, 4 once WebGL finishes, leaving headroom for apple_webview_test behind parts 3 and 1);
+// part 5 holds the pure camera/stream/look checks that never touch WebKit (gated behind WebGL in dual-lane CI so
+// AVFoundation/IOSurface/NSWindow work stays out of the Chrome window, and running immediately in single-lane CI).
+// (One not in here does not compile: a static function unused.) A part goes by a name of its own, so what the app
+// and WebKit keep on the device under the program's is the other's no more than another app's: the first browser a
+// program opens deletes every partition it finds left to delete. The checks that count or make files in the one
+// temporary folder (run_browser_downloads, run_keep_save_path) stay together in part 1.
+enum { PARTS = 5 };
 static const struct {
   const char *name;
   void (*run)(void);
@@ -4465,27 +4468,27 @@ static const struct {
 } checks[] = {
 #define C(part, name) {#name, name, part}
     C(1, run),
-    C(1, run_stream_leaves),
-    C(1, run_held_look),
-    C(1, run_picture_of_one_window),
-    C(1, run_canvas_hover_sync),
+    C(5, run_stream_leaves),
+    C(5, run_held_look),
+    C(5, run_picture_of_one_window),
+    C(5, run_canvas_hover_sync),
     C(4, run_browser),
     C(4, run_browser_partitions),
-    C(1, run_browser_more),
+    C(4, run_browser_more),
     C(1, run_browser_downloads),
     C(4, run_browser_bridge),
     C(4, run_browser_set_cookies),
     C(2, run_browser_delete_cookies),
-    C(2, run_browser_popups),
+    C(4, run_browser_popups),
     C(2, run_browser_isolated),
     C(4, run_browser_focus_fullscreen_error),
     C(4, run_browser_address_anywhere),
-    C(4, run_browser_address_public),
+    C(3, run_browser_address_public),
     C(3, run_browser_fullscreen_windows),
     C(3, run_browser_background_playback_mute),
     C(3, run_page_sound_out_of_sight),
     C(4, run_browser_reload_past_cache),
-    C(4, run_page_needs_tap),
+    C(2, run_page_needs_tap),
     C(3, run_page_sound_covered),
     C(3, run_page_reader_press),
     C(1, run_native_view_backing),
@@ -4493,15 +4496,15 @@ static const struct {
     C(1, run_site_media_and_input),
     C(1, run_page_site_leave),
     C(4, run_unbridged_site_frames),
-    C(4, run_unbridged_site_offline),
+    C(2, run_unbridged_site_offline),
     C(1, run_keep_save_path),
-    C(1, run_camera_luma),
-    C(1, run_camera),
-    C(1, run_camera_races),
+    C(5, run_camera_luma),
+    C(5, run_camera),
+    C(5, run_camera_races),
 #undef C
 };
 
-// apple_views_test [--part 1|2|3|4]: every check without it
+// apple_views_test [--part 1|2|3|4|5]: every check without it
 int main(int argc, char **argv) {
   int part = argc == 3 && !strcmp(argv[1], "--part") ? atoi(argv[2]) : 0;
   if (argc != 1 && (part < 1 || part > PARTS)) {
