@@ -228,6 +228,10 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
     }
     return
   }
+  // (the one finger down, or the first of more, moved; the one let go or called off)
+  if first && view_window_held_source.v < 0 && (phase == 1 || (phase > 1 && !touch_down[1] && touch_extra.is_empty())) {
+    frame_at_hold(phase, x, y)
+  }
   let may_release = phase == 2 || phase == 3
   let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
   let saved_woke = if may_release && outside_event_woke.v < 0 {

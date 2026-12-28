@@ -120,9 +120,8 @@ pub fn Ctx::drag_of(self : Ctx, id : Int) -> Option[Drag] {
         hand.pointer.get() |> ignore
       }
       if d.down && holds_first(d) && self.down && self.press_at >= 0.0 {
-        // (a moment: the frame at it woken, wake_in)
-        let held = self.clock - self.press_at
-        if held >= long_press_ms {
+        // (a moment: the frame at it woken)
+        if self.hold_comes(long_press_ms, HoldOf::Drag) {
           d.held = true
           d.moving = true
           self.claimed = true
@@ -136,8 +135,6 @@ pub fn Ctx::drag_of(self : Ctx, id : Int) -> Option[Drag] {
           self.dragging = true
           self.edge = 0
           haptic(Haptic::LongPress)
-        } else {
-          self.wake_in(long_press_ms - held)
         }
       }
       Some(d)

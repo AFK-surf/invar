@@ -3158,6 +3158,7 @@ test('rotation, visualViewport resize, delayed orientation rect, and tap self-he
     navigator: { platform: 'Linux armv81', userAgent: 'Android Chrome', webdriver: false },
     location: { search: '' }, URLSearchParams, Intl, Blob, devicePixelRatio: 2,
     performance: { now: () => now }, queueMicrotask,
+    setTimeout: () => 0, clearTimeout() {},
     requestAnimationFrame(f) { rafs.push(f); return rafs.length; }, cancelAnimationFrame() {},
     getComputedStyle: () => ({ backgroundColor: '' }) };
   win.window = win;

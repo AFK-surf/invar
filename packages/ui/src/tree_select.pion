@@ -1281,7 +1281,7 @@ fn tree_finger_down(tree : view::Tree, x : Double, y : Double, at : Double) -> U
   tree_finger_hold.v = Some(
     tree
     .root()
-    .at_moment(at + long_press_ms, fn() {
+    .at_moment(at + long_press_ms, hold=true, fn() {
       tree_finger_hold.v = None
       if downs_made.v != down {
         return

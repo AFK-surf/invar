@@ -13531,7 +13531,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
             // (as long since the finger went down (a hold handed on from what held it first counts from then), never
             // before this down: one handed on later than that is held now, at the moment it was handed)
             let due = if d.since + ms > d.at { d.since + ms } else { d.at }
-            cancel_hold.v = self.at_moment(due, fn() {
+            cancel_hold.v = self.at_moment(due, hold=true, fn() {
               let holding = match self.tree.held {
                 Some(h) => h == id
                 Option::None => false
@@ -19059,7 +19059,7 @@ pub fn Tree::clock_read_but_glides(self : Tree) -> Bool {
 pub fn Tree::wake(self : Tree) -> Option[Double] {
   let mut soonest : Option[Double] = Option::None
   for d in self.timeline {
-    let at = self.due_at(d)
+    let at = self.due_or_waits(d)
     if at >= 0.0 {
       soonest = match soonest {
         Some(s) if s <= at => Some(s)
@@ -19866,6 +19866,9 @@ struct Once {
   asked : Double
   // (the end of a way: the moment that goes from where it is, its delay over (-1: no way's end). Tree::way_unseen)
   goes_from : Double
+  // (a finger's hold come due: an event at or past its moment says so, a frame only once the host owes no event from
+  // before it: Tree::hold_waits)
+  hold : Bool
 }
 
 ///|
@@ -20071,6 +20074,34 @@ pub fn Tree::hold_guard_breaks(self : Tree, x0 : Double, y0 : Double, slop : Dou
 }
 
 ///|
+/// Registers what the host says of the events it may still owe (Tree::hold_waits).
+pub fn Tree::on_hold_wait(self : Tree, f : () -> Double) -> Unit {
+  self.by_host.hold_wait = f
+}
+
+///|
+/// How long (ms) a finger's hold already due still waits. An event of that finger's says for itself: they come in
+/// order, so one at or past the hold's moment has nothing before it to come, and the hold is told (or broken by it,
+/// Tree::hold_guard_breaks) before the event is. A frame says only what the clock is: with the thread just stuck, the
+/// finger may have moved or let go long before with the event yet to come, so it draws and leaves the hold due, for
+/// as long as the host says.
+pub fn Tree::hold_waits(self : Tree) -> Double {
+  if self.advance_hold_guard_mode != 0 { 0.0 } else { (self.by_host.hold_wait)() }
+}
+
+///|
+/// When `d` is due (Tree::due_at), a hold already due and waiting (Tree::hold_waits) when it stops: the host draws a
+/// frame then, not one after another till it does.
+fn Tree::due_or_waits(self : Tree, d : Due) -> Double {
+  let at = self.due_at(d)
+  if at >= 0.0 && at <= self.logic && d is .Once(o, _) && o.hold {
+    self.logic + self.hold_waits()
+  } else {
+    at
+  }
+}
+
+///|
 fn Tree::hold_guard_cancelled(self : Tree) -> Bool {
   self.advance_hold_guard_mode == 2
 }
@@ -20150,6 +20181,8 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
   let loop_start_told = self.told
   let mut last_resched_at = -1.0
   let mut same_resched = 0
+  // (asked of the host once, and only with a hold due)
+  let mut hold_waits = -1
   while true {
     let mut next = -1
     let mut next_at = 0.0
@@ -20186,6 +20219,13 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       if d is .Once(o, _) && o.after >= 0.0 && upto <= o.after {
         i = i + 1
         continue
+      }
+      if at <= upto && d is .Once(o, _) && o.hold {
+        if hold_waits < 0 { hold_waits = if self.hold_waits() > 0.0 { 1 } else { 0 } }
+        if hold_waits == 1 {
+          i = i + 1
+          continue
+        }
       }
       if at <= upto && (next < 0 || at < next_at || (at == next_at && seq < next_seq)) {
         next = i
@@ -27778,14 +27818,17 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
 /// `goes_from`: `when` is the end of a way, and this the moment it goes from where it is, its delay over: a list made
 /// shorter under one no frame has shown going yet keeps the rows still in sight till it ends (Tree::way_shows_lost). A
 /// way whose end is told without it counts as one no frame has shown.
+/// `hold`: the moment a finger still down has been held long enough. Its moment never changes; what may say it has come
+/// does (Tree::hold_waits).
 ///
 /// When `while_active=true`, resting removes this entry from `Tree::timeline` immediately and invalidates any queued
 /// tick; waking reschedules at `max(when, now)` at most once (never bursting catch-up ticks).
 /// `while_covered` defaults to `true` here (unlike `View::when_active`'s `false`) because timers should stop waking the
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
-pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, loc~ : String = "") -> () -> Unit {
+pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, loc~ : String = "") -> () -> Unit {
   let later = later.unwrap_or(false)
+  let hold = hold.unwrap_or(false)
   let every = every.unwrap_or(false)
 
   guard self.live() is Some(_) else { return fn() { } }
@@ -27820,9 +27863,9 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   // that one, never at the one gone by: what is committed with it is not told as of before what asked it; one between
   // two frames, at its own)
   let at = dmax(when, tree.cause_now())
-  let (at2, after) = if every { (at, -1.0) } else { tree.once_at_late(when, at) }
+  let (at2, after) = if every || hold { (at, -1.0) } else { tree.once_at_late(when, at) }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0) }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -27909,7 +27952,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0 }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -29480,6 +29523,7 @@ fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
     after: -1.0,
     asked: at,
     goes_from: -1.0,
+    hold: false,
   }, self.told))
   self.told = self.told + 1
   self.marked()

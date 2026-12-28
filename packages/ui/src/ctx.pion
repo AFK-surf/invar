@@ -355,6 +355,11 @@ pub struct Ctx {
   mut pointer_t : Double
   priv mut pointer_after_keys : Bool
   mut held_told : Double
+  // (the holds asked of the press gone down at `hold_asks_since`, and whether the frame under way is one drawn before an
+  // event of its finger's that ends one: Ctx::hold_comes)
+  priv hold_asks : Array[HoldAsk]
+  mut hold_asks_since : Double
+  mut hold_ends : Bool
   mut held_on : Int
   mut held_build : Int
   mut press_seen : Press
@@ -651,6 +656,9 @@ fn Ctx::new() -> Ctx {
     pointer_t: 0.0,
     pointer_after_keys: true,
     held_told: -1.0,
+    hold_asks: [],
+    hold_asks_since: -1.0,
+    hold_ends: false,
     held_on: 0,
     held_build: -1,
     press_seen: no_press,

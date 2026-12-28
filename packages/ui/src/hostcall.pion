@@ -676,6 +676,11 @@ fn h_wake_after(ms : Double) -> Unit {
 }
 
 ///|
+fn h_touch_hold_wait() -> Double {
+  if pointing() is Pointing::Finger { hostapi::touch_hold_wait() } else { 0.0 }
+}
+
+///|
 fn h_font_cap_height(size : Double, weight : Int, style : Int) -> Double {
   hostapi::font_cap_height(size, weight, style)
 }

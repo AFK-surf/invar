@@ -7,6 +7,7 @@
 struct TreeSaid {
   mut held_under_of : Option[() -> Int]
   mut hold_in_off : () -> Unit
+  mut hold_wait : () -> Double
   mut on_through : (Target, Double, Double, Double, Handed) -> Unit
   mut hosts_at : (NodeId, Double, Double) -> Option[Int]
   mut draws : (Int, Int, Int) -> Bool
@@ -49,6 +50,7 @@ fn TreeSaid::none() -> TreeSaid {
   TreeSaid::{
     held_under_of: Option::None,
     hold_in_off: fn() { },
+    hold_wait: fn() { 0.0 },
     on_through: fn(_, _, _, _, _) { },
     hosts_at: fn(_, _, _) { Option::None },
     draws: fn(_, _, _) { false },
