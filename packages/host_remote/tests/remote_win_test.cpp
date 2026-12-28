@@ -1975,6 +1975,22 @@ int main(void) {
   flood_id = 0;
   ivr_detach(other);
 
+  // 7b. Primary mouse drag capture sets window_state bit 4 (16) across focus loss without leaking into app state
+  heard.clear();
+  iv_remote_input_focus(id, 1);
+  CHECK(ivr_window_state(id) == 3);
+  iv_remote_input_pointer(id, IV_REMOTE_POINTER_DOWN, 10, 10, 0, 0, 300);
+  CHECK(ivr_window_state(id) == (3 | 16));
+  heard.clear();
+  iv_remote_input_focus(id, 0);
+  CHECK(ivr_window_state(id) == (1 | 16) && HEARD("state 1"));
+  iv_remote_input_pointer(id, IV_REMOTE_POINTER_UP, 20, 10, 0, 0, 310);
+  CHECK(ivr_window_state(id) == 1);
+  iv_remote_input_pointer(id, IV_REMOTE_POINTER_DOWN, 10, 10, 0, 0, 320);
+  CHECK(ivr_window_state(id) == (1 | 16));
+  iv_remote_input_pointer(id, IV_REMOTE_POINTER_CANCEL, -1, -1, 0, 0, 330);
+  CHECK(ivr_window_state(id) == 1);
+
   // 8. the last surface detached: no wake from another thread reaches the old sink, whose context may be gone
   LONG first_sink = 0, second_sink = 0;
   ivr_wake_after(20);

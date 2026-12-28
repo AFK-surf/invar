@@ -129,7 +129,7 @@ fn FakeHost::window_shown_by_app(self : FakeHost, wid : Int, visible : Bool) -> 
     for k in ids {
       match self.window_states.get(k) {
         // (in front no more; shown, or put away, as it was)
-        Some(b) if k != wid => self.window_states.set(k, b & 5)
+        Some(b) if k != wid => self.window_states.set(k, b & 21)
         _ => ()
       }
     }

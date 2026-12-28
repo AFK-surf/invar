@@ -16,6 +16,14 @@ void mb_host_request_frame(void) {
   if (frame_request) frame_request(frame_context);
 }
 
+typedef struct {
+  BOOL hasFwd, hasXf;
+  NSEventType type;
+  NSTimeInterval at;
+  NSInteger num;
+  NSPoint loc;
+  CGAffineTransform xf;
+} IvHiddenDrag;
 @interface IVInputView : NSView <NSTextInputClient> {
  @public
   iv_mac_input input;
@@ -32,6 +40,13 @@ void mb_host_request_frame(void) {
   BOOL passiveHovered;
   NSTimeInterval lastMoveTs;
   NSPoint lastMovePt;
+  BOOL primaryCapture;
+  __weak NSEvent *primaryDownEvent;
+  __weak NSEvent *hiddenFwdEvent;
+  id hiddenDragMonitor;
+  IvHiddenDrag hiddenDrag;
+  NSMutableArray *hiddenDragObservers;
+  iv_mac_cancel_fn cancelCallback;
 }
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;
@@ -43,18 +58,31 @@ void mb_host_request_frame(void) {
 @property(nonatomic) BOOL imeActive;
 @end
 
+static __weak IVInputView *iv_primary_owner = nil;
 static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt);
+static void iv_mac_hidden_drag_start(IVInputView *v);
+static void iv_mac_hidden_drag_stop(IVInputView *v, BOOL sendCancel);
+static BOOL iv_mac_hidden_drag_dup(IVInputView *v, NSEvent *e, BOOL mark);
+static BOOL iv_mac_down_live(IVInputView *v, NSWindow *w, BOOL sec);
 
 @implementation IVInputView
 - (BOOL)isFlipped { return YES; }
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+  if (!newWindow || (self.window && newWindow != self.window)) {
+    iv_mac_hidden_drag_stop(self, YES);
+  }
+  [super viewWillMoveToWindow:newWindow];
+}
 - (void)viewDidHide {
   [super viewDidHide];
   hitDragActive = NO;
   passiveHovered = NO;
   if (self.window) iv_mac_recompute_window_ignores(self.window, NSEvent.mouseLocation);
+  iv_mac_hidden_drag_start(self);
 }
 - (void)viewDidUnhide {
   [super viewDidUnhide];
+  if (hiddenDragMonitor) iv_mac_hidden_drag_stop(self, NO);
   if (self.window) iv_mac_recompute_window_ignores(self.window, NSEvent.mouseLocation);
 }
 - (BOOL)isOpaque { return NO; }
@@ -99,8 +127,16 @@ static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt);
 - (id)accessibilityHitTest:(NSPoint)p {
   return (input.hit_element ? (__bridge id)input.hit_element(input.context, p.x, p.y) : nil) ?: self;
 }
+- (void)noteCaptureTransform {
+  if (self.hiddenOrHasHiddenAncestor || NSIsEmptyRect(self.bounds)) return;
+  NSPoint o = [self convertPoint:NSZeroPoint fromView:nil], dx = [self convertPoint:NSMakePoint(1, 0) fromView:nil], dy = [self convertPoint:NSMakePoint(0, 1) fromView:nil];
+  hiddenDrag.xf = CGAffineTransformMake(dx.x - o.x, dx.y - o.y, dy.x - o.x, dy.y - o.y, o.x, o.y);
+  hiddenDrag.hasXf = YES;
+}
 - (BOOL)forwardEvent:(NSEvent *)event {
-  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  NSPoint p = (hiddenDrag.hasXf && (hiddenDragMonitor || self.hiddenOrHasHiddenAncestor))
+                  ? CGPointApplyAffineTransform(event.locationInWindow, hiddenDrag.xf)
+                  : [self convertPoint:event.locationInWindow fromView:nil];
   return input.event && input.event(input.context, (__bridge void *)event, p.x, p.y);
 }
 // Moves can go straight to the first responder, including behind a sibling.
@@ -165,12 +201,37 @@ static NSUInteger button_mask(NSEvent *event) {
   [self forwardEvent:event];
 }
 - (void)mouseDown:(NSEvent *)event {
+  NSWindow *w = self.window; BOOL sec = (event.modifierFlags & NSEventModifierFlagControl) != 0;
+  IVInputView *prev = iv_primary_owner;
+  if (prev && prev != self) iv_mac_hidden_drag_stop(prev, YES);
+  if (!iv_mac_down_live(self, w, sec)) return;
+  hiddenDrag.hasFwd = NO; hiddenFwdEvent = nil;
   if (self.acceptsFirstResponder) [self.window makeFirstResponder:self];
   else [NSApp preventWindowOrdering];
+  if (!iv_mac_down_live(self, w, sec)) return;
+  if (!sec) {
+    iv_primary_owner = self; primaryCapture = YES; primaryDownEvent = event;
+    [self noteCaptureTransform];
+  }
   [self beginCapture:event];
 }
-- (void)mouseDragged:(NSEvent *)event { [self forwardEvent:event]; }
+- (void)mouseDragged:(NSEvent *)event {
+  if (event && event.type == NSEventTypeLeftMouseDragged) {
+    BOOL away = hiddenDragMonitor || self.hiddenOrHasHiddenAncestor;
+    if (iv_mac_hidden_drag_dup(self, event, primaryCapture) || (away && !primaryCapture)) return;
+    if (!away) [self noteCaptureTransform];
+  }
+  [self forwardEvent:event];
+}
 - (void)mouseUp:(NSEvent *)event {
+  if (event && event.type == NSEventTypeLeftMouseUp) {
+    BOOL away = hiddenDragMonitor || self.hiddenOrHasHiddenAncestor;
+    if (iv_mac_hidden_drag_dup(self, event, away && (captured & 1)) || (away && !(captured & 1))) { if (!away && ![self ownsPoint:event.locationInWindow]) [self leave:event]; return; }
+    iv_mac_hidden_drag_stop(self, NO);
+    primaryCapture = NO;
+    primaryDownEvent = nil;
+    if (iv_primary_owner == self) iv_primary_owner = nil;
+  }
   captured &= ~button_mask(event);
   if (captured == 0 && hitDragActive) {
     hitDragActive = NO;
@@ -239,6 +300,73 @@ static NSMapTable<NSWindow *, NSNumber *> *iv_hit_saved_ignores = nil;
 static id iv_hit_global_monitor = nil;
 static id iv_hit_local_monitor = nil;
 
+static BOOL iv_mac_hidden_drag_dup(IVInputView *v, NSEvent *e, BOOL mark) {
+  IvHiddenDrag *d = &v->hiddenDrag;
+  if (d->hasFwd && (v->hiddenFwdEvent == e || (d->num != 0 && d->num == e.eventNumber && d->type == e.type && fabs(d->at - e.timestamp) < 1e-6 && NSEqualPoints(d->loc, e.locationInWindow)))) return YES;
+  d->hasFwd = mark; v->hiddenFwdEvent = mark ? e : nil;
+  if (mark) { d->type = e.type; d->at = e.timestamp; d->num = e.eventNumber; d->loc = e.locationInWindow; }
+  return NO;
+}
+static BOOL iv_mac_down_live(IVInputView *v, NSWindow *w, BOOL sec) {
+  return v.window == w && (!w || w.isVisible) && !v.hiddenOrHasHiddenAncestor && !mb_embed_is_click_through(1, v->flags) && v->input.event && (sec || !iv_primary_owner || iv_primary_owner == v);
+}
+static void iv_mac_hidden_drag_stop(IVInputView *v, BOOL sendCancel) {
+  if (!v) return;
+  if (v->hiddenDragMonitor) { [NSEvent removeMonitor:v->hiddenDragMonitor]; v->hiddenDragMonitor = nil; }
+  if (!sendCancel) return;
+  if (iv_primary_owner == v) iv_primary_owner = nil;
+  v->primaryDownEvent = nil;
+  v->captured &= ~(NSUInteger)1;
+  if (v->captured == 0 && v->hitDragActive) { v->hitDragActive = NO; if (v.window) iv_mac_recompute_window_ignores(v.window, NSEvent.mouseLocation); }
+  BOOL wasDown = v->primaryCapture; v->primaryCapture = NO;
+  if (wasDown && v->cancelCallback) v->cancelCallback(v->input.context);
+}
+static void iv_mac_watch_presses(void) {
+  static id watch;
+  if (!watch) watch = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+    IVInputView *v = iv_primary_owner;
+    if (v && v->primaryDownEvent != e) iv_mac_hidden_drag_stop(v, YES);
+    return e;
+  }];
+}
+static void iv_mac_hidden_drag_start(IVInputView *v) {
+  if (!v || !v->primaryCapture || v->hiddenDragMonitor) return;
+  NSWindow *w = v.window;
+  if (mb_embed_is_click_through(1, v->flags) || !w || !w.isKeyWindow || !NSApp.isActive) { iv_mac_hidden_drag_stop(v, YES); return; }
+  __weak IVInputView *wv = v;
+  v->hiddenDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *e) {
+    IVInputView *sv = wv;
+    if (!sv || !sv->primaryCapture) { if (sv) iv_mac_hidden_drag_stop(sv, NO); return e; }
+    if (e.window != sv.window) return e;
+    if (!sv.hiddenOrHasHiddenAncestor) { iv_mac_hidden_drag_stop(sv, NO); return e; }
+    if (iv_mac_hidden_drag_dup(sv, e, YES)) return e;
+    if (e.type == NSEventTypeLeftMouseDragged) [sv forwardEvent:e];
+    else if (e.type == NSEventTypeLeftMouseUp) {
+      iv_mac_hidden_drag_stop(sv, NO); sv->primaryCapture = NO; sv->primaryDownEvent = nil;
+      if (iv_primary_owner == sv) iv_primary_owner = nil;
+      sv->captured &= ~button_mask(e);
+      if (sv->captured == 0 && sv->hitDragActive) { sv->hitDragActive = NO; if (sv.window) iv_mac_recompute_window_ignores(sv.window, NSEvent.mouseLocation); }
+      [sv forwardEvent:e];
+      if (![sv ownsPoint:e.locationInWindow]) [sv leave:e];
+    }
+    return e;
+  }];
+}
+void iv_mac_set_cancel(void *view, iv_mac_cancel_fn callback) { IVInputView *v = (__bridge IVInputView *)view; if (v) v->cancelCallback = callback; }
+int iv_mac_has_primary_capture(void *view) {
+  IVInputView *v = (__bridge IVInputView *)view; NSWindow *w = v ? v.window : nil;
+  if (!v || !v->primaryCapture || !w || !w.isKeyWindow || !NSApp.isActive || mb_embed_is_click_through(1, v->flags)) return 0;
+  return v.hiddenOrHasHiddenAncestor ? (v->hiddenDragMonitor != nil ? 1 : 0) : 1;
+}
+void iv_mac_clear_primary_capture(void *view, int send_cancel) {
+  IVInputView *v = (__bridge IVInputView *)view;
+  if (!v) return;
+  if (send_cancel) { iv_mac_hidden_drag_stop(v, YES); return; }
+  iv_mac_hidden_drag_stop(v, NO); v->primaryCapture = NO; v->primaryDownEvent = nil;
+  if (iv_primary_owner == v) iv_primary_owner = nil;
+  v->captured &= ~(NSUInteger)1;
+}
+
 iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void **out) {
   NSView *container = (__bridge NSView *)parent;
   if (!container || !out || !input || input->struct_size < sizeof(*input)) return IV_INVALID;
@@ -247,9 +375,27 @@ iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void
   if (!v) return IV_NO_SPACE;
   v->input = *input;
   v->flags = mb_embed_flags_sanitize(flags);
+  v->hiddenDragObservers = [NSMutableArray new];
   v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [container addSubview:v];
   [v updateTrackingAreas];
+  __weak IVInputView *wv = v;
+  for (NSNotificationName name in @[ NSWindowDidResignKeyNotification, NSWindowWillCloseNotification, NSWindowWillMiniaturizeNotification,
+                                     NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
+    [v->hiddenDragObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      IVInputView *sv = wv;
+      if (!sv || (n.object != sv.window && n.object != NSApp)) return;
+      BOOL onlyKeys = [n.name isEqualToString:NSWindowDidResignKeyNotification] || [n.name isEqualToString:NSApplicationWillResignActiveNotification];
+      if (!onlyKeys || sv->hiddenDragMonitor) iv_mac_hidden_drag_stop(sv, YES);
+    }]];
+  }
+  for (NSNotificationName name in @[ NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification, NSWorkspaceActiveSpaceDidChangeNotification ]) {
+    [v->hiddenDragObservers addObject:[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+      IVInputView *sv = wv;
+      if (sv && (sv->hiddenDragMonitor || ![n.name isEqualToString:NSWorkspaceActiveSpaceDidChangeNotification])) iv_mac_hidden_drag_stop(sv, YES);
+    }]];
+  }
+  iv_mac_watch_presses();
   if (!iv_all_views) iv_all_views = [NSHashTable weakObjectsHashTable];
   [iv_all_views addObject:v];
   if (v.window) iv_mac_recompute_window_ignores(v.window, NSEvent.mouseLocation);
@@ -515,6 +661,7 @@ void iv_mac_flags(void *view, int flags) {
   if (mb_embed_is_click_through(1, v->flags)) {
     v->hitDragActive = NO;
     v->passiveHovered = NO;
+    iv_mac_hidden_drag_stop(v, YES);
     [v leave:nil];
   }
   if (v->hitRects.active) iv_mac_apply_hit_rects(v, NSEvent.mouseLocation, nil, NO, NO);
@@ -536,6 +683,15 @@ void iv_mac_detach(void *view) {
   IVInputView *v = (__bridge_transfer IVInputView *)view;
   if (!v) return;
   NSWindow *w = v.window;
+  for (id obs in v->hiddenDragObservers) {
+    [NSNotificationCenter.defaultCenter removeObserver:obs];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:obs];
+  }
+  [v->hiddenDragObservers removeAllObjects];
+  iv_mac_hidden_drag_stop(v, NO);
+  v->primaryCapture = NO;
+  if (iv_primary_owner == v) iv_primary_owner = nil;
+  v->cancelCallback = NULL;
   if (iv_all_views) [iv_all_views removeObject:v];
   if (iv_hit_views) [iv_hit_views removeObjectIdenticalTo:v];
   mb_hit_rects_free(&v->hitRects);

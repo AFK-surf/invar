@@ -3010,6 +3010,12 @@ fn Ctx::drag_active(self : Ctx) -> Bool {
 }
 
 ///|
+/// Whether the press held now is followed (Ctx::follow_press) and has gone past a tap's slop since it went down.
+fn Ctx::follow_moved(self : Ctx) -> Bool {
+  press_following.v is Some(_) && self.down && view_press_moved.v
+}
+
+///|
 /// The press held called off at (x, y) at `t` (the host's word, or a modal layer of the window's tree come over the old
 /// view it was on: view_host.pion): no tap, no handle dragged, what it dragged let go where it is.
 fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit {
@@ -4316,7 +4322,14 @@ fn on_app_state(s : Int) -> Unit {
     Some(d) => !d.takes_state
     Option::None => false
   }
-  let guard_mode = if !ignored && window_loses_focus(window_now.now, s, app_state.v) { 2 } else { 0 }
+  let wid = window_now.now
+  let cur = window_focus_bits(wid, s)
+  let guard_mode = if !ignored &&
+  (window_loses_focus(wid, s, app_state.v) || ((cur & 4) == 0 && window_keeps_hidden_drag(wid))) {
+    2
+  } else {
+    0
+  }
   // (one event, at its own moment: view_host.pion)
   view_with_hold_guard(guard_mode, 0.0, 0.0, fn() {
     view_event(fn() {

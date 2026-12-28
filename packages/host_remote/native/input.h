@@ -36,6 +36,15 @@ static void text(void *ctx, int kind, const char *p, size_t n, int start, int co
   current = saved;
 }
 
+static void cancel_primary(void *ctx) {
+  IVSurface *saved = current;
+  IVSurface *s = current = (__bridge IVSurface *)ctx;
+  s->primaryDown = NO;
+  ivr_pointer(s->wid, 3, -1, -1, 0);
+  schedule(s);
+  current = saved;
+}
+
 static void focus(void *ctx, int value) {
   IVSurface *saved = current;
   IVSurface *s = current = (__bridge IVSurface *)ctx;
@@ -47,7 +56,7 @@ static void focus(void *ctx, int value) {
     modifiers = 0;
   }
   int state = 0;
-  for (IVSurface *p in surfaces.allValues) state |= ivr_window_state(p->wid);
+  for (IVSurface *p in surfaces.allValues) state |= ivr_window_state(p->wid) & 3;
   ivr_state(state);
   schedule(s);
   current = saved;
@@ -138,6 +147,8 @@ static int event(void *ctx, void *native, double x, double y) {
     case NSEventTypeOtherMouseUp: {
       int up = e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeRightMouseUp || e.type == NSEventTypeOtherMouseUp;
       int button = e.buttonNumber == 0 ? 0 : (int)e.buttonNumber + 1;
+      if (e.type == NSEventTypeLeftMouseDown && !(m & NSEventModifierFlagControl)) s->primaryDown = YES;
+      else if (e.type == NSEventTypeLeftMouseUp) s->primaryDown = NO;
       BOOL *savedRequest = s->dragRequest;
       s->dragRequest = e.type == NSEventTypeLeftMouseDown && !(m & NSEventModifierFlagControl) ? &drag : NULL;
       ivr_pointer(id, up ? 2 : 0, x, y, button);
@@ -179,7 +190,11 @@ static int event(void *ctx, void *native, double x, double y) {
   event_ms = previous;
   current = saved;
   // AppKit can spin a nested event loop. Finish dispatch before handing it the press.
-  if (drag && s->view) drag_window(((__bridge NSView *)s->view).window, e, previousDrag);
+  if (drag && s->view) {
+    s->primaryDown = NO;
+    iv_mac_clear_primary_capture(s->view, 0);
+    drag_window(((__bridge NSView *)s->view).window, e, previousDrag);
+  }
   return handled;
 }
 

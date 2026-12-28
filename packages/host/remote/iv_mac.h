@@ -42,6 +42,10 @@ void iv_mac_flags(void *view, int flags);
 void iv_mac_set_hit_rects(void *view, const double *rects, int32_t count);
 void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_t count,
                 double x, double y, double width, double height);
+typedef void (*iv_mac_cancel_fn)(void *context);
+void iv_mac_set_cancel(void *view, iv_mac_cancel_fn callback);
+int iv_mac_has_primary_capture(void *view);
+void iv_mac_clear_primary_capture(void *view, int send_cancel);
 void iv_mac_detach(void *view);
 void iv_mac_frame_callback(void (*request)(void *), void *context);
 

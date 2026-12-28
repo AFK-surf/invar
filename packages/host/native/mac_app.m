@@ -198,10 +198,19 @@ static NSView *the_box;
 // on. The first closed is put away (an app's bundle) or hidden while another is open (a bare run, which ends as the
 // last one seen closes): the windows beside it stay.
 @class MBTipOwner;
+typedef struct {
+  BOOL hasFwd, hasXf;
+  NSEventType type;
+  NSTimeInterval at;
+  NSInteger num;
+  NSPoint loc;
+  CGAffineTransform xf;
+} MacHiddenDrag;
 @interface MBWinSlot : NSObject {
  @public
   MBNonModKeys physNonModKeys;
   MbHitRects hitRects;
+  MacHiddenDrag hiddenDrag;
   // an embedded view's receipt of its next frame presented (mb_embed_request_presented): its slot's own, gone
   // with it
   MbReceipt receipt;
@@ -264,6 +273,10 @@ static NSView *the_box;
 @property(nonatomic) BOOL hitDragActive;
 @property(nonatomic) NSUInteger hitButtonMask;
 @property(nonatomic) BOOL hitPassiveHovered;
+@property(nonatomic) BOOL leftDown;
+@property(nonatomic, weak) NSEvent *primaryDownEvent;
+@property(nonatomic, weak) NSEvent *hiddenFwdEvent;
+@property(nonatomic, strong) id hiddenDragMonitor;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
 @property(nonatomic) BOOL excludeFromOwnCapture;
@@ -1506,6 +1519,10 @@ static NSUInteger mac_hit_button_mask(NSEvent *e) {
   return b < sizeof(NSUInteger) * 8 ? ((NSUInteger)1 << b) : 0;
 }
 
+static __weak MBWinSlot *mac_primary_owner = nil;
+static void mac_hidden_drag_start(MBWinSlot *slot);
+static void mac_hidden_drag_stop(MBWinSlot *slot, BOOL sendCancel);
+
 static void mac_embed_hit_clear_drag(MBWinSlot *slot) {
   if (!slot) return;
   slot.hitButtonMask = 0;
@@ -1993,12 +2010,15 @@ static void watch_window_words(void) {
 static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
-  if (!w) {
+  if (!w || (self.window && w != self.window)) {
     int32_t wid = view_wid(self);
     mac_pinch_cancel_view(self, wid);
-    if (embed_mode && win_slots && wid > 0 && wid < MB_WINS) {
+    if (win_slots && wid >= 0 && wid < MB_WINS) {
       MBWinSlot *slot = win_slot_of(wid);
-      if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+      if (slot && slot.view == self) {
+        if (slot.embedded) mac_embed_hit_clear_drag(slot);
+        mac_hidden_drag_stop(slot, YES);
+      }
     }
   }
   [super viewWillMoveToWindow:w];
@@ -2063,6 +2083,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewDidHide {
   [super viewDidHide];
+  MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
+  if (slot && slot.view == self) mac_hidden_drag_start(slot);
   [self embedSeenSoon];
 }
 
@@ -2071,6 +2093,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 - (void)viewDidUnhide {
   [super viewDidUnhide];
   MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
+  if (slot && slot.view == self && slot.hiddenDragMonitor) mac_hidden_drag_stop(slot, NO);
   if (slot && slot.view == self && slot->receipt.want) [self requestFrame];
   [self embedSeenSoon];
 }
@@ -2841,25 +2864,95 @@ void mb_app_sync_canvas_hover(int wid) {
   });
 }
 
+static void mac_note_capture_transform(MBWinSlot *slot, NSView *v) {
+  if (v.isHiddenOrHasHiddenAncestor || NSIsEmptyRect(v.bounds)) return;
+  NSPoint o = [v convertPoint:NSZeroPoint fromView:nil], dx = [v convertPoint:NSMakePoint(1, 0) fromView:nil], dy = [v convertPoint:NSMakePoint(0, 1) fromView:nil];
+  slot->hiddenDrag.xf = CGAffineTransformMake(dx.x - o.x, dx.y - o.y, dy.x - o.x, dy.y - o.y, o.x, o.y);
+  slot->hiddenDrag.hasXf = YES;
+}
+static NSPoint mac_drag_point(MBWinSlot *slot, MBView *v, NSEvent *e) {
+  return (slot && slot->hiddenDrag.hasXf && (slot.hiddenDragMonitor || v.isHiddenOrHasHiddenAncestor))
+             ? CGPointApplyAffineTransform(e.locationInWindow, slot->hiddenDrag.xf) : [v pt:e];
+}
+static BOOL mac_hidden_drag_dup(MBWinSlot *slot, NSEvent *e, BOOL mark) {
+  MacHiddenDrag *d = &slot->hiddenDrag;
+  if (d->hasFwd && (slot.hiddenFwdEvent == e || (d->num != 0 && d->num == e.eventNumber && d->type == e.type && fabs(d->at - e.timestamp) < 1e-6 && NSEqualPoints(d->loc, e.locationInWindow)))) return YES;
+  d->hasFwd = mark; slot.hiddenFwdEvent = mark ? e : nil;
+  if (mark) { d->type = e.type; d->at = e.timestamp; d->num = e.eventNumber; d->loc = e.locationInWindow; }
+  return NO;
+}
+static BOOL mac_down_live(MBView *v, int wid, MBWinSlot *slot, NSWindow *w, BOOL sec) {
+  return view_wid(v) == wid && win_slot_of(wid) == slot && v.window && v.window == w && w.isVisible &&
+         !v.isHiddenOrHasHiddenAncestor && !(slot && slot.embedded && mb_embed_is_click_through(1, slot.embedFlags)) && (sec || !mac_primary_owner || mac_primary_owner == slot);
+}
+static void mac_primary_end(MBWinSlot *slot) {
+  if (!slot) return;
+  mac_hidden_drag_stop(slot, NO);
+  slot.leftDown = NO; slot.primaryDownEvent = nil;
+  if (mac_primary_owner == slot) mac_primary_owner = nil;
+}
+static void mac_hidden_drag_stop(MBWinSlot *slot, BOOL sendCancel) {
+  if (!slot) return;
+  if (slot.hiddenDragMonitor) { [NSEvent removeMonitor:slot.hiddenDragMonitor]; slot.hiddenDragMonitor = nil; }
+  if (!sendCancel) return;
+  if (mac_primary_owner == slot) mac_primary_owner = nil;
+  slot.primaryDownEvent = nil;
+  if (slot.embedded) { slot.hitButtonMask &= ~(NSUInteger)1; if (!slot.hitButtonMask) slot.hitDragActive = NO; }
+  BOOL wasDown = slot.leftDown; slot.leftDown = NO;
+  if (wasDown && mb_cb.pointer) mb_cb.pointer(slot.wid, 3, -1, -1, 0);
+}
+static void mac_hidden_drag_start(MBWinSlot *slot) {
+  if (!slot || !slot.embedded || !slot.view || !slot.win || !slot.leftDown || slot.hiddenDragMonitor) return;
+  if (mb_embed_is_click_through(1, slot.embedFlags) || !window_is_seen(slot.win) || !slot.win.isKeyWindow || !MB_APP_IS_ACTIVE()) { mac_hidden_drag_stop(slot, YES); return; }
+  __weak MBWinSlot *wslot = slot; int32_t wid = slot.wid;
+  slot.hiddenDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *e) {
+    MBWinSlot *s = wslot;
+    if (!s || !s.view || !s.leftDown) { if (s) mac_hidden_drag_stop(s, NO); return e; }
+    if (e.window != s.win) return e;
+    if (!s.view.isHiddenOrHasHiddenAncestor) { mac_hidden_drag_stop(s, NO); return e; }
+    if (mac_hidden_drag_dup(s, e, YES)) return e;
+    NSPoint p = mac_drag_point(s, s.view, e);
+    if (e.type == NSEventTypeLeftMouseDragged) mouse(wid, 1, p, e);
+    else if (e.type == NSEventTypeLeftMouseUp) { mac_primary_end(s); mac_embed_hit_button_up(wid, e); mouse(wid, 2, p, e); }
+    return e;
+  }];
+}
+static void mac_primary_watch_presses(void) {
+  static id watch;
+  if (!watch) watch = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+    MBWinSlot *s = mac_primary_owner;
+    if (s.embedded && s.primaryDownEvent != e) mac_hidden_drag_stop(s, YES);
+    return e;
+  }];
+}
+
 - (void)mouseDown:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  MBWinSlot *slot = win_slot_of(wid), *prev = mac_primary_owner;
+  NSWindow *w = self.window; BOOL sec = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  if (prev && prev != slot) mac_hidden_drag_stop(prev, YES);
+  if (!mac_down_live(self, wid, slot, w, sec)) return;
+  if (slot) { slot->hiddenDrag.hasFwd = NO; slot.hiddenFwdEvent = nil; }
   mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
-  mac_embed_hit_button_down(wid, e);
-  mac_canvas_enter(self);
-  NSPoint p = [self pt:e];
   // (a non-activating embedded surface: the press the app's, the keys left where they are and the window not ordered)
   if (mb_embed_should_focus(1, mac_view_embed_flags(self))) {
     [self.window makeFirstResponder:self];
   } else {
     [NSApp preventWindowOrdering];
   }
+  if (!mac_down_live(self, wid, slot, w, sec)) return;
+  mac_embed_hit_button_down(wid, e);
+  mac_canvas_enter(self);
+  NSPoint p = [self pt:e];
   // Ctrl-click is the secondary click (a context menu's)
-  down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  down_secondary = sec;
   if (down_secondary) {
     mouse_button(wid, 0, p, e, 2);
   } else {
+    mac_primary_owner = slot;
+    if (slot) { slot.leftDown = YES; slot.primaryDownEvent = e; if (slot.embedded) mac_note_capture_transform(slot, self); }
     last_down_dragged = down_dragged;
     down_dragged = false;
     down_event = e;
@@ -2876,18 +2969,27 @@ void mb_app_sync_canvas_hover(int wid) {
   (void)session; (void)point; (void)operation;
   // AppKit consumes the mouse-up, including when the user cancels.
   int wid = view_wid(self);
-  if (wid > 0 && embed_mode && win_slots) {
+  if (wid >= 0 && win_slots) {
     MBWinSlot *slot = win_slot_of(wid);
-    if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+    if (slot) {
+      if (slot.embedded) mac_embed_hit_clear_drag(slot);
+      mac_primary_end(slot);
+    }
   }
   if (wid >= 0 && mb_cb.pointer) mb_cb.pointer(wid, 3, -1, -1, 0);
 }
 - (void)mouseDragged:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (slot && slot.embedded && !down_secondary && e) {
+    BOOL away = slot.hiddenDragMonitor || self.isHiddenOrHasHiddenAncestor;
+    if (mac_hidden_drag_dup(slot, e, slot.leftDown) || (away && !slot.leftDown)) return;
+    if (!away) mac_note_capture_transform(slot, self);
+  }
   lock_moved(wid, e);
   if (!down_secondary) file_drag_event = e;
-  mouse(wid, 1, [self pt:e], e);
+  mouse(wid, 1, mac_drag_point(slot, self, e), e);
   file_drag_event = nil;
 }
 - (void)mouseMoved:(NSEvent *)e {
@@ -2931,12 +3033,19 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseUp:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!down_secondary && slot && slot.embedded && e) {
+    BOOL away = slot.hiddenDragMonitor || self.isHiddenOrHasHiddenAncestor;
+    if (mac_hidden_drag_dup(slot, e, away && slot.leftDown) || (away && !slot.leftDown)) { if (!away) mac_canvas_sync_after_up(self, e); return; }
+  }
   mac_embed_hit_button_up(wid, e);
   if (down_secondary) {
     down_secondary = 0;
     mouse_button(wid, 2, [self pt:e], e, 2);
   } else {
-    mouse(wid, 2, [self pt:e], e);
+    NSPoint p = mac_drag_point(slot, self, e);
+    mac_primary_end(slot);
+    mouse(wid, 2, p, e);
   }
   mac_canvas_sync_after_up(self, e);
 }
@@ -4451,6 +4560,8 @@ void mb_host_window_hide(void) {
   } else {
     window_seen = 0;
   }
+  // (last, the window off by now: what the app does as its press is called off, show it again say, holds)
+  if (window_hidden) mac_hidden_drag_stop(slot0, YES);
   mac_hit_rects_sync_monitors();
 }
 
@@ -5321,6 +5432,8 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     }
     mac_hit_rects_sync_monitors();
     mac_outside_disarm(slot);
+    // (last, the window off by now: what the app does as its press is called off, show it again say, holds)
+    if (slot.hiddenByApp && win_slot_of(wid) == slot) mac_hidden_drag_stop(slot, YES);
     return;
   }
   slot.hiddenByApp = NO;
@@ -5595,6 +5708,7 @@ int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int
   NSPoint at = [view convertPoint:event.locationInWindow fromView:nil];
   NSArray *items = mac_drag_items(paths_nul, count, icon_png, icon_len, at);
   if (!items.count || ![view beginDraggingSessionWithItems:items event:event source:view]) return 0;
+  mac_primary_end(win_slot_of(view_wid(view)));
   down_event = file_drag_event = nil;
   return 1;
 }
@@ -5607,6 +5721,7 @@ void mb_host_window_drag(void) {
   NSWindow *w = the_view.window;
   NSEvent *e = down_event;
   if (!w || !e) return;
+  mac_primary_end(win_slot_of(view_wid(the_view)));
   down_dragged = true;
   if (e.clickCount >= 2 && last_down_dragged) {
     NSView *frame = w.contentView.superview;
@@ -7825,7 +7940,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       // hostapi::window_state_id)
       if (!w) return 0;
       int bits = slot ? slot_state_bits(slot) : window_state_bits(w);
-      return 8 | bits | (wid == 0 && first_put_away && !(bits & 1) ? 4 : 0);
+      int cap = (slot && slot.embedded && !(bits & 1) && slot.hiddenDragMonitor != nil) ? 16 : 0;
+      return 8 | bits | (wid == 0 && first_put_away && !(bits & 1) ? 4 : 0) | cap;
     }
     // (whether what the frame under way presents is dropped: mb_host_present's own test, its exemptions with it)
     case 11: {
@@ -10321,6 +10437,10 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
       if (sv && (n.object == sv.window || n.object == NSApp)) {
         mac_pinch_cancel_view(sv, wid);
         mac_embed_hit_clear_drag(wslot);
+        // (a drag on a view that is shown goes on without the keys: AppKit still delivers it, its up with it)
+        BOOL onlyKeys = [n.name isEqualToString:NSWindowDidResignKeyNotification] ||
+                        [n.name isEqualToString:NSApplicationWillResignActiveNotification];
+        if (!onlyKeys || wslot.hiddenDragMonitor) mac_hidden_drag_stop(wslot, YES);
       }
     }];
     [slot.observers addObject:obs];
@@ -10329,13 +10449,15 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
                                      NSWorkspaceActiveSpaceDidChangeNotification ]) {
     NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
     id obs = [ws addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-      (void)n;
       mac_pinch_cancel_view(wv, wid);
       mac_embed_hit_clear_drag(wslot);
+      // (a change of space: a drag on a view that is shown goes on, as without the keys)
+      if (wslot.hiddenDragMonitor || ![n.name isEqualToString:NSWorkspaceActiveSpaceDidChangeNotification]) mac_hidden_drag_stop(wslot, YES);
     }];
     [slot.observers addObject:obs];
   }
   mac_pinch_install_embed_monitor();
+  mac_primary_watch_presses();
   mac_page_keys_sync_embed_monitor();
   mac_install_power_state_observer();
   return wid;
@@ -10362,6 +10484,7 @@ void mb_embed_set_flags(int32_t wid, int32_t flags) {
   if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) {
     mac_pinch_cancel_view(v, wid);
     mac_embed_hit_clear_drag(slot);
+    mac_hidden_drag_stop(slot, YES);
     mac_canvas_leave(v, wid, NO);
   }
 }
@@ -10390,6 +10513,7 @@ void mb_embed_detach(int32_t wid) {
   slot.a11ySel = -1;
   slot.a11ySelWords = nil;
   mac_backdrop_rect_reset_slot(slot);
+  mac_primary_end(slot);
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
   mac_embed_hit_clear_drag(slot);

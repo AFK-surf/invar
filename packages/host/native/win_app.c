@@ -5908,8 +5908,24 @@ static int win_apply_ignores_mouse(WinSlot *s) {
   }
   // (out of reach whatever its regions: a capture let go of; a region's edge crossed never lets go of one)
   if (win_slot_click_through(s) && GetCapture() == s->h) {
+    int mask = s->mouse_captured_mask;
+    int wid = (int)(s - win_slots);
+    HWND saved_h = s->h;
+    uint64_t saved_gen = s->live_gen;
     s->mouse_captured_mask = 0;
     ReleaseCapture();
+    if (mask) {
+      int prev = win_active;
+      if ((mask & 1) && win_slot_live(s) && s->h == saved_h && s->live_gen == saved_gen) {
+        win_use(wid);
+        pointer_by(0, 3, -1, -1, 0);
+      }
+      if ((mask & 2) && win_slot_live(s) && s->h == saved_h && s->live_gen == saved_gen) {
+        win_use(wid);
+        pointer_by(0, 3, -1, -1, 3);
+      }
+      win_put_back(prev);
+    }
   }
   LONG_PTR actual = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
   return (refreshed && (actual & click_bits) == (next & click_bits)) ? 1 : 0;
@@ -6532,8 +6548,16 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (wid == 0 && first_held()) return 8;
       if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing) return 0;
       // (| 4: the first closed by its person and put away, the app going on: win_put_away.h)
-      int bits = win_state_bits_slot(&win_slots[wid]);
-      return 8 | bits | (wid == 0 ? mb_win_put_away_bit(first_put_away, bits & 1) : 0);
+      WinSlot *ws = &win_slots[wid];
+      int bits = win_state_bits_slot(ws);
+      int cap = 0;
+      if (ws->is_embedded_child && !ws->is_embedded_texture && !(bits & 1) && (ws->mouse_captured_mask & 1) &&
+          ws->h && GetCapture() == ws->h && !mb_embed_is_click_through(1, ws->embed_flags) &&
+          !win_render_suspended()) {
+        HWND root_h = GetAncestor(ws->h, GA_ROOT);
+        if (root_h && !IsIconic(root_h) && GetForegroundWindow() == root_h) cap = 16;
+      }
+      return 8 | bits | (wid == 0 ? mb_win_put_away_bit(first_put_away, bits & 1) : 0) | cap;
     }
     // (whether what the frame under way presents is dropped, mb_host_present: built while its window is away)
     case 11:

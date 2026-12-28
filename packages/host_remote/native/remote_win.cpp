@@ -477,7 +477,7 @@ int ivr_mods(void) { return modifiers; }
 int ivr_current(void) { return current ? current->wid : 0; }
 int ivr_window_state(int id) {
   Surface *s = surface(id);
-  return s ? 1 | (s->focused << 1) : 0;
+  return s ? (1 | (s->focused << 1) | ((s->buttons & 1u) ? 16 : 0)) : 0;
 }
 int ivr_platform(void) { return 3; }
 void ivr_window_drag(void) {
@@ -2733,7 +2733,7 @@ static void set_focus(Surface *s, int focused) {
     modifiers = 0;
   }
   int state = 0;
-  for (int i = 1; i <= MaxSurfaces; i++) state |= ivr_window_state(i);
+  for (int i = 1; i <= MaxSurfaces; i++) state |= ivr_window_state(i) & 3;
   ivr_state(state);
   schedule(s);
 }

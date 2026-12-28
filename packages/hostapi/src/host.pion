@@ -1830,7 +1830,10 @@ pub fn window_current() -> Int {
 /// (4 while the first was closed by its person and put away, the app going on: to the notification area's icon, the
 /// tray, the Dock, or minimized where Windows has no notification area; till it is brought back or, put away
 /// minimized, restored. Never with 1; never for a window minimized, covered or hidden by the app (window_hide);
-/// never on the Web, iOS or Android. Not set_app_state's 4, which is the app's as a whole);
+/// never on the Web, iOS or Android. Not set_app_state's 4, which is the app's as a whole) |
+/// (16 while the host retains active primary mouse drag capture on this surface across focus or visibility loss and
+/// guarantees delivery of subsequent drag moves and terminating release or cancel) |
+/// (32 while an embedded surface is hidden in its window, of a host that does not tell its windows apart: no 8);
 /// 0 where the host says nothing of the window (a host that does not tell its windows apart, a window not open). The
 /// host tells the app as any window's of these changes (set_app_state's callback, even where the app's as a whole is
 /// the same), so what reads it reads it again then (@ui's window_visible_of, window_focused_of, window_focused_id,

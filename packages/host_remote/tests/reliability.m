@@ -97,7 +97,13 @@ static iv_frame received[3];
 static iv_base bases[3];
 static NSData *last_raw_pkt[3];
 
-void ivr_pointer(int a, int b, double x, double y, int c) {}
+static NSMutableString *rel_ptr_trace = nil;
+static NSPoint rel_ptr_at;
+void ivr_pointer(int a, int b, double x, double y, int c) {
+  (void)a; (void)c;
+  if (b == 1 || b == 2) rel_ptr_at = NSMakePoint(x, y);
+  if (rel_ptr_trace && b >= 0 && b <= 3) [rel_ptr_trace appendFormat:@"%c", "DMUX"[b]];
+}
 void ivr_wheel(int a, double x, double y, double u, double v, int c) {}
 void ivr_key(int wid, int b, int c) {
   if (key_reschedule) ivr_request_surface(wid);
@@ -4631,8 +4637,167 @@ static void mac_remote_hit_rects_tests(void) {
   }
 }
 
+@interface RelActiveApp : NSApplication
+@end
+@implementation RelActiveApp
+- (BOOL)isActive { return YES; }
+@end
+
+@interface RelKeyWin : NSWindow
+@end
+@implementation RelKeyWin
+- (BOOL)isKeyWindow { return YES; }
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (NSWindowOcclusionState)occlusionState { return NSWindowOcclusionStateVisible; }
+@end
+
+static void rel_pump_events(void) {
+  for (;;) {
+    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:0.012]
+                                       inMode:NSDefaultRunLoopMode
+                                      dequeue:YES];
+    if (!e) break;
+    [NSApp sendEvent:e];
+  }
+}
+
+static void rel_emit_mouse(NSWindow *w, NSEventType type, NSInteger ev_num, double x) {
+  NSEvent *e = [NSEvent mouseEventWithType:type
+                                  location:NSMakePoint(x, 60)
+                             modifierFlags:0
+                                 timestamp:NSProcessInfo.processInfo.systemUptime
+                              windowNumber:w.windowNumber
+                                   context:nil
+                               eventNumber:ev_num
+                                clickCount:1
+                                  pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+  [NSApp postEvent:e atStart:NO];
+  rel_pump_events();
+}
+
+static void mac_remote_hidden_capture_tests(void) {
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  for (int hide = 0; hide < 14; ++hide) {
+    RelKeyWin *w = [[RelKeyWin alloc] initWithContentRect:NSMakeRect(-20000, -20000, 400, 300)
+                                                styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    w.alphaValue = 0;
+    w.releasedWhenClosed = NO;
+    NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
+    if (hide == 10) parent.bounds = NSMakeRect(0, 0, 150, 150);
+    [w.contentView addSubview:parent];
+    int side = ivr_attach((__bridge void *)parent, 0, 0);
+    assert(side > 0);
+    [w orderFrontRegardless];
+    rel_pump_events();
+    rel_ptr_trace = [NSMutableString string];
+    rel_emit_mouse(w, NSEventTypeLeftMouseDown, 41, 60);
+    rel_emit_mouse(w, NSEventTypeLeftMouseDragged, 41, 100);
+    assert((ivr_window_state(side) & 16) != 0);
+    if (hide == 1) parent.hidden = YES;
+    if (hide == 2) [w makeFirstResponder:nil];
+    if (hide == 3) iv_remote_flags(side, MB_EMBED_CLICK_THROUGH);
+    if (hide == 4) { parent.hidden = YES; rel_pump_events(); parent.hidden = NO; }
+    if (hide == 5) { parent.hidden = YES; rel_pump_events(); iv_remote_flags(side, MB_EMBED_CLICK_THROUGH); }
+    if (hide == 6) [parent removeFromSuperview];
+    // (its box folded or moved as it is hidden: told where it was seen last; and the window's keys gone, the view shown)
+    if (hide == 7) { parent.hidden = YES; parent.frame = NSZeroRect; }
+    if (hide == 8) { parent.hidden = YES; [parent setFrameOrigin:NSMakePoint(-300, 0)]; }
+    if (hide == 9) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:w];
+    if (hide == 10) { parent.hidden = YES; parent.frame = NSZeroRect; }
+    if (hide == 11) {
+      NSView *sib = [[NSView alloc] initWithFrame:NSMakeRect(300, 0, 100, 300)];
+      [w.contentView addSubview:sib];
+      int other = ivr_attach((__bridge void *)sib, 0, 0);
+      assert(other > 0);
+      rel_emit_mouse(w, NSEventTypeLeftMouseDown, 42, 340);
+      parent.hidden = YES;
+      rel_pump_events();
+      assert((ivr_window_state(side) & 16) == 0);
+      rel_emit_mouse(w, NSEventTypeLeftMouseUp, 42, 350);
+      ivr_detach(other);
+      [sib removeFromSuperview];
+    }
+    if (hide == 12) [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification object:NSWorkspace.sharedWorkspace];
+    if (hide == 13) {
+      parent.hidden = YES; rel_pump_events();
+      [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification object:NSWorkspace.sharedWorkspace];
+    }
+    rel_pump_events();
+    int after_action = ivr_window_state(side);
+    if (hide == 0 || hide == 1 || hide == 2 || hide == 4 || (hide >= 7 && hide <= 10) || hide == 12) assert((after_action & 16) != 0);
+    if (hide == 3 || hide == 5 || hide == 6 || hide == 11 || hide == 13) assert((after_action & 16) == 0);
+    if (hide != 11) {
+      rel_emit_mouse(w, NSEventTypeLeftMouseDragged, 41, 110);
+      rel_emit_mouse(w, NSEventTypeLeftMouseUp, 41, 120);
+    }
+    int after_up = ivr_window_state(side);
+    if (hide == 0 || hide == 1 || (hide >= 7 && hide <= 9) || hide == 12) assert(rel_ptr_at.x == 120 && rel_ptr_at.y == 240);
+    if (hide == 10) assert(rel_ptr_at.x == 60 && rel_ptr_at.y == 120);
+    if (hide == 6) [w.contentView addSubview:parent];
+    if (hide == 3 || hide == 5) iv_remote_flags(side, 0);
+    parent.hidden = NO;
+    rel_pump_events();
+    int shown = ivr_window_state(side);
+    assert((after_up & 16) == 0);
+    assert((shown & 16) == 0);
+    if (hide == 1) {
+      // (hidden in its window told for the pointer alone: no 8, its state stays the app's)
+      assert((after_action & (8 | 32)) == 32 && (after_action & 1) == 1);
+      assert((shown & (8 | 32)) == 0 && (shown & 1) == 1);
+    }
+    if (hide == 0 || hide == 1 || hide == 2 || hide == 4 || (hide >= 7 && hide <= 10) || hide == 12) {
+      assert([rel_ptr_trace isEqualToString:@"DMMU"]);
+    } else if (hide == 3) {
+      assert([rel_ptr_trace isEqualToString:@"DMXMU"]);
+    } else if (hide == 11) {
+      assert([rel_ptr_trace isEqualToString:@"DMXDU"]);
+    } else {
+      assert([rel_ptr_trace isEqualToString:@"DMX"]);
+    }
+    rel_ptr_trace = nil;
+    ivr_detach(side);
+    [w orderOut:nil];
+    rel_pump_events();
+  }
+
+  // Visible plain click followed by same-point ts=0/num=0 Ctrl-click must not falsely dedup the Ctrl-click UP.
+  {
+    RelKeyWin *w = [[RelKeyWin alloc] initWithContentRect:NSMakeRect(-20000, -20000, 400, 300)
+                                                      styleMask:NSWindowStyleMaskBorderless
+                                                        backing:NSBackingStoreBuffered defer:NO];
+    w.releasedWhenClosed = NO; w.alphaValue = 0;
+    w.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
+    [w.contentView addSubview:parent];
+    int side = ivr_attach((__bridge void *)parent, 0, 0);
+    assert(side > 0);
+    [w orderFrontRegardless];
+    rel_pump_events();
+    rel_ptr_trace = [NSMutableString string];
+    for (int round = 0; round < 2; round++) {
+      NSEventModifierFlags mod = round == 1 ? NSEventModifierFlagControl : 0;
+      NSEvent *dn = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(60, 60) modifierFlags:mod
+                                      timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+      NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSMakePoint(60, 60) modifierFlags:mod
+                                      timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+      [NSApp postEvent:dn atStart:NO]; [NSApp postEvent:up atStart:NO];
+      rel_pump_events();
+    }
+    assert([rel_ptr_trace isEqualToString:@"DUDU"]);
+    rel_ptr_trace = nil;
+    ivr_detach(side);
+    [w orderOut:nil];
+    rel_pump_events();
+  }
+}
+
 int main(void) {
   @autoreleasepool {
+    [RelActiveApp sharedApplication];
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
     NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
     assert(iv_remote_configure(&cfg, 1) == IV_OK);
@@ -4654,6 +4819,7 @@ int main(void) {
     drain_drops_reentry_clears_ops(parent);
     op_image_backoff_tests(parent);
     mac_remote_hit_rects_tests();
+    mac_remote_hidden_capture_tests();
     puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy, idle wake and op-image backoff ok");
   }
 }

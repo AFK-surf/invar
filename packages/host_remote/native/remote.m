@@ -61,6 +61,7 @@ extern void ivr_import_sync(int);
   BOOL atlas_retry;
   BOOL *dragRequest;
   BOOL lastDownDragged;
+  BOOL primaryDown;
   void *view;
   NSMutableDictionary<NSNumber *, NSNumber *> *held;
   NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *nodes;
@@ -140,7 +141,10 @@ int ivr_mods(void) { return modifiers; }
 int ivr_current(void) { return current ? current->wid : 0; }
 int ivr_window_state(int id) {
   IVSurface *s = surfaces[@(id)];
-  return s ? 1 | (s->focused << 1) : 0;
+  if (!s) return 0;
+  NSView *v = s->view ? (__bridge NSView *)s->view : nil;
+  int cap = v ? (iv_mac_has_primary_capture(s->view) ? 16 : 0) : (s->primaryDown ? 16 : 0);
+  return 1 | (s->focused << 1) | cap | (v.hiddenOrHasHiddenAncestor ? 32 : 0);
 }
 int ivr_platform(void) { return 0; }
 
@@ -389,6 +393,7 @@ int ivr_attach(void *parent, int clear, int flags) {
     iv_host_destroy(s->host);
     return -1;
   }
+  iv_mac_set_cancel(s->view, cancel_primary);
   NSView *v = (__bridge NSView *)s->view;
   s->target_bounds = (iv_bounds){.width = v.bounds.size.width, .height = v.bounds.size.height,
                                  .scale = v.window.backingScaleFactor ?: 1};

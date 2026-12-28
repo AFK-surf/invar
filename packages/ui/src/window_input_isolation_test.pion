@@ -1630,3 +1630,1392 @@ test "window input isolation: blur and live foreign touch releases preserve mous
     }
   }
 }
+
+///|
+test "window input isolation: hidden primary surface preserves active mouse drag while app stays in front" {
+  for was_front in [false, true] {
+    let roots : Array[view::View] = []
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      roots.push(r.fill().on_drag(fn(d) {
+        log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+      }))
+    }, w=320.0, h=200.0, windows_beside=true)
+    set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+    let toolbar = window_open_here("toolbar")
+    t.draw()
+    if was_front {
+      t.set_window_state(0, true, true)
+      t.set_window_state(toolbar, true, false)
+    } else {
+      t.set_window_state(0, true, false)
+      t.set_window_state(toolbar, true, true)
+    }
+    t.frame()
+    t.host_says_finger(Some(false))
+    t.press_at(45.0, 45.0)
+    t.hold_move(80.0, 45.0)
+    if was_front {
+      host_reports_window_states(t, [(toolbar, 3), (0, 16)], 3)
+    } else {
+      t.set_window_state(0, false, false, keeps_capture=true)
+    }
+    t.frame()
+    let kept_during_hide = roots[0].window_held() && !roots[0].pointed()
+    t.hold_move(120.0, 50.0)
+    t.release(140.0, 55.0)
+    let held_after = roots[0].window_held()
+    let buttons_after = pointer_buttons_down.v
+    let pointed_after = roots[0].pointed()
+    let stale_src = view_window_held_source.v
+    let stale_held = view_held.v is Some(_)
+    window_close_here(toolbar)
+    t.dispose()
+    if !kept_during_hide || log.join("") != "DMMU" || held_after || buttons_after != 0 || pointed_after || stale_src != -1 || stale_held {
+      panic("was_front=\{was_front} kept=\{kept_during_hide} log=\{log.join("")} held=\{held_after} buttons=\{buttons_after} pointed=\{pointed_after} src=\{stale_src} stale_held=\{stale_held}")
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden child surface preserves active mouse drag while main surface stays in front" {
+  let nodes : Array[view::View] = []
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, w=320.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, name) {
+    fn(r) {
+      if name == "child" {
+        nodes.push(r.fill().on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }))
+      }
+    }
+  })
+  let child = window_open_here("child")
+  t.draw()
+  t.set_window_state(child, true, false)
+  t.set_window_state(0, true, true)
+  t.frame()
+  t.host_says_finger(Some(false))
+  t.in_window(child, fn() {
+    t.press_at(45.0, 45.0)
+    t.hold_move(85.0, 48.0)
+  })
+  t.set_window_state(child, false, false, keeps_capture=true)
+  t.frame()
+  let mut kept_during_hide = false
+  let mut held_after = true
+  let mut buttons_after = -1
+  let mut pointed_after = true
+  let mut stale_src = 0
+  let mut stale_held = true
+  t.in_window(child, fn() {
+    kept_during_hide = nodes[0].window_held() && !nodes[0].pointed()
+    t.hold_move(125.0, 52.0)
+    t.release(150.0, 56.0)
+    held_after = nodes[0].window_held()
+    buttons_after = pointer_buttons_down.v
+    pointed_after = nodes[0].pointed()
+    stale_src = view_window_held_source.v
+    stale_held = view_held.v is Some(_)
+  })
+  window_close_here(child)
+  t.dispose()
+  if !kept_during_hide || log.join("") != "DMMU" || held_after || buttons_after != 0 || pointed_after || stale_src != -1 || stale_held {
+    panic("kept=\{kept_during_hide} log=\{log.join("")} held=\{held_after} buttons=\{buttons_after} pointed=\{pointed_after} src=\{stale_src} stale_held=\{stale_held}")
+  }
+}
+
+///|
+test "window input isolation: app blur cancels active mouse drag on hidden surface" {
+  for via_app_state in [true, false] {
+    let roots : Array[view::View] = []
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      roots.push(r.fill().on_drag(fn(d) {
+        log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+      }))
+    }, w=320.0, h=200.0, windows_beside=true)
+    set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+    let toolbar = window_open_here("toolbar")
+    t.draw()
+    t.set_window_state(0, true, false)
+    t.set_window_state(toolbar, true, true)
+    t.frame()
+    t.host_says_finger(Some(false))
+    t.press_at(45.0, 45.0)
+    t.hold_move(80.0, 45.0)
+    t.set_window_state(0, false, false, keeps_capture=true)
+    t.frame()
+    let kept = roots[0].window_held()
+    if via_app_state {
+      host_reports_window_states(t, [(0, 0), (toolbar, 1)], 1)
+    } else {
+      t.set_window_state(0, false, false)
+      t.set_window_state(toolbar, true, false)
+      t.frame()
+    }
+    let held_after = roots[0].window_held()
+    let buttons_after = pointer_buttons_down.v
+    let pointed_after = roots[0].pointed()
+    let src_after = view_window_held_source.v
+    let stale_held = !(view_held.v is Option::None || view_held.v is Some(Nowhere))
+    window_close_here(toolbar)
+    t.dispose()
+    if !kept || log.join("") != "DMX" || held_after || buttons_after != 0 || pointed_after || src_after != -1 || stale_held {
+      panic("via_app_state=\{via_app_state} kept=\{kept} log=\{log.join("")} held=\{held_after} buttons=\{buttons_after} pointed=\{pointed_after} src=\{src_after} stale_held=\{stale_held}")
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden surface still cancels hover, pre-slop press, visible blur, and touch drag" {
+  // 1. Hover-only and pre-slop press (not yet dragging) must clear immediately on hide.
+  let hover_roots : Array[view::View] = []
+  let slop_log : Array[String] = []
+  let t1 = Tester::tree(fn(r) {
+    hover_roots.push(
+      r
+      .fill()
+      .gesture(
+        20.0,
+        press=fn(_) { slop_log.push("P") },
+        tap=fn(_) { slop_log.push("T") },
+        drag=fn(d) { slop_log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" }) },
+      ),
+    )
+  }, w=320.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+  let tb1 = window_open_here("toolbar")
+  t1.draw()
+  t1.set_window_state(0, true, true)
+  t1.set_window_state(tb1, true, false)
+  t1.frame()
+  t1.host_says_finger(Some(false))
+  t1.touch(1, 50.0, 50.0)
+  t1.draw()
+  let hovered_before = hover_roots[0].pointed()
+  t1.set_window_state(tb1, true, true)
+  t1.set_window_state(0, false, false)
+  t1.frame()
+  let hovered_after = hover_roots[0].pointed()
+  // Re-show and press below drag slop (distance 4 < 20), then hide: must cancel press.
+  t1.set_window_state(0, true, true)
+  t1.set_window_state(tb1, true, false)
+  t1.frame()
+  t1.press_at(50.0, 50.0)
+  t1.hold_move(54.0, 50.0)
+  t1.set_window_state(tb1, true, true)
+  t1.set_window_state(0, false, false)
+  t1.frame()
+  let slop_held_after = hover_roots[0].window_held()
+  let slop_buttons_after = pointer_buttons_down.v
+  let slop_pointed_after = hover_roots[0].pointed()
+  window_close_here(tb1)
+  t1.dispose()
+  if !hovered_before || hovered_after || slop_held_after || slop_buttons_after != 0 || slop_pointed_after || slop_log.join("") != "PX" {
+    panic("pre-slop/hover: before=\{hovered_before} after=\{hovered_after} held=\{slop_held_after} buttons=\{slop_buttons_after} pointed=\{slop_pointed_after} log=\{slop_log.join("")}")
+  }
+
+  // 2. Visible surface losing focus (cur=1, s=3) must still cancel active mouse drag.
+  let vis_roots : Array[view::View] = []
+  let vis_log : Array[String] = []
+  let t2 = Tester::tree(fn(r) {
+    vis_roots.push(r.fill().on_drag(fn(d) {
+      vis_log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+    }))
+  }, w=320.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+  let tb2 = window_open_here("toolbar")
+  t2.draw()
+  t2.set_window_state(0, true, true)
+  t2.set_window_state(tb2, true, false)
+  t2.frame()
+  t2.host_says_finger(Some(false))
+  t2.press_at(45.0, 45.0)
+  t2.hold_move(80.0, 45.0)
+  t2.set_window_state(tb2, true, true)
+  t2.set_window_state(0, true, false)
+  t2.frame()
+  let vis_held_after = vis_roots[0].window_held()
+  window_close_here(tb2)
+  t2.dispose()
+  if vis_log.join("") != "DMX" || vis_held_after {
+    panic("visible blur: log=\{vis_log.join("")} held=\{vis_held_after}")
+  }
+
+  // 3. Touch drag (by=1) must still cancel immediately when surface hides (cur=0, s=3).
+  let touch_roots : Array[view::View] = []
+  let touch_log : Array[String] = []
+  let t3 = Tester::tree(fn(r) {
+    touch_roots.push(r.fill().on_drag(fn(d) {
+      touch_log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+    }))
+  }, w=320.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+  let tb3 = window_open_here("toolbar")
+  t3.draw()
+  t3.set_window_state(0, true, true)
+  t3.set_window_state(tb3, true, false)
+  t3.frame()
+  t3.host_says_finger(Some(true))
+  t3.press_at(45.0, 45.0)
+  t3.hold_move(80.0, 45.0)
+  t3.set_window_state(tb3, true, true)
+  t3.set_window_state(0, false, false)
+  t3.frame()
+  let touch_held_after = touch_roots[0].window_held()
+  window_close_here(tb3)
+  t3.dispose()
+  if touch_log.join("") != "DMX" || touch_held_after {
+    panic("touch hide: log=\{touch_log.join("")} held=\{touch_held_after}")
+  }
+}
+
+///|
+test "window input isolation: hidden surface drag cancels pending child hold timer including overdue hide" {
+  for p in [0, 3] {
+    for who in [0, 1] {
+      for lag in [0.0, 290.0] {
+        let drag : Array[String] = []
+        let fires = signals::ref_new(0)
+        let attach = fn(r : view::View) {
+          r.fill().on_drag(fn(d) {
+            drag.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+          }) |> ignore
+          r.box(fn(b) {
+            b.over_xy(5.0, 5.0).width(230.0).height(110.0).gesture(40.0, hold=(250.0, fn(_) {
+              fires.v = fires.v + 1
+              drag.push("H")
+            })) |> ignore
+          }) |> ignore
+        }
+        let t = Tester::tree(fn(r) { if who == 0 { attach(r) } else { r.fill() |> ignore } }, platform=p, w=320.0, h=200.0, windows_beside=true)
+        set_window_tree(fn(_, _) { fn(r) { if who == 1 { attach(r) } else { r.fill() |> ignore } } })
+        let side = window_open_here("side")
+        t.draw()
+        let a = if who == 0 { 0 } else { side }
+        let b = if who == 0 { side } else { 0 }
+        t.set_window_state(a, true, false)
+        t.set_window_state(b, true, true)
+        t.host_says_finger(Some(false))
+        t.in_window(a, fn() {
+          t.space_down()
+          t.press_at(45.0, 45.0)
+          t.hold_move(65.0, 45.0)
+        })
+        if lag > 0.0 {
+          t.advance(lag)
+        }
+        t.in_window(a, fn() { t.set_window_state(a, false, false, keeps_capture=true) })
+        t.advance(384.0)
+        t.in_window(a, fn() {
+          t.touch(1, 66.0, 45.0)
+          t.touch(2, 67.0, 45.0)
+        })
+        let got = drag.join("")
+        window_close_here(side)
+        t.dispose()
+        if fires.v != 0 || got != "DMMU" {
+          panic("p=\{p} who=\{who} lag=\{lag} fires=\{fires.v} drag=\{got}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden surface drag clears secondary buttons and foreign touches without stalling when_idle" {
+  for p in [0, 3] {
+    for who in [0, 1] {
+      for contact in [1, 2, 3] {
+        let drag : Array[String] = []
+        let btn : Array[String] = []
+        let nodes : Array[view::View] = []
+        let attach = fn(r : view::View) {
+          nodes.push(
+            r
+            .fill()
+            .on_drag(fn(d) {
+              drag.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+            })
+            .on_buttons(fn(b) { btn.push("\{b.held}") }),
+          )
+        }
+        let t = Tester::tree(fn(r) { if who == 0 { attach(r) } else { r.fill() |> ignore } }, platform=p, w=320.0, h=200.0, windows_beside=true)
+        set_window_tree(fn(_, _) { fn(r) { if who == 1 { attach(r) } else { r.fill() |> ignore } } })
+        let side = window_open_here("side")
+        t.draw()
+        t.app_state(true, true, awake=true)
+        let a = if who == 0 { 0 } else { side }
+        let b = if who == 0 { side } else { 0 }
+        t.set_window_state(a, true, false)
+        t.set_window_state(b, true, true)
+        t.host_says_finger(Some(false))
+        t.in_window(a, fn() {
+          t.press_at(45.0, 45.0)
+          t.hold_move(80.0, 45.0)
+          if contact == 1 {
+            t.touch_raw(0, 95, 32.0, 40.0, t.time())
+          } else {
+            t.button_down(80.0, 45.0, contact)
+          }
+        })
+        t.set_window_state(a, false, false, keeps_capture=true)
+        t.in_window(a, fn() { t.release(125.0, 45.0) })
+        if contact >= 2 {
+          t.in_window(b, fn() { t.button_up(50.0, 45.0, contact) })
+        }
+        t.set_window_state(a, true, false)
+        let jobs = signals::ref_new(0)
+        t.in_window(a, fn() { when_idle(fn(_) { jobs.v = jobs.v + 1; true }) |> ignore })
+        for _ in 0..<24 { t.frame(ms=16.0) }
+        let held = nodes[0].window_held()
+        // For lost raw touch, verify a fresh touch after re-show is not swallowed.
+        let mut fresh_ok = true
+        if contact == 1 {
+          let before_len = drag.length()
+          t.in_window(a, fn() {
+            t.touch_raw(0, 96, 60.0, 40.0, t.time())
+            t.touch_raw(1, 96, 95.0, 40.0, t.time())
+            t.touch_raw(2, 96, 100.0, 40.0, t.time())
+          })
+          fresh_ok = drag.length() > before_len && !nodes[0].window_held()
+        }
+        window_close_here(side)
+        t.dispose()
+        if held || jobs.v != 1 || !fresh_ok || (contact == 2 && btn.join("") != "20") || (contact == 3 && btn.join("") != "40") {
+          panic("p=\{p} who=\{who} contact=\{contact} held=\{held} jobs=\{jobs.v} fresh=\{fresh_ok} btn=\{btn.join("")} drag=\{drag.join("")}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden surface teardown callback reentry never activates hidden button on primary or child" {
+  for who in [0, 1] {
+    for trigger in [0, 1, 2] {
+      let drag : Array[String] = []
+      let ends : Array[String] = []
+      let caller : Array[Tester] = []
+      let roots : Array[view::View] = []
+      let armed = signals::ref_new(false)
+      let taps = signals::ref_new(0)
+      let target_wid = signals::ref_new(0)
+      let reenter = fn() {
+        if armed.v {
+          armed.v = false
+          ends.push("E")
+          caller[0].in_window(target_wid.v, fn() { caller[0].touch(0, 175.0, 45.0) })
+        }
+      }
+      let attach = fn(r : view::View) {
+        roots.push(r.fill())
+        r.box(fn(b) {
+          b
+          .over_xy(5.0, 5.0)
+          .width(108.0)
+          .height(90.0)
+          .on_drag(fn(d) {
+            drag.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+          })
+          .on_buttons(fn(b) { if b.held == 0 { reenter() } })
+          .on_wheel_sweep(fn(_) { true }, fn(_, _) { }, fn(_, lifted) { if !lifted { reenter() } })
+          .on_pinch(fn(ev) { if ev.phase is .Cancelled { reenter() }; true }) |> ignore
+        }) |> ignore
+        r.box(fn(b) {
+          b.over_xy(125.0, 5.0).width(130.0).height(90.0).says(view::said(.Button, label="Confirm")).on_press(fn() {
+            taps.v = taps.v + 1
+          }) |> ignore
+        }) |> ignore
+      }
+      let t = Tester::tree(fn(r) { if who == 0 { attach(r) } else { r.fill() |> ignore } }, w=320.0, h=200.0, platform=0, windows_beside=true)
+      caller.push(t)
+      set_window_tree(fn(_, _) { fn(r) { if who == 1 { attach(r) } else { r.fill() |> ignore } } })
+      let side = window_open_here("toolbar")
+      t.draw()
+      let a = if who == 0 { 0 } else { side }
+      let b = if who == 0 { side } else { 0 }
+      target_wid.v = a
+      t.set_window_state(a, true, false)
+      t.set_window_state(b, true, true)
+      t.host_says_finger(Some(false))
+      t.in_window(a, fn() {
+        t.press_at(45.0, 45.0)
+        t.hold_move(80.0, 45.0)
+        if trigger == 0 {
+          t.button_down(80.0, 45.0, 2)
+        } else if trigger == 1 {
+          t.wheel_phase(80.0, 45.0, 0.0, 1, dx=-26.0)
+        } else {
+          t.pinch_begin(80.0, 45.0)
+        }
+      })
+      armed.v = true
+      t.set_window_state(a, false, false, keeps_capture=true)
+      t.in_window(a, fn() {
+        if trigger == 0 {
+          t.button_up(80.0, 45.0, 2)
+        }
+        t.release(175.0, 45.0)
+      })
+      for _ in 0..<4 { t.frame() }
+      let stuck = roots[0].window_held()
+      let got = drag.join("")
+      window_close_here(side)
+      t.dispose()
+      if ends.length() != 1 || taps.v != 0 || stuck || got != "DMU" {
+        panic("who=\{who} trigger=\{trigger} ends=\{ends.length()} taps=\{taps.v} stuck=\{stuck} drag=\{got}")
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden surface drag moves keep hover clear and cancel concurrent back gesture" {
+  for p in [0, 3] {
+    let nodes : Array[view::View] = []
+    let drag : Array[String] = []
+    let nav : Array[String] = []
+    let t = Tester::tree(fn(r) { r.fill() |> ignore }, w=320.0, h=200.0, platform=p, windows_beside=true, pointing=Pointing::Mouse)
+    set_window_tree(fn(_, _) {
+      fn(r) {
+        r.fill().follows_back(fn(e) {
+          nav.push(match e { .Began(_, _) => "B", .Moved(_, _) => "M", .Back => "K", .LetGo(_, _) => "U", .CalledOff => "X" })
+        }) |> ignore
+        r.box(fn(b) {
+          nodes.push(
+            b.over_xy(10.0, 10.0).width(106.0).height(90.0).on_drag(fn(d) {
+              drag.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+            }),
+          )
+        }) |> ignore
+        r.box(fn(b) {
+          nodes.push(b.over_xy(125.0, 10.0).width(125.0).height(90.0).on_press(fn() { drag.push("T") }))
+        }) |> ignore
+      }
+    })
+    let id = window_open_here("child")
+    t.draw()
+    t.set_window_state(id, true, false)
+    t.set_window_state(0, true, true)
+    t.host_says_finger(Some(false))
+    t.in_window(id, fn() {
+      t.press_at(45.0, 45.0)
+      t.hold_move(80.0, 45.0)
+      t.back_raw(0, 0.0, t.time())
+      t.back_raw(1, 70.0, t.time())
+    })
+    let nav_before = nav.join("")
+    t.set_window_state(id, false, false, keeps_capture=true)
+    let nav_hidden = nav.join("")
+    let at_hide = nodes[0].pointed() || nodes[1].pointed()
+    let mut h1 = false
+    let mut h2 = false
+    let mut h3 = false
+    let mut h4 = false
+    t.in_window(id, fn() {
+      t.hold_move(90.0, 45.0)
+      h1 = nodes[0].pointed()
+      t.hold_move(166.0, 45.0)
+      h2 = nodes[1].pointed()
+      t.back_raw(2, 150.0, t.time())
+      t.release(170.0, 45.0)
+      h3 = nodes[0].pointed() || nodes[1].pointed()
+      t.touch(1, 177.0, 45.0)
+      t.draw()
+      h4 = nodes[1].pointed()
+    })
+    let end_held = nodes[0].window_held()
+    let nav_after = nav.join("")
+    let got_drag = drag.join("")
+    window_close_here(id)
+    t.dispose()
+    if nav_before != "BM" || nav_hidden != "BMX" || nav_after != "BMX" || at_hide || h1 || h2 || h3 || h4 || end_held || got_drag != "DMMMU" {
+      panic("p=\{p} nav=\{nav_before}/\{nav_hidden}/\{nav_after} hover=\{at_hide}/\{h1}/\{h2}/\{h3}/\{h4} end=\{end_held} drag=\{got_drag}")
+    }
+  }
+}
+
+///|
+test "window input isolation: hiding surface without host capture cancels drag and word selection immediately" {
+  for p in [0, 3, 5] {
+    for by_app in [false, true] {
+      let log : Array[String] = []
+      let roots : Array[view::View] = []
+      let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=p, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+      set_window_tree(fn(_, _) {
+        fn(r) {
+          roots.push(r.fill().on_drag(fn(d) {
+            log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+          }))
+        }
+      })
+      let side = window_open_here("side")
+      t.draw()
+      t.set_window_state(side, true, false)
+      t.set_window_state(0, true, true)
+      t.host_says_finger(Some(false))
+      t.in_window(side, fn() {
+        t.press_at(60.0, 60.0)
+        t.hold_move(100.0, 60.0)
+      })
+      if by_app {
+        hostapi::window_set_visible(side, false)
+        t.frame()
+      } else {
+        t.set_window_state(side, false, false)
+      }
+      let hidden = log.join("")
+      let held_after_hide = roots[0].window_held()
+      let ran = signals::ref_new(0)
+      t.in_window(side, fn() { when_idle(fn(_) { ran.v = ran.v + 1; true }) |> ignore })
+      for _ in 0..<40 { t.frame(ms=16.0) }
+      if by_app {
+        hostapi::window_set_visible(side, true)
+        t.frame()
+      } else {
+        t.set_window_state(side, true, false)
+      }
+      t.in_window(side, fn() {
+        t.touch(1, 200.0, 100.0)
+        t.frame()
+      })
+      let shown = log.join("")
+      let held_after_show = roots[0].window_held()
+      window_close_here(side)
+      t.dispose()
+      if hidden != "DMX" || shown != "DMX" || held_after_hide || held_after_show || ran.v != 1 {
+        panic("p=\{p} by_app=\{by_app} hidden=\{hidden} shown=\{shown} held=\{held_after_hide}/\{held_after_show} idle=\{ran.v}")
+      }
+    }
+  }
+
+  // Word-selection drag hidden without host capture must not follow mouse after re-show.
+  let line = "Interfaces redrawn with pure components"
+  let sel_roots : Array[view::View] = []
+  let t2 = Tester::tree(fn(r) { r.fill() |> ignore }, platform=0, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      sel_roots.push(r)
+      r.box(fn(b) {
+        b.over(true).width(360.0).height(170.0)
+        words_picked(b)
+        b.box(fn(lead) {
+          lead.width(320.0).height(60.0).words_runs([text::plain(line)], look=view::WordsLook::of(18.0, line=26.0)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }
+  })
+  let side2 = window_open_here("side")
+  t2.draw()
+  t2.set_window_state(side2, true, false)
+  t2.set_window_state(0, true, true)
+  t2.host_says_finger(Some(false))
+  let mut before = ""
+  let mut after = ""
+  t2.in_window(side2, fn() {
+    t2.press_at(2.0, 8.0)
+    t2.move_to(62.0, 8.0)
+    t2.move_to(72.0, 8.0)
+    before = match t2.picking() { Some(p) => p.text, None => "" }
+  })
+  t2.set_window_state(side2, false, false)
+  t2.set_window_state(side2, true, false)
+  t2.in_window(side2, fn() {
+    t2.move_to(162.0, 8.0)
+    t2.move_to(202.0, 8.0)
+    after = match t2.picking() { Some(p) => p.text, None => "" }
+  })
+  let sel_held = sel_roots[0].window_held()
+  window_close_here(side2)
+  t2.dispose()
+  if before == "" || sel_held || after != before {
+    panic("word selection: before=[\{before}] after=[\{after}] held=\{sel_held}")
+  }
+}
+
+///|
+test "window input isolation: old-view drag with host capture cancels back gesture and preserves follow_press" {
+  // 1. Old-view drag kept across hide must still cancel concurrent back gesture.
+  let nav : Array[String] = []
+  let t1 = Tester::tree(fn(r) { r.fill() |> ignore }, platform=3, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      old(r, fn(c) {
+        c.follow_back(fn(s) {
+          nav.push(match s { .Began(_, _) => "B", .Moved(_, _) => "m", .Back => "K", .LetGo(_, _) => "L", .CalledOff => "x" })
+        })
+        c.drag_area(c.id("sheet"), axis=DragAxis::Free, w=.Px(300.0), h=.Px(200.0), fn() { }) |> ignore
+      }).grow(.Is(1.0)) |> ignore
+    }
+  })
+  let w1 = window_open_here("side")
+  t1.draw()
+  t1.set_window_state(w1, true, false)
+  t1.set_window_state(0, true, true)
+  t1.host_says_finger(Some(false))
+  t1.in_window(w1, fn() {
+    t1.press_at(45.0, 45.0)
+    t1.hold_move(80.0, 45.0)
+    t1.hold_move(90.0, 45.0)
+    t1.back_raw(0, 0.0, t1.time())
+    t1.back_raw(1, 60.0, t1.time())
+  })
+  t1.set_window_state(w1, false, false, keeps_capture=true)
+  nav.push("|")
+  t1.in_window(w1, fn() {
+    t1.back_raw(1, 90.0, t1.time())
+    t1.back_raw(2, 120.0, t1.time())
+    t1.release(90.0, 45.0)
+  })
+  let went = nav.join("")
+  window_close_here(w1)
+  t1.dispose()
+  if went != "Bmx|" {
+    panic("old-view back gesture=\{went}")
+  }
+
+  // 2. Old-view Ctx::follow_press drag continues across hide when host keeps capture.
+  let fp_log : Array[String] = []
+  let t2 = Tester::tree(fn(r) { r.fill() |> ignore }, platform=3, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      old(r, fn(c) {
+        let id = c.id("target")
+        c.box(id=id, w=.Px(300.0), h=.Px(200.0), taps=true, fn() { })
+        c.follow_press(id, fn(s) {
+          fp_log.push(match s { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Up(_, _) => "U", .Off => "X" })
+        })
+      }).grow(.Is(1.0)) |> ignore
+    }
+  })
+  let w2 = window_open_here("side")
+  t2.draw()
+  t2.set_window_state(w2, true, false)
+  t2.set_window_state(0, true, true)
+  t2.host_says_finger(Some(false))
+  t2.in_window(w2, fn() {
+    t2.press_at(45.0, 45.0)
+    t2.hold_move(80.0, 45.0)
+  })
+  t2.set_window_state(w2, false, false, keeps_capture=true)
+  t2.in_window(w2, fn() {
+    t2.hold_move(95.0, 45.0)
+    t2.release(95.0, 45.0)
+  })
+  let fp_got = fp_log.join("")
+  window_close_here(w2)
+  t2.dispose()
+  if fp_got != "DMMU" {
+    panic("follow_press log=\{fp_got}")
+  }
+}
+
+///|
+test "window input isolation: embedded child surface with app state 5 keeps drag when host keeps capture" {
+  let log : Array[String] = []
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=3, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, name) {
+    fn(r) {
+      if name == "side" {
+        nodes.push(r.fill().on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }))
+      } else {
+        r.fill() |> ignore
+      }
+    }
+  })
+  let side = window_open_here("side")
+  let bar = window_open_here("bar")
+  t.draw()
+  t.app_state(true, false, awake=true)
+  t.set_window_state(side, true, false)
+  t.set_window_state(bar, true, false)
+  t.host_says_finger(Some(false))
+  t.in_window(side, fn() {
+    t.press_at(60.0, 60.0)
+    t.hold_move(100.0, 60.0)
+  })
+  t.set_window_state(side, false, false, keeps_capture=true)
+  t.frame()
+  t.in_window(side, fn() {
+    t.hold_move(140.0, 60.0)
+    t.release(180.0, 60.0)
+  })
+  let got = log.join("")
+  let held = nodes[0].window_held()
+  window_close_here(side)
+  window_close_here(bar)
+  t.dispose()
+  if got != "DMMU" || held {
+    panic("embedded child s=5: log=\{got} held=\{held}")
+  }
+}
+
+///|
+test "window input isolation: hidden surface losing host capture bit (24 -> 8) cancels drag and restores when_idle" {
+  let log : Array[String] = []
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=0, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      nodes.push(r.fill().on_drag(fn(d) {
+        log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+      }))
+    }
+  })
+  let panel = window_open_here("panel")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.set_window_state(panel, true, false)
+  t.host_says_finger(Some(false))
+  t.in_window(panel, fn() {
+    t.press_at(60.0, 60.0)
+    t.hold_move(115.0, 60.0)
+  })
+  t.set_window_state(panel, false, false, keeps_capture=true)
+  t.set_window_state(panel, false, false, keeps_capture=false)
+  let idle = signals::ref_new(0)
+  t.in_window(panel, fn() { when_idle(fn(_) { idle.v = idle.v + 1; true }) |> ignore })
+  for _ in 0..<90 { t.frame(ms=16.0) }
+  let held = nodes[0].window_held()
+  let got = log.join("")
+  let ran = idle.v
+  window_close_here(panel)
+  t.dispose()
+  if got != "DMX" || held || ran != 1 {
+    panic("24->8 capture loss: log=\{got} held=\{held} idle=\{ran}")
+  }
+}
+
+///|
+test "window input isolation: hidden surface re-showing after capture (24 -> 9) keeps active drag" {
+  let log : Array[String] = []
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=0, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      nodes.push(r.fill().on_drag(fn(d) {
+        log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+      }))
+    }
+  })
+  let panel = window_open_here("panel")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.set_window_state(panel, true, false)
+  t.host_says_finger(Some(false))
+  t.in_window(panel, fn() {
+    t.press_at(60.0, 60.0)
+    t.hold_move(115.0, 60.0)
+  })
+  t.set_window_state(panel, false, false, keeps_capture=true)
+  t.set_window_state(panel, true, false, keeps_capture=false)
+  t.in_window(panel, fn() {
+    t.hold_move(150.0, 60.0)
+    t.release(180.0, 60.0)
+  })
+  let held = nodes[0].window_held()
+  let got = log.join("")
+  window_close_here(panel)
+  t.dispose()
+  if got != "DMMU" || held {
+    panic("24->9 re-show: log=\{got} held=\{held}")
+  }
+}
+
+///|
+test "window input isolation: hidden old follow_press never commits on_press and uses sticky moved threshold" {
+  for platform in [0, 3] {
+    for step in 0..<9 {
+      for follow in [false, true] {
+        let log : Array[String] = []
+        let taps = signals::ref_new(0)
+        let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=platform, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+        set_window_tree(fn(_, _) {
+          fn(r) {
+            old(r, fn(c) {
+              let id = c.id("choice")
+              c.box(id=id, w=.Px(300.0), h=.Px(200.0), taps=true, fn() { })
+              c.on_press(id, fn() {
+                taps.v = taps.v + 1
+                log.push("P")
+              })
+              if follow {
+                c.follow_press(id, fn(s) {
+                  log.push(match s { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Up(_, _) => "U", .Off => "X" })
+                })
+              }
+            }).grow(.Is(1.0)) |> ignore
+          }
+        })
+        let panel = window_open_here("side")
+        t.draw()
+        t.set_window_state(panel, true, false)
+        t.set_window_state(0, true, true)
+        t.host_says_finger(Some(false))
+        let x = if step == 2 { 45.1 } else if step == 3 || step == 8 { 46.0 } else if step == 4 { 49.0 } else if step == 5 { 87.0 } else { 45.0 }
+        t.in_window(panel, fn() {
+          t.press_at(45.0, 45.0)
+          if step == 6 || step == 7 { t.hold_move(120.0, 45.0) }
+          if step != 0 { t.hold_move(x, 45.0) }
+        })
+        if step != 1 && step != 8 {
+          host_reports_window_states(t, [(0, 3), (panel, 16)], 3)
+        }
+        t.in_window(panel, fn() {
+          if step == 7 { t.hold_move(160.0, 50.0) }
+          t.release(if step == 7 { 160.0 } else { x }, 45.0)
+        })
+        let got = log.join("")
+        let want_taps = if step == 1 || step == 8 { 1 } else { 0 }
+        let ok_drag = if !follow || step == 1 || step == 8 {
+          true
+        } else if step <= 4 {
+          got.ends_with("X")
+        } else {
+          got.ends_with("U")
+        }
+        window_close_here(panel)
+        t.dispose()
+        if taps.v != want_taps || !ok_drag {
+          panic("old follow p=\{platform} step=\{step} follow=\{follow} taps=\{taps.v} want=\{want_taps} log=\{got}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: focusing sibling window preserves hidden surface host capture bit 16" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, platform=0, w=400.0, h=300.0, windows_beside=true, pointing=Pointing::Mouse)
+  set_window_tree(fn(_, name) {
+    fn(r) {
+      if name == "side" {
+        r.fill().on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }) |> ignore
+      } else {
+        r.fill() |> ignore
+      }
+    }
+  })
+  let side = window_open_here("side")
+  let bar = window_open_here("bar")
+  t.draw()
+  t.set_window_state(side, true, false)
+  t.set_window_state(bar, true, true)
+  t.host_says_finger(Some(false))
+  t.in_window(side, fn() {
+    t.press_at(60.0, 60.0)
+    t.hold_move(110.0, 60.0)
+  })
+  t.set_window_state(side, false, false, keeps_capture=true)
+  t.set_window_state(bar, true, true)
+  let ws_after = hostapi::window_state_id(side)
+  t.in_window(side, fn() {
+    t.hold_move(150.0, 60.0)
+    t.release(180.0, 60.0)
+  })
+  let got = log.join("")
+  window_close_here(side)
+  window_close_here(bar)
+  t.dispose()
+  if (ws_after & 16) == 0 || got != "DMMU" {
+    panic("sibling focus cleared bit 16: ws=\{ws_after} log=\{got}")
+  }
+}
+
+///|
+fn kept_notice_host(t : Tester, ws : signals::Ref[Int]) -> Unit {
+  let h = t.fake.as_host()
+  h.window_state_id = Some(fn(_) { ws.v })
+  hostapi::set_host(h)
+  on_app_state(1)
+  t.draw()
+  t.host_says_finger(Some(false))
+}
+
+///|
+test "window input isolation: old editor selection continues while hidden and after re-show" {
+  for platform in [0, 3] {
+    for again in [false, true] {
+      let ws = signals::ref_new(1)
+      let f = Field::new(text="ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+      let t = Tester::tree(fn(r) {
+        old(r, fn(c) { c.editor("entry", field=f, plain=true, font_size=16.0, line=24.0, max_lines=1) |> ignore }).grow(.Is(1.0)) |> ignore
+      }, platform=platform, w=400.0, h=120.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      t.press_at(4.0, 10.0)
+      t.frame()
+      t.hold_move(64.0, 10.0)
+      t.frame()
+      let before = f.st.caret
+      ws.v = 16
+      on_app_state(0)
+      if again {
+        ws.v = 17
+        on_app_state(1)
+        t.frame()
+      }
+      t.hold_move(150.0, 10.0)
+      if again { t.frame() }
+      let during = f.st.caret
+      ws.v = if again { 1 } else { 0 }
+      t.release(150.0, 10.0)
+      if during <= before || f.st.caret != during {
+        panic("p=\{platform} again=\{again}: before=\{before} during=\{during} end=\{f.st.caret}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "window input isolation: no-op state notice keeps secondary button, Space, and editor selection on shown surface" {
+  for platform in [0, 3] {
+    let log : Array[String] = []
+    let ws = signals::ref_new(1)
+    let t = Tester::tree(fn(r) {
+      r.box(fn(b) {
+        b.over_xy(0.0, 0.0).width(200.0).height(200.0)
+        .on_drag(fn(d) { log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" }) })
+        .on_buttons(fn(b) { log.push("\{b.held}") }) |> ignore
+      }) |> ignore
+    }, platform=platform, w=400.0, h=300.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    kept_notice_host(t, ws)
+    ws.v = 17
+    t.space_down()
+    t.press_at(45.0, 45.0)
+    t.hold_move(80.0, 45.0)
+    t.button_down(80.0, 45.0, 2)
+    log.push("|")
+    on_app_state(1)
+    t.draw()
+    log.push("|")
+    let space = g().space_held.untracked()
+    t.hold_move(120.0, 45.0)
+    t.button_up(120.0, 45.0, 2)
+    ws.v = 1
+    t.release(130.0, 45.0)
+    let said = log.join("")
+    if said != "DM2||2M0U" || !space { panic("p=\{platform}: \{said} space=\{space}") }
+    t.dispose()
+  }
+}
+
+///|
+test "window input isolation: state notice after ended drag leaves next press untouched" {
+  for platform in [0, 3] {
+    let taps = signals::ref_new(0)
+    let ws = signals::ref_new(1)
+    let t = Tester::tree(fn(r) {
+      r.box(fn(b) { b.over_xy(0.0, 0.0).width(200.0).height(200.0).on_drag(fn(_) { }) |> ignore }) |> ignore
+      r.box(fn(b) {
+        b.over_xy(210.0, 0.0).width(150.0).height(100.0).says(view::said(.Button, label="Go")).on_press(fn() { taps.v += 1 }) |> ignore
+      }) |> ignore
+    }, platform=platform, w=400.0, h=300.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    kept_notice_host(t, ws)
+    ws.v = 17
+    t.press_at(45.0, 45.0)
+    t.hold_move(80.0, 45.0)
+    on_app_state(1)
+    ws.v = 1
+    t.release(130.0, 45.0)
+    ws.v = 17
+    t.press_at(250.0, 45.0)
+    on_app_state(1)
+    ws.v = 1
+    t.release(250.0, 45.0)
+    t.draw()
+    if taps.v != 1 { panic("p=\{platform}: \{taps.v} taps") }
+    t.dispose()
+  }
+}
+
+///|
+test "window input isolation: Escape stays with the app while old view press is only followed" {
+  for platform in [0, 3] {
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      r.on_key_first(fn(k) { if k.code != key_escape { return false }; log.push("E"); true })
+      old(r, fn(c) {
+        let id = c.id("target")
+        c.box(id=id, w=.Px(300.0), h=.Px(200.0), taps=true, fn() { })
+        c.follow_press(id, fn(s) { log.push(match s { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Up(_, _) => "U", .Off => "X" }) })
+      }).grow(.Is(1.0)) |> ignore
+    }, platform=platform, w=400.0, h=300.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    t.press_at(45.0, 45.0)
+    t.hold_move(90.0, 45.0)
+    t.key(key_escape)
+    t.hold_move(120.0, 45.0)
+    t.release(130.0, 45.0)
+    let said = log.join("")
+    if said != "DMEMU" { panic("p=\{platform}: \{said}") }
+    t.dispose()
+  }
+}
+
+///|
+test "window input isolation: hidden-before-notice release never commits new or old button click" {
+  for platform in [0, 3] {
+    for with_move in [false, true] {
+      let ws = signals::ref_new(11)
+      let new_taps = signals::ref_new(0)
+      let old_taps = signals::ref_new(0)
+      let new_btn : Array[view::View] = []
+      let t = Tester::tree(fn(r) {
+        new_btn.push(
+          r.box(fn(b) {
+            b.over_xy(0.0, 0.0).width(140.0).height(100.0).says(view::said(.Button, label="New")).on_press(fn() {
+              new_taps.v += 1
+            }) |> ignore
+          }),
+        )
+        old(r, fn(c) {
+          let id = c.id("old_btn")
+          c.box(id=id, w=.Px(140.0), h=.Px(100.0), taps=true, fn() { })
+          c.on_press(id, fn() { old_taps.v += 1 })
+          c.follow_press(id, fn(_) { })
+        }).over_xy(160.0, 0.0).width(140.0).height(100.0) |> ignore
+      }, platform=platform, w=360.0, h=140.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      // New button: hide without app-state notice, then release (with or without move) -> 0 clicks, hover cleared.
+      ws.v = 27
+      t.press_at(40.0, 40.0)
+      ws.v = 24
+      if with_move { t.hold_move(41.0, 40.0) }
+      ws.v = 8
+      t.release(40.0, 40.0)
+      t.draw()
+      let hovered_after = new_btn[0].pointed()
+      // Restore shown state for old button test.
+      ws.v = 11
+      on_app_state(3)
+      ws.v = 27
+      t.press_at(200.0, 40.0)
+      ws.v = 24
+      if with_move { t.hold_move(201.0, 40.0) }
+      ws.v = 8
+      t.release(200.0, 40.0)
+      t.draw()
+      if new_taps.v != 0 || old_taps.v != 0 || hovered_after {
+        panic("p=\{platform} move=\{with_move}: new=\{new_taps.v} old=\{old_taps.v} hover=\{hovered_after}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden-before-notice release finishes established drag cleanly" {
+  for platform in [0, 3] {
+    let ws = signals::ref_new(11)
+    let drag_log : Array[String] = []
+    let old_log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      r.box(fn(b) {
+        b.over_xy(0.0, 0.0).width(160.0).height(120.0).on_drag(fn(d) {
+          drag_log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }) |> ignore
+      }) |> ignore
+      old(r, fn(c) {
+        let id = c.id("old_drag")
+        c.box(id=id, w=.Px(160.0), h=.Px(120.0), taps=true, fn() { })
+        c.follow_press(id, fn(s) {
+          old_log.push(match s { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Up(_, _) => "U", .Off => "X" })
+        })
+      }).over_xy(180.0, 0.0).width(160.0).height(120.0) |> ignore
+    }, platform=platform, w=360.0, h=140.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    kept_notice_host(t, ws)
+    ws.v = 27
+    t.press_at(40.0, 40.0)
+    t.hold_move(80.0, 40.0)
+    // Surface hidden and primary bit 16 cleared right before mouseUp with no intervening app-state notice.
+    ws.v = 8
+    t.release(100.0, 40.0)
+    ws.v = 11
+    on_app_state(3)
+    ws.v = 27
+    t.press_at(220.0, 40.0)
+    t.hold_move(260.0, 40.0)
+    ws.v = 8
+    t.release(280.0, 40.0)
+    if drag_log.join("") != "DMU" || old_log.join("") != "DMU" {
+      panic("p=\{platform}: drag=\{drag_log.join("")} old=\{old_log.join("")}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "window input isolation: hidden release is no click round after round with no notice" {
+  for platform in [0, 3] {
+    for with_move in [false, true] {
+      let ws = signals::ref_new(9)
+      let new_taps = signals::ref_new(0)
+      let old_taps = signals::ref_new(0)
+      let t = Tester::tree(fn(r) {
+        r.box(fn(b) {
+          b.over_xy(0.0, 0.0).width(140.0).height(100.0).says(view::said(.Button, label="New")).on_press(fn() { new_taps.v += 1 }) |> ignore
+        }) |> ignore
+        old(r, fn(c) {
+          let id = c.id("old_btn")
+          c.box(id=id, w=.Px(140.0), h=.Px(100.0), taps=true, fn() { })
+          c.on_press(id, fn() { old_taps.v += 1 })
+          c.follow_press(id, fn(_) { })
+        }).over_xy(160.0, 0.0).width(140.0).height(100.0) |> ignore
+      }, platform=platform, w=360.0, h=140.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      for round in 0..<3 {
+        for x in [40.0, 200.0] {
+          ws.v = 9
+          t.hold_move(x - 5.0, 41.0)
+          ws.v = 25
+          t.press_at(x, 40.0)
+          ws.v = 24
+          if with_move { t.hold_move(x + 1.0, 40.0) }
+          ws.v = 8
+          t.release(x, 40.0)
+          t.draw()
+          if new_taps.v != 0 || old_taps.v != 0 {
+            panic("p=\{platform} move=\{with_move} round=\{round + 1}: new=\{new_taps.v} old=\{old_taps.v}")
+          }
+        }
+      }
+      ws.v = 9
+      for x in [40.0, 200.0] {
+        t.press_at(x, 40.0)
+        t.release(x, 40.0)
+      }
+      if new_taps.v != 1 || old_taps.v != 1 { panic("shown click: new=\{new_taps.v} old=\{old_taps.v}") }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden release is no click after kept hidden drag" {
+  for platform in [0, 3] {
+    let ws = signals::ref_new(9)
+    let taps = signals::ref_new(0)
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      r.box(fn(b) {
+        b.over_xy(0.0, 0.0).width(140.0).height(100.0).says(view::said(.Button, label="New")).on_press(fn() { taps.v += 1 }) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.over_xy(160.0, 0.0).width(140.0).height(100.0).on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }) |> ignore
+      }) |> ignore
+    }, platform=platform, w=360.0, h=140.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    kept_notice_host(t, ws)
+    ws.v = 25
+    t.press_at(200.0, 40.0)
+    t.hold_move(230.0, 40.0)
+    ws.v = 24
+    t.hold_move(260.0, 40.0)
+    ws.v = 8
+    t.release(270.0, 40.0)
+    t.draw()
+    let drag = log.join("")
+    if !drag.starts_with("DM") || !drag.ends_with("U") { panic("p=\{platform}: drag=\{drag}") }
+    ws.v = 25
+    t.press_at(40.0, 40.0)
+    ws.v = 8
+    t.release(40.0, 40.0)
+    t.draw()
+    if taps.v != 0 { panic("p=\{platform}: taps=\{taps.v}") }
+    t.dispose()
+  }
+}
+
+///|
+test "window input isolation: bit 32 hidden surface cancels click while keeping app visibility" {
+  for platform in [0, 3] {
+    for with_move in [false, true] {
+      let ws = signals::ref_new(1)
+      let taps = signals::ref_new(0)
+      let log : Array[String] = []
+      let t = Tester::tree(fn(r) {
+        r.box(fn(b) {
+          b.over_xy(0.0, 0.0).width(140.0).height(100.0).says(view::said(.Button, label="New")).on_press(fn() { taps.v += 1 }) |> ignore
+        }) |> ignore
+        r.box(fn(b) {
+          b.over_xy(160.0, 0.0).width(140.0).height(100.0).on_drag(fn(d) {
+            log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+          }) |> ignore
+        }) |> ignore
+      }, platform=platform, w=360.0, h=140.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      for round in 0..<3 {
+        ws.v = 17
+        t.press_at(40.0, 40.0)
+        ws.v = 1 | 16 | 32
+        if with_move { t.hold_move(41.0, 40.0) }
+        ws.v = 1 | 32
+        t.release(40.0, 40.0)
+        t.draw()
+        if taps.v != 0 { panic("p=\{platform} move=\{with_move} round=\{round + 1}: taps=\{taps.v}") }
+        if !window_visible_here() || !app_visible() { panic("bit 32 must not clear app visibility") }
+        ws.v = 1
+        t.draw()
+      }
+      ws.v = 17
+      t.press_at(200.0, 40.0)
+      t.hold_move(230.0, 40.0)
+      ws.v = 1 | 16 | 32
+      t.hold_move(260.0, 40.0)
+      ws.v = 1 | 32
+      t.release(270.0, 40.0)
+      t.draw()
+      let drag = log.join("")
+      if !drag.starts_with("DM") || !drag.ends_with("U") { panic("p=\{platform}: drag=\{drag}") }
+      ws.v = 1
+      t.press_at(40.0, 40.0)
+      t.release(40.0, 40.0)
+      if taps.v != 1 { panic("shown click: taps=\{taps.v}") }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "window input isolation: scripted drive hovers taps and drags over hidden window" {
+  for covered_at in [-1, 0, 6, 18] {
+    let mut hovered = false
+    let over = signals::ref_new(false)
+    let taps = signals::ref_new(0)
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) {
+      r.box(fn(b) {
+        b.over_xy(20.0, 20.0).width(200.0).height(40.0).words("Target").on_press(fn() { taps.v += 1 })
+        b.reacts(fn() { b.pointed() }, fn(o) { over.v = o })
+      }) |> ignore
+      r.box(fn(b) {
+        b.over_xy(20.0, 80.0).width(300.0).height(40.0).words("Dragme").on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }) |> ignore
+      }) |> ignore
+    }, platform=0, w=400.0, h=300.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.draw()
+    t.host_says_finger(Some(false))
+    if covered_at == 0 { t.set_window_state(0, false, false) }
+    drive_start("until Target\nhover Target\nwait 100\ntap Target\nwait 100\ntap Target\nwait 100\ndrag 60 100 120 0 160\nwait 100\nexit", "")
+    for i in 0..<120 {
+      if i == covered_at && i > 0 { t.set_window_state(0, false, false) }
+      if driver.v is None { break }
+      t.advance(16.0)
+      t.frame()
+      if over.v { hovered = true }
+    }
+    let ended = driver.v is None
+    if !ended { drive_end(1) }
+    let drag = log.join("")
+    t.dispose()
+    if !ended || !hovered || taps.v != 2 || !drag.starts_with("DM") || !drag.ends_with("U") {
+      panic("covered_at=\{covered_at}: ended=\{ended} hovered=\{hovered} taps=\{taps.v} drag=\{drag}")
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden follow_press drag release never emits window tap" {
+  for platform in [0, 3] {
+    for info in [8, 32] {
+      let shown = if info == 8 { 9 } else { 1 }
+      let hidden = if info == 8 { 8 } else { 33 }
+      let ws = signals::ref_new(shown)
+      let clicks = signals::ref_new(0)
+      let anywhere = signals::ref_new(0)
+      let log : Array[String] = []
+      let roots : Array[view::View] = []
+      let t = Tester::tree(fn(r) {
+        roots.push(r.fill())
+        old(r, fn(c) {
+          let id = c.id("follow")
+          c.box(id=id, w=.Px(300.0), h=.Px(160.0), taps=true, fn() { })
+          c.on_press(id, fn() { clicks.v += 1 })
+          c.follow_press(id, fn(s) {
+            log.push(match s { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Up(_, _) => "U", .Off => "X" })
+          })
+          if c.tapped_anywhere() is Some(_) { anywhere.v += 1 }
+        }).grow(.Is(1.0)) |> ignore
+      }, platform=platform, w=400.0, h=220.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      // Release while hidden and release after re-showing mid-drag must emit 0 clicks and 0 window taps.
+      for reshow in [false, true] {
+        ws.v = shown | 16
+        t.press_at(40.0, 40.0)
+        t.hold_move(100.0, 40.0)
+        ws.v = hidden | 16
+        on_app_state(1)
+        t.hold_move(41.0, 40.0)
+        if reshow {
+          ws.v = shown | 16
+          on_app_state(1)
+          ws.v = shown
+        } else {
+          ws.v = hidden
+        }
+        t.release(40.0, 40.0)
+        t.draw()
+        ws.v = shown
+      }
+      let g_taps = roots[0].window_taps()
+      t.dispose()
+      if clicks.v != 0 || anywhere.v != 0 || g_taps != 0 || log.join("") != "DMMUDMMU" {
+        panic("p=\{platform} info=\{info}: clicks=\{clicks.v} anywhere=\{anywhere.v} global=\{g_taps} log=\{log.join("")}")
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: hidden surface suppresses pending hold timer on frame tick and delayed release" {
+  for platform in [0, 3] {
+    for pump_frame in [false, true] {
+      let ws = signals::ref_new(1)
+      let holds = signals::ref_new(0)
+      let offs = signals::ref_new(0)
+      let ups = signals::ref_new(0)
+      let t = Tester::tree(fn(r) {
+        r.fill().gesture(15.0, hold=(200.0, fn(_) { holds.v += 1 }), drag=fn(d) {
+          match d.kind { .Up => ups.v += 1, .Off => offs.v += 1, _ => () }
+        }) |> ignore
+      }, platform=platform, w=300.0, h=200.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+      t.draw()
+      kept_notice_host(t, ws)
+      ws.v = 17
+      t.press_at(130.0, 100.0)
+      t.advance(15.0)
+      // Surface hides via bit 32 before hold expires, with no app-state notice.
+      ws.v = 1 | 16 | 32
+      t.advance(335.0)
+      if pump_frame { t.frame() }
+      ws.v = 1 | 32
+      t.release(130.0, 100.0)
+      t.draw()
+      t.dispose()
+      if holds.v != 0 || offs.v != 1 || ups.v != 0 {
+        panic("p=\{platform} pump=\{pump_frame}: holds=\{holds.v} offs=\{offs.v} ups=\{ups.v}")
+      }
+    }
+  }
+}

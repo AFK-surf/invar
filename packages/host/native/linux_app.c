@@ -4811,6 +4811,21 @@ void mb_host_window_center(void) {}
 
 static gboolean deferred_hide_cb(gpointer data);
 
+static void linux_cancel_pressed_on_hide(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *ws = &win_slots[wid];
+  int had_left = ws->left_down;
+  int had_mid = ws->middle_down;
+  int had_right = ws->right_down;
+  ws->left_down = 0;
+  ws->middle_down = 0;
+  ws->right_down = 0;
+  if (!mb_cb.pointer) return;
+  if (had_left) mb_cb.pointer(wid, 3, -1, -1, 0);
+  if (had_mid) mb_cb.pointer(wid, 3, -1, -1, 3);
+  if (had_right) mb_cb.pointer(wid, 3, -1, -1, 2);
+}
+
 void mb_host_window_hide(void) {
   primary_place_keep(0);
   if (hide_to_tray_enabled && win_slots[0].win && !window_run()) {
@@ -4846,6 +4861,8 @@ void mb_host_window_hide(void) {
     win_slots[0].defer_hide = 0;
     gtk_widget_set_visible(win_slots[0].win, FALSE);
   }
+  // (last, the window off by now: what the app does as its press is called off, show it again say, holds)
+  linux_cancel_pressed_on_hide(0);
 }
 
 void mb_host_window_show(void) {
@@ -4904,6 +4921,7 @@ static gboolean deferred_hide_cb(gpointer data) {
   o->defer_hide = 0;
   if (wid > 0) mb_linux_wayland_layer_on_hide(wid);
   gtk_widget_set_visible(o->win, FALSE);
+  linux_cancel_pressed_on_hide(wid);
   return G_SOURCE_REMOVE;
 }
 
@@ -4946,6 +4964,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     win_slots[wid].defer_hide = 0;
     mb_linux_wayland_layer_on_hide(wid);
     gtk_widget_set_visible(w, FALSE);
+    linux_cancel_pressed_on_hide(wid);
     return;
   }
   if (win_slots[wid].defer_hide_id) {

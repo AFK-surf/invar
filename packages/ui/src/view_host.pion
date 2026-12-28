@@ -2515,6 +2515,12 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       return
     }
   }
+  if view_held.v is Some(_) || g().down || view_point.v is Some(_) {
+    let wid = current_window_id()
+    if (window_focus_bits(wid, app_state.v) & 1) == 0 && (view_last_win_state.v < 0 || (view_last_win_state.v & 1) != 0) {
+      view_sweep_one_lost(wid, app_state.v, app_state.v | 1, false)
+    }
+  }
   // Let worker replies mark their bindings before the drawing clock can mark them for the same frame.
   // Only the tree that survived the hooks is drawn at t, which can be ahead of the logic time.
   let at_tracking = signals::start_untracked()
@@ -13081,6 +13087,19 @@ fn view_pointer_by(kind : Int, x : Double, y : Double, button : Int, mods? : Int
     }
     return false
   }
+  if kind >= 0 && kind <= 2 {
+    let wid = current_window_id()
+    let cur = window_focus_bits(wid, app_state.v)
+    if kind == 0 {
+      // (shown again with no notice of it yet: hidden under this press, it is lost as at the first)
+      if (cur & 1) != 0 && view_last_win_state.v >= 0 && (view_last_win_state.v & 1) == 0 {
+        view_last_win_state.v = cur
+      }
+    } else if (cur & 1) == 0 && (view_last_win_state.v < 0 || (view_last_win_state.v & 1) != 0) {
+      let keep_up_drag = kind == 2 && button == 0 && window_has_active_drag()
+      view_sweep_one_lost(wid, app_state.v, app_state.v | 1, keep_up_drag)
+    }
+  }
   let res = match view_app.v {
     Some(tree) => {
       let defer_scroll_drag = pointing() is Pointing::Finger &&
@@ -13101,7 +13120,10 @@ fn view_pointer_by(kind : Int, x : Double, y : Double, button : Int, mods? : Int
     }
     Option::None => false
   }
-  if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None && !(pointing() is Pointing::Finger) {
+  if (kind == 1 || (kind == 0 && !res)) &&
+  view_held.v is Option::None &&
+  !(pointing() is Pointing::Finger) &&
+  (window_focus_bits(current_window_id(), app_state.v) & 1) != 0 {
     match view_app.v {
       Some(tree) => {
         view_point.v = Some((x, y))
@@ -13166,10 +13188,10 @@ fn view_buttons_took(kind : Int, x : Double, y : Double, button : Int, by? : Int
 
 ///|
 fn pointer_hold_guard_mode(kind : Int, button : Int) -> Int {
-  if kind == 1 || (kind == 2 && (button == 0 || platform() == 4)) {
-    1
-  } else if kind == 3 || kind == 4 || kind == 15 {
+  if kind == 3 || kind == 4 || kind == 15 || ((kind == 1 || kind == 2) && (window_focus_bits(current_window_id(), app_state.v) & 1) == 0) {
     2
+  } else if kind == 1 || (kind == 2 && (button == 0 || platform() == 4)) {
+    1
   } else {
     0
   }
@@ -14730,9 +14752,14 @@ fn window_contacts_lost() -> Unit {
 /// Per-window visibility and focus bits for transition tracking:
 /// bit 0 = shown, bit 1 = window key bit, bit 2 = front key window of an active app.
 fn window_focus_bits(wid : Int, s : Int) -> Int {
+  // (a scripted run stands for someone looking at the app, whatever the host says of its windows: on_app_state_now)
+  if driver.v is Some(d) && !d.takes_state {
+    return 7
+  }
   let ws = hostapi::window_state_id(wid)
-  let shown = if (ws & 8) != 0 { (ws & 1) != 0 } else { (s & 1) != 0 }
-  let key = if (ws & 8) != 0 { (ws & 2) != 0 } else { (s & 2) != 0 }
+  let own = if (ws & 8) != 0 { ws } else if (ws & 32) != 0 { 0 } else { s }
+  let shown = (own & 1) != 0
+  let key = (own & 2) != 0
   let front = key && (s & 2) != 0
   (if shown { 1 } else { 0 }) | (if key { 2 } else { 0 }) | (if front { 4 } else { 0 })
 }
@@ -14745,12 +14772,26 @@ fn view_ensure_last_win_state() -> Unit {
 }
 
 ///|
+fn window_has_active_drag() -> Bool {
+  guard view_window_held_source.v == 0 else { return false }
+  match (view_app.v, view_held.v) {
+    (Some(tree), Some(held)) => held.drag_active(tree) || (held is ViewHeld::Old(_, _) && g().follow_moved())
+    _ => false
+  }
+}
+
+///|
+fn window_keeps_hidden_drag(wid : Int) -> Bool {
+  (hostapi::window_state_id(wid) & 16) != 0 && window_has_active_drag()
+}
+
+///|
 /// Whether window `wid` is transitioning out of front/key/visible state (or the whole app is losing front/visibility)
 /// on app-state notice `s` from `prev_app`. A shown non-front panel or embedded child window that was never front
 /// keeps its active drag and hover when an unrelated window changes state.
 fn window_loses_focus(wid : Int, s : Int, prev_app : Int) -> Bool {
   let cur = window_focus_bits(wid, s)
-  if (cur & 4) != 0 {
+  if (cur & 4) != 0 || window_keeps_hidden_drag(wid) {
     return false
   }
   let app_lost_front = (prev_app & 2) != 0 && (s & 2) == 0
@@ -14763,7 +14804,75 @@ fn window_loses_focus(wid : Int, s : Int, prev_app : Int) -> Bool {
   let lost_front = (prev & 4) != 0
   let lost_key = (prev & 2) != 0 && (cur & 2) == 0
   let lost_shown = (prev & 1) != 0 && (cur & 1) == 0
-  lost_front || lost_key || lost_shown || app_lost_front || app_lost_shown
+  let lost_capture = (prev & 16) != 0 && !((prev & 1) == 0 && (cur & 1) != 0)
+  lost_front || lost_key || lost_shown || lost_capture || app_lost_front || app_lost_shown
+}
+
+///|
+fn view_sweep_one_lost(wid : Int, s : Int, prev_app : Int, keep_up_drag : Bool) -> Unit {
+  let clear_tree_transients = fn() {
+    match view_app.v {
+      Some(tree) => {
+        if view_point.v is Some(_) || tree.points_now() is Some(_) || view_over_words.v {
+          view_point.v = None
+          view_over_words.v = false
+          view_point_tell(tree)
+        }
+        let (x, y) = tree.pointer_said()
+        tree.buttons_off(x, y, view_moment())
+        if tree.wheel_sweep_live() {
+          tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
+        }
+        if tree.pinch_busy() {
+          tree.event(view_moment(), fn() { tree.pinch_lost() })
+        }
+      }
+      Option::None => ()
+    }
+  }
+  let cur = window_focus_bits(wid, s)
+  let prev = view_last_win_state.v
+  let kept_cap = (cur & 4) == 0 && window_keeps_hidden_drag(wid)
+  let keeps = kept_cap || keep_up_drag
+  let should_lose = !keeps && window_loses_focus(wid, s, prev_app)
+  view_last_win_state.v = cur | (if kept_cap && (cur & 1) == 0 { 16 } else { 0 })
+  if !should_lose && (!keeps || (prev >= 0 && (prev & 7) == cur && prev_app == s)) {
+    return
+  }
+  let clear_contacts = fn() {
+    if keeps {
+      touches_off()
+      pointer_buttons_down.v = pointer_buttons_down.v & 1
+      pointer_touch_slots.v = 0
+      pointer_extra_down.clear()
+    } else {
+      window_contacts_lost()
+      tree_fields_contacts_lost()
+    }
+    tree_finger_off()
+    view_forget_claims()
+    view_nothing_down.v = None
+  }
+  let sweep = fn() {
+    let was_losing = view_losing_focus.v
+    view_losing_focus.v = true
+    g().space_held.set(false)
+    if keeps && !g().editor_drag {
+      g().active = 0
+      if !g().dragging && !drags.contains(g().drag_scroll) { g().taken_at = g().press_at }
+    }
+    clear_contacts()
+    if view_app.v is Some(tree) { tree.hold_in_let_go() }
+    if !keeps { view_hold_lost() }
+    view_captures_off(view_moment(), fn(_) { true }, keep_old_press=keeps)
+    clear_tree_transients()
+    clear_contacts()
+    view_losing_focus.v = was_losing
+  }
+  match view_app.v {
+    Some(tree) => tree.with_hold_guard(2, 0.0, 0.0, sweep)
+    Option::None => sweep()
+  }
 }
 
 ///|
@@ -14772,63 +14881,13 @@ fn window_loses_focus(wid : Int, s : Int, prev_app : Int) -> Bool {
 /// modifier, contacts, active holds/claims, old-view captures, secondary/middle buttons, wheel sweeps, and pinches;
 /// the window in front and unrelated shown non-front panels keep their own.
 fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
-  let lose = fn(wid : Int) {
-    let cur = window_focus_bits(wid, s)
-    let should_lose = window_loses_focus(wid, s, prev_app)
-    view_last_win_state.v = cur
-    guard should_lose else { return }
-    let lose_now = fn() {
-      let was_losing = view_losing_focus.v
-      view_losing_focus.v = true
-      g().space_held.set(false)
-      window_contacts_lost()
-      tree_fields_contacts_lost()
-      tree_finger_off()
-      view_forget_claims()
-      view_nothing_down.v = None
-      match view_app.v {
-        Some(tree) => tree.hold_in_let_go()
-        Option::None => ()
-      }
-      view_hold_lost()
-      view_captures_off(view_moment(), fn(_) { true })
-      match view_app.v {
-        Some(tree) => {
-          if view_point.v is Some(_) || tree.points_now() is Some(_) || view_over_words.v {
-            view_point.v = None
-            view_over_words.v = false
-            view_point_tell(tree)
-          }
-          let (x, y) = tree.pointer_said()
-          tree.buttons_off(x, y, view_moment())
-          if tree.wheel_sweep_live() {
-            tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
-          }
-          if tree.pinch_busy() {
-            tree.event(view_moment(), fn() { tree.pinch_lost() })
-          }
-        }
-        Option::None => ()
-      }
-      window_contacts_lost()
-      tree_fields_contacts_lost()
-      tree_finger_off()
-      view_forget_claims()
-      view_nothing_down.v = None
-      view_losing_focus.v = was_losing
-    }
-    match view_app.v {
-      Some(tree) => tree.with_hold_guard(2, 0.0, 0.0, lose_now)
-      Option::None => lose_now()
-    }
-  }
   if windows_beside.is_empty() {
-    lose(0)
+    view_sweep_one_lost(0, s, prev_app, false)
     return
   }
-  as_window(0, fn() { lose(0) })
+  as_window(0, fn() { view_sweep_one_lost(0, s, prev_app, false) })
   // (one closed by what a sweep's end did: let be; one not built yet has no sweep and must wait for its own host frame)
-  for_each_built_beside_window(0, fn(wid) { lose(wid) })
+  for_each_built_beside_window(0, fn(wid) { view_sweep_one_lost(wid, s, prev_app, false) })
 }
 
 ///|
@@ -15338,8 +15397,9 @@ fn view_modals_told() -> Unit {
 /// calling it off would; the rest of each nobody's (no move, no let go of it the old view's, no step of the gesture).
 /// As what may take input changes (view_modals_told), the window leaves the front (app_state_taken), the window's tree
 /// is made anew (set_view_app): one place, whatever let them go. (A run let go of holds nothing of them: view_forget.)
-fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_gone? : (Option[view::NodeId]) -> Bool) -> Unit {
+fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_gone? : (Option[view::NodeId]) -> Bool, keep_old_press? : Bool) -> Unit {
   let back_gone = match back_gone { Some(v) => v, None => gone }
+  let keep_old_press = keep_old_press.unwrap_or(false)
 
   let c = g()
   let mut said = false
@@ -15371,7 +15431,7 @@ fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_go
     _ => ()
   }
   match view_held.v {
-    Some(ViewHeld::Old(part, island)) if gone(island) => {
+    Some(ViewHeld::Old(part, island)) if !keep_old_press && gone(island) => {
       view_held.v = Some(Nowhere)
       c.press_called_off(c.px, c.py, at)
       // (as the host calling it off is taken: the hand's, built again where it went, inputrec.pion's took_input)
@@ -16404,6 +16464,8 @@ fn shape_extent(s : paint::Shape) -> (Double, Double) {
 /// the tree has things as of the event (view_point_tell).
 fn view_point_said(kind : Int, x : Double, y : Double) -> Unit {
   view_point.v = (if kind == 7 || pointing() is Pointing::Finger {
+    None
+  } else if kind >= 1 && kind <= 3 && (window_focus_bits(current_window_id(), app_state.v) & 1) == 0 {
     None
   } else if (kind == 2 || kind == 3) &&
   !window_is_front(current_window_id(), app_state.v) &&
