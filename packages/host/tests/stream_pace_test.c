@@ -589,6 +589,26 @@ static void test_lan_vsync_phase_and_refresh_switch(void) {
          straddle.final_hold_ms, sw.shown, TOTAL, sw.max_hold_ms, sw.final_hold_ms, sw.dropped_collide, sw.dropped_pace);
 }
 
+// (a pacer with nothing to draw goes on as long at any refresh rate, and from the last frame drawn)
+static void test_idle_stop_by_time(void) {
+  const double rates[] = {60.0, 120.0, 144.0, 240.0, 360.0};
+  for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); r++) {
+    double period = 1000.0 / rates[r];
+    double since = 0.0;
+    double now = 1000.0;
+    for (int i = 0; i < 5; i++, now += period) assert(!mb_pace_idle_done(&since, now));
+    since = 0.0; // a frame came
+    double from = now;
+    while (!mb_pace_idle_done(&since, now)) {
+      now += period;
+      assert(now - from < 1000.0);
+    }
+    assert(now - from >= MB_PACE_IDLE_STOP_MS - 1e-6 && now - from <= MB_PACE_IDLE_STOP_MS + period + 1e-6);
+    assert(since == 0.0);
+  }
+  printf("  [PASS] test_idle_stop_by_time\n");
+}
+
 int main(void) {
   test_lan_low_jitter();
   test_wan_jitter_comparison();
@@ -598,6 +618,7 @@ int main(void) {
   test_lan_zero_hold_floor();
   test_lan_boundary_jitter_trace();
   test_lan_vsync_phase_and_refresh_switch();
+  test_idle_stop_by_time();
   printf("ALL stream_pace TESTS PASSED\n");
   return 0;
 }
