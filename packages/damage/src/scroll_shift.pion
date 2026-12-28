@@ -828,17 +828,56 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
   true
 }
 
-// A snapped step can lose precision at large Float32 offsets. Bound the
-// error per axis so a deep scroll cannot hide drift on the other axis.
+// Half the IEEE-754 Float32 spacing next to finite `x` toward +inf (`up`) or -inf.
+fn shift_f32_half_ulp(x : Float, up : Bool) -> Double {
+  if x == f0 { return Float::from_bits(1).to_double() * 0.5 }
+  let b = x.reinterpret_as_int()
+  let step = if (b >= 0) == up { b + 1 } else { b - 1 }
+  let nb = Float::from_bits(step).to_double()
+  if nb - nb != 0.0 { return 0.0 }
+  (nb - x.to_double()).abs() * 0.5
+}
+
+// Hard cap on accepted per-step Float32 quantization error (1/128 px, half of
+// one 64th-pixel host quantization step in `shift_q64`).
+let shift_delta_px_cap : Double = 0.0078125
+
+// Cold path: exact IEEE-754 Float32 round-to-nearest interval check for a
+// non-zero sub-cap error at a non-binary scale. `factor` is 1.0 for a single
+// rounded offset and 2.0 when `old_off`/`new_off` are composed leaf coordinates
+// built as `c + offset.to_float()`.
+fn shift_delta_fits_ulp(old_off : Float, new_off : Float, scale : Double, diff_px : Double, error : Double, factor : Double) -> Bool {
+  if (old_off - old_off) + (new_off - new_off) != f0 {
+    return false
+  }
+  let raw_px = (if diff_px >= 0.0 {
+    shift_f32_half_ulp(old_off, true) + shift_f32_half_ulp(new_off, false)
+  } else {
+    shift_f32_half_ulp(old_off, false) + shift_f32_half_ulp(new_off, true)
+  }) * scale
+  let max_px = raw_px * factor
+  error <= max_px + 1.0e-9
+}
+
+// A snapped whole-pixel step can lose precision at large Float32 offsets.
+// Accept a non-binary-scale step iff `old_off` and `new_off` lie within their
+// IEEE-754 Float32 round-to-nearest intervals of a move by `pixels / scale`
+// and stay below `shift_delta_px_cap`. This single-step allowance relies on
+// upstream snapping to the physical pixel grid.
 fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool) -> Bool {
-  let error = (delta * scale - pixels).abs()
+  let diff_px = delta * scale - pixels
+  let error = diff_px.abs()
   let error_f32 = (delta.to_float().to_double() * scale - pixels).abs()
   if exact_scale {
-    return error < 1.0e-7 && error_f32 < 1.0e-6
+    return error < 1.0e-7 && error_f32 < 1.0e-6 && (old_off - old_off) + (new_off - new_off) == f0
   }
-  let mag = dmax(old_off.to_double().abs(), new_off.to_double().abs())
-  let tolerance = dmin(1.0e-3, dmax(5.0e-5, 4.0 * mag * 1.1920928955078125e-7 * scale))
-  error < tolerance && error_f32 < tolerance
+  if !(error < shift_delta_px_cap && error_f32 < shift_delta_px_cap) {
+    return false
+  }
+  if error == 0.0 && error_f32 == 0.0 {
+    return (old_off - old_off) + (new_off - new_off) == f0
+  }
+  shift_delta_fits_ulp(old_off, new_off, scale, diff_px, error, 1.0)
 }
 
 // Match the host's Float32 addition, including the rounding of every

@@ -1,0 +1,38 @@
+// Beside list_row_shift_test.pion, whose helpers it uses. That file's scene "a list scrolled as a row of it changed
+// shifts, that row drawn again" at the scales a phone has: it runs at 2x alone, where the check of fractional scales
+// is never asked.
+
+test "list rows: at 3x a list scrolled one pixel as a row of it changed draws that row alone" {
+  // (sixteen rows 52 apart, the list a hundred points down: the row at 104 is 3.67 points under the window's top)
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 16), h=44.0)
+  let n = lr_list(d, 100, lr_at(lr_ids(10, 16), gap=52.0))
+  let _ = lr_next(d, lr_frame([(100, n, 0.0, -301.0 / 3.0, 0.0, 400.0)]), scale=3.0)
+  d.group_set(17, lr_row(44.0, 0.9), 1, moves=lr_moves(1))
+  let parts = lr_next(d, lr_frame([(100, n, 0.0, -302.0 / 3.0, 0.0, 400.0)]), scale=3.0)
+  match d.shift() {
+    Some(s) => debug_assert(s.dx_px == 0 && s.dy_px == -1, "up a pixel")
+    None => debug_assert(false, "a shift")
+  }
+  // (the row changed is at 364 - 100.67)
+  debug_assert(lr_holds(parts, 16.0, 263.5, 384.0, 307.0), "the changed row where it is")
+  debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 250.0), "the rows above moved, not drawn")
+}
+
+test "list rows: a list dragged slowly as a row of it changes draws that row alone, at every scale a phone has" {
+  for scale in [3.0, 2.625, 2.75, 3.25, 1.5, 1.25, 2.0] {
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 20), h=44.0)
+    let n = lr_list(d, 100, lr_at(lr_ids(10, 20), gap=52.0))
+    let mut k = (100.0 * scale).round()
+    let _ = lr_next(d, lr_frame([(100, n, 0.0, -k / scale, 0.0, 400.0)]), scale~)
+    for f, step in [1, 2, 2, 3, 3, 4, 3, 2, 2, 1] {
+      k += step.to_double()
+      d.group_set(17, lr_row(44.0, 0.3 + f.to_double() / 100.0), 1, moves=lr_moves(1))
+      let parts = lr_next(d, lr_frame([(100, n, 0.0, -k / scale, 0.0, 400.0)]), scale~)
+      debug_assert(d.shift() is Some(_), "a shift at \{scale}, frame \{f}")
+      // (the row changed, 368 x 44 of a window 400 x 600, and the strip come in at the foot)
+      debug_assert(lr_area(parts) < 0.1 * 400.0 * 600.0, "\{(lr_area(parts) / 2400.0).round()}% of the window drawn again at \{scale}, frame \{f}")
+    }
+  }
+}

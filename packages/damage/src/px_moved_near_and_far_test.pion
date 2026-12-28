@@ -1,0 +1,12 @@
+// The steps a phone at 3x asks of px_moved, as a list or a page moved by whole pixels gave them.
+test "unit_move: at 3x a whole-pixel step is told both near the window's top and far up a tall page, a drift at neither" {
+  // (a row 3.67 points down the screen of a list a hundred up: its place is their sum, off by the list's rounding)
+  debug_assert(px_moved(Float::from_double(3.6666641235351562), Float::from_double(3.3333358764648438), 3.0, false) == -1, "a row near the window's top")
+  // (a place summed before it came here: off by more than its own rounding)
+  debug_assert(px_moved(Float::from_double(-9.333332061767578), Float::from_double(12.666664123535156), 3.0, false) == 66, "a place summed before")
+  // (a page far taller than the window, its own top twelve thousand points up)
+  debug_assert(px_moved(Float::from_double(-11944.3330078125), Float::from_double(-11944.6669921875), 3.0, false) == -1, "a tall page's own place")
+  // (0.999 and 0.99 of a pixel)
+  debug_assert(px_moved(Float::from_double(100.0), Float::from_double(99.667), 3.0, false) == px_apart, "part of a pixel, near")
+  debug_assert(px_moved(Float::from_double(-12000.0), Float::from_double(-12000.33), 3.0, false) == px_apart, "part of a pixel, far")
+}
