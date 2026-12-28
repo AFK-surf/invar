@@ -159,7 +159,7 @@ struct StreamPace {
   PacedFrame paced[MB_PACE_QUEUE_CAP];
   int npaced;
   int pace_drawn_this_tick;
-  int pace_idle_ticks;
+  double pace_idle_since_ms; // mb_pace_idle_done's
 };
 
 // A stream's decoder (its config's, started anew with each and as it fails; the stream's work's alone): the system's
@@ -908,7 +908,7 @@ static void pace_drop_unrouted(Stream *s, double now) {
     if (p->npaced == 0) {
       pace_stop(s);
       p->pace_drawn_this_tick = 0;
-      p->pace_idle_ticks = 0;
+      p->pace_idle_since_ms = 0.0;
       mb_pace_reset(&p->pace);
     }
   }
@@ -963,9 +963,8 @@ static void pace_tick(void *arg) {
     if (pace_present_item(s, &head, now)) drew = 1;
   }
   if (drew || p->npaced > 0 || s->chain_owed) {
-    p->pace_idle_ticks = 0;
-  } else if (++p->pace_idle_ticks >= MB_PACE_IDLE_STOP_TICKS) {
-    p->pace_idle_ticks = 0;
+    p->pace_idle_since_ms = 0.0;
+  } else if (mb_pace_idle_done(&p->pace_idle_since_ms, now)) {
     pace_stop(s);
   }
 }
@@ -1028,7 +1027,7 @@ static void pace_clear(Stream *s, int ack_remaining) {
   }
   p->npaced = 0;
   p->pace_drawn_this_tick = 0;
-  p->pace_idle_ticks = 0;
+  p->pace_idle_since_ms = 0.0;
   mb_pace_reset(&p->pace);
 }
 
@@ -1082,7 +1081,7 @@ static void direct_shown(void *arg) {
     pace_present_item(s, &imm, now);
     return;
   }
-  p->pace_idle_ticks = 0;
+  p->pace_idle_since_ms = 0.0;
   mb_pace_arrival_t obs = mb_pace_observe(&p->pace, f.ts, obs_arrived);
 
   while (p->npaced >= MB_PACE_QUEUE_CAP) {
