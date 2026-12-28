@@ -189,26 +189,56 @@ def used_packages(checkout: Path, subdirs: set) -> set | None:
     return used
 
 
+# Sparse checkouts whose needed packages were found by hand and built offline without the rest: revision -> the subdirs
+# the lockfiles take from it, and the other directories of `packages/` those need. Native code can reach a directory in
+# more ways than a scan can follow, so a revision or a set of subdirs that is not here is kept whole: after a dependency
+# moves, trim a CAS by hand, run `pionc fetch --offline` and the tests that link native code, then add it.
+SPARSE_PACKAGES = {
+    # pion-packages
+    "c0d083591233b644110a32d47e8d51d6008a9580": (
+        {"flate", "jpeg", "ordered_collections", "png", "updater", "utf16", "webp"},
+        {"base64", "crypto", "crypto_accel", "mlkem768", "mlkem_core", "semver", "sha3"},
+    ),
+    # pion-native
+    "32746900bf6373f126624b92f2165c15ee47a1c4": ({"gpu"}, set()),
+}
+
+
+def used_sparse_packages(checkout: Path, subdirs: set) -> set | None:
+    """The directories of `packages/` a sparse checkout is there for, or None when that is not known."""
+    locked, others = SPARSE_PACKAGES.get(checkout.name, (set(), set()))
+    if not locked or subdirs != {f"packages/{name}" for name in locked}:
+        return None
+    # (a manifest is only there because pionc fetched it)
+    return locked | others | {path.parent.name for path in checkout.glob("packages/*/pion.toml")}
+
+
 def prune_checkouts(cas_dir: Path, locks: list) -> int:
-    """Drop from each full git checkout the packages that no lockfile needs, whole; returns the files removed.
+    """Drop from each git checkout, full or sparse, the packages no lockfile needs, whole; returns the files removed.
 
     A dependency pionc cannot check out sparsely brings all of its repository: 9,000 of the 10,400 files of the macOS
-    CAS, which every save packs and every restore unpacks. pionc checks out again what a restored checkout lacks: it
-    looks for the package's pion.toml, so that goes first.
+    CAS, which every save packs and every restore unpacks. A sparse one brings, next to native code, every file of the
+    repository but Pion's (5,300 files, 74 MB): dropped where SPARSE_PACKAGES says what is needed. pionc checks out again
+    what a restored checkout lacks: it looks for the package's pion.toml, so that goes first.
     """
     removed = 0
     subdirs = lock_subdirs(locks)
-    for checkout in sorted((cas_dir / "git" / "checkouts").glob("*")):
+    for checkout in sorted(path for kind in ("checkouts", "sparse") for path in (cas_dir / "git" / kind).glob("*")):
+        sparse = checkout.parent.name == "sparse"
         if checkout.is_symlink() or not checkout.is_dir() or checkout.name not in subdirs:
             continue
-        used = used_packages(checkout, subdirs[checkout.name])
+        if sparse and not (checkout / "packages").is_dir():
+            continue
+        used = (used_sparse_packages if sparse else used_packages)(checkout, subdirs[checkout.name])
         if used is None:
             continue
         for package in sorted((checkout / "packages").iterdir()):
-            if package.name in used or package.is_symlink() or not (package / "pion.toml").is_file():
+            if package.name in used or package.is_symlink() or not package.is_dir():
+                continue
+            if not sparse and not (package / "pion.toml").is_file():
                 continue
             files = sum(len(names) for _, _, names in os.walk(package))
-            (package / "pion.toml").unlink()
+            (package / "pion.toml").unlink(missing_ok=True)
             shutil.rmtree(package, ignore_errors=True)
             removed += files
     return removed
