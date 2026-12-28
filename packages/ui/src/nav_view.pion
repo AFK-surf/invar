@@ -879,8 +879,8 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
     build,
     backs,
     stay=fn() { nav.top_stay_now() },
-    on_lost=fn() {
-      if nav.mode == 3 && nav.drag_stay == nav.top_stay_now() && !signals::untracked(fn() { backs(false) }) {
+    on_abort=fn(s0) {
+      if nav.mode == 3 && nav.drag_stay == s0 {
         nav.cancel_finger()
       }
     },
@@ -901,11 +901,17 @@ enum EdgeTarget {
 }
 
 ///|
-fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_lost? : () -> Unit, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
+fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_abort? : ((Int, Int)) -> Unit, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
   let stay = match stay { Some(f) => f; Option::None => fn() { (0, 0) } }
   // (each step to the stack as one of the old frame's (Ctx::back_gesture's kinds), x from the page's left, as wide as it
   // is laid out)
   let size = nav_view_laid_size_fn(m)
+  let abort_drag = fn(s0 : (Int, Int)) {
+    match on_abort {
+      Some(f) => f(s0)
+      Option::None => on_gesture(3, 0.0, signals::untracked(size).0, m.cause_at(), -1.0)
+    }
+  }
   let step = fn(s : view::BackStep) {
     let w = signals::untracked(size).0
     let p = back_progress.v
@@ -917,11 +923,22 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       view::BackStep::Back => on_gesture(4, 0.0, w, m.cause_at(), p)
     }
   }
+  let back_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let back_node_for = fn(leaving : Bool) {
     fn(b : view::View) {
+      let b_id = b.id()
+      if !leaving {
+        back_id.v = Some(b_id)
+      }
       b
       .over(true)
-      .follows_back(step, stay=fn() {
+      .follows_back(fn(s) {
+        if !leaving && s is view::BackStep::Began(_, _) {
+          let stay0 = stay()
+          back_held_set_abort(b_id, fn() { abort_drag(stay0) })
+        }
+        step(s)
+      }, stay=fn() {
         if backs(leaving) {
           Some(stay())
         } else {
@@ -930,19 +947,14 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       })
       |> ignore
       if !leaving {
-        match on_lost {
-          Some(lost) => {
-            let id = b.id()
-            nav_drag_cancels.put(id, lost)
-            b.owns(fn() {
-              nav_drag_cancels.remove(id)
-              if !m.tree.gone {
-                lost()
-              }
-            }) |> ignore
+        b.owns(fn() {
+          if back_id.v == Some(b_id) {
+            back_id.v = Option::None
           }
-          Option::None => ()
-        }
+          if !m.tree.gone {
+            g().back_gesture_drop_owner(b_id)
+          }
+        }) |> ignore
       }
     }
   }
@@ -968,12 +980,8 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
   let down_scale = signals::ref_new(1.0)
   let from_down = fn(d : view::Drag) { (d.wx - down_left.v) / down_scale.v }
   let swiped = signals::ref_new(false)
-  let other : signals::Ref[Option[(view::NodeId, Double)]] = signals::ref_new(None)
-  let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) {
-    if !m.tree.back_step(id, step, at) {
-      nav_back_cancel_if_ineligible(id)
-    }
-  }
+  let drag_gen = signals::ref_new(0)
+  let drag_other = signals::ref_new(false)
   // (whose the swipe was to be as it went down, another's or the page's own stay: once that identity changes it is
   // nobody's, both before claiming and after the losing widget's Off callback runs)
   let whose : signals::Ref[Option[EdgeTarget]] = signals::ref_new(None)
@@ -984,6 +992,12 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       _ => false
     }
   }
+  let m_id = m.id()
+  m.owns(fn() {
+    if !m.tree.gone {
+      g().back_gesture_drop_owner(m_id)
+    }
+  }) |> ignore
   m
   .claims(fn(dx, dy) {
     swiped.v = dx > 6.0 && dx.abs() > dy.abs() && its_still()
@@ -1015,79 +1029,109 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
           // (re-verify after the losing widget's Off callback ran with the same pressed-time identity token)
           match (whose.v, target_now()) {
             (Some(EdgeTarget::Other(tok)), Some(EdgeTarget::Other(now))) if tok == now => {
-              let left = match m.tree.drawn_of(tok.id) { Some(o) => o.x; Option::None => 0.0 }
-              if m.tree.back_step(tok.id, view::BackStep::Began(down_wx.v - left, d.at), d.at, expect=tok) {
-                if m.tree.back_step(tok.id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
-                  other.v = Some((tok.id, left))
-                } else {
-                  nav_back_cancel_if_ineligible(tok.id)
-                  swiped.v = false
-                  other.v = None
-                }
+              let gen = g().back_gesture(0, down_wx.v, d.at, swipe=true, expect_whose=EdgeWhose::Node(tok))
+              if gen > 0 && g().back_gesture(1, d.wx, d.at, lease=gen) != 0 {
+                drag_gen.v = gen
+                drag_other.v = true
               } else {
                 swiped.v = false
-                other.v = None
+                drag_gen.v = 0
+                drag_other.v = false
               }
             }
             (Some(EdgeTarget::Own(s0)), Some(EdgeTarget::Own(s1))) if s0 == s1 => {
-              other.v = None
-              on_gesture(0, down_x.v, w, d.at, -1.0)
-              on_gesture(1, from_down(d), w, d.at, -1.0)
+              let owner_id = back_id.v.unwrap_or(m_id)
+              let gen = g().back_gesture_claim_raw(
+                owner_id,
+                fn(_at) { abort_drag(s0) },
+                Some(fn(at) {
+                  if stay() == s0 && signals::untracked(fn() { backs(false) }) {
+                    on_gesture(5, 0.0, signals::untracked(size).0, at, -1.0)
+                  } else {
+                    abort_drag(s0)
+                  }
+                }),
+                d.at,
+              )
+              if gen > 0 {
+                if stay() == s0 && signals::untracked(fn() { backs(false) }) {
+                  drag_gen.v = gen
+                  drag_other.v = false
+                  on_gesture(0, down_x.v, w, d.at, -1.0)
+                  on_gesture(1, from_down(d), w, d.at, -1.0)
+                } else {
+                  g().back_gesture_release_lease(gen, true, d.at) |> ignore
+                  swiped.v = false
+                  drag_gen.v = 0
+                  drag_other.v = false
+                }
+              } else {
+                swiped.v = false
+                drag_gen.v = 0
+                drag_other.v = false
+              }
             }
             _ => {
               swiped.v = false
-              other.v = None
+              drag_gen.v = 0
+              drag_other.v = false
             }
           }
         }
         view::DragIs::Moved =>
-        match other.v {
-          Some((id, left)) =>
-          if !m.tree.back_step(id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
-            nav_back_cancel_if_ineligible(id)
+        if drag_other.v {
+          if drag_gen.v == 0 || g().back_gesture(1, d.wx, d.at, lease=drag_gen.v) == 0 {
             swiped.v = false
-            other.v = None
+            drag_gen.v = 0
+            drag_other.v = false
           }
-          Option::None =>
-          if whose.v == Some(EdgeTarget::Own(stay())) && signals::untracked(fn() { backs(false) }) {
+        } else {
+          let gen = drag_gen.v
+          if gen == 0 || gen != g().back_held_gen {
+            swiped.v = false
+            drag_gen.v = 0
+          } else if whose.v == Some(EdgeTarget::Own(stay())) && signals::untracked(fn() { backs(false) }) {
             on_gesture(1, from_down(d), w, d.at, -1.0)
           } else {
-            match on_lost {
-              Some(lost) => lost()
-              Option::None =>
-              if whose.v == Some(EdgeTarget::Own(stay())) {
-                on_gesture(3, from_down(d), w, d.at, -1.0)
-              }
-            }
+            drag_gen.v = 0
             swiped.v = false
+            g().back_gesture_release_lease(gen, true, d.at) |> ignore
           }
         }
         view::DragIs::Up => {
-          match other.v {
-            Some((id, left)) => to_other(id, view::BackStep::LetGo(d.wx - left, d.at), d.at)
-            Option::None =>
+          let gen = drag_gen.v
+          let was_other = drag_other.v
+          drag_gen.v = 0
+          drag_other.v = false
+          swiped.v = false
+          if was_other {
+            if gen > 0 {
+              g().back_gesture(2, d.wx, d.at, lease=gen) |> ignore
+            }
+          } else if gen > 0 && g().back_gesture_release_lease(gen, false, d.at) {
             if whose.v == Some(EdgeTarget::Own(stay())) && signals::untracked(fn() { backs(false) }) {
               on_gesture(2, from_down(d), w, d.at, -1.0)
             } else {
-              match on_lost {
-                Some(lost) => lost()
-                Option::None =>
-                if whose.v == Some(EdgeTarget::Own(stay())) {
-                  on_gesture(3, from_down(d), w, d.at, -1.0)
-                }
+              match whose.v {
+                Some(EdgeTarget::Own(s0)) => abort_drag(s0)
+                _ => ()
               }
             }
           }
-          swiped.v = false
-          other.v = None
         }
         view::DragIs::Off => {
-          match other.v {
-            Some((id, _)) => to_other(id, view::BackStep::CalledOff, d.at)
-            Option::None => on_gesture(3, from_down(d), w, d.at, -1.0)
-          }
+          let gen = drag_gen.v
+          let was_other = drag_other.v
+          drag_gen.v = 0
+          drag_other.v = false
           swiped.v = false
-          other.v = None
+          if gen > 0 {
+            if was_other {
+              g().back_gesture(3, d.wx, d.at, lease=gen) |> ignore
+            } else {
+              g().back_gesture_release_lease(gen, true, d.at) |> ignore
+            }
+          }
         }
       }
     }

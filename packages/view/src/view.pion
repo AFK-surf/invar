@@ -675,7 +675,7 @@ pub struct Tree {
   bar_cols : Array[(Int, Int)]
   drawn_marks : Array[DrawnMark]
   mut bars_due : Bool
-  mut backing : Option[(NodeId, Int, Option[BackToken])]
+  mut backing : Option[(NodeId, Int, BackToken, Bool)]
   mut forwarding : Option[(NodeId, Int)]
   mut focused : Option[NodeId]
   focus_within_chain : Array[NodeId]
@@ -10831,7 +10831,7 @@ fn Tree::modals_now(self : Tree) -> Unit {
     match self.backing {
       // (one the topmost modal layer over it lets go on: View::held_back_goes_on)
       // (one the topmost modal layer over it lets go on: View::held_back_goes_on)
-      Some((b, _, _)) if !self.allows(b) && !(self.modal_top_lets_back() && self.presses_here(b)) => self.back_lost_in(0)
+      Some((b, _, _, _)) if !self.allows(b) && !(self.modal_top_lets_back() && self.presses_here(b)) => self.back_lost_in(0)
       _ => ()
     }
     match self.forwarding {
@@ -14859,7 +14859,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if !tree_buttons_auxs.v.is_empty() { self.buttons_clear_at(at) }
   // (a back gesture it held: let go of with it, nothing more told it)
   match self.backing {
-    Some((b, _, _)) if b.at == at && b.gen == gen => self.backing = Option::None
+    Some((b, _, _, _)) if b.at == at && b.gen == gen => self.backing = Option::None
     _ => ()
   }
   match self.forwarding {
@@ -14975,7 +14975,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if !self.backs.is_empty() || !self.forwards.is_empty() || !self.modals.is_empty() { self.remove_navigation_at(at, n) }
   if n.life.meta != 0L || (n.interact.motion.motion_flags & motion_owned) != 0 || n.interact.input.extra_owned() { self.release_node_bindings(n) }
   match self.backing {
-    Some((b, _, _)) if b.at == at && b.gen == gen => self.backing = Option::None
+    Some((b, _, _, _)) if b.at == at && b.gen == gen => self.backing = Option::None
     _ => ()
   }
   match self.forwarding {

@@ -1453,3 +1453,200 @@ test "nav_stack: entries_ver guards animated popping, mid-swipe outer mutations,
     halt::saying(bad.join(" / "))
   }
 }
+
+///|
+test "nav: wheel and host back gestures never pop a new visit installed in nav_stack" {
+  let bad : Array[String] = []
+  let routes_of = fn(n : NavController[String]) -> String {
+    let rs : Array[String] = []
+    for e in n.entries() {
+      rs.push(e.route)
+    }
+    rs.join("")
+  }
+  for begin in ["wheel0", "wheel1", "host", "finger"] {
+    for update in ["none", "replace", "samekey", "push", "pop", "batch"] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      n.push("c", "c")
+      let t = ui::Tester::tree(fn(root : view::View) {
+        nav_stack(root, n, fn(m, p) { m.ground(0xF9F8F3FFL).words(p.route) |> ignore }) |> ignore
+      }, platform=if begin == "host" { 2 } else { 4 }, w=390.0, h=520.0)
+      t.run_for(900.0)
+      match begin {
+        "host" => {
+          t.back_gesture_step(0, 5.0, 0.0, 0)
+          t.back_gesture_step(1, 245.0, 0.65, 0)
+        }
+        "finger" => {
+          t.touch(0, 5.0, 400.0)
+          t.advance(12.0)
+          t.touch(1, 245.0, 400.0)
+        }
+        _ => t.wheel_phase(60.0, 90.0, 0.0, if begin == "wheel0" { 0 } else { 1 }, dx=-45.0)
+      }
+      t.advance(12.0)
+      match update {
+        "replace" => n.replace("d", "d")
+        "samekey" => n.replace("c", "d")
+        "push" => n.push("d", "d")
+        "pop" => n.pop() |> ignore
+        "batch" => {
+          n.push("d", "d")
+          n.pop() |> ignore
+        }
+        _ => ()
+      }
+      let saved = routes_of(n)
+      match begin {
+        "host" => t.back_gesture_step(2, 245.0, 1.0, 0)
+        "finger" => t.touch(2, 245.0, 400.0)
+        "wheel1" => t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+        _ => ()
+      }
+      t.run_for(1200.0)
+      let goal = if update == "none" { "ab" } else { saved }
+      let got = routes_of(n)
+      if got != goal || n.is_transitioning() {
+        bad.push("\{begin} \{update} \{saved}->\{got}/\{goal}")
+      }
+      t.dispose()
+    }
+  }
+  if !bad.is_empty() {
+    halt::saying(bad.join(" | "))
+  }
+}
+
+///|
+test "nav: concurrent edge swipe, wheel, and host back share one gesture slot and never double-pop" {
+  let bad : Array[String] = []
+  let routes_of = fn(n : NavController[String]) -> String {
+    let rs : Array[String] = []
+    for e in n.entries() {
+      rs.push(e.route)
+    }
+    rs.join("")
+  }
+  for style in ["own", "forwarded"] {
+    for input in ["finger", "wheel", "wheelThenFinger", "fingerThenWheel", "thenCancel", "thenHost", "hostCancel"] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      n.push("c", "c")
+      let inner = ui::Nav::new("x")
+      let t = ui::Tester::tree(fn(root : view::View) {
+        nav_stack(root, n, edge_swipe_back=style == "own", fn(m, p) { m.ground(0xF9F8F3FFL).words(p.route) |> ignore }) |> ignore
+        if style == "forwarded" {
+          root.box(fn(s) {
+            s.over(true).fill() |> ignore
+            ui::nav_view(s, inner, fn(_, _) { () }, made=fn(_) {
+              Some(("child", fn(v, _, _, _, _) { v.box(fn(w) { w.fill() |> ignore }) |> ignore }))
+            })
+            |> ignore
+          })
+          |> ignore
+        }
+      }, platform=4, w=390.0, h=520.0)
+      t.run_for(900.0)
+      let wheel = fn() { t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0) }
+      let lift = fn() { t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0) }
+      if input == "wheelThenFinger" || input == "wheel" {
+        wheel()
+        t.advance(10.0)
+      }
+      if input != "wheel" {
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 120.0] {
+          t.advance(10.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+      }
+      if input == "fingerThenWheel" || input == "thenCancel" {
+        wheel()
+      }
+      if input == "thenHost" || input == "hostCancel" {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+      }
+      t.advance(10.0)
+      if input != "wheel" {
+        t.touch(1, 245.0, 400.0)
+        t.touch(2, 245.0, 400.0)
+      }
+      let mid = routes_of(n)
+      match input {
+        "thenCancel" => t.wheel_phase(60.0, 90.0, 0.0, 4, dx=0.0)
+        "hostCancel" => t.back_gesture_step(3, 0.0, 0.0, 0)
+        "thenHost" => t.back_gesture_step(2, 245.0, 1.0, 0)
+        "finger" => ()
+        _ => lift()
+      }
+      t.run_for(1200.0)
+      let old_wins = input == "wheelThenFinger" || input == "finger"
+      let goal = if input == "thenCancel" || input == "hostCancel" { "abc" } else { "ab" }
+      let got = routes_of(n)
+      let want_mid = if old_wins { "ab" } else { "abc" }
+      if got != goal || mid != want_mid || n.is_transitioning() {
+        bad.push("\{style} \{input} up=\{mid}/\{want_mid} end=\{got}/\{goal}")
+      }
+      t.dispose()
+    }
+  }
+  // Unmounting a dragged nav_stack releases its back-gesture lease cleanly.
+  let n = NavController::new("a", "a")
+  n.push("b", "b")
+  let active = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { active.get() }, fn(s) {
+      s.fill() |> ignore
+      nav_stack(s, n, fn(m, p) { m.ground(0xF9F8F3FFL).words(p.route) |> ignore }) |> ignore
+    }, at_once=true)
+  }, platform=4, w=390.0, h=520.0)
+  t.run_for(900.0)
+  t.touch(0, 5.0, 400.0)
+  t.advance(12.0)
+  t.touch(1, 150.0, 400.0)
+  active.set(false)
+  t.frame()
+  active.set(true)
+  t.frame()
+  t.touch(2, 245.0, 400.0)
+  t.run_for(900.0)
+  if routes_of(n) != "ab" || n.is_transitioning() {
+    bad.push("detach routes=\{routes_of(n)} trans=\{n.is_transitioning()}")
+  }
+  t.dispose()
+  // If claiming the shared slot triggers a prior gesture's CalledOff that mutates the stack, Down aborts cleanly.
+  let n2 = NavController::new("a", "a")
+  n2.push("b", "b")
+  let mutated = signals::ref_new(false)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, n2, fn(m, p) { m.ground(0xF9F8F3FFL).words(p.route) |> ignore }) |> ignore
+    root.box(fn(s) {
+      s.over(true).follows_back(fn(step) {
+        if step is view::BackStep::CalledOff && !mutated.v {
+          mutated.v = true
+          n2.push("c", "c")
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, platform=4, w=390.0, h=520.0)
+  t2.run_for(900.0)
+  t2.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+  t2.advance(10.0)
+  t2.touch(0, 5.0, 400.0)
+  t2.advance(10.0)
+  t2.touch(1, 150.0, 400.0)
+  t2.advance(10.0)
+  t2.touch(2, 245.0, 400.0)
+  t2.run_for(900.0)
+  if !mutated.v || routes_of(n2) != "abc" || n2.is_transitioning() {
+    bad.push("claim-mutate mutated=\{mutated.v} routes=\{routes_of(n2)} trans=\{n2.is_transitioning()}")
+  }
+  t2.dispose()
+  if !bad.is_empty() {
+    halt::saying(bad.join(" | "))
+  }
+}

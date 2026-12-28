@@ -51,6 +51,7 @@ struct WheelBack {
   mut last_kind : Int
   mut back_count : Int
   mut back_gen : Int
+  mut seq : Int
   mut peak_v : Double
   win_dx : FixedArray[Double]
   win_dt : FixedArray[Double]
@@ -70,6 +71,7 @@ fn wheel_back_fresh() -> WheelBack {
     last_kind: 0,
     back_count: 0,
     back_gen: 0,
+    seq: 0,
     peak_v: 0.0,
     win_dx: FixedArray::make(3, 0.0),
     win_dt: FixedArray::make(3, 0.0),
@@ -85,19 +87,22 @@ fn wheel_back_cancel() -> Unit {
   let s = wheel_back.v
   (s.let_go)()
   s.let_go = fn() { }
-  if s.sweep == WheelSweep::Back {
-    let gen = s.back_gen
-    s.back_gen = 0
-    if gen > 0 {
-      g().back_gesture(3, s.x0 + s.across, view_moment(), lease=gen) |> ignore
-    }
-  } else if s.sweep == .Forward {
-    g().forward_gesture(3, s.x0 + s.across, view_moment()) |> ignore
-  }
+  let prev_sweep = s.sweep
+  let gen = s.back_gen
+  let end_x = s.x0 + s.across
+  s.seq = s.seq + 1
   s.sweep = .Still
+  s.back_gen = 0
   s.across = 0.0
   s.win_n = 0
   s.win_at = 0
+  if prev_sweep == WheelSweep::Back {
+    if gen > 0 {
+      g().back_gesture(3, end_x, view_moment(), lease=gen) |> ignore
+    }
+  } else if prev_sweep == .Forward {
+    g().forward_gesture(3, end_x, view_moment()) |> ignore
+  }
 }
 
 ///|
@@ -120,57 +125,76 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
   // once they are set down (kind 5): what comes now begins another; a swipe not let go by then, its tree gone
   // meanwhile, let go now)
   if t - s.last >= wheel_back_still_ms || (kind == 1 && (s.last_kind == 3 || s.last_kind == 2)) || kind == 5 {
-    if s.sweep == WheelSweep::Back {
-      (s.let_go)()
-      s.let_go = fn() { }
-      let gen = s.back_gen
-      s.back_gen = 0
-      if gen > 0 {
-        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
-      }
-    } else if s.sweep == .Forward {
-      (s.let_go)()
-      c.forward_gesture(2, s.x0 + s.across, t) |> ignore
-    }
+    let prev_sweep = s.sweep
+    let gen = s.back_gen
+    let end_x = s.x0 + s.across
+    (s.let_go)()
+    s.let_go = fn() { }
+    s.seq = s.seq + 1
+    let my_seq = s.seq
     s.sweep = .Still
+    s.back_gen = 0
+    if prev_sweep == WheelSweep::Back {
+      if gen > 0 {
+        c.back_gesture(2, end_x, t, lease=gen) |> ignore
+      }
+    } else if prev_sweep == .Forward {
+      c.forward_gesture(2, end_x, t) |> ignore
+    }
+    if s.seq != my_seq {
+      return true
+    }
   }
   s.last = t
   s.last_kind = kind
   // (a mouse's notch or a wheel with a key held is never a navigation swipe: cancel one under way and stay Theirs for
   // the rest of this burst so releasing the modifier mid-burst does not restart navigation)
   if kind == 4 || mods != 0 {
-    if s.sweep == WheelSweep::Back || s.sweep == .Forward {
+    let my_seq = if s.sweep == WheelSweep::Back || s.sweep == .Forward {
+      let before = s.seq + 1
       wheel_back_cancel()
+      before
+    } else {
+      s.seq
     }
-    s.sx = 0.0
-    s.sweep = .Theirs
+    if s.seq == my_seq {
+      s.sx = 0.0
+      s.sweep = .Theirs
+    }
     return false
   }
   match s.sweep {
     WheelSweep::Back => {
       (s.let_go)()
       s.let_go = fn() { }
-      if s.back_gen == 0 || s.back_gen != c.back_held_gen {
+      let gen = s.back_gen
+      if gen == 0 || gen != c.back_held_gen {
         s.sweep = .Spent
         s.back_gen = 0
         return true
       }
       s.across = dmax(0.0, s.across - dx)
+      let end_x = s.x0 + s.across
+      let will_end = kind == 3 || kind == 2 || (kind == 0 && wheel_back_fell(s, dx, t - prev_last))
       wheel_back_said(x, y, dx, dy, phase)
-      c.back_gesture(1, s.x0 + s.across, t, lease=s.back_gen) |> ignore
+      s.seq = s.seq + 1
+      let my_seq = s.seq
+      if will_end {
+        s.sweep = .Spent
+        s.back_gen = 0
+      }
+      c.back_gesture(1, end_x, t, lease=gen) |> ignore
+      if s.seq != my_seq {
+        return true
+      }
       // (its momentum begun, or the fingers lifted (2): let go there, as fast as they went, no wait)
-      if kind == 3 || kind == 2 {
-        let gen = s.back_gen
-        s.sweep = .Spent
-        s.back_gen = 0
-        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
-      } else if kind == 0 && wheel_back_fell(s, dx, t - prev_last) {
-        let gen = s.back_gen
-        s.sweep = .Spent
-        s.back_gen = 0
-        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
-      } else {
+      if will_end {
+        c.back_gesture(2, end_x, t, lease=gen) |> ignore
+      } else if s.back_gen == gen && c.back_held_gen == gen {
         wheel_back_wait(t)
+      } else {
+        s.sweep = .Spent
+        s.back_gen = 0
       }
       true
     }
@@ -247,21 +271,29 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       }
       if -s.sx > wheel_back_slop {
         if c.back_open() {
-          s.x0 = x
-          s.across = -s.sx
+          let x0 = x
+          let across = -s.sx
+          s.x0 = x0
+          s.across = across
           s.back_count = 0
           s.peak_v = 0.0
           s.win_n = 0
           s.win_at = 0
-          let gen = c.back_gesture(0, s.x0, t)
-          if gen > 0 {
+          s.seq = s.seq + 1
+          let my_seq = s.seq
+          s.sweep = .Theirs
+          s.back_gen = 0
+          let gen = c.back_gesture(0, x0, t)
+          if s.seq != my_seq {
+            return true
+          }
+          if gen > 0 && c.back_held_gen == gen {
             s.sweep = WheelSweep::Back
             s.back_gen = gen
-            c.back_gesture(1, s.x0 + s.across, t, lease=gen) |> ignore
-            wheel_back_wait(t)
-          } else {
-            s.sweep = .Theirs
-            s.back_gen = 0
+            c.back_gesture(1, x0 + across, t, lease=gen) |> ignore
+            if s.seq == my_seq && s.back_gen == gen && c.back_held_gen == gen {
+              wheel_back_wait(t)
+            }
           }
         } else {
           s.sweep = .Theirs
@@ -306,18 +338,23 @@ fn wheel_back_wait(t : Double) -> Unit {
   guard view_app.v is Some(tree) else { return }
   let s = wheel_back.v
   let gen = s.back_gen
+  let my_seq = s.seq
   s.let_go = tree
   .root()
   .at_moment(t + wheel_back_still_ms, fn() {
-    if s.sweep == WheelSweep::Back && s.back_gen == gen && gen > 0 {
+    if s.seq == my_seq && s.sweep == WheelSweep::Back && s.back_gen == gen && gen > 0 && g().back_held_gen == gen {
+      let end_x = s.x0 + s.across
+      s.seq = s.seq + 1
       s.sweep = .Still
       s.let_go = fn() { }
       s.back_gen = 0
-      g().back_gesture(2, s.x0 + s.across, t + wheel_back_still_ms, lease=gen) |> ignore
-    } else if s.sweep == .Forward {
+      g().back_gesture(2, end_x, t + wheel_back_still_ms, lease=gen) |> ignore
+    } else if s.seq == my_seq && s.sweep == .Forward {
+      let end_x = s.x0 + s.across
+      s.seq = s.seq + 1
       s.sweep = .Still
       s.let_go = fn() { }
-      g().forward_gesture(2, s.x0 + s.across, t + wheel_back_still_ms) |> ignore
+      g().forward_gesture(2, end_x, t + wheel_back_still_ms) |> ignore
     }
   })
 }

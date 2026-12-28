@@ -3191,7 +3191,9 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
       self.back_held_gen = 0
       self.back_off = false
       let g0 = back_gesture_gen.v
-      (prev.f)(3, rel(prev), prev.w, t, -1.0) |> ignore
+      if !(prev.f)(3, rel(prev), prev.w, t, -1.0) {
+        (prev.on_abort)()
+      }
       if back_gesture_gen.v != g0 {
         self.back_told_host()
         return 0
@@ -3219,6 +3221,7 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
       if ok { 1 } else { 0 }
     }
     (_, Some(h)) => {
+      let gen = self.back_held_gen
       if kind >= 2 {
         self.back_held = Option::None
         self.back_held_gen = 0
@@ -3229,7 +3232,9 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
         self.back_held_gen = 0
         self.back_off = kind < 2
         let g0 = back_gesture_gen.v
-        (h.f)(3, rel(h), h.w, t, -1.0) |> ignore
+        if !(h.f)(3, rel(h), h.w, t, -1.0) {
+          (h.on_abort)()
+        }
         if back_gesture_gen.v == g0 {
           back_progress.v = -1.0
         }
@@ -3243,7 +3248,14 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
       } else {
         (h.f)(kind, rel(h), h.w, t, progress)
       }
-      if kind >= 2 {
+      if !ok {
+        if self.back_held_gen == gen {
+          self.back_held = Option::None
+          self.back_held_gen = 0
+        }
+        (h.on_abort)()
+      }
+      if kind >= 2 || !ok {
         if back_gesture_gen.v == g0 {
           back_progress.v = -1.0
         }
@@ -3252,6 +3264,146 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
       if ok { 1 } else { 0 }
     }
   }
+}
+
+///|
+/// Attach an abort callback onto the currently held back gesture when owned by `owner`.
+fn back_held_set_abort(owner : view::NodeId, on_abort : () -> Unit) -> Unit {
+  match g().back_held {
+    Some(h) if h.owner == Some(owner) => h.on_abort = on_abort
+    _ => ()
+  }
+}
+
+///|
+/// Unconditionally abort and clear the active back gesture if and only if it is owned by the exact node `owner`.
+fn Ctx::back_gesture_drop_owner(self : Ctx, owner : view::NodeId) -> Unit {
+  match self.back_held {
+    Some(h) if h.owner == Some(owner) => {
+      self.back_held = Option::None
+      self.back_held_gen = 0
+      self.back_off = false
+      let g0 = back_gesture_gen.v
+      (h.on_abort)()
+      if back_gesture_gen.v == g0 {
+        back_progress.v = -1.0
+      }
+      self.back_told_host()
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Release a view-claimed back-gesture lease `gen`; when `cancel` is true, also invoke its cancel handler.
+fn Ctx::back_gesture_release_lease(self : Ctx, gen : Int, cancel : Bool, at : Double) -> Bool {
+  if gen <= 0 || self.back_held_gen != gen {
+    return false
+  }
+  let prev = self.back_held
+  self.back_held = Option::None
+  self.back_held_gen = 0
+  self.back_off = false
+  let g0 = back_gesture_gen.v
+  if cancel {
+    match prev {
+      Some(h) => if !(h.f)(3, 0.0, h.w, at, -1.0) { (h.on_abort)() }
+      Option::None => ()
+    }
+  }
+  if back_gesture_gen.v == g0 {
+    back_progress.v = -1.0
+  }
+  self.back_told_host()
+  true
+}
+
+///|
+/// Claim the window's single active back-gesture slot for a view-driven swipe, cancelling any prior active gesture.
+fn Ctx::back_gesture_claim_raw(
+  self : Ctx,
+  owner : view::NodeId,
+  on_cancel : (Double) -> Unit,
+  on_confirm : Option[(Double) -> Unit],
+  at : Double,
+) -> Int {
+  match self.back_held {
+    Some(prev) => {
+      self.back_held = Option::None
+      self.back_held_gen = 0
+      self.back_off = false
+      let g0 = back_gesture_gen.v
+      if !(prev.f)(3, 0.0, prev.w, at, -1.0) {
+        (prev.on_abort)()
+      }
+      if back_gesture_gen.v != g0 {
+        self.back_told_host()
+        return 0
+      }
+      back_progress.v = -1.0
+    }
+    Option::None => ()
+  }
+  back_gesture_gen.v = back_gesture_gen.v + 1
+  let gen = back_gesture_gen.v
+  let w = match view_app.v {
+    Some(tree) => match tree.drawn_of(owner) {
+      Some(d) => d.w
+      Option::None => self.width
+    }
+    Option::None => self.width
+  }
+  self.back_off = false
+  self.back_held = Some(BackHeld::{
+    f: fn(kind, _x, _w, t, _p) {
+      if kind == 3 {
+        on_cancel(t)
+      }
+      true
+    },
+    left: 0.0,
+    w: w,
+    owner: Some(owner),
+    tree: true,
+    token: Option::None,
+    done: fn(_x, t, _p) {
+      match on_confirm {
+        Some(confirm) => confirm(t)
+        Option::None => ()
+      }
+      true
+    },
+    on_abort: fn() { on_cancel(view_moment()) },
+  })
+  self.back_held_gen = gen
+  self.back_told_host()
+  gen
+}
+
+///|
+/// Claim the window's single active interactive back-gesture slot for a view-driven edge swipe (such as `nav_stack`),
+/// cancelling any earlier active back gesture first. Returns a lease stepper `(kind, at) -> Bool` (`1`: check still
+/// owned; `2`: release for completion; `3`: release and cancel) or `None` if preemption re-entrantly started another
+/// gesture.
+pub fn back_gesture_claim(
+  owner : view::NodeId,
+  on_cancel : (Double) -> Unit,
+  on_confirm? : (Double) -> Unit,
+) -> Option[(Int, Double) -> Bool] {
+  let gen = g().back_gesture_claim_raw(owner, on_cancel, on_confirm, view_moment())
+  if gen <= 0 {
+    return Option::None
+  }
+  Some(fn(kind : Int, at : Double) -> Bool {
+    let cur = g()
+    if cur.back_held_gen != gen {
+      return false
+    }
+    if kind == 1 {
+      return true
+    }
+    cur.back_gesture_release_lease(gen, kind == 3, at)
+  })
 }
 
 ///|
@@ -3304,6 +3456,7 @@ pub struct BackHeld {
   priv tree : Bool
   priv token : Option[view::BackToken]
   priv done : (Double, Double, Double) -> Bool
+  priv mut on_abort : () -> Unit
 }
 
 ///|
@@ -3424,21 +3577,22 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
     back_taped(kind, x, progress, edge)
     return
   }
-  // (one with no gesture as a finger swipes an old view's page from its edge: that page goes from where the finger has
-  // it, the rest of the finger's way nobody's)
-  if kind == 2 && c.host_back_gen == 0 && c.edge == 2 && c.edge_gen != 0 && c.edge_gen == c.back_held_gen {
-    c.edge = 0
-    c.edge_gen = 0
-    c.edge_whose = Option::None
-    c.take_press()
+  // Orphan Move (1) or Cancel (3) with no active host-owned gesture: drop without disturbing any wheel/edge gesture.
+  if (kind == 1 || kind == 3) && c.host_back_gen <= 0 {
+    back_taped(kind, x, progress, edge)
+    return
   }
   // (words a finger picked: back lets go of them first, and nothing else, as Android's back puts away a text's pick and
   // its menu, the field being written in keeping the keyboard; a gesture begun so, all of it theirs)
   if (kind == 0 || (kind == 2 && c.host_back_gen == 0 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {
     back_taped(kind, x, progress, edge)
     select_none()
-    c.back_held = Option::None
-    c.back_held_gen = 0
+    if c.back_held_gen > 0 {
+      c.back_gesture_release_lease(c.back_held_gen, true, view_moment()) |> ignore
+    } else {
+      c.back_held = Option::None
+      c.back_held_gen = 0
+    }
     c.back_off = kind == 0
     if kind == 0 {
       c.host_back_gen = -1
@@ -3481,38 +3635,53 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
         c.host_back_gen = -1
       }
     } else {
-      c.back_held = Option::None
-      c.back_held_gen = 0
+      if c.back_held_gen > 0 {
+        c.back_gesture_release_lease(c.back_held_gen, true, t) |> ignore
+      }
       c.back_off = true
       c.host_back_gen = -1
     }
-    1 =>
-    if c.host_back_gen > 0 {
-      c.back_gesture(1, x, t, progress=progress, edge=edge, lease=c.host_back_gen) |> ignore
-    } else if c.host_back_gen == 0 {
-      c.back_gesture(1, x, t, progress=progress, edge=edge) |> ignore
-    }
+    1 => c.back_gesture(1, x, t, progress=progress, edge=edge, lease=c.host_back_gen) |> ignore
     2 => {
       let hgen = c.host_back_gen
       c.host_back_gen = 0
       if hgen > 0 {
         c.back_gesture(4, 0.0, t, edge=edge, lease=hgen) |> ignore
-      } else if c.back_held is Option::None && !c.back_off {
-        if c.back_open() {
-          c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+      } else if c.back_held is Some(h) {
+        match c.back_taker() {
+          Some(top) if top.tree == h.tree && top.owner == h.owner => {
+            if c.edge == 2 && c.edge_gen != 0 && c.edge_gen == c.back_held_gen {
+              c.edge = 0
+              c.edge_gen = 0
+              c.edge_whose = Option::None
+              c.take_press()
+            }
+            c.back_held = Option::None
+            c.back_held_gen = 0
+            c.back_off = false
+            let g0 = back_gesture_gen.v
+            (top.f)(4, -top.left, top.w, t, -1.0) |> ignore
+            if back_gesture_gen.v == g0 {
+              back_progress.v = -1.0
+            }
+            c.back_told_host()
+          }
+          Some(top) => {
+            (top.f)(4, -top.left, top.w, t, -1.0) |> ignore
+            c.back_told_host()
+          }
+          Option::None => ()
         }
-      } else {
+      } else if !c.back_off && c.back_open() {
         c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+      } else {
+        c.back_off = false
       }
     }
     _ => {
       let hgen = c.host_back_gen
       c.host_back_gen = 0
-      if hgen > 0 {
-        c.back_gesture(3, 0.0, t, edge=edge, lease=hgen) |> ignore
-      } else {
-        c.back_gesture(3, 0.0, t, edge=edge) |> ignore
-      }
+      c.back_gesture(3, 0.0, t, edge=edge, lease=hgen) |> ignore
     }
   }
   // (a step on: a frame owed, where the finger has it read by what reads it, as a pointer moved is; one a node of the

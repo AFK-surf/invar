@@ -157,23 +157,9 @@ pub fn Tree::back_taker_token(self : Tree) -> Option[BackToken] {
 /// of the tree walked for them each frame: of two that may take it, the one drawn after the other by where each is
 /// among what holds it from the root (as the walk from the root, later kids first, found it first).
 pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
-  if self.backs.is_empty() || self.nodes.length() == 0 || !self.nodes[0].is_live() {
-    return Option::None
-  }
-  let mut top = -1
-  for at in self.backs {
-    let n = self.nodes[at]
-    if !n.is_live() || (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
-      continue
-    }
-    if top < 0 || self.comes_after(at, top) {
-      top = at
-    }
-  }
-  if top < 0 {
-    Option::None
-  } else {
-    Some(NodeId::{ at: top, gen: self.nodes[top].gen() })
+  match self.back_taker_token() {
+    Some(tok) => Some(tok.id)
+    Option::None => Option::None
   }
 }
 
@@ -197,24 +183,47 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double, e
         if self.pressless_at(id.at) || (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) {
           return
         }
-        match expect {
-          Some(tok) => if self.back_token(id) != Some(tok) { return }
-          Option::None => ()
-        }
         if step is BackStep::Began(_, _) {
-          self.backing = Some((id, said, expect))
-        } else if self.backing is Some((held, version, _)) && held == id && version == said {
-          // (gone back while it follows a gesture: that gesture over with it, the rest of it nobody's)
-          self.backing = Option::None
+          guard back_node_stay(n) is Some(stay) else { return }
+          let tok = BackToken::{ id, said, stay }
+          match expect {
+            Some(want) => if tok != want { return }
+            Option::None => ()
+          }
+          let strict_cancel = expect is Some(_)
+          self.backing = Some((id, said, tok, strict_cancel))
+          took.v = true
+          back_told(n, step)
+          if self.backing == Some((id, said, tok, strict_cancel)) &&
+          (!self.alive_id(id) || self.nodes[id.at].life.extra.back_said != said || back_node_stay(self.nodes[id.at]) != Some(tok.stay)) {
+            self.backing = Option::None
+          }
+          return
+        } else {
+          match expect {
+            Some(want) => if self.back_token(id) != Some(want) { return }
+            Option::None => ()
+          }
+          if self.backing is Some((held, version, _, _)) && held == id && version == said {
+            // (gone back while it follows a gesture: that gesture over with it, the rest of it nobody's)
+            self.backing = Option::None
+          }
+        }
+      }
+      BackStep::CalledOff => {
+        guard self.backing is Some((held, version, tok, strict_cancel)) && held == id && version == said else { return }
+        self.backing = Option::None
+        if strict_cancel && back_node_stay(n) != Some(tok.stay) {
+          return
         }
       }
       _ => {
-        guard self.backing is Some((held, version, captured)) && held == id && version == said else { return }
-        if captured is Some(tok) && back_node_stay(n) != Some(tok.stay) {
+        guard self.backing is Some((held, version, tok, _)) && held == id && version == said else { return }
+        if back_node_stay(n) != Some(tok.stay) {
           self.backing = Option::None
           return
         }
-        if step is BackStep::LetGo(_, _) || step is BackStep::CalledOff {
+        if step is BackStep::LetGo(_, _) {
           self.backing = Option::None
         }
       }
@@ -233,11 +242,11 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double, e
 pub fn Tree::back_done(self : Tree, id : NodeId, at : Double) -> Bool {
   let took = signals::ref_new(false)
   self.event(at, fn() {
-    guard self.backing is Some((held, said, captured)) && held == id else { return }
+    guard self.backing is Some((held, said, tok, _)) && held == id else { return }
     // (let go of first: what it does as it is told finds no gesture held)
     self.backing = Option::None
     guard self.alive_id(id) && self.nodes[id.at].life.extra.back_said == said else { return }
-    if captured is Some(tok) && back_node_stay(self.nodes[id.at]) != Some(tok.stay) { return }
+    if back_node_stay(self.nodes[id.at]) != Some(tok.stay) { return }
     took.v = true
     back_told(self.nodes[id.at], BackStep::Back)
   })
@@ -260,7 +269,7 @@ fn back_told(n : Node, step : BackStep) -> Unit {
 /// it (taking no input from then: leaving, said to take no press, a modal layer over it): what follows it told so once
 /// (CalledOff), the rest of the gesture nobody's.
 fn Tree::back_lost_in(self : Tree, at : Int) -> Unit {
-  guard self.backing is Some((id, said, captured)) else { return }
+  guard self.backing is Some((id, said, tok, strict_cancel)) else { return }
   let mut i = id.at
   let mut under = false
   while i >= 0 && i < self.nodes.length() {
@@ -275,7 +284,7 @@ fn Tree::back_lost_in(self : Tree, at : Int) -> Unit {
   }
   self.backing = Option::None
   if self.alive_id(id) && self.nodes[id.at].life.extra.back_said == said {
-    if captured is Some(tok) && back_node_stay(self.nodes[id.at]) != Some(tok.stay) { return }
+    if strict_cancel && back_node_stay(self.nodes[id.at]) != Some(tok.stay) { return }
     back_told(self.nodes[id.at], BackStep::CalledOff)
   }
 }

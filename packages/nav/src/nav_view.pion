@@ -86,10 +86,18 @@ fn nav_stack_core(
     // The system's back (Android's, a mouse's back button) goes back a page, said only while there is one to go back to:
     // where nothing takes back the host leaves the app. Under the pages, so what takes back in the page on top (a sheet,
     // a search) is asked before it.
+    let back_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
     stack_v.each(
       fn() -> Array[Int] { if core.can_pop() { [0] } else { [] } },
       fn(i : Int) -> Int { i },
       fn(back_v : view::View, _i : signals::Signal[Int]) {
+        let b_id = back_v.id()
+        back_id.v = Some(b_id)
+        back_v.owns(fn() {
+          if back_id.v == Some(b_id) {
+            back_id.v = Option::None
+          }
+        })
         back_v
         .over(true, loc=loc)
         .takes_back(pop_key, stay=fn() {
@@ -108,6 +116,8 @@ fn nav_stack_core(
     if edge_swipe_back {
       let edge_w = core.transition.edge_width
       let drag_slop = core.transition.drag_slop
+      let drag_lease : signals::Ref[Option[(Int, Double) -> Bool]] = signals::ref_new(None)
+      let stack_id = stack_v.id()
       stack_v.claims(
         // (a finger swipes the page it went down on, none that came on top since)
         fn(dx : Double, dy : Double) -> Bool {
@@ -126,10 +136,78 @@ fn nav_stack_core(
       )
       stack_v.on_drag(fn(d : view::Drag) {
         match d.kind {
-          view::DragIs::Down => core.begin_swipe(d.x, d.w, d.at)
-          view::DragIs::Moved => core.update_swipe(d.x, d.w, d.at)
-          view::DragIs::Up => core.end_swipe(d.x, d.w, d.vx(), false, d.at, pop_swipe)
-          view::DragIs::Off => core.end_swipe(d.x, d.w, 0.0, true, d.at, pop_swipe)
+          view::DragIs::Down => {
+            if !core.can_swipe_back() || core.drag_on != core.foreground() {
+              drag_lease.v = Option::None
+              return
+            }
+            let expected_on = core.drag_on
+            let expected_ver = core.entries_ver.untracked()
+            match ui::back_gesture_claim(
+              back_id.v.unwrap_or(stack_id),
+              fn(at) {
+                core.back_lease_release = nav_noop
+                drag_lease.v = Option::None
+                if core.drag_active && core.mode == NavMode::Dragging && core.drag_on == expected_on {
+                  core.end_swipe(core.drag_last_x, core.last_width, 0.0, true, at, pop_swipe)
+                }
+              },
+              on_confirm=fn(_at) {
+                core.back_lease_release = nav_noop
+                drag_lease.v = Option::None
+                if core.drag_active &&
+                core.mode == NavMode::Dragging &&
+                core.can_swipe_back() &&
+                core.drag_on == expected_on &&
+                core.foreground() == expected_on &&
+                core.entries_ver.untracked() == expected_ver {
+                  pop_key()
+                }
+              },
+            ) {
+              Some(step) =>
+              if core.can_swipe_back() &&
+              core.drag_on == expected_on &&
+              core.foreground() == expected_on &&
+              core.entries_ver.untracked() == expected_ver {
+                drag_lease.v = Some(step)
+                core.back_lease_release = fn() {
+                  drag_lease.v = Option::None
+                  step(2, core.now()) |> ignore
+                }
+                core.begin_swipe(d.x, d.w, d.at)
+              } else {
+                step(2, d.at) |> ignore
+                drag_lease.v = Option::None
+              }
+              Option::None => drag_lease.v = Option::None
+            }
+          }
+          view::DragIs::Moved =>
+          match drag_lease.v {
+            Some(step) if step(1, d.at) => core.update_swipe(d.x, d.w, d.at)
+            _ => drag_lease.v = Option::None
+          }
+          view::DragIs::Up =>
+          match drag_lease.v {
+            Some(step) => {
+              drag_lease.v = Option::None
+              core.back_lease_release = nav_noop
+              if step(2, d.at) {
+                core.end_swipe(d.x, d.w, d.vx(), false, d.at, pop_swipe)
+              }
+            }
+            Option::None => ()
+          }
+          view::DragIs::Off =>
+          match drag_lease.v {
+            Some(step) => {
+              drag_lease.v = Option::None
+              core.back_lease_release = nav_noop
+              step(3, d.at) |> ignore
+            }
+            Option::None => ()
+          }
         }
       })
     }

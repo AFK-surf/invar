@@ -1550,7 +1550,7 @@ test "nav: stale input follow-ups and timers cannot end a later back gesture and
         up()
         let holding = events.join("") + state()
         t.run_for(180.0)
-        holding == "A+A~A-A+A~/e0/heldtrue/p-1" && events.join("") == "A+A~A-A+A~A!"
+        holding == "A+A~A-B+B~/e0/heldtrue/p-1" && events.join("") == "A+A~A-B+B~B!"
       }
       "oneWheel" => {
         wheel()
@@ -1627,6 +1627,494 @@ test "nav: stale input follow-ups and timers cannot end a later back gesture and
       bad.push("lease \{scenario} ev=\{events.join("")}\{state()}")
     }
     t.dispose()
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: single-slot takeover prevents stale finger release or reused-node Off from completing or aborting a new gesture" {
+  let bad : Array[String] = []
+  for style in ["old", "direct", "nested"] {
+    for op in ["finger", "short0", "short1", "host", "wheel0", "wheel1", "endHost", "endWheel0", "endWheel1"] {
+      let outer = Nav::new("a")
+      let inner = Nav::new("x")
+      let t = Tester::tree(fn(root : view::View) {
+        if style == "old" {
+          old(root, fn(c) { c.nav(outer, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+        } else {
+          nav_view(root, outer, fn(_, _) { () }, edge=if style == "direct" { 20.0 } else { 0.0 }, made=fn(p) {
+            Some(("page", fn(m, _, _, _, _) {
+              if p == "c" && style == "nested" {
+                nav_view(m, inner, fn(_, _) { () }, made=fn(_) {
+                  Some(("child", fn(v, _, _, _, _) { v.box(fn(w) { w.fill() |> ignore; w.words("child") }) }))
+                })
+                |> ignore
+              } else {
+                m.box(fn(w) { w.fill() |> ignore; w.words(p) }) |> ignore
+              }
+            }))
+          })
+          |> ignore
+        }
+      }, platform=4, w=390.0, h=520.0)
+      t.frame()
+      outer.push("b")
+      outer.push("c")
+      t.run_for(900.0)
+      let phase = if op.ends_with("1") { 1 } else { 0 }
+      let host = op == "host" || op == "endHost"
+      let stale = op == "host" || op == "wheel0" || op == "wheel1"
+      let before = op == "endHost" || op == "endWheel0" || op == "endWheel1"
+      let single = op == "short0" || op == "short1"
+      let up = fn() {
+        t.touch(1, 245.0, 400.0)
+        t.advance(10.0)
+        t.touch(2, 245.0, 400.0)
+      }
+      if !single {
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 150.0] {
+          t.advance(10.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+      }
+      let first = outer.offset() * 390.0
+      if op != "finger" {
+        t.advance(10.0)
+        if host {
+          t.back_gesture_step(0, 5.0, 0.0, 0)
+        } else {
+          t.wheel_phase(60.0, 90.0, 0.0, phase, dx=-22.0)
+        }
+      }
+      let started = g().back_held is Some(_)
+      t.advance(10.0)
+      if stale || op == "finger" {
+        up()
+      }
+      let mid = outer.pages().join("")
+      let held_mid = g().back_held is Some(_)
+      if host {
+        t.back_gesture_step(3, 5.0, 0.0, 0)
+      } else if phase == 1 {
+        t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+      } else {
+        t.run_for(180.0)
+      }
+      if before {
+        up()
+      }
+      t.run_for(1100.0)
+      let after = outer.pages().join("")
+      let want = if op == "finger" { "ab" } else { "abc" }
+      if mid != want || after != want || outer.mode != 0 || (!single && first < 90.0) || (op != "finger" && (!started || !held_mid)) {
+        bad.push("takeover \{style} \{op} start=\{first} held=\{started}/\{held_mid} \{mid}->\{after}/\{want} mode=\{outer.mode}")
+      }
+      t.dispose()
+    }
+  }
+  for reuse in [true, false] {
+    for moment in ["now", "frame"] {
+      for ending in ["control", "up", "off", "move", "held"] {
+        let n = Nav::new("a")
+        n.push("b")
+        n.push("c")
+        let t = Tester::tree(fn(root : view::View) {
+          nav_view(root, n, fn(_, _) { () }, keeps_left=fn(p) {
+            if p == "c" || p == "d" { Some((if reuse { "detail" } else { p }, "page")) } else { None }
+          }, made=fn(_) {
+            Some(("page", fn(m, page, _, _, _) {
+              m.box(fn(w) { w.fill() |> ignore; w.words(view::Live::By(fn() { page() })) })
+            }))
+          })
+          |> ignore
+        }, platform=4, w=390.0, h=520.0)
+        t.run_for(900.0)
+        if ending != "control" {
+          t.touch(0, 5.0, 400.0)
+          t.advance(16.0)
+          t.touch(1, 150.0, 400.0)
+          t.draw()
+        }
+        n.replace("d")
+        if moment == "frame" {
+          t.frame()
+        }
+        t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-75.0)
+        let at = n.mode
+        let before = n.offset() * 390.0
+        if ending == "move" {
+          t.touch(1, 240.0, 400.0)
+        }
+        if ending == "off" {
+          t.touch(3, 150.0, 400.0)
+        }
+        if ending == "up" {
+          t.touch(2, 245.0, 400.0)
+        }
+        t.frame()
+        let after = n.mode
+        let x = n.offset() * 390.0
+        t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-140.0)
+        t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+        if ending == "held" || ending == "move" {
+          t.touch(3, 150.0, 400.0)
+        }
+        t.run_for(1000.0)
+        let got = n.pages().join("")
+        if at != 3 || before < 70.0 || after != 3 || x < 70.0 || got != "ab" || n.mode != 0 {
+          bad.push("fresh reuse=\{reuse} \{moment} \{ending} mode=\{at}->\{after} x=\{before}->\{x} \{got}/ab")
+        }
+        t.dispose()
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: unmounting and remounting a dragged nav_view settles cleanly and old unmount never cancels a new mount" {
+  let bad : Array[String] = []
+  for source in ["finger", "wheel", "host", "smooth", "hostCancel"] {
+    for removal in ["remove", "replace", "both", "recycle"] {
+      let n = Nav::new("a")
+      let active = signals::signal(true)
+      let t = Tester::tree(fn(root : view::View) {
+        root.show(fn() { active.get() }, fn(s) {
+          s.fill() |> ignore
+          nav_view(s, n, fn(_, _) { () }, made=fn(p) {
+            Some(("page", fn(m, _, _, _, _) { m.box(fn(l) { l.fill() |> ignore; l.words(p) }) |> ignore }))
+          })
+          |> ignore
+        }, at_once=true)
+      }, platform=if source == "host" || source == "hostCancel" { 2 } else { 4 }, w=390.0, h=520.0)
+      t.frame()
+      n.push("b")
+      n.push("c")
+      t.run_for(900.0)
+      match source {
+        "finger" => {
+          t.touch(0, 5.0, 400.0)
+          t.advance(12.0)
+          t.touch(1, 150.0, 400.0)
+        }
+        "host" | "hostCancel" => {
+          t.back_gesture_step(0, 5.0, 0.0, 0)
+          t.back_gesture_step(1, 150.0, 0.375, 0)
+        }
+        _ => t.wheel_phase(60.0, 90.0, 0.0, if source == "smooth" { 0 } else { 1 }, dx=-145.0)
+      }
+      t.draw()
+      let start = n.offset()
+      let replace = removal == "replace" || removal == "both"
+      let remove = removal != "replace"
+      if removal == "both" {
+        signals::batch(fn() {
+          n.replace("d")
+          active.set(false)
+        })
+      } else if replace {
+        n.replace("d")
+      } else {
+        active.set(false)
+      }
+      t.frame()
+      if remove && (g().back_held is Some(_) || n.mode == 3) {
+        bad.push("unmount-stuck \{source} \{removal} held=\{g().back_held is Some(_)} mode=\{n.mode}")
+      }
+      if remove {
+        active.set(true)
+        t.frame()
+      }
+      if removal == "recycle" {
+        for _ in 0..<3 {
+          active.set(false)
+          t.frame()
+          active.set(true)
+          t.frame()
+        }
+      }
+      match source {
+        "finger" => t.touch(2, 245.0, 400.0)
+        "hostCancel" => t.back_gesture_step(3, 0.0, 0.0, 0)
+        "host" => t.back_gesture_step(2, 245.0, 1.0, 0)
+        "wheel" => t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+        _ => ()
+      }
+      t.run_for(1000.0)
+      let seen = n.pages().join("")
+      let want = if replace { "abd" } else { "abc" }
+      if start < 0.2 || seen != want || n.mode != 0 || n.offset().abs() > 0.01 {
+        bad.push("unmount \{source} \{removal} start=\{start} \{seen}/\{want} mode=\{n.mode} x=\{n.offset() * 390.0}")
+      }
+      t.dispose()
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: host confirm never degrades to standalone pop on a changed or held visit and orphan host steps are ignored" {
+  let bad : Array[String] = []
+  for style in ["old", "direct"] {
+    for timing in ["same", "draw"] {
+      for op in ["clean", "replace", "push", "batch", "pop", "held", "heldOff", "cancel"] {
+        let n = Nav::new("a")
+        let dirty = signals::signal(false)
+        n.set_back_held(Some(fn() { dirty.get() }))
+        let t = Tester::tree(fn(root : view::View) {
+          if style == "old" {
+            old(root, fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+          } else {
+            nav_view(root, n, fn(_, _) { () }, made=fn(p) {
+              Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.fill() |> ignore; w.words(p) }) |> ignore }))
+            })
+            |> ignore
+          }
+        }, platform=2, w=390.0, h=520.0)
+        t.frame()
+        n.push("b")
+        n.push("c")
+        t.run_for(900.0)
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        t.advance(10.0)
+        t.back_gesture_step(1, 150.0, 0.375, 0)
+        let start = n.offset()
+        match op {
+          "replace" | "cancel" => n.replace("d")
+          "push" => n.push("d")
+          "batch" => signals::batch(fn() { n.push("d"); n.pop() |> ignore })
+          "pop" => n.pop() |> ignore
+          "held" | "heldOff" => dirty.set(true)
+          _ => ()
+        }
+        let mid = n.pages().join("")
+        if timing == "draw" || op == "heldOff" {
+          t.frame()
+        }
+        if op == "heldOff" {
+          dirty.set(false)
+          t.frame()
+        }
+        if op == "cancel" {
+          t.back_gesture_step(3, 0.0, 0.0, 0)
+        } else {
+          t.back_gesture_step(2, 150.0, 1.0, 0)
+        }
+        t.run_for(1100.0)
+        let got = n.pages().join("")
+        let want = if op == "clean" { "ab" } else { mid }
+        if start < 0.2 || got != want || n.mode != 0 || n.offset().abs() > 0.01 {
+          bad.push("visit \{style} \{timing} \{op} \{got}/\{want} mode=\{n.mode}")
+        }
+        n.set_back_held(None)
+        t.dispose()
+      }
+    }
+  }
+  // Orphan host Move (1) or Cancel (3) without an active host-owned Begin cannot disturb wheel or edge gestures.
+  for owner in ["wheel0", "wheel1", "edge"] {
+    for op in ["none", "paired", "preempted", "move", "cancel", "twice"] {
+      let events : Array[String] = []
+      let n = Nav::new("a")
+      n.push("b")
+      let t = Tester::tree(fn(root : view::View) {
+        old(root, fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+        root.box(fn(m) {
+          m.over(true).follows_back(fn(s) {
+            match s {
+              .Began(_, _) => events.push("+")
+              .Moved(_, _) => events.push("m")
+              .LetGo(_, _) => events.push("!")
+              .CalledOff => events.push("-")
+              .Back => events.push(".")
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      }, platform=if owner == "edge" { 4 } else { 2 }, w=390.0, h=520.0)
+      t.run_for(800.0)
+      let cancel = fn() { t.back_gesture_step(3, 0.0, 0.0, 0) }
+      if op == "paired" || op == "preempted" || op == "twice" {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        if op == "paired" {
+          cancel()
+        }
+      }
+      match owner {
+        "edge" => {
+          t.touch(0, 5.0, 400.0)
+          t.advance(10.0)
+          t.touch(1, 40.0, 400.0)
+        }
+        "wheel0" => t.wheel_phase(60.0, 90.0, 0.0, 0, dx=-45.0)
+        _ => t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-45.0)
+      }
+      if op == "preempted" || op == "twice" {
+        cancel()
+      }
+      let pre = events.join("")
+      if op == "move" {
+        t.back_gesture_step(1, 180.0, 0.6, 0)
+      }
+      if op == "cancel" || op == "twice" {
+        cancel()
+      }
+      let mid = events.join("")
+      let active = g().back_held is Some(_)
+      let p = back_progress_now()
+      if owner == "edge" {
+        t.touch(2, 150.0, 400.0)
+      }
+      if owner == "wheel1" {
+        t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+      }
+      t.run_for(190.0)
+      let last = events.join("")
+      if !pre.ends_with("+m") || !active || p >= 0.0 || mid != pre || !last.ends_with("!") {
+        bad.push("orphan \{owner} \{op} \{pre}->\{mid}->\{last} held=\{active} p=\{p}")
+      }
+      t.dispose()
+    }
+  }
+  // A selected edge taker that rejects Began clears edge and back_held.
+  for reject in [true, false] {
+    let steps = signals::ref_new(0)
+    let n = Nav::new("a")
+    n.push("b")
+    let t = Tester::tree(fn(root : view::View) {
+      old(root, fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+      root.box(fn(m) {
+        m.over(true).follows_back(stay=fn() {
+          if reject && g().back_held is Some(_) { None } else { Some((471, 1)) }
+        }, fn(_) { steps.v += 1 })
+        |> ignore
+      })
+      |> ignore
+    }, platform=4, w=390.0, h=520.0)
+    t.run_for(800.0)
+    t.touch(0, 5.0, 400.0)
+    let armed = g().edge == 1
+    t.advance(12.0)
+    t.touch(1, 50.0, 400.0)
+    let e = g().edge
+    let held = g().back_held is Some(_)
+    let count = steps.v
+    t.touch(2, 150.0, 400.0)
+    t.dispose()
+    if !armed || (reject && (e != 0 || held || count != 0)) || (!reject && (e != 2 || !held || count < 1)) {
+      bad.push("reject-began reject=\{reject} armed=\{armed} edge=\{e} held=\{held} steps=\{count}")
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: re-entrant wheel bursts keep their timer and stale wheel deltas mark Spent" {
+  let bad : Array[String] = []
+  for phase in [0, 1] {
+    for during in ["control", "began", "lift", "cancel", "end", "fromHost"] {
+      let events : Array[String] = []
+      let once = signals::ref_new(false)
+      let lifting = signals::ref_new(false)
+      let tref : signals::Ref[Option[Tester]] = signals::ref_new(None)
+      let send = fn() {
+        if !once.v {
+          once.v = true
+          guard tref.v is Some(tt) else { return }
+          tt.wheel_phase(60.0, 90.0, 0.0, 5, dx=0.0)
+          tt.wheel_phase(60.0, 90.0, 0.0, phase, dx=-30.0)
+        }
+      }
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(m) {
+          m.fill().follows_back(fn(s) {
+            match s {
+              .Began(_, _) => {
+                events.push("+")
+                if during == "began" || during == "fromHost" {
+                  send()
+                }
+              }
+              .Moved(_, _) => {
+                events.push("m")
+                if lifting.v && during == "lift" {
+                  send()
+                }
+              }
+              .LetGo(_, _) => {
+                events.push("!")
+                if during == "end" {
+                  send()
+                }
+              }
+              .CalledOff => {
+                events.push("-")
+                if during == "cancel" {
+                  send()
+                }
+              }
+              .Back => events.push(".")
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      }, platform=4, w=390.0, h=520.0)
+      tref.v = Some(t)
+      t.frame()
+      if during == "fromHost" {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        t.back_gesture_step(3, 5.0, 0.0, 0)
+      } else {
+        t.wheel_phase(60.0, 90.0, 0.0, phase, dx=-35.0)
+        t.advance(10.0)
+        if during == "lift" || during == "end" {
+          lifting.v = true
+          t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+        }
+        if during == "cancel" {
+          t.wheel_phase(60.0, 90.0, 0.0, 4, dx=0.0)
+        }
+      }
+      let mid = events.join("")
+      let held = g().back_held is Some(_)
+      let live = wheel_back.v.sweep == WheelSweep::Back
+      if phase == 1 {
+        t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+      }
+      t.run_for(250.0)
+      let got = events.join("")
+      let idle = g().back_held is None && back_progress_now() == -1.0
+      if !mid.ends_with("+m") || !held || !live || !got.ends_with("!") || !idle || (!once.v && during != "control") {
+        bad.push("burst \{phase} \{during} \{mid} held=\{held} live=\{live} ->\{got} idle=\{idle}")
+      }
+      tref.v = None
+      t.dispose()
+    }
+    // A wheel superseded by a host gesture marks Spent and clears back_gen on its next delta.
+    let steps = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(m) { m.fill().follows_back(fn(_) { steps.v += 1 }) |> ignore }) |> ignore
+    }, platform=4, w=390.0, h=520.0)
+    t.frame()
+    t.wheel_phase(60.0, 90.0, 0.0, phase, dx=-45.0)
+    t.advance(10.0)
+    let active = wheel_back.v.sweep == WheelSweep::Back
+    t.back_gesture_step(0, 5.0, 0.0, 0)
+    let count = steps.v
+    let prev_across = wheel_back.v.across
+    t.wheel_phase(60.0, 90.0, 0.0, phase, dx=-20.0)
+    let spent = wheel_back.v.sweep == WheelSweep::Spent && wheel_back.v.back_gen == 0 && wheel_back.v.across == prev_across
+    t.run_for(250.0)
+    let same = steps.v == count && g().back_held is Some(_)
+    t.back_gesture_step(3, 5.0, 0.0, 0)
+    t.dispose()
+    if !active || !spent || !same || count < 4 {
+      bad.push("spent \{phase} active=\{active} spent=\{spent} same=\{same} count=\{count}")
+    }
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }

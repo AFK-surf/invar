@@ -387,14 +387,6 @@ fn nav_back_held(said : signals::Signal[Int]) -> Bool {
 }
 
 ///|
-fn nav_back_cancel_if_ineligible(id : view::NodeId) -> Unit {
-  match nav_drag_cancels.get(id) {
-    Some(lost) => lost()
-    Option::None => ()
-  }
-}
-
-///|
 /// What says whether the page on top of `self` holds back itself now (a page's changes not saved: `None` none does):
 /// while it does, the stack follows neither back nor the swipe from its edge, the page's own back (View::takes_back)
 /// taking it.
@@ -1742,7 +1734,10 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
   let x_nan = x != x
   match kind {
     0 =>
-    if self.mode == 0 && self.pages.length() > floor + 1 && !signals::untracked(fn() { nav_back_held(self.said) }) {
+    if (self.mode == 0 || self.mode == 4) && self.pages.length() > floor + 1 && !signals::untracked(fn() { nav_back_held(self.said) }) {
+      if self.mode == 4 {
+        self.settle()
+      }
       let sx = if x_nan { 0.0 } else { x }
       self.mode = 3
       self.drag_stay = self.top_stay_now()
@@ -1762,7 +1757,7 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
     }
     1 =>
     if self.mode == 3 {
-      if signals::untracked(fn() { nav_back_held(self.said) }) {
+      if self.drag_stay != self.top_stay_now() || signals::untracked(fn() { nav_back_held(self.said) }) {
         self.cancel_finger()
         return
       }
@@ -1815,7 +1810,7 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
     }
     2 =>
     if self.mode == 3 {
-      if signals::untracked(fn() { nav_back_held(self.said) }) {
+      if self.drag_stay != self.top_stay_now() || signals::untracked(fn() { nav_back_held(self.said) }) {
         self.cancel_finger()
         return
       }
@@ -1835,9 +1830,17 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
       }
     }
     3 => self.cancel_finger()
+    5 =>
+    if self.mode == 3 {
+      if self.drag_stay != self.top_stay_now() || signals::untracked(fn() { nav_back_held(self.said) }) {
+        self.cancel_finger()
+        return
+      }
+      self.let_go(0.0)
+    }
     _ =>
     if self.mode == 3 {
-      if signals::untracked(fn() { nav_back_held(self.said) }) {
+      if self.drag_stay != self.top_stay_now() || signals::untracked(fn() { nav_back_held(self.said) }) {
         self.cancel_finger()
         return
       }
@@ -2379,7 +2382,7 @@ pub fn Ctx::back(self : Ctx) -> Bool {
 /// drawn: the system's back, a back button (Ctx::back) call `f` once let go; no edge swipe of its own.
 pub fn Ctx::take_back(self : Ctx, f : () -> Unit) -> Unit {
   self.back_next = Some(fn(kind, _x, _w, _t, _) {
-    if kind == 2 || kind == 4 {
+    if kind == 2 || kind == 4 || kind == 5 {
       f()
     }
   })

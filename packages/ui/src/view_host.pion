@@ -1514,7 +1514,6 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   c.host_back_gen = 0
   c.edge_gen = 0
   c.back_off = false
-  nav_drag_cancels.clear()
   tree_links.clear()
   view_app.v = None
   // (the spans and rows said picked of the tree let go, each keyed by it and read by its nodes alone: tree_select.pion)
@@ -15364,7 +15363,9 @@ fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_go
       c.back_held_gen = 0
       c.back_off = true
       let g0 = back_gesture_gen.v
-      (h.f)(3, 0.0, h.w, at, -1.0) |> ignore
+      if !(h.f)(3, 0.0, h.w, at, -1.0) {
+        (h.on_abort)()
+      }
       if back_gesture_gen.v == g0 {
         back_progress.v = -1.0
       }
@@ -16128,9 +16129,10 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool, swipe? : Bool, expect? : view::B
         tree: false,
         token: Option::None,
         done: fn(x, t, p) {
-          f(4, x, w, t, p)
+          f(5, x, w, t, p)
           true
         },
+        on_abort: fn() { () },
       })
     }
     Option::None => Option::None
@@ -16174,27 +16176,18 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool, swipe? : Bool, expect? : view::B
             3 => .CalledOff
             _ => view::BackStep::Back
           }
-          let ok = match start {
+          match start {
             Some(tok) if kind == 0 => tree.back_step(id, step, t, expect=tok)
             _ => tree.back_step(id, step, t)
           }
-          if !ok && kind != 0 {
-            nav_back_cancel_if_ineligible(id)
-          }
-          ok
         },
         left: left,
         w: w,
         owner: Some(id),
         tree: true,
         token: chosen_tok,
-        done: fn(_x, t, _p) {
-          let ok = tree.back_done(id, t)
-          if !ok {
-            nav_back_cancel_if_ineligible(id)
-          }
-          ok
-        },
+        done: fn(_x, t, _p) { tree.back_done(id, t) },
+        on_abort: fn() { () },
       })
     }
     None => Option::None
@@ -16321,6 +16314,7 @@ fn Ctx::forward_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
         tree: true,
         token: Option::None,
         done: fn(_x, t, _p) { tree.forward_step(id, view::BackStep::Back, t) },
+        on_abort: fn() { () },
       })
     }
     Option::None => Option::None

@@ -71,6 +71,7 @@ struct NavCore {
   mut host_now : Option[() -> Double]
   mut host_schedule : Option[(Double, () -> Unit) -> () -> Unit]
   mut stop_settle : () -> Unit
+  mut back_lease_release : () -> Unit
 }
 
 /// Create a new `NavController` initialized with a root route entry.
@@ -110,7 +111,14 @@ fn NavCore::new(transition : NavTransition, root : Int) -> NavCore {
     host_now: None,
     host_schedule: None,
     stop_settle: nav_noop,
+    back_lease_release: nav_noop,
   }
+}
+
+fn NavCore::release_back_lease(self : NavCore) -> Unit {
+  let rel = self.back_lease_release
+  self.back_lease_release = nav_noop
+  rel()
 }
 
 fn NavCore::bump(self : NavCore) -> Unit {
@@ -118,6 +126,7 @@ fn NavCore::bump(self : NavCore) -> Unit {
 }
 
 fn NavCore::sync_entries(self : NavCore) -> Unit {
+  self.release_back_lease()
   self.drag_on = -1
   self.entries_ver.set(self.entries_ver.untracked() + 1)
 }
@@ -165,6 +174,7 @@ fn NavCore::attach(self : NavCore, host : view::View) -> Unit {
 
 /// Detach this controller from its host view and break all closures to keep RC cycles at zero.
 fn NavCore::detach(self : NavCore) -> Unit {
+  self.release_back_lease()
   self.cancel_settle()
   // No timer can finish a detached transition. Reset before another mount reads it.
   let interrupted = self.mode != NavMode::Idle || self.leaving_serial >= 0
@@ -191,6 +201,7 @@ fn NavCore::release_page(self : NavCore) -> Unit {
 
 /// Finalize any in-flight transition and return the stack to `NavMode::Idle`.
 fn NavCore::settle(self : NavCore) -> Unit {
+  self.release_back_lease()
   self.cancel_settle()
   self.release_page()
   self.mode = NavMode::Idle
@@ -297,6 +308,7 @@ pub fn NavController::push[T](self : NavController[T], key : String, route : T) 
 }
 
 fn NavCore::interrupt(self : NavCore) -> Unit {
+  self.release_back_lease()
   self.cancel_settle()
   self.release_page()
   self.drag_active = false
