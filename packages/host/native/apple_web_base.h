@@ -129,6 +129,17 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic, strong) id winKeyObs;
 @property(nonatomic, strong) id winResignObs;
 #endif
+#if TARGET_OS_IOS
+@property(nonatomic, strong) UIScrollView *scrollObserved;
+@property(nonatomic) BOOL hasLastScroll;
+@property(nonatomic) double lastScrollY, lastScrollCH, lastScrollVH;
+@property(nonatomic) BOOL lastScrollDragging;
+@property(nonatomic) double lastScrollEmitTime;
+@property(nonatomic) BOOL scrollPending;
+@property(nonatomic) BOOL scrollFlushScheduled;
+@property(nonatomic) double pendingScrollY, pendingScrollCH, pendingScrollVH;
+@property(nonatomic) BOOL pendingScrollDragging;
+#endif
 @property(nonatomic, copy) NSString *pageIcon;
 @property(nonatomic) int iconGen;
 @property(nonatomic) BOOL browserWatched;

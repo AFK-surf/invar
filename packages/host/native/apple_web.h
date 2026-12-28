@@ -7,6 +7,9 @@
 #pragma once
 
 static void *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus, *kBrowserAudio = &kBrowserAudio;
+#if TARGET_OS_IOS
+static void *kBrowserScroll = &kBrowserScroll;
+#endif
 
 @interface MBNative (Web)
 - (void)say:(NSDictionary *)event;
@@ -152,6 +155,14 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
 // What a browser's web view is watched for (wire_browser): whether `ctx` is one of its keys, taken here.
 - (BOOL)webObserved:(NSString *)path context:(void *)ctx {
   // (a browser's web view: where it is, its title, its history, whether it loads, fullscreenState changed)
+#if TARGET_OS_IOS
+  if (ctx == kBrowserScroll) {
+    if (self.kind == 5 && !self.closed) {
+      [self noteBrowserScrollFromPan:NO panState:UIGestureRecognizerStatePossible];
+    }
+    return YES;
+  }
+#endif
   if (ctx == kBrowserAudio) {
 #if TARGET_OS_OSX
     if (self.kind == 5 && !self.closed) {
@@ -207,6 +218,97 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   }
   return NO;
 }
+
+#if TARGET_OS_IOS
+- (void)emitBrowserScrollY:(double)y contentHeight:(double)ch viewportHeight:(double)vh dragging:(BOOL)dragging {
+  if (self.closed) return;
+  if (self.hasLastScroll && fabs(y - self.lastScrollY) < 1e-4 && fabs(ch - self.lastScrollCH) < 1e-4 &&
+      fabs(vh - self.lastScrollVH) < 1e-4 && dragging == self.lastScrollDragging) {
+    return;
+  }
+  self.hasLastScroll = YES;
+  self.lastScrollY = y;
+  self.lastScrollCH = ch;
+  self.lastScrollVH = vh;
+  self.lastScrollDragging = dragging;
+  self.lastScrollEmitTime = CACurrentMediaTime();
+  [self say:@{
+    @"scroll" : @{
+      @"y" : @(y),
+      @"content_height" : @(ch),
+      @"viewport_height" : @(vh),
+      @"dragging" : @(dragging),
+    }
+  }];
+}
+
+- (void)noteBrowserScrollFromPan:(BOOL)fromPan panState:(UIGestureRecognizerState)panState {
+  if (self.closed || self.kind != 5) return;
+  UIScrollView *sv = self.scrollObserved ?: self.web.scrollView;
+  if (!sv) return;
+  double y = isfinite(sv.contentOffset.y) ? (double)sv.contentOffset.y : 0.0;
+  double ch = isfinite(sv.contentSize.height) ? fmax(0.0, (double)sv.contentSize.height) : 0.0;
+  double vh = isfinite(sv.bounds.size.height) ? fmax(0.0, (double)sv.bounds.size.height) : 0.0;
+  UIGestureRecognizerState st = fromPan ? panState : sv.panGestureRecognizer.state;
+  BOOL dragging = (st == UIGestureRecognizerStateBegan || st == UIGestureRecognizerStateChanged);
+  // Emit dragging edge transitions immediately so drag start/end are never delayed or coalesced away.
+  if (!self.hasLastScroll || dragging != self.lastScrollDragging) {
+    self.scrollPending = NO;
+    [self emitBrowserScrollY:y contentHeight:ch viewportHeight:vh dragging:dragging];
+    return;
+  }
+  if (fabs(y - self.lastScrollY) < 1e-4 && fabs(ch - self.lastScrollCH) < 1e-4 &&
+      fabs(vh - self.lastScrollVH) < 1e-4) {
+    self.scrollPending = NO;
+    return;
+  }
+  self.pendingScrollY = y;
+  self.pendingScrollCH = ch;
+  self.pendingScrollVH = vh;
+  self.pendingScrollDragging = dragging;
+  self.scrollPending = YES;
+  if (self.scrollFlushScheduled) return;
+  self.scrollFlushScheduled = YES;
+  double now = CACurrentMediaTime();
+  double elapsed = now - self.lastScrollEmitTime;
+  double minInterval = 0.008;  // ~120 Hz per-frame coalescing cap
+  __weak MBNative *weakSelf = self;
+  dispatch_block_t flush = ^{
+    MBNative *s = weakSelf;
+    if (!s) return;
+    s.scrollFlushScheduled = NO;
+    if (s.closed || !s.scrollPending) return;
+    s.scrollPending = NO;
+    [s emitBrowserScrollY:s.pendingScrollY
+            contentHeight:s.pendingScrollCH
+           viewportHeight:s.pendingScrollVH
+                 dragging:s.pendingScrollDragging];
+  };
+  if (elapsed >= minInterval) {
+    dispatch_async(dispatch_get_main_queue(), flush);
+  } else {
+    int64_t delayNs = (int64_t)((minInterval - elapsed) * (double)NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNs), dispatch_get_main_queue(), flush);
+  }
+}
+
+- (void)browserScrollPanChanged:(UIPanGestureRecognizer *)pan {
+  if (self.closed || self.kind != 5) return;
+  [self noteBrowserScrollFromPan:YES panState:pan.state];
+}
+
+- (void)stopBrowserScroll {
+  UIScrollView *sv = self.scrollObserved;
+  if (sv) {
+    [sv removeObserver:self forKeyPath:@"contentOffset" context:kBrowserScroll];
+    [sv removeObserver:self forKeyPath:@"contentSize" context:kBrowserScroll];
+    [sv removeObserver:self forKeyPath:@"bounds" context:kBrowserScroll];
+    [sv.panGestureRecognizer removeTarget:self action:@selector(browserScrollPanChanged:)];
+    self.scrollObserved = nil;
+  }
+  self.scrollPending = NO;
+}
+#endif
 
 // ---- a page's ----
 
@@ -1494,7 +1596,7 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, backgroundPlayback, muted, hasBg, hasBgP3,
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, backgroundPlayback, muted, scroll, hasBg, hasBgP3,
       bridge, isolatedBridge, windowOpen;
   uint32_t bg;
   double bgP3[4];
@@ -1546,7 +1648,8 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
   if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma) ||
-      !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"]) || !browser_flag_ok(o[@"window_open"])) return nil;
+      !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"]) ||
+      !browser_flag_ok(o[@"scroll"]) || !browser_flag_ok(o[@"window_open"])) return nil;
   // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
   // of UTF-8 with no NUL in it, an empty one none)
   id br = o[@"bridge"];
@@ -1596,6 +1699,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->dialogAsk = [o[@"dialog_ask"] boolValue];
   opts->backgroundPlayback = [o[@"background_playback"] boolValue];
   opts->muted = [o[@"muted"] boolValue];
+  opts->scroll = [o[@"scroll"] boolValue];
   opts->mediaAsk = [ma boolValue];
   opts->bridge = [br boolValue];
   opts->windowOpen = [o[@"window_open"] boolValue];
@@ -1618,6 +1722,9 @@ int32_t mb_host_browser_caps(void) {
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
   if (wk_supports_set_page_muted()) caps |= 8;
   if (wk_supports_is_playing_audio()) caps |= 16;
+#endif
+#if TARGET_OS_IOS
+  caps |= 128;  // scroll events via WKWebView.scrollView KVO + panGestureRecognizer
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
@@ -1695,6 +1802,16 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   wv.allowsBackForwardNavigationGestures = YES;
 #if TARGET_OS_IOS
   wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+  if (opts.scroll) {
+    UIScrollView *sv = wv.scrollView;
+    if (sv) {
+      [sv addObserver:v forKeyPath:@"contentOffset" options:0 context:kBrowserScroll];
+      [sv addObserver:v forKeyPath:@"contentSize" options:0 context:kBrowserScroll];
+      [sv addObserver:v forKeyPath:@"bounds" options:0 context:kBrowserScroll];
+      [sv.panGestureRecognizer addTarget:v action:@selector(browserScrollPanChanged:)];
+      v.scrollObserved = sv;
+    }
+  }
 #endif
   v.web = wv;
   // Apply initial app mute before the first navigation so frame 0 cannot leak audio.
@@ -1994,6 +2111,9 @@ static void close_web(MBNative *v) {
     v.audioPlayingWatched = NO;
   }
   v.audioPlaying = NO;
+#endif
+#if TARGET_OS_IOS
+  [v stopBrowserScroll];
 #endif
   if (v.browserWatched) {
     for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];

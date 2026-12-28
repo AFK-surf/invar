@@ -125,6 +125,7 @@ pub struct NativeView {
   priv on_focus : Option[(Bool) -> Unit]
   priv on_fullscreen : Option[(Bool) -> Unit]
   priv on_audio_playing : Option[(Bool) -> Unit]
+  priv on_scroll : Option[(BrowserScroll) -> Unit]
   // (who is asked of a window its page asks for (`window_open`), the popups open from it, and what it keeps as one of
   // another's: browser_popup.pion)
   priv window_open : Option[(WindowRequest) -> WindowAnswer]
@@ -135,6 +136,7 @@ pub struct NativeView {
   priv mut focus_asked : Bool
   priv mut fullscreen : Bool
   priv mut audio_playing : Bool
+  priv mut last_scroll : Option[BrowserScroll]
   priv zones : Array[String]
   // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
   // signal: its paint reads it, so a turn draws the hole's picture mirrored or not again where nothing else reads it)
@@ -294,7 +296,26 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, isolated_bridged? : Bool, isolated_said? : (String, String, Bool) -> Unit, page_settings? : Option[String], window_open? : Option[(WindowRequest) -> WindowAnswer], popup? : (Int, PopupOf)) -> NativeView {
+/// Raw scroll state reported by a browser view's native scroll container (`NativeView::browser`'s `on_scroll`).
+/// `y`, `content_height`, and `viewport_height` are in the browser view's logical points / dp on screen (matching the
+/// view's laid-out size even when `set_scale` != 1). `dragging` is `true` only while the user's finger is actively
+/// dragging the scroll view and `false` during momentum deceleration after lift.
+/// Platform nuances: on iOS (`WKWebView.scrollView`), changes to `contentSize` or `bounds` also report, initial
+/// `content_height` may be `0` before first layout, and rubber-band overscroll `y` can be negative; on Android
+/// (`WebView`), `content_height` is floored at `viewport_height`, events report on scroll offset changes and touch-end
+/// transitions, and a very brief flick where the first scroll delta arrives after finger lift may report only
+/// `dragging == false`. Within a single drained batch of host events, coalesced `scroll` updates are delivered at the
+/// end of that batch (after same-batch `focus` / `fullscreen` / `audio_playing`).
+#derive(Eq)
+pub struct BrowserScroll {
+  pub y : Double
+  pub content_height : Double
+  pub viewport_height : Double
+  pub dragging : Bool
+}
+
+///|
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], on_scroll? : Option[(BrowserScroll) -> Unit], background? : Int64, bridged? : Bool, isolated_bridged? : Bool, isolated_said? : (String, String, Bool) -> Unit, page_settings? : Option[String], window_open? : Option[(WindowRequest) -> WindowAnswer], popup? : (Int, PopupOf)) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -337,6 +358,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     on_focus: on_focus.unwrap_or(None),
     on_fullscreen: on_fullscreen.unwrap_or(None),
     on_audio_playing: on_audio_playing.unwrap_or(None),
+    on_scroll: on_scroll.unwrap_or(None),
     window_open: window_open.unwrap_or(None),
     popups: [],
     popup: match popup { Some((_, of)) => Some(of), None => None },
@@ -344,6 +366,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     focus_asked: false,
     fullscreen: false,
     audio_playing: false,
+    last_scroll: Option::None,
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
@@ -1066,7 +1089,11 @@ fn site_start_ok(start : String) -> Bool {
 /// prototypes are private, the DOM is shared. Only isolated_said installs invarHost.post in that world,
 /// before isolated_preload. It receives (text, origin, true). Neither option installs anything in the page
 /// or passes to a popup. An unavailable world or failed installation is reported through page_error.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, isolated_preload? : String, isolated_said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
+/// `on_scroll`, where given, reports raw native scroll state (`BrowserScroll`: `y`, `content_height`,
+/// `viewport_height` in logical points / dp, and `dragging`) on the UI thread, coalesced per frame with dragging
+/// edge transitions preserved, deduplicated, and never after `close()`. Supported on iOS (`WKWebView.scrollView`)
+/// and Android (`WebView`); other hosts report `browser_scroll_supported() == false` and emit no scroll callbacks.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, on_scroll? : (BrowserScroll) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, isolated_preload? : String, isolated_said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -1100,8 +1127,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   }
   // (a host with no popups is asked to tell of new windows, as for `open_tab`: `window_open` is asked of those)
   let popups = window_open is Some(_) && hostapi::browser_popup_supported()
-  let opts = BrowserOpts::{ window_open: popups, persistent: persistent && partition != "", open_tab: open_tab is Some(_) || (window_open is Some(_) && !popups), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload, isolated_bridge: isolated_said is Some(_), isolated_preload: isolated_preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged, isolated_bridged=isolated_bridged, isolated_said?=isolated_said, window_open=window_open)
+  let opts = BrowserOpts::{ window_open: popups, persistent: persistent && partition != "", open_tab: open_tab is Some(_) || (window_open is Some(_) && !popups), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, scroll: on_scroll is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload, isolated_bridge: isolated_said is Some(_), isolated_preload: isolated_preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, on_scroll=on_scroll, background=background, bridged=bridged, isolated_bridged=isolated_bridged, isolated_said?=isolated_said, window_open=window_open)
   if refused != "" || (v.isolated_bridged && v.id == 0) {
     v.refused_url = url
   }
@@ -1127,6 +1154,7 @@ struct BrowserOpts {
   media_ask : Bool
   background_playback : Bool
   muted : Bool
+  scroll : Bool
   background : Int64
   user_agent_app : String
   bridge : Bool
@@ -1264,9 +1292,9 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// What a browser's `view_open` takes past its address (@hostapi.view_open kind 5): nothing where its partition is the
 /// default, it has no zone to leave by and asks nothing more (its `arg` its address alone, as before any was), else a
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
-/// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
+/// `open_tab`, `hover`, `download` and `scroll` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", isolated_bridge: false, isolated_preload: "", window_open: false } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, scroll: false, background: -1L, user_agent_app: "", bridge: false, preload: "", isolated_bridge: false, isolated_preload: "", window_open: false } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -1274,7 +1302,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != "" || opts.isolated_bridge || opts.isolated_preload != "" || opts.window_open
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.scroll || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != "" || opts.isolated_bridge || opts.isolated_preload != "" || opts.window_open
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -1311,6 +1339,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.muted {
     fields.push(("muted", codec::Json::boolean(true)))
+  }
+  if opts.scroll {
+    fields.push(("scroll", codec::Json::boolean(true)))
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number((opts.background & 0xFFFFFFFFL).to_double())))
@@ -1732,6 +1763,12 @@ pub fn browser_audio_playing_supported() -> Bool {
 /// Whether a browser can run scripts in its main frame apart from the page's JavaScript world.
 pub fn browser_isolated_world_supported() -> Bool {
   hostapi::browser_isolated_world_supported()
+}
+
+///|
+/// Whether the active host emits browser scroll callbacks (`on_scroll`).
+pub fn browser_scroll_supported() -> Bool {
+  hostapi::browser_scroll_supported()
 }
 
 ///|
@@ -3569,6 +3606,22 @@ fn NativeView::hear_said(self : NativeView, words : String, origin : String, mai
   }
 }
 
+fn NativeView::flush_scroll(self : NativeView, sc : BrowserScroll) -> Unit {
+  if !self.closed {
+    let same = match self.last_scroll {
+      Some(prev) => prev == sc
+      Option::None => false
+    }
+    if !same {
+      self.last_scroll = Some(sc)
+      match self.on_scroll {
+        Some(f) => f(sc)
+        Option::None => ()
+      }
+    }
+  }
+}
+
 ///|
 /// What a page's or a site's host has said since the last frame, in the order said: what its page said to the app
 /// (`said`), requests handed to `serve`, requests let go, answered late or read too slowly, links left by; where its
@@ -3576,6 +3629,7 @@ fn NativeView::hear_said(self : NativeView, words : String, origin : String, mai
 fn NativeView::take_site(self : NativeView) -> Unit {
   let v = self
   let mut heard = false
+  let mut pending_scroll : Option[BrowserScroll] = Option::None
   // (what it heard told as one, as stood tells it: sites_after_frame's take_site too)
   signals::start_batch()
   for _ in 0..<64 {
@@ -3966,6 +4020,44 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         }
         continue
       }
+      // (a browser's native scroll state: coalesced per frame with dragging edge transitions preserved, deduped, never after close)
+      .Object(m) if v.kind == 5 && m.contains("scroll") => {
+        match m.get("scroll") {
+          Option::Some(.Object(sm)) => {
+            let finite = fn(k : String) -> Option[Double] {
+              match sm.get(k) {
+                Option::Some(.Number(n, _)) if n == n && n > -1.0e308 && n < 1.0e308 => Some(n)
+                _ => Option::None
+              }
+            }
+            let drag = match sm.get("dragging") {
+              Option::Some(.True) => Some(true)
+              Option::Some(.False) => Some(false)
+              _ => Option::None
+            }
+            match (finite("y"), finite("content_height"), finite("viewport_height"), drag) {
+              (Some(y), Some(ch), Some(vh), Some(dragging)) => {
+                let sc = BrowserScroll::{
+                  y: y,
+                  content_height: if ch <= 0.0 { 0.0 } else { ch },
+                  viewport_height: if vh <= 0.0 { 0.0 } else { vh },
+                  dragging: dragging,
+                }
+                match pending_scroll {
+                  Some(prev) if prev.dragging != sc.dragging => {
+                    v.flush_scroll(prev)
+                    pending_scroll = Some(sc)
+                  }
+                  _ => pending_scroll = Some(sc)
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        continue
+      }
       // (the link the pointer is over, told as it changes: "" none)
       .Object(m) if v.kind == 5 && m.contains("hover") => {
         let u = str("hover")
@@ -4014,6 +4106,10 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       h_view_site_body(v.id, req)
     }
     serve(SiteRequest::{ verb: str("method"), path: str("path"), headers: headers, page: page, body: body }, reply)
+  }
+  match pending_scroll {
+    Some(sc) => v.flush_scroll(sc)
+    Option::None => ()
   }
   // what the page said comes as an input does: the next frames the framework's
   if heard {

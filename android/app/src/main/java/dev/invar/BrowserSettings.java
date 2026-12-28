@@ -21,8 +21,8 @@ final class BrowserSettings {
     final boolean persistent, openTab, hover, download;
     /** Whether a site's camera or microphone requests are asked of the app (`media_ask`) instead of denied. */
     final boolean mediaAsk, dialogAsk;
-    /** Whether hidden playback stays active (`background_playback`) and initial app mute (`muted`). */
-    final boolean backgroundPlayback, muted;
+    /** Whether hidden playback stays active (`background_playback`), initial app mute (`muted`), and scroll events (`scroll`). */
+    final boolean backgroundPlayback, muted, scroll;
     /** Whether a background was given, and it (0xRRGGBBAA). */
     final boolean hasBg;
     final long bg;
@@ -37,7 +37,7 @@ final class BrowserSettings {
 
     private BrowserSettings(String partition, String[] zones, boolean persistent, boolean openTab, boolean hover,
             boolean download, boolean mediaAsk, boolean dialogAsk, boolean backgroundPlayback, boolean muted,
-            boolean hasBg, long bg, String userAgentApp, boolean bridge, String preload) {
+            boolean scroll, boolean hasBg, long bg, String userAgentApp, boolean bridge, String preload) {
         this.partition = partition;
         this.zones = zones;
         this.persistent = persistent;
@@ -48,6 +48,7 @@ final class BrowserSettings {
         this.dialogAsk = dialogAsk;
         this.backgroundPlayback = backgroundPlayback;
         this.muted = muted;
+        this.scroll = scroll;
         this.hasBg = hasBg;
         this.bg = bg;
         this.userAgentApp = userAgentApp;
@@ -246,7 +247,7 @@ final class BrowserSettings {
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
         for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask", "dialog_ask",
-                "background_playback", "muted", "bridge", "isolated_bridge"})
+                "background_playback", "muted", "scroll", "bridge", "isolated_bridge"})
             if (o.containsKey(f) && !(o.get(f) instanceof Boolean)) return null;
         long bg = 0;
         boolean hasBg = o.containsKey("bg");
@@ -284,6 +285,7 @@ final class BrowserSettings {
                 Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")),
                 Boolean.TRUE.equals(o.get("dialog_ask")),
                 Boolean.TRUE.equals(o.get("background_playback")), Boolean.TRUE.equals(o.get("muted")),
+                Boolean.TRUE.equals(o.get("scroll")),
                 hasBg, bg, userAgentApp, Boolean.TRUE.equals(o.get("bridge")), preload);
     }
 

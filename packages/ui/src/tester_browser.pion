@@ -258,6 +258,35 @@ pub fn Tester::browser_set_audio_playing(self : Tester, id : Int, playing : Bool
 }
 
 ///|
+/// Whether browser view `id` opted into native scroll events (`on_scroll` passed).
+pub fn Tester::browser_scroll_enabled(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.scroll
+    Option::None => false
+  }
+}
+
+///|
+/// Simulates a native scroll state event from browser view `id`'s host (no-op unless the browser opted into `on_scroll`).
+pub fn Tester::browser_scroll(self : Tester, id : Int, y : Double, content_height : Double, viewport_height : Double, dragging : Bool) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  guard b.scroll else { return }
+  let q = match f.site_of.get(id) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[String] = []
+      f.site_of.set(id, xs)
+      xs
+    }
+  }
+  let drag_s = if dragging { "true" } else { "false" }
+  q.push("{\"scroll\":{\"y\":\{y},\"content_height\":\{content_height},\"viewport_height\":\{viewport_height},\"dragging\":\{drag_s}}}")
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
 /// Whether browser view `id` has app-requested mute (`muted` / `set_muted`) enabled in the fake host.
 pub fn Tester::browser_user_muted(self : Tester, id : Int) -> Bool {
   match self.fake.browsers.get(id) {
@@ -951,7 +980,7 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   f.views.push("browser \{id} window \{child} \{at}")
   f.view_kinds.set(child, 5)
   // (the same store and what its opener's page was given; what is the opener's own state not)
-  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.popup_preload.unwrap_or(b.preload), isolated_preload: isolated_preload, isolated_bridge: isolated_bridge, window_open: true }
+  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, scroll: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.popup_preload.unwrap_or(b.preload), isolated_preload: isolated_preload, isolated_bridge: isolated_bridge, window_open: true }
   f.browsers.set(child, fake_browser_new(at, set, b.persistent))
   fake_site_push(f, child, "{\"popup_made\":true}")
   Some(child)
@@ -988,7 +1017,8 @@ pub fn Tester::browser_popups(self : Tester, id : Int) -> Array[Int] {
 /// now on.
 pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
-  let caps = if browser_isolated_world_supported() { 95 } else { 31 }
+  let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let caps = (if browser_isolated_world_supported() { 95 } else { 31 }) + scroll
   hostapi::set_browser_caps_hook(fn() { if on { caps + 32 } else { caps } })
 }
 
@@ -996,6 +1026,15 @@ pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
 /// Whether subsequently opened browsers support the isolated world. Enabled by default.
 pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
-  let caps = if hostapi::browser_popup_supported() { 63 } else { 31 }
+  let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let caps = (if hostapi::browser_popup_supported() { 63 } else { 31 }) + scroll
   hostapi::set_browser_caps_hook(fn() { if on { caps + 64 } else { caps } })
+}
+
+///|
+/// Whether the host reports native browser scroll callbacks (`browser_scroll_supported`). Enabled by default in `Tester`.
+pub fn Tester::set_browser_scroll_supported(self : Tester, on : Bool) -> Unit {
+  let _ = self
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 })
+  hostapi::set_browser_caps_hook(fn() { if on { base + 128 } else { base } })
 }

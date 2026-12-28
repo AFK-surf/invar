@@ -809,7 +809,10 @@ public final class NativeViews {
         @Override
         public boolean dispatchTouchEvent(MotionEvent e) {
             // (through: none of it is the view's; MBView, under this layer, is given it by the window)
-            if (mode.equals("through")) return false;
+            if (mode.equals("through")) {
+                if (owner instanceof Browser) ((Browser) owner).cancelScrollDrag();
+                return false;
+            }
             // (a finger down while its view moves, its frame not where the view shows yet: the canvas's, as what
             // moves under a finger is the list's to stop)
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && !owner.where()) return false;
@@ -822,7 +825,9 @@ public final class NativeViews {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && covered(e)) return false;
             // (a person's own finger down on its page: the system's, none a script makes)
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) owner.noteInput();
-            return super.dispatchTouchEvent(e);
+            boolean handled = super.dispatchTouchEvent(e);
+            if (owner instanceof Browser) ((Browser) owner).observeTouch(e);
+            return handled;
         }
 
         @Override
@@ -872,6 +877,7 @@ public final class NativeViews {
         /** The touch the canvas's from now on: it is given it from where it went down (then as it is now). */
         private boolean take(MotionEvent e) {
             taken = true;
+            if (owner instanceof Browser) ((Browser) owner).cancelScrollDrag();
             // (the first finger by its own id, where and when it went down: the same finger the rest of the touch is)
             MotionEvent down = first(e, MotionEvent.ACTION_DOWN, downAt, downX, downY);
             toCanvas(down);
@@ -2768,6 +2774,7 @@ public final class NativeViews {
                 if (v.clip == null) return;
                 v.clip.mode = p[0];
                 v.clip.slop = px;
+                if ("through".equals(p[0]) && v instanceof Browser) ((Browser) v).cancelScrollDrag();
             });
         } else if (what == 4) {
             String[] p = text.isEmpty() ? new String[0] : text.split(" ");
@@ -4760,6 +4767,91 @@ public final class NativeViews {
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
+        static final class ScrollWebView extends WebView {
+            ScrollWebView(Context context) {
+                super(context);
+            }
+
+            int verticalScrollRange() {
+                return computeVerticalScrollRange();
+            }
+        }
+
+        private final BrowserScrollState scrollState = new BrowserScrollState();
+        private boolean scrollFlushScheduled;
+        private final Choreographer.FrameCallback scrollFlushCallback = this::onScrollFlush;
+
+        private void onScrollFlush(long frameTimeNanos) {
+            scrollFlushScheduled = false;
+            scrollState.flush(scrollSink);
+        }
+        private final BrowserScrollState.Sink scrollSink = new BrowserScrollState.Sink() {
+            @Override
+            public void emit(double y, double contentHeight, double viewportHeight, boolean dragging) {
+                if (closed) return;
+                try {
+                    org.json.JSONObject s = new org.json.JSONObject()
+                            .put("y", y)
+                            .put("content_height", contentHeight)
+                            .put("viewport_height", viewportHeight)
+                            .put("dragging", dragging);
+                    say(new org.json.JSONObject().put("scroll", s).toString());
+                } catch (org.json.JSONException ignored) {
+                }
+            }
+
+            @Override
+            public void scheduleFlush() {
+                if (closed || scrollFlushScheduled) return;
+                scrollFlushScheduled = true;
+                Choreographer.getInstance().postFrameCallback(scrollFlushCallback);
+            }
+
+            @Override
+            public void cancelFlush() {
+                if (!scrollFlushScheduled) return;
+                scrollFlushScheduled = false;
+                Choreographer.getInstance().removeFrameCallback(scrollFlushCallback);
+            }
+        };
+
+        private float scrollDensity() {
+            if (Host.view != null && Host.view.density > 0f) return Host.view.density;
+            if (web != null && web.getResources() != null && web.getResources().getDisplayMetrics() != null) {
+                float d = web.getResources().getDisplayMetrics().density;
+                if (d > 0f) return d;
+            }
+            return 1f;
+        }
+
+        private double scrollContentHeightDp(WebView w, float density, float sc, double viewportDp) {
+            double s = sc > 0f ? (double) sc : 1.0;
+            double rangeDp = (w instanceof ScrollWebView)
+                    ? BrowserScrollState.pxToScreenDp(((ScrollWebView) w).verticalScrollRange(), density, sc)
+                    : (w.getContentHeight() * s);
+            return Math.max(viewportDp, rangeDp);
+        }
+
+        void cancelScrollDrag() {
+            if (!settings.scroll || closed || web == null) return;
+            float d = scrollDensity();
+            float s = scale > 0f ? scale : 1f;
+            double vh = BrowserScrollState.pxToScreenDp(web.getHeight(), d, s);
+            double ch = scrollContentHeightDp(web, d, s, vh);
+            double y = BrowserScrollState.pxToScreenDp(web.getScrollY(), d, s);
+            scrollState.onTouchEnd(y, ch, vh, scrollSink);
+        }
+
+        void observeTouch(MotionEvent e) {
+            if (!settings.scroll || closed || web == null) return;
+            int act = e.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                scrollState.onTouchDown();
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                cancelScrollDrag();
+            }
+        }
+
         // WebChromeClient gives us a URL but no reliable frame identity.
         final java.util.HashMap<Integer, android.webkit.JsResult> dialogs = new java.util.HashMap<>();
         int dialogSeq;
@@ -5080,7 +5172,7 @@ public final class NativeViews {
                 refuse("this system's WebView cannot keep the browser's data apart from the app's other web views");
                 return;
             }
-            web = new WebView(c);
+            web = new ScrollWebView(c);
             if (apart) {
                 profile = Profiles.use(web, partition, settings.persistent);
                 // (profiles here but this one not set: none opened, the default partition's neither, never the app's
@@ -5202,6 +5294,17 @@ public final class NativeViews {
             web.setFindListener((at, matches, done) -> {
                 if (done) Host.log("view " + id + ": browser find: " + matches + " found");
             });
+            if (settings.scroll) {
+                web.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                    if (closed || web == null) return;
+                    float d = scrollDensity();
+                    float s = scale > 0f ? scale : 1f;
+                    double vh = BrowserScrollState.pxToScreenDp(web.getHeight(), d, s);
+                    double ch = scrollContentHeightDp(web, d, s, vh);
+                    double y = BrowserScrollState.pxToScreenDp(scrollY, d, s);
+                    scrollState.onScroll(y, ch, vh, scrollSink);
+                });
+            }
             web.setWebViewClient(new WebViewClient() {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -5398,6 +5501,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            scrollState.close(scrollSink);
             fileChoosers.cancelOwner(id);
             dismissDialogs(false);
             denyPendingMedia(false);
@@ -5405,6 +5509,7 @@ public final class NativeViews {
             windows.close();
             if (profile != null) Profiles.flush(profile);
             if (web != null) {
+                if (settings.scroll) web.setOnScrollChangeListener(null);
                 clip.removeView(web);
                 web.destroy();
             }

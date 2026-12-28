@@ -210,7 +210,11 @@ int main(void) {
     char *pp = NULL, **zz = NULL;
     size_t nn = 0;
     CHECK(mb_browser_settings_opts("{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}", &pp, &zz, &nn, &o));
-    CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.download == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
+    CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.download == 0 && o.scroll == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"scroll\":true}", &pp, &zz, &nn, &o) && o.scroll == 1);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"scroll\":false}", &pp, &zz, &nn, &o) && o.scroll == 0);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"download_ask\":true}", &pp, &zz, &nn, &o) && o.download_ask && !o.download);
     mb_browser_settings_free(pp, zz, nn);
@@ -259,7 +263,8 @@ int main(void) {
     const char *bad_opts[] = {"{\"persistent\":1}", "{\"persistent\":\"true\"}", "{\"open_tab\":null}",
                               "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
                               "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}",
-                              "{\"download\":1}", "{\"download\":\"yes\"}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}",
+                              "{\"download\":1}", "{\"download\":\"yes\"}", "{\"scroll\":1}", "{\"scroll\":\"true\"}", "{\"scroll\":null}",
+                              "{\"media_ask\":1}", "{\"media_ask\":\"true\"}",
                               "{\"media_ask\":null}", "{\"media_ask\":[]}", "{\"user_agent_app\":123}",
                               "{\"user_agent_app\":null}", "{\"user_agent_app\":[\"Safari\"]}",
                               "{\"user_agent_app\":\"Bad\\nHeader\"}", "{\"user_agent_app\":\"Bad\\rHeader\"}",
@@ -267,7 +272,7 @@ int main(void) {
     for (int i = 0; bad_opts[i]; i++) {
       int ok = mb_browser_settings_opts(bad_opts[i], &pp, &zz, &nn, &o);
       if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_opts[i]), mb_browser_settings_free(pp, zz, nn);
-      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.media_ask && !o.has_bg && !o.user_agent_app[0]);
+      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.scroll && !o.media_ask && !o.has_bg && !o.user_agent_app[0]);
       // (and refused by the reader that wants none of them too)
       CHECK(!reads(bad_opts[i]));
     }
