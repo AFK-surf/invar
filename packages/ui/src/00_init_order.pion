@@ -2383,6 +2383,8 @@ let flat_in_place : Style = style(w=Len::Full, h=Len::Full, clip=true)
 
 let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> Option[(Double, Double, Double, Double, Int64)]] = ByNode::new()
 
+let nav_drag_cancels : ByNode[() -> Unit] = ByNode::new()
+
 let nav_clips : ByNode[(Double, Double, Double) -> Option[(Double, Double, Bool)]] = ByNode::new()
 
 let nav_veil_looks : ByNode[(Double) -> Option[(Double, Double, Double, Double)]] = ByNode::new()

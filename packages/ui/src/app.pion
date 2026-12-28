@@ -2595,6 +2595,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       _ => ()
     }
     c.edge = if edge_down && edge_whose_down is Some(_) && c.on_edge(x, y) && c.edge_whose_now() == edge_whose_down { 1 } else { 0 }
+    c.edge_gen = 0
     c.edge_whose = if c.edge == 1 { edge_whose_down } else { Option::None }
     // a drag area under it (a sheet's top, the bottom bar, a row or a card swiped across): no edge swipe under it
     for id in c.press_chain {
@@ -2856,9 +2857,11 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     let lift_x = dclamp(track_x.velocity_at(t), -max_fling, max_fling)
     let lift_y = dclamp(track_y.velocity_at(t), -max_fling, max_fling)
     if c.edge == 2 {
-      c.back_gesture(2, x, t) |> ignore
+      c.back_gesture(2, x, t, lease=c.edge_gen) |> ignore
     }
     c.edge = 0
+    c.edge_gen = 0
+    c.edge_whose = Option::None
     let target = hit_in(c.hit_ids, c.hit_rects, x, y)
     if c.active != 0 && target == c.active && !c.dragging {
       c.clicked.push(c.active)
@@ -3033,9 +3036,11 @@ fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit
   view_handed.v = None
   press_follow_up(x, y, true)
   if c.edge == 2 {
-    c.back_gesture(3, x, t) |> ignore
+    c.back_gesture(3, x, t, lease=c.edge_gen) |> ignore
   }
   c.edge = 0
+  c.edge_gen = 0
+  c.edge_whose = Option::None
   for id in c.press_chain {
     drag_cancel(id)
   }
@@ -3109,12 +3114,28 @@ fn Ctx::on_edge(self : Ctx, x : Double, y : Double) -> Bool {
 /// said with no gesture) goes to what takes back now.
 let back_gesture_gen : signals::Ref[Int] = signals::ref_new(0)
 
-fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int, swipe? : Bool, expect? : view::BackToken) -> Bool {
+fn Ctx::back_whose_matches(self : Ctx, h : BackHeld, expect : EdgeWhose) -> Bool {
+  match expect {
+    EdgeWhose::Node(tok) => h.tree && h.token == Some(tok)
+    EdgeWhose::Page(stay) =>
+    !h.tree &&
+    match self.back_chain {
+      BackList::Said(e, _) => (e.page)() == stay
+      BackList::Unsaid => false
+    }
+  }
+}
+
+fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int, swipe? : Bool, expect_whose? : EdgeWhose, lease? : Int) -> Int {
   let progress = progress.unwrap_or(-1.0)
   let edge = edge.unwrap_or(0)
   let picking_edge = swipe.unwrap_or(false)
+  let expect_tok = match expect_whose {
+    Some(EdgeWhose::Node(tok)) => Some(tok)
+    _ => Option::None
+  }
   let pick_taker = fn() {
-    match expect {
+    match expect_tok {
       Some(tok) => self.back_taker(swipe=picking_edge, expect=tok)
       Option::None => self.back_taker(swipe=picking_edge)
     }
@@ -3122,71 +3143,113 @@ fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? :
   let rel = fn(h : BackHeld) -> Double {
     if edge == 1 { (h.left + h.w) - x } else { x - h.left }
   }
+  if kind != 0 {
+    match lease {
+      Some(l) if l == 0 || l != self.back_held_gen => return 0
+      _ => ()
+    }
+  }
+  let start_with = fn() -> Int {
+    guard pick_taker() is Some(h) else {
+      self.back_told_host()
+      return 0
+    }
+    match expect_whose {
+      Some(want) if !self.back_whose_matches(h, want) => {
+        self.back_told_host()
+        return 0
+      }
+      _ => ()
+    }
+    back_gesture_gen.v = back_gesture_gen.v + 1
+    let gen = back_gesture_gen.v
+    self.back_off = false
+    self.back_held = Some(h)
+    self.back_held_gen = gen
+    let accepted = (h.f)(0, rel(h), h.w, t, progress)
+    if self.back_held_gen != gen {
+      // Began re-entrantly started or ended another gesture: keep that state and grant no lease here.
+      self.back_told_host()
+      return 0
+    }
+    if !accepted {
+      self.back_held = Option::None
+      self.back_held_gen = 0
+      back_progress.v = -1.0
+      self.back_told_host()
+      return 0
+    }
+    self.back_told_host()
+    gen
+  }
 
   match (kind, self.back_held) {
     (0, Some(prev)) => {
       // A new Began while an earlier gesture is still held: cancel prev first.
-      // If prev's CalledOff re-entrantly starts another gesture, keep that one.
+      // If prev's CalledOff re-entrantly starts another gesture, keep that one and grant no lease here.
       self.back_held = Option::None
+      self.back_held_gen = 0
       self.back_off = false
       let g0 = back_gesture_gen.v
-      (prev.f)(3, rel(prev), prev.w, t, -1.0)
+      (prev.f)(3, rel(prev), prev.w, t, -1.0) |> ignore
       if back_gesture_gen.v != g0 {
         self.back_told_host()
-        return true
+        return 0
       }
-      guard pick_taker() is Some(h) else {
-        self.back_told_host()
-        return false
-      }
-      back_gesture_gen.v = back_gesture_gen.v + 1
-      self.back_off = false
-      self.back_held = Some(h)
-      (h.f)(0, rel(h), h.w, t, progress)
-      self.back_told_host()
-      true
+      back_progress.v = -1.0
+      start_with()
     }
-    (0, None) | (_, None) => {
-      if kind != 0 && self.back_off {
+    (0, None) => start_with()
+    (_, None) => {
+      if self.back_off {
         // (the rest of one called off: nobody's)
         if kind >= 2 {
           self.back_off = false
         }
-        return false
+        return 0
       }
       // (what takes back now: a node of the window's tree's, else what the old views said: Ctx::back_taker)
-      guard pick_taker() is Some(h) else { return false }
-      if kind == 0 {
-        back_gesture_gen.v = back_gesture_gen.v + 1
-        self.back_off = false
-        self.back_held = Some(h)
+      guard pick_taker() is Some(h) else { return 0 }
+      let g0 = back_gesture_gen.v
+      let ok = (h.f)(kind, rel(h), h.w, t, progress)
+      if kind >= 2 && back_gesture_gen.v == g0 {
+        back_progress.v = -1.0
       }
-      (h.f)(kind, rel(h), h.w, t, progress)
       self.back_told_host()
-      true
+      if ok { 1 } else { 0 }
     }
     (_, Some(h)) => {
       if kind >= 2 {
         self.back_held = Option::None
+        self.back_held_gen = 0
       }
       if kind != 3 && !held_back_open(h.owner) {
         // (its old view taking input no more: called off for it, once, the rest of the gesture nobody's)
         self.back_held = Option::None
+        self.back_held_gen = 0
         self.back_off = kind < 2
-        (h.f)(3, rel(h), h.w, t, -1.0)
+        let g0 = back_gesture_gen.v
+        (h.f)(3, rel(h), h.w, t, -1.0) |> ignore
+        if back_gesture_gen.v == g0 {
+          back_progress.v = -1.0
+        }
         self.back_told_host()
-        return false
+        return 0
       }
       // (done as the system decided: the end of the gesture held, not a back with no gesture)
-      if kind == 4 {
+      let g0 = back_gesture_gen.v
+      let ok = if kind == 4 {
         (h.done)(rel(h), t, progress)
       } else {
         (h.f)(kind, rel(h), h.w, t, progress)
       }
       if kind >= 2 {
+        if back_gesture_gen.v == g0 {
+          back_progress.v = -1.0
+        }
         self.back_told_host()
       }
-      true
+      if ok { 1 } else { 0 }
     }
   }
 }
@@ -3209,7 +3272,7 @@ fn Ctx::forward_gesture(self : Ctx, kind : Int, x : Double, t : Double) -> Bool 
         self.forward_off = false
         self.forward_held = Some(h)
       }
-      (h.f)(kind, x - h.left, h.w, t, -1.0)
+      (h.f)(kind, x - h.left, h.w, t, -1.0) |> ignore
       true
     }
     (_, Some(h)) => {
@@ -3219,26 +3282,28 @@ fn Ctx::forward_gesture(self : Ctx, kind : Int, x : Double, t : Double) -> Bool 
       if kind != 3 && !old_owner_open(h.owner) {
         self.forward_held = Option::None
         self.forward_off = kind < 2
-        (h.f)(3, x - h.left, h.w, t, -1.0)
+        (h.f)(3, x - h.left, h.w, t, -1.0) |> ignore
         return false
       }
-      (h.f)(kind, x - h.left, h.w, t, -1.0)
+      (h.f)(kind, x - h.left, h.w, t, -1.0) |> ignore
       true
     }
   }
 }
 
 ///|
-/// A back gesture held from its start (Ctx::back_gesture): what takes it, where that was then (its left, its width), and
-/// the old view it is of (none: what the old frame put over all of it at its root).
+/// A back gesture held from its start (Ctx::back_gesture): what takes it (`f` returning whether the taker accepted the
+/// step, `done` confirming a held gesture), where that was then (its left, its width), its owner (`Some(id)` for a tree
+/// node or old-view island, `None` for an old-frame root layer), whether it belongs to the window's tree (`tree`), and
+/// the tree node's pressed-time identity token (`token`, populated when selecting an edge swipe).
 pub struct BackHeld {
-  priv f : (Int, Double, Double, Double, Double) -> Unit
+  priv f : (Int, Double, Double, Double, Double) -> Bool
   priv left : Double
   priv w : Double
   priv owner : Option[view::NodeId]
   priv tree : Bool
   priv token : Option[view::BackToken]
-  priv done : (Double, Double, Double) -> Unit
+  priv done : (Double, Double, Double) -> Bool
 }
 
 ///|
@@ -3252,26 +3317,36 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
     let dx = x - self.press_x
     let dy = y - self.press_y
     if dx > 6.0 && dx.abs() > dy.abs() {
-      if self.edge_whose is Option::None || self.edge_whose_now() != self.edge_whose {
+      guard self.edge_whose is Some(whose) && self.edge_whose_now() == Some(whose) else {
         self.edge = 0
+        self.edge_whose = Option::None
         return false
       }
-      self.edge = 2
       self.active = 0
       self.dragging = true
       self.drag_scroll = 0
       self.editor_drag = false
       self.editor_drag_moved = false
-      match self.edge_whose {
-        Some(EdgeWhose::Node(tok)) => self.back_gesture(0, self.press_x, self.last_t, swipe=true, expect=tok) |> ignore
-        _ => self.back_gesture(0, self.press_x, self.last_t, swipe=true) |> ignore
+      let gen = self.back_gesture(0, self.press_x, self.last_t, swipe=true, expect_whose=whose)
+      if gen == 0 {
+        self.edge = 0
+        self.edge_gen = 0
+        self.edge_whose = Option::None
+        self.claimed = true
+        self.last_x = x
+        self.last_y = y
+        self.last_t = t
+        return true
       }
+      self.edge = 2
+      self.edge_gen = gen
     } else if dy.abs() > 6.0 || dx < -6.0 {
       self.edge = 0
+      self.edge_whose = Option::None
     }
   }
   if self.edge == 2 {
-    self.back_gesture(1, x, t)
+    self.back_gesture(1, x, t, lease=self.edge_gen) |> ignore
     self.last_x = x
     self.last_y = y
     self.last_t = t
@@ -3338,19 +3413,36 @@ fn back_taped(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
 ///|
 fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   let c = g()
+  // Follow-up or end of a host gesture that was already rejected, cancelled, or preempted by another input: ignore.
+  if kind != 0 && c.host_back_gen != 0 && (c.host_back_gen < 0 || c.host_back_gen != c.back_held_gen) {
+    if kind >= 2 {
+      c.host_back_gen = 0
+      if c.back_held is Option::None {
+        c.back_off = false
+      }
+    }
+    back_taped(kind, x, progress, edge)
+    return
+  }
   // (one with no gesture as a finger swipes an old view's page from its edge: that page goes from where the finger has
   // it, the rest of the finger's way nobody's)
-  if kind == 2 && c.edge == 2 {
+  if kind == 2 && c.host_back_gen == 0 && c.edge == 2 && c.edge_gen != 0 && c.edge_gen == c.back_held_gen {
     c.edge = 0
+    c.edge_gen = 0
+    c.edge_whose = Option::None
     c.take_press()
   }
   // (words a finger picked: back lets go of them first, and nothing else, as Android's back puts away a text's pick and
   // its menu, the field being written in keeping the keyboard; a gesture begun so, all of it theirs)
-  if (kind == 0 || (kind == 2 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {
+  if (kind == 0 || (kind == 2 && c.host_back_gen == 0 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {
     back_taped(kind, x, progress, edge)
     select_none()
     c.back_held = Option::None
+    c.back_held_gen = 0
     c.back_off = kind == 0
+    if kind == 0 {
+      c.host_back_gen = -1
+    }
     h_request_frame()
     return
   }
@@ -3381,18 +3473,47 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   match kind {
     0 =>
     if c.back_open() {
-      c.back_gesture(0, x, t, progress=progress, edge=edge) |> ignore
+      let prev_hgen = c.host_back_gen
+      let gen = c.back_gesture(0, x, t, progress=progress, edge=edge)
+      if gen > 0 {
+        c.host_back_gen = gen
+      } else if c.host_back_gen == prev_hgen {
+        c.host_back_gen = -1
+      }
     } else {
       c.back_held = Option::None
+      c.back_held_gen = 0
       c.back_off = true
+      c.host_back_gen = -1
     }
-    1 => c.back_gesture(1, x, t, progress=progress, edge=edge) |> ignore
-    2 if c.back_held is Option::None && !c.back_off =>
-    if c.back_open() {
-      c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+    1 =>
+    if c.host_back_gen > 0 {
+      c.back_gesture(1, x, t, progress=progress, edge=edge, lease=c.host_back_gen) |> ignore
+    } else if c.host_back_gen == 0 {
+      c.back_gesture(1, x, t, progress=progress, edge=edge) |> ignore
     }
-    2 => c.back_gesture(4, 0.0, t, edge=edge) |> ignore
-    _ => c.back_gesture(3, 0.0, t, edge=edge) |> ignore
+    2 => {
+      let hgen = c.host_back_gen
+      c.host_back_gen = 0
+      if hgen > 0 {
+        c.back_gesture(4, 0.0, t, edge=edge, lease=hgen) |> ignore
+      } else if c.back_held is Option::None && !c.back_off {
+        if c.back_open() {
+          c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+        }
+      } else {
+        c.back_gesture(4, 0.0, t, edge=edge) |> ignore
+      }
+    }
+    _ => {
+      let hgen = c.host_back_gen
+      c.host_back_gen = 0
+      if hgen > 0 {
+        c.back_gesture(3, 0.0, t, edge=edge, lease=hgen) |> ignore
+      } else {
+        c.back_gesture(3, 0.0, t, edge=edge) |> ignore
+      }
+    }
   }
   // (a step on: a frame owed, where the finger has it read by what reads it, as a pointer moved is; one a node of the
   // tree's took: a frame owed, what it changed told by its signals; else what began, ended or was called off, come from

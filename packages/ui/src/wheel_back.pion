@@ -50,6 +50,7 @@ struct WheelBack {
   mut last : Double
   mut last_kind : Int
   mut back_count : Int
+  mut back_gen : Int
   mut peak_v : Double
   win_dx : FixedArray[Double]
   win_dt : FixedArray[Double]
@@ -68,6 +69,7 @@ fn wheel_back_fresh() -> WheelBack {
     last: -1.0e18,
     last_kind: 0,
     back_count: 0,
+    back_gen: 0,
     peak_v: 0.0,
     win_dx: FixedArray::make(3, 0.0),
     win_dt: FixedArray::make(3, 0.0),
@@ -84,7 +86,11 @@ fn wheel_back_cancel() -> Unit {
   (s.let_go)()
   s.let_go = fn() { }
   if s.sweep == WheelSweep::Back {
-    g().back_gesture(3, s.x0 + s.across, view_moment()) |> ignore
+    let gen = s.back_gen
+    s.back_gen = 0
+    if gen > 0 {
+      g().back_gesture(3, s.x0 + s.across, view_moment(), lease=gen) |> ignore
+    }
   } else if s.sweep == .Forward {
     g().forward_gesture(3, s.x0 + s.across, view_moment()) |> ignore
   }
@@ -116,7 +122,12 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
   if t - s.last >= wheel_back_still_ms || (kind == 1 && (s.last_kind == 3 || s.last_kind == 2)) || kind == 5 {
     if s.sweep == WheelSweep::Back {
       (s.let_go)()
-      c.back_gesture(2, s.x0 + s.across, t) |> ignore
+      s.let_go = fn() { }
+      let gen = s.back_gen
+      s.back_gen = 0
+      if gen > 0 {
+        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
+      }
     } else if s.sweep == .Forward {
       (s.let_go)()
       c.forward_gesture(2, s.x0 + s.across, t) |> ignore
@@ -138,16 +149,26 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
   match s.sweep {
     WheelSweep::Back => {
       (s.let_go)()
+      s.let_go = fn() { }
+      if s.back_gen == 0 || s.back_gen != c.back_held_gen {
+        s.sweep = .Spent
+        s.back_gen = 0
+        return true
+      }
       s.across = dmax(0.0, s.across - dx)
       wheel_back_said(x, y, dx, dy, phase)
-      c.back_gesture(1, s.x0 + s.across, t)
+      c.back_gesture(1, s.x0 + s.across, t, lease=s.back_gen) |> ignore
       // (its momentum begun, or the fingers lifted (2): let go there, as fast as they went, no wait)
       if kind == 3 || kind == 2 {
+        let gen = s.back_gen
         s.sweep = .Spent
-        c.back_gesture(2, s.x0 + s.across, t) |> ignore
+        s.back_gen = 0
+        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
       } else if kind == 0 && wheel_back_fell(s, dx, t - prev_last) {
+        let gen = s.back_gen
         s.sweep = .Spent
-        c.back_gesture(2, s.x0 + s.across, t) |> ignore
+        s.back_gen = 0
+        c.back_gesture(2, s.x0 + s.across, t, lease=gen) |> ignore
       } else {
         wheel_back_wait(t)
       }
@@ -232,12 +253,15 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
           s.peak_v = 0.0
           s.win_n = 0
           s.win_at = 0
-          if c.back_gesture(0, s.x0, t) {
+          let gen = c.back_gesture(0, s.x0, t)
+          if gen > 0 {
             s.sweep = WheelSweep::Back
-            c.back_gesture(1, s.x0 + s.across, t)
+            s.back_gen = gen
+            c.back_gesture(1, s.x0 + s.across, t, lease=gen) |> ignore
             wheel_back_wait(t)
           } else {
             s.sweep = .Theirs
+            s.back_gen = 0
           }
         } else {
           s.sweep = .Theirs
@@ -281,13 +305,15 @@ fn wheel_back_fell(s : WheelBack, dx : Double, dt : Double) -> Bool {
 fn wheel_back_wait(t : Double) -> Unit {
   guard view_app.v is Some(tree) else { return }
   let s = wheel_back.v
+  let gen = s.back_gen
   s.let_go = tree
   .root()
   .at_moment(t + wheel_back_still_ms, fn() {
-    if s.sweep == WheelSweep::Back {
+    if s.sweep == WheelSweep::Back && s.back_gen == gen && gen > 0 {
       s.sweep = .Still
       s.let_go = fn() { }
-      g().back_gesture(2, s.x0 + s.across, t + wheel_back_still_ms) |> ignore
+      s.back_gen = 0
+      g().back_gesture(2, s.x0 + s.across, t + wheel_back_still_ms, lease=gen) |> ignore
     } else if s.sweep == .Forward {
       s.sweep = .Still
       s.let_go = fn() { }

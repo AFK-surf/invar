@@ -879,6 +879,11 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
     build,
     backs,
     stay=fn() { nav.top_stay_now() },
+    on_lost=fn() {
+      if nav.mode == 3 && nav.drag_stay == nav.top_stay_now() && !signals::untracked(fn() { backs(false) }) {
+        nav.cancel_finger()
+      }
+    },
     fn(kind, x, w, t, p) {
       nav.gesture(kind, x, w, t, progress=p, floor=floor())
     },
@@ -896,7 +901,7 @@ enum EdgeTarget {
 }
 
 ///|
-fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
+fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_lost? : () -> Unit, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
   let stay = match stay { Some(f) => f; Option::None => fn() { (0, 0) } }
   // (each step to the stack as one of the old frame's (Ctx::back_gesture's kinds), x from the page's left, as wide as it
   // is laid out)
@@ -924,6 +929,21 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
         }
       })
       |> ignore
+      if !leaving {
+        match on_lost {
+          Some(lost) => {
+            let id = b.id()
+            nav_drag_cancels.put(id, lost)
+            b.owns(fn() {
+              nav_drag_cancels.remove(id)
+              if !m.tree.gone {
+                lost()
+              }
+            }) |> ignore
+          }
+          Option::None => ()
+        }
+      }
     }
   }
   // (whose edge swipe this is right now: this page's own stay where it takes back, else the topmost outside back
@@ -949,7 +969,11 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
   let from_down = fn(d : view::Drag) { (d.wx - down_left.v) / down_scale.v }
   let swiped = signals::ref_new(false)
   let other : signals::Ref[Option[(view::NodeId, Double)]] = signals::ref_new(None)
-  let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) { m.tree.back_step(id, step, at) |> ignore }
+  let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) {
+    if !m.tree.back_step(id, step, at) {
+      nav_back_cancel_if_ineligible(id)
+    }
+  }
   // (whose the swipe was to be as it went down, another's or the page's own stay: once that identity changes it is
   // nobody's, both before claiming and after the losing widget's Off callback runs)
   let whose : signals::Ref[Option[EdgeTarget]] = signals::ref_new(None)
@@ -996,6 +1020,7 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
                 if m.tree.back_step(tok.id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
                   other.v = Some((tok.id, left))
                 } else {
+                  nav_back_cancel_if_ineligible(tok.id)
                   swiped.v = false
                   other.v = None
                 }
@@ -1019,15 +1044,39 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
         match other.v {
           Some((id, left)) =>
           if !m.tree.back_step(id, view::BackStep::Moved(d.wx - left, d.at), d.at) {
+            nav_back_cancel_if_ineligible(id)
             swiped.v = false
             other.v = None
           }
-          Option::None => on_gesture(1, from_down(d), w, d.at, -1.0)
+          Option::None =>
+          if whose.v == Some(EdgeTarget::Own(stay())) && signals::untracked(fn() { backs(false) }) {
+            on_gesture(1, from_down(d), w, d.at, -1.0)
+          } else {
+            match on_lost {
+              Some(lost) => lost()
+              Option::None =>
+              if whose.v == Some(EdgeTarget::Own(stay())) {
+                on_gesture(3, from_down(d), w, d.at, -1.0)
+              }
+            }
+            swiped.v = false
+          }
         }
         view::DragIs::Up => {
           match other.v {
             Some((id, left)) => to_other(id, view::BackStep::LetGo(d.wx - left, d.at), d.at)
-            Option::None => on_gesture(2, from_down(d), w, d.at, -1.0)
+            Option::None =>
+            if whose.v == Some(EdgeTarget::Own(stay())) && signals::untracked(fn() { backs(false) }) {
+              on_gesture(2, from_down(d), w, d.at, -1.0)
+            } else {
+              match on_lost {
+                Some(lost) => lost()
+                Option::None =>
+                if whose.v == Some(EdgeTarget::Own(stay())) {
+                  on_gesture(3, from_down(d), w, d.at, -1.0)
+                }
+              }
+            }
           }
           swiped.v = false
           other.v = None

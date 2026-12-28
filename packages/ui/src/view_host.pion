@@ -871,6 +871,7 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   view_captures_off(view_moment(), fn(_) { true })
   let holding = view_held.v is Some(_)
   let back_off = g().back_off
+  let host_back_gen = g().host_back_gen
   let had_tree = window_zero_tree.v is Some(_)
   let during_frame = frame_running.v
   if !view_forget_inner(had_tree || replacing_app.v) {
@@ -884,6 +885,7 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
     view_held.v = Some(Nowhere)
   }
   g().back_off = back_off
+  g().host_back_gen = host_back_gen
   // (its own number: what its words picked are known by, none of the one before's)
   view_tree_made.v = view_tree_made.v + 1
   // (after view_forget, which lets the theme of the tree before go: the new one's in place as its first node is made
@@ -1508,7 +1510,11 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   c.back_chain = .Unsaid
   layer_back_forget()
   c.back_held = Option::None
+  c.back_held_gen = 0
+  c.host_back_gen = 0
+  c.edge_gen = 0
   c.back_off = false
+  nav_drag_cancels.clear()
   tree_links.clear()
   view_app.v = None
   // (the spans and rows said picked of the tree let go, each keyed by it and read by its nodes alone: tree_select.pion)
@@ -15355,8 +15361,13 @@ fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_go
     // (its own: one the topmost modal layer lets go on kept, held_back_open)
     Some(h) if c.edge != 2 && back_gone(h.owner) => {
       c.back_held = Option::None
+      c.back_held_gen = 0
       c.back_off = true
-      (h.f)(3, 0.0, h.w, at, -1.0)
+      let g0 = back_gesture_gen.v
+      (h.f)(3, 0.0, h.w, at, -1.0) |> ignore
+      if back_gesture_gen.v == g0 {
+        back_progress.v = -1.0
+      }
       said = true
     }
     _ => ()
@@ -15365,7 +15376,7 @@ fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_go
     Some(h) if gone(h.owner) => {
       c.forward_held = Option::None
       c.forward_off = true
-      (h.f)(3, 0.0, h.w, at, -1.0)
+      (h.f)(3, 0.0, h.w, at, -1.0) |> ignore
       said = true
     }
     _ => ()
@@ -16107,13 +16118,19 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool, swipe? : Bool, expect? : view::B
         (0.0, self.width)
       }
       Some(BackHeld::{
-        f: f,
+        f: fn(kind, x, w, t, p) {
+          f(kind, x, w, t, p)
+          true
+        },
         left: left,
         w: w,
         owner: self.back_owner(),
         tree: false,
         token: Option::None,
-        done: fn(x, t, p) { f(4, x, w, t, p) },
+        done: fn(x, t, p) {
+          f(4, x, w, t, p)
+          true
+        },
       })
     }
     Option::None => Option::None
@@ -16157,20 +16174,27 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool, swipe? : Bool, expect? : view::B
             3 => .CalledOff
             _ => view::BackStep::Back
           }
-          match start {
-            Some(tok) if kind == 0 => tree.back_step(id, step, t, expect=tok) |> ignore
-            _ => tree.back_step(id, step, t) |> ignore
+          let ok = match start {
+            Some(tok) if kind == 0 => tree.back_step(id, step, t, expect=tok)
+            _ => tree.back_step(id, step, t)
           }
-          if kind >= 2 {
-            back_progress.v = -1.0
+          if !ok && kind != 0 {
+            nav_back_cancel_if_ineligible(id)
           }
+          ok
         },
         left: left,
         w: w,
         owner: Some(id),
         tree: true,
         token: chosen_tok,
-        done: fn(_x, t, _p) { tree.back_done(id, t) |> ignore },
+        done: fn(_x, t, _p) {
+          let ok = tree.back_done(id, t)
+          if !ok {
+            nav_back_cancel_if_ineligible(id)
+          }
+          ok
+        },
       })
     }
     None => Option::None
@@ -16289,14 +16313,14 @@ fn Ctx::forward_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
             3 => .CalledOff
             _ => view::BackStep::Back
           }
-          tree.forward_step(id, step, t) |> ignore
+          tree.forward_step(id, step, t)
         },
         left: left,
         w: w,
         owner: Some(id),
         tree: true,
         token: Option::None,
-        done: fn(_x, t, _p) { tree.forward_step(id, view::BackStep::Back, t) |> ignore },
+        done: fn(_x, t, _p) { tree.forward_step(id, view::BackStep::Back, t) },
       })
     }
     Option::None => Option::None

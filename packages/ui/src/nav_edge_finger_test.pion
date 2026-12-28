@@ -1224,3 +1224,409 @@ test "nav: pressed-time token guards enforce expect handoff, non-empty edge iden
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }
+
+///|
+test "nav: cancelling an active back gesture on edge swipe never hands the finger to another receiver" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    let starts = if platform == 4 { ["host", "wheel0", "wheel1"] } else { ["host"] }
+    for start in starts {
+      for change in ["same", "hidden", "revealed", "other", "reentered", "newvisit"] {
+        let stack = Nav::new("a")
+        stack.push("b")
+        stack.push("c")
+        let a = signals::ref_new(true)
+        let b = signals::ref_new(false)
+        let calls : Array[String] = []
+        let t = Tester::tree(fn(root : view::View) {
+          old(root, fn(c) { c.nav(stack, fn(p) { c.text(p) |> ignore }) |> ignore })
+          .fill()
+          |> ignore
+          root.box(fn(m) {
+            m
+            .over(true)
+            .takes_back(stay=fn() { if b.v { Some((61, 1)) } else { None } }, fn() { calls.push("B") })
+            |> ignore
+          })
+          |> ignore
+          root.box(fn(m) {
+            m
+            .over(true)
+            .follows_back(stay=fn() { if a.v { Some((71, 1)) } else { None } }, fn(s) {
+              match s {
+                .Began(_, _) => calls.push("began")
+                .Moved(_, _) => calls.push("move")
+                .CalledOff => {
+                  calls.push("off")
+                  if change == "hidden" || change == "other" {
+                    a.v = false
+                  }
+                  if change == "revealed" {
+                    a.v = true
+                  }
+                  if change == "newvisit" {
+                    stack.replace("d")
+                  }
+                  if change == "other" {
+                    b.v = true
+                  }
+                  if change == "reentered" {
+                    fake_host_dispatch_back(0, 0, 5.0, 0.0, 0) |> ignore
+                  }
+                }
+                .LetGo(_, _) => calls.push("up")
+                .Back => calls.push("back")
+              }
+            })
+            |> ignore
+          })
+          |> ignore
+        }, w=390.0, h=520.0, platform=platform)
+        t.run_for(1200.0)
+        match start {
+          "host" => t.back_gesture_step(0, 5.0, 0.0, 0)
+          "wheel0" => t.wheel_phase(60.0, 90.0, 0.0, 0, dx=-35.0)
+          _ => t.wheel_phase(60.0, 90.0, 0.0, 1, dx=-35.0)
+        }
+        if change == "revealed" || change == "newvisit" {
+          a.v = false
+        }
+        t.touch(0, 5.0, 400.0)
+        let had_owner = g().edge_whose is Some(_)
+        t.advance(12.0)
+        t.touch(1, 40.0, 400.0)
+        let edge_after = g().edge
+        for x in [90.0, 150.0, 220.0, 250.0] {
+          t.advance(10.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 250.0, 400.0)
+        if start == "wheel0" {
+          t.run_for(450.0)
+        } else if start == "wheel1" {
+          t.wheel_phase(60.0, 90.0, 0.0, 2, dx=0.0)
+        }
+        let got_calls = calls.join(",")
+        let got_pages = stack.pages().join("")
+        let want_pages = if change == "newvisit" { "abd" } else { "abc" }
+        let prefix = if start == "host" { "began,off" } else { "began,move,off" }
+        let want_calls = prefix + match change {
+          "same" => ",began,move,move,move,move,move,up"
+          "reentered" => ",began"
+          _ => ""
+        }
+        let want_edge = if change == "same" { 2 } else { 0 }
+        if !had_owner || edge_after != want_edge || got_pages != want_pages || got_calls != want_calls {
+          bad.push("preempt os=\{platform} \{start} \{change} edge=\{edge_after}/\{want_edge} pages=\{got_pages}/\{want_pages} calls=\{got_calls}/\{want_calls}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: a page taking over back mid-drag settles back cleanly instead of popping or stranding" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for mode_kind in ["forward", "own", "legacy-own", "legacy-forward"] {
+      let scenarios = ["control", "lock", "unlock", "last", "cancel", "noFrame", "noFrameOff", "insideBatch"]
+      for scenario in scenarios {
+        let outer = Nav::new("a")
+        let inner = Nav::new("x")
+        if mode_kind == "legacy-forward" {
+          inner.push("y")
+        }
+        let dirty = signals::signal(false)
+        let plain = signals::ref_new(false)
+        let hits = signals::ref_new(0)
+        outer.set_back_held(Some(fn() { dirty.get() || plain.v }))
+        let t = Tester::tree(fn(root : view::View) {
+          if mode_kind == "legacy-own" {
+            old(root, fn(c) {
+              c.nav(outer, fn(p) { c.text(p) |> ignore }) |> ignore
+            })
+            .fill()
+            |> ignore
+            root.show(fn() { dirty.get() || plain.v }, fn(v) {
+              v.over(true).takes_back(fn() { hits.v += 1 }) |> ignore
+            }, at_once=true)
+          } else {
+            if mode_kind == "legacy-forward" {
+              old(root, fn(c) { c.nav(inner, fn(_) { () }) |> ignore })
+              .fill()
+              |> ignore
+              root.box(fn(b) {
+                b.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(30.0))) |> ignore
+                nav_view(b, outer, fn(_, _) { () }, edge=0.0, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+                  Some(("page", fn(m, _, _, _, _) {
+                    if p == "c" {
+                      m.show(fn() { dirty.get() || plain.v }, fn(v) {
+                        v.over(true).takes_back(fn() { hits.v += 1 }) |> ignore
+                      }, at_once=true)
+                    }
+                  }))
+                })
+                |> ignore
+              })
+              |> ignore
+            } else {
+              nav_view(root, outer, fn(_, _) { () }, edge=if mode_kind == "own" { 20.0 } else { 0.0 }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+                Some(("page", fn(m, _, _, _, _) {
+                  if p == "c" {
+                    if mode_kind == "forward" {
+                      nav_view(m, inner, fn(_, _) { () }, made=fn(_) {
+                        Some(("child", fn(v, _, _, _, _) {
+                          v.box(fn(w) {
+                            w.fill() |> ignore
+                            w.words("child")
+                          })
+                        }))
+                      })
+                      |> ignore
+                    } else if mode_kind == "own" {
+                      m.box(fn(w) {
+                        w.fill() |> ignore
+                        w.words("child")
+                      })
+                      |> ignore
+                    }
+                    m.show(fn() { dirty.get() || plain.v }, fn(v) {
+                      v.over(true).takes_back(fn() { hits.v += 1 }) |> ignore
+                    }, at_once=true)
+                  }
+                }))
+              })
+              |> ignore
+            }
+          }
+        }, w=390.0, h=520.0, platform=platform)
+        t.frame()
+        outer.push("b")
+        outer.push("c")
+        t.run_for(1300.0)
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 90.0, 150.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        let start = outer.offset()
+        let release = fn() {
+          t.touch(if scenario == "cancel" || scenario == "noFrameOff" { 3 } else { 2 }, 245.0, 400.0)
+        }
+        if scenario == "noFrame" || scenario == "noFrameOff" {
+          plain.v = true
+          release()
+        } else if scenario == "insideBatch" {
+          signals::batch(fn() {
+            dirty.set(true)
+            release()
+          })
+        } else {
+          if scenario != "control" {
+            dirty.set(true)
+          }
+          t.frame()
+          if scenario == "unlock" {
+            dirty.set(false)
+            t.frame()
+          }
+          if scenario != "last" && scenario != "cancel" {
+            t.advance(16.0)
+            t.touch(1, 245.0, 400.0)
+            t.draw()
+          }
+          release()
+        }
+        t.run_for(1600.0)
+        let after = outer.pages().join("")
+        let want = if scenario == "control" { "ab" } else { "abc" }
+        if start < 0.3 || after != want || outer.mode != 0 || outer.offset().abs() > 0.0001 || hits.v != 0 {
+          bad.push("gate os=\{platform} \{mode_kind} \{scenario} start=\{start} pages=\{after}/\{want} mode=\{outer.mode} off=\{outer.offset()} hits=\{hits.v}")
+        }
+        plain.v = false
+        dirty.set(false)
+        outer.set_back_held(None)
+        t.dispose()
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: stale input follow-ups and timers cannot end a later back gesture and back progress resets on confirm" {
+  let bad : Array[String] = []
+  for scenario in ["oldClock", "clockSame", "oneWheel", "oneEdge", "realWheel", "otherRestart", "otherUp", "otherBack", "otherOff", "rejectedHost", "done", "reenterProgress"] {
+    let stack = Nav::new("a")
+    if scenario != "rejectedHost" {
+      stack.push("b")
+    }
+    let events : Array[String] = []
+    let a = signals::ref_new(true)
+    let a_view : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      old(root, fn(c) { c.nav(stack, fn(p) { c.text(p) |> ignore }) |> ignore })
+      .fill()
+      |> ignore
+      if scenario != "rejectedHost" {
+        root.box(fn(m) {
+          m
+          .over(true)
+          .follows_back(fn(s) {
+            match s {
+              .Began(_, _) => events.push("B+")
+              .Moved(_, _) => events.push("B~")
+              .LetGo(_, _) => events.push("B!")
+              .CalledOff => events.push("B-")
+              .Back => events.push("B.")
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      }
+      root.box(fn(m) {
+        a_view.v = Some(m)
+        m
+        .over(true)
+        .follows_back(stay=fn() { if a.v { Some((77, 1)) } else { None } }, fn(s) {
+          match s {
+            .Began(_, _) => events.push("A+")
+            .Moved(_, _) => events.push("A~")
+            .LetGo(_, _) => events.push("A!")
+            .CalledOff => {
+              events.push("A-")
+              if scenario == "reenterProgress" {
+                fake_host_dispatch_back(0, 0, 10.0, 0.4, 0) |> ignore
+              } else if scenario == "rejectedHost" {
+                match a_view.v {
+                  Some(v) => v.presses(false) |> ignore
+                  Option::None => ()
+                }
+              } else if scenario != "oldClock" && scenario != "clockSame" {
+                a.v = false
+              }
+            }
+            .Back => events.push("A.")
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=390.0, h=520.0, platform=4)
+    t.run_for(1100.0)
+    let wheel = fn() { t.wheel_phase(60.0, 90.0, 0.0, 0, dx=-45.0) }
+    let edge = fn() {
+      t.touch(0, 5.0, 400.0)
+      t.advance(10.0)
+      t.touch(1, 40.0, 400.0)
+    }
+    let up = fn() {
+      t.advance(10.0)
+      t.touch(2, 150.0, 400.0)
+    }
+    let state = fn() { "/e\{g().edge}/held\{g().back_held is Some(_)}/p\{back_progress_now()}" }
+    let ok = match scenario {
+      "oldClock" | "clockSame" => {
+        wheel()
+        t.advance(10.0)
+        edge()
+        if scenario == "oldClock" {
+          t.run_for(130.0)
+        }
+        let holding = events.join("") + state()
+        up()
+        t.run_for(220.0)
+        holding == "A+A~A-A+A~/e2/heldtrue/p-1" && events.join("") == "A+A~A-A+A~A!"
+      }
+      "realWheel" => {
+        edge()
+        t.advance(10.0)
+        wheel()
+        up()
+        let holding = events.join("") + state()
+        t.run_for(180.0)
+        holding == "A+A~A-A+A~/e0/heldtrue/p-1" && events.join("") == "A+A~A-A+A~A!"
+      }
+      "oneWheel" => {
+        wheel()
+        t.run_for(170.0)
+        events.join("") == "A+A~A!"
+      }
+      "oneEdge" => {
+        edge()
+        up()
+        events.join("") == "A+A~A!"
+      }
+      "done" => {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        t.back_gesture_step(1, 150.0, 0.7, 0)
+        t.back_gesture_step(2, 150.0, 1.0, 0)
+        events.join("") + state() == "A+A~A./e0/heldfalse/p-1"
+      }
+      "rejectedHost" => {
+        wheel()
+        t.advance(10.0)
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        match a_view.v {
+          Some(v) => v.presses(true) |> ignore
+          Option::None => ()
+        }
+        t.frame()
+        t.back_gesture_step(2, 150.0, 1.0, 0)
+        t.run_for(200.0)
+        events.join("") == "A+A~A-" && g().back_held is Option::None && g().host_back_gen == 0
+      }
+      "reenterProgress" => {
+        t.back_gesture_step(0, 5.0, 0.2, 0)
+        t.back_gesture_step(3, 5.0, 0.0, 0)
+        let kept = back_progress_now()
+        let ev1 = events.join("")
+        let held1 = g().back_held is Some(_)
+        t.back_gesture_step(2, 10.0, 1.0, 0)
+        let after = back_progress_now()
+        ev1 == "A+A-A+" && held1 && (kept - 0.4).abs() < 0.0001 && events.join("") == "A+A-A+A." && after == -1.0
+      }
+      "otherRestart" => {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        edge()
+        let first = events.join("") + state()
+        t.back_gesture_step(0, 25.0, 0.0, 0)
+        t.advance(10.0)
+        t.touch(1, 150.0, 400.0)
+        up()
+        let second = events.join("") + state()
+        t.back_gesture_step(2, 25.0, 1.0, 0)
+        first == "A+A-/e0/heldfalse/p-1" &&
+        (second == "A+A-A+/e0/heldtrue/p0" || second == "A+A-B+/e0/heldtrue/p0") &&
+        (events.join("") == "A+A-A+A." || events.join("") == "A+A-B+B.") &&
+        back_progress_now() == -1.0
+      }
+      _ => {
+        t.back_gesture_step(0, 5.0, 0.0, 0)
+        edge()
+        let first = events.join("") + state()
+        t.advance(10.0)
+        t.touch(1, 150.0, 400.0)
+        if scenario == "otherBack" {
+          t.back_gesture_step(2, 150.0, 1.0, 0)
+        }
+        if scenario == "otherOff" {
+          t.back_gesture_step(3, 150.0, 0.0, 0)
+        }
+        up()
+        let second = events.join("") + state()
+        first == "A+A-/e0/heldfalse/p-1" && second == "A+A-/e0/heldfalse/p-1" && events.join("") == "A+A-"
+      }
+    }
+    if !ok {
+      bad.push("lease \{scenario} ev=\{events.join("")}\{state()}")
+    }
+    t.dispose()
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}

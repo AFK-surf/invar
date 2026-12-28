@@ -130,6 +130,7 @@ pub struct Nav[P] {
   priv mut moved_at : Double
   priv mut moved_progress : Double
   priv mut moved_p : Double
+  priv mut drag_stay : (Int, Int)
   priv on_leave : (P) -> Unit
   priv on_entry_leave : (Int, P) -> Unit
   priv on_entry_park : (Int, P) -> Unit
@@ -308,6 +309,7 @@ pub fn Nav::new[P](root : P, on_leave? : (P) -> Unit, on_entry_leave? : (Int, P)
     moved_at: 0.0,
     moved_progress: -1.0,
     moved_p: 0.0,
+    drag_stay: (0, 0),
     on_leave: on_leave,
     on_entry_leave: on_entry_leave,
     on_entry_park: on_entry_park,
@@ -382,6 +384,14 @@ fn nav_back_held(said : signals::Signal[Int]) -> Bool {
     }
   }
   false
+}
+
+///|
+fn nav_back_cancel_if_ineligible(id : view::NodeId) -> Unit {
+  match nav_drag_cancels.get(id) {
+    Some(lost) => lost()
+    Option::None => ()
+  }
 }
 
 ///|
@@ -1707,6 +1717,17 @@ fn wake() -> Unit {
 // moved to 00_init_order.pion: stacks_said
 
 ///|
+fn Nav::cancel_finger[P](self : Nav[P]) -> Unit {
+  if self.mode == 3 {
+    if self.p <= 0.0 {
+      self.rest_from_finger()
+    } else {
+      self.go(4, 0.0)
+    }
+  }
+}
+
+///|
 /// Back as a back gesture asks: kind 0 started at x (in a view `w` wide), 1
 /// moved to x, 2 let go there (back if past a third, or back_far, or flung), 3 called
 /// off, 4 back (the system decided: from where a gesture had it, or a back
@@ -1721,9 +1742,10 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
   let x_nan = x != x
   match kind {
     0 =>
-    if self.mode == 0 && self.pages.length() > floor + 1 {
+    if self.mode == 0 && self.pages.length() > floor + 1 && !signals::untracked(fn() { nav_back_held(self.said) }) {
       let sx = if x_nan { 0.0 } else { x }
       self.mode = 3
+      self.drag_stay = self.top_stay_now()
       self.p = 0.0
       self.finger.set(0.0)
       self.gesture_told()
@@ -1740,6 +1762,10 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
     }
     1 =>
     if self.mode == 3 {
+      if signals::untracked(fn() { nav_back_held(self.said) }) {
+        self.cancel_finger()
+        return
+      }
       if progress >= 0.0 && (x_nan || x == self.moved_x) {
         if self.moved_p >= 0.0 {
           // the system's step with its finger where it was, longer than a moving finger's steps are apart: lifted,
@@ -1789,6 +1815,10 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
     }
     2 =>
     if self.mode == 3 {
+      if signals::untracked(fn() { nav_back_held(self.said) }) {
+        self.cancel_finger()
+        return
+      }
       let dx = self.p * w
       // where it was let go counts where it moved there (Tracker::up); held still first, it was not flung
       // (Tracker::velocity_at)
@@ -1804,16 +1834,13 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
         self.go(4, 0.0, v=self.vel / w)
       }
     }
-    3 =>
-    if self.mode == 3 {
-      if self.p <= 0.0 {
-        self.rest_from_finger()
-      } else {
-        self.go(4, 0.0)
-      }
-    }
+    3 => self.cancel_finger()
     _ =>
     if self.mode == 3 {
+      if signals::untracked(fn() { nav_back_held(self.said) }) {
+        self.cancel_finger()
+        return
+      }
       self.let_go(0.0)
     } else if self.pages.length() > floor + 1 {
       let e = self.pages[self.pages.length() - 1]
@@ -1984,7 +2011,11 @@ pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, ed
     // (going back: the page leaving takes nothing)
     self.nav_layer(nav, top, false, rising, way, bg, page, inert=leaving)
   })
-  let stack_takes = takes_back && (n > floor + 1 || nav.mode >= 3 || (floor == 0 && nav.mode != 0))
+  let held = nav_back_held(nav.said)
+  if held && nav.mode == 3 && nav.drag_stay == nav.top_stay_now() {
+    nav.cancel_finger()
+  }
+  let stack_takes = takes_back && !held && (n > floor + 1 || nav.mode >= 3 || (floor == 0 && nav.mode != 0))
   let stack : BackEntry = BackEntry::{
     f: fn(kind, x, w, t, progress) { nav.gesture(kind, x, w, t, progress=progress) },
     node: i,

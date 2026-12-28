@@ -446,6 +446,8 @@ pub struct Ctx {
   layer_retired : collections::OrderedMap[Int, Int]
   layers_gone : collections::OrderedSet[Int]
   mut back_held : Option[BackHeld]
+  mut back_held_gen : Int
+  mut host_back_gen : Int
   mut back_off : Bool
   mut back_tapping : Bool
   mut back_cause : Int
@@ -454,6 +456,7 @@ pub struct Ctx {
   mut forward_off : Bool
   mut back_told : Bool
   mut edge : Int
+  mut edge_gen : Int
   mut edge_whose : Option[EdgeWhose]
   mut theme : Theme
   mut theme_wide : Theme
@@ -741,6 +744,8 @@ fn Ctx::new() -> Ctx {
     layer_retired: collections::ordered_map_new(),
     layers_gone: collections::ordered_set_new(),
     back_held: Option::None,
+    back_held_gen: 0,
+    host_back_gen: 0,
     back_off: false,
     back_tapping: false,
     back_cause: 0,
@@ -751,6 +756,7 @@ fn Ctx::new() -> Ctx {
     back_edge_next: 20.0,
     back_told: false,
     edge: 0,
+    edge_gen: 0,
     edge_whose: Option::None,
     theme: Theme::light(),
     theme_wide: Theme::light(),
@@ -856,6 +862,9 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.back_next = Option::None
   self.layer_hook = Option::None
   self.back_held = Option::None
+  self.back_held_gen = 0
+  self.host_back_gen = 0
+  self.edge_gen = 0
   self.forward_held = Option::None
   self.forward_off = false
   self.ime_session_editor = Option::None
