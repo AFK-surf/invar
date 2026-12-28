@@ -1681,6 +1681,28 @@ pub fn browser_drop_partition(partition : String) -> Unit {
 }
 
 ///|
+/// Opt-in hint asking the host to prewarm its embedded browser engine ahead of the first matching
+/// `NativeView::browser` open (no-op on hosts that do not prewarm; zero overhead when not called).
+///
+/// - Invalid `partition` values (`!browser_partition_ok(partition)`) are silently ignored.
+/// - `partition == ""` is normalized to `persistent = false`.
+/// - Default (`""`, `persistent = false`) and persistent named partitions (`partition != ""`,
+///   `persistent = true`) may pre-create and take over a single prewarmed view on iOS; non-persistent
+///   named/ephemeral partitions (`partition != ""`, `persistent = false`) never pre-create or
+///   reuse a prewarmed view. At most one prewarmed view is held at a time (switching partitions
+///   replaces the previous one); prewarm is ignored while a browser is already open, skipped on
+///   takeover when `user_agent_app` is set, and released after 30s idle, on app background, memory
+///   warning, termination, or `browser_drop_partition`.
+pub fn browser_prewarm(partition? : String, persistent? : Bool) -> Unit {
+  let p = partition.unwrap_or("")
+  if !browser_partition_ok(p) {
+    return
+  }
+  let eff_persistent = persistent.unwrap_or(false) && p != ""
+  h_browser_prewarm(p, eff_persistent)
+}
+
+///|
 pub use hostapi::DownloadChoice
 pub use hostapi::DownloadEvent
 

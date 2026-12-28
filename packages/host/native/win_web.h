@@ -2713,5 +2713,7 @@ extern "C" int32_t mb_host_browser_caps(void) {
   return 63 | (isolated_supported() ? 64 : 0);  // 1 focus, 2 fullscreen, 4 playback, 8 mute, 16 audio, 32 popups
 }
 
+extern "C" void mb_host_browser_prewarm(moonbit_string_t s, int32_t persistent) { (void)s; (void)persistent; }  // (desktop Windows host no-op)
+
 #include "win_web_cookies.h"
 #include "win_web_site.h"

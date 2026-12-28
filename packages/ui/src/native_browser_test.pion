@@ -584,3 +584,21 @@ test "browser: settings a host cannot keep as asked open none (fake host as the 
   hostapi::view_close(ok)
   t.dispose()
 }
+
+test "browser: browser_prewarm is opt-in, validates partition, normalizes default, and is recorded by Tester" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  debug_assert(t.browser_prewarms().length() == 0, "default zero prewarms without opt-in")
+  browser_prewarm()
+  browser_prewarm(partition="", persistent=true)
+  browser_prewarm(partition="app-default", persistent=true)
+  browser_prewarm(partition="ephemeral-tab", persistent=false)
+  browser_prewarm(partition="bad\npart", persistent=true)
+  browser_prewarm(partition="a\u{0}b", persistent=false)
+  let got = t.browser_prewarms()
+  debug_assert(got.length() == 4, "invalid control-char partitions ignored")
+  debug_assert(got[0] == ("", false), "default args forward empty non-persistent")
+  debug_assert(got[1] == ("", false), "empty partition normalizes persistent=true to false")
+  debug_assert(got[2] == ("app-default", true), "persistent named partition forwarded")
+  debug_assert(got[3] == ("ephemeral-tab", false), "non-persistent named partition forwarded")
+  t.dispose()
+}

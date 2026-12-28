@@ -46,6 +46,7 @@
 #include "app_calls.h"  // the app's own calls
 
 mb_callbacks mb_cb;
+extern void mb_views_prewarm_release(void);
 
 // The app laid out round the system's bars (its Info.plist's InvarEdge, as Android's manifest dev.invar.edge): its view
 // from the screen's top to its foot, under the status bar and the home indicator, the bars said to it (the system's
@@ -3551,6 +3552,7 @@ static void watch_shown(void) {
     mb_ios_drive_away();
     link_stop(the_view.link);
     mb_render_background();
+    mb_views_prewarm_release();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     mb_perf_note("app: background");
   }];
@@ -3558,6 +3560,7 @@ static void watch_shown(void) {
               usingBlock:^(NSNotification *n) {
     (void)n;
     ios_quitting = YES;
+    mb_views_prewarm_release();
   }];
   [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
@@ -3566,6 +3569,7 @@ static void watch_shown(void) {
     if (app_in_background()) mb_render_background();
     mb_render_memory_warning();
     mb_spin_pics_trim();
+    mb_views_prewarm_release();
     say_system(@{@"memory_warning" : @YES});
   }];
   [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue

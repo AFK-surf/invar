@@ -221,12 +221,41 @@ static NSUInteger browser_drop_gen_of(NSString *partition) {
   return browser_drop_gens[partition ?: @""].unsignedIntegerValue;
 }
 
+#if TARGET_OS_IOS
+static void prewarm_release_ios(void);
+static void prewarm_drop_partition_ios(NSString *partition);
+#endif
+
+// Shared WKWebViewConfiguration setup used by both open_browser and iOS browser_prewarm
+// so prewarmed and cold-created browsers never diverge in baseline WebKit settings.
+static WKWebViewConfiguration *browser_base_config(WKWebsiteDataStore *store, BOOL window_open,
+                                                   const char *user_agent_app) {
+  WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+  c.websiteDataStore = store;
+  c.defaultWebpagePreferences.allowsContentJavaScript = YES;
+  c.preferences.javaScriptCanOpenWindowsAutomatically = window_open;
+  if (@available(macOS 12.3, iOS 15.4, *)) {
+    c.preferences.elementFullscreenEnabled = YES;
+  }
+  if (user_agent_app && user_agent_app[0]) {
+    c.applicationNameForUserAgent = [NSString stringWithUTF8String:user_agent_app];
+  }
+#if TARGET_OS_IOS
+  c.allowsInlineMediaPlayback = YES;
+#endif
+  return c;
+}
+
 void mb_host_browser_drop_partition(moonbit_string_t s) {
   NSString *partition = mb_ns_from_string(s) ?: @"";
   // (one no browser may have: none of its data is anywhere)
   if (!browser_partition_ok(partition)) return;
   if (!browser_drop_gens) browser_drop_gens = [NSMutableDictionary new];
   browser_drop_gens[partition] = @(browser_drop_gens[partition].unsignedIntegerValue + 1);
+#if TARGET_OS_IOS
+  // Drop any pending or ready prewarmed WKWebView for this partition before store removal.
+  prewarm_drop_partition_ios(partition);
+#endif
   for (NSNumber *keep in @[ @NO, @YES ]) {
     NSString *key = browser_store_key(partition, keep.boolValue);
     WKWebsiteDataStore *store = browser_stores[key];
@@ -248,3 +277,108 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   }
   vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
 }
+
+#if TARGET_OS_IOS
+static WKWebView *prewarm_web;
+static uint64_t prewarm_gen;
+static BOOL prewarm_scheduled;
+static NSString *prewarm_partition;
+static BOOL prewarm_persistent;
+static NSUInteger prewarm_store_gen;
+
+static void prewarm_release_ios(void) {
+  prewarm_gen++;
+  prewarm_scheduled = NO;
+  prewarm_partition = nil;
+  prewarm_persistent = NO;
+  prewarm_store_gen = 0;
+  if (!prewarm_web) return;
+  WKWebView *wv = prewarm_web;
+  prewarm_web = nil;
+  [wv stopLoading];
+  [wv removeFromSuperview];
+  vlog(@"views: browser prewarm released");
+}
+
+static void prewarm_drop_partition_ios(NSString *partition) {
+  NSString *p = partition ?: @"";
+  if ((prewarm_web || prewarm_scheduled) && prewarm_partition && [prewarm_partition isEqualToString:p]) {
+    prewarm_release_ios();
+  }
+}
+
+static BOOL prewarm_has_open_browser(void) {
+  for (MBNative *o in views.allValues) {
+    if (o.kind == 5 && !o.closed) return YES;
+  }
+  return NO;
+}
+
+static void prewarm_make_ios(uint64_t gen, NSString *partition, BOOL keep) {
+  if (gen != prewarm_gen) return;
+  if (prewarm_web || prewarm_has_open_browser()) {
+    prewarm_scheduled = NO;
+    return;
+  }
+  if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+    prewarm_scheduled = NO;
+    prewarm_partition = nil;
+    prewarm_persistent = NO;
+    return;
+  }
+  if (keep && browser_being_deleted(partition)) {
+    prewarm_scheduled = NO;
+    prewarm_partition = nil;
+    prewarm_persistent = NO;
+    return;
+  }
+  prewarm_scheduled = NO;
+  WKWebsiteDataStore *store = browser_store(partition, keep);
+  WKWebViewConfiguration *c = browser_base_config(store, NO, NULL);
+  WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
+  // Trigger WebContent process boot without loading about:blank so a failed first navigation leaves web.URL == nil.
+  [wv evaluateJavaScript:@"0" completionHandler:nil];
+  prewarm_web = wv;
+  prewarm_partition = [partition copy];
+  prewarm_persistent = keep;
+  prewarm_store_gen = browser_drop_gen_of(partition);
+  vlog(@"views: browser prewarm ready (persistent=%d)", (int)keep);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (gen == prewarm_gen && prewarm_web) prewarm_release_ios();
+  });
+}
+
+void mb_host_browser_prewarm(moonbit_string_t s, int32_t persistent) {
+  NSString *partition = mb_ns_from_string(s) ?: @"";
+  if (!browser_partition_ok(partition)) return;
+  BOOL keep = (persistent != 0) && (partition.length > 0);
+  // Non-persistent named (ephemeral) partitions never pre-create or share a prewarmed WKWebView.
+  if (partition.length > 0 && !keep) return;
+  NSString *partCopy = [partition copy];
+  void (^schedule)(void) = ^{
+    if (prewarm_has_open_browser()) return;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+    if (keep && browser_being_deleted(partCopy)) return;
+    if ((prewarm_web || prewarm_scheduled) && prewarm_partition &&
+        [prewarm_partition isEqualToString:partCopy] && prewarm_persistent == keep &&
+        (!prewarm_web || prewarm_store_gen == browser_drop_gen_of(partCopy))) {
+      return;
+    }
+    if (prewarm_web || prewarm_scheduled) prewarm_release_ios();
+    prewarm_scheduled = YES;
+    prewarm_partition = partCopy;
+    prewarm_persistent = keep;
+    uint64_t gen = ++prewarm_gen;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      prewarm_make_ios(gen, partCopy, keep);
+    });
+  };
+  if (NSThread.isMainThread) schedule();
+  else dispatch_async(dispatch_get_main_queue(), schedule);
+}
+#else
+void mb_host_browser_prewarm(moonbit_string_t s, int32_t persistent) {
+  (void)s;
+  (void)persistent;
+}
+#endif

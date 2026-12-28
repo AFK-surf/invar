@@ -500,6 +500,7 @@ extern moonbit_string_t mb_host_view_site_state(int32_t id);
 extern void mb_host_view_site_load(int32_t id, moonbit_string_t path);
 extern void mb_host_view_tell(int32_t id, int32_t what, moonbit_string_t text);
 extern void mb_host_browser_drop_partition(moonbit_string_t partition);
+extern void mb_host_browser_prewarm(moonbit_string_t partition, int32_t persistent);
 extern int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persistent, moonbit_string_t cookies_json);
 extern int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent);
 extern int32_t mb_host_browser_cookies_for_url_supported(void);
@@ -2002,6 +2003,12 @@ void pion_host_view_tell(int32_t id, int32_t what, const char *text, int64_t len
 void pion_host_browser_drop_partition(const char *partition, int64_t len) {
   moonbit_string_t mp = pion_mb_str_from_utf8(partition, len);
   mb_host_browser_drop_partition(mp);
+  moonbit_decref(mp);
+}
+
+void pion_host_browser_prewarm(const char *partition, int64_t len, int32_t persistent) {
+  moonbit_string_t mp = pion_mb_str_from_utf8(partition, len);
+  mb_host_browser_prewarm(mp, persistent);
   moonbit_decref(mp);
 }
 

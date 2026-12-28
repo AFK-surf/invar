@@ -29,6 +29,7 @@ pub struct HostExt {
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
   pub mut window_set_visible : (Int, Bool) -> Unit
   pub mut browser_drop_partition : (String) -> Unit
+  pub mut browser_prewarm : (String, Bool) -> Unit
   pub mut spin_layers_able : () -> Bool
   pub mut spin_layers_begin : () -> Unit
   pub mut spin_layers_put : (SpinLayer, FixedArray[Float], Int) -> Bool
@@ -97,6 +98,7 @@ pub fn HostExt::noop() -> HostExt {
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
     window_set_visible: local_unit_int_bool,
     browser_drop_partition: fn(_) { () },
+    browser_prewarm: fn(_, _) { () },
     spin_layers_able: local_false,
     spin_layers_begin: local_unit,
     spin_layers_put: fn(_l : SpinLayer, _inst : FixedArray[Float], _count : Int) -> Bool { false },
@@ -3306,6 +3308,30 @@ pub fn permission_open_settings(kind : SystemPermission) -> Bool {
 /// with it after starts with none of it (a store of its own made anew). Nothing where the host has no browser.
 pub fn browser_drop_partition(partition : String) -> Unit {
   (current_host_ext.ext.browser_drop_partition)(partition)
+}
+
+///|
+/// Opt-in hint asking the host to warm up its embedded browser engine ahead of the first matching
+/// `NativeView::browser` open (mobile hosts: iOS / Android; desktop and Web hosts no-op).
+///
+/// - Invalid `partition` values (containing control characters) are silently ignored.
+/// - The default partition (`""`) is normalized to `persistent = false`.
+/// - On iOS, only the default run-only partition (`""`, `persistent = false`) and persistent named
+///   partitions (`partition != ""`, `persistent = true`) pre-create a single hidden `WKWebView` for
+///   direct takeover; non-persistent named partitions (`partition != ""`, `persistent = false`) never
+///   pre-create or reuse a prewarmed instance. At most one prewarmed view is held at a time (switching
+///   partitions replaces the previous one); it is ignored while any browser is already open, skipped on
+///   takeover when `user_agent_app` is set, and automatically released after 30s idle, on app
+///   background, memory warning, termination, or `browser_drop_partition`.
+/// - On Android, prewarms the WebView provider once per process after first window focus without
+///   pre-creating a `WebView` instance (zero cross-profile or ephemeral state sharing).
+/// - Skipping this call keeps zero prewarm overhead.
+pub fn browser_prewarm(partition : String, persistent : Bool) -> Unit {
+  if cookie_has_ctl(partition) {
+    return
+  }
+  let eff_persistent = persistent && partition != ""
+  (current_host_ext.ext.browser_prewarm)(partition, eff_persistent)
 }
 
 ///|

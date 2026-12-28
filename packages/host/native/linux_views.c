@@ -3067,6 +3067,7 @@ int32_t mb_host_browser_caps(void) {
   return caps;
 }
 void mb_host_set_browser_popup(mb_browser_popup_fn f) { (void)f; }  // (no popups here)
+void mb_host_browser_prewarm(moonbit_string_t s, int32_t persistent) { (void)s; (void)persistent; }  // (desktop Linux host no-op)
 
 int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)

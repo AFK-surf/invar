@@ -23,6 +23,7 @@
 #define mb_host_set_site_name ivw_unused_set_site_name
 #define mb_host_browser_caps ivw_core_caps
 #define mb_host_browser_drop_partition ivw_unused_drop_partition
+#define mb_host_browser_prewarm ivw_unused_browser_prewarm
 #define mb_host_browser_set_cookies ivw_unused_set_cookies
 #define mb_host_browser_get_cookies ivw_unused_get_cookies
 #define mb_host_browser_cookies_for_url_supported ivw_unused_cookies_for_url_supported

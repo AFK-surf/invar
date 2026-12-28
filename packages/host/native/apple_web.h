@@ -1952,31 +1952,49 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
     return nil;
   }
   MBNative *v = [MBNative new];
-  // (no page_config: nothing of the app's in its page by default: no message handler, no script of the host's, no
-  // audio hook; a bridge only where the app asked for one, and no audio hook even then)
-  WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-  browser_scripts(v, c.userContentController, opts.bridge, preload);
-  if (!browser_isolated_scripts(v, c.userContentController, opts.isolatedBridge, isolated))
-    return isolated_install_error(url);
   // (a partition being deleted from the device: the run's store of it, never the one being deleted)
   BOOL keep = opts.persistent && partition.length && !browser_being_deleted(partition);
   if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
-  c.websiteDataStore = browser_store(partition, keep);
-  c.defaultWebpagePreferences.allowsContentJavaScript = YES;
-  // (windows no person set off: asked of the app too, where it asked to be and WebKit says which they are)
-  c.preferences.javaScriptCanOpenWindowsAutomatically = opts.windowOpen && wk_by_person_sel();
-  if (@available(macOS 12.3, iOS 15.4, *)) {
-    c.preferences.elementFullscreenEnabled = YES;
-  }
-  if (opts.userAgentApp[0]) {
-    c.applicationNameForUserAgent = [NSString stringWithUTF8String:opts.userAgentApp];
-  }
+  WKWebsiteDataStore *store = browser_store(partition, keep);
+  BOOL allow_popups = opts.windowOpen && wk_by_person_sel();
 #if TARGET_OS_IOS
-  c.allowsInlineMediaPlayback = YES;
+  BOOL ephemeral_named = partition.length > 0 && !keep;
+  if (!ephemeral_named && prewarm_web && !opts.userAgentApp[0] &&
+      prewarm_partition && [prewarm_partition isEqualToString:partition] &&
+      prewarm_persistent == keep &&
+      prewarm_store_gen == browser_drop_gen_of(partition) &&
+      prewarm_web.configuration.websiteDataStore == store) {
+    WKWebView *wv = prewarm_web;
+    prewarm_web = nil;
+    prewarm_partition = nil;
+    prewarm_persistent = NO;
+    prewarm_store_gen = 0;
+    prewarm_gen++;
+    prewarm_scheduled = NO;
+    wv.configuration.preferences.javaScriptCanOpenWindowsAutomatically = allow_popups;
+    browser_scripts(v, wv.configuration.userContentController, opts.bridge, preload);
+    if (!browser_isolated_scripts(v, wv.configuration.userContentController, opts.isolatedBridge, isolated)) {
+      [wv stopLoading];
+      return isolated_install_error(url);
+    }
+    wire_browser(v, wv, opts, opts.bridge || preload.length > 0, partition, zones, keep);
+    [wv loadRequest:[NSURLRequest requestWithURL:u]];
+    vlog(@"view %d: open browser (prewarmed) at %@://%@", vid, u.scheme, u.host);
+    return v;
+  }
 #endif
+  // (no page_config: nothing of the app's in its page by default: no message handler, no script of the host's, no
+  // audio hook; a bridge only where the app asked for one, and no audio hook even then)
+  WKWebViewConfiguration *c = browser_base_config(store, allow_popups, opts.userAgentApp);
+  browser_scripts(v, c.userContentController, opts.bridge, preload);
+  if (!browser_isolated_scripts(v, c.userContentController, opts.isolatedBridge, isolated))
+    return isolated_install_error(url);
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wire_browser(v, wv, opts, opts.bridge || preload.length > 0, partition, zones, keep);
   [wv loadRequest:[NSURLRequest requestWithURL:u]];
+#if TARGET_OS_IOS
+  if (prewarm_web && !ephemeral_named) prewarm_release_ios();
+#endif
   vlog(@"view %d: open browser at %@://%@", vid, u.scheme, u.host);
   return v;
 }

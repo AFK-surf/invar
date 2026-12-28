@@ -110,6 +110,12 @@ pub fn Tester::browser_drops(self : Tester) -> Array[String] {
 }
 
 ///|
+/// The `(partition, persistent)` browser prewarm requests the app made (`browser_prewarm`), in order.
+pub fn Tester::browser_prewarms(self : Tester) -> Array[(String, Bool)] {
+  self.fake.browser_prewarms.copy()
+}
+
+///|
 /// How many times browser view `id`'s data was cleared by its partition let go of while it was open.
 pub fn Tester::browser_cleared(self : Tester, id : Int) -> Int {
   match self.fake.browsers.get(id) {

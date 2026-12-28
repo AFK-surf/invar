@@ -1252,6 +1252,71 @@ public final class NativeViews {
         }
     }
 
+    /** Whether WebView engine prewarm has been queued or triggered once this process (main thread). */
+    private static boolean browserProviderPrewarmed;
+    private static boolean browserPrewarmQueued;
+
+    /**
+     * Opt-in browser engine prewarm (android_host.c's mb_host_browser_prewarm, app thread):
+     * gated behind {@link #afterFocus} so WebView Chromium startup never blocks the window's first FocusEvent
+     * (preserving the zero-ANR invariant and avoiding races with early partition drops).
+     * Uses AndroidX {@code WebViewCompat.startUpWebView} (which runs native async startup on WebView 131+ and
+     * falls back internally to {@code WebSettings.getDefaultUserAgent} on older providers), with a direct
+     * default-priority background thread fallback if AndroidX WebKit is unavailable at runtime.
+     * Never pre-creates a {@code WebView} instance (zero cross-profile or ephemeral state sharing).
+     */
+    static void browserPrewarm(String partition, boolean persistent) {
+        if (partition != null && !UrlParts.partitionOk(partition)) return;
+        Host.main.post(() -> {
+            if (browserProviderPrewarmed || browserPrewarmQueued) return;
+            Runnable warm = () -> {
+                browserPrewarmQueued = false;
+                if (browserProviderPrewarmed) return;
+                Context rawCtx = layer != null ? layer.getContext() : Host.urlAppCtx;
+                Context appCtx = rawCtx != null ? rawCtx.getApplicationContext() : null;
+                if (appCtx == null) return;
+                browserProviderPrewarmed = true;
+                try {
+                    java.util.concurrent.Executor bg = r -> {
+                        try {
+                            new Thread(() -> {
+                                try {
+                                    r.run();
+                                } catch (Throwable ignored) {
+                                }
+                            }, "invar-browser-prewarm").start();
+                        } catch (Throwable ignored) {
+                        }
+                    };
+                    androidx.webkit.WebViewStartUpConfig cfg =
+                            new androidx.webkit.WebViewStartUpConfig.Builder(bg)
+                                    .setShouldRunUiThreadStartUpTasks(true)
+                                    .build();
+                    androidx.webkit.WebViewCompat.startUpWebView(appCtx, cfg, result -> { });
+                    return;
+                } catch (Throwable ignored) {
+                    // AndroidX WebKit unavailable or failed; fall back to default-priority background preload.
+                }
+                try {
+                    new Thread(() -> {
+                        try {
+                            WebSettings.getDefaultUserAgent(appCtx);
+                        } catch (Throwable ignored) {
+                            // Best-effort provider preload; WebView initializes lazily on demand.
+                        }
+                    }, "invar-browser-prewarm").start();
+                } catch (Throwable ignored) {
+                }
+            };
+            if (!focusedOnce) {
+                browserPrewarmQueued = true;
+                afterFocus.add(warm);
+            } else {
+                warm.run();
+            }
+        });
+    }
+
     static void cameraActivityDestroyed(MainActivity owner) {
         CameraView.activityDestroyed(owner);
     }
