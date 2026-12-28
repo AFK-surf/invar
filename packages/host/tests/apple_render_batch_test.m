@@ -6674,10 +6674,11 @@ int main(int argc, char **argv) {
   int part = 0;
   if (argc == 1) {
     part = 0;
-  } else if (argc == 3 && strcmp(argv[1], "--part") == 0 && (strcmp(argv[2], "1") == 0 || strcmp(argv[2], "2") == 0)) {
+  } else if (argc == 3 && strcmp(argv[1], "--part") == 0 &&
+             (strcmp(argv[2], "1") == 0 || strcmp(argv[2], "2") == 0 || strcmp(argv[2], "3") == 0)) {
     part = argv[2][0] - '0';
   } else {
-    fprintf(stderr, "usage: apple_render_batch_test [--part 1|2]\n");
+    fprintf(stderr, "usage: apple_render_batch_test [--part 1|2|3]\n");
     return 2;
   }
   int ran = 0;
@@ -6723,7 +6724,7 @@ int main(int argc, char **argv) {
       test_low_power_effective_max_hz(layer); ran++;
       test_present_window_causes(); ran++;
     }
-    // Part 2 (39 of 56): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
+    // Part 2 (38 of 56): functional, pixel parity, GPU3D (except pass_lost), clipping, text, glass, and backdrop checks.
     if (part == 0 || part == 2) {
       test_blur_into(); ran++;
       test_backdrop_back(); ran++;
@@ -6766,8 +6767,11 @@ int main(int argc, char **argv) {
       test_gpu3d_beside_drawable(layer); ran++;
       test_gpu3d_beside_mips(layer); ran++;
       test_capture_refused(); ran++;
-      test_gpu3d_pass_lost(); ran++;
       test_gpu3d_background(); ran++;
+    }
+    // Part 3 (1 of 56): GPU3D pass-lost recovery (packed behind part 1 while sleep -> part 2 runs on the second GPU slot).
+    if (part == 0 || part == 3) {
+      test_gpu3d_pass_lost(); ran++;
     }
   }
   if (failed) {
