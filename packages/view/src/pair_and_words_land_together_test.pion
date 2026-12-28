@@ -1,0 +1,78 @@
+// What is sent as one lands as one: a quoted card that goes from the composer to the message as a pair (`shared`), and
+// the words that fly in from the field and lead (`flies_in(lead=true)`), on one Flight, in one change (View::flies_in:
+// "all of them go on its length and curve, landing as one"). Whatever is read, and whatever frame comes, after the send.
+import "signals"
+
+fn pw_flight() -> Flight {
+  Flight::{ way: fn(_) { (400.0, fn(ms) { if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { ms / 400.0 } }) } }
+}
+
+enum PwHow { EventThenSize; EventMoves; SignalThenSize; TransitionThenSize }
+
+// Sent at 110, the next frame at `next`: when the quote lands, when the words do.
+fn pw_land(how : PwHow, next : Double) -> (Double, Double) {
+  let now = signals::ref_new(0.0)
+  let sent = signals::signal(false)
+  let host : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let words : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let quote : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let flight = pw_flight()
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      host.v = Some(b)
+      b.width(fn() { Some(if sent.get() { 200.0 } else { 80.0 }) }).height(100.0)
+      if how is .EventMoves { b.laid_before_moves() }
+      b.by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          v.box(fn(q) {
+            quote.v = Some(q)
+            q.width(60.0).height(20.0).shared("quote", flight, container=true) |> ignore
+          })
+          v.box(fn(w) {
+            words.v = Some(w)
+            w.width(60.0).height(20.0).flies_in(flight, fn(_) { Some((0.0, 300.0, 60.0, 20.0)) }, lead=true, container=true) |> ignore
+          })
+          ()
+        }, at_once=true)
+      })
+    })
+    root.show(fn() { !sent.get() }, fn(v) { v.width(60.0).height(20.0).shared("quote", flight, container=true) |> ignore }, at_once=true)
+  }, time=fn() { now.v })
+  let frame = fn(at : Double) { now.v = at; t.at(at); t.frame(400.0, 400.0, now=at) |> ignore }
+  frame(0.0)
+  frame(100.0)
+  now.v = 110.0
+  match how {
+    .EventThenSize => t.event(110.0, fn() { sent.set(true) })
+    .EventMoves => t.event(110.0, fn() { sent.set(true) })
+    .SignalThenSize => sent.set(true)
+    .TransitionThenSize => transition(fn() { sent.set(true) })
+  }
+  if !(how is .EventMoves) {
+    now.v = 111.0
+    if host.v is Some(h) { h.laid_size() |> ignore }
+  }
+  frame(next)
+  let end_of = fn(v : signals::Ref[Option[View]]) {
+    signals::untracked(fn() { match v.v { Some(x) => match x.flight_ends_now() { Some(e) => e, None => -1.0 }, None => -2.0 } })
+  }
+  let out = (end_of(quote), end_of(words))
+  t.dispose()
+  out
+}
+
+fn pw_check(how : PwHow) -> Unit {
+  let mut said = ""
+  let mut ok = true
+  for next in [116.7, 133.3, 242.9] {
+    let (q, w) = pw_land(how, next)
+    said = said + " next frame \{next}: the quote lands at \{q}, the words at \{w};"
+    if (q - w).abs() > 0.001 || q < 0.0 { ok = false }
+  }
+  debug_assert(ok, "sent at 110," + said)
+}
+
+test "sent as one lands as one: an event, a size read before the next frame" { pw_check(PwHow::EventThenSize) }
+test "sent as one lands as one: an event, laid out before moves" { pw_check(PwHow::EventMoves) }
+test "sent as one lands as one: a signal, a size read before the next frame" { pw_check(PwHow::SignalThenSize) }
+test "sent as one lands as one: a transition, a size read before the next frame" { pw_check(PwHow::TransitionThenSize) }

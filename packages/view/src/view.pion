@@ -998,7 +998,7 @@ pub struct Tree {
   priv shared_stays : collections::OrderedMap[String, Array[Int]]
   priv mut shared_stays_hidden_ids : Int
   priv departures : Array[Departure]
-  priv arrivals : Array[NodeId]
+  priv arrivals : Array[(NodeId, Double)]
   priv incoming : Array[Incoming]
   priv mut pairs_asked : Bool
   priv images_wanted : Array[(NodeId, String, Double)]
