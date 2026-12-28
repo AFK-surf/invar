@@ -19665,12 +19665,58 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
 }
 
 ///|
+/// Whether `b` is a purely visual binding dirtied only by the clock (not layout, placement, hit-testing, input
+/// bounds, selection, accessibility, or a transition/answer): `Tree::settle_layout_at` does not draw and can leave
+/// it queued for the frame's own pass rather than evaluating it at a borrowed clock and re-dirtying it on restore.
+fn Tree::binding_look_only_by_clock(self : Tree, b : Bound) -> Bool {
+  if !b.by_clock() || b.moves_hits() || b.affects_sel() || b.answered() || !b.moved.is_empty() {
+    return false
+  }
+  if b.phase() is Phase::Said {
+    return false
+  }
+  let at = b.at()
+  if at < 0 || at >= self.nodes.length() {
+    return false
+  }
+  if b.may_draw() && self.has_drawn_pivot_ancestor(at) {
+    return false
+  }
+  if self.nodes[at].interact.input.bit(input_bounds_input) {
+    return false
+  }
+  true
+}
+
+///|
+fn Tree::has_settle_layout_work(self : Tree) -> Bool {
+  if self.layout_due ||
+  !self.places_due.is_empty() ||
+  !self.looks_due.is_empty() ||
+  self.order_due ||
+  !self.moves_due.is_empty() {
+    return true
+  }
+  for b in self.bindings_due {
+    if b.live() && b.queued() && !self.binding_look_only_by_clock(b) {
+      return true
+    }
+  }
+  for b in self.pulls_marked {
+    if b.live() && b.marked() && !self.binding_look_only_by_clock(b) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn Tree::settle_layout_at(self : Tree, at : Double) -> Unit {
   self.batch_owed_at = -1.0
   if self.standing || self.last_w <= 0.0 {
     return
   }
-  if !self.has_settle_work() {
+  if !self.has_settle_layout_work() {
     // (nothing laid out again: what it holds stands where it was placed, its column where it is now (the hand moved it))
     self.scrolls_shown_at(at)
     self.clear_unsettled()
@@ -19685,15 +19731,67 @@ fn Tree::settle_layout_at(self : Tree, at : Double) -> Unit {
   let free = self.clock_free()
   let bound_was = self.measuring_bound
   self.measuring_bound = true
+  let deferred_due : Array[Bound] = []
+  let deferred_pulls : Array[Bound] = []
   signals::untracked(fn() {
     if free {
       self.clock_to(at, beat=true)
+    }
+    if !self.bindings_due.is_empty() {
+      let mut keep = 0
+      for i in 0..<self.bindings_due.length() {
+        let b = self.bindings_due[i]
+        if b.live() && b.queued() && self.binding_look_only_by_clock(b) {
+          deferred_due.push(b)
+        } else {
+          if keep != i {
+            self.bindings_due[keep] = b
+          }
+          keep += 1
+        }
+      }
+      if keep < self.bindings_due.length() {
+        self.bindings_due.truncate(keep)
+      }
+    }
+    if !self.pulls_marked.is_empty() {
+      let mut keep = 0
+      for i in 0..<self.pulls_marked.length() {
+        let b = self.pulls_marked[i]
+        if b.live() && b.marked() && self.binding_look_only_by_clock(b) {
+          deferred_pulls.push(b)
+        } else {
+          if keep != i {
+            self.pulls_marked[keep] = b
+          }
+          keep += 1
+        }
+      }
+      if keep < self.pulls_marked.length() {
+        self.pulls_marked.truncate(keep)
+      }
     }
     self.pull()
     self.due = true
     self.pass_via = 3
     self.laid_out(at)
   })
+  let mut restored = false
+  for b in deferred_due {
+    if b.live() && b.queued() {
+      self.bindings_due.push(b)
+      restored = true
+    }
+  }
+  for b in deferred_pulls {
+    if b.live() && b.marked() {
+      self.pulls_marked.push(b)
+      restored = true
+    }
+  }
+  if restored {
+    self.due = true
+  }
   if free && shown != at {
     signals::untracked(fn() {
       self.clock_to(shown, beat=true)
