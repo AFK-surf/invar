@@ -1,0 +1,308 @@
+// Apple HIG Large Content Viewer HUD for accessibility text sizes (AX1+, font_scale >= 1.6x).
+// Zero overhead at normal font sizes or non-touch pointers: no timer or overlay is allocated until
+// an eligible touch press occurs on a capped control without a context menu.
+
+import "signals"
+import "ui"
+import "view"
+
+struct LcvPayload {
+  seq : Int
+  owner_id : Int
+  dark : Bool
+  title : () -> String
+  icon : Option[(view::View, () -> Int64) -> Unit]
+  icon_scale : Double
+}
+
+let lcv_next_owner : signals::Ref[Int] = signals::ref_new(1)
+
+let lcv_next_seq : signals::Ref[Int] = signals::ref_new(1)
+
+let lcv_active_slot : ui::WindowSlot[Option[LcvPayload]] = ui::WindowSlot::new(fn() { Option::None })
+
+let lcv_host_mounted : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false })
+
+///|
+/// Whether the Large Content Viewer HUD is currently visible in this window.
+pub fn lcv_is_showing() -> Bool {
+  lcv_active_slot.get() is Some(_)
+}
+
+///|
+/// The title currently displayed in the Large Content Viewer HUD, or `""` when hidden.
+pub fn lcv_shown_title() -> String {
+  match lcv_active_slot.get() {
+    Some(p) => (p.title)()
+    Option::None => ""
+  }
+}
+
+///|
+/// Monotonic sequence number of the current Large Content Viewer payload, or `0` when hidden.
+pub fn lcv_shown_seq() -> Int {
+  match lcv_active_slot.get() {
+    Some(p) => p.seq
+    Option::None => 0
+  }
+}
+
+fn lcv_shown_dark() -> Bool {
+  match lcv_active_slot.get() {
+    Some(p) => p.dark
+    Option::None => false
+  }
+}
+
+fn lcv_eligible() -> Bool {
+  ui::font_scale() >= large_content_viewer_from && ui::pointing() == ui::Pointing::Finger
+}
+
+fn lcv_ensure_host(v : view::View) -> Unit {
+  if lcv_host_mounted.untracked() {
+    return
+  }
+  lcv_host_mounted.set(true)
+  let root = v.tree.root()
+  root.box(fn(layer : view::View) -> Unit {
+    layer.owns(fn() {
+      lcv_host_mounted.set(false)
+      lcv_active_slot.set(Option::None)
+    })
+    |> ignore
+    layer
+    .over(true)
+    .over_all(true)
+    .points(false)
+    .lines_up(Some(view::Along::Middle))
+    .lies_along(view::Lies::Middle)
+    layer.show(
+      fn() { lcv_active_slot.get() is Some(_) },
+      fn(slot : view::View) -> Unit {
+        slot
+        .over(true)
+        .points(false)
+        .lines_up(Some(view::Along::Middle))
+        .lies_along(view::Lies::Middle)
+        slot.box(words_as_said=true, fn(card : view::View) -> Unit {
+          let card_dark = fn() -> Bool {
+            match lcv_active_slot.get() {
+              Some(p) => p.dark
+              Option::None => is_dark_in(card)
+            }
+          }
+          card
+          .points(false)
+          .min_width(Some(220.0))
+          .max_width(Some(300.0))
+          .min_height(Some(220.0))
+          .padding((24.0, 24.0, 24.0, 24.0))
+          .gap(14.0)
+          .radius(28.0)
+          .lines_up(Some(view::Along::Middle))
+          .lies_along(view::Lies::Middle)
+          .edge(fn() { if card.glass_solid() || ui::glass_solid() { liquid_overlay_solid_edge_for(card_dark()) } else { (0.0, clear) } })
+          lg_apply_glass_surface(card, fn() { lg_panel_glass(card_dark()) }, shadow_by=fn() { glass_overlay_shadow_for(card_dark()) })
+          card.pick(
+            fn() {
+              match lcv_active_slot.get() {
+                Some(p) if p.icon is Some(_) => p.seq
+                _ => 0
+              }
+            },
+            fn(ic_slot : view::View, seq : Int) -> Unit {
+              if seq <= 0 {
+                return
+              }
+              ic_slot
+              .width(Some(72.0))
+              .height(Some(72.0))
+              .shrink(0.0)
+              .lines_up(Some(view::Along::Middle))
+              .lies_along(view::Lies::Middle)
+              match lcv_active_slot.untracked() {
+                Some(p) =>
+                match p.icon {
+                  Some(draw_icon) => {
+                    let s = p.icon_scale
+                    if (s - 1.0).abs() > 0.01 {
+                      ic_slot.box(fn(scaled : view::View) -> Unit {
+                        scaled
+                        .lines_up(Some(view::Along::Middle))
+                        .lies_along(view::Lies::Middle)
+                        .scale(s, about=view::Pivot::At(0.5, 0.5))
+                        draw_icon(scaled, fn() { colors_for(card_dark()).content })
+                      })
+                      |> ignore
+                    } else {
+                      draw_icon(ic_slot, fn() { colors_for(card_dark()).content })
+                    }
+                  }
+                  Option::None => ()
+                }
+                Option::None => ()
+              }
+            },
+            at_once=true,
+          )
+          |> ignore
+          card.box(fn(tw : view::View) -> Unit {
+            tw
+            .words(
+              fn() {
+                match lcv_active_slot.get() {
+                  Some(p) => (p.title)()
+                  Option::None => ""
+                }
+              },
+              look=view::WordsLook::of(28.0, weight=ctrl_weight_semibold, line=34.0, wrap=true, max_lines=3),
+            )
+            .words_centered(true)
+            .ink(fn() { colors_for(card_dark()).content })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      at_once=true,
+    )
+    |> ignore
+  })
+  |> ignore
+}
+
+fn lcv_show(
+  v : view::View,
+  owner_id : Int,
+  title : () -> String,
+  icon : Option[(view::View, () -> Int64) -> Unit],
+  icon_scale~ : Double = 1.0,
+  haptic~ : Bool = true,
+) -> Unit {
+  if signals::untracked(title) == "" && icon is Option::None {
+    return
+  }
+  lcv_ensure_host(v)
+  let seq = lcv_next_seq.v
+  lcv_next_seq.v = seq + 1
+  let dark = signals::untracked(fn() { is_dark_in(v) })
+  lcv_active_slot.set(Some(LcvPayload::{ seq, owner_id, dark, title, icon, icon_scale }))
+  if haptic {
+    ui::haptic(ui::Haptic::LongPress)
+  }
+}
+
+fn lcv_dismiss(owner_id : Int) -> Unit {
+  match lcv_active_slot.untracked() {
+    Some(p) if p.owner_id == owner_id => lcv_active_slot.set(Option::None)
+    _ => ()
+  }
+}
+
+struct LcvHandle {
+  owner_id : Int
+  cancel_timer : signals::Ref[Option[() -> Unit]]
+  shown : signals::Ref[Bool]
+}
+
+fn LcvHandle::new(v : view::View) -> LcvHandle {
+  let id = lcv_next_owner.v
+  lcv_next_owner.v = id + 1
+  let h = LcvHandle::{
+    owner_id: id,
+    cancel_timer: signals::ref_new(Option::None),
+    shown: signals::ref_new(false),
+  }
+  v.owns(fn() { h.cancel() }) |> ignore
+  h
+}
+
+fn LcvHandle::cancel_pending(self : LcvHandle) -> Unit {
+  match self.cancel_timer.v {
+    Some(stop) => {
+      self.cancel_timer.v = Option::None
+      stop()
+    }
+    Option::None => ()
+  }
+}
+
+fn LcvHandle::cancel(self : LcvHandle) -> Unit {
+  self.cancel_pending()
+  if self.shown.v {
+    self.shown.v = false
+    lcv_dismiss(self.owner_id)
+  }
+}
+
+fn LcvHandle::on_press(
+  self : LcvHandle,
+  v : view::View,
+  title : () -> String,
+  icon : Option[(view::View, () -> Int64) -> Unit],
+  disabled : () -> Bool,
+  icon_scale~ : Double = 1.0,
+) -> Unit {
+  self.cancel()
+  if !lcv_eligible() || signals::untracked(disabled) || v.has_menu() {
+    return
+  }
+  let stop = v.at_moment(v.cause_at() + ui::long_press_ms, fn() {
+    self.cancel_timer.v = Option::None
+    if !v.alive() || !lcv_eligible() || signals::untracked(disabled) || v.has_menu() {
+      return
+    }
+    self.shown.v = true
+    lcv_show(v, self.owner_id, title, icon, icon_scale=icon_scale)
+  })
+  self.cancel_timer.v = Some(stop)
+}
+
+fn LcvHandle::on_move(self : LcvHandle, d : view::Drag) -> Unit {
+  if d.x < 0.0 || d.x > d.w || d.y < 0.0 || d.y > d.h {
+    self.cancel()
+  }
+}
+
+///|
+/// Attaches Large Content Viewer long-press preview behavior to `v` when `ui::font_scale() >= 1.6`
+/// under a touch pointer and `v` has no `on_menu` context menu.
+pub fn attach_large_content_viewer(
+  v : view::View,
+  title : () -> String,
+  icon? : (view::View, () -> Int64) -> Unit,
+  disabled~ : () -> Bool = lg_false,
+  on_release_inside? : () -> Unit,
+) -> Unit {
+  let lcv = LcvHandle::new(v)
+  v.gesture(
+    ui::touch_slop(),
+    press=fn(_d : view::Drag) -> Unit { lcv.on_press(v, title, icon, disabled) },
+    tap=fn(_d : view::Drag) -> Unit {
+      lcv.cancel()
+      if !signals::untracked(disabled) {
+        match on_release_inside {
+          Some(f) => f()
+          Option::None => ()
+        }
+      }
+    },
+    drag=fn(d : view::Drag) -> Unit {
+      match d.kind {
+        Down | Moved => lcv.on_move(d)
+        Up => {
+          lcv.cancel()
+          if !signals::untracked(disabled) && d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h {
+            match on_release_inside {
+              Some(f) => f()
+              Option::None => ()
+            }
+          }
+        }
+        Off => lcv.cancel()
+      }
+    },
+  )
+  |> ignore
+}

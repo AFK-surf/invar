@@ -13,6 +13,19 @@ fn live_getter[T](v : view::Live[T], by : Option[() -> T]) -> () -> T {
   }
 }
 
+/// Applies a semantic `DynamicTypeRole` scaling cap (`Chrome` 1.25x, `Overlay` 1.6x, `Content` uncapped) to a subtree.
+pub fn DynamicTypeScope(
+  parent : view::View,
+  role~ : DynamicTypeRole = .Content,
+  children : (view::View) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(v : view::View) -> Unit {
+    provide_dynamic_type_role(v, role)
+    children(v)
+  })
+}
+
 /// 1. Liquid Glass capsule button (or flat/ghost inside glass containers). Flat buttons also take `secondary`
 /// (light card fill + 0.5pt border) and `radius` (a rounded rectangle instead of the capsule, e.g. `7.0` on desktop).
 pub fn Button(

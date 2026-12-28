@@ -709,6 +709,7 @@ fn popover_attach_pill_trigger_morph(
   radius : Double,
   pad : Double,
   content_look : (view::View) -> Unit,
+  scrollable~ : Bool = true,
   loc~ : String = "",
 ) -> Unit {
   trig.handoff_recoil.v = None
@@ -1944,7 +1945,7 @@ fn popover_attach_pill_trigger_morph(
     },
   )
   if width > 0.0 {
-    let _ = v.width(view::Live::Is(Some(width)))
+    let _ = v.width(view::Live::By(fn() { Some(lg_overlay_width(v, width)) }))
   }
   liquid_popover_surface_decorate(
     v,
@@ -2027,8 +2028,9 @@ fn popover_attach_pill_trigger_morph(
     )
   })
   let _ = v.box(loc=loc, fn(content_box : view::View) -> Unit {
+    let use_scroll = scrollable && signals::untracked(fn() { v.words_scale() }) > 1.0001
     content_box
-    .padding(view::Live::Is((pad, pad, pad, pad)))
+    .padding(if use_scroll { (0.0, pad, 0.0, pad) } else { (pad, pad, pad, pad) })
     .lends(surface_context_lent, SurfaceContext::Content)
     .alpha(
       // invar-audit-allow: E007 (placed_window_now reads laid-out bounds; internal lazy settle is batched)
@@ -2105,7 +2107,21 @@ fn popover_attach_pill_trigger_morph(
       }),
     )
     lend_enclosed(content_box, fn() { radius }, pad)
-    content_look(content_box)
+    if use_scroll {
+      lg_overlay_scroll_wrap(
+        content_box,
+        fn(inner : view::View) -> Unit {
+          if pad > 0.0 {
+            inner.padding((pad, 0.0, pad, 0.0)) |> ignore
+          }
+          content_look(inner)
+        },
+        pad_v=pad,
+        anchor=op,
+      )
+    } else {
+      content_look(content_box)
+    }
   })
 }
 
@@ -2221,6 +2237,7 @@ fn liquid_popover_with(
     leave=ovl_morph_leave_ms,
     loc=loc,
     fn(v : view::View, opener : Option[view::View]) -> Unit {
+      provide_dynamic_type_role(v, DynamicTypeRole::Overlay)
       let mut handled_by_pill = false
       match opener {
         Some(op) => {
@@ -2257,14 +2274,32 @@ fn liquid_popover_with(
       }
       if !handled_by_pill {
         if width > 0.0 {
-          let _ = v.width(view::Live::Is(Some(width)))
+          let _ = v.width(view::Live::By(fn() { Some(lg_overlay_width(v, width)) }))
         }
         let _ = ovl_attach_liquid_morph(v, v, side, along, radius, handoff, fn(content_box : view::View) -> Unit {
-          content_box
-          .padding(view::Live::Is((pad, pad, pad, pad)))
-          .lends(surface_context_lent, SurfaceContext::Content)
-          lend_enclosed(content_box, fn() { radius }, pad)
-          content_look(content_box)
+          if signals::untracked(fn() { v.words_scale() }) > 1.0001 {
+            content_box
+            .padding((0.0, pad, 0.0, pad))
+            .lends(surface_context_lent, SurfaceContext::Content)
+            lend_enclosed(content_box, fn() { radius }, pad)
+            lg_overlay_scroll_wrap(
+              content_box,
+              fn(inner : view::View) -> Unit {
+                if pad > 0.0 {
+                  inner.padding((pad, 0.0, pad, 0.0)) |> ignore
+                }
+                content_look(inner)
+              },
+              pad_v=pad,
+              anchor?=opener,
+            )
+          } else {
+            content_box
+            .padding((pad, pad, pad, pad))
+            .lends(surface_context_lent, SurfaceContext::Content)
+            lend_enclosed(content_box, fn() { radius }, pad)
+            content_look(content_box)
+          }
         })
       }
     },
@@ -2298,7 +2333,6 @@ pub fn liquid_popover_button_node(
   modal~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
-  let r = height / 2.0
   let label_sz = if height <= 32.0 { 13.0 } else { ovl_type_body }
   let is_circle = match icon {
     Some(_) => !show_label
@@ -2365,6 +2399,14 @@ pub fn liquid_popover_button_node(
   }
   let press_way = motion::NodeWay::new(0.0)
   let trigger_look = fn(t : view::View, disc : headless::Disclosure) -> Unit {
+    provide_dynamic_type_role(t, DynamicTypeRole::Chrome)
+    let eff_h = fn() -> Double {
+      if is_circle {
+        height
+      } else {
+        lg_scaled_height(t, height, label_sz, 8.0)
+      }
+    }
     t.reacts(at_start=false, fn() { !disc.disabled() && disc.pressed() }, fn(on : Bool) -> Unit {
       press_way.go(t, if on { 1.0 } else { 0.0 }, if flat { motion::backdrop_press_spring } else { motion::snappy_damped })
     })
@@ -2372,9 +2414,9 @@ pub fn liquid_popover_button_node(
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .height(view::Live::Is(Some(height)))
+    .height(view::Live::By(fn() { Some(eff_h()) }))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(r))
+    .radius(view::Live::By(fn() { eff_h() / 2.0 }))
     .scale(
       view::Live::By(fn() {
         if ui::reduced_motion() {
@@ -2509,12 +2551,13 @@ pub fn liquid_tooltip_bubble_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
+    provide_dynamic_type_role(b, DynamicTypeRole::Overlay)
     b
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .gap(view::Live::Is(8.0))
     .points(view::Live::Is(false))
-    .max_width(view::Live::Is(Some(ovl_tooltip_max_w)))
+    .max_width(view::Live::By(fn() { Some(lg_overlay_width(b, ovl_tooltip_max_w)) }))
     .padding(view::Live::Is((ovl_tooltip_px, ovl_tooltip_py, ovl_tooltip_px, ovl_tooltip_py)))
     .radius(view::Live::Is(ovl_tooltip_radius))
     .shadow(overlay_shadow_in(b))

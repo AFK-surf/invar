@@ -428,6 +428,8 @@ pub fn liquid_icon_button_node(
   let hit_side = dmax(side_px, ctrl_hit_least())
   let hit_out = (hit_side - side_px) / 2.0
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
+    provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+    let lcv = LcvHandle::new(b)
     let ih = match highlight {
       Some(l) => l
       None => InteractiveHighlight::new()
@@ -467,9 +469,11 @@ pub fn liquid_icon_button_node(
           if !btn.disabled() {
             ih.down(d.x, d.y, d.w, d.h)
             press_way.go(b, 1.0, motion::backdrop_press_spring)
+            lcv.on_press(b, label, Some(icon), disabled, icon_scale=2.5)
           }
         },
         tap=fn(_d : view::Drag) -> Unit {
+          lcv.cancel()
           ih.up()
           press_way.go(b, 0.0, motion::backdrop_press_spring)
           if !btn.disabled() {
@@ -478,12 +482,20 @@ pub fn liquid_icon_button_node(
         },
         drag=fn(d : view::Drag) -> Unit {
           if btn.disabled() {
+            lcv.cancel()
             return
           }
           match d.kind {
-            Down => ih.moved(d.x, d.y)
-            Moved => ih.moved(d.x, d.y)
+            Down => {
+              ih.moved(d.x, d.y)
+              lcv.on_move(d)
+            }
+            Moved => {
+              ih.moved(d.x, d.y)
+              lcv.on_move(d)
+            }
             Up => {
+              lcv.cancel()
               ih.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
               if d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h {
@@ -491,6 +503,7 @@ pub fn liquid_icon_button_node(
               }
             }
             Off => {
+              lcv.cancel()
               ih.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
             }
@@ -633,6 +646,7 @@ pub fn liquid_button_group_node(
   let r_inner = inner_h / 2.0
   let div_h = h * ctrl_divider_ratio
   parent.box(loc=loc, fn(g : view::View) -> Unit {
+    provide_dynamic_type_role(g, DynamicTypeRole::Chrome)
     let fx_sig : signals::Signal[(Option[(Double, Double)], Int)] = signals::signal_by((None, 0), same=pill_fx_eq)
     let press_way = motion::NodeWay::new(0.0)
     let pscope = PillPressScope::{ pill: g, fx: fx_sig, press_way, count: 0 }

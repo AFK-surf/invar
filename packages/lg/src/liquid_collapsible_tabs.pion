@@ -71,6 +71,7 @@ pub fn liquid_collapsible_tabs_node(
   let active_under = signals::signal(-1)
 
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+    provide_dynamic_type_role(wrap, DynamicTypeRole::Chrome)
     wrap.reacts(at_start=false, minimized, fn(m : Bool) -> Unit {
       if m {
         held_flag.v = false

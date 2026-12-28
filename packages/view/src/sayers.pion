@@ -36,8 +36,13 @@ let says_dir_rtl : Int64 = 0x400L
 
 let says_dir_which : Int64 = 0x600L
 
+///|
+/// It says a maximum words scale for what it holds (View::words_scale_max); the cap value lives in `Tree::words_caps`
+/// (0.0 for an explicit uncapped reset, > 0.0 for a scale ceiling).
+let says_words_cap : Int64 = 0x800L
+
 // (the bits over these: a kind of value lent each, in turn, Lent::new)
-let says_lent_from : Int = 11
+let says_lent_from : Int = 12
 
 ///|
 /// A node that says something to all it holds.
@@ -268,6 +273,10 @@ fn Tree::says_no_more(self : Tree, at : Int) -> Unit {
     }
     if (self.sayers[near].says & says_dir) != 0L {
       self.dir_let_go((self.sayers[near].says & says_dir_rtl) != 0L)
+    }
+    if (self.sayers[near].says & says_words_cap) != 0L {
+      self.words_caps_said = self.words_caps_said - 1
+      self.words_caps.remove(at)
     }
     self.sayers[near] = Sayer::{ at: -1, outer: self.sayers_free, says: 0L }
     self.sayers_free = near

@@ -2720,9 +2720,18 @@ fn EditorSizing::least_h(self : EditorSizing, min_lines : Int, max_lines : Int) 
 /// An editor of words `font_size` big (at `weight`, regular unless said) on lines `line` apart (0: `text_line` of its size, the theme's it is built in),
 /// `max_lines` at most, `plain` (no frame of its own: what holds it draws one) or framed, as Ctx::editor lays it out.
 fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines : Int, plain : Bool, text_line : Double, weight~ : Int = weight_regular) -> EditorSizing {
+  self.editor_sizing_at(font_scale(), font_size, line, max_lines, plain, text_line, weight=weight)
+}
+
+///|
+fn Ctx::editor_sizing_at(self : Ctx, scale : Double, font_size : Double, line : Double, max_lines : Int, plain : Bool, text_line : Double, weight~ : Int = weight_regular) -> EditorSizing {
   let size_said = font_size
-  let font_size = self.sp(size_said)
-  let line = if line > 0.0 { self.sp_line(size_said, line) } else { text_line * font_size }
+  let font_size = (if scale == 1.0 { size_said } else { sp_at(scale, size_said) }) * self.words_k
+  let line = if line > 0.0 {
+    (if scale == 1.0 { line } else { sp_line_at(scale, size_said, line) }) * self.words_k
+  } else {
+    text_line * font_size
+  }
   let (_, _, own_lh) = font_metrics(font_size, weight)
   let lh = if line > 0.0 { line } else { own_lh }
   let (pad_x, pad_y) = if plain { (0.0, 0.0) } else { (12.0, 9.0) }
@@ -2863,10 +2872,13 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 ///|
 /// FieldLaid::size of words with stretches of them set otherwise than the rest (`set`: Field::sets, as its field
 /// shows them now) and optional face `style` (`faces_style`).
-fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int, inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
+fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int, inl~ : Array[WordsInline] = empty_words_inlines, scale? : Double) -> (Double, Double) {
   let base_style = style.unwrap_or(0)
   let style = if self.tabular { base_style | hostapi::style_tabular } else { base_style }
-  let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line, weight=self.weight)
+  let z = match scale {
+    Some(sc) => g().editor_sizing_at(sc, self.font_size, self.line, self.max_lines, true, self.text_line, weight=self.weight)
+    Option::None => g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line, weight=self.weight)
+  }
   let (tw, th) = editor_words_laid(self.words, z.font_size, self.weight, match w {
     Some(w) => w
     Option::None => 1.0e9

@@ -399,8 +399,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   parent.box(fn(f) {
     let id = f.id()
     let st = field.st
-    // (its words the editor's, at the system's size of words whatever its node says (Ctx::editor_sizing): made where
-    // words are as said, a check's tree says so, View::words_follow_system)
+    // (fields follow subtree words_scale_max via Tree::words_scale_of; words_follow_system flags node_words_as_said only)
     f.words_follow_system("a field")
     f.typed_in()
     // (one Field, one editor: held by another node still, it is told; an old view's editor given it then, Ctx::editor.
@@ -607,6 +606,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         let (shown, spans) = st.look_shown()
         entry.measured_sets = st.sets_shown()
         // (and how its stretches are set, Field::sets: bold words are wider, so measured again as that changes)
+        let scale = f.words_scale()
         (
           FieldLaid::{
             words: if secret { st.shown() } else { shown },
@@ -626,9 +626,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           face_rev,
           // (kept as they are now: the next measure's compared with them, Live::By, though what gave them changes them)
           words_inlines_kept(st.inlines_shown()),
+          scale,
         )
       }),
-      fn(k, w) { k.0.size_set(w, k.2, style=k.3, inl=k.5) },
+      fn(k, w) { k.0.size_set(w, k.2, style=k.3, inl=k.5, scale=k.6) },
     )
     match disabled {
       Some(off) => {
@@ -2397,7 +2398,8 @@ fn tree_field_told(tf : TreeField, repeat~ : Bool = false) -> Unit {
 /// old view's field is by its node (Node::field_box), and what the squeeze holds its placeholder to (FieldBox::hint_kept).
 fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double, y : Double, w : Double, h : Double) -> FieldBox {
   let weight = (tf.weight)()
-  let z = self.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line, weight=weight)
+  let scale = tf.view.tree.words_scale_of(id)
+  let z = self.editor_sizing_at(scale, (tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line, weight=weight)
   FieldBox::{
     id: tree_said_id(id),
     x: x,
@@ -2543,12 +2545,17 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   st.field_at_rest(wrap) &&
   st.inlines_fn is Option::None &&
   tf.measured_rev > 0
+  let scale = tf.view.tree.words_scale_of(id)
   let size_said = (tf.font_size)()
-  let font_size = self.sp(size_said)
+  let font_size = (if scale == 1.0 { size_said } else { sp_at(scale, size_said) }) * self.words_k
   let weight = (tf.weight)()
   let spacing = (tf.tracking)()
   let raw_line = (tf.line)()
-  let line_h = if raw_line > 0.0 { self.sp_line(size_said, raw_line) } else { tree_theme().text_line * font_size }
+  let line_h = if raw_line > 0.0 {
+    (if scale == 1.0 { raw_line } else { sp_line_at(scale, size_said, raw_line) }) * self.words_k
+  } else {
+    tree_theme().text_line * font_size
+  }
   let is_empty = st.text == ""
   let ph_shown = if is_empty { st.ph_shown() } else { 0L }
   let ux_origin = ux - glyphs_carried[0]
@@ -2837,7 +2844,7 @@ pub fn Tester::drawn_words_found(self : Tester) -> Array[(view::Drawn, Int, Bool
   for e in held {
     let (d, holder, presses) = e
     let size = match tree_fields.get(d.id) {
-      Some(tf) => c.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line).font_size
+      Some(tf) => c.editor_sizing_at(tree.words_scale_of(d.id), (tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line).font_size
       Option::None => d.words_look.size
     }
     out.push((d, holder, presses, view_words_found(d), size))

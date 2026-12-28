@@ -221,6 +221,7 @@ pub fn liquid_dialog_node(
           (dialog_inset, top_ins, dialog_inset, dialog_inset)
         }))
         let dialog = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
+          provide_dynamic_type_role(card, DynamicTypeRole::Overlay)
           ui::keep_keyboard_while_scrolling(card)
           card
           .max_height(view::Live::By(fn() {

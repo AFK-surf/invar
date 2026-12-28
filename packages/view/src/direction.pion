@@ -440,7 +440,7 @@ fn Tree::besides_dir_told(self : Tree) -> Unit {
 /// face said there now.
 /// What it holds is left as it was, out of sight, till it is held again.
 fn Tree::context_parted(self : Tree, at : Int) -> Unit {
-  if self.context_origins.is_empty() || self.dir_said_n == 0 && self.faces_said == 0 {
+  if self.context_origins.is_empty() || self.dir_said_n == 0 && self.faces_said == 0 && self.words_caps_said == 0 {
     return
   }
   let linked : Array[Int] = []
@@ -453,6 +453,7 @@ fn Tree::context_parted(self : Tree, at : Int) -> Unit {
   for o in linked {
     self.dir_moved(o)
     self.words_face_told(o)
+    self.words_cap_told(o)
   }
 }
 

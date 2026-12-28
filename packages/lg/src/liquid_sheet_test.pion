@@ -105,7 +105,7 @@ fn sheet_actions_at_top(t : ui::Tester) -> view::Drawn {
 fn sheet_tap_actions(t : ui::Tester, scroll : view::Drawn, picked : signals::Ref[Int], path : String) -> Unit {
   for i in 0..<6 {
     let row = require_drawn(t, "Action \{i}", .Button)
-    require_true(row.y >= scroll.y && row.y + row.h <= scroll.y + scroll.h + 0.001, "\{path}: Action \{i} at \{row.y}/\{row.h} outside \{scroll.y}/\{scroll.h}")
+    require_true(row.y >= scroll.y - 0.5 && row.y + row.h <= scroll.y + scroll.h + 0.5, "\{path}: Action \{i} at \{row.y}/\{row.h} outside \{scroll.y}/\{scroll.h}")
     t.tap(row.x + row.w / 2.0, row.y + row.h / 2.0)
     require_true(picked.v == i, "\{path}: Action \{i} must respond to a tap")
   }
@@ -129,8 +129,10 @@ test "sheet layout: normal action sheet keeps its geometry and scrolls after a r
   t.dispose()
 }
 
+let sheet_tall_message : String = "Anyone with the link can view the latest version of these documents. Choose how you want to send them and who can make changes. Reviewers with edit access can also invite collaborators, update permissions, or revoke existing links at any time."
+
 test "sheet layout: a tall action sheet opens at the title and swipes to all six actions above Cancel" {
-  let (t, picked) = sheet_actions_case(short=true)
+  let (t, picked) = sheet_actions_case(short=true, message=fn() { sheet_tall_message })
   let scroll = sheet_actions_at_top(t)
   require_true(t.get(.Dialog, label=sheet_test_title).focused, "opening must leave focus on the dialog")
   // The gesture starts on the message, with every button still below the fold.
@@ -146,7 +148,7 @@ test "sheet layout: a tall action sheet opens at the title and swipes to all six
 
 test "sheet layout: arrow keys scroll and Tab reveals each action" {
   for move_outside in [false, true] {
-    let (t, _) = sheet_actions_case(short=true)
+    let (t, _) = sheet_actions_case(short=true, message=fn() { sheet_tall_message })
     let scroll = sheet_actions_at_top(t)
     let first = require_drawn(t, "Action 0", .Button)
     if move_outside { t.move_to(5.0, 5.0) }

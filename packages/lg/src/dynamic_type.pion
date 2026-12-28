@@ -1,0 +1,184 @@
+// Semantic Dynamic Type scaling caps aligned with Apple HIG `dynamicTypeSize` tiers.
+// Chrome controls (bars, badges, buttons, chips) cap at 1.25x so navigation stays compact;
+// transient overlays and inputs (menus, popovers, tooltips, segmented, text fields) cap at 1.6x;
+// reading content remains uncapped so accessibility sizes up to AX5 (3.12x) scale freely.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// Maximum words scale for chrome controls (toolbars, nav bars, tab bars, badges, buttons, chips).
+pub let scale_cap_chrome : Double = 1.25
+
+///|
+/// Maximum words scale for overlays and form controls (menus, popovers, tooltips, segmented controls, text fields).
+pub let scale_cap_overlay : Double = 1.6
+
+///|
+/// System font scale threshold (AX1 and above) at which the Large Content Viewer activates on touch long-press.
+pub let large_content_viewer_from : Double = 1.6
+
+///|
+/// Semantic Dynamic Type tier for a subtree.
+pub enum DynamicTypeRole {
+  Chrome
+  Overlay
+  Content
+}
+
+///|
+/// Returns the `words_scale_max` cap for this semantic role (`None` means uncapped).
+pub fn DynamicTypeRole::cap(self : DynamicTypeRole) -> Option[Double] {
+  match self {
+    Chrome => Some(scale_cap_chrome)
+    Overlay => Some(scale_cap_overlay)
+    Content => Option::None
+  }
+}
+
+///|
+/// Applies the Dynamic Type scaling ceiling for `role` to `v` and its subtree.
+pub fn provide_dynamic_type_role(v : view::View, role : DynamicTypeRole) -> Unit {
+  v.words_scale_max(role.cap()) |> ignore
+}
+
+///|
+/// Tightens `v`'s words scale ceiling to `min(inherited_cap, cap)` so controls embedded inside a
+/// tighter chrome container (such as a 1.25x toolbar or nav bar) never relax the parent ceiling to 1.6x.
+pub fn provide_dynamic_type_tighten(v : view::View, cap : Double) -> Unit {
+  let eff = match v.words_scale_cap() {
+    Some(parent_cap) if parent_cap < cap => parent_cap
+    _ => cap
+  }
+  v.words_scale_max(Some(eff)) |> ignore
+}
+
+///|
+fn lg_height_for(v : view::View, base_h : Double, font_size : Double, pad_y : Double, only_if_clips : Bool) -> Double {
+  let sc = v.words_scale()
+  if sc <= 1.0001 {
+    base_h
+  } else {
+    let line = ui::sp_line_at(sc, font_size, font_size * 1.4)
+    if only_if_clips && line <= base_h {
+      base_h
+    } else {
+      dmax(base_h, (line + pad_y).ceil())
+    }
+  }
+}
+
+///|
+/// Returns `base_h` unchanged when `words_scale <= 1.0`, or expands to fit the scaled single-line height plus `pad_y`.
+fn lg_scaled_height(v : view::View, base_h : Double, font_size : Double, pad_y : Double) -> Double {
+  lg_height_for(v, base_h, font_size, pad_y, false)
+}
+
+///|
+/// Returns `base_h` unchanged while the scaled single-line height still fits inside `base_h`,
+/// expanding to `(line + pad_y).ceil()` only when scaled text would clip.
+fn lg_fit_height(v : view::View, base_h : Double, font_size : Double, pad_y : Double) -> Double {
+  lg_height_for(v, base_h, font_size, pad_y, true)
+}
+
+///|
+/// Returns `base_w` unchanged at `words_scale <= 1.0`, or widens proportionally up to the viewport width minus margins.
+fn lg_overlay_width(v : view::View, base_w : Double) -> Double {
+  if base_w <= 0.0 {
+    return base_w
+  }
+  let sc = v.words_scale()
+  if sc <= 1.0001 {
+    return base_w
+  }
+  let target = (base_w * sc).ceil()
+  let vw = v.window_w()
+  if vw > 0.0 {
+    let avail = dmax(0.0, vw - 2.0 * ovl_float_pad)
+    dmin(avail, target)
+  } else {
+    target
+  }
+}
+
+///|
+/// Maximum available height for floating overlays within the current window viewport,
+/// respecting available room above or below an optional anchor rect `(ay, ah)`.
+fn lg_overlay_max_h(v : view::View, anchor_y_h~ : Option[(Double, Double)] = Option::None) -> Option[Double] {
+  let (_, vh) = v.tree.room_signal().get()
+  if vh <= 0.0 {
+    return Option::None
+  }
+  let max_vp = dmax(120.0, vh - 2.0 * ovl_float_pad)
+  match anchor_y_h {
+    Some((ay, ah)) => {
+      let below = vh - (ay + ah + ovl_float_gap + ovl_float_pad)
+      let above = ay - ovl_float_gap - ovl_float_pad
+      Some(dmin(max_vp, dmax(160.0, dmax(below, above))))
+    }
+    Option::None => Some(dmax(120.0, max_vp - 64.0))
+  }
+}
+
+///|
+/// Wraps overlay content in an auto-scrolling shell that sizes to `min(content_h, available_h)`
+/// and scrolls with soft edge fades whenever content exceeds the viewport height.
+fn lg_overlay_scroll_wrap(
+  parent : view::View,
+  content_look : (view::View) -> Unit,
+  pad_v~ : Double = 0.0,
+  anchor? : view::View,
+) -> Unit {
+  let anchor_y_h : Option[(Double, Double)] = match anchor {
+    Some(a) => {
+      let (_, ay, _, ah) = a.placed_window_now()
+      if ah > 0.0 { Some((ay, ah)) } else { Option::None }
+    }
+    Option::None => Option::None
+  }
+  let cap_h = fn() -> Option[Double] {
+    match lg_overlay_max_h(parent, anchor_y_h=anchor_y_h) {
+      Some(h) => Some(dmax(120.0, h - 2.0 * pad_v))
+      Option::None => Option::None
+    }
+  }
+  let content_h : signals::Signal[Double] = signals::signal(0.0)
+  let resolved_h = fn() -> Option[Double] {
+    let ch = content_h.get()
+    if ch <= 0.0 {
+      match cap_h() {
+        Some(cap) => Some(dmin(44.0, cap))
+        Option::None => Some(44.0)
+      }
+    } else {
+      match cap_h() {
+        Some(cap) => Some(dmin(ch, cap))
+        Option::None => Some(ch)
+      }
+    }
+  }
+  parent.box(fn(sv : view::View) -> Unit {
+    sv
+    .max_height(cap_h)
+    .scrolls(
+      view::Scroll::new(),
+      fn(inner : view::View) -> Unit {
+        let stop = inner.on_layout(fn(_x, _y, _w, h) {
+          if h > 0.0 && (content_h.untracked() - h).abs() > 0.5 {
+            content_h.set(h)
+          }
+        })
+        sv.owns(stop) |> ignore
+        content_look(inner)
+      },
+      bar=ui::tree_scroll_bar(),
+      slop=ui::touch_slop(),
+      fades=true,
+    )
+    .min_height(resolved_h)
+    .height(resolved_h)
+    |> ignore
+  })
+  |> ignore
+}

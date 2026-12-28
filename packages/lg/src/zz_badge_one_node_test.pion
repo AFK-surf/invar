@@ -17,15 +17,17 @@ fn badge_two_nodes(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
+    provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+    let badge_h = fn() -> Double { lg_fit_height(b, ctrl_badge_h, ctrl_type_badge, 2.0) }
     b
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .height(view::Live::Is(Some(ctrl_badge_h)))
+    .height(view::Live::By(fn() { Some(badge_h()) }))
     .shrink(view::Live::Is(0.0))
     .padding(view::Live::Is((ctrl_badge_px, 0.0, ctrl_badge_px, 0.0)))
     .gap(view::Live::Is(ctrl_badge_gap))
-    .radius(view::Live::Is(ctrl_badge_r))
+    .radius(view::Live::By(fn() { badge_h() / 2.0 }))
     .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(b)).0 }))
     .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=label())) }))
@@ -64,6 +66,8 @@ fn count_badge_two_nodes(
     host.show(
       fn() { count() > 0 },
       fn(b : view::View) -> Unit {
+        provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+        let count_h = fn() -> Double { lg_fit_height(b, ctrl_count_h, ctrl_type_count, 2.0) }
         let prev_c = signals::ref_new(signals::untracked(count))
         let pop_way = motion::NodeWay::new(0.0)
         b.reacts(at_start=false, count, fn(c : Int) -> Unit {
@@ -77,11 +81,11 @@ fn count_badge_two_nodes(
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .min_width(view::Live::Is(Some(ctrl_count_h)))
-        .height(view::Live::Is(Some(ctrl_count_h)))
+        .min_width(view::Live::By(fn() { Some(count_h()) }))
+        .height(view::Live::By(fn() { Some(count_h()) }))
         .shrink(view::Live::Is(0.0))
         .padding(view::Live::Is((ctrl_count_px, 0.0, ctrl_count_px, 0.0)))
-        .radius(view::Live::Is(ctrl_count_r))
+        .radius(view::Live::By(fn() { count_h() / 2.0 }))
         .ground(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).1 }))
         .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
         .scale(view::Live::By(fn() { 1.0 + clamp(pop_way.shown(b), -0.04, 0.14) }))

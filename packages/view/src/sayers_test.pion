@@ -236,16 +236,17 @@ test "sayers: a reading takes as many steps as there are that say something, how
 
 test "lent: a kind that shares its bit with another is told from it by who lends of each" {
   // (as many kinds as there are bits, and one more: the last has the first's)
+  let slots = 64 - says_lent_from
   let kinds : Array[Lent[Int]] = []
-  for _ in 0..<54 {
+  for _ in 0..<(slots + 1) {
     kinds.push(Lent::new())
   }
   // (none those of what is no value lent, the first made too, as the package begins)
   for k in [container_corner_lent.kind, list_item_lent.kind, reused_kind_lent.kind] {
-    debug_assert((k & (says_origin | says_only_moves | says_face | says_face_which | says_dir | says_dir_which)) == 0L && k != 0L, "a bit of its own: \{k}")
+    debug_assert((k & (says_origin | says_only_moves | says_face | says_face_which | says_dir | says_dir_which | says_words_cap)) == 0L && k != 0L, "a bit of its own: \{k}")
   }
   let one = kinds[0]
-  let same_bit = kinds[53]
+  let same_bit = kinds[slots]
   debug_assert(one.kind == same_bit.kind && one.kind != kinds[1].kind, "bits")
   let t = Tree::new(fn(_) { () })
   let outer = t.root().box(fn(_) { () }).lends(same_bit, 7)

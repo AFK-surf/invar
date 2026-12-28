@@ -68,6 +68,7 @@ pub fn lg_edit_bar(
   loc~ : String = "",
 ) -> view::View {
   headless::toolbar(parent, fn() { label }, loc=loc, fn(bar : view::View, tb : headless::Toolbar) -> Unit {
+    provide_dynamic_type_role(bar, DynamicTypeRole::Chrome)
     let r = height * 0.5
     let inner_h = dmath::max(24.0, height - 6.0)
     let inner_r = inner_h * 0.5

@@ -835,6 +835,11 @@ pub struct Tree {
   // (whether any ever said one)
   priv mut faces_ever : Bool
   priv words_face_reads : collections::OrderedMap[Int, signals::Signal[Int]]
+  // (how many of its nodes say a words scale ceiling, View::words_scale_max: none, zero lookup on hot paths)
+  priv mut words_caps_said : Int
+  priv mut words_caps_ever : Bool
+  priv words_caps : Map[Int, Double]
+  priv words_cap_reads : collections::OrderedMap[Int, signals::Signal[Double]]
   // (the lines placed ahead of time its nodes show, by node: View::words_placed; and how many, a tree with none asking
   // nothing more of it, a word read)
   priv placed_words : collections::OrderedMap[Int, PlacedSlot]
@@ -1634,6 +1639,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     faces_said: 0,
     faces_ever: false,
     words_face_reads: collections::ordered_map_new(),
+    words_caps_said: 0,
+    words_caps_ever: false,
+    words_caps: Map::new(),
+    words_cap_reads: collections::ordered_map_new(),
     placed_words: collections::ordered_map_new(),
     placed_words_n: 0,
     takes_unsaid_ver: Option::None,
@@ -3229,6 +3238,10 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.context_origins.clear()
   self.ways_placed.clear()
   self.words_face_reads.clear()
+  self.words_caps_said = 0
+  self.words_caps_ever = false
+  self.words_caps.clear()
+  self.words_cap_reads.clear()
   self.placed_words.clear()
   self.placed_words_n = 0
   self.takes_unsaid_ver = Option::None
@@ -5214,6 +5227,7 @@ enum Prop {
   Dir // View::dir
   WordsTabular
   WordsFace
+  WordsScaleMax
   ContentLens
   CutMiddle
   QuietCycles
@@ -5361,6 +5375,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .WordsMiddle => "WordsMiddle"
       .WordsTabular => "WordsTabular"
       .WordsFace => "WordsFace"
+      .WordsScaleMax => "WordsScaleMax"
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
       .QuietCycles => "QuietCycles"
@@ -5427,7 +5442,7 @@ fn Prop::may_draw(self : Prop) -> Bool {
 /// of no box takes them, and they make no box its own.
 fn Prop::of_no_box(self : Prop) -> Bool {
   match self {
-    .Dir | .WordsFace => true
+    .Dir | .WordsFace | .WordsScaleMax => true
     _ => false
   }
 }
@@ -5448,6 +5463,7 @@ fn Prop::affects_sel(self : Prop) -> Bool {
     | .WordsBreaks
     | .WordsTabular
     | .WordsFace
+    | .WordsScaleMax
     | .WordsOptical
     | .WordsTrim
     | .WordsOpticalInk
@@ -5604,6 +5620,7 @@ fn Prop::ord(self : Prop) -> Int {
     .InHand => 136 // View::in_hand
     .MutedIcon => 137 // View::muted_icon
     .DropShadows => 138 // View::shadows
+    .WordsScaleMax => 139 // View::words_scale_max
   }
 }
 
@@ -11097,7 +11114,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         // (inside a list's mount or measure timed in a frame: what the words take, ListMountPerf::rich_ms)
         let lm0 = if tree.list_mount_timing() { tree.frame_now() } else { -1.0 }
         // (at its own size of words: View::words_scale's)
-        let scale = if nd.draw_flag(node_words_as_said) { 1.0 } else { (tree.env.words_scale)() }
+        let scale = tree.words_scale_at(at)
         let prev_origin_x = tree.measuring_origin_x
         let prev_origin_known = tree.measuring_origin_known
         let aux = tree.perf_aux()
@@ -11796,6 +11813,15 @@ pub fn View::on_menu(self : View, f : (Menu) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   n.input_extra_mut().on_menu = Some(f)
   self
+}
+
+///|
+/// Whether this node has a context menu handler installed via `View::on_menu`.
+pub fn View::has_menu(self : View) -> Bool {
+  match self.live() {
+    Some(n) => n.interact.input.extra.on_menu is Some(_)
+    Option::None => false
+  }
 }
 
 ///|
@@ -14826,6 +14852,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.drop_context_origin_at(at)
   if !self.parent_revs.is_empty() { self.parent_revs.remove(at) }
   if !self.words_face_reads.is_empty() { self.words_face_reads.remove(at) }
+  if !self.words_cap_reads.is_empty() { self.words_cap_reads.remove(at) }
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
@@ -15015,6 +15042,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
   self.words_face_reads.remove(at)
+  if !self.words_cap_reads.is_empty() { self.words_cap_reads.remove(at) }
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
@@ -29996,7 +30024,7 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
       let at = il + (if m.look.words_center() { (cw - lw) / 2.0 } else if m.look.words_rtl() { cw - lw } else { 0.0 })
       // (the widest: how it is laid shows where it is on several lines, or on one shorter than its node by more than
       // a point)
-      let line = m.look.words_look.line * (if m.draw_flag(node_words_as_said) { 1.0 } else { (self_cap_2.env.words_scale)() })
+      let line = m.look.words_look.line * self_cap_2.words_scale_at(i)
       if lw > widest_cap.v.0 {
         widest_cap.v = (lw, ox + at, ox + at + lw, lw < cw - 1.0 || lh > line * 1.5, m.look.words_center())
       }

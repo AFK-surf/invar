@@ -1,0 +1,168 @@
+import "signals"
+
+// Subtree ceiling on the system words scale (View::words_scale_max).
+// Mirrors View::words_face: stored in the shared `sayers` skip-list with bit `says_words_cap` and a side map
+// `Tree::words_caps` (0.0 means an explicit uncapped reset; > 0.0 means a scale ceiling). When `words_caps_said == 0`,
+// `Tree::words_scale_at` incurs only a single integer check.
+
+///|
+fn words_cap_valid(cap : Option[Double]) -> Double {
+  match cap {
+    Some(c) if c > 0.0 && c == c && c < 1.0e300 => c
+    _ => 0.0
+  }
+}
+
+///|
+fn words_cap_effective(raw : Double, cap : Double) -> Double {
+  if cap > 0.0 && raw > cap {
+    cap
+  } else {
+    raw
+  }
+}
+
+///|
+/// Caps the effective `words_scale` of this node and its subtree (crossing `inherit_context_from` portals) to
+/// `min(host_scale, c)` when `cap` is `Some(c)` with finite `c > 0.0`.
+/// Passing `None` (or `<= 0.0` / non-finite) explicitly resets this subtree to uncapped so nested reading areas
+/// inside capped containers can follow the full system scale.
+pub fn View::words_scale_max(self : View, into cap : Live[Option[Double]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .WordsScaleMax, cap, .Said, fn(tree, at, c) {
+    tree.words_cap_says(at, words_cap_valid(c))
+  })
+  self
+}
+
+///|
+/// The effective `words_scale_max` ceiling inherited by this node (itself first, crossing `inherit_context_from`),
+/// or `None` when uncapped.
+pub fn View::words_scale_cap(self : View) -> Option[Double] {
+  guard self.alive() else { return Option::None }
+  if self.tree.words_caps_said == 0 {
+    return Option::None
+  }
+  self.tree.words_cap_at(self.at)
+}
+
+///|
+fn Tree::words_cap_says(self : Tree, at : Int, cap : Double) -> Unit {
+  let first = !self.says_itself(at, says_words_cap)
+  if !first && self.words_caps.get(at).unwrap_or(0.0) == cap {
+    return
+  }
+  let prev_caps = self.words_caps_said
+  let prev_eff_cap = if prev_caps == 0 { 0.0 } else { self.words_cap_raw_at(at) }
+  let raw = signals::untracked(fn() { (self.env.words_scale)() })
+  if first {
+    self.words_caps_said = self.words_caps_said + 1
+    self.words_caps_ever = true
+  }
+  self.words_caps[at] = cap
+  self.says(at, says_words_cap)
+  let scale_changed = words_cap_effective(raw, prev_eff_cap) != words_cap_effective(raw, cap)
+  if first && prev_caps == 0 && self.drawn_revs > 1 && raw > 1.0 {
+    if self.rooming >= 0 {
+      self.once_laid_out(fn() { self.words_redone.set(self.words_redone.untracked() + 1) })
+    } else {
+      self.words_redone.set(self.words_redone.untracked() + 1)
+    }
+  }
+  self.words_cap_told_with(at, scale_changed)
+}
+
+///|
+fn Tree::words_cap_sayer_at(self : Tree, at : Int) -> Int {
+  let mut i = self.said_by(at, says_words_cap | says_origin)
+  while i >= 0 {
+    if self.says_itself(i, says_words_cap) {
+      return i
+    }
+    let linked = self.context_linked_to(i)
+    let up = if linked >= 0 { linked } else { self.nodes[i].parent() }
+    i = if up >= 0 { self.said_by(up, says_words_cap | says_origin) } else { -1 }
+  }
+  -1
+}
+
+///|
+fn Tree::words_cap_raw_at(self : Tree, at : Int) -> Double {
+  let sayer = self.words_cap_sayer_at(at)
+  if sayer < 0 {
+    return 0.0
+  }
+  self.words_caps.get(sayer).unwrap_or(0.0)
+}
+
+///|
+fn Tree::words_cap_at(self : Tree, at : Int) -> Option[Double] {
+  let raw = self.words_cap_raw_at(at)
+  if raw > 0.0 {
+    Some(raw)
+  } else {
+    Option::None
+  }
+}
+
+///|
+fn Tree::words_cap_follow(self : Tree, at : Int) -> Unit {
+  let s = match self.words_cap_reads.get(at) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal_by(self.words_cap_raw_at(at), same=view_eq_same)
+      self.words_cap_reads.set(at, s)
+      s
+    }
+  }
+  s.get() |> ignore
+}
+
+///|
+fn Tree::words_cap_told(self : Tree, at : Int) -> Unit {
+  if !self.words_caps_ever {
+    return
+  }
+  let raw = signals::untracked(fn() { (self.env.words_scale)() })
+  let cap = self.words_cap_raw_at(at)
+  // At normal 1.0x (or when host scale <= 1.0 and cap does not tighten below host scale), moving or
+  // reparenting a node into a >= 1.0x capped container does not change its effective words scale.
+  let may_change = raw > 1.0 || (cap > 0.0 && cap < raw)
+  self.words_cap_told_with(at, may_change)
+}
+
+///|
+fn Tree::words_cap_told_with(self : Tree, at : Int, mark_words : Bool) -> Unit {
+  if !self.words_caps_ever {
+    return
+  }
+  let cap = self.words_cap_raw_at(at)
+  signals::start_batch()
+  self.said_told(at, says_words_cap, fn(k, _said) {
+    self.words_cap_put(k, cap, mark_words)
+  })
+  signals::end_batch()
+}
+
+///|
+fn Tree::words_cap_put(self : Tree, at : Int, cap : Double, mark_words : Bool) -> Unit {
+  if mark_words {
+    let n = self.nodes[at]
+    if n.flex.is_ctx_measure() || n.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_) {
+      n.words_told()
+      self.cut_applied(at)
+      if n.interact.motion.shorter.length() > 0 {
+        self.least_applied(at)
+      }
+      self.bind_set_marked(at, .WordsScaleMax, .Both)
+    }
+  }
+  if !self.words_cap_reads.is_empty() && self.words_cap_reads.get(at) is Some(s) {
+    s.set(cap)
+  }
+}
+
+///|
+/// How many live nodes in this tree have a `words_scale_max` binding (for cleanup assertions in tests).
+pub fn Tree::words_caps_said(self : Tree) -> Int {
+  self.words_caps_said
+}

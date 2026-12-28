@@ -89,20 +89,26 @@ pub fn liquid_button_node(
     Some(v) => v
     None => pad_x
   }
-  let hit_h = dmax(height, ctrl_hit_least())
-  let hit_out = (hit_h - height) / 2.0
   headless::button(loc=loc, parent, accessible, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
+    provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+    let lcv = LcvHandle::new(b)
     let hl = match light {
       Some(l) => l
       None => InteractiveHighlight::new()
     }
     hl.attach(b)
     let press_way = motion::NodeWay::new(0.0)
-    let r = match radius {
-      Some(v) if is_flat => clamp(v, 0.0, height / 2.0)
-      _ => height / 2.0
-    }
     let label_sz = if height <= 32.0 { 13.0 } else if height <= 36.0 { 15.0 } else { 16.0 }
+    let eff_h = fn() -> Double { lg_scaled_height(b, height, label_sz, 8.0) }
+    let eff_hit_h = fn() -> Double { dmax(eff_h(), ctrl_hit_least()) }
+    let eff_hit_out = fn() -> Double { (eff_hit_h() - eff_h()) / 2.0 }
+    let eff_r = fn() -> Double {
+      let h = eff_h()
+      match radius {
+        Some(v) if is_flat => clamp(v, 0.0, h / 2.0)
+        _ => h / 2.0
+      }
+    }
     let is_neutral_active = fn() -> Bool { neutral_active && !prominent && raw_tint() == clear && active() }
     let neutral_active_bg = fn(d : Bool) -> Int64 { if d { 0xFFFFFF22L } else { 0x00000016L } }
     let eff_tint = fn(d : Bool) -> Int64 {
@@ -121,30 +127,41 @@ pub fn liquid_button_node(
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .height(view::Live::Is(Some(hit_h)))
+    .height(view::Live::By(fn() { Some(eff_hit_h()) }))
     .alpha(view::Live::By(fn() { if btn.disabled() { 0.5 } else { 1.0 } }))
-    if hit_out > 0.0 {
-      let _ = b.margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
-    } else {
-      let _ = b.radius(view::Live::Is(r))
-    }
+    .margin(view::Live::By(fn() {
+      let ho = eff_hit_out()
+      if ho > 0.0 { (0.0, -ho, 0.0, -ho) } else { (0.0, 0.0, 0.0, 0.0) }
+    }))
+    .radius(view::Live::By(fn() {
+      if eff_hit_out() > 0.0 { 0.0 } else { eff_r() }
+    }))
     if interactive {
       let _ = b.gesture(
         ui::touch_slop(),
         press=fn(d : view::Drag) -> Unit {
           hl.down(d.x, d.y, d.w, d.h)
           press_way.go(b, 1.0, motion::backdrop_press_spring)
+          lcv.on_press(b, accessible, Option::None, disabled)
         },
         tap=fn(_d : view::Drag) -> Unit {
+          lcv.cancel()
           hl.up()
           press_way.go(b, 0.0, motion::backdrop_press_spring)
           btn.press()
         },
         drag=fn(d : view::Drag) -> Unit {
           match d.kind {
-            Down => hl.moved(d.x, d.y)
-            Moved => hl.moved(d.x, d.y)
+            Down => {
+              hl.moved(d.x, d.y)
+              lcv.on_move(d)
+            }
+            Moved => {
+              hl.moved(d.x, d.y)
+              lcv.on_move(d)
+            }
             Up => {
+              lcv.cancel()
               hl.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
               if d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h {
@@ -152,6 +169,7 @@ pub fn liquid_button_node(
               }
             }
             Off => {
+              lcv.cancel()
               hl.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
             }
@@ -165,9 +183,9 @@ pub fn liquid_button_node(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .height(view::Live::Is(Some(height)))
+      .height(view::Live::By(fn() { Some(eff_h()) }))
       .padding(view::Live::Is((eff_px, 0.0, eff_px, 0.0)))
-      .radius(view::Live::Is(r))
+      .radius(view::Live::By(eff_r))
       .scale(
         view::Live::By(fn() {
           if !interactive || ui::reduced_motion() {
@@ -284,7 +302,7 @@ pub fn liquid_button_node(
           let _ = ov
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
-          .radius(view::Live::Is(r))
+          .radius(view::Live::By(eff_r))
           .ground(view::Live::By(fn() { liquid_press_ink(solid=pill.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
           .alpha(view::Live::By(fn() {
             if is_flat {
@@ -298,7 +316,7 @@ pub fn liquid_button_node(
       if !is_flat {
         let hover = live_hover_fade(b, btn)
         pill.box(fn(wash) {
-          wash.over(true).points(false).radius(r)
+          wash.over(true).points(false).radius(eff_r)
           .ground(fn() { ctrl_hover_ink(is_dark_in(wash)) })
           .alpha(fn() { clamp(hover(), 0.0, 1.0) * ctrl_hover_alpha })
         })
