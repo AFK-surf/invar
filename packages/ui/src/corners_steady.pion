@@ -1,0 +1,1766 @@
+import "dmath"
+import "hostapi"
+import "paint"
+import "signals"
+import "view"
+
+// Steady-state corner reuse (Part B) and single-pass zero-Node sizes + corners evaluation (Part C)
+// for pure-tree frames in Tester::hold_frame_motion. Every candidate violation or rare fallback
+// fails open to the reference Ctx::with_tree_nodes / Ctx::corner_faults path so fault output stays
+// byte-for-byte identical.
+
+///|
+let cb_flag_grounded : Int = 1
+let cb_flag_has_glass : Int = 2
+let cb_flag_shows_ground : Int = 4
+let cb_flag_clips : Int = 8
+let cb_flag_presses : Int = 16
+let cb_flag_pressed_row : Int = 32
+let cb_flag_ground_by_hand : Int = 64
+let cb_flag_lit_ground : Int = 128
+let cb_flag_scrolls : Int = 256
+let cb_flag_scroll_held : Int = 512
+let cb_flag_is_pic : Int = 1024
+let cb_flag_has_border : Int = 2048
+let cb_flag_has_gd : Int = 4096
+let cb_flag_has_link : Int = 8192
+
+///|
+struct CornersSteady {
+  mut skip_enabled : Bool
+  mut armed : Bool
+  mut judged : Double
+  mut width : Double
+  mut height : Double
+  mut scale : Double
+  mut tree_id : Int
+  mut ctx_count : Int
+  mut window_corner : Double
+  mut window_corners : FixedArray[Double]
+  mut corner_ladder : Array[Double]
+  mut corner_fit : Option[paint::CornerFit]
+  mut inner_faults : Array[String]
+  mut grounds_read : Bool
+  mut lit_all : Bool
+  mut roots : paint::CornerRoots
+  mut said_rev : Int
+  mut link_ids : Array[view::NodeId]
+  mut link_vals : Array[Option[FixedArray[paint::CornerOf]]]
+  mut faults : Array[String]
+  mut cb_clean : Bool
+  mut cb_mark : Int
+  mut cb_tree_id : Int
+  mut cb_width : Double
+  mut cb_height : Double
+  mut cb_window_corner : Double
+  mut cb_window_corners : FixedArray[Double]
+  mut cb_ladder : Array[Double]
+  mut cb_fit : Option[paint::CornerFit]
+  mut cb_grounds_read : Bool
+  mut cb_lit_all : Bool
+  mut cb_roots : paint::CornerRoots
+  mut ran : Int
+  mut skipped : Int
+  mut cb_skipped : Int
+  mut cb_fail_open : Int
+}
+
+///|
+fn empty_corner_roots() -> paint::CornerRoots {
+  paint::CornerRoots::{ window: 0.0, fit: Option::None, zoom: 1.0 }
+}
+
+///|
+fn CornersSteady::new() -> CornersSteady {
+  CornersSteady::{
+    skip_enabled: true,
+    armed: false,
+    judged: -1.0e9,
+    width: -1.0,
+    height: -1.0,
+    scale: -1.0,
+    tree_id: -1,
+    ctx_count: -1,
+    window_corner: -1.0,
+    window_corners: FixedArray::make(4, 0.0),
+    corner_ladder: [],
+    corner_fit: Option::None,
+    inner_faults: [],
+    grounds_read: false,
+    lit_all: false,
+    roots: empty_corner_roots(),
+    said_rev: -1,
+    link_ids: [],
+    link_vals: [],
+    faults: [],
+    cb_clean: false,
+    cb_mark: 0,
+    cb_tree_id: -1,
+    cb_width: -1.0,
+    cb_height: -1.0,
+    cb_window_corner: -1.0,
+    cb_window_corners: FixedArray::make(4, 0.0),
+    cb_ladder: [],
+    cb_fit: Option::None,
+    cb_grounds_read: false,
+    cb_lit_all: false,
+    cb_roots: empty_corner_roots(),
+    ran: 0,
+    skipped: 0,
+    cb_skipped: 0,
+    cb_fail_open: 0,
+  }
+}
+
+///|
+fn CornersSteady::disarm(self : CornersSteady) -> Unit {
+  self.armed = false
+  self.cb_clean = false
+  self.cb_mark = 0
+}
+
+///|
+fn corners_steady_begin() -> Unit {
+  corners_steady.skip_enabled = true
+  corners_steady.disarm()
+  corners_steady.judged = -1.0e9
+  corners_steady.said_rev = -1
+  corners_steady.ran = 0
+  corners_steady.skipped = 0
+  corners_steady.cb_skipped = 0
+  corners_steady.cb_fail_open = 0
+  corners_steady.link_ids.clear()
+  corners_steady.link_vals.clear()
+  corners_steady.faults.clear()
+  corners_steady.inner_faults.clear()
+  corners_steady.corner_ladder.clear()
+  corners_steady.cb_ladder.clear()
+}
+
+///|
+fn same_corner_of_arr(
+  a : Option[FixedArray[paint::CornerOf]],
+  b : Option[FixedArray[paint::CornerOf]],
+) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => {
+      if x.length() != y.length() {
+        return false
+      }
+      for i in 0..<x.length() {
+        if x[i] != y[i] {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+fn same_double_arr4(a : FixedArray[Double], b : FixedArray[Double]) -> Bool {
+  a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+///|
+fn same_double_list(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn corners_links_match(
+  ids : Array[view::NodeId],
+  vals : Array[Option[FixedArray[paint::CornerOf]]],
+) -> Bool {
+  if tree_links.length() != ids.length() {
+    return false
+  }
+  if ids.is_empty() {
+    return true
+  }
+  let mut idx = 0
+  let mut ok = true
+  tree_links.each(fn(id, f) {
+    if !ok {
+      return
+    }
+    if idx >= ids.length() || ids[idx] != id {
+      ok = false
+      return
+    }
+    if !same_corner_of_arr(signals::untracked(f), vals[idx]) {
+      ok = false
+      return
+    }
+    idx = idx + 1
+  })
+  ok && idx == ids.length()
+}
+
+///|
+fn Ctx::pure_tree_inert_root(self : Ctx) -> Bool {
+  if self.count == 0 {
+    return true
+  }
+  if self.count != 1 {
+    return false
+  }
+  let r = self.nodes[0]
+  !r.draws_own() &&
+  !r.boxed() &&
+  r.glass is Option::None &&
+  r.radius < 0.5 &&
+  r.radii is Option::None &&
+  r.corner_by == 0 &&
+  r.parent < 0 &&
+  r.first < 0 &&
+  r.kids == 0 &&
+  !r.clip &&
+  !r.sideways &&
+  r.opacity == 1.0 &&
+  r.kind == kind_box &&
+  r.scroller == 0 &&
+  !r.layer &&
+  !r.state_ground &&
+  !r.ground_by_hand &&
+  !r.hit &&
+  r.id == 0 &&
+  r.links is Option::None &&
+  self.drawn_entry(0) is Option::None
+}
+
+///|
+fn CornersSteady::can_arm(self : CornersSteady, c : Ctx) -> Bool {
+  ignore(self)
+  c.pure_tree_inert_root() &&
+  !old_whole.v &&
+  old_islands.is_empty() &&
+  old_boxes.is_empty() &&
+  old_cuts.is_empty() &&
+  c.sems.is_empty() &&
+  c.inners.is_empty() &&
+  corner_pairs_out.v is Option::None &&
+  view_app.v is Some(_)
+}
+
+///|
+fn CornersSteady::arm(self : CornersSteady, c : Ctx, faults : Array[String]) -> Unit {
+  if !self.skip_enabled || !sizes_steady.steady_armed || !self.can_arm(c) {
+    self.armed = false
+    return
+  }
+  guard view_app.v is Some(tr) else {
+    self.armed = false
+    return
+  }
+  self.judged = sizes_steady.judged
+  self.width = c.width
+  self.height = c.height
+  self.scale = c.scale
+  self.tree_id = tr.phys_id()
+  self.ctx_count = c.count
+  self.window_corner = c.window_corner
+  self.window_corners = c.window_corners.copy()
+  self.corner_ladder = c.corner_ladder.copy()
+  self.corner_fit = c.corner_fit
+  self.inner_faults = c.inner_faults.copy()
+  self.grounds_read = hostapi::keeps_sources()
+  self.lit_all = c.lit_all
+  self.roots = corner_roots()
+  self.said_rev = tr.focus_order_rev()
+  self.link_ids.clear()
+  self.link_vals.clear()
+  if !tree_links.is_empty() {
+    tree_links.each(fn(id, f) {
+      self.link_ids.push(id)
+      self.link_vals.push(signals::untracked(f))
+    })
+  }
+  self.faults = faults.copy()
+  self.armed = true
+}
+
+///|
+/// Try reusing the previous frame's corner check result when `sizes_same_steady(c)` already matched.
+fn Tester::corners_steady_or_run(self : Tester, c : Ctx, prev_judged : Double) -> Array[String] {
+  if corners_steady.skip_enabled &&
+  corners_steady.armed &&
+  corners_steady.judged == prev_judged &&
+  corners_steady.can_arm(c) {
+    c.corners_from_tree_theme()
+    if view_app.v is Some(tr) &&
+    tr.phys_id() == corners_steady.tree_id &&
+    tr.focus_order_rev() == corners_steady.said_rev &&
+    c.count == corners_steady.ctx_count &&
+    c.width == corners_steady.width &&
+    c.height == corners_steady.height &&
+    c.scale == corners_steady.scale &&
+    c.window_corner == corners_steady.window_corner &&
+    same_double_arr4(c.window_corners, corners_steady.window_corners) &&
+    same_double_list(c.corner_ladder, corners_steady.corner_ladder) &&
+    c.corner_fit == corners_steady.corner_fit &&
+    c.inner_faults == corners_steady.inner_faults &&
+    hostapi::keeps_sources() == corners_steady.grounds_read &&
+    c.lit_all == corners_steady.lit_all &&
+    corner_roots() == corners_steady.roots &&
+    corners_links_match(corners_steady.link_ids, corners_steady.link_vals) {
+      corners_steady.judged = sizes_steady.judged
+      corners_steady.skipped = corners_steady.skipped + 1
+      return corners_steady.faults.copy()
+    }
+  }
+  corners_steady.ran = corners_steady.ran + 1
+  let cf = c.with_tree_nodes(fn() { c.corner_faults() })
+  corners_steady.arm(c, cf)
+  cf
+}
+
+///|
+/// Flat SoA box buffer for zero-`Node` pure-tree corner evaluation (Part C).
+struct CornerTreeBuf {
+  mut cap : Int
+  mut len : Int
+  mut parent : FixedArray[Int]
+  mut fid_at : FixedArray[Int]
+  mut fid_gen : FixedArray[Int]
+  mut x : FixedArray[Double]
+  mut y : FixedArray[Double]
+  mut w : FixedArray[Double]
+  mut h : FixedArray[Double]
+  mut r : FixedArray[Double]
+  mut r0 : FixedArray[Double]
+  mut r1 : FixedArray[Double]
+  mut r2 : FixedArray[Double]
+  mut r3 : FixedArray[Double]
+  mut bg : FixedArray[Int64]
+  mut scale : FixedArray[Double]
+  mut flags : FixedArray[Int]
+  mut link_slot : FixedArray[Int]
+  link_vals : Array[Option[FixedArray[paint::CornerOf]]]
+  mut link_count : Int
+  mut prev_link_count : Int
+  mut mark : Int
+  mut of_tree : Int
+  mut known : Int
+  mut all_same : Bool
+  mut any_rounded : Bool
+  mut any_pic : Bool
+  mut any_scroll_held : Bool
+  mut any_link : Bool
+  // Scratch arrays for lazy graph queries during corner_faults_from_buf
+  mut grounds : FixedArray[Int]
+  mut head : FixedArray[Int]
+  mut next : FixedArray[Int]
+  mut clip_state : FixedArray[Int]
+  mut clip_max_y : FixedArray[Double]
+  mut clip_epoch : Int
+  mut facts_state : FixedArray[Int]
+  mut facts_epoch : Int
+  mut holds_head : FixedArray[Int]
+  mut holds_built : Bool
+  holds_next : Array[Int]
+  holds_k : Array[Int]
+  holds_half : Array[Double]
+  holds_uh : Array[Double]
+  stack : Array[Int]
+  corner_buf : FixedArray[Double]
+  read_placed_node : Array[Int]
+  read_placed_val : Array[Bool]
+  read_laid_node : Array[Int]
+  read_laid_kind : Array[Int]
+  read_laid_exists : Array[Bool]
+  read_laid_scrolls : Array[Int]
+  read_laid_val : Array[Double]
+}
+
+///|
+fn CornerTreeBuf::new() -> CornerTreeBuf {
+  CornerTreeBuf::{
+    cap: 0,
+    len: 0,
+    parent: FixedArray::make(0, -1),
+    fid_at: FixedArray::make(0, -1),
+    fid_gen: FixedArray::make(0, 0),
+    x: FixedArray::make(0, 0.0),
+    y: FixedArray::make(0, 0.0),
+    w: FixedArray::make(0, 0.0),
+    h: FixedArray::make(0, 0.0),
+    r: FixedArray::make(0, 0.0),
+    r0: FixedArray::make(0, 0.0),
+    r1: FixedArray::make(0, 0.0),
+    r2: FixedArray::make(0, 0.0),
+    r3: FixedArray::make(0, 0.0),
+    bg: FixedArray::make(0, 0L),
+    scale: FixedArray::make(0, 1.0),
+    flags: FixedArray::make(0, 0),
+    link_slot: FixedArray::make(0, -1),
+    link_vals: [],
+    link_count: 0,
+    prev_link_count: 0,
+    mark: 0,
+    of_tree: -1,
+    known: 0,
+    all_same: false,
+    any_rounded: false,
+    any_pic: false,
+    any_scroll_held: false,
+    any_link: false,
+    grounds: FixedArray::make(0, -1),
+    head: FixedArray::make(0, -1),
+    next: FixedArray::make(0, -1),
+    clip_state: FixedArray::make(0, 0),
+    clip_max_y: FixedArray::make(0, 0.0),
+    clip_epoch: 0,
+    facts_state: FixedArray::make(0, 0),
+    facts_epoch: 0,
+    holds_head: FixedArray::make(0, -1),
+    holds_built: false,
+    holds_next: [],
+    holds_k: [],
+    holds_half: [],
+    holds_uh: [],
+    stack: [],
+    corner_buf: FixedArray::make(view::corner_fact_len, 0.0),
+    read_placed_node: [],
+    read_placed_val: [],
+    read_laid_node: [],
+    read_laid_kind: [],
+    read_laid_exists: [],
+    read_laid_scrolls: [],
+    read_laid_val: [],
+  }
+}
+
+///|
+fn CornerTreeBuf::ensure(self : CornerTreeBuf, need : Int) -> Unit {
+  if self.cap >= need {
+    return
+  }
+  let mut n = if self.cap < 64 { 64 } else { self.cap * 2 }
+  while n < need {
+    n = n * 2
+  }
+  let old = self.len
+  let np = FixedArray::make(n, -1)
+  let nfa = FixedArray::make(n, -1)
+  let nfg = FixedArray::make(n, 0)
+  let nx = FixedArray::make(n, 0.0)
+  let ny = FixedArray::make(n, 0.0)
+  let nw = FixedArray::make(n, 0.0)
+  let nh = FixedArray::make(n, 0.0)
+  let nr = FixedArray::make(n, 0.0)
+  let nr0 = FixedArray::make(n, 0.0)
+  let nr1 = FixedArray::make(n, 0.0)
+  let nr2 = FixedArray::make(n, 0.0)
+  let nr3 = FixedArray::make(n, 0.0)
+  let nbg = FixedArray::make(n, 0L)
+  let nsc = FixedArray::make(n, 1.0)
+  let nfl = FixedArray::make(n, 0)
+  let nls = FixedArray::make(n, -1)
+  if old > 0 {
+    self.parent.blit_to(np, len=old)
+    self.fid_at.blit_to(nfa, len=old)
+    self.fid_gen.blit_to(nfg, len=old)
+    self.x.blit_to(nx, len=old)
+    self.y.blit_to(ny, len=old)
+    self.w.blit_to(nw, len=old)
+    self.h.blit_to(nh, len=old)
+    self.r.blit_to(nr, len=old)
+    self.r0.blit_to(nr0, len=old)
+    self.r1.blit_to(nr1, len=old)
+    self.r2.blit_to(nr2, len=old)
+    self.r3.blit_to(nr3, len=old)
+    self.bg.blit_to(nbg, len=old)
+    self.scale.blit_to(nsc, len=old)
+    self.flags.blit_to(nfl, len=old)
+    self.link_slot.blit_to(nls, len=old)
+  }
+  self.known = 0
+  self.all_same = false
+  self.cap = n
+  self.parent = np
+  self.fid_at = nfa
+  self.fid_gen = nfg
+  self.x = nx
+  self.y = ny
+  self.w = nw
+  self.h = nh
+  self.r = nr
+  self.r0 = nr0
+  self.r1 = nr1
+  self.r2 = nr2
+  self.r3 = nr3
+  self.bg = nbg
+  self.scale = nsc
+  self.flags = nfl
+  self.link_slot = nls
+  self.grounds = FixedArray::make(n, -1)
+  self.head = FixedArray::make(n, -1)
+  self.next = FixedArray::make(n, -1)
+  self.clip_state = FixedArray::make(n, 0)
+  self.clip_max_y = FixedArray::make(n, 0.0)
+  self.clip_epoch = 0
+  self.facts_state = FixedArray::make(n, 0)
+  self.facts_epoch = 0
+  self.holds_head = FixedArray::make(n, -1)
+}
+
+///|
+fn CornerTreeBuf::reset(self : CornerTreeBuf) -> Unit {
+  self.mark = 0
+  self.of_tree = -1
+  self.known = 0
+  self.len = 0
+  self.link_count = 0
+  self.prev_link_count = 0
+  self.link_vals.clear()
+  self.all_same = false
+  self.any_rounded = false
+  self.any_pic = false
+  self.any_scroll_held = false
+  self.any_link = false
+  self.holds_built = false
+  self.clip_epoch = 0
+  for i in 0..<self.facts_state.length() {
+    self.facts_state[i] = 0
+  }
+  self.facts_epoch = 0
+  self.read_placed_node.clear()
+  self.read_placed_val.clear()
+  self.read_laid_node.clear()
+  self.read_laid_kind.clear()
+  self.read_laid_exists.clear()
+  self.read_laid_scrolls.clear()
+  self.read_laid_val.clear()
+}
+
+///|
+fn CornerTreeBuf::begin(self : CornerTreeBuf, tree_id : Int) -> Unit {
+  let prev_len = self.len
+  self.prev_link_count = self.link_count
+  self.known = if corners_steady.cb_clean &&
+  self.mark != 0 &&
+  self.mark == corners_steady.cb_mark &&
+  self.of_tree == tree_id {
+    prev_len
+  } else {
+    0
+  }
+  self.mark = 0
+  self.of_tree = tree_id
+  self.len = 0
+  self.link_count = 0
+  self.all_same = self.known > 0
+  self.any_rounded = false
+  self.any_pic = false
+  self.any_scroll_held = false
+  self.any_link = false
+  self.holds_built = false
+}
+
+///|
+fn CornerTreeBuf::push(
+  self : CornerTreeBuf,
+  parent : Int,
+  at : Int,
+  gen : Int,
+  cx : Double,
+  cy : Double,
+  cw : Double,
+  ch : Double,
+  cr : Double,
+  cr0 : Double,
+  cr1 : Double,
+  cr2 : Double,
+  cr3 : Double,
+  bg : Int64,
+  s : Double,
+  fl : Int,
+  has_link : Bool,
+  link_val : Option[FixedArray[paint::CornerOf]],
+) -> Unit {
+  let i = self.len
+  if i >= self.cap {
+    self.ensure(i + 1)
+  }
+  let mut slot = -1
+  if has_link {
+    slot = self.link_count
+    self.link_count = slot + 1
+    if slot < self.link_vals.length() {
+      if self.all_same &&
+      (i >= self.known || self.link_slot[i] != slot || slot >= self.prev_link_count || !same_corner_of_arr(self.link_vals[slot], link_val)) {
+        self.all_same = false
+      }
+      self.link_vals[slot] = link_val
+    } else {
+      self.all_same = false
+      self.link_vals.push(link_val)
+    }
+    self.any_link = true
+  }
+  if self.all_same &&
+  !(i < self.known &&
+    self.parent[i] == parent &&
+    self.fid_at[i] == at &&
+    self.fid_gen[i] == gen &&
+    self.flags[i] == fl &&
+    self.link_slot[i] == slot &&
+    self.bg[i] == bg &&
+    self.x[i] == cx &&
+    self.y[i] == cy &&
+    self.w[i] == cw &&
+    self.h[i] == ch &&
+    self.r[i] == cr &&
+    self.r0[i] == cr0 &&
+    self.r1[i] == cr1 &&
+    self.r2[i] == cr2 &&
+    self.r3[i] == cr3 &&
+    self.scale[i] == s) {
+    self.all_same = false
+  }
+  self.parent[i] = parent
+  self.fid_at[i] = at
+  self.fid_gen[i] = gen
+  self.x[i] = cx
+  self.y[i] = cy
+  self.w[i] = cw
+  self.h[i] = ch
+  self.r[i] = cr
+  self.r0[i] = cr0
+  self.r1[i] = cr1
+  self.r2[i] = cr2
+  self.r3[i] = cr3
+  self.bg[i] = bg
+  self.scale[i] = s
+  self.flags[i] = fl
+  self.link_slot[i] = slot
+  if !self.any_rounded &&
+  (fl & (cb_flag_grounded | cb_flag_has_glass | cb_flag_clips | cb_flag_pressed_row)) != 0 &&
+  dmin(cr, dmin(cw, ch) / 2.0) >= 6.0 {
+    self.any_rounded = true
+  }
+  if (fl & cb_flag_is_pic) != 0 {
+    self.any_pic = true
+  }
+  if (fl & cb_flag_scroll_held) != 0 {
+    self.any_scroll_held = true
+  }
+  self.len = i + 1
+}
+
+///|
+fn cb_radius_at(cb : CornerTreeBuf, i : Int, k : Int) -> Double {
+  match k {
+    0 => cb.r0[i]
+    1 => cb.r1[i]
+    2 => cb.r2[i]
+    _ => cb.r3[i]
+  }
+}
+
+///|
+fn cb_corner(cb : CornerTreeBuf, i : Int) -> Double {
+  dmin(cb.r[i], dmin(cb.w[i], cb.h[i]) / 2.0)
+}
+
+///|
+fn cb_corner_at(cb : CornerTreeBuf, i : Int, k : Int) -> Double {
+  dmin(cb_radius_at(cb, i, k), dmin(cb.w[i], cb.h[i]) / 2.0)
+}
+
+///|
+fn cb_container_r(cb : CornerTreeBuf, c : Ctx, ct_g : Int, is_win : Bool, k : Int) -> Double {
+  if is_win {
+    c.window_corners[k]
+  } else {
+    cb_corner_at(cb, ct_g, k)
+  }
+}
+
+///|
+fn cb_container_room(cb : CornerTreeBuf, c : Ctx, ct_g : Int, is_win : Bool) -> Double {
+  if is_win {
+    c.window_corner
+  } else {
+    dmin(cb.w[ct_g], cb.h[ct_g]) / 2.0
+  }
+}
+
+///|
+fn cb_container_most(cb : CornerTreeBuf, c : Ctx, ct_g : Int, is_win : Bool) -> Double {
+  if is_win {
+    c.window_corner
+  } else {
+    cb_corner(cb, ct_g)
+  }
+}
+
+///|
+fn cb_window_container(cb : CornerTreeBuf, c : Ctx, n : Int) -> Bool {
+  c.window_corner >= 6.0 &&
+  cb.parent[n] < 0 &&
+  cb.x[n].abs() <= 0.5 &&
+  cb.y[n].abs() <= 0.5 &&
+  (cb.w[n] - c.width).abs() <= 0.5 &&
+  (cb.h[n] - c.height).abs() <= 0.5
+}
+
+///|
+fn cb_corner_container(cb : CornerTreeBuf, c : Ctx, i : Int) -> (Bool, Int, Int, Bool) {
+  let mut p = cb.parent[i]
+  let mut top = i
+  while p >= 0 {
+    if cb_corner(cb, p) >= 6.0 &&
+    (cb.flags[p] & (cb_flag_grounded | cb_flag_has_glass | cb_flag_clips | cb_flag_pressed_row)) != 0 {
+      return (true, p, p, false)
+    }
+    let gi = cb.grounds[p]
+    if gi >= 0 && gi != i {
+      return (true, p, gi, false)
+    }
+    top = p
+    p = cb.parent[p]
+  }
+  if top != i && cb_window_container(cb, c, top) {
+    return (true, top, top, true)
+  }
+  (false, -1, -1, false)
+}
+
+///|
+fn cb_corner_gaps(cb : CornerTreeBuf, a : Int, b : Int, k : Int) -> (Double, Double) {
+  let dx = if corner_left(k) { cb.x[b] - cb.x[a] } else { cb.x[a] + cb.w[a] - (cb.x[b] + cb.w[b]) }
+  let dy = if k < 2 { cb.y[b] - cb.y[a] } else { cb.y[a] + cb.h[a] - (cb.y[b] + cb.h[b]) }
+  (dx, dy)
+}
+
+///|
+fn cb_corner_scale_shared(cb : CornerTreeBuf, i : Int, ct_g : Int, is_win : Bool) -> Double {
+  if is_win {
+    return 1.0
+  }
+  let si = cb.scale[i]
+  let sg = cb.scale[ct_g]
+  if (si - sg).abs() <= 1.0e-9 { si } else { 1.0 }
+}
+
+///|
+fn cb_half_of(cb : CornerTreeBuf, i : Int, p : Int) -> Bool {
+  cb.w[i] * 2.0 >= cb.w[p] && cb.h[i] * 2.0 >= cb.h[p]
+}
+
+///|
+fn cb_reaches_past(cb : CornerTreeBuf, n : Int, host : Int) -> Bool {
+  cb.x[n] < cb.x[host] - 0.5 ||
+  cb.y[n] < cb.y[host] - 0.5 ||
+  cb.x[n] + cb.w[n] > cb.x[host] + cb.w[host] + 0.5 ||
+  cb.y[n] + cb.h[n] > cb.y[host] + cb.h[host] + 0.5
+}
+
+///|
+fn cb_node_placed(cb : CornerTreeBuf, tr : view::Tree, q : Int) -> Bool {
+  let ep = cb.facts_epoch
+  let st = cb.facts_state[q]
+  if st == ep * 2 + 1 {
+    return false
+  }
+  if st == ep * 2 + 2 {
+    return true
+  }
+  let buf = cb.corner_buf
+  let placed = if tr.corner_facts_into(view::NodeId::{ at: cb.fid_at[q], gen: cb.fid_gen[q] }, buf) {
+    buf[view::corner_fact_apart] != 0.0 ||
+    buf[view::corner_fact_off_x] != 0.0 ||
+    buf[view::corner_fact_off_y] != 0.0
+  } else {
+    false
+  }
+  cb.facts_state[q] = if placed { ep * 2 + 2 } else { ep * 2 + 1 }
+  cb.read_placed_node.push(q)
+  cb.read_placed_val.push(placed)
+  placed
+}
+
+///|
+fn cb_clear_read_facts(cb : CornerTreeBuf) -> Unit {
+  cb.read_placed_node.clear()
+  cb.read_placed_val.clear()
+  cb.read_laid_node.clear()
+  cb.read_laid_kind.clear()
+  cb.read_laid_exists.clear()
+  cb.read_laid_scrolls.clear()
+  cb.read_laid_val.clear()
+}
+
+///|
+fn cb_record_laid(cb : CornerTreeBuf, node_i : Int, kind : Int, exists : Bool, scrolls : Int, v : Double) -> Unit {
+  let n = cb.read_laid_node.length()
+  for j in 0..<n {
+    if cb.read_laid_node[j] == node_i && cb.read_laid_kind[j] == kind {
+      return
+    }
+  }
+  cb.read_laid_node.push(node_i)
+  cb.read_laid_kind.push(kind)
+  cb.read_laid_exists.push(exists)
+  cb.read_laid_scrolls.push(scrolls)
+  cb.read_laid_val.push(v)
+}
+
+///|
+fn cb_read_facts_same(cb : CornerTreeBuf, tr : view::Tree) -> Bool {
+  let buf = cb.corner_buf
+  for idx in 0..<cb.read_placed_node.length() {
+    let q = cb.read_placed_node[idx]
+    let placed = if tr.corner_facts_into(view::NodeId::{ at: cb.fid_at[q], gen: cb.fid_gen[q] }, buf) {
+      buf[view::corner_fact_apart] != 0.0 ||
+      buf[view::corner_fact_off_x] != 0.0 ||
+      buf[view::corner_fact_off_y] != 0.0
+    } else {
+      false
+    }
+    if placed != cb.read_placed_val[idx] {
+      return false
+    }
+  }
+  for idx in 0..<cb.read_laid_node.length() {
+    let node_i = cb.read_laid_node[idx]
+    let kind = cb.read_laid_kind[idx]
+    let prev_exists = cb.read_laid_exists[idx]
+    match tr.laid_facts(view::NodeId::{ at: cb.fid_at[node_i], gen: cb.fid_gen[node_i] }) {
+      Some(f) => {
+        if !prev_exists {
+          return false
+        }
+        if kind == 0 {
+          let prev_scrolls = cb.read_laid_scrolls[idx]
+          if f.scrolls != prev_scrolls || (prev_scrolls == 1 && f.pad.3 != cb.read_laid_val[idx]) {
+            return false
+          }
+        } else if f.margin.3 != cb.read_laid_val[idx] {
+          return false
+        }
+      }
+      Option::None => {
+        if prev_exists {
+          return false
+        }
+      }
+    }
+  }
+  true
+}
+
+///|
+fn cb_scrolls_between(cb : CornerTreeBuf, i : Int, p : Int) -> Bool {
+  if !cb.any_scroll_held {
+    return false
+  }
+  let mut child = i
+  let mut q = cb.parent[i]
+  while q >= 0 && q != p {
+    if (cb.flags[q] & cb_flag_scrolls) != 0 && (cb.flags[child] & cb_flag_scroll_held) != 0 {
+      return true
+    }
+    child = q
+    q = cb.parent[q]
+  }
+  false
+}
+
+///|
+fn cb_in_picture(cb : CornerTreeBuf, p : Int) -> Bool {
+  if !cb.any_pic {
+    return false
+  }
+  let mut q = p
+  while q >= 0 {
+    if (cb.flags[q] & cb_flag_is_pic) != 0 {
+      return true
+    }
+    q = cb.parent[q]
+  }
+  false
+}
+
+///|
+fn cb_corner_exempt(cb : CornerTreeBuf, tr : view::Tree, i : Int, p : Int, ra : Double, ground : Int) -> Bool {
+  if cb_scrolls_between(cb, i, p) || cb_in_picture(cb, p) {
+    return true
+  }
+  if dmin(cb.w[i], cb.h[i]) < corner_line {
+    return true
+  }
+  let mut gi = ground
+  while gi >= 0 && (cb.bg[gi] & 0xFFL) == 0L && (cb.flags[gi] & cb_flag_has_glass) == 0 {
+    gi = cb.parent[gi]
+  }
+  let ggi = if gi >= 0 { gi } else { ground }
+  if cb.bg[i] == cb.bg[ggi] && (cb.flags[i] & cb_flag_has_border) == 0 && (cb.flags[ggi] & cb_flag_has_glass) == 0 {
+    return true
+  }
+  let mut q = i
+  while q >= 0 && q != p {
+    let pq = cb.parent[q]
+    if pq >= 0 && pq != p && cb_node_placed(cb, tr, q) {
+      if cb.w[pq] < 2.0 * ra && cb.h[pq] < 2.0 * ra {
+        return true
+      }
+      if q == i && cb.w[i] < 2.0 * ra && cb.h[i] < 2.0 * ra && cb_reaches_past(cb, i, pq) {
+        return true
+      }
+    }
+    q = pq
+  }
+  false
+}
+
+///|
+fn cb_ensure_forest(cb : CornerTreeBuf) -> Unit {
+  let n = cb.len
+  for i in 0..<n {
+    cb.head[i] = -1
+    cb.next[i] = -1
+    cb.clip_state[i] = 0
+  }
+  for m in 0..<n {
+    let p = cb.parent[m]
+    if p >= 0 && p < n {
+      cb.next[m] = cb.head[p]
+      cb.head[p] = m
+    }
+  }
+  cb.clip_epoch = 1
+}
+
+///|
+fn cb_clip_cuts_below(cb : CornerTreeBuf, q : Int, y : Double) -> Bool {
+  if cb.clip_epoch == 0 {
+    cb_ensure_forest(cb)
+  }
+  let mut st = cb.clip_state[q]
+  if st == 0 {
+    let foot = cb.y[q] + cb.h[q]
+    let mut best_state = 1
+    let mut best_y = 0.0
+    let stack = cb.stack
+    stack.clear()
+    let mut ch = cb.head[q]
+    while ch >= 0 {
+      if ch > q {
+        stack.push(ch)
+      }
+      ch = cb.next[ch]
+    }
+    while stack.length() > 0 {
+      let m = match stack.pop() {
+        Some(v) => v
+        Option::None => break
+      }
+      if !(cb.h[m] <= 0.0) && !(cb.y[m] + cb.h[m] <= foot + 0.5) {
+        if !(cb.y[m] == cb.y[m]) {
+          best_state = 2
+          break
+        }
+        if best_state == 1 || cb.y[m] > best_y {
+          best_state = 3
+          best_y = cb.y[m]
+        }
+      }
+      if !((cb.flags[m] & cb_flag_clips) != 0 && cb.y[m] + cb.h[m] <= foot + 0.5) {
+        let mut c2 = cb.head[m]
+        while c2 >= 0 {
+          if c2 > q {
+            stack.push(c2)
+          }
+          c2 = cb.next[c2]
+        }
+      }
+    }
+    cb.clip_state[q] = best_state
+    cb.clip_max_y[q] = best_y
+    st = best_state
+  }
+  if st == 1 {
+    false
+  } else if st == 2 {
+    true
+  } else {
+    !(cb.clip_max_y[q] < y - 0.5)
+  }
+}
+
+///|
+fn cb_corner_cut_off(cb : CornerTreeBuf, i : Int, k : Int) -> Bool {
+  let x = if corner_left(k) { cb.x[i] } else { cb.x[i] + cb.w[i] }
+  let y = if k < 2 { cb.y[i] } else { cb.y[i] + cb.h[i] }
+  let mut q = cb.parent[i]
+  while q >= 0 {
+    if (cb.flags[q] & cb_flag_clips) != 0 {
+      if x < cb.x[q] - 0.5 || x > cb.x[q] + cb.w[q] + 0.5 || y < cb.y[q] - 0.5 || y > cb.y[q] + cb.h[q] + 0.5 {
+        return true
+      }
+      if k >= 2 && y >= cb.y[q] + cb.h[q] - cb_corner(cb, q) - 0.5 && cb_clip_cuts_below(cb, q, y) {
+        return true
+      }
+    }
+    q = cb.parent[q]
+  }
+  false
+}
+
+///|
+fn cb_cut_round_at(cb : CornerTreeBuf, c : Ctx, i : Int, p : Int, k : Int) -> Bool {
+  let rb = cb_corner_at(cb, i, k)
+  let sb = paint::smoothness(rb, dmin(cb.w[i], cb.h[i]) / 2.0)
+  let nb = 2.0 + (paint::smooth_exponent - 2.0) * sb
+  let big = rb * (1.0 + (paint::smooth_scale - 1.0) * sb)
+  let mut q = cb.parent[i]
+  while q >= 0 {
+    let win = q == p && cb_window_container(cb, c, q)
+    let r = if win { c.window_corners[k] } else { cb_corner_at(cb, q, k) }
+    if ((cb.flags[q] & cb_flag_clips) != 0 || win) && r >= 0.5 {
+      let dx = if corner_left(k) { cb.x[i] - cb.x[q] } else { cb.x[q] + cb.w[q] - (cb.x[i] + cb.w[i]) }
+      let dy = if k < 2 { cb.y[i] - cb.y[q] } else { cb.y[q] + cb.h[q] - (cb.y[i] + cb.h[i]) }
+      let hx = cb.w[q] / 2.0
+      let hy = cb.h[q] / 2.0
+      let sn = paint::smoothness(r, dmin(hx, hy))
+      if dx >= -0.5 && dy >= -0.5 && dx < r * (1.0 + (paint::smooth_scale - 1.0) * sn) && dy < r * (1.0 + (paint::smooth_scale - 1.0) * sn) {
+        let mut outside = true
+        for j in 0..<cut_arc_steps {
+          let a = half_pi * j.to_double() / (cut_arc_steps - 1).to_double()
+          let cs = dmath::cos(a)
+          let sn_a = dmath::sin(a)
+          let rho = 1.0 / paint::det_pow(paint::det_pow(cs, nb) + paint::det_pow(sn_a, nb), 1.0 / nb)
+          let px = dx + big - big * rho * cs
+          let py = dy + big - big * rho * sn_a
+          if paint::sd_corner(hx - px, hy - py, hx, hy, r, sn) < -0.5 {
+            outside = false
+            break
+          }
+        }
+        if outside {
+          return true
+        }
+      }
+    }
+    q = cb.parent[q]
+  }
+  false
+}
+
+///|
+fn cb_corner_inset_at(cb : CornerTreeBuf, c : Ctx, i : Int, p : Int, k : Int, ra : Double) -> Option[Double] {
+  let l = cb.x[i] - cb.x[p]
+  let t = cb.y[i] - cb.y[p]
+  let r = cb.x[p] + cb.w[p] - (cb.x[i] + cb.w[i])
+  let d = cb.y[p] + cb.h[p] - (cb.y[i] + cb.h[i])
+  match corner_lies_in(k, l, t, r, d, ra) {
+    Some(v) if !cb_cut_round_at(cb, c, i, p, k) && !cb_corner_cut_off(cb, i, k) => Some(v)
+    _ => Option::None
+  }
+}
+
+///|
+fn cb_follows_corner_at(cb : CornerTreeBuf, c : Ctx, p : Int, k : Int, ra : Double) -> Bool {
+  if cb_window_container(cb, c, p) {
+    return true
+  }
+  let (found, cp, cg, cwin) = cb_corner_container(cb, c, p)
+  if !found {
+    return false
+  }
+  let rq = cb_container_r(cb, c, cg, cwin, k)
+  match cb_corner_inset_at(cb, c, p, cp, k, rq) {
+    Some(e) => (ra - dmax(paint::concentric(rq, e), dmin(c.ladder_least(), rq))).abs() <= 0.5
+    Option::None => {
+      let (dx, dy) = cb_corner_gaps(cb, cp, p, k)
+      let t = cb.y[p] - cb.y[cp]
+      let d = cb.y[cp] + cb.h[cp] - (cb.y[p] + cb.h[p])
+      cwin &&
+      dx < -0.5 &&
+      (t - d).abs() <= 0.5 &&
+      dy >= -0.5 &&
+      dy < rq &&
+      (ra - paint::concentric(rq, dy)).abs() <= 0.5
+    }
+  }
+}
+
+///|
+fn cb_follows_corner(cb : CornerTreeBuf, c : Ctx, ct_p : Int, ct_g : Int, is_win : Bool, k : Int) -> Bool {
+  if cb_follows_corner_at(cb, c, ct_p, k, cb_container_r(cb, c, ct_g, is_win, k)) {
+    return true
+  }
+  let rs = FixedArray::make(4, 0.0)
+  for j in 0..<4 {
+    rs[j] = cb_container_r(cb, c, ct_g, is_win, j)
+  }
+  if !alike(rs) {
+    return false
+  }
+  for j in 0..<4 {
+    if j != k && cb_follows_corner_at(cb, c, ct_p, j, rs[j]) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn cb_build_round_held(cb : CornerTreeBuf, tr : view::Tree, c : Ctx) -> Unit {
+  let n = cb.len
+  for i in 0..<n {
+    cb.holds_head[i] = -1
+  }
+  cb.holds_next.clear()
+  cb.holds_k.clear()
+  cb.holds_half.clear()
+  cb.holds_uh.clear()
+  let far = match c.corner_fit {
+    Some(f) => f.far
+    Option::None => 0.0
+  }
+  for j in 0..<n {
+    if (cb.flags[j] & (cb_flag_shows_ground | cb_flag_lit_ground)) == 0 {
+      continue
+    }
+    let half = dmin(cb.w[j], cb.h[j]) / 2.0
+    let (found, cp, cg, cwin) = cb_corner_container(cb, c, j)
+    if !found || cwin || cb_corner_exempt(cb, tr, j, cp, cb_container_most(cb, c, cg, false), cg) {
+      continue
+    }
+    let l = cb.x[j] - cb.x[cp]
+    let t = cb.y[j] - cb.y[cp]
+    let r = cb.x[cp] + cb.w[cp] - (cb.x[j] + cb.w[j])
+    let d = cb.y[cp] + cb.h[cp] - (cb.y[j] + cb.h[j])
+    let uh0 = cb_corner_scale_shared(cb, j, cg, false)
+    let uh = if uh0 > 0.0 { uh0 } else { 1.0 }
+    for k in 0..<4 {
+      let ra = cb_container_r(cb, c, cg, false, k)
+      if !round_spans_across(l, t, r, d, ra, cb.w[j], cb.h[j]) &&
+      (((t - d).abs() <= 0.5 && ra < cb.h[cp] / 2.0 - 0.5) || ((l - r).abs() <= 0.5 && ra < cb.w[cp] / 2.0 - 0.5)) {
+        continue
+      }
+      let side = dmax(cb.w[j], cb.h[j])
+      if side < ra - side / 2.0 + 0.5 {
+        continue
+      }
+      let (dx, dy) = cb_corner_gaps(cb, cp, j, k)
+      let near_both = (dx < ra && dy < ra) || ((dx - dy).abs() <= 0.5 && dx / uh <= far + 0.5)
+      if cb_corner_at(cb, j, k) >= half - 0.5 && dx >= -0.5 && dy >= -0.5 && near_both && nearest_corner(k, l, t, r, d) {
+        let idx = cb.holds_k.length()
+        cb.holds_next.push(cb.holds_head[cp])
+        cb.holds_k.push(k)
+        cb.holds_half.push(half)
+        cb.holds_uh.push(uh)
+        cb.holds_head[cp] = idx
+      }
+    }
+  }
+  cb.holds_built = true
+}
+
+///|
+fn cb_holds_unfollowing(cb : CornerTreeBuf, tr : view::Tree, c : Ctx, i : Int, k : Int, rb : Double) -> Bool {
+  if !cb.holds_built {
+    cb_build_round_held(cb, tr, c)
+  }
+  let mut idx = cb.holds_head[i]
+  if idx < 0 {
+    return false
+  }
+  let cap = dmin(rb, dmin(cb.w[i], cb.h[i]) / 2.0)
+  while idx >= 0 {
+    if cb.holds_k[idx] == k {
+      let uh = cb.holds_uh[idx]
+      let uh = if uh > 0.0 { uh } else { 1.0 }
+      if c.too_square(cap / uh, cb.holds_half[idx] / uh) {
+        return true
+      }
+    }
+    idx = cb.holds_next[idx]
+  }
+  false
+}
+
+///|
+fn cb_corner_scrolled_off(cb : CornerTreeBuf, i : Int, p : Int, k : Int) -> Bool {
+  let x = if corner_left(k) { cb.x[i] } else { cb.x[i] + cb.w[i] }
+  let y = if k < 2 { cb.y[i] } else { cb.y[i] + cb.h[i] }
+  let mut q = cb.parent[i]
+  while q >= 0 && q != p {
+    if (cb.flags[q] & (cb_flag_scrolls | cb_flag_clips)) != 0 &&
+    (x < cb.x[q] - 0.5 || x > cb.x[q] + cb.w[q] + 0.5 || y < cb.y[q] - 0.5 || y > cb.y[q] + cb.h[q] + 0.5) {
+      return true
+    }
+    q = cb.parent[q]
+  }
+  false
+}
+
+///|
+fn cb_scrolled_at_ends(cb : CornerTreeBuf, i : Int, p : Int) -> (Bool, Bool) {
+  let mut sc = -1
+  let mut child = i
+  let mut q = cb.parent[i]
+  while q >= 0 && q != p {
+    if (cb.flags[q] & cb_flag_scrolls) != 0 && (cb.flags[child] & cb_flag_scroll_held) != 0 {
+      sc = q
+    }
+    child = q
+    q = cb.parent[q]
+  }
+  if sc < 0 {
+    return (true, true)
+  }
+  if cb.clip_epoch == 0 {
+    cb_ensure_forest(cb)
+  }
+  let mut first = 1.0e30
+  let mut last = -1.0e30
+  let stack = cb.stack
+  stack.clear()
+  let mut ch = cb.head[sc]
+  while ch >= 0 {
+    if ch > sc {
+      stack.push(ch)
+    }
+    ch = cb.next[ch]
+  }
+  while stack.length() > 0 {
+    let m = match stack.pop() {
+      Some(v) => v
+      Option::None => break
+    }
+    if cb.h[m] > 0.0 {
+      first = dmin(first, cb.y[m])
+      last = dmax(last, cb.y[m] + cb.h[m])
+    }
+    let mut c2 = cb.head[m]
+    while c2 >= 0 {
+      if c2 > sc {
+        stack.push(c2)
+      }
+      c2 = cb.next[c2]
+    }
+  }
+  (first >= cb.y[sc] - 0.5, last <= cb.y[sc] + cb.h[sc] + 0.5)
+}
+
+///|
+/// Returns `true` when clean, `false` when a scrolled-side fault would fire (caller fails open).
+fn cb_scrolled_side_ok(cb : CornerTreeBuf, c : Ctx, i : Int, ct_p : Int, ct_g : Int, is_win : Bool) -> Bool {
+  if !cb_scrolls_between(cb, i, ct_p) {
+    return true
+  }
+  if (cb.flags[i] & cb_flag_shows_ground) == 0 || cb.w[i] < cb.w[ct_p] / 2.0 || dmin(cb.w[i], cb.h[i]) < corner_line || is_win {
+    return true
+  }
+  let (far, least) = match c.corner_fit {
+    Some(f) => (f.far, f.least)
+    Option::None => (cb_container_most(cb, c, ct_g, false), 0.0)
+  }
+  let sl = cb.x[i] - cb.x[ct_p]
+  let sr = cb.x[ct_p] + cb.w[ct_p] - (cb.x[i] + cb.w[i])
+  let et = cb.y[i] - cb.y[ct_p]
+  let eb = cb.y[ct_p] + cb.h[ct_p] - (cb.y[i] + cb.h[i])
+  let mut any_near = false
+  for k in 0..<4 {
+    let dx = if corner_left(k) { sl } else { sr }
+    let dy = if k < 2 { et } else { eb }
+    if dx >= 0.5 && dy >= -0.5 && dx <= far + 0.5 && dy <= far + 0.5 {
+      any_near = true
+      break
+    }
+  }
+  if !any_near {
+    return true
+  }
+  let half = dmin(cb.w[i], cb.h[i]) / 2.0
+  let (at_top, at_end) = cb_scrolled_at_ends(cb, i, ct_p)
+  for k in 0..<4 {
+    let dx = if corner_left(k) { sl } else { sr }
+    let dy = if k < 2 { et } else { eb }
+    if dx < 0.5 || dy < -0.5 || dx > far + 0.5 || dy > far + 0.5 || cb_corner_cut_off(cb, i, k) || cb_corner_scrolled_off(cb, i, ct_p, k) ||
+    !(if k < 2 { at_top } else { at_end }) {
+      continue
+    }
+    let ra = cb_container_r(cb, c, ct_g, false, k)
+    let rb = cb_corner_at(cb, i, k)
+    let want = paint::concentric(ra, dx)
+    if want < least - 0.5 {
+      continue
+    }
+    let round_ok = rb >= half - 0.5 && (ra - (dx + half)).abs() <= 0.5
+    if (dy - dx).abs() > 0.5 || !((rb - want).abs() <= 0.5 || round_ok) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn cb_maybe_short_foot(cb : CornerTreeBuf, tr : view::Tree, i : Int, p : Int, u : Double) -> Bool {
+  if !cb.any_scroll_held {
+    return false
+  }
+  let mut room = 0.0
+  let mut child = i
+  let mut q = cb.parent[i]
+  while q >= 0 && q != p {
+    if (cb.flags[child] & cb_flag_scroll_held) != 0 {
+      match tr.laid_facts(view::NodeId::{ at: cb.fid_at[q], gen: cb.fid_gen[q] }) {
+        Some(f) => {
+          let (_, _, _, pad) = f.pad
+          cb_record_laid(cb, q, 0, true, f.scrolls, pad)
+          if f.scrolls != 1 {
+            return false
+          }
+          let margin = match tr.laid_facts(view::NodeId::{ at: cb.fid_at[child], gen: cb.fid_gen[child] }) {
+            Some(held) => {
+              let (_, _, _, m) = held.margin
+              cb_record_laid(cb, child, 1, true, 0, m)
+              m
+            }
+            Option::None => {
+              cb_record_laid(cb, child, 1, false, 0, 0.0)
+              0.0
+            }
+          }
+          let under = cb.y[q] + cb.h[q] - (cb.y[child] + cb.h[child]) - (pad + margin) * u
+          if under < -0.5 {
+            return false
+          }
+          room += under
+        }
+        Option::None => {
+          cb_record_laid(cb, q, 0, false, 0, 0.0)
+          return false
+        }
+      }
+    }
+    child = q
+    q = cb.parent[q]
+  }
+  room > 0.5
+}
+
+///|
+/// Zero-`Node` corner evaluation over `CornerTreeBuf`.
+/// Returns `Some([])` only when strictly proven fault-free; returns `None` on any candidate violation
+/// or rare fallback so the caller fails open to `Ctx::with_tree_nodes(fn() { c.corner_faults() })`.
+fn Ctx::corner_faults_from_buf(self : Ctx, tr : view::Tree, cb : CornerTreeBuf, grounds_read : Bool, roots : paint::CornerRoots) -> Option[Array[String]] {
+  if !self.inner_faults.is_empty() {
+    return Option::None
+  }
+  let tree_id = tr.phys_id()
+  // O(1) exact-frame reuse when every box and corner input matches the last clean evaluation.
+  if cb.all_same &&
+  cb.len == cb.known &&
+  cb.link_count == cb.prev_link_count &&
+  corners_steady.cb_clean &&
+  tree_id == corners_steady.cb_tree_id &&
+  self.width == corners_steady.cb_width &&
+  self.height == corners_steady.cb_height &&
+  self.window_corner == corners_steady.cb_window_corner &&
+  same_double_arr4(self.window_corners, corners_steady.cb_window_corners) &&
+  same_double_list(self.corner_ladder, corners_steady.cb_ladder) &&
+  self.corner_fit == corners_steady.cb_fit &&
+  grounds_read == corners_steady.cb_grounds_read &&
+  self.lit_all == corners_steady.cb_lit_all &&
+  roots == corners_steady.cb_roots &&
+  cb_read_facts_same(cb, tr) {
+    corners_steady.cb_skipped = corners_steady.cb_skipped + 1
+    return Some([])
+  }
+  cb_clear_read_facts(cb)
+  if !cb.any_rounded && self.window_corner < 6.0 {
+    return Some([])
+  }
+  let n = cb.len
+  for i in 0..<n {
+    cb.grounds[i] = -1
+  }
+  for gi in 0..<n {
+    if cb_corner(cb, gi) < 6.0 || (cb.flags[gi] & (cb_flag_grounded | cb_flag_has_glass)) == 0 {
+      continue
+    }
+    let mut cur = gi
+    while cb.parent[cur] >= 0 {
+      let q = cb.parent[cur]
+      if (cb.x[q] - cb.x[gi]).abs() > 0.5 ||
+      (cb.y[q] - cb.y[gi]).abs() > 0.5 ||
+      (cb.w[q] - cb.w[gi]).abs() > 0.5 ||
+      (cb.h[q] - cb.h[gi]).abs() > 0.5 {
+        break
+      }
+      if cb.grounds[q] < 0 {
+        cb.grounds[q] = gi
+      }
+      cur = q
+    }
+  }
+  cb.clip_epoch = 0
+  cb.facts_epoch = cb.facts_epoch + 1
+  if cb.facts_epoch <= 0 || cb.facts_epoch > 1000000000 {
+    for i in 0..<n {
+      cb.facts_state[i] = 0
+    }
+    cb.facts_epoch = 1
+  }
+  cb.holds_built = false
+  let ladder = self.corner_ladder
+  let runs = ladder_runs(ladder)
+  let least = self.ladder_least()
+  for i in 0..<n {
+    if (cb.flags[i] & (cb_flag_shows_ground | cb_flag_lit_ground)) == 0 {
+      continue
+    }
+    let (found, p, g, is_win) = cb_corner_container(cb, self, i)
+    if !found {
+      continue
+    }
+    if !is_win && (cb.flags[i] & cb_flag_pressed_row) != 0 && (cb.flags[i] & cb_flag_lit_ground) != 0 && cb_corner(cb, i) < 0.5 {
+      if cb.x[i] - cb.x[p] > 0.5 && cb.x[p] + cb.w[p] - (cb.x[i] + cb.w[i]) > 0.5 {
+        return Option::None
+      }
+    }
+    let most_a = cb_container_most(cb, self, g, is_win)
+    if cb_corner_exempt(cb, tr, i, p, most_a, g) {
+      if !cb_scrolled_side_ok(cb, self, i, p, g, is_win) {
+        return Option::None
+      }
+      continue
+    }
+    let u = cb_corner_scale_shared(cb, i, g, is_win)
+    let l = cb.x[i] - cb.x[p]
+    let t = cb.y[i] - cb.y[p]
+    let r = cb.x[p] + cb.w[p] - (cb.x[i] + cb.w[i])
+    let d = cb.y[p] + cb.h[p] - (cb.y[i] + cb.h[i])
+    let room_a = cb_container_room(cb, self, g, is_win)
+    for k in 0..<4 {
+      let ra = cb_container_r(cb, self, g, is_win, k)
+      let rb = cb_corner_at(cb, i, k)
+      let round = rb >= dmin(cb.w[i], cb.h[i]) / 2.0 - 0.5
+      let spans_across = round_spans_across(l, t, r, d, ra, cb.w[i], cb.h[i])
+      if round {
+        if !spans_across &&
+        (((t - d).abs() <= 0.5 && cb.h[i] < cb.h[p] - 1.0 && ra < cb.h[p] / 2.0 - 0.5 && cb.h[i] <= cb.w[i] + 0.5) ||
+          ((l - r).abs() <= 0.5 && cb.w[i] < cb.w[p] - 1.0 && ra < cb.w[p] / 2.0 - 0.5 && cb.w[i] <= cb.h[i] + 0.5)) {
+          continue
+        }
+        let side = dmax(cb.w[i], cb.h[i])
+        if side < ra - side / 2.0 + 0.5 {
+          continue
+        }
+      }
+      let (dx, stands) = cb_corner_gaps(cb, p, i, k)
+      let reach = if round { dmin(ra, room_a) } else { ra }
+      let beside = is_win &&
+      (round || (cb.flags[i] & cb_flag_presses) != 0) &&
+      !cb_half_of(cb, i, p) &&
+      dmin(dx, stands) < ra &&
+      dmax(dx, stands) < ra + self.fit_near()
+      if dx < -0.5 || stands < -0.5 || ((dx >= reach || stands >= reach) && !beside) {
+        continue
+      }
+      if k >= 2 && !round && cb_maybe_short_foot(cb, tr, i, p, u) {
+        return Option::None
+      }
+      let dy = stands
+      if dy < -0.5 || !nearest_corner(k, l, t, r, d) {
+        continue
+      }
+      let cy = if k < 2 { cb.y[p] } else { cb.y[p] + cb.h[p] }
+      if cy > self.height + 0.5 || cy < -0.5 || cb_corner_cut_off(cb, i, k) {
+        continue
+      }
+      if cb_cut_round_at(cb, self, i, p, k) {
+        continue
+      }
+      let lslot = cb.link_slot[i]
+      if lslot >= 0 {
+        match cb.link_vals[lslot] {
+          Some(ls) =>
+          match (ls[k].inset(roots), ls[k].source(roots)) {
+            (Some(e), Some(src)) => {
+              if (dx - e).abs() > 0.5 || (dy - e).abs() > 0.5 || (ra - src).abs() > 0.5 {
+                return Option::None
+              }
+              if paint::CornerOf::radius(ls[k], roots) > dmin(cb.w[i], cb.h[i]) / 2.0 + 0.5 &&
+              (dmin(ra, room_a) - (dmax(dx, dy) + rb)).abs() > 0.5 {
+                return Option::None
+              }
+              continue
+            }
+            _ => ()
+          }
+          Option::None => ()
+        }
+      }
+      let even = (dx - dy).abs() <= 0.5
+      let want_local = dmax(paint::concentric(ra / u, dmax(dx, dy) / u), dmin(least, ra / u))
+      let want = want_local * u
+      let in_step = if round {
+        let ra_r = dmin(ra, room_a)
+        if least > 0.0 {
+          rb >= paint::concentric(ra_r, dmax(dx, dy)) - 0.5 && rb <= ra_r + 0.5
+        } else {
+          (ra_r - (dmax(dx, dy) + rb)).abs() <= 0.5
+        }
+      } else {
+        (rb - want).abs() <= 0.5
+      }
+      let button = (round || (cb.flags[i] & cb_flag_presses) != 0) && !cb_half_of(cb, i, p)
+      let even_capsule_in_square_window = round &&
+      (cb.w[i] - cb.h[i]).abs() > 0.5 &&
+      even &&
+      ra < rb &&
+      dx / u >= self.fit_near() - 0.5
+      if is_win && !in_step && button {
+        if even_capsule_in_square_window {
+          continue
+        }
+        return Option::None
+      }
+      let wants_rounder = round &&
+      spans_across &&
+      !is_win &&
+      ra < room_a - 0.5 &&
+      !cb_follows_corner(cb, self, p, g, is_win, k) &&
+      cb.link_slot[g] < 0 &&
+      dmin(ra, room_a) < dmax(dx, dy) + rb - 0.5 &&
+      (match self.corner_fit {
+        Some(f) => dmax(dx, dy) / u <= f.far + 0.5
+        Option::None => true
+      })
+      if !in_step && !wants_rounder && !self.fit_there(ra / u, rb / u, round, room=room_a / u) {
+        continue
+      }
+      if !round && !in_step && dmin(dx, dy) / u >= self.fit_near() - 0.5 && paint::concentric(ra / u, self.fit_near()) < rb / u - 0.5 {
+        continue
+      }
+      if !round && !in_step && cb_holds_unfollowing(cb, tr, self, i, k, want) {
+        continue
+      }
+      if !round && even && in_step && cb_holds_unfollowing(cb, tr, self, i, k, rb) {
+        return Option::None
+      }
+      if !round && even && in_step && !self.corner_fits(rb / u) && !(self.corner_fits_least(rb / u) && cb_half_of(cb, i, p)) &&
+      self.fit_there(ra / u, rb / u, round, room=room_a / u) {
+        return Option::None
+      }
+      let active = match ladder_for(runs, ra / u) {
+        Some(run) => run
+        Option::None => if runs.length() > 0 { runs[0] } else { ladder }
+      }
+      if active.length() > 0 &&
+      even &&
+      in_step &&
+      dmax(dx, dy) / u >= ladder_hug(active) &&
+      ra / u > active[active.length() - 1] + 0.5 {
+        let round_a = ra >= dmin(cb.w[p], cb.h[p]) / 2.0 - 0.5
+        if !round_a &&
+        !on_ladder(active, ra / u) &&
+        !cb_follows_corner(cb, self, p, g, is_win, k) &&
+        cb.link_slot[g] < 0 {
+          return Option::None
+        }
+      }
+      if !((even || (round && least > 0.0)) && in_step) {
+        return Option::None
+      }
+    }
+  }
+  Some([])
+}
+
+///|
+/// Single-pass zero-`Node` evaluation of `sizes_faults`, `gaps_tree_words_buf`, and `corner_faults`
+/// for pure-tree frames (`self.count == 0` or inert root, no old views/semantics/corner_pairs).
+fn Ctx::sizes_and_corners_fast(
+  self : Ctx,
+  tr : view::Tree,
+  now : Double,
+  period : Double,
+) -> (Array[(Bool, String)], Array[String]) {
+  self.corners_from_tree_theme()
+  let size_out : Array[(Bool, String)] = []
+  let steady_flags = FixedArray::make(6, false)
+  let (base_ctx_count, cur_action_seq, cur_visit_seq, resized, hand_now, action_now) = self.sizes_faults_prep(now)
+  let tree_id = tr.phys_id()
+  let tb = sizes_tree_buf
+  let cb = corner_tree_buf
+  let root_ident = if base_ctx_count == 0 { 0 } else { self.nodes[0].ident }
+  let prev_tb_len = tb.begin_fill(tree_id, base_ctx_count, sizes_steady.scratch)
+  cb.begin(tree_id)
+  let cap_gaps = gaps_tree_words_capture.v
+  let cap_has_particles = if cap_gaps { tr.has_particle_flights() } else { false }
+  let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
+  if cap_gaps {
+    gaps_tree_words_buf.clear()
+  }
+  let grounds_read = hostapi::keeps_sources()
+  let has_links = !tree_links.is_empty()
+  let roots = corner_roots()
+  tr.each_drawn_held_box(fn(id, holder, presses, dx, dy, dw, dh, dalpha, s, dground, edge_w, edge_c, dradius, dcorners, dglass, dclips, _dhosted, dwords, dwords_look, dwords_breaks, _dink) {
+    let at = id.at
+    let gen = id.gen
+    let gd = tr.ground_drawn_at(at, gen)
+    let has_gd = gd.reshaped()
+    let has_edge_vis = edge_w > 0.0 && (edge_c & 0xFFL) != 0L
+    let has_fill_vis = (dground & 0xFFL) != 0L
+    let draws_own = if has_fill_vis {
+      true
+    } else if dground != 0L || edge_w > 0.0 {
+      has_edge_vis || tr.shows_more_at(at, gen)
+    } else {
+      dglass is Some(_)
+    }
+    let corr = tr.scroll_corrected(id)
+    let rows = tr.holds_rows(id)
+    let scroll_held = tr.is_scroll_held(id)
+    let ga = tr.group_alpha_at(at, gen)
+    let scroll_by = tr.scroll_off_by_at(at, gen)
+    tb.push_box_and_words(base_ctx_count, root_ident, at, gen, holder, dx, dy, dw, dh, dalpha, s, draws_own, dground, dclips, corr, rows, scroll_held, ga, scroll_by, has_gd, dwords, dwords_look, dwords_breaks)
+    if cap_gaps &&
+    (dwords != "" || (cap_has_extras && (tree_fields.contains(id) || tree_terminals.contains(id)))) &&
+    tr.node_bones_zero(at) {
+      let (gx, gy, ga_look) = tr.node_look_drawn(at, dx, dy, dalpha, s)
+      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, id, gx, gy, dw, dh, ga_look, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
+    }
+    let mut cx = dx
+    let mut cy = dy
+    let mut cw = dw
+    let mut ch = dh
+    let mut cr = dradius
+    let mut cr0 = dradius
+    let mut cr1 = dradius
+    let mut cr2 = dradius
+    let mut cr3 = dradius
+    match dcorners {
+      Some((t0, t1, t2, t3)) => {
+        cr0 = t0
+        cr1 = t1
+        cr2 = t2
+        cr3 = t3
+        cr = dmax(dmax(cr0, cr1), dmax(cr2, cr3))
+      }
+      Option::None => ()
+    }
+    if has_gd {
+      cx = cx + gd.dx * s
+      cy = cy + gd.dy * s
+      cw = dmax(0.0, cw + gd.dw * s)
+      ch = dmax(0.0, ch + gd.dh * s)
+      match gd.corners {
+        Some((tl, tr_c, br, bl)) => {
+          cr0 = tl * s
+          cr1 = tr_c * s
+          cr2 = br * s
+          cr3 = bl * s
+          cr = dmax(dmax(cr0, cr1), dmax(cr2, cr3))
+        }
+        Option::None => ()
+      }
+    }
+    let vis = dalpha > 0.01 && cw > 0.0 && ch > 0.0
+    let has_glass = dglass is Some(_)
+    let grounded = vis && (has_fill_vis || has_edge_vis)
+    let shows_ground = grounded || (vis && has_glass)
+    let pressed_row = presses && cw > ch * 1.5
+    let ground_by_hand = grounds_read && (tr.ground_read(id) & (view::ground_read_hand | view::ground_read_focus)) != 0
+    let lit_ground = vis && (ground_by_hand || (!pressed_row && presses && cr >= 0.5))
+    let scrolls = tr.scrolls_now(id)
+    let is_pic = tr.says_picture(id)
+    let (has_link, link_val) = if has_links {
+      match tree_links.get_at(at, gen) {
+        Some(f) =>
+        match signals::untracked(f) {
+          Some(v) => (true, Some(v))
+          Option::None => (false, Option::None)
+        }
+        Option::None => (false, Option::None)
+      }
+    } else {
+      (false, Option::None)
+    }
+    let fl = (if grounded { cb_flag_grounded } else { 0 }) |
+    (if has_glass { cb_flag_has_glass } else { 0 }) |
+    (if shows_ground { cb_flag_shows_ground } else { 0 }) |
+    (if dclips { cb_flag_clips } else { 0 }) |
+    (if presses { cb_flag_presses } else { 0 }) |
+    (if pressed_row { cb_flag_pressed_row } else { 0 }) |
+    (if ground_by_hand { cb_flag_ground_by_hand } else { 0 }) |
+    (if lit_ground { cb_flag_lit_ground } else { 0 }) |
+    (if scrolls { cb_flag_scrolls } else { 0 }) |
+    (if scroll_held { cb_flag_scroll_held } else { 0 }) |
+    (if is_pic { cb_flag_is_pic } else { 0 }) |
+    (if edge_w > 0.0 { cb_flag_has_border } else { 0 }) |
+    (if has_gd { cb_flag_has_gd } else { 0 }) |
+    (if has_link { cb_flag_has_link } else { 0 })
+    cb.push(holder, at, gen, cx, cy, cw, ch, cr, cr0, cr1, cr2, cr3, dground, s, fl, has_link, link_val)
+  })
+  if cap_gaps {
+    gaps_tree_words_valid.v = true
+  }
+  let unique_idents = tb.finish_fill(prev_tb_len)
+  self.sizes_faults_from_buf(tb, false, unique_idents, base_ctx_count, Some(tr), now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, size_out)
+  let size_faults = self.sizes_faults_finish(tb, base_ctx_count, now, period, cur_action_seq, cur_visit_seq, resized, hand_now, action_now, steady_flags, size_out)
+  corners_steady.ran = corners_steady.ran + 1
+  let corner_faults = match self.corner_faults_from_buf(tr, cb, grounds_read, roots) {
+    Some(cf) => {
+      corners_marks.v = corners_marks.v + 1
+      let mark = corners_marks.v
+      cb.mark = mark
+      corners_steady.cb_mark = mark
+      corners_steady.cb_clean = true
+      corners_steady.cb_tree_id = tree_id
+      corners_steady.cb_width = self.width
+      corners_steady.cb_height = self.height
+      corners_steady.cb_window_corner = self.window_corner
+      corners_steady.cb_window_corners = self.window_corners.copy()
+      corners_steady.cb_ladder = self.corner_ladder.copy()
+      corners_steady.cb_fit = self.corner_fit
+      corners_steady.cb_grounds_read = grounds_read
+      corners_steady.cb_lit_all = self.lit_all
+      corners_steady.cb_roots = roots
+      cf
+    }
+    Option::None => {
+      corners_steady.cb_clean = false
+      corners_steady.cb_mark = 0
+      corners_steady.cb_fail_open = corners_steady.cb_fail_open + 1
+      self.with_tree_nodes(fn() { self.corner_faults() })
+    }
+  }
+  corners_steady.arm(self, corner_faults)
+  (size_faults, corner_faults)
+}
+
+///|
+fn Tester::sizes_and_corners_frame(self : Tester, c : Ctx) -> (Array[(Bool, String)], Array[String]) {
+  if corners_steady.skip_enabled && corners_steady.can_arm(c) {
+    if view_app.v is Some(tr) {
+      return c.sizes_and_corners_fast(tr, self.fake.time, self.motion_period())
+    }
+  }
+  corners_steady.disarm()
+  corners_steady.ran = corners_steady.ran + 1
+  c.with_tree_nodes_then_ground_drawn(
+    fn() { c.sizes_faults(self.fake.time, self.motion_period()) },
+    fn() { c.corner_faults() },
+  )
+}

@@ -3015,6 +3015,14 @@ let sizes_steady_bars : collections::OrderedMap[String, Int] = collections::orde
 // invar-process-global: process-wide shared runtime state
 let sizes_across_bars : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+let corners_steady : CornersSteady = CornersSteady::new()
+
+// invar-process-global: scratch buffer for unified SoA corner checks
+let corner_tree_buf : CornerTreeBuf = CornerTreeBuf::new()
+
+// invar-process-global: monotonic frame stamp shared with corner_tree_buf
+let corners_marks : signals::Ref[Int] = signals::ref_new(0)
+
 let frame_end_sets : signals::Ref[Int] = signals::ref_new(-1)
 
 let frame_quiet : signals::Ref[Bool] = signals::ref_new(false)

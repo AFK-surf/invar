@@ -1401,7 +1401,7 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   if self.down || view_holds() {
     return false
   }
-  if self.cycling || looks_own.cycling || self.motion_left || !cycle_frame.is_empty() || !view_cycle_looks.is_empty() {
+  if self.cycling || looks_own.cycling || self.motion_left {
     return false
   }
   if built_why.v != "" ||
@@ -1997,12 +1997,9 @@ fn SizesTreeBuf::ensure(self : SizesTreeBuf, need : Int) -> Unit {
 }
 
 ///|
-/// Populate the unified SoA buffer directly from a pure `view::Tree` (skipping `with_tree_nodes` / `ui::Node`), each
-/// place told whether it stands as the last judged frame had it (`same`), nothing of it written again then.
-/// Returns `true` when every node ident is guaranteed unique without hash-counting.
-fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off : Int, c : Ctx, scratch : SizesScratch) -> Bool {
+/// Reset `SizesTreeBuf` before streaming nodes from `tr` (shared by `fill_from_tree` and `sizes_and_corners_fast`).
+fn SizesTreeBuf::begin_fill(self : SizesTreeBuf, tree_id : Int, base_off : Int, scratch : SizesScratch) -> Int {
   let prev_len = self.len
-  let tree_id = tr.phys_id()
   self.known = if self.mark != 0 && self.mark == scratch.mark && self.of_tree == tree_id && self.of_base == base_off { prev_len } else { 0 }
   self.mark = 0
   self.of_tree = tree_id
@@ -2012,6 +2009,162 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   self.clash = false
   self.len = 0
   self.box_at.clear()
+  prev_len
+}
+
+///|
+/// Append one box (and optional text child) from a pure `view::Tree` walk into `SizesTreeBuf`.
+fn SizesTreeBuf::push_box_and_words(
+  self : SizesTreeBuf,
+  base_off : Int,
+  root_ident : Int,
+  at : Int,
+  gen : Int,
+  holder : Int,
+  dx : Double,
+  dy : Double,
+  dw : Double,
+  dh : Double,
+  dalpha : Double,
+  s : Double,
+  draws_own : Bool,
+  bg : Int64,
+  clips : Bool,
+  corr : Double,
+  rows : Bool,
+  scroll_held : Bool,
+  ga : Double,
+  scroll_by : Int,
+  has_gd : Bool,
+  dwords : String,
+  dwords_look : view::WordsLook,
+  dwords_breaks : Bool,
+) -> Unit {
+  if at > self.max_at { self.max_at = at }
+  if gen > self.max_gen { self.max_gen = gen }
+  let i = self.len
+  let has_words = dwords != ""
+  let add = if has_words { 2 } else { 1 }
+  if i + add > self.cap {
+    self.ensure(i + add)
+  }
+  let known = self.known
+  let ident = -(at * 65599 + gen) - 1
+  if ident == root_ident { self.clash = true }
+  let parent = if holder >= 0 { self.box_at[holder] } else { -1 }
+  self.box_at.push(i)
+  let bits = (if draws_own { 1 } else { 0 }) |
+  (if clips { 2 } else { 0 }) |
+  (if rows { 4 } else { 0 }) |
+  (if scroll_held { 8 } else { 0 }) |
+  (if has_gd { 16 } else { 0 })
+  let who = i < known && self.fid_at[i] == at && self.fid_gen[i] == gen
+  if who &&
+  self.parent[i] == parent &&
+  self.bits[i] == bits &&
+  self.scroll_by[i] == scroll_by &&
+  self.bg[i] == bg &&
+  self.x[i] == dx &&
+  self.y[i] == dy &&
+  self.fw[i] == dw &&
+  self.fh[i] == dh &&
+  self.opacity[i] == dalpha &&
+  self.scale[i] == s &&
+  self.group_alpha[i] == ga &&
+  self.tree_corrected[i] == corr {
+    self.same[i] = place_same
+  } else {
+    self.same[i] = if who && self.bg[i] == bg { place_who } else { place_new }
+    self.parent[i] = parent
+    self.kind[i] = kind_box
+    self.ident[i] = ident
+    self.x[i] = dx
+    self.y[i] = dy
+    self.fw[i] = dw
+    self.fh[i] = dh
+    self.bg[i] = bg
+    self.opacity[i] = dalpha
+    self.clip[i] = clips
+    self.draws_own[i] = draws_own
+    self.tree_corrected[i] = corr
+    self.tree_rows[i] = rows
+    self.scroll_held[i] = scroll_held
+    self.group_alpha[i] = ga
+    self.scroll_by[i] = scroll_by
+    self.has_gd[i] = has_gd
+    self.fid_at[i] = at
+    self.fid_gen[i] = gen
+    self.scale[i] = s
+    self.bits[i] = bits
+    if !who {
+      self.text[i] = ""
+      self.words_from[i] = ""
+      self.is_scroller[i] = false
+      self.list_set_out[i] = -1.0
+      self.orig_idx[i] = i + base_off
+    }
+  }
+  if has_words {
+    let wi = i + 1
+    let set = if dwords_look.wrap || dwords_breaks { 33 } else { 32 }
+    let who = who && wi < known && self.fid_at[wi] < 0
+    if who && self.same[i] == place_same && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords) {
+      self.same[wi] = place_same
+    } else {
+      self.same[wi] = if who { place_who } else { place_new }
+      self.x[wi] = dx
+      self.y[wi] = dy
+      self.scale[wi] = s
+      if !(who && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords)) {
+        self.text[wi] = view_words_set(dwords, dwords_look, dwords_breaks)
+        self.words_from[wi] = dwords
+        self.bits[wi] = set
+      }
+      if !who {
+        self.parent[wi] = i
+        self.kind[wi] = kind_text
+        self.ident[wi] = 0
+        self.fw[wi] = 0.0
+        self.fh[wi] = 0.0
+        self.bg[wi] = 0L
+        self.opacity[wi] = 1.0
+        self.clip[wi] = false
+        self.draws_own[wi] = true
+        self.tree_corrected[wi] = 0.0
+        self.tree_rows[wi] = false
+        self.scroll_held[wi] = false
+        self.group_alpha[wi] = 1.0
+        self.scroll_by[wi] = -1
+        self.has_gd[wi] = false
+        self.fid_at[wi] = -1
+        self.fid_gen[wi] = 0
+        self.is_scroller[wi] = false
+        self.list_set_out[wi] = -1.0
+        self.orig_idx[wi] = wi + base_off
+      }
+    }
+    self.len = wi + 1
+  } else {
+    self.len = i + 1
+  }
+}
+
+///|
+/// Clear trailing string slots after streaming into `SizesTreeBuf` and return whether idents are unique.
+fn SizesTreeBuf::finish_fill(self : SizesTreeBuf, prev_len : Int) -> Bool {
+  for i in self.len..<prev_len {
+    self.text[i] = ""
+    self.words_from[i] = ""
+  }
+  !self.clash && self.max_at < 32000 && self.max_gen < 65599
+}
+
+///|
+/// Populate the unified SoA buffer directly from a pure `view::Tree` (skipping `with_tree_nodes` / `ui::Node`), each
+/// place told whether it stands as the last judged frame had it (`same`), nothing of it written again then.
+/// Returns `true` when every node ident is guaranteed unique without hash-counting.
+fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off : Int, c : Ctx, scratch : SizesScratch) -> Bool {
+  let prev_len = self.begin_fill(tr.phys_id(), base_off, scratch)
   let cap_gaps = gaps_tree_words_capture.v
   let cap_has_particles = if cap_gaps { tr.has_particle_flights() } else { false }
   let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
@@ -2020,115 +2173,9 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   }
   let root_ident = if base_off == 0 { 0 } else { c.nodes[0].ident }
   tr.each_drawn_sizes(fn(at, gen, holder, dx, dy, dw, dh, dalpha, s, draws_own, bg, clips, corr, rows, scroll_held, ga, scroll_by, has_gd, dwords, dwords_look, dwords_breaks, bones_zero) {
-    if at > self.max_at { self.max_at = at }
-    if gen > self.max_gen { self.max_gen = gen }
-    let i = self.len
-    let has_words = dwords != ""
-    let add = if has_words { 2 } else { 1 }
-    if i + add > self.cap {
-      self.ensure(i + add)
-    }
-    let known = self.known
-    let ident = -(at * 65599 + gen) - 1
-    if ident == root_ident { self.clash = true }
-    let parent = if holder >= 0 { self.box_at[holder] } else { -1 }
-    self.box_at.push(i)
-    let bits = (if draws_own { 1 } else { 0 }) |
-    (if clips { 2 } else { 0 }) |
-    (if rows { 4 } else { 0 }) |
-    (if scroll_held { 8 } else { 0 }) |
-    (if has_gd { 16 } else { 0 })
-    let who = i < known && self.fid_at[i] == at && self.fid_gen[i] == gen
-    if who &&
-    self.parent[i] == parent &&
-    self.bits[i] == bits &&
-    self.scroll_by[i] == scroll_by &&
-    self.bg[i] == bg &&
-    self.x[i] == dx &&
-    self.y[i] == dy &&
-    self.fw[i] == dw &&
-    self.fh[i] == dh &&
-    self.opacity[i] == dalpha &&
-    self.scale[i] == s &&
-    self.group_alpha[i] == ga &&
-    self.tree_corrected[i] == corr {
-      self.same[i] = place_same
-    } else {
-      self.same[i] = if who && self.bg[i] == bg { place_who } else { place_new }
-      self.parent[i] = parent
-      self.kind[i] = kind_box
-      self.ident[i] = ident
-      self.x[i] = dx
-      self.y[i] = dy
-      self.fw[i] = dw
-      self.fh[i] = dh
-      self.bg[i] = bg
-      self.opacity[i] = dalpha
-      self.clip[i] = clips
-      self.draws_own[i] = draws_own
-      self.tree_corrected[i] = corr
-      self.tree_rows[i] = rows
-      self.scroll_held[i] = scroll_held
-      self.group_alpha[i] = ga
-      self.scroll_by[i] = scroll_by
-      self.has_gd[i] = has_gd
-      self.fid_at[i] = at
-      self.fid_gen[i] = gen
-      self.scale[i] = s
-      self.bits[i] = bits
-      if !who {
-        self.text[i] = ""
-        self.words_from[i] = ""
-        self.is_scroller[i] = false
-        self.list_set_out[i] = -1.0
-        self.orig_idx[i] = i + base_off
-      }
-    }
-    if has_words {
-      let wi = i + 1
-      let set = if dwords_look.wrap || dwords_breaks { 33 } else { 32 }
-      let who = who && wi < known && self.fid_at[wi] < 0
-      if who && self.same[i] == place_same && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords) {
-        self.same[wi] = place_same
-      } else {
-        self.same[wi] = if who { place_who } else { place_new }
-        self.x[wi] = dx
-        self.y[wi] = dy
-        self.scale[wi] = s
-        if !(who && self.bits[wi] == set && physical_equal(self.words_from[wi], dwords)) {
-          self.text[wi] = view_words_set(dwords, dwords_look, dwords_breaks)
-          self.words_from[wi] = dwords
-          self.bits[wi] = set
-        }
-        if !who {
-          self.parent[wi] = i
-          self.kind[wi] = kind_text
-          self.ident[wi] = 0
-          self.fw[wi] = 0.0
-          self.fh[wi] = 0.0
-          self.bg[wi] = 0L
-          self.opacity[wi] = 1.0
-          self.clip[wi] = false
-          self.draws_own[wi] = true
-          self.tree_corrected[wi] = 0.0
-          self.tree_rows[wi] = false
-          self.scroll_held[wi] = false
-          self.group_alpha[wi] = 1.0
-          self.scroll_by[wi] = -1
-          self.has_gd[wi] = false
-          self.fid_at[wi] = -1
-          self.fid_gen[wi] = 0
-          self.is_scroller[wi] = false
-          self.list_set_out[wi] = -1.0
-          self.orig_idx[wi] = wi + base_off
-        }
-      }
-      self.len = wi + 1
-    } else {
-      self.len = i + 1
-    }
+    self.push_box_and_words(base_off, root_ident, at, gen, holder, dx, dy, dw, dh, dalpha, s, draws_own, bg, clips, corr, rows, scroll_held, ga, scroll_by, has_gd, dwords, dwords_look, dwords_breaks)
     if cap_gaps && bones_zero &&
-    (has_words || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
+    (dwords != "" || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
       // (sizes are of where nodes are laid out, rooms between words of where their looks draw them)
       let (gx, gy, ga) = tr.node_look_drawn(at, dx, dy, dalpha, s)
       gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, gx, gy, dw, dh, ga, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
@@ -2137,11 +2184,7 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   if cap_gaps {
     gaps_tree_words_valid.v = true
   }
-  for i in self.len..<prev_len {
-    self.text[i] = ""
-    self.words_from[i] = ""
-  }
-  !self.clash && self.max_at < 32000 && self.max_gen < 65599
+  self.finish_fill(prev_len)
 }
 
 ///|
@@ -3288,13 +3331,10 @@ fn Ctx::sizes_faults_from_buf(
 }
 
 ///|
-/// The faults the frame just drawn (at `now`, the display's frames `period` apart) shows, each said once: whether it is
-/// along a row (measure_across), of whom, how.
-fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, String)] {
+/// Prepare `sizes_steady` frame metadata before filling `SizesTreeBuf` (shared by `sizes_faults` and `sizes_and_corners_fast`).
+fn Ctx::sizes_faults_prep(self : Ctx, now : Double) -> (Int, Int, Int, Bool, Bool, Bool) {
   sizes_steady.steady_armed = false
   sizes_steady.ran = sizes_steady.ran + 1
-  let out : Array[(Bool, String)] = []
-  let steady_flags = FixedArray::make(6, false)
   let base_ctx_count = self.count
   let words = signals::untracked(font_scale)
   // (the system's bars said otherwise: the room they leave the window laid out anew at once, no motion of anything in
@@ -3315,24 +3355,25 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   sizes_steady.frame_judged(now)
   sizes_visit_seq.v = sizes_visit_seq.v + 1
   let cur_visit_seq = sizes_visit_seq.v
-  let pure_tree_inert_ctx = self.count == 0 ||
-  (self.count == 1 && {
-    let r = self.nodes[0]
-    !r.draws_own() && r.parent < 0 && !r.clip && r.opacity == 1.0 && r.kind == kind_box && r.scroller == 0 && self.drawn_entry(0) is Option::None
-  })
-  let tb = sizes_tree_buf
-  match view_app.v {
-    Some(tr) if pure_tree_inert_ctx && !old_whole.v && old_islands.is_empty() && !tree_nodes_scope.v.0 => {
-      let unique_idents = tb.fill_from_tree(tr, base_ctx_count, self, sizes_steady.scratch)
-      self.sizes_faults_from_buf(tb, false, unique_idents, base_ctx_count, Some(tr), now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
-    }
-    _ =>
-    self.with_tree_nodes(ground_drawn=false, fn() {
-      let tree = view_tree()
-      tb.fill_from_ctx(self, sizes_steady.scratch, tree)
-      self.sizes_faults_from_buf(tb, true, false, 0, tree, now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
-    })
-  }
+  (base_ctx_count, cur_action_seq, cur_visit_seq, resized, hand_now, action_now)
+}
+
+///|
+/// Finalize `sizes_faults` after `sizes_faults_from_buf`, pruning unmet entries and arming steady-state skip.
+fn Ctx::sizes_faults_finish(
+  self : Ctx,
+  tb : SizesTreeBuf,
+  base_ctx_count : Int,
+  now : Double,
+  period : Double,
+  cur_action_seq : Int,
+  cur_visit_seq : Int,
+  resized : Bool,
+  hand_now : Bool,
+  action_now : Bool,
+  steady_flags : FixedArray[Bool],
+  out : Array[(Bool, String)],
+) -> Array[(Bool, String)] {
   sizes_steady.judged = now
   let scratch = sizes_steady.scratch
   if scratch.alone {
@@ -3382,8 +3423,6 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   !self.cycling &&
   !looks_own.cycling &&
   !self.motion_left &&
-  cycle_frame.is_empty() &&
-  view_cycle_looks.is_empty() &&
   !view_resident_read() {
     match view_app.v {
       Some(tr) if !tr.has_shakes() => {
@@ -3416,6 +3455,34 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     }
   }
   out
+}
+
+///|
+/// The faults the frame just drawn (at `now`, the display's frames `period` apart) shows, each said once: whether it is
+/// along a row (measure_across), of whom, how.
+fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, String)] {
+  let out : Array[(Bool, String)] = []
+  let steady_flags = FixedArray::make(6, false)
+  let (base_ctx_count, cur_action_seq, cur_visit_seq, resized, hand_now, action_now) = self.sizes_faults_prep(now)
+  let pure_tree_inert_ctx = self.count == 0 ||
+  (self.count == 1 && {
+    let r = self.nodes[0]
+    !r.draws_own() && r.parent < 0 && !r.clip && r.opacity == 1.0 && r.kind == kind_box && r.scroller == 0 && self.drawn_entry(0) is Option::None
+  })
+  let tb = sizes_tree_buf
+  match view_app.v {
+    Some(tr) if pure_tree_inert_ctx && !old_whole.v && old_islands.is_empty() && !tree_nodes_scope.v.0 => {
+      let unique_idents = tb.fill_from_tree(tr, base_ctx_count, self, sizes_steady.scratch)
+      self.sizes_faults_from_buf(tb, false, unique_idents, base_ctx_count, Some(tr), now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
+    }
+    _ =>
+    self.with_tree_nodes(ground_drawn=false, fn() {
+      let tree = view_tree()
+      tb.fill_from_ctx(self, sizes_steady.scratch, tree)
+      self.sizes_faults_from_buf(tb, true, false, 0, tree, now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
+    })
+  }
+  self.sizes_faults_finish(tb, base_ctx_count, now, period, cur_action_seq, cur_visit_seq, resized, hand_now, action_now, steady_flags, out)
 }
 
 ///|
