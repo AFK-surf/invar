@@ -409,39 +409,52 @@ static int run_mock_helper(int argc, wchar_t **argv) {
   return 0;
 }
 
-// Run from `<root>\current` (the fixed layout), or from any other folder (`root` itself): the install root it finds, and
-// what it has the updater do there. 0: as it must be.
-static int run_installed_in(const WCHAR *root) {
-  WCHAR self[MAX_PATH * 2], got[MAX_PATH * 2], cmd[MAX_PATH * 10], want[MAX_PATH * 3], current[MAX_PATH * 2];
+// Run from `<root>\current` (the fixed layout), or from any other folder (`root` itself or a legacy `<root>\releases\*`
+// slot): the install root it finds, and what it has the updater do there. 0: as it must be.
+static int run_installed_in_expect(const WCHAR *root, int want_fixed) {
+  WCHAR self[MAX_PATH * 2], self_dir[MAX_PATH * 2], got[MAX_PATH * 2], cmd[MAX_PATH * 10], want[MAX_PATH * 3];
   int fixed = -1;
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
-  if (!update_fmt_path(current, MAX_PATH * 2, L"%ls\\current\\", root)) return 20;
-  int in_current = !_wcsnicmp(self, current, wcslen(current));
-  if (!update_install_root(got, MAX_PATH * 2, &fixed) || _wcsicmp(got, root) || fixed != in_current) return 21;
+  lstrcpynW(self_dir, self, MAX_PATH * 2);
+  WCHAR *leaf = wcsrchr(self_dir, L'\\');
+  if (!leaf) return 20;
+  *leaf = 0;
+  if (!update_install_root(got, MAX_PATH * 2, &fixed) || _wcsicmp(got, root) || fixed != want_fixed) return 21;
   if (!update_apply_command(cmd, MAX_PATH * 10, L"C:\\h.exe", L"C:\\state", got, fixed, L"App.exe", L"C:\\a.zip", "ab", 70010,
                             L"C:\\ok"))
     return 22;
-  if (!update_fmt_path(want, MAX_PATH * 3, L" %ls \"%ls\" --exe-name \"App.exe\" ", in_current ? L"--root" : L"--install-dir",
+  if (!update_fmt_path(want, MAX_PATH * 3, L" %ls \"%ls\" --exe-name \"App.exe\" ", want_fixed ? L"--root" : L"--install-dir",
                        root))
     return 23;
-  if (!wcsstr(cmd, want) || wcsstr(cmd, in_current ? L"--install-dir" : L"--root") || wcsstr(cmd, L"--health-timeout-ms"))
+  if (!wcsstr(cmd, want) || wcsstr(cmd, want_fixed ? L"--install-dir" : L"--root") || wcsstr(cmd, L"--health-timeout-ms"))
     return 24;
   // The files beside the folder the program is in are found, for a delta: the installer's own lie in the root.
   size_t size = 0;
-  unsigned char *b = update_old_file(in_current ? current : got, "Uninstall.txt", &size);
+  unsigned char *b = update_old_file(self_dir, "Uninstall.txt", &size);
   int found = b && size == 4 && !memcmp(b, "root", 4);
   free(b);
   return found ? 0 : 25;
 }
 
-// This program copied to `dir` and run there as run_installed_in: what it ended with.
-static int installed_in(const WCHAR *dir, const WCHAR *root) {
+static int run_installed_in(const WCHAR *root) {
+  WCHAR self[MAX_PATH * 2], current[MAX_PATH * 2];
+  GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (!update_fmt_path(current, MAX_PATH * 2, L"%ls\\current\\", root)) return 20;
+  return run_installed_in_expect(root, !_wcsnicmp(self, current, wcslen(current)));
+}
+
+// This program copied to `dir` and run there as run_installed_in_expect: what it ended with.
+static int installed_in_expect(const WCHAR *dir, const WCHAR *root, int want_fixed) {
   WCHAR self[MAX_PATH * 2], exe[MAX_PATH * 2], cmd[MAX_PATH * 5];
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
   SHCreateDirectoryExW(NULL, dir, NULL);
   assert(update_fmt_path(exe, MAX_PATH * 2, L"%ls\\App.exe", dir));
   assert(CopyFileW(self, exe, FALSE));
-  assert(update_fmt_path(cmd, MAX_PATH * 5, L"\"%ls\" installed-in \"%ls\"", exe, root));
+  if (want_fixed >= 0) {
+    assert(update_fmt_path(cmd, MAX_PATH * 5, L"\"%ls\" installed-in \"%ls\" %d", exe, root, want_fixed ? 1 : 0));
+  } else {
+    assert(update_fmt_path(cmd, MAX_PATH * 5, L"\"%ls\" installed-in \"%ls\"", exe, root));
+  }
   STARTUPINFOW si = {0};
   si.cb = sizeof si;
   PROCESS_INFORMATION pi = {0};
@@ -453,6 +466,8 @@ static int installed_in(const WCHAR *dir, const WCHAR *root) {
   DeleteFileW(exe);
   return (int)code;
 }
+
+static int installed_in(const WCHAR *dir, const WCHAR *root) { return installed_in_expect(dir, root, -1); }
 
 static int run_mock_exe_installer(int argc, wchar_t **argv) {
   const WCHAR *log_path = _wgetenv(L"TEST_EXE_INSTALLER_LOG");
@@ -1182,6 +1197,8 @@ int wmain(int argc, wchar_t **argv) {
                     wcscmp(argv[1], L"recover") == 0)) {
     return run_mock_helper(argc, argv);
   }
+  if (argc == 4 && wcscmp(argv[1], L"installed-in") == 0)
+    return run_installed_in_expect(argv[2], wcscmp(argv[3], L"1") == 0);
   if (argc == 3 && wcscmp(argv[1], L"installed-in") == 0) return run_installed_in(argv[2]);
   if (argc >= 2 && wcscmp(argv[1], L"--updated") == 0) {
     return run_mock_exe_installer(argc, argv);
@@ -1545,7 +1562,170 @@ int wmain(int argc, wchar_t **argv) {
     DeleteFileW(beside);
     DeleteFileW(mark);
     RemoveDirectoryW(inside);
+    // Legacy `<root>\releases\current`: without `.updater-fixed-layout` it falls back to `<root>` (`--install-dir`,
+    // `fixed == 0`), while the mark in `<root>\releases\` still selects fixed layout (`--root`, `fixed == 1`).
+    WCHAR rel_dir[MAX_PATH * 2], rel_cur[MAX_PATH * 2], rel_mark[MAX_PATH * 2], rel_beside[MAX_PATH * 2];
+    assert(update_fmt_path(rel_dir, MAX_PATH * 2, L"%ls\\releases", layout));
+    assert(update_fmt_path(rel_cur, MAX_PATH * 2, L"%ls\\current", rel_dir));
+    assert(update_fmt_path(rel_mark, MAX_PATH * 2, L"%ls\\.updater-fixed-layout", rel_dir));
+    assert(update_fmt_path(rel_beside, MAX_PATH * 2, L"%ls\\Uninstall.txt", rel_dir));
+    SHCreateDirectoryExW(NULL, rel_cur, NULL);
+    write_utf8_file(beside, "root");
+    code = installed_in_expect(rel_cur, layout, 0);
+    if (code) fprintf(stderr, "run from releases\\current, no mark: %d\n", code);
+    assert(code == 0);
+    DeleteFileW(beside);
+    write_utf8_file(rel_beside, "root");
+    write_utf8_file(rel_mark, "");
+    code = installed_in_expect(rel_cur, rel_dir, 1);
+    if (code) fprintf(stderr, "run from releases\\current, with mark: %d\n", code);
+    assert(code == 0);
+    DeleteFileW(rel_beside);
+    DeleteFileW(rel_mark);
+    RemoveDirectoryW(rel_cur);
+    RemoveDirectoryW(rel_dir);
     RemoveDirectoryW(layout);
+    // Pure-path checks for drive/UNC roots (cannot create `C:\releases\current` or `\\server\releases\current`):
+    // never strip down to `C:`, `C:\`, or `\\server`.
+    {
+      WCHAR got[MAX_PATH * 2];
+      int fixed = -1;
+      const WCHAR *no_strip[] = {
+          L"C:\\releases\\current",
+          L"C:/releases/current",
+          L"C:\\\\releases\\current",
+          L"C:\\RELEASES\\Current",
+          L"\\\\server\\releases\\current",
+          L"\\\\server\\RELEASES\\Current",
+          L"C:\\Apps\\Example\\releases\\\\current",
+          L"\\\\.\\C:\\releases\\current",
+          L"\\\\.\\UNC\\server\\releases\\current",
+          L"//./C:/releases/current",
+          L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\releases\\current",
+          L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\releases\\current",
+          L"\\\\.\\GLOBALROOT\\Device\\HarddiskVolume1\\releases\\current",
+          L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\releases\\current",
+      };
+      for (size_t i = 0; i < _countof(no_strip); i++) {
+        fixed = -1;
+        assert(update_install_root_for(no_strip[i], got, _countof(got), &fixed, NULL) == 1);
+        assert(wcscmp(got, no_strip[i]) == 0 && fixed == 0);
+      }
+      fixed = -1;
+      assert(update_install_root_for(L"\\\\server\\share\\releases\\current", got, _countof(got), &fixed, NULL) == 1);
+      assert(wcscmp(got, L"\\\\server\\share") == 0 && fixed == 0);
+      fixed = -1;
+      assert(update_install_root_for(L"C:\\Apps\\Example\\RELEASES\\Current", got, _countof(got), &fixed, NULL) == 1);
+      assert(wcscmp(got, L"C:\\Apps\\Example") == 0 && fixed == 0);
+      fixed = -1;
+      assert(update_install_root_for(L"C:\\Apps\\Example/releases/current", got, _countof(got), &fixed, NULL) == 1);
+      assert(wcscmp(got, L"C:\\Apps\\Example") == 0 && fixed == 0);
+      fixed = -1;
+      assert(update_install_root_for(L"C:\\Apps\\\\releases\\current", got, _countof(got), &fixed, NULL) == 1);
+      assert(wcscmp(got, L"C:\\Apps") == 0 && fixed == 0);
+      assert(update_install_root_for(L"C:\\Apps\\Example\\releases\\current", got, 0, &fixed, NULL) == 0);
+      assert(fixed == 0);
+      // Extended-length/device `\\?\` and `\\.\` prefixes obey the same drive/share/volume root rules.
+      {
+        WCHAR actual[MAX_PATH * 2];
+        int is_fixed = -1;
+        const WCHAR *keep[] = {
+            L"\\\\?\\C:\\releases\\current",
+            L"\\\\?\\UNC\\server\\releases\\current",
+            L"\\\\?\\unc\\server\\releases\\current",
+            L"//?/C:/releases/current",
+            L"//?/unc/server/releases/current",
+            L"\\\\?\\C:\\",
+            L"\\\\?\\Volume{}\\Apps\\releases\\current",
+            L"\\\\?\\Volume{a\\b}\\Apps\\releases\\current",
+        };
+        for (size_t k = 0; k < _countof(keep); ++k) {
+          is_fixed = -1;
+          assert(update_install_root_for(keep[k], actual, _countof(actual), &is_fixed, NULL) == 1);
+          assert(is_fixed == 0);
+          assert(wcscmp(actual, keep[k]) == 0);
+        }
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\?\\C:\\Apps\\releases\\current", actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 && wcscmp(actual, L"\\\\?\\C:\\Apps") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\.\\C:\\Apps\\releases\\current", actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 && wcscmp(actual, L"\\\\.\\C:\\Apps") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\?\\UNC\\server\\share\\releases\\current", actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 && wcscmp(actual, L"\\\\?\\UNC\\server\\share") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\?\\unc\\server\\share\\RELEASES\\Current", actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 && wcscmp(actual, L"\\\\?\\unc\\server\\share") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\releases\\current",
+                                       actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 &&
+               wcscmp(actual, L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\releases\\current",
+                                       actual, _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 &&
+               wcscmp(actual, L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(
+            L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\Example\\releases\\current", actual,
+            _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 &&
+               wcscmp(actual, L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\Example") == 0);
+        is_fixed = -1;
+        assert(update_install_root_for(
+            L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\Example\\releases\\current", actual,
+            _countof(actual), &is_fixed, NULL));
+        assert(is_fixed == 0 &&
+               wcscmp(actual, L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\Example") == 0);
+      }
+      // Marked `<root>\releases` of length 499 (so `<root>\releases\.updater-fixed-layout` is 521 chars, exceeding
+      // `MAX_PATH * 2` = 520) must still detect the fixed-layout mark and never fall back to stripping `\releases`.
+      {
+        WCHAR made[32][MAX_PATH * 2];
+        size_t made_n = 0;
+        WCHAR cur_root[MAX_PATH * 2], long_rel[MAX_PATH * 2], long_cur[MAX_PATH * 2], long_mark[MAX_PATH * 2 + 64];
+        assert(update_fmt_path(cur_root, _countof(cur_root), L"\\\\?\\%ls\\lp", sdir));
+        assert(CreateDirectoryW(cur_root, NULL));
+        lstrcpynW(made[made_n++], cur_root, _countof(made[0]));
+        const size_t target_rel_len = 499;
+        const size_t rel_suffix_len = wcslen(L"\\releases");
+        while (wcslen(cur_root) + rel_suffix_len < target_rel_len) {
+          size_t rem = target_rel_len - (wcslen(cur_root) + rel_suffix_len);
+          size_t seg_len = rem > 43 ? 40 : (rem > 41 ? 38 : (rem > 1 ? rem - 1 : 0));
+          assert(seg_len > 0 && made_n < _countof(made));
+          WCHAR seg[64];
+          for (size_t i = 0; i < seg_len; i++) seg[i] = L'd';
+          seg[seg_len] = 0;
+          WCHAR next_dir[MAX_PATH * 2];
+          assert(update_fmt_path(next_dir, _countof(next_dir), L"%ls\\%ls", cur_root, seg));
+          assert(CreateDirectoryW(next_dir, NULL));
+          lstrcpynW(made[made_n++], next_dir, _countof(made[0]));
+          lstrcpynW(cur_root, next_dir, _countof(cur_root));
+        }
+        assert(update_fmt_path(long_rel, _countof(long_rel), L"%ls\\releases", cur_root));
+        assert(wcslen(long_rel) == target_rel_len);
+        assert(CreateDirectoryW(long_rel, NULL));
+        assert(update_fmt_path(long_cur, _countof(long_cur), L"%ls\\current", long_rel));
+        assert(wcslen(long_cur) < _countof(long_cur));
+        assert(CreateDirectoryW(long_cur, NULL));
+        assert(update_fmt_path(long_mark, _countof(long_mark), L"%ls\\" UPDATE_FIXED_MARK, long_rel));
+        HANDLE mf = CreateFileW(long_mark, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(mf != INVALID_HANDLE_VALUE);
+        CloseHandle(mf);
+        fixed = -1;
+        assert(update_install_root_for(long_cur, got, _countof(got), &fixed, update_is_fixed_root) == 1);
+        assert(fixed == 1 && wcscmp(got, long_rel) == 0);
+        assert(DeleteFileW(long_mark));
+        fixed = -1;
+        assert(update_install_root_for(long_cur, got, _countof(got), &fixed, update_is_fixed_root) == 1);
+        assert(fixed == 0 && wcscmp(got, cur_root) == 0);
+        assert(RemoveDirectoryW(long_cur));
+        assert(RemoveDirectoryW(long_rel));
+        while (made_n > 0) assert(RemoveDirectoryW(made[--made_n]));
+      }
+    }
   }
 
   // 9. Existing `.exe` installer path zero regression: `mb_host_update_apply` invokes `.exe` with `--updated /S --force-run --wait-pid`.

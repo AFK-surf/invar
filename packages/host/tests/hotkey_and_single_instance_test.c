@@ -1151,6 +1151,47 @@ int main(void) {
     CHECK(mb_install_root_of(L"\\\\server\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
     CHECK(mb_install_root_of(L"\\\\server\\share\\releases\\42", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"\\\\server\\share") == 0);
+    // Extended-length/device (\\?\ and \\.\) prefixes must obey the same drive/share/volume root rules.
+    CHECK(mb_install_root_of(L"\\\\?\\C:\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\?\\UNC\\server\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\.\\C:\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\.\\UNC\\server\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\releases\\42", out, 256, NULL) == 0 &&
+          out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\releases\\42", out, 256, NULL) == 0 &&
+          out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\?\\C:\\Apps\\releases\\42", out, 256, NULL) == 1);
+    CHECK(wcscmp(out, L"\\\\?\\C:\\Apps") == 0);
+    CHECK(mb_install_root_of(L"\\\\.\\C:\\Apps\\releases\\42", out, 256, NULL) == 1);
+    CHECK(wcscmp(out, L"\\\\.\\C:\\Apps") == 0);
+    CHECK(mb_install_root_of(L"\\\\?\\unc\\server\\share\\releases\\42", out, 256, NULL) == 1);
+    CHECK(wcscmp(out, L"\\\\?\\unc\\server\\share") == 0);
+    CHECK(mb_install_root_of(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\releases\\42", out, 256, NULL) ==
+          1);
+    CHECK(wcscmp(out, L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Apps") == 0);
+    CHECK(mb_install_root_of(L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps\\releases\\42", out, 256, NULL) ==
+          1);
+    CHECK(wcscmp(out, L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps") == 0);
+    CHECK(!mb_data_root_absolute(L"\\\\?\\C:") && !mb_data_root_absolute(L"\\\\?\\C:\\"));
+    CHECK(!mb_data_root_absolute(L"\\\\.\\C:") && !mb_data_root_absolute(L"\\\\.\\C:\\"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\UNC\\server") && !mb_data_root_absolute(L"\\\\?\\UNC\\server\\"));
+    CHECK(!mb_data_root_absolute(L"\\\\.\\UNC\\server") && !mb_data_root_absolute(L"\\\\.\\UNC\\server\\"));
+    CHECK(mb_data_root_absolute(L"\\\\.\\C:\\Apps") && mb_data_root_absolute(L"\\\\.\\unc\\server\\share"));
+    CHECK(mb_data_root_absolute(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\releases"));
+    CHECK(mb_data_root_absolute(L"\\\\?\\volume{00000000-0000-0000-0000-000000000000}/Apps"));
+    CHECK(mb_data_root_absolute(L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\Apps"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\"));
+    CHECK(!mb_data_root_absolute(L"\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\Volume{}\\Apps"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\Volume{a\\b}\\Apps"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\Volume{a/b}\\Apps"));
+    CHECK(!mb_data_root_absolute(L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Apps"));
+    CHECK(!mb_data_root_absolute(L"\\\\.\\GLOBALROOT\\Device\\HarddiskVolume1\\Apps"));
+    CHECK(mb_data_root_absolute(L"//?/C:/Apps") && !mb_data_root_absolute(L"//?/C:/"));
+    CHECK(mb_data_root_absolute(L"//./C:/Apps") && !mb_data_root_absolute(L"//./C:/"));
+    CHECK(mb_data_root_absolute(L"//?/unc/server/share") && !mb_data_root_absolute(L"//?/unc/server"));
+    CHECK(mb_data_root_absolute(L"//./unc/server/share") && !mb_data_root_absolute(L"//./unc/server"));
     CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256, NULL) == 1);
     CHECK(mb_data_root_inside(L"C:\\Users\\lin\\AppData\\Local\\Example\\data", out));
     // This program's tag, as win_views.cpp's app_tag worked it out before it moved (values from that code).

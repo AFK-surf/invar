@@ -46,17 +46,49 @@ enum {
 
 static inline int mb_data_root_sep(wchar_t c) { return c == L'\\' || c == L'/'; }
 
-// Whether `p` is an absolute path with a folder in it: X:\name..., or \\server\share....
+static inline wchar_t mb_data_root_ascii_lower(wchar_t c) {
+  return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + (L'a' - L'A')) : c;
+}
+
+static inline int mb_data_root_ascii_prefix(const wchar_t *p, const wchar_t *lit, size_t n) {
+  for (size_t i = 0; i < n; i++)
+    if (!p[i] || mb_data_root_ascii_lower(p[i]) != lit[i]) return 0;
+  return 1;
+}
+
+// Whether `p` is an absolute path with a folder in it: X:\name..., \\server\share..., or an extended-length / device
+// namespace path (\\?\ or \\.\) with X:\name..., UNC\server\share..., or Volume{...}\name... (forward slashes
+// accepted as separators; ASCII case-insensitive for UNC and Volume).
 static inline int mb_data_root_absolute(const wchar_t *p) {
   if (!p) return 0;
+  int extended = 0;
+  if (mb_data_root_sep(p[0]) && mb_data_root_sep(p[1]) && (p[2] == L'?' || p[2] == L'.') && mb_data_root_sep(p[3])) {
+    extended = 1;
+    p += 4;
+  }
   if (((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) && p[1] == L':' && mb_data_root_sep(p[2])) {
     for (const wchar_t *q = p + 3; *q; q++)
       if (!mb_data_root_sep(*q)) return 1;
     return 0;  // a drive's root alone is no folder of the app's
   }
-  if (mb_data_root_sep(p[0]) && mb_data_root_sep(p[1])) {
+  const wchar_t *q = NULL;
+  if (extended) {
+    if (mb_data_root_ascii_prefix(p, L"unc", 3) && mb_data_root_sep(p[3])) {
+      q = p + 4;
+    } else if (mb_data_root_ascii_prefix(p, L"volume{", 7)) {
+      const wchar_t *v = p + 7;
+      size_t id = 0;
+      while (*v && *v != L'}' && !mb_data_root_sep(*v)) v++, id++;
+      if (!id || *v != L'}' || !mb_data_root_sep(v[1])) return 0;
+      for (const wchar_t *r = v + 2; *r; r++)
+        if (!mb_data_root_sep(*r)) return 1;
+      return 0;  // a volume root alone is no folder of the app's
+    }
+  } else if (mb_data_root_sep(p[0]) && mb_data_root_sep(p[1])) {
+    q = p + 2;
+  }
+  if (q) {
     // \\server\share: a server's name, then a share's
-    const wchar_t *q = p + 2;
     size_t server = 0, share = 0;
     while (*q && !mb_data_root_sep(*q)) q++, server++;
     if (!server || !*q) return 0;

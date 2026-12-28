@@ -885,29 +885,51 @@ static DWORD WINAPI update_thread(void *arg) {
 // the updater's fixed layout: the program is `<root>\current\<exe>`, the build before it `<root>\lkg`, the next one
 // `<root>\staged` until two renames of directories put it in place. The updater deletes what those two hold, so the name
 // `current` alone is not enough: the installer that laid the folders out says so by the file UPDATE_FIXED_MARK in <root>.
-// Without it a folder called `current` is a portable one like any other, its own root, and what lies beside it is not ours.
+// Without it a folder called `current` is a portable one like any other, its own root, and what lies beside it is not ours,
+// except `<root>\releases\current`, which still falls back to the legacy `<root>\releases\<leaf>` rule when `<root>` is
+// absolute with a folder in it (`fixed` 0).
 #define UPDATE_FIXED_MARK L".updater-fixed-layout"
 static int update_is_fixed_root(const WCHAR *root) {
-  WCHAR mark[MAX_PATH * 2];
-  if (!update_fmt_path(mark, MAX_PATH * 2, L"%ls\\" UPDATE_FIXED_MARK, root)) return 0;
+  WCHAR mark[MAX_PATH * 2 + 64];
+  if (!update_fmt_path(mark, sizeof mark / sizeof mark[0], L"%ls\\" UPDATE_FIXED_MARK, root)) return 0;
   DWORD a = GetFileAttributesW(mark);
   return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
-static int update_install_root(WCHAR *out, size_t cap, int *fixed) {
-  WCHAR dir[MAX_PATH * 2];
+static int update_install_root_for(const WCHAR *dir, WCHAR *out, size_t cap, int *fixed,
+                                   int (*is_fixed)(const WCHAR *root)) {
   int current = 0;
   if (fixed) *fixed = 0;
+  if (!out || !cap) return 0;
+  out[0] = 0;
+  if (!dir || !*dir) return 0;
+  if (mb_install_root_of(dir, out, cap, &current)) {
+    if (!current || (is_fixed && is_fixed(out))) {
+      if (fixed) *fixed = current;
+      return 1;
+    }
+    int releases = 0;
+    size_t r = mb_data_root_leaf(out, wcslen(out), L"releases", &releases);
+    if (releases && r > 0) {
+      size_t end = r - 1;
+      out[end] = 0;
+      while (end > 0 && mb_data_root_sep(out[end - 1])) out[--end] = 0;
+      if (mb_data_root_absolute(out)) return 1;
+    }
+  }
+  lstrcpynW(out, dir, (int)cap);
+  return out[0] != 0;
+}
+static int update_install_root(WCHAR *out, size_t cap, int *fixed) {
+  WCHAR dir[MAX_PATH * 2];
+  if (fixed) *fixed = 0;
+  if (!out || !cap) return 0;
+  out[0] = 0;
   DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
   if (!n || n >= MAX_PATH * 2) return 0;
   WCHAR *leaf = wcsrchr(dir, L'\\');
   if (!leaf) return 0;
   *leaf = 0;
-  if (mb_install_root_of(dir, out, cap, &current) && (!current || update_is_fixed_root(out))) {
-    if (fixed) *fixed = current;
-    return 1;
-  }
-  lstrcpynW(out, dir, (int)cap);
-  return out[0] != 0;
+  return update_install_root_for(dir, out, cap, fixed, update_is_fixed_root);
 }
 
 // The helper's command that puts the build in `archive` in this one's place: the fixed layout's directories switched, or
