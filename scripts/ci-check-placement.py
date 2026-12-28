@@ -107,8 +107,8 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
     "warm-smoke-cas": "ci.yml:macos-arm64",
-    "damage-parity-release": "ci.yml:linux-x86_64",
-    "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
+    "damage-parity-release": "ci.yml:linux-smoke",
+    "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-smoke"),
     "jsx-build-macos": "ci.yml:macos-smoke",
     "embed-host-macos": "ci.yml:macos-smoke",
     "cli-macos-native": "ci.yml:macos-smoke",
@@ -424,12 +424,6 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
     if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
         errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
 
-    producer = position('INVAR_MT_RELEASE_CAS_FILE="$CI_JSON_DIR/release_cas.ready"')
-    waiter = position('while [ ! -f "$CI_JSON_DIR/release_cas.ready" ] && [ "$SECONDS" -lt 160 ]; do')
-    parity = position('nice -n 10 "$PIONC" test --release packages/damage/parity')
-    if not 0 <= producer < waiter < parity:
-        errors.append("linux-x86_64 must wait for mt_stress release CAS before release parity")
-
     # T=0 early native_cas.ready & pure_cas.ready release on CAS_EXACT_HIT=true
     t0_if = position('if [ "${CAS_EXACT_HIT:-}" = "true" ]; then')
     t0_fi = position("fi", start_at=t0_if + 1) if t0_if >= 0 else -1
@@ -501,6 +495,43 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
 
 def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     return list(_linux_pkgs_errors(_jobs_map(workflows.get("ci.yml", "")).get("linux-x86_64", ())))
+
+
+@functools.lru_cache(maxsize=32)
+def _linux_smoke_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
+    """Require linux-smoke to be read-only on caches and sequence mt_stress before release parity."""
+    if not raw_lines:
+        return ("ci.yml: missing linux-smoke job",)
+    errors: list[str] = []
+    job_text = "\n".join(raw_lines)
+    lines = [line.strip() for line in raw_lines]
+
+    def position(prefix: str, seq: list[str] = lines, start_at: int = 0) -> int:
+        return next((i for i in range(start_at, len(seq)) if seq[i].startswith(prefix)), -1)
+
+    if LINUX_EXACT_CAS not in lines:
+        errors.append("ci.yml:linux-smoke must match the current cas_base and full suffix for CAS_EXACT_HIT")
+    for forbidden in ("actions/cache/save", "./scripts/ci-caches/save", "actions: write"):
+        if forbidden in job_text:
+            errors.append(f"ci.yml:linux-smoke must stay read-only on caches (found `{forbidden}`)")
+    for required in (
+        "python3 scripts/invar audit --json --require-reactive",
+        "python3 scripts/invar check --json",
+        "python3 -B scripts/test-ci-trim-cas.py",
+        "bash scripts/test-invar-cli.sh --skip-web",
+    ):
+        if required not in job_text:
+            errors.append(f"ci.yml:linux-smoke must run `{required}`")
+    producer = position('INVAR_MT_RELEASE_CAS_FILE="$CI_JSON_DIR/release_cas.ready"')
+    waiter = position('while [ ! -f "$CI_JSON_DIR/release_cas.ready" ] && [ "$SECONDS" -lt 160 ]; do')
+    parity = position('nice -n 10 "$PIONC" test --release packages/damage/parity')
+    if not 0 <= producer < waiter < parity:
+        errors.append("linux-smoke must wait for mt_stress release CAS before release parity")
+    return tuple(errors)
+
+
+def linux_smoke_errors(workflows: dict[str, str]) -> list[str]:
+    return list(_linux_smoke_errors(_jobs_map(workflows.get("ci.yml", "")).get("linux-smoke", ())))
 
 
 PRESEED = "preseed-pion.yml"
@@ -882,7 +913,8 @@ def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str]
             elif want is not None and at != [want]:
                 errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
     return (errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows)
-            + preseed_errors(workflows) + web_cache_errors(ci_jobs) + macos_seed_keys_errors(ci_jobs)), where
+            + linux_smoke_errors(workflows) + preseed_errors(workflows) + web_cache_errors(ci_jobs)
+            + macos_seed_keys_errors(ci_jobs)), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -1021,8 +1053,6 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("cross-tree full CAS treated as exact", LINUX_EXACT_CAS,
              "CAS_EXACT_HIT: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}"),
             ("partial CAS treated as exact", LINUX_EXACT_CAS, LINUX_EXACT_CAS.replace("-full-", "-partial-")),
-            ("release CAS signal dropped", "INVAR_MT_RELEASE_CAS_FILE=", "UNUSED="),
-            ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', 'while false'),
             ("warmup condition inverted", 'if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', "if false; then"),
             ("pure wait reintroduced", "BUILD_T0=$SECONDS", 'while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do sleep 0.1; done\n                BUILD_T0=$SECONDS'),
             ("stage1 build warmup filter dropped", STAGE1_WARMUP, 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"'),
@@ -1039,6 +1069,24 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             cases.append((f"linux-x86_64 {name}", {**workflows, "ci.yml": broken}))
     else:
         problems.append("self-test: could not construct linux-x86_64 negative cases")
+
+    smoke_marker = "  linux-smoke:\n"
+    smoke_start = ci_text.find(smoke_marker)
+    if smoke_start >= 0:
+        for name, old, new in [
+            ("CAS_EXACT_HIT env removed", "CAS_EXACT_HIT:", "CAS_DISABLED:"),
+            ("release CAS signal dropped", "INVAR_MT_RELEASE_CAS_FILE=", "UNUSED="),
+            ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', "while false"),
+            ("actions write granted", "contents: read\n", "contents: read\n      actions: write\n"),
+            ("cache save added", "      - name: Timing report\n",
+             "      - name: Save cache\n        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830\n      - name: Timing report\n"),
+            ("ws-check dropped", "python3 scripts/invar check --json", "true"),
+            ("trim test dropped", "python3 -B scripts/test-ci-trim-cas.py", "true"),
+        ]:
+            broken = ci_text[:smoke_start] + ci_text[smoke_start:].replace(old, new, 1)
+            cases.append((f"linux-smoke {name}", {**workflows, "ci.yml": broken}))
+    else:
+        problems.append("self-test: could not construct linux-smoke negative cases")
 
     misplace_specs = [
         ("damage-parity-release", "test --release packages/damage/parity", "  macos-arm64:\n", "macos-arm64"),
