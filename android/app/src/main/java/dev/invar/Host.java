@@ -417,14 +417,20 @@ public final class Host {
             }
 
             @Override
-            public void setSecure(boolean exclude) {
+            public boolean setSecure(boolean exclude) {
                 android.view.Window win = a.getWindow();
-                if (win == null || a.isFinishing() || a.isDestroyed()) return;
+                if (win == null || a.isFinishing() || a.isDestroyed()) return false;
                 if (exclude) {
                     win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
                 } else {
                     win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
                 }
+                return true;
+            }
+
+            @Override
+            public Object identity() {
+                return a;
             }
         };
     }

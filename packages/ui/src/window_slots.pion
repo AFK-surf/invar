@@ -478,9 +478,14 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 /// screenshots and `display_capture_*`, or lets it be captured again: `window_open_id`'s
 /// `"excludeFromCapture"` at runtime (`hostapi::window_set_exclude_from_capture`). Whether it was done or accepted
 /// (macOS, Windows 10 2004+, and Android primary window `wid == 0` via `FLAG_SECURE`; `false` on iOS, Linux, the Web
-/// and for an embedded or unknown window). On Android, UI-thread calls apply `FLAG_SECURE` synchronously, while non-UI
-/// calls return `true` when queued to the main Looper (coalesced asynchronously and skipped if the window is destroyed
-/// first, rather than a synchronous barrier before rendering sensitive content).
+/// and for an embedded or unknown window). On Android, UI-thread calls apply `FLAG_SECURE` synchronously; non-UI
+/// `exclude = true` calls return `true` immediately when the current live target is already protected, and otherwise
+/// wait up to 150 ms for the UI thread to write `FLAG_SECURE` to the `Window` parameters (compositor enforcement still
+/// takes roughly 1–3 frames). Non-UI `exclude = true` returns `false` (fail-closed) on timeout, thread interruption,
+/// missing/destroyed target, concurrent override to `false`, or `setSecure` failure/exception — on timeout `desired`
+/// stays `true` and the queued UI task will still apply protection once drained unless the caller explicitly calls with
+/// `false`, and a cold-start/resize three-thread cycle (render -> UI -> logic) unwinds via the 150 ms timeout without
+/// deadlocking. Non-UI `exclude = false` returns `true` once queued.
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.
