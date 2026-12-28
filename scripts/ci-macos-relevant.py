@@ -177,6 +177,7 @@ WEB_SHADERS = (
     "web/host_webgpu.js",
     "scripts/check-web-shaders.mjs",
     "scripts/test-web-shaders-retry.mjs",
+    "scripts/check-ios-host.sh",
     "scripts/native-build-one.sh",
     "scripts/ci-macos-relevant.py",
     ".github/workflows/ci.yml",
@@ -187,6 +188,14 @@ WEB_SHADERS_OTHER = (
     "web/pion_wasm_rt_web.mjs",
     "**/*.md",
 )
+# check-ios-host.sh is on that list for what it runs on the GPU while Chrome does: that alone has turned the Web check
+# red with apple-native green (#2930, #3080). A pull request that only adds registrations there (no deletions, a required
+# symbol, a build_one with its flags and no system framework or -F, a run_t, a comment) leaves the Web check out. Any
+# other line, any deletion, or no patch to read, runs both.
+IOS_HOST_SCRIPT = "scripts/check-ios-host.sh"
+IOS_HOST_REGISTERS = re.compile(
+    r'\s*(#.*|_\w+|build_one \w+ "\$OUT_DIR/[\w.]+" \\|run_t "\$OUT_DIR/\w+"'
+    r'|((cc|-[\w=.,/+-]+|packages/host/(native|tests|compat)/[\w./-]+)( |$))*(-o "\$OUT_DIR/[\w.]+")? ?\\?)\s*')
 
 # The inputs of scripts/check-mac-update-kill.sh, a step of macos-smoke: its test program, which includes mac_app.m, with
 # every header a macOS host may read, and the updater it builds with its path dependencies and toolchain.
@@ -247,12 +256,29 @@ def scopes(paths):
 PR_FILES_CAP = 3000
 
 
+def only_registers(rec):
+    """Does this record's patch, whole, hold nothing but added registrations? GitHub leaves out a large one."""
+    raw = [line for line in str(rec.get("patch") or "").split("\n") if line[:1] in ("+", "-")]
+    if (rec.get("status") != "modified" or not raw or len(raw) != rec.get("changes")
+            or not all(line[:1] == "+" for line in raw)):
+        return False
+    lines = [line[1:] for line in raw]
+    return all(
+        IOS_HOST_REGISTERS.fullmatch(line)
+        and (line.lstrip().startswith("#")
+             or ("framework" not in line.lower() and not re.search(r"(?:^|[\s,])-F", line)))
+        for line in lines
+    )
+
+
 def parse_pr_files(text):
-    """Every page of `gh api --paginate`, concatenated: returns (record count, paths incl. previous names)."""
+    """Every page of `gh api --paginate`, concatenated: returns (record count, paths incl. previous names, whether
+    check-ios-host.sh only registers programs)."""
     dec = json.JSONDecoder()
     i, n = 0, len(text)
     count = 0
     paths = []
+    registers = False
     while True:
         while i < n and text[i].isspace():
             i += 1
@@ -269,6 +295,7 @@ def parse_pr_files(text):
                 raise ValueError("a record has no filename")
             count += 1
             paths.append(fn.strip())
+            registers = registers or (fn.strip() == IOS_HOST_SCRIPT and only_registers(rec))
             prev = rec.get("previous_filename")
             if rec.get("status") == "renamed" and (not isinstance(prev, str) or not prev.strip()):
                 raise ValueError("a renamed record has no previous_filename")
@@ -277,12 +304,12 @@ def parse_pr_files(text):
                     raise ValueError("a previous_filename is not a string")
                 if prev.strip():
                     paths.append(prev.strip())
-    return count, paths
+    return count, paths, registers
 
 
 def pr_files_decision(text):
     try:
-        count, paths = parse_pr_files(text)
+        count, paths, registers = parse_pr_files(text)
     except ValueError as exc:  # json.JSONDecodeError is a ValueError
         count, paths, failopen = 0, [], f"changed files unparsable: {exc}"
     else:
@@ -296,6 +323,8 @@ def pr_files_decision(text):
         return {"count": count, "failopen": failopen, "macos": True, "hits": [],
                 "apple_native": True, "web_shaders": True, "host_remote": True, "update_kill": True}
     sc = scopes(paths)
+    if registers:
+        sc["web_shaders"] = any(needs_web_shaders(p) for p in paths if p != IOS_HOST_SCRIPT)
     hits = [p for p in paths if needs_macos(p)]
     return {"count": count, "failopen": "", "macos": bool(hits), "hits": hits, **sc}
 
@@ -322,6 +351,19 @@ def _rec(fn, prev=None):
     return r
 
 
+def _ios_host(*lines):
+    return {**_rec(IOS_HOST_SCRIPT), "changes": len(lines), "patch": "\n".join(["@@ -1 +1 @@", " (", *lines])}
+
+
+REGISTERS = (
+    "+  _mb_host_a",
+    "+    # what it holds",
+    '+    build_one a_test "$OUT_DIR/a_test" \\',
+    "+      cc -std=c11 -O2 -pthread -Ipackages/host/native packages/host/tests/a_test.c \\",
+    '+      -o "$OUT_DIR/a_test"',
+    '+    run_t "$OUT_DIR/a_test"',
+)
+
 # name: (gh output, want macos, want apple_native, want web_shaders, want failopen set)
 PR_FILES_SELF_TEST = {
     "pion only": (json.dumps([_rec("packages/ui/src/view_host.pion")]), False, False, False, False),
@@ -331,6 +373,24 @@ PR_FILES_SELF_TEST = {
     "web pion_host_bridge.mjs": (json.dumps([_rec("web/pion_host_bridge.mjs")]), False, False, False, False),
     "web pion_wasm_rt_web.mjs": (json.dumps([_rec("web/pion_wasm_rt_web.mjs")]), False, False, False, False),
     "web unknown shader helper": (json.dumps([_rec("web/new_shader_helper.js")]), False, False, True, False),
+    "ios host script registers a program": (json.dumps([_ios_host(*REGISTERS)]), True, True, False, False),
+    "ios host script registers a program beside web/host.js": (
+        json.dumps([_ios_host(*REGISTERS), _rec("web/host.js")]), True, True, True, False),
+    "ios host script stops waiting for Chrome": (
+        json.dumps([_ios_host('-        wait_for_gate_files apple_views_test "$INVAR_GPU_WAIT_FILE"')]),
+        True, True, True, False),
+    "ios host script registers a WebKit program": (
+        json.dumps([_ios_host('+      -framework WebKit -o "$OUT_DIR/a_test"')]), True, True, True, False),
+    "ios host script moves an existing run_t": (
+        json.dumps([_ios_host('-    run_t "$OUT_DIR/mac_page_keys_test"', '+    run_t "$OUT_DIR/mac_page_keys_test"')]),
+        True, True, True, False),
+    "ios host script passes -Wl,-framework,Metal": (
+        json.dumps([_ios_host('+      -Wl,-framework,Metal -o "$OUT_DIR/a_test"')]), True, True, True, False),
+    "ios host script renamed in": (
+        json.dumps([{**_ios_host(*REGISTERS), "status": "renamed", "previous_filename": "scripts/x.sh"}]),
+        True, True, True, False),
+    "ios host script without a patch": (json.dumps([_rec(IOS_HOST_SCRIPT)]), True, True, True, False),
+    "ios host script with a cut patch": (json.dumps([{**_ios_host(*REGISTERS), "changes": 9}]), True, True, True, False),
     "film externs renamed away": (
         json.dumps([_rec("old/film.pion", "packages/film/src/film_native.pion")]), True, True, False, False),
     "native file renamed in": (json.dumps([_rec("packages/host/native/apple_x.m", "tmp/x.m")]), True, True, False, False),
@@ -444,7 +504,7 @@ SCOPE_SELF_TEST = {
     "packages/film/native/film_bridge.c": (True, False),
     "packages/film/src/film_native.pion": (True, False),
     "packages/film/src/film.pion": (False, False),
-    "scripts/check-ios-host.sh": (True, False),
+    "scripts/check-ios-host.sh": (True, True),
     "scripts/native-build-one.sh": (True, True),
     "scripts/test-ios-edit-menu.sh": (True, False),
     "web/host.js": (False, True),
