@@ -228,7 +228,6 @@ REMOTE_COMMON = (
 )
 HOST_AND_EMBED = (
     "packages/host/tools/fetch-webview2.sh",
-    "packages/updater_sys/native/**",
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
@@ -310,8 +309,6 @@ OTHER_PLATFORM = (
     "packages/host/tests/scroll_phase_test.c",
     "packages/host_web/**",
     "packages/lg_web/**",
-    "packages/updater_sys/native/updater_sys_mac.m",
-    "packages/updater_sys/native/updater_sys_posix.c",
     "examples/embed_host/host.m",
     "examples/embed_host/host_linux.c",
     "examples/embed_host/run_smoke.sh",
@@ -449,7 +446,6 @@ def _transitive_includes(
         root / "packages/host/native",
         root / "packages/host/compat",
         root / "packages/film/native",
-        root / "packages/updater_sys/native",
     ]
     seen: set[Path] = set()
     missing_in_repo: set[str] = set()
@@ -610,10 +606,6 @@ CASES = {
         "packages/host/native/win_update.h", "packages/host/native/film_none.c",
         "packages/host/native/web_audio_hook.h", "packages/host/native/web_host_bridge.h",
         "packages/host/native/webview2/sdk/WebView2.h",
-        "packages/updater_sys/native/updater_sys.h",
-        "packages/updater_sys/native/updater_sys.c",
-        "packages/updater_sys/native/updater_sys_win.c",
-        "packages/updater_sys/native/updater_sys_test.c",
     ),
     ("shaders-bake",): (
         "packages/host/tools/win_bake_pass1.cpp",
@@ -644,7 +636,7 @@ CASES = {
     ("embed",): (
         "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
         "packages/ui/src/a11y.pion", "packages/ui/src/app.pion",
-        "packages/updater_cli/src/main.pion", "packages/hostapi/src/host.pion",
+        "packages/updater_cli/src/main.pion", "packages/updater_sys/pion.toml", "packages/hostapi/src/host.pion",
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
         "examples/embed_host/guest/src/main.pion", "examples/embed_host/remote_pixels_win.cpp",
         "examples/backdrop_probe/pion.toml",
@@ -676,8 +668,6 @@ CASES = {
         "packages/damage/parity/src/x.pion", "packages/editor/src/buf.pion",
         "packages/ui/src/app_test.pion", "packages/signals/src/signals_wbtest.pion",
         "examples/embed_host/guest/src/guest_test.pion",
-        "packages/updater_sys/native/updater_sys_mac.m",
-        "packages/updater_sys/native/updater_sys_posix.c",
         "examples/embed_host/host.m", "examples/embed_host/host_linux.c",
         "examples/embed_host/run_smoke.sh", "examples/jsx_app/src/main.pion",
         "scripts/check-ios-host.sh", ".github/workflows/ci.yml",

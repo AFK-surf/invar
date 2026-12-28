@@ -168,26 +168,35 @@ static inline int mb_webview2_dir(const wchar_t *said, const wchar_t *temp, cons
   return 1;
 }
 
-// The folder a program at `dir` (its own folder, no separator at its end) was installed in, in `out`: an updater's slot
-// (<install root>\releases\<build>, as win_update.h update_install_root has it) gives its install root, any other
-// folder is its own. 0 (out "") where it does not fit in `cap` characters, or the folder it comes to is no absolute one
-// with a folder in it (a slot right in a drive's root or a share's, C:\releases\<build>, would give C:, in which any
-// folder of that drive lies).
-static inline int mb_install_root_of(const wchar_t *dir, wchar_t *out, size_t cap) {
+// Where the path component of `dir` that ends at `end` begins, and in `is` whether it is `name` (lower case; letters'
+// case alike).
+static inline size_t mb_data_root_leaf(const wchar_t *dir, size_t end, const wchar_t *name, int *is) {
+  size_t b = end, k = 0;
+  while (b > 0 && !mb_data_root_sep(dir[b - 1])) b--;
+  while (b + k < end && name[k] && (wchar_t)towlower((wint_t)dir[b + k]) == name[k]) k++;
+  *is = b + k == end && !name[k];
+  return b;
+}
+
+// The folder a program at `dir` (its own folder, no separator at its end) was installed in, in `out`: the updater's
+// fixed layout (<install root>\current, beside it \lkg and \staged) gives its install root, `fixed` (NULL: not asked)
+// then 1; so does a slot of an install from before that layout (<install root>\releases\<build>); any other folder is
+// its own. 0 (out "") where it does not fit in `cap` characters, or the folder it comes to is no absolute one with a
+// folder in it (C:\current, or a slot right in a drive's root or a share's, would give C:, in which any folder of that
+// drive lies).
+static inline int mb_install_root_of(const wchar_t *dir, wchar_t *out, size_t cap, int *fixed) {
+  if (fixed) *fixed = 0;
   if (!out || !cap) return 0;
   out[0] = 0;
   if (!dir) return 0;
-  size_t n = wcslen(dir), end = n;
-  // <root>\releases\<build>: the separator before <build>, then the one before "releases"
-  size_t b = n;
-  while (b > 0 && !mb_data_root_sep(dir[b - 1])) b--;
-  if (b > 0 && b < n) {
-    size_t r = b - 1;
-    while (r > 0 && !mb_data_root_sep(dir[r - 1])) r--;
-    static const wchar_t rel[] = L"releases";
-    size_t k = 0;
-    while (k < 8 && r + k < b - 1 && (wchar_t)towlower((wint_t)dir[r + k]) == rel[k]) k++;
-    if (k == 8 && r + k == b - 1 && r > 0) end = r - 1;
+  size_t end = wcslen(dir);
+  int current = 0, releases = 0;
+  size_t b = mb_data_root_leaf(dir, end, L"current", &current);
+  if (current && b > 0) {
+    end = b - 1;
+  } else if (b > 0 && b < end) {
+    size_t r = mb_data_root_leaf(dir, b - 1, L"releases", &releases);
+    if (releases && r > 0) end = r - 1;
   }
   if (end + 1 > cap) return 0;
   for (size_t i = 0; i < end; i++) out[i] = dir[i];
@@ -196,6 +205,7 @@ static inline int mb_install_root_of(const wchar_t *dir, wchar_t *out, size_t ca
     out[0] = 0;
     return 0;
   }
+  if (fixed) *fixed = current;
   return 1;
 }
 

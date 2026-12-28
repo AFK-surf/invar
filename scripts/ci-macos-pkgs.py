@@ -15,12 +15,13 @@ This script computes the exact macOS-targeted testable package set dynamically:
          `[link.(test.)?(macos|darwin|ios|arm64_apple|amd64_apple)]` or inline `link.*`), OR
        - transitively depends on any workspace package with macOS-exclusive native config
          (`.m`/`.mm` sources, `frameworks`, or `objc` flags inside those link sections), OR
-       - belongs to `CORE_PKGS` (`flex`, `view`, `ui`, `player`, `lg`, `halt`).
+       - belongs to `CORE_PKGS` (`flex`, `view`, `ui`, `player`, `lg`, `halt`, and `updater_cli`: its Mac code is a git
+         dependency's, which no `path` edge leads to).
   3. Split into two stages:
        - Stage 1 (`--stage1`): warm `ui` and the native `host` stubs before releasing
          `native_cas.ready`.
        - Stage 2: run `film` separately alongside the remaining suites (`--rest`).
-       - `updater_cli` runs separately from the start: its tests mostly wait, and need nothing of `ui` or `host`.
+       - `updater_cli` runs separately from the start: it needs nothing of `ui` or `host`.
   4. For each workspace invocation, exclude every testable package outside its slice.
      The separate `--pkg film` and `--pkg updater_cli` invocations can overlap the workspace's serial test execution.
 
@@ -50,10 +51,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 STAGE1_PKGS = ("ui", "host")
-# Suites with an invocation of their own: film (two workers), and updater_cli, whose tests mostly wait.
+# Suites with an invocation of their own: film (two workers), and updater_cli, which needs nothing of ui or host.
 STAGE2_PARALLEL_PKGS = ("film", "updater_cli")
 STAGE2_PRIORITY = ("lg", "view", "examples/atlas_pages_check", "lg_shots", "player")
-CORE_PKGS = ("flex", "view", "ui", "player", "lg", "halt")
+CORE_PKGS = ("flex", "view", "ui", "player", "lg", "halt", "updater_cli")
 
 # Matches all Apple-relevant and target-agnostic link sections supported by pionc manifest parser:
 # [link], [link.test], [link.macos], [link.darwin], [link.ios], [link.test.macos], [link.test.darwin],
@@ -432,7 +433,7 @@ def self_test(root: Path = ROOT) -> list[str]:
     tail = rest[len(STAGE2_PRIORITY):]
     if tail != sorted(tail):
         problems.append(f"expected alphabetical order after priority packages, got {tail!r}")
-    for req in (*CORE_PKGS, "damage/parity", "bench", "film", "host", "hostapi", "lg_shots", "updater_sys", "updater_cli", "halt"):
+    for req in (*CORE_PKGS, "damage/parity", "bench", "film", "host", "hostapi", "lg_shots"):
         if req not in all_pkgs:
             problems.append(f"expected package {req!r} missing from selection: {all_pkgs}")
     for forbidden in ("bench_gpu", "packages/damage/parity", "host_web", "lg_web"):

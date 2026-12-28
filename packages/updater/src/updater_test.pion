@@ -152,6 +152,10 @@ test "release_feed_parsing_delta_selection_and_antidowngrade" {
     check_for_update(json, 239, pinned_pubkeys=[pk1_b64]).is_err(),
     "unsigned feed rejected when pinned_pubkeys provided",
   )
+  debug_assert(
+    check_for_update(json, 239) == Err("no pinned release signing keys"),
+    "a feed nobody's key is asked of is rejected, never taken unchecked",
+  )
 }
 
 test "parse_update_state_all_phases" {

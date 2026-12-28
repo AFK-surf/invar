@@ -28,6 +28,8 @@
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "version.lib")
 
+#include "data_root.h"  // mb_install_root_of
+
 enum { MB_OUTSIDE_UPDATE = 7 };
 
 int32_t mb_host_app_version(void) {
@@ -76,8 +78,9 @@ static volatile LONG system_powering_off;
 static ULONGLONG system_powering_off_at;
 
 // Contract: every Windows app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
-// core/app initialization completes so the first healthy frame commits update health; otherwise the slot
-// launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
+// core/app initialization completes so the first healthy frame commits update health. A new build that ends before it
+// did is rolled back at once (quarantined the second time); one that runs and never says it is well is, after the
+// helper's own 300 s. No start is too slow before that: nothing here sets a limit.
 void mb_host_update_mark_ready(void) {
   InterlockedExchange(&update_app_ready, 1);
   mb_app_wake();  // (held for the window where it is not made yet: post_app)
@@ -282,7 +285,9 @@ static int update_is_bad_build(long long build) {
   return bad;
 }
 
-// Discover bundled `*-updater.exe` beside our slot executable (or in the install root two levels up).
+static int update_install_root(WCHAR *out, size_t cap, int *fixed);
+
+// Discover bundled `*-updater.exe` beside our executable (or in the install root).
 static int update_find_helper_in_dir(const WCHAR *dir, WCHAR *out, size_t cap) {
   WCHAR pat[MAX_PATH * 2];
   if (!update_fmt_path(pat, MAX_PATH * 2, L"%ls\\*-updater.exe", dir)) return 0;
@@ -313,17 +318,7 @@ static int update_find_helper(WCHAR *out, size_t cap) {
   if (!sep) return 0;
   *sep = 0;
   if (update_find_helper_in_dir(dir, out, cap)) return 1;
-  // If running inside `<install_dir>\releases\<build>\`, check `<install_dir>\`.
-  sep = wcsrchr(dir, L'\\');
-  if (sep) {
-    *sep = 0;
-    sep = wcsrchr(dir, L'\\');
-    if (sep) {
-      *sep = 0;
-      if (update_find_helper_in_dir(dir, out, cap)) return 1;
-    }
-  }
-  return 0;
+  return update_install_root(dir, MAX_PATH * 2, NULL) && update_find_helper_in_dir(dir, out, cap);
 }
 
 static DWORD WINAPI update_commit_health_thread(void *arg) {
@@ -645,25 +640,15 @@ static unsigned char *update_old_file(void *root, const char *rel, size_t *size)
   for (WCHAR *c = wrel; *c; c++)
     if (*c == L'/') *c = L'\\';
   if (!update_fmt_path(path, MAX_PATH * 2, L"%ls\\%ls", (const WCHAR *)root, wrel)) return NULL;
-  // (the program running among them: read beside its loader, whatever else holds it; if not in the slot dir
-  // `releases\<build>\`, fall back to `<install_dir>\` two levels up so root files like Uninstall are found for deltas)
+  // (the program running among them: read beside its loader, whatever else holds it; one that is not beside the program
+  // is looked for in the install root, where files like Uninstall are)
   HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
   if (f == INVALID_HANDLE_VALUE) {
-    WCHAR alt_root[MAX_PATH * 2];
-    lstrcpynW(alt_root, (const WCHAR *)root, MAX_PATH * 2);
-    WCHAR *s1 = wcsrchr(alt_root, L'\\');
-    if (s1) {
-      *s1 = 0;
-      WCHAR *s2 = wcsrchr(alt_root, L'\\');
-      if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
-        *s2 = 0;
-        if (update_fmt_path(path, MAX_PATH * 2, L"%ls\\%ls", alt_root, wrel)) {
-          f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-        }
-      }
-    }
+    WCHAR install[MAX_PATH * 2];
+    if (update_install_root(install, MAX_PATH * 2, NULL) && update_fmt_path(path, MAX_PATH * 2, L"%ls\\%ls", install, wrel))
+      f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                      FILE_FLAG_SEQUENTIAL_SCAN, NULL);
   }
   if (f == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER total;
@@ -896,41 +881,53 @@ static DWORD WINAPI update_thread(void *arg) {
   return 0;
 }
 
-// Derive the installation root (`<install_dir>`) from the running binary, stripping `\releases\<build>` when
-// running inside an immutable release slot so self-updates pass `/D=<install_dir>` and stay in custom `/D=` dirs.
-static int update_install_root(WCHAR *out, size_t cap) {
+// The installation root of the running binary (data_root.h mb_install_root_of), `fixed` (NULL: not asked) whether it has
+// the updater's fixed layout: the program is `<root>\current\<exe>`, the build before it `<root>\lkg`, the next one
+// `<root>\staged` until two renames of directories put it in place. The updater deletes what those two hold, so the name
+// `current` alone is not enough: the installer that laid the folders out says so by the file UPDATE_FIXED_MARK in <root>.
+// Without it a folder called `current` is a portable one like any other, its own root, and what lies beside it is not ours.
+#define UPDATE_FIXED_MARK L".updater-fixed-layout"
+static int update_is_fixed_root(const WCHAR *root) {
+  WCHAR mark[MAX_PATH * 2];
+  if (!update_fmt_path(mark, MAX_PATH * 2, L"%ls\\" UPDATE_FIXED_MARK, root)) return 0;
+  DWORD a = GetFileAttributesW(mark);
+  return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+}
+static int update_install_root(WCHAR *out, size_t cap, int *fixed) {
   WCHAR dir[MAX_PATH * 2];
+  int current = 0;
+  if (fixed) *fixed = 0;
   DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
   if (!n || n >= MAX_PATH * 2) return 0;
   WCHAR *leaf = wcsrchr(dir, L'\\');
   if (!leaf) return 0;
   *leaf = 0;
-  WCHAR parent[MAX_PATH * 2];
-  lstrcpynW(parent, dir, MAX_PATH * 2);
-  WCHAR *s1 = wcsrchr(parent, L'\\');
-  if (s1) {
-    *s1 = 0;
-    WCHAR *s2 = wcsrchr(parent, L'\\');
-    if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
-      *s2 = 0;
-      lstrcpynW(out, parent, (int)cap);
-      return out[0] != 0;
-    }
+  if (mb_install_root_of(dir, out, cap, &current) && (!current || update_is_fixed_root(out))) {
+    if (fixed) *fixed = current;
+    return 1;
   }
   lstrcpynW(out, dir, (int)cap);
-  size_t olen = wcslen(out);
-  while (olen > 0 && out[olen - 1] == L'\\') {
-    out[--olen] = 0;
-  }
   return out[0] != 0;
 }
 
+// The helper's command that puts the build in `archive` in this one's place: the fixed layout's directories switched, or
+// in a portable folder the files that are the app's, one by one.
+static int update_apply_command(WCHAR *cmd, size_t cap, const WCHAR *helper, const WCHAR *sdir, const WCHAR *root, int fixed,
+                                const WCHAR *exe_name, const WCHAR *archive, const char *sha256, long long build,
+                                const WCHAR *accept_path) {
+  return update_fmt_path(cmd, cap,
+                         L"\"%ls\" apply-win --state-dir \"%ls\" %ls \"%ls\" --exe-name \"%ls\" --archive \"%ls\" "
+                         L"--sha256 %hs --build %lld --prev-build %d --wait-pid %lu --reopen 1 --accept-file \"%ls\"",
+                         helper, sdir, fixed ? L"--root" : L"--install-dir", root, exe_name, archive, sha256, build,
+                         (int)mb_host_app_version(), (unsigned long)GetCurrentProcessId(), accept_path);
+}
+
 // Clean quit-time staging (called explicitly on clean WM_QUIT, NEVER from `atexit()` or during OS shutdown/logoff).
-// - For `.exe` installers: runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`) to stage the
-//   immutable slot `releases\<build>\` and register it in WAL `state.json`.
-// - For portable `.zip` archives: NEVER calls `CreateProcessW`; instead verifies SHA-256 and atomically writes
+// - For `.exe` installers: runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`), which puts the new
+//   build in the install root.
+// - For `.zip` archives: NEVER calls `CreateProcessW`; instead verifies SHA-256 and atomically writes
 //   `<state_dir>\pending-apply.json` so the next launch of the known-good app hands off to the external helper
-//   (`apply-win`) before window creation with full watchdog + auto-rollback.
+//   (`apply-win`) before window creation, with its trial and its way back.
 static int update_self_exe_name(WCHAR *out, size_t cap) {
   WCHAR self[MAX_PATH * 2];
   DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
@@ -1079,7 +1076,7 @@ static int update_prepare_helper_copy(WCHAR *out, size_t cap, WCHAR *why) {
 #define MB_WIN_UPDATER_ACCEPT_MAX_MS 60000ULL
 #endif
 
-// The name of the mutex that is `<sdir>\updater.lock` (matching updater_sys_win.c's FNV-1a).
+// The name of the mutex that is `<sdir>\updater.lock` (the updater's own name for it: pion_updater_sys_win.c's FNV-1a).
 static int update_lock_name(const WCHAR *sdir, WCHAR mname[128]) {
   WCHAR lpath_w[MAX_PATH * 2];
   if (!update_fmt_path(lpath_w, MAX_PATH * 2, L"%ls\\updater.lock", sdir)) return 0;
@@ -1281,9 +1278,9 @@ static int update_write_pending_apply(const WCHAR *archive_path, const char *sha
 
 // ---- opened while an update is being put in place ----
 
-// Longest a start waits for one. What the updater can take from its first file moved: the files themselves (renamed,
-// about a second), 20 s for the new build to say it is well (--health-timeout-ms below), up to 5 s for a file held by
-// another program as it goes back (updater_cli's rename_retry), and 4 s to spare.
+// Longest a start waits for one: the files or directories renamed (about a second, up to 5 s more for each held by
+// another program: updater_cli's rename_retry), then the new build's window. A new build still without one by then runs
+// on and is not ended for it; it is the app's one run already, and this start hands over to it as any other does.
 #ifndef UPDATE_START_WAIT_MS
 #define UPDATE_START_WAIT_MS 30000
 #endif
@@ -1426,7 +1423,8 @@ static int update_startup_check(void) {
   if (cur <= 0 || window_run() || update_scripted()) return 0;
 
   WCHAR sdir[MAX_PATH * 2], root[MAX_PATH * 2], exe_name[MAX_PATH];
-  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
+  int fixed = 0;
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2, &fixed) ||
       !update_self_exe_name(exe_name, MAX_PATH))
     return 0;
 
@@ -1484,7 +1482,7 @@ static int update_startup_check(void) {
     return 0;
   }
 
-  // 2. Deferred next-launch portable `.zip` handoff from `pending-apply.json`.
+  // 2. Deferred next-launch `.zip` handoff from `pending-apply.json`.
   if (!phase[0] || !strcmp(phase, "idle") || !strcmp(phase, "committed")) {
     WCHAR ppath[MAX_PATH * 2];
     if (!update_pending_apply_path(ppath, MAX_PATH * 2)) return 0;
@@ -1548,12 +1546,8 @@ static int update_startup_check(void) {
     }
     if (update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
                         (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) &&
-        update_fmt_path(cmd, MAX_PATH * 10,
-                        L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
-                        L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
-                        L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
-                        helper, sdir, root, use_exe, archive_w, sha, new_build, (int)cur,
-                        (unsigned long)GetCurrentProcessId(), accept_path)) {
+        update_apply_command(cmd, MAX_PATH * 10, helper, sdir, root, fixed, use_exe, archive_w, sha, new_build,
+                             accept_path)) {
       if (update_spawn_accept(helper, cmd, sdir, accept_path, why) == 1) {
         DeleteFileW(ppath);
         update_log(L"deferred next-launch apply-win accepted for build %lld; exiting", new_build);
@@ -1582,7 +1576,7 @@ static void update_quit_start(const WCHAR *file, const WCHAR *dir, const char *w
       update_log(L"skipping deferred portable update for %ls: archive missing valid newer build number", file);
       return;
     }
-    if (update_install_root(root, MAX_PATH * 2) && update_self_exe_name(exe_name, MAX_PATH) &&
+    if (update_install_root(root, MAX_PATH * 2, NULL) && update_self_exe_name(exe_name, MAX_PATH) &&
         update_write_pending_apply(file, want_sha, root, exe_name, new_build, cur, 0)) {
       update_log(L"recorded deferred next-launch portable update for build %lld (%ls)", new_build, file);
     } else {
@@ -1590,7 +1584,7 @@ static void update_quit_start(const WCHAR *file, const WCHAR *dir, const char *w
     }
     return;
   }
-  int has_root = update_install_root(root, MAX_PATH * 2);
+  int has_root = update_install_root(root, MAX_PATH * 2, NULL);
   int ok = has_root ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S \"/D=%ls\"", file, root)
                     : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S", file);
   if (!ok) {
@@ -1605,7 +1599,7 @@ static void update_quit_start(const WCHAR *file, const WCHAR *dir, const char *w
   if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    update_log(L"%ls staging immutable slot as this one quits", file);
+    update_log(L"%ls run as this one quits", file);
   }
 }
 
@@ -1762,7 +1756,7 @@ static int update_apply_checked(const update_apply_job *j) {
   return 1;
 }
 
-// Portable `.zip`: copy helper outside install dir, launch `apply-win` with preflight `--accept-file` handshake, and
+// `.zip`: copy helper outside install dir, launch `apply-win` with preflight `--accept-file` handshake, and
 // only quit the running app once the helper confirms preflight acceptance.
 static void update_apply_zip(const update_apply_job *j) {
   WCHAR root[MAX_PATH * 2], why[300] = L"";
@@ -1780,7 +1774,8 @@ static void update_apply_zip(const update_apply_job *j) {
     update_apply_failed(why);
     return;
   }
-  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
+  int fixed = 0;
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2, &fixed) ||
       !update_self_exe_name(exe_name, MAX_PATH)) {
     update_log(L"failed: update path too long");
     update_apply_failed(L"update path too long");
@@ -1793,12 +1788,8 @@ static void update_apply_zip(const update_apply_job *j) {
   }
   if (!update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
                        (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) ||
-      !update_fmt_path(cmd, MAX_PATH * 10,
-                       L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
-                       L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
-                       L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
-                       helper, sdir, root, exe_name, j->file, j->sha256, new_build, (int)cur,
-                       (unsigned long)GetCurrentProcessId(), accept_path)) {
+      !update_apply_command(cmd, MAX_PATH * 10, helper, sdir, root, fixed, exe_name, j->file, j->sha256, new_build,
+                            accept_path)) {
     update_log(L"failed: update command too long");
     update_apply_failed(L"update command too long");
     return;
@@ -1816,11 +1807,11 @@ static void update_apply_zip(const update_apply_job *j) {
   }
 }
 
-// `.exe` installer: run with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact, it stages
-// the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
+// `.exe` installer: run with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact, it waits for
+// this process to exit, puts the new build in the install root and opens it.
 static void update_apply_exe(const update_apply_job *j) {
   WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5], why[300] = L"";
-  int has_root = update_install_root(root, MAX_PATH * 2);
+  int has_root = update_install_root(root, MAX_PATH * 2, NULL);
   int ok = has_root
                ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",
                                  j->file, (unsigned long)GetCurrentProcessId(), root)

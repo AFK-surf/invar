@@ -155,7 +155,7 @@ runfs = { path = "packages/runfs" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
 diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.8", subdir = "packages/updater" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.9", subdir = "packages/updater" }
 png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.6", subdir = "packages/png" }
 jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "jpeg-v0.1.2", subdir = "packages/jpeg" }
 thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.1", subdir = "packages/thumbhash" }
@@ -166,7 +166,8 @@ dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-package
 ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.4.5", subdir = "packages/ordered_collections" }
 utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.2", subdir = "packages/utf16" }
 
-# External packages whose C code this workspace compiles and links: `crypto_accel` (through `crypto`) and `gpu`.
+# External packages whose C code this workspace compiles and links: `crypto_accel` (through `crypto`), `gpu` and
+# `updater_sys`.
 # Newer Pion releases refuse native code from any other git dependency (`E_EXTERNAL_NATIVE_DENIED`).
 [native]
-allow_deps = ["crypto_accel", "gpu"]
+allow_deps = ["crypto_accel", "gpu", "updater_sys"]

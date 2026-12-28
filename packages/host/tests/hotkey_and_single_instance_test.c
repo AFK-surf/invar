@@ -1124,22 +1124,34 @@ int main(void) {
     CHECK(!mb_data_root_inside(L"C:\\Apps\\Example-data", L"C:\\Apps\\Example\\"));
     CHECK(!mb_data_root_inside(L"D:\\Data\\Example", L"C:\\Apps\\Example\\"));
     // ... or in the one it was installed in, where it runs from an updater's slot (<root>\releases\<build>).
-    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\Example") == 0);
-    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\RELEASES\\1.2.3", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\RELEASES\\1.2.3", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"C:\\Apps\\Example") == 0);
-    CHECK(mb_install_root_of(L"C:\\Apps\\Example", out, 256) == 1 && wcscmp(out, L"C:\\Apps\\Example") == 0);
-    CHECK(mb_install_root_of(L"C:\\Apps\\releases-old\\42", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example", out, 256, NULL) == 1 && wcscmp(out, L"C:\\Apps\\Example") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\releases-old\\42", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"C:\\Apps\\releases-old\\42") == 0);
-    CHECK(mb_install_root_of(L"C:\\Apps\\myreleases\\42", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\Apps\\myreleases\\42", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"C:\\Apps\\myreleases\\42") == 0);
-    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\releases\\42", out, 10) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\releases\\42", out, 10, NULL) == 0 && out[0] == 0);
+    // ... or from the updater's fixed layout (<root>\\current), which alone is told as `fixed`.
+    int fixed = -1;
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\current", out, 256, &fixed) == 1 && fixed == 1);
+    CHECK(wcscmp(out, L"C:\\Apps\\Example") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\Current", out, 256, &fixed) == 1 && fixed == 1);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\releases\\current", out, 256, &fixed) == 1 && fixed == 1);
+    CHECK(wcscmp(out, L"C:\\Apps\\Example\\releases") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\current2", out, 256, &fixed) == 1 && fixed == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\curren", out, 256, &fixed) == 1 && fixed == 0);
+    CHECK(wcscmp(out, L"C:\\Apps\\Example\\curren") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\releases\\42", out, 256, &fixed) == 1 && fixed == 0);
+    CHECK(mb_install_root_of(L"C:\\current", out, 256, &fixed) == 0 && out[0] == 0 && fixed == 0);
     // ... none where that would be a drive's or a share's root alone (any folder of it would lie "in" it).
-    CHECK(mb_install_root_of(L"C:\\releases\\42", out, 256) == 0 && out[0] == 0);
-    CHECK(mb_install_root_of(L"\\\\server\\releases\\42", out, 256) == 0 && out[0] == 0);
-    CHECK(mb_install_root_of(L"\\\\server\\share\\releases\\42", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\server\\releases\\42", out, 256, NULL) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\server\\share\\releases\\42", out, 256, NULL) == 1);
     CHECK(wcscmp(out, L"\\\\server\\share") == 0);
-    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256) == 1);
+    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256, NULL) == 1);
     CHECK(mb_data_root_inside(L"C:\\Users\\lin\\AppData\\Local\\Example\\data", out));
     // This program's tag, as win_views.cpp's app_tag worked it out before it moved (values from that code).
     const wchar_t *paths[] = {L"C:\\Program Files\\Example\\example.exe",

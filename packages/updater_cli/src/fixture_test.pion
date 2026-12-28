@@ -1,0 +1,75 @@
+// `make-delta` of the tree `packages/host/tests/update_delta_test.c` builds has to be the delta committed for it, which that
+// test applies with the hosts' own applier (`update_delta.h`): a change on either side fails one of the two.
+
+import "updater_cli_pkg"
+import "updater_sys"
+
+// SHA-256 of `packages/host/tests/fixtures/update_delta_tree.sfdelta`.
+let FIXTURE_DELTA_SHA256 : String = "23241b174049bfad5c0afffa2ed00de1197127d2c3c09998d9c9bf241918ee24"
+
+// The bytes `update_delta_test.c`'s `lcg_bytes` makes: x = x * 1103515245 + 12345 (mod 2^32), byte (x >> 16) & 0xFF.
+fn lcg_bytes(seed : Int64, n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  let mut x = seed
+  for i in 0..<n {
+    x = (x * 1103515245L + 12345L) & 0xFFFFFFFFL
+    out[i] = ((x >> 16) & 0xFFL).to_int().to_byte()
+  }
+  out
+}
+
+fn alpha_text() -> Bytes {
+  let mut s = ""
+  for _ in 0..<40 {
+    s = s + "alpha\n"
+  }
+  s.to_bytes()
+}
+
+// An edit in place, an insert and a cut.
+fn fixture_new() -> Bytes {
+  let b = lcg_bytes(1L, 3000)
+  for i in 1000..<1016 {
+    b[i] = ((b[i].to_int() & 0xFF) ^ 0x5A).to_byte()
+  }
+  let c = lcg_bytes(2L, 1500)
+  let c_cut = Bytes::new(1200)
+  for i in 0..<1200 {
+    c_cut[i] = c[i]
+  }
+  joined([alpha_text(), b, lcg_bytes(3L, 700), c_cut])
+}
+
+fn joined(parts : Array[Bytes]) -> Bytes {
+  let mut n = 0
+  for p in parts {
+    n = n + p.length()
+  }
+  let out = Bytes::new(n)
+  let mut at = 0
+  for p in parts {
+    for i in 0..<p.length() {
+      out[at + i] = p[i]
+    }
+    at = at + p.length()
+  }
+  out
+}
+
+test "make-delta of the C fixture's tree is the committed delta"(w : World) {
+  let root = "/tmp/invar-updater-fixture-" + updater_sys::pid().to_string() + "-" + updater_sys::random_hex(4)
+  let put = fn(rel : String, data : Bytes) -> Unit {
+    debug_assert(updater_sys::write_file_atomic(root + "/" + rel, data), "wrote " + rel)
+  }
+  debug_assert(updater_sys::mkdir_p(root + "/old/lib/sub"), "made the tree")
+  put("old/a.txt", alpha_text())
+  put("old/lib/b.bin", lcg_bytes(1L, 3000))
+  put("old/lib/sub/c.dat", lcg_bytes(2L, 1500))
+  put("new.bin", fixture_new())
+  let out = root + "/tree.sfdelta"
+  let rc = updater_cli_pkg::cmd_make_delta(w, ["--old-dir", root + "/old", "--new-file", root + "/new.bin", "--out", out])
+  debug_assert(rc == 0, "make-delta exits 0")
+  let sha = updater_sys::file_sha256(out).unwrap_or("")
+  let _ = updater_sys::rm_rf(root)
+  debug_assert(sha == FIXTURE_DELTA_SHA256, "delta is the committed C fixture: " + sha)
+}

@@ -196,11 +196,16 @@ def used_packages(checkout: Path, subdirs: set) -> set | None:
 SPARSE_PACKAGES = {
     # pion-packages
     "c0d083591233b644110a32d47e8d51d6008a9580": (
-        {"flate", "jpeg", "ordered_collections", "png", "updater", "utf16", "webp"},
-        {"base64", "crypto", "crypto_accel", "mlkem768", "mlkem_core", "semver", "sha3"},
+        {"flate", "jpeg", "ordered_collections", "png", "utf16", "webp"},
+        set(),
+    ),
+    "5fbb0c19da9312bc5f6473d4d3c5a217227a2cd0": (
+        {"base64", "crypto", "flate", "updater"},
+        {"crypto_accel", "mlkem768", "mlkem_core", "semver", "sha3"},
     ),
     # pion-native
     "32746900bf6373f126624b92f2165c15ee47a1c4": ({"gpu"}, set()),
+    "c5bf12240f6700e95c8d534b04377ff769c4c647": ({"updater_cli", "updater_sys"}, set()),
 }
 
 

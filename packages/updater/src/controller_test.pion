@@ -1,0 +1,132 @@
+// `UpdateController` from the check to the restart, its worker answering at once and the host played by `Tester`.
+
+import "ui"
+import "view"
+
+let feed_at : String = "https://example.com/dl/latest.json?os=mac"
+
+fn config(feed_url~ : String = feed_at, keys~ : ImmArray[String] = ImmArray::from_array([pubkey_b64()])) -> UpdateConfig {
+  UpdateConfig::{ feed_url, current_build: 239, pinned_pubkeys: keys, kind: "desktop", channel: "", current_os: "" }
+}
+
+fn text_from(world : Array[String], text : String) -> (String) -> Result[String, String] {
+  fn(url : String) -> Result[String, String] {
+    world.push(url)
+    if text == "" { Err("offline") } else { Ok(text) }
+  }
+}
+
+fn controller(cfg : UpdateConfig, text : String, asked : Array[String]) -> (UpdateController, ui::Tester) {
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit { root.box(fn(_) { () }) |> ignore })
+  let fetch = text_from(asked, text)
+  let worker : ui::Worker[UpdateCommand, UpdateEvent] = ui::Worker::inline(fn(cmd : UpdateCommand, emit : (UpdateEvent) -> Unit) -> Unit {
+    emit(answer_update_command(cmd, fetch))
+  })
+  (UpdateController::new(worker, cfg), t)
+}
+
+fn failed(s : UpdateState) -> Bool {
+  s is UpdateState::Failed(_)
+}
+
+test "an update goes from the check to the restart by the host's words alone" {
+  let delta = "{\"from\":239,\"file\":\"deltas/239.patch\",\"sha256\":\"" + delta_sha + "\",\"size\":512}"
+  let signed = payload(
+    raw_json(raw_sha, "20971520") + ",\"deltas\":[" + delta + "],\"notes_url\":\"https://example.com/notes\"",
+  )
+  let asked : Array[String] = []
+  let (up, t) = controller(config(), signed_feed(signed, outer("")), asked)
+  assert(up.state() == UpdateState::Idle, "nothing asked")
+  assert(!up.download() && !up.restart(), "nothing to download or to restart into")
+  assert(up.check(), "asked")
+  assert(up.state() == UpdateState::Checking, "until the worker's answer is drained")
+  assert(!up.check(), "one check at a time")
+  t.frame(ms=16.0)
+  assert(asked.length() == 1 && asked[0] == feed_at, "the feed fetched once")
+  match up.state() {
+    UpdateState::Available(o) => {
+      assert(o.version == "2.4.0" && o.build == 240 && o.notes_url == "https://example.com/notes", "the release")
+      assert(o.url == "https://example.com/dl/releases/app-2.4.0.dmg", "beside the feed: \{o.url}")
+      assert(o.delta.contains("\"url\":\"https://example.com/dl/deltas/239.patch\""), "the delta too: \{o.delta}")
+      assert(o.delta.contains("\"makes_sha256\":\"\{raw_sha}\""), "and what it makes")
+    }
+    _ => assert(false, "a newer release is found")
+  }
+  // (the host takes it, and says so before `download` is back)
+  t.tells_update("{\"phase\":\"downloading\",\"percent\":-1}")
+  assert(up.download(), "downloaded")
+  assert(t.update_asked()[0].starts_with("fetch app-2.4.0.dmg true delta "), "by the host")
+  t.tells_update("{\"phase\":\"downloading\",\"percent\":40}")
+  assert(up.state() == UpdateState::Downloading(40), "how far")
+  assert(!up.check() && !up.download() && !up.restart(), "nothing else meanwhile")
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"mismatch\"}")
+  assert(up.state() == UpdateState::Failed("mismatch"), "why it failed")
+  assert(up.download(), "tried again")
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"file\":\"app-2.4.0.dmg\"}")
+  assert(up.state() is UpdateState::Ready(_) && !up.check(), "ready")
+  assert(up.restart(), "restarted")
+  let told = t.update_asked()
+  assert(told.length() == 3 && told[2] == "apply", "put in place once")
+  t.tells_update("{\"phase\":\"installing\",\"percent\":-1}")
+  assert(up.state() == UpdateState::Restarting && !up.restart(), "on its way")
+}
+
+test "a feed that is not the release's own is never offered" {
+  let good = signed_feed(payload(""), outer(""))
+  let cases : Array[(String, UpdateConfig, String)] = [
+    ("http feed", config(feed_url="http://example.com/latest.json"), good),
+    ("no host", config(feed_url="https:///latest.json"), good),
+    ("no pinned key", config(keys=ImmArray::from_array([])), good),
+    ("another key", config(keys=ImmArray::from_array(["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="])), good),
+    ("unsigned", config(), "{" + outer("") + "}"),
+    ("changed", config(), good.replace("10485760,\"signed", "10485761,\"signed")),
+    ("offline", config(), ""),
+  ]
+  for case in cases {
+    let (what, cfg, text) = case
+    let asked : Array[String] = []
+    let (up, t) = controller(cfg, text, asked)
+    up.check()
+    t.frame(ms=16.0)
+    assert(failed(up.state()), "\{what} refused")
+    assert(!up.download() && t.update_asked().length() == 0, "\{what}: nothing downloaded")
+    if what == "http feed" || what == "no host" || what == "no pinned key" {
+      assert(asked.length() == 0, "\{what}: nothing fetched")
+    }
+    assert(up.check(), "\{what}: asked again")
+  }
+}
+
+test "no newer release, and an app that does not update itself" {
+  let asked : Array[String] = []
+  let same = UpdateConfig::{ ..config(), current_build: 240 }
+  let (up, t) = controller(same, signed_feed(payload(""), outer("")), asked)
+  up.check()
+  t.frame(ms=16.0)
+  assert(up.state() == UpdateState::UpToDate, "up to date")
+  let (other, u) = controller(config(), signed_feed(payload(",\"notes_url\":\"http://example.com/n\""), outer("")), asked)
+  other.check()
+  u.frame(ms=16.0)
+  assert(other.state() is UpdateState::Available(o) && o.notes_url == "", "notes at no https address are left out")
+  assert(other.download(), "handed to the host")
+  assert(failed(other.state()), "which says nothing: it does not update itself")
+}
+
+test "another package the host has is not this offer's" {
+  let asked : Array[String] = []
+  let (up, t) = controller(config(), signed_feed(payload(""), outer("")), asked)
+  up.check()
+  t.frame(ms=16.0)
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"file\":\"app-2.3.9.dmg\"}")
+  assert(up.download(), "asked for")
+  let before = t.update_asked().length()
+  assert(up.state() is UpdateState::Available(o) && o.build == 240, "the other one's ready is not ours")
+  assert(!up.restart() && t.update_asked().length() == before, "and is not put in place for it")
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"mismatch\",\"file\":\"app-2.3.9.dmg\"}")
+  assert(up.state() is UpdateState::Available(_), "nor is why it failed")
+  assert(up.download(), "ours can be asked for again")
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"file\":\"app-2.4.0.dmg\"}")
+  assert(up.state() is UpdateState::Ready(_) && up.restart(), "ours is put in place")
+  t.tells_update("{\"phase\":\"installing\",\"percent\":-1,\"file\":\"app-2.3.9.dmg\"}")
+  assert(up.state() == UpdateState::Restarting && !up.check() && !up.download(), "the app ends, whichever goes in")
+}

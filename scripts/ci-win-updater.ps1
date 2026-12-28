@@ -1,5 +1,5 @@
 # Called after the probe build with the same Pion toolchain and cache.
-#   ci-win-updater.ps1             the updater by itself (chains A and B)
+#   ci-win-updater.ps1             the updater by itself (chains A, B and C)
 #   ci-win-updater.ps1 -App <exe> -Prepare  after that: the builds of a real app (examples/backdrop_probe) the next takes
 #   ci-win-updater.ps1 -App <exe>  after that: that app opened while it is being updated
 param([string]$App = '', [switch]$Prepare)
@@ -92,7 +92,7 @@ if ($App) {
       $old = Start-In "$env:SystemRoot\System32\ping.exe" @('-n', '60', '127.0.0.1')
       $upd = Start-In "$work\invar-updater.exe" @('apply-win', '--state-dir', $state, '--install-dir', $install, '--exe-name', 'app.exe',
         '--archive', $zip, '--sha256', $sha, '--build', "$($c.Build)", '--prev-build', '100', '--wait-pid', "$($old.Id)", '--reopen', '1',
-        '--health-timeout-ms', '10000', '--accept-file', "$dir\accept")
+        '--accept-file', "$dir\accept")
       if (-not (Wait-For 15000 { Test-Path "$dir\accept" })) { throw 'the updater did not take the update' }
       $file = if ($c.Hold -eq 'aaa') { "$install\aaa.dat" } else { (Get-ChildItem -Recurse "$state\stage" -Filter zzz.dat | Select-Object -First 1).FullName }
       $held = [IO.File]::Open($file, 'Open', 'Read', 'Read')
@@ -146,7 +146,8 @@ if ($App) {
       $j = Get-Content -Raw "$state\state.json"
       if ($j -notmatch "`"currentBuild`"\s*:\s*$($c.End)\b") { $bad.Add("not at build $($c.End)") }
       $quarantined = $j -match "`"badBuilds`"\s*:\s*\[[^\]]*$($c.Build)"
-      if ($quarantined -ne ($c.Name -eq 'rollback')) { $bad.Add("build $($c.Build) quarantined: $quarantined") }
+      # (a build that crashed once may be tried again)
+      if ($quarantined) { $bad.Add("build $($c.Build) quarantined") }
       foreach ($f in 'app.exe', 'invar-updater.exe', 'aaa.dat', 'zzz.dat') {
         if (-not (Test-Path "$install\$f")) { $bad.Add("$f is gone") }
         elseif ((Get-FileHash "$install\$f").Hash -ne (Get-FileHash "$apps\build$($c.End)\$f").Hash) { $bad.Add("$f is not build $($c.End)'s") }
@@ -329,9 +330,12 @@ Set-Content -NoNewline -Encoding utf8 "$pkg101\assets\ver.txt" "101"
 $zip101 = "$work\app-0.1.101-x64-win.zip"
 Compress-Archive -Path "$pkg101\*" -DestinationPath $zip101
 $sha101 = (Get-FileHash -Algorithm SHA256 -Path $zip101).Hash.ToLowerInvariant()
+# (the updater removes the archive of a build that was well: chain C has a copy of its own)
+$zip101c = "$work\app-0.1.101-x64-win-c.zip"
+Copy-Item $zip101 $zip101c
 $acceptA = "$stateDir\accept-a.ok"
 
-& $updaterExe apply-win --state-dir $stateDir --install-dir $installDir --exe-name app.exe --archive $zip101 --sha256 $sha101 --build 101 --prev-build 100 --reopen 1 --health-timeout-ms 10000 --accept-file $acceptA
+& $updaterExe apply-win --state-dir $stateDir --install-dir $installDir --exe-name app.exe --archive $zip101 --sha256 $sha101 --build 101 --prev-build 100 --reopen 1 --accept-file $acceptA
 if ($LASTEXITCODE -ne 0) { throw "Chain A apply-win failed ($LASTEXITCODE)" }
 if (-not (Test-Path $acceptA)) { throw "Chain A accept-file missing" }
 $stA = Get-Content -Raw "$stateDir\state.json"
@@ -352,11 +356,14 @@ $zip102 = "$work\app-0.1.102-x64-win.zip"
 Compress-Archive -Path "$pkg102\*" -DestinationPath $zip102
 $sha102 = (Get-FileHash -Algorithm SHA256 -Path $zip102).Hash.ToLowerInvariant()
 
-& $updaterExe apply-win --state-dir $stateDir --install-dir $installDir --exe-name app.exe --archive $zip102 --sha256 $sha102 --build 102 --prev-build 101 --reopen 1 --health-timeout-ms 5000
-if ($LASTEXITCODE -eq 0) { throw "Chain B apply-win unexpectedly succeeded on crashing trial" }
-$stB = Get-Content -Raw "$stateDir\state.json"
-if ($stB -notmatch '"currentBuild"\s*:\s*101' -or $stB -notmatch '"badBuilds"\s*:\s*\[102\]') {
-  throw "Chain B unexpected state.json: $stB"
+# (it is told apart from one crash by chance: quarantined only the second time)
+foreach ($bad in '', '102') {
+  & $updaterExe apply-win --state-dir $stateDir --install-dir $installDir --exe-name app.exe --archive $zip102 --sha256 $sha102 --build 102 --prev-build 101 --reopen 1
+  if ($LASTEXITCODE -eq 0) { throw "Chain B apply-win unexpectedly succeeded on crashing trial" }
+  $stB = Get-Content -Raw "$stateDir\state.json"
+  if ($stB -notmatch '"currentBuild"\s*:\s*101' -or $stB -notmatch "`"badBuilds`"\s*:\s*\[$bad\]") {
+    throw "Chain B unexpected state.json (badBuilds not [$bad]): $stB"
+  }
 }
 if (Test-Path "$installDir\crash_only.dat") { throw "Chain B new-only file not cleaned on rollback" }
 if ((Get-Content -Raw "$installDir\keep-user-note.txt") -ne "precious-user-data") { throw "Chain B user file corrupted on rollback!" }
@@ -370,5 +377,33 @@ for ($k = 0; $k -lt 40; $k++) {
 }
 if (-not $reopened) { throw "Chain B did not reopen previous known-good build 101" }
 Write-Host "WIN_UPDATER_E2E_CHAIN_B_OK (rolled back to 101, quarantined 102, reopened 101, user file preserved)"
-# Chain B expects a nonzero exit from apply-win.
+
+# Chain C: the fixed layout. The program is <root>\current\app.exe at every build, the build before it stays in \lkg; one
+# that crashes goes, and its predecessor is in \current again. No link anywhere.
+$fixedRoot = "$work\fixed"
+$fixedState = "$work\fixed_state"
+New-Item -ItemType Directory -Force -Path "$fixedRoot\current", $fixedState | Out-Null
+Copy-Item "$work\app_old.exe" "$fixedRoot\current\app.exe"
+Copy-Item $updaterExe "$fixedRoot\current\invar-updater.exe"
+Set-Content -NoNewline -Encoding utf8 "$fixedRoot\Uninstall.txt" "beside"
+New-Item -ItemType File -Force -Path "$fixedRoot\.updater-fixed-layout" | Out-Null
+function Test-Fixed([string]$when, [int]$build, [string]$current, [string]$lkg) {
+  $st = Get-Content -Raw "$fixedState\state.json"
+  if ($st -notmatch "`"currentBuild`"\s*:\s*$build\b") { throw "Chain C ($when) not at build ${build}: $st" }
+  if ((Get-FileHash "$fixedRoot\current\app.exe").Hash -ne (Get-FileHash $current).Hash) { throw "Chain C ($when): current is not $current" }
+  if ($lkg -and (Get-FileHash "$fixedRoot\lkg\app.exe").Hash -ne (Get-FileHash $lkg).Hash) { throw "Chain C ($when): lkg is not $lkg" }
+  if (Test-Path "$fixedRoot\staged") { throw "Chain C ($when): staged is left" }
+  if ((Get-Content -Raw "$fixedRoot\Uninstall.txt") -ne 'beside') { throw "Chain C ($when): a file beside the builds changed" }
+  if (-not (Test-Path -PathType Leaf "$fixedRoot\.updater-fixed-layout")) { throw "Chain C ($when): the layout's mark is gone" }
+  $links = @(Get-ChildItem -Recurse -Force $fixedRoot | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
+  if ($links.Count) { throw "Chain C ($when): links in the layout: $($links.FullName -join ', ')" }
+}
+& $updaterExe apply-win --state-dir $fixedState --root $fixedRoot --exe-name app.exe --archive $zip101c --sha256 $sha101 --build 101 --prev-build 100 --reopen 1
+if ($LASTEXITCODE -ne 0) { throw "Chain C apply-win failed ($LASTEXITCODE)" }
+Test-Fixed 'applied' 101 "$work\app_good.exe" "$work\app_old.exe"
+& $updaterExe apply-win --state-dir $fixedState --root $fixedRoot --exe-name app.exe --archive $zip102 --sha256 $sha102 --build 102 --prev-build 101 --reopen 1
+if ($LASTEXITCODE -eq 0) { throw "Chain C apply-win unexpectedly succeeded on crashing trial" }
+Test-Fixed 'rolled back' 101 "$work\app_good.exe" ''
+Write-Host "WIN_UPDATER_E2E_CHAIN_C_OK (current\ switched to 101, lkg\ kept 100, 102 rolled back)"
+# Chain C expects a nonzero exit from its last apply-win.
 exit 0

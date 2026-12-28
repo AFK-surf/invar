@@ -1,0 +1,31 @@
+// The thread behind `UpdateController`. Not on the web, whose app is whatever the page loaded.
+
+import "fetch"
+import "ui"
+
+let feed_timeout_ms : Int = 30000
+let feed_max_bytes : Int64 = 4194304L
+
+// `https://` alone, whatever it is sent on to: `fetch::minimal` takes no other.
+fn https_text(world : World, url : String) -> Result[String, String] {
+  let req = fetch::minimal("GET", url)
+  fetch::follow_redirects(req, 5)
+  fetch::use_system_proxy(req)
+  req.timeout_ms = feed_timeout_ms
+  req.max_body_bytes = feed_max_bytes
+  match fetch::set_header(req, "Cache-Control", "no-cache") {
+    Ok(_) => ()
+    Err(e) => return Err(e.to_string())
+  }
+  match fetch::send(world, req) {
+    Ok(resp) => if resp.status == 200 { Ok(fetch::text(resp)) } else { Err("the update feed answered \{resp.status}") }
+    Err(e) => Err(e.to_string())
+  }
+}
+
+/// Serves an `UpdateController`'s worker until it is closed: the whole body of its thread.
+pub fn serve_updates(world : World, ctx : ui::WorkerCtx[UpdateCommand, UpdateEvent]) -> Unit {
+  ctx.run_loop(fn(cmd : UpdateCommand, emit : (UpdateEvent) -> Unit) -> Unit {
+    emit(answer_update_command(cmd, fn(url : String) -> Result[String, String] { https_text(world, url) }))
+  })
+}

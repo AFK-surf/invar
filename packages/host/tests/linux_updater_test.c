@@ -653,8 +653,8 @@ static const char model_install[] =
     "  --promote-from \"$root/releases/$build.staging.$$\"\n"
     "cp \"$here/demo-updater\" \"$root/.demo-updater.$$\"\n"
     "mv -f \"$root/.demo-updater.$$\" \"$root/demo-updater\"\n"
-    "printf '#!/bin/sh\\nexec \"%s/demo-updater\" launch-slot --root \"%s\" --state-dir \"%s\" --exe demo-app "
-    "--health-timeout-ms 5000\\n' \"$root\" \"$root\" \"$state\" > \"$root/app/.demo-app.$$\"\n"
+    "printf '#!/bin/sh\\nexec \"%s/demo-updater\" launch-slot --root \"%s\" --state-dir \"%s\" --exe demo-app"
+    "\\n' \"$root\" \"$root\" \"$state\" > \"$root/app/.demo-app.$$\"\n"
     "chmod 755 \"$root/app/.demo-app.$$\"\n"
     "mv -f \"$root/app/.demo-app.$$\" \"$root/app/demo-app\"\n";
 

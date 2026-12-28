@@ -1,5 +1,5 @@
 // Release feed parsing, Ed25519 signature verification, anti-downgrade checks, and delta artifact selection.
-// Delegates core validation and feed/envelope verification to official `AFK-surf/pion-packages` `updater` (`updater-v0.3.4`).
+// Delegates core validation and feed/envelope verification to official `AFK-surf/pion-packages` `updater` (`updater-v0.3.9`).
 
 import "codec"
 import "hostapi"
@@ -64,6 +64,8 @@ pub struct VerifiedRelease {
   pub channel : String
   pub key_id : String
   pub expires : Int64
+  /// Where this release's notes are, "" where the signed payload names none.
+  pub notes_url : String
 }
 
 /// Return true if `s` is exactly 64 lowercase hexadecimal characters (`0-9`, `a-f`).
@@ -163,8 +165,6 @@ fn verify_signed_feed(
   pinned_pubkeys : Array[String],
   expected_kind : String,
   expected_channel : String,
-  now_unix : Int64,
-  require_expiry : Bool,
   current_os : String,
 ) -> Result[VerifiedRelease, String] {
   if pinned_pubkeys.length() == 0 {
@@ -193,12 +193,6 @@ fn verify_signed_feed(
   }
   if m.version != outer.version {
     return Err("signed release version does not match feed version")
-  }
-  if require_expiry && m.expires <= 0L {
-    return Err("signed release is missing required expires timestamp")
-  }
-  if m.expires > 0L && (now_unix <= 0L || now_unix > m.expires) {
-    return Err("signed release has expired (or no now_unix was given to check its expiry)")
   }
   if updater_pkg::is_desktop_version_revoked(m, m.version, m.build) {
     return Err("signed release is revoked")
@@ -261,15 +255,16 @@ fn verify_signed_feed(
     channel: m.channel,
     key_id: m.key_id,
     expires: m.expires,
+    notes_url: m.notes_url,
   })
 }
 
 /// Parse `feed_json` and verify its detached Ed25519 signature against `pinned_pubkeys` (base64 32-byte keys).
 /// Every field of the returned release comes from the signed payload: the signed `kind` (when `expected_kind`
-/// is set), `channel` (must equal `expected_channel`, empty included), `expires` (against `now_unix`, required
-/// when the payload has one), `revoked_builds`/`revoked_versions` and `min_os` (against `current_os`) are enforced.
-/// Production callers should pass a non-empty `expected_kind` (domain separation between products sharing keys)
-/// and, against a frozen or replayed feed, `require_expiry=true` with `now_unix`.
+/// is set), `channel` (must equal `expected_channel`, empty included), `revoked_builds`/`revoked_versions` and
+/// `min_os` (against `current_os`) are enforced. Production callers should pass a non-empty `expected_kind` (domain
+/// separation between products sharing keys). An `expires` is told, never enforced: a release that nobody signed again
+/// in time would strand every install on the build it has. `now_unix` and `require_expiry` are accepted and ignored.
 pub fn verify_release_feed(
   feed_json : String,
   pinned_pubkeys : Array[String],
@@ -289,8 +284,6 @@ pub fn verify_release_feed(
     pinned_pubkeys,
     expected_kind,
     expected_channel,
-    now_unix,
-    require_expiry,
     current_os,
   )
 }
@@ -320,8 +313,6 @@ pub fn verify_feed_signature(
     pinned_pubkeys,
     expected_kind,
     expected_channel,
-    now_unix,
-    require_expiry,
     current_os,
   ) {
     Ok(v) => {

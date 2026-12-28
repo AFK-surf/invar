@@ -5,6 +5,13 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 codec = { path = "../codec" }
+collections = { path = "../collections" }
 hostapi = { path = "../hostapi" }
+signals = { path = "../signals" }
+ui = { path = "../ui" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.8", subdir = "packages/updater" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.9", subdir = "packages/updater" }
+fetch = { std = true }
+
+[targets]
+"src/updates_native.pion" = ["native"]

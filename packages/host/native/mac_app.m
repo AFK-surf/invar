@@ -13292,7 +13292,7 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 //   (auto-clearing if shutdown is cancelled and the app becomes active again) so OS shutdown/reboot defers swaps.
 // - On quit with a ready update, `applicationWillTerminate:` records `pending-apply.json` without modifying the
 //   running bundle; the known-good app hands off to the external helper (`apply-mac --reopen 1 --accept-file ...`)
-//   on next launch before creating any window so 100% of swaps run under live watchdog + health-gate + auto-rollback.
+//   on next launch before creating any window so 100% of swaps have the helper's trial and its way back.
 // - `mb_host_update_apply` and startup handoff copy the bundled helper atomically outside `.app` into
 //   `<state_dir>/bin/updater-<build>` and wait for the helper's preflight `--accept-file` handshake before terminating
 //   the running app; any preflight rejection (unwritable target dir, quarantined build, lock busy, signature mismatch)
@@ -13305,8 +13305,9 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 // - After the app confirms core/startup readiness via `mb_host_update_mark_ready()` and the first real frame renders,
 //   `update_commit_health_once()` invokes `commit-health --bundle-path ...` to commit the active trial.
 //   Contract: every macOS app that bundles an updater helper in `Contents/Helpers/` MUST call
-//   `mb_host_update_mark_ready()` once its core/app initialization succeeds; otherwise the updater watchdog will roll
-//   back and quarantine the new build after its 20s health timeout.
+//   `mb_host_update_mark_ready()` once its core/app initialization succeeds. A new build that ends before it did is
+//   rolled back at once (quarantined the second time); one that runs and never says it is well is, after the helper's
+//   own 300 s. No start is too slow before that: nothing here sets a limit.
 
 static NSString *update_phase = @"idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
@@ -14265,7 +14266,6 @@ static BOOL update_startup_check(void) {
               @"--prev-build", [NSString stringWithFormat:@"%d", cur],
               @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
               @"--reopen", @"1",
-              @"--health-timeout-ms", @"20000",
               @"--require-signed", @"1",
               @"--accept-file", acceptPath,
             ];
@@ -15084,7 +15084,6 @@ void mb_host_update_apply(moonbit_string_t said) {
       @"--prev-build", [NSString stringWithFormat:@"%d", curBuild],
       @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
       @"--reopen", @"1",
-      @"--health-timeout-ms", @"20000",
       @"--require-signed", @"1",
       @"--accept-file", acceptPath,
     ];
