@@ -82,25 +82,6 @@ pub fn liquid_segmented_node(
     Some(b) => !b
     None => is_flat_in(parent, flat)
   }
-  let total_h = match height_by {
-    Some(f) => f
-    None => fn() { height }
-  }
-  let inner_h = fn() -> Double { dmax(0.0, total_h() - 2.0 * pad) }
-  let track_r = fn() -> Double {
-    let half = total_h() / 2.0
-    match radius {
-      Some(v) => clamp(v, 0.0, half)
-      None => half
-    }
-  }
-  // Preserve the growing capsule during lift unless a custom corner was requested.
-  let thumb_r = fn(ph : Double) -> Double {
-    match radius {
-      Some(_) => clamp(track_r() - pad, 0.0, ph / 2.0)
-      None => ph / 2.0
-    }
-  }
   // Keep the selection until labels arrive, then clamp it to the visible range.
   let resting = fn() -> Int {
     let i = selected()
@@ -132,6 +113,33 @@ pub fn liquid_segmented_node(
     shown=shown,
     in_node=in_node,
     fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
+      provide_dynamic_type_tighten(g, scale_cap_overlay)
+      let total_h = match height_by {
+        Some(f) => f
+        None =>
+        fn() {
+          let sz = match text_size {
+            Some(f) => f()
+            None => ctrl_type_seg
+          }
+          lg_scaled_height(g, height, sz, 2.0 * pad + 6.0)
+        }
+      }
+      let inner_h = fn() -> Double { dmax(0.0, total_h() - 2.0 * pad) }
+      let track_r = fn() -> Double {
+        let half = total_h() / 2.0
+        match radius {
+          Some(v) => clamp(v, 0.0, half)
+          None => half
+        }
+      }
+      // Preserve the growing capsule during lift unless a custom corner was requested.
+      let thumb_r = fn(ph : Double) -> Double {
+        match radius {
+          Some(_) => clamp(track_r() - pad, 0.0, ph / 2.0)
+          None => ph / 2.0
+        }
+      }
       // Only the gesture that raised the lens can lower it. An application can call press() at any point,
       // including from on_select, to keep the lens up until its own release().
       let press_gen = ui::ref_new(-1)
@@ -201,10 +209,11 @@ pub fn liquid_segmented_node(
                   Some(f) => f()
                   None => ctrl_type_seg
                 }
+                let eff_sz = ui::sp_at(g.words_scale(), sz)
                 let mut max_lbl = 0.0
                 let mut i = 0
                 while i < n {
-                  let w = ui::measure_text_width(ls[i], sz, weight=weight_medium).ceil()
+                  let w = ui::measure_text_width(ls[i], eff_sz, weight=weight_medium).ceil()
                   if w > max_lbl {
                     max_lbl = w
                   }

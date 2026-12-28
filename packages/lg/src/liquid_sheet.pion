@@ -702,6 +702,7 @@ pub fn liquid_action_sheet_node(
           description=message,
           loc=loc,
           fn(stack : view::View, dlg : headless::Dialog) -> Unit {
+            provide_dynamic_type_role(stack, DynamicTypeRole::Overlay)
             stack_id_ref.v = Some(stack.id())
             let has_header = fn() { title() != "" || message() != "" }
             // Start on the dialog's title and description. Focusing an action here would
@@ -811,14 +812,15 @@ pub fn liquid_action_sheet_node(
                         disabled=fn() { disabled },
                         loc=loc,
                         fn(b : view::View, btn : headless::Button) -> Unit {
+                          let item_h = fn() -> Double { lg_scaled_height(b, ovl_action_item_h, ovl_type_heading, 6.0) }
                           b
-                          .row(view::Live::Is(true))
-                          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                          .lies_along(view::Live::Is(view::Lies::Middle))
-                          .min_height(view::Live::Is(Some(ovl_action_item_h)))
-                          .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
-                          .radius(view::Live::Is(ovl_action_item_h / 2.0))
-                          .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                          .row(true)
+                          .lines_up(Some(view::Along::Middle))
+                          .lies_along(view::Lies::Middle)
+                          .min_height(fn() { Some(item_h()) })
+                          .padding((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0))
+                          .radius(fn() { item_h() / 2.0 })
+                          .alpha(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } })
                           ovl_attach_row_ground(
                             b,
                             fn() { (btn.hovered() || (!btn.disabled() && btn.open())) },
@@ -850,14 +852,15 @@ pub fn liquid_action_sheet_node(
               fn(_e) -> Unit { dlg.close() },
               loc=loc,
               fn(cancel_v : view::View, btn : headless::Button) -> Unit {
+                let cancel_h = fn() -> Double { lg_scaled_height(cancel_v, ovl_action_item_h, ovl_type_heading, 6.0) }
                 cancel_v
-                .shrink(view::Live::Is(0.0))
-                .row(view::Live::Is(true))
-                .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                .lies_along(view::Live::Is(view::Lies::Middle))
-                .height(view::Live::Is(Some(ovl_action_item_h)))
-                .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
-                .radius(view::Live::Is(ovl_action_radius))
+                .shrink(0.0)
+                .row(true)
+                .lines_up(Some(view::Along::Middle))
+                .lies_along(view::Lies::Middle)
+                .height(fn() { Some(cancel_h()) })
+                .padding((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0))
+                .radius(ovl_action_radius)
                 lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass(is_dark_in(cancel_v)) }, shadow_by=overlay_shadow_by(cancel_v))
                 lg_focus_ring_btn(cancel_v, btn)
                 let _ = cancel_v.box(fn(w : view::View) -> Unit {

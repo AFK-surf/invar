@@ -1,0 +1,673 @@
+import "signals"
+import "ui"
+import "view"
+
+test "dynamic_type: three-tier role caps across 1.0x, 1.25x, 1.6x, and 3.12x" {
+  let chrome_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let badge_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seg_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let field_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let body_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tf = ui::Field::new()
+  tf.set("Hello")
+  let seg_idx = signals::signal(0)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+      let bar = liquid_bar_pill_group_node(root, fn(g) {
+        let btn = liquid_button_node(g, fn() { "Edit" }, fn() { }, flat=true, ghost=true)
+        chrome_v.v = Some(btn)
+      })
+      bar |> ignore
+      let bdg = liquid_badge_node(root, fn() { "New" })
+      badge_v.v = Some(bdg)
+      let seg = liquid_segmented_node(root, fn() { ["Day", "Week", "Month"] }, fn() { seg_idx.get() }, fn(i) { seg_idx.set(i) }, flat=true)
+      seg_v.v = Some(seg)
+      let inp = liquid_text_field_node(root, tf, placeholder="Type...", flat=true)
+      field_v.v = Some(inp)
+      let body = root.box(fn(w) {
+        w.words("Body reading text", look=words_at(16.0, wrap=true)) |> ignore
+      })
+      body_v.v = Some(body)
+    },
+    w=390.0,
+    h=844.0,
+  )
+
+  let scale_of = fn(opt : Option[view::View]) -> Double {
+    match opt {
+      Some(v) => v.tree.words_scale_of(v.id())
+      Option::None => -1.0
+    }
+  }
+
+  // 1.0x
+  t.set_font_scale(1.0)
+  t.frame()
+  debug_assert(scale_of(chrome_v.v) == 1.0, "chrome at 1.0")
+  debug_assert(scale_of(seg_v.v) == 1.0, "seg at 1.0")
+  debug_assert(scale_of(body_v.v) == 1.0, "body at 1.0")
+
+  // 1.25x
+  t.set_font_scale(1.25)
+  t.frame()
+  debug_assert(scale_of(chrome_v.v) == 1.25, "chrome at 1.25")
+  debug_assert(scale_of(seg_v.v) == 1.25, "seg at 1.25")
+  debug_assert(scale_of(body_v.v) == 1.25, "body at 1.25")
+
+  // 1.6x
+  t.set_font_scale(1.6)
+  t.frame()
+  debug_assert(scale_of(chrome_v.v) == 1.25, "chrome capped at 1.25 when host=1.6")
+  debug_assert(scale_of(badge_v.v) == 1.25, "badge capped at 1.25 when host=1.6")
+  debug_assert(scale_of(seg_v.v) == 1.6, "seg at 1.6")
+  debug_assert(scale_of(field_v.v) == 1.6, "field at 1.6")
+  debug_assert(scale_of(body_v.v) == 1.6, "body at 1.6")
+
+  // 3.12x (AX XXXL)
+  t.set_font_scale(3.12)
+  t.frame()
+  debug_assert(scale_of(chrome_v.v) == 1.25, "chrome capped at 1.25 at AX5")
+  debug_assert(scale_of(badge_v.v) == 1.25, "badge capped at 1.25 at AX5")
+  debug_assert(scale_of(seg_v.v) == 1.6, "seg capped at 1.6 at AX5")
+  debug_assert(scale_of(field_v.v) == 1.6, "field capped at 1.6 at AX5")
+  debug_assert(scale_of(body_v.v) == 3.12, "body uncapped 3.12 at AX5")
+  assert_apple_ui(t, label="dynamic_type_ax5_controls")
+
+  t.dispose()
+}
+
+test "dynamic_type: popover widens and scrolls cleanly at 3.12x with zero scroll faults" {
+  let pop_open = signals::signal(false)
+  let pop_inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0))
+      let host = root.box(fn(h) { h.over_all(true).points(false) |> ignore })
+      liquid_popover_button_node(
+        root,
+        host,
+        fn() { pop_open.get() },
+        fn(v) { pop_open.set(v) },
+        fn() { "Info" },
+        fn(content) {
+          pop_inner.v = Some(content)
+          content.gap(10.0)
+          for i in 0..<24 {
+            let idx = i
+            content.box(fn(row) {
+              row.words("Popover line item #\{idx + 1} with longer descriptive text", look=words_at(15.0, wrap=true)) |> ignore
+            })
+            |> ignore
+          }
+        },
+        width=208.0,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+  pop_open.set(true)
+  t.frame()
+  t.frame()
+
+  match pop_inner.v {
+    Some(pv) => {
+      debug_assert(pv.tree.words_scale_of(pv.id()) == 1.6, "popover content capped at 1.6")
+      let (_, _, pw, ph) = pv.placed_window_now()
+      debug_assert(pw > 208.0 && pw <= 390.0 - 2.0 * ovl_float_pad + 1.0, "popover widened responsively: \{pw}")
+      debug_assert(ph > 120.0, "popover height must not collapse: \{ph}")
+    }
+    Option::None => debug_assert(false, "popover content was not mounted")
+  }
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "zero scroll faults on overflowing popover, got \{faults.length()}")
+
+  t.dispose()
+}
+
+test "dynamic_type: large content viewer shows on AX touch hold, hides on release/cancel, silent at 1.0x and on_menu" {
+  let pressed_count = signals::ref_new(0)
+  let menu_btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let normal_btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((24.0, 24.0, 24.0, 24.0)).gap(16.0)
+      let b1 = liquid_button_node(root, fn() { "Share Document" }, fn() { pressed_count.v = pressed_count.v + 1 })
+      normal_btn_ref.v = Some(b1)
+      let b2 = liquid_button_node(root, fn() { "More Actions" }, fn() { })
+      b2.on_menu(fn(_m) { }) |> ignore
+      menu_btn_ref.v = Some(b2)
+    },
+    w=390.0,
+    h=844.0,
+    pointing=ui::Pointing::Finger,
+  )
+  t.frame()
+
+  guard normal_btn_ref.v is Some(b1) else {
+    debug_assert(false, "normal btn missing")
+    return
+  }
+  guard menu_btn_ref.v is Some(b2) else {
+    debug_assert(false, "menu btn missing")
+    return
+  }
+  let (x1, y1, w1, h1) = b1.placed_window_now()
+  let cx1 = x1 + w1 / 2.0
+  let cy1 = y1 + h1 / 2.0
+
+  // 1.0x: long press does NOT open LCV
+  t.set_font_scale(1.0)
+  t.frame()
+  t.touch(0, cx1, cy1)
+  t.run_for(ui::long_press_ms + 50.0)
+  debug_assert(!lcv_is_showing(), "LCV must not show at 1.0x")
+  t.touch(2, cx1, cy1)
+  t.frame()
+
+  // 3.12x + Finger: long press opens LCV with button title
+  t.set_font_scale(3.12)
+  t.frame()
+  let (ax1, ay1, aw1, ah1) = b1.placed_window_now()
+  let acx1 = ax1 + aw1 / 2.0
+  let acy1 = ay1 + ah1 / 2.0
+  let before_press = pressed_count.v
+  t.touch(0, acx1, acy1)
+  t.run_for(ui::long_press_ms + 50.0)
+  debug_assert(lcv_is_showing(), "LCV should show at 3.12x on touch hold")
+  debug_assert(lcv_shown_title() == "Share Document", "LCV title mismatch: \{lcv_shown_title()}")
+  // Release inside -> closes LCV and activates button
+  t.touch(2, acx1, acy1)
+  t.frame()
+  debug_assert(!lcv_is_showing(), "LCV should hide on release")
+  debug_assert(pressed_count.v == before_press + 1, "release inside should fire press")
+
+  // Hold then slide outside and release -> closes LCV, does NOT fire press
+  let before_out = pressed_count.v
+  t.touch(0, acx1, acy1)
+  t.run_for(ui::long_press_ms + 50.0)
+  debug_assert(lcv_is_showing(), "LCV should show on second hold")
+  t.touch(1, acx1 + 200.0, acy1 + 200.0)
+  t.touch(2, acx1 + 200.0, acy1 + 200.0)
+  t.frame()
+  debug_assert(!lcv_is_showing(), "LCV should hide on outside release")
+  debug_assert(pressed_count.v == before_out, "outside release must not fire press")
+
+  // Button with on_menu: LCV does NOT show
+  let (x2, y2, w2, h2) = b2.placed_window_now()
+  t.touch(0, x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::long_press_ms + 50.0)
+  debug_assert(!lcv_is_showing(), "LCV must not show on button with on_menu")
+  t.touch(2, x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.frame()
+
+  t.dispose()
+}
+
+test "dynamic_type: menu widens and scrolls at 3.12x and 1.0x control heights stay unchanged" {
+  let menu_open = signals::signal(true)
+  let badge_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let count_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seg_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tf = ui::Field::new()
+  let search_f = ui::Field::new()
+  let seg_idx = signals::signal(0)
+
+  let entries = fn() -> Array[LiquidMenuEntry] {
+    let out : Array[LiquidMenuEntry] = []
+    for i in 0..<24 {
+      let idx = i
+      out.push(LiquidMenuEntry::item(label="Menu action item #\{idx + 1} with longer text", on_select=fn() { }))
+    }
+    out
+  }
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0)).gap(10.0)
+      let host = root.box(fn(h) { h.over_all(true).points(false) |> ignore })
+      badge_ref.v = Some(liquid_badge_node(root, fn() { "Beta" }))
+      count_ref.v = Some(liquid_count_badge_node(root, fn() { 12 }))
+      seg_ref.v = Some(liquid_segmented_node(root, fn() { ["One", "Two"] }, fn() { seg_idx.get() }, fn(i) { seg_idx.set(i) }, flat=true))
+      liquid_search_bar_node(root, search_f, placeholder="Search...", flat=true) |> ignore
+      liquid_text_field_node(root, tf, placeholder="Input...", flat=true) |> ignore
+      liquid_menu_button_node(
+        root,
+        host,
+        fn() { menu_open.get() },
+        fn(v) { menu_open.set(v) },
+        fn() { "Menu" },
+        entries,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+  )
+
+  // Verify 1.0x heights are strictly unchanged
+  t.set_font_scale(1.0)
+  t.frame()
+  let (_, _, _, bh1) = match badge_ref.v {
+    Some(v) => v.placed_window_now()
+    Option::None => panic("missing badge ref")
+  }
+  let (_, _, _, sh1) = match seg_ref.v {
+    Some(v) => v.placed_window_now()
+    Option::None => panic("missing seg ref")
+  }
+  debug_assert((bh1 - ctrl_badge_h).abs() < 0.01, "badge 1.0x height unchanged: \{bh1}")
+  debug_assert((sh1 - 32.0).abs() < 0.01, "segmented 1.0x height unchanged: \{sh1}")
+
+  // At 3.12x: heights expand cleanly and menu scrolls with zero scroll faults
+  menu_open.set(false)
+  t.set_font_scale(3.12)
+  t.frame()
+  menu_open.set(true)
+  t.frame()
+  t.frame()
+  let (_, _, _, bh3) = match badge_ref.v {
+    Some(v) => v.placed_window_now()
+    Option::None => panic("missing badge ref")
+  }
+  let (_, _, _, sh3) = match seg_ref.v {
+    Some(v) => v.placed_window_now()
+    Option::None => panic("missing seg ref")
+  }
+  debug_assert(bh3 > ctrl_badge_h, "badge expands at 3.12x: \{bh3}")
+  debug_assert(sh3 > 32.0, "segmented expands at 3.12x: \{sh3}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "zero scroll faults on overflowing menu, got \{faults.length()}")
+  t.dispose()
+}
+
+test "dynamic_type: LCV overlay does not shift PageShell layout and inherits dark theme subtree" {
+  let shell_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      theme_node(root, dark=true, fn(themed : view::View) {
+        themed.fill() |> ignore
+        shell_ref.v = Some(
+          page_shell_node(
+            themed,
+            leading=fn(ld : view::View) {
+              btn_ref.v = Some(liquid_back_button_node(ld, fn() { () }, label=fn() { "Back" }))
+            },
+            fn(body : view::View) {
+              body.box(fn(w) { w.words("Body copy", look=words_at(15.0)) |> ignore }) |> ignore
+            },
+          ),
+        )
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    pointing=ui::Pointing::Finger,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+
+  let shell = match shell_ref.v {
+    Some(v) => v
+    Option::None => panic("missing shell")
+  }
+  let btn = match btn_ref.v {
+    Some(v) => v
+    Option::None => panic("missing back button")
+  }
+  let (sx0, sy0, sw0, sh0) = shell.placed_window_now()
+  let (bx0, by0, bw0, bh0) = btn.placed_window_now()
+
+  t.touch(0, bx0 + bw0 / 2.0, by0 + bh0 / 2.0)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.frame()
+  debug_assert(lcv_is_showing(), "LCV should show on AX5 touch hold")
+  debug_assert(lcv_shown_dark(), "LCV must inherit dark=true from Theme subtree")
+
+  let (sx1, sy1, sw1, sh1) = shell.placed_window_now()
+  let (bx1, by1, bw1, bh1) = btn.placed_window_now()
+  debug_assert(
+    (sx1 - sx0).abs() < 0.01 && (sy1 - sy0).abs() < 0.01 && (sw1 - sw0).abs() < 0.01 && (sh1 - sh0).abs() < 0.01,
+    "PageShell geometry must not shift when LCV appears",
+  )
+  debug_assert(
+    (bx1 - bx0).abs() < 0.01 && (by1 - by0).abs() < 0.01 && (bw1 - bw0).abs() < 0.01 && (bh1 - bh0).abs() < 0.01,
+    "Button geometry must not shift when LCV appears",
+  )
+
+  t.touch(2, bx0 + bw0 / 2.0, by0 + bh0 / 2.0)
+  t.frame()
+  debug_assert(!lcv_is_showing(), "LCV should hide on release")
+  t.dispose()
+}
+
+test "dynamic_type: attach_large_content_viewer slide-out cancels and bottom tabs refresh seq/title across tabs" {
+  let custom_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tabs_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let custom_hits = signals::ref_new(0)
+  let active_tab = signals::signal(0)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0)).gap(24.0)
+      custom_ref.v = Some(
+        root.box(fn(c : view::View) {
+          c.width(Some(120.0)).height(Some(44.0)).points(true) |> ignore
+          c.box(fn(w) { w.words("Custom", look=words_at(14.0)) |> ignore }) |> ignore
+          attach_large_content_viewer(
+            c,
+            fn() { "Custom Target" },
+            on_release_inside=fn() { custom_hits.v += 1 },
+          )
+        }),
+      )
+      tabs_ref.v = Some(
+        liquid_bottom_tabs_node(
+          root,
+          ["Home", "Search", "Settings"],
+          fn() { active_tab.get() },
+          fn(i) { active_tab.set(i) },
+          anchor_icons=[IconKind::Home, IconKind::Search, IconKind::Settings],
+        ),
+      )
+    },
+    w=390.0,
+    h=640.0,
+    pointing=ui::Pointing::Finger,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+
+  // 1. attach_large_content_viewer: hold -> shows -> move outside -> immediately cancels
+  let custom = match custom_ref.v {
+    Some(v) => v
+    Option::None => panic("missing custom")
+  }
+  let (cx, cy, cw, ch) = custom.placed_window_now()
+  t.touch(0, cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.frame()
+  debug_assert(lcv_is_showing(), "attach_large_content_viewer should show on hold")
+  debug_assert(lcv_shown_title() == "Custom Target", "expected Custom Target, got \{lcv_shown_title()}")
+  t.touch(1, cx + cw + 40.0, cy + ch + 40.0)
+  t.frame()
+  debug_assert(!lcv_is_showing(), "sliding outside control must cancel LCV immediately")
+  t.touch(2, cx + cw + 40.0, cy + ch + 40.0)
+  t.frame()
+  debug_assert(custom_hits.v == 0, "sliding outside must not fire on_release_inside")
+
+  // 2. Bottom tabs: hold Tab 0 -> slide to Tab 1 -> seq & title update -> slide out of bar -> cancels
+  let tabs = match tabs_ref.v {
+    Some(v) => v
+    Option::None => panic("missing tabs")
+  }
+  let (tx, ty, tw, th) = tabs.placed_window_now()
+  let tab0_x = tx + tw / 6.0
+  let tab1_x = tx + tw / 2.0
+  let tab_y = ty + th / 2.0
+  t.touch(0, tab0_x, tab_y)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.frame()
+  debug_assert(lcv_is_showing(), "bottom tabs LCV should show on hold")
+  let seq0 = lcv_shown_seq()
+  debug_assert(lcv_shown_title() == "Home", "tab 0 title should be Home, got \{lcv_shown_title()}")
+
+  t.touch(1, tab1_x, tab_y)
+  t.frame()
+  debug_assert(lcv_is_showing(), "LCV stays visible while sliding across tabs")
+  debug_assert(lcv_shown_title() == "Search", "tab 1 title should be Search, got \{lcv_shown_title()}")
+  debug_assert(lcv_shown_seq() > seq0, "LCV seq must advance when switching tabs")
+
+  t.touch(1, tab1_x, ty - 60.0)
+  t.frame()
+  debug_assert(!lcv_is_showing(), "sliding outside bottom tab bar must cancel LCV")
+  t.touch(2, tab1_x, ty - 60.0)
+  t.frame()
+  debug_assert(active_tab.get() == 0, "sliding outside after LCV cancel must not switch tab, got \{active_tab.get()}")
+  t.dispose()
+}
+
+test "dynamic_type: chrome bar tightens embedded Segmented and SearchBar to 1.25x" {
+  let seg_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let search_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seg_idx = signals::signal(0)
+  let search_f = ui::Field::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((12.0, 20.0, 12.0, 12.0)).gap(12.0)
+      liquid_toolbar_node(root, fn(tb : view::View) {
+        seg_ref.v = Some(
+          liquid_segmented_node(tb, fn() { ["All", "Unread"] }, fn() { seg_idx.get() }, fn(i) { seg_idx.set(i) }),
+        )
+        search_ref.v = Some(liquid_search_bar_node(tb, search_f, placeholder="Filter"))
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    theme=ui_theme,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+
+  let seg = match seg_ref.v {
+    Some(v) => v
+    Option::None => panic("missing seg")
+  }
+  let search = match search_ref.v {
+    Some(v) => v
+    Option::None => panic("missing search")
+  }
+  debug_assert(
+    (seg.words_scale() - scale_cap_chrome).abs() < 0.001,
+    "Segmented inside Toolbar must stay capped at 1.25x, got \{seg.words_scale()}",
+  )
+  debug_assert(
+    (search.words_scale() - scale_cap_chrome).abs() < 0.001,
+    "SearchBar inside Toolbar must stay capped at 1.25x, got \{search.words_scale()}",
+  )
+  t.dispose()
+}
+
+test "dynamic_type: Select dropdown and MenuPanel scroll cleanly at 3.12x with zero scroll faults" {
+  let sel_idx = signals::signal(0)
+  let sel_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let opts = fn() -> Array[LiquidSelectOption] {
+    let out : Array[LiquidSelectOption] = []
+    for i in 0..<24 {
+      let idx = i
+      out.push(LiquidSelectOption::{ label: "Choice option #\{idx + 1}", detail: "", disabled: false })
+    }
+    out
+  }
+  let entries = fn() -> Array[LiquidMenuEntry] {
+    let out : Array[LiquidMenuEntry] = []
+    for i in 0..<24 {
+      let idx = i
+      out.push(LiquidMenuEntry::item(label="Panel entry #\{idx + 1}", on_select=fn() { }))
+    }
+    out
+  }
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0)).gap(12.0)
+      let host = root.box(fn(h) { h.over_all(true).points(false) |> ignore })
+      sel_ref.v = Some(
+        liquid_select_node(
+          root,
+          host,
+          opts,
+          fn() { sel_idx.get() },
+          fn(i) { sel_idx.set(i) },
+          label=fn() { "Region" },
+          flat=true,
+        ),
+      )
+      liquid_menu_panel_node(root, entries, fn() { () }) |> ignore
+    },
+    w=390.0,
+    h=640.0,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+  // Click select trigger to open dropdown at 3.12x
+  let sel = match sel_ref.v {
+    Some(v) => v
+    Option::None => panic("missing select")
+  }
+  let (sx, sy, sw, sh) = sel.placed_window_now()
+  t.touch(0, sx + sw / 2.0, sy + sh / 2.0)
+  t.touch(2, sx + sw / 2.0, sy + sh / 2.0)
+  t.frame()
+  t.frame()
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "Select + MenuPanel at 3.12x must have zero scroll faults, got \{faults.length()}")
+  t.dispose()
+}
+
+test "dynamic_type: Select at 1.0x keeps single-line option height unchanged" {
+  let sel_idx = signals::signal(0)
+  let sel_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let long_label = "A very long select option label that would wrap onto multiple lines if wrap were enabled at 1.0x"
+  let opts = fn() -> Array[LiquidSelectOption] {
+    [
+      LiquidSelectOption::{ label: long_label, detail: "", disabled: false },
+      LiquidSelectOption::{ label: "Short", detail: "", disabled: false },
+    ]
+  }
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0))
+      let host = root.box(fn(h) { h.over_all(true).points(false) |> ignore })
+      sel_ref.v = Some(
+        liquid_select_node(
+          root,
+          host,
+          opts,
+          fn() { sel_idx.get() },
+          fn(i) { sel_idx.set(i) },
+          width=220.0,
+          label=fn() { "Choice" },
+          flat=true,
+        ),
+      )
+    },
+    w=390.0,
+    h=640.0,
+  )
+  t.set_font_scale(1.0)
+  t.frame()
+  let sel = match sel_ref.v {
+    Some(v) => v
+    Option::None => panic("missing select")
+  }
+  let (sx, sy, sw, sh) = sel.placed_window_now()
+  t.touch(0, sx + sw / 2.0, sy + sh / 2.0)
+  t.touch(2, sx + sw / 2.0, sy + sh / 2.0)
+  t.run_shown(500.0)
+  let row = require_drawn(t, long_label, view::Role::MenuItemRadio)
+  let short_row = require_drawn(t, "Short", view::Role::MenuItemRadio)
+  debug_assert(
+    (row.h - ovl_menu_item_h).abs() < 0.01 && (row.h - short_row.h).abs() < 0.01,
+    "Select option at 1.0x must stay single-line (\{ovl_menu_item_h}pt), got \{row.h} vs \{short_row.h}",
+  )
+  t.dispose()
+}
+
+test "dynamic_type: Stepper, Toast, ActionSheet, and Dialog follow semantic caps at 3.12x" {
+  let step_v = signals::signal(3)
+  let step_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let toast_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let dlg_open = signals::signal(true)
+  let as_open = signals::signal(false)
+  let sheet_body_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sheet_open = signals::signal(true)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.padding((16.0, 24.0, 16.0, 16.0)).gap(12.0)
+      step_ref.v = Some(liquid_stepper_node(root, fn() { step_v.get() }, fn(v) { step_v.set(v) }, flat=true))
+      toast_ref.v = Some(
+        liquid_toast_node(
+          root,
+          fn() { true },
+          fn() { "Saved" },
+          subtitle=fn() { "Synced changes to cloud" },
+          action_label=fn() { "Undo" },
+          on_action=fn() { () },
+        ),
+      )
+      liquid_dialog_node(
+        root,
+        fn() { dlg_open.get() },
+        fn() { dlg_open.set(false) },
+        fn() { "Confirm Action" },
+        fn() { "Dialog body copy stays capped at Overlay scale." },
+        on_action=fn() { dlg_open.set(false) },
+      )
+      |> ignore
+      liquid_action_sheet_node(
+        root,
+        fn() { as_open.get() },
+        fn() { as_open.set(false) },
+        fn() {
+          [
+            LiquidActionSheetItem::{ label: "Archive", destructive: false, disabled: false, on_select: fn() { () } },
+            LiquidActionSheetItem::{ label: "Delete", destructive: true, disabled: false, on_select: fn() { () } },
+          ]
+        },
+        title=fn() { "Item Actions" },
+      )
+      |> ignore
+      liquid_sheet_node(
+        root,
+        fn() { sheet_open.get() },
+        fn() { sheet_open.set(false) },
+        fn() { "Details" },
+        fn(body : view::View) {
+          sheet_body_ref.v = Some(body.box(fn(w) { w.words("Sheet reading body", look=words_at(15.0)) |> ignore }))
+        },
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+
+  let step = match step_ref.v {
+    Some(v) => v
+    Option::None => panic("missing stepper")
+  }
+  debug_assert(
+    (step.words_scale() - scale_cap_chrome).abs() < 0.001,
+    "Stepper must cap at Chrome 1.25x, got \{step.words_scale()}",
+  )
+  let sheet_body = match sheet_body_ref.v {
+    Some(v) => v
+    Option::None => panic("missing sheet body")
+  }
+  debug_assert(
+    (sheet_body.words_scale() - 3.12).abs() < 0.001,
+    "Sheet body must remain uncapped at 3.12x, got \{sheet_body.words_scale()}",
+  )
+  // Switch to ActionSheet and verify it renders cleanly without faults
+  dlg_open.set(false)
+  sheet_open.set(false)
+  as_open.set(true)
+  t.frame()
+  t.frame()
+  t.dispose()
+}

@@ -1465,6 +1465,7 @@ fn Tree::context_moved(self : Tree, at : Int, gen : Int) -> Unit {
   if self.live_node_at(at, gen) is Some(_) {
     self.dir_moved(at)
     self.words_face_told(at)
+    self.words_cap_told(at)
   }
 }
 

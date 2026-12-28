@@ -1,0 +1,205 @@
+import "signals"
+
+test "words_scale_max: inheritance, nested override, explicit None reset, and words_as_said" {
+  let host_scale = signals::signal(3.12)
+  let cap_a : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let child_a : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let nested_b : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let reset_c : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let fixed_d : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let uncapped_e : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+
+  let t = Tree::new(fn(root : View) {
+    let a = root.box(fn(b) {
+      b.words_scale_max(Some(1.25))
+      child_a.v = Some(b.box(fn(_) { }))
+      let inner = b.box(fn(c) {
+        c.words_scale_max(Some(1.6))
+        nested_b.v = Some(c.box(fn(_) { }))
+        let uncapped = c.box(fn(d) {
+          d.words_scale_max(Option::None)
+          reset_c.v = Some(d.box(fn(_) { }))
+        })
+        uncapped |> ignore
+      })
+      inner |> ignore
+      fixed_d.v = Some(b.box(words_as_said=true, fn(_) { }))
+    })
+    cap_a.v = Some(a)
+    uncapped_e.v = Some(root.box(fn(_) { }))
+  })
+  t.drawn_by(words_scale=fn() { host_scale.get() })
+  t.words_again()
+
+  let va = cap_a.v.unwrap_or(t.root())
+  let vca = child_a.v.unwrap_or(t.root())
+  let vnb = nested_b.v.unwrap_or(t.root())
+  let vrc = reset_c.v.unwrap_or(t.root())
+  let vfd = fixed_d.v.unwrap_or(t.root())
+  let vue = uncapped_e.v.unwrap_or(t.root())
+
+  // At 3.12x (AX XXXL)
+  debug_assert(t.words_scale_of(va.id()) == 1.25, "cap_a at 3.12")
+  debug_assert(t.words_scale_of(vca.id()) == 1.25, "child_a inherits 1.25")
+  debug_assert(t.words_scale_of(vnb.id()) == 1.6, "nested_b overrides to 1.6")
+  debug_assert(t.words_scale_of(vrc.id()) == 3.12, "reset_c resets to full 3.12")
+  debug_assert(t.words_scale_of(vfd.id()) == 1.0, "words_as_said stays 1.0")
+  debug_assert(t.words_scale_of(vue.id()) == 3.12, "uncapped_e follows 3.12")
+
+  // At 1.0x
+  host_scale.set(1.0)
+  debug_assert(t.words_scale_of(vca.id()) == 1.0, "child_a at 1.0")
+  debug_assert(t.words_scale_of(vnb.id()) == 1.0, "nested_b at 1.0")
+  debug_assert(t.words_scale_of(vrc.id()) == 1.0, "reset_c at 1.0")
+
+  // At 1.25x
+  host_scale.set(1.25)
+  debug_assert(t.words_scale_of(vca.id()) == 1.25, "child_a at 1.25")
+  debug_assert(t.words_scale_of(vnb.id()) == 1.25, "nested_b at 1.25")
+
+  // At 1.6x
+  host_scale.set(1.6)
+  debug_assert(t.words_scale_of(vca.id()) == 1.25, "child_a clamped at 1.25 when host=1.6")
+  debug_assert(t.words_scale_of(vnb.id()) == 1.6, "nested_b at 1.6")
+  debug_assert(t.words_scale_of(vrc.id()) == 1.6, "reset_c at 1.6")
+
+  debug_assert(t.words_caps_said() == 3, "three cap nodes")
+  t.dispose()
+  debug_assert(t.words_caps_said() == 0, "caps cleared on dispose")
+  debug_assert(t.words_caps.is_empty() && t.words_cap_reads.is_empty(), "maps cleared on dispose")
+}
+
+test "words_scale_max: dynamic switching, reactive View::words_scale, portal inherit_context_from, and removal cleanup" {
+  let host_scale = signals::signal(3.12)
+  let dyn_cap : signals::Signal[Option[Double]] = signals::signal(Some(1.25))
+  let show_branch = signals::signal(true)
+  let observed = signals::ref_new(0.0)
+  let portal_observed = signals::ref_new(0.0)
+  let portal_leaf : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+
+  let t = Tree::new(fn(root : View) {
+    let anchor : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let holder = root.box(fn(h) {
+      h.words_scale_max(dyn_cap)
+      h.show(fn() { show_branch.get() }, fn(slot) {
+        let b = slot.box(fn(inner) {
+          inner.words_scale_max(Some(1.5))
+          inner.box(fn(_) { })
+        })
+        b |> ignore
+      })
+      let leaf = h.box(fn(_) { })
+      leaf.reacts(fn() { leaf.words_scale() }, fn(s) { observed.v = s })
+      anchor.v = Some(h)
+    })
+    holder |> ignore
+
+    let portal = root.box(fn(p) {
+      p.inherit_context_from(anchor.v.unwrap_or(root))
+      let pl = p.box(fn(_) { })
+      pl.reacts(fn() { pl.words_scale() }, fn(s) { portal_observed.v = s })
+      portal_leaf.v = Some(pl)
+    })
+    portal |> ignore
+  })
+  t.drawn_by(words_scale=fn() { host_scale.get() })
+  t.words_again()
+  t.frame(300.0, 200.0, now=16.0)
+
+  let pl = portal_leaf.v.unwrap_or(t.root())
+  debug_assert(observed.v == 1.25, "initial observed 1.25, got \{observed.v}")
+  debug_assert(portal_observed.v == 1.25, "portal inherits 1.25, got \{portal_observed.v}")
+  debug_assert(t.words_scale_of(pl.id()) == 1.25, "portal words_scale_of 1.25")
+  debug_assert(t.words_caps_said() == 2, "two caps while branch shown")
+
+  // Change cap dynamically to 1.6
+  dyn_cap.set(Some(1.6))
+  t.frame(300.0, 200.0, now=32.0)
+  debug_assert(observed.v == 1.6, "updated observed 1.6, got \{observed.v}")
+  debug_assert(portal_observed.v == 1.6, "portal updated to 1.6, got \{portal_observed.v}")
+
+  // Reset cap dynamically to None -> full 3.12
+  dyn_cap.set(Option::None)
+  t.frame(300.0, 200.0, now=48.0)
+  debug_assert(observed.v == 3.12, "reset observed 3.12, got \{observed.v}")
+  debug_assert(portal_observed.v == 3.12, "portal reset to 3.12, got \{portal_observed.v}")
+
+  // Invalid <= 0.0 behaves as uncapped
+  dyn_cap.set(Some(-2.0))
+  t.frame(300.0, 200.0, now=64.0)
+  debug_assert(observed.v == 3.12, "negative cap treated as uncapped")
+
+  // Hide branch: its cap node is disposed and count decrements
+  show_branch.set(false)
+  t.frame(300.0, 200.0, now=80.0)
+  debug_assert(t.words_caps_said() == 1, "one cap left after branch hidden, got \{t.words_caps_said()}")
+
+  t.dispose()
+  debug_assert(t.words_caps_said() == 0, "all caps cleared on dispose")
+}
+
+test "words_scale_max: zero redundant text remeasure or words_redone bump at 1.0x, and cut_applied updates on cap change" {
+  let host_scale = signals::signal(1.0)
+  let cap_sig : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  let moving_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let capped_box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let uncapped_box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let cut_words_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+
+  let t = Tree::new(fn(root : View) {
+    let ub = root.box(fn(b) {
+      b.row(true) |> ignore
+      let m = b.box(fn(x) {
+        x.words("Stable label", look=WordsLook::of(15.0)) |> ignore
+      })
+      moving_ref.v = Some(m)
+    })
+    uncapped_box_ref.v = Some(ub)
+    let cb = root.box(fn(b) {
+      b.row(true).words_scale_max(cap_sig) |> ignore
+      let cw = b.box(fn(x) {
+        x.words("Long single line label that truncates", look=WordsLook::of(15.0, wrap=false)).cuts(true) |> ignore
+      })
+      cut_words_ref.v = Some(cw)
+    })
+    capped_box_ref.v = Some(cb)
+  })
+  t.drawn_by(words_scale=fn() { host_scale.get() })
+  t.frame(300.0, 200.0, now=16.0)
+
+  let wr_before = t.words_redone.untracked()
+  let meas_before = t.work.measured
+
+  // Applying a 1.25x cap at 1.0x host scale does not change effective scale -> zero words_redone & zero remeasure
+  cap_sig.set(Some(1.25))
+  t.frame(300.0, 200.0, now=32.0)
+  debug_assert(t.words_redone.untracked() == wr_before, "words_redone must not bump at 1.0x")
+  debug_assert(t.work.measured == meas_before, "zero redundant text remeasures at 1.0x: \{t.work.measured} vs \{meas_before}")
+
+  // Reparenting a text node into a 1.25x capped box at 1.0x triggers zero words_told / words_redone invalidation
+  let ub = uncapped_box_ref.v.unwrap_or(t.root())
+  let cb = capped_box_ref.v.unwrap_or(t.root())
+  let mv = moving_ref.v.unwrap_or(t.root())
+  debug_assert(cb.words_scale_cap() == Some(1.25), "words_scale_cap reports 1.25")
+  debug_assert(ub.words_scale_cap() is Option::None, "uncapped words_scale_cap is None")
+  let said_before = signals::untracked(fn() { mv.words_said() })
+  let wake = ub.park(mv)
+  cb.take_in(mv)
+  wake()
+  t.frame(300.0, 200.0, now=48.0)
+  debug_assert(t.words_redone.untracked() == wr_before, "words_redone stays unchanged after reparent at 1.0x")
+  debug_assert(signals::untracked(fn() { mv.words_said() }) == said_before, "reparent at 1.0x triggers zero words_told")
+
+  // At 3.12x, changing cap from 1.25 -> 2.0 updates effective scale and cut_applied min_width
+  host_scale.set(3.12)
+  t.words_again()
+  t.frame(300.0, 200.0, now=64.0)
+  let cw = cut_words_ref.v.unwrap_or(t.root())
+  let min_at_125 = t.nodes[cw.at].flex.style.cut_least()
+  cap_sig.set(Some(2.0))
+  t.frame(300.0, 200.0, now=80.0)
+  let min_at_200 = t.nodes[cw.at].flex.style.cut_least()
+  debug_assert(min_at_200 > min_at_125, "cut_applied updated cut_least on cap change: \{min_at_125} -> \{min_at_200}")
+
+  t.dispose()
+}

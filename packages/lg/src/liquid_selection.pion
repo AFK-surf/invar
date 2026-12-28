@@ -257,18 +257,17 @@ pub fn liquid_stepper_node(
   loc~ : String = "",
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
-  let h = ctrl_stepper_h
   let pad = 2.0
-  let r_outer = h / 2.0
-  let inner_h = h - 2.0 * pad
-  let r_inner = inner_h / 2.0
-  let div_h = h * 0.54
   let step_amt = if step > 0 { step } else { 1 }
   parent.box(loc=loc, fn(root : view::View) -> Unit {
+    provide_dynamic_type_role(root, DynamicTypeRole::Chrome)
+    let eff_h = fn() -> Double { lg_scaled_height(root, ctrl_stepper_h, ctrl_type_body, 8.0) }
+    let eff_inner_h = fn() -> Double { eff_h() - 2.0 * pad }
+    let eff_div_h = fn() -> Double { eff_h() * 0.54 }
     root
-    .row(view::Live::Is(true))
-    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .gap(view::Live::Is(ctrl_stepper_gap))
+    .row(true)
+    .lines_up(Some(view::Along::Middle))
+    .gap(ctrl_stepper_gap)
     .says(group_says(label))
     if show_value {
       let _ = root.box(fn(v : view::View) -> Unit {
@@ -298,13 +297,13 @@ pub fn liquid_stepper_node(
     }
     let _ = root.box(fn(cap : view::View) -> Unit {
       cap
-      .row(view::Live::Is(true))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .height(view::Live::Is(Some(h)))
-      .shrink(view::Live::Is(0.0))
-      .padding(view::Live::Is((pad, pad, pad, pad)))
-      .radius(view::Live::Is(r_outer))
-      .alpha(view::Live::By(fn() { if disabled() { ctrl_disabled_alpha } else { 1.0 } }))
+      .row(true)
+      .lines_up(Some(view::Along::Middle))
+      .height(fn() { Some(eff_h()) })
+      .shrink(0.0)
+      .padding((pad, pad, pad, pad))
+      .radius(fn() { eff_h() / 2.0 })
+      .alpha(fn() { if disabled() { ctrl_disabled_alpha } else { 1.0 } })
       // Content Layer / glass overlay (`is_flat`): solid tactile capsule; floating: Liquid Glass.
       if is_flat {
         let _ = cap
@@ -331,30 +330,33 @@ pub fn liquid_stepper_node(
           // `ctrl_stepper_btn_w` (38pt) naturally meets the 36pt desktop width room with zero horizontal
           // negative margin, eliminating any center-line overlap between `-` and `+`. Only vertical hit
           // room expands (`out_y = 4pt` around `inner_h = 28pt` with a pointer, 8pt under a finger).
-          let hit_h = dmax(inner_h, ctrl_hit_least())
-          let out_y = (hit_h - inner_h) / 2.0
+          let eff_hit_h = fn() -> Double { dmax(eff_inner_h(), ctrl_hit_least()) }
+          let eff_out_y = fn() -> Double { (eff_hit_h() - eff_inner_h()) / 2.0 }
           b
-          .width(view::Live::Is(Some(ctrl_stepper_btn_w)))
-          .height(view::Live::Is(Some(hit_h)))
-          .margin(view::Live::Is((0.0, -out_y, 0.0, -out_y)))
-          .shrink(view::Live::Is(0.0))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .lies_along(view::Live::Is(view::Lies::Middle))
-          .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_way.shown(b), 0.0, 1.0) }))
-          .alpha(view::Live::By(fn() { if btn.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
+          .width(Some(ctrl_stepper_btn_w))
+          .height(fn() { Some(eff_hit_h()) })
+          .margin(fn() {
+            let oy = eff_out_y()
+            (0.0, -oy, 0.0, -oy)
+          })
+          .shrink(0.0)
+          .lines_up(Some(view::Along::Middle))
+          .lies_along(view::Lies::Middle)
+          .scale(fn() { 1.0 - 0.08 * clamp(press_way.shown(b), 0.0, 1.0) })
+          .alpha(fn() { if btn.disabled() { ctrl_disabled_alpha } else { 1.0 } })
           let _ = b.box(fn(face : view::View) -> Unit {
             face
-            .width(view::Live::Is(Some(ctrl_stepper_btn_w)))
-            .height(view::Live::Is(Some(inner_h)))
-            .shrink(view::Live::Is(0.0))
-            .radius(view::Live::Is(r_inner))
-            .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .lies_along(view::Live::Is(view::Lies::Middle))
+            .width(Some(ctrl_stepper_btn_w))
+            .height(fn() { Some(eff_inner_h()) })
+            .shrink(0.0)
+            .radius(fn() { eff_inner_h() / 2.0 })
+            .lines_up(Some(view::Along::Middle))
+            .lies_along(view::Lies::Middle)
             face.box(fn(hov : view::View) -> Unit {
               let _ = hov
-              .over(view::Live::Is(true))
-              .points(view::Live::Is(false))
-              .radius(view::Live::Is(r_inner))
+              .over(true)
+              .points(false)
+              .radius(fn() { eff_inner_h() / 2.0 })
               .ground(view::Live::By(fn() {
                 let d = is_dark_in(hov)
                 let h_v = hover_t()
@@ -396,11 +398,11 @@ pub fn liquid_stepper_node(
       )
       cap.box(fn(div : view::View) -> Unit {
         let _ = div
-        .width(view::Live::Is(Some(hairline_w)))
-        .height(view::Live::Is(Some(div_h)))
-        .shrink(view::Live::Is(0.0))
-        .margin(view::Live::Is((ctrl_group_item_gap, 0.0, ctrl_group_item_gap, 0.0)))
-        .ground(view::Live::By(fn() { ctrl_divider_ink(is_dark_in(div)) }))
+        .width(Some(hairline_w))
+        .height(fn() { Some(eff_div_h()) })
+        .shrink(0.0)
+        .margin((ctrl_group_item_gap, 0.0, ctrl_group_item_gap, 0.0))
+        .ground(fn() { ctrl_divider_ink(is_dark_in(div)) })
       })
       make_btn(
         fn() { "Increase " + label() },
@@ -468,6 +470,7 @@ pub fn liquid_chip_node(
   match on_remove {
     None => {
       let build_chip = fn(c : view::View, is_disabled : () -> Bool, is_hovered : () -> Bool, is_pressed : () -> Bool, is_focus : () -> Bool) -> Unit {
+        provide_dynamic_type_role(c, DynamicTypeRole::Chrome)
         let hover_t = motion::hover_fade(c, fn() { !is_disabled() && is_hovered() })
         let press_t = motion::hover_fade(c, fn() { !is_disabled() && is_pressed() }, duration_ms=motion::pointer_tap_ms)
         let press_way = motion::NodeWay::new(0.0)
@@ -480,14 +483,19 @@ pub fn liquid_chip_node(
         })
         // The press target is `ctrl_hit_least()` tall (36pt with a pointer, 44pt under a finger) and lays out at the
         // chip's own height (negative vertical margins); the capsule is the face inside it.
-        let hit_h = ctrl_hit_least()
-        let hit_out = (hit_h - ctrl_chip_h) / 2.0
+        let chip_h = fn() -> Double { lg_scaled_height(c, ctrl_chip_h, ctrl_type_chip, 8.0) }
+        let chip_r = fn() -> Double { chip_h() / 2.0 }
+        let hit_h = fn() -> Double { dmax(chip_h(), ctrl_hit_least()) }
+        let hit_out = fn() -> Double { (hit_h() - chip_h()) / 2.0 }
         c
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .min_width(view::Live::Is(Some(ctrl_chip_min_w)))
-        .height(view::Live::Is(Some(hit_h)))
-        .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
+        .height(view::Live::By(fn() { Some(hit_h()) }))
+        .margin(view::Live::By(fn() {
+          let ho = hit_out()
+          (0.0, -ho, 0.0, -ho)
+        }))
         .shrink(view::Live::Is(0.0))
         .scale(view::Live::By(fn() {
           let p = clamp(press_way.shown(c), 0.0, 1.0)
@@ -501,11 +509,11 @@ pub fn liquid_chip_node(
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
           .min_width(view::Live::Is(Some(ctrl_chip_min_w)))
-          .height(view::Live::Is(Some(ctrl_chip_h)))
+          .height(view::Live::By(fn() { Some(chip_h()) }))
           .shrink(view::Live::Is(0.0))
           .padding(view::Live::Is((ctrl_chip_px, 0.0, ctrl_chip_px, 0.0)))
           .gap(view::Live::Is(ctrl_chip_gap))
-          .radius(view::Live::Is(ctrl_chip_r))
+          .radius(view::Live::By(chip_r))
           // Content Layer / glass overlay (`is_flat`): solid Apple control; floating: Liquid Glass.
           if is_flat {
             let _ = face
@@ -521,7 +529,7 @@ pub fn liquid_chip_node(
             let _ = hov
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
-            .radius(view::Live::Is(ctrl_chip_r))
+            .radius(view::Live::By(chip_r))
             .ground(view::Live::By(fn() {
               let d = is_dark_in(hov)
               let h_v = hover_t()
@@ -554,6 +562,9 @@ pub fn liquid_chip_node(
       let rm_hit_h = ctrl_hit_least()
       let rm_hit_out_y = (rm_hit_h - ctrl_chip_rm_size) / 2.0
       parent.box(loc=loc, fn(cap : view::View) -> Unit {
+        provide_dynamic_type_role(cap, DynamicTypeRole::Chrome)
+        let cap_h = fn() -> Double { lg_scaled_height(cap, ctrl_chip_h, ctrl_type_chip, 8.0) }
+        let cap_r = fn() -> Double { cap_h() / 2.0 }
         let sel_way = motion::NodeWay::new(if signals::untracked(selected) { 1.0 } else { 0.0 })
         cap.reacts(at_start=false, selected, fn(on : Bool) -> Unit {
           sel_way.go(cap, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
@@ -561,11 +572,11 @@ pub fn liquid_chip_node(
         cap
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .height(view::Live::Is(Some(ctrl_chip_h)))
+        .height(view::Live::By(fn() { Some(cap_h()) }))
         .shrink(view::Live::Is(0.0))
         .padding(view::Live::Is((ctrl_chip_pad_rm, ctrl_chip_pad_rm, ctrl_chip_pad_rm, ctrl_chip_pad_rm)))
         .gap(view::Live::Is(ctrl_group_item_gap))
-        .radius(view::Live::Is(ctrl_chip_r))
+        .radius(view::Live::By(cap_r))
         .alpha(view::Live::By(fn() { if disabled() { ctrl_disabled_alpha } else { 1.0 } }))
         if is_flat {
           let _ = cap
@@ -690,15 +701,17 @@ pub fn liquid_badge_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
+    provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+    let badge_h = fn() -> Double { lg_fit_height(b, ctrl_badge_h, ctrl_type_badge, 2.0) }
     b
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .height(view::Live::Is(Some(ctrl_badge_h)))
+    .height(view::Live::By(fn() { Some(badge_h()) }))
     .shrink(view::Live::Is(0.0))
     .padding(view::Live::Is((ctrl_badge_px, 0.0, ctrl_badge_px, 0.0)))
     .gap(view::Live::Is(ctrl_badge_gap))
-    .radius(view::Live::Is(ctrl_badge_r))
+    .radius(view::Live::By(fn() { badge_h() / 2.0 }))
     .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(b)).0 }))
     .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=label())) }))
@@ -743,6 +756,8 @@ pub fn liquid_count_badge_node(
     host.show(
       fn() { count() > 0 },
       fn(b : view::View) -> Unit {
+        provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+        let count_h = fn() -> Double { lg_fit_height(b, ctrl_count_h, ctrl_type_count, 2.0) }
         let prev_c = signals::ref_new(signals::untracked(count))
         let pop_way = motion::NodeWay::new(0.0)
         b.reacts(at_start=false, count, fn(c : Int) -> Unit {
@@ -756,11 +771,11 @@ pub fn liquid_count_badge_node(
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .min_width(view::Live::Is(Some(ctrl_count_h)))
-        .height(view::Live::Is(Some(ctrl_count_h)))
+        .min_width(view::Live::By(fn() { Some(count_h()) }))
+        .height(view::Live::By(fn() { Some(count_h()) }))
         .shrink(view::Live::Is(0.0))
         .padding(view::Live::Is((ctrl_count_px, 0.0, ctrl_count_px, 0.0)))
-        .radius(view::Live::Is(ctrl_count_r))
+        .radius(view::Live::By(fn() { count_h() / 2.0 }))
         .ground(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).1 }))
         .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
         .scale(view::Live::By(fn() { 1.0 + clamp(pop_way.shown(b), -0.04, 0.14) }))

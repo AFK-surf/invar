@@ -1152,9 +1152,10 @@ fn ovl_draw_static_menu_entries(
   parent_sub : Option[headless::Submenu],
   ancestors : Array[view::View],
   loc : String,
+  pad_v~ : Bool = true,
 ) -> Unit {
   content_box
-  .padding((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad))
+  .padding(if pad_v { (ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad) } else { (ovl_menu_pad, 0.0, ovl_menu_pad, 0.0) })
   .gap(ovl_menu_item_gap_y)
   let cleaned = fn() -> Array[LiquidMenuEntry] { ovl_clean_menu_entries(entries()) }
   let has_lead = fn() -> Bool { ovl_menu_has_lead(cleaned()) }
@@ -1560,21 +1561,46 @@ pub fn liquid_menu_node(
     leave=ovl_morph_leave_ms,
     loc=loc,
     fn(v : view::View, opener : Option[view::View]) -> Unit {
+      provide_dynamic_type_role(v, DynamicTypeRole::Overlay)
       let live = fn() -> Bool { !v.leaving() }
       let has_submenu = ovl_menu_has_submenu(signals::untracked(entries))
       let draw_menu_items = fn(content_box : view::View, menu : headless::Menu, panel_anchor : view::View) -> Unit {
-        ovl_draw_static_menu_entries(
-          content_box,
-          menu,
-          panel_anchor,
-          v,
-          entries,
-          fn() { set_open_tx(false) },
-          state,
-          None,
-          [panel_anchor],
-          loc,
-        )
+        if signals::untracked(fn() { v.words_scale() }) > 1.0001 {
+          content_box.padding((0.0, ovl_menu_pad, 0.0, ovl_menu_pad)) |> ignore
+          lg_overlay_scroll_wrap(
+            content_box,
+            fn(inner : view::View) -> Unit {
+              ovl_draw_static_menu_entries(
+                inner,
+                menu,
+                panel_anchor,
+                v,
+                entries,
+                fn() { set_open_tx(false) },
+                state,
+                None,
+                [panel_anchor],
+                loc,
+                pad_v=false,
+              )
+            },
+            pad_v=ovl_menu_pad,
+            anchor?=opener,
+          )
+        } else {
+          ovl_draw_static_menu_entries(
+            content_box,
+            menu,
+            panel_anchor,
+            v,
+            entries,
+            fn() { set_open_tx(false) },
+            state,
+            None,
+            [panel_anchor],
+            loc,
+          )
+        }
       }
       let mut handled_by_pill = false
       match opener {
@@ -1609,7 +1635,9 @@ pub fn liquid_menu_node(
                       headless::menu(
                         content_box,
                         fn(panel : view::View, menu : headless::Menu) -> Unit {
-                          panel.min_width(Some(min_width)).max_width(Some(dmax(min_width, max_width)))
+                          panel
+                          .min_width(fn() { Some(lg_overlay_width(panel, min_width)) })
+                          .max_width(fn() { Some(lg_overlay_width(panel, dmax(min_width, max_width))) })
                           ovl_bind_menu_panel_state(panel, state)
                           draw_menu_items(panel, menu, panel)
                         },
@@ -1626,6 +1654,7 @@ pub fn liquid_menu_node(
                       )
                       |> ignore
                     },
+                    scrollable=false,
                     loc=loc,
                   )
                 }
@@ -1643,7 +1672,9 @@ pub fn liquid_menu_node(
         headless::menu(
           v,
           fn(panel : view::View, menu : headless::Menu) -> Unit {
-            panel.min_width(Some(min_width)).max_width(Some(dmax(min_width, max_width)))
+            panel
+            .min_width(fn() { Some(lg_overlay_width(panel, min_width)) })
+            .max_width(fn() { Some(lg_overlay_width(panel, dmax(min_width, max_width))) })
             ovl_bind_menu_panel_state(panel, state)
             ovl_attach_liquid_morph(v, panel, side, along, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
               draw_menu_items(content_box, menu, panel)
@@ -2142,10 +2173,11 @@ pub fn liquid_menu_panel_node(
   headless::menu(
     parent,
     fn(panel : view::View, menu : headless::Menu) -> Unit {
+      provide_dynamic_type_role(panel, DynamicTypeRole::Overlay)
       ovl_bind_menu_panel_state(panel, state)
       panel
-      .min_width(Some(min_width))
-      .max_width(Some(dmax(min_width, max_width)))
+      .min_width(fn() { Some(lg_overlay_width(panel, min_width)) })
+      .max_width(fn() { Some(lg_overlay_width(panel, dmax(min_width, max_width))) })
       .padding((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad))
       .gap(ovl_menu_item_gap_y)
       .radius(ovl_menu_radius)
@@ -2164,19 +2196,42 @@ pub fn liquid_menu_panel_node(
         },
         at_once=true,
       )
-      ovl_draw_dynamic_menu_entries(
-        panel,
-        panel,
-        menu,
-        sub_host,
-        entries,
-        on_close,
-        highlighted,
-        state,
-        None,
-        [panel],
-        loc,
-      )
+      if signals::untracked(fn() { panel.words_scale() }) > 1.0001 {
+        lg_overlay_scroll_wrap(
+          panel,
+          fn(inner : view::View) -> Unit {
+            inner.gap(ovl_menu_item_gap_y) |> ignore
+            ovl_draw_dynamic_menu_entries(
+              inner,
+              panel,
+              menu,
+              sub_host,
+              entries,
+              on_close,
+              highlighted,
+              state,
+              None,
+              [panel],
+              loc,
+            )
+          },
+          pad_v=ovl_menu_pad,
+        )
+      } else {
+        ovl_draw_dynamic_menu_entries(
+          panel,
+          panel,
+          menu,
+          sub_host,
+          entries,
+          on_close,
+          highlighted,
+          state,
+          None,
+          [panel],
+          loc,
+        )
+      }
     },
     label=menu_label,
     on_close=on_close,
@@ -2217,7 +2272,6 @@ pub fn liquid_menu_button_node(
   modal~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
-  let r = height / 2.0
   let label_sz = if height <= 32.0 { 13.0 } else { ovl_type_body }
   let is_circle = match icon {
     Some(_) => !show_label
@@ -2299,6 +2353,14 @@ pub fn liquid_menu_button_node(
   let morph_choice = vertical && !flat && show_label && chevron && icon is None && parent.lent(liquid_pill_trigger_lent) is None
   let press_way = motion::NodeWay::new(0.0)
   let trigger_look = fn(t : view::View, disc : headless::Disclosure) -> Unit {
+    provide_dynamic_type_role(t, DynamicTypeRole::Chrome)
+    let eff_h = fn() -> Double {
+      if is_circle {
+        height
+      } else {
+        lg_scaled_height(t, height, label_sz, 8.0)
+      }
+    }
     t.reacts(at_start=false, fn() { !disc.disabled() && disc.pressed() }, fn(on : Bool) -> Unit {
       press_way.go(t, if on { 1.0 } else { 0.0 }, if flat { motion::backdrop_press_spring } else { motion::snappy_damped })
     })
@@ -2306,9 +2368,9 @@ pub fn liquid_menu_button_node(
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .height(view::Live::Is(Some(height)))
+    .height(view::Live::By(fn() { Some(eff_h()) }))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(r))
+    .radius(view::Live::By(fn() { eff_h() / 2.0 }))
     .alpha(view::Live::By(fn() { if disc.disabled() { ovl_disabled_alpha } else { 1.0 } }))
     .scale(
       view::Live::By(fn() {
@@ -2509,8 +2571,6 @@ pub fn liquid_select_node(
       .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, ovl_muted_ink(is_dark_in(chev))) }))
     })
   }
-  let hit_h = dmax(ovl_select_h, ctrl_hit_least())
-  let hit_out = (hit_h - ovl_select_h) / 2.0
   let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let trigger = pop.trigger(
     parent,
@@ -2522,6 +2582,10 @@ pub fn liquid_select_node(
     disabled=disabled,
     loc=loc,
     fn(t : view::View, disc : headless::Disclosure) -> Unit {
+      provide_dynamic_type_tighten(t, scale_cap_overlay)
+      let eff_h = fn() -> Double { lg_scaled_height(t, ovl_select_h, ovl_type_body, 10.0) }
+      let eff_hit_h = fn() -> Double { dmax(eff_h(), ctrl_hit_least()) }
+      let eff_hit_out = fn() -> Double { (eff_hit_h() - eff_h()) / 2.0 }
       let press_way = motion::NodeWay::new(0.0)
       t.reacts(at_start=false, fn() { !disc.disabled() && disc.pressed() }, fn(on : Bool) -> Unit {
         press_way.go(t, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
@@ -2533,8 +2597,11 @@ pub fn liquid_select_node(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .height(view::Live::Is(Some(hit_h)))
-      .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
+      .height(view::Live::By(fn() { Some(eff_hit_h()) }))
+      .margin(view::Live::By(fn() {
+        let ho = eff_hit_out()
+        (0.0, -ho, 0.0, -ho)
+      }))
       if width > 0.0 {
         let _ = t.width(view::Live::Is(Some(width))).shrink(view::Live::Is(0.0))
       } else {
@@ -2546,8 +2613,8 @@ pub fn liquid_select_node(
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .grow(view::Live::Is(1.0))
-        .height(view::Live::Is(Some(ovl_select_h)))
-        .radius(view::Live::Is(ovl_select_radius))
+        .height(view::Live::By(fn() { Some(eff_h()) }))
+        .radius(view::Live::By(fn() { eff_h() / 2.0 }))
         .scale(view::Live::By(fn() { 1.0 - 0.02 * clamp(press_way.shown(pill), 0.0, 1.0) }))
         if is_flat {
           let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && (disc.hovered() || disc.open()) })
@@ -2596,6 +2663,7 @@ pub fn liquid_select_node(
     leave=ovl_morph_leave_ms,
     loc=loc,
     fn(v : view::View, opener : Option[view::View]) -> Unit {
+      provide_dynamic_type_role(v, DynamicTypeRole::Overlay)
       let live = fn() -> Bool { !v.leaving() }
       match opener {
         Some(_) => {
@@ -2619,78 +2687,100 @@ pub fn liquid_select_node(
           panel
           .min_width(view::Live::By(fn() {
             let aw = handoff.anchor_size_now().0
-            Some(if aw > 40.0 { aw } else if width > 0.0 { width } else { 220.0 })
+            let base = if aw > 40.0 { aw } else if width > 0.0 { width } else { 220.0 }
+            Some(lg_overlay_width(panel, base))
           }))
           .max_width(view::Live::By(fn() {
             let aw = handoff.anchor_size_now().0
             let pw = if aw > 40.0 { aw } else if width > 0.0 { width } else { 220.0 }
-            Some(dmax(pw, ovl_menu_max_w))
+            Some(lg_overlay_width(panel, dmax(pw, ovl_menu_max_w)))
           }))
           let _ = ovl_attach_liquid_morph(v, panel, view::Side::Bottom, view::Along::Start, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
-            content_box
-            .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
-            .gap(view::Live::Is(ovl_menu_item_gap_y))
-            let opts = options()
-            let mut idx = 0
-            while idx < opts.length() {
-              let opt_idx = idx
-              let opt_val = opts[idx]
-              menu.radio_item(
-                content_box,
-                fn() { opt_val.label },
-                fn() { selected() == opt_idx },
-                fn(_e) -> Unit {
-                  if !opt_val.disabled {
-                    on_select(opt_idx)
-                    set_open_tx(false)
-                  }
-                },
-                disabled=fn() { opt_val.disabled },
-                loc=loc,
-                fn(r : view::View, item : headless::MenuItem) -> Unit {
-                  r
-                  .row(view::Live::Is(true))
-                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  .min_height(view::Live::Is(Some(ovl_menu_item_h)))
-                  .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
-                  .gap(view::Live::Is(ovl_menu_item_gap))
-                  .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                  .alpha(menu_item_alpha(item))
-                  ovl_attach_row_ground(
-                    r,
-                    menu_item_hovered(item),
-                    menu_item_pressed(item),
-                    selected=fn() { item.checked() },
-                    disabled=menu_item_disabled(item),
-                  )
-                  menu_item_focus_ring(r, item)
-                  r.box(fn(col : view::View) -> Unit {
-                    col
-                    .width(view::Live::Is(Some(ovl_menu_check_w)))
-                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                    .lies_along(view::Live::Is(view::Lies::Middle))
-                    col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
-                      let _ = chk
-                      .width(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, ovl_accent_ink(is_dark_in(chk))) }))
-                    })
-                  })
-                  let _ = r.box(fn(col : view::View) -> Unit {
-                    col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
-                    col.box(fn(w : view::View) -> Unit {
-                      let _ = w.words(view::Live::Is(opt_val.label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
-                    })
-                    if opt_val.detail != "" {
-                      let _ = col.box(fn(d : view::View) -> Unit {
-                        let _ = d.words(view::Live::Is(opt_val.detail), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(d)) }))
-                      })
+            let draw_select_options = fn(host_box : view::View, wrap : Bool) -> Unit {
+              let opts = options()
+              let mut idx = 0
+              while idx < opts.length() {
+                let opt_idx = idx
+                let opt_val = opts[idx]
+                menu.radio_item(
+                  host_box,
+                  fn() { opt_val.label },
+                  fn() { selected() == opt_idx },
+                  fn(_e) -> Unit {
+                    if !opt_val.disabled {
+                      on_select(opt_idx)
+                      set_open_tx(false)
                     }
-                  })
+                  },
+                  disabled=fn() { opt_val.disabled },
+                  loc=loc,
+                  fn(r : view::View, item : headless::MenuItem) -> Unit {
+                    r
+                    .row(true)
+                    .lines_up(Some(view::Along::Middle))
+                    .min_height(Some(ovl_menu_item_h))
+                    .padding((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py))
+                    .gap(ovl_menu_item_gap)
+                    .radius(ovl_menu_item_h / 2.0)
+                    .alpha(menu_item_alpha(item))
+                    ovl_attach_row_ground(
+                      r,
+                      menu_item_hovered(item),
+                      menu_item_pressed(item),
+                      selected=fn() { item.checked() },
+                      disabled=menu_item_disabled(item),
+                    )
+                    menu_item_focus_ring(r, item)
+                    r.box(fn(col : view::View) -> Unit {
+                      col
+                      .width(Some(ovl_menu_check_w))
+                      .height(Some(ovl_menu_icon_size))
+                      .lines_up(Some(view::Along::Middle))
+                      .lies_along(view::Lies::Middle)
+                      col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
+                        let _ = chk
+                        .width(Some(ovl_menu_icon_size))
+                        .height(Some(ovl_menu_icon_size))
+                        .shapes(fn() { ovl_check_shapes(ovl_menu_icon_size, ovl_accent_ink(is_dark_in(chk))) })
+                      })
+                    })
+                    let _ = r.box(fn(col : view::View) -> Unit {
+                      col.grow(1.0).gap(ovl_text_gap)
+                      col.box(fn(w : view::View) -> Unit {
+                        let _ = w.words(opt_val.label, look=words_at(ovl_type_body, wrap=wrap)).ink(fn() { colors_in(w).content })
+                      })
+                      if opt_val.detail != "" {
+                        let _ = col.box(fn(d : view::View) -> Unit {
+                          let _ = d.words(opt_val.detail, look=words_at(ovl_type_meta, wrap=wrap)).ink(fn() { ovl_muted_ink(is_dark_in(d)) })
+                        })
+                      }
+                    })
+                  },
+                )
+                |> ignore
+                idx += 1
+              }
+            }
+            if signals::untracked(fn() { v.words_scale() }) > 1.0001 {
+              content_box.padding((0.0, ovl_menu_pad, 0.0, ovl_menu_pad)) |> ignore
+              lg_overlay_scroll_wrap(
+                content_box,
+                fn(inner : view::View) -> Unit {
+                  inner
+                  .padding((ovl_menu_pad, 0.0, ovl_menu_pad, 0.0))
+                  .gap(ovl_menu_item_gap_y)
+                  |> ignore
+                  draw_select_options(inner, true)
                 },
+                pad_v=ovl_menu_pad,
+                anchor=handoff_anchor,
               )
-              idx += 1
+            } else {
+              content_box
+              .padding((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad))
+              .gap(ovl_menu_item_gap_y)
+              |> ignore
+              draw_select_options(content_box, false)
             }
           })
         },

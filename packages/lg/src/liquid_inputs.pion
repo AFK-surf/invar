@@ -95,6 +95,7 @@ pub fn liquid_text_field_node(
   let tf = headless::TextField::new(label, description=description, error=error, invalid=invalid, disabled=disabled, read_only=read_only)
   let prev_text = ui::ref_new(signals::untracked(fn() { field.text() }))
   parent.box(loc=loc, fn(col : view::View) -> Unit {
+    provide_dynamic_type_tighten(col, scale_cap_overlay)
     col.gap(view::Live::Is(ctrl_field_gap))
     col.reacts(at_start=false, fn() { field.text() }, fn(s : String) -> Unit {
       if !signals::untracked(read_only) {
@@ -118,6 +119,12 @@ pub fn liquid_text_field_node(
       at_once=true,
     )
     col.box(fn(cap : view::View) -> Unit {
+      let cap_h = fn() -> Double {
+        match height_by {
+          Some(f) => f()
+          None => lg_scaled_height(cap, ctrl_input_h, ctrl_type_body, 10.0)
+        }
+      }
       let want_clear = fn() -> Bool { clearable && !tf.disabled() && !tf.read_only() && field.text() != "" }
       let init_clear = signals::untracked(want_clear)
       let clear_shown = signals::signal(init_clear)
@@ -134,10 +141,7 @@ pub fn liquid_text_field_node(
       cap
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .height(match height_by {
-        Some(f) => view::Live::By(fn() { Some(f()) })
-        None => view::Live::Is(Some(ctrl_input_h))
-      })
+      .height(view::Live::By(fn() { Some(cap_h()) }))
       .padding(view::Live::By(fn() {
         let p = if ui::reduced_motion() {
           if clear_shown.get() { 1.0 } else { 0.0 }
@@ -150,11 +154,7 @@ pub fn liquid_text_field_node(
       .gap(view::Live::Is(ctrl_input_gap))
       .radius(match radius {
         Some(r) => view::Live::Is(r)
-        None =>
-        match height_by {
-          Some(f) => view::Live::By(fn() { f() / 2.0 })
-          None => view::Live::Is(ctrl_input_r)
-        }
+        None => view::Live::By(fn() { cap_h() / 2.0 })
       })
       .alpha(view::Live::By(fn() { if tf.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
       if is_flat {
@@ -196,13 +196,11 @@ pub fn liquid_text_field_node(
         }
       }
       cap.box(fn(fwrap : view::View) -> Unit {
-        let cap_h = fn() -> Double {
-          match height_by {
-            Some(f) => f()
-            None => ctrl_input_h
-          }
+        let text_dy = fn() -> Double {
+          let sc = fwrap.words_scale()
+          let lh = if sc <= 1.0001 { ctrl_type_body * 1.4 } else { ui::sp_line_at(sc, ctrl_type_body, ctrl_type_body * 1.4) }
+          dmax(0.0, (cap_h() - lh) / 2.0)
         }
-        let text_dy = fn() -> Double { dmax(0.0, (cap_h() - ctrl_type_body * 1.4) / 2.0) }
         fwrap
         .grow(view::Live::Is(1.0))
         .basis(view::Live::Is(Some(0.0)))
@@ -308,8 +306,15 @@ pub fn liquid_search_bar_node(
   let is_flat = is_flat_in(parent, flat)
   let tf = headless::TextField::new(label, disabled=disabled)
   parent.box(loc=loc, fn(row : view::View) -> Unit {
+    provide_dynamic_type_tighten(row, scale_cap_overlay)
     row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ctrl_search_trailing_gap))
     row.box(fn(cap : view::View) -> Unit {
+      let cap_h = fn() -> Double {
+        match height_by {
+          Some(f) => f()
+          None => lg_scaled_height(cap, ctrl_input_h, ctrl_type_body, 10.0)
+        }
+      }
       match on_escape {
         Some(esc) => {
           let _ = cap.on_key(fn(k : view::Key) -> Bool {
@@ -341,10 +346,7 @@ pub fn liquid_search_bar_node(
       .basis(view::Live::Is(Some(0.0)))
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .height(match height_by {
-        Some(f) => view::Live::By(fn() { Some(f()) })
-        None => view::Live::Is(Some(ctrl_input_h))
-      })
+      .height(view::Live::By(fn() { Some(cap_h()) }))
       .padding(view::Live::By(fn() {
         let p = if ui::reduced_motion() {
           if clear_shown.get() { 1.0 } else { 0.0 }
@@ -355,10 +357,7 @@ pub fn liquid_search_bar_node(
         (ctrl_input_px, 0.0, pr, 0.0)
       }))
       .gap(view::Live::Is(ctrl_input_gap))
-      .radius(match height_by {
-        Some(f) => view::Live::By(fn() { f() / 2.0 })
-        None => view::Live::Is(ctrl_input_r)
-      })
+      .radius(view::Live::By(fn() { cap_h() / 2.0 }))
       .alpha(view::Live::By(fn() { if tf.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
       if is_flat {
         // (the same recessed well as a flat TextField: soft fill, a faint 0.5pt edge, the focus ring on focus)
@@ -389,13 +388,11 @@ pub fn liquid_search_bar_node(
         }
       }
       cap.box(fn(fwrap : view::View) -> Unit {
-        let cap_h = fn() -> Double {
-          match height_by {
-            Some(f) => f()
-            None => ctrl_input_h
-          }
+        let text_dy = fn() -> Double {
+          let sc = fwrap.words_scale()
+          let lh = if sc <= 1.0001 { ctrl_type_body * 1.4 } else { ui::sp_line_at(sc, ctrl_type_body, ctrl_type_body * 1.4) }
+          dmax(0.0, (cap_h() - lh) / 2.0)
         }
-        let text_dy = fn() -> Double { dmax(0.0, (cap_h() - ctrl_type_body * 1.4) / 2.0) }
         fwrap
         .grow(view::Live::Is(1.0))
         .basis(view::Live::Is(Some(0.0)))

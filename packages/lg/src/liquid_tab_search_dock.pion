@@ -45,6 +45,7 @@ pub fn liquid_tab_search_dock_node(
   let tf = headless::TextField::new(fn() { placeholder })
 
   parent.box(loc=loc, fn(stage : view::View) -> Unit {
+    provide_dynamic_type_role(stage, DynamicTypeRole::Chrome)
     stage
     .width(view::Live::Is(Some(width)))
     .height(view::Live::Is(Some(height)))

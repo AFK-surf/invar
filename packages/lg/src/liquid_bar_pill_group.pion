@@ -24,6 +24,7 @@ pub fn liquid_bar_pill_group_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(g : view::View) -> Unit {
+    provide_dynamic_type_role(g, DynamicTypeRole::Chrome)
     let r = height / 2.0
     g
     .row(view::Live::Is(true))

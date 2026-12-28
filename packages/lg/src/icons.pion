@@ -174,6 +174,15 @@ pub fn liquid_back_button_node(
     },
     fn(_e) -> Unit { press() },
     fn(b : view::View, btn : headless::Button) -> Unit {
+      provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+      let lcv = LcvHandle::new(b)
+      let lcv_title = fn() -> String {
+        let l = label()
+        if l != "" { l } else { "Back" }
+      }
+      let lcv_icon = Some(fn(ic : view::View, ink : () -> Int64) -> Unit {
+        icon_node(ic, IconKind::ChevronLeft, size=56.0, ink=ink) |> ignore
+      })
       let hl = InteractiveHighlight::new()
       hl.attach(b)
       let press_way = motion::NodeWay::new(0.0)
@@ -191,16 +200,22 @@ pub fn liquid_back_button_node(
         press=fn(d : view::Drag) -> Unit {
           hl.down(d.x, d.y, d.w, d.h)
           press_way.go(b, 1.0, motion::backdrop_press_spring)
+          lcv.on_press(b, lcv_title, lcv_icon, lg_false)
         },
         tap=fn(_d : view::Drag) -> Unit {
+          lcv.cancel()
           hl.up()
           press_way.go(b, 0.0, motion::backdrop_press_spring)
           btn.press()
         },
         drag=fn(d : view::Drag) -> Unit {
           match d.kind {
-            Down | Moved => hl.moved(d.x, d.y)
+            Down | Moved => {
+              hl.moved(d.x, d.y)
+              lcv.on_move(d)
+            }
             Up => {
+              lcv.cancel()
               hl.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
               if d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h {
@@ -208,6 +223,7 @@ pub fn liquid_back_button_node(
               }
             }
             Off => {
+              lcv.cancel()
               hl.up()
               press_way.go(b, 0.0, motion::backdrop_press_spring)
             }

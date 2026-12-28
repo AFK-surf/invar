@@ -1,0 +1,72 @@
+import "view"
+import "signals"
+
+test "ui::field follows subtree words_scale_max and re-measures on dynamic cap change" {
+  let cap_sig : signals::Signal[Option[Double]] = signals::signal(Some(1.6))
+  let f_capped = Field::new()
+  f_capped.set("Hello")
+  let f_uncapped = Field::new()
+  f_uncapped.set("Hello")
+  let capped_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let uncapped_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.gap(8.0)
+      root.box(fn(box) {
+        box.words_scale_max(cap_sig)
+        let n = field(box, f_capped, font_size=15.0, max_lines=1)
+        capped_id.v = Some(n.id())
+      })
+      root.box(fn(box) {
+        let n = field(box, f_uncapped, font_size=15.0, max_lines=1)
+        uncapped_id.v = Some(n.id())
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.set_font_scale(3.12)
+  t.frame()
+
+  let cid = capped_id.v.unwrap_or(view::NodeId::{ at: -1, gen: 0 })
+  let uid = uncapped_id.v.unwrap_or(view::NodeId::{ at: -1, gen: 0 })
+
+  let mut capped_sz = 0.0
+  let mut uncapped_sz = 0.0
+  let mut capped_h = 0.0
+  let mut uncapped_h = 0.0
+  for item in t.drawn_words_found() {
+    let (d, _, _, _, sz) = item
+    if d.id == cid {
+      capped_sz = sz
+      capped_h = d.h
+    }
+    if d.id == uid {
+      uncapped_sz = sz
+      uncapped_h = d.h
+    }
+  }
+  let expect_capped = sp_at(1.6, 15.0)
+  let expect_uncapped = sp_at(3.12, 15.0)
+  debug_assert((capped_sz - expect_capped).abs() < 0.01, "capped field font_size=\{capped_sz} expected=\{expect_capped}")
+  debug_assert((uncapped_sz - expect_uncapped).abs() < 0.01, "uncapped field font_size=\{uncapped_sz} expected=\{expect_uncapped}")
+  debug_assert(capped_h < uncapped_h, "capped field height \{capped_h} should be smaller than uncapped \{uncapped_h}")
+
+  // Dynamically remove cap -> field re-measures to full 3.12x
+  cap_sig.set(Option::None)
+  t.frame()
+  let mut after_sz = 0.0
+  let mut after_h = 0.0
+  for item in t.drawn_words_found() {
+    let (d, _, _, _, sz) = item
+    if d.id == cid {
+      after_sz = sz
+      after_h = d.h
+    }
+  }
+  debug_assert((after_sz - expect_uncapped).abs() < 0.01, "uncapped after reset font_size=\{after_sz} expected=\{expect_uncapped}")
+  debug_assert((after_h - uncapped_h).abs() < 0.5, "height after reset \{after_h} should match uncapped \{uncapped_h}")
+
+  t.dispose()
+}

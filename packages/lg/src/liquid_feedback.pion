@@ -62,6 +62,7 @@ pub fn liquid_toast_node(
     let shown_visible = motion::shown_in_transition(h, visible)
     h.show(shown_visible, leave=motion::pop_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::pop_in, exit=motion::pop_out)
+      provide_dynamic_type_role(s, DynamicTypeRole::Overlay)
       let drag_x = motion::NodeWay::new(0.0)
       let drag_start_wx = ui::ref_new(0.0)
       let drag_start_x = ui::ref_new(0.0)
@@ -134,18 +135,20 @@ pub fn liquid_toast_node(
         Some(act) =>
         s.show(fn() { action_label() != "" }, fn(slot : view::View) -> Unit {
           let _ = headless::button(slot, action_label, fn(_e) -> Unit { act() }, loc=loc, fn(b : view::View, btn : headless::Button) -> Unit {
+            provide_dynamic_type_role(b, DynamicTypeRole::Chrome)
+            let eff_action_h = fn() -> Double { lg_scaled_height(b, ovl_toast_action_h, ovl_type_sub, 8.0) }
             let press_scale = motion::NodeWay::new(0.0)
             b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
               press_scale.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
             })
             b
-            .row(view::Live::Is(true))
-            .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .lies_along(view::Live::Is(view::Lies::Middle))
-            .height(view::Live::Is(Some(ovl_toast_action_h)))
-            .padding(view::Live::Is((ovl_toast_action_px, 0.0, ovl_toast_action_px, 0.0)))
-            .radius(view::Live::Is(ovl_toast_action_h / 2.0))
-            .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
+            .row(true)
+            .lines_up(Some(view::Along::Middle))
+            .lies_along(view::Lies::Middle)
+            .height(fn() { Some(eff_action_h()) })
+            .padding((ovl_toast_action_px, 0.0, ovl_toast_action_px, 0.0))
+            .radius(fn() { eff_action_h() / 2.0 })
+            .scale(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) })
             let hover_t = open_hover_fade(b, btn)
             let press_t = press_fade(b, btn)
             b.ground(
@@ -349,6 +352,7 @@ pub fn liquid_nav_bar_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(bar : view::View) -> Unit {
+    provide_dynamic_type_role(bar, DynamicTypeRole::Chrome)
     bar
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -419,6 +423,7 @@ pub fn liquid_toolbar_node(
   }
   let eff_pad_y = if eff_pad <= 6.0 { eff_pad } else { 3.0 }
   parent.box(loc=loc, fn(bar : view::View) -> Unit {
+    provide_dynamic_type_role(bar, DynamicTypeRole::Chrome)
     let _ = headless::toolbar(
       bar,
       label,

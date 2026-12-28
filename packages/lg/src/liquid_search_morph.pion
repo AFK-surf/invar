@@ -72,6 +72,7 @@ pub fn liquid_search_morph_node(
     if me > be { me } else { be }
   }
   parent.box(loc=loc, fn(stage : view::View) -> Unit {
+    provide_dynamic_type_tighten(stage, scale_cap_overlay)
     stage.reacts(at_start=false, expanded, fn(exp : Bool) -> Unit {
       cancel_sched()
       let at = stage.cause_at()

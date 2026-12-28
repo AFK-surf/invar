@@ -104,7 +104,11 @@ test "liquid_dialog_scroll: the whole warning scrolls between a fixed title and 
     let cancel = t.get(.Button, label="Cancel").rect
     let action = t.get(.Button, label="Delete").rect
     let title = dialog_text_rect(t, "Delete files?")
-    let pill_h = if font == 2.0 { 41.8 } else { 32.0 }
+    let pill_h = if font == 2.0 {
+      dmax(button_h, ui::sp_line_at(dmin(font, scale_cap_overlay), 15.0, 15.0 * 1.4) + 4.0)
+    } else {
+      32.0
+    }
     let lines = t.lines_of("No undo.")
     debug_assert(card.description == message, "the accessible description contains the whole warning")
     debug_assert(lines.length() == 80 && lines[79] == "No undo.", "the last line must be laid out")
