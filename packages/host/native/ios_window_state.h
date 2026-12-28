@@ -46,10 +46,11 @@ enum {
 typedef struct {
   int32_t sideways;
   int32_t turnable;
+  int32_t system_bars_hidden;
   int32_t attached;
 } MBIOSOrientationState;
 
-#define MB_IOS_ORIENTATION_STATE_INIT { 0, 0, 0 }
+#define MB_IOS_ORIENTATION_STATE_INIT { 0, 0, 0, 0 }
 
 // Update desired sideways mode. Returns 1 when an attached controller must be
 // updated, or 0 if unchanged or stored before controller creation.
@@ -69,14 +70,35 @@ static inline int32_t mb_ios_orientation_set_turnable(MBIOSOrientationState *st,
   return st->attached ? 1 : 0;
 }
 
-// Sync pending orientation flags into a newly created MBController before UIKit
-// first queries supportedInterfaceOrientations / status bar / home indicator.
+// Update desired explicit system-bar hiding mode (status bar + Home indicator
+// auto-hide, independent of sideways landscape locking). Returns 1 when an
+// attached controller must be updated, or 0 if unchanged or stored before
+// controller creation.
+static inline int32_t mb_ios_orientation_set_system_bars_hidden(MBIOSOrientationState *st,
+                                                                int32_t hidden) {
+  int32_t next = hidden != 0 ? 1 : 0;
+  if (st->system_bars_hidden == next) return 0;
+  st->system_bars_hidden = next;
+  return st->attached ? 1 : 0;
+}
+
+// Sync pending orientation and system-bar flags into a newly created
+// MBController before UIKit first queries supportedInterfaceOrientations /
+// status bar / home indicator.
 static inline void mb_ios_orientation_attach(MBIOSOrientationState *st,
                                              int32_t *out_sideways,
-                                             int32_t *out_turnable) {
+                                             int32_t *out_turnable,
+                                             int32_t *out_system_bars_hidden) {
   st->attached = 1;
   if (out_sideways) *out_sideways = st->sideways;
   if (out_turnable) *out_turnable = st->turnable;
+  if (out_system_bars_hidden) *out_system_bars_hidden = st->system_bars_hidden;
+}
+
+// Effective system-bar hidden state: either sideways mode or explicit hiding.
+static inline int32_t mb_ios_system_bars_hidden(int32_t sideways,
+                                                int32_t system_bars_hidden) {
+  return (sideways != 0 || system_bars_hidden != 0) ? 1 : 0;
 }
 
 // Compute supportedInterfaceOrientations mask for MBController's `held`.

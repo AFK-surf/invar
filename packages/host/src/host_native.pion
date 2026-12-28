@@ -424,6 +424,7 @@ extern "C" fn c_a11y_tree(s : Ptr, s_len : Int64) -> Unit = "pion_host_a11y_tree
 extern "C" fn c_set_dark(dark : Int) -> Unit = "mb_host_set_dark"
 extern "C" fn c_set_sideways(on : Int) -> Unit = "mb_host_set_sideways"
 extern "C" fn c_set_turnable(on : Int) -> Int = "mb_host_set_turnable"
+extern "C" fn c_set_system_bars_hidden(hidden : Int) -> Unit = "mb_host_set_system_bars_hidden"
 extern "C" fn c_share(
   text : Ptr,
   text_len : Int64,
@@ -1945,6 +1946,7 @@ fn a11y_tree(s : String) -> Unit { unsafe { c_a11y_tree(str_data_ptr(s), s.lengt
 fn set_dark(dark : Bool) -> Unit { unsafe { c_set_dark(if dark { 1 } else { 0 }) } }
 fn set_sideways(on : Bool) -> Unit { unsafe { c_set_sideways(if on { 1 } else { 0 }) } }
 fn set_turnable(on : Bool) -> Bool { unsafe { c_set_turnable(if on { 1 } else { 0 }) } != 0 }
+fn set_system_bars_hidden(hidden : Bool) -> Unit { unsafe { c_set_system_bars_hidden(if hidden { 1 } else { 0 }) } }
 
 fn share(text : String, name : String, mime : String, data : Bytes) -> Bool {
   unsafe { c_share(

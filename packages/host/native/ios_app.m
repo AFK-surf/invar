@@ -1219,6 +1219,8 @@ _Static_assert(MB_IOS_ORIENT_ALL == UIInterfaceOrientationMaskAll, "all mask mis
 @property(nonatomic) BOOL sideways;
 // an iPhone let turn as held (@hostapi.set_turnable: a station's screen looked at)
 @property(nonatomic) BOOL turnable;
+// explicit system-bar hiding (@hostapi.set_system_bars_hidden), independent of sideways
+@property(nonatomic) BOOL systemBarsHidden;
 // the size classes last said to the app (`size_class`: its width's and its height's, a space between)
 @property(nonatomic, copy) NSString *saidClasses;
 // the hinge as the system last said it (a UIHingeStatus; -1 none: no hinge, or not said yet), and the fold last said to
@@ -1248,10 +1250,11 @@ static double kb_highest;  // the highest its mark was sent to since it was last
 - (instancetype)initWithNibName:(NSString *)nibNameOrNil bundle:(NSBundle *)nibBundleOrNil {
   self = [super initWithNibName:nibNameOrNil bundle:nibBundleOrNil];
   if (self) {
-    int32_t sideways = 0, turnable = 0;
-    mb_ios_orientation_attach(&orientation_state, &sideways, &turnable);
+    int32_t sideways = 0, turnable = 0, bars_hidden = 0;
+    mb_ios_orientation_attach(&orientation_state, &sideways, &turnable, &bars_hidden);
     _sideways = sideways != 0;
     _turnable = turnable != 0;
+    _systemBarsHidden = bars_hidden != 0;
     _hinge = -1;
     atomic_store_explicit(&ios_is_phone_cached,
                           self.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPad ? 1 : 0,
@@ -1284,8 +1287,12 @@ static double kb_highest;  // the highest its mark was sent to since it was last
       self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 1 : 0,
       self.turnable ? 1 : 0);
 }
-- (BOOL)prefersStatusBarHidden { return self.sideways; }
-- (BOOL)prefersHomeIndicatorAutoHidden { return self.sideways; }
+- (BOOL)prefersStatusBarHidden {
+  return mb_ios_system_bars_hidden(self.sideways ? 1 : 0, self.systemBarsHidden ? 1 : 0) != 0;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden {
+  return mb_ios_system_bars_hidden(self.sideways ? 1 : 0, self.systemBarsHidden ? 1 : 0) != 0;
+}
 - (BOOL)accessibilityPerformEscape { return go_back(); }
 // the system's light or dark changed (@hostapi.system_dark, read as frames are built), or the display's scale (the
 // view's drawn at: MBView's drawFor): a frame; the window's size
@@ -4728,6 +4735,25 @@ int32_t mb_host_set_turnable(int32_t on) {
   dispatch_async(dispatch_get_main_queue(), apply);
   int32_t cached = atomic_load_explicit(&ios_is_phone_cached, memory_order_acquire);
   return cached >= 0 ? cached : 1;
+}
+
+// Explicitly hide or restore the status bar and Home indicator auto-hide (@hostapi.set_system_bars_hidden)
+// without forcing landscape orientation (`set_sideways`).
+void mb_host_set_system_bars_hidden(int32_t hidden) {
+  int32_t next = hidden != 0 ? 1 : 0;
+  void (^apply)(void) = ^{
+    int32_t changed = mb_ios_orientation_set_system_bars_hidden(&orientation_state, next);
+    MBController *c = the_controller;
+    if (!c || !changed) return;
+    c.systemBarsHidden = next != 0;
+    [c setNeedsStatusBarAppearanceUpdate];
+    [c setNeedsUpdateOfHomeIndicatorAutoHidden];
+  };
+  if ([NSThread isMainThread]) {
+    apply();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), apply);
+  }
 }
 
 // The app drawn dark or light (@hostapi.set_dark): what shows under the status bar and the home indicator (the app's view

@@ -122,6 +122,28 @@ test "turnable phone vs tablet and host reset" {
   set_host(Host::noop())
 }
 
+test "set_system_bars_hidden default, toggle, independence from sideways, and host reset" {
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  h.set_system_bars_hidden = fn(hidden : Bool) -> Unit { told.push(hidden) }
+  set_host(h)
+  debug_assert(!system_bars_hidden(), "defaults to false")
+  debug_assert(!sideways() && !turned_sideways(), "initially upright")
+  set_system_bars_hidden(true)
+  debug_assert(system_bars_hidden(), "hidden after set_system_bars_hidden(true)")
+  debug_assert(!sideways() && !turned_sideways(), "does not force sideways")
+  set_sideways(true)
+  debug_assert(system_bars_hidden() && turned_sideways(), "both flags independent")
+  set_system_bars_hidden(false)
+  debug_assert(!system_bars_hidden() && turned_sideways(), "clearing bars keeps sideways")
+  set_sideways(false)
+  debug_assert(!system_bars_hidden() && !turned_sideways(), "both cleared")
+  debug_assert(told.length() == 2 && told[0] && !told[1], "host received hide then restore")
+  set_system_bars_hidden(true)
+  set_host(Host::noop())
+  debug_assert(!system_bars_hidden(), "new host resets system_bars_hidden")
+}
+
 test "Atlas shelf packing, LRU eviction, and before_full callback" {
   let a = Atlas::new(64)
   debug_assert(a.sized(), "64px atlas sized")
