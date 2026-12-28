@@ -1607,3 +1607,201 @@ test "scroll_shift: DPR=3.25 positive overhang drops off-canvas right strip whil
   }
   debug_assert(has_last_col, "negative residual must preserve real partial last-column strip")
 }
+
+test "scroll_shift: snapped 1px/2px/3px deep scrolls hit ScrollShift at real whole-pixel windows" {
+  // Real hardware whole-pixel windows: (phys_w, phys_h, scale).
+  let windows : Array[(Double, Double, Double)] = [
+    (1320.0, 2868.0, 3.0),
+    (1079.0, 2399.0, 2.625),
+    (1080.0, 2477.0, 3.077),
+    (2249.0, 2480.0, 3.25),
+  ]
+  let bases : Array[Double] = [1000.0, 2000.0, 4096.0, 5000.0, 10000.0, 20000.0]
+  let steps : Array[Int] = [1, 2, 3, -1, -2, -3]
+  let mut report = ""
+  let mut any_miss = false
+  for win in windows {
+    let (pw, ph, scale) = win
+    let w = pw / scale
+    let h = ph / scale
+    let mut hits = 0
+    let mut total = 0
+    for base in bases {
+      // Visible content at ~200pt from top after shifting header by -base.
+      let k0 = (base * scale).round().to_int()
+      let content_y = ((k0 + (200.0 * scale).round().to_int()).to_double() / scale)
+      let row = FixedArray::make(2 * 64, Float::from_int(0))
+      ss_rect(row, 0, 16.0, content_y, 200.0, 40.0)
+      row[18] = w.to_float()
+      row[19] = (content_y + 100.0).to_float()
+      ss_rect(row, 1, 24.0, content_y + 8.0, 12.0, 16.0)
+      row[64 + 5] = 1.0f // glyph: checks texel sampling alignment
+      row[64 + 18] = w.to_float()
+      row[64 + 19] = (content_y + 100.0).to_float()
+      let moves = ss_moves_all(2)
+      let moves_d : FixedArray[Double] = FixedArray::make(2, 15.0)
+      let groups = Groups::new()
+      groups.set(220, row, moves_d, 2)
+      for j in 0..<24 {
+        for step in steps {
+          let k_old = k0 + j * 3
+          let k_new = k_old + step
+          let old_off = (-(k_old.to_double() / scale)).to_float()
+          let new_off = (-(k_new.to_double() / scale)).to_float()
+          let d = Damage::new()
+          d.group_set(220, row, 2, moves~)
+          let f_old = FixedArray::make(2 * 64, Float::from_int(0))
+          ss_head(f_old, 0, 220, 2, 0.0, old_off.to_double(), 0.0, 0.0, w, h)
+          let f_new = FixedArray::make(2 * 64, Float::from_int(0))
+          ss_head(f_new, 0, 220, 2, 0.0, new_off.to_double(), 0.0, 0.0, w, h)
+          // Verify expanded host Float32 instance equivalence whenever a shift is accepted.
+          let out_old = groups.draw_out(f_old, 2)
+          let out_new = groups.draw_out(f_new, 2)
+          let want_dy = (-step).to_double()
+          // Skip frames where a glyph intentionally crosses the 0.05px sampling band boundary.
+          let gy_old = out_old[64 + 1]
+          let gy_new = out_new[64 + 1]
+          let sf = scale.to_float()
+          if !shift_sample_fits(gy_old.to_double() * scale, gy_new.to_double() * scale, want_dy) ||
+          !shift_sample_fits((gy_old * sf).to_double(), (gy_new * sf).to_double(), want_dy) {
+            continue
+          }
+          total += 1
+          let _ = d.next(f_old, 2, w, h, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+          let parts = d.next(f_new, 2, w, h, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+          match d.shift() {
+            Some(s) => {
+              debug_assert(s.dx_px == 0 && s.dy_px == -step, "scale=\{scale} base=\{base} step=\{step}: expected dy_px=\{-step}, got \{s.dy_px}")
+              debug_assert(d.why() != 5 && parts.length() > 0 && parts[0].2 >= 0.0, "must not fall back to whole list")
+              // Verify expanded host Float32 glyph sampling and square clip q64 invariants.
+              debug_assert(
+                shift_sample_fits(gy_old.to_double() * scale, gy_new.to_double() * scale, s.dy_px.to_double()) &&
+                shift_sample_fits((gy_old * sf).to_double(), (gy_new * sf).to_double(), s.dy_px.to_double()),
+                "accepted shift must keep glyph sampling invariant",
+              )
+              for idx in 0..<2 {
+                let c0_old = out_old[idx * 64 + 17]
+                let c0_new = out_new[idx * 64 + 17]
+                if c0_old != c0_new {
+                  let qc0 = shift_q64(c0_old, scale)
+                  let qc1 = shift_q64(c0_new, scale)
+                  if shift_q64_said(qc0) && shift_q64_said(qc1) {
+                    debug_assert(shift_q64_moved(qc0, qc1, s.dy_px.to_double(), false), "accepted shift must keep square clip invariant")
+                  }
+                }
+              }
+              hits += 1
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    if hits != total { any_miss = true }
+    report = report + " scale=\{scale} (\{pw}x\{ph}): \{hits}/\{total};"
+  }
+  debug_assert(!any_miss, "deep scroll shift misses:" + report)
+}
+
+test "scroll_shift: shift_delta_fits exact IEEE-754 interval admits snapped steps and rejects drift" {
+  let scales : Array[Double] = [1.0, 2.0, 2.625, 3.0, 3.077, 3.25]
+  let mags : Array[Double] = [0.0, 2000.0, 4096.0, 5000.0, 20000.0]
+  let steps : Array[Int] = [1, 2, 3, -1, -2, -3]
+  for scale in scales {
+    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+    // 1) Genuine snapped whole-pixel steps (positive and negative offsets, including -0.0f).
+    for mag in mags {
+      let k0 = (mag * scale).round().to_int()
+      for sign in [-1.0, 1.0] {
+        for j in 0..<40 {
+          let k_old = k0 + j
+          let old_off = if mag == 0.0 && j == 0 && sign < 0.0 { Float::from_bits(0x80000000) } else { (sign * k_old.to_double() / scale).to_float() }
+          for step in steps {
+            let new_off = (sign * (k_old + step).to_double() / scale).to_float()
+            let delta = new_off.to_double() - old_off.to_double()
+            let px = (sign * step.to_double())
+            debug_assert(
+              shift_delta_fits(old_off, new_off, delta, px, scale, exact),
+              "scale=\{scale} mag=\{mag} sign=\{sign} j=\{j} step=\{step}: snapped step must fit",
+            )
+          }
+        }
+      }
+    }
+    // 2) Subpixel drift near origin must be rejected.
+    for drift in [0.0001, 0.0009, 0.005, 0.01, 0.1, 0.5] {
+      let o = 0.0f
+      let n = ((1.0 + drift) / scale).to_float()
+      let d = n.to_double() - o.to_double()
+      debug_assert(!shift_delta_fits(o, n, d, 1.0, scale, exact), "scale=\{scale} mag=0 drift=\{drift} must reject")
+    }
+    // 3) Drift at mag=2000 / 20000 (including >=2 ulp past nearest Float32) must be rejected.
+    for base in [2000.0, 20000.0] {
+      let o = (-base).to_float()
+      for drift in [0.01, 0.05, 0.5] {
+        let n = (-(base + (1.0 + drift) / scale)).to_float()
+        let d = n.to_double() - o.to_double()
+        debug_assert(!shift_delta_fits(o, n, d, -1.0, scale, exact), "scale=\{scale} base=\{base} drift=\{drift} must reject")
+      }
+      if !exact {
+        let ideal = (-(base + 1.0 / scale)).to_float()
+        let ib = ideal.reinterpret_as_int()
+        for off_u in [-2, 2] {
+          let bad_n = Float::from_bits(ib + off_u)
+          let d = bad_n.to_double() - o.to_double()
+          debug_assert(!shift_delta_fits(o, bad_n, d, -1.0, scale, exact), "scale=\{scale} base=\{base} off_u=\{off_u} must reject")
+        }
+      }
+    }
+    // 4) Non-finite values must always be rejected.
+    let nan = Float::from_bits(0x7fc00000)
+    let inf = Float::from_bits(0x7f800000)
+    for bad in [nan, inf, -inf] {
+      debug_assert(!shift_delta_fits(bad, 0.0f, 0.0, 0.0, scale, exact), "non-finite old_off")
+      debug_assert(!shift_delta_fits(0.0f, bad, 0.0, 0.0, scale, exact), "non-finite new_off")
+    }
+    debug_assert(!shift_delta_fits(0.0f, 1.0f, 1.0 / 0.0, 1.0, scale, exact), "non-finite delta")
+    debug_assert(!shift_delta_fits(0.0f, 1.0f, 1.0, 1.0 / 0.0, scale, exact), "non-finite pixels")
+  }
+  // 5) Hard safety cap (1/128 px): beyond ~32768pt at 3.25x even 1 ulp exceeds the cap and is rejected.
+  let far_o = (-65536.0).to_float()
+  let far_n = (-(65536.0 + 1.0 / 3.25)).to_float()
+  let far_d = far_n.to_double() - far_o.to_double()
+  let far_err = (far_d * 3.25 - (-1.0)).abs()
+  debug_assert(far_err < 0.0078125 || !shift_delta_fits(far_o, far_n, far_d, -1.0, 3.25, false), "error >= 1/128 px must be rejected by cap")
+  // 6) Exact scales reject tiny non-integer displacement.
+  for s in [1.0, 2.0] {
+    let o = 0.0f
+    let n = (2.000008 / s).to_float()
+    debug_assert(!shift_delta_fits(o, n, n.to_double() - o.to_double(), 2.0, s, true), "exact scale 2.000008px must reject")
+  }
+  // 7) Non-binary scale whose rounded reciprocal multiplies back to 1.0 keeps exact_scale rejection.
+  let weird = 2.0 / 3.0
+  let weird_exact = (1.0 / weird).to_float().to_double() * weird == 1.0
+  debug_assert(weird_exact, "2/3 reciprocal multiplies back to 1.0")
+  debug_assert(!shift_delta_fits(0.0f, 3.0001f, 3.0001, 2.0, weird, weird_exact), "2/3 non-binary drift must reject")
+  // 8) End-to-end negative: drifted deep scroll offset (both +0.01px and +2 ulp) must reject ScrollShift.
+  for base in [2000.0, 20000.0] {
+    for scale in [2.625, 3.0, 3.077, 3.25] {
+      let row = FixedArray::make(64, Float::from_int(0))
+      ss_rect(row, 0, 16.0, base + 200.0, 200.0, 40.0)
+      let o = (-base).to_float()
+      let ideal = (-(base + 1.0 / scale)).to_float()
+      let bad_offs : Array[Float] = [
+        (-(base + 1.01 / scale)).to_float(),
+        Float::from_bits(ideal.reinterpret_as_int() + 2),
+        Float::from_bits(ideal.reinterpret_as_int() - 2),
+      ]
+      for bad_n in bad_offs {
+        let d = Damage::new()
+        d.group_set(221, row, 1, moves=ss_moves_all(1))
+        let f = FixedArray::make(64, Float::from_int(0))
+        ss_head(f, 0, 221, 1, 0.0, o.to_double(), 0.0, 0.0, 400.0, 600.0)
+        let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+        f[1] = bad_n
+        let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+        debug_assert(d.shift() is None, "scale=\{scale} base=\{base}: drifted offset must reject ScrollShift")
+      }
+    }
+  }
+}

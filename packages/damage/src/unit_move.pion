@@ -89,7 +89,37 @@ fn px_moved(was : Float, now : Float, scale : Double, exact : Bool) -> Int {
     return 0
   }
   let px = (d * scale).round()
-  if px.abs() < 32768.0 && shift_delta_fits(was, now, d, px, scale, exact) { px.to_int() } else { px_apart }
+  if px.abs() >= 32768.0 {
+    return px_apart
+  }
+  let diff_px = d * scale - px
+  let error = diff_px.abs()
+  let error_f32 = (d.to_float().to_double() * scale - px).abs()
+  if exact {
+    return if error < 1.0e-7 && error_f32 < 1.0e-6 && (was - was) + (now - now) == f0 { px.to_int() } else { px_apart }
+  }
+  if !(error < shift_delta_px_cap && error_f32 < shift_delta_px_cap) {
+    return px_apart
+  }
+  if error == 0.0 && error_f32 == 0.0 {
+    return if (was - was) + (now - now) == f0 { px.to_int() } else { px_apart }
+  }
+  if place_delta_fits(was, now, error, error_f32, scale) || shift_delta_fits_ulp(was, now, scale, diff_px, error, 2.0) {
+    px.to_int()
+  } else {
+    px_apart
+  }
+}
+
+/// Whether places `was` and `now` with non-binary-scale errors `error` /
+/// `error_f32` (already below `shift_delta_px_cap`) lie within the legacy
+/// allowance: a place on the screen may be the sum of a list's offset and a
+/// place in it, both far larger than it, or summed so before it came here, so
+/// what is allowed never goes below a twenty-thousandth of a pixel.
+fn place_delta_fits(was : Float, now : Float, error : Double, error_f32 : Double, scale : Double) -> Bool {
+  let mag = dmax(was.to_double().abs(), now.to_double().abs())
+  let tolerance = dmin(1.0e-3, dmax(5.0e-5, 4.0 * mag * 1.1920928955078125e-7 * scale))
+  error < tolerance && error_f32 < tolerance
 }
 
 let px_apart : Int = 32768
