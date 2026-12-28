@@ -14729,8 +14729,7 @@ fn window_contacts_lost() -> Unit {
 ///|
 /// Per-window visibility and focus bits for transition tracking:
 /// bit 0 = shown, bit 1 = window key bit, bit 2 = front key window of an active app.
-fn window_focus_bits(wid : Int, s : Int) -> Int {
-  let ws = hostapi::window_state_id(wid)
+fn window_focus_bits(ws : Int, s : Int) -> Int {
   let shown = if (ws & 8) != 0 { (ws & 1) != 0 } else { (s & 1) != 0 }
   let key = if (ws & 8) != 0 { (ws & 2) != 0 } else { (s & 2) != 0 }
   let front = key && (s & 2) != 0
@@ -14740,43 +14739,73 @@ fn window_focus_bits(wid : Int, s : Int) -> Int {
 ///|
 fn view_ensure_last_win_state() -> Unit {
   if view_last_win_state.v < 0 {
-    view_last_win_state.v = window_focus_bits(current_window_id(), app_state.v)
+    view_last_win_state.v = window_focus_bits(hostapi::window_state_id(current_window_id()), app_state.v)
   }
 }
 
 ///|
-/// Whether window `wid` is transitioning out of front/key/visible state (or the whole app is losing front/visibility)
-/// on app-state notice `s` from `prev_app`. A shown non-front panel or embedded child window that was never front
-/// keeps its active drag and hover when an unrelated window changes state.
-fn window_loses_focus(wid : Int, s : Int, prev_app : Int) -> Bool {
-  let cur = window_focus_bits(wid, s)
-  if (cur & 4) != 0 {
-    return false
-  }
+enum WindowLoss {
+  Unchanged
+  HiddenDrag
+  Focus
+}
+
+///|
+/// Use the same transition for the app event's hold guard and the cleanup in each window.
+fn window_focus_change(wid : Int, s : Int, prev_app : Int) -> (Int, WindowLoss) {
+  let ws = hostapi::window_state_id(wid)
+  let cur = window_focus_bits(ws, s)
+  if (cur & 4) != 0 { return (cur, .Unchanged) }
   let app_lost_front = (prev_app & 2) != 0 && (s & 2) == 0
   let app_lost_shown = (prev_app & 1) != 0 && (s & 1) == 0
   let prev = view_last_win_state.v
-  if prev < 0 {
-    let lost_shown = (prev_app & 1) != 0 && (cur & 1) == 0
-    return lost_shown || app_lost_front || app_lost_shown
+  let lost_front = prev >= 0 && (prev & 4) != 0
+  let lost_key = prev >= 0 && (prev & 2) != 0 && (cur & 2) == 0
+  let was = if prev < 0 { prev_app } else { prev }
+  let lost_shown = (was & 1) != 0 && (cur & 1) == 0
+  let lost_focus = app_lost_front || app_lost_shown || lost_front || lost_key
+  if !lost_focus && !lost_shown { return (cur, .Unchanged) }
+  let hidden = !lost_focus && prev >= 0 && s == prev_app && (s & 3) == 3 && (ws & 4) == 0
+  // Without per-window state, hiding a child can look like app blur. While the
+  // app is visible, let the host finish or cancel the captured mouse drag.
+  let child_without_state = wid != 0 && (ws & 8) == 0 && (s & 1) != 0
+  if (hidden || child_without_state) && view_window_held_source.v == 0 &&
+  view_app.v is Some(tree) && view_held.v is Some(held) &&
+  (held.drag_active(tree) || (held is ViewHeld::Old(_, _) && g().down && view_press_moved.v && press_following.v is Some(_))) {
+    return (cur, .HiddenDrag)
   }
-  let lost_front = (prev & 4) != 0
-  let lost_key = (prev & 2) != 0 && (cur & 2) == 0
-  let lost_shown = (prev & 1) != 0 && (cur & 1) == 0
-  lost_front || lost_key || lost_shown || app_lost_front || app_lost_shown
+  (cur, .Focus)
 }
 
 ///|
-/// The app's state `s` told (app_state_taken, as the app's or any one window's changes): each window losing front,
-/// key, or visibility (or any non-front window when the whole app loses focus or visibility) releases its Space
-/// modifier, contacts, active holds/claims, old-view captures, secondary/middle buttons, wheel sweeps, and pinches;
-/// the window in front and unrelated shown non-front panels keep their own.
+fn window_gestures_lost(tree : view::Tree) -> Unit {
+  if tree.wheel_sweep_live() {
+    tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
+  }
+  if tree.pinch_busy() {
+    tree.event(view_moment(), fn() { tree.pinch_lost() })
+  }
+}
+
+///|
+/// Release input on focus loss. A hidden surface can still receive a captured mouse drag.
 fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
   let lose = fn(wid : Int) {
-    let cur = window_focus_bits(wid, s)
-    let should_lose = window_loses_focus(wid, s, prev_app)
+    let (cur, loss) = window_focus_change(wid, s, prev_app)
     view_last_win_state.v = cur
-    guard should_lose else { return }
+    if loss is WindowLoss::Unchanged { return }
+    if loss is WindowLoss::HiddenDrag {
+      if (s & 2) == 0 { g().space_held.set(false) }
+      touches_forget()
+      pointer_touch_slots.v = 0
+      pointer_extra_down.clear()
+      // Keep the old view's target for forwarded moves, but never turn a followed drag into a tap.
+      if view_held.v is Some(ViewHeld::Old(_, _)) && press_following.v is Some(_) && !g().dragging {
+        g().taken_at = g().press_at
+      }
+      if view_app.v is Some(tree) { window_gestures_lost(tree) }
+      return
+    }
     let lose_now = fn() {
       let was_losing = view_losing_focus.v
       view_losing_focus.v = true
@@ -14801,12 +14830,7 @@ fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
           }
           let (x, y) = tree.pointer_said()
           tree.buttons_off(x, y, view_moment())
-          if tree.wheel_sweep_live() {
-            tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
-          }
-          if tree.pinch_busy() {
-            tree.event(view_moment(), fn() { tree.pinch_lost() })
-          }
+          window_gestures_lost(tree)
         }
         Option::None => ()
       }

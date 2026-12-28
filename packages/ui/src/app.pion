@@ -2855,7 +2855,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     }
     c.edge = 0
     let target = hit_in(c.hit_ids, c.hit_rects, x, y)
-    if c.active != 0 && target == c.active && !c.dragging {
+    if c.active != 0 && target == c.active && !c.dragging && c.taken_at != c.press_at {
       c.clicked.push(c.active)
       // the second of two (Ctx::on_double_press): on the same, soon enough and near enough; then none is first
       let (was, at, ax, ay) = c.last_click
@@ -4316,7 +4316,7 @@ fn on_app_state(s : Int) -> Unit {
     Some(d) => !d.takes_state
     Option::None => false
   }
-  let guard_mode = if !ignored && window_loses_focus(window_now.now, s, app_state.v) { 2 } else { 0 }
+  let guard_mode = if !ignored && window_focus_change(window_now.now, s, app_state.v).1 is WindowLoss::Focus { 2 } else { 0 }
   // (one event, at its own moment: view_host.pion)
   view_with_hold_guard(guard_mode, 0.0, 0.0, fn() {
     view_event(fn() {
@@ -4369,8 +4369,7 @@ fn app_state_taken(s : Int) -> Unit {
     }
     app_state_is(s)
   }
-  // (every window losing front, key, or visibility releases its active holds, contacts, Space modifier, captures,
-  // buttons, sweeps, and pinches; front windows and unrelated shown non-front panels keep their own)
+  // An unchanged app state can still carry a window's own focus or visibility change.
   view_sweeps_lost(s, prev_app)
   if !changed {
     return
