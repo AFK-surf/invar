@@ -3475,12 +3475,18 @@ pub fn web_view_available() -> Bool {
 /// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`), and Android (primary window `wid == 0` via
 /// `WindowManager.LayoutParams.FLAG_SECURE`). The first window's (`wid` 0), said before it is
 /// made, is kept and put before it is shown on desktop hosts. On Android, calls on the UI thread apply `FLAG_SECURE`
-/// synchronously; calls off the UI thread return `true` once a live primary `Activity` window accepts the request and
-/// queues a coalesced main-Looper update (applied asynchronously and skipped if the window is destroyed before the
-/// Looper runs, so a non-UI `true` return does not guarantee `FLAG_SECURE` is already active before sensitive content
-/// renders). Whether it was done or accepted: false for a window that is not there or one embedded in another app's, a
-/// system that refused it, a Windows click-through retry that could not put the click-through style back (the host does
-/// not undo the capture state the system accepted), and where it cannot be done (iOS, Linux, the Web).
+/// synchronously. Calls off the UI thread with `exclude = true` take a zero-blocking fast path when the current live
+/// window target is already protected with no pending update, and otherwise wait with a bounded 150 ms timeout until
+/// the UI thread finishes writing `FLAG_SECURE` to the `Window` parameters (system compositor enforcement via
+/// `ViewRootImpl.relayoutAsync` still takes roughly 1–3 frames after that write). Off-UI `exclude = true` fails closed
+/// (`false`) on timeout, caller thread interruption, missing/destroyed target, concurrent override to `false`, or
+/// `setSecure` failure/exception; on timeout `desired` remains `true` so the queued UI update will still protect the
+/// window once drained unless the caller explicitly calls with `false` afterward. If cold start or continuous resize
+/// creates a three-thread wait cycle (render -> UI -> logic), the 150 ms bound returns `false` instead of deadlocking.
+/// Off-UI `exclude = false` returns `true` once queued. Whether it was done or accepted: false for a window that is not
+/// there or one embedded in another app's, a system that refused it, a Windows click-through retry that could not put
+/// the click-through style back (the host does not undo the capture state the system accepted), and where it cannot be
+/// done (iOS, Linux, the Web).
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.
