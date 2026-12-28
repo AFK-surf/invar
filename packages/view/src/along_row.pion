@@ -1,3 +1,4 @@
+import "collections"
 import "flex"
 import "signals"
 
@@ -122,6 +123,44 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
     cur = p
   }
   false
+}
+
+///|
+/// The ways along a row under node `top` for the layout that begins there, and what holds each up to it (flex's
+/// WaysAcross); those over or gone since let go of. None where there is none, as nearly always.
+fn Tree::ways_across_in(self : Tree, top : Int) -> Option[flex::WaysAcross] {
+  if self.across.is_empty() {
+    return Option::None
+  }
+  collections::arr_retain(self.across, fn(id) { self.alive_id(id) && self.nodes[id.at].coming() && self.nodes[id.at].flex.style.come_across() })
+  // (the oldest first: one over before another that set out before it says still what that one moves)
+  while !self.ways_across.is_empty() && (self.across.is_empty() || self.ways_across[0].left(self.cause_now()) <= 0.0) { collections::arr_remove(self.ways_across, 0) |> ignore }
+  let ways = flex::WaysAcross::new(self.nodes[top].flex, self.ways_across)
+  let mut found = Option::None
+  for id in self.across { if self.way_through(ways, id.at) >= 0 { found = Some(ways) } }
+  found
+}
+
+///|
+/// The number of node `at` in `ways`, what holds it added before it: -1 where it is under none it has.
+fn Tree::way_through(self : Tree, ways : flex::WaysAcross, at : Int) -> Int {
+  if at < 0 { return -1 }
+  if ways.number(self.nodes[at].flex) is Some(i) { return i }
+  let holder = self.way_through(ways, self.box_holder(at))
+  if holder < 0 { -1 } else { ways.add(self.nodes[at].flex, holder) }
+}
+
+///|
+/// Node `at` where it makes its way along a row, and what stands in its place there (flex's Node::stood): what one that
+/// comes in its place sets out from. None down a column.
+fn Tree::stood_along(self : Tree, at : Int) -> Option[(flex::Node, flex::Node)] {
+  if self.along_row_at(at) { Some((self.nodes[at].flex, self.nodes[at].stood())) } else { Option::None }
+}
+
+///|
+/// What stands in the place of this one along its row, as it was placed last (flex's Node::stood).
+fn Node::stood(self : Node) -> flex::Node {
+  self.flex.stood(if self.placed() { self.lw } else { self.flex.width })
 }
 
 ///|

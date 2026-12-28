@@ -1,0 +1,88 @@
+// A part of a tree laid out again alone while something in it is on its way along a row (Style's come_across), and what
+// holds that: the part finds, as the whole layout does, how wide that comes to lie there (WaysAcross), so it leaves all
+// where the whole one has it; and what holds an item on its way is no less tall on any frame than once it is there.
+// Random trees (car_tree).
+import "collections"
+
+///|
+/// Which of the ways of `on` (CarTree's ways) are in what the `i`th of its nodes holds.
+fn caa_in(on : CarTree, i : Int) -> Array[Int] {
+  collections::arr_filter_map(on.ways, fn(way) { if way.0 > i && car_in(on.ups, way.0, i) { Some(way.0) } else { Option::None } })
+}
+
+///|
+/// Whether the `i`th of `on`'s nodes is as tall as what it holds makes it, and so is all that holds it.
+fn caa_hugs(on : CarTree, i : Int) -> Bool {
+  let mut j = i
+  while j >= 0 {
+    let s = on.nodes[j].style
+    if s.extra_dims.aspect > 0.0 || collections::arr_any([s.get_height(), s.get_min_height(), s.get_max_height(), s.get_basis()], fn(d) { !(d is Auto) }) { return false }
+    j = on.ups[j]
+  }
+  true
+}
+
+test "come_across: in any tree what holds an item on its way, laid out again alone, in its turn or over the rest, leaves all where the whole layout has it" {
+  let mut alone = 0
+  let mut over = 0
+  let mut itself = 0
+  for k in 0..<3000 {
+    let (w, h) = ([200.0, 80.0, 140.0, 300.0][k % 4], [undef, undef, 80.0][k % 3])
+    let (on, whole, still) = (car_tree(k), car_tree(k), car_tree(k))
+    if on.ways.is_empty() { continue }
+    still.rests(w, h, false)
+    for tree in [on, whole] {
+      compute(tree.root, width=w, height=h, round=false)
+      tree.sets_out()
+    }
+    for t in [0.0, 60.0, 150.0] {
+      for tree in [on, whole] { tree.at(t, w, h, true) }
+      for i in 1..<on.nodes.length() {
+        let ways = caa_in(on, i)
+        if ways.is_empty() || !car_shown(on.nodes, on.ups, i) { continue }
+        let (n, holder) = (on.nodes[i], on.nodes[on.ups[i]])
+        let lies_over = n.style.position() == PositionType::Absolute
+        if lies_over && holder.style.position() == PositionType::Static || !lies_over && !n.laid_given() { continue }
+        // (what it is laid out in on its way too, by a way elsewhere: laid out with that then)
+        let given = fn(tree : CarTree) { if lies_over { tree.nodes[on.ups[i]].width } else { tree.nodes[i].p_kw() } }
+        if !goes_across(n.style) && !again_near(given(on), given(still)) { continue }
+        for way in ways { car_told_at(on.nodes, on.ups, way) }
+        if lies_over {
+          absolute_relaid(holder, n, ways=car_ways(n, on.on)) |> ignore
+          over += 1
+        } else {
+          relayout(n, ways=car_ways(n, on.on))
+          alone += 1
+          if goes_across(n.style) { itself += 1 }
+        }
+        let label = "tree \{k} at \{t}, node \{i}" + (if lies_over { " over the rest" } else { "" }) + (if goes_across(n.style) { ", itself on its way," } else { "" })
+        car_check(again_same_places(on.root, whole.root), label + " laid out alone: not as the whole")
+        on.at(t, w, h, true)
+        car_check(again_same_places(on.root, whole.root), label + " laid out alone, then the whole: not as it was")
+      }
+    }
+  }
+  car_check(alone > 900 && over > 250 && itself > 20, "\{alone} alone, \{itself} of them on their way, \{over} over the rest")
+}
+
+test "come_across: in any tree what holds an item on its way, as tall as what it holds, is no less tall on any frame than with nothing on its way" {
+  let mut seen = 0
+  for k in 0..<3000 {
+    let w = [200.0, 80.0, 140.0, 300.0][k % 4]
+    let (on, still) = (car_tree(k), car_tree(k))
+    if on.ways.is_empty() { continue }
+    still.rests(w, undef, false)
+    compute(on.root, width=w, round=false)
+    on.sets_out()
+    for t in [0.0, 60.0, 150.0] {
+      on.at(t, w, undef, true)
+      for i, n in on.nodes {
+        if caa_in(on, i).is_empty() || !caa_hugs(on, i) || !car_shown(on.nodes, on.ups, i) || !car_shown(still.nodes, still.ups, i) { continue }
+        let rest = still.nodes[i].height
+        car_check(n.height >= rest - 0.001, "tree \{k} at \{t}, node \{i}: \{n.height} tall, \{rest} at rest")
+        seen += 1
+      }
+    }
+  }
+  car_check(seen > 2500, "\{seen} seen")
+}

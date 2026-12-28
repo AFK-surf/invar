@@ -1,0 +1,344 @@
+import "flex"
+import "signals"
+import "view"
+
+// Words that come, go or change along a row, where the layout has more to know than the row: a row as wide as what it
+// holds asked how wide that is in all the room there is before it gets less, a page or a panel laid out by itself, a
+// measure between two frames, and the same box on a way down a column after one along its row.
+
+///|
+let wat_beside : Int64 = 0x22CC88FFL
+
+///|
+/// What turns in a row: its name, the moments it turns at (ms from the first), what it puts in the row, what is said as
+/// it turns, whether it is put in a row as wide as what it holds in that one, and whether all that changes there goes
+/// its way or only what a transition tells.
+struct WatTurn {
+  name : String
+  at : Array[Int]
+  says : (view::View, signals::Signal[Bool]) -> Unit
+  turns : () -> Unit
+  hugs : Bool
+  free : Bool
+}
+
+///|
+/// The furthest what stands beside it goes in a millisecond as it turns, in a window with no room for all their words on
+/// a line, and the furthest from where it stood.
+fn WatTurn::goes(self : WatTurn) -> (Double, Double) {
+  let says = fn(row : view::View, turned : signals::Signal[Bool]) -> Unit {
+    if self.hugs {
+      row.box(fn(inner : view::View) {
+        inner.row(true).gap(4.0).shrink(1.0)
+        inner.box(fn(mark : view::View) { mark.fixed(6.0, 6.0) })
+        (self.says)(inner, turned)
+      }) |> ignore
+    } else {
+      (self.says)(row, turned)
+    }
+    row.box(fn(mark : view::View) { mark.fixed(16.0, 16.0).ground(wat_beside) })
+    row.box(fn(v : view::View) { v.shrink(1.0).words("Some longer words here") })
+    ()
+  }
+  let (t, turned) = war_page(300.0, 1000.0, says, free=self.free)
+  t.motion_unjudged(true)
+  let start = war_at(t, wat_beside).0
+  let mut was = start
+  let mut most = 0.0
+  let mut far = 0.0
+  for ms in 0..<600 {
+    if self.at.contains(ms) {
+      view::transition(fn() {
+        turned.toggle()
+        (self.turns)()
+      })
+    }
+    t.frame(ms=1.0)
+    let now = war_at(t, wat_beside).0
+    if (now - was).abs() > most { most = (now - was).abs() }
+    if (now - start).abs() > far { far = (now - start).abs() }
+    was = now
+  }
+  t.dispose()
+  (most, far)
+}
+
+///|
+fn wat_turns() -> Array[WatTurn] {
+  let long = "Restart to finish the update"
+  let longer = "Install the whole update tomorrow"
+  let once = fn(name : String, says : (view::View, signals::Signal[Bool]) -> Unit) -> WatTurn { WatTurn::{ name, at: [0], says, turns: fn() { () }, hugs: true, free: false } }
+  let picks = fn(to : String, leave : Double) -> (view::View, signals::Signal[Bool]) -> Unit {
+    fn(row, on) {
+      row.pick(fn() { on.get() }, fn(v : view::View, now : Bool) {
+        let words = if now { to } else { long }
+        if words != "" { war_says(v, words, false) }
+      }, along_row=true, leave=leave)
+    }
+  }
+  let comes = fn(row : view::View, on : signals::Signal[Bool]) -> Unit { row.show(fn() { on.get() }, fn(v : view::View) { war_says(v, longer, false) }, along_row=true) }
+  let goes = fn(row : view::View, on : signals::Signal[Bool]) -> Unit { row.show(fn() { !on.get() }, fn(v : view::View) { war_says(v, long, false) }, along_row=true) }
+  let spaced = fn(row : view::View, shown : () -> Bool, words : String) -> Unit {
+    row.show(shown, fn(v : view::View) {
+      v.margin((12.0, 0.0, 0.0, 0.0))
+      war_says(v, words, false)
+    }, along_row=true)
+  }
+  // (a box whose own words change, its width said to go in the change)
+  let box : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let changes = fn(from : String) -> (view::View, signals::Signal[Bool]) -> Unit {
+    fn(row, on) {
+      row.box(fn(v : view::View) {
+        box.v = Some(v)
+        v.shrink(1.0).words(view::Live::By(fn() { if on.get() { longer } else { from } }))
+      }) |> ignore
+    }
+  }
+  let resizes = fn() { if box.v is Some(v) { v.resizes(across=true) |> ignore } }
+  [
+    once("words in the place of others", picks(longer, 0.0)),
+    once("nothing in the place of words", picks("", 0.0)),
+    once("words that go", goes),
+    WatTurn::{ ..once("words that go and are shown again", goes), at: [0, 60] },
+    once("words that go, then others that come", fn(row, on) {
+      goes(row, on)
+      comes(row, on)
+    }),
+    once("words that come, then others that go", fn(row, on) {
+      comes(row, on)
+      goes(row, on)
+    }),
+    once("words that go, a margin before them, then others that come with none", fn(row, on) {
+      spaced(row, fn() { !on.get() }, long)
+      comes(row, on)
+    }),
+    once("words that come, a margin before them, then others that go with none", fn(row, on) {
+      spaced(row, fn() { on.get() }, longer)
+      goes(row, on)
+    }),
+    once("wider words in the place of others that fade", picks(longer, 120.0)),
+    once("fewer words in the place of others that fade", picks("Save", 120.0)),
+    WatTurn::{ ..once("fewer words in the place of others that fade, where all goes its way", picks("Save", 120.0)), free: true },
+    WatTurn::{ ..once("a box whose words change", changes(long)), turns: resizes },
+    WatTurn::{ ..once("a box whose words change, of the row itself", changes(long)), turns: resizes, hugs: false },
+    WatTurn::{ ..once("a box whose words changed, laid out so before its width is said to go", changes("Save")), turns: fn() {
+      if box.v is Some(v) { v.laid_window_now() |> ignore }
+      resizes()
+    } },
+  ]
+}
+
+test "along a row: what is beside words that come, go or change goes on from where it stands, with no room for all of them" {
+  for turn in wat_turns() {
+    let (most, far) = turn.goes()
+    debug_assert(most < 4.0 && far > 4.0, "\{turn.name}: what is beside it goes \{most} in a millisecond, \{far} in all")
+  }
+}
+
+///|
+/// What lays the row's page out by itself, or as wide as something else: named, and how it puts it in the window.
+fn wat_puts() -> Array[(String, (view::View, signals::Signal[Bool], (view::View) -> Unit) -> Unit)] {
+  [
+    ("a page", fn(root, _, holds) {
+      root.box(fn(p : view::View) {
+        p.fill()
+        holds(p)
+      }) |> ignore
+    }),
+    ("a page laid out by itself", fn(root, _, holds) {
+      root.box(fn(p : view::View) {
+        p.fill().lays_out_alone()
+        holds(p)
+      }) |> ignore
+    }),
+    ("a panel as wide as what it is beside", fn(root, on, holds) {
+      let by = root.box(fn(v : view::View) { v.height(20.0).width(fn() { Some(if on.get() { 200.0 } else { 160.0 }) }) })
+      root.box(fn(p : view::View) {
+        p.beside(by.id(), width=view::BesideWidth::Anchor)
+        holds(p)
+      }) |> ignore
+    }),
+  ]
+}
+
+///|
+/// Words shown in the row as it is turned beside others, those said, or made by the room they have, more of them the
+/// less it is.
+fn wat_beside_words() -> Array[(String, (view::View, signals::Signal[Bool]) -> Unit)] {
+  let comes = fn(row : view::View, on : signals::Signal[Bool]) -> Unit { row.show(fn() { on.get() }, fn(v : view::View) { war_says(v, "Restart to finish", false) }, along_row=true) }
+  [
+    ("words", fn(row, on) {
+      comes(row, on)
+      row.box(fn(v : view::View) { v.shrink(1.0).words("Some longer words here") }) |> ignore
+    }),
+    ("words made by the room they have", fn(row, on) {
+      row.align_items(view::Along::Start)
+      comes(row, on)
+      row.box(fn(v : view::View) {
+        v.grow(1.0).basis(0.0).max_width(100.0)
+        v.by_room(fn(held : view::View, room : view::Room) { held.words(view::Live::By(fn() { if room.width() > 90.0 { "Some" } else { "Some longer words here" } })) |> ignore })
+      }) |> ignore
+    }),
+  ]
+}
+
+test "along a row: words shown beside others are on the lines they come to from the first frame in a page or a panel laid out by itself too" {
+  for put in wat_puts() {
+    for scene in wat_beside_words() {
+      let (where_, puts) = put
+      let (beside, says) = scene
+      for wide in [160.0, 200.0, 240.0, 300.0] {
+        war_goes("words shown beside \{beside}, in \{where_}", wide, 60.0, "Restart to finish", says, puts=puts)
+      }
+    }
+  }
+}
+
+///|
+/// What is under and after the words in the row, put in the window by `puts`, on each of 24 frames as it is turned,
+/// `measured` between them or not: each measure of the row then `there`, as tall as it is once all is there.
+fn wat_frames(label : String, wide : Double, says : (view::View, signals::Signal[Bool]) -> Unit, puts : (view::View, signals::Signal[Bool], (view::View) -> Unit) -> Unit, there : Double, measured : Bool) -> Array[(Double, Double)] {
+  let row : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let (t, turned) = war_page(wide, 60.0, fn(v, on) {
+    row.v = Some(v)
+    says(v, on)
+  }, puts=puts)
+  t.motion_unjudged(true)
+  view::transition(fn() { turned.set(true) })
+  let checks = fn(when : String) -> Unit {
+    guard measured && row.v is Some(v) else { return }
+    let now = v.laid_window_now().3
+    let (rests, _) = v.rest_height_now()
+    let after = v.laid_window_now().3
+    debug_assert((now - there).abs() < 0.01 && (rests - there).abs() < 0.01 && (after - there).abs() < 0.01, "\{label}: \{when}, \{now} tall, \{rests} as it comes to rest, \{after} read after that; \{there} once all is there")
+  }
+  checks("as it is turned")
+  let at = []
+  for i in 0..<24 {
+    t.frame(ms=1000.0 / 60.0)
+    checks("frame \{i}")
+    at.push((war_at(t, war_under).1, war_at(t, war_after).0))
+  }
+  t.dispose()
+  at
+}
+
+test "along a row: a measure between two frames has words that come as they are once there, and leaves them on their way" {
+  for put in wat_puts() {
+    for scene in wat_beside_words() {
+      let (where_, puts) = put
+      let (beside, says) = scene
+      for wide in [160.0, 200.0, 240.0, 300.0] {
+        let label = "words shown beside \{beside}, in \{where_}, \{wide} wide"
+        let row : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let (made, _) = war_page(wide, 60.0, fn(v, on) {
+          row.v = Some(v)
+          says(v, on)
+        }, puts=puts, on=true)
+        let there = if row.v is Some(v) { v.laid_window_now().3 } else { -1.0 }
+        made.dispose()
+        let goes = wat_frames(label, wide, says, puts, there, false)
+        for i, at in wat_frames(label, wide, says, puts, there, true) {
+          debug_assert(at == goes[i], "\{label}: frame \{i}, what is under and after the words at \{at.0} and \{at.1}, measured; \{goes[i].0} and \{goes[i].1} else")
+        }
+      }
+    }
+  }
+}
+
+test "along a row, then down a column: words in the middle of a box that went its way along a row stay in its middle as it grows taller down a column" {
+  let more = signals::signal(false)
+  let down = signals::signal(false)
+  let tall = signals::signal(false)
+  let box : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(w=300.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.fill()
+      p.box(fn(held : view::View) {
+        held.row(fn() { !down.get() }).gap(8.0)
+        held.box(fn(mark : view::View) { mark.fixed(16.0, 16.0) })
+        held.box(fn(v : view::View) {
+          box.v = Some(v)
+          v.height(fn() { Some(if tall.get() { 80.0 } else { 40.0 }) }).words_centered(true)
+          v.words(view::Live::By(fn() { if more.get() { "Restart to finish" } else { "Save" } }))
+        })
+      })
+    }) |> ignore
+  })
+  t.frames(4, ms=16.0) |> ignore
+  guard box.v is Some(v) else { panic("the box is there") }
+  view::transition(fn() {
+    more.set(true)
+    v.resizes(across=true)
+  })
+  t.frames(60, ms=16.0) |> ignore
+  down.set(true)
+  t.frames(4, ms=16.0) |> ignore
+  let start = t.drawn_glyphs()[0].0
+  view::transition(fn() {
+    tall.set(true)
+    v.resizes()
+  })
+  let from = v.laid_window_now().3
+  let mut goes = 0
+  for i in 0..<40 {
+    t.frame(ms=16.0)
+    let at = t.drawn_glyphs()[0].0
+    debug_assert((at - start).abs() < 0.05, "frame \{i}: its first letter at \{at}, \{start} before")
+    if v.laid_window_now().3 > from + 1.0 && v.laid_window_now().3 < 79.0 { goes = goes + 1 }
+  }
+  debug_assert(goes > 3, "it takes \{goes} frames on its way down the column")
+  t.dispose()
+}
+
+///|
+/// A row of words that others take the place of once they faded (one of `wat_fades` for another), and others that come or
+/// go beside those, after them or before (`first`): turned to the `now`th, those `there` or not.
+fn wat_fading(first : Bool, now : Int, there : Bool) -> (Tester, signals::Signal[Int], signals::Signal[Bool]) {
+  let which = signals::signal(now)
+  let (t, others) = war_page(800.0, 1000.0, fn(row, on) {
+    let shows = fn() { row.show(fn() { on.get() }, fn(v : view::View) { war_says(v, "Install now", false) }, along_row=true) }
+    if !first { shows() }
+    row.pick(fn() { which.get() }, fn(v : view::View, k : Int) { war_says(v, wat_fades[k], false) }, along_row=true, leave=120.0)
+    if first { shows() }
+  }, on=there)
+  (t, which, others)
+}
+
+///|
+let wat_fades : Array[String] = ["Save", "Restart to finish the update", "Go"]
+
+test "along a row: fewer words in the place of others that fade set out once those are gone, what comes or goes beside them as they are turned at once" {
+  for first in [true, false] {
+    for comes in [true, false] {
+      let rests = fn(now : Int, there : Bool) -> Double {
+        let (t, _, _) = wat_fading(first, now, there)
+        let at = war_at(t, war_after).0
+        t.dispose()
+        at
+      }
+      let (least, most, last, end) = (rests(0, !comes), rests(1, !comes), rests(2, !comes), rests(2, comes))
+      let (t, which, others) = wat_fading(first, 0, !comes)
+      let from = t.time()
+      view::transition(fn() { which.set(1) })
+      for ms in 0..<600 {
+        // (turned midway, before the wider ones are seen: those that take their place wait, as they did, till what was
+        // before them is gone)
+        if ms == 100 {
+          view::transition(fn() {
+            which.set(2)
+            others.set(comes)
+          })
+        }
+        t.frame(ms=1.0)
+        let left = fn(at : Double, far : Double) -> Double { way_left((from + at, flex::move_ms(far.abs())), t.time()) }
+        // (the gap beside the others goes with them)
+        let beside = (end - last).abs() - 8.0
+        let want = end + left(0.0, most - least) * (least - most) + left(120.0, most - last) * (most - last) + left(100.0, beside) * (last - end)
+        let at = war_at(t, war_after).0
+        debug_assert((at - want).abs() < 0.05, "the others \{if comes { "come" } else { "go" }}, \{if first { "after" } else { "before" }} them: at \{ms + 1} ms what is after all at \{at}, not \{want}")
+      }
+      t.dispose()
+    }
+  }
+}

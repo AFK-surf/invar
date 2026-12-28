@@ -684,6 +684,7 @@ struct LayoutFrame {
   told_mid : Double
   cap_w : Bool
   capped_hit : Bool
+  ways : Option[WaysAcross]
   measuring_outside : Bool
   probe_active : Bool
   probe_cur : Option[Node]
@@ -771,7 +772,7 @@ fn reset_pre_slab() -> Unit {
   st.pre_big_now = false
 }
 
-fn start_layout() -> Option[LayoutFrame] {
+fn start_layout(ways? : WaysAcross) -> Option[LayoutFrame] {
   let st = ls
   let outer = if st.box_depth == 0 && !st.measuring_outside && !st.probe_active {
     None
@@ -790,6 +791,7 @@ fn start_layout() -> Option[LayoutFrame] {
       told_mid: st.first_told_mid,
       cap_w: st.measure_cap_w,
       capped_hit: st.measure_capped_hit,
+      ways: st.ways,
       measuring_outside: st.measuring_outside,
       probe_active: st.probe_active,
       probe_cur: st.probe_cur,
@@ -821,6 +823,7 @@ fn start_layout() -> Option[LayoutFrame] {
   }
   st.measure_cap_w = false
   st.measure_capped_hit = false
+  st.ways = ways
   if outer is None && !st.probe_active {
     pre_slab.active = true
   }
@@ -854,6 +857,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     st.first_told_mid = frame.told_mid
     st.measure_cap_w = frame.cap_w
     st.measure_capped_hit = frame.capped_hit
+    st.ways = frame.ways
     st.measuring_outside = frame.measuring_outside
     st.probe_active = frame.probe_active
     st.probe_cur = frame.probe_cur
@@ -867,6 +871,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
   } else {
     st.measure_cap_w = false
     st.measure_capped_hit = false
+    st.ways = Option::None
   }
 }
 
@@ -893,7 +898,9 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
 /// arrangement's offsets rounded to whole pixels, half up): a tree whose
 /// lengths are whole pixels comes out on them however far its root is moved
 /// by whole pixels. What was kept from a compute on another grid is not.
-pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, reuse? : Bool, grid? : Double) -> Unit {
+///
+/// `ways`: the items under it on their way along a row, where all in their rows lies found first (WaysAcross).
+pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, reuse? : Bool, grid? : Double, ways? : WaysAcross) -> Unit {
   let prev_probe_hook = probe_measure_hook.st
   if prev_probe_hook is Some(_) {
     probe_measure_hook.st = Option::None
@@ -905,18 +912,22 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   let reuse = reuse.unwrap_or(false)
   let grid = grid.unwrap_or(0.0)
 
-  let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
   let fresh = (root.cache_gens & LO32).to_int() == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
-  st.reusing = reuse && !round && (grid == root.extra.laid_grid || (fresh && grid == 0.0))
-  st.placing_grid = grid
-  st.absolute_seen = false
+  let reuse = reuse && !round && (grid == root.extra.laid_grid || (fresh && grid == 0.0))
   let b = box_of(root.style, width, height)
   let w = or_else(b.w, if (root.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE { undef } else { width })
   let h = or_else(b.h, if (root.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE { undef } else { height })
   // without a size, the root may grow up to its max size (Yoga)
   let aw = if known(w) { w } else if known(b.max_w) { b.max_w } else { width }
   let ah = if known(h) { h } else if known(b.max_h) { b.max_h } else { height }
+  if ways is Some(ways) {
+    ways.find(reuse, fn(x) { size_node(x, w, h, aw, ah, aw, ah, false) })
+  }
+  let outer = start_layout(ways?=ways)
+  st.reusing = reuse
+  st.placing_grid = grid
+  st.absolute_seen = false
   let fw = size_node(root, w, h, aw, ah, aw, ah, true)
   let fh = st.out_h
   root.width = fw
@@ -980,17 +991,23 @@ pub fn Node::laid_given(self : Node) -> Bool {
 ///|
 /// `node` laid out again as it was last asked (Node::laid_given), what is under it with it, as compute() with `reuse`
 /// lays out what changed: where it is in what holds it, and its size, stand. A compute of its own (computes() counts it).
-pub fn relayout(node : Node) -> Unit {
+/// `ways`: as compute's.
+pub fn relayout(node : Node, ways? : WaysAcross) -> Unit {
   let prev_probe_hook = probe_measure_hook.st
   if prev_probe_hook is Some(_) {
     probe_measure_hook.st = Option::None
   }
   let st = ls
-  let outer = start_layout()
-  st.reusing = true
-  st.absolute_seen = false
   let kw = node.p_kw()
   let kh = node.p_kh()
+  if ways is Some(ways) {
+    // (itself on its way: what it holds is laid out as wide as it was)
+    let lays = or_else(node.style.extra_dims.come_style.come_held, kw)
+    ways.find(true, fn(x) { size_node(x, lays, kh, lays, kh, node.p_cbw(), node.p_cbh(), false) })
+  }
+  let outer = start_layout(ways?=ways)
+  st.reusing = true
+  st.absolute_seen = false
   size_node(node, kw, kh, kw, kh, node.p_cbw(), node.p_cbh(), true) |> ignore
   if st.absolute_seen {
     layout_static_absolute(node, node, 0.0, 0.0)
@@ -1148,6 +1165,7 @@ fn new_probe_state(root : Node, grid : Double, can_reuse_live : Bool) -> LayoutS
     probe_next_kh: undef,
     probe_next_cbw: undef,
     probe_next_cbh: undef,
+    ways: Option::None,
     pool_oversized: false,
     pools: [],
     size_boxes: [],
@@ -1460,7 +1478,8 @@ fn probe_after_flex(
         }
       }
     }
-    Option::None => ()
+    // (none of them wanted: the ways along a row told where each lies here, WaysAcross)
+    Option::None => if st.ways is Some(ways) { ways.told(node, flow, pool, row, cb_w) }
   }
 }
 
@@ -1554,7 +1573,8 @@ fn probe_collect_kids(
 /// caches, first-line metrics, and animation sampling so live `Node` / `Style` / global `ls` state is
 /// never mutated (even across nested `compute`, recursive probes, or host-caught Wasm traps). Room
 /// (`CACHE_ROOM`) callbacks are not invoked, so dynamic room subtrees are measured with their current
-/// frozen content.
+/// frozen content. It is told of no way along a row (WaysAcross): an item on one is as wide as that has it, and what is
+/// beside it shares what is left.
 pub fn probe_kids_at(
   node : Node,
   width : Double,
@@ -2071,12 +2091,13 @@ fn cache_store_p(node : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Do
 
 ///|
 /// Keeps on `node` the entry it was measured `w` × `h` at, asked `kw` × `kh` with `aw` × `ah` available in the
-/// containing block `cb_w` × `cb_h`, after the `cache_used` it keeps (or first, those 8 * 16 slots full), after its
-/// cache's p_* slots (cache_store_p). Its own cache (cache_owned) written in place, grown as it fills. Else (no_cache or
-/// a shared one, never written) its first three entries are shared with every node laid out and measured alike
-/// (cache_intern_append): most of a list's thousands of rows are measured at the same few sizes. One measured anew at
-/// sizes other than its first (as it moves or grows) takes the shared one found, else makes and shares one the first
-/// time, else (and at a fourth entry) is given its own, to be written in place from then on.
+/// containing block `cb_w` × `cb_h`, after the `cache_used` it keeps (those 8 * 16 slots full, after the first alone, how
+/// big it asks to be before it is given any room), after its cache's p_* slots (cache_store_p). Its own cache
+/// (cache_owned) written in place, grown as it fills. Else (no_cache or a shared one, never written) its first three
+/// entries are shared with every node laid out and measured alike (cache_intern_append): most of a list's thousands of
+/// rows are measured at the same few sizes. One measured anew at sizes other than its first (as it moves or grows) takes
+/// the shared one found, else makes and shares one the first time, else (and at a fourth entry) is given its own, to be
+/// written in place from then on.
 fn cache_store(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
   let meta = node.cache_meta
   let n = (meta >> CACHE_USED_SHIFT).to_int() & CACHE_USED_MASK
@@ -2130,7 +2151,7 @@ fn cache_store(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, 
     node.set_cache_used(n + 8)
     return
   }
-  let at = if n >= 8 * 16 { 0 } else { n }
+  let at = if n >= 8 * 16 { 8 } else { n }
   if CACHE_P_SLOTS + at + 8 > c.length() {
     // (its own: at least its p_* slots long, those kept)
     let more = FixedArray::make(CACHE_P_SLOTS + (if at == 0 { 8 } else { at * 2 }), 0.0)
@@ -2534,6 +2555,16 @@ fn size_uncached_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw 
   // from its start at that (Style's come_across), as tall as that makes it; given its width by what lays it out (a
   // row's item at its basis), what it holds laid out whole all the same
   if known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_across {
+    // (the layout told of its way (WaysAcross): as wide as that has it, what it holds laid out in what it comes to rest in)
+    if s.extra_dims.come_style.come_rest is Some(rest) && across_at(st, node) is Some(p) {
+      let wide = or_else(kw, p.wide)
+      let cb_w = or_else(rest.left, cb_w)
+      let held = size_uncached_raw_st(st, node, s, if p.kids.is_empty() { come_holds(st, node, s, rest.width, wide, ah, cb_w, cb_h) } else { p.lays }, kh, aw, ah, cb_w, cb_h, perform)
+      if perform {
+        s.come_mut().come_held = held
+      }
+      return wide
+    }
     if !known(kw) {
       let natural = size_uncached_raw_st(st, node, s, kw, kh, aw, ah, cb_w, cb_h, false)
       let wide = come_height_for(st, node, natural)
@@ -2620,6 +2651,24 @@ fn size_uncached_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw 
     }
   }
   w
+}
+
+///|
+/// How wide what an item on its way along a row (its style `s`) holds is laid out, the item `wide` now: as it comes to
+/// rest, `rest` wide, cut at the item's edge till then; one that narrows as wide as it is, so what stands in its middle
+/// or at its end goes with its edge, but where that breaks its words otherwise: it has not the room for all it asks for
+/// at its widest, or is not as tall.
+fn come_holds(st : LayoutState, node : Node, s : Style, rest : Double, wide : Double, ah : Double, cb_w : Double, cb_h : Double) -> Double {
+  if !(rest < wide) { return rest }
+  // (where its first line is, asked of the layout after this: first_line_at)
+  let asked = st.first_asked
+  let widest = fmax(s.extra_dims.come_style.come_from, wide)
+  let fits = size_uncached_raw_st(st, node, s, undef, undef, widest, ah, cb_w, cb_h, false) <= rest
+  size_uncached_raw_st(st, node, s, widest, undef, widest, ah, cb_w, cb_h, false) |> ignore
+  let tall = st.out_h
+  size_uncached_raw_st(st, node, s, rest, undef, rest, ah, cb_w, cb_h, false) |> ignore
+  st.first_asked = asked
+  if fits && same(tall, st.out_h) { wide } else { rest }
 }
 
 ///|
@@ -3245,6 +3294,12 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
   let pbh = b.pbh()
   // (whether any it holds may take no room holding nothing: none, none of theirs read for it)
   let gone_kids = ((node.cache_meta & CACHE_HOLDS_GONE) != 0L)
+  // (one that holds an item on its way along a row (WaysAcross): as wide as that has it, where it is not given that)
+  if st.ways is Some(_) && across_at(st, node) is Some(p) && !known(w0) && !goes_across(s) {
+    b.min_w = p.wide
+    b.max_w = p.wide
+    b.point_padding_only = false
+  }
   // the content box, when known
   let inner_w = if known(w0) { fmax(w0 - pbw, 0.0) } else { undef }
   let inner_h = if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
@@ -3321,7 +3376,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     measures_called.n = measures_called.n + 1
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     st.performing_now = was_performing
-    if changed > 0.0 && !st.probe_active {
+    if changed > 0.0 && !(st.probe_active && st.probe_want is Some(_)) {
       if st.measuring_outside {
         node.clear_extra_pre_gen()
       } else {
@@ -3354,7 +3409,10 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
   // (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
   let mut fit_fixed = no_fit_main
   let mut fit_no_shrink = no_fit_keep
-  let flow = if (s.layout_flags & LF_ONE_OF) != 0L && row {
+  let flow = if st.ways is Some(_) && (s.layout_flags & LF_FITS) != 0L && across_at(st, node) is Some(p) && !p.row.is_empty() {
+    // (what the ways along a row have in it now)
+    collections::arr_filter(flow, fn(c) { !collections::arr_any(p.row, fn(b) { physical_equal(b.0, c) && !known(b.2) }) })
+  } else if (s.layout_flags & LF_ONE_OF) != 0L && row {
     first_fit_st(st, flow, s.layout_flags, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
   } else if (s.layout_flags & LF_FITS) != 0L && row && known(avail_main) {
     let (kept, fixed, no_shrink) = fit_flow_st(st, flow, s.layout_flags, avail_main, gap_main, cb_w, cb_h)
@@ -3847,7 +3905,8 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         // (coming or going down a column, or along a row (Style's come_across), as long along it as its way has got of
         // what it comes to, however long it is said to be, its least too: Style's come_*; as what it holds comes to, worked
         // out so as it was sized above)
-        if known(c_come.come_now) && c_come.come_across == row {
+        // (not where the ways along the row have it: AcrossNode::put, below)
+        if known(c_come.come_now) && c_come.come_across == row && across_at(st, node) is None {
           if row {
             seen = seen | SEEN_COMES_ACROSS
             unsafe { item_set(fp, ix, SOFT_MIN, undef) }
@@ -3934,8 +3993,10 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     if wrap {
       let mut line_seen_gap = false
       for k in 0..<count {
-        // (each at its flex basis; or, by its items' least, at the least it comes to: Style's wrap_least)
         let ix = item_at(k)
+        // (measured as wide as the ways along a row have it: all it grows by is in that)
+        if row && (flags[k] & ASKED) != 0 && st.ways is Some(_) && across_at(st, flow[at[k]]) is Some(_) { unsafe { item_set(fp, ix, GROW, 0.0) } }
+        // (each at its flex basis; or, by its items' least, at the least it comes to: Style's wrap_least)
         let size = if row && s.wrap_least() && (unsafe { item_get(fp, ix, SHRINK) }) != 0.0 {
           fmax(or_else(unsafe { item_get(fp, ix, MIN_MAIN) }, 0.0), unsafe { item_get(fp, ix, PB_MAIN) })
         } else {
@@ -4104,6 +4165,13 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
       }
       ln.used = used
       max_line_main = fmax(max_line_main, used)
+    }
+    // (one the ways along a row go through: from the first no less tall than it comes to rest, or the words beside an item
+    // coming, which break again as they narrow, would push what is below down a line at a time; all in its row as wide as
+    // the ways have it)
+    if st.ways is Some(_) && across_at(st, node) is Some(p) {
+      if !known(h0) && known(p.tall) { b.min_h = fmax(b.min_h, p.tall) }
+      p.put(flow, pool, MAIN)
     }
     // container main size
     let main_size = if known(inner_main) {
@@ -4345,6 +4413,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         unsafe { item_set(fp, ix, CROSS_POS, cross_pos) }
       }
     }
+    if st.ways is Some(_) && across_at(st, node) is Some(p) { p.put(flow, pool, MAIN_POS) }
     if wrap_reverse {
       wrap_reverse_cross(f, flags, lines, cross_size, row, !row && (s.layout_flags & LF_COLUMN_RTL) != 0L, ca_start_bit, ca_end_bit)
     }
@@ -6242,14 +6311,17 @@ pub fn Node::resize_overlay(self : Node, w : Double, h : Double, parent : Node) 
 /// Absolute node `c` laid out alone again, nothing above it, as the layout of all of it lays it out over the rest in
 /// `holder` (what holds it, positioned: its containing block, place_absolute's), in `holder`'s box as that was last
 /// laid out, by its style now (a width said of it since); what it holds over the rest after it, as there. Which compute
-/// it was (what it laid out is laid out at it or after).
-pub fn absolute_relaid(holder : Node, c : Node) -> Int {
+/// it was (what it laid out is laid out at it or after). `ways`: as compute's.
+pub fn absolute_relaid(holder : Node, c : Node, ways? : WaysAcross) -> Int {
   let prev_probe_hook = probe_measure_hook.st
   if prev_probe_hook is Some(_) {
     probe_measure_hook.st = Option::None
   }
   let st = ls
-  let outer = start_layout()
+  if ways is Some(ways) {
+    ways.find(true, fn(x) { x.over_wide(holder, holder) })
+  }
+  let outer = start_layout(ways?=ways)
   st.reusing = true
   st.absolute_seen = false
   place_absolute(holder, holder, c, 0.0, 0.0)
@@ -7098,5 +7170,10 @@ fn past_end() -> Unit {
 /// come_height, counted in measures_called: a way's curve (Style's come_spec, its group's or its run's) is others' code.
 fn come_height_counted(s : Style, natural : Double) -> Double {
   measures_called.n = measures_called.n + 1
-  come_height(s, natural)
+  // (while the ways along a row are measured, nothing kept of what else is on its way: WaysAcross)
+  if ls.probe_active && ls.probe_want is Option::None && known(natural) {
+    come_tall_at(s, natural, s.extra_dims.come_style.come_now)
+  } else {
+    come_height(s, natural)
+  }
 }

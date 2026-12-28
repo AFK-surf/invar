@@ -379,6 +379,10 @@ pub struct ComeStyle {
   pub mut come_spec : Option[(Double, (Double) -> Double)]
   pub mut come_foot : Bool
   pub mut come_grid : Double
+  // (along a row, WaysAcross: what it comes to rest as, or going stood as, how wide it is and what holds it is inside then
+  // on that; and how wide what it holds was laid out last, cut at its edge. None and NaN: not known)
+  priv mut come_rest : Option[Node]
+  pub mut come_held : Double
 }
 
 ///|
@@ -401,7 +405,17 @@ fn ComeStyle::new() -> ComeStyle {
     come_spec: Option::None,
     come_foot: false,
     come_grid: 0.0,
+    come_rest: Option::None,
+    come_held: 0.0 / 0.0,
   }
+}
+
+///|
+/// No way along a row, and nothing kept of one it was on.
+pub fn ComeStyle::none_across(self : ComeStyle) -> Unit {
+  self.come_across = false
+  self.come_rest = Option::None
+  self.come_held = 0.0 / 0.0
 }
 
 ///|
@@ -1975,6 +1989,8 @@ struct NodeExtra {
   // Two Ints: the compute its `pre` is of (low 32 bits, -1 none: NodeExtra::pre_gen) and its line in the parent where
   // that is past what cache_meta's line bits hold (high: CACHE_LINE_BIG there, Node::line_laid).
   mut pre_gen_line : Int64
+  // (its number in the WaysAcross it was added to last: -1 in none)
+  mut across : Int
 }
 
 ///|
@@ -1990,7 +2006,7 @@ fn NodeExtra::set_pre_gen(self : NodeExtra, v : Int) -> Unit {
 
 ///|
 fn NodeExtra::new() -> NodeExtra {
-  NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32 }
+  NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32, across: -1 }
 }
 
 ///|
@@ -2000,7 +2016,8 @@ fn NodeExtra::new() -> NodeExtra {
 /// word (`cache_gens`, `gens`), its switches, `cache_used`, whether it was hidden as last laid out, its line and
 /// `measure_tag` one Int64 (`cache_meta`), the sizes it was last laid out at (p_*) the first six slots of its `cache`
 /// (shared with every node laid out and measured alike: cache_store_p), and what only some keep (first-line metrics, a
-/// root's grid, a tagged or measured container's fallback `pre`) in `extra`, the shared `no_node_extra` till one is written.
+/// root's grid, a tagged or measured container's fallback `pre`, its place in the ways along a row) in `extra`, the shared
+/// `no_node_extra` till one is written.
 pub struct Node {
   // (Style::new, its own, for Node::new; the shared default_style or a style_intern for Node::new_shared, never
   // written: write it through Node::style_mut or a Node::set_style_<name>)
@@ -2289,7 +2306,7 @@ fn Node::extra_mut(self : Node) -> NodeExtra {
 }
 
 ///|
-/// Whether it keeps a NodeExtra of its own (a first-line metric or grid was kept known on it).
+/// Whether it keeps a NodeExtra of its own (something only some keep was written on it).
 pub fn Node::has_own_extra(self : Node) -> Bool {
   !physical_equal(self.extra, no_node_extra)
 }
@@ -2762,6 +2779,34 @@ pub fn Node::new_shared() -> Node {
 }
 
 ///|
+/// A new Style of its numbers and flags, its kinds and its ExtraDims given.
+fn Style::copied(self : Style, dim_kinds : Int64, extra_dims : ExtraDims) -> Style {
+  Style::{
+    dim_kinds,
+    layout_flags: self.layout_flags,
+    extra_dims,
+    grow: self.grow,
+    shrink: self.shrink,
+    width_v: self.width_v,
+    height_v: self.height_v,
+    padding_left_v: self.padding_left_v,
+    padding_top_v: self.padding_top_v,
+    padding_right_v: self.padding_right_v,
+    padding_bottom_v: self.padding_bottom_v,
+    gap_row_v: self.gap_row_v,
+    gap_col_v: self.gap_col_v,
+  }
+}
+
+///|
+/// A copy of it on no way.
+fn Style::at_rest(self : Style) -> Style {
+  let e = ExtraDims::copy_of(self.extra_dims)
+  e.come_style = no_come_style
+  self.copied(self.dim_kinds | STYLE_OWNED | STYLE_EXTRA_OWNED, e)
+}
+
+///|
 /// Its style to write in place: its own, a copy of the shared one it had made first where it had none (Style::is_owned).
 /// The copy reads the shared one's ExtraDims till a cold number or its animation state is written (Style::extra makes
 /// it its own then): one whose hot fields alone are written makes no ExtraDims.
@@ -2770,21 +2815,7 @@ pub fn Node::style_mut(self : Node) -> Style {
   if s.is_owned() {
     return s
   }
-  let own = Style::{
-    dim_kinds: s.dim_kinds | STYLE_OWNED,
-    layout_flags: s.layout_flags,
-    extra_dims: s.extra_dims,
-    grow: s.grow,
-    shrink: s.shrink,
-    width_v: s.width_v,
-    height_v: s.height_v,
-    padding_left_v: s.padding_left_v,
-    padding_top_v: s.padding_top_v,
-    padding_right_v: s.padding_right_v,
-    padding_bottom_v: s.padding_bottom_v,
-    gap_row_v: s.gap_row_v,
-    gap_col_v: s.gap_col_v,
-  }
+  let own = s.copied(s.dim_kinds | STYLE_OWNED, s.extra_dims)
   self.style = own
   ls.style_restyles += 1
   own
@@ -2923,21 +2954,7 @@ fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
     let x = t.extra_dims
     if !physical_equal(x.come_style, no_come_style) {
       // (animation state made: a style of its own, a copy of extra_dims_scratch its own ExtraDims, never shared)
-      self.style = Style::{
-        dim_kinds: t.dim_kinds | STYLE_OWNED | STYLE_EXTRA_OWNED,
-        layout_flags: t.layout_flags,
-        extra_dims: ExtraDims::copy_of(x),
-        grow: t.grow,
-        shrink: t.shrink,
-        width_v: t.width_v,
-        height_v: t.height_v,
-        padding_left_v: t.padding_left_v,
-        padding_top_v: t.padding_top_v,
-        padding_right_v: t.padding_right_v,
-        padding_bottom_v: t.padding_bottom_v,
-        gap_row_v: t.gap_row_v,
-        gap_col_v: t.gap_col_v,
-      }
+      self.style = t.copied(t.dim_kinds | STYLE_OWNED | STYLE_EXTRA_OWNED, ExtraDims::copy_of(x))
       x.zero()
       t.extra_dims = no_extra_dims
       t.dim_kinds = t.dim_kinds & STYLE_EXTRA_OWNED.lnot()

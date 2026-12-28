@@ -556,12 +556,12 @@ fn Tree::rooms_after_layout(self : Tree, at : Int, holder : Int) -> Unit {
     self.room_depth += 1
     let node = self.nodes[at].flex
     if holder >= 0 {
-      flex::absolute_relaid(self.nodes[holder].flex, node)
+      flex::absolute_relaid(self.nodes[holder].flex, node, ways?=self.ways_across_in(at))
       ()
     } else if at == 0 {
-      flex::compute(node, width=self.last_w, height=self.last_h, round=false, reuse=true)
+      flex::compute(node, width=self.last_w, height=self.last_h, round=false, reuse=true, ways?=self.ways_across_in(0))
     } else {
-      flex::relayout(node)
+      flex::relayout(node, ways?=self.ways_across_in(at))
     }
   }
 }

@@ -98,6 +98,8 @@ test "View::resizes(across=true): shrink, centered content, mid-flight reversal,
   t.frame(300.0, 200.0, now=1200.0)
   let settled = match t.drawn_of(lid) { Some(p) => p.x, Option::None => { halt::saying("settled missing"); return } }
   ra_near(settled, 110.0, "reversal settled")
+  let over = t.nodes[btn.at].flex.style.come_style()
+  ra_assert(!over.come_across && over.come_held.is_nan(), "a way that is over leaves nothing of it")
 
   // Zero-delta resizes(across=true) cancels cleanly without keeping clock active
   now_ms = 1300.0
@@ -173,8 +175,8 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
             let _ = b.box(fn(inner) {
               inner_id = Some(inner.id())
               let _ = inner
-                .width(Live::By(fn() { if wide.get() { Some(180.0) } else { Some(100.0) } }))
-                .height(Live::Is(Some(16.0)))
+              .width(Live::By(fn() { if wide.get() { Some(180.0) } else { Some(100.0) } }))
+              .height(16.0)
             })
           }),
         )
@@ -220,4 +222,211 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
   let (_, eclip, _) = t.resting_in_clip(iid.at)
   let (ex0, ey0, ex1, ey1) = eclip
   ra_assert(ex0 < -1.0e8 && ex1 > 1.0e8 && ey0 < -1.0e8 && ey1 > 1.0e8, "settled descendant resting_in_clip must be unclipped")
+}
+
+///|
+/// Where what is after a box stands at each of `at` (ms), in a row `wide` wide of a mark, the box and that: the box asks
+/// for 90 and gives way, no narrower than what it holds where `held`, which is 165 wide, or 24 where `small`; turned at
+/// each of `turns`, and so asked there twice, before and after.
+fn ra_after(wide : Double, held : Bool, small : Bool, turns : Array[Double], at : Array[Double]) -> Array[Double] {
+  let on = signals::signal(small, same=fn(a, b) { a == b })
+  let mut item : Option[View] = Option::None
+  let mut after : Option[NodeId] = Option::None
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      root.box(fn(row) {
+        row.row(true)
+        row.box(fn(v) { v.fixed(30.0, 18.0) })
+        item = Some(
+          row.box(fn(v) {
+            v.keeps_held(held).basis(90.0).shrink(1.0)
+            v.box(fn(inner) { inner.height(18.0).width(fn() { Some(if on.get() { 24.0 } else { 165.0 }) }) })
+          }),
+        )
+        row.box(fn(v) {
+          after = Some(v.id())
+          v.fixed(120.0, 18.0).shrink(1.0)
+        })
+      })
+    },
+    time=fn() { now_ms },
+  )
+  let stands = fn() -> Double {
+    t.frame(wide, 180.0, now=now_ms)
+    match after {
+      Some(id) => match t.drawn_of(id) { Some(p) => p.x, Option::None => -1.0 }
+      Option::None => -1.0
+    }
+  }
+  let said = []
+  for ms in at {
+    now_ms = ms
+    said.push(stands())
+    if turns.contains(ms) {
+      t.event(ms, fn() {
+        if item is Some(v) { v.resizes(across=true) |> ignore }
+        on.toggle()
+      })
+      said.push(stands())
+    }
+  }
+  t.dispose()
+  said
+}
+
+///|
+test "View::resizes(across=true): what is after a box that asks for its own width in a row without the room goes on from where it was as it is turned, back too, and ends where a row made so has it" {
+  for wide in [220.0, 380.0] {
+    for held in [true, false] {
+      let label = "\{wide} wide, no narrower than it holds: \{held}, "
+      let (large, small) = (ra_after(wide, held, false, [], [0.0])[0], ra_after(wide, held, true, [], [0.0])[0])
+      let said = ra_after(wide, held, false, [100.0, 220.0], [0.0, 100.0, 140.0, 180.0, 220.0, 260.0, 900.0])
+      // (0 before, 1 and 2 as it is turned, 3 and 4 on its way, 5 and 6 as it is turned back, 7 on its way, 8 there)
+      let near = fn(got : Double, want : Double, what : String) { if (got - want).abs() > 0.01 { halt::saying(label + what + ": at \{got}, not \{want}") } }
+      near(said[0], large, "made")
+      near(said[2], said[1], "turned")
+      near(said[6], said[5], "turned back")
+      near(said[8], large, "back")
+      ra_assert((large - said[2]).abs() < 0.01 && (said[5] - said[2]) * (small - large) >= 0.0 && (said[5] - large).abs() <= (small - large).abs() + 0.01, label + "one way: \{said[2]}, \{said[3]}, \{said[4]}, \{said[5]} from \{large} to \{small}")
+      ra_assert((small - large).abs() < 1.0 || (said[5] - said[2]).abs() > 1.0, label + "on its way by then: \{said[5]}")
+      near(ra_after(wide, held, false, [100.0], [0.0, 100.0, 900.0])[3], small, "there")
+    }
+  }
+}
+
+///|
+test "View::resizes(across=true): a box that is there before one that set out earlier leaves what is after both on the one way of the two" {
+  let wides = [signals::signal(60.0), signals::signal(60.0)]
+  let boxes : Array[View] = []
+  let mut after : Option[NodeId] = Option::None
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      root.box(fn(row) {
+        row.row(true)
+        for wide in wides {
+          boxes.push(row.box(fn(v) { v.box(fn(inner) { inner.height(18.0).width(fn() { Some(wide.get()) }) }) }))
+        }
+        row.box(fn(v) {
+          after = Some(v.id())
+          v.fixed(40.0, 18.0)
+        })
+      })
+    },
+    time=fn() { now_ms },
+  )
+  // (each at one speed: 100 wider in 600 ms from 100 on, 60 in 100 ms from 200 on)
+  for frame in 0..<45 {
+    now_ms = 20.0 * frame.to_double()
+    for i, way in [(100.0, 600.0, 160.0), (200.0, 100.0, 120.0)] {
+      if now_ms == way.0 {
+        t.event(now_ms, fn() {
+          boxes[i].resizes(across=true, spec=(way.1, fn(x) { x }))
+          wides[i].set(way.2)
+        })
+      }
+    }
+    t.frame(400.0, 200.0, now=now_ms)
+    let gone = fn(at : Double, ms : Double) -> Double { dmax(0.0, dmin(1.0, (now_ms - at) / ms)) }
+    let stands = match after {
+      Some(id) => match t.drawn_of(id) { Some(p) => p.x, Option::None => -1.0 }
+      Option::None => -1.0
+    }
+    ra_near(stands, 120.0 + 100.0 * gone(100.0, 600.0) + 60.0 * gone(200.0, 100.0), "at \{now_ms} ms")
+  }
+  t.dispose()
+}
+
+test "View::resizes: down a column after along a row, and along a row after down a column, nothing of the way before is kept" {
+  let down = signals::signal(true, same=fn(a, b) { a == b })
+  let big = signals::signal(false, same=fn(a, b) { a == b })
+  let boxes : Array[View] = []
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      root.box(fn(holder) {
+        holder.row(fn() { !down.get() }).align_items(Along::Start)
+        for _ in 0..<2 {
+          boxes.push(
+            holder.box(fn(v) {
+              v.box(fn(held) { held.width(fn() { Some(if big.get() { 120.0 } else { 60.0 }) }).height(fn() { Some(if big.get() { 80.0 } else { 40.0 }) }) })
+            }),
+          )
+        }
+      })
+    },
+    time=fn() { now_ms },
+  )
+  t.frame(400.0, 300.0, now=0.0)
+  // (both come out another size, midway on the way before)
+  let turns = fn(ms : Double, goes_down : Bool) -> Unit {
+    now_ms = ms
+    t.event(ms, fn() { down.set(goes_down) })
+    t.frame(400.0, 300.0, now=ms)
+    t.event(ms, fn() {
+      for v in boxes { v.resizes(across=!goes_down) }
+      big.toggle()
+    })
+    t.frame(400.0, 300.0, now=ms)
+    for v in boxes {
+      let come = t.nodes[v.at].flex.style.come_style()
+      ra_assert(t.nodes[v.at].coming() && come.come_across != goes_down && come.come_held.is_nan() == goes_down, "at \{ms}: on its way \{if goes_down { "down a column" } else { "along a row" }} alone")
+      ra_assert((come.come_group is Some(_)) == goes_down, "at \{ms}: those that go down a column at once go as one, along a row each by itself")
+    }
+  }
+  turns(100.0, true)
+  turns(150.0, false)
+  turns(200.0, true)
+  t.dispose()
+}
+
+test "View::show along a row: what is told to come and gone before it is laid out leaves none of its way behind" {
+  let there = signals::signal(true, same=fn(a, b) { a == b })
+  let on = signals::signal(false, same=fn(a, b) { a == b })
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      root.box(fn(v) { v.fixed(20.0, 18.0) })
+      root.show(fn() { there.get() }, at_once=true, fn(row) {
+        row.row(true)
+        row.box(fn(v) { v.fixed(20.0, 18.0) })
+        row.show(fn() { on.get() }, fn(v) { v.fixed(40.0, 18.0) }, along_row=true)
+      })
+    },
+    time=fn() { now_ms },
+  )
+  t.frame(400.0, 200.0, now=0.0)
+  now_ms = 100.0
+  t.event(now_ms, fn() { transition(fn() { on.set(true) }) })
+  ra_assert(t.across.length() == 1 && t.ways_across.length() == 1, "it sets out: \{t.across.length()} on \{t.ways_across.length()} ways")
+  t.event(now_ms, fn() { there.set(false) })
+  t.frame(400.0, 200.0, now=now_ms)
+  ra_assert(t.across.is_empty() && t.ways_across.is_empty(), "\{t.across.length()} on \{t.ways_across.length()} ways with nothing there")
+  // (nor does what goes as the tree is let go of)
+  t.event(now_ms, fn() { there.set(true) })
+  t.frame(400.0, 200.0, now=now_ms)
+  t.event(now_ms, fn() { transition(fn() { on.set(false) }) })
+  ra_assert(t.ways_across.length() == 1, "it goes: \{t.ways_across.length()} ways")
+  t.dispose()
+  ra_assert(t.ways_across.is_empty(), "\{t.ways_across.length()} ways in a tree let go of")
+}
+
+test "View::show: what stands in its place is known for one that comes there along a row, down a column only how tall it is" {
+  let made : Array[View] = []
+  let t = Tree::new(fn(root) {
+    for along in [true, false] {
+      root.box(fn(holder) {
+        holder.row(along)
+        holder.box(fn(v) { v.fixed(20.0, 18.0) })
+        holder.show(fn() { true }, fn(v) {
+          made.push(v)
+          v.fixed(40.0, 18.0)
+        }, along_row=along)
+      })
+    }
+  })
+  t.frame(400.0, 200.0, now=0.0)
+  ra_assert(t.stood_along(made[0].at) is Some(_) && t.stood_along(made[1].at) is None, "along a row alone")
+  t.dispose()
 }

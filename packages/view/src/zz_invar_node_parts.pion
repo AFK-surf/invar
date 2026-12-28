@@ -107,6 +107,8 @@ let node_runs_pick_auto : Int64 = 1L << 56
 // a box padded and nothing else, as most that lay others out are, makes none; written into its Look as one is made,
 // Node::look_mut; bit 57)
 let node_words_inset : Int64 = 1L << 57
+// (its own words set in less than its box so, or cut by it as it goes along a row: Node::words_framed)
+let node_words_framed : Int64 = node_words_inset | node_coming
 // (seen by what marks its way up laid out again (Tree::layout_marked_at) and by what seeks its said ancestor
 // (Tree::marked_up) since either was last let go, each kept in a list of those marked to be wiped (PerfAux's
 // layout_mark_list and kids_seek_list): no stamp per index kept beside the node; never held nor content's, wiped as its
@@ -4845,9 +4847,10 @@ fn Node::set_look_words_inset(self : Node, t : Tree, at : Int, v : Bool) -> Unit
 
 ///|
 /// Whether its own words are set anywhere but its whole box (Look::words_framed): a padding (node_words_inset, kept in
-/// its flags whether or not it has a Look of its own) or its words in the middle.
+/// its flags whether or not it has a Look of its own) or its words in the middle, or it is on its way, which along a
+/// row cuts them (Tree::words_frame).
 fn Node::words_framed(self : Node) -> Bool {
-  self.draw_flag(node_words_inset) || self.look.words_framed()
+  self.draw_flag(node_words_framed) || self.look.words_framed()
 }
 
 ///|

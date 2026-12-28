@@ -1,0 +1,512 @@
+// As something in a row comes, goes or comes out another width along it (Style's come_across), all in that row goes by the
+// same share of one way, and nothing there is worked out in between: at each width the item passes, words would break and
+// the row share its room otherwise. Each box is where it comes to rest with nothing on its way, and as far from there as
+// each way still has it: all of what that way moves it by as it sets out, none as it ends.
+//
+// So the rows are measured before each layout that comes to such an item (compute, relayout, absolute_relaid, given a
+// WaysAcross): at rest, one coming there and one going left out; and once more for each way, with what stood there before
+// it (Node::stood) in the place of what set out on it. What is between two of these is what that way moves. One turned
+// back sets out on another way, and the one before goes on to its end. Each row is measured in the room it has now, as
+// far as the ways not in it have that: nothing in it jumps as another way sets out or ends.
+//
+// They are measured from the node the layout begins at down to the item, each on that path by a stand-in holding the real
+// ones beside it: nothing laid out, nothing kept on the nodes of the path.
+
+///|
+/// One way along rows: what set out on it at one moment.
+pub struct WayAcross {
+  priv mut at : Double
+  // (how long it takes, NaN till one on it was laid out; how long it was said to and on what curve, else a Move's; and
+  // whether nothing sets out on it but the one it was made for)
+  priv mut ms : Double
+  priv said : Option[(Double, (Double) -> Double)]
+  priv apart : Bool
+  priv items : Array[OnWay]
+  // (what held one of them as it was laid out)
+  priv holders : Array[Node]
+}
+
+///|
+/// One of those, what stood in its place before, and whether that is itself as it is (what it holds on its way too, which
+/// goes on in it).
+struct OnWay {
+  item : Node
+  was : Node
+  itself : Bool
+}
+
+///|
+/// `item`, its way along its row said (Style's come_*), sets out at moment `at` on one of `ways`, those under way, the
+/// oldest first: with all that does then, or on one of its own where it is `apart`, or goes as `said` (how long, and the
+/// share of the way gone for the share of that gone; none, a Move by how far). `stood`: the one in whose place it comes,
+/// or itself, and what stood there (Node::stood). None: nothing did.
+pub fn sets_out_along(ways : Array[WayAcross], item : Node, at : Double, stood? : (Node, Node), said? : (Double, (Double) -> Double), apart? : Bool) -> Unit {
+  let apart = apart.unwrap_or(false) || said is Some(_)
+  let (old, was) = stood.unwrap_or((item, nowhere()))
+  let holds = collections::arr_any(ways, fn(way) { way.left(at) > 0.0 && collections::arr_any(way.holders, fn(x) { physical_equal(x, item) }) })
+  let mut set = OnWay::{ item, was, itself: holds && physical_equal(old, item) && !hidden(was) }
+  let mut on = Option::None
+  for way in ways {
+    if way.find(old) is Some(k) {
+      // (it goes on with the ways that one was on; set out at this very moment, from what stood there before that)
+      way.items[k] = OnWay::{ ..way.items[k], item, itself: way.items[k].itself && physical_equal(old, item) }
+      if way.at == at { set = collections::arr_remove(way.items, k) }
+    } else if way.at == at && way.find(item) is Some(k) {
+      // (come at this moment itself, before it was told in whose place)
+      collections::arr_remove(way.items, k) |> ignore
+    }
+    if way.at == at && !way.apart && !apart { on = Some(way) }
+  }
+  match on {
+    Some(way) => way.items.push(set)
+    Option::None => ways.push(WayAcross::{ at, ms: undef, said, apart, items: [set], holders: [] })
+  }
+  let come = item.style_mut().come_mut()
+  come.come_whole = undef
+  // (what it holds is laid out as wide as it stood, where it comes to nothing: going, or its row has no room for it)
+  come.come_rest = Some(set.was)
+}
+
+///|
+/// Which of what is on it is `item`.
+fn WayAcross::find(self : WayAcross, item : Node) -> Option[Int] {
+  collections::arr_search_by(self.items, fn(x) { physical_equal(x.item, item) })
+}
+
+///|
+/// It sets out `ms` later, where `item` set out on it at `at`.
+pub fn WayAcross::put_off(self : WayAcross, item : Node, at : Double, ms : Double) -> Unit {
+  if self.at == at && self.find(item) is Some(_) { self.at += ms }
+}
+
+///|
+/// How much of it is left at moment `now`: 1 as it sets out, 0 once it is over.
+pub fn WayAcross::left(self : WayAcross, now : Double) -> Double {
+  let t = time_gone(now, self.at)
+  if t >= time_gone(self.ms, 0.0) {
+    0.0
+  } else if t <= 0.0 || !known(self.ms) {
+    1.0
+  } else {
+    match self.said {
+      Some((_, curve)) => 1.0 - curve(t / self.ms)
+      Option::None => -move_path(-1.0, 0.0, t / self.ms, 1.0).0
+    }
+  }
+}
+
+///|
+/// The items on their way along a row that a layout comes to, and what holds each, up to the node the layout begins at.
+pub struct WaysAcross {
+  // (that node first, each other after the one holding it; and the ways under way, the oldest first)
+  priv path : Array[AcrossNode]
+  priv ways : Array[WayAcross]
+  // (the boxes measured: all that lie in each row holding one of the path, the rest of the path, and each of it once more
+  // for how wide what it holds is laid out; where each lies in its row, NaN one left out, and how wide it is, at rest and
+  // as each way set out, the newest first; and which of these is measured now)
+  priv boxes : Array[Node]
+  priv laid : Array[Array[(Double, Double)]]
+  priv mut back : Int
+}
+
+///|
+/// One of those, held by the one numbered `up`, and those it holds itself.
+struct AcrossNode {
+  node : Node
+  up : Int
+  kids : Array[AcrossNode]
+  // (the newest of the ways it is on, -1 on none; how it set out on the oldest of those gone back over; and which of the
+  // ways something it holds is on)
+  mut on : Int
+  mut set : Option[OnWay]
+  holds : Array[Bool]
+  // (where the boxes of its row begin and end, which is its own and which what it holds; what stands for it as it is
+  // measured)
+  mut from : Int
+  mut to : Int
+  own : Int
+  within : Int
+  stands : Array[Node]
+  // (how tall it comes to rest, where it is asked; how wide it is now and what it holds is laid out, and where what its row
+  // holds lies and how wide it is: none in what is no such row)
+  mut tall : Double
+  mut wide : Double
+  mut lays : Double
+  mut row : Array[(Node, Double, Double)]
+}
+
+///|
+/// None yet, of a layout that begins at `top`, `ways` under way.
+pub fn WaysAcross::new(top : Node, ways : Array[WayAcross]) -> WaysAcross {
+  let all = WaysAcross::{ path: [], ways, boxes: [], laid: [], back: 0 }
+  all.add(top, -1) |> ignore
+  all
+}
+
+///|
+/// `node` added, held by the one added as number `holder` (0: the node the layout begins at): an item on its way, or
+/// what holds one. Its own number.
+pub fn WaysAcross::add(self : WaysAcross, node : Node, holder : Int) -> Int {
+  let mut own = self.boxes.length()
+  if holder >= 0 {
+    let p = self.path[holder]
+    let flags = p.node.style.layout_flags
+    // (all in the flow of its row, once; none of one that wraps)
+    if p.kids.is_empty() && (flags & (LF_DIR_ROW | LFM_WRAP)) == LF_DIR_ROW {
+      p.from = self.boxes.length()
+      for c in flow_children(p.node) { if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE { self.boxes.push(c) } }
+      p.to = self.boxes.length()
+    }
+    own = p.from
+    while own < p.to && !physical_equal(self.boxes[own], node) { own += 1 }
+    if own == p.to { own = self.boxes.length() }
+  }
+  if own == self.boxes.length() { self.boxes.push(node) }
+  self.boxes.push(node)
+  let q = AcrossNode::{ node, up: holder, kids: [], on: -1, set: Option::None, holds: Array::make(self.ways.length(), false), from: 0, to: 0, own, within: self.boxes.length() - 1, stands: [], tall: undef, wide: undef, lays: undef, row: [] }
+  if holder >= 0 { self.path[holder].kids.push(q) }
+  node.extra_mut().across = self.path.length()
+  self.path.push(q)
+  self.path.length() - 1
+}
+
+///|
+/// The number `node` was added as: None where it was not.
+pub fn WaysAcross::number(self : WaysAcross, node : Node) -> Option[Int] {
+  let i = node.extra.across
+  if i >= 0 && i < self.path.length() && physical_equal(self.path[i].node, node) { Some(i) } else { Option::None }
+}
+
+///|
+/// `node` as the ways along a row go through it in the layout under way: None where none does.
+fn across_at(st : LayoutState, node : Node) -> Option[AcrossNode] {
+  guard st.ways is Some(ways) && ways.number(node) is Some(i) else { return Option::None }
+  Some(ways.path[i])
+}
+
+///|
+/// Finds where each box lies now. `first`: how wide what stands for the first node is as the layout to come asks that, how
+/// tall in out_h.
+fn WaysAcross::find(self : WaysAcross, reuse : Bool, first : (Node) -> Double) -> Unit {
+  let st = ls
+  let outer = start_layout(ways=self)
+  st.reusing = reuse
+  // (measured from outside, none of what is measured asked for: probe_after_flex tells what stands for each)
+  st.measuring_outside = true
+  st.probe_active = true
+  let many = self.ways.length()
+  let mut now = -1.0 / 0.0
+  for g, way in self.ways {
+    for x in way.items {
+      guard self.number(x.item) is Some(i) else { continue }
+      self.path[i].on = g
+      now = fmax(x.item.style.extra_dims.come_style.come_now, now)
+      let mut h = self.path[i].up
+      while h >= 0 && !self.path[h].holds[g] {
+        let p = self.path[h]
+        p.holds[g] = true
+        if !collections::arr_any(way.holders, fn(x) { physical_equal(x, p.node) }) { way.holders.push(p.node) }
+        h = p.up
+      }
+    }
+  }
+  // (laid out again in the layout to come, told changed or not: what it is given may be as it was, and this not)
+  for p in self.path { p.node.set_dirty(true) }
+  for back in 0..<(many + 1) {
+    // (the ways gone back over one by one, the newest first)
+    if back > 0 { for x in self.ways[many - back].items { if self.number(x.item) is Some(i) { self.path[i].set = Some(x) } } }
+    self.laid.push(Array::make(self.boxes.length(), (undef, undef)))
+    self.stand_ins()
+  }
+  for i, p in self.path {
+    for back in 0..<(many + 1) {
+      self.back = back
+      self.measured(i, now, first)
+    }
+    for q in p.kids { self.told_all(q) }
+  }
+  st.measuring_outside = false
+  st.probe_active = false
+  st.probe_cur = Option::None
+  finish_layout(outer)
+  let mut ends = -1.0 / 0.0
+  for way in self.ways {
+    // (what is on it is there as those that set out before it are over too; NaN: none of it laid out yet)
+    let over = fmax(ends, way.at + way.ms)
+    ends = fmax(over, ends)
+    for x in way.items { x.item.style_mut().come_mut().come_ends = over }
+  }
+  for p in self.path {
+    p.wide = self.lies(p.own, many, now).1
+    p.lays = self.lies(p.within, many, now).1
+    p.row = collections::arr_makei(p.to - p.from, fn(k) {
+      let (at, wide) = self.lies(p.from + k, many, now)
+      (self.boxes[p.from + k], at, wide)
+    })
+    let goal = self.laid[0][p.own].1
+    if p.on < 0 || p.up < 0 || !known(goal) { continue }
+    let come = p.node.style_mut().come_mut()
+    come.come_goal = goal
+    come.come_whole = self.laid[0][p.within].1
+  }
+}
+
+///|
+/// Where box `b` lies and how wide it is with the ways from number `since` on not yet set out, and those before them over;
+/// but the ways that nothing in `by` is on (none said: all) as far as they are at moment `now`.
+fn WaysAcross::lies(self : WaysAcross, b : Int, since : Int, now : Double, by? : AcrossNode) -> (Double, Double) {
+  let many = self.ways.length()
+  let mut lies = self.laid[many - since][b]
+  for g, way in self.ways {
+    let left = if by is Some(p) && p.holds[g] { 0.0 } else { way.left(now) - (if g < since { 0.0 } else { 1.0 }) }
+    if left == 0.0 { continue }
+    let (was, then) = (self.laid[many - g][b], self.laid[many - g - 1][b])
+    lies = (lies.0 + (was.0 - then.0) * left, lies.1 + (was.1 - then.1) * left)
+  }
+  // (a curve said for a way may run past its ends)
+  (lies.0, fmax(0.0, lies.1))
+}
+
+///|
+/// `p` as its row was measured each time: what it holds is laid out as it was before where it is not there, else as it is
+/// after; and how long the way it set out on takes.
+fn WaysAcross::told_all(self : WaysAcross, p : AcrossNode) -> Unit {
+  let many = self.ways.length()
+  let laid = self.laid
+  for k in 0..<(2 * many) {
+    let (to, of) = if k < many { (many - k - 1, many - k) } else { (k - many + 1, k - many) }
+    if !known(laid[to][p.within].1) { laid[to][p.within] = laid[of][p.within] }
+  }
+  let g = p.on
+  if g < 0 { return }
+  let come = p.node.style.extra_dims.come_style
+  if known(laid[0][p.within].1) {
+    let x = p.stands[0]
+    x.left = laid[0][p.within].0
+    x.width = laid[0][p.within].1
+    come.come_rest = Some(x)
+  } else if come.come_rest is Some(rest) {
+    // (it goes as it stood, or its row is laid out nowhere)
+    for lies in laid { lies[p.within] = (rest.left, rest.width) }
+  }
+  // (set out since it was laid out last: as long as a Move by how far it goes, or what is beside it where its margins
+  // alone are others)
+  if !known(come.come_whole) && known(laid[0][p.own].1) {
+    let (way, was, then) = (self.ways[g], laid[many - g], laid[many - g - 1])
+    let mut far = (was[p.own].1 - then[p.own].1).abs()
+    if far < 0.5 {
+      for b in self.path[p.up].from..<self.path[p.up].to { far = fmax((was[b].0 - then[b].0).abs(), fmax((was[b].1 - then[b].1).abs(), far)) }
+    }
+    way.ms = fmax(way.ms, match way.said { Some((ms, _)) => ms; Option::None => if far < 0.5 { 0.0 } else { move_ms(far) } })
+  }
+}
+
+///|
+/// Makes what stands for each of the path, what set out on the ways gone back over as it was before those and all else at
+/// rest: of its style (at rest, where it is on its way along a row) and its measure, holding what it holds, of no size till
+/// what holds it is measured.
+fn WaysAcross::stand_ins(self : WaysAcross) -> Unit {
+  // (what is in the place of each, made after what is in those of what it holds)
+  let there = collections::arr_map(self.path, fn(p) { p.node })
+  let mut i = self.path.length()
+  while i > 0 {
+    i -= 1
+    let node = self.path[i].node
+    let s = node.style
+    let x = Node::new_with(if goes_across(s) { s.at_rest() } else { s })
+    x.gens = -2L - i.to_int64()
+    x.width = undef
+    x.height = undef
+    // (one told its room holds what it was last told: told another here, it would hold something else)
+    if (node.cache_meta & CACHE_ROOM) == 0L {
+      x.measure_hook = node.measure_hook
+      // (its measure_tag; less than -1, its place in the pre slab)
+      if node.cache_meta >= 0L { x.cache_meta = (x.cache_meta & LO32) | (node.cache_meta & HI32) }
+    }
+    for k in 0..<node.kid_count() {
+      let c = node.kid_at(k)
+      x.push_kid(match self.number(c) { Some(j) => there[j]; Option::None => c })
+    }
+    x.cache_meta = x.cache_meta | (node.cache_meta & CACHE_HOLDS_GONE)
+    self.path[i].stands.push(x)
+    there[i] = match self.path[i].set {
+      Some(set) => if set.itself { x } else { set.was }
+      Option::None => if goes_across(s) && s.come_to() <= 0.0 { nowhere() } else { x }
+    }
+    there[i].gens = x.gens
+  }
+}
+
+///|
+/// Measures the one numbered `i`, told how it lies in its own row: where each box of its row lies then, in as much room as
+/// it has now but for the ways in it.
+fn WaysAcross::measured(self : WaysAcross, i : Int, now : Double, first : (Node) -> Double) -> Unit {
+  let st = ls
+  let p = self.path[i]
+  let x = p.stands[self.back]
+  let lies = self.laid[self.back]
+  st.probe_cur = Some(x)
+  if i == 0 || (x.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
+    // (in no row: the layout begins at it, or it is laid over the nearest that is positioned, as layout_static_absolute has
+    // it)
+    let mut h = p.up
+    while h > 0 && (self.path[h].node.style.layout_flags & LFM_POSITION) == POS_STATIC { h = self.path[h].up }
+    if h < 0 || known(self.path[h].stands[self.back].width) {
+      x.width = if h < 0 { first(x) } else { x.over_wide(self.path[h].stands[self.back], self.path[p.up].stands[self.back]) }
+      x.height = st.out_h
+    }
+    for b in [p.own, p.within] { lies[b] = (0.0, x.width) }
+    if self.back == 0 { p.tall = x.height }
+  } else if !p.kids.is_empty() {
+    let (within, wide) = self.lies(p.within, self.ways.length() - self.back, now, by=p)
+    x.left = within
+    x.width = wide
+    if known(wide) {
+      // (on its way down a column: as tall as what it holds comes to whole)
+      let whole = known(x.style.come_now())
+      if whole { size_uncached_raw_st(st, x, x.style, wide, undef, wide, undef, within, undef, false) } else { size_node(x, wide, x.height, wide, x.height, within, undef, false) } |> ignore
+      x.height = st.out_h
+      if whole && self.back == 0 { p.tall = x.height }
+    }
+  }
+  for q in p.kids {
+    if known(lies[q.own].0) { continue }
+    // (one not there: nothing wide, at the near edge of what lies before it, else after it)
+    let mut at = undef
+    for b in p.from..<p.to {
+      let (l, wide) = lies[b]
+      if known(l) && (b < q.own || !known(at)) { at = if (b < q.own) == ((p.node.style.layout_flags & LF_DIR_REVERSE) != 0L) { l } else { l + wide } }
+    }
+    lies[q.own] = (or_else(at, 0.0), 0.0)
+  }
+}
+
+///|
+/// What is measured of a container standing for one of the path (probe_after_flex): how big what stands in it for others
+/// of them lies, and in how wide a content box; and where each box of its row lies.
+fn WaysAcross::told(self : WaysAcross, x : Node, flow : Array[Node], pool : Pool, row : Bool, cb_w : Double) -> Unit {
+  guard self.standing(x) is Some(p) else { return }
+  let lies = self.laid[self.back]
+  let mut next = p.from
+  for k in 0..<pool.count {
+    let c = flow[pool.at[k]]
+    let f = k * ITEM
+    let wide = pool.f[f + (if row { MAIN } else { CROSS })]
+    let mut b = next
+    if self.standing(c) is Some(q) {
+      if physical_equal(c, q.stands[self.back]) {
+        lies[q.within] = (cb_w, wide)
+        c.height = pool.f[f + (if row { CROSS } else { MAIN })]
+        // (down a column as before it took or gave room there)
+        if self.back == 0 && !q.kids.is_empty() { q.tall = pool.f[f + (if row { CROSS } else { HYP })] }
+      }
+      b = q.own
+    } else {
+      while b < p.to && !physical_equal(self.boxes[b], c) { b += 1 }
+      if b == p.to { continue }
+      next = b
+    }
+    lies[b] = (if p.from < p.to { pool.f[f + MAIN_POS] } else { 0.0 }, wide)
+  }
+}
+
+///|
+/// What of the path node `x` stands for, by its `gens` (stand_ins).
+fn WaysAcross::standing(self : WaysAcross, x : Node) -> Option[AcrossNode] {
+  let i = -2L - x.gens
+  if i >= 0L && i < self.path.length().to_int64() { Some(self.path[i.to_int()]) } else { Option::None }
+}
+
+///|
+/// The items of this row each as wide as the ways have it now (`field` MAIN), or where they have it (MAIN_POS).
+fn AcrossNode::put(self : AcrossNode, flow : Array[Node], pool : Pool, field : Int) -> Unit {
+  let mut b = 0
+  for k in 0..<pool.count {
+    // (in the order of the flow, but those left out of it)
+    while b < self.row.length() && !physical_equal(self.row[b].0, flow[pool.at[k]]) { b += 1 }
+    if b < self.row.length() { pool.f[k * ITEM + field] = if field == MAIN { self.row[b].2 } else { self.row[b].1 } }
+  }
+}
+
+///|
+/// How wide an absolute node is as it is laid over `cb`, in `parent` (place_absolute), nothing in it laid out; how tall in
+/// out_h.
+fn Node::over_wide(self : Node, cb : Node, parent : Node) -> Double {
+  let (_, _, w, h, _, _) = place_absolute_calc(ls, cb, parent, self, 0.0, 0.0, cb.width, cb.height, parent.width, parent.height, false)
+  ls.out_h = h
+  w
+}
+
+///|
+/// Whether an item of style `s` is on its way along a row (Style's come_across).
+fn goes_across(s : Style) -> Bool {
+  let come = s.extra_dims.come_style
+  known(come.come_now) && come.come_across
+}
+
+///|
+/// Whether `x` is said to be laid out nowhere.
+fn hidden(x : Node) -> Bool {
+  (x.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE
+}
+
+///|
+/// A node laid out nowhere.
+fn nowhere() -> Node {
+  let x = Node::new()
+  x.style.set_display(DisplayNone)
+  x
+}
+
+///|
+/// What stands in the place of this one, placed `wide` wide, for its row to be measured with it after it changed or is
+/// gone (sets_out_along): nothing in it, as big as what this holds said it is in each room it was asked of, in another as
+/// wide as it said at the most, no wider than that, and as tall as it was; laid out since at another width, `wide` in all
+/// of them. One that leaves out what it has not the room for: what stands for each it holds. On its way: as it comes to
+/// rest, or none where it goes.
+pub fn Node::stood(self : Node, wide : Double) -> Node {
+  let s = self.style
+  let come = s.extra_dims.come_style
+  let on = goes_across(s)
+  if (on && come.come_to <= 0.0) || (self.cache_meta & CACHE_P_HAD) == 0L && self.cache_used() == 0 || self.hidden_as_laid() {
+    return nowhere()
+  }
+  let (lay, within, wide) = match come.come_rest {
+    Some(rest) if on => (rest, rest.left, rest.width)
+    _ => (self, self.p_cbw(), wide)
+  }
+  let x = Node::new_with(s.at_rest())
+  x.style.dim_kinds = x.style.dim_kinds & (STYLE_GONE_EMPTY | STYLE_STRUCTURAL).lnot()
+  x.width = wide
+  x.height = lay.height
+  x.left = within
+  if (s.layout_flags & LF_FITS) != 0L {
+    // (which of them it keeps rides on what each says)
+    for c in flow_children(lay) { x.push_kid(c.stood(c.width)) }
+    return x
+  }
+  // (each room it was asked of, NaN one without end, and how big it said it is there, as what it holds is told those)
+  let asks : Array[(Double, Double, Double)] = []
+  let c = lay.cache
+  let mut k = CACHE_P_SLOTS + lay.cache_used()
+  while k > CACHE_P_SLOTS && same(wide, lay.width) {
+    k -= 8
+    let b = box_of(x.style, c[k + 4], c[k + 5])
+    if !known(c[k]) { asks.push((fmax(0.0, clamp_size(or_else(c[k + 2], b.max_w), b.min_w, b.max_w) - b.pbw()), c[k + 6] - b.pbw(), c[k + 7] - b.pbh())) }
+  }
+  let b = box_of(s, within, undef)
+  let (last, tall) = (wide - b.pbw(), lay.height - b.pbh())
+  x.set_measure(fn(w, mode, _, _) {
+    let room = if mode is Undefined { undef } else { w }
+    let mut most = undef
+    let mut fits = (undef, tall)
+    for ask in asks {
+      if same(ask.0, room) { return (ask.1, ask.2) }
+      // (in more room, no wider than this: its words break so here too)
+      if !(ask.0 < room) && ask.1 <= room + 0.0001 { fits = (ask.1, ask.2) }
+      most = fmax(most, ask.1)
+    }
+    (or_else(fits.0, if known(most) { fmin(room, most) } else { last }), fits.1)
+  })
+  x
+}

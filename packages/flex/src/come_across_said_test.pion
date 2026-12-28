@@ -1,0 +1,144 @@
+// An item on its way along a row, by what it says there of its width (as wide as it is said to be, its flex basis, its
+// least and its most, its padding and its margin, whether it gives way) and by the room the row has: it sets out from
+// where the row had it and ends where the row has it at rest, and so does what is beside it, each going one way.
+import "collections"
+
+///|
+/// A row of a mark, an item and what is after it, in a page `wide` wide.
+struct CasRow {
+  root : Node
+  row : Node
+  mark : Node
+  item : Node
+  words : Node
+  after : Node
+  nodes : Array[Node]
+  wide : Double
+  margin : Bool
+  label : String
+  on : Array[WayAcross]
+}
+
+///|
+/// How many such rows there are (cas_row).
+let cas_rows : Int = 1920
+
+///|
+/// The `k`th of them, its item holding words of `parts`.
+fn cas_row(k : Int, parts : Array[Double]) -> CasRow {
+  let of = fn(step : Int, many : Int) -> Int { k / step % many }
+  let words = again_words(parts, false)
+  let all : Array[Node] = [words]
+  let padded = of(1, 2) == 1
+  let item = if padded {
+    words.style.shrink = 1.0
+    cat_box(all, true, [words])
+  } else {
+    words
+  }
+  if padded { item.set_style_padding_pt(12.0, 0.0, 12.0, 0.0) }
+  let s = item.style
+  let said = [", as wide as it holds", ", 90 wide", ", its basis 90", ", its basis 0", ", 160 wide"][of(2, 5)]
+  match of(2, 5) {
+    1 => s.set_width(Dim::Pt(90.0))
+    2 => s.set_basis(Dim::Pt(90.0))
+    3 => s.set_basis(Dim::Pt(0.0))
+    4 => s.set_width(Dim::Pt(160.0))
+    _ => ()
+  }
+  let least = ["", ", at least 50", ", at least what it holds", ", at least 50 and what it holds"][of(10, 4)]
+  if of(10, 2) == 1 { s.set_min_width(Dim::Pt(50.0)) }
+  let held = of(20, 2) == 1
+  s.set_min_held(held)
+  let (most, margin, stiff, after_sinks) = (of(40, 2) == 1, of(80, 2) == 1, of(160, 2) == 1, of(320, 2) == 1)
+  if most { s.set_max_width(Dim::Pt(70.0)) }
+  if margin { s.set_margin_left(Dim::Pt(10.0)) }
+  s.shrink = if stiff { 0.0 } else { 1.0 }
+  let (mark, after) = (cat_fixed(all, 40.0, 16.0), cat_fixed(all, 60.0, 16.0))
+  after.style.shrink = if after_sinks { 1.0 } else { 0.0 }
+  let row = cat_box(all, true, [mark, item, after])
+  let root = cat_box(all, false, [row])
+  let wide = [340.0, 150.0, 100.0][of(640, 3)]
+  let notes = [(padded, ", padded"), (most, ", at most 70"), (margin, ", a margin before it"), (stiff, ", not giving way"), (after_sinks, ", what is after it giving way")]
+  let label = "row \{k}, \{wide} wide, the item" + said + least + collections::arr_filter_map(notes, fn(n) { if n.0 { Some(n.1) } else { Option::None } }).join("")
+  CasRow::{ root, row, mark, item, words, after, nodes: all, wide, margin, label, on: [] }
+}
+
+///|
+/// Laid out: where its mark, its item and what is after that are along it, and how wide.
+fn CasRow::laid(self : CasRow) -> Array[Double] {
+  car_told(self.nodes)
+  compute(self.root, width=self.wide, round=false, reuse=true, ways=car_ways(self.root, self.on))
+  let said = []
+  for n in [self.mark, self.item, self.after] { said.extend([n.left, n.width]) }
+  said
+}
+
+///|
+/// Laid out at moment `t` of its item's way.
+fn CasRow::at(self : CasRow, t : Double) -> Array[Double] {
+  self.item.style.come_mut().come_now = t
+  self.laid()
+}
+
+///|
+/// Without its item.
+fn CasRow::less(self : CasRow) -> CasRow {
+  self.item.set_style_display(Display::DisplayNone)
+  self
+}
+
+///|
+/// The first of `of` that `a` and `b` (CasRow::laid) have further than `by` apart, said so.
+fn cas_apart(a : Array[Double], b : Array[Double], of : Array[Int], by : Double) -> String {
+  for i in of {
+    if (a[i] - b[i]).abs() > by { return ["the mark", "the item", "what is after it"][i / 2] + (if i % 2 == 0 { " at" } else { "" }) + " \{a[i]}, not \{b[i]}" }
+  }
+  ""
+}
+
+test "come_across: whatever an item says of its width in its row, that sets out from where it was and ends where it rests, all in it going one way" {
+  let long = [30.0, 40.0, 50.0]
+  let mut judged = 0
+  for k in 0..<cas_rows {
+    for kind, what in ["comes", "goes", "says more", "says less"] {
+      let on = cas_row(k, long)
+      let label = on.label + ", " + what + ": "
+      let before = (if kind == 0 { cas_row(k, long).less() } else { on }).laid()
+      let said = if kind == 2 { [30.0, 40.0, 50.0, 60.0] } else if kind == 3 { [30.0] } else { long }
+      let rest = (if kind == 1 { cas_row(k, long).less() } else { cas_row(k, said) }).laid()
+      if kind != 0 { on.laid() |> ignore }
+      let from = if kind == 0 { 0.0 } else { on.item.width }
+      // (as wide as nothing: there is nothing to go)
+      if kind == 1 && from <= 0.0 { continue }
+      car_sets_out(on.on, on.item, from, if kind == 1 { 0.0 } else { 1.0 }, was?=if kind == 0 { None } else { Some(on.item) })
+      on.words.measure_hook = again_words(said, false).measure_hook
+      let (others, all) = ([0, 1, 4, 5], [0, 1, 2, 3, 4, 5])
+      let first = on.at(0.0)
+      if !car_goes(on.item) { continue }
+      judged += 1
+      let off = cas_apart(first, before, if kind == 0 { others } else { all }, 0.001)
+      car_check(off == "", label + "on its first frame " + off + " as before")
+      let ends = on.item.style.come_style().come_ends
+      let mut last = first
+      for t in [8.0, 20.0, 40.0, 60.0, 90.0, 120.0, 150.0, 190.0, 240.0, 300.0] {
+        if t >= ends - 1.0 { break }
+        let now = on.at(t)
+        for i in all {
+          let by = (now[i] - last[i]) * (if rest[i] < first[i] { -1.0 } else { 1.0 })
+          // (where the row is full the margin that comes or goes with the item takes of that, or gives to it)
+          car_check(by > (if on.margin && kind < 2 && i == 3 { -10.0 } else { -0.002 }), label + "at \{t} " + cas_apart(now, last, [i], 0.0) + " as before, going to \{rest[i]}")
+        }
+        last = now
+        // (as wide as its way has got, whatever room its row has)
+        let way = come_tall_at(on.item.style, if kind == 1 { first[3] } else { rest[3] }, t)
+        car_check((now[3] - way).abs() < 0.001, label + "at \{t} \{now[3]} wide, its way at \{way}")
+      }
+      let off = cas_apart(on.at(ends - 0.01), rest, if kind == 1 { others } else { all }, 0.1)
+      car_check(off == "", label + "on its last frame " + off + " at rest")
+      let off = cas_apart(on.at(5000.0), rest, if kind == 1 { others } else { all }, 0.001)
+      car_check(off == "", label + "once over " + off + " at rest")
+    }
+  }
+  car_check(judged > 4500, "\{judged} judged")
+}

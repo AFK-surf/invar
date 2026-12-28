@@ -1,0 +1,570 @@
+// Every box of a row with an item on its way along it (Style's come_across) sets out from where it was and goes one way to
+// where it rests, whatever holds it and is beside it, and what the item holds is laid out as wide as that comes to lie
+// (WaysAcross); and finding where all that is changes nothing else of a layout. Random trees (again_tree), with items of
+// their rows on their way in or out, or from as wide as they were with other words in them.
+import "collections"
+
+///|
+/// What is under `top` on `on`, the ways along a row of its tree, and what holds each up to it, as the views tell its layout
+/// (Tree::ways_across_in).
+fn car_ways(top : Node, on : Array[WayAcross]) -> WaysAcross {
+  let ways = WaysAcross::new(top, on)
+  let nodes : Array[Node] = []
+  let ups : Array[Int] = []
+  again_all(top, -1, nodes, ups)
+  let numbers = Array::make(nodes.length(), -1)
+  numbers[0] = 0
+  for i in 1..<nodes.length() {
+    if goes_across(nodes[i].style) {
+      car_numbered(ways, nodes, ups, numbers, i) |> ignore
+    }
+  }
+  ways
+}
+
+///|
+/// The number in `ways` of the `i`th of `nodes`, what holds it added before it.
+fn car_numbered(ways : WaysAcross, nodes : Array[Node], ups : Array[Int], numbers : Array[Int], i : Int) -> Int {
+  if numbers[i] < 0 {
+    numbers[i] = ways.add(nodes[i], car_numbered(ways, nodes, ups, numbers, ups[i]))
+  }
+  numbers[i]
+}
+
+///|
+/// Which of `nodes` (again_all's, what holds each `ups`) may make a way along the row it lies in: laid out in its turn
+/// in one that does not wrap, not grown, among others.
+fn car_may(nodes : Array[Node], ups : Array[Int]) -> Array[Int] {
+  let may : Array[Int] = []
+  for i in 1..<nodes.length() {
+    let s = nodes[i].style
+    let row = nodes[ups[i]].style
+    if s.position() == PositionType::Absolute || !(s.display() == Display::Flex) || s.grow > 0.0 || !(row.direction() == FlexDirection::Row) || !(row.wrap() == FlexWrap::NoWrap) || nodes[ups[i]].kid_count() < 2 {
+      continue
+    }
+    // (shown, in nothing left out of the layout's tree)
+    let mut j = ups[i]
+    while j >= 0 && nodes[j].style.display() == Display::Flex {
+      j = ups[j]
+    }
+    if j < 0 {
+      may.push(i)
+    }
+  }
+  may
+}
+
+///|
+/// `n` said to go from `from` wide, or tall, to `to` of what it comes to, as the views say it, from moment `at` on.
+fn car_says(n : Node, from : Double, to : Double, at : Double) -> Unit {
+  let come = n.style_mut().come_mut()
+  come.none_across()
+  come.come_fill = from <= 0.0 || to <= 0.0
+  come.come_from = from
+  come.come_to = to
+  come.come_v = 0.0
+  come.come_at = at
+  come.come_now = at
+  come.come_ends = undef
+  come.come_goal = if to <= 0.0 { 0.0 } else { undef }
+  come.come_plan = come.come_goal
+}
+
+///|
+/// `n` set out along its row on one of `on`, its tree's ways, from `from` wide to `to` of what it comes to, as the views
+/// say it: at 0, or `ahead` ms before. What stood there: `was`, else itself as it was laid out last, or a box so wide where
+/// it was not.
+fn car_sets_out(on : Array[WayAcross], n : Node, from : Double, to : Double, ahead? : Double, was? : Node) -> Unit {
+  let stood = match was {
+    Some(old) => Some((old, old.stood(old.width)))
+    None if goes_across(n.style) || from > 0.0 && n.width == from => Some((n, n.stood(n.width)))
+    None if from > 0.0 => Some((n, cat_fixed([], from, 16.0)))
+    None => Option::None
+  }
+  let at = -ahead.unwrap_or(0.0)
+  car_says(n, from, to, at)
+  n.style.come_mut().come_across = true
+  sets_out_along(on, n, at, stood?=stood)
+}
+
+///|
+/// Whether `n` is on its way still at the moment it was laid out at.
+fn car_goes(n : Node) -> Bool {
+  let come = n.style.come_style()
+  come.come_ends > come.come_now
+}
+
+///|
+/// All of `nodes` told changed.
+fn car_told(nodes : Array[Node]) -> Unit {
+  for n in nodes { n.set_dirty(true) }
+}
+
+///|
+/// The `i`th of `nodes` told changed, and all that holds it.
+fn car_told_at(nodes : Array[Node], ups : Array[Int], i : Int) -> Unit {
+  let mut j = i
+  while j >= 0 {
+    nodes[j].set_dirty(true)
+    j = ups[j]
+  }
+}
+
+///|
+/// A tree of ways: made alike each time from `k`, in what it holds and in which of its items are on their way.
+struct CarTree {
+  root : Node
+  nodes : Array[Node]
+  ups : Array[Int]
+  // (which are on their way, from what width, to what of theirs; and those ways)
+  ways : Array[(Int, Double, Double)]
+  on : Array[WayAcross]
+}
+
+///|
+fn car_tree(k : Int) -> CarTree {
+  let root = again_tree([k * 97 + 11], 3)
+  root.set_style_position(PositionType::Relative)
+  root.set_style_display(Display::Flex)
+  let nodes : Array[Node] = []
+  let ups : Array[Int] = []
+  again_all(root, -1, nodes, ups)
+  let may = car_may(nodes, ups)
+  let ways : Array[(Int, Double, Double)] = []
+  for i, at in may {
+    if (k + i * 7) % 3 != 0 || ways.length() == 3 { continue }
+    ways.push((at, [0.0, 25.0, 0.0, 70.0][(k + i) % 4], if (k / 3 + i) % 4 == 3 { 0.0 } else { 1.0 }))
+  }
+  CarTree::{ root, nodes, ups, ways, on: [] }
+}
+
+///|
+/// The tree with its ways under way at `t`, laid out `w` wide, `h` tall.
+fn CarTree::at(self : CarTree, t : Double, w : Double, h : Double, reuse : Bool) -> Unit {
+  for way in self.ways {
+    self.nodes[way.0].style_mut().come_mut().come_now = t
+    car_told_at(self.nodes, self.ups, way.0)
+  }
+  compute(self.root, width=w, height=h, round=false, reuse=reuse, ways=car_ways(self.root, self.on))
+}
+
+///|
+/// The tree's ways set out.
+fn CarTree::sets_out(self : CarTree) -> Unit {
+  for way in self.ways { car_sets_out(self.on, self.nodes[way.0], way.1, way.2) }
+}
+
+///|
+/// The tree at rest, those going gone.
+fn CarTree::rests(self : CarTree, w : Double, h : Double, reuse : Bool) -> Unit {
+  for way in self.ways {
+    let n = self.nodes[way.0]
+    let come = n.style_mut().come_mut()
+    come.come_now = undef
+    come.come_k = 1.0
+    if way.2 <= 0.0 { n.set_style_display(Display::DisplayNone) }
+    car_told_at(self.nodes, self.ups, way.0)
+  }
+  compute(self.root, width=w, height=h, round=false, reuse=reuse)
+}
+
+///|
+/// Whether the `i`th of `nodes` is shown: neither it nor what holds it left out of its row.
+fn car_shown(nodes : Array[Node], ups : Array[Int], i : Int) -> Bool {
+  let mut j = i
+  while j >= 0 {
+    if nodes[j].left_out() { return false }
+    j = ups[j]
+  }
+  true
+}
+
+///|
+/// The first words at or under the `i`th of `nodes`: -1 where it holds none.
+fn car_words_of(nodes : Array[Node], ups : Array[Int], i : Int) -> Int {
+  for j in i..<nodes.length() {
+    let mut k = j
+    while k > i { k = ups[k] }
+    if k < i { return -1 }
+    if nodes[j].has_measure() { return j }
+  }
+  -1
+}
+
+///|
+/// Whether the `j`th of `nodes` lies in the `i`th, or is it.
+fn car_in(ups : Array[Int], j : Int, i : Int) -> Bool {
+  let mut k = j
+  while k > i { k = ups[k] }
+  k == i
+}
+
+///|
+/// `d`, a share of what holds it as so many points.
+fn car_pt(d : Dim) -> Dim {
+  match d {
+    Dim::Pct(v) | Dim::Within(v) => Dim::Pt(v)
+    _ => d
+  }
+}
+
+///|
+/// Each share of what holds it that a node of the tree says, in points instead, and no ratio of its sides.
+fn car_made_plain(nodes : Array[Node]) -> Unit {
+  let pt = car_pt
+  for n in nodes {
+    let s = n.style_mut()
+    s.set_width(pt(s.get_width()))
+    s.set_height(pt(s.get_height()))
+    s.set_min_width(pt(s.get_min_width()))
+    s.set_max_width(pt(s.get_max_width()))
+    s.set_min_height(pt(s.get_min_height()))
+    s.set_max_height(pt(s.get_max_height()))
+    s.set_basis(pt(s.get_basis()))
+    s.set_margin_left(pt(s.get_margin_left()))
+    s.set_margin_top(pt(s.get_margin_top()))
+    s.set_padding_left(pt(s.get_padding_left()))
+    s.set_gap_col(pt(s.get_gap_col()))
+    s.set_gap_row(pt(s.get_gap_row()))
+    s.set_aspect(0.0)
+  }
+}
+
+///|
+/// Where each of `nodes` is in what holds it along that, how wide and how tall it is.
+fn car_boxes(nodes : Array[Node]) -> Array[Array[Double]] {
+  [collections::arr_map(nodes, fn(n) { n.left }), collections::arr_map(nodes, fn(n) { n.width }), collections::arr_map(nodes, fn(n) { n.height })]
+}
+
+///|
+/// Whether nothing in the tree is by a share of what holds it, nor as tall as a ratio of its width.
+fn car_plain(nodes : Array[Node]) -> Bool {
+  let shares = fn(d : Dim) -> Bool {
+    match d {
+      Dim::Pct(_) | Dim::Within(_) => true
+      _ => false
+    }
+  }
+  for n in nodes {
+    let s = n.style
+    if s.extra_dims.aspect > 0.0 { return false }
+    for d in [s.get_width(), s.get_height(), s.get_min_width(), s.get_max_width(), s.get_min_height(), s.get_max_height(), s.get_basis(), s.get_margin_left(), s.get_margin_top(), s.get_padding_left(), s.get_gap_col(), s.get_gap_row()] {
+      if shares(d) { return false }
+    }
+  }
+  true
+}
+
+///|
+/// Whether all that `still` shows is on `on` where it is there, as wide, and as tall if `tall`.
+fn car_there(on : CarTree, still : CarTree, tall : Bool) -> Bool {
+  for i, n in still.nodes {
+    if !car_shown(still.nodes, still.ups, i) { continue }
+    let o = on.nodes[i]
+    if !again_near(o.left, n.left) || !again_near(o.width, n.width) { return false }
+    if tall && (!again_near(o.top, n.top) || !again_near(o.height, n.height)) { return false }
+  }
+  true
+}
+
+///|
+fn car_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("come_across_rest_test: " + msg)
+  }
+}
+
+///|
+/// Tree `k`, every second one with all it says in points.
+fn car_half_plain(k : Int) -> CarTree {
+  let tree = car_tree(k)
+  if k % 2 == 1 { car_made_plain(tree.nodes) }
+  tree
+}
+
+test "come_across: in any tree what the items on their way along its rows hold is laid out as wide as they come to lie there, and each layout is as one from nothing" {
+  let mut seen = 0
+  let mut over = 0
+  for k in 0..<3000 {
+    let w = [200.0, 80.0, 140.0, 300.0][k % 4]
+    let h = [undef, undef, 80.0][k % 3]
+    let still = car_half_plain(k)
+    if still.ways.is_empty() { continue }
+    still.rests(w, h, false)
+    let on = car_half_plain(k)
+    compute(on.root, width=w, height=h, round=false)
+    on.sets_out()
+    for t in [0.0, 40.0, 120.0, 260.0, 5000.0] {
+      on.at(t, w, h, true)
+      for way in on.ways {
+        if way.2 > 0.0 && car_shown(still.nodes, still.ups, way.0) {
+          let (lays, there) = (on.nodes[way.0].style.come_goal(), still.nodes[way.0].width)
+          car_check(again_near(lays, there), "tree \{k} at \{t}: what node \{way.0} holds is laid out \{lays} wide, it comes to \{there}")
+          seen += 1
+        }
+      }
+      let fresh = car_half_plain(k)
+      compute(fresh.root, width=w, height=h, round=false)
+      fresh.sets_out()
+      // (its first frame says how long each way is)
+      if t > 0.0 { fresh.at(0.0, w, h, false) }
+      car_told(fresh.nodes)
+      fresh.at(t, w, h, false)
+      car_check(again_same_places(on.root, fresh.root), "tree \{k} at \{t}: not as one laid out so from nothing")
+    }
+    // (over by their clock, none told so yet. Not where something is as big as a share of what holds it or a ratio of its
+    // sides: how big it is measured there and how big laid out are two answers)
+    if k % 2 == 1 && collections::arr_iter(on.ways).all(fn(way) { way.2 > 0.0 }) {
+      car_check(car_there(on, still, true), "tree \{k}: its ways over by their clock, not as at rest")
+      over += 1
+    }
+    on.rests(w, h, true)
+    car_check(again_same_places(on.root, still.root), "tree \{k}: its ways ended, not as at rest")
+  }
+  car_check(seen > 5000 && over > 400, "\{seen} ways looked at, \{over} trees whose ways were over")
+}
+
+///|
+/// What each way of the tree knows of itself.
+fn CarTree::known_of_ways(self : CarTree) -> String {
+  collections::arr_map(self.ways, fn(way) {
+    let c = self.nodes[way.0].style.extra_dims.come_style
+    "\{c.come_k} \{c.come_whole} \{c.come_goal} \{c.come_ends} \{c.come_held}"
+  }).join(", ")
+}
+
+///|
+/// Each node of the tree that holds others asked where they would lie in it as large as it is (probe_kids_at): how many of
+/// them that said.
+fn CarTree::asked_where(self : CarTree) -> Int {
+  let mut said = 0
+  for i, n in self.nodes {
+    if n.p_ok() && known(n.p_kw()) && known(n.p_kh()) && n.style.display() == Display::Flex && car_shown(self.nodes, self.ups, i) {
+      said += probe_kids_at(n, n.p_kw(), n.p_kh(), cb_w=n.p_cbw(), cb_h=n.p_cbh(), grid=0.0).length()
+    }
+  }
+  said
+}
+
+test "come_across: any tree on its way asked where what its nodes hold would lie is laid out after as one never asked" {
+  let mut seen = 0
+  for k in 0..<1500 {
+    let w = [200.0, 80.0, 140.0, 300.0][k % 4]
+    let h = [undef, undef, 80.0][k % 3]
+    let (on, never) = (car_tree(k), car_tree(k))
+    if on.ways.is_empty() { continue }
+    for tree in [on, never] {
+      compute(tree.root, width=w, height=h, round=false)
+      tree.sets_out()
+    }
+    for t in [0.0, 40.0, 120.0, 260.0] {
+      on.at(t, w, h, true)
+      never.at(t, w, h, true)
+      let was = on.known_of_ways()
+      seen += on.asked_where()
+      car_check(on.known_of_ways() == was, "tree \{k} at \{t}: its ways \{was} before it was asked, \{on.known_of_ways()} after")
+      car_check(again_same_places(on.root, never.root), "tree \{k} at \{t}: not as one never asked")
+    }
+  }
+  car_check(seen > 5000, "\{seen} asked about")
+}
+
+///|
+/// A tree in which one item's words changed and set it on its way along its row, from as wide as it was: that item, where
+/// the words are, the tree as it was (car_boxes) and one at rest with the words it has now.
+struct CarChange {
+  on : CarTree
+  i : Int
+  words : Int
+  w : Double
+  h : Double
+  was : Array[Array[Double]]
+  still : CarTree
+}
+
+///|
+/// Tree `k`, four of five with all it says in points. The others with nothing as tall as a ratio of how wide it is, which
+/// goes with its width, on its way and beside it; and no most that is a share: where that is less than its least, its row
+/// has it at the one and it comes out at the other.
+fn car_said(k : Int) -> CarTree {
+  let tree = car_tree(k)
+  if k % 5 != 4 { car_made_plain(tree.nodes) }
+  for n in tree.nodes {
+    n.style_mut().set_aspect(0.0)
+    n.style_mut().set_max_width(car_pt(n.style.get_max_width()))
+  }
+  tree
+}
+
+///|
+/// Tree `k` so changed: None where it has no such item.
+fn car_change(k : Int) -> Option[CarChange] {
+  let (w, h) = ([200.0, 80.0, 140.0, 300.0, 60.0][k % 5], [undef, undef, 80.0][k % 3])
+  let on = car_said(k)
+  let may = car_may(on.nodes, on.ups)
+  if may.is_empty() { return Option::None }
+  let i = may[(k / 7) % may.length()]
+  let words = car_words_of(on.nodes, on.ups, i)
+  if words < 0 { return Option::None }
+  compute(on.root, width=w, height=h, round=false)
+  if !car_shown(on.nodes, on.ups, i) { return Option::None }
+  let said = again_words([8.0 + ((k * 31) % 60).to_double(), 5.0 + ((k * 17) % 40).to_double(), 12.0], k % 2 == 0)
+  let still = car_said(k)
+  still.nodes[words].measure_hook = said.measure_hook
+  compute(still.root, width=w, height=h, round=false)
+  let change = CarChange::{ on, i, words, w, h, was: car_boxes(on.nodes), still }
+  change.says(said, 0.0)
+  Some(change)
+}
+
+///|
+/// Its words told to be those of `node`, the item set out at moment `at` from as wide as it is.
+fn CarChange::says(self : CarChange, node : Node, at : Double) -> Unit {
+  let on = self.on
+  car_sets_out(on.on, on.nodes[self.i], on.nodes[self.i].width, 1.0, ahead=-at, was=on.nodes[self.i])
+  on.nodes[self.words].measure_hook = node.measure_hook
+  car_told_at(on.nodes, on.ups, self.words)
+}
+
+///|
+/// Laid out at moment `t`: its nodes as they are then (car_boxes).
+fn CarChange::at(self : CarChange, t : Double) -> Array[Array[Double]] {
+  self.on.nodes[self.i].style_mut().come_mut().come_now = t
+  car_told_at(self.on.nodes, self.on.ups, self.i)
+  compute(self.on.root, width=self.w, height=self.h, round=false, reuse=true, ways=car_ways(self.on.root, self.on.on))
+  car_boxes(self.on.nodes)
+}
+
+///|
+/// Whether the item is on its way.
+fn CarChange::goes(self : CarChange) -> Bool {
+  car_goes(self.on.nodes[self.i])
+}
+
+///|
+/// The tree's nodes that go by the item's way: it, what holds it, and what is beside those in its turn in a row that does
+/// not wrap. Not what any of these hold, words that may break again there. Not what is beside them down a column or laid
+/// over it either, as wide as that has it at each moment. And not what is in a row that wraps, on another line at once.
+fn CarChange::by_it(self : CarChange) -> Array[Int] {
+  let (nodes, ups) = (self.on.nodes, self.on.ups)
+  collections::arr_filter(collections::arr_makei(ups.length(), fn(j) { j }), fn(j) {
+    if j == 0 { return true }
+    let held = nodes[ups[j]].style
+    if ups[j] == self.i || !car_in(ups, self.i, ups[j]) || !(held.wrap() == FlexWrap::NoWrap) { return false }
+    car_in(ups, self.i, j) || (held.layout_flags & LF_DIR_ROW) != 0L && !(nodes[j].style.position() == PositionType::Absolute)
+  })
+}
+
+test "come_across: in any tree an item whose words change sets out from where it was, and so does all beside it, that going one way to where it rests, nothing that holds it taller than on the first frame" {
+  let mut set_out = 0
+  let mut seen = 0
+  for k in 0..<6000 {
+    guard car_change(k) is Some(c) else { continue }
+    let frames : Array[Array[Array[Double]]] = []
+    for t in [0.0, 10.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 280.0, 320.0, 380.0, 5000.0] {
+      frames.push(c.at(t))
+      // (as wide as it was: there at once)
+      if frames.length() == 1 && !c.goes() { break }
+    }
+    // (how tall a share of what holds it comes out is measured and laid out as two answers)
+    car_check(car_there(c.on, c.still, k % 5 != 4), "tree \{k}: not as at rest once it is there")
+    if frames.length() == 1 { continue }
+    set_out += 1
+    let last = frames.length() - 1
+    for j in c.by_it() {
+      for what, told in ["in what holds it", "wide", "tall"] {
+        let (was, first, end) = (c.was[what][j], frames[0][what][j], frames[last][what][j])
+        if !known(first) || !known(end) { continue }
+        seen += 1
+        let label = "tree \{k}, node \{j} \{told}: \{was} before, \{first} on the first frame, \{end} at rest"
+        car_check(what == 2 || (first - was).abs() < 0.002, label)
+        for step in 1..<(last + 1) {
+          let by = (frames[step][what][j] - frames[step - 1][what][j]) * (if end < first { -1.0 } else { 1.0 })
+          car_check(by > -0.002, label + ", \{by} on frame \{step}")
+        }
+        car_check(what < 2 || end <= first + 0.002 || !car_in(c.on.ups, c.i, j), label + ", holding it")
+      }
+    }
+  }
+  car_check(set_out > 550 && seen > 9000, "\{set_out} trees judged as they set out, \{seen} numbers in them")
+}
+
+test "come_across: in any tree an item whose words change back on its way goes on from where it is, and so does all beside it" {
+  let mut turned = 0
+  for k in 0..<6000 {
+    guard car_change(k) is Some(c) else { continue }
+    c.at(0.0) |> ignore
+    if !c.goes() { continue }
+    let seen = c.at(90.0)
+    c.says(car_said(k).nodes[c.words], 90.0)
+    let back = c.at(90.0)
+    // (half a point from where it was: there at once)
+    if !c.goes() { continue }
+    let there = c.at(5000.0)
+    turned += 1
+    for j in c.by_it() {
+      for what, told in ["in what holds it", "wide"] {
+        let (was, first) = (seen[what][j], back[what][j])
+        if !known(was) || !known(first) { continue }
+        car_check((first - was).abs() < 0.002, "tree \{k}, node \{j} \{told}: \{was} as its words change back, \{first} right after")
+        car_check((there[what][j] - c.was[what][j]).abs() < 0.002, "tree \{k}, node \{j} \{told}: \{c.was[what][j]} before, \{there[what][j]} once back")
+      }
+    }
+  }
+  car_check(turned > 400, "\{turned} trees judged")
+}
+
+///|
+/// Words `whole` wide at the heart of `deep` rows within rows, a mark before each: the words, the rows from the one they
+/// are in to the page's, the page. The words give way (`gives`) where their row has not the room, that never narrower
+/// than what it holds (`held`).
+fn car_deep(deep : Int, whole : Double, gives : Bool, held : Bool) -> (Node, Array[Node], CatPage) {
+  let all : Array[Node] = []
+  let words = cat_words(whole)
+  words.style.shrink = if gives { 1.0 } else { 0.0 }
+  all.push(words)
+  let rows : Array[Node] = []
+  let mut item = words
+  for _ in 0..<deep {
+    item = cat_box(all, true, [cat_fixed(all, 20.0, 16.0), item])
+    rows.push(item)
+  }
+  rows[0].style.set_min_held(held)
+  let page = cat_page([item, cat_fixed(all, 60.0, 16.0)], all)
+  rows.push(page.row)
+  (words, rows, page)
+}
+
+test "come_across: words that change in rows within rows go one way to where they rest, each row no wider for them than they are on any frame" {
+  let mut less = 0
+  for deep in [1, 2, 3] {
+    for how in [(true, false), (false, false), (true, true)] {
+      let (gives, held) = how
+      for change in [(100.0, 120.0), (100.0, 230.0), (100.0, 260.0), (100.0, 500.0), (500.0, 100.0), (230.0, 100.0), (260.0, 500.0), (500.0, 260.0), (500.0, 216.0), (216.0, 500.0)] {
+        let (words, rows, page) = car_deep(deep, change.0, gives, held)
+        page.laid(340.0, words, false) |> ignore
+        let before = words.width
+        if before < change.0 { less += 1 }
+        car_sets_out(page.on, words, before, 1.0)
+        cat_says(words, change.1)
+        let (still, _, at_rest) = car_deep(deep, change.1, gives, held)
+        at_rest.laid(340.0, still, false) |> ignore
+        let label = "\{deep} rows, the words giving way \{gives}, their row held open \{held}, from \{change.0} to \{change.1}: "
+        let mut last = before
+        for i in 0..<100 {
+          words.style.come_mut().come_now = 4.0 * i.to_double()
+          page.laid(340.0, words, true) |> ignore
+          let by = (words.width - last) * (if still.width < before { -1.0 } else { 1.0 })
+          car_check(by > -0.002 && (i > 0 || by < 0.002), label + "\{last} wide, then \{words.width} on frame \{i}")
+          for n in 0..<deep {
+            let over = rows[n].width - 20.0 * (n + 1).to_double() - words.width
+            car_check(over < 0.002, label + "\{words.width} wide on frame \{i} in a row of \{rows[n].width}, \{n} from theirs")
+          }
+          last = words.width
+        }
+        car_check((last - still.width).abs() < 0.002, label + "\{last} wide in the end, \{still.width} at rest")
+      }
+    }
+  }
+  car_check(less > 15, "\{less} in a row given less than it asked")
+}

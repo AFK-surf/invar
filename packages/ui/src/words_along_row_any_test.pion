@@ -1,0 +1,535 @@
+import "collections"
+import "flex"
+import "signals"
+import "view"
+
+// Any row in which one item comes, goes, is put in the place of another or says other words (View::show, pick and each
+// said `along_row`, View::resizes said `across`), and another comes and goes, in that row, beside what holds it or holding
+// it, whatever each of them says of its width, in what is itself as wide as what it holds or not. On every frame all is
+// where it rests on a page made as this was last turned, and as far from there as each way still has it: by the clock of a
+// Move as long as what set out on it goes, all of what its turn moves as it sets out. Beside another on its way what holds
+// the row is another width on each frame: what it holds is there as on a page where that is all the room it has, but while
+// its own item is on its way (what stood there breaks its words as it did): then no more than where it was as that set
+// out. What is under the row is never higher than where it rests, and goes there one way.
+
+///|
+/// Numbers made alike each time from where it begins.
+struct WayDice {
+  mut at : Int
+}
+
+///|
+/// The next, less than `many`.
+fn WayDice::of(self : WayDice, many : Int) -> Int {
+  self.at = (self.at * 25173 + 13849) % 65536
+  self.at / 16 % many
+}
+
+///|
+/// What an item of such a row holds, and what it says of its width.
+struct WayItem {
+  // (its words, in a box of its own or not; none: a mark 16 by 16)
+  words : String
+  boxed : Bool
+  // (how much it gives way: less than 0, not said)
+  shrink : Double
+  width : Option[Double]
+  basis : Option[Double]
+  least : Option[Double]
+  // (its most: none, 70, 280 or what holds it, or what holds it)
+  most : Int
+  held : Bool
+  margin : Double
+  pad : Double
+}
+
+///|
+let way_words : Array[String] = ["Go", "Save", "Restart to finish", "Install tomorrow", "Apply changes after restarting"]
+
+///|
+fn WayDice::item(self : WayDice, marks : Bool) -> WayItem {
+  let said = fn(widths : Array[Double]) -> Option[Double] { if self.of(5) == 0 { Some(widths[self.of(widths.length())]) } else { None } }
+  let words = if marks && self.of(4) == 0 { "" } else { way_words[self.of(way_words.length())] }
+  WayItem::{
+    words,
+    boxed: self.of(2) == 0,
+    shrink: [1.0, 1.0, 1.0, 0.0, -1.0][self.of(5)],
+    width: said([82.0, 140.0]),
+    basis: said([0.0, 90.0, 160.0]),
+    least: said([0.0, 50.0]),
+    most: if self.of(3) == 0 { 1 + self.of(3) } else { 0 },
+    held: self.of(6) == 0,
+    margin: if self.of(5) == 0 { 6.0 } else { 0.0 },
+    pad: if self.of(4) == 0 { 10.0 } else { 0.0 },
+  }
+}
+
+///|
+/// What it is, in words.
+fn WayItem::told(self : WayItem) -> String {
+  (if self.words == "" { "a mark" } else { "\"" + self.words + "\"" + (if self.boxed { " in a box" } else { "" }) }) + self.sizes_told()
+}
+
+///|
+/// What it says of its width, in words.
+fn WayItem::sizes_told(self : WayItem) -> String {
+  let mut all = ""
+  if self.shrink >= 0.0 { all = all + ", giving way \{self.shrink}" }
+  if self.width is Some(w) { all = all + ", \{w} wide" }
+  if self.basis is Some(w) { all = all + ", asking for \{w}" }
+  if self.least is Some(w) { all = all + ", at least \{w}" }
+  if self.most > 0 { all = all + ["", ", at most 70", ", at most 280 and what holds it", ", at most what holds it"][self.most] }
+  if self.held { all = all + ", no less than it holds" }
+  if self.margin > 0.0 { all = all + ", a margin" }
+  if self.pad > 0.0 { all = all + ", padded" }
+  all
+}
+
+///|
+/// What it says of its width said of `v`.
+fn WayItem::sizes(self : WayItem, v : view::View) -> Unit {
+  if self.shrink >= 0.0 { v.shrink(self.shrink) |> ignore }
+  if self.width is Some(w) { v.width(w) |> ignore }
+  if self.basis is Some(w) { v.basis(w) |> ignore }
+  if self.least is Some(w) { v.min_width(w) |> ignore }
+  match self.most {
+    1 => v.max_width(70.0) |> ignore
+    2 => v.max_width(280.0, within=true) |> ignore
+    3 => v.max_width(None, within=true) |> ignore
+    _ => ()
+  }
+  if self.held { v.keeps_held(true) |> ignore }
+  if self.margin > 0.0 { v.margin((self.margin, 0.0, 0.0, 0.0)) |> ignore }
+  if self.pad > 0.0 { v.padding((self.pad, 0.0, self.pad, 0.0)) |> ignore }
+}
+
+///|
+/// `v` made so, its words `words`.
+fn WayItem::puts(self : WayItem, v : view::View, words : () -> String) -> Unit {
+  self.sizes(v)
+  if self.words == "" {
+    v.box(fn(mark : view::View) { mark.fixed(16.0, 16.0) }) |> ignore
+  } else if self.boxed {
+    v.box(fn(w : view::View) { w.words(view::Live::By(words)) }) |> ignore
+  } else {
+    v.words(view::Live::By(words)) |> ignore
+  }
+}
+
+///|
+/// How such a page is turned: which of the items is in its place, and whether the other is there.
+struct WayTurn {
+  at : Int
+  now : Int
+  other : Bool
+}
+
+///|
+/// A page of such a row: `how` its item changes (0 each of `items` in the place of the one before, none of them nothing;
+/// 1 one of a list for another, 2 its words those of each, 3 the first two shown next to each other, neither for the
+/// third), what stays beside it, what the row is in (0 the page's row, 1 a row that gives way in that, 2 a column that
+/// does, 3 a row in a row), how wide the page and the gaps, and as it is made and turned after that, at which frames.
+struct WayPage {
+  how : Int
+  items : Array[Option[WayItem]]
+  before : Array[WayItem]
+  after : Array[WayItem]
+  // (one more that comes and goes: 0 none, 1 in the row after all, 2 beside what holds the row, 3 a box holding that)
+  other : WayItem
+  where : Int
+  outside : Option[WayItem]
+  holds : Int
+  over : Bool
+  wide : Double
+  gap : Double
+  // (what the box that gives way says of its width, as an item does: none, that alone)
+  by : Option[WayItem]
+  turns : Array[WayTurn]
+}
+
+///|
+fn way_page(k : Int) -> WayPage {
+  let dice = WayDice::{ at: (k * 7919 + 13) % 65536 }
+  for _ in 0..<3 { dice.of(2) |> ignore }
+  let how = dice.of(4)
+  let some = fn(least : Int, most : Int) { collections::arr_makei(least + dice.of(most + 1 - least), fn(_) { dice.item(true) }) }
+  let first = dice.item(how != 2)
+  let items = collections::arr_makei(3, fn(i) {
+    if how == 3 && i == 2 || how == 0 && dice.of(5) == 0 {
+      None
+    } else if i == 0 {
+      Some(first)
+    } else if how == 2 {
+      // (one box that says other words says the same of its width)
+      Some(WayItem::{ ..first, words: way_words[dice.of(way_words.length())] })
+    } else {
+      Some(dice.item(true))
+    }
+  })
+  // (one alone in its row makes no way along it)
+  let before = some(0, 1)
+  let after = some(if before.is_empty() { 1 } else { 0 }, 2)
+  let where = dice.of(4)
+  let turns = [WayTurn::{ at: -1, now: dice.of(3), other: dice.of(2) == 0 || where == 3 }]
+  for _ in 0..<(1 + dice.of(4)) {
+    let was = turns[turns.length() - 1]
+    let (both, one) = (dice.of(3) == 0, dice.of(2) == 0)
+    // (nothing changes in a box that is not there)
+    let turns_other = where == 3 && (!was.other || one) || where != 3 && where > 0 && (both || one)
+    let turns_item = where == 0 || (if where == 3 { !turns_other } else { both || !one })
+    turns.push(WayTurn::{ at: if was.at < 0 { 0 } else { was.at + 1 + dice.of(12) }, now: if turns_item { (was.now + 1 + dice.of(2)) % 3 } else { was.now }, other: was.other != turns_other })
+  }
+  WayPage::{
+    how,
+    items,
+    before,
+    after,
+    other: dice.item(true),
+    where,
+    outside: if dice.of(2) == 0 { Some(dice.item(true)) } else { None },
+    holds: dice.of(4),
+    over: dice.of(6) == 0,
+    wide: [90.0, 120.0, 150.0, 174.0, 200.0, 240.0, 300.0, 360.0, 420.0][dice.of(9)],
+    gap: if dice.of(2) == 0 { 8.0 } else { 0.0 },
+    by: if dice.of(2) == 0 { Some(dice.item(false)) } else { None },
+    turns,
+  }
+}
+
+///|
+fn WayPage::told(self : WayPage) -> String {
+  let of = fn(items : Array[WayItem]) { collections::arr_map(items, fn(i) { i.told() }).join("; ") }
+  "\{self.wide} wide" + (if self.over { " at most, laid over" } else { "" }) + ", gaps \{self.gap}, in " + ["the page's row", "a row in it", "a column in it", "a row in a row in it"][self.holds] + (if self.by is Some(item) && self.holds > 0 { " (" + item.sizes_told() + ")" } else { "" }) + ": " + of(self.before) + " | " + ["in one place", "of a list", "one box", "next to each other"][self.how] + " " + collections::arr_map(self.items, fn(i) { match i { Some(i) => i.told(); None => "nothing" } }).join(" / ") + " | " + of(self.after) + ["", ", in the row " + self.other.told(), ", beside it " + self.other.told(), ", in a box that comes and goes"][self.where] + (if self.outside is Some(item) { ", beside " + item.told() } else { "" }) + "; turned " + collections::arr_map(self.turns, fn(turn) { "\{turn.at}: \{turn.now}" + (if turn.other { " and the other" } else { "" }) }).join(", ")
+}
+
+///|
+/// The ground of the `i`th of what stays: what holds the row (the row, where that is it), the row, each in it, what is
+/// beside what holds it, and a mark after all.
+fn way_ground(i : Int) -> Int64 {
+  0x402010FFL + (i.to_int64() << 24)
+}
+
+///|
+let way_other : Int64 = 0x66AA33FFL
+
+///|
+/// The ground of its item: one for all, but each of a list's its own, or of two shown next to each other.
+fn WayPage::item_ground(self : WayPage, k : Int) -> Int64 {
+  0x5533AAFFL + (if self.how % 2 == 1 { k.to_int64() << 24 } else { 0L })
+}
+
+///|
+/// How many those are that lie in what holds the row and stay, itself with them.
+fn WayPage::inside(self : WayPage) -> Int {
+  2 + self.before.length() + self.after.length()
+}
+
+///|
+/// The page as it is at `turn`, and what turns it to another; `alone`: what holds the row alone there, that wide. None
+/// where its item can make no way along the row.
+fn WayPage::made(self : WayPage, turn : WayTurn, alone? : Double) -> Option[(Tester, (WayTurn) -> Unit)] {
+  let now = signals::signal(turn.now)
+  let there = signals::signal(turn.other)
+  let said : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let stays = fn(row : view::View, items : Array[WayItem], at : Int) {
+    for i, item in items { row.box(fn(v : view::View) { item.puts(v.ground(way_ground(at + i)), fn() { item.words }) }) |> ignore }
+  }
+  let puts = fn(v : view::View, k : Int) -> Unit { if self.items[k] is Some(item) { item.puts(v.ground(self.item_ground(k)), fn() { item.words }) } }
+  let other = fn(v : view::View) -> Unit { v.show(fn() { there.get() }, fn(w : view::View) { self.other.puts(w.ground(way_other), fn() { self.other.words }) }, along_row=true) }
+  let row = fn(v : view::View) -> Unit {
+    v.row(true).gap(self.gap).ground(way_ground(1))
+    stays(v, self.before, 2)
+    match self.how {
+      0 => v.pick(fn() { now.get() }, puts, along_row=true)
+      1 => v.each(fn() { [now.get()] }, fn(k : Int) { k.to_string() }, fn(w : view::View, k : signals::Signal[Int]) -> Unit { puts(w, k.untracked()) }, along_row=true)
+      2 => v.box(fn(w : view::View) {
+        said.v = Some(w)
+        if self.items[0] is Some(item) { item.puts(w.ground(self.item_ground(0)), fn() { if self.items[now.get()] is Some(item) { item.words } else { "" } }) }
+      }) |> ignore
+      _ => {
+        for k in 0..<2 { v.show(fn() { now.get() == k }, fn(w : view::View) { puts(w, k) }, along_row=true) }
+      }
+    }
+    stays(v, self.after, 2 + self.before.length())
+    if self.where == 1 { other(v) }
+  }
+  let gives = fn(v : view::View) -> view::View {
+    v.shrink(1.0)
+    if self.by is Some(item) { item.sizes(v) }
+    v
+  }
+  let held = fn(line : view::View) -> Unit {
+    line.box(fn(v : view::View) {
+      match self.holds {
+        0 => row(v.grow(1.0).shrink(1.0).basis(0.0).min_width(0.0))
+        1 => row(gives(v))
+        2 => gives(v).ground(way_ground(0)).box(row) |> ignore
+        _ => {
+          v.row(true).shrink(1.0).ground(way_ground(0))
+          v.box(fn(mark : view::View) { mark.fixed(6.0, 6.0) })
+          v.box(fn(inner : view::View) { row(gives(inner)) }) |> ignore
+        }
+      }
+      if alone is Some(wide) { v.grow(0.0).shrink(0.0).basis(wide).min_width(wide).max_width(wide).keeps_held(false) |> ignore }
+    }) |> ignore
+  }
+  // (some hold more than they have the room for: words drawn past what holds them are not judged here)
+  let t = Tester::tree(w=self.wide, h=400.0, platform=1, transitions_only=true, words_over_held=false, words_beside_held=false, fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      if self.over { p.over(true).over_xy(0.0, 0.0) |> ignore } else { p.fill() |> ignore }
+      p.box(fn(line : view::View) {
+        line.row(true).gap(self.gap)
+        if self.where == 3 && alone is None {
+          line.show(fn() { there.get() }, fn(v : view::View) { held(v.row(true).shrink(1.0).ground(way_other)) }, along_row=true)
+        } else {
+          held(line)
+        }
+        if alone is None {
+          if self.where == 2 { other(line) }
+          if self.outside is Some(item) { stays(line, [item], self.inside()) }
+          line.box(fn(mark : view::View) { mark.fixed(16.0, 16.0).ground(way_ground(self.inside() + 1)) }) |> ignore
+        }
+      })
+      p.box(fn(under : view::View) { under.height(20.0).ground(war_under) })
+    }) |> ignore
+  })
+  t.motion_unjudged(true)
+  t.frames(3, ms=1000.0 / 60.0) |> ignore
+  if said.v is Some(v) && !v.can_resize_across() {
+    t.dispose()
+    return None
+  }
+  Some((t, fn(to : WayTurn) {
+    view::transition(fn() {
+      if said.v is Some(v) && to.now != now.untracked() { v.resizes(across=true) |> ignore }
+      now.set(to.now)
+      there.set(to.other)
+    })
+  }))
+}
+
+///|
+/// How far along each of what stays is (the row from what holds it, what is in it from that) and how wide; then where its
+/// item is, how wide that or each of them, how wide the other is (0: not there), and how far down what is under the row. NaN
+/// what is not there.
+fn WayPage::places(self : WayPage, t : Tester) -> Array[Double] {
+  let items = self.item_at()
+  let all = Array::make(items + 6, 0.0 / 0.0)
+  all[items + 4] = 0.0
+  for d in t.drawn() {
+    for j in 0..<(items / 2) {
+      if d.ground == way_ground(j) || j == 0 && self.holds < 2 && d.ground == way_ground(1) {
+        all[2 * j] = d.x
+        all[2 * j + 1] = d.w
+      }
+    }
+    for k in 0..<3 {
+      if d.ground == self.item_ground(k) && (k == 0 || self.how % 2 == 1) {
+        all[items] = d.x
+        all[items + 1 + k] = d.w + (if all[items + 1 + k].is_nan() { 0.0 } else { all[items + 1 + k] })
+      }
+    }
+    if d.ground == way_other { all[items + 4] += d.w }
+    if d.ground == war_under { all[items + 5] = d.y }
+  }
+  let mut i = self.inside()
+  while i > 1 {
+    i -= 1
+    all[2 * i] = all[2 * i] - all[if i > 1 { 2 } else { 0 }]
+  }
+  // (nothing for an item where the row is there without it)
+  for k in 0..<3 { if all[3] == all[3] && all[items + 1 + k].is_nan() { all[items + 1 + k] = 0.0 } }
+  all
+}
+
+///|
+/// Which of WayPage::places its item's are, after all that stays.
+fn WayPage::item_at(self : WayPage) -> Int {
+  2 * (self.inside() + 2)
+}
+
+///|
+/// Whether number `j` of WayPage::places is of something in what holds the row.
+fn WayPage::inner(self : WayPage, j : Int) -> Bool {
+  let items = self.item_at()
+  j > (if self.holds < 2 { 3 } else { 1 }) && j < items - 4 || j >= items && j < items + 4
+}
+
+///|
+/// How much of a way `ms` long that set out at `at` is left at moment `t`.
+fn way_left(way : (Double, Double), t : Double) -> Double {
+  if way.1 <= 0.0 { 0.0 } else { -flex::move_path(-1.0, 0.0, (t - way.0) / way.1, 1.0).0 }
+}
+
+///|
+/// Such a page as it is turned: where all is on a page made as at each turn, what is not there at one as it was before, or
+/// is after it; when each way set out and how long it takes; and what holds the row alone, as at a turn and so wide.
+struct WayGone {
+  page : WayPage
+  rests : Array[Array[Double]]
+  ways : Array[(Double, Double)]
+  alone : Array[(Int, Double, Array[Double])]
+}
+
+///|
+/// Where all is as at turn `s`: what is in what holds the row where that is as wide as the ways of another beside it have
+/// it at moment `t`.
+fn WayGone::as_at(self : WayGone, s : Int, t : Double) -> Array[Double] {
+  let page = self.page
+  let rest = self.rests[s]
+  let mut wide = rest[1]
+  for g, way in self.ways {
+    if page.where != 2 || page.turns[g].now != page.turns[g + 1].now { continue }
+    wide += (way_left(way, t) - (if g < s { 0.0 } else { 1.0 })) * (self.rests[g][1] - self.rests[g + 1][1])
+  }
+  if (wide - rest[1]).abs() < 0.0000001 { return rest }
+  wide = dmax(0.0, wide)
+  for of in self.alone { if of.0 == s && of.1 == wide { return of.2 } }
+  guard page.made(page.turns[s], alone=wide) is Some((made, _)) else { return rest }
+  let there = page.places(made)
+  made.dispose()
+  let all = collections::arr_makei(rest.length(), fn(j) { if page.inner(j) { there[j] } else { rest[j] } })
+  self.alone.push((s, wide, all))
+  all
+}
+
+///|
+/// How long the way takes that set out last, at moment `t`: a Move as far as what set out on it goes, the farthest of it;
+/// that is how much its width changes (each of a list's its own), or where that stays, what is in its row.
+fn WayGone::takes(self : WayGone, t : Double) -> Double {
+  let page = self.page
+  let n = self.ways.length()
+  let items = page.item_at()
+  let (was, now, from, to) = (page.turns[n - 1], page.turns[n], self.as_at(n - 1, t), self.as_at(n, t))
+  let goes = fn(j : Int) { if from[j] == from[j] && to[j] == to[j] { (from[j] - to[j]).abs() } else { 0.0 } }
+  let mut far = 0.0
+  if was.now != now.now {
+    let wide = fn(of : Array[Double]) -> Double { of[items + 1] + of[items + 2] + of[items + 3] }
+    far = if page.how == 1 { dmax(goes(items + 1), dmax(goes(items + 2), goes(items + 3))) } else { (wide(from) - wide(to)).abs() }
+    if far < 0.5 {
+      far = dmax(goes(items), if page.where == 1 { goes(items + 4) } else { 0.0 })
+      for j in 4..<(items - 4) { far = dmax(far, goes(j)) }
+    }
+  }
+  if was.other != now.other { far = dmax(far, goes(items + 4)) }
+  if far < 0.5 { 0.0 } else { flex::move_ms(far) }
+}
+
+///|
+/// Where all is at moment `t`: as at the last turn, and what each way moves as far from there as is left of it. NaN what is
+/// not known.
+fn WayGone::wants(self : WayGone, t : Double) -> Array[Double] {
+  let page = self.page
+  let wants = self.as_at(self.ways.length(), t).copy()
+  for g, way in self.ways {
+    let left = way_left(way, t)
+    if left == 0.0 { continue }
+    let stays = page.turns[g].now == page.turns[g + 1].now
+    for j in 0..<wants.length() {
+      wants[j] += left * (if page.where == 2 && page.inner(j) { if stays { 0.0 } else { 0.0 / 0.0 } } else { self.rests[g][j] - self.rests[g + 1][j] })
+    }
+  }
+  wants
+}
+
+///|
+/// The page made as at each turn; none where its item can make no way there, or where it or the other is not half a point
+/// wide (one so is let go of at once, the gap beside it and its margin with it: View::goes), or they are shown next to each
+/// other (the one comes in the place of the other).
+fn WayPage::gone(self : WayPage) -> Option[WayGone] {
+  let items = self.item_at()
+  if self.how == 3 && self.where == 1 && self.after.is_empty() { return None }
+  let rests : Array[Array[Double]] = []
+  for turn in self.turns {
+    guard self.made(turn) is Some((made, _)) else { return None }
+    let rest = self.places(made)
+    made.dispose()
+    if self.items[turn.now] is Some(_) && rest[items + 1 + (if self.how % 2 == 1 { turn.now } else { 0 })] < 1.0 || turn.other && self.where > 0 && rest[items + 4] < 1.0 { return None }
+    rests.push(rest)
+  }
+  let n = rests.length() - 1
+  for k in 0..<(2 * n) {
+    let (to, of) = if k < n { (n - k - 1, n - k) } else { (k - n + 1, k - n) }
+    // (a box holding the row that is not there: nothing wide, where what is after it begins)
+    let after = rests[to][if self.outside is Some(_) { items - 4 } else { items - 2 }]
+    for j, x in rests[of] { if rests[to][j].is_nan() { rests[to][j] = if j == 0 { after + x } else { x } } }
+  }
+  Some(WayGone::{ page: self, rests, ways: [], alone: [] })
+}
+
+///|
+/// Turned once more at moment `t`: the way that sets out then.
+fn WayGone::turned(self : WayGone, t : Double) -> Unit {
+  self.ways.push((t, 1.0))
+  self.ways[self.ways.length() - 1] = (t, self.takes(t))
+}
+
+///|
+/// The page as it is turned, frame by frame, at 60 a second and at the moment of each turn: the moment, whether it is
+/// one's, and where all is. None where its item can make no way along the row.
+fn WayPage::frames(self : WayPage) -> Option[Array[(Double, Bool, Array[Double])]] {
+  guard self.made(self.turns[0]) is Some((t, turns)) else { return None }
+  let frames : Array[(Double, Bool, Array[Double])] = []
+  let mut k = 1
+  for i in 0..<(self.turns[self.turns.length() - 1].at + 33) {
+    if k < self.turns.length() && self.turns[k].at == i {
+      turns(self.turns[k])
+      t.frame_at(t.time())
+      frames.push((t.time(), true, self.places(t)))
+      k += 1
+    }
+    t.frame(ms=1000.0 / 60.0)
+    frames.push((t.time(), false, self.places(t)))
+  }
+  t.dispose()
+  Some(frames)
+}
+
+///|
+/// What is not as it should be of the page as it is turned: none where all is, or where it is not judged (WayPage::gone).
+fn WayPage::off(self : WayPage) -> Option[String] {
+  guard self.gone() is Some(gone) else { return None }
+  guard self.frames() is Some(frames) else { return None }
+  let items = self.item_at()
+  let (rests, ways) = (gone.rests, gone.ways)
+  let mut before = rests[0]
+  for i, frame in frames {
+    let (t, first, all) = frame
+    if first { gone.turned(t) }
+    let (wants, now) = (gone.wants(t), self.turns[ways.length()])
+    let at = "frame \{i - ways.length()}" + (if first { ", turned" } else { "" }) + ": "
+    let apart = fn(is_at : Double, want : Double) -> Bool { !((is_at - want).abs() <= 0.05) && (is_at == is_at || self.where != 3 || now.other) && want == want }
+    for j in 0..<(items + 5) {
+      if j >= items && j < items + 4 { continue }
+      let what = (if j > items { "the other" } else { "what stays \{j / 2}" }) + (if j % 2 == 0 && j < items { "" } else { ", its width" })
+      let want = if wants[j] < 0.0 && (j % 2 == 1 || j > items) { 0.0 } else { wants[j] }
+      if apart(all[j], want) { return Some(at + what + " \{all[j]}, not \{want}") }
+      if first && (all[j] - before[j]).abs() > 0.5 { return Some(at + what + " \{all[j]}, \{before[j]} before that") }
+    }
+    // (its items' widths in all: one the ways have less than nothing wide for a while is nothing, or that is taken off the
+    // one come in its place. Not of one that makes nothing)
+    let mut wide = 0.0
+    let mut least = 0.0
+    let mut most = 0.0
+    for k in 1..<4 {
+      wide += all[items + k]
+      least += wants[items + k]
+      most += dmax(0.0, wants[items + k])
+    }
+    if (wide < least - 0.05 || wide > most + 0.05) && !(self.how == 0 && self.items[now.now] is None) { return Some(at + "its item \{wide} wide, not \{least}") }
+    // (what is under the row, one way to where it rests)
+    let (y, was, ends) = (all[items + 5], before[items + 5], rests[ways.length()][items + 5])
+    if y < ends - 0.02 || ways.length() == 1 && y > (if first { dmax(ends, was) } else { was }) + 0.02 { return Some(at + "what is under the row at \{y} after \{was}, on to \{ends}") }
+    before = all
+  }
+  None
+}
+
+test "along any row: all beside what comes, goes, takes another's place or says other words is where it rests and as far from there as each way still has it" {
+  let off : Array[String] = []
+  for k in 0..<240 {
+    let page = way_page(k)
+    if page.off() is Some(what) { off.push("page \{k}: " + what + "\n    (" + page.told() + ")") }
+  }
+  debug_assert(off.is_empty(), "\{off.length()} not so:\n  " + collections::arr_makei(if off.length() < 12 { off.length() } else { 12 }, fn(i) { off[i] }).join("\n  "))
+}

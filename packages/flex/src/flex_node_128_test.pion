@@ -14,7 +14,7 @@ let n128_tags : FixedArray[Int] = [-1, 0, 1, 7, 2147483647, -2147483648]
 
 // A full struct literal gives the compiler a size guard: a field added without updating the budget fails to
 // type-check this test.
-test "flex node 128: 13 words (a 128 B slab), NodeExtra 5 (a 64 B slab)" {
+test "flex node 128: 13 words (a 128 B slab), NodeExtra 6 (a 64 B slab)" {
   let n = Node::{
     style: default_style,
     children: no_children,
@@ -30,12 +30,12 @@ test "flex node 128: 13 words (a 128 B slab), NodeExtra 5 (a 64 B slab)" {
     cache_meta: CACHE_TAG | CACHE_DIRTY,
     extra: no_node_extra,
   }
-  let e = NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32 }
+  let e = NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32, across: -1 }
   let m = Node::new()
   n128_check(n.cache_meta == m.cache_meta && n.gens == m.gens && m.kid0 is None && n.cache_gens == m.cache_gens, "Node::new's words")
   n128_check(physical_equal(m.cache, no_cache) && physical_equal(m.extra, no_node_extra), "Node::new shares the empty ones")
   n128_check(m.measure_tag() == -1 && m.pre_gen() == -1 && m.pre().length() == 0 && m.dirty(), "Node::new's defaults")
-  n128_check(e.pre_gen() == no_node_extra.pre_gen() && physical_equal(no_node_extra.pre, no_pre), "NodeExtra::new's")
+  n128_check(e.pre_gen() == no_node_extra.pre_gen() && physical_equal(no_node_extra.pre, no_pre) && e.across == no_node_extra.across, "NodeExtra::new's")
   for f in [m.p_kw(), m.p_kh(), m.p_cbw(), m.p_cbh(), m.p_w(), m.p_h()] {
     n128_check(f.to_bits() == 0L, "p_* 0.0 with no cache")
   }

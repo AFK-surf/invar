@@ -227,7 +227,7 @@ test "cache intern: -0.0 and 0.0, and NaNs of other bits, kept apart" {
   ci_check(shared_caches_intact(), "intact")
 }
 
-test "cache intern: a fourth entry gets its own, 6 + 32 slots, and wraps past 16 entries" {
+test "cache intern: a fourth entry gets its own, 6 + 32 slots, and wraps past 16 entries, the first kept" {
   let n = ci_box()
   for i in 0..<3 {
     ci_ask(n, 50.0 + i.to_double()) |> ignore
@@ -248,8 +248,9 @@ test "cache intern: a fourth entry gets its own, 6 + 32 slots, and wraps past 16
   ci_check(n.cache_used() == 128 && n.cache.length() == 134 && n.cache_owned(), "16 entries: \{n.cache_used()}")
   let own = n.cache
   ci_ask(n, 99.0) |> ignore
-  ci_check(n.cache_used() == 8 && physical_equal(n.cache, own) && n.cache_owned(), "wrapped, in place")
-  ci_check(own[12] == 99.0 && own[6] == 99.0, "first entry written")
+  ci_check(n.cache_used() == 16 && physical_equal(n.cache, own) && n.cache_owned(), "wrapped, in place")
+  ci_check(own[20] == 99.0 && own[14] == 99.0, "second entry written")
+  ci_check(own[12] == 50.0 && own[6] == 50.0, "first entry as it was")
   ci_check(shared_caches_intact(), "intact")
 }
 

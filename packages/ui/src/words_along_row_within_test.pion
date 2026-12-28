@@ -1,0 +1,86 @@
+import "collections"
+import "signals"
+import "view"
+
+// Words no wider than what holds them (View::max_width's `within`: that, or a width said where it is less) on their way
+// along a row that is itself as wide as what it holds: it is as wide as its way has got, and what they are said by with
+// it. They are laid out by how wide it is once all is there, on every frame, as words of a most said in points are
+// (words_along_row_tall_test): so they keep their lines, and what is under the row goes one way.
+
+///|
+let wwr_words : String = "Apply changes after restarting"
+
+///|
+/// In `row`, a row that gives way and is as wide as what it holds: a mark, and wwr_words where `on` as `how` says (shown,
+/// in the place of "Go", one more of a list, or a box saying them for "Go", kept in `said`), no wider than what holds
+/// them, nor than `most`.
+fn wwr_row(row : view::View, on : signals::Signal[Bool], how : Int, most : Option[Double], said : signals::Ref[Option[view::View]]) -> Unit {
+  row.box(fn(inner : view::View) {
+    inner.row(true).shrink(1.0)
+    inner.box(fn(mark : view::View) { mark.fixed(12.0, 12.0) })
+    let says = fn(v : view::View, words : () -> String) { v.max_width(most, within=true).shrink(1.0).words(view::Live::By(words)) |> ignore }
+    match how {
+      0 => inner.show(fn() { on.get() }, fn(v : view::View) { says(v, fn() { wwr_words }) }, along_row=true)
+      1 => inner.pick(fn() { on.get() }, fn(v : view::View, now : Bool) { says(v, fn() { if now { wwr_words } else { "Go" } }) }, along_row=true)
+      2 => inner.each(fn() { if on.get() { ["Go", wwr_words] } else { ["Go"] } }, fn(k : String) { k }, fn(v : view::View, k : signals::Signal[String]) -> Unit { says(v, fn() { k.untracked() }) }, along_row=true)
+      _ => inner.box(fn(v : view::View) {
+        said.v = Some(v)
+        says(v, fn() { if on.get() { wwr_words } else { "Go" } })
+      }) |> ignore
+    }
+  }) |> ignore
+}
+
+test "along a row within a row: words no wider than what holds them are on the lines they come to from the first frame, and what is under it goes one way" {
+  for most in [Some(280.0), None] {
+    for how in 0..<4 {
+      for wide in [130.0, 174.0, 210.0, 360.0] {
+        for hz in [60.0, 120.0] {
+          let said : signals::Ref[Option[view::View]] = signals::ref_new(None)
+          war_goes("no wider than \{most.unwrap_or(0.0)} and what holds them, way \{how}", wide, hz, wwr_words, fn(row, on) { wwr_row(row, on, how, most, said) }, turns=fn(on) {
+            if said.v is Some(v) { v.resizes(across=true) |> ignore }
+            on.set(true)
+          })
+        }
+      }
+    }
+  }
+}
+
+test "along a row within a row: words no wider than what holds them that go, or are turned back on their way, keep their lines, what is under it no further than where it is with them and without" {
+  for most in [Some(280.0), None] {
+    for how in 0..<4 {
+      for wide in [130.0, 174.0, 210.0, 360.0] {
+        // (gone once; or come, turned back and come after all)
+        for turns in [[0], [0, 4, 8]] {
+          let label = "no wider than \{most.unwrap_or(0.0)} and what holds them, way \{how}, \{wide} wide, turned \{turns.length()} times"
+          let said : signals::Ref[Option[view::View]] = signals::ref_new(None)
+          let page = fn(on : Bool) { war_page(wide, 60.0, fn(row, turned) { wwr_row(row, turned, how, most, said) }, on=on) }
+          let begins = turns.length() == 1
+          let (other, _) = page(!begins)
+          let (to, shown) = (war_at(other, war_under).1, other.lines_of(wwr_words).length())
+          other.dispose()
+          let (t, on) = page(begins)
+          let from = war_at(t, war_under).1
+          let lines = if begins { t.lines_of(wwr_words).length() } else { shown }
+          t.motion_unjudged(true)
+          for i in 0..<56 {
+            if collections::arr_any(turns, fn(at) { at == i }) {
+              view::transition(fn() {
+                if said.v is Some(v) { v.resizes(across=true) |> ignore }
+                on.toggle()
+              })
+            }
+            t.frame(ms=1000.0 / 60.0)
+            let (now, drawn) = (war_at(t, war_under).1, t.lines_of(wwr_words).length())
+            let (least, most) = if from < to { (from, to) } else { (to, from) }
+            debug_assert(now >= least - 0.01 && now <= most + 0.01, "\{label}: frame \{i}, what is under the row at \{now}, not between \{least} and \{most}")
+            debug_assert(drawn == lines || drawn == 0 && (begins || !on.get()), "\{label}: frame \{i}, drawn on \{drawn} lines, not \{lines}")
+          }
+          debug_assert((war_at(t, war_under).1 - to).abs() < 0.01, "\{label}: what is under the row at \{war_at(t, war_under).1} in the end, not at \{to}")
+          t.dispose()
+        }
+      }
+    }
+  }
+}

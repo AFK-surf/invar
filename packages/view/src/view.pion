@@ -498,6 +498,10 @@ pub struct Tree {
   leave_holders : Array[NodeId]
   priv swaps : Array[Swap]
   priv come_groups : collections::OrderedMap[Int, (flex::ComeGroup, Array[View])]
+  // (what was set on a way along its row, over or gone since or not, and those ways, the oldest first:
+  // Tree::ways_across_in)
+  priv across : Array[NodeId]
+  priv ways_across : Array[flex::WayAcross]
   priv list_inner : collections::OrderedMap[Int, (Bool, Array[View])]
   priv pick_waits : collections::OrderedMap[Int, Double]
   priv come_ways_said : collections::OrderedMap[Int, (Double, (Double) -> Double)]
@@ -1395,6 +1399,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     leave_holders: [],
     swaps: [],
     come_groups: collections::ordered_map_new(),
+    across: [],
+    ways_across: [],
     list_inner: collections::ordered_map_new(),
     pick_waits: collections::ordered_map_new(),
     come_ways_said: collections::ordered_map_new(),
@@ -3334,6 +3340,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
   // removed with its node as a rule and kept there by the table's own remove, and some never removed)
   self.come_groups.clear()
+  self.ways_across.clear()
   self.list_inner.clear()
   self.come_ways_said.clear()
   self.come_ways_lead.clear()
@@ -3649,7 +3656,7 @@ fn Tree::laid_over_alone(self : Tree, at : Int, holder : Int) -> Int {
   self.work.computes = self.work.computes + 1
   self.laids = self.laids + 1
   self.room_depth += 1
-  let g = flex::absolute_relaid(self.nodes[holder].flex, self.nodes[at].flex)
+  let g = flex::absolute_relaid(self.nodes[holder].flex, self.nodes[at].flex, ways?=self.ways_across_in(at))
   self.rooms_after_layout(at, holder)
   g
 }
@@ -3709,7 +3716,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           // (a list's row laid out alone, as it comes or changes: timed, ListMountPerf's flex_ms)
           let row_mark = if n.draw_flag(node_each_row) { self.list_mount_opened() } else { (-2.0, 0, 0) }
           self.room_depth += 1
-          flex::relayout(n.flex)
+          flex::relayout(n.flex, ways?=self.ways_across_in(at))
           let first = flex::computes()
           self.rooms_after_layout(at, -1)
           self.list_mount_closed(row_mark, 0, true)
@@ -7818,18 +7825,20 @@ pub fn Tree::words_framed(self : Tree, id : NodeId) -> Bool {
 /// Where node `id`'s own words are set: its content box, its laid-out box less its padding and border (left, top, right,
 /// bottom taken in, against what holds it for percentages), and whether they stand in the middle of its height
 /// (View::words_middle). (0, 0, 0, 0, false) for one gone. Every reading of its words against its box goes through it:
-/// how they are drawn, picked, pointed at and checked.
+/// how they are drawn, picked, pointed at and checked. On its way along a row, which cuts them (Content::clips_self), as
+/// wide as they were laid out (flex's come_held), however wide it is now: past its right, less than nothing taken in there.
 pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Bool) {
   guard self.alive_id(id) else { return (0.0, 0.0, 0.0, 0.0, false) }
   let n = self.nodes[id.at]
-  // (no padding, no words_middle: its whole box, Look::words_framed)
+  // (no padding, no words_middle, on no way: its whole box, Node::words_framed)
   if !n.words_framed() {
     return (0.0, 0.0, 0.0, 0.0, false)
   }
   let p = n.parent()
   let cb_w = if p >= 0 && p < self.nodes.length() { self.nodes[p].flex.width } else { n.flex.width }
   let (l, t, r, b) = n.flex.style.content_inset(cb_w)
-  (l, t, r, b, n.look.words_middle())
+  let past = if n.coming() { n.flex.style.come_style().come_held - n.flex.width } else { 0.0 }
+  (l, t, if past == past { r - past } else { r }, b, n.look.words_middle())
 }
 
 ///|
@@ -10075,7 +10084,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
         self.room_depth += 1
-        flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
+        flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true, ways?=self.ways_across_in(0))
         self.rooms_after_layout(0, -1)
       }
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
@@ -16431,14 +16440,15 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           }
         }
         // (and whether the one before was on its way from nothing or to it: the new one goes on with that, a box taking
-        // no room holding nothing following it still, Style's come_fill)
-        let (tall, fill) = match had.v {
+        // no room holding nothing following it still, Style's come_fill; and what stood there along a row, known no more
+        // once that one is gone)
+        let (tall, fill, stood) = match had.v {
           Some((was, v)) => {
             // (one over what holds it, or along a row it makes no way along, took none of the column's room)
-            let (tall, fill) = if v.live() is Some(n) && slot.tree.makes_way(v.at) {
-              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming() && n.flex.style.come_fill())
+            let (tall, fill, stood) = if v.live() is Some(n) && slot.tree.makes_way(v.at) {
+              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming() && n.flex.style.come_fill(), slot.tree.stood_along(v.at))
             } else {
-              (0.0, false)
+              (0.0, false, Option::None)
             }
             // (the one before let go or put by at once, where an answer told it or only a transition moves it outside
             // one: marked as it goes, read at what held it, whatever the one in its place is (one laid out nowhere takes
@@ -16453,9 +16463,9 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
               slot.tree.tell_leaving(v.at)
               slot.drop(v)
             }
-            (tall, fill)
+            (tall, fill, stood)
           }
-          Option::None => (0.0 / 0.0, false)
+          Option::None => (0.0 / 0.0, false, Option::None)
         }
         // Enforce `keeps_max` (total non-pin kept branches including the incoming non-pin keepable active branch;
         // transient `keep_if == false` branches do not consume `keeps_max` quota or evict parked branches).
@@ -16515,12 +16525,13 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
             if tall == tall && at_once {
               // (in the place of the one before in this change, no way made: marked as View::comes marks one)
             } else if tall == tall {
-              if none && tall >= 0.5 {
+              if none && tall >= 0.5 && stood is None {
                 // (one that made nothing: its way closes from as tall as the one before was to nothing, and stays there, a
-                // box taking no room holding nothing closing its padding with it (flex's come_fill, nothing_made))
+                // box taking no room holding nothing closing its padding with it (flex's come_fill, nothing_made); along a row
+                // it comes as any does, nothing wide)
                 slot.comes(v, tall, 0.0, stays=true) |> ignore
               } else {
-                slot.comes(v, tall, 1.0, fill=fill) |> ignore
+                slot.comes(v, tall, 1.0, fill=fill, stood?=stood) |> ignore
               }
             }
             had.v = Some((k, v))
@@ -17553,9 +17564,10 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
 /// holds kept to: said with the rest of it, before anything here lays it out (said outside a change, its end is fixed
 /// as it is measured here, below: said after, its curve was run to a Move's end by how far, not its own). `anew`: from
 /// `from` still, at rest, on a way it set out on at this same moment (a show's in the place of one closing its way at
-/// it: View::goes), which has had it nowhere yet.
+/// it: View::goes), which has had it nowhere yet. `stood`: along a row, the one in whose place it comes and what stood
+/// there (Tree::stood_along), as asked while that was there. `apart`: along a row, on a way of its own.
 // support across? : Bool on View::comes for View::resizes(across=true)
-fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, list_way? : Bool) -> Bool {
+fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, list_way? : Bool, stood? : (flex::Node, flex::Node), apart? : Bool) -> Bool {
   let stays = stays.unwrap_or(false)
   let fill = fill.unwrap_or(false)
   let foot = foot.unwrap_or(false)
@@ -17592,8 +17604,14 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   let st = n.flex.style_mut()
   let at = tree.cause_now()
   tree.way_set(v.at, if to <= 0.0 { "closes" } else { "comes" }, at)
-  // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across)
+  // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across; what stood there
+  // read before anything is said of it)
   let come = st.come_mut()
+  let stood = match stood {
+    None if across || n.coming() || from > 0.0 => Some((n.flex, n.stood()))
+    _ => stood
+  }
+  come.none_across()
   come.come_across = across || !tree.in_column(v.at)
   // (set off again on its way: from where that way had it at this moment and as fast, not from rest, stopped dead as
   // it turned. Its end and how tall it goes to are known by then whether a frame was drawn since or not: going, it goes
@@ -17692,8 +17710,23 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   if n.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
-  // (one way with what else comes or goes in its column at this moment and what is on its way there now)
-  tree.come_group_join(v, st, at)
+  // (one way with what else comes or goes in its column at this moment and what is on its way there now; or along its row)
+  if come.come_across {
+    come.come_v = 0.0
+    come.come_group = Option::None
+    flex::sets_out_along(tree.ways_across, n.flex, at, stood?=stood, said?=come.come_spec, apart?=apart)
+    if !tree.across.contains(v.id()) { tree.across.push(v.id()) }
+    if to <= 0.0 {
+      // (leaving as long as that way takes: known once it is measured)
+      signals::after_flush(fn() {
+        guard v.live() is Some(m) && m.left_at() >= 0.0 && st.come_at() == at else { return }
+        tree.measured_now()
+        m.set_span(dmax(m.interact.motion.span, st.come_ends() - m.left_at()))
+      })
+    }
+  } else {
+    tree.come_group_join(v, st, at)
+  }
   if uncut {
     n.motion_mut().come_uncut = true
   }
@@ -18419,6 +18452,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   st.set_come_curtain(Option::None)
   if m.interact.motion.is_owned() { m.interact.motion.come_off = come_off_none }
   come.come_now = 0.0 / 0.0
+  come.none_across()
   // (all of what it comes to, the gap before it whole: as its column lays it out from here, whether it is measured
   // again or laid out as it said it is)
   come.come_k = 1.0
@@ -18531,7 +18565,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
       match self.tree.swapped(v, false) {
         Some(w) =>
         if w.node.alive() {
-          w.slot.comes(w.node, tall, 1.0, anew=true, uncut=uncut) |> ignore
+          w.slot.comes(w.node, tall, 1.0, anew=true, uncut=uncut, stood?=self.tree.stood_along(v.at)) |> ignore
           self.leave(v, ms)
           return ms > 0.0
         }
@@ -18675,8 +18709,9 @@ fn Tree::takes_room(self : Tree, at : Int) -> Bool {
 fn View::arrives(self : View, v : View) -> Unit {
   match self.tree.swapped(v, true) {
     Some(w) => {
+      let stood = self.tree.stood_along(w.node.at)
       w.slot.leave(w.node, 0.0)
-      self.comes(v, w.tall, 1.0) |> ignore
+      self.comes(v, w.tall, 1.0, stood?=stood) |> ignore
     }
     Option::None =>
     if self.comes(v, 0.0, 1.0) {
@@ -21146,7 +21181,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
         self.room_depth += 1
-        flex::compute(root, width=w, height=h, round=false, reuse=true)
+        flex::compute(root, width=w, height=h, round=false, reuse=true, ways?=self.ways_across_in(0))
         self.rooms_after_layout(0, -1)
       }
       if self.walk_from >= 0 && self.walk_from < g {
@@ -21160,6 +21195,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     // (what moves nodes, told: asked by this layout, before any is placed by it)
     self.moves_run()
     guard self.nodes[0].is_live() else { return }
+    // (on its way along a row: its words may be laid out at another width, itself as big as it was: Tree::words_frame)
+    for id in self.across { if self.alive_id(id) { self.look_marked_at(id.at) } }
     if self.nodes[0].flex.laid_out_at() >= gen {
       self.walk(0, gen, true)
     }

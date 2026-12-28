@@ -89,6 +89,9 @@ struct LayoutState {
   mut probe_next_kh : Double
   mut probe_next_cbw : Double
   mut probe_next_cbh : Double
+  // The items on their way along a row under the node this layout began at, and where all in their rows lies
+  // (WaysAcross): None where it was told of none.
+  mut ways : Option[WaysAcross]
   // Whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
   // only then are the pools looked over as the outermost layout ends (finish_layout).
   mut pool_oversized : Bool
@@ -134,6 +137,7 @@ let ls : LayoutState = LayoutState::{
   probe_next_kh: undef,
   probe_next_cbw: undef,
   probe_next_cbh: undef,
+  ways: Option::None,
   pool_oversized: false,
   pools,
   size_boxes,

@@ -1,0 +1,736 @@
+// Pages of words on their way along a row (Style's come_across): on every frame they are laid out as wide as once all is
+// there, what is beside them counted, and the row as tall as that makes it. Laid out in the part of their width their way
+// has got, or in all they ask for, words that wrap would make the row a line taller or shorter till they are there, and
+// move all that is under the row down and back.
+
+///|
+/// Words `whole` wide on one line, 16 tall a line, broken into as many lines as the room asks.
+fn cat_words(whole : Double) -> Node {
+  let n = Node::new()
+  cat_says(n, whole)
+  n
+}
+
+///|
+/// `n`'s words made `whole` wide on one line (cat_words).
+fn cat_says(n : Node, whole : Double) -> Unit {
+  n.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    if wm is Undefined || w >= whole {
+      (whole, 16.0)
+    } else {
+      let lines = (whole / (if w > 1.0 { w } else { 1.0 })).ceil()
+      (w, 16.0 * lines)
+    }
+  })
+}
+
+///|
+/// A row of a mark, `items` and a mark after them, 8 between two, under a column, and what is under the row; `all`, all
+/// there is in it, `on`, its ways.
+struct CatPage {
+  root : Node
+  col : Node
+  row : Node
+  under : Node
+  all : Array[Node]
+  on : Array[WayAcross]
+}
+
+///|
+/// A page of `items`, `all` they hold and they themselves; `over`, laid over the rest.
+fn cat_page(items : Array[Node], all : Array[Node], over? : Bool) -> CatPage {
+  let (col, row, under) = (Node::new(), Node::new(), Node::new())
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_gap_col(Dim::Pt(8.0))
+  all.extend([col, row, under])
+  row.add(cat_fixed(all, 16.0, 16.0))
+  for n in items { row.add(n) }
+  row.add(cat_fixed(all, 16.0, 16.0))
+  under.style.set_height(Dim::Pt(10.0))
+  col.add(row)
+  col.add(under)
+  let root = if over.unwrap_or(false) {
+    let page = Node::new()
+    col.style.set_position(PositionType::Absolute)
+    page.add(col)
+    all.push(page)
+    page
+  } else {
+    col
+  }
+  CatPage::{ root, col, row, under, all, on: [] }
+}
+
+///|
+/// A box `wide` by `tall`, said into `all`.
+fn cat_fixed(all : Array[Node], wide : Double, tall : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(wide))
+  n.style.set_height(Dim::Pt(tall))
+  all.push(n)
+  n
+}
+
+///|
+/// Words `whole` wide (cat_words) that give way in their row, said into `all`.
+fn cat_sinks(all : Array[Node], whole : Double) -> Node {
+  let n = cat_words(whole)
+  n.style.shrink = 1.0
+  all.push(n)
+  n
+}
+
+///|
+/// A box holding `items` along a row, or down a column, said into `all`; `sinks`, giving way in its row.
+fn cat_box(all : Array[Node], row : Bool, items : Array[Node], sinks? : Bool) -> Node {
+  let n = Node::new()
+  n.style.set_direction(if row { FlexDirection::Row } else { FlexDirection::Column })
+  n.style.shrink = if sinks.unwrap_or(true) { 1.0 } else { 0.0 }
+  for one in items { n.add(one) }
+  all.push(n)
+  n
+}
+
+///|
+/// `n` in `held` boxes, a column and a row in turn, each said into `all` and each giving way in its row where `n` does.
+fn cat_held(n : Node, held : Int, all : Array[Node]) -> Node {
+  let mut item = n
+  for i in 0..<held { item = cat_box(all, i % 2 != 0, [item], sinks=n.style.shrink > 0.0) }
+  item
+}
+
+///|
+/// How wide `words` are laid out, on a way of their own too, which cuts them.
+fn cat_laid(words : Node) -> Double {
+  if goes_across(words.style) { words.style.come_style().come_held } else { words.width }
+}
+
+///|
+/// The page laid out `wide` wide: how tall its row is, where what is under that stands and how wide `words` are laid out.
+fn CatPage::laid(self : CatPage, wide : Double, words : Node, reuse : Bool) -> (Double, Double, Double) {
+  for n in self.all { n.set_dirty(true) }
+  compute(self.root, width=wide, round=false, reuse=reuse, ways=car_ways(self.root, self.on))
+  (self.row.height, self.under.top, cat_laid(words))
+}
+
+///|
+/// What the page and the words `words` come to (CatPage::laid) each 20 ms of the way `going` are on and at its end.
+fn CatPage::way(self : CatPage, wide : Double, going : Array[Node], words : Node, reuse : Bool) -> Array[(Double, Double, Double)] {
+  collections::arr_makei(40, fn(i) {
+    for n in going { n.style.come_mut().come_now = 20.0 * i.to_double() }
+    self.laid(wide, words, reuse)
+  })
+}
+
+///|
+/// `said`'s frames that are not as tall, or not as wide laid out, as `rest`, said of `label`.
+fn cat_unsettled(said : Array[(Double, Double, Double)], rest : (Double, Double, Double), label : String, faults : Array[String]) -> Unit {
+  for i, f in said {
+    if f.0 != rest.0 || f.1 != rest.1 || (f.2 - rest.2).abs() > 0.001 {
+      faults.push("\{label}, frame \{i}: the row \{f.0} tall, under it at \{f.1}, words \{f.2} wide; \{rest.0}, \{rest.1} and \{rest.2} with nothing on its way")
+    }
+  }
+}
+
+///|
+fn cat_none(faults : Array[String]) -> Unit {
+  if !faults.is_empty() { panic("\{faults.length()} faults, the first: \{faults[0]}; the last: \{faults[faults.length() - 1]}") }
+}
+
+///|
+/// A page some of which come along their row, and the words of it looked at.
+struct CatScene {
+  page : CatPage
+  comes : Array[Node]
+  words : Node
+}
+
+///|
+/// Makes a page of words that come, 120 wide, in `held` boxes that come with them, set as `look` sets the words, the
+/// outermost box and the page.
+fn cat_alone(held : Int, look : (Node, Node, CatPage) -> Unit) -> () -> CatScene {
+  fn() {
+    let all : Array[Node] = []
+    let words = cat_sinks(all, 120.0)
+    let item = cat_held(words, held, all)
+    let page = cat_page([item], all)
+    look(words, item, page)
+    CatScene::{ page, comes: [item], words }
+  }
+}
+
+///|
+/// Makes a page of words that come, 120 wide, in what `make` puts them in, beside words `whole` wide.
+fn cat_beside(whole : Double, make : (Array[Node], Node) -> Node) -> () -> CatScene {
+  fn() {
+    let all : Array[Node] = []
+    let words = cat_sinks(all, 120.0)
+    let item = make(all, words)
+    CatScene::{ page: cat_page([item, cat_sinks(all, whole)], all), comes: [words], words }
+  }
+}
+
+///|
+/// What words come along a row among: what it is, how wide its page is each time, and what makes it anew.
+fn cat_scenes() -> Array[(String, Array[Double], () -> CatScene)] {
+  let narrow = [100.0, 130.0, 160.0]
+  let plain = fn(_w : Node, _i : Node, _p : CatPage) { }
+  [
+    ("alone", narrow, cat_alone(0, plain)),
+    ("in a box", narrow, cat_alone(1, plain)),
+    ("in two boxes", narrow, cat_alone(2, plain)),
+    ("in a row as tall as it is said to be", narrow, cat_alone(1, fn(_, _, page) { page.row.style.set_height(Dim::Pt(16.0)) })),
+    ("in a row its column does not stretch", narrow, cat_alone(1, fn(_, _, page) { page.col.style.set_align_items(Align::FlexStart) })),
+    ("in columns that do not stretch them", narrow, cat_alone(1, fn(_, item, _) { item.style.set_align_items(Align::FlexStart) })),
+    ("never giving way but as a last resort", narrow, cat_alone(1, fn(words, item, _) {
+      words.style.shrink = 0.0
+      words.style.set_soft_min(20.0)
+      item.style.shrink = 0.0
+      item.style.set_soft_min(-1.0)
+    })),
+    ("as wide as they are said to be", [130.0, 300.0], cat_alone(1, fn(_, item, _) { item.style.set_width(Dim::Pt(120.0)) })),
+    ("in a page laid over the rest", [300.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      CatScene::{ page: cat_page([words], all, over=true), comes: [words], words }
+    }),
+    // (in a narrow box, laid over what is around that)
+    ("in a page laid over more than what holds it", [300.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let page = cat_page([words], all)
+      page.col.style.set_position(PositionType::Absolute)
+      page.col.style.set_inset_left(Dim::Pt(0.0))
+      page.col.style.set_inset_right(Dim::Pt(0.0))
+      page.col.style.set_inset_top(Dim::Pt(0.0))
+      let holds = cat_box(all, false, [page.col])
+      holds.style.set_position(PositionType::Static)
+      holds.style.set_width(Dim::Pt(100.0))
+      let root = cat_box(all, false, [holds])
+      CatScene::{ page: CatPage::{ root, col: page.col, row: page.row, under: page.under, all, on: [] }, comes: [words], words }
+    }),
+    ("beside a box that is gone while it holds nothing", [130.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let empty = cat_box(all, true, [])
+      empty.set_style_gone_empty(true)
+      CatScene::{ page: cat_page([words, empty], all), comes: [words], words }
+    }),
+    ("beside words", narrow, cat_beside(90.0, fn(_, words) { words })),
+    ("never narrower than they are, beside words", [200.0], cat_beside(90.0, fn(_, words) {
+      words.style.set_min_held(true)
+      words
+    })),
+    ("in a box never narrower than it holds, beside words", [200.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, false, [words])
+      box.style.set_min_held(true)
+      box
+    })),
+    ("in a row of its own", narrow, cat_beside(0.0, fn(all, words) { cat_box(all, true, [cat_fixed(all, 6.0, 6.0), words]) })),
+    ("in a row of its own that does not give way", narrow, cat_beside(0.0, fn(all, words) {
+      words.style.shrink = 0.0
+      cat_box(all, true, [cat_fixed(all, 6.0, 6.0), words], sinks=false)
+    })),
+    ("in a column of two lines, beside words", [276.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, false, [words, cat_fixed(all, 60.0, 16.0)], sinks=false)
+      box.style.set_wrap(FlexWrap::Wrap)
+      box.style.set_height(Dim::Pt(16.0))
+      box
+    })),
+    ("in a row that wraps, beside words", [276.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, true, [words, cat_fixed(all, 60.0, 16.0)], sinks=false)
+      box.style.set_wrap(FlexWrap::Wrap)
+      box
+    })),
+    // (as wide as its most then, the words beside it on more lines for it)
+    ("in a row that wraps, on two lines, beside words", [230.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, true, [words, cat_fixed(all, 60.0, 16.0)], sinks=false)
+      box.style.set_wrap(FlexWrap::Wrap)
+      box.style.set_max_width(Dim::Pt(150.0))
+      box
+    })),
+    ("in a row that wraps, on two lines, narrowed by the words beside it", [200.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, true, [words, cat_fixed(all, 100.0, 16.0)])
+      box.style.set_wrap(FlexWrap::Wrap)
+      box
+    })),
+    ("in a row that wraps, under what is wider than it", [100.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let page = cat_page([cat_box(all, false, [cat_fixed(all, 300.0, 10.0), words])], all)
+      page.row.style.set_wrap(FlexWrap::Wrap)
+      CatScene::{ page, comes: [words], words }
+    }),
+    ("in a row that wraps, giving way as a last resort there", [100.0], cat_beside(0.0, fn(all, words) {
+      words.style.shrink = 0.0
+      words.style.set_soft_min(20.0)
+      let box = cat_box(all, true, [words], sinks=false)
+      box.style.set_wrap(FlexWrap::Wrap)
+      box
+    })),
+    ("in a box as tall as it is said to be, in a column", narrow, cat_beside(0.0, fn(all, words) {
+      let box = cat_box(all, true, [words])
+      box.style.set_height(Dim::Pt(40.0))
+      cat_box(all, false, [box])
+    })),
+    ("in a box as tall as it is said to be, in a column that does not stretch it", narrow, cat_beside(0.0, fn(all, words) {
+      let box = cat_box(all, true, [words])
+      box.style.set_height(Dim::Pt(40.0))
+      let column = cat_box(all, false, [box])
+      column.style.set_align_items(Align::FlexStart)
+      column
+    })),
+    ("no wider than their most, under what is wider", [300.0], cat_beside(0.0, fn(all, words) {
+      words.style.set_max_width(Dim::Pt(50.0))
+      cat_box(all, false, [cat_fixed(all, 100.0, 10.0), words])
+    })),
+    ("in a row with a least of its own, shared out evenly", [400.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 200.0)
+      let cells = [cat_box(all, false, [words]), cat_sinks(all, 20.0)]
+      for cell in cells {
+        cell.style.grow = 1.0
+        cell.style.set_basis(Dim::Pt(0.0))
+      }
+      let page = cat_page(cells, all)
+      page.col.style.set_align_items(Align::FlexStart)
+      page.row.style.set_min_width(Dim::Pt(330.0))
+      CatScene::{ page, comes: [words], words }
+    }),
+    ("asking for nothing, never narrower than they are, beside words", [200.0, 300.0], cat_beside(90.0, fn(_, words) {
+      words.style.set_basis(Dim::Pt(0.0))
+      words.style.set_min_held(true)
+      words
+    })),
+    ("asking for 80, never narrower than they are, beside words", [200.0, 300.0], cat_beside(90.0, fn(_, words) {
+      words.style.set_basis(Dim::Pt(80.0))
+      words.style.set_min_held(true)
+      words
+    })),
+    ("no wider than their most, beside words", [200.0, 300.0], cat_beside(90.0, fn(_, words) {
+      words.style.set_max_width(Dim::Pt(50.0))
+      words
+    })),
+    ("with room about them and no gap before them, beside words", [200.0, 300.0], cat_beside(90.0, fn(_, words) {
+      words.style.set_margin_left(Dim::Pt(6.0))
+      words.style.set_margin_right(Dim::Pt(8.0))
+      words.style.set_no_gap_before(true)
+      words
+    })),
+    ("in a box padded by a share of the row, beside words", [200.0], cat_beside(90.0, fn(all, words) {
+      let box = cat_box(all, false, [words])
+      box.style.set_padding_left(Dim::Pct(10.0))
+      box
+    })),
+    ("in a column that does not stretch them, beside words", [200.0], cat_beside(90.0, fn(all, words) {
+      let column = cat_box(all, false, [words])
+      column.style.set_align_items(Align::FlexStart)
+      column
+    })),
+    ("in a row, with room about them, beside words that come too", [200.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      words.style.set_margin_left(Dim::Pt(6.0))
+      words.style.set_margin_right(Dim::Pt(8.0))
+      words.style.shrink = 0.0
+      let beside = cat_sinks(all, 100.0)
+      let page = cat_page([cat_box(all, true, [cat_fixed(all, 10.0, 16.0), words]), beside], all)
+      CatScene::{ page, comes: [words, beside], words }
+    }),
+    ("in a row over other words, beside words that come too", [200.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 40.0)
+      let column = cat_box(all, false, [cat_box(all, true, [cat_fixed(all, 16.0, 16.0), words]), cat_sinks(all, 110.0)])
+      let beside = cat_sinks(all, 100.0)
+      CatScene::{ page: cat_page([column, beside], all), comes: [words, beside], words }
+    }),
+    ("in a row that wraps, giving way before they do", [200.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let page = cat_page([cat_fixed(all, 60.0, 16.0), words], all)
+      page.row.style.set_wrap(FlexWrap::Wrap)
+      page.row.style.set_wrap_least(true)
+      CatScene::{ page, comes: [words], words }
+    }),
+    ("in a row that wraps, their least more than it has", [100.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 105.0)
+      words.style.set_min_width(Dim::Pt(110.0))
+      let page = cat_page([words], all)
+      page.row.style.set_wrap(FlexWrap::Wrap)
+      CatScene::{ page, comes: [words], words }
+    }),
+    ("in a row that wraps, the room about them more than it has", [100.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      words.style.set_margin_left(Dim::Pt(60.0))
+      words.style.set_margin_right(Dim::Pt(60.0))
+      let page = cat_page([words], all)
+      page.row.style.set_wrap(FlexWrap::Wrap)
+      CatScene::{ page, comes: [words], words }
+    }),
+    ("two at once", narrow, fn() {
+      let all : Array[Node] = []
+      let items = [cat_sinks(all, 120.0), cat_sinks(all, 90.0)]
+      CatScene::{ page: cat_page(items, all), comes: items, words: items[0] }
+    }),
+    ("two at once, each with a least of its own", [200.0], fn() {
+      let all : Array[Node] = []
+      let items = [cat_sinks(all, 120.0), cat_sinks(all, 90.0)]
+      items[0].style.set_min_width(Dim::Pt(100.0))
+      items[1].style.set_min_width(Dim::Pt(30.0))
+      CatScene::{ page: cat_page(items, all), comes: items, words: items[0] }
+    }),
+    ("in a box that comes too", [130.0, 300.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let box = cat_box(all, true, [words])
+      CatScene::{ page: cat_page([box], all), comes: [box, words], words }
+    }),
+    ("in a box that comes too, in a column that does not stretch it", [130.0, 300.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let box = cat_box(all, true, [words])
+      let column = cat_box(all, false, [box])
+      column.style.set_align_items(Align::FlexStart)
+      CatScene::{ page: cat_page([column], all), comes: [box, words], words }
+    }),
+    ("beside words in a row of a row that wraps", [300.0], fn() {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let page = cat_page([cat_box(all, true, [words, cat_sinks(all, 90.0)])], all)
+      page.row.style.set_wrap(FlexWrap::Wrap)
+      CatScene::{ page, comes: [words], words }
+    }),
+  ]
+}
+
+test "come_across: words that come along a row are laid out on every frame as they are once they are there, the row as tall as that, whatever holds them and is beside them; and their way ends as wide as they are there" {
+  let faults : Array[String] = []
+  for scene in cat_scenes() {
+    let (name, wides, make) = scene
+    for wide in wides {
+      for reuse in [false, true] {
+        let still = make()
+        let rest = still.page.laid(wide, still.words, reuse)
+        // (from nothing, or in the place of words 40 wide)
+        for from in [0.0, 40.0] {
+          let on = make()
+          let before = make()
+          cat_says(before.words, from)
+          if from <= 0.0 { for n in before.comes { n.set_style_display(Display::DisplayNone) } }
+          before.page.laid(wide, before.words, reuse) |> ignore
+          // (each on its way since before the one that holds it, or is before it)
+          for back in 1..<(on.comes.length() + 1) {
+            let i = on.comes.length() - back
+            car_sets_out(on.page.on, on.comes[i], if from > 0.0 { before.comes[i].width } else { 0.0 }, 1.0, ahead=60.0 * i.to_double(), was=before.comes[i])
+          }
+          let said = on.page.way(wide, on.comes, on.words, reuse)
+          let label = "\{name}, \{wide} wide from \{from}, reuse \{reuse}"
+          cat_unsettled(said, rest, label, faults)
+          let ends = collections::arr_fold(on.comes, 0.0, fn(last, n) { fmax(last, or_else(n.style.come_style().come_ends, 0.0)) })
+          for n in on.comes { n.style.come_mut().come_now = ends - 0.01 }
+          on.page.laid(wide, on.words, reuse) |> ignore
+          for i, n in on.comes {
+            let there = still.comes[i].width
+            if (n.width - there).abs() > 0.1 { faults.push("\{label}: one that comes \{n.width} wide as its way ends, \{there} once there") }
+          }
+        }
+      }
+    }
+  }
+  cat_none(faults)
+}
+
+test "come_across: words on their way along a row leave it a line tall on every frame, whatever holds them" {
+  let faults : Array[String] = []
+  for held in 0..<4 {
+    for ends in [(40.0, 1.0), (0.0, 1.0), (200.0, 1.0), (120.0, 0.0)] {
+      let (from, to) = ends
+      let end = 120.0 * to
+      let words = cat_words(120.0)
+      let all = [words]
+      let item = cat_held(words, held, all)
+      let page = cat_page([item], all)
+      page.laid(300.0, words, false) |> ignore
+      car_sets_out(page.on, item, from, to)
+      let mut between = 0
+      for i in 0..<40 {
+        item.style.come_mut().come_now = 20.0 * i.to_double()
+        let now = page.laid(300.0, words, false)
+        if (item.width - from).abs() > 0.5 && (item.width - end).abs() > 0.5 {
+          between = between + 1
+          if now.0 != 16.0 || now.1 != 16.0 || now.2 < 120.0 {
+            faults.push("\{held} boxes, \{from} to \{end}, frame \{i}: \{item.width} wide, its words \{now.2}, the row \{now.0} tall, under it at \{now.1}")
+          }
+        }
+      }
+      if between <= 3 || item.width != end {
+        faults.push("\{held} boxes, \{from} to \{end}: \{between} frames on its way, \{item.width} wide at its end")
+      }
+    }
+  }
+  cat_none(faults)
+}
+
+test "come_across: words going along a row they had not all the room in keep the lines they had till they are gone" {
+  let faults : Array[String] = []
+  for reuse in [false, true] {
+    for held in 0..<3 {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let item = cat_held(words, held, all)
+      let page = cat_page([item], all)
+      let was = page.laid(130.0, words, reuse)
+      if was.0 != 32.0 || was.2 != 82.0 { faults.push("\{held} boxes: \{was.2} wide on \{was.0} to begin with") }
+      car_sets_out(page.on, item, item.width, 0.0)
+      let mut between = 0
+      for i in 0..<40 {
+        item.style.come_mut().come_now = 20.0 * i.to_double()
+        let now = page.laid(130.0, words, reuse)
+        // (at nothing, the views take it out)
+        if item.width <= 0.0 { continue }
+        between = between + 1
+        if now.0 != was.0 || (now.2 - was.2).abs() > 0.001 {
+          faults.push("\{held} boxes, reuse \{reuse}, frame \{i}: \{item.width} wide, its words \{now.2}, the row \{now.0} tall")
+        }
+      }
+      if between <= 3 || item.width != 0.0 { faults.push("\{held} boxes: \{between} frames on its way, \{item.width} wide at its end") }
+    }
+  }
+  cat_none(faults)
+}
+
+test "come_across: words beside others that go are on the lines they are left with as those are gone" {
+  let all : Array[Node] = []
+  let goes = cat_words(40.0)
+  all.push(goes)
+  let words = cat_sinks(all, 120.0)
+  let page = cat_page([goes, words], all)
+  let was = page.laid(180.0, words, false)
+  car_sets_out(page.on, goes, 40.0, 0.0)
+  let way = page.way(180.0, [goes], words, false)
+  let end = way[39]
+  if (was.0, was.2) != (32.0, 84.0) || way[0].0 != 32.0 || (end.0, end.2) != (16.0, 120.0) {
+    panic("\{was.2} wide on \{was.0}, \{way[0].0} tall as the others set out, \{end.2} wide on \{end.0} as they are gone")
+  }
+}
+
+test "come_across: words in the place of others in a row that wraps leave the words beside it on the line they are on then" {
+  let all : Array[Node] = []
+  let goes = cat_words(40.0)
+  all.push(goes)
+  let words = cat_sinks(all, 120.0)
+  let box = cat_box(all, true, [goes, words], sinks=false)
+  box.style.set_wrap(FlexWrap::Wrap)
+  let page = cat_page([box, cat_sinks(all, 90.0)], all)
+  page.laid(266.0, goes, false) |> ignore
+  car_sets_out(page.on, goes, 40.0, 0.0)
+  car_sets_out(page.on, words, 0.0, 1.0)
+  for f in page.way(266.0, [goes, words], words, false) {
+    if (f.0, f.2) != (16.0, 120.0) { panic("the row \{f.0} tall, the words \{f.2} wide; 16 and 120 once there") }
+  }
+}
+
+test "come_across: in a row that wraps, words on their way are laid out as wide as they ask, or as the row is where that is less" {
+  for wides in [(140.0, 120.0, 16.0), (100.0, 100.0, 32.0)] {
+    let (wide, laid, tall) = wides
+    let all : Array[Node] = []
+    let words = cat_sinks(all, 120.0)
+    let page = cat_page([words], all)
+    page.row.style.set_wrap(FlexWrap::Wrap)
+    car_sets_out(page.on, words, 40.0, 1.0)
+    for f in page.way(wide, [words], words, false) {
+      if f.2 != laid || words.height != tall { panic("in \{wide}, laid out \{f.2} wide, \{words.height} tall; \{laid} and \{tall} once there") }
+    }
+  }
+}
+
+///|
+/// A page of words in a box with a mark under them, beside other words, after a mark `tall` tall.
+struct CatLine {
+  page : CatPage
+  box : Node
+  words : Node
+  mark : Node
+  beside : Node
+}
+
+///|
+fn cat_line(tall : Double) -> CatLine {
+  let all : Array[Node] = []
+  let words = cat_sinks(all, 120.0)
+  let mark = cat_fixed(all, 10.0, 10.0)
+  let box = cat_box(all, false, [words, mark])
+  let beside = cat_sinks(all, 90.0)
+  let page = cat_page([box, beside], all)
+  page.row.kid_at(0).style.set_height(Dim::Pt(tall))
+  CatLine::{ page, box, words, mark, beside }
+}
+
+///|
+/// Where what is looked at of the line is, laid out `wide` wide again, what holds `changed` told so and no other.
+fn CatLine::laid(self : CatLine, wide : Double, changed : Array[Node]) -> Array[Double] {
+  if !changed.is_empty() {
+    for n in collections::arr_concat(changed, [self.page.row, self.page.col]) { n.set_dirty(true) }
+  }
+  compute(self.page.root, width=wide, round=false, reuse=true, ways=car_ways(self.page.root, self.page.on))
+  [self.page.row.height, self.page.under.top, cat_laid(self.words), self.mark.top]
+}
+
+test "come_across: what changes about words on their way, or once they are there, leaves them and what is beside them as in a page with nothing on its way" {
+  let faults : Array[String] = []
+  // (what it is, how tall the mark before them is, how wide the page is from then on, what is done to it: what changed,
+  // from the inside out)
+  let changes : Array[(String, Double, Double, (CatLine) -> Array[Node])] = [
+    ("the page wider, nothing in it told so", 16.0, 230.0, fn(_) { [] }),
+    ("their box as wide as it is said to be", 16.0, 200.0, fn(l) {
+      l.box.style.set_width(Dim::Pt(60.0))
+      l.box.style.shrink = 0.0
+      [l.box]
+    }),
+    ("their box as wide as it is said to be, in a row that wraps", 16.0, 200.0, fn(l) {
+      l.page.row.style.set_wrap(FlexWrap::Wrap)
+      l.box.style.set_width(Dim::Pt(50.0))
+      l.box.style.shrink = 0.0
+      [l.box]
+    }),
+    ("all there, then fewer", 16.0, 200.0, fn(l) {
+      l.words.style.come_mut().come_now = undef
+      cat_says(l.words, 40.0)
+      [l.words, l.box]
+    }),
+    // (nothing of theirs told so, and they and their row as big as they were)
+    ("more words beside them, on their way too, by a mark taller than all of them", 100.0, 200.0, fn(l) {
+      cat_says(l.beside, 400.0)
+      [l.beside]
+    }),
+  ]
+  for change in changes {
+    let (name, tall, wide, changes_it) = change
+    let line = cat_line(tall)
+    car_sets_out(line.page.on, line.words, 0.0, 1.0)
+    line.words.style.come_mut().come_now = 60.0
+    car_sets_out(line.page.on, line.beside, 0.0, 1.0)
+    line.beside.style.come_mut().come_now = 0.0
+    line.laid(200.0, line.page.all) |> ignore
+    let said = line.laid(wide, changes_it(line))
+    let still = cat_line(tall)
+    changes_it(still) |> ignore
+    let rest = still.laid(wide, still.page.all)
+    for i, what in ["how tall the row is", "where what is under it is", "how wide the words are laid out", "where the mark under them is"] {
+      if (said[i] - rest[i]).abs() > 0.001 { faults.push("\{name}, \{what}: \{said[i]}; \{rest[i]} with nothing on its way") }
+    }
+  }
+  cat_none(faults)
+}
+
+test "come_across: words that narrow as others come beside them are on the lines they come to from the first frame, or as wide as their item where those are the same" {
+  for scene in [(200.0, 32.0), (320.0, 16.0)] {
+    let (wide, tall) = scene
+    let all : Array[Node] = []
+    let words = cat_sinks(all, 120.0)
+    let comes = cat_sinks(all, 100.0)
+    let page = cat_page([words, comes], all)
+    car_sets_out(page.on, words, 150.0, 1.0)
+    car_sets_out(page.on, comes, 0.0, 1.0)
+    let mut narrowed = 0
+    for i in 0..<40 {
+      for n in [words, comes] { n.style.come_mut().come_now = 20.0 * i.to_double() }
+      let now = page.laid(wide, words, false)
+      if words.height != tall || now.0 != tall || tall == 16.0 && now.2 != words.width {
+        panic("\{wide} wide, frame \{i}: the words \{words.height} tall, laid out \{now.2} wide in \{words.width}, the row \{now.0} tall; \{tall} once there")
+      }
+      if words.width > 121.0 { narrowed += 1 }
+    }
+    if narrowed < 3 { panic("\{wide} wide: \{narrowed} frames wider than they come to") }
+  }
+}
+
+test "come_across: the box of words on their way, told how wide it is midway, is as one that was told so from the start" {
+  for over in [false, true] {
+    for reuse in [false, true] {
+      let all : Array[Node] = []
+      let words = cat_sinks(all, 120.0)
+      let box = cat_box(all, false, [cat_box(all, true, [words])])
+      if over { box.style.set_position(PositionType::Absolute) }
+      let root = cat_box(all, false, [box])
+      root.style.set_align_items(Align::FlexStart)
+      let on : Array[WayAcross] = []
+      car_sets_out(on, words, 0.0, 1.0)
+      for t in [40.0, 60.0, 5000.0] {
+        words.style.come_mut().come_now = t
+        if t > 40.0 { box.style.set_width(Dim::Pt(60.0)) }
+        for n in all { n.set_dirty(true) }
+        compute(root, width=300.0, height=100.0, round=false, reuse=reuse, ways=car_ways(root, on))
+        let now = (box.height, words.height, cat_laid(words))
+        if now != (if t > 40.0 { (32.0, 32.0, 60.0) } else { (16.0, 16.0, 120.0) }) {
+          panic("over the rest \{over}, reuse \{reuse}, at \{t}: the box \{now.0} tall, its words \{now.1} tall and \{now.2} wide")
+        }
+      }
+    }
+  }
+}
+
+test "come_across: words that come in an item that goes, its padding a part of its row, are as wide as they lie in it as it stands" {
+  let all : Array[Node] = []
+  let words = cat_sinks(all, 500.0)
+  let item = cat_box(all, true, [cat_fixed(all, 20.0, 16.0), words])
+  item.style.set_padding_left(Dim::Pct(20.0))
+  let page = cat_page([item], all)
+  let there = page.laid(300.0, words, false).2
+  car_sets_out(page.on, item, item.width, 0.0)
+  car_sets_out(page.on, words, 0.0, 1.0)
+  for reuse in [false, true] {
+    let now = page.laid(300.0, words, reuse).2
+    if now != there || now != item.style.come_whole() - 60.0 - 20.0 { panic("reuse \{reuse}: \{now} wide, \{there} as it stands") }
+  }
+}
+
+test "come_across: words that come in a row that scrolls, which asks what it holds in no room, are as wide as they lie there" {
+  let all : Array[Node] = []
+  let words = cat_sinks(all, 120.0)
+  let page = cat_page([words], all)
+  page.row.style.set_overflow(Overflow::Scroll)
+  let there = page.laid(100.0, words, false)
+  car_sets_out(page.on, words, 0.0, 1.0)
+  for reuse in [false, true] {
+    let now = page.laid(100.0, words, reuse)
+    if now != there { panic("reuse \{reuse}: \{now.2} wide in a row \{now.0} tall, \{there.2} and \{there.0} there") }
+  }
+}
+
+test "come_across: words that come in rows within rows cost each frame a few layouts at rest, however deep, and nothing once there" {
+  let faults : Array[String] = []
+  for deep in [4, 8, 12, 16, 20] {
+    let all : Array[Node] = []
+    let words = cat_sinks(all, 120.0)
+    let path = [words]
+    for _ in 0..<deep { path.push(cat_box(all, true, [path[path.length() - 1], cat_fixed(all, 8.0, 10.0)])) }
+    let page = cat_page([path[deep], cat_sinks(all, 90.0)], all)
+    path.push(page.row)
+    path.push(page.col)
+    // (how many sizes were worked out and how many words measured, laid out again, the words changed)
+    let cost = fn(ways : Option[WaysAcross]) -> (Int, Int) {
+      for n in path { n.set_dirty(true) }
+      let (sizes, leaves) = (counters[0], counters[2])
+      compute(page.root, width=340.0, round=false, reuse=true, ways?=ways)
+      (counters[0] - sizes, counters[2] - leaves)
+    }
+    cost(Option::None) |> ignore
+    let rest = cost(Option::None)
+    car_sets_out(page.on, words, 0.0, 1.0)
+    for i in 0..<20 {
+      words.style.come_mut().come_now = 20.0 * i.to_double()
+      let now = cost(Some(car_ways(page.root, page.on)))
+      // (at rest in the room each row has and in the most of it, on its way in both, and laid out)
+      if now.0 > 3 * rest.0 || now.1 > 5 * rest.1 { faults.push("\{deep} rows, frame \{i}: \{now.0} sizes, \{now.1} words measured; \{rest.0} and \{rest.1} at rest") }
+    }
+    words.style.come_mut().come_now = undef
+    cost(Option::None) |> ignore
+    let after = cost(Option::None)
+    // (words once on a way have a style of their own: a size or two more for that)
+    if after.0 > rest.0 + 2 || after.1 != rest.1 { faults.push("\{deep} rows, once there: \{after.0} sizes, \{after.1} words measured; \{rest.0} and \{rest.1} before") }
+  }
+  cat_none(faults)
+}
