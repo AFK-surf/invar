@@ -15,6 +15,7 @@
 #include <signal.h>
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/xattr.h>
@@ -190,6 +191,119 @@ static void mac_open_case(const char *root, const char *name, const char *source
   }
   check(pid < 0 && end == want_end, "open case: how the app ended is told");
   up_mac_ls_unregister(app);
+}
+
+static void mac_set_mtime_sec(const char *path, time_t sec) {
+  struct timespec ts[2] = {{sec, 0}, {sec, 0}};
+  check(utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW) == 0, "set mtime on test path");
+}
+
+static void mac_build_receipt_bundle(const char *bundle_path, const char *root, const char *tag, const char *receipt_path) {
+  char cmd[4096], src[1100], plist[1100], code[1024], text[1024];
+  snprintf(cmd, sizeof cmd, "mkdir -p '%s/Contents/MacOS'", bundle_path);
+  check(system(cmd) == 0, "swap-mtime: mkdir bundle");
+  snprintf(src, sizeof src, "%s/swap_mtime_%s.c", root, tag);
+  snprintf(code, sizeof code,
+           "#include <stdio.h>\n"
+           "int main(void) {\n"
+           "  FILE *f = fopen(\"%s\", \"w\");\n"
+           "  if (f) { fputs(\"%s\", f); fclose(f); }\n"
+           "  return 0;\n"
+           "}\n",
+           receipt_path, tag);
+  check(up_write_file_atomic(src, code, (int64_t)strlen(code), 0) == 0, "swap-mtime: write source");
+  snprintf(plist, sizeof plist, "%s/Contents/Info.plist", bundle_path);
+  snprintf(text, sizeof text,
+           "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+           "<key>CFBundleIdentifier</key><string>dev.invar.opencase.swapmtime</string>"
+           "<key>CFBundleVersion</key><string>%s</string>"
+           "<key>CFBundleExecutable</key><string>x</string>"
+           "<key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n",
+           tag);
+  check(up_write_file_atomic(plist, text, (int64_t)strlen(text), 0) == 0, "swap-mtime: write plist");
+  snprintf(cmd, sizeof cmd, "cc '%s' -o '%s/Contents/MacOS/x' && codesign -f -s - '%s' 2>/dev/null",
+           src, bundle_path, bundle_path);
+  check(system(cmd) == 0, "swap-mtime: build and sign bundle");
+}
+
+static void mac_launch_and_check_receipt(const char *app, const char *receipt_path, const char *want_tag) {
+  (void)unlink(receipt_path);
+  char err[256] = "";
+  int64_t end = -2;
+  int64_t pid = up_mac_open_app(app, "", 0, "", NULL, 15000, &end, err, sizeof err);
+  if (pid > 0) (void)up_wait_pid_gone(pid, 5000);
+  if (end > 0) end &= ~(int64_t)0x80;
+  int64_t rlen = 0;
+  char *got = NULL;
+  for (int i = 0; i < 40; i++) {
+    got = up_read_file(receipt_path, &rlen);
+    if (got && rlen > 0) break;
+    up_free(got);
+    got = NULL;
+    up_sleep_ms(25);
+  }
+  int ok = (end != 9) && got != NULL && strcmp(got, want_tag) == 0;
+  if (!ok) {
+    fprintf(stderr, "swap-mtime launch want=%s got=%s pid=%lld end=%lld err=%s\n",
+            want_tag, got ? got : "<none>", (long long)pid, (long long)end, err);
+  }
+  up_free(got);
+  check(ok, "swap-mtime: replaced app launches cleanly without Launch Constraint Violation");
+}
+
+// Reproduces LaunchServices stale AppRecord / Launch Constraint Violation when consecutive builds share
+// an identical deterministic archive timestamp (DOS epoch 1980-01-01 = 315561600) or swap within the same second.
+static void mac_swap_same_mtime_case(const char *root) {
+  const time_t dos_epoch = 315561600;
+  char target[1024], staged[1024], receipt[1024], non_app[1024], err[256] = "";
+  snprintf(target, sizeof target, "%s/SwapMtime.app", root);
+  snprintf(staged, sizeof staged, "%s/next.bundle", root);
+  snprintf(receipt, sizeof receipt, "%s/swap_mtime.receipt", root);
+  snprintf(non_app, sizeof non_app, "%s/plain.bundle", root);
+
+  mac_build_receipt_bundle(target, root, "100", receipt);
+  mac_build_receipt_bundle(staged, root, "101", receipt);
+  mac_set_mtime_sec(target, dos_epoch);
+  mac_set_mtime_sec(staged, dos_epoch);
+
+  // 1. Launch build 100 so LaunchServices caches SwapMtime.app with mtime=1980-01-01.
+  mac_launch_and_check_receipt(target, receipt, "100");
+
+  // 2. Forward swap build 101 into target: target mtime must advance while displaced `next.bundle` stays untouched.
+  check_err(up_atomic_swap(target, staged, err, sizeof err) == 0, "swap-mtime: forward atomic_swap", err);
+  struct stat st_t, st_s;
+  check(lstat(target, &st_t) == 0 && st_t.st_mtime != dos_epoch,
+        "swap-mtime: target mtime advanced past 1980 epoch");
+  check(lstat(staged, &st_s) == 0 && st_s.st_mtime == dos_epoch,
+        "swap-mtime: displaced staged bundle mtime left untouched");
+  time_t mtime_after_forward = st_t.st_mtime;
+  mac_launch_and_check_receipt(target, receipt, "101");
+
+  // 3. Immediate same-second rollback back to build 100: target mtime must change strictly again.
+  err[0] = '\0';
+  check_err(up_atomic_swap(target, staged, err, sizeof err) == 0, "swap-mtime: rollback atomic_swap", err);
+  check(lstat(target, &st_t) == 0 && st_t.st_mtime != mtime_after_forward &&
+            st_t.st_mtime != dos_epoch,
+        "swap-mtime: rollback advances target mtime strictly past forward swap");
+  mac_launch_and_check_receipt(target, receipt, "100");
+
+  // 4. Missing-target rename restore + explicit up_mac_refresh_bundle.
+  check(up_rm_rf(target) == 0, "swap-mtime: remove target to simulate missing-target recovery");
+  mac_set_mtime_sec(staged, dos_epoch);
+  check(up_rename(staged, target) == 0, "swap-mtime: rename staged into missing target");
+  check(up_mac_refresh_bundle(target) == 1, "swap-mtime: up_mac_refresh_bundle refreshes restored .app");
+  check(lstat(target, &st_t) == 0 && st_t.st_mtime != dos_epoch,
+        "swap-mtime: restored target mtime advanced past 1980 epoch");
+  mac_launch_and_check_receipt(target, receipt, "101");
+
+  // 5. Non-.app directory is never touched or registered.
+  check(up_mkdir_p(non_app) == 0, "swap-mtime: mkdir non-app dir");
+  mac_set_mtime_sec(non_app, dos_epoch);
+  check(up_mac_refresh_bundle(non_app) == 0, "swap-mtime: non-.app dir ignored by up_mac_refresh_bundle");
+  check(lstat(non_app, &st_s) == 0 && st_s.st_mtime == dos_epoch,
+        "swap-mtime: non-.app dir mtime unchanged");
+
+  up_mac_ls_unregister(target);
 }
 
 // LaunchServices as `up_mac_open_app` meets it, played: it lists one process of the app until it was asked for that
@@ -1149,6 +1263,7 @@ int main(int argc, char **argv) {
   mac_open_case(root, "Abort", "#include <stdlib.h>\nint main(void){abort();}", 0, 6);
   mac_open_case(root, "Exit", "int main(void){return 3;}", 0, 3 << 8);
   mac_open_case(root, "Unsigned", "int main(void){return 0;}\nconst char mark[] = \"open-case-mark\";", 1, 9);
+  mac_swap_same_mtime_case(root);
 #endif
 
   check(up_rm_rf(root) == 0, "cleanup root");

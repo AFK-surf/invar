@@ -253,6 +253,12 @@ int32_t up_mac_bundle_running_count(const char *app_path);
 // exited 0, 0 otherwise (always 0 on non-macOS).
 int32_t up_mac_ls_unregister(const char *path);
 
+// Advance `path`'s mtime strictly past its current value and re-register it with LaunchServices
+// (`LSRegisterURL(..., true)`) when `path` is a real `.app` bundle directory containing `Contents/Info.plist`.
+// Prevents macOS LaunchServices from keeping a stale AppRecord / Launch Constraint after an in-place swap or
+// restore of archives with identical timestamps. Returns 1 when refreshed, 0 otherwise (always 0 on non-macOS).
+int32_t up_mac_refresh_bundle(const char *path);
+
 // Whether process `pid` runs an image inside the bundle at `app_path`: the kernel's path of its executable only
 // (`proc_pidpath`, which follows the file a swap moved elsewhere), never the bundle URL LaunchServices recorded when it
 // started. 1 if so, 0 otherwise (always 0 on non-macOS).

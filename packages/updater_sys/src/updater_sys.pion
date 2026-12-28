@@ -121,6 +121,7 @@ extern "C" fn up_mac_pid_in_bundle(pid : Int64, app_path : Ptr) -> Int
 extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
 extern "C" fn up_mac_bundle_running_count(app_path : Ptr) -> Int
 extern "C" fn up_mac_ls_unregister(path : Ptr) -> Int
+extern "C" fn up_mac_refresh_bundle(path : Ptr) -> Int
 extern "C" fn up_mac_pid_image_in_bundle(pid : Int64, app_path : Ptr) -> Int
 extern "C" fn up_mac_bundle_supports_non_app_names(app_path : Ptr) -> Int
 
@@ -864,6 +865,15 @@ pub fn mac_pid_image_in_bundle(pid : Int64, app_path : String) -> Bool {
 /// (not macOS, no lsregister, or it failed).
 pub fn mac_ls_unregister(path : String) -> Bool {
   let r = unsafe { up_mac_ls_unregister(path.as_cstr()) }
+  let _ = path.length()
+  r != 0
+}
+
+/// Advance a macOS `.app` bundle's mtime strictly past its current value and re-register it with LaunchServices so
+/// macOS refreshes its cached AppRecord / Launch Constraint after an in-place restore. False off macOS or on non-`.app`
+/// paths.
+pub fn mac_refresh_bundle(path : String) -> Bool {
+  let r = unsafe { up_mac_refresh_bundle(path.as_cstr()) }
   let _ = path.length()
   r != 0
 }

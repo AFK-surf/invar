@@ -105,12 +105,18 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
       dispatch_semaphore_signal(updater_reopen_sem);     \
   } while (0)
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
-// (LaunchServices records dropped: counted, lsregister never run)
+// (LaunchServices records dropped / refreshed: counted, lsregister / LSRegisterURL never run)
 static NSMutableArray<NSString *> *ls_unregistered;
 #define MB_MAC_UPDATER_LS_UNREGISTER(path)                                 \
   do {                                                                     \
     if (!ls_unregistered) ls_unregistered = [NSMutableArray array];        \
     [ls_unregistered addObject:(path)];                                    \
+  } while (0)
+static NSMutableArray<NSString *> *ls_registered;
+#define MB_MAC_UPDATER_LS_REGISTER(path)                                   \
+  do {                                                                     \
+    if (!ls_registered) ls_registered = [NSMutableArray array];            \
+    [ls_registered addObject:(path)];                                      \
   } while (0)
 #define MB_MAC_UPDATER_BUNDLE_ID() @"dev.example.updater-test"
 static void test_terminate(void);
@@ -1122,23 +1128,42 @@ int main(void) {
     [fm removeItemAtPath:update_pending_apply_path() error:NULL];
 
     // 10. Standalone macOS app WITHOUT a bundled helper (`MB_MAC_UPDATER_HELPER_CONFIGURED() == NO`):
-    //     both `mb_host_update_apply` and quit-time `update_apply_at_quit` fall back to atomic in-place replace.
+    //     both `mb_host_update_apply` and quit-time `update_apply_at_quit` fall back to atomic in-place replace,
+    //     advancing the replaced `.app` bundle mtime and refreshing LaunchServices even when archives share
+    //     identical deterministic timestamps (e.g. 1980-01-01) or swap within the same second.
     fake_updater_helper_configured = NO;
     fake_updater_helper = @"";
     [updater_spawn_calls removeAllObjects];
+    [ls_registered removeAllObjects];
     reset_termination();
     updater_reopen_calls = 0;
     updater_reopen_app_path = nil;
     NSString *targetMarker = [targetPath stringByAppendingPathComponent:@"version.txt"];
-    CHECK([fm createDirectoryAtPath:targetPath withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:[targetPath stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : MB_MAC_UPDATER_BUNDLE_ID(), @"CFBundleVersion" : @"1200"}
+        writeToFile:[targetPath stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
     CHECK([@"old-1200" writeToFile:targetMarker atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     NSString *saStageDir1 = [stageRoot stringByAppendingPathComponent:@"stage-standalone-apply"];
     NSString *saApp1 = [saStageDir1 stringByAppendingPathComponent:@"New.app"];
-    CHECK([fm createDirectoryAtPath:saApp1 withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:[saApp1 stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : MB_MAC_UPDATER_BUNDLE_ID(), @"CFBundleVersion" : @"1211"}
+        writeToFile:[saApp1 stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
     CHECK([@"new-1211" writeToFile:[saApp1 stringByAppendingPathComponent:@"version.txt"]
                         atomically:YES
                           encoding:NSUTF8StringEncoding
                              error:NULL]);
+    const time_t dosEpoch = 315561600;
+    struct timespec dosTs[2] = {{dosEpoch, 0}, {dosEpoch, 0}};
+    CHECK(utimensat(AT_FDCWD, targetPath.fileSystemRepresentation, dosTs, AT_SYMLINK_NOFOLLOW) == 0);
+    CHECK(utimensat(AT_FDCWD, saApp1.fileSystemRepresentation, dosTs, AT_SYMLINK_NOFOLLOW) == 0);
     update_applying_now = NO;
     system_powering_off = NO;
     update_phase = @"ready";
@@ -1157,15 +1182,27 @@ int main(void) {
     CHECK([[NSString stringWithContentsOfFile:targetMarker encoding:NSUTF8StringEncoding error:NULL]
         isEqualToString:@"new-1211"]);
     CHECK(![fm fileExistsAtPath:saStageDir1]);
+    struct stat saSt1;
+    CHECK(lstat(targetPath.fileSystemRepresentation, &saSt1) == 0 && saSt1.st_mtimespec.tv_sec != dosEpoch);
+    CHECK(ls_registered.count == 1 && [ls_registered[0] isEqualToString:targetPath]);
 
-    // Quit-time fallback without helper replaces target in-place without writing an unconsumable `pending-apply.json`.
+    // Quit-time fallback without helper replaces target in-place without writing an unconsumable `pending-apply.json`,
+    // and strictly advances target mtime even when staged and target share the exact same second.
     NSString *saStageDir2 = [stageRoot stringByAppendingPathComponent:@"stage-standalone-quit"];
     NSString *saApp2 = [saStageDir2 stringByAppendingPathComponent:@"NewQuit.app"];
-    CHECK([fm createDirectoryAtPath:saApp2 withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:[saApp2 stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : MB_MAC_UPDATER_BUNDLE_ID(), @"CFBundleVersion" : @"1212"}
+        writeToFile:[saApp2 stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
     CHECK([@"new-1212" writeToFile:[saApp2 stringByAppendingPathComponent:@"version.txt"]
                         atomically:YES
                           encoding:NSUTF8StringEncoding
                              error:NULL]);
+    struct timespec sameTs[2] = {{saSt1.st_mtimespec.tv_sec, 0}, {saSt1.st_mtimespec.tv_sec, 0}};
+    CHECK(utimensat(AT_FDCWD, saApp2.fileSystemRepresentation, sameTs, AT_SYMLINK_NOFOLLOW) == 0);
     update_applying_now = NO;
     update_phase = @"ready";
     update_staged = [NSURL fileURLWithPath:saApp2];
@@ -1176,6 +1213,10 @@ int main(void) {
     CHECK([[NSString stringWithContentsOfFile:targetMarker encoding:NSUTF8StringEncoding error:NULL]
         isEqualToString:@"new-1212"]);
     CHECK(![fm fileExistsAtPath:saStageDir2]);
+    struct stat saSt2;
+    CHECK(lstat(targetPath.fileSystemRepresentation, &saSt2) == 0 &&
+          saSt2.st_mtimespec.tv_sec > saSt1.st_mtimespec.tv_sec);
+    CHECK(ls_registered.count == 2 && [ls_registered[1] isEqualToString:targetPath]);
 
     // 11. Explicitly configured helper missing on disk: fail closed on apply AND clear orphan `pending-apply.json` on startup.
     fake_updater_helper_configured = YES;
