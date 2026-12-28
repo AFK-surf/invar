@@ -21,8 +21,16 @@ fn csp_page(root : view::View, k : signals::Signal[Double], rows : Int) -> Unit 
       let mut i = 0
       while i < rows {
         let idx = i
+        // (rows 0..2 overlap the 100pt clip; rows 3..9 are culled yet near-clip at rest; rows 10.. lie far past the clip)
+        let label = if idx >= 10 {
+          "Far rich row \{idx}"
+        } else if idx >= 3 {
+          "Culled rich row \{idx}"
+        } else {
+          "Visible rich row \{idx}"
+        }
         panel.box(fn(row : view::View) {
-          row.width(Some(300.0)).height(Some(40.0)).words_runs([text::plain(if idx >= 10 { "Far rich row \{idx}" } else { "Near rich row \{idx}" })], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=22.0))
+          row.width(Some(300.0)).height(Some(40.0)).words_runs([text::plain(label)], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=22.0))
           |> ignore
         })
         i += 1
@@ -44,11 +52,10 @@ test "culled rich words are not shaped ahead at a passing scale's size, and are 
   }
   let asked : Array[Int] = []
   fake_ahead.v = Some(asked)
-  let culled_at = fn(size : Double) -> Int {
+  let culled_at = fn(prefix : String, size : Double) -> Int {
     let mut n = 0
     for e in shaped {
-      // (rows 10.. lie wholly below the 100pt window at either scale)
-      if e.0.contains("Far rich row") && (e.1 - size).abs() < 1.0e-6 {
+      if e.0.contains(prefix) && (e.1 - size).abs() < 1.0e-6 {
         n += 1
       }
     }
@@ -63,19 +70,21 @@ test "culled rich words are not shaped ahead at a passing scale's size, and are 
   }
   let mut transient = 0
   for e in shaped {
-    if e.0.contains("Far rich row") && (e.1 - 15.0).abs() > 1.0e-6 {
+    if (e.0.contains("Culled rich row") || e.0.contains("Far rich row")) && (e.1 - 15.0).abs() > 1.0e-6 {
       transient += 1
     }
   }
   csp_check(transient == 0, "culled rich rows must not be shaped at a passing scale's size, got \{transient} shapes")
-  // 2. at rest (1.0): culled rows shaped ahead at their own size
+  // 2. at rest (1.0): culled near-clip rows are shaped ahead at their own size; far rows are skipped by the real pass
   shaped.clear()
   k.set(1.0)
   t.frame(ms=16.0)
   t.frame(ms=16.0)
-  let warm = culled_at(15.0)
+  let warm = culled_at("Culled rich row", 15.0)
+  let far_warm = culled_at("Far rich row", 15.0)
   fake_ahead.v = Option::None
   h.shape = orig_shape
   t.dispose()
-  csp_check(warm > 0, "culled rich rows must be shaped ahead at rest at 15pt, got \{warm}")
+  csp_check(warm > 0, "culled near-clip rich rows must be shaped ahead at rest at 15pt, got \{warm}")
+  csp_check(far_warm == 0, "far rich rows past the prefetch margin must not be shaped ahead, got \{far_warm}")
 }

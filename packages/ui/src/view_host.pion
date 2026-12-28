@@ -5495,11 +5495,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // and their glyphs handed to the host to draw ahead, near the clip and at their own size only, as what is culled
       // has its words, so the frame it shows in draws them from the atlas rather than drawing them itself)
       if (p.has_words_or_runs || p.has_words_drawn) && bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
-      (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
+      !looks_ref_pass.v && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
       view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) &&
       view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) {
         if hidden_words_budget_left(frame_serial.v) {
-          view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+          let mid_x = self.words_ahead_mid_x(tree, node_at, cid, pflags, p, x, y, ux, uy, cw, ch, s, has_image, perspectiving, (st.rare_open & rm_perspectiving) != 0, fading)
+          view_words_ahead_at(tree, node_at, cid, cw, ch, ux, s, true, mid_x=mid_x)
         }
         // (the frame's share of them spent, not all of them may have been asked: come to again, last_paint.pion)
         if !hidden_words_budget_left(frame_serial.v) {
@@ -6138,8 +6139,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (left out by its list's cut: its plain words too, a few a frame, where it is drawn (its phase, which its layout
       // could only guess), so that they are drawn before the column brings them in: view_words_ahead_at)
       let list_left = list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0
-      if (p.has_runs || (list_left && p.has_words_or_runs)) && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
-        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, list_left)
+      if (p.has_runs || (list_left && p.has_words_or_runs)) && !is_hits && !shooting.v && !dry_run_glyphs.v &&
+      !looks_ref_pass.v && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
+        let mid_x = if self.set_off && tree.words_centered_at(node_at) { self.set_dx + self.set_dw * 0.5 } else { 0.0 }
+        view_words_ahead_at(tree, node_at, cid, cw, ch, ux, s, list_left, mid_x=mid_x, near=list_left || view_near_clip(x, y, cw * s, ch * s, k, s))
+        if list_left && !hidden_words_budget_left(frame_serial.v) {
+          last_paint_anew()
+        }
       }
       // only prefetch culled images within adaptive near-clip margin of the active clip. (Kept for a page wholly off the
       // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
@@ -18755,28 +18761,225 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
 }
 
 ///|
-/// The words node `cid` (at `node_at`, `cw` by `ch`, drawn at `x` at scale `s`) would draw, shaped and their glyphs
-/// handed to the host to draw ahead (words_ahead) while it is not drawn: its rich runs (not in a face of their own, not
-/// code), and with `plain` its own plain words too.
-fn view_words_ahead_at(tree : view::Tree, node_at : Int, cid : view::NodeId, cw : Double, ch : Double, x : Double, s : Double, plain : Bool) -> Unit {
+/// Read-only horizontal center offset matching the edge snap applied in `Ctx::view_paint` for centered words before
+/// `self.edges_now` has run (the `a <= 0.002` branch), without writing `self.set_*` or `edge_sets`.
+fn Ctx::words_ahead_mid_x(
+  self : Ctx,
+  tree : view::Tree,
+  node_at : Int,
+  cid : view::NodeId,
+  pflags : Int,
+  p : view::PaintNode,
+  x : Double,
+  y : Double,
+  ux : Double,
+  uy : Double,
+  cw : Double,
+  ch : Double,
+  s : Double,
+  has_image : Bool,
+  perspectiving : Array[PerspectiveAt],
+  in_persp : Bool,
+  fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)],
+) -> Double {
+  if !tree.words_centered_at(node_at) || !edges_show(p) {
+    return 0.0
+  }
+  let sc = self.scale
+  let ground_drawn = if (pflags & view::PAINT_GROUND_DRAWN) != 0 { tree.ground_drawn_of(cid) } else { view::ground_as_laid }
+  let own = (pflags & view::PAINT_GROUND_DRAWN) != 0 && !has_image
+  let gx = if own { ux + ground_drawn.dx } else { ux }
+  let gy = if own { uy + ground_drawn.dy } else { uy }
+  let gw = if own { dmax(0.0, cw + ground_drawn.dw) } else { cw }
+  let gh = if own { dmax(0.0, ch + ground_drawn.dh) } else { ch }
+  let px_x = gx * sc
+  let px_y = gy * sc
+  let px_w = gw * sc
+  let px_h = gh * sc
+  if !(px_x.floor() != px_x || px_y.floor() != px_y || px_w.floor() != px_w || px_h.floor() != px_h || (!p.draws_any && p.clips) || in_persp) {
+    return 0.0
+  }
+  let (ex, ey) = if in_persp { persp_layer_at(perspectiving, gx, gy) } else { (gx, gy) }
+  let how = edges_how(tree, cid, p, ground_drawn, gw, gh, x + (gx - ux) * s, y + (gy - uy) * s, x + (gx - ux + gw) * s, y + (gy - uy + gh) * s, fading)
+  let within = if own && ground_drawn.reshaped() && s == 1.0 {
+    self.edges_in(tree, cid, ex - gx + ux, ey - gy + uy, x, y)
+  } else {
+    None
+  }
+  let e = self.edges_at_rest(ex, ey, gw, gh, how, within?=within)
+  if e.off { (e.dx + e.dw * 0.5) * edge_part(s) } else { 0.0 }
+}
+
+///|
+/// The words node `cid` (at `node_at`, `cw` by `ch`, laid out at `ux` with centered edge-snap shift `mid_x` at scale `s`)
+/// would draw, shaped and their glyphs handed to the host to draw ahead while it is not drawn: its rich runs laid out
+/// through `view_rich` + `layout_rich` + `view_runs_cut` (matching the exact style, face, width, direction, breaks,
+/// figures, and `rich_kept` key used when painting), and with `plain` its own plain words too.
+fn view_words_ahead_at(tree : view::Tree, node_at : Int, cid : view::NodeId, cw : Double, ch : Double, ux : Double, s : Double, plain : Bool, mid_x~ : Double = 0.0, near~ : Bool = false) -> Unit {
   let c = tree.paint_content_at(node_at)
   let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
   let words_scale = tree.words_scale_of(cid)
-  for r in c.runs {
-    if r.text != "" && r.face is Option::None && !r.code && !r.mono && (!plain || hidden_words_first(r.text, c.words_look, x + tx * s, words_scale, c.words_face, false, Option::None)) {
-      words_ahead(r.text, c.words_look, x + tx * s, words_scale, width=tw * s, face=c.words_face) |> ignore
+  if !c.runs.is_empty() {
+    if !(tw > 0.0) {
+      return
     }
+    let prev_defer = text_cache.defer_glyphs
+    if prev_defer || !hostapi::glyphs_ahead_able() {
+      return
+    }
+    let mut has_text = false
+    for r in c.runs {
+      if r.text != "" {
+        has_text = true
+        break
+      }
+    }
+    if !has_text {
+      return
+    }
+    let ox = (ux + mid_x) - glyphs_carried[0] + tx * s
+    // Skip dedup for near-clip culled runs outside lists so evicted glyphs re-warm; only hidden/list-left (`plain`) spend the per-frame budget.
+    let r = view_rich(
+      c.runs,
+      c.words_look,
+      c.runs_look,
+      words_scale,
+      c.words_breaks,
+      tabular=c.words_tabular,
+      rtl=c.words_rtl,
+      face=c.words_face,
+    )
+    let key = hidden_runs_key(r, ox, tw, words_scale, c.words_center)
+    if (plain || !near) && hidden_words_asked.contains(key) {
+      return
+    }
+    if glyphs_laid.length() >= glyphs_ahead_most {
+      last_paint_anew()
+      return
+    }
+    if plain {
+      if !hidden_words_budget_left(frame_serial.v) {
+        last_paint_anew()
+        return
+      }
+      hidden_words_budget_spend(frame_serial.v)
+    }
+    text_cache.defer_glyphs = true
+    let (r, lay, _) = view_runs_cut(r, layout_rich(r, if r.wrap { tw } else { 1.0e9 }), tw)
+    text_cache.defer_glyphs = prev_defer
+    // Bypass `laid_ahead_enabled()`'s `paint_ahead_able()` filter: `paint_ahead` skips alpha-0/culled subtrees,
+    // so hidden prewarming must enqueue on Windows (`platform == 3`) directly whenever `glyphs_ahead_able()`.
+    let center = words_align_in(c.words_center, c.words_rtl, tw)
+    let sc = g().scale
+    let draw_sc = glyph_draw_scale()
+    let z = words_zoom.v
+    let zoomed = if z != 1.0 { rich_zoomed_keys(r, lay) } else { Option::None }
+    let mut sent_here = 0
+    for i in 0..<lay.keys.length() {
+      if lay.keys[i] < 0 {
+        continue
+      }
+      if sent_here >= glyphs_ahead_most {
+        break
+      }
+      if glyphs_laid.length() >= glyphs_ahead_most {
+        glyphs_laid_flush()
+      }
+      let (gk, at_zoom) = match zoomed {
+        Some(big) if big[i] >= 0 => (big[i], z)
+        _ => (lay.keys[i], 1.0)
+      }
+      let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
+      let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
+      let before = glyphs_laid.length()
+      laid_ahead_enqueue(
+        gk,
+        lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }),
+        ox + dx,
+        sc,
+        at_zoom,
+        draw_sc,
+      )
+      if glyphs_laid.length() > before {
+        sent_here += 1
+      }
+    }
+    laid_ahead_finish()
+    if !hidden_words_asked.contains(key) {
+      if hidden_words_asked.length() >= hidden_words_asked_most {
+        hidden_words_asked.clear()
+      }
+      hidden_words_asked.set(key, true)
+    }
+    return
   }
   // (its plain words as they are drawn (View::shorter's in their place), set as they are (their breaks, their figures),
   // once while they stay the same at the same phase: not again each frame it is painted unseen)
   let shown = c.words_drawn.unwrap_or(c.words)
   if plain && shown != "" && c.runs.is_empty() {
-    let ox = x + tx * s
+    let ox = (ux + mid_x) - glyphs_carried[0] + tx * s
     if hidden_words_first(shown, c.words_look, ox, words_scale, c.words_face, c.words_breaks, c.words_tabular) {
       words_ahead(shown, c.words_look, ox, words_scale, width=tw * s, kept=c.words_breaks, tabular=c.words_tabular, face=c.words_face)
       |> ignore
     }
   }
+}
+
+///|
+/// One number for rich paragraph `r` (already normalized by `view_rich`) at `ox = (ux + mid_x) - glyphs_carried[0] + tx * s`
+/// (exact fractional device-pixel origin matching `ahead_origin_same`), `tw` wide, at word scale `scale`, window DPR,
+/// zoom, and alignment `center`: what `hidden_words_asked` keeps, keeping rich runs in a distinct domain prefix from
+/// plain words. Reuses `rich_key(r)` and additionally folds `Ground` and `InlineDrawing` geometry fields checked by
+/// `rich_geom_eq`.
+fn hidden_runs_key(r : Rich, ox : Double, tw : Double, scale : Double, center : Bool) -> Int {
+  let dpr = g().scale
+  let px = ox * dpr
+  let frac0 = px - px.floor()
+  let frac = if frac0 == 0.0 || frac0 == 1.0 { 0.0 } else { frac0 }
+  let mix = fn(h : Int64, v : Int64) { h * 1099511628211L + v }
+  let mut h = mix(0x52494348L, rich_key(r))
+  for run in r.runs {
+    match run.ground {
+      Some(gr) => {
+        h = mix(h, 1L)
+        h = mix(h, gr.room.reinterpret_as_int64())
+        h = mix(h, gr.height.reinterpret_as_int64())
+        h = mix(h, gr.corner.reinterpret_as_int64())
+        h = mix(h, gr.after.reinterpret_as_int64())
+        h = mix(h, if gr.has_edge() { 1L } else { 0L })
+        h = mix(h, match gr.align {
+          text::GroundAlign::Ink => 0L
+          text::GroundAlign::LineBox => 1L
+        })
+        h = mix(h, if gr.wrap { 1L } else { 0L })
+      }
+      Option::None => h = mix(h, 0L)
+    }
+    match run.drawing {
+      Some(d) => {
+        h = mix(h, 1L)
+        h = mix(h, d.width.reinterpret_as_int64())
+        h = mix(h, d.height.reinterpret_as_int64())
+        h = mix(h, d.baseline.reinterpret_as_int64())
+        h = mix(h, d.paths.length().to_int64())
+        h = mix(h, d.words.length().to_int64())
+        for w in d.words {
+          h = mix(h, stable_hash(w.0))
+          h = mix(h, w.1.reinterpret_as_int64())
+          h = mix(h, w.2.reinterpret_as_int64())
+          h = mix(h, w.3.reinterpret_as_int64())
+        }
+      }
+      Option::None => h = mix(h, 0L)
+    }
+  }
+  h = mix(h, frac.reinterpret_as_int64())
+  h = mix(h, tw.reinterpret_as_int64())
+  h = mix(h, scale.reinterpret_as_int64())
+  h = mix(h, dpr.reinterpret_as_int64())
+  h = mix(h, words_zoom.v.reinterpret_as_int64())
+  h = mix(h, if center { 1L } else { 0L })
+  (h ^ (h >> 32)).to_int()
 }
 
 ///|
