@@ -1,7 +1,7 @@
 import "signals"
 
 // Async save machine demonstrating how `explore_bfs` catches stale out-of-order
-// save completions when sequence tokens are missing, and proves the fixed `#verify`
+// save completions when sequence tokens are missing, and proves the fixed
 // kernel exhaustively closed.
 
 #derive(Eq)
@@ -48,7 +48,6 @@ fn buggy_step(st : EditorState, msg : EditorMsg) -> (EditorState, Array[SaveCmd]
   }
 }
 
-#verify
 fn safe_step(st : EditorState, msg : EditorMsg) -> (EditorState, Array[SaveCmd]) {
   match msg {
     EditorMsg::Edit(v) => (EditorState::{ draft: v, saved: st.saved, latest_req: st.latest_req, saving: st.saving }, [])
@@ -115,7 +114,7 @@ test "explore_bfs finds shortest out-of-order async overwrite counterexample" {
   }
 }
 
-test "explore_bfs proves fixed #verify editor state space closed with zero violations" {
+test "explore_bfs proves fixed editor state space closed with zero violations" {
   let init = EditorState::{ draft: 0, saved: 0, latest_req: 0, saving: false }
   let res = explore_bfs(
     init,

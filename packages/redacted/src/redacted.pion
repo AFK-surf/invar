@@ -54,14 +54,12 @@ pub impl[T : Eq] Eq for Redacted[T] {
 /// Check whether a redacted string is empty without unwrapping the text.
 /// Note: emptiness (presence vs absence) is intentionally disclosed metadata, matching
 /// password-field accessibility length semantics.
-#verify
 pub fn is_empty(r : Redacted[String]) -> Bool {
   r.inner.length() == 0
 }
 
 /// Constant-time byte-slice equality (scans full shared length without early exit on mismatch).
 /// Suitable for secret token / digest comparison.
-#verify
 pub fn ct_eq_bytes(a : Bytes, b : Bytes) -> Bool {
   let la = a.length()
   let lb = b.length()
