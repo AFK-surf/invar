@@ -6,6 +6,11 @@
 #import "apple.h"
 #include "invar_env.h"
 #include "glyph_trim.h"
+#if TARGET_OS_OSX
+#import <AppKit/AppKit.h>
+#else
+#import <UIKit/UIKit.h>
+#endif
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include <limits.h>
@@ -722,26 +727,91 @@ static int css_weight(double w) {
   return (best + 1) * 100;
 }
 
-// Face `face` set in the family installed here named `family`: its upright styles, each for its weight (a family's
+// CSS Fonts Level 4 system UI design families ("ui-rounded", "ui-serif", "ui-monospace", "ui-sans-serif"), resolved
+// via public NSFontDescriptor / UIFontDescriptor system design APIs across all 9 CSS weights (100..900).
+// Returns YES when `name` matches a system design family (populating `descs` and `weights`); NO otherwise.
+static BOOL system_design_family(NSString *name, NSMutableArray *descs, NSMutableArray<NSNumber *> *weights) {
+#if TARGET_OS_OSX
+  NSFontDescriptorSystemDesign design = nil;
+  if ([name caseInsensitiveCompare:@"ui-rounded"] == NSOrderedSame) {
+    design = NSFontDescriptorSystemDesignRounded;
+  } else if ([name caseInsensitiveCompare:@"ui-serif"] == NSOrderedSame) {
+    design = NSFontDescriptorSystemDesignSerif;
+  } else if ([name caseInsensitiveCompare:@"ui-monospace"] == NSOrderedSame) {
+    design = NSFontDescriptorSystemDesignMonospaced;
+  } else if ([name caseInsensitiveCompare:@"ui-sans-serif"] == NSOrderedSame) {
+    design = NSFontDescriptorSystemDesignDefault;
+  } else {
+    return NO;
+  }
+  const NSFontWeight kWeights[9] = {
+      NSFontWeightUltraLight, NSFontWeightThin,     NSFontWeightLight,
+      NSFontWeightRegular,    NSFontWeightMedium,   NSFontWeightSemibold,
+      NSFontWeightBold,       NSFontWeightHeavy,    NSFontWeightBlack,
+  };
+  for (int i = 0; i < 9; i++) {
+    NSFont *f = [NSFont systemFontOfSize:16.0 weight:kWeights[i]];
+    NSFontDescriptor *d = [f.fontDescriptor fontDescriptorWithDesign:design];
+    if (d) {
+      [descs addObject:d];
+      [weights addObject:@((i + 1) * 100)];
+    }
+  }
+  return YES;
+#else
+  UIFontDescriptorSystemDesign design = nil;
+  if ([name caseInsensitiveCompare:@"ui-rounded"] == NSOrderedSame) {
+    design = UIFontDescriptorSystemDesignRounded;
+  } else if ([name caseInsensitiveCompare:@"ui-serif"] == NSOrderedSame) {
+    design = UIFontDescriptorSystemDesignSerif;
+  } else if ([name caseInsensitiveCompare:@"ui-monospace"] == NSOrderedSame) {
+    design = UIFontDescriptorSystemDesignMonospaced;
+  } else if ([name caseInsensitiveCompare:@"ui-sans-serif"] == NSOrderedSame) {
+    design = UIFontDescriptorSystemDesignDefault;
+  } else {
+    return NO;
+  }
+  const UIFontWeight kWeights[9] = {
+      UIFontWeightUltraLight, UIFontWeightThin,     UIFontWeightLight,
+      UIFontWeightRegular,    UIFontWeightMedium,   UIFontWeightSemibold,
+      UIFontWeightBold,       UIFontWeightHeavy,    UIFontWeightBlack,
+  };
+  for (int i = 0; i < 9; i++) {
+    UIFont *f = [UIFont systemFontOfSize:16.0 weight:kWeights[i]];
+    UIFontDescriptor *d = [f.fontDescriptor fontDescriptorWithDesign:design];
+    if (d) {
+      [descs addObject:d];
+      [weights addObject:@((i + 1) * 100)];
+    }
+  }
+  return YES;
+#endif
+}
+
+// Face `face` set in the family installed here named `family` (or a CSS Fonts Level 4 system design name:
+// "ui-rounded", "ui-serif", "ui-monospace", "ui-sans-serif"): its upright styles, each for its weight (a family's
 // italics are not what its words take).
 int32_t mb_host_face_add_family(int32_t face, moonbit_string_t family) {
   if (face <= 0 || face >= MB_FACES) return 0;
-  NSDictionary *attrs = @{(id)kCTFontFamilyNameAttribute : mb_ns_from_string(family)};
-  CTFontDescriptorRef base = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
-  CFArrayRef ds = CTFontDescriptorCreateMatchingFontDescriptors(base, NULL);
-  CFRelease(base);
-  if (!ds) return 0;
+  NSString *name = mb_ns_from_string(family);
   NSMutableArray *descs = [NSMutableArray new];
   NSMutableArray<NSNumber *> *weights = [NSMutableArray new];
-  for (CFIndex i = 0; i < CFArrayGetCount(ds); i++) {
-    CTFontDescriptorRef d = (CTFontDescriptorRef)CFArrayGetValueAtIndex(ds, i);
-    NSDictionary *traits = (__bridge_transfer NSDictionary *)CTFontDescriptorCopyAttribute(d, kCTFontTraitsAttribute);
-    uint32_t symbolic = [traits[(id)kCTFontSymbolicTrait] unsignedIntValue];
-    if (symbolic & kCTFontItalicTrait) continue;
-    [descs addObject:(__bridge id)d];
-    [weights addObject:@(css_weight([traits[(id)kCTFontWeightTrait] doubleValue]))];
+  if (!system_design_family(name, descs, weights)) {
+    NSDictionary *attrs = @{(id)kCTFontFamilyNameAttribute : name};
+    CTFontDescriptorRef base = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
+    CFArrayRef ds = CTFontDescriptorCreateMatchingFontDescriptors(base, NULL);
+    CFRelease(base);
+    if (!ds) return 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(ds); i++) {
+      CTFontDescriptorRef d = (CTFontDescriptorRef)CFArrayGetValueAtIndex(ds, i);
+      NSDictionary *traits = (__bridge_transfer NSDictionary *)CTFontDescriptorCopyAttribute(d, kCTFontTraitsAttribute);
+      uint32_t symbolic = [traits[(id)kCTFontSymbolicTrait] unsignedIntValue];
+      if (symbolic & kCTFontItalicTrait) continue;
+      [descs addObject:(__bridge id)d];
+      [weights addObject:@(css_weight([traits[(id)kCTFontWeightTrait] doubleValue]))];
+    }
+    CFRelease(ds);
   }
-  CFRelease(ds);
   if (descs.count == 0) return 0;
   // (the arrays they were in let go of outside the lock)
   NSMutableArray *old_descs, *old_weights;

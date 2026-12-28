@@ -3581,6 +3581,188 @@ static void face_features(void) {
   printf("face_features: ok\n");
 }
 
+static void system_design_families(void) {
+  // CSS Fonts Level 4 system UI design names: "ui-rounded", "ui-serif", "ui-monospace", "ui-sans-serif"
+  // (case-insensitive) populate 9 weights (100..900) and preserve optical sizing, OpenType features,
+  // italic traits, Han fallback, and explicit fallback chains without altering apple.h or mb_platform_font.
+  const int slot = 18;
+  const int style = slot << 8;
+  NSArray<NSString *> *names = @[ @"ui-rounded", @"ui-serif", @"ui-monospace", @"ui-sans-serif" ];
+  NSArray<NSFontDescriptorSystemDesign> *designs = @[
+    NSFontDescriptorSystemDesignRounded,
+    NSFontDescriptorSystemDesignSerif,
+    NSFontDescriptorSystemDesignMonospaced,
+    NSFontDescriptorSystemDesignDefault,
+  ];
+  NSArray<NSString *> *expected_family = @[
+    @".AppleSystemUIFontRounded",
+    @".AppleSystemUIFontSerif",
+    @".AppleSystemUIFontMonospaced",
+    @".AppleSystemUIFont",
+  ];
+
+  // Unknown ui-* name still fails (returns 0).
+  CHECK(!face_family(slot, @"ui-nonexistent"), "unknown ui- design must fail");
+
+  // Case-insensitive lookup works.
+  CHECK(face_family(slot, @"UI-Rounded"), "case-insensitive UI-Rounded accepted");
+  CHECK(face_descs[slot].count == 9 && face_weights[slot].count == 9, "UI-Rounded populated 9 weights");
+
+  for (NSUInteger di = 0; di < names.count; di++) {
+    NSString *name = names[di];
+    CHECK(face_family(slot, name), "%s accepted by mb_host_face_add_family", name.UTF8String);
+    CHECK(face_descs[slot].count == 9 && face_weights[slot].count == 9, "%s has 9 weight entries", name.UTF8String);
+
+    // 1) Check family name + optical sizing at 13pt vs 28pt against direct NSFontDescriptor.
+    double sizes[2] = {13.0, 28.0};
+    double line_w[2] = {0, 0};
+    for (int si = 0; si < 2; si++) {
+      double sz = sizes[si];
+      CTFontRef got = font_for(sz, 400, style);
+      CHECK(got != NULL, "%s %.0fpt font created", name.UTF8String, sz);
+      CFStringRef fam = CTFontCopyFamilyName(got);
+      CHECK(fam && [(__bridge NSString *)fam isEqualToString:expected_family[di]],
+            "%s %.0fpt family %s != %s", name.UTF8String, sz,
+            fam ? [(__bridge NSString *)fam UTF8String] : "(null)", expected_family[di].UTF8String);
+      if (fam) CFRelease(fam);
+
+      NSFontDescriptor *ref_desc =
+          [[NSFont systemFontOfSize:sz weight:NSFontWeightRegular].fontDescriptor fontDescriptorWithDesign:designs[di]];
+      NSFont *ref_nf = [NSFont fontWithDescriptor:ref_desc size:sz];
+      CTFontRef ref = (__bridge CTFontRef)ref_nf;
+      CHECK(fabs(CTFontGetAscent(got) - CTFontGetAscent(ref)) < 1e-4, "%s %.0fpt ascent parity", name.UTF8String, sz);
+      CHECK(fabs(CTFontGetDescent(got) - CTFontGetDescent(ref)) < 1e-4, "%s %.0fpt descent parity", name.UTF8String,
+            sz);
+      CHECK(fabs(CTFontGetCapHeight(got) - CTFontGetCapHeight(ref)) < 1e-4, "%s %.0fpt capHeight parity",
+            name.UTF8String, sz);
+
+      UniChar chs[2] = {'H', 'o'};
+      CGGlyph g_got[2] = {0}, g_ref[2] = {0};
+      CGSize a_got[2] = {0}, a_ref[2] = {0};
+      CTFontGetGlyphsForCharacters(got, chs, g_got, 2);
+      CTFontGetGlyphsForCharacters(ref, chs, g_ref, 2);
+      CTFontGetAdvancesForGlyphs(got, kCTFontOrientationHorizontal, g_got, a_got, 2);
+      CTFontGetAdvancesForGlyphs(ref, kCTFontOrientationHorizontal, g_ref, a_ref, 2);
+      CHECK(fabs(a_got[0].width - a_ref[0].width) < 1e-4, "%s %.0fpt 'H' advance parity (%.4f vs %.4f)",
+            name.UTF8String, sz, a_got[0].width, a_ref[0].width);
+      CHECK(fabs(a_got[1].width - a_ref[1].width) < 1e-4, "%s %.0fpt 'o' advance parity (%.4f vs %.4f)",
+            name.UTF8String, sz, a_got[1].width, a_ref[1].width);
+
+      double out[4 * 32];
+      NSString *sample = @"Hello World 0123456789";
+      int k = shape_at(sample, sz, 400, style, out, 32);
+      CHECK(k == (int)sample.length, "%s %.0fpt shaped all chars", name.UTF8String, sz);
+      double total = 0;
+      for (int c = 0; c < k; c++) total += out[c * 4 + 2];
+      line_w[si] = total;
+      NSAttributedString *as = [[NSAttributedString alloc]
+          initWithString:sample
+              attributes:@{(__bridge id)kCTFontAttributeName : (__bridge id)ref}];
+      CTLineRef ref_line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+      double ref_w = CTLineGetTypographicBounds(ref_line, NULL, NULL, NULL);
+      CFRelease(ref_line);
+      CHECK(fabs(total - ref_w) < 1e-3, "%s %.0fpt line width %.4f != ref %.4f", name.UTF8String, sz, total, ref_w);
+    }
+    // Optical sizing sanity: ui-rounded / ui-serif / ui-sans-serif tighten tracking at 28pt relative to 13pt.
+    if (di != 2) {
+      CHECK(line_w[1] / line_w[0] < (28.0 / 13.0) - 0.03,
+            "%s optical tracking expected tighter at 28pt (ratio=%.4f)", name.UTF8String, line_w[1] / line_w[0]);
+    }
+  }
+
+  // 2) Full chain on ui-rounded in slot 1 (face_ui): 9 weights (100..900), tabular, proportional, fractions,
+  //    italic, ctx_han_fallback, and face_set_fallback.
+  CHECK(face_family(1, @"ui-rounded"), "ui-rounded registered on face_ui (slot 1)");
+  NSMutableSet<NSString *> *ps_names = [NSMutableSet new];
+  for (int w = 100; w <= 900; w += 100) {
+    CTFontRef fw = font_for(16.0, w, 1 << 8);
+    CHECK(fw != NULL, "ui-rounded weight %d font created", w);
+    CFStringRef ps = CTFontCopyPostScriptName(fw);
+    CHECK(ps != NULL, "ui-rounded weight %d PostScript name", w);
+    if (ps) {
+      [ps_names addObject:(__bridge NSString *)ps];
+      CFRelease(ps);
+    }
+  }
+  CHECK(ps_names.count == 9, "ui-rounded distinguishes all 9 weights (got %lu)", (unsigned long)ps_names.count);
+
+  // Tabular digits (style & 32): all digits 0..9 have identical advance width.
+  {
+    double out[4 * 16];
+    int k = shape_at(@"0123456789", 16.0, 400, (1 << 8) | 32, out, 16);
+    CHECK(k == 10, "ui-rounded tabular shaped 10 digits");
+    for (int i = 1; i < k; i++) {
+      CHECK(fabs(out[i * 4 + 2] - out[0 * 4 + 2]) < 1e-4, "ui-rounded tabular digit %d adv %.4f != %.4f", i,
+            out[i * 4 + 2], out[0 * 4 + 2]);
+    }
+  }
+
+  // Proportional CJK punctuation (style & 64) and diagonal fractions (style & 128).
+  {
+    double out_p[4 * 8], out_f[4 * 8];
+    int kp = shape_at(@"A，B", 16.0, 400, (1 << 8) | 64, out_p, 8);
+    CHECK(kp == 3 && out_p[4 + 2] > 0, "ui-rounded proportional CJK punctuation shaped");
+    int kf = shape_at(@"1/2", 16.0, 400, (1 << 8) | 128, out_f, 8);
+    CHECK(kf >= 1 && out_f[2] > 0, "ui-rounded diagonal fraction shaped");
+  }
+
+  // Italic (style & 1): check font_for produces a valid font (and preserves/slants cleanly).
+  {
+    CTFontRef fit = font_for(16.0, 400, (1 << 8) | 1);
+    CHECK(fit != NULL, "ui-rounded italic font created");
+    // ui-serif has true italic; verify kCTFontTraitItalic is set on ui-serif italic.
+    CHECK(face_family(slot, @"ui-serif"), "ui-serif registered for italic check");
+    CTFontRef serif_it = font_for(16.0, 400, (slot << 8) | 1);
+    CHECK((CTFontGetSymbolicTraits(serif_it) & kCTFontTraitItalic) != 0, "ui-serif italic has kCTFontTraitItalic");
+  }
+
+  // ctx_han_fallback: Chinese "国" resolves to PingFang at matching weight (700 vs 400).
+  {
+    CTFontRef f400 = font_for(16.0, 400, 1 << 8);
+    CTFontRef f700 = font_for(16.0, 700, 1 << 8);
+    CTFontRef h400 = CTFontCreateForString(f400, CFSTR("\u56FD"), CFRangeMake(0, 1));
+    CTFontRef h700 = CTFontCreateForString(f700, CFSTR("\u56FD"), CFRangeMake(0, 1));
+    CHECK(h400 && h700, "ui-rounded Han fallback fonts resolved");
+    CFStringRef ps400 = h400 ? CTFontCopyPostScriptName(h400) : NULL;
+    CFStringRef ps700 = h700 ? CTFontCopyPostScriptName(h700) : NULL;
+    CHECK(ps400 && [(__bridge NSString *)ps400 containsString:@"PingFang"], "ui-rounded Han 400 uses PingFang (%s)",
+          ps400 ? [(__bridge NSString *)ps400 UTF8String] : "(null)");
+    CHECK(ps700 && [(__bridge NSString *)ps700 containsString:@"PingFang"], "ui-rounded Han 700 uses PingFang (%s)",
+          ps700 ? [(__bridge NSString *)ps700 UTF8String] : "(null)");
+    if (ps400) CFRelease(ps400);
+    if (ps700) CFRelease(ps700);
+    if (h400) CFRelease(h400);
+    if (h700) CFRelease(h700);
+  }
+
+  // face_set_fallback: explicit fallback slot takes effect on ui-rounded.
+  {
+    CHECK(face_family(slot, @"ui-serif"), "ui-serif registered in fallback slot");
+    mb_host_face_set_fallback(1, slot);
+    CTFontRef f_fb = font_for(16.0, 400, 1 << 8);
+    CHECK(f_fb != NULL, "ui-rounded with explicit fallback created");
+    CTFontDescriptorRef d_fb = CTFontCopyFontDescriptor(f_fb);
+    CFArrayRef cl = d_fb ? CTFontDescriptorCopyAttribute(d_fb, kCTFontCascadeListAttribute) : NULL;
+    CHECK(cl && CFArrayGetCount(cl) >= 2, "ui-rounded cascade list has explicit fallback + Han");
+    if (cl) CFRelease(cl);
+    if (d_fb) CFRelease(d_fb);
+    mb_host_face_set_fallback(1, 0);
+  }
+
+  // Repeated registration on the same slot releases old descriptors cleanly and switches design.
+  for (int rep = 0; rep < 4; rep++) {
+    CHECK(face_family(1, rep % 2 == 0 ? @"ui-monospace" : @"ui-rounded"), "repeated re-register %d", rep);
+  }
+  CFStringRef final_fam = CTFontCopyFamilyName(font_for(16.0, 400, 1 << 8));
+  CHECK(final_fam && [(__bridge NSString *)final_fam isEqualToString:@".AppleSystemUIFontRounded"],
+        "final repeated registration is ui-rounded");
+  if (final_fam) CFRelease(final_fam);
+
+  mb_host_face_clear(slot);
+  mb_host_face_clear(1);
+  printf("system_design_families: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -3598,6 +3780,7 @@ int main(void) {
     named_face_fastpath();
     face_slots();
     face_features();
+    system_design_families();
     face_fallback_chain();
     fractions();
     tabular_fastpath();
