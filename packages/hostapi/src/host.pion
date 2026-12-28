@@ -219,6 +219,7 @@ pub struct Host {
   pub mut set_dark : (Bool) -> Unit
   pub mut set_sideways : (Bool) -> Unit
   pub mut set_turnable : (Bool) -> Bool
+  pub mut set_system_bars_hidden : (Bool) -> Unit
   pub mut share : (String, String, String, Bytes) -> Bool
   pub mut perf_state : () -> Int
   pub mut set_perf : (Bool) -> Unit
@@ -681,6 +682,7 @@ pub fn Host::noop() -> Host {
     set_dark: local_unit_bool,
     set_sideways: local_unit_bool,
     set_turnable: local_false_bool,
+    set_system_bars_hidden: local_unit_bool,
     share: fn(_, _, _, _) { false },
     perf_state: local_neg,
     set_perf: local_unit_bool,
@@ -1383,6 +1385,7 @@ pub fn set_host(h : Host) -> Unit {
   present_classes_by(None)
   sideways_now.set(false)
   turnable_now.set(false)
+  system_bars_hidden_now.set(false)
   // (a new host has been handed nothing)
   nav_said.v = Option::None
   if host_caches.window_backdrop_by_id is Some(m) { m.clear() }
@@ -3219,6 +3222,22 @@ pub fn set_sideways(on : Bool) -> Unit {
 /// and iOS do it where the app is held upright (a phone; a tablet turns anyway); elsewhere nothing changes.
 pub fn set_turnable(on : Bool) -> Unit {
   turnable_now.set((current.v.set_turnable)(on) && on)
+}
+
+///|
+/// Explicitly hide or restore the system bars (on iOS: status bar and Home indicator auto-hide) without forcing
+/// landscape orientation (`set_sideways`). Defaults to `false`. While `set_sideways(true)` is active, iOS still
+/// hides the status bar and auto-hides the Home indicator regardless of this flag. Elsewhere this is a no-op.
+pub fn set_system_bars_hidden(hidden : Bool) -> Unit {
+  system_bars_hidden_now.set(hidden)
+  (current.v.set_system_bars_hidden)(hidden)
+}
+
+///|
+/// Whether the app explicitly requested hidden system bars (`set_system_bars_hidden`). Defaults to `false` and
+/// resets when the host is replaced.
+pub fn system_bars_hidden() -> Bool {
+  system_bars_hidden_now.get()
 }
 
 ///|

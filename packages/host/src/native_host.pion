@@ -224,6 +224,7 @@ pub fn native_host() -> hostapi::Host {
   h.set_dark = set_dark
   h.set_sideways = set_sideways
   h.set_turnable = set_turnable
+  h.set_system_bars_hidden = set_system_bars_hidden
   h.share = share
   h.shared_in = shared_in
   h.shared_in_file = shared_in_file

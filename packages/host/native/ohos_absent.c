@@ -393,6 +393,7 @@ void mb_host_set_badge(int32_t n) { (void)n; }
 void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 void mb_host_set_sideways(int32_t on) { (void)on; }
+void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
 int32_t mb_host_set_turnable(int32_t on) { (void)on; return 0; }
 int32_t mb_host_system_glass_supported(void) { return 0; }
 double mb_host_system_idle_seconds(void) { return -1.0; }

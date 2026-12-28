@@ -4631,6 +4631,8 @@ void mb_host_share_end(int32_t handle) { (void)handle; }
 void mb_host_set_sideways(int32_t on) { (void)on; }
 // Let turn as held (@hostapi.set_turnable): a window does not turn, and is not held upright.
 int32_t mb_host_set_turnable(int32_t on) { (void)on; return 0; }
+// Explicit system-bar hiding (@hostapi.set_system_bars_hidden): iOS-only.
+void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
 
 // The performance record (@hostapi.perf_state): none kept here (iOS keeps one, ios_app.m).
 int32_t mb_host_perf_state(void) { return -1; }

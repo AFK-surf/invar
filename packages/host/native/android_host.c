@@ -2815,6 +2815,9 @@ int32_t mb_host_set_turnable(int32_t on) {
   return (*env)->CallStaticBooleanMethod(env, host_cls, m_set_turnable, (jboolean)(on != 0)) ? 1 : 0;
 }
 
+// Explicit system-bar hiding (@hostapi.set_system_bars_hidden): iOS-only for now.
+void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
+
 // The word around an offset as ICU finds it (Host.wordAt, @hostapi.word_at): start × 2³² + end, or -1.
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
   JNIEnv *env = env_();

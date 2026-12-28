@@ -80,7 +80,7 @@ int main(void) {
     MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
     int32_t sideways = -1, turnable = -1;
     CHECK(mb_ios_orientation_set_turnable(&st, 1) == 0);
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 0 && turnable == 1);
     CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN);
     CHECK(mb_ios_orientation_mask(sideways, 0, 1, turnable) == MB_IOS_ORIENT_ALL);
@@ -92,7 +92,7 @@ int main(void) {
     int32_t sideways = -1, turnable = -1;
     CHECK(mb_ios_orientation_set_turnable(&st, 1) == 0);
     CHECK(mb_ios_orientation_set_turnable(&st, 0) == 0);
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 0 && turnable == 0);
     CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_PORTRAIT);
     CHECK(mb_ios_orientation_mask(sideways, 0, 1, turnable) == MB_IOS_ORIENT_ALL);
@@ -103,7 +103,7 @@ int main(void) {
     MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
     int32_t sideways = -1, turnable = -1;
     CHECK(mb_ios_orientation_set_sideways(&st, 1) == 0);
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 1 && turnable == 0);
     CHECK(mb_ios_orientation_mask(sideways, 0, 0, 0) == MB_IOS_ORIENT_LANDSCAPE);
     CHECK(mb_ios_orientation_mask(sideways, 0, 0, 1) == MB_IOS_ORIENT_LANDSCAPE);
@@ -117,7 +117,7 @@ int main(void) {
     int32_t sideways = -1, turnable = -1;
     CHECK(mb_ios_orientation_set_sideways(&st, 1) == 0);
     CHECK(mb_ios_orientation_set_sideways(&st, 0) == 0);
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 0 && turnable == 0);
     CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_PORTRAIT);
   }
@@ -126,7 +126,7 @@ int main(void) {
   {
     MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
     int32_t sideways = -1, turnable = -1;
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 0 && turnable == 0);
     CHECK(mb_ios_orientation_set_turnable(&st, 0) == 0);
     CHECK(mb_ios_orientation_set_turnable(&st, 1) == 1);
@@ -149,8 +149,45 @@ int main(void) {
     CHECK(mb_ios_orientation_set_sideways(&st, 1) == 1);
     sideways = -1;
     turnable = -1;
-    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, NULL);
     CHECK(sideways == 1 && turnable == 0);
+  }
+
+  // 18. set_system_bars_hidden(1) before attach persists into init without changing orientation.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1, bars_hidden = -1;
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 1) == 0);
+    mb_ios_orientation_attach(&st, &sideways, &turnable, &bars_hidden);
+    CHECK(sideways == 0 && turnable == 0 && bars_hidden == 1);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_PORTRAIT);
+    CHECK(mb_ios_system_bars_hidden(sideways, bars_hidden) == 1);
+  }
+
+  // 19. Runtime toggles of system_bars_hidden are independent of sideways and keep sideways hiding intact.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1, bars_hidden = -1;
+    mb_ios_orientation_attach(&st, &sideways, &turnable, &bars_hidden);
+    CHECK(sideways == 0 && turnable == 0 && bars_hidden == 0);
+    CHECK(mb_ios_system_bars_hidden(st.sideways, st.system_bars_hidden) == 0);
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 0) == 0);
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 1) == 1);
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 2) == 0);
+    CHECK(mb_ios_system_bars_hidden(st.sideways, st.system_bars_hidden) == 1);
+    CHECK(mb_ios_orientation_mask(st.sideways, 0, 0, st.turnable) == MB_IOS_ORIENT_PORTRAIT);
+    // Turning sideways on and clearing explicit system_bars_hidden still hides bars while sideways is active.
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 1);
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 0) == 1);
+    CHECK(mb_ios_system_bars_hidden(st.sideways, st.system_bars_hidden) == 1);
+    // Exiting sideways restores bars once explicit system_bars_hidden is 0.
+    CHECK(mb_ios_orientation_set_sideways(&st, 0) == 1);
+    CHECK(mb_ios_system_bars_hidden(st.sideways, st.system_bars_hidden) == 0);
+    // Re-attaching a new controller inherits the latest system_bars_hidden state.
+    CHECK(mb_ios_orientation_set_system_bars_hidden(&st, 1) == 1);
+    bars_hidden = -1;
+    mb_ios_orientation_attach(&st, &sideways, &turnable, &bars_hidden);
+    CHECK(sideways == 0 && turnable == 0 && bars_hidden == 1);
   }
 
   if (failed) return 1;
