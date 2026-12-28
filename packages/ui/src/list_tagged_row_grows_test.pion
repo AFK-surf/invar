@@ -1,0 +1,169 @@
+import "signals"
+import "view"
+
+// One notch of the wheel (`notch`) brings in the foot of a row; the list is still for a second; then a picture at that
+// row's foot comes in, `by` taller, twice. Where the line over the picture stands: at rest, and after each. Something
+// in the row follows its own size, which never changes (`follows`). `marked`: what is read in each row marked
+// (View::read_from), that line in this one.
+fn line_over_a_picture(follows : Int, notch : Double, by : Double, from_end : Bool, reused : Bool, marked : Bool) -> Array[Double] {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let more = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for i in 0..<30 {
+    keys.push(i)
+  }
+  let row = fn(slot : view::View, key : Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0)
+      if key == 20 {
+        b.box(fn(l : view::View) {
+          l.height(24.0)
+          l.box(fn(c : view::View) {
+            c.width(40.0).height(20.0)
+            if follows == 1 { c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }
+            if follows == 2 { c.capsule(true) }
+            if follows == 3 { c.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+          })
+        })
+        b.box(fn(l : view::View) { l.height(300.0) })
+        b.box(fn(l : view::View) {
+          l.height(20.0).says(view::said(view::Role::Button, label="read"))
+          if marked { l.read_from() }
+        })
+        b.box(fn(l : view::View) { l.height(fn() { Some(60.0 + more.get()) }) })
+      } else {
+        b.box(fn(l : view::View) {
+          l.height(60.0).says(view::said(view::Role::Button, label="row-\{key}"))
+          if marked { l.read_from() }
+        })
+      }
+    })
+    ()
+  }
+  let row_reused = fn(slot : view::View, key : () -> Int) {
+    let k0 = signals::untracked(key)
+    if k0 == 20 {
+      row(slot, 20)
+    } else {
+      slot.box(fn(b : view::View) {
+        b.width(300.0)
+        b.box(fn(l : view::View) {
+          l.height(60.0).says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="row-\{key()}")) }))
+          if marked { l.read_from() }
+        })
+      })
+      ()
+    }
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      if reused {
+        p.scrolls_reused(sc, fn() { keys }, row_reused, shape=fn(k) { if k == 20 { 1 } else { 0 } }, place=place, est=60.0, from_end=from_end)
+      } else {
+        p.scrolls_window(sc, fn() { keys }, row, place=place, est=60.0, from_end=from_end)
+      }
+    })
+  }, w=300.0, h=400.0, platform=0)
+  place.to_end()
+  t.run_for(300.0)
+  let y_of = fn() -> Double {
+    match t.query(view::Role::Button, label="read") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  // (nine rows of 60 are under it, 400 of them show)
+  t.wheel_with(150.0, 200.0, 0.0, 0.0 - notch, 0)
+  t.run_for(1000.0)
+  let out = [y_of()]
+  for i in 1..=2 {
+    more.set(by * i.to_double())
+    t.run_for(16.0)
+    out.push(y_of())
+  }
+  t.dispose()
+  out
+}
+
+test "list_window: a picture coming in at the foot of a row just scrolled to leaves the line over it, whatever follows its size in it" {
+  let faults : Array[String] = []
+  let mut seen = 0
+  for marked in [false, true] {
+    for reused in [false, true] {
+      for from_end in [true, false] {
+        for follows in [0, 1, 2, 3] {
+          for notch in [250.0, 300.0, 350.0] {
+            let got = line_over_a_picture(follows, notch, 20.0, from_end, reused, marked)
+            if got[0] >= 0.0 && got[0] < 400.0 { seen = seen + 1 }
+            if (got[1] - got[0]).abs() > 0.5 || (got[2] - got[0]).abs() > 0.5 {
+              faults.push("marked=\{marked} reused=\{reused} from_end=\{from_end} follows=\{follows} notch=\{notch}: \{got[0]} \{got[1]} \{got[2]}")
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(seen >= 32, "expected the line to be in sight at rest, seen \{seen}")
+  debug_assert(faults.length() == 0, "the line moved, the list not scrolled (\{faults.length()}): \{faults.join("; ")}")
+}
+
+test "list_window: anchor returns across two consecutive lend-and-settle scrolls" {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let more = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, key : Int) {
+        slot.box(fn(b : view::View) {
+          b.width(300.0)
+          if key == 19 {
+            b.box(fn(l : view::View) {
+              l.height(24.0)
+              l.box(fn(c : view::View) { c.width(40.0).height(20.0).capsule(true) })
+            })
+            b.box(fn(l : view::View) { l.height(200.0) })
+            b.box(fn(l : view::View) { l.height(20.0).says(view::said(view::Role::Button, label="read-19")) })
+            b.box(fn(l : view::View) { l.height(fn() { Some(60.0 + more.get()) }) })
+          } else if key == 25 {
+            b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+            b.says(view::said(view::Role::Button, label="row-25"))
+          } else {
+            b.height(100.0).says(view::said(view::Role::Button, label="row-\{key}"))
+          }
+        })
+        ()
+      }, place=place, est=100.0)
+    })
+  }, w=300.0, h=400.0, platform=0)
+  t.run_for(160.0)
+  place.bring(26)
+  t.run_for(300.0)
+  // First lend-and-return at row 25
+  t.wheel_with(150.0, 200.0, 0.0, -100.0, 0)
+  t.run_for(600.0)
+  // Second lend-and-return at row 19 (scroll up past rows 24..20 into row 19)
+  place.bring(20)
+  t.run_for(300.0)
+  t.wheel_with(150.0, 200.0, 0.0, -140.0, 0)
+  t.run_for(600.0)
+  let y_of = fn() -> Double {
+    match t.query(view::Role::Button, label="read-19") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  let y0 = y_of()
+  more.set(40.0)
+  t.run_for(16.0)
+  let y1 = y_of()
+  t.dispose()
+  debug_assert(y0 >= 0.0 && y0 < 400.0, "expected read-19 in sight, got \{y0}")
+  debug_assert((y1 - y0).abs() <= 0.5, "second lend did not return anchor: read-19 moved \{y0} -> \{y1}")
+}

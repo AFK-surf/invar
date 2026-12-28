@@ -1,0 +1,100 @@
+import "signals"
+import "view"
+
+// A tall row is being read: its top is over the top of what shows, one of its lines in sight. It grows at its foot (a
+// reply still coming in) and the list is not scrolled: that line stays where it is, and what is under the row goes
+// down. The same whether or not something in the row follows its own size (`follows`). `marked`: what is read in each
+// row marked (View::read_from), that line in this one.
+fn read_line_as_its_row_grows(follows : Int, from_end : Bool, marked : Bool) -> (Array[Double], Array[Double]) {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let more = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for i in 0..<24 {
+    keys.push(i)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, key : Int) {
+        slot.box(fn(b : view::View) {
+          b.width(300.0)
+          if key == 20 {
+            b.box(fn(l : view::View) { l.height(300.0) })
+            b.box(fn(l : view::View) {
+              l.height(20.0).says(view::said(view::Role::Button, label="read"))
+              if marked { l.read_from() }
+            })
+            b.box(fn(g : view::View) {
+              g.height(fn() { Some(100.0 + more.get()) }).bg(0x336699FFL)
+              if follows == 1 { g.reacts(fn() { g.laid_size_told() }, fn(_) { () }) }
+              if follows == 2 { g.capsule(true) }
+              if follows == 3 { g.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+            })
+          } else {
+            b.box(fn(l : view::View) {
+              l.height(60.0).says(view::said(view::Role::Button, label="row-\{key}"))
+              if marked { l.read_from() }
+            })
+          }
+        })
+      }, place=place, est=60.0, from_end=from_end)
+    })
+  }, w=300.0, h=400.0, platform=0)
+  place.to_end()
+  t.run_for(300.0)
+  let y_of = fn(label : String) -> Double {
+    match t.query(view::Role::Button, label=label) {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  let mut tries = 0
+  while y_of("read") < 60.0 && tries < 60 {
+    t.wheel_with(150.0, 200.0, 0.0, -20.0, 0)
+    t.run_for(16.0)
+    tries = tries + 1
+  }
+  t.run_for(600.0)
+  let read = [y_of("read")]
+  let under = [y_of("row-21")]
+  for i in 1..=5 {
+    more.set(20.0 * i.to_double())
+    t.run_for(16.0)
+    read.push(y_of("read"))
+    under.push(y_of("row-21"))
+  }
+  t.dispose()
+  (read, under)
+}
+
+test "list_window: a line being read stays as its row grows under it, whatever follows its size in it" {
+  let faults : Array[String] = []
+  for marked in [false, true] {
+    for from_end in [true, false] {
+      for follows in [0, 1, 2, 3] {
+        let (read, under) = read_line_as_its_row_grows(follows, from_end, marked)
+        debug_assert(
+          read[0] >= 0.0 && read[0] < 400.0,
+          "expected read line in sight, got \{read[0]} (marked=\{marked} from_end=\{from_end} follows=\{follows})",
+        )
+        debug_assert(
+          under[0] > read[0] && under[5] > under[0] + 50.0,
+          "expected row-21 below read line and pushed down as row grows, got \{under[0]} -> \{under[5]} (marked=\{marked} from_end=\{from_end} follows=\{follows})",
+        )
+        let mut moved = false
+        for y in read {
+          if (y - read[0]).abs() > 0.5 { moved = true }
+        }
+        if moved {
+          let mut said = "marked=\{marked} from_end=\{from_end} follows=\{follows}: read/under"
+          for i, y in read {
+            said = said + " \{y}/\{under[i]}"
+          }
+          faults.push(said)
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, "the line being read moved, the list not scrolled: \{faults.join("; ")}")
+}

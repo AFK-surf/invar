@@ -1,0 +1,53 @@
+import "signals"
+
+fn check_pending_callbacks(marked : Bool, step : Double) -> Unit {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let changing = signals::signal(true)
+  let n = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(row : View, k : Int) {
+        row.box(fn(b : View) {
+          if marked { b.read_from() }
+          if k == 35 {
+            b.height(fn() {
+              if changing.get() && b.laid_size_told() is Some((_, h)) && h == 100.0 {
+                Some(101.0)
+              } else { Some(100.0) }
+            })
+            b.reacts(fn() { b.laid_size_told() }, fn(value) {
+              if value is Some(_) { n.v += 1 }
+            })
+          } else { b.height(100.0) }
+        })
+      }, place=place, est=100.0, at_once=true)
+    })
+  })
+  t.frame(300.0, 500.0, now=0.0)
+  place.bring(36)
+  t.frame(300.0, 500.0, now=32.0)
+  t.frame(300.0, 500.0, now=80.0)
+  let original = t.laid_waits.length()
+  t.wheel_at_unlaid(110.0, 160.0, 0.0, 0.0-step, 0, 100.0)
+  let pending : Array[Int] = []
+  let calls : Array[Int] = []
+  for i in 0..<32 {
+    t.frame(300.0, 500.0, now=100.0+i.to_double()*16.0)
+    pending.push(t.laid_waits.length())
+    calls.push(n.v)
+  }
+  changing.set(false)
+  t.frame(300.0, 500.0, now=800.0)
+  t.frame(300.0, 500.0, now=900.0)
+  let settled = t.laid_waits.length()
+  t.dispose()
+  debug_assert(calls[31] > calls[0] && settled == 0, "feedback did not run or settle")
+  debug_assert(pending[31] <= pending[0] + 1, "waits initial \{original} at 1/4/16/32 frames \{pending[0]}/\{pending[3]}/\{pending[15]}/\{pending[31]} after stop \{settled}, notifications \{calls[0]}/\{calls[3]}/\{calls[15]}/\{calls[31]}")
+}
+
+test "pending anchor returns stay bounded without a read mark" { check_pending_callbacks(false,60.0) }
+test "pending anchor returns stay bounded with a read mark" { check_pending_callbacks(true,160.0) }

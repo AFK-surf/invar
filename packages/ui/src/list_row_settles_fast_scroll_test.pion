@@ -1,0 +1,81 @@
+import "signals"
+import "view"
+
+// The list is scrolled up `step` a frame to a row that comes in `first` tall and is `settled` tall once told its size:
+// how often what is under that row went back up, how often it went further than it was scrolled, how often the row
+// was made. `marked`: where each row starts is marked as what is read in it (View::read_from).
+fn scrolled_up_to_a_row_that_settles(step : Double, first : Double, settled : Double, marked : Bool) -> (Int, Int, Int) {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let keys : Array[String] = []
+  for i in 0..<40 {
+    keys.push("row-\{i}")
+  }
+  let made = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(800.0).height(600.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, key : String) {
+        if key == "row-29" {
+          made.v = made.v + 1
+        }
+        slot.box(fn(b : view::View) {
+          b.bg(0x224466FFL).says(view::said(view::Role::Button, label=key))
+          b.width(760.0)
+          if marked { b.read_from() }
+          if key == "row-29" {
+            b.height(fn() {
+              match b.laid_size_told() {
+                Some(_) => Some(settled)
+                None => Some(first)
+              }
+            })
+          } else {
+            b.height(100.0)
+          }
+        })
+      }, place=place, est=100.0, from_end=true)
+    })
+  }, w=800.0, h=600.0, platform=0)
+  place.to_end()
+  t.run_for(200.0)
+  let mut was = -9999.0
+  let mut back = 0
+  let mut far = 0
+  let mut pairs = 0
+  for _ in 0..<(1400.0 / step).to_int() {
+    t.wheel_with(400.0, 300.0, 0.0, 0.0 - step, 0)
+    t.run_for(16.0)
+    let y = match t.query(view::Role::Button, label="row-30") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+    if y > -9000.0 && was > -9000.0 {
+      pairs = pairs + 1
+      if y < was - 2.0 { back = back + 1 }
+      if y > was + step + 2.0 { far = far + 1 }
+    }
+    was = y
+  }
+  t.dispose()
+  debug_assert(pairs >= 2, "expected row-30 to be sampled on consecutive frames, got \{pairs}")
+  (back, far, made.v)
+}
+
+test "list_window: a row that settles shorter as it is scrolled to is made once, and nothing under it goes back" {
+  for marked in [false, true] {
+    for step in [40.0, 60.0, 90.0] {
+      let (back, far, made) = scrolled_up_to_a_row_that_settles(step, 520.0, 400.0, marked)
+      debug_assert(back == 0 && far == 0 && made == 1, "marked=\{marked}, at \{step} a frame: went back \{back} times, too far \{far} times, made \{made} times")
+    }
+  }
+}
+
+test "list_window: a row that settles taller as it is scrolled to pushes nothing under it" {
+  for marked in [false, true] {
+    for step in [40.0, 60.0, 90.0] {
+      let (back, far, made) = scrolled_up_to_a_row_that_settles(step, 400.0, 520.0, marked)
+      debug_assert(back == 0 && far == 0 && made == 1, "marked=\{marked}, at \{step} a frame: went back \{back} times, too far \{far} times, made \{made} times")
+    }
+  }
+}

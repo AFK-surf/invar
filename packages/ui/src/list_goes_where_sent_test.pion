@@ -1,0 +1,108 @@
+import "signals"
+import "view"
+
+// Rows of 100, one in `every` of them (row 0 and row 30 among them) `first` tall until it is told its size and
+// `settled` tall from then on. Where a row stands at rest: the first as the list opens at its start, or row 30 as the
+// list is sent to it (`sent`, `offset` of it over the top). `marked`: where each row starts is marked as what is read in
+// it (View::read_from).
+fn stands_at(sent : Bool, offset : Double, every : Int, first : Double, settled : Double, reused : Bool, marked : Bool) -> Double {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<60 {
+    keys.push(i)
+  }
+  let row = fn(slot : view::View, key : Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0).says(view::said(view::Role::Button, label="row-\{key}"))
+      if marked { b.read_from() }
+      if key % every == 0 {
+        b.height(fn() {
+          match b.laid_size_told() {
+            Some(_) => Some(settled)
+            None => Some(first)
+          }
+        })
+      } else {
+        b.height(100.0)
+      }
+    })
+    ()
+  }
+  let row_reused = fn(slot : view::View, key : () -> Int) {
+    let k0 = signals::untracked(key)
+    slot.box(fn(b : view::View) {
+      b.width(300.0).says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="row-\{key()}")) }))
+      if marked { b.read_from() }
+      if k0 % every == 0 {
+        b.height(fn() {
+          match b.laid_size_told() {
+            Some(_) => Some(settled)
+            None => Some(first)
+          }
+        })
+      } else {
+        b.height(100.0)
+      }
+    })
+    ()
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      if reused {
+        p.scrolls_reused(sc, fn() { keys }, row_reused, shape=fn(k) { if k % every == 0 { 1 } else { 0 } }, place=place, est=100.0)
+      } else {
+        p.scrolls_window(sc, fn() { keys }, row, place=place, est=100.0)
+      }
+    })
+  }, w=300.0, h=400.0, platform=0)
+  t.run_for(300.0)
+  if sent {
+    place.bring(30, offset=offset)
+    t.run_for(500.0)
+  }
+  let y = match t.query(view::Role::Button, label=if sent { "row-30" } else { "row-0" }) {
+    Some(n) => n.rect.1
+    None => -9999.0
+  }
+  t.dispose()
+  y
+}
+
+test "list_window: a list opens at its start, however tall its first row settles" {
+  let faults : Array[String] = []
+  for marked in [false, true] {
+    for reused in [false, true] {
+      for every in [30, 3] {
+        for sizes in [(100.0, 130.0), (100.0, 220.0), (220.0, 100.0)] {
+          let y = stands_at(false, 0.0, every, sizes.0, sizes.1, reused, marked)
+          if y.abs() > 0.5 {
+            faults.push("marked=\{marked} reused=\{reused} every=\{every} \{sizes.0}->\{sizes.1}: \{y}")
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, "the first row's top is not at the list's top (\{faults.length()}): \{faults.join("; ")}")
+}
+
+test "list_window: a row gone to stands where it was asked, however tall it settles" {
+  let faults : Array[String] = []
+  for marked in [false, true] {
+    for reused in [false, true] {
+      // (a marked start over the top holds nothing, the next row's holds the list: not asked for here)
+      for offset in if marked { [0.0] } else { [0.0, 40.0] } {
+        for every in [30, 3] {
+          for sizes in [(100.0, 130.0), (100.0, 220.0), (220.0, 100.0)] {
+            let y = stands_at(true, offset, every, sizes.0, sizes.1, reused, marked)
+            if (y + offset).abs() > 0.5 {
+              faults.push("marked=\{marked} reused=\{reused} offset=\{offset} every=\{every} \{sizes.0}->\{sizes.1}: \{y}")
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, "the row gone to is not where it was asked (\{faults.length()}): \{faults.join("; ")}")
+}

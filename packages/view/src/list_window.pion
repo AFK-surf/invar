@@ -3859,6 +3859,32 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None => Option::None
     }
   }
+  // (whether a node in row `k` that follows its own size (View::laid_size_told) is laid out at one it is not told yet,
+  // so that what follows it may make the row another height in this same layout: Tree::sizes_told)
+  let row_size_pending = fn(k : Int) -> Bool {
+    guard self.tree.sizes_due && !self.tree.sized.is_empty() else { return false }
+    guard active_block_of(k) is Some(v) && v.live() is Some(_) else { return false }
+    for at in self.tree.sized {
+      let n = self.tree.nodes[at]
+      guard n.is_live() && n.interact.input.extra.size_cell is Some(cell) else { continue }
+      guard cell.untracked() != Some((n.flex.width, n.flex.height)) else { continue }
+      let mut cur = at
+      while cur >= 0 && cur != v.at {
+        cur = self.tree.nodes[cur].parent()
+      }
+      if cur >= 0 && self.tree.held_from_root(at) && !self.tree.out_at(at) {
+        return true
+      }
+    }
+    false
+  }
+  // (the key the fill about to put the anchor was held by: it holds on where the first that shows, come in over it, is
+  // not told its size yet (row_size_pending), so that what it settles at goes up over what was seen, not down through
+  // it; and whether the last put gave the anchor to it so, the first to have it back once told)
+  let held_by : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let anchor_lent = signals::ref_new(false)
+  let anchor_return_queued = signals::ref_new(false)
+  let lent_from : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   // (the first key whose marked start is at or under what covers its top and over its pinned foot's top, the top of
   // what shows at `top`, `vh` of it showing: where it is among the blocks and how far under its top that start is; none
   // where no key's start shows)
@@ -3891,7 +3917,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut j = collections::int_min(all.first_at(edge), all.length() - 1)
     while j < all.length() && all.top(j) < foot {
       match in_sight(j) {
-        Some(sj) => return Some((j, sj))
+        Some(sj) => {
+          if top > 0.000001 &&
+          held_by.v is Some(h) &&
+          laid_at.get(h) is Some(i) &&
+          i > j &&
+          i < all.length() &&
+          row_size_pending(all.key(j)) &&
+          in_sight(i) is Some(si) {
+            anchor_lent.v = true
+            lent_from.v = Some(all.key(j))
+            return Some((i, si))
+          }
+          return Some((j, sj))
+        }
         Option::None => ()
       }
       j = j + 1
@@ -5695,6 +5734,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // it, and that fill, going out from it alone, let go of every block in sight to make them again. Those that show its
   // stand-ins.)
   let anchor_put = fn(all : Places[Int], top : Double, vh : Double, x : Double) {
+    // (lent still where this keeps the one it was lent to: a second fill in the same layout, read_keeps)
+    let lent_to = if anchor_lent.v && read_keeps.v { collections::opt_map(anchor.v, fn(a) { a.0 }) } else { Option::None }
+    let prev_lent_from = if anchor_lent.v && read_keeps.v { lent_from.v } else { Option::None }
+    anchor_lent.v = false
+    lent_from.v = Option::None
     let read = read_anchor(all, top, vh)
     anchor_start.v = collections::opt_map(read, fn(r) { r.1 })
     anchor.v = if read is Some((j, _)) {
@@ -5753,11 +5797,32 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         while j < all.length() && all.top(j) < top + vh && !(all.known(j) && holds(all.key(j))) {
           j = j + 1
         }
-        if j < all.length() && all.top(j) < top + vh { j } else { first }
+        if !(j < all.length() && all.top(j) < top + vh) {
+          first
+        } else if top > 0.000001 &&
+        held_by.v is Some(h) &&
+        laid_at.get(h) is Some(i) &&
+        i > j &&
+        i < all.length() &&
+        all.top(i) < top + vh &&
+        all.known(i) &&
+        holds(h) &&
+        row_size_pending(all.key(j)) {
+          anchor_lent.v = true
+          i
+        } else {
+          j
+        }
       }
       Some((all.key(j), top - all.top(j)))
     } else {
       Option::None
+    }
+    if lent_to is Some(k) && anchor.v is Some((now, _)) && now == k {
+      anchor_lent.v = true
+      if lent_from.v is None {
+        lent_from.v = prev_lent_from
+      }
     }
     anchor_x.v = Some(x)
     scrolled_from_anchor.v = false
@@ -5771,14 +5836,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_else_start.clear()
     anchor_else_h.clear()
     anchor_vh.v = vh
-    // (held by a marked start: the stand-ins' starts read for the next few marked under it, in sight)
+    // (held by a marked start: the stand-ins' starts read for the next few marked under it, in sight;
+    // when lent from the first visible marked start, keep that original start first in `anchor_else`
+    // so removing or moving the lent anchor returns cleanly to it)
     let mut starts_left = if read is Some(_) { 3 } else { 0 }
     let after = match read {
       Some((j, _)) => j
       Option::None => all.length()
     }
+    let lent_from_key = match lent_from.v {
+      Some(lk) if holds(lk) && laid_at.get(lk) is Some(lf) && lf < all.length() =>
+      match start_of(all, lf) {
+        Some(ls) => {
+          anchor_else.push((lk, top - all.top(lf)))
+          anchor_else_start.push(Some(ls))
+          anchor_else_h.push(all.h(lf))
+          Some(lk)
+        }
+        Option::None => Option::None
+      }
+      _ => Option::None
+    }
     for k in shown_now {
-      if holds(k) && laid_at.get(k) is Some(i) && i < all.length() {
+      if lent_from_key != Some(k) && holds(k) && laid_at.get(k) is Some(i) && i < all.length() {
         anchor_else.push((k, top - all.top(i)))
         let st = if starts_left > 0 && i > after && all.top(i) < top + vh {
           let got = start_of(all, i)
@@ -6015,18 +6095,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let on = list_in_stable_order(ranks)
     let mut first = -1
+    let mut lent_idx = -1
     for i, c in cands {
       if on[i] {
         if c.0 == a {
           return
+        }
+        if anchor_lent.v && lent_from.v == Some(c.0) {
+          lent_idx = i
         }
         if first < 0 {
           first = i
         }
       }
     }
-    guard first >= 0 else { return }
-    let (k, off, st, _) = cands[first]
+    let pick = if lent_idx >= 0 { lent_idx } else { first }
+    guard pick >= 0 else { return }
+    let (k, off, st, _) = cands[pick]
     anchor.v = Some((k, off))
     anchor_start.v = st
   }
@@ -9766,7 +9851,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if put_unmade && all.length() > 0 {
       anchor_there(all, top, vh, top)
     } else {
+      held_by.v = if ai >= 0 && ai < all.length() { Some(all.key(ai)) } else { Option::None }
       anchor_put(all, top, vh, top)
+      held_by.v = Option::None
+      if anchor_lent.v && !anchor_return_queued.v {
+        anchor_return_queued.v = true
+        // (told by the end of this layout: the first that shows holds it from there, unless it moved meanwhile)
+        self.tree.laid_waits.push(fn() {
+          anchor_return_queued.v = false
+          guard self.alive() && !self.tree.gone else {
+            anchor_lent.v = false
+            return
+          }
+          guard anchor_lent.v && !scrolled_from_anchor.v && !put_anew() else { return }
+          let there = signals::untracked(at)
+          guard anchor_x.v is Some(was) && (there - was).abs() <= 0.000001 else { return }
+          let now = places(laid.untracked())
+          let vh_now = match s.seen.untracked() {
+            Some((_, h)) => h
+            Option::None => 0.0
+          }
+          anchor_put(now, top_now(now, there), vh_now, there)
+        })
+      }
     }
     read_keeps.v = false
     // (a block asked in sight: gliding there from here, set out as the scroll is put. Its ask put back where this fill
