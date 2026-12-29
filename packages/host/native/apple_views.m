@@ -708,6 +708,251 @@ static void popup_made(MBNative *v, int32_t vid);
 
 #include "apple_web.h"
 
+#if !TARGET_OS_OSX
+API_AVAILABLE(ios(16.0))
+@interface MBTextSearchOptions : UITextSearchOptions
+@end
+@implementation MBTextSearchOptions
+- (UITextSearchMatchMethod)wordMatchMethod { return UITextSearchMatchMethodContains; }
+- (NSStringCompareOptions)stringCompareOptions { return NSCaseInsensitiveSearch; }
+@end
+
+API_AVAILABLE(ios(16.0))
+@interface MBWebFindHit : NSObject
+@property(nonatomic, strong) UITextRange *range;
+@property(nonatomic, copy) UITextSearchDocumentIdentifier doc;
+@end
+@implementation MBWebFindHit
+@end
+
+@class MBWebFindSession;
+
+// Weakly-linked per-search aggregator so canceled, superseded, or zero-match searches never retain the
+// session or apply stale highlights/scrolls after the generation advances.
+API_AVAILABLE(ios(16.0))
+@interface MBWebFindAggregator : NSObject <UITextSearchAggregator>
+@property(nonatomic, weak) MBWebFindSession *owner;
+@property(nonatomic) uint64_t gen;
+@property(nonatomic, strong) NSMutableArray<MBWebFindHit *> *hits;
+@end
+
+API_AVAILABLE(ios(16.0))
+@interface MBWebFindSession : UIFindSession
+@property(nonatomic, weak) MBWebView *ownerView;
+@property(nonatomic) uint64_t ownerGen;
+@property(nonatomic) int64_t ownerInputSeq;
+@property(nonatomic, weak) id<UITextSearching> searchable;
+@property(nonatomic, strong) NSArray<MBWebFindHit *> *matches;
+@property(nonatomic) NSInteger currentIdx;
+@property(nonatomic) uint64_t gen;
+@property(nonatomic) uint64_t scrollCommitGen;
+@property(nonatomic) BOOL searching;
+@property(nonatomic) BOOL initialBackwards;
+@property(nonatomic) NSInteger pendingDelta;
+- (instancetype)initWithOwner:(MBWebView *)owner gen:(uint64_t)ownerGen searchable:(id<UITextSearching>)searchable;
+- (BOOL)isCurrentForGen:(uint64_t)gen;
+- (void)startQuery:(NSString *)query backwards:(BOOL)backwards;
+- (void)stepBackwards:(BOOL)backwards;
+- (void)finishGen:(uint64_t)gen hits:(NSArray<MBWebFindHit *> *)raw;
+@end
+
+@implementation MBWebFindAggregator
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  _hits = [NSMutableArray new];
+  return self;
+}
+- (NSOrderedSet<UITextRange *> *)allFoundRanges {
+  NSMutableOrderedSet<UITextRange *> *set = [NSMutableOrderedSet orderedSetWithCapacity:self.hits.count];
+  for (MBWebFindHit *h in self.hits) [set addObject:h.range];
+  return set;
+}
+- (void)foundRange:(UITextRange *)range
+    forSearchString:(NSString *)string
+         inDocument:(UITextSearchDocumentIdentifier)document {
+  (void)string;
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self foundRange:range forSearchString:string inDocument:document];
+    });
+    return;
+  }
+  MBWebFindSession *o = self.owner;
+  if (!o || ![o isCurrentForGen:self.gen] || !range) return;
+  MBWebFindHit *h = [MBWebFindHit new];
+  h.range = range;
+  h.doc = document;
+  [self.hits addObject:h];
+}
+- (void)invalidateFoundRange:(UITextRange *)range inDocument:(UITextSearchDocumentIdentifier)document {
+  (void)range;
+  (void)document;
+}
+- (void)invalidate {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self invalidate];
+    });
+    return;
+  }
+  [self.hits removeAllObjects];
+}
+- (void)finishedSearching {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self finishedSearching];
+    });
+    return;
+  }
+  MBWebFindSession *o = self.owner;
+  if (!o || ![o isCurrentForGen:self.gen]) return;
+  [o finishGen:self.gen hits:[self.hits copy]];
+}
+@end
+
+@implementation MBWebFindSession
+- (instancetype)initWithOwner:(MBWebView *)owner gen:(uint64_t)ownerGen searchable:(id<UITextSearching>)searchable {
+  if (!(self = [super init])) return nil;
+  _ownerView = owner;
+  _ownerGen = ownerGen;
+  _searchable = searchable;
+  _matches = @[];
+  _currentIdx = NSNotFound;
+  return self;
+}
+- (BOOL)isCurrentForGen:(uint64_t)gen {
+  MBWebView *ov = self.ownerView;
+  return ov != nil && !ov.closed && ov.findGen == self.ownerGen && self.gen == gen;
+}
+- (NSInteger)resultCount { return (NSInteger)self.matches.count; }
+- (NSInteger)highlightedResultIndex { return self.currentIdx; }
+- (void)decorateOnlyAt:(NSInteger)nextIdx {
+  if (![self isCurrentForGen:self.gen]) return;
+  id<UITextSearching> s = self.searchable;
+  if (!s || nextIdx < 0 || nextIdx >= (NSInteger)self.matches.count) return;
+  if (self.currentIdx != NSNotFound && self.currentIdx >= 0 && self.currentIdx < (NSInteger)self.matches.count &&
+      self.currentIdx != nextIdx) {
+    MBWebFindHit *prev = self.matches[(NSUInteger)self.currentIdx];
+    [s decorateFoundTextRange:prev.range inDocument:prev.doc usingStyle:UITextSearchFoundTextStyleFound];
+  }
+  MBWebFindHit *cur = self.matches[(NSUInteger)nextIdx];
+  self.currentIdx = nextIdx;
+  if ([s respondsToSelector:@selector(willHighlightFoundTextRange:inDocument:)]) {
+    [s willHighlightFoundTextRange:cur.range inDocument:cur.doc];
+  }
+  [s decorateFoundTextRange:cur.range inDocument:cur.doc usingStyle:UITextSearchFoundTextStyleHighlighted];
+}
+- (void)dispatchScrollAt:(NSInteger)idx {
+  if (![self isCurrentForGen:self.gen]) return;
+  id<UITextSearching> s = self.searchable;
+  if (!s || idx < 0 || idx >= (NSInteger)self.matches.count || idx != self.currentIdx) return;
+  MBWebView *ov = self.ownerView;
+  if (ov && ov.inputSeq != self.ownerInputSeq) return;
+  MBWebFindHit *cur = self.matches[(NSUInteger)idx];
+  if ([s respondsToSelector:@selector(scrollRangeToVisible:inDocument:)]) {
+    [s scrollRangeToVisible:cur.range inDocument:cur.doc];
+  }
+}
+- (void)applyHighlightAt:(NSInteger)nextIdx {
+  [self decorateOnlyAt:nextIdx];
+  [self dispatchScrollAt:nextIdx];
+}
+- (void)startQuery:(NSString *)query backwards:(BOOL)backwards {
+  id<UITextSearching> s = self.searchable;
+  if (!s) return;
+  self.gen++;
+  self.scrollCommitGen++;
+  MBWebView *ov = self.ownerView;
+  self.ownerInputSeq = ov ? ov.inputSeq : 0;
+  [s clearAllDecoratedFoundText];
+  self.matches = @[];
+  self.currentIdx = NSNotFound;
+  self.searching = YES;
+  self.initialBackwards = backwards;
+  self.pendingDelta = 0;
+  MBWebFindAggregator *agg = [MBWebFindAggregator new];
+  agg.owner = self;
+  agg.gen = self.gen;
+  [s performTextSearchWithQueryString:query usingOptions:[MBTextSearchOptions new] resultAggregator:agg];
+}
+- (void)stepBackwards:(BOOL)backwards {
+  if (![self isCurrentForGen:self.gen]) return;
+  MBWebView *ov = self.ownerView;
+  self.ownerInputSeq = ov ? ov.inputSeq : 0;
+  NSInteger delta = backwards ? -1 : 1;
+  if (self.searching) {
+    self.pendingDelta += delta;
+    return;
+  }
+  NSInteger n = (NSInteger)self.matches.count;
+  if (n <= 0) return;
+  NSInteger next;
+  if (self.currentIdx == NSNotFound) {
+    next = backwards ? (n - 1) : 0;
+  } else {
+    next = (self.currentIdx + delta) % n;
+    if (next < 0) next += n;
+  }
+  [self decorateOnlyAt:next];
+  if (ov && ov.web) {
+    uint64_t cgen = ++self.scrollCommitGen;
+    uint64_t sgen = self.gen;
+    int64_t inSeq = self.ownerInputSeq;
+    __weak MBWebFindSession *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      MBWebFindSession *ms = weakSelf;
+      if (!ms || ![ms isCurrentForGen:sgen] || ms.scrollCommitGen != cgen) return;
+      MBWebView *mv = ms.ownerView;
+      if (!mv || mv.inputSeq != inSeq) return;
+      [ms dispatchScrollAt:ms.currentIdx];
+    });
+  } else {
+    [self dispatchScrollAt:next];
+  }
+}
+- (void)highlightNextResultInDirection:(UITextStorageDirection)direction {
+  [self stepBackwards:(direction == UITextStorageDirectionBackward)];
+}
+- (void)finishGen:(uint64_t)gen hits:(NSArray<MBWebFindHit *> *)raw {
+  if (![self isCurrentForGen:gen]) return;
+  self.searching = NO;
+  id<UITextSearching> s = self.searchable;
+  if (!s || raw.count == 0) {
+    self.matches = @[];
+    self.currentIdx = NSNotFound;
+    self.pendingDelta = 0;
+    return;
+  }
+  BOOL cmpDocs = [s respondsToSelector:@selector(compareOrderFromDocument:toDocument:)];
+  NSArray<MBWebFindHit *> *sorted = [raw sortedArrayUsingComparator:^NSComparisonResult(MBWebFindHit *a, MBWebFindHit *b) {
+    if (a.doc != b.doc && (!a.doc || !b.doc || ![a.doc isEqual:b.doc])) {
+      if (cmpDocs && a.doc && b.doc) return [s compareOrderFromDocument:a.doc toDocument:b.doc];
+    }
+    return [s compareFoundRange:a.range toRange:b.range inDocument:a.doc];
+  }];
+  self.matches = sorted;
+  for (MBWebFindHit *h in sorted) {
+    [s decorateFoundTextRange:h.range inDocument:h.doc usingStyle:UITextSearchFoundTextStyleFound];
+  }
+  NSInteger n = (NSInteger)sorted.count;
+  NSInteger base = self.initialBackwards ? (n - 1) : 0;
+  NSInteger target = (base + self.pendingDelta) % n;
+  if (target < 0) target += n;
+  self.pendingDelta = 0;
+  [self applyHighlightAt:target];
+}
+- (void)invalidateFoundResults {
+  self.gen++;
+  self.scrollCommitGen++;
+  self.searching = NO;
+  self.matches = @[];
+  self.currentIdx = NSNotFound;
+  self.pendingDelta = 0;
+  [self.searchable clearAllDecoratedFoundText];
+}
+@end
+#endif
+
 @implementation MBNative {
   double _stoodSaid[10];  // mb_host_view_info's numbers as the app was last told (stood)
 }
@@ -2133,6 +2378,7 @@ void mb_host_view_close(int32_t vid) {
     resign_page_focus(v);
     set_page_ignores_mouse_move(v, YES);
 #endif
+    mb_web_clear_find(v);
     close_web(v);
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
@@ -2612,15 +2858,63 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     return;
   }
   // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find, nothing run in the
-  // page (WKWebView's public API has no end to a find: its last match stays selected till the page is clicked)
+  // page. On iOS 16+, drive WebKit's UIFindSession via UIFindInteractionDelegate without presenting the system find
+  // navigator so the canvas view keeps firstResponder; on macOS, use WKWebView findString: with tracked query state.
   if (what == 9) {
-    if (v.kind != 5 || !v.web || t.length < 2) return;
+    if (v.kind != 5 || v.closed || !v.web) return;
+    if (t.length == 0) {
+      mb_web_clear_find(v);
+      return;
+    }
+    if (t.length < 2) return;
+    unichar dir = [t characterAtIndex:0];
+    if (dir != 'f' && dir != 'b') return;
+    BOOL backwards = dir == 'b';
+    NSString *query = [t substringFromIndex:1];
+#if !TARGET_OS_OSX
+    if (@available(iOS 16.0, *)) {
+      BOOL sameQuery = v.findSession != nil && v.findQuery != nil && [v.findQuery isEqualToString:query];
+      if (sameQuery && [v.findSession isKindOfClass:MBWebFindSession.class]) {
+        MBWebFindSession *ms = (MBWebFindSession *)v.findSession;
+        // Re-search if a completed search had 0 matches so dynamically inserted text can be found on retry.
+        if (!ms.searching && ms.resultCount == 0) {
+          sameQuery = NO;
+        }
+      }
+      if (!sameQuery) {
+        mb_web_clear_find(v);
+        v.web.findInteractionEnabled = YES;
+        UIFindInteraction *fi = v.web.findInteraction;
+        id<UIFindInteractionDelegate> del = fi.delegate;
+        UIFindSession *wkSession = (fi && del) ? [del findInteraction:fi sessionForView:v.web] : nil;
+        if (!wkSession) return;
+        id<UITextSearching> searchable =
+            [wkSession isKindOfClass:UITextSearchingFindSession.class]
+                ? ((UITextSearchingFindSession *)wkSession).searchableObject
+                : nil;
+        if (!searchable) return;
+        v.findGen++;
+        MBWebFindSession *session = [[MBWebFindSession alloc] initWithOwner:v gen:v.findGen searchable:searchable];
+        if ([del respondsToSelector:@selector(findInteraction:didBeginFindSession:)]) {
+          [del findInteraction:fi didBeginFindSession:session];
+        }
+        v.findSession = session;
+        v.findQuery = query;
+        [session startQuery:query backwards:backwards];
+      } else if ([v.findSession isKindOfClass:MBWebFindSession.class]) {
+        [(MBWebFindSession *)v.findSession stepBackwards:backwards];
+      }
+      return;
+    }
+#endif
     if (@available(macOS 11.0, iOS 14.0, *)) {
+      v.findQuery = query;
+      v.findGen++;
       WKFindConfiguration *fc = [WKFindConfiguration new];
-      fc.backwards = [t characterAtIndex:0] == 'b';
+      fc.backwards = backwards;
       fc.caseSensitive = NO;
       fc.wraps = YES;
-      [v.web findString:[t substringFromIndex:1]
+      [v.web findString:query
           withConfiguration:fc
           completionHandler:^(WKFindResult *r) {
             (void)r;

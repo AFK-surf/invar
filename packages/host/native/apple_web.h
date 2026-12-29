@@ -152,6 +152,31 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 
 static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind == 5; }
 
+// Clears any active find-in-page session/highlights and resets tracked find state on `v`.
+// On iOS 16+, WKWebView's public UIFindInteraction / UITextSearching interfaces expose no match geometry
+// (WKFoundDOMTextRange returns empty rects from UITextInput) and no API to cancel an already-dispatched
+// scrollRangeToVisible: IPC. Intentionally never install contentOffset KVO rollbacks, delayed scroll
+// timers, or scrollView.contentOffset writes so legitimate host, page-script, anchor, animation, and
+// touch scrolls are never intercepted or snapped back.
+static void mb_web_clear_find(MBWebView *v) {
+  if (!v) return;
+  v.findQuery = nil;
+  v.findGen++;
+#if !TARGET_OS_OSX
+  if (@available(iOS 16.0, *)) {
+    UIFindSession *session = v.findSession;
+    v.findSession = nil;
+    if (session) {
+      [session invalidateFoundResults];
+      UIFindInteraction *fi = v.web.findInteraction;
+      if (fi && [fi.delegate respondsToSelector:@selector(findInteraction:didEndFindSession:)]) {
+        [fi.delegate findInteraction:fi didEndFindSession:session];
+      }
+    }
+  }
+#endif
+}
+
 @implementation MBNative (Web)
 // What a browser's web view is watched for (wire_browser): whether `ctx` is one of its keys, taken here.
 - (BOOL)webObserved:(NSString *)path context:(void *)ctx {
@@ -1022,6 +1047,7 @@ static BOOL iso_same_doc(NSString *cur, NSString *u, WKNavigationType t) {
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind == 3 && !self.closed) [self denyPendingMediaNotify:YES];
   if (self.kind != 5 || self.closed) return;
+  mb_web_clear_find(self);
   // (before WebKit forgets it: the address of the page that is gone, still where the browser is)
   [self settleAddress];
   [self dismissDialogs:YES];
@@ -1093,6 +1119,7 @@ static NSString *const kBrowserIconJS =
       if (@available(iOS 15.0, *)) wv.underPageBackgroundColor = nil;
     }
 #endif
+    mb_web_clear_find(self);
     [self isoCommits];
     self.documentOwnsURL = YES;
     [self settleAddress];
