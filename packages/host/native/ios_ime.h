@@ -10,9 +10,33 @@
 - (void)selectionDidChange:(id)textInput;
 @end
 
+// field_session, let_go and set_ime may all describe one edit. Ending a mark needs an immediate notification,
+// otherwise set_ime can include the reset in its own change. A standalone reset is sent by the main queue.
+typedef enum { MB_IME_NO_RESET, MB_IME_RESET_PENDING, MB_IME_MARK_ENDED, MB_IME_RESET_SENT } MBImeReset;
+
+// A keyboard extension can revise a sentence with a burst of deletes and one write, already in flight
+// when the field is cleared. Only an empty delete within 600 ms arms a write, and only for 100 ms.
+typedef struct {
+  enum { MB_IME_IDLE, MB_IME_CLEARED, MB_IME_DELETED, MB_IME_DISCARD } stage;
+  double clearedAtMs, staleDeleteAtMs;
+} MBImeRevision;
+
+static inline MBImeRevision mb_ime_revision(MBImeRevision old, BOOL deleting, double nowMs) {
+  if (deleting) {
+    if (old.stage != MB_IME_IDLE && nowMs >= old.clearedAtMs && nowMs - old.clearedAtMs <= 600)
+      return (MBImeRevision){MB_IME_DELETED, old.clearedAtMs, nowMs};
+  } else if (old.stage == MB_IME_DELETED && nowMs >= old.staleDeleteAtMs && nowMs - old.staleDeleteAtMs <= 100) {
+    return (MBImeRevision){MB_IME_DISCARD, old.clearedAtMs, 0};
+  }
+  return (MBImeRevision){0};
+}
+
 @protocol MBImeView <NSObject>
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int32_t imeFieldSession;
+@property(nonatomic) MBImeReset imeReset;
+@property(nonatomic) NSUInteger imeSyncDepth;
+@property(nonatomic) MBImeRevision imeRevision;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
@@ -30,22 +54,83 @@ static inline NSRange mb_ime_clamp_sel(NSString *text, NSInteger a, NSInteger b)
   return NSMakeRange(start, end - start);
 }
 
-static inline void mb_ime_clear_marked(id<MBImeView> v, NSString *text, NSRange sel) {
+// One host edit. A nil text moves only the selection. UIKit may call back into UITextInput at any of these
+// four points: those calls must not echo an old edit into the field the host is synchronizing.
+static inline void mb_ime_sync(id<MBImeView> v, NSString *text, NSRange sel) {
   id<MBImeDelegate> d = [v imeInputDelegate];
-  [d textWillChange:v];
-  v.marked = NSMakeRange(NSNotFound, 0);
-  v.doc = text;
+  v.imeSyncDepth++;
+  [d selectionWillChange:v];
+  if (text) {
+    [d textWillChange:v];
+    v.marked = NSMakeRange(NSNotFound, 0);
+    v.doc = text;
+  }
   v.sel = sel;
-  [d textDidChange:v];
+  if (text) [d textDidChange:v];
+  [d selectionDidChange:v];
+  v.imeSyncDepth--;
 }
 
-// The field let go of what the input method was composing in it (ime_let_go: its words sent or set while a
-// word or a dictation was composed): the composition dropped and the input method told the text changed, as a
-// UITextView's setText tells it, so that it stops composing there. The set_ime after it brings the field's words.
-static inline void mb_ime_let_go(id<MBImeView> v) {
-  if (!v || v.marked.location == NSNotFound) return;
+static inline void mb_ime_reset_doc(id<MBImeView> v) {
   NSString *doc = v.doc ?: @"";
-  mb_ime_clear_marked(v, doc, mb_ime_clamp_sel(doc, (NSInteger)v.sel.location, (NSInteger)(v.sel.location + v.sel.length)));
+  mb_ime_sync(v, doc, mb_ime_clamp_sel(doc, (NSInteger)v.sel.location, (NSInteger)NSMaxRange(v.sel)));
+}
+
+static inline void mb_ime_flush_reset(id<MBImeView> v) {
+  MBImeReset reset = v.imeReset;
+  if (reset != MB_IME_RESET_PENDING && reset != MB_IME_MARK_ENDED) return;
+  v.imeReset = MB_IME_RESET_SENT;
+  if (reset == MB_IME_RESET_PENDING && v.imeActive && v.isFirstResponder) mb_ime_reset_doc(v);
+}
+
+// An input arriving before the queue drains belongs after the reset. Finish it before echoing the key.
+static inline BOOL mb_ime_begin_input(id<MBImeView> v) {
+  if (v.imeSyncDepth > 0) return NO;
+  mb_ime_flush_reset(v);
+  v.imeReset = MB_IME_NO_RESET;
+  return YES;
+}
+
+// A voice IME can keep revising committed words without a mark, even when the words themselves are unchanged.
+static inline void mb_ime_let_go(id<MBImeView> v) {
+  if (!v) return;
+  if (v.marked.location != NSNotFound) {
+    v.imeReset = MB_IME_MARK_ENDED;
+    mb_ime_reset_doc(v);  // a mark must be gone before the next selection is put
+  } else {
+    if (!v.imeActive || !v.isFirstResponder || v.imeReset == MB_IME_RESET_PENDING || v.imeReset == MB_IME_MARK_ENDED)
+      return;
+    v.imeReset = MB_IME_RESET_PENDING;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{ mb_ime_flush_reset(v); });
+}
+
+static inline void mb_ime_forget_revision(id<MBImeView> v) {
+  v.imeRevision = (MBImeRevision){0};
+  v.imeReset = MB_IME_NO_RESET;
+}
+
+// A replacement addresses the document the keyboard read. Clamping a stale range to (0, 0) would insert
+// the revision into a field that has already been cleared.
+static inline BOOL mb_ime_valid_range(BOOL present, NSInteger a, NSInteger b, NSUInteger length) {
+  return present && a >= 0 && b >= a && (NSUInteger)b <= length;
+}
+
+static inline BOOL mb_ime_edit(id<MBImeView> v, BOOL deleting, BOOL keyCatching, double nowMs) {
+  BOOL empty = !keyCatching && !v.doc.length && v.marked.location == NSNotFound && v.imeActive && v.isFirstResponder;
+  MBImeRevision next = empty ? mb_ime_revision(v.imeRevision, deleting, nowMs) : (MBImeRevision){0};
+  v.imeRevision = next;
+  if (next.stage != MB_IME_DISCARD) return NO;
+  mb_ime_sync(v, @"", NSMakeRange(0, 0));
+  return YES;
+}
+
+static inline void mb_ime_note_delete(id<MBImeView> v, BOOL keyCatching, double nowMs) {
+  mb_ime_edit(v, YES, keyCatching, nowMs);
+}
+
+static inline BOOL mb_ime_drop_revision(id<MBImeView> v, NSString *text, BOOL keyCatching, double nowMs) {
+  return text.length && mb_ime_edit(v, NO, keyCatching, nowMs);
 }
 
 // Another field than before takes what is typed (or a document, a key catcher, none; or the same one begun anew by the
@@ -54,6 +139,7 @@ static inline void mb_ime_let_go(id<MBImeView> v) {
 static inline void mb_ime_field_session(id<MBImeView> v, int32_t session) {
   if (!v || v.imeFieldSession == session) return;
   v.imeFieldSession = session;
+  mb_ime_forget_revision(v);
   mb_ime_let_go(v);
 }
 
@@ -64,11 +150,9 @@ static inline BOOL mb_ime_can_become_first_responder(id<MBImeView> v) {
 static inline void mb_ime_resign_if_idle(id<MBImeView> v) {
   if (!v || v.imeActive) return;
   v.kbShown = NO;
+  mb_ime_forget_revision(v);
   if (!v.isFirstResponder) return;
-  if (v.marked.location != NSNotFound) {
-    NSString *doc = v.doc ?: @"";
-    mb_ime_clear_marked(v, doc, mb_ime_clamp_sel(doc, (NSInteger)v.sel.location, (NSInteger)(v.sel.location + v.sel.length)));
-  }
+  if (v.marked.location != NSNotFound) mb_ime_reset_doc(v);
   [v resignFirstResponder];
 }
 
@@ -81,20 +165,19 @@ static inline void mb_ime_set(id<MBImeView> v, BOOL active, CGRect caret, NSStri
   // discard marked text and notify the input delegate first so UIKit finishes composition cleanly before resigning.
   NSString *t = text ?: @"";
   NSRange sel = mb_ime_clamp_sel(t, a, b);
-  if ((!v.imeActive || !was) && v.marked.location != NSNotFound) {
-    mb_ime_clear_marked(v, t, sel);
-  } else if (v.marked.location == NSNotFound) {
-    id<MBImeDelegate> d = [v imeInputDelegate];
-    if (![t isEqualToString:v.doc]) {
-      [d textWillChange:v];
-      v.doc = t;
-      v.sel = sel;
-      [d textDidChange:v];
-    } else if (!NSEqualRanges(sel, v.sel)) {
-      [d selectionWillChange:v];
-      v.sel = sel;
-      [d selectionDidChange:v];
-    }
+  MBImeReset reset = v.imeReset;
+  v.imeReset = MB_IME_NO_RESET;
+  if (!active || !was || t.length || !v.isFirstResponder) {
+    v.imeRevision = (MBImeRevision){0};
+  } else if (reset != MB_IME_NO_RESET && v.doc.length) {
+    v.imeRevision = (MBImeRevision){MB_IME_CLEARED, mb_now_ms(), 0};
+  }
+  BOOL marked = v.marked.location != NSNotFound;
+  if (!marked || !active || !was || reset != MB_IME_NO_RESET) {
+    if (marked || reset == MB_IME_RESET_PENDING || ![t isEqualToString:v.doc])
+      mb_ime_sync(v, t, sel);
+    else if (!NSEqualRanges(sel, v.sel))
+      mb_ime_sync(v, nil, sel);
   }
   if (!v.imeActive || !was) v.kbShown = NO;
   if (v.imeActive && !was) [v becomeFirstResponder];
@@ -112,10 +195,7 @@ static inline BOOL mb_ime_can_select(id<MBImeView> v, BOOL secret) {
 // told, as a selection the view moves is told to it.
 static inline void mb_ime_put_sel(id<MBImeView> v, NSRange r) {
   if (!v || NSEqualRanges(v.sel, r)) return;
-  id<MBImeDelegate> d = [v imeInputDelegate];
-  [d selectionWillChange:v];
-  v.sel = r;
-  [d selectionDidChange:v];
+  mb_ime_sync(v, nil, r);
 }
 
 // Minimum height (in points) above the bottom safe area for a docked keyboard frame to count as a full on-screen

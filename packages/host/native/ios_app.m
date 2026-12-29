@@ -121,6 +121,9 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int32_t imeFieldSession;
+@property(nonatomic) MBImeReset imeReset;
+@property(nonatomic) NSUInteger imeSyncDepth;
+@property(nonatomic) MBImeRevision imeRevision;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 // the field's text as the input method sees it, composition included
@@ -791,6 +794,11 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 
 - (id<MBImeDelegate>)imeInputDelegate { return (id<MBImeDelegate>)self.inputDelegate; }
 - (BOOL)canBecomeFirstResponder { return mb_ime_can_become_first_responder(self); }
+- (BOOL)resignFirstResponder {
+  BOOL resigned = [super resignFirstResponder];
+  if (resigned) mb_ime_forget_revision(self);
+  return resigned;
+}
 // (a key catcher has none, but says it has: the keyboard's delete then deletes, as Backspace, on the screen it types into)
 - (BOOL)hasText { return key_catching || self.doc.length > 0; }
 
@@ -805,18 +813,23 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 }
 
 - (void)insertText:(NSString *)text {
+  if (!mb_ime_begin_input(self)) return;
   if ([text isEqualToString:@"\n"]) {
+    mb_ime_forget_revision(self);
     if (self.marked.location != NSNotFound) send_text(2, @"", 0, 0);
     self.marked = NSMakeRange(NSNotFound, 0);
     ios_tap_key(7, 0);
     return;
   }
+  if (mb_ime_drop_revision(self, text, key_catching, mb_now_ms())) return;
   [self echo:self.marked.location != NSNotFound ? self.marked : self.sel with:text];
   self.marked = NSMakeRange(NSNotFound, 0);
   send_text(0, text, 0, 0);
 }
 
 - (void)deleteBackward {
+  if (!mb_ime_begin_input(self)) return;
+  mb_ime_note_delete(self, key_catching, mb_now_ms());
   if (self.marked.location != NSNotFound) {
     send_text(1, @"", 0, 0);
     [self echo:self.marked with:@""];
@@ -830,7 +843,17 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 }
 
 - (void)replaceRange:(UITextRange *)range withText:(NSString *)text {
-  MBRange *r = (MBRange *)range;
+  if (!mb_ime_begin_input(self)) return;
+  MBRange *r = [range isKindOfClass:MBRange.class] ? (MBRange *)range : nil;
+  BOOL wasMarked = self.marked.location != NSNotFound;
+  self.marked = NSMakeRange(NSNotFound, 0);
+  // A revision can use a valid insertion at (0, 0) after deleting from the already empty field.
+  if (!mb_ime_valid_range(r != nil, r.a, r.b, self.doc.length) ||
+      mb_ime_drop_revision(self, text, key_catching, mb_now_ms())) {
+    if (wasMarked) send_text(1, @"", 0, 0);
+    return;
+  }
+  mb_ime_forget_revision(self);
   [self echo:NSMakeRange(r.a, r.b - r.a) with:text];
   send_text(3, @"", (int)r.a, (int)r.b);
   send_text(0, text, 0, 0);
@@ -840,6 +863,7 @@ static void ios_tap_key(int32_t code, int32_t mods) {
   return [MBRange from:self.sel.location to:self.sel.location + self.sel.length];
 }
 - (void)setSelectedTextRange:(UITextRange *)range {
+  if (!mb_ime_begin_input(self)) return;
   MBRange *r = (MBRange *)range;
   // (the keyboard's trackpad: UIKit puts what closestPositionToPoint: answered after each of its moves, the caret
   // where it was before the field moved it; the field's to place it then)
@@ -854,7 +878,9 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 }
 
 - (void)setMarkedText:(NSString *)text selectedRange:(NSRange)sel {
+  if (!mb_ime_begin_input(self)) return;
   NSString *t = text ?: @"";
+  if (mb_ime_drop_revision(self, t, key_catching, mb_now_ms())) return;
   NSUInteger start = self.marked.location != NSNotFound ? self.marked.location : self.sel.location;
   NSUInteger oldLen = self.marked.location != NSNotFound ? self.marked.length : self.sel.length;
   NSString *base = self.doc;
@@ -866,6 +892,7 @@ static void ios_tap_key(int32_t code, int32_t mods) {
 }
 
 - (void)unmarkText {
+  if (!mb_ime_begin_input(self)) return;
   if (self.marked.location == NSNotFound) return;
   self.marked = NSMakeRange(NSNotFound, 0);
   send_text(2, @"", 0, 0);
@@ -939,6 +966,8 @@ static BOOL ios_paste_reads_html(MBIosPasteboardWrite *pending) {
   return NO;
 }
 - (void)paste:(id)sender {
+  mb_ime_flush_reset(self);
+  mb_ime_forget_revision(self);
   MBIosPasteboardWrite *pending = nil;
   if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
     if (mb_ios_pasteboard_shadow_image_data(pending) || ios_paste_reads_html(pending)) {

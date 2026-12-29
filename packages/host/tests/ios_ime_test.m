@@ -5,11 +5,25 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <stdio.h>
+static double nowMs = 1000;
+static double mb_now_ms(void) { return nowMs; }
 #import "ios_ime.h"
 #import "ios_theme_pref.h"
 
+static int failed, checks;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    checks++;                                                         \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed = 1;                                                     \
+    }                                                                 \
+  } while (0)
+
 @interface FakeImeDelegate : NSObject <MBImeDelegate>
 @property(nonatomic, strong) NSMutableArray<NSString *> *events;
+@property(nonatomic, copy) NSString *before, *after;
 @end
 
 @implementation FakeImeDelegate
@@ -18,15 +32,22 @@
   _events = [NSMutableArray array];
   return self;
 }
-- (void)textWillChange:(id)textInput { (void)textInput; [self.events addObject:@"textWillChange"]; }
-- (void)textDidChange:(id)textInput { (void)textInput; [self.events addObject:@"textDidChange"]; }
-- (void)selectionWillChange:(id)textInput { (void)textInput; [self.events addObject:@"selectionWillChange"]; }
-- (void)selectionDidChange:(id)textInput { (void)textInput; [self.events addObject:@"selectionDidChange"]; }
+- (void)record:(NSString *)event view:(id<MBImeView>)v {
+  CHECK(v.imeSyncDepth > 0 && !mb_ime_begin_input(v));
+  [self.events addObject:event];
+}
+- (void)textWillChange:(id<MBImeView>)v { self.before = v.doc; [self record:@"textWillChange" view:v]; }
+- (void)textDidChange:(id<MBImeView>)v { self.after = v.doc; [self record:@"textDidChange" view:v]; }
+- (void)selectionWillChange:(id<MBImeView>)v { [self record:@"selectionWillChange" view:v]; }
+- (void)selectionDidChange:(id<MBImeView>)v { [self record:@"selectionDidChange" view:v]; }
 @end
 
 @interface FakeImeView : NSObject <MBImeView>
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int32_t imeFieldSession;
+@property(nonatomic) MBImeReset imeReset;
+@property(nonatomic) NSUInteger imeSyncDepth;
+@property(nonatomic) MBImeRevision imeRevision;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
@@ -64,19 +85,47 @@
 }
 @end
 
-static int failed;
-
-#define CHECK(c)                                                      \
-  do {                                                                \
-    if (!(c)) {                                                       \
-      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
-      failed = 1;                                                     \
-    }                                                                 \
-  } while (0)
+static FakeImeView *sent_field(void) {
+  FakeImeView *v = [FakeImeView new];
+  mb_ime_set(v, YES, CGRectZero, @"sent", 4, 4);
+  mb_ime_let_go(v);
+  mb_ime_set(v, YES, CGRectZero, @"", 0, 0);
+  CHECK(v.imeRevision.clearedAtMs == nowMs && v.imeSyncDepth == 0);
+  [v.delegate.events removeAllObjects];
+  return v;
+}
 
 int main(void) {
   @autoreleasepool {
     FakeImeView *v = [FakeImeView new];
+    NSArray *change = @[@"selectionWillChange", @"textWillChange", @"textDidChange", @"selectionDidChange"];
+
+    // A third-party voice IME can revise committed text without ever marking it.
+    {
+      FakeImeView *s = [FakeImeView new];
+      mb_ime_field_session(s, 1);
+      mb_ime_set(s, YES, CGRectZero, @"sent", 4, 4);
+      [s.delegate.events removeAllObjects];
+      mb_ime_let_go(s);
+      mb_ime_set(s, YES, CGRectZero, @"sent", 4, 4);
+      CHECK([s.delegate.events isEqualToArray:change]);
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 2);
+      mb_ime_set(s, YES, CGRectZero, @"sent", 4, 4);
+      CHECK([s.delegate.events isEqualToArray:change]);
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 3);
+      mb_ime_let_go(s);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      CHECK([s.delegate.events isEqualToArray:change]);
+      CHECK([s.delegate.before isEqualToString:@"sent"] && [s.delegate.after isEqualToString:@""]);
+      CHECK(s.imeSyncDepth == 0);
+      CHECK(!s.doc.length && NSEqualRanges(s.sel, NSMakeRange(0, 0)) && s.isFirstResponder);
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 3);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      CHECK(s.delegate.events.count == 0);
+    }
 
     // 0. The edit menu's Select (select:; its word is UIKit's tokenizer's: scripts/test-ios-edit-menu.sh): offered
     // only over a caret in words, nothing composed, not a secret's, the field focused; the word put in the keyboard's
@@ -120,11 +169,8 @@ int main(void) {
       mb_ime_let_go(s);
       mb_ime_set(s, YES, CGRectZero, @"hello ni", 0, 5);
       CHECK(s.marked.location == NSNotFound && NSEqualRanges(s.sel, NSMakeRange(0, 5)));
-      CHECK(([s.delegate.events isEqualToArray:@[ @"textWillChange", @"textDidChange", @"selectionWillChange",
-                                                  @"selectionDidChange" ]]));
-      [s.delegate.events removeAllObjects];
-      mb_ime_let_go(s);  // nothing marked: nothing told
-      CHECK(s.delegate.events.count == 0);
+      NSArray *selection = @[@"selectionWillChange", @"selectionDidChange"];
+      CHECK([s.delegate.events isEqualToArray:[change arrayByAddingObjectsFromArray:selection]]);
     }
 
     // 0c. The keys another field's while a word is composed (another session: ime_field_session): the view stays active
@@ -145,11 +191,7 @@ int main(void) {
       mb_ime_set(s, YES, CGRectZero, @"two", 3, 3);
       CHECK([s.doc isEqualToString:@"two"] && NSEqualRanges(s.sel, NSMakeRange(3, 0)));
       CHECK(s.marked.location == NSNotFound && s.isFirstResponder && s.becomeCalls == 1);
-      CHECK(([s.delegate.events isEqualToArray:@[ @"textWillChange", @"textDidChange", @"textWillChange",
-                                                  @"textDidChange" ]]));
-      [s.delegate.events removeAllObjects];
-      mb_ime_field_session(s, 3);  // nothing composed: nothing told
-      CHECK(s.delegate.events.count == 0);
+      CHECK([s.delegate.events isEqualToArray:[change arrayByAddingObjectsFromArray:change]]);
     }
 
     // 1. Idle view cannot become first responder (blocks UIKit modal/tab/window auto-restore).
@@ -180,7 +222,7 @@ int main(void) {
     CHECK(!v.imeActive && !v.isFirstResponder);
     CHECK(v.marked.location == NSNotFound);
     CHECK([v.doc isEqualToString:@""] && NSEqualRanges(v.sel, NSMakeRange(0, 0)));
-    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"resignClean"]]));
+    CHECK([v.delegate.events isEqualToArray:[change arrayByAddingObject:@"resignClean"]]);
 
     // 5. Wedged first responder (was == NO while isFirstResponder == YES) must still resign on mb_ime_set(NO).
     mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"a", 1, 1);
@@ -201,7 +243,7 @@ int main(void) {
     [v.delegate.events removeAllObjects];
     mb_ime_resign_if_idle(v);
     CHECK(!v.isFirstResponder && v.marked.location == NSNotFound);
-    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"resignClean"]]));
+    CHECK([v.delegate.events isEqualToArray:[change arrayByAddingObject:@"resignClean"]]);
 
     // 7. A dictation into an empty field sent while its live result is still marked: the field's words (what is
     // composed left out) are "" before and after, so set_ime alone keeps the composition and the dictation puts its
@@ -217,11 +259,8 @@ int main(void) {
     mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"", 0, 0);
     CHECK(v.marked.location == NSNotFound && v.isFirstResponder);
     CHECK([v.doc isEqualToString:@""] && NSEqualRanges(v.sel, NSMakeRange(0, 0)));
-    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"textWillChange", @"textDidChange"]]));
-    // with nothing composed it does nothing
-    [v.delegate.events removeAllObjects];
-    mb_ime_let_go(v);
-    CHECK(v.delegate.events.count == 0);
+    CHECK([v.delegate.events isEqualToArray:[change arrayByAddingObjectsFromArray:change]]);
+    CHECK(v.imeRevision.clearedAtMs == nowMs);
     mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
 
     // 8. Out-of-bounds selection indices clamp cleanly.
@@ -370,7 +409,148 @@ int main(void) {
     // Made lower or higher at once, not animated: there, though still shown where it was.
     CHECK(mb_ime_top_pt(500.0, 834.0, NO, &highest) == 834.0);
     CHECK(mb_ime_top_pt(834.0, 562.0, NO, &highest) == 562.0);
+
+    // 19. Replacement offsets are UTF-16 positions in the current document. Even a zero-length insertion
+    // has to name an existing position. A missing range does not mean (0, 0).
+    CHECK(!mb_ime_valid_range(NO, 0, 0, 0));
+    CHECK(!mb_ime_valid_range(YES, -1, 0, 4));
+    CHECK(!mb_ime_valid_range(YES, 3, 2, 4));
+    CHECK(!mb_ime_valid_range(YES, 0, 4, 0));
+    CHECK(!mb_ime_valid_range(YES, 5, 5, 4));
+    CHECK(mb_ime_valid_range(YES, 0, 0, 0));
+    CHECK(mb_ime_valid_range(YES, 2, 4, 4));
+    CHECK(mb_ime_valid_range(YES, 4, 4, 4));
+
+    // 19b. A keyboard can use replaceRange:withText: at (0, 0) for the write after an empty delete.
+    // The range is valid. Only the late nonempty replacement should be discarded and resynchronized.
+    {
+      FakeImeView *s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 20);
+      CHECK(mb_ime_valid_range(YES, 0, 0, s.doc.length));
+      CHECK(mb_ime_drop_revision(s, @"revised", NO, nowMs + 119));
+      CHECK(!s.doc.length && NSEqualRanges(s.sel, NSMakeRange(0, 0)) && [s.delegate.events isEqualToArray:change]);
+      s = sent_field();
+      CHECK(!mb_ime_drop_revision(s, @"new", NO, nowMs + 1));
+      CHECK(!s.delegate.events.count);
+      s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 1);
+      CHECK(!mb_ime_drop_revision(s, @"", NO, nowMs + 2));
+      CHECK(!s.delegate.events.count);
+    }
+
+    // 20. Two steps: commit_composing syncs the full sentence, then the app sets the field to empty.
+    // A burst of empty deletes and a revision is one write to discard, not a ban on the next input.
+    {
+      FakeImeView *s = [FakeImeView new];
+      mb_ime_field_session(s, 1);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      s.doc = @"spoken";
+      s.marked = NSMakeRange(0, 6);
+      s.sel = NSMakeRange(6, 0);
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 2);
+      mb_ime_let_go(s);
+      mb_ime_set(s, YES, CGRectZero, @"spoken", 6, 6);
+      CHECK([s.delegate.events isEqualToArray:change]);
+      CHECK(s.marked.location == NSNotFound && !s.imeRevision.clearedAtMs);
+      mb_ime_field_session(s, 3);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      CHECK(s.imeRevision.clearedAtMs == nowMs);
+      [s.delegate.events removeAllObjects];
+      mb_ime_note_delete(s, NO, nowMs + 20);
+      mb_ime_note_delete(s, NO, nowMs + 90);
+      CHECK(mb_ime_drop_revision(s, @"revised", NO, nowMs + 130));
+      CHECK(!s.doc.length && !s.imeSyncDepth && [s.delegate.events isEqualToArray:change]);
+      CHECK(!mb_ime_drop_revision(s, @"new", NO, nowMs + 131));
+      CHECK(!s.imeRevision.clearedAtMs && !s.imeRevision.staleDeleteAtMs);
+    }
+
+    // 21. Both limits are inclusive. Repeating the same empty document does not restart the clock.
+    {
+      MBImeRevision initial = {MB_IME_CLEARED, 0, 0};
+      MBImeRevision deleted = mb_ime_revision(initial, YES, 0);
+      CHECK(mb_ime_revision(deleted, NO, 0).stage == MB_IME_DISCARD);
+      CHECK(mb_ime_revision(deleted, NO, -1).stage == MB_IME_IDLE);
+      FakeImeView *s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 600);
+      CHECK(mb_ime_drop_revision(s, @"marked", NO, nowMs + 700));
+      CHECK([s.delegate.events isEqualToArray:change]);
+      s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 10);
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 111));
+      s = sent_field();
+      nowMs += 400;
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      mb_ime_note_delete(s, NO, nowMs + 201);
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 202));
+    }
+
+    // 22. No empty delete: ordinary typing, preedit and a new dictation all start immediately.
+    for (NSString *text in @[@"a", @"ni", @"another sentence"]) {
+      FakeImeView *s = sent_field();
+      CHECK(!mb_ime_drop_revision(s, text, NO, nowMs + 1));
+      CHECK(!s.imeRevision.clearedAtMs && !s.imeRevision.staleDeleteAtMs && !s.delegate.events.count);
+    }
+    {
+      FakeImeView *s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 1);
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 251));
+      s = sent_field();
+      mb_ime_note_delete(s, YES, nowMs + 1);  // a key catcher's Backspace
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 2));
+      s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 1);
+      mb_ime_forget_revision(s);  // paste: delivers the clipboard directly, bypassing keyboard revisions
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 2));
+      s = sent_field();
+      mb_ime_note_delete(s, NO, nowMs + 1);
+      mb_ime_set(s, NO, CGRectZero, @"", 0, 0);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 2));
+      s = [FakeImeView new];
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);
+      mb_ime_let_go(s);
+      mb_ime_set(s, YES, CGRectZero, @"", 0, 0);  // already empty
+      mb_ime_note_delete(s, NO, nowMs + 1);
+      CHECK(!mb_ime_drop_revision(s, @"a", NO, nowMs + 2));
+    }
+
+    // 23. A standalone reset must reach a focused keyboard even without a mark or a following set_ime.
+    // Check after the queued resets, with no timer. An idle view or one that yielded focus stays quiet.
+    FakeImeView *letGo = [FakeImeView new], *session = [FakeImeView new], *idle = [FakeImeView new];
+    mb_ime_set(letGo, YES, CGRectZero, @"", 0, 0);
+    mb_ime_set(session, YES, CGRectZero, @"word", 4, 4);
+    [session.delegate.events removeAllObjects];
+    mb_ime_let_go(letGo);
+    mb_ime_field_session(session, 1);
+    mb_ime_let_go(idle);
+    FakeImeView *away = sent_field();
+    mb_ime_let_go(away);
+    away.isFirstResponder = NO;
+    FakeImeView *typing = sent_field();
+    mb_ime_let_go(typing);
+    CHECK(mb_ime_begin_input(typing) && [typing.delegate.events isEqualToArray:change]);
+    CHECK(!mb_ime_drop_revision(typing, @"ni", NO, nowMs + 1));
+    typing.doc = @"ni";
+    typing.marked = NSMakeRange(0, 2);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      CHECK([letGo.delegate.events isEqualToArray:change]);
+      CHECK([session.delegate.events isEqualToArray:change]);
+      CHECK(!letGo.imeSyncDepth && !session.imeSyncDepth);
+      CHECK(!idle.delegate.events.count && !away.delegate.events.count);
+      CHECK([typing.delegate.events isEqualToArray:change] && typing.marked.length == 2);
+      // A delayed clear still belongs to the reset. Another turn's standalone let_go is a new request.
+      mb_ime_set(session, YES, CGRectZero, @"", 0, 0);
+      CHECK(session.imeRevision.clearedAtMs == nowMs);
+      [letGo.delegate.events removeAllObjects];
+      mb_ime_let_go(letGo);
+      mb_ime_let_go(letGo);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        CHECK([letGo.delegate.events isEqualToArray:change]);
+        if (!failed) printf("ios_ime: ok (%d checks)\n", checks);
+        exit(failed);
+      });
+    });
   }
-  if (!failed) printf("ios_ime: ok\n");
-  return failed;
+  dispatch_main();
 }
