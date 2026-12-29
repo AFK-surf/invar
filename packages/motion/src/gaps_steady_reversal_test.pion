@@ -89,8 +89,12 @@ fn gsr_folds(spec : Spec, hz : Double, frames : Int, end : Bool, back_only : Boo
       shares[1].go(card, 1.0, spec)
     }
   })
-  for _ in 0..<200 {
-    t.frame()
+  for i in 0..<200 {
+    if i < 2 {
+      t.frame()
+    } else if !t.frame_as_host() && t.idle_said() is Option::None {
+      break
+    }
   }
   let found = gsr_found(t)
   t.dispose()
@@ -216,8 +220,12 @@ fn gsr_show(hz : Double, frames : Int, open : Bool) -> Array[String] {
     t.frame()
   }
   t.by_hand(fn() { on.set(open) })
-  for _ in 0..<120 {
-    t.frame()
+  for i in 0..<120 {
+    if i < 2 {
+      t.frame()
+    } else if !t.frame_as_host() && t.idle_said() is Option::None {
+      break
+    }
   }
   let (gaps, _) = gsr_found(t)
   t.dispose()

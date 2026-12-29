@@ -859,8 +859,10 @@ test "film_effects_showcase_gpu_reset_recovers_scenes_1_2_3_pixel_identical" {
   // Work around an existing Metal host behavior: offscreen `mb_host_layer_render` does not wait
   // for the async specialized pipelines the way `read_of` does, so the first layer render uses the
   // generic pipeline and subsequent renders switch to the specialized pipeline (up to 19/255 diff
-  // on image instances). One warmup pass ensures both compared runs use the same pipeline.
-  let _ = film::remove_file(es_run_reset_case(1, false, "warmup"))
+  // on image instances). One warmup pass on macOS ensures both compared runs use the same pipeline.
+  if hostapi::platform() == 0 {
+    let _ = film::remove_file(es_run_reset_case(1, false, "warmup"))
+  }
   for scene_id in 1..<4 {
     // Capture both PNGs before decoding so `es_decode_png_rgba`'s `image_load` does not perturb
     // the native image atlas between the uninterrupted and post-reset runs.
