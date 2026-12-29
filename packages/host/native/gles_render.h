@@ -560,6 +560,42 @@ static const char *FS =
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
     "out vec4 o;\n"
+    "vec2 mb_unpack_pair(float pv) {\n"
+    "  float p = floor(pv + 0.5);\n"
+    "  float hi = floor(p / 2048.0);\n"
+    "  return vec2(hi / 2047.0, (p - hi * 2048.0) / 2047.0);\n"
+    "}\n"
+    "float mb_prog_bezier(float r, vec4 cb) {\n"
+    "  float x = 1.0 - clamp(r, 0.0, 1.0);\n"
+    "  if (x <= 0.0) return 1.0;\n"
+    "  if (x >= 1.0) return 0.0;\n"
+    "  float ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;\n"
+    "  float bx = 3.0 * cb.z - 6.0 * cb.x;\n"
+    "  float cx = 3.0 * cb.x;\n"
+    "  float lo = 0.0, hi = 1.0, t = x, step = 1.0;\n"
+    "  for (int i = 0; i < 24; i++) {\n"
+    "    float fx = ((ax * t + bx) * t + cx) * t - x;\n"
+    "    if (fx == 0.0) break;\n"
+    "    if (fx < 0.0) lo = t; else hi = t;\n"
+    "    if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }\n"
+    "    float dx = (3.0 * ax * t + 2.0 * bx) * t + cx;\n"
+    "    if (dx > 1e-6 && abs(2.0 * fx) < step * dx) {\n"
+    "      float dt = fx / dx;\n"
+    "      float nt = t - dt;\n"
+    "      if (nt > lo && nt < hi) {\n"
+    "        if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }\n"
+    "        step = abs(dt);\n"
+    "        t = nt;\n"
+    "        continue;\n"
+    "      }\n"
+    "    }\n"
+    "    step = 0.5 * (hi - lo);\n"
+    "    t = 0.5 * (lo + hi);\n"
+    "  }\n"
+    "  float u = 1.0 - t;\n"
+    "  float y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;\n"
+    "  return clamp(1.0 - y, 0.0, 1.0);\n"
+    "}\n"
     "#define float2 vec2\n"
     "#define float4 vec4\n"
 #if MB_GLES_WIDE_GAMUT
@@ -2264,10 +2300,17 @@ static const char *FS =
     "      vec3 g3 = b4.rgb;\n"
     "      float ga = b4.a;\n"
     "      float f_clamped = clamp(fade_r, 0.0, 1.0);\n"
-    "      float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
-    "      float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
-    "      float m_soft = 0.52 * s3 + 0.48 * s5;\n"
-    "      float soft_w = pow(max(m_soft, 0.0), 0.92);\n"
+    "      float soft_w;\n"
+    "      if (v_pad.z < -1.5) {\n"
+    "        vec2 p1 = mb_unpack_pair(v_pad.y);\n"
+    "        vec2 p2 = mb_unpack_pair(v_pad.w);\n"
+    "        soft_w = mb_prog_bezier(f_clamped, vec4(p1, p2));\n"
+    "      } else {\n"
+    "        float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
+    "        float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
+    "        float m_soft = 0.52 * s3 + 0.48 * s5;\n"
+    "        soft_w = pow(max(m_soft, 0.0), 0.92);\n"
+    "      }\n"
     "      float ps = soft_w;\n"
     "      float sat = mix(1.0, v_p.z, ps);\n"
     "      g3 = max(mix(vec3(luma(g3)), g3, sat), vec3(0.0));\n"
@@ -2305,10 +2348,19 @@ static const char *FS =
     "    // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut\n"
     "    // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92\n"
     "    float f_clamped = clamp(fade_r, 0.0, 1.0);\n"
-    "    float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
-    "    float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
-    "    float m_soft = 0.52 * s3 + 0.48 * s5;\n"
-    "    float soft_w = pow(max(m_soft, 0.0), 0.92);\n"
+    "    float m_soft;\n"
+    "    float soft_w;\n"
+    "    if (prog_glass && v_pad.z < -1.5) {\n"
+    "      vec2 p1 = mb_unpack_pair(v_pad.y);\n"
+    "      vec2 p2 = mb_unpack_pair(v_pad.w);\n"
+    "      m_soft = mb_prog_bezier(f_clamped, vec4(p1, p2));\n"
+    "      soft_w = m_soft;\n"
+    "    } else {\n"
+    "      float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
+    "      float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
+    "      m_soft = 0.52 * s3 + 0.48 * s5;\n"
+    "      soft_w = pow(max(m_soft, 0.0), 0.92);\n"
+    "    }\n"
     "    float ps = prog_glass ? soft_w : 1.0;\n"
     "    float sat = prog_glass ? mix(1.0, v_p.z, ps) : v_p.z;\n"
     "    g3 = max(mix(vec3(luma(g3)), g3, sat), 0.0);\n"
@@ -2350,7 +2402,7 @@ static const char *FS =
     "    c3 += mb_dither(p * u_scale) * ps / 255.0 * ca;\n"
     "    // (lifted, it is gone at the cut by itself: ta and lift both 0 there; a glass with rims is never lifted, its\n"
     "    // blur kept whole size: grab_of)\n"
-    "    float edge_a = (prog_glass && !lifts) ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
+    "    float edge_a = (prog_glass && (!lifts || v_pad.z < -1.5)) ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
     "    o = vec4(c3, ca) * (a * v_c2.w * edge_a);\n"
     "    return;\n"
     "  }\n"
@@ -2530,6 +2582,37 @@ static const char *PFS =
     "uniform vec4 u_b;\n"
     "uniform vec4 u_c[9];\n"
     "out vec4 o;\n"
+    "float mb_prog_bezier(float r, vec4 cb) {\n"
+    "  float x = 1.0 - clamp(r, 0.0, 1.0);\n"
+    "  if (x <= 0.0) return 1.0;\n"
+    "  if (x >= 1.0) return 0.0;\n"
+    "  float ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;\n"
+    "  float bx = 3.0 * cb.z - 6.0 * cb.x;\n"
+    "  float cx = 3.0 * cb.x;\n"
+    "  float lo = 0.0, hi = 1.0, t = x, step = 1.0;\n"
+    "  for (int i = 0; i < 24; i++) {\n"
+    "    float fx = ((ax * t + bx) * t + cx) * t - x;\n"
+    "    if (fx == 0.0) break;\n"
+    "    if (fx < 0.0) lo = t; else hi = t;\n"
+    "    if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }\n"
+    "    float dx = (3.0 * ax * t + 2.0 * bx) * t + cx;\n"
+    "    if (dx > 1e-6 && abs(2.0 * fx) < step * dx) {\n"
+    "      float dt = fx / dx;\n"
+    "      float nt = t - dt;\n"
+    "      if (nt > lo && nt < hi) {\n"
+    "        if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }\n"
+    "        step = abs(dt);\n"
+    "        t = nt;\n"
+    "        continue;\n"
+    "      }\n"
+    "    }\n"
+    "    step = 0.5 * (hi - lo);\n"
+    "    t = 0.5 * (lo + hi);\n"
+    "  }\n"
+    "  float u = 1.0 - t;\n"
+    "  float y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;\n"
+    "  return clamp(1.0 - y, 0.0, 1.0);\n"
+    "}\n"
     "// Explicit taps avoid array constructors rejected by some Mali GLSL ES compilers.\n"
     "vec4 mb_prog_row(vec4 ux, float y, float p1, float p2) {\n"
     "  return texture(u_src, vec2(ux.x, y)) * p2\n"
@@ -2768,9 +2851,14 @@ static const char *PFS =
     "    // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives\n"
     "    // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;\n"
     "    // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out\n"
-    "    float s3 = r * r * (3.0 - 2.0 * r);\n"
-    "    float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);\n"
-    "    float m = 0.52 * s3 + 0.48 * s5;\n"
+    "    float m;\n"
+    "    if (u_c[3].w > 0.5) {\n"
+    "      m = mb_prog_bezier(r, u_c[8]);\n"
+    "    } else {\n"
+    "      float s3 = r * r * (3.0 - 2.0 * r);\n"
+    "      float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);\n"
+    "      m = 0.52 * s3 + 0.48 * s5;\n"
+    "    }\n"
     "    float core_px = sp * 0.1015625 * m;\n"
     "    float w_halo = 0.60 * m;\n"
     "    vec4 c_core = mb_prog_pyr(fc, m0, m1, m2, m3, sp, kf, core_px, hf);\n"
@@ -5358,6 +5446,8 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb, const int (*parts)[4]
 // so two of the same compare the same (as Metal's: apple_render.m Grab).
 typedef struct {
   int px0, pb0, w, h, top, k, contained, progressive, dual_scale, n, through;
+  int prog_ease_on;
+  float prog_ease[4];
   // (half: a progressive blur kept at half size, from the capture halved (a box, about a pixel's deviation) down,
   // what is sharper left to the surface beneath: grab_slot_k, blur_into, kind 5's lift)
   int half;
@@ -5598,6 +5688,17 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   m->dual_w = dual_w;
   m->dual_wsp = is_dual ? 14.0f : 0.0f;
   if (is_progressive) {
+    if (a[22] < -1.5f) {
+      float p1 = floorf(a[21] + 0.5f);
+      float h1 = floorf(p1 / 2048.0f);
+      float p2 = floorf(a[23] + 0.5f);
+      float h2 = floorf(p2 / 2048.0f);
+      m->prog_ease_on = 1;
+      m->prog_ease[0] = h1 / 2047.0f;
+      m->prog_ease[1] = (p1 - h1 * 2048.0f) / 2047.0f;
+      m->prog_ease[2] = h2 / 2047.0f;
+      m->prog_ease[3] = (p2 - h2 * 2048.0f) / 2047.0f;
+    }
     for (int i = 0; i < 4; i++) {
       m->fade[i] = a[52 + i];
       m->fadex[i] = a[56 + i];
@@ -6174,6 +6275,8 @@ static int blur_into(const Grab *m, level *out) {
     prog[12] = m->sp; prog[13] = (float)k;
     // (half: the slot's texel two of the capture's pixels each way, its centre gl_FragCoord * 2 of them)
     prog[14] = m->half ? 2.0f : 1.0f;
+    prog[15] = (float)m->prog_ease_on;
+    for (int i = 0; i < 4; i++) prog[32 + i] = m->prog_ease[i];
     for (int j = 0; j < 4; j++) {
       level *lj = (j == 0) ? py0 : &py[j];
       float dj = (float)(1 << j), tw = (float)lj->w, th = (float)lj->h;
@@ -8126,7 +8229,9 @@ static int under_fills_box(const float *u, const float box[4]) {
 // height change (fb_h) that leaves top - pb0 and w x h unchanged reuses the cached blur without recapture.
 static int grab_same_topdown(const Grab *a, const Grab *b) {
   return a->px0 == b->px0 && a->w == b->w && a->h == b->h && (a->top - a->pb0) == (b->top - b->pb0) &&
-         a->k == b->k && a->contained == b->contained && a->progressive == b->progressive && a->half == b->half &&
+         a->k == b->k && a->contained == b->contained && a->progressive == b->progressive &&
+         a->prog_ease_on == b->prog_ease_on && memcmp(a->prog_ease, b->prog_ease, sizeof a->prog_ease) == 0 &&
+         a->half == b->half &&
          a->dual_scale == b->dual_scale && a->n == b->n && a->through == b->through &&
          a->vis_x == b->vis_x && a->vis_y == b->vis_y && a->vis_w == b->vis_w && a->vis_h == b->vis_h &&
          bits_eq(a->sg, b->sg) && bits_eq(a->sp, b->sp) && bits_eq(a->dual_w, b->dual_w) &&
@@ -8483,7 +8588,9 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
     if (!s->valid || !s->bt || s->whole != 0 || (min_gen != 0 && s->gen <= min_gen)) continue;
     if (!glass_key_same(s->key, key)) continue;
     const Grab *g = &s->grab;
-    if (g->contained || g->src_on || g->k != m->k || g->progressive != m->progressive || g->half != m->half ||
+    if (g->contained || g->src_on || g->k != m->k || g->progressive != m->progressive ||
+        g->prog_ease_on != m->prog_ease_on || memcmp(g->prog_ease, m->prog_ease, sizeof g->prog_ease) != 0 ||
+        g->half != m->half ||
         g->dual_scale != m->dual_scale || g->through != m->through || !bits_eq(g->sg, m->sg) ||
         !bits_eq(g->sp, m->sp) || !bits_eq(g->dual_w, m->dual_w) || !bits_eq(g->dual_wsp, m->dual_wsp))
       continue;

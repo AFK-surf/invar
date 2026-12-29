@@ -2926,6 +2926,114 @@ static int run_smooth_fades(void) {
   return ok && glass_ok;
 }
 
+static float test_pack_prog_pair(float a, float b) {
+  int qa = (int)floorf(fminf(fmaxf(a, 0.0f), 1.0f) * 2047.0f + 0.5f);
+  int qb = (int)floorf(fminf(fmaxf(b, 0.0f), 1.0f) * 2047.0f + 0.5f);
+  return (float)(qa * 2048 + qb);
+}
+
+static int run_progressive_blur_easing(void) {
+  if (!invar_win_offscreen_resize(256, 128, 2)) return 0;
+  const int PW = 512, PH = 256;
+  const int bytes = PW * PH * 4;
+  static uint8_t px[512 * 256 * 4];
+  static uint8_t px2[512 * 256 * 4];
+  float inst[5 * INST_SIZE];
+  memset(inst, 0, sizeof inst);
+  int n = 0;
+  // Opaque black background
+  push_inst(inst, &n, 0, 0, 256, 128, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  // 4 columns (64pt each, 128pt tall): Soft, EaseOut, Linear, EaseInOut
+  auto push_prog = [&](float x, float tid, int custom, float x1, float y1, float x2, float y2) {
+    float *p = inst + n * INST_SIZE;
+    push_inst(inst, &n, x, 0, 64, 128, 0, 5, 1.0, 16.0, 1, 1, 1, 1, 0, 0, 0, 1, tid, 0, custom ? -2.0 : -1.0, 0);
+    if (custom) {
+      p[21] = test_pack_prog_pair(x1, y1);
+      p[22] = -2.0f;
+      p[23] = test_pack_prog_pair(x2, y2);
+    }
+    p[54] = 128.0f;
+    p[55] = 128.0f;
+  };
+  push_prog(0,   -801.0f, 0, 0.0f,  0.0f, 0.0f,  0.0f);
+  push_prog(64,  -802.0f, 1, 0.0f,  0.0f, 0.58f, 1.0f);
+  push_prog(128, -803.0f, 1, 0.0f,  0.0f, 1.0f,  1.0f);
+  push_prog(192, -804.0f, 1, 0.42f, 0.0f, 0.58f, 1.0f);
+  invar_win_reset_canvas_kept();
+  invar_win_glass_forget();
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(inst, n, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(px, bytes)) return 0;
+
+  // At y=64pt (128px at 2x), midpoint r ~ 0.498
+  const int my = 128;
+  const int r_soft = px[4 * (my * PW + 64)];
+  const int r_eout = px[4 * (my * PW + 192)];
+  const int r_lin  = px[4 * (my * PW + 320)];
+  const int r_eio  = px[4 * (my * PW + 448)];
+
+  // Cache isolation: draw EaseOut at (0, 0) immediately after Soft at (0, 0)
+  n = 0;
+  push_inst(inst, &n, 0, 0, 256, 128, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_prog(0, -801.0f, 1, 0.0f, 0.0f, 0.58f, 1.0f);
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(inst, n, 0, 0, 0);
+  if (!invar_win_offscreen_read_rgba(px2, bytes)) return 0;
+  const int r_iso = px2[4 * (my * PW + 64)];
+
+  int ok = abs(r_soft - 134) <= 6 && abs(r_eout - 80) <= 6 && abs(r_lin - 126) <= 6 &&
+           abs(r_eio - 126) <= 6 && r_eout + 30 < r_soft && abs(r_iso - r_eout) <= 2;
+
+  // Mutation-resistant pure-blur test: high-contrast stripes + transparent tint (alpha=0, sat=1.0),
+  // same-coord same-tid HOT frame (no glass_forget) vs cold rebuild.
+  static uint8_t p_soft[512 * 256 * 4];
+  static uint8_t p_hot[512 * 256 * 4];
+  static uint8_t p_cold[512 * 256 * 4];
+  float pure[20 * INST_SIZE];
+  for (int step = 0; step < 3; step++) {
+    memset(pure, 0, sizeof pure);
+    int pi = 0;
+    push_inst(pure, &pi, 0, 0, 256, 128, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (int sy = 0; sy < 128 && pi < 19; sy += 8) {
+      int odd = (sy / 8) % 2;
+      push_inst(pure, &pi, 0, (float)sy, 256, 4, 0, 0, 0, 0,
+                odd ? 0.95 : 0.05, odd ? 0.2 : 0.1, odd ? 0.1 : 0.95, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    float *pb = pure + pi * INST_SIZE;
+    push_inst(pure, &pi, 0, 0, 256, 128, 0, 5, 1.0, 18.0, 0, 0, 0, 0, 0, 0, 0, 1, -820.0, 0, step >= 1 ? -2.0 : -1.0, 0);
+    if (step >= 1) {
+      pb[21] = test_pack_prog_pair(0.0f, 0.0f);
+      pb[22] = -2.0f;
+      pb[23] = test_pack_prog_pair(0.58f, 1.0f);
+    }
+    pb[54] = 128.0f; pb[55] = 128.0f;
+    if (step == 0 || step == 2) {
+      invar_win_reset_canvas_kept();
+      invar_win_glass_forget();
+    }
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(pure, pi, 0, 0, 0);
+    uint8_t *dst = step == 0 ? p_soft : (step == 1 ? p_hot : p_cold);
+    if (!invar_win_offscreen_read_rgba(dst, bytes)) return 0;
+  }
+  int max_hot_diff = 0, soft_vs_eout_px = 0;
+  for (int i = 0; i < PW * PH; i++) {
+    int o = i * 4;
+    for (int ch = 0; ch < 3; ch++) {
+      int d = abs((int)p_hot[o + ch] - (int)p_cold[o + ch]);
+      if (d > max_hot_diff) max_hot_diff = d;
+    }
+    if (abs((int)p_soft[o] - (int)p_cold[o]) > 2 || abs((int)p_soft[o + 1] - (int)p_cold[o + 1]) > 2 ||
+        abs((int)p_soft[o + 2] - (int)p_cold[o + 2]) > 2) {
+      soft_vs_eout_px++;
+    }
+  }
+  ok = ok && max_hot_diff <= 1 && soft_vs_eout_px > 1000;
+  printf("  [%s] progressive blur easing: soft=%d ease_out=%d linear=%d ease_in_out=%d iso=%d hot_diff=%d pure_diff=%d\n",
+         ok ? "PASS" : "FAIL", r_soft, r_eout, r_lin, r_eio, r_iso, max_hot_diff, soft_vs_eout_px);
+  return ok;
+}
+
 // A soft scroll edge in a sheet cut round (its clip's corners 38) over a dim ground: its blur takes in nothing of the
 // dim around the sheet (its capture's pixels outside the cut taken from inside it, contained.h), its corners as light
 // as its middle, and still the blue below the edge it fades at (its capture reaching 2 blurs past it).
@@ -3656,6 +3764,10 @@ int main(int argc, char **argv) {
   }
   if (pass == 2 && !run_soft_edge_cut_round()) {
     fprintf(stderr, "FAIL: WARP soft edge cut round failed\n");
+    ok = 0;
+  }
+  if (pass == 2 && !run_progressive_blur_easing()) {
+    fprintf(stderr, "FAIL: WARP progressive blur easing failed\n");
     ok = 0;
   }
   if (!ok) return 1;

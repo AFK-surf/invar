@@ -3221,6 +3221,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.owning_at.clear()
   self.owning_gen.clear()
   // clear phys_id-keyed side tables on Tree::dispose so entries never leak
+  glass_edge_solid_hooks.remove(self.phys_id)
   self.buttons_aux_clear()
   self.motion_aux_clear()
   self.untracked_read_log_clear()
@@ -8346,6 +8347,20 @@ pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
     return no_notch
   }
   notches.get(side_key(self, id)).unwrap_or(no_notch)
+}
+
+///|
+/// Registers a hook returning whether progressive scroll-edge blur currently renders as solid material
+/// (matching `Ctx::glass_edge_solid()`), kept in a side map cleared on `Tree::dispose` so `Tree` layout is unchanged.
+pub fn Tree::set_glass_edge_solid_hook(self : Tree, f : () -> Bool) -> Unit {
+  glass_edge_solid_hooks.set(self.phys_id, f)
+}
+
+fn Tree::glass_edge_solid_now(self : Tree) -> Bool {
+  match glass_edge_solid_hooks.get(self.phys_id) {
+    Some(f) => signals::untracked(f)
+    Option::None => signals::untracked(self.env.glass_solid)
+  }
 }
 
 ///|

@@ -506,6 +506,30 @@ function buildHarnessHtml() {
       return { gpu: s, gl: s };
     });
 
+    // V16b: Progressive EaseOut easing-gradient pure blur (kind 5, a_pad.z = -2.0)
+    await runParityCase(report.vectors, 'V16b_progressive_easing_ease_out', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.9, 0.2, 0.15], [0.1, 0.4, 0.9]);
+      const eout = makeFrosted(0, 0, W, 80, 0, {
+        r: 0, g: 0, b: 0, a: 0, blur: 16, sat: 1.0,
+        padY: 0, padZ: -2.0, padW: Math.round(0.58 * 2047) * 2048 + 2047,
+      });
+      eout[52] = 0; eout[53] = 0; eout[54] = 80; eout[55] = 80;
+      const s = pack(...bg, eout);
+      return { gpu: s, gl: s };
+    });
+
+    // V16c: Progressive EaseOut easing-gradient opaque white tint over black background
+    await runParityCase(report.vectors, 'V16c_progressive_easing_ease_out_tint', () => {
+      const bg = makeRect(0, 0, W, Hh, 0, 0, 0, 1);
+      const eout = makeFrosted(0, 0, W, 80, 0, {
+        r: 1, g: 1, b: 1, a: 1, blur: 16, sat: 1.0,
+        padY: 0, padZ: -2.0, padW: Math.round(0.58 * 2047) * 2048 + 2047,
+      });
+      eout[52] = 0; eout[53] = 0; eout[54] = 80; eout[55] = 80;
+      const s = pack(bg, eout);
+      return { gpu: s, gl: s };
+    });
+
     await runParityCase(report.vectors, 'V17_analytic_arc', () => {
       const arc = makeInst(32, 32, 64, 64, 10);
       arc[4] = 2; arc[6] = 2;
@@ -817,6 +841,71 @@ function buildHarnessHtml() {
       const pass = rcGpu === 1 && rcGl === 1 && d.maxRgbDiff <= 2 && d.maxADiff <= 1 && Hgpu.backendKind() === 'webgpu';
       report.hostE2E.push({ name: 'H5_layerRender_liquid_glass_donor', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
       if (!pass) { report.ok = false; report.errors.push('H5 failed: ' + JSON.stringify(d)); }
+    }
+
+    // H6: progressive_blur_easing_cache (same tid & box: Soft -> hot EaseOut must not reuse stale Grab)
+    {
+      const bg = makeBackdropStripes(64, 64, [0.95, 0.15, 0.1], [0.05, 0.25, 0.95]);
+      const soft = makeFrosted(0, 0, 64, 64, 0, { r: 0, g: 0, b: 0, a: 0, blur: 16, sat: 1.0, tid: -820, padZ: -1.0 });
+      soft[54] = 64; soft[55] = 64;
+      const eout = makeFrosted(0, 0, 64, 64, 0, {
+        r: 0, g: 0, b: 0, a: 0, blur: 16, sat: 1.0, tid: -820,
+        padY: 0, padZ: -2.0, padW: Math.round(0.58 * 2047) * 2048 + 2047,
+      });
+      eout[54] = 64; eout[55] = 64;
+      const pSoft = pack(...bg, soft);
+      const pEout = pack(...bg, eout);
+      const rcS = Hgpu.layerRender(6, 64, 64, 1.0, pSoft.buf, pSoft.n);
+      const glS = Hgl.layerRender(6, 64, 64, 1.0, pSoft.buf, pSoft.n);
+      const gpuSoft = await readLayerAsync(Hgpu, wGpu, 6, 64, 64);
+      const glSoft = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(6, glSoft);
+      const rcE = Hgpu.layerRender(6, 64, 64, 1.0, pEout.buf, pEout.n);
+      const glE = Hgl.layerRender(6, 64, 64, 1.0, pEout.buf, pEout.n);
+      const gpuEout = await readLayerAsync(Hgpu, wGpu, 6, 64, 64);
+      const glEout = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(6, glEout);
+      const dCross = diffPixels(gpuEout, { w: 64, h: 64, px: glEout });
+      const dGpu = diffPixels(gpuSoft, gpuEout);
+      const dGl = diffPixels({ w: 64, h: 64, px: glSoft }, { w: 64, h: 64, px: glEout });
+      // Single-coord hot cache mutation kill: pre-warm Linear (0,0,1,1), mutate one coord at a time.
+      const pack2 = (a, b) => Math.round(Math.max(0, Math.min(1, a)) * 2047) * 2048 + Math.round(Math.max(0, Math.min(1, b)) * 2047);
+      const makeCbInst = (cb) => {
+        const g = makeFrosted(0, 0, 64, 64, 0, {
+          r: 0, g: 0, b: 0, a: 0, blur: 16, sat: 1.0, tid: -820,
+          padY: pack2(cb[0], cb[1]), padZ: -2.0, padW: pack2(cb[2], cb[3]),
+        });
+        g[54] = 64; g[55] = 64;
+        return pack(...bg, g);
+      };
+      const pLin = makeCbInst([0, 0, 1, 1]);
+      Hgpu.layerRender(6, 64, 64, 1.0, pLin.buf, pLin.n);
+      Hgl.layerRender(6, 64, 64, 1.0, pLin.buf, pLin.n);
+      const gpuLin = await readLayerAsync(Hgpu, wGpu, 6, 64, 64);
+      const glLin = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(6, glLin);
+      let singleCoordOk = true;
+      for (const cb of [[1, 0, 1, 1], [0, 1, 1, 1], [0, 0, 0, 1], [0, 0, 1, 0]]) {
+        const pMut = makeCbInst(cb);
+        Hgpu.layerRender(6, 64, 64, 1.0, pLin.buf, pLin.n);
+        Hgl.layerRender(6, 64, 64, 1.0, pLin.buf, pLin.n);
+        Hgpu.layerRender(6, 64, 64, 1.0, pMut.buf, pMut.n);
+        Hgl.layerRender(6, 64, 64, 1.0, pMut.buf, pMut.n);
+        const gpuM = await readLayerAsync(Hgpu, wGpu, 6, 64, 64);
+        const glM = new Uint8Array(64 * 64 * 4);
+        Hgl.layerReadRgba(6, glM);
+        const dmCross = diffPixels(gpuM, { w: 64, h: 64, px: glM });
+        const dmGpuLin = diffPixels(gpuLin, gpuM);
+        const dmGlLin = diffPixels({ w: 64, h: 64, px: glLin }, { w: 64, h: 64, px: glM });
+        if (dmCross.maxRgbDiff > 2 || dmCross.maxADiff > 1 || dmGpuLin.diffPixels <= 200 || dmGlLin.diffPixels <= 200) {
+          singleCoordOk = false;
+        }
+      }
+      const pass = rcS === 1 && glS === 1 && rcE === 1 && glE === 1 &&
+        dCross.maxRgbDiff <= 2 && dCross.maxADiff <= 1 &&
+        dGpu.diffPixels > 200 && dGl.diffPixels > 200 && singleCoordOk && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H6_progressive_blur_easing_cache', pass, singleCoordOk, diffPixels: dCross.diffPixels, totalPixels: dCross.totalPixels, maxDiff: dCross.maxDiff, gpuSoftVsEout: dGpu.diffPixels, glSoftVsEout: dGl.diffPixels, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H6 failed: ' + JSON.stringify({ dCross, singleCoordOk, dGpu: dGpu.diffPixels, dGl: dGl.diffPixels })); }
     }
 
     // H6: shader_explicit_lod (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)

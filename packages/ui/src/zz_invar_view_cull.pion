@@ -280,8 +280,10 @@ fn view_glass_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Do
   if s[b + 32] != 0.0f {
     return false
   }
-  // (and as far as its merge reaches out of it to join another: slot 23 above 0, its shape grown so as it is drawn)
-  let m = view_glass_edge_room + inst_tail_pad(s, b) + dmax(s[b + 23].to_double(), 0.0)
+  // (and as far as a liquid glass's merge reaches out of it to join another: kind 6, slot 23 above 0, never kind 5's
+  // packed progressive easing coordinates)
+  let merge = if s[b + 5] == 6.0f { dmax(s[b + 23].to_double(), 0.0) } else { 0.0 }
+  let m = view_glass_edge_room + inst_tail_pad(s, b) + merge
   let x = s[b].to_double()
   let y = s[b + 1].to_double()
   let x1 = x + s[b + 2].to_double()

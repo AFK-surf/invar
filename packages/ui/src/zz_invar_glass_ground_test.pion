@@ -10,17 +10,17 @@ test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and 
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(gl : view::View) {
       gl
-        .width(view::Live::Is(Some(160.0)))
-        .height(view::Live::Is(Some(44.0)))
-        .radius(view::Live::Is(22.0))
-        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+      .width(view::Live::Is(Some(160.0)))
+      .height(view::Live::Is(Some(44.0)))
+      .radius(view::Live::Is(22.0))
+      .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
       gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
       let _ = gl.box(fn(bub : view::View) {
         bub
-          .width(view::Live::Is(Some(60.0)))
-          .height(view::Live::Is(Some(32.0)))
-          .radius(view::Live::Is(16.0))
-          .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL))))
+        .width(view::Live::Is(Some(60.0)))
+        .height(view::Live::Is(Some(32.0)))
+        .radius(view::Live::Is(16.0))
+        .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL))))
         let _ = bub.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Go")) })
       })
     })
@@ -35,17 +35,17 @@ test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and 
   let t0 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(gl : view::View) {
       gl
-        .width(view::Live::Is(Some(160.0)))
-        .height(view::Live::Is(Some(44.0)))
-        .radius(view::Live::Is(22.0))
-        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+      .width(view::Live::Is(Some(160.0)))
+      .height(view::Live::Is(Some(44.0)))
+      .radius(view::Live::Is(22.0))
+      .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
       gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
       let _ = gl.box(fn(bub : view::View) {
         bub
-          .width(view::Live::Is(Some(60.0)))
-          .height(view::Live::Is(Some(32.0)))
-          .radius(view::Live::Is(16.0))
-          .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL, strength=0.0))))
+        .width(view::Live::Is(Some(60.0)))
+        .height(view::Live::Is(Some(32.0)))
+        .radius(view::Live::Is(16.0))
+        .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL, strength=0.0))))
         let _ = bub.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Go")) })
       })
     })
@@ -88,4 +88,394 @@ test "legacy Ctx paint_glass and paint_node draw Glass::ground as opaque rect an
   t0.draw()
   debug_assert(t0.adaptive_glyphs() == 4, "legacy Ctx strength 0.0: expected 4 adaptive glyphs, got \{t0.adaptive_glyphs()}")
   t0.dispose()
+}
+
+test "progressive glass easing hit-testing honors solid fallback, notch overwrite, and edge blurs" {
+  let make_tester = fn(with_notch : Bool, easing : paint::ProgressiveEasing) {
+    let hits = signals::ref_new(0)
+    let t = Tester::tree(w=160.0, h=140.0, fn(root : view::View) {
+      root.width(160.0).height(140.0)
+      root.box(fn(btn : view::View) {
+        btn
+        .over(true)
+        .offset((0.0, 0.0))
+        .width(160.0)
+        .height(140.0)
+        .on_press(fn() { hits.v = hits.v + 1 })
+        btn.words("target")
+      })
+      root.box(fn(band : view::View) {
+        band
+        .over(true)
+        .offset((0.0, 12.0))
+        .width(160.0)
+        .height(96.0)
+        .fades((0.0, 0.0, 0.0, 96.0))
+        band.box(fn(g : view::View) {
+          g
+          .width(160.0)
+          .height(96.0)
+          .points(false)
+          .glass(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true).with_progressive_easing(easing))
+          g.reacts(fn() { g.pointed() }, fn(_) { () })
+          if with_notch {
+            g.notch((3.0, 12.0, 4.0))
+          }
+        })
+      })
+    })
+    (t, hits)
+  }
+
+  // 1) Plain progressive EaseOut: at (80, 60), r = 0.5 -> EaseOut ~0.315 < 0.38 -> tap passes through to button.
+  let (t1, h1) = make_tester(false, paint::ProgressiveEasing::EaseOut)
+  t1.draw()
+  t1.tap(80.0, 60.0)
+  debug_assert(h1.v == 1, "plain EaseOut progressive glass passes tap at r=0.5 (hits=\{h1.v})")
+  t1.dispose()
+
+  // 2) set_glass_solid(Some(true)): renders as plain rect -> falls back to linear/smooth ramp (0.5 >= 0.38 -> blocks!).
+  let (t2, h2) = make_tester(false, paint::ProgressiveEasing::EaseOut)
+  set_glass_solid(Some(true))
+  t2.draw()
+  t2.tap(80.0, 60.0)
+  set_glass_solid(Option::None)
+  debug_assert(h2.v == 0, "solid glass fallback must block tap at r=0.5 (hits=\{h2.v})")
+  t2.dispose()
+
+  // 3) Positive notch overwrites slots 21..23 -> progressive marker gone -> must block tap at r=0.5!
+  let (t3, h3) = make_tester(true, paint::ProgressiveEasing::EaseOut)
+  t3.draw()
+  debug_assert(t3.drawn_notches().length() == 1, "notch must be emitted")
+  t3.tap(80.0, 60.0)
+  debug_assert(h3.v == 0, "notched progressive glass must block tap at r=0.5 (hits=\{h3.v})")
+  t3.dispose()
+
+  // 4) set_glass_material(Solid) + set_glass_edge_blurs(true): scroll edges still render blurred -> EaseOut passes through!
+  let (t4, h4) = make_tester(false, paint::ProgressiveEasing::EaseOut)
+  set_glass_material(GlassMaterial::Solid)
+  set_glass_edge_blurs(true)
+  t4.draw()
+  t4.tap(80.0, 60.0)
+  set_glass_edge_blurs(false)
+  set_glass_material(GlassMaterial::Liquid)
+  debug_assert(h4.v == 1, "Solid material with edge blurs enabled keeps EaseOut hit-testing (hits=\{h4.v})")
+  t4.dispose()
+}
+
+test "progressive glass strength <= 0.001 does not cover unless independent opaque ground is set" {
+  let make_strength_tester = fn(strength : Double, with_ground : Bool) {
+    let hits = signals::ref_new(0)
+    let bid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let gid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let t = Tester::tree(w=160.0, h=140.0, fn(root : view::View) {
+      root.width(160.0).height(140.0)
+      root.box(fn(btn : view::View) {
+        btn
+        .over(true)
+        .offset((0.0, 0.0))
+        .width(160.0)
+        .height(140.0)
+        .on_press(fn() { hits.v = hits.v + 1 })
+        btn.words("target")
+        bid.v = Some(btn.id())
+      })
+      root.box(fn(band : view::View) {
+        band
+        .over(true)
+        .offset((0.0, 0.0))
+        .width(160.0)
+        .height(100.0)
+        .fades((0.0, 0.0, 0.0, 40.0))
+        band.box(fn(g : view::View) {
+          let g = g
+          .width(160.0)
+          .height(100.0)
+          .points(false)
+          .glass(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, strength=strength, progressive=true))
+          if with_ground {
+            g.ground(0xFFFFFFFFL)
+          }
+          g.reacts(fn() { g.pointed() }, fn(_) { () })
+          gid.v = Some(g.id())
+        })
+      })
+    })
+    (t, hits, bid, gid)
+  }
+
+  for s in [0.0, 0.001] {
+    let (t, hits, bid, gid) = make_strength_tester(s, false)
+    t.draw()
+    let id = match bid.v {
+      Some(id) => id
+      Option::None => { debug_assert(false, "missing btn id"); t.dispose(); return }
+    }
+    let cover_id = match gid.v {
+      Some(id) => id
+      Option::None => { debug_assert(false, "missing glass id"); t.dispose(); return }
+    }
+    let tree = match view_tree() {
+      Some(tr) => tr
+      Option::None => { debug_assert(false, "missing view_tree"); t.dispose(); return }
+    }
+    debug_assert(t.drawn_glass().length() == 0, "strength \{s}: expected 0 drawn_glass")
+    debug_assert(t.drawn_rects().length() == 0, "strength \{s}: expected 0 drawn_rects")
+    for y in [85.0, 86.0, 87.0] {
+      debug_assert(tree.target_at(80.0, y) == view::Target::Pressed(id), "strength \{s} y=\{y}: target_at must press btn")
+      debug_assert(!tree.covered_under(id, cover_id, (80.0, y, 81.0, y + 1.0)), "strength \{s} y=\{y}: covered_under must be false")
+    }
+    t.tap(80.0, 85.0)
+    debug_assert(hits.v == 1, "strength \{s}: tap must pass through")
+    t.dispose()
+  }
+
+  let (tg, hits_g, bid_g, gid_g) = make_strength_tester(0.0, true)
+  tg.draw()
+  let id_g = match bid_g.v {
+    Some(id) => id
+    Option::None => { debug_assert(false, "missing btn id"); tg.dispose(); return }
+  }
+  let cover_g = match gid_g.v {
+    Some(id) => id
+    Option::None => { debug_assert(false, "missing glass id"); tg.dispose(); return }
+  }
+  let tree_g = match view_tree() {
+    Some(tr) => tr
+    Option::None => { debug_assert(false, "missing view_tree"); tg.dispose(); return }
+  }
+  debug_assert(tg.drawn_glass().length() == 0, "ground+strength=0: expected 0 drawn_glass")
+  for y in [85.0, 86.0, 87.0] {
+    debug_assert(tree_g.target_at(80.0, y) != view::Target::Pressed(id_g), "ground+strength=0 y=\{y}: must block btn")
+    debug_assert(tree_g.covered_under(id_g, cover_g, (80.0, y, 81.0, y + 1.0)), "ground+strength=0 y=\{y}: covered_under must be true")
+  }
+  tg.tap(80.0, 85.0)
+  debug_assert(hits_g.v == 0, "ground+strength=0: tap must be blocked")
+  tg.dispose()
+
+  let (t_on, _, _, _) = make_strength_tester(0.0011, false)
+  t_on.draw()
+  debug_assert(t_on.drawn_glass().length() == 1, "strength 0.0011: expected 1 drawn_glass")
+  t_on.dispose()
+}
+
+test "off-window progressive glass with packed easing curve is culled identically to Soft" {
+  let cases : Array[(String, paint::ProgressiveEasing)] = [
+    ("Soft", paint::ProgressiveEasing::Soft),
+    ("Linear", paint::ProgressiveEasing::Linear),
+    ("EaseIn", paint::ProgressiveEasing::EaseIn),
+    ("CB(1,0,1,0)", paint::ProgressiveEasing::CubicBezier(1.0, 0.0, 1.0, 0.0)),
+  ]
+  for tc in cases {
+    let (label, easing) = tc
+    let t = Tester::tree(w=240.0, h=160.0, fn(root : view::View) {
+      root.width(240.0).height(160.0)
+      root.box(fn(on : view::View) {
+        on.over(true).offset((12.0, 12.0)).width(120.0).height(40.0).fades((0.0, 0.0, 0.0, 40.0))
+        on.box(fn(g : view::View) {
+          g
+          .width(120.0)
+          .height(40.0)
+          .glass(
+            paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true)
+            .with_progressive_easing(easing),
+          )
+        })
+      })
+      for i in 0..<20 {
+        let off_x = 400.0 + i.to_double() * 80.0
+        root.box(fn(off : view::View) {
+          off.over(true).offset((off_x, 12.0)).width(60.0).height(40.0).fades((0.0, 0.0, 0.0, 40.0))
+          off.box(fn(g : view::View) {
+            g
+            .width(60.0)
+            .height(40.0)
+            .glass(
+              paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true)
+              .with_progressive_easing(easing),
+            )
+          })
+        })
+      }
+    })
+    t.draw()
+    debug_assert(t.drawn_glass().length() == 1, "\{label}: expected only 1 on-window progressive glass, got \{t.drawn_glass().length()}")
+    t.dispose()
+  }
+}
+
+test "same-node opaque ground and progressive glass keep independent fades union" {
+  // 1) Same-node opaque white ground + transparent or white-tinted progressive glass vs sibling split:
+  //    at row 90 (CB(0,1,0,1)) and row 180 (EaseOut), the ground alone still covers -> blocks tap & covered_under.
+  let cb0101 = paint::ProgressiveEasing::CubicBezier(0.0, 1.0, 0.0, 1.0)
+  let cases : Array[(String, Int64, paint::ProgressiveEasing, Double)] = [
+    ("clear CB(0,1,0,1) r90", 0L, cb0101, 90.5 / 3.0),
+    ("clear EaseOut r180", 0L, paint::ProgressiveEasing::EaseOut, 180.5 / 3.0),
+    ("white CB(0,1,0,1) r90", 0xFFFFFFFFL, cb0101, 90.5 / 3.0),
+    ("white EaseOut r180", 0xFFFFFFFFL, paint::ProgressiveEasing::EaseOut, 180.5 / 3.0),
+  ]
+  for tc in cases {
+    let (label, tint, easing, y) = tc
+    let x = 180.5 / 3.0
+    for split in [false, true] {
+      let hits = signals::ref_new(0)
+      let back : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+      let front : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+      let t = Tester::tree(w=120.0, h=120.0, scale=3.0, fn(root : view::View) {
+        root.width(120.0).height(120.0)
+        root.box(fn(b : view::View) {
+          back.v = Some(b.id())
+          b
+          .over(true)
+          .width(120.0)
+          .height(120.0)
+          .ground(0x000000FFL)
+          .says(Some(view::said(.Button, label="target")))
+          .on_press(fn() { hits.v = hits.v + 1 })
+        })
+        root.box(fn(band : view::View) {
+          band.over(true).width(120.0).height(120.0).fades((0.0, 0.0, 0.0, 120.0))
+          if split {
+            band.box(fn(bg : view::View) {
+              bg.over(true).width(120.0).height(120.0).points(false).ground(0xFFFFFFFFL)
+              bg.reacts(fn() { bg.pointed() }, fn(_) { () })
+            })
+            band.box(fn(g : view::View) {
+              front.v = Some(g.id())
+              g
+              .over(true)
+              .width(120.0)
+              .height(120.0)
+              .points(false)
+              .glass(
+                paint::Glass::frosted(blur=16.0, tint=tint, solid=0xFFFFFFFFL, saturation=1.0, progressive=true)
+                .with_progressive_easing(easing),
+              )
+              g.reacts(fn() { g.pointed() }, fn(_) { () })
+            })
+          } else {
+            band.box(fn(g : view::View) {
+              front.v = Some(g.id())
+              g
+              .over(true)
+              .width(120.0)
+              .height(120.0)
+              .points(false)
+              .glass(
+                paint::Glass::frosted(blur=16.0, tint=tint, solid=0xFFFFFFFFL, saturation=1.0, progressive=true)
+                .with_progressive_easing(easing),
+              )
+              .ground(0xFFFFFFFFL)
+              g.reacts(fn() { g.pointed() }, fn(_) { () })
+            })
+          }
+        })
+      })
+      t.draw()
+      match (view_tree(), back.v, front.v) {
+        (Some(tr), Some(b), Some(g)) => {
+          let passed = tr.target_at(x, y) == view::Target::Pressed(b)
+          let cov = tr.covered_under(b, g, (x - 0.1, y - 0.1, x + 0.1, y + 0.1))
+          t.tap(x, y)
+          t.dispose()
+          debug_assert(!passed && cov && hits.v == 0, "\{label} split=\{split}: passed=\{passed} cov=\{cov} hits=\{hits.v}")
+        }
+        _ => {
+          t.dispose()
+          debug_assert(false, "lost IDs")
+        }
+      }
+    }
+  }
+
+  // 2) Same-tree 8-frame hot switch without remounting: opaque white ground stays covering on every frame.
+  let glass_sig = signals::signal(
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true),
+  )
+  let with_ground_sig = signals::signal(true)
+  let hits = signals::ref_new(0)
+  let back : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let front : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(w=120.0, h=120.0, scale=3.0, fn(root : view::View) {
+    root.width(120.0).height(120.0)
+    root.box(fn(b : view::View) {
+      back.v = Some(b.id())
+      b
+      .over(true)
+      .width(120.0)
+      .height(120.0)
+      .ground(0x000000FFL)
+      .says(Some(view::said(.Button, label="target")))
+      .on_press(fn() { hits.v = hits.v + 1 })
+    })
+    root.box(fn(band : view::View) {
+      band.over(true).width(120.0).height(120.0).fades((0.0, 0.0, 0.0, 120.0))
+      band.box(fn(g : view::View) {
+        front.v = Some(g.id())
+        g
+        .over(true)
+        .width(120.0)
+        .height(120.0)
+        .points(false)
+        .glass(fn() { Some(glass_sig.get()) })
+        .ground(fn() { if with_ground_sig.get() { 0xFFFFFFFFL } else { 0L } })
+        g.reacts(fn() { g.pointed() }, fn(_) { () })
+      })
+    })
+  })
+  let seq : Array[paint::Glass] = [
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true).with_progressive_easing(cb0101),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true).with_progressive_easing(paint::ProgressiveEasing::EaseOut),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true).with_progressive_easing(cb0101),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, strength=0.001, progressive=true),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, strength=0.0011, progressive=true),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true).with_progressive_easing(cb0101),
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true),
+  ]
+  let x = 180.5 / 3.0
+  let y = 90.5 / 3.0
+  for step in 0..<seq.length() {
+    glass_sig.set(seq[step])
+    t.draw()
+    match (view_tree(), back.v, front.v) {
+      (Some(tr), Some(b), Some(g)) => {
+        let cov = tr.covered_under(b, g, (x - 0.1, y - 0.1, x + 0.1, y + 0.1))
+        t.tap(x, y)
+        debug_assert(cov && hits.v == 0, "hot switch frame \{step}: cov=\{cov} hits=\{hits.v}")
+      }
+      _ => debug_assert(false, "lost IDs")
+    }
+  }
+  // 3) Negative control: removing the white ground lets CB(0,1,0,1) pass through at row 90.
+  with_ground_sig.set(false)
+  glass_sig.set(
+    paint::Glass::frosted(blur=16.0, tint=0L, solid=0xFFFFFFFFL, saturation=1.0, progressive=true).with_progressive_easing(cb0101),
+  )
+  t.draw()
+  match (view_tree(), back.v, front.v) {
+    (Some(tr), Some(b), Some(g)) => {
+      let cov = tr.covered_under(b, g, (x - 0.1, y - 0.1, x + 0.1, y + 0.1))
+      t.tap(x, y)
+      debug_assert(!cov && hits.v == 1, "without ground CB(0,1,0,1) row 90 must pass: cov=\{cov} hits=\{hits.v}")
+    }
+    _ => debug_assert(false, "lost IDs")
+  }
+  // 4) Solid fallback control: with ground removed and glass forced solid, plain fade blocks at row 90.
+  set_glass_solid(Some(true))
+  t.draw()
+  match (view_tree(), back.v, front.v) {
+    (Some(tr), Some(b), Some(g)) => {
+      let cov = tr.covered_under(b, g, (x - 0.1, y - 0.1, x + 0.1, y + 0.1))
+      let before = hits.v
+      t.tap(x, y)
+      set_glass_solid(Option::None)
+      debug_assert(cov && hits.v == before, "solid fallback must block at row 90: cov=\{cov} hits=\{hits.v - before}")
+    }
+    _ => {
+      set_glass_solid(Option::None)
+      debug_assert(false, "lost IDs")
+    }
+  }
+  t.dispose()
 }

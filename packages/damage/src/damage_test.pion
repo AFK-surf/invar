@@ -1377,3 +1377,25 @@ test "damage: a kind 11 shape tile moved, turned or recoloured has a known step"
   other[12] = 0.75
   q18_check(quad18_step(a, other) is None, "another atlas tile: unknown")
 }
+
+test "progressive glass easing change reports unknown step instead of treating packed code as motion" {
+  let f0 = 0.0f
+  let a = make_floats(inst_size, f0)
+  a[0] = 0.0f; a[1] = 0.0f; a[2] = 120.0f; a[3] = 80.0f
+  a[5] = 5.0f; a[7] = 12.0f; a[11] = 0.5f; a[15] = 1.0f
+  a[18] = 200.0f; a[19] = 200.0f
+  a[20] = -1.0f; a[21] = 0.0f; a[22] = -1.0f; a[23] = 0.0f
+  a[54] = 80.0f; a[55] = 80.0f
+
+  let b = make_floats(inst_size, f0)
+  blit_floats(a, 0, b, 0, inst_size)
+  b[21] = 2048.0f
+  b[22] = -2.0f
+  b[23] = 4194303.0f
+  q18_check(quad18_step(a, b) is None, "switching progressive easing from Soft to custom must return None step")
+
+  let c = make_floats(inst_size, f0)
+  blit_floats(b, 0, c, 0, inst_size)
+  c[21] = 4096.0f
+  q18_check(quad18_step(b, c) is None, "changing packed progressive x1 by 1/2047 must return None step")
+}

@@ -1402,6 +1402,10 @@ fn Damage::pair_step_from(
       }
       any = true
       if kind == 0 || kind == 5 || kind == 6 {
+        if kind == 5 && (a[oa + 22] < -0.5f || b[ob + 22] < -0.5f) {
+          self.step_known = false
+          return
+        }
         for j in 21..<24 {
           let u = a[oa + j].to_double()
           let v = b[ob + j].to_double()

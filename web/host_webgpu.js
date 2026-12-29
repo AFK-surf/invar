@@ -412,6 +412,40 @@ fn vs_post(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 // A progressive blur's look at deviation target_px (whole-size pixels) from its levels: u_src whole size, u_lv1..3
 // each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of u_src going over to lv1, above it between
 // the levels by the log of the deviation, at sp or more the top level itself
+fn mb_prog_bezier(r: f32, cb: vec4<f32>) -> f32 {
+  let x = 1.0 - clamp(r, 0.0, 1.0);
+  if (x <= 0.0) { return 1.0; }
+  if (x >= 1.0) { return 0.0; }
+  let ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;
+  let bx = 3.0 * cb.z - 6.0 * cb.x;
+  let cx = 3.0 * cb.x;
+  var lo: f32 = 0.0;
+  var hi: f32 = 1.0;
+  var t: f32 = x;
+  var step_sz: f32 = 1.0;
+  for (var i: i32 = 0; i < 24; i = i + 1) {
+    let fx = ((ax * t + bx) * t + cx) * t - x;
+    if (fx == 0.0) { break; }
+    if (fx < 0.0) { lo = t; } else { hi = t; }
+    if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }
+    let dx = (3.0 * ax * t + 2.0 * bx) * t + cx;
+    if (dx > 1e-6 && abs(2.0 * fx) < step_sz * dx) {
+      let dt = fx / dx;
+      let nt = t - dt;
+      if (nt > lo && nt < hi) {
+        if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }
+        step_sz = abs(dt);
+        t = nt;
+        continue;
+      }
+    }
+    step_sz = 0.5 * (hi - lo);
+    t = 0.5 * (lo + hi);
+  }
+  let u = 1.0 - t;
+  let y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;
+  return clamp(1.0 - y, 0.0, 1.0);
+}
 fn mb_prog_pyr(fc: vec4<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, m3: vec4<f32>, sp: f32, kf: f32, target_px: f32) -> vec4<f32> {
   let ki = i32(kf + 0.5);
   if (target_px >= sp) {
@@ -635,9 +669,14 @@ fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives
     // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;
     // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out
-    let s3 = r * r * (3.0 - 2.0 * r);
-    let s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
-    let m = 0.52 * s3 + 0.48 * s5;
+    var m: f32;
+    if (pu.u_c[3].w > 0.5) {
+      m = mb_prog_bezier(r, pu.u_c[8]);
+    } else {
+      let s3 = r * r * (3.0 - 2.0 * r);
+      let s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
+      m = 0.52 * s3 + 0.48 * s5;
+    }
     let core_px = sp * 0.1015625 * m;
     let w_halo = 0.60 * m;
     let c_core = mb_prog_pyr(fc, m0, m1, m2, m3, sp, kf, core_px);
@@ -3236,6 +3275,46 @@ fn mb_droplet_snell(d: f32, rawAmount: f32, halfMinor: f32, role: i32, ior: f32)
   return vec2<f32>(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);
 }
 
+fn mb_unpack_pair(pv: f32) -> vec2<f32> {
+  let p = floor(pv + 0.5);
+  let hi = floor(p / 2048.0);
+  return vec2<f32>(hi / 2047.0, (p - hi * 2048.0) / 2047.0);
+}
+fn mb_prog_bezier(r: f32, cb: vec4<f32>) -> f32 {
+  let x = 1.0 - clamp(r, 0.0, 1.0);
+  if (x <= 0.0) { return 1.0; }
+  if (x >= 1.0) { return 0.0; }
+  let ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;
+  let bx = 3.0 * cb.z - 6.0 * cb.x;
+  let cx = 3.0 * cb.x;
+  var lo: f32 = 0.0;
+  var hi: f32 = 1.0;
+  var t: f32 = x;
+  var step_sz: f32 = 1.0;
+  for (var i: i32 = 0; i < 24; i = i + 1) {
+    let fx = ((ax * t + bx) * t + cx) * t - x;
+    if (fx == 0.0) { break; }
+    if (fx < 0.0) { lo = t; } else { hi = t; }
+    if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }
+    let dx = (3.0 * ax * t + 2.0 * bx) * t + cx;
+    if (dx > 1e-6 && abs(2.0 * fx) < step_sz * dx) {
+      let dt = fx / dx;
+      let nt = t - dt;
+      if (nt > lo && nt < hi) {
+        if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }
+        step_sz = abs(dt);
+        t = nt;
+        continue;
+      }
+    }
+    step_sz = 0.5 * (hi - lo);
+    t = 0.5 * (lo + hi);
+  }
+  let u = 1.0 - t;
+  let y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;
+  return clamp(1.0 - y, 0.0, 1.0);
+}
+
 fn mb_cr(x_in: f32) -> f32 {
   let x = abs(x_in);
   if (x >= 2.0) { return 0.0; }
@@ -4609,10 +4688,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       var g3 = b4.rgb;
       var ga = b4.a;
       let f_clamped = clamp(fade_r, 0.0, 1.0);
-      let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
-      let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
-      let m_soft = 0.52 * s3 + 0.48 * s5;
-      let soft_w = pow(max(m_soft, 0.0), 0.92);
+      var soft_w: f32;
+      if (in.v_pad.z < -1.5) {
+        let p1 = mb_unpack_pair(in.v_pad.y);
+        let p2 = mb_unpack_pair(in.v_pad.w);
+        soft_w = mb_prog_bezier(f_clamped, vec4<f32>(p1, p2));
+      } else {
+        let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+        let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+        let m_soft = 0.52 * s3 + 0.48 * s5;
+        soft_w = pow(max(m_soft, 0.0), 0.92);
+      }
       let ps = soft_w;
       let sat = mix(1.0, v_p.z, ps);
       g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
@@ -4660,10 +4746,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
     // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
     let f_clamped = clamp(fade_r, 0.0, 1.0);
-    let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
-    let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
-    let m_soft = 0.52 * s3 + 0.48 * s5;
-    let soft_w = pow(max(m_soft, 0.0), 0.92);
+    var soft_w: f32;
+    if (prog_glass && in.v_pad.z < -1.5) {
+      let p1 = mb_unpack_pair(in.v_pad.y);
+      let p2 = mb_unpack_pair(in.v_pad.w);
+      soft_w = mb_prog_bezier(f_clamped, vec4<f32>(p1, p2));
+    } else {
+      let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+      let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+      let m_soft = 0.52 * s3 + 0.48 * s5;
+      soft_w = pow(max(m_soft, 0.0), 0.92);
+    }
     let ps = select(1.0, soft_w, prog_glass);
     let sat = select(v_p.z, mix(1.0, v_p.z, ps), prog_glass);
     g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
@@ -8688,6 +8781,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         prog[2] = 1 / sc; prog[3] = 1 / sc;
         for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
         prog[12] = m.sp; prog[13] = k;
+        prog[15] = m.progEaseOn ? 1 : 0;
+        if (m.progEaseOn) {
+          prog[32] = m.progEase[0]; prog[33] = m.progEase[1];
+          prog[34] = m.progEase[2]; prog[35] = m.progEase[3];
+        }
         for (let j = 0; j < 4; j++) {
           const dj = 1 << j, tw = lv[j].w, th = lv[j].h;
           prog[16 + j * 4 + 0] = 1 / (dj * tw);

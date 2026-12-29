@@ -14546,6 +14546,286 @@ int main(int argc, char **argv) {
       free(cold);
     }
 
+    // Progressive blur easing curves (Soft, EaseOut, Linear, EaseInOut) midpoint + Grab cache isolation.
+    {
+      const float scx = (float)PW / (float)W;
+      const float scy = (float)PH / (float)H;
+      const float box_w = 64.0f, box_h = 64.0f;
+      int bw_px = (int)ceilf(box_w * scx);
+      int bh_px = (int)ceilf(box_h * scy);
+      if (bw_px > PW) bw_px = PW;
+      if (bh_px > PH) bh_px = PH;
+      float prog_inst[5 * MB_INST];
+      memset(prog_inst, 0, sizeof prog_inst);
+      int np = 0;
+      rect_at(prog_inst + np++ * MB_INST, 0, 0, box_w, box_h, 0, 0, 0, 0, 0, W, H);
+      float bw = box_w / 4.0f;
+      float bh = box_h;
+      float ecb[4][4] = {
+        {0.0f, 0.0f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 0.58f, 1.0f},
+        {0.0f, 0.0f, 1.0f, 1.0f},
+        {0.42f, 0.0f, 0.58f, 1.0f},
+      };
+      for (int c = 0; c < 4; c++) {
+        float *p = prog_inst + np++ * MB_INST;
+        prog_top_at(p, c * bw, (c + 1) * bw, bh, -(801.0f + (float)c), W, H);
+        p[7] = 16.0f;
+        p[8] = 1.0f; p[9] = 1.0f; p[10] = 1.0f; p[11] = 1.0f;
+        p[54] = bh; p[55] = bh;
+        if (c > 0) {
+          int qa1 = (int)floorf(ecb[c][0] * 2047.0f + 0.5f);
+          int qb1 = (int)floorf(ecb[c][1] * 2047.0f + 0.5f);
+          int qa2 = (int)floorf(ecb[c][2] * 2047.0f + 0.5f);
+          int qb2 = (int)floorf(ecb[c][3] * 2047.0f + 0.5f);
+          p[21] = (float)(qa1 * 2048 + qb1);
+          p[22] = -2.0f;
+          p[23] = (float)(qa2 * 2048 + qb2);
+        }
+      }
+      glass_forget();
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(prog_inst, np, 0, 0, 0);
+      unsigned char *epx = pixels_of_fb(own_fb);
+      int my = PH - 1 - (int)(bh * 0.5f * scy);
+      int x0 = (int)(0.5f * bw * scx);
+      int x1 = (int)(1.5f * bw * scx);
+      int x2 = (int)(2.5f * bw * scx);
+      int x3 = (int)(3.5f * bw * scx);
+      int r_soft = epx[((size_t)my * PW + (size_t)x0) * 4];
+      int r_eout = epx[((size_t)my * PW + (size_t)x1) * 4];
+      int r_lin  = epx[((size_t)my * PW + (size_t)x2) * 4];
+      int r_eio  = epx[((size_t)my * PW + (size_t)x3) * 4];
+      // Cache isolation: draw EaseOut at (0, 0) immediately after Soft at (0, 0) without glass_forget().
+      np = 0;
+      rect_at(prog_inst + np++ * MB_INST, 0, 0, box_w, box_h, 0, 0, 0, 0, 0, W, H);
+      float *iso = prog_inst + np++ * MB_INST;
+      prog_top_at(iso, 0, bw, bh, -801.0f, W, H);
+      iso[7] = 16.0f;
+      iso[8] = 1.0f; iso[9] = 1.0f; iso[10] = 1.0f; iso[11] = 1.0f;
+      iso[54] = bh; iso[55] = bh;
+      iso[21] = (float)(0 * 2048 + 0);
+      iso[22] = -2.0f;
+      iso[23] = (float)((int)floorf(0.58f * 2047.0f + 0.5f) * 2048 + 2047);
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(prog_inst, np, 0, 0, 0);
+      unsigned char *epx2 = pixels_of_fb(own_fb);
+      int r_iso = epx2[((size_t)my * PW + (size_t)x0) * 4];
+      printf("prog_easing midpoint: soft=%d ease_out=%d linear=%d ease_in_out=%d iso=%d\n",
+             r_soft, r_eout, r_lin, r_eio, r_iso);
+      CHECK(abs(r_soft - 134) <= 6);
+      CHECK(abs(r_eout - 80) <= 6);
+      CHECK(abs(r_lin - 126) <= 6);
+      CHECK(abs(r_eio - 126) <= 6);
+      CHECK(r_eout + 30 < r_soft);
+      CHECK(abs(r_iso - r_eout) <= 2);
+      free(epx);
+      free(epx2);
+
+      // Mutation-resistant pure-blur test: high-contrast stripes + transparent tint (alpha=0, sat=1.0),
+      // same-coord same-tid HOT frame (no glass_forget) vs cold rebuild (64x64 box).
+      float pure_inst[20 * MB_INST];
+      unsigned char *ps = NULL, *ph = NULL, *pc = NULL;
+      int max_hot_diff = 0, soft_vs_eout_px = 0, top_px = 0;
+      for (int step = 0; step < 3; step++) {
+        memset(pure_inst, 0, sizeof pure_inst);
+        int pi = 0;
+        rect_at(pure_inst + pi++ * MB_INST, 0, 0, box_w, box_h, 0, 1.0f, 1.0f, 1.0f, 0, W, H);
+        for (int sy = 0; sy < (int)box_h && pi < 19; sy += 8) {
+          int odd = (sy / 8) % 2;
+          rect_at(pure_inst + pi++ * MB_INST, 0, (float)sy, box_w, 4.0f, 0,
+                  odd ? 0.95f : 0.05f, odd ? 0.2f : 0.1f, odd ? 0.1f : 0.95f, 0, W, H);
+        }
+        float *pb = pure_inst + pi++ * MB_INST;
+        prog_top_at(pb, 0, box_w, box_h, -820.0f, W, H);
+        pb[6] = 1.0f; pb[7] = 18.0f;
+        pb[8] = 0.0f; pb[9] = 0.0f; pb[10] = 0.0f; pb[11] = 0.0f;
+        pb[54] = box_h; pb[55] = box_h;
+        if (step >= 1) {
+          pb[21] = 0.0f;
+          pb[22] = -2.0f;
+          pb[23] = (float)((int)floorf(0.58f * 2047.0f + 0.5f) * 2048 + 2047);
+        }
+        if (step == 0 || step == 2) {
+          glass_forget();
+          canvas_lost();
+        }
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(pure_inst, pi, 0, 0, 0);
+        if (step == 0) ps = pixels_of_fb(own_fb);
+        else if (step == 1) ph = pixels_of_fb(own_fb);
+        else pc = pixels_of_fb(own_fb);
+      }
+      for (int y = PH - bh_px; y < PH; y++) {
+        for (int x = 0; x < bw_px; x++) {
+          int o = (y * PW + x) * 4;
+          for (int ch = 0; ch < 3; ch++) {
+            int d = abs((int)ph[o + ch] - (int)pc[o + ch]);
+            if (d > max_hot_diff) max_hot_diff = d;
+          }
+          if (abs((int)ps[o] - (int)pc[o]) > 2 || abs((int)ps[o + 1] - (int)pc[o + 1]) > 2 ||
+              abs((int)ps[o + 2] - (int)pc[o + 2]) > 2) {
+            soft_vs_eout_px++;
+            if (y >= PH - bh_px / 4) top_px++;
+          }
+        }
+      }
+      printf("prog_easing pure_blur: max_hot_vs_cold=%d soft_vs_eout_px=%d\n", max_hot_diff, soft_vs_eout_px);
+      CHECK(max_hot_diff <= 1);
+      CHECK(soft_vs_eout_px > 200);
+      printf("band pure top=%d total=%d\n", top_px, soft_vs_eout_px);
+      CHECK(top_px > 200);
+      free(ps); free(ph); free(pc);
+
+      // Single-coord hot cache mutation kill: pre-warm Linear (0,0,1,1), mutate one coord at a time
+      // without glass_forget(), assert hot vs cold max_diff <= 1 and diff vs Linear > 200 px (64x64 box).
+      {
+        const float scb[4][4] = {
+          {1.0f, 0.0f, 1.0f, 1.0f},
+          {0.0f, 1.0f, 1.0f, 1.0f},
+          {0.0f, 0.0f, 0.0f, 1.0f},
+          {0.0f, 0.0f, 1.0f, 0.0f},
+        };
+        const char *slbl[4] = {"x1", "y1", "x2", "y2"};
+        unsigned char *plin = NULL;
+        for (int k = -1; k < 4; k++) {
+          unsigned char *sh = NULL, *sc = NULL;
+          for (int step = 0; step < (k < 0 ? 1 : 3); step++) {
+            float x1 = 0.0f, y1 = 0.0f, x2 = 1.0f, y2 = 1.0f;
+            if (k >= 0 && step >= 1) {
+              x1 = scb[k][0]; y1 = scb[k][1]; x2 = scb[k][2]; y2 = scb[k][3];
+            }
+            memset(pure_inst, 0, sizeof pure_inst);
+            int pi = 0;
+            rect_at(pure_inst + pi++ * MB_INST, 0, 0, box_w, box_h, 0, 1.0f, 1.0f, 1.0f, 0, W, H);
+            for (int sy = 0; sy < (int)box_h && pi < 19; sy += 8) {
+              int odd = (sy / 8) % 2;
+              rect_at(pure_inst + pi++ * MB_INST, 0, (float)sy, box_w, 4.0f, 0,
+                      odd ? 0.95f : 0.05f, odd ? 0.2f : 0.1f, odd ? 0.1f : 0.95f, 0, W, H);
+            }
+            float *pb = pure_inst + pi++ * MB_INST;
+            prog_top_at(pb, 0, box_w, box_h, -822.0f, W, H);
+            pb[6] = 1.0f; pb[7] = 18.0f;
+            pb[8] = 0.0f; pb[9] = 0.0f; pb[10] = 0.0f; pb[11] = 0.0f;
+            pb[54] = box_h; pb[55] = box_h;
+            pb[21] = (float)((int)floorf(x1 * 2047.0f + 0.5f) * 2048 + (int)floorf(y1 * 2047.0f + 0.5f));
+            pb[22] = -2.0f;
+            pb[23] = (float)((int)floorf(x2 * 2047.0f + 0.5f) * 2048 + (int)floorf(y2 * 2047.0f + 0.5f));
+            if (step == 0 || step == 2) { glass_forget(); canvas_lost(); }
+            gl_dirty_add(0, 0, -1, -1);
+            gl_present(pure_inst, pi, 0, 0, 0);
+            if (k < 0) plin = pixels_of_fb(own_fb);
+            else if (step == 1) sh = pixels_of_fb(own_fb);
+            else if (step == 2) sc = pixels_of_fb(own_fb);
+          }
+          if (k >= 0) {
+            int md = 0, ldp = 0, lin_top = 0;
+            for (int y = PH - bh_px; y < PH; y++) {
+              for (int x = 0; x < bw_px; x++) {
+                int o = (y * PW + x) * 4;
+                for (int ch = 0; ch < 3; ch++) {
+                  int d = abs((int)sh[o + ch] - (int)sc[o + ch]);
+                  if (d > md) md = d;
+                }
+                if (abs((int)plin[o] - (int)sc[o]) > 2 || abs((int)plin[o + 1] - (int)sc[o + 1]) > 2 ||
+                    abs((int)plin[o + 2] - (int)sc[o + 2]) > 2) {
+                  ldp++;
+                  if (y >= PH - bh_px / 4) lin_top++;
+                }
+              }
+            }
+            printf("prog_easing single_coord[%s]: max_hot_vs_cold=%d lin_diff_px=%d\n", slbl[k], md, ldp);
+            CHECK(md <= 1);
+            CHECK(ldp > 200);
+            printf("band %s top=%d total=%d\n", slbl[k], lin_top, ldp);
+            CHECK(lin_top > 200);
+            free(sh); free(sc);
+          }
+        }
+        free(plin);
+      }
+
+      // Full-res (rim_edge = 0.000001 disables lifts) transparent pure blur: Soft vs EaseOut must differ > 200 px.
+      {
+        unsigned char *fs_soft = NULL, *fs_eout = NULL;
+        for (int s = 0; s < 2; s++) {
+          memset(pure_inst, 0, sizeof pure_inst);
+          int pi = 0;
+          rect_at(pure_inst + pi++ * MB_INST, 0, 0, box_w, box_h, 0, 1.0f, 1.0f, 1.0f, 0, W, H);
+          for (int sy = 0; sy < (int)box_h && pi < 19; sy += 8) {
+            int odd = (sy / 8) % 2;
+            rect_at(pure_inst + pi++ * MB_INST, 0, (float)sy, box_w, 4.0f, 0,
+                    odd ? 0.95f : 0.05f, odd ? 0.2f : 0.1f, odd ? 0.1f : 0.95f, 0, W, H);
+          }
+          float *pb = pure_inst + pi++ * MB_INST;
+          prog_top_at(pb, 0, box_w, box_h, -823.0f, W, H);
+          pb[6] = 1.0f; pb[7] = 18.0f;
+          pb[8] = 0.0f; pb[9] = 0.0f; pb[10] = 0.0f; pb[11] = 0.0f;
+          pb[12] = 0.000001f; // rim_edge disables lifts -> tests full-res PFS curve directly
+          pb[54] = box_h; pb[55] = box_h;
+          if (s == 1) {
+            pb[21] = 0.0f;
+            pb[22] = -2.0f;
+            pb[23] = (float)((int)floorf(0.58f * 2047.0f + 0.5f) * 2048 + 2047);
+          }
+          glass_forget();
+          canvas_lost();
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(pure_inst, pi, 0, 0, 0);
+          if (s == 0) fs_soft = pixels_of_fb(own_fb);
+          else fs_eout = pixels_of_fb(own_fb);
+        }
+        int fs_diff = 0;
+        for (int y = PH - bh_px; y < PH; y++) {
+          for (int x = 0; x < bw_px; x++) {
+            int o = (y * PW + x) * 4;
+            if (abs((int)fs_soft[o] - (int)fs_eout[o]) > 2 ||
+                abs((int)fs_soft[o + 1] - (int)fs_eout[o + 1]) > 2 ||
+                abs((int)fs_soft[o + 2] - (int)fs_eout[o + 2]) > 2) {
+              fs_diff++;
+            }
+          }
+        }
+        printf("prog_easing fullres_pure_blur: diff_px=%d\n", fs_diff);
+        CHECK(fs_diff > 200);
+        free(fs_soft); free(fs_eout);
+      }
+
+      // Near-tail smoothstep(0, 0.04, r) parity: CubicBezier(1,0,1,0) half-res (rim=0, lifts) vs full-res (rim=0.000001).
+      {
+        unsigned char *t_half = NULL, *t_full = NULL;
+        for (int s = 0; s < 2; s++) {
+          float ti[2 * MB_INST];
+          memset(ti, 0, sizeof ti);
+          rect_at(ti, 0, 0, 16.0f, (float)H, 0, 0, 0, 0, 0, W, H);
+          float *tp = ti + MB_INST;
+          prog_top_at(tp, 0, 16.0f, (float)H, -824.0f, W, H);
+          tp[6] = 1.0f; tp[7] = 16.0f;
+          tp[8] = 1.0f; tp[9] = 1.0f; tp[10] = 1.0f; tp[11] = 1.0f;
+          tp[21] = (float)(2047 * 2048 + 0); // (1, 0)
+          tp[22] = -2.0f;
+          tp[23] = (float)(2047 * 2048 + 0); // (1, 0)
+          if (s == 1) tp[12] = 0.000001f;
+          tp[54] = (float)H; tp[55] = (float)H;
+          glass_forget();
+          canvas_lost();
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(ti, 2, 0, 0, 0);
+          if (s == 0) t_half = pixels_of_fb(own_fb);
+          else t_full = pixels_of_fb(own_fb);
+        }
+        int tx = (int)(8.0f * scx);
+        int ty = 2;
+        int rh = t_half[((size_t)ty * PW + (size_t)tx) * 4];
+        int rf = t_full[((size_t)ty * PW + (size_t)tx) * 4];
+        printf("prog_easing near_tail(y=%d): half=%d full=%d\n", ty, rh, rf);
+        CHECK(abs(rh - rf) <= 2);
+        CHECK(rh <= 25 && rf <= 25);
+        free(t_half); free(t_full);
+      }
+    }
+
     // A picture (kind 4) fades smoothly on the same curve as a box, dithered alike: a white picture is byte for byte
     // the white box, its levels spread across a 16px row at a quarter and never moved where the fade is whole.
     {

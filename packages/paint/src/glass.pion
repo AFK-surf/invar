@@ -49,6 +49,128 @@ fn glass_arrow_tail(side : Int, offset : Double) -> Int {
 }
 
 ///|
+/// Easing curve for progressive frosted glass (`Glass::frosted(..., progressive=true)`),
+/// defining the transition from the full-blur edge (`0%`) to the clear edge (`100%`).
+#derive(Eq)
+pub enum ProgressiveEasing {
+  Soft
+  Linear
+  EaseIn
+  EaseOut
+  EaseInOut
+  CubicBezier(Double, Double, Double, Double)
+}
+
+fn prog_clamp01(v : Double) -> Double {
+  if !(v == v) {
+    0.0
+  } else {
+    dclamp(v, 0.0, 1.0)
+  }
+}
+
+///|
+/// Returns the clamped `(x1, y1, x2, y2)` cubic-bezier control points in `[0.0, 1.0]` for this easing
+/// (`NaN` maps to `0.0`, `+Inf` to `1.0`, `-Inf` to `0.0`), or `None` for the default `Soft` curve
+/// (`UIScrollEdgeEffect.soft`). When packed into `Glass`, each coordinate is quantized to `1/2047` precision.
+pub fn ProgressiveEasing::control_points(self : ProgressiveEasing) -> Option[(Double, Double, Double, Double)] {
+  match self {
+    Soft => Option::None
+    Linear => Some((0.0, 0.0, 1.0, 1.0))
+    EaseIn => Some((0.42, 0.0, 1.0, 1.0))
+    EaseOut => Some((0.0, 0.0, 0.58, 1.0))
+    EaseInOut => Some((0.42, 0.0, 0.58, 1.0))
+    CubicBezier(x1, y1, x2, y2) =>
+    Some((prog_clamp01(x1), prog_clamp01(y1), prog_clamp01(x2), prog_clamp01(y2)))
+  }
+}
+
+fn prog_bezier_weight(r : Double, x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> Double {
+  let x = 1.0 - dclamp(r, 0.0, 1.0)
+  if x <= 0.0 {
+    return 1.0
+  }
+  if x >= 1.0 {
+    return 0.0
+  }
+  let ax = 3.0 * x1 - 3.0 * x2 + 1.0
+  let bx = 3.0 * x2 - 6.0 * x1
+  let cx = 3.0 * x1
+  let mut lo = 0.0
+  let mut hi = 1.0
+  let mut t = x
+  let mut step = 1.0
+  for _ in 0..<24 {
+    let fx = ((ax * t + bx) * t + cx) * t - x
+    if fx == 0.0 {
+      break
+    }
+    if fx < 0.0 {
+      lo = t
+    } else {
+      hi = t
+    }
+    if hi - lo <= 2.0e-6 {
+      t = 0.5 * (lo + hi)
+      break
+    }
+    let dx = (3.0 * ax * t + 2.0 * bx) * t + cx
+    if dx > 1.0e-6 && (2.0 * fx).abs() < step * dx {
+      let dt = fx / dx
+      let nt = t - dt
+      if nt > lo && nt < hi {
+        if dt.abs() <= 2.0e-6 && dx > 0.02 {
+          t = nt
+          break
+        }
+        step = dt.abs()
+        t = nt
+        continue
+      }
+    }
+    step = 0.5 * (hi - lo)
+    t = 0.5 * (lo + hi)
+  }
+  let u = 1.0 - t
+  let y = 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t
+  dclamp(1.0 - y, 0.0, 1.0)
+}
+
+fn prog_soft_weight(r : Double) -> Double {
+  let rc = dclamp(r, 0.0, 1.0)
+  let s3 = rc * rc * (3.0 - 2.0 * rc)
+  let s5 = rc * rc * rc * (rc * (rc * 6.0 - 15.0) + 10.0)
+  0.52 * s3 + 0.48 * s5
+}
+
+///|
+/// Evaluates the progressive blur weight in `[0.0, 1.0]` at linear progress `r`
+/// (`0.0` = clear edge, `1.0` = full-blur edge). Matches the GPU shaders.
+pub fn ProgressiveEasing::weight_at(self : ProgressiveEasing, r : Double) -> Double {
+  match self.control_points() {
+    Option::None => prog_soft_weight(r)
+    Some((x1, y1, x2, y2)) => prog_bezier_weight(r, x1, y1, x2, y2)
+  }
+}
+
+fn prog_q11(v : Double) -> Int {
+  let c = prog_clamp01(v)
+  let q = (c * 2047.0 + 0.5).floor().to_int()
+  if q < 0 { 0 } else if q > 2047 { 2047 } else { q }
+}
+
+fn prog_pack_pair(a : Double, b : Double) -> Double {
+  (prog_q11(a) * 2048 + prog_q11(b)).to_double()
+}
+
+fn prog_unpack_pair(packed : Double) -> (Double, Double) {
+  let p = (packed + 0.5).floor().to_int()
+  let hi = p / 2048
+  let lo = p - hi * 2048
+  (hi.to_double() / 2047.0, lo.to_double() / 2047.0)
+}
+
+///|
 /// Frosted glass: what is under it blurred by `blur` (CSS px), `tint` over it.
 pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double, tail? : Int) -> Glass {
   let saturation = saturation.unwrap_or(1.0)
@@ -88,6 +210,69 @@ pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation?
     tail: tail,
     ground_only: false,
   }
+}
+
+///|
+/// Sets the progressive blur easing curve on a frosted progressive glass without changing `struct Glass`'s layout.
+/// Non-`Soft` curves are packed into the unused frosted fields `droplet_role=1`, `bezel=pack(x1, y1)`, `break_gap=pack(x2, y2)`.
+pub fn Glass::with_progressive_easing(self : Glass, easing : ProgressiveEasing) -> Glass {
+  if self.liquid || !self.progressive {
+    return self
+  }
+  match easing.control_points() {
+    Option::None => Glass::{ ..self, droplet_role: 0, bezel: 0.0, break_gap: 0.0 }
+    Some((x1, y1, x2, y2)) =>
+    Glass::{
+      ..self,
+      droplet_role: 1,
+      bezel: prog_pack_pair(x1, y1),
+      break_gap: prog_pack_pair(x2, y2),
+    }
+  }
+}
+
+///|
+/// Returns the progressive blur easing curve encoded on this glass (`Soft` by default).
+/// Matches standard presets only on exact packed 11-bit codes so distinct quantized values are never collapsed.
+pub fn Glass::progressive_easing(self : Glass) -> ProgressiveEasing {
+  if self.liquid || !self.progressive || self.droplet_role != 1 {
+    return ProgressiveEasing::Soft
+  }
+  let p1 = (self.bezel + 0.5).floor().to_int()
+  let p2 = (self.break_gap + 0.5).floor().to_int()
+  let lin_1 = prog_q11(0.0) * 2048 + prog_q11(0.0)
+  let lin_2 = prog_q11(1.0) * 2048 + prog_q11(1.0)
+  let ei_1 = prog_q11(0.42) * 2048 + prog_q11(0.0)
+  let ei_2 = prog_q11(1.0) * 2048 + prog_q11(1.0)
+  let eo_1 = prog_q11(0.0) * 2048 + prog_q11(0.0)
+  let eo_2 = prog_q11(0.58) * 2048 + prog_q11(1.0)
+  let eio_1 = prog_q11(0.42) * 2048 + prog_q11(0.0)
+  let eio_2 = prog_q11(0.58) * 2048 + prog_q11(1.0)
+  if p1 == lin_1 && p2 == lin_2 {
+    ProgressiveEasing::Linear
+  } else if p1 == ei_1 && p2 == ei_2 {
+    ProgressiveEasing::EaseIn
+  } else if p1 == eo_1 && p2 == eo_2 {
+    ProgressiveEasing::EaseOut
+  } else if p1 == eio_1 && p2 == eio_2 {
+    ProgressiveEasing::EaseInOut
+  } else {
+    let (x1, y1) = prog_unpack_pair(self.bezel)
+    let (x2, y2) = prog_unpack_pair(self.break_gap)
+    ProgressiveEasing::CubicBezier(x1, y1, x2, y2)
+  }
+}
+
+///|
+/// Evaluates this glass's progressive blur weight directly from its packed quantized control points,
+/// matching the GPU shaders exactly (including quantized `0.42` / `0.58` preset values).
+pub fn Glass::progressive_weight_at(self : Glass, r : Double) -> Double {
+  if self.liquid || !self.progressive || self.droplet_role != 1 {
+    return prog_soft_weight(r)
+  }
+  let (x1, y1) = prog_unpack_pair(self.bezel)
+  let (x2, y2) = prog_unpack_pair(self.break_gap)
+  prog_bezier_weight(r, x1, y1, x2, y2)
 }
 
 ///|

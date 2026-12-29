@@ -1297,6 +1297,258 @@ static void test_clear_progressive_frost(void) {
   assert(iv_gpu_unbind(gpu, 5, 1) == IV_OK);
 }
 
+static float pack_prog_pair(float a, float b) {
+  int qa = (int)floorf(fminf(fmaxf(a, 0.0f), 1.0f) * 2047.0f + 0.5f);
+  int qb = (int)floorf(fminf(fmaxf(b, 0.0f), 1.0f) * 2047.0f + 0.5f);
+  return (float)(qa * 2048 + qb);
+}
+
+static void test_progressive_blur_easing(void) {
+  // White veil (alpha=1.0, blur=16) over black background: pixel RGB directly measures soft_w * 255.
+  // Test Soft (slot 22 = -1.0), EaseOut (0, 0, 0.58, 1), Linear (0, 0, 1, 1), EaseInOut (0.42, 0, 0.58, 1),
+  // and verify two different easings in the same frame do not collide in Grab cache.
+  assert(iv_gpu_bind(gpu, 5, 1) == IV_OK);
+  id<MTLTexture> target = texture(W, H, NULL);
+  uint8_t *px = calloc(4 * W * H, 1);
+  assert(px != NULL);
+  iv_gpu_lease lease = {0};
+  uint64_t ser = 900;
+
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V1, .flags = FULL,
+      .epoch = 2, .surface = 5, .generation = 1, .serial = ser++, .atlas_generation = 1,
+      .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
+      .clear = {0.0f, 0.0f, 0.0f, 1.0f}};
+  f.instance_count = 0;
+  float *bg = quad(0, 0, 0, (float)W, (float)H, 0.0f, 0.0f, 0.0f);
+  bg[16] = 0; bg[17] = 0; bg[18] = (float)W; bg[19] = (float)H;
+  // 4 equal columns: Soft, EaseOut, Linear, EaseInOut
+  float bw = (float)W / 4.0f;
+  float bh = 128.0f;
+  float *s0 = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(s0, 0, 0, bw, bh, 0, 0, 1, 1, 1, 1, 16.0f, 1.0f, -801.0f);
+  float *s1 = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(s1, bw, 0, bw, bh, 0, 0, 1, 1, 1, 1, 16.0f, 1.0f, -802.0f);
+  s1[21] = pack_prog_pair(0.0f, 0.0f);
+  s1[22] = -2.0f;
+  s1[23] = pack_prog_pair(0.58f, 1.0f);
+  float *s2 = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(s2, bw * 2.0f, 0, bw, bh, 0, 0, 1, 1, 1, 1, 16.0f, 1.0f, -803.0f);
+  s2[21] = pack_prog_pair(0.0f, 0.0f);
+  s2[22] = -2.0f;
+  s2[23] = pack_prog_pair(1.0f, 1.0f);
+  float *s3 = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(s3, bw * 3.0f, 0, bw, bh, 0, 0, 1, 1, 1, 1, 16.0f, 1.0f, -804.0f);
+  s3[21] = pack_prog_pair(0.42f, 0.0f);
+  s3[22] = -2.0f;
+  s3[23] = pack_prog_pair(0.58f, 1.0f);
+
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, px, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+
+  // Sample midpoint r=0.5 (y = 64 -> fade_r = (128 - 64.5) / 128 = 0.4961)
+  int my = 64;
+  int ibw = (int)bw;
+  int r_soft = px[(my * W + ibw / 2) * 4 + 2];
+  int r_eout = px[(my * W + ibw + ibw / 2) * 4 + 2];
+  int r_lin  = px[(my * W + ibw * 2 + ibw / 2) * 4 + 2];
+  int r_eio  = px[(my * W + ibw * 3 + ibw / 2) * 4 + 2];
+  printf("prog_easing midpoint (y=%d): soft=%d ease_out=%d linear=%d ease_in_out=%d\n", my, r_soft, r_eout, r_lin, r_eio);
+  // Soft: pow(0.5, 0.92)*255 ≈ 134; EaseOut: 0.315*255 ≈ 80; Linear: 0.496*255 ≈ 126; EaseInOut: 0.494*255 ≈ 126
+  assert(abs(r_soft - 134) <= 6);
+  assert(abs(r_eout - 80) <= 6);
+  assert(abs(r_lin - 126) <= 6);
+  assert(abs(r_eio - 126) <= 6);
+  assert(r_eout + 30 < r_soft);
+
+  // Cache isolation: draw EaseOut at (0,0) right after Soft at (0,0) in same slot position -> must produce EaseOut!
+  f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  bg = quad(0, 0, 0, (float)W, (float)H, 0.0f, 0.0f, 0.0f);
+  bg[16] = 0; bg[17] = 0; bg[18] = (float)W; bg[19] = (float)H;
+  float *iso = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(iso, 0, 0, bw, bh, 0, 0, 1, 1, 1, 1, 16.0f, 1.0f, -801.0f);
+  iso[21] = pack_prog_pair(0.0f, 0.0f);
+  iso[22] = -2.0f;
+  iso[23] = pack_prog_pair(0.58f, 1.0f);
+  uint8_t *px2 = calloc(4 * W * H, 1);
+  assert(px2 != NULL);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, px2, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int r_iso = px2[(my * W + ibw / 2) * 4 + 2];
+  printf("prog_easing cache_isolation: r_iso=%d r_eout=%d\n", r_iso, r_eout);
+  assert(abs(r_iso - r_eout) <= 2);
+
+  // Mutation-resistant pure-blur test: high-contrast stripes + transparent tint (alpha=0, sat=1.0),
+  // same-coord same-tid HOT frame (NO IV_FULL_RESOURCES so old Grab slot stays live!) vs cold rebuild.
+  {
+    uint8_t *p_soft = calloc(4 * W * H, 1);
+    uint8_t *p_hot  = calloc(4 * W * H, 1);
+    uint8_t *p_cold = calloc(4 * W * H, 1);
+    assert(p_soft && p_hot && p_cold);
+
+    // Build stripes + transparent pure-blur progressive band (tid = -820)
+    auto void (^fill_stripes)(int, float, float, float) = ^(int custom, float x1, float x2, float y2) {
+      f.instance_count = 0;
+      float *bk = quad(0, 0, 0, (float)W, (float)H, 1.0f, 1.0f, 1.0f);
+      bk[16] = 0; bk[17] = 0; bk[18] = (float)W; bk[19] = (float)H;
+      for (int y = 0; y < H && f.instance_count < 19; y += 8) {
+        float *st = quad(0, 0, (float)y, (float)W, 4.0f, (y / 8) % 2 ? 0.95f : 0.05f, (y / 8) % 2 ? 0.2f : 0.1f, (y / 8) % 2 ? 0.1f : 0.95f);
+        st[16] = 0; st[17] = 0; st[18] = (float)W; st[19] = (float)H;
+      }
+      float *pb = scene + MB_INST * f.instance_count++;
+      fill_test_prog_frost(pb, 0, 0, (float)W, (float)H, 0, 0, 0, 0, 0, 0, 18.0f, 1.0f, -820.0f);
+      pb[18] = (float)W; pb[19] = (float)H;
+      if (custom) {
+        pb[21] = pack_prog_pair(x1, 0.0f);
+        pb[22] = -2.0f;
+        pb[23] = pack_prog_pair(x2, y2);
+      }
+    };
+
+    // 1) Cold Soft
+    f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+    fill_stripes(0, 0.0f, 0.0f, 0.0f);
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, p_soft, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+
+    // 2) Hot EaseOut (same tid, same box, NO IV_FULL_RESOURCES -> keeps Grab cache!)
+    f.flags = 0; f.base_serial = f.serial; f.serial = ser++; f.damage_count = 1;
+    f.damage[0] = (iv_rect){0, 0, W, H};
+    fill_stripes(1, 0.0f, 0.58f, 1.0f);
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, p_hot, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+
+    // 3) Cold EaseOut
+    f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+    fill_stripes(1, 0.0f, 0.58f, 1.0f);
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, p_cold, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+
+    int max_hot_diff = 0;
+    int soft_vs_eout_px = 0;
+    for (int i = 0; i < W * H; i++) {
+      int o = i * 4;
+      int dh = abs((int)p_hot[o + 2] - (int)p_cold[o + 2]);
+      int dhg = abs((int)p_hot[o + 1] - (int)p_cold[o + 1]);
+      int dhb = abs((int)p_hot[o + 0] - (int)p_cold[o + 0]);
+      if (dh > max_hot_diff) max_hot_diff = dh;
+      if (dhg > max_hot_diff) max_hot_diff = dhg;
+      if (dhb > max_hot_diff) max_hot_diff = dhb;
+      if (abs((int)p_soft[o + 2] - (int)p_cold[o + 2]) > 2 ||
+          abs((int)p_soft[o + 1] - (int)p_cold[o + 1]) > 2 ||
+          abs((int)p_soft[o + 0] - (int)p_cold[o + 0]) > 2) {
+        soft_vs_eout_px++;
+      }
+    }
+    printf("prog_easing pure_blur: max_hot_vs_cold=%d soft_vs_eout_px=%d\n", max_hot_diff, soft_vs_eout_px);
+    assert(max_hot_diff <= 1);
+    assert(soft_vs_eout_px > 1000);
+
+    // 4) Single-coord hot cache mutation kill: pre-warm Linear (0,0,1,1), then mutate one coord at a time
+    //    (x1: 0->1, y1: 0->1, x2: 1->0, y2: 1->0) without clearing Grab slot.
+    auto void (^fill_stripes_cb)(float, float, float, float) = ^(float x1, float y1, float x2, float y2) {
+      f.instance_count = 0;
+      float *bk = quad(0, 0, 0, (float)W, (float)H, 1.0f, 1.0f, 1.0f);
+      bk[16] = 0; bk[17] = 0; bk[18] = (float)W; bk[19] = (float)H;
+      for (int y = 0; y < H && f.instance_count < 19; y += 8) {
+        float *st = quad(0, 0, (float)y, (float)W, 4.0f, (y / 8) % 2 ? 0.95f : 0.05f, (y / 8) % 2 ? 0.2f : 0.1f, (y / 8) % 2 ? 0.1f : 0.95f);
+        st[16] = 0; st[17] = 0; st[18] = (float)W; st[19] = (float)H;
+      }
+      float *pb = scene + MB_INST * f.instance_count++;
+      fill_test_prog_frost(pb, 0, 0, (float)W, (float)H, 0, 0, 0, 0, 0, 0, 18.0f, 1.0f, -820.0f);
+      pb[18] = (float)W; pb[19] = (float)H;
+      pb[21] = pack_prog_pair(x1, y1);
+      pb[22] = -2.0f;
+      pb[23] = pack_prog_pair(x2, y2);
+    };
+    const float single_cb[4][4] = {
+      {1.0f, 0.0f, 1.0f, 1.0f},
+      {0.0f, 1.0f, 1.0f, 1.0f},
+      {0.0f, 0.0f, 0.0f, 1.0f},
+      {0.0f, 0.0f, 1.0f, 0.0f},
+    };
+    const char *single_lbl[4] = {"x1", "y1", "x2", "y2"};
+    uint8_t *p_lin = calloc(4 * W * H, 1);
+    assert(p_lin != NULL);
+    f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+    fill_stripes_cb(0.0f, 0.0f, 1.0f, 1.0f);
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, p_lin, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    for (int k = 0; k < 4; k++) {
+      // Reset cache to Linear, then hot-switch to single_cb[k]
+      f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+      fill_stripes_cb(0.0f, 0.0f, 1.0f, 1.0f);
+      {
+        id<MTLCommandBuffer> cb = [injected commandBuffer];
+        assert(submit(cb, target, nil, &lease) == IV_OK);
+        frame_done(cb, lease);
+      }
+      f.flags = 0; f.base_serial = f.serial; f.serial = ser++; f.damage_count = 1;
+      f.damage[0] = (iv_rect){0, 0, W, H};
+      fill_stripes_cb(single_cb[k][0], single_cb[k][1], single_cb[k][2], single_cb[k][3]);
+      {
+        id<MTLCommandBuffer> cb = [injected commandBuffer];
+        assert(submit(cb, target, nil, &lease) == IV_OK);
+        frame_done(cb, lease);
+        read_synced_region(target, p_hot, 4 * W, MTLRegionMake2D(0, 0, W, H));
+      }
+      f.flags = FULL; f.serial = ser++; f.base_serial = 0; f.damage_count = 0;
+      fill_stripes_cb(single_cb[k][0], single_cb[k][1], single_cb[k][2], single_cb[k][3]);
+      {
+        id<MTLCommandBuffer> cb = [injected commandBuffer];
+        assert(submit(cb, target, nil, &lease) == IV_OK);
+        frame_done(cb, lease);
+        read_synced_region(target, p_cold, 4 * W, MTLRegionMake2D(0, 0, W, H));
+      }
+      int mdiff = 0, lin_diff_px = 0;
+      for (int i = 0; i < W * H; i++) {
+        int o = i * 4;
+        for (int ch = 0; ch < 3; ch++) {
+          int d = abs((int)p_hot[o + ch] - (int)p_cold[o + ch]);
+          if (d > mdiff) mdiff = d;
+        }
+        if (abs((int)p_lin[o + 2] - (int)p_cold[o + 2]) > 2 ||
+            abs((int)p_lin[o + 1] - (int)p_cold[o + 1]) > 2 ||
+            abs((int)p_lin[o + 0] - (int)p_cold[o + 0]) > 2) {
+          lin_diff_px++;
+        }
+      }
+      printf("prog_easing single_coord[%s]: max_hot_vs_cold=%d lin_diff_px=%d\n", single_lbl[k], mdiff, lin_diff_px);
+      assert(mdiff <= 1);
+      assert(lin_diff_px > 200);
+    }
+    free(p_lin);
+    free(p_soft); free(p_hot); free(p_cold);
+  }
+
+  free(px);
+  free(px2);
+}
+
 static void test_clear_progressive_frost_layer_v2(void) {
   // Standalone offscreen layer path: iv_metal.m executes IV_OP_LAYER_RENDER before setting top-level at_clear_bg,
   // so the left half proves standalone rendered offscreen layers keep progressive kind==5 opaque (alpha==255),
@@ -6987,6 +7239,7 @@ int main(int argc, char **argv) {
       test_clear();
       test_clear_liquid_glass();
       test_clear_progressive_frost();
+      test_progressive_blur_easing();
       test_limits();
       iv_test_budget(gpu);
       assert(iv_gpu_destroy(gpu) == IV_OK);

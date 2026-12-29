@@ -462,6 +462,52 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
   tree.dispose()
 }
 
+test "progressive glass EaseOut applies easing curve to combined fade product for hit-testing" {
+  let btn_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      b
+      .over(true)
+      .offset((0.0, 0.0))
+      .width(200.0)
+      .height(200.0)
+      .on_press(fn() { () })
+      btn_id.v = Some(b.id())
+    })
+    // Progressive glass with EaseOut: bottom fade over 40pt (y=60..100) and right fade over 40pt (x=160..200).
+    // At y=80, x=100: linear r=0.5 -> EaseOut weight ~0.315 (< 0.38 -> passes through, whereas Soft=0.5 blocks!).
+    // At y=70, x=170: linear bottom r=0.75 * right r=0.75 = 0.5625 -> EaseOut(0.5625) ~0.385 (>= 0.38, blocks).
+    // At y=72, x=172: linear bottom r=0.70 * right r=0.70 = 0.4900 -> EaseOut(0.49) ~0.305 (< 0.38, passes through).
+    root.box(fn(ov : View) {
+      ov
+      .over(true)
+      .offset((0.0, 0.0))
+      .width(200.0)
+      .height(100.0)
+      .fades((0.0, 0.0, 40.0, 40.0))
+      ov.box(fn(g : View) {
+        g
+        .width(200.0)
+        .height(100.0)
+        .points(false)
+        .glass(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true).with_progressive_easing(paint::ProgressiveEasing::EaseOut))
+        g.pointed()
+      })
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let bid = match btn_id.v {
+    Some(id) => id
+    None => { debug_assert(false, "btn id"); tree.dispose(); return }
+  }
+  debug_assert(tree.target_at(100.0, 20.0) == Target::Nothing, "EaseOut body blocks press")
+  debug_assert(tree.target_at(100.0, 80.0) == Target::Pressed(bid), "EaseOut midpoint (0.315 < 0.38) passes through")
+  debug_assert(tree.target_at(170.0, 70.0) == Target::Nothing, "EaseOut combined two-edge product (r=0.5625 -> 0.385 >= 0.38) blocks press")
+  debug_assert(tree.target_at(172.0, 72.0) == Target::Pressed(bid), "EaseOut combined two-edge product (r=0.49 -> 0.305 < 0.38) passes through")
+  tree.dispose()
+}
+
 test "shared flight scales nested slot/box filling children and image_in, container=true does not (#8084)" {
   let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
     (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
@@ -824,9 +870,9 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       overlay.over(Is(true))
       overlay.box(fn(half_shell : View) {
         let _ = half_shell.over(Is(true), edges=(Some(0.0), Some(0.0), None, None))
-          .width(Is(Some(50.0)))
-          .height(Is(Some(40.0)))
-          .ground(Is(0x223344FFL))
+        .width(Is(Some(50.0)))
+        .height(Is(Some(40.0)))
+        .ground(Is(0x223344FFL))
       })
       let ov = overlay.box(fn(v : View) {
         let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
@@ -854,11 +900,11 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     under_id.v = Some(u.id())
     let ov = root.box(fn(v : View) {
       let _ = v
-        .width(Is(Some(100.0)))
-        .height(Is(Some(40.0)))
-        .offset(Is((0.0, -40.0)))
-        .ground(Is(0x334455FFL))
-        .on_press(fn() {})
+      .width(Is(Some(100.0)))
+      .height(Is(Some(40.0)))
+      .offset(Is((0.0, -40.0)))
+      .ground(Is(0x334455FFL))
+      .on_press(fn() {})
     })
     over_flow_id.v = Some(ov.id())
   })
@@ -954,7 +1000,7 @@ test "show lives_with: what is shown in a long-lived host is let go of with its 
   let t2 = Tree::new(fn(root : View) {
     root2.v = Some(root)
     root.show(fn() { keep.get() }, fn(item : View) {
-      let owner = item.box(fn(_b : View) {  })
+      let owner = item.box(fn(_b : View) { })
       root.show(fn() { open.get() }, fn(p : View) {
         made2.v = made2.v + 1
         shown2.v.push(p)
@@ -1065,15 +1111,15 @@ test "key_when_scoped and Tree::stroke scoped_only/focus_only dispatch" {
       Binding::{ keys: [Stroke::{ code: 5, mods: 0 }], action: "foc.up", when: KeyWhen::In("Foc") },
     ])
     root.keymap(Is(km))
-      .on_action("global.up", fn(_) { global_hit.v = global_hit.v + 1; true })
+    .on_action("global.up", fn(_) { global_hit.v = global_hit.v + 1; true })
     root.box(fn(f : View) {
       f.width(Is(Some(40.0))).height(Is(Some(20.0))).focusable(Is(true)).key_context("Foc")
-        .on_action("foc.up", fn(_) { focused_hit.v = focused_hit.v + 1; true })
+      .on_action("foc.up", fn(_) { focused_hit.v = focused_hit.v + 1; true })
       focus_id.v = Some(f.id())
     })
     let _ = root.box(fn(s : View) {
       let _ = s.width(Is(Some(40.0))).height(Is(Some(20.0))).key_context("Sib")
-        .on_action("sib.up", fn(_) { sibling_hit.v = sibling_hit.v + 1; true })
+      .on_action("sib.up", fn(_) { sibling_hit.v = sibling_hit.v + 1; true })
     })
   })
   tree.frame(200.0, 200.0, now=0.0)
@@ -1115,7 +1161,7 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
         for i in 0..<3 {
           old_tb.box(fn(btn : View) {
             btn.over_at(Is((Some(120.0 + i.to_double() * 40.0), Some(0.0), None, None)))
-              .width(Is(Some(36.0))).height(Is(Some(36.0)))
+            .width(Is(Some(36.0))).height(Is(Some(36.0)))
             let _ = btn.reacts(fn() { btn.pointer_within() }, fn(_) { () })
           })
         }
@@ -1214,7 +1260,7 @@ test "Tree::bars_near_told handles drop and mount of bar_near columns during cel
         for i in 0..<3 {
           old_wrap.box(fn(c : View) {
             c.over_at(Is((Some(110.0 + i.to_double() * 50.0), Some(0.0), None, None)))
-              .width(Is(Some(40.0))).height(Is(Some(200.0)))
+            .width(Is(Some(40.0))).height(Is(Some(200.0)))
             let _ = c.reacts(fn() { c.bar_near(16.0) }, fn(_) { () })
           })
         }
@@ -1258,7 +1304,7 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
         for i in 0..<3 {
           dead_wrap.box(fn(d : View) {
             d.over_at(Is((Some(i.to_double() * 20.0), Some(0.0), None, None)))
-              .width(Is(Some(16.0))).height(Is(Some(16.0)))
+            .width(Is(Some(16.0))).height(Is(Some(16.0)))
             let _ = d.reacts(fn() { d.pointer_within() }, fn(_) { () })
           })
         }
@@ -1284,7 +1330,7 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
     for i in 0..<3 {
       root.box(fn(tail : View) {
         tail.over_at(Is((Some(240.0 + i.to_double() * 40.0), Some(0.0), None, None)))
-          .width(Is(Some(36.0))).height(Is(Some(60.0)))
+        .width(Is(Some(36.0))).height(Is(Some(60.0)))
         let _ = tail.reacts(
           fn() { tail.pointer_within() },
           fn(in_now : Bool) {
@@ -1329,10 +1375,10 @@ test "reactive View::turn updates Drawn.turn in Place phase without Look rebuild
     let _ = root.box(fn(b : View) {
       nid.v = b.id()
       let _ = b
-        .width(Live::Is(Some(40.0)))
-        .height(Live::Is(Some(40.0)))
-        .ground(Live::Is(0xFF0000FFL))
-        .turn(Live::By(fn() { angle.get() }), drawn=true)
+      .width(40.0)
+      .height(40.0)
+      .ground(0xFF0000FFL)
+      .turn(Live::By(fn() { angle.get() }), drawn=true)
     })
   })
   tree.frame(200.0, 200.0, now=0.0)
