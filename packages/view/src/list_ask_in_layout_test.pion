@@ -245,6 +245,18 @@ fn LilList::presses(self : LilList, f : () -> Unit) -> Unit {
 fn LilList::settles(self : LilList) -> Unit {
   self.frames(2)
   for _ in 0..<8 {
+    if self.tree.wake() is Option::None &&
+    !self.tree.clock_read() &&
+    !self.tree.cycle_read() &&
+    !self.tree.has_deferred_fills() &&
+    !self.tree.has_prefetch_retries() &&
+    self.tree.looks_due.is_empty() &&
+    self.tree.places_due.is_empty() &&
+    self.tree.bindings_due.is_empty() &&
+    !self.tree.hits_place_due &&
+    self.tree.leave_holders.is_empty() {
+      break
+    }
     self.now = self.now + 150.0
     self.frames(1)
   }
@@ -881,18 +893,19 @@ let lil_firsts : Array[String] = ["a row in sight", "a row at its top", "its foo
 let lil_whens : Array[String] = ["made", "the first let go of", "the last let go of", "made by its room"]
 
 ///|
+/// What the same list makes and lets go of when asked `first` and nothing else; computed once per `(state, first)`.
+fn LilState::probe_moment(self : LilState, first : String) -> (Array[Int], Array[(Int, Bool)]) {
+  let l = self.asked(first, fn(_, _) { }, Option::None)
+  l.tree.dispose()
+  (l.came.v, l.gone.v)
+}
+
+///|
 /// When (lil_whens) and at which row that is, as `first` (lil_firsts) is asked; none where no row is made or let go of
 /// for it.
-fn LilState::moment(self : LilState, first : String, when : String) -> Option[(String, Int)] {
+fn LilState::moment_from(self : LilState, first : String, when : String, probed : (Array[Int], Array[(Int, Bool)])) -> Option[(String, Int)] {
   let lets_go = when.ends_with("let go of")
-  // (what the same list makes and lets go of, asked nothing else; the row that holds it goes once it is put)
-  let (came, gone) = if lets_go || first == "nothing" {
-    let l = self.asked(first, fn(_, _) { }, Option::None)
-    l.tree.dispose()
-    (l.came.v, l.gone.v)
-  } else {
-    ([], [])
-  }
+  let (came, gone) = probed
   let brought = match first {
     "its foot" => 801
     "nothing" => if came.is_empty() { return Option::None } else { came[0] }
@@ -986,9 +999,10 @@ test "list ask in its layout: what is asked in it is as if asked in the change t
     for first in lil_firsts {
       if first == "its foot" && !state.comes { continue }
       // (where none is let go of for it, as with too few rows to fill it, that is no moment)
+      let probed = state.probe_moment(first)
       let moments : Array[(String, (String, Int))] = []
       for when in lil_whens {
-        if state.moment(first, when) is Some(at) { moments.push((when, at)) }
+        if state.moment_from(first, when, probed) is Some(at) { moments.push((when, at)) }
       }
       for later in laters {
         if later.0 == "the one that comes" && !state.comes { continue }
@@ -1691,9 +1705,10 @@ test "list ask in its layout: put in it, the list is at that number as its rows 
     let mut some = false
     for first in lil_firsts {
       if first == "its foot" && !state.comes { continue }
+      let probed = state.probe_moment(first)
       for when in lil_whens {
         // (a box made by its room puts none: LilKind's `by_room`)
-        guard when != "made by its room" && state.moment(first, when) is Some(moment) else { continue }
+        guard when != "made by its room" && state.moment_from(first, when, probed) is Some(moment) else { continue }
         // (near its top, over the row made for what was asked first, or where it is)
         for by in [121.0, 900.0, -1.0] {
           // (put no elsewhere, what was pressed holds it still, or a limit: so too where one callback puts it; and made
