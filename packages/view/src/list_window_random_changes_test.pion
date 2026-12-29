@@ -1,0 +1,225 @@
+// Random change sequences over a list that opens batches: rows must remain visible once the list settles.
+import "signals"
+import "collections"
+
+// a small random number maker of its own, the same in every build
+struct FzRnd { mut s : Int }
+fn FzRnd::next(self : FzRnd, below : Int) -> Int {
+  self.s = (self.s * 1103515245 + 12345) & 0x7fffffff
+  if below <= 0 { 0 } else { (self.s >> 8) % below }
+}
+
+// One random run: changes of the rows, wheel turns, asks and sizes at random moments, then 1.2 s of rest. Returns what is not
+// right at rest ("ok" if all is) and the greatest snap back and forth of a row on the way.
+fn fz_run(seed : Int) -> (String, Double) {
+  let r = FzRnd::{ s: seed * 7919 + 17 }
+  for i in 0..<5 { let _ = r.next(10) }
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let had = [6, 15, 40, 90][r.next(4)]
+  let vh0 = [400.0, 400.0, 640.0, 250.0][r.next(4)]
+  let est = [40.0, 40.0, 40.0, 64.0, 28.0][r.next(5)]
+  let gap = [0.0, 0.0, 0.0, 6.0][r.next(4)]
+  let kind = r.next(3)
+  let follow = r.next(3) == 0
+  let mut nextk = 1000
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let vh = signals::signal(vh0)
+  let tall = signals::signal(0)
+  let hof = fn(k : Int) { if kind == 0 { 40.0 } else if kind == 1 { 30.0 + ((k * 37) % 5).to_double() * 10.0 } else { if k % 9 == 4 { 170.0 } else { 40.0 } } }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(Live::By(fn() { Some(vh.get()) })).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(Live::By(fn() { let t = tall.get(); Some(if t > 0 && k % 7 == t { hof(k) + 25.0 } else { hof(k) }) })).words("row-\{k}") |> ignore
+      }, est=est, gap=gap, place=place, follows=fn() { follow })
+    })
+  })
+  let mut t = 0.0
+  for f in 0..<4 { tree.frame(300.0, 700.0, now=t); t += 16.0 }
+  let log = []
+  if r.next(2) == 0 { let x = r.next(had * 40).to_double(); sc.put(x); log.push("start \{x}") }
+  for f in 0..<3 { tree.frame(300.0, 700.0, now=t); t += 16.0 }
+  let was : signals::Ref[collections::OrderedMap[String, Double]] = signals::ref_new(collections::ordered_map_new())
+  let was2 : signals::Ref[collections::OrderedMap[String, Double]] = signals::ref_new(collections::ordered_map_new())
+  let mut jerk = 0.0
+  let mut jerk_at = ""
+  let mut bare = 0
+  let look = fn(moved : Bool) {
+    let here : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+    let mut ink = 0.0
+    let list : Array[(String, Double)] = []
+    tree.each_drawn(fn(c, _, y, a) {
+      if c.words.starts_with("row-") && y > -40.0 && y < vh.untracked() {
+        ink = ink + a
+        if a >= 0.6 { here.set(c.words, y); list.push((c.words, y)) }
+      }
+    })
+    if ink < 0.02 && keys.untracked().length() > 0 { bare += 1 }
+    if !moved {
+      for q in list {
+        let (w, y) = q
+        if collections::ordered_map_get_mapkey(was.v, w) is Some(y1) && collections::ordered_map_get_mapkey(was2.v, w) is Some(y2) {
+          let (a, b) = (y1 - y2, y - y1)
+          if a * b < 0.0 { let j = if a.abs() < b.abs() { a.abs() } else { b.abs() }; if j > jerk { jerk = j; jerk_at = "\{w} at \{t}: \{y2.round()} \{y1.round()} \{y.round()}" } }
+        }
+      }
+      was2.v = was.v
+    } else { was2.v = collections::ordered_map_new() }
+    was.v = here
+  }
+  let steps = 3 + r.next(6)
+  for s in 0..<steps {
+    let cur = keys.untracked().copy()
+    let mut moved = false
+    match r.next(10) {
+      0 | 1 | 2 | 3 => {
+        let n = [1, 3, 12, 30, 60, 150, 300][r.next(7)]
+        let into = [0, cur.length(), cur.length() - 1, r.next(cur.length() + 1), r.next(cur.length() + 1)][r.next(5)]
+        let into = collections::int_max(0, into)
+        let next = []
+        for i in 0..<into { next.push(cur[i]) }
+        for i in 0..<n { next.push(nextk); nextk += 1 }
+        for i in into..<cur.length() { next.push(cur[i]) }
+        log.push("in \{n} at \{into}")
+        tree.event(t, fn() { if r.next(5) == 0 { keys.set(next) } else { transition(fn() { keys.set(next) }) } })
+      }
+      4 => {
+        if cur.length() > 2 {
+          let a = r.next(cur.length()); let n = 1 + r.next([2, 10, 60][r.next(3)])
+          let next = []
+          for i in 0..<cur.length() { if i < a || i >= a + n { next.push(cur[i]) } }
+          if next.length() > 0 { log.push("out \{n} at \{a}"); tree.event(t, fn() { transition(fn() { keys.set(next) }) }) }
+        }
+      }
+      5 => {
+        if cur.length() > 6 {
+          let a = r.next(cur.length() - 3); let b = r.next(cur.length() - 3)
+          let m = [cur[a], cur[a + 1], cur[a + 2]]
+          let next = []
+          for i in 0..<cur.length() { if i < a || i > a + 2 { next.push(cur[i]) } }
+          let b = collections::int_min(b, next.length())
+          let out = []
+          for i in 0..<b { out.push(next[i]) }
+          for x in m { out.push(x) }
+          for i in b..<next.length() { out.push(next[i]) }
+          log.push("move \{a} to \{b}"); tree.event(t, fn() { transition(fn() { keys.set(out) }) })
+        }
+      }
+      6 => { let d = [-90.0, -40.0, 60.0, 130.0, 400.0][r.next(5)]; log.push("wheel \{d}"); tree.wheel_at(150.0, 100.0, 0.0, d, 0, t) |> ignore; moved = true }
+      7 => { let v = [250.0, 400.0, 640.0][r.next(3)]; log.push("tall \{v}"); tree.event(t, fn() { vh.set(v) }); moved = true }
+      8 => { let v = r.next(7); log.push("rows \{v}"); tree.event(t, fn() { transition(fn() { tall.set(v) }) }) }
+      _ => {
+        if cur.length() > 0 {
+          let kk = cur[r.next(cur.length())]
+          match r.next(4) {
+            0 => { log.push("to_end"); tree.event(t, fn() { place.to_end() }) }
+            1 => { log.push("bring \{kk}"); tree.event(t, fn() { place.bring(kk) }) }
+            2 => { log.push("sight \{kk}"); tree.event(t, fn() { place.bring_in_view(kk) }) }
+            _ => { log.push("centre \{kk}"); tree.event(t, fn() { place.centre(kk) }) }
+          }
+          moved = true
+        }
+      }
+    }
+    let fr = [1, 2, 4, 7, 12, 40][r.next(6)]
+    log.push("+\{fr * 8}ms")
+    for f in 0..<fr { tree.frame(300.0, 700.0, now=t); look(moved && f < 2); t += 8.0 }
+  }
+  for f in 0..<150 { tree.frame(300.0, 700.0, now=t); look(false); t += 8.0 }
+  // at rest: in order, one under the other, whole, from the top of what shows to its foot or to the last row
+  let ks = keys.untracked()
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for i in 0..<ks.length() { at.set("row-\{ks[i]}", i) }
+  let bad = []
+  let mut lo = 1.0e9
+  let mut hi = -1.0e9
+  let mut prev = -1
+  let mut py = 0.0
+  let v = vh.untracked()
+  tree.each_drawn(fn(c, _, y, a) {
+    if c.words.starts_with("row-") && y < v && y > -400.0 {
+      match collections::ordered_map_get_mapkey(at, c.words) {
+        Some(i) => {
+          let k = ks[i]; let h = hof(k) + (if tall.untracked() > 0 && k % 7 == tall.untracked() { 25.0 } else { 0.0 })
+          if y + h > 0.0 {
+            if a < 0.999 { bad.push("\{c.words} faint \{a}") }
+            if prev >= 0 && i != prev + 1 { bad.push("\{c.words} (\{i}) after index \{prev}") }
+            if prev >= 0 && (y - py).abs() > 0.6 { bad.push("\{c.words} at \{y.round()}, the one before ends at \{py.round()}") }
+            prev = i; py = y + h + gap
+            if y < lo { lo = y }
+            if y + h > hi { hi = y + h }
+          }
+        }
+        _ => bad.push("\{c.words} is there still")
+      }
+    }
+  })
+  let off = sc.drawn(tree)
+  if ks.length() > 0 {
+    if prev < 0 { bad.push("nothing shows") } else {
+      if lo > 0.6 && off > 0.6 { bad.push("empty over \{lo.round()}") }
+      if hi < v - 0.6 && prev < ks.length() - 1 { bad.push("empty under \{hi.round()} of \{v}") }
+      if hi < v - 0.6 && off > 0.6 { bad.push("past its end: last row ends at \{hi.round()} of \{v}, offset \{off.round()} of \{sc.most().round()}") }
+    }
+  }
+  if off > sc.most() + 0.6 || off < -0.6 { bad.push("offset \{off} of \{sc.most()}") }
+  let mut whole = 0.0
+  for kq in ks { whole = whole + hof(kq) + (if tall.untracked() > 0 && kq % 7 == tall.untracked() { 25.0 } else { 0.0 }) + gap }
+  let whole = whole - gap - v
+  if est == 40.0 && kind == 0 && tall.untracked() == 0 && (sc.most() - (if whole > 0.0 { whole } else { 0.0 })).abs() > 1.0 { bad.push("goes \{sc.most().round()} far, its rows \{whole.round()}") }
+  let said = if bad.is_empty() { "ok" } else { bad.join("; ") }
+  tree.dispose()
+  (said, jerk)
+}
+
+test "random changes while opening: random changes, seed 1046: rows show when all rests" {
+  let (said, _) = fz_run(1046)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1123: rows show when all rests" {
+  let (said, _) = fz_run(1123)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1447: rows show when all rests" {
+  let (said, _) = fz_run(1447)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1672: rows show when all rests" {
+  let (said, _) = fz_run(1672)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1681: rows show when all rests" {
+  let (said, _) = fz_run(1681)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1702: rows show when all rests" {
+  let (said, _) = fz_run(1702)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 1790: rows show when all rests" {
+  let (said, _) = fz_run(1790)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 2249: rows show when all rests" {
+  let (said, _) = fz_run(2249)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 2269: rows show when all rests" {
+  let (said, _) = fz_run(2269)
+  assert(!said.contains("nothing shows"), said)
+}
+
+test "random changes while opening: random changes, seed 2811: rows show when all rests" {
+  let (said, _) = fz_run(2811)
+  assert(!said.contains("nothing shows"), said)
+}

@@ -1,0 +1,50 @@
+import "signals"
+
+// A page brings a batch just above the last rows of a list and takes the reader to the end of it in the same event, by a
+// number past any end (`sc.put(90000.0)`). The list comes to its end and stays there: Scroll::put, "It is there, or at
+// its end where that is nearer".
+fn pe_short(n : Int, after : Int, start : Double) -> (Double, Int) {
+  let had = 40
+  let vh = 400.0
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore }, est=40.0)
+    })
+  })
+  if start > 0.0 { sc.put(start) }
+  for f in 0..<4 { tree.frame(300.0, vh, now=f.to_double() * 16.0) }
+  let next : Array[Int] = []
+  for i in 0..<(had - after) { next.push(i) }
+  for i in 0..<n { next.push(1000 + i) }
+  for i in (had - after)..<had { next.push(i) }
+  tree.event(56.0, fn() { transition(fn() { keys.set(next) }); sc.put(90000.0) })
+  let mut bare = 0
+  for f in 0..<125 {
+    tree.frame(300.0, vh, now=56.0 + f.to_double() * 8.0)
+    let mut seen = 0
+    tree.each_drawn(fn(c, _, top, a) { if c.words.starts_with("row-") && a > 0.0 && top < vh && top > -40.0 { seen += 1 } })
+    if seen == 0 { bare += 1 }
+  }
+  let short = sc.most() - sc.drawn(tree)
+  tree.dispose()
+  (short, bare)
+}
+
+test "put end while opening: 40 rows come in above the last row, the page goes to the end in the same event, and the list ends there" {
+  let (short, bare) = pe_short(40, 1, 1000.0)
+  assert(short <= 1.0 && bare == 0, "a second later the list is \{short.round()} px short of its end; frames with no row: \{bare}")
+}
+
+test "put end while opening: 200 rows come in above the last three, the page goes to the end in the same event, and the list ends there" {
+  let (short, bare) = pe_short(200, 3, 600.0)
+  assert(short <= 1.0 && bare == 0, "a second later the list is \{short.round()} px short of its end; frames with no row: \{bare}")
+}
+
+test "put end while opening: 500 rows come in above the last row, the page goes to the end in the same event, and the app goes on" {
+  let (short, bare) = pe_short(500, 1, 1000.0)
+  assert(short <= 1.0 && bare == 0, "a second later the list is \{short.round()} px short of its end; frames with no row: \{bare}")
+}

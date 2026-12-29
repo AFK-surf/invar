@@ -1,0 +1,55 @@
+import "signals"
+
+// A list that follows its foot; its rows come out taller than they were estimated, as messages do. A batch comes in at
+// its foot. Nobody scrolls. Once all is at rest the list shows its last rows, down to its foot.
+fn tr_rest(had : Int, vh : Double, est : Double, tall : (Int) -> Double, n : Int, after : Int) -> (Double, Double) {
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) { row.width(300.0).height(tall(k)).words("row-\{k}") |> ignore }, est=est, follows=fn() { true })
+    })
+  })
+  for f in 0..<20 { tree.frame(300.0, vh, now=f.to_double() * 16.0) }
+  let next : Array[Int] = []
+  for i in 0..<(had - after) { next.push(i) }
+  for i in 0..<n { next.push(1000 + i) }
+  for i in (had - after)..<had { next.push(i) }
+  tree.event(400.0, fn() { transition(fn() { keys.set(next) }) })
+  for f in 0..<250 { tree.frame(300.0, vh, now=400.0 + f.to_double() * 8.0) }
+  // (how much of what shows its rows fill, and where the last of them ends)
+  let mut filled = 0.0
+  let mut foot = -9999.0
+  tree.each_drawn(fn(c, _, y, a) {
+    if c.words.starts_with("row-") && a > 0.0 {
+      for k in next {
+        if c.words == "row-\{k}" {
+          let h = tall(k)
+          let top = if y > 0.0 { y } else { 0.0 }
+          let end = if y + h < vh { y + h } else { vh }
+          if end > top { filled = filled + end - top }
+          if y + h > foot { foot = y + h }
+        }
+      }
+    }
+  })
+  tree.dispose()
+  (filled, foot)
+}
+
+test "tall rows while opening: 150 rows twice as tall as estimated come in above the last row of a following list, and the list shows its rows" {
+  let (filled, foot) = tr_rest(15, 400.0, 20.0, fn(_) { 40.0 }, 150, 1)
+  assert(filled > 399.0, "two seconds later its rows fill \{filled.round()} px of 400, the last ends at \{foot.round()}")
+}
+
+test "tall rows while opening: 300 rows twice as tall as estimated come in at the end of a following list, and the list shows its rows" {
+  let (filled, foot) = tr_rest(40, 640.0, 20.0, fn(_) { 40.0 }, 300, 0)
+  assert(filled > 639.0, "two seconds later its rows fill \{filled.round()} px of 640, the last ends at \{foot.round()}")
+}
+
+test "tall rows while opening: 100 messages of 40 to 200 px, estimated at 48, come in above the last row of a following list, and the list shows them" {
+  let (filled, foot) = tr_rest(20, 640.0, 48.0, fn(k) { 40.0 + ((k * 7) % 5).to_double() * 40.0 }, 100, 1)
+  assert(filled > 639.0, "two seconds later its rows fill \{filled.round()} px of 640, the last ends at \{foot.round()}")
+}

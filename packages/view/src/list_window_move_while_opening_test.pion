@@ -1,0 +1,108 @@
+import "signals"
+
+fn mwo_key(words : String) -> Int {
+  let mut k = 0
+  for i in 4..<words.length() { k = k * 10 + (words.code_unit_at(i).to_int() - 48) }
+  k
+}
+
+// A batch taller than the view comes under what is read, and its rows open from nothing. The view is moved while they
+// do, or nothing at all is done: no row of the batch may stand there whole all at once, not drawn or faint one frame
+// before. `end_put`: a list that follows its foot, put at its greatest offset, the batch coming five rows over its end.
+fn mwo_check(name : String, n : Int, way : Double, act_at : Double, end_put : Bool, act : (Tree, ListPlace[Int], () -> Unit) -> Unit) -> Unit {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let init : Array[Int] = []
+  for i in 0..<40 { init.push(i) }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      let make = fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore }
+      if way > 0.0 {
+        list.height(400.0).scrolls_window(sc, fn() { keys.get() }, make, est=40.0, place=place, follows=fn() { end_put }, comes_way=fn(_) { Some((way, fn(x) { x * x * (3.0 - 2.0 * x) })) })
+      } else {
+        list.height(400.0).scrolls_window(sc, fn() { keys.get() }, make, est=40.0, place=place, follows=fn() { end_put })
+      }
+    })
+  })
+  // (key, its top, how plain) of every row drawn in the view
+  let seen = fn() -> Array[(Int, Double, Double)] {
+    let out : Array[(Int, Double, Double)] = []
+    tree.each_drawn(fn(c, _, y, a) {
+      if c.words.starts_with("row-") && y > -40.0 && y < 400.0 { out.push((mwo_key(c.words), y, a)) }
+    })
+    out
+  }
+  for i in 0..<3 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  if end_put { tree.event(40.0, fn() { sc.put(1200.0) }) }
+  tree.frame(300.0, 400.0, now=48.0)
+  let into = if end_put { 35 } else { 3 }
+  let mut before = seen()
+  let mut top_before = sc.drawn(tree)
+  let next : Array[Int] = []
+  for i in 0..<into { next.push(i) }
+  for i in 0..<n { next.push(1000 + i) }
+  for i in into..<40 { next.push(i) }
+  let over = fn() {
+    let more = [900]
+    for k in next { more.push(k) }
+    tree.event(60.0, fn() { transition(fn() { keys.set(more) }) })
+  }
+  tree.event(56.0, fn() { transition(fn() { keys.set(next) }) })
+  let faults : Array[String] = []
+  let mut acted = false
+  let mut t = 56.0
+  while t <= 56.0 + (if way > 0.0 { way } else { 300.0 }) {
+    if !acted && t >= act_at {
+      acted = true
+      act(tree, place, over)
+    }
+    tree.frame(300.0, 400.0, now=t)
+    let now = seen()
+    let moved = sc.drawn(tree) - top_before
+    let whole = []
+    for r in now {
+      let (k, y, a) = r
+      if k < 1000 || a < 0.9 || y < 0.0 || y > 360.0 { continue }
+      let mut was = 0.0
+      for b in before { if b.0 == k { was = b.2 } }
+      if was < 0.3 { whole.push("\{k} at y \{y.round()}") }
+    }
+    let mut lost = 0
+    for b in before {
+      let (k, y, a) = b
+      if end_put || k < 3 || k >= 900 || a < 0.9 || y - moved > 320.0 || y - moved < 0.0 { continue }
+      let mut there = false
+      for r in now { if r.0 == k { there = true } }
+      if !there { lost = lost + 1 }
+    }
+    if whole.length() > 0 { faults.push("\{t} ms: whole at once: \{whole.join(", ")}, and \{lost} rows under the batch gone") }
+    before = now
+    top_before = sc.drawn(tree)
+    t = t + 8.0
+  }
+  tree.dispose()
+  debug_assert(faults.is_empty(), "\{name}: \{faults.join("; ")}")
+}
+
+test "move while opening: wheel 10 px 8 ms after 25 rows come" {
+  mwo_check("wheel, 25", 25, 0.0, 64.0, false, fn(tree, _, _) { tree.wheel_at(150.0, 200.0, 0.0, 10.0, 0, 60.0) |> ignore })
+}
+test "move while opening: wheel 10 px 8 ms after 60 rows come" {
+  mwo_check("wheel, 60", 60, 0.0, 64.0, false, fn(tree, _, _) { tree.wheel_at(150.0, 200.0, 0.0, 10.0, 0, 60.0) |> ignore })
+}
+test "move while opening: wheel in the frame 60 rows come in" {
+  mwo_check("same frame, 60", 60, 0.0, 56.0, false, fn(tree, _, _) { tree.wheel_at(150.0, 200.0, 0.0, 10.0, 0, 56.0) |> ignore })
+}
+test "move while opening: bring row 2 8 ms after 60 rows come" {
+  mwo_check("bring, 60", 60, 0.0, 64.0, false, fn(tree, place, _) { tree.event(60.0, fn() { place.bring(2) }) })
+}
+test "move while opening: wheel 10 px 40 ms into the page's own way of 400 ms" {
+  mwo_check("own way, 60", 60, 400.0, 96.0, false, fn(tree, _, _) { tree.wheel_at(150.0, 200.0, 0.0, 10.0, 0, 92.0) |> ignore })
+}
+test "move while opening: nobody scrolls, one row put on top 8 ms after 60 rows come" {
+  mwo_check("put on top, 60", 60, 0.0, 64.0, false, fn(_, _, over) { over() })
+}
+test "move while opening: nobody scrolls, a list that follows its foot, put at its end, 30 rows come over its last five" {
+  mwo_check("at its end, 30", 30, 0.0, 1000.0, true, fn(_, _, _) { })
+}

@@ -1,0 +1,1360 @@
+import "signals"
+
+///|
+fn bs_make_row(v : View, k : Int, rows_built : signals::Ref[Int], live_rows : signals::Ref[Int], row_h : Double) -> Unit {
+  rows_built.v = rows_built.v + 1
+  live_rows.v = live_rows.v + 1
+  v.height(row_h).words("row-\{k}")
+  v.box(fn(c : View) {
+    c.height(10.0)
+    c.box(fn(d : View) { d.height(5.0).words("a") })
+    c.box(fn(d : View) { d.height(5.0).words("b") })
+  })
+  v.owns(fn() { live_rows.v = live_rows.v - 1 })
+}
+
+///|
+fn bs_setup(init : Array[Int], row_h : Double, vh : Double, follows_top : Bool, with_sections : Bool) -> (Tree, Scroll, ListPlace[Int], signals::Signal[Array[Int]], signals::Ref[Int], signals::Ref[Int]) {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys = signals::signal(init)
+  let rows_built = signals::ref_new(0)
+  let live_rows = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(v : View, k : Int) { bs_make_row(v, k, rows_built, live_rows, row_h) },
+        est=row_h,
+        place=place,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { follows_top },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  if with_sections {
+    place.set_sections(fn(k) { k == 0 || k == 1 }, rows=fn() { (1, 0) })
+  }
+  for f in 0..<4 {
+    tree.frame(300.0, vh, now=f.to_double() * 16.0)
+  }
+  (tree, sc, place, keys, rows_built, live_rows)
+}
+
+///|
+fn bs_row_y(tree : Tree, vh : Double, k : Int) -> Double {
+  let needle = "row-\{k}"
+  let mut found = -1.0
+  tree.each_drawn(fn(c : Content, _, y : Double, _) {
+    if c.words == needle && y < vh - 0.001 && found < 0.0 {
+      found = y
+    }
+  })
+  found
+}
+
+///|
+test "bounded slots: top 0 to 500 insert pushing visible section and tail down" {
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup([0, 1, 2], 40.0, 400.0, false, false)
+  let next : Array[Int] = [0]
+  for i in 0..<500 {
+    next.push(1000 + i)
+  }
+  next.push(1)
+  next.push(2)
+  let made0 = tree.work.made
+  let gone0 = tree.work.let_go
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+  let made_ev = tree.work.made - made0
+  let rows_ev = rows_built.v - rows0
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let gone_f1 = tree.work.let_go - gone0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  let gone_before_f2 = tree.work.let_go
+  now = now + 16.0
+  tree.frame(300.0, 400.0, now=now)
+  let gone_f2 = tree.work.let_go - gone_before_f2
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y0 = bs_row_y(tree, 400.0, 0)
+  let y1000 = bs_row_y(tree, 400.0, 1000)
+  let y1008 = bs_row_y(tree, 400.0, 1008)
+  let y1 = bs_row_y(tree, 400.0, 1)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+    "top 0->500: made_ev=\{made_ev} rows_ev=\{rows_ev} made_f1=\{made_f1} gone_f1=\{gone_f1} rows_f1=\{rows_f1} live_f1=\{live_f1} gone_f2=\{gone_f2}",
+  )
+  debug_assert(
+    y0 == 0.0 && y1000 == 40.0 && y1008 == 360.0 && y1 < 0.0,
+    "top 0->500 settled: y0=\{y0} y1000=\{y1000} y1008=\{y1008} y1=\{y1}",
+  )
+}
+
+///|
+test "bounded slots: top 0 to 500 insert with sticky sections" {
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup([0, 1, 2], 40.0, 400.0, false, true)
+  let next : Array[Int] = [0]
+  for i in 0..<500 {
+    next.push(1000 + i)
+  }
+  next.push(1)
+  next.push(2)
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+  let made_ev = tree.work.made - made0
+  let rows_ev = rows_built.v - rows0
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y0 = bs_row_y(tree, 400.0, 0)
+  let y1000 = bs_row_y(tree, 400.0, 1000)
+  let y1 = bs_row_y(tree, 400.0, 1)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+    "sections 0->500: made_ev=\{made_ev} rows_ev=\{rows_ev} made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    y0 == 0.0 && y1000 == 40.0 && y1 < 0.0,
+    "sections 0->500 settled: y0=\{y0} y1000=\{y1000} y1=\{y1}",
+  )
+}
+
+///|
+test "bounded slots: 500-item reorder reverse" {
+  let init : Array[Int] = [0]
+  for i in 1..<501 {
+    init.push(i)
+  }
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, false, false)
+  let rev : Array[Int] = [0]
+  for i in 0..<500 {
+    rev.push(500 - i)
+  }
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(rev) }) })
+  let made_ev = tree.work.made - made0
+  let rows_ev = rows_built.v - rows0
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y0 = bs_row_y(tree, 400.0, 0)
+  let y500 = bs_row_y(tree, 400.0, 500)
+  let y492 = bs_row_y(tree, 400.0, 492)
+  let y1 = bs_row_y(tree, 400.0, 1)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 400 && rows_f1 <= 50 && live_f1 <= 50,
+    "reverse 500: made_ev=\{made_ev} rows_ev=\{rows_ev} made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    y0 == 0.0 && y500 == 40.0 && y492 == 360.0 && y1 < 0.0,
+    "reverse 500 settled: y0=\{y0} y500=\{y500} y492=\{y492} y1=\{y1}",
+  )
+}
+
+///|
+test "bounded slots: offscreen end control stays bounded on 0 to 500 insert" {
+  let init : Array[Int] = [0]
+  for i in 1..<40 {
+    init.push(i)
+  }
+  init.push(999)
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, false, false)
+  let next : Array[Int] = [0]
+  for i in 0..<500 {
+    next.push(1000 + i)
+  }
+  for i in 1..<40 {
+    next.push(i)
+  }
+  next.push(999)
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+  let made_ev = tree.work.made - made0
+  let rows_ev = rows_built.v - rows0
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y0 = bs_row_y(tree, 400.0, 0)
+  let y1000 = bs_row_y(tree, 400.0, 1000)
+  let y999 = bs_row_y(tree, 400.0, 999)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+    "offscreen end 0->500: made_ev=\{made_ev} rows_ev=\{rows_ev} made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    y0 == 0.0 && y1000 == 40.0 && y999 < 0.0,
+    "offscreen end 0->500 settled: y0=\{y0} y1000=\{y1000} y999=\{y999}",
+  )
+}
+
+///|
+test "bounded slots: follows_top=false anchor prepend above index 0 preserves anchor and bounds work" {
+  let init : Array[Int] = []
+  for i in 0..<12 {
+    init.push(10 + i)
+  }
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, false, false)
+  let next : Array[Int] = []
+  for i in 0..<500 {
+    next.push(1000 + i)
+  }
+  for k in init {
+    next.push(k)
+  }
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+  let made_ev = tree.work.made - made0
+  let rows_ev = rows_built.v - rows0
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y10 = bs_row_y(tree, 400.0, 10)
+  let y11 = bs_row_y(tree, 400.0, 11)
+  let y12 = bs_row_y(tree, 400.0, 12)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+    "prepend above anchor: made_ev=\{made_ev} rows_ev=\{rows_ev} made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    y10 == 0.0 && y11 == 40.0 && y12 == 80.0,
+    "prepend above anchor settled: y10=\{y10} y11=\{y11} y12=\{y12}",
+  )
+}
+
+///|
+test "bounded slots: preserves follows_top=true and in-viewport comes animation" {
+  for follows_top in [false, true] {
+    let init : Array[Int] = [0, 1, 2]
+    let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, follows_top, false)
+    let next : Array[Int] = if follows_top { [] } else { [0] }
+    for i in 0..<500 {
+      next.push(1000 + i)
+    }
+    if follows_top {
+      next.push(0)
+    }
+    next.push(1)
+    next.push(2)
+    let made0 = tree.work.made
+    let rows0 = rows_built.v
+    let mut now = 64.0
+    tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+    tree.frame(300.0, 400.0, now=now)
+    let made_f1 = tree.work.made - made0
+    let rows_f1 = rows_built.v - rows0
+    let live_f1 = live_rows.v
+    // Mid-animation: the first inserted row should be opening smoothly, not instantly at full 40px spacing.
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+    let mid_first = bs_row_y(tree, 400.0, 1000)
+    let mid_second = bs_row_y(tree, 400.0, 1001)
+    for _ in 0..<40 {
+      now = now + 16.0
+      tree.frame(300.0, 400.0, now=now)
+    }
+    let end_first = bs_row_y(tree, 400.0, 1000)
+    let end_second = bs_row_y(tree, 400.0, 1001)
+    tree.dispose()
+    debug_assert(
+      made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+      "follows_top=\{follows_top}: made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+    )
+    debug_assert(
+      mid_first >= 0.0 && mid_second >= 0.0 && (mid_second - mid_first) > 0.0 && (mid_second - mid_first) < 40.0,
+      "follows_top=\{follows_top} mid animation: first=\{mid_first} second=\{mid_second}",
+    )
+    let expect_first = if follows_top { 0.0 } else { 40.0 }
+    debug_assert(
+      end_first == expect_first && end_second == expect_first + 40.0,
+      "follows_top=\{follows_top} settled: first=\{end_first} second=\{end_second}",
+    )
+  }
+}
+
+///|
+test "bounded slots: preserves anchor above opening ways when new rows enter below anchor" {
+  let init : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  let (tree, sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, false, false)
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { sc.put(200.0) })
+  tree.frame(300.0, 400.0, now=now)
+  now = now + 16.0
+  tree.frame(300.0, 400.0, now=now)
+  let next : Array[Int] = [0, 1, 2, 3, 4, 5]
+  for i in 0..<500 {
+    next.push(1000 + i)
+  }
+  for i in 6..<12 {
+    next.push(i)
+  }
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  now = now + 16.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let y5 = bs_row_y(tree, 400.0, 5)
+  let y1000 = bs_row_y(tree, 400.0, 1000)
+  let y1008 = bs_row_y(tree, 400.0, 1008)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 300 && rows_f1 <= 40 && live_f1 <= 40,
+    "insert below scrolled anchor: made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    y5 == 0.0 && y1000 == 40.0 && y1008 == 360.0,
+    "insert below scrolled anchor settled: y5=\{y5} y1000=\{y1000} y1008=\{y1008}",
+  )
+}
+
+///|
+test "bounded slots: top 0 to 2000 matches 0 to 500 O(viewport) bound" {
+  let run_n = fn(n : Int) -> (Int, Int, Int, Int, Int) {
+    let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup([0, 1, 2], 40.0, 400.0, false, false)
+    let next : Array[Int] = [0]
+    for i in 0..<n {
+      next.push(1000 + i)
+    }
+    next.push(1)
+    next.push(2)
+    let made0 = tree.work.made
+    let rows0 = rows_built.v
+    let mut now = 64.0
+    tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+    let made_ev = tree.work.made - made0
+    let rows_ev = rows_built.v - rows0
+    tree.frame(300.0, 400.0, now=now)
+    let made_f1 = tree.work.made - made0
+    let rows_f1 = rows_built.v - rows0
+    let live_f1 = live_rows.v
+    for _ in 0..<40 {
+      now = now + 16.0
+      tree.frame(300.0, 400.0, now=now)
+    }
+    let y0 = bs_row_y(tree, 400.0, 0)
+    let y1000 = bs_row_y(tree, 400.0, 1000)
+    let y1 = bs_row_y(tree, 400.0, 1)
+    tree.dispose()
+    debug_assert(
+      y0 == 0.0 && y1000 == 40.0 && y1 < 0.0,
+      "n=\{n} settled: y0=\{y0} y1000=\{y1000} y1=\{y1}",
+    )
+    (made_ev, rows_ev, made_f1, rows_f1, live_f1)
+  }
+  let (m500_ev, r500_ev, m500_f1, r500_f1, live500_f1) = run_n(500)
+  let (m2000_ev, r2000_ev, m2000_f1, r2000_f1, live2000_f1) = run_n(2000)
+  debug_assert(
+    m500_ev == m2000_ev &&
+    r500_ev == r2000_ev &&
+    m500_f1 == m2000_f1 &&
+    r500_f1 == r2000_f1 &&
+    live500_f1 == live2000_f1 &&
+    live500_f1 <= 40,
+    "must be constant in N: 500=(\{m500_ev},\{r500_ev},\{m500_f1},\{r500_f1},\{live500_f1}) 2000=(\{m2000_ev},\{r2000_ev},\{m2000_f1},\{r2000_f1},\{live2000_f1})",
+  )
+}
+
+///|
+test "bounded slots: reorder keeps viewport motion exact and bounded" {
+  let init : Array[Int] = [0]
+  for i in 1..<501 {
+    init.push(i)
+  }
+  let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup(init, 40.0, 400.0, false, false)
+  let rev : Array[Int] = [0]
+  for i in 0..<500 {
+    rev.push(500 - i)
+  }
+  let made0 = tree.work.made
+  let rows0 = rows_built.v
+  let mut now = 64.0
+  tree.event(now - 8.0, fn() { transition(fn() { keys.set(rev) }) })
+  tree.frame(300.0, 400.0, now=now)
+  let made_f1 = tree.work.made - made0
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  // Frame 2: with [0, 1] as the kept LIS, row-500 is opening at y=40 while the 479-row tail opens below it;
+  // check mid-flight alpha/spacing of row-500/row-499 rather than row-2 (whose exiting copy sits over row-1 at index 500).
+  now = now + 16.0
+  tree.frame(300.0, 400.0, now=now)
+  let mid_y500 = bs_row_y(tree, 400.0, 500)
+  let mid_y499 = bs_row_y(tree, 400.0, 499)
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 400.0, now=now)
+  }
+  let end_y2 = bs_row_y(tree, 400.0, 2)
+  let end_y500 = bs_row_y(tree, 400.0, 500)
+  let end_y499 = bs_row_y(tree, 400.0, 499)
+  tree.dispose()
+  debug_assert(
+    made_f1 <= 400 && rows_f1 <= 50 && live_f1 <= 50,
+    "reorder exit bounds: made_f1=\{made_f1} rows_f1=\{rows_f1} live_f1=\{live_f1}",
+  )
+  debug_assert(
+    mid_y500 == 40.0 && mid_y499 > 40.0 && mid_y499 < 80.0 && end_y2 < 0.0 && end_y500 == 40.0 && end_y499 == 80.0,
+    "reorder motion: mid_y500=\{mid_y500} mid_y499=\{mid_y499} end_y2=\{end_y2} end_y500=\{end_y500} end_y499=\{end_y499}",
+  )
+}
+
+// A visible, surviving button keeps its identity as new rows open above it.
+// At the instant the change starts the new rows have zero height. Eight ms
+// later the centre of the old button must still hit it in these fixtures.
+fn check_opening_rows(n : Int, estimate : Double, vh : Double, at_start : Bool, probe_y : Double, sections : Bool) -> Unit {
+  let scroll = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys = signals::signal([0, 1, 2])
+  let old : Array[NodeId] = []
+  let disposed = signals::ref_new(0)
+  let pressed = signals::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) {
+          row.width(300.0).height(40.0).words("row-\{k}")
+          row.says(Some(said(Role::Button, label="row-\{k}"))).on_press(fn() { pressed.v = k })
+          if k == 1 {
+            old.push(row.id())
+            row.owns(fn() { disposed.v += 1 })
+          }
+        },
+        est=estimate,
+        place=place,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { false },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  if sections { place.set_sections(fn(k) { k == 0 || k == 1 }, rows=fn() { (1, 0) }) }
+  for i in 0..<4 { tree.frame(300.0, vh, now=i.to_double() * 16.0) }
+  debug_assert(old.length() == 1 && tree.target_at(100.0, 60.0) == Target::Pressed(old[0]), "initial row 1")
+  let next : Array[Int] = [0]
+  for i in 0..<n { next.push(1000 + i) }
+  next.push(1)
+  next.push(2)
+  tree.event(56.0, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, vh, now=if at_start { 56.0 } else { 64.0 })
+  let mut y = -1.0
+  let mut alpha = 0.0
+  tree.each_drawn(fn(c, _, top, a) {
+    if c.words == "row-1" && a > 0.0 && top < vh { y = top }
+    if c.words == "row-\{999 + n}" && top < vh { alpha = a }
+  })
+  let mut said_y = -1.0
+  for node in tree.said_order() {
+    if node.id == old[0] { said_y = node.rect.1 }
+  }
+  let hit = tree.target_at(100.0, probe_y) == Target::Pressed(old[0])
+  tree.press(100.0, probe_y) |> ignore
+  let gone = disposed.v
+  let builds = old.length()
+  let tapped = pressed.v
+  tree.dispose()
+  debug_assert(
+    gone == 0 && builds == 1 && hit && tapped == 1 && y >= 40.0 && y <= probe_y &&
+    (said_y - y).abs() < 0.01 && alpha < 1.0 && (!at_start || y == 40.0),
+    "n=\{n} est=\{estimate} y=\{y} original_said_y=\{said_y} last_alpha=\{alpha} disposed=\{gone} builds=\{builds} hit_old=\{hit} pressed=\{tapped}",
+  )
+}
+
+test "opening rows: two short rows estimated tall at 0 ms" { check_opening_rows(2, 900.0, 400.0, true, 60.0, false) }
+test "opening rows: two short rows estimated tall at 8 ms" { check_opening_rows(2, 900.0, 400.0, false, 60.0, false) }
+test "opening rows: two short rows in a small list" { check_opening_rows(2, 220.0, 120.0, false, 60.0, false) }
+test "opening rows: exact height on the margin" { check_opening_rows(20, 40.0, 400.0, true, 60.0, false) }
+test "opening rows: exact height past the margin at 0 ms" { check_opening_rows(21, 40.0, 400.0, true, 60.0, false) }
+test "opening rows: exact height past the margin at 8 ms" { check_opening_rows(21, 40.0, 400.0, false, 80.0, false) }
+test "opening rows: exact height with sections at 8 ms" { check_opening_rows(21, 40.0, 400.0, false, 80.0, true) }
+test "opening rows: forty at 8 ms" { check_opening_rows(40, 40.0, 400.0, false, 98.0, false) }
+test "opening rows: five hundred at 0 ms" { check_opening_rows(500, 40.0, 400.0, true, 60.0, false) }
+
+test "bounded slots: opening forty rows with gap keeps continuity and settles" {
+  let scroll = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let old : Array[NodeId] = []
+  let disposed = signals::ref_new(0)
+  let rows_built = signals::ref_new(0)
+  let vh = 400.0
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) {
+          rows_built.v = rows_built.v + 1
+          row.width(300.0).height(40.0).words("row-\{k}")
+          row.says(Some(said(Role::Button, label="row-\{k}")))
+          if k == 1 {
+            old.push(row.id())
+            row.owns(fn() { disposed.v += 1 })
+          }
+        },
+        est=40.0,
+        gap=16.0,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { false },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, vh, now=i.to_double() * 16.0) }
+  let next : Array[Int] = [0]
+  for i in 0..<40 { next.push(1000 + i) }
+  next.push(1)
+  next.push(2)
+  let rows0 = rows_built.v
+  let mut now = 56.0
+  tree.event(now, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, vh, now=now)
+  let mut y0_start = -1.0
+  let mut said_y_start = -1.0
+  tree.each_drawn(fn(c, _, top, a) {
+    if c.words == "row-1" && a > 0.0 && top < vh { y0_start = top }
+  })
+  for node in tree.said_order() {
+    if node.id == old[0] { said_y_start = node.rect.1 }
+  }
+  let rows_f1 = rows_built.v - rows0
+  now = 64.0
+  tree.frame(300.0, vh, now=now)
+  let mut y_8ms = -1.0
+  let mut said_y_8ms = -1.0
+  tree.each_drawn(fn(c, _, top, a) {
+    if c.words == "row-1" && a > 0.0 && top < vh { y_8ms = top }
+  })
+  for node in tree.said_order() {
+    if node.id == old[0] { said_y_8ms = node.rect.1 }
+  }
+  let gone_8ms = disposed.v
+  let builds_8ms = old.length()
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, vh, now=now)
+  }
+  let y_end = bs_row_y(tree, vh, 1)
+  let y1000_end = bs_row_y(tree, vh, 1000)
+  tree.dispose()
+  debug_assert(
+    gone_8ms == 0 && builds_8ms == 1 && rows_f1 <= 30 &&
+    y0_start == 56.0 && (said_y_start - y0_start).abs() < 0.01 &&
+    y_8ms > y0_start && y_8ms < 140.0 && (said_y_8ms - y_8ms).abs() < 0.01 &&
+    y1000_end == 56.0 && y_end < 0.0,
+    "gap=16 n=40: gone_8ms=\{gone_8ms} builds=\{builds_8ms} rows_f1=\{rows_f1} y0=\{y0_start} said0=\{said_y_start} y8=\{y_8ms} said8=\{said_y_8ms} y1000=\{y1000_end} y_end=\{y_end}",
+  )
+}
+
+test "bounded slots: overestimated est with 500 rows unfolds viewport without blank void" {
+  let scroll = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let old : Array[NodeId] = []
+  let disposed = signals::ref_new(0)
+  let rows_built = signals::ref_new(0)
+  let live_rows = signals::ref_new(0)
+  let vh = 400.0
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) {
+          rows_built.v = rows_built.v + 1
+          live_rows.v = live_rows.v + 1
+          row.owns(fn() { live_rows.v = live_rows.v - 1 })
+          row.width(300.0).height(40.0).words("row-\{k}")
+          row.says(Some(said(Role::Button, label="row-\{k}")))
+          if k == 1 {
+            old.push(row.id())
+            row.owns(fn() { disposed.v += 1 })
+          }
+        },
+        est=900.0,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { false },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, vh, now=i.to_double() * 16.0) }
+  let next : Array[Int] = [0]
+  for i in 0..<500 { next.push(1000 + i) }
+  next.push(1)
+  next.push(2)
+  let rows0 = rows_built.v
+  tree.event(56.0, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, vh, now=56.0)
+  let gone_0ms = disposed.v
+  let builds_0ms = old.length()
+  let y1_0ms = bs_row_y(tree, vh, 1)
+  tree.frame(300.0, vh, now=64.0)
+  let y1_8ms = bs_row_y(tree, vh, 1)
+  let gone_8ms = disposed.v
+  let builds_8ms = old.length()
+  let rows_f1 = rows_built.v - rows0
+  let live_f1 = live_rows.v
+  let mut now = 64.0
+  // Advance one frame so newly unfolded entering rows measure and paint.
+  now = 80.0
+  tree.frame(300.0, vh, now=now)
+  let y_mid_1002 = bs_row_y(tree, vh, 1002)
+  let y_mid_1003 = bs_row_y(tree, vh, 1003)
+  let y_mid_1004 = bs_row_y(tree, vh, 1004)
+  let y_mid_1005 = bs_row_y(tree, vh, 1005)
+  let y_mid_1006 = bs_row_y(tree, vh, 1006)
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, vh, now=now)
+  }
+  let y0_end = bs_row_y(tree, vh, 0)
+  let y1000_end = bs_row_y(tree, vh, 1000)
+  let y1008_end = bs_row_y(tree, vh, 1008)
+  let live_end = live_rows.v
+  tree.dispose()
+  debug_assert(
+    gone_0ms == 0 && builds_0ms == 1 && y1_0ms == 40.0 && builds_8ms == 1 &&
+    (if y1_8ms >= 0.0 { gone_8ms == 0 } else { gone_8ms <= 1 }) &&
+    rows_f1 <= 50 && live_f1 <= 50 && live_end <= 50 &&
+    y_mid_1002 >= 40.0 && y_mid_1003 > y_mid_1002 && y_mid_1004 > y_mid_1003 &&
+    y_mid_1005 > y_mid_1004 && y_mid_1006 > y_mid_1005 &&
+    y0_end == 0.0 && y1000_end == 40.0 && y1008_end == 360.0,
+    "overest 500 unfold: y1_0=\{y1_0ms} y1_8=\{y1_8ms} gone0=\{gone_0ms} builds0=\{builds_0ms} gone8=\{gone_8ms} builds8=\{builds_8ms} rows_f1=\{rows_f1} live_f1=\{live_f1} live_end=\{live_end} mid=[\{y_mid_1002},\{y_mid_1003},\{y_mid_1004},\{y_mid_1005},\{y_mid_1006}] end=[\{y0_end},\{y1000_end},\{y1008_end}]",
+  )
+}
+
+test "bounded slots: mid-animation scroll past tail span does not double-count margin_top" {
+  let scroll = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let old : Array[NodeId] = []
+  let vh = 400.0
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) {
+          row.width(300.0).height(40.0).words("row-\{k}")
+          row.says(Some(said(Role::Button, label="row-\{k}")))
+          if k == 1 {
+            old.push(row.id())
+          }
+        },
+        est=40.0,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { false },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, vh, now=i.to_double() * 16.0) }
+  let n = 120
+  let next : Array[Int] = [0]
+  for i in 0..<n { next.push(1000 + i) }
+  next.push(1)
+  next.push(2)
+  tree.event(56.0, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, vh, now=56.0)
+  tree.frame(300.0, vh, now=64.0)
+  tree.frame(300.0, vh, now=80.0)
+  // Full uncollapsed position of row-1 is (n + 1) * 40 = 4840; scroll past the tail span while
+  // mid-flight so row-1 becomes slot_keys[0] below top_spacer.
+  let row1_full = (n + 1).to_double() * 40.0
+  scroll.put(row1_full)
+  tree.frame(300.0, vh, now=96.0)
+  let drawn_at = scroll.drawn(tree)
+  let mut y_mid = -1.0
+  let mut rows_vis = 0
+  let mut first_drawn = ""
+  let mut first_y = 1.0e9
+  tree.each_drawn(fn(c, _, top, a) {
+    if c.words.starts_with("row-") && top > -40.0 && top < vh {
+      rows_vis = rows_vis + 1
+      if top < first_y {
+        first_y = top
+        first_drawn = c.words
+      }
+    }
+    if a > 0.0 && c.words == "row-1" {
+      y_mid = top
+    }
+  })
+  let mut said_y_mid = -1.0
+  for node in tree.said_order() {
+    if node.id == old[old.length() - 1] { said_y_mid = node.rect.1 }
+  }
+  let mut y_mid_2 = -1.0
+  tree.each_drawn(fn(c, _, top, a) {
+    if c.words == "row-2" && a > 0.0 { y_mid_2 = top }
+  })
+  let mut now = 96.0
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, vh, now=now)
+  }
+  let y1_end = bs_row_y(tree, vh, 1)
+  let y2_end = bs_row_y(tree, vh, 2)
+  let end_drawn = scroll.drawn(tree)
+  tree.dispose()
+  debug_assert(
+    drawn_at > 2000.0 && rows_vis >= 9 && first_y <= 1.0 &&
+    y_mid >= 0.0 && y_mid < vh && (y_mid - 320.0).abs() < 1.0 &&
+    (said_y_mid - y_mid).abs() < 0.01 &&
+    (y_mid_2 - (y_mid + 40.0)).abs() < 0.01 &&
+    (end_drawn < 4500.0 || (y1_end >= 0.0 && y1_end < vh && (y2_end - (y1_end + 40.0)).abs() < 0.01)),
+    "mid-scroll past tail: drawn=\{drawn_at} rows_vis=\{rows_vis} first=\{first_drawn}@\{first_y} y_mid=\{y_mid} said=\{said_y_mid} y2_mid=\{y_mid_2} end_drawn=\{end_drawn} y1_end=\{y1_end} y2_end=\{y2_end}",
+  )
+}
+
+///|
+test "opening rows: sixty estimated tall at 8 ms" {
+  check_opening_rows(60, 80.0, 400.0, false, 118.0, false)
+}
+
+///|
+fn bs_rows_in_view(tree : Tree, vh : Double) -> (Int, String) {
+  let mut rows = 0
+  let mut first = ""
+  let mut first_y = 1.0e9
+  tree.each_drawn(fn(c, _, y, _) {
+    if c.words.starts_with("row-") && y > -40.0 && y < vh {
+      rows = rows + 1
+      if y < first_y {
+        first_y = y
+        first = c.words
+      }
+    }
+  })
+  (rows, first)
+}
+
+///|
+fn bs_opened_by(n : Int) -> Array[Int] {
+  let out : Array[Int] = [0]
+  for i in 0..<n { out.push(1000 + i) }
+  out.push(1)
+  out.push(2)
+  out
+}
+
+///|
+fn check_scroll_while_opening(n : Int, step : Double, steps : Int, from : Double, sees_rows : Bool) -> Unit {
+  let scroll = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") },
+        est=40.0,
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  tree.event(56.0, fn() { transition(fn() { keys.set(bs_opened_by(n)) }) })
+  let mut now = 64.0
+  let mut left = steps
+  let mut empty = 0
+  let mut empty_from = -1.0
+  let mut empty_upto = -1.0
+  let mut leap = 0.0
+  let mut leap_at = -1.0
+  let mut was = scroll.drawn(tree)
+  while now <= 640.0 {
+    let steps_now = now >= from && left > 0
+    if steps_now {
+      tree.wheel_at(150.0, 200.0, 0.0, step, 0, now - 8.0) |> ignore
+      left = left - 1
+    }
+    tree.frame(300.0, 400.0, now=now)
+    let at = scroll.drawn(tree)
+    if !steps_now && (at - was).abs() > leap {
+      leap = (at - was).abs()
+      leap_at = now
+    }
+    was = at
+    if bs_rows_in_view(tree, 400.0).0 == 0 {
+      if empty == 0 { empty_from = now }
+      empty = empty + 1
+      empty_upto = now
+    }
+    now = now + 16.0
+  }
+  let most = scroll.most()
+  tree.dispose()
+  debug_assert(
+    (!sees_rows || empty == 0) && was < 1200.0 && leap < 400.0,
+    "n=\{n} step=\{step}x\{steps}: rests at \{was} of \{most}; frames with no row in view: \{empty} (\{empty_from}..\{empty_upto} ms); greatest move with no wheel: \{leap} at \{leap_at} ms",
+  )
+}
+
+test "scroll while opening: sixty rows, one step of a view's height" { check_scroll_while_opening(60, 400.0, 1, 112.0, true) }
+test "scroll while opening: five hundred rows, one step of a view's height" { check_scroll_while_opening(500, 400.0, 1, 112.0, true) }
+test "scroll while opening: five hundred rows, fifteen steps of 40 as they open" { check_scroll_while_opening(500, 40.0, 15, 80.0, false) }
+
+///|
+fn check_page_while_scrolling(step : Double, steps : Int, wait : Double) -> Unit {
+  let scroll = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<40 { init.push(i) }
+  let keys = signals::signal(init)
+  let asked = signals::ref_new(0)
+  let due = signals::ref_new(-1.0)
+  let clock = signals::ref_new(0.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") },
+        est=40.0,
+        near_foot=(1.0, fn() { due.v < 0.0 && asked.v < 40 }, fn() {
+          asked.v += 1
+          due.v = clock.v + wait
+        }),
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  let mut now = 64.0
+  let mut left = steps
+  let mut empty = 0
+  while now <= 4000.0 {
+    clock.v = now
+    if left > 0 {
+      tree.wheel_at(150.0, 200.0, 0.0, step, 0, now - 12.0) |> ignore
+      left = left - 1
+    }
+    if due.v >= 0.0 && now >= due.v {
+      due.v = -1.0
+      let next = keys.untracked().copy()
+      let base = 1000 * asked.v
+      for i in 0..<100 { next.push(base + i) }
+      tree.event(now - 8.0, fn() { transition(fn() { keys.set(next) }) })
+    }
+    tree.frame(300.0, 400.0, now=now)
+    if bs_rows_in_view(tree, 400.0).0 == 0 { empty = empty + 1 }
+    now = now + 16.0
+  }
+  let rests = scroll.drawn(tree)
+  let first = bs_rows_in_view(tree, 400.0).1
+  let wheel = step * steps.to_double()
+  tree.dispose()
+  debug_assert(
+    asked.v == 1 && empty == 0 && rests <= wheel + 0.5,
+    "\{steps} steps of \{step}, page after \{wait} ms: the wheel asked for \{wheel} in all, rests at \{rests} on \{first}; pages asked for: \{asked.v}; frames with no row in view: \{empty}",
+  )
+}
+
+test "page while scrolling: 60 a frame, page at once" { check_page_while_scrolling(60.0, 60, 16.0) }
+test "page while scrolling: 60 a frame, page after 80 ms" { check_page_while_scrolling(60.0, 60, 80.0) }
+test "page while scrolling: 100 a frame, page at once" { check_page_while_scrolling(100.0, 40, 16.0) }
+
+///|
+fn check_ask_while_opening(how : String, ask : (Scroll, ListPlace[Int]) -> Unit, ends : Double) -> Unit {
+  let scroll = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") },
+        est=40.0,
+        place=place,
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  tree.event(56.0, fn() { transition(fn() { keys.set(bs_opened_by(500)) }) })
+  let mut now = 64.0
+  let mut empty = 0
+  while now <= 800.0 {
+    if now == 112.0 { tree.event(now - 8.0, fn() { ask(scroll, place) }) }
+    tree.frame(300.0, 400.0, now=now)
+    if bs_rows_in_view(tree, 400.0).0 == 0 { empty = empty + 1 }
+    now = now + 16.0
+  }
+  let rests = scroll.drawn(tree)
+  let most = scroll.most()
+  tree.dispose()
+  debug_assert(
+    empty == 0 && (ends < 0.0 || (rests - ends).abs() < 0.5),
+    "\{how} while opening: rests at \{rests} of \{most}; frames with no row in view: \{empty}",
+  )
+}
+
+test "ask while opening: to the end" { check_ask_while_opening("to_end", fn(_, p) { p.to_end() }, -1.0) }
+test "ask while opening: put at 2000" { check_ask_while_opening("put(2000)", fn(s, _) { s.put(2000.0) }, 2000.0) }
+
+///|
+test "ask while opening: same-event insert 500 and bring 1005" {
+  let scroll = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") },
+        est=40.0,
+        place=place,
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set(bs_opened_by(500)) })
+    place.bring(1005)
+  })
+  let mut now = 64.0
+  let mut empty = 0
+  while now <= 800.0 {
+    tree.frame(300.0, 400.0, now=now)
+    if bs_rows_in_view(tree, 400.0).0 == 0 { empty = empty + 1 }
+    now = now + 16.0
+  }
+  let rests = scroll.drawn(tree)
+  let most = scroll.most()
+  tree.dispose()
+  debug_assert(
+    empty == 0 && (rests - 240.0).abs() < 0.5,
+    "same-event insert 500 + bring(1005): rests at \{rests} of \{most}; empty=\{empty}",
+  )
+}
+
+///|
+fn check_remove_while_opening(n : Int, expect_gone : Bool) -> Unit {
+  let scroll = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") },
+        est=40.0,
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+  let come = bs_opened_by(n)
+  tree.event(56.0, fn() { transition(fn() { keys.set(come) }) })
+  for t in [64.0, 80.0, 96.0] { tree.frame(300.0, 400.0, now=t) }
+  let left : Array[Int] = []
+  for i, k in come { if i < 2 || i >= 20 { left.push(k) } }
+  tree.event(104.0, fn() { transition(fn() { keys.set(left) }) })
+  for t in [112.0, 128.0, 144.0, 160.0, 176.0, 184.0] { tree.frame(300.0, 400.0, now=t) }
+  let mut gone_seen = 0
+  let mut gone_alpha = 0.0
+  let mut next_y = -1.0
+  let mut next_alpha = 0.0
+  tree.each_drawn(fn(c, _, y, a) {
+    if c.words.starts_with("row-") && y > -40.0 && y < 400.0 {
+      for i in 1..<19 {
+        if c.words == "row-\{1000 + i}" && a > 0.3 {
+          gone_seen = gone_seen + 1
+          if a > gone_alpha { gone_alpha = a }
+        }
+      }
+      if c.words == "row-1019" {
+        next_y = y
+        next_alpha = a
+      }
+    }
+  })
+  tree.dispose()
+  if expect_gone {
+    debug_assert(
+      gone_seen == 0 && next_y >= 0.0 && next_alpha > 0.3,
+      "\{n} rows opening, 18 taken out: 80 ms later \{gone_seen} of the gone are still seen (alpha up to \{gone_alpha}); the first row after them is at \{next_y} with alpha \{next_alpha}",
+    )
+  } else {
+    debug_assert(
+      gone_seen > 0,
+      "\{n} rows opening, 18 taken out (expected turn back): 80 ms later \{gone_seen} of the gone are still seen (alpha up to \{gone_alpha}); the first row after them is at \{next_y} with alpha \{next_alpha}",
+    )
+  }
+}
+
+test "remove while opening: 18 of 35" { check_remove_while_opening(35, false) }
+test "remove while opening: 18 of 36" { check_remove_while_opening(36, true) }
+test "remove while opening: 18 of 60" { check_remove_while_opening(60, true) }
+test "remove while opening: 18 of 500" { check_remove_while_opening(500, true) }
+
+///|
+test "bounded slots: two separate large entering runs stay bounded" {
+  let run_n = fn(n : Int) -> (Int, Int) {
+    let (tree, _sc, _place, keys, rows_built, live_rows) = bs_setup([0, 1, 2], 40.0, 400.0, false, false)
+    let next : Array[Int] = [0]
+    for i in 0..<(n / 2) { next.push(1000 + i) }
+    next.push(1)
+    for i in (n / 2)..<n { next.push(1000 + i) }
+    next.push(2)
+    let r0 = rows_built.v
+    let mut now = 56.0
+    tree.event(now, fn() { transition(fn() { keys.set(next) }) })
+    tree.frame(300.0, 400.0, now=now)
+    now = 64.0
+    tree.frame(300.0, 400.0, now=now)
+    let rf1 = rows_built.v - r0
+    let lf1 = live_rows.v
+    for _ in 0..<40 {
+      now = now + 16.0
+      tree.frame(300.0, 400.0, now=now)
+    }
+    let y0 = bs_row_y(tree, 400.0, 0)
+    let y1000 = bs_row_y(tree, 400.0, 1000)
+    let y1008 = bs_row_y(tree, 400.0, 1008)
+    tree.dispose()
+    debug_assert(
+      y0 == 0.0 && y1000 == 40.0 && y1008 == 360.0,
+      "two runs n=\{n} settled: y0=\{y0} y1000=\{y1000} y1008=\{y1008}",
+    )
+    (rf1, lf1)
+  }
+  let (r500, l500) = run_n(500)
+  let (r2000, l2000) = run_n(2000)
+  debug_assert(
+    r500 == r2000 && r500 <= 40 && l500 <= 40 && l2000 <= 40,
+    "two runs must stay O(viewport): 500=(\{r500},\{l500}) 2000=(\{r2000},\{l2000})",
+  )
+}
+
+///|
+test "bounded slots: follows=true 3 rows put(0) append 500 and 2000 stays bounded" {
+  let run_n = fn(n : Int) -> (Int, Int, Int) {
+    let sc = Scroll::list()
+    let keys = signals::signal([0, 1, 2])
+    let rows_built = signals::ref_new(0)
+    let live_rows = signals::ref_new(0)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).box(fn(list : View) {
+        list.height(400.0).scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(v : View, k : Int) { bs_make_row(v, k, rows_built, live_rows, 40.0) },
+          est=40.0,
+          at_once=false,
+          follows=fn() { true },
+          follows_top=fn() { false },
+          comes=fn(_) { true },
+          goes=fn(_) { true },
+          reorders=fn(_) { true },
+        )
+      })
+    })
+    for f in 0..<4 { tree.frame(300.0, 400.0, now=f.to_double() * 16.0) }
+    tree.event(48.0, fn() { sc.put(0.0) })
+    tree.frame(300.0, 400.0, now=48.0)
+    let next : Array[Int] = [0, 1, 2]
+    for i in 0..<n { next.push(1000 + i) }
+    let r0 = rows_built.v
+    let mut now = 56.0
+    tree.event(now, fn() { transition(fn() { keys.set(next) }) })
+    tree.frame(300.0, 400.0, now=now)
+    now = 64.0
+    tree.frame(300.0, 400.0, now=now)
+    let rf1 = rows_built.v - r0
+    let lf1 = live_rows.v
+    for _ in 0..<45 {
+      now = now + 16.0
+      tree.frame(300.0, 400.0, now=now)
+    }
+    let lf_end = live_rows.v
+    let y_last = bs_row_y(tree, 400.0, 1000 + n - 1)
+    let y_prev = bs_row_y(tree, 400.0, 1000 + n - 10)
+    let y_0 = bs_row_y(tree, 400.0, 0)
+    let drawn = sc.drawn(tree)
+    tree.dispose()
+    debug_assert(
+      (y_last == 360.0 && y_prev == 0.0) || (y_0 == 0.0 && drawn == 0.0),
+      "follows=true put(0) append \{n} settled: drawn=\{drawn} y_0=\{y_0} y_prev=\{y_prev} y_last=\{y_last}",
+    )
+    (rf1, lf1, lf_end)
+  }
+  let (r500, l500, e500) = run_n(500)
+  let (r2000, l2000, e2000) = run_n(2000)
+  let r_diff = if r500 > r2000 { r500 - r2000 } else { r2000 - r500 }
+  debug_assert(
+    r_diff <= 5 && r500 <= 80 && r2000 <= 80 && l500 <= 60 && l2000 <= 60 && e500 <= 40 && e2000 <= 40,
+    "follows=true put(0) must stay O(viewport): 500=(\{r500},\{l500},\{e500}) 2000=(\{r2000},\{l2000},\{e2000})",
+  )
+}
+
+///|
+test "bounded slots: viewport 100 to 400 jump keeps zero blank frames" {
+  let check_jump = fn(had : Int, jump_at : Double) {
+    let sc = Scroll::list()
+    let init : Array[Int] = []
+    for i in 0..<had { init.push(i) }
+    let keys = signals::signal(init)
+    let vh = signals::signal(100.0)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).box(fn(list : View) {
+        list.height(Live::By(fn() { Some(vh.get()) })).scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore },
+          est=40.0,
+        )
+      })
+    })
+    for i in 0..<4 { tree.frame(300.0, 800.0, now=i.to_double() * 16.0) }
+    let into = if had > 3 { 3 } else { had }
+    let next : Array[Int] = []
+    for i in 0..<into { next.push(i) }
+    for i in 0..<60 { next.push(1000 + i) }
+    for i in into..<had { next.push(i) }
+    let mut holes = 0
+    let mut worst = 0.0
+    let mut worst_t = 0.0
+    let mut t = 56.0
+    while t <= 640.0 {
+      if t == 56.0 || t == jump_at {
+        tree.event(t, fn() {
+          if t == 56.0 { transition(fn() { keys.set(next) }) }
+          if t == jump_at { vh.set(400.0) }
+        })
+      }
+      tree.frame(300.0, 800.0, now=t)
+      let high = vh.untracked()
+      let rows : Array[(Double, Int, Double)] = []
+      tree.each_drawn(fn(c, _, y, a) {
+        if c.words.starts_with("row-") && y > -40.0 && y < high {
+          let mut k = 0
+          for idx in 4..<c.words.length() { k = k * 10 + (c.words.code_unit_at(idx).to_int() - 48) }
+          rows.push((y, k, a))
+        }
+      })
+      collections::arr_sort_by(rows, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { a.1 - b.1 } })
+      let mut one = 0.0
+      let mut plain = 0.0
+      for i in 1..<rows.length() {
+        if rows[i - 1].1 == 1000 && rows[i].1 == 1001 {
+          one = rows[i].0 - rows[i - 1].0
+          plain = rows[i].2
+        }
+      }
+      if plain >= 0.33 && one > 0.0 {
+        let mut foot = 0.0
+        let mut hole = 0.0
+        for r in rows {
+          if r.2 < 0.1 { continue }
+          if r.0 - foot > hole { hole = r.0 - foot }
+          foot = r.0 + dmax(one, 40.0)
+        }
+        if high - foot > hole { hole = high - foot }
+        if hole > 41.0 {
+          holes = holes + 1
+          if hole > worst {
+            worst = hole
+            worst_t = t
+          }
+        }
+      }
+      t = t + 8.0
+    }
+    tree.dispose()
+    debug_assert(holes == 0, "100->400 had=\{had} jump=\{jump_at}: \{holes} blank frames, worst=\{worst} at \{worst_t}")
+  }
+  check_jump(0, 64.0)
+  check_jump(0, 120.0)
+  check_jump(40, 64.0)
+  check_jump(40, 120.0)
+}
+
+///|
+test "bounded slots: wheel 10 px and continuous wheel stay continuous after opening" {
+  let run_wheel = fn(n : Int, step : Double, steps : Int) -> (Double, Int, Int) {
+    let sc = Scroll::list()
+    let init : Array[Int] = []
+    for i in 0..<40 { init.push(i) }
+    let keys = signals::signal(init)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).box(fn(list : View) {
+        list.height(400.0).scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore },
+          est=40.0,
+        )
+      })
+    })
+    for i in 0..<3 { tree.frame(300.0, 400.0, now=i.to_double() * 16.0) }
+    let next : Array[Int] = [0, 1, 2]
+    for i in 0..<n { next.push(1000 + i) }
+    for i in 3..<40 { next.push(i) }
+    tree.event(56.0, fn() { transition(fn() { keys.set(next) }) })
+    let mut t = 56.0
+    let mut sent = 0
+    let mut empty = 0
+    while t <= 1200.0 {
+      if sent < steps && t >= 64.0 + sent.to_double() * 16.0 {
+        tree.wheel_at(150.0, 200.0, 0.0, step, 0, t - 4.0) |> ignore
+        sent = sent + 1
+      }
+      tree.frame(300.0, 400.0, now=t)
+      if bs_rows_in_view(tree, 400.0).0 == 0 { empty = empty + 1 }
+      t = t + 8.0
+    }
+    let rests = sc.drawn(tree)
+    let mut first_k = -1
+    let mut best_y = 1.0e9
+    tree.each_drawn(fn(c, _, y, a) {
+      if c.words.starts_with("row-") && a > 0.0 && y + 40.0 > 0.0 && y < 400.0 && y < best_y {
+        best_y = y
+        let mut k = 0
+        for idx in 4..<c.words.length() { k = k * 10 + (c.words.code_unit_at(idx).to_int() - 48) }
+        first_k = k
+      }
+    })
+    tree.dispose()
+    (rests, first_k, empty)
+  }
+  let (d25, f25, e25) = run_wheel(25, 10.0, 1)
+  let (d60, f60, e60) = run_wheel(60, 10.0, 1)
+  let (d500, f500, e500) = run_wheel(500, 10.0, 1)
+  let (dc60, fc60, ec60) = run_wheel(60, 20.0, 20)
+  let (dc500, fc500, ec500) = run_wheel(500, 40.0, 15)
+  debug_assert(
+    d25 == 10.0 && f25 == 0 && e25 == 0 &&
+    d60 == 10.0 && f60 == 0 && e60 == 0 &&
+    d500 == 10.0 && f500 == 0 && e500 == 0 &&
+    dc60 >= 400.0 && dc60 <= 420.0 && fc60 == 1007 && ec60 == 0 &&
+    dc500 >= 680.0 && dc500 <= 720.0 && fc500 == 1014 && ec500 == 0,
+    "wheel opening: 25=(\{d25},\{f25},\{e25}) 60=(\{d60},\{f60},\{e60}) 500=(\{d500},\{f500},\{e500}) c60=(\{dc60},\{fc60},\{ec60}) c500=(\{dc500},\{fc500},\{ec500})",
+  )
+}
+
+///|
+test "bounded slots: 20000-row tail with gap stays bounded and continuous" {
+  let sc = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let rows_built = signals::ref_new(0)
+  let live_rows = signals::ref_new(0)
+  let vh = 400.0
+  let gap = 12.0
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(row : View, k : Int) {
+          rows_built.v += 1
+          live_rows.v += 1
+          row.owns(fn() { live_rows.v -= 1 })
+          row.width(300.0).height(40.0).words("row-\{k}") |> ignore
+        },
+        est=40.0,
+        gap=gap,
+        at_once=false,
+        follows=fn() { false },
+        follows_top=fn() { false },
+        comes=fn(_) { true },
+        goes=fn(_) { true },
+        reorders=fn(_) { true },
+      )
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, vh, now=i.to_double() * 16.0) }
+  let n = 20000
+  let next : Array[Int] = [0]
+  for i in 0..<n { next.push(1000 + i) }
+  next.push(1)
+  next.push(2)
+  let r0 = rows_built.v
+  let mut now = 56.0
+  tree.event(now, fn() { transition(fn() { keys.set(next) }) })
+  tree.frame(300.0, vh, now=now)
+  now = 64.0
+  tree.frame(300.0, vh, now=now)
+  let rf1 = rows_built.v - r0
+  let lf1 = live_rows.v
+  let mut empty = 0
+  for _ in 0..<5 {
+    now = now + 16.0
+    tree.frame(300.0, vh, now=now)
+    if bs_rows_in_view(tree, vh).0 == 0 { empty = empty + 1 }
+  }
+  // Scroll mid-flight past the prefix span into the 20,000-row tail with gap > 0.
+  let target = (1 + 10000).to_double() * (40.0 + gap)
+  tree.event(now + 4.0, fn() { sc.put(target) })
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, vh, now=now)
+  }
+  let y_target = bs_row_y(tree, vh, 11000)
+  let drawn = sc.drawn(tree)
+  let lf_end = live_rows.v
+  tree.dispose()
+  debug_assert(
+    rf1 <= 40 && lf1 <= 40 && lf_end <= 40 && empty == 0 &&
+    (drawn - target).abs() < 0.5 && y_target >= 0.0 && y_target < 1.0,
+    "20k gap tail: rf1=\{rf1} lf1=\{lf1} lf_end=\{lf_end} empty=\{empty} drawn=\{drawn} target=\{target} y_target=\{y_target}",
+  )
+}

@@ -498,6 +498,9 @@ pub struct Tree {
   leave_holders : Array[NodeId]
   priv swaps : Array[Swap]
   priv come_groups : collections::OrderedMap[Int, (flex::ComeGroup, Array[View])]
+  priv come_group_tails : collections::OrderedMap[Int, ((Double, Array[(Double, Double, Double, Double)]) -> Unit, (Double, Double, flex::ComeGroup, Array[View]) -> Unit)]
+  priv come_seed_said : collections::OrderedMap[Int, (Double, Double)]
+  priv come_lead_said : collections::OrderedMap[Int, (Int, Double, Double, Double)]
   priv list_inner : collections::OrderedMap[Int, (Bool, Array[View])]
   priv pick_waits : collections::OrderedMap[Int, Double]
   priv come_ways_said : collections::OrderedMap[Int, (Double, (Double) -> Double)]
@@ -1397,6 +1400,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     leave_holders: [],
     swaps: [],
     come_groups: collections::ordered_map_new(),
+    come_group_tails: collections::ordered_map_new(),
+    come_seed_said: collections::ordered_map_new(),
+    come_lead_said: collections::ordered_map_new(),
     list_inner: collections::ordered_map_new(),
     pick_waits: collections::ordered_map_new(),
     come_ways_said: collections::ordered_map_new(),
@@ -3337,6 +3343,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
   // removed with its node as a rule and kept there by the table's own remove, and some never removed)
   self.come_groups.clear()
+  self.come_group_tails.clear()
+  self.come_seed_said.clear()
+  self.come_lead_said.clear()
   self.list_inner.clear()
   self.come_ways_said.clear()
   self.come_ways_lead.clear()
@@ -17612,6 +17621,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   // Only one said in this same change is not known yet: from where it was laid out last, at rest, as no frame can come
   // between them. Nothing is laid out or measured here, in the middle of a change: that leaves stale measures or
   // half-run bindings)
+  let led = signals::ref_new(false)
   match st.come_curtain() {
     Some((run, idx)) if run.at == at => {
       come.come_fill = true
@@ -17635,13 +17645,20 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     _ => {
       st.set_come_curtain(Option::None)
       let anew = anew && n.coming() && come.come_at == at
-      let (from, speed) = match (n.coming(), flex::come_state(st, at)) {
-        (true, Some((tall, speed))) if !anew => (tall, speed)
-        _ => (from, 0.0)
+      let (from, speed, seeded) = match collections::ordered_map_get_mapkey(tree.come_seed_said, v.at) {
+        Some((h0, v0)) => {
+          tree.come_seed_said.remove(v.at)
+          (h0, v0, true)
+        }
+        Option::None =>
+        match (n.coming(), flex::come_state(st, at)) {
+          (true, Some((tall, speed))) if !anew => (tall, speed, false)
+          _ => (from, 0.0, false)
+        }
       }
       // (from nothing or to nothing, or turned back on such a way: what a box taking no room holding nothing opens or
       // closes its padding by (flex's come_fill, Style's gone_empty); not one in another's place, from as tall as that was)
-      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming() && come.come_fill && !anew) || fill
+      come.come_fill = seeded || to <= 0.0 || from <= 0.0 || (n.coming() && come.come_fill && !anew) || fill
       // (a structure's way a Move, whatever a height change declared said before; a height change declared its own; a list
       // key's its page said, which leads its group's: View::scrolls_window `comes_way` / `goes_way`)
       let spec = match (spec, collections::ordered_map_get_mapkey(tree.come_ways_said, v.at)) {
@@ -17685,6 +17702,27 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
         0.0 / 0.0
       }
       come.come_plan = come.come_goal
+      // (on the way of the row leading its run, from where that set out, as one made with it)
+      match collections::ordered_map_get_mapkey(tree.come_lead_said, v.at) {
+        Some((li, expected_at, from0, v0)) => {
+          tree.come_lead_said.remove(v.at)
+          let ln = tree.nodes[li]
+          let ls = ln.flex.style
+          if ln.is_live() && ln.coming() && ls.come_to() >= 1.0 && ls.come_at() == expected_at && ls.come_ends() == ls.come_ends() {
+            let l = ls.come_style()
+            let zero = l.come_from == 0.0 && l.come_v == 0.0
+            come.come_spec = l.come_spec
+            come.come_from = if zero { 0.0 } else { from0 }
+            come.come_v = if zero { 0.0 } else { v0 }
+            come.come_at = l.come_at
+            come.come_now = l.come_now
+            come.come_ends = l.come_ends
+            come.come_group = l.come_group
+            led.v = true
+          }
+        }
+        Option::None => ()
+      }
     }
   }
   // invalidate comes_end_flow / come_set_out_in caches on come_at / come_ends update
@@ -17704,7 +17742,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     tree.structure_row_sync_one(v.at)
   }
   // (one way with what else comes or goes in its column at this moment and what is on its way there now)
-  tree.come_group_join(v, st, at)
+  if !led.v { tree.come_group_join(v, st, at) }
   if uncut {
     n.motion_mut().come_uncut = true
   }
@@ -18273,8 +18311,15 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     }
     g.spec = best_spec
   }
+  let tail_hook = if live.length() + under_way.length() >= 1 {
+    collections::ordered_map_get_mapkey(self.come_group_tails, col)
+  } else {
+    Option::None
+  }
+  if tail_hook is Some((collect, _)) { collect(at, g.tails) }
   // (one alone goes its own way, as it always did)
-  if live.length() + under_way.length() < 2 {
+  if live.length() + under_way.length() + g.tails.length() < 2 {
+    g.tails.clear()
     return
   }
   // (one still on a way its page said, as this sets out (a list key's `comes_way`): what is left of that way, read
@@ -18367,6 +18412,13 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   // invalidate comes_end_flow / come_set_out_in caches after come_group_settle
   self.comes_invalidate()
   guard g.set else { return }
+  if !g.tails.is_empty() && tail_hook is Some((_, on_settled)) {
+    let ends = match g.spec {
+      Some((ms, _)) if ms > 0.0 => g.at + ms
+      _ => g.at + (if g.v < 0.0 { g.t1 + g.dur } else { g.dur })
+    }
+    on_settled(at, ends, g, live)
+  }
   for w in live {
     guard w.live() is Some(m) else { continue }
     let st = m.flex.style

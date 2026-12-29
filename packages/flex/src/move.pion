@@ -521,6 +521,9 @@ pub fn come_way_by(from : Double, v : Double, goal : Double, plan : Double, t : 
 pub struct ComeGroup {
   pub at : Double
   pub members : Array[Style]
+  // Virtual offscreen entering tails `(from_total, v_total, goal_total, count)` participating in
+  // group velocity/distance without materializing individual Style nodes.
+  pub tails : Array[(Double, Double, Double, Double)]
   pub mut set : Bool
   pub mut v : Double
   pub mut d : Double
@@ -535,7 +538,7 @@ pub struct ComeGroup {
 ///|
 /// A group said at moment `at`, none in it yet.
 pub fn ComeGroup::new(at : Double) -> ComeGroup {
-  ComeGroup::{ at: at, members: [], set: false, v: 0.0, d: 0.0, s: 0.0, t1: 0.0, a: 0.0, w: 0.0, dur: 0.0, spec: Option::None }
+  ComeGroup::{ at: at, members: [], tails: [], set: false, v: 0.0, d: 0.0, s: 0.0, t1: 0.0, a: 0.0, w: 0.0, dur: 0.0, spec: Option::None }
 }
 
 ///|
@@ -782,7 +785,7 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
       Option::None => plain.push(m)
     }
   }
-  if plain.length() + curtains.length() < 2 {
+  if plain.length() + curtains.length() + g.tails.length() < 2 {
     for m in g.members {
       if m.come_style().come_group is Some(_) {
         m.come_mut().come_group = Option::None
@@ -808,6 +811,10 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
     let d = run.goal_total - run.from_total
     v = v + (if d >= 0.0 { run.v_total } else { -run.v_total })
   }
+  for t in g.tails {
+    let d = t.2 - t.0
+    v = v + (if d >= 0.0 { t.1 } else { -t.1 })
+  }
   g.v = v
   // (its way said: that long on that curve, from where each is, whatever its speed)
   match g.spec {
@@ -820,6 +827,9 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
       }
       for run in curtains {
         g.d = g.d + (run.goal_total - run.from_total).abs()
+      }
+      for t in g.tails {
+        g.d = g.d + (t.2 - t.0).abs()
       }
       for run in curtains {
         run.group = Some(g)
@@ -862,6 +872,12 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
       let start = if v < 0.0 { run.from_total + run.v_total * s / v } else { run.from_total }
       let d = (run.goal_total - start).abs()
       far = fmax(far, d)
+      dd = dd + d
+    }
+    for t in g.tails {
+      let start = if v < 0.0 { t.0 + t.1 * s / v } else { t.0 }
+      let d = (t.2 - start).abs()
+      far = fmax(far, if t.3 > 0.0 { d / t.3 } else { d })
       dd = dd + d
     }
     (far, dd)
@@ -911,7 +927,7 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
 
 ///|
 /// Where a scalar member `(from, v, goal)` of group `g` is `t` ms on from the group's moment, and how fast (points a ms).
-fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double, t : Double) -> (Double, Double) {
+pub fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double, t : Double) -> (Double, Double) {
   match g.spec {
     Some((ms, curve)) if ms > 0.0 => {
       if t >= ms {

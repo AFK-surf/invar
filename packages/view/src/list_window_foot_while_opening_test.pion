@@ -1,0 +1,91 @@
+import "signals"
+
+// A list that follows its foot stands at its foot, and a batch is put in just above its last rows (a chat with a
+// "typing" row under the messages). Nobody scrolls. The rows under the batch must not move while it opens.
+fn fwo_worst(vh : Double, after : Int, n : Int) -> (Double, Double) {
+  let had = 40
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore }, est=40.0, follows=fn() { true })
+    })
+  })
+  for f in 0..<4 { tree.frame(300.0, vh, now=f.to_double() * 16.0) }
+  let next : Array[Int] = []
+  for i in 0..<(had - after) { next.push(i) }
+  for i in 0..<n { next.push(1000 + i) }
+  for i in (had - after)..<had { next.push(i) }
+  tree.event(80.0, fn() { transition(fn() { keys.set(next) }) })
+  let mut off = 0.0
+  let mut at = -1.0
+  for f in 0..<50 {
+    let t = 80.0 + f.to_double() * 8.0
+    tree.frame(300.0, vh, now=t)
+    let mut y = -9999.0
+    tree.each_drawn(fn(c, _, top, a) { if c.words == "row-\{had - 1}" && a > 0.0 { y = top } })
+    let d = (y - (vh - 40.0)).abs()
+    if d > off { off = d; at = t - 80.0 }
+  }
+  tree.dispose()
+  (off, at)
+}
+
+test "foot while opening: 30 rows open above the last row of a following list and the last row stays where it is" {
+  let (off, at) = fwo_worst(400.0, 1, 30)
+  assert(off <= 1.0, "the last row was \{off.round()} px away from the foot \{at} ms in")
+}
+
+test "foot while opening: 200 rows open above the last row of a following list and the last row stays where it is" {
+  let (off, at) = fwo_worst(400.0, 1, 200)
+  assert(off <= 1.0, "the last row was \{off.round()} px away from the foot \{at} ms in")
+}
+
+test "foot while opening: 80 rows open above the last four of a following list in a tall view and they stay where they are" {
+  let (off, at) = fwo_worst(800.0, 4, 80)
+  assert(off <= 1.0, "the last row was \{off.round()} px away from the foot \{at} ms in")
+}
+
+// The same with a plain append: rows come in at the very end, as in a chat. How far the first of the old rows that show
+// goes back down after it went up: opening only pushes them up.
+fn fwo_back(vh : Double, had : Int, n : Int) -> (Double, Double) {
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) { row.width(300.0).height(40.0).words("row-\{k}") |> ignore }, est=40.0, follows=fn() { true })
+    })
+  })
+  for f in 0..<4 { tree.frame(300.0, vh, now=f.to_double() * 16.0) }
+  let next = init.copy()
+  for i in 0..<n { next.push(1000 + i) }
+  tree.event(80.0, fn() { transition(fn() { keys.set(next) }) })
+  let was : Array[(String, Double)] = []
+  let mut back = 0.0
+  let mut at = -1.0
+  for f in 0..<50 {
+    let t = 80.0 + f.to_double() * 8.0
+    tree.frame(300.0, vh, now=t)
+    let here : Array[(String, Double)] = []
+    tree.each_drawn(fn(c, _, top, a) { if c.words.starts_with("row-") && a > 0.0 && top > -vh && top < 2.0 * vh { here.push((c.words, top)) } })
+    for h in here { for w in was { if h.0 == w.0 && h.1 - w.1 > back { back = h.1 - w.1; at = t - 80.0 } } }
+    was.clear()
+    for h in here { was.push(h) }
+  }
+  tree.dispose()
+  (back, at)
+}
+
+test "foot while opening: a plain append of 60 rows to a following list only pushes what shows up, never back down" {
+  let (back, at) = fwo_back(400.0, 40, 60)
+  assert(back <= 1.0, "a row came back down by \{back.round()} px in one frame, \{at} ms in")
+}
+
+test "foot while opening: a plain append of 200 rows to a following list only pushes what shows up, never back down" {
+  let (back, at) = fwo_back(400.0, 40, 200)
+  assert(back <= 1.0, "a row came back down by \{back.round()} px in one frame, \{at} ms in")
+}

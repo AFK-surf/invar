@@ -608,6 +608,43 @@ fn Column::first_past[K](self : Column[K], y : Double) -> Int {
   collections::int_max(0, collections::int_min(lo - self.head, n))
 }
 
+struct OpenTailSpan {
+  mut sa : Int
+  mut sb : Int
+  mut batch_lo : Int
+  mut batch_hi : Int
+  mut at : Double
+  mut ends : Double
+  mut lead_key : Int
+  mut lead : Option[(View, Int)]
+  mut from_row : Double
+  mut v_row : Double
+  mut goal_row : Double
+  mut active_group : Option[flex::ComeGroup]
+}
+
+fn OpenTailSpan::new(sa : Int, sb : Int, at : Double, goal : Double, lead_key : Int) -> OpenTailSpan {
+  OpenTailSpan::{ sa: sa, sb: sb, batch_lo: sa, batch_hi: sb, at: at, ends: at + flex::move_most_ms, lead_key: lead_key, lead: Option::None, from_row: 0.0, v_row: 0.0, goal_row: goal, active_group: Option::None }
+}
+
+fn OpenTailSpan::with_range(self : OpenTailSpan, sa : Int, sb : Int, batch_lo : Int, batch_hi : Int) -> OpenTailSpan {
+  OpenTailSpan::{ sa: sa, sb: sb, batch_lo: batch_lo, batch_hi: batch_hi, at: self.at, ends: self.ends, lead_key: self.lead_key, lead: self.lead, from_row: self.from_row, v_row: self.v_row, goal_row: self.goal_row, active_group: self.active_group }
+}
+
+fn retain_in_place[T](arr : Array[T], keep : (T) -> Bool) -> Bool {
+  if arr.is_empty() { return false }
+  let mut kept = 0
+  for read, x in arr {
+    if keep(x) {
+      if read != kept { arr[kept] = x }
+      kept = kept + 1
+    }
+  }
+  let dropped = kept != arr.length()
+  if dropped { arr.truncate(kept) }
+  dropped
+}
+
 ///|
 /// A page's list's blocks where they are at a moment while some of them make their way in or out (View::scrolls_window):
 /// the column as it is counted (Column: how it all ends), each top less what the ways over it have still to open (more,
@@ -2281,6 +2318,38 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // keyed by `(prev_survivor, next_survivor)` for mid-flight reversal, and forward hook to rebind surviving leaving slots)
   let curtain_for_key : collections::OrderedMap[Int, (flex::CurtainRun, Int)] = collections::ordered_map_new()
   let curtain_tail_spans : Array[(Int, Int, flex::CurtainRun)] = []
+  let open_tail_spans : Array[OpenTailSpan] = []
+  let open_tails_dirty = signals::ref_new(false)
+  let slot_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let unfolded_seed : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
+  let unfolded_lead : collections::OrderedMap[Int, (Int, Double, Double, Double)] = collections::ordered_map_new()
+  let seeds_pending = signals::ref_new(false)
+  let seeded_ver : signals::Signal[Int] = signals::signal_by(0, same=view_eq_same)
+  let clear_seeds = fn() {
+    seeds_pending.v = false
+    unfolded_seed.clear()
+    unfolded_lead.clear()
+  }
+  let seeds_said = fn() {
+    if seeds_pending.v { return }
+    seeds_pending.v = true
+    signals::after_flush(fn() {
+      if !self.alive() { return clear_seeds() }
+      self.tree.once_laid_out(fn() {
+        clear_seeds()
+        if self.alive() { seeded_ver.set(seeded_ver.untracked() + 1, loc="view/src/list_window.pion:seeded_ver") }
+      })
+    })
+  }
+  let tail_margin_ver : signals::Signal[Int] = signals::signal_by(0, same=view_eq_same)
+  let tail_margin_bound : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let sync_tail_margins_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let sync_open_tails_ref : signals::Ref[(Bool, Double) -> Bool] = signals::ref_new(fn(_, _) { false })
+  let put_seen = signals::ref_new(s.put_rev.untracked())
+  let anchor : signals::Ref[Option[(Int, Double)]] = signals::ref_new(Option::None)
+  let anchor_else : Array[(Int, Double)] = []
+  let anchor_start : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  let ways_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let opt_key = fn(o : Option[Int]) -> String {
     match o {
       Some(x) => "S" + x.to_string()
@@ -2600,53 +2669,89 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // O(1) fast path when keys did not change at or before `old_sb`; on live key deletions/reorders,
       // shrink around removed endpoints and split across foreign keys (e.g. a group header) so no
       // non-member key is swallowed and surviving tail rows never flash into view early.
-      if !curtain_tail_spans.is_empty() {
+      if !curtain_tail_spans.is_empty() || !open_tail_spans.is_empty() {
         let now_tail = self.tree.logic_said()
-        let remapped : Array[(Int, Int, flex::CurtainRun)] = []
-        for sp in curtain_tail_spans {
-          let (old_sa, old_sb, run) = sp
-          if run.ends <= now_tail {
-            continue
+        let remap_tail = fn(sa : Int, sb : Int, ends : Double, on_keep : (Int, Int, Int) -> Unit, on_run : (Array[Int], Int, Int) -> Unit) -> Bool {
+          if ends <= now_tail { return true }
+          if prepend && sa >= p && sa <= sb && sb < was.length() {
+            on_keep(sa + column.shift, sb + column.shift, column.shift)
+            return true
           }
-          if prepend && old_sa >= p && old_sa <= old_sb && old_sb < was.length() {
-            // Only new keys can enter the curtain, so no old member conflicts.
-            remapped.push((old_sa + column.shift, old_sb + column.shift, run))
-          } else if !keys_diff || old_sb < p {
-            if old_sa <= old_sb && old_sb < ks.length() {
-              remapped.push((old_sa, old_sb, run))
+          if !keys_diff || sb < p {
+            if sa <= sb && sb < ks.length() {
+              on_keep(sa, sb, 0)
+              return false
             }
-          } else {
-            let surviving : Array[Int] = []
-            let hi_old = collections::int_min(old_sb, was.length() - 1)
-            for idx in old_sa..=hi_old {
-              let k = was[idx]
-              if !(came_curtain is Some(entries) && collections::ordered_map_contains_mapkey(entries, k)) {
-                match laid_at.get(k) {
-                  Some(ni) => surviving.push(ni)
-                  Option::None => ()
+            return true
+          }
+          let surviving : Array[Int] = []
+          for idx in sa..=collections::int_min(sb, was.length() - 1) {
+            let k = was[idx]
+            if !(came_curtain is Some(entries) && collections::ordered_map_contains_mapkey(entries, k)) &&
+            laid_at.get(k) is Some(ni) {
+              surviving.push(ni)
+            }
+          }
+          if !surviving.is_empty() {
+            surviving.sort()
+            let mut run_lo = surviving[0]
+            let mut run_hi = surviving[0]
+            for si in 1..=surviving.length() {
+              if si < surviving.length() && surviving[si] == run_hi + 1 {
+                run_hi = surviving[si]
+              } else {
+                on_run(surviving, run_lo, run_hi)
+                if si < surviving.length() {
+                  run_lo = surviving[si]
+                  run_hi = surviving[si]
                 }
               }
             }
-            if !surviving.is_empty() {
-              surviving.sort()
-              let mut run_lo = surviving[0]
-              let mut run_hi = surviving[0]
-              for si in 1..<surviving.length() {
-                let ni = surviving[si]
-                if ni == run_hi + 1 {
-                  run_hi = ni
-                } else {
-                  remapped.push((run_lo, run_hi, run))
-                  run_lo = ni
-                  run_hi = ni
-                }
-              }
-              remapped.push((run_lo, run_hi, run))
-            }
           }
+          true
         }
-        curtain_tail_spans.clear()
-        curtain_tail_spans.extend(remapped)
+        if !curtain_tail_spans.is_empty() {
+          let remapped : Array[(Int, Int, flex::CurtainRun)] = []
+          for sp in curtain_tail_spans {
+            let _ = remap_tail(sp.0, sp.1, sp.2.ends, fn(a, b, _) { remapped.push((a, b, sp.2)) }, fn(_, a, b) { remapped.push((a, b, sp.2)) })
+          }
+          curtain_tail_spans.clear()
+          curtain_tail_spans.extend(remapped)
+        }
+        if !open_tail_spans.is_empty() {
+          let remapped : Array[OpenTailSpan] = []
+          for sp in open_tail_spans {
+            let mut blo = -1
+            let mut bhi = -1
+            if remap_tail(sp.sa, sp.sb, sp.ends, fn(a, b, sh) {
+              sp.sa = a
+              sp.sb = b
+              sp.batch_lo = if sh != 0 && sp.batch_lo >= p { sp.batch_lo + sh } else { sp.batch_lo }
+              sp.batch_hi = if sh != 0 && sp.batch_hi >= p { sp.batch_hi + sh } else if sh == 0 { collections::int_min(sp.batch_hi, ks.length() - 1) } else { sp.batch_hi }
+              remapped.push(sp)
+            }, fn(s, a, b) {
+              if blo < 0 {
+                blo = s[0]
+                bhi = s[s.length() - 1]
+                let mut idx = collections::int_max(0, collections::int_min(sp.batch_lo, was.length()))
+                let scan_hi = collections::int_min(sp.batch_hi + 1, was.length())
+                while idx < scan_hi {
+                  if idx == sp.sa { idx = sp.sb + 1 }
+                  if idx < scan_hi && laid_at.get(was[idx]) is Some(ni) {
+                    blo = collections::int_min(blo, ni)
+                    bhi = collections::int_max(bhi, ni)
+                  }
+                  idx = idx + 1
+                }
+              }
+              remapped.push(sp.with_range(a, b, blo, bhi))
+            }) {
+              open_tails_dirty.v = true
+            }
+          }
+          open_tail_spans.clear()
+          open_tail_spans.extend(remapped)
+        }
       }
       // (those that stay and moved among them, the fewest (the rest kept in their order), however the change is shown:
       // what is read is held by those in sight that kept their order, not by one gone far off. Looked for only where a
@@ -2840,18 +2945,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             active_curtains.remove(ds)
           }
         }
-        if !curtain_tail_spans.is_empty() {
-          let mut kept = 0
-          for read, sp in curtain_tail_spans {
-            if sp.2.ends > now {
-              if read != kept { curtain_tail_spans[kept] = sp }
-              kept = kept + 1
-            }
-          }
-          if kept != curtain_tail_spans.length() {
-            curtain_tail_spans.truncate(kept)
-          }
-        }
+        let _ = retain_in_place(curtain_tail_spans, fn(sp) { sp.2.ends > now })
         let vis_top = signals::untracked(fn() { s.drawn(self.tree) })
         let win_lo = vis_top - cur_est
         let win_hi = vis_top + vh_now + cur_est
@@ -2972,17 +3066,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flex::CurtainRun::new(wholes, 0.0, 0.0, tot, now, grid=g)
                   }
                 }
-                if replaced_run is Some(old_r) && !curtain_tail_spans.is_empty() {
-                  let mut kept = 0
-                  for read, sp in curtain_tail_spans {
-                    if !physical_equal(sp.2, old_r) {
-                      if read != kept { curtain_tail_spans[kept] = sp }
-                      kept = kept + 1
-                    }
-                  }
-                  if kept != curtain_tail_spans.length() {
-                    curtain_tail_spans.truncate(kept)
-                  }
+                if replaced_run is Some(old_r) {
+                  let _ = retain_in_place(curtain_tail_spans, fn(sp) { !physical_equal(sp.2, old_r) })
                 }
                 active_curtains.set(seg_key(seg_id), (run, vis_seg))
                 for j, k in vis_seg {
@@ -3065,17 +3150,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flex::CurtainRun::new(wholes, tot, 0.0, 0.0, now, grid=g)
                   }
                 }
-                if replaced_run is Some(old_r) && !curtain_tail_spans.is_empty() {
-                  let mut kept = 0
-                  for read, sp in curtain_tail_spans {
-                    if !physical_equal(sp.2, old_r) {
-                      if read != kept { curtain_tail_spans[kept] = sp }
-                      kept = kept + 1
-                    }
-                  }
-                  if kept != curtain_tail_spans.length() {
-                    curtain_tail_spans.truncate(kept)
-                  }
+                if replaced_run is Some(old_r) {
+                  let _ = retain_in_place(curtain_tail_spans, fn(sp) { !physical_equal(sp.2, old_r) })
                 }
                 active_curtains.set(seg_key(seg_id), (run, vis_seg))
                 for idx, k in vis_seg {
@@ -3207,8 +3283,51 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           _ => ()
         }
       }
+      // Stage non-curtain entering runs after `one_move` reads `came_by_data`; `sync_open_tails(true, 0.0)` carves the viewport back out.
+      // (not at its foot, nor sent to its end in this very change: from there only what shows at the end is made, however much came)
+      let last = ks.length() - 1
+      let put_at_end = last >= 0 && put_seen.v != s.put_rev.untracked() && signals::untracked(fn() { s.rest_now() }) is Option::None && s.x.untracked() >= column.top(last) + column.h(last) - vh_now
+      let to_end = put_at_end || signals::untracked(fn() { s.at_foot() }) || placed.waiting() is Some(.ToEnd)
+      if !to_end && curtain_ok && vh_now > 0.0 && came_by_data.length > 0 && ks.length() > 0 {
+        let now_open = self.tree.change_now()
+        let mut anchor_idx = -1
+        if anchor_start.v is Option::None && anchor.v is Some((ak, _)) {
+          if laid_at.get(ak) is Some(ai) && ai < ks.length() {
+            anchor_idx = ai
+          } else {
+            for o in anchor_else {
+              if laid_at.get(o.0) is Some(oi) && oi < ks.length() {
+                anchor_idx = oi
+                break
+              }
+            }
+          }
+        }
+        let is_ent = fn(idx : Int) {
+          came_by_data.has(ks[idx]) &&
+          !(came_curtain is Some(entries) && collections::ordered_map_contains_mapkey(entries, ks[idx]))
+        }
+        let mut i = 0
+        while i < ks.length() {
+          if is_ent(i) {
+            let mut b = i + 1
+            while b < ks.length() && is_ent(b) { b = b + 1 }
+            let run_lo = if anchor_idx >= 0 && i <= anchor_idx { anchor_idx + 1 } else { i }
+            if run_lo < b && (b - run_lo > 1 || column.h(run_lo) > vh_now) {
+              for ti in run_lo..<b { came_by_data.remove(ks[ti]) }
+              open_tail_spans.push(OpenTailSpan::new(run_lo, b - 1, now_open, cur_est, -1))
+            }
+            i = b
+          } else {
+            i = i + 1
+          }
+        }
+      }
     }
     laid_est.v = cur_est
+    if !open_tail_spans.is_empty() {
+      let _ = (sync_open_tails_ref.v)(true, 0.0)
+    }
     if eo is Some(e) {
       e.stale = false
     }
@@ -3250,7 +3369,125 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         end = sp.2.ends
       }
     }
+    for sp in open_tail_spans {
+      if !(sp.at > by) && sp.ends > end {
+        end = sp.ends
+      }
+    }
     end
+  }
+  let open_tail_batch_avg = fn(all : Column[Int], sp : OpenTailSpan) -> (Double, Double, Double) {
+    let n = all.length()
+    let extra_gap = if all.gap > 0.0 && (sp.sa == 0 || all.has_gap_before(sp.sa)) && sp.sb + 1 < n && all.has_gap_before(sp.sb + 1) { all.gap } else { 0.0 }
+    let full_tot = all.top_summed(sp.sb) + all.h(sp.sb) - all.top_summed(sp.sa) + extra_gap
+    let mut known_sum = 0.0
+    let mut known_cnt = 0
+    let sample = fn(lo : Int, hi : Int) {
+      if lo > hi { return }
+      for j in lo..=hi {
+        if all.known(j) {
+          known_sum = known_sum + all.h(j)
+          known_cnt = known_cnt + 1
+        }
+      }
+    }
+    sample(collections::int_max(0, collections::int_max(sp.batch_lo, sp.sa - 64)), sp.sa - 1)
+    sample(sp.sb + 1, collections::int_min(n - 1, collections::int_min(sp.batch_hi, sp.sb + 64)))
+    if known_cnt == 0 && laid_at.get(sp.lead_key) is Some(li) && li < n && all.known(li) {
+      known_sum = all.h(li)
+      known_cnt = 1
+    }
+    let gap_tot = if all.gap > 0.0 {
+      all.gap * (all.gaps_before(sp.sb) - all.gaps_before(sp.sa) + (if extra_gap > 0.0 { 1 } else { 0 })).to_double()
+    } else {
+      0.0
+    }
+    let cnt = (sp.sb - sp.sa + 1).to_double()
+    if known_cnt > 0 {
+      let avg_h = known_sum / known_cnt.to_double()
+      (avg_h, full_tot, cnt * avg_h + gap_tot)
+    } else {
+      ((full_tot - gap_tot) / cnt, full_tot, full_tot)
+    }
+  }
+  let open_tail_find_lead = fn(all : Column[Int], sp : OpenTailSpan) -> Option[(Node, Int)] {
+    let n = all.length()
+    let check_lead = fn(v : View, k : Int) -> Option[(Node, Int)] {
+      guard v.live() is Some(m) && m.flex.style.come_to() >= 1.0 && m.flex.style.come_at() == sp.at else { return Option::None }
+      guard laid_at.get(k) is Some(li) && li < n else { return Option::None }
+      sp.lead = Some((v, k))
+      Some((m, li))
+    }
+    if sp.lead is Some((lv, lk)) && check_lead(lv, lk) is Some(r) { return Some(r) }
+    if collections::ordered_map_get_mapkey(slot_views, sp.lead_key) is Some(sv) && check_lead(sv, sp.lead_key) is Some(r) { return Some(r) }
+    for w in ways {
+      if check_lead(w.0, w.1) is Some(r) { return Some(r) }
+    }
+    Option::None
+  }
+  // Returns `(open_h, left_h, h_row, v_row, avg_h)`.
+  let open_tail_eval = fn(all : Column[Int], sp : OpenTailSpan, at_t : Double, laying : Bool, want_state : Bool) -> (Double, Double, Double, Double, Double) {
+    guard sp.sa <= sp.sb && sp.sb < all.length() else { return (0.0, 0.0, 0.0, 0.0, 0.0) }
+    let (avg_h, full_tot, anim_tot) = open_tail_batch_avg(all, sp)
+    if at_t <= sp.at { return (0.0, full_tot, sp.from_row, sp.v_row, avg_h) }
+    if sp.active_group is Some(g) && g.at == sp.at {
+      let (h_row, v_row) = flex::come_group_way_scalar(g, sp.from_row, sp.v_row, sp.goal_row, at_t - g.at)
+      let frac = if sp.goal_row > 0.0 { dclamp(h_row / sp.goal_row, 0.0, 1.0) } else { 1.0 }
+      let open_h = rows_slot_on(dclamp(anim_tot * frac, 0.0, anim_tot), all.grid)
+      return (open_h, full_tot - open_h, h_row, v_row, avg_h)
+    }
+    match open_tail_find_lead(all, sp) {
+      Some((m, li)) => {
+        let st = m.flex.style
+        sp.ends = way_ends(m)
+        let eval_t = if laying && st.come_now() == st.come_now() { st.come_now() } else { at_t }
+        let lh = all.h(li)
+        let frac = if lh > 0.0 { dclamp(flex::come_tall_at(st, lh, eval_t) / lh, 0.0, 1.0) } else { 1.0 }
+        let open_h = rows_way_on(st, anim_tot * frac, anim_tot, eval_t, all.grid)
+        let (h_row, v_row) = if !want_state {
+          (0.0, 0.0)
+        } else if flex::come_state(st, eval_t) is Some((hl, vl)) {
+          if lh > 0.0 && avg_h > 0.0 { (hl * avg_h / lh, vl * avg_h / lh) } else { (hl, vl) }
+        } else if st.come_ends() == st.come_ends() {
+          (avg_h, 0.0)
+        } else {
+          (sp.from_row, sp.v_row)
+        }
+        (open_h, full_tot - open_h, h_row, v_row, avg_h)
+      }
+      Option::None => {
+        if at_t >= sp.ends { return (full_tot, 0.0, avg_h, 0.0, avg_h) }
+        let dt = at_t - sp.at
+        let (h_row, v_row) = flex::come_way_by(sp.from_row, sp.v_row, avg_h, avg_h, dt)
+        let ref_h = if avg_h > 0.0 { avg_h } else { laid_est.v }
+        let raw = if avg_h > 0.0 {
+          h_row / avg_h * anim_tot
+        } else if ref_h > 0.0 {
+          flex::come_way_by(sp.from_row, sp.v_row, ref_h, ref_h, dt).0 / ref_h * anim_tot
+        } else {
+          flex::come_way_by(0.0, 0.0, anim_tot, anim_tot, dt).0
+        }
+        let open_h = rows_slot_on(dclamp(raw, 0.0, anim_tot), all.grid)
+        (open_h, full_tot - open_h, h_row, v_row, avg_h)
+      }
+    }
+  }
+  let open_tail_drawn_sum = fn(v : View, all : Column[Int], pred : (OpenTailSpan) -> Bool, want_left : Bool) -> Double {
+    let mut max_end = -1.0
+    for sp in open_tail_spans {
+      if pred(sp) && sp.ends > max_end { max_end = sp.ends }
+    }
+    if max_end < 0.0 { return 0.0 }
+    let t_raw = v.drawn_while(fn(now) { now < max_end })
+    let at_t = if t_raw == Double::from_bits(0x7ff0000000000000L) { max_end } else { t_raw }
+    let mut sum = 0.0
+    for sp in open_tail_spans {
+      if pred(sp) {
+        let ev = open_tail_eval(all, sp, at_t, false, false)
+        sum = sum + (if want_left { ev.1 } else { ev.0 })
+      }
+    }
+    sum
   }
   // (the blocks of keys said to come whole (`comes_whole`) on their way at its foot, by their nodes: drawn as at rest,
   // not cut to their room, over the rest of the list (Tree::raise_in_list, the paint's), every one on its way, in the
@@ -3284,7 +3521,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let pc_out : signals::Ref[Places[Int]] = signals::ref_new(plain)
   let pc_ways : Array[WayRead] = []
   let places = fn(all : Column[Int]) -> Places[Int] {
-    if ways.is_empty() && curtain_tail_spans.is_empty() {
+    if ways.is_empty() && curtain_tail_spans.is_empty() && open_tail_spans.is_empty() {
       pc_valid.v = false
       return counted(all)
     }
@@ -3292,6 +3529,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let t = self.tree.logic_said()
     if pc_valid.v &&
     curtain_tail_spans.is_empty() &&
+    open_tail_spans.is_empty() &&
+    unfolded_seed.is_empty() &&
     physical_equal(all, pc_col.v) &&
     all.told == pc_told.v &&
     all.refills == pc_refills.v &&
@@ -3313,10 +3552,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         kept = kept + 1
       }
     }
-    if kept != ways.length() {
-      ways.truncate(kept)
-    }
-    if ways.is_empty() && curtain_tail_spans.is_empty() {
+    if kept != ways.length() { ways.truncate(kept) }
+    if ways.is_empty() && curtain_tail_spans.is_empty() && open_tail_spans.is_empty() {
       return counted(all)
     }
     let n = all.length()
@@ -3384,6 +3621,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         froms.push(i)
         lefts.push(-(go_h + go_gap))
+      }
+    }
+    if !unfolded_seed.is_empty() {
+      for si in 0..<unfolded_seed.slot_len() {
+        guard unfolded_seed.slot_live(si) && laid_at.get(unfolded_seed.slot_key(si)) is Some(i) && i < n else { continue }
+        let h = all.h(i)
+        let now = rows_slot_on(dclamp(unfolded_seed.slot_val(si).0, 0.0, h), g)
+        froms.push(i + 1)
+        lefts.push(h - now)
+        if all.gap > 0.0 && n > 1 && h > 0.0 && now < h { coming_entries.push((i, now / h)) }
+        own_at.push(i)
+        own_h.push(now)
       }
     }
     if !coming_entries.is_empty() {
@@ -3470,6 +3719,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
     }
+    if !open_tail_spans.is_empty() {
+      for sp in open_tail_spans {
+        if sp.ends > t && sp.sa <= sp.sb && sp.sb < n {
+          let left = open_tail_eval(all, sp, t, laying, false).1
+          if left != 0.0 {
+            tail_spans.push((sp.sa, sp.sb, left))
+          }
+        }
+      }
+    }
     let out = if froms.is_empty() && own_at.is_empty() && tail_spans.is_empty() {
       counted(all)
     } else {
@@ -3542,7 +3801,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       Places::{ col: all, froms: froms, lefts: lefts, own_at: own_at, own_h: own_h, tail_spans: tail_spans }
     }
-    if curtain_tail_spans.is_empty() && list_ways_read(pc_ways, ways, laying, t) {
+    if curtain_tail_spans.is_empty() && open_tail_spans.is_empty() && unfolded_seed.is_empty() && list_ways_read(pc_ways, ways, laying, t) {
       pc_col.v = all
       pc_told.v = all.told
       pc_refills.v = all.refills
@@ -3619,15 +3878,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // as the column is laid out (its fill, below) that move is carried to the anchor, the blocks that show made and
   // measured from it, and where the scroll is put back from the anchor: what came, went or was measured anew over what
   // shows moves none of it. Nothing of this is told after the layout.
-  let anchor : signals::Ref[Option[(Int, Double)]] = signals::ref_new(Option::None)
-  // (the others that showed as the anchor was last put and hold what shows, each with how far down its top the top of
-  // what showed was: the anchor's stand-ins, in order, once it is no more among the keys (the row a filter leaves out;
-  // an item become another), what shows held by the next of them where it was)
-  let anchor_else : Array[(Int, Double)] = []
+  // (`anchor` and `anchor_else` declared above `laid`: the others that showed as the anchor was last put and hold what
+  // shows, each with how far down its top the top of what showed was: the anchor's stand-ins, in order, once it is no
+  // more among the keys (the row a filter leaves out; an item become another), what shows held by the next of them
+  // where it was)
   // (where what is read in the anchor starts in its block, as it was last put, where its block marks it
   // (View::read_from): held by that start, read anew in each fill; none, held by its top. Each stand-in's the same,
   // in their order, read for the few marked next under the anchor alone)
-  let anchor_start : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   // (whether the anchor next put keeps the one held by its start while that start is in sight: not where the hand
   // moved it or it was asked somewhere since)
   let read_keeps = signals::ref_new(false)
@@ -3701,7 +3958,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // since, its fill reads where it is (moved since by the hand or the wheel too) as it is in the column as counted then,
   // not by what it moved by from where the anchor was, which blocks counted otherwise meanwhile (heights_version: what
   // was measured out of sight forgotten) would carry; put at its top, it is at it, its head and all)
-  let put_seen = signals::ref_new(s.put_rev.untracked())
   // (put by its caller, by the number of that move (Scroll::moved_rev), and not there for good yet: past its end, by the
   // number it was put by; or, none said, by its anchor. Whether what shows there is not all made)
   let put_due : signals::Ref[Option[(Int, Option[Double], Bool)]] = signals::ref_new(Option::None)
@@ -6443,6 +6699,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // ends; not as the slots are brought up to keys changed, nor at each pass of a fill still measuring its way up, where
   // a first slice kept would be made and measured among what is still counted, and move where the fill comes to rest)
   let slots_cover = fn(all : Places[Int], need : Array[Int], top : Double, vh : Double, pin : Bool, sec_top : Double, sec_vh : Double) {
+    if open_tails_dirty.v {
+      open_tails_dirty.v = false
+      (sync_tail_margins_ref.v)()
+    }
     let n = all.length()
     // (the first slice kept, of the first key that shows: pinned_key's)
     // (that shows: met where it shows, not one of the margin round it, which would keep a first slice wholly out of
@@ -7210,6 +7470,225 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       })
     })
   }
+  let sync_open_tails = fn(in_laid : Bool, vh_override : Double) -> Bool {
+    if open_tail_spans.is_empty() { return false }
+    let finish = fn() {
+      pc_valid.v = false
+      open_tails_dirty.v = true
+      if !in_laid {
+        open_tails_dirty.v = false
+        (sync_tail_margins_ref.v)()
+      }
+    }
+    let now_u = self.tree.change_now()
+    let n = column.length()
+    let mut had_live = false
+    for sp in open_tail_spans { if sp.lead_key >= 0 { had_live = true; break } }
+    let pruned = retain_in_place(open_tail_spans, fn(sp) { sp.ends > now_u && sp.sa <= sp.sb && sp.sb < n })
+    let vh = if vh_override > 0.0 {
+      vh_override
+    } else {
+      match s.seen.untracked() {
+        Some((_, h)) => h
+        Option::None => 0.0
+      }
+    }
+    if open_tail_spans.is_empty() || vh <= 0.0 {
+      if pruned { finish() }
+      return pruned
+    }
+    let all = (places_of.v)(column)
+    let cur_x = signals::untracked(at)
+    let foot_p = signals::untracked(fn() { foot_top(all, vh) })
+    let col_end = if n == 0 { column.start } else { column.top(n - 1) + column.h(n - 1) }
+    let max_col = dmax(column.start, col_end - vh)
+    let wait_ask = placed.waiting()
+    let is_foot = signals::untracked(fn() { s.at_foot() })
+    let is_foot_win = is_foot || wait_ask is Some(.ToEnd)
+    let margin = dmax(laid_est.v, slots_margin * vh)
+    let inf = Double::from_bits(0x7ff0000000000000L)
+    let eff_adds : Array[(Int, Double)] = []
+    let mut total_eff_add = 0.0
+    let push_eff = fn(ri : Int, add : Double) {
+      if add > 0.0 {
+        eff_adds.push((ri, add))
+        total_eff_add = total_eff_add + add
+      }
+    }
+    for oi, ri in all.own_at {
+      if ri < n { push_eff(ri, 0.45 * column.h(ri) - all.own_h[oi]) }
+    }
+    let sp_rows : Array[(Double, Double, Double, Double)] = []
+    for sp in open_tail_spans {
+      let ev = if sp.lead_key < 0 {
+        (0.0, 0.0, 0.0, 0.0, open_tail_batch_avg(column, sp).0)
+      } else {
+        open_tail_eval(column, sp, now_u, false, true)
+      }
+      push_eff(sp.sa, (sp.sb - sp.sa + 1).to_double() * dmax(ev.2, 0.45 * dmax(ev.4, 1.0)) - ev.0)
+      sp_rows.push((ev.4, ev.2, ev.3, ev.0))
+    }
+    let proj_foot_p = dmax(0.0, all.foot() + total_eff_add + signals::untracked(fn() { room_under() + s.tuck_room.get() + foot_room.get() }) - vh)
+    let windows : Array[(Double, Double, Double, Double)] = []
+    let mut vis_lo0 = max_col
+    let mut vis_hi0 = col_end
+    let ask_off = match wait_ask {
+      Some(.Bring(k, off, _)) => Some((k, off - signals::untracked(fn() { s.top_covered() }), 0.0))
+      Some(.Centre(k)) => Some((k, -0.5 * vh, 0.5))
+      Some(.BringSought(k, _)) | Some(.BringInView(k, _)) => Some((k, -0.5 * vh, 0.0))
+      _ => Option::None
+    }
+    let mut has_ask = false
+    if ask_off is Some((k, off, hs)) && laid_at.get(k) is Some(ti) && ti < n {
+      let pt = dclamp(all.top(ti) + off + hs * all.h(ti), 0.0, foot_p)
+      let ct = dclamp(column.top(ti) + off + hs * column.h(ti), column.start, max_col)
+      windows.push((ct - margin, ct + vh + margin, pt, pt + vh))
+      has_ask = true
+      if !is_foot_win {
+        vis_lo0 = ct
+        vis_hi0 = ct + vh
+      }
+    }
+    if is_foot_win || cur_x == inf {
+      windows.push((max_col - margin, col_end + margin, proj_foot_p, proj_foot_p + vh))
+    }
+    if !is_foot && cur_x != inf && !(in_laid && has_ask) {
+      let put_pending = put_seen.v != s.put_rev.untracked()
+      let pt = dclamp(if put_pending { cur_x } else { top_now(all, cur_x) }, 0.0, foot_p)
+      let ct = if !in_laid { pt } else { dclamp(if put_pending { cur_x } else { signals::untracked(fn() { s.drawn(self.tree) }) }, column.start, max_col) }
+      windows.push((ct - margin, ct + vh + margin, pt, pt + vh))
+      if in_laid && !has_ask {
+        vis_lo0 = ct
+        vis_hi0 = ct + vh
+      }
+    }
+    let restore = fn(sp : OpenTailSpan) {
+      for ci in sp.sa..=sp.sb { came_by_data.add(column.key(ci)) }
+    }
+    let next_spans : Array[OpenTailSpan] = []
+    let mut carved = false
+    let mut carved_live = false
+    let mut seeded_any = false
+    let mut added_new = false
+    let mut new_entered_h = 0.0
+    let mut first_lk = -1
+    for si, sp in open_tail_spans {
+      let is_new = sp.lead_key < 0
+      if is_new && !is_foot_win && column.top(sp.sa) - new_entered_h >= vis_hi0 {
+        restore(sp)
+        carved = true
+        continue
+      }
+      let (avg_h, h_row, v_row, open_h_now) = sp_rows[si]
+      let active = !is_new && sp.at <= now_u && now_u < sp.ends
+      let eff_h = dmax(h_row, 0.45 * dmax(avg_h, 1.0))
+      let mut span_top0 = all.top(sp.sa)
+      for ea in eff_adds { if ea.0 < sp.sa { span_top0 = span_top0 + ea.1 } }
+      let mut pieces : Array[(Int, Int)] = [(sp.sa, sp.sb)]
+      let mut lead_info : Option[(Int, Double, Double, Double)] = Option::None
+      let mut new_lk = -1
+      let mut new_lk_max = -1
+      let mut new_lk_fb = -1
+      let mut span_carved = false
+      for win in windows {
+        let (col_lo, col_hi, vis_lo, vis_hi) = win
+        let out_pieces : Array[(Int, Int)] = []
+        for pc in pieces {
+          let (pa, pb) = pc
+          let mut cut_lo = pb + 1
+          let mut cut_hi = pa - 1
+          if column.top(pb) + column.h(pb) > col_lo && column.top(pa) < col_hi {
+            let clo = collections::int_max(pa, collections::int_min(pb + 1, column.first_past(col_lo)))
+            let mut chi = clo
+            while chi <= pb && column.top(chi) < col_hi { chi = chi + 1 }
+            if chi > clo {
+              cut_lo = clo
+              cut_hi = chi - 1
+            }
+          }
+          let p_top = span_top0 + (pa - sp.sa).to_double() * h_row
+          let p_bot = if pa == sp.sa && pb == sp.sb { span_top0 + open_h_now } else { p_top + (pb - pa + 1).to_double() * h_row }
+          if p_top < vis_hi + avg_h && (p_bot > vis_lo || (vis_lo <= column.start && p_top <= column.start)) {
+            let skip = if p_top < vis_lo - avg_h && h_row > 0.0 {
+              collections::int_min(pb - pa + 1, ((vis_lo - avg_h - p_top) / h_row).floor().to_int())
+            } else {
+              0
+            }
+            let a_lo = pa + collections::int_max(0, skip)
+            if a_lo <= pb {
+              let cover = dmax(0.0, (vis_hi + avg_h) - (p_top + (a_lo - pa).to_double() * h_row))
+              let need = collections::int_min(pb - a_lo + 1, (cover / eff_h).ceil().to_int() + 1)
+              if need > 0 {
+                cut_lo = collections::int_min(cut_lo, a_lo)
+                cut_hi = collections::int_max(cut_hi, a_lo + need - 1)
+              }
+            }
+          }
+          if cut_lo <= cut_hi {
+            span_carved = true
+            carved = true
+            if active && lead_info is Option::None {
+              lead_info = Some(match (open_tail_find_lead(column, sp), sp.lead) {
+                (Some(_), Some((lv, _))) => (lv.at, sp.at, sp.from_row, sp.v_row)
+                _ => (-1, 0.0, 0.0, 0.0)
+              })
+            }
+            if is_new && cut_hi > new_lk_max {
+              new_lk_max = cut_hi
+              new_lk_fb = column.key(cut_hi)
+            }
+            for ci in cut_lo..=cut_hi {
+              let uk = column.key(ci)
+              came_by_data.add(uk)
+              if is_new {
+                if !is_foot_win && new_lk < 0 && column.top(ci) + column.h(ci) > vis_lo0 { new_lk = uk }
+              } else if active {
+                unfolded_seed.set(uk, (h_row, v_row))
+                if lead_info is Some(li) && li.0 >= 0 { unfolded_lead.set(uk, li) }
+                seeded_any = true
+              }
+            }
+            if pa < cut_lo { out_pieces.push((pa, cut_lo - 1)) }
+            if cut_hi < pb { out_pieces.push((cut_hi + 1, pb)) }
+          } else {
+            out_pieces.push((pa, pb))
+          }
+        }
+        pieces = out_pieces
+        if pieces.is_empty() { break }
+      }
+      if is_new {
+        if span_carved {
+          sp.lead_key = if is_foot_win || new_lk < 0 { new_lk_fb } else { new_lk }
+          if first_lk < 0 { first_lk = sp.lead_key }
+        } else if new_entered_h > 0.0 && column.top(sp.sa) - new_entered_h < vis_hi0 + margin {
+          sp.lead_key = if first_lk >= 0 { first_lk } else { column.key(sp.sa) }
+        } else {
+          restore(sp)
+          carved = true
+          continue
+        }
+        if !pieces.is_empty() { added_new = true }
+        new_entered_h = new_entered_h + column.top_summed(sp.sb) + column.h(sp.sb) - column.top_summed(sp.sa)
+      } else if span_carved {
+        carved_live = true
+      }
+      for pc in pieces { next_spans.push(sp.with_range(pc.0, pc.1, sp.batch_lo, sp.batch_hi)) }
+    }
+    if pruned || carved {
+      open_tail_spans.clear()
+      open_tail_spans.extend(next_spans)
+      if carved_live && (!in_laid || !laid_changed.v) {
+        laid_changed.v = true
+        laid_rev.v = laid_rev.v + 1
+      }
+      if seeded_any || (carved_live && !in_laid) { seeds_said() }
+      if added_new { signals::after_flush(fn() { signals::after_flush(fn() { (ways_due.v)() }) }) }
+      if pruned || had_live || !next_spans.is_empty() { finish() }
+    }
+    pruned || carved
+  }
+  sync_open_tails_ref.v = sync_open_tails
   self.reacts(fn() {
     laid.get()
     (past_made.get(), laid_rev.v)
@@ -7227,6 +7706,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     let eff_vh = sync_trans_vh(vh, false, s.at_foot())
+    if !open_tail_spans.is_empty() {
+      let _ = sync_open_tails(false, eff_vh)
+    }
+    if open_tails_dirty.v {
+      open_tails_dirty.v = false
+      (sync_tail_margins_ref.v)()
+    }
     let cur_x_early = signals::untracked(at)
     let at_foot_early = s.at_foot()
     let trans_foot_flipped = if trans_vh.v > 0.0 {
@@ -7296,19 +7782,30 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // made let go of none yet, its fill, laid out in the change, showing what shows from where that way sets out)
     if way_may() {
       reset_prefetch_scroll()
-      // (its slots brought up to its keys in this pass all the same, round what shows by where it is counted now and
-      // what showed, so a key come there has the slot its way is made on; under a sticky-slot collapse anchor, use
-      // its single-counted compensated scroll target so the anchored section heading is never evicted before fill)
+      // (its slots brought up to its keys in this pass all the same, round what shows by where it is counted now, so
+      // a key come there has the slot its way is made on without widening the contiguous slot span across displaced
+      // old rows; under a sticky-slot collapse anchor, use its single-counted compensated scroll target so the anchored
+      // section heading is never evicted before fill)
       let x = match section_pin.v {
         Some((pk, raw_proj_y, _, r_j, tx, was_pushed)) if section_pin_active.v =>
         solve_section_pin_x(all, vh, pk, raw_proj_y, r_j, tx, was_pushed)
         _ => top_now(all, signals::untracked(at))
       }
-      let keep = window(all, x, eff_vh, all.length(), -1, true).copy()
+      let keep = window(all, x, eff_vh, all.length(), -1, true)
+      let mut kept_added = false
       for k in shown_now {
-        if laid_at.contains(k) && !keep.contains(k) {
-          keep.push(k)
+        if laid_at.get(k) is Some(i) &&
+        i < all.length() &&
+        !keep.contains(k) &&
+        !moved_now.has(k) &&
+        !all.in_tail_span(i) &&
+        !fill_keeps.contains(k) {
+          fill_keeps.push(k)
+          kept_added = true
         }
+      }
+      if kept_added {
+        sync_pinned_kept()
       }
       slots_cover(all, keep, x, eff_vh, false, x, vh)
       laid_again()
@@ -7919,7 +8416,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if !row_holds {
       row_hand_moved.v = false
     }
+    if !open_tail_spans.is_empty() {
+      let _ = sync_open_tails(false, shows().unwrap_or(0.0))
+    }
     let start_all = places(laid.untracked())
+    if open_tails_dirty.v {
+      open_tails_dirty.v = false
+      (sync_tail_margins_ref.v)()
+    }
     let put_by_caller = put_seen.v != put_was
     put_seen.v = put_was
     if trans_vh.v > 0.0 && put_by_caller {
@@ -9759,8 +10263,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // is, whatever block it is; and by which number, that further on than it goes)
     let put_there = put_stands && (in_view is Option::None || in_view_unmade)
     let put_unmade = put_there && (budget_yielded || vh <= 0.0 || all.length() == 0 || list_needs_mount(found, showing))
+    let mut has_open_above = false
+    if put_there && !open_tail_spans.is_empty() {
+      let now_p = self.tree.change_now()
+      for sp in open_tail_spans {
+        if sp.at <= now_p && now_p < sp.ends && sp.sa < all.length() && all.top(sp.sa) < top {
+          has_open_above = true
+          break
+        }
+      }
+    }
     let put_on = match put_to {
-      Some(to) if put_there && (if put_unmade { put_past || put_far } else { put_past && to.is_finite() }) => put_to
+      Some(to) if put_there && (if put_unmade { put_past || put_far } else { (put_past || has_open_above) && to.is_finite() }) => put_to
       _ => Option::None
     }
     if put_unmade && all.length() > 0 {
@@ -10245,6 +10759,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // told what is measured, not each layout of the way)
   let shown_share = fn(v : View) -> Double {
     laid.get()
+    if seeds_pending.v {
+      seeded_ver.get() |> ignore
+    }
     guard v.live() is Some(m) && m.coming() else { return 1.0 }
     let st = m.flex.style
     let ends = st.come_ends()
@@ -10392,7 +10909,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       b.scale(Live::By(fn() { row_held_at(shown_share(v)).1 }), about=Pivot::DrawnSide(0.0))
     }
   }
-  let ways_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   ways_due.v = fn() {
     let t = self.tree.logic_said()
     let left : Array[(View, Int, Option[Int])] = if ways.is_empty() { ways } else {
@@ -10440,18 +10956,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       ways.extend(left)
       need_relayout = true
     }
-    if !curtain_tail_spans.is_empty() {
-      let mut kept = 0
-      for read, sp in curtain_tail_spans {
-        if sp.2.ends > t {
-          if read != kept { curtain_tail_spans[kept] = sp }
-          kept = kept + 1
-        }
-      }
-      if kept != curtain_tail_spans.length() {
-        curtain_tail_spans.truncate(kept)
-        need_relayout = true
-      }
+    if retain_in_place(curtain_tail_spans, fn(sp) { sp.2.ends > t }) { need_relayout = true }
+    if retain_in_place(open_tail_spans, fn(sp) {
+      let _ = open_tail_eval(column, sp, t, false, false)
+      sp.ends > t
+    }) {
+      need_relayout = true
+      (sync_tail_margins_ref.v)()
     }
     if need_relayout {
       laid_again()
@@ -10468,6 +10979,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   self.owns(fn() {
     (ways_off.v)()
+    open_tail_spans.clear()
+    unfolded_seed.clear()
+    unfolded_lead.clear()
+    seeds_pending.v = false
+    tail_margin_bound.clear()
     if !whole_rows.is_empty() {
       whole_rows.clear()
       self.tree.raise_in_list(self.at, [])
@@ -10478,8 +10994,52 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // where it ends seen, at its foot where it follows it; off it under what is read (the block holding the top of what
   // shows over it) and over where what shows ends. Going: it showed, at its foot or under the top of what showed. Else
   // there or gone at once. One that makes its way kept among its ways (Places) till that ends.
-  // (the slot of key `k`, by its key while it is made: as tall as it is now)
-  let slot_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let maybe_bind_tail_margin = fn(k : Int, slot : View) {
+    guard !open_tail_spans.is_empty() &&
+    slot.alive() &&
+    !collections::ordered_map_contains_mapkey(tail_margin_bound, k) else {
+      return
+    }
+    let span_pair = fn(sk : Array[Int]) -> Option[(Int, Int)] {
+      for pos, sk_k in sk {
+        if sk_k == k {
+          return if pos > 0 && laid_at.get(k) is Some(idx) && laid_at.get(sk[pos - 1]) is Some(pidx) { Some((pidx, idx)) } else { Option::None }
+        }
+      }
+      Option::None
+    }
+    guard span_pair(slot_keys.untracked()) is Some((prev_slot_idx, slot_idx)) else { return }
+    let mut spanned = false
+    for sp in open_tail_spans { if prev_slot_idx < sp.sa && sp.sb < slot_idx { spanned = true; break } }
+    guard spanned else { return }
+    tail_margin_bound.set(k, slot)
+    slot.owns(fn() {
+      if collections::ordered_map_get_mapkey(tail_margin_bound, k) is Some(v) && physical_equal(v, slot) {
+        tail_margin_bound.remove(k)
+      }
+    })
+    slot.margin(Live::By(fn() {
+      let _ = tail_margin_ver.get()
+      if open_tail_spans.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
+      guard span_pair(slot_keys.get()) is Some((prev_idx, idx)) else { return (0.0, 0.0, 0.0, 0.0) }
+      (0.0, open_tail_drawn_sum(slot, column, fn(sp) { prev_idx < sp.sa && sp.sb < idx }, false), 0.0, 0.0)
+    }))
+    |> ignore
+  }
+  sync_tail_margins_ref.v = fn() {
+    let sk = slot_keys.untracked()
+    for sp in open_tail_spans {
+      for pos, nk in sk {
+        if laid_at.get(nk) is Some(idx) && idx > sp.sb {
+          if pos > 0 && collections::ordered_map_get_mapkey(slot_views, nk) is Some(sv) {
+            maybe_bind_tail_margin(nk, sv)
+          }
+          break
+        }
+      }
+    }
+    tail_margin_ver.set(tail_margin_ver.untracked() + 1, loc="ui/src/view/list_window.pion:tail_margin_ver")
+  }
   curtain_rebind.v = fn(k, run, idx) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
       Some(sv) if sv.live() is Some(m) && m.left_at() >= 0.0 => {
@@ -12358,6 +12918,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         return true
       }
       if coming {
+        if collections::ordered_map_get_mapkey(unfolded_seed, k) is Some((h0, v0)) {
+          self.tree.come_seed_said.set(row.at, (h0, v0))
+          if collections::ordered_map_get_mapkey(unfolded_lead, k) is Some(lead_info) {
+            self.tree.come_lead_said.set(row.at, lead_info)
+          }
+          signals::after_flush(fn() {
+            self.tree.come_seed_said.remove(row.at)
+            self.tree.come_lead_said.remove(row.at)
+          })
+          return true
+        }
         let col = laid.get()
         guard came_by_data.has(k) && laid_at.get(k) is Some(i) && i < col.length() else {
           return false
@@ -12463,7 +13034,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         Option::None => ()
       }
       list_remove_way(ways, row.at)
+      if coming {
+        unfolded_seed.remove(k)
+        unfolded_lead.remove(k)
+      }
       ways.push((row, k, if coming { Option::None } else { collections::opt_bind(collections::ordered_map_get_mapkey(gone_from.v, k), fn(g) { g.1 }) }))
+      if coming && !open_tail_spans.is_empty() {
+        for sp in open_tail_spans {
+          if sp.lead_key == k {
+            sp.lead = Some((row, k))
+            (sync_tail_margins_ref.v)()
+            break
+          }
+        }
+      }
       // (waited for once its end is said: this is asked before the each sets the row off (View::comes), which queues
       // its own wait for the change told whole, the change's layout that measures it and its column's group then; this
       // one queued after those, a wait inside a wait, so that it reads the end they said)
@@ -12504,6 +13088,41 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // its one way unless it is said at once)
     held.list_keeps_inner(held.at, !at_once && !flips)
     held_node.v = held.at
+    let held_tail_at = held.at
+    let pending_tail : Array[(OpenTailSpan, Double, Double, Double)] = []
+    self.tree.come_group_tails.set(held_tail_at, (
+      fn(at, out_tails) {
+        pending_tail.clear()
+        for sp in open_tail_spans {
+          if sp.at < at && at < sp.ends && sp.sa <= sp.sb && sp.sb < column.length() {
+            let ev = open_tail_eval(column, sp, at, false, true)
+            let cnt = (sp.sb - sp.sa + 1).to_double()
+            pending_tail.push((sp, ev.2, ev.3, ev.4))
+            out_tails.push((cnt * ev.2, cnt * ev.3, cnt * ev.4, cnt))
+          }
+        }
+      },
+      fn(at, ends, g, _) {
+        if pending_tail.is_empty() { return }
+        for u in pending_tail {
+          let (sp, h_row, v_row, avg_h) = u
+          sp.from_row = h_row
+          sp.v_row = v_row
+          sp.goal_row = avg_h
+          sp.at = at
+          sp.active_group = Some(g)
+          sp.ends = ends
+          sp.lead = Option::None
+          let _ = open_tail_find_lead(column, sp)
+        }
+        pending_tail.clear()
+        (sync_tail_margins_ref.v)()
+      },
+    ))
+    held.owns(fn() {
+      pending_tail.clear()
+      self.tree.come_group_tails.remove(held_tail_at)
+    }) |> ignore
     sec_host.attach(placed, held, slot_keys, slot_views, slot_oob_bind, laid_again, room_under, foot_room)
     if flips {
       let held_at = held.at
@@ -12666,7 +13285,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, on) }, at_start=true)
       }
       o
-      .height(Live::By(fn() { Some(top_spacer_state().1 + room_above()) }))
+      .height(Live::By(fn() {
+        let mut h = top_spacer_state().1
+        if !open_tail_spans.is_empty() {
+          let all = laid.untracked()
+          if collections::arr_get(slot_keys.untracked(), 0) is Some(k) && laid_at.get(k) is Some(i) && i < all.length() {
+            let _ = tail_margin_ver.get()
+            h = dmax(0.0, h - open_tail_drawn_sum(o, all, fn(sp) { sp.sb < i }, true))
+          }
+        }
+        Some(h + room_above())
+      }))
       .shrink(Live::Is(0.0))
       |> ignore
     })
@@ -12805,6 +13434,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let shows = fn() { cell.get() }
       // (its slot by its key, while it is: how tall it is now, as its room is taken, slot_tall)
       slot_views.set(k, slot)
+      if !open_tail_spans.is_empty() {
+        maybe_bind_tail_margin(k, slot)
+      }
       if flips {
         let slot_at = slot.at
         let aux = self.tree.motion_aux()

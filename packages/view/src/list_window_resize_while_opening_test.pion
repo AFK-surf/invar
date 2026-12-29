@@ -1,0 +1,98 @@
+import "collections"
+import "signals"
+
+fn rwo_key(words : String) -> Int {
+  let mut k = 0
+  for i in 4..<words.length() { k = k * 10 + (words.code_unit_at(i).to_int() - 48) }
+  k
+}
+
+// A batch taller than the view comes into a list, and its rows open from nothing. While they do the view grows, or the
+// rows turn out lower: nobody scrolls. Once the rows coming are a third plain, those drawn must reach the view's foot
+// (or the list's own end, where that is over it), with no hole between them.
+fn rwo_check(name : String, had : Int, n : Int, view : (Double) -> Double, tall : (Double) -> Double) -> Unit {
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had { init.push(i) }
+  let keys = signals::signal(init)
+  let vh = signals::signal(view(0.0))
+  let row_h = signals::signal(tall(0.0))
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(Live::By(fn() { Some(vh.get()) })).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(Live::By(fn() { Some(row_h.get()) })).words("row-\{k}") |> ignore
+      }, est=40.0)
+    })
+  })
+  for i in 0..<4 { tree.frame(300.0, 800.0, now=i.to_double() * 16.0) }
+  let into = if had > 3 { 3 } else { had }
+  let next : Array[Int] = []
+  for i in 0..<into { next.push(i) }
+  for i in 0..<n { next.push(1000 + i) }
+  for i in into..<had { next.push(i) }
+  let mut frames = 0
+  let mut first = 0.0
+  let mut last = 0.0
+  let mut worst = (0.0, 0.0, 0.0)
+  let mut t = 56.0
+  while t <= 640.0 {
+    // (told only as something changes)
+    if t == 56.0 || view(t - 56.0) != vh.untracked() || tall(t - 56.0) != row_h.untracked() {
+      tree.event(t, fn() {
+        if t == 56.0 { transition(fn() { keys.set(next) }) }
+        vh.set(view(t - 56.0))
+        row_h.set(tall(t - 56.0))
+      })
+    }
+    tree.frame(300.0, 800.0, now=t)
+    let high = view(t - 56.0)
+    let rows : Array[(Double, Int, Double)] = []
+    tree.each_drawn(fn(c, _, y, a) {
+      if c.words.starts_with("row-") && y > -40.0 && y < high { rows.push((y, rwo_key(c.words), a)) }
+    })
+    collections::arr_sort_by(rows, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { a.1 - b.1 } })
+    // how tall a row coming is by now, how plain
+    let mut one = 0.0
+    let mut plain = 0.0
+    for i in 1..<rows.length() {
+      if rows[i - 1].1 == 1000 && rows[i].1 == 1001 {
+        one = rows[i].0 - rows[i - 1].0
+        plain = rows[i].2
+      }
+    }
+    if plain >= 0.33 && one > 0.0 {
+      let end = if had > 3 { high } else { dmin(high, tall(t - 56.0) * into.to_double() + one * n.to_double()) }
+      let mut foot = 0.0
+      let mut hole = 0.0
+      for r in rows {
+        // (there, but not to be seen)
+        if r.2 < 0.1 { continue }
+        if r.0 - foot > hole { hole = r.0 - foot }
+        foot = r.0 + dmax(one, tall(t - 56.0))
+      }
+      if end - foot > hole { hole = end - foot }
+      if hole > 41.0 {
+        if frames == 0 { first = t }
+        frames += 1
+        last = t
+        if hole > worst.0 { worst = (hole, high, t) }
+      }
+    }
+    t += 8.0
+  }
+  tree.dispose()
+  debug_assert(frames == 0, "\{name}: \{frames} frames with a hole, from \{first} to \{last} ms, at worst \{worst.0.round()} px of \{worst.1.round()} empty at \{worst.2} ms")
+}
+
+test "resize while opening: a sheet opens from 60 to 700 px in 160 ms, 30 rows come into its empty list" {
+  rwo_check("sheet, 30", 0, 30, fn(ms) { dmin(700.0, 60.0 + 4.0 * dmax(0.0, ms)) }, fn(_) { 40.0 })
+}
+test "resize while opening: the view goes from 300 to 700 px 8 ms after 60 rows come" {
+  rwo_check("300 to 700", 40, 60, fn(ms) { if ms >= 8.0 { 700.0 } else { 300.0 } }, fn(_) { 40.0 })
+}
+test "resize while opening: the view goes from 300 to 700 px 88 ms after 200 rows come" {
+  rwo_check("300 to 700, late", 40, 200, fn(ms) { if ms >= 88.0 { 700.0 } else { 300.0 } }, fn(_) { 40.0 })
+}
+test "resize while opening: the rows turn out 12 px, not 40, 40 ms after 60 come" {
+  rwo_check("lower rows", 40, 60, fn(_) { 400.0 }, fn(ms) { if ms >= 40.0 { 12.0 } else { 40.0 } })
+}
