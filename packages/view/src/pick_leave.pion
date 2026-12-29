@@ -109,7 +109,8 @@ fn show_held_share(v : View, going : Bool, at : Double) -> Double {
     }
   }
   let p = leave_held_progress(v, at)
-  if going {
+  // (one shown again where no way back is made is whole at once: Tree::open_at_once)
+  if going && v.live() is Some(m) && m.left_at() >= 0.0 {
     1.0 - p
   } else {
     p
@@ -159,6 +160,39 @@ fn held_on_way(v : View, going : Bool) -> Unit {
 }
 
 ///|
+/// A change of a pick under a page's list, by which what it shows comes and what it let go of goes: as far as its place has
+/// gone on its way, whichever way that is on by now. Only ever further: on from there as that way is set out anew (by
+/// what comes or goes beside it, or the pick's own next change) or what the place holds becomes another size, and all of
+/// it, for good, once the place is at rest. In a list said `flips` as far as the way set out at its moment `at` has gone.
+struct LeaveWay {
+  at : Double
+  // (the moment the way its place is on set out, how much of the change was to go then, and how far it has gone)
+  mut set_out : Double
+  mut left : Double
+  mut gone : Double
+}
+
+///|
+fn LeaveWay::new(at : Double) -> LeaveWay {
+  LeaveWay::{ at, set_out: 0.0 / 0.0, left: 1.0, gone: 0.0 }
+}
+
+///|
+/// How far the change has gone, 0 to 1, where its place `p` is drawn: asked from when `p` is on its way on.
+fn LeaveWay::goes(self : LeaveWay, p : View) -> Double {
+  let x = leave_held_progress(p, self.at)
+  guard p.live() is Some(m) else { return x }
+  if !m.coming() {
+    if p.tree.flip_gone_of(p.at) is Some(_) { return x }
+  } else if m.flex.style.come_at() != self.set_out {
+    self.set_out = m.flex.style.come_at()
+    self.left = 1.0 - self.gone
+  }
+  self.gone = dmax(self.gone, 1.0 - self.left * (1.0 - x))
+  self.gone
+}
+
+///|
 /// What a pick leaving over a time shows of one key: its fader (what `make` makes in), the moment it is first seen
 /// from (-inf: seen from the start, made with what holds it), and whether `make` made nothing in it (Tree::structural).
 struct LeaveShown {
@@ -166,9 +200,11 @@ struct LeaveShown {
   seen_from : signals::Signal[Double]
   none : Bool
   held : signals::Signal[Int]
-  way_at : signals::Ref[Double]
-  // (how much of it was seen as the way it comes or goes by set out)
+  // (the change it comes or goes by, and how much of it was seen as that came)
+  way : signals::Ref[LeaveWay]
   seen : signals::Ref[Double]
+  // (the count of changes as it was made: not seen by anyone till the tree is painted at that count or past it)
+  made : Int
 }
 
 ///|
@@ -293,30 +329,30 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
   // (leave_held_progress) worked out again then, its way not read by the clock till it is known)
   let way_told = signals::signal_by(0, same=view_eq_same)
   // (each fader still fading out over `p`: the fader, whether `p` lay along a row, where `p` stood as it began leaving,
-  // and the moment its way set out; kept where it stood across however `p` moves again before it is gone)
-  let leaving_faders : Array[(View, Bool, Double, Double, Double)] = []
+  // and the change it goes by; kept where it stood across however `p` moves again before it is gone)
+  let leaving_faders : Array[(View, Bool, Double, Double, LeaveWay)] = []
   // (its place out of the flow while the last of what it showed goes, nothing in it now (Tree::place_aside): what holds
   // it, and where it stood there)
   let aside : signals::Ref[Option[(View, Double, Double)]] = signals::ref_new(Option::None)
   // (what it showed last, going so)
   let going_last : signals::Ref[Option[LeaveGoing]] = signals::ref_new(Option::None)
-  let progress_of = fn(way_at : signals::Ref[Double]) {
+  let progress_of = fn(way : signals::Ref[LeaveWay]) {
     fn(p : View) {
       way_told.get()
       // (told as its place's way is over, View::comes's come_done)
       if p.live() is Some(m) && m.interact.motion.come_said is Some(s) {
         s.get() |> ignore
       }
-      leave_held_progress(p, way_at.v)
+      way.v.goes(p)
     }
   }
   // (a fader for key `k` in `p`, seen from `from`: how opaque it is drawn its fade in from then, and out as it leaves)
   let fader = fn(p : View, k : Picked, from : Double) -> LeaveShown {
     let seen_from = signals::signal_by(from, same=view_eq_same)
     let held = signals::signal_by(0, same=view_eq_same)
-    let way_at = signals::ref_new(-1.0 / 0.0)
+    let way = signals::ref_new(LeaveWay::new(-1.0 / 0.0))
     let seen = signals::ref_new(0.0)
-    let progress = progress_of(way_at)
+    let progress = progress_of(way)
     let said = signals::ref_new(tree.said_count)
     let f = p.box(fn(f) {
       // (under a page's list: as big as its place has gone toward it, or away from it, about its start and top; bound
@@ -345,7 +381,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
     }
     // (one that made nothing: nothing to its place, which holding nothing else is nothing to a box that takes no room
     // holding nothing, as a pick's case that made nothing is)
-    LeaveShown::{ fader: f, seen_from: seen_from, none: tree.structural(f, said.v), held: held, way_at: way_at, seen: seen }
+    LeaveShown::{ fader: f, seen_from: seen_from, none: tree.structural(f, said.v), held: held, way: way, seen: seen, made: tree.drawn_revs }
   }
   let stop = tree.structured(in_window=true, which, fn(k) {
     guard slot.alive() else { return }
@@ -399,14 +435,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           }
           leaving_faders.clear()
           gone_by.v = -1.0 / 0.0
-          if p.live() is Some(m) && m.coming() {
-            (m.interact.motion.come_off)()
-            // (its way over now, not at the end it had: come_done waits for that end otherwise)
-            m.flex.style_mut().come_mut().come_ends = tree.cause_now()
-            // invalidate comes_end_flow cache on come_ends update
-            tree.comes_invalidate()
-            come_done(tree, p, m)
-          }
+          if p.live() is Some(m) && m.coming() { come_over_now(tree, p, m) }
           p.leave(old.fader, 0.0)
           let now = fader(p, k, -1.0 / 0.0)
           had.v = Some((k, now))
@@ -425,17 +454,26 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // its, and drew it from nothing again each time (preventing repeated re-entry animations on stable labels))
         let held_till_over = fn(s : LeaveShown) {
           let held = s.held
-          p.at_moment(s.way_at.v + dmax(leave, flex::move_most_ms), fn() {
+          p.at_moment(s.way.v.at + dmax(leave, flex::move_most_ms), fn() {
             if changes.v == change && held.untracked() == 1 {
               held.set(0)
             }
           })
           |> ignore
         }
+        // (`s` comes (1) or goes (2) by change `by`: said once its place's way is set out for this change, or none is made,
+        // as it is drawn by that way from there on, and not by the one before)
+        let by = LeaveWay::new(at)
+        let goes_by = fn(s : LeaveShown, held : Int, by : LeaveWay) {
+          s.way.v = by
+          s.held.set(held)
+          held_scaled(s, p, from, progress_of(s.way))
+          if held == 1 { held_till_over(s) }
+        }
         // (picked again as it goes, nothing come in its stead: the same comes back, from as much of it as is seen)
         if in_list && was_going is Some(back) && back.key == k && back.shown.fader.live() is Some(n) && n.left_at() >= 0.0 {
           let s = back.shown
-          s.seen.v = signals::untracked(fn() { s.share(progress_of(s.way_at)(p)) })
+          s.seen.v = signals::untracked(fn() { s.share(progress_of(s.way)(p)) })
           collections::arr_retain(leaving_faders, fn(e) { e.0.at != s.fader.at })
           p.leave(old.fader, 0.0)
           p.come_back(s.fader)
@@ -450,19 +488,16 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           // invalidate comes_end_flow cache on position change
           tree.comes_invalidate()
           tree.layout_marked_at(s.fader.at)
-          s.way_at.v = at
-          s.held.set(1)
-          held_scaled(s, p, from, progress_of(s.way_at))
-          held_till_over(s)
           had.v = Some((k, s))
-          if tree.makes_way(p.at) {
-            slot.comes(p, from, 1.0) |> ignore
+          if tree.makes_way(p.at) && slot.comes(p, from, 1.0) {
+            // (told again once the change's layout has measured where it goes, as below)
+            signals::after_flush(fn() { way_told.set(way_told.untracked() + 1) })
           }
-          way_told.set(way_told.untracked() + 1)
+          goes_by(s, 1, by)
           return
         }
-        // (what showed: not seen yet, let go at once (nothing seen goes); else over the place where it was, taking no
-        // room, fading out over `leave` from as opaque as it is)
+        // (what showed: not seen yet, or not painted since it was made, let go at once (nothing seen goes);
+        // else over the place where it was, taking no room, fading out over `leave` from as opaque as it is)
         if quiet {
           for e in leaving_faders {
             if e.0.alive() {
@@ -474,7 +509,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         }
         // (a side that showed nothing, said at once: its place holds what comes whole from the first, so nothing delays
         // it; without at_once its place opens from nothing and what comes waits for it to be there)
-        let unseen = quiet || !old.fader.alive() ||
+        let unseen = quiet || !old.fader.alive() || tree.painted_rev < old.made ||
         (at_once && old.none) ||
         (match old.held.untracked() {
           1 =>
@@ -486,10 +521,6 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         })
         // (where its place stands in what holds it, before what shows leaves its flow)
         let stood = if in_list { tree.place_stood(p) } else { None }
-        let mut last_way_at = -1.0 / 0.0
-        for e in leaving_faders {
-          last_way_at = e.4
-        }
         if unseen {
           if quiet && tree.leaves_cut is Some(_) {
             tree.leave_cut(old.fader, leave)
@@ -526,14 +557,11 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           // that let go). What fades, out of the flow, is put back across where it stood as the change came, the place's
           // move across taken off it once the change's layout has measured it (laid out where it rests, drawn where it
           // was: as a view that leaves keeps its frame in SwiftUI, Framer's popLayout): it neither moves nor jumps.
-          leaving_faders.push((old.fader, row, was_x, was_y, at))
+          leaving_faders.push((old.fader, row, was_x, was_y, by))
           if in_list {
             // (drawn going as its place goes from its size, let go once that way is over at the longest)
             // (from as much of it as is seen, where it was still coming)
-            old.seen.v = signals::untracked(fn() { old.share(progress_of(old.way_at)(p)) })
-            old.way_at.v = (at)
-            old.held.set(2)
-            held_scaled(old, p, from, progress_of(old.way_at))
+            old.seen.v = signals::untracked(fn() { old.share(progress_of(old.way)(p)) })
             p.leave(old.fader, dmax(leave, flex::move_most_ms))
           } else {
             p.leave(old.fader, leave)
@@ -574,12 +602,6 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           dmax(gone_by.v, at)
         }
         let now = fader(p, k, waits)
-        if in_list {
-          now.way_at.v = (if unseen && last_way_at > -1.0 / 0.0 { last_way_at } else { at })
-          now.held.set(1)
-          held_scaled(now, p, from, progress_of(now.way_at))
-          held_till_over(now)
-        }
         had.v = Some((k, now))
         // (holding nothing once what fades is gone and its way is over (at `ends`): laid out nowhere, no gap of its own
         // left in its column, as a show's that is not there; not where a newer change took over, or still on a way)
@@ -605,8 +627,12 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         if way && waits > at {
           tree.pick_waits.set(p.at, waits)
         }
+        if !way && !now.none {
+          tree.open_at_once(p)
+        }
         if in_list {
-          way_told.set(way_told.untracked() + 1)
+          if !unseen { goes_by(old, 2, by) }
+          goes_by(now, 1, if unseen && !leaving_faders.is_empty() { leaving_faders[leaving_faders.length() - 1].4 } else { by })
         }
         // (at rest by then, its way none or already over: from then. In a block of a list said `flips`, no way of its own
         // made and nothing in it now, what still goes over it is seen to its end: out of the flow from now, taking no room

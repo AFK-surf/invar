@@ -2645,7 +2645,7 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   // (the system's bars as the host last said them, the soft keyboard's top under them as this frame has it: what goes
   // over the window keeps clear of them, View::clear)
   view_clear_of_bars(tree)
-  let drawn = tree.frame(w, h, now=view_logic_at.v)
+  let drawn = tree.frame_unpainted(w, h, now=view_logic_at.v)
   signals::end_untracked(tracking)
   let taken = view_changes_taken(tree)
   old_place(tree)
