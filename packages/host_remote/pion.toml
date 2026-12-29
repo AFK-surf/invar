@@ -7,6 +7,9 @@ license = "MIT"
 hostapi = { path = "../hostapi" }
 ui = { path = "../ui" }
 
+[dev-dependencies]
+signals = { path = "../signals" }
+
 [targets]
 "src/remote_test.pion" = ["macos"]
 "src/unsupported_test.pion" = ["linux", "ios", "android", "wasm"]

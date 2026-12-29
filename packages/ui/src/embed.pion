@@ -122,6 +122,7 @@ pub fn embed_detach(wid : Int) -> Unit {
   if window_live_gen.get(wid).is_none() {
     hostapi::embed_detach(wid)
   }
+  fx_rearm_after_window_close(false)
 }
 
 ///|

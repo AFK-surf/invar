@@ -88,7 +88,8 @@ extern "C" fn platform() -> Int = "ivr_platform"
 extern "C" fn request_all() -> Unit = "ivr_request_all"
 extern "C" fn request_surface(id : Int) -> Unit = "ivr_request_surface"
 extern "C" fn wake_ptr() -> Ptr = "ivr_wake_ptr"
-extern "C" fn wake_after(ms : Double) -> Unit = "ivr_wake_after"
+extern "C" fn wake_after_for(id : Int, ms : Double) -> Unit = "ivr_wake_after_for"
+extern "C" fn wake_after_shared(id : Int, ms : Double) -> Unit = "ivr_wake_after_shared"
 extern "C" fn dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "ivr_dirty"
 extern "C" fn present(p : Ptr, n : Int, r : Double, g : Double, b : Double) -> Unit = "ivr_present"
 extern "C" fn groups_here() -> Int = "mb_host_groups_here"
@@ -326,7 +327,8 @@ pub fn install() -> Unit {
   h.request_frame_for = Some(fn(a) { unsafe { request_surface(a) } })
   h.request_frame_here = Some(fn() { unsafe { request_surface(ui::current_window_id()) } })
   h.request_frame_on = Some(fn() { unsafe { request_surface(ui::current_window_id()) } })
-  h.wake_after = fn(a) { unsafe { wake_after(a) } }
+  h.wake_after = fn(a) { unsafe { wake_after_for(ui::reactive_window_id(), a) } }
+  h.wake_after_shared = Some(fn(a) { unsafe { wake_after_shared(ui::reactive_window_id(), a) } })
   h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { unsafe { metrics(s, w, t, array_data_ptr(out)) } } }
   h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { unsafe { base(s, w, t, array_data_ptr(out)) } } })
   h.font_cap_height = Some(fn(a, b, c) { unsafe { cap(a, b, c) } })

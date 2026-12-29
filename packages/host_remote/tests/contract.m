@@ -17,7 +17,31 @@ extern void ivr_test_request_frame_on(int wid);
 extern void ivr_test_request_frame_here(int wid);
 extern void ivr_test_request_frame_for(int wid);
 extern void ivr_test_haptic(int kind);
+extern int ivr_test_frame_ticks(int wid);
+extern void ivr_test_arm_second_change(void);
+extern void ivr_test_arm_wake_switch(int target_wid);
+extern void ivr_test_fire_reactive(int which);
+extern void ivr_test_mark_reactive_ready(void);
+extern void ivr_test_reset_abort_step(void);
+extern void ivr_test_clear_anim_hook(void);
+extern void ivr_test_reset_reactive_state(void);
+extern void ivr_test_arm_shared_outside(int wid, double ms);
+extern void ivr_test_arm_shared_inframe(int wid);
 extern void ivr_test_reset_frame_trace(void);
+
+static int shared_fired, shared_fired_wid;
+void ivr_test_observe_shared_fired(int wid) {
+  ++shared_fired;
+  shared_fired_wid = wid;
+}
+
+static int owner_calls, owner_id_seen, owner_current_seen, owner_reactive_seen;
+void ivr_test_observe_owner(int owner, int now, int target) {
+  ++owner_calls;
+  owner_id_seen = owner;
+  owner_current_seen = now;
+  owner_reactive_seen = target;
+}
 
 @interface TestHapticPerformer : NSObject <NSHapticFeedbackPerformer> {
  @public
@@ -91,9 +115,33 @@ static int drags(NSView *parent) {
 
 static iv_gpu_lease leases[32];
 static int count, wakes;
+static int capture_decode, decode_packet_count[8], decode_flags[8], decode_surface_mask;
+static float decode_rgb[8][3];
+static iv_base decode_bases[4];
 static void wake(void *ctx) { ++wakes; }
 static int packet(void *ctx, const iv_gpu_lease *lease, const uint8_t *data, size_t size) {
   if (count >= 32 || !size) return 0;
+  if (capture_decode && lease->surface >= 1 && lease->surface < 4) {
+    iv_base *b = &decode_bases[lease->surface];
+    if (b->epoch != lease->epoch || b->generation != lease->generation) {
+      *b = (iv_base){lease->epoch, lease->generation, 0, lease->surface, 0, 0, IV_WIRE_V1};
+    }
+    iv_frame f = {0};
+    f.struct_size = sizeof(f);
+    float rows[32 * IV_INSTANCE_FLOATS] = {0};
+    if (iv_wire_decode(data, size, b, &f, rows, 32 * IV_INSTANCE_FLOATS) != IV_OK) return 0;
+    b->serial = f.serial;
+    b->atlas_generation = f.atlas_generation;
+    int s = (int)lease->surface;
+    decode_packet_count[s]++;
+    decode_flags[s] = (int)f.flags;
+    decode_surface_mask |= 1 << (s - 1);
+    if (f.instance_count > 0) {
+      decode_rgb[s][0] = rows[8];
+      decode_rgb[s][1] = rows[9];
+      decode_rgb[s][2] = rows[10];
+    }
+  }
   leases[count++] = *lease;
   return 1;
 }
@@ -211,27 +259,63 @@ static int targeted_and_urgent_wake(NSView *parent, double *t) {
   iv_remote_retire(&leases[at], IV_RELEASED);
   iv_remote_retire(&leases[at + 1], IV_RELEASED);
 
-  // Requesting frame_on / frame_here for surface 2 outside a frame must not tick surface 1.
+  // Requesting frame_on / frame_here / frame_for for surface 2 outside a frame must tick only surface 2,
+  // skip redundant packet submission on an unchanged zero-damage frame, and submit when visual state changes.
   at = count;
+  int t1 = ivr_test_frame_ticks(1), t2 = ivr_test_frame_ticks(2);
   ivr_test_request_frame_on(2);
-  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 12;
-  iv_remote_retire(&leases[at], IV_RELEASED);
+  if (iv_remote_tick((*t)++) != IV_OK || count != at ||
+      ivr_test_frame_ticks(1) != t1 || ivr_test_frame_ticks(2) != t2 + 1)
+    return 12;
 
   at = count;
+  t1 = ivr_test_frame_ticks(1);
+  t2 = ivr_test_frame_ticks(2);
+  ivr_test_arm_second_change();
   ivr_test_request_frame_here(2);
-  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 13;
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2 ||
+      ivr_test_frame_ticks(1) != t1 || ivr_test_frame_ticks(2) != t2 + 1)
+    return 13;
   iv_remote_retire(&leases[at], IV_RELEASED);
 
   // Requesting frame_for(2) directly (without switching current_window_id) must only tick surface 2.
   at = count;
+  t1 = ivr_test_frame_ticks(1);
+  t2 = ivr_test_frame_ticks(2);
+  ivr_test_arm_second_change();
   ivr_test_request_frame_for(2);
-  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 22;
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2 ||
+      ivr_test_frame_ticks(1) != t1 || ivr_test_frame_ticks(2) != t2 + 1)
+    return 22;
   iv_remote_retire(&leases[at], IV_RELEASED);
+
+  // Logical window switch during surface 1's frame: ui::as_window(2, wake_after(15)) must wake ONLY surface 2.
+  at = count;
+  t1 = ivr_test_frame_ticks(1);
+  t2 = ivr_test_frame_ticks(2);
+  ivr_test_arm_wake_switch(2);
+  ivr_test_request_frame_for(1);
+  if (iv_remote_tick((*t)++) != IV_OK || ivr_test_frame_ticks(1) != t1 + 1 || ivr_test_frame_ticks(2) != t2)
+    return 23;
+  int wakes_before_sw = wakes;
+  double wait_end = NSProcessInfo.processInfo.systemUptime + 1.0;
+  while (wakes == wakes_before_sw && NSProcessInfo.processInfo.systemUptime < wait_end) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+  }
+  if (wakes == wakes_before_sw) return 24;
+  t1 = ivr_test_frame_ticks(1);
+  t2 = ivr_test_frame_ticks(2);
+  if (iv_remote_tick((*t)++) != IV_OK || ivr_test_frame_ticks(1) != t1 || ivr_test_frame_ticks(2) != t2 + 1)
+    return 25;
 
   // Unknown positive window id must not broadcast to mounted surfaces.
   at = count;
+  t1 = ivr_test_frame_ticks(1);
+  t2 = ivr_test_frame_ticks(2);
   ivr_request_surface(999);
-  if (iv_remote_tick((*t)++) != IV_OK || count != at) return 14;
+  if (iv_remote_tick((*t)++) != IV_OK || count != at ||
+      ivr_test_frame_ticks(1) != t1 || ivr_test_frame_ticks(2) != t2)
+    return 14;
 
   // An in-tick animation schedule must not swallow a subsequent external wake.
   iv_remote_detach(2);
@@ -255,6 +339,7 @@ static int targeted_and_urgent_wake(NSView *parent, double *t) {
   iv_remote_retire(&leases[at], IV_RELEASED);
 
   iv_remote_detach(2);
+  ivr_test_clear_anim_hook();
   iv_remote_detach(1);
   return parent.subviews.count == 0 ? 1 : 21;
 }
@@ -400,6 +485,271 @@ static int frame_trace_contract(void *parent, double *t) {
   return 1;
 }
 
+static int abort_after_change_recovery(void *parent, double *t) {
+  count = 0;
+  memset(decode_bases, 0, sizeof(decode_bases));
+  memset(decode_packet_count, 0, sizeof(decode_packet_count));
+  memset(decode_flags, 0, sizeof(decode_flags));
+  memset(decode_rgb, 0, sizeof(decode_rgb));
+  decode_surface_mask = 0;
+  capture_decode = 1;
+  ivr_test_reset_abort_step();
+
+  int ok = 1;
+  if (iv_remote_attach(parent, "AbortColor", 0) != 1) {
+    capture_decode = 0;
+    return 60;
+  }
+  // step 0: initial red frame
+  if (iv_remote_tick((*t)++) != IV_OK || decode_packet_count[1] != 1 ||
+      decode_rgb[1][0] != 1.0f || decode_rgb[1][2] != 0.0f) {
+    ok = 61;
+  } else {
+    iv_remote_retire(&leases[count - 1], IV_RELEASED);
+    // step 1: color changes to blue and abort_frame(1) fires before present
+    decode_packet_count[1] = 0;
+    ivr_request_surface(1);
+    if (iv_remote_tick((*t)++) != IV_OK || decode_packet_count[1] != 0) {
+      ok = 62;
+    } else {
+      // step 2: zero-damage retry must emit IV_FULL_FRAME with the new blue color
+      decode_packet_count[1] = 0;
+      decode_flags[1] = 0;
+      ivr_request_surface(1);
+      if (iv_remote_tick((*t)++) != IV_OK || decode_packet_count[1] != 1 ||
+          (decode_flags[1] & IV_FULL_FRAME) == 0 ||
+          decode_rgb[1][0] != 0.0f || decode_rgb[1][2] != 1.0f) {
+        ok = 63;
+      } else {
+        iv_remote_retire(&leases[count - 1], IV_RELEASED);
+        // step 3: subsequent unchanged zero-damage tick must skip cleanly again
+        decode_packet_count[1] = 0;
+        ivr_request_surface(1);
+        if (iv_remote_tick((*t)++) != IV_OK || decode_packet_count[1] != 0) {
+          ok = 64;
+        }
+      }
+    }
+  }
+  iv_remote_detach(1);
+  capture_decode = 0;
+  return ok;
+}
+
+static void pump_runloop(double ms) {
+  [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:ms / 1000.0]];
+}
+
+static int reactive_owner_wake_after(void *parent, double *t) {
+  count = 0;
+  memset(decode_bases, 0, sizeof(decode_bases));
+  memset(decode_packet_count, 0, sizeof(decode_packet_count));
+  memset(decode_flags, 0, sizeof(decode_flags));
+  memset(decode_rgb, 0, sizeof(decode_rgb));
+  decode_surface_mask = 0;
+  capture_decode = 1;
+  owner_calls = owner_id_seen = owner_current_seen = owner_reactive_seen = 0;
+  ivr_test_reset_reactive_state();
+
+  int ok = 1;
+  if (iv_remote_attach(parent, "First", 0) != 1 ||
+      iv_remote_attach(parent, "ReactiveOwner", 0) != 2) {
+    iv_remote_detach(2);
+    iv_remote_detach(1);
+    capture_decode = 0;
+    return 70;
+  }
+  if (iv_remote_tick((*t)++) != IV_OK || decode_packet_count[2] != 1 ||
+      decode_rgb[2][0] != 1.0f || decode_rgb[2][2] != 0.0f) {
+    ok = 71;
+  } else {
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+    pump_runloop(20.0);
+    if (iv_remote_tick((*t)++) != IV_OK) ok = 72;
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+
+    // 1. Effect owned by window 2 fired from window 1 calls ui::wake_after(25) directly -> must wake ONLY window 2.
+    ivr_test_fire_reactive(1);
+    if (owner_calls != 1 || owner_id_seen != 2 || owner_current_seen != 1 || owner_reactive_seen != 2) {
+      ok = 73;
+    } else {
+      if (iv_remote_tick((*t)++) != IV_OK) {
+        ok = 74;
+      } else {
+        for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+        count = 0;
+        int f1 = ivr_test_frame_ticks(1), f2 = ivr_test_frame_ticks(2);
+        decode_packet_count[1] = decode_packet_count[2] = 0;
+        int w0 = wakes;
+        double wait_end = NSProcessInfo.processInfo.systemUptime + 1.0;
+        while (wakes == w0 && NSProcessInfo.processInfo.systemUptime < wait_end) pump_runloop(5.0);
+        ivr_test_mark_reactive_ready();
+        if (wakes == w0 || iv_remote_tick((*t)++) != IV_OK ||
+            ivr_test_frame_ticks(1) != f1 || ivr_test_frame_ticks(2) != f2 + 1 ||
+            decode_packet_count[2] != 1 || decode_rgb[2][2] != 1.0f) {
+          ok = 74;
+        } else {
+          for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+          count = 0;
+          // 2. Explicit ui::as_window(2, wake_after(25)) inside window 2's effect -> still wakes ONLY window 2.
+          ivr_test_fire_reactive(2);
+          if (iv_remote_tick((*t)++) != IV_OK) {
+            ok = 75;
+          } else {
+            for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+            count = 0;
+            f1 = ivr_test_frame_ticks(1);
+            f2 = ivr_test_frame_ticks(2);
+            decode_packet_count[1] = decode_packet_count[2] = 0;
+            w0 = wakes;
+            wait_end = NSProcessInfo.processInfo.systemUptime + 1.0;
+            while (wakes == w0 && NSProcessInfo.processInfo.systemUptime < wait_end) pump_runloop(5.0);
+            ivr_test_mark_reactive_ready();
+            if (wakes == w0 || iv_remote_tick((*t)++) != IV_OK ||
+                ivr_test_frame_ticks(1) != f1 || ivr_test_frame_ticks(2) != f2 + 1 ||
+                decode_packet_count[2] != 1 || decode_rgb[2][1] != 1.0f) {
+              ok = 75;
+            } else {
+              for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+              count = 0;
+              // 3. Explicit ui::as_window(1, wake_after(25)) inside window 2's effect -> overrides owner and wakes ONLY window 1.
+              ivr_test_fire_reactive(3);
+              if (iv_remote_tick((*t)++) != IV_OK) {
+                ok = 76;
+              } else {
+                for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+                count = 0;
+                f1 = ivr_test_frame_ticks(1);
+                f2 = ivr_test_frame_ticks(2);
+                w0 = wakes;
+                wait_end = NSProcessInfo.processInfo.systemUptime + 1.0;
+                while (wakes == w0 && NSProcessInfo.processInfo.systemUptime < wait_end) pump_runloop(5.0);
+                if (wakes == w0 || iv_remote_tick((*t)++) != IV_OK ||
+                    ivr_test_frame_ticks(1) != f1 + 1 || ivr_test_frame_ticks(2) != f2) {
+                  ok = 76;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+  count = 0;
+  iv_remote_detach(2);
+  iv_remote_detach(1);
+  capture_decode = 0;
+  return ok;
+}
+
+static int shared_runtime_timer_recovery(void *parent, double *t) {
+  count = 0;
+  int ok = 1;
+  if (iv_remote_attach(parent, "First", 0) != 1 || iv_remote_attach(parent, "First", 0) != 2) {
+    iv_remote_detach(2);
+    iv_remote_detach(1);
+    return 80;
+  }
+  double now0 = NSProcessInfo.processInfo.systemUptime * 1000.0;
+  if (iv_remote_tick(now0) != IV_OK) ok = 81;
+  for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+  count = 0;
+  pump_runloop(20.0);
+  if (ok == 1 && iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) ok = 82;
+  for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+  count = 0;
+
+  // (1) Outside-frame shared runtime timer armed on window 2, then window 2 stays alive:
+  //     must wake ONLY window 2 and fire callback once on window 2.
+  if (ok == 1) {
+    shared_fired = shared_fired_wid = 0;
+    int f1 = ivr_test_frame_ticks(1), f2 = ivr_test_frame_ticks(2);
+    int w0 = wakes;
+    ivr_test_arm_shared_outside(2, 35.0);
+    double deadline = NSProcessInfo.processInfo.systemUptime + 1.0;
+    while (wakes == w0 && NSProcessInfo.processInfo.systemUptime < deadline) pump_runloop(5.0);
+    if (wakes == w0 || iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK ||
+        shared_fired != 1 || shared_fired_wid != 2 ||
+        ivr_test_frame_ticks(1) != f1 || ivr_test_frame_ticks(2) != f2 + 1) {
+      ok = 83;
+    }
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+  }
+
+  // (2) Outside-frame shared runtime timer armed on window 2, then window 2 detached immediately:
+  //     must fall back and fire once on surviving window 1 on time.
+  if (ok == 1) {
+    shared_fired = shared_fired_wid = 0;
+    ivr_test_arm_shared_outside(2, 35.0);
+    iv_remote_detach(2);
+    if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) ok = 84;
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+    int w0 = wakes;
+    double deadline = NSProcessInfo.processInfo.systemUptime + 1.0;
+    while (!shared_fired && NSProcessInfo.processInfo.systemUptime < deadline) {
+      if (wakes > w0) {
+        w0 = wakes;
+        if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) {
+          ok = 85;
+          break;
+        }
+        for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+        count = 0;
+      } else {
+        pump_runloop(5.0);
+      }
+    }
+    if (ok == 1 && (shared_fired != 1 || shared_fired_wid != 1)) ok = 85;
+  }
+
+  // (3) In-frame shared runtime timer armed during window 2's frame, then window 2 detached:
+  //     embed_detach must re-arm the shared runtime timer so surviving window 1 fires it on time.
+  if (ok == 1 && iv_remote_attach(parent, "First", 0) != 2) ok = 86;
+  if (ok == 1) {
+    if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) ok = 86;
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+    shared_fired = shared_fired_wid = 0;
+    ivr_test_arm_shared_inframe(2);
+    ivr_request_surface(2);
+    if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) ok = 87;
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+    iv_remote_detach(2);
+    if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) ok = 88;
+    for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+    count = 0;
+    int w0 = wakes;
+    double deadline = NSProcessInfo.processInfo.systemUptime + 1.0;
+    while (!shared_fired && NSProcessInfo.processInfo.systemUptime < deadline) {
+      if (wakes > w0) {
+        w0 = wakes;
+        if (iv_remote_tick(NSProcessInfo.processInfo.systemUptime * 1000.0) != IV_OK) {
+          ok = 88;
+          break;
+        }
+        for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+        count = 0;
+      } else {
+        pump_runloop(5.0);
+      }
+    }
+    if (ok == 1 && (shared_fired != 1 || shared_fired_wid != 1)) ok = 88;
+  }
+
+  for (int i = 0; i < count; ++i) iv_remote_retire(&leases[i], IV_RELEASED);
+  count = 0;
+  iv_remote_detach(2);
+  iv_remote_detach(1);
+  *t = NSProcessInfo.processInfo.systemUptime * 1000.0;
+  return ok;
+}
+
 int ivr_exercise(void) {
   @autoreleasepool {
     if (ivr_platform() != 0) return 0;
@@ -449,6 +799,13 @@ int ivr_exercise(void) {
     int rc = targeted_and_urgent_wake(parent, &t);
     if (rc != 1) return rc;
     rc = paused_surface(p, t);
-    return rc == 1 ? frame_trace_contract(p, &t) : rc;
+    if (rc != 1) return rc;
+    rc = frame_trace_contract(p, &t);
+    if (rc != 1) return rc;
+    rc = abort_after_change_recovery(p, &t);
+    if (rc != 1) return rc;
+    rc = reactive_owner_wake_after(p, &t);
+    if (rc != 1) return rc;
+    return shared_runtime_timer_recovery(p, &t);
   }
 }

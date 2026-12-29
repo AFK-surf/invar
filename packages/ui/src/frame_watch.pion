@@ -1552,6 +1552,8 @@ fn frame_draw_pass(
     "it told outside otherwise"
   } else if looks_base.wake >= 0.0 && t >= looks_base.wake {
     "a moment it waits for came, asked at \{looks_base.wake_by}"
+  } else if fx_due_at(t) {
+    "the shared runtime has due work"
   } else if glyphs_short_owed() {
     "the glyph atlas ran short of room"
   } else if view_layers_first_owed(c) {

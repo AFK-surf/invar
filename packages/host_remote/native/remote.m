@@ -38,7 +38,13 @@ extern void ivr_import_sync(int);
 @class IVElement;
 @interface IVSurface : NSObject {
  @public
-  int wid, clear, focused, pending, full;
+  int wid, clear, focused, pending, full, dirty_told, force_present, need_full, has_submitted;
+  uint64_t attach_token;
+  float last_clear[4];
+  uint32_t last_backdrop;
+  uint32_t last_instance_count;
+  uint64_t last_op_seq;
+  uint64_t last_stream_gen;
   BOOL paused;
   iv_host *host;
   double layout_w, layout_h;
@@ -81,6 +87,13 @@ static uint32_t sink_caps;
 static uint64_t sink_live_bytes = IV_GPU_LIVE_BYTES;
 static uint64_t epoch, generation;
 static NSMutableDictionary<NSNumber *, IVSurface *> *surfaces;
+static _Atomic uint64_t surface_attach_tokens[MaxSurfaces + 1];
+static _Atomic uint64_t config_gen;
+static uint64_t next_attach_token;
+static void invalidate_present_baseline(IVSurface *s) {
+  s->has_submitted = 0;
+  s->need_full = 1;
+}
 #ifdef IV_REMOTE_TEST_COOLDOWN
 static void iv_remote_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms) {
   ivo_g.layer_cooldown_base_ms = base_ms;
@@ -197,10 +210,53 @@ static void wake(void *unused) {
 }
 static void wake_now(void) { wake(NULL); }
 void *ivr_wake_ptr(void) { return wake_now; }
-void ivr_wake_after(double ms) {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmin(fmax(ms, 0), 86400000) * NSEC_PER_MSEC)),
-                 dispatch_get_main_queue(), ^{ ivr_request_all(); });
+static void wake_after_impl(int wid, double ms, BOOL shared) {
+  double delay = isfinite(ms) ? fmin(fmax(ms, 0), 86400000) : 0;
+  int64_t ns = (int64_t)(delay * NSEC_PER_MSEC);
+  uint64_t gen = atomic_load_explicit(&config_gen, memory_order_acquire);
+  if (wid > 0) {
+    if (wid <= MaxSurfaces) {
+      uint64_t tok = atomic_load_explicit(&surface_attach_tokens[wid], memory_order_acquire);
+      if (tok) {
+        int target_wid = wid;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ns), dispatch_get_main_queue(), ^{
+          if (atomic_load_explicit(&config_gen, memory_order_acquire) != gen) return;
+          IVSurface *live = surfaces[@(target_wid)];
+          if (live && live->host && live->attach_token == tok) schedule(live);
+          else if (shared) ivr_request_all();
+        });
+        return;
+      }
+    }
+    if (shared) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ns), dispatch_get_main_queue(), ^{
+        if (atomic_load_explicit(&config_gen, memory_order_acquire) != gen) return;
+        ivr_request_all();
+      });
+    }
+    return;
+  }
+  IVSurface *origin = NSThread.isMainThread ? current : nil;
+  if (origin) {
+    uint64_t tok = origin->attach_token;
+    int target_wid = origin->wid;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ns), dispatch_get_main_queue(), ^{
+      if (atomic_load_explicit(&config_gen, memory_order_acquire) != gen) return;
+      IVSurface *live = surfaces[@(target_wid)];
+      if (live && live->host && live->attach_token == tok) schedule(live);
+      else if (shared) ivr_request_all();
+    });
+    return;
+  }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ns), dispatch_get_main_queue(), ^{
+    if (atomic_load_explicit(&config_gen, memory_order_acquire) != gen) return;
+    ivr_request_all();
+  });
 }
+
+void ivr_wake_after_for(int wid, double ms) { wake_after_impl(wid, ms, NO); }
+void ivr_wake_after_shared(int wid, double ms) { wake_after_impl(wid, ms, YES); }
+void ivr_wake_after(double ms) { ivr_wake_after_for(0, ms); }
 
 static int host_surface_state(int wid) {
   IVSurface *s = surfaces[@(wid)];
@@ -277,6 +333,8 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   sink_live_bytes = valid.live_bytes;
   epoch = start;
   surfaces = [NSMutableDictionary new];
+  atomic_fetch_add_explicit(&config_gen, 1, memory_order_acq_rel);
+  for (int i = 1; i <= MaxSurfaces; ++i) atomic_store_explicit(&surface_attach_tokens[i], 0, memory_order_release);
   ivo_configure(valid.sink.abi_version, IV_SHADER_LANG_MSL, valid.caps, valid.gpu3d_caps, valid.live_bytes,
                 epoch_changed);
   last_frame_lost = mb_render_atlas_lost_bumps();
@@ -324,6 +382,8 @@ void ivr_layer_destroy(int wid, int layer_id) { ivo_layer_destroy(wid, layer_id)
 static iv_result rebind(IVSurface *s, uint64_t e) {
   iv_result rc = iv_host_bind(s->host, e, ++generation);
   if (rc == IV_OK) {
+    s->has_submitted = 0;
+    s->need_full = 0;
     s->extra_unbinds_since_submit = 0;
     iv_remote_slots_reset(&s->frames);
     schedule(s);
@@ -397,6 +457,9 @@ int ivr_attach(void *parent, int clear, int flags) {
     s->layout_w = e.width;
     s->layout_h = e.height;
   }
+  uint64_t tok = ++next_attach_token;
+  s->attach_token = tok;
+  atomic_store_explicit(&surface_attach_tokens[wid], tok, memory_order_release);
   surfaces[@(wid)] = s;
   schedule(s);
   return wid;
@@ -408,6 +471,7 @@ void ivr_detach(int id) {
   if (drawing == s) drawing = nil;
   if (s->focused) modifiers = 0;
   ivo_surface_detached(id);
+  if (id > 0 && id <= MaxSurfaces) atomic_store_explicit(&surface_attach_tokens[id], 0, memory_order_release);
   [surfaces removeObjectForKey:@(id)];
   iv_mac_detach(s->view);
   s->view = NULL;
@@ -446,13 +510,19 @@ void iv_remote_set_paused(int id, int paused) {
   if (s->pending || s->frames.wanted || s->frames.due || owed) schedule(s);
 }
 
-void iv_remote_invalidate(int id) { schedule(surfaces[@(id)]); }
+void iv_remote_invalidate(int id) {
+  IVSurface *s = surfaces[@(id)];
+  if (!s) return;
+  s->force_present = 1;
+  schedule(s);
+}
 
 uint64_t iv_remote_request(int id) {
   IVSurface *s = surfaces[@(id)];
   if (!s) return 0;
   uint64_t ticket = iv_host_request(s->host);
   iv_remote_slots_request(&s->frames, ticket);
+  s->force_present = 1;
   schedule(s);
   return ticket;
 }
@@ -482,6 +552,9 @@ void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
   int was_full;
   if (!s || !iv_remote_slots_retire(&s->frames, l, &outcome, &was_full)) return;
   iv_host_retire(s->host, l, outcome);
+  if (outcome == IV_CANCELED) {
+    invalidate_present_baseline(s);
+  }
   if (outcome != IV_RELEASED && remote_frame_trace_on())
     fprintf(stderr, "invar.trace retired wid=%d slot=%u serial=%llu epoch=%llu outcome=%d now=%.3f\n", s->wid, l->slot,
             (unsigned long long)l->serial, (unsigned long long)l->epoch, outcome, CACurrentMediaTime() * 1000.0);
@@ -489,13 +562,28 @@ void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
 }
 void iv_remote_abort(int id) {
   if (drawing && drawing->wid == id) {
+    invalidate_present_baseline(drawing);
     iv_host_abort(drawing->host);
     drawing = nil;
   }
 }
 
 void ivr_dirty(double x, double y, double w, double h) {
-  if (drawing) iv_remote_dirty_rect(&frame, &drawing->full, x, y, w, h);
+  if (drawing) {
+    drawing->dirty_told = 1;
+    iv_remote_dirty_rect(&frame, &drawing->full, x, y, w, h);
+  }
+}
+
+static int host_has_pending_updates(const iv_host *h, uint16_t extra_unbinds) {
+  iv_host_sim sim;
+  iv_host_sim_init(&sim, h, extra_unbinds);
+  if (sim.replay || sim.begun_full || sim.dirty_tile_count > 0) return 1;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    if (!sim.images[i].id) continue;
+    if (sim.images[i].drop || sim.images[i].dirty) return 1;
+  }
+  return 0;
 }
 
 static iv_result expand_rows(const float **rows, int *count, float **storage) {
@@ -659,6 +747,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
   float *storage = NULL;
   result = expand_rows(&data, &count, &storage);
   if (result != IV_OK) {
+    if (s->present_depth == 0) invalidate_present_baseline(s);
     free(storage);
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
@@ -725,10 +814,76 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     tick_attempted = YES;
   }
 
-  frame.instance_count = (uint32_t)count;
   BOOL lost = mb_render_atlas_lost_bumps() != frame_lost;
   ivo_present_batch batch;
   ivo_fill(&batch);
+
+  IVIdList scene_ids = {0};
+  collect_instance_image_ids(data, count, max_img, frame.backdrop, &scene_ids);
+
+  {
+    float cur_clear[4];
+    if (!s->clear) {
+      cur_clear[0] = (float)r;
+      cur_clear[1] = (float)g;
+      cur_clear[2] = (float)b;
+      cur_clear[3] = 1.0f;
+    } else {
+      memcpy(cur_clear, frame.clear, sizeof(cur_clear));
+    }
+    int clear_same = cur_clear[0] == s->last_clear[0] && cur_clear[1] == s->last_clear[1] &&
+                     cur_clear[2] == s->last_clear[2] && cur_clear[3] == s->last_clear[3];
+    int ops_active = ivo_owed(s->wid) || batch.op_count > 0 || ivo_g.unacked_ops.count > 0 ||
+                     ivo_g.g3d_late.count > 0 || ivo_g.imports_pending.count > 0 ||
+                     ivo_g.imports_settling.count > 0 || ivo_g.reset_pending_tail ||
+                     ivo_g.next_op_seq != s->last_op_seq || ivo_g.stream_gen != s->last_stream_gen;
+    int atlas_refused = iv_host_atlas_refused() ? 1 : 0;
+    int text_gen_changed = mb_text_generation_now() != frame_text_gen;
+    iv_remote_skip_check skip = {
+        .nested = nested ? 1 : 0,
+        .has_submitted = s->has_submitted,
+        .dirty_told = s->dirty_told,
+        .full = (s->full || s->need_full) ? 1 : 0,
+        .damage_count = frame.damage_count,
+        .frame_flags = frame.flags,
+        .force_present = s->force_present,
+        .wanted_ticket = s->frames.wanted,
+        .frame_ticket = frame.ticket,
+        .atlas_retry = s->atlas_retry ? 1 : 0,
+        .atlas_lost = lost ? 1 : 0,
+        .atlas_refused = atlas_refused,
+        .text_gen_changed = text_gen_changed,
+        .extra_unbinds = s->extra_unbinds_since_submit,
+        .host_dirty = 0,
+        .ops_active = ops_active,
+        .scene_images_unbound = 0,
+        .clear_same = clear_same,
+        .backdrop_same = frame.backdrop == s->last_backdrop,
+        .instance_count_same = (uint32_t)count == s->last_instance_count,
+    };
+    if (iv_remote_can_skip_unchanged(&skip)) {
+      int scene_unbound = scene_ids.overflow ? 1 : 0;
+      for (uint32_t i = 0; !scene_unbound && i < scene_ids.count; ++i) {
+        uint32_t id = scene_ids.ids[i];
+        if (!s->bound_images[@(id)] || !iv_host_image_clean_sent(s->host, id)) scene_unbound = 1;
+      }
+      skip.scene_images_unbound = scene_unbound;
+      if (!scene_unbound) skip.host_dirty = host_has_pending_updates(s->host, s->extra_unbinds_since_submit);
+      if (iv_remote_can_skip_unchanged(&skip)) {
+        ivo_fill_end(&batch);
+        free(storage);
+        iv_host_abort(s->host);
+        drawing = nil;
+        if (remote_frame_trace_on())
+          fprintf(stderr, "invar.trace skipped wid=%d now=%.3f\n", s->wid, CACurrentMediaTime() * 1000.0);
+        --s->present_depth;
+        result = IV_OK;
+        return;
+      }
+    }
+  }
+
+  frame.instance_count = (uint32_t)count;
 
   // Advance monotonic 3-tier frame sequence.
   s->image_frame_seq += 3;
@@ -737,12 +892,10 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
   uint64_t dropped_op_seq = scene_seq - 2;
   uint64_t cur_frame_idx = frame_idx_of(scene_seq);
 
-  IVIdList scene_ids = {0};
-  collect_instance_image_ids(data, count, max_img, frame.backdrop, &scene_ids);
-
   if (lost) {
     // Only pin resident scene/op ages on non-nested atlas-refused frames so nested early return never mutates ages.
     if (!nested) {
+      invalidate_present_baseline(s);
       for (uint32_t i = 0; i < scene_ids.count; ++i)
         if (s->bound_images[@(scene_ids.ids[i])]) s->bound_images[@(scene_ids.ids[i])] = @(scene_seq);
       uint32_t lost_op_count = (sink.abi_version >= IV_WIRE_V2) ? batch.op_count : 0U;
@@ -779,7 +932,8 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     frame.clear[2] = b;
     frame.clear[3] = 1;
   }
-  if (ivo_owed(s->wid)) {
+  if ((!nested && s->need_full) || ivo_owed(s->wid)) {
+    s->full = 1;
     frame.damage_count = 0;
   }
   uint32_t eff_dmg = frame.damage_count;
@@ -1167,8 +1321,9 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
       frame.instance_count = saved_inst_count;
       memcpy(frame.clear, saved_clear, sizeof(saved_clear));
       frame.damage_count = saved_damage_count;
-    } else if (track_l0) {
-      add_tick_retry_wid(s->wid);
+    } else {
+      invalidate_present_baseline(s);
+      if (track_l0) add_tick_retry_wid(s->wid);
     }
     --s->present_depth;
     diagnose(s, IV_DIAG_IMAGE_FAILED, result, 0);
@@ -1374,8 +1529,9 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
       frame.instance_count = saved_inst_count;
       memcpy(frame.clear, saved_clear, sizeof(saved_clear));
       frame.damage_count = saved_damage_count;
-    } else if (track_l0) {
-      add_tick_retry_wid(s->wid);
+    } else {
+      invalidate_present_baseline(s);
+      if (track_l0) add_tick_retry_wid(s->wid);
     }
     --s->present_depth;
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
@@ -1385,9 +1541,13 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
   // --- Post Step 2: success ---
   if (nested) s->committed_scene_seq = scene_seq;
   s->extra_unbinds_since_submit = 0;
+  int had_force = s->force_present;
+  s->force_present = 0;
   drawing = nil;
   iv_remote_slots_assign(&s->frames, &lease, frame.ticket);
   if (!sink.packet(sink.context, &lease, packet, length)) {
+    s->force_present = s->force_present || had_force;
+    invalidate_present_baseline(s);
     ivo_fill_end(&batch);
     iv_remote_retire(&lease, IV_CANCELED);
     result = IV_NO_SPACE;
@@ -1396,6 +1556,13 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
   }
+  s->has_submitted = 1;
+  if (!nested) s->need_full = 0;
+  memcpy(s->last_clear, frame.clear, sizeof(s->last_clear));
+  s->last_backdrop = frame.backdrop;
+  s->last_instance_count = (uint32_t)count;
+  s->last_op_seq = ivo_g.next_op_seq;
+  s->last_stream_gen = ivo_g.stream_gen;
   if (remote_frame_trace_on())
     fprintf(stderr, "invar.trace submitted wid=%d slot=%u serial=%llu epoch=%llu inst=%u now=%.3f\n", s->wid,
             lease.slot, (unsigned long long)lease.serial, (unsigned long long)lease.epoch, frame.instance_count,
@@ -1501,7 +1668,7 @@ iv_result iv_remote_tick(double ms) {
         fprintf(stderr, "invar.trace tick wid=%d slot=%u ms=%.3f now=%.3f\n", s->wid, slot, ms,
                 CACurrentMediaTime() * 1000.0);
       current = drawing = s;
-      s->full = s->pending = 0;
+      s->full = s->dirty_told = s->pending = 0;
       frame_lost = mb_render_atlas_lost_bumps();
       frame_text_gen = mb_text_generation_now();
       last_frame_atlas_gen = frame.atlas_generation;
@@ -1512,6 +1679,7 @@ iv_result iv_remote_tick(double ms) {
       iv_remote_abort(s->wid);
       current = nil;
       if (s->host && mb_render_atlas_lost_bumps() != frame_lost) {
+        invalidate_present_baseline(s);
         result = IV_LIMIT;
         recover_atlas(s);
       }

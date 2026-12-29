@@ -26,11 +26,31 @@ fn fx_runtime(seed : Option[Int]) -> ui_effect::Runtime {
   rt.outside_event(fn() { if frame_moment.v >= 0.0 { frame_serial.v } else { -1 } })
   rt.on_timer(fn(at) { if frame_moment.v < 0.0 {
     g().wake_at_time(at.to_double(), later=true)
-    h_wake_after(dmax(at.to_double() - h_now(), 0.0))
+    h_wake_after_shared(dmax(at.to_double() - h_now(), 0.0))
   } else if frame_running.v && !frame_built.v {
     g().wake_at_time(at.to_double(), later=true)
   } })
   rt
+}
+
+///|
+fn fx_rearm_after_window_close(include_primary : Bool) -> Unit {
+  if offscreen_frame() {
+    return
+  }
+  let has_survivor = !windows_beside.is_empty() || (include_primary && window_trees.contains(0))
+  if !has_survivor {
+    return
+  }
+  let rt = fx.v
+  if rt.wants_frame() {
+    h_request_frame()
+  } else {
+    match rt.next_timer() {
+      Some(at) => h_wake_after_shared(dmax(at.to_double() - h_now(), 0.0))
+      Option::None => ()
+    }
+  }
 }
 
 ///|
@@ -45,9 +65,9 @@ pub fn runtime() -> ui_effect::Runtime {
 }
 
 ///|
-/// Whether fx_frame_start has anything to run at the frame `c`: a fiber ready, one waiting for a frame, or a timer due by
-/// its time (what it would fire). Nothing: it runs none of the app's code, so the probe need not time it (probe_fx_ms).
-fn fx_frame_has_work(c : Ctx) -> Bool {
+/// Whether fx_frame_start has anything to run at time `t`: a fiber ready, one waiting for a frame, or a timer due by
+/// its time (what it would fire).
+fn fx_due_at(t : Double) -> Bool {
   let rt = fx.v
   if rt.wants_frame() {
     return true
@@ -55,13 +75,20 @@ fn fx_frame_has_work(c : Ctx) -> Bool {
   match rt.next_timer() {
     Some(at) => {
       // (the moment Runtime::frame fires its timers up to: the frame's time or the runtime's, the later)
-      let frame_at = whole_ms(c.clock).to_int64()
+      let frame_at = whole_ms(t).to_int64()
       let now = rt.now()
       let moment = if frame_at > now { frame_at } else { now }
       at <= moment
     }
     Option::None => false
   }
+}
+
+///|
+/// Whether fx_frame_start has anything to run at the frame `c`: a fiber ready, one waiting for a frame, or a timer due by
+/// its time (what it would fire). Nothing: it runs none of the app's code, so the probe need not time it (probe_fx_ms).
+fn fx_frame_has_work(c : Ctx) -> Bool {
+  fx_due_at(c.clock)
 }
 
 ///|

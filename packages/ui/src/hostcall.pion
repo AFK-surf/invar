@@ -677,6 +677,11 @@ fn h_wake_after(ms : Double) -> Unit {
 }
 
 ///|
+fn h_wake_after_shared(ms : Double) -> Unit {
+  hostapi::wake_after_shared(ms)
+}
+
+///|
 fn h_touch_hold_wait() -> Double {
   if pointing() is Pointing::Finger { hostapi::touch_hold_wait() } else { 0.0 }
 }
