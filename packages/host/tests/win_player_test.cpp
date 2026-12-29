@@ -1205,6 +1205,73 @@ struct NoSeekDrive {
   HRESULT SetDefaultPlaybackRate(double) { return E_NOTIMPL; }
 };
 
+static void check_ended_refresh() {
+  struct Engine {
+    bool ended = true;
+    double duration = 2.0;
+    double GetDuration() { return duration; }
+    double GetCurrentTime() { return 1.9; }
+    double GetPlaybackRate() { return 1.0; }
+    bool IsEnded() { return ended; }
+    bool IsPaused() { return false; }
+    bool HasVideo() { return true; }
+    HRESULT GetNativeVideoSize(DWORD *, DWORD *) { return E_NOTIMPL; }
+    USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
+  } engine;
+  View v;
+  WinPlayer p;
+  v.player = &p;
+  auto refresh = [&] { win_player_refresh_state_on(&v, &engine); };
+
+  // A tick sees the end before ENDED. A backward seek right then must be a paused seek.
+  for (bool buffering : {false, true}) {
+    p.want_play = true;
+    p.io_paused = buffering;
+    v.ended = 0;
+    v.playing = !buffering;
+    v.buffering = buffering;
+    v.pos = 1900;
+    for (int i = 0; i < 2; ++i) {  // the later notification sees the same end
+      refresh();
+      CHECK(v.ended && !v.playing && !v.buffering);
+      CHECK(!p.want_play && !p.io_paused);
+      CHECK(v.pos == 2000 && v.ahead == 2000);
+    }
+  }
+  p.want_play = true;
+  engine.duration = -1;
+  refresh();
+  CHECK(v.ended && !p.want_play && v.pos == 1900);
+  engine.duration = 2;
+
+  // The previous end may still be reported while replay seeks or the scrub owns the picture.
+  p.want_play = true;
+  auto pending = [&] {
+    v.pos = 200;
+    refresh();
+    CHECK(!v.ended && p.want_play && v.pos == 200);
+  };
+  for (bool *flag : {&p.has_pending_seek, &p.seeking, &p.scrub_served}) {
+    *flag = true;
+    pending();
+    *flag = false;
+  }
+  p.scrub_owed_ms = 200;
+  pending();
+  p.scrub_owed_ms = -1;
+  p.picture = WinPlayer::Picture::AwaitingAck;
+  refresh();
+  CHECK(!v.ended && p.want_play);
+  p.picture = WinPlayer::Picture::Normal;
+  engine.ended = false;
+  p.io_paused = true;
+  refresh();
+  CHECK(!v.ended && p.want_play && p.io_paused && v.buffering);
+  p.io_paused = false;
+  refresh();
+  CHECK(!v.ended && v.playing && p.want_play);
+}
+
 static void check_seek_samples() {
   struct Engine {
     bool seeking = false, video = true, ended = false;
@@ -2353,6 +2420,10 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
     REQUIRE(!!p->engine->GetMuted() == p->muted_headless);
     if (!shown) ui_visible(v, true);
     red = red_at(v, 60, 12);
+    if (p->presented_pts != target * 10000LL)
+      vlog("%s: shown=%d retries=%d rebuilds=%d awaiting_ack=%d current=%d sample_pts=%lld early=%d early_pts=%lld",
+           stage, (int)shown, p->seek_retries, p->seek_rebuilds, (int)p->awaiting_ack(), (int)p->frame_current,
+           (long long)p->sample_pts, (int)p->seek_early, (long long)p->seek_early_pts);
     REQUIRE(target == 1500 ? red >= 0 && red < 150 : red > 185);
     REQUIRE(p->presented_pts == target * 10000LL);  // neighbours look alike: the frame asked for, not the one before
     REQUIRE(!ticking());
@@ -6079,6 +6150,7 @@ int main(int argc, char **argv) {
     close_view(v);
   }
 
+  check_ended_refresh();
   check_seek_samples();
   check_seek_order();
   check_delivery_timing();

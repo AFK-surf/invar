@@ -3080,27 +3080,27 @@ static double win_player_pos_limit(double presented_ms, const WinFrameTiming &ti
   return presented_ms + (double)WinPlayer::kIoFrameStarveMs;
 }
 
-static void win_player_refresh_state(View *v, bool seek_landed = false) {
-  WinPlayer *p = v ? v->player : NULL;
-  if (!p || !p->engine || v->failed || p->recovering) return;
-  double d = p->engine->GetDuration();
+template <class Engine>
+static void win_player_refresh_state_on(View *v, const Engine &engine, bool seek_landed = false) {
+  WinPlayer *p = v->player;
+  double d = engine->GetDuration();
   v->dur = (isfinite(d) && d >= 0.0) ? d * 1000.0 : -1.0;
-  double r = p->engine->GetPlaybackRate();
+  double r = engine->GetPlaybackRate();
   if (!p->seek_drive && isfinite(r) && r > 0.0) v->rate = r;
   // MF notifications may have been queued before the last control. Read the engine now, and
   // never turn a pause back into a play (or take an old end for the end of a replay).
-  v->ended = !p->scrub_holding() && !p->seeking && !p->has_pending_seek && !p->awaiting_ack() && p->engine->IsEnded();
-  v->playing = p->want_play && !v->ended && !p->io_paused && (p->seeking || !p->engine->IsPaused());
+  v->ended = !p->scrub_holding() && !p->seeking && !p->has_pending_seek && !p->awaiting_ack() && engine->IsEnded();
+  v->playing = p->want_play && !v->ended && !p->io_paused && (p->seeking || !engine->IsPaused());
   if (v->vw <= 0 || v->vh <= 0) {
     DWORD nw = 0, nh = 0;
-    if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
+    if (SUCCEEDED(engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
       v->vw = (int)nw;
       v->vh = (int)nh;
-      if (p->holding_seek_frame() && p->frame_current && !p->presented && p->engine->HasVideo())
+      if (p->holding_seek_frame() && p->frame_current && !p->presented && engine->HasVideo())
         win_player_deliver(v);
     }
   }
-  USHORT rs = p->engine->GetReadyState();
+  USHORT rs = engine->GetReadyState();
   int was_buf = v->buffering;
   bool io_blocked = p->cache && p->stream && p->cache->stream_blocked_io(p->stream.Get(), NULL, NULL);
   bool stream_has_active_read = false;
@@ -3122,9 +3122,9 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
   v->buffering = !v->ended && p->want_play && !p->all_bytes &&
                  (p->io_paused || (!v->drawn && io_blocked) ||
                   (rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA && (io_blocked || stream_has_active_read)));
-  double t = p->engine->GetCurrentTime();
+  double t = engine->GetCurrentTime();
   // Between successful presentations a long frame can span many normal S_FALSE ticks.
-  bool waiting = p->visible && !p->presented && (p->video || p->engine->HasVideo());
+  bool waiting = p->visible && !p->presented && (p->video || engine->HasVideo());
   if (!p->scrub_holding() && !p->holding_seek_frame() && (!waiting || seek_landed) && !p->seeking && !p->has_pending_seek && isfinite(t) && t >= 0.0)
     v->pos = win_player_position_ms(t, v->dur);
   if (p->video && p->presented_pts >= 0 && !p->seeking && !p->has_pending_seek && !p->scrub_holding() &&
@@ -3139,6 +3139,15 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
     }
   }
   v->ahead = win_player_buffered_ms(v);
+  // A tick can see the end before ENDED. A seek as soon as we publish it must stay paused.
+  if (v->ended) {
+    p->want_play = false;
+    p->io_paused = false;
+    if (v->dur >= 0.0) {
+      v->pos = v->dur;
+      if (v->ahead < v->pos) v->ahead = v->pos;
+    }
+  }
   if (!v->playing || v->buffering || rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) p->observations = 0;
   if (!was_buf && v->buffering) {
     v->buf_since = GetTickCount64();
@@ -3149,6 +3158,12 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
       vlog("view %d: player buffered for %llu ms (pos=%.0f ms, drawn=%d, playing=%d, ended=%d)", v->vid,
            (unsigned long long)dt, v->pos, v->drawn, v->playing, v->ended);
   }
+}
+
+static void win_player_refresh_state(View *v, bool seek_landed = false) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || v->failed || p->recovering) return;
+  win_player_refresh_state_on(v, p->engine, seek_landed);
 }
 
 static bool win_player_needs_tick(View *v) {
@@ -4231,17 +4246,10 @@ static void win_player_on_mf_event(const WinMfEventMsg &m) {
     case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
     case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
       if (ev == MF_MEDIA_ENGINE_EVENT_WAITING || ev == MF_MEDIA_ENGINE_EVENT_PAUSE) p->observations = 0;
-      if (ev == MF_MEDIA_ENGINE_EVENT_ENDED) p->io_paused = false;
       win_player_refresh_state(v, landed);
-      if (v->ended && !p->scrub_holding()) {
-        p->want_play = false;
-        p->io_paused = false;
-        if (v->dur >= 0.0) {
-          v->pos = v->dur;
-          if (v->ahead < v->pos) v->ahead = v->pos;
-        }
-      } else if (!p->scrub_holding() && (win_player_needs_tick(v) || (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && (landed || p->want_play)) ||
-                 ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE)) {
+      if (!v->ended && !p->scrub_holding() &&
+          (win_player_needs_tick(v) || (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && (landed || p->want_play)) ||
+           ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE)) {
         win_player_render_frame(v, false, current && ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE);
       }
       if (ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE || ev == MF_MEDIA_ENGINE_EVENT_WAITING ||
