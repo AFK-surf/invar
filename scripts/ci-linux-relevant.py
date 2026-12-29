@@ -268,6 +268,7 @@ WEBKIT_PROBE_ROOTS = ("packages/host/tests/linux_grab_page_test.c",)
 # the skip.
 NATIVE_INCREMENTAL = (
     "scripts/native-build-one.sh",
+    "scripts/native-slot-run.py",
     "scripts/native-fingerprint.py",
     "scripts/test-native-incremental.sh",
     "scripts/check-ios-host.sh",
@@ -1245,6 +1246,7 @@ WEBKIT_DECISION_SELF_TEST = {
 # path: native_incremental
 NATIVE_INCREMENTAL_SELF_TEST = {
     "scripts/native-build-one.sh": True,
+    "scripts/native-slot-run.py": True,
     "scripts/native-fingerprint.py": True,
     "scripts/test-native-incremental.sh": True,
     "scripts/check-ios-host.sh": True,

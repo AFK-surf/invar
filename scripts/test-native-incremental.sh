@@ -714,6 +714,467 @@ PY
   echo "OK: critical-path trio gating, BUILD_ONLY=1 completion, and apple_webview_syms fail-closed check"
 )
 
+# Verify kernel-managed Python fcntl.flock slot runner (scripts/native-slot-run.py):
+# priority non-overtaking, crit first at the gate, big3-check-or-run barrier & miss file, mixed idle slot,
+# SIGTERM/SIGINT/SIGHUP/double-SIGTERM/SIGKILL lock recovery, --on-exit-touch under queued signals
+# (including the real PID_SLEEP block), timeout fail-open, and gpu timeout cleanup.
+(
+  set -euo pipefail
+  SLOT_RUN="$ROOT/scripts/native-slot-run.py"
+  python3 -m py_compile "$SLOT_RUN"
+  sub="$WORK/flock-slot-run"
+  mkdir -p "$sub"
+
+  python3 -S - "$SLOT_RUN" "$sub" "$ROOT/scripts/check-ios-host.sh" <<'FLOCK_PY'
+import errno, fcntl, os, pathlib, signal, subprocess, sys, time
+
+slot_run, sub_raw, check_sh = sys.argv[1:]
+sub = pathlib.Path(sub_raw)
+PY = sys.executable
+
+def try_lock(path: pathlib.Path):
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+            return None
+        raise
+
+def assert_all_locks_free(slot_dir: pathlib.Path, run_jobs: int, gpu_jobs: int):
+    locks = slot_dir / "locks"
+    to_check = [locks / f"run.{i}" for i in range(run_jobs)] + [locks / f"gpu.{i}" for i in range(gpu_jobs)]
+    to_check.append(locks / "gpu_excl.lock")
+    if locks.is_dir():
+        to_check.extend(locks.glob("big3.*.wait"))
+    for p in to_check:
+        if not p.exists():
+            continue
+        fd = try_lock(p)
+        assert fd is not None, f"lock still held: {p}"
+        os.close(fd)
+    prio = slot_dir / "prio"
+    if prio.is_dir():
+        left = list(prio.glob("*"))
+        assert not left, f"leftover tickets: {left}"
+
+def is_locked(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    fd = try_lock(path)
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+def wait_for(pred, timeout=30.0, msg="timeout"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.02)
+    raise AssertionError(msg)
+
+def sr_cmd(slot_dir, mode, run_jobs, gpu_jobs, extra=(), cmd=()):
+    c = [PY, slot_run, "--slot-dir", str(slot_dir), "--run-jobs", str(run_jobs), "--gpu-jobs", str(gpu_jobs), "--mode", mode]
+    c.extend(extra)
+    if cmd:
+        c.append("--")
+        c.extend(cmd)
+    return c
+
+# 1) Burst non-overtaking: 3 held run.* locks + 6 queued short + big3 + gpu arrivals.
+d = sub / "burst"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+events = d / "events"
+held = [try_lock(d / "locks" / f"run.{i}") for i in range(3)]
+assert all(fd is not None for fd in held)
+shorts = [
+    subprocess.Popen(
+        sr_cmd(d, "short", 3, 2, cmd=[PY, "-c",
+            "import pathlib, sys; p=pathlib.Path(sys.argv[1]); n=len(list(p.glob('p.*'))); "
+            "open(sys.argv[2],'a').write(f'short:{n}\\n')",
+            str(d / "prio"), str(events)])
+    )
+    for _ in range(6)
+]
+time.sleep(0.08)
+p_big3 = subprocess.Popen(sr_cmd(d, "big3", 3, 2, cmd=[PY, "-c", "import sys; open(sys.argv[1],'a').write('big3\\n')", str(events)]))
+p_gpu = subprocess.Popen(sr_cmd(d, "gpu", 3, 2, cmd=[PY, "-c", "import sys; open(sys.argv[1],'a').write('gpu\\n')", str(events)]))
+wait_for(lambda: len(list((d / "prio").glob("p.*"))) == 2, msg="expected 2 live priority tickets")
+for fd in held:
+    os.close(fd)
+for p in [p_big3, p_gpu, *shorts]:
+    assert p.wait(timeout=30) == 0
+txt = events.read_text()
+overtakes = [ln for ln in txt.splitlines() if ln.startswith("short:") and ln != "short:0"]
+assert not overtakes, f"priority overtakes: {txt}"
+assert_all_locks_free(d, 3, 2)
+
+# 2) crit bypasses waiting priority tickets.
+d = sub / "crit"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+t_fd = os.open(str(d / "prio" / "p.fake.live"), os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(t_fd, fcntl.LOCK_EX)
+# (One that yields waits INVAR_PRIO_WAIT_TIMEOUT, 60 s, so the limit of 30 s tells, on a busy machine too.)
+assert subprocess.run(sr_cmd(d, "crit", 2, 1, cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+os.close(t_fd)
+os.unlink(d / "prio" / "p.fake.live")
+assert_all_locks_free(d, 2, 1)
+
+# 3) big3-check-or-run: holds wait lock until gate exists, FRESH locks ticket before releasing wait lock,
+#    and missing output releases wait lock and leaves a miss file.
+d = sub / "big3-cor"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+gate = d / "built.done"
+bin_path = d / "fake_big3"
+bin_path.write_text(f"#!{PY}\nimport sys\nopen({str(d / 'ran')!r}, 'a').write('big3\\n')\n")
+os.chmod(bin_path, 0o755)
+p_b = subprocess.Popen(sr_cmd(d, "big3-check-or-run", 1, 1, extra=[
+    "--key", "apple-text", "--name", "apple_text_test", "--out", str(bin_path),
+    "--gate-file", str(gate), "--reuse-archive", "--run-bin", str(bin_path),
+]))
+wait_for(lambda: is_locked(d / "locks" / "big3.apple-text.wait"),
+         msg="big3 did not acquire wait lock")
+p_s = subprocess.Popen(sr_cmd(d, "short", 1, 1, extra=[], cmd=[PY, "-c",
+    "import pathlib, sys; open(sys.argv[1],'a').write('short:' + ('ran' if pathlib.Path(sys.argv[2]).exists() else 'before') + '\\n')",
+    str(d / "order"), str(d / "ran")]))
+time.sleep(0.15)
+assert p_s.poll() is None, "short did not yield while big3 held wait lock"
+gate.touch()
+assert p_b.wait(timeout=30) == 0
+assert p_s.wait(timeout=30) == 0
+assert (d / "order").read_text().strip() == "short:ran", f"wrong order: {(d / 'order').read_text()}"
+assert_all_locks_free(d, 2, 1)
+
+# Cache miss writes --miss-file, returns 0, and releases wait lock immediately.
+miss_file = d / "gpu3d-exec.miss"
+miss = subprocess.run(sr_cmd(d, "big3-check-or-run", 2, 1, extra=[
+    "--key", "gpu3d-exec", "--name", "gpu3d_exec_test", "--out", str(d / "missing"),
+    "--gate-file", str(gate), "--reuse-archive", "--run-bin", str(d / "missing"),
+    "--miss-file", str(miss_file),
+]), timeout=30)
+assert miss.returncode == 0 and miss_file.exists(), f"expected rc=0 + miss_file on rebuild, got rc={miss.returncode}"
+miss_file.unlink()
+assert_all_locks_free(d, 2, 1)
+
+# Cache hit returning exit code 42 must NOT trigger rebuild (runs once, returns 42, no .miss file).
+hit42_bin = d / "fake_big3_42"
+hit42_cnt = d / "hit42.count"
+hit42_bin.write_text(f"#!{PY}\nimport sys\nopen({str(hit42_cnt)!r}, 'a').write('x')\nsys.exit(42)\n")
+os.chmod(hit42_bin, 0o755)
+hit42_script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+build_one() {{ echo "unexpected rebuild" > "{d / 'hit42.rebuilt'}"; exit 99; }}
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{d}"
+SLOT_DIR="{d}"
+STAMP_DIR="{d}"
+COMPILER_ID="cc"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 RUN_JOBS=2 GPU_JOBS=1
+run_big3_worker hit42 fake_big3_42 "{hit42_bin}" "{gate}" "{gate}" "{gate}" true
+"""
+hit42_res = subprocess.run(["/bin/bash", "-c", hit42_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+assert hit42_res.returncode == 42, f"expected rc=42 from run_big3_worker, got {hit42_res.returncode}: {hit42_res.stderr}"
+assert hit42_cnt.read_text() == "x", f"expected single run, got {hit42_cnt.read_text()!r}"
+assert not (d / "hit42.rebuilt").exists(), "cache hit returning 42 wrongly triggered rebuild"
+assert not (d / "big3-hit42.miss").exists(), "stale .miss file left behind"
+assert_all_locks_free(d, 2, 1)
+
+# Incremental check hit prints FRESH and runs binary.
+fp_stub = d / "fp_stub.py"
+fp_stub.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
+inc_res = subprocess.run(sr_cmd(d, "big3-check-or-run", 2, 1, extra=[
+    "--key", "mac-tray-panel", "--name", "mac_tray_panel_test", "--out", str(bin_path),
+    "--gate-file", str(gate), "--incremental", "--fingerprint-script", str(fp_stub),
+    "--stamp", str(d / "stamp"), "--compiler-id", "cc", "--run-bin", str(bin_path),
+]), stdout=subprocess.PIPE, text=True, timeout=30)
+assert inc_res.returncode == 0 and "FRESH   mac_tray_panel_test" in inc_res.stdout, inc_res.stdout
+assert_all_locks_free(d, 2, 1)
+
+# 4) Mixed mode: gpu holds gpu.0, gpu_excl queued (no ticket yet), short gets idle run.1 immediately.
+d = sub / "mixed"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+g_fd = try_lock(d / "locks" / "gpu.0")
+assert g_fd is not None
+p_x = subprocess.Popen(sr_cmd(d, "gpu_excl", 2, 2, cmd=[PY, "-c", "pass"]))
+time.sleep(0.12)
+assert not list((d / "prio").glob("p.*")), "queued gpu_excl created ticket before holding all gpu locks"
+assert subprocess.run(sr_cmd(d, "short", 2, 2, cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+os.close(g_fd)
+assert p_x.wait(timeout=30) == 0
+assert_all_locks_free(d, 2, 2)
+
+# 5) Signal resilience: single TERM/INT/HUP, 5x double TERM, and SIGKILL kernel recovery.
+for sig_name, sig_num, want_rc in [
+    ("TERM", signal.SIGTERM, 143),
+    ("INT", signal.SIGINT, 130),
+    ("HUP", signal.SIGHUP, 129),
+    *[("DOUBLE_TERM", signal.SIGTERM, 143) for _ in range(5)],
+]:
+    d = sub / f"sig-{sig_name.lower()}-{time.monotonic_ns()}"
+    (d / "locks").mkdir(parents=True)
+    (d / "prio").mkdir()
+    r0 = try_lock(d / "locks" / "run.0")
+    r1 = try_lock(d / "locks" / "run.1")
+    done = d / "exit.done"
+    # Spawn with SIGINT ignored to simulate POSIX background subshell inheritance.
+    def _pre():
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    p = subprocess.Popen(sr_cmd(d, "gpu_excl", 2, 1, extra=["--on-exit-touch", str(done)], cmd=[PY, "-c", "import sys; sys.exit(99)"]), preexec_fn=_pre)
+    wait_for(lambda: len(list((d / "prio").glob("p.*"))) == 1, msg=f"{sig_name}: ticket did not appear")
+    os.kill(p.pid, sig_num)
+    if sig_name == "DOUBLE_TERM":
+        time.sleep(0.01)
+        try:
+            os.kill(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    rc = p.wait(timeout=30)
+    os.close(r0)
+    os.close(r1)
+    assert rc == want_rc, f"{sig_name}: rc={rc}, want {want_rc}"
+    assert done.exists(), f"{sig_name}: --on-exit-touch missing"
+    assert_all_locks_free(d, 2, 1)
+
+# SIGKILL while holding gpu_excl + all gpu.* + run.0 + locked ticket: kernel frees all locks immediately.
+d = sub / "sigkill"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+child_pid_file = d / "child.pid"
+p_k = subprocess.Popen(sr_cmd(d, "gpu_excl", 2, 2, cmd=[PY, "-c",
+    "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)",
+    str(child_pid_file)]))
+wait_for(lambda: child_pid_file.exists(), msg="gpu_excl child did not start")
+assert is_locked(d / "locks" / "gpu_excl.lock") and is_locked(d / "locks" / "gpu.0") and is_locked(d / "locks" / "gpu.1") and is_locked(d / "locks" / "run.0")
+dead_ticket = d / "prio" / "p.dead.orphan"
+dead_tfd = os.open(str(dead_ticket), os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(dead_tfd, fcntl.LOCK_EX)
+os.close(dead_tfd)
+os.kill(p_k.pid, signal.SIGKILL)
+p_k.wait(timeout=30)
+try:
+    assert subprocess.run(sr_cmd(d, "short", 2, 2, cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+    assert subprocess.run(sr_cmd(d, "gpu_excl", 2, 2, cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+    assert_all_locks_free(d, 2, 2)
+finally:
+    cpid = int(child_pid_file.read_text().strip())
+    if cpid > 1:
+        try:
+            os.kill(cpid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+# 6) Real PID_SLEEP block with exec python3: queued on gpu.0 and run.0, hit with TERM/INT/HUP.
+text = pathlib.Path(check_sh).read_text(encoding="utf-8")
+lines = text.splitlines()
+b = None
+sleep_block = None
+for i, ln in enumerate(lines):
+    if ln == "  (":
+        b = i
+    if ln.startswith("  PID_SLEEP=$!"):
+        sleep_block = "\n".join(lines[b:i + 1])
+        break
+assert sleep_block, "could not extract PID_SLEEP block"
+
+for stop_at in ("gpu.0", "run.0"):
+    for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
+        d = sub / f"sleep-{stop_at.replace('.', '')}-{sig_name.lower()}"
+        (d / "slots" / "locks").mkdir(parents=True)
+        (d / "out").mkdir()
+        (d / "logs").mkdir()
+        for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys"):
+            (d / "slots" / f"{f}.done").touch()
+        fake = d / "out" / "apple_render_sleep_test"
+        fake.write_text("#!/bin/sh\necho unexpected > " + str(d / "ran") + "\n")
+        os.chmod(fake, 0o755)
+        held = [try_lock(d / "slots" / "locks" / stop_at)]
+        if stop_at == "run.0":
+            held.append(try_lock(d / "slots" / "locks" / "run.1"))
+        ready_check = (
+            f'[ -d "{d / "slots" / "prio"}" ]'
+            if stop_at == "gpu.0"
+            else f'for _t in "{d / "slots" / "prio"}"/p.*; do [ -e "$_t" ] && break; done; [ -e "${{_t:-}}" ]'
+        )
+        script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}"
+OUT_DIR="{d / 'out'}"
+TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=1
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=1
+{sleep_block}
+ready=0
+for _i in $(seq 1 400); do
+  if {ready_check}; then ready=1; break; fi
+  sleep 0.05
+done
+[ "$ready" -eq 1 ] || {{ echo "SETUP_NOT_READY"; exit 5; }}
+sleep 0.05
+kill -{sig_name} "$PID_SLEEP"
+rc=0
+wait "$PID_SLEEP" 2>/dev/null || rc=$?
+echo "SLEEP_RC=$rc"
+"""
+        env = dict(os.environ, LC_ALL="C")
+        res = subprocess.run(["/bin/bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=60)
+        for fd in held:
+            os.close(fd)
+        assert f"SLEEP_RC={want_rc}" in res.stdout, f"{stop_at}/{sig_name}: {res.stdout} {res.stderr}"
+        assert (d / "slots" / "apple-sleep.done").exists(), f"{stop_at}/{sig_name}: missing apple-sleep.done"
+        assert not (d / "ran").exists(), f"{stop_at}/{sig_name}: cancelled worker ran"
+        assert_all_locks_free(d / "slots", 2, 1)
+
+# Running PID_SLEEP hit with HUP / TERM / double TERM must return 129/143 with zero PermissionError/Traceback.
+for sig_name, want_rc, do_double in [("HUP", 129, False), ("TERM", 143, False), ("TERM", 143, True)]:
+    tag = "double" if do_double else sig_name.lower()
+    d = sub / f"sleep-running-{tag}"
+    (d / "slots" / "locks").mkdir(parents=True)
+    (d / "out").mkdir()
+    (d / "logs").mkdir()
+    for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys"):
+        (d / "slots" / f"{f}.done").touch()
+    fake = d / "out" / "apple_render_sleep_test"
+    running_mark = d / "running"
+    fake.write_text(f"#!{PY}\nimport pathlib, time\npathlib.Path({str(running_mark)!r}).touch()\ntime.sleep(30)\n")
+    os.chmod(fake, 0o755)
+    send_second = 'sleep 0.01; kill -TERM "$PID_SLEEP" 2>/dev/null || true' if do_double else ":"
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}"
+OUT_DIR="{d / 'out'}"
+TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=1
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=1
+{sleep_block}
+ready=0
+for _i in $(seq 1 400); do
+  if [ -e "{running_mark}" ]; then ready=1; break; fi
+  sleep 0.05
+done
+[ "$ready" -eq 1 ] || {{ echo "SETUP_NOT_RUNNING"; exit 5; }}
+kill -{sig_name} "$PID_SLEEP"
+{send_second}
+rc=0
+wait "$PID_SLEEP" 2>/dev/null || rc=$?
+echo "RUNNING_RC=$rc"
+"""
+    env = dict(os.environ, LC_ALL="C")
+    res = subprocess.run(["/bin/bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=60)
+    log_txt = (d / "logs" / "apple-render-sleep.log").read_text() if (d / "logs" / "apple-render-sleep.log").exists() else ""
+    combined_err = res.stderr + log_txt
+    assert f"RUNNING_RC={want_rc}" in res.stdout, f"running/{tag}: {res.stdout} err={combined_err}"
+    assert "PermissionError" not in combined_err and "Traceback" not in combined_err, f"running/{tag}: {combined_err}"
+    assert (d / "slots" / "apple-sleep.done").exists(), f"running/{tag}: missing apple-sleep.done"
+    assert_all_locks_free(d / "slots", 2, 1)
+
+# 7) INVAR_PRIO_WAIT_TIMEOUT fail-open and --gpu-timeout process-group cleanup.
+d = sub / "timeout"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+t_fd = os.open(str(d / "prio" / "p.stuck.live"), os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(t_fd, fcntl.LOCK_EX)
+env = dict(os.environ, INVAR_PRIO_WAIT_TIMEOUT="1")
+w_res = subprocess.run(sr_cmd(d, "short", 2, 1, cmd=[PY, "-c", "pass"]), stderr=subprocess.PIPE, text=True, env=env, timeout=30)
+os.close(t_fd)
+assert w_res.returncode == 0 and "WARN" in w_res.stderr, f"expected fail-open WARN: {w_res.returncode} {w_res.stderr}"
+# Next short auto-reaps the now-unlocked stale ticket.
+assert subprocess.run(sr_cmd(d, "short", 2, 1, cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+assert_all_locks_free(d, 2, 1)
+
+env = dict(os.environ, INVAR_GPU_TIMEOUT_SAMPLE="0")
+to_res = subprocess.run(sr_cmd(d, "gpu", 2, 1, extra=["--gpu-timeout", "3", "--print-run-timing"], cmd=[PY, "-c", "import time; time.sleep(30)"]),
+                        stderr=subprocess.PIPE, text=True, env=env, timeout=30)
+assert to_res.returncode == 124 and "TIMEOUT" in to_res.stderr, f"expected gpu timeout 124: {to_res.returncode} {to_res.stderr}"
+assert f"  RUN    {os.path.basename(PY)} -c import time" in to_res.stderr, f"timing line without the arguments (--part N): {to_res.stderr}"
+assert_all_locks_free(d, 2, 1)
+
+# 8) The real PID_MAC_PAGE_KEYS block with everything built: the critical-path test takes the only run slot before a
+#    big3 that waits for mac-page-keys-built.done is let in.
+b = next(i for i, ln in enumerate(lines) if ln.startswith("  PID_MAC_PAGE_KEYS=$!"))
+keys_block = "\n".join(lines[max(i for i in range(b) if lines[i] == "  ("):b + 1])
+d = sub / "crit-first"
+for x in ("slots/locks", "slots/prio", "out", "logs"):
+    (d / x).mkdir(parents=True)
+for name in ("mac_page_keys_test", "apple_text_test"):
+    fake = d / "out" / name
+    fake.write_text(f"#!/bin/sh\necho {name} >> '{d / 'order'}'\necho 'mac_page_keys_test: OK'\n")
+    os.chmod(fake, 0o755)
+p_b = subprocess.Popen(sr_cmd(d / "slots", "big3-check-or-run", 1, 1, extra=[
+    "--key", "apple-text", "--name", "apple_text_test", "--out", str(d / "out" / "apple_text_test"),
+    "--gate-file", str(d / "slots" / "mac-page-keys-built.done"), "--reuse-archive", "--run-bin", str(d / "out" / "apple_text_test"),
+]), stdout=subprocess.DEVNULL)
+wait_for(lambda: is_locked(d / "slots" / "locks" / "big3.apple-text.wait"), msg="big3 did not wait at the gate")
+script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}"
+OUT_DIR="{d / 'out'}"
+TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=1 GPU_JOBS=1
+{keys_block}
+wait "$PID_MAC_PAGE_KEYS"
+"""
+res = subprocess.run(["/bin/bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+assert res.returncode == 0 and p_b.wait(timeout=30) == 0, f"crit-first: {res.stdout} {res.stderr}"
+assert (d / "order").read_text().split() == ["mac_page_keys_test", "apple_text_test"], f"critical-path test was overtaken: {(d / 'order').read_text()!r}"
+assert_all_locks_free(d / "slots", 1, 1)
+
+# 9) A program that a signal ends: the shell's exit code, and its log says so.
+d = sub / "crash"
+c_res = subprocess.run(sr_cmd(d, "short", 1, 1, cmd=["/bin/sh", "-c", "kill -KILL $$"]), stderr=subprocess.PIPE, text=True, timeout=30)
+assert c_res.returncode == 137 and "CRASH  sh -c kill" in c_res.stderr, f"crash: {c_res.returncode} {c_res.stderr!r}"
+assert_all_locks_free(d, 1, 1)
+
+# 10) A ticket is locked before a reader can see it (a reader takes an unlocked one for a dead one and removes it).
+import importlib.util
+stops = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+spec = importlib.util.spec_from_file_location("native_slot_run", slot_run)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+for s, how in stops.items():
+    signal.signal(s, how)
+d = sub / "ticket"
+(d / "locks").mkdir(parents=True)
+real_flock = fcntl.flock
+def look_first(fd, op):
+    if op == fcntl.LOCK_EX:
+        mod._has_live_waiter(d / "locks", d / "prio")
+    return real_flock(fd, op)
+fcntl.flock = look_first
+try:
+    t_fd, t_path = mod._create_ticket(d / "prio")
+finally:
+    fcntl.flock = real_flock
+assert os.path.exists(t_path) and mod._has_live_waiter(d / "locks", d / "prio"), "a new ticket was taken for a dead one"
+mod._remove_ticket(t_fd, t_path)
+assert_all_locks_free(d, 1, 1)
+
+print("OK: flock slot runner (priority, crit first, big3-check-or-run, mixed, signals, double-TERM, SIGKILL, PID_SLEEP, timeouts, crash, ticket)")
+FLOCK_PY
+)
+
 # Syntax check all scripts/*.sh under the active bash.
 for script in "$ROOT"/scripts/*.sh; do
   "$BASH" -n "$script"
