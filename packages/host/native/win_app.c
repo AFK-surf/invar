@@ -169,6 +169,7 @@ typedef struct WinSlot {
   uint16_t cur_down_vk;
   int cur_down_active;
   int cur_down_repeat;
+  int syskey_consumed;
   double caret[4];
   // how tall the system caret this window made is now, in pixels (0: it has none): ime_place makes it again as tall
   // as the caret's line where that changed
@@ -2181,6 +2182,13 @@ static void key_down(WPARAM vk, int is_repeat) {
   ws->cur_down_repeat = prev_repeat;
 }
 
+// Whether the root top-level window of `h` (handling both top-level HWNDs and embedded WS_CHILD HWNDs) has a native
+// Win32 HMENU attached.
+static int win_root_has_menu(HWND h) {
+  HWND root = GetAncestor(h, GA_ROOT);
+  return (root && GetMenu(root) != NULL) ? 1 : 0;
+}
+
 // Return whether the window procedure should consume the message.
 static void win_phys_key_message(HWND h, WPARAM wp, LPARAM lp, int down) {
   win_phys_message(&ws->phys, win_active, h, wp, lp, down, ws->phys.on && ws->ime_active, mods_told(), ws->marked_len > 0);
@@ -2240,6 +2248,18 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     win_held_record((uint16_t)wp, 51);
     mb_cb.key(win_active, 51, 1 | (is_repeat ? MB_KEY_REPEAT : 0));
     return 1;
+  }
+  // Single Alt+<key> / Alt+Shift+<key> (non-reserved, and only when the root window has no native HMENU):
+  // dispatch to the app so shortcuts and hotkey recorders work without intercepting host menu mnemonics.
+  {
+    int mods = mods_now();
+    UINT ch = MapVirtualKeyW((UINT)wp, MAPVK_VK_TO_CHAR);
+    int32_t alt_code = mb_win_syskey_alt_code((uint32_t)wp, mods, (uint32_t)ch, ws->marked_len, win_root_has_menu(h));
+    if (alt_code) {
+      win_held_record((uint16_t)wp, alt_code);
+      mb_cb.key(win_active, alt_code, mods | (is_repeat ? MB_KEY_REPEAT : 0));
+      return 1;
+    }
   }
   return 0;
 }
@@ -3658,13 +3678,28 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       break;
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
-      if (win_dispatch_vk_down(h, wp, lp, msg == WM_SYSKEYDOWN)) return 0;
+      ws->syskey_consumed = 0;
+      if (win_dispatch_vk_down(h, wp, lp, 0)) return 0;
       break;
+    case WM_SYSKEYDOWN: {
+      int consumed = win_dispatch_vk_down(h, wp, lp, 1);
+      ws->syskey_consumed = consumed ? 1 : 0;
+      if (consumed) return 0;
+      break;
+    }
     case WM_KEYUP:
     case WM_SYSKEYUP:
+      ws->syskey_consumed = 0;
       if (win_dispatch_vk_up(wp, lp, msg == WM_SYSKEYUP)) return 0;
       break;
+    case WM_SYSCHAR: {
+      int consumed = ws->syskey_consumed;
+      ws->syskey_consumed = 0;
+      int key_catching_active = ws->key_catching && ws->ime_active && ws->marked_len == 0;
+      if (mb_win_syschar_suppress((uint32_t)wp, mods_now(), key_catching_active, win_root_has_menu(h), consumed))
+        return 0;
+      break;
+    }
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key(win_active, (int32_t)wp, (int32_t)lp);
       return 0;
@@ -3702,6 +3737,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
+      ws->syskey_consumed = 0;
       mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
       win_reconcile_right_down(0);
       if (lock_win == win_active) lock_set(0);

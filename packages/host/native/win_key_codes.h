@@ -51,4 +51,51 @@ static inline int32_t mb_win_page_key(uint32_t vk, int32_t mods, uint32_t ch) {
              : 0;
 }
 
+// Whether a WM_SYSKEYDOWN (`vk` with `mods` held) is a Windows system-reserved key that must stay with
+// DefWindowProcW when no key catcher is active:
+// - Bare modifiers (Shift, Ctrl, Alt, Win)
+// - Alt+F4 (window close, without Ctrl/Win)
+// - Alt+Tab / Alt+Shift+Tab (task switcher, without Ctrl/Win)
+// - Alt+Escape / Alt+Shift+Escape (window z-order cycle, without Ctrl/Win)
+// - Plain Alt+Space (window system menu SC_KEYMENU ' ', without Shift/Ctrl/Win)
+static inline int mb_win_syskey_reserved(uint32_t vk, int32_t mods) {
+  if (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0xA0 || vk == 0xA1 || vk == 0xA2 || vk == 0xA3 ||
+      vk == 0xA4 || vk == 0xA5 || vk == 0x5B || vk == 0x5C)
+    return 1;
+  if ((mods & 4) && !(mods & (2 | 8))) {
+    if (vk == 0x73 || vk == 0x09 || vk == 0x1B) return 1;
+    if (vk == 0x20 && !(mods & 1)) return 1;
+  }
+  return 0;
+}
+
+// App key code for a single-Alt (or Alt+Shift) WM_SYSKEYDOWN when no key catcher is active, no IME
+// composition is under way (`marked_len == 0`), and the root window has no native Win32 menu bar
+// (`has_menu == 0`). Returns 0 for non-Alt syskeys (e.g. bare F10), Ctrl/Win chords (AltGr / Ctrl+Alt
+// arrive on WM_KEYDOWN), system-reserved Alt shortcuts, Insert (key-catcher-only), or unmapped keys.
+static inline int32_t mb_win_syskey_alt_code(uint32_t vk, int32_t mods, uint32_t ch, int marked_len, int has_menu) {
+  if (marked_len != 0 || has_menu != 0) return 0;
+  if (!(mods & 4) || (mods & (2 | 8))) return 0;
+  if (mb_win_syskey_reserved(vk, mods)) return 0;
+  int32_t named = mb_win_key_named(vk);
+  if (named && vk != 0x2D) return named;
+  return mb_win_key_char(ch);
+}
+
+// Whether WM_SYSCHAR (`ch`, UTF-16 code unit from wParam) should be suppressed (return 0 from WndProc)
+// so DefWindowProcW does not trigger SC_KEYMENU / system menu beep:
+// - Never suppress if the preceding WM_SYSKEYDOWN was not consumed by this host (`!syskey_consumed`).
+// - While a key catcher is active, suppress all consumed WM_SYSCHAR (including Alt+Space).
+// - Otherwise, if the root window has a real Win32 HMENU, leave menu mnemonics to DefWindowProcW.
+// - Otherwise, preserve plain Alt+Space (`ch == ' '` without Shift) for the standard window system menu,
+//   and suppress all other consumed Alt+<char> WM_SYSCHAR.
+static inline int mb_win_syschar_suppress(uint32_t ch, int32_t mods, int key_catching_active, int has_menu,
+                                          int syskey_consumed) {
+  if (!syskey_consumed) return 0;
+  if (key_catching_active) return 1;
+  if (has_menu) return 0;
+  if (ch == ' ' && !(mods & 1)) return 0;
+  return 1;
+}
+
 #endif
