@@ -196,7 +196,11 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
   |> ignore
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
   // (what it holds carried with its shape while that goes: said for what judges a step inside it, Tree::on_way_at)
-  v.carries_until(fn() { dmax(s.pending_end, s.ends_at()) }) |> ignore
+  v.carries_until(
+    fn() { dmax(s.pending_end, s.ends_at()) },
+    ends_y=fn() { dmax(s.pending_end, dmax(s.ways[1].ends_at(), s.ways[3].ends_at())) },
+  )
+  |> ignore
   // A pooled block sleeps. A row kept alive beyond the window is only hidden and can still
   // move into view. It needs to follow the same clock as its neighbours.
   if v.row_named() is Some(_) {
@@ -306,18 +310,16 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   |> ignore
   v.drawn_off(.By(fn() { p.off() })) |> ignore
   // (what it holds carried with it while it goes: said for what judges a step inside it, Tree::on_way_at)
-  v.carries_until(fn() {
-    let mut m = p.pending_end
-    let a = p.x.ends_at()
-    if a > m {
-      m = a
-    }
-    let b = p.y.ends_at()
-    if b > m {
-      m = b
-    }
-    m
-  })
+  v.carries_until(
+    fn() { dmax(p.pending_end, dmax(p.x.ends_at(), p.y.ends_at())) },
+    ends_y=fn() {
+      let sy = match p.ride.untracked() {
+        Some((s, _)) => dmax(s.ways[1].ends_at(), s.ways[3].ends_at())
+        Option::None => -1.0
+      }
+      dmax(p.pending_end, dmax(p.y.ends_at(), sy))
+    },
+  )
   |> ignore
 }
 

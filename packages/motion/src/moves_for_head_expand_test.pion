@@ -1,0 +1,1261 @@
+import "signals"
+import "ui"
+import "view"
+
+test "head expand with moves_with inside fixed-height scrolls_reused (flips=true) keeps bottom rows alive on frame 0 and prunes on settle" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 560.0)
+    root.box(fn(vp : view::View) -> Unit {
+      vp.width(250.0).height(560.0).ground(0x181A20FFL).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).row(true).lines_up(Some(view::Along::Middle))
+          row.box(fn(tile : view::View) -> Unit {
+            tile.size(24.0, 24.0).ground(0x3A86FFFFL)
+            m.moves_with(tile)
+          })
+          <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } />
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        flips=true,
+        head=fn(h : view::View) -> Unit {
+          h.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 228.0 } else { 0.0 }) })).ground(0x20242CFFL)
+          m.reshapes(h)
+        },
+      )
+    })
+  }, w=250.0, h=560.0)
+  t.run_for(300.0)
+  debug_assert(t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "rest: Row 5 and Row 6 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let spare5 = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6 = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare5 && !spare6 && t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "frame 0 (+0.05ms): bottom rows vanished during head expand (spare5=\{spare5}, spare6=\{spare6})")
+  t.frame(ms=90.0)
+  let spare5_mid = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6_mid = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare5_mid && !spare6_mid && t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "mid-transition (+90ms): bottom rows vanished early (spare5=\{spare5_mid}, spare6=\{spare6_mid})")
+  t.run_for(300.0)
+  let spare5_after = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6_after = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(spare5_after && spare6_after, "after settle: Row 5 and Row 6 should be recycled")
+  debug_assert(t.drawn_of("Row 5") is None && t.drawn_of("Row 6") is None, "after settle: Row 5 and Row 6 should not be drawn")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand with only row moves_with (no ancestor reshapes) keeps bottom rows alive on frame 0 and prunes on settle" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 560.0)
+    root.box(fn(vp : view::View) -> Unit {
+      vp.width(250.0).height(560.0).ground(0x181A20FFL).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).row(true).lines_up(Some(view::Along::Middle))
+          row.box(fn(tile : view::View) -> Unit {
+            tile.size(24.0, 24.0).ground(0x3A86FFFFL)
+            m.moves_with(tile)
+          })
+          <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } />
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        flips=false,
+        head=fn(h : view::View) -> Unit {
+          h.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 228.0 } else { 0.0 }) })).ground(0x20242CFFL)
+        },
+      )
+    })
+  }, w=250.0, h=560.0)
+  t.run_for(300.0)
+  debug_assert(t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "rest: Row 5 and Row 6 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let spare5 = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6 = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare5 && !spare6 && t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "frame 0 (+0.05ms): bottom rows vanished during head expand (spare5=\{spare5}, spare6=\{spare6})")
+  t.frame(ms=90.0)
+  let spare5_mid = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6_mid = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!spare5_mid && !spare6_mid && t.drawn_of("Row 5") is Some(_) && t.drawn_of("Row 6") is Some(_), "mid-transition (+90ms): bottom rows vanished early (spare5=\{spare5_mid}, spare6=\{spare6_mid})")
+  t.run_for(300.0)
+  let spare5_after = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  let spare6_after = match row6.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(spare5_after && spare6_after, "after settle: Row 5 and Row 6 should be recycled")
+  debug_assert(t.drawn_of("Row 5") is None && t.drawn_of("Row 6") is None, "after settle: Row 5 and Row 6 should not be drawn")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand in transition: sibling moves_for lays out before arm_after, no head reshapes, heights_version+est_by+put(0)" {
+  ui::set_reduced_motion(Some(false))
+  // Mode A: top bar in flow (104pt), head 0pt, rows 40pt.
+  // Mode B: top bar over (vh grows 480->584), head 228pt, rows 36pt.
+  let want_b = signals::signal(false)
+  let mode_a = signals::signal(true)
+  let inner_phase = signals::signal(0)
+  let phase_go = signals::signal(0)
+  let heights_ver = signals::signal(0)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let rows_ref : Array[Option[view::View]] = []
+  for _ in 0..<40 { rows_ref.push(None) }
+  let made_count = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.transitions_only()
+    root.size(250.0, 584.0)
+    let arm_after : signals::Ref[(view::View) -> Unit] = signals::ref_new(fn(_) { })
+    let cur_phase = signals::ref_new(0)
+    root.box(fn(outer : view::View) -> Unit {
+      outer.size(250.0, 584.0)
+      // Sibling motion group reacting to mode_a runs laid_window_now() before arm_after sets phase_go.
+      let m_bar = moves_for(outer, fn() { mode_a.get() }, spec=tween(320.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let m = moves_for(outer, fn() { phase_go.get() }, spec=tween(320.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      arm_after.v = fn(anchor : view::View) -> Unit {
+        anchor.reacts(fn() { inner_phase.get() }, fn(v) { phase_go.set(v) }, at_start=false)
+      }
+      outer.box(fn(bar_outer : view::View) -> Unit {
+        bar_outer.width(250.0).height(view::Live::By(fn() { Some(104.0) })).over(view::Live::By(fn() { !mode_a.get() }))
+        m_bar.reshapes(bar_outer)
+      }) |> ignore
+      outer.box(fn(vp : view::View) -> Unit {
+        vp.width(250.0).fill().min_height(0.0).ground(0x181A20FFL).scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            made_count.v += 1
+            let k = signals::untracked(key_by)
+            if k >= 0 && k < rows_ref.length() { rows_ref[k] = Some(row) }
+            row
+            .width(250.0)
+            .height(view::Live::By(fn() { Some(if mode_a.get() { 40.0 } else { 36.0 }) }))
+            .row(true)
+            .lines_up(Some(view::Along::Middle))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Tab, label="Row \{key_by()}")) }))
+            row.box(fn(tile : view::View) -> Unit {
+              tile.size(24.0, 24.0).ground(0x3A86FFFFL)
+              m.moves_with(tile)
+            })
+            <ui::Text in={row} size={13.0} text_by=>{ "Row \{key_by()}" } />
+          },
+          reuses=fn(_) { true },
+          est_by=fn() { if mode_a.get() { 40.0 } else { 36.0 } },
+          heights_version=fn() { heights_ver.get() },
+          slop=0.0,
+          at_once=true,
+          flips=false,
+          head=fn(h : view::View) -> Unit {
+            // Plain rigid spacer with NO m.reshapes(h).
+            h.rigid().points(false).width(250.0).height(view::Live::By(fn() {
+              Some(if mode_a.get() { 0.0 } else { 228.0 })
+            })).ground(0x20242CFFL)
+          },
+        )
+        m.reshapes(vp)
+        // Registered AFTER scrolls_reused so heights_version and put(0.0) flush before moves_for.
+        (arm_after.v)(vp)
+      }) |> ignore
+    }) |> ignore
+    root.reacts(fn() { want_b.get() }, fn(to_b) {
+      if to_b {
+        cur_phase.v += 1
+        let next_p = cur_phase.v
+        view::transition(fn() {
+          mode_a.set(false)
+          inner_phase.set(next_p)
+          heights_ver.set(heights_ver.untracked() + 1)
+          sc.put(0.0)
+        })
+      }
+    }, at_start=false)
+  }, w=250.0, h=584.0)
+  t.run_for(300.0)
+  // Rest: bar=104pt, vp=480pt, rows 0..11 (12 * 40 = 480) are visible.
+  let mut rest_vis : Array[Int] = []
+  for k in 0..<40 {
+    let found = t.query(view::Role::Tab, label="Row \{k}") is Some(_)
+    if found { rest_vis.push(k) }
+  }
+  debug_assert(rest_vis.contains(10) && rest_vis.contains(11), "rest: expected rows 10 and 11 visible, count=\{rest_vis.length()}")
+
+  t.by_hand(fn() { want_b.set(true) })
+  t.frame(ms=0.05)
+  let mut vanished : Array[String] = []
+  for k in rest_vis {
+    let sp = match rows_ref[k] { Some(r) => r.is_spare_hidden(); None => true }
+    let q = t.query(view::Role::Tab, label="Row \{k}") is Some(_)
+    if sp || !q {
+      vanished.push("Row \{k}(spare=\{sp},q=\{q})")
+    }
+  }
+  let vanished_s = vanished.join(", ")
+  debug_assert(vanished.is_empty(), "frame 0 (+0.05ms): vanished rows during head expand: \{vanished_s}")
+
+  let made_after_f0 = made_count.v
+  for f in 0..<18 {
+    t.frame(ms=16.0)
+    let mut vanished_mid : Array[String] = []
+    for k in rest_vis {
+      let sp = match rows_ref[k] { Some(r) => r.is_spare_hidden(); None => true }
+      let q = t.query(view::Role::Tab, label="Row \{k}") is Some(_)
+      if sp || !q {
+        vanished_mid.push("Row \{k}(spare=\{sp},q=\{q})")
+      }
+    }
+    let vanished_mid_s = vanished_mid.join(", ")
+    debug_assert(vanished_mid.is_empty(), "anim frame \{f}: vanished rows: \{vanished_mid_s}")
+  }
+  debug_assert(made_count.v == made_after_f0, "anim frames made extra rows: \{made_count.v - made_after_f0}")
+  t.run_for(300.0)
+  // After settle: head=228, vp=584, rows 36pt -> rows 0..9 visible (228 + 10*36 = 588), rows 10..11 outside.
+  let sp10 = match rows_ref[10] { Some(r) => r.is_spare_hidden(); None => true }
+  let sp11 = match rows_ref[11] { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(sp10 && sp11, "after settle: rows 10 and 11 should be recycled (sp10=\{sp10}, sp11=\{sp11})")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "plain header growth while one tile moves sideways must release the stationary bottom row" {
+  ui::set_reduced_motion(Some(false))
+  let right = signals::signal(false)
+  let h = signals::signal(0.0)
+  let bottom : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(200.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { right.get() }, spec=tween(350.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(v : view::View) {
+      v.size(200.0, 320.0).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(r : view::View, k : () -> Int) {
+          r.size(200.0, 40.0).row(true)
+          if signals::untracked(k) == 7 { bottom.v = Some(r) }
+          if signals::untracked(k) == 0 {
+            r.box(fn(space : view::View) {
+              space.height(20.0).width(view::Live::By(fn() { Some(if right.get() { 110.0 } else { 10.0 }) })) |> ignore
+            })
+            r.box(fn(tile : view::View) {
+              tile.size(20.0, 20.0).ground(0xEE3311FFL)
+              m.moves_with(tile)
+            }) |> ignore
+          }
+        }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+        head=fn(b : view::View) { b.width(200.0).height(view::Live::By(fn() { Some(h.get()) })) |> ignore },
+      ) |> ignore
+    }) |> ignore
+  }, w=200.0, h=320.0)
+  let active = fn() {
+    match bottom.v {
+      Some(r) => r.alive() && !r.is_spare_hidden() && !r.shown_nowhere()
+      None => false
+    }
+  }
+  debug_assert(active(), "missing initial bottom row")
+  t.by_hand(fn() { view::transition(fn() { right.set(true) }) })
+  t.frame(ms=40.0)
+  t.by_hand(fn() { h.set(180.0) })
+  t.frame(ms=10.0)
+  let mut sideways = false
+  for item in t.drawn_rects() {
+    let (x, y, _, _, c) = item
+    if c == 0xEE3311FFL && x > 10.0 && x < 110.0 && y == 180.0 { sideways = true }
+  }
+  let left = active()
+  // Repeated horizontal-only reversals every 170ms must never resurrect or hold the bottom row past +730ms.
+  for step in 0..<4 {
+    t.frame(ms=160.0)
+    t.by_hand(fn() { view::transition(fn() { right.set(step % 2 == 0) }) })
+    t.frame(ms=10.0)
+    debug_assert(!active(), "repeated horizontal reversal step \{step} held stationary bottom row alive")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+  debug_assert(sideways, "tile should be moving sideways at its final y")
+  debug_assert(!left, "unrelated horizontal motion kept the stationary bottom row alive")
+}
+
+test "a jump to a disjoint window must not mount rows beyond the target" {
+  let run_jump = fn(head_target : Double, total_rows : Int, jump_to : Double, reshape_head : Bool) {
+    ui::set_reduced_motion(Some(false))
+    let open = signals::signal(false)
+    let sc = view::Scroll::new()
+    let data : Array[Int] = []
+    for i in 0..<total_rows { data.push(i) }
+    let rows : Array[(view::View, () -> Int)] = []
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.size(220.0, 320.0).transitions_only()
+      let m = moves_for(root, fn() { open.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      root.box(fn(v : view::View) {
+        v.size(220.0, 320.0).scrolls_reused(sc, fn() { data },
+          fn(r : view::View, k : () -> Int) {
+            r.size(220.0, 40.0)
+            rows.push((r, k))
+            r.box(fn(tile : view::View) {
+              tile.size(30.0, 20.0).ground(0xEE2255FFL)
+              m.moves_with(tile)
+            }) |> ignore
+          }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+          head=fn(b : view::View) {
+            b.width(220.0).height(view::Live::By(fn() { Some(if open.get() { head_target } else { 0.0 }) }))
+            if reshape_head { m.reshapes(b) }
+          },
+        ) |> ignore
+      }) |> ignore
+    }, w=220.0, h=320.0)
+    debug_assert(rows.length() == 8, "unexpected initial row count for h=\{head_target}: \{rows.length()}")
+    t.by_hand(fn() { view::transition(fn() { open.set(true) }) })
+    t.frame(ms=0.05)
+    t.by_hand(fn() { sc.put(jump_to) })
+    t.frame(ms=16.0)
+    let first_target = ((jump_to - head_target) / 40.0).to_int()
+    let last_target = first_target + 7
+    let mut inside = 0
+    let mut extra = 0
+    for item in rows {
+      let (r, k) = item
+      if r.alive() && !r.is_spare_hidden() && !r.shown_nowhere() {
+        let key = signals::untracked(k)
+        if key >= first_target && key <= last_target { inside = inside + 1 }
+        if key > last_target { extra = extra + 1 }
+      }
+    }
+    t.dispose()
+    ui::set_reduced_motion(None)
+    debug_assert(inside == 8, "jump h=\{head_target} reshape=\{reshape_head} did not reach rows \{first_target}..\{last_target}: inside=\{inside}")
+    debug_assert(extra == 0, "jump h=\{head_target} reshape=\{reshape_head} mounted \{extra} new rows beyond both windows")
+  }
+  run_jump(188.0, 48, 988.0, true)
+  run_jump(188.0, 48, 188.0, false)
+  run_jump(1600.0, 128, 1600.0, true)
+  run_jump(16000.0, 1024, 16000.0, true)
+}
+
+test "head expand keeps bottom row alive through wrapper depth >= 258" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let row5 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let wrap = fn(v : view::View, depth : Int, leaf : (view::View) -> Unit) {
+    let cur = signals::ref_new(v)
+    for _ in 0..<depth {
+      let mut next = cur.v
+      cur.v.box(fn(inner : view::View) {
+        next = inner
+      }) |> ignore
+      cur.v = next
+    }
+    leaf(cur.v)
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 480.0).transitions_only()
+    root.box(fn(vp : view::View) {
+      vp.size(250.0, 480.0).scrolls_reused(sc, fn() { [0, 1, 2, 3, 4, 5] },
+        fn(row : view::View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          row.size(250.0, 80.0)
+          wrap(row, 258, fn(deep : view::View) {
+            deep.box(fn(tile : view::View) {
+              tile.size(24.0, 24.0).ground(0x11BB66FFL)
+              m.moves_with(tile)
+            }) |> ignore
+          })
+        }, reuses=fn(_) { true }, est=80.0, slop=0.0, at_once=true,
+        head=fn(h : view::View) {
+          h.width(250.0).height(view::Live::By(fn() { Some(if expanded.get() { 160.0 } else { 0.0 }) }))
+          m.reshapes(h)
+        },
+      ) |> ignore
+    }) |> ignore
+  }, w=250.0, h=480.0)
+  let tile_drawn = fn() {
+    for item in t.drawn_rects() {
+      let (_, y, _, _, c) = item
+      if c == 0x11BB66FFL && y >= 400.0 && y < 480.0 { return true }
+    }
+    false
+  }
+  t.run_for(250.0)
+  debug_assert(tile_drawn(), "rest: deep tile on row 5 must be drawn")
+  t.by_hand(fn() { view::transition(fn() { expanded.set(true) }) })
+  t.frame(ms=0.05)
+  let sp5 = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!sp5, "frame 0: deep-wrapped row 5 vanished on head expand")
+  debug_assert(tile_drawn(), "frame 0: deep-wrapped row 5 tile vanished on head expand")
+  t.run_for(250.0)
+  let sp5_after = match row5.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(sp5_after, "after settle: deep-wrapped row 5 must be recycled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "row height and est_by growth from 80 to 94 inside transition keeps bottom row alive on frame 0" {
+  ui::set_reduced_motion(Some(false))
+  let tall = signals::signal(false)
+  let sc = view::Scroll::new()
+  let row7 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { tall.get() }, spec=tween(180.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 640.0).transitions_only()
+    root.box(fn(vp : view::View) {
+      vp.size(250.0, 640.0).scrolls_reused(sc, fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(row : view::View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 7 { row7.v = Some(row) }
+          row.width(250.0).height(view::Live::By(fn() { Some(if tall.get() { 94.0 } else { 80.0 }) })).row(true)
+          row.box(fn(tile : view::View) {
+            tile.size(24.0, 24.0).ground(0xFF8822FFL)
+            m.moves_with(tile)
+          }) |> ignore
+        }, reuses=fn(_) { true },
+        est_by=fn() { if tall.get() { 94.0 } else { 80.0 } },
+        slop=0.0, at_once=true,
+      ) |> ignore
+    }) |> ignore
+  }, w=250.0, h=640.0)
+  t.run_for(250.0)
+  let sp7_init = match row7.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!sp7_init, "rest: row 7 must be mounted")
+  t.by_hand(fn() { view::transition(fn() { tall.set(true) }) })
+  t.frame(ms=0.05)
+  let sp7_f0 = match row7.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(!sp7_f0, "frame 0: row 7 vanished when row height and est_by grew 80->94")
+  let mut tile_f0 = false
+  for item in t.drawn_rects() {
+    let (_, y, _, _, c) = item
+    if c == 0xFF8822FFL && y >= 550.0 && y < 640.0 { tile_f0 = true }
+  }
+  debug_assert(tile_f0, "frame 0: row 7 tile vanished when row height and est_by grew 80->94")
+  t.run_for(250.0)
+  let sp7_after = match row7.v { Some(r) => r.is_spare_hidden(); None => true }
+  debug_assert(sp7_after, "after settle: row 7 pushed past 640 by 80->94 growth (7*94=658) must be recycled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "dual-axis row prunes pushed bottom row at vertical end without waiting for longer horizontal motion" {
+  ui::set_reduced_motion(Some(false))
+  let go_y = signals::signal(false)
+  let go_x = signals::signal(false)
+  let sc = view::Scroll::new()
+  let row5 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m_y = moves_for(root, fn() { go_y.get() }, spec=tween(100.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let m_x = moves_for(root, fn() { go_x.get() }, spec=tween(500.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.size(250.0, 480.0).transitions_only()
+    root.box(fn(vp : view::View) {
+      vp.size(250.0, 480.0).scrolls_reused(sc, fn() { [0, 1, 2, 3, 4, 5] },
+        fn(row : view::View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          row.size(250.0, 80.0).row(true)
+          m_y.moves_with(row)
+          row.box(fn(space : view::View) {
+            space.height(20.0).width(view::Live::By(fn() { Some(if go_x.get() { 120.0 } else { 0.0 }) })) |> ignore
+          })
+          row.box(fn(tile : view::View) {
+            tile.size(24.0, 24.0).ground(0x4488FFFFL)
+            m_x.moves_with(tile)
+          }) |> ignore
+        }, reuses=fn(_) { true }, est=80.0, slop=0.0, at_once=true,
+        head=fn(h : view::View) {
+          h.width(250.0).height(view::Live::By(fn() { Some(if go_y.get() { 160.0 } else { 0.0 }) }))
+          m_y.reshapes(h)
+        },
+      ) |> ignore
+    }) |> ignore
+  }, w=250.0, h=480.0)
+  let active5 = fn() {
+    match row5.v {
+      Some(r) => r.alive() && !r.is_spare_hidden()
+      None => false
+    }
+  }
+  t.run_for(200.0)
+  debug_assert(active5(), "rest: row 5 must be mounted")
+  // Start the long horizontal motion first so m_x has only horizontal motion on the tile.
+  t.by_hand(fn() { view::transition(fn() { go_x.set(true) }) })
+  t.frame(ms=20.0)
+  // Expand head with short 100ms vertical motion while the 500ms horizontal glide still runs.
+  t.by_hand(fn() { view::transition(fn() { go_y.set(true) }) })
+  t.frame(ms=0.05)
+  debug_assert(active5(), "frame 0: row 5 must stay mounted during vertical move")
+  t.frame(ms=50.0)
+  debug_assert(active5(), "mid-vertical (+50ms): row 5 must stay mounted")
+  // Past vertical end (100ms) while horizontal motion (500ms) is still running.
+  t.frame(ms=100.0)
+  let mut x_still_moving = false
+  for item in t.drawn_rects() {
+    let (x, _, _, _, c) = item
+    if c == 0x4488FFFFL && x > 0.0 && x < 120.0 { x_still_moving = true }
+  }
+  debug_assert(x_still_moving, "expected horizontal tile motion to still be running")
+  debug_assert(!active5(), "after vertical end (+150ms) while horizontal move runs (500ms): row 5 must already be recycled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn head_expand_color(k : Int) -> Int64 {
+  0x884400FFL + k.to_int64() * 256L
+}
+
+fn head_expand_live(rows : Array[(view::View, () -> Int)]) -> Array[Int] {
+  let keys : Array[Int] = []
+  for item in rows {
+    let (v, k) = item
+    if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() {
+      let x = signals::untracked(k)
+      debug_assert(!keys.contains(x), "duplicate live key \{x}")
+      keys.push(x)
+    }
+  }
+  keys
+}
+
+fn head_expand_tile_y(t : ui::Tester, k : Int) -> Double {
+  let mut ret = -1000000.0
+  for item in t.drawn_rects() {
+    let (_, y, _, _, c) = item
+    if c == head_expand_color(k) { ret = y }
+  }
+  ret
+}
+
+test "moves_for: large head expand keeps pushed rows alive before put and clears cleanly" {
+  let run = fn(h : Double, shape : Bool) {
+    ui::set_reduced_motion(Some(false))
+    let grow = signals::signal(false)
+    let data : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    let rows : Array[(view::View, () -> Int)] = []
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.size(220.0, 320.0).transitions_only()
+      let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      root.box(fn(v : view::View) {
+        v.size(220.0, 320.0).scrolls_reused(
+          sc,
+          fn() { data },
+          fn(r : view::View, k : () -> Int) {
+            rows.push((r, k))
+            r.size(220.0, 40.0).box(fn(tile : view::View) {
+              tile.size(28.0, 20.0).ground(view::Live::By(fn() { head_expand_color(k()) }))
+              m.moves_with(tile)
+            }) |> ignore
+          },
+          reuses=fn(_) { true },
+          est=40.0,
+          slop=0.0,
+          at_once=true,
+          head=fn(b : view::View) {
+            b.width(220.0).height(view::Live::By(fn() { Some(if grow.get() { h } else { 0.0 }) }))
+            if shape { m.reshapes(b) }
+          },
+        ) |> ignore
+      }) |> ignore
+    }, w=220.0, h=320.0)
+    let label = "h=\{h} shape=\{shape}"
+    debug_assert(head_expand_tile_y(t, 7) == 280.0, "\{label}: missing initial tile 7")
+    t.by_hand(fn() { view::transition(fn() { grow.set(true) }) })
+    t.frame(ms=0.05)
+    let f0 = head_expand_live(rows)
+    let y0 = head_expand_tile_y(t, 7)
+    debug_assert(f0.length() == 8 && f0.contains(7) && y0 >= 279.0 && y0 < 320.0, "\{label}: F0 live=\{f0.length()} y7=\{y0}")
+    for z in 0..<5 {
+      let next = z % 2 != 0
+      t.frame(ms=3.0)
+      let prev_y = head_expand_tile_y(t, 7)
+      t.by_hand(fn() { view::transition(fn() { grow.set(next) }) })
+      t.frame(ms=0.05)
+      let next_y = head_expand_tile_y(t, 7)
+      if prev_y >= 0.0 && prev_y <= 315.0 {
+        debug_assert(next_y > 0.0 && (next_y - prev_y).abs() < 8.0, "\{label}: jump \{z}: \{prev_y} -> \{next_y}")
+      }
+    }
+    t.run_for(450.0)
+    debug_assert(head_expand_live(rows).length() == 8, "\{label}: restored live != 8")
+    t.by_hand(fn() { view::transition(fn() { grow.set(true) }) })
+    t.frame(ms=0.05)
+    let y2 = head_expand_tile_y(t, 7)
+    debug_assert(y2 >= 279.0 && y2 < 320.0, "\{label}: lost re-expansion tile 7 y=\{y2}")
+    t.run_for(480.0)
+    // Anchor row 0 stays mounted per window()'s anchor behavior once h >= viewport height.
+    let want_end = if h >= 320.0 { 1 } else { 4 }
+    let end_live = head_expand_live(rows)
+    debug_assert(end_live.length() == want_end && (want_end != 1 || end_live.contains(0)), "\{label}: reexpanded live=\{end_live.length()} want=\{want_end}")
+    t.dispose()
+    ui::set_reduced_motion(None)
+  }
+  for h in [680.0, 681.0, 1600.0, 16000.0] {
+    run(h, false)
+    run(h, true)
+  }
+}
+
+test "moves_for: discontinuous far push keeps only displaced rows without expanding slot window" {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let data : Array[Int] = []
+  for i in 0..<1024 { data.push(i) }
+  let rows : Array[(view::View, () -> Int)] = []
+  let sc = view::Scroll::new()
+  let lp = view::ListPlace::new()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(v : view::View) {
+      v.size(220.0, 320.0).scrolls_reused(
+        sc,
+        fn() { data },
+        fn(r : view::View, k : () -> Int) {
+          rows.push((r, k))
+          r.size(220.0, 40.0).box(fn(tile : view::View) {
+            tile.size(28.0, 20.0).ground(view::Live::By(fn() { head_expand_color(k()) }))
+            m.moves_with(tile)
+          }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=40.0,
+        slop=0.0,
+        at_once=true,
+        place=lp,
+        head=fn(b : view::View) {
+          b.width(220.0).height(view::Live::By(fn() { Some(if grow.get() { 16000.0 } else { 0.0 }) }))
+          m.reshapes(b)
+        },
+      ) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  t.by_hand(fn() { sc.put(20000.0) })
+  t.frame(ms=16.0)
+  let init_live = head_expand_live(rows)
+  debug_assert(init_live.length() == 8 && init_live.contains(500) && init_live.contains(507), "initial scrolled live=\{init_live.length()}")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      grow.set(true)
+      lp.bring(100, offset=0.0, glide=false)
+    })
+  })
+  t.frame(ms=0.05)
+  let mid_live = head_expand_live(rows)
+  debug_assert(mid_live.contains(100) && mid_live.contains(107), "far push must show new viewport 100..107 at frame 0: live=\{mid_live.length()} first=\{mid_live[0]} sc=\{sc.drawn_now()}")
+  debug_assert(mid_live.contains(500) && mid_live.contains(507), "far push must keep rows 500..507 alive at frame 0: live=\{mid_live.length()}")
+  debug_assert(mid_live.length() <= 24, "far push must not materialize gap slots: live=\{mid_live.length()}")
+  debug_assert(rows.length() <= 48, "far push must not create gap slot views: created=\{rows.length()}")
+  let y507 = head_expand_tile_y(t, 507)
+  debug_assert(y507 >= 279.0 && y507 < 320.0, "expected row 507 visible near y=280, got \{y507}")
+  t.run_for(480.0)
+  let end_live = head_expand_live(rows)
+  debug_assert(end_live.length() == 8 && end_live.contains(100) && end_live.contains(107) && !end_live.contains(500) && !end_live.contains(507), "settle must hold only viewport 100..107, got live=\{end_live.length()}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for: shorter vertical move expires before longer sibling row" {
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(false)
+  let live : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { open.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let slow = moves_for(root, fn() { open.get() }, spec=tween(1400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(list : view::View) {
+      list.size(220.0, 320.0).scrolls_reused(
+        view::Scroll::new(),
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+        fn(row : view::View, key : () -> Int) {
+          live.push(row)
+          row.size(220.0, 40.0).box(fn(tile : view::View) {
+            tile.size(28.0, 20.0).ground(view::Live::By(fn() { if key() == 7 { 0xAA6622FFL } else { 0x2266DDFFL } }))
+            if row.reused_kind() == Some(6) { slow.moves_with(tile) } else { m.moves_with(tile) }
+          }) |> ignore
+        },
+        shape=fn(k) { k },
+        est=40.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(head : view::View) {
+          head.width(220.0).height(view::Live::By(fn() { Some(if open.get() { 188.0 } else { 0.0 }) }))
+          m.reshapes(head)
+        },
+      ) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  let bottom_y = fn() -> Double {
+    for rect in t.drawn_rects() {
+      if rect.4 == 0xAA6622FFL { return rect.1 }
+    }
+    -1.0
+  }
+  let before = bottom_y()
+  t.by_hand(fn() { view::transition(fn() { open.set(true) }) })
+  t.frame(ms=0.05)
+  let after = bottom_y()
+  debug_assert(live[6].reused_kind() == Some(6) && live[7].reused_kind() == Some(7), "identities")
+  t.run_for(320.0)
+  let s6 = live[6].alive() && !live[6].is_spare_hidden()
+  let s7 = live[7].alive() && !live[7].is_spare_hidden()
+  t.run_for(900.0)
+  let late7 = live[7].alive() && !live[7].is_spare_hidden()
+  t.run_for(240.0)
+  let end7 = live[7].alive() && !live[7].is_spare_hidden()
+  debug_assert(s6 && !s7 && !late7 && !end7, "key 6,7 at 320 \{s6},\{s7} 7 at 1220 \{late7} and 7 at 1460 \{end7}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+  debug_assert(before == 280.0 && after >= 279.0 && after < 320.0, "key 7 before=\{before} after=\{after}")
+}
+
+fn check_ground_shape_expand_matrix(height : Double, as_ground : Bool, style : Int, gated : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let keys : Array[Int] = []
+  for i in 0..<16 { keys.push(i) }
+  let rows : Array[(view::View, () -> Int)] = []
+  let s = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0)
+    if gated { root.transitions_only() }
+    let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(v : view::View) {
+      v.size(220.0, 320.0).scrolls_reused(s, fn() { keys }, fn(r : view::View, k : () -> Int) {
+        rows.push((r, k))
+        r.size(220.0, 40.0)
+        r.box(fn(tile : view::View) {
+          tile.size(28.0, 20.0).ground(fn() { if k() == 7 { 0x0066CCFFL } else { 0x884400FFL } })
+          if style == 2 { tile.drawn_off(fn() { (0.0, 2.0) }) |> ignore }
+          if as_ground { m.reshapes(tile) } else { m.moves_with(tile) }
+        }) |> ignore
+        if style == 6 || style == 7 {
+          r.box(fn(other : view::View) {
+            if style == 6 { other.drawn_off((0.0, 2.0)) |> ignore }
+            if style == 7 { other.drawn_off(fn() { (0.0, 2.0) }) |> ignore }
+            other.size(10.0, 10.0).ground(0x999999FFL) |> ignore
+          }) |> ignore
+        }
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(b : view::View) {
+        b.width(220.0).height(fn() { Some(if grow.get() { height } else { 0.0 }) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0, transitions_only=gated)
+  let tile_y = fn() -> Double {
+    for rect in t.drawn_rects() {
+      if rect.4 == 0x0066CCFFL { return rect.1 }
+    }
+    -1000000.0
+  }
+  let row_live = fn(target : Int) -> Bool {
+    for pair in rows {
+      let (v, k) = pair
+      if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() && signals::untracked(k) == target { return true }
+    }
+    false
+  }
+  let label = "h=\{height} ground=\{as_ground} style=\{style} gated=\{gated}"
+  let before = tile_y()
+  debug_assert(before > 265.0 && before < 300.0 && row_live(7), "\{label} initial y=\{before}")
+  t.by_hand(fn() {
+    if gated { view::transition(fn() { grow.set(true) }) } else { grow.set(true) }
+  })
+  for dt in [0.05, 1.0, 2.0] {
+    t.frame(ms=dt)
+    let y = tile_y()
+    if height >= 16000.0 && dt >= 2.0 {
+      debug_assert(y == -1000000.0, "\{label} dt=\{dt} expected offscreen y, got \{y}")
+    } else {
+      debug_assert(row_live(7) && y > 265.0 && y < 320.0, "\{label} dt=\{dt} before=\{before} y=\{y} live7=\{row_live(7)}")
+    }
+  }
+  t.run_for(380.0)
+  debug_assert(!row_live(7), "\{label} settled row 7 still alive")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: ground_shape preserves pushed bottom row across static drawn_off styles and heights" {
+  for height in [188.0, 320.0, 680.0, 681.0, 1600.0, 16000.0] {
+    for style in [0, 2, 6, 7] {
+      for gated in [true, false] {
+        check_ground_shape_expand_matrix(height, true, style, gated)
+      }
+    }
+    for gated in [true, false] {
+      check_ground_shape_expand_matrix(height, false, 0, gated)
+    }
+  }
+}
+
+test "head expand: ground_shape displacement is not propagated to static child offset" {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let rows : Array[(view::View, () -> Int)] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(v : view::View) {
+      v.size(220.0, 320.0).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8] }, fn(r : view::View, k : () -> Int) {
+        rows.push((r, k))
+        r.size(220.0, 40.0).box(fn(tile : view::View) {
+          tile.size(28.0, 20.0).ground(fn() { if k() == 7 { 0x0066CCFFL } else { 0x884400FFL } })
+          m.reshapes(tile)
+          tile.box(fn(child : view::View) {
+            child.size(8.0, 8.0).drawn_off((0.0, 2.0)).ground(fn() { if k() == 7 { 0xCC0066FFL } else { 0x999999FFL } }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(b : view::View) {
+        b.width(220.0).height(fn() { Some(if grow.get() { 680.0 } else { 0.0 }) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  let rect_y = fn(col : Int64) -> Double {
+    for rect in t.drawn_rects() {
+      if rect.4 == col { return rect.1 }
+    }
+    -1000000.0
+  }
+  let row_live = fn(target : Int) -> Bool {
+    for pair in rows {
+      let (v, k) = pair
+      if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() && signals::untracked(k) == target { return true }
+    }
+    false
+  }
+  debug_assert(rect_y(0x0066CCFFL) == 280.0 && rect_y(0xCC0066FFL) == 282.0, "initial positions")
+  t.by_hand(fn() { view::transition(fn() { grow.set(true) }) })
+  t.frame(ms=0.05)
+  let ty = rect_y(0x0066CCFFL)
+  let cy = rect_y(0xCC0066FFL)
+  debug_assert(row_live(7) && ty >= 279.0 && ty < 320.0, "tile 7 vanished y=\{ty}")
+  debug_assert(cy == -1000000.0 || cy >= 960.0, "ground_shape must not shift static child into viewport: child y=\{cy}")
+  t.run_for(380.0)
+  debug_assert(!row_live(7), "settled row 7 still alive")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: horizontal-only carry with static drawn_off sibling does not keep pushed row alive" {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let shift_x = signals::signal(false)
+  let rows : Array[(view::View, () -> Int)] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0)
+    let mx = moves_for(root, fn() { shift_x.get() }, spec=tween(350.0, ease=ui::Ease::Linear))
+    root.box(fn(v : view::View) {
+      v.size(220.0, 320.0).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8] }, fn(r : view::View, k : () -> Int) {
+        rows.push((r, k))
+        r.size(220.0, 40.0)
+        r.box(fn(tile : view::View) {
+          tile.size(20.0, 20.0).offset(fn() { (if shift_x.get() { 24.0 } else { 0.0 }, 0.0) }).ground(0x2266DDFFL)
+          mx.moves_with(tile)
+        }) |> ignore
+        r.box(fn(other : view::View) {
+          other.size(10.0, 10.0).drawn_off(fn() { (0.0, 2.0) }).ground(0x999999FFL) |> ignore
+        }) |> ignore
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(b : view::View) {
+        b.width(220.0).height(fn() { Some(if grow.get() { 188.0 } else { 0.0 }) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  let row_live = fn(target : Int) -> Bool {
+    for pair in rows {
+      let (v, k) = pair
+      if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() && signals::untracked(k) == target { return true }
+    }
+    false
+  }
+  debug_assert(row_live(7), "initial row 7 live")
+  t.by_hand(fn() { view::transition(fn() { shift_x.set(true) }) })
+  t.frame(ms=40.0)
+  let mut x = -10000.0
+  for rect in t.drawn_rects() {
+    if rect.4 == 0x2266DDFFL && rect.1 >= 279.0 && rect.1 < 320.0 { x = rect.0 }
+  }
+  debug_assert(x > 0.0 && x < 24.0, "x at 40ms must be mid-motion in (0, 24), got \{x}")
+  t.by_hand(fn() { grow.set(true) })
+  t.frame(ms=10.0)
+  debug_assert(!row_live(7), "horizontal-only carry with static drawn_off sibling must not retain row 7")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn check_head_expand_compose(style : Int, op : Int, ground : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let w = signals::signal(220.0)
+  let sc = view::Scroll::new()
+  let rows : Array[(view::View, () -> Int)] = []
+  let data : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Linear))
+    root.box(fn(v : view::View) {
+      v.width(fn() { Some(w.get()) }).height(320.0).scrolls_reused(sc, fn() { data }, fn(r : view::View, k : () -> Int) {
+        rows.push((r, k))
+        r.size(220.0, 40.0)
+        r.box(fn(holder : view::View) {
+          holder.size(120.0, 40.0)
+          if style == 0 { holder.offset((0.0, -24.0)) |> ignore }
+          if style == 1 { holder.offset(fn() { (0.0, -24.0) }) |> ignore }
+          if style == 2 { holder.shift((0.0, -0.6)) |> ignore }
+          if style == 3 { holder.drawn_off((0.0, -24.0)) |> ignore }
+          if style == 4 { holder.scale(1.16) |> ignore }
+          if style == 5 { m.moves_with(holder) }
+          if style == 6 { holder.scale(1.04).offset((0.0, -12.0)) |> ignore }
+          holder.box(fn(tile : view::View) {
+            tile.size(28.0, 20.0).ground(fn() { if k() == 7 { 0x0066CCFFL } else { 0x884400FFL } })
+            if style == 5 { tile.drawn_off((0.0, -24.0)) |> ignore }
+            else if ground { m.reshapes(tile) } else { m.moves_with(tile) }
+          }) |> ignore
+        }) |> ignore
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(b : view::View) { b.width(220.0).height(fn() { Some(if grow.get() { 188.0 } else { 0.0 }) }) |> ignore }) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  let y7 = fn() -> Double {
+    for rect in t.drawn_rects() {
+      if rect.4 == 0x0066CCFFL { return rect.1 }
+    }
+    -1000000.0
+  }
+  let live = fn(key : Int) -> Bool {
+    for pair in rows {
+      let (v, k) = pair
+      if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() && signals::untracked(k) == key { return true }
+    }
+    false
+  }
+  t.by_hand(fn() { view::transition(fn() { grow.set(true) }) })
+  t.frame(ms=0.05)
+  t.frame(ms=70.0)
+  let before = y7()
+  let was = live(7)
+  if op == 1 { t.by_hand(fn() { sc.put(1.0) }) }
+  if op == 2 { t.by_hand(fn() { w.set(219.0) }) }
+  t.frame(ms=0.05)
+  let after = y7()
+  let now = live(7)
+  debug_assert(was && before > 0.0 && before < 320.0 && now && (after - before).abs() < 3.0, "style=\{style} op=\{op} ground=\{ground} before=\{before} after=\{after} live=\{now}")
+  t.run_for(300.0)
+  debug_assert(!live(7), "settled row 7 must be recycled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: composed ancestor transforms and inherited motion survive relayout and scroll" {
+  for style in 0..<7 {
+    for op in 0..<3 {
+      check_head_expand_compose(style, op, true)
+      check_head_expand_compose(style, op, false)
+    }
+  }
+}
+
+test "head expand: static offset ancestor preserves row on width resize without recycling" {
+  ui::set_reduced_motion(Some(false))
+  let grow = signals::signal(false)
+  let w = signals::signal(220.0)
+  let rows : Array[(view::View, () -> Int)] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.size(220.0, 320.0).transitions_only()
+    let m = moves_for(root, fn() { grow.get() }, spec=tween(280.0, ease=ui::Ease::Linear))
+    root.box(fn(v : view::View) {
+      v.width(fn() { Some(w.get()) }).height(320.0).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8] }, fn(r : view::View, k : () -> Int) {
+        rows.push((r, k))
+        r.size(220.0, 40.0).box(fn(holder : view::View) {
+          holder.size(120.0, 40.0).offset((0.0, -24.0)).box(fn(tile : view::View) {
+            tile.size(28.0, 12.0).ground(fn() { if k() == 7 { 0x0066CCFFL } else { 0x884400FFL } })
+            m.reshapes(tile)
+          }) |> ignore
+        }) |> ignore
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(b : view::View) { b.width(220.0).height(fn() { Some(if grow.get() { 188.0 } else { 0.0 }) }) |> ignore }) |> ignore
+    }) |> ignore
+  }, w=220.0, h=320.0)
+  let y7 = fn() -> Double {
+    for rect in t.drawn_rects() {
+      if rect.4 == 0x0066CCFFL { return rect.1 }
+    }
+    -1.0
+  }
+  let live7 = fn() -> Bool {
+    for pair in rows {
+      let (v, k) = pair
+      if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() && signals::untracked(k) == 7 { return true }
+    }
+    false
+  }
+  debug_assert(y7() == 256.0 && live7(), "initial tile 7")
+  t.by_hand(fn() { view::transition(fn() { grow.set(true) }) })
+  t.frame(ms=0.05)
+  t.frame(ms=70.0)
+  let before = y7()
+  debug_assert(live7() && before > 302.0 && before < 304.0, "before=\{before}")
+  t.by_hand(fn() { w.set(219.0) })
+  t.frame(ms=0.05)
+  let after = y7()
+  debug_assert(live7() && (after - before).abs() < 1.0, "before=\{before} after=\{after}")
+  t.run_for(320.0)
+  debug_assert(!live7(), "settled tile 7 must be recycled")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: clipped row releases at vertical animation end without leaking" {
+  ui::set_reduced_motion(Some(false))
+  for clip_down in [false, true] {
+    let open = signals::signal(false)
+    let bottom : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = view::Tree::new(fn(root : view::View) {
+      let m = moves_for(root, fn() { open.get() }, spec=tween(32000.0, ease=ui::Ease::Linear))
+      root.size(120.0, 160.0).box(fn(list : view::View) {
+        list.size(120.0, 160.0).clips(true).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5] }, fn(row : view::View, key : () -> Int) {
+          if signals::untracked(key) == 3 { bottom.v = Some(row) }
+          row.size(120.0, 40.0).row(true).clips(true, down=clip_down)
+          row.box(fn(v : view::View) {
+            v.size(20.0, 20.0).ground(0xFF2288FFL)
+            m.moves_with(v)
+          })
+        }, est=40.0, slop=0.0, at_once=true, reuses=fn(_) { true }, flips=false,
+        head=fn(h : view::View) { h.width(120.0).height(fn() { Some(if open.get() { 40.0 } else { 0.0 }) }) })
+      })
+    })
+    let live = fn() { match bottom.v { Some(v) => v.alive() && !v.is_spare_hidden() && !v.shown_nowhere(); None => false } }
+    t.frame(120.0, 160.0, now=0.0) |> ignore
+    debug_assert(live(), "clip_down=\{clip_down}: initial row")
+    view::transition(fn() { open.set(true) })
+    t.frame(120.0, 160.0, now=16.0) |> ignore
+    debug_assert(live() && t.wake().unwrap_or(-1.0) == 32000.0, "clip_down=\{clip_down}: expected finite wake=32000.0, got \{t.wake().unwrap_or(-1.0)}")
+    t.frame(120.0, 160.0, now=32100.0) |> ignore
+    debug_assert(!live() && t.wake() is None, "clip_down=\{clip_down}: clipped row leaked after animation end")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: row with short and long vertical siblings releases at latest finite end" {
+  ui::set_reduced_motion(Some(false))
+  for mode in [0, 1, 2] {
+    // 0: A=200ms, B=32000ms; 1: swap registration order; 2: A=32000ms, B=200ms.
+    let open = signals::signal(false)
+    let bottom : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = view::Tree::new(fn(root : view::View) {
+      let m1 = moves_for(root, fn() { open.get() }, spec=tween(if mode == 1 { 32000.0 } else { 200.0 }, ease=ui::Ease::Linear))
+      let m2 = moves_for(root, fn() { open.get() }, spec=tween(if mode == 1 { 200.0 } else { 32000.0 }, ease=ui::Ease::Linear))
+      root.size(120.0, 160.0).box(fn(list : view::View) {
+        list.size(120.0, 160.0).clips(true).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5] }, fn(row : view::View, key : () -> Int) {
+          if signals::untracked(key) == 3 { bottom.v = Some(row) }
+          row.size(120.0, 40.0).row(true)
+          row.box(fn(v : view::View) {
+            v.size(20.0, 20.0).ground(0xFF2288FFL)
+            if mode == 0 { m1.moves_with(v) } else { m2.moves_with(v) }
+          })
+          row.box(fn(v : view::View) {
+            v.size(20.0, 20.0).ground(0xFF8899FFL).offset((0.0, 80.0))
+            if mode == 0 { m2.moves_with(v) } else { m1.moves_with(v) }
+          })
+        }, est=40.0, slop=0.0, at_once=true, reuses=fn(_) { true }, flips=false,
+        head=fn(h : view::View) { h.width(120.0).height(fn() { Some(if open.get() { 40.0 } else { 0.0 }) }) })
+      })
+    })
+    let live = fn() { match bottom.v { Some(v) => v.alive() && !v.is_spare_hidden() && !v.shown_nowhere(); None => false } }
+    t.frame(120.0, 160.0, now=0.0) |> ignore
+    debug_assert(live(), "mode=\{mode}: initial row")
+    view::transition(fn() { open.set(true) })
+    t.frame(120.0, 160.0, now=16.0) |> ignore
+    debug_assert(live() && t.wake().unwrap_or(-1.0) == 200.0, "mode=\{mode}: wake=\{t.wake().unwrap_or(-1.0)}")
+    t.frame(120.0, 160.0, now=250.0) |> ignore
+    debug_assert(live() && t.wake().unwrap_or(-1.0) == 32000.0, "mode=\{mode}: at 250ms live=\{live()} wake=\{t.wake().unwrap_or(-1.0)}")
+    t.frame(120.0, 160.0, now=32100.0) |> ignore
+    debug_assert(!live() && t.wake() is None, "mode=\{mode}: settled row or wake remained")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: crossing matrix keeps drawn, semantic, and clickable first tile" {
+  ui::set_reduced_motion(Some(false))
+  let mut mid_hits = 0
+  let mut late_hits = 0
+  for off_y in [-60.0, -24.0, -20.0, 0.0] {
+    for head_h in [160.0, 520.0] {
+      for flips in [false, true] {
+        let open = signals::signal(false)
+        let tapped = signals::ref_new(0)
+        let first : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let t = ui::Tester::tree(fn(root : view::View) {
+          root.size(120.0, 160.0).transitions_only()
+          let m = moves_for(root, fn() { open.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+          root.box(fn(list : view::View) {
+            list.size(120.0, 160.0).clips(true).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5] }, fn(row : view::View, key : () -> Int) {
+              row.size(120.0, 40.0)
+              let tile = row.box(fn(v : view::View) {
+                v.size(20.0, 20.0).offset((0.0, off_y)).ground(0xFF8844FFL)
+                v.on_press(fn() { tapped.v += 1 }).says(Some(view::said(view::Role::Button, label="first-tile"))) |> ignore
+                m.moves_with(v)
+              })
+              if signals::untracked(key) == 0 { first.v = Some(tile) }
+            }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true, flips=flips,
+            head=fn(v : view::View) { v.width(120.0).height(fn() { Some(if open.get() { head_h } else { 0.0 }) }) |> ignore }) |> ignore
+          }) |> ignore
+        }, w=120.0, h=160.0)
+        guard first.v is Some(tile) else { panic("initial tile") }
+        let drawn_y = fn() -> Option[Double] {
+          for rect in t.drawn_rects() {
+            if rect.4 == 0xFF8844FFL { return Some(rect.1) }
+          }
+          Option::None
+        }
+        let check_at = fn(elapsed : Double) {
+          let want_y = off_y + head_h * (elapsed / 240.0)
+          let live = tile.alive() && !tile.shown_nowhere() && !tile.is_spare_hidden()
+          let dy = drawn_y()
+          let sem = t.agent_query(role=view::Role::Button, text="first-tile")
+          let vis_top = if want_y > 0.0 { want_y } else { 0.0 }
+          let vis_bot = if want_y + 20.0 < 160.0 { want_y + 20.0 } else { 160.0 }
+          debug_assert(live, "off=\{off_y} head=\{head_h} flips=\{flips} t=\{elapsed}: tile missing")
+          debug_assert(dy is Some(y) && (y - want_y).abs() <= 0.5, "off=\{off_y} head=\{head_h} flips=\{flips} t=\{elapsed}: drawn_y=\{dy.unwrap_or(-999.0)} want=\{want_y}")
+          debug_assert(!sem.is_empty(), "off=\{off_y} head=\{head_h} flips=\{flips} t=\{elapsed}: semantics missing")
+          let before_tap = tapped.v
+          t.tap(10.0, (vis_top + vis_bot) * 0.5)
+          debug_assert(tapped.v == before_tap + 1, "off=\{off_y} head=\{head_h} flips=\{flips} t=\{elapsed}: tap missed")
+        }
+        t.by_hand(fn() { view::transition(fn() { open.set(true) }) })
+        t.frame(ms=0.1)
+        t.frame(ms=47.9)
+        let want48 = off_y + head_h * (48.0 / 240.0)
+        if want48 + 20.0 > 0.0 && want48 < 160.0 {
+          check_at(48.0)
+          mid_hits += 1
+        } else {
+          t.frame(ms=40.0)
+          check_at(88.0)
+          late_hits += 1
+        }
+        t.run_for(300.0)
+        t.dispose()
+      }
+    }
+  }
+  debug_assert(mid_hits == 14 && late_hits == 2, "mid_hits=\{mid_hits} late_hits=\{late_hits}")
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: rapid 30s churn respects 2x viewport cap and clears on unmount" {
+  ui::set_reduced_motion(Some(false))
+  let keys : Array[Int] = []
+  for i in 0..<512 { keys.push(i) }
+  let open = signals::signal(false)
+  let mounted = signals::signal(true)
+  let rows : Array[view::View] = []
+  let t = view::Tree::new(fn(root : view::View) {
+    root.size(120.0, 160.0).box(fn(host : view::View) {
+      host.size(120.0, 160.0).switch_by(fn() { mounted.get() }, fn(pane : view::View, on : Bool) {
+        if on {
+          let m = moves_for(pane, fn() { open.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+          pane.size(120.0, 160.0).clips(true).scrolls_reused(view::Scroll::new(), fn() { keys }, fn(row : view::View, _ : () -> Int) {
+            rows.push(row)
+            row.size(120.0, 40.0).box(fn(v : view::View) {
+              v.size(20.0, 20.0).ground(0x3366CCFFL)
+              m.moves_with(v)
+            })
+          }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true, flips=false,
+          head=fn(h : view::View) { h.width(120.0).height(fn() { Some(if open.get() { 640.0 } else { 0.0 }) }) })
+        }
+      })
+    })
+  })
+  let live_count = fn() -> Int {
+    let mut n = 0
+    for r in rows {
+      if r.alive() && !r.is_spare_hidden() && !r.shown_nowhere() { n += 1 }
+    }
+    n
+  }
+  let mut now = 0.0
+  t.frame(120.0, 160.0, now=now) |> ignore
+  let step = 1000.0 / 60.0
+  let mut peak = 0
+  let mut state = false
+  for f in 0..<1800 {
+    state = !state
+    now += step
+    view::transition(fn() { open.set(state) })
+    t.frame(120.0, 160.0, now=now) |> ignore
+    let cur = live_count()
+    if cur > peak { peak = cur }
+    debug_assert(cur <= 12, "frame=\{f} live=\{cur} exceeded vp(4) + 2x cap(8)")
+  }
+  debug_assert(peak > 0 && peak <= 12, "peak=\{peak}")
+  mounted.set(false)
+  now += step
+  t.frame(120.0, 160.0, now=now) |> ignore
+  debug_assert(live_count() == 0 && t.wake() is None, "after unmount live=\{live_count()} wake=\{t.wake().unwrap_or(-1.0)}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "head expand: bound row end time is not extended by unrelated late vertical carry" {
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(false)
+  let late_end = signals::signal(-1.0)
+  let width = signals::signal(120.0)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = view::Tree::new(fn(root : view::View) {
+    let m = moves_for(root, fn() { open.get() }, spec=tween(200.0, ease=ui::Ease::Linear))
+    root.size(120.0, 160.0).box(fn(list : view::View) {
+      list.width(fn() { Some(width.get()) }).height(160.0).clips(true).scrolls_reused(view::Scroll::new(), fn() { [0, 1, 2, 3, 4, 5] }, fn(row : view::View, key : () -> Int) {
+        if signals::untracked(key) == 3 { target.v = Some(row) }
+        row.size(120.0, 40.0).carries_until(fn() { late_end.get() }, ends_y=fn() { late_end.get() }) |> ignore
+        row.box(fn(v : view::View) {
+          v.size(20.0, 20.0).ground(0x22AA88FFL)
+          m.moves_with(v)
+        })
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true, flips=false,
+      head=fn(h : view::View) { h.width(120.0).height(fn() { Some(if open.get() { 40.0 } else { 0.0 }) }) })
+    })
+  })
+  let live = fn() { match target.v { Some(v) => v.alive() && !v.is_spare_hidden() && !v.shown_nowhere(); None => false } }
+  t.frame(120.0, 160.0, now=0.0) |> ignore
+  debug_assert(live(), "initial row 3")
+  view::transition(fn() { open.set(true) })
+  t.frame(120.0, 160.0, now=16.0) |> ignore
+  debug_assert(live() && t.wake().unwrap_or(-1.0) == 200.0, "at 16ms live=\{live()} wake=\{t.wake().unwrap_or(-1.0)}")
+  late_end.set(32000.0)
+  width.set(119.0)
+  t.frame(120.0, 160.0, now=100.0) |> ignore
+  debug_assert(live() && t.wake().unwrap_or(-1.0) == 200.0, "at 100ms unrelated carry extended end: live=\{live()} wake=\{t.wake().unwrap_or(-1.0)}")
+  t.frame(120.0, 160.0, now=201.0) |> ignore
+  debug_assert(!live() && t.wake() is None, "at 201ms row 3 stayed alive: live=\{live()} wake=\{t.wake().unwrap_or(-1.0)}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}

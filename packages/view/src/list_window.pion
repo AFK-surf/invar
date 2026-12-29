@@ -5282,7 +5282,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // Keepalive state shared across `sync_kept_hidden`, `past_made`, `self.reacts`, and `s.fill`.
   let trans_vh = signals::ref_new(0.0)
+  // Bounded FIFO list of `(key, end_t, pending)` pre-launch mounted rows kept until transition ends.
+  let trans_kept : Array[(Int, Double, Bool)] = []
+  let trans_expired : Array[Int] = []
+  let last_base_rows = signals::ref_new(0)
+  let trans_last_start = signals::ref_new(0.0)
   let trans_at_foot = signals::ref_new(false)
+  let trans_active = fn() -> Bool { trans_vh.v > 0.0 || !trans_kept.is_empty() }
+  let trans_eff_vh = fn(vh : Double) -> Double { dmax(vh, trans_vh.v) }
+  let trans_cap = fn(base_now : Array[Int], vh : Double) -> Int {
+    let row_est = signals::untracked(est_now)
+    let by_est = if vh > 0.0 && row_est > 0.0 {
+      (vh / row_est).ceil().to_int()
+    } else { 0 }
+    let ref_rows = if base_now.length() > 0 { base_now.length() } else { last_base_rows.v }
+    let vp_rows = if ref_rows > by_est { ref_rows } else { by_est }
+    (if vp_rows > 0 { vp_rows } else { 1 }) * 2
+  }
   let at_foot_effective = fn(all : Places[Int], top_x : Double, vh : Double) -> Bool {
     s.at_foot() || (all.length() > 0 && top_x >= foot_top(all, vh) - 0.5)
   }
@@ -5302,25 +5318,24 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !at_foot_now && (scrolled_from_anchor.v || (anchor_x.v is Some(was) && (cur_x - was).abs() > 0.000001))
     }
   }
-  // Anchor-aware keepalive interval: top-anchored expands downward `[top, top + eff_vh)`,
-  // foot-anchored expands upward `[max(0, top + vh - eff_vh), top + vh)` so rows leaving from the top stay alive.
-  let trans_keep_span = fn(top : Double, vh : Double, eff_vh : Double, at_foot_now : Bool) -> (Double, Double) {
-    if eff_vh <= vh {
-      (top, vh)
-    } else if at_foot_now {
+  // Anchor-aware keepalive interval: top-anchored viewport shrink expands downward `[top, top + eff_vh)`,
+  // foot-anchored viewport shrink expands upward `[max(0, top + vh - eff_vh), top + vh)`.
+  let trans_keep_span = fn(top : Double, vh : Double, keep_vh_base : Double, at_foot_now : Bool) -> (Double, Double) {
+    let base_eff = dmax(vh, keep_vh_base)
+    if base_eff > vh && at_foot_now {
       let bot = top + vh
-      let kt = dmax(0.0, bot - eff_vh)
+      let kt = dmax(0.0, bot - base_eff)
       (kt, dmax(vh, bot - kt))
     } else {
-      (top, eff_vh)
+      (top, base_eff)
     }
   }
-  let resolve_end_span = fn(all : Places[Int], vh : Double, eff_vh : Double, end_at_foot : Bool, keep_at_foot : Bool, cur_x : Double) -> (Option[Places[Int]], Double, Double) {
+  let resolve_end_span = fn(all : Places[Int], vh : Double, end_at_foot : Bool, keep_at_foot : Bool, cur_x : Double) -> (Option[Places[Int]], Double, Double) {
     guard !ways.is_empty() else { return (Option::None, 0.0, 0.0) }
     let ep = counted(all.col)
     let most_end = dmax(0.0, whole_of(ep) - vh)
     let end_top = if end_at_foot { most_end } else { dclamp(top_now(ep, cur_x), 0.0, most_end) }
-    let (end_kt, end_kv) = trans_keep_span(end_top, vh, eff_vh, keep_at_foot)
+    let (end_kt, end_kv) = trans_keep_span(end_top, vh, trans_vh.v, keep_at_foot)
     (Some(ep), end_kt, end_kv)
   }
   // (keys temporarily revealed while a budgeted fill yielded: empty at steady state)
@@ -5375,7 +5390,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut has_any_off = false
     let mut drawn_geom : Option[(Places[Int], Double, Double, Option[Places[Int]], Double, Double)] = Option::None
     let vh_live = match s.seen.untracked() {
-      Some((_, vh)) if dmax(vh, trans_vh.v) > 0.0 => Some(vh)
+      Some((_, vh)) if trans_eff_vh(vh) > 0.0 => Some(vh)
       _ => Option::None
     }
     for k in kept {
@@ -5398,7 +5413,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     let cur_x = signals::untracked(at)
                     let at_foot = s.at_foot()
                     let top = if at_foot { foot_top(a, vh) } else { dclamp(top_now(a, cur_x), 0.0, foot_top(a, vh)) }
-                    let eff_vh = dmax(vh, trans_vh.v)
                     let put_rev_now = s.put_rev.untracked()
                     let top_x = if put_seen.v != put_rev_now { cur_x } else { top }
                     let foot_now = at_foot_effective(a, top_x, vh)
@@ -5407,8 +5421,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     } else {
                       keep_foot_now(foot_now)
                     }
-                    let (kt, kv) = trans_keep_span(top, vh, eff_vh, keep_foot)
-                    let (ep, ekt, ekv) = resolve_end_span(a, vh, eff_vh, at_foot, keep_foot, cur_x)
+                    let (kt, kv) = trans_keep_span(top, vh, trans_vh.v, keep_foot)
+                    let (ep, ekt, ekv) = resolve_end_span(a, vh, at_foot, keep_foot, cur_x)
                     (a, kt, kv, ep, ekt, ekv)
                   })
                   drawn_geom = Some(g)
@@ -5466,7 +5480,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     deferred_revealed.clear()
     sync_kept_hidden()
   }
-  let fill_end_span = fn(all : Places[Int], cur_ai : Int, cur_top : Double, vh : Double, eff_vh : Double, end_at_foot : Bool, keep_at_foot : Bool) -> (Option[Places[Int]], Double, Double) {
+  let fill_end_span = fn(all : Places[Int], cur_ai : Int, cur_top : Double, vh : Double, end_at_foot : Bool, keep_at_foot : Bool) -> (Option[Places[Int]], Double, Double) {
     guard !ways.is_empty() else { return (Option::None, 0.0, 0.0) }
     let ep = counted(all.col)
     let most_end = dmax(0.0, whole_of(ep) - vh)
@@ -5477,7 +5491,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     } else {
       dclamp(cur_top, 0.0, most_end)
     }
-    let (end_kt, end_kv) = trans_keep_span(end_top, vh, eff_vh, keep_at_foot)
+    let (end_kt, end_kv) = trans_keep_span(end_top, vh, trans_vh.v, keep_at_foot)
     (Some(ep), end_kt, end_kv)
   }
   let set_deferred_reveal_geom = fn(all : Places[Int], keep_top : Double, keep_vh : Double, end_places : Option[Places[Int]], end_kt : Double, end_kv : Double) {
@@ -6240,6 +6254,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     for k in raw { keep(k) }
     for k in fill_keeps { keep(k) }
+    for entry in trans_kept { keep(entry.0) }
     out
   }
   let apply_pinned_kept = fn(next_kept : Array[Int]) {
@@ -6251,7 +6266,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
           bind()
         }
-        if !fill_keeps.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+        let mut in_trans_kept = false
+        for e in trans_kept { if e.0 == k { in_trans_kept = true; break } }
+        if !fill_keeps.contains(k) && !in_trans_kept && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
           c.set(true, loc="ui/src/view/list_window.pion:kept_on")
         }
       }
@@ -6289,7 +6306,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     sync_kept_hidden()
   }
   let sync_pinned_kept = fn() {
-    guard keep_alive is Some(_) || !fill_keeps.is_empty() else { return }
+    guard keep_alive is Some(_) || !fill_keeps.is_empty() || !trans_kept.is_empty() || !pinned_kept.untracked().is_empty() else { return }
     apply_pinned_kept(signals::untracked(compute_pinned_kept))
   }
   if keep_alive is Some(_) {
@@ -6509,6 +6526,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       reset_prefetch_scroll()
       if !pinned_sections.untracked().is_empty() {
         pinned_sections.set([], loc="ui/src/view/list_window.pion:3655:9")
+      }
+      if !trans_kept.is_empty() {
+        trans_kept.clear()
       }
       if !pinned_kept.untracked().is_empty() {
         deferred_revealed.clear()
@@ -6991,6 +7011,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // while scroll limits and anchors continue to track the real viewport height `vh`.
   let last_seen_vh = signals::ref_new(0.0)
   let trans_end = signals::ref_new(0.0)
+  let trans_armed = signals::ref_new(false)
   let trans_stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let trans_gen = signals::ref_new(0)
   let sync_trans_foot_from_scroll = fn(all : Places[Int], cur_x : Double, vh : Double) -> Bool {
@@ -7005,25 +7026,276 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     false
   }
   let cancel_trans_end = fn() {
-    (trans_stop.v)()
+    trans_armed.v = false
+    let stop = trans_stop.v
     trans_stop.v = fn() { }
+    trans_end.v = 0.0
+    stop()
+  }
+  let clear_trans_vh = fn() {
+    trans_vh.v = 0.0
+    trans_at_foot.v = false
   }
   let clear_trans = fn() {
     cancel_trans_end()
     trans_gen.v += 1
-    trans_vh.v = 0.0
-    trans_at_foot.v = false
+    clear_trans_vh()
+    let had_kept = !trans_kept.is_empty()
+    trans_kept.clear()
     trans_end.v = 0.0
+    if had_kept && self.alive() && !self.tree.nowhere_at(self.at) { sync_pinned_kept() }
+  }
+  let can_hold_unmoved = fn() -> Bool {
+    !answered.v && !self.tree.answer_holds(self.at) && !answering_now() && !signals::untracked(self.tree.by_host.motion_reduced)
+  }
+  // True when an active `transition` covers this list (outside answering/reduced-motion),
+  // so rows displaced before a sibling/deferred `moves_for` arms stay alive through launch.
+  let head_in_trans = fn() -> Bool {
+    transition_marks_left() && can_hold_unmoved() && self.tree.transition_holds(self.at)
+  }
+  let earliest_end = fn(a : Double, b : Double) -> Double {
+    if a <= 0.0 { b } else if b <= 0.0 { a } else if a < b { a } else { b }
+  }
+  // Walk one candidate row's slot wrapper(s) and live subtree for active vertical motion (no coords/clip).
+  let row_vert_motion = fn(k : Int, rv : View, now : Double) -> (Bool, Double, Bool) {
+    let inf = Double::from_bits(0x7ff0000000000000L)
+    let mut has_anim = false
+    let mut max_end = 0.0
+    let mut sets_off = false
+    let note = fn(e : Double) {
+      if e == inf { sets_off = true } else if e == e && e > now && e > max_end { max_end = e }
+    }
+    let check = fn(cat : Int, cn : Node) {
+      let mot = cn.interact.motion
+      let hm = (mot.motion_flags & motion_owned) != 0
+      let moved_y = hm && (mot.overlay_dy != 0.0 || mot.moved.1 != 0.0 || mot.flip_in.0 != 0.0 || match mot.scroll_off { Some(o) => !o.across && o.till is Some(_); _ => false })
+      let gd_y = self.tree.may_have_ground_drawn(cat, cn) && {
+        let gd = signals::untracked(fn() { self.tree.ground_drawn_unsettled(cat, cn) })
+        gd.dy != 0.0 || gd.dh != 0.0
+      }
+      let live_y = cn.look.owned() && (
+        (cn.prop_is_live_bound(Prop::Offset.ord()) && cn.look.extra_part.xform.dy != 0.0) ||
+        (cn.prop_is_live_bound(Prop::Shift.ord()) && cn.look.extra_part.xform.sy != 0.0) ||
+        (cn.prop_is_live_bound(Prop::DrawnOff.ord()) && cn.look.extra_part.xform.drawn_off.1 != 0.0)
+      )
+      if moved_y {
+        has_anim = true
+        if mot.moved_ends is Some(ends) { note(ends(cn.flex.width, cn.flex.height)) }
+        if mot.scroll_off is Some(o) && o.till is Some(till) { note(signals::untracked(till)) }
+      }
+      if gd_y && hm && mot.flip_in.1 != 0.0 { has_anim = true }
+      if !self.tree.carried.is_empty() && collections::ordered_map_get_mapkey(self.tree.carried, cat) is Some((g, es)) && cn.gen() == g {
+        for entry in es {
+          let e = match entry.ends_y {
+            Some(ey) => signals::untracked(ey)
+            Option::None => if moved_y || gd_y || live_y { signals::untracked(entry.ends) } else { continue }
+          }
+          if e == inf || (e == e && e > now) { has_anim = true }
+          note(e)
+        }
+      }
+    }
+    let mut p = self.tree.nodes[rv.at].parent()
+    while p >= 0 && p < self.tree.nodes.length() && p != self.at && self.tree.nodes[p].slot() {
+      let pn = self.tree.nodes[p]
+      if pn.is_live() && !pn.out() && !pn.draw_flag(node_spare_hidden) { check(p, pn) }
+      p = pn.parent()
+    }
+    let stack : Array[Int] = [rv.at]
+    while stack.pop() is Some(cat) {
+      guard cat >= 0 && cat < self.tree.nodes.length() else { continue }
+      let cn = self.tree.nodes[cat]
+      guard cn.is_live() && !cn.out() && !cn.draw_flag(node_spare_hidden) else { continue }
+      check(cat, cn)
+      let ck0 = self.tree.kid0(cat)
+      let ckids = cn.kids_arr()
+      for ki in 0..<(if ck0 >= 0 { 1 } else { ckids.length() }) { stack.push(if ck0 >= 0 { ck0 } else { ckids[ki] }) }
+    }
+    if flips {
+      if flip_pending_at.v >= 0.0 { sets_off = true }
+      if flip_way.untracked() is Some(fw) && collections::ordered_map_contains_mapkey(flip_items, k) {
+        let fe = fw.ends()
+        if fe == fe && fe < inf && fe > now { has_anim = true; note(fe) }
+      }
+    }
+    (has_anim, max_end, sets_off)
+  }
+  let row_in_view = fn(k : Int, all : Places[Int], vis_top : Double, vis_bot : Double) -> Bool {
+    guard laid_at.get(k) is Some(i) && i >= 0 && i < all.length() else { return false }
+    all.top(i) + dmax(0.0, all.h(i)) > vis_top && all.top(i) < vis_bot
+  }
+  // Resolve `(keep, end_t, pending, sets_off)` for one candidate row; bound entries are never renewed outside `in_trans`.
+  let eval_trans_row = fn(k : Int, now : Double, allow_unmoved : Bool, wait_if_idle : Bool) -> (Bool, Double, Bool, Bool) {
+    guard active_block_of(k) is Some(rv) else { return (false, 0.0, false, false) }
+    let (has_anim, y_end, y_sets_off) = row_vert_motion(k, rv, now)
+    if allow_unmoved && y_sets_off { return (true, 0.0, true, true) }
+    if has_anim && y_end > now { return (true, y_end, false, false) }
+    if allow_unmoved && wait_if_idle { return (true, 0.0, true, false) }
+    (false, 0.0, false, false)
+  }
+  // Admit pre-launch mounted keys exiting the viewport and bind each entry's one-shot `end_t`.
+  let reconcile_trans_kept = fn(all : Places[Int], base_now : Array[Int], prev_keys : Array[Int], vis_top : Double, vis_vh : Double, now : Double, in_trans : Bool, allow_carried : Bool) -> (Array[Int], Double, Bool, Bool) {
+    let allow_unmoved = can_hold_unmoved()
+    let flip_on = flips && allow_unmoved && (flip_way.untracked() is Some(_) || flip_pending_at.v >= 0.0)
+    let allow_admit = in_trans || flip_on || (allow_unmoved && allow_carried)
+    if in_trans { trans_expired.clear() }
+    if !trans_expired.is_empty() {
+      let keep_exp : Array[Int] = []
+      for ek in trans_expired { if prev_keys.contains(ek) && !base_now.contains(ek) { keep_exp.push(ek) } }
+      trans_expired.clear()
+      trans_expired.extend(keep_exp)
+    }
+    if trans_kept.is_empty() && !allow_admit { return (base_now, 0.0, false, false) }
+    let vis_bot = vis_top + vis_vh
+    let mut changed = false
+    let mut best_end = 0.0
+    let mut any_sets_off = false
+    let mut need_flush = false
+    let next : Array[(Int, Double, Bool)] = []
+    let note_kept = fn(k : Int, end_t : Double, pend : Bool, so : Bool) {
+      next.push((k, end_t, pend))
+      if so { any_sets_off = true }
+      if pend { need_flush = true } else { best_end = earliest_end(best_end, end_t) }
+    }
+    for entry in trans_kept {
+      let (k, end_t, was_pend) = entry
+      if vis_vh <= 0.0 || base_now.contains(k) || laid_at.get(k) is Option::None || row_in_view(k, all, vis_top, vis_bot) {
+        changed = true
+      } else if in_trans || was_pend {
+        let (keep, ne, np, so) = eval_trans_row(k, now, allow_unmoved, in_trans)
+        if keep { note_kept(k, ne, np, so) } else { changed = true }
+      } else if end_t > now {
+        next.push(entry)
+        best_end = earliest_end(best_end, end_t)
+      } else {
+        if !in_trans && !trans_expired.contains(k) { trans_expired.push(k) }
+        changed = true
+      }
+    }
+    if vis_vh > 0.0 && allow_admit {
+      for k in prev_keys {
+        if base_now.contains(k) || trans_expired.contains(k) || laid_at.get(k) is Option::None || row_in_view(k, all, vis_top, vis_bot) { continue }
+        let mut seen = false
+        for e in next { if e.0 == k { seen = true; break } }
+        if seen { continue }
+        let (keep, ne, np, so) = eval_trans_row(k, now, allow_unmoved, in_trans)
+        if keep { note_kept(k, ne, np, so); changed = true }
+      }
+    }
+    let cap = trans_cap(base_now, vis_vh)
+    let drop_n = if next.length() > cap { next.length() - cap } else { 0 }
+    if drop_n > 0 { changed = true }
+    trans_kept.clear()
+    for i in drop_n..<next.length() { trans_kept.push(next[i]) }
+    if changed { sync_pinned_kept() }
+    if trans_kept.is_empty() { return (base_now, 0.0, false, false) }
+    let merged = base_now.copy()
+    for entry in trans_kept { merged.push(entry.0) }
+    (merged, best_end, any_sets_off, need_flush)
+  }
+  let prune_trans_kept = fn(now : Double, in_trans : Bool) -> (Double, Bool, Bool) {
+    if trans_kept.is_empty() { return (0.0, false, false) }
+    guard s.seen.untracked() is Some((_, vh)) && vh > 0.0 else {
+      trans_kept.clear()
+      sync_pinned_kept()
+      return (0.0, false, true)
+    }
+    let all = places(laid.untracked())
+    let vis_top = window_top(all, signals::untracked(at), vh)
+    let allow_unmoved = can_hold_unmoved()
+    let mut best_end = 0.0
+    let mut any_sets_off = false
+    let mut dropped = false
+    let next : Array[(Int, Double, Bool)] = []
+    for entry in trans_kept {
+      let (k, end_t, was_pend) = entry
+      if laid_at.get(k) is Option::None || row_in_view(k, all, vis_top, vis_top + vh) {
+        dropped = true
+      } else if was_pend {
+        let (keep, ne, np, so) = eval_trans_row(k, now, allow_unmoved, in_trans)
+        if keep {
+          next.push((k, ne, np))
+          if so { any_sets_off = true } else if !np { best_end = earliest_end(best_end, ne) }
+        } else { dropped = true }
+      } else if end_t > now {
+        next.push(entry)
+        best_end = earliest_end(best_end, end_t)
+      } else {
+        if !in_trans && !trans_expired.contains(k) { trans_expired.push(k) }
+        dropped = true
+      }
+    }
+    trans_kept.clear()
+    trans_kept.extend(next)
+    if dropped { sync_pinned_kept() }
+    (best_end, any_sets_off, dropped)
+  }
+  let active_way_end_at = fn(now : Double) -> (Double, Bool) {
+    let mut best = 0.0
+    let mut sets_off = false
+    if trans_vh.v > 0.0 {
+      let (vb, vs) = self.tree.on_way_end_at(self.at, now)
+      if vb > now { best = vb }
+      sets_off = vs
+    }
+    for entry in trans_kept {
+      let (k, end_t, pend) = entry
+      if !pend {
+        if end_t > now { best = earliest_end(best, end_t) }
+      } else if active_block_of(k) is Some(rv) {
+        let (_, ye, ys) = row_vert_motion(k, rv, now)
+        if ye > now { best = earliest_end(best, ye) }
+        if ys { sets_off = true }
+      }
+    }
+    (best, sets_off)
+  }
+  let trans_needs_prune = fn() -> Bool {
+    guard s.seen.untracked() is Some((_, vh)) && vh > 0.0 else {
+      return !shown_now.is_empty() || !slot_keys.untracked().is_empty()
+    }
+    let all = places(laid.untracked())
+    if all.length() == 0 { return !shown_now.is_empty() || !slot_keys.untracked().is_empty() }
+    let x = signals::untracked(at)
+    let top = window_top(all, x, vh)
+    if made_rev.v != laid_rev.v || (room_key.v is Some(_) && x > head_tall.untracked()) || past_made_at(top, vh, made.untracked()) {
+      return true
+    }
+    let mut lo = all.length()
+    let mut hi = -1
+    for k in shown_now {
+      guard laid_at.get(k) is Some(i) && i >= 0 && i < all.length() && all.top(i) + all.h(i) > top && all.top(i) < top + vh else { return true }
+      if i < lo { lo = i }
+      if i > hi { hi = i }
+    }
+    let cur = slot_keys.untracked()
+    if !cur.is_empty() {
+      guard collections::arr_get(cur, 0) is Some(f) && collections::arr_last(cur) is Some(l) else { return true }
+      guard laid_at.get(f) is Some(i) && laid_at.get(l) is Some(j) && i <= j && j < all.length() else { return true }
+      if (i != lo && all.top(i) + all.h(i) < top - slots_far * vh) || (j != hi && all.top(j) > top + vh + slots_far * vh) {
+        return true
+      }
+    }
+    false
   }
   let trans_prune : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let schedule_trans_end = fn(end_t : Double) {
     cancel_trans_end()
     if end_t > 0.0 {
       trans_end.v = end_t
-      trans_stop.v = self.at_moment(end_t, fn() { (trans_prune.v)() })
-    } else {
-      trans_end.v = 0.0
+      trans_armed.v = true
+      trans_stop.v = self.at_moment(end_t, fn() {
+        trans_armed.v = false
+        trans_stop.v = fn() { }
+        trans_end.v = 0.0
+        (trans_prune.v)()
+      })
     }
+  }
+  let reschedule_trans = fn(end_t : Double, now : Double) -> Bool {
+    let changed = !trans_armed.v || (end_t - trans_end.v).abs() > 0.0001
+    if end_t > now && changed { schedule_trans_end(end_t) }
+    changed
   }
   let trans_look : signals::Ref[(Int, Int) -> Unit] = signals::ref_new(fn(_, _) { })
   let sync_trans_after_flush = fn() {
@@ -7031,64 +7303,105 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let gen = trans_gen.v
     signals::after_flush(fn() { (trans_look.v)(gen, 8) })
   }
-  trans_look.v = fn(gen : Int, left : Int) {
-    guard gen == trans_gen.v && self.alive() && trans_vh.v > 0.0 else { return }
-    let now = self.tree.cause_now()
-    let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
-    if end_t > now {
-      if (end_t - trans_end.v).abs() > 0.0001 {
-        schedule_trans_end(end_t)
-      }
-    } else if sets_off && left > 0 {
-      signals::after_flush(fn() { (trans_look.v)(gen, left - 1) })
-    } else {
+  let apply_trans_kept = fn(all : Places[Int], base_now : Array[Int], prev_keys : Array[Int], vis_top : Double, vis_vh : Double, now : Double, in_trans : Bool, allow_carried : Bool) -> Array[Int] {
+    let (merged, kept_end, kept_sets_off, kept_need_flush) = reconcile_trans_kept(all, base_now, prev_keys, vis_top, vis_vh, now, in_trans, allow_carried)
+    let want_end = if trans_vh.v > 0.0 && trans_end.v > now { earliest_end(trans_end.v, kept_end) } else { kept_end }
+    if want_end > 0.0 { reschedule_trans(want_end, 0.0) |> ignore }
+    if kept_need_flush || kept_sets_off {
+      sync_trans_after_flush()
+    } else if trans_kept.is_empty() && trans_vh.v == 0.0 && trans_end.v > 0.0 {
+      clear_trans()
+    }
+    merged
+  }
+  let next_vh_kept_end = fn(now : Double, vh_best : Double, kept_best : Double) -> Double {
+    earliest_end(if vh_best > now { vh_best } else { 0.0 }, if kept_best > now { kept_best } else { 0.0 })
+  }
+  let defer_trans_prune = fn(gen : Int) {
+    self.tree.once_laid_out(fn() {
+      guard gen == trans_gen.v else { return }
       (trans_prune.v)()
+    })
+  }
+  let has_pending_kept = fn() -> Bool {
+    for e in trans_kept { if e.2 { return true } }
+    false
+  }
+  trans_look.v = fn(gen : Int, left : Int) {
+    guard gen == trans_gen.v && self.alive() && trans_active() else { return }
+    let now = self.tree.logic_said()
+    let (end_t, sets_off) = active_way_end_at(now)
+    reschedule_trans(end_t, now) |> ignore
+    if (sets_off || (!trans_kept.is_empty() && has_pending_kept() && head_in_trans())) && left > 0 {
+      signals::after_flush(fn() { (trans_look.v)(gen, left - 1) })
+    } else if flips && flip_pending_at.v >= 0.0 && !trans_kept.is_empty() && can_hold_unmoved() && !self.tree.nowhere_at(self.at) {
+      defer_trans_prune(gen)
+    } else if end_t <= now {
+      (trans_prune.v)()
+    } else if !trans_kept.is_empty() {
+      let (kept_best, _, dropped) = prune_trans_kept(now, head_in_trans())
+      let vh_best = if trans_vh.v > 0.0 { self.tree.on_way_end_at(self.at, now).0 } else { 0.0 }
+      reschedule_trans(next_vh_kept_end(now, vh_best, kept_best), now) |> ignore
+      if dropped && !self.tree.nowhere_at(self.at) && (trans_vh.v > 0.0 || trans_needs_prune()) { laid_again() }
     }
   }
   trans_prune.v = fn() {
-    guard self.alive() && trans_vh.v > 0.0 else {
+    guard self.alive() && trans_active() && !self.tree.nowhere_at(self.at) else {
       clear_trans()
       return
     }
-    let now = self.tree.cause_now()
-    let (end_t, _) = self.tree.on_way_end_at(self.at, now)
+    let now = self.tree.logic_said()
+    let (kept_best, _, dropped) = prune_trans_kept(now, head_in_trans())
+    let vh_best = if trans_vh.v > 0.0 { self.tree.on_way_end_at(self.at, now).0 } else { 0.0 }
+    let vh_expired = trans_vh.v > 0.0 && vh_best <= now
+    let rooming = self.tree.rooming_in(self.at)
+    if vh_expired && !rooming { clear_trans_vh() }
+    let end_t = next_vh_kept_end(now, if trans_vh.v > 0.0 { vh_best } else { 0.0 }, kept_best)
     if end_t > now {
-      schedule_trans_end(end_t)
+      reschedule_trans(end_t, now) |> ignore
+      if vh_expired && rooming { defer_trans_prune(trans_gen.v) }
+      if (dropped || (vh_expired && !rooming)) && (trans_vh.v > 0.0 || trans_needs_prune()) { laid_again() }
       return
     }
-    if self.tree.rooming_in(self.at) {
-      self.tree.once_laid_out(fn() { (trans_prune.v)() })
+    if rooming || (flips && flip_pending_at.v >= 0.0 && !trans_kept.is_empty() && can_hold_unmoved()) {
+      defer_trans_prune(trans_gen.v)
       return
     }
     clear_trans()
-    laid_again()
+    if !head_in_trans() { trans_last_start.v = column.start }
+    if trans_needs_prune() {
+      laid_again()
+    } else if kept_slot_views is Some(_) {
+      sync_kept_hidden()
+    }
   }
   self.owns(fn() {
-    cancel_trans_end()
+    clear_trans()
+    trans_expired.clear()
     trans_prune.v = fn() { }
     trans_look.v = fn(_, _) { }
   }) |> ignore
   let sync_trans_vh = fn(vh : Double, check_nowhere : Bool, foot_now : Bool) -> Double {
     let prev = last_seen_vh.v
-    if vh == prev && trans_vh.v == 0.0 {
+    if vh == prev && !trans_active() {
       return vh
     }
     if check_nowhere && self.tree.nowhere_at(self.at) {
       last_seen_vh.v = vh
-      if trans_vh.v > 0.0 {
+      if trans_active() {
         clear_trans()
       }
       return vh
     }
     last_seen_vh.v = vh
     if vh < 0.0 {
-      if trans_vh.v > 0.0 {
+      if trans_active() {
         clear_trans()
       }
       return vh
     }
     if prev > 0.0 && vh < prev - 0.0001 {
-      let now = self.tree.cause_now()
+      let now = self.tree.logic_said()
       let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
       // (only where the rows it loses are seen on the way: a way sets off with this layout, its end not known yet, or one
       // whose end is known shows them. A way that shows none of them, going on since before something else made the list
@@ -7102,8 +7415,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             self.tree.once_laid_out(fn() {
               guard self.alive() && trans_vh.v > 0.0 else { return }
               let vh = last_seen_vh.v
-              if !self.tree.way_shows_lost(self.at, trans_vh.v - vh, trans_at_foot.v, self.tree.cause_now()) {
-                clear_trans()
+              if !self.tree.way_shows_lost(self.at, trans_vh.v - vh, trans_at_foot.v, self.tree.logic_said()) {
+                clear_trans_vh()
+                if trans_kept.is_empty() { clear_trans() }
                 if past_made_at(window_top(places(laid.untracked()), signals::untracked(at), vh), vh, made.untracked()) {
                   laid_again()
                 }
@@ -7112,29 +7426,26 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         trans_vh.v = dmax(trans_vh.v, prev)
-        if end_t > trans_end.v + 0.0001 {
-          schedule_trans_end(end_t)
-        }
+        let next_end = if trans_end.v > now { earliest_end(trans_end.v, end_t) } else { end_t }
+        reschedule_trans(next_end, now) |> ignore
         sync_trans_after_flush()
-        return dmax(vh, trans_vh.v)
+        return trans_eff_vh(vh)
       }
     }
-    if trans_vh.v > 0.0 {
-      if vh >= trans_vh.v - 0.0001 {
-        clear_trans()
-        return vh
+    if trans_active() {
+      if trans_vh.v > 0.0 && vh >= trans_vh.v - 0.0001 {
+        clear_trans_vh()
+        if trans_kept.is_empty() {
+          clear_trans()
+          return vh
+        }
       }
-      let now = self.tree.cause_now()
-      let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
-      if sets_off || end_t > now {
-        let end_changed = (end_t - trans_end.v).abs() > 0.0001
-        if end_t > trans_end.v + 0.0001 {
-          schedule_trans_end(end_t)
-        }
-        if vh != prev || end_changed {
-          sync_trans_after_flush()
-        }
-        return dmax(vh, trans_vh.v)
+      let now = self.tree.logic_said()
+      let (end_t, sets_off) = active_way_end_at(now)
+      if sets_off || end_t > now || (!trans_kept.is_empty() && has_pending_kept() && head_in_trans()) {
+        let end_changed = reschedule_trans(end_t, now)
+        if vh != prev || end_changed { sync_trans_after_flush() }
+        return trans_eff_vh(vh)
       }
       clear_trans()
     }
@@ -7142,7 +7453,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let past_made = signals::computed(fn(_) {
     guard s.seen.get() is Some((_, vh)) else { return None }
-    let eff_vh = dmax(vh, trans_vh.v)
+    let eff_vh = trans_eff_vh(vh)
     guard eff_vh > 0.0 else { return None }
     let x = at()
     let put_rev_now = s.put_rev.get()
@@ -7150,12 +7461,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let all = laid.get()
     let all_p = places(all)
     let top = signals::untracked(fn() { window_top(all_p, x, vh) })
-    // Only a shrinking viewport needs to choose which edge to extend for coverage.
+    // Only a shrinking viewport needs extra coverage beyond `[top, top + vh)`.
     // In the usual case the visible interval is already the whole interval to check.
     let (keep_top, keep_vh) = if eff_vh > vh {
       let foot_now = at_foot_effective(all_p, if put_seen.v != put_rev_now { x } else { top }, vh)
       let keep_at_foot = if explicit_off_foot_scroll(x, foot_now, put_rev_now) { foot_now } else { keep_foot_now(foot_now) }
-      trans_keep_span(top, vh, eff_vh, keep_at_foot)
+      trans_keep_span(top, vh, trans_vh.v, keep_at_foot)
     } else {
       (top, vh)
     }
@@ -7179,7 +7490,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           coverage_passes.v = 0
           return
         }
-        let eff_vh = dmax(vh, trans_vh.v)
+        let eff_vh = trans_eff_vh(vh)
         guard eff_vh > 0.0 else {
           coverage_passes.v = 0
           return
@@ -7197,7 +7508,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             break
           }
         }
-        let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_foot_now(s.at_foot()))
+        let (keep_top, keep_vh) = trans_keep_span(x, vh, trans_vh.v, keep_foot_now(s.at_foot()))
         if coverage_passes.v < 4 &&
         (made_rev.v != laid_rev.v ||
           past_made_at(keep_top, keep_vh, made.untracked()) ||
@@ -7215,12 +7526,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     (past_made.get(), laid_rev.v)
   }, fn(now) {
     let (out, _) = now
-    guard s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_vh.v > 0.0 || last_seen_vh.v > 0.0) else { return }
+    guard s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_active() || last_seen_vh.v > 0.0) else { return }
     // (laid out nowhere (a page under the one on top): none of its blocks made or let go while it is; its fill lays
     // out what shows when it is shown again, its nowhere-changed test)
     if self.tree.nowhere_at(self.at) {
       last_seen_vh.v = vh
-      if trans_vh.v > 0.0 {
+      if trans_active() {
         clear_trans()
       }
       laid_again()
@@ -7253,8 +7564,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let all = places(laid.untracked())
         let x = if at_foot_early { foot_top(all, vh) } else { dclamp(top_now(all, cur_x_early), 0.0, foot_top(all, vh)) }
         let keep_foot = keep_foot_now(at_foot_early)
-        let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_foot)
-        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, at_foot_early, keep_foot, cur_x_early)
+        let (keep_top, keep_vh) = trans_keep_span(x, vh, trans_vh.v, keep_foot)
+        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, at_foot_early, keep_foot, cur_x_early)
         set_deferred_reveal_geom(all, keep_top, keep_vh, end_places, end_kt, end_kv)
       }
       self.tree.defer_fill_next_frame(self.id())
@@ -7277,7 +7588,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let changed = if stale {
         let top = foot_top(all, vh)
         let keep_foot = keep_foot_now(true)
-        let (keep_top, keep_vh) = trans_keep_span(top, vh, eff_vh, keep_foot)
+        let (keep_top, keep_vh) = trans_keep_span(top, vh, trans_vh.v, keep_foot)
         let visible = window(all, keep_top, keep_vh, all.length(), -1, true)
         slots_cover(all, visible, keep_top, keep_vh, false, top, vh)
         visible != shown_now
@@ -7304,13 +7615,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         solve_section_pin_x(all, vh, pk, raw_proj_y, r_j, tx, was_pushed)
         _ => top_now(all, signals::untracked(at))
       }
-      let keep = window(all, x, eff_vh, all.length(), -1, true).copy()
+      let (kt_way, kv_way) = trans_keep_span(x, vh, trans_vh.v, keep_foot_now(false))
+      let keep = window(all, kt_way, kv_way, all.length(), -1, true).copy()
       for k in shown_now {
         if laid_at.contains(k) && !keep.contains(k) {
           keep.push(k)
         }
       }
-      slots_cover(all, keep, x, eff_vh, false, x, vh)
+      slots_cover(all, keep, kt_way, kv_way, false, x, vh)
       laid_again()
       return
     }
@@ -7344,7 +7656,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let max_x = foot_top(all, vh)
     let x = dclamp(raw_x, 0.0, max_x)
     let keep_at_foot = keep_foot_now(false)
-    let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_at_foot)
+    let (keep_top, keep_vh) = trans_keep_span(x, vh, trans_vh.v, keep_at_foot)
     // (what was seen and still meets where it shows is sure where it is: kept, what comes in going out from it)
     let mut lo = all.length()
     let mut hi = -1
@@ -7356,7 +7668,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     let visible = window(all, keep_top, keep_vh, lo, hi, true)
-    let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, false, keep_at_foot, cur_x)
+    let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, false, keep_at_foot, cur_x)
     let now = match end_places {
       Some(_) => with_end(all, visible, end_kt, end_kv)
       Option::None => visible
@@ -7385,9 +7697,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         self.tree.release_hydration_owner(self.at)
       }
     }
-    if place_at.sections is Some(_) {
-      slots_cover(all, now, keep_top, keep_vh, false, x, vh)
-    }
     // (blocks on their way that show no more let go of, there whole at once: what shows held first from where it is now,
     // by where they were till then, its fill moving the column by as much)
     let ways_before = !ways.is_empty() && put_seen.v == s.put_rev.untracked()
@@ -7397,9 +7706,25 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (scrolled there since its last fill: its next one's to know still)
       if scrolled { scrolled_from_anchor.v = true }
     }
+    let base_now = now
+    if !base_now.is_empty() { last_base_rows.v = base_now.length() }
+    let put_changed_r = put_seen.v != s.put_rev.untracked()
+    let head_moved_r = column.start != trans_last_start.v
+    let scroll_jump_r = put_changed_r && !head_moved_r
+    let in_trans_r = !scroll_jump_r && head_in_trans()
+    let allow_carried_r = !self.tree.carried.is_empty() && !put_changed_r && !s.in_hand()
+    let now = if !trans_kept.is_empty() || in_trans_r || (!scroll_jump_r && flips && (flip_way.untracked() is Some(_) || flip_pending_at.v >= 0.0)) || allow_carried_r {
+      apply_trans_kept(all, base_now, shown_now, x, vh, self.tree.logic_said(), in_trans_r, allow_carried_r)
+    } else {
+      base_now
+    }
+    if !head_in_trans() { trans_last_start.v = column.start }
+    if place_at.sections is Some(_) {
+      slots_cover(all, base_now, keep_top, keep_vh, false, x, vh)
+    }
     show_only(now)
     if ways_before && !physical_equal(places(laid.untracked()), all) { laid_again() }
-    slots_cover(all, now, keep_top, keep_vh, true, x, vh)
+    slots_cover(all, base_now, keep_top, keep_vh, true, x, vh)
     prune_prefetch(all, now, prefetch_dir.v)
     made_now(all, visible)
     // A window cut short at an unmeasured row needs a fill even if its slot was already there.
@@ -7426,7 +7751,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard put_seen.v != rev && !put_retire_due.v else { return }
     put_retire_due.v = true
     self.after_list_put(s, put_seen, put_retire_due, fill_due, fn(cur_rev) {
-      guard s.seen.untracked() is Some((_, vh_now)) && (vh_now > 0.0 || trans_vh.v > 0.0) else { return }
+      guard s.seen.untracked() is Some((_, vh_now)) && (vh_now > 0.0 || trans_active()) else { return }
       let cur_x = signals::untracked(at)
       let at_foot_now = s.at_foot()
       let cur_all = if trans_vh.v > 0.0 || !at_foot_now { Some(places(laid.untracked())) } else { Option::None }
@@ -7470,7 +7795,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !s.at_foot() &&
       !window_short.v &&
       !way_may() &&
-      trans_vh.v <= 0.0 &&
+      !trans_active() &&
       ways.is_empty() &&
       flip_way.untracked() is Option::None &&
       !shown_now.is_empty() &&
@@ -7571,7 +7896,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     !s.at_foot() &&
     !window_short.v &&
     !way_may() &&
-    trans_vh.v <= 0.0 &&
+    !trans_active() &&
     ways.is_empty() &&
     flip_way.untracked() is Option::None else {
       return
@@ -7853,16 +8178,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     if yielded_this_frame() {
-      if kept_slot_views is Some(_) && s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_vh.v > 0.0 || last_seen_vh.v > 0.0) {
+      if kept_slot_views is Some(_) && s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_active() || last_seen_vh.v > 0.0) {
         let at_foot_now = s.at_foot()
         let cur_x = signals::untracked(at)
-        let eff_vh = sync_trans_vh(vh, true, at_foot_now)
+        sync_trans_vh(vh, true, at_foot_now)
         let all = places(laid.untracked())
         sync_trans_foot_from_scroll(all, cur_x, vh) |> ignore
         let x = if at_foot_now { foot_top(all, vh) } else { dclamp(top_now(all, cur_x), 0.0, foot_top(all, vh)) }
         let keep_foot = keep_foot_now(at_foot_now)
-        let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_foot)
-        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, at_foot_now, keep_foot, cur_x)
+        let (keep_top, keep_vh) = trans_keep_span(x, vh, trans_vh.v, keep_foot)
+        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, at_foot_now, keep_foot, cur_x)
         set_deferred_reveal_geom(all, keep_top, keep_vh, end_places, end_kt, end_kv)
       }
       self.tree.room_bindings_run()
@@ -8117,6 +8442,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       stood < start_was || stood <= 0.0
     }
     let (seen_vh, lost_vh, lost_at_foot) = (last_seen_vh.v, trans_vh.v, trans_at_foot.v)
+    let trans_kept_was = if trans_kept.is_empty() { Option::None } else { Some(trans_kept.copy()) }
+    let trans_start_was = trans_last_start.v
     // (a block asked to be brought to the middle or its top (ListPlace), once, as soon as it is among its keys: its
     // middle there as tall as it is counted; off its foot then)
     let mut centring = false
@@ -8364,6 +8691,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // lets none of it go, to make it again a pass later; what shows no more let go once, after the last pass)
     let showed = shown_now.copy()
     let mut found : Array[Int] = []
+    let mut base_found : Array[Int] = []
     let mut visible : Array[Int] = []
     // (the key it is held by, and the keys as they were as this fill began: keys come in or gone while it measures
     // (what is told as it measures asking for more) put the one it is held by at another place, found again there by
@@ -8527,6 +8855,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         end_kt_now = 0.0
         end_kv_now = 0.0
         found = []
+        base_found = []
         show_only([])
         if keeps_foot_room {
           clear_foot_hold()
@@ -8723,7 +9052,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         trans_at_foot.v = true
       }
       keep_at_foot = keep_foot_now(foot || (held && row_holds && !s.held))
-      let (kt_now, kv_now) = trans_keep_span(top, vh, eff_vh, keep_at_foot)
+      let (kt_now, kv_now) = trans_keep_span(top, vh, trans_vh.v, keep_at_foot)
       keep_top = kt_now
       keep_vh = kv_now
       let mut spans_unknown = false
@@ -8782,11 +9111,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
       let now = window(all, keep_top, keep_vh, si, si, !foot && !centring)
+      if !now.is_empty() { last_base_rows.v = now.length() }
       visible = now
       let mut short = window_short.v || spans_unknown
       // (a block on its way: what shows where all of it ends as well, kept made till then; stopped short there too, at
       // one never measured, a pass again as well)
-      let (ep_now, ekt_now, ekv_now) = fill_end_span(all, ai, top, vh, eff_vh, foot, keep_at_foot)
+      let (ep_now, ekt_now, ekv_now) = fill_end_span(all, ai, top, vh, foot, keep_at_foot)
       end_places_now = ep_now
       end_kt_now = ekt_now
       end_kv_now = ekv_now
@@ -8799,16 +9129,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         Option::None => now
       }
       found = now
+      base_found = now
       sync_pinned_kept()
       // (most often what showed is what shows: nothing to add, nothing told)
-      let to_show = if now == showed {
+      let t_now = self.tree.logic_said()
+      let head_moved_f = column.start != trans_last_start.v
+      let scroll_jump_f = (by_put || asked) && (!head_moved_f || (top - x).abs() > 0.5)
+      let in_trans_f = !scroll_jump_f && head_in_trans()
+      let flip_on = !scroll_jump_f && flips && (flip_way.untracked() is Some(_) || flip_pending_at.v >= 0.0)
+      let base_to_show = if now == showed {
         now
       } else {
-        let kept = now.copy()
-        let t_now = self.tree.cause_now()
+        let mut kept_opt : Option[Array[Int]] = Option::None
         let fw = flip_way.untracked()
         for k in showed {
-          if laid_at.get(k) is Some(i) && i < all.length() && !kept.contains(k) {
+          if laid_at.get(k) is Some(i) && i < all.length() && !now.contains(k) {
             let ltop = all.top(i)
             let lh = all.h(i)
             let in_laid = ltop + lh > keep_top && ltop < keep_top + keep_vh
@@ -8822,12 +9157,27 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               _ => false
             }
             if in_laid || in_drawn {
-              kept.push(k)
+              let arr = match kept_opt {
+                Some(a) => a
+                Option::None => {
+                  let a = now.copy()
+                  kept_opt = Some(a)
+                  a
+                }
+              }
+              arr.push(k)
             }
           }
         }
-        kept
+        kept_opt.unwrap_or(now)
       }
+      let allow_carried_f = !self.tree.carried.is_empty() && !by_put && !asked && !s.in_hand()
+      let to_show = if !first_fill && (!trans_kept.is_empty() || in_trans_f || flip_on || allow_carried_f) {
+        apply_trans_kept(all, base_to_show, showed, top, vh, t_now, in_trans_f, allow_carried_f)
+      } else {
+        base_to_show
+      }
+      if !head_in_trans() { trans_last_start.v = column.start }
       keep_holders(to_show)
       // Tree-wide shared hydration admission: when frame budgeting is active, check the shared
       // deadline both BEFORE entering a new list AND between individual unmounted rows (including
@@ -8873,6 +9223,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         show_only(to_show)
         found = to_show
+        base_found = now
         slots_cover(all, now, keep_top, keep_vh, false, top, vh)
         self.tree.room_bindings_run()
       } else if self.tree.frame_hydration_blocked(self.at) || interframe_budget_yield {
@@ -8884,6 +9235,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         visible = vis_kept
+        base_found = vis_kept
         budget_yielded = true
         if self.tree.frame_budget_active() {
           yielded_frame.v = self.tree.frame_seq()
@@ -8944,6 +9296,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         found = ordered_found
         visible = ordered_vis
+        base_found = ordered_vis
         shown_now.clear()
         shown_now.extend(found)
         bump_prefetch_frontier()
@@ -9127,6 +9480,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
             }
             found = next_found
+            if !trans_kept.is_empty() {
+              let next_base = visible.copy()
+              for fk in base_found {
+                if !next_base.contains(fk) { next_base.push(fk) }
+              }
+              base_found = next_base
+            }
             shown_now.clear()
             shown_now.extend(found)
             bump_prefetch_frontier()
@@ -9455,7 +9815,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // scrolling out of the natural `found` viewport window)
     if place_at.sections is Some(_) {
       let pinned_secs_pre = pinned_sections.untracked()
-      slots_cover(places(laid.untracked()), found, keep_top, keep_vh, false, top, vh)
+      slots_cover(places(laid.untracked()), if trans_kept.is_empty() { found } else { base_found }, keep_top, keep_vh, false, top, vh)
       if pinned_sections.untracked() != pinned_secs_pre {
         self.tree.room_bindings_run()
       }
@@ -9484,7 +9844,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let pinned_secs_was = pinned_sections.untracked()
     let pinned_kept_was = pinned_kept.untracked()
     let post_all = places(laid.untracked())
-    slots_cover(post_all, found, keep_top, keep_vh, true, top, vh)
+    slots_cover(post_all, if trans_kept.is_empty() { found } else { base_found }, keep_top, keep_vh, true, top, vh)
     prune_prefetch(post_all, found, prefetch_dir.v)
     if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
       self.tree.room_bindings_run()
@@ -9670,10 +10030,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       put_stands = by_put && !held && !asked && !pressed_holds && !follows_foot && !to_end && !binds
       end_at_foot = follows_foot || (to_end && !(to_end_follows && binds))
       keep_at_foot = keep_foot_now(end_at_foot || (held && row_holds && !s.held))
-      let (kt_post, kv_post) = trans_keep_span(top, vh, eff_vh, keep_at_foot)
+      let (kt_post, kv_post) = trans_keep_span(top, vh, trans_vh.v, keep_at_foot)
       keep_top = kt_post
       keep_vh = kv_post
-      let (ep_post, ekt_post, ekv_post) = fill_end_span(all, ai, top, vh, eff_vh, end_at_foot, keep_at_foot)
+      let (ep_post, ekt_post, ekv_post) = fill_end_span(all, ai, top, vh, end_at_foot, keep_at_foot)
       end_places_now = ep_post
       end_kt_now = ekt_post
       end_kv_now = ekv_post
@@ -9884,6 +10244,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         last_seen_vh.v = seen_vh
         trans_vh.v = lost_vh
         trans_at_foot.v = lost_at_foot
+        trans_last_start.v = trans_start_was
+        let had_kept_ot = !trans_kept.is_empty()
+        match trans_kept_was {
+          Some(snap) => {
+            trans_kept.clear()
+            trans_kept.extend(snap)
+          }
+          Option::None => trans_kept.clear()
+        }
+        if had_kept_ot || !trans_kept.is_empty() { sync_pinned_kept() }
+        if !trans_active() { clear_trans() } else if !trans_kept.is_empty() { sync_trans_after_flush() }
         if was_put is Some(_) && !(put_due.v is Some((rev, _, _)) && rev == moved_was) { put_due.v = Some((moved_was, was_put, true)) }
         return fill_undone(slots_was, found_was, showed, was_capped, if first_fill { Option::None } else { Some(x) }, put_was, moved_was)
       }

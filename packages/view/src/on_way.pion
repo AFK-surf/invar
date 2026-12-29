@@ -356,17 +356,19 @@ fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
 /// One registered carry motion on a node (View::carried_by).
 struct CarryEntry {
   ends : () -> Double
+  ends_y : Option[() -> Double]
 }
 
 ///|
 /// Node `self` carried, with what it holds, by a way over at `ends` (-1 at rest): multiple carries registered on the
 /// same live making of the node aggregate by latest end, each removed when its owning view is let go.
-fn View::carried_by(self : View, ends : () -> Double) -> Unit {
+/// Optional `ends_y` reports only vertical-axis motion end when the caller splits horizontal and vertical axes.
+fn View::carried_by(self : View, ends : () -> Double, ends_y? : () -> Double) -> Unit {
   guard self.live() is Some(n) else { return }
   let m = self.tree.carried
   let gen = n.gen()
   let at = self.at
-  let entry = CarryEntry::{ ends }
+  let entry = CarryEntry::{ ends, ends_y }
   match collections::ordered_map_get_mapkey(m, at) {
     Some((g, es)) if g == gen => es.push(entry)
     _ => m.set(at, (gen, [entry]))

@@ -1,0 +1,1130 @@
+import "signals"
+
+fn head_trans_later(n : Int, cb : () -> Unit) -> Unit {
+  if n > 0 {
+    signals::after_flush(fn() { head_trans_later(n - 1, cb) })
+  } else {
+    cb()
+  }
+}
+
+fn head_row_mounted(r : signals::Ref[Option[View]]) -> Bool {
+  match r.v {
+    Some(v) => v.alive() && !v.is_spare_hidden() && !v.shown_nowhere()
+    None => false
+  }
+}
+
+test "list_window: head expand with row vertical carried_by keeps bottom rows alive and prunes on settle" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "initial: bottom rows 5 and 6 must be mounted")
+
+  // Deferred +inf -> finite end with vertical offset matching the head push-out.
+  signals::batch(fn() {
+    end.v = inf
+    head_h.set(228.0)
+    row_dy.set(-228.0)
+    signals::after_flush(fn() { end.v = 224.0 })
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "frame 0 (+16ms): bottom rows 5 and 6 vanished during head expand")
+  debug_assert(t.wake().unwrap_or(-1.0) == 224.0, "expected wake=224.0, got \{t.wake().unwrap_or(-1.0)}")
+
+  row_dy.set(-114.0)
+  t.frame(250.0, 560.0, now=96.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "mid-transition (+96ms): bottom rows 5 and 6 pruned early")
+
+  let fp_before = fill_passes.v
+  row_dy.set(0.0)
+  t.advance(224.0) |> ignore
+  debug_assert(t.due, "settle: expected trans_prune to schedule laid_again for extra rows")
+  t.frame(250.0, 560.0, now=224.0) |> ignore
+  debug_assert(fill_passes.v > fp_before, "settle: expected prune fill to run, got delta=\{fill_passes.v - fp_before}")
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "settle: bottom rows 5 and 6 must be recycled")
+  debug_assert(t.wake() is None, "settle: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: head expand with finite row vertical carried_by accumulates multi-round growth" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  // Round 1: 0 -> 100pt (pushes row 6 to [580, 660), row 5 still touches [500, 580)).
+  transition(fn() {
+    end.v = 200.0
+    row_dy.set(-100.0)
+    head_h.set(100.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "round 1: rows 5 and 6 must stay mounted")
+
+  // Round 2: 100 -> 228pt (pushes both row 5 and row 6 past 560).
+  transition(fn() {
+    end.v = 320.0
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=48.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "round 2: accumulated push-out must keep rows 5 and 6 mounted")
+  debug_assert(t.wake().unwrap_or(-1.0) == 320.0, "round 2: expected wake=320.0, got \{t.wake().unwrap_or(-1.0)}")
+
+  row_dy.set(0.0)
+  t.advance(320.0) |> ignore
+  t.frame(250.0, 560.0, now=320.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "settle: rows 5 and 6 must be recycled")
+  t.dispose()
+}
+
+test "list_window: head expand reads visible row-child vertical carry and never reads parked spares" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let row_end = signals::ref_new(-1.0)
+  let spare_end = signals::ref_new(-1.0)
+  let spare_reads = signals::ref_new(0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row8 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          if k == 8 { row8.v = Some(row) }
+          row.width(250.0).height(80.0).box(fn(leaf : View) {
+            leaf.size(20.0, 20.0) |> ignore
+            if k == 5 || k == 6 {
+              leaf.drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { row_end.v }, ends_y=fn() { row_end.v }) |> ignore
+            }
+            if k == 8 {
+              leaf.drawn_off(By(fn() { (0.0, if spare_end.v > 0.0 { -100.0 } else { 0.0 }) })).carries_until(
+                fn() {
+                  spare_reads.v += 1
+                  spare_end.v
+                },
+                ends_y=fn() {
+                  spare_reads.v += 1
+                  spare_end.v
+                },
+              ) |> ignore
+            }
+          }) |> ignore
+        },
+        reuses=fn(_) { true },
+        shape=fn(k) { if k == 8 { 1 } else { 0 } },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  // Scroll down and back up so row 8 is actually mounted first and then parked as a spare.
+  sc.put(200.0)
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row8), "scrolled down: row 8 must have been mounted before parking")
+  sc.put(0.0)
+  t.frame(250.0, 560.0, now=32.0) |> ignore
+  debug_assert(!head_row_mounted(row8), "back at top: row 8 must be parked as a spare")
+  debug_assert(head_row_mounted(row6), "back at top: row 6 must be mounted")
+
+  // Only a parked spare carries: callback must never be read and row 6 must be released.
+  spare_reads.v = 0
+  spare_end.v = 500.0
+  transition(fn() {
+    head_h.set(100.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=48.0) |> ignore
+  debug_assert(spare_reads.v == 0, "parked spare carried_by must not be read, got reads=\{spare_reads.v}")
+  debug_assert(!head_row_mounted(row6), "parked spare carried_by must not keep row 6 alive")
+  debug_assert(t.wake() is None, "parked spare carried_by must not schedule trans_end")
+
+  // Reset head, then expand while visible row children on rows 5 and 6 carry vertically (+inf -> finite).
+  spare_end.v = -1.0
+  head_h.set(0.0)
+  t.frame(250.0, 560.0, now=64.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "reset: rows 5 and 6 must be mounted")
+  signals::batch(fn() {
+    row_end.v = inf
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    signals::after_flush(fn() { row_end.v = 260.0 })
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=80.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "visible row-child vertical carry must keep rows 5 and 6 alive")
+  row_dy.set(0.0)
+  t.advance(260.0) |> ignore
+  t.frame(250.0, 560.0, now=260.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "settle: rows 5 and 6 must be recycled")
+  t.dispose()
+}
+
+test "list_window: head expand with flips=true keeps bottom rows alive during flip_way" {
+  let head_h = signals::signal(0.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row_keys = signals::signal(keys)
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let head_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { row_keys.get() },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        flips=true,
+        head=fn(h : View) {
+          head_ref.v = Some(h)
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "initial: rows 5 and 6 mounted")
+
+  // Reorder rows 2 and 3 (keeping key 0 at top so scroll stays 0) and expand head in the same transition.
+  transition(fn() {
+    row_keys.set([0, 1, 3, 2, 4, 5, 6])
+    head_h.set(228.0)
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "frame 0 during flip_way: rows 5 and 6 vanished on head expand")
+  let r5_y = match row5.v { Some(v) => v.laid_window_now().1; None => -1.0 }
+  let h_box = match head_ref.v { Some(h) => h.laid_window_now(); None => (0.0, 0.0, 0.0, -1.0) }
+  debug_assert(sc.drawn_now() == 0.0 && h_box.3 == 228.0 && r5_y >= 560.0, "expected head=228 at scroll=0 pushing row 5 past 560, got laid_y=\{r5_y} h=\{h_box.3} sc=\{sc.drawn_now()}")
+  t.frame(250.0, 560.0, now=96.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "mid-transition during flip_way: rows 5 and 6 vanished early")
+  t.advance(1000.0) |> ignore
+  t.frame(250.0, 560.0, now=1000.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "after flip settles: rows 5 and 6 must be recycled")
+  t.dispose()
+}
+
+test "list_window: head shrink back mid-transition releases extra keepalive cleanly" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  transition(fn() {
+    end.v = 300.0
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "expanded: rows 5 and 6 must be mounted")
+
+  // Partial shrink 228 -> 100 keeps remaining push-out alive until settle.
+  row_dy.set(-100.0)
+  head_h.set(100.0)
+  t.frame(250.0, 560.0, now=40.0) |> ignore
+  debug_assert(head_row_mounted(row6), "partial shrink to 100: row 6 at [580, 660) must stay mounted until settle")
+  debug_assert(t.wake().unwrap_or(-1.0) == 300.0, "partial shrink to 100: trans timer must stay at 300.0")
+
+  // Shrink back to 0 before settle: kept keys re-enter the viewport and clear the trans timer.
+  row_dy.set(0.0)
+  head_h.set(0.0)
+  t.frame(250.0, 560.0, now=64.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "shrunk back: rows 5 and 6 are back in viewport")
+  debug_assert(t.wake() is None, "shrunk back to 0: trans timer should be cleared")
+
+  let fp_before = fill_passes.v
+  t.advance(300.0) |> ignore
+  debug_assert(!t.due, "after full shrink back: expected no prune layout due")
+  t.frame(250.0, 560.0, now=300.0) |> ignore
+  debug_assert(fill_passes.v == fp_before, "after full shrink back: expected no fill pass, got delta=\{fill_passes.v - fp_before}")
+  t.dispose()
+}
+
+test "list_window: non-transition head expand keeps no extra rows and schedules no prune" {
+  let head_h = signals::signal(0.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  head_h.set(228.0)
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "non-transition head expand must not keep rows 5 and 6 alive")
+  debug_assert(t.wake() is None, "non-transition head expand must not schedule trans_end")
+  t.dispose()
+}
+
+test "list_window: unrelated ancestor or row-0 carry never keeps stationary bottom rows alive" {
+  let head_h = signals::signal(0.0)
+  let anc_end = signals::ref_new(-1.0)
+  let row0_end = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.carries_until(fn() { anc_end.v })
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0) |> ignore
+          if k == 0 {
+            row.carries_until(fn() { row0_end.v }, ends_y=fn() { row0_end.v }) |> ignore
+          }
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  anc_end.v = 500.0
+  row0_end.v = 500.0
+  head_h.set(228.0)
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "unrelated ancestor/row-0 carry must not keep stationary rows 5 and 6 alive")
+  debug_assert(t.wake() is None, "unrelated ancestor/row-0 carry must not schedule trans_end")
+  t.dispose()
+}
+
+test "list_window: trans_prune skips laid_again when no extra rows remain outside viewport" {
+  let vp_h = signals::signal(560.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = [0, 1, 2, 3, 4]
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.carries_until(fn() { end.v })
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(By(fn() { Some(vp_h.get()) })).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, _ : () -> Int) {
+          row.width(250.0).height(80.0) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  // Shrink 560 -> 440 while total content height is 400: all 5 rows stay inside [0, 440).
+  signals::batch(fn() {
+    end.v = inf
+    vp_h.set(440.0)
+    signals::after_flush(fn() { end.v = 224.0 })
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(t.wake().unwrap_or(-1.0) == 224.0, "expected wake=224.0, got \{t.wake().unwrap_or(-1.0)}")
+
+  let fp_before = fill_passes.v
+  t.advance(224.0) |> ignore
+  debug_assert(!t.due, "trans_prune with no extra kept rows must not mark tree due")
+  t.frame(250.0, 560.0, now=224.0) |> ignore
+  debug_assert(fill_passes.v == fp_before, "trans_prune with no extra kept rows must not re-fill, got delta=\{fill_passes.v - fp_before}")
+  debug_assert(t.wake() is None, "settle: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: trans_prune skips laid_again after head expand when user scrolls rows back inside viewport" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, _ : () -> Int) {
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  signals::batch(fn() {
+    end.v = inf
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    signals::after_flush(fn() { end.v = 224.0 })
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(t.wake().unwrap_or(-1.0) == 224.0, "expected wake=224.0, got \{t.wake().unwrap_or(-1.0)}")
+  // Scroll down to 228 so all mounted rows [0..6] (at [228, 788)) lie inside [228, 788).
+  row_dy.set(0.0)
+  sc.put(228.0)
+  t.frame(250.0, 560.0, now=64.0) |> ignore
+  let fp_before = fill_passes.v
+  t.advance(224.0) |> ignore
+  debug_assert(!t.due, "trans_prune with all kept rows now visible must not mark tree due")
+  t.frame(250.0, 560.0, now=224.0) |> ignore
+  debug_assert(fill_passes.v == fp_before, "trans_prune with all kept rows now visible must not re-fill, got delta=\{fill_passes.v - fp_before}")
+  debug_assert(t.wake() is None, "settle: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: head expand clears keepalive when list goes nowhere_at" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let shown = signals::signal(true)
+  let end = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(holder : View) {
+      holder.laid_nowhere(By(fn() { !shown.get() })) |> ignore
+      holder.box(fn(vp : View) {
+        vp.width(250.0).height(560.0).scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : View, key_by : () -> Int) {
+            let k = signals::untracked(key_by)
+            if k == 5 { row5.v = Some(row) }
+            if k == 6 { row6.v = Some(row) }
+            row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+          },
+          reuses=fn(_) { true },
+          est=80.0,
+          slop=0.0,
+          at_once=true,
+          head=fn(h : View) {
+            h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+          },
+        ) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  transition(fn() {
+    end.v = 300.0
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(t.wake().unwrap_or(-1.0) == 300.0, "expected wake=300.0")
+  shown.set(false)
+  t.frame(250.0, 560.0, now=32.0) |> ignore
+  t.advance(300.0) |> ignore
+  debug_assert(!t.due, "nowhere_at settle must not schedule laid_again")
+  debug_assert(t.wake() is None, "nowhere_at settle must clear trans keepalive timer")
+  row_dy.set(0.0)
+  shown.set(true)
+  t.frame(250.0, 560.0, now=316.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "re-shown after nowhere_at: bottom rows 5 and 6 must be recycled")
+  t.dispose()
+}
+
+test "list_window: head expand inside transition before carried_by starts keeps rows alive with zero anim fills" {
+  let want_b = signals::signal(false)
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+    root.reacts(fn() { want_b.get() }, fn(go) {
+      if go {
+        transition(fn() {
+          head_h.set(228.0)
+          // Early layout runs before row carried_by sets pending +inf and vertical offset.
+          signals::after_flush(fn() {
+            end.v = inf
+            row_dy.set(-228.0)
+            signals::after_flush(fn() { end.v = 320.0 })
+          })
+          root.laid_window_now() |> ignore
+        })
+      }
+    }, at_start=false)
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "initial: bottom rows 5 and 6 must be mounted")
+
+  want_b.set(true)
+  t.frame(250.0, 560.0, now=0.05) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "frame 0 (+0.05ms): rows 5 and 6 vanished")
+  debug_assert(t.wake().unwrap_or(-1.0) == 320.0, "expected wake=320.0, got \{t.wake().unwrap_or(-1.0)}")
+
+  let fp_after_f0 = fill_passes.v
+  for f in 0..<18 {
+    let now = 0.05 + (f + 1).to_double() * 16.0
+    t.frame(250.0, 560.0, now=now) |> ignore
+    debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "anim frame \{f}: rows 5 and 6 vanished early")
+  }
+  debug_assert(fill_passes.v == fp_after_f0, "expected zero extra fills across 18 anim frames, got \{fill_passes.v - fp_after_f0}")
+
+  let fp_before_settle = fill_passes.v
+  row_dy.set(0.0)
+  t.advance(320.0) |> ignore
+  debug_assert(t.due, "settle: expected trans_prune to schedule laid_again for extra rows")
+  t.frame(250.0, 560.0, now=320.0) |> ignore
+  debug_assert(fill_passes.v > fp_before_settle, "settle: expected prune fill to run")
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "settle: rows 5 and 6 must be recycled")
+  debug_assert(t.wake() is None, "settle: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: head expand inside plain transition with no animation prunes cleanly and skips redundant laid" {
+  // Subcase 1: extra rows pushed past viewport -> pruned cleanly once transition ends.
+  let want_b = signals::signal(false)
+  let head_h = signals::signal(0.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+    root.reacts(fn() { want_b.get() }, fn(go) {
+      if go {
+        transition(fn() {
+          head_h.set(228.0)
+          root.laid_window_now() |> ignore
+        })
+      }
+    }, at_start=false)
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "initial: rows 5 and 6 mounted")
+  want_b.set(true)
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "plain transition: extra rows must be recycled")
+  debug_assert(t.wake() is None, "plain transition: expected no wake left")
+  t.dispose()
+
+  // Subcase 2: no rows exceed viewport after head expand -> trans_prune skips redundant laid_again.
+  let want_b2 = signals::signal(false)
+  let head_h2 = signals::signal(0.0)
+  let short_keys : Array[Int] = [0, 1, 2]
+  let sc2 = Scroll::new()
+  let t2 = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc2,
+        fn() { short_keys },
+        fn(row : View, _ : () -> Int) {
+          row.width(250.0).height(80.0) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h2.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+    root.reacts(fn() { want_b2.get() }, fn(go) {
+      if go {
+        transition(fn() {
+          head_h2.set(228.0)
+          root.laid_window_now() |> ignore
+        })
+      }
+    }, at_start=false)
+  })
+  t2.frame(250.0, 560.0, now=0.0) |> ignore
+  let fp_before = fill_passes.v
+  want_b2.set(true)
+  let fp_after_trans = fill_passes.v
+  debug_assert(fp_after_trans > fp_before, "short plain transition: expected expand fill to run")
+  debug_assert(t2.wake() is None, "short plain transition: expected no wake left")
+  t2.frame(250.0, 560.0, now=16.0) |> ignore
+  let fp_settled = fill_passes.v
+  debug_assert(!t2.due, "short plain transition: tree must not remain due after expand frame")
+  t2.frame(250.0, 560.0, now=32.0) |> ignore
+  debug_assert(fill_passes.v == fp_settled, "short plain transition: expected no extra prune fill, got \{fill_passes.v - fp_settled}")
+  t2.dispose()
+}
+
+test "list_window: single node with short ends_y and long horizontal ends prunes at ends_y" {
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end_y = signals::ref_new(-1.0)
+  let end_all = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 { row5.v = Some(row) }
+          if k == 6 { row6.v = Some(row) }
+          row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end_all.v }, ends_y=fn() { end_y.v }) |> ignore
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  transition(fn() {
+    end_y.v = 120.0
+    end_all.v = 500.0
+    row_dy.set(-228.0)
+    head_h.set(228.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "frame 0: rows 5 and 6 must stay mounted")
+  debug_assert(t.wake().unwrap_or(-1.0) == 120.0, "expected wake at ends_y=120.0 (not end_all=500.0), got \{t.wake().unwrap_or(-1.0)}")
+  row_dy.set(0.0)
+  t.advance(120.0) |> ignore
+  t.frame(250.0, 560.0, now=120.0) |> ignore
+  debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "at ends_y=120.0 while end_all=500.0: rows 5 and 6 must be recycled")
+  debug_assert(t.wake() is None, "after ends_y prune: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: head expand with answering or motion_reduced and finite carry keeps no extra rows" {
+  let run_case = fn(use_answer : Bool, use_reduced : Bool, label : String) {
+    let want_b = signals::signal(false)
+    let head_h = signals::signal(0.0)
+    let end = signals::ref_new(500.0)
+    let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+    let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+    let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+    let sc = Scroll::new()
+    let t = Tree::new(fn(root : View) {
+      root.size(250.0, 560.0)
+      root.box(fn(vp : View) {
+        vp.width(250.0).height(560.0).scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : View, key_by : () -> Int) {
+            let k = signals::untracked(key_by)
+            if k == 5 { row5.v = Some(row) }
+            if k == 6 { row6.v = Some(row) }
+            row.width(250.0).height(80.0).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+          },
+          reuses=fn(_) { true },
+          est=80.0,
+          slop=0.0,
+          at_once=true,
+          head=fn(h : View) {
+            h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+          },
+        ) |> ignore
+      }) |> ignore
+      root.reacts(fn() { want_b.get() }, fn(go) {
+        if go {
+          if use_answer {
+            answering(fn() {
+              head_h.set(228.0)
+              root.laid_window_now() |> ignore
+            })
+          } else {
+            transition(fn() {
+              head_h.set(228.0)
+              root.laid_window_now() |> ignore
+            })
+          }
+        }
+      }, at_start=false)
+    })
+    if use_reduced {
+      t.by_host.motion_reduced = fn() { true }
+    }
+    t.frame(250.0, 560.0, now=0.0) |> ignore
+    debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "\{label}: initial rows 5 and 6 mounted")
+    want_b.set(true)
+    t.frame(250.0, 560.0, now=16.0) |> ignore
+    debug_assert(!head_row_mounted(row5) && !head_row_mounted(row6), "\{label}: must not keep stationary rows 5 and 6 alive")
+    debug_assert(t.wake() is None, "\{label}: must not schedule trans_end wake")
+    t.dispose()
+  }
+  run_case(false, true, "motion_reduced+finite_carry")
+  run_case(true, false, "answering+finite_carry")
+}
+
+test "list_window: head expand in transition with placed.overtaken rolls back and retries cleanly" {
+  let want_b = signals::signal(false)
+  let head_h = signals::signal(0.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let keys : Array[Int] = [0, 1, 2, 3, 4, 5, 6]
+  let row5 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row6 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let trigger_overtake = signals::ref_new(false)
+  let overtook = signals::ref_new(false)
+  let fp_at_put = signals::ref_new(-1)
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 560.0)
+    root.box(fn(vp : View) {
+      vp.width(250.0).height(560.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : View, key_by : () -> Int) {
+          let k = signals::untracked(key_by)
+          if k == 5 {
+            row5.v = Some(row)
+            row.width(250.0).measured(By(fn() { head_h.get() }), fn(hh, _) {
+              // Runs inside `measure_shown`, after `reconcile_trans_kept` has dropped row 6.
+              if trigger_overtake.v && !overtook.v && hh == 120.0 {
+                overtook.v = true
+                fp_at_put.v = fill_passes.v
+                sc.put(0.0)
+                end.v = 320.0
+              }
+              (250.0, 80.0)
+            }).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+          } else {
+            if k == 6 { row6.v = Some(row) }
+            row.width(250.0).height(80.0).drawn_off(By(fn() { (0.0, row_dy.get()) })).carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+          }
+        },
+        reuses=fn(_) { true },
+        est=80.0,
+        slop=0.0,
+        at_once=true,
+        head=fn(h : View) {
+          h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+    root.reacts(fn() { want_b.get() }, fn(go) {
+      if go {
+        // Round 2 runs outside `transition` with `end = -1.0` so the overtaken fill drops
+        // row 6 from `trans_kept`; row 5's measured callback then triggers `sc.put(0.0)`
+        // and restores `end = 320.0`. Retry can only keep row 6 alive via `restore_trans_kept`
+        // restoring row 6's round-1 `(480, 560, pending=true)` snapshot (its laid span in
+        // `prev_shown` is already `[580, 660)`, outside `[0, 560)`).
+        end.v = -1.0
+        trigger_overtake.v = true
+        head_h.set(120.0)
+        root.laid_window_now() |> ignore
+      }
+    }, at_start=false)
+  })
+  t.frame(250.0, 560.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "initial: rows 5 and 6 mounted")
+  // Round 1: keep row 6 in `trans_kept` with `pending_launch = true` and `prev_span = [480, 560)`.
+  transition(fn() {
+    end.v = 320.0
+    head_h.set(100.0)
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 560.0, now=0.05) |> ignore
+  debug_assert(head_row_mounted(row6), "round 1: row 6 must stay kept before overtaken fill")
+  want_b.set(true)
+  t.frame(250.0, 560.0, now=16.0) |> ignore
+  debug_assert(overtook.v, "expected row 5 measured callback to trigger sc.put overtake")
+  debug_assert(fill_passes.v > fp_at_put.v, "expected overtaken rollback to re-run fill (fp_at_put=\{fp_at_put.v}, now=\{fill_passes.v})")
+  debug_assert(sc.drawn_now() == 0.0, "expected scroll offset 0.0 after rollback, got \{sc.drawn_now()}")
+  debug_assert(head_row_mounted(row5) && head_row_mounted(row6), "round 2 (+16ms): row 6 must survive via restored trans_kept snapshot")
+  debug_assert(t.wake().unwrap_or(-1.0) == 320.0, "expected wake=320.0, got \{t.wake().unwrap_or(-1.0)}")
+  t.advance(320.0) |> ignore
+  t.frame(250.0, 560.0, now=320.0) |> ignore
+  debug_assert(head_row_mounted(row5) && !head_row_mounted(row6), "settle: row 6 must be recycled after overtake")
+  debug_assert(t.wake() is None, "settle: expected no wake left")
+  t.dispose()
+}
+
+test "list_window: large head expand preserves pushed rows with sections and frame budgeting" {
+  let run_mode = fn(use_sections : Bool, defer : Bool, pin : Bool, far : Int) {
+    let size = signals::signal(0.0)
+    let dy = signals::signal(0.0)
+    let end = signals::ref_new(-1.0)
+    let lp = ListPlace::new()
+    let data : Array[Int] = []
+    let old = far + 100
+    let amt = far.to_double() * 40.0
+    for i in 0..<(old + 524) { data.push(i) }
+    if use_sections { lp.set_sections(fn(k : Int) { k == old || k == 100 || k == 0 }) }
+    let sc = Scroll::new()
+    let rows : Array[(View, () -> Int)] = []
+    let t = Tree::new(fn(root : View) {
+      root.size(220.0, 320.0)
+      root.box(fn(v : View) {
+        v.size(220.0, 320.0).scrolls_reused(sc, fn() { data }, fn(row : View, key : () -> Int) {
+          rows.push((row, key))
+          let prior = fn() { key() >= old && key() < old + 8 }
+          row.size(220.0, 40.0)
+          .drawn_off(By(fn() { (0.0, if prior() { dy.get() } else { 0.0 }) }))
+          .carries_until(fn() { if prior() { end.v } else { -1.0 } }, ends_y=fn() { if prior() { end.v } else { -1.0 } }) |> ignore
+        }, reuses=fn(_) { true }, place=lp, est=40.0, slop=0.0, at_once=true,
+        keep_alive?=if pin { Some(fn() { [old + 7, old + 24] }) } else { None },
+        head=fn(h : View) { h.width(220.0).height(fn() { Some(size.get()) }) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    let tag = "sections=\{use_sections} defer=\{defer} pin=\{pin} far=\{far}"
+    let count = fn(start : Int) -> Int {
+      let seen : Array[Int] = []
+      for el in rows {
+        let (v, key) = el
+        if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() {
+          let k = signals::untracked(key)
+          debug_assert(!seen.contains(k), "\{tag}: duplicate \{k}")
+          if k >= start && k < start + 8 { seen.push(k) }
+        }
+      }
+      seen.length()
+    }
+    t.frame(220.0, 320.0, now=0.0) |> ignore
+    sc.put(old.to_double() * 40.0)
+    t.frame(220.0, 320.0, now=16.0) |> ignore
+    debug_assert(count(old) == 8, "\{tag}: before \{count(old)}")
+    t.begin_frame_budget(1.0, fn() { 2.0 })
+    if defer { t.set_frame_defer_hydration(true) }
+    debug_assert(t.frame_budget_active() && t.frame_budget_exceeded(), "\{tag}: budget must be active and exceeded")
+    transition(fn() {
+      end.v = 300.0
+      dy.set(-amt)
+      size.set(amt)
+      lp.bring(100, offset=0.0, glide=false)
+      t.root().laid_window_now() |> ignore
+    })
+    t.frame(220.0, 320.0, now=16.05) |> ignore
+    let n0 = count(old)
+    let m0 = count(100)
+    let pending = t.has_deferred_fills()
+    t.end_frame_budget()
+    debug_assert(n0 == 8 && m0 <= 1 && pending, "\{tag}: f0 old=\{n0} new=\{m0} deferred=\{pending}")
+    let mut before = m0
+    let mut stepped = 0
+    for j in 1..<12 {
+      t.begin_frame_budget(1.0, fn() { 2.0 })
+      t.frame(220.0, 320.0, now=16.05 + j.to_double()) |> ignore
+      let n = count(old)
+      let m = count(100)
+      t.end_frame_budget()
+      debug_assert(n == 8 && m >= before && m <= before + 1, "\{tag}: step \{j} old=\{n} new=\{m} before=\{before}")
+      if m == before + 1 { stepped += 1 }
+      before = m
+    }
+    debug_assert(stepped >= 7 && before == 8, "\{tag}: stepped \{stepped} next \{before}")
+    t.begin_frame_budget(20.0, fn() { 2.0 })
+    t.frame(220.0, 320.0, now=32.0) |> ignore
+    t.end_frame_budget()
+    debug_assert(!t.has_deferred_fills() && count(old) == 8 && count(100) == 8, "\{tag}: after fill old=\{count(old)} new=\{count(100)}")
+    dy.set(0.0)
+    t.advance(300.0) |> ignore
+    t.begin_frame_budget(20.0, fn() { 2.0 })
+    t.frame(220.0, 320.0, now=300.0) |> ignore
+    t.end_frame_budget()
+    debug_assert(count(old) == 0 && count(100) == 8 && !t.has_deferred_fills(), "\{tag}: settled old=\{count(old)} new=\{count(100)}")
+    debug_assert(rows.length() <= 48, "\{tag}: made \{rows.length()}")
+    t.dispose()
+  }
+  for use_sections in [true, false] {
+    for defer in [true, false] {
+      for pin in [true, false] {
+        run_mode(use_sections, defer, pin, 400)
+      }
+    }
+  }
+}
+
+test "list_window: retarget finite carry slightly past original deadline still prunes" {
+  let check = fn(base : Double, delta : Double, check_at : Double) {
+    let hh = signals::signal(0.0)
+    let off = signals::signal(0.0)
+    let finish = signals::ref_new(-1.0)
+    let bottom : signals::Ref[Option[View]] = signals::ref_new(None)
+    let keys : Array[Int] = [0, 1, 2, 3]
+    let sc = Scroll::new()
+    let t = Tree::new(fn(root : View) {
+      root.size(120.0, 160.0).box(fn(list : View) {
+        list.size(120.0, 160.0).scrolls_reused(sc, fn() { keys }, fn(row : View, key : () -> Int) {
+          if signals::untracked(key) == 3 { bottom.v = Some(row) }
+          row.size(120.0, 40.0).drawn_off(fn() { (0.0, off.get()) }).carries_until(fn() { finish.v }) |> ignore
+        }, est=40.0, slop=0.0, at_once=true, reuses=fn(_) { true },
+        head=fn(h : View) { h.width(120.0).height(fn() { Some(hh.get()) }) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    t.frame(120.0, 160.0, now=0.0) |> ignore
+    debug_assert(head_row_mounted(bottom), "base=\{base} delta=\{delta}: initial row")
+    transition(fn() {
+      finish.v = base
+      off.set(-40.0)
+      hh.set(40.0)
+      t.root().laid_window_now() |> ignore
+    })
+    t.frame(120.0, 160.0, now=16.0) |> ignore
+    debug_assert(head_row_mounted(bottom), "base=\{base} delta=\{delta}: early live")
+    transition(fn() {
+      finish.v = base + delta
+      off.set(-41.0)
+      hh.set(41.0)
+      t.root().laid_window_now() |> ignore
+    })
+    t.frame(120.0, 160.0, now=32.0) |> ignore
+    t.advance(base) |> ignore
+    off.set(0.0)
+    t.frame(120.0, 160.0, now=check_at) |> ignore
+    debug_assert(!head_row_mounted(bottom), "base=\{base} delta=\{delta}: expected release after settle")
+    let fills = fill_passes.v
+    t.frame(120.0, 160.0, now=check_at + 30000.0) |> ignore
+    debug_assert(!head_row_mounted(bottom) && !t.due && t.wake() is None && fill_passes.v == fills, "base=\{base} delta=\{delta}: late row or wake remained")
+    t.dispose()
+  }
+  for delta in [1.0, 0.00005, 0.0] { check(200.0, delta, 220.0) }
+  for delta in [1.0, 0.0, 1000.0 / 60.0 * 15.0 - 250.0] { check(250.0, delta, 270.0) }
+}
+
+test "list_window: multi-pass viewport shrink during head expand keeps pre-transition snapshot" {
+  let vh = signals::signal(700.0)
+  let head_h = signals::signal(0.0)
+  let row_h = signals::signal(40.0)
+  let row_dy = signals::signal(0.0)
+  let end = signals::ref_new(-1.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let keys : Array[Int] = []
+  for i in 0..<24 { keys.push(i) }
+  let rows : Array[signals::Ref[Option[View]]] = []
+  for _ in 0..<24 { rows.push(signals::ref_new(None)) }
+  let sc = Scroll::new()
+  let t = Tree::new(fn(root : View) {
+    root.size(250.0, 700.0).box(fn(vp : View) {
+      vp.width(250.0).height(By(fn() { Some(vh.get()) })).scrolls_reused(sc, fn() { keys }, fn(row : View, key : () -> Int) {
+        let k = signals::untracked(key)
+        rows[k].v = Some(row)
+        row.width(250.0).height(By(fn() { Some(row_h.get()) }))
+        .drawn_off(By(fn() { (0.0, row_dy.get()) }))
+        .carries_until(fn() { end.v }, ends_y=fn() { end.v }) |> ignore
+      }, reuses=fn(_) { true }, est=40.0, slop=0.0, at_once=true,
+      head=fn(h : View) { h.width(250.0).height(By(fn() { Some(head_h.get()) })) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  t.frame(250.0, 700.0, now=0.0) |> ignore
+  debug_assert(head_row_mounted(rows[12]) && head_row_mounted(rows[13]) && head_row_mounted(rows[14]), "initial: rows 12..14 must be mounted")
+  transition(fn() {
+    // Pass 1: head 0->240, row_h 40->36 at vh=700 keeps k=12 [672,708) while k=13,14 exit.
+    // Motion offset has not launched yet, matching a deferred moves_for arming in after_flush.
+    end.v = inf
+    head_h.set(240.0)
+    row_h.set(36.0)
+    t.root().laid_window_now() |> ignore
+    // Pass 2 in the same transition: vh 700->664 pushes k=12 out of base_now without a hollow gap.
+    vh.set(664.0)
+    signals::after_flush(fn() {
+      row_dy.set(-240.0)
+      end.v = 280.0
+    })
+    t.root().laid_window_now() |> ignore
+  })
+  t.frame(250.0, 700.0, now=16.0) |> ignore
+  debug_assert(head_row_mounted(rows[12]) && head_row_mounted(rows[13]) && head_row_mounted(rows[14]), "frame 0: expected rows 12, 13, 14 all alive without gap")
+  row_dy.set(-120.0)
+  t.frame(250.0, 700.0, now=140.0) |> ignore
+  debug_assert(head_row_mounted(rows[12]) && head_row_mounted(rows[13]) && head_row_mounted(rows[14]), "mid: expected rows 12, 13, 14 alive")
+  row_dy.set(0.0)
+  t.advance(280.0) |> ignore
+  t.frame(250.0, 700.0, now=280.0) |> ignore
+  debug_assert(!head_row_mounted(rows[12]) && !head_row_mounted(rows[13]) && !head_row_mounted(rows[14]), "settled: rows 12, 13, 14 must be recycled")
+  debug_assert(t.wake() is None, "settled: expected no wake left")
+  t.dispose()
+}
