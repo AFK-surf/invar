@@ -295,6 +295,17 @@
     return /android/i.test(ua) && /chrome\/\d/i.test(ua) &&
       !/; wv\)|\b(?:micromessenger|xweb|mmwebsdk|tbs|qqbrowser|mqqbrowser)\b/i.test(ua);
   })();
+  // iOS Safari (and every browser there, WebKit all) tells the page of a finger's moves just before a frame or just
+  // after it, as their two clocks happen to stand: after it, that frame has none and the next has two (as one event,
+  // its getCoalescedEvents), and what the finger drags stands still in one frame and goes twice as far in the next, 30
+  // steps a second at 60 even frames. So there the moves of a finger that something follows are told by the frames
+  // (followed), which are still the page's own. Not where a move does not say what it was made of: none is known
+  // between them. INVAR_FINGERS_BY_FRAME: 0 for never.
+  const PAGE_FINGERS = !FRAME_WORKER && shotAt === -1 && H.env('INVAR_FINGERS_BY_FRAME') !== '0' && (() => {
+    const nav = (typeof navigator !== 'undefined' && navigator) || {};
+    return typeof PointerEvent === 'function' && typeof PointerEvent.prototype.getCoalescedEvents === 'function' &&
+      (/iphone|ipad|ipod/i.test(String(nav.userAgent || '')) || (/mac/i.test(String(nav.platform || '')) && nav.maxTouchPoints > 1));
+  })();
   // (its frames run on a little after the last one asked for: one asked for late in a frame is had at the next, not a
   // turn after; and one asked for just after a turn nobody had asked for takes that turn, late, as a display's frame
   // waits for a page still at the last: a page a little over one frame's time then draws nearly each, not every other.
@@ -364,7 +375,7 @@
     frameAsked = 0;
     // (never past now: the worker waits for one after it)
     frameDrawnAt = Math.min(ts, performance.now());
-    fingersDue(ts);
+    if (PAGE_FINGERS) followedDue(ts); else fingersDue(ts);
     // (what the moves asked for just now too: drawn with them)
     const due = frameAsks;
     frameAsks = [];
@@ -374,6 +385,7 @@
     if (!frameAskRaf) frameAskRaf = requestAnimationFrame((ts) => { frameAskRaf = 0; frameAsksDue(ts); });
   }
   function frameAsk() {
+    if (PAGE_FINGERS) { if (!stopped) frameAsksByPage(); return; }
     if (frameAsked || !frameWorker) return;
     frameAsked = ++frameAskCount;
     frameAskedAt = performance.now();
@@ -388,6 +400,8 @@
   }
   function frameWorkerEnd() {
     fingers.clear();
+    followed.clear();
+    if (frameAskRaf) { cancelAnimationFrame(frameAskRaf); frameAskRaf = 0; }
     frameAsked = 0;  // (none is out: the page shown or hidden after asks nothing anew)
     if (frameAskTimer) { clearTimeout(frameAskTimer); frameAskTimer = 0; }
     if (frameWorker) frameWorker.terminate();
@@ -428,7 +442,7 @@
   }
   // requestAnimationFrame for the page's window, at the display's own rate; cancelPageFrame takes it back.
   function pageFrame(f) {
-    if (!FRAME_WORKER || !frameWorkerReady()) return requestAnimationFrame(f);
+    if (!PAGE_FINGERS && (!FRAME_WORKER || !frameWorkerReady())) return requestAnimationFrame(f);
     const id = -frameAskNext++;
     frameAsks.push({ id, f });
     frameAsk();
@@ -549,6 +563,7 @@
   // tells them.
   function fingersTold(rest = false) {
     if (winActive !== 0) return;
+    if (PAGE_FINGERS) { followedTell(Infinity); followed.clear(); return; }
     const tell = [];
     for (const [id, f] of fingers) {
       const had = tell.length;
@@ -569,6 +584,90 @@
       else if (owed || (rest && f.past)) tell.push({ id, f, e: { ...f.last, timeStamp: f.said } });
     }
     fingersTell(tell);
+  }
+  // iOS (PAGE_FINGERS): the fingers whose last move the app answered so (H.fingerFollowed), by pointer id: `last` the
+  // newest sample told, `next` those since. Each frame is told where they were FOLLOWED_MS before it, between the samples
+  // either side of that: Safari hands one over 4 ms after it is made, or, a frame late, 21. So the app hears of nothing
+  // but the finger's own way, each sample as it was made and at its own time, and of places between two of them; never of
+  // where it may have gone on to. Whatever ends that, there is nothing to take back: the samples left are told
+  // (fingersTold), before anything else is. A finger that nothing follows is told of at once: whether it is a tap, a hold
+  // or a drag, and whose, is said by its samples alone.
+  const FOLLOWED_MS = 21;
+  // (farther apart than this the finger stood between them, view's tracker_gap_ms: at the one, then at the other)
+  const FOLLOWED_GAP_MS = 40;
+  const followed = new Map();
+  let followedTo = -1;   // the time they are told of so far
+  let followedDueAt = -1;
+  const followedSample = (c, e) => ({ clientX: c.clientX, clientY: c.clientY, timeStamp: c.timeStamp > 0 ? c.timeStamp : e.timeStamp, view: evWin(e) });
+  // The move `e`, of the samples `list`, was told and answered so.
+  function followedFrom(e, list) {
+    const last = followedSample(list && list.length > 0 ? list[list.length - 1] : e, e);
+    if (!(last.timeStamp > 0)) return;
+    followedTo = followed.size > 0 ? Math.max(followedTo, last.timeStamp) : last.timeStamp;
+    followed.set(e.pointerId, { last, next: [] });
+  }
+  function followedSamples(f, e) {
+    const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    for (const c of list && list.length > 0 ? list : [e]) {
+      const s = followedSample(c, e), was = f.next.length > 0 ? f.next[f.next.length - 1] : f.last;
+      s.timeStamp = Math.max(s.timeStamp, was.timeStamp);
+      f.next.push(s);
+    }
+    frameAsk();
+  }
+  function followedDue(ts) {
+    // (WebKit says a frame's time in whole ms, made by a clock of 120 a second there: steps a tenth off. Put back on that
+    // clock, where within what the rounding hid.)
+    const n = Math.round((ts - followedDueAt) * 0.12), even = followedDueAt + n / 0.12;
+    const due = n > 0 && n < 7 && Math.abs(ts - even) < 1.5 ? even + (ts - even) * 0.1 : ts;
+    const step = Math.min(due - followedDueAt, 17);
+    followedDueAt = due;
+    let newest = -1;
+    for (const f of followed.values()) if (f.next.length > 0) newest = Math.max(newest, f.next[f.next.length - 1].timeStamp);
+    if (newest < 0) return;
+    // (just followed, it was told of as late as its newest sample: slowed till it is as far behind, not stood still)
+    followedTell(Math.min(Math.max(due - FOLLOWED_MS, followedTo + step * 0.75), newest));
+    for (const f of followed.values()) if (f.next.length > 0) { frameAsk(); break; }
+  }
+  // Tells the app of them up to the time `at`, in the order it was made. (The app may end itself, or call them off, by any
+  // of it.)
+  function followedTell(at) {
+    const all = [...followed], tell = [];
+    for (const [id, f] of all) {
+      let a = f.last;
+      for (const e of f.next) {
+        const span = e.timeStamp - a.timeStamp;
+        if (e.timeStamp <= at) tell.push({ id, f, e });
+        else if (at > followedTo && at > a.timeStamp && span <= FOLLOWED_GAP_MS) {
+          const k = (at - a.timeStamp) / span;
+          tell.push({ id, f, between: true, e: { clientX: a.clientX + (e.clientX - a.clientX) * k,
+            clientY: a.clientY + (e.clientY - a.clientY) * k, timeStamp: at, view: e.view } });
+        }
+        if (e.timeStamp > at) break;
+        a = e;
+      }
+    }
+    if (followedTold(tell)) return;
+    // One of them is followed no more: what is left of all of them at once, as it was made.
+    const rest = [];
+    for (const [id, f] of all) for (const e of f.next) rest.push({ id, f, e });
+    followedTold(rest);
+  }
+  // Whether the app was told all of `tell` with them followed still.
+  function followedTold(tell) {
+    const were = followed.size > 0, last = new Map();
+    tell.sort((a, b) => a.e.timeStamp - b.e.timeStamp);
+    for (const m of tell) last.set(m.f, m);
+    for (const m of tell) {
+      const { id, f, e } = m;
+      if (f.next.length === 0) continue;  // (called off meanwhile)
+      if (!m.between) f.last = f.next.shift();
+      followedTo = Math.max(followedTo, e.timeStamp);
+      // 14 records a move with more samples to come. Only the last (11) settles layout.
+      ptr(last.get(f) === m ? 11 : 14, e, id);
+      if (were && followed.size === 0) return false;
+    }
+    return true;
   }
   // What the canvas `el` is drawn through: itself, or its control handed over (above). The page goes on reading and
   // setting the size on the element, whose own no longer says or sets anything.
@@ -1216,6 +1315,7 @@
       if (now === was && each === wasEach) return;
       was = now;
       wasEach = each;
+      if (PAGE_FINGERS) fingersTold();
       f(now);
       H.requestFrame();
     };
@@ -22145,7 +22245,9 @@ void main() {
     evT = t > 0 ? evClock(t, src !== undefined ? src : evWin(e)) : t;
     if (FRAME_WORKER && kind >= 10 && winActive === 0) evT = fingersSaidAt = Math.max(evT, fingersSaidAt);
     toldAt = Math.max(toldAt, evT);
+    H.fingerFollowed = false;
     try { cb.pointer(kind, x, y, button); } finally { evT = -1; }
+    if (PAGE_FINGERS && kind >= 10 && winActive === 0 && !H.fingerFollowed) followed.clear();
   }
 
   const isIOS = () => {
@@ -22228,6 +22330,11 @@ void main() {
         if (touch(e)) {
           // (told already, or with the next frame: fingersDue)
           if (wid === 0 && fingers.has(e.pointerId)) return;
+          if (PAGE_FINGERS && wid === 0) {
+            const f = followed.get(e.pointerId);
+            if (f) { followedSamples(f, e); return; }
+            followedTell(Infinity);
+          }
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
             // 14 records a move with more samples to come. Only the last (11) settles layout.
@@ -22237,6 +22344,7 @@ void main() {
           } else {
             ptr(11, e, e.pointerId);
           }
+          if (PAGE_FINGERS && wid === 0 && H.fingerFollowed) followedFrom(e, list);
         } else {
           ptr(1, e, 0);
         }
@@ -25191,6 +25299,8 @@ void main() {
       const entries = [...activePointers.entries()];
       activePointers.clear();
       fingers.clear();
+      for (const f of followed.values()) f.next = [];
+      followed.clear();
       holdLeaves(targetWid);
       const pendingCalls = [];
       for (const [pid, info] of entries) {

@@ -1,0 +1,160 @@
+import "hostapi"
+import "signals"
+import "view"
+
+// Of which of a finger's moves the host is told that something follows it (hostapi::finger_followed): a browser places
+// the rest of such a finger's moves at its frames' own times, and none before what it is has been said.
+
+///|
+/// What a finger down at (100, 80) on `build`'s page, then through `moves` (kind, how far across, how far down), is
+/// answered: a letter a move, "f" followed, "." not. `off`: the window left before the last of them.
+fn followed(moves : Array[(Int, Double, Double)], build : (view::View) -> Unit, off? : Bool) -> String {
+  let count = signals::ref_new(0)
+  let t = Tester::tree(build, w=400.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().finger_followed = fn() { count.v += 1 }
+  t.draw()
+  let at = t.time()
+  t.touch_raw(0, 41, 100.0, 80.0, at)
+  let mut out = if count.v > 0 { "down!" } else { "" }
+  for i in 0..<moves.length() {
+    if off.unwrap_or(false) && i == moves.length() - 1 { t.app_state(false, false) }
+    let (kind, dx, dy) = moves[i]
+    count.v = 0
+    t.touch_raw(kind, 41, 100.0 + dx, 80.0 + dy, at + 8.0 * (i + 1).to_double())
+    out = out + (match count.v {
+      0 => "."
+      1 => "f"
+      n => "\{n}"
+    })
+  }
+  t.dispose()
+  out
+}
+
+///|
+/// A list 300 high of 2000 that scrolls, `body` its first row.
+fn followed_list(r : view::View, body : (view::View) -> Unit) -> Unit {
+  let s = view::Scroll::new()
+  r.fill().box(fn(vp) {
+    vp.width(400.0).height(300.0).scrolls(s, fn(c) {
+      c.box(fn(b) {
+        body(b.width(400.0).height(200.0))
+      })
+      c.box(fn(b) { b.width(400.0).height(1800.0) })
+    }, slop=touch_slop())
+  }) |> ignore
+}
+
+///|
+fn followed_button(b : view::View) -> Unit {
+  b.says(Some(view::said(view::Role::Button, label="One"))).on_press(fn() { }) |> ignore
+}
+
+///|
+fn followed_is(what : String, got : String, want : String) -> Unit {
+  if got != want { panic("\{what}: \{got}, not \{want}") }
+}
+
+let followed_down : Array[(Int, Double, Double)] = [(1, 0.0, -3.0), (1, 0.0, -12.0), (4, 0.0, -20.0), (1, 0.0, -30.0), (1, 0.0, -2.0), (2, 0.0, -2.0)]
+
+test "finger followed: from the move a list takes the hold with, back near where it went down too, to its end" {
+  followed_is("bare", followed(followed_down, fn(r) { followed_list(r, fn(_) { }) }), ".ffff.")
+  followed_is("on a button", followed(followed_down, fn(r) { followed_list(r, fn(b) { followed_button(b) }) }), ".ffff.")
+  followed_is("on a gesture's", followed(followed_down, fn(r) {
+    followed_list(r, fn(b) { b.says(Some(view::said(view::Role::Button, label="One"))).gesture(8.0, tap=fn(_) { }, hold=(400.0, fn(_) { })) |> ignore })
+  }), ".ffff.")
+  followed_is("called off", followed([(1, 0.0, -12.0), (3, 0.0, -12.0), (1, 0.0, -20.0)], fn(r) { followed_list(r, fn(_) { }) }), "f..")
+}
+
+test "finger followed: not while it may be a tap, a hold or another's" {
+  followed_is("a tap", followed([(1, 2.0, -2.0), (1, 5.0, 5.0), (2, 5.0, 5.0)], fn(r) { followed_list(r, fn(b) { followed_button(b) }) }), "...")
+  followed_is("across", followed([(1, 13.0, 1.0), (1, 30.0, 5.0), (1, 5.0, 5.0)], fn(r) { followed_list(r, fn(_) { }) }), "...")
+  followed_is("nothing there", followed(followed_down, fn(r) { r.fill() |> ignore }), "......")
+}
+
+test "finger followed: a row swiped across is, once it has the hold; what is held from its press on is not" {
+  followed_is("a row", followed([(1, 3.0, 0.0), (1, 9.0, 1.0), (1, 2.0, 1.0)], fn(r) {
+    followed_list(r, fn(b) { b.on_drag(fn(_) { }, whole=true).claims(fn(dx, _) { dx > 4.0 }) |> ignore })
+  }), ".ff")
+  followed_is("a slider", followed([(1, 3.0, 0.0), (1, 30.0, -30.0)], fn(r) { followed_list(r, fn(b) { b.on_drag(fn(_) { }) |> ignore }) }), "..")
+}
+
+test "finger followed: no more once the window is left" {
+  followed_is("left", followed([(1, 0.0, -12.0), (1, 0.0, -20.0), (1, 0.0, -30.0)], fn(r) { followed_list(r, fn(_) { }) }, off=true), "ff.")
+}
+
+///|
+/// As `followed`, of two fingers, 41 at 100 across and 42 at 150, each event (kind, finger, how far down, moment), on a
+/// node held from its press on that takes both, or a list (`list`).
+fn followed_two(events : Array[(Int, Int, Double, Double)], list? : Bool) -> String {
+  let count = signals::ref_new(0)
+  let t = Tester::tree(fn(r) {
+    if list.unwrap_or(false) {
+      followed_list(r, fn(_) { })
+    } else {
+      r.fill().box(fn(b) { b.width(400.0).height(300.0).on_drag(fn(_) { }, fingers=2, captures=true) |> ignore }) |> ignore
+    }
+  }, w=400.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().finger_followed = fn() { count.v += 1 }
+  t.draw()
+  let at = t.time()
+  let mut out = ""
+  for e in events {
+    count.v = 0
+    t.touch_raw(e.0, e.1, if e.1 == 41 { 100.0 } else { 150.0 }, e.2, at + e.3)
+    out = out + (if count.v > 0 { "f" } else { "." })
+  }
+  t.dispose()
+  out
+}
+
+test "finger followed: not on a node held from its press on, whichever of its two fingers went or moves" {
+  let still = fn(what : String, rest : Array[(Int, Int, Double, Double)]) {
+    let events = [(0, 41, 100.0, 0.0), (0, 42, 140.0, 2.0)]
+    for e in rest { events.push(e) }
+    followed_is(what, followed_two(events), "......")
+  }
+  still("the second let go", [(2, 42, 140.0, 9.0), (1, 41, 101.0, 13.0), (1, 41, 105.0, 29.0), (2, 41, 105.0, 60.0)])
+  still("the second moved", [(1, 42, 141.0, 13.0), (1, 42, 145.0, 29.0), (2, 42, 145.0, 60.0), (2, 41, 100.0, 64.0)])
+  still("the first let go", [(2, 41, 100.0, 9.0), (1, 42, 141.0, 13.0), (1, 42, 145.0, 29.0), (2, 42, 145.0, 60.0)])
+}
+
+test "finger followed: each finger of a list scrolled by two is" {
+  let said = followed_two([(0, 41, 100.0, 0.0), (1, 41, 80.0, 10.0), (0, 42, 140.0, 20.0), (1, 42, 130.0, 30.0), (1, 41, 70.0, 31.0),
+    (2, 41, 70.0, 40.0), (1, 42, 120.0, 50.0), (2, 42, 120.0, 60.0)], list=true)
+  followed_is("a list", said, ".f.ff.f.")
+}
+
+///|
+/// `limit + over` fingers down on a box that takes `limit` once one goes 6 px down (its `claims`), then each moved: the
+/// host is told of a finger's move just where the box is told that it moved.
+fn followed_over(limit : Int, over : Int, first : Int) -> Unit {
+  let count = signals::ref_new(0)
+  let moves = signals::ref_new(0)
+  let t = Tester::tree(fn(r) {
+    r.fill().box(fn(b) {
+      b.width(400.0).height(300.0).on_drag(fn(d) { if d.kind == .Moved { moves.v += 1 } }, fingers=limit).claims(fn(_, dy) { dy.abs() > 6.0 }, scrolls=true) |> ignore
+    }) |> ignore
+  }, w=400.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  hostapi::host().finger_followed = fn() { count.v += 1 }
+  t.draw()
+  let at = t.time()
+  let n = limit + over
+  for i in 0..<n { t.touch_raw(0, 41 + i, 60.0 + 30.0 * i.to_double(), 180.0, at + i.to_double()) }
+  for k in 0..<(3 * n) {
+    let i = (first + k) % n
+    count.v = 0
+    moves.v = 0
+    t.touch_raw(1, 41 + i, 60.0 + 30.0 * i.to_double(), 157.0 - 3.0 * k.to_double(), at + 20.0 + 5.0 * k.to_double())
+    if count.v != moves.v { panic("\{limit} taken, \{over} over, finger \{i} of move \{k}: told \{count.v}, moved \{moves.v}") }
+  }
+  t.dispose()
+}
+
+test "finger followed: with more fingers down than are taken, of those that are alone" {
+  for limit in 1..<4 {
+    for over in 0..<4 {
+      for first in 0..<(limit + over) { followed_over(limit, over, first) }
+    }
+  }
+}

@@ -12,9 +12,10 @@ const source = readFileSync(process.env.HOST_JS || new URL('../web/host.js', imp
 const PHONE = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36';
 const WEBVIEW = 'Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/155.0.0.0 Mobile Safari/537.36';
 const FIREFOX = 'Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0';
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 const DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36';
 
-async function makeHost({ ua = PHONE, search = '', refused = false, noHandover = false, fixedSize = false, gpu } = {}) {
+async function makeHost({ ua = PHONE, search = '', refused = false, noHandover = false, fixedSize = false, gpu, coalesced = true } = {}) {
   const { gl } = makeGl(source);
   const element = () => ({
     style: {}, attributes: [], listeners: new Map(), listenerOpts: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, focus() {},
@@ -67,6 +68,8 @@ async function makeHost({ ua = PHONE, search = '', refused = false, noHandover =
     return { ...element(), document: doc, devicePixelRatio: 2, navigator: win.navigator, performance: { now: () => clock.now - 300, timeOrigin: 5300 }, closed: false, screenX: 0, screenY: 0,
       innerWidth: 200, innerHeight: 200, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: (f) => beside.push(f), cancelAnimationFrame() {}, getComputedStyle: win.getComputedStyle, focus() {}, close() {} };
   };
+  win.PointerEvent = class {};
+  if (coalesced) win.PointerEvent.prototype.getCoalescedEvents = () => [];
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
   const H = win.__mbhost;
@@ -987,4 +990,265 @@ test('a display frame the page drew itself is not drawn again by the worker, whi
     assert.equal(n, 4, 'each of the next three drawn');
     assert.deepEqual(times, [1016, 1024, 1032, 1040]);
   }
+});
+
+// A finger on iOS Safari's page at `e(ms)` (`y` px down, `x` across), down at 2000, sampled 4 ms before each of its
+// 1000/60 ms frames (whole ms said), each `late` frame told of none and the next of two, as one event (its
+// getCoalescedEvents). The app answers a move as ui does where a list follows from more than 6 px down (hostapi's
+// finger_followed), till it is told of `b.off`; `sent` the samples, `told` all it was told, `ys` where it was each frame.
+async function swipeIOS({ y = (ms) => 500 - ms * 0.6, x = () => 5, late = () => false, coalesced = true, frames = 24, answers = true } = {}) {
+  const b = await makeHost({ ua: IPHONE, coalesced });
+  b.turn();
+  b.clock.now = 2000;
+  const e = (ms, more) => ({ pointerType: 'touch', pointerId: 3, clientX: x(ms), clientY: y(ms), button: 0, timeStamp: Math.round(2000 + ms), target: b.canvas, ...more });
+  let follows = false;
+  b.onTold = () => {
+    const [k, x1, y1] = b.told.at(-1);
+    if (k !== 11 && k !== 14) follows = false;
+    else follows = !b.off && (follows || (Math.abs(y1 - y(0)) > 6 && Math.abs(y1 - y(0)) >= Math.abs(x1 - x(0))));
+    if (follows && answers) b.H.fingerFollowed = true;
+  };
+  b.canvas.dispatch('pointerdown', e(0));
+  b.told.length = 0;
+  let owed = [], at = null;
+  const ys = [], sent = [], told = [];
+  for (let i = 1; i <= frames; i++) {
+    const ms = i * 1000 / 60;
+    owed.push(e(ms - 4));
+    b.wait(Math.round(2000 + ms) - b.clock.now);
+    if (!late(i)) {
+      const list = owed;
+      b.canvas.dispatch('pointermove', { ...list.at(-1), ...(coalesced && { getCoalescedEvents: () => list }) });
+      sent.push(...list);
+      owed = [];
+    }
+    b.H.requestFrame();
+    b.turn(Math.round(2000 + ms));
+    for (const m of b.told.splice(0)) { told.push(m); at = m[2]; }
+    if (at !== null) ys.push(at);
+  }
+  return { b, e, ys, sent, told, steps: ys.slice(1).map((v, i) => ys[i] - v) };
+}
+
+test('iOS Safari: a finger followed is told by even steps, its moves handed over each frame or two at a time every other', async () => {
+  for (const late of [() => false, (i) => i % 2 === 0, (i) => i % 5 === 3]) {
+    const { b, steps } = await swipeIOS({ late });
+    assert.equal(b.workers.length, 0, 'by the page\'s own frames');
+    // (its times said in whole ms, 0.6 px each; slower for a frame or two as it is taken up, never still)
+    const from = steps.findIndex((s) => s > 0) + 1;
+    for (const [i, s] of steps.slice(from).entries()) assert.ok(i < 5 ? s > 2 : Math.abs(s - 10) < 0.65, `10 px a frame, not ${steps.map((v) => v.toFixed(1))}`);
+  }
+});
+
+test('iOS Safari: a finger nothing follows is told of each place it was, at once, and of no other', async () => {
+  const there = (ms) => Math.min(ms, 200) * 0.3, back = (ms) => (ms < 150 ? ms * 0.4 : Math.max(60 - (ms - 150) * 0.35, 0));
+  for (const late of [() => false, (i) => i % 2 === 0]) for (const how of [
+    { y: (ms) => 100 + (Math.round(ms / 17) % 3) * 2.5 },  // (a tap or a hold that trembles)
+    { x: (ms) => 5 + there(ms), y: (ms) => 100 + Math.min(ms, 80) / 16 },  // (across, 5 px down: a list is not to take it)
+    { x: (ms) => 5 + back(ms), y: (ms) => 100 + Math.min(5, back(ms)) },  // (and back)
+    { answers: false },
+  ]) {
+    const { sent, told } = await swipeIOS({ late, ...how });
+    assert.deepEqual(told.map(([, x, y]) => [x, y]), sent.map((e) => [e.clientX, e.clientY]));
+  }
+});
+
+test('iOS Safari: placed by the frames only once what follows it has said so, by a place it was at', async () => {
+  // slow enough to be told of 6 px and not past them, and going on by its frames would have been
+  const { sent, told } = await swipeIOS({ y: (ms) => 100 + ms * 0.11, late: (i) => i % 2 === 1 });
+  const first = told.findIndex(([, , y]) => y - 100 > 6);
+  assert.deepEqual(told.slice(0, first + 1).map(([, , y]) => y), sent.slice(0, first + 1).map((e) => e.clientY));
+  assert.ok(told.slice(first + 1).some(([, , y]) => !sent.some((e) => e.clientY === y)), 'and by the frames from there');
+});
+
+test('iOS Safari: a finger lifted or called off is told all it did first; at rest it is told where it is, and asks for no frame', async () => {
+  for (const [name, kind] of [['pointerup', 12], ['pointercancel', 13]]) {
+    const { b, e } = await swipeIOS();
+    b.canvas.dispatch(name, e(24.5 * 1000 / 60));
+    assert.deepEqual(b.told.map(([k, , y]) => [k, y]), [[11, e(396).clientY], [kind, e(24.5 * 1000 / 60).clientY]]);
+    b.told.length = 0;
+    for (let i = 0; i < 3; i++) { b.wait(17); b.turn(); }
+    assert.deepEqual([b.told, b.rafs()], [[], 0]);
+  }
+  const { b, e } = await swipeIOS();
+  for (let i = 0; i < 3; i++) { b.wait(17); b.turn(); }
+  assert.equal(b.told.at(-1)[2], e(396).clientY, 'brought to where it is');
+  assert.equal(b.rafs(), 0);
+});
+
+test('iOS Safari: followed no more, a finger is told where it is, and from there as it moves', async () => {
+  const { b, e } = await swipeIOS({ late: (i) => i === 24 });
+  b.canvas.dispatch('pointermove', { ...e(410), getCoalescedEvents: () => [e(396), e(410)] });
+  b.told.length = 0;
+  b.off = true;
+  b.wait(17);
+  b.turn();
+  assert.equal(b.told.at(-1)[2], e(410).clientY, 'all it was heard of');
+  const times = b.told.length;
+  b.wait(17);
+  b.turn();
+  assert.equal(b.told.length, times, 'nothing by a frame');
+  b.canvas.dispatch('pointermove', e(440));
+  assert.deepEqual(b.told.slice(times).map(([k, , y]) => [k, y]), [[11, e(440).clientY]]);
+  // and followed again, by the frames again
+  b.off = false;
+  for (let i = 0; i < 4; i++) {
+    b.canvas.dispatch('pointermove', e(460 + i * 1000 / 60));
+    b.wait(16);
+    b.turn();
+  }
+  b.told.length = 0;
+  b.canvas.dispatch('pointermove', e(540));
+  assert.equal(b.told.length, 0);
+});
+
+test('iOS Safari: followed no more amid several samples, each of them is told, in order, and of nothing between', async () => {
+  for (const [sent, want] of [
+    [[[1010, 115], [1014, 120], [1018, 125], [1028, 135]], [[14, 115], [14, 120], [14, 125], [11, 135]]],
+    [[[1010, 115], [1030, 135]], [[14, 115], [11, 135]]],
+  ]) {
+    const b = await makeHost({ ua: IPHONE });
+    b.turn();
+    const e = ([t, y]) => ({ pointerType: 'touch', pointerId: 3, clientX: 100, clientY: y, button: 0, timeStamp: t, target: b.canvas });
+    b.canvas.dispatch('pointerdown', e([1000, 100]));
+    b.onTold = () => { b.H.fingerFollowed = true; };
+    b.wait(5);
+    b.canvas.dispatch('pointermove', e([1005, 110]));
+    b.wait(28);
+    b.canvas.dispatch('pointermove', { ...e(sent.at(-1)), getCoalescedEvents: () => sent.map(e) });
+    b.told.length = 0;
+    b.onTold = null;
+    b.turn(1033);
+    assert.deepEqual(b.told.map(([k, , y]) => [k, y]), want);
+  }
+});
+
+test('iOS Safari: with nothing followed, two fingers\' moves keep their own times, after a finger that was followed too', async () => {
+  const b = await makeHost({ ua: IPHONE });
+  b.turn();
+  const e = (id, t, y, list) => ({ pointerType: 'touch', pointerId: id, clientX: 100, clientY: y, button: 0, timeStamp: t, target: b.canvas,
+    ...(list && { getCoalescedEvents: () => list.map(([t, y]) => e(id, t, y)) }) });
+  for (const from of [1000, 2000]) {
+    b.wait(from - b.clock.now);
+    b.canvas.dispatch('pointerdown', e(3, from, 100));
+    b.canvas.dispatch('pointerdown', e(4, from + 1, 200));
+    const times = [];
+    b.onTold = () => { times.push(b.H.eventTime() - from); };
+    b.wait(17);
+    b.canvas.dispatch('pointermove', e(3, from + 12, 110, [[from + 6, 105], [from + 12, 110]]));
+    b.canvas.dispatch('pointermove', e(4, from + 15, 215, [[from + 8, 208], [from + 15, 215]]));
+    assert.deepEqual(times, [6, 12, 8, 15]);
+    b.onTold = () => { b.H.fingerFollowed = true; };
+    b.canvas.dispatch('pointermove', e(3, from + 17, 130));
+    b.canvas.dispatch('pointerup', e(3, from + 30, 130));
+    b.canvas.dispatch('pointerup', e(4, from + 31, 215));
+  }
+});
+
+// Two fingers down at 1000 on iOS Safari's page (3 at 180 down, 4 at 280), each moved once and, as `follows` says, followed;
+// `at(id, t, y, list)` an event of one, `rec` what the app is told: [id, kind, y, its time].
+async function twoIOS(follows = true) {
+  const b = await makeHost({ ua: IPHONE });
+  b.turn();
+  const rec = [], at = (id, t, y, list) => ({ pointerType: 'touch', pointerId: id, clientX: 100, clientY: y, button: 0, timeStamp: t, target: b.canvas,
+    ...(list && { getCoalescedEvents: () => list.map(([t1, y1]) => at(id, t1, y1)) }) });
+  const send = (kind, id, t, ...e) => { b.wait(t - b.clock.now); b.canvas.dispatch(`pointer${kind}`, at(id, t, ...e)); };
+  b.follows = follows;
+  b.onTold = () => {
+    const [kind, , y, id] = b.told.at(-1);
+    rec.push([id, kind, y, +b.H.eventTime().toFixed(2)]);
+    b.H.fingerFollowed = b.follows && (kind === 11 || kind === 14);
+  };
+  send('down', 3, 1000, 180);
+  send('down', 4, 1001, 280);
+  send('move', 3, 1005, 160);
+  send('move', 4, 1006, 260);
+  rec.length = 0;
+  return { b, rec, send };
+}
+
+test('iOS Safari: one finger of two followed no more, what both did is told as it was made, in order', async () => {
+  const { b, rec, send } = await twoIOS();
+  send('move', 3, 1010, 150);
+  send('move', 4, 1012, 250);
+  send('move', 4, 1025, 235);
+  send('move', 3, 1030, 130);
+  assert.deepEqual(rec, []);
+  b.follows = false;
+  b.turn(1033);
+  assert.deepEqual(rec.map(([id, , y, t]) => [id, y, Math.round(t)]), [[3, 150, 1010], [4, 250, 1012], [4, 235, 1025], [3, 130, 1030]]);
+  b.wait(17);
+  b.turn();
+  assert.deepEqual([rec.length, b.rafs()], [4, 0]);
+});
+
+test('iOS Safari: what a finger did is told before the window is left or another is called off, and changes no time after', async () => {
+  for (const how of ['blur', 'cancel']) {
+    const { b, rec, send } = await twoIOS();
+    Object.assign(b.document, { visibilityState: 'visible', hasFocus: () => true });
+    b.H.setAppState(() => { rec.push(['left']); b.follows = false; });
+    await Promise.resolve();
+    rec.length = 0;
+    b.follows = true;
+    send('move', 3, 1010, 150);
+    if (how === 'blur') { b.document.hasFocus = () => false; b.win.dispatch('blur'); } else send('cancel', 4, 1010, 260);
+    b.follows = false;
+    assert.deepEqual(rec.map((m) => m.slice(0, 3)), [[3, 11, 150], how === 'blur' ? ['left'] : [4, 13, 260]]);
+    send('down', 5, 1020, 150);
+    send('down', 6, 1021, 200);
+    rec.length = 0;
+    send('move', 5, 1032, 148, [[1026, 149], [1032, 148]]);
+    send('move', 6, 1035, 198, [[1028, 199], [1035, 198]]);
+    assert.deepEqual(rec.map((m) => m[3]), [1026, 1032, 1028, 1035]);
+  }
+});
+
+test('iOS Safari: whatever a finger does, each sample is told at its place and time, all else between two of them, no time after a later one', async () => {
+  // [how, its moves (each a time it is handed over and the samples of it), the time and place it is let go]
+  for (const [how, moves, up] of [
+    ['turned back just before it is let go', [[1012, [[1008, 250]]], [1020, [[1016, 220]]], [1040, [[1023, 235]]]], [1025, 235]],
+    ['stopped just before', [[1012, [[1008, 250]]], [1020, [[1016, 220]]], [1040, [[1023, 220]]]], [1025, 220]],
+    ['two samples of a whole ms, let go in the same', [[1012, [[1000, 260], [1008, 240]]]], [1008, 240]],
+    ['8 ms apart, let go 1 ms after', [1, 2, 3, 4, 5].map((i) => [1000 + i * 8 + 3, [[1000 + i * 8, 280 - i * 15]]]), [1041, 205]],
+    ['let go elsewhere', [[1012, [[1008, 250]]], [1036, [[1025, 200]]]], [1040, 180]],
+    ['stood long, then moved', [[1012, [[1008, 250]]], [1204, [[1200, 240]]], [1221, [[1217, 230]]]], [1260, 230]],
+  ]) for (const beat of [0, 5, 11]) {
+    const b = await makeHost({ ua: IPHONE });
+    b.turn();
+    const e = ([t, y]) => ({ pointerType: 'touch', pointerId: 3, clientX: 100, clientY: y, button: 0, timeStamp: t, target: b.canvas });
+    b.canvas.dispatch('pointerdown', e([1000, 280]));
+    const told = [];
+    b.onTold = () => { const [k, , y] = b.told.at(-1); told.push([y, b.H.eventTime()]); if (k === 11 || k === 14) b.H.fingerFollowed = true; };
+    const steps = [...moves.map(([t, l]) => [t, () => b.canvas.dispatch('pointermove', { ...e(l.at(-1)), getCoalescedEvents: () => l.map(e) })]),
+      [Math.max(up[0], moves.at(-1)[0]) + 1, () => b.canvas.dispatch('pointerup', e(up))]];
+    for (let t = 1000 + beat; t < 1300; t += 1000 / 60) steps.push([t, () => b.turn(Math.round(t))]);
+    for (const [t, f] of steps.sort((p, q) => p[0] - q[0])) { if (t > b.clock.now) b.wait(t - b.clock.now); f(); }
+    const made = [...moves.flatMap(([, l]) => l), up].map(([t, y]) => [y, t]);
+    let k = 0, was = [280, 1000];
+    for (const m of told) {
+      assert.ok(m[1] >= was[1], `${how}: ${told}`);
+      if (k < made.length && m[0] === made[k][0] && m[1] === made[k][1]) k++;
+      else {
+        const [a, c] = [made[k - 1], made[k]];
+        assert.ok(c && Math.abs(a[0] + (c[0] - a[0]) * (m[1] - a[1]) / (c[1] - a[1]) - m[0]) < 1e-6, `${how}: off its way: ${told}`);
+      }
+      was = m;
+    }
+    assert.equal(k, made.length, `${how}: ${told}`);
+  }
+});
+
+test('iOS Safari: a host ended with moves still to tell asks for no frame and tells nothing', async () => {
+  const { b, e } = await swipeIOS();
+  b.canvas.dispatch('pointermove', e(410));
+  b.told.length = 0;
+  b.H.stop();
+  b.wait(17);
+  b.turn();
+  assert.deepEqual([b.told, b.rafs()], [[], 0]);
+});
+
+test('iOS Safari that does not say what a move was made of: told as it comes', async () => {
+  const { steps } = await swipeIOS({ late: (i) => i % 2 === 0, coalesced: false });
+  assert.ok(steps.some((s) => s === 0));
 });
