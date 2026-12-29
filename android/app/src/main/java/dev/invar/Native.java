@@ -122,6 +122,8 @@ public final class Native {
     static native void a11yEnabled(boolean enabled);
     /** A message for the app's next frame on `channel` (post.h's mb_post: any thread): its JSON's UTF-8. */
     public static native void postBytes(String channel, byte[] json);
+    /** A message with optional binary payload for the app's next frame on `channel` (post.h's mb_post: any thread). */
+    static native void postBytesWithData(String channel, byte[] json, byte[] data);
     /** A browser session's end (WebAuth): the URL it came back to, or why not (one of the two null). */
     static native void webAuthBack(long seq, String url, String error);
 
@@ -129,6 +131,12 @@ public final class Native {
     public static void post(String channel, String json) {
         if (channel == null || json == null) return;
         postBytes(channel, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** `json` posted as UTF-8 alongside optional binary `data`. */
+    static void postWithData(String channel, String json, byte[] data) {
+        if (channel == null || json == null) return;
+        postBytesWithData(channel, json.getBytes(java.nio.charset.StandardCharsets.UTF_8), data);
     }
     static native int atlasTexture();
     static native boolean atlasPrepareUpload(boolean colour, int x, int y, int w, int h);

@@ -1794,6 +1794,12 @@ pub fn browser_scroll_supported() -> Bool {
 }
 
 ///|
+/// Whether the active host supports one-shot browser viewport snapshots (`NativeView::take_snapshot`).
+pub fn browser_snapshot_supported() -> Bool {
+  hostapi::browser_snapshot_supported()
+}
+
+///|
 /// Injects HTTP cookies into the native browser (`NativeView::browser`) partition store for
 /// `(partition, persistent)`, applying both to open browsers of that partition and browsers opened
 /// afterwards. Must be called on the main/render thread. Returns `false` if `partition` or any cookie
@@ -2499,6 +2505,89 @@ pub fn NativeView::set_muted(self : NativeView, muted : Bool) -> Unit {
 }
 
 ///|
+fn clamp_browser_snapshot_dim(max_dim : Int) -> Int {
+  if max_dim < 1 {
+    1
+  } else if max_dim > 1200 {
+    1200
+  } else {
+    max_dim
+  }
+}
+
+///|
+fn alloc_browser_snapshot_req() -> Int {
+  let mut id = browser_snapshot_next_req.v
+  if id <= 0 || id >= 2147483647 {
+    id = 1
+  }
+  while browser_snapshot_cbs.contains(id) {
+    id = if id >= 2147483646 { 1 } else { id + 1 }
+  }
+  browser_snapshot_next_req.v = if id >= 2147483646 { 1 } else { id + 1 }
+  id
+}
+
+///|
+fn browser_snapshot_deliver(req_id : Int, ok : Bool, bytes : Option[Bytes]) -> Unit {
+  match collections::ordered_map_get_mapkey(browser_snapshot_cbs, req_id) {
+    Some((_, cb)) => {
+      browser_snapshot_cbs.remove(req_id)
+      let payload = if ok {
+        match bytes {
+          Some(b) if b.length() > 0 => Some(b)
+          _ => Option::None
+        }
+      } else {
+        Option::None
+      }
+      cb(payload)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn browser_snapshot_cancel_view(view_id : Int) -> Unit {
+  let to_cancel : Array[(Int, (Option[Bytes]) -> Unit)] = []
+  for k in browser_snapshot_cbs.keys() {
+    match collections::ordered_map_get_mapkey(browser_snapshot_cbs, k) {
+      Some((vid, cb)) if vid == view_id => to_cancel.push((k, cb))
+      _ => ()
+    }
+  }
+  for item in to_cancel {
+    browser_snapshot_cbs.remove(item.0)
+  }
+  for item in to_cancel {
+    (item.1)(Option::None)
+  }
+}
+
+///|
+/// Takes a one-shot, memory-only viewport thumbnail snapshot of a browser view, scaled so its
+/// longer pixel side is at most `max_dim` (clamped to `[1, 1200]`, default `1200`).
+/// Returns memory-encoded PNG bytes directly to `done` (suitable for `add_image` / `forget_image`)
+/// without writing any files to disk. Always invokes `done` exactly once: non-browser handles,
+/// closed or unsupported views, and in-flight requests cancelled by `close()` invoke `done(None)`
+/// synchronously without leaking closures or firing twice; offscreen or failed captures deliver
+/// `None` asynchronously on the UI thread.
+pub fn NativeView::take_snapshot(
+  self : NativeView,
+  max_dim~ : Int = 1200,
+  done : (Option[Bytes]) -> Unit,
+) -> Unit {
+  if self.kind != 5 || self.id == 0 || self.closed || !hostapi::browser_snapshot_supported() {
+    done(Option::None)
+    return
+  }
+  let clamped = clamp_browser_snapshot_dim(max_dim)
+  let req_id = alloc_browser_snapshot_req()
+  browser_snapshot_cbs.set(req_id, (self.id, done))
+  h_view_tell(self.id, hostapi::view_tell_browser_snapshot, "\{req_id}:\{clamped}")
+}
+
+///|
 /// Classified failure kind for a browser's last error, updated atomically with `page_error()` on `page_told`.
 /// Client-side URL refusals (`browser_url_allowed`) report `LoadFailed`. Every host with browsers tells `LoadFailed`
 /// and `RendererExited`; `RendererUnresponsive` and `BrowserExited` come from Windows (WebView2) alone: on macOS, iOS,
@@ -2612,6 +2701,8 @@ fn NativeView::close_alone(self : NativeView) -> Unit {
     stacked_views.truncate(ids)
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
+    // cancel any in-flight browser viewport snapshot requests for this view (each done(None) fires once)
+    browser_snapshot_cancel_view(self.id)
     // (a camera let go shows nothing more: what reads how it stands sees it gone at once, not still showing)
     if self.kind == hostapi::view_kind_camera {
       signals::start_batch()

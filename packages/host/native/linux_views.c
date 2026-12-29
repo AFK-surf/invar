@@ -3861,6 +3861,23 @@ moonbit_bytes_t mb_host_view_luma(int32_t vid, int32_t *out_dims) {
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), where the app draws what
 // takes a press over it (WebKit waits on a request as long as the app takes: no head wait here).
 void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
+  if (what == 17) {
+    // One-shot browser viewport snapshots are unsupported on Linux (browser_caps bit 512 unset).
+    // If called directly, reply ok:false so callers never dangle.
+    char *t = utf8(text);
+    if (t) {
+      long long req = 0;
+      char *p = t;
+      while (*p >= '0' && *p <= '9' && req <= 2147483647ll) req = req * 10 + (*p++ - '0');
+      if (req >= 1 && req <= 2147483647ll && *p == ':') {
+        char buf[96];
+        int n = snprintf(buf, sizeof buf, "{\"browser_snapshot\":{\"id\":%d,\"ok\":false}}", (int)req);
+        if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+      }
+      g_free(t);
+    }
+    return;
+  }
   View *v = find(vid);
   if (!v) return;
   if (what == 5) {

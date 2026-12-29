@@ -2794,6 +2794,7 @@ fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> Fak
     pending_focus: false,
     background_playback: set.background_playback,
     user_muted: set.muted,
+    snapshot_asks: [],
     scroll: set.scroll,
     reloads: 0,
     partition: set.partition,
@@ -2858,6 +2859,7 @@ struct FakeBrowser {
   mut pending_focus : Bool
   background_playback : Bool
   mut user_muted : Bool
+  snapshot_asks : Array[(Int, Int)]
   scroll : Bool
   mut reloads : Int
   partition : String
@@ -3706,6 +3708,34 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
     Some(b) if what == 9 => {
       b.finds.push(text)
       self.views.push("find \{id} \{utf16::len(text)}")
+      return
+    }
+    Some(b) if what == hostapi::view_tell_browser_snapshot => {
+      let mut sep = -1
+      let n = utf16::len(text)
+      for i in 0..<n {
+        if utf16::code_unit_at(text, i).to_int() == 0x3A {
+          sep = i
+          break
+        }
+      }
+      if sep > 0 && sep + 1 < n {
+        let lhs = utf16::slice(text, 0, sep)
+        let rhs = utf16::slice(text, sep + 1, n)
+        if fake_all_digits(lhs) && fake_all_digits(rhs) {
+          match (codec::parse_json(lhs), codec::parse_json(rhs)) {
+            (Ok(.Number(rn, _)), Ok(.Number(dn, _))) => {
+              let req_id = rn.to_int()
+              let max_dim = dn.to_int()
+              if req_id > 0 && max_dim > 0 {
+                b.snapshot_asks.push((req_id, max_dim))
+                self.views.push("snapshot \{id} \{req_id} \{max_dim}")
+              }
+            }
+            _ => ()
+          }
+        }
+      }
       return
     }
     Some(b) if what == 12 => {

@@ -1317,7 +1317,7 @@ fn noop_browser_caps() -> Int {
 
 let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
 
-/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `4` = background playback, `8` = mute, `16` = audio playing, `32` = popups, `64` = isolated scripts, `128` = scroll events).
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `4` = background playback, `8` = mute, `16` = audio playing, `32` = popups, `64` = isolated scripts, `128` = scroll events, `512` = viewport snapshot).
 pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
   browser_caps_hooks.caps = caps
 }
@@ -1379,6 +1379,10 @@ pub fn browser_scroll_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 128) != 0
 }
 
+/// Whether the active host supports one-shot browser viewport snapshots (`NativeView::take_snapshot`).
+pub fn browser_snapshot_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 512) != 0
+}
 struct BrowserPopupAsk {
   mut ask : (Int, Int, String) -> Int
 }
@@ -4378,6 +4382,34 @@ pub fn display_capture_stream_at_cursor(target : Int, max_fps~ : Int = 60, max_d
 pub fn display_capture_stream_stop(handle : Int) -> Unit {
   if handle > 0 {
     (display_capture_hooks.stop)(handle)
+  }
+}
+
+/// Parses a `"browser_snapshot"` completion event (`{"browser_snapshot":{"id":<req_id>,"ok":<bool>}}`)
+/// from a `system_channel` JSON payload, returning `(req_id, ok)` if present and valid.
+pub fn system_browser_snapshot(json : String) -> Option[(Int, Bool)] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("browser_snapshot") {
+    Some(.Object(o)) => {
+      let id_num = match o.get("id") {
+        Some(.Number(n, _)) => n
+        _ => return None
+      }
+      if id_num.floor() != id_num || id_num < 1.0 || id_num > 2147483647.0 {
+        return None
+      }
+      let ok = match o.get("ok") {
+        Some(.True) => true
+        Some(.False) => false
+        _ => return None
+      }
+      Some((id_num.to_int(), ok))
+    }
+    _ => None
   }
 }
 

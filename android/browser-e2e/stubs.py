@@ -23,6 +23,18 @@ for dp, _, fs in os.walk(os.path.join(root, 'dev/invar')):
             name = l.split('(')[0].split()[-1]
             desc = lines[i + 1].strip().split(':', 1)[1].strip()
             ret = desc.split(')')[1]
+            if cls == 'dev/invar/Native' and name == 'postBytesWithData':
+                out.append(
+                    'JNIEXPORT void JNICALL Java_dev_invar_Native_postBytesWithData('
+                    'JNIEnv *e, jclass c, jstring ch, jbyteArray json, jbyteArray data) { '
+                    '(void)c; jclass cls = (*e)->FindClass(e, "dev/invar/BrowserE2E"); '
+                    'if (!cls) { (*e)->ExceptionClear(e); return; } '
+                    'jmethodID m = (*e)->GetStaticMethodID(e, cls, "onPostBytesWithData", '
+                    '"(Ljava/lang/String;[B[B)V"); '
+                    'if (m) (*e)->CallStaticVoidMethod(e, cls, m, ch, json, data); '
+                    '(*e)->DeleteLocalRef(e, cls); }'
+                )
+                continue
             ctype = {'V': 'void', 'Z': 'jboolean', 'I': 'jint', 'J': 'jlong', 'F': 'jfloat', 'D': 'jdouble', 'B': 'jbyte', 'S': 'jshort', 'C': 'jchar'}.get(ret, 'jobject')
             body = '' if ctype == 'void' else ' return 0;'
             out.append('JNIEXPORT %s JNICALL Java_%s_%s(JNIEnv *e, jobject c, ...) {%s }' % (ctype, mangle(cls), mangle(name), body))

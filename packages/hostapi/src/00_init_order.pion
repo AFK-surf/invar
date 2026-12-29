@@ -176,6 +176,8 @@ pub let view_op_browser_focus : Int = 40
 /// `view_control`'s op setting a browser view's app-requested mute state (`value != 0.0` muted, `0.0` unmuted).
 pub let view_op_browser_mute : Int = 41
 
+/// `view_tell`'s `what` requesting a one-shot browser viewport snapshot (`"<req_id>:<max_dim>"`, `max_dim` clamped to `1..1200`).
+pub let view_tell_browser_snapshot : Int = 17
 /// `view_open`'s kind of a system glass piece (`arg` "regular" or "clear": view_glass_arg).
 pub let view_kind_glass : Int = 8
 

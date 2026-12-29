@@ -2812,6 +2812,20 @@ public final class NativeViews {
      */
     static void tell(int id, int what, String text) {
         NView v = views.get(id);
+        if (what == 17) {
+            int[] req = BrowserSnapshotState.parseRequest(text);
+            if (req != null) {
+                int reqId = req[0], maxDim = req[1];
+                if (v instanceof Browser) {
+                    Browser b = (Browser) v;
+                    Host.main.post(() -> b.takeSnapshot(reqId, maxDim));
+                } else {
+                    Native.postWithData("system", BrowserSnapshotState.resultJson(reqId, false), null);
+                    Host.requestFrame();
+                }
+            }
+            return;
+        }
         if (v == null) {
             // (a stream's layer raised over the others: StreamLayer)
             if (what == 5) StreamLayer.raise(id);
@@ -4843,6 +4857,12 @@ public final class NativeViews {
         }
 
         private final BrowserScrollState scrollState = new BrowserScrollState();
+        private final BrowserSnapshotState snapshotState = new BrowserSnapshotState();
+        private final BrowserSnapshotState.Sink snapshotSink = (reqId, pngBytes) -> {
+            boolean ok = pngBytes != null && pngBytes.length > 0;
+            Native.postWithData("system", BrowserSnapshotState.resultJson(reqId, ok), ok ? pngBytes : null);
+            Host.requestFrame();
+        };
         private boolean scrollFlushScheduled;
         private final Choreographer.FrameCallback scrollFlushCallback = this::onScrollFlush;
 
@@ -5564,9 +5584,109 @@ public final class NativeViews {
             }
         }
 
+        void takeSnapshot(int reqId, int maxDim) {
+            if (!snapshotState.begin(reqId, snapshotSink)) return;
+            WebView w = web;
+            if (closed || w == null || !shown || w.getWidth() <= 0 || w.getHeight() <= 0) {
+                snapshotState.complete(reqId, null, snapshotSink);
+                return;
+            }
+            int[] dims = BrowserSnapshotState.scaledSize(w.getWidth(), w.getHeight(), maxDim);
+            if (dims == null) {
+                snapshotState.complete(reqId, null, snapshotSink);
+                return;
+            }
+            final int dstW = dims[0], dstH = dims[1];
+            android.media.ImageReader reader = null;
+            android.os.HandlerThread ht = null;
+            android.os.Handler catchHandler = null;
+            Runnable catchGiveUp = null;
+            try {
+                reader = android.media.ImageReader.newInstance(dstW, dstH, android.graphics.PixelFormat.RGBA_8888, 2);
+                ht = new android.os.HandlerThread("invar-browser-snap");
+                ht.start();
+                final android.os.HandlerThread bgThread = ht;
+                final android.os.Handler bgHandler = new android.os.Handler(bgThread.getLooper());
+                final java.util.concurrent.atomic.AtomicBoolean handled = new java.util.concurrent.atomic.AtomicBoolean(false);
+                // This queued message is what holds the reader until the picture comes (its Surface alone does not keep
+                // it from being collected), and what answers where none ever does. quitSafely() drops it.
+                final android.media.ImageReader held = reader;
+                final Runnable giveUp = () -> {
+                    if (!handled.compareAndSet(false, true)) return;
+                    try { held.close(); } catch (Throwable ignored) {}
+                    bgThread.quitSafely();
+                    Host.log("view " + id + ": snapshot: no picture came");
+                    snapshotState.complete(reqId, null, snapshotSink);
+                };
+                catchHandler = bgHandler;
+                catchGiveUp = giveUp;
+                bgHandler.postDelayed(giveUp, 3000);
+                reader.setOnImageAvailableListener(ir -> {
+                    if (!handled.compareAndSet(false, true)) return;
+                    byte[] bytes = null;
+                    android.media.Image img = null;
+                    Bitmap bmp = null;
+                    try {
+                        img = ir.acquireLatestImage();
+                        if (img != null && !snapshotState.isClosed()) {
+                            android.media.Image.Plane plane = img.getPlanes()[0];
+                            java.nio.ByteBuffer buf = plane.getBuffer();
+                            int pixelStride = plane.getPixelStride();
+                            int rowStride = plane.getRowStride();
+                            int rowPadding = rowStride - pixelStride * dstW;
+                            bmp = Bitmap.createBitmap(dstW + rowPadding / pixelStride, dstH, Bitmap.Config.ARGB_8888);
+                            bmp.copyPixelsFromBuffer(buf);
+                            Bitmap cropped = (bmp.getWidth() == dstW) ? bmp : Bitmap.createBitmap(bmp, 0, 0, dstW, dstH);
+                            try {
+                                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                                if (cropped.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                    bytes = out.toByteArray();
+                                }
+                            } finally {
+                                if (cropped != bmp) cropped.recycle();
+                            }
+                        }
+                    } catch (Throwable e) {
+                        Host.log("view " + id + ": snapshot encode failed: " + e);
+                    } finally {
+                        if (bmp != null) bmp.recycle();
+                        if (img != null) img.close();
+                        try { ir.close(); } catch (Throwable ignored) {}
+                        bgThread.quitSafely();
+                    }
+                    snapshotState.complete(reqId, bytes, snapshotSink);
+                }, bgHandler);
+                Surface s = reader.getSurface();
+                android.graphics.Canvas c = s.lockHardwareCanvas();
+                try {
+                    c.scale((float) dstW / (float) w.getWidth(), (float) dstH / (float) w.getHeight());
+                    c.translate(-w.getScrollX(), -w.getScrollY());
+                    w.draw(c);
+                } finally {
+                    s.unlockCanvasAndPost(c);
+                }
+                reader = null;
+                ht = null;
+                catchHandler = null;
+                catchGiveUp = null;
+            } catch (Throwable e) {
+                Host.log("view " + id + ": snapshot failed: " + e);
+                if (catchHandler != null && catchGiveUp != null) {
+                    catchHandler.post(catchGiveUp);
+                } else {
+                    if (reader != null) {
+                        try { reader.close(); } catch (Throwable ignored) {}
+                    }
+                    if (ht != null) ht.quitSafely();
+                    snapshotState.complete(reqId, null, snapshotSink);
+                }
+            }
+        }
+
         @Override
         void destroy() {
             scrollState.close(scrollSink);
+            snapshotState.close(snapshotSink);
             fileChoosers.cancelOwner(id);
             dismissDialogs(false);
             denyPendingMedia(false);

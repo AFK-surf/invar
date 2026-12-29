@@ -1167,10 +1167,28 @@ extern "C" moonbit_bytes_t mb_host_view_luma(int32_t vid, int32_t *out_dims) {
   return moonbit_make_bytes(0, 0);
 }
 
+extern "C" void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
+
 // What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes the
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), a site's settings (WebView2
 // waits on a request's deferral as long as the app takes: no head wait here).
 extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
+  if (what == 17) {
+    // One-shot browser viewport snapshots are unsupported on Windows (browser_caps bit 512 unset).
+    // If called directly, reply ok:false so callers never dangle.
+    std::wstring raw = wstr(text);
+    long long req_id = 0;
+    size_t idx = 0;
+    while (idx < raw.size() && raw[idx] >= L'0' && raw[idx] <= L'9' && req_id <= 2147483647ll) {
+      req_id = req_id * 10 + (raw[idx++] - L'0');
+    }
+    if (req_id >= 1 && req_id <= 2147483647ll && idx < raw.size() && raw[idx] == L':') {
+      char buf[96];
+      int n = snprintf(buf, sizeof buf, "{\"browser_snapshot\":{\"id\":%d,\"ok\":false}}", (int)req_id);
+      if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+    }
+    return;
+  }
   View *v = find(vid);
   if (v && what == 5) {
     // raised over all the others (the app paints it after them)

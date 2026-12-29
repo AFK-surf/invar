@@ -53,24 +53,24 @@ fn view_clear_of_bars(tree : view::Tree) -> Unit {
 
 ///|
 /// A message on the system's channel, as it comes: the bars, the size classes and the fold it says kept.
-fn system_took(json : String) -> Unit {
+fn system_took(json : String, bytes : Option[Bytes]) -> Unit {
   if json.contains("\"memory_warning\"") {
     match (match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) =>
-        match m.get("memory_warning") {
-          Some(.True) => g().trim_images_pressure()
-          _ => ()
-        }
+      match m.get("memory_warning") {
+        Some(.True) => g().trim_images_pressure()
+        _ => ()
+      }
       _ => ()
     }
   }
   if json.contains("\"permission_changed\"") {
     match (match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) =>
-        match m.get("permission_changed") {
-          Some(.Number(_, _)) | Some(.True) => permission_rev.set(permission_rev.untracked() + 1)
-          _ => ()
-        }
+      match m.get("permission_changed") {
+        Some(.Number(_, _)) | Some(.True) => permission_rev.set(permission_rev.untracked() + 1)
+        _ => ()
+      }
       _ => ()
     }
   }
@@ -107,6 +107,12 @@ fn system_took(json : String) -> Unit {
   if json.contains("\"browser_cookies_set\"") {
     match hostapi::system_browser_cookies_set(json) {
       Some(res) => browser_cookies_deliver_set(res)
+      Option::None => ()
+    }
+  }
+  if json.contains("\"browser_snapshot\"") {
+    match hostapi::system_browser_snapshot(json) {
+      Some((req_id, ok)) => browser_snapshot_deliver(req_id, ok, bytes)
       Option::None => ()
     }
   }

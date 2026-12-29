@@ -302,6 +302,26 @@ pub fn Tester::browser_user_muted(self : Tester, id : Int) -> Bool {
 }
 
 ///|
+/// Snapshot requests `(req_id, max_dim)` dispatched to browser view `id` in the fake host.
+pub fn Tester::browser_snapshot_requests(self : Tester, id : Int) -> Array[(Int, Int)] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.snapshot_asks.copy()
+    Option::None => []
+  }
+}
+
+///|
+/// Completes an in-flight `NativeView::take_snapshot` request `req_id` in the fake host by posting
+/// the `system_channel` `"browser_snapshot"` event (`Some(bytes)` -> `ok: true` with `bytes`;
+/// `None` -> `ok: false`). Call `t.frame()` to deliver it on the UI thread.
+pub fn Tester::browser_snapshot_complete(self : Tester, req_id : Int, data : Option[Bytes]) -> Unit {
+  match data {
+    Some(b) => self.post(hostapi::system_channel, "{\"browser_snapshot\":{\"id\":\{req_id},\"ok\":true}}", bytes=b)
+    Option::None => self.post(hostapi::system_channel, "{\"browser_snapshot\":{\"id\":\{req_id},\"ok\":false}}")
+  }
+}
+
+///|
 /// Whether browser view `id` is effectively muted in the fake host (`user_muted` or hidden without `background_playback`).
 pub fn Tester::browser_muted(self : Tester, id : Int) -> Bool {
   match self.fake.browsers.get(id) {
@@ -1024,7 +1044,8 @@ pub fn Tester::browser_popups(self : Tester, id : Int) -> Array[Int] {
 pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
   let scroll = if browser_scroll_supported() { 128 } else { 0 }
-  let caps = (if browser_isolated_world_supported() { 95 } else { 31 }) + scroll
+  let snap = if browser_snapshot_supported() { 512 } else { 0 }
+  let caps = (if browser_isolated_world_supported() { 95 } else { 31 }) + scroll + snap
   hostapi::set_browser_caps_hook(fn() { if on { caps + 32 } else { caps } })
 }
 
@@ -1033,7 +1054,8 @@ pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
 pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
   let scroll = if browser_scroll_supported() { 128 } else { 0 }
-  let caps = (if hostapi::browser_popup_supported() { 63 } else { 31 }) + scroll
+  let snap = if browser_snapshot_supported() { 512 } else { 0 }
+  let caps = (if hostapi::browser_popup_supported() { 63 } else { 31 }) + scroll + snap
   hostapi::set_browser_caps_hook(fn() { if on { caps + 64 } else { caps } })
 }
 
@@ -1041,6 +1063,16 @@ pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) ->
 /// Whether the host reports native browser scroll callbacks (`browser_scroll_supported`). Enabled by default in `Tester`.
 pub fn Tester::set_browser_scroll_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
-  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 })
+  let snap = if browser_snapshot_supported() { 512 } else { 0 }
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + snap
   hostapi::set_browser_caps_hook(fn() { if on { base + 128 } else { base } })
+}
+
+///|
+/// Whether the host supports one-shot browser viewport snapshots (`browser_snapshot_supported`). Enabled by default in `Tester`.
+pub fn Tester::set_browser_snapshot_supported(self : Tester, on : Bool) -> Unit {
+  let _ = self
+  let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + scroll
+  hostapi::set_browser_caps_hook(fn() { if on { base + 512 } else { base } })
 }

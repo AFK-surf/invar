@@ -1255,3 +1255,223 @@ test "a window beside the first its own hook closes is not closed by the host ag
   debug_assert(!t.close_first_window() && asked.v == 2, "the first is kept as well")
   t.dispose()
 }
+
+test "browser take_snapshot: bytes to add_image, max_dim clamp, cancel on close, concurrent req_id, unsupported" {
+  let b1_holder : Array[Option[NativeView]] = [Option::None]
+  let b2_holder : Array[Option[NativeView]] = [Option::None]
+  let page_holder : Array[Option[NativeView]] = [Option::None]
+  let t = Tester::tree(fn(root : view::View) {
+    let v1 = NativeView::browser("https://example.com/snap-1")
+    let v2 = NativeView::browser("https://example.com/snap-2")
+    let p = NativeView::page("<p>not a browser</p>")
+    b1_holder[0] = Some(v1)
+    b2_holder[0] = Some(v2)
+    page_holder[0] = Some(p)
+    let _ = native(root, v1, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+    let _ = native(root, v2, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+  })
+  debug_assert(browser_snapshot_supported(), "Tester enables browser_snapshot_supported by default")
+  t.set_browser_snapshot_supported(false)
+  debug_assert(!browser_snapshot_supported(), "set_browser_snapshot_supported(false) clears bit")
+  let v1 = collections::opt_unwrap(b1_holder[0])
+  let v2 = collections::opt_unwrap(b2_holder[0])
+  let p = collections::opt_unwrap(page_holder[0])
+  t.frame()
+
+  // Unsupported host delivers None synchronously without dispatching to host.
+  let unsup : Array[Option[Bytes]] = []
+  v1.take_snapshot(fn(got) { unsup.push(got) })
+  debug_assert(unsup.length() == 1 && unsup[0] is None, "unsupported host invokes done(None) once")
+  debug_assert(t.browser_snapshot_requests(v1.id()).is_empty(), "unsupported host sends no view_tell")
+
+  t.set_browser_snapshot_supported(true)
+  debug_assert(browser_snapshot_supported(), "set_browser_snapshot_supported(true) restores bit")
+
+  // Non-browser and refused browser handles invoke done(None) immediately.
+  let non_br : Array[Option[Bytes]] = []
+  p.take_snapshot(fn(got) { non_br.push(got) })
+  debug_assert(non_br.length() == 1 && non_br[0] is None, "non-browser invokes done(None)")
+  let bad = NativeView::browser("javascript:alert(1)")
+  let bad_res : Array[Option[Bytes]] = []
+  bad.take_snapshot(fn(got) { bad_res.push(got) })
+  debug_assert(bad_res.length() == 1 && bad_res[0] is None, "refused browser invokes done(None)")
+
+  // max_dim clamping: 0 -> 1, -5 -> 1, 5000 -> 1200, default -> 1200, 480 -> 480.
+  let got_a : Array[Option[Bytes]] = []
+  let got_b : Array[Option[Bytes]] = []
+  let got_c : Array[Option[Bytes]] = []
+  let got_d : Array[Option[Bytes]] = []
+  let got_e : Array[Option[Bytes]] = []
+  v1.take_snapshot(max_dim=0, fn(got) { got_a.push(got) })
+  v1.take_snapshot(max_dim=-5, fn(got) { got_b.push(got) })
+  v1.take_snapshot(max_dim=5000, fn(got) { got_c.push(got) })
+  v1.take_snapshot(fn(got) { got_d.push(got) })
+  v2.take_snapshot(max_dim=480, fn(got) { got_e.push(got) })
+
+  let r1 = t.browser_snapshot_requests(v1.id())
+  let r2 = t.browser_snapshot_requests(v2.id())
+  debug_assert(r1.length() == 4 && r2.length() == 1, "all 5 requests dispatched")
+  debug_assert(r1[0].1 == 1 && r1[1].1 == 1 && r1[2].1 == 1200 && r1[3].1 == 1200, "v1 max_dim clamped to [1, 1200]")
+  debug_assert(r2[0].1 == 480, "v2 max_dim preserved")
+  debug_assert(r1[0].0 != r1[1].0 && r1[1].0 != r1[2].0 && r1[2].0 != r1[3].0 && r1[3].0 != r2[0].0, "distinct req_ids")
+
+  // Out-of-order completion: valid PNG bytes fed directly into add_image / forget_image.
+  let png_bytes : Bytes = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_bytes()
+  t.browser_snapshot_complete(r2[0].0, Some(png_bytes))
+  t.browser_snapshot_complete(r1[0].0, Option::None)
+  // ok=true with empty bytes must normalize to None.
+  t.browser_snapshot_complete(r1[1].0, Some(Bytes::new(0)))
+  t.frame()
+  debug_assert(got_e.length() == 1, "v2 callback fired once")
+  match got_e[0] {
+    Some(b) => {
+      debug_assert(b == png_bytes, "v2 received exact snapshot bytes")
+      let key = "mem:browser_snap_test"
+      add_image(key, b)
+      debug_assert(has_image(key), "snapshot bytes registered with add_image")
+      forget_image(key)
+      debug_assert(!has_image(key), "snapshot bytes cleared with forget_image")
+    }
+    Option::None => debug_assert(false, "expected Some(png_bytes)")
+  }
+  debug_assert(got_a.length() == 1 && got_a[0] is None, "failed snapshot delivered None")
+  debug_assert(got_b.length() == 1 && got_b[0] is None, "empty ok snapshot normalized to None")
+  debug_assert(got_c.is_empty() && got_d.is_empty(), "other in-flight requests still pending")
+
+  // Duplicate delivery for an already-completed req_id is ignored.
+  t.browser_snapshot_complete(r2[0].0, Some(png_bytes))
+  t.frame()
+  debug_assert(got_e.length() == 1, "duplicate completion does not double-fire")
+
+  // Closing v1 cancels remaining in-flight requests (r1[2], r1[3]) once with None; late host replies are ignored.
+  v1.close()
+  debug_assert(got_c.length() == 1 && got_c[0] is None, "in-flight r1[2] cancelled with None on close")
+  debug_assert(got_d.length() == 1 && got_d[0] is None, "in-flight r1[3] cancelled with None on close")
+  t.browser_snapshot_complete(r1[2].0, Some(png_bytes))
+  t.browser_snapshot_complete(r1[3].0, Option::None)
+  t.frame()
+  debug_assert(got_c.length() == 1 && got_d.length() == 1, "late completions after close do not double-fire")
+
+  // Calling take_snapshot on an already-closed browser invokes done(None) immediately.
+  let after_close : Array[Option[Bytes]] = []
+  v1.take_snapshot(fn(got) { after_close.push(got) })
+  debug_assert(after_close.length() == 1 && after_close[0] is None, "closed browser invokes done(None)")
+
+  // reset_globals clears pending snapshot callbacks and resets req_id counter.
+  let dangling : Array[Option[Bytes]] = []
+  v2.take_snapshot(fn(got) { dangling.push(got) })
+  debug_assert(!browser_snapshot_cbs.is_empty(), "pending callback registered")
+  reset_globals()
+  debug_assert(browser_snapshot_cbs.is_empty() && browser_snapshot_next_req.v == 1, "reset_globals clears snapshot table and req counter")
+
+  t.dispose()
+}
+
+test "browser take_snapshot: cross-view isolation, req_id monotonic/wrap, ok:false drops bytes, remove-before-invoke reentrancy" {
+  let made : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<3 {
+      let v = NativeView::browser("https://example.com/iso-\{i}")
+      made.push(v)
+      let _ = native(root, v, kept=true).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+    }
+  })
+  t.frame()
+  let (v0, v1, v2) = (made[0], made[1], made[2])
+  let png = "\x89PNG\r\n\x1a\n".to_bytes()
+
+  // (1) Closing v1 cancels only v1's in-flight request and leaves v0 and v2 intact.
+  let got0 : Array[Option[Bytes]] = []
+  let got1 : Array[Option[Bytes]] = []
+  let got2 : Array[Option[Bytes]] = []
+  v0.take_snapshot(fn(g) { got0.push(g) })
+  v1.take_snapshot(fn(g) { got1.push(g) })
+  v2.take_snapshot(fn(g) { got2.push(g) })
+  let id0 = t.browser_snapshot_requests(v0.id())[0].0
+  let id2 = t.browser_snapshot_requests(v2.id())[0].0
+  v1.close()
+  debug_assert(got1.length() == 1 && got1[0] is None, "v1 cancelled synchronously on close")
+  debug_assert(got0.is_empty() && got2.is_empty(), "closing v1 must not cancel v0 or v2")
+  t.browser_snapshot_complete(id0, Some(png))
+  t.browser_snapshot_complete(id2, Some(png))
+  t.frame()
+  debug_assert(got0.length() == 1 && got0[0] == Some(png), "v0 still completes with PNG bytes")
+  debug_assert(got2.length() == 1 && got2[0] == Some(png), "v2 still completes with PNG bytes")
+
+  // (2) Just-completed req_id is not immediately reused.
+  let next_got : Array[Option[Bytes]] = []
+  v0.take_snapshot(fn(g) { next_got.push(g) })
+  let reqs0 = t.browser_snapshot_requests(v0.id())
+  let id_next = reqs0[reqs0.length() - 1].0
+  debug_assert(id_next != id0 && id_next != id2 && id_next > id2, "req_id advances without immediate reuse")
+  t.browser_snapshot_complete(id_next, Some(png))
+  t.frame()
+  debug_assert(next_got.length() == 1 && next_got[0] == Some(png), "next request delivered")
+
+  // (3) req_id wrap-around past 2147483647 skips in-flight ids and produces strictly distinct ids.
+  let wrap_got : Array[Option[Bytes]] = []
+  let before_wrap = t.browser_snapshot_requests(v0.id()).length()
+  for start in [2147483645, 2147483646, 2147483647, 0, -7, 1] {
+    browser_snapshot_next_req.v = start
+    v0.take_snapshot(fn(g) { wrap_got.push(g) })
+    v0.take_snapshot(fn(g) { wrap_got.push(g) })
+  }
+  let all_reqs0 = t.browser_snapshot_requests(v0.id())
+  let wrap_ids : Array[Int] = []
+  for i in before_wrap..<all_reqs0.length() {
+    wrap_ids.push(all_reqs0[i].0)
+  }
+  debug_assert(wrap_ids.length() == 12, "12 wrap-around requests dispatched")
+  for i in 0..<wrap_ids.length() {
+    debug_assert(wrap_ids[i] >= 1 && wrap_ids[i] <= 2147483646, "wrapped req_id in valid range")
+    for j in 0..<i {
+      debug_assert(wrap_ids[i] != wrap_ids[j], "wrapped req_ids never collide with in-flight ids")
+    }
+  }
+  for id in wrap_ids {
+    t.browser_snapshot_complete(id, Some(png))
+  }
+  t.frame()
+  debug_assert(wrap_got.length() == 12 && browser_snapshot_cbs.is_empty(), "all 12 wrapped requests completed cleanly")
+
+  // (4) ok: false with non-empty attached bytes MUST still deliver None (never leaks bytes).
+  let bad_ok_got : Array[Option[Bytes]] = []
+  v0.take_snapshot(fn(g) { bad_ok_got.push(g) })
+  let bad_ok_reqs = t.browser_snapshot_requests(v0.id())
+  let bad_ok_id = bad_ok_reqs[bad_ok_reqs.length() - 1].0
+  t.post(hostapi::system_channel, "{\"browser_snapshot\":{\"id\":\{bad_ok_id},\"ok\":false}}", bytes=png)
+  t.frame()
+  debug_assert(bad_ok_got.length() == 1 && bad_ok_got[0] is None, "ok:false with attached bytes delivers None")
+
+  // (5) Normal delivery removes callback table entry BEFORE invoking done (re-entrant check).
+  let deliver_empty_during_cb : Array[Bool] = []
+  let deliver_count : Array[Int] = [0]
+  v0.take_snapshot(fn(g) {
+    deliver_count[0] += 1
+    deliver_empty_during_cb.push(browser_snapshot_cbs.is_empty())
+    debug_assert(g == Some(png), "normal delivery receives PNG")
+  })
+  let del_reqs = t.browser_snapshot_requests(v0.id())
+  let del_id = del_reqs[del_reqs.length() - 1].0
+  t.browser_snapshot_complete(del_id, Some(png))
+  t.frame()
+  debug_assert(deliver_count[0] == 1 && deliver_empty_during_cb == [true], "callback removed before normal done invocation")
+
+  // (6) Cancellation on close removes callback table entry BEFORE invoking done (re-entrant close safe, no double-fire).
+  let cancel_empty_during_cb : Array[Bool] = []
+  let cancel_count : Array[Int] = [0]
+  v0.take_snapshot(fn(g) {
+    cancel_count[0] += 1
+    cancel_empty_during_cb.push(browser_snapshot_cbs.is_empty())
+    debug_assert(g is None, "cancel delivers None")
+    v0.close()
+  })
+  let can_reqs = t.browser_snapshot_requests(v0.id())
+  let can_id = can_reqs[can_reqs.length() - 1].0
+  v0.close()
+  t.browser_snapshot_complete(can_id, Some(png))
+  t.frame()
+  debug_assert(cancel_count[0] == 1 && cancel_empty_during_cb == [true], "callback removed before cancel done and never double-fires")
+
+  t.dispose()
+}

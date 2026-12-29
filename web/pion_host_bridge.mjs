@@ -3761,6 +3761,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.viewSiteLoad) H.viewSiteLoad(id | 0, rt.readUtf8(pathPtr, pathLen));
     },
     mb_web_view_tell(id, what, textPtr, textLen) {
+      if ((what | 0) === 17) return; // browser_snapshot unsupported on Web (browser_caps bit 512 unset)
       const H = host();
       if (H && H.viewTell) H.viewTell(id | 0, what | 0, rt.readUtf8(textPtr, textLen));
     },

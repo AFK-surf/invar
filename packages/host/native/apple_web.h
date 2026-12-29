@@ -1725,6 +1725,7 @@ int32_t mb_host_browser_caps(void) {
 #endif
 #if TARGET_OS_IOS
   caps |= 128;  // scroll events via WKWebView.scrollView KVO + panGestureRecognizer
+  caps |= 512;  // one-shot browser viewport snapshot via WKWebView takeSnapshotWithConfiguration:
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
@@ -2206,3 +2207,141 @@ static void resign_page_focus(MBNative *v) {
 
 static void sync_hover_for_window(int wid);
 #endif
+
+extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
+
+static void browser_post_snapshot(int32_t req_id, NSData *data) {
+  char buf[96];
+  BOOL ok = (data != nil && data.length > 0);
+  int n = snprintf(buf, sizeof buf, "{\"browser_snapshot\":{\"id\":%d,\"ok\":%s}}", req_id, ok ? "true" : "false");
+  if (n <= 0 || (size_t)n >= sizeof buf) return;
+  mb_post("system", buf, (size_t)n, ok ? (const uint8_t *)data.bytes : NULL, ok ? (size_t)data.length : 0);
+  mb_host_request_frame();
+}
+
+static BOOL parse_snapshot_tell(NSString *text, int32_t *out_req, int32_t *out_max_dim) {
+  if (!text.length) return NO;
+  NSRange sep = [text rangeOfString:@":"];
+  if (sep.location == NSNotFound || sep.location == 0 || sep.location + 1 >= text.length) return NO;
+  NSString *lhs = [text substringToIndex:sep.location];
+  NSString *rhs = [text substringFromIndex:sep.location + 1];
+  if (lhs.length > 10 || rhs.length > 10) return NO;
+  int64_t req = 0, dim = 0;
+  for (NSUInteger i = 0; i < lhs.length; i++) {
+    unichar c = [lhs characterAtIndex:i];
+    if (c < '0' || c > '9') return NO;
+    req = req * 10 + (c - '0');
+  }
+  for (NSUInteger i = 0; i < rhs.length; i++) {
+    unichar c = [rhs characterAtIndex:i];
+    if (c < '0' || c > '9') return NO;
+    dim = dim * 10 + (c - '0');
+  }
+  if (req < 1 || req > INT32_MAX) return NO;
+  if (dim < 1) dim = 1;
+  if (dim > 1200) dim = 1200;
+  if (out_req) *out_req = (int32_t)req;
+  if (out_max_dim) *out_max_dim = (int32_t)dim;
+  return YES;
+}
+
+#if TARGET_OS_IOS
+static NSData *encode_snapshot_png(CGImageRef cg, int32_t max_dim) {
+  if (!cg) return nil;
+  size_t cw = CGImageGetWidth(cg);
+  size_t ch = CGImageGetHeight(cg);
+  if (cw == 0 || ch == 0) return nil;
+  CGImageRef scaled = NULL;
+  CGImageRef target = cg;
+  if ((int32_t)cw > max_dim || (int32_t)ch > max_dim) {
+    size_t longer = cw > ch ? cw : ch;
+    double ratio = (double)max_dim / (double)longer;
+    size_t dw = (size_t)lround((double)cw * ratio);
+    size_t dh = (size_t)lround((double)ch * ratio);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    if ((int32_t)dw > max_dim) dw = (size_t)max_dim;
+    if ((int32_t)dh > max_dim) dh = (size_t)max_dim;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx =
+        cs ? CGBitmapContextCreate(NULL, dw, dh, 8, 0, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+           : NULL;
+    if (cs) CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)dw, (CGFloat)dh), cg);
+    scaled = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!scaled) return nil;
+    target = scaled;
+  }
+  NSMutableData *png = [NSMutableData new];
+  CGImageDestinationRef dst =
+      CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL);
+  BOOL finalized = NO;
+  if (dst) {
+    CGImageDestinationAddImage(dst, target, NULL);
+    finalized = CGImageDestinationFinalize(dst);
+    CFRelease(dst);
+  }
+  if (scaled) CGImageRelease(scaled);
+  return (finalized && png.length > 0) ? png : nil;
+}
+#endif
+
+static void browser_take_snapshot(MBNative *v, int32_t req_id, int32_t max_dim) {
+#if TARGET_OS_IOS
+  if (max_dim < 1) max_dim = 1;
+  if (max_dim > 1200) max_dim = 1200;
+  if (!v || v.closed || v.kind != 5 || !v.web || !v.shown || !v.box.window || v.w <= 0 || v.h <= 0) {
+    browser_post_snapshot(req_id, nil);
+    return;
+  }
+  CGRect bounds = v.web.bounds;
+  if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+    browser_post_snapshot(req_id, nil);
+    return;
+  }
+  CGFloat scale = v.web.window.screen.scale;
+  if (scale <= 0) scale = 1.0;
+  CGFloat longPt = bounds.size.width >= bounds.size.height ? bounds.size.width : bounds.size.height;
+  CGFloat longPx = longPt * scale;
+  CGFloat targetWidthPt = bounds.size.width;
+  if (longPx > (CGFloat)max_dim) {
+    targetWidthPt = bounds.size.width * ((CGFloat)max_dim / longPx);
+  }
+  if (targetWidthPt * scale < 1.0) targetWidthPt = 1.0 / scale;
+  WKSnapshotConfiguration *cfg = [WKSnapshotConfiguration new];
+  cfg.rect = bounds;
+  cfg.snapshotWidth = @(targetWidthPt);
+  __weak MBNative *me = v;
+  [v.web takeSnapshotWithConfiguration:cfg
+                     completionHandler:^(UIImage *img, NSError *err) {
+                       (void)err;
+                       MBNative *cur = me;
+                       if (!cur || cur.closed) return;
+                       CGImageRef cg = img ? img.CGImage : NULL;
+                       if (!cg) {
+                         browser_post_snapshot(req_id, nil);
+                         return;
+                       }
+                       CGImageRetain(cg);
+                       dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                         NSData *png = nil;
+                         @autoreleasepool {
+                           png = encode_snapshot_png(cg, max_dim);
+                         }
+                         CGImageRelease(cg);
+                         dispatch_async(dispatch_get_main_queue(), ^{
+                           MBNative *still = me;
+                           if (!still || still.closed) return;
+                           browser_post_snapshot(req_id, png);
+                         });
+                       });
+                     }];
+#else
+  (void)v;
+  (void)max_dim;
+  browser_post_snapshot(req_id, nil);
+#endif
+}
