@@ -1,0 +1,1566 @@
+// End-to-end ui::Tester tests for first-frame clock anchoring on `host_clock(true)`
+// under default & `INVAR_LOOKS_EVERY={1,2}` incremental looks checks, `rows_steady`, `sizes_steady`,
+// `words_over`, transparent short rows, pre-frame hooks with display lead, list picks, and 0Hz idle.
+
+import "signals"
+import "view"
+
+fn cffu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("come_first_frame_ui_test: " + msg, loc="come_first_frame_ui_test.pion")
+  }
+}
+
+// CSS ease-out cubic-bezier(0.0, 0.0, 0.58, 1.0)
+fn cffu_ease_out(x : Double) -> Double {
+  if x <= 0.0 { return 0.0 }
+  if x >= 1.0 { return 1.0 }
+  let mut t = x
+  for _ in 0..<8 {
+    let u = 1.0 - t
+    let bx = 3.0 * u * t * t * 0.58 + t * t * t
+    let dx = 6.0 * u * t * 0.58 + 3.0 * t * t * (1.0 - 0.58)
+    if dx.abs() < 1.0e-7 { break }
+    t = dclamp(t - (bx - x) / dx, 0.0, 1.0)
+  }
+  let u = 1.0 - t
+  3.0 * u * t * t + t * t * t
+}
+
+fn cffu_words_alpha(t : Tester, words : String) -> Double {
+  for d in t.drawn() {
+    if d.words == words {
+      return d.alpha
+    }
+  }
+  -1.0
+}
+
+fn cffu_words_y(t : Tester, words : String) -> Double {
+  match t.drawn_of(words) {
+    Some(p) => p.1
+    Option::None => -1.0
+  }
+}
+
+fn cffu_make_list(keys : signals::Signal[Array[Int]], s : view::Scroll, transparent? : Bool) -> Tester {
+  let transparent = transparent.unwrap_or(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(vp : view::View) {
+        vp.width(Some(280.0)).height(Some(420.0)).scrolls_reused(
+          s,
+          fn() { keys.get() },
+          fn(slot : view::View, k : () -> Int) {
+            slot.box(fn(b : view::View) {
+              b.width(Some(260.0)).height(Some(36.0)).row(true).lines_up(Some(view::Along::Middle)).padding((10.0, 0.0, 10.0, 0.0)) |> ignore
+              if !transparent {
+                b.bg(0xF0F1F4FFL) |> ignore
+              }
+              b.box(fn(lbl : view::View) {
+                lbl.words(fn() { "Row \{k()}" }, look=view::WordsLook::{ ..view::words_plain, size: 13.0 }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          },
+          est=36.0,
+          follows=fn() { false },
+          uncut=fn(_) { true },
+          comes_way=fn(_) { Some((180.0, cffu_ease_out)) },
+          goes_way=fn(_) { Some((120.0, cffu_ease_out)) },
+        ) |> ignore
+      }) |> ignore
+    },
+    w=280.0,
+    h=420.0,
+    list_motion_overlap_allowed=true,
+  )
+  t.host_clock(true)
+  t.run_for(200.0)
+  t
+}
+
+test "come_first_frame_ui: 50ms host stall on 120ms uncut close keeps >=2 visible fade frames at 60Hz and >=3 at 120Hz with 0Hz idle" {
+  for pair in [(1000.0 / 60.0, 2), (1000.0 / 120.0, 3)] {
+    let (period, min_visible) = pair
+    let keys = signals::signal([1, 2, 3, 4, 5])
+    let s = view::Scroll::list()
+    let t = cffu_make_list(keys, s)
+    t.set_frame_period(period)
+    t.frame(ms=period)
+    let from_y3 = cffu_words_y(t, "Row 3")
+    let row_h = from_y3 - cffu_words_y(t, "Row 2")
+    cffu_check((row_h - 36.0).abs() < 1.0, "period=\{period}: row spacing ~36pt, got \{row_h}")
+
+    view::transition(fn() { keys.set([1, 3, 4, 5]) })
+    // Simulate 50ms host UI-thread/IPC stall before Frame 1 renders.
+    t.advance(50.0)
+    t.frame(ms=period)
+    let a1 = cffu_words_alpha(t, "Row 2")
+    let moved1 = (from_y3 - cffu_words_y(t, "Row 3")) / row_h
+    cffu_check(a1 > 0.45 && a1 < 0.85, "period=\{period}: Frame 1 closing row alpha must be clearly visible (~0.57), got \{a1}")
+    cffu_check(moved1 > 0.05 && moved1 < 0.50, "period=\{period}: Frame 1 sibling must be early mid-way (~22%), got \{moved1}")
+
+    let mut visible = 1
+    let mut prev_a = a1
+    let mut prev_y3 = cffu_words_y(t, "Row 3")
+    let steps = (180.0 / period).ceil().to_int()
+    for _ in 0..<steps {
+      t.frame(ms=period)
+      cffu_check(t.words_over_now().is_empty(), "period=\{period}: unexpected words_over during close")
+      let y3 = cffu_words_y(t, "Row 3")
+      cffu_check(y3 <= prev_y3 + 0.05, "period=\{period}: sibling Row 3 must glide monotonically: \{prev_y3} -> \{y3}")
+      prev_y3 = y3
+      let a = cffu_words_alpha(t, "Row 2")
+      if a >= 0.0 {
+        cffu_check(a <= prev_a + 1.0e-5, "period=\{period}: closing Row 2 alpha must decrease monotonically: \{prev_a} -> \{a}")
+        if a > 0.12 {
+          visible = visible + 1
+        }
+        prev_a = a
+      }
+    }
+    cffu_check(visible >= min_visible, "period=\{period}: expected >=\{min_visible} visible fade frames, got \{visible}")
+    cffu_check((from_y3 - prev_y3 - row_h).abs() < 0.5, "period=\{period}: sibling Row 3 settled 1 row up")
+    cffu_check(t.drawn_of("Row 2") is Option::None, "period=\{period}: closing Row 2 unmounted after settle")
+    t.run_as_host(50.0, skip_unasked=true)
+    let f0 = t.frames_on()
+    t.run_as_host(2000.0, skip_unasked=true)
+    cffu_check(t.frames_on() == f0, "period=\{period}: 0Hz idle after settle (\{f0} -> \{t.frames_on()})")
+    cffu_check(t.idle_said() is Option::None, "period=\{period}: idle_said must be None")
+    t.dispose()
+  }
+}
+
+test "come_first_frame_ui: closing the last row after 50ms host stall stays visibly fading across >=2 frames at 60Hz and >=3 at 120Hz" {
+  for pair in [(1000.0 / 60.0, 2), (1000.0 / 120.0, 3)] {
+    let (period, min_visible) = pair
+    let keys = signals::signal([1, 2, 3])
+    let s = view::Scroll::list()
+    let t = cffu_make_list(keys, s)
+    t.set_frame_period(period)
+    t.frame(ms=period)
+
+    view::transition(fn() { keys.set([1, 2]) })
+    t.advance(50.0)
+    let mut visible = 0
+    let mut prev_a = 1.0
+    let steps = (180.0 / period).ceil().to_int()
+    for _ in 0..<steps {
+      t.frame(ms=period)
+      let a = cffu_words_alpha(t, "Row 3")
+      if a >= 0.0 {
+        cffu_check(a <= prev_a + 1.0e-5, "period=\{period}: last-row alpha monotonic: \{prev_a} -> \{a}")
+        if a > 0.12 {
+          visible = visible + 1
+        }
+        prev_a = a
+      }
+    }
+    cffu_check(visible >= min_visible, "period=\{period}: last-row close under 50ms stall must stay visible >=\{min_visible} frames, got \{visible}")
+    cffu_check(t.drawn_of("Row 3") is Option::None, "period=\{period}: last-row close must unmount after settle")
+    t.dispose()
+  }
+}
+
+test "come_first_frame_ui: opening a row after 50ms host stall renders smooth growth and continuous alpha progression at 60Hz and 120Hz (opaque and transparent)" {
+  for pair in [(1000.0 / 60.0, 5), (1000.0 / 120.0, 10)] {
+    let (period, min_mid) = pair
+    for transparent in [false, true] {
+      let keys = signals::signal([1, 2, 3])
+      let s = view::Scroll::list()
+      let t = cffu_make_list(keys, s, transparent=transparent)
+      t.set_frame_period(period)
+      t.frame(ms=period)
+      let from_y3 = cffu_words_y(t, "Row 3")
+      let row_h = from_y3 - cffu_words_y(t, "Row 2")
+
+      view::transition(fn() { keys.set([1, 2, 99, 3]) })
+      t.advance(50.0)
+      t.frame(ms=period)
+      cffu_check(t.words_over_now().is_empty(), "period=\{period} transparent=\{transparent}: words_over on Frame 1 of open")
+      let moved1 = (cffu_words_y(t, "Row 3") - from_y3) / row_h
+      cffu_check(moved1 > 0.05 && moved1 < 0.50, "period=\{period} transparent=\{transparent}: stalled open Frame 1 must show early growth (<50%), got \{moved1}")
+
+      let mut prev_y3 = cffu_words_y(t, "Row 3")
+      let mut mid_frames = 1
+      let a1_raw = cffu_words_alpha(t, "Row 99")
+      // On Frame 1 (~15% grown), row_seen_at is 0.0 so the entering row starts transparent (drawn at 0 or culled).
+      cffu_check(a1_raw <= 0.01, "period=\{period} transparent=\{transparent}: Frame 1 entering Row 99 must start transparent, got \{a1_raw}")
+      let mut ever_visible = a1_raw > 0.0
+      let mut saw_mid_alpha = false
+      let mut prev_a = if a1_raw > 0.0 { a1_raw } else { 0.0 }
+      let steps = (240.0 / period).ceil().to_int()
+      for step in 0..<steps {
+        t.frame(ms=period)
+        cffu_check(t.words_over_now().is_empty(), "period=\{period} transparent=\{transparent}: words_over during open")
+        let y3 = cffu_words_y(t, "Row 3")
+        cffu_check(y3 >= prev_y3 - 0.05, "period=\{period} transparent=\{transparent}: sibling Row 3 must move down monotonically: \{prev_y3} -> \{y3}")
+        let frac = (y3 - from_y3) / row_h
+        if frac > 0.05 && frac < 0.95 {
+          mid_frames = mid_frames + 1
+        }
+        prev_y3 = y3
+        let a = cffu_words_alpha(t, "Row 99")
+        if ever_visible {
+          cffu_check(a >= 0.0, "period=\{period} transparent=\{transparent} step=\{step}: once visible, opening Row 99 must stay continuously drawn")
+          cffu_check(a >= prev_a - 1.0e-5, "period=\{period} transparent=\{transparent} step=\{step}: opening Row 99 alpha must rise monotonically: \{prev_a} -> \{a}")
+          prev_a = a
+        } else if a > 0.0 {
+          ever_visible = true
+          prev_a = a
+        }
+        if a > 0.1 && a < 0.9 {
+          saw_mid_alpha = true
+        }
+      }
+      let final_a = cffu_words_alpha(t, "Row 99")
+      cffu_check(mid_frames >= min_mid, "period=\{period} transparent=\{transparent}: stalled open must show >=\{min_mid} intermediate frames, got \{mid_frames}")
+      cffu_check(ever_visible && saw_mid_alpha, "period=\{period} transparent=\{transparent}: opening Row 99 must pass through intermediate alpha (0.1..0.9)")
+      cffu_check(final_a > 0.99, "period=\{period} transparent=\{transparent}: opening Row 99 must settle to full alpha, got \{final_a}")
+      cffu_check((prev_y3 - from_y3 - row_h).abs() < 0.5, "period=\{period} transparent=\{transparent}: stalled open must settle 1 row down")
+      t.dispose()
+    }
+  }
+}
+
+test "come_first_frame_ui: transparent short uncut rows (16..24pt) keep words_over clean at 60Hz and 120Hz after 50ms stall" {
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    for h in [16.0, 18.0, 20.0, 24.0] {
+      let items = signals::signal([1, 2, 3])
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.box(fn(col : view::View) {
+            col.width(Some(300.0)).height(Some(300.0)) |> ignore
+            col.scrolls_window(
+              view::Scroll::list(),
+              fn() { items.get() },
+              fn(r : view::View, k : Int) {
+                r.box(fn(b : view::View) {
+                  b.width(Some(280.0)).height(Some(h)) |> ignore
+                  b.words(if k == 1 { "AlphaRow" } else if k == 2 { "BetaRow" } else { "GammaRow" }) |> ignore
+                })
+                |> ignore
+              },
+              est=h,
+              follows=fn() { false },
+              uncut=fn(_) { true },
+              goes_way=fn(_) { Some((120.0, cffu_ease_out)) },
+            )
+            |> ignore
+          })
+          |> ignore
+        },
+        list_motion_overlap_allowed=true,
+      )
+      t.host_clock(true)
+      t.set_frame_period(period)
+      t.run_for(200.0)
+      view::transition(fn() { items.set([1, 3]) })
+      t.advance(50.0)
+      for i in 1..=30 {
+        t.frame(ms=period)
+        cffu_check(t.words_over_now().is_empty(), "period=\{period} h=\{h} i=\{i}: unexpected words_over")
+      }
+      cffu_check(t.drawn_of("BetaRow") is Option::None, "period=\{period} h=\{h}: BetaRow must unmount")
+      t.dispose()
+    }
+  }
+}
+
+test "come_first_frame_ui: list pick old/new faders stay synchronized across rebased stalls up to 484ms" {
+  for stall in [0.0, 100.0, 450.0, 480.0, 484.0] {
+    let change = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(Some(300.0)).height(Some(400.0)) |> ignore
+        col.scrolls_window(
+          view::Scroll::list(),
+          fn() { [1, 2, 3] },
+          fn(r : view::View, k : Int) {
+            r.box(fn(b : view::View) {
+              b.box(fn(z : view::View) { z.height(Some(30.0)) |> ignore }) |> ignore
+              if k == 2 {
+                b.pick(
+                  fn() { change.get() },
+                  fn(x : view::View, s : Bool) {
+                    x.box(fn(f : view::View) {
+                      f.width(Some(120.0)).height(Some(if s { 120.0 } else { 40.0 })) |> ignore
+                      f.words(if s { "New" } else { "Old" }) |> ignore
+                    })
+                    |> ignore
+                  },
+                  leave=200.0,
+                )
+              }
+              if k == 3 {
+                b.box(fn(f : view::View) { f.words("Below") |> ignore }) |> ignore
+              }
+            })
+            |> ignore
+          },
+          est=60.0,
+          follows=fn() { false },
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+    t.host_clock(true)
+    t.run_for(200.0)
+    let y0 = cffu_words_y(t, "Below")
+    view::transition(fn() { change.set(true) })
+    t.advance(stall)
+    t.frame(ms=16.0)
+    let a1 = cffu_words_alpha(t, "Old")
+    let b1 = cffu_words_alpha(t, "New")
+    let d1 = cffu_words_y(t, "Below") - y0
+    t.frame(ms=16.0)
+    let a2 = cffu_words_alpha(t, "Old")
+    let b2 = cffu_words_alpha(t, "New")
+    let d2 = cffu_words_y(t, "Below") - y0
+    cffu_check(d1 > 0.0 && d2 > d1 && d2 < 40.0, "stall=\{stall}: Below motion d1=\{d1} d2=\{d2}")
+    cffu_check(a1 > 0.3 && a2 > 0.1 && b1 <= 0.01 && b2 <= 0.01, "stall=\{stall}: faders F1 old=\{a1} new=\{b1}, F2 old=\{a2} new=\{b2}")
+    t.run_for(900.0)
+    cffu_check(cffu_words_alpha(t, "New") > 0.99 && t.drawn_of("Old") is Option::None, "stall=\{stall}: pick settled cleanly")
+    t.dispose()
+  }
+}
+
+test "come_first_frame_ui: before-frame hook preserves display-lead close timing at 60Hz and 120Hz" {
+  for hz in [60.0, 120.0] {
+    for hook in [false, true] {
+      let keys = signals::signal([1, 2, 3])
+      let t = cffu_make_list(keys, view::Scroll::list())
+      let period = 1000.0 / hz
+      t.set_frame_period(period)
+      t.frame(ms=period)
+      let id = if hook { on_before_frame(fn() { }) } else { -1 }
+      view::transition(fn() { keys.set([1, 2]) })
+      let start = t.time()
+      let mut visible = 0
+      let mut first = 0.0
+      for i in 0..<24 {
+        let now = start + 50.0 + i.to_double() * period
+        t.frame_shown_at(now, now + period)
+        let a = cffu_words_alpha(t, "Row 3")
+        if a > 0.12 {
+          visible = visible + 1
+        }
+        if i == 0 {
+          first = a
+        }
+      }
+      if hook {
+        remove_before_frame(id)
+      }
+      let min_vis = if hz == 60.0 { 2 } else { 3 }
+      cffu_check(visible >= min_vis && first > 0.45, "hz=\{hz} hook=\{hook}: first=\{first} visible=\{visible} (min=\{min_vis})")
+      t.dispose()
+    }
+  }
+}
+
+fn cffu_pick_again(stall : Double, switch_at : Double, second_stall : Double, target : Int) -> Unit {
+  let change = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { [1, 2, 3] },
+        fn(r : view::View, k : Int) {
+          r.box(fn(b : view::View) {
+            b.box(fn(z : view::View) { z.height(Some(30.0)) |> ignore }) |> ignore
+            if k == 2 {
+              b.pick(
+                fn() { change.get() },
+                fn(x : view::View, s : Int) {
+                  x.box(fn(f : view::View) {
+                    f.width(Some(120.0)).height(Some(if s == 1 { 120.0 } else if s == 2 { 60.0 } else { 40.0 })) |> ignore
+                    f.words(if s == 1 { "Next" } else if s == 2 { "Last" } else { "Old" }) |> ignore
+                  })
+                  |> ignore
+                },
+                leave=200.0,
+              )
+            }
+            if k == 3 {
+              b.box(fn(f : view::View) { f.words("Below") |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        },
+        est=60.0,
+        follows=fn() { false },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  t.host_clock(true)
+  t.run_for(200.0)
+  let y0 = cffu_words_y(t, "Below")
+  view::transition(fn() { change.set(1) })
+  t.advance(stall)
+  t.frame(ms=16.0)
+  t.run_for(switch_at - stall - 16.0)
+  let a = cffu_words_alpha(t, "Old")
+  let b = cffu_words_alpha(t, "Next")
+  let d = cffu_words_y(t, "Below") - y0
+  cffu_check(a <= 0.0 && b > 0.99 && (d - 80.0).abs() < 0.01, "first switch not yet settled")
+  view::transition(fn() { change.set(target) })
+  t.advance(second_stall)
+  t.frame(ms=16.0)
+  let r = cffu_words_alpha(t, "Old")
+  let q = cffu_words_alpha(t, "Next")
+  let c = cffu_words_alpha(t, "Last")
+  cffu_check(r <= 0.0 && t.words_over_now().is_empty(), "stall=\{stall} second_stall=\{second_stall} target=\{target}: before Old=\{a} Next=\{b}, after Old=\{r} Next=\{q} Last=\{c}")
+  t.run_for(900.0)
+  t.dispose()
+}
+
+test "come_first_frame_ui: settled list pick fader never reappears on consecutive switches after stalls" {
+  cffu_pick_again(50.0, 516.0, 0.0, 2)
+  cffu_pick_again(0.0, 400.0, 150.0, 2)
+  cffu_pick_again(50.0, 516.0, 0.0, 0)
+  cffu_pick_again(0.0, 516.0, 0.0, 2)
+  cffu_pick_again(480.0, 860.0, 50.0, 2)
+}
+
+fn cffu_pick_rapid_chain(pre_frames : Int, second_stall : Double, step_ms : Double) -> Unit {
+  let change = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { [1, 2, 3] },
+        fn(r : view::View, k : Int) {
+          r.box(fn(b : view::View) {
+            b.box(fn(z : view::View) { z.height(Some(30.0)) |> ignore }) |> ignore
+            if k == 2 {
+              b.pick(
+                fn() { change.get() },
+                fn(x : view::View, s : Int) {
+                  x.box(fn(f : view::View) {
+                    f.width(Some(120.0)).height(Some(if s == 1 { 120.0 } else if s == 2 { 160.0 } else { 40.0 })) |> ignore
+                    f.words(if s == 1 { "Next" } else if s == 2 { "Last" } else { "Old" }) |> ignore
+                  })
+                  |> ignore
+                },
+                leave=200.0,
+              )
+            }
+            if k == 3 {
+              b.box(fn(f : view::View) { f.words("Below") |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        },
+        est=60.0,
+        follows=fn() { false },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  t.host_clock(true)
+  t.run_for(200.0)
+  let y0 = cffu_words_y(t, "Below")
+  view::transition(fn() { change.set(1) })
+  for _ in 0..<pre_frames {
+    t.frame(ms=16.0)
+  }
+  let old0 = cffu_words_alpha(t, "Old")
+  let next0 = cffu_words_alpha(t, "Next")
+  cffu_check(old0 > 0.0 && next0 <= 0.0, "precondition pre=\{pre_frames} old=\{old0} next=\{next0}")
+  if pre_frames == 1 {
+    cffu_check(old0 > 0.75, "pre=1 precondition old=\{old0}")
+  }
+  view::transition(fn() { change.set(2) })
+  t.advance(second_stall)
+  let mut prev_a = old0
+  for i in 1..=3 {
+    t.frame(ms=step_ms)
+    let a = cffu_words_alpha(t, "Old")
+    let b = cffu_words_alpha(t, "Next")
+    let c = cffu_words_alpha(t, "Last")
+    let y = cffu_words_y(t, "Below") - y0
+    cffu_check(a <= prev_a + 0.001 && b <= 0.01 && t.words_over_now().is_empty(), "pre=\{pre_frames} stall=\{second_stall} step=\{step_ms} F\{i} was=\{prev_a} old=\{a} next=\{b} last=\{c} below=\{y}")
+    if pre_frames == 1 && i <= 2 {
+      cffu_check(a > 0.12 && c <= 0.01, "pre=1 stall=\{second_stall} F\{i} old=\{a} last=\{c}")
+    }
+    prev_a = if a < 0.0 { 0.0 } else { a }
+  }
+  t.run_for(900.0)
+  cffu_check(cffu_words_alpha(t, "Last") > 0.99 && t.drawn_of("Old") is Option::None, "settled")
+  t.dispose()
+}
+
+test "come_first_frame_ui: rapid A to B to C pick chain preserves still-visible A monotonically across stalls up to 480ms" {
+  cffu_pick_rapid_chain(1, 0.0, 16.0)
+  cffu_pick_rapid_chain(1, 450.0, 16.0)
+  cffu_pick_rapid_chain(1, 480.0, 16.0)
+  cffu_pick_rapid_chain(3, 0.0, 16.0)
+  cffu_pick_rapid_chain(3, 50.0, 16.0)
+  cffu_pick_rapid_chain(3, 480.0, 16.0)
+  cffu_pick_rapid_chain(3, 480.0, 8.0)
+}
+
+fn cffu_flies_in_stall(stall_ms : Double, from_end : Bool, follows : Bool) -> Unit {
+  let keys = signals::signal([0, 1, 2, 3])
+  let sc = view::Scroll::list()
+  let flight = view::Flight::{
+    way: fn(_) {
+      (400.0, fn(ms) {
+        if ms <= 0.0 {
+          0.0
+        } else if ms >= 400.0 {
+          1.0
+        } else {
+          let x = ms / 400.0
+          x * x * (3.0 - 2.0 * x)
+        }
+      })
+    },
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(320.0)).height(Some(360.0)) |> ignore
+      col.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, k : Int) {
+          slot.box(fn(row : view::View) {
+            row.width(Some(180.0)).height(Some(52.0)).bg(if k == 9 { 0x3E58F7FFL } else { 0x2A2D32FFL }) |> ignore
+            row.says(view::said(view::Role::Button, label="msg\{k}")) |> ignore
+            row.words("Msg \{k}") |> ignore
+            if k == 9 {
+              row.flies_in(flight, fn(to) { Some((to.0, to.1 + 120.0, to.2, to.3)) }, lead=true, container=true)
+            }
+          })
+          |> ignore
+        },
+        est=52.0,
+        from_end=from_end,
+        follows=fn() { follows },
+        flips=false,
+        comes=fn(k) { k == 9 },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=320.0, h=360.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  sizes_steady.found.clear()
+  view::transition(fn() { keys.set([0, 1, 2, 3, 9]) })
+  if stall_ms > 0.0 {
+    t.advance(stall_ms)
+  }
+  let mut landed_rect : Option[(Double, Double, Double, Double)] = Option::None
+  let mut landed_alpha = -1.0
+  let mut landed_at = -1.0
+  let mut prev_h = 0.0
+  for step in 0..<50 {
+    t.frame(ms=16.0)
+    let a = cffu_words_alpha(t, "Msg 9")
+    match t.query(view::Role::Button, label="msg9") {
+      Some(n) => {
+        if step >= 26 && landed_rect is Option::None && a > 0.98 {
+          landed_rect = Some(n.rect)
+          landed_alpha = a
+          landed_at = t.time()
+        }
+        if prev_h > 0.0 && n.rect.3 + 0.5 < prev_h {
+          cffu_check(false, "flies_in stall=\{stall_ms} from_end=\{from_end} shrunk after step \{step}: \{prev_h} -> \{n.rect.3}")
+        }
+        prev_h = n.rect.3
+      }
+      Option::None => ()
+    }
+  }
+  let final_a = cffu_words_alpha(t, "Msg 9")
+  cffu_check(final_a > 0.99, "flies_in stall=\{stall_ms} final alpha=\{final_a}")
+  match t.query(view::Role::Button, label="msg9") {
+    Some(n) => {
+      cffu_check((n.rect.2 - 180.0).abs() < 0.5 && (n.rect.3 - 52.0).abs() < 0.5, "flies_in stall=\{stall_ms} final size=\{n.rect.2}x\{n.rect.3}")
+      match landed_rect {
+        Some(lr) => {
+          cffu_check((lr.2 - 180.0).abs() < 0.5 && (lr.3 - 52.0).abs() < 0.5 && landed_alpha > 0.99, "flies_in stall=\{stall_ms} landed at \{landed_at} size=\{lr.2}x\{lr.3} a=\{landed_alpha}")
+          cffu_check((lr.1 - n.rect.1).abs() < 0.5, "flies_in stall=\{stall_ms} from_end=\{from_end} post-landing y drift: \{lr.1} -> \{n.rect.1}")
+        }
+        Option::None => cffu_check(false, "flies_in stall=\{stall_ms} never reached full landing")
+      }
+    }
+    Option::None => cffu_check(false, "flies_in stall=\{stall_ms} missing msg9")
+  }
+  t.dispose()
+}
+
+test "come_first_frame_ui: flies_in bubble lands synchronized with carried row after 40ms and 100ms host stalls" {
+  cffu_flies_in_stall(0.0, false, false)
+  cffu_flies_in_stall(40.0, false, false)
+  cffu_flies_in_stall(100.0, false, false)
+  cffu_flies_in_stall(40.0, true, true)
+  cffu_flies_in_stall(100.0, true, true)
+}
+
+fn cffu_pick_streaming(interval_ms : Double) -> Unit {
+  let keys = signals::signal([1, 2, 3])
+  let label_state = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(500.0)) |> ignore
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { keys.get() },
+        fn(r : view::View, k : Int) {
+          r.box(fn(b : view::View) {
+            if k == 1 {
+              b.pick(
+                fn() { label_state.get() },
+                fn(x : view::View, s : Int) {
+                  x.box(fn(f : view::View) {
+                    f.width(Some(140.0)).height(Some(if s == 0 { 40.0 } else { 60.0 })) |> ignore
+                    f.words(if s == 0 { "Initial" } else { "Switched" }) |> ignore
+                  })
+                  |> ignore
+                },
+                leave=200.0,
+              )
+            } else {
+              b.box(fn(f : view::View) {
+                f.width(Some(140.0)).height(Some(32.0)) |> ignore
+                f.words("Item \{k}") |> ignore
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=300.0, h=500.0)
+  t.run_for(200.0)
+  let t_switch = t.time()
+  view::transition(fn() { label_state.set(1) })
+  let mut next_append = t_switch + interval_ms
+  let mut appended = 0
+  let total_ms = 1900.0
+  let steps = (total_ms / 16.0).to_int()
+  for _ in 0..<steps {
+    if appended < 8 && t.time() + 0.001 >= next_append {
+      appended = appended + 1
+      let ks = keys.get().copy()
+      ks.push(3 + appended)
+      view::transition(fn() { keys.set(ks) })
+      next_append = next_append + interval_ms
+    }
+    t.frame(ms=16.0)
+    let dt = t.time() - t_switch
+    if dt >= 528.0 {
+      let a = cffu_words_alpha(t, "Switched")
+      cffu_check(a > 0.99, "pick streaming interval=\{interval_ms} at +\{dt}ms expected alpha=1.0, got \{a}")
+    }
+  }
+  t.dispose()
+}
+
+test "come_first_frame_ui: list pick label under streaming rows settles at base timing without disappearing or flickering" {
+  cffu_pick_streaming(100.0)
+  cffu_pick_streaming(150.0)
+  cffu_pick_streaming(200.0)
+}
+
+fn cffu_press_stays_window(content_h : Double, stall_ms : Double) -> Unit {
+  let open = signals::signal(true)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(300.0)).height(Some(300.0)) |> ignore
+      col.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4] },
+        fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            if k == 0 {
+              b.height(Some(240.0)).width(Some(280.0)) |> ignore
+            } else if k == 1 {
+              b.show(fn() { open.get() }, fn(v : view::View) {
+                v.box(fn(inner : view::View) {
+                  inner.height(Some(content_h)).width(Some(280.0)) |> ignore
+                })
+                |> ignore
+              })
+            } else if k == 2 {
+              b.height(Some(40.0)).width(Some(280.0)).words("Toggle", look=view::words_plain) |> ignore
+              b.says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="Toggle", expanded=open.get())) })) |> ignore
+              b.on_press(fn() { view::transition(fn() { open.set(!open.get()) }) }) |> ignore
+            } else {
+              b.height(Some(120.0)).width(Some(280.0)) |> ignore
+            }
+          })
+          |> ignore
+        },
+        est=100.0,
+        follows=fn() { false },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=300.0, h=300.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  sc.put(120.0 + content_h)
+  t.run_for(64.0)
+  let y0 = match t.rect_of("Toggle") {
+    Some((_, y, _, _)) => y
+    Option::None => -1.0
+  }
+  cffu_check(y0 >= 0.0, "press_stays window missing Toggle before press")
+  rows_steady.found.clear()
+  t.click(view::Role::Button, label="Toggle")
+  if stall_ms > 0.0 {
+    t.advance(stall_ms)
+  }
+  for _ in 0..<70 {
+    t.frame(ms=16.0)
+  }
+  let y1 = match t.rect_of("Toggle") {
+    Some((_, y, _, _)) => y
+    Option::None => -1.0
+  }
+  cffu_check((y1 - y0).abs() < 0.5, "press_stays window h=\{content_h} stall=\{stall_ms} drift: \{y0} -> \{y1}")
+  cffu_check(t.scroll_faults().is_empty(), "press_stays window h=\{content_h} stall=\{stall_ms} scroll_faults")
+  t.dispose()
+}
+
+fn cffu_press_stays_scroll(content_h : Double, stall_ms : Double) -> Unit {
+  let open = signals::signal(true)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    scroll_box(root, fn(held : view::View) {
+      held.box(fn(v : view::View) { v.height(Some(240.0)).width(Some(280.0)) |> ignore }) |> ignore
+      held.show(fn() { open.get() }, fn(v : view::View) {
+        v.box(fn(inner : view::View) { inner.height(Some(content_h)).width(Some(280.0)) |> ignore }) |> ignore
+      })
+      held.box(fn(b : view::View) {
+        b.height(Some(40.0)).width(Some(280.0)).words("ToggleCol", look=view::words_plain) |> ignore
+        b.says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="ToggleCol", expanded=open.get())) })) |> ignore
+        b.on_press(fn() { view::transition(fn() { open.set(!open.get()) }) }) |> ignore
+      })
+      |> ignore
+      held.box(fn(v : view::View) { v.height(Some(240.0)).width(Some(280.0)) |> ignore }) |> ignore
+    }, scroll=sc)
+  }, w=300.0, h=300.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  sc.put(120.0 + content_h)
+  t.run_for(64.0)
+  let y0 = match t.rect_of("ToggleCol") {
+    Some((_, y, _, _)) => y
+    Option::None => -1.0
+  }
+  cffu_check(y0 >= 0.0, "press_stays scroll missing ToggleCol before press")
+  t.click(view::Role::Button, label="ToggleCol")
+  if stall_ms > 0.0 {
+    t.advance(stall_ms)
+  }
+  for _ in 0..<70 {
+    t.frame(ms=16.0)
+  }
+  let y1 = match t.rect_of("ToggleCol") {
+    Some((_, y, _, _)) => y
+    Option::None => -1.0
+  }
+  cffu_check((y1 - y0).abs() < 0.5, "press_stays scroll h=\{content_h} stall=\{stall_ms} drift: \{y0} -> \{y1}")
+  cffu_check(t.scroll_faults().is_empty(), "press_stays scroll h=\{content_h} stall=\{stall_ms} scroll_faults")
+  t.dispose()
+}
+
+test "come_first_frame_ui: press_stays toggle button stays anchored across 50..480ms stalls in scrolls_window and scrolls" {
+  for stall in [50.0, 100.0, 200.0, 300.0, 400.0] {
+    cffu_press_stays_window(300.0, stall)
+  }
+  for stall in [100.0, 200.0, 300.0] {
+    cffu_press_stays_window(120.0, stall)
+  }
+  for stall in [200.0, 300.0, 400.0, 480.0] {
+    cffu_press_stays_scroll(300.0, stall)
+  }
+}
+
+test "come_first_frame_ui: queued pointer moves during 100ms stall do not consume come_unseen before Frame 1" {
+  let items = signals::signal([1, 2, 3, 4])
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(240.0)).height(Some(300.0)) |> ignore
+      col.scrolls_window(
+        view::Scroll::list(),
+        fn() { items.get() },
+        fn(r : view::View, k : Int) {
+          r.box(fn(b : view::View) {
+            b.width(Some(220.0)).height(Some(40.0)).bg(0x283040FFL) |> ignore
+            b.words("Tab \{k}") |> ignore
+          })
+          |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((120.0, cffu_ease_out)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=240.0, h=300.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  view::transition(fn() { items.set([1, 3, 4]) })
+  // Replay queued pointer moves at +8 / +30 / +90 ms during a 100 ms stall before Frame 1 (no frame drawn yet).
+  t.advance(8.0)
+  finger(1, 40.0, 40.0)
+  t.advance(22.0)
+  finger(1, 60.0, 42.0)
+  t.advance(60.0)
+  finger(1, 80.0, 44.0)
+  t.advance(10.0)
+  t.frame(ms=0.0)
+  let a1 = cffu_words_alpha(t, "Tab 2")
+  cffu_check(a1 > 0.45 && a1 < 0.90, "pointer moves during 100ms stall must not disable Frame 1 fade: a1=\{a1}")
+  t.frame(ms=16.0)
+  let a2 = cffu_words_alpha(t, "Tab 2")
+  cffu_check(a2 > 0.05 && a2 < a1, "Frame 2 must keep fading monotonically: a1=\{a1} a2=\{a2}")
+  t.run_for(200.0)
+  cffu_check(t.drawn_of("Tab 2") is Option::None, "Tab 2 must unmount after settle")
+  t.run_as_host(50.0, skip_unasked=true)
+  let f0 = t.frames_on()
+  t.run_as_host(2000.0, skip_unasked=true)
+  cffu_check(t.frames_on() == f0 && t.idle_said() is Option::None, "settled list must reach 0Hz idle")
+  t.dispose()
+}
+
+test "come_first_frame_ui: foot-room reclaim shifts in lockstep when a new row arrives mid-release after 100ms stall" {
+  let keys = signals::signal(lcaf_keys(25))
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = lcaf_open_scene_b(keys, sc, place, 520.0)
+  t.host_clock(true)
+  view::transition(fn() { keys.set(lcaf_without_range(keys.get(), 22, 24)) })
+  lcaf_frames(t, 20)
+  cffu_check((sc.most() - 520.0).abs() < 0.5 && (sc.drawn_now() - 520.0).abs() < 0.5, "retained sy=\{sc.drawn_now()} most=\{sc.most()}")
+  place.release_foot_room()
+  lcaf_frames(t, 4)
+  let appended = keys.get().copy()
+  appended.push(100)
+  sizes_steady.found.clear()
+  view::transition(fn() { keys.set(appended) })
+  t.advance(100.0)
+  lcaf_frames(t, 30)
+  cffu_check((sc.most() - 440.0).abs() < 0.5, "foot-room stall settled most=440: \{sc.most()}")
+  cffu_check(sc.drawn_now() <= 440.5 && sc.drawn_now() >= 430.0, "foot-room stall settled sy in [430, 440]: sy=\{sc.drawn_now()} most=\{sc.most()}")
+  cffu_check(t.scroll_faults().is_empty(), "foot-room stall scroll_faults: " + t.scroll_faults().join("; "))
+  t.dispose()
+}
+
+test "come_first_frame_ui: same-batch release_foot_room and append deduplicates rebase shift across 200ms and 400ms stalls" {
+  for stall in [200.0, 400.0] {
+    let keys = signals::signal(lcaf_keys(25))
+    let sc = view::Scroll::list()
+    let place : view::ListPlace[Int] = view::ListPlace::new()
+    let t = lcaf_open_scene_b(keys, sc, place, 520.0)
+    t.host_clock(true)
+    view::transition(fn() { keys.set(lcaf_without_range(keys.get(), 22, 24)) })
+    lcaf_frames(t, 20)
+    place.release_foot_room()
+    let appended = keys.get().copy()
+    appended.push(100)
+    sizes_steady.found.clear()
+    view::transition(fn() { keys.set(appended) })
+    t.advance(stall)
+    lcaf_frames(t, 14)
+    cffu_check((sc.most() - 440.0).abs() < 0.5, "same-batch foot-room stall=\{stall} at +224ms expected most=440, got \{sc.most()}")
+    cffu_check(t.scroll_faults().is_empty(), "same-batch foot-room stall=\{stall} scroll_faults")
+    t.dispose()
+  }
+}
+
+test "come_first_frame_ui: overlapping stalls on two batches tied to one foot-room release are not double-counted" {
+  let show = signals::signal(false)
+  let keys = signals::signal(lcaf_keys(25))
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      c.width(64.0).height(90.0) |> ignore
+      c.show(fn() { show.get() }, fn(b : view::View) { b.height(50.0) |> ignore })
+    }) |> ignore
+    root.box(fn(p : view::View) {
+      p.width(320.0).height(480.0) |> ignore
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, _ : Int) {
+          slot.box(fn(b : view::View) { b.height(40.0) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        keeps_foot_room=true,
+        place=place,
+      ) |> ignore
+    }) |> ignore
+  }, w=320.0, h=570.0)
+  lcaf_frames(t, 4)
+  sc.put(520.0)
+  lcaf_frames(t, 4)
+  t.host_clock(true)
+  view::transition(fn() { keys.set(lcaf_without_range(keys.get(), 22, 24)) })
+  lcaf_frames(t, 20)
+  place.release_foot_room()
+  view::transition(fn() { show.set(true) })
+  t.advance(40.0)
+  let more = keys.get().copy()
+  more.push(101)
+  view_event(fn() { view::transition(fn() { keys.set(more) }) })
+  t.advance(260.0)
+  lcaf_frames(t, 20)
+  let hi = sc.most()
+  cffu_check((hi - 440.0).abs() < 0.01, "220ms foot-room release must finish within 320ms after overlapping stalls, got \{hi}")
+  t.dispose()
+}
+
+test "come_first_frame_ui: sequential disjoint stalls during one foot-room release both anchor without overlap" {
+  let show = signals::signal(false)
+  let keys = signals::signal(lcaf_keys(25))
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      c.width(64.0).height(90.0) |> ignore
+      c.show(fn() { show.get() }, fn(b : view::View) { b.height(50.0) |> ignore })
+    }) |> ignore
+    root.box(fn(p : view::View) {
+      p.width(320.0).height(480.0) |> ignore
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, _ : Int) {
+          slot.box(fn(b : view::View) { b.height(40.0) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        keeps_foot_room=true,
+        place=place,
+      ) |> ignore
+    }) |> ignore
+  }, w=320.0, h=570.0)
+  lcaf_frames(t, 4)
+  sc.put(520.0)
+  lcaf_frames(t, 4)
+  t.host_clock(true)
+  view::transition(fn() { keys.set(lcaf_without_range(keys.get(), 22, 24)) })
+  lcaf_frames(t, 20)
+  place.release_foot_room()
+  view::transition(fn() { show.set(true) })
+  // First 120ms stall -> Frame 1 draws, retiring batch 1 (shift +104ms).
+  t.advance(120.0)
+  t.frame(ms=0.0)
+  let mid1 = sc.most()
+  cffu_check(mid1 > 490.0 && mid1 < 520.0, "after first 120ms stall, release should still be near start: \{mid1}")
+  t.frame(ms=16.0)
+  // Second disjoint 120ms stall on mid-release append -> Frame 2 draws (additional shift +104ms).
+  let more = keys.get().copy()
+  more.push(101)
+  view_event(fn() { view::transition(fn() { keys.set(more) }) })
+  t.advance(120.0)
+  t.frame(ms=0.0)
+  let mid2 = sc.most()
+  cffu_check(mid2 > 455.0 && mid2 < 515.0, "after second disjoint 120ms stall, release should not have snapped to 440: \{mid2}")
+  lcaf_frames(t, 16)
+  cffu_check((sc.most() - 440.0).abs() < 0.01, "sequential stalls must still settle cleanly to 440: \{sc.most()}")
+  t.dispose()
+}
+
+fn cffu_old_composer_stall(stall_ms : Double) -> Unit {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5])
+  let comp_h = signals::signal(120.0)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(420.0) |> ignore
+      col.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, k : Int) {
+          slot.box(fn(r : view::View) {
+            r.width(320.0).height(if k == 6 { 96.0 } else { 60.0 }).ground(0x2A2D32FFL) |> ignore
+            r.words("Row \{k}") |> ignore
+          })
+          |> ignore
+        },
+        est=60.0,
+        flips=false,
+        follows=fn() { true },
+        comes=fn(k) { k == 6 },
+        foot=fn(f : view::View) {
+          old(f, natural=true, over=true, fn(c) {
+            let h = comp_h.get()
+            c.box(w=Size::Px(340.0), h=Size::Px(h), bg=0x1F2124FFL, fn() { () }) |> ignore
+          })
+          |> ignore
+        },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=360.0, h=420.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  let base_most = sc.most()
+  view::transition(fn() {
+    comp_h.set(44.0)
+    keys.set([0, 1, 2, 3, 4, 5, 6])
+  })
+  if stall_ms > 0.0 {
+    t.advance(stall_ms)
+  }
+  for _ in 0..<80 {
+    t.frame(ms=16.0)
+  }
+  // Net content change: +96 (row 6) - 76 (composer 120 -> 44) = +20 pt above base_most.
+  let expected_most = base_most + 20.0
+  cffu_check((sc.most() - expected_most).abs() < 0.5, "old_composer_stall(\{stall_ms}): expected most=\{expected_most}, got \{sc.most()}")
+  cffu_check((sc.drawn_now() - expected_most).abs() < 0.5, "old_composer_stall(\{stall_ms}): expected drawn=\{expected_most}, got \{sc.drawn_now()}")
+  cffu_check(t.scroll_faults().is_empty(), "old_composer_stall(\{stall_ms}) scroll_faults")
+  t.dispose()
+}
+
+test "come_first_frame_ui: foot-anchored flips=false list with ui::old composer leaves zero bottom gap across stalls" {
+  for stall in [0.0, 20.0, 50.0, 100.0, 150.0, 200.0, 300.0] {
+    cffu_old_composer_stall(stall)
+  }
+}
+
+fn cffu_flips_foot_stall(stall_ms : Double, use_reply_show : Bool) -> Unit {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6])
+  let comp_h = signals::signal(120.0)
+  let reply_open = signals::signal(true)
+  let comp_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(420.0) |> ignore
+      col.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, k : Int) {
+          slot.box(fn(r : view::View) {
+            r.width(320.0).height(if k == 7 { 88.0 } else { 56.0 }).ground(0x2A2D32FFL) |> ignore
+            r.says(view::said(view::Role::Button, label="fl\{k}")) |> ignore
+          })
+          |> ignore
+        },
+        est=56.0,
+        flips=true,
+        follows=fn() { true },
+        comes=fn(k) { k == 7 },
+        foot=fn(f : view::View) {
+          if use_reply_show {
+            f.show(fn() { reply_open.get() }, fn(card : view::View) {
+              card.width(340.0).height(76.0).ground(0x252830FFL) |> ignore
+            })
+            f.box(fn(c : view::View) { c.width(340.0).height(44.0).ground(0x1F2124FFL) |> ignore }) |> ignore
+          } else {
+            let c = f.box(fn(b : view::View) {
+              b.width(340.0).height(fn() { Some(comp_h.get()) }).ground(0x1F2124FFL) |> ignore
+            })
+            comp_ref.v = Some(c)
+          }
+        },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=360.0, h=420.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  view::transition(fn() {
+    if use_reply_show {
+      reply_open.set(false)
+    } else {
+      match comp_ref.v {
+        Some(c) => c.resizes(foot=true) |> ignore
+        Option::None => ()
+      }
+      comp_h.set(44.0)
+    }
+    keys.set([0, 1, 2, 3, 4, 5, 6, 7])
+  })
+  if stall_ms > 0.0 {
+    t.advance(stall_ms)
+  }
+  let mut min_y = 9999.0
+  for _ in 0..<60 {
+    t.frame(ms=16.0)
+    if t.query(view::Role::Button, label="fl6") is Some(n) {
+      if n.rect.1 < min_y {
+        min_y = n.rect.1
+      }
+    }
+  }
+  let rest_y = match t.query(view::Role::Button, label="fl6") {
+    Some(n) => n.rect.1
+    Option::None => -1.0
+  }
+  cffu_check(rest_y >= 0.0, "flips_foot_stall(\{stall_ms}, reply=\{use_reply_show}): missing fl6")
+  let overshoot = rest_y - min_y
+  cffu_check(overshoot <= 12.0, "flips_foot_stall(\{stall_ms}, reply=\{use_reply_show}): peak overshoot \{overshoot}pt > 12pt (min_y=\{min_y}, rest_y=\{rest_y})")
+  t.dispose()
+}
+
+test "come_first_frame_ui: flips=true list with shrinking foot avoids overshoot across 20..450ms stalls" {
+  for stall in [20.0, 50.0, 100.0, 200.0, 300.0, 450.0] {
+    cffu_flips_foot_stall(stall, false)
+    cffu_flips_foot_stall(stall, true)
+  }
+}
+
+test "come_first_frame_ui: flips=true flies_in bubble with shrinking foot stays recognized past 100ms stall" {
+  let flight = view::Flight::{ way: fn(_) {
+    (360.0, fn(ms) {
+      if ms <= 0.0 { 0.0 } else if ms >= 360.0 { 1.0 } else { let x = ms / 360.0; 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x) }
+    })
+  } }
+  let run_case = fn(stall : Double) -> (Double, Double, Double) {
+    let keys = signals::signal([0, 1, 2, 3, 4, 5, 6])
+    let reply_open = signals::signal(true)
+    let sc = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(360.0).height(420.0) |> ignore
+        col.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(r : view::View) {
+              r.width(240.0).height(52.0).ground(0x2A2D32FFL) |> ignore
+              r.says(view::said(view::Role::Button, label="ff\{k}")) |> ignore
+              if k == 7 {
+                r.flies_in(flight, fn(to) { Some((to.0, to.1 + 100.0, to.2, to.3)) }, lead=true, container=true) |> ignore
+              }
+            })
+            |> ignore
+          },
+          est=52.0,
+          flips=true,
+          follows=fn() { true },
+          comes=fn(k) { k == 7 },
+          foot=fn(f : view::View) {
+            f.show(fn() { reply_open.get() }, fn(card : view::View) {
+              card.width(340.0).height(64.0).ground(0x252830FFL) |> ignore
+            })
+            f.box(fn(c : view::View) { c.width(340.0).height(44.0).ground(0x1F2124FFL) |> ignore }) |> ignore
+          },
+        )
+        |> ignore
+      })
+      |> ignore
+    }, w=360.0, h=420.0)
+    t.host_clock(true)
+    t.run_for(200.0)
+    view::transition(fn() {
+      reply_open.set(false)
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7])
+    })
+    if stall > 0.0 {
+      t.advance(stall)
+    }
+    let mut min_y = 9999.0
+    let mut y_f5 = -1.0
+    let mut y_f10 = -1.0
+    for step in 0..<50 {
+      t.frame(ms=if step == 0 && stall > 0.0 { 0.0 } else { 16.0 })
+      if t.query(view::Role::Button, label="ff6") is Some(n) {
+        if n.rect.1 < min_y {
+          min_y = n.rect.1
+        }
+        if step == 5 { y_f5 = n.rect.1 }
+        if step == 10 { y_f10 = n.rect.1 }
+      }
+    }
+    let rest_y = match t.query(view::Role::Button, label="ff6") {
+      Some(n) => n.rect.1
+      Option::None => -1.0
+    }
+    cffu_check(rest_y >= 0.0, "flips_flight(\{stall}): missing ff6")
+    t.dispose()
+    (rest_y - min_y, y_f5, y_f10)
+  }
+  let (ov0, f5_0, f10_0) = run_case(0.0)
+  for stall in [100.0, 200.0] {
+    let (ov, f5, f10) = run_case(stall)
+    cffu_check((ov - ov0).abs() <= 1.5, "flips_flight(\{stall}): overshoot \{ov} vs base \{ov0}")
+    cffu_check((f5 - f5_0).abs() <= 2.0 && (f10 - f10_0).abs() <= 2.0, "flips_flight(\{stall}): frame positions (\{f5}, \{f10}) vs base (\{f5_0}, \{f10_0})")
+  }
+}
+
+test "come_first_frame_ui: plain-column pick(leave=200) rebases fade-out and fade-in without Frame 1 clipping" {
+  for stall in [0.0, 50.0, 100.0, 200.0, 300.0] {
+    let stage = signals::signal(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(280.0).height(300.0) |> ignore
+        col.pick(
+          fn() { stage.get() },
+          fn(x : view::View, s : Int) {
+            x.box(fn(b : view::View) {
+              b.width(240.0).height(if s == 0 { 24.0 } else { 100.0 }).ground(0x283040FFL) |> ignore
+              b.words(if s == 0 { "ShortOld" } else { "TallNew" }) |> ignore
+            })
+            |> ignore
+          },
+          leave=200.0,
+        )
+        col.box(fn(below : view::View) { below.width(240.0).height(40.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    }, w=280.0, h=300.0)
+    t.host_clock(true)
+    t.run_for(200.0)
+    view::transition(fn() { stage.set(1) })
+    if stall > 0.0 {
+      t.advance(stall)
+    }
+    t.frame(ms=if stall > 0.0 { 0.0 } else { 16.0 })
+    // On Frame 1, new content must still be waiting (alpha == 0) while old content fades and box opens.
+    let a1_new = cffu_words_alpha(t, "TallNew")
+    let a1_old = cffu_words_alpha(t, "ShortOld")
+    cffu_check(a1_new < 0.05, "plain pick stall=\{stall}: Frame 1 TallNew must not be visible early, got \{a1_new}")
+    cffu_check(a1_old > 0.5, "plain pick stall=\{stall}: Frame 1 ShortOld must still be fading out, got \{a1_old}")
+    for _ in 0..<45 {
+      t.frame(ms=16.0)
+    }
+    let a_final = cffu_words_alpha(t, "TallNew")
+    cffu_check(a_final > 0.99, "plain pick stall=\{stall}: final TallNew alpha=\{a_final}")
+    cffu_check(t.drawn_of("ShortOld") is Option::None, "plain pick stall=\{stall}: ShortOld must unmount")
+    t.dispose()
+  }
+}
+
+test "come_first_frame_ui: resizes(foot=true) with ui::old and flies_in shifts feet_resized and feet_lead under stall" {
+  let flight = view::Flight::{ way: fn(_) {
+    (420.0, fn(ms) {
+      if ms <= 0.0 { 0.0 } else if ms >= 420.0 { 1.0 } else { let x = ms / 420.0; 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x) }
+    })
+  } }
+  let keys = signals::signal([0, 1, 2, 3, 4, 5])
+  let comp_h = signals::signal(110.0)
+  let comp_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(420.0) |> ignore
+      col.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : view::View, k : Int) {
+          slot.box(fn(r : view::View) {
+            r.width(240.0).height(56.0).ground(0x2A2D32FFL) |> ignore
+            r.words("Msg \{k}") |> ignore
+            if k == 6 {
+              r.flies_in(flight, fn(to) { Some((to.0, to.1 + 120.0, to.2, to.3)) }, lead=true, container=true) |> ignore
+            }
+          })
+          |> ignore
+        },
+        est=56.0,
+        flips=false,
+        follows=fn() { true },
+        comes=fn(k) { k == 6 },
+        foot=fn(f : view::View) {
+          let wrap = f.box(fn(w : view::View) {
+            old(w, natural=true, over=true, fn(c) {
+              let h = comp_h.get()
+              c.box(w=Size::Px(340.0), h=Size::Px(h), bg=0x1F2124FFL, fn() { () }) |> ignore
+            })
+            |> ignore
+          })
+          comp_ref.v = Some(wrap)
+        },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, w=360.0, h=420.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  view::transition(fn() {
+    match comp_ref.v {
+      Some(c) => c.resizes(foot=true) |> ignore
+      Option::None => ()
+    }
+    comp_h.set(44.0)
+    keys.set([0, 1, 2, 3, 4, 5, 6])
+  })
+  t.advance(100.0)
+  t.frame(ms=0.0)
+  // After Frame 1 rebase + old build refresh, composer must carry the flight's 420ms duration (still resizing at +240ms).
+  for _ in 0..<15 {
+    t.frame(ms=16.0)
+  }
+  let mid_h = match comp_ref.v {
+    Some(c) => c.rect().3
+    Option::None => -1.0
+  }
+  cffu_check(mid_h > 44.5 && mid_h < 109.5, "feet_resized+feet_lead: foot composer must still ride 420ms flight at +240ms, got h=\{mid_h}")
+  for _ in 0..<30 {
+    t.frame(ms=16.0)
+  }
+  let end_h = match comp_ref.v {
+    Some(c) => c.rect().3
+    Option::None => -1.0
+  }
+  cffu_check((end_h - 44.0).abs() < 0.5, "feet_resized+feet_lead: foot composer must settle at 44pt, got \{end_h}")
+  t.dispose()
+}
+
+fn cffu_plain_pick_consecutive(gap_ms : Double, stall_ms : Double, step_ms : Double, pre_bring : Bool, leave_ms : Double) -> Unit {
+  let stage = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(280.0).height(300.0) |> ignore
+      col.pick(
+        fn() { stage.get() },
+        fn(x : view::View, s : Int) {
+          let (h, label) = match s {
+            0 => (24.0, "PickA")
+            1 => (100.0, "PickB")
+            _ => (140.0, "PickC")
+          }
+          x.box(fn(b : view::View) {
+            b.width(240.0).height(h).ground(0x283040FFL) |> ignore
+            b.words(label) |> ignore
+          })
+          |> ignore
+        },
+        leave=leave_ms,
+      )
+      col.box(fn(below : view::View) { below.width(240.0).height(40.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=280.0, h=300.0)
+  t.host_clock(true)
+  t.run_for(200.0)
+  view::transition(fn() { stage.set(1) })
+  t.advance(gap_ms)
+  if pre_bring {
+    if view_tree() is Some(tree) {
+      tree.bring_to(t.time())
+    }
+  }
+  view::transition(fn() { stage.set(2) })
+  if stall_ms > 1.0 {
+    t.advance(stall_ms - 1.0)
+  }
+  let mut dead_frames = 0
+  let mut dim_frames = 0
+  let total_steps = ((leave_ms * 2.5 + 160.0) / step_ms).to_int()
+  for step in 0..<total_steps {
+    t.frame(ms=if step == 0 { if stall_ms > 1.0 { 1.0 } else { stall_ms } } else { step_ms })
+    let a_a = cffu_words_alpha(t, "PickA")
+    let a_b = cffu_words_alpha(t, "PickB")
+    let a_c = cffu_words_alpha(t, "PickC")
+    cffu_check(a_b <= 0.01, "plain pick consecutive gap=\{gap_ms} stall=\{stall_ms} step=\{step}: unseen PickB became visible a=\{a_b}")
+    let best = if a_a > a_c { a_a } else { a_c }
+    if best <= 0.0 {
+      dead_frames = dead_frames + 1
+    }
+    if best <= 0.01 {
+      dim_frames = dim_frames + 1
+    }
+    if step == 0 {
+      if stall_ms > 500.0 && leave_ms <= 200.0 {
+        cffu_check(a_c > 0.99 && a_a <= 0.0, "plain pick expired stall=\{stall_ms} gap=\{gap_ms} pre=\{pre_bring}: expected PickC settled on Frame 1, got aA=\{a_a} aC=\{a_c}")
+      } else if stall_ms <= 500.0 {
+        cffu_check(a_a > 0.2, "plain pick stall=\{stall_ms} gap=\{gap_ms} pre=\{pre_bring}: expected PickA still visible on Frame 1, got aA=\{a_a} aC=\{a_c}")
+      }
+    }
+  }
+  // Natural sequential handoff has 0 completely blank (alpha <= 0) frames and at most the final 10%
+  // quadratic ease-out tail (`(1 - x)^2 <= 0.01` over `0.1 * leave_ms = 20ms`).
+  let max_dim = (0.1 * leave_ms / step_ms).ceil().to_int() + 1
+  cffu_check(dead_frames == 0, "plain pick consecutive gap=\{gap_ms} stall=\{stall_ms} step=\{step_ms} pre=\{pre_bring}: \{dead_frames} completely blank frames")
+  cffu_check(dim_frames <= max_dim, "plain pick consecutive gap=\{gap_ms} stall=\{stall_ms} step=\{step_ms} pre=\{pre_bring}: \{dim_frames} dim frames > \{max_dim}")
+  cffu_check(cffu_words_alpha(t, "PickC") > 0.99, "plain pick consecutive gap=\{gap_ms} stall=\{stall_ms}: final PickC alpha")
+  cffu_check(t.drawn_of("PickA") is Option::None, "plain pick consecutive gap=\{gap_ms} stall=\{stall_ms}: PickA must unmount")
+  t.dispose()
+}
+
+test "come_first_frame_ui: plain-column consecutive pick(leave=200) A->B(unseen)->C leaves zero blank frames across stalls and expiry" {
+  // 60 Hz & 120 Hz at 80ms gap, 10ms gap, exact 500ms boundary, 501ms expiry, and pre-frame bring_to rollback.
+  cffu_plain_pick_consecutive(80.0, 300.0, 16.6667, false, 200.0)
+  cffu_plain_pick_consecutive(80.0, 300.0, 8.3333, false, 200.0)
+  cffu_plain_pick_consecutive(10.0, 300.0, 16.6667, false, 200.0)
+  cffu_plain_pick_consecutive(80.0, 500.0, 16.6667, false, 200.0)
+  cffu_plain_pick_consecutive(80.0, 501.0, 16.6667, false, 200.0)
+  cffu_plain_pick_consecutive(80.0, 300.0, 16.6667, true, 200.0)
+  cffu_plain_pick_consecutive(80.0, 501.0, 16.6667, true, 200.0)
+  // Longer leave (400ms) with pre-frame bring_to(+80ms) then >500ms expiry must roll back the +64ms pre-shift to Base timing.
+  let run_long = fn(pre_bring : Bool) -> Double {
+    let stage = signals::signal(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(280.0).height(300.0) |> ignore
+        col.pick(
+          fn() { stage.get() },
+          fn(x : view::View, s : Int) {
+            let (h, label) = match s {
+              0 => (24.0, "LongA")
+              1 => (100.0, "LongB")
+              _ => (140.0, "LongC")
+            }
+            x.box(fn(b : view::View) {
+              b.width(240.0).height(h).ground(0x283040FFL) |> ignore
+              b.words(label) |> ignore
+            })
+            |> ignore
+          },
+          leave=400.0,
+        )
+        col.box(fn(below : view::View) { below.width(240.0).height(40.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    }, w=280.0, h=300.0)
+    t.host_clock(true)
+    t.run_for(200.0)
+    view::transition(fn() { stage.set(1) })
+    t.advance(80.0)
+    if pre_bring {
+      if view_tree() is Some(tree) {
+        tree.bring_to(t.time())
+      }
+    }
+    view::transition(fn() { stage.set(2) })
+    t.advance(501.0)
+    t.frame(ms=0.0)
+    let a = cffu_words_alpha(t, "LongC")
+    t.dispose()
+    a
+  }
+  let a_no_bring = run_long(false)
+  let a_with_bring = run_long(true)
+  cffu_check((a_with_bring - a_no_bring).abs() < 0.01, "pre-frame bring_to(+80ms) must roll back on +501ms expiry: \{a_with_bring} vs \{a_no_bring}")
+}
+
+test "come_first_frame_ui: flips=true list with shrinking foot and >=16 staggered side batches keeps Frame 1 drawn y invariant" {
+  let flight = view::Flight::{ way: fn(_) {
+    (360.0, fn(ms) {
+      if ms <= 0.0 { 0.0 } else if ms >= 360.0 { 1.0 } else { let x = ms / 360.0; 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x) }
+    })
+  } }
+  let run_case = fn(extra_batches : Int) -> (Double, Double) {
+    let keys = signals::signal([0, 1, 2, 3, 4, 5, 6])
+    let reply_open = signals::signal(true)
+    let sides : Array[signals::Signal[Bool]] = []
+    for _ in 0..<16 {
+      sides.push(signals::signal(false))
+    }
+    let sc = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(row : view::View) {
+        row.row(true).width(600.0).height(420.0) |> ignore
+        row.box(fn(col : view::View) {
+          col.width(360.0).height(420.0) |> ignore
+          col.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(slot : view::View, k : Int) {
+              slot.box(fn(r : view::View) {
+                r.width(240.0).height(52.0).ground(0x2A2D32FFL) |> ignore
+                r.says(view::said(view::Role::Button, label="ff\{k}")) |> ignore
+                if k == 7 {
+                  r.flies_in(flight, fn(to) { Some((to.0, to.1 + 100.0, to.2, to.3)) }, lead=true, container=true) |> ignore
+                }
+              })
+              |> ignore
+            },
+            est=52.0,
+            flips=true,
+            follows=fn() { true },
+            comes=fn(k) { k == 7 },
+            foot=fn(f : view::View) {
+              f.show(fn() { reply_open.get() }, fn(card : view::View) {
+                card.width(340.0).height(64.0).ground(0x252830FFL) |> ignore
+              })
+              f.box(fn(c : view::View) { c.width(340.0).height(44.0).ground(0x1F2124FFL) |> ignore }) |> ignore
+            },
+          )
+          |> ignore
+        })
+        |> ignore
+        row.box(fn(panel : view::View) {
+          panel.width(240.0).height(420.0) |> ignore
+          for i in 0..<16 {
+            let s = sides[i]
+            panel.box(fn(scol : view::View) {
+              scol.width(220.0) |> ignore
+              scol.show(fn() { s.get() }, fn(v : view::View) { v.width(220.0).height(16.0) |> ignore })
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=600.0, h=420.0)
+    t.host_clock(true)
+    t.run_for(200.0)
+    let t0 = t.time()
+    view::transition(fn() {
+      reply_open.set(false)
+      keys.set([0, 1, 2, 3, 4, 5, 6, 7])
+    })
+    // Trigger all 16 side columns across `extra_batches` staggered timestamps before Frame 1.
+    for b in 0..<extra_batches {
+      t.advance(1.0)
+      view::transition(fn() {
+        for i in 0..<16 {
+          if i % extra_batches == b {
+            sides[i].set(true)
+          }
+        }
+      })
+    }
+    let rem = 300.0 - (t.time() - t0)
+    if rem > 0.0 {
+      t.advance(rem)
+    }
+    t.frame(ms=0.0)
+    let y_f1 = match t.query(view::Role::Button, label="ff6") {
+      Some(n) => n.rect.1
+      Option::None => -1.0
+    }
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    let y_80 = match t.query(view::Role::Button, label="ff6") {
+      Some(n) => n.rect.1
+      Option::None => -1.0
+    }
+    t.dispose()
+    (y_f1, y_80)
+  }
+  let (y1_ref, y80_ref) = run_case(1)
+  cffu_check(y1_ref >= 0.0 && y80_ref >= 0.0, "flips staggered ref missing ff6")
+  for extra in [8, 12, 16] {
+    let (y1, y80) = run_case(extra)
+    cffu_check((y1 - y1_ref).abs() < 0.5, "flips staggered extra=\{extra}: Frame 1 y=\{y1} diverged from n=1 y=\{y1_ref}")
+    cffu_check((y80 - y80_ref).abs() < 0.5, "flips staggered extra=\{extra}: +80ms y=\{y80} diverged from n=1 y=\{y80_ref}")
+  }
+}

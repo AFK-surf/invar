@@ -2239,11 +2239,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // the least of a Move's time from `at`, as a change that moves nothing goes (below): one come at the tail of a way
   // nearly over (e.g. a fresh timestamp as new text lands) not drawn whole within a frame or two of none of it)
   let flip_way_gone_said = fn(t_ev : Double, w : flex::FlipWay) {
-    let k0 = w.left(t_ev).0
+    let t_start = self.tree.come_moment_of(t_ev)
+    let k0 = w.left(t_start).0
     let least = flex::move_least_ms
-    flip_gone_said(t_ev, dmax(w.ends(), t_ev + least), fn(t) {
+    flip_gone_said(t_ev, dmax(w.ends(), t_start + least), fn(t) {
       let on_way = if k0 <= 1.0e-6 { 1.0 } else { 1.0 - w.left(t).0 / k0 }
-      let u = dmax(0.0, dmin(1.0, (t - t_ev) / least))
+      let u = dmax(0.0, dmin(1.0, (t - t_start) / least))
       let least_way = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
       dmax(0.0, dmin(1.0, dmin(on_way, least_way)))
     })
@@ -2312,20 +2313,27 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let foot_hold_whole = signals::ref_new(0.0)
   let foot_hold_active : signals::Signal[Bool] = signals::signal_by(false, same=view_eq_same)
   let foot_rel_from = signals::ref_new(0.0)
+  let foot_rel_orig_t0 = signals::ref_new(-1.0)
   let foot_rel_t0 = signals::ref_new(-1.0)
   let foot_rel_active : signals::Signal[Bool] = signals::signal_by(false, same=view_eq_same)
   let foot_rel_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let foot_rel_gen = signals::ref_new(0)
+  let foot_rel_stalls : Array[(Double, Double)] = []
+  let tie_foot_rel_rebase : signals::Ref[(Double) -> Unit] = signals::ref_new(fn(_) { })
   let foot_pointer_was = signals::ref_new(false)
   let foot_hold_snap : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
   let pre_close_snap : signals::Ref[(Column[Int], Array[Int], Bool, Bool, Bool) -> Unit] = signals::ref_new(fn(_, _, _, _, _) { })
   let post_close_foot : signals::Ref[(Column[Int], Array[Int], Array[Int]) -> Unit] = signals::ref_new(fn(_, _, _) { })
   let foot_rel_ms : Double = 220.0
   let cancel_foot_release = fn() {
+    foot_rel_gen.v = foot_rel_gen.v + 1
+    foot_rel_stalls.clear()
     (foot_rel_off.v)()
     foot_rel_off.v = fn() { }
     if foot_rel_active.untracked() {
       foot_rel_active.set(false)
     }
+    foot_rel_orig_t0.v = -1.0
     foot_rel_t0.v = -1.0
     foot_rel_from.v = 0.0
   }
@@ -4200,7 +4208,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                         guard pin_gen.v == my_gen else { return }
                         pin_ends.v = true
                         laid_again()
-                      })
+                      }, rebase_with=cause)
                     })
                   })
                 }
@@ -4307,7 +4315,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             guard pin_gen.v == my_gen else { return }
             pin_ends.v = true
             laid_again()
-          })
+          }, rebase_with=cause)
         })
       })
     }
@@ -4332,7 +4340,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if floor_n.v == mine {
             floor.v = Option::None
           }
-        })
+        }, rebase_with=cause)
       })
     })
   }
@@ -5933,6 +5941,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             foot_hold_active.set(true)
           }
         }
+      }
+      if foot_rel_active.untracked() {
+        (tie_foot_rel_rebase.v)(self.tree.change_now())
       }
     }
   }
@@ -9274,6 +9285,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let laid_again_cap_1 = laid_again; let one_move_builds_cap = one_move_builds; let one_move_free_cap = one_move_free; let self_cap_1 = self; let wait_old_move = fn(arg0_1 : Bool) -> Unit { view_scrolls_window_ids_wait_old_move(laid_again_cap_1, one_move_builds_cap, one_move_free_cap, self_cap_1, arg0_1) }
           self.tree.old_built_waits.push(wait_old_move)
         } else {
+          let cause = self.tree.come_moment_of(cause)
           one_move_key.v = Option::None
           came_row.clear()
           let all = places(laid.untracked())
@@ -9323,7 +9335,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 match st.come_group() {
                   // (in the one way it was said in, set already: that way's plan made again from there, below)
                   // (in the one way it was said in, set already: that way's plan made again from there, below)
-                  Some(g) if g.set && g.members.length() > 1 => {
+                  Some(g) if g.set && g.live_count > 1 => {
                     let mut seen_g = false
                     for let mut gi = 0; gi < groups.length(); gi = gi + 1 {
                       if physical_equal(groups[gi], g) {
@@ -9342,7 +9354,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   // (alone: its own way from there)
                   _ => {
                     (m.interact.motion.come_off)()
-                    st.come_mut().come_group = None
+                    if st.come_group() is Some(_) {
+                      flex::come_group_detach(st)
+                    }
                     // (on a way its page said: that way's length still, from where it now sets out; else a Move's)
                     st.come_mut().come_ends = match st.come_spec() {
                       Some((ms, _)) if ms > 0.0 => st.come_at() + ms
@@ -9353,8 +9367,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     if st.come_ends() <= cause + 0.001 {
                       come_done(tree, row, m)
                     } else {
-                      m.motion_mut().come_off = row.at_moment(st.come_ends(), fn() { come_done(tree, row, m) })
-                      tree.hand_at_end(st.come_ends())
+                      come_schedule_end(tree, row, m, st.come_ends())
                     }
                   }
                 }
@@ -9405,6 +9418,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 }
                 for g in groups {
                   flex::come_group_set(g)
+                  if g.set {
+                    tree.has_come_group = true
+                  }
                   // invalidate comes_end_flow cache after come_group_set
                   tree.comes_invalidate()
                   for w in ways {
@@ -9415,9 +9431,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     }
                     let st = m.flex.style
                     if st.come_to() >= 1.0 {
-                      (m.interact.motion.come_off)()
-                      m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(tree, w, m) })
-                      tree.hand_at_end(st.come_ends())
+                      come_schedule_end(tree, w, m, st.come_ends())
                     } else if m.left_at() >= 0.0 {
                       m.set_span(dmax(st.come_ends() - m.left_at(), 0.0))
                     }
@@ -10166,18 +10180,93 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     foot_hold_whole.v = 0.0
     foot_rel_from.v = held_now
     let t0 = self.tree.logic_said()
+    foot_rel_orig_t0.v = t0
     foot_rel_t0.v = t0
+    foot_rel_gen.v = foot_rel_gen.v + 1
+    foot_rel_stalls.clear()
+    let my_gen = foot_rel_gen.v
     if !foot_hold_active.untracked() {
       foot_hold_active.set(true)
     }
     foot_rel_active.set(true)
     (foot_rel_off.v)()
     foot_rel_off.v = self.at_moment(t0 + foot_rel_ms, fn() {
+      guard foot_rel_gen.v == my_gen else { return }
       clear_foot_hold()
       if foot_room.untracked() != 0.0 {
         foot_room.set(0.0)
       }
       laid_again()
+    })
+    (tie_foot_rel_rebase.v)(t0)
+  }
+  tie_foot_rel_rebase.v = fn(batch_at : Double) {
+    guard foot_rel_active.untracked() else { return }
+    for iv in foot_rel_stalls {
+      if iv.0 == batch_at {
+        return
+      }
+    }
+    let idx = foot_rel_stalls.length()
+    foot_rel_stalls.push((batch_at, batch_at))
+    let my_gen = foot_rel_gen.v
+    self.tree.on_batch_rebase(batch_at, fn() { foot_rel_gen.v == my_gen && foot_rel_active.untracked() }, fn(delta) {
+      guard foot_rel_gen.v == my_gen && foot_rel_active.untracked() && idx < foot_rel_stalls.length() else { return }
+      let (o, c) = foot_rel_stalls[idx]
+      let next_c = c + delta
+      foot_rel_stalls[idx] = (o, if next_c <= o + 1.0e-9 { o } else { next_c })
+      // Deduplicate overlapping stall intervals across multiple batches tied to this single release,
+      // while still accumulating disjoint sequential stalls and cleanly undoing expired rollbacks.
+      let active : Array[(Double, Double)] = []
+      for iv in foot_rel_stalls {
+        if iv.1 > iv.0 + 1.0e-9 {
+          active.push(iv)
+        }
+      }
+      if active.length() > 1 {
+        for i in 1..<active.length() {
+          let key = active[i]
+          let mut j = i - 1
+          while j >= 0 && active[j].0 > key.0 {
+            active[j + 1] = active[j]
+            j = j - 1
+          }
+          active[j + 1] = key
+        }
+      }
+      let mut total = 0.0
+      if !active.is_empty() {
+        let mut cur_l = active[0].0
+        let mut cur_r = active[0].1
+        if active.length() > 1 {
+          for i in 1..<active.length() {
+            let (a, b) = active[i]
+            if a <= cur_r {
+              cur_r = dmax(cur_r, b)
+            } else {
+              total = total + (cur_r - cur_l)
+              cur_l = a
+              cur_r = b
+            }
+          }
+        }
+        total = total + (cur_r - cur_l)
+      }
+      let new_t0 = foot_rel_orig_t0.v + total
+      if (new_t0 - foot_rel_t0.v).abs() > 1.0e-9 {
+        foot_rel_t0.v = new_t0
+        (foot_rel_off.v)()
+        let end_at = foot_rel_t0.v + foot_rel_ms
+        foot_rel_off.v = self.at_moment(end_at, fn() {
+          guard foot_rel_gen.v == my_gen else { return }
+          clear_foot_hold()
+          if foot_room.untracked() != 0.0 {
+            foot_room.set(0.0)
+          }
+          laid_again()
+        })
+        self.tree.marked()
+      }
     })
   }
   placed.release_foot_room = start_foot_release
@@ -10461,9 +10550,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     (ways_off.v)()
     ways_off.v = fn() { }
-    let end = ways_end(Double::from_bits(0x7ff0000000000000L))
+    let mut end = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+    let mut end_batch = -1.0
+    for w in ways {
+      if w.0.live() is Some(n) {
+        let we = way_ends(n)
+        if we > end {
+          end = we
+          end_batch = self.tree.come_origin_of(w.0.at, n.gen(), n.flex.style.come_at())
+        }
+      }
+    }
+    for sp in curtain_tail_spans {
+      if sp.2.ends > end {
+        end = sp.2.ends
+        end_batch = sp.2.at
+      }
+    }
     if end > t {
-      ways_off.v = self.at_moment(end, fn() { (ways_due.v)() })
+      ways_off.v = if end_batch >= 0.0 {
+        self.at_moment(end, fn() { (ways_due.v)() }, rebase_with=end_batch)
+      } else {
+        self.at_moment(end, fn() { (ways_due.v)() })
+      }
     }
   }
   self.owns(fn() {
@@ -11578,11 +11687,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
             // (the key a flight carries in, told already: drawn where it rests, the flight bringing it, open all the way;
             // where a later change moves it while the flight goes, it goes on that way as the rest)
+            let way_at = self.tree.come_moment_of(at)
+            let last_at = self.tree.come_moment_of(last_at_once.v)
             let carried_in = fn(k : Int) -> Bool {
               collections::ordered_map_contains_mapkey(fresh, k) &&
               (collections::ordered_map_contains_mapkey(flip_whole, k) ||
                 (match flip_said.v {
-                  Some((t, c, _)) => c == k && t >= at && t - last_at_once.v < 100.0
+                  Some((t, c, _)) => {
+                    let st = self.tree.come_moment_of(t)
+                    c == k && st >= way_at && st - last_at < 100.0
+                  }
                   Option::None => false
               }))
             }
@@ -11811,7 +11925,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // flight, the gap between them opened and closed again)
             flip_rebuild.v = fn() {
               match flip_said.v {
-                Some((t, k, w)) if t >= at && t - last_at_once.v < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) && flip_way.untracked() is Some(_) => {
+                Some((t, k, w)) => {
+                  let st = self.tree.come_moment_of(t)
+                  let way_at_r = self.tree.come_moment_of(at)
+                  let last_at_r = self.tree.come_moment_of(last_at_once.v)
+                  guard st >= way_at_r && st - last_at_r < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) && flip_way.untracked() is Some(_) else {
+                    return
+                  }
                   // (the key this flight carries drawn whole on its way alone, as where it is told with the change: one an
                   // earlier flight carried, still going on that one's way as the change came, is on this way now, whole
                   // with it no more, what of it does not fly not held unseen till this one lands)
@@ -11866,7 +11986,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                       flip_in_amts.set(a, amt)
                     }
                   }
-                  let way = flex::FlipWay::new(t, list, said=w)
+                  let way = flex::FlipWay::new(st, list, said=w)
                   // (its rest set before the way is told, as set_out's is: see there)
                   rests_at(way)
                   flip_way_said_all(at, ats_once.v, way)
@@ -11878,7 +11998,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // before they land): all of it goes on on that way, as long, from where each is drawn, so what flies and what
             // it flies among stay one motion; what comes now sets out on it as well, till a flight of its own is told)
             let carried_now = match flip_said.v {
-              Some((t, k, _)) => t >= at && t - last_at_once.v < 100.0 && collections::ordered_map_contains_mapkey(fresh, k)
+              Some((t, k, _)) => {
+                let st = self.tree.come_moment_of(t)
+                st >= way_at && st - last_at < 100.0 && collections::ordered_map_contains_mapkey(fresh, k)
+              }
               Option::None => false
             }
             match flip_way.untracked() {
@@ -11920,7 +12043,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               _ => ()
             }
             let next_whole : Option[Int] = match flip_said.v {
-              Some((t, k, _)) if t >= at && t - last_at_once.v < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) => Some(k)
+              Some((t, k, _)) => {
+                let st = self.tree.come_moment_of(t)
+                if st >= way_at && st - last_at < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) {
+                  Some(k)
+                } else {
+                  Option::None
+                }
+              }
               _ => Option::None
             }
             let was_whole = flip_whole.copy()
@@ -11954,13 +12084,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               list.push(flex::FlipItem::{ off: (across_far, 0.0, 0.0, 0.0), v: (0.0, 0.0, 0.0, 0.0) })
             }
             let said = match flip_said.v {
-              Some((t, k, w)) if t >= at && t - last_at_once.v < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) => Some((t, w))
+              Some((t, k, w)) => {
+                let st = self.tree.come_moment_of(t)
+                if st >= way_at && st - last_at < 100.0 && collections::ordered_map_contains_mapkey(fresh, k) {
+                  Some((st, w))
+                } else {
+                  None
+                }
+              }
               _ => None
             }
             // (on a flight's rise from where the flight sets out: the frame its change is drawn in, where that is later)
             let mut way = match said {
               Some((t, w)) => flex::FlipWay::new(t, list, said=w)
-              None => flex::FlipWay::new(at, list)
+              None => flex::FlipWay::new(way_at, list)
             }
             // When a new FLIP reverses the previous motion (`way.v > 0`), `come_way` turns back past
             // `k = 1.0` to `k_peak > 1.0`. Because `top_i(k) - bot_{i-1}(k)` is concave across `[1.0, k_peak]`
@@ -12102,7 +12239,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   held.push(it)
                 }
               }
-              flip_way_said_all(at, pending_ats.v, flex::FlipWay::new(at, held))
+              flip_way_said_all(at, pending_ats.v, flex::FlipWay::new(self.tree.come_moment_of(at), held))
               // (those drawn where the list shows as the change came: by where each was drawn then, the fill in the
               // change having found what shows by where all goes already)
               let (_, ly, _, lh) = self.placed_window_now()
@@ -13395,6 +13532,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     flip_inner_tell.v = fn(_) { }
     fade_off.v = fn() { }
     clear_foot_hold()
+    tie_foot_rel_rebase.v = fn(_) { }
     pre_close_snap.v = fn(_, _, _, _, _) { }
     post_close_foot.v = fn(_, _, _) { }
     placed.release_foot_room = fn(_) { }

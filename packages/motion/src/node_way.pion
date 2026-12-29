@@ -386,6 +386,26 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
 }
 
 ///|
+/// Tag an active NodeWay with its state-change batch's original moment (used when late-joining rows ride a shifted
+/// `LastMove`).
+fn NodeWay::tag_origin(self : NodeWay, origin_at : Double) -> Unit {
+  if self.way.dur > 0.0 {
+    self.way.origin_start = origin_at
+  }
+}
+
+///|
+/// Shift this NodeWay's start moment by `delta` if it still belongs to `(origin_at, expected_at)`, re-arming its end timer.
+fn NodeWay::shift_start(self : NodeWay, n : view::View, origin_at : Double, expected_at : Double, delta : Double) -> Unit {
+  guard delta != 0.0 && self.way.origin_start == origin_at && self.way.starts_at() == expected_at else { return }
+  self.stop()
+  if self.way.shift_start(origin_at, expected_at, delta) {
+    self.path_cut()
+    self.arm(n)
+  }
+}
+
+///|
 /// On a way from `from` (put there, still) to `to` as `spec` says from `at` (`n`'s cause's moment by default), its end
 /// a moment of `n`'s: set off anew from its start.
 

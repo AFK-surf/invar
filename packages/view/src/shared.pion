@@ -225,7 +225,8 @@ struct Flying {
   late : Double
   fades : Bool
   from_fn : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]]
-  start : Double
+  origin_start : Double
+  mut start : Double
   mut dur : Double
   mut along : (Double) -> Double
   mut host : Int
@@ -2422,6 +2423,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     late: late,
     fades: true,
     from_fn: Option::None,
+    origin_start: at,
     start: at,
     dur: ms,
     along: along,
@@ -2497,12 +2499,13 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   self.lifted_order()
   // (drawn as of each frame's moment while it goes; over at its end, a moment of its own)
   let stop_way = self.queued(fn() { self.drawn_at() }, fn(t) { self.flight_at(f, t) })
-  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) })
-  self.hand_at_end(at + ms)
+  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) }, rebase_with=at)
+  to_v.own_hand_at_end(-2, at + ms)
   let unkeep = to_v.owns_while(fn() { self.flight_over(f) })
   f.stop = fn() {
     stop_way()
     (f.stop_end)()
+    to_v.cancel_hand_at_end(-2)
     unkeep()
   }
   self.flight_told(to.at)
@@ -3206,6 +3209,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     late: late,
     fades: false,
     from_fn: from_fn,
+    origin_start: at,
     start: at,
     dur: ms,
     along: along,
@@ -3267,12 +3271,14 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   }
   self.lifted_order()
   let stop_way = self.queued(fn() { self.drawn_said() }, fn(t) { self.flight_at(f, t) })
-  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) })
-  self.hand_at_end(at + ms)
+  let rebase_at = if stays is Option::None { Some(at) } else { Option::None }
+  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) }, rebase_with?=rebase_at)
+  to_v.own_hand_at_end(-2, at + ms)
   let unkeep = to_v.owns_while(fn() { self.flight_over(f) })
   f.stop = fn() {
     stop_way()
     (f.stop_end)()
+    to_v.cancel_hand_at_end(-2)
     unkeep()
   }
   self.flight_told(to.at)
@@ -3313,21 +3319,22 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
     let far = self.flight_far_for(f.node.at, from, to, f.far_of)
     let (ms, along) = (fl.way)(far)
     guard ms > 0.0 && far > 0.5 else { continue }
-    leads.push((fl, f.start, f, (ms, along)))
+    leads.push((fl, f.origin_start, f, (ms, along)))
   }
   // (a pair set out with them, led by such a lead (View::shared's): on its way as said anew, landing with it)
   for l in leads {
     let (fl, start, lf, part_2) = l; let (ms, along) = part_2
     for f in self.flights.copy() {
-      guard !physical_equal(f, lf) && f.ghost is Some(_) && f.start == start && self.alive_id(f.node) else {
+      guard !physical_equal(f, lf) && f.ghost is Some(_) && f.origin_start == start && self.alive_id(f.node) else {
         continue
       }
       guard self.nodes[f.node.at].interact.motion.share_flight is Some(sf) && physical_equal(sf, fl) && ms != f.dur else { continue }
       f.along = along
       f.dur = ms
       (f.stop_end)()
-      f.stop_end = self.handle(f.node.at).at_moment(f.start + ms, fn() { self.flight_over(f) })
-      self.hand_at_end(f.start + ms)
+      let f_node_v = self.handle(f.node.at)
+      f.stop_end = f_node_v.at_moment(f.start + ms, fn() { self.flight_over(f) }, rebase_with=f.origin_start)
+      f_node_v.own_hand_at_end(-2, f.start + ms)
       self.flight_told(f.node.at)
     }
   }
@@ -3355,7 +3362,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
       Some(fl) => {
         let mut res = None
         for let mut x = 0; x < leads.length(); x = x + 1 {
-          if physical_equal(leads[x].0, fl) && leads[x].1 == f.start {
+          if physical_equal(leads[x].0, fl) && leads[x].1 == f.origin_start {
             res = Some(leads[x])
             break
           }
@@ -3379,8 +3386,9 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
         if ms != f.dur {
           f.dur = ms
           (f.stop_end)()
-          f.stop_end = self.handle(f.node.at).at_moment(f.start + ms, fn() { self.flight_over(f) })
-          self.hand_at_end(f.start + ms)
+          let f_node_v = self.handle(f.node.at)
+          f.stop_end = f_node_v.at_moment(f.start + ms, fn() { self.flight_over(f) }, rebase_with=f.origin_start)
+          f_node_v.own_hand_at_end(-2, f.start + ms)
           self.flight_told(f.node.at)
         }
       }
@@ -4286,9 +4294,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     // (done at its end as it is now, sooner or later than the Move it was said on)
     if st.come_ends() == st.come_ends() {
       let v = self.handle(at)
-      (m.interact.motion.come_off)()
-      m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(self, v, m) })
-      self.hand_at_end(st.come_ends())
+      come_schedule_end(self, v, m, st.come_ends())
     }
     self.marked()
   }

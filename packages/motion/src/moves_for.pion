@@ -77,8 +77,9 @@ fn same_ride(a : Option[(Shape, Int)], b : Option[(Shape, Int)]) -> Bool {
 /// `set_off` finishes (e.g. during `after_flush` or the first frame's layout pass).
 struct LastMove {
   seq : Int
-  at : Double
-  ends_at : Double
+  origin_at : Double
+  mut at : Double
+  mut ends_at : Double
   spec : Spec
   rows : Array[PlacedRow]
   mut pending : Bool
@@ -867,6 +868,7 @@ fn Shape::join_axis(self : Shape, lm : LastMove, axis : Int, to : Double, delta 
     way.put(to)
   } else {
     way.put_at(self.v, to + delta, to, lm.spec, lm.at, velocity=speed)
+    way.tag_origin(lm.origin_at)
   }
 }
 
@@ -924,9 +926,11 @@ fn Part::join(self : Part, lm : LastMove, visible : Array[Neighbour], joined : A
   }
   if e.fx != 0.0 || e.vx != 0.0 {
     self.x.put_at(self.v, e.fx, 0.0, lm.spec, lm.at, velocity=e.vx)
+    self.x.tag_origin(lm.origin_at)
   }
   if e.fy != 0.0 || e.vy != 0.0 {
     self.y.put_at(self.v, e.fy, 0.0, lm.spec, lm.at, velocity=e.vy)
+    self.y.tag_origin(lm.origin_at)
   }
 }
 
@@ -1266,8 +1270,47 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
     }
   }
   if ends_at > at && !rows.is_empty() {
-    self.take_rows(LastMove::{ seq: self.move_seq, at, ends_at, spec: spec_part, rows, pending: true, waiting: None, unpaired: [] })
+    self.take_rows(LastMove::{ seq: self.move_seq, origin_at: at, at, ends_at, spec: spec_part, rows, pending: true, waiting: None, unpaired: [] })
   }
+  if (!set.is_empty() || !moving.is_empty()) && self.owner.alive() && self.owner.is_host_clock() {
+    let owner = self.owner
+    let cur_at = signals::ref_new(at)
+    owner.on_batch_rebase(at, fn() { owner.alive() }, fn(delta) {
+      moves_shift_batch(self, at, cur_at, delta)
+    })
+  }
+}
+
+///|
+fn moves_shift_batch(
+  moves : Moves,
+  origin_at : Double,
+  cur_at : signals::Ref[Double],
+  delta : Double,
+) -> Unit {
+  let expected = cur_at.v
+  for s in moves.shapes {
+    if s.v.alive() {
+      for w in s.ways {
+        w.shift_start(s.v, origin_at, expected, delta)
+      }
+      s.round.shift_start(s.v, origin_at, expected, delta)
+    }
+  }
+  for p in moves.parts {
+    if p.v.alive() {
+      p.x.shift_start(p.v, origin_at, expected, delta)
+      p.y.shift_start(p.v, origin_at, expected, delta)
+    }
+  }
+  match moves.last_move {
+    Some(lm) if lm.origin_at == origin_at && (lm.at - expected).abs() <= 1.0e-6 => {
+      lm.at = lm.at + delta
+      lm.ends_at = lm.ends_at + delta
+    }
+    _ => ()
+  }
+  cur_at.v = expected + delta
 }
 
 ///|

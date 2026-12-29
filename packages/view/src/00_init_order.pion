@@ -116,6 +116,12 @@ pub let wheel_fingers : Int = 512
 
 pub let row_gone_at : Double = 0.5
 
+let come_stall_min_ms : Double = 24.0
+
+let come_stall_max_ms : Double = 500.0
+
+let come_first_frame_ms : Double = 16.0
+
 let list_item_lent : Lent[ListItemLent] = Lent::new()
 
 let places_none_at : Array[Int] = []

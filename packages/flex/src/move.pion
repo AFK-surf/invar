@@ -519,8 +519,9 @@ pub fn come_way_by(from : Double, v : Double, goal : Double, plan : Double, t : 
 /// than it goes past where it goes: ω·D), `dur` long. Said once, at the moment it is said for (come_group_set); read by
 /// flex alone, each item laid out by it (come_height).
 pub struct ComeGroup {
-  pub at : Double
+  pub mut at : Double
   pub members : Array[Style]
+  pub mut live_count : Int
   pub mut set : Bool
   pub mut v : Double
   pub mut d : Double
@@ -535,7 +536,7 @@ pub struct ComeGroup {
 ///|
 /// A group said at moment `at`, none in it yet.
 pub fn ComeGroup::new(at : Double) -> ComeGroup {
-  ComeGroup::{ at: at, members: [], set: false, v: 0.0, d: 0.0, s: 0.0, t1: 0.0, a: 0.0, w: 0.0, dur: 0.0, spec: Option::None }
+  ComeGroup::{ at: at, members: [], live_count: 0, set: false, v: 0.0, d: 0.0, s: 0.0, t1: 0.0, a: 0.0, w: 0.0, dur: 0.0, spec: Option::None }
 }
 
 ///|
@@ -763,6 +764,17 @@ pub fn CurtainRun::slot_height_at(self : CurtainRun, idx : Int, at : Double) -> 
 /// it holds no more than one: that one goes its own way (come_way), so as it always did.
 /// Each distinct `CurtainRun` referenced by members participates as a single scalar member `(from_total, v_total, goal_total)`.
 pub fn come_group_set(g : ComeGroup) -> Unit {
+  if g.set {
+    let mut w = 0
+    for r in 0..<g.members.length() {
+      let m = g.members[r]
+      if m.come_group() is Some(o) && physical_equal(o, g) {
+        if w != r { g.members[w] = m }
+        w = w + 1
+      }
+    }
+    g.members.truncate(w)
+  }
   let plain : Array[Style] = []
   let curtains : Array[CurtainRun] = []
   for m in g.members {
@@ -797,6 +809,9 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
         }
       }
     }
+    g.live_count = 0
+    g.set = false
+    g.members.clear()
     return
   }
   let mut v = 0.0
@@ -831,6 +846,7 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
         come.come_ends = g.at + ms
         come.come_plan = come.come_goal
       }
+      g.live_count = g.members.length()
       g.set = true
       return
     }
@@ -906,7 +922,27 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
     come.come_ends = ends
     come.come_plan = come.come_goal
   }
+  g.live_count = g.members.length()
   g.set = true
+}
+
+///|
+/// Detach `st` from its `ComeGroup` in O(1), clearing `st.come_group` and decrementing `g.live_count`;
+/// once the last live member detaches, `g.members.clear()` breaks the `Style <-> ComeGroup` cycle in O(N) total.
+/// Active groups recalculated via `come_group_set(g)` compact out detached entries in a single pass.
+pub fn come_group_detach(st : Style) -> Unit {
+  match st.come_group() {
+    Some(g) => {
+      st.come_mut().come_group = Option::None
+      if g.live_count > 0 {
+        g.live_count = g.live_count - 1
+        if g.live_count == 0 {
+          g.members.clear()
+        }
+      }
+    }
+    Option::None => ()
+  }
 }
 
 ///|

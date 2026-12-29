@@ -498,6 +498,12 @@ pub struct Tree {
   leave_holders : Array[NodeId]
   priv swaps : Array[Swap]
   priv come_groups : collections::OrderedMap[Int, (flex::ComeGroup, Array[View])]
+  priv mut has_come_group : Bool
+  priv come_unseen : Array[ComeUnseen]
+  priv come_span_saved : Array[ComeSpanSaved]
+  priv rebase_hooks : Array[RebaseHook]
+  priv come_rebased : Array[(Double, Double, Double)]
+  priv mut frame_shown_hint : Double
   priv list_inner : collections::OrderedMap[Int, (Bool, Array[View])]
   priv pick_waits : collections::OrderedMap[Int, Double]
   priv come_ways_said : collections::OrderedMap[Int, (Double, (Double) -> Double)]
@@ -1395,6 +1401,12 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     leave_holders: [],
     swaps: [],
     come_groups: collections::ordered_map_new(),
+    has_come_group: false,
+    come_unseen: [],
+    come_span_saved: [],
+    rebase_hooks: [],
+    come_rebased: [],
+    frame_shown_hint: -1.0,
     list_inner: collections::ordered_map_new(),
     pick_waits: collections::ordered_map_new(),
     come_ways_said: collections::ordered_map_new(),
@@ -3290,6 +3302,14 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   // (its nodes but the root and what they keep dropped, their room given back: the tree itself may never be let go of,
   // held by what its arrays were emptied of (moonc's native backend, moonbitlang/core#4611), each Tester's left with
   // all it held; its root kept, holding nothing and let go, for what is asked of it after: it answers none)
+  if self.has_come_group {
+    for m in self.nodes {
+      if !physical_equal(m.flex, dead_flex_cell.v) && m.flex.style.come_group() is Some(_) {
+        flex::come_group_detach(m.flex.style)
+      }
+    }
+    self.has_come_group = false
+  }
   if self.nodes.length() > 1 {
     self.nodes = [self.nodes[0]]
     self.kid0s = [self.kid0s[0]]
@@ -3333,7 +3353,16 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.carried.clear()
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
   // removed with its node as a rule and kept there by the table's own remove, and some never removed)
+  self.come_groups.each(fn(_, pair) {
+    pair.0.live_count = 0
+    pair.0.members.clear()
+  })
   self.come_groups.clear()
+  self.come_unseen.clear()
+  self.come_span_saved.clear()
+  self.rebase_hooks.clear()
+  self.come_rebased.clear()
+  self.frame_shown_hint = -1.0
   self.list_inner.clear()
   self.come_ways_said.clear()
   self.come_ways_lead.clear()
@@ -14672,6 +14701,9 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
   // it dies, Tree::let_go_at and Tree::retire_parked_at, and nothing is put into what is dead)
   if !physical_equal(self.kids_raw, no_kids) { self.kids_raw = no_kids }
   let box = self.flex
+  if t.has_come_group && box.style.come_group() is Some(_) {
+    flex::come_group_detach(box.style)
+  }
   box.clear_measure()
   box.set_room(false)
   box.clear_kids()
@@ -17694,6 +17726,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   }
   // (one way with what else comes or goes in its column at this moment and what is on its way there now)
   tree.come_group_join(v, st, at)
+  tree.come_unseen.push(ComeUnseen::{ at: v.at, gen: n.gen(), origin_at: at, cur_at: at, max_elapsed: come_first_frame_ms })
   if uncut {
     n.motion_mut().come_uncut = true
   }
@@ -17801,7 +17834,9 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
 /// made (Tree::come_group_settle) the group is said, or none is where it would hold one alone.
 fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -> Unit {
   // (its own way from here, whatever group it went in before: a way said once is that way's alone)
-  st.come_mut().come_group = Option::None
+  if st.come_group() is Some(_) {
+    flex::come_group_detach(st)
+  }
   let own = self.box_holder(v.at)
   guard own >= 0 else { return }
   // (down a column inside a block of a page's list whose insides join it: the list's group, and kept among what is on
@@ -18304,7 +18339,10 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
         come.come_at = at
         come.come_now = at
         come.come_ends = run.ends
-        come.come_group = Option::None
+        if ms.come_group() is Some(_) {
+          flex::come_group_detach(ms)
+        }
+        self.come_unseen.push(ComeUnseen::{ at: k, gen: self.nodes[k].gen(), origin_at: at, cur_at: at, max_elapsed: come_first_frame_ms })
         live.push(self.handle(k))
       }
       Option::None => {
@@ -18315,7 +18353,10 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
         come.come_now = at
         come.come_plan = come.come_goal
         come.come_ends = at + flex::come_way_ms(h, sp, come.come_goal)
-        come.come_group = Option::None
+        if ms.come_group() is Some(_) {
+          flex::come_group_detach(ms)
+        }
+        self.come_unseen.push(ComeUnseen::{ at: k, gen: self.nodes[k].gen(), origin_at: at, cur_at: at, max_elapsed: come_first_frame_ms })
         live.push(self.handle(k))
       }
     }
@@ -18356,6 +18397,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   // invalidate comes_end_flow / come_set_out_in caches after come_group_settle
   self.comes_invalidate()
   guard g.set else { return }
+  self.has_come_group = true
   for w in live {
     guard w.live() is Some(m) else { continue }
     let st = m.flex.style
@@ -18376,20 +18418,35 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
 }
 
 ///|
+/// Return the immutable state-change batch timestamp for an unseen `View::comes` node, falling back to `fallback`
+/// once the entry has been retired on Frame 1.
+fn Tree::come_origin_of(self : Tree, at : Int, gen : Int, fallback : Double) -> Double {
+  let mut i = self.come_unseen.length() - 1
+  while i >= 0 {
+    let e = self.come_unseen[i]
+    if e.at == at && e.gen == gen {
+      return e.origin_at
+    }
+    i = i - 1
+  }
+  fallback
+}
+
+///|
 /// Schedule `come_done` and `hand_at_end_off` together on `v` so replacing or cancelling `come_off`, or disposing
 /// `v`, calls off the `hand_at_end` wake as well.
 fn come_schedule_end(tree : Tree, v : View, m : Node, ends : Double) -> Unit {
   (m.interact.motion.come_off)()
-  let hand_off = tree.hand_at_end_off(ends)
-  let unkeep_hand = v.owns_while(hand_off)
+  v.own_hand_at_end(-1, ends)
+  let raw_at = m.flex.style.come_at()
+  let batch_at = if raw_at == raw_at { Some(tree.come_origin_of(v.at, m.gen(), raw_at)) } else { Option::None }
   let stop = v.at_moment(ends, fn() {
-    unkeep_hand()
+    v.cancel_hand_at_end(-1)
     come_done(tree, v, m)
-  })
+  }, rebase_with?=batch_at)
   m.motion_mut().come_off = fn() {
     stop()
-    unkeep_hand()
-    hand_off()
+    v.cancel_hand_at_end(-1)
   }
 }
 
@@ -18417,6 +18474,9 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   come.come_grid = 0.0
   come.come_foot = false
   st.set_come_curtain(Option::None)
+  if st.come_group() is Some(_) {
+    flex::come_group_detach(st)
+  }
   if m.interact.motion.is_owned() { m.interact.motion.come_off = come_off_none }
   come.come_now = 0.0 / 0.0
   // (all of what it comes to, the gap before it whole: as its column lays it out from here, whether it is measured
@@ -19852,6 +19912,35 @@ struct Hold {
 }
 
 ///|
+/// Unseen `View::comes` entry tracked until Frame 1 draws (or `come_stall_max_ms` elapses).
+struct ComeUnseen {
+  at : Int
+  gen : Int
+  origin_at : Double
+  mut cur_at : Double
+  mut max_elapsed : Double
+}
+
+///|
+/// Original leave `span` saved before a pre-frame unseen-batch rebase extends it, so expiry rollback restores the
+/// exact pre-extension span instead of shortening a longer caller-specified leave.
+struct ComeSpanSaved {
+  origin_at : Double
+  at : Int
+  gen : Int
+  mut orig_span : Double
+  mut ext_span : Double
+}
+
+///|
+/// Sibling state callback bound to an immutable state-change batch timestamp, shifted in lockstep on rebase.
+struct RebaseHook {
+  origin_at : Double
+  live : () -> Bool
+  on_shift : (Double) -> Unit
+}
+
+///|
 /// Something to be done once at a moment (View::at_moment): `f`, at `at`, if still `live`.
 struct Once {
   mut at : Double
@@ -19863,12 +19952,14 @@ struct Once {
   // moment (-1: none). Tree::once_at_late)
   mut after : Double
   // (the moment it was asked for, wherever it was moved to: how late its run is is counted from it, Tree::once_at_late)
-  asked : Double
+  mut asked : Double
   // (the end of a way: the moment that goes from where it is, its delay over (-1: no way's end). Tree::way_unseen)
   goes_from : Double
   // (a finger's hold come due: an event at or past its moment says so, a frame only once the host owes no event from
   // before it: Tree::hold_waits)
   hold : Bool
+  // (immutable state-change batch timestamp this timer belongs to; shifted in-place if that unseen batch rebases; -1: none)
+  batch_at : Double
 }
 
 ///|
@@ -20110,20 +20201,25 @@ fn Tree::hold_guard_cancelled(self : Tree) -> Bool {
 /// What was due before a new change, committed before that change reads or writes anything. The drawing clock is
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
+  if self.advancing {
+    return
+  }
+  let host_clk = match self.host_clock {
+    Some(f) => f()
+    Option::None => false
+  }
+  if !self.come_unseen.is_empty() {
+    let frame_at = if self.frame_shown_hint >= 0.0 { dmax(upto, self.frame_shown_hint) } else { upto }
+    self.rebase_unseen_comes(upto, frame_at, false, host_clk=Some(host_clk))
+  }
   // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
-  if upto > self.logic && !self.advancing && !self.defer_event_settle {
+  if upto > self.logic && !self.defer_event_settle {
     self.withins_owed_now()
   }
   // (one thing due at a time, all it does committed before the next is chosen: asked again while one is being done (a
   // structure it changed committing), the loop doing it goes on from where it is once that one is done)
-  if self.advancing {
-    return
-  }
   self.advancing = true
-  self.advance_host_clock = match self.host_clock {
-    Some(f) => f()
-    Option::None => false
-  }
+  self.advance_host_clock = host_clk
   self.advance_loop(upto)
   self.advance_host_clock = false
   self.advancing = false
@@ -20159,6 +20255,20 @@ pub fn Tree::defer_drawing_clock_begin(self : Tree) -> Bool {
 ///|
 pub fn Tree::defer_drawing_clock_end(self : Tree, was : Bool) -> Unit {
   self.clock_deferred = was
+}
+
+///|
+/// Publish the upcoming frame's presentation timestamp for unseen-way first-frame rebasing while pre-frame
+/// hooks settle logical time before `Tree::at(t)` runs.
+pub fn Tree::frame_shown_hint_begin(self : Tree, shown : Double) -> Double {
+  let was = self.frame_shown_hint
+  self.frame_shown_hint = shown
+  was
+}
+
+///|
+pub fn Tree::frame_shown_hint_end(self : Tree, was : Double) -> Unit {
+  self.frame_shown_hint = was
 }
 
 ///|
@@ -20518,8 +20628,31 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
     if self.rooming < 0 {
       self.flush_deferred_fills() |> ignore
     }
+    if !self.come_unseen.is_empty() {
+      self.rebase_unseen_comes(upto, dmax(upto, shown), true)
+    }
     self.room_of(w, h, now=upto)
     self.brought(upto)
+    if !self.come_unseen.is_empty() {
+      self.come_unseen.clear()
+    }
+    if !self.come_span_saved.is_empty() {
+      self.come_span_saved.clear()
+    }
+    if !self.rebase_hooks.is_empty() {
+      self.rebase_hooks.clear()
+    }
+    if !self.come_rebased.is_empty() {
+      let mut rw = 0
+      for rr in 0..<self.come_rebased.length() {
+        let entry = self.come_rebased[rr]
+        if entry.2 >= upto {
+          if rw != rr { self.come_rebased[rw] = entry }
+          rw = rw + 1
+        }
+      }
+      self.come_rebased.truncate(rw)
+    }
     if !self.perf.hand_opening.is_empty() {
       self.openings_rested(upto)
     }
@@ -20788,6 +20921,462 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
       }
     }
   })
+}
+
+///|
+/// Register a shift hook bound to state-change batch `batch_at` so sibling animations (such as foot-room reclaim)
+/// advance in lockstep if that unseen batch is rebased before Frame 1.
+fn Tree::on_batch_rebase(self : Tree, batch_at : Double, live : () -> Bool, on_shift : (Double) -> Unit) -> Unit {
+  self.rebase_hooks.push(RebaseHook::{ origin_at: batch_at, live: live, on_shift: on_shift })
+}
+
+///|
+/// Whether the tree is running on a real host clock (`host_clock` returns true).
+pub fn View::is_host_clock(self : View) -> Bool {
+  match self.tree.host_clock {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+///|
+/// Map original change moment `at` to its rebased first-frame moment if that batch was rebased; otherwise return `at`.
+pub fn Tree::come_moment_of(self : Tree, at : Double) -> Double {
+  if self.come_rebased.is_empty() {
+    return at
+  }
+  let mut i = self.come_rebased.length() - 1
+  while i >= 0 {
+    let pair = self.come_rebased[i]
+    if pair.0 == at {
+      return pair.1
+    }
+    i = i - 1
+  }
+  at
+}
+
+///|
+/// Map original change moment `at` to its rebased first-frame moment if that batch was rebased; otherwise return `at`.
+pub fn View::come_moment_of(self : View, at : Double) -> Double {
+  self.tree.come_moment_of(at)
+}
+
+///|
+/// Register a shift hook bound to state-change batch `batch_at` when running on a real host clock.
+pub fn View::on_batch_rebase(self : View, batch_at : Double, live : () -> Bool, on_shift : (Double) -> Unit) -> Unit {
+  if self.is_host_clock() {
+    self.tree.on_batch_rebase(batch_at, live, on_shift)
+  }
+}
+
+///|
+/// Record or update the liveness-pruned original-moment -> rebased-moment mapping for a shifted batch.
+/// Entries stay live until their animations settle (`expires_at < now`), never evicted by a fixed cap.
+fn Tree::come_rebased_record(self : Tree, origin_at : Double, new_at : Double, expires_at : Double, now : Double) -> Unit {
+  let mut w = 0
+  let mut found = -1
+  for r in 0..<self.come_rebased.length() {
+    let entry = self.come_rebased[r]
+    if entry.0 == origin_at {
+      if new_at == origin_at {
+        continue
+      }
+      found = w
+      let next_exp = dmax(entry.2, expires_at)
+      self.come_rebased[w] = (origin_at, new_at, next_exp)
+      w = w + 1
+    } else if entry.2 >= now {
+      if w != r { self.come_rebased[w] = entry }
+      w = w + 1
+    }
+  }
+  self.come_rebased.truncate(w)
+  if new_at != origin_at && found < 0 {
+    self.come_rebased.push((origin_at, new_at, expires_at))
+  }
+}
+
+///|
+/// Extend a leaving node's `span` to `need_span` when forward rebasing needs it alive longer; when `record` is true
+/// (pre-frame shift that may still roll back on expiry), record the original `span` so rollback restores it verbatim.
+fn Tree::come_extend_span(self : Tree, origin_at : Double, n : Node, at : Int, need_span : Double, record : Bool) -> Bool {
+  if need_span <= n.interact.motion.span {
+    return false
+  }
+  if record {
+    let gen = n.gen()
+    let mut found = false
+    for s in self.come_span_saved {
+      if s.origin_at == origin_at && s.at == at && s.gen == gen {
+        s.ext_span = need_span
+        found = true
+        break
+      }
+    }
+    if !found {
+      self.come_span_saved.push(ComeSpanSaved::{
+        origin_at: origin_at,
+        at: at,
+        gen: gen,
+        orig_span: n.interact.motion.span,
+        ext_span: need_span,
+      })
+    }
+  }
+  n.set_span(need_span)
+  true
+}
+
+///|
+/// Rebase unseen `View::comes` batches (and all sibling flights, batch-tagged `Once` timers, and hooks) on a real
+/// host clock when arrival lags behind `origin_at` by a genuine stall (`come_stall_min_ms < upto - origin_at <=
+/// come_stall_max_ms`). Intermediate pre-frame input ticks (`finalize=false`, e.g. queued pointer moves during a stall)
+/// keep unseen entries live with updated `cur_at` instead of consuming them early, and only Frame 1 (`finalize=true`)
+/// or exceeding `come_stall_max_ms` retires the batch. Siblings are keyed by immutable `origin_at` so staggered batches
+/// sharing a rebased `cur_at` never collide on rollback or further shifts.
+fn Tree::rebase_unseen_comes(self : Tree, upto : Double, frame_at : Double, finalize : Bool, host_clk? : Option[Bool]) -> Unit {
+  let host_clk = match host_clk.unwrap_or(Option::None) {
+    Some(v) => v
+    Option::None =>
+    match self.host_clock {
+      Some(f) => f()
+      Option::None => false
+    }
+  }
+  if !host_clk {
+    if finalize {
+      self.come_unseen.clear()
+      self.come_span_saved.clear()
+      self.rebase_hooks.clear()
+    } else {
+      let mut write = 0
+      for read in 0..<self.come_unseen.length() {
+        let e = self.come_unseen[read]
+        if upto - e.origin_at <= come_stall_max_ms {
+          if write != read { self.come_unseen[write] = e }
+          write = write + 1
+        }
+      }
+      self.come_unseen.truncate(write)
+      if self.come_unseen.is_empty() {
+        if !self.come_span_saved.is_empty() { self.come_span_saved.clear() }
+        if !self.rebase_hooks.is_empty() { self.rebase_hooks.clear() }
+      }
+    }
+    return
+  }
+  let mut any_work = false
+  for e in self.come_unseen {
+    let total_elapsed = upto - e.origin_at
+    if total_elapsed > come_stall_max_ms {
+      if e.cur_at > e.origin_at {
+        any_work = true
+        break
+      }
+    } else if total_elapsed > come_stall_min_ms {
+      let target_at = dmin(upto, frame_at - e.max_elapsed)
+      if target_at > e.cur_at {
+        any_work = true
+        break
+      }
+    }
+  }
+  if !any_work {
+    if finalize {
+      self.come_unseen.clear()
+      self.come_span_saved.clear()
+      self.rebase_hooks.clear()
+    } else {
+      let mut write = 0
+      for read in 0..<self.come_unseen.length() {
+        let e = self.come_unseen[read]
+        let total_elapsed = upto - e.origin_at
+        if total_elapsed <= come_stall_max_ms {
+          if total_elapsed <= come_stall_min_ms {
+            e.max_elapsed = dmax(e.max_elapsed, upto - e.cur_at)
+          }
+          if write != read { self.come_unseen[write] = e }
+          write = write + 1
+        }
+      }
+      self.come_unseen.truncate(write)
+      if self.come_unseen.is_empty() {
+        if !self.come_span_saved.is_empty() { self.come_span_saved.clear() }
+        if !self.rebase_hooks.is_empty() { self.rebase_hooks.clear() }
+      }
+    }
+    return
+  }
+  let to_shift : Array[(Int, Int, Double, Double, Double)] = []
+  let expired_fallback : Array[(Double, Double)] = []
+  let mut write = 0
+  for read in 0..<self.come_unseen.length() {
+    let e = self.come_unseen[read]
+    let total_elapsed = upto - e.origin_at
+    if total_elapsed > come_stall_max_ms {
+      if e.cur_at > e.origin_at {
+        let old_at = e.cur_at
+        to_shift.push((e.at, e.gen, e.origin_at, old_at, e.origin_at))
+        expired_fallback.push((e.origin_at, old_at))
+        e.cur_at = e.origin_at
+      }
+      continue
+    }
+    let old_at = e.cur_at
+    let node_live = e.at >= 0 &&
+    e.at < self.nodes.length() &&
+    self.nodes[e.at].is_live() &&
+    self.nodes[e.at].gen() == e.gen &&
+    self.nodes[e.at].coming() &&
+    self.nodes[e.at].flex.style.come_at() == old_at
+    if !node_live {
+      if e.cur_at > e.origin_at && !finalize {
+        if write != read { self.come_unseen[write] = e }
+        write = write + 1
+      }
+      continue
+    }
+    if total_elapsed <= come_stall_min_ms {
+      if !finalize {
+        e.max_elapsed = dmax(e.max_elapsed, upto - old_at)
+      }
+    } else {
+      let target_at = dmin(upto, frame_at - e.max_elapsed)
+      if target_at > old_at {
+        to_shift.push((e.at, e.gen, e.origin_at, old_at, target_at))
+        e.cur_at = target_at
+      }
+    }
+    if !finalize {
+      if write != read { self.come_unseen[write] = e }
+      write = write + 1
+    }
+  }
+  self.come_unseen.truncate(write)
+  let mut any_rebased = false
+  let shifted_batches : Array[(Double, Double, Double, Double)] = []
+  let shifted_ends : Array[Double] = []
+  for entry in to_shift {
+    let (at, gen, origin_at, old_at, new_at) = entry
+    guard at >= 0 && at < self.nodes.length() else { continue }
+    let m = self.nodes[at]
+    guard m.is_live() && m.gen() == gen && m.coming() else { continue }
+    let st = m.flex.style
+    guard st.come_at() == old_at else { continue }
+    let delta = new_at - old_at
+    guard delta != 0.0 else { continue }
+    let mut batch_idx = -1
+    for bi in 0..<shifted_batches.length() {
+      if shifted_batches[bi].0 == origin_at {
+        batch_idx = bi
+        break
+      }
+    }
+    if batch_idx < 0 {
+      batch_idx = shifted_batches.length()
+      shifted_batches.push((origin_at, old_at, new_at, delta))
+      shifted_ends.push(new_at + flex::move_most_ms)
+    }
+    let st_mut = m.flex.style_mut()
+    let come = st_mut.come_mut()
+    match come.come_group {
+      Some(g) if g.at == old_at => g.at = new_at
+      _ => ()
+    }
+    match st_mut.come_curtain() {
+      Some((run, _)) if run.at == old_at => {
+        run.at = new_at
+        run.ends = run.ends + delta
+      }
+      _ => ()
+    }
+    come.come_at = new_at
+    if come.come_ends == come.come_ends {
+      come.come_ends = come.come_ends + delta
+      if come.come_ends > shifted_ends[batch_idx] {
+        shifted_ends[batch_idx] = come.come_ends
+      }
+    }
+    if !self.list_feet.is_empty() {
+      let aux = self.motion_aux()
+      match collections::ordered_map_get_mapkey(aux.feet_resized, at) {
+        Some(t_res) if t_res == old_at => aux.feet_resized.set(at, new_at)
+        _ => ()
+      }
+      match collections::ordered_map_get_mapkey(aux.feet_lead, at) {
+        Some((t0, l0)) if t0 == old_at => aux.feet_lead.set(at, (new_at, l0))
+        _ => ()
+      }
+    }
+    if m.left_at() >= 0.0 {
+      if (m.left_at() - old_at).abs() <= 1.0e-6 {
+        self.left_at_set(m, new_at)
+      } else if delta > 0.0 && come.come_ends == come.come_ends {
+        self.come_extend_span(origin_at, m, at, dmax(come.come_ends - m.left_at(), 0.0), !finalize) |> ignore
+      }
+      told_going(m)
+    }
+    if delta > 0.0 && !m.kids_raw.is_empty() && come.come_ends == come.come_ends && self.pick_held(self.handle(at)) {
+      for kid_at in m.kids_raw {
+        if kid_at >= 0 && kid_at < self.nodes.length() && self.is_pick_fader(kid_at) {
+          let kid = self.nodes[kid_at]
+          if kid.left_at() >= 0.0 && ((kid.left_at() - origin_at).abs() <= 1.0e-6 || kid.look.alpha > 0.0) {
+            let need_span = dmax(come.come_ends - kid.left_at(), 0.0)
+            if self.come_extend_span(origin_at, kid, kid_at, need_span, !finalize) {
+              told_going(kid)
+              self.look_marked_at(kid_at, words=true, state=true)
+            }
+          }
+        }
+      }
+    }
+    if come.come_ends == come.come_ends && (come.come_to >= 1.0 || m.left_at() < 0.0) {
+      self.handle(at).own_hand_at_end(-1, come.come_ends)
+    }
+    match m.interact.motion.come_said {
+      Some(s) => s.set(s.untracked() + 1)
+      Option::None => ()
+    }
+    self.layout_marked_at(at)
+    self.look_marked_at(at, words=true, state=true)
+    any_rebased = true
+  }
+  for fb in expired_fallback {
+    let (origin_at, old_at) = fb
+    let mut seen_batch = false
+    for b in shifted_batches {
+      if b.0 == origin_at {
+        seen_batch = true
+        break
+      }
+    }
+    if !seen_batch {
+      shifted_batches.push((origin_at, old_at, origin_at, origin_at - old_at))
+      shifted_ends.push(origin_at)
+    }
+  }
+  if !shifted_batches.is_empty() {
+    if !self.come_span_saved.is_empty() {
+      let mut sw = 0
+      for sr in 0..<self.come_span_saved.length() {
+        let s = self.come_span_saved[sr]
+        let mut rolled_back = false
+        for b in shifted_batches {
+          if b.0 == s.origin_at && b.3 < 0.0 {
+            rolled_back = true
+            break
+          }
+        }
+        if rolled_back {
+          if s.at >= 0 && s.at < self.nodes.length() {
+            let n = self.nodes[s.at]
+            if n.is_live() && n.gen() == s.gen && n.left_at() >= 0.0 {
+              if (n.interact.motion.span - s.ext_span).abs() <= 1.0e-6 {
+                n.set_span(s.orig_span)
+                told_going(n)
+                self.look_marked_at(s.at, words=true, state=true)
+              } else {
+                for oi in (sr + 1)..<self.come_span_saved.length() {
+                  let other = self.come_span_saved[oi]
+                  if other.at == s.at && other.gen == s.gen && (other.orig_span - s.ext_span).abs() <= 1.0e-6 {
+                    other.orig_span = s.orig_span
+                    break
+                  }
+                }
+              }
+            }
+          }
+        } else if !finalize {
+          if sw != sr { self.come_span_saved[sw] = s }
+          sw = sw + 1
+        }
+      }
+      self.come_span_saved.truncate(sw)
+    }
+    for d in self.timeline {
+      match d {
+        .Once(o, _) if o.live.v && o.batch_at >= 0.0 => {
+          for b in shifted_batches {
+            if o.batch_at == b.0 {
+              o.at = o.at + b.3
+              o.asked = o.asked + b.3
+              if o.after >= 0.0 {
+                o.after = o.after + b.3
+              }
+              break
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if !self.flights.is_empty() {
+      for f in self.flights {
+        let is_stays = if self.alive_id(f.node) {
+          match self.nodes[f.node.at].interact.motion.lift {
+            Some(l) => l.stays is Some(_)
+            Option::None => false
+          }
+        } else {
+          false
+        }
+        if is_stays {
+          continue
+        }
+        for bi in 0..<shifted_batches.length() {
+          let b = shifted_batches[bi]
+          if f.origin_start == b.0 {
+            f.start = b.2
+            let f_end = f.start + f.dur
+            if f_end > shifted_ends[bi] {
+              shifted_ends[bi] = f_end
+            }
+            if self.alive_id(f.node) {
+              self.handle(f.node.at).own_hand_at_end(-2, f_end)
+              self.flight_told(f.node.at)
+            }
+            self.flight_at(f, dmax(frame_at, b.2))
+            break
+          }
+        }
+      }
+    }
+    for bi in 0..<shifted_batches.length() {
+      let b = shifted_batches[bi]
+      self.come_rebased_record(b.0, b.2, shifted_ends[bi] + 200.0, upto)
+    }
+    if !self.rebase_hooks.is_empty() {
+      let mut hw = 0
+      for hr in 0..<self.rebase_hooks.length() {
+        let h = self.rebase_hooks[hr]
+        if !(h.live)() {
+          continue
+        }
+        for b in shifted_batches {
+          if h.origin_at == b.0 {
+            (h.on_shift)(b.3)
+            break
+          }
+        }
+        if !finalize && upto - h.origin_at <= come_stall_max_ms {
+          if hw != hr { self.rebase_hooks[hw] = h }
+          hw = hw + 1
+        }
+      }
+      self.rebase_hooks.truncate(hw)
+    }
+  } else if finalize {
+    if !self.come_span_saved.is_empty() {
+      self.come_span_saved.clear()
+    }
+    if !self.rebase_hooks.is_empty() {
+      self.rebase_hooks.clear()
+    }
+  }
+  if any_rebased {
+    self.comes_invalidate()
+  }
 }
 
 ///|
@@ -27826,7 +28415,7 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
 /// `while_covered` defaults to `true` here (unlike `View::when_active`'s `false`) because timers should stop waking the
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
-pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, loc~ : String = "") -> () -> Unit {
+pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, rebase_with? : Double, loc~ : String = "") -> () -> Unit {
   let later = later.unwrap_or(false)
   let hold = hold.unwrap_or(false)
   let every = every.unwrap_or(false)
@@ -27865,7 +28454,7 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   let at = dmax(when, tree.cause_now())
   let (at2, after) = if every || hold { (at, -1.0) } else { tree.once_at_late(when, at) }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold, batch_at: rebase_with.unwrap_or(-1.0) }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -27952,7 +28541,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false, batch_at: -1.0 }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -29524,6 +30113,7 @@ fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
     asked: at,
     goes_from: -1.0,
     hold: false,
+    batch_at: -1.0,
   }, self.told))
   self.told = self.told + 1
   self.marked()

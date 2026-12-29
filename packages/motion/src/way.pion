@@ -18,6 +18,7 @@ pub struct Way {
   priv mut to : Double
   priv mut spec : Spec
   priv mut start : Double
+  priv mut origin_start : Double
   priv mut dur : Double
   // (a Motion spec's generator, made once as it sets out and read at every moment after; none for any other spec)
   priv mut gen : Option[Generator]
@@ -36,6 +37,7 @@ pub fn Way::new(v : Double) -> Way {
     to: v,
     spec: Spec::Snap(0.0),
     start: 0.0,
+    origin_start: -1.0,
     dur: 0.0,
     gen: Option::None,
     mover: ui::Mover::new(),
@@ -212,6 +214,7 @@ pub fn Way::go(self : Way, target : Double, spec : Spec, at~ : Double, velocity?
   self.v0 = velocity.unwrap_or(v)
   self.to = target
   self.start = at
+  self.origin_start = at
   self.gen = Option::None
   ways_said_count.v += 1
   // sample reduced_motion untracked in imperative Way::go
@@ -249,6 +252,19 @@ pub fn Way::go(self : Way, target : Double, spec : Spec, at~ : Double, velocity?
 }
 
 ///|
+/// Shift an active way's start moment by `delta` when its state-change batch rebases before Frame 1.
+fn Way::shift_start(self : Way, origin_at : Double, expected_at : Double, delta : Double) -> Bool {
+  if self.dur > 0.0 && delta != 0.0 && self.origin_start == origin_at && self.start == expected_at {
+    self.start = self.start + delta
+    self.mover.changed()
+    self.told.set(self.told.untracked() + 1)
+    true
+  } else {
+    false
+  }
+}
+
+///|
 /// How long a fade an opacity's or a colour's way keeps with motion reduced where it says to keep one
 /// (Way::go's `reduced_fade_ms`): 100 ms, between Apple's and Material's cross-fades.
 pub let reduced_fade : Double = 100.0
@@ -267,6 +283,7 @@ pub fn Way::put(self : Way, v : Double, loc~ : String = "") -> Unit {
   self.v0 = 0.0
   self.spec = Spec::Snap(0.0)
   self.start = 0.0
+  self.origin_start = -1.0
   self.dur = 0.0
   self.gen = Option::None
   self.told.set(self.told.untracked() + 1, loc=loc)

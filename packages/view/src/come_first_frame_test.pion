@@ -1,0 +1,1108 @@
+// Unit tests for first-frame clock anchoring of unseen `View::comes` ways on `host_clock`.
+
+fn cff_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("come_first_frame_test: " + msg)
+  }
+}
+
+fn cff_linear(t : Double) -> Double {
+  t
+}
+
+// CSS ease-out cubic-bezier(0.0, 0.0, 0.58, 1.0)
+fn cff_css_ease_out(x : Double) -> Double {
+  if x <= 0.0 { return 0.0 }
+  if x >= 1.0 { return 1.0 }
+  let mut t = x
+  for _ in 0..<8 {
+    let u = 1.0 - t
+    let bx = 3.0 * u * t * t * 0.58 + t * t * t
+    let dx = 6.0 * u * t * 0.58 + 3.0 * t * t * (1.0 - 0.58)
+    if dx.abs() < 1.0e-7 { break }
+    t = dclamp(t - (bx - x) / dx, 0.0, 1.0)
+  }
+  let u = 1.0 - t
+  3.0 * u * t * t + t * t * t
+}
+
+fn cff_get(m : collections::OrderedMap[Int, View], k : Int) -> View {
+  match m.get(k) {
+    Some(v) => v
+    Option::None => panic("come_first_frame_test: missing view for key \{k}")
+  }
+}
+
+fn cff_find_coming_at(tree : Tree, start : Int) -> Int {
+  let mut p = start
+  while p >= 0 && p < tree.nodes.length() {
+    if tree.nodes[p].coming() {
+      return p
+    }
+    p = tree.nodes[p].parent()
+  }
+  start
+}
+
+test "come_first_frame: host_clock rebases 50ms and 140ms stalled leave before Frame 1 so closing row paints and fades smoothly" {
+  for stall in [50.0, 140.0] {
+    let keys = signals::signal([1, 2, 3, 4])
+    let s = Scroll::list()
+    let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+    let tree = Tree::new(
+      fn(root : View) {
+        root.box(fn(vp : View) {
+          vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+            s,
+            fn() { keys.get() },
+            fn(r : View, k : Int) {
+              rows.set(k, r)
+              r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+            },
+            est=40.0,
+            follows=fn() { false },
+            goes_way=fn(_) { Some((120.0, cff_css_ease_out)) },
+            uncut=fn(_) { true },
+          )
+          |> ignore
+        })
+        |> ignore
+      },
+      host_clock=fn() { true },
+    )
+    tree.frame(300.0, 400.0, now=100.0)
+    tree.frame(300.0, 400.0, now=116.0)
+
+    let r2 = cff_get(rows, 2)
+    keys.set([1, 3, 4])
+    // Host stalls for `stall` ms before Frame 1 draws (140ms exceeds the 120ms duration!).
+    let f1 = 116.0 + stall
+    tree.frame(300.0, 400.0, now=f1)
+    cff_check(r2.alive(), "stall=\{stall}: closing row must survive host stall before Frame 1")
+    let w2 = cff_find_coming_at(tree, r2.at)
+    let a1 = tree.nodes[w2].look.alpha
+    let h1 = tree.nodes[w2].lh
+    cff_check(a1 > 0.45 && a1 < 0.85, "stall=\{stall}: Frame 1 alpha must reflect ~16ms elapsed, got \{a1}")
+    cff_check(h1 > 26.0 && h1 < 36.0, "stall=\{stall}: Frame 1 height must be mid-way (~31pt), got \{h1}")
+
+    // Subsequent 60Hz frames continue monotonically and stay visible across multiple frames
+    let mut visible_frames = 1
+    let mut prev_a = a1
+    let mut prev_h = h1
+    for step in 1..=8 {
+      let t = f1 + step.to_double() * (1000.0 / 60.0)
+      tree.frame(300.0, 400.0, now=t)
+      if r2.alive() {
+        let a = tree.nodes[w2].look.alpha
+        let h = tree.nodes[w2].lh
+        cff_check(a <= prev_a + 1.0e-6, "stall=\{stall} step=\{step}: alpha monotonic \{a} > \{prev_a}")
+        cff_check(h <= prev_h + 0.5, "stall=\{stall} step=\{step}: height monotonic \{h} > \{prev_h}")
+        if a > 0.1 {
+          visible_frames = visible_frames + 1
+        }
+        prev_a = a
+        prev_h = h
+      }
+    }
+    cff_check(visible_frames >= 2, "stall=\{stall}: expected >=2 visible fade frames at 60Hz, got \{visible_frames}")
+    cff_check(!r2.alive(), "stall=\{stall}: closing row must unmount after rebased 120ms completes")
+    tree.dispose()
+  }
+}
+
+test "come_first_frame: host_clock rebases 50ms stalled enter and keeps new_at <= logic when presentation clock leads" {
+  let keys = signals::signal([1, 2, 3])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(r : View, k : Int) {
+            rows.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          comes_way=fn(_) { Some((180.0, cff_linear)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  keys.set([1, 2, 3, 4])
+  // Simulate VSync presentation timestamp leading logic time by 16.67ms after a 50ms host stall.
+  let logic_f1 = 166.0
+  let shown_f1 = logic_f1 + 16.67
+  tree.at(shown_f1)
+  tree.frame(300.0, 400.0, now=logic_f1)
+  let r4 = cff_get(rows, 4)
+  let w4 = cff_find_coming_at(tree, r4.at)
+  let come_at = tree.nodes[w4].flex.style.come_at()
+  cff_check(come_at <= logic_f1 + 1.0e-6, "rebased come_at must never exceed logic time: \{come_at} > \{logic_f1}")
+  cff_check(come_at > 116.0, "rebased come_at must shift forward from 116.0, got \{come_at}")
+  // At 16.67ms of a 180ms linear enter, height should be ~3.7pt (< 10pt), NOT 15pt (66.7ms).
+  let h1 = tree.nodes[w4].lh
+  cff_check(h1 > 1.0 && h1 < 10.0, "stalled enter Frame 1 must show early growth, got \{h1}")
+
+  tree.at(logic_f1 + 200.0)
+  tree.frame(300.0, 400.0, now=logic_f1 + 200.0)
+  cff_check(!tree.nodes[w4].coming(), "rebased enter must settle once 180ms finishes")
+  cff_check((tree.nodes[w4].lh - 40.0).abs() < 0.5, "settled entering row must reach 40pt, got \{tree.nodes[w4].lh}")
+  tree.dispose()
+}
+
+test "come_first_frame: unstalled frames (<=24ms), stale pauses (>500ms), and non-host_clock do not rebase" {
+  // 1) Unstalled 16.67ms on host_clock: exact zero-rebase parity
+  let k1 = signals::signal([1, 2, 3])
+  let s1 = Scroll::list()
+  let r1 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let t1 = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s1,
+          fn() { k1.get() },
+          fn(r : View, k : Int) {
+            r1.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          goes_way=fn(_) { Some((120.0, cff_linear)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  t1.frame(300.0, 400.0, now=100.0)
+  let v2 = cff_get(r1, 2)
+  k1.set([1, 3])
+  // Normal 60Hz Frame 1 with 1-frame presentation lead (logic +8.33ms, shown +25.0ms): must NOT rebase.
+  t1.at(125.0)
+  t1.frame(300.0, 400.0, now=108.33)
+  let w2 = cff_find_coming_at(t1, v2.at)
+  cff_check((t1.nodes[w2].flex.style.come_at() - 100.0).abs() < 1.0e-6, "unstalled frame with 1-frame presentation lead must not rebase come_at")
+  t1.dispose()
+
+  // 2) Stale >500ms hidden pause on host_clock: settles immediately without replaying
+  let k2 = signals::signal([1, 2, 3])
+  let s2 = Scroll::list()
+  let r2 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let t2 = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s2,
+          fn() { k2.get() },
+          fn(r : View, k : Int) {
+            r2.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          goes_way=fn(_) { Some((120.0, cff_linear)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  t2.frame(300.0, 400.0, now=100.0)
+  let v2b = cff_get(r2, 2)
+  k2.set([1, 3])
+  t2.frame(300.0, 400.0, now=900.0)
+  cff_check(!v2b.alive(), "800ms stale pause (>500ms) must settle immediately instead of replaying")
+  t2.dispose()
+
+  // 3) Synthetic test clock (host_clock=false): 80ms jump stays exact without rebasing
+  let k3 = signals::signal([1, 2, 3])
+  let s3 = Scroll::list()
+  let r3 : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let t3 = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+        s3,
+        fn() { k3.get() },
+        fn(r : View, k : Int) {
+          r3.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((200.0, cff_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  t3.frame(300.0, 400.0, now=100.0)
+  let v2c = cff_get(r3, 2)
+  k3.set([1, 3])
+  t3.frame(300.0, 400.0, now=180.0)
+  let w2c = cff_find_coming_at(t3, v2c.at)
+  cff_check((t3.nodes[w2c].flex.style.come_at() - 100.0).abs() < 1.0e-6, "non-host_clock must not rebase")
+  cff_check((t3.nodes[w2c].lh - 24.0).abs() < 1.5, "non-host_clock at +80/200ms must be 24pt, got \{t3.nodes[w2c].lh}")
+  t3.dispose()
+}
+
+test "come_first_frame: ComeGroup rebases all members together on interrupted stalled close and keeps both alive until rebased end" {
+  let keys = signals::signal([1, 2, 3, 4, 5])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(r : View, k : Int) {
+            rows.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          goes_way=fn(_) { Some((160.0, cff_linear)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  // Start closing row 2 and draw 2 unstalled frames (to 148ms -> 32ms elapsed -> 32pt height)
+  let r2 = cff_get(rows, 2)
+  let r3 = cff_get(rows, 3)
+  keys.set([1, 3, 4, 5])
+  tree.frame(300.0, 400.0, now=132.0)
+  tree.frame(300.0, 400.0, now=148.0)
+  let w2 = cff_find_coming_at(tree, r2.at)
+  let h2_before = tree.nodes[w2].lh
+  let a2_before = tree.nodes[w2].look.alpha
+
+  // Close row 3 at 148ms (joins ComeGroup with under_way row 2), then stall 60ms before Frame 1
+  keys.set([1, 4, 5])
+  tree.frame(300.0, 400.0, now=208.0)
+  let w3 = cff_find_coming_at(tree, r3.at)
+  cff_check(r2.alive() && r3.alive(), "both rows in stalled ComeGroup must remain alive on Frame 1")
+  let st2 = tree.nodes[w2].flex.style
+  let st3 = tree.nodes[w3].flex.style
+  cff_check((st2.come_at() - st3.come_at()).abs() < 1.0e-6, "group members must share rebased come_at: \{st2.come_at()} vs \{st3.come_at()}")
+  cff_check((st2.come_ends() - st3.come_ends()).abs() < 1.0e-6, "group members must share rebased come_ends: \{st2.come_ends()} vs \{st3.come_ends()}")
+  match (st2.come_group(), st3.come_group()) {
+    (Some(g2), Some(g3)) => {
+      cff_check(physical_equal(g2, g3), "row 2 and row 3 must share the exact same ComeGroup")
+      cff_check(g3.set, "shared ComeGroup must be settled after layout")
+      cff_check((g3.at - st3.come_at()).abs() < 1.0e-6, "ComeGroup.at must match member come_at")
+    }
+    _ => cff_check(false, "expected both rows to belong to a shared ComeGroup")
+  }
+  // Row 2 must continue monotonically downward (never jump back up)
+  cff_check(tree.nodes[w2].lh <= h2_before + 0.5, "under_way row 2 height must stay monotonic: \{tree.nodes[w2].lh} > \{h2_before}")
+  cff_check(tree.nodes[w2].look.alpha <= a2_before + 1.0e-6, "under_way row 2 alpha must stay monotonic: \{tree.nodes[w2].look.alpha} > \{a2_before}")
+  // Row 3 must show ~16ms elapsed (~36pt of 40pt), not 60ms elapsed (~25pt)
+  cff_check(tree.nodes[w3].lh > 30.0 && tree.nodes[w3].lh < 39.0, "newly leaving row 3 must start cleanly (~36pt), got \{tree.nodes[w3].lh}")
+  // Both rows must stay alive past the un-rebased old end (148 + 160 = 308ms), then unmount cleanly after rebased end
+  let old_end = 148.0 + 160.0
+  let rebased_end = st3.come_ends()
+  cff_check(rebased_end > old_end + 30.0, "rebased ComeGroup end must shift past old_end: \{rebased_end} vs \{old_end}")
+  tree.frame(300.0, 400.0, now=old_end + 10.0)
+  cff_check(r2.alive() && r3.alive(), "both group members must remain alive past un-rebased old_end")
+  tree.frame(300.0, 400.0, now=rebased_end + 10.0)
+  cff_check(!r2.alive() && !r3.alive(), "both group members must unmount cleanly after rebased_end")
+  tree.dispose()
+}
+
+test "come_first_frame: pre-frame bring_to does not rewind layout on Frame 1 after 80ms stall" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(r : View, k : Int) {
+            rows.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          goes_way=fn(_) { Some((120.0, cff_css_ease_out)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  let r2 = cff_get(rows, 2)
+  keys.set([1, 3, 4])
+  let f1 = 116.0 + 80.0
+  // Input event hits bring_to just before Frame 1 draws.
+  tree.bring_to(f1 - 1.0)
+  cff_check(r2.alive(), "closing row must be alive during pre-frame bring_to")
+  let w2 = cff_find_coming_at(tree, r2.at)
+  let before = tree.nodes[w2].lh
+  cff_check(before > 26.0 && before < 36.0, "bring_to must rebase once (~31pt), got \{before}")
+  tree.frame(300.0, 400.0, now=f1)
+  cff_check(r2.alive(), "closing row must stay alive on Frame 1")
+  let h1 = tree.nodes[w2].lh
+  cff_check(h1 <= before + 1.0e-6, "Frame 1 must not rewind height exposed by bring_to: before=\{before} after=\{h1}")
+  tree.frame(300.0, 400.0, now=f1 + 140.0)
+  cff_check(!r2.alive(), "closing row must unmount after rebased duration")
+  tree.dispose()
+}
+
+test "come_first_frame: pre-frame bring_to preserves 140ms stalled closing row past old duration" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(r : View, k : Int) {
+            rows.set(k, r)
+            r.box(fn(b : View) { b.height(Some(40.0)).width(Some(280.0)) |> ignore }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+          goes_way=fn(_) { Some((120.0, cff_css_ease_out)) },
+          uncut=fn(_) { true },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+
+  let r2 = cff_get(rows, 2)
+  keys.set([1, 3, 4])
+  let f1 = 116.0 + 140.0
+  // Pre-frame input arrives past the un-rebased 120ms end: must rebase before Leaves expires.
+  tree.bring_to(f1 - 1.0)
+  cff_check(r2.alive(), "140ms stalled closing row must survive pre-frame bring_to")
+  tree.frame(300.0, 400.0, now=f1)
+  cff_check(r2.alive(), "140ms stalled closing row must survive Frame 1 after pre-frame bring_to")
+  let w2 = cff_find_coming_at(tree, r2.at)
+  cff_check(tree.nodes[w2].lh > 24.0 && tree.nodes[w2].lh < 36.0, "Frame 1 height must be mid-way (~31pt), got \{tree.nodes[w2].lh}")
+  tree.frame(300.0, 400.0, now=f1 + 140.0)
+  cff_check(!r2.alive(), "closing row must unmount after rebased duration")
+  tree.dispose()
+}
+
+test "come_first_frame: pick(leave=200) closing to empty branch inside scrolls_window settles with zero gap after 100ms stall" {
+  let on = signals::signal(true)
+  let refs : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(Some(300.0)).height(Some(400.0)).scrolls_window(
+          Scroll::list(),
+          fn() { [1, 2, 3] },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              refs.set(k, b)
+              b.gap(10.0)
+              b.box(fn(z : View) { z.height(Some(30.0)) |> ignore }) |> ignore
+              if k == 2 {
+                b.pick(
+                  fn() { on.get() },
+                  fn(x : View, s : Bool) {
+                    if s {
+                      x.box(fn(f : View) { f.width(Some(120.0)).height(Some(40.0)) |> ignore }) |> ignore
+                    }
+                  },
+                  leave=200.0,
+                )
+              }
+            })
+            |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    host_clock=fn() { true },
+  )
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  let b = cff_get(refs, 2)
+  let start = tree.nodes[b.at].lh
+  cff_check((start - 80.0).abs() < 0.01, "expected initial height 80.0 (30+10+40), got \{start}")
+  on.set(false)
+  // 100ms host stall before Frame 1 rebases the pick's shrinking way.
+  tree.frame(300.0, 400.0, now=216.0)
+  let mid = tree.nodes[b.at].lh
+  cff_check(mid > 35.0 && mid < start, "stalled Frame 1 must show pick shrinking smoothly, got \{mid}")
+  for i in 1..=50 {
+    tree.frame(300.0, 400.0, now=216.0 + i.to_double() * 16.0)
+  }
+  let end = tree.nodes[b.at].lh
+  cff_check((end - 30.0).abs() < 0.01, "empty pick place must reach DisplayNone with zero leftover gap: start=\{start}, mid=\{mid}, end=\{end}")
+  tree.dispose()
+}
+
+test "come_first_frame: shared with_stays told interval stays synchronized when same-batch show rebases" {
+  for delay in [40.0, 100.0, 200.0] {
+    let open = signals::signal(false)
+    let flight = Flight::{
+      way: fn(_) {
+        (400.0, fn(ms) {
+          if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { ms / 400.0 }
+        })
+      },
+    }
+    let pics : Array[View] = []
+    let ends : Array[Double] = []
+    let progress : Array[(Double) -> Double] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(page : View) {
+        page.width(400.0).height(300.0) |> ignore
+        page.box(fn(t : View) {
+          t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("photo", flight, stays=true) |> ignore
+        }) |> ignore
+        page.show(fn() { open.get() }, fn(v : View) { v.height(40.0) |> ignore })
+      }) |> ignore
+      root.box(fn(layer : View) {
+        layer.over(true).stacked(1).width(400.0).height(300.0) |> ignore
+        layer.show(fn() { open.get() }, fn(p : View) {
+          pics.push(p)
+          p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL) |> ignore
+          p.shared("photo", flight, with_stays=true, told=fn(_, b, f) {
+            ends.push(b)
+            progress.push(f)
+          }) |> ignore
+        })
+      }) |> ignore
+    }, host_clock=fn() { true })
+    tree.frame(400.0, 300.0, now=100.0)
+    tree.event(100.0, fn() { open.set(true) })
+    tree.frame(400.0, 300.0, now=100.0 + delay)
+    cff_check(!ends.is_empty(), "delay=\{delay}: missing shared told callback")
+    let i = ends.length() - 1
+    let end = signals::untracked(fn() { pics[0].flight_ends_now().unwrap_or(-1.0) })
+    let stopped = ends[i]
+    let frac = (progress[i])(stopped)
+    tree.frame(400.0, 300.0, now=stopped)
+    let actual = signals::untracked(fn() { pics[0].flight_across_now() })
+    cff_check((end - stopped).abs() < 0.01 && frac > 0.999 && actual > 0.999, "delay=\{delay}: told=\{stopped}, actual=\{end}, frac=\{frac}, across=\{actual}")
+    tree.dispose()
+  }
+}
+
+test "come_first_frame: unmounting rebased parent clears owned hand_at_end wake" {
+  for stall in [40.0, 100.0, 200.0] {
+    let shown = signals::signal(false)
+    let kept = signals::signal(true)
+    let t = Tree::new(fn(root : View) {
+      root.width(200.0).height(200.0) |> ignore
+      root.show(fn() { kept.get() }, fn(col : View) {
+        col.width(200.0).height(200.0) |> ignore
+        col.show(fn() { shown.get() }, fn(v : View) { v.height(40.0) |> ignore })
+      }, at_once=true)
+    }, host_clock=fn() { true })
+    t.frame(200.0, 200.0, now=100.0)
+    shown.set(true)
+    t.frame(200.0, 200.0, now=100.0 + stall)
+    kept.set(false)
+    t.frame(200.0, 200.0, now=116.0 + stall)
+    t.frame(200.0, 200.0, now=132.0 + stall)
+    let wake = match t.wake() { Some(at) => at, Option::None => -1.0 }
+    cff_check(wake < 0.0 && t.ways_end() < 0.0, "stall=\{stall}: orphan wake=\{wake} ways_end=\{t.ways_end()}")
+    t.dispose()
+  }
+}
+
+test "come_first_frame: pre-frame bring_to at +499ms followed by Frame 1 at +501ms reverts and settles stale close" {
+  let keys = signals::signal([1, 2, 3])
+  let closing : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { keys.get() },
+        fn(r : View, k : Int) {
+          if k == 2 { closing.push(r) }
+          r.box(fn(b : View) { b.height(40.0).width(280.0) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((120.0, fn(x) { x })) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  keys.set([1, 3])
+  tree.bring_to(615.0)
+  tree.frame(300.0, 400.0, now=617.0)
+  cff_check(!closing[0].alive(), "120ms close must settle when Frame 1 arrives at +501ms after +499ms bring_to")
+  tree.dispose()
+}
+
+test "come_first_frame: pre-frame bring_to at +23ms does not rewind on stalled Frame 1 at +100ms" {
+  let keys = signals::signal([1, 2, 3])
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { keys.get() },
+        fn(r : View, k : Int) {
+          rows.set(k, r)
+          r.box(fn(b : View) { b.height(40.0).width(280.0) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        goes_way=fn(_) { Some((120.0, fn(x) { x })) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+    |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  let r2 = cff_get(rows, 2)
+  keys.set([1, 3])
+  tree.bring_to(116.0 + 23.0)
+  let w2 = cff_find_coming_at(tree, r2.at)
+  let h_before = tree.nodes[w2].lh
+  tree.frame(300.0, 400.0, now=116.0 + 100.0)
+  let h_after = tree.nodes[w2].lh
+  cff_check(h_after <= h_before + 1.0e-6 && h_after > 20.0, "Frame 1 must not rewind +23ms bring_to height: before=\{h_before} after=\{h_after}")
+  tree.dispose()
+}
+
+test "come_first_frame: staggered live flight survives older batch expiry after shared bring_to" {
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let pics : Array[View] = []
+  let flight = Flight::{
+    way: fn(_) {
+      (400.0, fn(ms) {
+        if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { ms / 400.0 }
+      })
+    },
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.box(fn(col : View) {
+      col.width(200.0).height(120.0) |> ignore
+      col.show(fn() { a.get() }, fn(v : View) { v.height(40.0) |> ignore })
+    }) |> ignore
+    root.box(fn(col : View) {
+      col.width(200.0).height(120.0) |> ignore
+      col.show(fn() { b.get() }, fn(v : View) {
+        pics.push(v)
+        v.width(80.0).height(60.0).ground(0x3366CCFFL) |> ignore
+        v.flies_in(flight, fn(to) { Some((to.0 + 100.0, to.1, to.2, to.3)) }, container=true) |> ignore
+      })
+    }) |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(400.0, 300.0, now=100.0)
+  tree.event(100.0, fn() { a.set(true) })
+  tree.event(300.0, fn() { b.set(true) })
+  tree.bring_to(400.0)
+  tree.frame(400.0, 300.0, now=601.0)
+  let v = pics[0]
+  let end = signals::untracked(fn() { v.flight_ends_now().unwrap_or(-1.0) })
+  let p = signals::untracked(fn() { v.flight_across_now() })
+  cff_check((end - 985.0).abs() < 0.01 && (p - 0.04).abs() < 0.01, "batch B flight must advance to 585..985 (p=0.04) when batch A expires: end=\{end}, p=\{p}")
+  tree.dispose()
+}
+
+test "come_first_frame: pick leave longer than move_most_ms survives expiry rollback after bring_to" {
+  for cfg in [(900.0, 190.0, 1001.0), (600.0, 450.0, 701.0)] {
+    let (leave_ms, bring_ms, end_ms) = cfg
+    let released = signals::ref_new(false)
+    let on = signals::signal(true)
+    let old : Array[View] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(300.0).height(400.0).scrolls_window(
+          Scroll::list(),
+          fn() { [1, 2, 3] },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.gap(10.0) |> ignore
+              b.box(fn(z : View) { z.height(30.0) |> ignore }) |> ignore
+              if k == 2 {
+                b.pick(fn() { on.get() }, fn(x : View, s : Bool) {
+                  x.box(fn(f : View) {
+                    if s {
+                      old.push(f)
+                      f.owns(fn() { released.v = true })
+                    }
+                    f.width(120.0).height(if s { 40.0 } else { 120.0 }) |> ignore
+                  }) |> ignore
+                }, leave=leave_ms)
+              }
+            }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+        ) |> ignore
+      }) |> ignore
+    }, host_clock=fn() { true })
+    tree.frame(300.0, 400.0, now=100.0)
+    tree.event(100.0, fn() { on.set(false) })
+    tree.bring_to(bring_ms)
+    tree.frame(300.0, 400.0, now=601.0)
+    cff_check(old[0].alive() && !released.v, "leave=\{leave_ms} bring=\{bring_ms}: rollback shortened leave at +501")
+    tree.frame(300.0, 400.0, now=end_ms)
+    cff_check(!old[0].alive() && released.v, "leave=\{leave_ms} bring=\{bring_ms}: leave did not settle at \{end_ms}")
+    tree.dispose()
+  }
+}
+
+test "come_first_frame: dead older batch node still rolls back live sibling flight on expiry" {
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let pics : Array[View] = []
+  let flight = Flight::{
+    way: fn(_) {
+      (400.0, fn(ms) {
+        if ms <= 0.0 { 0.0 } else if ms >= 400.0 { 1.0 } else { ms / 400.0 }
+      })
+    },
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.show(fn() { a.get() }, fn(v : View) { v.height(40.0) |> ignore })
+    root.show(fn() { b.get() }, fn(v : View) {
+      pics.push(v)
+      v.width(80.0).height(60.0).ground(0x3366CCFFL) |> ignore
+      v.flies_in(flight, fn(to) { Some((to.0 + 100.0, to.1, to.2, to.3)) }, container=true) |> ignore
+    }, at_once=true)
+  }, host_clock=fn() { true })
+  tree.frame(400.0, 300.0, now=100.0)
+  tree.event(100.0, fn() {
+    a.set(true)
+    b.set(true)
+  })
+  tree.bring_to(350.0)
+  tree.event(400.0, fn() { a.set(false) })
+  tree.frame(400.0, 300.0, now=601.0)
+  let end = signals::untracked(fn() { pics[0].flight_ends_now().unwrap_or(-1.0) })
+  let p = signals::untracked(fn() { pics[0].flight_across_now() })
+  cff_check(end < 0.0 && p >= 0.999, "sibling flight from expired batch must settle at +501 even after a left: end=\{end}, p=\{p}")
+  tree.dispose()
+}
+
+test "come_first_frame: empty pick folded into later sibling show hides with zero permanent gap" {
+  let open = signals::signal(false)
+  let on = signals::signal(true)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { [1, 2, 3] },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.gap(10.0) |> ignore
+            b.box(fn(z : View) { z.height(30.0) |> ignore }) |> ignore
+            if k == 2 {
+              refs.push(b)
+              b.show(fn() { open.get() }, fn(z : View) { z.height(60.0) |> ignore })
+              b.pick(fn() { on.get() }, fn(x : View, s : Bool) {
+                if s {
+                  x.box(fn(f : View) { f.width(120.0).height(40.0) |> ignore }) |> ignore
+                }
+              }, leave=200.0)
+            }
+          }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+      ) |> ignore
+    }) |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  let row = tree.nodes[refs[0].at]
+  tree.event(116.0, fn() { on.set(false) })
+  tree.event(450.0, fn() { open.set(true) })
+  tree.bring_to(480.0)
+  tree.frame(300.0, 400.0, now=510.0)
+  for i in 1..=60 {
+    tree.frame(300.0, 400.0, now=510.0 + i.to_double() * 16.0)
+  }
+  let wake = tree.wake().unwrap_or(-1.0)
+  cff_check((row.lh - 100.0).abs() < 0.01 && wake < 0.0, "empty pick re-grouped with sibling show must reach DisplayNone (100pt, wake=-1), got lh=\{row.lh} wake=\{wake}")
+  tree.dispose()
+}
+
+test "come_first_frame: empty pick extended twice by sibling shows hides cleanly and switch-back stays visible" {
+  // Part A: extended twice by two staggered sibling shows -> still hides cleanly (30+10+60+10+50 = 160pt).
+  let open1 = signals::signal(false)
+  let open2 = signals::signal(false)
+  let on = signals::signal(true)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { [1, 2, 3] },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.gap(10.0) |> ignore
+            b.box(fn(z : View) { z.height(30.0) |> ignore }) |> ignore
+            if k == 2 {
+              refs.push(b)
+              b.show(fn() { open1.get() }, fn(z : View) { z.height(60.0) |> ignore })
+              b.show(fn() { open2.get() }, fn(z : View) { z.height(50.0) |> ignore })
+              b.pick(fn() { on.get() }, fn(x : View, s : Bool) {
+                if s {
+                  x.box(fn(f : View) { f.width(120.0).height(40.0) |> ignore }) |> ignore
+                }
+              }, leave=200.0)
+            }
+          }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+      ) |> ignore
+    }) |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  let row = tree.nodes[refs[0].at]
+  tree.event(116.0, fn() { on.set(false) })
+  tree.event(450.0, fn() { open1.set(true) })
+  tree.bring_to(480.0)
+  tree.frame(300.0, 400.0, now=510.0)
+  tree.event(620.0, fn() { open2.set(true) })
+  tree.frame(300.0, 400.0, now=680.0)
+  for i in 1..=80 {
+    tree.frame(300.0, 400.0, now=680.0 + i.to_double() * 16.0)
+  }
+  let wake = tree.wake().unwrap_or(-1.0)
+  cff_check((row.lh - 160.0).abs() < 0.01 && wake < 0.0, "twice-extended empty pick must reach 160pt with wake=-1: lh=\{row.lh} wake=\{wake}")
+  // Part B: switch back to non-empty -> must become visible again (160 + 10 + 40 = 210pt).
+  tree.event(2000.0, fn() { on.set(true) })
+  for i in 1..=60 {
+    tree.frame(300.0, 400.0, now=2060.0 + i.to_double() * 16.0)
+  }
+  cff_check((row.lh - 210.0).abs() < 0.01, "switched-back non-empty pick must settle at 210pt: lh=\{row.lh}")
+  tree.dispose()
+}
+
+test "come_first_frame: ComeGroup detaches member styles on settle and mid-animation unmount" {
+  // Part A: grouped empty pick + sibling show detaches all Style <-> ComeGroup links on settle across delays.
+  for delay in [80.0, 334.0, 499.0] {
+    let open = signals::signal(false)
+    let on = signals::signal(true)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(300.0).height(400.0).scrolls_window(
+          Scroll::list(),
+          fn() { [1] },
+          fn(slot : View, _ : Int) {
+            slot.box(fn(b : View) {
+              b.gap(10.0) |> ignore
+              b.box(fn(z : View) { z.height(30.0) |> ignore }) |> ignore
+              b.show(fn() { open.get() }, fn(z : View) { z.height(60.0) |> ignore })
+              b.pick(fn() { on.get() }, fn(x : View, s : Bool) {
+                if s { x.box(fn(f : View) { f.height(40.0) |> ignore }) |> ignore }
+              }, leave=200.0)
+            }) |> ignore
+          },
+          est=40.0,
+          follows=fn() { false },
+        ) |> ignore
+      }) |> ignore
+    }, host_clock=fn() { true })
+    tree.frame(300.0, 400.0, now=100.0)
+    tree.frame(300.0, 400.0, now=116.0)
+    tree.event(116.0, fn() { on.set(false) })
+    tree.event(116.0 + delay, fn() { open.set(true) })
+    for i in 1..=60 {
+      tree.frame(300.0, 400.0, now=116.0 + delay + i.to_double() * 16.0)
+    }
+    let mut grouped = 0
+    for m in tree.nodes {
+      if m.is_live() && m.flex.style.come_group() is Some(_) {
+        grouped = grouped + 1
+      }
+    }
+    cff_check(grouped == 0 && tree.wake().unwrap_or(-1.0) < 0.0, "delay=\{delay}: settled tree must retain 0 ComeGroup refs, got \{grouped}")
+    tree.dispose()
+  }
+  // Part B: unmounting one member mid-animation removes it from g.members while surviving member finishes and clears g.
+  let open = signals::signal(false)
+  let on = signals::signal(true)
+  let kept = signals::signal(true)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0) |> ignore
+    root.box(fn(b : View) {
+      b.gap(10.0) |> ignore
+      b.show(fn() { kept.get() }, fn(h : View) {
+        h.show(fn() { open.get() }, fn(z : View) { z.height(60.0) |> ignore })
+      }, at_once=true)
+      b.pick(fn() { on.get() }, fn(x : View, s : Bool) {
+        if s { x.box(fn(f : View) { f.height(40.0) |> ignore }) |> ignore }
+      }, leave=200.0)
+    }) |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  tree.event(116.0, fn() { on.set(false) })
+  tree.event(450.0, fn() { open.set(true) })
+  tree.frame(300.0, 400.0, now=466.0)
+  tree.event(482.0, fn() { kept.set(false) })
+  for i in 1..=60 {
+    tree.frame(300.0, 400.0, now=482.0 + i.to_double() * 16.0)
+  }
+  let mut grouped = 0
+  for m in tree.nodes {
+    if m.is_live() && m.flex.style.come_group() is Some(_) {
+      grouped = grouped + 1
+    }
+  }
+  cff_check(grouped == 0 && tree.wake().unwrap_or(-1.0) < 0.0, "mid-animation unmount must leave 0 ComeGroup refs, got \{grouped}")
+  tree.dispose()
+}
+
+test "come_first_frame: stalled curtain batch shifts CurtainRun.at and ends in lockstep" {
+  let clock = signals::ref_new(100.0)
+  let keys = signals::signal([0, 5, 6, 7, 8, 9, 10])
+  let place : ListPlace[Int] = ListPlace::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(240.0).height(210.0) |> ignore
+      p.scrolls_window(Scroll::list(), fn() { keys.get() }, fn(row : View, _ : Int) {
+        row.box(fn(b : View) { b.height(30.0) |> ignore }) |> ignore
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, time=fn() { clock.v }, host_clock=fn() { true })
+  place.set_curtain(fn(k) { k > 0 && k < 5 })
+  tree.frame(240.0, 210.0, now=100.0)
+  clock.v = 116.0
+  tree.frame(240.0, 210.0, now=116.0)
+  transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) })
+  let mut orig_ends = -1.0
+  for n in tree.nodes {
+    if n.is_live() && n.coming() && n.flex.style.come_curtain() is Some((run, _)) {
+      orig_ends = run.ends
+      break
+    }
+  }
+  cff_check(orig_ends > 116.0, "expected active CurtainRun after transition")
+  // Pre-frame bring_to at +80ms shifts run.at and run.ends together without consuming come_unseen.
+  clock.v = 196.0
+  tree.bring_to(196.0)
+  let mut saw_shifted = false
+  for n in tree.nodes {
+    if n.is_live() && n.coming() && n.flex.style.come_curtain() is Some((run, _)) {
+      let expected_at = 196.0 - 16.0
+      cff_check((run.at - expected_at).abs() < 0.5, "CurtainRun.at must shift to \{expected_at}, got \{run.at}")
+      cff_check((run.ends - (orig_ends + (expected_at - 116.0))).abs() < 0.5, "CurtainRun.ends must shift by delta, got \{run.ends}")
+      saw_shifted = true
+      break
+    }
+  }
+  cff_check(saw_shifted, "expected CurtainRun node shifted on pre-frame bring_to")
+  // Frame 1 at +120ms shifts further to 236 - 16 = 220 and settles cleanly.
+  clock.v = 236.0
+  tree.frame(240.0, 210.0, now=236.0)
+  for i in 1..=35 {
+    clock.v = 236.0 + i.to_double() * 16.0
+    tree.frame(240.0, 210.0, now=clock.v)
+  }
+  cff_check(tree.wake().unwrap_or(-1.0) < 0.0, "stalled curtain must settle to idle")
+  tree.dispose()
+}
+
+test "come_first_frame: surviving rebased View::comes moves owned hand_at_end deadline to rebased come_ends" {
+  let open = signals::signal(false)
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0) |> ignore
+    root.show(fn() { open.get() }, fn(v : View) {
+      box_ref.v = Some(v)
+      v.width(120.0).height(60.0) |> ignore
+    })
+  }, host_clock=fn() { true })
+  tree.frame(200.0, 200.0, now=100.0)
+  tree.frame(200.0, 200.0, now=116.0)
+  tree.event(116.0, fn() { open.set(true) })
+  let orig_ends = match box_ref.v {
+    Some(v) if v.live() is Some(m) => m.flex.style.come_ends()
+    _ => -1.0
+  }
+  cff_check(orig_ends > 116.0, "expected initial come_ends")
+  tree.frame(200.0, 200.0, now=236.0)
+  let rebased_ends = match box_ref.v {
+    Some(v) if v.live() is Some(m) => m.flex.style.come_ends()
+    _ => -1.0
+  }
+  cff_check(rebased_ends > orig_ends + 90.0, "expected rebased come_ends > orig_ends + 90")
+  let has_rebased = tree.hand_ends.contains(rebased_ends)
+  let has_orig = tree.hand_ends.contains(orig_ends)
+  cff_check(has_rebased && !has_orig, "hand_ends must track rebased come_ends=\{rebased_ends} (not stale \{orig_ends})")
+  tree.dispose()
+}
+
+test "come_first_frame: expired come_span_saved restores exact span even while another batch shifts forward" {
+  let pick_state = signals::signal(0)
+  let show_b = signals::signal(false)
+  let pick_place : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let old_fader : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { [1] },
+        fn(slot : View, _ : Int) {
+          slot.box(fn(b : View) {
+            b.pick(fn() { pick_state.get() }, fn(x : View, s : Int) {
+              if s == 0 { old_fader.v = Some(x) }
+              x.box(fn(f : View) { f.height(if s == 0 { 40.0 } else { 90.0 }) |> ignore }) |> ignore
+            }, leave=200.0)
+            pick_place.v = Some(b)
+          }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+      ) |> ignore
+    }) |> ignore
+    root.show(fn() { show_b.get() }, fn(v : View) { v.height(50.0) |> ignore })
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  // Batch 1 at t=116: list-held pick(leave=200) -> old fader has span = max(200, move_most_ms) = 320.
+  tree.event(116.0, fn() { pick_state.set(1) })
+  let orig_span = match old_fader.v {
+    Some(f) if f.live() is Some(n) => n.interact.motion.span
+    _ => -1.0
+  }
+  cff_check(orig_span >= 200.0, "expected initial pick fader span")
+  // Pre-frame bring_to at +400ms (t=516) extends old_fader.span beyond orig_span and records ComeSpanSaved.
+  tree.bring_to(516.0)
+  let ext_span = match old_fader.v {
+    Some(f) if f.live() is Some(n) => n.interact.motion.span
+    _ => -1.0
+  }
+  cff_check(ext_span > orig_span + 100.0, "expected pre-frame bring_to to extend span: \{orig_span} -> \{ext_span}")
+  // Start batch 2 at t=520 (will shift forward when t=620 arrives).
+  tree.event(520.0, fn() { show_b.set(true) })
+  // At t=620: batch 1 expires (620 - 116 = 504 > 500, delta < 0) while batch 2 shifts forward (delta > 0) in the same call!
+  tree.bring_to(620.0)
+  // Batch 1's old_fader must have had its span restored to orig_span (and then swept once left_at + orig_span <= 620).
+  let still_extended = match old_fader.v {
+    Some(f) if f.live() is Some(n) => n.interact.motion.span > orig_span + 1.0
+    _ => false
+  }
+  cff_check(!still_extended, "expired batch must restore orig_span even when another batch shifts forward in the same call")
+  tree.dispose()
+}
+
+test "come_first_frame: ways_off recheck timer shifts with stalled list row way instead of firing early" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(400.0).scrolls_window(
+        Scroll::list(),
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(r : View) { r.height(40.0) |> ignore }) |> ignore
+        },
+        est=40.0,
+        follows=fn() { false },
+        comes=fn(k) { k == 4 },
+        comes_way=fn(_) { Some((200.0, fn(x) { x })) },
+      ) |> ignore
+    }) |> ignore
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=116.0)
+  tree.event(116.0, fn() { keys.set([0, 1, 2, 3, 4]) })
+  // Stall 120ms -> Frame 1 at 236 anchors start at 220, so rebased end is 420 (not un-rebased 316).
+  tree.frame(300.0, 400.0, now=236.0)
+  let mut early_once = false
+  for d in tree.timeline {
+    match d {
+      .Once(o, _) if o.live.v && o.batch_at == 116.0 && o.at < 400.0 => early_once = true
+      _ => ()
+    }
+  }
+  cff_check(!early_once, "ways_off recheck timer must shift to rebased end (>= 420), not stay at 316")
+  for i in 1..=20 {
+    tree.frame(300.0, 400.0, now=236.0 + i.to_double() * 16.0)
+  }
+  cff_check(tree.wake().unwrap_or(-1.0) < 0.0, "stalled row must settle cleanly to idle")
+  tree.dispose()
+}
+
+test "come_first_frame: come_rebased retains >8 staggered active batches and drains cleanly to 0 after settle" {
+  let flags : Array[signals::Signal[Bool]] = []
+  for _ in 0..<16 {
+    flags.push(signals::signal(false))
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0) |> ignore
+    for i in 0..<16 {
+      let s = flags[i]
+      root.box(fn(col : View) {
+        col.width(280.0) |> ignore
+        col.show(fn() { s.get() }, fn(v : View) { v.width(200.0).height(16.0) |> ignore })
+      })
+      |> ignore
+    }
+  }, host_clock=fn() { true })
+  tree.frame(300.0, 400.0, now=100.0)
+  for i in 0..<16 {
+    let t_ev = 100.0 + i.to_double()
+    tree.event(t_ev, fn() { flags[i].set(true) })
+  }
+  tree.frame(300.0, 400.0, now=400.0)
+  cff_check(tree.come_rebased.length() == 16, "come_rebased must retain all 16 active batches, got \{tree.come_rebased.length()}")
+  for i in 0..<16 {
+    let orig = 100.0 + i.to_double()
+    let mapped = tree.come_moment_of(orig)
+    cff_check(mapped > 350.0, "batch \{i} (orig=\{orig}) evicted from come_rebased: mapped=\{mapped}")
+  }
+  // Once all animations settle (+200ms margin), come_rebased must prune cleanly back to 0.
+  tree.frame(300.0, 400.0, now=1600.0)
+  cff_check(tree.come_rebased.is_empty(), "come_rebased must drain to 0 at rest, got \{tree.come_rebased.length()}")
+  tree.dispose()
+}
