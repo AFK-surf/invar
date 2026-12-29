@@ -4865,7 +4865,8 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 // a click off it (mac_outside_click_is_inside).
 // Such a click resigns its key and says {"window_blur": wid} once (blurSaid: the resign key that follows, or AppKit's
 // as the app then hides it, says none more); nothing is hidden or closed here, the app closes it as it likes. A click in
-// the panel itself, in a window of its own (a child window), or on the tray icon (which opens and closes it itself) is
+// the panel itself, in a window of its own (a child window or sheet), on the tray icon (which opens and closes it
+// itself), or in the system's in-process input method candidate window while composing (mac_outside_click_is_inside) is
 // not outside. The monitors are there only while some panel is watched, removed with the last of them.
 static id mac_outside_global_monitor = nil;
 static id mac_outside_local_monitor = nil;
@@ -4883,23 +4884,47 @@ static BOOL mac_outside_watched(MBWinSlot *slot) {
 }
 
 // Whether a click at `pt` (screen, Cocoa coordinates), landing in the app's own window `ewin` (nil: another app's, or
-// none), is the panel's own: not outside it.
+// none), is the panel's own (the panel itself, or a child window or sheet attached to it): not outside it.
 static BOOL mac_outside_click_in_own_window(MBWinSlot *slot, NSWindow *ewin) {
-  for (NSWindow *e = ewin; e; e = e.parentWindow)
+  for (NSWindow *e = ewin; e; e = e.parentWindow ?: e.sheetParent)
     if (e == slot.win) return YES;
   return NO;
 }
 
-// Inside: the panel or a window of its own, or the tray icon. Outside: another app's click (the global monitor's:
-// AppKit gives it only clicks sent to other apps, so one there went to a window over the panel, or through it), any
-// other window of the app's (one over the panel's frame too); while the panel lets clicks through
-// (window_set_ignores_mouse, or its click regions' outside under the pointer), wherever. A click of the app's own with
-// no window (the local monitor's) in its frame where it takes clicks (in a click region where it has them) is its own.
+// Whether `ewin` (or any ancestor in its parentWindow / sheetParent chain) belongs to any host-created window in
+// `win_slots`.
+static BOOL mac_outside_click_in_any_host_window(NSWindow *ewin) {
+  if (!ewin) return NO;
+  __block BOOL found = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (found) return;
+    if (mac_outside_click_in_own_window(slot, ewin)) found = YES;
+  });
+  return found;
+}
+
+// Inside: the panel or a window of its own (a child window or sheet attached to it), or the tray icon; or, while the
+// panel is the key window, takes clicks (only explicit window_set_ignores_mouse is checked: hit_rects pass-through does
+// not apply here, since the candidate window often extends outside the panel's click regions), and its view holds
+// marked text, an unparented NSPanel of the app's above NSFloatingWindowLevel with no windowController that cannot
+// become key and does not belong to any host-created window (the system's in-process input method candidate window;
+// any native app-created NSPanel sharing those same public properties is treated the same while composing). Outside:
+// another app's click (the global monitor's: AppKit gives it only clicks sent to other apps, so one there went to a
+// window over the panel, or through it), any other window of the app's (one over the panel's frame too); while the
+// panel lets clicks through (window_set_ignores_mouse, or its click regions' outside under the pointer), wherever. A
+// click of the app's own with no window (the local monitor's) in its frame where it takes clicks (in a click region
+// where it has them) is its own.
 static BOOL mac_outside_click_is_inside(MBWinSlot *slot, NSPoint pt, NSWindow *ewin, BOOL global) {
   NSWindow *w = slot.win;
   if (global) return NO;
   if (mac_outside_click_in_own_window(slot, ewin)) return YES;
   if (ewin && ewin == mac_tray_button_window()) return YES;
+  if (ewin && !slot.ignoresMouseEvents && w.isKeyWindow && slot.view && [slot.view hasMarkedText] &&
+      [ewin isKindOfClass:[NSPanel class]] && !ewin.parentWindow && !ewin.sheetParent &&
+      !ewin.canBecomeKeyWindow && ewin.level > NSFloatingWindowLevel && !ewin.windowController &&
+      !mac_outside_click_in_any_host_window(ewin))
+    return YES;
   if (ewin || slot.ignoresMouseEvents || w.ignoresMouseEvents) return NO;
   if (!NSPointInRect(pt, w.frame)) return NO;
   if (!slot->hitRects.active) return YES;

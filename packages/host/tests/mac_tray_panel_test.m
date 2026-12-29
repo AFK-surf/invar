@@ -13672,6 +13672,475 @@ static void test_mac_panel_outside_click(void) {
   if (before == failed) printf("mac_tray_panel: non-activating panel blur on a click outside ok\n");
 }
 
+@interface MockOutsideClickWindow : NSWindow
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) BOOL mockKey;
+@property(nonatomic) BOOL mockCanBecomeKey;
+@property(nonatomic, weak) NSWindow *mockSheetParent;
+@end
+@implementation MockOutsideClickWindow
+- (BOOL)isVisible { return self.mockVisible; }
+- (BOOL)isKeyWindow { return self.mockKey; }
+- (BOOL)canBecomeKeyWindow { return self.mockCanBecomeKey; }
+- (NSWindow *)sheetParent { return self.mockSheetParent; }
+- (void)resignKeyWindow { self.mockKey = NO; }
+@end
+
+@interface MockOutsideClickPanel : NSPanel
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) BOOL mockKey;
+@property(nonatomic) BOOL mockCanBecomeKey;
+@property(nonatomic, weak) NSWindow *mockSheetParent;
+@end
+@implementation MockOutsideClickPanel
+- (BOOL)isVisible { return self.mockVisible; }
+- (BOOL)isKeyWindow { return self.mockKey; }
+- (BOOL)canBecomeKeyWindow { return self.mockCanBecomeKey; }
+- (NSWindow *)sheetParent { return self.mockSheetParent; }
+- (void)resignKeyWindow { self.mockKey = NO; }
+@end
+
+// Clicking an in-process unparented NSPanel above NSFloatingWindowLevel with no windowController that cannot become key
+// and does not belong to any host window (such as the system's input-method candidate bar) while a panel is key, takes
+// clicks, and holds active marked text is not outside the panel; failing any single precondition blurs the panel.
+// Sheets attached to a panel count as its own window, while sheets attached to another host window count as outside.
+static void test_mac_panel_outside_click_ime_candidate(void) {
+  int before = failed;
+  NSMutableSet<NSNumber *> *created_win_nums = [NSMutableSet set];
+  @autoreleasepool {
+    mb_text_fn saved_text = mb_cb.text;
+    mb_cb.text = non_mod_test_text_cb;
+    CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+    NSString *spec_a = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":100,\"y\":120,\"w\":200,\"h\":150}";
+    NSString *spec_b = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":420,\"y\":120,\"w\":160,\"h\":100}";
+    int a = mb_host_windows(1, 0, mb_string_from_ns(spec_a));
+    int bw = mb_host_windows(1, 0, mb_string_from_ns(spec_b));
+    MBWinSlot *as = a > 0 ? win_slots[@(a)] : nil;
+    MBWinSlot *bs = bw > 0 ? win_slots[@(bw)] : nil;
+    NSWindow *orig_a_win = as ? as.win : nil;
+    NSWindow *orig_b_win = bs ? bs.win : nil;
+    NSMutableArray<NSWindow *> *mock_wins = [NSMutableArray array];
+    NSWindowController *cand_wc = nil;
+    NSWindowController *tool_wc = nil;
+
+    void (^track_win)(NSWindow *) = ^(NSWindow *w) {
+      if (!w) return;
+      [mock_wins addObject:w];
+      if (w.windowNumber > 0) [created_win_nums addObject:@(w.windowNumber)];
+    };
+
+    CHECK(a > 0 && bw > 0 && as && bs);
+    if (!as || !bs) goto cleanup;
+
+    {
+      MockOutsideClickWindow *panel_win =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(100, 120, 200, 150)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      panel_win.releasedWhenClosed = NO;
+      panel_win.mockVisible = YES;
+      panel_win.mockCanBecomeKey = YES;
+      track_win(panel_win);
+      as.win = panel_win;
+      as.hiddenByApp = NO;
+
+      // Positive candidate fixture: in-process NSPanel above NSFloatingWindowLevel, no parentWindow, no sheetParent,
+      // no windowController, cannot become key, not in win_slots.
+      MockOutsideClickPanel *cand =
+          [[MockOutsideClickPanel alloc] initWithContentRect:NSMakeRect(340, 180, 220, 28)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      cand.releasedWhenClosed = NO;
+      cand.mockVisible = YES;
+      cand.mockCanBecomeKey = NO;
+      cand.level = NSStatusWindowLevel + 1;
+      track_win(cand);
+
+      MockOutsideClickPanel *cand_keyable =
+          [[MockOutsideClickPanel alloc] initWithContentRect:NSMakeRect(340, 220, 160, 80)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      cand_keyable.releasedWhenClosed = NO;
+      cand_keyable.mockVisible = YES;
+      cand_keyable.mockCanBecomeKey = YES;
+      cand_keyable.level = NSStatusWindowLevel + 1;
+      track_win(cand_keyable);
+
+      MockOutsideClickWindow *plain_high =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(340, 180, 220, 28)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      plain_high.releasedWhenClosed = NO;
+      plain_high.mockVisible = YES;
+      plain_high.mockCanBecomeKey = NO;
+      plain_high.level = NSStatusWindowLevel + 1;
+      track_win(plain_high);
+
+      MockOutsideClickWindow *nonhost_root =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(560, 180, 160, 80)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      nonhost_root.releasedWhenClosed = NO;
+      nonhost_root.mockVisible = YES;
+      nonhost_root.mockCanBecomeKey = NO;
+      nonhost_root.level = NSNormalWindowLevel;
+      track_win(nonhost_root);
+
+      MockOutsideClickWindow *nonhost_child =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(580, 190, 100, 40)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      nonhost_child.releasedWhenClosed = NO;
+      nonhost_child.mockVisible = YES;
+      nonhost_child.mockCanBecomeKey = NO;
+      nonhost_child.level = NSNormalWindowLevel;
+      track_win(nonhost_child);
+
+      MockOutsideClickPanel *host_panel =
+          [[MockOutsideClickPanel alloc] initWithContentRect:NSMakeRect(420, 120, 160, 100)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      host_panel.releasedWhenClosed = NO;
+      host_panel.mockVisible = YES;
+      host_panel.mockCanBecomeKey = NO;
+      host_panel.level = NSStatusWindowLevel + 1;
+      track_win(host_panel);
+
+      MockOutsideClickWindow *host_child =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(430, 130, 80, 40)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      host_child.releasedWhenClosed = NO;
+      host_child.mockVisible = YES;
+      host_child.mockCanBecomeKey = NO;
+      track_win(host_child);
+
+      MockOutsideClickWindow *host_grandchild =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(440, 140, 60, 30)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      host_grandchild.releasedWhenClosed = NO;
+      host_grandchild.mockVisible = YES;
+      host_grandchild.mockCanBecomeKey = NO;
+      track_win(host_grandchild);
+
+      MockOutsideClickPanel *own_sheet =
+          [[MockOutsideClickPanel alloc] initWithContentRect:NSMakeRect(120, 140, 140, 60)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      own_sheet.releasedWhenClosed = NO;
+      own_sheet.mockVisible = YES;
+      own_sheet.mockCanBecomeKey = NO;
+      own_sheet.mockSheetParent = as.win;
+      track_win(own_sheet);
+
+      MockOutsideClickWindow *other_host_sheet_win =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(430, 130, 120, 60)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      other_host_sheet_win.releasedWhenClosed = NO;
+      other_host_sheet_win.mockVisible = YES;
+      other_host_sheet_win.mockCanBecomeKey = NO;
+      other_host_sheet_win.mockSheetParent = bs.win;
+      track_win(other_host_sheet_win);
+
+      MockOutsideClickPanel *other_host_sheet_panel =
+          [[MockOutsideClickPanel alloc] initWithContentRect:NSMakeRect(430, 130, 120, 60)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      other_host_sheet_panel.releasedWhenClosed = NO;
+      other_host_sheet_panel.mockVisible = YES;
+      other_host_sheet_panel.mockCanBecomeKey = NO;
+      other_host_sheet_panel.level = NSStatusWindowLevel + 1;
+      other_host_sheet_panel.mockSheetParent = bs.win;
+      track_win(other_host_sheet_panel);
+
+      NSPanel *tool_palette =
+          [[NSPanel alloc] initWithContentRect:NSMakeRect(640, 660, 210, 90)
+                                     styleMask:NSWindowStyleMaskBorderless
+                                       backing:NSBackingStoreBuffered
+                                         defer:NO];
+      tool_palette.releasedWhenClosed = NO;
+      tool_palette.hidesOnDeactivate = NO;
+      tool_palette.floatingPanel = YES;
+      tool_palette.level = NSFloatingWindowLevel;
+      tool_wc = [[NSWindowController alloc] initWithWindow:tool_palette];
+      track_win(tool_palette);
+
+      NSPoint out = NSMakePoint(360, 194);
+      void (^arm_panel)(void) = ^{
+        panel_win.mockKey = YES;
+        as.outsideArmed = YES;
+        as.blurSaid = NO;
+        mac_outside_sync_monitors();
+        drain_system_posts();
+      };
+
+      // P1: positive fixture (key, composing, takes clicks, unparented NSPanel above NSFloatingWindowLevel,
+      // no windowController, cannot become key).
+      arm_panel();
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(!as.ignoresMouseEvents && as.win.isKeyWindow && [as.view hasMarkedText]);
+      CHECK([cand isKindOfClass:[NSPanel class]] && !cand.parentWindow && !cand.sheetParent &&
+            !cand.canBecomeKeyWindow && cand.level > NSFloatingWindowLevel && !cand.windowController);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+
+      // P2: hit_rects active with pointer outside regions (as.win.ignoresMouseEvents == YES, as.ignoresMouseEvents == NO).
+      double region[4] = {0, 0, 5, 5};
+      mb_host_window_set_hit_rects(a, region, 1);
+      mac_apply_slot_mouse_passthrough(as, out);
+      arm_panel();
+      CHECK(!as.ignoresMouseEvents && as.win.ignoresMouseEvents && as.win.isKeyWindow && [as.view hasMarkedText]);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+      mb_host_window_set_hit_rects(a, NULL, 0);
+      as.win.ignoresMouseEvents = NO;
+
+      // P3: candidate NSPanel at level 20 (lowest level observed across normal/floating/status panels with or without
+      // -windowLevel on macOS 27.2.1 Simplified Pinyin) -> inside (no blur).
+      cand.level = 20;
+      arm_panel();
+      CHECK(cand.level == 20 && cand.level > NSFloatingWindowLevel && !cand.windowController);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+      cand.level = NSStatusWindowLevel + 1;
+
+      // N1: same candidate window, not composing -> blur.
+      [as.view unmarkText];
+      CHECK(![as.view hasMarkedText]);
+      arm_panel();
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // Restore marked text for the remaining composing checks.
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK([as.view hasMarkedText]);
+
+      // N2: marked text present, panel is not the key window -> blur.
+      arm_panel();
+      panel_win.mockKey = NO;
+      CHECK(!as.win.isKeyWindow && [as.view hasMarkedText]);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // N3: panel explicitly ignores mouse (window_set_ignores_mouse) -> blur.
+      mb_host_window_set_ignores_mouse(a, 1);
+      arm_panel();
+      CHECK(as.ignoresMouseEvents && as.win.isKeyWindow && [as.view hasMarkedText]);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      mb_host_window_set_ignores_mouse(a, 0);
+
+      // N4: ordinary NSWindow (not NSPanel) at level 26, unparented, cannot become key -> blur.
+      arm_panel();
+      CHECK(![plain_high isKindOfClass:[NSPanel class]] && !plain_high.parentWindow && !plain_high.sheetParent &&
+            !plain_high.canBecomeKeyWindow && plain_high.level > NSFloatingWindowLevel && !plain_high.windowController);
+      mac_outside_click(out, plain_high, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // N5: candidate NSPanel has a non-host parentWindow -> blur.
+      [plain_high addChildWindow:cand ordered:NSWindowAbove];
+      cand.level = NSStatusWindowLevel + 1;
+      arm_panel();
+      CHECK([cand isKindOfClass:[NSPanel class]] && cand.parentWindow == plain_high && !cand.sheetParent &&
+            !cand.canBecomeKeyWindow && cand.level > NSFloatingWindowLevel && !cand.windowController);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      [plain_high removeChildWindow:cand];
+      cand.level = NSStatusWindowLevel + 1;
+
+      // N6: candidate NSPanel has a non-host sheetParent -> blur.
+      cand.mockSheetParent = plain_high;
+      arm_panel();
+      CHECK([cand isKindOfClass:[NSPanel class]] && !cand.parentWindow && cand.sheetParent == plain_high &&
+            !cand.canBecomeKeyWindow && cand.level > NSFloatingWindowLevel && !cand.windowController);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      cand.mockSheetParent = nil;
+
+      // N7: NSPanel at level 26 that can become key -> blur.
+      arm_panel();
+      CHECK([cand_keyable isKindOfClass:[NSPanel class]] && cand_keyable.canBecomeKeyWindow &&
+            cand_keyable.level > NSFloatingWindowLevel && !cand_keyable.windowController);
+      mac_outside_click(out, cand_keyable, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // N8: candidate NSPanel at NSFloatingWindowLevel (on the threshold) -> blur.
+      cand.level = NSFloatingWindowLevel;
+      arm_panel();
+      CHECK(cand.level == NSFloatingWindowLevel && !cand.canBecomeKeyWindow && !cand.windowController);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      cand.level = NSStatusWindowLevel + 1;
+
+      // N9: another host slot's root window is an NSPanel at level 26 that cannot become key -> blur.
+      bs.win = host_panel;
+      arm_panel();
+      CHECK([bs.win isKindOfClass:[NSPanel class]] && !bs.win.parentWindow && !bs.win.sheetParent &&
+            !bs.win.canBecomeKeyWindow && bs.win.level > NSFloatingWindowLevel && !bs.win.windowController);
+      mac_outside_click(out, bs.win, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      bs.win = orig_b_win;
+
+      // N10: ewin == nil outside the panel frame -> blur.
+      arm_panel();
+      CHECK(!NSPointInRect(out, as.win.frame));
+      mac_outside_click(out, nil, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // N11: candidate NSPanel at level 26 owned by an NSWindowController -> blur.
+      cand_wc = [[NSWindowController alloc] initWithWindow:cand];
+      arm_panel();
+      CHECK([cand isKindOfClass:[NSPanel class]] && !cand.parentWindow && !cand.sheetParent &&
+            !cand.canBecomeKeyWindow && cand.level > NSFloatingWindowLevel && cand.windowController != nil);
+      mac_outside_click(out, cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      cand_wc.window = nil;
+      cand_wc = nil;
+
+      // C1: sheet attached to the panel itself, not composing -> inside (no blur).
+      [as.view unmarkText];
+      arm_panel();
+      CHECK(![as.view hasMarkedText] && own_sheet.sheetParent == as.win && !own_sheet.parentWindow);
+      mac_outside_click(out, own_sheet, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+
+      // Restore marked text for C2..C5.
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+
+      // C2: borderless sheet attached to another host window (ordinary NSWindow and level-26 NSPanel) -> both blur.
+      arm_panel();
+      CHECK(other_host_sheet_win.sheetParent == bs.win && !other_host_sheet_win.parentWindow &&
+            !other_host_sheet_win.canBecomeKeyWindow);
+      mac_outside_click(out, other_host_sheet_win, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      CHECK(other_host_sheet_panel.sheetParent == bs.win && !other_host_sheet_panel.parentWindow &&
+            [other_host_sheet_panel isKindOfClass:[NSPanel class]] && !other_host_sheet_panel.canBecomeKeyWindow &&
+            other_host_sheet_panel.level > NSFloatingWindowLevel && !other_host_sheet_panel.windowController);
+      mac_outside_click(out, other_host_sheet_panel, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // C3: another host window itself, its 1-level child, and its 2-level grandchild (cannot become key) -> all blur.
+      arm_panel();
+      mac_outside_click(out, bs.win, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      [bs.win addChildWindow:host_child ordered:NSWindowAbove];
+      [host_child addChildWindow:host_grandchild ordered:NSWindowAbove];
+      arm_panel();
+      CHECK(host_child.parentWindow == bs.win && !host_child.canBecomeKeyWindow);
+      mac_outside_click(out, host_child, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      CHECK(host_grandchild.parentWindow == host_child && host_child.parentWindow == bs.win &&
+            !host_grandchild.canBecomeKeyWindow);
+      mac_outside_click(out, host_grandchild, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      [host_child removeChildWindow:host_grandchild];
+      [bs.win removeChildWindow:host_child];
+
+      // C4: non-host ordinary borderless NSWindow at normal level and a borderless child under it -> both blur.
+      arm_panel();
+      CHECK(![nonhost_root isKindOfClass:[NSPanel class]] && nonhost_root.level == NSNormalWindowLevel &&
+            !nonhost_root.canBecomeKeyWindow);
+      mac_outside_click(out, nonhost_root, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      [nonhost_root addChildWindow:nonhost_child ordered:NSWindowAbove];
+      arm_panel();
+      CHECK(nonhost_child.parentWindow == nonhost_root && !nonhost_child.canBecomeKeyWindow);
+      mac_outside_click(out, nonhost_child, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      [nonhost_root removeChildWindow:nonhost_child];
+
+      // C5: standalone borderless floating tool NSPanel with an NSWindowController -> blur.
+      arm_panel();
+      CHECK([tool_palette isKindOfClass:[NSPanel class]] && tool_palette.floatingPanel &&
+            tool_palette.level == NSFloatingWindowLevel && tool_palette.windowController == tool_wc &&
+            !tool_palette.canBecomeKeyWindow && !tool_palette.parentWindow && !tool_palette.sheetParent);
+      mac_outside_click(out, tool_palette, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+    }
+
+  cleanup:
+    if (cand_wc) {
+      cand_wc.window = nil;
+      cand_wc = nil;
+    }
+    if (tool_wc) {
+      tool_wc.window = nil;
+      tool_wc = nil;
+    }
+    if (as) {
+      [as.view unmarkText];
+      if (orig_a_win) as.win = orig_a_win;
+      as.outsideArmed = NO;
+      as.blurSaid = NO;
+    }
+    if (bs && orig_b_win) bs.win = orig_b_win;
+    mac_outside_sync_monitors();
+
+    for (NSWindow *mw in mock_wins) {
+      if (mw.parentWindow) [mw.parentWindow removeChildWindow:mw];
+      for (NSWindow *ch in [mw.childWindows copy]) [mw removeChildWindow:ch];
+      if (mw.windowNumber > 0) [created_win_nums addObject:@(mw.windowNumber)];
+      [mw orderOut:nil];
+      [mw close];
+      if ([mw isKindOfClass:[MockOutsideClickWindow class]]) {
+        MockOutsideClickWindow *w = (MockOutsideClickWindow *)mw;
+        w.mockSheetParent = nil;
+        w.mockVisible = NO;
+      } else if ([mw isKindOfClass:[MockOutsideClickPanel class]]) {
+        MockOutsideClickPanel *p = (MockOutsideClickPanel *)mw;
+        p.mockSheetParent = nil;
+        p.mockVisible = NO;
+      }
+    }
+    [mock_wins removeAllObjects];
+
+    NSMutableArray<NSNumber *> *opened = [NSMutableArray array];
+    if (a > 0) [opened addObject:@(a)];
+    if (bw > 0) [opened addObject:@(bw)];
+    if (opened.count > 0) {
+      setenv("INVAR_WINDOW", "1", 1);
+      for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL {
+              for (NSNumber *k in opened)
+                if (win_slots[k] != nil) return NO;
+              return YES;
+            }, MB_TEST_WAIT_MOST, "ime outside-click panels' slots gone as they close", ^NSString * { return slots_left(opened); }));
+      unsetenv("INVAR_WINDOW");
+    }
+    CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+    drain_system_posts();
+    mb_cb.text = saved_text;
+  }
+
+  drain_main_queue();
+  NSSet *kept = mac_stream_kept_windows(-1);
+  int leaked = 0;
+  for (NSNumber *wn in created_win_nums)
+    if ([kept containsObject:wn]) leaked++;
+  CHECK(leaked == 0);
+  if (before == failed) printf("mac_tray_panel: outside click on IME candidate window ok\n");
+}
+
 // What a display stream still sees of the app: every window but those kept out of capture and the owner's own,
 // given to the running streams again as windows open, close or are kept out or no longer.
 static void test_mac_stream_kept_windows(void) {
@@ -15802,6 +16271,7 @@ int main(int argc, char **argv) {
       test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
       test_mac_tray_custom_icon();
       test_mac_panel_outside_click();
+      test_mac_panel_outside_click_ime_candidate();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
       test_mac_key_down_watchdog_reentry();
