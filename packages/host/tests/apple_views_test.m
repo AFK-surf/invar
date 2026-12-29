@@ -1222,6 +1222,17 @@ static void *dl_serve(void *arg) {
       dl_reply(c, "text/html", "",
                "<html><body><script>if(window.__post)window.__post('frame:'+(typeof window.__preloadRan)+'|'+"
                "(typeof window.invarHost));</script></body></html>");
+    } else if (!strcmp(path, "/find") || !strncmp(path, "/find?", 6)) {
+      dl_reply(c, "text/html; charset=utf-8", "",
+               "<!doctype html><html><body style='margin:0'>"
+               "<div style='position:absolute;top:100px'>alpha first Needle x1</div>"
+               "<div style='position:absolute;top:780px'>&#65535;&#65534;</div>"
+               "<div style='position:absolute;top:1400px'>second NEEDLE beta x2</div>"
+               "<div style='position:absolute;top:2700px'>third needle gamma x3</div>"
+               "<div style='height:3200px'></div></body></html>");
+    } else if (!strcmp(path, "/find2")) {
+      dl_reply(c, "text/html; charset=utf-8", "",
+               "<!doctype html><html><body><div>second page needle</div></body></html>");
     } else {
       dl_reply(c, "text/html", "", "<html><body>ok</body></html>");
     }
@@ -4451,6 +4462,150 @@ static void run_browser_isolated(void) {
 static void run_browser_address_anywhere(void) { run_browser_address(NO); }
 static void run_browser_address_public(void) { run_browser_address(YES); }
 
+static NSString *find_eval_str(WKWebView *wv, NSString *js) {
+  __block NSString *res = nil;
+  __block BOOL done = NO;
+  [wv evaluateJavaScript:js
+       completionHandler:^(id val, NSError *err) {
+         (void)err;
+         res = val ? [NSString stringWithFormat:@"%@", val] : @"";
+         done = YES;
+       }];
+  CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 5.0;
+  while (!done && CFAbsoluteTimeGetCurrent() < end) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+  }
+  return res ?: @"";
+}
+
+static BOOL find_wait_sel(WKWebView *wv, NSString *wantSel, NSString *wantCtxSub, double secs) {
+  NSString *js = @"JSON.stringify({sel:window.getSelection().toString(),"
+                 @"ctx:(window.getSelection().anchorNode&&window.getSelection().anchorNode.textContent)||''})";
+  CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + secs;
+  while (CFAbsoluteTimeGetCurrent() < end) {
+    NSString *raw = find_eval_str(wv, js);
+    NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    if ([o isKindOfClass:NSDictionary.class]) {
+      NSString *sel = o[@"sel"] ?: @"";
+      NSString *ctx = o[@"ctx"] ?: @"";
+      BOOL selOk = wantSel ? [sel isEqualToString:wantSel] : YES;
+      BOOL ctxOk = wantCtxSub ? [ctx containsString:wantCtxSub] : YES;
+      if (selOk && ctxOk) return YES;
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  return NO;
+}
+
+static void run_browser_find_in_page(void) {
+  int port = dl_server();
+  CHECK(port > 0);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  mb_views_forget(9);
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 400, 300))];
+  mb_views_use(9);
+  [w orderFront:nil];
+
+  NSString *u1 = [NSString stringWithFormat:@"http://127.0.0.1:%d/find", port];
+  NSString *u2 = [NSString stringWithFormat:@"http://127.0.0.1:%d/find2", port];
+  int32_t vid = mb_host_view_open(5, u16(u1));
+  CHECK(vid > 0);
+  mb_host_view_place(vid, 0, 0, 400, 300, 0, 0, 400, 300, 0, 0, 0, 0, 1);
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil && v.web != nil);
+  CHECK(address_until(vid, u1, 10));
+  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(v.loaded);
+
+  // 1. Malformed payloads (length 1 or invalid direction) are ignored and leave state untouched.
+  uint64_t g0 = v.findGen;
+  mb_host_view_tell(vid, 9, u16(@"f"));
+  mb_host_view_tell(vid, 9, u16(@"zneedle"));
+  CHECK(v.findQuery == nil && v.findGen == g0);
+
+  // 2. Single-character query (t.length == 2: "fx") tracks findQuery and finds the match.
+  mb_host_view_tell(vid, 9, u16(@"fx"));
+  CHECK([v.findQuery isEqualToString:@"x"] && v.findGen > g0);
+  CHECK(find_wait_sel(v.web, @"x", @"alpha first Needle x1", 5.0));
+
+  // 3. Query transition (falpha -> fneedle) on a page containing U+FFFF/U+FFFE lands on match #1 (not #2),
+  //    then steps forward (#1 -> #2 -> #3) and backward (#3 -> #2 -> #1).
+  mb_host_view_tell(vid, 9, u16(@"falpha"));
+  CHECK([v.findQuery isEqualToString:@"alpha"]);
+  CHECK(find_wait_sel(v.web, @"alpha", @"alpha first Needle x1", 5.0));
+  uint64_t g1 = v.findGen;
+  mb_host_view_tell(vid, 9, u16(@"fneedle"));
+  CHECK([v.findQuery isEqualToString:@"needle"] && v.findGen > g1);
+  CHECK(find_wait_sel(v.web, @"Needle", @"alpha first Needle x1", 5.0));
+  mb_host_view_tell(vid, 9, u16(@"fneedle"));
+  CHECK(find_wait_sel(v.web, @"NEEDLE", @"second NEEDLE beta", 5.0));
+  mb_host_view_tell(vid, 9, u16(@"fneedle"));
+  CHECK(find_wait_sel(v.web, @"needle", @"third needle gamma", 5.0));
+  mb_host_view_tell(vid, 9, u16(@"bneedle"));
+  CHECK(find_wait_sel(v.web, @"NEEDLE", @"second NEEDLE beta", 5.0));
+  mb_host_view_tell(vid, 9, u16(@"bneedle"));
+  CHECK(find_wait_sel(v.web, @"Needle", @"alpha first Needle x1", 5.0));
+
+  // 4. Fresh page: zero-hit search followed by empty-string clear resets findQuery/findGen without matching
+  //    U+FFFF/U+FFFE or scrolling the viewport, and subsequent fneedle lands on #1.
+  NSString *u1b = [NSString stringWithFormat:@"http://127.0.0.1:%d/find?fresh=1", port];
+  mb_host_view_site_load(vid, u16(u1b));
+  CHECK(address_until(vid, u1b, 10));
+  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(v.loaded && v.findQuery == nil);
+  mb_host_view_tell(vid, 9, u16(@"fno-such-hit"));
+  CHECK([v.findQuery isEqualToString:@"no-such-hit"]);
+  uint64_t g2 = v.findGen;
+  mb_host_view_tell(vid, 9, u16(@""));
+  CHECK(v.findQuery == nil && v.findGen > g2);
+  for (int i = 0; i < 15; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK([find_eval_str(v.web, @"window.getSelection().toString()") isEqualToString:@""]);
+  CHECK([find_eval_str(v.web, @"String(Math.round(window.scrollY))") isEqualToString:@"0"]);
+  mb_host_view_tell(vid, 9, u16(@"fneedle"));
+  CHECK([v.findQuery isEqualToString:@"needle"]);
+  CHECK(find_wait_sel(v.web, @"Needle", @"alpha first Needle x1", 5.0));
+
+  // 5. Fresh page initial backward search ("bneedle") starts at the last match (#3).
+  NSString *u1c = [NSString stringWithFormat:@"http://127.0.0.1:%d/find?back=1", port];
+  mb_host_view_site_load(vid, u16(u1c));
+  CHECK(address_until(vid, u1c, 10));
+  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(v.loaded && v.findQuery == nil);
+  mb_host_view_tell(vid, 9, u16(@"bneedle"));
+  CHECK([v.findQuery isEqualToString:@"needle"]);
+  CHECK(find_wait_sel(v.web, @"needle", @"third needle gamma", 5.0));
+
+  // 6. Navigation commit clears findQuery and bumps findGen.
+  uint64_t g3 = v.findGen;
+  mb_host_view_site_load(vid, u16(u2));
+  CHECK(address_until(vid, u2, 10));
+  CHECK(v.findQuery == nil && v.findGen > g3);
+
+  // 7. WebContent process termination clears findQuery and bumps findGen.
+  mb_host_view_tell(vid, 9, u16(@"fneedle"));
+  CHECK([v.findQuery isEqualToString:@"needle"]);
+  uint64_t g4 = v.findGen;
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(v.findQuery == nil && v.findGen > g4);
+
+  // 8. Zero JS injection and clean close reset.
+  mb_host_view_tell(vid, 9, u16(@"fx"));
+  CHECK([v.findQuery isEqualToString:@"x"]);
+  CHECK(v.scripts.count == 0 && v.web.configuration.userContentController.userScripts.count == 0);
+  uint64_t g5 = v.findGen;
+  mb_host_view_close(vid);
+  CHECK(v.closed && v.findQuery == nil && v.findGen > g5);
+
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 // Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks,
 // rebalanced so Lane A (part 1 -> part 3) and Lane B (mac_page_keys_test -> part 2 -> part 4) keep total WebKit
 // processes including mac_page_keys_test at <= 2 while WebGL shader checks run in dual-lane CI and <= 4 afterwards
@@ -4495,6 +4650,7 @@ static const struct {
     C(1, run_native_view_backing),
     C(1, run_browser_dialogs),
     C(1, run_site_media_and_input),
+    C(1, run_browser_find_in_page),
     C(4, run_page_site_leave),
     C(4, run_unbridged_site_frames),
     C(4, run_unbridged_site_offline),

@@ -213,6 +213,12 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) BOOL there;
 @property(nonatomic, copy) NSString *touchMode;
 @property(nonatomic) double headWaitMs;
+// a browser's find-in-page state (view_tell 9): active query, generation counter, and iOS 16+ UIFindSession
+@property(nonatomic, copy) NSString *findQuery;
+@property(nonatomic) uint64_t findGen;
+#if !TARGET_OS_OSX
+@property(nonatomic, strong) UIFindSession *findSession API_AVAILABLE(ios(16.0));
+#endif
 @end
 @implementation MBWebView
 @end
