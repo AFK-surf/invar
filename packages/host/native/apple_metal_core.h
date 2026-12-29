@@ -9,6 +9,8 @@
 #include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <zlib.h>
+#import "apple_shaders_baked.h"
 
 // the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 64
@@ -2865,15 +2867,22 @@ MB_CORNER_SL
 // (src: what the source's colour and alpha are blended by; One premultiplied over, Zero destination-out)
 static id<MTLRenderPipelineState> make_pipe_src(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag,
                                                 int kind, MTLBlendFactor src) {
+  if (!lib) return nil;
   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
   MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
   [cv setConstantValue:&kind type:MTLDataTypeInt atIndex:0];
   NSError *verr = nil;
   d.vertexFunction = [lib newFunctionWithName:@"vmain" constantValues:cv error:&verr];
-  if (!d.vertexFunction) NSLog(@"vmain %d: %@", kind, verr);
+  if (!d.vertexFunction) {
+    NSLog(@"vmain %d: %@", kind, verr);
+    return nil;
+  }
   NSError *ferr = nil;
   d.fragmentFunction = [lib newFunctionWithName:frag constantValues:cv error:&ferr];
-  if (!d.fragmentFunction) NSLog(@"%@ %d: %@", frag, kind, ferr);
+  if (!d.fragmentFunction) {
+    NSLog(@"%@ %d: %@", frag, kind, ferr);
+    return nil;
+  }
   d.colorAttachments[0].pixelFormat = fmt;
   d.colorAttachments[0].blendingEnabled = blend;
   d.colorAttachments[0].sourceRGBBlendFactor = src;
@@ -2949,6 +2958,73 @@ static id<MTLRenderPipelineState> kpipe[MB_KINDS];
 // (each kind's: 0 not asked for, 1 being made, 2 made; kpipe[k] written before 2 is stored, read after it is loaded)
 static _Atomic int kpipe_state[MB_KINDS];
 static dispatch_group_t kinds_made;
+// 1 when shader_lib was loaded from the embedded precompiled metallib, 0 when compiled from source.
+static _Atomic int mb_shader_lib_from_baked;
+#ifdef MB_RENDER_TEST_HOOKS
+// Test-only hooks for deterministic baked-pipeline failure injection and retry counting.
+static __attribute__((unused)) _Atomic int mb_test_fail_baked_fpost16;
+static __attribute__((unused)) _Atomic int mb_test_fail_source_frect;
+static __attribute__((unused)) _Atomic int mb_test_fail_source_adpipe;
+static __attribute__((unused)) _Atomic int mb_test_fail_both_mpipe;
+static __attribute__((unused)) _Atomic int mb_test_baked_retry_count;
+static __attribute__((unused)) id<MTLLibrary> (*mb_test_wrap_baked_lib)(id<MTLLibrary>);
+#endif
+static BOOL mb_no_baked_shaders(void) {
+#if !TARGET_OS_IPHONE
+  const char *v = invar_getenv("INVAR_APPLE_NO_BAKED_SHADERS");
+  return v && v[0] != '\0' && strcmp(v, "0") != 0;
+#else
+  return NO;
+#endif
+}
+#if MB_APPLE_SHADERS_BAKED_AVAILABLE
+static uint64_t mb_apple_fnv1a64(const char *s, size_t n) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (size_t i = 0; i < n; i++) {
+    h ^= (unsigned char)s[i];
+    h *= 0x100000001b3ULL;
+  }
+  return h;
+}
+#endif
+static id<MTLLibrary> load_baked_shader_lib(id<MTLDevice> d) {
+  if (!d || mb_no_baked_shaders()) return nil;
+#if MB_APPLE_SHADERS_BAKED_AVAILABLE
+  const char *src_utf8 = [shader_src UTF8String];
+  size_t src_len = src_utf8 ? strlen(src_utf8) : 0;
+  if (src_len != mb_apple_shader_src_len || mb_apple_fnv1a64(src_utf8, src_len) != mb_apple_shader_src_hash) {
+    NSLog(@"baked metal shader hash mismatch; falling back to source compile");
+    return nil;
+  }
+  unsigned char *raw = (unsigned char *)malloc(mb_apple_metallib_raw_len);
+  if (!raw) return nil;
+  uLongf out_len = (uLongf)mb_apple_metallib_raw_len;
+  int zrc = uncompress(raw, &out_len, mb_apple_metallib_z, (uLong)sizeof(mb_apple_metallib_z));
+  if (zrc != Z_OK || out_len != (uLongf)mb_apple_metallib_raw_len) {
+    free(raw);
+    NSLog(@"baked metal shader inflate failed (%d); falling back to source compile", zrc);
+    return nil;
+  }
+  dispatch_data_t data =
+      dispatch_data_create(raw, out_len, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ free(raw); });
+  if (!data) {
+    free(raw);
+    return nil;
+  }
+  NSError *err = nil;
+  id<MTLLibrary> lib = [d newLibraryWithData:data error:&err];
+  if (!lib) {
+    NSLog(@"baked metallib rejected (%@); falling back to source compile", err);
+    return nil;
+  }
+#ifdef MB_RENDER_TEST_HOOKS
+  if (mb_test_wrap_baked_lib) lib = mb_test_wrap_baked_lib(lib);
+#endif
+  return lib;
+#else
+  return nil;
+#endif
+}
 // The shaders compiled, kept for the pipelines made as they are first needed (kind_pipe): some 240 KB of heap, no
 // footprint of its own (M5 Pro, 2026-12-14).
 static id<MTLLibrary> shader_lib;
@@ -3086,9 +3162,15 @@ static id<MTLTexture> atlas_initial(int color) {
 }
 
 static id<MTLRenderPipelineState> make_post_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, NSString *frag) {
+  if (!lib) return nil;
   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
   d.vertexFunction = [lib newFunctionWithName:@"vpost"];
   d.fragmentFunction = [lib newFunctionWithName:frag];
+  if (!d.vertexFunction || !d.fragmentFunction) {
+    NSLog(@"%@ pipeline (format %lu): vpost %@, %@ %@", frag, (unsigned long)fmt, d.vertexFunction, frag,
+          d.fragmentFunction);
+    return nil;
+  }
   d.colorAttachments[0].pixelFormat = fmt;
   NSError *err = nil;
   id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
@@ -3120,6 +3202,7 @@ typedef struct {
   id<MTLRenderPipelineState> adpipe;
   id<MTLRenderPipelineState> adpeakpipe;
   id<MTLRenderPipelineState> veilpipe;
+  BOOL from_baked;
   id<MTLDevice> mesh_dev;
   id<MTLRenderPipelineState> mesh_pipes[7];
   id<MTLDevice> custom_dev;
@@ -3139,16 +3222,125 @@ static void pipe_cache_store_kpipe(id<MTLDevice> d, id<MTLLibrary> lib, int kind
   os_unfair_lock_unlock(&pipe_cache_mu);
 }
 
-static void prepare_pipelines(void) {
+typedef struct {
+  id<MTLRenderPipelineState> mpipe;
+  id<MTLRenderPipelineState> hpipe;
+  id<MTLRenderPipelineState> hopipe;
+  id<MTLRenderPipelineState> fpipe;
+  id<MTLRenderPipelineState> rpipe_rect;
+  id<MTLRenderPipelineState> rpipe_ui;
+  id<MTLRenderPipelineState> ppipe;
+  id<MTLRenderPipelineState> ppipe_deep;
+  id<MTLRenderPipelineState> cpipe;
+  id<MTLRenderPipelineState> csub_bgra;
+  id<MTLRenderPipelineState> csub_rgba;
+  id<MTLRenderPipelineState> csub_deep;
+#ifdef MB_REMOTE_UPLOAD
+  id<MTLRenderPipelineState> kpipe4;
+  id<MTLRenderPipelineState> csub_mask;
+#endif
+  id<MTLRenderPipelineState> adpipe;
+  id<MTLRenderPipelineState> adpeakpipe;
+  id<MTLRenderPipelineState> veilpipe;
+} MBBasePipes;
+
+static BOOL base_pipes_min_ok(const MBBasePipes *c) {
+  return c && c->mpipe && c->hpipe && c->hopipe && c->fpipe && c->ppipe && c->ppipe_deep && c->cpipe &&
+         c->csub_bgra && c->csub_rgba && c->csub_deep && c->adpipe
+#ifdef MB_REMOTE_UPLOAD
+         && c->kpipe4 && c->csub_mask
+#endif
+      ;
+}
+
+static BOOL base_pipes_complete(const MBBasePipes *c) {
+  return base_pipes_min_ok(c) && c->rpipe_rect && c->rpipe_ui && c->adpeakpipe && c->veilpipe;
+}
+
+static BOOL build_base_pipelines_candidate(id<MTLLibrary> lib, BOOL from_baked, MBBasePipes *out) {
+  if (!lib || !out) return NO;
+  __block MBBasePipes c = {0};
+  // Each job owns its descriptor and writes a separate candidate slot.
+  // Nothing is published to renderer globals or pipe_cache until the batch passes validation.
+  dispatch_block_t jobs[] = {
+    ^{
+#ifdef MB_RENDER_TEST_HOOKS
+      if (atomic_load_explicit(&mb_test_fail_both_mpipe, memory_order_acquire)) {
+        c.mpipe = nil;
+        return;
+      }
+#endif
+      c.mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
+    },
+    ^{ c.hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
+    ^{ c.hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
+    ^{ c.fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
+    ^{
+#ifdef MB_RENDER_TEST_HOOKS
+      if (!from_baked && atomic_load_explicit(&mb_test_fail_source_frect, memory_order_acquire)) {
+        c.rpipe_rect = nil;
+        return;
+      }
+#endif
+      c.rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
+    },
+    ^{ c.rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
+    ^{ c.ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
+    ^{
+#ifdef MB_RENDER_TEST_HOOKS
+      if (from_baked && atomic_load_explicit(&mb_test_fail_baked_fpost16, memory_order_acquire) > 0) {
+        atomic_fetch_sub_explicit(&mb_test_fail_baked_fpost16, 1, memory_order_acq_rel);
+        c.ppipe_deep = nil;
+        return;
+      }
+#endif
+      c.ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost");
+    },
+    ^{ c.cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
+    ^{ c.csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
+    ^{ c.csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
+    ^{ c.csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+#ifdef MB_REMOTE_UPLOAD
+    // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
+    ^{ c.kpipe4 = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
+    ^{ c.csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+#endif
+    ^{
+#ifdef MB_RENDER_TEST_HOOKS
+      if (!from_baked && atomic_load_explicit(&mb_test_fail_source_adpipe, memory_order_acquire)) {
+        c.adpipe = nil;
+        return;
+      }
+#endif
+      c.adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad");
+    },
+    ^{ c.adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
+    ^{ c.veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
+  };
+  dispatch_group_t base_group = dispatch_group_create();
+  dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+  for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
+    dispatch_group_async(base_group, q, jobs[i]);
+  dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+
+  *out = c;
+  // Require every pipeline (including optional ones) before accepting a baked library; on the source
+  // fallback path, preserve optional degradation for rpipe_rect, rpipe_ui, adpeakpipe, and veilpipe.
+  return from_baked ? base_pipes_complete(&c) : base_pipes_min_ok(&c);
+}
+
+static BOOL prepare_pipelines(void) {
   // Cache immutable shader library and base/specialized pipelines per MTLDevice; mutable textures
   // (atlas, stand_tex, stand_catlas) are recreated per call because callers take ownership.
   // Strong dev ref prevents pointer ABA across destroy/recreate.
   // Callers are serialized (apple_render.m runs once in constructor; iv_metal.m guards service singleton),
   // and pipe_cache_mu guards cache state reads/writes against any concurrent caller or kpipe worker.
+  BOOL no_baked = mb_no_baked_shaders();
   BOOL hit = NO;
+  BOOL hit_from_baked = NO;
   uint32_t restored_kpipe_mask = 0;
   os_unfair_lock_lock(&pipe_cache_mu);
-  if (dev && pipe_cache.dev == dev && pipe_cache.lib != nil) {
+  if (dev && pipe_cache.dev == dev && pipe_cache.lib != nil && (!no_baked || !pipe_cache.from_baked)) {
     shader_lib = pipe_cache.lib;
     mpipe = pipe_cache.mpipe;
     hpipe = pipe_cache.hpipe;
@@ -3174,11 +3366,13 @@ static void prepare_pipelines(void) {
     adpipe = pipe_cache.adpipe;
     adpeakpipe = pipe_cache.adpeakpipe;
     veilpipe = pipe_cache.veilpipe;
+    hit_from_baked = pipe_cache.from_baked;
     hit = YES;
   }
   os_unfair_lock_unlock(&pipe_cache_mu);
 
   if (hit) {
+    atomic_store_explicit(&mb_shader_lib_from_baked, hit_from_baked ? 1 : 0, memory_order_release);
     for (int i = 0; i < MB_KINDS; ++i) {
       if (restored_kpipe_mask & (1u << i)) {
         atomic_store_explicit(&kpipe_state[i], 2, memory_order_release);
@@ -3188,55 +3382,89 @@ static void prepare_pipelines(void) {
       }
     }
   } else {
-    NSError *err = nil;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
-    if (!lib) {
-      NSLog(@"shader: %@", err);
-      return;
+    id<MTLLibrary> lib = load_baked_shader_lib(dev);
+    BOOL from_baked = (lib != nil);
+    MBBasePipes cand = {0};
+    BOOL ok = NO;
+    if (lib) {
+      ok = build_base_pipelines_candidate(lib, YES, &cand);
+      if (!ok) {
+        NSLog(@"baked metallib pipeline build incomplete; retrying full batch from source");
+#ifdef MB_RENDER_TEST_HOOKS
+        atomic_fetch_add_explicit(&mb_test_baked_retry_count, 1, memory_order_relaxed);
+#endif
+        lib = nil;
+        from_baked = NO;
+        cand = (MBBasePipes){0};
+      }
     }
-    shader_lib = lib;
-    // Each job owns its descriptor and writes one slot. Publish aliases only after all jobs finish.
-    dispatch_block_t jobs[] = {
-      ^{ mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1); },
-      ^{ hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
-      ^{ hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
-      ^{ fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
-      ^{ rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1); },
-      ^{ rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
-      ^{ ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
-      ^{ ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost"); },
-      ^{ cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
-      ^{ csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
-      ^{ csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
-      ^{ csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+    if (!lib) {
+      NSError *err = nil;
+      lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
+      if (!lib) {
+        NSLog(@"shader: %@", err);
+        shader_lib = nil;
+        mpipe = hpipe = hopipe = fpipe = rpipe_rect = rpipe_ui = nil;
+        rpipe_off = rpipe_rect_off = rpipe_ui_off = nil;
+        ppipe = ppipe_deep = cpipe = csub_bgra = csub_rgba = csub_deep = nil;
+        adpipe = adpeakpipe = veilpipe = nil;
 #ifdef MB_REMOTE_UPLOAD
-      // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
-      ^{ kpipe[4] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
-      ^{ csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+        kpipe[4] = nil;
+        csub_mask = nil;
+        atomic_store_explicit(&kpipe_state[4], 0, memory_order_release);
 #endif
-      ^{ adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad"); },
-      ^{ adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
-      ^{ veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
-    };
-    dispatch_group_t base_group = dispatch_group_create();
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-    for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
-      dispatch_group_async(base_group, q, jobs[i]);
-    dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+        atomic_store_explicit(&mb_shader_lib_from_baked, 0, memory_order_release);
+        return NO;
+      }
+      ok = build_base_pipelines_candidate(lib, NO, &cand);
+    }
+    if (!ok) {
+      NSLog(@"shader: required pipeline build failed; aborting GPU init");
+      shader_lib = nil;
+      mpipe = hpipe = hopipe = fpipe = rpipe_rect = rpipe_ui = nil;
+      rpipe_off = rpipe_rect_off = rpipe_ui_off = nil;
+      ppipe = ppipe_deep = cpipe = csub_bgra = csub_rgba = csub_deep = nil;
+      adpipe = adpeakpipe = veilpipe = nil;
+#ifdef MB_REMOTE_UPLOAD
+      kpipe[4] = nil;
+      csub_mask = nil;
+      atomic_store_explicit(&kpipe_state[4], 0, memory_order_release);
+#endif
+      atomic_store_explicit(&mb_shader_lib_from_baked, 0, memory_order_release);
+      return NO;
+    }
 
-    // Populate cache only when the library and every base pipeline succeeded.
-    if (dev && mpipe && hpipe && hopipe && fpipe && rpipe_rect && rpipe_ui &&
-        ppipe && ppipe_deep && cpipe && csub_bgra && csub_rgba && csub_deep &&
+    shader_lib = lib;
+    mpipe = cand.mpipe;
+    hpipe = cand.hpipe;
+    hopipe = cand.hopipe;
+    fpipe = cand.fpipe;
+    rpipe_rect = cand.rpipe_rect;
+    rpipe_ui = cand.rpipe_ui;
+    ppipe = cand.ppipe;
+    ppipe_deep = cand.ppipe_deep;
+    cpipe = cand.cpipe;
+    csub_bgra = cand.csub_bgra;
+    csub_rgba = cand.csub_rgba;
+    csub_deep = cand.csub_deep;
 #ifdef MB_REMOTE_UPLOAD
-        kpipe[4] && csub_mask &&
+    kpipe[4] = cand.kpipe4;
+    csub_mask = cand.csub_mask;
 #endif
-        adpipe && adpeakpipe && veilpipe) {
+    adpipe = cand.adpipe;
+    adpeakpipe = cand.adpeakpipe;
+    veilpipe = cand.veilpipe;
+    atomic_store_explicit(&mb_shader_lib_from_baked, from_baked ? 1 : 0, memory_order_release);
+
+    // Populate cache only when the library and every pipeline (including optional ones) succeeded.
+    if (dev && base_pipes_complete(&cand)) {
       os_unfair_lock_lock(&pipe_cache_mu);
       if (pipe_cache.dev != dev || pipe_cache.lib != lib) {
         for (int i = 0; i < MB_KINDS; ++i) pipe_cache.kpipe[i] = nil;
       }
       pipe_cache.dev = dev;
       pipe_cache.lib = lib;
+      pipe_cache.from_baked = from_baked;
       pipe_cache.mpipe = mpipe;
       pipe_cache.hpipe = hpipe;
       pipe_cache.hopipe = hopipe;
@@ -3279,6 +3507,7 @@ static void prepare_pipelines(void) {
   if (stand_catlas)
     [stand_catlas replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 slice:0 withBytes:&clear_texel bytesPerRow:4
                   bytesPerImage:0];
+  return YES;
 }
 
 // The words' atlas given back (atlas_give_back: no window shown) made again as the first glyph is put in or drawn from

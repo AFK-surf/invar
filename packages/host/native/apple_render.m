@@ -747,7 +747,10 @@ static dispatch_group_t prepared;
 static void prepare_gpu(void) {
   dev = MTLCreateSystemDefaultDevice();
   queue = [dev newCommandQueue];
-  prepare_pipelines();
+  if (!prepare_pipelines()) {
+    dev = nil;
+    queue = nil;
+  }
 }
 
 static void ps_settle_all(void);
