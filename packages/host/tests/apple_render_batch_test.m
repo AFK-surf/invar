@@ -3385,7 +3385,22 @@ static void ps_window_sample(int frames, int first, int second) {
   }
   CHECK(sum == out[4]);
   CHECK(mb_host_present_sample(out) == 0);
-  for (int k = MB_PS_ALL; k < MB_PS_CAUSE_OUT_AT; k++) CHECK(out[k] == -1);
+  // The rate's slots are said with a frame the display showed; Android's own (97, 98, 101, 102) never are.
+  const double *r = out + MB_PS_RATE_OUT_AT;
+  int rate = r[0] >= 0, never = (first == MB_PS_NEVER_SHOWN) + (second == MB_PS_NEVER_SHOWN);
+  for (int k = MB_PS_ALL; k < MB_PS_CAUSE_OUT_AT; k++) {
+    int at = k - MB_PS_RATE_OUT_AT;
+    if (rate && at >= 0 && at != 4 && at != 5 && at != 8 && at != 9) continue;
+    CHECK(out[k] == -1);
+  }
+  if (frames >= 0) CHECK(rate == (frames > never));
+  if (rate && frames >= 0) {  // (120 and 144 Hz alone, each window on a mode of its own rate)
+    CHECK(r[0] == 0 && r[1] == 0 && r[2] == 0 && r[3] == 0 && r[7] == 0 && r[10] == 0 && r[11] == 0 && r[14] == 0);
+    if (out[3] > never)
+      CHECK((r[6] == 120 || r[6] == 144) && r[12] <= r[13] && r[12] > 6.9 && r[13] < 8.4);
+    else  // (idle repaints alone: no active frame's period, and the mode may be left to the last active window's)
+      CHECK((r[6] == -1 || r[6] == 120 || r[6] == 144) && r[12] == -1 && r[13] == -1);
+  }
   for (int k = MB_PS_CAUSE_OUT_AT + MB_PS_CAUSES; k < MB_PS_OUT_SLOTS; k++) CHECK(out[k] == -1);
   CHECK(storage[0] == 1234 && storage[MB_PS_OUT_SLOTS + 1] == 5678);
 }

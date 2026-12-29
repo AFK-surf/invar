@@ -22,7 +22,14 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { MB_PS_SLOTS = 16, MB_PS_CAUSES = 9, MB_PS_CAUSE_AT = 12, MB_PS_FIELDS = MB_PS_CAUSE_AT + MB_PS_CAUSES };
+enum {
+  MB_PS_SLOTS = 16,
+  MB_PS_CAUSES = 9,
+  MB_PS_CAUSE_AT = 12,
+  MB_PS_RATE_AT = MB_PS_CAUSE_AT + MB_PS_CAUSES,
+  MB_PS_RATE_FIELDS = 9,
+  MB_PS_FIELDS = MB_PS_RATE_AT + MB_PS_RATE_FIELDS,
+};
 // (PresentTracker's causes, in its order)
 enum {
   MB_PS_IN_TIME = -1,
@@ -37,6 +44,9 @@ enum {
   MB_PS_DRAW_BLOCKED = 8,
 };
 #define MB_PS_MODE_MISMATCH 0.10
+#define MB_PS_HZ_60_PERIOD_NS ((int64_t)(1e9 / 65.0))
+#define MB_PS_HZ_90_PERIOD_NS ((int64_t)(1e9 / 96.0))
+#define MB_PS_HZ_80_PERIOD_NS ((int64_t)(1e9 / 82.0))
 #define MB_PS_PENDING (-2LL)
 #define MB_PS_INVALID (-1LL)
 #define MB_PS_RETIRE_NS 500000000LL
@@ -74,6 +84,9 @@ typedef struct {
   int last_cause1, host_pending;
   int causes[MB_PS_CAUSES];
   int present_frames, present_jank, present_missed, active_frames, active_jank, active_low_hz;
+  int active_hz_60, active_hz_90, active_hz_mid, active_mode_mismatch, display_mode_changes;
+  double active_period_min_ms, active_period_max_ms, last_mode_hz;
+  uint8_t has_mode_hz, rate_changed;
   int gpu_frames, gpu_over_8, gpu_over_16;
   double gpu_worst_ms, worst_miss_ms, top_hz;
   int changed;
@@ -304,10 +317,27 @@ static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present, int
     return;
   }
   int64_t p = t->period[i];
+  double mode = (double)t->mode_hz[i];
+  if (isfinite(mode) && mode >= 0.0) {
+    if (t->has_mode_hz && fabs(mode - t->last_mode_hz) > 0.01) t->display_mode_changes++;
+    t->last_mode_hz = mode;
+    t->has_mode_hz = 1;
+  }
+  t->rate_changed = 1;
   t->present_frames++;
   if (t->active[i]) {
     t->active_frames++;
     if (t->top[i] > 0 && p > (int64_t)(1.25e9 / (double)t->top[i])) t->active_low_hz++;
+    if (p >= MB_PS_HZ_60_PERIOD_NS) t->active_hz_60++;
+    if (p > 0) {
+      if (p >= MB_PS_HZ_90_PERIOD_NS && p < MB_PS_HZ_80_PERIOD_NS) t->active_hz_90++;
+      else if (p >= MB_PS_HZ_80_PERIOD_NS && p < MB_PS_HZ_60_PERIOD_NS) t->active_hz_mid++;
+      double ms = (double)p / 1e6;
+      if (t->active_period_min_ms <= 0.0 || ms < t->active_period_min_ms) t->active_period_min_ms = ms;
+      if (ms > t->active_period_max_ms) t->active_period_max_ms = ms;
+      if (isfinite(mode) && mode > 0.0 && fabs(1e9 / (double)p - mode) > MB_PS_MODE_MISMATCH * mode)
+        t->active_mode_mismatch++;
+    }
   }
   int64_t missed = 0;
   double miss_ms = 0;
@@ -407,9 +437,8 @@ static inline void mb_ps_reset(MBPresentTracker *t) {
   t->host_pending = 0;
 }
 
-// What settled since the last take into `out` (MB_PS_FIELDS: PresentTracker.take's first twelve, then its causes; its
-// fields between are Android's alone), put back to none: whether
-// anything settled.
+// What settled since the last take into `out` (MB_PS_FIELDS: PresentTracker.take's first twelve, then its causes, then
+// whether a frame's rate is said and what of it: MB_PS_RATE_AT), put back to none: whether anything settled.
 static inline int mb_ps_take(MBPresentTracker *t, double out[MB_PS_FIELDS]) {
   if (!t->changed) return 0;
   out[0] = t->present_frames;
@@ -427,6 +456,22 @@ static inline int mb_ps_take(MBPresentTracker *t, double out[MB_PS_FIELDS]) {
   for (int k = 0; k < MB_PS_CAUSES; k++) {
     out[MB_PS_CAUSE_AT + k] = t->causes[k];
     t->causes[k] = 0;
+  }
+  if (t->rate_changed) {
+    out[MB_PS_RATE_AT + 0] = 1.0;
+    out[MB_PS_RATE_AT + 1] = t->active_hz_60;
+    out[MB_PS_RATE_AT + 2] = t->has_mode_hz ? t->last_mode_hz : -1.0;
+    out[MB_PS_RATE_AT + 3] = t->display_mode_changes;
+    out[MB_PS_RATE_AT + 4] = t->active_hz_90;
+    out[MB_PS_RATE_AT + 5] = t->active_hz_mid;
+    out[MB_PS_RATE_AT + 6] = t->active_period_min_ms;
+    out[MB_PS_RATE_AT + 7] = t->active_period_max_ms;
+    out[MB_PS_RATE_AT + 8] = t->active_mode_mismatch;
+    t->active_hz_60 = t->active_hz_90 = t->active_hz_mid = t->active_mode_mismatch = t->display_mode_changes = 0;
+    t->active_period_min_ms = t->active_period_max_ms = 0.0;
+    t->rate_changed = 0;
+  } else {
+    for (int k = 0; k < MB_PS_RATE_FIELDS; k++) out[MB_PS_RATE_AT + k] = 0.0;
   }
   t->present_frames = t->present_jank = t->present_missed = t->active_frames = t->active_jank = t->active_low_hz = 0;
   t->gpu_frames = t->gpu_over_8 = t->gpu_over_16 = 0;
@@ -530,10 +575,13 @@ static inline int mb_ps_said_read(void *ctx, int64_t fid, int64_t out[2]) {
 // drawable (drawable), the rest of the drawing (encode: the instances put in, encoded, committed) and the whole drawing
 // (job), each the frames that took longer than the display's frame and the longest (ms): 13-22; the display link's
 // frame, shortest and longest (ms, 23-24); frames whose tick was not the display's own (a timer standing in for it:
-// 25); the windows of the run and the screens (26-27, as last said). The tracker's causes follow at 108..116.
+// 25); the windows of the run and the screens (26-27, as last said). RateDiag's follow at 93..107 (94..96 always 0: not
+// measured here; 97, 98, 101 and 102 never said; 100 counts a display's change once for each window on it), the
+// tracker's causes at 108..116.
 // MB_PS_ALL is only the contiguous prefix. Callers provide @hostapi.present_sample_slots doubles.
 enum {
   MB_PS_ALL = 28,
+  MB_PS_RATE_OUT_AT = 93,
   MB_PS_CAUSE_OUT_AT = 108,
   MB_PS_OUT_SLOTS = 119,
   MB_PS_STAGE_FRAMES = 12,
@@ -555,6 +603,10 @@ enum {
 typedef struct {
   double v[MB_PS_ALL];
   double causes[MB_PS_CAUSES];
+  int has_rate;
+  int rate_mode_active;
+  double active_hz_60, active_hz_90, active_hz_mid, active_mode_mismatch, display_mode_changes;
+  double active_period_min_ms, active_period_max_ms, display_mode_hz;
   int settled;         // a tracker delta, even if only GPU timings were available (Android's present_has)
   int64_t late_total;  // read separately by present_classes (-1: no frame's showing said yet)
 } MBPresentAcc;
@@ -563,6 +615,11 @@ static inline void mb_ps_acc_init(MBPresentAcc *a) {
   memset(a->v, 0, sizeof a->v);
   a->v[MB_PS_WINDOWS] = a->v[MB_PS_SCREENS] = -1;
   memset(a->causes, 0, sizeof a->causes);
+  a->has_rate = 0;
+  a->rate_mode_active = 0;
+  a->active_hz_60 = a->active_hz_90 = a->active_hz_mid = a->active_mode_mismatch = a->display_mode_changes = 0.0;
+  a->active_period_min_ms = a->active_period_max_ms = 0.0;
+  a->display_mode_hz = -1.0;
   a->settled = 0;
   a->late_total = -1;
 }
@@ -575,6 +632,28 @@ static inline void mb_ps_acc_settled(MBPresentAcc *a, const double d[MB_PS_FIELD
     if (d[k] > a->v[k]) a->v[k] = d[k];
   if (d[11] > 0) a->v[11] = d[11];
   for (int k = 0; k < MB_PS_CAUSES; k++) a->causes[k] += d[MB_PS_CAUSE_AT + k];
+  if (d[MB_PS_RATE_AT] > 0.0) {
+    a->has_rate = 1;
+    a->active_hz_60 += d[MB_PS_RATE_AT + 1];
+    double mode_hz = d[MB_PS_RATE_AT + 2];
+    if (isfinite(mode_hz) && mode_hz >= 0.0) {
+      if (d[3] > 0.0) {
+        a->display_mode_hz = mode_hz;
+        a->rate_mode_active = 1;
+      } else if (!a->rate_mode_active) {
+        a->display_mode_hz = mode_hz;
+      }
+    }
+    a->display_mode_changes += d[MB_PS_RATE_AT + 3];
+    a->active_hz_90 += d[MB_PS_RATE_AT + 4];
+    a->active_hz_mid += d[MB_PS_RATE_AT + 5];
+    double pmin = d[MB_PS_RATE_AT + 6];
+    double pmax = d[MB_PS_RATE_AT + 7];
+    if (pmin > 0.0 && (a->active_period_min_ms <= 0.0 || pmin < a->active_period_min_ms))
+      a->active_period_min_ms = pmin;
+    if (pmax > a->active_period_max_ms) a->active_period_max_ms = pmax;
+    a->active_mode_mismatch += d[MB_PS_RATE_AT + 8];
+  }
   a->settled = 1;
   if (d[0] > 0) a->late_total = (a->late_total < 0 ? 0 : a->late_total) + (int64_t)d[1];
 }
@@ -601,13 +680,33 @@ static inline void mb_ps_acc_said(MBPresentAcc *a, int windows, int screens) {
   a->v[MB_PS_SCREENS] = screens;
 }
 
-// Take the prefix and, only for a tracker delta, the causes. All other slots keep present_sample_read's -1.
+// Take the prefix and, only for a tracker delta, the causes and, where a frame was shown, the rate. All other slots
+// keep present_sample_read's -1.
 // Windows and screens persist across takes. Nothing added since the last take: 0, nothing written.
 static inline int mb_ps_acc_take(MBPresentAcc *a, double out[static MB_PS_OUT_SLOTS]) {
   if (!a->settled && a->v[MB_PS_STAGE_FRAMES] == 0) return 0;
   memcpy(out, a->v, sizeof a->v);
   memset(a->v, 0, MB_PS_WINDOWS * sizeof(double));
   if (a->settled) {
+    if (a->has_rate) {
+      out[MB_PS_RATE_OUT_AT + 0] = a->active_hz_60;
+      out[MB_PS_RATE_OUT_AT + 1] = 0.0;
+      out[MB_PS_RATE_OUT_AT + 2] = 0.0;
+      out[MB_PS_RATE_OUT_AT + 3] = 0.0;
+      if (a->display_mode_hz >= 0.0) out[MB_PS_RATE_OUT_AT + 6] = a->display_mode_hz;
+      out[MB_PS_RATE_OUT_AT + 7] = a->display_mode_changes;
+      out[MB_PS_RATE_OUT_AT + 10] = a->active_hz_90;
+      out[MB_PS_RATE_OUT_AT + 11] = a->active_hz_mid;
+      out[MB_PS_RATE_OUT_AT + 12] = a->active_period_min_ms > 0.0 ? a->active_period_min_ms : -1.0;
+      out[MB_PS_RATE_OUT_AT + 13] = a->active_period_max_ms > 0.0 ? a->active_period_max_ms : -1.0;
+      out[MB_PS_RATE_OUT_AT + 14] = a->active_mode_mismatch;
+      a->has_rate = 0;
+      // (rate_mode_active stays: the app takes a sample at every frame, so an idle window's often comes alone. It then
+      // leaves 99 at -1, and the reader keeps the active window's.)
+      a->active_hz_60 = a->active_hz_90 = a->active_hz_mid = a->active_mode_mismatch = a->display_mode_changes = 0.0;
+      a->active_period_min_ms = a->active_period_max_ms = 0.0;
+      a->display_mode_hz = -1.0;
+    }
     memcpy(out + MB_PS_CAUSE_OUT_AT, a->causes, sizeof a->causes);
     memset(a->causes, 0, sizeof a->causes);
     a->settled = 0;

@@ -121,6 +121,8 @@ static int go_back(int wid);
 @property(nonatomic) NSInteger cachedScreenMaxHz;
 @property(nonatomic) NSInteger cachedRawScreenMaxHz;
 @property(nonatomic) int cachedLowPower;
+// the display mode's nominal refresh rate (CGDisplayModeGetRefreshRate; 0 for variable/ProMotion, -1 uncached)
+@property(nonatomic) double cachedDisplayModeHz;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;  // a frame of it waited for: asked for and not drawn yet (setWantFrame:)
 // the timer that draws the frame an embedded canvas waits for where its link does not (embed_fallback_sync), made as it
@@ -1170,6 +1172,34 @@ static BOOL mb_default_display_active(NSWindow *w) {
 }
 #define MB_HOST_DISPLAY_ACTIVE(w) mb_default_display_active(w)
 #endif
+static double mb_normalize_display_mode_hz(double mode_hz, double min_interval, double max_interval) {
+  if (isfinite(min_interval) && isfinite(max_interval) && min_interval > 0.0 && max_interval > 0.0 &&
+      fabs(max_interval - min_interval) > 1e-6) {
+    return 0.0;
+  }
+  return (isfinite(mode_hz) && mode_hz > 0.0) ? mode_hz : 0.0;
+}
+#ifndef MB_HOST_DISPLAY_MODE_HZ
+static double mb_default_display_mode_hz(NSScreen *s) {
+  NSTimeInterval lo = 0.0, hi = 0.0;
+  if (s) {
+    if (@available(macOS 12.0, *)) {
+      lo = s.minimumRefreshInterval;
+      hi = s.maximumRefreshInterval;
+      if (mb_normalize_display_mode_hz(1.0, lo, hi) == 0.0) return 0.0;
+    }
+  }
+  NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
+  CGDirectDisplayID did = num ? (CGDirectDisplayID)num.unsignedIntValue : CGMainDisplayID();
+  if (!did) return 0.0;
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+  if (!mode) return 0.0;
+  double hz = CGDisplayModeGetRefreshRate(mode);
+  CGDisplayModeRelease(mode);
+  return mb_normalize_display_mode_hz(hz, lo, hi);
+}
+#define MB_HOST_DISPLAY_MODE_HZ(s) mb_default_display_mode_hz(s)
+#endif
 
 // A scripted run in stable mode (INVAR_SCRIPT with INVAR_BENCH=-1: screenshots) is settled, not paced: its frames are
 // not the display's but drawn one after another as fast as they are made, on a clock of their own (1/60 s a frame,
@@ -1390,6 +1420,16 @@ static NSInteger view_screen_hz(MBView *v, NSInteger *raw, int *low) {
 
 static NSInteger view_screen_max_hz(MBView *v) { return view_screen_hz(v, NULL, NULL); }
 
+static double view_display_mode_hz(MBView *v) {
+  if (!v) return 0.0;
+  if (v.cachedDisplayModeHz >= 0.0) return v.cachedDisplayModeHz;
+  NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
+  double hz = MB_HOST_DISPLAY_MODE_HZ(s);
+  if (!isfinite(hz) || hz < 0.0) hz = 0.0;
+  if (v.window) v.cachedDisplayModeHz = hz;
+  return hz;
+}
+
 static int mac_screen_supports_p3(NSScreen *s) {
   if (!s) s = [NSScreen mainScreen];
   return (s && [s canRepresentDisplayGamut:NSDisplayGamutP3]) ? 1 : 0;
@@ -1425,6 +1465,7 @@ static void invalidate_view_screen_rate_cache(MBView *v) {
   v.cachedScreenMaxHz = -1;
   v.cachedRawScreenMaxHz = -1;
   v.cachedLowPower = -1;
+  v.cachedDisplayModeHz = -1.0;
 }
 
 static void invalidate_screen_max_hz_for_window(NSWindow *w) {
@@ -1811,6 +1852,7 @@ static void watch_window_words(void) {
   self.cachedScreenMaxHz = -1;
   self.cachedRawScreenMaxHz = -1;
   self.cachedLowPower = -1;
+  self.cachedDisplayModeHz = -1.0;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
   self.wakeFor = -1;
@@ -2638,8 +2680,8 @@ static void pump(void) {
   // display's top rate, whether the frame before asked for this one (lastTick kept), paced on purpose, and whether the
   // tick is a timer standing in for the display's link (macOS 13)
   // (the screen's top rate as apply_link_rate just read it, kept per view till the screen changes)
-  NSInteger mode_hz;
-  NSInteger top_hz = view_screen_hz(self, &mode_hz, NULL);
+  NSInteger top_hz = view_screen_hz(self, NULL, NULL);
+  double mode_hz = view_display_mode_hz(self);
   mb_render_frame_motion(self.wid, interval, top_hz, self.lastTick >= 0, self.pacedHz > 0, self.linkIsFallback,
                          (MBFrameLink){interval > 0 ? ts : 0, valid ? target : 0, mode_hz});
   said_windows();

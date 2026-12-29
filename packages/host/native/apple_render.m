@@ -641,6 +641,7 @@ static void ps_wind_down(int wid, int unused) {
 // (the presenting queue) What the screen did with window `wid`'s frames let go of, the window let go of.
 static void ps_forget_clear(int wid) {
   ps_wind_down(wid, 0);
+  win_ps[wid].has_mode_hz = 0;  // (the slot's next window may be on another display: no change of mode)
   mb_ps_said_clear(&win_ps_said[wid]);
 }
 
@@ -4050,8 +4051,8 @@ void mb_render_said_windows(int windows, int screens) {
   os_unfair_lock_unlock(&ps_acc_mu);
 }
 
-// (@hostapi.present_sample) Take the counts and stages at 0..27 and any tracker delta's causes at 108..116
-// in one snapshot. The other slots keep the caller's -1. Nothing since the last take: 0.
+// (@hostapi.present_sample) Take the counts and stages at 0..27, the frames' rate at 93..107 and any tracker delta's
+// causes at 108..116 in one snapshot. The other slots keep the caller's -1. Nothing since the last take: 0.
 int32_t mb_host_present_sample(double out[MB_PS_OUT_SLOTS]) {
   if (!out) return 0;
   os_unfair_lock_lock(&ps_acc_mu);

@@ -421,8 +421,10 @@ static int windows_said;
   }
   // (the display's frame at its top rate, what the wake's timer is ahead of: never the link's period, a paced link's
   // whole step)
-  MBFrameLink timing = {l.timestamp, l.targetTimestamp, self.window.windowScene.screen.maximumFramesPerSecond};
-  double top_hz = mb_apple_effective_max_hz((int)timing.mode_hz, NSProcessInfo.processInfo.lowPowerModeEnabled);
+  NSInteger screen_hz = self.window.windowScene.screen.maximumFramesPerSecond;
+  // (UIKit tells no display mode: 0 on a screen faster than 60 Hz, whose rate varies, as macOS says of ProMotion)
+  MBFrameLink timing = {l.timestamp, l.targetTimestamp, screen_hz > 60 ? 0 : screen_hz};
+  double top_hz = mb_apple_effective_max_hz((int)screen_hz, NSProcessInfo.processInfo.lowPowerModeEnabled);
   double period_s = timing.target_s - timing.vsync_s;
   mb_ios_wake_display(&wk, top_hz, period_s * 1000.0);
   link_rate(l);
