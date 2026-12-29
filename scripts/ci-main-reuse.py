@@ -694,11 +694,24 @@ def unrelated_linux_source(job: str, path: str) -> bool:
     if re.fullmatch(r"scripts/ci-win-[A-Za-z0-9_-]+\.(?:ps1|cmd|cs|py)", path):
         return True
     if job == "linux-x86_64":
+        # linux-static-js-java runs the Android host checks. Keep headers,
+        # Pion inputs and unknown file types outside this allowlist.
+        if path.startswith("android/") and path.endswith((".java", ".xml", ".c", ".py", ".sh", ".md")):
+            return True
         if path in {
+            "android/CMakeLists.txt",
+            "android/jzlib/LICENSE",
+            "scripts/check-android-host.sh",
+            "scripts/fetch-android-compile-jars.py",
+            "scripts/test-fetch-android-compile-jars.sh",
             "scripts/check-ios-host.sh",
             ".github/workflows/win-shaders.yml",
             ".github/workflows/macos-ready.yml",
         }:
+            return True
+        # Linux hashes package C sources and headers, and film reads win_v19_portable_hlsl.h.
+        if (re.fullmatch(r"packages/host/tests/(?:apple|mac|ios)_[A-Za-z0-9_]+_test\.m", path)
+                or re.fullmatch(r"packages/host/tests/win_[A-Za-z0-9_]+_test\.cpp", path)):
             return True
         if (path != "packages/host/native/win_render.cpp"
                 and re.fullmatch(r"packages/host/native/win_[A-Za-z0-9_]+\.(?:c|cpp)", path)):
@@ -2878,8 +2891,13 @@ def self_test() -> int:
     linux_jobs = sorted(LINUX_BASELINE_JOBS)
     native = "packages/host/native/"
     android = native + "android_host.c"
+    android_host = [{"filename": "android/app/src/main/java/dev/invar/MainActivity.java"},
+                    {"filename": "scripts/check-android-host.sh"}]
     for name, files, want, result, completed in (
         ("android", [{"filename": android}], False, "success", iso_recent),
+        ("android-host", android_host, False, "success", iso_recent),
+        ("android-shared", [*android_host, {"filename": "packages/host/tests/win_v19_portable_hlsl.h"}],
+         True, "success", iso_recent),
         ("apple", [{"filename": native + "mac_app.m"}], False, "success", iso_recent),
         ("windows", [{"filename": native + "win_app.c"}], False, "success", iso_recent),
         ("rename", [{"filename": android, "previous_filename": native + "linux_app.c"}], True, "success", iso_recent),
@@ -2909,7 +2927,8 @@ def self_test() -> int:
                     503: {"jobs": [native_main_job(j, conclusion=result, completed_at=completed) for j in linux_jobs]},
                     502: {"jobs": [native_main_job(j) for j in linux_jobs]},
                 }, compare_by_base={base_sha: payload}))
-        expect("linux-baseline-" + name, got, {"linux-x86_64": want, "linux-web-android": want or name == "windows"})
+        expect("linux-baseline-" + name, got,
+               {"linux-x86_64": want, "linux-web-android": want or name in ("windows", "android-host")})
 
     for name, path, want_x64, want_wa in (
         ("win-shaders-yml", ".github/workflows/win-shaders.yml", False, True),
@@ -2923,6 +2942,23 @@ def self_test() -> int:
         ("bake-win-shaders", "packages/host/tools/bake_win_shaders.c", False, False),
         ("fetch-webview2", "packages/host/tools/fetch-webview2.sh", False, False),
         ("check-ios-host", "scripts/check-ios-host.sh", False, True),
+        ("check-android-host", "scripts/check-android-host.sh", False, True),
+        ("android-jars", "scripts/fetch-android-compile-jars.py", False, True),
+        ("android-jars-test", "scripts/test-fetch-android-compile-jars.sh", False, True),
+        ("android-java", "android/url/auth/StartedWithTest.java", False, True),
+        ("android-manifest", "android/app/src/main/AndroidManifest.xml", False, True),
+        ("android-native", "android/drive-e2e/src/android_drive_app.c", False, True),
+        ("android-doc", "android/jzlib/README.md", False, True),
+        ("android-pion", "android/app/src/main.pion", True, True),
+        ("android-toml", "android/app/pion.toml", True, True),
+        ("android-lock", "android/pion.lock", True, True),
+        ("android-rev", "android/.pion-rev", True, True),
+        ("android-header", "android/app/shared.h", True, True),
+        ("apple-test", "packages/host/tests/apple_idle_test.m", False, True),
+        ("mac-test", "packages/host/tests/mac_updater_test.m", False, True),
+        ("ios-test", "packages/host/tests/ios_ime_test.m", False, True),
+        ("win-test", "packages/host/tests/win_gpu3d_test.cpp", False, True),
+        ("win-c-test", "packages/host/tests/win_altgr_test.c", True, True),
         ("ci-macos-pkgs", "scripts/ci-macos-pkgs.py", True, True),
         ("ci-win-pion-guard", "scripts/ci-win-foo.pion", True, True),
         ("ci-win-toml-guard", "scripts/ci-win-foo.toml", True, True),

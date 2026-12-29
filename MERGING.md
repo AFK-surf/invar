@@ -12,9 +12,10 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      native and Web shader inputs. Changes confined to `web/host.js`, `web/host_webgpu.js` or
      `scripts/check-web-shaders.mjs` select `macos-native` for `web-shaders-metal` until the label requests both
      required jobs as well.
-     A draft skips all three jobs together. On an in-repo pull request, marking it ready re-runs `macos-gate`
-     only if all three skipped. Adding `ci:macos` to a ready pull request requests a re-run if either required
-     job skipped. This repeats the gate and its dependents in the existing CI run, leaving Linux results intact.
+     A draft skips all three jobs together. Without `ci:macos`, marking an in-repo pull request ready re-runs
+     `macos-gate` only if all three skipped. With `ci:macos`, marking it ready or adding the label after Ready
+     requests a re-run if either required job skipped. This repeats the gate and its dependents in the existing
+     CI run, leaving Linux results intact.
      If the CI run was cancelled or any macOS job failed, was cancelled or timed out, neither event retries it.
      Check the logs, report any cutoff on the pull request and push a fix. For a fork or a run still in progress
      after 150s, the maintainer checks these same conditions once CI finishes and re-runs `macos-gate` if needed.
