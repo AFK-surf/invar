@@ -35,7 +35,11 @@ That proof is limited to the first parent and never follows another skip.
 For macos-native PRs that passed web-shaders-metal on the exact tree (with or
 without apple-native), a fresh full-coverage main run (<2h) can supply the
 apple-native coverage and rolling native-host cache when a complete forward or
-identical compare touches no apple-native input.
+identical compare touches no apple-native input. When a push to main skips
+web-shaders-metal (either macos-native skipped or apple-native-only) and the
+next commit touches no web-shaders input, a single-hop proof may reuse the
+direct parent commit's verified PR web-shaders-metal run (<6h) without
+bypassing a failed or malformed earlier main baseline.
 
 Path B — unchanged-input main baseline reuse (ci.yml only):
   macos-arm64, macos-smoke, linux-x86_64 and linux-web-android require a nonempty forward diff consisting
@@ -336,6 +340,7 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
 
 PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
 PARTIAL_APPLE_NATIVE_STEP = "Apple native coverage (apple-native ran)"
+MACOS_NATIVE_EXEC_STEP = "Run Apple/iOS native & Metal WebGL shader checks (pipelined)"
 
 # Unconditional ubuntu-latest gate jobs emit this step only on same-repo PRs targeting main.
 # GitHub clears workflow_runs[].pull_requests to [] after merge, so push:main checks this marker
@@ -991,6 +996,10 @@ def extract_completed_jobs(jobs_payload: object) -> dict[str, dict] | None:
     jobs = jobs_payload.get("jobs")
     if not isinstance(jobs, list):
         return None
+    if "total_count" in jobs_payload:
+        total_count = jobs_payload["total_count"]
+        if type(total_count) is not int or len(jobs) != total_count:
+            return None
     result: dict[str, dict] = {}
     for job in jobs:
         if not isinstance(job, dict):
@@ -1001,6 +1010,152 @@ def extract_completed_jobs(jobs_payload: object) -> dict[str, dict] | None:
         if job.get("status") == "completed":
             result[name] = job
     return result
+
+
+def _inspect_strict_main_native_job(run_obj: object, raw_jobs_payload: object, repo: str, now: float) -> bool:
+    """Strictly verify one main push run and its unique completed macos-native job record."""
+    if not isinstance(run_obj, dict) or not isinstance(raw_jobs_payload, dict):
+        return False
+    run_id = run_obj.get("id")
+    run_sha = run_obj.get("head_sha")
+    if type(run_id) is not int or run_id <= 0 or not is_valid_sha(run_sha) or is_all_zero_sha(run_sha):
+        return False
+    run_created = parse_iso8601(run_obj.get("created_at") or run_obj.get("updated_at"))
+    if run_created is None or run_created > now:
+        return False
+    assert isinstance(run_sha, str)
+    repo_lc = repo.lower()
+    run_repo = run_obj.get("repository")
+    run_repo_name = run_repo.get("full_name") if isinstance(run_repo, dict) else None
+    if not isinstance(run_repo_name, str) or run_repo_name.lower() != repo_lc:
+        return False
+    run_attempt = run_obj.get("run_attempt")
+    if type(run_attempt) is not int or run_attempt < 1:
+        return False
+    jobs = raw_jobs_payload.get("jobs")
+    if not isinstance(jobs, list) or any(not isinstance(j, dict) for j in jobs):
+        return False
+    if "total_count" not in raw_jobs_payload:
+        return False
+    total_count = raw_jobs_payload["total_count"]
+    if type(total_count) is not int or len(jobs) != total_count:
+        return False
+    natives = [j for j in jobs if j.get("name") == "macos-native"]
+    if len(natives) != 1:
+        return False
+    native = natives[0]
+    if native.get("status") != "completed":
+        return False
+    if type(native.get("run_id")) is not int or native["run_id"] != run_id:
+        return False
+    native_sha = native.get("head_sha")
+    if not is_valid_sha(native_sha) or native_sha.lower() != run_sha.lower():
+        return False
+    native_attempt = native.get("run_attempt")
+    if type(native_attempt) is not int or native_attempt < 1 or native_attempt != run_attempt:
+        return False
+    return True
+
+
+def _validate_strict_compare(
+    payload: object,
+    *,
+    expected_base: str,
+    expected_head: str,
+    allow_identical: bool = False,
+    require_single_commit: bool = False,
+    require_nonempty_files: bool = False,
+    require_base_commit: bool = True,
+    expected_tip_sha: str | None = None,
+    expected_tip_tree: str | None = None,
+) -> bool:
+    """Strictly verify compare metadata, counts, file statuses, and commit endpoints."""
+    if not isinstance(payload, dict) or not is_valid_sha(expected_base) or not is_valid_sha(expected_head):
+        return False
+    if payload.get("truncated") not in (None, False):
+        return False
+    status = payload.get("status")
+    if status == "identical":
+        if not allow_identical or expected_base.lower() != expected_head.lower():
+            return False
+        commits = payload.get("commits")
+        files = payload.get("files")
+        if (type(payload.get("total_commits")) is not int or payload["total_commits"] != 0
+                or not isinstance(commits, list) or len(commits) != 0
+                or not isinstance(files, list) or len(files) != 0):
+            return False
+        if "ahead_by" in payload and (type(payload["ahead_by"]) is not int or payload["ahead_by"] != 0):
+            return False
+        if "behind_by" in payload and (type(payload["behind_by"]) is not int or payload["behind_by"] != 0):
+            return False
+        if require_base_commit or "base_commit" in payload:
+            base_commit = payload.get("base_commit")
+            bc_sha = base_commit.get("sha") if isinstance(base_commit, dict) else None
+            if not is_valid_sha(bc_sha) or bc_sha.lower() != expected_base.lower():
+                return False
+        return True
+    if status != "ahead":
+        return False
+    total_commits = payload.get("total_commits")
+    commits = payload.get("commits")
+    if (type(total_commits) is not int or not 0 < total_commits < 250
+            or not isinstance(commits, list) or len(commits) != total_commits):
+        return False
+    if require_single_commit and total_commits != 1:
+        return False
+    if "ahead_by" in payload and (type(payload["ahead_by"]) is not int or payload["ahead_by"] != total_commits):
+        return False
+    if "behind_by" in payload and (type(payload["behind_by"]) is not int or payload["behind_by"] != 0):
+        return False
+    files = payload.get("files")
+    if not isinstance(files, list) or len(files) >= 300:
+        return False
+    if require_nonempty_files and not files:
+        return False
+    if any(not isinstance(f, dict) or f.get("status") not in ("added", "removed", "modified", "renamed") for f in files):
+        return False
+    if extract_compare_paths(payload, allow_identical=False) is None:
+        return False
+    if require_base_commit or "base_commit" in payload:
+        base_commit = payload.get("base_commit")
+        bc_sha = base_commit.get("sha") if isinstance(base_commit, dict) else None
+        if not is_valid_sha(bc_sha) or bc_sha.lower() != expected_base.lower():
+            return False
+    if expected_tip_sha is not None:
+        tip = commits[-1]
+        if not isinstance(tip, dict):
+            return False
+        tip_sha = tip.get("sha")
+        if not is_valid_sha(tip_sha) or tip_sha.lower() != expected_tip_sha.lower():
+            return False
+        if expected_tip_tree is not None:
+            tip_commit = tip.get("commit")
+            tree_obj = tip_commit.get("tree") if isinstance(tip_commit, dict) else None
+            tip_tree = tree_obj.get("sha") if isinstance(tree_obj, dict) else None
+            if not is_valid_sha(tip_tree) or tip_tree.lower() != expected_tip_tree.lower():
+                return False
+    by_sha: dict[str, list[str]] = {}
+    for c in commits:
+        c_sha = c.get("sha") if isinstance(c, dict) else None
+        ps = c.get("parents") if isinstance(c, dict) else None
+        p_shas = [
+            p["sha"].lower()
+            for p in ps
+            if isinstance(p, dict) and is_valid_sha(p.get("sha")) and not is_all_zero_sha(p.get("sha"))
+        ] if isinstance(ps, list) else []
+        if (not is_valid_sha(c_sha) or is_all_zero_sha(c_sha)
+                or c_sha.lower() in by_sha or not ps or len(p_shas) != len(ps)):
+            return False
+        by_sha[c_sha.lower()] = p_shas
+    base_lc, seen, stack, hit_base = expected_base.lower(), set(), [commits[-1]["sha"].lower()], False
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        hit_base = hit_base or base_lc in by_sha[cur]
+        stack.extend(p for p in by_sha[cur] if p in by_sha and p not in seen)
+    return len(seen) == len(commits) and hit_base
 
 
 def extract_succeeded_jobs(jobs_payload: object) -> dict[str, dict] | None:
@@ -1168,6 +1323,202 @@ def parent_smoke_run(repo: str, head: str, head_tree: str, before: str, compare:
     return None
 
 
+def verified_web_shaders_run(run: dict, pulls: list, payload: dict, repo: str, base: str,
+                             now: float, *, expected_tree: str | None = None) -> bool:
+    """Bind one exact-tree run to its main-base PR and the web-shaders step of that attempt."""
+    if not isinstance(run, dict) or not isinstance(payload, dict) or not is_valid_sha(base):
+        return False
+    created = parse_iso8601(run.get("created_at"))
+    attempt = run.get("run_attempt")
+    run_id = run.get("id")
+    run_head_sha = run.get("head_sha")
+    if (created is None or not 0 <= now - created <= PR_RUN_MAX_AGE_S
+            or type(attempt) is not int or attempt < 1
+            or type(run_id) is not int or run_id <= 0
+            or not is_valid_sha(run_head_sha)):
+        return False
+    repo_lc = repo.lower()
+    run_repo = run.get("repository")
+    run_repo_name = run_repo.get("full_name") if isinstance(run_repo, dict) else None
+    if not isinstance(run_repo_name, str) or run_repo_name.lower() != repo_lc:
+        return False
+    head_commit = run.get("head_commit")
+    if not isinstance(head_commit, dict):
+        return False
+    if expected_tree is not None:
+        hc_tree = head_commit.get("tree_id")
+        if not is_valid_sha(hc_tree) or hc_tree.lower() != expected_tree.lower():
+            return False
+    hc_id = head_commit.get("id")
+    if not is_valid_sha(hc_id) or hc_id.lower() != run_head_sha.lower():
+        return False
+    rprs = run.get("pull_requests")
+    if rprs is not None:
+        if not isinstance(rprs, list) or len(rprs) > 1:
+            return False
+        if len(rprs) == 1:
+            rpr = rprs[0]
+            if not isinstance(rpr, dict):
+                return False
+            rpr_base = rpr.get("base")
+            if rpr_base is not None:
+                if not isinstance(rpr_base, dict):
+                    return False
+                if "sha" in rpr_base and rpr_base["sha"] is not None:
+                    rpr_base_sha = rpr_base["sha"]
+                    if not is_valid_sha(rpr_base_sha) or rpr_base_sha.lower() != base.lower():
+                        return False
+                if "ref" in rpr_base and rpr_base["ref"] != "main":
+                    return False
+            rpr_head = rpr.get("head")
+            if rpr_head is not None:
+                if not isinstance(rpr_head, dict):
+                    return False
+                if "sha" in rpr_head and rpr_head["sha"] is not None:
+                    rpr_head_sha = rpr_head["sha"]
+                    if not is_valid_sha(rpr_head_sha) or rpr_head_sha.lower() != run_head_sha.lower():
+                        return False
+    if not isinstance(pulls, list) or len(pulls) != 1 or not isinstance(pulls[0], dict):
+        return False
+    pr = pulls[0]
+    pr_head = pr.get("head")
+    pr_base = pr.get("base")
+    if not isinstance(pr_head, dict) or not isinstance(pr_base, dict):
+        return False
+    pr_head_sha = pr_head.get("sha")
+    pr_base_sha = pr_base.get("sha")
+    if (not is_valid_sha(pr_head_sha) or pr_head_sha.lower() != run_head_sha.lower()
+            or not is_valid_sha(pr_base_sha) or pr_base_sha.lower() != base.lower()
+            or pr_base.get("ref") != "main"):
+        return False
+    for side in (pr_base, pr_head):
+        side_repo = side.get("repo")
+        full_name = side_repo.get("full_name") if isinstance(side_repo, dict) else None
+        if not isinstance(full_name, str) or full_name.lower() != repo_lc:
+            return False
+    jobs = payload.get("jobs")
+    total_count = payload.get("total_count")
+    if not isinstance(jobs, list) or type(total_count) is not int or len(jobs) != total_count:
+        return False
+    if not pr_jobs_prove_main_target("ci.yml", payload, run):
+        return False
+    natives = [j for j in jobs if isinstance(j, dict) and j.get("name") == "macos-native"]
+    if len(natives) != 1:
+        return False
+    native = natives[0]
+    native_head_sha = native.get("head_sha")
+    if (type(native.get("run_id")) is not int or native["run_id"] != run_id
+            or type(native.get("run_attempt")) is not int or native["run_attempt"] != attempt
+            or not is_valid_sha(native_head_sha) or native_head_sha.lower() != run_head_sha.lower()
+            or native.get("status") != "completed"
+            or native.get("conclusion") != "success"):
+        return False
+    steps = native.get("steps")
+    if not isinstance(steps, list):
+        return False
+    exec_steps = [s for s in steps if isinstance(s, dict) and s.get("name") == MACOS_NATIVE_EXEC_STEP]
+    if len(exec_steps) != 1:
+        return False
+    exec_step = exec_steps[0]
+    markers = [s for s in steps if isinstance(s, dict) and s.get("name") == PARTIAL_WEB_SHADERS_STEP]
+    if len(markers) != 1:
+        return False
+    marker = markers[0]
+    exec_ended = parse_iso8601(exec_step.get("completed_at"))
+    ended = parse_iso8601(native.get("completed_at"))
+    marked = parse_iso8601(marker.get("completed_at"))
+    raw_exec_started = exec_step.get("started_at")
+    exec_started = parse_iso8601(raw_exec_started) if raw_exec_started is not None else None
+    exec_num, marker_num = exec_step.get("number"), marker.get("number")
+    return (
+        exec_step.get("status") == "completed"
+        and exec_step.get("conclusion") == "success"
+        and marker.get("status") == "completed"
+        and marker.get("conclusion") == "success"
+        and exec_ended is not None
+        and marked is not None
+        and ended is not None
+        and created <= exec_ended <= marked <= ended <= now
+        and (raw_exec_started is None or (exec_started is not None and created <= exec_started <= exec_ended))
+        and (type(exec_num) is not int or type(marker_num) is not int or exec_num < marker_num)
+        and now - marked < WEB_SHADERS_CACHE_MAX_AGE_S
+    )
+
+
+def parent_web_shaders_run(repo: str, head: str, head_tree: str, before: str, compare: dict,
+                           pr_runs: object, current_pr_run_id: int | None, now: float,
+                           fetcher: Callable[[str], object]) -> int | None:
+    """Use the compare's Git objects, never a skipped push, as web-shaders evidence of HEAD^1."""
+    if not isinstance(compare, dict) or not isinstance(pr_runs, dict):
+        return None
+    if not _validate_strict_compare(
+        compare,
+        expected_base=before,
+        expected_head=head,
+        allow_identical=False,
+        require_single_commit=True,
+        require_nonempty_files=True,
+        require_base_commit=True,
+        expected_tip_sha=head,
+        expected_tip_tree=head_tree,
+    ):
+        return None
+    paths = complete_forward_paths(compare)
+    commits = compare.get("commits")
+    if (not paths or not isinstance(commits, list) or len(commits) != 1
+            or any(path_invalidates_web_shaders("ci.yml", p) for p in paths)):
+        return None
+    tip = commits[0]
+    parent = compare.get("base_commit")
+    if not isinstance(tip, dict) or not isinstance(parent, dict):
+        return None
+    tip_parents = tip.get("parents")
+    parent_parents = parent.get("parents")
+    if (not isinstance(tip_parents, list) or len(tip_parents) != 1 or not isinstance(tip_parents[0], dict)
+            or not isinstance(parent_parents, list) or len(parent_parents) != 1 or not isinstance(parent_parents[0], dict)):
+        return None
+    tip_sha = tip.get("sha")
+    tip_commit = tip.get("commit")
+    tip_tree = tip_commit.get("tree", {}).get("sha") if isinstance(tip_commit, dict) and isinstance(tip_commit.get("tree"), dict) else None
+    tip_parent_sha = tip_parents[0].get("sha")
+    parent_sha = parent.get("sha")
+    if (not is_valid_sha(tip_sha) or tip_sha.lower() != head.lower()
+            or not is_valid_sha(tip_tree) or tip_tree.lower() != head_tree.lower()
+            or not is_valid_sha(tip_parent_sha) or tip_parent_sha.lower() != before.lower()
+            or not is_valid_sha(parent_sha) or parent_sha.lower() != before.lower()):
+        return None
+    parent_commit = parent.get("commit")
+    parent_tree = parent_commit.get("tree", {}).get("sha") if isinstance(parent_commit, dict) and isinstance(parent_commit.get("tree"), dict) else None
+    grandparent = parent_parents[0].get("sha")
+    if not all(is_valid_sha(s) and not is_all_zero_sha(s) for s in (parent_tree, grandparent)):
+        return None
+    assert isinstance(parent_tree, str) and isinstance(grandparent, str)
+    parent_tree_lc = parent_tree.lower()
+    match = find_matching_pr_run(pr_runs, repo, parent_tree_lc, now)
+    if not match or (current_pr_run_id is not None and match[0] == current_pr_run_id):
+        return None
+    run_id, sha, run = match
+    pulls = fetcher(f"repos/{repo}/commits/{sha}/pulls")
+    if not pr_run_matches_main_pr(run, pulls, repo, sha):
+        return None
+    gp_lc = grandparent.lower()
+    ancestry = fetcher(f"repos/{repo}/compare/{gp_lc}...{sha}")
+    if not _validate_strict_compare(
+        ancestry,
+        expected_base=gp_lc,
+        expected_head=sha,
+        allow_identical=True,
+        require_base_commit=True,
+        expected_tip_sha=sha,
+        expected_tip_tree=parent_tree_lc,
+    ):
+        return None
+    jobs = fetcher(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=30")
+    if verified_web_shaders_run(run, pulls, jobs, repo, gp_lc, now, expected_tree=parent_tree_lc):
+        return run_id
+    return None
+
+
 def evaluate_reuse(
     *,
     repo: str,
@@ -1215,6 +1566,7 @@ def evaluate_reuse(
     main_runs_list: list[dict] | None = None
     main_runs_err: str | None = None
     main_jobs_cache: dict[int, tuple[dict[str, dict] | None, str | None]] = {}
+    main_jobs_raw_cache: dict[int, object] = {}
     compare_cache: dict[str, tuple[object | None, str | None]] = {}
 
     def get_main_runs() -> tuple[list[dict] | None, str | None]:
@@ -1264,6 +1616,35 @@ def evaluate_reuse(
                 break
         return recent
 
+    def collect_recent_main_runs_strict(
+        workflow_runs: list[dict], limit: int, max_age_s: float = MAIN_CACHE_MAX_AGE_S,
+    ) -> tuple[list[tuple[int, object]], bool]:
+        recent, complete, saw_older = [], True, False
+        for run in workflow_runs:
+            if not isinstance(run, dict):
+                complete = False
+                continue
+            if run.get("event") != "push" or run.get("status") != "completed" or run.get("head_branch") != "main":
+                continue
+            run_id, raw_created = run.get("id"), run.get("created_at")
+            if type(run_id) is not int or run_id <= 0:
+                complete = False
+                continue
+            if current_run_id is not None and run_id == current_run_id:
+                continue
+            ts = parse_iso8601(raw_created if raw_created not in (None, "") else run.get("updated_at"))
+            if ts is None:
+                complete = False
+                continue
+            if (now - ts) > max_age_s:
+                saw_older = True
+                continue
+            if len(recent) < limit:
+                recent.append((run_id, run.get("head_sha")))
+            else:
+                complete = False
+        return recent, complete and not (len(workflow_runs) >= 20 and not saw_older)
+
     def get_main_completed_jobs(main_run_id: int) -> tuple[dict[str, dict] | None, str | None]:
         cached = main_jobs_cache.get(main_run_id)
         if cached is not None:
@@ -1276,6 +1657,7 @@ def evaluate_reuse(
                 f"main run {main_run_id} jobs query failed: {exc}",
             )
         else:
+            main_jobs_raw_cache[main_run_id] = payload
             completed = extract_completed_jobs(payload)
             if completed is None:
                 res = (None, f"main run {main_run_id} jobs payload malformed")
@@ -1301,9 +1683,11 @@ def evaluate_reuse(
     partial_smoke_pr: int | None = None
     partial_web_shaders_pr: int | None = None
     parent_proof = None
+    cached_pr_runs: object | None = None
+    current_pr_run_id: int | None = None
 
     def run_pr_exact_tree_reuse() -> None:
-        nonlocal partial_smoke_pr, partial_web_shaders_pr, parent_proof
+        nonlocal partial_smoke_pr, partial_web_shaders_pr, parent_proof, cached_pr_runs, current_pr_run_id
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
@@ -1314,6 +1698,7 @@ def evaluate_reuse(
             for j in candidates:
                 decisions[j] = Decision(True, f"PR runs query failed: {exc}")
             return
+        cached_pr_runs = pr_runs
 
         pr_match = find_matching_pr_run(pr_runs, repo, head_tree, now)
         if pr_match is None:
@@ -1321,6 +1706,7 @@ def evaluate_reuse(
                 decisions[j] = Decision(True, f"no fresh same-repo green PR run matches tree {head_tree[:12]}")
             return
         pr_run_id, pr_head_sha, pr_run = pr_match
+        current_pr_run_id = pr_run_id
 
         # Step 1b: verify pr_run itself binds to a single same-repo main-base PR (matching commits/<sha>/pulls)
         # and before is an ancestor of pr_head_sha so the PR's synthetic merge(main, pr_head_sha) tested the exact
@@ -1629,13 +2015,16 @@ def evaluate_reuse(
                 lane_apple = Decision(False, decisions["macos-native"].reason)
                 lane_web = Decision(False, decisions["macos-native"].reason)
             elif workflow_runs is not None:
-                recent_6h_runs = collect_recent_main_runs(
+                recent_6h_runs, web_window_complete = collect_recent_main_runs_strict(
                     workflow_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT, max_age_s=WEB_SHADERS_CACHE_MAX_AGE_S
                 )
                 apple_base: tuple[int, str] | None = None
                 web_base: tuple[int, str] | None = None
                 apple_done = False
                 web_done = partial_web_shaders_pr is not None
+                web_parent_eligible = False
+                web_need_parent = False
+                web_strict_ok = True
                 if web_done:
                     lane_web = Decision(False, f"exact-tree PR run {partial_web_shaders_pr} passed web-shaders-metal")
                 for main_run_id, raw_head_sha in recent_6h_runs:
@@ -1643,6 +2032,7 @@ def evaluate_reuse(
                         break
                     main_completed, jerr = get_main_completed_jobs(main_run_id)
                     if main_completed is None:
+                        web_strict_ok = False
                         if not apple_done:
                             lane_apple = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
                             apple_done = True
@@ -1650,7 +2040,36 @@ def evaluate_reuse(
                             lane_web = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
                             web_done = True
                         break
+                    matching_runs = [
+                        r for r in workflow_runs
+                        if isinstance(r, dict) and r.get("id") == main_run_id
+                    ]
+                    run_obj = matching_runs[0] if len(matching_runs) == 1 else None
+                    strict_valid = _inspect_strict_main_native_job(
+                        run_obj, main_jobs_raw_cache.get(main_run_id), repo, now
+                    )
+                    if not web_done and not strict_valid:
+                        web_strict_ok = False
                     job_obj = main_completed.get("macos-native")
+                    if (
+                        strict_valid
+                        and main_run_id == recent_6h_runs[0][0]
+                        and isinstance(raw_head_sha, str)
+                        and raw_head_sha.lower() == before.lower()
+                        and job_obj is not None
+                        and run_obj is not None
+                        and run_obj.get("conclusion") == "success"
+                        and (
+                            job_obj.get("conclusion") == "skipped"
+                            or (
+                                job_obj.get("status") == "completed"
+                                and job_obj.get("conclusion") == "success"
+                                and has_apple_native_coverage(job_obj)
+                                and not has_web_shaders_coverage(job_obj)
+                            )
+                        )
+                    ):
+                        web_parent_eligible = True
                     if job_obj is None or job_obj.get("conclusion") == "skipped":
                         continue
                     ok_status = job_obj.get("status") == "completed" and job_obj.get("conclusion") == "success"
@@ -1700,6 +2119,7 @@ def evaluate_reuse(
                     lane_apple = Decision(True, "no fresh (<2h) apple-native main baseline")
                 if not web_done:
                     lane_web = Decision(True, "no fresh (<6h) web-shaders main baseline")
+                    web_need_parent = web_window_complete
                 if apple_base is not None:
                     rid, base_sha = apple_base
                     cmp_payload, cmp_err = get_compare_payload(base_sha)
@@ -1734,6 +2154,33 @@ def evaluate_reuse(
                                 lane_web = Decision(False, f"no web-shaders inputs changed since main run {rid} ({base_sha[:12]})")
                             else:
                                 lane_web = Decision(True, f"diff since main run {rid} touches web-shaders input {hit}")
+                                if web_window_complete and _validate_strict_compare(
+                                    cmp_payload,
+                                    expected_base=base_sha,
+                                    expected_head=head,
+                                    allow_identical=False,
+                                    require_base_commit=True,
+                                    expected_tip_sha=head,
+                                    expected_tip_tree=head_tree,
+                                ):
+                                    web_need_parent = True
+                if lane_web.run and web_strict_ok and web_parent_eligible and web_need_parent and cached_pr_runs is not None:
+                    parent_cmp, parent_cmp_err = get_compare_payload(before)
+                    if parent_cmp_err is None and isinstance(parent_cmp, dict):
+                        try:
+                            parent_web_rid = parent_web_shaders_run(
+                                repo, head, head_tree, before, parent_cmp,
+                                cached_pr_runs, current_pr_run_id, now, fetcher,
+                            )
+                        except Exception as exc:
+                            lane_web = Decision(True, f"parent web-shaders evidence unavailable: {exc}")
+                        else:
+                            if parent_web_rid is not None:
+                                lane_web = Decision(
+                                    False,
+                                    f"web-shaders inputs unchanged since parent {before[:12]} "
+                                    f"covered by PR run {parent_web_rid}",
+                                )
                 if not lane_apple.run and not lane_web.run:
                     decisions["macos-native"] = Decision(
                         False, f"apple-native ({lane_apple.reason}); web-shaders-metal ({lane_web.reason})"
@@ -2092,6 +2539,8 @@ def self_test() -> int:
             errors.append(f"ci.yml has no step named {PARTIAL_WEB_SHADERS_STEP!r} for macos-native")
         if not mac_native_body or f"- name: {PARTIAL_APPLE_NATIVE_STEP}\n" not in mac_native_body.group(1):
             errors.append(f"ci.yml has no step named {PARTIAL_APPLE_NATIVE_STEP!r} for macos-native")
+        if not mac_native_body or f"- name: {MACOS_NATIVE_EXEC_STEP}\n" not in mac_native_body.group(1):
+            errors.append(f"ci.yml has no step named {MACOS_NATIVE_EXEC_STEP!r} for macos-native")
     expected_gate_block = (
         f"      - name: {PR_MAIN_TARGET_CHECK_STEP}\n"
         "        id: main-target\n"
@@ -4105,8 +4554,13 @@ def self_test() -> int:
                     ),
                 )
                 expect(f"gate-marker-{wf_name}-{pr_mode}-{gate_label}", got, {j: True for j in wf_jobs})
+                expected_reason = (
+                    "PR jobs payload malformed"
+                    if gate_label.startswith("jobs-total-count-")
+                    else f"lacks main-target gate marker ({gate_name})"
+                )
                 for j in wf_jobs:
-                    if f"lacks main-target gate marker ({gate_name})" not in got[j].reason:
+                    if expected_reason not in got[j].reason:
                         errors.append(f"unexpected gate-marker reason for {wf_name}/{pr_mode}/{gate_label}/{j}: {got[j].reason}")
     for gate_label, gate_override in (
         ("missing-gate-job", None),
@@ -4514,6 +4968,719 @@ def self_test() -> int:
         compare_by_base={base_a: ApiError("compare 500")},
         want_native=True, want_apple=True, want_web=True,
     )
+
+    # ⑥ Single-hop parent PR web-shaders-metal coverage reuse (real patterns + adversarial matrix).
+    iso_6h_future = datetime.fromtimestamp(now + 1, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_6h_edge = datetime.fromtimestamp(now - WEB_SHADERS_CACHE_MAX_AGE_S - 1, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ws_parent_tree = "d" * 40
+    ws_parent_pr = "7" * 40
+    ws_gp = "e" * 40
+
+    def check_parent_web_shaders(
+        case: str,
+        *,
+        want_tuple: tuple[bool, bool, bool] = (True, True, True),
+        head_files: list[dict] | None = None,
+        parent_files: list[dict] | None = None,
+        before_mode: str = "skipped",
+        older_mode: str = "full",
+        older_ts: str = iso_4h,
+        full_pr: bool = False,
+        expect_parent_id: bool = False,
+        expect_compare_path: str | None = None,
+        expect_web_reason: str | None = None,
+    ) -> list[str]:
+        nonlocal scenarios
+        scenarios += 1
+        h_files = head_files if head_files is not None else [
+            {"filename": "packages/host/native/apple_text.m", "status": "modified"},
+            {"filename": "packages/host/tests/apple_text_test.m", "status": "modified"},
+        ]
+        p_files = parent_files if parent_files is not None else [
+            {"filename": "scripts/ci-macos-relevant.py", "status": "modified"},
+        ]
+        pr_run: dict = {
+            "id": 202,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": iso_recent,
+            "run_attempt": 2,
+            "head_sha": ws_parent_pr,
+            "repository": {"full_name": repo},
+            "head_commit": {"id": ws_parent_pr, "tree_id": ws_parent_tree},
+            "head_repository": {"full_name": repo},
+            "pull_requests": [{
+                "number": 202,
+                "url": f"https://api.github.com/repos/{repo}/pulls/202",
+                "base": {"sha": ws_gp, "ref": "main", "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+                "head": {"sha": ws_parent_pr, "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+            }],
+        }
+        pr_pull: dict = {
+            "number": 202,
+            "url": f"https://api.github.com/repos/{repo}/pulls/202",
+            "head": {"sha": ws_parent_pr, "repo": {"full_name": repo}},
+            "base": {"sha": ws_gp, "ref": "main", "repo": {"full_name": repo}},
+        }
+        pr_native = web_shaders_pr_job(full_conclusion="success" if full_pr else "skipped", web_conclusion="success")
+        pr_native.update(run_id=202, head_sha=ws_parent_pr, run_attempt=2, completed_at=iso_recent)
+        pr_native["steps"].insert(-1, {
+            "name": MACOS_NATIVE_EXEC_STEP,
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": iso_recent,
+        })
+        pr_native["steps"][-1]["completed_at"] = iso_recent
+        pr_gate = make_gate_job("ci.yml", run_id=202, head_sha=ws_parent_pr, run_attempt=1)
+        pr_jobs_list = [pr_gate, pr_native]
+        pr_runs_list = [pr_run]
+
+        tip = {"sha": head, "parents": [{"sha": before}], "commit": {"tree": {"sha": tree}}}
+        base = {"sha": before, "parents": [{"sha": ws_gp}], "commit": {"tree": {"sha": ws_parent_tree}}}
+        cmp_before: dict = {
+            "status": "ahead",
+            "total_commits": 1,
+            "ahead_by": 1,
+            "behind_by": 0,
+            "commits": [tip],
+            "base_commit": base,
+            "files": h_files,
+        }
+        cmp_older: object = {
+            "status": "ahead",
+            "total_commits": 2,
+            "ahead_by": 2,
+            "behind_by": 0,
+            "commits": [base, tip],
+            "base_commit": {"sha": ws_gp},
+            "files": p_files + h_files,
+        }
+        ancestry: dict = {
+            "status": "ahead",
+            "total_commits": 1,
+            "ahead_by": 1,
+            "behind_by": 0,
+            "commits": [{"sha": ws_parent_pr, "parents": [{"sha": ws_gp}], "commit": {"tree": {"sha": ws_parent_tree}}}],
+            "base_commit": {"sha": ws_gp},
+            "files": list(p_files),
+        }
+
+        before_push = native_main_run(1201, before, ts=iso_recent)
+        before_push.update(repository={"full_name": repo}, run_attempt=1)
+        if before_mode == "skipped":
+            before_job: dict | None = native_main_job("macos-native", conclusion="skipped", completed_at=iso_recent)
+        elif before_mode == "apple_only":
+            before_job = partial_main_job(PARTIAL_APPLE_NATIVE_STEP, iso_recent)
+        elif before_mode == "missing":
+            before_job = None
+        elif before_mode == "failed":
+            before_job = native_main_job("macos-native", conclusion="failure", completed_at=iso_recent)
+        else:
+            raise AssertionError(before_mode)
+        if before_job is not None:
+            before_job.update(run_id=1201, head_sha=before, run_attempt=1)
+
+        main_runs_list = [before_push]
+        main_jobs_map: dict[int, dict] = {
+            1201: {"jobs": [] if before_job is None else [before_job], "total_count": 0 if before_job is None else 1}
+        }
+        if older_mode != "none":
+            older_push = native_main_run(1202, ws_gp, ts=older_ts)
+            older_push.update(repository={"full_name": repo}, run_attempt=1)
+            main_runs_list.append(older_push)
+            if older_mode == "full":
+                oj = native_main_job("macos-native", completed_at=older_ts)
+                oj.update(run_id=1202, head_sha=ws_gp, run_attempt=1)
+                main_jobs_map[1202] = {"jobs": [oj], "total_count": 1}
+            elif older_mode == "skipped":
+                oj = native_main_job("macos-native", conclusion="skipped", completed_at=older_ts)
+                oj.update(run_id=1202, head_sha=ws_gp, run_attempt=1)
+                main_jobs_map[1202] = {"jobs": [oj], "total_count": 1}
+            elif older_mode == "failed":
+                oj = native_main_job("macos-native", conclusion="failure", completed_at=older_ts)
+                oj.update(run_id=1202, head_sha=ws_gp, run_attempt=1)
+                main_jobs_map[1202] = {"jobs": [oj], "total_count": 1}
+            elif older_mode == "compare_error":
+                oj = native_main_job("macos-native", completed_at=older_ts)
+                oj.update(run_id=1202, head_sha=ws_gp, run_attempt=1)
+                main_jobs_map[1202] = {"jobs": [oj], "total_count": 1}
+                cmp_older = ApiError("compare 500")
+            elif older_mode == "compare_300":
+                oj = native_main_job("macos-native", completed_at=older_ts)
+                oj.update(run_id=1202, head_sha=ws_gp, run_attempt=1)
+                main_jobs_map[1202] = {"jobs": [oj], "total_count": 1}
+                cmp_older = {
+                    "status": "ahead",
+                    "total_commits": 2,
+                    "ahead_by": 2,
+                    "behind_by": 0,
+                    "commits": [base, tip],
+                    "base_commit": {"sha": ws_gp},
+                    "files": [{"filename": "docs/a.md", "status": "modified"}] * 300,
+                }
+            else:
+                raise AssertionError(older_mode)
+
+        exec_step = pr_native["steps"][-2]
+        marker = pr_native["steps"][-1]
+        jobs_total_delta = 0
+        raise_pr_jobs = False
+
+        def apply_mutation() -> None:
+            nonlocal jobs_total_delta, raise_pr_jobs, ancestry
+            if case in ("valid", "post-merge empty pull_requests"):
+                if case == "post-merge empty pull_requests":
+                    pr_run["pull_requests"] = []
+            elif case == "head touches web/host.js":
+                cmp_before["files"] = [{"filename": "web/host.js", "status": "modified"}]
+            elif case == "rename into WEB_SHADERS_INVALIDATE":
+                cmp_before["files"] = [{"filename": "web/host.js", "status": "renamed", "previous_filename": "docs/a.md"}]
+            elif case == "rename out of WEB_SHADERS_INVALIDATE":
+                cmp_before["files"] = [{"filename": "docs/a.md", "status": "renamed", "previous_filename": "web/host.js"}]
+            elif case == "two-hop total_commits=2":
+                cmp_before["total_commits"] = 2
+                cmp_before["ahead_by"] = 2
+                cmp_before["commits"] = [base, tip]
+            elif case == "two-hop 2 commits":
+                cmp_before["commits"] = [base, tip]
+            elif case == "tip merge commit":
+                tip["parents"] = [{"sha": before}, {"sha": ws_gp}]
+            elif case == "parent merge commit":
+                base["parents"] = [{"sha": ws_gp}, {"sha": "f" * 40}]
+            elif case == "parent missing grandparent":
+                base["parents"] = []
+            elif case == "failed before push":
+                before_push["conclusion"] = "failure"
+            elif case == "wrong before push sha":
+                before_push["head_sha"] = head
+            elif case == "over 6h marker":
+                pr_run["created_at"] = iso_6h_edge
+                exec_step["completed_at"] = iso_6h_edge
+                marker["completed_at"] = iso_6h_edge
+            elif case == "over 24h PR":
+                pr_run["created_at"] = iso_pr_expired
+            elif case == "future PR":
+                pr_run["created_at"] = iso_6h_future
+            elif case == "future job":
+                pr_native["completed_at"] = iso_6h_future
+            elif case == "future marker":
+                marker["completed_at"] = iso_6h_future
+            elif case == "missing marker":
+                pr_native["steps"] = [
+                    {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                    exec_step,
+                ]
+            elif case == "full without web marker":
+                pr_native["steps"] = [
+                    {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                    exec_step,
+                    {"name": FULL_COVERAGE_STEPS["macos-native"], "status": "completed", "conclusion": "success"},
+                ]
+            elif case == "skipped marker":
+                marker["conclusion"] = "skipped"
+            elif case == "failed marker":
+                marker["conclusion"] = "failure"
+            elif case == "unfinished marker":
+                marker["status"] = "in_progress"
+            elif case == "exec step skipped":
+                exec_step["conclusion"] = "skipped"
+            elif case == "exec step failure":
+                exec_step["conclusion"] = "failure"
+            elif case == "exec step absent":
+                pr_native["steps"].remove(exec_step)
+            elif case == "exec step duplicate":
+                pr_native["steps"].insert(1, dict(exec_step))
+            elif case == "exec step unfinished":
+                exec_step["status"] = "in_progress"
+            elif case == "exec step after marker":
+                exec_step["completed_at"] = iso_6h_future
+            elif case == "fork PR":
+                pr_run["head_repository"]["full_name"] = "other/invar"
+            elif case == "fork pull":
+                pr_pull["head"]["repo"]["full_name"] = "other/invar"
+            elif case == "PR wrong run repository":
+                pr_run["repository"]["full_name"] = "other/invar"
+            elif case == "PR missing run repository":
+                pr_run.pop("repository")
+            elif case == "PR wrong head_commit id":
+                pr_run["head_commit"]["id"] = head
+            elif case == "PR missing head_commit id":
+                pr_run["head_commit"].pop("id")
+            elif case == "PR wrong attached base sha":
+                pr_run["pull_requests"][0]["base"]["sha"] = head
+            elif case == "PR attached base ref wrong":
+                pr_run["pull_requests"][0]["base"]["ref"] = "other"
+            elif case == "PR attached head sha wrong":
+                pr_run["pull_requests"][0]["head"]["sha"] = head
+            elif case == "PR pull_requests len gt 1":
+                pr_run["pull_requests"].append(dict(pr_run["pull_requests"][0], number=203))
+            elif case == "PR pull_requests non-dict":
+                pr_run["pull_requests"] = ["bad"]
+            elif case == "wrong base ref":
+                pr_pull["base"]["ref"] = "other"
+            elif case == "wrong base sha":
+                pr_pull["base"]["sha"] = head
+            elif case == "wrong repo":
+                pr_pull["base"]["repo"]["full_name"] = "other/invar"
+            elif case == "wrong PR head":
+                pr_pull["head"]["sha"] = head
+            elif case == "diverged ancestry":
+                ancestry["status"] = "diverged"
+            elif case == "truncated jobs":
+                jobs_total_delta = 1
+            elif case == "bad gate":
+                pr_gate["conclusion"] = "failure"
+            elif case == "missing gate":
+                pr_jobs_list.remove(pr_gate)
+            elif case == "wrong attempt":
+                pr_native["run_attempt"] = 1
+            elif case == "wrong job run_id":
+                pr_native["run_id"] = 999
+            elif case == "failed native job":
+                pr_native["conclusion"] = "failure"
+            elif case == "skipped native job":
+                pr_native["conclusion"] = "skipped"
+            elif case == "newest failed same tree":
+                pr_runs_list.insert(0, dict(pr_run, id=203, conclusion="failure"))
+            elif case == "api error":
+                raise_pr_jobs = True
+            elif case == "compare 300 files":
+                cmp_before["files"] = h_files * 150
+            elif case == "cb ahead_by mismatch":
+                cmp_before["ahead_by"] = 2
+            elif case == "cb behind_by nonzero":
+                cmp_before["behind_by"] = 1
+            elif case == "cb flagged truncated":
+                cmp_before["truncated"] = True
+            elif case == "cg partial commits":
+                assert isinstance(cmp_older, dict)
+                cmp_older["commits"].pop()
+            elif case == "cg inconsistent total":
+                assert isinstance(cmp_older, dict)
+                cmp_older["total_commits"] += 1
+            elif case == "cg wrong base_commit":
+                assert isinstance(cmp_older, dict)
+                cmp_older["base_commit"]["sha"] = head
+            elif case == "cg bad file status":
+                assert isinstance(cmp_older, dict)
+                cmp_older["files"][0]["status"] = "unknown"
+            elif case == "cg ahead_by mismatch":
+                assert isinstance(cmp_older, dict)
+                cmp_older["ahead_by"] += 1
+            elif case == "anc 300 files":
+                ancestry["files"] = [{"filename": f"web/{i}.js", "status": "modified"} for i in range(300)]
+            elif case == "anc flagged truncated":
+                ancestry["truncated"] = True
+            elif case == "anc partial commits":
+                ancestry["commits"].pop()
+            elif case == "anc inconsistent total":
+                ancestry["total_commits"] += 1
+            elif case == "anc wrong base_commit":
+                ancestry["base_commit"]["sha"] = head
+            elif case == "anc bad file status":
+                ancestry["files"][0]["status"] = "unknown"
+            elif case == "anc ahead_by mismatch":
+                ancestry["ahead_by"] += 1
+            elif case == "anc wrong tip tree":
+                ancestry["commits"][-1]["commit"]["tree"]["sha"] = tree
+            elif case == "anc missing tip tree":
+                ancestry["commits"][-1]["commit"].pop("tree")
+            elif case == "anc missing tip commit":
+                ancestry["commits"][-1].pop("commit")
+            elif case == "cg missing tip tree":
+                assert isinstance(cmp_older, dict)
+                cmp_older["commits"][-1]["commit"].pop("tree")
+            elif case == "anc identical distinct sha":
+                ancestry = {"status": "identical", "total_commits": 0, "commits": [], "files": []}
+            elif case == "bjobs truncated":
+                main_jobs_map[1201]["total_count"] += 1
+            elif case == "bjobs duplicate failed then skipped":
+                dup = dict(main_jobs_map[1201]["jobs"][0], conclusion="failure")
+                main_jobs_map[1201]["jobs"].insert(0, dup)
+                main_jobs_map[1201]["total_count"] += 1
+            elif case == "bjobs missing repository":
+                before_push.pop("repository")
+            elif case == "bjobs missing run_attempt on run":
+                before_push.pop("run_attempt")
+            elif case == "bjobs missing run_id":
+                main_jobs_map[1201]["jobs"][0].pop("run_id")
+            elif case == "bjobs missing head_sha":
+                main_jobs_map[1201]["jobs"][0].pop("head_sha")
+            elif case == "bjobs missing run_attempt":
+                main_jobs_map[1201]["jobs"][0].pop("run_attempt")
+            elif case == "bjobs wrong run_attempt":
+                main_jobs_map[1201]["jobs"][0]["run_attempt"] = 2
+            elif case == "bjobs wrong run_id":
+                main_jobs_map[1201]["jobs"][0]["run_id"] = 999
+            elif case == "bjobs wrong head_sha":
+                main_jobs_map[1201]["jobs"][0]["head_sha"] = head
+            elif case == "bjobs wrong total_count type":
+                main_jobs_map[1201]["total_count"] = True
+            elif case == "gjobs truncated":
+                main_jobs_map[1202]["total_count"] += 1
+            elif case == "gjobs missing native":
+                main_jobs_map[1202]["jobs"] = []
+                main_jobs_map[1202]["total_count"] = 0
+            elif case == "gjobs unfinished native":
+                main_jobs_map[1202]["jobs"][0]["status"] = "in_progress"
+            elif case == "gjobs duplicate failed then skipped":
+                base_j = main_jobs_map[1202]["jobs"][0]
+                base_j.update(conclusion="skipped", steps=[])
+                main_jobs_map[1202]["jobs"].insert(0, dict(base_j, conclusion="failure"))
+                main_jobs_map[1202]["total_count"] += 1
+            elif case == "gjobs missing run_id":
+                main_jobs_map[1202]["jobs"][0].pop("run_id")
+            elif case == "gjobs missing head_sha":
+                main_jobs_map[1202]["jobs"][0].pop("head_sha")
+            elif case == "gjobs missing run_attempt":
+                main_jobs_map[1202]["jobs"][0].pop("run_attempt")
+            elif case == "gjobs wrong run_attempt":
+                main_jobs_map[1202]["jobs"][0]["run_attempt"] = 2
+            elif case == "gjobs wrong run_id":
+                main_jobs_map[1202]["jobs"][0]["run_id"] = 999
+            elif case == "gjobs wrong head_sha":
+                main_jobs_map[1202]["jobs"][0]["head_sha"] = head
+            elif case == "gjobs wrong total_count type":
+                main_jobs_map[1202]["total_count"] = True
+            elif case == "wrong tree":
+                base["commit"]["tree"]["sha"] = "c" * 40
+            elif case == "wrong tip":
+                tip["sha"] = before
+            elif case == "wrong tip parent":
+                tip["parents"][0]["sha"] = ws_gp
+            elif case == "wrong base commit sha":
+                base["sha"] = head
+            elif case == "wrong grandparent":
+                base["parents"][0]["sha"] = head
+            elif case == "missing file status":
+                cmp_before["files"][0].pop("status")
+            elif case == "main list non-dict row":
+                main_runs_list.append(None)  # type: ignore[arg-type]
+            elif case == "main list bad id":
+                main_runs_list.append(dict(before_push, id=None))
+            elif case == "main list zero id":
+                main_runs_list.append(dict(before_push, id=0))
+            elif case == "main list invalid created_at":
+                main_runs_list.append(dict(before_push, id=1299, created_at="invalid", updated_at=iso_recent))
+            elif case == "main list absent created_at valid updated_at":
+                assert before_job is not None
+                main_runs_list.append(dict(before_push, id=1299, created_at=None, updated_at=iso_recent, conclusion="failure"))
+                main_jobs_map[1299] = {"jobs": [dict(before_job, run_id=1299, conclusion="failure")], "total_count": 1}
+            elif case == "main list 13 in-window runs":
+                for extra in range(12):
+                    eid = 1300 + extra
+                    main_runs_list.append(dict(before_push, id=eid))
+                    main_jobs_map[eid] = {"jobs": [dict(before_job, run_id=eid, conclusion="skipped")], "total_count": 1}
+            elif case == "main list 20 no older":
+                for extra in range(18):
+                    main_runs_list.append(dict(before_push, id=1400 + extra, event="pull_request"))
+            elif case == "ancestry single commit wrong parent":
+                ancestry["commits"][0]["parents"][0]["sha"] = head
+            elif case == "ancestry multi-parent merge PR":
+                c1 = {"sha": "1" * 40, "parents": [{"sha": ws_gp}], "commit": {"tree": {"sha": "3" * 40}}}
+                c2 = {"sha": "2" * 40, "parents": [{"sha": ws_gp}], "commit": {"tree": {"sha": "4" * 40}}}
+                ancestry.update(
+                    total_commits=3,
+                    ahead_by=3,
+                    commits=[c1, c2, {"sha": ws_parent_pr, "parents": [{"sha": c1["sha"]}, {"sha": c2["sha"]}], "commit": {"tree": {"sha": ws_parent_tree}}}],
+                )
+            elif case == "cg first commit null":
+                assert isinstance(cmp_older, dict)
+                cmp_older["commits"][0] = None
+            elif case == "cg tip wrong parent":
+                assert isinstance(cmp_older, dict)
+                cmp_older["commits"][-1]["parents"][0]["sha"] = ws_gp
+            elif case == "cg duplicate commit sha":
+                assert isinstance(cmp_older, dict)
+                cmp_older.update(total_commits=3, ahead_by=3, commits=[base, dict(base), tip])
+            elif case == "PR exec started_at after ended":
+                exec_step["started_at"] = iso_6h_future
+            elif case == "PR exec number after marker":
+                exec_step["number"] = 18
+                marker["number"] = 17
+            elif case == "parent push in future":
+                before_push["created_at"] = iso_6h_future
+            else:
+                raise AssertionError(f"unknown case {case}")
+
+        mutations = [
+            "valid",
+            "post-merge empty pull_requests",
+            "ancestry multi-parent merge PR",
+            "head touches web/host.js",
+            "rename into WEB_SHADERS_INVALIDATE",
+            "rename out of WEB_SHADERS_INVALIDATE",
+            "two-hop total_commits=2",
+            "two-hop 2 commits",
+            "tip merge commit",
+            "parent merge commit",
+            "parent missing grandparent",
+            "failed before push",
+            "wrong before push sha",
+            "over 6h marker",
+            "over 24h PR",
+            "future PR",
+            "future job",
+            "future marker",
+            "missing marker",
+            "full without web marker",
+            "skipped marker",
+            "failed marker",
+            "unfinished marker",
+            "exec step skipped",
+            "exec step failure",
+            "exec step absent",
+            "exec step duplicate",
+            "exec step unfinished",
+            "exec step after marker",
+            "fork PR",
+            "fork pull",
+            "PR wrong run repository",
+            "PR missing run repository",
+            "PR wrong head_commit id",
+            "PR missing head_commit id",
+            "PR wrong attached base sha",
+            "PR attached base ref wrong",
+            "PR attached head sha wrong",
+            "PR pull_requests len gt 1",
+            "PR pull_requests non-dict",
+            "wrong base ref",
+            "wrong base sha",
+            "wrong repo",
+            "wrong PR head",
+            "diverged ancestry",
+            "truncated jobs",
+            "bad gate",
+            "missing gate",
+            "wrong attempt",
+            "wrong job run_id",
+            "failed native job",
+            "skipped native job",
+            "newest failed same tree",
+            "api error",
+            "compare 300 files",
+            "cb ahead_by mismatch",
+            "cb behind_by nonzero",
+            "cb flagged truncated",
+            "cg partial commits",
+            "cg inconsistent total",
+            "cg wrong base_commit",
+            "cg bad file status",
+            "cg ahead_by mismatch",
+            "anc 300 files",
+            "anc flagged truncated",
+            "anc partial commits",
+            "anc inconsistent total",
+            "anc wrong base_commit",
+            "anc bad file status",
+            "anc ahead_by mismatch",
+            "anc wrong tip tree",
+            "anc missing tip tree",
+            "anc missing tip commit",
+            "cg missing tip tree",
+            "anc identical distinct sha",
+            "bjobs truncated",
+            "bjobs duplicate failed then skipped",
+            "bjobs missing repository",
+            "bjobs missing run_attempt on run",
+            "bjobs missing run_id",
+            "bjobs missing head_sha",
+            "bjobs missing run_attempt",
+            "bjobs wrong run_attempt",
+            "bjobs wrong run_id",
+            "bjobs wrong head_sha",
+            "bjobs wrong total_count type",
+            "gjobs truncated",
+            "gjobs missing native",
+            "gjobs unfinished native",
+            "gjobs duplicate failed then skipped",
+            "gjobs missing run_id",
+            "gjobs missing head_sha",
+            "gjobs missing run_attempt",
+            "gjobs wrong run_attempt",
+            "gjobs wrong run_id",
+            "gjobs wrong head_sha",
+            "gjobs wrong total_count type",
+            "wrong tree",
+            "wrong tip",
+            "wrong tip parent",
+            "wrong base commit sha",
+            "wrong grandparent",
+            "missing file status",
+            "main list non-dict row",
+            "main list bad id",
+            "main list zero id",
+            "main list invalid created_at",
+            "main list 13 in-window runs",
+            "main list 20 no older",
+            "ancestry single commit wrong parent",
+            "cg first commit null",
+            "cg tip wrong parent",
+            "cg duplicate commit sha",
+            "PR exec started_at after ended",
+            "PR exec number after marker",
+            "parent push in future",
+        ]
+        apply_mutation()
+
+        calls: list[str] = []
+        base_mock = make_mock(
+            pr_runs={"workflow_runs": pr_runs_list},
+            main_runs={"workflow_runs": main_runs_list},
+            main_jobs_by_id=main_jobs_map,
+            compare_by_base={before: cmp_before, ws_gp: cmp_older},
+            calls_out=calls,
+        )
+
+        def fetch(path: str) -> object:
+            if path.endswith(f"compare/{ws_gp}...{head}") and isinstance(cmp_older, Exception):
+                calls.append(path)
+                raise cmp_older
+            if path.endswith(f"commits/{ws_parent_pr}/pulls"):
+                calls.append(path)
+                return [pr_pull]
+            if path.endswith(f"compare/{ws_gp}...{ws_parent_pr}"):
+                calls.append(path)
+                return ancestry
+            if "runs/202/jobs" in path:
+                calls.append(path)
+                if raise_pr_jobs:
+                    raise ApiError("timeout")
+                return {"jobs": pr_jobs_list, "total_count": len(pr_jobs_list) + jobs_total_delta}
+            return base_mock(path)
+
+        lanes: dict[str, Decision] = {}
+        got = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            macos_native_lanes=lanes,
+            fetcher=fetch,
+        )
+        got_tuple = (got["macos-native"].run, lanes["apple_native"].run, lanes["web_shaders"].run)
+        if got_tuple != want_tuple:
+            errors.append(f"parent-web {case}: got {got_tuple} ({got}, {lanes}), expected {want_tuple}")
+        if expect_parent_id and "202" not in lanes["web_shaders"].reason:
+            errors.append(f"parent-web {case}: missing parent PR run id in {lanes['web_shaders'].reason!r}")
+        if expect_compare_path is not None and not any(expect_compare_path in c for c in calls):
+            errors.append(f"parent-web {case}: expected call {expect_compare_path!r} in {calls}")
+        if expect_web_reason is not None and expect_web_reason not in lanes["web_shaders"].reason:
+            errors.append(f"parent-web {case}: expected {expect_web_reason!r} in {lanes['web_shaders'].reason!r}")
+        return mutations
+
+    # Real case 1: a13ab18e (parent apple-native-only + PR web-shaders-metal; head changes apple_text.{m,test.m})
+    check_parent_web_shaders(
+        "valid",
+        before_mode="apple_only",
+        older_mode="full",
+        want_tuple=(True, True, False),
+        expect_parent_id=True,
+    )
+    # Real case 2: d2b61950 (parent skipped + PR web-shaders-metal; head only changes packages/ui/src/corners.pion)
+    check_parent_web_shaders(
+        "valid",
+        head_files=[{"filename": "packages/ui/src/corners.pion", "status": "modified"}],
+        parent_files=[{"filename": "web/host.js", "status": "modified"}],
+        before_mode="skipped",
+        older_mode="full",
+        older_ts=iso_recent,
+        want_tuple=(False, False, False),
+        expect_parent_id=True,
+    )
+    # Real case 3: 2cc01681 (parent skipped + PR web-shaders-metal; head changes ios_app.m / ios_ime.h / ios_ime_test.m)
+    check_parent_web_shaders(
+        "valid",
+        head_files=[
+            {"filename": "packages/host/native/ios_app.m", "status": "modified"},
+            {"filename": "packages/host/native/ios_ime.h", "status": "modified"},
+            {"filename": "packages/host/tests/ios_ime_test.m", "status": "modified"},
+        ],
+        parent_files=[{"filename": "web/host.js", "status": "modified"}],
+        before_mode="skipped",
+        older_mode="full",
+        want_tuple=(True, True, False),
+        expect_parent_id=True,
+    )
+    # No earlier <6h main web-shaders baseline (all skipped) -> single-hop parent PR still covers web-shaders.
+    check_parent_web_shaders(
+        "valid",
+        before_mode="skipped",
+        older_mode="skipped",
+        want_tuple=(True, True, False),
+        expect_parent_id=True,
+    )
+    check_parent_web_shaders(
+        "valid",
+        before_mode="skipped",
+        older_mode="none",
+        want_tuple=(True, True, False),
+        expect_parent_id=True,
+    )
+    # Non-bypassable main baseline / parent job failures.
+    check_parent_web_shaders(
+        "valid",
+        before_mode="skipped",
+        older_mode="failed",
+        want_tuple=(True, True, True),
+    )
+    check_parent_web_shaders(
+        "valid",
+        before_mode="failed",
+        older_mode="full",
+        want_tuple=(True, True, True),
+    )
+    check_parent_web_shaders(
+        "valid",
+        before_mode="missing",
+        older_mode="full",
+        want_tuple=(True, True, True),
+    )
+    check_parent_web_shaders(
+        "valid",
+        before_mode="skipped",
+        older_mode="compare_error",
+        want_tuple=(True, True, True),
+        expect_compare_path=f"compare/{ws_gp}...{head}",
+        expect_web_reason="compare since web-shaders main run 1202",
+    )
+    check_parent_web_shaders(
+        "valid",
+        before_mode="skipped",
+        older_mode="compare_300",
+        want_tuple=(True, True, True),
+        expect_compare_path=f"compare/{ws_gp}...{head}",
+        expect_web_reason="compare since web-shaders main run 1202",
+    )
+    # Full PR missing PARTIAL_WEB_SHADERS_STEP must fail closed.
+    check_parent_web_shaders(
+        "full without web marker",
+        before_mode="skipped",
+        older_mode="full",
+        full_pr=True,
+        want_tuple=(True, True, True),
+    )
+    # Absent created_at with valid updated_at must still be inspected (not skipped as incomplete).
+    check_parent_web_shaders(
+        "main list absent created_at valid updated_at",
+        before_mode="skipped",
+        older_mode="skipped",
+        want_tuple=(True, True, True),
+        expect_web_reason="1299",
+    )
+    # Full adversarial mutation matrix.
+    ws_allow = {"valid", "post-merge empty pull_requests", "ancestry multi-parent merge PR"}
+    for ws_case in check_parent_web_shaders("valid", want_tuple=(True, True, False), expect_parent_id=True):
+        if ws_case == "valid":
+            continue
+        if ws_case in ws_allow:
+            check_parent_web_shaders(ws_case, want_tuple=(True, True, False), expect_parent_id=True)
+        else:
+            check_parent_web_shaders(ws_case, want_tuple=(True, True, True))
 
     if errors:
         for err in errors:
