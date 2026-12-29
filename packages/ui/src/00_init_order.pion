@@ -1641,6 +1641,15 @@ let image_by_id : collections::OrderedMap[Int, (String, ImageEntry)] = collectio
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let image_bytes : signals::Ref[Double] = signals::ref_new(0.0)
 
+// invar-process-global: per-window generation and last real painted frame number (cleared on close/reopen/reset)
+let window_image_frame : collections::OrderedMap[Int, WindowImageFrame] = collections::ordered_map_new()
+// invar-process-global: monotonic cross-window use sequence for image/GIF LRU eviction
+let image_use_seq : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: per-window generation and frame owed a deferred memory-pressure trim
+let image_pressure_owed : collections::OrderedMap[Int, WindowImageFrame] = collections::ordered_map_new()
+// Whether what is painted now is a presented frame's of the window in place (window_kept).
+let image_stamping : signals::Ref[Bool] = signals::ref_new(false)
+
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let image_data : collections::OrderedMap[String, Bytes] = collections::ordered_map_new()
 

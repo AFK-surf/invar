@@ -749,6 +749,7 @@ fn idle_prewarm_field_image_paths() -> Unit {
       ow: 64.0,
       oh: 64.0,
       used: 0,
+      stamp: ImageUseStamp::new(),
       ready_at: 0.0,
       follows: Option::None,
       mover: Mover::new(),

@@ -798,6 +798,7 @@ test "View::image_for and stand_in align moving_key_pick decode size and avoid r
     ow: 0.0,
     oh: 0.0,
     used: 0,
+    stamp: ImageUseStamp::new(),
     ready_at: 0.0,
     follows: Option::None,
     mover: Mover::new(),

@@ -75,6 +75,7 @@ pub fn embed_attach(parent_view : hostapi::NativeHandle, what : String, clear_bg
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
+  forget_window_image_frame(wid)
   windows_beside.set(wid, what)
   windows_ever_beside.v = true
   window_state_opened(wid)
@@ -104,6 +105,7 @@ pub fn embed_attach_texture(
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
+  forget_window_image_frame(wid)
   windows_beside.set(wid, what)
   windows_ever_beside.v = true
   window_state_opened(wid)

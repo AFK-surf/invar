@@ -664,6 +664,7 @@ fn build_secondary_tree_here(
     if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
       dispose_secondary_window_runtime()
       window_live_gen.remove(wid)
+      forget_window_image_frame(wid)
       windows_beside.remove(wid)
       window_state_closed(wid)
       collections::ordered_map_let_go(window_slots, wid)
@@ -1277,6 +1278,7 @@ fn clear_wid_scoped_resources_tables(wid : Int) -> Unit {
   tips_told_forget(wid)
   window_key_up_by_win.remove(wid)
   clear_window_dirty_tids(wid)
+  forget_window_image_frame(wid)
   snapshot_clear_window(wid)
   clipboard_cancel_image_writes_for_window(wid)
   idle_window_closed(wid)
@@ -1369,6 +1371,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   let tree_opt = window_trees.get(wid)
   window_tree_unregister_wid(wid)
   window_live_gen.remove(wid)
+  forget_window_image_frame(wid)
   match fake.v {
     Some(f) => f.backdrop_rect_clear_gen(wid, live_gen)
     None => ()
@@ -1498,6 +1501,7 @@ fn windows_reset_checked() -> Bool {
     let k_slot = window_slots.get(k)
     window_tree_unregister_wid(k)
     window_live_gen.remove(k)
+    forget_window_image_frame(k)
     collections::ordered_map_let_go(window_slots, k)
     match tree_opt {
       Some(t) => {
@@ -1608,6 +1612,7 @@ fn windows_reset_checked() -> Bool {
   windows_ever_beside.v = false
   window_slots.clear()
   window_live_gen.clear()
+  clear_window_image_frames()
   window_closing_gen.clear()
   window_now.now = 0
   window_active_gen.v = 0

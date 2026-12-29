@@ -58,7 +58,7 @@ fn system_took(json : String, bytes : Option[Bytes]) -> Unit {
     match (match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) =>
       match m.get("memory_warning") {
-        Some(.True) => g().trim_images_pressure()
+        Some(.True) => g().images_pressure_told()
         _ => ()
       }
       _ => ()

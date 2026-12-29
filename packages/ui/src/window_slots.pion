@@ -203,6 +203,7 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
+  forget_window_image_frame(wid)
   // (its ground transparent, or cut round by the host, as the host was told it: what is drawn there over no opaque
   // ground)
   if window_open_arg_clear(open_arg) {
@@ -249,6 +250,7 @@ fn window_open_framework(open_arg : String, fw : FrameworkWindow) -> Int {
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
+  forget_window_image_frame(wid)
   if window_open_arg_clear(open_arg) {
     window_clear_ids.set(wid, true)
   } else {
@@ -803,6 +805,7 @@ fn window_gone(wid : Int) -> Unit {
     collections::ordered_map_let_go(window_slots, wid)
     clear_window_dirty_tids(wid)
   }
+  forget_window_image_frame(wid)
   match window_trees.get(wid) {
     Some(t) => {
       let r = t.root()

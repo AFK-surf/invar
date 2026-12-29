@@ -432,6 +432,7 @@ test "ui: effect_layer re-renders when subtree image finishes decoding or reload
     ow: 40.0,
     oh: 40.0,
     used: g().frame_no,
+    stamp: ImageUseStamp::new(),
     ready_at: -1.0e9,
     follows: Option::None,
     mover: Mover::new(),
