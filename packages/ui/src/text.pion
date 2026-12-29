@@ -5212,13 +5212,29 @@ fn glyph_gone(k : Int) -> Unit {
 
 ///|
 /// As a frame begins (at `now`, its clock), before text_frame: the atlases' last pages given back where nothing shown
-/// has been on them for a while (PagedAtlas::trim).
-fn text_atlas_trim(now : Double) -> Unit {
+/// has been on them for a while (PagedAtlas::trim). Window frames pass `timed=true` so offscreen trims do not leave
+/// `frame/atlas_trim` notes for a later window frame.
+fn text_atlas_trim(now : Double, timed~ : Bool = false) -> Unit {
+  let mut entered = false
+  let mut tag = 0L
+  let mut t_trim = -1.0
   for a in [text_cache.atlas, text_cache.colour_atlas] {
     match a {
-      Some(a) => a.trim(now, glyph_gone) |> ignore
+      Some(a) => {
+        if timed && !entered && a.trim_will_scan(now) {
+          entered = true
+          tag = frame_stage_enter(stage_atlas_trim)
+          if tag != 0L {
+            t_trim = hostapi::work_began()
+          }
+        }
+        a.trim(now, glyph_gone) |> ignore
+      }
       Option::None => ()
     }
+  }
+  if tag != 0L {
+    frame_stage_end(stage_atlas_trim, tag, t_trim, "frame/atlas_trim")
   }
 }
 

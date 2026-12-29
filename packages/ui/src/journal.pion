@@ -351,6 +351,8 @@ fn frame_note_name(what : String) -> String {
   match what {
     "build/nav_bar" | "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
     "tree words measured" |
+    "frame/before_hooks" | "frame/gpu_owed" | "frame/tree_at" | "frame/deferred_fills" |
+    "frame/glyphs_ahead" | "frame/atlas_trim" | "frame/arrivals" | "frame/lists_done" |
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
     "msgs effects" => what
@@ -740,6 +742,7 @@ fn journal_reset() -> Unit {
   hang_summary_tell.v = None
   touch_move_tell.v = None
   journal_notes.clear()
+  journal_reset_gen.v = journal_reset_gen.v + 1
   journal_tree_work.v = (0, 0, 0, 0)
   journal_passes.v = 0
   journal_bindings.v = 0
@@ -883,6 +886,27 @@ fn journal_take_notes() -> Array[(String, Double)] {
       }
     }
     all
+  }
+}
+
+/// Saves and clears the enclosing frame's notes for a nested window frame.
+fn journal_save_notes() -> (Int, Array[(String, Double)]) {
+  hostapi::work_tell_untold()
+  if journal_notes.is_empty() { return (journal_reset_gen.v, empty_journal_notes) }
+  let saved : Array[(String, Double)] = Array::with_capacity(journal_notes.length())
+  for i in 0..<journal_notes.slot_len() {
+    if journal_notes.slot_live(i) { saved.push((journal_notes.slot_key(i), journal_notes.slot_val(i))) }
+  }
+  journal_notes.clear()
+  (journal_reset_gen.v, saved)
+}
+
+/// Clears inner residual notes and restores saved notes unless `journal_reset()` ran.
+fn journal_restore_notes(saved : (Int, Array[(String, Double)])) -> Unit {
+  hostapi::work_tell_untold()
+  journal_notes.clear()
+  if saved.0 == journal_reset_gen.v {
+    for e in saved.1 { journal_notes.set(e.0, e.1) }
   }
 }
 

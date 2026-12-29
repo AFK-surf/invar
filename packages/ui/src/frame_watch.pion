@@ -1442,11 +1442,13 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
   head_drive.looks = false
   // (the atlases' pages looked at as any frame begins, built whole, painted alone or of its looks alone: an idle app's
   // own wakes are frames of its looks alone)
-  text_atlas_trim(t)
+  text_atlas_trim(t, timed=true)
   // (where the hand's inputs since the frame before went, among the old views: view_host.pion)
   let went_to = view_input_taken()
   // (what was posted since the last frame taken: come from outside, it is handed on as the frame is built)
   messages_arrive()
+  let tag_arr = frame_stage_enter(stage_arrivals)
+  let t_arr = if tag_arr != 0L { hostapi::work_began() } else { -1.0 }
   // (a Tester's fake host's answers come by the frame, told as it begins: what waits on them reads them)
   answers_by_the_frame()
   // (and what is taken as it comes, a pick's, a native call's: taken now into what reads it)
@@ -1459,6 +1461,7 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
   native_view_hook_sites_arrive()
   // (what the system said of its notifications, read of it so: what reads it built again as it came, notify.pion)
   notices_arrive()
+  frame_stage_end(stage_arrivals, tag_arr, t_arr, "frame/arrivals")
   // (what came as the frame began told the window's tree: brought before what it does again is decided, where the old
   // views are placed part of that, and what a still pointer is over found so before the hand is said: view_host.pion)
   view_arrived()

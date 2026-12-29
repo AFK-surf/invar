@@ -2539,7 +2539,10 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // Let worker replies mark their bindings before the drawing clock can mark them for the same frame.
   // Only the tree that survived the hooks is drawn at t, which can be ahead of the logic time.
   let at_tracking = signals::start_untracked()
+  let tag_at = frame_stage_enter(stage_tree_at)
+  let t_at = if tag_at != 0L { hostapi::work_began() } else { -1.0 }
   tree.at(t)
+  frame_stage_end(stage_tree_at, tag_at, t_at, "frame/tree_at")
   signals::end_untracked(at_tracking)
   // Replacing a tree resets the window signals. The new tree needs this frame before its first layout.
   match initial_tree {
@@ -2548,8 +2551,11 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   if frame_skip_deferred_fills_for_msgs() {
     tree.set_frame_defer_hydration(true)
-  } else {
+  } else if tree.has_deferred_fills() {
+    let tag_fills = frame_stage_enter(stage_deferred_fills)
+    let t_fills = if tag_fills != 0L { hostapi::work_began() } else { -1.0 }
     tree.flush_deferred_fills() |> ignore
+    frame_stage_end(stage_deferred_fills, tag_fills, t_fills, "frame/deferred_fills")
   }
   view_brought(tree)
   // (what a still pointer is over, the tree laid out as this frame has it, before anything is built or drawn of it:
@@ -2628,9 +2634,14 @@ fn view_arrived() -> Unit {
 fn view_lists_done() -> Unit {
   match view_app.v {
     Some(tree) => {
+      let tag_lists = if tree.has_prefetch_retries() { frame_stage_enter(stage_lists_done) } else { 0L }
+      let t_lists = if tag_lists != 0L { hostapi::work_began() } else { -1.0 }
       tree.frame_lists_done(seal=false)
       view_arrived()
       tree.seal_list_mount_perf()
+      if tag_lists != 0L {
+        frame_stage_end(stage_lists_done, tag_lists, t_lists, "frame/lists_done")
+      }
     }
     Option::None => ()
   }

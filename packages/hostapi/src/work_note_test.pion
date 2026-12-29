@@ -345,3 +345,38 @@ test "nav_bar: handed to the host it is a part of the build by name; unchanged, 
   work_noted_by(None)
   set_host(Host::noop())
 }
+
+test "work_clock_gen: distinct positive journal gens, negative tap gens, restored on pop, 0 when empty" {
+  work_noted_by(None)
+  wt_assert(work_clock_gen() == 0, "empty returns 0")
+  let g_tap_outer = collections::cell(0)
+  let g_tap_inner = collections::cell(0)
+  let g_j1 = collections::cell(0)
+  let g_j2 = collections::cell(0)
+  with_work_tap(fn() { 1.0 }, fn(_, _) { () }, fn() {
+    g_tap_outer.v = work_clock_gen()
+    wt_assert(g_tap_outer.v < 0, "tap fallback is negative")
+    with_work_tap(fn() { 2.0 }, fn(_, _) { () }, fn() {
+      g_tap_inner.v = work_clock_gen()
+      wt_assert(g_tap_inner.v < 0 && g_tap_inner.v != g_tap_outer.v, "nested tap gets distinct negative gen")
+      work_noted_by(Some((fn() { 10.0 }, fn(_, _) { () })))
+      g_j1.v = work_clock_gen()
+      wt_assert(g_j1.v > 0, "journal overrides tap with positive gen")
+      work_noted_by(Some((fn() { 20.0 }, fn(_, _) { () })))
+      g_j2.v = work_clock_gen()
+      wt_assert(g_j2.v > 0 && g_j2.v != g_j1.v, "replaced journal bumps positive gen")
+      work_noted_by(None)
+      wt_assert(work_clock_gen() == g_tap_inner.v, "removing journal restores inner tap gen")
+    })
+    wt_assert(work_clock_gen() == g_tap_outer.v, "popping inner tap restores outer tap gen")
+  })
+  wt_assert(work_clock_gen() == 0, "empty again after outer tap exits")
+  work_noted_by(Some((fn() { 30.0 }, fn(_, _) { () })))
+  let g_j3 = work_clock_gen()
+  work_noted_by(None)
+  work_noted_by(Some((fn() { 30.0 }, fn(_, _) { () })))
+  let g_j4 = work_clock_gen()
+  wt_assert(g_j3 > 0 && g_j4 > 0 && g_j3 != g_j2.v && g_j4 != g_j3, "remove and reinstall bumps gen")
+  work_noted_by(None)
+  wt_assert(work_clock_gen() == 0, "back to 0")
+}

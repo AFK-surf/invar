@@ -541,7 +541,10 @@ fn gpu_owed_draw() -> Unit {
   if gpu_owed_draining.v || gpu_owed.v.is_empty() {
     return
   }
+  let tag_gpu = frame_stage_enter(stage_gpu_owed)
+  let t_gpu = if tag_gpu != 0L { hostapi::work_began() } else { -1.0 }
   gpu_owed_drain_with(gpu_owed_seen(0), None) |> ignore
+  frame_stage_end(stage_gpu_owed, tag_gpu, t_gpu, "frame/gpu_owed")
 }
 
 /// Core drain over `owed`. When `want` is `Some(mask)`, draws not marked in `mask` are kept untouched in `left`

@@ -208,6 +208,8 @@ fn run_before_frame_hooks() -> Unit {
   if before_frame_hooks.is_empty() {
     return
   }
+  let tag_hooks = frame_stage_enter(stage_before_hooks)
+  let t_hooks = if tag_hooks != 0L { hostapi::work_began() } else { -1.0 }
   // (handled at this frame's moment, as any event from outside is: the tree advanced to it first. What was due by then
   // is over before a hook looks at it, and what a hook sets going starts now, not at the frame before, which may be
   // long past)
@@ -266,6 +268,7 @@ fn run_before_frame_hooks() -> Unit {
   }
   before_frame_depth.v = before_frame_depth.v - 1
   before_frame_wid.v = prev_wid
+  frame_stage_end(stage_before_hooks, tag_hooks, t_hooks, "frame/before_hooks")
 }
 
 // --- Over-scrim floor stack ---

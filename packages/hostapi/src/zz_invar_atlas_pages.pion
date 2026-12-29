@@ -689,6 +689,12 @@ pub fn PagedAtlas::trim(self : PagedAtlas, now : Double, gone : (Int) -> Unit) -
 }
 
 ///|
+/// Whether `PagedAtlas::trim(now, ...)` will scan the atlas pages at `now` (matches `trim`'s early-return guards).
+pub fn PagedAtlas::trim_will_scan(self : PagedAtlas, now : Double) -> Bool {
+  self.pages > 1 && !(self.checked_at >= 0.0 && now - self.checked_at < atlas_trim_every)
+}
+
+///|
 /// When a run should look at its pages next though nothing else asks for a frame (a moment of `now`'s clock), or -1:
 /// none while it has one page, or while its last page shows something that has not changed since it looked.
 pub fn PagedAtlas::trim_due(self : PagedAtlas) -> Double {

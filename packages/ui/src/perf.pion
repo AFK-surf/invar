@@ -16,6 +16,7 @@ import "utf16"
 /// The clock the frame's work is timed by from now on (Ctx's t_build, t_layout, t_paint, t_present; frame_perf): the
 /// machine's for a bench over a Tester, whose own clock is the run's; None, the host's.
 pub fn set_work_clock(f : Option[() -> Double]) -> Unit {
+  work_clock_gen.v = work_clock_gen.v + 1
   work_clock.v = f
 }
 
@@ -24,6 +25,42 @@ fn work_now() -> Double {
   match work_clock.v {
     Some(f) => f()
     Option::None => h_now()
+  }
+}
+
+let stage_before_hooks : Int = 1
+let stage_gpu_owed : Int = 2
+let stage_tree_at : Int = 4
+let stage_deferred_fills : Int = 8
+let stage_glyphs_ahead : Int = 16
+let stage_atlas_trim : Int = 32
+let stage_arrivals : Int = 64
+let stage_lists_done : Int = 128
+
+/// Packs hostapi and ui clock generations into an unboxed `Int64` (`0L` when inactive).
+fn frame_stage_tag() -> Int64 {
+  let h = hostapi::work_clock_gen()
+  if h == 0 { return 0L }
+  (h.to_int64() << 32) | (work_clock_gen.v.to_int64() & 0xFFFFFFFFL)
+}
+
+/// Begins a timed `frame/*` stage (`0L` when inactive or already active on the stack).
+fn frame_stage_enter(bit : Int) -> Int64 {
+  let mask = frame_stage_mask.v
+  if (mask & bit) != 0 { return 0L }
+  let tag = frame_stage_tag()
+  if tag != 0L { frame_stage_mask.v = mask | bit }
+  tag
+}
+
+/// Ends a stage begun with `frame_stage_enter(bit)`, clearing its bit after emission checks.
+fn frame_stage_end(bit : Int, tag : Int64, t0 : Double, what : String) -> Unit {
+  if tag != 0L {
+    if t0 >= 0.0 && frame_stage_tag() == tag {
+      let t1 = hostapi::work_began()
+      if t1 > t0 && frame_stage_tag() == tag { hostapi::work_took(what, t1 - t0) }
+    }
+    frame_stage_mask.v = frame_stage_mask.v & bit.lnot()
   }
 }
 

@@ -3028,6 +3028,782 @@ test "p4 journal: frame_paint emits all paint/* work_parts when noting is enable
 }
 
 ///|
+test "p4 journal: pre-draw frame/* work_parts emit when noting is enabled, skip when disabled, and stay safe when disabled in before_frame hook" {
+  let label = signals::signal("pre-draw-0")
+  let root_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    root_id.v = Some(root.id())
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).words(view::Live::By(fn() { label.get() })) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let tick = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  let seen_ms : Array[Double] = []
+  let install_noting = fn(names : Array[String], durs : Array[Double]) {
+    hostapi::work_noted_by(Some((
+      fn() {
+        tick.v = tick.v + 1.0
+        tick.v
+      },
+      fn(what, ms) {
+        names.push(what)
+        durs.push(ms)
+      },
+    )))
+  }
+  install_noting(seen, seen_ms)
+  // Always-on stages + before_hooks + gpu_owed + deferred_fills
+  let h = god_install()
+  let target = ShaderTarget::new(16, 16)
+  let p = god_pipe()
+  p4_assert(target.draw_3d(god_pass(p, 7, true, [])), "gpu owed queued")
+  p.release()
+  h.said.set(p.id(), hostapi::gpu3d_pipeline_ready)
+  let noop_hook = on_before_frame(fn() { () })
+  match (view_tree(), root_id.v) {
+    (Some(tree), Some(rid)) => tree.defer_fill_next_frame(rid)
+    _ => p4_assert(false, "expected active view_tree and root_id")
+  }
+  label.set("pre-draw-1")
+  t.frame(ms=16.0)
+  remove_before_frame(noop_hook)
+  let always_and_active = [
+    "frame/before_hooks", "frame/gpu_owed", "frame/tree_at", "frame/deferred_fills",
+    "frame/glyphs_ahead", "frame/arrivals",
+  ]
+  for name in always_and_active {
+    p4_assert(seen.contains(name), "missing work_part: \{name}")
+    p4_assert(frame_note_name(name) == name, "frame_note_name must preserve \{name}")
+  }
+  for ms in seen_ms {
+    p4_assert(ms > 0.0, "expected positive work_part duration: \{ms}")
+  }
+  // Disabled noting emits nothing and keeps frame behavior unchanged
+  let count_on = seen.length()
+  hostapi::work_noted_by(None)
+  label.set("pre-draw-2")
+  t.frame(ms=16.0)
+  p4_assert(seen.length() == count_on, "disabled frame/* work_part must not emit notes")
+  p4_assert(t.find("pre-draw-2") is Some(_), "disabled frame/* work_part must preserve frame behavior")
+  // Disabling noting inside on_before_frame must neither crash nor emit negative/stale duration
+  let hook_seen : Array[(String, Double)] = []
+  let hook_ran = signals::ref_new(false)
+  let hook_id = on_before_frame(fn() {
+    hook_ran.v = true
+    hostapi::work_noted_by(None)
+  })
+  hostapi::work_noted_by(Some((
+    fn() {
+      tick.v = tick.v + 1.0
+      tick.v
+    },
+    fn(what, ms) { hook_seen.push((what, ms)) },
+  )))
+  label.set("pre-draw-3")
+  t.frame(ms=16.0)
+  remove_before_frame(hook_id)
+  hostapi::work_noted_by(None)
+  p4_assert(hook_ran.v, "before_frame hook must have run")
+  for entry in hook_seen {
+    p4_assert(entry.1 >= 0.0, "negative work_part duration after disabling noting in before_frame hook: \{entry.0} \{entry.1}")
+    p4_assert(entry.0 != "frame/before_hooks", "frame/before_hooks must not emit after noting is disabled inside the hook")
+  }
+  t.dispose()
+  // Atlas trim stage (fires once atlas has >1 page and trim_due <= now)
+  let (ta, words) = big_glyphs(4)
+  words.set(cjk_run(100))
+  ta.frame()
+  ta.frame()
+  let trim_seen : Array[String] = []
+  let trim_ms : Array[Double] = []
+  install_noting(trim_seen, trim_ms)
+  ta.frame(ms=1000.0)
+  hostapi::work_noted_by(None)
+  p4_assert(trim_seen.contains("frame/atlas_trim"), "missing work_part: frame/atlas_trim")
+  p4_assert(frame_note_name("frame/atlas_trim") == "frame/atlas_trim", "frame_note_name must preserve frame/atlas_trim")
+  ta.dispose()
+  // Lists done stage (fires when a virtual list has pending prefetch retries)
+  let s = view::Scroll::list()
+  let keys = collections::arr_makei(60, fn(i) { i })
+  let tl = Tester::tree(w=240.0, h=200.0, fn(root : view::View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : view::View, k : Int) { row.height(40.0).words("Row \{k}") },
+      est=40.0,
+      at_once=true,
+    )
+  })
+  tl.draw()
+  let list_seen : Array[String] = []
+  let list_ms : Array[Double] = []
+  install_noting(list_seen, list_ms)
+  let clk = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clk.v }))
+  for x in [5.0, 8.0, 11.0] {
+    s.put(x)
+    tl.frame(ms=8.0)
+  }
+  let budget_hook = on_before_frame(fn() {
+    clk.v = clk.v + 5.0
+    s.put(14.0)
+  })
+  tl.frame(ms=8.0)
+  remove_before_frame(budget_hook)
+  set_work_clock(None)
+  p4_assert(
+    match view_tree() {
+      Some(tree) => tree.has_prefetch_retries()
+      Option::None => false
+    },
+    "expected pending prefetch retry before idle frame",
+  )
+  tl.frame(ms=8.0)
+  hostapi::work_noted_by(None)
+  p4_assert(list_seen.contains("frame/lists_done"), "missing work_part: frame/lists_done")
+  p4_assert(frame_note_name("frame/lists_done") == "frame/lists_done", "frame_note_name must preserve frame/lists_done")
+  tl.dispose()
+}
+
+///|
+test "p4 journal: frame/* drops cross-source clock samples, prevents reentrant double-count, and excludes offscreen atlas trims" {
+  // P1-1a: journal removed inside hook while tap remains active
+  let t1 = Tester::tree(fn(root : view::View) { root.words("r2-a") |> ignore })
+  t1.frames_unjudged(true)
+  t1.frame()
+  let tap_seen : Array[(String, Double)] = []
+  let h1 = on_before_frame(fn() { hostapi::work_noted_by(None) })
+  hostapi::work_noted_by(Some((fn() { 100.0 }, fn(_, _) { () })))
+  hostapi::with_work_tap(fn() { 10000.0 }, fn(w, ms) { tap_seen.push((w, ms)) }, fn() {
+    t1.frame(ms=16.0)
+  })
+  remove_before_frame(h1)
+  hostapi::work_noted_by(None)
+  t1.dispose()
+  for e in tap_seen {
+    p4_assert(e.0 != "frame/before_hooks", "journal->tap must drop frame/before_hooks, got \{e.1}")
+  }
+  // P1-1b: tap-only frame installs journal inside hook
+  let t2 = Tester::tree(fn(root : view::View) { root.words("r2-b") |> ignore })
+  t2.frames_unjudged(true)
+  t2.frame()
+  journal_reset()
+  let s2 : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { s2.push(s) }))
+  let clk2 = signals::ref_new(10000.0)
+  set_work_clock(Some(fn() { clk2.v }))
+  hostapi::work_noted_by(None)
+  let h2 = on_before_frame(fn() {
+    clk2.v += 2.0
+    hangs_told(None)
+  })
+  hostapi::with_work_tap(fn() { 100.0 }, fn(_, _) { () }, fn() { t2.frame(ms=16.0) })
+  remove_before_frame(h2)
+  journal_said_shown(clk2.v + 100.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  t2.dispose()
+  p4_assert(s2.length() == 1, "expected summary for tap->journal")
+  match (s2[0].worst_frame(), s2[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => p4_assert(why.note_ms <= fr.total_ms, "tap->journal bounded: \{why.note}=\{why.note_ms} > \{fr.total_ms}")
+    _ => p4_assert(false, "missing tap->journal summary")
+  }
+  // P1-1c: journal replaced with another journal inside hook
+  let t3 = Tester::tree(fn(root : view::View) { root.words("r2-c") |> ignore })
+  t3.frame()
+  let j3_seen : Array[(String, Double)] = []
+  let h3 = on_before_frame(fn() {
+    hostapi::work_noted_by(Some((fn() { 10000.0 }, fn(w, ms) { j3_seen.push((w, ms)) })))
+  })
+  hostapi::work_noted_by(Some((fn() { 100.0 }, fn(_, _) { () })))
+  t3.frame(ms=16.0)
+  remove_before_frame(h3)
+  hostapi::work_noted_by(None)
+  t3.dispose()
+  for e in j3_seen {
+    p4_assert(e.0 != "frame/before_hooks", "journal replace must drop frame/before_hooks, got \{e.1}")
+  }
+  // P1-1d: same journal but set_work_clock swapped inside hook
+  let t4 = Tester::tree(fn(_ : view::View) { () })
+  journal_reset()
+  set_work_clock(Some(fn() { 100.0 }))
+  let h4 = on_before_frame(fn() { set_work_clock(Some(fn() { 10100.0 })) })
+  run_before_frame_hooks()
+  remove_before_frame(h4)
+  let n4 = journal_take_notes()
+  set_work_clock(None)
+  t4.dispose()
+  for n in n4 {
+    p4_assert(n.0 != "frame/before_hooks", "set_work_clock swap must drop frame/before_hooks, got \{n.1}")
+  }
+  // P1-2: reentrant view_frame counts 6ms once; serial 0.5+0.5=1.0ms; nested tree structures kept
+  let t5 = Tester::tree(fn(root : view::View) { root.words("r2-nest") |> ignore }, w=200.0, h=160.0, scale=1.0)
+  t5.frames_unjudged(true)
+  let s5 : Array[HangSummary] = []
+  journal_reset()
+  hang_summary_told(Some(fn(s) { s5.push(s) }))
+  let clk5 = signals::ref_new(100.0)
+  let entry5 = signals::ref_new(0)
+  let depths5 : Array[Int] = []
+  set_work_clock(Some(fn() { clk5.v }))
+  let h5 = on_before_frame(fn() {
+    entry5.v += 1
+    depths5.push(before_frame_depth.v)
+    if entry5.v == 1 {
+      clk5.v += 1.0
+      view_frame(200.0, 160.0, 1.0, frame_target_ms())
+      clk5.v += 1.0
+    } else {
+      clk5.v += 4.0
+    }
+  })
+  t5.frame(ms=16.0)
+  remove_before_frame(h5)
+  p4_assert(depths5 == [1, 2] && frame_stage_mask.v == 0, "reentrant depths and clean mask")
+  journal_said_shown(200.0)
+  hang_summary_told(None)
+  p4_assert(s5.length() == 1, "expected nested summary")
+  match (s5[0].worst_frame(), s5[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => {
+      p4_assert(fr.total_ms == 6.0 && fr.tree_ms == 6.0, "nested frame total/tree 6ms")
+      p4_assert(why.note == "frame/before_hooks" && why.note_ms == 6.0, "nested before_hooks must be 6ms, got \{why.note}=\{why.note_ms}")
+    }
+    _ => p4_assert(false, "missing nested summary frame")
+  }
+  journal_reset()
+  clk5.v = 0.0
+  let hs = on_before_frame(fn() { clk5.v += 0.5 })
+  run_before_frame_hooks()
+  run_before_frame_hooks()
+  let serial_notes = journal_take_notes()
+  remove_before_frame(hs)
+  p4_assert(serial_notes == [("frame/before_hooks", 1.0)], "serial 0.5+0.5 must sum to 1.0ms")
+  journal_reset()
+  clk5.v = 50.0
+  let hn = on_before_frame(fn() {
+    clk5.v += 1.0
+    hostapi::work_part(fn() { "tree structures" }, fn() { clk5.v += 5.0 })
+    clk5.v += 2.0
+  })
+  run_before_frame_hooks()
+  remove_before_frame(hn)
+  let nested_notes = journal_take_notes()
+  p4_assert(nested_notes == [("frame/before_hooks", 8.0), ("tree structures", 5.0)], "distinct nested notes preserved")
+  set_work_clock(None)
+  t5.dispose()
+  // P1-3: offscreen atlas trim does not pollute next window frame; unpresented->visible window scan IS attributed
+  let t6 = Tester::tree(fn(root : view::View) { root.width(100.0).height(100.0) |> ignore }, w=120.0, h=120.0, scale=1.0)
+  t6.frames_unjudged(true)
+  t6.frame()
+  let ext = hostapi::host_ext()
+  let pages = [1, 1]
+  ext.atlas_pages_most = fn(_) { 4 }
+  ext.atlas_pages_now = fn(colour) { pages[if colour { 1 } else { 0 }] }
+  ext.atlas_pages = fn(colour, n) {
+    pages[if colour { 1 } else { 0 }] = n
+    n >= 1 && n <= 4
+  }
+  let clk6 = signals::ref_new(100.0)
+  let scans6 = signals::ref_new(0)
+  let a6 = hostapi::PagedAtlas::new(false, 128, fn() {
+    glyphs_held_drawn()
+    scans6.v += 1
+    clk6.v += 9.0
+  })
+  a6.trim(0.0, fn(_) { () }) |> ignore
+  a6.next_frame()
+  a6.painted_now()
+  for k in 0..<20 {
+    p4_assert(a6.place(2000000 + k, 30, 30, fn(_) { () }) is Some(_), "atlas room")
+  }
+  a6.next_frame()
+  text_cache.atlas = Some(a6)
+  text_cache.colour_atlas = None
+  scans6.v = 0
+  clk6.v = 100.0
+  set_work_clock(Some(fn() { clk6.v }))
+  journal_reset()
+  let s6_off : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { s6_off.push(s) }))
+  frame_offscreen(g_view.v, 120.0, 120.0, 1.0, t6.time()) |> ignore
+  p4_assert(scans6.v == 1 && clk6.v == 109.0, "offscreen trim scanned")
+  let h6 = on_before_frame(fn() { clk6.v += 2.0 })
+  t6.frame(ms=16.0)
+  remove_before_frame(h6)
+  journal_said_shown(300.0)
+  hang_summary_told(None)
+  p4_assert(s6_off.length() == 1, "expected offscreen follow-up summary")
+  match (s6_off[0].worst_frame(), s6_off[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => {
+      p4_assert(fr.total_ms == 2.0 && fr.tree_ms == 2.0, "window frame total/tree 2ms")
+      p4_assert(why.note != "frame/atlas_trim" && why.note_ms <= 2.0, "offscreen trim leaked: \{why.note}=\{why.note_ms}")
+    }
+    _ => p4_assert(false, "missing offscreen summary")
+  }
+  set_work_clock(None)
+  t6.dispose()
+  // Unpresented rebuild then visible frame where trim_due() < 0.0 still records frame/atlas_trim
+  let t7 = Tester::tree(fn(root : view::View) { root.width(100.0).height(100.0) |> ignore }, w=120.0, h=120.0, scale=1.0)
+  t7.frames_unjudged(true)
+  t7.frame()
+  let ext7 = hostapi::host_ext()
+  let pages7 = [1, 1]
+  ext7.atlas_pages_most = fn(_) { 4 }
+  ext7.atlas_pages_now = fn(colour) { pages7[if colour { 1 } else { 0 }] }
+  ext7.atlas_pages = fn(colour, n) {
+    pages7[if colour { 1 } else { 0 }] = n
+    n >= 1 && n <= 4
+  }
+  let clk7 = signals::ref_new(100.0)
+  let scans7 = signals::ref_new(0)
+  let a7 = hostapi::PagedAtlas::new(false, 128, fn() {
+    glyphs_held_drawn()
+    scans7.v += 1
+    clk7.v += 9.0
+  })
+  a7.trim(0.0, fn(_) { () }) |> ignore
+  a7.next_frame()
+  a7.painted_now()
+  for k in 0..<20 {
+    p4_assert(a7.place(2000500 + k, 30, 30, fn(_) { () }) is Some(_), "atlas room 7")
+  }
+  a7.next_frame()
+  text_cache.atlas = Some(a7)
+  text_cache.colour_atlas = None
+  let host7 = hostapi::host()
+  host7.frame_unpresented = Some(fn() { true })
+  frame_watch_of().touch()
+  t7.frame(ms=10.0)
+  host7.frame_unpresented = None
+  p4_assert(a7.pages() == 2 && a7.trim_due() < 0.0, "expected trim_due < 0 on live last page")
+  scans7.v = 0
+  clk7.v = 2000.0
+  set_work_clock(Some(fn() { clk7.v }))
+  journal_reset()
+  let s7_vis : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { s7_vis.push(s) }))
+  t7.frame(ms=1100.0)
+  journal_said_shown(3000.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  t7.dispose()
+  p4_assert(scans7.v == 1 && clk7.v == 2009.0, "visible scan ran after unpresented frame")
+  p4_assert(s7_vis.length() == 1, "expected visible scan summary")
+  match (s7_vis[0].worst_frame(), s7_vis[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => {
+      p4_assert(fr.total_ms == 9.0 && fr.tree_ms == 9.0, "visible scan total/tree 9ms")
+      p4_assert(why.note == "frame/atlas_trim" && why.note_ms == 9.0, "trim_will_scan must attribute 9ms scan, got \{why.note}=\{why.note_ms}")
+    }
+    _ => p4_assert(false, "missing visible scan summary")
+  }
+}
+
+///|
+test "p4 journal: frame_stage_end keeps bit set across final clock read and tap callback, and nested window_frame isolates journal_notes" {
+  // R3 P1-1a: re-entrant view_frame triggered inside final work_began() clock read must not double-count
+  let t1 = Tester::tree(fn(root : view::View) { root.words("r3-clk") |> ignore }, w=200.0, h=160.0, scale=1.0)
+  t1.frames_unjudged(true)
+  let s1 : Array[HangSummary] = []
+  let clk1 = signals::ref_new(100.0)
+  let hooks1 = signals::ref_new(0)
+  let reentered1 = signals::ref_new(false)
+  let tap1_before = signals::ref_new(0)
+  journal_reset()
+  hang_summary_told(Some(fn(s) { s1.push(s) }))
+  set_work_clock(Some(fn() {
+    if hooks1.v == 1 && !reentered1.v {
+      reentered1.v = true
+      view_frame(200.0, 160.0, 1.0, frame_target_ms())
+    }
+    clk1.v
+  }))
+  let h1 = on_before_frame(fn() {
+    hooks1.v = hooks1.v + 1
+    clk1.v = clk1.v + (if hooks1.v == 1 { 2.0 } else { 4.0 })
+  })
+  hostapi::with_work_tap(
+    fn() { clk1.v },
+    fn(w, _ms) {
+      if w == "frame/before_hooks" {
+        tap1_before.v = tap1_before.v + 1
+      }
+    },
+    fn() { t1.frame(ms=16.0) },
+  )
+  remove_before_frame(h1)
+  journal_said_shown(200.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  t1.dispose()
+  p4_assert(reentered1.v && hooks1.v == 2, "expected final-read reentry, hooks=\{hooks1.v}")
+  p4_assert(frame_stage_mask.v == 0, "mask must be cleared after final-read reentry")
+  p4_assert(tap1_before.v <= 1, "tap must see frame/before_hooks at most once, got \{tap1_before.v}")
+  p4_assert(s1.length() == 1, "expected summary for final-read reentry")
+  match (s1[0].worst_frame(), s1[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => {
+      p4_assert(fr.total_ms == 6.0, "final-read reentry total_ms must be 6.0, got \{fr.total_ms}")
+      p4_assert(why.note_ms <= fr.total_ms, "final-read reentry note_ms bounded: \{why.note}=\{why.note_ms} > \{fr.total_ms}")
+    }
+    _ => p4_assert(false, "missing final-read reentry summary")
+  }
+
+  // R3 P1-1b: re-entrant view_frame triggered inside with_work_tap callback must not double-count
+  let t2 = Tester::tree(fn(root : view::View) { root.words("r3-tap") |> ignore }, w=200.0, h=160.0, scale=1.0)
+  t2.frames_unjudged(true)
+  let s2 : Array[HangSummary] = []
+  let clk2 = signals::ref_new(100.0)
+  let hooks2 = signals::ref_new(0)
+  let reentered2 = signals::ref_new(false)
+  let tap2_before = signals::ref_new(0)
+  journal_reset()
+  hang_summary_told(Some(fn(s) { s2.push(s) }))
+  set_work_clock(Some(fn() { clk2.v }))
+  let h2 = on_before_frame(fn() {
+    hooks2.v = hooks2.v + 1
+    clk2.v = clk2.v + (if hooks2.v == 1 { 2.0 } else { 4.0 })
+  })
+  hostapi::with_work_tap(
+    fn() { clk2.v },
+    fn(w, _ms) {
+      if w == "frame/before_hooks" {
+        tap2_before.v = tap2_before.v + 1
+        if !reentered2.v {
+          reentered2.v = true
+          view_frame(200.0, 160.0, 1.0, frame_target_ms())
+        }
+      }
+    },
+    fn() { t2.frame(ms=16.0) },
+  )
+  remove_before_frame(h2)
+  journal_said_shown(200.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  t2.dispose()
+  p4_assert(reentered2.v && hooks2.v == 2, "expected tap-callback reentry, hooks=\{hooks2.v}")
+  p4_assert(frame_stage_mask.v == 0, "mask must be cleared after tap-callback reentry")
+  p4_assert(tap2_before.v <= 1, "tap callback must not double-count frame/before_hooks, got \{tap2_before.v}")
+  p4_assert(s2.length() == 1, "expected summary for tap-callback reentry")
+  match (s2[0].worst_frame(), s2[0].worst_frame_why()) {
+    (Some(fr), Some(why)) => {
+      p4_assert(why.note_ms <= fr.total_ms, "tap-callback reentry note_ms bounded: \{why.note}=\{why.note_ms} > \{fr.total_ms}")
+    }
+    _ => p4_assert(false, "missing tap-callback reentry summary")
+  }
+
+  // R3 P1-2a: nested window_frame inside on_message_said isolates journal_notes between side and main frames
+  let t3 = Tester::tree(fn(root : view::View) { root.words("r3-main") |> ignore }, w=200.0, h=160.0, scale=1.0, windows_beside=true)
+  t3.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { root.words("r3-side") |> ignore }
+  })
+  t3.frame()
+  let wid = window_open_here("r3-beside")
+  p4_assert(wid > 0, "expected secondary window")
+  let clk3 = signals::ref_new(100.0)
+  let side_done = signals::ref_new(false)
+  let posted3 = signals::ref_new(false)
+  let nested_depth = signals::ref_new(0)
+  journal_reset()
+  set_work_clock(Some(fn() { clk3.v }))
+  let h3 = on_before_frame(fn() {
+    if current_window_id() == wid {
+      clk3.v = clk3.v + 2.0
+    } else {
+      clk3.v = clk3.v + 9.0
+      if !posted3.v {
+        posted3.v = true
+        t3.post("r3_nested_win", "go")
+      }
+    }
+  })
+  on_message_said("r3_nested_win", fn(_json, _) {
+    nested_depth.v = frames_drawing.v
+    side_done.v = window_frame(wid, 200.0, 160.0, 1.0, t3.time() + 1.0)
+    true
+  })
+  t3.frame(ms=16.0)
+  remove_before_frame(h3)
+  set_work_clock(None)
+  p4_assert(side_done.v && nested_depth.v >= 1, "nested window_frame must draw inside main frame, depth=\{nested_depth.v}")
+  let mut side_ok = false
+  let mut main_ok = false
+  let frames_seen : Array[String] = []
+  for entry in journal() {
+    if entry is Entry::Work(p) && p.what is Done::Frame(_) {
+      let mut bh = -1.0
+      for n in p.notes {
+        if n.0 == "frame/before_hooks" {
+          bh = n.1
+        }
+      }
+      frames_seen.push("(\{p.start}..\{p.end} bh=\{bh})")
+      if p.start == 109.0 && p.end == 111.0 {
+        p4_assert(bh == 2.0 && bh <= p.ms(), "side frame before_hooks must be 2.0 <= \{p.ms()}, got \{bh}")
+        side_ok = true
+      } else if p.start == 100.0 && p.end == 111.0 {
+        p4_assert(bh == 9.0 && bh <= p.ms(), "main frame before_hooks must be 9.0 <= \{p.ms()}, got \{bh}")
+        main_ok = true
+      }
+    }
+  }
+  window_close_here(wid)
+  t3.dispose()
+  let seen_str = frames_seen.join(", ")
+  p4_assert(side_ok && main_ok, "expected both side (109..111) and main (100..111) frames, got side=\{side_ok} main=\{main_ok} frames=\{seen_str}")
+
+  // R3 P1-2b: journal_reset() inside nested save/restore drops pre-reset notes and clears inner residual notes
+  journal_reset()
+  journal_notes.set("frame/before_hooks", 9.0)
+  let saved = journal_save_notes()
+  p4_assert(saved.1.length() == 1 && journal_notes.is_empty(), "journal_save_notes must snapshot and clear")
+  journal_reset()
+  journal_notes.set("frame/before_hooks", 7.0)
+  journal_restore_notes(saved)
+  p4_assert(journal_notes.is_empty(), "journal_restore_notes must clear inner notes and not restore across journal_reset()")
+}
+
+///|
+fn p4_nested_two() -> (Tester, Int) {
+  let t = Tester::tree(fn(r : view::View) { r.width(50.0).height(50.0) |> ignore }, windows_beside=true)
+  t.frames_unjudged(true)
+  set_window_tree(fn(_id : Int, _what : String) {
+    fn(r : view::View) { r.width(40.0).height(40.0) |> ignore }
+  })
+  let wid = window_open_here("p4-second")
+  p4_assert(wid > 0 && window_frame(wid, 120.0, 100.0, 1.0, 5.0), "secondary setup failed")
+  p4_assert(window_frame(0, 160.0, 120.0, 1.0, 8.0), "primary setup failed")
+  journal_reset()
+  (t, wid)
+}
+
+///|
+fn p4_nested_tail_case(reset : Bool, idle : Bool, outer : Double) -> Unit {
+  let (t, wid) = p4_nested_two()
+  let clk = signals::ref_new(100.0)
+  let order : Array[Int] = []
+  let summaries : Array[HangSummary] = []
+  let again = signals::ref_new(false)
+  let child = signals::ref_new(false)
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  set_work_clock(Some(fn() { clk.v }))
+  let hook = on_before_frame(fn() {
+    let w = current_window_id()
+    order.push(w)
+    if w == 0 {
+      clk.v += outer
+    } else if !again.v {
+      if reset {
+        journal_reset()
+        hang_summary_told(Some(fn(s) { summaries.push(s) }))
+      }
+      clk.v += 2.0
+      let tail = fn() {
+        again.v = true
+        view_frame(120.0, 100.0, 1.0, frame_target_ms())
+      }
+      if idle {
+        when_idle(fn(_) { tail(); true }) |> ignore
+      } else {
+        after_frame(tail)
+      }
+    } else {
+      clk.v += 7.0
+    }
+  })
+  on_message_said("p4_nested_tail", fn(_, _) {
+    child.v = window_frame(wid, 120.0, 100.0, 1.0, 32.0)
+    journal_said_shown(clk.v)
+    true
+  })
+  t.post("p4_nested_tail", "{}")
+  p4_assert(window_frame(0, 160.0, 120.0, 1.0, 30.0), "main failed")
+  remove_before_frame(hook)
+  journal_said_shown(clk.v)
+  let mut tail_accounted = false
+  let mut main_bh = -1.0
+  let mut side_bh = -1.0
+  for e in journal() {
+    if e is Entry::Work(p) {
+      for n in p.notes {
+        if n.0 == "frame/before_hooks" {
+          if p.what is Done::FrameEnd { tail_accounted = n.1 == 7.0 }
+          if p.what is Done::Frame(_) {
+            if p.start == 100.0 && p.end == 109.0 + outer { main_bh = n.1 } else { side_bh = n.1 }
+          }
+        }
+      }
+    }
+  }
+  hang_summary_told(None)
+  set_work_clock(None)
+  window_close_here(wid)
+  t.dispose()
+  p4_assert(child.v && order == [0, wid, wid] && again.v && clk.v == 109.0 + outer && summaries.length() == 2, "nested tail setup failed")
+  let want_main = if !reset && outer > 0.0 { outer } else { -1.0 }
+  let want_side = if !reset { 2.0 } else { -1.0 }
+  p4_assert(main_bh == want_main && side_bh == want_side && (idle || tail_accounted), "main=\{main_bh} want=\{want_main} side=\{side_bh} want=\{want_side} frameEnd=\{tail_accounted}")
+}
+
+///|
+test "p4 journal: idle callbacks drop residual notes, nested full window_frame isolates mask and notes, and trim_will_scan matches NaN" {
+  // Single-window when_idle callback must not leak notes into the next frame
+  let ti = Tester::tree(fn(r : view::View) { r.width(50.0).height(50.0) |> ignore }, w=160.0, h=120.0, scale=1.0)
+  ti.frames_unjudged(true)
+  ti.frame()
+  let clki = signals::ref_new(100.0)
+  let counti = signals::ref_new(0)
+  let ran_idle = signals::ref_new(false)
+  let sumsi : Array[HangSummary] = []
+  journal_reset()
+  hang_summary_told(Some(fn(s) { sumsi.push(s) }))
+  set_work_clock(Some(fn() { clki.v }))
+  let hi = on_before_frame(fn() {
+    counti.v += 1
+    if counti.v == 1 {
+      clki.v += 1.0
+      when_idle(fn(_) {
+        ran_idle.v = true
+        view_frame(160.0, 120.0, 1.0, frame_target_ms())
+        true
+      }) |> ignore
+    } else {
+      clki.v += if counti.v == 2 { 7.0 } else { 2.0 }
+    }
+  })
+  ti.frame(ms=16.0)
+  journal_said_shown(clki.v)
+  ti.frame(ms=16.0)
+  remove_before_frame(hi)
+  journal_said_shown(clki.v)
+  hang_summary_told(None)
+  set_work_clock(None)
+  ti.dispose()
+  p4_assert(ran_idle.v && counti.v == 3 && clki.v == 110.0 && sumsi.length() == 2, "idle setup failed")
+  match (sumsi[1].worst_frame(), sumsi[1].worst_frame_why()) {
+    (Some(f), Some(why)) => p4_assert(f.total_ms == 2.0 && why.note_ms <= f.total_ms, "idle leaked into next frame: \{why.note}=\{why.note_ms} > \{f.total_ms}")
+    _ => p4_assert(false, "missing second idle summary")
+  }
+
+  // Nested full window_frame during outer on_before_frame hook accounts its own hooks and fires tap
+  let (to, wido) = p4_nested_two()
+  let clko = signals::ref_new(100.0)
+  let ordero : Array[Int] = []
+  let sumso : Array[HangSummary] = []
+  let tapo : Array[(Int, Double)] = []
+  let childo = signals::ref_new(false)
+  hang_summary_told(Some(fn(s) { sumso.push(s) }))
+  set_work_clock(Some(fn() { clko.v }))
+  let ho = on_before_frame(fn() {
+    ordero.push(current_window_id())
+    if current_window_id() == 0 {
+      clko.v += 2.0
+      childo.v = window_frame(wido, 120.0, 100.0, 1.0, 32.0)
+      journal_said_shown(clko.v)
+      clko.v += 1.0
+    } else {
+      clko.v += 7.0
+    }
+  })
+  hostapi::with_work_tap(fn() { 0.0 }, fn(w, ms) {
+    if w == "frame/before_hooks" { tapo.push((current_window_id(), ms)) }
+  }, fn() { p4_assert(window_frame(0, 160.0, 120.0, 1.0, 30.0), "outer main failed") })
+  remove_before_frame(ho)
+  journal_said_shown(150.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  window_close_here(wido)
+  to.dispose()
+  p4_assert(ordero == [0, wido] && childo.v && clko.v == 110.0 && sumso.length() == 2, "nested outer setup failed")
+  p4_assert(tapo.contains((wido, 7.0)), "nested side hook tap missing")
+  match (sumso[0].worst_frame(), sumso[0].worst_frame_why()) {
+    (Some(f), Some(why)) => p4_assert(f.total_ms == 7.0 && why.note == "frame/before_hooks" && why.note_ms == 7.0, "nested side hook not accounted: \{why.note}=\{why.note_ms}")
+    _ => p4_assert(false, "missing nested side summary")
+  }
+
+  // Side-window when_idle view_frame keeps tap intact and cannot augment main-window hooks
+  let (tw, widw) = p4_nested_two()
+  let clkw = signals::ref_new(100.0)
+  let orderw : Array[Int] = []
+  let tapw : Array[(Int, Double)] = []
+  let sumsw : Array[HangSummary] = []
+  let idlew = signals::ref_new(false)
+  let calledw = signals::ref_new(false)
+  hang_summary_told(Some(fn(s) { sumsw.push(s) }))
+  set_work_clock(Some(fn() { clkw.v }))
+  let hw = on_before_frame(fn() {
+    orderw.push(current_window_id())
+    if current_window_id() == 0 {
+      clkw.v += 3.0
+    } else if !idlew.v {
+      clkw.v += 2.0
+      when_idle(fn(_) {
+        idlew.v = true
+        view_frame(120.0, 100.0, 1.0, frame_target_ms())
+        true
+      }) |> ignore
+    } else {
+      clkw.v += 7.0
+    }
+  })
+  on_message_said("p4_nested_idle", fn(_, _) {
+    calledw.v = window_frame(widw, 120.0, 100.0, 1.0, 32.0)
+    journal_said_shown(clkw.v)
+    true
+  })
+  tw.post("p4_nested_idle", "{}")
+  hostapi::with_work_tap(fn() { 0.0 }, fn(w, ms) {
+    if w == "frame/before_hooks" { tapw.push((current_window_id(), ms)) }
+  }, fn() { p4_assert(window_frame(0, 160.0, 120.0, 1.0, 30.0), "side idle main failed") })
+  remove_before_frame(hw)
+  journal_said_shown(150.0)
+  hang_summary_told(None)
+  set_work_clock(None)
+  window_close_here(widw)
+  tw.dispose()
+  p4_assert(orderw == [0, widw, widw] && calledw.v && idlew.v && clkw.v == 112.0 && sumsw.length() == 2, "side idle setup failed")
+  p4_assert(tapw == [(0, 3.0), (widw, 2.0), (widw, 7.0)], "unexpected side idle taps")
+  match (sumsw[1].worst_frame(), sumsw[1].worst_frame_why()) {
+    (Some(f), Some(why)) => p4_assert(f.total_ms == 12.0 && f.tree_ms == 3.0 && (why.note != "frame/before_hooks" || why.note_ms == 3.0), "side idle leaked into main: \{why.note}=\{why.note_ms}")
+    _ => p4_assert(false, "missing side idle main summary")
+  }
+
+  // Nested after_frame / journal_reset / empty-saved / reset+idle boundaries
+  p4_nested_tail_case(false, false, 3.0)
+  p4_nested_tail_case(true, false, 3.0)
+  p4_nested_tail_case(false, true, 0.0)
+  p4_nested_tail_case(true, true, 3.0)
+
+  // trim_will_scan matches PagedAtlas::trim under NaN
+  let tn = Tester::tree(fn(r : view::View) { r.width(10.0).height(10.0) |> ignore })
+  tn.frame()
+  let extn = hostapi::host_ext()
+  let pn = [1, 1]
+  extn.atlas_pages_most = fn(_) { 4 }
+  extn.atlas_pages_now = fn(colour) { pn[if colour { 1 } else { 0 }] }
+  extn.atlas_pages = fn(colour, n) {
+    pn[if colour { 1 } else { 0 }] = n
+    n >= 1 && n <= 4
+  }
+  let scansn = signals::ref_new(0)
+  let an = hostapi::PagedAtlas::new(false, 128, fn() { scansn.v += 1 })
+  for k in 0..<20 {
+    p4_assert(an.place(3000000 + k, 30, 30, fn(_) { () }) is Some(_), "nan atlas room")
+  }
+  an.trim(0.0, fn(_) { () }) |> ignore
+  an.next_frame()
+  let nan = 0.0 / 0.0
+  p4_assert(an.pages() > 1 && an.trim_will_scan(nan), "trim_will_scan(NaN) must return true when pages > 1")
+  scansn.v = 0
+  an.trim(nan, fn(_) { () }) |> ignore
+  p4_assert(scansn.v == 1, "PagedAtlas::trim(NaN) must actually scan when pages > 1")
+  tn.dispose()
+}
+
+///|
 test "p4 journal: the worst frame's blocks made and glyphs drawn, and the window's atlas resets and scale changes" {
   let summaries : Array[HangSummary] = []
   let t = Tester::tree(fn(root : view::View) {
