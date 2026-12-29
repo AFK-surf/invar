@@ -15987,7 +15987,7 @@ void main() {
     });
     if (v.tex) v.context.deleteTexture(v.tex);
     if (v.wgpuTex) destroyWgpuTex(v.wgpuTex);
-    v.tex = v.context = v.wgpuTex = v.wgpuView = null;
+    v.tex = v.context = v.wgpuTex = v.wgpuView = v.via2d = null;
     v.videoRect = null;
     v.inPicture = v.videoValid = false;
   }
@@ -19302,6 +19302,7 @@ void main() {
     s.slBgView = null;
     s.slBgGen = 0;
     if (s.wgpuTex) { destroyWgpuTex(s.wgpuTex); s.wgpuTex = null; s.wgpuView = null; }
+    s.via2d = null;
     if (s.tex) {
       const g = mainGl();
       if (g) g.deleteTexture(s.tex);

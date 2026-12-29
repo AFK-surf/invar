@@ -5282,6 +5282,19 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
   }
 
+  // Copies a picture into `tex` and says whether its colours are Display P3 there.
+  function wgpuCopyImage(st, src, tex, w, h) {
+    const to = { texture: tex, premultipliedAlpha: true };
+    if (B.colorGamutRequested && B.colorGamutRequested()) {
+      try {
+        st.queue.copyExternalImageToTexture({ source: src }, { ...to, colorSpace: 'display-p3' }, [w, h]);
+        return 1;
+      } catch {}
+    }
+    st.queue.copyExternalImageToTexture({ source: src }, to, [w, h]);
+    return 0;
+  }
+
   function wgpuUploadBitmapTexture(bmp) {
     const st = B.wgpuState;
     if (!st || st.lost || !bmp) return null;
@@ -5295,37 +5308,43 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         format: 'rgba8unorm',
         usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
       });
-      const wantP3 = !!(B.colorGamutRequested && B.colorGamutRequested());
-      let gamutP3 = 0;
-      if (wantP3) {
-        try {
-          st.queue.copyExternalImageToTexture(
-            { source: bmp },
-            { texture: tex, premultipliedAlpha: true, colorSpace: 'display-p3' },
-            [w, h]
-          );
-          gamutP3 = 1;
-        } catch {
-          st.queue.copyExternalImageToTexture(
-            { source: bmp },
-            { texture: tex, premultipliedAlpha: true },
-            [w, h]
-          );
-          gamutP3 = 0;
-        }
-      } else {
-        st.queue.copyExternalImageToTexture(
-          { source: bmp },
-          { texture: tex, premultipliedAlpha: true },
-          [w, h]
-        );
-      }
+      const gamutP3 = wgpuCopyImage(st, bmp, tex, w, h);
       if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
       invalidateWgpuSurfaces(true);
       return { tex, view: tex.createView(), w, h, mips, gamutP3 };
     } catch {
       return null;
     }
+  }
+
+  // The specification lets a VideoFrame and a <video> be copied. Firefox (162) takes neither and throws a TypeError,
+  // each time, before it copies anything: an ImageBitmap, an image or a canvas is all it knows. So what it refuses is
+  // drawn into a canvas of the stream's, and that is copied.
+  function wgpuCopyStream(st, s, src, w, h) {
+    try {
+      return wgpuCopyImage(st, src, s.wgpuTex, w, h);
+    } catch (err) {
+      if (!err || err.name !== 'TypeError') throw err;
+      const canvas = drawnOnCanvas(s, src, w, h);
+      if (!canvas) throw err;
+      return wgpuCopyImage(st, canvas, s.wgpuTex, w, h);
+    }
+  }
+
+  function drawnOnCanvas(s, src, w, h) {
+    const p3 = !!(B.colorGamutRequested && B.colorGamutRequested());
+    if (!s.via2d || s.viaP3 !== p3 || s.via2d.isContextLost?.()) {
+      if (typeof OffscreenCanvas === 'undefined') return null;
+      s.via2d = new OffscreenCanvas(w, h).getContext('2d', { colorSpace: p3 ? 'display-p3' : 'srgb' });
+      if (!s.via2d) return null;
+      s.viaP3 = p3;
+    }
+    const canvas = s.via2d.canvas;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    s.via2d.globalCompositeOperation = 'copy'; // (a new size takes it back)
+    s.via2d.drawImage(src, 0, 0, w, h);
+    return canvas;
   }
 
   function wgpuUploadStream(s, video = null, skipInvalidate = false) {
@@ -5351,32 +5370,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       s.wgpuH = h;
     }
     try {
-      const wantP3 = !!(B.colorGamutRequested && B.colorGamutRequested());
-      let gamutP3 = 0;
-      if (wantP3) {
-        try {
-          st.queue.copyExternalImageToTexture(
-            { source: src },
-            { texture: s.wgpuTex, premultipliedAlpha: true, colorSpace: 'display-p3' },
-            [w, h]
-          );
-          gamutP3 = 1;
-        } catch {
-          st.queue.copyExternalImageToTexture(
-            { source: src },
-            { texture: s.wgpuTex, premultipliedAlpha: true },
-            [w, h]
-          );
-          gamutP3 = 0;
-        }
-      } else {
-        st.queue.copyExternalImageToTexture(
-          { source: src },
-          { texture: s.wgpuTex, premultipliedAlpha: true },
-          [w, h]
-        );
-      }
-      s.gamutP3 = gamutP3;
+      s.gamutP3 = wgpuCopyStream(st, s, src, w, h);
       if (!video && !skipInvalidate) invalidateWgpuSurfaces(true);
       return true;
     } catch (err) {
