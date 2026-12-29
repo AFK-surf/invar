@@ -27,12 +27,13 @@ pub struct NodeWay {
   // `place`, view::WayPlaced): kept only once one is said)
   priv path : Array[view::HeadPath]
   priv mut places : Bool
+  priv anim : Bool
 }
 
 ///|
 /// At `v`, still.
-pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, scale_turn: None, targets: Option::None, path: [], places: false }
+pub fn NodeWay::new(v : Double, anim~ : Bool = false) -> NodeWay {
+  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, scale_turn: None, targets: Option::None, path: [], places: false, anim: anim }
 }
 
 ///|
@@ -43,17 +44,17 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
     // (this arming's own, let go once: stopped or its node let go, its end's call stops nothing and its node's letting
     // go clears nothing, so a way set going anew before either is made (a window's action hook) is never called off)
     let armed : signals::Ref[Bool] = signals::ref_new(true)
+    let hand_off = if self.anim { n.tree.hand_at_anim_end_off(self.way.end()) } else { fn() { } }
     // (at its end: its keeping by `n` let go (stop: the moment itself done already), what reads it told)
     let stop_moment = n.at_moment(self.way.end(), fn() {
-      if armed.v {
-        self.stop()
-      }
+      if armed.v { self.stop() }
       self.ended.set(self.ended.untracked() + 1)
-    }, goes_from=self.way.goes_from())
+    }, goes_from=self.way.goes_from(), anim=self.anim)
     // (`n` let go mid-way: the moment called off with it, nothing of it kept, nothing let go twice)
     let unkeep = n.owns_while(fn() {
       if armed.v {
         armed.v = false
+        hand_off()
         stop_moment()
         self.due = Option::None
       }
@@ -62,6 +63,7 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
     self.due = Some(fn() {
       armed.v = false
       unkeep()
+      hand_off()
       stop_moment()
     })
   } else {
@@ -320,7 +322,7 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   if self.way.target() == to && velocity is Option::None {
     return
   }
-  let at = n.cause_at()
+  let at = if self.anim { n.tree.anim_now() } else { n.cause_at() }
   // (a C1 spring's own turn: opted in, no speed given, no delay, motion not reduced)
   let goes_on = (marks_turn || self.places) && is_c1_spring(velocity, spec, n)
   let turns = marks_turn && goes_on
@@ -390,7 +392,7 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
 /// a moment of `n`'s: set off anew from its start.
 
 pub fn NodeWay::go_from(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at? : Double, loc~ : String = "") -> Unit {
-  self.put_at(n, from, to, spec, at.unwrap_or(n.cause_at()), velocity=0.0, loc=loc)
+  self.put_at(n, from, to, spec, at.unwrap_or(if self.anim { n.tree.anim_now() } else { n.cause_at() }), velocity=0.0, loc=loc)
 }
 
 ///|
@@ -461,7 +463,7 @@ pub fn NodeWay::ends_at(self : NodeWay) -> Double {
 pub fn NodeWay::goes(self : NodeWay, n : view::View) -> Bool {
   self.way.said()
   self.ended.get() |> ignore
-  n.goes_now(fn(at) { self.way.goes_at(at) })
+  if self.anim { self.way.goes_at(n.tree.anim_logic_said()) } else { n.goes_now(fn(at) { self.way.goes_at(at) }) }
 }
 
 ///|
@@ -481,5 +483,5 @@ pub fn NodeWay::starts_at(self : NodeWay) -> Double {
 pub fn NodeWay::motion(self : NodeWay, n : view::View) -> (Double, Double) {
   self.ended.get() |> ignore
   n.note_scale_way(self.scale_turn)
-  self.way.motion_on(n)
+  self.way.motion_on(n, anim=self.anim)
 }

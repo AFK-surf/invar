@@ -860,11 +860,12 @@ pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, 
 /// Whether anything box `b` lays out straight is on its way in or out at `now`, not at its end (its box's come_ends,
 /// as Tree::on_way_at reads it): a change of `b` at once beside it is in the middle of a way.
 pub fn Tree::way_in_box(self : Tree, b : Int, now : Double) -> Bool {
+  let now_a = self.host_to_anim_query(now)
   let f = self.nodes[b].flex
   for i in 0..<f.kid_count() {
     let c = f.kid_at(i)
     let e = c.style.come_ends()
-    if e == e && e > now {
+    if e == e && e > now_a {
       return true
     }
   }

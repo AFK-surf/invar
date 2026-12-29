@@ -376,11 +376,13 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // (whether one of its rows came or went by its keys' last change, or after, making its way: none, what came or went
     // did so at once, the rows where they stand after it no step of theirs; a way only in a row (a part of it opening or
     // closing with the same change) is none of its keys': its rows' places moved at once by them as ever)
+    let now_a = self.host_to_anim_query(now)
+    let keys_at_a = self.host_to_anim_query(s.keys_at)
     let mut way_with_keys = false
     for named in names {
       let m = self.nodes[named.0]
       let ca = m.flex.style.come_at()
-      if (ca == ca && ca <= now && ca >= s.keys_at) || (m.left_at() >= 0.0 && m.left_at() >= s.keys_at && m.left_at() <= now) {
+      if (ca == ca && ca <= now_a && ca >= keys_at_a) || (m.left_at() >= 0.0 && m.left_at() >= keys_at_a && m.left_at() <= now_a) {
         way_with_keys = true
         break
       }
@@ -418,8 +420,8 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       dh > 0.0 &&
       dmin(dy + dh, seen_end) > dmax(dy, seen_top)
       let anew = dh < 1.0 ||
-      (m.coming() && now - m.flex.style.come_at() < 0.5 * period) ||
-      (collections::ordered_map_contains_mapkey(flip_new, k) && set_out >= 0.0 && now - set_out < 0.5 * period)
+      (m.coming() && now_a - m.flex.style.come_at() < 0.5 * period) ||
+      (collections::ordered_map_contains_mapkey(flip_new, k) && set_out >= 0.0 && now_a - set_out < 0.5 * period)
       let faint = dh < 1.0 || da < 0.5 || m.left_at() >= 0.0
       if in_order && rows.length() > 0 {
         let last = rows[rows.length() - 1]

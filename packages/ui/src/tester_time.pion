@@ -296,7 +296,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
   }
   // (how far apart the frames on its way are: a rate's (INVAR_TEST_FPS); or, where the test asks for the frames a host
   // draws (Tester::run_shown), the display's own, a rate's only where it is closer: the frames a device draws)
-  let between = if self.shown && !(self.between > 0.0 && self.between < self.period) {
+  let between = if (self.shown || self.fake.host_clock) && !(self.between > 0.0 && self.between < self.period) {
     self.period
   } else {
     self.between

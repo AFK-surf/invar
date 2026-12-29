@@ -259,7 +259,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
 /// from as it lets go of a way its height is on (a composer's ground held as tall as it was, going on as fast).
 pub fn View::height_going_now(self : View) -> (Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0) }
-  match (n.coming(), flex::come_state(n.flex.style, self.tree.cause_now())) {
+  match (n.coming(), flex::come_state(n.flex.style, self.tree.anim_now())) {
     (true, Some((tall, speed))) => (tall, speed)
     _ => (n.lh, 0.0)
   }
@@ -288,7 +288,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
   if whole != whole || ends != ends {
     return 0.0
   }
-  let t = item.drawn_until(ends)
+  let t = item.anim_drawn_while(fn(now) { now < ends })
   let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
   let shown_h = flex::come_tall_at(st, whole, at)
   let mut rel_y = 0.0

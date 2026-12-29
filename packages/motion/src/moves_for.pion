@@ -163,9 +163,9 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
     v: v,
     carry: carry,
     foot: foot,
-    ways: [NodeWay::new(0.0), NodeWay::new(0.0), NodeWay::new(0.0), NodeWay::new(0.0)],
+    ways: [NodeWay::new(0.0, anim=true), NodeWay::new(0.0, anim=true), NodeWay::new(0.0, anim=true), NodeWay::new(0.0, anim=true)],
     to: (0.0, 0.0, 0.0, 0.0),
-    round: NodeWay::new(1.0),
+    round: NodeWay::new(1.0, anim=true),
     from_r: (0.0, 0.0, 0.0, 0.0),
     carrying: false,
     carried_y: 0.0,
@@ -196,7 +196,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
   |> ignore
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
   // (what it holds carried with its shape while that goes: said for what judges a step inside it, Tree::on_way_at)
-  v.carries_until(fn() { dmax(s.pending_end, s.ends_at()) }) |> ignore
+  v.carries_until(fn() { v.tree.anim_due_to_host(dmax(s.pending_end, s.ends_at())) }) |> ignore
   // A pooled block sleeps. A row kept alive beyond the window is only hidden and can still
   // move into view. It needs to follow the same clock as its neighbours.
   if v.row_named() is Some(_) {
@@ -207,7 +207,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
         if self.last_move is Some(last) {
           if s.missed_seq == last.seq || !v.was_placed() {
             s.missed_seq = self.join_later(v, Joining::Ground(s))
-          } else if !last.unpaired.is_empty() && last.active_at(self.owner.cause_at()) {
+          } else if !last.unpaired.is_empty() && last.active_at(self.owner.tree.anim_now()) {
             self.join_after_layout(last)
           }
         }
@@ -243,8 +243,8 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   }
   let p : Part = Part::{
     v: v,
-    x: NodeWay::new(0.0),
-    y: NodeWay::new(0.0),
+    x: NodeWay::new(0.0, anim=true),
+    y: NodeWay::new(0.0, anim=true),
     centered: centered,
     shape: signals::signal_by(Option::None, same=same_shape),
     ride: signals::signal_by(Option::None, same=same_ride),
@@ -258,13 +258,13 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   self.parts.push(p)
   // (made for a change while a shape it is in goes with what it holds, after that set off: carried on its ground, by
   // the edges of it it is nearer as the change lays it out, worked out at that change's moment once it is laid out)
-  let at = self.owner.cause_at()
+  let at = self.owner.tree.anim_now()
   let mut rode = false
   for let mut i = 0; i < self.shapes.length(); i = i + 1 {
     let s = self.shapes[i]
     if s.carrying && s.round.goes_at(at) && held_in(v, s.v) {
       rode = true
-      v.at_moment(at, fn() { p.ride.set(Some((s, carried_edges(v.laid_window_now(), s.to)))) }) |> ignore
+      v.at_anim_moment(at, fn() { p.ride.set(Some((s, carried_edges(v.laid_window_now(), s.to)))) }) |> ignore
       break
     }
   }
@@ -276,7 +276,7 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
         if self.last_move is Some(last) {
           if (p.missed_seq == last.seq || !v.was_placed()) && p.ride.get() is None {
             p.missed_seq = self.join_later(v, Joining::Label(p))
-          } else if !last.unpaired.is_empty() && last.active_at(self.owner.cause_at()) {
+          } else if !last.unpaired.is_empty() && last.active_at(self.owner.tree.anim_now()) {
             self.join_after_layout(last)
           }
         }
@@ -316,7 +316,7 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
     if b > m {
       m = b
     }
-    m
+    v.tree.anim_due_to_host(m)
   })
   |> ignore
 }
@@ -801,7 +801,7 @@ fn LastMove::retry_unpaired(self : LastMove, at : Double, waiting : Array[Joinin
 /// The list may still mount, park or rebind rows as it fills the new window. Join the surviving neighbours
 /// after that pass, before the first draw, on the original clock. A newer move takes care of its own entries.
 fn Moves::join_later(self : Moves, v : view::View, entry : Joining) -> Int {
-  guard self.last_move is Some(lm) && lm.seq == self.move_seq && lm.active_at(self.owner.cause_at()) && v.row_named() is Some(_) else { return 0 }
+  guard self.last_move is Some(lm) && lm.seq == self.move_seq && lm.active_at(self.owner.tree.anim_now()) && v.row_named() is Some(_) else { return 0 }
   self.join_after_layout(lm, entry~)
   lm.seq
 }
@@ -824,7 +824,7 @@ fn Moves::join_after_layout(self : Moves, lm : LastMove, entry? : Joining) -> Un
     guard lm.seq == self.move_seq && self.last_move is Some(cur) && cur.seq == lm.seq else { return }
     lm.pending = false
     lm.waiting = None
-    let at = self.owner.cause_at()
+    let at = self.owner.tree.anim_now()
     guard lm.active_at(at) else {
       lm.unpaired = []
       return
@@ -938,7 +938,7 @@ fn Part::join(self : Part, lm : LastMove, visible : Array[Neighbour], joined : A
 /// it holds, if it is in one, or riding alongside placed siblings in the same virtualized list so moving rows do not
 /// cross newly mounted ones).
 fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
-  let at = self.owner.cause_at()
+  let at = self.owner.tree.anim_now()
   self.move_seq += 1
   let seq = self.move_seq
   match spec {
@@ -1204,7 +1204,7 @@ fn Moves::launch(self : Moves, at : Double, spec : Spec, carries : Bool) -> Unit
   // horizontal reflow and vertical resize land on the same curve without Y dip)
   let way_said = spec.way_said()
   let spec = if way_said { spec } else { spec.over(most) }
-  let owner_ms = self.owner.comes_end(laid=false) - at
+  let owner_ms = self.owner.anim_comes_end(laid=false) - at
   let spec_part = if self.shapes.is_empty() && !way_said && owner_ms > 0.0 {
     match spec {
       Spec::Moved(_, _, delay) => Spec::Tween(owner_ms, ui::Ease::Move, delay)

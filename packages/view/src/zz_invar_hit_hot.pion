@@ -34,7 +34,9 @@ fn Tree::left_at_set(self : Tree, n : Node, v : Double) -> Unit {
   let was = n.left_at() >= 0.0
   n.set_left_at(v)
   if n.is_live() && was != (v >= 0.0) {
-    self.pressless_marks_add(if was { -1 } else { 1 })
+    let d = if was { -1 } else { 1 }
+    self.pressless_marks_add(d)
+    if n.interact.motion.flag(motion_leave_anim) { self.anim_active_n += d }
   }
 }
 
@@ -175,6 +177,8 @@ fn Tree::wheel_plain_dfs_walks(self : Tree) -> Int {
 /// Live node `n` about to die: its marks counted no more (they stay on it, read of a dead node as ever).
 fn Tree::hot_marks_dead(self : Tree, at : Int, n : Node) -> Unit {
   guard n.is_live() else { return }
+  let la = n.interact.motion.flag(motion_leave_anim)
+  self.anim_active_n -= (if la && n.left_at() >= 0.0 { 1 } else { 0 }) + (if n.coming() { 1 } else { 0 }) + (if la && n.interact.motion.is_owned() && n.interact.motion.back_at >= 0.0 { 1 } else { 0 })
   self.pressless_marks_add(-n.pressless_marks())
   self.wheel_block_marks_add(-n.wheel_block_marks())
   if n.interact.input.extra.drawn_clear is Some(_) {

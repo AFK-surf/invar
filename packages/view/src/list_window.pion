@@ -1751,7 +1751,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             gone_quiet.set(k, false)
           }
         } else {
-          fading.v = Some((k, self.tree.change_now()))
+          fading.v = Some((k, self.tree.anim_now(h=self.tree.change_now())))
           signals::after_flush(fn() { (fade_go.v)(k) })
         }
       }
@@ -2601,7 +2601,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // shrink around removed endpoints and split across foreign keys (e.g. a group header) so no
       // non-member key is swallowed and surviving tail rows never flash into view early.
       if !curtain_tail_spans.is_empty() {
-        let now_tail = self.tree.logic_said()
+        let now_tail = self.tree.anim_now()
         let remapped : Array[(Int, Int, flex::CurtainRun)] = []
         for sp in curtain_tail_spans {
           let (old_sa, old_sb, run) = sp
@@ -2820,7 +2820,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         curtain_for_key.clear()
       }
       if curtain_ok && vh_now > 0.0 && ((came_curtain is Some(entries) && !entries.is_empty()) || gone_curtain is Some(_)) {
-        let now = self.tree.change_now()
+        let now = self.tree.anim_now(h=self.tree.change_now())
         // Prune finished curtain runs and expired offscreen tail spans.
         let mut expired : Option[Array[String]] = Option::None
         if !active_curtains.is_empty() {
@@ -3159,7 +3159,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match came_at_foot {
         Some((c, e, j, false)) => {
           // (the keys come after L, in their order, and those that stay under them)
-          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_1 = ks; collections::array_slice_clamp(src_1, e, src_1.length()) }), self.tree.change_now()))
+          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_1 = ks; collections::array_slice_clamp(src_1, e, src_1.length()) }), self.tree.anim_now(h=self.tree.change_now())))
           one_move_builds.v = self.tree.old_builds_begun
           one_move_free.v = false
           one_move_e0.v = Option::None
@@ -3289,7 +3289,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return counted(all)
     }
     let laying = self.tree.rooming_in(self.at)
-    let t = self.tree.logic_said()
+    let t = self.tree.anim_now()
     if pc_valid.v &&
     curtain_tail_spans.is_empty() &&
     physical_equal(all, pc_col.v) &&
@@ -3988,7 +3988,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let over_h = fn(over : Array[View]) {
     let tree = self.tree
     let laying = tree.rooming_in(self.at)
-    let t = tree.logic_said()
+    let t = tree.anim_now()
     let h : collections::Cell[Double] = collections::Cell::{ v: 0.0 }
     for o in over {
       guard o.alive() && tree.nodes[o.at].flex.style.display() != flex::Display::DisplayNone else { continue }
@@ -4190,13 +4190,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   section_pin_active.v = false
                   pin_x.v = x_then
                   pin_ends.v = false
-                  let cause = self.tree.change_now()
+                  let cause = self.tree.anim_now(h=self.tree.change_now())
                   let my_gen = pin_gen.v
                   signals::after_flush(fn() {
                     signals::after_flush(fn() {
                       guard pin_gen.v == my_gen else { return }
                       let end = set_off_end(cause, true)
-                      unpin.v = self.at_moment(end, fn() {
+                      unpin.v = self.at_anim_moment(end, fn() {
                         guard pin_gen.v == my_gen else { return }
                         pin_ends.v = true
                         laid_again()
@@ -4297,13 +4297,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // group turned back too), said once the change is told whole and its column's group with it, a wait inside a
       // wait as the ways' own; where none declares one, as long as a Move takes at most)
       pin_ends.v = false
-      let cause = self.tree.change_now()
+      let cause = self.tree.anim_now(h=self.tree.change_now())
       let my_gen = pin_gen.v
       signals::after_flush(fn() {
         signals::after_flush(fn() {
           guard pin_gen.v == my_gen else { return }
           let end = set_off_end(cause, true)
-          unpin.v = self.at_moment(end, fn() {
+          unpin.v = self.at_anim_moment(end, fn() {
             guard pin_gen.v == my_gen else { return }
             pin_ends.v = true
             laid_again()
@@ -4319,16 +4319,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let floor_n = signals::ref_new(0)
   floor_arm.v = fn(k, stretch) {
     guard !(pin.v is Some(_)) && !section_pin_active.v else { return }
+    let k_i = laid_at.get(k).unwrap_or(0)
+    for w in ways {
+      if w.0.live() is Some(m) && m.coming() && m.flex.style.come_to() <= 0.0 && !signals::untracked(fn() { leaves_room(w.1) }) {
+        let wi = match w.2 { Some(b) => laid_at.get(b).unwrap_or(column.length()), Option::None => column.length() }
+        if wi > k_i { (floor_end.v)(); return }
+      }
+    }
     (floor_off.v)()
     floor_off.v = fn() { }
     floor.v = Some((k, stretch))
     floor_n.v = floor_n.v + 1
     let mine = floor_n.v
-    let cause = self.tree.change_now()
+    let cause = self.tree.anim_now(h=self.tree.change_now())
     signals::after_flush(fn() {
       signals::after_flush(fn() {
         guard floor_n.v == mine && floor.v is Some(_) else { return }
-        floor_off.v = self.at_moment(set_off_end(cause, false), fn() {
+        floor_off.v = self.at_anim_moment(set_off_end(cause, false), fn() {
           if floor_n.v == mine {
             floor.v = Option::None
           }
@@ -4866,7 +4873,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       p.sight_of = fn() {
         signals::untracked(fn() {
           let all = Places::counted(laid.get())
-          let t = self.tree.logic_said()
+          let t = self.tree.anim_now()
           // (the keys on their way in, not at its end then: not drawn whole till it, list_sight.pion)
           let coming : Array[Int] = []
           for w in ways {
@@ -7791,7 +7798,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         } else {
           if flips && !flip_setting_out.v {
-            let t_flip = self.tree.logic_said()
+            let t_flip = self.tree.anim_now()
             match flip_way.untracked() {
               Some(fw) if fw.ends() > t_flip => {
                 quiet_height_flip.v = true
@@ -8805,7 +8812,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         now
       } else {
         let kept = now.copy()
-        let t_now = self.tree.cause_now()
+        let t_now = self.tree.anim_now()
         let fw = flip_way.untracked()
         for k in showed {
           if laid_at.get(k) is Some(i) && i < all.length() && !kept.contains(k) {
@@ -9056,7 +9063,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                       _ => ()
                     }
                   } else if flips && !flip_setting_out.v {
-                    let t_flip = self.tree.logic_said()
+                    let t_flip = self.tree.anim_now()
                     match flip_way.untracked() {
                       Some(fw) if fw.ends() > t_flip => {
                         quiet_height_flip.v = true
@@ -9353,8 +9360,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     if st.come_ends() <= cause + 0.001 {
                       come_done(tree, row, m)
                     } else {
-                      m.motion_mut().come_off = row.at_moment(st.come_ends(), fn() { come_done(tree, row, m) })
-                      tree.hand_at_end(st.come_ends())
+                      m.motion_mut().come_off = row.at_anim_moment(st.come_ends(), fn() { come_done(tree, row, m) })
+                      tree.hand_at_anim_end_off(st.come_ends()) |> ignore
                     }
                   }
                 }
@@ -9416,8 +9423,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     let st = m.flex.style
                     if st.come_to() >= 1.0 {
                       (m.interact.motion.come_off)()
-                      m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(tree, w, m) })
-                      tree.hand_at_end(st.come_ends())
+                      m.motion_mut().come_off = w.at_anim_moment(st.come_ends(), fn() { come_done(tree, w, m) })
+                      tree.hand_at_anim_end_off(st.come_ends()) |> ignore
                     } else if m.left_at() >= 0.0 {
                       m.set_span(dmax(st.come_ends() - m.left_at(), 0.0))
                     }
@@ -9710,7 +9717,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // growing while a new message slides in) unless the changed row carries an active height FLIP offset
     // or the updated layout causes adjacent visible rows to overlap in drawn coordinates (e.g. seed 2579).
     if quiet_height_flip.v && !flip_setting_out.v {
-      let t_flip = self.tree.logic_said()
+      let t_flip = self.tree.anim_now()
       match flip_way.untracked() {
         Some(fw) if fw.ends() > t_flip => {
           let mut conflict = quiet_height_conflict.v
@@ -10165,14 +10172,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     foot_hold_whole.v = 0.0
     foot_rel_from.v = held_now
-    let t0 = self.tree.logic_said()
+    let t0 = self.tree.anim_now()
     foot_rel_t0.v = t0
     if !foot_hold_active.untracked() {
       foot_hold_active.set(true)
     }
     foot_rel_active.set(true)
     (foot_rel_off.v)()
-    foot_rel_off.v = self.at_moment(t0 + foot_rel_ms, fn() {
+    foot_rel_off.v = self.at_anim_moment(t0 + foot_rel_ms, fn() {
       clear_foot_hold()
       if foot_room.untracked() != 0.0 {
         foot_room.set(0.0)
@@ -10200,7 +10207,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       guard foot_rel_active.get() else { return Option::None }
       let t0 = foot_rel_t0.v
       let end = t0 + foot_rel_ms
-      let t = self.drawn_while(fn(now) { now < end })
+      let t = self.anim_drawn_while(fn(now) { now < end })
       Some(if t >= end { 1.0 } else { dclamp((t - t0) / foot_rel_ms, 0.0, 1.0) })
     }, fn(u_opt) {
       guard u_opt is Some(u) else { return }
@@ -10253,7 +10260,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard ends == ends && whole > 0.0 else {
       return if whole > 0.0 && st.come_from() > 0.0 { dmin(st.come_from() / whole, 1.0) } else { 0.0 }
     }
-    let t = v.drawn_while(fn(now) { now < ends })
+    let t = v.anim_drawn_while(fn(now) { now < ends })
     let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
     match flex::come_state(st, at) {
       Some((h, _)) => dmin(h / whole, 1.0)
@@ -10271,7 +10278,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         guard ends == ends && whole > 0.0 else {
           return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole, 1.0, 1.0)
         }
-        let t = v.drawn_while(fn(now) { now < ends })
+        let t = v.anim_drawn_while(fn(now) { now < ends })
         let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
         (run.slot_height_at(idx, at), whole, run.group_alpha_at(at), run.progress_at(at))
       }
@@ -10287,7 +10294,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Some((run, idx)) => {
         let ends = run.ends
         guard ends == ends && idx >= 0 && idx < run.wholes.length() && run.wholes[idx] > 0.0 else { return (1.0, 0.0) }
-        let t = v.drawn_while(fn(now) { now < ends })
+        let t = v.anim_drawn_while(fn(now) { now < ends })
         let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
         (run.progress_at(at), run.slot_top_at(idx, at))
       }
@@ -10394,7 +10401,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let ways_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   ways_due.v = fn() {
-    let t = self.tree.logic_said()
+    let t = self.tree.anim_now()
     let left : Array[(View, Int, Option[Int])] = if ways.is_empty() { ways } else {
       let pending : Array[(View, Int, Option[Int])] = []
       for w in ways {
@@ -10463,7 +10470,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     ways_off.v = fn() { }
     let end = ways_end(Double::from_bits(0x7ff0000000000000L))
     if end > t {
-      ways_off.v = self.at_moment(end, fn() { (ways_due.v)() })
+      ways_off.v = self.at_anim_moment(end, fn() { (ways_due.v)() })
     }
   }
   self.owns(fn() {
@@ -10517,14 +10524,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   if flips {
-    drawn_dy.v = fn(k) { flip_at(k, self.tree.logic_said()).1 }
+    drawn_dy.v = fn(k) { flip_at(k, self.tree.anim_now()).1 }
   }
   // (as drawn now, bound: following the clock while the way goes)
   let flip_drawn = fn(k : Int, v : View) -> (Double, Double, Double, Double) {
     match flip_way.get() {
       Option::Some(w) => {
         let ends = w.ends()
-        let t = v.drawn_while(fn(t) { t < ends })
+        let t = v.anim_drawn_while(fn(t) { t < ends })
         flip_at(k, t)
       }
       Option::None => (0.0, 0.0, 0.0, 0.0)
@@ -10687,7 +10694,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let steady_left : signals::Ref[Bool] = signals::ref_new(false)
   way_steady_fn.v = fn() {
-    let t = self.tree.logic_said()
+    let t = self.tree.anim_now()
     let set_out = if flips {
       match flip_way.untracked() {
         Some(w) if w.ends() > t - 1.0 => w.at
@@ -10773,7 +10780,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let pending_quiet : signals::Ref[Bool] = signals::ref_new(false)
     let pending_fade_settled : signals::Ref[Bool] = signals::ref_new(false)
     let change = fn(ks : Array[Int], was : Array[Int], inner : Bool) -> Unit {
-      let at = self.tree.cause_now()
+      let at = self.tree.anim_now()
       let coalescing = flip_pending_at.v == at || flip_deferred.v
       guard was.length() > 0 || (coalescing && pending_was.v.length() > 0) else { return }
       let base_was = if coalescing { pending_was.v } else { was }
@@ -11733,7 +11740,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                         // (only of the node it was worked out for: its place made again for another since reads none)
                         Some(amt) if amt.gen == self.tree.nodes[a].gen() => {
                           let ends = w.ends()
-                          let t = hv.drawn_while(fn(t) { t < ends })
+                          let t = hv.anim_drawn_while(fn(t) { t < ends })
                           let left = w.left(t).0
                           let n = self.tree.nodes[a]
                           let h = n.flex.height
@@ -11787,10 +11794,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // (where it all comes to rest: what is under a still pointer found again there, and all of the way let go)
             let rests_at = fn(way : flex::FlipWay) {
               if way.far > 0.5 {
-                self.tree.hand_at_end(way.ends())
+                self.tree.hand_at_anim_end_off(way.ends()) |> ignore
               }
               (flip_end_off.v)()
-              flip_end_off.v = self.at_moment(way.ends(), fn() {
+              flip_end_off.v = self.at_anim_moment(way.ends(), fn() {
                 clear_flip_state()
                 self.tree.sight_owe(self.tree.cause_now())
               })
@@ -12174,7 +12181,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       change(ks, was, false)
     })
     flip_inner_tell.v = fn(part) {
-      let at = self.tree.cause_now()
+      let at = self.tree.anim_now()
       // (the block it is in: where all of it was drawn, before it is laid out again)
       let blocks : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
       if !slot_views.is_empty() {
@@ -12208,7 +12215,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let slot_tall = fn(k : Int) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
-      Some(v) if v.alive() => self.tree.along_now(v.at, self.tree.cause_now())
+      Some(v) if v.alive() => self.tree.along_now(v.at, self.tree.anim_now())
       _ => 0.0
     }
   }
@@ -12281,7 +12288,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // (by the key it holds: a block put by and taken for another key meanwhile seen whole)
         v.alpha(Live::By(fn() {
           guard key() == k && fading.v is Some((f, _)) && f == k else { return 1.0 }
-          let t = v.drawn_while(fn(now) { now < went + list_leaves_ms })
+          let t = v.anim_drawn_while(fn(now) { now < went + list_leaves_ms })
           1.0 - leave_eased((t - went) / list_leaves_ms)
         }))
         |> ignore
@@ -12298,7 +12305,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     (fade_off.v)()
-    fade_off.v = self.at_moment(end, fn() {
+    fade_off.v = self.at_anim_moment(end, fn() {
       guard fading.v is Some((f, _)) && f == k else { return }
       fading.v = Option::None
       // (what was faded and is still there, whole again: let go now, or put by and taken for another key)
@@ -12400,7 +12407,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         gone_quiet.remove(k)
         if !counted {
           floor_raise()
-          let h = self.tree.along_now(row.at, self.tree.cause_now())
+          let h = self.tree.along_now(row.at, self.tree.anim_now())
           let g_add = if column.gap > 0.0 && column.length() > 0 { column.gap } else { 0.0 }
           foot_room.set(foot_room.untracked() + h + g_add, loc="ui/src/view/list_window.pion:7041:11")
         }
@@ -12809,7 +12816,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let slot_at = slot.at
         let aux = self.tree.motion_aux()
         aux.flip_rows.set(slot_at, fn(w, anew, lead) {
-          let now = self.tree.cause_now()
+          let now = self.tree.anim_now()
           // (of several flights in this key's block at its change, the longest, but where one leads its flight's others
           // (View::flies_in's `lead`): that one's; one said anew (Tree::flights_refresh_now, the foot's old view built)
           // taken as it is now, shorter or not)
@@ -12845,7 +12852,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           flip_way.get()
           match collections::ordered_map_get_mapkey(flip_ways, at) {
             Some((ends, gone)) => {
-              let t = v.drawn_while(fn(t) { t < ends })
+              let t = v.anim_drawn_while(fn(t) { t < ends })
               if t >= ends {
                 1.0
               } else {

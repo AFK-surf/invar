@@ -1071,6 +1071,21 @@ pub struct Tree {
   priv preps : PrepBook
   // (what its host says to it: TreeSaid)
   mut by_host : TreeSaid
+  // kept: anim_clock — primitive Double signal, holds no closures or Tree references
+  anim_clock : signals::Signal[Double]
+  mut anim_now_val : Double
+  mut anim_cause_at : Double
+  mut anim_lag : Double
+  mut anim_draw_lag : Double
+  mut anim_host_mark : Double
+  mut anim_shown : Double
+  mut anim_shown_draw : Double
+  mut anim_hi : Double
+  mut anim_last_frame : Double
+  mut anim_frame_dt : Double
+  mut anim_in_bring : Bool
+  mut anim_active_n : Int
+  priv anim_hand_ends : collections::OrderedMap[Double, (signals::Ref[Int], () -> Unit)]
 }
 
 ///|
@@ -1434,6 +1449,20 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     once_upto: -1.0,
     host_clock: host_clock,
     advance_host_clock: false,
+    anim_clock: signals::signal_by(start, same=view_eq_same),
+    anim_now_val: start,
+    anim_cause_at: -1.0,
+    anim_lag: 0.0,
+    anim_draw_lag: 0.0,
+    anim_host_mark: -1.0,
+    anim_shown: start,
+    anim_shown_draw: start,
+    anim_hi: -1.0,
+    anim_last_frame: -1.0,
+    anim_frame_dt: 16.0,
+    anim_in_bring: false,
+    anim_active_n: 0,
+    anim_hand_ends: collections::ordered_map_new(),
     logic: start,
     layout_due: true,
     order_due: true,
@@ -2238,6 +2267,97 @@ fn Tree::shown_by(self : Tree, at : Double) -> Double {
 }
 
 ///|
+let motion_leave_anim : Int = 256
+let motion_going_tracked : Int = 512
+fn Tree::is_host_clock(self : Tree) -> Bool {
+  match self.host_clock { Some(f) => f(), Option::None => false }
+}
+fn Tree::anim_clock_on(self : Tree) -> Bool {
+  self.is_host_clock() || self.anim_lag > 0.0 || self.anim_draw_lag > 0.0
+}
+fn Tree::anim_busy(self : Tree) -> Bool {
+  self.anim_active_n > 0 || !self.flights.is_empty() || self.anim_clock.watched_awake()
+}
+fn Tree::anim_frame_cap(self : Tree) -> Double {
+  dmax(16.0, dmin(50.0, self.anim_frame_dt))
+}
+fn Tree::anim_stall_cap(self : Tree, upto : Double) -> Double {
+  let raw = upto - self.anim_lag
+  guard self.is_host_clock() && self.anim_busy() && self.anim_host_mark >= 0.0 && upto - self.anim_host_mark <= 500.0 else { return raw }
+  let cap_dt = self.anim_frame_cap(); let base_a = dmax(self.anim_shown, self.anim_hi)
+  if raw - base_a > cap_dt { dmin(raw, dmax(self.anim_now_val, base_a + cap_dt)) } else { raw }
+}
+fn Tree::anim_unshown_at(self : Tree, come_at : Double) -> Bool {
+  guard self.is_host_clock() && self.anim_host_mark >= 0.0 && come_at >= self.anim_shown_draw else { return false }
+  let dt = self.cause_now() - self.anim_host_mark
+  dt > self.anim_frame_cap() && dt <= 500.0
+}
+fn Tree::host_to_anim_query(self : Tree, t : Double) -> Double {
+  if !self.anim_clock_on() { t } else { self.anim_stall_cap(t) }
+}
+fn Tree::host_to_anim_draw(self : Tree, t : Double) -> Double {
+  if self.anim_draw_lag == 0.0 { t } else { t - self.anim_draw_lag }
+}
+pub fn Tree::anim_due_to_host(self : Tree, at : Double) -> Double {
+  if at < 0.0 || at == Double::from_bits(0x7ff0000000000000L) || !self.anim_clock_on() { return at }
+  let h = at + self.anim_lag
+  if self.anim_busy() && h < self.logic {
+    let cap = self.anim_stall_cap(self.logic)
+    if at <= cap { return self.logic }
+    let proj = dmax(self.logic, at + (self.logic - cap))
+    if self.is_host_clock() && self.anim_host_mark >= 0.0 && h <= self.anim_host_mark + 500.0 { dmin(proj, self.anim_host_mark + 500.0) } else { proj }
+  } else { h }
+}
+fn Tree::anim_draw_to_host(self : Tree, at : Double) -> Double {
+  if self.anim_draw_lag == 0.0 || at < 0.0 || at == Double::from_bits(0x7ff0000000000000L) { at } else { at + self.anim_draw_lag }
+}
+fn Tree::anim_clock_to(self : Tree, ms : Double) -> Unit {
+  guard ms > self.anim_clock.untracked() else { return }
+  signals::start_batch(); let was = self.ticking; self.ticking = true; self.anim_clock.set(ms); signals::end_batch(); self.ticking = was
+}
+fn Tree::anim_sync_idle(self : Tree, h : Double) -> Unit {
+  self.anim_lag = 0.0; self.anim_draw_lag = 0.0; self.anim_hi = -1.0; self.anim_host_mark = h
+  self.anim_now_val = dmax(self.anim_now_val, h); self.anim_shown = dmax(self.anim_shown, h); self.anim_shown_draw = dmax(self.anim_shown_draw, h)
+}
+fn Tree::anim_cause_opt(self : Tree) -> Double {
+  if self.anim_cause_at >= 0.0 { self.anim_cause_at } else if self.cause_at >= 0.0 { self.anim_now() } else { -1.0 }
+}
+pub fn Tree::anim_logic_said(self : Tree) -> Double {
+  if self.anim_cause_at >= 0.0 { return self.anim_cause_at }
+  if !self.anim_clock_on() { return self.logic_said() }
+  if self.laying || self.bound_by_clock || ((self.anim_in_bring || self.in_frame) && !self.advancing) { return self.anim_now_val }
+  let h = if self.cause_at >= 0.0 { self.cause_at } else if self.settling_at > self.logic { self.settling_at } else { return self.anim_now_val }
+  dmax(self.anim_now_val, h - self.anim_lag)
+}
+pub fn Tree::anim_now(self : Tree, h? : Double) -> Double {
+  if self.anim_cause_at >= 0.0 { return self.anim_cause_at }
+  let h = h.unwrap_or(self.cause_now())
+  if !self.anim_clock_on() { return h }
+  if self.laying || self.bound_by_clock || ((self.anim_in_bring || self.in_frame) && !self.advancing) { return self.anim_now_val }
+  if !self.anim_busy() { return dmax(self.anim_now_val, h) }
+  dmax(self.anim_now_val, h - self.anim_lag)
+}
+pub fn Tree::anim_mark(self : Tree, t : Double) -> Double {
+  if !self.anim_clock_on() || self.laying || self.bound_by_clock || ((self.anim_in_bring || self.in_frame) && !self.advancing) { return t }
+  if !self.anim_busy() {
+    if t > self.anim_now_val || self.anim_host_mark < 0.0 || self.anim_lag > 0.0 { self.anim_sync_idle(t) }
+    return self.anim_now_val
+  }
+  if t > self.anim_hi { self.anim_hi = t }
+  t
+}
+fn Tree::anim_drawn_said(self : Tree, checked~ : Bool = false) -> Double {
+  if checked { self.clock_read_in_binding("drawn_at") }
+  if !self.anim_clock_on() { return self.drawn_said() }
+  if self.anim_host_mark < 0.0 { self.anim_host_mark = self.logic; if self.anim_now_val > self.anim_shown { self.anim_shown = self.anim_now_val } }
+  self.clock_read_now = true
+  self.clock_followed_by(self.anim_clock.get())
+}
+pub fn View::anim_drawn_while(self : View, goes : (Double) -> Bool) -> Double {
+  if goes(self.tree.anim_logic_said()) { self.tree.anim_drawn_said() } else { Double::from_bits(0x7ff0000000000000L) }
+}
+
+///|
 /// The moment what is drawn is drawn at (a frame's, to be shown then; an input's, as it is pressed), followed: for a
 /// look worked out from the time (a fade, a place by the time), worked out again as it goes. Never for what is done.
 pub fn Tree::drawn_at(self : Tree) -> Double {
@@ -2967,6 +3087,9 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
   }
   self.clock.set(ms)
   self.glide_clock.set(ms)
+  if self.anim_clock.watched() && !self.anim_clock_on() {
+    self.anim_clock.set(ms)
+  }
   if beat {
     self.beat.set(ms)
   }
@@ -3271,6 +3394,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.bindings = 0
   self.pulls_marked.clear()
   self.timeline.clear()
+  self.anim_hand_ends.clear(); self.anim_lag = 0.0; self.anim_draw_lag = 0.0; self.anim_host_mark = -1.0
+  self.anim_cause_at = -1.0; self.anim_hi = -1.0; self.anim_in_bring = false; self.anim_active_n = 0; self.anim_shown_draw = 0.0
   self.draws_rev = self.draws_rev + 1
   self.draws_any_rev = self.draws_any_rev + 1
   self.order.clear()
@@ -6826,6 +6951,10 @@ pub fn View::moved_end(self : View, laid? : Bool) -> Double {
 /// tree out as of that moment first, so it is asked between frames and handlers, never as the tree lets go of what it
 /// made (an `owns`' undoing, a layer let go): there `laid=false` reads the ways as they were last laid out.
 pub fn View::comes_end(self : View, laid? : Bool) -> Double {
+  self.tree.anim_due_to_host(self.anim_comes_end(laid?=laid))
+}
+
+pub fn View::anim_comes_end(self : View, laid? : Bool) -> Double {
   let laid = laid.unwrap_or(true)
 
   guard self.live() is Some(_) else { return -1.0 }
@@ -16445,7 +16574,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           Some((was, v)) => {
             // (one over what holds it, or along a row it makes no way along, took none of the column's room)
             let (tall, fill) = if v.live() is Some(n) && slot.tree.makes_way(v.at) {
-              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming() && n.flex.style.come_fill())
+              (slot.tree.along_now(v.at, slot.tree.anim_now()), n.coming() && n.flex.style.come_fill())
             } else {
               (0.0, false)
             }
@@ -17468,8 +17597,9 @@ fn gone_at(n : Node, now : Double) -> Double {
 /// Node `v` (one this holds) going: leaving for `ms` from its cause's moment (still drawn and laid out, no longer
 /// pressed; what reads how far it is gone told: View::going), let go as that ends (Tree::frame); let go at once where
 /// `ms` is 0. One coming back as it goes leaves from as far as it came back to.
-fn View::leave(self : View, v : View, ms : Double) -> Unit {
+fn View::leave(self : View, v : View, ms : Double, anim_hint~ : Bool = false) -> Unit {
   // (it and what it holds told it starts leaving, once: then let go at once, or leaving over `ms`)
+  let anim_before = self.tree.anim_active_n
   self.tree.tell_leaving(v.at)
   if ms <= 0.0 {
     self.drop(v)
@@ -17480,16 +17610,24 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   if self.tree.boxes_kept {
     self.tree.leave_quiet_said(v.at)
   }
-  let now = self.tree.cause_now()
+  let going_watched = n.interact.motion.flag(motion_going_tracked) && n.interact.motion.going is Some(gs) && gs.watched()
+  let is_anim = anim_hint || n.coming() || going_watched || self.tree.anim_active_n > anim_before || self.tree.is_pick_fader(v.at) || self.tree.holds_shared(v.at)
+  let was_anim = n.interact.motion.flag(motion_leave_anim)
+  let now = if is_anim { self.tree.anim_mark(self.tree.anim_now()) } else { self.tree.cause_now() }
   self.tree.way_set(v.at, "fades", now)
-  let p = gone_at(n, now)
+  let p = gone_at(n, if was_anim == is_anim { now } else if was_anim { self.tree.anim_now() } else { self.tree.cause_now() })
   n.set_span(ms)
+  if n.interact.motion.is_owned() && n.interact.motion.back_at >= 0.0 {
+    if was_anim { self.tree.anim_active_n -= 1 }
+    n.interact.motion.back_at = -1.0
+  }
+  if n.left_at() >= 0.0 && was_anim != is_anim { self.tree.anim_active_n += if is_anim { 1 } else { -1 } }
+  n.motion_mut().set_flag(motion_leave_anim, is_anim)
   // counted (zz_invar_hit_hot.pion)
   self.tree.left_at_set(n, now - p * ms)
   // invalidate come_set_out_in cache on left_at write
   self.tree.comes_invalidate()
   self.tree.said_marked(v.at, state=true, kids=true)
-  if n.interact.motion.is_owned() { n.interact.motion.back_at = -1.0 }
   told_going(n)
   // (leaving, it takes no input: a finger held on it or in it let go of now)
   self.tree.hold_lost_in(v.at)
@@ -17513,8 +17651,12 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
   if self.tree.boxes_kept {
     self.tree.leave_quiet.remove(v.at)
   }
-  let now = self.tree.cause_now()
+  let is_anim = n.interact.motion.flag(motion_leave_anim)
+  let now = if is_anim { self.tree.anim_mark(self.tree.anim_now()) } else { self.tree.cause_now() }
   n.set_back_from(gone_at(n, now))
+  if is_anim && (!n.interact.motion.is_owned() || n.interact.motion.back_at < 0.0) {
+    self.tree.anim_active_n += 1
+  }
   n.set_back_at(now)
   // counted (zz_invar_hit_hot.pion)
   self.tree.left_at_set(n, -1.0)
@@ -17601,7 +17743,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     return false
   }
   let st = n.flex.style_mut()
-  let at = tree.cause_now()
+  let at = tree.anim_mark(tree.anim_now())
   tree.way_set(v.at, if to <= 0.0 { "closes" } else { "comes" }, at)
   // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across)
   let come = st.come_mut()
@@ -17635,13 +17777,18 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     _ => {
       st.set_come_curtain(Option::None)
       let anew = anew && n.coming() && come.come_at == at
-      let (from, speed) = match (n.coming(), flex::come_state(st, at)) {
-        (true, Some((tall, speed))) if !anew => (tall, speed)
-        _ => (from, 0.0)
+      let unshown = !anew && n.coming() && tree.anim_unshown_at(come.come_at)
+      let (from, speed) = if unshown {
+        (come.come_from, 0.0)
+      } else {
+        match (n.coming(), flex::come_state(st, at)) {
+          (true, Some((tall, speed))) if !anew => (tall, speed)
+          _ => (from, 0.0)
+        }
       }
       // (from nothing or to nothing, or turned back on such a way: what a box taking no room holding nothing opens or
       // closes its padding by (flex's come_fill, Style's gone_empty); not one in another's place, from as tall as that was)
-      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming() && come.come_fill && !anew) || fill
+      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming() && come.come_fill && !anew && !unshown) || fill
       // (a structure's way a Move, whatever a height change declared said before; a height change declared its own; a list
       // key's its page said, which leads its group's: View::scrolls_window `comes_way` / `goes_way`)
       let spec = match (spec, collections::ordered_map_get_mapkey(tree.come_ways_said, v.at)) {
@@ -17699,7 +17846,10 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     Some((true, _)) if !come.come_across && list != own => tree.rows_grid
     _ => 0.0
   }
-  n.set_coming(true)
+  if !n.coming() {
+    n.set_coming(true)
+    tree.anim_active_n += 1
+  }
   if n.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
@@ -17728,7 +17878,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     let stop = tree.queued(fn() {
       said.get()
       if tree.nodes[vat].coming() {
-        Some(tree.drawn_at())
+        Some(tree.anim_drawn_said(checked=true))
       } else {
         None
       }
@@ -17741,7 +17891,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       // (Tree::measured_now) moves no way: laid out where the frame has it, not again at that moment's and again
       // at the frame's, each laying out what reads it anew)
       match t {
-        Some(t) if t != tree.frame_ms && m.flex.style.come_now() == m.flex.style.come_now() => return
+        Some(t) if t != (if tree.anim_clock_on() { tree.anim_clock.untracked() } else { tree.frame_ms }) && m.flex.style.come_now() == m.flex.style.come_now() => return
         _ => ()
       }
       let was = m.flex.style.come_now()
@@ -18370,9 +18520,9 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   for w in live {
     guard w.live() is Some(m) else { continue }
     let st = m.flex.style
-    if st.come_to() >= 1.0 {
+    if st.come_to() >= 1.0 || m.left_at() < 0.0 {
       come_schedule_end(self, w, m, st.come_ends())
-    } else if m.left_at() >= 0.0 {
+    } else {
       // (leaving at least as long as its own leave span and the group's way: let go as both end)
       m.set_span(dmax(m.interact.motion.span, dmax(st.come_ends() - m.left_at(), 0.0)))
     }
@@ -18391,9 +18541,9 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
 /// `v`, calls off the `hand_at_end` wake as well.
 fn come_schedule_end(tree : Tree, v : View, m : Node, ends : Double) -> Unit {
   (m.interact.motion.come_off)()
-  let hand_off = tree.hand_at_end_off(ends)
+  let hand_off = tree.hand_at_anim_end_off(ends)
   let unkeep_hand = v.owns_while(hand_off)
-  let stop = v.at_moment(ends, fn() {
+  let stop = v.at_anim_moment(ends, fn() {
     unkeep_hand()
     come_done(tree, v, m)
   })
@@ -18410,11 +18560,14 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   let st = m.flex.style_mut()
   // (its way made longer since this moment was asked for (a group it went on in set out later, on a way said: Tree's
   // come_group_settle, a list's send set-out): at rest at the end it has now, not before)
-  if m.coming() && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
+  if m.coming() && st.come_ends() == st.come_ends() && st.come_ends() > tree.anim_now() + 0.001 {
     come_schedule_end(tree, v, m, st.come_ends())
     return
   }
-  m.set_coming(false)
+  if m.coming() {
+    m.set_coming(false)
+    tree.anim_active_n -= 1
+  }
   if m.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
@@ -18427,6 +18580,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   let come = st.come_mut()
   come.come_grid = 0.0
   come.come_foot = false
+  come.come_group = Option::None
   st.set_come_curtain(Option::None)
   if m.interact.motion.is_owned() { m.interact.motion.come_off = come_off_none }
   come.come_now = 0.0 / 0.0
@@ -18453,7 +18607,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
 fn come_over_now(tree : Tree, v : View, m : Node) -> Unit {
   (m.interact.motion.come_off)()
   // (come_done waits for the end it had otherwise)
-  m.flex.style_mut().come_mut().come_ends = tree.cause_now()
+  m.flex.style_mut().come_mut().come_ends = tree.anim_now()
   // invalidate comes_end_flow cache on come_ends update
   tree.comes_invalidate()
   come_done(tree, v, m)
@@ -18465,6 +18619,9 @@ fn come_over_now(tree : Tree, v : View, m : Node) -> Unit {
 fn Tree::open_at_once(self : Tree, v : View) -> Unit {
   guard v.live() is Some(n) && n.coming() && n.flex.style.come_to() <= 0.0 else { return }
   // (all back from its leaving too: let go of again, it leaves from whole)
+  if n.interact.motion.is_owned() && n.interact.motion.back_at >= 0.0 && n.interact.motion.flag(motion_leave_anim) {
+    self.anim_active_n -= 1
+  }
   n.set_back_at(-1.0)
   // (in a transition too, a change done at once in the box that lays it out, for what judges how what moves goes:
   // boxes_changed.pion)
@@ -18528,7 +18685,9 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
   let uncut = uncut.unwrap_or(false)
 
   // (it and what it holds told it starts leaving before any of it is put to rest (View::rests, below))
+  let anim_before = self.tree.anim_active_n
   self.tree.tell_leaving(v.at)
+  let anim_hint = self.tree.anim_active_n > anim_before
   // (in what is laid out nowhere, outside a transition where only one moves it, or when motion is reduced:
   // gone at once, no way closed, nothing left fading or holding an unmount timer)
   let quiet = !self.tree.transition_gate(v.at)
@@ -18549,16 +18708,16 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
     // small, its gap and margins with it): that list told, as it is as one comes (View::comes), the rest of its column
     // set out with it as it goes, not moved by it in one frame)
     if self.tree.takes_room(v.at) && self.flip_list_told(v) {
-      self.leave(v, ms)
+      self.leave(v, ms, anim_hint=true)
       return ms > 0.0
     }
     // (as tall as it is at this moment: on its way, where that way has it (flex's come_state), whether a frame has laid
     // it out since or not; else as it was laid out last)
-    let tall = self.tree.along_now(v.at, self.tree.cause_now())
+    let tall = self.tree.along_now(v.at, self.tree.anim_now())
     // (nothing tall, or wide along a row: nothing to close; gone at once (no `leave`) as an answer tells it, where all
     // else moves, kept as its box's change (boxes_changed.pion))
     if tall < 0.5 || !self.tree.makes_way(v.at) {
-      self.leave(v, ms)
+      self.leave(v, ms, anim_hint~)
       return ms > 0.0
     }
     // (a show's, where another came in the same column at the same moment: that one in its place, from as tall as this,
@@ -18568,7 +18727,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
         Some(w) =>
         if w.node.alive() {
           w.slot.comes(w.node, tall, 1.0, anew=true, uncut=uncut) |> ignore
-          self.leave(v, ms)
+          self.leave(v, ms, anim_hint~)
           return ms > 0.0
         }
         Option::None => ()
@@ -18576,19 +18735,19 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
     }
     if self.comes(v, tall, 0.0, spec?=spec, uncut=uncut, list_way?=list_way) {
       // (as long as its way closing: on from as fast as it opened, where it was opening)
-      let way = n.flex.style.come_ends() - self.tree.cause_now()
+      let way = n.flex.style.come_ends() - self.tree.anim_now()
       if ms <= 0.0 && n.interact.motion.come_wake is Option::None {
         n.motion_mut().come_wake = Some(v.rests())
       }
       let stay_ms = if ms > way { ms } else { way }
-      self.leave(v, stay_ms)
+      self.leave(v, stay_ms, anim_hint=true)
       if swaps {
         self.tree.swaps.push(Swap::{ slot: self, node: v, column: self.tree.box_holder(v.at), at: self.tree.cause_now(), tall: tall, going: true })
       }
       return stay_ms > 0.0
     }
   }
-  self.leave(v, ms)
+  self.leave(v, ms, anim_hint~)
   ms > 0.0
 }
 
@@ -18759,20 +18918,18 @@ pub fn View::going(self : View) -> Double {
       s
     }
   }
+  if signals::has_active_sub() { n.motion_mut().set_flag(motion_going_tracked, true) }
   s.get()
   if n.left_at() < 0.0 && n.interact.motion.back_at < 0.0 {
     return 0.0
   }
   // (the clock followed through the framework's entry while it goes (View::drawn_while: leaving, not all gone yet;
   // coming back, not all back), its end read once it is there: no read of the time of the binding's own)
-  let t = self.drawn_while(fn(at) {
+  let going_chk = fn(at : Double) -> Bool {
     let f = gone_at(n, at)
-    if n.left_at() >= 0.0 {
-      f < 1.0
-    } else {
-      f > 0.0
-    }
-  })
+    if n.left_at() >= 0.0 { f < 1.0 } else { f > 0.0 }
+  }
+  let t = if n.interact.motion.flag(motion_leave_anim) { self.anim_drawn_while(going_chk) } else { self.drawn_while(going_chk) }
   gone_at(n, t)
 }
 
@@ -18781,7 +18938,8 @@ pub fn View::going(self : View) -> Double {
 pub fn View::leaves_at(self : View) -> Double {
   guard self.live() is Some(n) else { return -1.0 }
   if n.left_at() >= 0.0 {
-    self.tree.leave_ends(self.at)
+    let e = self.tree.leave_ends(self.at)
+    if n.interact.motion.flag(motion_leave_anim) { self.tree.anim_due_to_host(e) } else { e }
   } else {
     -1.0
   }
@@ -19059,7 +19217,8 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
       for id in self.leave_holders {
         let m = self.nodes[id.at]
         guard m.interact.motion.moved_holds() is Some(ends) && self.holds_at(at, id.at) else { continue }
-        let e = signals::untracked(fn() { ends(m.flex.width, m.flex.height) })
+        let raw_e = signals::untracked(fn() { ends(m.flex.width, m.flex.height) })
+        let e = if n.interact.motion.flag(motion_leave_anim) { raw_e - self.anim_lag } else { raw_e }
         if e > end {
           end = e
         }
@@ -19080,13 +19239,13 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
 pub fn Tree::clock_read(self : Tree) -> Bool {
   // (what goes by steps asks for no frames of its own: its next step is a moment woken for, Tree::wake; what it
   // changes that shows asks as any change does)
-  self.clock.watched_awake() || self.glide_clock.watched_awake()
+  self.clock.watched_awake() || self.glide_clock.watched_awake() || self.anim_clock.watched_awake()
 }
 
 ///|
 /// Whether anything read the clock but scrolls' own work while they move by themselves (Tree::glide_said).
 pub fn Tree::clock_read_but_glides(self : Tree) -> Bool {
-  self.clock.watched_awake()
+  self.clock.watched_awake() || self.anim_clock.watched_awake()
 }
 
 ///|
@@ -19112,7 +19271,7 @@ pub fn Tree::wake_by(self : Tree) -> String {
   let mut soonest = -1.0
   let mut by = ""
   for d in self.timeline {
-    let at = self.due_at(d)
+    let at = self.due_host_at(d)
     if at >= 0.0 && (soonest < 0.0 || at < soonest) {
       soonest = at
       by = match d {
@@ -19225,7 +19384,7 @@ pub fn Tree::wake_waited_by(self : Tree) -> String {
       .Steps(s, _) => if s.live.v && s.k < s.count { stepped_at(s, s.count - 1) } else { -1.0 }
       .Once(o, _) if o.later => -1.0
       .Holds(h, _) if h.later => -1.0
-      _ => self.due_at(d)
+      _ => self.due_host_at(d)
     }
     if at >= 0.0 && (soonest < 0.0 || at < soonest) {
       soonest = at
@@ -19258,7 +19417,7 @@ pub fn Tree::wake_waited(self : Tree) -> Option[Double] {
       .Steps(s, _) => if s.live.v && s.k < s.count { stepped_at(s, s.count - 1) } else { -1.0 }
       .Once(o, _) if o.later => -1.0
       .Holds(h, _) if h.later => -1.0
-      _ => self.due_at(d)
+      _ => self.due_host_at(d)
     }
     if at >= 0.0 {
       soonest = match soonest {
@@ -19905,6 +20064,8 @@ struct Once {
   // (a finger's hold come due: an event at or past its moment says so, a frame only once the host owes no event from
   // before it: Tree::hold_waits)
   hold : Bool
+  // (scheduled on the tree's animation clock so stalls pause it together with coupled curves)
+  anim : Bool
 }
 
 ///|
@@ -20126,10 +20287,20 @@ pub fn Tree::hold_waits(self : Tree) -> Double {
 }
 
 ///|
+fn Tree::due_is_anim(self : Tree, d : Due) -> Bool {
+  match d { .Leaves(id, _) => self.alive_id(id) && self.nodes[id.at].interact.motion.flag(motion_leave_anim), .Once(o, _) => o.anim, _ => false }
+}
+
+fn Tree::due_host_at(self : Tree, d : Due) -> Double {
+  let at = self.due_at(d)
+  if at >= 0.0 && self.due_is_anim(d) { self.anim_due_to_host(at) } else { at }
+}
+
+///|
 /// When `d` is due (Tree::due_at), a hold already due and waiting (Tree::hold_waits) when it stops: the host draws a
 /// frame then, not one after another till it does.
 fn Tree::due_or_waits(self : Tree, d : Due) -> Double {
-  let at = self.due_at(d)
+  let at = self.due_host_at(d)
   if at >= 0.0 && at <= self.logic && d is .Once(o, _) && o.hold {
     self.logic + self.hold_waits()
   } else {
@@ -20146,32 +20317,18 @@ fn Tree::hold_guard_cancelled(self : Tree) -> Bool {
 /// What was due before a new change, committed before that change reads or writes anything. The drawing clock is
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
-  // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
-  if upto > self.logic && !self.advancing && !self.defer_event_settle {
-    self.withins_owed_now()
-  }
-  // (one thing due at a time, all it does committed before the next is chosen: asked again while one is being done (a
-  // structure it changed committing), the loop doing it goes on from where it is once that one is done)
-  if self.advancing {
-    return
-  }
+  if upto > self.logic && !self.advancing && !self.defer_event_settle { self.withins_owed_now() }
+  guard !self.advancing else { return }
   self.advancing = true
-  self.advance_host_clock = match self.host_clock {
-    Some(f) => f()
-    Option::None => false
-  }
+  self.advance_host_clock = self.anim_clock_on()
   self.advance_loop(upto)
   self.advance_host_clock = false
   self.advancing = false
-  // (where its logic now stands: what is said next is of this moment, not of the last frame; what is drawn is drawn
-  // at no moment before it)
-  if upto > self.logic {
-    self.logic = upto
-  }
-  if self.withins_restore_due {
-    self.withins_restore_due = false
-    self.withins_restored()
-  }
+  if upto > self.logic { self.logic = upto }
+  if self.withins_restore_due { self.withins_restore_due = false; self.withins_restored() }
+  if !self.anim_clock_on() || !self.anim_busy() { self.anim_sync_idle(upto); return }
+  let cap = self.anim_stall_cap(upto)
+  if cap > self.anim_now_val { self.anim_now_val = cap }
 }
 
 ///|
@@ -20199,8 +20356,13 @@ pub fn Tree::defer_drawing_clock_end(self : Tree, was : Bool) -> Unit {
 
 ///|
 fn Tree::advance_clock(self : Tree, upto : Double) -> Unit {
-  if !self.clock_deferred && !self.advancing && upto > self.clock.untracked() {
-    self.at(upto)
+  if !self.clock_deferred && !self.advancing {
+    if upto > self.clock.untracked() { self.at(upto) }
+    if !self.anim_clock_on() {
+      if self.anim_clock.watched() { self.anim_clock_to(dmax(upto, self.clock.untracked())) }
+    } else if self.anim_now_val > self.anim_clock.untracked() {
+      self.anim_clock_to(self.anim_now_val)
+    }
   }
 }
 
@@ -20217,18 +20379,21 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
   let loop_start_told = self.told
   let mut last_resched_at = -1.0
   let mut same_resched = 0
+  let mut max_host_at = self.logic
   // (asked of the host once, and only with a hold due)
   let mut hold_waits = -1
   while true {
-    let mut next = -1
-    let mut next_at = 0.0
-    let mut next_seq = 0
+    let anim_upto = if !self.advance_host_clock { upto } else { self.anim_stall_cap(upto) }
+    let cap_on = self.advance_host_clock && self.is_host_clock() && self.anim_busy() && self.anim_host_mark >= 0.0
+    let plat = if cap_on { dmax(self.anim_now_val, dmax(self.anim_shown, self.anim_hi) + self.anim_frame_cap()) } else { Double::from_bits(0x7ff0000000000000L) }
+    let mut next = -1; let mut next_at = 0.0; let mut next_key = 0.0; let mut next_is_anim = false; let mut next_over = false; let mut next_seq = 0
     let mut i = 0
     while i < self.timeline.length() {
       let d = self.timeline[i]
+      let is_anim = self.due_is_anim(d)
       // (asked late by another's run in an advance to `o.after`: in a later advance, done as of its moment)
       match d {
-        .Once(o, _) if o.after >= 0.0 && upto > o.after => {
+        .Once(o, _) if !o.anim && o.after >= 0.0 && upto > o.after => {
           o.at = upto
           o.after = -1.0
         }
@@ -20247,26 +20412,29 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         .Once(_, s) => s
         .Holds(_, s) => s
       }
-      if d is .Once(_, _) && seq >= loop_start_told && at == last_resched_at && same_resched >= advance_same_moment_most {
+      let h0 = if !is_anim || !self.advance_host_clock { at } else { at + self.anim_lag }
+      let over = is_anim && cap_on && at > plat && h0 <= self.anim_host_mark + 500.0
+      let key = if over { self.anim_host_mark + 500.0 } else { h0 }
+      if d is .Once(_, _) && seq >= loop_start_told && key == last_resched_at && same_resched >= advance_same_moment_most {
         i = i + 1
         continue
       }
       // (asked late by another's run in an advance to `o.after`: not in one to that moment again)
-      if d is .Once(o, _) && o.after >= 0.0 && upto <= o.after {
+      if !is_anim && d is .Once(o, _) && o.after >= 0.0 && upto <= o.after {
         i = i + 1
         continue
       }
-      if at <= upto && d is .Once(o, _) && o.hold {
+      if !is_anim && at <= upto && d is .Once(o, _) && o.hold {
         if hold_waits < 0 { hold_waits = if self.hold_waits() > 0.0 { 1 } else { 0 } }
         if hold_waits == 1 {
           i = i + 1
           continue
         }
       }
-      if at <= upto && (next < 0 || at < next_at || (at == next_at && seq < next_seq)) {
-        next = i
-        next_at = at
-        next_seq = seq
+      let due_now = if is_anim { at <= anim_upto } else { at <= upto }
+      let better = next < 0 || key < next_key || (key == next_key && ((!over && next_over) || (over == next_over && (if over { at < next_at || (at == next_at && seq < next_seq) } else { seq < next_seq }))))
+      if due_now && better {
+        next = i; next_at = at; next_key = key; next_is_anim = is_anim; next_over = over; next_seq = seq
       }
       i = i + 1
     }
@@ -20295,16 +20463,23 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     let d = self.timeline[next]
     match d {
       .Once(_, seq) if seq >= loop_start_told =>
-      if next_at == last_resched_at {
+      if next_key == last_resched_at {
         same_resched += 1
       } else {
-        last_resched_at = next_at
+        last_resched_at = next_key
         same_resched = 1
       }
       _ => ()
     }
     let was = self.cause_at
-    self.cause_at = next_at
+    let anim_was = self.anim_cause_at
+    let host_at = if next_is_anim {
+      self.anim_cause_at = next_at
+      if next_at > self.anim_now_val { self.anim_now_val = next_at }
+      if self.advance_host_clock { dmax(max_host_at, dmin(upto, next_key)) } else { next_at }
+    } else { next_at }
+    if host_at > max_host_at { max_host_at = host_at }
+    self.cause_at = host_at
     let mut once_open = false
 
     // (one change, committed whole at its moment before what it said of modal layers is told: Tree::modals_settled)
@@ -20322,15 +20497,22 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
             signals::end_batch()
           }
         } else {
-          if n.interact.motion.is_owned() { n.interact.motion.back_at = -1.0 }
+          if n.interact.motion.is_owned() && n.interact.motion.back_at >= 0.0 {
+            if n.interact.motion.flag(motion_leave_anim) { self.anim_active_n -= 1 }
+            n.interact.motion.back_at = -1.0
+            n.interact.motion.set_flag(motion_leave_anim, false)
+          }
           told_going(n)
         }
       }
       .Once(o, _) => {
         collections::arr_remove(self.timeline, next)
-        o.live.v = false
+        if o.live.v {
+          o.live.v = false
+          if o.anim { self.anim_active_n -= 1 }
+        }
         if o.later {
-          self.clock_came_at = next_at
+          self.clock_came_at = host_at
         }
         // (its batch counted as an event's is (Tree::event_said): what a person did at it (a finger's long press come due,
         // Tree::from_person) kept till what it mounts as the batch ends is made, and the layers it opens and closes are
@@ -20338,9 +20520,7 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         self.events_open += 1
         once_open = true
         let once_was = (self.once_at, self.once_asked, self.once_upto)
-        self.once_at = next_at
-        self.once_asked = o.asked
-        self.once_upto = upto
+        if !o.anim { self.once_at = next_at; self.once_asked = o.asked; self.once_upto = upto } else { self.once_at = -1.0 }
         signals::start_batch()
         signals::untracked(fn() { (o.f)() })
         signals::end_batch()
@@ -20348,13 +20528,13 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         self.once_asked = once_was.1
         self.once_upto = once_was.2
         // (a change at its moment (View::at_moment's): what the page's lists have in sight owed as of then)
-        self.sight_owe(next_at)
+        self.sight_owe(host_at)
       }
       .Holds(h, _) => {
         collections::arr_remove(self.timeline, next)
         h.until = -1.0
         if h.later {
-          self.clock_came_at = next_at
+          self.clock_came_at = host_at
         }
         signals::start_batch()
         h.on.set(false)
@@ -20372,8 +20552,8 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     // (another due at this same moment: where things stand under the pointer and once all of it is told worked out
     // once, after the last of them, as of the moment: nothing can come between two changes of one moment to read where
     // things stood after the first)
-    let same_next = was < 0.0 && self.due_at_too(next_at)
-    owed = if same_next { next_at } else { -1.0 }
+    let same_next = was < 0.0 && self.due_at_too(next_key, anim_upto~)
+    owed = if same_next { host_at } else { -1.0 }
     self.modals_settled(withins=!same_next)
     if once_open {
       self.events_open -= 1
@@ -20383,15 +20563,16 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       self.pairs_now()
     }
     self.cause_at = was
+    self.anim_cause_at = anim_was
     self.change_ended()
     // (the last change of its moment told: what waited for it done, as of the moment, before where things stand is
     // worked out: Tree::moment_goes_on)
     if !same_next {
-      self.moment_waits_run(next_at)
+      self.moment_waits_run(host_at)
     }
     // (where things stand once it is told whole, as of its moment, for the next change: Tree::settle_after_change)
     if was < 0.0 && !same_next {
-      self.settle_now(next_at)
+      self.settle_now(host_at)
       self.hand_now()
       self.sights_now()
     }
@@ -20437,11 +20618,13 @@ fn Tree::moment_waits_run(self : Tree, at : Double) -> Unit {
 
 ///|
 /// Whether something on the timeline is due at `at` itself (Tree::advance_loop: another change of that same moment).
-fn Tree::due_at_too(self : Tree, at : Double) -> Bool {
+fn Tree::due_at_too(self : Tree, key : Double, anim_upto~ : Double = 1.0e30) -> Bool {
   for d in self.timeline {
-    if self.due_at(d) == at {
-      return true
-    }
+    let is_anim = self.due_is_anim(d)
+    let at = self.due_at(d)
+    if at < 0.0 || (is_anim && at > anim_upto) { continue }
+    let dk = if !is_anim || !self.advance_host_clock { at } else { at + self.anim_lag }
+    if dk == key { return true }
   }
   false
 }
@@ -20564,7 +20747,10 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
       self.flush_deferred_fills() |> ignore
     }
     self.room_of(w, h, now=upto)
-    self.brought(upto)
+    self.brought(upto, frame_shown=shown)
+    if self.is_host_clock() && self.anim_busy() && !self.clock_read_but_glides() && self.flights.is_empty() && self.anim_hand_ends_max() <= self.anim_now_val {
+      self.anim_host_mark = -1.0
+    }
     if !self.perf.hand_opening.is_empty() {
       self.openings_rested(upto)
     }
@@ -20816,6 +21002,8 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
     return
   }
   // run bring_to inside with_tree_room
+  let was_bring = self.anim_in_bring
+  self.anim_in_bring = true
   with_tree_room(self.room, fn() {
     self.advance(at)
     self.batch_owed_at = -1.0
@@ -20833,16 +21021,39 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
       }
     }
   })
+  self.anim_in_bring = was_bring
 }
 
 ///|
 /// What was marked done, at the clock's now (Tree::frame, Tree::bring_to).
-fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
+fn Tree::brought(self : Tree, upto : Double, via? : Int, frame_shown? : Double) -> Unit {
   let via = via.unwrap_or(0)
+  let frame_shown = frame_shown.unwrap_or(-1.0)
 
   let had_unsettled = self.unsettled_at >= 0.0
   // what is due by now done (and the logic at `upto`, nothing due or not: what is said next is of then)
-  self.advance(upto)
+  if frame_shown >= 0.0 && self.anim_clock_on() {
+    self.advance_logic(upto)
+    let se = dmax(upto, frame_shown)
+    if !self.anim_busy() {
+      self.anim_sync_idle(upto); self.anim_clock_to(se); self.anim_shown_draw = dmax(self.anim_shown_draw, se)
+    } else {
+      let raw = upto - self.anim_lag; let nl = dmax(self.anim_now_val, self.anim_stall_cap(upto))
+      let prev_lag = self.anim_lag; let prev_dl = self.anim_draw_lag; let was_stall = nl < raw - 1.0e-9
+      if was_stall { self.anim_lag = dmax(0.0, upto - nl) }
+      self.anim_now_val = nl
+      let nd = if was_stall { dmax(dmax(self.anim_shown_draw, self.anim_hi) + self.anim_frame_cap(), dmax(nl, self.anim_clock.untracked())) } else { dmax(self.anim_clock.untracked(), dmax(nl, se - self.anim_draw_lag)) }
+      self.anim_draw_lag = dmax(0.0, se - nd); self.anim_host_mark = upto; self.anim_hi = -1.0
+      self.anim_shown = dmax(self.anim_shown, nl); self.anim_shown_draw = dmax(self.anim_shown_draw, nd); self.anim_clock_to(nd)
+      if !self.flights.is_empty() && ((self.anim_draw_lag - prev_dl).abs() > 1.0e-9 || (self.anim_lag - prev_lag).abs() > 1.0e-9) { self.flights_stays_retold() }
+    }
+    self.advance_clock(upto)
+  } else { self.advance(upto) }
+  if frame_shown >= 0.0 {
+    let fdt = upto - self.anim_last_frame
+    if self.anim_last_frame >= 0.0 && fdt > 0.0 && fdt <= 50.0 { self.anim_frame_dt = fdt }
+    self.anim_last_frame = upto
+  }
   let laying_was = self.laying
   self.laying = true
   self.pass_via = via
@@ -27872,10 +28083,11 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
 /// `while_covered` defaults to `true` here (unlike `View::when_active`'s `false`) because timers should stop waking the
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
-pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, loc~ : String = "") -> () -> Unit {
+pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, anim? : Bool, loc~ : String = "") -> () -> Unit {
   let later = later.unwrap_or(false)
   let hold = hold.unwrap_or(false)
   let every = every.unwrap_or(false)
+  let anim = anim.unwrap_or(false) && self.tree.anim_clock_on()
 
   guard self.live() is Some(_) else { return fn() { } }
   let live = signals::ref_new(true)
@@ -27885,6 +28097,7 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   let stop = fn() {
     if live.v {
       live.v = false
+      if anim && !tree.gone && tree.anim_active_n > 0 { tree.anim_active_n -= 1 }
       (unkeep.v)()
       tree.unschedule(live)
     }
@@ -27908,13 +28121,19 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   // (a moment gone by as it is asked (a way's end that never set out: 0) is done at the moment it is asked, its cause's
   // that one, never at the one gone by: what is committed with it is not told as of before what asked it; one between
   // two frames, at its own)
-  let at = dmax(when, tree.cause_now())
-  let (at2, after) = if every || hold { (at, -1.0) } else { tree.once_at_late(when, at) }
+  let t0 = if anim { tree.anim_mark(tree.anim_now()) } else { tree.cause_now() }
+  let at = dmax(when, t0)
+  let (at2, after) = if anim || every || hold { (at, -1.0) } else { tree.once_at_late(when, at) }
+  if anim { tree.anim_active_n += 1 }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold, anim: anim }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
+}
+
+pub fn View::at_anim_moment(self : View, when : Double, f : () -> Unit, later? : Bool, goes_from? : Double, loc~ : String = "") -> () -> Unit {
+  self.at_moment(when, f, later?=later, goes_from?=goes_from, anim=true, loc=loc)
 }
 
 ///|
@@ -27998,7 +28217,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false, anim: false }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -29570,6 +29789,7 @@ fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
     asked: at,
     goes_from: -1.0,
     hold: false,
+    anim: false,
   }, self.told))
   self.told = self.told + 1
   self.marked()
@@ -29626,13 +29846,49 @@ fn Tree::hand_end_drop_owner(self : Tree, at : Double, oid : Int) -> Unit {
 }
 
 ///|
+pub fn Tree::hand_at_anim_end_off(self : Tree, at : Double) -> () -> Unit {
+  if !self.anim_clock_on() { return self.hand_at_end_off(at) }
+  guard !self.gone && at > self.anim_logic_said() && at != Double::from_bits(0x7ff0000000000000L) else { return fn() { } }
+  if self.anim_host_mark < 0.0 { self.anim_host_mark = self.logic; if self.anim_now_val > self.anim_shown { self.anim_shown = self.anim_now_val } }
+  let (says, stop) = match self.anim_hand_ends.get(at) {
+    Some(e) => { e.0.v += 1; e }
+    Option::None => {
+      let s = signals::ref_new(1)
+      let off = self.handle(0).at_moment(at, fn() {
+        self.anim_hand_ends.remove(at)
+        let hat = self.anim_due_to_host(at)
+        if self.anim_hand_ends_max() > at || self.hand_ends_max() > hat { return }
+        self.hand_owed = true; if hat > self.hand_owed_at { self.hand_owed_at = hat }; self.sight_owe(hat)
+      }, later=true, anim=true)
+      self.anim_hand_ends.set(at, (s, off)); (s, off)
+    }
+  }
+  let mine = signals::ref_new(true)
+  fn() {
+    guard mine.v && !self.gone else { return }
+    mine.v = false
+    if at > self.anim_logic_said() { says.v -= 1; if says.v <= 0 { self.anim_hand_ends.remove(at); stop() } }
+  }
+}
+
+fn Tree::anim_hand_ends_max(self : Tree) -> Double {
+  if self.anim_hand_ends.is_empty() { return -1.0 }
+  let mut best = -1.0
+  self.anim_hand_ends.each(fn(at, _) { if at > best { best = at } })
+  best
+}
+
+///|
 /// The latest moment a way under way now ends, as the ways said it (Tree::hand_at_end: a Move, a way in or out, a
 /// glide, a Way read as it goes): where all that moves now comes to rest; -1 where none is on its way (what a finger
 /// drags has no end said: none). The Tester's to read (where the focus a key moved comes to rest:
 /// ui's tester_focus_off.pion), never an app's: what is built or done reads no motion's state (the app's AGENTS.md:
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
-  self.hand_ends_max()
+  let a = self.hand_ends_max()
+  let b = self.anim_hand_ends_max()
+  let bh = if b < 0.0 { -1.0 } else { self.anim_due_to_host(b) }
+  if bh > a { bh } else { a }
 }
 
 ///|

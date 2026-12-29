@@ -184,10 +184,11 @@ fn WaysAt::siblings_flowing(self : WaysAt, p : Int, q : Int) -> Bool {
     let kid0_43 = tree.kid0(p)
     let kids_43 = tree.nodes[p].kids_arr()
     let kn_43 = if kid0_43 >= 0 { 1 } else { kids_43.length() }
+    let ta = tree.host_to_anim_query(self.t)
     for ki_43 in 0..<kn_43 {
       let k = if kid0_43 >= 0 { kid0_43 } else { kids_43[ki_43] }
       if k >= 0 && k < n {
-        if tree.comes_end_flow_cached(aux, ep, k) > self.t {
+        if tree.comes_end_flow_cached(aux, ep, k) > ta {
           count = count + 1
           self.counted_in[k] = p
         }

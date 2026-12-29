@@ -137,6 +137,9 @@ fn Tree::makes_way(self : Tree, at : Int) -> Bool {
 /// its width along a row it makes its way along, else its height.
 fn Tree::along_now(self : Tree, at : Int, at_ms : Double) -> Double {
   let n = self.nodes[at]
+  if n.coming() && self.anim_unshown_at(n.flex.style.come_at()) {
+    return n.flex.style.come_from()
+  }
   match (n.coming(), flex::come_state(n.flex.style, at_ms)) {
     (true, Some((h, _))) => h
     _ => if self.along_row_at(at) { n.flex.width } else { n.flex.height }

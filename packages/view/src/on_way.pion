@@ -12,7 +12,7 @@ import "signals"
 fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
   let n = self.nodes[q]
   let come_e = n.flex.style.come_ends()
-  if come_e == come_e && come_e > t {
+  if come_e == come_e && come_e > self.host_to_anim_query(t) {
     return true
   }
   match n.interact.motion.moved_ends {
@@ -23,8 +23,9 @@ fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
     return true
   }
   if n.interact.motion.lift is Some(_) {
+    let ta = self.host_to_anim_query(t)
     for f in self.flights {
-      if f.node.at == q && f.start + f.dur > t {
+      if f.node.at == q && f.start + f.dur > ta {
         return true
       }
     }
@@ -58,6 +59,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
   let within = within.unwrap_or(-1)
   // Lazily validate PerfAux comes_end_flow cache once per on_way_at traversal without tuple/Option boxing.
   let mut flow_ready = false
+  let ta = self.host_to_anim_query(t)
   let mut q = at
   let mut steps = 0
   while q >= 0 && q < self.nodes.length() && steps < 256 {
@@ -84,7 +86,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
         }
         let ep = aux.comes_flow_epoch
         for k in pkids {
-          if k != q && k >= 0 && k < self.nodes.length() && self.comes_end_flow_cached(aux, ep, k) > t {
+          if k != q && k >= 0 && k < self.nodes.length() && self.comes_end_flow_cached(aux, ep, k) > ta {
             return true
           }
         }
@@ -110,8 +112,9 @@ fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> (Double, Bool) {
     steps = steps + 1
     let n = self.nodes[q]
     let come_e = n.flex.style.come_ends()
-    if come_e == come_e && come_e < inf && come_e > t && come_e > best {
-      best = come_e
+    if come_e == come_e && come_e < inf {
+      let he = self.anim_due_to_host(come_e)
+      if he > t && he > best { best = he }
     }
     match n.interact.motion.moved_ends {
       Some(ends) => {
@@ -139,8 +142,9 @@ fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> (Double, Bool) {
       for f in self.flights {
         if f.node.at == q {
           let e = f.start + f.dur
-          if e == e && e < inf && e > t && e > best {
-            best = e
+          if e == e && e < inf {
+            let he = self.anim_due_to_host(e)
+            if he > t && he > best { best = he }
           }
         }
       }
@@ -235,11 +239,13 @@ fn Tree::way_unseen(self : Tree, q : Int, now : Double) -> Bool {
     let mut told = false
     for d in self.timeline {
       match d {
-        .Once(o, k) if o.goes_from >= 0.0 && o.asked <= end => {
-          if o.goes_from >= now || k >= self.told_shown {
-            return true
+        .Once(o, k) if o.goes_from >= 0.0 => {
+          let asked = if o.anim { self.anim_due_to_host(o.asked) } else { o.asked }
+          let from = if o.anim { self.anim_due_to_host(o.goes_from) } else { o.goes_from }
+          if asked <= end {
+            if from >= now || k >= self.told_shown { return true }
+            told = told || asked == end
           }
-          told = told || o.asked == end
         }
         _ => ()
       }

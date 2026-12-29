@@ -344,7 +344,7 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
     }
     // (made in a change: one that may pair with one let go of in it, as it is committed whole; one that stays never)
     if first.v && tree.in_change() && !n.interact.motion.share_stays {
-      tree.arrivals.push((NodeId::{ at: at, gen: gen }, tree.cause_at))
+      tree.arrivals.push((NodeId::{ at: at, gen: gen }, tree.anim_cause_opt()))
       tree.pairs_due()
     }
     first.v = false
@@ -478,7 +478,7 @@ pub fn View::flies_in(self : View, flight : Flight, from : ((Double, Double, Dou
     cut_from: cut_from,
     container: container,
     particle: particle,
-    at: self.tree.cause_at,
+    at: self.tree.anim_cause_opt(),
   })
   self.tree.pairs_due()
   self
@@ -527,12 +527,12 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
       }
       Option::None => None
     }
-    let cause_was = self.cause_at
+    let anim_was = self.anim_cause_at
     if i.at >= 0.0 {
-      self.cause_at = i.at
+      self.anim_cause_at = i.at
     }
     self.fly_from(i.node, from, look, Option::None, i.late, from_fn=Some(i.from), within=within, far_of=i.far_of, lead=leads_it, way=collections::opt_map(led, fn(l) { l.2 }), host=in_host, after=in_after, cut_fn=i.cut_from, from_cut=collections::opt_bind(i.cut_from, fn(c) { c(to) }), container=i.container, in_list=i.in_list, particle=i.particle, bare_ground=i.bare)
-    self.cause_at = cause_was
+    self.anim_cause_at = anim_was
   }
   // (told for this change alone)
   self.carried_rows.clear()
@@ -1945,7 +1945,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
       Some(l) => {
         // (on a flight's way: where it is drawn as of the change's moment, as it looks there; that flight over)
         match self.flying_of(at) {
-          Some(f) => self.flight_at(f, self.cause_now())
+          Some(f) => self.flight_at(f, self.anim_now())
           Option::None => ()
         }
         let (x, y, w, h) = self.lift_rect(l)
@@ -1975,7 +1975,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
       within: self.flights_within_of(at),
       chain: self.held_chain(at),
       hang: hang,
-      at: self.cause_at,
+      at: self.anim_cause_opt(),
     })
     any = true
   }
@@ -2203,12 +2203,12 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       self.of_arrival(said, e.1, fn() { self.from_stays(e.0, e.1) })
     }
     for e in to_stays {
-      let cause_was = self.cause_at
-      if e.0.at >= 0.0 { self.cause_at = e.0.at }
+      let anim_was = self.anim_cause_at
+      if e.0.at >= 0.0 { self.anim_cause_at = e.0.at }
       if self.to_stays(e.0, e.1) {
         flown.push(e.0.held)
       }
-      self.cause_at = cause_was
+      self.anim_cause_at = anim_was
     }
   }
   // (one that moves made in this change, whatever it set out from (one of its id that moves made again in its place, one
@@ -2278,15 +2278,15 @@ fn Tree::pairs_now(self : Tree) -> Unit {
 ///|
 /// `f` done of the moment `id` was made at (`said`: each made, and when), the change's own where it was made of none.
 fn Tree::of_arrival(self : Tree, said : Array[(NodeId, Double)], id : NodeId, f : () -> Unit) -> Unit {
-  let was = self.cause_at
+  let was = self.anim_cause_at
   for s in said {
     if s.0 == id && s.1 >= 0.0 {
-      self.cause_at = s.1
+      self.anim_cause_at = s.1
       break
     }
   }
   f()
-  self.cause_at = was
+  self.anim_cause_at = was
 }
 
 ///|
@@ -2399,7 +2399,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     self.handle(ghost).let_go()
     return Option::None
   }
-  let at = self.cause_now()
+  let at = self.anim_mark(self.anim_now())
   let to_top = self.top_node_of(to.at)
   // (drawn among the rest where its two ends meet: just after the later of the two branches of the nearest that holds
   // both; where they meet in nothing but the root, over the rest of its layer, or, set out from a root layer drawn
@@ -2437,6 +2437,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     in_list: false,
   }
   self.flights.push(f)
+  if self.anim_host_mark < 0.0 { self.anim_host_mark = self.logic }
   // (a container's hang: what each end holds past its box, at rest)
   let hang_to = if box { self.hang_of(to.at) } else { (0.0, 0.0, 0.0, 0.0) }
   let hang_from = if box { d.hang } else { (0.0, 0.0, 0.0, 0.0) }
@@ -2496,9 +2497,9 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   })
   self.lifted_order()
   // (drawn as of each frame's moment while it goes; over at its end, a moment of its own)
-  let stop_way = self.queued(fn() { self.drawn_at() }, fn(t) { self.flight_at(f, t) })
-  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) })
-  self.hand_at_end(at + ms)
+  let stop_way = self.queued(fn() { self.anim_drawn_said(checked=true) }, fn(t) { self.flight_at(f, t) })
+  f.stop_end = to_v.at_anim_moment(at + ms, fn() { self.flight_over(f) })
+  self.hand_at_anim_end_off(at + ms) |> ignore
   let unkeep = to_v.owns_while(fn() { self.flight_over(f) })
   f.stop = fn() {
     stop_way()
@@ -2525,7 +2526,7 @@ fn Tree::from_stays(self : Tree, st : Int, to : NodeId) -> Unit {
     // under it (no `clear`); that way over, so that it is drawn nowhere while this one lives)
     Some(l) => {
       match self.flying_of(st) {
-        Some(f) => self.flight_at(f, self.cause_now())
+        Some(f) => self.flight_at(f, self.anim_now())
         Option::None => ()
       }
       let from = self.lift_rect(l)
@@ -2998,7 +2999,7 @@ fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
     // (said to stay meanwhile (View::shared's `stays`): an end that stays, counted as one, never one made that flies)
     guard !n.interact.motion.share_stays else { continue }
     if self.in_change() {
-      self.arrivals.push((NodeId::{ at: at, gen: n.gen() }, self.cause_at))
+      self.arrivals.push((NodeId::{ at: at, gen: n.gen() }, self.anim_cause_opt()))
       self.pairs_due()
     } else {
       self.stays_flights_over(id)
@@ -3089,7 +3090,7 @@ fn Tree::stays_told(self : Tree, mover : Int, flies : Int) -> Unit {
     return
   }
   let grown = fn(t : Double) {
-    let ms = t - f.start
+    let ms = self.host_to_anim_draw(t) - f.start
     let p = if ms <= 0.0 {
       0.0
     } else if ms >= f.dur {
@@ -3099,7 +3100,14 @@ fn Tree::stays_told(self : Tree, mover : Int, flies : Int) -> Unit {
     }
     p
   }
-  told(f.start, f.start + f.dur, grown)
+  told(self.anim_draw_to_host(f.start), self.anim_draw_to_host(f.start + f.dur), grown)
+}
+
+fn Tree::flights_stays_retold(self : Tree) -> Unit {
+  for f in self.flights {
+    let n = self.nodes[f.node.at]
+    if n.is_live() && n.gen() == f.node.gen && n.interact.motion.share_told is Some(_) { self.stays_told(f.node.at, f.node.at) }
+  }
 }
 
 ///|
@@ -3175,7 +3183,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     Some(f) => self.flight_over(f)
     Option::None => ()
   }
-  let at = self.cause_now()
+  let at = self.anim_mark(self.anim_now())
   let top = if over_top > 0 { over_top } else { self.top_node_of(to.at) }
   // (drawn among the rest in what holds where it goes and where it sets out (Tree::incoming_host), at the end of all
   // that holds; none, over the rest of its layer; when returning across root layers (`over_top > 0`), on root right
@@ -3221,6 +3229,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     in_list: in_list,
   }
   self.flights.push(f)
+  if self.anim_host_mark < 0.0 { self.anim_host_mark = self.logic }
   // (set out from what is none of the tree's while an old view is hosted in it: refreshed against where it is laid out
   // once that view is next built (Tree::flights_refresh_now), whether or not anything else waits for it (a page come
   // in in this change, its composer in its list's foot laid at its height only as it is built))
@@ -3266,9 +3275,9 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     self.made_again(to.at)
   }
   self.lifted_order()
-  let stop_way = self.queued(fn() { self.drawn_said() }, fn(t) { self.flight_at(f, t) })
-  f.stop_end = to_v.at_moment(at + ms, fn() { self.flight_over(f) })
-  self.hand_at_end(at + ms)
+  let stop_way = self.queued(fn() { self.anim_drawn_said() }, fn(t) { self.flight_at(f, t) })
+  f.stop_end = to_v.at_anim_moment(at + ms, fn() { self.flight_over(f) })
+  self.hand_at_anim_end_off(at + ms) |> ignore
   let unkeep = to_v.owns_while(fn() { self.flight_over(f) })
   f.stop = fn() {
     stop_way()
@@ -3285,7 +3294,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
 /// `to + held_off`, so a foot shrinking on send never shifts flying items down by the room it gave back.
 fn Tree::flights_refresh_now(self : Tree) -> Unit {
   guard !self.flights.is_empty() else { return }
-  let now = self.drawn_said()
+  let now = self.anim_drawn_said()
   let mut laid = false
   // (those set out from what is none of the tree's that have not gone far yet, and where each sets out and goes now)
   let due : Array[(Flying, Option[(Double, Double, Double, Double)], (Double, Double, Double, Double))] = []
@@ -3326,8 +3335,8 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
       f.along = along
       f.dur = ms
       (f.stop_end)()
-      f.stop_end = self.handle(f.node.at).at_moment(f.start + ms, fn() { self.flight_over(f) })
-      self.hand_at_end(f.start + ms)
+      f.stop_end = self.handle(f.node.at).at_anim_moment(f.start + ms, fn() { self.flight_over(f) })
+      self.hand_at_anim_end_off(f.start + ms) |> ignore
       self.flight_told(f.node.at)
     }
   }
@@ -3379,8 +3388,8 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
         if ms != f.dur {
           f.dur = ms
           (f.stop_end)()
-          f.stop_end = self.handle(f.node.at).at_moment(f.start + ms, fn() { self.flight_over(f) })
-          self.hand_at_end(f.start + ms)
+          f.stop_end = self.handle(f.node.at).at_anim_moment(f.start + ms, fn() { self.flight_over(f) })
+          self.hand_at_anim_end_off(f.start + ms) |> ignore
           self.flight_told(f.node.at)
         }
       }
@@ -3887,7 +3896,7 @@ pub fn View::flight_land(self : View) -> Unit {
 /// shows by it.
 pub fn View::flying_now(self : View) -> Bool {
   guard self.flight_read() is Some(f) else { return false }
-  self.goes_now(fn(now) { now < f.start + f.dur })
+  self.tree.anim_logic_said() < f.start + f.dur
 }
 
 ///|
@@ -3895,7 +3904,7 @@ pub fn View::flying_now(self : View) -> Bool {
 /// said anew and is over; none where it is there, or flies not.
 pub fn View::flight_ends_now(self : View) -> Option[Double] {
   guard self.flight_read() is Some(f) else { return Option::None }
-  Some(f.start + f.dur)
+  Some(self.tree.anim_due_to_host(f.start + f.dur))
 }
 
 ///|
@@ -3907,7 +3916,7 @@ pub fn View::flight_ends_now(self : View) -> Option[Double] {
 pub fn View::flight_across_now(self : View) -> Double {
   guard self.flight_read() is Some(f) else { return 1.0 }
   let ends = f.start + f.dur
-  let t = self.drawn_while(fn(now) { now < ends })
+  let t = self.anim_drawn_while(fn(now) { now < ends })
   guard t < ends else { return 1.0 }
   let ms = (t - f.start) / (1.0 - f.late)
   if ms <= 0.0 {
@@ -4197,7 +4206,7 @@ fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double),
 ///|
 /// Whether row `p`'s key comes by data in the change committed now (Tree's carried_rows: one carried by a flight).
 fn Tree::carried_row_now(self : Tree, p : Int) -> Bool {
-  collections::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].is_live() && self.nodes[p].flex.style.come_at() == self.cause_now()
+  collections::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].is_live() && self.nodes[p].flex.style.come_at() == self.anim_now()
 }
 
 ///|
@@ -4287,8 +4296,8 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     if st.come_ends() == st.come_ends() {
       let v = self.handle(at)
       (m.interact.motion.come_off)()
-      m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(self, v, m) })
-      self.hand_at_end(st.come_ends())
+      m.motion_mut().come_off = v.at_anim_moment(st.come_ends(), fn() { come_done(self, v, m) })
+      self.hand_at_anim_end_off(st.come_ends()) |> ignore
     }
     self.marked()
   }
@@ -4471,12 +4480,12 @@ fn Tree::incoming_carry(self : Tree, all : Array[Incoming], ends : Array[Option[
       continue
     }
     if led is None || leads_it {
-      let cause_was = self.cause_at
+      let anim_was = self.anim_cause_at
       if i.at >= 0.0 {
-        self.cause_at = i.at
+        self.anim_cause_at = i.at
       }
-      self.carried(i.node.at, from, to, i.late, self.cause_now(), far_of=i.far_of, lead=leads_it)
-      self.cause_at = cause_was
+      self.carried(i.node.at, from, to, i.late, self.anim_mark(self.anim_now()), far_of=i.far_of, lead=leads_it)
+      self.anim_cause_at = anim_was
     }
   }
 }
@@ -4494,6 +4503,6 @@ fn Tree::paired_carry(self : Tree, d : Departure, to : NodeId, leads : Array[(Fl
   let led = collections::opt_map(collections::arr_search_by(leads, fn(l) { physical_equal(l.0, flight) }), fn(i) { leads[i] })
   let leads_it = led is Some((_, n, _)) && n == to
   if led is None || leads_it {
-    self.carried(to.at, d.from, self.handle(to.at).laid_window_now(), late, self.cause_now(), far_of=far_of, lead=leads_it)
+    self.carried(to.at, d.from, self.handle(to.at).laid_window_now(), late, self.anim_mark(self.anim_now()), far_of=far_of, lead=leads_it)
   }
 }

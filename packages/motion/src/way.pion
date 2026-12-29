@@ -302,16 +302,14 @@ pub fn Way::shown_on(self : Way, n : view::View) -> Double {
 /// once it is there (its length out, never set out, or put there at once: with motion reduced, every way), where it
 /// went and still (0), the clock followed no more. What a look that bends with a way's speed reads it by (a knob
 /// stretched as it flies: velocity_capsule), never by two frames' places compared.
-pub fn Way::motion_on(self : Way, n : view::View) -> (Double, Double) {
+pub fn Way::motion_on(self : Way, n : view::View, anim~ : Bool = false) -> (Double, Double) {
   self.said()
-  let t = n.drawn_while(fn(at) { self.goes_at(at) })
+  let t = if anim { n.anim_drawn_while(fn(at) { self.goes_at(at) }) } else { n.drawn_while(fn(at) { self.goes_at(at) }) }
   if t == Double::from_bits(0x7ff0000000000000L) {
-    n.cancel_hand_at_end(self.id)
+    if !anim { n.cancel_hand_at_end(self.id) }
     (self.target(), 0.0)
   } else {
-    // (what it moves, if under a still pointer, worked out again as it ends, whatever frames were drawn;
-    // owned by (node, self.id) so interrupting, reversing, settling, or unmounting cancels it)
-    n.own_hand_at_end(self.id, self.end())
+    if !anim { n.own_hand_at_end(self.id, self.end()) }
     self.at(t)
   }
 }

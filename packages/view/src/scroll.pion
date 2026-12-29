@@ -2179,7 +2179,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         press_put.v = said_then
         press_put_rev.v = rev_then
         press_ends.v = false
-        press_unpin.v = self.at_moment(tree.change_now() + flex::move_most_ms, fn() {
+        press_unpin.v = self.at_anim_moment(tree.anim_now(h=tree.change_now()) + flex::move_most_ms, fn() {
           press_ends.v = true
           tree.layout_marked_at(me, within=true)
         })
