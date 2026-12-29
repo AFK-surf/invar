@@ -151,3 +151,7 @@
   CGFloat y = fmax(NSMinY(bounds), fmin(NSMinY(caret), NSMaxY(bounds) - h));
   return [window convertRectToScreen:[self convertRect:NSMakeRect(x, y, w, h) toView:nil]];
 }
+- (NSInteger)windowLevel {
+  NSWindow *w = self.window;
+  return w ? w.level : NSNormalWindowLevel;
+}
