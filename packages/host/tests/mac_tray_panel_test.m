@@ -154,6 +154,17 @@ static BOOL test_display_on = YES;
 #ifndef MB_HOST_DISPLAY_ACTIVE
 #define MB_HOST_DISPLAY_ACTIVE(w) ((void)(w), test_display_on)
 #endif
+// Display mode nominal refresh rate fixture (CGDisplayModeGetRefreshRate; 0 for ProMotion).
+static double test_display_mode_hz = 120.0;
+static int test_display_mode_hz_calls = 0;
+static double test_read_display_mode_hz(NSScreen *s) {
+  (void)s;
+  test_display_mode_hz_calls++;
+  return test_display_mode_hz;
+}
+#ifndef MB_HOST_DISPLAY_MODE_HZ
+#define MB_HOST_DISPLAY_MODE_HZ(s) test_read_display_mode_hz(s)
+#endif
 // What was done with each embedded canvas's timer (embed_fallback_sync, embed_fallback_come): "<timer> set", "stopped",
 // "put off" (16 ms on, for what was under way as it came), "come".
 static NSCountedSet<NSString *> *test_timers;
@@ -12809,7 +12820,10 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
   // 2. Closed-loop presenting
   {
     test_low_power_mode = 0;
+    double saved_mode_hz = test_display_mode_hz;
+    test_display_mode_hz = 120.0;
     mv.cachedScreenMaxHz = -1;
+    mv.cachedDisplayModeHz = -1.0;
     cl_view = mv;
     mb_cb.frame = cl_frame;
     cl_frames = 0;
@@ -12889,6 +12903,115 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
     render_present_busy[16] = 0;
     cl_view = nil;
     test_low_power_mode = -1;
+    test_display_mode_hz = saved_mode_hz;
+  }
+
+  // 3. Display mode Hz telemetry, caching, clamping, and zero scheduling impact
+  {
+    double saved_mode_hz = test_display_mode_hz;
+    test_low_power_mode = 0;
+    // Detached view does not populate cachedDisplayModeHz.
+    MBView *detached = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+    CHECK(detached.cachedDisplayModeHz == -1.0);
+    test_display_mode_hz = 60.0;
+    int dm0 = test_display_mode_hz_calls;
+    CHECK(view_display_mode_hz(detached) == 60.0 && test_display_mode_hz_calls == dm0 + 1);
+    CHECK(detached.cachedDisplayModeHz == -1.0);
+    CHECK(view_display_mode_hz(nil) == 0.0);
+
+    // Attached view caches once and serves hits without re-querying.
+    mv.cachedDisplayModeHz = -1.0;
+    test_display_mode_hz = 60.0;
+    dm0 = test_display_mode_hz_calls;
+    CHECK(view_display_mode_hz(mv) == 60.0 && test_display_mode_hz_calls == dm0 + 1);
+    CHECK(mv.cachedDisplayModeHz == 60.0);
+    for (int i = 0; i < 20; i++) {
+      CHECK(view_display_mode_hz(mv) == 60.0);
+    }
+    CHECK(test_display_mode_hz_calls == dm0 + 1);
+
+    // invalidate_view_screen_rate_cache clears cachedDisplayModeHz and next read re-queries.
+    invalidate_view_screen_rate_cache(mv);
+    CHECK(mv.cachedDisplayModeHz == -1.0);
+    test_display_mode_hz = 75.0;
+    CHECK(view_display_mode_hz(mv) == 75.0 && test_display_mode_hz_calls == dm0 + 2);
+    CHECK(mv.cachedDisplayModeHz == 75.0);
+
+    // invalidate_screen_max_hz_for_window clears cachedDisplayModeHz.
+    invalidate_screen_max_hz_for_window(mw);
+    CHECK(mv.cachedDisplayModeHz == -1.0);
+    test_display_mode_hz = 60.0;
+    CHECK(view_display_mode_hz(mv) == 60.0 && test_display_mode_hz_calls == dm0 + 3);
+
+    // screen_changed clears cachedDisplayModeHz and re-queries.
+    screen_changed(mw);
+    CHECK(mv.cachedDisplayModeHz == -1.0);
+    test_display_mode_hz = 120.0;
+    CHECK(view_display_mode_hz(mv) == 120.0 && test_display_mode_hz_calls == dm0 + 4);
+    if (mv.link != ql) {
+      [mv.link invalidate];
+      mv.link = ql;
+      mv.linkAppliedMaxHz = -1;
+    }
+
+    // Clamping: 0, negative, NaN, +Inf, -Inf all clamp to 0.0 and cache as 0.0.
+    double clamp_inputs[] = {0.0, -60.0, NAN, INFINITY, -INFINITY};
+    for (size_t i = 0; i < sizeof(clamp_inputs) / sizeof(clamp_inputs[0]); i++) {
+      invalidate_view_screen_rate_cache(mv);
+      test_display_mode_hz = clamp_inputs[i];
+      int c0 = test_display_mode_hz_calls;
+      CHECK(view_display_mode_hz(mv) == 0.0 && mv.cachedDisplayModeHz == 0.0);
+      CHECK(test_display_mode_hz_calls == c0 + 1);
+      CHECK(view_display_mode_hz(mv) == 0.0 && test_display_mode_hz_calls == c0 + 1);
+    }
+
+    // tick: passes real display mode Hz in MBFrameLink.mode_hz while top_hz & apply_link_rate stay unchanged.
+    scr.mockHz = 144;
+    test_display_mode_hz = 60.0;
+    invalidate_screen_max_hz_for_window(mw);
+    mv.pacedHz = 0.0;
+    mv.linkAppliedMaxHz = -1;
+    apply_link_rate(mv);
+    CHECK(cl_range_is(ql, 144.0f * 0.85f, 144.0f, 144.0f));
+    cl_view = mv;
+    mb_cb.frame = cl_frame;
+    cl_frames = 0;
+    mv.wantFrame = YES;
+    ql.paused = NO;
+    double t = 5000.0;
+    cl_tick(mv, ql, t);
+    CHECK(render_frame_motion_last_top_hz == 144.0);
+    CHECK(render_frame_last_link.mode_hz == 60.0);
+    CHECK(cl_range_is(ql, 144.0f * 0.85f, 144.0f, 144.0f));
+
+    // ProMotion (mode_hz = 0.0) stays 0.0 in telemetry while top_hz and range remain 120 Hz.
+    scr.mockHz = 120;
+    test_display_mode_hz = 0.0;
+    invalidate_screen_max_hz_for_window(mw);
+    apply_link_rate(mv);
+    CHECK(cl_range_is(ql, 102.0f, 120.0f, 120.0f));
+    mv.wantFrame = YES;
+    ql.paused = NO;
+    cl_tick(mv, ql, t + 1.0 / 120.0);
+    CHECK(render_frame_motion_last_top_hz == 120.0);
+    CHECK(render_frame_last_link.mode_hz == 0.0);
+    CHECK(cl_range_is(ql, 102.0f, 120.0f, 120.0f));
+
+    // Variable refresh-rate screens (ProMotion / Adaptive Sync) always normalize to 0.0; fixed and unknown keep hz.
+    CHECK(mb_normalize_display_mode_hz(60.0, 1.0 / 60.0, 1.0 / 60.0) == 60.0);
+    CHECK(mb_normalize_display_mode_hz(144.0, 1.0 / 144.0, 1.0 / 144.0) == 144.0);
+    CHECK(mb_normalize_display_mode_hz(120.0, 1.0 / 120.0, 1.0 / 24.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(0.0, 1.0 / 120.0, 1.0 / 24.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(144.0, 1.0 / 144.0, 1.0 / 48.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(60.0, 0.0, 0.0) == 60.0);
+    CHECK(mb_normalize_display_mode_hz(-60.0, 0.0, 0.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(NAN, 0.0, 0.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(INFINITY, 0.0, 0.0) == 0.0);
+    CHECK(mb_normalize_display_mode_hz(-INFINITY, 0.0, 0.0) == 0.0);
+
+    cl_view = nil;
+    test_low_power_mode = -1;
+    test_display_mode_hz = saved_mode_hz;
   }
 
   [mv.link invalidate];

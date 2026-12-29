@@ -506,14 +506,29 @@ static void reset(void) { mb_ps_reset(&why); }
 
 _Static_assert(MB_PS_ALL == 28 && MB_PS_CAUSE_OUT_AT == 108 && MB_PS_CAUSES == 9 && MB_PS_OUT_SLOTS == 119,
                "hostapi.present_sample_slots and JankCauses");
+_Static_assert(MB_PS_RATE_AT == 21 && MB_PS_RATE_FIELDS == 9 && MB_PS_FIELDS == 30 && MB_PS_RATE_OUT_AT == 93,
+               "rate telemetry layout");
 
 // Like present_sample_read, restore the unknowns even when reusing the buffer.
 static int sample(MBPresentAcc *a, double out[static MB_PS_OUT_SLOTS]) {
   for (int k = 0; k < MB_PS_OUT_SLOTS; k++) out[k] = -1;
   int got = mb_ps_acc_take(a, out);
+  int has_rate = got && out[MB_PS_RATE_OUT_AT] >= 0;
   for (int k = got ? MB_PS_ALL : 0; k < MB_PS_OUT_SLOTS; k++) {
     if (got && k >= MB_PS_CAUSE_OUT_AT && k < MB_PS_CAUSE_OUT_AT + MB_PS_CAUSES) continue;
+    if (has_rate) {
+      if (k >= 93 && k <= 96) continue;
+      if (k == 99 && out[k] >= 0) continue;
+      if (k == 100) continue;
+      if (k >= 103 && k <= 104) continue;
+      if (k >= 105 && k <= 106) continue;
+      if (k == 107) continue;
+    }
     CHECK(out[k] == -1, "slot %d not said: %g", k, out[k]);
+  }
+  if (has_rate) {
+    CHECK(out[94] == 0 && out[95] == 0 && out[96] == 0, "apple vote/settling/redraws zero");
+    CHECK(out[97] == -1 && out[98] == -1 && out[101] == -1 && out[102] == -1, "android-only slots stay -1");
   }
   if (got && out[MB_PS_CAUSE_OUT_AT] >= 0) {
     double sum = 0;
@@ -1225,6 +1240,222 @@ static void hot_path_free(void) {
   CHECK(n_lock == l0, "header took a lock or waited: %ld", n_lock - l0);
 }
 
+static void rate_telemetry(void) {
+  const int64_t p144 = (int64_t)(1e9 / 144.0);
+  const int64_t p90 = (int64_t)(1e9 / 90.0);
+  const int64_t p75 = (int64_t)(1e9 / 75.0);
+  double d[MB_PS_FIELDS], out[MB_PS_OUT_SLOTS];
+
+  // 1. Period buckets (60 / mid / 90 / 120 / 144 Hz), min/max ms, and ProMotion mode_hz=0 (no mismatch).
+  {
+    MBPresentTracker t = {0};
+    Times ts = {0};
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    int64_t base = 30000 * MS;
+    int64_t periods[5] = {P60, p75, p90, P120, p144};
+    int64_t at = base;
+    for (int k = 0; k < 5; k++) {
+      at += periods[k];
+      mb_ps_submit_why(&t, k + 1, at - 2 * MS, at - MS, MS, at, periods[k], 120.0f, 1, 0, 0, 1, 1, k > 0, 0, at - MS,
+                       0.0f, at - periods[k], at - periods[k], 0);
+      say(&ts, k + 1, at - MS / 2, at);
+    }
+    poll(&t, &ts, at + P60);
+    CHECK(mb_ps_take(&t, d), "buckets taken");
+    CHECK(d[MB_PS_RATE_AT] == 1.0, "has_rate");
+    CHECK(d[MB_PS_RATE_AT + 1] == 1.0, "60Hz bucket: %g", d[MB_PS_RATE_AT + 1]);
+    CHECK(d[MB_PS_RATE_AT + 2] == 0.0, "mode_hz=0 recorded: %g", d[MB_PS_RATE_AT + 2]);
+    CHECK(d[MB_PS_RATE_AT + 3] == 0.0, "no mode change: %g", d[MB_PS_RATE_AT + 3]);
+    CHECK(d[MB_PS_RATE_AT + 4] == 1.0, "90Hz bucket: %g", d[MB_PS_RATE_AT + 4]);
+    CHECK(d[MB_PS_RATE_AT + 5] == 1.0, "mid bucket: %g", d[MB_PS_RATE_AT + 5]);
+    CHECK(fabs(d[MB_PS_RATE_AT + 6] - (double)p144 / 1e6) < 1e-6, "min period ms: %g", d[MB_PS_RATE_AT + 6]);
+    CHECK(fabs(d[MB_PS_RATE_AT + 7] - (double)P60 / 1e6) < 1e-6, "max period ms: %g", d[MB_PS_RATE_AT + 7]);
+    CHECK(d[MB_PS_RATE_AT + 8] == 0.0, "mode_hz=0 never mismatches: %g", d[MB_PS_RATE_AT + 8]);
+    mb_ps_acc_settled(&a, d);
+    CHECK(sample(&a, out), "buckets exported");
+    CHECK(out[93] == 1 && out[94] == 0 && out[95] == 0 && out[96] == 0, "out[93..96]");
+    CHECK(out[99] == 0 && out[100] == 0, "out[99..100]");
+    CHECK(out[103] == 1 && out[104] == 1, "out[103..104]");
+    CHECK(fabs(out[105] - (double)p144 / 1e6) < 1e-6 && fabs(out[106] - (double)P60 / 1e6) < 1e-6, "out[105..106]");
+    CHECK(out[107] == 0, "out[107]");
+  }
+
+  // 2. active_mode_mismatch: 60Hz external screen on 144Hz link mismatches; matching 60Hz does not.
+  {
+    MBPresentTracker t = {0};
+    Times ts = {0};
+    int64_t at = 40000 * MS;
+    mb_ps_submit_why(&t, 1, at, at + MS, MS, at + p144, p144, 144.0f, 1, 0, 0, 1, 1, 0, 0, at + MS, 60.0f, at, at, 0);
+    say(&ts, 1, at + 2 * MS, at + p144);
+    mb_ps_submit_why(&t, 2, at + P60, at + P60 + MS, MS, at + 2 * P60, P60, 60.0f, 1, 0, 0, 1, 1, 0, 0, at + P60 + MS,
+                     60.0f, at + P60, at + P60, 0);
+    say(&ts, 2, at + P60 + 2 * MS, at + 2 * P60);
+    poll(&t, &ts, at + 4 * P60);
+    CHECK(mb_ps_take(&t, d), "mismatch taken");
+    CHECK(d[MB_PS_RATE_AT + 8] == 1.0, "only 144Hz on 60Hz mode mismatches: %g", d[MB_PS_RATE_AT + 8]);
+    CHECK(d[MB_PS_RATE_AT + 1] == 1.0, "60Hz frame bucketed: %g", d[MB_PS_RATE_AT + 1]);
+  }
+
+  // 3. display_mode_changes across switches, epsilon, reset, and invalid mode values.
+  {
+    MBPresentTracker t = {0};
+    Times ts = {0};
+    int64_t at = 50000 * MS;
+    mb_ps_submit_why(&t, 1, at, at + MS, MS, at + P60, P60, 60.0f, 1, 0, 0, 1, 0, 0, 0, at + MS, 60.0f, at, at, 0);
+    say(&ts, 1, at + 2 * MS, at + P60);
+    // Tiny delta <= 0.01 ignored.
+    mb_ps_submit_why(&t, 2, at + P60, at + P60 + MS, MS, at + 2 * P60, P60, 60.0f, 1, 0, 0, 1, 0, 0, 0, at + P60 + MS,
+                     60.005f, at + P60, at + P60, 0);
+    say(&ts, 2, at + P60 + 2 * MS, at + 2 * P60);
+    // Negative and NaN ignored.
+    mb_ps_submit_why(&t, 3, at + 2 * P60, at + 2 * P60 + MS, MS, at + 3 * P60, P60, 60.0f, 1, 0, 0, 1, 0, 0, 0,
+                     at + 2 * P60 + MS, -1.0f, at + 2 * P60, at + 2 * P60, 0);
+    say(&ts, 3, at + 2 * P60 + 2 * MS, at + 3 * P60);
+    mb_ps_submit_why(&t, 4, at + 3 * P60, at + 3 * P60 + MS, MS, at + 4 * P60, P60, 60.0f, 1, 0, 0, 1, 0, 0, 0,
+                     at + 3 * P60 + MS, (float)NAN, at + 3 * P60, at + 3 * P60, 0);
+    say(&ts, 4, at + 3 * P60 + 2 * MS, at + 4 * P60);
+    // 60 -> 120 -> 0.
+    mb_ps_submit_why(&t, 5, at + 4 * P60, at + 4 * P60 + MS, MS, at + 4 * P60 + P120, P120, 120.0f, 1, 0, 0, 1, 0, 0,
+                     0, at + 4 * P60 + MS, 120.0f, at + 4 * P60, at + 4 * P60, 0);
+    say(&ts, 5, at + 4 * P60 + 2 * MS, at + 4 * P60 + P120);
+    mb_ps_submit_why(&t, 6, at + 5 * P60, at + 5 * P60 + MS, MS, at + 5 * P60 + P120, P120, 120.0f, 1, 0, 0, 1, 0, 0,
+                     0, at + 5 * P60 + MS, 0.0f, at + 5 * P60, at + 5 * P60, 0);
+    say(&ts, 6, at + 5 * P60 + 2 * MS, at + 5 * P60 + P120);
+    poll(&t, &ts, at + 10 * P60);
+    CHECK(mb_ps_take(&t, d), "mode changes taken");
+    CHECK(d[MB_PS_RATE_AT + 2] == 0.0 && d[MB_PS_RATE_AT + 3] == 2.0, "mode=0 changes=2: %g %g", d[MB_PS_RATE_AT + 2],
+          d[MB_PS_RATE_AT + 3]);
+
+    // Reset preserves last_mode_hz so 0 -> reset -> 144 still counts as 1 change.
+    mb_ps_reset(&t);
+    int64_t r = at + 20 * P60;
+    mb_ps_submit_why(&t, 7, r, r + MS, MS, r + p144, p144, 144.0f, 2, 0, 0, 0, 0, 0, 0, r + MS, 144.0f, r, r, 0);
+    say(&ts, 7, r + 2 * MS, r + p144);
+    poll(&t, &ts, r + 2 * P60);
+    CHECK(mb_ps_take(&t, d), "post-reset mode change taken");
+    CHECK(d[MB_PS_RATE_AT + 2] == 144.0 && d[MB_PS_RATE_AT + 3] == 1.0, "post-reset mode=144 changes=1: %g %g",
+          d[MB_PS_RATE_AT + 2], d[MB_PS_RATE_AT + 3]);
+    // Idle-only window emits has_rate=1 with period min/max = -1 on acc_take.
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    mb_ps_acc_settled(&a, d);
+    CHECK(sample(&a, out) && out[99] == 144.0 && out[100] == 1.0 && out[105] == -1.0 && out[106] == -1.0,
+          "idle-only rate export: %g %g %g %g", out[99], out[100], out[105], out[106]);
+
+    // Same mode after take reports display_mode_changes = 0.
+    int64_t s = r + 10 * P60;
+    mb_ps_submit_why(&t, 8, s, s + MS, MS, s + p144, p144, 144.0f, 2, 0, 0, 1, 0, 0, 0, s + MS, 144.0f, s, s, 0);
+    say(&ts, 8, s + 2 * MS, s + p144);
+    poll(&t, &ts, s + 2 * P60);
+    CHECK(mb_ps_take(&t, d), "steady mode taken");
+    CHECK(d[MB_PS_RATE_AT + 2] == 144.0 && d[MB_PS_RATE_AT + 3] == 0.0, "steady mode=144 changes=0");
+  }
+
+  // 4. Multi-window MBPresentAcc merge: active external 60Hz mode_hz not overwritten by idle built-in 0Hz.
+  {
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    double ext_active[MB_PS_FIELDS] = {
+        [0] = 4, [3] = 4, [6] = 4, [11] = 144,
+        [MB_PS_RATE_AT + 0] = 1.0, [MB_PS_RATE_AT + 1] = 2.0, [MB_PS_RATE_AT + 2] = 60.0,
+        [MB_PS_RATE_AT + 3] = 1.0, [MB_PS_RATE_AT + 4] = 1.0, [MB_PS_RATE_AT + 5] = 1.0,
+        [MB_PS_RATE_AT + 6] = 11.1, [MB_PS_RATE_AT + 7] = 16.7, [MB_PS_RATE_AT + 8] = 2.0,
+    };
+    double builtin_idle[MB_PS_FIELDS] = {
+        [0] = 1, [3] = 0, [6] = 1, [11] = 120,
+        [MB_PS_RATE_AT + 0] = 1.0, [MB_PS_RATE_AT + 2] = 0.0, [MB_PS_RATE_AT + 3] = 0.0,
+    };
+    double ext_active2[MB_PS_FIELDS] = {
+        [0] = 2, [3] = 2, [6] = 2, [11] = 144,
+        [MB_PS_RATE_AT + 0] = 1.0, [MB_PS_RATE_AT + 1] = 1.0, [MB_PS_RATE_AT + 2] = 60.0,
+        [MB_PS_RATE_AT + 3] = 0.0, [MB_PS_RATE_AT + 4] = 0.0, [MB_PS_RATE_AT + 5] = 1.0,
+        [MB_PS_RATE_AT + 6] = 8.3, [MB_PS_RATE_AT + 7] = 18.0, [MB_PS_RATE_AT + 8] = 1.0,
+    };
+    mb_ps_acc_settled(&a, builtin_idle);
+    mb_ps_acc_settled(&a, ext_active);
+    mb_ps_acc_settled(&a, builtin_idle);
+    mb_ps_acc_settled(&a, ext_active2);
+    mb_ps_acc_settled(&a, builtin_idle);
+    CHECK(sample(&a, out), "merged export");
+    CHECK(out[93] == 3 && out[99] == 60.0 && out[100] == 1 && out[103] == 1 && out[104] == 2 && out[107] == 3,
+          "merged counts/mode: %g %g %g %g %g %g", out[93], out[99], out[100], out[103], out[104], out[107]);
+    CHECK(fabs(out[105] - 8.3) < 1e-9 && fabs(out[106] - 18.0) < 1e-9, "merged min/max: %g %g", out[105], out[106]);
+
+    // After take, rate state is cleared; next GPU-only delta leaves out[93..107] == -1.
+    double gpu_only[MB_PS_FIELDS] = {[6] = 1};
+    mb_ps_acc_settled(&a, gpu_only);
+    CHECK(sample(&a, out), "gpu-only after rate");
+    for (int k = 93; k <= 107; k++) CHECK(out[k] == -1, "gpu-only slot %d stays -1: %g", k, out[k]);
+  }
+
+  // 5. Paced-only frame emits GPU delta with has_rate = 0, leaving out[93..107] == -1.
+  {
+    MBPresentTracker t = {0};
+    Times ts = {0};
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    int64_t at = 60000 * MS;
+    mb_ps_submit_why(&t, 1, at, at + 2 * MS, 2 * MS, at + 50 * MS, 50 * MS, 120.0f, 1, 1, 1, 0, 0, 0, 0, at + 2 * MS,
+                     60.0f, at, at, 0);
+    say(&ts, 1, at + 4 * MS, at + 50 * MS);
+    poll(&t, &ts, at + 100 * MS);
+    CHECK(mb_ps_take(&t, d) && d[MB_PS_RATE_AT] == 0.0, "paced only has_rate=0");
+    mb_ps_acc_settled(&a, d);
+    CHECK(sample(&a, out), "paced only exported");
+    for (int k = 93; k <= 107; k++) CHECK(out[k] == -1, "paced slot %d stays -1: %g", k, out[k]);
+  }
+
+  // 6. Each bucket's bounds; off the mode either way, past a tenth alone; nothing of a span left in the next.
+  {
+    static const struct {
+      double hz, mode;
+      int n60, n90, mid, off;
+    } F[] = {{64, 0, 1, 0, 0, 0},   {66, 0, 0, 0, 1, 0},   {81, 0, 0, 0, 1, 0},  {83, 0, 0, 1, 0, 0},
+             {95, 0, 0, 1, 0, 0},   {97, 0, 0, 0, 0, 0},   {88, 100, 0, 1, 0, 1}, {92, 100, 0, 1, 0, 0},
+             {108, 100, 0, 0, 0, 0}, {112, 100, 0, 0, 0, 1}};
+    for (size_t k = 0; k < sizeof F / sizeof F[0]; k++) {
+      MBPresentTracker t = {0};
+      Times ts = {0};
+      int64_t p = (int64_t)(1e9 / F[k].hz), at = 70000 * MS;
+      mb_ps_submit_why(&t, 1, at, at + MS, MS, at + p, p, 120.0f, 1, 0, 0, 1, 1, 0, 0, at + MS, (float)F[k].mode, at,
+                       at, 0);
+      say(&ts, 1, at + 2 * MS, at + p);
+      poll(&t, &ts, at + 2 * p);
+      const double *r = d + MB_PS_RATE_AT;
+      CHECK(mb_ps_take(&t, d) && r[1] == F[k].n60 && r[4] == F[k].n90 && r[5] == F[k].mid && r[8] == F[k].off,
+            "%g Hz, mode %g: %g %g %g off %g", F[k].hz, F[k].mode, r[1], r[4], r[5], r[8]);
+    }
+
+    MBPresentTracker t = {0};
+    Times ts = {0};
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    int64_t at = 80000 * MS;
+    // 60 Hz on a 59.94 Hz mode, then 120 Hz on a 60 Hz one, then a paced frame alone.
+    for (int k = 1; k <= 3; k++) {
+      int64_t p = k == 1 ? P60 : P120;
+      mb_ps_submit_why(&t, k, at, at + MS, MS, at + p, p, 120.0f, 1, k == 3, 0, 1, 1, 0, 0, at + MS,
+                       k == 1 ? 59.94f : 60.0f, at, at, 0);
+      say(&ts, k, at + 2 * MS, at + p);
+      poll(&t, &ts, at + 2 * p);
+      CHECK(mb_ps_take(&t, d), "span %d", k);
+      mb_ps_acc_settled(&a, d);
+      CHECK(sample(&a, out), "span %d said", k);
+      if (k == 1) CHECK(fabs(out[106] - (double)P60 / 1e6) < 1e-6 && out[100] == 0, "60 Hz: %g %g", out[106], out[100]);
+      if (k == 2)
+        CHECK(fabs(out[105] - (double)P120 / 1e6) < 1e-6 && out[105] == out[106] && out[100] == 1 && out[99] == 60,
+              "its own periods, one change: %g %g %g %g", out[105], out[106], out[100], out[99]);
+      if (k == 3) CHECK(out[93] == -1 && out[99] == -1, "a GPU time alone says no rate: %g %g", out[93], out[99]);
+      at += 100 * MS;
+    }
+    // An idle window's sample on its own after an active one's leaves the mode to the reader's last (RateDiag::add).
+    double idle[MB_PS_FIELDS] = {[0] = 1, [6] = 1, [MB_PS_RATE_AT] = 1.0, [MB_PS_RATE_AT + 2] = 0.0};
+    mb_ps_acc_settled(&a, idle);
+    CHECK(sample(&a, out) && out[93] == 0 && out[99] == -1, "idle alone: %g %g", out[93], out[99]);
+  }
+}
+
 int main(void) {
   why_never_shown();
   why_rate_change();
@@ -1261,6 +1492,7 @@ int main(void) {
   link_history();
   said_table();
   acc_sums();
+  rate_telemetry();
   acc_concurrent();
   hot_path_free();
   if (failed) {
