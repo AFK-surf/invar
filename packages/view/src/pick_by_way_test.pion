@@ -1,0 +1,373 @@
+import "halt"
+import "signals"
+
+// What a pick(leave=) in a page's list shows, and what it let go of, are drawn by how far their change has gone, as their
+// place goes on its way (pick_leave.pion's LeaveWay). That way may be set out anew from where it is, by others that come
+// or go beside it or by the pick's own next change. Then what comes goes on from as much of it as is seen, and what was
+// let go of is seen no more again: not even where what came in its stead was there at once, no way made, and the place
+// sets out again after that.
+
+///|
+/// A page's list of `blocks` blocks, each a box that holds what `holds` puts in it. `flips`: said so, all of it on one way.
+fn by_way_list(reused : Bool, flips~ : Bool = false, blocks : Array[Int], holds : (View, Int) -> Unit) -> Tree {
+  Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.fixed(340.0, 500.0)
+      if reused {
+        page.scrolls_reused(Scroll::list(), fn() { blocks }, fn(r : View, k : () -> Int) { r.box(fn(b : View) { holds(b, k()) }) |> ignore }, flips=flips) |> ignore
+      } else {
+        page.scrolls_window(Scroll::list(), fn() { blocks }, fn(r : View, k : Int) { r.box(fn(b : View) { holds(b, k) }) |> ignore }, flips=flips) |> ignore
+      }
+    }) |> ignore
+  })
+}
+
+///|
+/// How opaque each of `grounds` is drawn in the frame of moment `at`, drawn for `ahead` after it, as a host draws it.
+fn by_way_seen(tree : Tree, at : Double, ahead : Double, grounds : Array[Int64]) -> Array[Double] {
+  if ahead > 0.0 { tree.at(at + ahead) }
+  tree.frame(340.0, 500.0, now=at) |> ignore
+  let all = [0.0, 0.0, 0.0]
+  for d in tree.drawn() {
+    for i, g in grounds { if d.ground == g { all[i] = dmax(all[i], d.alpha) } }
+  }
+  all
+}
+
+///|
+/// `f` done at moment `at`, by an input where frames are drawn ahead.
+fn by_way_change(tree : Tree, at : Double, ahead : Double, f : () -> Unit) -> Unit {
+  if ahead > 0.0 { tree.input(at, f) } else { tree.event(at, f) }
+}
+
+///|
+/// A pick(leave=) in a block of a page's list shows another thing from 100 ms on, and at `turn` a box comes beside it, or
+/// goes, or comes in the block after it (`what`). As long after that as `again` says (0: not) the pick shows a third
+/// thing: 35 ms, a frame drawn for that very moment first, or else some ms after the last frame. What it shows is drawn
+/// more opaque in each frame, seen from nothing on, and what it showed no more so than before, till all is at rest.
+/// `ahead`: each frame drawn for as long after its moment, as a host draws it, each change an input's.
+fn by_way_on_from_there(row : Bool, reused : Bool, ahead : Double, long : Double, what : String, turn : Double, again : Double) -> Unit {
+  let (key, beside, after) = (signals::signal(0), signals::signal(what == "goes"), signals::signal(false))
+  let grounds = [0x778899FFL, 0x99AABBFFL, 0xBBCCDDFFL]
+  let block = fn(r : View, k : Int) {
+    r.row(row && k == 0)
+    if k == 0 {
+      r.pick(fn() { key.get() }, fn(v : View, k : Int) {
+        let long = [120.0, long, 140.0][k]
+        v.ground(grounds[k])
+        v.box(fn(b : View) { if row { b.fixed(long, 30.0) |> ignore } else { b.fixed(30.0, long) |> ignore } }) |> ignore
+      }, leave=40.0, along_row=row)
+    }
+    r.show(fn() { if k == 0 { beside.get() } else { after.get() } }, fn(b : View) { b.fixed(16.0, 16.0) |> ignore }, along_row=row && k == 0)
+  }
+  let tree = by_way_list(reused, [0, 1], block)
+  let changes = fn(at : Double, f : () -> Unit) { by_way_change(tree, at, ahead, f) }
+  let seen = fn(at : Double) { by_way_seen(tree, at, ahead, grounds) }
+  let said = "along a row \{row}, reused \{reused}, \{ahead} ahead, to \{long}, a box \{what} at \{turn}, again \{again}"
+  let mut was = seen(0.0)
+  let put = fn(all : Array[Double]) { "\{all[0]}, \{all[1]} and \{all[2]}" }
+  if was != [1.0, 0.0, 0.0] { halt::saying("\{said}: \{put(was)} at first") }
+  changes(100.0, fn() { key.set(1) })
+  let mut at = 100.0
+  let mut shown = 1
+  while at < 1100.0 {
+    at = at + 8.0
+    if at - 8.0 < turn && at >= turn {
+      changes(turn, fn() { if what == "comes after" { after.set(true) } else { beside.set(what == "comes") } })
+    }
+    if again > 0.0 && shown == 1 && at >= turn + again {
+      // (what it showed was coming till then)
+      if again == 35.0 { was = seen(turn + again) }
+      changes(turn + again, fn() { key.set(2) })
+      shown = 2
+      // (what comes is drawn from nothing: none of it seen in the first frame. What goes, from as much of it as was seen.
+      // Alone in its row both are done at once)
+      let first = seen(at)
+      if !(row && what == "comes after") && (first[2] > 0.0 || first[1] < was[1] - 0.5) {
+        halt::saying("\{said}: \{put(was)}, then at once \{put(first)}")
+      }
+      if again != 35.0 { was[1] = 1.0 }
+    }
+    let now = seen(at)
+    for i in 0..<3 {
+      if (if i == shown { now[i] < was[i] } else { now[i] > was[i] }) { halt::saying("\{said}: \{put(was)}, at \{at} \{put(now)}") }
+    }
+    if now[shown] == was[shown] && now[shown] > 0.0 && now[shown] < 1.0 { halt::saying("\{said}: \{put(was)}, and no more at \{at}") }
+    was = now
+  }
+  if was != (if again > 0.0 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] }) || tree.clock_read() || tree.wake() is Some(_) {
+    halt::saying("\{said}: \{put(was)} at the end, or not at rest")
+  }
+  tree.dispose()
+}
+
+///|
+test "by its way: what a pick in a page's list shows goes on by its place's way as others come and go beside it" {
+  for row in [false, true] {
+    for reused in [false, true] {
+      for ahead in [0.0, 16.0] {
+        for long in [60.0, 120.0, 180.0] {
+          for what in ["comes", "goes", "comes after"] {
+            for turn in [130.0, 150.0, 185.0, 220.0, 300.0] {
+              for again in [0.0, 35.0, 93.0] { by_way_on_from_there(row, reused, ahead, long, what, turn, again) }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A pick(leave=) in a page's list, `keys` picked one after another from 100 on, the last at `turn` (an odd one shows
+/// nothing; the same one twice is picked again as it goes, an answer having shown nothing in between), a frame at a
+/// time from then on, till it is at rest: what it showed before is drawn no more opaque than a frame before, and what
+/// it shows now no less, seen as it comes. `ahead`: each frame drawn for as long after its moment, as a host draws it,
+/// each change an input's. Whether what it showed before was still seen as the last was picked.
+fn by_way_no_more_again(row : Bool, reused : Bool, alone : Bool, ahead : Double, keys : Array[Int], turn : Double) -> Bool {
+  let (key, beside) = (signals::signal(0), signals::signal(true))
+  let last = keys[keys.length() - 1]
+  let shows = fn(v : View, k : Int) {
+    if k % 2 == 0 {
+      let long = 120.0 - k.to_double() * 20.0
+      v.ground(if k == last { 0x99AABBFFL } else { 0x778899FFL })
+      v.box(fn(b : View) { if row { b.fixed(long, 30.0) |> ignore } else { b.fixed(30.0, long) |> ignore } }) |> ignore
+    }
+  }
+  let tree = by_way_list(reused, [0], fn(r : View, _ : Int) {
+    r.row(row)
+    r.pick(fn() { key.get() }, shows, leave=40.0, along_row=row)
+    r.show(fn() { beside.get() }, fn(b : View) { b.fixed(16.0, 16.0) |> ignore }, at_once=true)
+  })
+  let seen = fn(at : Double) {
+    let all = by_way_seen(tree, at, ahead, [0x778899FFL, 0x99AABBFFL])
+    (all[0], all[1])
+  }
+  let changes = fn(at : Double, f : () -> Unit) { by_way_change(tree, at, ahead, f) }
+  let mut said = "along a row \{row}, reused \{reused}, alone \{alone}, \{ahead} ahead, turned at \{turn}:"
+  for k in keys { said = "\{said} \{k}" }
+  let whole = seen(0.0)
+  for i in 0..<(keys.length() - 1) {
+    changes(100.0 + i.to_double() * 6.0, fn() { key.set(keys[i]) })
+    seen(104.0 + i.to_double() * 6.0) |> ignore
+  }
+  let again = keys[keys.length() - 2] == last
+  if again { changes(turn - 12.0, fn() { answering(fn() { key.set(1) }) }) }
+  if alone { changes(turn - 4.0, fn() { beside.set(false) }) }
+  let mut was = seen(turn - 2.0)
+  if whole != (1.0, 0.0) || was.0 >= 1.0 { halt::saying("\{said}: \{was.0} of \{whole.0} seen") }
+  let (still, first) = (was.0 > 0.0, was.1)
+  changes(turn, fn() { key.set(last) })
+  let mut in_part = false
+  for i in 0..<60 {
+    let now = seen(turn + 6.0 + i.to_double() * 16.0)
+    // (the same thing again goes on from as much of it as is seen, where its place makes its way: not alone in its row)
+    if now.0 > was.0 || now.1 < was.1 || (again && i == 0 && !(row && alone) && now.1 > was.1 + 0.5) {
+      halt::saying("\{said}: \{was.0} and \{was.1}, in frame \{i} \{now.0} and \{now.1}")
+    }
+    in_part = in_part || (now.1 > 0.0 && now.1 < 1.0)
+    was = now
+  }
+  // (one that shows something is drawn by how far its place has gone, where that makes its way: not alone in its row)
+  let shown = last % 2 == 0
+  if shown && !in_part && !(row && alone) { halt::saying("\{said}: \{first} of it seen, then whole at once") }
+  if was != (0.0, if shown { 1.0 } else { 0.0 }) || tree.clock_read() || tree.wake() is Some(_) {
+    halt::saying("\{said}: \{was.0} and \{was.1} at the end, or not at rest")
+  }
+  tree.dispose()
+  still
+}
+
+///|
+test "by its way: what a pick in a page's list let go of is seen no more again as its next change sets its place's way out anew" {
+  let mut still = 0
+  let mut gone = 0
+  for row in [true, false] {
+    for reused in [false, true] {
+      for alone in [true, false] {
+        for ahead in [0.0, 16.0] {
+          for keys in [[1, 2], [1, 3], [4, 4], [-2, -2], [6, 2, 4, 4]] {
+            for turn in [130.0, 150.0, 185.0, 400.0] {
+              if by_way_no_more_again(row, reused, alone, ahead, keys, turn) { still += 1 } else { gone += 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+  if still < 100 || gone < 100 { halt::saying("\{still} turned as what it showed was still seen, \{gone} after") }
+}
+
+///|
+/// A pick(leave=) in a row of a page's list shows nothing from 100 ms on. The row wraps from 176 on, or its other thing
+/// goes (`wraps`), so that what the pick shows from 180 on, `long` wide, is there at once. The row is as it was from just
+/// before `turn`, and the pick shows nothing again, or a third thing (`last`). What it let go of first is seen no more.
+fn by_way_gone_for_good(wraps : Bool, reused : Bool, ahead : Double, long : Double, turn : Double, last : Int) -> Unit {
+  let (key, alone) = (signals::signal(0), signals::signal(false))
+  let grounds = [0x778899FFL, 0x99AABBFFL, 0xBBCCDDFFL]
+  let tree = by_way_list(reused, [0], fn(r : View, _ : Int) {
+    r.row(true).fixed(300.0, 46.0).wraps(fn() { if wraps && alone.get() { Some(0.0) } else { None } })
+    r.pick(fn() { key.get() }, fn(v : View, k : Int) {
+      if k != 3 {
+        v.ground(grounds[k])
+        v.box(fn(b : View) { b.fixed([120.0, long, 90.0][k], 30.0) |> ignore }) |> ignore
+      }
+    }, leave=40.0, along_row=true)
+    r.show(fn() { wraps || !alone.get() }, fn(b : View) { b.fixed(16.0, 16.0) |> ignore }, at_once=true)
+  })
+  let said = "wraps \{wraps}, reused \{reused}, \{ahead} ahead, \{long} wide, \{last} at \{turn}"
+  let seen = fn(at : Double) { by_way_seen(tree, at, ahead, grounds) }
+  if seen(0.0)[0] != 1.0 { halt::saying("\{said}: not there at first") }
+  by_way_change(tree, 100.0, ahead, fn() { key.set(3) })
+  seen(104.0) |> ignore
+  by_way_change(tree, 176.0, ahead, fn() { alone.set(true) })
+  seen(178.0) |> ignore
+  by_way_change(tree, 180.0, ahead, fn() { key.set(1) })
+  if seen(182.0) != [0.0, 1.0, 0.0] { halt::saying("\{said}: the second not there alone at once") }
+  by_way_change(tree, turn - 3.0, ahead, fn() { alone.set(false) })
+  let mut was = seen(turn - 1.0)
+  by_way_change(tree, turn, ahead, fn() { key.set(last) })
+  for i in 0..<80 {
+    let now = seen(turn + 1.0 + i.to_double() * 8.0)
+    if now[0] > 0.0 || now[1] > was[1] { halt::saying("\{said}: \{now[0]} of the first and \{now[1]} of the second seen in frame \{i}") }
+    was = now
+  }
+  if was != [0.0, 0.0, if last == 2 { 1.0 } else { 0.0 }] || tree.clock_read() || tree.wake() is Some(_) {
+    halt::saying("\{said}: \{was[0]}, \{was[1]} and \{was[2]} at the end, or not at rest")
+  }
+  tree.dispose()
+}
+
+///|
+test "by its way: nor as its place sets out again, what came in its stead there at once meanwhile" {
+  for wraps in [true, false] {
+    for reused in [false, true] {
+      for ahead in [0.0, 16.0] {
+        for long in [73.0, 120.0, 180.0] {
+          for turn in [190.0, 215.0, 250.0, 320.0, 400.0, 480.0, 590.0, 640.0] {
+            for last in [3, 2] { by_way_gone_for_good(wraps, reused, ahead, long, turn, last) }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A pick(leave=) in a page's list picked at 200 ms and `gap` later: first what is `long`, then nothing or a third thing
+/// (`last`). No frame is drawn between, or one (`gap` 4). From then on till all is at rest the second is never more opaque
+/// than in that one: not seen at all, but where it was there at once (as long as the first). And no two of the three are
+/// seen in one frame.
+fn by_way_never_two(flips : Bool, row : Bool, reused : Bool, ahead : Double, long : Double, gap : Double, last : Int) -> Unit {
+  let key = signals::signal(0)
+  let grounds = [0x778899FFL, 0x99AABBFFL, 0xBBCCDDFFL]
+  let tree = by_way_list(reused, flips=flips, [0], fn(r : View, _ : Int) {
+    r.row(row)
+    r.pick(fn() { key.get() }, fn(v : View, k : Int) {
+      if k != 3 {
+        let long = [167.0, long, 146.0][k]
+        v.ground(grounds[k])
+        v.box(fn(b : View) { if row { b.fixed(long, 30.0) |> ignore } else { b.fixed(30.0, long) |> ignore } }) |> ignore
+      }
+    }, leave=40.0, along_row=row)
+    r.box(fn(b : View) { b.fixed(16.0, 16.0) |> ignore }) |> ignore
+  })
+  let said = "flips \{flips}, along a row \{row}, reused \{reused}, \{ahead} ahead, to \{long}, \{last} after \{gap}"
+  by_way_seen(tree, 0.0, ahead, grounds) |> ignore
+  by_way_change(tree, 200.0, ahead, fn() { key.set(1) })
+  let shown = if gap == 4.0 { by_way_seen(tree, 202.0, 0.0, grounds)[1] } else { 0.0 }
+  by_way_change(tree, 200.0 + gap, ahead, fn() { key.set(last) })
+  let mut was = [1.0, 0.0, 0.0]
+  for i in 0..<160 {
+    was = by_way_seen(tree, 202.0 + gap + i.to_double() * 4.0, ahead, grounds)
+    let most = dmax(was[0], dmax(was[1], was[2]))
+    if was[1] > shown || was[0] + was[1] + was[2] > most { halt::saying("\{said}: \{was[0]}, \{was[1]} and \{was[2]} seen in frame \{i}") }
+  }
+  if was != [0.0, 0.0, if last == 2 { 1.0 } else { 0.0 }] || tree.clock_read() || tree.wake() is Some(_) {
+    halt::saying("\{said}: \{was[0]}, \{was[1]} and \{was[2]} at the end, or not at rest")
+  }
+  tree.dispose()
+}
+
+///|
+test "by its way: nor what was let go of before a frame showed it, nor two things at once then" {
+  for flips in [false, true] {
+    for row in [false, true] {
+      for reused in [false, true] {
+        for ahead in [0.0, 16.0] {
+          for long in [90.0, 167.0, 220.0] {
+            for gap in [0.0, 4.0, 8.0, 30.0] {
+              for last in [3, 2] { by_way_never_two(flips, row, reused, ahead, long, gap, last) }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A pick(leave=) in a page's list picked at 200 ms shows a thing as long as the last, whole at once in the one frame of
+/// 202. Picked again at 204, to show nothing, that goes from all of it on, no more opaque than in the frame before, till
+/// all is at rest. `how` that frame showed it: made before it, or by its own work (a timer due by then), each frame drawn
+/// for a later moment than its own (`ahead`), or the one before it drawn for as late a moment, or for a later one.
+fn by_way_shown_once(row : Bool, reused : Bool, how : String) -> Unit {
+  let key = signals::signal(0)
+  let grounds = [0x778899FFL, 0x99AABBFFL, 0xBBCCDDFFL]
+  let ahead = if how == "ahead" { 16.0 } else { 0.0 }
+  let tree = by_way_list(reused, [0], fn(r : View, _ : Int) {
+    r.row(row)
+    r.pick(fn() { key.get() }, fn(v : View, k : Int) {
+      if k != 2 {
+        v.ground(grounds[k])
+        v.box(fn(b : View) { if row { b.fixed(167.0, 30.0) |> ignore } else { b.fixed(30.0, 167.0) |> ignore } }) |> ignore
+      }
+    }, leave=40.0, along_row=row)
+    r.box(fn(b : View) { b.fixed(16.0, 16.0) |> ignore }) |> ignore
+    if how == "by a timer" { r.at_moment(200.0, fn() { key.set(1) }) |> ignore }
+  })
+  let said = "along a row \{row}, reused \{reused}, \{how}"
+  by_way_seen(tree, 0.0, if how == "as late" { 202.0 } else if how == "later" { 210.0 } else { ahead }, grounds) |> ignore
+  if how != "by a timer" { by_way_change(tree, 200.0, ahead, fn() { key.set(1) }) }
+  tree.at(202.0 + ahead)
+  let mut was = by_way_seen(tree, 202.0, ahead, grounds)[1]
+  if was != 1.0 { halt::saying("\{said}: \{was} of it in its one frame") }
+  by_way_change(tree, 204.0, ahead, fn() { key.set(2) })
+  for i in 0..<160 {
+    let now = by_way_seen(tree, 208.0 + i.to_double() * 4.0, ahead, grounds)[1]
+    if now > was || now <= was - 0.5 { halt::saying("\{said}: \{was}, then \{now} in frame \{i}") }
+    was = now
+  }
+  if was > 0.0 || tree.clock_read() || tree.wake() is Some(_) { halt::saying("\{said}: \{was} at the end, or not at rest") }
+  tree.dispose()
+}
+
+///|
+test "by its way: but what one frame showed goes from there, whatever that frame was drawn for" {
+  for row in [false, true] {
+    for reused in [false, true] {
+      for how in ["before it", "by a timer", "ahead", "as late", "later"] { by_way_shown_once(row, reused, how) }
+    }
+  }
+}
+
+///|
+test "by its way: what a pick shows from the first goes from there once a frame showed it, and before that is never seen" {
+  for shown in [false, true] {
+    let on = signals::signal(true)
+    let tree = Tree::new(fn(root : View) {
+      root.pick(fn() { on.get() }, fn(v : View, on : Bool) {
+        if on { v.ground(0x778899FFL).box(fn(b : View) { b.fixed(30.0, 167.0) |> ignore }) |> ignore }
+      }, leave=40.0)
+      root.box(fn(b : View) { b.fixed(16.0, 16.0) |> ignore }) |> ignore
+    })
+    if shown && by_way_seen(tree, 0.0, 0.0, [0x778899FFL])[0] != 1.0 { halt::saying("not there from the first") }
+    tree.event(1.0, fn() { on.set(false) })
+    for i in 0..<160 {
+      let now = by_way_seen(tree, 2.0 + i.to_double() * 4.0, 0.0, [0x778899FFL])[0]
+      if !shown && now > 0.0 || shown && i == 0 && now <= 0.5 || i == 159 && now > 0.0 { halt::saying("a frame showed it \{shown}: \{now} in frame \{i}") }
+    }
+    if tree.clock_read() || tree.wake() is Some(_) { halt::saying("a frame showed it \{shown}: not at rest") }
+    tree.dispose()
+  }
+}
