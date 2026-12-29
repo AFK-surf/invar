@@ -30,6 +30,9 @@
 #include <unistd.h>
 
 #define MB_MAC_STANDALONE_LINK_WATCHDOG_MS 40
+// (as the host has it, but where a test waits it out)
+static double occ_word_s = 1.0;
+#define MB_EMBED_OCC_WORD occ_word_s
 
 static int g_links_created;
 static int g_links_invalidated;
@@ -704,10 +707,12 @@ static void test_embed_window_servers_word(void) {
   end_embeds();
 
   // (and by itself, nothing else asking)
+  occ_word_s = 0.15;
   begin_embeds(win);
   pump_main_until(5.0, ^BOOL { return (g_states[g_state_n - 1] & 1) == 0; });
   CHECK((g_states[g_state_n - 1] & 1) == 0);
   end_embeds();
+  occ_word_s = 1.0;
 
   // Said covered: told so at once, nothing waited for
   begin_embeds(win);
