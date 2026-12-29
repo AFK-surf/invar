@@ -246,8 +246,10 @@ if [ -n "$JAVAC_BIN" ]; then
   WEB_AUTH_TEST_OUT="$(mktemp -d /tmp/invar-android-web-auth-tests.XXXXXX)"
   TMP_DIRS+=("$WEB_AUTH_TEST_OUT")
   "${JAVAC[@]}" -cp "$TEST_OUT" -d "$WEB_AUTH_TEST_OUT" \
-    android/app/src/main/java/dev/invar/WebAuth.java android/url/auth/*.java
+    android/app/src/main/java/dev/invar/WebAuth.java \
+    android/app/src/main/java/dev/invar/StartedWith.java android/url/auth/*.java
   "$JAVA_BIN" -ea -cp "$WEB_AUTH_TEST_OUT:$TEST_OUT" dev.invar.WebAuthTest
+  "$JAVA_BIN" -ea -cp "$WEB_AUTH_TEST_OUT:$TEST_OUT" dev.invar.StartedWithTest
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")

@@ -114,8 +114,9 @@ public class MainActivity extends Activity {
         Object shotArg = hooks && getIntent().getExtras() != null ? getIntent().getExtras().get("shot_at") : null;
         if (shotArg != null && !(shotArg instanceof Integer)) Host.log("SHOT FAIL: shot_at is a moment in ms (--ei), not " + shotArg);
         Host.shotAt = shotArg instanceof Integer ? (Integer) shotArg : -1;
+        Intent began = StartedWith.now(saved, getIntent());
         // what another app shared into this one (ACTION_SEND or SEND_MULTIPLE: text, files), for the app to take
-        Shares.take(getIntent());
+        Shares.take(StartedWith.shared(over(), saved, getIntent()));
         FrameLayout root = rootLayout = new FrameLayout(this);
         // over another app (OverActivity): nothing of the app's own ground, the app draws what is over it alone; else
         // the ground of the theme the person chose (or explicit setDark if already set), the system's where none
@@ -320,8 +321,8 @@ public class MainActivity extends Activity {
         Host.fontScale = getResources().getConfiguration().fontScale;
         if (Host.script != null) Script.start(view);
         // started by an OAuth callback after process death (WebAuth), or a notification's tap / App Link (Notices)
-        WebAuth.took(getIntent());
-        Notices.from(getIntent());
+        WebAuth.took(began);
+        Notices.from(began);
         // the default network as it changes, told to the app (src/hostapi/system.mbt), while an activity of the app lives
         NetworkWatch.hold(this);
         // screen-reader state cached and synced to C atomic (avoids per-frame JNI/Binder queries)
