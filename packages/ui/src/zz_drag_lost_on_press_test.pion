@@ -74,7 +74,7 @@ test "drag_lost: right-click cancels active left drag on same node, button, top 
     // Start left drag on A and move once.
     view_pointer(0, 100.0, 30.0, 0)
     view_pointer(1, 120.0, 30.0, 0)
-    debug_assert(view_held.v is Some(Dragging(_)), "\{label}: expected active Dragging before right-click")
+    debug_assert(view_held.v is Some(Dragging(_, _)), "\{label}: expected active Dragging before right-click")
     debug_assert(drag_pressed.v, "\{label}: expected A pressed during drag")
     // Right-click down interrupts the left drag.
     view_pointer(0, rx, ry, 2)
@@ -360,7 +360,7 @@ test "drag_lost: re-entrant primary press inside Off preserves new drag across o
   reenter.v = true
   view_pointer(0, 100.0, 30.0, 0)
   view_pointer(0, 100.0, 30.0, 2)
-  debug_assert(view_held.v is Some(Dragging(_)), "direct: expected B Dragging kept after outer right-down")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "direct: expected B Dragging kept after outer right-down")
   debug_assert(!a_pressed.v && b_pressed.v, "direct: expected A released and B pressed")
   view_pointer(1, 130.0, 90.0, 0)
   view_pointer(2, 130.0, 90.0, 0)
@@ -383,9 +383,9 @@ test "drag_lost: re-entrant primary press inside Off preserves new drag across o
   reenter.v = true
   view_pointer(0, 100.0, 30.0, 0)
   view_pointer(0, 100.0, 30.0, 2)
-  debug_assert(view_held.v is Some(Dragging(_)), "after_right_up: expected B Dragging kept after outer right-down")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "after_right_up: expected B Dragging kept after outer right-down")
   view_pointer(2, 100.0, 30.0, 2)
-  debug_assert(view_held.v is Some(Dragging(_)), "after_right_up: outer right-up must not end primary drag on B")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "after_right_up: outer right-up must not end primary drag on B")
   debug_assert(b_pressed.v, "after_right_up: B must remain pressed after outer right-up")
   view_pointer(1, 140.0, 90.0, 0)
   view_pointer(2, 140.0, 90.0, 0)
@@ -530,7 +530,7 @@ test "drag_lost: right-click cancelling drag does not trigger on_menu on node or
     view_pointer(0, 100.0, 30.0, 0) |> ignore
     view_pointer(1, 120.0, 30.0, 0) |> ignore
     debug_assert(is_dragging.v, "\{label}: expected caller drag state active before right-click")
-    debug_assert(view_held.v is Some(Dragging(_)), "\{label}: expected active Dragging before right-click")
+    debug_assert(view_held.v is Some(Dragging(_, _)), "\{label}: expected active Dragging before right-click")
     debug_assert(drag_pressed.v, "\{label}: expected A pressed during drag")
     // Right-click down cancels the drag and must be consumed without firing on_menu.
     let consumed = view_pointer(0, rx, ry, 2)
@@ -713,7 +713,7 @@ test "drag_lost: host entry right-click cancel keeps menu away, preserves open o
   ancestor_menus.v = 0
   on_pointer(0, 150.0, 30.0, 0)
   on_pointer(1, 160.0, 30.0, 0)
-  debug_assert(view_held.v is Some(Dragging(_)), "host_no_ov: expected active Dragging")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "host_no_ov: expected active Dragging")
   on_pointer(0, 150.0, 30.0, 2)
   debug_assert(t.menu_kept(), "host_no_ov: expected menu_kept() == true when right-click cancels drag")
   debug_assert(drag_menus.v == 0 && ancestor_menus.v == 0, "host_no_ov: expected no on_menu")
@@ -728,9 +728,9 @@ test "drag_lost: host entry right-click cancel keeps menu away, preserves open o
   on_pointer(0, 150.0, 30.0, 0)
   on_pointer(0, 150.0, 30.0, 2)
   debug_assert(t.menu_kept(), "host_reenter: expected menu_kept() == true on re-entrant Off path")
-  debug_assert(view_held.v is Some(Dragging(_)), "host_reenter: expected B Dragging kept")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "host_reenter: expected B Dragging kept")
   on_pointer(2, 150.0, 30.0, 2)
-  debug_assert(view_held.v is Some(Dragging(_)), "host_reenter: right-up must not drop B Dragging")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "host_reenter: right-up must not drop B Dragging")
   on_pointer(2, 100.0, 90.0, 0)
   debug_assert(view_held.v is Option::None, "host_reenter: expected view_held cleared after B up")
 
@@ -744,7 +744,7 @@ test "drag_lost: host entry right-click cancel keeps menu away, preserves open o
   on_pointer(1, 160.0, 30.0, 0)
   open_overlay.set(true)
   t.frame(ms=16.0)
-  debug_assert(view_held.v is Some(Dragging(_)), "host_ov: expected active Dragging with overlay open")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "host_ov: expected active Dragging with overlay open")
   on_pointer(0, 150.0, 30.0, 2)
   t.frame(ms=16.0)
   debug_assert(t.menu_kept(), "host_ov: expected menu_kept() == true")
@@ -763,7 +763,7 @@ test "drag_lost: host entry right-click cancel keeps menu away, preserves open o
   on_pointer(0, 150.0, 30.0, 0)
   open_overlay.set(true)
   t.frame(ms=16.0)
-  debug_assert(view_held.v is Some(Dragging(_)), "host_ov_reenter: expected active Dragging with overlay open")
+  debug_assert(view_held.v is Some(Dragging(_, _)), "host_ov_reenter: expected active Dragging with overlay open")
   on_pointer(0, 150.0, 30.0, 2)
   t.frame(ms=16.0)
   debug_assert(t.menu_kept(), "host_ov_reenter: expected menu_kept() == true")

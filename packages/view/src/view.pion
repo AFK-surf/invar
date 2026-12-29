@@ -13078,6 +13078,12 @@ pub fn Tree::drag_active(self : Tree) -> Bool {
 }
 
 ///|
+/// The same (Tree::drag_active) by this finger: one of those the hold took and has still.
+pub fn Tree::drag_active_by(self : Tree, finger : Int) -> Bool {
+  self.downs.contains(finger) && self.drag_active()
+}
+
+///|
 /// The hold (a finger held on a node: Tree::held) called off where that node is `at` or in it, at the moment of what
 /// called it off (taking no input from then: leaving, said to take none; the window no longer in front): told so once
 /// (Off), at once, whatever frames come; what it set going for the hold (a hold's moment) let go with it.
