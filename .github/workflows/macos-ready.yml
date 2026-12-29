@@ -1,7 +1,7 @@
 name: macOS on Ready
 
-# Drafts defer all three macOS jobs together. Ready only needs the gate when all three skipped.
-# Adding ci:macos to a ready PR requires macos-arm64 and macos-smoke. Neither event retries a
+# Drafts defer all three macOS jobs together. Without ci:macos, Ready needs the gate only if all three skipped.
+# With ci:macos, either event requires macos-arm64 and macos-smoke. Neither event retries a
 # failed or cancelled job. The gate reads the current draft state, labels and files in both cases.
 # Re-run just macos-gate and its dependents on the existing CI run so Linux results stand.
 # If the relevant jobs have already started, leave immediately. Otherwise wait up to 150s for
@@ -98,19 +98,18 @@ jobs:
             fi
           }
 
-          # Once any macOS job starts, the gate has already seen this PR ready.
-          # A label event can still need the two required jobs after native starts.
+          # Native alone proves the gate saw Ready, but not that it saw ci:macos.
           macos_started() {
             local limit=$(( $(date +%s) + 10 )) list
             if [ "$limit" -gt "$poll_deadline" ]; then limit=$poll_deadline; fi
             list=$(macos_jobs "$limit" "$1" 2>/dev/null) || return 1
             stop_on_failure "$list"
-            jq -e --arg action "$ACTION" '
+            jq -e --argjson both "$require_both" '
               def started: (.status == "in_progress" and .conclusion == null)
                 or (.status == "completed" and .conclusion == "success");
               any(.[]; .name == "macos-gate" and .status == "completed" and .conclusion == "success")
-              and if $action == "ready_for_review" then any(.[]; .name != "macos-gate" and started)
-                  else all(.[] | select(.name == "macos-arm64" or .name == "macos-smoke"); started) end
+              and if $both then all(.[] | select(.name == "macos-arm64" or .name == "macos-smoke"); started)
+                  else any(.[]; .name != "macos-gate" and started) end
             ' <<< "$list" >/dev/null 2>&1
           }
 
@@ -118,32 +117,36 @@ jobs:
             local state pr_state rest pr_head has_label is_draft rc=0
             state=$(gh_bounded "$api_deadline" api "repos/$REPO/pulls/$pr_num" \
               --jq '"\(.state) \(.head.sha) \([.labels[].name] | index("ci:macos") != null) \(.draft)"') || rc=$?
-            if [ "$rc" -ne 0 ]; then
-              return "$rc"
+            if [ "$rc" -eq 124 ] || [ "$rc" -eq 125 ]; then
+              echo "::warning::timed out verifying PR #$pr_num before re-running CI run $id: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+            elif [ "$rc" -ne 0 ]; then
+              echo "::error::failed to verify PR #$pr_num before re-running CI run $id (rc=$rc)"; exit "$rc"
             fi
             if [ -z "$state" ]; then
               echo "::error::empty PR state response for #$pr_num" >&2
               return 2
             fi
             read -r pr_state pr_head has_label is_draft rest <<< "$state"
-            if [ -z "$pr_state" ] || [ -z "$pr_head" ] || [ -z "$has_label" ] || [ -n "$rest" ] \
+            if [ -z "$pr_state" ] || [ -z "$pr_head" ] || [ -n "$rest" ] \
+              || [[ "$has_label" != true && "$has_label" != false ]] \
               || [[ "$is_draft" != true && "$is_draft" != false ]]; then
               echo "::error::malformed PR state response for #$pr_num: $state" >&2
               return 2
             fi
             if [ "$pr_state" != open ]; then
-              echo "Pull request #$pr_num is $pr_state: not re-running macos-gate"; return 10
+              echo "Pull request #$pr_num is $pr_state: not re-running macos-gate"; exit 0
             fi
             if [ "$pr_head" != "$sha" ]; then
-              echo "Pull request #$pr_num moved from $sha to $pr_head: not re-running stale macos-gate"; return 10
+              echo "Pull request #$pr_num moved from $sha to $pr_head: not re-running stale macos-gate"; exit 0
             fi
             if [ "$is_draft" = true ]; then
-              echo "Pull request #$pr_num is back in draft: not re-running macos-gate"; return 10
+              echo "Pull request #$pr_num is back in draft: not re-running macos-gate"; exit 0
             fi
             if [ "$ACTION" = labeled ] && [ "$has_label" != true ]; then
-              echo "Pull request #$pr_num no longer carries ci:macos: not re-running macos-gate"; return 10
+              echo "Pull request #$pr_num no longer carries ci:macos: not re-running macos-gate"; exit 0
             fi
-            return 0
+            # A live label requires both jobs whether it arrived before or after Ready.
+            require_both=$has_label
           }
 
           run_rc=0
@@ -161,8 +164,15 @@ jobs:
             if [ "$HEAD_REPO" != "$REPO" ]; then
               echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id) once it finishes, or pushes again"; exit 0
             fi
+            check_pr_current
             while [ "$status" != completed ]; do
               if macos_started "$id"; then
+                # A label may have arrived while waiting. Recheck only on a possible
+                # early exit instead of reading the PR on every poll.
+                if [ "$require_both" = false ]; then
+                  check_pr_current
+                  if [ "$require_both" = true ]; then continue; fi
+                fi
                 echo "macOS jobs for $ACTION already started in CI run $id: nothing to re-run"; exit 0
               fi
               now=$(date +%s)
@@ -195,16 +205,8 @@ jobs:
             done
           fi
 
-          # Re-check the PR head, draft state and (for a label event) label before re-running.
-          pr_rc=0
-          check_pr_current || pr_rc=$?
-          if [ "$pr_rc" -eq 10 ]; then
-            exit 0
-          elif [ "$pr_rc" -eq 124 ] || [ "$pr_rc" -eq 125 ]; then
-            echo "::warning::timed out verifying PR #$pr_num before re-running CI run $id: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
-          elif [ "$pr_rc" -ne 0 ]; then
-            echo "::error::failed to verify PR #$pr_num before re-running CI run $id (rc=$pr_rc)"; exit "$pr_rc"
-          fi
+          # Also covers runs that had already completed when this event arrived.
+          check_pr_current
 
           run_rc=0
           run=$(latest_run "$api_deadline") || run_rc=$?
@@ -242,13 +244,13 @@ jobs:
           if jq -e 'any(.[]; .status != "completed")' <<< "$jobs" >/dev/null; then
             echo "A macOS job is already queued or running in CI run $id"; exit 0
           fi
-          # Native can legitimately skip on a ready PR. A partial skip alone never justifies a Ready retry.
-          if ! jq -e --arg action "$ACTION" '
+          # Without the label a partial skip is legitimate, including native alone.
+          if ! jq -e --argjson both "$require_both" '
             any(.[]; .name == "macos-gate" and .conclusion == "success")
-            and if $action == "ready_for_review" then
-              all(.[] | select(.name != "macos-gate"); .conclusion == "skipped")
-            else
+            and if $both then
               any(.[] | select(.name == "macos-arm64" or .name == "macos-smoke"); .conclusion == "skipped")
+            else
+              all(.[] | select(.name != "macos-gate"); .conclusion == "skipped")
             end
           ' <<< "$jobs" >/dev/null; then
             echo "No macOS job needs a re-run for $ACTION in CI run $id"; exit 0
