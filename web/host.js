@@ -2522,6 +2522,42 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   #endif
   #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 2 || ONE_KIND == 5 || ONE_KIND == 13
+  vec2 mb_unpack_pair(float pv) {
+    float p = floor(pv + 0.5);
+    float hi = floor(p / 2048.0);
+    return vec2(hi / 2047.0, (p - hi * 2048.0) / 2047.0);
+  }
+  float mb_prog_bezier(float r, vec4 cb) {
+    float x = 1.0 - clamp(r, 0.0, 1.0);
+    if (x <= 0.0) return 1.0;
+    if (x >= 1.0) return 0.0;
+    float ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;
+    float bx = 3.0 * cb.z - 6.0 * cb.x;
+    float cx = 3.0 * cb.x;
+    float lo = 0.0, hi = 1.0, t = x, step = 1.0;
+    for (int i = 0; i < 24; i++) {
+      float fx = ((ax * t + bx) * t + cx) * t - x;
+      if (fx == 0.0) break;
+      if (fx < 0.0) lo = t; else hi = t;
+      if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }
+      float dx = (3.0 * ax * t + 2.0 * bx) * t + cx;
+      if (dx > 1e-6 && abs(2.0 * fx) < step * dx) {
+        float dt = fx / dx;
+        float nt = t - dt;
+        if (nt > lo && nt < hi) {
+          if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }
+          step = abs(dt);
+          t = nt;
+          continue;
+        }
+      }
+      step = 0.5 * (hi - lo);
+      t = 0.5 * (lo + hi);
+    }
+    float u = 1.0 - t;
+    float y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;
+    return clamp(1.0 - y, 0.0, 1.0);
+  }
   float sd_popover_arrow(vec2 p, vec4 r, vec4 rad, float pad_w) {
     vec2 hs0 = r.zw * 0.5;
     float d_box = mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
@@ -4215,10 +4251,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         vec3 g3 = b4.rgb;
         float ga = b4.a;
         float f_clamped = clamp(fade_r, 0.0, 1.0);
-        float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
-        float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
-        float m_soft = 0.52 * s3 + 0.48 * s5;
-        float soft_w = pow(max(m_soft, 0.0), 0.92);
+        float soft_w;
+        if (v_pad.z < -1.5) {
+          vec2 p1 = mb_unpack_pair(v_pad.y);
+          vec2 p2 = mb_unpack_pair(v_pad.w);
+          soft_w = mb_prog_bezier(f_clamped, vec4(p1, p2));
+        } else {
+          float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+          float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+          float m_soft = 0.52 * s3 + 0.48 * s5;
+          soft_w = pow(max(m_soft, 0.0), 0.92);
+        }
         float ps = soft_w;
         float sat = mix(1.0, v_p.z, ps);
         g3 = max(mix(vec3(luma(g3)), g3, sat), vec3(0.0));
@@ -4256,10 +4299,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
       // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
       float f_clamped = clamp(fade_r, 0.0, 1.0);
-      float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
-      float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
-      float m_soft = 0.52 * s3 + 0.48 * s5;
-      float soft_w = pow(max(m_soft, 0.0), 0.92);
+      float soft_w;
+      if (prog_glass && v_pad.z < -1.5) {
+        vec2 p1 = mb_unpack_pair(v_pad.y);
+        vec2 p2 = mb_unpack_pair(v_pad.w);
+        soft_w = mb_prog_bezier(f_clamped, vec4(p1, p2));
+      } else {
+        float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+        float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+        float m_soft = 0.52 * s3 + 0.48 * s5;
+        soft_w = pow(max(m_soft, 0.0), 0.92);
+      }
       float ps = prog_glass ? soft_w : 1.0;
       float sat = prog_glass ? mix(1.0, v_p.z, ps) : v_p.z;
       g3 = max(mix(vec3(luma(g3)), g3, sat), 0.0);
@@ -4515,6 +4565,37 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // A progressive blur's look at deviation target_px (whole-size pixels) from its levels: u_src whole size, u_lv1..3
   // each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of u_src going over to lv1, above it between
   // the levels by the log of the deviation, at sp or more the top level itself
+  float mb_prog_bezier(float r, vec4 cb) {
+    float x = 1.0 - clamp(r, 0.0, 1.0);
+    if (x <= 0.0) return 1.0;
+    if (x >= 1.0) return 0.0;
+    float ax = 3.0 * cb.x - 3.0 * cb.z + 1.0;
+    float bx = 3.0 * cb.z - 6.0 * cb.x;
+    float cx = 3.0 * cb.x;
+    float lo = 0.0, hi = 1.0, t = x, step = 1.0;
+    for (int i = 0; i < 24; i++) {
+      float fx = ((ax * t + bx) * t + cx) * t - x;
+      if (fx == 0.0) break;
+      if (fx < 0.0) lo = t; else hi = t;
+      if (hi - lo <= 2e-6) { t = 0.5 * (lo + hi); break; }
+      float dx = (3.0 * ax * t + 2.0 * bx) * t + cx;
+      if (dx > 1e-6 && abs(2.0 * fx) < step * dx) {
+        float dt = fx / dx;
+        float nt = t - dt;
+        if (nt > lo && nt < hi) {
+          if (abs(dt) <= 2e-6 && dx > 0.02) { t = nt; break; }
+          step = abs(dt);
+          t = nt;
+          continue;
+        }
+      }
+      step = 0.5 * (hi - lo);
+      t = 0.5 * (lo + hi);
+    }
+    float u = 1.0 - t;
+    float y = 3.0 * u * u * t * cb.y + 3.0 * u * t * t * cb.w + t * t * t;
+    return clamp(1.0 - y, 0.0, 1.0);
+  }
   vec4 mb_prog_pyr(vec2 fc, vec4 m0, vec4 m1, vec4 m2, vec4 m3, float sp, float kf, float target_px) {
     int ki = int(kf + 0.5);
     if (target_px >= sp) {
@@ -4740,9 +4821,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives
       // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;
       // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out
-      float s3 = r * r * (3.0 - 2.0 * r);
-      float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
-      float m = 0.52 * s3 + 0.48 * s5;
+      float m;
+      if (u_c[3].w > 0.5) {
+        m = mb_prog_bezier(r, u_c[8]);
+      } else {
+        float s3 = r * r * (3.0 - 2.0 * r);
+        float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
+        m = 0.52 * s3 + 0.48 * s5;
+      }
       float core_px = sp * 0.1015625 * m;
       float w_halo = 0.60 * m;
       vec4 c_core = mb_prog_pyr(gl_FragCoord.xy, m0, m1, m2, m3, sp, kf, core_px);
@@ -8170,6 +8256,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const fade = isProgressive ? [f32[a + 52], f32[a + 53], f32[a + 54], f32[a + 55]] : null;
     const fadex = isProgressive ? [f32[a + 56], f32[a + 57], f32[a + 58], f32[a + 59]] : null;
+    let progEaseOn = false;
+    let progEase = null;
+    if (isProgressive && f32[a + 22] < -1.5) {
+      const p1 = Math.floor(f32[a + 21] + 0.5);
+      const h1 = Math.floor(p1 / 2048);
+      const p2 = Math.floor(f32[a + 23] + 0.5);
+      const h2 = Math.floor(p2 / 2048);
+      progEaseOn = true;
+      progEase = [h1 / 2047, (p1 - h1 * 2048) / 2047, h2 / 2047, (p2 - h2 * 2048) / 2047];
+    }
     let visX = 0, visY = 0, visW = w, visH = h;
     if (isProgressive) {
       let vx0 = Math.floor(x0 * sc) - px0 - 2;
@@ -8203,7 +8299,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
     return {
-      px0, pb0, w, h, top: Hh, k, contained, progressive: isProgressive, dualScale: isDual, dualW, dualWsp, n: mN, through, sg, sp, fade, fadex,
+      px0, pb0, w, h, top: Hh, k, contained, progressive: isProgressive, progEaseOn, progEase, dualScale: isDual, dualW, dualWsp, n: mN, through, sg, sp, fade, fadex,
       visX, visY, visW, visH,
       gb: [x0 - 2, y0 - 2, x1 + 2, y1 + 2],
       shape: mShape, rad: mRad, edge,
@@ -8512,6 +8608,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       prog[2] = 1 / sc; prog[3] = -1 / sc;
       for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
       prog[12] = m.sp; prog[13] = k;
+      prog[15] = m.progEaseOn ? 1 : 0;
+      if (m.progEaseOn) {
+        prog[32] = m.progEase[0]; prog[33] = m.progEase[1];
+        prog[34] = m.progEase[2]; prog[35] = m.progEase[3];
+      }
       for (let j = 0; j < 4; j++) {
         const dj = 1 << j, tw = py[j].w, th = py[j].h;
         prog[16 + j * 4 + 0] = 1 / (dj * tw);
@@ -8855,6 +8956,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < 36; i++) if (a.edge[i] !== b.edge[i]) return false;
     }
     if (a.progressive) {
+      if (!!a.progEaseOn !== !!b.progEaseOn) return false;
+      if (a.progEaseOn) {
+        for (let i = 0; i < 4; i++) if (a.progEase[i] !== b.progEase[i]) return false;
+      }
       for (let i = 0; i < 4; i++) if (a.fade[i] !== b.fade[i] || a.fadex[i] !== b.fadex[i]) return false;
     }
     return true;

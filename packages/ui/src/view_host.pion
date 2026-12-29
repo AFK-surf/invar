@@ -1398,6 +1398,24 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
 /// go, on either side.
 fn view_drawn_by(t : view::Tree) -> Unit {
   t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { focus_let_go(t, Option::None, fn() { g().blur() }) }, resolve_ring=resolve_ring)
+  t.set_glass_edge_solid_hook(fn() {
+    let f = glass_forced_said.v.untracked()
+    if f >= 0 {
+      f == 1
+    } else {
+      let host_solid = match glass_solid_said.said {
+        Some(s) => s.untracked()
+        Option::None => glass_solid_said.first
+      }
+      if host_solid {
+        true
+      } else if glass_material_said.v.untracked() == Solid || glass_frost_said.v.untracked() >= 0.995 {
+        !glass_edge_blurs_said.v.untracked()
+      } else {
+        false
+      }
+    }
+  })
 }
 
 ///|

@@ -547,21 +547,27 @@ fn Ctx::glass_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, r
   }, alpha)
   let b = (self.ninst - 1) * inst_size
   let a = self.inst
-  a[b + 21] = (if gl.refraction > 0.0 { gl.refraction } else { 0.0 }).to_float()
-  a[b + 22] = (if gl.liquid {
-    gl.chroma
-  } else if gl.progressive {
-    -1.0
+  if !gl.liquid && gl.progressive && gl.droplet_role == 1 {
+    a[b + 21] = gl.bezel.to_float()
+    a[b + 22] = -2.0f
+    a[b + 23] = gl.break_gap.to_float()
   } else {
-    0.0
-  }).to_float()
-  a[b + 23] = (if gl.liquid && gl.merge <= 0.0 && glass_shape_is_set(gl) {
-    glass_shape_pad_w(gl, w, h)
-  } else if !gl.liquid && glass_shape_is_set(gl) && a[b + 21] == 0.0f && a[b + 22] == 0.0f {
-    glass_shape_pad_w(gl, w, h)
-  } else {
-    gl.merge
-  }).to_float()
+    a[b + 21] = (if gl.refraction > 0.0 { gl.refraction } else { 0.0 }).to_float()
+    a[b + 22] = (if gl.liquid {
+      gl.chroma
+    } else if gl.progressive {
+      -1.0
+    } else {
+      0.0
+    }).to_float()
+    a[b + 23] = (if gl.liquid && gl.merge <= 0.0 && glass_shape_is_set(gl) {
+      glass_shape_pad_w(gl, w, h)
+    } else if !gl.liquid && glass_shape_is_set(gl) && a[b + 21] == 0.0f && a[b + 22] == 0.0f {
+      glass_shape_pad_w(gl, w, h)
+    } else {
+      gl.merge
+    }).to_float()
+  }
 }
 
 fn glass_shape_pad_w(gl : paint::Glass, w : Double, h : Double) -> Double {

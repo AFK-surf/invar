@@ -82,6 +82,8 @@ struct WinD3DGrab {
   int px0, py0, w, h;
   int k, sk, lw_sk, lh_sk, use_l4;  // the levels halved down to, the one the blur is read at and its size, lv[4]'s
   int contained, progressive, dual, dual_fused_v, prog;
+  int prog_ease_on;
+  float prog_ease[4];
   int vis_x, vis_y, vis_w, vis_h;
   float sp, sg_f, dual_w, dual_wsp;
   float pbox[4], prr[4];  // progressive blur's shape (slots 52..59)
@@ -1392,6 +1394,17 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
   m->vis_x = vis_x; m->vis_y = vis_y; m->vis_w = vis_w; m->vis_h = vis_h;
   m->sp = sp; m->sg_f = sg_f; m->dual_w = dual_w; m->dual_wsp = dual_wsp;
   if (is_progressive) {
+    if (a[22] < -1.5f) {
+      float p1 = floorf(a[21] + 0.5f);
+      float h1 = floorf(p1 / 2048.0f);
+      float p2 = floorf(a[23] + 0.5f);
+      float h2 = floorf(p2 / 2048.0f);
+      m->prog_ease_on = 1;
+      m->prog_ease[0] = h1 / 2047.0f;
+      m->prog_ease[1] = (p1 - h1 * 2048.0f) / 2047.0f;
+      m->prog_ease[2] = h2 / 2047.0f;
+      m->prog_ease[3] = (p2 - h2 * 2048.0f) / 2047.0f;
+    }
     for (int i = 0; i < 4; i++) { m->pbox[i] = a[52 + i]; m->prr[i] = a[56 + i]; }
   }
   return 1;
@@ -1623,7 +1636,8 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
     p->post_edge.map[0] = (float)px0 / sc; p->post_edge.map[1] = (float)py0 / sc;
     p->post_edge.map[2] = 1.0f / sc; p->post_edge.map[3] = 1.0f / sc;
     for (int i = 0; i < 4; i++) { p->post_edge.box[i] = m->pbox[i]; p->post_edge.rr[i] = m->prr[i]; }
-    p->post_edge.clip[0] = sp; p->post_edge.clip[1] = (float)k;
+    p->post_edge.clip[0] = sp; p->post_edge.clip[1] = (float)k; p->post_edge.clip[2] = (float)m->prog_ease_on;
+    for (int i = 0; i < 4; i++) p->post_edge.ors[i] = m->prog_ease[i];
     float *ms[4] = {p->post_edge.rc, p->post_edge.rs, p->post_edge.outer, p->post_edge.orc};
     for (int j = 0; j < 4; j++) {
       WinD3DLevel *lj = (j == 0) ? lv0 : &py[j];

@@ -5211,3 +5211,304 @@ test "film refuses a count its instances do not hold" {
     debug_assert(read_file_bytes(path) is Option::None, "nothing written")
   }
 }
+
+test "film_picture_progressive_blur_easing_compare" {
+  let easings : Array[(String, paint::ProgressiveEasing)] = [
+    ("Soft", paint::ProgressiveEasing::Soft),
+    ("EaseOut", paint::ProgressiveEasing::EaseOut),
+    ("EaseInOut", paint::ProgressiveEasing::EaseInOut),
+    ("EaseIn", paint::ProgressiveEasing::EaseIn),
+    ("Linear", paint::ProgressiveEasing::Linear),
+    ("CB(.1,.9,.2,1)", paint::ProgressiveEasing::CubicBezier(0.1, 0.9, 0.2, 1.0)),
+  ]
+  let col_w = 16.0
+  let total_w = col_w * 6.0
+  let total_h = 64.0
+  let band_h = 48.0
+  let bg = ui::rgba(246, 247, 250, 255)
+  let ink = ui::rgba(20, 24, 34, 255)
+  let veil_tint = 0xF6F7FAD8L
+  let veil_solid = 0xF6F7FAFFL
+  let stripe_colors = [
+    ui::rgba(235, 77, 61, 255),
+    ui::rgba(245, 166, 35, 255),
+    ui::rgba(52, 199, 89, 255),
+    ui::rgba(0, 122, 255, 255),
+    ui::rgba(175, 82, 222, 255),
+  ]
+  let scene = fn(root : view::View) -> Unit {
+    root.width(total_w).height(total_h).ground(bg).box(fn(stage : view::View) -> Unit {
+      stage.width(total_w).height(total_h)
+      for idx in 0..<6 {
+        let (_, ease) = easings[idx]
+        let cx = idx.to_double() * col_w
+        stage.box(fn(col : view::View) -> Unit {
+          col.over_at((Some(cx), Some(0.0), None, None)).width(col_w).height(total_h)
+          for s in 0..<8 {
+            let sc = stripe_colors[s % 5]
+            let sy = s.to_double() * 8.0
+            col.box(fn(bar : view::View) -> Unit {
+              bar
+              .over_at((Some(1.0), Some(sy + 1.0), None, None))
+              .width(col_w - 2.0)
+              .height(4.0)
+              .radius(1.0)
+              .ground(sc)
+            })
+          }
+          col.box(fn(band : view::View) -> Unit {
+            band
+            .over_at((Some(0.0), Some(0.0), None, None))
+            .width(col_w)
+            .height(band_h)
+            .fades((0.0, 0.0, 0.0, band_h))
+            band.box(fn(fill : view::View) -> Unit {
+              fill
+              .width_share(1.0)
+              .height_share(1.0)
+              .glass(
+                paint::Glass::frosted(
+                  blur=12.0,
+                  tint=veil_tint,
+                  solid=veil_solid,
+                  saturation=1.4,
+                  progressive=true,
+                ).with_progressive_easing(ease),
+              )
+            })
+          })
+          col.box(fn(hdr : view::View) -> Unit {
+            hdr.over_at((Some(1.0), Some(2.0), None, None))
+            hdr.words("A", look=view::words_plain).ink(ink)
+          })
+        })
+      }
+    })
+  }
+  let p_light = film_test_tmp("invar_prog_easing_light_1x.png")
+  debug_assert(picture(scene, path=p_light, w=total_w, h=total_h, scale=1.0, dark=false, perf_sidecar=false), "1x light easing compare")
+  let pw = total_w.to_int()
+  let col_px = col_w.to_int()
+  let px_l = decode_png_rgba(p_light, pw, total_h.to_int())
+  let mut soft_l = 0
+  let mut eout_l = 0
+  for dy in -2..=2 {
+    let y = 24 + dy
+    let is_idx = (y * pw + col_px / 2) * 4
+    let ie_idx = (y * pw + col_px + col_px / 2) * 4
+    soft_l = soft_l + px_l[is_idx].to_int() + px_l[is_idx + 1].to_int() + px_l[is_idx + 2].to_int()
+    eout_l = eout_l + px_l[ie_idx].to_int() + px_l[ie_idx + 1].to_int() + px_l[ie_idx + 2].to_int()
+  }
+  debug_assert(soft_l != eout_l, "1x light render: Soft and EaseOut columns must differ at midpoint")
+}
+
+test "film_picture_progressive_blur_extreme_ramp_monotonic_and_pure_blur" {
+  // 1) Extreme flat-derivative ramp: CubicBezier(1/2047, 1, 1/2047, 1) over 8x600pt @3x (24x1800px).
+  //    Row 2 -> 3 must drop monotonically (~181 -> ~173) with zero row inversions.
+  let q = 1.0 / 2047.0
+  let ramp_scene = fn(root : view::View) -> Unit {
+    root.width(8.0).height(600.0).ground(ui::rgba(0, 0, 0, 255)).box(fn(band : view::View) -> Unit {
+      band.width(8.0).height(600.0).fades((0.0, 0.0, 0.0, 600.0))
+      band.box(fn(fill : view::View) -> Unit {
+        fill
+        .width_share(1.0)
+        .height_share(1.0)
+        .glass(
+          paint::Glass::frosted(blur=16.0, tint=0xFFFFFFFFL, solid=0xFFFFFFFFL, saturation=1.0, progressive=true)
+          .with_progressive_easing(paint::ProgressiveEasing::CubicBezier(q, 1.0, q, 1.0)),
+        )
+      })
+    })
+  }
+  let p_ramp = film_test_tmp("invar_prog_easing_ramp_3x.png")
+  debug_assert(picture(ramp_scene, path=p_ramp, w=8.0, h=600.0, scale=3.0, dark=false, perf_sidecar=false), "3x extreme ramp")
+  let rp = decode_png_rgba(p_ramp, 24, 1800)
+  let r2 = rp[(2 * 24 + 12) * 4].to_int()
+  let r3 = rp[(3 * 24 + 12) * 4].to_int()
+  debug_assert((r2 - 181).abs() <= 2 && (r3 - 173).abs() <= 2 && r2 > r3, "row 2->3 must drop ~181->173, got \{r2}->\{r3}")
+  let mut prev = 256
+  for y in 0..<1800 {
+    let v = rp[(y * 24 + 12) * 4].to_int()
+    debug_assert(v <= prev + 1, "extreme ramp inverted at y=\{y}: \{prev} -> \{v}")
+    if v < prev {
+      prev = v
+    }
+  }
+
+  // 2) Transparent pure-blur (tint alpha=0, sat=1.0) over high-contrast stripes: Soft vs EaseOut must differ.
+  let pure_scene = fn(ease : paint::ProgressiveEasing) {
+    fn(root : view::View) -> Unit {
+      root.width(48.0).height(48.0).ground(ui::rgba(255, 255, 255, 255)).box(fn(stage : view::View) -> Unit {
+        stage.width(48.0).height(48.0)
+        for s in 0..<6 {
+          let sy = s.to_double() * 8.0
+          stage.box(fn(bar : view::View) -> Unit {
+            bar
+            .over_at((Some(0.0), Some(sy), None, None))
+            .width(48.0)
+            .height(4.0)
+            .ground(if s % 2 == 0 { ui::rgba(20, 20, 220, 255) } else { ui::rgba(240, 60, 20, 255) })
+          })
+        }
+        stage.box(fn(band : view::View) -> Unit {
+          band.over_at((Some(0.0), Some(0.0), None, None)).width(48.0).height(48.0).fades((0.0, 0.0, 0.0, 48.0))
+          band.box(fn(fill : view::View) -> Unit {
+            fill
+            .width_share(1.0)
+            .height_share(1.0)
+            .glass(
+              paint::Glass::frosted(blur=20.0, tint=0x00000000L, solid=0x00000000L, saturation=1.0, progressive=true)
+              .with_progressive_easing(ease),
+            )
+          })
+        })
+      })
+    }
+  }
+  let p_ps = film_test_tmp("invar_prog_pure_soft.png")
+  let p_pe = film_test_tmp("invar_prog_pure_eout.png")
+  debug_assert(picture(pure_scene(paint::ProgressiveEasing::Soft), path=p_ps, w=48.0, h=48.0, scale=1.0, dark=false, perf_sidecar=false), "pure blur Soft")
+  debug_assert(picture(pure_scene(paint::ProgressiveEasing::EaseOut), path=p_pe, w=48.0, h=48.0, scale=1.0, dark=false, perf_sidecar=false), "pure blur EaseOut")
+  let ps = decode_png_rgba(p_ps, 48, 48)
+  let pe = decode_png_rgba(p_pe, 48, 48)
+  let mut diff_px = 0
+  for i in 0..<(48 * 48) {
+    let o = i * 4
+    let dr = (ps[o].to_int() - pe[o].to_int()).abs()
+    let dg = (ps[o + 1].to_int() - pe[o + 1].to_int()).abs()
+    let db = (ps[o + 2].to_int() - pe[o + 2].to_int()).abs()
+    if dr > 2 || dg > 2 || db > 2 {
+      diff_px = diff_px + 1
+    }
+  }
+  debug_assert(diff_px > 50, "pure blur Soft vs EaseOut must differ significantly (got \{diff_px} px)")
+}
+
+test "film_picture_progressive_blur_tail_smoothstep_parity" {
+  // 8x600pt @3x (24x1800px): verify smoothstep(0, 0.04, r) tail parity between no rim (lifts/half-res)
+  // and rim_edge=0.000001 (full-res), and confirm reach.pion matches rows 1783/1790/1798 vs midpoint 900.
+  let tail_cases : Array[(String, paint::ProgressiveEasing)] = [
+    ("cb1010", paint::ProgressiveEasing::CubicBezier(1.0, 0.0, 1.0, 0.0)),
+    ("cb0110", paint::ProgressiveEasing::CubicBezier(0.0, 1.0, 1.0, 0.0)),
+  ]
+  for tc in tail_cases {
+    let (tag, ease) = tc
+    let make_tail_scene = fn(rim : Double) {
+      fn(root : view::View) -> Unit {
+        root.width(8.0).height(600.0).ground(ui::rgba(0, 0, 0, 255)).box(fn(band : view::View) -> Unit {
+          band.width(8.0).height(600.0).fades((0.0, 0.0, 0.0, 600.0))
+          band.box(fn(fill : view::View) -> Unit {
+            fill
+            .width_share(1.0)
+            .height_share(1.0)
+            .glass(
+              paint::Glass::frosted(
+                blur=16.0,
+                tint=0xFFFFFFFFL,
+                solid=0xFFFFFFFFL,
+                saturation=1.0,
+                rim_edge=rim,
+                progressive=true,
+              ).with_progressive_easing(ease),
+            )
+          })
+        })
+      }
+    }
+    let p_norim = film_test_tmp("invar_prog_tail_\{tag}_norim.png")
+    let p_rim = film_test_tmp("invar_prog_tail_\{tag}_rim.png")
+    debug_assert(picture(make_tail_scene(0.0), path=p_norim, w=8.0, h=600.0, scale=3.0, dark=false, perf_sidecar=false), "tail norim \{tag}")
+    debug_assert(picture(make_tail_scene(0.000001), path=p_rim, w=8.0, h=600.0, scale=3.0, dark=false, perf_sidecar=false), "tail rim \{tag}")
+    let a = decode_png_rgba(p_norim, 24, 1800)
+    let b = decode_png_rgba(p_rim, 24, 1800)
+    let rows = [(1783, 17), (1790, 5), (1798, 0)]
+    for rp in rows {
+      let (ry, expect) = rp
+      let va = a[(ry * 24 + 12) * 4].to_int()
+      let vb = b[(ry * 24 + 12) * 4].to_int()
+      debug_assert((va - vb).abs() <= 1, "tail \{tag} row \{ry}: norim=\{va} vs rim=\{vb}")
+      if tag == "cb1010" {
+        debug_assert((va - expect).abs() <= 4, "tail \{tag} row \{ry}: got \{va}, expected ~\{expect}")
+      }
+    }
+
+    // Confirm ui::Tester hit-testing & covered_under match rows 1783/1790/1798 (pass through) vs row 900 (blocked).
+    let hits = signals::ref_new(0)
+    let bid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let gid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let tx = 12.5 / 3.0
+    let tree = view::Tree::new(fn(root : view::View) {
+      root.width(8.0).height(600.0)
+      root.box(fn(btn : view::View) {
+        btn.over(true).offset((0.0, 0.0)).width(8.0).height(600.0).on_press(fn() { () })
+        btn.words("target")
+        bid.v = Some(btn.id())
+      })
+      root.box(fn(band : view::View) {
+        band.over(true).offset((0.0, 0.0)).width(8.0).height(600.0).fades((0.0, 0.0, 0.0, 600.0))
+        band.box(fn(fill : view::View) {
+          fill
+          .width(8.0)
+          .height(600.0)
+          .points(false)
+          .glass(
+            paint::Glass::frosted(blur=16.0, tint=0xFFFFFFFFL, solid=0xFFFFFFFFL, saturation=1.0, progressive=true)
+            .with_progressive_easing(ease),
+          )
+          fill.reacts(fn() { fill.pointed() }, fn(_) { () })
+          gid.v = Some(fill.id())
+        })
+      })
+    })
+    tree.frame(8.0, 600.0, now=0.0)
+    let id = match bid.v {
+      Some(id) => id
+      Option::None => { debug_assert(false, "missing btn id"); tree.dispose(); return }
+    }
+    let cover_id = match gid.v {
+      Some(id) => id
+      Option::None => { debug_assert(false, "missing glass id"); tree.dispose(); return }
+    }
+    let mid_y = 900.0 / 3.0
+    debug_assert(tree.target_at(tx, mid_y) == view::Target::Nothing, "tail \{tag} mid row 900 must block target_at")
+    debug_assert(tree.covered_under(id, cover_id, (tx, mid_y, tx + 1.0, mid_y + 1.0)), "tail \{tag} mid row 900 must be covered")
+    for ry in [1783, 1790, 1798] {
+      let y = (ry.to_double() + 0.5) / 3.0
+      debug_assert(tree.target_at(tx, y) == view::Target::Pressed(id), "tail \{tag} row \{ry}: target_at must press btn")
+      debug_assert(!tree.covered_under(id, cover_id, (tx, y, tx + 1.0, y + 1.0)), "tail \{tag} row \{ry}: covered_under must be false")
+    }
+    tree.dispose()
+
+    let t = ui::Tester::tree(w=8.0, h=600.0, fn(root : view::View) {
+      root.width(8.0).height(600.0)
+      root.box(fn(btn : view::View) {
+        btn.over(true).offset((0.0, 0.0)).width(8.0).height(600.0).on_press(fn() { hits.v = hits.v + 1 })
+        btn.words("target")
+      })
+      root.box(fn(band : view::View) {
+        band.over(true).offset((0.0, 0.0)).width(8.0).height(600.0).fades((0.0, 0.0, 0.0, 600.0))
+        band.box(fn(fill : view::View) {
+          fill
+          .width(8.0)
+          .height(600.0)
+          .points(false)
+          .glass(
+            paint::Glass::frosted(blur=16.0, tint=0xFFFFFFFFL, solid=0xFFFFFFFFL, saturation=1.0, progressive=true)
+            .with_progressive_easing(ease),
+          )
+          fill.reacts(fn() { fill.pointed() }, fn(_) { () })
+        })
+      })
+    })
+    t.draw()
+    t.tap(tx, mid_y)
+    debug_assert(hits.v == 0, "tail \{tag} mid row 900 must block tap")
+    for ry in [1783, 1790, 1798] {
+      let y = (ry.to_double() + 0.5) / 3.0
+      let before = hits.v
+      t.tap(tx, y)
+      debug_assert(hits.v == before + 1, "tail \{tag} row \{ry}: tap must pass through")
+    }
+    t.dispose()
+  }
+}

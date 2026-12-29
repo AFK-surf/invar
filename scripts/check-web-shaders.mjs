@@ -3294,7 +3294,7 @@ function buildHtmlPage(programs) {
     }
     // The checks are spread over four pages (or drawn in one): each kind counted, so none is left out unseen. A check added
     // or taken out changes its number here.
-    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 28;
+    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 29;
     if (!glTracker.isLost()) {
       const mainSelfOk = passed === total &&
         (!other || other.pixels.length === pending.length) &&
@@ -4571,6 +4571,131 @@ function buildHtmlPage(programs) {
           }
           if (ok) hostPassed++;
           hostChecks.push({ name: 'host:atlas_shrink_pages', ok, ...detail });
+        }
+
+        // host:progressive_blur_easing — pure-blur striped hot-vs-cold cache isolation + white-veil midpoint weights.
+        {
+          const prevMbRender = globalThis.__mbrender;
+          globalThis.__mbrender = true;
+          try {
+            const state = H.glassState();
+            const Wp = 64, Hp = 64, Sp = 2;
+            const pw = Wp * Sp, ph = Hp * Sp;
+            H.renderInit(Wp, Hp, Sp);
+            const readPx = () => {
+              const out = new Uint8Array(pw * ph * 4);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, pw, ph, hgl.RGBA, hgl.UNSIGNED_BYTE, out);
+              return out;
+            };
+            const packPair = (a, b) => Math.round(Math.max(0, Math.min(1, a)) * 2047) * 2048 + Math.round(Math.max(0, Math.min(1, b)) * 2047);
+            const pushProg = (buf, idx, blur, sat, r, g, b, a, tid, cb) => {
+              const o = idx * INST;
+              buf[o + 0] = 0; buf[o + 1] = 0; buf[o + 2] = Wp; buf[o + 3] = Hp;
+              buf[o + 4] = 0; buf[o + 5] = 5; buf[o + 6] = sat; buf[o + 7] = blur;
+              buf[o + 8] = r; buf[o + 9] = g; buf[o + 10] = b; buf[o + 11] = a;
+              buf[o + 15] = 1;
+              buf[o + 16] = 0; buf[o + 17] = 0; buf[o + 18] = Wp; buf[o + 19] = Hp;
+              buf[o + 20] = tid;
+              buf[o + 21] = cb ? packPair(cb[0], cb[1]) : 0;
+              buf[o + 22] = cb ? -2.0 : -1.0;
+              buf[o + 23] = cb ? packPair(cb[2], cb[3]) : 0;
+              buf[o + 54] = Hp; buf[o + 55] = Hp;
+            };
+            const stripes = new Float64Array(10 * INST);
+            setRect(stripes, 0, 0, 0, Wp, Hp, 1, 1, 1, 1);
+            for (let s = 0; s < 8; s++) {
+              const odd = s % 2 === 1;
+              setRect(stripes, 1 + s, 0, s * 8, Wp, 4, odd ? 0.95 : 0.05, odd ? 0.2 : 0.1, odd ? 0.1 : 0.95, 1);
+            }
+            // 1) Cold Soft
+            pushProg(stripes, 9, 16, 1.0, 0, 0, 0, 0, -820, null);
+            state.slotsInvalidate();
+            H.renderDirty(0, 0, -1, -1);
+            H.present(stripes, 10, 0, 0, 0);
+            const pxSoft = readPx();
+            // 2) Hot EaseOut (NO slotsInvalidate -> verifies grabSame compares easing params)
+            pushProg(stripes, 9, 16, 1.0, 0, 0, 0, 0, -820, [0, 0, 0.58, 1.0]);
+            H.renderDirty(0, 0, -1, -1);
+            H.present(stripes, 10, 0, 0, 0);
+            const pxHot = readPx();
+            // 3) Cold EaseOut
+            state.slotsInvalidate();
+            H.renderDirty(0, 0, -1, -1);
+            H.present(stripes, 10, 0, 0, 0);
+            const pxCold = readPx();
+            let maxHotDiff = 0, softVsEoutPx = 0;
+            for (let i = 0; i < pw * ph * 4; i += 4) {
+              for (let c = 0; c < 3; c++) {
+                const d = Math.abs(pxHot[i + c] - pxCold[i + c]);
+                if (d > maxHotDiff) maxHotDiff = d;
+              }
+              if (Math.abs(pxSoft[i] - pxCold[i]) > 2 || Math.abs(pxSoft[i + 1] - pxCold[i + 1]) > 2 || Math.abs(pxSoft[i + 2] - pxCold[i + 2]) > 2) {
+                softVsEoutPx++;
+              }
+            }
+            // 4) Single-coord hot cache mutation kill (pre-warm Linear, flip one coord at a time)
+            const linCb = [0, 0, 1, 1];
+            pushProg(stripes, 9, 16, 1.0, 0, 0, 0, 0, -820, linCb);
+            state.slotsInvalidate();
+            H.renderDirty(0, 0, -1, -1);
+            H.present(stripes, 10, 0, 0, 0);
+            const pxLin = readPx();
+            let singleCoordOk = true;
+            const singleCbs = [
+              [1, 0, 1, 1],
+              [0, 1, 1, 1],
+              [0, 0, 0, 1],
+              [0, 0, 1, 0],
+            ];
+            for (const cb of singleCbs) {
+              pushProg(stripes, 9, 16, 1.0, 0, 0, 0, 0, -820, linCb);
+              state.slotsInvalidate();
+              H.renderDirty(0, 0, -1, -1);
+              H.present(stripes, 10, 0, 0, 0);
+              pushProg(stripes, 9, 16, 1.0, 0, 0, 0, 0, -820, cb);
+              H.renderDirty(0, 0, -1, -1);
+              H.present(stripes, 10, 0, 0, 0);
+              const hPx = readPx();
+              state.slotsInvalidate();
+              H.renderDirty(0, 0, -1, -1);
+              H.present(stripes, 10, 0, 0, 0);
+              const cPx = readPx();
+              let md = 0, linDiffPx = 0;
+              for (let i = 0; i < pw * ph * 4; i += 4) {
+                for (let c = 0; c < 3; c++) {
+                  const d = Math.abs(hPx[i + c] - cPx[i + c]);
+                  if (d > md) md = d;
+                }
+                if (Math.abs(pxLin[i] - cPx[i]) > 2 || Math.abs(pxLin[i + 1] - cPx[i + 1]) > 2 || Math.abs(pxLin[i + 2] - cPx[i + 2]) > 2) {
+                  linDiffPx++;
+                }
+              }
+              if (md > 1 || linDiffPx <= 200) singleCoordOk = false;
+            }
+            // 5) White-veil midpoint weight check over black background
+            const veil = new Float64Array(2 * INST);
+            setRect(veil, 0, 0, 0, Wp, Hp, 0, 0, 0, 1);
+            const midIdx = 4 * ((ph / 2) * pw + (pw / 2));
+            pushProg(veil, 1, 16, 1.0, 1, 1, 1, 1, -821, null);
+            state.slotsInvalidate();
+            H.renderDirty(0, 0, -1, -1);
+            H.present(veil, 2, 0, 0, 0);
+            const rSoft = readPx()[midIdx];
+            pushProg(veil, 1, 16, 1.0, 1, 1, 1, 1, -821, [0, 0, 0.58, 1.0]);
+            state.slotsInvalidate();
+            H.renderDirty(0, 0, -1, -1);
+            H.present(veil, 2, 0, 0, 0);
+            const rEout = readPx()[midIdx];
+            const glErrors = drainHostErr();
+            const ok = maxHotDiff <= 1 && softVsEoutPx > 200 && singleCoordOk && rEout + 30 < rSoft &&
+              Math.abs(rSoft - 134) <= 8 && Math.abs(rEout - 80) <= 8 && glErrors.length === 0;
+            if (ok) hostPassed++;
+            hostChecks.push({ name: 'host:progressive_blur_easing', ok, maxHotDiff, softVsEoutPx, singleCoordOk, rSoft, rEout, glErrors });
+          } finally {
+            if (prevMbRender === undefined) delete globalThis.__mbrender;
+            else globalThis.__mbrender = prevMbRender;
+          }
         }
       }
     } catch (err) {

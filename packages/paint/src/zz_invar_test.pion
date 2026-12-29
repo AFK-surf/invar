@@ -96,6 +96,137 @@ test "paint: Glass::at_strength interpolates optics, preserves bezel, and clamps
   debug_assert(legacy_near(Glass::liquid(strength=0.6).sharing().strength, 0.6), "sharing preserves strength")
 }
 
+test "paint: ProgressiveEasing packing, round-trip, guards, and weight_at" {
+  let pack_one = fn(e : ProgressiveEasing) {
+    Glass::frosted(blur=16.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true).with_progressive_easing(e)
+  }
+  let g_def = Glass::frosted(blur=16.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=true)
+  debug_assert(g_def.droplet_role == 0 && g_def.bezel == 0.0 && g_def.break_gap == 0.0, "default is Soft")
+  debug_assert(g_def.progressive_easing() == ProgressiveEasing::Soft, "default unpacks Soft")
+
+  // Round-trip of standard presets
+  let presets = [
+    ProgressiveEasing::Soft,
+    ProgressiveEasing::Linear,
+    ProgressiveEasing::EaseIn,
+    ProgressiveEasing::EaseOut,
+    ProgressiveEasing::EaseInOut,
+  ]
+  for e in presets {
+    let g = pack_one(e)
+    debug_assert(g.progressive_easing() == e, "preset round-trip")
+  }
+
+  // Round-trip back to Soft restores exact equality
+  let g_cycled = g_def.with_progressive_easing(ProgressiveEasing::EaseInOut).with_progressive_easing(ProgressiveEasing::Soft)
+  debug_assert(g_cycled == g_def, "with_progressive_easing(Soft) restores exact struct equality")
+
+  // Exact code preset match: adjacent quantized value must NOT collapse into Linear
+  let near_lin = pack_one(ProgressiveEasing::CubicBezier(0.0009, 0.0, 1.0, 1.0))
+  debug_assert(near_lin.bezel == 4096.0, "0.0009 quantizes to 2/2047 -> bezel=4096")
+  debug_assert(near_lin.progressive_easing() != ProgressiveEasing::Linear, "must not collapse into Linear")
+  debug_assert(near_lin.with_progressive_easing(near_lin.progressive_easing()) == near_lin, "exact round-trip preserves bezel=4096")
+
+  // Custom CubicBezier round-trip within 1/2047 precision
+  let custom = ProgressiveEasing::CubicBezier(0.25, 0.1, 0.25, 1.0)
+  let gc = pack_one(custom)
+  debug_assert(gc.droplet_role == 1, "custom packs droplet_role=1")
+  match gc.progressive_easing() {
+    ProgressiveEasing::CubicBezier(x1, y1, x2, y2) => {
+      debug_assert((x1 - 0.25).abs() < 0.001 && (y1 - 0.1).abs() < 0.001 && (x2 - 0.25).abs() < 0.001 && (y2 - 1.0).abs() < 0.001, "custom round-trip < 0.001")
+    }
+    _ => debug_assert(false, "expected CubicBezier")
+  }
+
+  // Guard: liquid and non-progressive are no-ops
+  let liq = Glass::liquid(blur=4.0, bezel=18.0, break_gap=6.0, droplet_role=2)
+  debug_assert(liq.with_progressive_easing(ProgressiveEasing::EaseOut) == liq, "liquid no-op")
+  debug_assert(liq.progressive_easing() == ProgressiveEasing::Soft, "liquid reports Soft")
+  let flat = Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xEEEEEEFFL, progressive=false)
+  debug_assert(flat.with_progressive_easing(ProgressiveEasing::EaseOut) == flat, "non-progressive no-op")
+  debug_assert(flat.progressive_easing() == ProgressiveEasing::Soft, "non-progressive reports Soft")
+
+  // NaN / Inf / out-of-range clamping
+  let nan_v = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  match ProgressiveEasing::CubicBezier(nan_v, pos_inf, neg_inf, 2.5).control_points() {
+    Some((x1, y1, x2, y2)) => {
+      debug_assert(x1 == 0.0 && y1 == 1.0 && x2 == 0.0 && y2 == 1.0, "NaN/Inf/clamp control points")
+    }
+    None => debug_assert(false, "expected Some")
+  }
+
+  // Boundary values, EaseOut midpoint (~0.315), and monotonicity
+  debug_assert(legacy_near(ProgressiveEasing::EaseOut.weight_at(0.0), 0.0), "EaseOut(0) == 0")
+  debug_assert(legacy_near(ProgressiveEasing::EaseOut.weight_at(1.0), 1.0), "EaseOut(1) == 1")
+  let eo_mid = ProgressiveEasing::EaseOut.weight_at(0.5)
+  debug_assert((eo_mid - 0.315).abs() < 0.005, "EaseOut(0.5) near 0.315")
+  let soft_mid = ProgressiveEasing::Soft.weight_at(0.5)
+  debug_assert((soft_mid - 0.5).abs() < 0.01, "Soft(0.5) near 0.5")
+  debug_assert(eo_mid < soft_mid, "EaseOut midpoint lighter than Soft")
+  for e in [ProgressiveEasing::Soft, ProgressiveEasing::Linear, ProgressiveEasing::EaseIn, ProgressiveEasing::EaseOut, ProgressiveEasing::EaseInOut] {
+    let mut prev = -0.01
+    for i in 0..=10 {
+      let w = e.weight_at(i.to_double() * 0.1)
+      debug_assert(w >= prev - 1.0e-6 && w >= 0.0 && w <= 1.0, "monotonic in [0,1]")
+      prev = w
+    }
+  }
+
+  // Extreme flat-derivative curves against 60-step pure bisection reference + counterexample monotonicity
+  let ref_bez = fn(r : Double, x1 : Double, y1 : Double, x2 : Double, y2 : Double) {
+    let x = 1.0 - dclamp(r, 0.0, 1.0)
+    if x <= 0.0 {
+      return 1.0
+    }
+    if x >= 1.0 {
+      return 0.0
+    }
+    let ax = 3.0 * x1 - 3.0 * x2 + 1.0
+    let bx = 3.0 * x2 - 6.0 * x1
+    let cx = 3.0 * x1
+    let mut lo = 0.0
+    let mut hi = 1.0
+    for _ in 0..<60 {
+      let mid = 0.5 * (lo + hi)
+      let fm = ((ax * mid + bx) * mid + cx) * mid - x
+      if fm < 0.0 {
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+    let t = 0.5 * (lo + hi)
+    let u = 1.0 - t
+    dclamp(1.0 - (3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t), 0.0, 1.0)
+  }
+  let q = 1.0 / 2047.0
+  let extremes = [
+    (q, 1.0, q, 1.0),
+    (0.0, 1.0, 0.0, 1.0),
+    (1.0, 0.0, 0.0, 1.0),
+    (0.0, 1.0, 1.0, 0.0),
+  ]
+  for item in extremes {
+    let (x1, y1, x2, y2) = item
+    let e = ProgressiveEasing::CubicBezier(x1, y1, x2, y2)
+    let mut prev = -1.0
+    let rs = [0.0, 0.0001, 0.1, 0.5, 0.50000049, 0.50000060, 0.9, 1.0 - 3.5 / 1800.0, 1.0 - 2.5 / 1800.0, 0.999999, 0.9999991, 1.0]
+    for r in rs {
+      let got = e.weight_at(r)
+      let want = ref_bez(r, x1, y1, x2, y2)
+      debug_assert((got - want).abs() < 1.0e-4, "extreme curve matches 60-step bisection")
+      debug_assert(got >= prev - 1.0e-6, "extreme curve monotonic")
+      prev = got
+    }
+  }
+  // progressive_weight_at matches quantized control points directly
+  let g_q = pack_one(ProgressiveEasing::CubicBezier(q, 1.0, q, 1.0))
+  debug_assert((g_q.progressive_weight_at(1.0 - 2.5 / 1800.0) - 0.71052812).abs() < 1.0e-4, "row 2 weight")
+  debug_assert((g_q.progressive_weight_at(1.0 - 3.5 / 1800.0) - 0.67827904).abs() < 1.0e-4, "row 3 weight")
+}
+
 test "paint: linked corners follow window corner and respect zoom & ranges" {
   let ranges = CornerFit::{ least: 6.0, most: 34.0, near: 4.0, far: 16.0 }
   let edge = CornerOf::Follow(CornerOf::Window, 6.0, 34.0)
