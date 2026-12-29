@@ -1241,9 +1241,9 @@ fn paint_left() -> Bool {
 ///|
 /// The frame at `t` of the looks alone: the last frame's instances as painted, each look applied at `t`; when it is
 /// drawn again is what the looks, the paint and the wakes asked before say. When it began (as frame_body's).
-fn looks_frame(c : Ctx, t : Double) -> Double {
+fn looks_frame(c : Ctx, t : Double) -> (Double, Double) {
   perf_frame_start()
-  let t0 = work_now()
+  let t0 = frame_stamp()
   c.clock = t
   c.wants_frame = false
   c.cycling = false
@@ -1359,7 +1359,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   probe_fx_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
-  c.t_paint = work_now() - t0
+  c.t_paint = frame_elapsed(t0, frame_stamp())
   looks_drawn.v = true
   head_drive.looks = true
   // (as drawn, its headers not drawn out yet (a Tester's checks and the host draw them out): kept where a host may
@@ -1386,9 +1386,9 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
 /// The frame at `t` painted alone: the last build's tree as it laid it out, painted again at `t` (what is worked out as
 /// it is painted, at `t`: a look by Ctx::look_by, a picture's fade), its looks by the clock applied; when it is drawn
 /// again is what its paint and the wakes its build asked say. When it began (as frame_body's).
-fn paint_frame(c : Ctx, t : Double) -> Double {
+fn paint_frame(c : Ctx, t : Double) -> (Double, Double) {
   perf_frame_start()
-  let t0 = work_now()
+  let t0 = frame_stamp()
   c.clock = t
   c.wants_frame = false
   c.cycling = false
@@ -1406,7 +1406,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   probe_fx_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
-  c.t_paint = work_now() - t0
+  c.t_paint = frame_elapsed(t0, frame_stamp())
   looks_drawn.v = false
   painted_alone.v = true
   paints_alone.v = paints_alone.v + 1
@@ -1428,16 +1428,16 @@ fn paint_come_to_rest(c : Ctx) -> Unit {
   if tree.clock_read() {
     return
   }
-  let t0 = work_now()
+  let t0 = frame_stamp()
   text_frame()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
   view_slide_clock_owed.v = false
-  c.t_paint = c.t_paint + (work_now() - t0)
+  c.t_paint = c.t_paint + frame_elapsed(t0, frame_stamp())
 }
 
 ///|
 /// The frame at `t`: runs once-per-frame arrivals (messages, `on_frame_take`, host answers, hand) and draws the scene.
-fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> Double {
+fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> (Double, Double) {
   looks_heads_only.v = false
   head_drive.looks = false
   // (the atlases' pages looked at as any frame begins, built whole, painted alone or of its looks alone: an idle app's
@@ -1493,7 +1493,7 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
 ///|
 /// Repeatable scene-draw pass used both by `frame_drawn` and by same-frame image-settle repaints (without re-running
 /// once-per-frame arrivals such as `messages_arrive` / `on_frame_take` or input consumption).
-fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> Double {
+fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> (Double, Double) {
   looks_heads_only.v = false
   view_arrived()
   if !frame_unseen.v {
@@ -1517,7 +1517,7 @@ fn frame_draw_pass(
   evented : Bool,
   typed_alone : Bool,
   outside : Bool,
-) -> Double {
+) -> (Double, Double) {
   let watch = frame_watch_of()
   let paint = paint_watch_of()
   let said = watch_said.v
@@ -1689,7 +1689,7 @@ fn frame_draw_pass(
     if paint_why != "" {
       unseen_owed.v = true
     }
-    let t0 = work_now()
+    let t0 = frame_stamp()
     probe_msgs_ms.v = 0.0
     probe_fx_ms.v = 0.0
     c.t_build = 0.0

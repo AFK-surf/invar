@@ -321,13 +321,13 @@ test "frame_meter: messages counted by stage with their bytes, once; the shell n
   c.t_layout = 1.0
   c.t_paint = 4.0
   frame_built.v = true
-  frame_work_parts(c, 100.0, 110.0, 120.0, 121.0)
+  frame_work_parts(c, 10.0, 20.0, 1.0)
   fm_check(frame_work_last_ms(FramePart::Shell) == 2.0 && frame_work_last_ms(FramePart::MsgTake) == 3.0, "shell 5-3=2, take 3")
   fm_check(frame_work_last_ms(FramePart::Tree) == 8.0 && frame_work_last_ms(FramePart::MsgArrive) == 2.0, "tree 10-2=8, arrive 2")
   fm_check(frame_work_last_ms(FramePart::Frame) == 20.0 && frame_work_last_ms(FramePart::Present) == 1.0, "frame 20, present 1")
   // a frame painted alone: no shell
   frame_built.v = false
-  frame_work_parts(c, 100.0, 110.0, 120.0, 121.0)
+  frame_work_parts(c, 10.0, 20.0, 1.0)
   fm_check(frame_work_last_ms(FramePart::Shell) == 0.0, "painted alone: no shell")
   probe_arrive_msgs_ms.v = 0.0
   probe_msgs_ms.v = 0.0

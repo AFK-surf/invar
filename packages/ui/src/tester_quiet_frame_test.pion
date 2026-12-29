@@ -22,6 +22,213 @@ fn qf_catch_looks(f : () -> Unit) -> Array[String] {
   caught
 }
 
+///|
+fn qf_work_clock() -> Unit {
+  let mut clock = 0.0
+  set_work_clock(Some(fn() {
+    // Make any time charged to the reference pass distinguishable from the frame.
+    clock += if looks_ref_pass.v { 1000.0 } else { 1.0 }
+    clock
+  }))
+}
+
+///|
+fn qf_frame_time(s : FrameStats) -> Unit {
+  let f = s.perf
+  let parts = f.tree_ms + f.build_ms + f.layout_ms + f.paint_ms + s.present_ms
+  debug_assert(s.total_ms >= parts && s.total_ms < 1000.0, "frame time \{s.total_ms} for \{parts} ms of work")
+  debug_assert(frame_work_last_ms(FramePart::Frame) + s.present_ms == s.total_ms, "meter and observer agree")
+}
+
+test "on_frame_stats reports the presented frame through a Tester reference rebuild" {
+  qf_work_clock()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(40.0, 20.0).ground(0x2266ccffL) })
+  })
+  let initial = t.frame_perf()
+  debug_assert(!initial.looks && !initial.painted && initial.passes > 0, "initial build")
+  t.frame(ms=16.0)
+  let built_at = looks_base.built_at
+  let seen : Array[FrameStats] = []
+  let observer = on_frame_stats(fn(s) { seen.push(s) })
+  // Two quiet paints, then a frame of the looks alone. Check both kinds against a full rebuild.
+  for i in 0..<3 {
+    let before = looks_ref_seq.v
+    t.frame(ms=16.0)
+    debug_assert(looks_ref_seq.v > before, "quiet frame \{i} compared")
+    debug_assert(seen.length() == i + 1, "one notification per frame")
+    let f = seen[i].perf
+    let p = t.frame_perf()
+    debug_assert(f.painted == (i < 2) && f.looks == (i == 2), "quiet frame \{i}: painted=\{f.painted} looks=\{f.looks}")
+    debug_assert(p.painted == f.painted && p.looks == f.looks, "the observer and Tester saw the same frame")
+    debug_assert(f.nodes == 0 && f.kept == 0 && f.rows == 0 && f.insts > 0, "no build")
+    debug_assert(f.passes == 0 && f.laid == 0 && f.placed == 0 && f.same == 0, "no layout")
+    debug_assert(f.build_ms == 0.0 && f.layout_ms == 0.0, "no build or layout time")
+    debug_assert(f.paint_ms > 0.0 && f.paint_ms < 1000.0, "only the presented frame's paint")
+    debug_assert(looks_base.built_at == built_at, "the comparison did not advance the last build")
+    qf_frame_time(seen[i])
+  }
+  remove_frame_stats(observer)
+  set_work_clock(None)
+  t.dispose()
+}
+
+test "on_frame_stats excludes the reference paint after a build that reused the last paint" {
+  qf_work_clock()
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) { v.size(80.0, 40.0).ground(0x2266ccffL) })
+  })
+  t.frame(ms=16.0)
+  let seen : Array[FrameStats] = []
+  let observer = on_frame_stats(fn(s) { seen.push(s) })
+  let before = looks_ref_seq.v
+  t.stepped()
+  t.frame(ms=16.0)
+  debug_assert(looks_ref_seq.v > before && seen.length() == 1, "checked one frame")
+  let f = seen[0].perf
+  debug_assert(!f.looks && !f.painted && f.passes > 0 && last_paint.v.drew_on, "a build with a reference paint, looks=\{f.looks} painted=\{f.painted} passes=\{f.passes}")
+  qf_frame_time(seen[0])
+  remove_frame_stats(observer)
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+fn qf_image_redraw(nested : Bool) -> Unit {
+  qf_work_clock()
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) { v.size(32.0, 32.0).ground(0x2266ccffL) })
+  }, images=[("tile", 32, 32)], finish=false, windows_beside=nested, time=0.0)
+  let other = if nested {
+    set_window_tree(fn(_, _) {
+      fn(root : view::View) {
+        root.box(fn(v) { v.size(24.0, 20.0).ground(0x4499ffffL) })
+      }
+    })
+    let wid = window_open_here("Other")
+    debug_assert(wid > 0, "opened a second window")
+    wid
+  } else {
+    -1
+  }
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let seen : Array[FrameStats] = []
+  let observer = on_frame_stats(fn(s) {
+    seen.push(s)
+    qf_frame_time(s)
+  })
+  let before = looks_ref_seq.v
+  ignore(image_entry_for("tile", 32.0, g().frame_no, h_now()))
+  set_image_wait_hook(Some(fn() {
+    fn(poll_done) {
+      // The decoder is ready during the wait, before the next host event.
+      guard t.fake.images.get(t.pending()[0].1) is Some(im) else { panic() }
+      im.state = 1
+      debug_assert(poll_done(), "the decode settled")
+      if nested {
+        let seq = looks_ref_seq.v
+        window_frame(other, 200.0, 120.0, 2.0, 45.0)
+        debug_assert(looks_ref_seq.v == seq + 1, "checked the other window while waiting")
+      }
+    }
+  }))
+  t.frame_at(48.0)
+  set_image_wait_hook(None)
+  if nested {
+    debug_assert(looks_ref_seq.v >= before + 3 && seen.length() >= 2, "three checked draws")
+    debug_assert(seen[0].wid == other && seen[1].wid == 0, "nested frame then outer frame")
+    debug_assert(seen[1].perf.tree_ms >= seen[0].total_ms, "the wait still includes the other window's work")
+  } else {
+    debug_assert(looks_ref_seq.v == before + 2 && seen.length() == 1, "two checked draws and one presentation")
+  }
+  debug_assert(looks_ref_ms.v == 0.0, "the image wait left no comparison time behind")
+  t.frame_at(64.0)
+  debug_assert(seen[seen.length() - 1].frame_at_ms == 64.0 && looks_ref_ms.v == 0.0, "the next frame left no comparison time behind")
+  remove_frame_stats(observer)
+  set_work_clock(None)
+  t.dispose()
+}
+
+test "on_frame_stats excludes comparisons on both sides of an image-settle redraw" {
+  qf_image_redraw(false)
+}
+
+test "on_frame_stats excludes the nested window's comparison during an image wait" {
+  qf_image_redraw(true)
+}
+
+///|
+fn qf_nested_draw(part : FramePart) -> Unit {
+  qf_work_clock()
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) { v.size(32.0, 32.0).ground(0x2266ccffL) })
+  }, windows_beside=true, time=0.0)
+  set_window_tree(fn(_, _) {
+    fn(root : view::View) {
+      root.box(fn(v) { v.size(24.0, 20.0).ground(0x4499ffffL) })
+    }
+  })
+  let other = window_open_here("Other")
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let draw = fn() {
+    let before = looks_ref_seq.v
+    window_frame(other, 200.0, 120.0, 2.0, 45.0)
+    debug_assert(looks_ref_seq.v == before + 1, "checked the other window")
+  }
+  let was = frame_take.v
+  match part {
+    MsgArrive => {
+      on_frame_take(draw)
+      wake_frame()
+    }
+    MsgTake => {
+      on_message("other-window", fn(_, _) { draw() })
+      t.post("other-window", "draw")
+    }
+    _ => {
+      g().at_moment("other", 44.0, draw)
+      t.stepped()
+    }
+  }
+  let seen : Array[FrameStats] = []
+  let observer = on_frame_stats(fn(s) {
+    seen.push(s)
+    if s.wid == 0 && seen.length() == 2 {
+      let during = frame_work_last_ms(part)
+      debug_assert(during >= seen[0].total_ms && during <= s.total_ms, "count the other window's work once in its phase, got \{during} of \{s.total_ms} ms")
+    }
+    let tree = s.perf.tree_ms
+    let work = frame_work_last_ms(FramePart::Frame)
+    debug_assert(s.total_ms >= tree + s.present_ms && s.arrive_msgs_ms <= s.total_ms, "total \{s.total_ms}, tree \{tree}, arrival \{s.arrive_msgs_ms}, present \{s.present_ms}")
+    debug_assert(work >= frame_work_last_ms(FramePart::Tree) && s.arrive_msgs_ms <= tree, "work \{work}, tree \{tree}, arrival \{s.arrive_msgs_ms}")
+    debug_assert(frame_work_last_ms(FramePart::MsgTake) <= s.perf.build_ms, "taking messages is part of the build")
+    qf_frame_time(s)
+  })
+  t.frame_at(48.0)
+  debug_assert(seen.length() >= 2 && seen[0].wid == other && seen[1].wid == 0, "inner before outer")
+  if part is FramePart::MsgTake {
+    message_handlers.remove("other-window")
+  }
+  remove_frame_stats(observer)
+  frame_take.v = was
+  set_work_clock(None)
+  t.dispose()
+}
+
+test "on_frame_stats counts a window drawn by on_frame_take without its comparison" {
+  qf_nested_draw(FramePart::MsgArrive)
+}
+
+test "on_frame_stats counts a window drawn at a moment without its comparison" {
+  qf_nested_draw(FramePart::Tree)
+}
+
+test "on_frame_stats counts a window drawn by a message handler inside the build" {
+  qf_nested_draw(FramePart::MsgTake)
+}
+
 test "quiet frame: Tester::frame touches paint only on the first two frames of a quiet run and resets on change" {
   let label = signals::signal("hello")
   let t = Tester::tree(fn(root : view::View) {

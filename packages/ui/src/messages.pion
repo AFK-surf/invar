@@ -1438,7 +1438,7 @@ fn messages_arrive() -> Unit {
     Some(tree) => tree.set_frame_defer_hydration(false)
     Option::None => ()
   }
-  let tm = work_now()
+  let tm = frame_stamp()
   messages_handed.v = messages_handed_between.v
   messages_handed_between.v = 0
   messages_tail_left.v = false
@@ -1516,7 +1516,7 @@ fn messages_arrive() -> Unit {
   if !ran_take_first {
     frame_takes()
   }
-  let arrive_ms = work_now() - tm
+  let arrive_ms = frame_elapsed(tm, frame_stamp())
   probe_arrive_msgs_ms.v = probe_arrive_msgs_ms.v + arrive_ms
   view::meter_add_ms(view::WorkTime::MsgArriveMs, arrive_ms)
   if !messages_in_empty() {

@@ -277,14 +277,13 @@ fn frame_meter_close(t : Option[view::Tree]) -> Unit {
 }
 
 ///|
-/// The frame's own parts, as it presented (on_frame): its work from `tw`, its own from `t0`, presented from `t3` to `t4`;
-/// whether it was built again (frame_built) and what of it messages took.
-fn frame_work_parts(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double) -> Unit {
+/// The frame's work including its tree, and its presentation, in ms (on_frame).
+fn frame_work_parts(c : Ctx, tree : Double, work : Double, present : Double) -> Unit {
   guard fw_on.v else { return }
   let arrive = probe_arrive_msgs_ms.v
   let take = probe_msgs_ms.v
-  fw_last_ms[1] = dmax(0.0, t3 - tw)
-  fw_last_ms[2] = dmax(0.0, (t0 - tw) - arrive)
+  fw_last_ms[1] = dmax(0.0, work)
+  fw_last_ms[2] = dmax(0.0, tree - arrive)
   fw_last_ms[3] = arrive
   fw_last_ms[4] = take
   // (the shell: the build less the messages it took, never both; a frame painted alone or of its looks builds none)
@@ -292,7 +291,7 @@ fn frame_work_parts(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double)
   fw_last_ms[5] = if built { dmax(0.0, c.t_build - take) } else { 0.0 }
   fw_last_ms[6] = c.t_layout
   fw_last_ms[7] = c.t_paint
-  fw_last_ms[8] = dmax(0.0, t4 - t3)
+  fw_last_ms[8] = dmax(0.0, present)
   view::meter_add(if built { view::WorkCount::RebuildFrames } else { view::WorkCount::RepaintFrames }, 1)
   view::meter_add_ms(view::WorkTime::ShellBuildMs, fw_last_ms[5])
 }

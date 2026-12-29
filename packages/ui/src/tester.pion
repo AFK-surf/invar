@@ -291,6 +291,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   the_ctx.v.let_go()
   the_ctx.v = Ctx::new()
   looks_reset()
+  looks_ref_ms.v = 0.0
   tester_diag_buf.v = []
   tester_diag_sink.v = Option::None
   view_cycle_looks.clear()

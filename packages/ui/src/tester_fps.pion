@@ -90,8 +90,7 @@ fn parse_looks_every(v : String) -> Int {
 ///|
 /// Of the frames a motion paints alone, one in how many is built whole after it and compared (`tester_looks.pion`'s
 /// looks_due): `-D INVAR_LOOKS_EVERY=<n>`, a whole number from 1 to 1000. Every one by default, and for any other value.
-/// A frame passed over ends as it was painted: `frame_perf()` says it was painted alone, where one compared says what the
-/// whole build did.
+/// A frame painted alone is reported as such by `frame_perf()` whether compared or passed over.
 fn test_looks_every() -> Int {
   parse_looks_every(looks_every_defined.unwrap_or(""))
 }
