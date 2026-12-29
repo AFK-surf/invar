@@ -55,6 +55,8 @@ final class Shares {
     private static StagedIn[] pendingItems = new StagedIn[0];
     /** Staged files for the most recently taken {@link #sharedIn}, read on demand by {@link #sharedFile(int)}. */
     private static StagedIn[] takenItems = new StagedIn[0];
+    /** Those of them that the app does not have yet. */
+    static final SharesWaiting waiting = new SharesWaiting();
     /** The cache's directory of the pictures put on the clipboard (Device.clipSet), read through Files too. */
     static final String CLIPS = "screen-clips";
     /** The cache's directory of a photo the camera writes whole for the composer (Picks: ACTION_IMAGE_CAPTURE's
@@ -67,9 +69,10 @@ final class Shares {
 
     /**
      * MainActivity: an ACTION_SEND or ACTION_SEND_MULTIPLE, kept for the app: its words, the subject the app gave with
-     * them, and its files (EXTRA_STREAM, or the clip the system made of it), streamed to disk off the main thread.
+     * them, and its files (EXTRA_STREAM, or the clip the system made of it), streamed to disk off the main thread. It
+     * is known by the moment it came ({@link SharesWaiting}).
      */
-    static void take(Intent intent) {
+    static void take(Intent intent, long came) {
         if (intent == null) return;
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
@@ -78,12 +81,13 @@ final class Shares {
         String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
         List<Uri> uris = streams(intent);
         if (words.isEmpty() && uris.isEmpty()) return;
+        MainActivity a = Host.activity;
+        if (a == null && !uris.isEmpty()) return;
+        waiting.comes(came);
         if (uris.isEmpty()) {
-            keep(words, subject, new JSONArray(), new JSONArray(), new StagedIn[0]);
+            keep(came, words, subject, new JSONArray(), new JSONArray(), new StagedIn[0]);
             return;
         }
-        MainActivity a = Host.activity;
-        if (a == null) return;
         Context appCtx = a.getApplicationContext();
         ContentResolver cr = appCtx.getContentResolver();
         File cacheDir = appCtx.getCacheDir();
@@ -148,9 +152,10 @@ final class Shares {
                 ShareStore.deleteRecursively(batchDir);
             }
             if (words.isEmpty() && files.length() == 0 && missing.length() == 0) {
+                waiting.isCopied(came, false);
                 return;
             }
-            keep(words, subject, files, missing, staged.toArray(new StagedIn[0]));
+            keep(came, words, subject, files, missing, staged.toArray(new StagedIn[0]));
         }, "invar-shared-in").start();
     }
 
@@ -202,26 +207,34 @@ final class Shares {
         }
     }
 
-    private static void keep(String words, String subject, JSONArray files, JSONArray missing, StagedIn[] items) {
+    private static void keep(long came, String words, String subject, JSONArray files, JSONArray missing, StagedIn[] items) {
         try {
             JSONObject o = new JSONObject().put("text", words);
             if (subject != null && !subject.trim().isEmpty() && !subject.trim().equals(words)) o.put("title", subject.trim());
             if (files.length() > 0) o.put("files", files);
             if (missing != null && missing.length() > 0) o.put("missing", missing);
-            StagedIn[] replaced;
+            StagedIn[] replaced = items;
             synchronized (IN_LOCK) {
-                replaced = pendingItems;
-                pendingItems = items;
-                sharedIn = o.toString();
+                if (waiting.isCopied(came, true)) {
+                    replaced = pendingItems;
+                    pendingItems = items;
+                    sharedIn = o.toString();
+                }
             }
-            // Untaken batch replaced before the app saw it: release held handles and delete staged files.
+            // Untaken batch replaced before the app saw it (this one, where a newer one is there): release held handles and
+            // delete staged files.
             cleanupItems(replaced, true);
+            if (replaced == items) {
+                Host.log("shared in: a newer one is there");
+                return;
+            }
             Host.log("shared in: " + words.length() + " characters"
                     + (subject != null ? " (subject of " + subject.length() + ")" : "")
                     + (files.length() > 0 ? ", " + files.length() + " files" : "")
                     + (missing != null && missing.length() > 0 ? ", " + missing.length() + " missing" : ""));
             Host.requestFrame();
         } catch (JSONException ignored) {
+            waiting.isCopied(came, false);
             cleanupItems(items, true);
         }
     }
@@ -233,6 +246,7 @@ final class Shares {
             s = sharedIn;
             if (s == null) return null;
             sharedIn = null;
+            waiting.isTaken();
             previousTaken = takenItems;
             takenItems = pendingItems;
             pendingItems = new StagedIn[0];

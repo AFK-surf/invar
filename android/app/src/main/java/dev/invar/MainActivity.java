@@ -29,6 +29,8 @@ public class MainActivity extends Activity {
 
     java.io.File keepCache;
     String keepLabel;
+    /** When this activity was first made, in this process or in one before ({@link StartedWith#made}). */
+    private long made;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -116,7 +118,8 @@ public class MainActivity extends Activity {
         Host.shotAt = shotArg instanceof Integer ? (Integer) shotArg : -1;
         Intent began = StartedWith.now(saved, getIntent());
         // what another app shared into this one (ACTION_SEND or SEND_MULTIPLE: text, files), for the app to take
-        Shares.take(StartedWith.shared(over(), saved, getIntent()));
+        made = StartedWith.made(saved, android.os.SystemClock.elapsedRealtimeNanos());
+        Shares.take(StartedWith.shared(over(), saved, getIntent(), Shares.waiting.isMadeAgain(made)), made);
         FrameLayout root = rootLayout = new FrameLayout(this);
         // over another app (OverActivity): nothing of the app's own ground, the app draws what is over it alone; else
         // the ground of the theme the person chose (or explicit setDark if already set), the system's where none
@@ -334,6 +337,12 @@ public class MainActivity extends Activity {
         // this build's version code, whether it may install apps, the network's metering and what an earlier run left
         // of an update read ahead on Updates' worker: the app's threads read them from memory (Updates.warmUp)
         Updates.warmUp(this);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        StartedWith.keeps(out, made, Shares.waiting);
     }
 
     /**
@@ -762,7 +771,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         WebAuth.took(intent);
         Notices.from(intent);
-        Shares.take(intent);
+        Shares.take(intent, android.os.SystemClock.elapsedRealtimeNanos());
         Host.log("activity onNewIntent " + (intent.getData() != null ? intent.getData().getScheme() + "://" + intent.getData().getHost() : "(in front again)"));
         Host.requestFrame();
     }
