@@ -953,6 +953,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   if (kind == 0 && !painted) || looks_changed_since() {
     return
   }
+  let start = work_now()
+  let prior = looks_ref_ms.v
   c.flat_from(0)
   let aside : Array[(view::NodeId, RideKept, Option[ListFlatNote])] = []
   for id in looks_unlooked {
@@ -1073,9 +1075,23 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   if kind == 0 {
     paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
   } else {
+    let drawn = frame_perf()
+    let msgs = probe_msgs_ms.v
+    let fx = probe_fx_ms.v
     nodes_run.fresh = true
     nodes_run.whole = true
     frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
+    // The comparison has its own build and layout. Keep the drawn frame's counts without
+    // rolling back the cumulative commits used to invalidate cached hit targets.
+    perf_at[0] = commit_counts[0] - drawn.laid
+    perf_at[1] = commit_counts[1] - drawn.placed
+    perf_at[2] = commit_counts[2] - drawn.same
+    perf_at[3] = drawn.passes
+    c.t_build = drawn.build_ms
+    c.t_layout = drawn.layout_ms
+    c.t_paint = drawn.paint_ms
+    probe_msgs_ms.v = msgs
+    probe_fx_ms.v = fx
   }
   looks_ref_pass.v = false
   // (built whole, what it kept drawn from what is there now)
@@ -1089,8 +1105,6 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   view_drop_looked.v = saved_drop_looked
   view_insts_dropped.v = saved_insts_dropped
   cycle_looks_gone.v = saved_cycle_gone
-  looks_drawn.v = false
-  painted_alone.v = false
   let exact = looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, kind=kind, trim_occluded=trim_occluded)
   looks_nodes_snap_keep(c)
   // Restore the frame's own instances and looks index tables so `t.scene()` and subsequent `looks_frame`
@@ -1286,6 +1300,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
     }
     Option::None => ()
   }
+  looks_ref_ms.v = prior + dmax(0.0, work_now() - start)
 }
 
 ///|

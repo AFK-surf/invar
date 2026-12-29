@@ -270,7 +270,7 @@ fn frame_settings_arrive(w : Double, h : Double, scale : Double) -> Unit {
 ///|
 /// The window's frame built and laid out (frame_body) in the window and on the pixels it is drawn on as it began, read
 /// so: built again as the window's size or its pixels change.
-fn frame_body_drawn(c : Ctx, t : Double, tell? : Bool) -> Double {
+fn frame_body_drawn(c : Ctx, t : Double, tell? : Bool) -> (Double, Double) {
   let tell = tell.unwrap_or(true)
 
   let (w, h) = window_size.v.get()

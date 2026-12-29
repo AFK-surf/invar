@@ -546,7 +546,7 @@ test "drawn sight indexes only on request, including frames that change just a l
     let mut shown = 0
     let mut hidden = 0
     for _ in 0..<60 {
-      // A reference paint can reset looks_drawn before the Tester returns.
+      // Check only frames that advanced the count of appearance-only draws.
       let prior = looks_frames.v
       if !t.frame_as_host() || looks_frames.v == prior { continue }
       let c = t.ctx()

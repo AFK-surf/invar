@@ -4184,6 +4184,10 @@ let timers_trace_at : signals::Ref[Double] = signals::ref_new(0.0)
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let looks_ref_seq : signals::Ref[Int] = signals::ref_new(0)
 
+// Time spent checking draws in the current stack of frames, including nested image waits.
+// invar-process-global: render-thread scratch, restored when the outermost frame returns
+let looks_ref_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 // Shared read-only empty arrays for zero-alloc atomic-span fast paths
 // invar-process-global: immutable shared empty sentinel
 let empty_spans : Array[AtomicSpan] = []

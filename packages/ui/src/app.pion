@@ -455,9 +455,22 @@ fn frame_drawing_any() -> Bool {
 /// A frame the host asks for: one segment of the window tree's meter, from the host's call to its return (frame_meter.pion).
 fn on_frame(w : Double, h : Double, scale : Double, t : Double, before_drive~ : Option[() -> Unit] = Option::None) -> Unit {
   let metered = frame_work_begun()
+  // Nested frames share the time spent checking draws, but each has its own
+  // message and timer measurements.
+  let outer_reference = looks_ref_ms.v
+  let arrive = probe_arrive_msgs_ms.v
+  let take = probe_msgs_ms.v
+  let fx = probe_fx_ms.v
   frame_depth.v += 1
   on_frame_body(w, h, scale, t, before_drive)
   frame_depth.v -= 1
+  if frame_depth.v == 0 {
+    looks_ref_ms.v = outer_reference
+  } else {
+    probe_arrive_msgs_ms.v = arrive
+    probe_msgs_ms.v = take
+    probe_fx_ms.v = fx
+  }
   frame_work_ended(metered)
   // (what after_frame_app was told in it: run now the outermost frame is over, never in a frame drawn inside it)
   if frame_depth.v == 0 && event_depth.v == 0 && !app_afters.is_empty() {
@@ -583,7 +596,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (view_host.pion)
   // (what comes before the frame's own work, timed for the probe: the window's tree brought, its nodes built and laid
   // out, and what came from outside handed on as the frame begins, frame_drawn's start)
-  let tw = work_now()
+  let tw = frame_stamp()
   let cw = work_thread_cpu()
   // (the glyphs this host frame has the host draw, every paint of it added up, none for a frame of its looks alone:
   // its worst's, journal.pion)
@@ -597,7 +610,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (what the page has waited for its GPU process, where the host says it: asked again likewise)
   let gw = hostapi::gpu_waits(frame_gpu_waits_began)
   probe_arrive_msgs_ms.v = 0.0
-  frame_budget_begin(tw)
+  frame_budget_begin(tw.0)
   view_frame(w, h, scale, t)
   // (a frame the host puts nothing of on the screen (hostapi::frame_unpresented: a window put away, minimized, covered),
   // once the window has presented one and no shot reads it back: built and laid out, what the app does as frames go
@@ -684,7 +697,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   if taken {
     c.wants_frame = true
   }
-  let t3 = work_now()
+  let t3 = frame_stamp()
   let c3 = work_thread_cpu()
   let r3 = if rw {
     frame_rusage_ended[3] = -1.0
@@ -695,7 +708,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (asked again only where the frame may be its window's worst, the one frame whose wait the journal keeps: one not
   // away, as journal_frame keeps it, presented or not. The host asked once whether the frame is hidden, for both)
   let frame_hidden = frame_hidden_now()
-  let might_be_worst = (rd0 >= 0.0 || gw) && !journal_away_with(frame_hidden) && journal_might_be_worst(t3 - tw)
+  let might_be_worst = (rd0 >= 0.0 || gw) && !journal_away_with(frame_hidden) && journal_might_be_worst(t3.0 - tw.0)
   let rd1 = if rd0 >= 0.0 && might_be_worst { hostapi::thread_run_delay_ms() } else { -1.0 }
   let gpu_waits = gw && might_be_worst && hostapi::gpu_waits(frame_gpu_waits_ended)
   let frame_notes = journal_take_notes()
@@ -738,22 +751,28 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   if !looks_drawn.v && !frame_unseen.v {
     hostapi::work_part(fn() { "present/trim_images" }, fn() { c.trim_images() })
   }
-  let t4 = work_now()
+  let t4 = frame_stamp()
   let c4 = work_thread_cpu()
-  c.t_present = t4 - t3
+  // Only the durations of the app's work exclude reference draws. The journal keeps
+  // the actual clock readings across frames, including time spent in the Tester.
+  c.t_present = frame_elapsed(t3, t4)
+  let tree = frame_elapsed(tw, t0)
+  let work = frame_elapsed(tw, t3)
+  let total = frame_elapsed(tw, t4)
   if bench.mode > 0 {
-    bench_step(c, t0 - tw, t3 - tw, t4 - t3)
+    bench_step(c, tree, work, c.t_present)
   }
   // (the window's tree's part of it, what frame_perf says of the frame beside the old view's, counted as the journal
   // counts it: perf.pion)
-  perf_tree_framed(t0 - tw)
+  perf_tree_framed(tree)
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
   // (its parts kept before the journal, whose sealing a window may end in: frame_meter.pion)
-  frame_work_parts(c, tw, t0, t3, t4)
-  journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, gpu_waits=gpu_waits, hidden=frame_hidden)
-  slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
-  perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
-  run_frame_stats_hooks(t, tw, t4, t4 - t3)
+  frame_work_parts(c, tree, work, c.t_present)
+  journal_frame(c, tw.0, t0.0, t3.0, t4.0, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, gpu_waits=gpu_waits, hidden=frame_hidden)
+  let tree_only = dmax(0.0, tree - probe_arrive_msgs_ms.v)
+  slow_probe(c, t, work - tree, c.t_present, tree=tree_only)
+  perf_log(c, t, tree_only, work, c.t_present)
+  run_frame_stats_hooks(t, total, c.t_present)
   // (what the stacks the window's tree holds say of the frame, as it ends: built whole, painted alone or of its looks
   // alone, a page one of them has in the hand as the frame drew it (one in the hand moves with no clock read),
   // nav_view.pion)
@@ -955,7 +974,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   ignore(event_passes)
   // (a tip said anew in its tree while another window was in place, told now it is: system_tip.pion)
   view_tips_owed_tell()
-  journal_frame_ended(t4, c4=c4)
+  journal_frame_ended(t4.0, c4=c4)
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()
   // (the idle work waiting run now, between this frame and the next, what it sets a cause of the next: a frame asked
@@ -1057,7 +1076,7 @@ fn frame_hook_told(c : Ctx) -> Unit {
 ///|
 /// Builds, lays out and paints a frame; returns when it started. `tell` false: what its builds say to tell outside is
 /// not told (a frame built again only to be looked at: tester_looks.pion).
-fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell? : Bool) -> Double {
+fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell? : Bool) -> (Double, Double) {
   let tell = tell.unwrap_or(true)
 
   c.width = w
@@ -1120,7 +1139,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (what the frame does, for whoever measures it: perf.pion; the rows it keeps and builds, kept_nodes.pion)
   perf_frame_start()
   rows_frame_start()
-  let t0 = work_now()
+  let t0 = frame_stamp()
   // (the probe's: how long fx_frame_start took, none in a repaint that does not run it)
   probe_fx_ms.v = 0.0
   if !image_settle_repaint.v {
@@ -1128,8 +1147,8 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     // order it came, before anything reads it, outside the frame's reading (messages.pion)
     take_messages()
     // (the probe's: how long the messages took, slow_probe)
-    let fx_t0 = work_now()
-    probe_msgs_ms.v = fx_t0 - t0
+    let fx_t0 = frame_stamp()
+    probe_msgs_ms.v = frame_elapsed(t0, fx_t0)
     view::meter_add_ms(view::WorkTime::MsgTakeMs, probe_msgs_ms.v)
     // the runtime's fibers run up to this frame's time, outside the frame's reading (fx.pion): the view reads what they
     // left (timed from where the messages' time ends, and only where it has something to run: no clock read more in a
@@ -1137,7 +1156,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     let fx_timed = fx_frame_has_work(c)
     fx_frame_start(c)
     if fx_timed {
-      probe_fx_ms.v = dmax(0.0, work_now() - fx_t0)
+      probe_fx_ms.v = frame_elapsed(fx_t0, frame_stamp())
     }
     // the parts kept (kept_part.pion): another run's forgotten, what the runtime did since the last frame an event from outside
     parts_frame_start(c)
@@ -1179,8 +1198,8 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     // them otherwise, none kept, kept_nodes.pion; a row that shows only what it read too, as what it read of the layout
     // is no signal of its own: its words measured, a row that cuts them so built again)
     if pass > 1 {
-      pass_t0 = work_now()
-      layout_ms = layout_ms + (pass_t0 - t1)
+      pass_t0 = frame_stamp()
+      layout_ms = layout_ms + frame_elapsed(t1, pass_t0)
       nodes_run.fresh = true
       // (but what changed a signal its parts follow alone, Ctx::read_followed_changed: what read it built again, what
       // did not kept)
@@ -1202,8 +1221,8 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     c.built_count = c.count
     perf_at[3] = perf_at[3] + 1
     let built_layers = c.layers.length()
-    t1 = work_now()
-    build_ms = build_ms + (t1 - pass_t0)
+    t1 = frame_stamp()
+    build_ms = build_ms + frame_elapsed(pass_t0, t1)
     // laid out under a watch of its own: what only its layout reads (a list's place, its motions by the clock) lays
     // the next frame out again, its lists' rows kept where nothing they show changed (frame_watch.pion, kept_nodes.pion)
     laying.v = true
@@ -1347,7 +1366,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (a finger held on words to pick, its builds over and nothing of them having taken its press: picked as this frame
   // paints, finger_select.pion)
   c.finger_hold()
-  let t2 = work_now()
+  let t2 = frame_stamp()
   // painted under a watch of its own: what only its paint reads (a look worked out as it is painted) paints the next
   // frame again, nothing built (frame_watch.pion)
   if frame_unseen.v {
@@ -1365,10 +1384,10 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   }
   // the runtime's fibers as the frame ends: what is ready runs at the next frame, a timer's wakes it (fx.pion)
   hostapi::work_part(fn() { "paint/fx" }, fn() { fx_frame_end(c) })
-  let t3 = work_now()
+  let t3 = frame_stamp()
   c.t_build = build_ms
-  c.t_layout = layout_ms + (t2 - t1)
-  c.t_paint = t3 - t2
+  c.t_layout = layout_ms + frame_elapsed(t1, t2)
+  c.t_paint = frame_elapsed(t2, t3)
   t0
 }
 
