@@ -98,6 +98,8 @@ source scripts/native-build-one.sh
 for script in scripts/*.sh; do "$BASH" -n "$script"; done
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
 trap 'rm -rf "$SLOT_DIR" 6<&- 7<&- 8<&- 9<&-' EXIT
+NATIVE_SLOT_RUN="$ROOT/scripts/native-slot-run.py"
+NATIVE_SLOT_RUN_DIR="$SLOT_DIR"
 native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS" "$GPU_JOBS"
 
 C_SOURCES=(
@@ -514,12 +516,15 @@ wait_for_gate_files() {
   done
 }
 
-# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
-# took, and when in this script it ended.
+# Runs one test program (bounded by RUN_JOBS), yielding to waiting priority tickets.
 run_t() { run_timed slot "$@"; }
+# As run_t, for critical-path WebKit-side tests that never yield to priority tickets.
+run_crit_t() { run_timed crit "$@"; }
+# As run_crit_t, holding a priority ticket until it acquires a RUN_JOBS slot.
+run_big3_t() { run_timed big3 "$@"; }
 # Runs one Metal GPU test program (bounded by GPU_JOBS and RUN_JOBS).
 run_gpu_t() { run_timed gpu "$@"; }
-# Runs one Metal GPU test program holding all GPU_JOBS tokens plus one RUN_JOBS token.
+# Runs one Metal GPU test program holding all GPU_JOBS slots plus one RUN_JOBS slot.
 run_gpu_exclusive_t() { run_timed gpu_exclusive "$@"; }
 # As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
 run_waiting() { run_timed now "$@"; }
@@ -529,6 +534,62 @@ run_timed() {
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
+  fi
+  local gpu_raw_limit="${INVAR_GPU_TEST_TIMEOUT-45}" gpu_raw_deadline="${INVAR_GPU_TEST_DEADLINE_EPOCH-}"
+  local gpu_limit=0 gpu_deadline=0
+  if [ "$when" = "gpu" ] || [ "$when" = "gpu_exclusive" ]; then
+    if [ -z "$gpu_raw_limit" ]; then
+      gpu_limit=45
+    else
+      case "$gpu_raw_limit" in
+        *[!0-9]*)
+          echo "ERROR: invalid INVAR_GPU_TEST_TIMEOUT='$gpu_raw_limit' (expected non-negative integer)" >&2
+          return 2
+          ;;
+        *) gpu_limit=$((10#$gpu_raw_limit)) ;;
+      esac
+    fi
+    if [ -z "$gpu_raw_deadline" ]; then
+      gpu_deadline=0
+    else
+      case "$gpu_raw_deadline" in
+        *[!0-9]*)
+          echo "ERROR: invalid INVAR_GPU_TEST_DEADLINE_EPOCH='$gpu_raw_deadline' (expected non-negative integer)" >&2
+          return 2
+          ;;
+        *) gpu_deadline=$((10#$gpu_raw_deadline)) ;;
+      esac
+    fi
+  fi
+  if [ "$when" != "now" ] && [ -n "${NATIVE_SLOT_RUN_DIR:-}" ]; then
+    local mode="short"
+    case "$when" in
+      crit) mode="crit" ;;
+      big3) mode="big3" ;;
+      gpu) mode="gpu" ;;
+      gpu_exclusive) mode="gpu_excl" ;;
+      *) mode="short" ;;
+    esac
+    local py_args=(
+      "${NATIVE_SLOT_RUN:-scripts/native-slot-run.py}"
+      --slot-dir "$NATIVE_SLOT_RUN_DIR"
+      --run-jobs "$RUN_JOBS"
+      --gpu-jobs "$GPU_JOBS"
+      --mode "$mode"
+      --print-run-timing
+    )
+    if [ "$mode" = "gpu" ] || [ "$mode" = "gpu_excl" ]; then
+      [ -n "${INVAR_GPU_WAIT_FILE:-}" ] && py_args+=(--gpu-wait-file "$INVAR_GPU_WAIT_FILE")
+      [ "$gpu_limit" -gt 0 ] && py_args+=(--gpu-timeout "$gpu_limit")
+      [ "$gpu_deadline" -gt 0 ] && py_args+=(--gpu-deadline "$gpu_deadline")
+    fi
+    [ -n "${INVAR_ON_EXIT_TOUCH:-}" ] && py_args+=(--on-exit-touch "$INVAR_ON_EXIT_TOUCH")
+    [ -n "${INVAR_ON_SLOT_TOUCH:-}" ] && py_args+=(--on-slot-touch "$INVAR_ON_SLOT_TOUCH")
+    if [ "${INVAR_EXEC_SLOT:-0}" = "1" ]; then
+      exec python3 -S "${py_args[@]}" -- "$@"
+    fi
+    python3 -S "${py_args[@]}" -- "$@" || rc=$?
+    return "$rc"
   fi
   if { [ "$when" = "gpu" ] || [ "$when" = "gpu_exclusive" ]; } && [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
     local wait_start=$SECONDS wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}"
@@ -541,33 +602,9 @@ run_timed() {
       sleep 0.2 6<&- 7<&- 8<&- 9<&-
     done
   fi
-  local gpu_raw_limit="${INVAR_GPU_TEST_TIMEOUT-45}" gpu_raw_deadline="${INVAR_GPU_TEST_DEADLINE_EPOCH-}"
-  local gpu_limit=0 gpu_deadline=0
   case "$when" in
     now) "$@" 6<&- 7<&- 8<&- 9<&- || rc=$? ;;
     gpu|gpu_exclusive)
-      if [ -z "$gpu_raw_limit" ]; then
-        gpu_limit=45
-      else
-        case "$gpu_raw_limit" in
-          *[!0-9]*)
-            echo "ERROR: invalid INVAR_GPU_TEST_TIMEOUT='$gpu_raw_limit' (expected non-negative integer)" >&2
-            return 2
-            ;;
-          *) gpu_limit=$((10#$gpu_raw_limit)) ;;
-        esac
-      fi
-      if [ -z "$gpu_raw_deadline" ]; then
-        gpu_deadline=0
-      else
-        case "$gpu_raw_deadline" in
-          *[!0-9]*)
-            echo "ERROR: invalid INVAR_GPU_TEST_DEADLINE_EPOCH='$gpu_raw_deadline' (expected non-negative integer)" >&2
-            return 2
-            ;;
-          *) gpu_deadline=$((10#$gpu_raw_deadline)) ;;
-        esac
-      fi
       if [ "$gpu_limit" -eq 0 ] && [ "$gpu_deadline" -eq 0 ]; then
         if [ "$when" = "gpu_exclusive" ]; then
           native_with_all_and_slot 9 "$GPU_JOBS" 8 "$@" || rc=$?
@@ -635,6 +672,50 @@ run_timed() {
   # (stderr: some callers read what the program says)
   if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at +${ts}s)" >&2; fi
   return "$rc"
+}
+
+run_big3_worker() {
+  local key="$1" name="$2" out="$3" g1="$4" g2="$5" g3="$6" rc=0
+  shift 6
+  if [ "$BUILD_ONLY" = "1" ]; then
+    wait_for_gate_files "$name" "$g1" "$g2" "$g3"
+    build_one "$name" "$out" "$@"
+    return $?
+  fi
+  local miss_file="$SLOT_DIR/big3-$key.miss"
+  rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-
+  local py_args=(
+    "${NATIVE_SLOT_RUN:-scripts/native-slot-run.py}"
+    --slot-dir "$NATIVE_SLOT_RUN_DIR"
+    --run-jobs "$RUN_JOBS"
+    --gpu-jobs "$GPU_JOBS"
+    --mode big3-check-or-run
+    --key "$key"
+    --name "$name"
+    --out "$out"
+    --stamp "$STAMP_DIR/$name"
+    --compiler-id "$COMPILER_ID"
+    --fingerprint-script "$NATIVE_FINGERPRINT"
+    --gate-file "$g1"
+    --gate-file "$g2"
+    --gate-file "$g3"
+    --run-bin "$out"
+    --miss-file "$miss_file"
+    --print-run-timing
+  )
+  [ "$REUSE_ARCHIVE" = "1" ] && py_args+=(--reuse-archive)
+  [ "$INCREMENTAL" = "1" ] && py_args+=(--incremental)
+  python3 -S "${py_args[@]}" -- "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-
+    return "$rc"
+  fi
+  if [ ! -e "$miss_file" ]; then
+    return 0
+  fi
+  rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-
+  build_one "$name" "$out" "$@"
+  INVAR_EXEC_SLOT=1 run_big3_t "$out"
 }
 
 IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
@@ -814,14 +895,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       packages/host/tests/mac_page_keys_test.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
       -o "$OUT_DIR/mac_page_keys_test"
-    touch "$SLOT_DIR/mac-page-keys-built.done" 6<&- 7<&- 8<&- 9<&-
     if [ "$BUILD_ONLY" = "1" ]; then
-      run_t "$OUT_DIR/mac_page_keys_test"
+      touch "$SLOT_DIR/mac-page-keys-built.done" 6<&- 7<&- 8<&- 9<&-
+      run_crit_t "$OUT_DIR/mac_page_keys_test"
     else
+      # Every other test waits for this gate: opened once the critical-path test holds its run slot, or they race it there.
       pk_log="$SLOT_DIR/mac-page-keys.out"
       : > "$pk_log"
       rc=0
-      run_t "$OUT_DIR/mac_page_keys_test" > "$pk_log" 2>&1 || rc=$?
+      INVAR_ON_SLOT_TOUCH="$SLOT_DIR/mac-page-keys-built.done" run_crit_t "$OUT_DIR/mac_page_keys_test" > "$pk_log" 2>&1 || rc=$?
       touch "$SLOT_DIR/mac-page-keys.done" 6<&- 7<&- 8<&- 9<&-
       if [ "$rc" -ne 0 ]; then
         exit "$rc"
@@ -835,16 +917,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   PID_MAC_PAGE_KEYS=$!
 
   # Launch the longest CPU-bound tests right after the critical-path trio so they claim CC_JOBS/RUN_JOBS early
-  # instead of stalling the Metal tail.
+  # instead of stalling the Metal tail. Each checks cache under its flock wait lock and holds a priority
+  # ticket until it acquires a RUN_JOBS slot; short run_t tests yield while either is held.
   (
     set -euo pipefail
-    wait_for_gate_files apple_text_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
-    build_one apple_text_test "$OUT_DIR/apple_text_test" \
+    run_big3_worker apple-text apple_text_test "$OUT_DIR/apple_text_test" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
       -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
       -o "$OUT_DIR/apple_text_test"
-    run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
 
@@ -852,26 +933,22 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # of the short C tests so it can overlap the window and Metal checks.
   (
     set -euo pipefail
-    wait_for_gate_files gpu3d_exec_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
-    build_one gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
+    run_big3_worker gpu3d-exec gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
       -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
       -lm -o "$OUT_DIR/gpu3d_exec_test"
-    run_t "$OUT_DIR/gpu3d_exec_test"
   ) > "$SLOT_DIR/gpu3d-exec.log" 2>&1 &
   PID_GPU3D_EXEC=$!
 
   (
     set -euo pipefail
-    wait_for_gate_files mac_tray_panel_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
-    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
+    run_big3_worker mac-tray-panel mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_tray_panel_test.m \
       -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
       -o "$OUT_DIR/mac_tray_panel_test"
-    run_t "$OUT_DIR/mac_tray_panel_test"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
@@ -934,7 +1011,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       wait_for_gate_files apple_render_sleep_test \
         "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
     fi
-    run_gpu_t "$OUT_DIR/apple_render_sleep_test"
+    INVAR_EXEC_SLOT=1 INVAR_ON_EXIT_TOUCH="$SLOT_DIR/apple-sleep.done" run_gpu_t "$OUT_DIR/apple_render_sleep_test"
     touch "$SLOT_DIR/apple-sleep.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
@@ -955,7 +1032,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
         "$SLOT_DIR/apple-batch.done" "$SLOT_DIR/apple-sleep.done"
     fi
-    run_gpu_exclusive_t "$OUT_DIR/apple_render_retry_test"
+    INVAR_EXEC_SLOT=1 INVAR_ON_EXIT_TOUCH="$SLOT_DIR/apple-retry.done" run_gpu_exclusive_t "$OUT_DIR/apple_render_retry_test"
     touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
@@ -975,7 +1052,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
         "$SLOT_DIR/apple-batch.done" "$SLOT_DIR/apple-sleep.done"
     fi
-    run_gpu_exclusive_t "$OUT_DIR/apple_render_veil_test"
+    INVAR_EXEC_SLOT=1 INVAR_ON_EXIT_TOUCH="$SLOT_DIR/apple-veil.done" run_gpu_exclusive_t "$OUT_DIR/apple_render_veil_test"
     touch "$SLOT_DIR/apple-veil.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!
