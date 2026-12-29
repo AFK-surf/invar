@@ -1268,7 +1268,7 @@ jobs:
             t0=$SECONDS
             url="https://github.com/${REPO}.git"
             git init -q
-            git remote set-url origin "$url" 2>/dev/null || git remote add origin "$url"
+            git remote add origin "$url" 2>/dev/null || git remote set-url origin "$url"
             git config core.sparseCheckout true
             git config core.sparseCheckoutCone false
             git config gc.auto 0
@@ -1365,11 +1365,47 @@ jobs:
           /packages/host_remote/src/remote_test.pion
           /packages/host_remote/src/unsupported_test.pion
           SPARSE
-            if ! git fetch -q --no-tags --depth=1 --filter=blob:none origin "$REF" || [ "$(git rev-parse FETCH_HEAD 2>/dev/null || true)" != "$SHA" ]; then
+            # Both fetch and the lazy blob fetch in checkout can stall before the low-speed
+            # timer starts. Share the waiter's 60s, leaving time for cleanup and the rc file.
+            timed_git() {
+              local limit=$((t0 + 54 - SECONDS)) status pid wp
+              if (( limit <= 0 )); then
+                echo "::error::Background checkout budget exhausted before git $1"
+                exit 124
+              fi
+              if (( limit > 17 )); then limit=17; fi
+              echo "Running git $1 (limit ${limit}s)"
+              # Wait on the exit status pipe, without polling or sleeping on success.
+              if IFS= read -r -t "$limit" status < <(
+                rc=0
+                git -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT" -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME" "$@" >&2 || rc=$?
+                echo "$rc"
+              ); then
+                return "$status"
+              fi
+              # Stop the whole Windows tree, including git-remote-https, before retrying.
+              pid=$!
+              echo "::warning::git $1 timed out after ${limit}s"
+              if kill -0 "$pid" 2>/dev/null; then
+                wp="$(tr -d '[:space:]' < "/proc/$pid/winpid" || true)"
+                if ! [[ "$wp" =~ ^[1-9][0-9]*$ ]] || (( wp <= 1 )) || ! taskkill.exe //PID "$wp" //T //F; then
+                  # Keep the tree under the outer watchdog. Never race a writer or publish a premature rc.
+                  echo "::error::Cannot confirm git $1 stopped"
+                  wait "$pid" 2>/dev/null || true
+                  exit 124
+                fi
+              fi
+              wait "$pid" 2>/dev/null || true
+              # This is the only Git writer. A forced stop cannot roll back its locks.
+              rm -f .git/{index,shallow,FETCH_HEAD,HEAD,config}.lock || exit 1
+              return 124
+            }
+            fetch=(fetch -q --no-tags --depth=1 --filter=blob:none origin)
+            if ! timed_git "${fetch[@]}" "$REF" || [ "$(git rev-parse FETCH_HEAD 2>/dev/null || true)" != "$SHA" ]; then
               echo "::notice::Fetching exact commit $SHA"
-              git fetch -q --no-tags --depth=1 --filter=blob:none origin "$SHA"
+              timed_git "${fetch[@]}" "$SHA" || timed_git "${fetch[@]}" "$SHA"
             fi
-            git checkout -q --detach FETCH_HEAD
+            timed_git checkout -q --detach FETCH_HEAD || timed_git checkout -q --detach FETCH_HEAD
             got="$(git rev-parse HEAD)"
             if [ "$got" != "$SHA" ]; then
               echo "ERROR: checked out $got, expected $SHA" >&2
