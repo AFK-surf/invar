@@ -1469,6 +1469,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if notify_host && window_live_gen.get(wid).is_none() {
     hostapi::window_close_id(wid)
   }
+  if notify_host && ui_ctx_epoch.v == close_epoch {
+    fx_rearm_after_window_close(true)
+  }
   if ui_ctx_epoch.v == close_epoch {
     match fw_opt {
       Some(fw) => (fw.on_gone)()

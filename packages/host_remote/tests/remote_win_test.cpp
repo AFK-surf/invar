@@ -48,6 +48,10 @@ int ivr_window_state(int id);
 int ivr_platform(void);
 void ivr_window_drag(void);
 void ivr_wake_after(double ms);
+void ivr_wake_after_for(int wid, double ms);
+void ivr_wake_after_shared(int wid, double ms);
+void iv_remote_win_fail_next_encode_for_test(void);
+void iv_remote_win_fail_next_image_bind_for_test(void);
 void ivr_request_surface(int wid);
 void *ivr_wake_ptr(void);
 void ivr_cursor(int kind);
@@ -2022,6 +2026,485 @@ int main(void) {
   ivr_detach(id);
 
   run_v2_tests(png);
+
+  // 9. Surface-scoped ivr_wake_after / ivr_wake_after_for, deadline isolation, failed-encode recovery,
+  //    and zero-damage unchanged-frame skip parity with macOS.
+  {
+    iv_remote_sink scfg = {};
+    scfg.struct_size = sizeof(scfg);
+    scfg.abi_version = IV_WIRE_V2;
+    scfg.wake = on_wake;
+    scfg.packet = on_packet;
+    scfg.hit = on_hit;
+    scfg.capabilities = IV_CAP_SHADER | IV_CAP_LAYER;
+    uint64_t sep = 900;
+    CHECK(iv_remote_configure(&scfg, sep) == IV_OK);
+    int s1 = ivr_attach(NULL, 0, 0), s2 = ivr_attach(NULL, 0, 0);
+    CHECK(s1 == 1 && s2 == 2);
+    CHECK(iv_remote_resize(s1, 64, 64, 1) == IV_OK && iv_remote_resize(s2, 64, 64, 1) == IV_OK);
+
+    static int sc_frames[4] = {};
+    static int sc_wake_wid = 0;
+    static int sc_wake_target = 0;  // 0: ivr_wake_after; >0: ivr_wake_after_for(target, ms)
+    static double sc_wake_ms = 0;
+    static int sc_dirty_mode = 0;  // 0=none, 1=(0,0,0,0), 2=oob, 3=neg-h, 4=rect
+    static double sc_clear_r = 0.0;
+    static int sc_count = 1;
+    static int sc_img_id = 0;
+    static int sc_bad_expand = 0;
+    static int sc_abort_mode = 0;  // 0=none, 1=explicit abort before present, 2=return without present
+    static float sc_box_r = 1.0f, sc_box_b = 0.0f;
+    v2_frame_hook = [](int wid, double, double, double, double) {
+      if (wid > 0 && wid < 4) sc_frames[wid]++;
+      if (sc_wake_wid == wid) {
+        int target = sc_wake_target;
+        sc_wake_wid = 0;
+        sc_wake_target = 0;
+        if (target > 0) ivr_wake_after_for(target, sc_wake_ms);
+        else ivr_wake_after(sc_wake_ms);
+      }
+      if (wid == 1) {
+        if (sc_dirty_mode == 1) ivr_dirty(0, 0, 0, 0);
+        else if (sc_dirty_mode == 2) ivr_dirty(500, 500, 10, 10);
+        else if (sc_dirty_mode == 3) ivr_dirty(0, 0, 10, -1);
+        else if (sc_dirty_mode == 4) ivr_dirty(2, 2, 10, 10);
+        if (sc_abort_mode == 1) {
+          sc_abort_mode = 0;
+          iv_remote_abort(wid);
+        } else if (sc_abort_mode == 2) {
+          sc_abort_mode = 0;
+          return;
+        }
+      }
+      float rows[2][64] = {};
+      rows[0][2] = rows[0][3] = 8;
+      if (wid == 1) {
+        rows[0][8] = sc_box_r;
+        rows[0][10] = sc_box_b;
+      }
+      if (sc_img_id > 0 && wid == 1) {
+        rows[0][5] = 4;
+        rows[0][20] = (float)sc_img_id;
+      }
+      rows[1][2] = rows[1][3] = 4;
+      int cnt = (wid == 1 && sc_bad_expand) ? -1 : (wid == 1 ? sc_count : 1);
+      ivr_present(&rows[0][0], cnt, sc_clear_r, 0, 0);
+    };
+    iv_base s1_base = {};
+    iv_frame last_s1_frame = {};
+    float last_s1_rgb[3] = {};
+    auto retire_all_new = [&](size_t from) {
+      for (size_t i = from; i < packets.size(); ++i) {
+        if (packets[i].lease.surface == (uint32_t)s1) {
+          if (packets[i].lease.epoch != s1_base.epoch || packets[i].lease.generation != s1_base.generation)
+            s1_base = {packets[i].lease.epoch, packets[i].lease.generation, 0, (uint32_t)s1, 0, scfg.capabilities, IV_WIRE_V2};
+          std::vector<float> tmp(8 * 64, 0);
+          iv_frame f = {};
+          f.struct_size = sizeof(f);
+          CHECK(iv_wire_decode(packets[i].bytes.data(), packets[i].bytes.size(), &s1_base, &f, tmp.data(), tmp.size()) == IV_OK);
+          s1_base.serial = f.serial;
+          s1_base.atlas_generation = f.atlas_generation;
+          last_s1_frame = f;
+          if (f.instance_count > 0) {
+            last_s1_rgb[0] = tmp[8];
+            last_s1_rgb[1] = tmp[9];
+            last_s1_rgb[2] = tmp[10];
+          }
+        }
+        iv_remote_retire(&packets[i].lease, IV_RELEASED);
+      }
+    };
+
+    size_t p0 = packets.size();
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 2);
+    retire_all_new(p0);
+
+    // (a) ivr_wake_after during surface 2's frame wakes ONLY surface 2 via real threadpool timer.
+    sc_wake_wid = s2;
+    sc_wake_target = 0;
+    sc_wake_ms = 25;
+    ivr_request_surface(s2);
+    p0 = packets.size();
+    LONG async_base = async_wakes;
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    int f1_before = sc_frames[s1], f2_before = sc_frames[s2];
+    p0 = packets.size();
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s2] > f2_before; }));
+    CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before + 1);
+    retire_all_new(p0);
+
+    // (a2) Logical window switch: ivr_wake_after_for(s2, 25) during s1's frame wakes ONLY s2.
+    sc_wake_wid = s1;
+    sc_wake_target = s2;
+    sc_wake_ms = 25;
+    ivr_request_surface(s1);
+    p0 = packets.size();
+    async_base = async_wakes;
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    f1_before = sc_frames[s1];
+    f2_before = sc_frames[s2];
+    p0 = packets.size();
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s2] > f2_before; }));
+    CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before + 1);
+    retire_all_new(p0);
+
+    // (a3) Unknown positive wid in ivr_wake_after_for(999, 15) must not broadcast.
+    f1_before = sc_frames[s1];
+    f2_before = sc_frames[s2];
+    ivr_wake_after_for(999, 15);
+    Sleep(50);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before);
+
+    // (a3b) Background-thread ivr_wake_after_for(s2, 30): wakes live s2 (never s1), and after detach + reuse
+    //       of wid=2 must NOT wake the new surface.
+    {
+      struct BgArg { int wid; double ms; };
+      auto spawn_bg = [](int wid, double ms) {
+        BgArg bg = {wid, ms};
+        HANDLE th = CreateThread(NULL, 0, [](LPVOID p) -> DWORD {
+          BgArg *a = (BgArg *)p;
+          ivr_wake_after_for(a->wid, a->ms);
+          return 0;
+        }, &bg, 0, NULL);
+        CHECK(th != NULL && WaitForSingleObject(th, 2000) == WAIT_OBJECT_0);
+        if (th) CloseHandle(th);
+      };
+      f1_before = sc_frames[s1];
+      f2_before = sc_frames[s2];
+      p0 = packets.size();
+      async_base = async_wakes;
+      spawn_bg(s2, 30.0);
+      CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s2] > f2_before; }));
+      CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before + 1);
+      retire_all_new(p0);
+      spawn_bg(s2, 30.0);
+      ivr_detach(s2);
+      s2 = ivr_attach(NULL, 0, 0);
+      CHECK(s2 == 2 && iv_remote_resize(s2, 64, 64, 1) == IV_OK);
+      p0 = packets.size();
+      CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+      retire_all_new(p0);
+      f1_before = sc_frames[s1];
+      f2_before = sc_frames[s2];
+      Sleep(80);
+      CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+      CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before);
+    }
+
+    // (a3c) Same-surface >64 independent deadlines: #65 (later tail deadline) must survive and fire.
+    {
+      double t_tail0 = ivr_now();
+      for (int k = 0; k < 64; ++k) ivr_wake_after_for(s1, 5.0 + (double)k * 1.2);
+      ivr_wake_after_for(s1, 260.0);
+      while (ivr_now() - t_tail0 < 120.0) {
+        Sleep(10);
+        p0 = packets.size();
+        CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+        retire_all_new(p0);
+      }
+      f1_before = sc_frames[s1];
+      async_base = async_wakes;
+      p0 = packets.size();
+      CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s1] > f1_before; }));
+      retire_all_new(p0);
+    }
+
+    // (a4) Deadline table saturation isolation: 300 distinct future wakes on s1 must NOT starve s2,
+    //      even after detaching s1.
+    for (int k = 1; k <= 300; ++k) ivr_wake_after_for(s1, 200.0 + (double)k * 3.0);
+    async_base = async_wakes;
+    ivr_wake_after_for(s2, 30.0);
+    ivr_detach(s1);
+    s1_base = {};
+    f2_before = sc_frames[s2];
+    p0 = packets.size();
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s2] > f2_before; }));
+    retire_all_new(p0);
+    s1 = ivr_attach(NULL, 0, 0);
+    CHECK(s1 == 1 && iv_remote_resize(s1, 64, 64, 1) == IV_OK);
+    p0 = packets.size();
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    retire_all_new(p0);
+
+    // (b) Detaching surface 2 while its scoped wake is armed and reusing wid=2 must not wake the new surface.
+    sc_wake_wid = s2;
+    sc_wake_target = 0;
+    sc_wake_ms = 25;
+    ivr_request_surface(s2);
+    p0 = packets.size();
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    retire_all_new(p0);
+    ivr_detach(s2);
+    s2 = ivr_attach(NULL, 0, 0);
+    CHECK(s2 == 2 && iv_remote_resize(s2, 64, 64, 1) == IV_OK);
+    p0 = packets.size();
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    retire_all_new(p0);
+    f1_before = sc_frames[s1];
+    f2_before = sc_frames[s2];
+    Sleep(70);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before);
+
+    // (b2) Process-shared wake (ivr_wake_after_shared):
+    //      - when target surface stays alive, wakes ONLY target surface (not idle sibling);
+    //      - when target surface detaches (or unknown wid), falls back to waking surviving surface;
+    //      - off-main-thread shared wake also falls back on detach + slot reuse.
+    f1_before = sc_frames[s1];
+    f2_before = sc_frames[s2];
+    p0 = packets.size();
+    async_base = async_wakes;
+    ivr_wake_after_shared(s2, 25);
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s2] > f2_before; }));
+    CHECK(sc_frames[s1] == f1_before && sc_frames[s2] == f2_before + 1);
+    retire_all_new(p0);
+
+    f1_before = sc_frames[s1];
+    p0 = packets.size();
+    async_base = async_wakes;
+    ivr_wake_after_shared(s2, 25);
+    ivr_detach(s2);
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s1] > f1_before; }));
+    CHECK(sc_frames[s1] == f1_before + 1);
+    retire_all_new(p0);
+
+    f1_before = sc_frames[s1];
+    p0 = packets.size();
+    async_base = async_wakes;
+    ivr_wake_after_shared(999, 25);
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s1] > f1_before; }));
+    CHECK(sc_frames[s1] == f1_before + 1);
+    retire_all_new(p0);
+
+    s2 = ivr_attach(NULL, 0, 0);
+    CHECK(s2 == 2 && iv_remote_resize(s2, 64, 64, 1) == IV_OK);
+    p0 = packets.size();
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+    retire_all_new(p0);
+    {
+      struct BgSharedArg { int wid; double ms; };
+      BgSharedArg bg = {s2, 30.0};
+      HANDLE th = CreateThread(NULL, 0, [](LPVOID p) -> DWORD {
+        BgSharedArg *a = (BgSharedArg *)p;
+        ivr_wake_after_shared(a->wid, a->ms);
+        return 0;
+      }, &bg, 0, NULL);
+      CHECK(th != NULL && WaitForSingleObject(th, 2000) == WAIT_OBJECT_0);
+      if (th) CloseHandle(th);
+      ivr_detach(s2);
+      s2 = ivr_attach(NULL, 0, 0);
+      CHECK(s2 == 2 && iv_remote_resize(s2, 64, 64, 1) == IV_OK);
+      p0 = packets.size();
+      CHECK(iv_remote_tick(ivr_now()) == IV_OK);
+      retire_all_new(p0);
+      f1_before = sc_frames[s1];
+      p0 = packets.size();
+      async_base = async_wakes;
+      CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s1] > f1_before; }));
+      retire_all_new(p0);
+    }
+
+    // (c) ivr_wake_after outside any surface dispatch (current == NULL) still wakes all surfaces via timer.
+    f1_before = sc_frames[s1];
+    f2_before = sc_frames[s2];
+    p0 = packets.size();
+    async_base = async_wakes;
+    ivr_wake_after(25);
+    CHECK(wait_for_async_wake_then_tick(async_base, 1500, [&] { return sc_frames[s1] > f1_before && sc_frames[s2] > f2_before; }));
+    retire_all_new(p0);
+
+    // (d) Zero-damage unchanged skip vs every real-change guard.
+    sc_dirty_mode = 1;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    sc_dirty_mode = 2;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    // dirty_told == 0 -> submits
+    sc_dirty_mode = 0;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    // negative height -> submits IV_FULL_FRAME
+    sc_dirty_mode = 3;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0);
+    // real dirty rect -> submits partial delta
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK(last_s1_frame.damage_count == 1 && last_s1_frame.flags == 0);
+    // Failed outer encode (IV_NO_SPACE) -> zero-damage retry AND partial-damage retry both emit IV_FULL_FRAME
+    iv_remote_win_fail_next_encode_for_test();
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets.size() == p0);
+    sc_dirty_mode = 1;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0);
+    iv_remote_win_fail_next_encode_for_test();
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets.size() == p0);
+    sc_dirty_mode = 4;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0 && last_s1_frame.damage_count == 0);
+    // Failed expand_rows (count = -1) -> zero-damage retry emits IV_FULL_FRAME
+    sc_bad_expand = 1;
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_LIMIT && packets.size() == p0);
+    sc_bad_expand = 0;
+    sc_dirty_mode = 1;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0);
+    // Explicit iv_remote_abort after changing content -> zero-damage retry must emit IV_FULL_FRAME with new color
+    sc_box_r = 0.0f;
+    sc_box_b = 1.0f;
+    sc_abort_mode = 1;
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    sc_dirty_mode = 1;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0 && last_s1_rgb[0] == 0.0f && last_s1_rgb[2] == 1.0f);
+    // Next unchanged zero-damage tick skips cleanly again
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    // Frame returning without ivr_present (tick's trailing iv_remote_abort) -> partial-damage retry emits IV_FULL_FRAME
+    sc_box_r = 1.0f;
+    sc_box_b = 0.0f;
+    sc_abort_mode = 2;
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    sc_dirty_mode = 4;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0 && last_s1_frame.damage_count == 0 &&
+          last_s1_rgb[0] == 1.0f && last_s1_rgb[2] == 0.0f);
+    // iv_remote_invalidate overrides zero-damage skip once
+    sc_dirty_mode = 1;
+    p0 = packets.size();
+    iv_remote_invalidate(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    // iv_remote_request overrides zero-damage skip
+    uint64_t rt = iv_remote_request(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    iv_remote_cancel(s1, rt);
+    retire_all_new(p0);
+    // clear change and count change override skip
+    sc_clear_r = 0.5;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    sc_clear_r = 0.0;
+    sc_count = 2;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    sc_count = 1;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    // resize and IV_CANCELED override skip
+    p0 = packets.size();
+    CHECK(iv_remote_resize(s1, 64, 64, 1) == IV_OK);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    iv_remote_retire(&packets.back().lease, IV_CANCELED);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 2);
+    retire_all_new(p0 + 1);
+    // image bind failure recovery + clean skip + free (IV_DROP) override
+    int img = ivr_image_load(png.data(), (int)png.size(), 0);
+    CHECK(img > 0 && wait_for([&] { double info[4] = {}; return ivr_image_info(img, info) == 1; }));
+    // Transient image bind failure (IV_NO_SPACE) -> removing image with out-of-bounds damage must NOT skip
+    // and must emit IV_FULL_FRAME; same for unrelated partial damage.
+    sc_img_id = img;
+    iv_remote_win_fail_next_image_bind_for_test();
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets.size() == p0);
+    sc_img_id = 0;
+    sc_dirty_mode = 2;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0);
+    sc_img_id = img;
+    iv_remote_win_fail_next_image_bind_for_test();
+    sc_dirty_mode = 4;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets.size() == p0);
+    sc_img_id = 0;
+    sc_dirty_mode = 4;
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    CHECK((last_s1_frame.flags & IV_FULL_FRAME) != 0 && last_s1_frame.damage_count == 0);
+    sc_dirty_mode = 1;
+    sc_img_id = img;
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0);
+    sc_img_id = 0;
+    ivr_image_free(img);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() == p0 + 1);
+    retire_all_new(p0);
+    // Wire v2 op queued overrides zero-damage skip specifically for s1
+    float lrect[64] = {};
+    lrect[2] = lrect[3] = 16; lrect[11] = 1; lrect[18] = lrect[19] = 16;
+    CHECK(ivr_layer_render(s2, 61, 16, 16, 1.0, lrect, 1) == 1);
+    p0 = packets.size();
+    ivr_request_surface(s1);
+    CHECK(iv_remote_tick(ivr_now()) == IV_OK && packets.size() >= p0 + 1);
+    bool saw_s1 = false;
+    for (size_t i = p0; i < packets.size(); ++i)
+      if (packets[i].lease.surface == (uint32_t)s1) saw_s1 = true;
+    CHECK(saw_s1);
+    retire_all_new(p0);
+    ivr_layer_destroy(s2, 61);
+
+    v2_frame_hook = NULL;
+    ivr_detach(s2);
+    ivr_detach(s1);
+  }
 
   if (failed) {
     printf("remote_win_test: FAILED\n");

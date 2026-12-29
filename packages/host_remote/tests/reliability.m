@@ -6,8 +6,14 @@ static int observe_drain_drops_encode = 0;
 static int drain_drops_encode_calls = 0;
 static uint32_t drain_drops_max_op_count = 0;
 static int drain_drops_nonnull_ops = 0;
+static int fail_next_encode_no_space = 0;
+static int fail_next_image_bind_no_space = 0;
 static iv_result test_iv_host_encode(iv_host *host, const iv_frame *f, const float *instances, size_t floats,
                                      uint8_t *packet, size_t capacity, size_t *written, iv_gpu_lease *lease) {
+  if (fail_next_encode_no_space) {
+    fail_next_encode_no_space = 0;
+    return IV_NO_SPACE;
+  }
   if (observe_drain_drops_encode && f && f->instance_count == 0U && f->damage_count == 0U && instances == NULL &&
       floats == 0U) {
     ++drain_drops_encode_calls;
@@ -16,8 +22,20 @@ static iv_result test_iv_host_encode(iv_host *host, const iv_frame *f, const flo
   }
   return iv_host_encode(host, f, instances, floats, packet, capacity, written, lease);
 }
+static iv_result test_iv_host_image(iv_host *host, const iv_update *u) {
+  if (fail_next_image_bind_no_space && u && u->format != IV_DROP) {
+    fail_next_image_bind_no_space = 0;
+    return IV_NO_SPACE;
+  }
+  return iv_host_image(host, u);
+}
 #define iv_host_encode test_iv_host_encode
+#ifdef iv_host_image
+#undef iv_host_image
+#endif
+#define iv_host_image test_iv_host_image
 #include "../native/remote.m"
+#undef iv_host_image
 #undef iv_host_encode
 
 // Compatibility aliases for the C op-stream core (packages/host_remote/native/remote_ops.h).
@@ -92,6 +110,9 @@ static int packets[3], reject, n;
 static float scene[IV_MAX_UPDATES + 1][IV_INSTANCE_FLOATS];
 static const float *custom_present_rows = NULL;
 static int custom_present_count = 0;
+static double custom_present_r = 0, custom_present_g = 0, custom_present_b = 0;
+static int dirty_hook_mode = 0;  // 0=none, 1=(0,0,0,0), 2=oob, 3=neg-h, 4=rect
+static void idle_diag_pre_present_hook(int wid);
 static void (*frame_pre_present_hook)(int wid) = NULL;
 static iv_frame received[3];
 static iv_base bases[3];
@@ -216,9 +237,9 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
   }
   if (frame_pre_present_hook) frame_pre_present_hook(wid);
   if (custom_present_rows) {
-    ivr_present(custom_present_rows, custom_present_count, 0, 0, 0);
+    ivr_present(custom_present_rows, custom_present_count, custom_present_r, custom_present_g, custom_present_b);
   } else {
-    ivr_present(*scene, wid == 1 ? n : 0, 0, 0, 0);
+    ivr_present(*scene, wid == 1 ? n : 0, custom_present_r, custom_present_g, custom_present_b);
   }
   if (in_tick_reschedule == wid) {
     ivr_request_surface(wid);
@@ -646,6 +667,35 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
   iv_remote_invalidate(1);
   assert(iv_remote_tick(ivr_now()) == IV_OK);
   iv_remote_retire(&last[1], IV_RELEASED);
+
+  // (5b) Wire v2 ops (including pending ops from another surface) veto zero-damage unchanged skip.
+  {
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 2);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[2], IV_RELEASED);
+    frame_pre_present_hook = idle_diag_pre_present_hook;
+    dirty_hook_mode = 1;
+    int p1 = packets[1];
+    // With all ops acked and unchanged state, zero-damage skips.
+    ivr_request_surface(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+    // Queueing a layer render op (even targeting surface 2) vetoes skip on surface 1.
+    assert(ivr_layer_render(2, 60, 16, 16, 1.0, rect, 1) == 1);
+    ivr_request_surface(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    iv_remote_retire(&last[2], IV_RELEASED);
+    feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+    // Once acked and surface 1 has synced, zero-damage skips again.
+    p1 = packets[1];
+    ivr_request_surface(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+    dirty_hook_mode = 0;
+    frame_pre_present_hook = NULL;
+    ivr_layer_destroy(2, 60);
+    feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+    ivr_detach(2);
+  }
 
   // (6) Unified cross-op coverage & per-layer blocking across SHADER_RUN / LAYER_RENDER / MESH_DRAW:
   //     (a) SHADER_RUN(77) fails, but a newer non-failed LAYER_RENDER(77) in the same acked batch covers it ->
@@ -2449,6 +2499,303 @@ static void targeted_wake(void *parent) {
   in_tick_reschedule = 0;
   assert(iv_remote_tick(ivr_now()) == IV_OK);
   iv_remote_retire(&last[2], IV_RELEASED);
+  ivr_detach(2);
+}
+
+static int wake_after_hook_wid = 0;
+static int wake_after_target_wid = 0;  // 0: ivr_wake_after; >0: ivr_wake_after_for(target_wid, ms)
+static double wake_after_hook_ms = 0;
+static void idle_diag_pre_present_hook(int wid) {
+  if (wake_after_hook_wid == wid) {
+    int twid = wake_after_target_wid;
+    wake_after_hook_wid = 0;
+    wake_after_target_wid = 0;
+    if (twid > 0) ivr_wake_after_for(twid, wake_after_hook_ms);
+    else ivr_wake_after(wake_after_hook_ms);
+  }
+  if (wid == 1) {
+    if (dirty_hook_mode == 1) ivr_dirty(0, 0, 0, 0);
+    else if (dirty_hook_mode == 2) ivr_dirty(500, 500, 10, 10);
+    else if (dirty_hook_mode == 3) ivr_dirty(0, 0, 10, -1);
+    else if (dirty_hook_mode == 4) ivr_dirty(2, 2, 10, 10);
+  }
+}
+
+static void pump_until(BOOL (^done)(void), double timeout_ms) {
+  double t0 = ivr_now();
+  while (!done() && ivr_now() - t0 < timeout_ms) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+  }
+}
+
+static void idle_wake_and_noop_skip(void *parent) {
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  custom_present_r = custom_present_g = custom_present_b = 0;
+  if (surfaces[@1]->pending) {
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+  }
+  assert(ivr_attach(parent, 0, 0) == 2);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+
+  // 1. ivr_wake_after called during surface 2's frame wakes ONLY surface 2 (never idle sibling 1).
+  frame_pre_present_hook = idle_diag_pre_present_hook;
+  wake_after_hook_wid = 2;
+  wake_after_target_wid = 0;
+  wake_after_hook_ms = 15;
+  ivr_request_surface(2);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  pump_until(^BOOL { return surfaces[@2]->pending != 0; }, 1000.0);
+  assert(surfaces[@2]->pending && !surfaces[@1]->pending);
+  int p1 = packets[1], p2 = packets[2];
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  assert(packets[1] == p1 && packets[2] == p2 + 1);
+  iv_remote_retire(&last[2], IV_RELEASED);
+
+  // 1b. Logical window switch: ivr_wake_after_for(2, 15) during surface 1's dispatch wakes ONLY surface 2.
+  wake_after_hook_wid = 1;
+  wake_after_target_wid = 2;
+  wake_after_hook_ms = 15;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  pump_until(^BOOL { return surfaces[@2]->pending != 0; }, 1000.0);
+  assert(surfaces[@2]->pending && !surfaces[@1]->pending);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+
+  // 1c. Unknown positive wid in ivr_wake_after_for(999, 15) must not broadcast.
+  ivr_wake_after_for(999, 15);
+  [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+
+  // 2. Detaching surface 2 while its scoped wake is armed and reusing wid=2 must not wake the new surface.
+  wake_after_hook_wid = 2;
+  wake_after_target_wid = 0;
+  wake_after_hook_ms = 25;
+  ivr_request_surface(2);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  ivr_detach(2);
+  assert(ivr_attach(parent, 0, 0) == 2);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+
+  // 2b. Background-thread ivr_wake_after_for(2, 30) + detach + reuse wid=2 must not wake the new surface.
+  {
+    dispatch_group_t grp = dispatch_group_create();
+    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+      assert(!NSThread.isMainThread);
+      ivr_wake_after_for(2, 30);
+    });
+    assert(dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+    ivr_detach(2);
+    assert(ivr_attach(parent, 0, 0) == 2);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[2], IV_RELEASED);
+    assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.09]];
+    assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  }
+
+  // 3. ivr_wake_after called outside any surface dispatch (current == nil) still broadcasts to all.
+  ivr_wake_after(15);
+  pump_until(^BOOL { return surfaces[@1]->pending && surfaces[@2]->pending; }, 1000.0);
+  assert(surfaces[@1]->pending && surfaces[@2]->pending);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  iv_remote_retire(&last[2], IV_RELEASED);
+
+  // 4. Zero-damage unchanged frames skip wire encoding/submit, while every real change still submits.
+  p1 = packets[1];
+  dirty_hook_mode = 1;  // ivr_dirty(0, 0, 0, 0)
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+  dirty_hook_mode = 2;  // clipped out-of-bounds dirty rect
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+
+  // Calling ivr_present without ivr_dirty (dirty_told == 0) never skips.
+  dirty_hook_mode = 0;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Negative height dirty rect forces full redraw.
+  dirty_hook_mode = 3;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].flags & IV_FULL_FRAME);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Positive in-bounds dirty rect sends a delta packet.
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].damage_count == 1 && received[1].flags == 0);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // 4b. Failed outer encode (IV_NO_SPACE) invalidates skip baseline AND forces IV_FULL_FRAME on retry
+  //     both when the retry reports zero damage AND when the retry reports unrelated partial damage.
+  fail_next_encode_no_space = 1;
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets[1] == p1);
+  // Zero-damage retry must NOT skip and must emit IV_FULL_FRAME.
+  dirty_hook_mode = 1;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].flags & IV_FULL_FRAME);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  // Unrelated partial-damage retry after IV_NO_SPACE must STILL emit IV_FULL_FRAME.
+  fail_next_encode_no_space = 1;
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets[1] == p1);
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert((received[1].flags & IV_FULL_FRAME) && received[1].damage_count == 0);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  // Failed expand_rows (count = -1) also invalidates baseline so zero-damage retry emits IV_FULL_FRAME.
+  custom_present_rows = *scene;
+  custom_present_count = -1;
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_LIMIT && packets[1] == p1);
+  custom_present_rows = NULL;
+  custom_present_count = 0;
+  dirty_hook_mode = 1;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].flags & IV_FULL_FRAME);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Explicit iv_remote_invalidate overrides zero-damage skip once; subsequent unchanged ticks skip again.
+  dirty_hook_mode = 1;
+  iv_remote_invalidate(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+
+  // Explicit iv_remote_request (with receipt ticket) overrides zero-damage skip.
+  uint64_t tkt = iv_remote_request(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1 && received[1].ticket == tkt);
+  iv_remote_cancel(1, tkt);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Clear color change or instance count change overrides zero-damage skip.
+  custom_present_r = 0.25;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  custom_present_r = 0;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 2);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  n = 1;
+  scene[0][2] = scene[0][3] = 8;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 2);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Resize or IV_CANCELED resets has_submitted so the next frame submits even with zero damage.
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_CANCELED);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 2);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+
+  // Dirty glyph upload or pending image drop overrides zero-damage skip.
+  glyphs = 1;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  glyphs = 0;
+  p1 = packets[1];
+  uint8_t tiny[20] = "MBRAWPRE";
+  tiny[8] = tiny[12] = 1;
+  int img = ivr_image_load(tiny, sizeof(tiny), 0);
+  assert(img > 0);
+  await_image(img);
+  // Transient image bind failure (IV_NO_SPACE) must invalidate baseline so subsequent zero/out-of-bounds
+  // damage and unrelated partial damage retries emit IV_FULL_FRAME.
+  scene[0][2] = scene[0][3] = 4; scene[0][5] = 4; scene[0][20] = (float)img;
+  n = 1;
+  fail_next_image_bind_no_space = 1;
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets[1] == p1);
+  // Remove image, report only out-of-bounds damage: must NOT skip and must emit IV_FULL_FRAME.
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  dirty_hook_mode = 2;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].flags & IV_FULL_FRAME);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  // Bind failure followed by unrelated partial damage retry must ALSO emit IV_FULL_FRAME.
+  scene[0][2] = scene[0][3] = 4; scene[0][5] = 4; scene[0][20] = (float)img;
+  n = 1;
+  fail_next_image_bind_no_space = 1;
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets[1] == p1);
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  dirty_hook_mode = 4;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert((received[1].flags & IV_FULL_FRAME) && received[1].damage_count == 0);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  dirty_hook_mode = 1;
+  scene[0][2] = scene[0][3] = 4; scene[0][5] = 4; scene[0][20] = (float)img;
+  n = 1;
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  p1 = packets[1];
+  // Same image bound & clean: zero-damage skips.
+  ivr_request_surface(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1);
+  // Freeing the bound image queues IV_DROP: must submit even with zero damage.
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  ivr_image_free(img);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && packets[1] == p1 + 1);
+  assert(received[1].update_count >= 1 && received[1].updates[0].format == IV_DROP);
+  iv_remote_retire(&last[1], IV_RELEASED);
+
+  dirty_hook_mode = 0;
+  frame_pre_present_hook = NULL;
   ivr_detach(2);
 }
 
@@ -4644,6 +4991,7 @@ int main(void) {
     pictures((__bridge void *)parent);
     targeted_wake((__bridge void *)parent);
     iv_remote_set_diagnostic(NULL, NULL);
+    idle_wake_and_noop_skip((__bridge void *)parent);
     ivr_detach(1);
     layer_render_atlas_and_reasons(parent);
     mesh_draw_guest_tests(parent);

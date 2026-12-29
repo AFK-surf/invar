@@ -123,6 +123,7 @@ pub struct Host {
   pub mut relaunch : Option[() -> Bool]
   pub mut render_composed : Option[(Int) -> Bool]
   pub mut wake_after : (Double) -> Unit
+  pub mut wake_after_shared : Option[(Double) -> Unit]
   pub mut touch_hold_wait : () -> Double
   pub mut finger_followed : () -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
@@ -587,6 +588,7 @@ pub fn Host::noop() -> Host {
     relaunch: Option::None,
     render_composed: Option::None,
     wake_after: local_unit_double,
+    wake_after_shared: Option::None,
     touch_hold_wait: local_zero_double,
     finger_followed: local_unit,
     font_metrics: fn(_, _, _, _) { () },
@@ -2315,6 +2317,17 @@ pub fn ime_owed(wid : Int, owed : Bool) -> Unit {
 ///|
 pub fn wake_after(ms : Double) -> Unit {
   (current.v.wake_after)(ms)
+}
+
+///|
+/// Schedules a wake after `ms` ms for process-shared work (such as the shared runtime timer):
+/// hosts with surface-scoped `wake_after` may target the requesting surface while it lives and
+/// fall back to waking any surviving surface if it closes before expiry.
+pub fn wake_after_shared(ms : Double) -> Unit {
+  match current.v.wake_after_shared {
+    Some(f) => f(ms)
+    Option::None => (current.v.wake_after)(ms)
+  }
 }
 
 ///|

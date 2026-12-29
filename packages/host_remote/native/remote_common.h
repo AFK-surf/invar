@@ -74,9 +74,42 @@ int iv_remote_slots_retire(iv_remote_slot_state *s, const iv_gpu_lease *lease, i
 
 // ---- Damage ----
 
-// Adds damage (x, y, w, h) in layout points to `frame`, clipped to its pixels. A negative width or a full damage list
-// turns the frame into a full redraw (`*full`, the list emptied); nothing is added once `*full`.
+// Adds damage (x, y, w, h) in layout points to `frame`, clipped to its pixels. A negative extent, non-finite
+// value, or a full damage list turns the frame into a full redraw (`*full`, the list emptied); nothing is added
+// once `*full`.
 void iv_remote_dirty_rect(iv_frame *frame, int *full, double x, double y, double w, double h);
+
+// ---- Unchanged zero-damage present skip ----
+
+// Surface and frame state at ivr_present entry. Plain booleans and counters so the AppKit host (remote.m) and
+// windowless hosts (remote_win.cpp) share one predicate for skipping a genuinely unchanged zero-damage frame
+// instead of letting iv_host_encode promote damage_count == 0 into IV_FULL_FRAME.
+typedef struct {
+  int nested;
+  int has_submitted;
+  int dirty_told;
+  int full;
+  uint32_t damage_count;
+  uint32_t frame_flags;
+  int force_present;
+  uint64_t wanted_ticket;
+  uint64_t frame_ticket;
+  int atlas_retry;
+  int atlas_lost;
+  int atlas_refused;
+  int text_gen_changed;
+  uint32_t extra_unbinds;
+  int host_dirty;
+  int ops_active;
+  int scene_images_unbound;
+  int clear_same;
+  int backdrop_same;
+  int instance_count_same;
+} iv_remote_skip_check;
+
+// Returns 1 when ivr_present can safely skip encoding and submitting a wire packet because the caller reported
+// zero damage and every surface, atlas, image, receipt and op-stream state is unchanged since the last packet.
+int iv_remote_can_skip_unchanged(const iv_remote_skip_check *c);
 
 // ---- Windowless input ----
 

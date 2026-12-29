@@ -159,7 +159,8 @@ int iv_remote_slots_retire(iv_remote_slot_state *s, const iv_gpu_lease *l, int *
 
 void iv_remote_dirty_rect(iv_frame *frame, int *full, double x, double y, double w, double h) {
   if (*full) return;
-  if (w < 0 || frame->damage_count == IV_MAX_DAMAGE) {
+  if (w < 0 || h < 0 || !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
+      frame->damage_count == IV_MAX_DAMAGE) {
     *full = 1;
     frame->damage_count = 0;
     return;
@@ -304,6 +305,15 @@ int iv_remote_op_timers_pop_due(iv_remote_op_timers *t, double now_ms, int done_
     t->owed.gen = 0;
   }
   return pick;
+}
+
+int iv_remote_can_skip_unchanged(const iv_remote_skip_check *c) {
+  if (!c) return 0;
+  return !c->nested && c->has_submitted && c->dirty_told && !c->full && c->damage_count == 0 &&
+         c->frame_flags == 0 && !c->force_present && c->wanted_ticket == 0 && c->frame_ticket == 0 &&
+         !c->atlas_retry && !c->atlas_lost && !c->atlas_refused && !c->text_gen_changed &&
+         c->extra_unbinds == 0 && !c->host_dirty && !c->ops_active && !c->scene_images_unbound &&
+         c->clear_same && c->backdrop_same && c->instance_count_same;
 }
 
 uint32_t iv_remote_next_image_id(uint32_t prev) {

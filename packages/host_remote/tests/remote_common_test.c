@@ -301,6 +301,67 @@ static void test_dirty(void) {
   CHECK(!full && f.damage_count == (uint32_t)IV_MAX_DAMAGE);
   iv_remote_dirty_rect(&f, &full, 0, 10, 1, 1);  // one past the list: a full redraw
   CHECK(full && f.damage_count == 0);
+
+  // Zero-extent rect keeps full=0 and damage_count=0; negative height and non-finite inputs force full.
+  memset(&f, 0, sizeof(f));
+  f.width = 200, f.height = 100, f.scale = 2;
+  full = 0;
+  iv_remote_dirty_rect(&f, &full, 0, 0, 0, 0);
+  CHECK(!full && f.damage_count == 0);
+  iv_remote_dirty_rect(&f, &full, 0, 0, 10, -1);
+  CHECK(full && f.damage_count == 0);
+  double bad_rects[5][4] = {
+      {0, 0, 10, 10}, {0, 0, 10, 10}, {0, 0, 10, 10}, {0, 0, 10, 10}, {0, 0, INFINITY, 10},
+  };
+  bad_rects[0][0] = bad_rects[1][1] = bad_rects[2][2] = bad_rects[3][3] = not_a_number();
+  for (unsigned i = 0; i < 5; i++) {
+    memset(&f, 0, sizeof(f));
+    f.width = 200, f.height = 100, f.scale = 2;
+    full = 0;
+    iv_remote_dirty_rect(&f, &full, bad_rects[i][0], bad_rects[i][1], bad_rects[i][2], bad_rects[i][3]);
+    CHECK(full && f.damage_count == 0);
+  }
+}
+
+static void test_can_skip_unchanged(void) {
+  CHECK(iv_remote_can_skip_unchanged(NULL) == 0);
+  iv_remote_skip_check base;
+  memset(&base, 0, sizeof(base));
+  base.has_submitted = 1;
+  base.dirty_told = 1;
+  base.clear_same = 1;
+  base.backdrop_same = 1;
+  base.instance_count_same = 1;
+  CHECK(iv_remote_can_skip_unchanged(&base) == 1);
+
+  // Every single guard must independently veto skipping.
+#define CHECK_VETO(assign)                \
+  do {                                    \
+    iv_remote_skip_check t = base;        \
+    t.assign;                             \
+    CHECK(iv_remote_can_skip_unchanged(&t) == 0); \
+  } while (0)
+  CHECK_VETO(nested = 1);
+  CHECK_VETO(has_submitted = 0);
+  CHECK_VETO(dirty_told = 0);
+  CHECK_VETO(full = 1);
+  CHECK_VETO(damage_count = 1);
+  CHECK_VETO(frame_flags = IV_FULL_FRAME);
+  CHECK_VETO(force_present = 1);
+  CHECK_VETO(wanted_ticket = 1);
+  CHECK_VETO(frame_ticket = 1);
+  CHECK_VETO(atlas_retry = 1);
+  CHECK_VETO(atlas_lost = 1);
+  CHECK_VETO(atlas_refused = 1);
+  CHECK_VETO(text_gen_changed = 1);
+  CHECK_VETO(extra_unbinds = 1);
+  CHECK_VETO(host_dirty = 1);
+  CHECK_VETO(ops_active = 1);
+  CHECK_VETO(scene_images_unbound = 1);
+  CHECK_VETO(clear_same = 0);
+  CHECK_VETO(backdrop_same = 0);
+  CHECK_VETO(instance_count_same = 0);
+#undef CHECK_VETO
 }
 
 static void set_cursor(void *context, int id, int cursor) { (void)context, (void)id, (void)cursor; }
@@ -477,6 +538,7 @@ int main(void) {
   test_compute_bounds();
   test_slots();
   test_dirty();
+  test_can_skip_unchanged();
   test_input();
   test_op_timers_arm_and_replace();
   test_op_timers_earliest_and_can_wake();

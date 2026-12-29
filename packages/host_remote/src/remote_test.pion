@@ -1,5 +1,6 @@
 import "ui"
 import "hostapi"
+import "signals"
 
 extern "C" fn exercise() -> Int = "ivr_exercise"
 
@@ -19,6 +20,72 @@ extern "C" fn test_haptic(kind : Int) -> Unit = "ivr_test_haptic" {
   hostapi::haptic(kind)
 }
 
+extern "C" fn observe_owner(owner : Int, now : Int, target : Int) -> Unit = "ivr_test_observe_owner"
+extern "C" fn observe_shared_fired(wid : Int) -> Unit = "ivr_test_observe_shared_fired"
+
+let frame_ticks : Array[Int] = [0, 0, 0, 0, 0, 0, 0, 0]
+let second_hook_id : Array[Int] = [-1]
+let second_change_armed : Array[Int] = [0]
+let second_bg_step : Array[Int] = [0]
+let wake_switch_target : Array[Int] = [0]
+let anim_hook_id : Array[Int] = [-1]
+let abort_hook_id : Array[Int] = [-1]
+let abort_step : Array[Int] = [0]
+let reactive_hook_id : Array[Int] = [-1]
+let reactive_trigger : signals::Signal[Int] = signals::signal(0)
+let reactive_armed : Array[Int] = [0]
+let reactive_ready : Array[Int] = [0]
+let shared_inframe_arm_wid : Array[Int] = [0]
+
+extern "C" fn test_frame_ticks(wid : Int) -> Int = "ivr_test_frame_ticks" {
+  if wid >= 0 && wid < frame_ticks.length() { frame_ticks[wid] } else { 0 }
+}
+
+extern "C" fn test_arm_second_change() -> Unit = "ivr_test_arm_second_change" {
+  second_change_armed[0] = 1
+}
+
+extern "C" fn test_arm_wake_switch(target_wid : Int) -> Unit = "ivr_test_arm_wake_switch" {
+  wake_switch_target[0] = target_wid
+}
+
+extern "C" fn test_fire_reactive(which : Int) -> Unit = "ivr_test_fire_reactive" {
+  ui::as_window(1, fn() { reactive_trigger.set(which) })
+}
+
+extern "C" fn test_mark_reactive_ready() -> Unit = "ivr_test_mark_reactive_ready" {
+  reactive_ready[0] = 1
+}
+
+extern "C" fn test_reset_abort_step() -> Unit = "ivr_test_reset_abort_step" {
+  abort_step[0] = 0
+}
+
+extern "C" fn test_clear_anim_hook() -> Unit = "ivr_test_clear_anim_hook" {
+  if anim_hook_id[0] >= 0 {
+    ui::remove_before_frame(anim_hook_id[0])
+    anim_hook_id[0] = -1
+  }
+}
+
+extern "C" fn test_reset_reactive_state() -> Unit = "ivr_test_reset_reactive_state" {
+  reactive_armed[0] = 0
+  reactive_ready[0] = 0
+  reactive_trigger.set(0)
+}
+
+extern "C" fn test_arm_shared_outside(wid : Int, ms : Double) -> Unit = "ivr_test_arm_shared_outside" {
+  ui::as_window(wid, fn() {
+    ui::runtime().after(ms.to_int(), fn() {
+      unsafe { observe_shared_fired(ui::current_window_id()) }
+    })
+  })
+}
+
+extern "C" fn test_arm_shared_inframe(wid : Int) -> Unit = "ivr_test_arm_shared_inframe" {
+  shared_inframe_arm_wid[0] = wid
+}
+
 test "remote embed preserves demand under back pressure and ignores stale receipts" {
   install()
   if !available() || !hostapi::groups_here() || hostapi::atlas_pages_now(false) < 1 {
@@ -27,15 +94,78 @@ test "remote embed preserves demand under back pressure and ignores stale receip
   if ui::texture_warp_supported() || !(ui::TextureWarp::new(32, 32) is None) {
     panic("remote host must not report texture_warp_supported or construct TextureWarp")
   }
-  ui::embed_start(fn(_, label) {
+  ui::embed_start(fn(wid, label) {
     fn(root) {
       if label == "Second" {
+        if second_hook_id[0] >= 0 {
+          ui::remove_before_frame(second_hook_id[0])
+          second_hook_id[0] = -1
+        }
         root.moves_window(true)
         root.box(fn(b) {
-          b.over_xy(0.0, 0.0).width(40.0).height(40.0).on_press(fn() { () })
+          let _ = b.over_xy(0.0, 0.0).width(40.0).height(40.0).on_press(fn() { () })
+          second_hook_id[0] = ui::on_before_frame(fn() {
+            if ui::current_window_id() == wid && second_change_armed[0] != 0 {
+              second_change_armed[0] = 0
+              second_bg_step[0] = second_bg_step[0] + 1
+              let _ = b.bg(if second_bg_step[0] % 2 == 1 { ui::rgba(34, 68, 102, 255) } else { ui::rgba(102, 68, 34, 255) })
+            }
+          })
+        })
+      } else if label == "AbortColor" {
+        if abort_hook_id[0] >= 0 {
+          ui::remove_before_frame(abort_hook_id[0])
+          abort_hook_id[0] = -1
+        }
+        root.box(fn(b) {
+          let _ = b.over_xy(0.0, 0.0).width(40.0).height(40.0).bg(ui::rgba(255, 0, 0, 255))
+          abort_hook_id[0] = ui::on_before_frame(fn() {
+            if ui::current_window_id() == wid {
+              abort_step[0] = abort_step[0] + 1
+              if abort_step[0] == 2 {
+                let _ = b.bg(ui::rgba(0, 0, 255, 255))
+                unsafe { abort_frame(wid) }
+              }
+            }
+          })
+        })
+      } else if label == "ReactiveOwner" {
+        if reactive_hook_id[0] >= 0 {
+          ui::remove_before_frame(reactive_hook_id[0])
+          reactive_hook_id[0] = -1
+        }
+        root.box(fn(b) {
+          let _ = b.over_xy(0.0, 0.0).width(40.0).height(40.0).bg(ui::rgba(255, 0, 0, 255))
+          let dispose = signals::effect(fn() {
+            let which = reactive_trigger.get()
+            if which > 0 {
+              unsafe { observe_owner(wid, ui::current_window_id(), ui::reactive_window_id()) }
+              reactive_armed[0] = which
+              reactive_ready[0] = 0
+              if which == 1 {
+                ui::wake_after(25.0)
+              } else if which == 2 {
+                ui::as_window(wid, fn() { ui::wake_after(25.0) })
+              } else {
+                ui::as_window(1, fn() { ui::wake_after(25.0) })
+              }
+            }
+          })
+          b.owns(dispose)
+          reactive_hook_id[0] = ui::on_before_frame(fn() {
+            if ui::current_window_id() == wid && reactive_ready[0] == 1 && reactive_armed[0] > 0 {
+              let which = reactive_armed[0]
+              reactive_ready[0] = 0
+              reactive_armed[0] = 0
+              let _ = b.bg(if which == 1 { ui::rgba(0, 0, 255, 255) } else { ui::rgba(0, 255, 0, 255) })
+            }
+          })
         })
       } else if label == "Animated" {
-        ui::on_before_frame(fn() { hostapi::request_frame_on() })
+        if anim_hook_id[0] >= 0 {
+          ui::remove_before_frame(anim_hook_id[0])
+        }
+        anim_hook_id[0] = ui::on_before_frame(fn() { hostapi::request_frame_on() })
         hostapi::request_frame_on()
         root.words(label)
       } else {
@@ -43,6 +173,40 @@ test "remote embed preserves demand under back pressure and ignores stale receip
       }
     }
   })
+  let tick_hook_id = ui::on_before_frame(fn() {
+    let w = ui::current_window_id()
+    if w >= 0 && w < frame_ticks.length() {
+      frame_ticks[w] = frame_ticks[w] + 1
+    }
+    if w == 1 && wake_switch_target[0] > 0 {
+      let target = wake_switch_target[0]
+      wake_switch_target[0] = 0
+      ui::as_window(target, fn() { (hostapi::host().wake_after)(15.0) })
+    }
+    if shared_inframe_arm_wid[0] > 0 && w == shared_inframe_arm_wid[0] {
+      shared_inframe_arm_wid[0] = 0
+      ui::runtime().after(35, fn() {
+        unsafe { observe_shared_fired(ui::current_window_id()) }
+      })
+    }
+  })
   let rc = unsafe { exercise() }
+  ui::remove_before_frame(tick_hook_id)
+  if second_hook_id[0] >= 0 {
+    ui::remove_before_frame(second_hook_id[0])
+    second_hook_id[0] = -1
+  }
+  if abort_hook_id[0] >= 0 {
+    ui::remove_before_frame(abort_hook_id[0])
+    abort_hook_id[0] = -1
+  }
+  if reactive_hook_id[0] >= 0 {
+    ui::remove_before_frame(reactive_hook_id[0])
+    reactive_hook_id[0] = -1
+  }
+  if anim_hook_id[0] >= 0 {
+    ui::remove_before_frame(anim_hook_id[0])
+    anim_hook_id[0] = -1
+  }
   if rc != 1 { panic("remote surface contract rc=\{rc}") }
 }
