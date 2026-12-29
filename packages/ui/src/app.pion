@@ -609,6 +609,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // nothing: painted whole, and a window that has handed its host nothing hands it all of itself the first time
   let unseen = c.shots.is_empty() && hostapi::frame_unpresented()
   frame_unseen.v = painted_once.v && unseen
+  image_stamping.v = !frame_unseen.v
   let first_unseen = !painted_once.v && unseen
   if !frame_unseen.v && unseen_owed.v {
     unseen_owed.v = false
@@ -631,6 +632,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
         let any_ready = signals::ref_new(false)
         frame_running.v = false
         in_frame.v = false
+        image_stamping.v = false
         frame_moment.v = -1.0
         frame_built.v = false
         wait_batch(fn() -> Bool {
@@ -642,6 +644,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
         mark_pending_images_settled()
         frame_running.v = true
         in_frame.v = true
+        image_stamping.v = true
         frame_moment.v = t
         if any_ready.v {
           let prev_wants = c.wants_frame
@@ -678,6 +681,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
     _ => ()
   }
   in_frame.v = false
+  image_stamping.v = false
   // inputs came before this frame: one more, for what they changed late in it (inputrec.pion `took_input`), built where
   // what is built took them (inputs_taken), else as what it read changed (frame_watch.pion)
   c.took_input = fed
@@ -736,7 +740,12 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   log_drawn(w, h, scale, t)
   // (a frame of the looks alone drew no picture of its own: none is let go for it; nor one painting nothing)
   if !looks_drawn.v && !frame_unseen.v {
-    hostapi::work_part(fn() { "present/trim_images" }, fn() { c.trim_images() })
+    record_window_image_frame(window_now.now, c.frame_no)
+    hostapi::work_part(fn() { "present/trim_images" }, fn() {
+      if !c.images_pressure_answered() {
+        c.trim_images()
+      }
+    })
   }
   let t4 = work_now()
   let c4 = work_thread_cpu()

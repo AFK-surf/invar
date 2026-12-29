@@ -20,6 +20,248 @@ pub enum Fit {
 }
 
 ///|
+/// Per-window generation and last real painted frame number (updated in place in steady state, zero per-frame allocation).
+struct WindowImageFrame {
+  mut gen : Int
+  mut frame : Int
+}
+
+///|
+fn image_window_gen(wid : Int) -> Int {
+  if wid <= 0 {
+    0
+  } else {
+    window_live_gen.get(wid).unwrap_or(-1)
+  }
+}
+
+///|
+fn image_window_alive(wid : Int, gen : Int) -> Bool {
+  if wid < 0 || gen < 0 {
+    false
+  } else if wid == 0 {
+    gen == 0
+  } else {
+    match window_live_gen.get(wid) {
+      Some(g) => g == gen
+      Option::None => false
+    }
+  }
+}
+
+///|
+/// Whose last frame keeps its pictures as others are let go of (`pins`). A memory warning: the windows shown.
+fn pins_shown(wid : Int) -> Bool {
+  signals::untracked(fn() { window_visible_of(wid) })
+}
+
+///|
+/// After a frame: the window it was presented in too, drawn before the host says it is shown.
+fn pins_presented(wid : Int) -> Bool {
+  wid == window_now.now || pins_shown(wid)
+}
+
+///|
+/// The app hidden: every window, each said not to be shown by then (window_states_refresh).
+fn pins_all(_wid : Int) -> Bool {
+  true
+}
+
+///|
+fn image_stamp_slot_live(wid : Int, gen : Int, frame : Int, pins : (Int) -> Bool) -> Bool {
+  if !image_window_alive(wid, gen) {
+    return false
+  }
+  match window_image_frame.get(wid) {
+    Some(wf) if wf.gen == gen && frame < wf.frame => false
+    _ => pins(wid)
+  }
+}
+
+///|
+fn forget_window_image_frame(wid : Int) -> Unit {
+  window_image_frame.remove(wid)
+  image_pressure_owed.remove(wid)
+}
+
+///|
+fn clear_window_image_frames() -> Unit {
+  window_image_frame.clear()
+  image_pressure_owed.clear()
+}
+
+///|
+fn record_window_image_frame(wid : Int, frame : Int) -> Unit {
+  if wid < 0 {
+    return
+  }
+  let gen = image_window_gen(wid)
+  if gen < 0 {
+    return
+  }
+  match window_image_frame.get(wid) {
+    Some(wf) => {
+      wf.gen = gen
+      wf.frame = frame
+    }
+    Option::None => window_image_frame.set(wid, WindowImageFrame::{ gen, frame })
+  }
+}
+
+///|
+/// Per-image / per-GIF-frame last-used stamp across windows. Single-window entries store `(wid, gen, frame)` inline
+/// with zero heap allocation; `more` is allocated lazily only when the same entry is drawn by multiple live windows.
+struct ImageUseStamp {
+  mut wid : Int
+  mut gen : Int
+  mut frame : Int
+  mut more : Option[collections::OrderedMap[Int, WindowImageFrame]]
+  mut seq : Int
+}
+
+///|
+fn ImageUseStamp::new() -> ImageUseStamp {
+  ImageUseStamp::{ wid: -1, gen: -1, frame: -1, more: Option::None, seq: 0 }
+}
+
+///|
+fn ImageUseStamp::reset(self : ImageUseStamp) -> Unit {
+  self.wid = -1
+  self.gen = -1
+  self.frame = -1
+  self.more = Option::None
+  self.seq = 0
+}
+
+///|
+fn compact_image_use_seq() -> Unit {
+  let stamps : Array[ImageUseStamp] = []
+  if !image_cache.is_empty() {
+    for i in 0..<image_cache.slot_len() {
+      if !image_cache.slot_live(i) { continue }
+      for e in image_cache.slot_val(i) {
+        if e.stamp.seq > 0 {
+          stamps.push(e.stamp)
+        }
+      }
+    }
+  }
+  if !moving_images.is_empty() {
+    for i in 0..<moving_images.slot_len() {
+      if !moving_images.slot_live(i) { continue }
+      let m = moving_images.slot_val(i)
+      if m.last_stamp.seq > 0 {
+        stamps.push(m.last_stamp)
+      }
+      for k in 0..<m.frame_stamps.length() {
+        if m.frame_stamps[k].seq > 0 {
+          stamps.push(m.frame_stamps[k])
+        }
+      }
+    }
+  }
+  collections::arr_sort_by(stamps, fn(a, b) {
+    if a.seq < b.seq { -1 } else if a.seq > b.seq { 1 } else { 0 }
+  })
+  for idx in 0..<stamps.length() {
+    stamps[idx].seq = idx + 1
+  }
+  image_use_seq.v = stamps.length()
+}
+
+///|
+fn ImageUseStamp::touch_seq(self : ImageUseStamp) -> Unit {
+  if image_use_seq.v == 2147483647 {
+    compact_image_use_seq()
+  }
+  let next = image_use_seq.v + 1
+  image_use_seq.v = next
+  self.seq = next
+}
+
+///|
+fn ImageUseStamp::mark(self : ImageUseStamp, wid : Int, frame : Int) -> Unit {
+  self.touch_seq()
+  if !image_stamping.v {
+    return
+  }
+  let gen = image_window_gen(wid)
+  if wid < 0 || gen < 0 {
+    return
+  }
+  match self.more {
+    Some(m) => {
+      match m.get(wid) {
+        Some(wf) => {
+          wf.gen = gen
+          wf.frame = frame
+        }
+        Option::None => m.set(wid, WindowImageFrame::{ gen, frame })
+      }
+    }
+    Option::None => {
+      if self.wid < 0 || self.wid == wid {
+        self.wid = wid
+        self.gen = gen
+        self.frame = frame
+      } else {
+        let m : collections::OrderedMap[Int, WindowImageFrame] = collections::ordered_map_new()
+        m.set(self.wid, WindowImageFrame::{ gen: self.gen, frame: self.frame })
+        m.set(wid, WindowImageFrame::{ gen, frame })
+        self.more = Some(m)
+        self.wid = -1
+        self.gen = -1
+        self.frame = -1
+      }
+    }
+  }
+}
+
+///|
+fn ImageUseStamp::never_drawn(self : ImageUseStamp) -> Bool {
+  self.wid < 0 && self.more is None
+}
+
+///|
+fn ImageUseStamp::live(self : ImageUseStamp, pins : (Int) -> Bool) -> Bool {
+  match self.more {
+    Option::None => image_stamp_slot_live(self.wid, self.gen, self.frame, pins)
+    Some(m) => {
+      if m.is_empty() {
+        return false
+      }
+      let mut alive = false
+      let mut dead : Option[Array[Int]] = Option::None
+      for i in 0..<m.slot_len() {
+        if !m.slot_live(i) { continue }
+        let w = m.slot_key(i)
+        let wf = m.slot_val(i)
+        if !image_window_alive(w, wf.gen) {
+          match dead {
+            Some(arr) => arr.push(w)
+            Option::None => dead = Some([w])
+          }
+        } else if image_stamp_slot_live(w, wf.gen, wf.frame, pins) {
+          alive = true
+        }
+      }
+      match dead {
+        Some(arr) => {
+          for w in arr {
+            m.remove(w)
+          }
+          if m.is_empty() {
+            self.more = Option::None
+          }
+        }
+        Option::None => ()
+      }
+      alive
+    }
+  }
+}
+
+///|
 struct ImageEntry {
   id : Int
   mut px : Int
@@ -29,10 +271,17 @@ struct ImageEntry {
   mut ow : Double
   mut oh : Double
   mut used : Int
+  stamp : ImageUseStamp
   mut ready_at : Double
   follows : Option[Double]
   mover : Mover
   mut fade_told : Bool
+}
+
+///|
+fn ImageEntry::mark_used(self : ImageEntry, wid : Int, frame : Int) -> Unit {
+  self.used = frame
+  self.stamp.mark(wid, frame)
 }
 
 ///|
@@ -810,6 +1059,7 @@ fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
       self.ow = image_info_out[2]
       self.oh = image_info_out[3]
       self.ready_at = self.follows.unwrap_or(now)
+      self.stamp.touch_seq()
     }
     self.state = st
   }
@@ -843,7 +1093,7 @@ fn Ctx::image_prefetch(self : Ctx, src : String, px : Double) -> Unit {
 
 ///|
 /// Read-only lookup for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
-/// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
+/// subscribes to `image_decodes_read`, touching `e.stamp` only when a ready stand-in entry is found.
 fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageEntry] {
   if is_snapshot_src(src) {
     return snapshot_entry(src)
@@ -882,8 +1132,8 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
       }
       match r {
         Some(e) => {
-          e.used = self.frame_no
-          built_used(fn() { e.used = g().frame_no })
+          e.mark_used(window_now.now, self.frame_no)
+          built_used(fn() { e.mark_used(window_now.now, g().frame_no) })
           Some(e)
         }
         Option::None => Option::None
@@ -895,7 +1145,7 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
 
 ///|
 /// Read-only check for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
-/// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
+/// subscribes to `image_decodes_read`, touching `e.stamp` only when a ready stand-in entry is found.
 fn Ctx::image_ready_cached(self : Ctx, src : String, px : Double) -> Bool {
   match self.image_for_cached(src, px) {
     Some(_) => true
@@ -933,6 +1183,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   let mut bigger : Option[ImageEntry] = Option::None
   let mut smaller : Option[ImageEntry] = Option::None
   let mut pending = false
+  let mut pending_entry : Option[ImageEntry] = Option::None
   let mut failed = false
   // (a decode is ready, or failed, as the host's word that it is says, at that word's moment: image_decoded; never as a
   // frame happens to look)
@@ -956,6 +1207,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       // size decodes))
       if e.px >= want {
         pending = true
+        if pending_entry is Option::None {
+          pending_entry = Some(e)
+        }
       }
     } else if e.px == want {
       good = Some(e)
@@ -1002,11 +1256,13 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       ow: 0.0,
       oh: 0.0,
       used: used,
+      stamp: ImageUseStamp::new(),
       ready_at: 0.0,
       follows: match fallback { Some(f) => Some(f.ready_at); Option::None => Option::None },
       mover: Mover::new(),
       fade_told: false,
     }
+    e.mark_used(window_now.now, used)
     // smallest first
     let mut k = 0
     while k < list.length() && list[k].px < want {
@@ -1027,15 +1283,26 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     }
     if e.state == 1 {
       good = Some(e)
+    } else if e.state == 0 {
+      pending_entry = Some(e)
     }
   }
   let r = if good is Some(_) { good } else { fallback }
   match r {
     Some(e) => {
-      e.used = used
-      built_used(fn() { e.used = g().frame_no })
+      e.mark_used(window_now.now, used)
+      built_used(fn() { e.mark_used(window_now.now, g().frame_no) })
     }
     Option::None => ()
+  }
+  if good is Option::None {
+    match pending_entry {
+      Some(pe) => {
+        pe.mark_used(window_now.now, used)
+        built_used(fn() { pe.mark_used(window_now.now, g().frame_no) })
+      }
+      Option::None => ()
+    }
   }
   r
 }
@@ -1122,35 +1389,52 @@ fn Ctx::image_px(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) 
 ///|
 /// Drops images not drawn this frame, least recently drawn first, until
 /// what is kept fits `budget`.
-fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
+fn Ctx::trim_images_to(self : Ctx, budget : Double, pins~ : (Int) -> Bool = pins_presented) -> Unit {
   images_said_trim()
   images_texture_evicted_trim()
   // (the frames of GIFs that move made past their first, by their own budget: gif.pion)
-  trim_gif_frames(self.frame_no, budget=if budget == 0.0 { 0 } else { gif_frames_budget.v })
+  trim_gif_frames(budget=if budget == 0.0 { 0 } else { gif_frames_budget.v }, pins~)
   let mut total = image_bytes.v
   if total <= budget {
     return
   }
   let all : Array[(String, ImageEntry)] = []
+  let mut undrawn = 0.0
   if !image_cache.is_empty() {
     for i in 0..<image_cache.slot_len() {
       if !image_cache.slot_live(i) { continue }
       let src = image_cache.slot_key(i)
       let list = image_cache.slot_val(i)
       for e in list {
-        if e.used < self.frame_no && e.state != 0 {
+        if !e.stamp.live(pins) && e.state != 0 {
           all.push((src, e))
+          if e.stamp.never_drawn() { undrawn = undrawn + e.w * e.h * 4.0 }
         }
       }
     }
   }
-  collections::arr_sort_by(all, fn(a, b) { (if a.1.used < b.1.used { -1 } else if a.1.used > b.1.used { 1 } else { 0 }) })
+  collections::arr_sort_by(all, fn(a, b) {
+    if a.1.stamp.seq < b.1.stamp.seq { -1 } else if a.1.stamp.seq > b.1.stamp.seq { 1 } else { 0 }
+  })
+  // (with windows beside, the newest of those no window has drawn yet stay, a quarter of the budget of them or the one
+  // that reaches past it: decoded for a window between its frames and let go of before it draws it, one would be decoded
+  // again each time and never drawn)
+  let room = if windows_beside.is_empty() { 0.0 } else { budget / 4.0 }
   for item in all {
     if total <= budget {
       break
     }
     let (src, e) = item
-    total = total - e.w * e.h * 4.0
+    let size = e.w * e.h * 4.0
+    if e.stamp.never_drawn() {
+      if undrawn - size < room {
+        // (and every newer one)
+        undrawn = 0.0
+        continue
+      }
+      undrawn = undrawn - size
+    }
+    total = total - size
     // (a handle image_texture gave, let go of while nothing drew it: what reads it told as it is drawn again, not now,
     // so what is built but not shown does not ask for its decode again each frame the budget is short)
     if !images_texture_handed.is_empty() && images_texture_handed.get(e.id) is Some(hs) {
@@ -1189,13 +1473,49 @@ fn Ctx::trim_images(self : Ctx) -> Unit {
 }
 
 ///|
-/// Drops all decoded images and animated GIF frames not used in the current frame (memory warning / background entry),
-/// preserving everything currently shown on screen.
+/// Drops all decoded images and animated GIF frames but what each window drew last (the app hidden): shown again, it
+/// draws that at once.
 fn Ctx::trim_images_pressure(self : Ctx) -> Unit {
-  if self.frame_no <= 0 {
-    return
+  self.trim_images_to(0.0, pins=pins_all)
+}
+
+///|
+/// Handles a host memory warning in two stages: immediately frees unowned and invisible-window entries (even before
+/// any window has presented a frame), and records visible windows in `image_pressure_owed` so each drops entries that
+/// are no longer drawn on its next presented real frame.
+fn Ctx::images_pressure_told(self : Ctx) -> Unit {
+  if !window_image_frame.is_empty() {
+    for i in 0..<window_image_frame.slot_len() {
+      if !window_image_frame.slot_live(i) { continue }
+      let wid = window_image_frame.slot_key(i)
+      let wf = window_image_frame.slot_val(i)
+      if image_window_alive(wid, wf.gen) && signals::untracked(fn() { window_visible_of(wid) }) {
+        image_pressure_owed.set(wid, WindowImageFrame::{ gen: wf.gen, frame: wf.frame })
+      }
+    }
   }
-  self.trim_images_to(0.0)
+  self.trim_images_to(0.0, pins=pins_shown)
+}
+
+///|
+/// Completes a deferred memory-pressure trim for the current window once it presents a real frame newer than the one
+/// recorded when the warning arrived.
+fn Ctx::images_pressure_answered(self : Ctx) -> Bool {
+  match image_pressure_owed.get(window_now.now) {
+    Some(owed) => {
+      if owed.gen != image_window_gen(window_now.now) {
+        image_pressure_owed.remove(window_now.now)
+        return false
+      }
+      if self.frame_no > owed.frame {
+        image_pressure_owed.remove(window_now.now)
+        self.trim_images_to(0.0)
+        return true
+      }
+      false
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -1349,6 +1669,7 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       }
       // (drawn this frame: its frames kept while it is, trim_gif_frames)
       m.last_used = self.frame_no
+      m.last_stamp.mark(window_now.now, self.frame_no)
       let px = dmin(self.image_px(m.keys[0], bw, bh, fit), max_px.to_double())
       let px = if px <= 0.0 { 256.0 } else { px }
       let length = m.ends[m.ends.length() - 1]
@@ -1428,6 +1749,7 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
           }
           if m.streaming && catch_up_shown >= 0 && m.made[catch_up_shown] {
             m.frame_used[catch_up_shown] = self.frame_no
+            m.frame_stamps[catch_up_shown].mark(window_now.now, self.frame_no)
           }
           self.wake_in(gif_budget_wake_ms, later=true)
         }
@@ -1440,9 +1762,11 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       if m.streaming {
         if want_made {
           m.frame_used[want] = self.frame_no
+          m.frame_stamps[want].mark(window_now.now, self.frame_no)
         }
         if m.made[next] {
           m.frame_used[next] = self.frame_no
+          m.frame_stamps[next].mark(window_now.now, self.frame_no)
         }
       }
       // Request host decode for `want` (tracked) first, then pick the display key and issue at most 1 additional host
@@ -1471,6 +1795,7 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
         if best >= 0 {
           if m.streaming {
             m.frame_used[best] = self.frame_no
+            m.frame_stamps[best].mark(window_now.now, self.frame_no)
           }
           if want_made && next != want && m.made[next] {
             self.image_prefetch(m.keys[next], px)
@@ -1898,6 +2223,7 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       e.ow = image_info_out[2]
       e.oh = image_info_out[3]
       e.ready_at = at
+      e.stamp.touch_seq()
       image_bytes.v = image_bytes.v + e.w * e.h * 4.0
       pixels_forget(src)
     }
@@ -2169,8 +2495,8 @@ pub fn image_texture(src : String, px~ : Double = 0.0) -> Option[Int] {
   }
   match found {
     Some(e) => {
-      e.used = g().frame_no
-      built_used(fn() { e.used = g().frame_no })
+      e.mark_used(window_now.now, g().frame_no)
+      built_used(fn() { e.mark_used(window_now.now, g().frame_no) })
       images_texture_handed.set(e.id, src)
       Some(e.id)
     }
@@ -2237,7 +2563,7 @@ fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
 fn image_touch_id(tid : Int, frame_no : Int) -> Bool {
   match image_by_id.get(tid) {
     Some((_, e)) => {
-      e.used = frame_no
+      e.mark_used(window_now.now, frame_no)
       true
     }
     Option::None => {

@@ -3,6 +3,8 @@
 import "hostapi"
 import "collections"
 import "signals"
+import "text"
+import "view"
 
 fn assert_mem_pressure(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -110,4 +112,1634 @@ test "memory_warning trims off-screen animated GIF expanded frames to zero budge
   assert_mem_pressure(m_vis.made[1], "memory_warning preserves visible GIF expanded frames")
   assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after GIF pressure trim")
   t.dispose()
+}
+
+fn mp_id(src : String) -> Int {
+  if image_cache.get(src) is Some(l) && !l.is_empty() { return l[0].id }
+  -1
+}
+
+fn mp_state(src : String) -> Int {
+  if image_cache.get(src) is Some(l) && !l.is_empty() { return l[0].state }
+  -1
+}
+
+fn mp_used(src : String) -> Int {
+  if image_cache.get(src) is Some(l) && !l.is_empty() { return l[0].used }
+  -1
+}
+
+fn mp_frames(m : GifCycle) -> Int {
+  let mut n = 0
+  for i in 1..<m.made.length() {
+    if m.made[i] { n += 1 }
+  }
+  n
+}
+
+fn mp_scene(c : Ctx, src : String, gif : String) -> Unit {
+  c.image(src, w=Px(80.0), h=Px(60.0), fade=false) |> ignore
+  c.image(gif, w=Px(80.0), h=Px(60.0), fade=false) |> ignore
+}
+
+fn mp_run(two : Bool, advance : Int, state : Bool, stream : Bool) -> Unit {
+  let t = Tester::new(
+    fn(c) { mp_scene(c, "a.jpg", "mem:g-a") },
+    windows_beside=two,
+    images=[("a.jpg", 256, 256), ("b.jpg", 256, 256)],
+    scale=1.0,
+  )
+  t.frames_unjudged(true)
+  if stream { gif_moving_budget.v = 1 }
+  add_image("mem:g-a", gif_test_full_rect_frames_gif(8, 6, 8))
+  let wid = if two {
+    add_image("mem:g-b", gif_test_full_rect_frames_gif(8, 6, 8))
+    set_window_tree(fn(_wid : Int, _what : String) {
+      fn(root : view::View) {
+        old(root, fn(c) { mp_scene(c, "b.jpg", "mem:g-b") }).grow(.Is(1.0)) |> ignore
+      }
+    })
+    window_open_here("second")
+  } else {
+    0
+  }
+  assert_mem_pressure(!two || wid > 0, "second window not opened")
+  t.draw()
+  t.run_for(135.0)
+  t.frame()
+  for _ in 0..<advance {
+    window_frame(0, 480.0, 720.0, 1.0, g().clock + 1.0) |> ignore
+  }
+  let a = mp_id("a.jpg")
+  let b = mp_id("b.jpg")
+  let x = collections::opt_unwrap(moving_images.get("mem:g-a"))
+  let y = if two { collections::opt_unwrap(moving_images.get("mem:g-b")) } else { x }
+  let xs = mp_frames(x)
+  let ys = mp_frames(y)
+  let pre = g().frame_no
+  let pre_b = signals::ref_new(-1)
+  if two { t.in_window(wid, fn() { pre_b.v = g().frame_no }) }
+  let ua = mp_used("a.jpg")
+  let ub = mp_used("b.jpg")
+  let ga = x.last_used
+  let gb = y.last_used
+  let started = t.image_loads().length()
+  let pic_before = t.drawn_images().length()
+  let a_state = mp_state("a.jpg")
+  let b_state = mp_state("b.jpg")
+  assert_mem_pressure(
+    a > 0 && mp_state("a.jpg") == 1 && xs > 0 && pic_before == 2,
+    "pre A id=\{a} pics=\{pic_before} gif=\{xs} state=\{a_state}",
+  )
+  assert_mem_pressure(
+    !two || (b > 0 && mp_state("b.jpg") == 1 && ys > 0),
+    "pre B id=\{b} gif=\{ys} state=\{b_state}",
+  )
+  let frees : Array[Int] = []
+  let h = hostapi::host()
+  let old_free = h.image_free
+  h.image_free = fn(n) {
+    frees.push(n)
+    old_free(n)
+  }
+  let seen = signals::ref_new(false)
+  let snap = signals::ref_new("")
+  let stable = signals::ref_new(false)
+  let sample = fn() {
+    seen.v = true
+    let na = mp_id("a.jpg")
+    let nb = mp_id("b.jpg")
+    let nx = mp_frames(x)
+    let ny = mp_frames(y)
+    stable.v = na == a && (!two || nb == b) && nx == xs && ny == ys
+    snap.v = "at=\{g().frame_no} owner=\{current_window_id()} id=\{na},\{nb} GIF=\{nx},\{ny} freed=\{frees.length()} taking=\{messages_taking.v}"
+  }
+  if state {
+    on_app_state(0)
+    sample()
+  } else {
+    on_message(hostapi::system_channel, fn(_, _) { sample() })
+    t.decode_after("a.jpg", 500.0)
+    t.decode_after("b.jpg", 500.0)
+    t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+    t.frame()
+  }
+  let after_a = mp_id("a.jpg")
+  let after_b = mp_id("b.jpg")
+  let sa = mp_state("a.jpg")
+  let sb = mp_state("b.jpg")
+  let np = t.drawn_images().length()
+  let delta = t.image_loads().length() - started
+  let why = "pre=\{pre},\{pre_b.v} used=\{ua},\{ub} last=\{ga},\{gb} id=\{a},\{b} GIF=\{xs},\{ys}; \{snap.v}; after id=\{after_a},\{after_b} state=\{sa},\{sb} pics=\{np}/\{pic_before} reloads=\{delta} freedA=\{frees.contains(a)} freedB=\{frees.contains(b)}"
+  h.image_free = old_free
+  message_handlers.remove(hostapi::system_channel)
+  t.dispose()
+  assert_mem_pressure(
+    seen.v && stable.v && np == 2 && !frees.contains(a) && (!two || !frees.contains(b)),
+    why,
+  )
+}
+
+test "ui: memory_warning keeps active image and GIF in single window" { mp_run(false, 0, false, false) }
+test "ui: memory_warning keeps active images and GIFs across two windows" { mp_run(true, 0, false, false) }
+test "ui: memory_warning keeps active images and GIFs across windows with unequal frame numbers" { mp_run(true, 5, false, false) }
+test "ui: memory_warning keeps active streaming GIF frames in single window" { mp_run(false, 0, false, true) }
+test "ui: background trim keeps active image and GIF in single window" { mp_run(false, 0, true, false) }
+test "ui: background trim keeps active images and GIFs across windows with unequal frame numbers" { mp_run(true, 5, true, false) }
+
+/// The app hidden as a desktop's host tells it (each window's own state read anew before the app is told it is hidden),
+/// then shown again: what each window drew last is kept, nothing of it decoded again. `apart`: the second window hidden
+/// first, the first drawing on meanwhile.
+fn mp_app_hidden(two : Bool, apart : Bool) -> Unit {
+  let t = Tester::new(
+    fn(c) { mp_scene(c, "a.jpg", "mem:h-a") },
+    windows_beside=two,
+    images=[("a.jpg", 256, 256), ("b.jpg", 256, 256)],
+    scale=1.0,
+  )
+  t.frames_unjudged(true)
+  add_image("mem:h-a", gif_test_full_rect_frames_gif(8, 6, 8))
+  let wid = if two {
+    add_image("mem:h-b", gif_test_full_rect_frames_gif(8, 6, 8))
+    set_window_tree(fn(_wid : Int, _what : String) {
+      fn(root : view::View) {
+        old(root, fn(c) { mp_scene(c, "b.jpg", "mem:h-b") }).grow(.Is(1.0)) |> ignore
+      }
+    })
+    window_open_here("second")
+  } else {
+    0
+  }
+  t.set_window_state(0, true, true)
+  if two { t.set_window_state(wid, true, false) }
+  t.run_for(135.0)
+  t.frame()
+  let a = mp_id("a.jpg")
+  let b = mp_id("b.jpg")
+  let x = collections::opt_unwrap(moving_images.get("mem:h-a"))
+  let made = mp_frames(x)
+  assert_mem_pressure(a > 0 && (!two || b > 0) && made > 0, "pictures ready before: a=\{a} b=\{b} GIF frames=\{made}")
+  let frees : Array[Int] = []
+  let h = hostapi::host()
+  let old_free = h.image_free
+  h.image_free = fn(n) {
+    frees.push(n)
+    old_free(n)
+  }
+  let stills = fn() {
+    let mut n = 0
+    for l in t.image_loads() { if l.0 == "a.jpg" || l.0 == "b.jpg" { n += 1 } }
+    n
+  }
+  let loads = stills()
+  if two {
+    t.set_window_state(wid, false, false)
+    if apart {
+      for _ in 0..<5 { t.frame() }
+    }
+  }
+  t.set_window_state(0, false, false)
+  assert_mem_pressure(!app_visible(), "the app is hidden")
+  t.set_window_state(0, true, true)
+  if two { t.set_window_state(wid, true, false) }
+  t.frame()
+  let again = stills() - loads
+  let kept = mp_id("a.jpg") == a && mp_id("b.jpg") == b && !frees.contains(a) && (!two || !frees.contains(b))
+  let pics = t.drawn_images().length()
+  h.image_free = old_free
+  t.dispose()
+  assert_mem_pressure(kept && again == 0 && pics == 2, "kept=\{kept} loads again=\{again} freed=\{frees.length()} pics=\{pics}")
+}
+
+test "memory_pressure: hiding the app keeps what its window drew last" { mp_app_hidden(false, false) }
+test "memory_pressure: hiding the app keeps what each of two windows drew last" { mp_app_hidden(true, false) }
+test "memory_pressure: hiding the app keeps what a window hidden before it drew last" { mp_app_hidden(true, true) }
+
+test "ui: memory_warning evicts exclusive image and GIF of closed secondary window" {
+  let t = Tester::new(
+    fn(c) { mp_scene(c, "a.jpg", "mem:g-a") },
+    windows_beside=true,
+    images=[("a.jpg", 256, 256), ("b.jpg", 256, 256)],
+    scale=1.0,
+  )
+  t.frames_unjudged(true)
+  add_image("mem:g-a", gif_test_full_rect_frames_gif(8, 6, 8))
+  add_image("mem:g-b", gif_test_full_rect_frames_gif(8, 6, 8))
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      old(root, fn(c) { mp_scene(c, "b.jpg", "mem:g-b") }).grow(.Is(1.0)) |> ignore
+    }
+  })
+  let wid = window_open_here("second")
+  assert_mem_pressure(wid > 0, "second window not opened")
+  t.draw()
+  t.run_for(135.0)
+  t.frame()
+  let a = mp_id("a.jpg")
+  let b = mp_id("b.jpg")
+  let x = collections::opt_unwrap(moving_images.get("mem:g-a"))
+  let y = collections::opt_unwrap(moving_images.get("mem:g-b"))
+  let xs = mp_frames(x)
+  let ys = mp_frames(y)
+  assert_mem_pressure(a > 0 && b > 0 && xs > 0 && ys > 0, "pre close A=\{a} B=\{b} GIF=\{xs},\{ys}")
+  assert_mem_pressure(window_image_frame.contains(wid), "secondary window tracked before close")
+
+  window_close_here(wid)
+  assert_mem_pressure(!window_image_frame.contains(wid), "secondary window removed from window_image_frame on close")
+
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  assert_mem_pressure(mp_id("a.jpg") == a && mp_frames(x) == xs, "primary window image and GIF kept after secondary close")
+  assert_mem_pressure(!image_cache.contains("b.jpg") && mp_frames(y) == 0, "closed secondary window exclusive image and GIF evicted")
+  assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after secondary close trim")
+  t.dispose()
+}
+
+fn mp_cached(src : String) -> Bool {
+  match image_cache.get(src) {
+    Some(l) => !l.is_empty()
+    Option::None => false
+  }
+}
+
+fn mp_mib() -> Int {
+  (image_bytes.v / 1048576.0).to_int()
+}
+
+fn mp_loads(t : Tester, src : String) -> Int {
+  let mut n = 0
+  for l in t.image_loads() {
+    if l.0 == src {
+      n += 1
+    }
+  }
+  n
+}
+
+fn mp_frame_of(t : Tester, wid : Int) -> Int {
+  let out = signals::ref_new(-1)
+  t.in_window(wid, fn() { out.v = g().frame_no })
+  out.v
+}
+
+// A window's page: a small square whose ground alternates with `tick` (so each frame paints), and one 1000pt picture.
+fn mp_reuse_page(root : view::View, tick : signals::Signal[Int], src : signals::Signal[String]) -> Unit {
+  root.box(fn(b : view::View) {
+    b.width(20.0).height(20.0).shrink(0.0).ground(fn() { if tick.get() % 2 == 0 { 0xFF0000FFL } else { 0x00FF00FFL } }) |> ignore
+  }) |> ignore
+  root.box(fn(b : view::View) {
+    b.width(1000.0).height(1000.0).shrink(0.0).image(fn() {
+      let s = src.get()
+      if s == "" { Option::None } else { Some((s, "", 0)) }
+    }) |> ignore
+  }) |> ignore
+}
+
+fn mp_sizes(names : Array[String]) -> Array[(String, Int, Int)] {
+  let out : Array[(String, Int, Int)] = []
+  for n in names {
+    out.push((n, 4096, 4096))
+  }
+  out
+}
+
+fn mp_reuse(first_frames : Int, main_first : Int, again_frames : Int, reuse : Bool) -> Unit {
+  let tick = signals::signal(0)
+  let main_src = signals::signal("main.jpg")
+  let beside_src = signals::signal("old.jpg")
+  let t = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, main_src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_sizes(["main.jpg", "old.jpg", "new.jpg"]),
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_reuse_page(root, tick, beside_src) }
+  })
+  let go = fn(n : Int) {
+    for _ in 0..<n {
+      tick.set(tick.untracked() + 1)
+      t.frame(ms=16.0)
+    }
+  }
+  go(main_first)
+  let first = window_open_here("first")
+  t.set_window_beside_size(first, 1100.0, 1100.0)
+  go(first_frames)
+  assert_mem_pressure(first > 0 && mp_cached("old.jpg"), "old.jpg drawn by the first window beside")
+  let old_at = mp_frame_of(t, first)
+  window_close_here(first)
+  go(3)
+  beside_src.set("new.jpg")
+  if reuse {
+    // Desktop hosts assign the lowest free window id on reopen.
+    t.fake.window_ids = first - 1
+  }
+  let again = window_open_here("again")
+  assert_mem_pressure((again == first) == reuse, "the number given: \{again} after \{first}")
+  t.set_window_beside_size(again, 1100.0, 1100.0)
+  go(again_frames)
+  let main_at = mp_frame_of(t, 0)
+  let again_at = mp_frame_of(t, again)
+  let held_before = mp_mib()
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  go(1)
+  let words = "frames: main \{main_at}, closed window \{old_at}, window of now \{again_at}; kept before the warning \{held_before} MiB, after \{mp_mib()} MiB; old.jpg held \{mp_cached("old.jpg")}, main.jpg \{mp_cached("main.jpg")}, new.jpg \{mp_cached("new.jpg")}"
+  let ok = !mp_cached("old.jpg") && mp_cached("main.jpg") && mp_cached("new.jpg")
+  t.dispose()
+  assert_mem_pressure(ok, words)
+}
+
+test "memory_pressure: memory_warning drops closed window picture when window id is reused" {
+  mp_reuse(100, 300, 5, true)
+}
+
+test "memory_pressure: memory_warning drops closed window picture when window id is fresh" {
+  mp_reuse(100, 300, 5, false)
+}
+
+test "memory_pressure: memory_warning drops closed window picture after reused window exceeds old frame count" {
+  mp_reuse(20, 300, 60, true)
+}
+
+fn mp_budget(reuse : Bool) -> Unit {
+  let tick = signals::signal(0)
+  let main_src = signals::signal("m0.jpg")
+  let beside_src = signals::signal("")
+  let names : Array[String] = []
+  for k in 0..<11 { names.push("old\{k}.jpg") }
+  for k in 0..<6 { names.push("m\{k}.jpg") }
+  let t = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, main_src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_sizes(names),
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_reuse_page(root, tick, beside_src) }
+  })
+  let go = fn(n : Int) {
+    for _ in 0..<n {
+      tick.set(tick.untracked() + 1)
+      t.frame(ms=16.0)
+    }
+  }
+  go(400)
+  let first = window_open_here("first")
+  t.set_window_beside_size(first, 1100.0, 1100.0)
+  go(60)
+  for k in 0..<11 {
+    beside_src.set("old\{k}.jpg")
+    go(6)
+  }
+  beside_src.set("")
+  go(2)
+  window_close_here(first)
+  if reuse {
+    t.fake.window_ids = first - 1
+  }
+  let again = window_open_here("again")
+  t.set_window_beside_size(again, 1100.0, 1100.0)
+  go(2)
+  let mut asked = 0
+  for k in 0..<6 { asked -= mp_loads(t, "m\{k}.jpg") }
+  for round in 0..<5 {
+    for k in 0..<6 {
+      main_src.set("m\{k}.jpg")
+      go(3)
+    }
+    ignore(round)
+  }
+  for k in 0..<6 { asked += mp_loads(t, "m\{k}.jpg") }
+  let mut dead = 0
+  for k in 0..<11 { if mp_cached("old\{k}.jpg") { dead += 1 } }
+  let kept = mp_mib()
+  let words = "asked number \{again}; 30 page turns through 6 pictures: \{asked} decodes; of the closed window's 11 pictures \{dead} still held (\{dead * 16} MiB), kept in all \{kept} MiB"
+  t.dispose()
+  assert_mem_pressure(asked <= 6 && kept <= 192, words)
+}
+
+test "memory_pressure: six pictures cycled five times decode once each when closed window id is reused" {
+  mp_budget(true)
+}
+
+test "memory_pressure: six pictures cycled five times decode once each when closed window id is fresh" {
+  mp_budget(false)
+}
+
+test "memory_pressure: image_decode_ahead survives in full cache until drawn" {
+  let tick = signals::signal(0)
+  let src = signals::signal("")
+  let names : Array[String] = ["next.jpg"]
+  for k in 0..<14 { names.push("p\{k}.jpg") }
+  let t = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    images=mp_sizes(names),
+  )
+  let go = fn(n : Int) {
+    for _ in 0..<n {
+      tick.set(tick.untracked() + 1)
+      t.frame(ms=16.0)
+    }
+  }
+  for k in 0..<14 {
+    src.set("p\{k}.jpg")
+    go(4)
+  }
+  let full = mp_mib()
+  image_decode_ahead("next.jpg", 2000.0)
+  go(1)
+  let mut lost_at = -1
+  for i in 0..<20 {
+    go(1)
+    if lost_at < 0 && !mp_cached("next.jpg") {
+      lost_at = i
+    }
+  }
+  let here = mp_cached("next.jpg")
+  let oldest = mp_cached("p2.jpg")
+  let asked = mp_loads(t, "next.jpg")
+  src.set("next.jpg")
+  go(4)
+  let words = "cache \{full} MiB as it was asked; there 20 frames on: \{here} (gone at frame \{lost_at}); the picture shown longest ago still held: \{oldest}; decodes of it \{asked} before it is drawn, \{mp_loads(t, "next.jpg")} after"
+  let ok = here && mp_loads(t, "next.jpg") == 1
+  t.dispose()
+  assert_mem_pressure(ok, words)
+}
+
+fn mp_two_windows(main_frames : Int) -> Unit {
+  let tick = signals::signal(0)
+  let main_src = signals::signal("")
+  let beside_src = signals::signal("")
+  let names : Array[String] = ["want.jpg"]
+  for k in 0..<13 { names.push("b\{k}.jpg") }
+  let t = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, main_src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_sizes(names),
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_reuse_page(root, tick, beside_src) }
+  })
+  let go = fn(n : Int) {
+    for _ in 0..<n {
+      tick.set(tick.untracked() + 1)
+      t.frame(ms=16.0)
+    }
+  }
+  go(main_frames)
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 1100.0, 1100.0)
+  go(2)
+  // Secondary window advances well past primary while primary is idle.
+  for _ in 0..<600 {
+    tick.set(tick.untracked() + 1)
+    window_frame(wid, 1100.0, 1100.0, 2.0, g().clock + 1.0) |> ignore
+  }
+  for k in 0..<13 {
+    beside_src.set("b\{k}.jpg")
+    go(4)
+  }
+  let main_at = mp_frame_of(t, 0)
+  let beside_at = mp_frame_of(t, wid)
+  let full = mp_mib()
+  beside_src.set("want.jpg")
+  let mut shown_at = -1
+  for i in 0..<60 {
+    go(1)
+    let drawn = signals::ref_new(0)
+    t.in_window(wid, fn() { drawn.v = t.drawn_images().length() })
+    if shown_at < 0 && drawn.v > 0 && mp_cached("want.jpg") {
+      match image_cache.get("want.jpg") {
+        Some(l) => if !l.is_empty() && l[0].state == 1 { shown_at = i }
+        Option::None => ()
+      }
+    }
+  }
+  let asked = mp_loads(t, "want.jpg")
+  let words = "frames: first \{main_at}, beside \{beside_at}; cache \{full} MiB; in 60 frames want.jpg was asked of the host \{asked} times, first shown at frame \{shown_at}"
+  t.dispose()
+  assert_mem_pressure(asked == 1 && shown_at >= 0, words)
+}
+
+test "memory_pressure: older secondary window pending image decodes once while primary advances" {
+  mp_two_windows(3)
+}
+
+test "memory_pressure: older primary window pending image decodes once while secondary advances" {
+  mp_two_windows(900)
+}
+
+test "memory_pressure: window_image_frame and image_use_seq are empty after dispose and on next run start" {
+  let tick = signals::signal(0)
+  let src = signals::signal("a.jpg")
+  let t = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_sizes(["a.jpg"]),
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_reuse_page(root, tick, src) }
+  })
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 1100.0, 1100.0)
+  for _ in 0..<50 {
+    tick.set(tick.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  let prev_seq = image_use_seq.v
+  t.dispose()
+  let after_dispose = window_image_frame.length()
+  let start_rows = signals::ref_new(-1)
+  let start_seq = signals::ref_new(-1)
+  let t2 = Tester::tree(
+    fn(root : view::View) { mp_reuse_page(root, tick, src) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    images=mp_sizes(["a.jpg"]),
+    begun=fn() {
+      start_rows.v = window_image_frame.length()
+      start_seq.v = image_use_seq.v
+    },
+  )
+  let stale_wid = window_image_frame.contains(wid)
+  let after_first_seq = image_use_seq.v
+  t2.dispose()
+  assert_mem_pressure(
+    after_dispose == 0 && start_rows.v == 0 && start_seq.v == 0 && !stale_wid && after_first_seq < prev_seq,
+    "after_dispose=\{after_dispose} start_rows=\{start_rows.v} start_seq=\{start_seq.v} stale_wid=\{stale_wid} seq=\{after_first_seq} prev_seq=\{prev_seq}",
+  )
+}
+
+fn mp_ready_count() -> Int {
+  let mut n = 0
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 1 {
+            n += 1
+          }
+        }
+      }
+      None => break
+    }
+  }
+  n
+}
+
+fn mp_ready_ids(names : Array[String]) -> Array[Int] {
+  let out : Array[Int] = []
+  for n in names {
+    match image_cache.get(n) {
+      Some(l) => {
+        let mut id = -1
+        for e in l {
+          if e.state == 1 {
+            id = e.id
+          }
+        }
+        out.push(id)
+      }
+      Option::None => out.push(-1)
+    }
+  }
+  out
+}
+
+fn mp_seq_sizes(n : Int, side : Int) -> Array[(String, Int, Int)] {
+  let out : Array[(String, Int, Int)] = []
+  for k in 0..<n {
+    out.push(("pic\{k}.jpg", side, side))
+  }
+  out
+}
+
+fn mp_square(root : view::View, tick : signals::Signal[Int]) -> Unit {
+  root.box(fn(b : view::View) {
+    b.width(20.0).height(20.0).shrink(0.0).ground(fn() {
+      if tick.get() % 2 == 0 { 0xFF0000FFL } else { 0x00FF00FFL }
+    }) |> ignore
+  }) |> ignore
+}
+
+fn mp_plain_pic(root : view::View, src : String) -> Unit {
+  root.box(fn(b : view::View) {
+    b.width(60.0).height(60.0).shrink(0.0).image(.Is(Some((src, "", 0)))) |> ignore
+  }) |> ignore
+}
+
+fn mp_once_decoded(root : view::View, src : signals::Signal[String]) -> Unit {
+  root.box(fn(d : view::View) {
+    d.width(1000.0).height(1000.0).shrink(0.0) |> ignore
+    let decoded = fn() {
+      let p = src.get()
+      if p == "" {
+        false
+      } else {
+        d.image_ask(p, 2000.0)
+        d.image_ready(p, 2000.0)
+      }
+    }
+    d.show(decoded, fn(b : view::View) {
+      b.width(1000.0).height(1000.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore
+    })
+  }) |> ignore
+}
+
+// `how`: 0 = image_decode_ahead between frames only, 1 = image_ask + image_ready conditional node,
+// 2 = image_texture conditional node.
+// `mode`: 0 = embedded surface (no main frames), 1 = main unpresented, 2 = main idle after 300 frames,
+// 3 = secondary unpresented while main stays shown.
+fn mp_between_frames_case(how : Int, mode : Int, n : Int, label : String) -> Unit {
+  let tick = signals::signal(0)
+  let main_tick = signals::signal(0)
+  let src = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, main_tick) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(n, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      mp_square(root, tick)
+      if how == 1 {
+        mp_once_decoded(root, src)
+      } else if how == 2 {
+        root.box(fn(d : view::View) {
+          d.width(1000.0).height(1000.0).shrink(0.0) |> ignore
+          d.show(fn() {
+            let p = src.get()
+            p != "" && image_texture(p, px=2000.0) is Some(_)
+          }, fn(b : view::View) {
+            b.width(1000.0).height(1000.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore
+          })
+        }) |> ignore
+      } else {
+        root.box(fn(b : view::View) {
+          b.width(1000.0).height(1000.0).shrink(0.0).image(fn() {
+            let s = src.get()
+            if s == "" { Option::None } else { Some((s, "", 0)) }
+          }) |> ignore
+        }) |> ignore
+      }
+    }
+  })
+  let h = hostapi::host()
+  let wid = if mode == 0 {
+    h.embed_attach = Some(fn(_p, _clear) { 41 })
+    embed_attach(hostapi::NativeHandle::none(), "beside")
+  } else {
+    window_open_here("beside")
+  }
+  let now = signals::ref_new(g().clock)
+  if mode != 0 {
+    t.set_window_beside_size(wid, 1100.0, 1100.0)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    now.v = g().clock
+  } else {
+    for _ in 0..<2 {
+      now.v = now.v + 16.0
+      window_frame(wid, 1100.0, 1100.0, 2.0, now.v) |> ignore
+    }
+  }
+  if mode == 2 {
+    for _ in 0..<300 {
+      now.v = now.v + 16.0
+      main_tick.set(main_tick.untracked() + 1)
+      test_stepped()
+      window_frame(0, 1100.0, 1100.0, 2.0, now.v) |> ignore
+    }
+  }
+  let away = if mode == 1 { 0 } else if mode == 3 { wid } else { -1 }
+  if away >= 0 {
+    h.frame_unpresented = Some(fn() { window_now.now == away })
+  }
+  let step = fn(k : Int) {
+    for _ in 0..<k {
+      now.v = now.v + 16.0
+      t.in_window(wid, fn() { tick.set(tick.untracked() + 1) })
+      if mode == 1 || mode == 3 {
+        main_tick.set(main_tick.untracked() + 1)
+        test_stepped()
+        window_frame(0, 1100.0, 1100.0, 2.0, now.v) |> ignore
+      }
+      if mode == 3 {
+        t.in_window(wid, fn() { test_stepped() })
+      }
+      window_frame(wid, 1100.0, 1100.0, 2.0, now.v) |> ignore
+    }
+  }
+  let peak = signals::ref_new(0)
+  for k in 0..<n {
+    if how == 0 {
+      image_decode_ahead("pic\{k}.jpg", 2000.0)
+    } else {
+      t.in_window(wid, fn() { src.set("pic\{k}.jpg") })
+    }
+    step(1)
+    t.finish_all()
+    step(4)
+    if mp_mib() > peak.v {
+      peak.v = mp_mib()
+    }
+  }
+  let before = mp_mib()
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  step(1)
+  let first = mp_mib()
+  t.finish_all()
+  step(4)
+  let after = mp_mib()
+  h.frame_unpresented = None
+  let want_max = if how == 0 || mode == 3 { 0 } else { 32 }
+  let ok = peak.v <= 208 && before <= 208 && after <= want_max && first <= want_max
+  let msg = "\{label}: peak=\{peak.v} before=\{before} first=\{first} after=\{after} want<=\{want_max}"
+  t.dispose()
+  assert_mem_pressure(ok, msg)
+}
+
+test "memory_pressure: between-frame decode_ahead stays within budget and clears on warning" {
+  mp_between_frames_case(0, 0, 40, "embed ahead")
+  mp_between_frames_case(0, 1, 40, "main unpresented ahead")
+  mp_between_frames_case(0, 2, 40, "main idle ahead")
+  mp_between_frames_case(0, 3, 40, "secondary unpresented ahead")
+}
+
+test "memory_pressure: conditional image_ask and image_texture stay within budget and clear on warning" {
+  mp_between_frames_case(1, 0, 40, "embed image_ask")
+  mp_between_frames_case(1, 1, 40, "main unpresented image_ask")
+  mp_between_frames_case(1, 3, 40, "secondary unpresented image_ask")
+  mp_between_frames_case(2, 0, 40, "embed image_texture")
+}
+
+/// A picture decoded for the first window between two of its frames, while the one beside it draws and what is in sight
+/// is past the budget by itself: decoded once and drawn from the next frame on. `inline`: a run drawing its handle
+/// (image_texture); else a node made once it is ready (View::image_ask), asked anew each frame.
+fn mp_ahead_beside(inline : Bool) -> Unit {
+  let n = 14
+  let src = "pic\{n}.jpg"
+  let tick = signals::signal(0)
+  let side_tick = signals::signal(0)
+  let want = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      mp_square(root, tick)
+      root.box(fn(d : view::View) {
+        d.width(120.0).height(40.0).shrink(0.0) |> ignore
+        if inline {
+          d.words_runs(fn() {
+            let drawing = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+            if want.get() {
+              [text::span("A "), text::span("", drawing=Some(drawing), drawing_image=image_texture(src, px=64.0))]
+            } else {
+              [text::span("A ")]
+            }
+          }, look=view::WordsLook::of(20.0)) |> ignore
+        } else {
+          d.show(fn() {
+            tick.get() |> ignore
+            if want.get() {
+              d.image_ask(src, 2000.0)
+              d.image_ready(src, 2000.0)
+            } else {
+              false
+            }
+          }, fn(b : view::View) {
+            b.width(40.0).height(40.0).image_for(.Is((1000.0, 1000.0))).image(.Is(Some((src, "", 0)))) |> ignore
+          })
+        }
+      }) |> ignore
+      for k in 0..<n {
+        root.box(fn(b : view::View) {
+          b.width(40.0).height(40.0).shrink(0.0).image_for(.Is((1000.0, 1000.0))).image(.Is(Some(("pic\{k}.jpg", "", 0)))) |> ignore
+        }) |> ignore
+      }
+    },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(n + 1, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_square(root, side_tick) }
+  })
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 200.0, 200.0)
+  let now = signals::ref_new(g().clock)
+  let mut drawn = 0
+  let turn = fn() {
+    now.v = now.v + 8.0
+    tick.set(tick.untracked() + 1)
+    t.in_window(0, fn() { test_stepped() })
+    window_frame(0, 1100.0, 1100.0, 2.0, now.v) |> ignore
+    let pics = t.drawn_images().length()
+    t.finish_all()
+    now.v = now.v + 8.0
+    side_tick.set(side_tick.untracked() + 1)
+    t.in_window(wid, fn() { test_stepped() })
+    window_frame(wid, 200.0, 200.0, 2.0, now.v) |> ignore
+    pics
+  }
+  for _ in 0..<6 { turn() |> ignore }
+  let before = mp_mib()
+  want.set(true)
+  for _ in 0..<20 { if turn() == n + 1 { drawn += 1 } }
+  let loads = mp_loads(t, src)
+  t.dispose()
+  assert_mem_pressure(
+    before == n * 16 && loads == 1 && drawn >= 18,
+    "in sight \{before} MiB; decoded \{loads} times, drawn in \{drawn} of 20 frames",
+  )
+}
+
+test "memory_pressure: a picture asked ahead beside a drawing window decodes once" { mp_ahead_beside(false) }
+test "memory_pressure: a run's picture beside a drawing window decodes once" { mp_ahead_beside(true) }
+
+test "memory_pressure: scrolling back over 40 images releases off-screen entries on first warning" {
+  let n = 40
+  let side = 500.0
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(600.0).height(800.0) |> ignore
+        scroll_box(p, fn(col : view::View) {
+          for k in 0..<n {
+            col.box(fn(b : view::View) {
+              b.width(side).height(side).shrink(0.0).image(.Is(Some(("pic\{k}.jpg", "", 0)))) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    },
+    w=600.0,
+    h=800.0,
+    scale=2.0,
+    images=mp_seq_sizes(n, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  let now = signals::ref_new(g().clock)
+  let step = fn(k : Int) {
+    for _ in 0..<k {
+      now.v = now.v + 16.0
+      window_frame(0, 600.0, 800.0, 2.0, now.v) |> ignore
+    }
+  }
+  let turn = fn(way : Double) {
+    for _ in 0..<(n * 4) {
+      t.fake.time = now.v
+      on_wheel(300.0, 400.0, 0.0, way * side / 4.0, 0)
+      step(1)
+      t.finish_all()
+      step(1)
+    }
+  }
+  turn(1.0)
+  turn(-1.0)
+  step(20)
+  let ready_before = mp_ready_count()
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  step(1)
+  let after_first = mp_mib()
+  t.dispose()
+  assert_mem_pressure(
+    ready_before >= 10 && after_first <= 48,
+    "ready_before=\{ready_before} after_first=\{after_first} MiB",
+  )
+}
+
+fn mp_gif_frames_count(key : String) -> Int {
+  match moving_images.get(key) {
+    Some(m) => {
+      let mut n = 0
+      for i in 1..<m.made.length() {
+        if m.made[i] { n += 1 }
+      }
+      n
+    }
+    None => -1
+  }
+}
+
+fn mp_gif_decode_count(key : String) -> Int {
+  let mut n = 0
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((src, list)) => {
+        if src.starts_with(key + "#") {
+          n += list.length()
+        }
+      }
+      None => break
+    }
+  }
+  n
+}
+
+fn mp_scrolled_gif_case(stream : Bool, hide_win : Bool, label : String) -> Unit {
+  let main_tick = signals::signal(0)
+  let page = fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(400.0).height(400.0) |> ignore
+      scroll_box(p, fn(col : view::View) {
+        col.box(fn(b : view::View) {
+          b.width(300.0).height(300.0).shrink(0.0).image(.Is(Some(("mem:mp-scroll-gif", "", 0)))) |> ignore
+        }) |> ignore
+        col.box(fn(b : view::View) {
+          b.width(300.0).height(3000.0).shrink(0.0).ground(.Is(0x202020FFL)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+  let t = Tester::tree(
+    fn(root : view::View) { if hide_win { mp_square(root, main_tick) } else { page(root) } },
+    w=400.0,
+    h=400.0,
+    scale=1.0,
+    windows_beside=hide_win,
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  if stream {
+    gif_moving_budget.v = 1
+  }
+  add_image("mem:mp-scroll-gif", gif_test_full_rect_frames_gif(64, 64, 40))
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { page })
+  let h = hostapi::host()
+  let wid = if hide_win { window_open_here("beside") } else { 0 }
+  if hide_win {
+    t.set_window_beside_size(wid, 400.0, 400.0)
+  }
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let now = signals::ref_new(g().clock)
+  let away = signals::ref_new(false)
+  h.frame_unpresented = Some(fn() { away.v && window_now.now == wid })
+  let step = fn(k : Int, ms : Double) {
+    for _ in 0..<k {
+      now.v = now.v + ms
+      if hide_win {
+        main_tick.set(main_tick.untracked() + 1)
+        test_stepped()
+        window_frame(0, 400.0, 400.0, 1.0, now.v) |> ignore
+      }
+      if away.v {
+        t.in_window(wid, fn() { test_stepped() })
+      }
+      window_frame(wid, 400.0, 400.0, 1.0, now.v) |> ignore
+    }
+  }
+  step(10, 16.0)
+  t.finish_all()
+  for _ in 0..<40 {
+    step(2, 50.0)
+    t.finish_all()
+  }
+  if hide_win {
+    away.v = true
+    t.set_window_state(0, true, true)
+    t.set_window_state(wid, false, false)
+    if g().clock > now.v { now.v = g().clock }
+  } else {
+    t.in_window(wid, fn() {
+      for _ in 0..<8 {
+        t.fake.time = now.v
+        on_wheel(100.0, 100.0, 0.0, 100.0, 0)
+      }
+    })
+    step(10, 16.0)
+  }
+  step(6, 16.0)
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  step(1, 16.0)
+  let frames = mp_gif_frames_count("mem:mp-scroll-gif")
+  let decodes = mp_gif_decode_count("mem:mp-scroll-gif")
+  h.frame_unpresented = None
+  t.dispose()
+  assert_mem_pressure(
+    frames == 0 && decodes == 0,
+    "\{label}: expected 0 frames and 0 decodes on first warning, got frames=\{frames} decodes=\{decodes}",
+  )
+}
+
+test "memory_pressure: scrolled-off and hidden animated GIFs release on first warning" {
+  mp_scrolled_gif_case(false, false, "single window normal GIF scrolled off")
+  mp_scrolled_gif_case(true, false, "single window streaming GIF scrolled off")
+  mp_scrolled_gif_case(false, true, "secondary window normal GIF hidden")
+}
+
+fn mp_in_sight_kinds(whole : Int, alone : Int, label : String) -> Unit {
+  let tick = signals::signal(0)
+  let on = signals::signal(true)
+  let rows = signals::signal([5, 6, 7])
+  let names : Array[String] = []
+  for k in 0..<13 {
+    names.push("pic\{k}.jpg")
+  }
+  let drawing = text::InlineDrawing::{ width: 60.0, height: 60.0, baseline: 50.0, paths: [], words: [] }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(800.0).height(2200.0) |> ignore
+        mp_square(p, tick)
+        mp_plain_pic(p, "pic0.jpg")
+        p.box(fn(s : view::View) {
+          s.width(200.0).height(130.0) |> ignore
+          scroll_box(s, fn(col : view::View) {
+            mp_plain_pic(col, "pic1.jpg")
+            mp_plain_pic(col, "pic2.jpg")
+          }) |> ignore
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.show(fn() { on.get() }, fn(b : view::View) { mp_plain_pic(b, "pic3.jpg") })
+          s.pick(fn() { on.get() }, fn(b : view::View, y : Bool) { if y { mp_plain_pic(b, "pic4.jpg") } })
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.each(fn() { rows.get() }, fn(k) { k }, fn(r : view::View, k : signals::Signal[Int]) {
+            mp_plain_pic(r, "pic\{k.untracked()}.jpg")
+          })
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.alpha(fn() { if tick.get() % 2 == 0 { 0.9 } else { 0.8 } }) |> ignore
+          mp_plain_pic(s, "pic8.jpg")
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.clips(true).radius(12.0) |> ignore
+          mp_plain_pic(s, "pic9.jpg")
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.words_runs(fn() {
+            [text::span("A "), text::span("", drawing=Some(drawing), drawing_image=image_texture("pic10.jpg", px=120.0))]
+          }, look=view::WordsLook::of(20.0)) |> ignore
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.width(60.0).height(60.0).shrink(0.0) |> ignore
+          old(s, fn(c) { c.image("pic11.jpg", w=Px(60.0), h=Px(60.0)) |> ignore }).width(60.0).height(60.0) |> ignore
+        }) |> ignore
+        p.box(fn(s : view::View) {
+          s.ground(rgba(10, 20, 30, 255)).radius(6.0) |> ignore
+          mp_plain_pic(s, "pic12.jpg")
+        }) |> ignore
+      }) |> ignore
+    },
+    w=800.0,
+    h=2200.0,
+    scale=2.0,
+    images=mp_seq_sizes(13, 1024),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  let now = signals::ref_new(g().clock)
+  let step = fn(k : Int, stepped : Bool) {
+    for _ in 0..<k {
+      now.v = now.v + 16.0
+      tick.set(tick.untracked() + 1)
+      if stepped { test_stepped() }
+      window_frame(0, 800.0, 2200.0, 2.0, now.v) |> ignore
+    }
+  }
+  step(2, true)
+  t.finish_all()
+  step(6, true)
+  t.finish_all()
+  step(whole, true)
+  step(alone, false)
+  let first = mp_ready_ids(names)
+  let loads = t.image_loads().length()
+  let mut lost = 0
+  let missing_names : Array[String] = []
+  for k in 0..<names.length() {
+    if first[k] < 0 { missing_names.push(names[k]) }
+  }
+  let missing = missing_names.length()
+  for round in 0..<3 {
+    t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+    step(1, false)
+    let after = mp_ready_ids(names)
+    for k in 0..<names.length() {
+      if first[k] >= 0 && after[k] != first[k] {
+        lost += 1
+      }
+    }
+    t.finish_all()
+    step(3, round == 1)
+  }
+  let extra_loads = t.image_loads().length() - loads
+  t.dispose()
+  assert_mem_pressure(
+    missing == 0 && lost == 0 && extra_loads == 0,
+    "\{label}: missing=\{missing} [\{missing_names.join(",")}] lost=\{lost} extra_loads=\{extra_loads}",
+  )
+}
+
+test "memory_pressure: all visible images survive warnings after whole and painted-alone frames" {
+  mp_in_sight_kinds(5, 0, "whole frames")
+  mp_in_sight_kinds(5, 40, "painted-alone frames")
+}
+
+fn mp_shared_two_windows(close_beside : Bool) -> Unit {
+  let tick = signals::signal(0)
+  let main_src = signals::signal("pic0.jpg")
+  let beside_src = signals::signal("pic0.jpg")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      mp_square(root, tick)
+      root.box(fn(b : view::View) {
+        b.width(1000.0).height(1000.0).shrink(0.0).image(fn() {
+          let s = main_src.get()
+          if s == "" { Option::None } else { Some((s, "", 0)) }
+        }) |> ignore
+      }) |> ignore
+    },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(2, 4096),
+  )
+  t.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      mp_square(root, tick)
+      root.box(fn(b : view::View) {
+        b.width(1000.0).height(1000.0).shrink(0.0).image(fn() {
+          let s = beside_src.get()
+          if s == "" { Option::None } else { Some((s, "", 0)) }
+        }) |> ignore
+      }) |> ignore
+    }
+  })
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 1100.0, 1100.0)
+  let go = fn(n : Int) {
+    for _ in 0..<n {
+      tick.set(tick.untracked() + 1)
+      test_stepped()
+      t.in_window(wid, fn() { test_stepped() })
+      t.frame(ms=16.0)
+    }
+  }
+  let warn = fn() {
+    t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+    go(1)
+    t.finish_all()
+    go(2)
+  }
+  go(6)
+  let id = mp_ready_ids(["pic0.jpg"])[0]
+  warn()
+  let with_both = mp_ready_ids(["pic0.jpg"])[0]
+  if close_beside { window_close_here(wid) } else { main_src.set("") }
+  go(3)
+  warn()
+  let with_one = mp_ready_ids(["pic0.jpg"])[0]
+  if close_beside { main_src.set("") } else { beside_src.set("") }
+  go(3)
+  warn()
+  let with_none = mp_ready_ids(["pic0.jpg"])[0]
+  t.dispose()
+  assert_mem_pressure(
+    id >= 0 && with_both == id && with_one == id && with_none == -1,
+    "close_beside=\{close_beside} id=\{id} both=\{with_both} one=\{with_one} none=\{with_none}",
+  )
+}
+
+test "memory_pressure: shared image stays alive until last window releases it" {
+  mp_shared_two_windows(true)
+  mp_shared_two_windows(false)
+}
+
+fn mp_four_pics(root : view::View, from : Int) -> Unit {
+  root.box(fn(p : view::View) {
+    p.width(2100.0).height(2100.0) |> ignore
+    for k in 0..<4 {
+      p.box(fn(b : view::View) {
+        b.over_xy((k % 2).to_double() * 1010.0, (k / 2).to_double() * 1010.0).width(1000.0).height(1000.0).image(.Is(Some(("pic\{from + k}.jpg", "", 0)))) |> ignore
+      }) |> ignore
+    }
+  }) |> ignore
+}
+
+fn mp_count_cached(from : Int) -> Int {
+  let mut n = 0
+  for k in 0..<4 {
+    if mp_cached("pic\{from + k}.jpg") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn mp_hidden_window_pressure(main_away : Bool) -> Unit {
+  let tick = signals::signal(0)
+  let main_tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, main_tick); mp_four_pics(root, 0) },
+    w=2200.0,
+    h=2200.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(8, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_square(root, tick); mp_four_pics(root, 4) }
+  })
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 2200.0, 2200.0)
+  for _ in 0..<6 {
+    t.frame(ms=16.0)
+    t.finish_all()
+  }
+  let away = if main_away { 0 } else { wid }
+  let kept = if main_away { wid } else { 0 }
+  t.set_window_state(kept, true, true)
+  t.set_window_state(away, false, false)
+  let now = signals::ref_new(g().clock)
+  let step = fn(k : Int) {
+    for _ in 0..<k {
+      now.v = now.v + 16.0
+      if main_away {
+        t.in_window(wid, fn() { tick.set(tick.untracked() + 1); test_stepped() })
+        window_frame(wid, 2200.0, 2200.0, 2.0, now.v) |> ignore
+      } else {
+        main_tick.set(main_tick.untracked() + 1)
+        test_stepped()
+        window_frame(0, 2200.0, 2200.0, 2.0, now.v) |> ignore
+      }
+    }
+  }
+  step(20)
+  let gone_from = if main_away { 0 } else { 4 }
+  let stay_from = if main_away { 4 } else { 0 }
+  let loads = t.image_loads().length()
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  step(1)
+  let gone_after = mp_count_cached(gone_from)
+  let stay_after = mp_count_cached(stay_from)
+  let extra = t.image_loads().length() - loads
+  t.dispose()
+  assert_mem_pressure(
+    gone_after == 0 && stay_after == 4 && extra == 0,
+    "main_away=\{main_away} gone=\{gone_after} stay=\{stay_after} extra_loads=\{extra}",
+  )
+}
+
+test "memory_pressure: hidden window images release immediately while visible window keeps zero reloads" {
+  mp_hidden_window_pressure(false)
+  mp_hidden_window_pressure(true)
+}
+
+test "memory_pressure: closing window clears image_pressure_owed and warning before first frame frees pre-decoded image" {
+  let tick = signals::signal(0)
+  let pre_empty = signals::ref_new(false)
+  let pre_cached = signals::ref_new(false)
+  let pre_freed = signals::ref_new(false)
+  let pre_diag = signals::ref_new("")
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, tick) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(2, 4096),
+    finish=false,
+    begun=fn() {
+      // Warning before any frame is presented must release pre-decoded unowned images.
+      image_decode_ahead("pic0.jpg", 2000.0)
+      if image_cache.get("pic0.jpg") is Some(list) && !list.is_empty() {
+        let e = list[0]
+        match fake.v {
+          Some(f) => {
+            if f.images.get(e.id) is Some(im) {
+              im.state = 1
+            }
+            on_outside(1, e.id, 1)
+          }
+          None => ()
+        }
+        e.poll(0.0)
+      }
+      let before_s = mp_state("pic0.jpg")
+      let before_w = match image_cache.get("pic0.jpg") { Some(l) if !l.is_empty() => l[0].stamp.wid, _ => -99 }
+      let before_in = in_frame.v
+      pre_empty.v = window_image_frame.is_empty()
+      pre_cached.v = mp_cached("pic0.jpg") && before_s == 1
+      g().images_pressure_told()
+      let after_s = mp_state("pic0.jpg")
+      pre_freed.v = !mp_cached("pic0.jpg") && mp_mib() == 0
+      pre_diag.v = "before_state=\{before_s} before_wid=\{before_w} before_in_frame=\{before_in} after_state=\{after_s} after_mib=\{mp_mib()} empty=\{pre_empty.v}"
+    },
+  )
+  t.frames_unjudged(true)
+  assert_mem_pressure(pre_empty.v, "window_image_frame empty before first frame")
+  assert_mem_pressure(pre_cached.v, "pre-decoded image present before warning")
+  assert_mem_pressure(pre_freed.v, "pre-decoded image freed before first frame: \{pre_diag.v}")
+
+  // Closing a secondary window must remove any owed memory-pressure entry for that window id.
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mp_square(root, tick) }
+  })
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 1100.0, 1100.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  g().images_pressure_told()
+  assert_mem_pressure(image_pressure_owed.contains(wid), "secondary window owed pressure trim before close")
+  window_close_here(wid)
+  assert_mem_pressure(!image_pressure_owed.contains(wid), "closing secondary window clears image_pressure_owed")
+  t.dispose()
+}
+
+test "memory_pressure: image_use_seq wraps cleanly near INT32_MAX preserving LRU order" {
+  let src = signals::signal("pic0.jpg")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(1000.0).height(1000.0).shrink(0.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore
+      }) |> ignore
+    },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    images=mp_seq_sizes(40, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  let show = fn(k : Int) {
+    src.set("pic\{k}.jpg")
+    test_stepped()
+    t.frame(ms=16.0)
+    t.finish_all()
+    for _ in 0..<2 {
+      test_stepped()
+      t.frame(ms=16.0)
+    }
+  }
+  for k in 0..<14 {
+    show(k)
+  }
+  image_use_seq.v = 2147483640
+  let loads = t.image_loads().length()
+  for k in 14..<40 {
+    show(k)
+    show(k - 1)
+    show(k)
+  }
+  let asked = t.image_loads().length() - loads
+  let end_seq = image_use_seq.v
+  let kept = mp_mib()
+  t.dispose()
+  assert_mem_pressure(
+    asked == 26 && end_seq > 0 && end_seq < 1000 && kept <= 192,
+    "asked=\{asked} end_seq=\{end_seq} kept=\{kept} MiB",
+  )
+}
+
+test "memory_pressure: reset_globals and images_reset clear image_pressure_owed" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, tick) },
+    w=200.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  image_pressure_owed.set(0, WindowImageFrame::{ gen: 0, frame: 1 })
+  images_reset()
+  assert_mem_pressure(
+    image_pressure_owed.is_empty(),
+    "images_reset clears pressure globals",
+  )
+  image_pressure_owed.set(0, WindowImageFrame::{ gen: 0, frame: 2 })
+  t.dispose()
+  let start_owed = signals::ref_new(-1)
+  let t2 = Tester::tree(
+    fn(root : view::View) { mp_square(root, tick) },
+    w=200.0,
+    h=200.0,
+    scale=1.0,
+    begun=fn() {
+      start_owed.v = image_pressure_owed.length()
+    },
+  )
+  t2.dispose()
+  assert_mem_pressure(
+    start_owed.v == 0,
+    "reset_globals cleared start_owed=\{start_owed.v}",
+  )
+}
+
+fn mp_hidden_side_ask_peak(use_worker : Bool, how : Int, n : Int) -> (Int, Int) {
+  let tick = signals::signal(0)
+  let main_tick = signals::signal(0)
+  let src = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, main_tick) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(n, 4096),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      mp_square(root, tick)
+      root.box(fn(d : view::View) {
+        d.width(1000.0).height(1000.0).shrink(0.0) |> ignore
+        d.show(fn() {
+          let p = src.get()
+          if p == "" {
+            false
+          } else {
+            d.image_ask(p, 2000.0)
+            d.image_ready(p, 2000.0)
+          }
+        }, fn(b : view::View) {
+          b.width(1000.0).height(1000.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore
+        })
+      }) |> ignore
+    }
+  })
+  let h = hostapi::host()
+  let wid = window_open_here("beside")
+  t.set_window_beside_size(wid, 1100.0, 1100.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let now = signals::ref_new(g().clock)
+  let main_step = fn() {
+    now.v = now.v + 16.0
+    main_tick.set(main_tick.untracked() + 1)
+    test_stepped()
+    window_frame(0, 1100.0, 1100.0, 2.0, now.v) |> ignore
+  }
+  let side_step = fn() {
+    now.v = now.v + 16.0
+    t.in_window(wid, fn() { tick.set(tick.untracked() + 1); test_stepped() })
+    window_frame(wid, 1100.0, 1100.0, 2.0, now.v) |> ignore
+  }
+  for _ in 0..<60 { main_step() }
+  h.frame_unpresented = Some(fn() { window_now.now == wid })
+  t.set_window_state(0, true, true)
+  t.set_window_state(wid, false, false)
+  if g().clock > now.v { now.v = g().clock }
+  let worker : Worker[String, String] = Worker::inline(fn(cmd : String, reply : (String) -> Unit) { reply(cmd) })
+  worker.bind(fn(s : String) { src.set(s) })
+  let waiting = signals::ref_new("")
+  let hook = on_before_frame(fn() {
+    if !use_worker && window_now.now == wid && waiting.v != "" {
+      let s = waiting.v
+      waiting.v = ""
+      if how == 0 {
+        src.set(s)
+      } else if how == 1 {
+        image_texture(s, px=2000.0) |> ignore
+      } else {
+        image_decode_ahead(s, 2000.0)
+      }
+    }
+  })
+  let peak = signals::ref_new(0)
+  for k in 0..<n {
+    if use_worker {
+      worker.send("pic\{k}.jpg") |> ignore
+    } else {
+      waiting.v = "pic\{k}.jpg"
+    }
+    side_step()
+    t.finish_all()
+    for _ in 0..<3 {
+      side_step()
+      main_step()
+    }
+    let cur = mp_mib()
+    if cur > peak.v { peak.v = cur }
+  }
+  let end = mp_mib()
+  remove_before_frame(hook)
+  worker.close()
+  h.frame_unpresented = None
+  t.dispose()
+  (peak.v, end)
+}
+
+test "memory_pressure: hidden secondary window requests via on_before_frame and Worker stay within budget" {
+  let (p0, e0) = mp_hidden_side_ask_peak(false, 0, 40)
+  assert_mem_pressure(p0 <= 208, "on_before_frame image_ask: peak=\{p0} MiB end=\{e0} MiB")
+  let (p1, e1) = mp_hidden_side_ask_peak(false, 1, 40)
+  assert_mem_pressure(p1 <= 208, "on_before_frame image_texture: peak=\{p1} MiB end=\{e1} MiB")
+  let (p2, e2) = mp_hidden_side_ask_peak(false, 2, 40)
+  assert_mem_pressure(p2 <= 208, "on_before_frame image_decode_ahead: peak=\{p2} MiB end=\{e2} MiB")
+  let (pw, ew) = mp_hidden_side_ask_peak(true, 0, 40)
+  assert_mem_pressure(pw <= 208, "Worker::bind: peak=\{pw} MiB end=\{ew} MiB")
+}
+
+fn mp_hidden_surfaces_peak(count : Int) -> (Int, Int) {
+  let main_tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) { mp_square(root, main_tick) },
+    w=1100.0,
+    h=1100.0,
+    scale=2.0,
+    windows_beside=true,
+    images=mp_seq_sizes(count * 4, 2048),
+    finish=false,
+  )
+  t.frames_unjudged(true)
+  let from = signals::ref_new(0)
+  let side_tick = signals::signal(0)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    let base = from.v
+    fn(root : view::View) {
+      mp_square(root, side_tick)
+      for k in 0..<4 {
+        root.box(fn(q : view::View) {
+          q.width(1000.0).height(250.0).shrink(0.0).image(.Is(Some(("pic\{base + k}.jpg", "", 0)))) |> ignore
+        }) |> ignore
+      }
+    }
+  })
+  let h = hostapi::host()
+  let next_id = signals::ref_new(40)
+  h.embed_attach = Some(fn(_p, _clear) {
+    next_id.v = next_id.v + 1
+    next_id.v
+  })
+  let hidden : Array[Int] = []
+  h.frame_unpresented = Some(fn() { hidden.contains(window_now.now) })
+  t.frame(ms=16.0)
+  let now = signals::ref_new(t.fake.time)
+  let draw = fn(wid : Int) {
+    now.v = now.v + 16.0
+    t.fake.time = now.v
+    if wid == 0 {
+      main_tick.set(main_tick.untracked() + 1)
+    } else {
+      side_tick.set(side_tick.untracked() + 1)
+    }
+    t.in_window(wid, fn() { test_stepped() })
+    window_frame(wid, 1100.0, 1100.0, 2.0, now.v) |> ignore
+  }
+  for _ in 0..<60 { draw(0) }
+  let peak = signals::ref_new(0)
+  for k in 0..<count {
+    from.v = k * 4
+    let wid = embed_attach(hostapi::NativeHandle::none(), "surface\{k}")
+    t.set_window_beside_size(wid, 1100.0, 1100.0)
+    for _ in 0..<4 {
+      draw(wid)
+      t.finish_all()
+    }
+    hidden.push(wid)
+    t.set_window_state(wid, false, false)
+    if t.fake.time > now.v { now.v = t.fake.time }
+    for _ in 0..<4 { draw(0) }
+    let cur = mp_mib()
+    if cur > peak.v { peak.v = cur }
+  }
+  for _ in 0..<20 { draw(0) }
+  let end = mp_mib()
+  if end > peak.v { peak.v = end }
+  h.frame_unpresented = None
+  t.dispose()
+  (peak.v, end)
+}
+
+test "memory_pressure: hiding multiple secondary surfaces bounds retained image memory" {
+  let (p6, e6) = mp_hidden_surfaces_peak(6)
+  assert_mem_pressure(p6 <= 208 && e6 <= 208, "6 hidden surfaces: peak=\{p6} MiB end=\{e6} MiB")
+  let (p12, e12) = mp_hidden_surfaces_peak(12)
+  assert_mem_pressure(p12 <= 208 && e12 <= 208, "12 hidden surfaces: peak=\{p12} MiB end=\{e12} MiB")
 }

@@ -402,6 +402,10 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   image_cache.clear()
   image_by_id.clear()
   image_bytes.v = 0.0
+  window_image_frame.clear()
+  image_pressure_owed.clear()
+  image_stamping.v = false
+  image_use_seq.v = 0
   images_said.clear()
   images_texture_asked.clear()
   images_texture_handed.clear()

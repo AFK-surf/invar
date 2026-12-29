@@ -363,6 +363,29 @@ int main(void) {
       CHECK(canvas_ok == 1);
       CHECK(canvas_as_whole());
 
+      // Adaptive settling invalidation: warning marks settling windows cv_ok=0 & missed=1 without marking GPU unhealthy.
+      atomic_store(&render_wins[0].ad_settling, 1);
+      render_wins[0].cv_ok = 1;
+      atomic_store(&render_wins[0].missed, 0);
+      atomic_store(&render_wins[1].ad_settling, 0);
+      render_wins[1].cv_ok = 1;
+      atomic_store(&render_wins[1].missed, 0);
+      unsigned fep0_settle = atomic_load(&win_forget_epoch[0]);
+      unsigned fep1_settle = atomic_load(&win_forget_epoch[1]);
+      mb_render_memory_warning();
+      CHECK(render_wins[0].cv_ok == 0);
+      CHECK(atomic_load(&render_wins[0].missed) == 1);
+      CHECK(render_wins[1].cv_ok == 1);
+      CHECK(atomic_load(&render_wins[1].missed) == 0);
+      CHECK(atomic_load(&win_forget_epoch[0]) == fep0_settle);
+      CHECK(atomic_load(&win_forget_epoch[1]) == fep1_settle);
+      CHECK(mb_render_gpu_unhealthy() == 0);
+      atomic_store(&render_wins[0].ad_settling, 0);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(canvas_ok == 1);
+      CHECK(atomic_load(&render_wins[0].missed) == 0);
+
       // Portrait -> landscape rotation must reset obsolete height rather than growing to square max(W,H)^2,
       // and ensure_levels must keep ltmp nil until ensure_ltmp allocates only the needed dimensions.
       glass_free();

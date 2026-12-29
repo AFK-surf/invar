@@ -447,6 +447,7 @@ fn register_snapshot_layer(
     ow: phys_w.to_double(),
     oh: phys_h.to_double(),
     used: g().frame_no,
+    stamp: ImageUseStamp::new(),
     ready_at: -1.0e9,
     follows: Option::None,
     mover: Mover::new(),

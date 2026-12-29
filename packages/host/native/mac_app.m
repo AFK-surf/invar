@@ -934,7 +934,7 @@ static int window_seen = 1;
 static int hidden_trimmed_level;
 // Only while waiting to give back shared drawing, on the main queue. A callback already
 // in progress must never take a later hide for the one it was armed for.
-static dispatch_source_t hidden_trim_timer, hidden_trim_pressure;
+static dispatch_source_t hidden_trim_timer;
 static uint64_t hidden_trim_generation;
 static BOOL hidden_trim_after_frame;
 static void hidden_trim_due(uint64_t generation);
@@ -942,14 +942,46 @@ static void maybe_trim_hidden(void);
 static void cancel_hidden_trim(void) {
   if (!hidden_trim_timer) return;
   dispatch_source_cancel(hidden_trim_timer);
-  if (hidden_trim_pressure) dispatch_source_cancel(hidden_trim_pressure);
-  hidden_trim_timer = hidden_trim_pressure = nil;
+  hidden_trim_timer = nil;
   hidden_trim_after_frame = NO;
 }
 static void reset_hidden_trim(void) {
   cancel_hidden_trim();
   hidden_trimmed_level = 0;
 }
+#ifndef MB_HOST_RENDER_MEMORY_WARNING
+__attribute__((weak)) void mb_render_memory_warning(void) {}
+#define MB_HOST_RENDER_MEMORY_WARNING() mb_render_memory_warning()
+#endif
+#ifndef MB_HOST_PERF_NOTE
+void mb_perf_note(const char *line);
+__attribute__((weak)) void mb_perf_note(const char *line) { (void)line; }
+#define MB_HOST_PERF_NOTE(line) mb_perf_note(line)
+#endif
+#ifndef MB_MAC_MEMORY_PRESSURE_WARN_COOLDOWN
+#define MB_MAC_MEMORY_PRESSURE_WARN_COOLDOWN 2.0
+#endif
+#ifndef MB_MAC_MEMORY_PRESSURE_CRIT_COOLDOWN
+#define MB_MAC_MEMORY_PRESSURE_CRIT_COOLDOWN 0.5
+#endif
+// Persistent foreground/background memory pressure source, kept alive across hide/show transitions and cancelled on
+// termination (including embedded mode via NSApplicationWillTerminateNotification).
+static dispatch_source_t mac_memory_pressure;
+static BOOL fg_memory_pressure_after_frame;
+static unsigned long fg_memory_pressure_pending_flags;
+static BOOL fg_pion_trim_after_frame;
+static BOOL fg_pion_trim_ready;
+static BOOL mac_memory_pressure_has_fired;
+static CFTimeInterval mac_memory_pressure_last_at;
+static BOOL mac_memory_pressure_last_was_critical;
+static double mac_memory_pressure_warn_cooldown = MB_MAC_MEMORY_PRESSURE_WARN_COOLDOWN;
+static double mac_memory_pressure_crit_cooldown = MB_MAC_MEMORY_PRESSURE_CRIT_COOLDOWN;
+static void mac_memory_pressure_handle(unsigned long flags);
+static void flush_fg_memory_pressure_after_frame(BOOL frame_completed);
+static void cancel_mac_memory_pressure(void);
+static void mac_memory_pressure_start(void);
+static void reset_mac_memory_pressure_throttle(void);
+static void trim_pion_runtime(void);
 static BOOL outside_frame_asked;
 // what comes from outside is being told the app: a frame it asks an embedded surface for is from outside (outsideOwed)
 static BOOL outside_telling;
@@ -2385,6 +2417,7 @@ static double record_t0 = -1;
     hidden_trim_after_frame = NO;
     hidden_trim_due(hidden_trim_generation);
   }
+  flush_fg_memory_pressure_after_frame(YES);
   if (away_frame_after) {
     away_frame_after = NO;
     away_frame_soon();
@@ -7891,6 +7924,9 @@ static void window_ends_with_opener(void) {
 }
 
 static void trim_pion_runtime(void) {
+#ifdef MB_HOST_PION_RT_TRIM
+  MB_HOST_PION_RT_TRIM();
+#else
   static void (*fn)(void);
   static int resolved;
   if (!resolved) {
@@ -7898,6 +7934,7 @@ static void trim_pion_runtime(void) {
     fn = (void (*)(void))dlsym(RTLD_DEFAULT, "pion_rt_trim");
   }
   if (fn) fn();
+#endif
 }
 
 static void trim_render_window(int wid) {
@@ -8694,6 +8731,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
   (void)n;
   mac_terminated = YES;
   cancel_hidden_trim();
+  cancel_mac_memory_pressure();
   tray_remove_pressed_monitor();
   mac_cancel_quit_fallback_timer();
   mac_pinch_cancel_all();
@@ -10040,6 +10078,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
   }
   if (win_slot_of(wid) != slot || v.bounds.size.width <= 0 || v.bounds.size.height <= 0) {
     present_now_depth--;
+    flush_fg_memory_pressure_after_frame(NO);
     return 0;
   }
   slot.presentNow = YES;
@@ -10058,6 +10097,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
     slot.presentNowOk = NO;
   }
   if (ok) [CATransaction flush];
+  flush_fg_memory_pressure_after_frame(NO);
   return ok ? 1 : 0;
 }
 
@@ -10201,6 +10241,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
   watch_full_screen_moves();  // (an embedder's window may be on its way before any canvas is in it)
   watch_window_words();
   watch_displays();
+  mac_memory_pressure_start();
   if (!win_slots) {
     win_slots = [NSMutableDictionary new];
     win_slots_reset_mirror();
@@ -10658,6 +10699,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                   }];
     watch_sleep();
     network_start();
+    mac_memory_pressure_start();
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
                                        NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
                                        NSWindowDidChangeOcclusionStateNotification ]) {
@@ -10751,6 +10793,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
     [NSApp run];
     cancel_hidden_trim();
+    cancel_mac_memory_pressure();
   }
 }
 
@@ -10971,6 +11014,9 @@ static void mb_post_wake(void) {
     BOOL asked = outside_frame_asked;
     outside_frame_asked = NO;
     away_frame(asked);
+    if (outside_cb && !asked && fg_pion_trim_after_frame) {
+      flush_fg_memory_pressure_after_frame(YES);
+    }
   });
 }
 
@@ -12155,6 +12201,8 @@ static void trim_hidden_once(void) {
   int target = displays_off() ? 2 : 1;
   if (hidden_trimmed_level >= target) return;
   hidden_trimmed_level = target;
+  fg_pion_trim_after_frame = NO;
+  fg_pion_trim_ready = NO;
   trim_hidden();
 }
 
@@ -12201,13 +12249,149 @@ static void maybe_trim_hidden(void) {
   dispatch_source_set_timer(hidden_trim_timer, dispatch_time(DISPATCH_TIME_NOW, delay), DISPATCH_TIME_FOREVER,
                             hidden_trim_leeway);
   dispatch_activate(hidden_trim_timer);
-  // Pressure can only advance a pending trim. Stop listening as soon as the wait ends.
-  hidden_trim_pressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
-                                                DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, queue);
-  if (hidden_trim_pressure) {
-    dispatch_source_set_event_handler(hidden_trim_pressure, due);
-    dispatch_activate(hidden_trim_pressure);
+  // Single persistent mac_memory_pressure source advances hidden_trim_timer when hidden.
+  mac_memory_pressure_start();
+}
+static void reset_mac_memory_pressure_throttle(void) {
+  fg_memory_pressure_after_frame = NO;
+  fg_memory_pressure_pending_flags = 0;
+  fg_pion_trim_after_frame = NO;
+  fg_pion_trim_ready = NO;
+  mac_memory_pressure_has_fired = NO;
+  mac_memory_pressure_last_at = 0;
+  mac_memory_pressure_last_was_critical = NO;
+}
+static void cancel_mac_memory_pressure(void) {
+  if (mac_memory_pressure) {
+    dispatch_source_cancel(mac_memory_pressure);
+    mac_memory_pressure = nil;
   }
+  reset_mac_memory_pressure_throttle();
+}
+static void mac_memory_pressure_note_fired(unsigned long flags, CFTimeInterval now) {
+  mac_memory_pressure_has_fired = YES;
+  mac_memory_pressure_last_at = now;
+  mac_memory_pressure_last_was_critical = (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0;
+}
+static BOOL mac_memory_pressure_should_fire(unsigned long flags, CFTimeInterval now) {
+  BOOL is_critical = (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0;
+  if (mac_memory_pressure_has_fired) {
+    double elapsed = now - mac_memory_pressure_last_at;
+    if (elapsed >= 0) {
+      if (!is_critical && elapsed < mac_memory_pressure_warn_cooldown) return NO;
+      if (is_critical && mac_memory_pressure_last_was_critical &&
+          elapsed < mac_memory_pressure_crit_cooldown) {
+        return NO;
+      }
+    }
+  }
+  mac_memory_pressure_note_fired(flags, now);
+  return YES;
+}
+static void mac_memory_pressure_handle(unsigned long flags) {
+  if (mac_terminated) return;
+  if ((flags & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) == 0) return;
+  BOOL hidden = !any_window_shown(NULL) && !any_revealing();
+  if (hidden) {
+    if (hidden_trim_timer) {
+      // Record throttle state first so the same pressure wave does not immediately re-fire trim_pion_runtime().
+      mac_memory_pressure_note_fired(flags, MB_HOST_MEDIA_TIME());
+      hidden_trim_due(hidden_trim_generation);
+      return;
+    }
+    if (!win_slots.count) return;
+    int target = displays_off() ? 2 : 1;
+    if (hidden_trimmed_level < target) {
+      if (in_app_frame || present_now_depth > 0) {
+        fg_memory_pressure_after_frame = YES;
+        fg_memory_pressure_pending_flags |= flags;
+        return;
+      }
+      mac_memory_pressure_note_fired(flags, MB_HOST_MEDIA_TIME());
+      trim_hidden_once();
+      return;
+    }
+    // app.pion trims off-screen decoded images on the shown->hidden falling edge; never send memory_warning while
+    // hidden/asleep, because it would wake away_frame.
+    if (in_app_frame || present_now_depth > 0) {
+      fg_memory_pressure_after_frame = YES;
+      fg_memory_pressure_pending_flags |= flags;
+      return;
+    }
+    if (!mac_memory_pressure_should_fire(flags, MB_HOST_MEDIA_TIME())) return;
+    MB_HOST_PERF_NOTE("mac: memory warning");
+    fg_pion_trim_after_frame = NO;
+    fg_pion_trim_ready = NO;
+    trim_pion_runtime();
+    return;
+  }
+  if (in_app_frame || present_now_depth > 0) {
+    fg_memory_pressure_after_frame = YES;
+    fg_memory_pressure_pending_flags |= flags;
+    return;
+  }
+  if (!mac_memory_pressure_should_fire(flags, MB_HOST_MEDIA_TIME())) return;
+  MB_HOST_PERF_NOTE("mac: memory warning");
+  MB_HOST_RENDER_MEMORY_WARNING();
+  mb_spin_pics_trim();
+  say_system(@{@"memory_warning" : @YES});
+  if (mb_cb.frame) {
+    // Defer runtime trim until after the UI frame consumes memory_warning and frees decoded images/GIF frames.
+    // Ensure mb_post_wake() runs even if post.h was already non-empty (first == 0) with post_woken == 0.
+    fg_pion_trim_after_frame = YES;
+    fg_pion_trim_ready = NO;
+    mb_post_wake();
+  } else {
+    trim_pion_runtime();
+  }
+}
+static void flush_fg_memory_pressure_after_frame(BOOL frame_completed) {
+  if (in_app_frame || present_now_depth > 0) {
+    if (frame_completed && fg_pion_trim_after_frame) {
+      fg_pion_trim_ready = YES;
+    }
+    return;
+  }
+  if (fg_pion_trim_ready || (frame_completed && fg_pion_trim_after_frame)) {
+    fg_pion_trim_after_frame = NO;
+    fg_pion_trim_ready = NO;
+    trim_pion_runtime();
+  }
+  if (fg_memory_pressure_after_frame) {
+    unsigned long pending = fg_memory_pressure_pending_flags;
+    fg_memory_pressure_after_frame = NO;
+    fg_memory_pressure_pending_flags = 0;
+    mac_memory_pressure_handle(pending);
+  }
+}
+static void mac_memory_pressure_start(void) {
+  static dispatch_once_t term_once;
+  dispatch_once(&term_once, ^{
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification
+                                                      object:nil
+                                                       queue:nil
+                                                  usingBlock:^(NSNotification *n) {
+                                                    (void)n;
+                                                    mac_terminated = YES;
+                                                    cancel_hidden_trim();
+                                                    cancel_mac_memory_pressure();
+                                                  }];
+  });
+  if (mac_terminated || mac_memory_pressure) return;
+  dispatch_source_t src = dispatch_source_create(
+      DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+      DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+      dispatch_get_main_queue());
+  if (!src) return;
+  mac_memory_pressure = src;
+  __weak dispatch_source_t weak_src = src;
+  dispatch_source_set_event_handler(src, ^{
+    dispatch_source_t cur = weak_src;
+    if (!cur || cur != mac_memory_pressure || mac_terminated) return;
+    unsigned long flags = dispatch_source_get_data(cur);
+    mac_memory_pressure_handle(flags);
+  });
+  dispatch_activate(src);
 }
 static void tell_state_with_rebind(BOOL already_rebound) {
   // (the pointer held by a window out of focus, hidden, occluded, or with the app gone behind: let go of at once)

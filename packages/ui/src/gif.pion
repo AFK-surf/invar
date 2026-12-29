@@ -768,9 +768,11 @@ struct GifCycle {
   raw_header : Bool
   frame_meta : FixedArray[GifFrameMeta]
   mut last_used : Int
+  last_stamp : ImageUseStamp
   frame_bytes : FixedArray[Int]
   streaming : Bool
   frame_used : FixedArray[Int]
+  frame_stamps : FixedArray[ImageUseStamp]
 }
 
 ///|
@@ -832,6 +834,7 @@ fn GifCycle::unmake(self : GifCycle, k : Int) -> Unit {
   }
   self.frame_bytes[k] = 0
   self.frame_used[k] = -1
+  self.frame_stamps[k].reset()
 }
 
 ///|
@@ -849,20 +852,23 @@ fn moving_forget(key : String) -> Unit {
 }
 
 ///|
-/// The frames made past their first of the GIFs that move held to gif_frames_budget: for each streaming GIF, every
-/// frame past its first not used in `frame_no` is let go of (and its decoder once it is not drawn); then, if past
-/// gif_frames_budget, of those not drawn in `frame_no`, the one drawn longest ago first, all of its frames past its
-/// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
-fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
+/// The frames made past their first of the GIFs that move held to `budget` (defaulting to `gif_frames_budget`): for
+/// each streaming GIF, every frame past its first whose stamp is no longer live is let go of (and its decoder once its
+/// own stamp is no longer live); then, if past `budget`, of those whose stamp is no longer live, the least recently
+/// used first, all of its frames past its first let go of and its decoder with them (made again from its bytes as one
+/// is wanted again: GifCycle::make).
+fn trim_gif_frames(budget? : Int, pins~ : (Int) -> Bool = pins_presented) -> Unit {
   let budget = match budget { Some(v) => v, None => gif_frames_budget.v }
+  // (one that streams keeps its place while its window is put away, but for a memory warning)
+  let streams = if budget > 0 { pins_all } else { pins }
   { let iter_1 = collections::ordered_map_iter_lazy(moving_images); while true { match (iter_1.next)() { Some((_, m)) => {
     if m.streaming {
       for k in 1..<m.keys.length() {
-        if m.made[k] && m.frame_used[k] < frame_no {
+        if m.made[k] && !m.frame_stamps[k].live(streams) {
           m.unmake(k)
         }
       }
-      if m.last_used < frame_no {
+      if !m.last_stamp.live(streams) {
         m.decoder = Option::None
         gif_catch_up.remove(m.keys[0])
       }
@@ -871,11 +877,13 @@ fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
   guard gif_expanded_bytes.v > budget else { return }
   let all : Array[GifCycle] = []
   { let iter_2 = collections::ordered_map_iter_lazy(moving_images); while true { match (iter_2.next)() { Some((_, m)) => {
-    if m.last_used < frame_no {
+    if !m.last_stamp.live(pins) {
       all.push(m)
     }
   }, None => break } } }
-  collections::arr_sort_by(all, fn(a, b) { (if a.last_used < b.last_used { -1 } else if a.last_used > b.last_used { 1 } else { 0 }) })
+  collections::arr_sort_by(all, fn(a, b) {
+    if a.last_stamp.seq < b.last_stamp.seq { -1 } else if a.last_stamp.seq > b.last_stamp.seq { 1 } else { 0 }
+  })
   for m in all {
     if gif_expanded_bytes.v <= budget {
       break
@@ -915,6 +923,10 @@ fn add_gif(key : String, data : Bytes) -> Bool {
     ends.push(t)
   }
   let raw_header = w <= 16384 && h <= 16384
+  let frame_stamps_arr : Array[ImageUseStamp] = Array::with_capacity(count)
+  for _ in 0..<count {
+    frame_stamps_arr.push(ImageUseStamp::new())
+  }
   let m : GifCycle = GifCycle::{
     keys: keys,
     ends: ends,
@@ -928,9 +940,11 @@ fn add_gif(key : String, data : Bytes) -> Bool {
     raw_header: raw_header,
     frame_meta: frame_meta,
     last_used: -1,
+    last_stamp: ImageUseStamp::new(),
     frame_bytes: FixedArray::make(count, 0),
     streaming: streaming,
     frame_used: FixedArray::make(count, -1),
+    frame_stamps: FixedArray::from_array(frame_stamps_arr),
   }
   moving_images.set(key, m)
   m.make(0)

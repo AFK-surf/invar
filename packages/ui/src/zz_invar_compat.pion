@@ -410,6 +410,8 @@ pub fn images_reset() -> Unit {
   images_texture_handed.clear()
   images_texture_evicted.clear()
   image_bytes.v = 0.0
+  clear_window_image_frames()
+  image_use_seq.v = 0
   image_data.clear()
   image_svg_keys.clear()
   snapshot_clear_all()

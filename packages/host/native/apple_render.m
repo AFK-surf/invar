@@ -2139,10 +2139,30 @@ void mb_render_memory_warning(void) {
   // Never block the foreground main thread waiting on in-flight GPU work during a memory warning: Metal's retained
   // command buffers keep any in-flight ring/readback MTLBuffers alive until completion while new draws reallocate lazily.
   present_drain();
+  unsigned fep[MB_WINS];
+  uint64_t easing = 0;
+  _Static_assert(MB_WINS <= 64, "easing bitmap must cover MB_WINS");
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) {
+    fep[i] = atomic_load(&win_forget_epoch[i]);
+    if (atomic_load(&render_wins[i].ad_settling)) easing |= 1ULL << i;
+  }
+  os_unfair_lock_unlock(&present_mu);
   read_tex = nil;
   glass_free();
   glass_idle_frames = 0;
   trim_gpu_buffers();
+  if (easing) {
+    os_unfair_lock_lock(&present_mu);
+    for (int i = 0; i < MB_WINS; i++) {
+      if (!((easing >> i) & 1ULL)) continue;
+      if (atomic_load(&win_forget_epoch[i]) == fep[i]) {
+        render_wins[i].cv_ok = 0;
+        atomic_store(&render_wins[i].missed, 1);
+      }
+    }
+    os_unfair_lock_unlock(&present_mu);
+  }
 }
 
 #ifdef MB_RENDER_TEST_HOOKS
