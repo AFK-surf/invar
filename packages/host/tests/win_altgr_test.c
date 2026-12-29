@@ -113,6 +113,82 @@ static void codes(void) {
   CHECK(mb_win_page_key(0x11, CTRL, 0) == 0 && mb_win_page_key(0x12, ALT, 0) == 0 && mb_win_page_key(0xE5, CTRL, 0) == 0);
 }
 
+// Single Alt+<key> WM_SYSKEYDOWN dispatch & WM_SYSCHAR beep suppression (win_key_codes.h).
+static void syskeys(void) {
+  // System-reserved keys stay with DefWindowProcW when no key catcher is active:
+  // bare modifiers (Alt, Shift, Ctrl, Win), Alt+F4, Alt+Tab, Alt+Escape, plain Alt+Space.
+  CHECK(mb_win_syskey_reserved(0x12, ALT) == 1);          // VK_MENU
+  CHECK(mb_win_syskey_reserved(0xA4, ALT) == 1);          // VK_LMENU
+  CHECK(mb_win_syskey_reserved(0xA5, ALT) == 1);          // VK_RMENU
+  CHECK(mb_win_syskey_reserved(0x10, SHIFT) == 1);        // VK_SHIFT
+  CHECK(mb_win_syskey_reserved(0x11, CTRL) == 1);         // VK_CONTROL
+  CHECK(mb_win_syskey_reserved(0x5B, WIN) == 1);          // VK_LWIN
+  CHECK(mb_win_syskey_reserved(0x73, ALT) == 1);          // Alt+F4
+  CHECK(mb_win_syskey_reserved(0x73, ALT | SHIFT) == 1);  // Alt+Shift+F4
+  CHECK(mb_win_syskey_reserved(0x09, ALT) == 1);          // Alt+Tab
+  CHECK(mb_win_syskey_reserved(0x09, ALT | SHIFT) == 1);  // Alt+Shift+Tab
+  CHECK(mb_win_syskey_reserved(0x1B, ALT) == 1);          // Alt+Escape
+  CHECK(mb_win_syskey_reserved(0x1B, ALT | SHIFT) == 1);  // Alt+Shift+Escape
+  CHECK(mb_win_syskey_reserved(0x20, ALT) == 1);          // plain Alt+Space (SC_KEYMENU)
+  CHECK(mb_win_syskey_reserved(0x20, ALT | SHIFT) == 0);  // Alt+Shift+Space is not SC_KEYMENU
+
+  CHECK(mb_win_syskey_alt_code(0x12, ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syskey_alt_code(0x73, ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syskey_alt_code(0x09, ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syskey_alt_code(0x1B, ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syskey_alt_code(0x20, ALT, ' ', 0, 0) == 0);
+  CHECK(mb_win_syskey_alt_code(0x20, ALT | SHIFT, ' ', 0, 0) == 1000 + ' ');
+
+  // Ordinary single Alt+<key> and Alt+Shift+<key> dispatch cleanly when the root window has no HMENU:
+  CHECK(mb_win_syskey_alt_code(0xBC, ALT, ',', 0, 0) == 1000 + ',');             // Alt+,
+  CHECK(mb_win_syskey_alt_code('Q', ALT, 'Q', 0, 0) == 1000 + 'q');              // Alt+Q
+  CHECK(mb_win_syskey_alt_code('Q', ALT | SHIFT, 'Q', 0, 0) == 1000 + 'q');      // Alt+Shift+Q
+  CHECK(mb_win_syskey_alt_code('1', ALT, '1', 0, 0) == 1000 + '1');              // Alt+1
+  CHECK(mb_win_syskey_alt_code(0x25, ALT, 0, 0, 0) == 3);                        // Alt+Left (when go_back() == 0)
+  // Note: win_app.c handles Alt+Right as history forward (code 40) before calling mb_win_syskey_alt_code;
+  // this checks the pure helper's generic named-key fallback for VK_RIGHT.
+  CHECK(mb_win_syskey_alt_code(0x27, ALT, 0, 0, 0) == 4);
+  CHECK(mb_win_syskey_alt_code(0x26, ALT, 0, 0, 0) == 5);                        // Alt+Up
+  CHECK(mb_win_syskey_alt_code(0x70, ALT, 0, 0, 0) == 42);                       // Alt+F1
+  CHECK(mb_win_syskey_alt_code(0x79, ALT, 0, 0, 0) == 51);                       // Alt+F10
+  CHECK(mb_win_syskey_alt_code(0x2D, ALT, 0, 0, 0) == 0);                        // Alt+Insert stays key-catcher-only
+
+  // When the root window has a native Win32 HMENU (top-level or WS_CHILD inside a menu-bearing host),
+  // non-key_catching single Alt+<key> must stay with DefWindowProcW so menu mnemonics keep working:
+  CHECK(mb_win_syskey_alt_code('F', ALT, 'F', 0, 1) == 0);
+  CHECK(mb_win_syskey_alt_code(0xBC, ALT, ',', 0, 1) == 0);
+  CHECK(mb_win_syskey_alt_code('Q', ALT, 'Q', 0, 1) == 0);
+  CHECK(mb_win_syskey_alt_code(0x20, ALT | SHIFT, ' ', 0, 1) == 0);
+
+  // Non-Alt syskeys (bare F10, Shift+F10 handled separately), Ctrl+Alt / Win chords, and IME composition stay 0:
+  CHECK(mb_win_syskey_alt_code(0x79, 0, 0, 0, 0) == 0);                          // bare F10
+  CHECK(mb_win_syskey_alt_code(0x79, SHIFT, 0, 0, 0) == 0);                      // Shift+F10 (handled before alt_code)
+  CHECK(mb_win_syskey_alt_code('Q', CTRL | ALT, 'Q', 0, 0) == 0);                // Ctrl+Alt+Q (WM_KEYDOWN / AltGr path)
+  CHECK(mb_win_syskey_alt_code('Q', ALT | WIN, 'Q', 0, 0) == 0);                 // Alt+Win+Q
+  CHECK(mb_win_syskey_alt_code('F', ALT, 'F', 1, 0) == 0);                       // active IME composition
+  CHECK(mb_win_syskey_alt_code(0xE5, ALT, 0, 0, 0) == 0);                        // VK_PROCESSKEY
+
+  // WM_SYSCHAR suppression:
+  // 1. Unconsumed WM_SYSKEYDOWN (syskey_consumed == 0, e.g. IME composition Alt+F, Alt+F4, VK_INSERT, or
+  //    menu-bearing host Alt+F) must NEVER suppress WM_SYSCHAR:
+  CHECK(mb_win_syschar_suppress('f', ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syschar_suppress(',', ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syschar_suppress(' ', ALT, 0, 0, 0) == 0);
+  CHECK(mb_win_syschar_suppress(' ', ALT, 1, 0, 0) == 0);
+  CHECK(mb_win_syschar_suppress('f', ALT, 0, 1, 0) == 0);
+
+  // 2. Consumed WM_SYSKEYDOWN (syskey_consumed == 1): suppress beep on menuless windows for Alt+, / Alt+Q /
+  //    Alt+Shift+Space, preserve plain Alt+Space SC_KEYMENU outside key_catching, preserve HMENU mnemonics
+  //    outside key_catching, and suppress all (including Alt+Space & HMENU) inside active key_catching:
+  CHECK(mb_win_syschar_suppress(',', ALT, 0, 0, 1) == 1);                        // Alt+, -> suppress beep
+  CHECK(mb_win_syschar_suppress('q', ALT, 0, 0, 1) == 1);                        // Alt+Q -> suppress beep
+  CHECK(mb_win_syschar_suppress(' ', ALT, 0, 0, 1) == 0);                        // Alt+Space (normal) -> keep SC_KEYMENU
+  CHECK(mb_win_syschar_suppress(' ', ALT | SHIFT, 0, 0, 1) == 1);                // Alt+Shift+Space -> suppress beep
+  CHECK(mb_win_syschar_suppress(' ', ALT, 1, 0, 1) == 1);                        // Alt+Space (key_catching) -> suppress
+  CHECK(mb_win_syschar_suppress(',', ALT, 1, 1, 1) == 1);                        // key_catching wins even with HMENU
+  CHECK(mb_win_syschar_suppress('f', ALT, 0, 1, 1) == 0);                        // real HMENU outside key_catching -> keep
+}
+
 static void chars(void) {
   const uint16_t brace[] = {'{'}, dead[] = {'~', '~'}, ctrl[] = {2}, del[] = {0x7F}, pair[] = {0xD83D, 0xDE00}, half[] = {0xDE00};
   CHECK(mb_win_typed_char(brace, 1) == '{');
@@ -476,6 +552,7 @@ int main(void) {
   places();
   paste_html();
   codes();
+  syskeys();
   chars();
   told();
 #ifdef _WIN32
