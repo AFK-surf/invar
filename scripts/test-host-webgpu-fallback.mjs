@@ -43,6 +43,7 @@ function makeMockGpu({
   onCreateTexture = null,
   onPopErrorScope = null,
   onCreateShaderModule = null,
+  onCopyImage = null,
 } = {}) {
   let requestAdapterCalls = 0;
   let createShaderModuleCalls = 0;
@@ -176,7 +177,7 @@ function makeMockGpu({
       queue: {
         writeBuffer() {},
         writeTexture() {},
-        copyExternalImageToTexture() {},
+        copyExternalImageToTexture(from, to, size) { onCopyImage?.(from, to, size); },
         submit() {
           if (loseBeforeFrame && triggerLost) {
             queueMicrotask(() => triggerLost('unknown'));
@@ -9466,6 +9467,133 @@ function makeMockMatchMedia(initialP3 = false) {
   };
   return { matchMedia, setP3 };
 }
+
+// Firefox (162) takes an ImageBitmap, an image or a canvas alone, and throws a TypeError for all else before it copies.
+test('WebGPU: a VideoFrame or <video> that copyExternalImageToTexture refuses is shown by way of a canvas', async () => {
+  const canvases = [], drawn = [], copied = [], tried = [];
+  class OffscreenCanvas {
+    constructor(width, height) { Object.assign(this, { width, height, lost: false }); canvases.push(this); }
+    getContext(kind, { colorSpace }) {
+      assert.equal(kind, '2d');
+      const canvas = this;
+      this.colorSpace = colorSpace;
+      return {
+        canvas,
+        globalCompositeOperation: 'source-over',
+        isContextLost: () => canvas.lost,
+        drawImage(src, x, y, w, h) { drawn.push({ canvas, src, at: [x, y, w, h], how: this.globalCompositeOperation }); },
+      };
+    }
+  }
+  class ImageBitmap { constructor(width, height) { Object.assign(this, { width, height }); } close() {} }
+  class VideoFrame { constructor(displayWidth, displayHeight) { Object.assign(this, { displayWidth, displayHeight }); } close() {} }
+  class Video extends EventTarget {
+    readyState = 2; videoWidth = 80; videoHeight = 60; currentTime = 0; paused = false; pending = null;
+    requestVideoFrameCallback(f) { this.pending = f; return 1; }
+    cancelVideoFrameCallback() { this.pending = null; }
+  }
+  let takes = [ImageBitmap, OffscreenCanvas], fault = null;
+  const mm = makeMockMatchMedia(false);
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu({
+      onCopyImage({ source }, { texture, ...to }, size) {
+        tried.push(source);
+        if (fault) throw fault;
+        if (!takes.some((kind) => source instanceof kind)) throw new TypeError("'source' member could not be converted");
+        copied.push({ source, to, size: [...size] });
+      },
+    }),
+    windowExtra: { matchMedia: mm.matchMedia, OffscreenCanvas, HTMLVideoElement: Video },
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+    H._texSourceOf = texSourceOf;
+    H._STREAM_TEX = STREAM_TEX;
+    globalThis.__mbhost = H;`),
+  });
+  const { H } = env;
+  await H.renderInitAsync(64, 64, 1);
+  assert.equal(H.backendKind(), 'webgpu');
+  const id = H.streamOpen();
+  let ts = 0;
+  const show = (picture) => {
+    for (const list of [drawn, copied, tried]) list.length = 0;
+    assert.equal(H.streamPicture(id, ++ts, picture), true);
+    H.streamShow(id, ts);
+  };
+
+  const bitmap = new ImageBitmap(64, 36);
+  show(bitmap);
+  assert.deepEqual(copied.map((c) => c.source), [bitmap]);
+  assert.equal(canvases.length, 0, 'what is taken needs no canvas');
+
+  const first = new VideoFrame(64, 36);
+  show(first);
+  assert.equal(canvases.length, 1);
+  assert.deepEqual(drawn, [{ canvas: canvases[0], src: first, at: [0, 0, 64, 36], how: 'copy' }]);
+  assert.deepEqual(copied, [{ source: canvases[0], to: { premultipliedAlpha: true }, size: [64, 36] }]);
+
+  // Another size: the same canvas, as large as the picture.
+  const larger = new VideoFrame(128, 72);
+  show(larger);
+  assert.equal(canvases.length, 1);
+  assert.deepEqual([canvases[0].width, canvases[0].height], [128, 72]);
+  assert.deepEqual(drawn, [{ canvas: canvases[0], src: larger, at: [0, 0, 128, 72], how: 'copy' }]);
+  assert.deepEqual(copied.map((c) => [c.source, c.size]), [[canvases[0], [128, 72]]]);
+  show(bitmap);
+  assert.deepEqual([drawn.length, copied.map((c) => c.source)], [0, [bitmap]]);
+
+  // A canvas that the browser took the memory of draws nothing any more.
+  canvases[0].lost = true;
+  show(first);
+  assert.equal(canvases.length, 2);
+  assert.deepEqual(copied.map((c) => c.source), [canvases[1]]);
+
+  // An error of another kind is not one of what can be copied.
+  fault = Object.assign(new Error('closed'), { name: 'InvalidStateError' });
+  show(first);
+  assert.deepEqual([tried, drawn, copied], [[first], [], []]);
+  fault = null;
+
+  // A browser that takes a VideoFrame gets it.
+  takes = [ImageBitmap, OffscreenCanvas, VideoFrame];
+  show(first);
+  assert.deepEqual([drawn.length, copied.map((c) => c.source)], [0, [first]]);
+  takes = [ImageBitmap, OffscreenCanvas];
+  H.streamClose(id);
+
+  // Display P3: the canvas has room for its colours too.
+  mm.setP3(true);
+  assert.equal(H.setColorGamut(1), true);
+  const wide = H.streamOpen(), frame = new VideoFrame(64, 36);
+  for (const list of [drawn, copied]) list.length = 0;
+  H.streamPicture(wide, 1, frame);
+  H.streamShow(wide, 1);
+  assert.equal(canvases.length, 3);
+  assert.equal(canvases[2].colorSpace, 'display-p3');
+  assert.deepEqual(copied, [{ source: canvases[2], to: { premultipliedAlpha: true, colorSpace: 'display-p3' }, size: [64, 36] }]);
+  assert.equal(H._texSourceOf(H._STREAM_TEX + wide).gamutP3, 1);
+
+  // The page goes back to sRGB while the stream goes on: the canvas is made anew, for those colours.
+  assert.equal(H.setColorGamut(0), true);
+  for (const list of [drawn, copied]) list.length = 0;
+  H.streamPicture(wide, 2, frame);
+  H.streamShow(wide, 2);
+  assert.equal(canvases.length, 4);
+  assert.equal(canvases[3].colorSpace, 'srgb');
+  assert.deepEqual(copied, [{ source: canvases[3], to: { premultipliedAlpha: true }, size: [64, 36] }]);
+  assert.equal(H._texSourceOf(H._STREAM_TEX + wide).gamutP3, 0);
+  H.streamClose(wide);
+
+  // A <video> that a stream shows is uploaded once it is to be drawn.
+  const bound = H.streamOpen(), video = new Video();
+  for (const list of [drawn, copied]) list.length = 0;
+  assert.equal(H.streamBindVideo(bound, video, 1), true);
+  H._texSourceOf(H._STREAM_TEX + bound);
+  assert.equal(canvases.length, 5);
+  assert.deepEqual(drawn, [{ canvas: canvases[4], src: video, at: [0, 0, 80, 60], how: 'copy' }]);
+  assert.deepEqual(copied.map((c) => [c.source, c.size]), [[canvases[4], [80, 60]]]);
+  H.stop();
+});
 
 test('Display P3 WebGPU: default OFF untouched, opt-in + matchMedia toggles P3/sRGB, pre-init request activates on init', async () => {
   const cfgs = [];
