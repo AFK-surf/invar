@@ -121,6 +121,7 @@ pub struct NativeView {
   priv mut hovered : String
   priv mut told_background : Int64
   priv mut told_bg_p3 : Bool
+  priv mut told_bottom_inset : Double
   priv mut find_told : String
   priv on_focus : Option[(Bool) -> Unit]
   priv on_fullscreen : Option[(Bool) -> Unit]
@@ -354,6 +355,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     hovered: "",
     told_background: background,
     told_bg_p3: color::is_p3(background) && hostapi::color_gamut_requested(),
+    told_bottom_inset: 0.0,
     find_told: "",
     on_focus: on_focus.unwrap_or(None),
     on_fullscreen: on_fullscreen.unwrap_or(None),
@@ -963,8 +965,8 @@ fn site_start_ok(start : String) -> Bool {
 /// Linux reports WebKitGTK's estimate in 0..1000 even without a known size.
 /// Closing the view cancels outstanding requests. Mobile and web hosts never save through this API.
 /// `background` (`0xRRGGBBAAL`, as the app's colours are) is what the web view shows before and around its page
-/// (its under-page area), white where none is given: a dark one keeps a dark app from a white flash as a page loads
-/// (`set_background` changes it).
+/// (its under-page area), white where none is given (on iOS the page's own colour around it, once it is there): a dark
+/// one keeps a dark app from a white flash as a page loads (`set_background` changes it).
 /// Android keeps a browser's in a WebView profile of its own where the app's AndroidX WebKit and the system's WebView
 /// have them and can delete all of one's data (`MULTI_PROFILE`, `DELETE_BROWSING_DATA`: a profile new to a run is
 /// cleared, service workers and Cache Storage too, before its first page loads); where they have no profiles at all, a
@@ -1093,7 +1095,10 @@ fn site_start_ok(start : String) -> Bool {
 /// `viewport_height` in logical points / dp, and `dragging`) on the UI thread, coalesced per frame with dragging
 /// edge transitions preserved, deduplicated, and never after `close()`. Supported on iOS (`WKWebView.scrollView`)
 /// and Android (`WebView`); other hosts report `browser_scroll_supported() == false` and emit no scroll callbacks.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, on_scroll? : (BrowserScroll) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, isolated_preload? : String, isolated_said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
+/// `bottom_inset`, where given, sets the initial bottom scroll inset in logical points / dp (clamped to finite
+/// `>= 0.0`, default `0.0`); update dynamically via `NativeView::set_browser_bottom_inset` without rebuilding or
+/// reflowing the browser view. Supported on iOS and Android (`browser_bottom_inset_supported()`); no-op elsewhere.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, on_scroll? : (BrowserScroll) -> Unit, bottom_inset? : Double, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, isolated_preload? : String, isolated_said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -1134,6 +1139,10 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   }
   for z in leave_zones {
     v.zones.push(z)
+  }
+  match bottom_inset {
+    Some(b) => v.set_browser_bottom_inset(b)
+    Option::None => ()
   }
   v
 }
@@ -1791,6 +1800,12 @@ pub fn browser_isolated_world_supported() -> Bool {
 /// Whether the active host emits browser scroll callbacks (`on_scroll`).
 pub fn browser_scroll_supported() -> Bool {
   hostapi::browser_scroll_supported()
+}
+
+///|
+/// Whether the active host supports dynamic browser bottom scroll insets (`NativeView::set_browser_bottom_inset`).
+pub fn browser_bottom_inset_supported() -> Bool {
+  hostapi::browser_bottom_inset_supported()
 }
 
 ///|
@@ -2502,6 +2517,38 @@ pub fn NativeView::set_muted(self : NativeView, muted : Bool) -> Unit {
   if (self.kind == 2 || self.kind == 3 || self.kind == 5) && self.id != 0 && !self.closed {
     h_view_control(self.id, hostapi::view_op_browser_mute, if muted { 1.0 } else { 0.0 })
   }
+}
+
+///|
+fn normalize_bottom_inset(bottom : Double) -> Double {
+  if bottom > 0.0 && (bottom - bottom) == 0.0 {
+    bottom
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Sets the bottom scroll content inset of a browser view (`view_control` op `42`), in logical points / dp,
+/// so page content can scroll above a floating bottom bar without rebuilding the web view, firing `resize` events,
+/// or reflowing the layout viewport.
+/// Platform semantics: on both iOS and Android, `position: fixed; bottom: 0` elements remain anchored to the bottom
+/// of the view by default without reflow; on iOS, `UIScrollView.contentInset.bottom` lifts document flow above the
+/// inset and gradually lifts `position: fixed; bottom: 0` elements only over the final `inset` pt of scroll; on
+/// Android, document flow scrolls above the inset while `position: fixed; bottom: 0` stays anchored to the layout
+/// viewport bottom.
+/// Negative, `NaN`, and infinite values are clamped to `0.0`. No-op on non-browser views, closed views,
+/// unchanged values, and hosts where `browser_bottom_inset_supported()` is `false`.
+pub fn NativeView::set_browser_bottom_inset(self : NativeView, bottom : Double) -> Unit {
+  if self.kind != 5 || self.id == 0 || self.closed {
+    return
+  }
+  let clamped = normalize_bottom_inset(bottom)
+  if clamped == self.told_bottom_inset {
+    return
+  }
+  self.told_bottom_inset = clamped
+  h_view_control(self.id, hostapi::view_op_browser_bottom_inset, clamped)
 }
 
 ///|

@@ -2170,6 +2170,11 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     sync_page_media(v);
     return;
   }
+  if (v && v.kind == 5 && op == 42) {
+    if (v.closed) return;
+    browser_set_bottom_inset(v, value);
+    return;
+  }
   if (v && is_page(v) && op == 8) {
     // The page's own scale and the window's content zoom have already been composed by the UI.
     if (value > 0) {

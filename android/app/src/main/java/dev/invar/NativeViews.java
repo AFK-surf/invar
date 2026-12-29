@@ -4857,6 +4857,10 @@ public final class NativeViews {
         }
 
         private final BrowserScrollState scrollState = new BrowserScrollState();
+        private final BrowserBottomInsetState bottomInsetState = new BrowserBottomInsetState();
+        private final BrowserBottomInsetState.Sink bottomInsetSink = script -> {
+            if (!closed && web != null) web.evaluateJavascript(script, null);
+        };
         private final BrowserSnapshotState snapshotState = new BrowserSnapshotState();
         private final BrowserSnapshotState.Sink snapshotSink = (reqId, pngBytes) -> {
             boolean ok = pngBytes != null && pngBytes.length > 0;
@@ -5427,15 +5431,22 @@ public final class NativeViews {
                     dismissDialogs(true);
                     denyPendingMedia(true);
                     icon = "";
+                    bottomInsetState.onPageStarted();
                     boolean loads = doc.started(u);
                     if (loads) pageStarted();
                     moved(view, loads ? true : null);
                 }
 
                 @Override
+                public void onPageCommitVisible(WebView view, String u) {
+                    bottomInsetState.onPageReady(bottomInsetSink);
+                }
+
+                @Override
                 public void onPageFinished(WebView view, String u) {
                     doc.finished(u);
                     if (profile != null) Profiles.flush(profile);
+                    bottomInsetState.onPageReady(bottomInsetSink);
                     pageLoaded();
                     if (state == 0) {
                         state = 1;
@@ -5481,6 +5492,7 @@ public final class NativeViews {
                 }
             });
             clip.addView(web, new FrameLayout.LayoutParams(0, 0));
+            bottomInsetState.onWebReady();
             // (a profile new in this run cleared before its first page loads: Profiles.prepare)
             WebView w = web;
             Runnable load = () -> {
@@ -5542,6 +5554,10 @@ public final class NativeViews {
                 if (op == 7) failed(refused.at(asked));
                 return;
             }
+            if (op == 42) {
+                bottomInsetState.setBottomInset(value, bottomInsetSink);
+                return;
+            }
             // (a reload before its first load could begin (its WebView not made, or its profile being cleared): its
             // stop let go of, its first load begun as soon as it can be)
             if (op == 7 && (web == null || !loadable)) {
@@ -5578,6 +5594,7 @@ public final class NativeViews {
                     if (value > 0) {
                         scale = (float) value;
                         moved();
+                        bottomInsetState.setScale(scale, bottomInsetSink);
                     }
                     break;
                 default: break;
@@ -5686,6 +5703,7 @@ public final class NativeViews {
         @Override
         void destroy() {
             scrollState.close(scrollSink);
+            bottomInsetState.close();
             snapshotState.close(snapshotSink);
             fileChoosers.cancelOwner(id);
             dismissDialogs(false);

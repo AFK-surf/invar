@@ -3718,6 +3718,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.viewClose) H.viewClose(id | 0);
     },
     mb_web_view_control(id, op, value) {
+      if ((op | 0) === 42) return;
       const H = host();
       if (H && H.viewControl) H.viewControl(id | 0, op | 0, value);
     },

@@ -2794,6 +2794,8 @@ fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> Fak
     pending_focus: false,
     background_playback: set.background_playback,
     user_muted: set.muted,
+    bottom_inset: 0.0,
+    bottom_inset_calls: 0,
     snapshot_asks: [],
     scroll: set.scroll,
     reloads: 0,
@@ -2859,6 +2861,8 @@ struct FakeBrowser {
   mut pending_focus : Bool
   background_playback : Bool
   mut user_muted : Bool
+  mut bottom_inset : Double
+  mut bottom_inset_calls : Int
   snapshot_asks : Array[(Int, Int)]
   scroll : Bool
   mut reloads : Int
@@ -3560,6 +3564,10 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
     } else if op == hostapi::view_op_browser_mute {
       b.user_muted = value != 0.0
       self.views.push("mute \{id} " + (if b.user_muted { "1" } else { "0" }))
+    } else if op == hostapi::view_op_browser_bottom_inset {
+      b.bottom_inset = if value > 0.0 && (value - value) == 0.0 { value } else { 0.0 }
+      b.bottom_inset_calls += 1
+      self.views.push("bottom_inset \{id} \{b.bottom_inset}")
     }
     Option::None => ()
   }

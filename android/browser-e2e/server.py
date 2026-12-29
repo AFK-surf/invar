@@ -104,6 +104,39 @@ class H(http.server.BaseHTTPRequestHandler):
                       extra=[('Content-Disposition', "attachment; filename=\"x.bin\"; filename*=UTF-8''..%2F..%2Fdata%2Finvoice%E2%80%AEgpj.exe")])
         elif u.path == '/find':
             self.send(200, page('<p>a needle here, a Needle there, and NEEDLE again; no other.</p>', 'find'))
+        elif u.path == '/inset':
+            time.sleep(int(q.get('delay', '0')) / 1000.0)
+            k = q.get('kind', 'plain')
+            css = {
+                'plain': '',
+                'full': 'html,body{height:100%}',
+                'wrap': 'html,body{height:100%}.w{min-height:100%;position:relative}',
+                'flex': 'html,body{height:100%}body{display:flex;flex-direction:column}.w{flex:1 0 auto}',
+                'float': '.w{float:left;width:100%}',
+                'abs': '.w{position:absolute;top:0;left:0;right:0}',
+                'hflex': 'html{display:flex}body{flex:1}',
+                'own': 'html::after{content:"m";position:fixed;top:0;left:0;right:0}',
+                'adopts': '',
+            }[k]
+            img = ('<img src="/img?ms=%s&n=%s" width="1" height="1" style="position:absolute;top:0">'
+                   % (q['img'], q.get('n', ''))) if q.get('img') else ''
+            js = ('<script>addEventListener("load",function(){setTimeout(function(){'
+                  'document.adoptedStyleSheets=[new CSSStyleSheet()]},400)})</script>') if k == 'adopts' else ''
+            body = ('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'
+                    '<title>inset</title><style>body{margin:0}%s</style>'
+                    '<script>window.__resizes=0;addEventListener("load",function(){window.__resizes=0;'
+                    'addEventListener("resize",function(){window.__resizes++;});});</script>'
+                    '</head><body><div class="w">'
+                    '<div style="height:2000px;background:linear-gradient(#eee,#ccc)">x</div>'
+                    '<button id="last" style="display:block;width:100%%;height:48px;border:0;margin:0">last</button>'
+                    '</div>%s%s</body></html>' % (css, img, js)).encode()
+            self.send(200, body)
+        elif u.path == '/img':
+            time.sleep(int(q.get('ms', '0')) / 1000.0)
+            self.send(200,
+                      b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,'
+                      b'\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;',
+                      ctype='image/gif')
         elif u.path == '/snap':
             cards = ''.join(
                 '<div style="margin:12px;padding:12px;border-radius:12px;background:#e62e5c;color:#fff">'
