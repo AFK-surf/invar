@@ -1,0 +1,177 @@
+import "signals"
+import "view"
+
+// Rows of 80, something small in each, of one size always, following its own size (`follows`). The list is sent to row
+// 20, and is still for half a second; then the row at its top is taken out, or it and the next, or moved to the list's
+// end or its start. Where the third row that showed (row 22) stands before, a frame after, and at rest. `marked`: where
+// each row starts is marked as what is read in it (View::read_from).
+fn third_row_as_the_top_one_goes(follows : Int, change : Int, reused : Bool, from_end : Bool, marked : Bool) -> Array[Double] {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let all : Array[Int] = []
+  for i in 0..<60 {
+    all.push(i)
+  }
+  let keys = signals::signal(all)
+  let row = fn(slot : view::View, key : Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0).height(80.0).says(view::said(view::Role::Button, label="row-\{key}"))
+      if marked { b.read_from() }
+      b.box(fn(c : view::View) {
+        c.width(40.0).height(20.0)
+        if follows == 1 { c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }
+        if follows == 2 { c.capsule(true) }
+        if follows == 3 { c.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+      })
+    })
+    ()
+  }
+  let row_reused = fn(slot : view::View, key : () -> Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0).height(80.0).says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="row-\{key()}")) }))
+      if marked { b.read_from() }
+      b.box(fn(c : view::View) {
+        c.width(40.0).height(20.0)
+        if follows == 1 { c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }
+        if follows == 2 { c.capsule(true) }
+        if follows == 3 { c.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+      })
+    })
+    ()
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      if reused {
+        p.scrolls_reused(sc, fn() { keys.get() }, row_reused, place=place, est=80.0, from_end=from_end, reorders=fn(_) { true })
+      } else {
+        p.scrolls_window(sc, fn() { keys.get() }, row, place=place, est=80.0, from_end=from_end, reorders=fn(_) { true })
+      }
+    })
+  }, w=300.0, h=400.0, platform=0)
+  t.run_for(300.0)
+  place.bring(20)
+  t.run_for(500.0)
+  let y_of = fn() -> Double {
+    match t.query(view::Role::Button, label="row-22") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  let out = [y_of()]
+  let now : Array[Int] = []
+  if change == 3 { now.push(20) }
+  for k in all {
+    if k != 20 && !(change == 1 && k == 21) { now.push(k) }
+  }
+  if change == 2 { now.push(20) }
+  keys.set(now)
+  t.run_for(16.0)
+  out.push(y_of())
+  t.run_for(700.0)
+  out.push(y_of())
+  t.dispose()
+  out
+}
+
+test "list_window: what is read stays as the row at the top is taken out or moved away, whatever follows its size in the rows" {
+  let faults : Array[String] = []
+  for marked in [false, true] {
+    for reused in [false, true] {
+      for from_end in [false, true] {
+        for follows in [0, 1, 2, 3] {
+          for change, name in ["taken out", "taken out with the next", "moved to the end", "moved to the start"] {
+            let got = third_row_as_the_top_one_goes(follows, change, reused, from_end, marked)
+            debug_assert(got[0] == 160.0, "expected row 22 two rows under the list's top, at \{got[0]}")
+            if (got[1] - got[0]).abs() > 0.5 || (got[2] - got[0]).abs() > 0.5 {
+              faults.push("marked=\{marked} reused=\{reused} from_end=\{from_end} follows=\{follows} top row \{name}: \{got[0]} \{got[1]} \{got[2]}")
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, "what is read moved, the list not scrolled (\{faults.length()}): \{faults.join("; ")}")
+}
+
+// The same rows in a list just opened, never scrolled; its first row is moved to its end. Where row 1, the first there
+// is then, stands a frame after and at rest: at the list's top, the list at its start as it was.
+fn first_row_as_the_one_before_it_goes_to_the_end(follows : Int, reused : Bool, marked : Bool) -> Array[Double] {
+  let sc = view::Scroll::list()
+  let all : Array[Int] = []
+  for i in 0..<60 {
+    all.push(i)
+  }
+  let keys = signals::signal(all)
+  let row = fn(slot : view::View, key : Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0).height(80.0).says(view::said(view::Role::Button, label="row-\{key}"))
+      if marked { b.read_from() }
+      b.box(fn(c : view::View) {
+        c.width(40.0).height(20.0)
+        if follows == 1 { c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }
+        if follows == 2 { c.capsule(true) }
+        if follows == 3 { c.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+      })
+    })
+    ()
+  }
+  let row_reused = fn(slot : view::View, key : () -> Int) {
+    slot.box(fn(b : view::View) {
+      b.width(300.0).height(80.0).says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="row-\{key()}")) }))
+      if marked { b.read_from() }
+      b.box(fn(c : view::View) {
+        c.width(40.0).height(20.0)
+        if follows == 1 { c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }
+        if follows == 2 { c.capsule(true) }
+        if follows == 3 { c.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }) }
+      })
+    })
+    ()
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(400.0)
+      if reused {
+        p.scrolls_reused(sc, fn() { keys.get() }, row_reused, est=80.0, reorders=fn(_) { true })
+      } else {
+        p.scrolls_window(sc, fn() { keys.get() }, row, est=80.0, reorders=fn(_) { true })
+      }
+    })
+  }, w=300.0, h=400.0, platform=0)
+  t.run_for(500.0)
+  let y_of = fn() -> Double {
+    match t.query(view::Role::Button, label="row-1") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  let out : Array[Double] = []
+  let now : Array[Int] = []
+  for k in all {
+    if k != 0 { now.push(k) }
+  }
+  now.push(0)
+  keys.set(now)
+  t.run_for(16.0)
+  out.push(y_of())
+  t.run_for(700.0)
+  out.push(y_of())
+  t.dispose()
+  out
+}
+
+test "list_window: a list just opened stays at its start as its first row is moved to its end, whatever follows its size in the rows" {
+  let faults : Array[String] = []
+  for marked in [false, true] {
+    for reused in [false, true] {
+      for follows in [0, 1, 2, 3] {
+        let got = first_row_as_the_one_before_it_goes_to_the_end(follows, reused, marked)
+        if got[0].abs() > 0.5 || got[1].abs() > 0.5 {
+          faults.push("marked=\{marked} reused=\{reused} follows=\{follows}: row 1 at \{got[0]} \{got[1]}")
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, "the list left its start (\{faults.length()}, -9999 is out of sight): \{faults.join("; ")}")
+}

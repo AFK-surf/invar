@@ -1,0 +1,239 @@
+import "collections"
+import "signals"
+import "view"
+
+// What holds a list as the hand moves it is a row the last frame drew and that is still the one it drew. Two rows that
+// are not: one that left sight and came back within a frame (made again, its own state gone), and one kept made out of
+// sight (keep_alive) that was only just brought in and grows as what it holds comes. And it holds the list till all that
+// comes in is as tall as it will be, also through a change of the keys that leaves it at its place.
+
+fn held_keys() -> Array[Int] {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  keys
+}
+
+fn held_list(sc : view::Scroll, keys : () -> Array[Int], kept : Array[Int], row : (view::View, Int) -> Unit) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, keys, fn(slot : view::View, k : Int) {
+        slot.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="k\{k}"))
+          row(b, k)
+        })
+      }, est=100.0, keep_alive?=if kept.is_empty() { None } else { Some(fn() { kept }) })
+    })
+  }, w=300.0, h=500.0, platform=0)
+}
+
+fn held_top(t : Tester, k : Int) -> Double {
+  match t.query(view::Role::Button, label="k\{k}") {
+    Some(n) => n.rect.1
+    None => -9999.0
+  }
+}
+
+// Row 10, opened in place to `opened`, has its last two points in sight. Two samples of the trackpad come within one
+// frame, `down` and back `up`. Row 11's top before and after.
+fn held_there_and_back(opened : Double, down : Double, up : Double) -> (Double, Double) {
+  let sc = view::Scroll::list()
+  let mine : signals::Ref[Option[signals::Signal[Bool]]] = signals::ref_new(None)
+  let t = held_list(sc, held_keys, [], fn(b, k) {
+    let open = signals::signal(false)
+    if k == 10 { mine.v = Some(open) }
+    b.height(fn() { Some(if open.get() { opened } else { 100.0 }) })
+  })
+  t.run_for(160.0)
+  sc.put(1000.0)
+  t.run_for(300.0)
+  match mine.v { Some(open) => open.set(true) None => () }
+  t.run_for(300.0)
+  sc.put(1000.0 + opened - 2.0)
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  let was = held_top(t, 11)
+  let at = t.time()
+  t.wheel_told(100.0, 250.0, 0.0, down, 0, at + 4.0)
+  t.wheel_told(100.0, 250.0, 0.0, 0.0 - up, 0, at + 8.0)
+  t.frame_at(at + 16.0)
+  let now = held_top(t, 11)
+  t.dispose()
+  (was, now)
+}
+
+test "a row that left sight and came back within a frame moves nothing that stayed in it" {
+  for opened in [144.0, 300.0, 60.0, 100.0] {
+    let (was, now) = held_there_and_back(opened, 4.0, 4.0)
+    debug_assert(was == 2.0 && now == 2.0, "opened \{opened}: the next row at \{was}, then at \{now}")
+  }
+  let (was, now) = held_there_and_back(144.0, 10.0, 9.0)
+  debug_assert(was == 2.0 && now == 1.0, "ten down, nine up: the next row at \{was}, then at \{now}")
+}
+
+// Row 19 is kept made; the list was at row 20. One wheel up of `up` brings its foot in, all still for `rest` ms, then
+// what it holds comes and it is 200 taller. Row 20's top after the wheel, and after that.
+fn held_kept_grows(up : Double, rest : Double) -> (Double, Double) {
+  let sc = view::Scroll::list()
+  let tall : signals::Signal[Double] = signals::signal(100.0)
+  let t = held_list(sc, held_keys, [19], fn(b, k) { b.height(fn() { Some(if k == 19 { tall.get() } else { 100.0 }) }) })
+  t.run_for(160.0)
+  sc.put(1800.0)
+  t.run_for(300.0)
+  sc.put(2000.0)
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  t.wheel_with(100.0, 250.0, 0.0, 0.0 - up, 0)
+  t.run_for(16.0)
+  t.run_for(rest)
+  let was = held_top(t, 20)
+  tall.set(300.0)
+  t.run_for(16.0)
+  let now = held_top(t, 20)
+  t.dispose()
+  (was, now)
+}
+
+test "a row kept made that a wheel brings in grows over what is read" {
+  for up in [40.0, 90.0] {
+    for rest in [0.0, 1000.0] {
+      let (was, now) = held_kept_grows(up, rest)
+      debug_assert(was == up && now == up, "up \{up}, still for \{rest} ms: row 20 at \{was}, then at \{now}")
+    }
+  }
+}
+
+// Each row marks where it is read (read_from), and those over row `read` settle as `over_steps` says, all in the layout
+// they come in with; those under it are counted 100 tall and are `under`. One wheel up of `wheel` from row `read` brings
+// two of those over it in, and as row `by` is told its size the `nth` time the keys change to `then`. As the row over
+// `read` is told its size the `header`th time (0: never), one of 30 comes in row `read` over its mark. How far that mark
+// went, and the second row under it.
+fn held_keys_change(by : Int, nth : Int, header : Int, then : (Array[Int]) -> Unit, over_steps~ : Array[Double] = [160.0, 60.0, 100.0], under~ : Double = 100.0, read~ : Int = 20, wheel~ : Double = 140.0) -> (Double, Double) {
+  let sc = view::Scroll::list()
+  let keys = signals::signal(held_keys())
+  let armed = signals::ref_new(false)
+  let wheeled = signals::ref_new(false)
+  let over = signals::signal(0.0)
+  let t = held_list(sc, fn() { keys.get() }, [], fn(b, k) {
+    let steps = if k < read { over_steps } else if k == read { [100.0] } else { [100.0, under] }
+    let step = signals::ref_new(0)
+    let tall = signals::signal(steps[0])
+    b.height(fn() { Some(tall.get()) })
+    if k == read { b.box(fn(a : view::View) { a.height(fn() { Some(over.get()) }).shrink(0.0) }) }
+    b.box(fn(a : view::View) { a.height(20.0).shrink(0.0).read_from() })
+    b.reacts(fn() { b.laid_size_told() }, fn(told) {
+      guard told is Some(_) else { return }
+      step.v += 1
+      if step.v < steps.length() { tall.set(steps[step.v]) }
+      if wheeled.v && k == read - 1 && step.v == header { over.set(30.0) }
+      if armed.v && k == by && step.v == nth {
+        armed.v = false
+        let now = keys.untracked().copy()
+        then(now)
+        keys.set(now)
+      }
+    })
+  })
+  t.run_for(160.0)
+  sc.put(3000.0)
+  t.run_for(300.0)
+  sc.put(100.0 * read.to_double())
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  armed.v = true
+  wheeled.v = true
+  let (a, b) = (held_top(t, read), held_top(t, read + 2))
+  t.wheel_with(100.0, 250.0, 0.0, 0.0 - wheel, 0)
+  t.run_for(300.0)
+  debug_assert(!armed.v, "the keys changed as the wheel's rows came in")
+  let went = (held_top(t, read) + over.untracked() - a, held_top(t, read + 2) - b)
+  t.dispose()
+  went
+}
+
+test "the keys change as rows a wheel brings in settle: what is read goes with the wheel" {
+  let more = held_keys_change(18, 1, 0, fn(now) { now.push(100) })
+  debug_assert(more == (140.0, 140.0), "one more at its end: \{more.0}, \{more.1}")
+  let less = held_keys_change(18, 1, 0, fn(now) { collections::arr_remove(now, 39) |> ignore })
+  debug_assert(less == (140.0, 140.0), "the last gone: \{less.0}, \{less.1}")
+  let over = held_keys_change(18, 1, 0, fn(now) { now.insert(0, 100) })
+  debug_assert(over == (140.0, 140.0), "one more over all: \{over.0}, \{over.1}")
+  let (read, _) = held_keys_change(19, 2, 1, fn(now) { now.push(100) })
+  debug_assert(read == 140.0, "a header came over what is read, then one more at its end: \{read}")
+}
+
+// (till they are as tall as they will be, the two over it are less than the wheel asks to show of them)
+test "the keys change as the first rows of all settle: what is read still ends where the wheel took it" {
+  let went = held_keys_change(1, 1, 0, fn(now) { now.push(100) }, over_steps=[140.0, 60.0, 100.0], read=2, wheel=160.0)
+  debug_assert(went == (160.0, 160.0), "one more at its end: \{went.0}, \{went.1}")
+}
+
+// (row 20 out from over it, row 22 is a row's height nearer the top: 40, not the wheel's 140. Held by row 20 still, now
+// far under all that shows, it would go by what the row coming in at the foot is taller than it was counted)
+test "the row read is itself moved away as a wheel's rows come in: the list does not hold by it out of sight" {
+  let (_, next) = held_keys_change(18, 1, 0, fn(now) {
+    let k = collections::arr_remove(now, 20)
+    now.push(k)
+  }, over_steps=[100.0], under=160.0)
+  debug_assert(next == 40.0, "row 22 went \{next}")
+}
+
+// A wheel takes the list from row 10 to its very top, and as row 0 is told its size five older ones come over it.
+test "older ones come over the first as a wheel reaches the top: the first stays where it is" {
+  let sc = view::Scroll::list()
+  let keys = signals::signal(held_keys())
+  let armed = signals::ref_new(false)
+  let t = held_list(sc, fn() { keys.get() }, [], fn(b, k) {
+    b.height(100.0)
+    b.reacts(fn() { b.laid_size_told() }, fn(told) {
+      if k == 0 && armed.v && told is Some(_) {
+        armed.v = false
+        let now = [104, 103, 102, 101, 100]
+        now.extend(keys.untracked())
+        keys.set(now)
+      }
+    })
+  })
+  t.run_for(160.0)
+  sc.put(1000.0)
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  armed.v = true
+  t.wheel_with(100.0, 250.0, 0.0, -1000.0, 0)
+  t.run_for(300.0)
+  let (first, at) = (held_top(t, 0), sc.drawn_now())
+  t.dispose()
+  debug_assert(first == 0.0 && at == 500.0, "row 0 at \{first}, the list at \{at}")
+}
+
+// Row 20, marked where it is read, is kept made and just out of sight. One wheel shows its foot, which makes nothing;
+// the next brings row 19 in, 40 tall till it is told its size and 100 from then on.
+test "a row kept made, only just in sight, goes with the next wheel as those over it settle" {
+  let sc = view::Scroll::list()
+  let armed = signals::ref_new(false)
+  let t = held_list(sc, held_keys, [20], fn(b, k) {
+    let first = k < 20 && armed.v
+    b.height(fn() { Some(if first && !(b.laid_size_told() is Some(_)) { 40.0 } else { 100.0 }) })
+    b.box(fn(a : view::View) { a.height(20.0).read_from() })
+  })
+  t.run_for(160.0)
+  sc.put(2000.0)
+  t.run_for(300.0)
+  sc.put(2100.0)
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  armed.v = true
+  t.wheel_with(100.0, 250.0, 0.0, -40.0, 0)
+  t.run_for(16.0)
+  let was = held_top(t, 20)
+  t.wheel_with(100.0, 250.0, 0.0, -140.0, 0)
+  t.run_for(300.0)
+  let now = held_top(t, 20)
+  t.dispose()
+  debug_assert(was == -60.0 && now == 80.0, "row 20 at \{was}, then at \{now}")
+}

@@ -1,0 +1,31 @@
+import "view"
+
+test "a wheel round trip brings back the top without another input" {
+  let sc = view::Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<20 { keys.push(i) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          if k == 0 {
+            b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          } else { b.height(100.0) }
+        })
+      }, est=100.0)
+    })
+  }, w=300.0, h=500.0, platform=0)
+  t.run_for(160.0)
+  debug_assert(sc.drawn_now() == 0.0, "unexpected start")
+  t.wheel_with(100.0, 150.0, 0.0, 140.0, 0)
+  t.run_for(160.0)
+  debug_assert(sc.drawn_now() == 140.0, "unexpected outward scroll")
+  t.wheel_with(100.0, 150.0, 0.0, -140.0, 0)
+  t.run_for(16.0)
+  let first = sc.drawn_now()
+  t.run_for(900.0)
+  let rest = sc.drawn_now()
+  t.dispose()
+  debug_assert(first == 0.0 && rest == 0.0, "scroll on return \{first}, at rest \{rest}")
+}

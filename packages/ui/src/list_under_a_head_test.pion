@@ -1,0 +1,47 @@
+import "view"
+
+// A list under a head 200 tall. Its first row is 100 till it is told its size, 140 from then on; the others are 100. Wheeled up from
+// under the head to `to`, in one step: what was in sight (row 4) is to move by what the wheel asked for, and by nothing else.
+fn wheeled_up_under_head(to : Double, marked : Bool) -> Unit {
+  let sc = view::Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(700.0)
+      p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="k\{k}"))
+          b.height(fn() { if k == 0 && b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          if marked { b.read_from() }
+        })
+        ()
+      }, est=100.0, head=fn(v) { v.height(200.0) })
+    })
+  }, w=300.0, h=700.0, platform=0, fanout_limit=100000)
+  t.run_for(160.0)
+  t.wheel_with(100.0, 150.0, 0.0, 590.0, 0)
+  t.run_for(300.0)
+  let y = fn() {
+    match t.query(view::Role::Button, label="k4") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  let y0 = y()
+  t.wheel_with(100.0, 150.0, 0.0, to - 590.0, 0)
+  t.run_for(900.0)
+  let y1 = y()
+  t.dispose()
+  debug_assert(y0 == 50.0 && y1 == 640.0 - to, "row 4: \{y0} -> \{y1}, to be \{640.0 - to}")
+}
+
+test "list_window: wheeled up to where part of the head shows" { wheeled_up_under_head(100.0, false) }
+
+test "list_window: wheeled up to just under the head" { wheeled_up_under_head(240.0, false) }
+
+test "list_window: wheeled up to just under the head, every row marked" { wheeled_up_under_head(240.0, true) }
+
+test "list_window: control: wheeled up to well under the head" { wheeled_up_under_head(300.0, false) }

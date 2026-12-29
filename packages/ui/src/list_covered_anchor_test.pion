@@ -1,0 +1,64 @@
+import "view"
+
+fn compare_covered(wheel : Double, f : Double, row_key : Int, pin : Bool) -> Double {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let h = if pin { 500.0 } else { 500.0 - f }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(h)
+      p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="k\{k}"))
+          if k == row_key {
+            b.box(fn(n : view::View) { n.height(70.0) })
+            b.box(fn(n : view::View) { n.height(10.0).says(view::said(view::Role::Button, label="line")) })
+            b.box(fn(n : view::View) {
+              n.height(fn() { if n.laid_size_told() is Some(_) { Some(60.0) } else { Some(20.0) } })
+            })
+          } else { b.height(100.0) }
+        })
+      }, place=place, est=100.0, foot?=if pin {
+        Some(fn(v : view::View) { v.height(f).says(view::said(view::Role::Button, label="foot")); () })
+      } else { None })
+    })
+  }, w=300.0, h=h, platform=0)
+  let y = fn(label : String) {
+    match t.query(view::Role::Button, label~) {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  debug_assert(y("k36") == 0.0 && h - sc.foot_covered_now() == 500.0 - f, "unexpected start")
+  debug_assert(!pin || y("foot") == 500.0 - f, "foot not pinned")
+  t.wheel_with(100.0, 100.0, 0.0, 0.0 - wheel, 0)
+  t.run_for(16.0)
+  let first = y("line")
+  t.run_for(600.0)
+  debug_assert(first == y("line") && first != -9999.0, "line missing or unsettled")
+  t.dispose()
+  first
+}
+
+test "a row whose top is below a pinned foot does not hold the line over it" {
+  let plain = compare_covered(380.0, 140.0, 32, false)
+  let under = compare_covered(380.0, 140.0, 32, true)
+  debug_assert(plain == 50.0 && under == plain, "plain \{plain}, pinned \{under}")
+}
+
+test "a row meeting the very top of the foot is already covered" {
+  let plain = compare_covered(380.0, 120.0, 32, false)
+  let under = compare_covered(380.0, 120.0, 32, true)
+  debug_assert(plain == 50.0 && under == plain, "plain \{plain}, pinned \{under}")
+}
+
+test "a tall pinned foot leaves the same line showing" {
+  let plain = compare_covered(160.0, 360.0, 34, false)
+  let under = compare_covered(160.0, 360.0, 34, true)
+  debug_assert(plain == 30.0 && under == plain, "plain \{plain}, pinned \{under}")
+}

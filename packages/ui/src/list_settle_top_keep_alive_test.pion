@@ -1,0 +1,235 @@
+import "signals"
+import "view"
+
+// Top-pinning, dynamic head, kept-alive / first-slice / section-heading rows, near-top wheeling,
+// and Home/wheel-past-top settlement regressions for windowed lists.
+
+fn lw_top_keep_row(slot : view::View, k : Int, mark : Double, first : Double, more : () -> Double) -> Unit {
+  slot.box(fn(b : view::View) {
+    b.width(280.0).says(view::said(view::Role::Button, label="row \{k}")).height(fn() {
+      Some((if first != 100.0 && !(b.laid_size_told() is Some(_)) { first } else { 100.0 }) + more())
+    })
+    if mark > 0.0 { b.box(fn(a : view::View) { a.height(mark).shrink(0.0) |> ignore }) |> ignore }
+    b.box(fn(a : view::View) {
+      a.height(20.0).shrink(0.0) |> ignore
+      if mark >= 0.0 { a.read_from() |> ignore }
+    }) |> ignore
+  }) |> ignore
+}
+
+fn lw_top_keep_top(t : Tester, name : String) -> Double {
+  match t.query(view::Role::Button, label=name) {
+    Some(n) => n.rect.1
+    None => -9999.0
+  }
+}
+
+fn lw_top_keep_list(sc : view::Scroll, make : (view::View, Int) -> Unit, head? : (view::View) -> Unit, keep_alive? : () -> Array[Int]) -> Tester {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0).scrolls_window(sc, fn() { keys }, make, est=100.0, head?=head, keep_alive?=keep_alive) |> ignore
+    }) |> ignore
+  }, w=300.0, h=500.0, platform=0, fanout_limit=100000)
+}
+
+test "list_window: back at the top the head is whole" {
+  let faults : Array[String] = []
+  for act in [0, 1, 2] {
+    for first in [120.0, 140.0] {
+      let sc = view::Scroll::list()
+      let t = lw_top_keep_list(sc, fn(slot, k) { lw_top_keep_row(slot, k, if k == 0 { -1.0 } else { 0.0 }, if k == 0 { first } else { 100.0 }, fn() { 0.0 }) },
+        head=fn(v : view::View) {
+          v.box(fn(h : view::View) {
+            h.width(280.0).as_col().says(view::said(view::Role::Button, label="head"))
+            h.show(fn() { sc.drawn_now() < 200.0 }, fn(c : view::View) {
+              c.shrink(0.0).height(fn() { if c.laid_size_told() is Some(_) { Some(80.0) } else { Some(50.0) } }) |> ignore
+            }, at_once=true)
+          }) |> ignore
+      })
+      t.run_for(160.0)
+      sc.put(2000.0)
+      t.run_for(160.0)
+      sc.put(400.0)
+      t.run_for(160.0)
+      t.move_to(100.0, 250.0)
+      t.run_for(32.0)
+      match act {
+        0 => t.wheel_with(100.0, 150.0, 0.0, -600.0, 0)
+        1 => t.key(8)
+        _ => sc.put(0.0)
+      }
+      t.run_for(1000.0)
+      let rest = sc.drawn_now()
+      let head = lw_top_keep_top(t, "head")
+      t.dispose()
+      if rest != 0.0 || head != 0.0 { faults.push("\{["wheel", "Home", "put(0)"][act]}, row 0 \{first}->100: rests at \{rest}, the head's top at \{head}") }
+    }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}
+
+test "list_window: a row kept alive stays where it is read" {
+  let faults : Array[String] = []
+  for wait in [0.0, 50.0, 1000.0] {
+    let sc = view::Scroll::list()
+    let grown = signals::signal(0.0)
+    let t = lw_top_keep_list(sc, fn(slot, k) { lw_top_keep_row(slot, k, 30.0, 100.0, fn() { if k == 20 { grown.get() } else { 0.0 } }) }, keep_alive=fn() { [20] })
+    t.run_for(160.0)
+    sc.put(1800.0)
+    t.run_for(500.0)
+    sc.put(2190.0)
+    t.run_for(1000.0)
+    for _ in 0..<4 {
+      t.wheel_with(100.0, 150.0, 0.0, -40.0, 0)
+      t.run_for(16.0)
+    }
+    if wait > 0.0 { t.run_for(wait) }
+    let was = lw_top_keep_top(t, "row 20")
+    grown.set(24.0)
+    t.run_for(200.0)
+    let now = lw_top_keep_top(t, "row 20")
+    t.dispose()
+    if was != -30.0 || now != was { faults.push("\{wait} ms after the wheel: row 20 from \{was} to \{now}") }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}
+
+test "list_window: at rest at the top the list stays at 0" {
+  let faults : Array[String] = []
+  for by in [300.0, 600.0] {
+    for mark in [0.0, 30.0] {
+      for who in [-1, 0, 1] {
+        let sc = view::Scroll::list()
+        let grown = signals::signal(0.0)
+        let t = lw_top_keep_list(sc, fn(slot, k) {
+          lw_top_keep_row(slot, k, mark, if who < 0 || who == k { 140.0 } else { 100.0 }, fn() { if k == 0 { grown.get() } else { 0.0 } })
+        })
+        t.run_for(160.0)
+        sc.put(2000.0)
+        t.run_for(160.0)
+        sc.put(300.0)
+        t.run_for(160.0)
+        t.wheel_with(100.0, 150.0, 0.0, 0.0 - by, 0)
+        t.run_for(1000.0)
+        let was = sc.drawn_now()
+        grown.set(24.0)
+        t.run_for(200.0)
+        let now = sc.drawn_now()
+        t.dispose()
+        if was != 0.0 || now != 0.0 { faults.push("wheel \{by}, mark \{mark}, settling \{who}: at \{was}, then \{now}") }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}
+
+test "list_window: a wheel lands where it asks near the top" {
+  let faults : Array[String] = []
+  for c in [(60.0, 0.0, 1, 20.0), (60.0, 0.0, 1, 40.0), (60.0, 30.0, 1, 20.0), (60.0, 30.0, 1, 40.0), (60.0, 30.0, 0, 20.0), (80.0, 30.0, -1, 20.0)] {
+    let (first, mark, who, to) = c
+    let sc = view::Scroll::list()
+    let t = lw_top_keep_list(sc, fn(slot, k) { lw_top_keep_row(slot, k, mark, if who < 0 || who == k { first } else { 100.0 }, fn() { 0.0 }) })
+    t.run_for(160.0)
+    sc.put(2000.0)
+    t.run_for(160.0)
+    sc.put(320.0)
+    t.run_for(160.0)
+    let was = lw_top_keep_top(t, "row 4")
+    t.wheel_with(100.0, 150.0, 0.0, to - 320.0, 0)
+    t.run_for(500.0)
+    let now = lw_top_keep_top(t, "row 4")
+    let at = sc.drawn_now()
+    t.dispose()
+    if was != 80.0 || at != to || now != was + 320.0 - to {
+      faults.push("\{first}->100 mark \{mark} settling \{who}: asked for \{to}, at \{at}; row 4 from \{was} to \{now}")
+    }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}
+
+test "list_window: a kept first slice and a section heading stay where they are read" {
+  let faults : Array[String] = []
+  for sections in [false, true] {
+    for wait in [0.0, 1000.0] {
+      let sc = view::Scroll::list()
+      let place : view::ListPlace[Int] = view::ListPlace::new()
+      let grown = signals::signal(0.0)
+      let keys : Array[Int] = []
+      for i in 0..<40 { keys.push(i) }
+      if sections { place.set_sections(fn(k) { k == 0 || k == 12 || k == 30 }) }
+      let block = fn(slot : view::View, k : Int, sl : Int) {
+        lw_top_keep_row(slot, if sl == 0 { k } else { 100 * sl + k }, 30.0, 100.0, fn() { if k == 12 && sl == 0 { grown.get() } else { 0.0 } })
+      }
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(p : view::View) {
+          p.width(300.0).height(500.0)
+          if sections {
+            p.scrolls_window(sc, fn() { keys }, fn(slot, k) { block(slot, k, 0) }, est=100.0, place=place) |> ignore
+          } else {
+            p.scrolls_window(sc, fn() { keys }, fn(slot, k) { block(slot, k, 0) }, est=100.0, place=place,
+              slices=fn(k) { if k == 12 { 3 } else { 1 } }, make_slice=block, keep_first_slice=fn(k) { k == 12 }) |> ignore
+          }
+        }) |> ignore
+      }, w=300.0, h=500.0, platform=0, fanout_limit=100000)
+      t.run_for(160.0)
+      sc.put(1000.0)
+      t.run_for(500.0)
+      sc.put(1350.0)
+      t.run_for(1000.0)
+      for _ in 0..<3 {
+        t.wheel_with(100.0, 150.0, 0.0, -43.0, 0)
+        t.run_for(16.0)
+      }
+      if wait > 0.0 { t.run_for(wait) }
+      let was = sc.drawn_now()
+      grown.set(24.0)
+      t.run_for(200.0)
+      let now = sc.drawn_now()
+      t.dispose()
+      if was != 1221.0 || now != was {
+        faults.push("\{if sections { "heading" } else { "first slice" }}, \{wait} ms after the wheel: the list from \{was} to \{now}")
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}
+
+test "list_window: Home and a wheel past the top reach it" {
+  let faults : Array[String] = []
+  for act in [0, 1, 2] {
+    for many in [1, 2] {
+      for mark in [0.0, 30.0] {
+        for from in [200.0, 330.0, 400.0] {
+          let sc = view::Scroll::list()
+          let opened = signals::signal(false)
+          let t = lw_top_keep_list(sc, fn(slot, k) { lw_top_keep_row(slot, k, mark, 100.0, fn() { if k < many && opened.get() { 40.0 } else { 0.0 } }) })
+          t.run_for(160.0)
+          sc.put(2000.0)
+          t.run_for(160.0)
+          opened.set(true)
+          t.run_for(160.0)
+          sc.put(from)
+          t.run_for(160.0)
+          t.move_to(100.0, 250.0)
+          t.run_for(32.0)
+          let was = sc.drawn_now()
+          match act {
+            0 => t.key(8)
+            1 => t.wheel_with(100.0, 150.0, 0.0, 0.0 - from - 100.0, 0)
+            _ => sc.put(0.0)
+          }
+          t.run_for(1500.0)
+          let now = sc.drawn_now()
+          let row = lw_top_keep_top(t, "row 0")
+          t.dispose()
+          if was != from || now != 0.0 || row != 0.0 {
+            faults.push("\{["Home", "wheel", "put(0)"][act]} from \{was}, \{many} opened, mark \{mark}: rests at \{now}, row 0 at \{row}")
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.length() == 0, faults.join("; "))
+}

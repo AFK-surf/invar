@@ -1,0 +1,62 @@
+import "view"
+
+// Row 0 is a 40-point heading, 40 tall. `holds` says whether it may hold what shows (documented for "a head that stands over what
+// comes in under it": it may not). Every other row is 100 tall until it is told its size and 140 from then on.
+// From row 4 at the top of what shows, one act takes the list back up to its top.
+fn back_to_the_top(heading_holds : Bool, act : Int) -> Unit {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<20 {
+    keys.push(i)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+        slot.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="k\{k}"))
+          if k == 0 {
+            b.height(40.0)
+          } else {
+            b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          }
+        })
+        ()
+      }, place=place, est=100.0, holds=fn(k) { heading_holds || k != 0 })
+    })
+  }, w=300.0, h=500.0, platform=0, fanout_limit=100000)
+  t.run_for(160.0)
+  place.bring(4)
+  t.run_for(160.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  debug_assert(sc.drawn_now() == 460.0, "row 4 is not at the top: \{sc.drawn_now()}")
+  match act {
+    0 => t.key(8) // Home
+    1 => t.key(15) // Page Up: 460 up
+    _ => t.wheel_with(100.0, 150.0, 0.0, -600.0, 0) // 140 more than it takes
+  }
+  t.run_for(16.0)
+  let first = sc.drawn_now()
+  t.run_for(1500.0)
+  let rest = sc.drawn_now()
+  let y0 = match t.query(view::Role::Button, label="k0") {
+    Some(n) => "at \{n.rect.1}"
+    None => "out of sight"
+  }
+  t.dispose()
+  debug_assert(rest == 0.0 && y0 == "at 0", "not at the top: scroll \{first} after one frame, \{rest} at rest, the heading \{y0}")
+}
+
+test "list_window: Home, a heading that holds nothing" { back_to_the_top(false, 0) }
+
+test "list_window: Page Up, a heading that holds nothing" { back_to_the_top(false, 1) }
+
+test "list_window: wheel, a heading that holds nothing" { back_to_the_top(false, 2) }
+
+test "list_window: Home, control: a heading that holds" { back_to_the_top(true, 0) }
+
+test "list_window: Page Up, control: a heading that holds" { back_to_the_top(true, 1) }
+
+test "list_window: wheel, control: a heading that holds" { back_to_the_top(true, 2) }

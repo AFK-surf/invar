@@ -1,0 +1,42 @@
+import "view"
+
+test "a wheel reaching the top reveals the whole first row when it settles taller" {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+        slot.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="r\{k}"))
+          if k == 0 {
+            b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          } else { b.height(100.0) }
+        })
+      }, place=place, est=100.0, follows_top=fn() { true })
+    })
+  }, w=300.0, h=500.0, platform=0)
+  let y = fn() {
+    match t.query(view::Role::Button, label="r0") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  t.run_for(160.0)
+  debug_assert(y() == 0.0, "list did not open at the top")
+  place.bring(30)
+  t.run_for(160.0)
+  place.bring(1)
+  t.run_for(160.0)
+  debug_assert(sc.drawn_now() == 140.0, "row 1 was not brought to the top")
+  t.wheel_with(100.0, 150.0, 0.0, -340.0, 0)
+  t.run_for(16.0)
+  let first = y()
+  t.run_for(900.0)
+  let rest = y()
+  let scroll = sc.drawn_now()
+  t.dispose()
+  debug_assert(first == 0.0 && rest == 0.0 && scroll == 0.0, "row 0 after one frame \{first}, at rest \{rest}, scroll \{scroll}")
+}

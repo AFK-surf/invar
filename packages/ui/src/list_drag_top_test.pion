@@ -1,0 +1,39 @@
+import "view"
+
+fn first_row_after_drag(platform : Int) -> Unit {
+  let sc = view::Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<20 { keys.push(i) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          if k == 0 {
+            b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          } else { b.height(100.0) }
+        })
+      }, est=100.0)
+    })
+  }, w=300.0, h=500.0, platform=platform)
+  let swipe = fn(start : Double, finish : Double) {
+    t.touch(0, 120.0, start)
+    t.run_for(16.0)
+    t.touch(1, 120.0, finish)
+    t.run_for(220.0)
+    t.touch(2, 120.0, finish)
+    t.run_for(1800.0)
+  }
+  t.run_for(160.0)
+  swipe(410.0, 100.0)
+  let away = sc.drawn_now()
+  swipe(38.0, 462.0)
+  let rest = sc.drawn_now()
+  let overscroll = sc.past_drawn_now()
+  t.dispose()
+  debug_assert(away >= 140.0 && away < 400.0, "unexpected departure \{away}")
+  debug_assert(rest == 0.0 && overscroll == 0.0, "platform \{platform} scroll \{away} then \{rest}, overscroll \{overscroll}")
+}
+
+test "top after a pair of touch drags on iOS" { first_row_after_drag(1) }
+test "top after a pair of touch drags on Android" { first_row_after_drag(2) }

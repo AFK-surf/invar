@@ -1,0 +1,153 @@
+import "view"
+import "signals"
+
+fn ax_keys(n : Int) -> Array[Int] {
+  let keys : Array[Int]=[]
+  for k in 0..<n {keys.push(k)}
+  keys
+}
+
+fn ax_y(t:Tester,k:Int) -> Double {
+  match t.query(view::Role::Button,label="item\{k}") {
+    Some(node) => node.rect.1
+    None => -9999.0
+  }
+}
+
+fn ax_wheel(t:Tester,amt:Double) -> Unit {
+  t.wheel_with(154.0,213.0,0.0,amt,0)
+  t.run_for(16.0)
+}
+
+fn ax_entry(first:Double, last:Double, step:Double, mark:Int, from_end:Bool, flips:Bool, special:Int, arrange:Int) -> Unit {
+  let sc=view::Scroll::list()
+  let pin : view::ListPlace[Int]=view::ListPlace::new()
+  let ids=ax_keys(67)
+  let made=signals::ref_new(0)
+  let t=Tester::tree(fn(root:view::View) {
+    root.box(fn(col:view::View) {
+      col.width(340.0).height(540.0)
+      col.scrolls_window(sc,fn() {ids},fn(block:view::View,k:Int) {
+        if k==special {made.v+=1}
+        block.box(fn(b:view::View) {
+          b.width(310.0).says(view::said(view::Role::Button,label="item\{k}"))
+          if mark==1 || (mark==2 && k==special) || (mark==3 && k!=special) || (mark==4 && k%2==1) {b.read_from()}
+          if k==special {
+            if arrange==1 {
+              b.box(fn(line:view::View) {line.height(20.0)})
+              b.box(fn(pic:view::View) {
+                pic.height(fn(){if pic.laid_size_told() is Some(_) {Some(last-20.0)} else {Some(first-20.0)}})
+              })
+            } else if arrange==2 {
+              b.height(last)
+            } else {
+              b.height(fn(){if b.laid_size_told() is Some(_) {Some(last)} else {Some(first)}})
+            }
+          } else {b.height(100.0)}
+        })
+      },place=pin,est=100.0,from_end=from_end,flips=flips)
+    })
+  },w=340.0,h=540.0,platform=0,fanout_limit=100000)
+  t.run_for(200.0)
+  pin.bring(36)
+  t.run_for(440.0)
+  let y0=ax_y(t,36)
+  let n0=made.v
+  let x0=sc.drawn_now()
+  ax_wheel(t,0.0-step)
+  let y1=ax_y(t,36)
+  let entered=ax_y(t,special)
+  let x1=sc.drawn_now()
+  t.run_for(66.0)
+  let y2=ax_y(t,36)
+  t.run_for(680.0)
+  let y3=ax_y(t,36)
+  let count=made.v
+  let past=sc.past_drawn_now()
+  t.dispose()
+  if y0.abs()>0.5 || (y1-step).abs()>1.0 || (y2-step).abs()>1.0 || (y3-step).abs()>1.0 || past.abs()>0.5 || count>1 {
+    panic("expected=\{step} oldLine=\{y0},\{y1},\{y2},\{y3} newRow=\{entered} offset=\{x0}->\{x1} made=\{n0}->\{count} past=\{past}")
+  }
+}
+test "list_window: scroll entry 0 520-400 wheel52 mark0 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,52.0,0,false,false,35,0) }
+test "list_window: scroll entry 1 520-400 wheel52 mark1 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,52.0,1,false,false,35,0) }
+test "list_window: scroll entry 2 520-400 wheel52 mark2 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,52.0,2,false,false,35,0) }
+test "list_window: scroll entry 3 520-400 wheel52 mark3 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,52.0,3,false,false,35,0) }
+test "list_window: scroll entry 4 520-400 wheel52 mark0 end1 flip0 k35 variant1" { ax_entry(520.0,400.0,52.0,0,true,false,35,1) }
+test "list_window: scroll entry 5 520-400 wheel52 mark0 end1 flip1 k35 variant1" { ax_entry(520.0,400.0,52.0,0,true,true,35,1) }
+test "list_window: scroll entry 6 520-400 wheel52 mark1 end1 flip0 k35 variant1" { ax_entry(520.0,400.0,52.0,1,true,false,35,1) }
+test "list_window: scroll entry 7 520-400 wheel52 mark1 end1 flip1 k35 variant1" { ax_entry(520.0,400.0,52.0,1,true,true,35,1) }
+test "list_window: scroll entry 8 520-400 wheel140 mark0 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,140.0,0,false,false,35,0) }
+test "list_window: scroll entry 9 520-400 wheel140 mark1 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,140.0,1,false,false,35,0) }
+test "list_window: scroll entry 10 520-400 wheel140 mark2 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,140.0,2,false,false,35,0) }
+test "list_window: scroll entry 11 520-400 wheel140 mark3 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,140.0,3,false,false,35,0) }
+test "list_window: scroll entry 12 520-400 wheel140 mark0 end1 flip0 k35 variant1" { ax_entry(520.0,400.0,140.0,0,true,false,35,1) }
+test "list_window: scroll entry 13 520-400 wheel140 mark0 end1 flip1 k35 variant1" { ax_entry(520.0,400.0,140.0,0,true,true,35,1) }
+test "list_window: scroll entry 14 520-400 wheel140 mark1 end1 flip0 k35 variant1" { ax_entry(520.0,400.0,140.0,1,true,false,35,1) }
+test "list_window: scroll entry 15 520-400 wheel140 mark1 end1 flip1 k35 variant1" { ax_entry(520.0,400.0,140.0,1,true,true,35,1) }
+test "list_window: scroll entry 16 520-400 wheel355 mark0 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,355.0,0,false,false,35,0) }
+test "list_window: scroll entry 17 520-400 wheel355 mark1 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,355.0,1,false,false,35,0) }
+test "list_window: scroll entry 18 520-400 wheel355 mark2 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,355.0,2,false,false,35,0) }
+test "list_window: scroll entry 19 520-400 wheel355 mark3 end0 flip0 k35 variant0" { ax_entry(520.0,400.0,355.0,3,false,false,35,0) }
+test "list_window: scroll entry 20 100-40 wheel64 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,64.0,0,false,false,35,0) }
+test "list_window: scroll entry 21 100-40 wheel64 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,64.0,1,false,false,35,0) }
+test "list_window: scroll entry 22 100-40 wheel64 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,64.0,2,false,false,35,0) }
+test "list_window: scroll entry 23 100-40 wheel64 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,64.0,3,false,false,35,0) }
+test "list_window: scroll entry 24 100-40 wheel100 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,100.0,0,false,false,35,0) }
+test "list_window: scroll entry 25 100-40 wheel100 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,100.0,1,false,false,35,0) }
+test "list_window: scroll entry 26 100-40 wheel100 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,100.0,2,false,false,35,0) }
+test "list_window: scroll entry 27 100-40 wheel100 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,100.0,3,false,false,35,0) }
+test "list_window: scroll entry 28 100-40 wheel130 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,130.0,0,false,false,35,0) }
+test "list_window: scroll entry 29 100-40 wheel130 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,130.0,1,false,false,35,0) }
+test "list_window: scroll entry 30 100-40 wheel130 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,130.0,2,false,false,35,0) }
+test "list_window: scroll entry 31 100-40 wheel130 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,130.0,3,false,false,35,0) }
+test "list_window: scroll entry 32 100-40 wheel130 mark0 end1 flip0 k35 variant1" { ax_entry(100.0,40.0,130.0,0,true,false,35,1) }
+test "list_window: scroll entry 33 100-40 wheel130 mark0 end1 flip1 k35 variant1" { ax_entry(100.0,40.0,130.0,0,true,true,35,1) }
+test "list_window: scroll entry 34 100-40 wheel130 mark1 end1 flip0 k35 variant1" { ax_entry(100.0,40.0,130.0,1,true,false,35,1) }
+test "list_window: scroll entry 35 100-40 wheel130 mark1 end1 flip1 k35 variant1" { ax_entry(100.0,40.0,130.0,1,true,true,35,1) }
+test "list_window: scroll entry 36 100-40 wheel220 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,220.0,0,false,false,35,0) }
+test "list_window: scroll entry 37 100-40 wheel220 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,220.0,1,false,false,35,0) }
+test "list_window: scroll entry 38 100-40 wheel220 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,220.0,2,false,false,35,0) }
+test "list_window: scroll entry 39 100-40 wheel220 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,40.0,220.0,3,false,false,35,0) }
+test "list_window: scroll entry 40 200-48 wheel88 mark0 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,88.0,0,false,false,35,0) }
+test "list_window: scroll entry 41 200-48 wheel88 mark1 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,88.0,1,false,false,35,0) }
+test "list_window: scroll entry 42 200-48 wheel88 mark2 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,88.0,2,false,false,35,0) }
+test "list_window: scroll entry 43 200-48 wheel88 mark3 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,88.0,3,false,false,35,0) }
+test "list_window: scroll entry 44 200-48 wheel208 mark0 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,208.0,0,false,false,35,0) }
+test "list_window: scroll entry 45 200-48 wheel208 mark1 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,208.0,1,false,false,35,0) }
+test "list_window: scroll entry 46 200-48 wheel208 mark2 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,208.0,2,false,false,35,0) }
+test "list_window: scroll entry 47 200-48 wheel208 mark3 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,208.0,3,false,false,35,0) }
+test "list_window: scroll entry 48 200-48 wheel208 mark0 end1 flip0 k35 variant1" { ax_entry(200.0,48.0,208.0,0,true,false,35,1) }
+test "list_window: scroll entry 49 200-48 wheel208 mark0 end1 flip1 k35 variant1" { ax_entry(200.0,48.0,208.0,0,true,true,35,1) }
+test "list_window: scroll entry 50 200-48 wheel208 mark1 end1 flip0 k35 variant1" { ax_entry(200.0,48.0,208.0,1,true,false,35,1) }
+test "list_window: scroll entry 51 200-48 wheel208 mark1 end1 flip1 k35 variant1" { ax_entry(200.0,48.0,208.0,1,true,true,35,1) }
+test "list_window: scroll entry 52 200-48 wheel295 mark0 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,295.0,0,false,false,35,0) }
+test "list_window: scroll entry 53 200-48 wheel295 mark1 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,295.0,1,false,false,35,0) }
+test "list_window: scroll entry 54 200-48 wheel295 mark2 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,295.0,2,false,false,35,0) }
+test "list_window: scroll entry 55 200-48 wheel295 mark3 end0 flip0 k35 variant0" { ax_entry(200.0,48.0,295.0,3,false,false,35,0) }
+test "list_window: scroll entry 56 100-160 wheel140 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,140.0,0,false,false,35,0) }
+test "list_window: scroll entry 57 100-160 wheel140 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,140.0,1,false,false,35,0) }
+test "list_window: scroll entry 58 100-160 wheel140 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,140.0,2,false,false,35,0) }
+test "list_window: scroll entry 59 100-160 wheel140 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,140.0,3,false,false,35,0) }
+test "list_window: scroll entry 60 100-160 wheel140 mark0 end1 flip0 k35 variant1" { ax_entry(100.0,160.0,140.0,0,true,false,35,1) }
+test "list_window: scroll entry 61 100-160 wheel140 mark0 end1 flip1 k35 variant1" { ax_entry(100.0,160.0,140.0,0,true,true,35,1) }
+test "list_window: scroll entry 62 100-160 wheel140 mark1 end1 flip0 k35 variant1" { ax_entry(100.0,160.0,140.0,1,true,false,35,1) }
+test "list_window: scroll entry 63 100-160 wheel140 mark1 end1 flip1 k35 variant1" { ax_entry(100.0,160.0,140.0,1,true,true,35,1) }
+test "list_window: scroll entry 64 100-160 wheel210 mark0 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,210.0,0,false,false,35,0) }
+test "list_window: scroll entry 65 100-160 wheel210 mark1 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,210.0,1,false,false,35,0) }
+test "list_window: scroll entry 66 100-160 wheel210 mark2 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,210.0,2,false,false,35,0) }
+test "list_window: scroll entry 67 100-160 wheel210 mark3 end0 flip0 k35 variant0" { ax_entry(100.0,160.0,210.0,3,false,false,35,0) }
+test "list_window: scroll entry 68 320-440 wheel75 mark0 end0 flip0 k35 variant0" { ax_entry(320.0,440.0,75.0,0,false,false,35,0) }
+test "list_window: scroll entry 69 320-440 wheel75 mark1 end0 flip0 k35 variant0" { ax_entry(320.0,440.0,75.0,1,false,false,35,0) }
+test "list_window: scroll entry 70 320-440 wheel75 mark2 end0 flip0 k35 variant0" { ax_entry(320.0,440.0,75.0,2,false,false,35,0) }
+test "list_window: scroll entry 71 320-440 wheel75 mark3 end0 flip0 k35 variant0" { ax_entry(320.0,440.0,75.0,3,false,false,35,0) }
+test "list_window: scroll entry 72 100-45 wheel78 mark0 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,78.0,0,true,false,35,2) }
+test "list_window: scroll entry 73 100-45 wheel125 mark0 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,125.0,0,true,false,35,2) }
+test "list_window: scroll entry 74 100-45 wheel212 mark0 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,212.0,0,true,false,35,2) }
+test "list_window: scroll entry 75 100-45 wheel233 mark0 end1 flip0 k34 variant2" { ax_entry(100.0,45.0,233.0,0,true,false,34,2) }
+test "list_window: scroll entry 76 100-45 wheel308 mark0 end1 flip0 k33 variant2" { ax_entry(100.0,45.0,308.0,0,true,false,33,2) }
+test "list_window: scroll entry 77 100-45 wheel78 mark1 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,78.0,1,true,false,35,2) }
+test "list_window: scroll entry 78 100-45 wheel125 mark1 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,125.0,1,true,false,35,2) }
+test "list_window: scroll entry 79 100-45 wheel212 mark1 end1 flip0 k35 variant2" { ax_entry(100.0,45.0,212.0,1,true,false,35,2) }
+test "list_window: scroll entry 80 100-45 wheel233 mark1 end1 flip0 k34 variant2" { ax_entry(100.0,45.0,233.0,1,true,false,34,2) }
+test "list_window: scroll entry 81 100-45 wheel308 mark1 end1 flip0 k33 variant2" { ax_entry(100.0,45.0,308.0,1,true,false,33,2) }

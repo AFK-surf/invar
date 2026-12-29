@@ -1,0 +1,45 @@
+import "signals"
+import "view"
+
+test "the list never asks holds after its owner is released while lending anchor" {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let show = signals::signal(true)
+  let closing = signals::ref_new(false)
+  let dropped = signals::ref_new(false)
+  let late = signals::ref_new(0)
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(parent : view::View) {
+      parent.box(fn(p : view::View) {
+        p.width(300.0).height(500.0)
+        p.owns(fn() { dropped.v = true })
+        p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+          row.box(fn(b : view::View) {
+            if k == 19 {
+              b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+              b.reacts(fn() { b.laid_size_told() is Some(_) }, fn(ready) {
+                if ready && closing.v { show.set(false) }
+              })
+            } else { b.height(100.0) }
+          })
+        }, place=place, est=100.0, holds=fn(_) {
+          if dropped.v && !p.alive() { late.v += 1 }
+          true
+        })
+      })
+    }, at_once=true)
+  }, w=300.0, h=500.0, platform=0)
+  t.run_for(160.0)
+  place.bring(20)
+  t.run_for(160.0)
+  closing.v = true
+  t.wheel_with(100.0, 120.0, 0.0, -100.0, 0)
+  t.run_for(160.0)
+  let disposed = dropped.v
+  let after = late.v
+  t.dispose()
+  debug_assert(disposed, "row 19 did not close the list")
+  debug_assert(after == 0, "holds called \{after} times after the list was dropped")
+}

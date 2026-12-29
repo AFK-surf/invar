@@ -1,0 +1,107 @@
+import "signals"
+import "view"
+
+// The list is scrolled up `step` a frame to a row that comes in `first` tall and is `settled` tall once told its size:
+// how often what is under that row went back up, how often it went further than it was scrolled, how often the row
+// was made. `marked`: where each row starts is marked as what is read in it (View::read_from).
+fn az_steps(step : Double, first : Double, settled : Double, marked : Bool, control : Bool) -> (Int, Int, Int, String) {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let keys : Array[String] = []
+  for i in 0..<40 {
+    keys.push("row-\{i}")
+  }
+  let made = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(800.0).height(600.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, key : String) {
+        if key == "row-29" {
+          made.v = made.v + 1
+        }
+        slot.box(fn(b : view::View) {
+          b.bg(0x224466FFL).says(view::said(view::Role::Button, label=key))
+          b.width(760.0)
+          if marked { b.read_from() }
+          if key == "row-29" && control {
+            b.height(settled)
+          } else if key == "row-29" {
+            b.height(fn() {
+              match b.laid_size_told() {
+                Some(_) => Some(settled)
+                None => Some(first)
+              }
+            })
+          } else {
+            b.height(100.0)
+          }
+        })
+      }, place=place, est=100.0, from_end=true)
+    })
+  }, w=800.0, h=600.0, platform=0)
+  place.to_end()
+  t.run_for(200.0)
+  let trace : Array[String] = []
+  let mut was = -9999.0
+  let mut back = 0
+  let mut far = 0
+  let mut pairs = 0
+  for _ in 0..<(1400.0 / step).to_int() {
+    t.wheel_with(400.0, 300.0, 0.0, 0.0 - step, 0)
+    t.run_for(16.0)
+    let y = match t.query(view::Role::Button, label="row-30") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+    trace.push("\{y}")
+    if y > -9000.0 && was > -9000.0 {
+      pairs = pairs + 1
+      if y < was - 2.0 { back = back + 1 }
+      if y > was + step + 2.0 { far = far + 1 }
+    }
+    was = y
+  }
+  t.dispose()
+  debug_assert(pairs >= 2, "expected row-30 to be sampled on consecutive frames, got \{pairs}")
+  (back, far, made.v, trace.join(","))
+}
+fn az_pair(step : Double, first : Double, height : Double, marked : Bool) -> Unit {
+  let ctl = az_steps(step,first,height,marked,true)
+  let obs = az_steps(step,first,height,marked,false)
+  debug_assert(ctl.0==0 && ctl.1==0 && ctl.2==1,"invalid control \{ctl.3}")
+  debug_assert(obs.0==0 && obs.1==0 && obs.2==1, "back=\{obs.0} far=\{obs.1} made=\{obs.2}, fixed=[\{ctl.3}] pending=[\{obs.3}]")
+}
+test "list_window: scroll step pair 0 520-400 at 40 marked false" { az_pair(40.0,520.0,400.0,false) }
+test "list_window: scroll step pair 1 520-400 at 40 marked true" { az_pair(40.0,520.0,400.0,true) }
+test "list_window: scroll step pair 2 520-400 at 60 marked false" { az_pair(60.0,520.0,400.0,false) }
+test "list_window: scroll step pair 3 520-400 at 60 marked true" { az_pair(60.0,520.0,400.0,true) }
+test "list_window: scroll step pair 4 520-400 at 90 marked false" { az_pair(90.0,520.0,400.0,false) }
+test "list_window: scroll step pair 5 520-400 at 90 marked true" { az_pair(90.0,520.0,400.0,true) }
+test "list_window: scroll step pair 6 400-520 at 40 marked false" { az_pair(40.0,400.0,520.0,false) }
+test "list_window: scroll step pair 7 400-520 at 40 marked true" { az_pair(40.0,400.0,520.0,true) }
+test "list_window: scroll step pair 8 400-520 at 60 marked false" { az_pair(60.0,400.0,520.0,false) }
+test "list_window: scroll step pair 9 400-520 at 60 marked true" { az_pair(60.0,400.0,520.0,true) }
+test "list_window: scroll step pair 10 400-520 at 90 marked false" { az_pair(90.0,400.0,520.0,false) }
+test "list_window: scroll step pair 11 400-520 at 90 marked true" { az_pair(90.0,400.0,520.0,true) }
+test "list_window: scroll step pair 12 100-160 at 140 marked false" { az_pair(140.0,100.0,160.0,false) }
+test "list_window: scroll step pair 13 100-160 at 140 marked true" { az_pair(140.0,100.0,160.0,true) }
+test "list_window: scroll step pair 14 100-160 at 175 marked false" { az_pair(175.0,100.0,160.0,false) }
+test "list_window: scroll step pair 15 100-160 at 175 marked true" { az_pair(175.0,100.0,160.0,true) }
+test "list_window: scroll step pair 16 100-160 at 190 marked false" { az_pair(190.0,100.0,160.0,false) }
+test "list_window: scroll step pair 17 100-160 at 190 marked true" { az_pair(190.0,100.0,160.0,true) }
+test "list_window: scroll step pair 18 40-120 at 40 marked false" { az_pair(40.0,40.0,120.0,false) }
+test "list_window: scroll step pair 19 40-120 at 40 marked true" { az_pair(40.0,40.0,120.0,true) }
+test "list_window: scroll step pair 20 40-120 at 60 marked false" { az_pair(60.0,40.0,120.0,false) }
+test "list_window: scroll step pair 21 40-120 at 60 marked true" { az_pair(60.0,40.0,120.0,true) }
+test "list_window: scroll step pair 22 40-120 at 80 marked false" { az_pair(80.0,40.0,120.0,false) }
+test "list_window: scroll step pair 23 40-120 at 80 marked true" { az_pair(80.0,40.0,120.0,true) }
+test "list_window: scroll step pair 24 40-120 at 90 marked false" { az_pair(90.0,40.0,120.0,false) }
+test "list_window: scroll step pair 25 40-120 at 90 marked true" { az_pair(90.0,40.0,120.0,true) }
+test "list_window: scroll step pair 26 40-120 at 110 marked false" { az_pair(110.0,40.0,120.0,false) }
+test "list_window: scroll step pair 27 40-120 at 110 marked true" { az_pair(110.0,40.0,120.0,true) }
+test "list_window: scroll step pair 28 18-88 at 40 marked false" { az_pair(40.0,18.0,88.0,false) }
+test "list_window: scroll step pair 29 18-88 at 40 marked true" { az_pair(40.0,18.0,88.0,true) }
+test "list_window: scroll step pair 30 18-88 at 60 marked false" { az_pair(60.0,18.0,88.0,false) }
+test "list_window: scroll step pair 31 18-88 at 60 marked true" { az_pair(60.0,18.0,88.0,true) }
+test "list_window: scroll step pair 32 18-88 at 90 marked false" { az_pair(90.0,18.0,88.0,false) }
+test "list_window: scroll step pair 33 18-88 at 90 marked true" { az_pair(90.0,18.0,88.0,true) }

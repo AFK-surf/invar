@@ -3636,6 +3636,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // as the keys change, alone, judge which of them kept their order, anchor_stable)
   let anchor_else_h : Array[Double] = []
   let anchor_vh = signals::ref_new(0.0)
+  // (single per-pass scroll-anchor record: `Some((rk, roff, rs0, refills, pass))` where `rk < 0` pins
+  // the list at top `0.0`, only within the key order `refills`, and `rk >= 0` holds previously-shown row
+  // `rk` at offset `roff` / mark `rs0`, across re-entrant fills within the same `alone_pass`)
+  let settle_pin : signals::Ref[Option[(Int, Double, Option[Double], Int, Int)]] = signals::ref_new(Option::None)
   // (how far block `k` is drawn down off where it is laid out now: a `flips` way's, as it goes; none else)
   let drawn_dy : signals::Ref[(Int) -> Double] = signals::ref_new(fn(_) { 0.0 })
   // (how many blocks it had, and its last, as it was said held where it is at its foot (Scroll::holds_here): blocks
@@ -3899,12 +3903,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     Option::None
   }
   // (that key as the list was last laid out (start_laid_of), in what is about to be laid out anew)
-  let read_laid = fn(all : Places[Int], top : Double, vh : Double) -> Option[(Int, Double)] {
+  let read_laid = fn(all : Places[Int], top : Double, vh : Double, ok : (Int) -> Bool) -> Option[(Int, Double)] {
     guard !marks.is_empty() && all.length() > 0 else { return Option::None }
     let (cover, under) = signals::untracked(fn() { (s.top_covered(), s.foot_covered_now()) })
     let mut j = collections::int_min(all.first_at(top + cover), all.length() - 1)
     while j < all.length() && all.top(j) < top + vh - under {
-      if all.known(j) && holds(all.key(j)) {
+      let jk = all.key(j)
+      if all.known(j) && holds(jk) && ok(jk) {
         match start_laid_of(all, j) {
           Some(sj) if all.top(j) + sj >= top + cover - 0.001 && all.top(j) + sj < top + vh - under => return Some((j, sj))
           _ => ()
@@ -5230,6 +5235,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (which show, as the fill last left them)
   let shown_now : Array[Int] = []
+  let prev_shown : Array[Int] = []
+  let prev_shown_stamp = signals::ref_new((-1, -1))
+  let snap_prev_shown = fn() {
+    let pr = self.tree.painted_rev
+    let ap = self.tree.alone_pass
+    if (if pr > 0 { prev_shown_stamp.v.0 != pr } else { prev_shown_stamp.v.1 != ap }) {
+      prev_shown_stamp.v = (pr, ap)
+      prev_shown.clear()
+      prev_shown.extend(shown_now)
+    }
+  }
   // (those that show as they were measured, or as they were counted and came out so: what was seen as it is, which
   // holds where the column is as it is moved, before one come in over it measured otherwise. Value is `0` once settled
   // by `s.fill`, or `self.tree.alone_pass` when first confirmed in `alone_asks` (or promoted from `prefetch_keys` in
@@ -5636,6 +5652,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (told only to those that come or go, each found among the others by looking: what shows is a screen of them, and
   // those that stay were told as they came, or made so: `shown`'s cell made by `shown_now`)
   let show_only_core = fn(now : Array[Int], clear_deferred : Bool) {
+    snap_prev_shown()
     if !prefetch_keys.is_empty() {
       let mut any_promoted = false
       for k in prefetch_keys {
@@ -6432,6 +6449,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     put_seen.v = put
     // (what it made never seen: none of it holds the list where it is put (`seen_rows`))
     seen_rows.clear()
+    prev_shown.clear()
     // (there and then, so that what waits for this layout finds the list where it goes; one overtaken time after time,
     // in the layouts after this one, as many as a frame may have)
     overtakes.v = overtakes.v + 1
@@ -7876,6 +7894,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       self.tree.room_bindings_run()
       return
     }
+    snap_prev_shown()
     // (what it is asked and where its scroll was put or moved as it begins: what comes later than that, as its blocks
     // are made or let go of, is the next fill's, and this one then puts the list nowhere: PlacedList::overtaken)
     fill_due.v = false
@@ -7991,10 +8010,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // A reading mark can hold the same rows in place as they are measured again. When the keys changed with the
     // put, the mark was laid out among the old rows. Use the requested position until the new ones are measured.
+    let put_to_top = put_by_caller && match put_to {
+      Some(to) => to <= 0.000001
+      Option::None => x <= 0.000001
+    }
     let put_read = match put_to {
       Some(to) if put_by_caller && !put_far && !marks.is_empty() && start_all.length() > 0 => {
         let vh = shows().unwrap_or(0.0)
-        match read_laid(start_all, to, vh) {
+        match read_laid(start_all, to, vh, fn(_) { true }) {
           Some((r, start)) if to < whole_held(start_all) - vh && seen_between(start_all, list_put_spot(start_all, to).0, r) => {
             ai = r
             aoff = to - start_all.top(r)
@@ -8057,53 +8080,68 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if all.length() > 0 && put_to is Option::None {
           let i = collections::int_max(collections::int_min(ai, all.length() - 1), 0)
           let at_now = all.top(i) + aoff
-          let j = holding(all, collections::int_min(all.first_at(at_now), all.length() - 1))
-          // (what was seen and still shows holding it, before one come to show: what comes in over it measured
-          // otherwise than it was counted moves what was seen none, the column moved with it instead)
-          let vh = match shows() {
-            Some(vh) => vh
-            Option::None => 0.0
-          }
-          let mut seen = j
-          while seen < all.length() &&
-          all.top(seen) < at_now + vh &&
-          !(row_seen_before(all.key(seen)) && holds(all.key(seen))) {
-            seen = seen + 1
-          }
-          let j = if seen < all.length() && all.top(seen) < at_now + vh { seen } else { j }
-          // (the one that held what showed, under it, seen and showing still, where one between them was never seen
-          // as it is (made out of sight, measured otherwise than counted as it comes in): that one holds it, what comes
-          // in over it measured anew moving it none)
-          let mut unseen_between = false
-          if j < i && i < all.length() {
-            for q in (j + 1)..<i {
-              if !row_seen_before(all.key(q)) {
-                unseen_between = true
-                break
+          if at_now <= 0.000001 {
+            ai = 0
+            aoff = at_now - all.top(0)
+            settle_pin.v = Some((-1, 0.0, Option::None, column.refills, self.tree.alone_pass))
+          } else {
+            let j = holding(all, collections::int_min(all.first_at(at_now), all.length() - 1))
+            let vh = match shows() {
+              Some(vh) => vh
+              Option::None => 0.0
+            }
+            let vis_end = at_now + vh - signals::untracked(fn() { s.foot_covered_now() })
+            // (by its top, a row painted last and seen before this pass: not one made again, nor one only kept made till
+            // now; by its mark, any painted last)
+            let drawn = fn(k : Int) -> Bool { prev_shown.contains(k) }
+            let was_shown = fn(k : Int) -> Bool { drawn(k) && row_seen_before(k) }
+            let mut seen = j
+            while seen < all.length() &&
+            all.top(seen) < vis_end &&
+            !(was_shown(all.key(seen)) && holds(all.key(seen))) {
+              seen = seen + 1
+            }
+            let j = if seen < all.length() && all.top(seen) < vis_end { seen } else { j }
+            let mut unseen_between = false
+            if j < i && i < all.length() {
+              for q in (j + 1)..<i {
+                if !was_shown(all.key(q)) {
+                  unseen_between = true
+                  break
+                }
               }
             }
-          }
-          let j = if unseen_between &&
-          row_seen_before(all.key(i)) &&
-          holds(all.key(i)) &&
-          all.top(i) < at_now + vh {
-            i
-          } else {
-            j
-          }
-          ai = j
-          aoff = at_now - all.top(j)
-          // (where a block marks what is read in it: the first whose start showed, as the list was last laid out, under
-          // what covers its top where the hand left it, held by that start from there: what comes or goes in this fill
-          // over it moves none of it)
-          if read_laid(all, at_now, vh) is Some((q, sq)) {
-            ai = q
-            aoff = at_now - all.top(q)
-            s0 = Some(sq)
+            let j = if unseen_between &&
+            was_shown(all.key(i)) &&
+            holds(all.key(i)) &&
+            all.top(i) < vis_end {
+              i
+            } else {
+              j
+            }
+            ai = j
+            aoff = at_now - all.top(j)
+            if read_laid(all, at_now, vh, drawn) is Some((q, sq)) {
+              ai = q
+              aoff = at_now - all.top(q)
+              s0 = Some(sq)
+            }
+            if !put_by_caller && (s0 is Some(_) || was_shown(all.key(ai))) && holds(all.key(ai)) {
+              settle_pin.v = Some((all.key(ai), aoff, s0, column.refills, self.tree.alone_pass))
+            } else {
+              settle_pin.v = Option::None
+            }
           }
         }
       }
       _ => ()
+    }
+    if put_by_caller && start_all.length() > 0 {
+      if put_to_top {
+        settle_pin.v = Some((-1, 0.0, Option::None, column.refills, self.tree.alone_pass))
+      } else {
+        settle_pin.v = Option::None
+      }
     }
     // (what holds the list as this fill finds it, given back where it puts it nowhere (fill_put), whatever is asked: the
     // block it is held by, how far down its top and the start read in it, `own_in_head` where what shows starts in its
@@ -8402,6 +8440,45 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (a block come under what shows to a list that follows its foot, made in this fill whatever the frame's budget:
     // below)
     let mut foot_arrival = false
+    let mut from_settle = false
+    if !read_moved && !put_by_caller {
+      match settle_pin.v {
+        Some((rk, roff, rs0, srefills, spass)) if !asked &&
+        !to_end &&
+        !centring &&
+        put_to is Option::None &&
+        !follows_foot &&
+        (rk >= 0 || column.refills == srefills) &&
+        self.tree.alone_pass == spass &&
+        start_all.length() > 0 =>
+        if rk < 0 {
+          ai = 0
+          ak = Some(start_all.key(0))
+          aoff = -start_all.top(0)
+          s0 = Option::None
+          from_settle = true
+        } else if laid_at.get(rk) is Some(ri) && ri < start_all.length() {
+          // (its keys changed since: held on only where that left what is read at its place, as in a list at rest, by what
+          // holds it now)
+          let stays = column.refills == srefills || {
+            let mark = match rs0 {
+              Some(was) => start_laid_of(start_all, ri).unwrap_or(was) - was
+              Option::None => 0.0
+            }
+            (start_all.top(ai) + aoff - start_all.top(ri) - roff - mark).abs() < 0.000001
+          }
+          if stays {
+            settle_pin.v = Some((rk, roff, rs0, column.refills, spass))
+            ai = ri
+            ak = Some(rk)
+            aoff = roff
+            s0 = rs0
+            from_settle = true
+          }
+        }
+        _ => settle_pin.v = Option::None
+      }
+    }
     while again {
       again = false
       let mut told_only = false
@@ -9754,7 +9831,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // (the anchor from now, where the scroll is put: anchor_put; the one held by its start kept while it is in sight,
     // unless the hand moved the list or it was asked somewhere)
-    read_keeps.v = !read_moved && !asked && !centring && !to_end && !by_put
+    read_keeps.v = !read_moved && !from_settle && !asked && !centring && !to_end && !by_put
+    if budget_yielded || asked || to_end || centring || follows_foot {
+      settle_pin.v = Option::None
+    }
     // (where its caller put it, no block asked in sight after that; not all that shows there made yet: held by where that
     // is, whatever block it is; and by which number, that further on than it goes)
     let put_there = put_stands && (in_view is Option::None || in_view_unmade)

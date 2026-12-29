@@ -1,0 +1,949 @@
+import "signals"
+
+// k38 is the only marked row. Held rows above it should not steal the mark.
+fn lw_settle_other_deep(cover : Double, eligible : Bool, growth : Bool, change_above : Bool) -> Unit {
+  let s = Scroll::list()
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let top_height = signals::signal(100.0)
+  let seen : Array[View] = []
+  let entered = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+        slot.box(fn(r : View) {
+          r.width(280.0).bg(0x7755AAFFL)
+          if k == 36 { r.height(fn() { Some(top_height.get()) }) }
+          else if k == 35 {
+            r.height(fn() { Some(if growth && r.laid_size_told() is Some(_) { 120.0 } else { 100.0 }) })
+            r.reacts(fn() { r.laid_size_told() }, fn(value) {
+              if value is Some(_) {
+                entered.v += 1
+                if change_above { top_height.set(130.0) }
+              }
+            })
+          } else {
+            r.height(100.0)
+            if k == 38 { r.read_from(); seen.push(r) }
+          }
+        })
+      }, est=100.0, at_once=true, top_covered=fn() { cover }, holds=fn(k) { k != 36 || eligible })
+    })
+  })
+  let read = fn() {
+    let mut value = -9999.0
+    if seen.length() > 0 {
+      let id = seen[seen.length()-1].id()
+      t.each_drawn(fn(c, _, top, _) { if c.id == id { value=top } })
+    }
+    value
+  }
+  t.frame(300.0,500.0,now=0.0)
+  s.put(3600.0)
+  t.frame(300.0,500.0,now=32.0)
+  t.frame(300.0,500.0,now=80.0)
+  let before = read()
+  let n = entered.v
+  t.wheel_at_unlaid(100.0,150.0,0.0,-240.0,0,100.0)
+  t.frame(300.0,500.0,now=100.0)
+  let first = read()
+  let scroll = s.drawn_now()
+  t.frame(300.0,500.0,now=1200.0)
+  let after = read()
+  t.dispose()
+  debug_assert(before == 200.0 && n == 0 && entered.v > 0, "setup y=\{before}, n=\{n},\{entered.v}")
+  debug_assert(first == 440.0 && after == first, "k38 starts at \{before}, wheel -240, got \{first} and \{after}, expected 440, scroll \{scroll}")
+}
+
+test "list_window: settle deep header 0 eligiblefalse grows35_false grows36_false" { lw_settle_other_deep(0.0,false,false,false) }
+
+test "list_window: settle deep header 0 eligiblefalse grows35_false grows36_true" { lw_settle_other_deep(0.0,false,false,true) }
+
+test "list_window: settle deep header 0 eligiblefalse grows35_true grows36_false" { lw_settle_other_deep(0.0,false,true,false) }
+
+test "list_window: settle deep header 0 eligiblefalse grows35_true grows36_true" { lw_settle_other_deep(0.0,false,true,true) }
+
+test "list_window: settle deep header 0 eligibletrue grows35_false grows36_false" { lw_settle_other_deep(0.0,true,false,false) }
+
+test "list_window: settle deep header 0 eligibletrue grows35_false grows36_true" { lw_settle_other_deep(0.0,true,false,true) }
+
+test "list_window: settle deep header 0 eligibletrue grows35_true grows36_false" { lw_settle_other_deep(0.0,true,true,false) }
+
+test "list_window: settle deep header 0 eligibletrue grows35_true grows36_true" { lw_settle_other_deep(0.0,true,true,true) }
+
+test "list_window: settle deep header 165 eligiblefalse grows35_false grows36_false" { lw_settle_other_deep(165.0,false,false,false) }
+
+test "list_window: settle deep header 165 eligiblefalse grows35_false grows36_true" { lw_settle_other_deep(165.0,false,false,true) }
+
+test "list_window: settle deep header 165 eligiblefalse grows35_true grows36_false" { lw_settle_other_deep(165.0,false,true,false) }
+
+test "list_window: settle deep header 165 eligiblefalse grows35_true grows36_true" { lw_settle_other_deep(165.0,false,true,true) }
+
+test "list_window: settle deep header 165 eligibletrue grows35_false grows36_false" { lw_settle_other_deep(165.0,true,false,false) }
+
+test "list_window: settle deep header 165 eligibletrue grows35_false grows36_true" { lw_settle_other_deep(165.0,true,false,true) }
+
+test "list_window: settle deep header 165 eligibletrue grows35_true grows36_false" { lw_settle_other_deep(165.0,true,true,false) }
+
+test "list_window: settle deep header 165 eligibletrue grows35_true grows36_true" { lw_settle_other_deep(165.0,true,true,true) }
+
+test "list_window: settle deep header 195 eligiblefalse grows35_false grows36_false" { lw_settle_other_deep(195.0,false,false,false) }
+
+test "list_window: settle deep header 195 eligiblefalse grows35_false grows36_true" { lw_settle_other_deep(195.0,false,false,true) }
+
+test "list_window: settle deep header 195 eligiblefalse grows35_true grows36_false" { lw_settle_other_deep(195.0,false,true,false) }
+
+test "list_window: settle deep header 195 eligiblefalse grows35_true grows36_true" { lw_settle_other_deep(195.0,false,true,true) }
+
+test "list_window: settle deep header 195 eligibletrue grows35_false grows36_false" { lw_settle_other_deep(195.0,true,false,false) }
+
+test "list_window: settle deep header 195 eligibletrue grows35_false grows36_true" { lw_settle_other_deep(195.0,true,false,true) }
+
+test "list_window: settle deep header 195 eligibletrue grows35_true grows36_false" { lw_settle_other_deep(195.0,true,true,false) }
+
+test "list_window: settle deep header 195 eligibletrue grows35_true grows36_true" { lw_settle_other_deep(195.0,true,true,true) }
+
+fn lw_settle_warm_prefetch(budget : Int, warm : Bool, wait_frames : Int, wheel_in : Bool, whole : Bool) -> Unit {
+  let s = Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let line : Array[View] = []
+  let extra = signals::signal(0.0)
+  let tm = signals::ref_new(0.0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+        slot.box(fn(row : View) {
+          row.width(280.0)
+          if k == 35 {
+            row.box(fn(a : View) { a.height(fn() { Some(60.0 + extra.get()) }) })
+            row.box(fn(a : View) {
+              a.height(10.0).read_from().bg(0xFF4477FFL)
+              line.push(a)
+            })
+            row.box(fn(a : View) { a.height(fn() { Some(if whole { 30.0 } else { 30.0 - extra.get() }) }) })
+          } else if k == 38 {
+            row.height(fn() { Some(100.0 + extra.get() / 2.0) })
+          } else {
+            row.height(100.0)
+          }
+        })
+      }, est=100.0, at_once=true)
+    })
+  })
+  let tick = fn(put : Double) {
+    t.begin_frame_budget(-1.0, fn() { 0.0 })
+    if put >= 0.0 { s.put(put) }
+    t.frame(300.0, 500.0, now=tm.v)
+    t.end_frame_budget()
+    tm.v += 16.0
+    t.list_mount_perf().prefetch_rows
+  }
+  let y = fn() {
+    let mut value = -9999.0
+    if line.length() > 0 {
+      let id = line[line.length() - 1].id()
+      t.each_drawn(fn(c, _, top, _) { if c.id == id { value = top } })
+    }
+    value
+  }
+  tick(-1.0)
+  tick(3690.0)
+  tick(-1.0)
+  let mut pf = 0
+  if warm {
+    for x in [3686.0,3681.0,3676.0,3671.0,3666.0,3661.0,3656.0] { pf += tick(x) }
+  } else { tick(3656.0) }
+  let prior = line.length()
+  let pass0 = t.alone_pass
+  t.begin_frame_budget(if budget == 0 { -1.0 } else { 1.0 }, fn() { 2.0 })
+  if budget == 1 { t.set_frame_defer_hydration(true) }
+  if budget == 2 { t.note_frame_work_done() }
+  if wheel_in {
+    t.wheel_at_unlaid(120.0, 170.0, 0.0, -126.0, 0, tm.v) |> ignore
+  } else { s.put(3530.0) }
+  t.frame(300.0, 500.0, now=tm.v)
+  let debt = t.has_deferred_fills()
+  t.end_frame_budget()
+  tm.v += 16.0
+  for _ in 0..<wait_frames { tick(-1.0) }
+  let start = y()
+  let pass1 = t.alone_pass
+  let old_x = s.drawn_now()
+  let in_use = line.length()
+  t.begin_frame_budget(-1.0, fn() { 0.0 })
+  t.wheel_at_unlaid(120.0, 170.0, 0.0, -10.0, 0, tm.v)
+  extra.set(20.0)
+  t.frame(300.0, 500.0, now=tm.v)
+  t.end_frame_budget()
+  tm.v += 16.0
+  let x = s.drawn_now()
+  let now = y()
+  let pass2 = t.alone_pass
+  tick(-1.0)
+  let after = y()
+  let n = line.length()
+  t.dispose()
+  let desc = "pf=\{pf}, made=\{prior}/\{in_use}/\{n}, debt=\{debt}, pass=\{pass0}/\{pass1}/\{pass2}, x=\{old_x}->\{x}, line=\{start}->\{now}->\{after}"
+  debug_assert(prior == (if warm { 1 } else { 0 }) && start == 30.0 && in_use == 1 && n == 1, "precondition \{desc}")
+  debug_assert(now == 40.0 && after == 40.0, "expected 40 \{desc}")
+}
+
+test "list_window: settle budget0 warmfalse idle0 wheelfalse wholefalse" { lw_settle_warm_prefetch(0, false, 0, false, false) }
+
+test "list_window: settle budget0 warmfalse idle0 wheelfalse wholetrue" { lw_settle_warm_prefetch(0, false, 0, false, true) }
+
+test "list_window: settle budget0 warmfalse idle0 wheeltrue wholefalse" { lw_settle_warm_prefetch(0, false, 0, true, false) }
+
+test "list_window: settle budget0 warmfalse idle0 wheeltrue wholetrue" { lw_settle_warm_prefetch(0, false, 0, true, true) }
+
+test "list_window: settle budget0 warmfalse idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(0, false, 2, false, false) }
+
+test "list_window: settle budget0 warmfalse idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(0, false, 2, false, true) }
+
+test "list_window: settle budget0 warmfalse idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(0, false, 2, true, false) }
+
+test "list_window: settle budget0 warmfalse idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(0, false, 2, true, true) }
+
+test "list_window: settle budget0 warmtrue idle0 wheelfalse wholefalse" { lw_settle_warm_prefetch(0, true, 0, false, false) }
+
+test "list_window: settle budget0 warmtrue idle0 wheelfalse wholetrue" { lw_settle_warm_prefetch(0, true, 0, false, true) }
+
+test "list_window: settle budget0 warmtrue idle0 wheeltrue wholefalse" { lw_settle_warm_prefetch(0, true, 0, true, false) }
+
+test "list_window: settle budget0 warmtrue idle0 wheeltrue wholetrue" { lw_settle_warm_prefetch(0, true, 0, true, true) }
+
+test "list_window: settle budget0 warmtrue idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(0, true, 2, false, false) }
+
+test "list_window: settle budget0 warmtrue idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(0, true, 2, false, true) }
+
+test "list_window: settle budget0 warmtrue idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(0, true, 2, true, false) }
+
+test "list_window: settle budget0 warmtrue idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(0, true, 2, true, true) }
+
+test "list_window: settle budget1 warmfalse idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(1, false, 2, false, false) }
+
+test "list_window: settle budget1 warmfalse idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(1, false, 2, false, true) }
+
+test "list_window: settle budget1 warmfalse idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(1, false, 2, true, false) }
+
+test "list_window: settle budget1 warmfalse idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(1, false, 2, true, true) }
+
+test "list_window: settle budget1 warmtrue idle0 wheelfalse wholefalse" { lw_settle_warm_prefetch(1, true, 0, false, false) }
+
+test "list_window: settle budget1 warmtrue idle0 wheelfalse wholetrue" { lw_settle_warm_prefetch(1, true, 0, false, true) }
+
+test "list_window: settle budget1 warmtrue idle0 wheeltrue wholefalse" { lw_settle_warm_prefetch(1, true, 0, true, false) }
+
+test "list_window: settle budget1 warmtrue idle0 wheeltrue wholetrue" { lw_settle_warm_prefetch(1, true, 0, true, true) }
+
+test "list_window: settle budget1 warmtrue idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(1, true, 2, false, false) }
+
+test "list_window: settle budget1 warmtrue idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(1, true, 2, false, true) }
+
+test "list_window: settle budget1 warmtrue idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(1, true, 2, true, false) }
+
+test "list_window: settle budget1 warmtrue idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(1, true, 2, true, true) }
+
+test "list_window: settle budget2 warmfalse idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(2, false, 2, false, false) }
+
+test "list_window: settle budget2 warmfalse idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(2, false, 2, false, true) }
+
+test "list_window: settle budget2 warmfalse idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(2, false, 2, true, false) }
+
+test "list_window: settle budget2 warmfalse idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(2, false, 2, true, true) }
+
+test "list_window: settle budget2 warmtrue idle0 wheelfalse wholefalse" { lw_settle_warm_prefetch(2, true, 0, false, false) }
+
+test "list_window: settle budget2 warmtrue idle0 wheelfalse wholetrue" { lw_settle_warm_prefetch(2, true, 0, false, true) }
+
+test "list_window: settle budget2 warmtrue idle0 wheeltrue wholefalse" { lw_settle_warm_prefetch(2, true, 0, true, false) }
+
+test "list_window: settle budget2 warmtrue idle0 wheeltrue wholetrue" { lw_settle_warm_prefetch(2, true, 0, true, true) }
+
+test "list_window: settle budget2 warmtrue idle2 wheelfalse wholefalse" { lw_settle_warm_prefetch(2, true, 2, false, false) }
+
+test "list_window: settle budget2 warmtrue idle2 wheelfalse wholetrue" { lw_settle_warm_prefetch(2, true, 2, false, true) }
+
+test "list_window: settle budget2 warmtrue idle2 wheeltrue wholefalse" { lw_settle_warm_prefetch(2, true, 2, true, false) }
+
+test "list_window: settle budget2 warmtrue idle2 wheeltrue wholetrue" { lw_settle_warm_prefetch(2, true, 2, true, true) }
+
+fn lw_settle_hidden_row(watch : Int) -> Unit {
+  let sc = Scroll::list()
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let kept : Array[View] = []
+  let reports = signals::ref_new(0)
+  let h = signals::signal(100.0)
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(sc, fn() { keys }, fn(slot : View, k : Int) {
+      slot.box(fn(row : View) {
+        row.width(280.0).bg(0x009911FFL)
+        if k == 0 {
+          kept.push(row)
+          row.height(fn() { Some(h.get()) })
+          if watch == 1 {
+            row.reacts(fn() { row.laid_size_told() }, fn(sz) { if sz is Some(_) { reports.v += 1 } })
+          }
+        } else { row.height(100.0) }
+      })
+    }, est=100.0, keep_alive=fn() { [0] }, at_once=true)
+  })
+  t.frame(300.0,500.0,now=0.0)
+  let row = kept[0]
+  let id = row.id()
+  let seen = t.drawn_one(id).is_some()
+  sc.put(1250.0)
+  for i in 1..<20 { t.frame(300.0,500.0,now=i.to_double()*160.0) }
+  let hidden = row.alive() && !t.drawn_one(id).is_some()
+  let n0 = reports.v
+  let mut drawings = 0
+  let mut frames = 0
+  let mut live_changes = 0
+  for i in 0..<32 {
+    if watch == 2 { row.laid_size_told() |> ignore }
+    h.set(100.0)
+    if t.frame(300.0,500.0,now=3400.0+i.to_double()*16.0) { frames += 1 }
+    if t.drawn_one(id).is_some() { drawings += 1 }
+    if t.changed().contains(id) { live_changes += 1 }
+  }
+  let n1 = reports.v
+  let x = sc.drawn_now()
+  let waits = t.laid_waits.length()
+  sc.put(0.0)
+  t.frame(300.0,500.0,now=4200.0)
+  t.frame(300.0,500.0,now=4400.0)
+  let revived = row.alive() && t.drawn_one(id).is_some() && kept.length() == 1
+  let final_h = row.placed_window_now().3
+  t.dispose()
+  debug_assert(seen && hidden && revived && final_h == 100.0, "hidden fixture \{seen} \{hidden} \{revived} h=\{final_h}")
+  debug_assert(frames == 0 && drawings == 0 && live_changes == 0 && n1 == n0 && waits == 0 && x == 1250.0, "draw \{frames}, visible \{drawings}, changes \{live_changes}, reports \{n0}->\{n1}, waits \{waits}, x=\{x}")
+}
+
+fn lw_settle_tree_scenario(act : Int, marked : Bool, watch : Bool) -> (Double,Double) {
+  let s = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys : Array[Int] = []
+  let replacement : Array[Int] = []
+  for k in 0..<60 {
+    keys.push(k)
+    if act != 6 || k != 35 { replacement.push(k) }
+  }
+  if act == 7 || act == 4 { replacement.push(60) }
+  let ids = signals::signal(keys)
+  let height = signals::signal(100.0)
+  let marker : Array[View] = []
+  let target : Array[View] = []
+  let seen : Array[String] = []
+  let passes : Array[Int] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(s, fn() { ids.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(r : View) {
+          r.width(280.0).bg(0xCC6633FFL)
+          if marked { r.read_from() }
+          if k == 36 { marker.push(r) }
+          if k == 34 {
+            target.push(r)
+            if watch { r.reacts(fn() { r.laid_size_told() }, fn(_) { () }) }
+          }
+          if k == 35 {
+            r.height(fn() { Some(height.get()) })
+            r.reacts(fn() { r.laid_size_told() }, fn(sz) {
+              if sz is Some((_, h)) {
+                passes.push(r.tree.alone_pass)
+                seen.push("\{h}@\{r.tree.alone_pass}")
+                if seen.length() == 1 {
+                  if act == 1 { height.set(150.0) }
+                  if act == 3 { place.centre(36) }
+                  if act == 4 { ids.set(replacement); place.to_end() }
+                  if act == 5 { place.bring(36,offset=10.0) }
+                  if act == 6 || act == 7 { ids.set(replacement) }
+                  if act == 8 { s.put(3600.0) }
+                } else if seen.length() == 2 && act == 1 { height.set(100.0) }
+              }
+            })
+          } else { r.height(100.0) }
+        })
+      }, est=100.0, at_once=true, place=place, reorders=fn(_) { true })
+    })
+  })
+  let y = fn(a : Array[View]) {
+    let mut v = -9999.0
+    if a.length() > 0 {
+      let id = a[a.length()-1].id()
+      t.each_drawn(fn(c, _, top, _) { if c.id == id { v=top } })
+    }
+    v
+  }
+  t.frame(300.0,500.0,now=0.0)
+  place.bring(36)
+  t.frame(300.0,500.0,now=32.0)
+  t.frame(300.0,500.0,now=80.0)
+  let before = y(marker)
+  let sizes0 = seen.length()
+  t.wheel_at_unlaid(100.0,150.0,0.0,-240.0,0,100.0)
+  t.frame(300.0,500.0,now=100.0)
+  let first = y(marker)
+  let newtop = y(target)
+  let pass1 = t.alone_pass
+  let n = seen.length()
+  if act == 0 { height.set(140.0) }
+  if act == 2 { t.wheel_at_unlaid(100.0,150.0,0.0,70.0,0,116.0) |> ignore }
+  t.frame(300.0,500.0,now=116.0)
+  let next = y(marker)
+  let pass2 = t.alone_pass
+  t.frame(300.0,500.0,now=400.0)
+  t.frame(300.0,500.0,now=900.0)
+  let rest = y(marker)
+  let after34 = y(target)
+  let x = s.drawn_now()
+  let followed = s.follows_now()
+  let count = ids.untracked().length()
+  let fs = t.frame_seq()
+  let notes = seen.join(",")
+  t.dispose()
+  let desc = "y36=\{before},\{first},\{next},\{rest} k34=\{newtop}/\{after34} x=\{x} count=\{count} follow=\{followed} seq=\{fs} passes \{pass1}/\{pass2} [\{notes}]"
+  debug_assert(sizes0 == 0 && before == 0.0 && fs == 0, "setup \{desc}")
+  if act == 0 { debug_assert(first == 240.0 && next == 280.0 && rest == next && pass2 > pass1, "quiet \{desc}") }
+  if act == 1 {
+    debug_assert(n==3 && passes[0]==passes[1] && passes[1]==passes[2], "not same pass \{desc}")
+    debug_assert(first==240.0 && next==240.0 && rest==240.0, "net zero \{desc}")
+  }
+  if act == 2 { debug_assert(first==240.0 && next==170.0 && rest==170.0, "reversal \{desc}") }
+  if act == 3 { debug_assert(rest==200.0, "centre \{desc}") }
+  if act == 4 { debug_assert(x==5600.0 && followed && count==61, "end \{desc}") }
+  if act == 5 { debug_assert(rest== -10.0, "bring \{desc}") }
+  if act == 6 { debug_assert(count==59 && rest==after34+100.0 && newtop==after34, "delete \{desc}") }
+  if act == 7 { debug_assert(count==61 && rest==240.0 && newtop==after34, "append \{desc}") }
+  if act == 8 { debug_assert(x==3600.0 && rest==0.0, "put \{desc}") }
+  (rest,after34)
+}
+
+test "list_window: settle hidden0" { lw_settle_hidden_row(0) }
+
+test "list_window: settle hidden1" { lw_settle_hidden_row(1) }
+
+test "list_window: settle hidden2" { lw_settle_hidden_row(2) }
+
+test "list_window: settle tree quiet markfalse" {
+  let plain = lw_settle_tree_scenario(0,false,false)
+  let watch = lw_settle_tree_scenario(0,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree quiet marktrue" {
+  let plain = lw_settle_tree_scenario(0,true,false)
+  let watch = lw_settle_tree_scenario(0,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree net markfalse" {
+  let plain = lw_settle_tree_scenario(1,false,false)
+  let watch = lw_settle_tree_scenario(1,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree net marktrue" {
+  let plain = lw_settle_tree_scenario(1,true,false)
+  let watch = lw_settle_tree_scenario(1,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree reverse markfalse" {
+  let plain = lw_settle_tree_scenario(2,false,false)
+  let watch = lw_settle_tree_scenario(2,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree reverse marktrue" {
+  let plain = lw_settle_tree_scenario(2,true,false)
+  let watch = lw_settle_tree_scenario(2,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree centre markfalse" {
+  let plain = lw_settle_tree_scenario(3,false,false)
+  let watch = lw_settle_tree_scenario(3,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree centre marktrue" {
+  let plain = lw_settle_tree_scenario(3,true,false)
+  let watch = lw_settle_tree_scenario(3,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree end markfalse" {
+  let plain = lw_settle_tree_scenario(4,false,false)
+  let watch = lw_settle_tree_scenario(4,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree end marktrue" {
+  let plain = lw_settle_tree_scenario(4,true,false)
+  let watch = lw_settle_tree_scenario(4,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree bring markfalse" {
+  let plain = lw_settle_tree_scenario(5,false,false)
+  let watch = lw_settle_tree_scenario(5,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree bring marktrue" {
+  let plain = lw_settle_tree_scenario(5,true,false)
+  let watch = lw_settle_tree_scenario(5,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree delete markfalse" {
+  let plain = lw_settle_tree_scenario(6,false,false)
+  let watch = lw_settle_tree_scenario(6,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree delete marktrue" {
+  let plain = lw_settle_tree_scenario(6,true,false)
+  let watch = lw_settle_tree_scenario(6,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree append markfalse" {
+  let plain = lw_settle_tree_scenario(7,false,false)
+  let watch = lw_settle_tree_scenario(7,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree append marktrue" {
+  let plain = lw_settle_tree_scenario(7,true,false)
+  let watch = lw_settle_tree_scenario(7,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree put markfalse" {
+  let plain = lw_settle_tree_scenario(8,false,false)
+  let watch = lw_settle_tree_scenario(8,false,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+test "list_window: settle tree put marktrue" {
+  let plain = lw_settle_tree_scenario(8,true,false)
+  let watch = lw_settle_tree_scenario(8,true,true)
+  debug_assert(plain == watch, "observation moved rows \{plain.0}/\{plain.1} to \{watch.0}/\{watch.1}")
+}
+
+fn lw_settle_deferred_prefetch(budget : Int, mode : Int, reverse : Bool) -> Unit {
+  let warm = true
+  let wait_frames = 2
+  let wheel_in = false
+  let whole = false
+  let s = Scroll::list()
+  let refresh = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let line : Array[View] = []
+  let extra = signals::signal(0.0)
+  let tm = signals::ref_new(0.0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+        slot.box(fn(row : View) {
+          row.width(280.0)
+          if k == 35 {
+            row.box(fn(a : View) { a.height(fn() { Some(60.0 + extra.get()) }) })
+            row.box(fn(a : View) {
+              a.height(10.0).read_from().bg(0xFF4477FFL)
+              line.push(a)
+            })
+            row.box(fn(a : View) { a.height(fn() { Some(if whole { 30.0 } else { 30.0 - extra.get() }) }) })
+          } else if k == 38 {
+            row.height(fn() { Some(100.0 + extra.get() / 2.0 + refresh.get()) })
+          } else {
+            row.height(100.0)
+          }
+        })
+      }, est=100.0, at_once=true)
+    })
+  })
+  let tick = fn(put : Double) {
+    t.begin_frame_budget(-1.0, fn() { 0.0 })
+    if put >= 0.0 { s.put(put) }
+    t.frame(300.0, 500.0, now=tm.v)
+    t.end_frame_budget()
+    tm.v += 16.0
+    t.list_mount_perf().prefetch_rows
+  }
+  let y = fn() {
+    let mut value = -9999.0
+    if line.length() > 0 {
+      let id = line[line.length() - 1].id()
+      t.each_drawn(fn(c, _, top, _) { if c.id == id { value = top } })
+    }
+    value
+  }
+  tick(-1.0)
+  tick(3690.0)
+  tick(-1.0)
+  let mut pf = 0
+  if warm {
+    for x in [3686.0,3681.0,3676.0,3671.0,3666.0,3661.0,3656.0] { pf += tick(x) }
+  } else { tick(3656.0) }
+  let prior = line.length()
+  let pass0 = t.alone_pass
+  t.begin_frame_budget(if budget == 0 { -1.0 } else { 1.0 }, fn() { 2.0 })
+  if budget == 1 { t.set_frame_defer_hydration(true) }
+  if budget == 2 { t.note_frame_work_done() }
+  if mode == 0 || mode == 1 {
+    s.put(3325.0)
+    t.frame(300.0,500.0,now=tm.v)
+    if mode == 1 {
+      t.end_frame_budget()
+      tm.v += 16.0
+      t.begin_frame_budget(1.0, fn() { 2.0 })
+      if budget == 1 { t.set_frame_defer_hydration(true) } else { t.note_frame_work_done() }
+    }
+  }
+  let owing = t.has_deferred_fills()
+  if wheel_in {
+    t.wheel_at_unlaid(120.0, 170.0, 0.0, -126.0, 0, tm.v) |> ignore
+  } else { s.put(3530.0) }
+  t.frame(300.0, 500.0, now=tm.v)
+  let debt = t.has_deferred_fills()
+  t.end_frame_budget()
+  tm.v += 16.0
+  if mode == 2 { refresh.set(1.0) }
+  for _ in 0..<wait_frames { tick(-1.0) }
+  let start = y()
+  let pass1 = t.alone_pass
+  let old_x = s.drawn_now()
+  let in_use = line.length()
+  t.begin_frame_budget(-1.0, fn() { 0.0 })
+  t.wheel_at_unlaid(120.0, 170.0, 0.0, if reverse { 10.0 } else { -10.0 }, 0, tm.v)
+  extra.set(20.0)
+  t.frame(300.0, 500.0, now=tm.v)
+  t.end_frame_budget()
+  tm.v += 16.0
+  let x = s.drawn_now()
+  let now = y()
+  let pass2 = t.alone_pass
+  tick(-1.0)
+  let after = y()
+  let n = line.length()
+  t.dispose()
+  let goal = if reverse {20.0} else {40.0}
+  let desc = "deferred=\{owing}, pf=\{pf}, made=\{prior}/\{in_use}/\{n}, debt=\{debt}, pass=\{pass0}/\{pass1}/\{pass2}, x=\{old_x}->\{x}, line=\{start}->\{now}->\{after}"
+  debug_assert(prior == (if warm { 1 } else { 0 }) && start == 30.0 && in_use == 1 && n == 1, "precondition \{desc}")
+  debug_assert(mode >= 2 || owing, "no yield \{desc}")
+  debug_assert(now == goal && after == goal, "expected \{goal} \{desc}")
+}
+
+test "list_window: settle debt1 mode0 reversefalse" { lw_settle_deferred_prefetch(1, 0, false) }
+
+test "list_window: settle debt1 mode0 reversetrue" { lw_settle_deferred_prefetch(1, 0, true) }
+
+test "list_window: settle debt1 mode1 reversefalse" { lw_settle_deferred_prefetch(1, 1, false) }
+
+test "list_window: settle debt1 mode1 reversetrue" { lw_settle_deferred_prefetch(1, 1, true) }
+
+test "list_window: settle debt1 mode2 reversefalse" { lw_settle_deferred_prefetch(1, 2, false) }
+
+test "list_window: settle debt1 mode2 reversetrue" { lw_settle_deferred_prefetch(1, 2, true) }
+
+test "list_window: settle debt1 mode3 reversefalse" { lw_settle_deferred_prefetch(1, 3, false) }
+
+test "list_window: settle debt1 mode3 reversetrue" { lw_settle_deferred_prefetch(1, 3, true) }
+
+test "list_window: settle debt2 mode0 reversefalse" { lw_settle_deferred_prefetch(2, 0, false) }
+
+test "list_window: settle debt2 mode0 reversetrue" { lw_settle_deferred_prefetch(2, 0, true) }
+
+test "list_window: settle debt2 mode1 reversefalse" { lw_settle_deferred_prefetch(2, 1, false) }
+
+test "list_window: settle debt2 mode1 reversetrue" { lw_settle_deferred_prefetch(2, 1, true) }
+
+test "list_window: settle debt2 mode2 reversefalse" { lw_settle_deferred_prefetch(2, 2, false) }
+
+test "list_window: settle debt2 mode2 reversetrue" { lw_settle_deferred_prefetch(2, 2, true) }
+
+test "list_window: settle debt2 mode3 reversefalse" { lw_settle_deferred_prefetch(2, 3, false) }
+
+test "list_window: settle debt2 mode3 reversetrue" { lw_settle_deferred_prefetch(2, 3, true) }
+
+// Return from row 4 with a small target offset. On the return only, row 0 takes one or two steps to settle.
+fn lw_settle_top_edge(to : Double, put : Bool, mode : Int, stages : Int) -> Unit {
+  let s = Scroll::list()
+  let p : ListPlace[Int] = ListPlace::new()
+  let keys : Array[Int] = []
+  for k in 0..<40 { keys.push(k) }
+  let made = signals::ref_new(0)
+  let notes : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+      slot.box(fn(r : View) {
+        r.width(280.0).bg(0x334477FFL)
+        if (mode == 1 && k != 0) || mode == 2 { r.read_from() }
+        if k == 0 {
+          made.v += 1
+          let h = signals::signal(100.0)
+          r.height(fn() { Some(h.get()) })
+          let n = signals::ref_new(0)
+          r.reacts(fn() { r.laid_size_told() }, fn(sz) {
+            if sz is Some((_, z)) {
+              notes.push("\{z}@\{r.tree.alone_pass}")
+              n.v += 1
+              if n.v == 1 { h.set(if stages == 1 { 140.0 } else { 120.0 }) }
+              if n.v == 2 && stages == 2 { h.set(140.0) }
+            }
+          })
+        } else { r.height(100.0) }
+      })
+    }, est=100.0, at_once=true, place=p,
+    top_covered=fn() { if mode == 2 { 60.0 } else { 0.0 } },
+    holds=fn(k) { mode != 0 || k != 0 })
+  })
+  t.frame(300.0,500.0,now=0.0)
+  t.frame(300.0,500.0,now=32.0)
+  p.bring(4)
+  t.frame(300.0,500.0,now=48.0)
+  t.frame(300.0,500.0,now=80.0)
+  let x = s.drawn_now()
+  if put { s.put(to) } else { t.wheel_at_unlaid(100.0,180.0,0.0,to-x,0,100.0) |> ignore }
+  t.frame(300.0,500.0,now=100.0)
+  let first = s.drawn_now()
+  t.frame(300.0,500.0,now=116.0)
+  t.frame(300.0,500.0,now=1500.0)
+  let final = s.drawn_now()
+  t.dispose()
+  let trace = "x=\{x}->\{first}->\{final}, made=\{made.v}, heights=\{notes.join(",")}, goal=\{to}"
+  debug_assert(made.v == 2 && x >= 370.0, "setup \{trace}")
+  debug_assert((first-to).abs()<0.01 && (final-to).abs()<0.01, "return \{trace}")
+}
+
+fn lw_settle_footer_pin(wheel : Double, covered : Double, footer : Bool, mark : Bool, kfirst : Int) -> (Double,Double) {
+  let s = Scroll::list()
+  let p : ListPlace[Int] = ListPlace::new()
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let m : Array[View] = []
+  let size = if footer { 500.0 } else { 500.0-covered }
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.width(300.0).height(size)
+      v.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+        slot.box(fn(r : View) {
+          r.width(280.0)
+          if k == kfirst {
+            r.box(fn(l : View) { l.height(65.0) })
+            r.box(fn(l : View) {
+              l.height(10.0).bg(0x112233FFL)
+              if mark { l.read_from() }
+              m.push(l)
+            })
+            r.box(fn(l : View) { l.height(fn() { Some(if l.laid_size_told() is Some(_) { 55.0 } else { 25.0 }) }) })
+          } else {
+            r.height(100.0)
+            if mark { r.read_from() }
+          }
+        })
+      }, est=100.0, at_once=true, place=p, foot?=if footer { Some(fn(r : View) { r.height(covered); () }) } else { None })
+    })
+  })
+  let y = fn() {
+    let mut value = -9999.0
+    if m.length() > 0 {
+      let id = m[m.length() - 1].id()
+      t.each_drawn(fn(c, _, top, _) { if c.id == id { value=top } })
+    }
+    value
+  }
+  t.frame(300.0,size,now=0.0)
+  p.bring(36)
+  t.frame(300.0,size,now=48.0)
+  t.frame(300.0,size,now=80.0)
+  let visible = size - s.foot_covered_now()
+  let x0 = s.drawn_now()
+  t.wheel_at_unlaid(100.0,100.0,0.0,0.0-wheel,0,100.0)
+  t.frame(300.0,size,now=100.0)
+  let first = y()
+  let x1 = s.drawn_now()
+  t.frame(300.0,size,now=800.0)
+  let rest = y()
+  t.dispose()
+  debug_assert(x0 == 3600.0 && visible == 500.0-covered && first > -9999.0 && first == rest, "x=\{x0}, visible=\{visible}, line \{first}/\{rest}")
+  (first,x1)
+}
+
+test "list_window: settle edge 0.0 puttrue mode0 n1" { lw_settle_top_edge(0.0,true,0,1) }
+
+test "list_window: settle edge 0.0 puttrue mode0 n2" { lw_settle_top_edge(0.0,true,0,2) }
+
+test "list_window: settle edge 0.0 puttrue mode1 n1" { lw_settle_top_edge(0.0,true,1,1) }
+
+test "list_window: settle edge 0.0 puttrue mode1 n2" { lw_settle_top_edge(0.0,true,1,2) }
+
+test "list_window: settle edge 0.0 puttrue mode2 n1" { lw_settle_top_edge(0.0,true,2,1) }
+
+test "list_window: settle edge 0.0 puttrue mode2 n2" { lw_settle_top_edge(0.0,true,2,2) }
+
+test "list_window: settle edge 0.0 putfalse mode0 n1" { lw_settle_top_edge(0.0,false,0,1) }
+
+test "list_window: settle edge 0.0 putfalse mode0 n2" { lw_settle_top_edge(0.0,false,0,2) }
+
+test "list_window: settle edge 0.0 putfalse mode1 n1" { lw_settle_top_edge(0.0,false,1,1) }
+
+test "list_window: settle edge 0.0 putfalse mode1 n2" { lw_settle_top_edge(0.0,false,1,2) }
+
+test "list_window: settle edge 0.0 putfalse mode2 n1" { lw_settle_top_edge(0.0,false,2,1) }
+
+test "list_window: settle edge 0.0 putfalse mode2 n2" { lw_settle_top_edge(0.0,false,2,2) }
+
+test "list_window: settle edge 0.0000009 puttrue mode0 n1" { lw_settle_top_edge(0.0000009,true,0,1) }
+
+test "list_window: settle edge 0.0000009 puttrue mode0 n2" { lw_settle_top_edge(0.0000009,true,0,2) }
+
+test "list_window: settle edge 0.0000009 puttrue mode1 n1" { lw_settle_top_edge(0.0000009,true,1,1) }
+
+test "list_window: settle edge 0.0000009 puttrue mode1 n2" { lw_settle_top_edge(0.0000009,true,1,2) }
+
+test "list_window: settle edge 0.0000009 puttrue mode2 n1" { lw_settle_top_edge(0.0000009,true,2,1) }
+
+test "list_window: settle edge 0.0000009 puttrue mode2 n2" { lw_settle_top_edge(0.0000009,true,2,2) }
+
+test "list_window: settle edge 0.0000009 putfalse mode0 n1" { lw_settle_top_edge(0.0000009,false,0,1) }
+
+test "list_window: settle edge 0.0000009 putfalse mode0 n2" { lw_settle_top_edge(0.0000009,false,0,2) }
+
+test "list_window: settle edge 0.0000009 putfalse mode1 n1" { lw_settle_top_edge(0.0000009,false,1,1) }
+
+test "list_window: settle edge 0.0000009 putfalse mode1 n2" { lw_settle_top_edge(0.0000009,false,1,2) }
+
+test "list_window: settle edge 0.0000009 putfalse mode2 n1" { lw_settle_top_edge(0.0000009,false,2,1) }
+
+test "list_window: settle edge 0.0000009 putfalse mode2 n2" { lw_settle_top_edge(0.0000009,false,2,2) }
+
+test "list_window: settle edge 0.000001 puttrue mode0 n1" { lw_settle_top_edge(0.000001,true,0,1) }
+
+test "list_window: settle edge 0.000001 puttrue mode0 n2" { lw_settle_top_edge(0.000001,true,0,2) }
+
+test "list_window: settle edge 0.000001 puttrue mode1 n1" { lw_settle_top_edge(0.000001,true,1,1) }
+
+test "list_window: settle edge 0.000001 puttrue mode1 n2" { lw_settle_top_edge(0.000001,true,1,2) }
+
+test "list_window: settle edge 0.000001 puttrue mode2 n1" { lw_settle_top_edge(0.000001,true,2,1) }
+
+test "list_window: settle edge 0.000001 puttrue mode2 n2" { lw_settle_top_edge(0.000001,true,2,2) }
+
+test "list_window: settle edge 0.000001 putfalse mode0 n1" { lw_settle_top_edge(0.000001,false,0,1) }
+
+test "list_window: settle edge 0.000001 putfalse mode0 n2" { lw_settle_top_edge(0.000001,false,0,2) }
+
+test "list_window: settle edge 0.000001 putfalse mode1 n1" { lw_settle_top_edge(0.000001,false,1,1) }
+
+test "list_window: settle edge 0.000001 putfalse mode1 n2" { lw_settle_top_edge(0.000001,false,1,2) }
+
+test "list_window: settle edge 0.000001 putfalse mode2 n1" { lw_settle_top_edge(0.000001,false,2,1) }
+
+test "list_window: settle edge 0.000001 putfalse mode2 n2" { lw_settle_top_edge(0.000001,false,2,2) }
+
+test "list_window: settle pin 380 diff-1 marktrue" {
+  let a = lw_settle_footer_pin(380.0,119.0,false,true,32)
+  let b = lw_settle_footer_pin(380.0,119.0,true,true,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff-1 markfalse" {
+  let a = lw_settle_footer_pin(380.0,119.0,false,false,32)
+  let b = lw_settle_footer_pin(380.0,119.0,true,false,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff0 marktrue" {
+  let a = lw_settle_footer_pin(380.0,120.0,false,true,32)
+  let b = lw_settle_footer_pin(380.0,120.0,true,true,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff0 markfalse" {
+  let a = lw_settle_footer_pin(380.0,120.0,false,false,32)
+  let b = lw_settle_footer_pin(380.0,120.0,true,false,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff1 marktrue" {
+  let a = lw_settle_footer_pin(380.0,121.0,false,true,32)
+  let b = lw_settle_footer_pin(380.0,121.0,true,true,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff1 markfalse" {
+  let a = lw_settle_footer_pin(380.0,121.0,false,false,32)
+  let b = lw_settle_footer_pin(380.0,121.0,true,false,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff18 marktrue" {
+  let a = lw_settle_footer_pin(380.0,138.0,false,true,32)
+  let b = lw_settle_footer_pin(380.0,138.0,true,true,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 380 diff18 markfalse" {
+  let a = lw_settle_footer_pin(380.0,138.0,false,false,32)
+  let b = lw_settle_footer_pin(380.0,138.0,true,false,32)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff-1 marktrue" {
+  let a = lw_settle_footer_pin(175.0,324.0,false,true,34)
+  let b = lw_settle_footer_pin(175.0,324.0,true,true,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff-1 markfalse" {
+  let a = lw_settle_footer_pin(175.0,324.0,false,false,34)
+  let b = lw_settle_footer_pin(175.0,324.0,true,false,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff0 marktrue" {
+  let a = lw_settle_footer_pin(175.0,325.0,false,true,34)
+  let b = lw_settle_footer_pin(175.0,325.0,true,true,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff0 markfalse" {
+  let a = lw_settle_footer_pin(175.0,325.0,false,false,34)
+  let b = lw_settle_footer_pin(175.0,325.0,true,false,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff1 marktrue" {
+  let a = lw_settle_footer_pin(175.0,326.0,false,true,34)
+  let b = lw_settle_footer_pin(175.0,326.0,true,true,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff1 markfalse" {
+  let a = lw_settle_footer_pin(175.0,326.0,false,false,34)
+  let b = lw_settle_footer_pin(175.0,326.0,true,false,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff18 marktrue" {
+  let a = lw_settle_footer_pin(175.0,343.0,false,true,34)
+  let b = lw_settle_footer_pin(175.0,343.0,true,true,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}
+
+test "list_window: settle pin 175 diff18 markfalse" {
+  let a = lw_settle_footer_pin(175.0,343.0,false,false,34)
+  let b = lw_settle_footer_pin(175.0,343.0,true,false,34)
+  debug_assert(a == b, "pinned \{b.0}/\{b.1}, equivalent height \{a.0}/\{a.1}")
+}

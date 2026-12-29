@@ -1,0 +1,60 @@
+import "signals"
+import "view"
+
+fn row_above_edit(round : Bool, marked : Bool) -> Double {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  let next : Array[Int] = []
+  for k in 0..<60 {
+    keys.push(k)
+    if k != 35 { next.push(k) }
+  }
+  let rows = signals::signal(keys)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { rows.get() }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.width(280.0).height(100.0).says(view::said(view::Role::Button, label="k\{k}"))
+          if marked { b.read_from() }
+          if k == 34 && round { b.capsule(true) }
+          if k == 35 {
+            b.reacts(fn() { b.laid_size_told() is Some(_) }, fn(ready) {
+              if ready { rows.set(next) }
+            })
+          }
+        })
+      }, est=100.0, place=place, reorders=fn(_) { true }, at_once=true)
+    })
+  }, w=300.0, h=500.0, platform=0)
+  let y = fn(k : Int) {
+    match t.query(view::Role::Button, label="k\{k}") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  debug_assert(y(36) == 0.0 && rows.untracked().length() == 60, "invalid start")
+  t.wheel_with(110.0, 180.0, 0.0, if marked { -240.0 } else { -180.0 }, 0)
+  t.run_for(16.0)
+  let top = y(34)
+  t.run_for(900.0)
+  debug_assert(rows.untracked().length() == 59 && y(34) == top && y(36) == top + 100.0, "edit not settled")
+  t.dispose()
+  top
+}
+
+test "unmarked row still holds when its neighbor disappears" {
+  let plain = row_above_edit(false, false)
+  let round = row_above_edit(true, false)
+  debug_assert(plain == -20.0 && round == plain, "plain \{plain}, round \{round}")
+}
+
+test "marked row still holds when its neighbor disappears" {
+  let plain = row_above_edit(false, true)
+  let round = row_above_edit(true, true)
+  debug_assert(plain == 40.0 && round == plain, "plain \{plain}, round \{round}")
+}

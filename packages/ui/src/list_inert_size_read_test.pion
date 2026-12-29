@@ -1,0 +1,72 @@
+import "signals"
+import "view"
+
+fn aw_above_edit(mode : Int, marked : Bool) -> Double {
+  let observed = signals::ref_new(false)
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  let next : Array[Int] = []
+  for k in 0..<60 {
+    keys.push(k)
+    if k != 35 { next.push(k) }
+  }
+  let rows = signals::signal(keys)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { rows.get() }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.width(280.0).height(100.0).says(view::said(view::Role::Button, label="k\{k}"))
+          if marked { b.read_from() }
+          if k == 34 {
+            if mode == 1 { b.reacts(fn() { b.laid_size_told() }, fn(_) { () }) }
+            if mode == 2 { b.ground(fn() { if b.laid_size_told() is Some(_) { 0x226622FFL } else { 0x336633FFL } }) }
+            if mode == 3 { b.capsule(true) }
+            if mode == 4 { b.box(fn(c : view::View) { c.height(30.0).width(60.0); c.reacts(fn() { c.laid_size_told() }, fn(_) { () }) }) }
+            if mode == 5 { b.reacts(fn() { b.laid_size_told() is Some(_) }, fn(ready) { observed.v=ready }) }
+          }
+          if k == 35 {
+            b.reacts(fn() { b.laid_size_told() is Some(_) }, fn(ready) {
+              if ready { rows.set(next) }
+            })
+          }
+        })
+      }, est=100.0, place=place, reorders=fn(_) { true }, at_once=true)
+    })
+  }, w=300.0, h=500.0, platform=0)
+  let y = fn(k : Int) {
+    match t.query(view::Role::Button, label="k\{k}") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  debug_assert(y(36) == 0.0 && rows.untracked().length() == 60, "invalid start")
+  t.wheel_with(110.0, 180.0, 0.0, if marked { -240.0 } else { -180.0 }, 0)
+  t.run_for(16.0)
+  let top = y(34)
+  t.run_for(900.0)
+  debug_assert(rows.untracked().length() == 59 && y(34) == top && y(36) == top + 100.0, "incomplete edit: top=\{top}, y34=\{y(34)}, y36=\{y(36)}")
+  if mode==5 {debug_assert(observed.v,"ready flag not seen")}
+  t.dispose()
+  top
+}
+
+fn aw_independent(mode : Int, marked : Bool) -> Unit {
+  let plain=aw_above_edit(0,marked)
+  let read=aw_above_edit(mode,marked)
+  debug_assert(plain == (if marked {40.0} else {-20.0}) && plain==read, "plain=\{plain}, identical size + reader=\{read}")
+}
+test "list_window: inert size read 1 marked=true" {aw_independent(1,true)}
+test "list_window: inert size read 2 marked=true" {aw_independent(2,true)}
+test "list_window: inert size read 3 marked=true" {aw_independent(3,true)}
+test "list_window: inert size read 4 marked=true" {aw_independent(4,true)}
+test "list_window: inert size read 5 marked=true" {aw_independent(5,true)}
+test "list_window: inert size read 1 marked=false" {aw_independent(1,false)}
+test "list_window: inert size read 2 marked=false" {aw_independent(2,false)}
+test "list_window: inert size read 3 marked=false" {aw_independent(3,false)}
+test "list_window: inert size read 4 marked=false" {aw_independent(4,false)}
+test "list_window: inert size read 5 marked=false" {aw_independent(5,false)}

@@ -1,0 +1,223 @@
+import "signals"
+import "view"
+
+// The only read mark is already visible. Both rows relayout on the same size report.
+test "list_window: settle reading line survives a newly visible row settling" {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let extra = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+        slot.box(fn(row : view::View) {
+          row.width(280.0)
+          if k == 36 {
+            row.box(fn(v : view::View) { v.height(fn() { Some(20.0 + extra.get()) }) })
+            row.box(fn(v : view::View) { v.height(20.0).read_from().says(view::said(view::Role::Button, label="read")) })
+            row.box(fn(v : view::View) { v.height(60.0) })
+          } else if k == 35 {
+            row.height(fn() { if row.laid_size_told() is Some(_) { Some(120.0) } else { Some(100.0) } })
+            row.reacts(fn() { row.laid_size_told() }, fn(sz) {
+              if sz is Some(_) { extra.set(30.0) }
+            })
+          } else { row.height(100.0) }
+        })
+      }, place=place, est=100.0, at_once=true)
+    })
+  }, w=300.0, h=500.0, platform=0)
+  let y = fn() { match t.query(view::Role::Button, label="read") { Some(n) => n.rect.1 None => -9999.0 } }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  let before = y()
+  let extra0 = extra.untracked()
+  t.wheel_with(100.0, 150.0, 0.0, -240.0, 0)
+  t.run_for(16.0)
+  let first = y()
+  let x = sc.drawn_now()
+  t.run_for(900.0)
+  let rest = y()
+  let extra1 = extra.untracked()
+  t.dispose()
+  debug_assert(before == 20.0 && extra0 == 0.0 && extra1 == 30.0, "invalid setup")
+  debug_assert(first == 260.0 && rest == 260.0, "read \{before} -> \{first} -> \{rest}, scroll \{x}, expected 260")
+}
+
+// kind 0 is inert. 1 grows and returns to its starting height. 2 settles shorter in two steps.
+// kind 3 grows in two steps. 4 and 5 settle just once, to the intermediate size.
+fn lw_settle_stages(kind : Int, mark : Bool) -> Unit {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let h0 = if kind == 2 || kind == 5 { 200.0 } else { 100.0 }
+  let current = signals::signal(h0)
+  let sizes : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+        slot.box(fn(row : view::View) {
+          row.width(280.0)
+          if mark { row.read_from() }
+          if k == 36 { row.says(view::said(view::Role::Button, label="read")) }
+          if k == 35 {
+            row.height(fn() { Some(current.get()) })
+            row.reacts(fn() { row.laid_size_told() }, fn(sz) {
+              if sz is Some((_, h)) {
+                sizes.push("\{h}")
+                if sizes.length() == 1 && kind > 0 {
+                  current.set(150.0)
+                } else if sizes.length() == 2 && kind > 0 && kind < 4 {
+                  current.set(if kind == 3 { 200.0 } else { 100.0 })
+                }
+              }
+            })
+          } else { row.height(100.0) }
+        })
+      }, place=place, est=100.0, at_once=true)
+    })
+  }, w=300.0, h=500.0, platform=0)
+  let y = fn() { match t.query(view::Role::Button, label="read") { Some(n) => n.rect.1 None => -9999.0 } }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  let before = y()
+  let n0 = sizes.length()
+  t.wheel_with(100.0, 150.0, 0.0, -240.0, 0)
+  t.run_for(16.0)
+  let n1 = sizes.length()
+  let first = y()
+  let pos = sc.drawn_now()
+  t.run_for(900.0)
+  let rest = y()
+  t.dispose()
+  let notes = sizes.join(",")
+  debug_assert(before == 0.0 && n0 == 0 && n1 == (if kind == 0 { 1 } else if kind >= 4 { 2 } else { 3 }), "bad setup y=\{before} n=\{n0},\{n1} [\{notes}]")
+  debug_assert(first == 240.0 && rest == 240.0, "k36 \{before} -> \{first} -> \{rest}, expected 240, scroll \{pos}, k35 [\{notes}]")
+}
+
+test "list_window: settle stage0 mark false" { lw_settle_stages(0, false) }
+
+test "list_window: settle stage0 mark true" { lw_settle_stages(0, true) }
+
+test "list_window: settle stage1 mark false" { lw_settle_stages(1, false) }
+
+test "list_window: settle stage1 mark true" { lw_settle_stages(1, true) }
+
+test "list_window: settle stage2 mark false" { lw_settle_stages(2, false) }
+
+test "list_window: settle stage2 mark true" { lw_settle_stages(2, true) }
+
+test "list_window: settle stage3 mark false" { lw_settle_stages(3, false) }
+
+test "list_window: settle stage3 mark true" { lw_settle_stages(3, true) }
+
+test "list_window: settle stage4 mark false" { lw_settle_stages(4, false) }
+
+test "list_window: settle stage4 mark true" { lw_settle_stages(4, true) }
+
+test "list_window: settle stage5 mark false" { lw_settle_stages(5, false) }
+
+test "list_window: settle stage5 mark true" { lw_settle_stages(5, true) }
+
+fn lw_two_pass_settle(kind : Int, moved_line : Bool, marked : Bool, step : Double, trigger : Bool) -> Unit {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for k in 0..<60 { keys.push(k) }
+  let line_extra = signals::signal(0.0)
+  let sizes : Array[Double] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(slot : view::View,k : Int) {
+        slot.box(fn(row : view::View) {
+          row.width(280.0).says(view::said(view::Role::Button,label="k\{k}"))
+          if k == 36 && moved_line {
+            row.box(fn(b : view::View) { b.height(fn() { Some(20.0 + line_extra.get()) }) })
+            row.box(fn(b : view::View) { b.height(20.0).read_from().says(view::said(view::Role::Button,label="ink")) })
+            row.box(fn(b : view::View) { b.height(60.0) })
+          } else if k == 35 {
+            if marked { row.read_from() }
+            row.height(fn() {
+              let stamp = row.laid_size_told()
+              if kind == 0 {
+                Some(100.0)
+              } else if kind == 1 {
+                Some(if stamp is Some(_) { 120.0 } else { 100.0 })
+              } else if kind == 2 {
+                Some(match stamp { None => 200.0 Some((_,h)) => if h == 200.0 { 150.0 } else { 100.0 } })
+              } else {
+                Some(match stamp { None => 100.0 Some((_,h)) => if h == 100.0 { 150.0 } else { 200.0 } })
+              }
+            })
+            row.reacts(fn() { row.laid_size_told() }, fn(sz) {
+              if sz is Some((_,h)) {
+                sizes.push(h)
+                if trigger { line_extra.set(30.0) }
+              }
+            })
+          } else {
+            row.height(100.0)
+            if marked { row.read_from() }
+          }
+        })
+      }, place=place, est=100.0, at_once=true)
+    })
+  }, w=300.0,h=500.0,platform=0,fanout_limit=100000)
+  let y = fn(label : String) { match t.query(view::Role::Button, label=label) { Some(n) => n.rect.1 None => -9999.0 } }
+  let target = if moved_line { "ink" } else { "k36" }
+  t.run_for(160.0)
+  place.bring(36)
+  t.run_for(300.0)
+  let y0 = y(target)
+  let n0 = sizes.length()
+  let x0 = sc.drawn_now()
+  t.wheel_with(100.0,150.0,0.0,0.0-step,0)
+  t.run_for(16.0)
+  let y1 = y(target)
+  let r1 = y("k36")
+  let x1 = sc.drawn_now()
+  let n1 = sizes.length()
+  t.run_for(300.0)
+  let y2 = y(target)
+  let x2 = sc.drawn_now()
+  let trace : Array[String] = []
+  for h in sizes { trace.push("\{h}") }
+  t.dispose()
+  debug_assert(n0==0 && y0==(if moved_line {20.0} else {0.0}) && n1>0, "bad setup y0=\{y0} told=\{n0},\{n1}")
+  debug_assert(y1==y0+step && y2==y0+step, "anchor \{y0}->\{y1}->\{y2}, wheel=\{step}, row36=\{r1}, x=\{x0}->\{x1}->\{x2}, 35 sizes before=\{n0} now=\{n1} all=[\{trace.join(",")}]")
+}
+test "list_window: settle measured_0_ink_false_marks_false_step_60" { lw_two_pass_settle(0,false,false,60.0,false) }
+test "list_window: settle measured_1_ink_false_marks_false_step_60" { lw_two_pass_settle(1,false,false,60.0,false) }
+test "list_window: settle measured_2_ink_false_marks_false_step_60" { lw_two_pass_settle(2,false,false,60.0,false) }
+test "list_window: settle measured_3_ink_false_marks_false_step_60" { lw_two_pass_settle(3,false,false,60.0,false) }
+test "list_window: settle measured_0_ink_false_marks_false_step_240" { lw_two_pass_settle(0,false,false,240.0,false) }
+test "list_window: settle measured_1_ink_false_marks_false_step_240" { lw_two_pass_settle(1,false,false,240.0,false) }
+test "list_window: settle measured_2_ink_false_marks_false_step_240" { lw_two_pass_settle(2,false,false,240.0,false) }
+test "list_window: settle measured_3_ink_false_marks_false_step_240" { lw_two_pass_settle(3,false,false,240.0,false) }
+test "list_window: settle measured_0_ink_false_marks_true_step_60" { lw_two_pass_settle(0,false,true,60.0,false) }
+test "list_window: settle measured_1_ink_false_marks_true_step_60" { lw_two_pass_settle(1,false,true,60.0,false) }
+test "list_window: settle measured_2_ink_false_marks_true_step_60" { lw_two_pass_settle(2,false,true,60.0,false) }
+test "list_window: settle measured_3_ink_false_marks_true_step_60" { lw_two_pass_settle(3,false,true,60.0,false) }
+test "list_window: settle measured_0_ink_false_marks_true_step_240" { lw_two_pass_settle(0,false,true,240.0,false) }
+test "list_window: settle measured_1_ink_false_marks_true_step_240" { lw_two_pass_settle(1,false,true,240.0,false) }
+test "list_window: settle measured_2_ink_false_marks_true_step_240" { lw_two_pass_settle(2,false,true,240.0,false) }
+test "list_window: settle measured_3_ink_false_marks_true_step_240" { lw_two_pass_settle(3,false,true,240.0,false) }
+test "list_window: settle measured_1_ink_true_marks_false_step_60" { lw_two_pass_settle(1,true,false,60.0,true) }
+test "list_window: settle measured_2_ink_true_marks_false_step_60" { lw_two_pass_settle(2,true,false,60.0,true) }
+test "list_window: settle measured_3_ink_true_marks_false_step_60" { lw_two_pass_settle(3,true,false,60.0,true) }
+test "list_window: settle measured_0_ink_true_marks_false_step_240" { lw_two_pass_settle(0,true,false,240.0,true) }
+test "list_window: settle measured_1_ink_true_marks_false_step_240" { lw_two_pass_settle(1,true,false,240.0,true) }
+test "list_window: settle measured_2_ink_true_marks_false_step_240" { lw_two_pass_settle(2,true,false,240.0,true) }
+test "list_window: settle measured_3_ink_true_marks_false_step_240" { lw_two_pass_settle(3,true,false,240.0,true) }
+test "list_window: settle measured_1_ink_true_marks_true_step_60" { lw_two_pass_settle(1,true,true,60.0,true) }
+test "list_window: settle measured_2_ink_true_marks_true_step_60" { lw_two_pass_settle(2,true,true,60.0,true) }
+test "list_window: settle measured_3_ink_true_marks_true_step_60" { lw_two_pass_settle(3,true,true,60.0,true) }
+test "list_window: settle measured_1_ink_true_marks_true_step_240" { lw_two_pass_settle(1,true,true,240.0,true) }
+test "list_window: settle measured_2_ink_true_marks_true_step_240" { lw_two_pass_settle(2,true,true,240.0,true) }
+test "list_window: settle measured_3_ink_true_marks_true_step_240" { lw_two_pass_settle(3,true,true,240.0,true) }

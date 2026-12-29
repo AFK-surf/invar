@@ -1,0 +1,69 @@
+import "view"
+import "signals"
+
+fn two_step_back(mark : Int, action : Int) -> Unit {
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  let made = signals::ref_new(0)
+  for k in 0..<60 { keys.push(k) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(300.0).height(500.0)
+      p.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.width(280.0).says(view::said(view::Role::Button, label="k\{k}"))
+          if k == 0 { made.v += 1 }
+          b.height(fn() { if b.laid_size_told() is Some(_) { Some(140.0) } else { Some(100.0) } })
+          if mark == 3 || (mark == 2 && k != 0) { b.read_from() }
+        })
+      }, est=100.0, place=place, top_covered=fn() { if mark == 3 { 60.0 } else { 0.0 } }, holds=fn(k) { mark != 1 || k != 0 })
+    })
+  }, w=300.0, h=500.0, platform=0, fanout_limit=100000)
+  let y = fn(k : Int) {
+    match t.query(view::Role::Button, label="k\{k}") {
+      Some(n) => n.rect.1
+      None => -9999.0
+    }
+  }
+  t.run_for(160.0)
+  place.bring(4)
+  t.run_for(300.0)
+  t.move_to(100.0, 250.0)
+  t.run_for(32.0)
+  let start = sc.drawn_now()
+  debug_assert((mark == 3 && start == 500.0 && y(4) == 60.0) || (mark != 3 && start == 560.0 && y(4) == 0.0), "invalid start")
+  t.wheel_with(100.0, 150.0, 0.0, -350.0, 0)
+  t.run_for(16.0)
+  let mid = sc.drawn_now()
+  let y0 = y(0)
+  let y4 = y(4)
+  match action {
+    0 => t.key(8)
+    1 => t.key(15)
+    3 => sc.put(0.0)
+    _ => t.wheel_with(100.0, 150.0, 0.0, -310.0, 0)
+  }
+  t.run_for(16.0)
+  let first = sc.drawn_now()
+  t.run_for(1800.0)
+  let rest = sc.drawn_now()
+  let top = y(0)
+  t.dispose()
+  debug_assert(rest == 0.0 && top == 0.0, "start \{start}, after 350 \{mid} y0 \{y0} y4 \{y4}, after return \{first} then \{rest} y0 \{top}, made \{made.v}")
+}
+
+test "back by wheel after one notch, first row excluded" { two_step_back(1, 2) }
+test "Home after one notch, first row excluded" { two_step_back(1, 0) }
+test "Page Up after one notch, first row excluded" { two_step_back(1, 1) }
+test "back by wheel after one notch, first row unmarked" { two_step_back(2, 2) }
+test "Home after one notch, first row unmarked" { two_step_back(2, 0) }
+test "Page Up after one notch, first row unmarked" { two_step_back(2, 1) }
+test "Home after one notch, first row can hold" { two_step_back(0, 0) }
+
+test "put at zero after one notch, first row excluded" { two_step_back(1, 3) }
+test "put at zero after one notch, first row unmarked" { two_step_back(2, 3) }
+test "put at zero after one notch, all rows marked under a bar" { two_step_back(3, 3) }
+test "back by wheel after one notch, all rows marked under a bar" { two_step_back(3, 2) }
+test "Home after one notch, all rows marked under a bar" { two_step_back(3, 0) }
+test "Page Up after one notch, all rows marked under a bar" { two_step_back(3, 1) }
