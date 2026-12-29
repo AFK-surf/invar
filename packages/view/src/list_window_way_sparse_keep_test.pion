@@ -1,0 +1,375 @@
+import "collections"
+import "signals"
+
+struct WskStats {
+  slots_total : Int
+  slots_oob : Int
+  spare_hidden : Int
+  dup_active_keys : Int
+  oob_leaving : Int
+}
+
+fn wsk_stats(tree : Tree) -> WskStats {
+  let mut spare_hidden = 0
+  let mut slots_total = 0
+  let mut slots_oob = 0
+  let mut dup_active_keys = 0
+  let mut oob_leaving = 0
+  let mut held_at = -1
+  let mut best_cnt = 0
+  let pcounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for i in 0..<tree.nodes.length() {
+    let n = tree.nodes[i]
+    if n.is_live() {
+      if n.draw_flag(node_spare_hidden) {
+        spare_hidden = spare_hidden + 1
+      }
+      if n.draw_flag(node_each_row) && !n.draw_flag(node_no_box) && collections::ordered_map_contains_mapkey(tree.rows_named, i) {
+        let p = n.parent()
+        if p >= 0 {
+          let c = collections::ordered_map_get_mapkey(pcounts, p).unwrap_or(0) + 1
+          pcounts.set(p, c)
+          if c > best_cnt {
+            best_cnt = c
+            held_at = p
+          }
+        }
+      }
+    }
+  }
+  let seen_idx : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  if held_at >= 0 {
+    for i in tree.kids_of(held_at) {
+      let n = tree.nodes[i]
+      if n.is_live() && n.draw_flag(node_each_row) && !n.draw_flag(node_no_box) {
+        slots_total = slots_total + 1
+        let is_oob = n.flex.style.position() == .Absolute
+        let is_leaving = n.left_at() >= 0.0
+        if is_oob {
+          slots_oob = slots_oob + 1
+          if is_leaving {
+            oob_leaving = oob_leaving + 1
+          }
+        }
+        if is_leaving {
+          ()
+        } else if collections::ordered_map_get_mapkey(tree.rows_named, i) is Some(r) {
+          let idx = (r.2)()
+          if idx >= 0 {
+            if seen_idx.contains(idx) {
+              dup_active_keys = dup_active_keys + 1
+            } else {
+              seen_idx.insert(idx)
+            }
+          }
+        }
+      }
+    }
+  }
+  WskStats::{ slots_total, slots_oob, spare_hidden, dup_active_keys, oob_leaving }
+}
+
+fn wsk_parse_row(words : String) -> Int {
+  if words.length() <= 4 || words.slice(0, 4) != "row " {
+    return -1
+  }
+  let mut v = 0
+  let mut i = 4
+  while i < words.length() {
+    let c = words[i].to_int()
+    if c >= 48 && c <= 57 {
+      v = v * 10 + (c - 48)
+    } else {
+      return -1
+    }
+    i = i + 1
+  }
+  v
+}
+
+struct WskRow {
+  key : Int
+  y : Double
+  h : Double
+}
+
+fn wsk_drawn_rows(tree : Tree, vh : Double) -> Array[WskRow] {
+  let out : Array[WskRow] = []
+  for d in tree.drawn() {
+    if d.h > 0.001 && d.y + d.h > 0.001 && d.y < vh - 0.001 {
+      let k = wsk_parse_row(d.words)
+      if k >= 0 {
+        out.push(WskRow::{ key: k, y: d.y, h: d.h })
+      }
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) {
+    if a.y < b.y { -1 } else if a.y > b.y { 1 } else if a.key < b.key { -1 } else if a.key > b.key { 1 } else { 0 }
+  })
+  out
+}
+
+fn wsk_max_gap(rows : Array[WskRow], vh : Double, expected_h : Double) -> Double {
+  let target = dmin(vh, expected_h)
+  if target <= 0.5 {
+    return 0.0
+  }
+  if rows.is_empty() {
+    return target
+  }
+  let mut cov = 0.0
+  let mut max_gap = 0.0
+  for r in rows {
+    let top = dmax(0.0, r.y)
+    let bot = dmin(target, r.y + r.h)
+    if top > cov + 0.5 {
+      max_gap = dmax(max_gap, top - cov)
+    }
+    if bot > cov {
+      cov = bot
+    }
+  }
+  if target > cov + 0.5 {
+    max_gap = dmax(max_gap, target - cov)
+  }
+  max_gap
+}
+
+fn wsk_range(a : Int, b : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = a
+  while i < b {
+    out.push(i)
+    i = i + 1
+  }
+  out
+}
+
+fn wsk_move_key(ks : Array[Int], k : Int, to_idx : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in ks {
+    if x != k {
+      out.push(x)
+    }
+  }
+  let dst = collections::int_max(0, collections::int_min(to_idx, out.length()))
+  collections::arr_insert(out, dst, k)
+  out
+}
+
+fn wsk_make_tree(
+  keys : signals::Signal[Array[Int]],
+  s : Scroll,
+  w : Double,
+  vh : Double,
+  follows_top : Bool,
+  kept_opt : Option[() -> Array[Int]],
+) -> Tree {
+  Tree::new(fn(root : View) {
+    root.width(w).height(vh)
+    root.scrolls_window(
+      s,
+      fn() { keys.get() },
+      fn(row : View, k : Int) { row.height(40.0).words("row \{k}") |> ignore },
+      est=40.0,
+      follows_top=fn() { follows_top },
+      comes=fn(_k) { true },
+      goes=fn(_k) { true },
+      reorders=fn(_k) { true },
+      keep_alive?=kept_opt,
+    )
+    |> ignore
+  })
+}
+
+fn wsk_assert_reorder(keep_alive_on : Bool) -> Unit {
+  let w = 320.0
+  let vh = 400.0
+  let k500 = wsk_range(0, 500)
+  let k_moved = wsk_move_key(k500, 5, 450)
+  let keys = signals::signal(k500)
+  let s = Scroll::list()
+  let kept_opt : Option[() -> Array[Int]] = if keep_alive_on { Some(fn() { [0] }) } else { Option::None }
+  let tree = wsk_make_tree(keys, s, w, vh, false, kept_opt)
+  let mut t = 0.0
+  tree.frame(w, vh, now=t)
+  let wd0 = tree.work.made
+
+  keys.set(k_moved)
+  let mut nodes_hwm = 0
+  let mut work_made = 0
+  let mut f1_y = -1.0
+  let mut f1_h = -1.0
+  for f in 1..=60 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+    let st = wsk_stats(tree)
+    debug_assert(st.dup_active_keys == 0, "reorder ka=\{keep_alive_on} f=\{f} dups=\{st.dup_active_keys}")
+    debug_assert(st.oob_leaving == 0, "reorder ka=\{keep_alive_on} f=\{f} oob_leaving=\{st.oob_leaving}")
+    if f == 1 {
+      nodes_hwm = tree.nodes.length()
+      work_made = tree.work.made - wd0
+      for r in wsk_drawn_rows(tree, vh) {
+        if r.key == 5 {
+          f1_y = r.y
+          f1_h = r.h
+        }
+      }
+    }
+  }
+  let end_st = wsk_stats(tree)
+  let end_rows = wsk_drawn_rows(tree, vh)
+  debug_assert(work_made <= 16, "reorder ka=\{keep_alive_on} mounted too many rows: work_made=\{work_made}")
+  debug_assert(nodes_hwm <= 120, "reorder ka=\{keep_alive_on} tree grew too large: nodes_hwm=\{nodes_hwm}")
+  debug_assert((f1_y - 200.0).abs() < 0.01 && (f1_h - 36.69075626949753).abs() < 0.01, "reorder f1 row 5 moved: y=\{f1_y} h=\{f1_h}")
+  debug_assert(end_st.slots_oob == 0 && end_st.spare_hidden == 0, "reorder end leak: oob=\{end_st.slots_oob} spare=\{end_st.spare_hidden}")
+  debug_assert(wsk_max_gap(end_rows, vh, 500.0 * 40.0) <= 0.5, "reorder viewport gap")
+  let want = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10]
+  debug_assert(end_rows.length() == want.length(), "reorder end row count=\{end_rows.length()}")
+  for i in 0..<want.length() {
+    debug_assert(end_rows[i].key == want[i] && (end_rows[i].y - i.to_double() * 40.0).abs() < 0.01, "reorder row \{i}: \{end_rows[i].key}@\{end_rows[i].y}")
+  }
+  tree.dispose()
+}
+
+test "list_window_way_sparse_keep_reorder_bounds_mounts_and_preserves_motion" {
+  wsk_assert_reorder(false)
+  wsk_assert_reorder(true)
+}
+
+test "list_window_way_sparse_keep_expand_above_follows_top" {
+  let w = 320.0
+  let vh = 400.0
+  let keys = signals::signal(wsk_range(300, 500))
+  let s = Scroll::list()
+  let tree = wsk_make_tree(keys, s, w, vh, true, Option::None)
+  let mut t = 0.0
+  tree.frame(w, vh, now=t)
+  let wd0 = tree.work.made
+
+  keys.set(wsk_range(0, 500))
+  let mut nodes_hwm = 0
+  let mut work_made = 0
+  let mut f1_y = -1.0
+  let mut f1_h = -1.0
+  for f in 1..=60 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+    let st = wsk_stats(tree)
+    debug_assert(st.dup_active_keys == 0, "expand f=\{f} dups=\{st.dup_active_keys}")
+    debug_assert(st.oob_leaving == 0, "expand f=\{f} oob_leaving=\{st.oob_leaving}")
+    if f == 1 {
+      nodes_hwm = tree.nodes.length()
+      work_made = tree.work.made - wd0
+      for r in wsk_drawn_rows(tree, vh) {
+        if r.key == 5 {
+          f1_y = r.y
+          f1_h = r.h
+        }
+      }
+    }
+  }
+  let end_st = wsk_stats(tree)
+  let end_rows = wsk_drawn_rows(tree, vh)
+  debug_assert(work_made <= 120, "expand mounted too many rows: work_made=\{work_made}")
+  debug_assert(nodes_hwm <= 180, "expand tree grew too large: nodes_hwm=\{nodes_hwm}")
+  debug_assert((f1_y - 16.54621865251236).abs() < 0.01 && (f1_h - 3.3092437305024713).abs() < 0.01, "expand f1 row 5: y=\{f1_y} h=\{f1_h}")
+  debug_assert(end_st.slots_oob == 0 && end_st.spare_hidden == 0, "expand end leak: oob=\{end_st.slots_oob} spare=\{end_st.spare_hidden}")
+  debug_assert(wsk_max_gap(end_rows, vh, 500.0 * 40.0) <= 0.5, "expand viewport gap")
+  tree.dispose()
+}
+
+test "list_window_way_sparse_keep_rapid_toggle_and_scroll" {
+  let w = 320.0
+  let vh = 400.0
+  let k500 = wsk_range(0, 500)
+  let k_short = wsk_range(300, 500)
+  let keys = signals::signal(k500)
+  let s = Scroll::list()
+  let tree = wsk_make_tree(keys, s, w, vh, true, Option::None)
+  let mut t = 0.0
+  tree.frame(w, vh, now=t)
+  let mut peak_slots = 0
+  for step in 0..<20 {
+    let next = if step % 3 == 0 {
+      wsk_move_key(k500, 5, 450)
+    } else if step % 3 == 1 {
+      k_short
+    } else {
+      k500
+    }
+    keys.set(next)
+    if step % 2 == 0 {
+      s.put(((step * 37) % 400).to_double() * 10.0)
+    } else {
+      s.put(0.0)
+    }
+    for _ in 0..<2 {
+      t = t + 16.0
+      tree.frame(w, vh, now=t)
+      let st = wsk_stats(tree)
+      if st.slots_total > peak_slots { peak_slots = st.slots_total }
+      debug_assert(st.dup_active_keys == 0, "rapid step=\{step} dups=\{st.dup_active_keys}")
+      debug_assert(st.oob_leaving == 0, "rapid step=\{step} oob_leaving=\{st.oob_leaving}")
+    }
+  }
+  keys.set(k500)
+  s.put(0.0)
+  for _ in 0..<60 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+    let st = wsk_stats(tree)
+    debug_assert(st.dup_active_keys == 0, "rapid settle dups=\{st.dup_active_keys}")
+    debug_assert(st.oob_leaving == 0, "rapid settle oob_leaving=\{st.oob_leaving}")
+  }
+  let end_st = wsk_stats(tree)
+  let end_rows = wsk_drawn_rows(tree, vh)
+  debug_assert(peak_slots <= 64, "rapid peak_slots=\{peak_slots}")
+  debug_assert(end_st.slots_oob == 0 && end_st.spare_hidden == 0, "rapid end leak: oob=\{end_st.slots_oob} spare=\{end_st.spare_hidden}")
+  debug_assert(wsk_max_gap(end_rows, vh, 500.0 * 40.0) <= 0.5, "rapid viewport gap")
+  tree.dispose()
+}
+
+test "list_window_way_sparse_keep_empty_then_repopulate" {
+  let w = 320.0
+  let vh = 400.0
+  let k500 = wsk_range(0, 500)
+  let k_moved = wsk_move_key(k500, 5, 450)
+  let keys = signals::signal(k500)
+  let s = Scroll::list()
+  let tree = wsk_make_tree(keys, s, w, vh, false, Option::None)
+  let mut t = 0.0
+  tree.frame(w, vh, now=t)
+
+  // Trigger way_may() with a moved row, clear the list to n == 0, then repopulate
+  // with key 5 far offscreen (index 450) to verify no stale fill_keeps entry survives.
+  keys.set(k_moved)
+  t = t + 16.0
+  tree.frame(w, vh, now=t)
+  keys.set([])
+  for _ in 0..<60 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+  }
+  let empty_st = wsk_stats(tree)
+  debug_assert(empty_st.slots_total == 0 && empty_st.slots_oob == 0, "empty expected 0 slots, got \{empty_st.slots_total} oob=\{empty_st.slots_oob}")
+
+  keys.set(k_moved)
+  for f in 1..=4 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+    let st = wsk_stats(tree)
+    debug_assert(st.dup_active_keys == 0, "repopulate f=\{f} dups=\{st.dup_active_keys}")
+    debug_assert(st.oob_leaving == 0, "repopulate f=\{f} oob_leaving=\{st.oob_leaving}")
+    debug_assert(st.slots_oob == 0, "repopulate f=\{f} stale oob=\{st.slots_oob}")
+  }
+  for _ in 0..<60 {
+    t = t + 16.0
+    tree.frame(w, vh, now=t)
+  }
+  let end_st = wsk_stats(tree)
+  let end_rows = wsk_drawn_rows(tree, vh)
+  debug_assert(end_st.slots_oob == 0 && end_st.spare_hidden == 0, "repopulate end leak: oob=\{end_st.slots_oob} spare=\{end_st.spare_hidden}")
+  debug_assert(wsk_max_gap(end_rows, vh, 500.0 * 40.0) <= 0.5, "repopulate viewport gap")
+  tree.dispose()
+}

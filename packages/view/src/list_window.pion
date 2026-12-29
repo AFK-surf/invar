@@ -6248,7 +6248,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let prev_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(prev_kept)
     for k in next_kept {
       if !prev_set.contains(k) {
-        if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
+        if moved_now.has(k) {
+          oob_cells.remove(k)
+        } else if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
           bind()
         }
         if !fill_keeps.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
@@ -6507,6 +6509,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if n == 0 {
       slots_found.v = Option::None
       reset_prefetch_scroll()
+      fill_keeps.clear()
+      fill_ways.clear()
       if !pinned_sections.untracked().is_empty() {
         pinned_sections.set([], loc="ui/src/view/list_window.pion:3655:9")
       }
@@ -7304,10 +7308,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         solve_section_pin_x(all, vh, pk, raw_proj_y, r_j, tx, was_pushed)
         _ => top_now(all, signals::untracked(at))
       }
-      let keep = window(all, x, eff_vh, all.length(), -1, true).copy()
+      let keep = window(all, x, eff_vh, all.length(), -1, true)
       for k in shown_now {
-        if laid_at.contains(k) && !keep.contains(k) {
-          keep.push(k)
+        if laid_at.contains(k) && !keep.contains(k) && !fill_keeps.contains(k) {
+          fill_keeps.push(k)
         }
       }
       slots_cover(all, keep, x, eff_vh, false, x, vh)
@@ -12676,6 +12680,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let splits = fn(k : Int) {
       guard moved_now.has(k) else { return false }
       moved_now.remove(k)
+      oob_cells.remove(k)
       row_numbered.v = row_numbered.v + 1
       row_numbers.set(k, row_numbered.v)
       true
