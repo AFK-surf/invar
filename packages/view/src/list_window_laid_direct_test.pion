@@ -1,0 +1,309 @@
+import "signals"
+
+// Regression tests for `scrolls_window` `set_out` reusing the layout computed by `laid_now()` when
+// `after_flush` enters `set_out` with `use_laid_direct == false` (and when `sizes_due` is set on a
+// tree with no `sized` observers), while falling back at every `can_read_laid_direct` entry when the
+// drawn clock leads the logic clock so `scroll_off_now` / `moved_of` are read at the logic moment.
+
+test "list_window set_out with comes=true reuses layout after laid_now without per-slot laid_window_now" {
+  let keys = signals::signal_by([1, 2, 3, 4], same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let now = ref_new(0.0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(320.0))).height(Is(Some(240.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.width(Is(Some(320.0))).height(Is(Some(48.0))).words(Is("item-\{k}"))
+            })
+          },
+          est=48.0,
+          comes=fn(_) { true },
+          flips=true,
+          follows=fn() { true },
+        )
+      })
+    },
+    time=fn() { now.v },
+  )
+  t.frame(320.0, 240.0, now=0.0)
+  now.v = 16.0
+  // Force set_out to enter with layout_due=true so use_laid_direct starts false, calling laid_now();
+  // afterward read_after_into must reuse the clean layout directly even with sizes_due=true and no sized observers.
+  let slow_before = list_window_after_slow_reads.v
+  let hook_runs = ref_new(0)
+  t.event(16.0, fn() {
+    // Register before keys.set so this hook runs first inside laid_waits and forces set_out to enter
+    // with layout_due=true (use_laid_direct=false), then clear cleanly via laid_now().
+    t.once_laid_out(fn() {
+      hook_runs.v = hook_runs.v + 1
+      t.layout_due = true
+      t.due = true
+    })
+    transition(fn() {
+      keys.set([1, 2, 3, 4, 5])
+    })
+  })
+  t.frame(320.0, 240.0, now=16.0)
+  let slow_delta = list_window_after_slow_reads.v - slow_before
+  debug_assert(
+    slow_delta == 0,
+    "set_out should reuse laid_now layout instead of per-slot laid_window_now (got \{slow_delta} slow reads, hooks=\{hook_runs.v}, clk=\{t.clock.untracked()}, logic=\{t.logic_said()}, free=\{t.clock_free()}, layout_due=\{t.layout_due}, dirty=\{t.nodes[0].flex.dirty()}, b_due=\{t.bindings_due.length()}, sizes=\{t.sizes_due}/\{t.sized.length()})",
+  )
+  let mut t_ms = 32.0
+  while t_ms <= 600.0 {
+    now.v = t_ms
+    t.frame(320.0, 240.0, now=t_ms)
+    t_ms = t_ms + 16.0
+  }
+  let mut found = false
+  let mut y5 = -1.0
+  let mut h5 = 0.0
+  for d in t.drawn() {
+    if d.words == "item-5" {
+      found = true
+      y5 = d.y
+      h5 = d.h
+    }
+  }
+  debug_assert(found, "newly appended item-5 is mounted and drawn")
+  debug_assert(h5 == 48.0, "item-5 height expected 48.0, got \{h5}")
+  debug_assert(y5 >= 191.0 && y5 <= 193.0, "item-5 settled y expected ~192.0, got \{y5}")
+  t.dispose()
+}
+
+test "list_window set_out with drawn clock ahead of logic clock falls back safely and keeps geometry" {
+  let keys = signals::signal_by([1, 2, 3, 4, 5, 6], same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let now = ref_new(0.0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(320.0))).height(Is(Some(200.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.width(Is(Some(320.0))).height(Is(Some(48.0))).words(Is("row-\{k}"))
+            })
+          },
+          est=48.0,
+          comes=fn(_) { true },
+          flips=true,
+          follows=fn() { true },
+        )
+      })
+    },
+    time=fn() { now.v },
+  )
+  t.frame(320.0, 200.0, now=0.0)
+  // Register a dirtying once_laid_out hook before set_out registers its own so set_out enters with
+  // layout_due=true and drawn clock (120ms) ahead of logic moment (16ms), forcing safe fallback after laid_now().
+  now.v = 16.0
+  let slow_before = list_window_after_slow_reads.v
+  t.event(16.0, fn() {
+    t.once_laid_out(fn() {
+      t.clock_to(120.0, beat=true)
+      t.layout_due = true
+      t.due = true
+    })
+    transition(fn() {
+      keys.set([1, 2, 3, 4, 5, 6, 7])
+    })
+  })
+  // Drive laid_out directly (not nested inside an outer laid_now) so clock_free() is true inside set_out:
+  // set_out's laid_now() saves shown=120ms, lays out at logic moment 16ms, and restores clock=120ms.
+  t.clock_to(120.0, beat=true)
+  t.layout_due = true
+  t.due = true
+  t.laid_out(16.0)
+  let slow_delta = list_window_after_slow_reads.v - slow_before
+  debug_assert(
+    slow_delta > 0,
+    "when drawn clock leads logic clock, set_out must fall back to laid_window_now (got \{slow_delta})",
+  )
+  let mut t_ms = 32.0
+  while t_ms <= 600.0 {
+    now.v = t_ms
+    t.frame(320.0, 200.0, now=t_ms)
+    t_ms = t_ms + 16.0
+  }
+  let mut found = false
+  let mut y7 = -1.0
+  let mut h7 = 0.0
+  for d in t.drawn() {
+    if d.words == "row-7" {
+      found = true
+      y7 = d.y
+      h7 = d.h
+    }
+  }
+  debug_assert(found, "row-7 mounted and drawn")
+  debug_assert(h7 == 48.0, "row-7 height expected 48.0, got \{h7}")
+  debug_assert(y7 >= 151.0 && y7 <= 153.0, "row-7 settled y expected ~152.0, got \{y7}")
+  t.dispose()
+}
+
+fn check_list_window_clock_entry_touching(target_h : Double) -> Unit {
+  let keys = signals::signal_by([1, 2, 3, 4, 5, 6], same=fn(a, b) { array_is_int(a, b) })
+  let now = signals::ref_new(0.0)
+  let scroll = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(320.0).height(200.0)
+      p.scrolls_window(scroll, fn() { keys.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(b : View) {
+          if k == 5 {
+            b.height(fn() {
+              Some(if b.drawn_while(fn(ms) { ms < 950.0 }) >= 20.0 { target_h } else { 48.0 })
+            })
+            b.resizes()
+          } else {
+            b.height(48.0)
+          }
+          b.words("r\{k}")
+        })
+      }, est=48.0, comes=fn(_) { true }, flips=true, follows=fn() { true })
+    })
+  }, time=fn() { now.v })
+  t.frame(320.0, 200.0, now=0.0)
+  now.v = 16.0
+  t.event(16.0, fn() {
+    transition(fn() { keys.set([1, 2, 3, 4, 5, 6, 7]) })
+  })
+  // An accessibility query after placement drains pending bindings.
+  t.timed_by(Some((fn() { now.v }, fn(phase, _) {
+    if phase == "tree placing" { t.reads_out(t.root().id()) }
+  })))
+  t.at(16.0 + 1000.0 / 60.0)
+  t.frame(320.0, 200.0, now=16.0)
+  let mut bottom = -1.0
+  let mut top = -1.0
+  for d in t.drawn() {
+    if d.words == "r5" { bottom = d.y + d.h }
+    if d.words == "r6" { top = d.y }
+  }
+  t.dispose()
+  debug_assert(
+    bottom > 0.0 && top > 0.0 && (bottom - top).abs() < 0.01,
+    "target_h=\{target_h}: row 5 bottom=\{bottom}, row 6 top=\{top}",
+  )
+}
+
+test "list_window clean entry keeps adjacent rows touching when the drawn clock leads (grow)" {
+  check_list_window_clock_entry_touching(85.0)
+}
+
+test "list_window clean entry keeps adjacent rows touching when the drawn clock leads (shrink)" {
+  check_list_window_clock_entry_touching(26.0)
+}
+
+test "pending layout callback keeps the first reordered frame continuous" {
+  let keys = signals::signal_by([1, 2, 3, 4, 5, 6], same=fn(a, b) { array_is_int(a, b) })
+  let height = signals::signal(48.0)
+  let now = ref_new(0.0)
+  let scroll = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(list : View) {
+      list.width(320.0).height(200.0)
+      list.scrolls_window(scroll, fn() { keys.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(row : View) {
+          row.width(320.0)
+          if k == 5 { row.height(fn() { Some(height.get()) }) } else { row.height(48.0) }
+          row.words("r\{k}")
+        })
+      }, est=48.0, flips=true, comes=fn(_) { false }, follows=fn() { false })
+    })
+  }, time=fn() { now.v })
+  let y5 = fn() -> Double {
+    for d in t.drawn() { if d.words == "r5" { return d.y } }
+    -1.0
+  }
+  t.frame(320.0, 200.0, now=0.0)
+  let before = y5()
+  now.v = 16.0
+  t.event(16.0, fn() {
+    t.once_laid_out(fn() { t.once_laid_out(fn() { height.set(26.0) }) })
+    transition(fn() { keys.set([1, 2, 5, 3, 4, 6]) })
+  })
+  t.at(16.0)
+  t.frame(320.0, 200.0, now=16.0)
+  let first = y5()
+  now.v = 24.0
+  t.at(24.0)
+  t.frame(320.0, 200.0, now=24.0)
+  let next = y5()
+  t.dispose()
+  assert(before == 192.0 && height.untracked() == 26.0, "fixture and height callback")
+  assert((first - before).abs() < 0.01, "row 5 jumped on the first frame from \{before} to \{first}; next=\{next}")
+}
+
+fn check_list_window_direct_reorder(with_focus_hold : Bool) -> Unit {
+  let keys = signals::signal_by([1, 2, 3, 4, 5, 6], same=fn(a, b) { array_is_int(a, b) })
+  let now = ref_new(0.0)
+  let scroll = Scroll::list()
+  let held_id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(list : View) {
+      list.width(320.0).height(200.0)
+      list.scrolls_window(scroll, fn() { keys.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(row : View) {
+          row.width(320.0).height(48.0).words("r\{k}")
+          if k == 3 { held_id.v = Some(row.id()) }
+        })
+      }, est=48.0, flips=true, comes=fn(_) { false }, follows=fn() { false })
+    })
+  }, time=fn() { now.v })
+  let y5 = fn() -> Double {
+    for d in t.drawn() { if d.words == "r5" { return d.y } }
+    -1.0
+  }
+  t.frame(320.0, 200.0, now=0.0)
+  if with_focus_hold {
+    assert(held_id.v is Some(_), "row 3 mounted")
+    guard held_id.v is Some(rid) else { return }
+    t.show_in_sight(rid, holds=fn() { true })
+    now.v = 8.0
+    t.frame(320.0, 200.0, now=8.0)
+    assert(t.focus_holds.length() > 0, "focus_holds must be active")
+  }
+  let before = y5()
+  let slow_before = list_window_after_slow_reads.v
+  now.v = 16.0
+  t.event(16.0, fn() {
+    transition(fn() { keys.set([1, 2, 5, 3, 4, 6]) })
+  })
+  t.at(16.0)
+  t.frame(320.0, 200.0, now=16.0)
+  let slow_delta = list_window_after_slow_reads.v - slow_before
+  let first = y5()
+  now.v = 24.0
+  t.at(24.0)
+  t.frame(320.0, 200.0, now=24.0)
+  let next = y5()
+  if with_focus_hold {
+    assert(t.focus_holds.length() > 0, "focus_holds must remain active across reorder")
+  }
+  t.dispose()
+  assert(before == 192.0, "expected row 5 at 192.0 before reorder, got \{before}")
+  assert(slow_delta == 0, "expected direct read fast path (with_focus_hold=\{with_focus_hold}), got \{slow_delta} slow reads")
+  assert((first - before).abs() < 0.01, "row 5 jumped on the first frame from \{before} to \{first}; next=\{next}")
+}
+
+test "list_window plain reorder keeps direct read fast path and continuous first frame" {
+  check_list_window_direct_reorder(false)
+}
+
+test "list_window reorder with active focus_holds keeps direct read fast path" {
+  check_list_window_direct_reorder(true)
+}

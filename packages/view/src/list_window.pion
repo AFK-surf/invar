@@ -11147,6 +11147,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   let (x, y) = self.tree.laid_window_at(v.at, [])
                   dst.set(k, (x, y, self.tree.laid_width_of(v.at), n.flex.height))
                 } else if v.alive() {
+                  list_window_after_slow_reads.v = list_window_after_slow_reads.v + 1
                   dst.set(k, v.laid_window_now())
                 }
               }
@@ -11163,7 +11164,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
           let can_read_laid_direct = fn(from_laid : Bool) -> Bool {
             from_laid &&
+            !(self.tree.clock_free() && self.tree.clock.untracked() != self.tree.logic_said()) &&
             self.tree.nodes.length() > 0 &&
+            !self.tree.due &&
             !self.tree.layout_due &&
             !self.tree.nodes[0].flex.dirty() &&
             self.tree.bindings_due.is_empty() &&
@@ -11173,7 +11176,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             self.tree.boxes_held_at.is_empty() &&
             !(self.tree.after_boxes_next == 0 && self.tree.after_boxes.length() > 0) &&
             !self.tree.outs_changed &&
-            !self.tree.sizes_due
+            !(self.tree.sizes_due && !self.tree.sized.is_empty()) &&
+            !self.tree.bar_corners_due &&
+            self.tree.laid_waits.is_empty() &&
+            self.tree.scroll_spill.is_empty() &&
+            self.tree.room_spill.is_empty() &&
+            self.tree.shows_due.is_empty() &&
+            self.tree.places_due.is_empty()
           }
           let set_out = fn(fix : Bool) -> Unit {
             if !fix {
@@ -11289,7 +11298,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             let items : collections::OrderedMap[Int, flex::FlipItem] = collections::ordered_map_new()
             let fresh : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
             let after : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
-            read_after_into(after, !fix && use_laid_direct)
+            let use_laid_direct_after = if !fix {
+              use_laid_direct || can_read_laid_direct(true)
+            } else {
+              false
+            }
+            read_after_into(after, use_laid_direct_after)
             if !fix && jumped_at.v == at && off_foot > 0.0 && signals::untracked(fn() { s.at_foot() }) {
               if !before.is_empty() {
                 for slot_index in 0..<before.slot_len() {

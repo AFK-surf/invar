@@ -150,6 +150,8 @@ let est_row_acc : signals::Ref[Double] = signals::ref_new(0.0)
 
 let est_row_count : signals::Ref[Int] = signals::ref_new(0)
 
+let list_window_after_slow_reads : signals::Ref[Int] = signals::ref_new(0)
+
 // key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let tree_press_delays : signals::Ref[Array[(Int, PressDelayState)]] = signals::ref_new([])
 
