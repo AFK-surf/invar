@@ -36,14 +36,28 @@ if [ "$MODE" = --build ]; then
   exit 0
 fi
 
+has_through() {
+  local f
+  for f in "$WORK/$1.through."*; do
+    [ -e "$f" ] && return 0
+  done
+  return 1
+}
+
 one() {
+  [ ! -f "$WORK/failed" ] || return 0
+  local t
+  for t in "$WORK/$2.through."*; do
+    [ -e "$t" ] || break
+    [ "$1" -lt "${t##*.}" ] || return 0
+  done
   local dir="$WORK/$2-$1" rc=0
   mkdir -p "$dir/updater"
   env -u INVAR_WINDOW -u INVAR_WINDOW_OF TEST_ROOT="$dir" TEST_UPDATER="$WORK/updater" \
     TEST_KILL_LIB="$WORK/kill_step.dylib" "$WORK/test" --kill-at "$1" "$2" > "$dir.log" 2>&1 || rc=$?
   case "$rc" in
     0) ;;
-    3) touch "$WORK/$2.through" ;;
+    3) : > "$WORK/$2.through.$1" ;;
     *) { echo "FAILED at step $1 ($2), rc=$rc"; tail -n 30 "$dir.log" "$dir/app.log" "$dir/helpers" "$dir/updater/updater.log"; } >&2 || true
        touch "$WORK/failed" ;;
   esac
@@ -51,28 +65,51 @@ one() {
 }
 export -f one
 
+want_of() {
+  # (another count: the updater was not watched all the way, or what it does has changed; then say the new count here)
+  case "$1" in apply | helper) echo 22 ;; legacy) echo 24 ;; rollback) echo 32 ;; recover) echo 20 ;; health) echo 7 ;; *) echo 0 ;; esac
+}
+
 SECONDS=0
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu)}"
 KINDS="${KINDS:-apply helper legacy rollback recover health}"
-from=1
-# the kinds together, some steps of each at a time, till every one is through
-while :; do
-  todo=""
-  for what in $KINDS; do [ -f "$WORK/$what.through" ] || todo="$todo $what"; done
-  [ -n "$todo" ] && [ ! -f "$WORK/failed" ] || break
-  [ "$from" -lt 1000 ] || { echo "no end of steps ($todo)" >&2; exit 1; }
-  for i in $(seq "$from" $((from + 7))); do for what in $todo; do echo "$i $what"; done; done |
-    xargs -P "$JOBS" -L1 bash -c 'one "$0" "$1"'
-  from=$((from + 8))
+# Single flat queue ordered longest-job-first (LPT) without wave barriers:
+# health (slowest per step) -> helper -> rollback (most steps) -> recover -> apply -> legacy.
+# Unknown kinds or kinds that grew past want are discovered right after the flat pass.
+ORDERED=""
+for what in health helper rollback recover apply legacy; do
+  case " $KINDS " in *" $what "*) ORDERED="$ORDERED $what" ;; esac
+done
+for what in $KINDS; do
+  case " $ORDERED " in *" $what "*) ;; *) ORDERED="$ORDERED $what" ;; esac
+done
+{
+  for what in $ORDERED; do
+    want="$(want_of "$what")"
+    [ "$want" -gt 0 ] || continue
+    for i in $(seq 1 "$((want + 1))"); do echo "$i $what"; done
+  done
+} | xargs -P "$JOBS" -L1 bash -c 'one "$0" "$1"'
+for what in $ORDERED; do
+  ! has_through "$what" && [ ! -f "$WORK/failed" ] || continue
+  want="$(want_of "$what")"
+  if [ "$want" -gt 0 ]; then from="$((want + 2))"; else from=1; fi
+  while ! has_through "$what" && [ ! -f "$WORK/failed" ]; do
+    [ "$from" -lt 1000 ] || { echo "no end of steps ($what)" >&2; exit 1; }
+    for i in $(seq "$from" "$((from + 7))"); do echo "$i $what"; done |
+      xargs -P "$JOBS" -L1 bash -c 'one "$0" "$1"'
+    from="$((from + 8))"
+  done
 done
 [ ! -f "$WORK/failed" ] || exit 1
 for what in $KINDS; do
   killed="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened' || true)"
   old="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened 2042' || true)"
   echo "update killed at each of $killed steps ($what): the app opened after each ($old old, $((killed - old)) new)"
-  # (another count: the updater was not watched all the way, or what it does has changed; then say the new count here)
-  case "$what" in apply | helper) want=22 ;; legacy) want=24 ;; rollback) want=32 ;; recover) want=20 ;; health) want=7 ;; *) want=0 ;; esac
+  want="$(want_of "$what")"
   [ "$killed" -eq "$want" ] || { echo "$killed steps were killed, not $want ($what)" >&2; bad=1; }
+  # (and it was through at the step after them: else as many steps were killed, but not each of the first $want)
+  [ "$want" -eq 0 ] || [ -e "$WORK/$what.through.$((want + 1))" ] || { echo "not through at step $((want + 1)) ($what)" >&2; bad=1; }
 done
 [ -z "${bad:-}" ] || exit 1
 echo "check-mac-update-kill: ok (${SECONDS}s)"
