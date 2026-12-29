@@ -5,6 +5,7 @@
 @interface TestWindow : NSResponder
 @property(nonatomic, getter=isKeyWindow) BOOL keyWindow;
 @property(nonatomic, weak) NSResponder *firstResponder;
+@property(nonatomic) NSWindowLevel level;
 @end
 @implementation TestWindow
 - (BOOL)makeFirstResponder:(NSResponder *)view { self.firstResponder = view; return YES; }
@@ -66,7 +67,13 @@ int main(void) {
     events = [NSMutableString string];
     NSRange unknown = NSMakeRange(NSNotFound, 0), actual;
     assert(NSEqualRects([v firstRectForCharacterRange:unknown actualRange:NULL], NSZeroRect));
+    assert([v windowLevel] == NSNormalWindowLevel);
     v.window = (NSWindow *)window;
+    window.level = NSStatusWindowLevel;
+    assert([v windowLevel] == 25);
+    window.level = NSFloatingWindowLevel;
+    assert([v windowLevel] == 3);
+    window.level = NSNormalWindowLevel;
     v.bounds = NSMakeRect(0, 0, 100, 50);
     window.keyWindow = YES;
     may_focus = YES;
