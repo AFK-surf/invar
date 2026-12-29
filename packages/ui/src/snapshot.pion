@@ -439,6 +439,7 @@ fn register_snapshot_layer(
 ) -> FrameSnapshot {
   let key = snapshot_src_prefix + layer_id.to_string()
   let entry = ImageEntry::{
+    mipmap_status: 0,
     id: hostapi::layer_tex_base + layer_id,
     px: if phys_w > phys_h { phys_w } else { phys_h },
     state: 1,

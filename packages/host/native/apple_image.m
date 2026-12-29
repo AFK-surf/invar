@@ -16,6 +16,7 @@
 @property int state; // 0 decoding, 1 ready, -1 failed
 @property int w, h, ow, oh;
 @property id<MTLTexture> tex;
+@property BOOL mips_complete;
 @end
 @implementation MBImage
 @end
@@ -34,12 +35,13 @@ static void setup(void) {
   decode_slots = dispatch_semaphore_create(3);
 }
 
-static void finish(int iid, int state, int w, int h, int ow, int oh, id<MTLTexture> tex) {
+static void finish(int iid, int state, int w, int h, int ow, int oh, id<MTLTexture> tex, BOOL mips_complete) {
   dispatch_async(dispatch_get_main_queue(), ^{
     MBImage *im = images[@(iid)];
     if (!im) return; // freed meanwhile
     im.w = w; im.h = h; im.ow = ow; im.oh = oh;
     im.tex = tex;
+    im.mips_complete = mips_complete;
     im.state = state;
     // Notify the app; tracked decodes wake a frame via their signal watchers, while untracked prefetches (e.g.
     // animated GIF next-frame lookahead) do not trigger redundant full on_frame wakeups.
@@ -128,13 +130,14 @@ static CGContextRef rgba_context(int w, int h, void **px, int want_p3) {
 }
 
 // Upload level 0 and its separable Catmull-Rom mip chain into a mipmapped Metal texture.
-static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h, int opaque) {
+static BOOL upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h, int opaque) {
   [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
          mipmapLevel:0
            withBytes:base
          bytesPerRow:(NSUInteger)w * 4];
   NSUInteger levels = tex.mipmapLevelCount;
-  if (levels <= 1) return;
+  if (levels <= 1) return NO;
+  NSUInteger uploaded = 1;
   int mw = w, mh = h;
   int max_nt = ((size_t)w * (size_t)h >= 131072u && h >= 64) ? 4 : 1;
   size_t ring_stride = mb_cr_mip_ring_bytes(w);
@@ -162,6 +165,7 @@ static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h
              mipmapLevel:lv
                withBytes:dst
              bytesPerRow:(NSUInteger)nw * 4];
+      uploaded++;
       free(cur);
       cur = dst;
       prev = dst;
@@ -171,6 +175,7 @@ static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h
   }
   free(cur);
   free(tmp);
+  return uploaded == levels;
 }
 
 // The bitmap drawn (rgba_context's pixels, freed here) as the image's
@@ -182,18 +187,18 @@ static void finish_rgba(int iid, void *px, int w, int h, int ow, int oh, int gam
   id<MTLTexture> tex = [mb_render_device() newTextureWithDescriptor:td];
   if (!tex) {
     free(px);
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return;
   }
   if (gamut_p3) tex.label = @"invar.p3";
-  upload_mips_cr(tex, (const uint8_t *)px, w, h, 0);
+  BOOL mips_complete = upload_mips_cr(tex, (const uint8_t *)px, w, h, 0);
   free(px);
-  finish(iid, 1, w, h, ow, oh, tex);
+  finish(iid, 1, w, h, ow, oh, tex, mips_complete);
 }
 
 static void decode(int iid, CGImageSourceRef src, int max_px) {
   if (!src) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return;
   }
   int ow = 0, oh = 0;
@@ -217,7 +222,7 @@ static void decode(int iid, CGImageSourceRef src, int max_px) {
   CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opt);
   CFRelease(src);
   if (!img) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return;
   }
   int w = (int)CGImageGetWidth(img), h = (int)CGImageGetHeight(img);
@@ -237,7 +242,7 @@ static void decode(int iid, CGImageSourceRef src, int max_px) {
 static void photo_thumb(int iid, NSString *lid, int max_px) {
   PHAsset *a = [PHAsset fetchAssetsWithLocalIdentifiers:@[ lid ] options:nil].firstObject;
   if (!a) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return;
   }
   PHImageRequestOptions *o = [PHImageRequestOptions new];
@@ -250,7 +255,7 @@ static void photo_thumb(int iid, NSString *lid, int max_px) {
                                           contentMode:PHImageContentModeAspectFit options:o
                                         resultHandler:^(UIImage *r, NSDictionary *info) { im = r; }];
   if (!im) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return;
   }
   double k = MIN(1.0, (double)max_px / MAX(im.size.width * im.scale, im.size.height * im.scale));
@@ -358,6 +363,7 @@ static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px) {
   id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
   if (!tex) return 0;
   int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+  BOOL mips_complete;
   if (want_p3) {
     size_t sz = (size_t)w * (size_t)h * 4u;
     uint8_t *px = (uint8_t *)malloc(sz);
@@ -365,16 +371,17 @@ static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px) {
     memcpy(px, d + MB_RAW_PREMUL_HEADER_BYTES, sz);
     convert_srgb_premul_to_p3(px, w, h, 0);
     tex.label = @"invar.p3";
-    upload_mips_cr(tex, px, w, h, 0);
+    mips_complete = upload_mips_cr(tex, px, w, h, 0);
     free(px);
   } else {
-    upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+    mips_complete = upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
   }
   setup();
   int iid = ++next_id;
   MBImage *im = [MBImage new];
   im.w = w; im.h = h; im.ow = w; im.oh = h;
   im.tex = tex;
+  im.mips_complete = mips_complete;
   im.state = 1;
   images[@(iid)] = im;
   return iid;
@@ -386,12 +393,12 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
   if (!mb_raw_premul_is(d, n)) return NO;
   int w = 0, h = 0;
   if (!mb_raw_premul_parse(d, n, &w, &h)) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return YES;
   }
   id<MTLDevice> dev = mb_render_device();
   if (!dev) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return YES;
   }
   int tw = 0, th = 0;
@@ -403,30 +410,31 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
     td.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
     if (!tex) {
-      finish(iid, -1, 0, 0, 0, 0, nil);
+      finish(iid, -1, 0, 0, 0, 0, nil, NO);
       return YES;
     }
+    BOOL mips_complete;
     if (want_p3) {
       size_t sz = (size_t)w * (size_t)h * 4u;
       uint8_t *px = (uint8_t *)malloc(sz);
       if (!px) {
-        finish(iid, -1, 0, 0, 0, 0, nil);
+        finish(iid, -1, 0, 0, 0, 0, nil, NO);
         return YES;
       }
       memcpy(px, d + MB_RAW_PREMUL_HEADER_BYTES, sz);
       convert_srgb_premul_to_p3(px, w, h, 0);
       tex.label = @"invar.p3";
-      upload_mips_cr(tex, px, w, h, 0);
+      mips_complete = upload_mips_cr(tex, px, w, h, 0);
       free(px);
     } else {
-      upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+      mips_complete = upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
     }
-    finish(iid, 1, w, h, w, h, tex);
+    finish(iid, 1, w, h, w, h, tex, mips_complete);
     return YES;
   }
   uint8_t *px = (uint8_t *)malloc((size_t)tw * (size_t)th * 4);
   if (!px) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return YES;
   }
   mb_raw_premul_downscale(d + MB_RAW_PREMUL_HEADER_BYTES, w, h, px, tw, th);
@@ -458,26 +466,27 @@ static BOOL decode_raw_bgra(int iid, const uint8_t *d, size_t n, int max_px) {
   td.usage = MTLTextureUsageShaderRead;
   id<MTLTexture> tex = [mb_render_device() newTextureWithDescriptor:td];
   if (!tex) {
-    finish(iid, -1, 0, 0, 0, 0, nil);
+    finish(iid, -1, 0, 0, 0, 0, nil, NO);
     return YES;
   }
   int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+  BOOL mips_complete;
   if (want_p3) {
     size_t sz = (size_t)rw * (size_t)rh * 4u;
     uint8_t *px = (uint8_t *)malloc(sz);
     if (!px) {
-      finish(iid, -1, 0, 0, 0, 0, nil);
+      finish(iid, -1, 0, 0, 0, 0, nil, NO);
       return YES;
     }
     memcpy(px, d + off, sz);
     convert_srgb_premul_to_p3(px, rw, rh, 1);
     tex.label = @"invar.p3";
-    upload_mips_cr(tex, px, rw, rh, 1);
+    mips_complete = upload_mips_cr(tex, px, rw, rh, 1);
     free(px);
   } else {
-    upload_mips_cr(tex, d + off, rw, rh, 1);
+    mips_complete = upload_mips_cr(tex, d + off, rw, rh, 1);
   }
-  finish(iid, 1, rw, rh, rw, rh, tex);
+  finish(iid, 1, rw, rh, rw, rh, tex, mips_complete);
   return YES;
 }
 
@@ -508,6 +517,11 @@ int32_t mb_host_image_info(int32_t iid, double *out) {
     out[0] = im.w; out[1] = im.h; out[2] = im.ow; out[3] = im.oh;
   }
   return im.state;
+}
+
+int32_t mb_host_image_mipmap_status(int32_t iid) {
+  MBImage *im = images[@(iid)];
+  return im.state == 1 && im.mips_complete;
 }
 
 void mb_host_image_free(int32_t iid) { [images removeObjectForKey:@(iid)]; }
@@ -610,7 +624,7 @@ int32_t mb_host_pdf_page_load(int32_t doc, int32_t page, int32_t max_px) {
       int rot;
       CGPDFPageRef pg = pdf_page(p, page, &box, &rot);
       if (!pg || box.size.width <= 0 || box.size.height <= 0) {
-        finish(iid, -1, 0, 0, 0, 0, nil);
+        finish(iid, -1, 0, 0, 0, 0, nil, NO);
         return;
       }
       BOOL turned = rot == 90 || rot == 270;

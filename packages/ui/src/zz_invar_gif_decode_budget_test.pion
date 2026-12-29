@@ -790,6 +790,7 @@ test "View::image_for and stand_in align moving_key_pick decode size and avoid r
   // Seed base key `mem:view-standin` with a ready bucket-64 entry (as if rendered still first)
   let seed_id = h_image_load_bytes(collections::opt_unwrap(image_data.get("mem:view-standin")), 64, "mem:view-standin")
   let seed_entry = ImageEntry::{
+    mipmap_status: 0,
     id: seed_id,
     px: 64,
     state: 0,

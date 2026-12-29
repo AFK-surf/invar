@@ -90,7 +90,7 @@ fn pixels_clear_decode_failed(src : String, e : ImageEntry) -> Unit {
   for i in 0..<keys.length() {
     let key = keys[i]
     match pixels_read.get(key) {
-      Some(k) if k.decode_failed && image_entry_serves(src, e, k.want) => {
+      Some(k) if k.decode_failed && image_entry_serves(src, e, k.want, texture=false) => {
         pixels_read.remove(key)
         pixels_counted(k, -1)
       }
@@ -195,8 +195,8 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
     Option::None => ()
   }
   let mut decode_failed = false
-  let p = match image_entry_for(src, px.to_double(), used, at) {
-    Some(e) if image_entry_serves(src, e, want) => {
+  let p = match image_entry_for_opts(src, px.to_double(), used, at, track=true, texture=false) {
+    Some(e) if image_entry_serves(src, e, want, texture=false) => {
       let w = e.w.to_int()
       let h = e.h.to_int()
       let out = FixedArray::make(w * h * 4, 0.to_byte())

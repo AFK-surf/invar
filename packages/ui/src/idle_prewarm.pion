@@ -741,6 +741,7 @@ fn idle_prewarm_field_image_paths() -> Unit {
     }
     scratch_ctx.draw_image("", 0.0, 0.0, 16.0, 16.0, Fit::FitCover, 0.0, 1.0, cached_only=true)
     let dummy_entry = ImageEntry::{
+      mipmap_status: 0,
       id: -1,
       px: 64,
       state: 1,

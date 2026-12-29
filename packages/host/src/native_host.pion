@@ -259,6 +259,7 @@ pub fn native_host() -> hostapi::Host {
   h.image_load = image_load
   h.image_load_bytes = image_load_bytes
   h.image_info = image_info
+  h.image_mipmap_status = image_mipmap_status
   h.image_free = image_free
   h.image_pixels = image_pixels
   h.drawn_pixels = drawn_pixels

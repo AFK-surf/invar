@@ -304,6 +304,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     shader_target_entries.set(
       key,
       ImageEntry::{
+        mipmap_status: 0,
         id: hostapi::layer_tex_base + lid,
         px: if w > h { w } else { h },
         state: 1,

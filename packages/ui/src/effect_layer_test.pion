@@ -424,6 +424,7 @@ test "ui: effect_layer re-renders when subtree image finishes decoding or reload
   )
   // 1. Seed a pending (state = 0) image decode: frame 1 renders without the decoded quad.
   let pending = ImageEntry::{
+    mipmap_status: 0,
     id: 777,
     px: 256,
     state: 0,
