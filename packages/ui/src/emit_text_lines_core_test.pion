@@ -1,0 +1,247 @@
+// Slot-for-slot differential tests for Ctx::emit_text_lines_core against the
+// general Ctx::emit_text loop, including vertical/horizontal clip (with `cut`
+// genuinely enabled), alignment (including tail align <= -2.0), row_band
+// accounting, kept_uv parity, cold glyph misses, 9th scale-slot overflow, and
+// sparse huge paragraph allocation bounds.
+
+import "text"
+import "view"
+
+fn etlc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg, loc="emit_text_lines_core_test.pion")
+  }
+}
+
+fn etlc_same_run(what : String, fast : EtfRun, slow : EtfRun) -> Unit {
+  etlc_check(fast.n == slow.n, "\{what}: n \{fast.n} != \{slow.n}")
+  etlc_check(fast.culled == slow.culled, "\{what}: culled \{fast.culled} != \{slow.culled}")
+  etlc_check(fast.slots.length() == slow.slots.length(), "\{what}: slots len \{fast.slots.length()} != \{slow.slots.length()}")
+  for i in 0..<fast.slots.length() {
+    etlc_check(fast.slots[i] == slow.slots[i], "\{what}: slot[\{i}] \{fast.slots[i]} != \{slow.slots[i]}")
+  }
+  etlc_check(fast.unplaced_meta.length() == slow.unplaced_meta.length(), "\{what}: unplaced meta len mismatch")
+  for i in 0..<fast.unplaced_meta.length() {
+    etlc_check(fast.unplaced_meta[i] == slow.unplaced_meta[i], "\{what}: unplaced meta[\{i}] mismatch")
+  }
+  etlc_check(fast.unplaced_vals.length() == slow.unplaced_vals.length(), "\{what}: unplaced vals len mismatch")
+  for i in 0..<fast.unplaced_vals.length() {
+    etlc_check(fast.unplaced_vals[i].reinterpret_as_int64() == slow.unplaced_vals[i].reinterpret_as_int64(), "\{what}: unplaced vals[\{i}] mismatch")
+  }
+  etlc_check(fast.kept_key.length() == slow.kept_key.length(), "\{what}: kept_key len \{fast.kept_key.length()} != \{slow.kept_key.length()}")
+  for i in 0..<fast.kept_key.length() {
+    etlc_check(fast.kept_key[i] == slow.kept_key[i], "\{what}: kept_key[\{i}] mismatch")
+  }
+  etlc_check(fast.kept_uv.length() == slow.kept_uv.length(), "\{what}: kept_uv len \{fast.kept_uv.length()} != \{slow.kept_uv.length()}")
+  for i in 0..<fast.kept_uv.length() {
+    etlc_check(fast.kept_uv[i].reinterpret_as_int64() == slow.kept_uv[i].reinterpret_as_int64(), "\{what}: kept_uv[\{i}] mismatch")
+  }
+  etlc_check(fast.owners.length() == slow.owners.length(), "\{what}: owners len mismatch")
+  for i in 0..<fast.owners.length() {
+    etlc_check(fast.owners[i] == slow.owners[i], "\{what}: owner[\{i}] mismatch")
+  }
+}
+
+fn etlc_emit_direct(tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, general : Bool) -> (Array[Int], Int, Int) {
+  let c = g()
+  let n0 = c.ninst
+  let culled0 = paint_culled.v
+  if general {
+    c.emit_text(tl, ox, oy, color, alpha, spans=[(-1, -1, 0L)], unplaced=empty_unplaced_glyphs)
+  } else {
+    c.emit_text(tl, ox, oy, color, alpha, unplaced=empty_unplaced_glyphs)
+  }
+  let slots : Array[Int] = []
+  for i in (n0 * inst_size)..<(c.ninst * inst_size) {
+    slots.push(c.inst[i].reinterpret_as_int())
+  }
+  let n = c.ninst - n0
+  let culled = paint_culled.v - culled0
+  c.ninst = n0
+  inst_owners.truncate(n0)
+  (slots, n, culled)
+}
+
+fn etlc_fill_eight_scales() -> Unit {
+  glyph_scales_reset()
+  for i in 0..<8 {
+    let slot = glyph_scale_slot_try(1.0 + i.to_double() * 0.25)
+    etlc_check(slot >= 0, "expected scale slot \{i} available")
+  }
+  etlc_check(glyph_scale_slot_peek(4.0) < 0, "expected 9th scale 4.0 to miss")
+}
+
+test "emit_text_lines_core: slot-for-slot parity with general emit_text loop under clip and alignment" {
+  clear_shapes()
+  let t = etf_tester()
+  let sample = "The quick brown fox jumps over the lazy dog again and again so it wraps across many lines for clipping checks.\nSecond paragraph with numbers 123.45 and punctuation (hello) [world]."
+  let tl = layout_text(sample, 14.0, 400, 160.0, true, line=20.0)
+  etlc_check(tl.line_count() >= 5, "expected >= 5 wrapped lines, got \{tl.line_count()}")
+  let clips = [
+    (0.0, 0.0, 200.0, 200.0),
+    (0.0, 25.0, 200.0, 65.0),
+    (0.0, 500.0, 200.0, 600.0),
+    (10.0, 10.0, 110.0, 90.0),
+  ]
+  let aligns = [-1.0, 160.0, 0.5, -2.0]
+  let saved_band = row_band.v
+  for band_on in [false, true] {
+    row_band.v = if band_on { Some([10.0, 10.0, 20.0, 20.0]) } else { None }
+    for cl in clips {
+      let (cx0, cy0, cx1, cy1) = cl
+      for align in aligns {
+        for oy in [0.0, -35.0, 12.25] {
+          push_clip(cx0, cy0, cx1, cy1)
+          etf_parity("band=\{band_on} clip=\{cy0}..\{cy1} oy=\{oy} align=\{align}", tl, 8.0, oy, 0x223344FFL, 0.85, center_in=align)
+          pop_clip()
+        }
+      }
+    }
+  }
+  row_band.v = saved_band
+  etf_done(t)
+}
+
+test "emit_text_lines_core: cold glyph miss and narrow horizontal cut match general loop" {
+  clear_shapes()
+  let t = etf_tester()
+  let sample = "Cold miss paragraph wrapping across multiple lines to verify horizontal clipping and uncached glyph lookup.\nLine two with digits 9876.54 and symbols ($%+-#)."
+  let tl = layout_text(sample, 14.0, 400, 140.0, true, line=20.0)
+  etlc_check(tl.line_count() >= 4, "expected >= 4 lines")
+
+  let saved_kept = glyphs_kept.v
+  let saved_band = row_band.v
+  let saved_cull = view_cull_enabled.v
+  glyphs_kept.v = None
+  row_band.v = None
+  view_cull_enabled.v = true
+
+  // Baseline unclipped count with the same wide vertical range.
+  push_clip(0.0, 0.0, 400.0, 120.0)
+  let (_, unclipped_n, _) = etlc_emit_direct(tl, 8.0, 0.0, 0x112233FFL, 1.0, false)
+  pop_clip()
+
+  // Narrow horizontal clip with `kept` off, `row_band` off, and `empty_unplaced_glyphs`: `cut` must be true.
+  push_clip(30.0, 0.0, 95.0, 120.0)
+  etlc_check(glyphs_cut_across(clip_top(), false), "expected glyphs_cut_across == true for direct emit_text")
+  text_cache.glyphs.clear()
+  text_cache.atlas = None
+  let (fast_slots, fast_n, fast_culled) = etlc_emit_direct(tl, 8.0, 0.0, 0x112233FFL, 1.0, false)
+  text_cache.glyphs.clear()
+  text_cache.atlas = None
+  let (slow_slots, slow_n, slow_culled) = etlc_emit_direct(tl, 8.0, 0.0, 0x112233FFL, 1.0, true)
+  pop_clip()
+
+  glyphs_kept.v = saved_kept
+  row_band.v = saved_band
+  view_cull_enabled.v = saved_cull
+
+  etlc_check(fast_n > 0 && fast_n < unclipped_n, "expected horizontal cut to reduce glyph count: fast_n=\{fast_n}, unclipped_n=\{unclipped_n}")
+  etlc_check(fast_n == slow_n, "cold+cut n mismatch: \{fast_n} != \{slow_n}")
+  etlc_check(fast_culled == slow_culled, "cold+cut culled mismatch: \{fast_culled} != \{slow_culled}")
+  etlc_check(fast_slots.length() == slow_slots.length(), "cold+cut slots len mismatch")
+  for i in 0..<fast_slots.length() {
+    etlc_check(fast_slots[i] == slow_slots[i], "cold+cut slot[\{i}] \{fast_slots[i]} != \{slow_slots[i]}")
+  }
+  etf_done(t)
+}
+
+test "emit_text_lines_core: 9th scale slot overflow matches general loop offscreen and visible" {
+  clear_shapes()
+  let t = etf_tester()
+  let sample = "Scale slot overflow check across multiple wrapped lines.\nSecond line of text."
+  let tl = layout_text(sample, 14.0, 400, 120.0, true, line=20.0)
+  etlc_check(tl.line_count() >= 3, "expected >= 3 lines")
+
+  let c = g()
+  let saved_scale = c.scale
+  let saved_band = row_band.v
+  let saved_phase = paint_phase.v
+  row_band.v = Some([0.0, 0.0, 100.0, 100.0])
+  paint_phase.v = 1
+  c.scale = 4.0
+
+  // 1) Wholly offscreen vertically: must NOT emit GlyphAtlasFull or touch kept.
+  etlc_fill_eight_scales()
+  push_clip(0.0, 0.0, 200.0, 100.0)
+  let m_fast_off = view::WorkMeter::new()
+  m_fast_off.enter()
+  let fast_off = etf_emit(tl, 8.0, 500.0, 0x223344FFL, 1.0, general=false)
+  m_fast_off.exit()
+  pop_clip()
+
+  etlc_fill_eight_scales()
+  push_clip(0.0, 0.0, 200.0, 100.0)
+  let m_slow_off = view::WorkMeter::new()
+  m_slow_off.enter()
+  let slow_off = etf_emit(tl, 8.0, 500.0, 0x223344FFL, 1.0, general=true)
+  m_slow_off.exit()
+  pop_clip()
+
+  etlc_same_run("overflow offscreen", fast_off, slow_off)
+  etlc_check(fast_off.kept_key.length() == 0, "offscreen overflow must not populate kept")
+  etlc_check(m_fast_off.count(view::WorkCount::GlyphAtlasFull) == 0, "offscreen overflow must not report GlyphAtlasFull")
+  etlc_check(m_slow_off.count(view::WorkCount::GlyphAtlasFull) == 0, "general loop offscreen must not report GlyphAtlasFull")
+
+  // 2) Visible: refill all 8 slots before EACH run with paint_phase == 1 so neither resets the atlas,
+  //    and assert GlyphAtlasFull > 0 to rule out a vacuous 0 == 0 pass.
+  etlc_fill_eight_scales()
+  push_clip(0.0, 0.0, 200.0, 100.0)
+  let m_fast_vis = view::WorkMeter::new()
+  m_fast_vis.enter()
+  let fast_vis = etf_emit(tl, 8.0, 0.0, 0x223344FFL, 1.0, general=false)
+  m_fast_vis.exit()
+  pop_clip()
+
+  etlc_fill_eight_scales()
+  push_clip(0.0, 0.0, 200.0, 100.0)
+  let m_slow_vis = view::WorkMeter::new()
+  m_slow_vis.enter()
+  let slow_vis = etf_emit(tl, 8.0, 0.0, 0x223344FFL, 1.0, general=true)
+  m_slow_vis.exit()
+  pop_clip()
+
+  etlc_same_run("overflow visible", fast_vis, slow_vis)
+  let fast_full = m_fast_vis.count(view::WorkCount::GlyphAtlasFull)
+  let slow_full = m_slow_vis.count(view::WorkCount::GlyphAtlasFull)
+  etlc_check(fast_full > 0, "expected visible 9th-scale overflow to report GlyphAtlasFull > 0, got \{fast_full}")
+  etlc_check(fast_full == slow_full, "visible overflow GlyphAtlasFull mismatch: \{fast_full} != \{slow_full}")
+
+  c.scale = saved_scale
+  row_band.v = saved_band
+  paint_phase.v = saved_phase
+  glyph_scales_reset()
+  etf_done(t)
+}
+
+test "emit_text_lines_core: sparse 100k-space paragraph caps instance buffer allocation" {
+  clear_shapes()
+  let t = etf_tester()
+  let buf = StringBuilder::new()
+  for _ in 0..<100000 {
+    buf.write_char(' ')
+  }
+  buf.write_string("\nX")
+  let tl = layout_text(buf.to_string(), 14.0, 400, 1000000.0, true, line=20.0)
+  etlc_check(tl.line_count() >= 2, "expected >= 2 lines for sparse paragraph")
+
+  let c = g()
+  let saved_inst = c.inst
+  let saved_ninst = c.ninst
+  c.inst = FixedArray::make(0, 0.0f)
+  c.ninst = 0
+
+  push_clip(0.0, 0.0, 200.0, 100.0)
+  let fast = etf_emit(tl, 0.0, 0.0, 0x112233FFL, 1.0, general=false)
+  let fast_len = c.inst.length()
+  let slow = etf_emit(tl, 0.0, 0.0, 0x112233FFL, 1.0, general=true)
+  pop_clip()
+
+  c.inst = saved_inst
+  c.ninst = saved_ninst
+
+  etlc_same_run("sparse 100k", fast, slow)
+  etlc_check(fast.n == 1, "expected 1 visible glyph 'X', got \{fast.n}")
+  etlc_check(fast_len < 65536, "expected sparse paragraph not to preallocate huge inst buffer, got \{fast_len}")
+  etf_done(t)
+}

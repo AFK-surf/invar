@@ -2285,13 +2285,18 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     paint_ahead_flush()
   }
-  // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line_core, the
-  // same instances a glyph at a time below makes, made with what they share worked out once)
-  if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
-    // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
-    let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
-    self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
-    return
+  // (plain glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line_core /
+  // Ctx::emit_text_lines_core, the same instances a glyph at a time below makes, with what they share worked out once
+  // and whole lines outside the vertical clip skipped in O(1))
+  if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
+    if tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1 {
+      let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
+      self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
+      return
+    } else if glyph_scale_slot_peek(sc / zoom) >= 0 {
+      self.emit_text_lines_core(s, tl, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
+      return
+    }
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = tl.xs_raw.is_empty()
@@ -2838,21 +2843,7 @@ fn Ctx::emit_text_line_core(
     if first < 0 {
       // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, its rounded
       // shapes' rects (60-63 and 40-51) among them, no picture, notch, turn or fade: push_inst's)
-      for j in 0..<inst_size {
-        a[b + j] = 0.0f
-      }
-      for j in 0..<4 {
-        a[b + 16 + j] = clip_stack[k + j].to_float()
-      }
-      for j in 0..<8 {
-        a[b + 24 + j] = clip_stack[k + 4 + j].to_float()
-      }
-      for j in 0..<12 {
-        a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
-      }
-      for j in 0..<4 {
-        a[b + 60 + j] = clip_stack[k + 24 + j].to_float()
-      }
+      emit_text_first_clip(a, b, k)
       first = b
     } else {
       a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
@@ -2885,6 +2876,298 @@ fn Ctx::emit_text_line_core(
     if keep_owners {
       let x0 = x_line + xc + pad
       inst_cell(i, gx, gw, x0, x0 + adv[c] - 2.0 * pad)
+    }
+  }
+  if ready_hits > 0 {
+    view::meter_add(view::WorkCount::GlyphReadyHit, ready_hits)
+  }
+  if no_glyph_hits > 0 {
+    view::meter_add(view::WorkCount::GlyphNoGlyph, no_glyph_hits)
+  }
+}
+
+fn emit_text_first_clip(a : FixedArray[Float], b : Int, k : Int) -> Unit {
+  for j in 0..<inst_size {
+    a[b + j] = 0.0f
+  }
+  for j in 0..<4 {
+    a[b + 16 + j] = clip_stack[k + j].to_float()
+  }
+  for j in 0..<8 {
+    a[b + 24 + j] = clip_stack[k + 4 + j].to_float()
+  }
+  for j in 0..<12 {
+    a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+  }
+  for j in 0..<4 {
+    a[b + 60 + j] = clip_stack[k + 24 + j].to_float()
+  }
+}
+
+///|
+/// Multi-line plain-text twin of `Ctx::emit_text_line_core`: skips lines wholly outside the vertical clip in O(1)
+/// when `row_band` is off (while `paint_ahead` and active `row_band` still walk clusters), caps the initial
+/// instance reservation at 512 clusters (32,768 floats / 128 KiB) and grows on demand for sparse paragraphs, hoists per-line
+/// origin/baseline/alignment and per-run ink/clip/scale_slot out of the glyph loop, and blits the first glyph's
+/// invariant instance fields across every subsequent glyph. Produces the exact same instances, `unplaced`, `kept`,
+/// owner records and counters as `Ctx::emit_text`'s general loop.
+fn Ctx::emit_text_lines_core(
+  self : Ctx,
+  s : Shaped,
+  tl : TextLayout,
+  keys : Array[Int],
+  ox : Double,
+  oy : Double,
+  color : Int64,
+  alpha : Double,
+  center_in : Double,
+  unplaced : UnplacedGlyphs,
+  k : Int,
+  mono_face : Bool,
+  sets : Array[WordsSet],
+) -> Unit {
+  let n = s.count()
+  let lines = tl.lines.line_start.length()
+  let line_start = tl.lines.line_start
+  let line_end = tl.lines.line_end
+  let line_w_arr = tl.lines.line_w
+  let line_of = tl.lines.line_of
+  let ascent = tl.ascent
+  let line_h = tl.line_h
+  let xs_raw = tl.xs_raw
+  let lead = tl.lines.lead
+  let cy0 = clip_stack[k + 1]
+  let cy1 = clip_stack[k + 3]
+  let has_clamped = s.has_mono_clamped()
+  let check_fit = has_clamped || (s.keys.length() != n && (mono_face || sets_has_mono(sets)))
+  let sc = self.scale
+  let sc_z = sc / words_zoom.v
+  let track = !physical_equal(unplaced, empty_unplaced_glyphs)
+  let cut = glyphs_cut_across(k, track)
+  let cut_x0 = if cut { clip_stack[k] } else { 0.0 }
+  let cut_x1 = if cut { clip_stack[k + 2] } else { 0.0 }
+  let keep_owners = inst_owners_kept()
+  let ink = match ink_now.v {
+    Some(i) => i
+    Option::None => color
+  }
+  let a_eff = alpha * words_alpha.v
+  let (ink_r, ink_g, ink_b, ink_a) = if !self.frame_p3 {
+    (
+      (((ink >> 24) & 0xFFL).to_double() / 255.0).to_float(),
+      (((ink >> 16) & 0xFFL).to_double() / 255.0).to_float(),
+      (((ink >> 8) & 0xFFL).to_double() / 255.0).to_float(),
+      ((ink & 0xFFL).to_double() / 255.0 * a_eff).to_float(),
+    )
+  } else {
+    let (r0, g0, b0, a0) = color::unpack_for_gamut(ink, true)
+    (r0.to_float(), g0.to_float(), b0.to_float(), (a0 * a_eff).to_float())
+  }
+  let white = (255.0 / 255.0).to_float()
+  let white_a = (255.0 / 255.0 * a_eff).to_float()
+  let sl = glyph_scale_slot_peek(sc_z)
+  // Reserve conservatively for visible lines only (no over-allocation on tall offscreen paragraphs).
+  let mut vis_cap = 0
+  for l in 0..<lines {
+    let top = oy + l.to_double() * line_h
+    if !(top > cy1 || top + line_h < cy0) {
+      vis_cap = vis_cap + (line_end[l] - line_start[l])
+    }
+  }
+  if vis_cap == 0 {
+    if row_band.v is Some(_) {
+      for c in 0..<n {
+        if keys[c] >= 0 {
+          left_out()
+        }
+      }
+    }
+    return
+  }
+  let init_cap = if vis_cap > 512 { 512 } else { vis_cap }
+  self.ensure_inst((self.ninst + init_cap) * inst_size)
+  let scale_bits = sl << 28
+  let kept = glyphs_kept.v
+  let carried_y = glyphs_carried[1]
+  let origin_x = glyph_origin_x.v
+  let carried_x = glyphs_carried[0]
+  let m_x = carried_x - origin_x
+  let same_x_assoc = (origin_x == 0.0 || carried_x == 0.0) && sc > 0.0
+  let pad = s.extra.pad
+  let mut a = self.inst
+  let mut a_cap = a.length() / inst_size
+  let adv = s.adv
+  let shift = s.extra.shift
+  let has_shift = !shift.is_empty()
+  let has_lead = !lead.is_empty()
+  let glyphs = text_cache.glyphs
+  let mut first = -1
+  let mut last_ox = 0.0
+  let mut last_ox_div = 0.0
+  let mut mono = text_cache.atlas
+  let mut last_mono_plot = -1
+  let mut ready_hits = 0
+  let mut no_glyph_hits = 0
+  let row_t = (oy - carried_y) * sc
+  let row_tp = row_t.round()
+  for l in 0..<lines {
+    let ls = line_start[l]
+    let le = line_end[l]
+    let lf = l.to_double()
+    let top = oy + lf * line_h
+    if top > cy1 || top + line_h < cy0 {
+      if row_band.v is Some(_) {
+        for c in ls..<le {
+          if keys[c] >= 0 {
+            left_out()
+          }
+        }
+      }
+      continue
+    }
+    let dx = words_line_dx(center_in, line_w_arr[l])
+    let x_line = ox + dx
+    let base = lf * line_h + ascent
+    let unplaced_base = top + ascent
+    let row_base_px = row_tp + (row_t - row_tp + base * sc + 0.5 + tie_slack).floor()
+    let mut has_last_oy = false
+    let mut last_oy = 0.0
+    let mut last_gy = 0.0
+    for c in ls..<le {
+      let base_key = keys[c]
+      if base_key < 0 {
+        continue
+      }
+      let xc = xs_raw[c]
+      let dx_shift = if has_shift { sparse_at(shift, c) } else { 0.0 }
+      let dx_lead = if has_lead { sparse_at(lead, c) } else { 0.0 }
+      let pen = x_line + (xc + pad + dx_shift - dx_lead)
+      let mut col_px = 0.0
+      let key = if same_x_assoc {
+        let qf = glyph_qf((pen - m_x) * sc)
+        col_px = glyph_col_of(qf)
+        (base_key & 0x03FFFFFF) | (glyph_sub_of_col(qf, col_px) << 26) | scale_bits
+      } else {
+        glyph_sub(base_key, pen, sc, 1.0) | scale_bits
+      }
+      let slot = glyphs.find_slot(key)
+      let cached = if slot >= 0 { glyphs.val_at(slot) } else { no_glyph }
+      let g = if slot < 0 || glyph_other_scale(cached, sc_z) {
+        let placed = glyph(key, sc_z)
+        mono = text_cache.atlas
+        last_mono_plot = -1
+        placed
+      } else {
+        if cached.plot >= 0 {
+          if cached.in_colour {
+            atlas_of(true).drawn(cached.plot)
+          } else if cached.plot != last_mono_plot {
+            match mono {
+              Some(atlas) => atlas.drawn(cached.plot)
+              None => atlas_of(false).drawn(cached.plot)
+            }
+            last_mono_plot = cached.plot
+          }
+          ready_hits += 1
+        } else {
+          no_glyph_hits += 1
+          if cached.plot == -2 && shot_guard.v {
+            atlas_ran_short(key, 0, 0)
+          }
+        }
+        if kept is Some(record) {
+          record.push(key, cached.u, cached.v)
+        }
+        cached
+      }
+      if g.gw <= 0.0 {
+        continue
+      }
+      let gx0 = if same_x_assoc {
+        if first < 0 || last_ox.reinterpret_as_int64() != g.ox.reinterpret_as_int64() {
+          last_ox = g.ox
+          last_ox_div = (g.ox * sc).round() / sc
+        }
+        col_px / sc + last_ox_div + m_x
+      } else {
+        glyph_x(pen, g.ox, sc)
+      }
+      if !has_last_oy || last_oy != g.oy {
+        has_last_oy = true
+        last_oy = g.oy
+        last_gy = (row_base_px + (g.oy * sc + 0.5).floor()) / sc + carried_y
+      }
+      let mut gx = gx0
+      let mut gy = last_gy
+      let mut gw = g.gw
+      let mut gh = g.gh
+      let mut fit_cell = 0.0
+      if check_fit && !g.color {
+        let cell = mono_fit_shaped(s, c, line_of, adv[c] - 2.0 * pad - dx_lead, mono_face, sets, has_clamped~)
+        if cell != 0.0 {
+          let (fc, fx, fy, fw, fh) = mono_fit_apply(cell, base_key, sc_z, 1.0, gy, g.gw, g.gh, pen)
+          if fc != 0.0 {
+            fit_cell = fc
+            gx = fx
+            gy = fy
+            gw = fw
+            gh = fh
+          }
+        }
+      }
+      if cut && (gx + gw < cut_x0 - 1.0 || gx > cut_x1 + 1.0) {
+        continue
+      }
+      let i = self.ninst
+      if track {
+        if fit_cell == 0.0 {
+          unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
+        } else {
+          unplaced.push(i, pen, g.ox, unplaced_base, g.oy, gx - pen, gy - last_gy, base_key, 1.0)
+          unplaced.fit_last(fit_cell)
+        }
+      }
+      if i >= a_cap {
+        self.ensure_inst((i + 1) * inst_size)
+        a = self.inst
+        a_cap = a.length() / inst_size
+      }
+      let b = i * inst_size
+      if first < 0 {
+        emit_text_first_clip(a, b, k)
+        first = b
+      } else {
+        a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
+      }
+      a[b] = gx.to_float()
+      a[b + 1] = gy.to_float()
+      a[b + 2] = gw.to_float()
+      a[b + 3] = gh.to_float()
+      if g.color {
+        a[b + 5] = 3.0f
+        a[b + 8] = white
+        a[b + 9] = white
+        a[b + 10] = white
+        a[b + 11] = white_a
+      } else {
+        a[b + 5] = 1.0f
+        a[b + 8] = ink_r
+        a[b + 9] = ink_g
+        a[b + 10] = ink_b
+        a[b + 11] = ink_a
+      }
+      a[b + 12] = g.u.to_float()
+      a[b + 13] = g.v.to_float()
+      a[b + 14] = (g.gw * sc_z).to_float()
+      a[b + 15] = (g.gh * sc_z).to_float()
+      if keep_owners {
+        inst_owned(i)
+      }
+      self.ninst = i + 1
+      if keep_owners {
+        let x0 = x_line + xc + pad
+        inst_cell(i, gx, gw, x0, x0 + adv[c] - 2.0 * pad)
+      }
     }
   }
   if ready_hits > 0 {
