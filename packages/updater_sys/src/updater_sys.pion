@@ -1,4 +1,4 @@
-// Thin re-export of the official `AFK-surf/pion-native` `updater_sys` (`updater_sys-v0.1.1`): locks, durable writes,
+// Thin re-export of the official `AFK-surf/pion-native` `updater_sys` (at `updater_cli-v0.1.2`): locks, durable writes,
 // processes, bundle swaps, managed-install detection and downloads, with their C and Objective-C there alone.
 
 import "updater_sys_pkg"

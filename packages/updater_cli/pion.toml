@@ -4,5 +4,5 @@ version = "0.1.0"
 license = "MIT"
 
 [dependencies]
-updater_cli_pkg = { package = "updater_cli", git = "https://github.com/AFK-surf/pion-native.git", tag = "updater_cli-v0.1.1", subdir = "packages/updater_cli" }
+updater_cli_pkg = { package = "updater_cli", git = "https://github.com/AFK-surf/pion-native.git", tag = "updater_cli-v0.1.2", subdir = "packages/updater_cli" }
 updater_sys = { path = "../updater_sys" }

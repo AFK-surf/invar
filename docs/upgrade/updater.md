@@ -1,7 +1,7 @@
 # The updater comes from the official packages
 
-`packages/updater_sys` and `packages/updater_cli` hand on `AFK-surf/pion-native`'s `updater_sys-v0.1.1` and
-`updater_cli-v0.1.1`, and `packages/updater` rests on `updater-v0.3.9`. An app that builds its helper from
+`packages/updater_sys` and `packages/updater_cli` hand on `AFK-surf/pion-native`'s `updater_sys` and `updater_cli`, both
+at `updater_cli-v0.1.2`, and `packages/updater` rests on `updater-v0.3.10`. An app that builds its helper from
 `packages/updater_cli` and calls the host's `update_*` alone changes its manifest and nothing else:
 
 ```toml

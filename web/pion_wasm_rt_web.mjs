@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@5bb3d4d694ec runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@fad3cb8cf7f2 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -297,7 +297,7 @@ export function createPionRuntime(opts = {}) {
           relinkHuge(bPrev, hNext);
           const tb = (h + asz) >>> 0, te = (h + hSz) >>> 0;
           if (ht <= bp) { su32(slabCtl + 280, bp); setHp(tb); su32(slabCtl + 40, te); }
-          else if (((te - tb) >>> 0) > ((be - bp) >>> 0)) { setHp(tb); su32(slabCtl + 40, te); donateRange(bp, be); }
+          else if (bp === be) { setHp(tb); su32(slabCtl + 40, te); }
           else donateRange(tb, te);
         }
         return commit(h, asz);
