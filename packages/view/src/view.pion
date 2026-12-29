@@ -17532,7 +17532,9 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
       }
       Option::None => ()
     }
-    self.comes(v, self.tree.along_now(v.at, now), 1.0, spec?=spec, uncut?=uncut, list_way?=list_way) |> ignore
+    if !self.comes(v, self.tree.along_now(v.at, now), 1.0, spec?=spec, uncut?=uncut, list_way?=list_way) {
+      self.tree.open_at_once(v)
+    }
   }
   self.tree.marked()
 }
@@ -18435,6 +18437,31 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   m.prop_stop(tree, Comes.ord())
   tree.layout_marked_at(v.at)
   tree.look_marked_at(v.at, words=true, state=true)
+}
+
+///|
+/// The way node `m` (of `v`) is on over now, not at the end it had.
+fn come_over_now(tree : Tree, v : View, m : Node) -> Unit {
+  (m.interact.motion.come_off)()
+  // (come_done waits for the end it had otherwise)
+  m.flex.style_mut().come_mut().come_ends = tree.cause_now()
+  // invalidate comes_end_flow cache on come_ends update
+  tree.comes_invalidate()
+  come_done(tree, v, m)
+}
+
+///|
+/// Node `v`, shown again by its structure with no way made for it: there at once, the way it was closing by over. Kept on
+/// that way it closes all the same, and one whose leaving was called off stays shut, each frame asking for the next.
+fn Tree::open_at_once(self : Tree, v : View) -> Unit {
+  guard v.live() is Some(n) && n.coming() && n.flex.style.come_to() <= 0.0 else { return }
+  // (all back from its leaving too: let go of again, it leaves from whole)
+  n.set_back_at(-1.0)
+  // (in a transition too, a change done at once in the box that lays it out, for what judges how what moves goes:
+  // boxes_changed.pion)
+  let h = self.box_holder(v.at)
+  if self.box_change_kept(h) { self.box_changed(h, kid=v.at, at_once=true) }
+  come_over_now(self, v, n)
 }
 
 ///|

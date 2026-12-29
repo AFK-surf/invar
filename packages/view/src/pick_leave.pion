@@ -109,7 +109,8 @@ fn show_held_share(v : View, going : Bool, at : Double) -> Double {
     }
   }
   let p = leave_held_progress(v, at)
-  if going {
+  // (one shown again where no way back is made is whole at once: Tree::open_at_once)
+  if going && v.live() is Some(m) && m.left_at() >= 0.0 {
     1.0 - p
   } else {
     p
@@ -399,14 +400,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           }
           leaving_faders.clear()
           gone_by.v = -1.0 / 0.0
-          if p.live() is Some(m) && m.coming() {
-            (m.interact.motion.come_off)()
-            // (its way over now, not at the end it had: come_done waits for that end otherwise)
-            m.flex.style_mut().come_mut().come_ends = tree.cause_now()
-            // invalidate comes_end_flow cache on come_ends update
-            tree.comes_invalidate()
-            come_done(tree, p, m)
-          }
+          if p.live() is Some(m) && m.coming() { come_over_now(tree, p, m) }
           p.leave(old.fader, 0.0)
           let now = fader(p, k, -1.0 / 0.0)
           had.v = Some((k, now))
@@ -604,6 +598,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (Tree::come_group_settle))
         if way && waits > at {
           tree.pick_waits.set(p.at, waits)
+        }
+        if !way && !now.none {
+          tree.open_at_once(p)
         }
         if in_list {
           way_told.set(way_told.untracked() + 1)

@@ -1,0 +1,333 @@
+import "collections"
+import "halt"
+import "signals"
+
+// What a structure lets go of over a way and shows again meanwhile, where no way back can be made (its page laid out
+// nowhere, motion reduced, its row wrapping or nothing else in it by now): there at once, whole, all beside and under it
+// where they are on a page made so, the tree at rest: nothing left of its way or of its leaving. (What a Tester's judge
+// says of it: ui's back_on_way_test.pion.)
+
+///|
+struct BackPage {
+  tree : Tree
+  shown : signals::Signal[Bool]
+  away : signals::Signal[Bool]
+  wraps : signals::Signal[Bool]
+  alone : signals::Signal[Bool]
+  reduced : signals::Ref[Bool]
+}
+
+///|
+let back_mark : Int64 = 0xAA6622FFL
+
+///|
+/// What structure `kind` shows, one before it and one after (none: `alone`), where it `lies`; under them one more.
+fn back_page(kind : String, lies : String, alone~ : Bool = false) -> BackPage {
+  let (shown, away, wraps) = (signals::signal(true), signals::signal(false), signals::signal(false))
+  let alone = signals::signal(alone)
+  let reduced = signals::ref_new(false)
+  let mark = fn(v : View) { v.fixed(16.0, 16.0).ground(back_mark) |> ignore }
+  let shows = fn(v : View, on : Bool) {
+    if on {
+      v.ground(0x778899FFL).box(fn(b : View) { b.fixed(120.0, 30.0) |> ignore })
+      // (as opaque as it is there, as a pick(leave=) draws what it shows by itself)
+      if kind != "pick(leave=)" { v.alpha(fn() { 1.0 - v.going() }) |> ignore }
+    }
+  }
+  let row = lies == "along a row" || lies == "along a row of a list"
+  let holds = fn(r : View) {
+    r.show(fn() { !alone.get() }, mark, at_once=true)
+    match kind {
+      "show" => r.show(fn() { shown.get() }, fn(v : View) { shows(v, true) }, along_row=row)
+      "each" => r.each(fn() { if shown.get() { [1] } else { [] } }, fn(k : Int) { k }, fn(v, _) { shows(v, true) }, along_row=row)
+      "pick(leave_of=)" => r.pick(fn() { shown.get() }, shows, leave_of=fn(_, _) { 200.0 }, along_row=row)
+      _ => r.pick(fn() { shown.get() }, shows, leave=100.0, along_row=row)
+    }
+    r.show(fn() { !alone.get() }, mark, at_once=true)
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.fixed(340.0, 300.0).laid_nowhere(fn() { away.get() })
+      let lines = fn(r : View) {
+        r.row(row).wraps(fn() { if wraps.get() { Some(0.0) } else { None } })
+        // (as tall with nothing in it: a list keeps no block that is not)
+        if lies == "along a row of a list" { r.height(46.0) |> ignore }
+        holds(r)
+      }
+      if lies == "in a page's list" || lies == "along a row of a list" {
+        page.scrolls_window(Scroll::list(), fn() { [0, 1] }, fn(slot : View, k : Int) {
+          slot.box(if k == 0 { lines } else { mark }) |> ignore
+        }) |> ignore
+      } else {
+        page.box(lines)
+        page.box(mark) |> ignore
+      }
+    }) |> ignore
+  })
+  tree.reduces_motion(fn() { reduced.v })
+  let p = BackPage::{ tree, shown, away, wraps, alone, reduced }
+  for i in 0..=5 { p.frame(i.to_double() * 16.0) }
+  p
+}
+
+///|
+fn BackPage::frame(self : BackPage, at : Double) -> Unit { self.tree.frame(340.0, 300.0, now=at) |> ignore }
+
+///|
+/// Where the ones before, after and under it are drawn; `whole`, and it: where, how big and how opaque.
+fn BackPage::drawn(self : BackPage, whole : Bool) -> String {
+  let seen = collections::arr_filter(self.tree.drawn(), fn(d) { d.ground == back_mark || (whole && d.ground != 0L) })
+  collections::arr_map(seen, fn(d) { "(\{d.x}, \{d.y}) \{d.w}x\{d.h} at \{d.alpha}" }).join("; ")
+}
+
+///|
+test "back at once: shown again on its way out where no way back can be made: whole, the tree at rest" {
+  for kind in ["show", "each", "pick(leave_of=)", "pick(leave=)"] {
+    for lies in ["down a column", "along a row", "in a page's list", "along a row of a list"] {
+      for why in ["laid out nowhere", "motion reduced", "its row wraps", "alone in its row"] {
+        let alone = why == "alone in its row"
+        if (alone || why == "its row wraps") && (lies == "down a column" || lies == "in a page's list") { continue }
+        let said = "\{kind} \{lies}, \{why}"
+        let made = back_page(kind, lies, alone~)
+        let (stands, whole) = (made.drawn(false), made.drawn(true))
+        made.tree.dispose()
+        let p = back_page(kind, lies)
+        let no_way = fn(on : Bool) {
+          match why {
+            "laid out nowhere" => p.away.set(on)
+            "motion reduced" => p.reduced.v = on
+            "alone in its row" => p.alone.set(true)
+            _ => p.wraps.set(on)
+          }
+        }
+        p.tree.event(100.0, fn() { p.shown.set(false) })
+        // (the place of a pick(leave=) sets out once what it showed has faded, at 200)
+        for at in [100.0, 150.0, 200.0, 250.0] { p.frame(at) }
+        if p.drawn(false) == stands { halt::saying("\{said}: not on its way out") }
+        p.tree.event(250.0, fn() { no_way(true) })
+        p.frame(260.0)
+        p.tree.event(260.0, fn() { p.shown.set(true) })
+        p.frame(270.0)
+        p.tree.event(270.0, fn() { no_way(false) })
+        for i in 0..<60 {
+          p.frame(280.0 + i.to_double() * 16.0)
+          let now = p.drawn(false)
+          if now != stands { halt::saying("\{said}: frame \{i}, beside and under it \{now}, on a page made so \{stands}") }
+          // (whole and at rest from the first frame on; what a pick(leave=) shows fades in)
+          if kind == "pick(leave=)" && i < 59 { continue }
+          let now = p.drawn(true)
+          if now != whole { halt::saying("\{said}: frame \{i}, \{now}, on a page made so \{whole}") }
+          if p.tree.clock_read() || p.tree.wake() is Some(_) { halt::saying("\{said}: frame \{i}, not at rest") }
+        }
+        p.tree.dispose()
+      }
+    }
+  }
+}
+
+///|
+/// A pick(leave=) along a row in a page's list: some keys shown one after another, each as wide as `older` says, then one
+/// more, which is let go of for a key that shows nothing as its row wraps (no way is made then) and picked again as it
+/// goes, its row wrapping no more and the one beside it gone, `early` as its row wrapped. It is seen again from the next
+/// frame on, and never less; none of the older ones is.
+fn picked_again_alone(reused : Bool, early : Bool, older : Array[Double]) -> Unit {
+  let (key, wraps, beside) = (signals::signal(0), signals::signal(false), signals::signal(true))
+  let line = fn(r : View) {
+    r.row(true).fixed(300.0, 46.0).wraps(fn() { if wraps.get() { Some(0.0) } else { None } })
+    r.pick(
+      fn() { key.get() },
+      fn(v : View, k : Int) {
+        guard k >= 0 else { return }
+        let last = k == older.length()
+        v.ground(if last { 0x99AABBFFL } else { 0x778899FFL })
+        v.box(fn(b : View) { b.fixed(if last { 73.0 } else { older[k] }, 30.0) |> ignore }) |> ignore
+      },
+      leave=40.0,
+      along_row=true,
+    )
+    r.show(fn() { beside.get() }, fn(v : View) { v.fixed(16.0, 16.0) |> ignore }, at_once=true)
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.fixed(340.0, 300.0)
+      if reused {
+        page.scrolls_reused(Scroll::list(), fn() { [0] }, fn(slot : View, _ : () -> Int) { slot.box(line) |> ignore }) |> ignore
+      } else {
+        page.scrolls_window(Scroll::list(), fn() { [0] }, fn(slot : View, _ : Int) { slot.box(line) |> ignore }) |> ignore
+      }
+    }) |> ignore
+  })
+  // (how opaque the older ones are drawn, the most of them, and the last one, a frame at `at`)
+  let seen = fn(at : Double) {
+    tree.frame(340.0, 300.0, now=at) |> ignore
+    let mut old = 0.0
+    let mut last = 0.0
+    for d in tree.drawn() {
+      if d.ground == 0x778899FFL { old = dmax(old, d.alpha) }
+      if d.ground == 0x99AABBFFL { last = dmax(last, d.alpha) }
+    }
+    (old, last)
+  }
+  let said = "reused \{reused}, beside it gone early \{early}, \{older.length()} before it"
+  seen(0.0) |> ignore
+  let mut at = 100.0
+  for k in 1..=older.length() {
+    tree.event(at, fn() { key.set(k) })
+    for i in 0..<10 { seen(at + i.to_double() * 8.0) |> ignore }
+    at += 104.0
+  }
+  tree.event(at - 24.0, fn() {
+    wraps.set(true)
+    if early { beside.set(false) }
+  })
+  let alone = seen(at - 6.0)
+  tree.event(at - 4.0, fn() { key.set(-1) })
+  seen(at - 3.0) |> ignore
+  tree.event(at + 12.0, fn() {
+    wraps.set(false)
+    beside.set(false)
+  })
+  let gone = seen(at + 27.0)
+  if alone.0 > 0.0 || alone.1 <= 0.0 || gone != (0.0, 0.0) {
+    halt::saying("\{said}: \{alone.0} and \{alone.1} seen, then \{gone.0} and \{gone.1}")
+  }
+  tree.event(at + 28.0, fn() { key.set(older.length()) })
+  let mut was = 0.0
+  for i in 0..<90 {
+    let now = seen(at + 29.0 + i.to_double() * 8.0)
+    if now.0 > 0.0 || now.1 <= 0.0 || now.1 < was {
+      halt::saying("\{said}: frame \{i}, \{now.0} of the older ones seen, \{was} of it, then \{now.1}")
+    }
+    was = now.1
+  }
+  if was < 1.0 || tree.clock_read() || tree.wake() is Some(_) { halt::saying("\{said}: \{was} at the end, or not at rest") }
+  tree.dispose()
+}
+
+///|
+test "back at once: a key picked again as it goes, alone in its row by now, is seen at once, and none before it" {
+  for reused in [false, true] {
+    for early in [true, false] {
+      for older in [[120.0], [120.0, 100.0], [120.0, 180.0, 104.0], [120.0, 180.0, 104.0, 140.0]] {
+        picked_again_alone(reused, early, older)
+      }
+    }
+  }
+}
+
+///|
+test "back at once: a pick(leave=) turned as its place opens, motion reduced by now: the end of that way waited for no more" {
+  let p = back_page("pick(leave=)", "down a column")
+  p.tree.event(100.0, fn() { p.shown.set(false) })
+  for i in 0..<40 { p.frame(100.0 + i.to_double() * 16.0) }
+  p.tree.event(800.0, fn() { p.shown.set(true) })
+  p.frame(816.0)
+  p.reduced.v = true
+  p.tree.event(820.0, fn() { p.shown.set(false) })
+  p.frame(836.0)
+  if p.tree.clock_read() || p.tree.wake() is Some(_) { halt::saying("not at rest: \{p.tree.wake().unwrap_or(-1.0)}") }
+  p.tree.dispose()
+}
+
+///|
+test "back at once: a way that is over now ends now for what reads its end in the same change" {
+  let shown = signals::signal(false)
+  let made : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { shown.get() }, fn(v : View) {
+      made.v = Some(v)
+      v.box(fn(b : View) { b.fixed(120.0, 30.0) |> ignore }) |> ignore
+    })
+    root.box(fn(under : View) { under.fixed(16.0, 16.0) |> ignore }) |> ignore
+  })
+  let frame = fn(at : Double) { tree.frame(340.0, 300.0, now=at) |> ignore }
+  frame(0.0)
+  tree.event(100.0, fn() { shown.set(true) })
+  frame(116.0)
+  guard made.v is Some(v) && v.live() is Some(n) && n.coming() else { halt::saying("not on its way") }
+  tree.event(130.0, fn() {
+    let was = tree.comes_end_flow(v.at)
+    come_over_now(tree, v, n)
+    let now = tree.comes_end_flow(v.at)
+    if was <= 130.0 || now != 130.0 { halt::saying("its end read at \{was}, then at \{now}, not at 130") }
+  })
+  tree.dispose()
+}
+
+///|
+test "back at once: not a place closed and at rest: shown again, the end of its way before stands" {
+  let p = back_page("pick(leave=)", "along a row")
+  p.tree.event(100.0, fn() { p.shown.set(false) })
+  for i in 0..<40 { p.frame(100.0 + i.to_double() * 16.0) }
+  p.tree.event(800.0, fn() { p.wraps.set(true) })
+  p.frame(816.0)
+  let was = p.tree.comes_end_in(p.tree.root().at)
+  p.tree.event(900.0, fn() { p.shown.set(true) })
+  p.frame(916.0)
+  let now = p.tree.comes_end_in(p.tree.root().at)
+  if was < 200.0 || was > 800.0 || now != was { halt::saying("the end of its way before at \{was}, then at \{now}") }
+  p.tree.dispose()
+}
+
+///|
+test "back at once: not a place that shows nothing again: it goes on closing" {
+  let (key, wraps) = (signals::signal(0), signals::signal(false))
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).width(330.0).wraps(fn() { if wraps.get() { Some(0.0) } else { None } })
+      r.pick(
+        fn() { key.get() },
+        fn(v : View, k : Int) { if k == 0 { v.box(fn(b : View) { b.fixed(120.0, 30.0) |> ignore }) |> ignore } },
+        leave=40.0,
+        along_row=true,
+      )
+      r.box(fn(v : View) { v.fixed(16.0, 16.0).ground(back_mark) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  // (where the one after it is, a frame at `at`)
+  let after = fn(at : Double) {
+    tree.frame(340.0, 300.0, now=at) |> ignore
+    let mut x = -1.0
+    for d in tree.drawn() { if d.ground == back_mark { x = d.x } }
+    x
+  }
+  after(0.0) |> ignore
+  tree.event(100.0, fn() { key.set(1) })
+  for i in 0..<5 { after(100.0 + i.to_double() * 16.0) |> ignore }
+  tree.event(180.0, fn() { wraps.set(true) })
+  let was = after(196.0)
+  tree.event(200.0, fn() { key.set(2) })
+  let now = after(212.0)
+  if now <= 0.0 || now >= was || was - now > 30.0 { halt::saying("the one after it at \{was}, a frame later at \{now}") }
+  tree.dispose()
+}
+
+///|
+test "back at once: not one let go of as it opens and brought back by an answer: on with that way" {
+  let items : signals::Signal[Array[Int]] = signals::signal([])
+  let tree = Tree::new(fn(root : View) {
+    root.each(
+      fn() { items.get() },
+      fn(k : Int) { k },
+      fn(v : View, _) { v.box(fn(b : View) { b.fixed(120.0, 30.0) |> ignore }) |> ignore },
+      leave=300.0,
+      come_way=(200.0, fn(x) { x }),
+    )
+    root.box(fn(under : View) { under.fixed(16.0, 16.0).ground(back_mark) |> ignore }) |> ignore
+  })
+  let frame = fn(at : Double) { tree.frame(340.0, 300.0, now=at) |> ignore }
+  frame(0.0)
+  tree.event(100.0, fn() { items.set([1]) })
+  frame(100.0)
+  tree.event(150.0, fn() { items.set([]) })
+  frame(150.0)
+  tree.event(160.0, fn() { answering(fn() { items.set([1]) }) })
+  for at in [160.0, 200.0, 250.0, 300.0, 350.0] {
+    frame(at)
+    let want = if at < 300.0 { 30.0 * (at - 100.0) / 200.0 } else { 30.0 }
+    for d in tree.drawn() {
+      if d.ground == back_mark && (d.y - want).abs() > 0.01 { halt::saying("at \{at}: under it at \{d.y}, not \{want}") }
+    }
+  }
+  tree.dispose()
+}

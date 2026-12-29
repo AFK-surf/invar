@@ -110,8 +110,8 @@ fn Tree::box_change_kept(self : Tree, h : Int) -> Bool {
 ///|
 /// The boxes node `h` lays out changed now (`kid`: the one put in, where it is one: what it is laid out as is read
 /// as it is judged, what binds it told by then; one laid out nowhere or over the others then took no room): kept where that is quiet (said so by a going told quiet as it is let go,
-/// Tree::quiet_said; else Tree::answer_quiet as it is now), once for `h` at that moment.
-fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
+/// Tree::quiet_said; else Tree::answer_quiet as it is now), or `at_once` whatever told it, once for `h` at that moment.
+fn Tree::box_changed(self : Tree, h : Int, kid? : Int, at_once~ : Bool = false) -> Unit {
   let kid = match kid {
     Some(k) if k >= 0 && k < self.nodes.length() => NodeId::{ at: k, gen: self.nodes[k].gen() }
     _ => NodeId::{ at: -1, gen: 0 }
@@ -120,7 +120,7 @@ fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
     Some(q) => q
     Option::None => self.binding_answered || self.answer_quiet(h)
   }
-  guard quiet else { return }
+  guard quiet || at_once else { return }
   let t = self.cause_now()
   let id = NodeId::{ at: h, gen: self.nodes[h].gen() }
   let all = self.boxes_changed
