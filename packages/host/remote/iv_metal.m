@@ -551,8 +551,7 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
     return IV_NO_SPACE;
   }
   pass_error = IV_OK;
-  prepare_pipelines();
-  if (!mpipe || !hpipe || !hopipe || !fpipe || !ppipe || !ppipe_deep || !cpipe ||
+  if (!prepare_pipelines() || !mpipe || !hpipe || !hopipe || !fpipe || !ppipe || !ppipe_deep || !cpipe ||
       !kpipe[4] || !csub_mask || !csub_bgra || !csub_rgba || !csub_deep || !adpipe || !adpeakpipe || !veilpipe ||
       !atlas || !stand_tex || !stand_catlas) {
     iv_gpu_destroy(service);

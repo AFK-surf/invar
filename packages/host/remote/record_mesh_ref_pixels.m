@@ -6,7 +6,7 @@
 //     packages/host/remote/record_mesh_ref_pixels.m packages/host/native/apple_render.m \
 //     packages/host/native/apple_text.m \
 //     -framework AppKit -framework Foundation -framework Metal -framework QuartzCore \
-//     -framework CoreGraphics -framework CoreText -framework ImageIO \
+//     -framework CoreGraphics -framework CoreText -framework ImageIO -lz \
 //     -o "$TMPDIR/record_mesh_ref_pixels" && "$TMPDIR/record_mesh_ref_pixels"
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
