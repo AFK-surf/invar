@@ -1,0 +1,1454 @@
+import "signals"
+import "collections"
+
+fn slc_linear(ms : Double) -> Flight {
+  Flight::{
+    way: fn(_d : Double) -> (Double, (Double) -> Double) {
+      (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { t / ms } })
+    },
+  }
+}
+
+fn slc_is_drawn(tree : Tree, id : NodeId) -> Bool {
+  let found = signals::ref_new(false)
+  tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if a > 0.0 && c.id == id {
+      found.v = true
+    }
+    false
+  })
+  found.v
+}
+
+fn slc_seen_of(tree : Tree, ids : Array[NodeId]) -> Int {
+  let seen = signals::ref_new(0)
+  tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if a > 0.0 {
+      for id in ids {
+        if c.id == id {
+          seen.v = seen.v + 1
+          break
+        }
+      }
+    }
+    false
+  })
+  seen.v
+}
+
+fn slc_assert_disposed_clean(t : Tree) -> Unit {
+  let tid = t.phys_id
+  t.dispose()
+  for item in tree_motion_auxs.v {
+    debug_assert(item.tree_id != tid, "aux entry retained after dispose")
+  }
+  if tree_motion_last.v is Some(it) {
+    debug_assert(it.tree_id != tid, "last aux cache retained after dispose")
+  }
+  debug_assert(
+    t.shared_live.is_empty() &&
+    t.shared_moving.is_empty() &&
+    t.shared_stays.is_empty() &&
+    t.shared_n == 0 &&
+    t.shared_stays_hidden_ids == 0,
+    "shared counts retained after dispose",
+  )
+  debug_assert(
+    t.flights.is_empty() && t.arrivals.is_empty() && t.departures.is_empty(),
+    "motion queues retained after dispose",
+  )
+}
+
+fn slc_stays_no_double_draw(mode : Int) -> Unit {
+  let fl = slc_linear(if mode == 1 { 0.0 } else { 160.0 })
+  let open = signals::signal(true)
+  let other = signals::signal(false)
+  let st : signals::Ref[Option[NodeId]] = ref_new(None)
+  let mover : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(t : View) {
+      st.v = Some(t.id())
+      t.over(true).offset((10.0, 20.0)).width(48.0).height(32.0).ground(0x2B5CC7FFL).shared("photo", fl, stays=true)
+    })
+    root.show(fn() { open.get() }, fn(v : View) {
+      mover.v = Some(v.id())
+      v.over(true).offset((150.0, 80.0)).width(160.0).height(96.0).ground(0x2B5CC7FFL).shared("photo", fl, with_stays=true)
+    }, leave=320.0)
+    root.show(fn() { other.get() }, fn(v : View) {
+      v.over(true).offset((150.0, 200.0)).width(160.0).height(60.0).ground(0xBC6C22FFL).shared("different", fl)
+    })
+  })
+  let step = fn(t : Double) { tree.frame(400.0, 300.0, now=t) }
+  step(0.0)
+  step(200.0)
+  let s = collections::opt_unwrap(st.v)
+  let m = collections::opt_unwrap(mover.v)
+  debug_assert(!slc_is_drawn(tree, s) && slc_is_drawn(tree, m), "expected mover visible and stays hidden")
+  if mode == 2 {
+    debug_assert(!tree.in_change(), "expected outside change")
+    tree.root().leave(tree.handle(m.at), 320.0)
+  } else {
+    signals::batch(fn() {
+      open.set(false)
+      if mode == 3 { other.set(true) }
+    })
+  }
+  for t in [216.0, 280.0, 360.0, 488.0, 600.0] {
+    step(t)
+    let seen = slc_seen_of(tree, [s, m])
+    debug_assert(seen == 1, "mode=\{mode} t=\{t}: expected exactly 1 drawn, got \{seen}")
+    if t < 520.0 && mode != 0 {
+      debug_assert(!slc_is_drawn(tree, s) && slc_is_drawn(tree, m), "mode=\{mode} t=\{t}: stays revealed early")
+      debug_assert(tree.shared_moving.get("photo") == Some(1), "mode=\{mode} t=\{t}: moving count dropped")
+    }
+  }
+  let faults = ft.exit()
+  debug_assert(faults.is_empty(), "mode=\{mode} unexpected faults: " + faults.join(" | "))
+  debug_assert(!tree.alive_id(m) && slc_is_drawn(tree, s), "mode=\{mode} final state invalid")
+  debug_assert(tree.motion_aux().rested.is_empty(), "mode=\{mode} rested not cleared")
+  slc_assert_disposed_clean(tree)
+}
+
+test "shared_leaving: stays regular return keeps single drawn copy" { slc_stays_no_double_draw(0) }
+test "shared_leaving: stays zero duration keeps single drawn copy" { slc_stays_no_double_draw(1) }
+test "shared_leaving: stays outside change leave keeps single drawn copy" { slc_stays_no_double_draw(2) }
+test "shared_leaving: stays swapped ids keeps single drawn copy" { slc_stays_no_double_draw(3) }
+
+test "shared_leaving: cross-frame remount while leaving emits no fault" {
+  let fl = slc_linear(160.0)
+  let old_on = signals::signal(true)
+  let new_on = signals::signal(false)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { old_on.get() }, fn(v : View) {
+      v.width(120.0).height(80.0).ground(0x2B5CC7FFL).shared("card", fl)
+    }, leave=320.0)
+    root.show(fn() { new_on.get() }, fn(v : View) {
+      v.width(120.0).height(80.0).ground(0xBC6C22FFL).shared("card", fl)
+    }, leave=320.0)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  old_on.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  new_on.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=480.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "unexpected faults: " + fs.join(" | "))
+  debug_assert(t.shared_moving.get("card") == Some(1), "expected final count 1")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: outside change leave then remount emits no fault" {
+  let fl = slc_linear(160.0)
+  let show_new = signals::signal(false)
+  let ft = faults_enter()
+  let old_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      old_id.v = Some(v.id())
+      v.width(120.0).height(80.0).shared("hero", fl)
+    })
+    root.show(fn() { show_new.get() }, fn(v : View) {
+      v.width(120.0).height(80.0).shared("hero", fl)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let oid = collections::opt_unwrap(old_id.v)
+  t.root().leave(t.handle(oid.at), 300.0)
+  show_new.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=400.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "unexpected faults: " + fs.join(" | "))
+  debug_assert(t.shared_moving.get("hero") == Some(1), "expected count 1")
+  slc_assert_disposed_clean(t)
+}
+
+fn slc_nested_shared(outer_container : Bool) -> Unit {
+  let fl = slc_linear(160.0)
+  let old = signals::signal(true)
+  let fresh = signals::signal(false)
+  let inner : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { old.get() }, fn(v : View) {
+      v.width(160.0).height(96.0).ground(0x882222FFL).shared("card", fl, container=outer_container)
+      v.box(fn(c : View) {
+        inner.v = Some(c.id())
+        c.width(48.0).height(32.0).ground(0x2B5CC7FFL).shared("photo", fl)
+      })
+    }, leave=320.0)
+    root.show(fn() { fresh.get() }, fn(v : View) {
+      v.width(120.0).height(60.0).ground(0x2B5CC7FFL).shared("photo", fl)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let m = collections::opt_unwrap(inner.v)
+  old.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.leaving_at(m.at), "inner should inherit leaving state")
+  debug_assert(t.shared_moving.get("card") == Some(1), "card visible moving count")
+  debug_assert(t.shared_moving.get("photo") == Some(1), "photo visible moving count")
+  fresh.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(t.shared_moving.get("photo") == Some(2), "both visible leaving and new photo count in shared_moving")
+  t.frame(400.0, 300.0, now=420.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "container=\{outer_container} faults: " + fs.join(" | "))
+  debug_assert(t.shared_moving.get("card") is None && t.shared_moving.get("photo") == Some(1), "final counts wrong")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: nested shared parent container remount" { slc_nested_shared(true) }
+test "shared_leaving: nested shared parent plain remount" { slc_nested_shared(false) }
+
+fn slc_list_exchange(mode : Int, budget : Bool, boxed : Bool, flips : Bool) -> Unit {
+  let source = signals::signal(true)
+  let left = signals::signal([1, 2, 3])
+  let right = signals::signal([10, 11])
+  let fl = slc_linear(180.0)
+  let old : signals::Ref[Option[NodeId]] = ref_new(None)
+  let fresh : signals::Ref[Option[NodeId]] = ref_new(None)
+  let f = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(600.0).height(400.0).as_row().transitions_only()
+    root.box(fn(a : View) {
+      a.width(300.0).height(400.0)
+      if mode <= 1 || mode == 4 {
+        a.show(fn() { source.get() }, fn(v : View) {
+          old.v = Some(v.id())
+          v.width(280.0).height(48.0).ground(0x334455FFL).shared("item-2", fl, container=boxed)
+        }, leave=300.0)
+      } else {
+        a.scrolls_window(Scroll::list(), fn() { left.get() }, fn(v : View, k : Int) {
+          if k == 2 { old.v = Some(v.id()) }
+          v.width(280.0).height(48.0).ground(0x334455FFL).shared("item-\{k}", fl, container=boxed)
+        }, est=48.0, comes=fn(_k : Int) { true }, goes=fn(_k : Int) { true }, flips=flips)
+      }
+    })
+    root.box(fn(b : View) {
+      b.width(300.0).height(400.0)
+      b.scrolls_window(Scroll::list(), fn() { right.get() }, fn(row : View, k : Int) {
+        if k == 2 { fresh.v = Some(row.id()) }
+        row.width(280.0).height(48.0).ground(0x554433FFL).shared("item-\{k}", fl, container=boxed)
+      }, est=48.0, comes=fn(_k : Int) { true }, goes=fn(_k : Int) { true }, flips=flips)
+    })
+  })
+  let step = fn(now : Double) {
+    if budget { t.begin_frame_budget(now + 100.0, fn() { now }) }
+    t.advance(now)
+    t.frame(600.0, 400.0, now=now)
+    if budget { t.end_frame_budget() }
+  }
+  step(0.0)
+  step(16.0)
+  let o = collections::opt_unwrap(old.v)
+  debug_assert(t.alive_id(o) && fresh.v is None && t.shared_moving.get("item-2") == Some(1), "initial row")
+  transition(fn() {
+    if mode == 4 { right.set([10, 2]) }
+    if mode <= 1 || mode == 4 { source.set(false) } else { left.set([1, 3]) }
+    if mode == 0 || mode == 2 { right.set([10, 2]) }
+  })
+  step(32.0)
+  if mode == 1 {
+    debug_assert(t.alive_id(o) && t.leaving_at(o.at) && slc_is_drawn(t, o), "old leaving row still visible")
+    debug_assert(t.shared_moving.get("item-2") == Some(1) && t.motion_aux().rested.is_empty(), "visible leaving stays counted")
+  }
+  if mode == 1 || mode == 3 { transition(fn() { right.set([10, 2]) }) }
+  step(48.0)
+  step(96.0)
+  step(480.0)
+  step(960.0)
+  let alive = match fresh.v {
+    Some(k) => t.alive_id(k) && slc_is_drawn(t, k)
+    None => false
+  }
+  let residue = t.motion_aux().rested.length() + t.motion_aux().kept_departures.length() + t.flights.length()
+  let fs = f.exit()
+  debug_assert(alive && !t.alive_id(o) && residue == 0 && t.shared_moving.get("item-2") == Some(1) && fs.is_empty(), "mode=\{mode} faults=" + fs.join(" | "))
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: list window exchange show to list staged" { slc_list_exchange(1, false, false, true) }
+test "shared_leaving: list window exchange show to list staged budget on" { slc_list_exchange(1, true, false, true) }
+test "shared_leaving: list window exchange show to list staged container" { slc_list_exchange(1, false, true, true) }
+test "shared_leaving: list window exchange show to list same batch" { slc_list_exchange(0, false, false, true) }
+test "shared_leaving: list window exchange show to list reverse order" { slc_list_exchange(4, false, false, true) }
+test "shared_leaving: list window exchange list to list staged flips off" { slc_list_exchange(3, false, false, false) }
+
+fn slc_comeback_conflict(mode : Int) -> Unit {
+  let fl = slc_linear(140.0)
+  let a = signals::signal(true)
+  let b = signals::signal(false)
+  let l : signals::Ref[Option[NodeId]] = ref_new(None)
+  let n : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { a.get() }, fn(v : View) {
+      l.v = Some(v.id())
+      v.over(true).offset((20.0, 10.0)).width(90.0).height(64.0).ground(0x2B5CC7FFL).shared("key", fl)
+    }, leave=320.0)
+    root.show(fn() { b.get() }, fn(v : View) {
+      n.v = Some(v.id())
+      v.over(true).offset((200.0, 90.0)).width(90.0).height(64.0).ground(0xC75626FFL).shared("key", fl)
+    }, leave=320.0)
+  })
+  let step = fn(x : Double) { t.frame(400.0, 300.0, now=x) }
+  step(0.0)
+  let old = collections::opt_unwrap(l.v)
+  if mode != 3 { a.set(false) }
+  step(16.0)
+  b.set(true)
+  step(32.0)
+  let fresh = collections::opt_unwrap(n.v)
+  let f1 = ft.exit()
+  let fr = faults_enter()
+  if mode == 0 {
+    a.set(true)
+  } else if mode == 1 {
+    debug_assert(!t.in_change(), "expected outside change")
+    t.handle(t.nodes[old.at].parent()).come_back(t.handle(old.at))
+  } else if mode == 2 {
+    signals::batch(fn() { b.set(false); a.set(true) })
+  } else if mode == 4 {
+    signals::batch(fn() { a.set(true); b.set(false) })
+  }
+  step(48.0)
+  let flights = t.flights.length()
+  let ret_count = t.shared_moving.get("key").unwrap_or(0)
+  let seen = slc_seen_of(t, [old, fresh])
+  step(560.0)
+  let f2 = fr.exit()
+  let end_count = t.shared_moving.get("key").unwrap_or(0)
+  let end_seen = slc_seen_of(t, [old, fresh])
+  if mode == 0 || mode == 1 {
+    debug_assert(f1.is_empty(), "mode=\{mode} mount should not fault")
+    debug_assert(f2.length() == 1, "mode=\{mode} expected come_back conflict fault, got " + f2.join(" | "))
+    debug_assert(ret_count == 2 && seen == 2, "mode=\{mode} both nodes visible on conflict")
+  } else if mode == 3 {
+    debug_assert(f1.length() == 1 && ret_count == 2, "genuine duplicate must fault")
+  } else {
+    debug_assert(f1.is_empty() && f2.is_empty(), "mode=\{mode} legal handoff faulted: " + f2.join(" | "))
+    debug_assert(flights == 1, "mode=\{mode} expected 1 flight, got \{flights}")
+    debug_assert(end_count == 1 && end_seen == 1, "mode=\{mode} expected single live node at end")
+  }
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: come_back inside change colliding with live node faults" { slc_comeback_conflict(0) }
+test "shared_leaving: come_back outside change colliding with live node faults" { slc_comeback_conflict(1) }
+test "shared_leaving: come_back legal handoff remove new first" { slc_comeback_conflict(2) }
+test "shared_leaving: genuine duplicate live nodes control faults" { slc_comeback_conflict(3) }
+test "shared_leaving: come_back legal handoff reopen old first" { slc_comeback_conflict(4) }
+
+fn slc_comeback_rested_conflict(inside : Bool) -> Unit {
+  let fl = slc_linear(140.0)
+  let a = signals::signal(true)
+  let b = signals::signal(false)
+  let old_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(s : View) {
+      s.over(true).offset((10.0, 10.0)).width(40.0).height(30.0).ground(0x2B5CC7FFL).shared("rk", fl, stays=true)
+    })
+    root.show(fn() { a.get() }, fn(v : View) {
+      v.width(120.0).height(90.0)
+      v.box(fn(c : View) {
+        old_id.v = Some(c.id())
+        c.width(90.0).height(60.0).ground(0x2B5CC7FFL).shared("rk", fl)
+      })
+    }, leave=320.0)
+    root.show(fn() { b.get() }, fn(v : View) {
+      v.over(true).offset((200.0, 80.0)).width(90.0).height(60.0).ground(0xBC6C22FFL).shared("rk", fl)
+    }, leave=320.0)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let old = collections::opt_unwrap(old_id.v)
+  a.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  // Finish return flight to stays so old node enters rested state.
+  t.frame(400.0, 300.0, now=200.0)
+  debug_assert(t.motion_aux().rested.length() == 1, "expected rested node after to_stays")
+  b.set(true)
+  t.frame(400.0, 300.0, now=216.0)
+  let f1 = ft.exit()
+  debug_assert(f1.is_empty(), "mount while rested must not fault")
+  let fr = faults_enter()
+  if inside {
+    a.set(true)
+  } else {
+    let holder = t.nodes[t.nodes[old.at].parent()].parent()
+    t.handle(holder).come_back(t.handle(t.nodes[old.at].parent()))
+  }
+  t.frame(400.0, 300.0, now=232.0)
+  let f2 = fr.exit()
+  debug_assert(f2.length() == 1, "inside=\{inside} expected rested come_back conflict fault, got " + f2.join(" | "))
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: rested come_back inside change colliding with live node faults" { slc_comeback_rested_conflict(true) }
+test "shared_leaving: rested come_back outside change colliding with live node faults" { slc_comeback_rested_conflict(false) }
+
+fn slc_siblings(mode : Int) -> Unit {
+  let old = signals::signal(true)
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let fl = slc_linear(200.0)
+  let holder : signals::Ref[Option[NodeId]] = ref_new(None)
+  let aid : signals::Ref[Option[NodeId]] = ref_new(None)
+  let bid : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(500.0).height(400.0)
+    if mode == 2 {
+      root.box(fn(s : View) {
+        s.over(true).offset((360.0, 20.0)).width(40.0).height(32.0).ground(0x203040FFL).shared("A", fl, stays=true)
+      })
+    }
+    root.show(fn() { old.get() }, fn(h : View) {
+      holder.v = Some(h.id())
+      h.width(180.0).height(180.0)
+      h.box(fn(v : View) {
+        aid.v = Some(v.id())
+        v.width(100.0).height(60.0).ground(0x203040FFL).shared("A", fl)
+      })
+      h.box(fn(v : View) {
+        bid.v = Some(v.id())
+        v.width(100.0).height(60.0).ground(0xEE6746FFL).shared("B", fl, container=mode == 1)
+      })
+    }, leave=320.0)
+    root.show(fn() { a.get() }, fn(v : View) {
+      v.over(true).offset((240.0, 120.0)).width(120.0).height(80.0).ground(0x203040FFL).shared("A", fl)
+    })
+    root.show(fn() { b.get() }, fn(v : View) {
+      v.over(true).offset((240.0, 250.0)).width(120.0).height(80.0).ground(0xEE6746FFL).shared("B", fl)
+    })
+  })
+  t.frame(500.0, 400.0, now=0.0)
+  let ah = collections::opt_unwrap(aid.v)
+  let bh = collections::opt_unwrap(bid.v)
+  signals::batch(fn() {
+    old.set(false)
+    if mode != 2 { a.set(true) }
+  })
+  t.frame(500.0, 400.0, now=16.0)
+  b.set(true)
+  t.frame(500.0, 400.0, now=32.0)
+  t.frame(500.0, 400.0, now=500.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "mode=\{mode} faults: " + fs.join(" | "))
+  debug_assert(!t.alive_id(ah) && !t.alive_id(bh), "mode=\{mode} old nodes should be gone")
+  debug_assert(t.shared_moving.get("B") == Some(1), "mode=\{mode} expected B count 1")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: sibling A flies B plain remount" { slc_siblings(0) }
+test "shared_leaving: sibling A flies B container remount" { slc_siblings(1) }
+test "shared_leaving: sibling A to_stays B plain remount" { slc_siblings(2) }
+
+test "shared_leaving: show close reopen close before frame emits no fault" {
+  let open = signals::signal(true)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { open.get() }, fn(v : View) {
+      v.width(100.0).height(80.0).shared("buzz", slc_linear(150.0), container=true)
+    }, leave=300.0)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  open.set(false)
+  open.set(true)
+  open.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.shared_moving.get("buzz") == Some(1), "visible leaving node stays counted")
+  t.frame(400.0, 300.0, now=500.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "unexpected faults: " + fs.join(" | "))
+  debug_assert(t.shared_moving.get("buzz") is None, "count should clear after leave finishes")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: same-change leave and come_back before pairs with stays" {
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  let fl = slc_linear(150.0)
+  root.box(fn(st : View) { st.width(40.0).height(32.0).ground(0x334455FFL).shared("x", fl, stays=true) })
+  let v = root.box(fn(x : View) { x.width(150.0).height(70.0).ground(0x334455FFL).shared("x", fl) })
+  t.frame(400.0, 300.0, now=0.0)
+  t.cause_at = 16.0
+  root.leave(v, 300.0)
+  debug_assert(t.departures.length() == 1 && t.leaving_at(v.at), "departure expected")
+  root.come_back(v)
+  debug_assert(!t.leaving_at(v.at), "come_back should clear leaving immediately")
+  t.pairs_now()
+  t.cause_at = -1.0
+  debug_assert(t.departures.is_empty(), "stale departure should be filtered by pairs_now")
+  t.departures_kept_go()
+  let fs = ft.exit()
+  debug_assert(fs.is_empty() && !t.leaving_at(v.at) && t.shared_moving.get("x") == Some(1) && t.flights.is_empty(), "reversal failed")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: kept departure come_back and leave again before expiry" {
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  let fl = slc_linear(150.0)
+  let v = root.box(fn(x : View) { x.width(150.0).height(70.0).ground(0x334455FFL).shared("x", fl, container=true) })
+  t.frame(400.0, 300.0, now=0.0)
+  t.cause_at = 16.0
+  root.leave(v, 300.0)
+  t.pairs_now()
+  t.cause_at = -1.0
+  debug_assert(t.motion_aux().kept_departures.length() == 1, "kept expected")
+  root.come_back(v)
+  debug_assert(!t.leaving_at(v.at), "come_back should clear leaving immediately")
+  t.cause_at = 20.0
+  root.leave(v, 300.0)
+  t.pairs_now()
+  t.cause_at = -1.0
+  debug_assert(t.motion_aux().kept_departures.length() == 1, "kept departure should be deduplicated by node id")
+  t.departures_kept_go()
+  let fs = ft.exit()
+  debug_assert(t.motion_aux().kept_departures.is_empty(), "departures_kept_go should clear kept queue")
+  debug_assert(fs.is_empty() && t.leaving_at(v.at) && t.shared_moving.get("x") == Some(1), "kept reversal failed")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: kept departure come_back before expiry cancels leaving" {
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  let fl = slc_linear(150.0)
+  let v = root.box(fn(x : View) { x.width(150.0).height(70.0).ground(0x334455FFL).shared("k", fl, container=true) })
+  t.frame(400.0, 300.0, now=0.0)
+  t.cause_at = 16.0
+  root.leave(v, 300.0)
+  t.pairs_now()
+  t.cause_at = -1.0
+  debug_assert(t.motion_aux().kept_departures.length() == 1, "kept expected")
+  root.come_back(v)
+  t.departures_kept_go()
+  let fs = ft.exit()
+  debug_assert(fs.is_empty() && !t.leaving_at(v.at) && t.shared_moving.get("k") == Some(1), "expected active node")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: dispose while kept clears all aux state" {
+  for _ in 0..<24 {
+    let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+    let root = t.root()
+    let fl = slc_linear(150.0)
+    let v = root.box(fn(x : View) { x.width(150.0).height(70.0).ground(0x334455FFL).shared("dk", fl, container=true) })
+    t.frame(400.0, 300.0, now=0.0)
+    t.cause_at = 16.0
+    root.leave(v, 300.0)
+    t.pairs_now()
+    t.cause_at = -1.0
+    debug_assert(t.motion_aux().kept_departures.length() == 1, "kept expected")
+    slc_assert_disposed_clean(t)
+  }
+}
+
+test "shared_leaving: dispose while rested clears all aux state" {
+  for _ in 0..<24 {
+    let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+    let root = t.root()
+    let fl = slc_linear(100.0)
+    root.box(fn(s : View) { s.width(40.0).height(32.0).ground(0x334455FFL).shared("dr", fl, stays=true) })
+    let h = root.box(fn(p : View) { p.width(160.0).height(90.0) })
+    let v = h.box(fn(x : View) { x.width(120.0).height(60.0).ground(0x334455FFL).shared("dr", fl) })
+    t.frame(400.0, 300.0, now=0.0)
+    t.cause_at = 16.0
+    root.leave(h, 400.0)
+    t.pairs_now()
+    t.cause_at = -1.0
+    t.frame(400.0, 300.0, now=200.0)
+    debug_assert(t.motion_aux().rested.length() == 1 && v.alive(), "rested expected")
+    slc_assert_disposed_clean(t)
+  }
+}
+
+fn slc_rested_mutation(mode : Int) -> Unit {
+  let fl = slc_linear(100.0)
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  root.box(fn(s : View) { s.width(40.0).height(32.0).ground(0x334455FFL).shared("old", fl, stays=true) })
+  let h = root.box(fn(p : View) { p.width(160.0).height(90.0) })
+  let v = h.box(fn(x : View) { x.width(120.0).height(60.0).ground(0x334455FFL).shared("old", fl) })
+  t.frame(400.0, 300.0, now=0.0)
+  t.cause_at = 16.0
+  root.leave(h, 400.0)
+  t.pairs_now()
+  t.cause_at = -1.0
+  t.frame(400.0, 300.0, now=200.0)
+  debug_assert(t.motion_aux().rested.length() == 1, "expected node at rest")
+  let hidden = fn() { t.nodes[v.at].draw_flag(node_spare_hidden) }
+  if mode == 0 {
+    // Forced hide remains intact while rested; spare updates are remembered for come_back.
+    debug_assert(hidden(), "rested node must stay hidden")
+    debug_assert(!v.set_spare_hidden(false) && hidden(), "rested must ignore unhide until come_back")
+    v.shared("new", fl) |> ignore
+  } else if mode == 1 {
+    v.shared("", fl) |> ignore
+  } else if mode == 2 {
+    v.shared("anchor", fl, stays=true) |> ignore
+  } else {
+    v.shared("anchor", fl, stays=true) |> ignore
+    v.shared("fresh", fl) |> ignore
+  }
+  root.come_back(h)
+  if mode == 0 {
+    debug_assert(!hidden() && v.shared_id() == Some("new") && t.shared_moving.get("new") == Some(1), "rename + spare restore failed")
+  } else if mode == 1 {
+    debug_assert(v.shared_id() is None && t.shared_moving.is_empty(), "clear id while rested failed")
+  } else if mode == 2 {
+    debug_assert(v.shared_id() == Some("anchor") && t.shared_stays.get("anchor").unwrap_or([]).contains(v.at) && t.shared_moving.is_empty(), "switch to stays failed")
+  } else {
+    debug_assert(v.shared_id() == Some("fresh") && t.shared_moving.get("fresh") == Some(1), "double role switch failed")
+  }
+  debug_assert(t.motion_aux().rested.is_empty() && t.shared_moving.get("old") is None, "old rested entry leaked")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: rested spare protection and rename" { slc_rested_mutation(0) }
+test "shared_leaving: rested clear id" { slc_rested_mutation(1) }
+test "shared_leaving: rested switch to stays" { slc_rested_mutation(2) }
+test "shared_leaving: rested double role switch" { slc_rested_mutation(3) }
+
+test "shared_leaving: generation reuse and stale handle isolation" {
+  let fl = slc_linear(80.0)
+  let t = Tree::new(fn(r : View) { r.width(400.0).height(300.0) })
+  let root = t.root()
+  let mut reused = 0
+  for i in 0..<48 {
+    let v = root.box(fn(x : View) { x.width(90.0).height(50.0).shared("k", fl) })
+    let id = v.id()
+    t.frame(400.0, 300.0, now=i.to_double() * 16.0)
+    root.leave(v, 250.0)
+    v.set_spare_hidden(true) |> ignore
+    root.drop(v)
+    debug_assert(!t.alive_id(id) && t.shared_n == 0, "slot not cleared on drop")
+    let fresh = root.box(fn(x : View) { x.width(64.0).height(32.0).shared("new", fl) })
+    if fresh.at == id.at {
+      reused = reused + 1
+      debug_assert(fresh.id().gen != id.gen, "generation must advance")
+    }
+    root.come_back(v)
+    v.shared("stale", fl) |> ignore
+    debug_assert(!v.set_spare_hidden(true) && !t.nodes[fresh.at].draw_flag(node_spare_hidden), "stale handle mutated replacement")
+    debug_assert(fresh.shared_id() == Some("new") && t.shared_n == 1 && t.shared_moving.get("new") == Some(1), "replacement corrupted")
+    root.drop(fresh)
+  }
+  debug_assert(reused == 48, "expected 48 slot reuses, got \{reused}")
+  slc_assert_disposed_clean(t)
+}
+
+fn slc_nested_holders(first_inner : Bool) -> Unit {
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  let outer = root.box(fn(v : View) { v.width(200.0).height(200.0) })
+  let inner = outer.box(fn(v : View) { v.width(100.0).height(100.0) })
+  let item = inner.box(fn(v : View) { v.width(60.0).height(40.0).shared("nested", slc_linear(80.0)) })
+  t.frame(400.0, 300.0, now=0.0)
+  outer.leave(inner, 200.0)
+  root.leave(outer, 300.0)
+  if first_inner { outer.come_back(inner) } else { root.come_back(outer) }
+  debug_assert(t.leaving_at(item.at), "item must remain leaving until both holders return")
+  if first_inner { root.come_back(outer) } else { outer.come_back(inner) }
+  debug_assert(!t.leaving_at(item.at), "item must be active after both holders return")
+  debug_assert(t.shared_moving.get("nested") == Some(1), "item count must be 1")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: nested holders inner back first" { slc_nested_holders(true) }
+test "shared_leaving: nested holders outer back first" { slc_nested_holders(false) }
+
+test "shared_leaving: large batch pairs_now handoff and duplicate handling" {
+  let fl = slc_linear(120.0)
+  let open = signals::signal(true)
+  let other = signals::signal(false)
+  let n = 32
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(600.0).height(800.0)
+    root.box(fn(left : View) {
+      left.width(300.0).height(800.0)
+      left.show(fn() { open.get() }, fn(v : View) {
+        v.width(280.0).height(400.0)
+        for i in 0..<n {
+          v.box(fn(row : View) {
+            row.width(120.0).height(10.0).ground(0x2B5CC7FFL).shared("b-\{i}", fl, container=true)
+          })
+        }
+      }, leave=200.0)
+    })
+    root.box(fn(right : View) {
+      right.width(300.0).height(800.0)
+      right.show(fn() { other.get() }, fn(v : View) {
+        v.width(280.0).height(400.0)
+        for i in 0..<n {
+          v.box(fn(row : View) {
+            row.width(120.0).height(10.0).ground(0xBC6C22FFL).shared("b-\{i}", fl, container=true)
+          })
+        }
+      }, leave=200.0)
+    })
+  })
+  t.frame(600.0, 800.0, now=0.0)
+  open.set(false)
+  t.frame(600.0, 800.0, now=16.0)
+  open.set(true)
+  t.frame(600.0, 800.0, now=32.0)
+  signals::batch(fn() {
+    open.set(false)
+    other.set(true)
+  })
+  t.frame(600.0, 800.0, now=48.0)
+  debug_assert(t.flights.length() == n, "expected \{n} paired flights, got \{t.flights.length()}")
+  t.frame(600.0, 800.0, now=400.0)
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "large batch faults: " + fs.join(" | "))
+  debug_assert(t.shared_moving.length() == n, "expected \{n} active ids")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: large batch kept dedup and duplicate fault" {
+  let fl = slc_linear(120.0)
+  let open = signals::signal(true)
+  let dup = signals::signal(false)
+  let n = 16
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(600.0).height(800.0)
+    root.show(fn() { open.get() }, fn(v : View) {
+      v.width(600.0).height(400.0)
+      for i in 0..<n {
+        v.box(fn(row : View) {
+          row.width(120.0).height(10.0).ground(0x2B5CC7FFL).shared("k-\{i}", fl, container=true)
+        })
+      }
+    }, leave=200.0)
+    root.show(fn() { dup.get() }, fn(v : View) {
+      v.width(600.0).height(400.0)
+      for i in 0..<n {
+        v.box(fn(row : View) {
+          row.width(120.0).height(10.0).ground(0xBC6C22FFL).shared("k-\{i}", fl)
+        })
+      }
+    })
+  })
+  t.frame(600.0, 800.0, now=0.0)
+  // Same-frame close -> reopen -> close exercises kept dedup and duplicate faults (pairs_now uses map mode above 48).
+  open.set(false)
+  open.set(true)
+  open.set(false)
+  t.frame(600.0, 800.0, now=16.0)
+  let f1 = ft.exit()
+  debug_assert(f1.is_empty(), "large kept dedup faulted: " + f1.join(" | "))
+  // Mounting duplicates while leaving must remain fault-free.
+  let f2_cap = faults_enter()
+  dup.set(true)
+  t.frame(600.0, 800.0, now=32.0)
+  let f2 = f2_cap.exit()
+  debug_assert(f2.is_empty(), "large remount while leaving faulted: " + f2.join(" | "))
+  // Reopening while new batch lives must report conflicts.
+  let f3_cap = faults_enter()
+  open.set(true)
+  t.frame(600.0, 800.0, now=48.0)
+  let f3 = f3_cap.exit()
+  debug_assert(f3.length() == n, "expected \{n} conflict faults, got \{f3.length()}")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: triple mount unwinds back to single living node" {
+  let fl = slc_linear(120.0)
+  let s1 = signals::signal(true)
+  let s2 = signals::signal(false)
+  let s3 = signals::signal(false)
+  let s4 = signals::signal(false)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { s1.get() }, fn(v : View) { v.width(80.0).height(60.0).shared("tri", fl) }, leave=300.0)
+    root.show(fn() { s2.get() }, fn(v : View) { v.width(80.0).height(60.0).shared("tri", fl) }, leave=300.0)
+    root.show(fn() { s3.get() }, fn(v : View) { v.width(80.0).height(60.0).shared("tri", fl) }, leave=300.0)
+    root.show(fn() { s4.get() }, fn(v : View) { v.width(80.0).height(60.0).shared("tri", fl) })
+  })
+  // 0 -> 1
+  t.frame(400.0, 300.0, now=0.0)
+  debug_assert(t.shared_moving.get("tri") == Some(1), "expected count 1")
+  // 1 -> 2 (first leaves while second mounts: no fault)
+  s1.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  s2.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(t.shared_moving.get("tri") == Some(2), "expected count 2")
+  // 2 -> 3 (second leaves while third mounts: no fault)
+  s2.set(false)
+  t.frame(400.0, 300.0, now=48.0)
+  s3.set(true)
+  t.frame(400.0, 300.0, now=64.0)
+  debug_assert(t.shared_moving.get("tri") == Some(3), "expected count 3")
+  // 3 -> 2 -> 1 as leaves expire
+  t.frame(400.0, 300.0, now=330.0)
+  debug_assert(t.shared_moving.get("tri") == Some(2), "expected count 2 after first expires")
+  t.frame(400.0, 300.0, now=360.0)
+  debug_assert(t.shared_moving.get("tri") == Some(1), "expected count 1 after second expires")
+  let f1 = ft.exit()
+  debug_assert(f1.is_empty(), "valid triple handoff faulted: " + f1.join(" | "))
+  // Mounting another while single survivor lives must still fault (2 -> 1 -> 2).
+  let f2_cap = faults_enter()
+  s4.set(true)
+  t.frame(400.0, 300.0, now=380.0)
+  let f2 = f2_cap.exit()
+  debug_assert(f2.length() == 1, "expected conflict fault after demoting back to single slot")
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: non-shared tree allocates no motion aux" {
+  let open = signals::signal(true)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { open.get() }, fn(v : View) { v.width(80.0).height(60.0) }, leave=120.0)
+  })
+  let tid = t.phys_id
+  t.frame(400.0, 300.0, now=0.0)
+  open.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  open.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  for item in tree_motion_auxs.v {
+    debug_assert(item.tree_id != tid, "non-shared tree should not allocate motion aux")
+  }
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: restoring photo while unmounting nested card" {
+  let detail = signals::signal(true)
+  let flight = slc_linear(160.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { detail.get() }, fn(photo : View) {
+      photo.width(80.0).height(60.0).shared("photo", flight, with_stays=true)
+    }, leave=320.0)
+    root.show(fn() { !detail.get() }, fn(card : View) {
+      card.width(160.0).height(96.0).shared("card", flight)
+      card.box(fn(photo : View) {
+        photo.width(120.0).height(92.0).shared("photo", flight, with_stays=true)
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  detail.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  detail.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(t.shared_living_count("photo", -1) == 1, "only restored photo should live")
+  debug_assert(t.shared_moving.get("photo") == Some(1), "single photo should remain counted")
+  slc_assert_disposed_clean(t)
+}
+
+fn slc_reverse_handoff_case(boxed : Bool, with_leave : Bool, open_first : Bool, has_stay : Bool, nested : Bool) -> Unit {
+  let fl = slc_linear(160.0)
+  let a = signals::signal(true)
+  let b = signals::signal(false)
+  let old : signals::Ref[Option[NodeId]] = ref_new(None)
+  let other : signals::Ref[Option[NodeId]] = ref_new(None)
+  let startup = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    if has_stay {
+      root.box(fn(s : View) {
+        s.over(true).offset((4.0, 4.0)).width(32.0).height(32.0).ground(0x22AA33FFL).shared("photo", fl, stays=true)
+      }) |> ignore
+    }
+    root.show(fn() { a.get() }, fn(x : View) {
+      old.v = Some(x.id())
+      x.over(true).offset((50.0, 80.0)).width(80.0).height(60.0).ground(0x3456A8FFL).shared("photo", fl, with_stays=true)
+    }, leave=320.0)
+    root.show(fn() { b.get() }, fn(x : View) {
+      x.over(true).offset((195.0, 80.0)).width(160.0).height(96.0)
+      if nested { x.shared("card", fl, container=boxed) |> ignore }
+      x.box(fn(p : View) {
+        other.v = Some(p.id())
+        p.width(120.0).height(92.0).ground(0xA87E34FFL).shared("photo", fl, with_stays=true)
+      })
+    }, leave=if with_leave { 230.0 } else { 0.0 })
+  })
+  let tick = fn(x : Double) {
+    t.advance(x)
+    t.frame(400.0, 300.0, now=x)
+  }
+  tick(0.0)
+  tick(200.0)
+  let orig = collections::opt_unwrap(old.v)
+  signals::batch(fn() {
+    a.set(false)
+    b.set(true)
+  })
+  tick(216.0)
+  let next = collections::opt_unwrap(other.v)
+  let first_faults = startup.exit()
+  debug_assert(first_faults.is_empty() && t.alive_id(orig) && t.leaving_at(orig.at) && t.alive_id(next), "invalid first handoff: " + first_faults.join(" | "))
+  let reverse_cap = faults_enter()
+  signals::batch(fn() {
+    if open_first {
+      a.set(true)
+      b.set(false)
+    } else {
+      b.set(false)
+      a.set(true)
+    }
+  })
+  let immediate = reverse_cap.faults().length()
+  tick(232.0)
+  tick(600.0)
+  let faults = reverse_cap.exit()
+  let one = slc_seen_of(t, [orig, next])
+  let old_alive = t.alive_id(orig)
+  let next_alive = t.alive_id(next)
+  let count = t.shared_moving.get("photo").unwrap_or(0)
+  slc_assert_disposed_clean(t)
+  debug_assert(
+    immediate == 0 && faults.is_empty() && old_alive && !next_alive && count == 1 && one == 1,
+    "reverse handoff failed: nested=\{nested} boxed=\{boxed} leave=\{with_leave} open_first=\{open_first} has_stay=\{has_stay} faults=" + faults.join(" | "),
+  )
+}
+
+test "shared_leaving: reverse handoff matrix" {
+  for open_first in [true, false] {
+    for has_stay in [true, false] {
+      for with_leave in [true, false] {
+        slc_reverse_handoff_case(false, with_leave, open_first, has_stay, false)
+        slc_reverse_handoff_case(false, with_leave, open_first, has_stay, true)
+        slc_reverse_handoff_case(true, with_leave, open_first, has_stay, true)
+      }
+    }
+  }
+}
+
+fn slc_nested_conflict_control(inside_change : Bool) -> Unit {
+  let fl = slc_linear(160.0)
+  let a = signals::signal(true)
+  let b = signals::signal(false)
+  let old : signals::Ref[Option[NodeId]] = ref_new(None)
+  let ft = faults_enter()
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { a.get() }, fn(x : View) {
+      old.v = Some(x.id())
+      x.over(true).offset((50.0, 80.0)).width(80.0).height(60.0).ground(0x3456A8FFL).shared("photo", fl, with_stays=true)
+    }, leave=320.0)
+    root.show(fn() { b.get() }, fn(x : View) {
+      x.over(true).offset((195.0, 80.0)).width(160.0).height(96.0).shared("card", fl)
+      x.box(fn(p : View) {
+        p.width(120.0).height(92.0).ground(0xA87E34FFL).shared("photo", fl, with_stays=true)
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  signals::batch(fn() {
+    a.set(false)
+    b.set(true)
+  })
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(ft.exit().is_empty(), "initial handoff should not fault")
+  let conflict_cap = faults_enter()
+  if inside_change {
+    a.set(true)
+    t.frame(400.0, 300.0, now=32.0) |> ignore
+  } else {
+    let orig = collections::opt_unwrap(old.v)
+    t.handle(t.nodes[orig.at].parent()).come_back(t.handle(orig.at))
+  }
+  let faults = conflict_cap.exit()
+  slc_assert_disposed_clean(t)
+  debug_assert(
+    faults.length() == 1 && faults[0] == "shared: photo made while another of it lives",
+    "expected conflict fault (inside=\{inside_change}), got: " + faults.join(" | "),
+  )
+}
+
+test "shared_leaving: conflict when nested photo stays mounted" {
+  slc_nested_conflict_control(true)
+  slc_nested_conflict_control(false)
+}
+
+test "shared_leaving: departed overwrites leaving and id in same batch" {
+  let fl = slc_linear(160.0)
+  let ft = faults_enter()
+  // Case 1: leave (leaving=true) -> come_back -> drop (leaving=false) overwrites in place.
+  let t1 = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let r1 = t1.root()
+  let v1 = r1.box(fn(x : View) { x.width(120.0).height(60.0).ground(0x334455FFL).shared("orig", fl) })
+  let id1 = v1.id()
+  t1.frame(400.0, 300.0, now=0.0)
+  t1.cause_at = 16.0
+  r1.leave(v1, 300.0)
+  debug_assert(t1.departures.length() == 1 && t1.departures[0].leaving && t1.departures[0].id == "orig", "expected leaving departure")
+  r1.come_back(v1)
+  r1.drop(v1)
+  debug_assert(t1.departures.length() == 1 && !t1.departures[0].leaving && t1.departures[0].id == "orig", "expected in-place overwrite to leaving=false")
+  t1.pairs_now()
+  t1.cause_at = -1.0
+  t1.departures_kept_go()
+  debug_assert(!t1.alive_id(id1) && t1.shared_moving.is_empty(), "unpaired leaving=false should unmount")
+  slc_assert_disposed_clean(t1)
+
+  // Case 2: leave ("orig") -> come_back -> rename via reactive id ("renamed") -> leave overwrites in place.
+  let t2 = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let r2 = t2.root()
+  let id_sig = signals::signal("orig")
+  let v2 = r2.box(fn(x : View) { x.width(120.0).height(60.0).ground(0x334455FFL).shared(fn() { id_sig.get() }, fl, container=true) })
+  t2.frame(400.0, 300.0, now=0.0)
+  t2.cause_at = 16.0
+  r2.leave(v2, 300.0)
+  debug_assert(t2.departures.length() == 1 && t2.departures[0].id == "orig", "expected orig departure")
+  r2.come_back(v2)
+  id_sig.set("renamed")
+  r2.leave(v2, 300.0)
+  debug_assert(t2.departures.length() == 1 && t2.departures[0].leaving && t2.departures[0].id == "renamed", "expected in-place overwrite to renamed")
+  let dest = r2.box(fn(x : View) { x.over(true).offset((200.0, 120.0)).width(120.0).height(60.0).ground(0x445566FFL).shared("renamed", fl) })
+  t2.frame(400.0, 300.0, now=16.0)
+  t2.pairs_now()
+  t2.cause_at = -1.0
+  debug_assert(dest.alive() && t2.flights.length() == 1, "renamed departure should pair with renamed arrival")
+  let fs = ft.exit()
+  debug_assert(fs.is_empty(), "unexpected faults: " + fs.join(" | "))
+  slc_assert_disposed_clean(t2)
+}
+
+test "shared_leaving: shares_back_in budget fallback skips leaving child" {
+  let fl = slc_linear(160.0)
+  let t = Tree::new(fn(root : View) { root.width(400.0).height(300.0) })
+  let root = t.root()
+  let box_v = root.box(fn(c : View) { c.width(300.0).height(200.0) })
+  for _ in 0..<48 {
+    box_v.box(fn(sp : View) { sp.width(2.0).height(2.0) }) |> ignore
+  }
+  let live_dup = box_v.box(fn(x : View) { x.width(40.0).height(20.0).shared("dup", fl) })
+  let nested_wrap = box_v.box(fn(w : View) { w.width(40.0).height(20.0) })
+  let nested_still_leaving = nested_wrap.box(fn(x : View) { x.width(40.0).height(20.0).shared("still", fl) })
+  t.frame(400.0, 300.0, now=0.0)
+  // Leave the outer container and nested child before mounting second nodes so setup is conflict-free.
+  nested_wrap.leave(nested_still_leaving, 300.0)
+  root.leave(box_v, 300.0)
+  root.box(fn(x : View) { x.width(40.0).height(20.0).shared("dup", fl) }) |> ignore
+  root.box(fn(x : View) { x.width(40.0).height(20.0).shared("still", fl) }) |> ignore
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.motion_aux().shared_moving_extra.length() == 2, "expected both ids in shared_moving_extra")
+  let ft = faults_enter()
+  root.come_back(box_v)
+  let faults = ft.exit()
+  debug_assert(live_dup.alive() && !t.leaving_at(live_dup.at), "live duplicate should return")
+  debug_assert(t.leaving_at(nested_still_leaving.at), "nested child should stay leaving")
+  debug_assert(
+    faults.length() == 1 && faults[0] == "shared: dup made while another of it lives",
+    "budget fallback should fault only for non-leaving dup, got: " + faults.join(" | "),
+  )
+  slc_assert_disposed_clean(t)
+}
+
+test "shared_leaving: non-shared tree allocates no aux with active shared tree" {
+  let fl = slc_linear(120.0)
+  let shared_tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) { v.width(80.0).height(60.0).shared("alive", fl) }) |> ignore
+  })
+  shared_tree.frame(400.0, 300.0, now=0.0)
+  debug_assert(tree_motion_auxs.v.length() > 0, "expected active shared tree aux")
+
+  let open = signals::signal(true)
+  let plain = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { open.get() }, fn(v : View) { v.width(80.0).height(60.0) }, leave=120.0)
+  })
+  let plain_id = plain.phys_id
+  plain.frame(400.0, 300.0, now=0.0)
+  open.set(false)
+  plain.frame(400.0, 300.0, now=16.0)
+  plain.departures_kept_go()
+  open.set(true)
+  plain.frame(400.0, 300.0, now=32.0)
+  for item in tree_motion_auxs.v {
+    debug_assert(item.tree_id != plain_id, "non-shared tree allocated motion aux while another shared tree lives")
+  }
+  slc_assert_disposed_clean(plain)
+  slc_assert_disposed_clean(shared_tree)
+}
+
+fn slc_reclose_same_source(dest_first : Bool, use_event : Bool, use_stays : Bool) -> Unit {
+  let src_open = signals::signal(true)
+  let dst_open = signals::signal(false)
+  let leave_calls = signals::ref_new(0)
+  let back_calls = signals::ref_new(0)
+  let dst : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fl = slc_linear(140.0)
+  let ft = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(420.0).height(320.0)
+    r.show(fn() { src_open.get() }, fn(x : View) {
+      x.width(80.0).height(60.0).ground(0x335588FFL).shared("item", fl, with_stays=use_stays)
+      x.on_leaving(fn() {
+        leave_calls.v += 1
+        if leave_calls.v == 1 {
+          if dest_first {
+            dst_open.set(true)
+            src_open.set(true)
+          } else {
+            src_open.set(true)
+            dst_open.set(true)
+          }
+        }
+      })
+      x.on_back_while(fn() {
+        back_calls.v += 1
+        src_open.set(false)
+      }) |> ignore
+    }, leave=320.0)
+    r.show(fn() { dst_open.get() }, fn(x : View) {
+      dst.v = Some(x)
+      x.over(true).offset((220.0, 160.0)).width(90.0).height(65.0).ground(0x563465FFL).shared("item", fl, with_stays=use_stays)
+    })
+  })
+  t.frame(420.0, 320.0, now=0.0)
+  if use_event {
+    t.event_said(16.0, fn() { () }, fn() { src_open.set(false) })
+  } else {
+    src_open.set(false)
+  }
+  t.frame(420.0, 320.0, now=32.0)
+  let flights = t.flights.length()
+  t.frame(420.0, 320.0, now=600.0)
+  let dst_alive = dst.v is Some(v) && v.alive()
+  let fs = ft.exit()
+  slc_assert_disposed_clean(t)
+  debug_assert(
+    fs.is_empty() && !src_open.get() && dst_open.get() && dst_alive &&
+    leave_calls.v == 2 && back_calls.v == 1 &&
+    flights == (if use_stays { 0 } else { 1 }),
+    "reclose failed (dest_first=\{dest_first}, event=\{use_event}, stays=\{use_stays}): flights=\{flights}, leave=\{leave_calls.v}, back=\{back_calls.v}, faults=" + fs.join(" | "),
+  )
+}
+
+test "shared_leaving: reclose restored source pairs cleanly in both orders" {
+  for dest_first in [true, false] {
+    for use_event in [true, false] {
+      for use_stays in [true, false] {
+        slc_reclose_same_source(dest_first, use_event, use_stays)
+      }
+    }
+  }
+}
+
+fn slc_anchor_epoch_case(top_first : Bool, kept : Bool, drop : Bool) -> Unit {
+  let t = Tree::new(fn(r : View) { r.width(440.0).height(320.0) })
+  let r = t.root()
+  let fl = slc_linear(160.0)
+  let panel = r.box(fn(x : View) { x.width(200.0).height(200.0) })
+  let sibling = panel.box(fn(x : View) { x.width(42.0).height(36.0).ground(0x778822FFL) })
+  let inner = panel.box(fn(x : View) { x.width(88.0).height(56.0).ground(0x334455FFL).shared("asset", fl, container=kept) })
+  let ft = faults_enter()
+  t.frame(440.0, 320.0, now=0.0)
+  t.cause_at = 16.0
+  if top_first { r.leave(panel, 320.0) } else { panel.leave(inner, 320.0) }
+  if kept { t.pairs_now() }
+  if top_first { r.come_back(panel) } else { panel.come_back(inner) }
+  if top_first {
+    if drop { panel.drop(inner) } else { panel.leave(inner, 320.0) }
+  } else {
+    if drop { r.drop(panel) } else { r.leave(panel, 320.0) }
+  }
+  let target = r.box(fn(x : View) { x.over(true).offset((260.0, 190.0)).width(95.0).height(68.0).ground(0xBB3455FFL).shared("asset", fl) })
+  let want_held = if top_first { inner.at } else { panel.at }
+  let got_held = if t.departures.is_empty() { -1 } else { t.departures[0].held.at }
+  t.pairs_now()
+  t.cause_at = -1.0
+  t.frame(440.0, 320.0, now=32.0)
+  let flights = t.flights.length()
+  t.frame(440.0, 320.0, now=560.0)
+  let fs = ft.exit()
+  let panel_alive = panel.alive()
+  let sibling_alive = sibling.alive()
+  let inner_alive = inner.alive()
+  let target_alive = target.alive()
+  slc_assert_disposed_clean(t)
+  debug_assert(
+    got_held == want_held && panel_alive == top_first && sibling_alive == top_first &&
+    !inner_alive && target_alive && flights == 1 && fs.is_empty(),
+    "anchor epoch mismatch (top_first=\{top_first}, kept=\{kept}, drop=\{drop}): want=\{want_held} got=\{got_held} panel=\{panel_alive} sibling=\{sibling_alive} inner=\{inner_alive} target=\{target_alive} flights=\{flights} faults=" + fs.join(" | "),
+  )
+}
+
+fn slc_anchor_public_case(use_back : Bool, use_event : Bool) -> Unit {
+  let panel_open = signals::signal(true)
+  let inner_open = signals::signal(true)
+  let target_open = signals::signal(false)
+  let fl = slc_linear(160.0)
+  let sibling : signals::Ref[Option[View]] = signals::ref_new(None)
+  let dst : signals::Ref[Option[View]] = signals::ref_new(None)
+  let leave_calls = signals::ref_new(0)
+  let back_calls = signals::ref_new(0)
+  let ft = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(440.0).height(320.0)
+    r.show(fn() { panel_open.get() }, fn(h : View) {
+      h.width(200.0).height(200.0)
+      h.on_leaving(fn() {
+        leave_calls.v += 1
+        if leave_calls.v == 1 {
+          panel_open.set(true)
+          if !use_back {
+            inner_open.set(false)
+            target_open.set(true)
+          }
+        }
+      })
+      h.on_back_while(fn() {
+        back_calls.v += 1
+        if use_back {
+          inner_open.set(false)
+          target_open.set(true)
+        }
+      }) |> ignore
+      h.box(fn(v : View) {
+        sibling.v = Some(v)
+        v.width(42.0).height(36.0).ground(0x778822FFL)
+      })
+      h.show(fn() { inner_open.get() }, fn(v : View) {
+        v.width(88.0).height(56.0).ground(0x334455FFL).shared("asset", fl)
+      }, leave=320.0)
+    }, leave=320.0)
+    r.show(fn() { target_open.get() }, fn(v : View) {
+      dst.v = Some(v)
+      v.over(true).offset((260.0, 190.0)).width(95.0).height(68.0).ground(0xBB3455FFL).shared("asset", fl)
+    })
+  })
+  t.frame(440.0, 320.0, now=0.0)
+  if use_event {
+    t.event_said(16.0, fn() { () }, fn() { panel_open.set(false) })
+  } else {
+    panel_open.set(false)
+  }
+  t.frame(440.0, 320.0, now=32.0)
+  let sib_32 = sibling.v is Some(v) && v.alive()
+  t.frame(440.0, 320.0, now=560.0)
+  let sib_560 = sibling.v is Some(v) && v.alive()
+  let dst_ok = dst.v is Some(v) && v.alive()
+  let fs = ft.exit()
+  slc_assert_disposed_clean(t)
+  debug_assert(
+    panel_open.get() && !inner_open.get() && target_open.get() &&
+    sib_32 && sib_560 && dst_ok && back_calls.v == 1 && fs.is_empty(),
+    "public restore parent failed (use_back=\{use_back}, use_event=\{use_event}): sib32=\{sib_32} sib560=\{sib_560} dst=\{dst_ok} faults=" + fs.join(" | "),
+  )
+}
+
+test "shared_leaving: restored parent keeps sibling when only inner shared node departs" {
+  for top_first in [true, false] {
+    for kept in [false, true] {
+      for drop in [false, true] {
+        slc_anchor_epoch_case(top_first, kept, drop)
+      }
+    }
+  }
+  for use_back in [true, false] {
+    for use_event in [true, false] {
+      slc_anchor_public_case(use_back, use_event)
+    }
+  }
+}
+
+fn slc_container_id_after_back(choice : String, target : String, kept : Bool) -> Unit {
+  let src_open = signals::signal(true)
+  let dst_open = signals::signal(false)
+  let id_sig = signals::signal("old")
+  let leave_calls = signals::ref_new(0)
+  let src : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fl = slc_linear(140.0)
+  let ft = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(420.0).height(320.0)
+    r.show(fn() { src_open.get() }, fn(x : View) {
+      src.v = Some(x)
+      x.width(80.0).height(60.0).ground(0x335588FFL).shared(fn() { id_sig.get() }, fl, container=true)
+      if !kept {
+        x.on_leaving(fn() {
+          leave_calls.v += 1
+          if leave_calls.v == 1 { src_open.set(true) }
+        })
+      }
+      x.on_back_while(fn() {
+        id_sig.set(choice)
+        src_open.set(false)
+        dst_open.set(true)
+      }) |> ignore
+    }, leave=320.0)
+    r.show(fn() { dst_open.get() }, fn(x : View) {
+      x.over(true).offset((220.0, 160.0)).width(90.0).height(65.0).ground(0x563465FFL).shared(target, fl)
+    })
+  })
+  t.frame(420.0, 320.0, now=0.0)
+  guard src.v is Some(s) else { panic("missing source") }
+  src_open.set(false)
+  if kept {
+    src_open.set(true)
+  }
+  t.frame(420.0, 320.0, now=32.0)
+  let flights = t.flights.length()
+  let cur_id = s.shared_id().unwrap_or("")
+  let flew_target = t.flight_drawn(target) is Some(_)
+  t.frame(420.0, 320.0, now=220.0)
+  let alive_220 = s.alive()
+  t.frame(420.0, 320.0, now=600.0)
+  let alive_600 = s.alive()
+  let fs = ft.exit()
+  slc_assert_disposed_clean(t)
+  let expect_pair = choice != "" && choice == target
+  let id_ok = if expect_pair { cur_id == "" } else { cur_id == choice }
+  debug_assert(
+    id_sig.get() == choice && id_ok && fs.is_empty() && !alive_600 &&
+    alive_220 == !expect_pair && flew_target == expect_pair &&
+    flights == (if expect_pair { 1 } else { 0 }),
+    "container id after back failed (choice=\{choice}, target=\{target}, kept=\{kept}): id=\{cur_id} sig=\{id_sig.get()} flights=\{flights} alive220=\{alive_220} alive600=\{alive_600} faults=" + fs.join(" | "),
+  )
+}
+
+test "shared_leaving: container reactive id change on restore invalidates old departure" {
+  for kept in [false, true] {
+    for choice in ["", "old", "new"] {
+      for target in ["old", "new"] {
+        slc_container_id_after_back(choice, target, kept)
+      }
+    }
+  }
+}
+
+test "shared_leaving: direct leave inside on_back_while preserves new departure epoch" {
+  let fl = slc_linear(160.0)
+  let ft = faults_enter()
+  let t = Tree::new(fn(r : View) { r.width(420.0).height(320.0) })
+  let r = t.root()
+  let panel = r.box(fn(h : View) { h.width(200.0).height(160.0) })
+  let item = panel.box(fn(x : View) { x.width(80.0).height(60.0).ground(0x335588FFL).shared("card", fl) })
+  let releft = signals::ref_new(false)
+  panel.on_back_while(fn() {
+    if !releft.v {
+      releft.v = true
+      r.leave(panel, 320.0)
+    }
+  }) |> ignore
+  t.frame(420.0, 320.0, now=0.0)
+  t.cause_at = 16.0
+  r.leave(panel, 320.0)
+  debug_assert(t.departures.length() == 1, "expected initial departure")
+  let first_ep = t.departure_leave_epoch(t.departures[0])
+  r.come_back(panel)
+  debug_assert(releft.v, "expected on_back_while to run")
+  debug_assert(t.departures.length() == 1, "expected refreshed departure")
+  let second_ep = t.departure_leave_epoch(t.departures[0])
+  debug_assert(second_ep > first_ep, "expected bumped leave epoch after synchronous re-leave")
+  debug_assert(t.departure_live(t.departures[0]), "shares_back_in must not invalidate synchronous re-leave")
+  let dst = r.box(fn(x : View) { x.over(true).offset((220.0, 120.0)).width(90.0).height(65.0).ground(0x884466FFL).shared("card", fl) })
+  t.pairs_now()
+  t.cause_at = -1.0
+  t.frame(420.0, 320.0, now=32.0)
+  debug_assert(dst.alive() && t.flights.length() == 1, "synchronous re-leave should pair with target")
+  t.frame(420.0, 320.0, now=560.0)
+  debug_assert(!item.alive() && dst.alive(), "old item should finish while target stays")
+  let fs = ft.exit()
+  slc_assert_disposed_clean(t)
+  debug_assert(fs.is_empty(), "unexpected faults: " + fs.join(" | "))
+}
+
+fn slc_stays_told_order(spacers : Int) -> Array[String] {
+  let first = signals::signal(true)
+  let second = signals::signal(false)
+  let anchors = signals::signal(false)
+  let calls : Array[String] = []
+  let fl = slc_linear(160.0)
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { first.get() }, fn(h : View) {
+      h.width(180.0).height(210.0)
+      for i in 0..<2 {
+        let id = "id-\{i}"
+        h.box(fn(x : View) {
+          x.over(true).offset((96.0, 38.0 + i.to_double() * 50.0)).width(58.0).height(40.0).ground(0x568812FFL).shared(id, fl, told=fn(_a, _b, _f) { calls.push(id) })
+        })
+      }
+      for _ in 0..<spacers {
+        h.box(fn(x : View) { x.over(true).width(1.0).height(1.0) }) |> ignore
+      }
+    }, leave=680.0)
+    r.show(fn() { second.get() }, fn(h : View) {
+      h.over(true).offset((210.0, 0.0)).width(170.0).height(210.0)
+      for i in 0..<2 {
+        h.box(fn(x : View) { x.width(52.0).height(33.0).ground(0xBB5588FFL).shared("id-\{i}", fl) })
+      }
+    }, leave=640.0)
+    r.show(fn() { anchors.get() }, fn(h : View) {
+      h.over(true).offset((4.0, 4.0)).width(68.0).height(120.0)
+      for i in 0..<2 {
+        h.box(fn(x : View) { x.width(34.0).height(21.0).ground(0x334455FFL).shared("id-\{i}", fl, stays=true) })
+      }
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  first.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  second.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  second.set(false)
+  t.frame(400.0, 300.0, now=48.0)
+  anchors.set(true)
+  t.frame(400.0, 300.0, now=64.0)
+  debug_assert(calls.is_empty(), "told should not fire before restore")
+  first.set(true)
+  t.frame(400.0, 300.0, now=80.0)
+  t.frame(400.0, 300.0, now=840.0)
+  slc_assert_disposed_clean(t)
+  calls
+}
+
+test "shared_leaving: wide container overflow and preorder callback stability" {
+  let fl = slc_linear(140.0)
+  let here = signals::signal(true)
+  let ft = faults_enter()
+  let wide = Tree::new(fn(r : View) {
+    r.width(420.0).height(360.0)
+    r.show(fn() { here.get() }, fn(x : View) {
+      x.width(180.0).height(220.0)
+      x.box(fn(p : View) { p.width(74.0).height(44.0).ground(0x3472AAFFL).shared("one", fl, with_stays=true) })
+      for _ in 0..<2048 {
+        x.box(fn(p : View) { p.over(true).width(1.0).height(1.0) }) |> ignore
+      }
+    }, leave=240.0)
+    r.show(fn() { !here.get() }, fn(x : View) {
+      x.over(true).offset((220.0, 160.0)).width(96.0).height(76.0).ground(0xAE6533FFL).shared("one", fl, with_stays=true)
+    }, leave=240.0)
+  })
+  wide.frame(420.0, 360.0, now=0.0)
+  here.set(false)
+  wide.frame(420.0, 360.0, now=16.0)
+  here.set(true)
+  wide.frame(420.0, 360.0, now=32.0)
+  wide.frame(420.0, 360.0, now=320.0)
+  let fs = ft.exit()
+  slc_assert_disposed_clean(wide)
+  debug_assert(fs.is_empty(), "wide container restore should not fault: " + fs.join(" | "))
+
+  let a = slc_stays_told_order(9)
+  let b = slc_stays_told_order(10)
+  debug_assert(a.length() == 2 && a == b, "told order differed across budget threshold: " + a.join("/") + " vs " + b.join("/"))
+}
