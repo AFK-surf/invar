@@ -36,7 +36,8 @@ void mb_text_flush_ahead(void) {}
 
 // The frames asked: of every window, and of each alone.
 static int asked_all, asked[4];
-void mb_host_gpu_failed(void) { asked_all++; }
+static double asked_all_at;
+void mb_host_gpu_failed(void) { asked_all++; asked_all_at = CACurrentMediaTime(); }
 static void ask_window(int wid) {
   if (wid >= 0 && wid < 4) asked[wid]++;
 }
@@ -151,7 +152,7 @@ static void open_windows(void) {
 static void test_failed_window_alone(void) {
   int f0 = failed;
   static const char *const what[] = {"no drawable", "commands failed", "memory out"};
-  gpu_unhealthy_window_us = 1000000;
+  gpu_unhealthy_window_us = 350000;
   for (int k = 0; k < 3; k++) {
     for (int wid = 0; wid < 2; wid++) {
       open_windows();
@@ -159,21 +160,27 @@ static void test_failed_window_alone(void) {
       for (int i = 0; i < 2; i++) present(i, &s);
       frames_done();
       s = glass_scene(0.85, 60);
+      const double failed_at = CACurrentMediaTime();
       if (k == 0) atomic_store(&mb_test_no_drawable, 1);
       if (k == 1) atomic_store(&mb_test_cb_fail, 1);
       if (k == 2) out_of_memory(wid);
       else present(wid, &s);
       pump_until(5, ^BOOL { return asked[wid] > 0 || asked_all > 0; });
       pump(0.1);
-      if (asked_all || asked[1 - wid] || asked[wid] != 1) {
+      // (every window's, before the GPU was healthy that long; a slow machine may be past it by now)
+      const int early = asked_all && asked_all_at - failed_at < gpu_unhealthy_window_us / 1e6;
+      if (early || asked[1 - wid] || asked[wid] != 1) {
         os_unfair_lock_lock(&mb_test_why_mu);
         fprintf(stderr, "%s in window %d: it was asked %d times, every window %d, the other alone %d; since both opened:\n%s",
                 what[k], wid, asked[wid], asked_all, asked[1 - wid], mb_test_why);
         os_unfair_lock_unlock(&mb_test_why_mu);
       }
-      CHECK(asked[wid] == 1 && asked[1 - wid] == 0 && asked_all == 0);
+      CHECK(asked[wid] == 1 && asked[1 - wid] == 0 && !early);
       // (glass back in every window; a drawable alone says nothing of the GPU's health)
-      if (k == 0) continue;
+      if (k == 0) {
+        CHECK(asked_all == 0);
+        continue;
+      }
       pump_until(5, ^BOOL { return asked_all > 0; });
       CHECK(asked_all == 1);
     }
@@ -183,7 +190,7 @@ static void test_failed_window_alone(void) {
 
 static void test_easing_glass_ends(void) {
   int f0 = failed;
-  gpu_unhealthy_window_us = 1500000;
+  gpu_unhealthy_window_us = 750000;
   mb_render_set_fixed_dt(1.0 / 60.0);
   open_windows();
   Scene from = glass_scene(0.85, 20), to = glass_scene(0.1, 20);

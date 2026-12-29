@@ -1731,7 +1731,9 @@ static BOOL half_way_to_full_screen(NSWindow *w) {
 // then, is covered with those beside it.
 //
 // How long (s): the word takes 30 ms on an idle machine, over half a second on one with every core busy.
+#ifndef MB_EMBED_OCC_WORD
 #define MB_EMBED_OCC_WORD 1.0
+#endif
 @interface MBWindowWord : NSObject
 @property(nonatomic) BOOL shown;                // on the screen, as last looked at
 @property(nonatomic) CFTimeInterval occWordBy;  // till when the word is waited for (0: said, or waited for long enough)

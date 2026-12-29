@@ -255,8 +255,7 @@ static void pt_run(int port) {
   PT_STEP("a sign-in: blank, on to another origin, its word back, closed by itself");
   int32_t v = pt_app_page(port, ",\"leave_zones\":[\"zone.example\"]");
   if (!v) return;
-  snprintf(js, sizeof js, "window.w=window.open('','signin','width=480,height=600');say('got '+!!w);"
-                          "setTimeout(()=>{w.location.href='http://localhost:%d/done'},1500)", port);
+  snprintf(js, sizeof js, "window.w=window.open('','signin','width=480,height=600');say('got '+!!w);");
   PtAsk a = pt_ask(v, js);
   int32_t p = a.child;
   PT_CHECK(a.opener == v && p > v);
@@ -267,6 +266,8 @@ static void pt_run(int port) {
   pt_mute(p);
   PT_CHECK(pt_muted(p));
   pt_show(p, 1);
+  snprintf(js, sizeof js, "w.location.href='http://localhost:%d/done'", port);
+  pt_tell(v, js);
   PT_WAIT(pt_said(p, "at localhost/done opener=true"));
   PT_WAIT(pt_said(v, "heard localhost code=1"));
   PT_WAIT(pt_said(p, "\"popup_close\":true"));
@@ -276,7 +277,7 @@ static void pt_run(int port) {
   pt_close(p);
   PT_CHECK(!pt_there(p) && pt_there(v));
   // (its opener's page sees it gone, and may open another of that name)
-  pt_tell(v, "setTimeout(()=>say('closed '+w.closed),300)");
+  pt_tell(v, "{let n=0;const t=setInterval(()=>{if(w.closed||++n>=150){clearInterval(t);say('closed '+w.closed)}},20)}");
   PT_WAIT(pt_said(v, "closed true"));
 
   PT_STEP("a popup's navigations: an app's scheme and a zone left by, its opener kept");
