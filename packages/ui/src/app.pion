@@ -2127,7 +2127,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   let defer_scroll_drag = moved &&
   (by == 1 || (by < 0 && pointing() is Pointing::Finger)) &&
   (match (view_app.v, view_held.v) {
-    (Some(tree), Some(.Dragging(id))) => tree.claims_scroll(id)
+    (Some(tree), Some(.Dragging(id, _))) => tree.claims_scroll(id)
     _ => false
   })
   view_with_hold_guard(pointer_hold_guard_mode(kind, button), x, y, fn() {
@@ -2135,7 +2135,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
       pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched)
       if moved && (by == 1 || (by < 0 && pointing() is Pointing::Finger)) {
         match (view_app.v, view_held.v) {
-          (Some(tree), Some(.Dragging(id))) if tree.claims_scroll(id) => tree.defer_event_settle()
+          (Some(tree), Some(.Dragging(id, _))) if tree.claims_scroll(id) => tree.defer_event_settle()
           _ => ()
         }
       }

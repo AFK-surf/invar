@@ -295,6 +295,17 @@
     return /android/i.test(ua) && /chrome\/\d/i.test(ua) &&
       !/; wv\)|\b(?:micromessenger|xweb|mmwebsdk|tbs|qqbrowser|mqqbrowser)\b/i.test(ua);
   })();
+  // iOS Safari (and every browser there, WebKit all) tells the page of a finger's moves just before a frame or just
+  // after it, as their two clocks happen to stand: after it, that frame has none and the next has two (as one event,
+  // its getCoalescedEvents), and what the finger drags stands still in one frame and goes twice as far in the next, 30
+  // steps a second at 60 even frames. So there too the moves are placed at each frame's own time (fingersDue), the
+  // frames still the page's own. Not where a move does not say what it was made of: none is known between them.
+  // INVAR_FINGERS_BY_FRAME: 0 for never.
+  const PAGE_FINGERS = !FRAME_WORKER && shotAt === -1 && H.env('INVAR_FINGERS_BY_FRAME') !== '0' && (() => {
+    const nav = (typeof navigator !== 'undefined' && navigator) || {};
+    return typeof PointerEvent === 'function' && typeof PointerEvent.prototype.getCoalescedEvents === 'function' &&
+      (/iphone|ipad|ipod/i.test(String(nav.userAgent || '')) || (/mac/i.test(String(nav.platform || '')) && nav.maxTouchPoints > 1));
+  })();
   // (its frames run on a little after the last one asked for: one asked for late in a frame is had at the next, not a
   // turn after; and one asked for just after a turn nobody had asked for takes that turn, late, as a display's frame
   // waits for a page still at the last: a page a little over one frame's time then draws nearly each, not every other.
@@ -374,6 +385,7 @@
     if (!frameAskRaf) frameAskRaf = requestAnimationFrame((ts) => { frameAskRaf = 0; frameAsksDue(ts); });
   }
   function frameAsk() {
+    if (PAGE_FINGERS && !stopped) { frameAsksByPage(); return; }
     if (frameAsked || !frameWorker) return;
     frameAsked = ++frameAskCount;
     frameAskedAt = performance.now();
@@ -428,7 +440,7 @@
   }
   // requestAnimationFrame for the page's window, at the display's own rate; cancelPageFrame takes it back.
   function pageFrame(f) {
-    if (!FRAME_WORKER || !frameWorkerReady()) return requestAnimationFrame(f);
+    if (!PAGE_FINGERS && (!FRAME_WORKER || !frameWorkerReady())) return requestAnimationFrame(f);
     const id = -frameAskNext++;
     frameAsks.push({ id, f });
     frameAsk();
@@ -449,7 +461,18 @@
   // each by itself, it only waits while still near where it came down: a press is not to turn into a drag, nor a drag
   // across into one down, by where the finger may have gone.
   const fingers = new Map();
-  const FINGER_BEFORE_MS = 5, FINGER_PAST_MS = 8, FINGER_REST_MS = 24, FINGER_SLOP = 12;
+  // (iOS hands a sample over 4 ms after it is made, or, a frame late, 21: each frame's place is so far before it that
+  // the one is as near a sample as the other, and all are as late as that. Its samples may be 8 ms apart, handed over a
+  // frame at a time all the same: gone on from by as much then too.)
+  const FINGER_BEFORE_MS = PAGE_FINGERS ? 13 : 5, FINGER_PAST_MS = 8, FINGER_REST_MS = 24, FINGER_SLOP = 12;
+  const FINGER_PAST_SPAN = PAGE_FINGERS ? 1 : 0.5;
+  // WebKit says the time in whole ms, a sample's and a frame's, both of them made by a clock of 120 a second there: a
+  // finger moved evenly went by steps a tenth off. Each is put back on that clock, where within what the rounding hid.
+  const evenly = PAGE_FINGERS ? (last, t) => {
+    const n = Math.round((t - last) * 0.12), to = last + n / 0.12;
+    return last >= 0 && n > 0 && n < 7 && Math.abs(t - to) < 1.5 ? to + (t - to) * 0.1 : t;
+  } : (last, t) => t;
+  let fingersDueAt = -1;
   let fingersSaidAt = -1;  // the latest time told of any finger: nothing told after is told as before it (ptr)
   function fingerSample(e) {
     const f = fingers.get(e.pointerId);
@@ -458,11 +481,23 @@
     const view = evWin(e);
     for (const c of list && list.length > 0 ? list : [e]) {
       // (each after the one before, whatever it says)
-      const t = Math.max(c.timeStamp > 0 ? c.timeStamp : e.timeStamp, f.newest + 0.01);
+      const t = Math.max(evenly(f.newest, c.timeStamp > 0 ? c.timeStamp : e.timeStamp), f.newest + 0.01);
       f.newest = t;
       f.next.push({ clientX: c.clientX, clientY: c.clientY, timeStamp: t, view });
     }
     frameAsk();
+  }
+  // On iOS a finger is placed so only while the app says that something follows it (H.fingerFollowed, told of the move
+  // `e`, of the samples `list`). Whether it is a tap, a hold or a drag, and whose, is said till then by where it was
+  // alone, all of it, as soon as it is heard of: no place worked out is to say that.
+  // (Told of two samples at once, the next frame is one with none: gone on to from these.)
+  function fingerFollows(e, list) {
+    const view = evWin(e), of = (c) => ({ clientX: c.clientX, clientY: c.clientY, timeStamp: c.timeStamp, view });
+    const last = of(e), before = list && list.length > 1 ? of(list[list.length - 2]) : null;
+    if (!(last.timeStamp > 0)) return;
+    fingersSaidAt = Math.max(fingersSaidAt, last.timeStamp);
+    fingers.set(e.pointerId, { before, last, next: [], at: last, newest: last.timeStamp, said: last.timeStamp, past: !!before });
+    if (before) frameAsk();
   }
   // The sample `e` of the finger `f` as the app is told of it, null where it is not. One come late, from before what was
   // told already, is left out, but not with the thread just stuck (holdRest), whatever came after it: only there may the
@@ -472,9 +507,15 @@
     return holdRest() > 0 ? { ...e, timeStamp: f.said } : null;
   }
   function fingersDue(ts) {
-    const at = ts - FINGER_BEFORE_MS, tell = [];
+    fingersDueAt = evenly(fingersDueAt, ts);
+    const at = fingersDueAt - FINGER_BEFORE_MS, tell = [];
     let more = false;
     for (const [id, f] of fingers) {
+      // (told already of where it was after this: the next frame's to go on)
+      if (f.last && at < f.last.timeStamp) {
+        more = more || f.next.length > 0 || f.past;
+        continue;
+      }
       const had = tell.length;
       let came = false, late = false;
       while (f.next.length > 0 && f.next[0].timeStamp <= at) {
@@ -495,12 +536,13 @@
       if (owed && f.next.length === 0) {
         to = { ...f.last, timeStamp: at };
       } else if (span >= 2 && span <= 20 && (heard || waits)) {
-        const t = Math.min(at, b.timeStamp + Math.min(span / 2, FINGER_PAST_MS)), k = (t - a.timeStamp) / span;
+        const t = Math.min(at, b.timeStamp + Math.min(span * FINGER_PAST_SPAN, FINGER_PAST_MS)), k = (t - a.timeStamp) / span;
         to = { clientX: a.clientX + (b.clientX - a.clientX) * k, clientY: a.clientY + (b.clientY - a.clientY) * k,
           timeStamp: t, view: b.view };
         past = f.next.length === 0 && t > b.timeStamp;
         if (waits) {
-          for (const c of ['clientX', 'clientY']) if (Math.abs(b[c] - f.down[c]) < FINGER_SLOP) to[c] = f.at[c];
+          // (iOS: followed already, fingerFollows)
+          if (!PAGE_FINGERS) for (const c of ['clientX', 'clientY']) if (Math.abs(b[c] - f.down[c]) < FINGER_SLOP) to[c] = f.at[c];
           if (to.clientX === f.at.clientX && to.clientY === f.at.clientY) to = null;
         }
       } else if (tell.length > had) {
@@ -522,7 +564,7 @@
         to = null;
         past = true;
       }
-      if (to && to.timeStamp > (tell.length > had ? tell[tell.length - 1].e.timeStamp : f.said)) tell.push({ id, f, e: to });
+      if (to && to.timeStamp > (tell.length > had ? tell[tell.length - 1].e.timeStamp : f.said)) tell.push({ id, f, e: to, placed: true });
       f.past = past;
       more = more || f.next.length > 0 || f.past;
     }
@@ -536,12 +578,25 @@
     // (of one time, as they came)
     tell.sort((a, b) => a.e.timeStamp - b.e.timeStamp);
     for (const m of tell) last.set(m.id, m);
-    for (const m of tell) {
-      if (fingers.get(m.id) !== m.f) continue;
+    for (const [i, m] of tell.entries()) {
+      if (m.f.left ? m.placed : fingers.get(m.id) !== m.f) continue;
       m.f.said = m.e.timeStamp;
       m.f.at = m.e;
       // 14 records a move with more samples to come. Only the last (11) settles layout.
       ptr(last.get(m.id) === m ? 11 : 14, m.e, m.id);
+      // (followed no more: told of each place it was at since, all heard of, to where it is, and from there as it comes)
+      if (PAGE_FINGERS && !H.fingerFollowed && fingers.get(m.id) === m.f) {
+        fingers.delete(m.id);
+        m.f.left = true;
+        for (const e of m.f.next) tell.push({ id: m.id, f: m.f, e });
+        const rest = tell.slice(i + 1).filter((o) => o.f === m.f && !o.placed);
+        if (rest.length > 0) last.set(m.id, rest[rest.length - 1]);
+        else if (m.placed || last.get(m.id) !== m) {
+          const e = { id: m.id, f: m.f, e: m.f.last };
+          tell.push(e);
+          last.set(m.id, e);
+        }
+      }
     }
   }
   // What is still to be told of them, before what comes after it (a finger down, up or called off), and with `rest`
@@ -22143,8 +22198,9 @@ void main() {
     const [x, y] = pos(e);
     const t = e.timeStamp > 0 ? e.timeStamp : (fallbackTs !== undefined ? fallbackTs : e.timeStamp);
     evT = t > 0 ? evClock(t, src !== undefined ? src : evWin(e)) : t;
-    if (FRAME_WORKER && kind >= 10 && winActive === 0) evT = fingersSaidAt = Math.max(evT, fingersSaidAt);
+    if ((FRAME_WORKER || fingersSaidAt >= 0) && kind >= 10 && winActive === 0) evT = fingersSaidAt = Math.max(evT, fingersSaidAt);
     toldAt = Math.max(toldAt, evT);
+    H.fingerFollowed = false;
     try { cb.pointer(kind, x, y, button); } finally { evT = -1; }
   }
 
@@ -22214,6 +22270,8 @@ void main() {
         activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY, ending: imeEnding });
         fingersTold();
         if (wid === 0) fingers.delete(e.pointerId);
+        // (iOS: nothing told of by a frame's time since the last finger went)
+        if (PAGE_FINGERS && activePointers.size === 1) fingersSaidAt = -1;
         menuAsk = { kept: true, pid };
         if (cap && typeof cap.setPointerCapture === 'function') {
           try { cap.setPointerCapture(e.pointerId); } catch {}
@@ -22227,7 +22285,7 @@ void main() {
       onInput(el, 'pointermove', (e) => {
         if (touch(e)) {
           // (told already, or with the next frame: fingersDue)
-          if (wid === 0 && fingers.has(e.pointerId)) return;
+          if (wid === 0 && fingers.has(e.pointerId)) { if (PAGE_FINGERS) fingerSample(e); return; }
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
             // 14 records a move with more samples to come. Only the last (11) settles layout.
@@ -22237,6 +22295,7 @@ void main() {
           } else {
             ptr(11, e, e.pointerId);
           }
+          if (PAGE_FINGERS && wid === 0 && H.fingerFollowed) fingerFollows(e, list);
         } else {
           ptr(1, e, 0);
         }

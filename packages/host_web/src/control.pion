@@ -123,6 +123,7 @@ unsafe fn mb_web_pointer_lock(on : Int) -> Unit { dispatch_command(48, on, 0) }
 unsafe fn mb_web_image_free(id : Int) -> Unit { dispatch_command(49, id, 0) }
 unsafe fn mb_web_pdf_close(doc : Int) -> Unit { dispatch_command(50, doc, 0) }
 unsafe fn mb_web_set_perf(on : Int) -> Unit { dispatch_command(51, on, 0) }
+unsafe fn mb_web_finger_followed() -> Unit { dispatch_command(52, 0, 0) }
 
 extern "C" fn dispatch_result(op : Int, a : Int, b : Int) -> Ptr = "mb_web_dispatch_result"
 

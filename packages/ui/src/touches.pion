@@ -303,6 +303,9 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
       }
     }, what=what, more=more)
   })
+  if phase == 1 && known && view_follows() {
+    hostapi::finger_followed()
+  }
   match saved_woke {
     Some(saved) => outside_woke_end(saved)
     Option::None => ()

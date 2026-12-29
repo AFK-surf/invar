@@ -1532,6 +1532,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 49: return bridge.mb_web_image_free(a);
         case 50: return bridge.mb_web_pdf_close(a);
         case 51: return bridge.mb_web_set_perf(a);
+        case 52: return bridge.mb_web_finger_followed();
         default: throw new RangeError(`mb_web_dispatch_command: unknown opcode ${op}`);
       }
     },
@@ -2133,6 +2134,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_wheel_kept(kept) {
       const H = host();
       if (H) H.wheelKept = !!kept;
+    },
+    mb_web_finger_followed() {
+      const H = host();
+      if (H) H.fingerFollowed = true;
     },
     mb_web_menu_kept(kept) {
       const H = host();
