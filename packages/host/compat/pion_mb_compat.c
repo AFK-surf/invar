@@ -2490,3 +2490,11 @@ void mb_host_gpu3d_last_timing(double *out2) {
   out2[1] = 0.0;
 }
 #endif
+
+#if defined(__ANDROID__)
+// Android image uploads may fall back to level zero. Keep exact buckets on this host.
+int32_t mb_host_image_mipmap_status(int32_t id) {
+  (void)id;
+  return 0;
+}
+#endif

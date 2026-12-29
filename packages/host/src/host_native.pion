@@ -570,6 +570,8 @@ extern "C" fn c_gamepads(out : Ptr) -> Int = "mb_host_gamepads"
 // Images & drawn pixels
 extern "C" fn c_image_load(src : Ptr, src_len : Int64, max_px : Int) -> Int = "pion_host_image_load"
 extern "C" fn c_image_load_bytes(data : Ptr, data_len : Int64, max_px : Int) -> Int = "pion_host_image_load_bytes"
+extern "C" fn c_image_mipmap_status(id : Int) -> Int = "mb_host_image_mipmap_status"
+
 extern "C" fn c_image_info(id : Int, out : Ptr) -> Int = "mb_host_image_info"
 extern "C" fn c_image_free(id : Int) -> Unit = "mb_host_image_free"
 extern "C" fn c_image_pixels(id : Int, out : Ptr, out_len : Int) -> Int = "pion_host_image_pixels"
@@ -2003,6 +2005,8 @@ fn image_load(src : String, max_px : Int) -> Int {
 fn image_load_bytes(data : Bytes, max_px : Int) -> Int {
   unsafe { c_image_load_bytes(bytes_data_ptr(data), data.length().to_int64(), max_px) }
 }
+
+fn image_mipmap_status(id : Int) -> Int { unsafe { c_image_mipmap_status(id) } }
 
 fn image_info(id : Int, out : FixedArray[Double]) -> Int {
   if out.length() < 4 { -1 } else { unsafe { c_image_info(id, array_data_ptr(out)) } }

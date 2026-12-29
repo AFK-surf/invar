@@ -24,6 +24,7 @@ struct ImageEntry {
   id : Int
   mut px : Int
   mut state : Int
+  mut mipmap_status : Int
   mut w : Double
   mut h : Double
   mut ow : Double
@@ -755,23 +756,33 @@ fn ascii_same_at_ci(s : String, at : Int, lit : String) -> Bool {
 }
 
 ///|
-/// Whether ready decode `e` of `src` shows it as it should be at `want` (image_want_px's): decoded at that size, or a
-/// picture that is not drawn anew at each size (image_is_scalable) decoded whole already (at least its original's size
-/// each way, as the host said it) and asked for at least that big: a bigger decode of it would be the same pixels
-/// again. Never one asked smaller than its original (decoded at that size, so it is not shrunk several times over on
-/// the GPU, jagged), nor one only standing in for what it showed before (px 0).
-fn image_entry_serves(src : String, e : ImageEntry, want : Int) -> Bool {
+/// Whether ready decode `e` shows the picture at `want`: at that tier, a whole raster at or above its native
+/// size, or a bigger raster with mipmaps for drawing. CPU pixel readback still needs the decoded size.
+fn image_entry_serves(src : String, e : ImageEntry, want : Int, texture~ : Bool = true) -> Bool {
   if e.state != 1 || e.px <= 0 {
     return false
   }
-  e.px == want || (
-    e.ow > 0.0 &&
-    e.oh > 0.0 &&
-    e.w >= e.ow &&
-    e.h >= e.oh &&
-    want.to_double() >= dmax(e.ow, e.oh) &&
-    !image_is_scalable(src)
-  )
+  if e.px == want {
+    return true
+  }
+  let size = want.to_double()
+  let whole = e.ow > 0.0 && e.oh > 0.0 && e.w >= e.ow && e.h >= e.oh && size >= dmax(e.ow, e.oh)
+  let minified = texture && want < e.px && size < dmax(e.w, e.h)
+  if !(whole || minified) || image_is_scalable(src) {
+    return false
+  }
+  if !whole && e.mipmap_status < 0 {
+    e.mipmap_status = hostapi::image_mipmap_status(e.id)
+  }
+  whole || e.mipmap_status == 1
+}
+
+///|
+fn image_bucket_closer(e : ImageEntry, serving : Option[ImageEntry]) -> Bool {
+  match serving {
+    Some(s) => e.px < s.px
+    Option::None => true
+  }
 }
 
 ///|
@@ -804,6 +815,7 @@ fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
     let st = h_image_info(self.id, image_info_out)
     if st == 1 {
       looks_image_arrived.v = true
+      self.mipmap_status = hostapi::image_mipmap_status(self.id)
       self.w = image_info_out[0]
       self.h = image_info_out[1]
       image_bytes.v = image_bytes.v + self.w * self.h * 4.0
@@ -816,12 +828,8 @@ fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
 }
 
 ///|
-/// The decode of `src` to show at `px` pixels on the long side: the one
-/// of that bucket once ready, else, while it decodes (started here if
-/// none at least that big is coming), the smallest ready one bigger than
-/// it, or the biggest ready one smaller. (A much bigger decode is not kept to draw small: the
-/// GPU's bilinear sample of a texture without mipmaps, shrunk several
-/// times over, is jagged.)
+/// The decode of `src` to show at `px` pixels on the long side: the exact bucket or a ready raster that serves it.
+/// While a decode is needed, the smallest ready bigger one or the biggest ready smaller one may stand in.
 fn Ctx::image_for(self : Ctx, src : String, px : Double) -> Option[ImageEntry] {
   image_entry_for(src, px, self.frame_no, self.clock)
 }
@@ -852,7 +860,7 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
     Some(list) => {
       let want = image_want_px(src, px)
       let mut good : Option[ImageEntry] = Option::None
-      let mut whole : Option[ImageEntry] = Option::None
+      let mut serving : Option[ImageEntry] = Option::None
       let mut bigger : Option[ImageEntry] = Option::None
       let mut smaller : Option[ImageEntry] = Option::None
       for e in list {
@@ -860,8 +868,8 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
           if e.px == want {
             good = Some(e)
             break
-          } else if whole is Option::None && image_entry_serves(src, e, want) {
-            whole = Some(e)
+          } else if image_bucket_closer(e, serving) && image_entry_serves(src, e, want) {
+            serving = Some(e)
           } else if e.px > want {
             if bigger is Option::None {
               bigger = Some(e)
@@ -873,8 +881,8 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
       }
       let r = if good is Some(_) {
         good
-      } else if whole is Some(_) {
-        whole
+      } else if serving is Some(_) {
+        serving
       } else if bigger is Some(_) {
         bigger
       } else {
@@ -904,7 +912,7 @@ fn Ctx::image_ready_cached(self : Ctx, src : String, px : Double) -> Bool {
 }
 
 ///|
-fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, track~ : Bool) -> Option[ImageEntry] {
+fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, track~ : Bool, texture~ : Bool = true) -> Option[ImageEntry] {
   if src == "" {
     return Option::None
   }
@@ -929,7 +937,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     }
   }
   let mut good : Option[ImageEntry] = Option::None
-  let mut whole : Option[ImageEntry] = Option::None
+  let mut serving : Option[ImageEntry] = Option::None
   let mut bigger : Option[ImageEntry] = Option::None
   let mut smaller : Option[ImageEntry] = Option::None
   let mut pending = false
@@ -960,9 +968,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     } else if e.px == want {
       good = Some(e)
     } else {
-      // (decoded whole already, the original no bigger than asked: that decode is what one of this size would be)
-      if whole is Option::None && image_entry_serves(src, e, want) {
-        whole = Some(e)
+      // A ready decode that can serve this size without another decode.
+      if image_bucket_closer(e, serving) && image_entry_serves(src, e, want, texture=texture) {
+        serving = Some(e)
       }
       if e.px > want {
         if bigger is Option::None {
@@ -974,7 +982,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     }
   }
   if good is Option::None {
-    good = whole
+    good = serving
   }
   let fallback = if bigger is Some(_) { bigger } else { smaller }
   if good is Option::None && !pending && !failed {
@@ -994,6 +1002,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       }
     }
     let e = ImageEntry::{
+      mipmap_status: 0,
       id: id,
       px: want,
       state: 0,
@@ -1774,13 +1783,13 @@ fn image_bytes_here(key : String) -> Unit {
 }
 
 ///|
-/// How the decode of `src` to the size `want` (a bucket) stands, as its cache has it now.
+/// Whether the decoded pixels of `src` at `want` are available for CPU readback.
 fn decode_state_now(src : String, want : Int) -> DecodeState {
   match image_cache.get(src) {
     Some(list) => {
       let mut failed = false
       for e in list {
-        if image_entry_serves(src, e, want) { return .DecodeDone }
+        if image_entry_serves(src, e, want, texture=false) { return .DecodeDone }
         if e.state == -1 && e.px >= want { failed = true }
       }
       if failed { .DecodeFailed } else { .DecodeComing }
@@ -1860,6 +1869,7 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
     let old_w = e.w
     let old_h = e.h
     let st = h_image_info(e.id, image_info_out)
+    e.mipmap_status = if st == 1 { hostapi::image_mipmap_status(e.id) } else { 0 }
     if st == 1 {
       e.w = image_info_out[0]
       e.h = image_info_out[1]
@@ -1887,6 +1897,7 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
     // Host recovered a previously failed decode (e.g. WebGL context lost at request time and later restored),
     // or e.poll() already observed TDR eviction (-2) before image_decoded() ran.
     let st = h_image_info(e.id, image_info_out)
+    e.mipmap_status = if st == 1 { hostapi::image_mipmap_status(e.id) } else { 0 }
     if st == -2 {
       e.state = -2
     } else if st != 1 {
@@ -2007,6 +2018,7 @@ fn images_on_gpu_reset() -> Unit {
     image_info_out[1] == e.h &&
     image_info_out[2] == e.ow &&
     image_info_out[3] == e.oh {
+      e.mipmap_status = hostapi::image_mipmap_status(e.id)
       continue
     }
     image_done(src, e, now)
@@ -2180,13 +2192,13 @@ pub fn image_texture(src : String, px~ : Double = 0.0) -> Option[Int] {
 
 ///|
 /// The ready decode of `src` image_texture hands out at `want` (image_want_px's), as image_entry_for_opts picks it (that
-/// size's, one decoded whole that serves it, the smallest bigger, the biggest smaller), and whether a decode of that
+/// size's, a raster that serves it, the smallest bigger, the biggest smaller), and whether a decode of that
 /// size is still to be asked for (none ready, none coming at least as big, none failed at least as big). Reads the cache
 /// only: no decode asked, no signal written.
 fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
   guard image_cache.get(src) is Some(list) else { return (Option::None, true) }
   let mut good : Option[ImageEntry] = Option::None
-  let mut whole : Option[ImageEntry] = Option::None
+  let mut serving : Option[ImageEntry] = Option::None
   let mut bigger : Option[ImageEntry] = Option::None
   let mut smaller : Option[ImageEntry] = Option::None
   let mut pending = false
@@ -2206,8 +2218,8 @@ fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
     if e.px == want {
       good = Some(e)
     } else {
-      if whole is Option::None && image_entry_serves(src, e, want) {
-        whole = Some(e)
+      if image_bucket_closer(e, serving) && image_entry_serves(src, e, want) {
+        serving = Some(e)
       }
       if e.px > want {
         if bigger is Option::None { bigger = Some(e) }
@@ -2216,11 +2228,11 @@ fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
       }
     }
   }
-  let asks = good is Option::None && whole is Option::None && !pending && !failed
+  let asks = good is Option::None && serving is Option::None && !pending && !failed
   let r = if good is Some(_) {
     good
-  } else if whole is Some(_) {
-    whole
+  } else if serving is Some(_) {
+    serving
   } else if bigger is Some(_) {
     bigger
   } else {

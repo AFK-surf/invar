@@ -246,6 +246,7 @@ pub struct Host {
   pub mut image_load : (String, Int) -> Int
   pub mut image_load_bytes : (Bytes, Int) -> Int
   pub mut image_info : (Int, FixedArray[Double]) -> Int
+  pub mut image_mipmap_status : (Int) -> Int
   pub mut image_free : (Int) -> Unit
   pub mut image_pixels : (Int, FixedArray[Byte]) -> Bool
   pub mut drawn_pixels : (Int, Int, Int, Int, FixedArray[Byte]) -> Bool
@@ -706,6 +707,7 @@ pub fn Host::noop() -> Host {
     image_load: fn(_, _) { 0 },
     image_load_bytes: fn(_, _) { 0 },
     image_info: local_zero_int_fixedarray_double,
+    image_mipmap_status: fn(_) { 0 },
     image_free: local_unit_int,
     image_pixels: local_false_int_fixedarray_byte,
     drawn_pixels: local_false_int_int_int_int_fixedarray_byte,
@@ -3607,6 +3609,12 @@ pub fn image_load_bytes(data : Bytes, max_px : Int) -> Int {
 /// decoded width and height and the original's, in pixels.
 pub fn image_info(id : Int, out : FixedArray[Double]) -> Int {
   (current.v.image_info)(id, out)
+}
+
+///|
+/// 1 for a complete mip chain, 0 without one, -1 if the first texture upload is still pending.
+pub fn image_mipmap_status(id : Int) -> Int {
+  (current.v.image_mipmap_status)(id)
 }
 
 ///|

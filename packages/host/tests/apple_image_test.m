@@ -14,7 +14,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static int fail_malloc_after = -1;
+static void *image_test_malloc(size_t len) {
+  if (fail_malloc_after == 0) return NULL;
+  if (fail_malloc_after > 0) fail_malloc_after--;
+  return malloc(len);
+}
+#define malloc image_test_malloc
 #import "apple_image.m"
+#undef malloc
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -135,6 +143,20 @@ static void check_async(uint32_t ow, uint32_t oh, int max_px, int want, int w, i
   free(raw);
 }
 
+static void check_incomplete_mips(int successful_allocations) {
+  size_t len = 0;
+  uint8_t *raw = make_raw(32, 32, 32 * 32 * 4u, &len);
+  fail_malloc_after = successful_allocations;
+  int id = mb_host_image_load_raw_bytes(raw, len, 32);
+  fail_malloc_after = -1;
+  double info[4];
+  CHECK(mb_host_image_info(id, info) == 1);
+  CHECK(mb_image_texture(id).mipmapLevelCount > 1);
+  CHECK(mb_host_image_mipmap_status(id) == 0);
+  mb_host_image_free(id);
+  free(raw);
+}
+
 int main(void) {
   @autoreleasepool {
     g_dev = MTLCreateSystemDefaultDevice();
@@ -148,6 +170,10 @@ int main(void) {
     check_ready_at_once(64, 64, 0);
     check_ready_at_once(17, 5, 64);
     check_ready_at_once(256, 256, 256);  // (MB_RAW_PREMUL_SYNC_MAX_PIXELS exactly)
+
+    // The source pixel copy succeeds. Fail first at the filter workspace, then after uploading level 1.
+    check_incomplete_mips(1);
+    check_incomplete_mips(3);
 
     // 2. bigger, to downscale, or no device: on the queue as before
     check_async(300, 300, 300, 1, 300, 300);

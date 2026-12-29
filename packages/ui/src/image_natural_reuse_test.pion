@@ -2,6 +2,7 @@
 // decode of the same pixels again (image_entry_serves). Smaller than its original, a size of its own; drawn anew at each
 // size (SVG, PDF), never.
 
+import "hostapi"
 import "signals"
 import "view"
 
@@ -422,5 +423,117 @@ test "image natural reuse: pixels the host could not read back are not let go of
     Option::None => nr_assert(false, "decode let go of")
   }
   nr_assert(t.ctx().image_pixels(src, 1024) == ImagePixels::PixelsFailed, "a read back the host failed let go of")
+  t.dispose()
+}
+
+test "image mipmap reuse: smaller texture requests share a decode, pixel readback keeps its size" {
+  let src = "photo/mipmapped.png"
+  let t = nr_tester([(src, 1024, 1024)])
+  hostapi::host().image_mipmap_status = fn(_) { 1 }
+  nr_show(t, src, 512.0)
+  let large = image_texture(src, px=512.0)
+  nr_assert(large is Some(_), "large texture ready")
+  for size in [64.0, 128.0] {
+    nr_show(t, src, size)
+    nr_assert(image_texture(src, px=size) == large, "reuse the large handle")
+    nr_assert(t.ctx().image_ready_cached(src, size), "ready from the cache")
+    nr_assert(!image_awaited(src, size), "no decode awaited")
+  }
+  nr_assert(nr_same(nr_loads(t, src), [512]), "no second decode for drawing")
+  t.ctx().image_pixels(src, 64) |> ignore
+  t.finish_all()
+  t.frame(ms=16.0)
+  match t.ctx().image_pixels(src, 64) {
+    ImagePixels::PixelsRead(w, h, _) => nr_assert(w == 64 && h == 64, "readback uses its own tier")
+    _ => nr_assert(false, "expected decoded readback")
+  }
+  nr_assert(nr_same(nr_loads(t, src), [512, 64]), "readback asked for a 64 px decode")
+  nr_assert(image_texture(src, px=64.0) != large, "the exact tier wins once ready")
+  t.dispose()
+}
+
+test "image mipmap reuse: unreported mipmaps and small vectors need their own buckets" {
+  let raster = "photo/no-mips.png"
+  let vector = "mem:mip-vector"
+  let t = nr_tester([(raster, 1024, 1024)])
+  nr_show(t, raster, 512.0)
+  nr_show(t, raster, 64.0)
+  nr_assert(nr_same(nr_loads(t, raster), [512, 64]), "no mipmap capability means separate buckets")
+  hostapi::host().image_mipmap_status = fn(_) { 1 }
+  let asked : Array[Int] = []
+  add_vector_image(vector, "<svg/>".to_bytes(), fn(_bytes, px) {
+    asked.push(px)
+    Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+  })
+  nr_show(t, vector, 512.0)
+  nr_show(t, vector, 63.0)
+  nr_assert(nr_same(asked, [512, 63]), "vector keeps its exact pixel size")
+  t.dispose()
+}
+
+test "image mipmap reuse: smaller slots keep a live handle and reload after eviction and replacement" {
+  let src = "photo/evicted.png"
+  let t = nr_tester([(src, 1024, 1024)])
+  hostapi::host().image_mipmap_status = fn(_) { 1 }
+  nr_show(t, src, 512.0)
+  let large = image_texture(src, px=512.0).unwrap_or(0)
+  nr_assert(large > 0 && image_texture(src, px=64.0) == Some(large), "small slot uses large texture")
+  t.ctx().trim_images_to(0.0)
+  nr_assert(image_by_id.contains(large), "a reused texture was marked used")
+  t.frame(ms=16.0)
+  t.ctx().trim_images_to(0.0)
+  nr_assert(!image_by_id.contains(large), "an unused texture is evicted")
+  nr_show(t, src, 64.0)
+  nr_assert(image_texture(src, px=64.0) != Some(large), "evicted handle is gone")
+  nr_show(t, src, 512.0)
+  nr_assert(nr_same(nr_loads(t, src), [512, 64, 512]), "growing needs a new decode")
+  let replacement = image_texture(src, px=512.0)
+  image_cache_renew(src)
+  image_texture(src, px=64.0) |> ignore
+  t.finish_all()
+  t.frame(ms=16.0)
+  nr_assert(nr_same(nr_loads(t, src), [512, 64, 512, 64]), "superseded entries cannot serve a new request")
+  nr_assert(image_texture(src, px=64.0) != replacement, "replacement has its own handle")
+  t.dispose()
+}
+
+test "image mipmap reuse: the smallest serving bucket wins even out of order" {
+  let src = "photo/ordered.png"
+  let t = nr_tester([(src, 2048, 2048)])
+  let probes = signals::ref_new(0)
+  hostapi::host().image_mipmap_status = fn(_) {
+    probes.v += 1
+    1
+  }
+  nr_show(t, src, 256.0)
+  let small = image_texture(src, px=256.0)
+  nr_show(t, src, 1024.0)
+  guard image_cache.get(src) is Some(list) && list.length() == 2 else {
+    panic("expected two cache buckets")
+  }
+  let first = list[0]
+  list[0] = list[1]
+  list[1] = first
+  let before = probes.v
+  nr_assert(small is Some(_) && image_texture(src, px=64.0) == small, "handle lookup picks 256")
+  nr_show(t, src, 64.0)
+  guard t.ctx().image_for_cached(src, 64.0) is Some(cached) && cached.px == 256 else {
+    panic("cached lookup must pick 256")
+  }
+  guard image_entry_for(src, 64.0, t.ctx().frame_no, t.ctx().clock) is Some(entry) && entry.px == 256 else {
+    panic("normal lookup must pick 256")
+  }
+  nr_assert(probes.v == before, "ready mipmap status is cached")
+  nr_assert(!image_awaited(src, 64.0), "texture ready despite pending CPU size")
+  nr_assert(decode_state_now(src, 64) == DecodeState::DecodeComing, "CPU size still needs its decode")
+  let status = signals::ref_new(-1)
+  hostapi::host().image_mipmap_status = fn(_) { status.v }
+  images_on_gpu_reset()
+  nr_assert(image_texture_pick(src, 64).1, "a pending upload cannot satisfy the request")
+  status.v = 1
+  nr_assert(!image_texture_pick(src, 64).1, "a completed first upload can now satisfy the request")
+  status.v = 0
+  images_on_gpu_reset()
+  nr_assert(image_texture_pick(src, 64).1, "GPU reset refreshes mip availability at identical dimensions")
   t.dispose()
 }

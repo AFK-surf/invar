@@ -341,6 +341,7 @@ test "imageio_png_snapshot_and_decode_roundtrip" {
   assert(state == 1, "ImageIO decode must reach ready state (1), got state=\{state} after \{pumps} pumps")
   assert(info[0].to_int() == 64 && info[1].to_int() == 48, "decoded PNG dimensions must be 64x48")
   assert(info[2].to_int() == 64 && info[3].to_int() == 48, "original PNG dimensions must be 64x48")
+  assert(hostapi::image_mipmap_status(img_id) == 1, "decoded Metal texture has mipmaps")
 
   let px = FixedArray::make(64 * 48 * 4, 0 as Byte)
   assert(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")

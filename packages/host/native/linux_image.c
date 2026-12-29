@@ -502,6 +502,16 @@ unsigned mb_image_tex(int id) {
   return imgs[id].state == 1 ? imgs[id].tex : 0;
 }
 
+int32_t mb_host_image_mipmap_status(int32_t id) {
+  if (id <= 0 || id >= nimgs) return 0;
+  g_mutex_lock(&lock);
+  image im = imgs[id];
+  g_mutex_unlock(&lock);
+  if (im.state != 1) return 0;
+  if (!im.tex) return -1; // Synchronous raw pixels are readable before their first GPU upload.
+  return im.mips > 1 && im.mips == mb_cr_mip_count(im.w, im.h);
+}
+
 int mb_image_mips(int id) {
   if (id <= 0 || id >= nimgs) return 1;
   return imgs[id].state == 1 && imgs[id].mips > 0 ? imgs[id].mips : 1;

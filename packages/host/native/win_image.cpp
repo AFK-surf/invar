@@ -1315,6 +1315,22 @@ void *mb_image_srv(int id) {
   return srv;
 }
 
+int32_t mb_host_image_mipmap_status(int32_t id) {
+  if (id <= 0 || id >= nimgs) return 0;
+  uint64_t gen = mb_render_device_gen();
+  int has_mips = 0;
+  EnterCriticalSection(&lock);
+  const Image &im = imgs[id];
+  if (im.state == 1 && im.srv && im.dev_gen == gen) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+    im.srv->GetDesc(&desc);
+    has_mips = desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D && desc.Texture2D.MipLevels > 1 &&
+               desc.Texture2D.MipLevels == (UINT)mb_cr_mip_count(im.w, im.h);
+  }
+  LeaveCriticalSection(&lock);
+  return has_mips;
+}
+
 void mb_image_device_lost(void) {
   if (!pool) return;
   ID3D11ShaderResourceView **drop = NULL;
