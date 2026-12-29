@@ -104,6 +104,16 @@ class H(http.server.BaseHTTPRequestHandler):
                       extra=[('Content-Disposition', "attachment; filename=\"x.bin\"; filename*=UTF-8''..%2F..%2Fdata%2Finvoice%E2%80%AEgpj.exe")])
         elif u.path == '/find':
             self.send(200, page('<p>a needle here, a Needle there, and NEEDLE again; no other.</p>', 'find'))
+        elif u.path == '/snap':
+            cards = ''.join(
+                '<div style="margin:12px;padding:12px;border-radius:12px;background:#e62e5c;color:#fff">'
+                '<svg width="80" height="32"><rect width="80" height="32" fill="#e62e5c"/></svg></div>'
+                for _ in range(24)
+            )
+            body = ('<!doctype html><html><head><meta name="viewport" content="width=device-width">'
+                    '<title>snap</title><style>html,body{margin:0;padding:0;width:100%%;min-height:100%%;'
+                    'background:#e62e5c;}</style></head><body>%s</body></html>' % cards).encode()
+            self.send(200, body)
         else:
             self.send(404, page('no'))
 

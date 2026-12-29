@@ -800,6 +800,8 @@ fn messages_reset() -> Unit {
   browser_get_cookies_for_url_cbs.clear()
   browser_set_cookie_cbs.clear()
   browser_delete_cookie_cbs.clear()
+  browser_snapshot_cbs.clear()
+  browser_snapshot_next_req.v = 1
   fake_browser_cookies.clear()
   fake_browser_cookie_values.clear()
 }
@@ -2012,7 +2014,7 @@ fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool
     tape_line("MSG " + message_line(channel, json, bytes))
   }
   if channel == hostapi::system_channel {
-    system_took(json)
+    system_took(json, bytes)
   }
   // the framework's own: what a screen reader asks of a widget (a11y.pion)
   if channel == hostapi::a11y_channel {

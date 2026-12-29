@@ -145,6 +145,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/BrowserSettings.java \
     android/app/src/main/java/dev/invar/BrowserScrollState.java \
+    android/app/src/main/java/dev/invar/BrowserSnapshotState.java \
     android/app/src/main/java/dev/invar/DownloadNames.java \
     android/app/src/main/java/dev/invar/BrowserProfiles.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
@@ -187,6 +188,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/url/UrlPartsTest.java \
     android/url/BrowserSettingsTest.java \
     android/url/BrowserScrollStateTest.java \
+    android/url/BrowserSnapshotStateTest.java \
     android/url/DownloadNamesTest.java \
     android/url/BrowserProfilesTest.java \
     android/url/UrlLaunchQueueTest.java \
@@ -226,6 +228,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlPartsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserSettingsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserScrollStateTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserSnapshotStateTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DownloadNamesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserProfilesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest

@@ -2526,6 +2526,14 @@ void mb_host_view_read_answer(int32_t vid, int32_t req, moonbit_bytes_t data, do
 // finger on it, a site's settings.
 void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   MBNative *v = views[@(vid)];
+  if (what == 17) {
+    NSString *s = mb_ns_from_string(text);
+    int32_t req_id = 0, max_dim = 0;
+    if (parse_snapshot_tell(s, &req_id, &max_dim)) {
+      browser_take_snapshot(v, req_id, max_dim);
+    }
+    return;
+  }
   if (v && what == 5) {
     // raised over all the others (the app paints it after them), among its own window's: never taken into the one in
     // place now, nor put back once its window is gone

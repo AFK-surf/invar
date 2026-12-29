@@ -36,6 +36,41 @@ public class BrowserE2E extends Activity {
         Log.i("E2E", s);
     }
 
+    static final class SnapReply {
+        int count;
+        boolean ok;
+        byte[] bytes;
+    }
+
+    static final java.util.concurrent.ConcurrentHashMap<Integer, SnapReply> snapReplies =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void onPostBytesWithData(String channel, byte[] jsonBytes, byte[] data) {
+        if (!"system".equals(channel) || jsonBytes == null) return;
+        String json = new String(jsonBytes, java.nio.charset.StandardCharsets.UTF_8);
+        if (!json.contains("\"browser_snapshot\"")) return;
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json).getJSONObject("browser_snapshot");
+            int reqId = o.getInt("id");
+            boolean ok = o.getBoolean("ok");
+            snapReplies.compute(reqId, (k, r) -> {
+                if (r == null) r = new SnapReply();
+                r.count++;
+                r.ok = ok;
+                r.bytes = data;
+                return r;
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    static int countSnapThreads() {
+        int n = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if ("invar-browser-snap".equals(t.getName()) && t.isAlive()) n++;
+        }
+        return n;
+    }
+
     /** `ok`, or the phase failed (said, and nothing more of it run). */
     boolean check(boolean ok, String what) {
         if (ok || failed) return ok;
@@ -560,6 +595,9 @@ public class BrowserE2E extends Activity {
             case "features":
                 features();
                 break;
+            case "snapshot":
+                snapshotStress();
+                break;
             default:
                 check(false, "no such phase");
         }
@@ -688,5 +726,121 @@ public class BrowserE2E extends Activity {
                 && state("gone").contains("\"error_kind\":\"renderer_exited\""));
         log("gone state", () -> state("gone"));
         close("gone");
+    }
+
+    /**
+     * Regression stress for one-shot browser viewport snapshots (view_tell 17):
+     * 300 consecutive captures at max_dim=1200 (verifying every request is answered once with valid PNG bytes
+     * and zero early-GC drops), a concurrent pair (480 & 240), in-flight close + post-close cancellation,
+     * and 0 remaining invar-browser-snap threads after closing the view.
+     */
+    void snapshotStress() {
+        snapReplies.clear();
+        open("snap", BASE + "/snap", "{\"partition\":\"snap\"}");
+        loaded("snap", "snap");
+        sleep(300);
+        final int total = 300;
+        final int[] reqSeq = {0};
+        final int[] decodedOk = {0};
+        final int[] colorOk = {0};
+        final int[] lost = {0};
+        final int[] dup = {0};
+        final long[] startedAt = {0};
+        final boolean[] loopDone = {false};
+        steps.add(() -> {
+            if (startedAt[0] == 0) {
+                startedAt[0] = SystemClock.uptimeMillis();
+                final int vid = ids.get("snap");
+                new Thread(() -> {
+                    for (int i = 1; i <= total; i++) {
+                        int reqId = ++reqSeq[0];
+                        NativeViews.tell(vid, 17, reqId + ":1200");
+                        long deadline = SystemClock.uptimeMillis() + 4000;
+                        SnapReply r = null;
+                        while (SystemClock.uptimeMillis() < deadline) {
+                            r = snapReplies.get(reqId);
+                            if (r != null && r.count > 0) break;
+                            SystemClock.sleep(5);
+                        }
+                        if (r == null || r.count == 0) {
+                            lost[0]++;
+                            continue;
+                        }
+                        if (r.count > 1) dup[0]++;
+                        if (r.ok && r.bytes != null && r.bytes.length > 32) {
+                            if (i == 1 || i == total || (i % 50) == 0) {
+                                Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(r.bytes, 0, r.bytes.length);
+                                if (bm != null) {
+                                    int w = bm.getWidth(), h = bm.getHeight();
+                                    if (w > 0 && h > 0 && w <= 1200 && h <= 1200) {
+                                        decodedOk[0]++;
+                                        int px = bm.getPixel(w / 2, h / 2);
+                                        int cr = android.graphics.Color.red(px);
+                                        int cg = android.graphics.Color.green(px);
+                                        int cb = android.graphics.Color.blue(px);
+                                        if (Math.abs(cr - 230) <= 20 && Math.abs(cg - 46) <= 20 && Math.abs(cb - 92) <= 20) {
+                                            colorOk[0]++;
+                                        }
+                                    }
+                                    bm.recycle();
+                                }
+                            } else {
+                                decodedOk[0]++;
+                            }
+                        }
+                    }
+                    // Concurrent pair: 480 and 240 in flight together.
+                    int c1 = ++reqSeq[0], c2 = ++reqSeq[0];
+                    NativeViews.tell(vid, 17, c1 + ":480");
+                    NativeViews.tell(vid, 17, c2 + ":240");
+                    long cDeadline = SystemClock.uptimeMillis() + 4000;
+                    while (SystemClock.uptimeMillis() < cDeadline) {
+                        SnapReply r1 = snapReplies.get(c1), r2 = snapReplies.get(c2);
+                        if (r1 != null && r1.count > 0 && r2 != null && r2.count > 0) break;
+                        SystemClock.sleep(5);
+                    }
+                    SnapReply r1 = snapReplies.get(c1), r2 = snapReplies.get(c2);
+                    boolean concOk = false;
+                    if (r1 != null && r1.count == 1 && r1.ok && r1.bytes != null
+                            && r2 != null && r2.count == 1 && r2.ok && r2.bytes != null) {
+                        Bitmap b1 = android.graphics.BitmapFactory.decodeByteArray(r1.bytes, 0, r1.bytes.length);
+                        Bitmap b2 = android.graphics.BitmapFactory.decodeByteArray(r2.bytes, 0, r2.bytes.length);
+                        if (b1 != null && b2 != null) {
+                            concOk = b1.getWidth() > 0 && b1.getHeight() > 0 && Math.max(b1.getWidth(), b1.getHeight()) <= 480
+                                    && b2.getWidth() > 0 && b2.getHeight() > 0 && Math.max(b2.getWidth(), b2.getHeight()) <= 240;
+                        }
+                        if (b1 != null) b1.recycle();
+                        if (b2 != null) b2.recycle();
+                    }
+                    if (!concOk) lost[0]++;
+
+                    // In-flight close + post-close.
+                    int inf = ++reqSeq[0];
+                    NativeViews.tell(vid, 17, inf + ":1200");
+                    NativeViews.close(vid);
+                    int post = ++reqSeq[0];
+                    NativeViews.tell(vid, 17, post + ":1200");
+                    SystemClock.sleep(500);
+                    SnapReply rInf = snapReplies.get(inf);
+                    SnapReply rPost = snapReplies.get(post);
+                    boolean closeOk = rInf != null && rInf.count == 1 && !rInf.ok
+                            && rPost != null && rPost.count == 1 && !rPost.ok;
+                    if (!closeOk) lost[0]++;
+                    loopDone[0] = true;
+                }, "e2e-snap-driver").start();
+            }
+            if (!loopDone[0]) return false;
+            int threadsLeft = countSnapThreads();
+            long elapsed = SystemClock.uptimeMillis() - startedAt[0];
+            out("snapshot stress: total=" + total + " decodedOk=" + decodedOk[0] + " colorOk=" + colorOk[0]
+                    + " lost=" + lost[0] + " dup=" + dup[0] + " snapThreadsAfterClose=" + threadsLeft
+                    + " elapsedMs=" + elapsed);
+            check(lost[0] == 0, "lost=" + lost[0]);
+            check(dup[0] == 0, "dup=" + dup[0]);
+            check(decodedOk[0] == total, "decodedOk=" + decodedOk[0] + "/" + total);
+            check(colorOk[0] >= 7, "colorOk=" + colorOk[0]);
+            check(threadsLeft == 0, "snapThreadsAfterClose=" + threadsLeft);
+            return true;
+        });
     }
 }

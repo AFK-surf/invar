@@ -2629,6 +2629,27 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_postBytes(JNIEnv *env, jclass c, js
   (*env)->ReleaseStringUTFChars(env, channel, ch);
 }
 
+JNIEXPORT void JNICALL Java_dev_invar_Native_postBytesWithData(JNIEnv *env, jclass c, jstring channel, jbyteArray json,
+                                                               jbyteArray data) {
+  if (!channel || !json) return;
+  const char *ch = (*env)->GetStringUTFChars(env, channel, NULL);
+  if (!ch) return;
+  jsize n = (*env)->GetArrayLength(env, json);
+  jbyte *j = (*env)->GetByteArrayElements(env, json, NULL);
+  if (j) {
+    if (data) {
+      jsize dn = (*env)->GetArrayLength(env, data);
+      jbyte *d = dn > 0 ? (*env)->GetByteArrayElements(env, data, NULL) : NULL;
+      mb_post(ch, (const char *)j, (size_t)n, d ? (const uint8_t *)d : NULL, d ? (size_t)dn : 0);
+      if (d) (*env)->ReleaseByteArrayElements(env, data, d, JNI_ABORT);
+    } else {
+      mb_post(ch, (const char *)j, (size_t)n, NULL, 0);
+    }
+    (*env)->ReleaseByteArrayElements(env, json, j, JNI_ABORT);
+  }
+  (*env)->ReleaseStringUTFChars(env, channel, ch);
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_back(JNIEnv *env, jclass c, jint kind, jfloat x, jfloat progress,
                                                 jint edge) {
   drive_take_back();
@@ -6347,7 +6368,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persiste
   (void)json;
   return 0;
 }
-int32_t mb_host_browser_caps(void) { return 128; }
+int32_t mb_host_browser_caps(void) { return 128 | 512; }
 void mb_host_set_browser_popup(mb_browser_popup_fn f) { (void)f; }  // (no popups here)
 int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent) {
   (void)partition;
