@@ -1475,3 +1475,88 @@ test "browser take_snapshot: cross-view isolation, req_id monotonic/wrap, ok:fal
 
   t.dispose()
 }
+
+test "browser bottom_inset: initial value, dynamic updates, clamping, dedup, capability, non-browser and closed no-op" {
+  let b_def : Array[Option[NativeView]] = [Option::None]
+  let b_init : Array[Option[NativeView]] = [Option::None]
+  let b_neg : Array[Option[NativeView]] = [Option::None]
+  let b_nan : Array[Option[NativeView]] = [Option::None]
+  let b_inf : Array[Option[NativeView]] = [Option::None]
+  let page_holder : Array[Option[NativeView]] = [Option::None]
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let t = Tester::tree(fn(root : view::View) {
+    let v0 = NativeView::browser("https://example.com/default")
+    let v1 = NativeView::browser("https://example.com/init", bottom_inset=88.0)
+    let v2 = NativeView::browser("https://example.com/neg", bottom_inset=-16.0)
+    let v3 = NativeView::browser("https://example.com/nan", bottom_inset=nan)
+    let v4 = NativeView::browser("https://example.com/inf", bottom_inset=pos_inf)
+    let p = NativeView::page("<p>hello</p>")
+    b_def[0] = Some(v0)
+    b_init[0] = Some(v1)
+    b_neg[0] = Some(v2)
+    b_nan[0] = Some(v3)
+    b_inf[0] = Some(v4)
+    page_holder[0] = Some(p)
+    let _ = native(root, v0, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+    let _ = native(root, v1, kept=true).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+  })
+  debug_assert(browser_bottom_inset_supported(), "Tester enables browser_bottom_inset_supported by default")
+  t.set_browser_bottom_inset_supported(false)
+  debug_assert(!browser_bottom_inset_supported(), "set_browser_bottom_inset_supported(false) clears bit")
+  t.set_browser_bottom_inset_supported(true)
+  debug_assert(browser_bottom_inset_supported(), "set_browser_bottom_inset_supported(true) restores bit")
+
+  let v0 = collections::opt_unwrap(b_def[0])
+  let v1 = collections::opt_unwrap(b_init[0])
+  let v2 = collections::opt_unwrap(b_neg[0])
+  let v3 = collections::opt_unwrap(b_nan[0])
+  let v4 = collections::opt_unwrap(b_inf[0])
+  let p = collections::opt_unwrap(page_holder[0])
+  t.frame()
+
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 0, "default bottom_inset is 0 without hostcall")
+  debug_assert(t.browser_bottom_inset(v1.id()) == 88.0 && t.browser_bottom_inset_calls(v1.id()) == 1, "initial bottom_inset=88 dispatches once")
+  debug_assert(t.browser_bottom_inset(v2.id()) == 0.0 && t.browser_bottom_inset_calls(v2.id()) == 0, "negative initial bottom_inset clamps to 0")
+  debug_assert(t.browser_bottom_inset(v3.id()) == 0.0 && t.browser_bottom_inset_calls(v3.id()) == 0, "NaN initial bottom_inset clamps to 0")
+  debug_assert(t.browser_bottom_inset(v4.id()) == 0.0 && t.browser_bottom_inset_calls(v4.id()) == 0, "Inf initial bottom_inset clamps to 0")
+
+  // Dynamic sequence: 0 -> 88 -> 88 (dedup) -> 24 -> 0 -> -5 (clamped dedup) -> 40 -> NaN -> +Inf -> -Inf.
+  v0.set_browser_bottom_inset(88.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 88.0 && t.browser_bottom_inset_calls(v0.id()) == 1, "0 -> 88")
+  v0.set_browser_bottom_inset(88.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 88.0 && t.browser_bottom_inset_calls(v0.id()) == 1, "duplicate 88 deduplicated")
+  v0.set_browser_bottom_inset(24.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 24.0 && t.browser_bottom_inset_calls(v0.id()) == 2, "88 -> 24")
+  v0.set_browser_bottom_inset(0.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 3, "24 -> 0")
+  v0.set_browser_bottom_inset(-5.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 3, "negative clamps to 0 and deduplicates")
+  v0.set_browser_bottom_inset(40.0)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 40.0 && t.browser_bottom_inset_calls(v0.id()) == 4, "0 -> 40")
+  v0.set_browser_bottom_inset(nan)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 5, "NaN clamps to 0")
+  v0.set_browser_bottom_inset(pos_inf)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 5, "+Inf clamps to 0 and deduplicates")
+  v0.set_browser_bottom_inset(neg_inf)
+  debug_assert(t.browser_bottom_inset(v0.id()) == 0.0 && t.browser_bottom_inset_calls(v0.id()) == 5, "-Inf clamps to 0 and deduplicates")
+
+  // Non-browser view (page) is a safe no-op.
+  p.set_browser_bottom_inset(64.0)
+  debug_assert(t.browser_bottom_inset(p.id()) == 0.0 && t.browser_bottom_inset_calls(p.id()) == 0, "non-browser view no-op")
+
+  // Closed browser view is a safe no-op (host receives no further control op after close).
+  let v1_id = v1.id()
+  v1.close()
+  let views_after_close = t.views().length()
+  v1.set_browser_bottom_inset(12.0)
+  debug_assert(t.views().length() == views_after_close && t.browser_bottom_inset(v1_id) == 0.0, "closed browser view no-op")
+
+  // Refused browser (id == 0) is a safe no-op.
+  let bad = NativeView::browser("javascript:alert(1)", bottom_inset=50.0)
+  bad.set_browser_bottom_inset(32.0)
+  debug_assert(bad.id() == 0, "refused browser remains id 0")
+
+  t.dispose()
+}

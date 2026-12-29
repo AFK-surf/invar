@@ -1048,6 +1048,10 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     apply_visibility(v);
     return;
   }
+  if (op == 42) {
+    // Dynamic browser bottom scroll inset is mobile-only (iOS/Android); no-op on Windows.
+    return;
+  }
   if (v->kind == 5 && op == 40) {
     if (v->closed) return;
     // (the app's own focus moved to something it draws: a request still queued is let go of)

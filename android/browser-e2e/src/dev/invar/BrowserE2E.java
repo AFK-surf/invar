@@ -130,6 +130,7 @@ public class BrowserE2E extends Activity {
     }
 
     void tick() {
+        if (isDestroyed() || isFinishing()) return;
         while (!steps.isEmpty()) {
             Step s = steps.peek();
             boolean done;
@@ -598,6 +599,9 @@ public class BrowserE2E extends Activity {
             case "snapshot":
                 snapshotStress();
                 break;
+            case "inset":
+                insetPhase();
+                break;
             default:
                 check(false, "no such phase");
         }
@@ -842,5 +846,236 @@ public class BrowserE2E extends Activity {
             check(threadsLeft == 0, "snapThreadsAfterClose=" + threadsLeft);
             return true;
         });
+    }
+
+    // ---- Dynamic browser bottom scroll inset (view_control op 42) ----
+
+    static final String INSET_MEASURE =
+            "(function(){var e=document.scrollingElement||document.documentElement;"
+                    + "var max=e.scrollHeight-innerHeight;window.scrollTo(0,1e7);"
+                    + "var l=document.getElementById('last');"
+                    + "return JSON.stringify({at:location.pathname+location.search,"
+                    + "resizes:window.__resizes||0,max:Math.round(max),inner:innerHeight,"
+                    + "lastAboveBottom:l?Math.round(innerHeight-l.getBoundingClientRect().bottom):null});})()";
+
+    void insetCheck(String key, String what, int want) {
+        String[] got = {null};
+        boolean[] asked = {false};
+        steps.add(() -> {
+            if (!asked[0]) {
+                asked[0] = true;
+                br(key).web.evaluateJavascript(INSET_MEASURE, v -> got[0] = v);
+                return false;
+            }
+            if (got[0] == null) return false;
+            String t = got[0].replace("\\\"", "\"");
+            java.util.regex.Matcher mGap = java.util.regex.Pattern.compile("\"lastAboveBottom\":(-?\\d+)").matcher(t);
+            java.util.regex.Matcher mRs = java.util.regex.Pattern.compile("\"resizes\":(\\d+)").matcher(t);
+            int gap = mGap.find() ? Integer.parseInt(mGap.group(1)) : -9999;
+            int rs = mRs.find() ? Integer.parseInt(mRs.group(1)) : -1;
+            boolean ok = Math.abs(gap - want) <= 1 && rs == 0;
+            out("INSET " + (ok ? "OK  " : "FAIL") + " | " + what + " | want=" + want + " got=" + gap + " rs=" + rs + " | " + t);
+            check(ok, what + " want=" + want + " got=" + gap + " rs=" + rs);
+            return true;
+        });
+    }
+
+    void resetResizes(String key) {
+        run(() -> {
+            NativeViews.Browser b = br(key);
+            if (b != null && b.web != null) b.web.evaluateJavascript("window.__resizes=0;", null);
+        });
+    }
+
+    void insetShown(String key, String url) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + 20000;
+            NativeViews.Browser b = br(key);
+            boolean ok = b != null && b.doc.url.equals(url);
+            if (!ok && SystemClock.uptimeMillis() < until[0]) return false;
+            check(ok, key + " never at " + url + " (" + state(key) + ")");
+            return true;
+        });
+    }
+
+    void insetDone(String key, String url) {
+        insetShown(key, url);
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + 20000;
+            NativeViews.Browser b = br(key);
+            boolean ok = b.doc.url.equals(url) && !b.loading && b.progress >= 1.0;
+            if (!ok && SystemClock.uptimeMillis() < until[0]) return false;
+            check(ok, key + " did not finish " + url + " (" + state(key) + ")");
+            return true;
+        });
+        sleep(300);
+        resetResizes(key);
+    }
+
+    void setInset(String key, double dp) {
+        run(() -> NativeViews.control(ids.get(key), 42, dp));
+    }
+
+    void insetGo(String key, String url) {
+        run(() -> NativeViews.siteLoad(ids.get(key), url));
+    }
+
+    void insetPhase() {
+        String in = BASE + "/inset?";
+        // 1. Controls: initial 88, dynamic 24, preserved across navigation.
+        open("a", in + "n=0", "{\"partition\":\"i\"}");
+        setInset("a", 88);
+        insetDone("a", in + "n=0");
+        insetCheck("a", "control: initial 88", 88);
+        setInset("a", 24);
+        sleep(250);
+        insetCheck("a", "control: dynamic 24", 24);
+        insetGo("a", in + "n=0b");
+        insetDone("a", in + "n=0b");
+        insetCheck("a", "control: preserved on next page", 24);
+        // Clamping: NaN, +Inf, negative -> 0; SPA pushState keeps 88.
+        setInset("a", 88);
+        sleep(250);
+        setInset("a", Double.NaN);
+        sleep(250);
+        insetCheck("a", "clamp: NaN -> 0", 0);
+        setInset("a", 88);
+        sleep(250);
+        setInset("a", Double.POSITIVE_INFINITY);
+        sleep(250);
+        insetCheck("a", "clamp: +Inf -> 0", 0);
+        setInset("a", 88);
+        sleep(250);
+        setInset("a", -5);
+        sleep(250);
+        insetCheck("a", "clamp: -5 -> 0", 0);
+        setInset("a", 88);
+        sleep(250);
+        run(() -> br("a").web.evaluateJavascript("history.pushState({},'','/inset?n=spa')", null));
+        sleep(250);
+        insetCheck("a", "spa: history.pushState keeps 88", 88);
+        final int[] closedId = {0};
+        run(() -> {
+            Integer id = ids.get("a");
+            if (id != null) closedId[0] = id;
+        });
+        close("a");
+        // Post-close no-op safety.
+        run(() -> NativeViews.control(closedId[0], 42, 64));
+
+        // 2. In-flight navigation updates (before commit / reload / overlapping slow image).
+        open("b", in + "n=1&delay=1000", "{\"partition\":\"i\"}");
+        steps.add(() -> br("b") != null && br("b").web != null && br("b").loadable);
+        sleep(400);
+        setInset("b", 88);
+        insetDone("b", in + "n=1&delay=1000");
+        insetCheck("b", "in-flight: set 88 during initial load", 88);
+        insetGo("b", in + "n=2&delay=1000");
+        sleep(300);
+        setInset("b", 40);
+        insetDone("b", in + "n=2&delay=1000");
+        insetCheck("b", "in-flight: 88 -> 40 before commit", 40);
+        run(() -> NativeViews.control(ids.get("b"), 7, 0));
+        sleep(300);
+        setInset("b", 88);
+        sleep(1200);
+        insetDone("b", in + "n=2&delay=1000");
+        insetCheck("b", "in-flight: 40 -> 88 during reload", 88);
+        close("b");
+
+        open("c", in + "n=4&img=1500", "{\"partition\":\"i\"}");
+        setInset("c", 88);
+        insetShown("c", in + "n=4&img=1500");
+        sleep(300);
+        insetGo("c", in + "n=5&delay=1500");
+        insetDone("c", in + "n=5&delay=1500");
+        insetCheck("c", "in-flight: 88 across overlapping slow image", 88);
+        close("c");
+
+        // 3. All 8 CSS layout modes: flow + absolute fallback, 0 resize events.
+        for (String kind : new String[] {"plain", "full", "wrap", "flex", "float", "abs", "hflex", "own"}) {
+            open("p" + kind, in + "kind=" + kind, "{\"partition\":\"i\"}");
+            setInset("p" + kind, 88);
+            insetDone("p" + kind, in + "kind=" + kind);
+            insetCheck("p" + kind, "layout: " + kind + " (initial 88)", 88);
+            setInset("p" + kind, 0);
+            sleep(200);
+            insetCheck("p" + kind, "layout: " + kind + " (reset 0)", 0);
+            setInset("p" + kind, 88);
+            sleep(200);
+            insetCheck("p" + kind, "layout: " + kind + " (re-apply 88)", 88);
+            close("p" + kind);
+        }
+
+        // 4. Page overwrites document.adoptedStyleSheets = [...] after load.
+        open("d", in + "kind=adopts", "{\"partition\":\"i\"}");
+        setInset("d", 88);
+        insetDone("d", in + "kind=adopts");
+        sleep(700);
+        insetCheck("d", "adoptedStyleSheets overwrite recovers 88", 88);
+        setInset("d", 120);
+        sleep(250);
+        insetCheck("d", "adoptedStyleSheets overwrite then set 120", 120);
+        close("d");
+
+        // 5. Abs-mode (kind=full) scrollTop stability on DOM mutation at bottom + fractional inset 88.5.
+        open("e", in + "kind=full", "{\"partition\":\"i\"}");
+        setInset("e", 88);
+        insetDone("e", in + "kind=full");
+        insetCheck("e", "abs stability: initial 88", 88);
+        final double[] scrollBefore = {-1};
+        steps.add(() -> {
+            if (scrollBefore[0] == -1) {
+                scrollBefore[0] = -2;
+                br("e").web.evaluateJavascript(
+                        "(function(){var e=document.scrollingElement||document.documentElement;"
+                                + "window.scrollTo(0,1e7);var sy=e.scrollTop;"
+                                + "var n=document.createElement('span');n.style.display='none';n.textContent='.';"
+                                + "document.querySelector('.w').appendChild(n);return String(sy);})()",
+                        v -> scrollBefore[0] = Double.parseDouble(v.replace("\"", "")));
+                return false;
+            }
+            return scrollBefore[0] >= 0;
+        });
+        sleep(300);
+        steps.add(new Step() {
+            boolean asked;
+            String got;
+            @Override
+            public boolean run() {
+                if (!asked) {
+                    asked = true;
+                    br("e").web.evaluateJavascript(
+                            "(function(){var e=document.scrollingElement||document.documentElement;"
+                                    + "var l=document.getElementById('last');"
+                                    + "return JSON.stringify({sy:e.scrollTop,rs:window.__resizes||0,"
+                                    + "gap:l?Math.round(innerHeight-l.getBoundingClientRect().bottom):-999});})()",
+                            v -> got = v);
+                    return false;
+                }
+                if (got == null) return false;
+                String t = got.replace("\\\"", "\"");
+                java.util.regex.Matcher mSy = java.util.regex.Pattern.compile("\"sy\":([0-9.]+)").matcher(t);
+                java.util.regex.Matcher mRs = java.util.regex.Pattern.compile("\"rs\":(\\d+)").matcher(t);
+                java.util.regex.Matcher mGap = java.util.regex.Pattern.compile("\"gap\":(-?\\d+)").matcher(t);
+                double syAfter = mSy.find() ? Double.parseDouble(mSy.group(1)) : -1;
+                int rs = mRs.find() ? Integer.parseInt(mRs.group(1)) : -1;
+                int gap = mGap.find() ? Integer.parseInt(mGap.group(1)) : -999;
+                boolean ok = Math.abs(syAfter - scrollBefore[0]) <= 2.0 && Math.abs(gap - 88) <= 1 && rs == 0;
+                out("INSET " + (ok ? "OK  " : "FAIL") + " | abs dom-mutation scrollTop | before=" + scrollBefore[0]
+                        + " after=" + syAfter + " gap=" + gap + " rs=" + rs);
+                check(ok, "abs dom-mutation scrollTop jump: before=" + scrollBefore[0] + " after=" + syAfter
+                        + " gap=" + gap + " rs=" + rs);
+                return true;
+            }
+        });
+        setInset("e", 88.5);
+        sleep(200);
+        run(() -> br("e").web.evaluateJavascript("window.scrollTo(0,1e7);", null));
+        sleep(400);
+        insetCheck("e", "abs fractional 88.5 after scroll", 89);
+        close("e");
     }
 }

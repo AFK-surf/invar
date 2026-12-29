@@ -74,6 +74,7 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic, strong) PView *content;  // in it: at the view's rect
 @property(nonatomic, strong) PView *bg;       // in it under its content, at the same rect: a web view's backing
 @property(nonatomic, assign) uint32_t bgRgba;  // its backing's colour (0xRRGGBBAA; alpha 0: none shown)
+@property(nonatomic, assign) BOOL bgGiven;     // the app gave it that colour (else it is the white one starts with)
 @property(nonatomic, assign) BOOL hasBgP3;
 @property(nonatomic, assign) double bgP3R, bgP3G, bgP3B, bgP3A;
 @property(nonatomic) double x, y, w, h, cx0, cy0, cx1, cy1;
@@ -139,6 +140,7 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) BOOL scrollFlushScheduled;
 @property(nonatomic) double pendingScrollY, pendingScrollCH, pendingScrollVH;
 @property(nonatomic) BOOL pendingScrollDragging;
+@property(nonatomic) double bottomInset;
 #endif
 @property(nonatomic, copy) NSString *pageIcon;
 @property(nonatomic) int iconGen;

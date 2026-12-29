@@ -3747,6 +3747,10 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     sync_audio(v);
     return;
   }
+  if (v && op == 42) {
+    // Dynamic browser bottom scroll inset is mobile-only (iOS/Android); no-op on Linux.
+    return;
+  }
   if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 23) {
     if (v->still_state == 1) {
       v->grab_gen++;

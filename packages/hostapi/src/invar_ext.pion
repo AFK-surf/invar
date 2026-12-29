@@ -1379,6 +1379,11 @@ pub fn browser_scroll_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 128) != 0
 }
 
+/// Whether the active host supports dynamic browser bottom scroll insets (`NativeView::set_browser_bottom_inset`).
+pub fn browser_bottom_inset_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 256) != 0
+}
+
 /// Whether the active host supports one-shot browser viewport snapshots (`NativeView::take_snapshot`).
 pub fn browser_snapshot_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 512) != 0

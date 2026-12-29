@@ -84,6 +84,7 @@ static NSString *browser_error_kind_str(NSInteger kind) {
   }
 }
 static void set_page_muted(WKWebView *wv, BOOL muted);
+static void browser_set_bottom_inset(MBNative *v, double bottom);
 static void sync_page_media(MBNative *v);
 static void stop_page_media(MBNative *v);
 static NSString *mb_browser_rule(NSURL *u);
@@ -201,6 +202,18 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
             if (self.browserFullscreen) {
               self.browserFullscreen = NO;
               [self restoreFromFullscreen];
+#if TARGET_OS_IOS
+              // WebKit restores pre-fullscreen scrollView.contentInset when exiting fullscreen;
+              // re-apply the current bottomInset immediately and on the next runloop turn.
+              browser_set_bottom_inset(self, self.bottomInset);
+              __weak MBNative *weakSelf = self;
+              dispatch_async(dispatch_get_main_queue(), ^{
+                MBNative *s = weakSelf;
+                if (s && !s.closed && !s.browserFullscreen) {
+                  browser_set_bottom_inset(s, s.bottomInset);
+                }
+              });
+#endif
               [self say:@{@"fullscreen" : @NO}];
             }
           }
@@ -1074,6 +1087,12 @@ static NSString *const kBrowserIconJS =
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
   if (self.kind == 5 && !self.closed) {
+#if TARGET_OS_IOS
+    // (given no background, it was white till here: from now on what is around the page is in the page's own colour)
+    if (!self.bgGiven) {
+      if (@available(iOS 15.0, *)) wv.underPageBackgroundColor = nil;
+    }
+#endif
     [self isoCommits];
     self.documentOwnsURL = YES;
     [self settleAddress];
@@ -1725,6 +1744,7 @@ int32_t mb_host_browser_caps(void) {
 #endif
 #if TARGET_OS_IOS
   caps |= 128;  // scroll events via WKWebView.scrollView KVO + panGestureRecognizer
+  caps |= 256;  // dynamic browser bottom scroll inset via WKWebView.scrollView.contentInset
   caps |= 512;  // one-shot browser viewport snapshot via WKWebView takeSnapshotWithConfiguration:
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
@@ -1734,8 +1754,10 @@ int32_t mb_host_browser_caps(void) {
 }
 
 // A browser's background (0xRRGGBBAA, with optional Display P3 channels): what its web view shows before and around
-// its page (its under-page area; on iOS its own and its scroll view's too), white where it was given none.
+// its page (its under-page area; on iOS its own and its scroll view's too), white where it was given none (on iOS until
+// its first page is there: see wire_browser).
 static void browser_set_background_ex(MBNative *v, uint32_t rgba, BOOL hasP3, double pr, double pg, double pb, double pa) {
+  v.bgGiven = YES;
   v.bgRgba = rgba;
   v.hasBgP3 = hasP3;
   v.bgP3R = pr;
@@ -1764,6 +1786,31 @@ static void browser_set_background_ex(MBNative *v, uint32_t rgba, BOOL hasP3, do
 
 static void browser_set_background(MBNative *v, uint32_t rgba) {
   browser_set_background_ex(v, rgba, NO, 0.0, 0.0, 0.0, 0.0);
+}
+
+static void browser_set_bottom_inset(MBNative *v, double bottom) {
+#if TARGET_OS_IOS
+  if (!v || v.kind != 5 || v.closed) return;
+  double b = (isfinite(bottom) && bottom > 0.0) ? bottom : 0.0;
+  v.bottomInset = b;
+  WKWebView *wv = v.web;
+  if (!wv) return;
+  UIScrollView *sv = wv.scrollView;
+  if (!sv) return;
+  UIEdgeInsets ci = sv.contentInset;
+  if (fabs((double)ci.bottom - b) > 1e-6) {
+    ci.bottom = (CGFloat)b;
+    sv.contentInset = ci;
+  }
+  UIEdgeInsets si = sv.verticalScrollIndicatorInsets;
+  if (fabs((double)si.bottom - b) > 1e-6) {
+    si.bottom = (CGFloat)b;
+    sv.verticalScrollIndicatorInsets = si;
+  }
+#else
+  (void)v;
+  (void)bottom;
+#endif
 }
 
 // The second step: a browser's web view, whoever made it, given the view's settings, its events and its background.
@@ -1818,9 +1865,24 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   // Apply initial app mute before the first navigation so frame 0 cannot leak audio.
   set_page_muted(wv, v.userMuted);
   v.effectiveMuted = v.userMuted;
-  // (its background, before its first page is drawn: the app's where it gave one, else white)
+  // (its background, before its first page is drawn: the app's where it gave one, else white; on iOS its web view gives
+  // that white up for WebKit's native nil default as its first page commits (didCommitNavigation), so
+  // scrollView.contentInset matches dark and light pages alike)
+#if TARGET_OS_IOS
+  if (opts.hasBg) {
+    browser_set_background_ex(v, opts.bg, opts.hasBgP3,
+                              opts.bgP3[0], opts.bgP3[1], opts.bgP3[2], opts.bgP3[3]);
+  } else {
+    v.bgRgba = 0xFFFFFFFFu;
+    v.hasBgP3 = NO;
+    if (@available(iOS 15.0, *)) wv.underPageBackgroundColor = UIColor.whiteColor;
+    sync_bg_view(v);
+  }
+#else
   browser_set_background_ex(v, opts.hasBg ? opts.bg : 0xFFFFFFFFu, opts.hasBgP3,
                             opts.bgP3[0], opts.bgP3[1], opts.bgP3[2], opts.bgP3[3]);
+#endif
+  v.bgGiven = opts.hasBg;
   for (NSString *k in browser_watched()) [wv addObserver:v forKeyPath:k options:0 context:kBrowser];
   v.browserWatched = YES;
 #if TARGET_OS_OSX
@@ -1910,7 +1972,7 @@ static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSSt
   opts.mediaAsk = opener.mediaAsk;
   opts.backgroundPlayback = opener.backgroundPlayback;
   opts.bridge = opener.browserBridge;
-  opts.hasBg = YES;
+  opts.hasBg = opener.bgGiven;  // (the white of one given none is not passed on: on iOS a dark page would show it)
   opts.bg = opener.bgRgba;
   opts.hasBgP3 = opener.hasBgP3;
   opts.bgP3[0] = opener.bgP3R;

@@ -302,6 +302,24 @@ pub fn Tester::browser_user_muted(self : Tester, id : Int) -> Bool {
 }
 
 ///|
+/// The bottom scroll content inset (in logical points / dp) last applied to browser view `id` in the fake host (`0.0` if unset or unknown).
+pub fn Tester::browser_bottom_inset(self : Tester, id : Int) -> Double {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.bottom_inset
+    Option::None => 0.0
+  }
+}
+
+///|
+/// How many times `view_op_browser_bottom_inset` was dispatched to browser view `id` in the fake host.
+pub fn Tester::browser_bottom_inset_calls(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.bottom_inset_calls
+    Option::None => 0
+  }
+}
+
+///|
 /// Snapshot requests `(req_id, max_dim)` dispatched to browser view `id` in the fake host.
 pub fn Tester::browser_snapshot_requests(self : Tester, id : Int) -> Array[(Int, Int)] {
   match self.fake.browsers.get(id) {
@@ -1044,8 +1062,9 @@ pub fn Tester::browser_popups(self : Tester, id : Int) -> Array[Int] {
 pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
   let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let inset = if browser_bottom_inset_supported() { 256 } else { 0 }
   let snap = if browser_snapshot_supported() { 512 } else { 0 }
-  let caps = (if browser_isolated_world_supported() { 95 } else { 31 }) + scroll + snap
+  let caps = (if browser_isolated_world_supported() { 95 } else { 31 }) + scroll + inset + snap
   hostapi::set_browser_caps_hook(fn() { if on { caps + 32 } else { caps } })
 }
 
@@ -1054,8 +1073,9 @@ pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
 pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
   let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let inset = if browser_bottom_inset_supported() { 256 } else { 0 }
   let snap = if browser_snapshot_supported() { 512 } else { 0 }
-  let caps = (if hostapi::browser_popup_supported() { 63 } else { 31 }) + scroll + snap
+  let caps = (if hostapi::browser_popup_supported() { 63 } else { 31 }) + scroll + inset + snap
   hostapi::set_browser_caps_hook(fn() { if on { caps + 64 } else { caps } })
 }
 
@@ -1063,9 +1083,20 @@ pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) ->
 /// Whether the host reports native browser scroll callbacks (`browser_scroll_supported`). Enabled by default in `Tester`.
 pub fn Tester::set_browser_scroll_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
+  let inset = if browser_bottom_inset_supported() { 256 } else { 0 }
   let snap = if browser_snapshot_supported() { 512 } else { 0 }
-  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + snap
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + inset + snap
   hostapi::set_browser_caps_hook(fn() { if on { base + 128 } else { base } })
+}
+
+///|
+/// Whether the host supports dynamic browser bottom scroll insets (`browser_bottom_inset_supported`). Enabled by default in `Tester`.
+pub fn Tester::set_browser_bottom_inset_supported(self : Tester, on : Bool) -> Unit {
+  let _ = self
+  let scroll = if browser_scroll_supported() { 128 } else { 0 }
+  let snap = if browser_snapshot_supported() { 512 } else { 0 }
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + scroll + snap
+  hostapi::set_browser_caps_hook(fn() { if on { base + 256 } else { base } })
 }
 
 ///|
@@ -1073,6 +1104,7 @@ pub fn Tester::set_browser_scroll_supported(self : Tester, on : Bool) -> Unit {
 pub fn Tester::set_browser_snapshot_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
   let scroll = if browser_scroll_supported() { 128 } else { 0 }
-  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + scroll
+  let inset = if browser_bottom_inset_supported() { 256 } else { 0 }
+  let base = 31 + (if hostapi::browser_popup_supported() { 32 } else { 0 }) + (if browser_isolated_world_supported() { 64 } else { 0 }) + scroll + inset
   hostapi::set_browser_caps_hook(fn() { if on { base + 512 } else { base } })
 }
