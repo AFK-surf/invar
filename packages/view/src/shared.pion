@@ -388,7 +388,8 @@ struct SharedHow {
 ///|
 /// How node `at` flies as the one made of a pair (SharedHow), none said: as a whole, grown, one way.
 fn Tree::shared_how_of(self : Tree, at : Int) -> Option[SharedHow] {
-  match collections::ordered_map_get_mapkey(self.motion_aux().shared_how, at) {
+  guard self.motion_aux_if_any() is Some(aux) else { return Option::None }
+  match collections::ordered_map_get_mapkey(aux.shared_how, at) {
     Some(h) if h.gen == self.nodes[at].gen() && self.nodes[at].is_live() => Some(h)
     _ => Option::None
   }
@@ -1138,6 +1139,39 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
   } else {
     self.shared_moving.set(id, k)
   }
+  if by > 0 {
+    let aux = self.motion_aux()
+    if collections::ordered_map_get_mapkey(aux.shared_moving_one, id) is Some(first) {
+      if first != at {
+        let extra = collections::ordered_map_get_mapkey(aux.shared_moving_extra, id).unwrap_or([])
+        if !extra.contains(at) {
+          extra.push(at)
+          aux.shared_moving_extra.set(id, extra)
+        }
+      }
+    } else {
+      aux.shared_moving_one.set(id, at)
+    }
+  } else if by < 0 && self.motion_aux_if_any() is Some(aux) {
+    if k <= 0 {
+      aux.shared_moving_one.remove(id)
+      aux.shared_moving_extra.remove(id)
+    } else {
+      let extra = collections::ordered_map_get_mapkey(aux.shared_moving_extra, id)
+      if collections::ordered_map_get_mapkey(aux.shared_moving_one, id) == Some(at) {
+        if extra is Some(e) && !e.is_empty() && e.pop() is Some(next) {
+          aux.shared_moving_one.set(id, next)
+          if e.is_empty() { aux.shared_moving_extra.remove(id) }
+        } else {
+          aux.shared_moving_one.remove(id)
+          aux.shared_moving_extra.remove(id)
+        }
+      } else if extra is Some(e) && collections::arr_search_by(e, fn(x) { x == at }) is Some(i) {
+        collections::arr_remove(e, i) |> ignore
+        if e.is_empty() { aux.shared_moving_extra.remove(id) }
+      }
+    }
+  }
   if (was > 0) != (k > 0) {
     let has_stays = match collections::ordered_map_get_mapkey(self.shared_stays, id) {
       Some(all) => !all.is_empty()
@@ -1148,6 +1182,35 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
     }
     self.stays_marked(id)
   }
+}
+
+///|
+/// Whether node `at` is live, attached to the root, and not leaving (nor under a leaving ancestor), nor in a row a list
+/// keeps by out of sight (View::set_spare_hidden).
+fn Tree::shared_living_at(self : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i >= 0 && i < self.nodes.length() {
+    let n = self.nodes[i]
+    if !n.is_live() || n.left_at() >= 0.0 || n.draw_flag(node_spare_hidden) { return false }
+    if i == 0 { return true }
+    i = n.parent()
+  }
+  false
+}
+
+///|
+/// How many moving nodes with id `id` (other than `exclude`) are live, attached, and not leaving.
+fn Tree::shared_living_count(self : Tree, id : String, exclude : Option[NodeId]) -> Int {
+  guard self.motion_aux_if_any() is Some(aux) else { return 0 }
+  let (ex_at, ex_gen) = match exclude { Some(ex) => (ex.at, ex.gen); Option::None => (-1, -1) }
+  let mut n = 0
+  if collections::ordered_map_get_mapkey(aux.shared_moving_one, id) is Some(at) && !(at == ex_at && self.nodes[at].gen() == ex_gen) && self.shared_living_at(at) { n = n + 1 }
+  if collections::ordered_map_get_mapkey(aux.shared_moving_extra, id) is Some(extra) {
+    for at in extra {
+      if !(at == ex_at && self.nodes[at].gen() == ex_gen) && self.shared_living_at(at) { n = n + 1 }
+    }
+  }
+  n
 }
 
 ///|
@@ -1848,6 +1911,16 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
 }
 
 ///|
+fn prune_kept_in(kept : Array[(Departure, Double)], keep : (Departure) -> Bool) -> Unit {
+  let mut w = 0
+  for r in 0..<kept.length() {
+    let item = kept[r]
+    if keep(item.0) { if w != r { kept[w] = item }; w = w + 1 }
+  }
+  kept.truncate(w)
+}
+
+///|
 fn Tree::cancel_departures(self : Tree, held_id : NodeId) -> Unit {
   let mut write = 0
   for read in 0..<self.departures.length() {
@@ -1858,6 +1931,72 @@ fn Tree::cancel_departures(self : Tree, held_id : NodeId) -> Unit {
     }
   }
   self.departures.truncate(write)
+  if self.motion_aux_if_any() is Some(aux) && !aux.kept_departures.is_empty() {
+    let orphan_held : Array[NodeId] = []
+    prune_kept_in(aux.kept_departures, fn(d) {
+      if d.held == held_id || d.node == held_id {
+        if !d.leaving && d.held != held_id && self.alive_id(d.held) && !orphan_held.contains(d.held) {
+          orphan_held.push(d.held)
+        }
+        false
+      } else {
+        true
+      }
+    })
+    for h in orphan_held {
+      if !self.alive_id(h) { continue }
+      let mut still_used = false
+      for k in aux.kept_departures {
+        if k.0.held == h {
+          still_used = true
+          break
+        }
+      }
+      if !still_used {
+        for d in self.departures {
+          if d.held == h {
+            still_used = true
+            break
+          }
+        }
+      }
+      if !still_used {
+        self.handle(h.at).let_go()
+      }
+    }
+  }
+}
+
+///|
+fn Tree::leaving_holder_of(self : Tree, at : Int) -> Option[NodeId] {
+  let mut i = at
+  while i >= 0 && i < self.nodes.length() {
+    let n = self.nodes[i]
+    if !n.is_live() { return Option::None }
+    if n.left_at() >= 0.0 { return Some(NodeId::{ at: i, gen: n.gen() }) }
+    if i == 0 { return Option::None }
+    i = n.parent()
+  }
+  Option::None
+}
+
+///|
+fn Tree::refresh_leaving_dep(self : Tree, d : Departure) -> Option[Departure] {
+  if !self.alive_id(d.node) || !self.alive_id(d.held) { return Option::None }
+  if self.shared_living_at(d.node.at) { return Option::None }
+  if self.nodes[d.held.at].left_at() >= 0.0 { return Some(d) }
+  match self.leaving_holder_of(d.node.at) {
+    Some(new_held) => Some(Departure::{ ..d, held: new_held })
+    Option::None => Option::None
+  }
+}
+
+///|
+/// What comes back into the tree in this change, held by `top` (a kept page or row, a show come back as it leaves): judged
+/// against the others of its ids as the pass after it is over (Tree::shares_back_judged).
+fn Tree::shares_recheck_in(self : Tree, top : Int) -> Unit {
+  guard self.in_change() && self.shared_n > 0 else { return }
+  self.motion_aux().shared_recheck.push(NodeId::{ at: top, gen: self.nodes[top].gen() })
 }
 
 ///|
@@ -2032,16 +2171,51 @@ fn Tree::stays_id_due(self : Tree) -> Bool {
 fn Tree::pairs_now(self : Tree) -> Unit {
   guard self.pairs_asked else { return }
   self.pairs_asked = false
-  let deps = self.departures.copy()
+  let deps : Array[Departure] = []
+  for d in self.departures {
+    if d.leaving {
+      if self.refresh_leaving_dep(d) is Some(next) {
+        deps.push(next)
+      }
+    } else {
+      deps.push(d)
+    }
+  }
   self.departures.clear()
   // (those let go of in a change since the last pass that paired with nothing, kept for what this one makes (a page's
   // list makes the rows its keys brought in the pass that takes them: Tree::departures_kept_go))
   let now = self.cause_now()
-  let kept = self.motion_aux().kept_departures
-  for k in kept {
-    deps.push(k.0)
+  let kept_owners : Array[NodeId] = []
+  if self.motion_aux_if_any() is Some(aux) && !aux.kept_departures.is_empty() {
+    for k in aux.kept_departures {
+      let d = k.0
+      if !self.alive_id(d.node) || !self.alive_id(d.held) {
+        if !d.leaving && self.alive_id(d.held) && !kept_owners.contains(d.held) {
+          kept_owners.push(d.held)
+        }
+        continue
+      }
+      let d_eff_opt = if d.leaving { self.refresh_leaving_dep(d) } else { Some(d) }
+      guard d_eff_opt is Some(d_eff) else { continue }
+      let mut dup_idx = -1
+      for idx, existing in deps {
+        if existing.node == d_eff.node {
+          dup_idx = idx
+          break
+        }
+      }
+      if dup_idx >= 0 {
+        if !d_eff.leaving && deps[dup_idx].leaving {
+          deps[dup_idx] = d_eff
+        } else if !d_eff.leaving && d_eff.held != deps[dup_idx].held && self.alive_id(d_eff.held) && !kept_owners.contains(d_eff.held) {
+          kept_owners.push(d_eff.held)
+        }
+      } else {
+        deps.push(d_eff)
+      }
+    }
+    aux.kept_departures.clear()
   }
-  kept.clear()
   let said = self.arrivals.copy()
   self.arrivals.clear()
   let arrs : Array[NodeId] = []
@@ -2103,7 +2277,9 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       }
     }
     // (those that move: one that stays is none of them, View::shared's `stays`)
-    let living = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - (if gone >= 0 { 1 } else { 0 })
+    let living = self.shared_living_count(id, if gone >= 0 { Some(deps[gone].node) } else { Option::None })
+    // (the last of its id gone as what stays counts it (Tree::stays_hidden): one leaving or put by still hides it)
+    let last = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - (if gone >= 0 { 1 } else { 0 }) <= 0
     if multiple {
       let under = if come >= 0 { made[come] } else { deps[gone].node }
       self.fault(under, "shared: \{id} let go of or made more than once in one change")
@@ -2115,7 +2291,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       if !self.nodes[made[come].at].interact.motion.share_with_stays {
         pairs.push((deps[gone], made[come]))
       }
-    } else if come >= 0 || (gone >= 0 && living == 0) {
+    } else if come >= 0 || (gone >= 0 && last) {
       // One end made alone or the last one let go of. A single measurement
       // reads the pending ids for all the ends of this change.
       if !came_alone && !went_alone && (!self.pulls_marked.is_empty() || !self.bindings_due.is_empty()) &&
@@ -2234,10 +2410,9 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   }
   // (what was let go of with no flight from it: let go of now, as it would have been, but what is kept for the rest of
   // this moment (`waits`); what leaves, left leaving)
-  for d in waits {
-    if !flown.contains(d.held) && self.alive_id(d.held) {
-      kept.push((d, now))
-    }
+  if !waits.is_empty() {
+    let kept = self.motion_aux().kept_departures
+    for d in waits { if !flown.contains(d.held) && self.alive_id(d.held) { kept.push((d, now)) } }
   }
   let let_go : Array[NodeId] = []
   for d in deps {
@@ -2258,6 +2433,26 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   }
   for h in let_go {
     self.handle(h.at).let_go()
+  }
+  let orphan_start = let_go.length()
+  for h in kept_owners {
+    if !flown.contains(h) && !let_go.contains(h) && self.alive_id(h) {
+      let mut waiting = false
+      for w in waits {
+        if w.held == h {
+          waiting = true
+          break
+        }
+      }
+      if waiting { continue }
+      let_go.push(h)
+    }
+  }
+  for idx in orphan_start..<let_go.length() {
+    let h = let_go[idx]
+    if self.alive_id(h) {
+      self.handle(h.at).let_go()
+    }
   }
   // (what flies in from outside the tree, made in it: View::flies_in)
   let (incoming, ends) = if early {
@@ -2967,44 +3162,63 @@ fn Tree::share_rest(self : Tree, at : Int) -> Bool {
 /// again, as one made: in a change, flying out from where what stays of it is drawn (Tree::pairs_now), else there at
 /// once, what stays drawn nowhere.
 fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
-  let rested = self.motion_aux().rested
-  guard rested.length() > 0 else { return }
-  let back : Array[(Int, String, Bool)] = []
-  for slot in 0..<rested.slot_len() {
-    guard rested.slot_live(slot) else { continue }
-    let k = rested.slot_key(slot)
-    let v = rested.slot_val(slot)
-    let n = self.nodes[k]
-    guard n.is_live() && n.gen() == v.0 else { continue }
-    // (still leaving with another that holds it (a show in it closed before it): at rest till that comes back too)
-    guard !self.leaving_at(k) else { continue }
-    let mut i = k
-    while i >= 0 && i != top {
-      i = self.nodes[i].parent()
+  guard self.motion_aux_if_any() is Some(aux) else { return }
+  if !aux.kept_departures.is_empty() {
+    let mut w = 0
+    for r in 0..<aux.kept_departures.length() {
+      let item = aux.kept_departures[r]
+      if item.0.leaving {
+        if self.refresh_leaving_dep(item.0) is Some(next) {
+          aux.kept_departures[w] = (next, item.1)
+          w = w + 1
+        }
+      } else {
+        if w != r { aux.kept_departures[w] = item }
+        w = w + 1
+      }
     }
-    if i == top {
-      back.push((k, v.1, v.2))
+    aux.kept_departures.truncate(w)
+  }
+  let rested = aux.rested
+  if rested.length() > 0 {
+    let back : Array[(Int, String, Bool)] = []
+    for slot in 0..<rested.slot_len() {
+      guard rested.slot_live(slot) else { continue }
+      let k = rested.slot_key(slot)
+      let v = rested.slot_val(slot)
+      let n = self.nodes[k]
+      guard n.is_live() && n.gen() == v.0 else { continue }
+      // (still leaving with another that holds it (a show in it closed before it): at rest till that comes back too)
+      guard !self.leaving_at(k) else { continue }
+      let mut i = k
+      while i >= 0 && i != top {
+        i = self.nodes[i].parent()
+      }
+      if i == top {
+        back.push((k, v.1, v.2))
+      }
+    }
+    for b in back {
+      let (at, id, spare) = b
+      rested.remove(at)
+      let n = self.nodes[at]
+      self.handle(at).set_spare_hidden(spare) |> ignore
+      // (its id said none meanwhile: shared by nothing, drawn as any node is)
+      guard id != "" else { continue }
+      n.motion_mut().share = Some(id)
+      self.share_counted(at, id, 1)
+      // (said to stay meanwhile (View::shared's `stays`): an end that stays, counted as one, never one made that flies)
+      guard !n.interact.motion.share_stays else { continue }
+      if self.in_change() {
+        self.arrivals.push((NodeId::{ at: at, gen: n.gen() }, self.cause_at))
+        self.pairs_due()
+      } else {
+        self.stays_flights_over(id)
+        self.demote_layer_stays_flights(self.top_node_of(at))
+      }
     }
   }
-  for b in back {
-    let (at, id, spare) = b
-    rested.remove(at)
-    let n = self.nodes[at]
-    self.handle(at).set_spare_hidden(spare) |> ignore
-    // (its id said none meanwhile: shared by nothing, drawn as any node is)
-    guard id != "" else { continue }
-    n.motion_mut().share = Some(id)
-    self.share_counted(at, id, 1)
-    // (said to stay meanwhile (View::shared's `stays`): an end that stays, counted as one, never one made that flies)
-    guard !n.interact.motion.share_stays else { continue }
-    if self.in_change() {
-      self.arrivals.push((NodeId::{ at: at, gen: n.gen() }, self.cause_at))
-      self.pairs_due()
-    } else {
-      self.stays_flights_over(id)
-      self.demote_layer_stays_flights(self.top_node_of(at))
-    }
-  }
+  self.shares_recheck_in(top)
 }
 
 ///|
@@ -3745,6 +3959,9 @@ struct TreeMotionAux {
   // (one that moves flown back to where its id stays while what holds it leaves: its making, its id, and whether a
   // list's fill has it hidden as a spare meanwhile, Tree::share_rest)
   rested : collections::OrderedMap[Int, (Int, String, Bool)]
+  shared_moving_one : collections::OrderedMap[String, Int]
+  shared_moving_extra : collections::OrderedMap[String, Array[Int]]
+  shared_recheck : Array[NodeId]
 }
 
 ///|
@@ -3754,6 +3971,16 @@ struct TreeMotionAux {
 ///|
 // kept across runs: last tree's entry for O(1) lookup, cleared when its tree disposes
 // moved to 00_init_order.pion: tree_motion_last
+
+///|
+fn Tree::motion_aux_if_any(self : Tree) -> Option[TreeMotionAux] {
+  let tid = self.phys_id
+  if tree_motion_last.v is Some(last) && last.tree_id == tid { return Some(last) }
+  for aux in tree_motion_auxs.v {
+    if aux.tree_id == tid { return Some(aux) }
+  }
+  Option::None
+}
 
 ///|
 fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
@@ -3781,6 +4008,9 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     apart: collections::ordered_map_new(),
     fade_out: collections::ordered_map_new(),
     rested: collections::ordered_map_new(),
+    shared_moving_one: collections::ordered_map_new(),
+    shared_moving_extra: collections::ordered_map_new(),
+    shared_recheck: [],
   }
   tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
@@ -3815,6 +4045,9 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     aux.apart.clear()
     aux.fade_out.clear()
     aux.rested.clear()
+    aux.shared_moving_one.clear()
+    aux.shared_moving_extra.clear()
+    aux.shared_recheck.clear()
   }
 }
 
@@ -3830,21 +4063,22 @@ fn Tree::mark_pick_fader(self : Tree, at : Int) -> Unit {
 /// Node `at` said, as it is now, to open in sight at a page's list's foot (View::opens_in_sight).
 fn Tree::opens_in_sight(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.is_live() && collections::ordered_map_get_mapkey(self.motion_aux().opens_in_sight, at) == Some(n.gen())
+  n.is_live() && self.motion_aux_if_any() is Some(aux) && collections::ordered_map_get_mapkey(aux.opens_in_sight, at) == Some(n.gen())
 }
 
 ///|
 fn Tree::is_pick_fader(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.is_live() && collections::ordered_map_get_mapkey(self.motion_aux().pick_faders, at) == Some(n.gen())
+  n.is_live() && self.motion_aux_if_any() is Some(aux) && collections::ordered_map_get_mapkey(aux.pick_faders, at) == Some(n.gen())
 }
 
 ///|
 /// What reads node `at`'s flight (View::flying_now, View::flight_across_now) told it set out, was said anew or is
 /// over: at those causes alone, never as it goes (what reads how far along it is follows the clock meanwhile).
 fn Tree::flight_told(self : Tree, at : Int) -> Unit {
+  guard self.motion_aux_if_any() is Some(aux) else { return }
   let n = self.nodes[at]
-  match collections::ordered_map_get_mapkey(self.motion_aux().flight_cells, at) {
+  match collections::ordered_map_get_mapkey(aux.flight_cells, at) {
     Some((gen, c)) if gen == n.gen() => c.set(c.untracked() + 1)
     _ => ()
   }
@@ -4003,8 +4237,8 @@ fn Tree::lifted_order(self : Tree) -> Unit {
   for f in self.flights {
     self.touched(f.host, words=false, said=false)
   }
-  if !tree_motion_auxs.v.is_empty() {
-    for at in self.motion_aux().apart.keys() {
+  if self.motion_aux_if_any() is Some(aux) {
+    for at in aux.apart.keys() {
       if self.nodes[at].is_live() {
         self.touched(at, words=false, said=false)
       }
@@ -4348,13 +4582,76 @@ pub fn Tree::lifted_at(self : Tree, at : Int) -> Bool {
 /// the change that let the composer's card go), let go of as that pass is over (Tree::brought), paired with nothing
 /// still.
 fn Tree::departures_kept_go(self : Tree) -> Unit {
-  guard tree_motion_auxs.v.length() > 0 else { return }
-  let kept = self.motion_aux().kept_departures
+  guard self.motion_aux_if_any() is Some(aux) else { return }
+  let kept = aux.kept_departures
   guard !kept.is_empty() else { return }
   let all = kept.copy()
   kept.clear()
   for k in all {
     let d = k.0
+    if !d.leaving && self.alive_id(d.held) {
+      self.handle(d.held.at).let_go()
+    }
+  }
+}
+
+///|
+/// Whether node `at` or one that holds it is one of `tops`.
+fn Tree::held_by_any(self : Tree, at : Int, tops : collections::OrderedMap[Int, Int]) -> Bool {
+  let mut i = at
+  while i >= 0 {
+    if collections::ordered_map_contains_mapkey(tops, i) { return true }
+    i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
+/// Those come back into the tree in a change (Tree::shares_recheck_in), judged once the pass after it is over, by their
+/// ids and the others' as said by then: none back while another of its id lives.
+fn Tree::shares_back_judged(self : Tree) -> Unit {
+  guard self.motion_aux_if_any() is Some(aux) && !aux.shared_recheck.is_empty() else { return }
+  // (an id told and not read again yet: judged once the pass that reads it is over)
+  guard self.pulls_marked.is_empty() && !self.bindings_left() else { return }
+  let tops : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for r in aux.shared_recheck {
+    if self.alive_id(r) { tops.set(r.at, r.gen) }
+  }
+  aux.shared_recheck.clear()
+  let told : Array[(NodeId, String)] = []
+  for id in aux.shared_moving_extra.keys() {
+    let all = collections::ordered_map_get_mapkey(aux.shared_moving_extra, id).unwrap_or([]).copy()
+    if collections::ordered_map_get_mapkey(aux.shared_moving_one, id) is Some(one) { all.push(one) }
+    let mut living = 0
+    let mut back = -1
+    for at in all {
+      if self.shared_living_at(at) {
+        living += 1
+        if back < 0 && self.held_by_any(at, tops) { back = at }
+      }
+    }
+    if living > 1 && back >= 0 { told.push((NodeId::{ at: back, gen: self.nodes[back].gen() }, id)) }
+  }
+  for f in told {
+    if self.alive_id(f.0) {
+      self.fault(f.0, "shared: \{f.1} made while another of it lives")
+    }
+  }
+}
+
+///|
+fn Tree::departures_dispose_go(self : Tree) -> Unit {
+  while true {
+    let next = match self.departures.pop() {
+      Some(d) => Some(d)
+      Option::None =>
+      if self.motion_aux_if_any() is Some(aux) && aux.kept_departures.pop() is Some(k) {
+        Some(k.0)
+      } else {
+        Option::None
+      }
+    }
+    guard next is Some(d) else { break }
     if !d.leaving && self.alive_id(d.held) {
       self.handle(d.held.at).let_go()
     }
@@ -4406,8 +4703,8 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
 ///|
 /// Whether node `id` is marked to fast-fade in place on takeoff when inside a departing particle flight (`View::flies_fade`).
 pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
-  guard !tree_motion_auxs.v.is_empty() && self.alive_id(id) else { return false }
-  let fade_out = self.motion_aux().fade_out
+  guard self.alive_id(id) && self.motion_aux_if_any() is Some(aux) else { return false }
+  let fade_out = aux.fade_out
   !fade_out.is_empty() && collections::ordered_map_get_mapkey(fade_out, id.at) == Some(id.gen)
 }
 
@@ -4415,8 +4712,8 @@ pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
 /// Whether node `at` is drawn nowhere now for flying apart from what holds it (View::flies_apart): in an old copy of a
 /// container on its way.
 fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
-  guard tree_motion_auxs.v.length() > 0 else { return false }
-  let apart = self.motion_aux().apart
+  guard self.motion_aux_if_any() is Some(aux) else { return false }
+  let apart = aux.apart
   guard !apart.is_empty() && collections::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen()) else { return false }
   let mut i = self.nodes[at].parent()
   while i >= 0 {
@@ -4448,7 +4745,7 @@ fn Tree::made_again_in_place(self : Tree, d : Departure, to : Int) -> Bool {
 /// Whether anything of the tree is shared (View::shared): an id living, or one said By that may name one as it is let
 /// go of (SharedHow's `refresh`).
 fn Tree::sharing(self : Tree) -> Bool {
-  self.shared_n > 0 || (tree_motion_auxs.v.length() > 0 && !self.motion_aux().shared_how.is_empty())
+  self.shared_n > 0 || (self.motion_aux_if_any() is Some(aux) && !aux.shared_how.is_empty())
 }
 
 ///|

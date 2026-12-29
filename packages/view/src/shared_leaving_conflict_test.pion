@@ -1,0 +1,1098 @@
+import "signals"
+import "collections"
+
+fn slc_req(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn slc_test_linear(ms : Double) -> Flight {
+  Flight::{
+    way: fn(_d : Double) -> (Double, (Double) -> Double) {
+      (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { t / ms } })
+    },
+  }
+}
+
+fn slc_test_drawn(tree : Tree, id : NodeId) -> Bool {
+  let found = signals::ref_new(false)
+  tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if a > 0.0 && c.id == id {
+      found.v = true
+    }
+    false
+  })
+  found.v
+}
+
+test "shared unpaired single node leaving does not conflict with new node" {
+  let show_old = signals::signal(true)
+  let show_new = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let old_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let new_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { show_old.get() }, fn(v : View) {
+      old_v.v = Some(v)
+      v.width(80.0).height(60.0).ground(0x2255AAFFL).shared("card", fl)
+    }, leave=320.0)
+    r.show(fn() { show_new.get() }, fn(v : View) {
+      new_v.v = Some(v)
+      v.over(true).offset((200.0, 120.0)).width(90.0).height(60.0).ground(0xAA5522FFL).shared("card", fl)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  show_old.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  slc_req(old_v.v is Some(o) && o.alive(), "old node must still be leaving")
+  show_new.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  slc_req(new_v.v is Some(n) && n.alive(), "new node must mount cleanly")
+  t.frame(400.0, 300.0, now=400.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared unpaired nested child leaving does not conflict with new node" {
+  let show_card = signals::signal(true)
+  let show_detail = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let photo_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { show_card.get() }, fn(card : View) {
+      card.width(160.0).height(120.0).shared("card", fl, container=true)
+      card.box(fn(p : View) {
+        photo_v.v = Some(p)
+        p.width(80.0).height(60.0).ground(0x2255AAFFL).shared("photo", fl)
+      })
+    }, leave=320.0)
+    r.show(fn() { show_detail.get() }, fn(p : View) {
+      p.over(true).offset((200.0, 120.0)).width(120.0).height(90.0).ground(0xAA5522FFL).shared("photo", fl)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  show_card.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  slc_req(photo_v.v is Some(p) && p.alive(), "nested photo must still be leaving")
+  show_detail.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=400.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared unplaced leaving node does not conflict with new node" {
+  let show_old = signals::signal(true)
+  let show_new = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let old_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { show_old.get() }, fn(v : View) {
+      old_v.v = Some(v)
+      v.width(80.0).height(60.0).shared("unplaced", fl)
+    }, leave=320.0)
+    r.show(fn() { show_new.get() }, fn(v : View) {
+      v.width(80.0).height(60.0).shared("unplaced", fl)
+    })
+  })
+  // Leave before any layout frame places the node.
+  show_old.set(false)
+  slc_req(old_v.v is Some(o) && !t.nodes[o.at].placed() && o.alive(), "old node must be unplaced and leaving")
+  show_new.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=400.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared kept departure expired still does not conflict while leaving" {
+  let show_old = signals::signal(true)
+  let show_new = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let old_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { show_old.get() }, fn(v : View) {
+      old_v.v = Some(v)
+      v.width(120.0).height(80.0).ground(0x336699FFL).shared("kept", fl, container=true)
+    }, leave=320.0)
+    r.show(fn() { show_new.get() }, fn(v : View) {
+      v.over(true).offset((210.0, 120.0)).width(120.0).height(80.0).ground(0x996633FFL).shared("kept", fl, container=true)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  show_old.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=48.0)
+  slc_req(old_v.v is Some(o) && o.alive(), "leaving container must still be alive")
+  show_new.set(true)
+  t.frame(400.0, 300.0, now=64.0)
+  t.frame(400.0, 300.0, now=500.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared swapped zero-way and outside-change leaves do not conflict and keep stays hidden" {
+  for mode in [0, 1, 2] {
+    let open = signals::signal(true)
+    let other = signals::signal(false)
+    let reopen = signals::signal(false)
+    let stays_v : signals::Ref[Option[View]] = signals::ref_new(None)
+    let mover_v : signals::Ref[Option[View]] = signals::ref_new(None)
+    let fl = Flight::{
+      way: fn(_d : Double) -> (Double, (Double) -> Double) {
+        let ms = if mode == 1 { 0.0 } else { 160.0 }
+        (ms, fn(t : Double) -> Double { if ms == 0.0 { 1.0 } else { t / ms } })
+      },
+    }
+    let fs = faults_enter()
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.box(fn(s : View) {
+        stays_v.v = Some(s)
+        s.over(true).offset((10.0, 20.0)).width(48.0).height(32.0).ground(0x2B5CC7FFL).shared("photo", fl, stays=true)
+      })
+      r.show(fn() { open.get() }, fn(c : View) {
+        mover_v.v = Some(c)
+        c.over(true).offset((150.0, 80.0)).width(160.0).height(96.0).ground(0x2B5CC7FFL).shared("photo", fl, with_stays=true)
+      }, leave=320.0)
+      r.show(fn() { other.get() }, fn(c : View) {
+        c.over(true).offset((150.0, 200.0)).width(160.0).height(60.0).ground(0xBC6C22FFL).shared("other", fl)
+      })
+      r.show(fn() { reopen.get() }, fn(c : View) {
+        c.over(true).offset((180.0, 90.0)).width(120.0).height(80.0).ground(0x448833FFL).shared("photo", fl, with_stays=true)
+      })
+    })
+    t.frame(400.0, 300.0, now=0.0)
+    guard stays_v.v is Some(s) && mover_v.v is Some(m) else { panic("missing nodes") }
+    slc_req(t.stays_hidden(t.nodes[s.at]) && t.shared_stays_hidden_ids == 1, "stays hidden while live")
+    t.advance(16.0)
+    if mode == 2 {
+      t.handle(t.nodes[m.at].parent()).leave(m, 320.0)
+    } else {
+      signals::batch(fn() {
+        open.set(false)
+        if mode == 0 { other.set(true) }
+      })
+    }
+    t.frame(400.0, 300.0, now=32.0)
+    slc_req(t.stays_hidden(t.nodes[s.at]) && t.shared_stays_hidden_ids == 1, "stays stays hidden while leaving")
+    slc_req(!slc_test_drawn(t, s.id()), "stays must not double-draw while leaving")
+    reopen.set(true)
+    t.frame(400.0, 300.0, now=48.0)
+    slc_req(t.stays_hidden(t.nodes[s.at]) && t.shared_stays_hidden_ids == 1, "stays stays hidden after reopen")
+    reopen.set(false)
+    t.frame(400.0, 300.0, now=400.0)
+    slc_req(!t.stays_hidden(t.nodes[s.at]) && t.shared_stays_hidden_ids == 0, "stays visible after leave completes")
+    let got = fs.exit()
+    t.dispose()
+    slc_req(got.is_empty(), "mode \{mode} fault: " + got.join(" | "))
+  }
+}
+
+test "shared leaving suppresses second return flight and keeps stays hidden until old ends" {
+  let first = signals::signal(true)
+  let second = signals::signal(false)
+  let has_stays = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let stays_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let first_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { has_stays.get() }, fn(s : View) {
+      stays_v.v = Some(s)
+      s.over(true).offset((10.0, 20.0)).width(40.0).height(30.0).ground(0x2255AAFFL).shared("pic", fl, stays=true)
+    })
+    r.show(fn() { first.get() }, fn(v : View) {
+      first_v.v = Some(v)
+      v.over(true).offset((120.0, 80.0)).width(80.0).height(60.0).ground(0x3377CCFFL).shared("pic", fl, with_stays=true)
+    }, leave=600.0)
+    r.show(fn() { second.get() }, fn(v : View) {
+      v.over(true).offset((220.0, 80.0)).width(80.0).height(60.0).ground(0xCC7733FFL).shared("pic", fl, with_stays=true)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  first.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  slc_req(first_v.v is Some(fv) && fv.alive(), "first must still be leaving")
+  signals::batch(fn() {
+    has_stays.set(true)
+    second.set(true)
+  })
+  t.frame(400.0, 300.0, now=32.0)
+  guard stays_v.v is Some(s) else { panic("missing stays") }
+  slc_req(t.stays_hidden(t.nodes[s.at]), "stays hidden while first leaves and second lives")
+  second.set(false)
+  let mut shown_count = 0
+  let mut gone_count = 0
+  let mut was_drawn = false
+  let mut now = 48.0
+  while now <= 700.0 {
+    t.frame(400.0, 300.0, now=now)
+    if now == 48.0 {
+      slc_req(t.flight_drawn("pic") is Option::None, "second node must not fly back while first still leaves")
+      slc_req(t.stays_hidden(t.nodes[s.at]), "stays stays hidden while first still leaves")
+    }
+    let drawn = slc_test_drawn(t, s.id())
+    if drawn && !was_drawn {
+      shown_count += 1
+    } else if !drawn && was_drawn {
+      gone_count += 1
+    }
+    was_drawn = drawn
+    if now < 700.0 && now + 20.0 > 700.0 {
+      now = 700.0
+    } else {
+      now += 20.0
+    }
+  }
+  slc_req(shown_count == 1 && gone_count == 0 && was_drawn, "stays shown=\{shown_count} gone=\{gone_count} end=\{was_drawn}")
+  slc_req(!t.stays_hidden(t.nodes[s.at]) && t.shared_stays_hidden_ids == 0, "stays visible at end")
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared true live duplicate always reports conflict fault" {
+  let fl = slc_test_linear(140.0)
+  for with_come_back in [false, true] {
+    let show_b = signals::signal(false)
+    let show_c = signals::signal(false)
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.show(fn() { show_b.get() }, fn(v : View) {
+        v.over(true).offset((120.0, 80.0)).width(80.0).height(60.0).shared("dup", fl)
+      })
+      r.show(fn() { show_c.get() }, fn(v : View) {
+        v.over(true).offset((220.0, 80.0)).width(80.0).height(60.0).shared("dup", fl)
+      })
+    })
+    let r = t.root()
+    let a = r.box(fn(v : View) { v.width(80.0).height(60.0).shared("dup", fl) })
+    t.frame(400.0, 300.0, now=0.0)
+    if with_come_back {
+      r.leave(a, 320.0)
+      t.frame(400.0, 300.0, now=16.0)
+    }
+    let fs = faults_enter()
+    show_b.set(true)
+    if with_come_back {
+      t.frame(400.0, 300.0, now=32.0)
+      slc_req(fs.faults().is_empty(), "new node while old leaves must not fault")
+      r.come_back(a)
+      show_c.set(true)
+      t.frame(400.0, 300.0, now=48.0)
+    } else {
+      t.frame(400.0, 300.0, now=16.0)
+    }
+    let got = fs.exit()
+    slc_req(got == ["shared: dup made while another of it lives"], "expected conflict fault, got: " + got.join(" | "))
+    show_c.set(false)
+    show_b.set(false)
+    r.drop(a)
+    t.dispose()
+  }
+}
+
+test "shared moving tracking promotes and clears across three nodes" {
+  let t = Tree::new(fn(r : View) { r.width(400.0).height(300.0) })
+  let r = t.root()
+  let fl = slc_test_linear(140.0)
+  let a = r.box(fn(v : View) { v.width(40.0).height(20.0).shared("tri", fl) })
+  let b = r.box(fn(v : View) { v.width(40.0).height(20.0).shared("tri", fl) })
+  let c = r.box(fn(v : View) { v.width(40.0).height(20.0).shared("tri", fl) })
+  let aux = t.motion_aux()
+  slc_req(t.shared_living_count("tri", Option::None) == 3, "three living")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_one, "tri") == Some(a.at), "first in one")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_extra, "tri") is Some(ex) && ex.length() == 2, "two in extra")
+  // Drop middle extra node.
+  r.drop(b)
+  slc_req(t.shared_living_count("tri", Option::None) == 2, "two living after dropping b")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_extra, "tri") is Some(ex) && ex.length() == 1, "one in extra")
+  // Drop primary node: remaining extra promotes to one and extra key is removed.
+  r.drop(a)
+  slc_req(t.shared_living_count("tri", Option::None) == 1, "one living after dropping a")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_one, "tri") == Some(c.at), "c promoted to one")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_extra, "tri") is None, "extra key removed")
+  // Exclude remaining node by exact NodeId; stale generation must not exclude it.
+  slc_req(t.shared_living_count("tri", Some(c.id())) == 0, "exclude omits c")
+  slc_req(t.shared_living_count("tri", Some(NodeId::{ at: c.at, gen: c.id().gen + 1 })) == 1, "mismatched gen does not exclude c")
+  r.drop(c)
+  slc_req(t.shared_living_count("tri", Option::None) == 0, "zero living after dropping c")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_one, "tri") is None, "one key removed")
+  slc_req(collections::ordered_map_get_mapkey(aux.shared_moving_extra, "tri") is None, "extra key absent")
+  // Explicit clear empties retained entries.
+  aux.shared_moving_one.set("s", 1)
+  aux.shared_moving_extra.set("s", [2, 3])
+  t.motion_aux_clear()
+  slc_req(aux.shared_moving_one.is_empty() && aux.shared_moving_extra.is_empty(), "clear empties maps")
+  slc_req(t.motion_aux_if_any() is None, "aux unlisted after clear")
+  t.dispose()
+}
+
+test "tree without shared elements allocates zero motion aux" {
+  let baseline = tree_motion_auxs.v.length()
+  let peer = Tree::new(fn(r : View) { r.width(200.0).height(120.0).shared("peer", slc_test_linear(120.0)) })
+  let with_peer = tree_motion_auxs.v.length()
+  slc_req(with_peer == baseline + 1, "peer tree allocated one aux")
+  let plain = Tree::new(fn(r : View) {
+    r.width(320.0).height(240.0)
+    r.box(fn(v : View) { v.width(80.0).height(40.0) })
+  })
+  let box_node = plain.root().box(fn(v : View) { v.width(30.0).height(20.0) })
+  plain.frame(320.0, 240.0, now=0.0)
+  slc_req(plain.motion_aux_if_any() is None, "plain tree has no aux")
+  slc_req(plain.shared_living_count("peer", Option::None) == 0, "living count zero")
+  slc_req(plain.shared_how_of(box_node.at) is None, "shared_how_of none")
+  slc_req(!plain.flies_fade_at(box_node.id()), "flies_fade_at false")
+  slc_req(!plain.apart_hidden(box_node.at), "apart_hidden false")
+  slc_req(!plain.sharing(), "sharing false")
+  plain.lifted_order()
+  plain.departures_kept_go()
+  slc_req(plain.motion_aux_if_any() is None, "reads must not allocate aux")
+  slc_req(tree_motion_auxs.v.length() == with_peer, "aux count unchanged")
+  plain.dispose()
+  peer.dispose()
+  slc_req(tree_motion_auxs.v.length() == baseline, "no aux leak")
+}
+
+test "shared parent leaving opens detail before restoring parent and child still flies" {
+  let panel = signals::signal(true)
+  let detail = signals::signal(false)
+  let fl = slc_test_linear(160.0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(440.0).height(320.0)
+    r.show(fn() { panel.get() }, fn(h : View) {
+      h.width(200.0).height(200.0)
+      h.on_leaving(fn() { detail.set(true); panel.set(true) })
+      h.show(fn() { !detail.get() }, fn(v : View) {
+        v.width(88.0).height(56.0).ground(0x334455FFL).shared("photo", fl)
+      }, leave=320.0)
+    }, leave=320.0)
+    r.show(fn() { detail.get() }, fn(v : View) {
+      v.over(true).offset((260.0, 190.0)).width(95.0).height(68.0).ground(0xBB3455FFL).shared("photo", fl)
+    })
+  })
+  t.frame(440.0, 320.0, now=0.0)
+  panel.set(false)
+  t.frame(440.0, 320.0, now=32.0)
+  let flying = t.flight_drawn("photo") is Some(_)
+  t.frame(440.0, 320.0, now=560.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(panel.get() && detail.get() && flying, "panel=\{panel.get()} detail=\{detail.get()} flying=\{flying}")
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared container reopened before new mount still reports live duplicate" {
+  let fl = slc_test_linear(120.0)
+  for dispatch in [0, 1, 2, 3] {
+    for c_with_stays in [false, true] {
+      let show_a = signals::signal(true)
+      let show_b = signals::signal(true)
+      let b_id = signals::signal("blue")
+      let show_c = signals::signal(false)
+      let b_v : signals::Ref[Option[View]] = signals::ref_new(None)
+      let c_v : signals::Ref[Option[View]] = signals::ref_new(None)
+      let t = Tree::new(fn(r : View) {
+        r.width(400.0).height(300.0)
+        r.show(fn() { show_a.get() }, fn(v : View) {
+          v.width(60.0).height(60.0).ground(0x112233FFL).shared("p", fl)
+        }, leave=850.0)
+        r.show(fn() { show_b.get() }, fn(v : View) {
+          b_v.v = Some(v)
+          v.over(true).offset((120.0, 40.0)).width(80.0).height(60.0).ground(0x336699FFL).shared(b_id, fl, container=true)
+        }, leave=365.0)
+        r.show(fn() { show_c.get() }, fn(v : View) {
+          c_v.v = Some(v)
+          v.over(true).offset((240.0, 100.0)).width(90.0).height(60.0).ground(0x994422FFL).shared("p", fl, with_stays=c_with_stays)
+        })
+      })
+      let fs = faults_enter()
+      t.frame(400.0, 300.0, now=0.0)
+      show_a.set(false)
+      t.frame(400.0, 300.0, now=16.0)
+      b_id.set("p")
+      t.frame(400.0, 300.0, now=32.0)
+      slc_req(fs.faults().is_empty(), "setup fault d=\{dispatch} ws=\{c_with_stays}: " + fs.faults().join(" | "))
+      guard b_v.v is Some(bv) else { panic("missing container") }
+      if dispatch == 0 {
+        t.event(48.0, fn() {
+          t.handle(t.nodes[bv.at].parent()).leave(bv, 365.0)
+          t.handle(t.nodes[bv.at].parent()).come_back(bv)
+          show_c.set(true)
+        })
+      } else if dispatch == 1 {
+        show_b.set(false)
+        show_b.set(true)
+        show_c.set(true)
+      } else if dispatch == 2 {
+        t.event(48.0, fn() { show_b.set(false) })
+        t.event(48.0, fn() { show_b.set(true) })
+        t.event(48.0, fn() { show_c.set(true) })
+      } else {
+        t.event(48.0, fn() {
+          show_b.set(false)
+          show_b.set(true)
+          show_c.set(true)
+        })
+      }
+      t.frame(400.0, 300.0, now=48.0)
+      let got = fs.exit()
+      let b_alive = bv.alive()
+      let c_alive = c_v.v is Some(c) && c.alive()
+      let flying = t.flight_drawn("p") is Some(_)
+      t.dispose()
+      slc_req(got == ["shared: p made while another of it lives"], "d=\{dispatch} ws=\{c_with_stays} got: " + got.join(" | "))
+      slc_req(b_alive && c_alive && !flying, "d=\{dispatch} ws=\{c_with_stays} b=\{b_alive} c=\{c_alive} fly=\{flying}")
+    }
+  }
+}
+
+test "shared container close reopen close does not falsely report duplicate departure" {
+  let fl = slc_test_linear(120.0)
+  for dispatch in [0, 1, 2, 3] {
+    for via_ancestor in [false, true] {
+      let show_a = signals::signal(true)
+      let show_b = signals::signal(true)
+      let b_id = signals::signal("blue")
+      let b_v : signals::Ref[Option[View]] = signals::ref_new(None)
+      let t = Tree::new(fn(r : View) {
+        r.width(400.0).height(300.0)
+        r.show(fn() { show_a.get() }, fn(v : View) {
+          v.width(60.0).height(60.0).ground(0x112233FFL).shared("p", fl)
+        }, leave=850.0)
+        if via_ancestor {
+          r.show(fn() { show_b.get() }, fn(anc : View) {
+            anc.over(true).offset((120.0, 40.0)).width(100.0).height(80.0)
+            anc.box(fn(v : View) {
+              b_v.v = Some(v)
+              v.width(80.0).height(60.0).ground(0x336699FFL).shared(b_id, fl, container=true)
+            })
+          }, leave=365.0)
+        } else {
+          r.show(fn() { show_b.get() }, fn(v : View) {
+            b_v.v = Some(v)
+            v.over(true).offset((120.0, 40.0)).width(80.0).height(60.0).ground(0x336699FFL).shared(b_id, fl, container=true)
+          }, leave=365.0)
+        }
+      })
+      let fs = faults_enter()
+      t.frame(400.0, 300.0, now=0.0)
+      show_a.set(false)
+      t.frame(400.0, 300.0, now=16.0)
+      b_id.set("p")
+      t.frame(400.0, 300.0, now=32.0)
+      slc_req(fs.faults().is_empty(), "setup fault d=\{dispatch} anc=\{via_ancestor}: " + fs.faults().join(" | "))
+      guard b_v.v is Some(bv) else { panic("missing container") }
+      if dispatch == 0 {
+        let tgt = if via_ancestor { t.handle(t.nodes[bv.at].parent()) } else { bv }
+        t.event(48.0, fn() {
+          t.handle(t.nodes[tgt.at].parent()).leave(tgt, 365.0)
+          t.handle(t.nodes[tgt.at].parent()).come_back(tgt)
+          t.handle(t.nodes[tgt.at].parent()).leave(tgt, 365.0)
+        })
+      } else if dispatch == 1 {
+        show_b.set(false)
+        show_b.set(true)
+        show_b.set(false)
+      } else if dispatch == 2 {
+        t.event(48.0, fn() { show_b.set(false) })
+        t.event(48.0, fn() { show_b.set(true) })
+        t.event(48.0, fn() { show_b.set(false) })
+      } else {
+        t.event(48.0, fn() {
+          show_b.set(false)
+          show_b.set(true)
+          show_b.set(false)
+        })
+      }
+      t.frame(400.0, 300.0, now=48.0)
+      let got = fs.exit()
+      t.dispose()
+      slc_req(got.is_empty(), "d=\{dispatch} anc=\{via_ancestor} got: " + got.join(" | "))
+    }
+  }
+}
+
+test "shared slot reuse after leaving container destroys still reports live duplicate" {
+  let fl = slc_test_linear(120.0)
+  for reuse_b_for_c in [false, true] {
+    let show_a = signals::signal(true)
+    let show_b = signals::signal(true)
+    let b_id = signals::signal("blue")
+    let show_c = signals::signal(false)
+    let a_v : signals::Ref[Option[View]] = signals::ref_new(None)
+    let b_v : signals::Ref[Option[View]] = signals::ref_new(None)
+    let c_v : signals::Ref[Option[View]] = signals::ref_new(None)
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.show(fn() { show_a.get() }, fn(v : View) {
+        a_v.v = Some(v)
+        v.width(60.0).height(60.0).ground(0x112233FFL).shared("p", fl)
+      }, leave=92.0)
+      r.show(fn() { show_b.get() }, fn(v : View) {
+        b_v.v = Some(v)
+        v.over(true).offset((120.0, 40.0)).width(80.0).height(60.0).ground(0x336699FFL).shared(b_id, fl, container=true)
+      }, leave=120.0)
+      r.show(fn() { show_c.get() }, fn(v : View) {
+        c_v.v = Some(v)
+        v.over(true).offset((240.0, 100.0)).width(80.0).height(60.0).ground(0x994422FFL).shared("p", fl)
+      })
+    })
+    let fs = faults_enter()
+    t.frame(400.0, 300.0, now=0.0)
+    guard a_v.v is Some(av) && b_v.v is Some(bv) else { panic("missing a/b") }
+    let a_id = av.id()
+    let b_old = bv.id()
+    show_a.set(false)
+    t.frame(400.0, 300.0, now=16.0)
+    b_id.set("p")
+    t.frame(400.0, 300.0, now=32.0)
+    t.event(40.0, fn() { show_b.set(false) })
+    t.advance(240.0)
+    slc_req(!av.alive() && !bv.alive(), "a and b must be destroyed after advance")
+    let d_id = if reuse_b_for_c {
+      let dummy = t.root().box(fn(v : View) { v.width(10.0).height(10.0) })
+      let d = t.root().box(fn(v : View) { v.over(true).offset((300.0, 40.0)).width(50.0).height(50.0).shared("p", fl) })
+      t.root().drop(dummy)
+      d.id()
+    } else {
+      t.root().box(fn(v : View) { v.over(true).offset((300.0, 40.0)).width(50.0).height(50.0).shared("p", fl) }).id()
+    }
+    show_c.set(true)
+    guard c_v.v is Some(cv) else { panic("missing c") }
+    let c_id = cv.id()
+    let b_reused = if reuse_b_for_c { c_id.at == b_old.at && c_id.gen > b_old.gen } else { d_id.at == b_old.at && d_id.gen > b_old.gen }
+    let a_reused = if reuse_b_for_c { d_id.at == a_id.at && d_id.gen > a_id.gen } else { c_id.at == a_id.at && c_id.gen > a_id.gen }
+    t.frame(400.0, 300.0, now=240.0)
+    let got = fs.exit()
+    t.dispose()
+    slc_req(b_reused && a_reused, "expected slot reuse b_reused=\{b_reused} a_reused=\{a_reused}")
+    slc_req(got == ["shared: p made while another of it lives"], "reuse_b_for_c=\{reuse_b_for_c} got: " + got.join(" | "))
+  }
+}
+
+test "shared cancel departures clears matching kept departure entries" {
+  let fl = slc_test_linear(120.0)
+  let t = Tree::new(fn(r : View) {
+    r.width(320.0).height(240.0)
+    r.box(fn(v : View) { v.width(60.0).height(40.0).shared("k", fl, container=true) })
+  })
+  let node = t.handle(1)
+  let rect = (0.0, 0.0, 1.0, 1.0)
+  let look = FromLook::{ ground: 0L, edge: (0.0, 0L), corners: rect, ink: 0L, held: 0.0 }
+  let kept = t.motion_aux().kept_departures
+  kept.push((Departure::{ id: "k", node: node.id(), from: rect, from_s: 1.0, look: look, held: node.id(), leaving: true, within: None, chain: [], hang: rect, at: 0.0 }, 0.0))
+  kept.push((Departure::{ id: "other", node: t.root().id(), from: rect, from_s: 1.0, look: look, held: t.root().id(), leaving: true, within: None, chain: [], hang: rect, at: 0.0 }, 0.0))
+  t.cancel_departures(node.id())
+  slc_req(kept.length() == 1 && kept[0].0.id == "other", "cancel_departures must drop matching kept entry only")
+  kept.clear()
+  t.dispose()
+}
+
+test "shared A parked owner and sibling freed after timed child expires and cancel_departures respects otherwaiter" {
+  let fl = slc_test_linear(160.0)
+  for with_otherwaiter in [false, true] {
+    for via_cancel in [false, true] {
+      let outer = signals::signal(true)
+      let child = signals::signal(true)
+      let add = signals::signal(false)
+      let stops = signals::ref_new(0)
+      let side_stops = signals::ref_new(0)
+      let ps : Array[View] = []
+      let cs : Array[View] = []
+      let ss : Array[View] = []
+      let fs = faults_enter()
+      let t = Tree::new(fn(r : View) {
+        r.width(400.0).height(300.0)
+        r.show(fn() { outer.get() }, fn(p : View) {
+          ps.push(p)
+          p.width(200.0).height(120.0).owns(fn() { stops.v += 1 })
+          p.show(fn() { child.get() }, fn(c : View) {
+            cs.push(c)
+            c.over(true).offset((10.0, 10.0)).width(50.0).height(40.0).ground(0x226699FFL).shared("card", fl, container=true)
+          }, leave=25.0)
+          p.box(fn(s : View) {
+            s.owns(fn() { side_stops.v += 1 })
+            s.over(true).offset((100.0, 10.0)).width(50.0).height(40.0).ground(0x226699FFL).shared("side", fl)
+          })
+          if with_otherwaiter {
+            p.box(fn(m : View) {
+              m.over(true).offset((150.0, 10.0)).width(40.0).height(40.0).ground(0x446688FFL).shared("otherwaiter", fl, container=true)
+            })
+          }
+        }, at_once=true)
+        r.show(fn() { add.get() }, fn(d : View) {
+          d.over(true).offset((240.0, 10.0)).width(50.0).height(40.0).ground(0x226699FFL).shared("other", fl)
+          d.box(fn(s : View) {
+            ss.push(s)
+            s.width(24.0).height(24.0).ground(0x998877FFL).shared("side", fl, stays=true)
+          })
+        }, at_once=true)
+      })
+      t.frame(400.0, 300.0, now=0.0)
+      t.event(5.0, fn() { child.set(false) })
+      t.frame(400.0, 300.0, now=16.0)
+      t.event(20.0, fn() { outer.set(false) })
+      if via_cancel {
+        t.advance(33.0)
+        t.cancel_departures(cs[0].id())
+        if with_otherwaiter {
+          slc_req(ps[0].alive() && stops.v == 0, "cancel_departures must not free owner while otherwaiter remains")
+        } else {
+          slc_req(!ps[0].alive() && stops.v == 1 && side_stops.v == 1, "cancel_departures must free orphaned parked owner")
+        }
+        add.set(true)
+      } else {
+        t.event(33.0, fn() { add.set(true) })
+      }
+      t.frame(400.0, 300.0, now=48.0)
+      t.frame(400.0, 300.0, now=640.0)
+      let got = fs.exit()
+      let parent_alive = ps[0].alive()
+      let child_dead = !cs[0].alive()
+      let drawn = slc_test_drawn(t, ss[0].id())
+      let n = stops.v
+      let sn = side_stops.v
+      t.dispose()
+      slc_req(child_dead && !parent_alive && drawn && n == 1 && stops.v == 1 && sn == 1 && got.is_empty(),
+        "with_otherwaiter=\{with_otherwaiter} via_cancel=\{via_cancel} child_dead=\{child_dead} parent_alive=\{parent_alive} drawn=\{drawn} owns=\{n}/\{stops.v} side=\{sn} faults=" + got.join(" | "))
+    }
+  }
+}
+
+test "shared B child returns under leaving parent in both close orders" {
+  let fl = slc_test_linear(160.0)
+  for parent_first in [true, false] {
+    let outer = signals::signal(true)
+    let inner = signals::signal(true)
+    let detail = signals::signal(false)
+    let cards : Array[View] = []
+    let fs = faults_enter()
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.show(fn() { outer.get() }, fn(p : View) {
+        p.width(180.0).height(100.0)
+        p.show(fn() { inner.get() }, fn(v : View) {
+          cards.push(v)
+          v.over(true).offset((15.0, 10.0)).width(50.0).height(40.0).ground(0x226699FFL).shared("k", fl, container=true)
+        }, leave=190.0)
+      }, leave=300.0)
+      r.show(fn() { detail.get() }, fn(d : View) {
+        d.over(true).offset((245.0, 10.0)).width(50.0).height(40.0).ground(0x226699FFL).shared("k", fl)
+      })
+    })
+    t.frame(400.0, 300.0, now=0.0)
+    t.event(10.0, fn() {
+      if parent_first {
+        outer.set(false)
+        inner.set(false)
+      } else {
+        inner.set(false)
+        outer.set(false)
+      }
+    })
+    let own_leave = cards[0].leaves_at() > 0.0
+    t.event(11.0, fn() { inner.set(true) })
+    let parent_only = cards[0].leaves_at() < 0.0 && cards[0].leaving_now()
+    t.event(12.0, fn() { detail.set(true) })
+    t.frame(400.0, 300.0, now=16.0)
+    let flew = t.flight_drawn("k") is Some(_)
+    t.frame(400.0, 300.0, now=640.0)
+    let got = fs.exit()
+    t.dispose()
+    slc_req(own_leave && parent_only && flew && got.is_empty(),
+      "parent_first=\{parent_first} own_leave=\{own_leave} parent_only=\{parent_only} flew=\{flew} faults=" + got.join(" | "))
+  }
+}
+
+test "shared B three-level middle layer return keeps outer leaving holder" {
+  let fl = slc_test_linear(160.0)
+  for mid_first in [false, true] {
+    let g = signals::signal(true)
+    let m = signals::signal(true)
+    let page = signals::signal(false)
+    let parents : Array[View] = []
+    let kids : Array[View] = []
+    let fs = faults_enter()
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.show(fn() { g.get() }, fn(p : View) {
+        parents.push(p)
+        p.width(180.0).height(130.0)
+        p.show(fn() { m.get() }, fn(h : View) {
+          h.width(155.0).height(105.0)
+          h.box(fn(c : View) {
+            kids.push(c)
+            c.over(true).offset((10.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl, container=true)
+          })
+        }, leave=210.0)
+      }, leave=400.0)
+      r.show(fn() { page.get() }, fn(v : View) {
+        v.over(true).offset((260.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl)
+      })
+    })
+    t.frame(400.0, 300.0, now=0.0)
+    t.event(10.0, fn() {
+      if mid_first {
+        m.set(false)
+        g.set(false)
+      } else {
+        g.set(false)
+        m.set(false)
+      }
+    })
+    t.event(12.0, fn() { m.set(true) })
+    let still_leaving = kids[0].leaving_now() && kids[0].leaves_at() < 0.0
+    t.event(13.0, fn() { page.set(true) })
+    t.frame(400.0, 300.0, now=16.0)
+    let flew = t.flight_drawn("k") is Some(_)
+    t.frame(400.0, 300.0, now=720.0)
+    let parent_alive = parents[0].alive()
+    let got = fs.exit()
+    t.dispose()
+    slc_req(still_leaving && flew && !parent_alive && got.is_empty(),
+      "mid_first=\{mid_first} still_leaving=\{still_leaving} flew=\{flew} parent_alive=\{parent_alive} faults=" + got.join(" | "))
+  }
+}
+
+test "shared B sibling pair in same leaving group flies requested cards only" {
+  let fl = slc_test_linear(160.0)
+  for both in [false, true] {
+    let main = signals::signal(true)
+    let sub = signals::signal(true)
+    let detail = signals::signal(false)
+    let stopped = signals::ref_new(0)
+    let fs = faults_enter()
+    let t = Tree::new(fn(r : View) {
+      r.width(400.0).height(300.0)
+      r.show(fn() { main.get() }, fn(p : View) {
+        p.width(190.0).height(120.0).owns(fn() { stopped.v += 1 })
+        p.show(fn() { sub.get() }, fn(c : View) {
+          c.over(true).offset((15.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl, container=true)
+        }, leave=150.0)
+        p.box(fn(d : View) {
+          d.over(true).offset((90.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("side", fl, container=true)
+        })
+      }, leave=350.0)
+      r.show(fn() { detail.get() }, fn(d : View) {
+        d.over(true).offset((180.0, 100.0)).width(210.0).height(120.0)
+        d.box(fn(v : View) {
+          v.over(true).offset((5.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl)
+        })
+        if both {
+          d.box(fn(v : View) {
+            v.over(true).offset((110.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("side", fl)
+          })
+        }
+      })
+    })
+    t.frame(400.0, 300.0, now=0.0)
+    t.event(8.0, fn() {
+      main.set(false)
+      sub.set(false)
+    })
+    t.event(10.0, fn() { sub.set(true) })
+    t.event(14.0, fn() { detail.set(true) })
+    t.frame(400.0, 300.0, now=20.0)
+    let fk = t.flight_drawn("k") is Some(_)
+    let fs_drawn = t.flight_drawn("side") is Some(_)
+    t.frame(400.0, 300.0, now=750.0)
+    let got = fs.exit()
+    t.dispose()
+    slc_req(fk && fs_drawn == both && stopped.v == 1 && got.is_empty(),
+      "both=\{both} k=\{fk} side=\{fs_drawn} owns=\{stopped.v} faults=" + got.join(" | "))
+  }
+}
+
+test "shared C and D two-order close, pick_kept older, and dispose before layout" {
+  let fl = slc_test_linear(160.0)
+  for mode in [0, 1, 2] {
+    for parked_older in [false, true] {
+      let current = signals::signal(true)
+      let inner = signals::signal(true)
+      let older = signals::signal(true)
+      let key = signals::signal("old")
+      let cleanup = signals::ref_new(0)
+      let fs = faults_enter()
+      let t = Tree::new(fn(r : View) {
+        r.width(400.0).height(300.0)
+        if parked_older {
+          r.pick_kept(fn() { older.get() }, fn(h : View, visible : Bool) {
+            h.width(115.0).height(70.0)
+            if visible {
+              h.box(fn(a : View) {
+                a.over(true).offset((5.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl)
+              })
+            }
+          }, at_once=true)
+        } else {
+          r.show(fn() { older.get() }, fn(h : View) {
+            h.width(115.0).height(70.0)
+            h.box(fn(a : View) {
+              a.over(true).offset((5.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl)
+            })
+          }, leave=600.0)
+        }
+        r.show(fn() { current.get() }, fn(p : View) {
+          p.width(180.0).height(115.0).owns(fn() { cleanup.v += 1 })
+          p.show(fn() { inner.get() }, fn(b : View) {
+            b.width(50.0).height(50.0).shared(key, fl, container=true)
+          }, leave=250.0)
+        }, leave=if mode == 0 { 0.0 } else { 400.0 }, at_once=true)
+      })
+      t.frame(400.0, 300.0, now=0.0)
+      older.set(false)
+      t.frame(400.0, 300.0, now=16.0)
+      key.set("k")
+      t.frame(400.0, 300.0, now=32.0)
+      t.event(40.0, fn() {
+        if mode == 2 { inner.set(false) } else { current.set(false) }
+      })
+      if mode != 0 {
+        t.event(42.0, fn() {
+          if mode == 2 { current.set(false) } else { inner.set(false) }
+        })
+        t.frame(400.0, 300.0, now=48.0)
+        t.frame(400.0, 300.0, now=960.0)
+      }
+      t.dispose()
+      let got = fs.exit()
+      slc_req(cleanup.v == 1 && got.is_empty(),
+        "mode=\{mode} parked_older=\{parked_older} owns=\{cleanup.v} faults=" + got.join(" | "))
+    }
+  }
+}
+
+test "shared E return and reattach diagnose true duplicate once and keep swap silent" {
+  let fl = slc_test_linear(160.0)
+  for path in [0, 1, 2] {
+    for swap in [false, true] {
+      let use_a = signals::signal(true)
+      let add_b = signals::signal(false)
+      let av : signals::Ref[Option[View]] = signals::ref_new(None)
+      let bv : signals::Ref[Option[View]] = signals::ref_new(None)
+      let fs = faults_enter()
+      let t = Tree::new(fn(r : View) {
+        r.width(400.0).height(300.0)
+        let card = fn(a : View) -> Unit {
+          av.v = Some(a)
+          a.over(true).offset((15.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl) |> ignore
+        }
+        if path == 0 {
+          r.show(fn() { use_a.get() }, card, leave=400.0)
+        } else if path == 1 {
+          r.pick_kept(fn() { use_a.get() }, fn(v : View, active : Bool) {
+            if active { card(v) } else { v.width(10.0).height(10.0) |> ignore }
+          }, at_once=true)
+        } else {
+          r.each(fn() -> Array[Int] { if use_a.get() { [1] } else { [] } }, fn(i) { i }, fn(v : View, _) { card(v) }, keeps=fn() { [1] }, at_once=true)
+        }
+        r.show(fn() { add_b.get() }, fn(b : View) {
+          bv.v = Some(b)
+          b.over(true).offset((210.0, 10.0)).width(50.0).height(50.0).ground(0x336699FFL).shared("k", fl)
+        }, leave=160.0)
+      })
+      t.frame(400.0, 300.0, now=0.0)
+      t.event(5.0, fn() { use_a.set(false) })
+      t.frame(400.0, 300.0, now=10.0)
+      t.event(15.0, fn() { add_b.set(true) })
+      t.frame(400.0, 300.0, now=32.0)
+      let before = fs.faults().length()
+      t.event(35.0, fn() {
+        use_a.set(true)
+        if swap { add_b.set(false) }
+      })
+      t.frame(400.0, 300.0, now=48.0)
+      t.frame(400.0, 300.0, now=640.0)
+      let got = fs.exit()
+      let ok_a = av.v is Some(a) && a.alive() && !a.leaving_now() && t.attached(a.at) && slc_test_drawn(t, a.id())
+      let ok_b = bv.v is Some(b) && b.alive() && !b.leaving_now() && t.attached(b.at) && slc_test_drawn(t, b.id())
+      t.dispose()
+      let expected = if swap { [] } else { ["shared: k made while another of it lives"] }
+      slc_req(before == 0 && ok_a && ok_b == !swap && got == expected,
+        "path=\{path} swap=\{swap} before=\{before} ok_a=\{ok_a} ok_b=\{ok_b} faults=" + got.join(" | "))
+    }
+  }
+}
+
+test "shared E same-change return and new arrival report duplicate once" {
+  let fl = slc_test_linear(160.0)
+  let use_a = signals::signal(true)
+  let add_b = signals::signal(false)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { use_a.get() }, fn(a : View) {
+      a.over(true).offset((15.0, 10.0)).width(50.0).height(50.0).ground(0xD38182FFL).shared("k", fl)
+    }, leave=400.0)
+    r.show(fn() { add_b.get() }, fn(b : View) {
+      b.over(true).offset((210.0, 10.0)).width(50.0).height(50.0).ground(0x336699FFL).shared("k", fl)
+    }, leave=160.0)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t.event(5.0, fn() { use_a.set(false) })
+  t.frame(400.0, 300.0, now=16.0)
+  t.event(24.0, fn() {
+    use_a.set(true)
+    add_b.set(true)
+  })
+  t.frame(400.0, 300.0, now=40.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got == ["shared: k made while another of it lives"], "expected single fault, got: " + got.join(" | "))
+}
+
+test "shared reused uniform list rows with dynamic ids do not falsely conflict" {
+  let s = Scroll::list()
+  let fl = slc_test_linear(160.0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(300.0).height(200.0)
+    r.list_uniform(fn() { 200 }, 40.0, fn(row : View, i) {
+      row.box(fn(b : View) {
+        b.width(50.0).height(30.0).ground(0x226699FFL).shared(fn() { "photo/\{i()}" }, fl) |> ignore
+      }) |> ignore
+    }, scroll=s) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  let mut now = 0.0
+  for to in [80.0, 0.0, 40.0, 80.0] {
+    now += 20.0
+    t.event(now, fn() { s.put(to) })
+    t.frame(300.0, 200.0, now=now + 2.0)
+  }
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared kept page returning after dynamic id change does not falsely conflict" {
+  let page = signals::signal(0)
+  let pic = signals::signal("a")
+  let other = signals::signal("")
+  let fl = slc_test_linear(160.0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.pick_kept(fn() { page.get() }, fn(b : View, k) {
+      b.width(300.0).height(100.0)
+      if k == 0 {
+        b.box(fn(h : View) {
+          h.over(true).offset((10.0, 10.0)).width(60.0).height(40.0).ground(0x226699FFL).shared(pic, fl) |> ignore
+        }) |> ignore
+      }
+    }, at_once=true)
+    r.box(fn(m : View) {
+      m.over(true).offset((200.0, 200.0)).width(60.0).height(40.0).ground(0x226699FFL).shared(other, fl)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t.event(10.0, fn() { page.set(1) })
+  t.frame(400.0, 300.0, now=16.0)
+  t.event(20.0, fn() { pic.set("b") })
+  t.frame(400.0, 300.0, now=32.0)
+  t.event(36.0, fn() { other.set("a") })
+  t.frame(400.0, 300.0, now=48.0)
+  t.event(60.0, fn() { page.set(0) })
+  t.frame(400.0, 300.0, now=64.0)
+  t.frame(400.0, 300.0, now=1000.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared container close and older inner close before one frame do not falsely fault" {
+  let outer = signals::signal(true)
+  let inner = signals::signal(true)
+  let second = signals::signal(true)
+  let sid = signals::signal("")
+  let fl = slc_test_linear(160.0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { outer.get() }, fn(b : View) {
+      b.width(300.0).height(100.0)
+      b.show(fn() { inner.get() }, fn(c : View) {
+        c.width(200.0).height(80.0)
+        c.box(fn(h : View) {
+          h.over(true).offset((10.0, 10.0)).width(60.0).height(40.0).ground(0x226699FFL).shared("card", fl, container=true) |> ignore
+        }) |> ignore
+      }, leave=200.0)
+    }, leave=700.0)
+    r.show(fn() { second.get() }, fn(b : View) {
+      b.width(300.0).height(100.0)
+      b.box(fn(h : View) {
+        h.over(true).offset((100.0, 120.0)).width(60.0).height(40.0).ground(0x226699FFL).shared(sid, fl, container=true) |> ignore
+      }) |> ignore
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t.event(10.0, fn() { outer.set(false) })
+  t.frame(400.0, 300.0, now=16.0)
+  t.event(20.0, fn() { sid.set("card") })
+  t.frame(400.0, 300.0, now=32.0)
+  t.event(40.0, fn() { second.set(false) })
+  t.event(42.0, fn() { inner.set(false) })
+  t.frame(400.0, 300.0, now=48.0)
+  t.frame(400.0, 300.0, now=2000.0)
+  let got = fs.exit()
+  t.dispose()
+  slc_req(got.is_empty(), "unexpected fault: " + got.join(" | "))
+}
+
+test "shared waiting cards still run all cleanups when first cleanup reenters dispose" {
+  let fl = slc_test_linear(160.0)
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let stops_a = signals::ref_new(0)
+  let stops_b = signals::ref_new(0)
+  let reentered = signals::ref_new(false)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(None)
+  let on_clean = fn(counter : signals::Ref[Int]) {
+    counter.v += 1
+    if !reentered.v {
+      reentered.v = true
+      if tree_ref.v is Some(tree) {
+        tree.dispose()
+      }
+    }
+  }
+  let t = Tree::new(fn(r : View) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { show_a.get() }, fn(v : View) {
+      v.owns(fn() { on_clean(stops_a) })
+      v.over(true).offset((10.0, 10.0)).width(60.0).height(40.0).ground(0x226699FFL).shared("wait-a", fl, container=true) |> ignore
+    }, at_once=true)
+    r.show(fn() { show_b.get() }, fn(v : View) {
+      v.owns(fn() { on_clean(stops_b) })
+      v.over(true).offset((100.0, 10.0)).width(60.0).height(40.0).ground(0x996622FFL).shared("wait-b", fl, container=true) |> ignore
+    }, at_once=true)
+  })
+  tree_ref.v = Some(t)
+  t.frame(400.0, 300.0, now=0.0)
+  signals::batch(fn() {
+    show_a.set(false)
+    show_b.set(false)
+  })
+  let pending = t.departures.length() + (match t.motion_aux_if_any() { Some(aux) => aux.kept_departures.length(); Option::None => 0 })
+  slc_req(pending == 2, "expected 2 waiting departures before dispose, got \{pending}")
+  t.dispose()
+  slc_req(reentered.v && stops_a.v == 1 && stops_b.v == 1,
+    "reentered=\{reentered.v} stops_a=\{stops_a.v} stops_b=\{stops_b.v}")
+}

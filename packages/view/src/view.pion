@@ -3159,6 +3159,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   if self.nodes.length() > 0 && self.nodes[0].is_live() {
     // track active Tree::dispose() depth for tree_disposing()
     tree_disposing_depth.v = tree_disposing_depth.v + 1
+    self.departures_dispose_go()
     self.root().let_go()
     tree_disposing_depth.v = tree_disposing_depth.v - 1
   }
@@ -3223,6 +3224,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   // clear phys_id-keyed side tables on Tree::dispose so entries never leak
   glass_edge_solid_hooks.remove(self.phys_id)
   self.buttons_aux_clear()
+  self.departures_dispose_go()
   self.motion_aux_clear()
   self.untracked_read_log_clear()
   self.hold_log_clear()
@@ -16119,6 +16121,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   if self.tree.active_openers_in.length() > 0 {
     self.tree.move_openers(v.id(), self.at, 1)
   }
+  if self.tree.shared_n > 0 { self.tree.shares_recheck_in(v.at) }
 }
 
 ///|
@@ -20943,6 +20946,7 @@ fn Tree::layout_finished(self : Tree, upto : Double) -> Unit {
   // (what was let go of in this moment's changes and paired with nothing in them let go of: shared.pion)
   if !self.in_change() {
     self.departures_kept_go()
+    self.shares_back_judged()
   }
   // (what was asked for in its layout, where it still stands: View::image_ask; in a change, as it is committed)
   if !self.in_change() {
