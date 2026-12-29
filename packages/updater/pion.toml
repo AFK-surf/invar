@@ -9,8 +9,8 @@ collections = { path = "../collections" }
 hostapi = { path = "../hostapi" }
 signals = { path = "../signals" }
 ui = { path = "../ui" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.9", subdir = "packages/updater" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.12", subdir = "packages/crypto" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.10", subdir = "packages/updater" }
 fetch = { std = true }
 
 [targets]

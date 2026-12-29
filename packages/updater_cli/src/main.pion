@@ -1,4 +1,4 @@
-// The `invar-updater` program: the official `AFK-surf/pion-native` `updater_cli` (`updater_cli-v0.1.1`), whose README says
+// The `invar-updater` program: the official `AFK-surf/pion-native` `updater_cli` (`updater_cli-v0.1.2`), whose README says
 // what each command does, when a build on trial is kept and how the fixed Windows layout is moved. Its commands are
 // called here so that an app builds its helper from the same checkout as its host.
 
