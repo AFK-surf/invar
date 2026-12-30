@@ -18007,7 +18007,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
     come_schedule_end(tree, v, n, st.come_ends())
   }
-  if come.come_v != 0.0 && come.come_at == at && (come.come_v > 0.0) == (to <= 0.0) {
+  if come.come_v != 0.0 && come.come_at == at && (to > 0.0 || come.come_v > 0.0) {
     // (turned back on its way: when it turns, told once how far it goes and with what are known: View::note_way_brake)
     signals::after_flush(fn() {
       guard v.live() is Some(m) && m.coming() && st.come_at() == at else { return }

@@ -106,3 +106,137 @@ test "gaps_steady: reversal is reported after pointer cancel and after focus los
   gsc_check(!after_blur.is_empty(), "reversal after focus loss must be reported by gaps_steady")
   s2.t.dispose()
 }
+
+test "gaps_steady: a release turns a resize back in either direction, a later eight point jump still counts" {
+  if test_at_a_rate() { return }
+  gspd_turn(227.0, 67.0)
+  gspd_turn(67.0, 227.0)
+}
+
+fn gspd_turn(start : Double, target : Double) -> Unit {
+  for held in 0..<4 {
+    let size = signals::signal(start)
+    let y = signals::signal(0.0)
+    let extra = signals::signal(0.0)
+    let boxes : Array[view::View] = []
+    let resize = fn(h : Double) {
+      view::transition(fn() {
+        boxes[1].resizes()
+        size.set(h)
+      }, within=boxes[0])
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(button) {
+        button.fills_across(true).height(58.0).says(Some(view::said(.Button, label="Turn")))
+        .on_press(fn() { resize(start) })
+      })
+      root.box(fn(column) {
+        boxes.push(column)
+        column.fills_across(true).shrink(0.0).drawn_off(fn() { (0.0, y.get()) })
+        column.box(fn(top) { top.width(192.0).height(32.0).words("Top", ink=0x111111FFL, look=view::words_plain) })
+        column.box(fn(frame) {
+          boxes.push(frame)
+          frame.fills_across(true).shrink(0.0)
+          frame.box(fn(content) { content.height(fn() { Some(size.get()) }) })
+        })
+        column.box(fn(under) {
+          under.width(192.0).height(32.0).words("Under", ink=0x111111FFL, look=view::words_plain)
+          .drawn_off(fn() { (0.0, extra.get()) })
+        })
+      })
+    }, w=350.0, h=1050.0, corners_held=false, transitions_only=false)
+    t.motion = MotionJudged::Count
+    t.host_says_finger(Some(false))
+    let step = fn() { t.frame(ms=1000.0 / 60.0) }
+    for _ in 0..<8 { step() }
+    t.by_hand(fn() { resize(target) })
+    for i in 0..<40 {
+      // Even a press released at the same moment draws a frame with the pointer down.
+      if i == 6 - held { t.press_at(38.0, 26.0) }
+      if i == 6 {
+        let (_, speed) = boxes[1].height_going_now()
+        gsc_check(speed * (target - start) > 0.0, "the box must still be moving toward \{target}")
+        t.release(38.0, 26.0)
+        gsc_check(size.get() == start && boxes[1].tree.has_way_brakes(), "the release must brake the resize toward \{start}")
+      }
+      y.update(fn(v) { v + 11.0 })
+      if i == 33 {
+        gsc_check(gaps_steady.found.length() == 0, "a press held \{held} frames lost the direction toward \{target}")
+        extra.set(8.0)
+      }
+      if i == 36 { extra.set(0.0) }
+      step()
+    }
+    gsc_check(gaps_steady.found.length() == 1, "a jump after returning to \{start} with a \{held} frame press was missed")
+    t.dispose()
+  }
+}
+
+test "gaps_steady: dragging grants no brake after release, cancel or focus loss" {
+  let s = gspd_scene()
+  let step = fn(d : Double) {
+    s.top_y.update(fn(y) { y + 10.0 })
+    s.bot_y.update(fn(y) { y + 10.0 + d })
+    gsc_step(s.t).length()
+  }
+  // Start the next drag in the same window after each interruption.
+  for finish in ["cancel", "blur", "release"] {
+    s.begin_drag()
+    for i, d in [8.0, -8.0, 8.0, -8.0, 8.0] {
+      s.t.touch(1, 96.0 + 12.0 * (i + 1).to_double(), 340.0)
+      gsc_check(step(d) == 0 && gaps_steady.ways.length() == 0, "a drag was judged")
+    }
+    if finish == "blur" {
+      s.t.app_state(true, false)
+      s.t.app_state(true, true)
+    } else {
+      s.t.touch(if finish == "release" { 2 } else { 3 }, 156.0, 340.0)
+    }
+    gsc_check(!pointer_or_touch_down(g()), "contact survived \{finish}")
+    gsc_check(step(0.0) == 0 && step(8.0) == 0, "the drag carried over after \{finish}")
+    gsc_check(step(-8.0) == 1, "a real jump after \{finish} was missed")
+  }
+  s.t.dispose()
+}
+
+test "gaps_steady: held lines give no direction across a pause, invisible words, an empty frame or a resize" {
+  let bottom = signals::signal(200.0)
+  let alpha = signals::signal(1.0)
+  let blank = signals::signal(false)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for name in ["Top", "Bottom"] {
+      root.box(fn(line) {
+        ids.push(line.id())
+        line.over(true, from_top=true).width(200.0).height(20.0)
+        .offset(fn() { (20.0, if name == "Top" { 100.0 } else { bottom.get() }) })
+        .words(fn() { if blank.get() { "" } else { name } }, ink=0x111111FFL, look=view::words_plain)
+        if name == "Bottom" { line.alpha(alpha) }
+      })
+    }
+  }, w=400.0, h=500.0, corners_held=false, words_over_held=false)
+  let direction = fn(ms : Double) {
+    bottom.update(fn(y) { y + 5.0 })
+    t.frame(ms=ms)
+    gsc_check(t.gaps_steady_faults(t.fake.time, 16.0).is_empty(), "a held frame was judged")
+    gaps_steady.before_last.way_to(gaps_steady.last, ids[0], ids[1], 1.0, 16.0)
+  }
+  gsc_step(t) |> ignore
+  t.touch(0, 20.0, 40.0)
+  // The first check only recorded the window size. One sample gives positions but no direction yet.
+  gsc_check(direction(16.0) == 0.0 && gaps_steady.last.lines.length() == 2, "missing first held sample")
+  gsc_check(direction(16.0) == 1.0 && direction(16.0) == 1.0, "positions lost while held")
+  gsc_check(direction(48.0) == 0.0, "direction survived a three-frame gap")
+  alpha.set(0.0)
+  gsc_check(direction(16.0) == 0.0, "a transparent line gave a direction")
+  alpha.set(1.0)
+  gsc_check(direction(16.0) == 0.0 && direction(16.0) == 1.0, "direction resumed without two visible frames")
+  blank.set(true)
+  gsc_check(direction(16.0) == 0.0 && gaps_steady.before_last.lines.is_empty(), "history survived an empty frame")
+  blank.set(false)
+  gsc_check(direction(16.0) == 0.0 && direction(16.0) == 1.0, "direction did not restart after an empty frame")
+  t.resize(440.0, 500.0)
+  gsc_check(direction(16.0) == 0.0 && gaps_steady.last.lines.is_empty(), "history survived a window resize")
+  t.touch(2, 20.0, 40.0)
+  t.dispose()
+}

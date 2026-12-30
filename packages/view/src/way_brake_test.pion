@@ -51,3 +51,37 @@ test "way_brake: a slowing is told of what it can move apart alone, the last to 
   tree.frame(200.0, 200.0, now=40.0) |> ignore
   gd_check(tree.way_brakes.length() == 2 && apex(0.0, 100.0) == 45.0, "let go with its node")
 }
+
+///|
+test "way_brake: a growing box brakes only when its new natural height reverses the resize" {
+  for target in [67.0, 307.0] {
+    let height = signals::signal(67.0)
+    let boxes : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      root.box(fn(frame) {
+        boxes.push(frame)
+        frame.box(fn(content) { content.height(fn() { Some(height.get()) }) })
+      })
+      root.box(fn(below) { below.height(20.0) })
+    })
+    let frame = boxes[0]
+    tree.frame(320.0, 800.0, now=100.0)
+    tree.event(100.0, fn() {
+      frame.resizes()
+      height.set(227.0)
+    })
+    tree.frame(320.0, 800.0, now=200.0)
+    gd_check(!tree.has_way_brakes(), "a resize from rest has no brake")
+    tree.event(200.0, fn() {
+      let (h, speed) = frame.height_going_now()
+      gd_check(h > 67.0 && h < 227.0 && speed > 0.0, "the box must still be growing")
+      frame.resizes()
+      height.set(target)
+    })
+    tree.frame(320.0, 800.0, now=200.0)
+    gd_check(tree.has_way_brakes() == (target == 67.0), "unexpected brake state on the way to \{target}")
+    tree.frame(320.0, 800.0, now=2000.0)
+    gd_check(frame.height_going_now().0 == target, "the box must reach \{target}")
+    tree.dispose()
+  }
+}

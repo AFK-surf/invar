@@ -147,7 +147,7 @@ fn gap_lines_none() -> GapLines {
 }
 
 ///|
-/// No frame seen before the next (the window another size, the pointer down, no lines).
+/// A change in window or font size, or a frame without words, breaks the history of the lines.
 fn GapsSteady::unseen(self : GapsSteady) -> Unit {
   self.ways.clear()
   if !self.last.lines.is_empty() || !self.before_last.lines.is_empty() || !self.asked.1.lines.is_empty() {
@@ -327,8 +327,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   gaps_steady.judged = now
   gaps_steady.window = (self.w, self.h)
   gaps_steady.words = words
-  // Use physical contact state so modern View drags count as held while up, cancel, and focus loss still clear it.
-  if resized || pointer_or_touch_down(g()) {
+  if resized {
     gaps_steady.unseen()
     return out
   }
@@ -340,6 +339,12 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   // Keep positions by node before choosing pairs by words. A line can already be moving while faint or
   // while another node shows the same words, even when there is no pair to judge yet.
   gaps_steady.seen(drawn, now)
+  if pointer_or_touch_down(g()) {
+    // A drag breaks the pair's motion. GapWay::joins still needs the last two positions to tell
+    // which way a resize was going when the release turned it back.
+    gaps_steady.ways.clear()
+    return out
+  }
   let fading = self.gaps_fading(drawn)
   let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for w in drawn {
