@@ -228,14 +228,16 @@ pub fn Media::open(self : Media, track : MediaTrack, start? : Double, play? : Bo
     n.play()
   }
   self.view = Some(n)
-  self.view_told.set(self.view_told.untracked() + 1)
   self.track = Some(track)
   self.start_at = start
   self.start_reached = false
-  self.start_pending.set(start > 0.0)
   self.started = false
   self.scrub = -1.0
   self.scrub_sent = -1.0
+  signals::batch(fn() {
+    self.start_pending.set(start > 0.0)
+    self.view_told.set(self.view_told.untracked() + 1)
+  })
   // (how long its name is, not the name: a track is often the person's file)
   ui::log("player: open a track (name of \{track.name.length()}, \{track.mime}) from \{start.to_int()} ms")
 }
@@ -254,16 +256,18 @@ pub fn Media::retry(self : Media) -> Unit {
 
 ///|
 fn Media::close_view(self : Media) -> Unit {
-  self.start_reached = false
-  self.start_pending.set(false)
-  match self.view {
-    Some(n) => n.close()
-    Option::None => ()
-  }
-  if self.view is Some(_) {
-    self.view = Option::None
-    self.view_told.set(self.view_told.untracked() + 1)
-  }
+  signals::batch(fn() {
+    self.start_reached = false
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.close()
+      Option::None => ()
+    }
+    if self.view is Some(_) {
+      self.view = Option::None
+      self.view_told.set(self.view_told.untracked() + 1)
+    }
+  })
 }
 
 ///|
@@ -440,8 +444,10 @@ pub fn Media::play_pause(self : Media) -> Unit {
       n.pause()
     } else {
       if s.ended {
-        self.start_pending.set(false)
-        n.seek(0.0)
+        signals::batch(fn() {
+          self.start_pending.set(false)
+          n.seek(0.0)
+        })
       }
       n.play()
     }
@@ -461,21 +467,25 @@ pub fn Media::pause(self : Media) -> Unit {
 ///|
 /// To `ms` in.
 pub fn Media::seek(self : Media, ms : Double) -> Unit {
-  self.start_pending.set(false)
-  match self.view {
-    Some(n) => n.seek(ms)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.seek(ms)
+      Option::None => ()
+    }
+  })
 }
 
 ///|
 /// To about `ms` in, at once (NativeView::seek_near: a jump, the very frame not waited for).
 pub fn Media::seek_near(self : Media, ms : Double) -> Unit {
-  self.start_pending.set(false)
-  match self.view {
-    Some(n) => n.seek_near(ms)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.seek_near(ms)
+      Option::None => ()
+    }
+  })
 }
 
 ///|

@@ -782,6 +782,51 @@ test "player: start_pending latch, small starts, pre-ready cancel/ended, and rea
   debug_assert(seen.length() == 2 && seen[1].abs() < 0.01, "subscriber immediately notified of 0 on seek(0)")
   stop()
 
+  // 6. Non-zero seek, seek_near, and close update atomically without intermediate 0.0 or stale-view frames.
+  m.open(track, start=3200.0, play=false)
+  let id_b1 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b1},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b1 reports raw 0")
+  t.draw()
+  let seen_seek : Array[Double] = []
+  let stop_seek = signals::effect(fn() { seen_seek.push(m.position()) })
+  debug_assert(seen_seek.length() == 1 && (seen_seek[0] - 3200.0).abs() < 0.01, "b1 starts at 3200")
+  m.seek(5000.0)
+  debug_assert(seen_seek.length() == 2 && (seen_seek[1] - 5000.0).abs() < 0.01, "seek(5000) jumps straight from 3200 to 5000 without intermediate 0")
+  stop_seek()
+
+  m.open(track, start=3200.0, play=false)
+  let id_b2 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b2},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b2 reports raw 0")
+  t.draw()
+  let seen_near : Array[Double] = []
+  let stop_near = signals::effect(fn() { seen_near.push(m.position()) })
+  debug_assert(seen_near.length() == 1 && (seen_near[0] - 3200.0).abs() < 0.01, "b2 starts at 3200")
+  m.seek_near(5000.0)
+  debug_assert(seen_near.length() == 2 && (seen_near[1] - 5000.0).abs() < 0.01, "seek_near(5000) jumps straight from 3200 to 5000 without intermediate 0")
+  stop_near()
+
+  m.open(track, start=3200.0, play=false)
+  let id_b3 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b3},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b3 reports raw 0")
+  t.draw()
+  let seen_close : Array[(Int, Double)] = []
+  let stop_close = signals::effect(fn() {
+    let st = m.status()
+    seen_close.push((st.state, st.position))
+  })
+  debug_assert(seen_close.length() == 1 && seen_close[0].0 == 1 && (seen_close[0].1 - 3200.0).abs() < 0.01, "b3 starts ready at 3200")
   m.close()
+  debug_assert(seen_close.length() == 2 && seen_close[1].0 == 0 && seen_close[1].1.abs() < 0.01, "close jumps straight to (0, 0.0) without stale (1, 0.0)")
+  stop_close()
+
   t.dispose()
 }
