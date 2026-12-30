@@ -155,6 +155,12 @@ fn remove_rect_at(a : Array[Rect], idx : Int) -> Rect {
 /// The frame presented last, as the next is compared with it.
 pub struct Damage {
   mut prev : FixedArray[Float]
+  /// Whether `self.prev` is exclusively owned by `Damage`. False while borrowed via `Damage::next_taking`:
+  /// `Damage` must copy into an owned buffer before any in-place mutation (`diff_whole`, `blit`, `moved`),
+  /// and never hands a borrowed `prev` to `self.units` or `spare_inst` while it remains `self.prev`.
+  mut prev_owned : Bool
+  /// A recycled frame instance buffer handed back when `Damage::keep` swaps `inst` into `self.prev`.
+  mut spare_inst : FixedArray[Float]
   mut n : Int
   mut w : Double
   mut h : Double
@@ -269,6 +275,8 @@ pub struct Damage {
 pub fn Damage::new() -> Damage {
   Damage::{
     prev: make_floats(0, f0),
+    prev_owned: true,
+    spare_inst: make_floats(0, f0),
     n: 0,
     w: 0.0,
     h: 0.0,
@@ -401,6 +409,84 @@ pub fn Damage::next(
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
 ) -> Array[(Double, Double, Double, Double)] {
+  self.next_inner(
+    inst,
+    count,
+    w,
+    h,
+    scale,
+    r,
+    g,
+    b,
+    groups=groups,
+    known?=known,
+    light_angle=light_angle,
+    track_step=track_step,
+    shift_ok=shift_ok,
+    step_skip?=step_skip,
+    swap_ok=false,
+  )
+}
+
+/// Like `Damage::next`, except the caller transfers ownership of `inst` to `Damage` when it does
+/// not alias `self.units` or `self.shown` (never borrowed from `Damage`'s own scratch buffers).
+/// While stored as `self.prev`, `prev_owned` stays `false` so `Damage` allocates an exclusive buffer
+/// before mutating it in place; once displaced by a later frame, the old buffer is offered to
+/// `spare_inst`.
+pub fn Damage::next_taking(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  w : Double,
+  h : Double,
+  scale : Double,
+  r : Double,
+  g : Double,
+  b : Double,
+  groups~ : Bool = false,
+  known? : Array[(Double, Double, Double, Double)],
+  light_angle~ : Double = 0.0,
+  track_step~ : Bool = true,
+  shift_ok~ : Bool = false,
+  step_skip? : Array[Int],
+) -> Array[(Double, Double, Double, Double)] {
+  self.next_inner(
+    inst,
+    count,
+    w,
+    h,
+    scale,
+    r,
+    g,
+    b,
+    groups=groups,
+    known?=known,
+    light_angle=light_angle,
+    track_step=track_step,
+    shift_ok=shift_ok,
+    step_skip?=step_skip,
+    swap_ok=true,
+  )
+}
+
+fn Damage::next_inner(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  w : Double,
+  h : Double,
+  scale : Double,
+  r : Double,
+  g : Double,
+  b : Double,
+  groups~ : Bool = false,
+  known? : Array[(Double, Double, Double, Double)],
+  light_angle~ : Double = 0.0,
+  track_step~ : Bool = true,
+  shift_ok~ : Bool = false,
+  step_skip? : Array[Int],
+  swap_ok~ : Bool = false,
+) -> Array[(Double, Double, Double, Double)] {
   self.whole_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
@@ -462,9 +548,40 @@ pub fn Damage::next(
     self.dirty_tids.clear()
   }
   if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale && !self.paper_moved) {
-    self.keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
+    self.keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups, swap_ok=swap_ok)
   }
   out
+}
+
+/// Whether `buf` is the exact array currently kept as `self.prev`.
+pub fn Damage::prev_is(self : Damage, buf : FixedArray[Float]) -> Bool {
+  physical_equal(self.prev, buf)
+}
+
+/// Offer a discarded buffer for reuse as the next frame's paint buffer if it does not alias internal buffers.
+pub fn Damage::offer_spare_inst(self : Damage, buf : FixedArray[Float]) -> Unit {
+  if buf.length() > 0 &&
+  buf.length() >= self.spare_inst.length() &&
+  !physical_equal(buf, self.prev) &&
+  !physical_equal(buf, self.units) &&
+  !physical_equal(buf, self.shown) {
+    self.spare_inst = buf
+  }
+}
+
+/// Take the recycled spare instance buffer if non-empty and unaliased with `cur`, `other`, and internal buffers.
+pub fn Damage::take_spare_inst(self : Damage, cur : FixedArray[Float], other : FixedArray[Float]) -> FixedArray[Float] {
+  let s = self.spare_inst
+  if s.length() == 0 ||
+  physical_equal(s, cur) ||
+  physical_equal(s, other) ||
+  physical_equal(s, self.prev) ||
+  physical_equal(s, self.units) ||
+  physical_equal(s, self.shown) {
+    return make_floats(0, f0)
+  }
+  self.spare_inst = make_floats(0, f0)
+  s
 }
 
 /// Group `id` of a host's (`n` instances in `inst`) kept, as far as it reaches wherever it is moved; `moves`: what of
@@ -538,8 +655,8 @@ fn Damage::units_of_with_skip(
     e += 1
     off += inst_size
   }
-  // (no header in it: its units are its instances, read where they are, nothing copied; Damage::keep copies what it
-  // keeps of them, so nothing of the caller's is held past the frame)
+  // (no header in it: its units are its instances, read where they are, nothing copied; Damage::keep copies them
+  // unless `Damage::next_taking` transfers ownership of a caller buffer that aliases neither `self.units` nor `self.shown`)
   if e >= count {
     return (inst, count, step_skip)
   }
@@ -647,7 +764,7 @@ pub fn Damage::moved(
   changed_diff.clear()
   let seen_u = self.scratch_moved_seen
   seen_u.clear()
-  let prev = self.prev
+  let mut prev = self.prev
   // (a header saying another group, or of one set since, where either binds glass to captures: the binding as it was
   // kept, to tell the glass that so draws with another capture, Damage::rebound)
   let mut rebinds = false
@@ -796,6 +913,14 @@ pub fn Damage::moved(
   spans_were.clear()
   // (each changed, in the order Damage::changed takes them: the header only moved last, none of it where it is shifted)
   let n_changed = changed_k.length()
+  if n_changed > 0 && !self.prev_owned {
+    let len = self.n * inst_size
+    let fresh = make_floats(len, f0)
+    blit_floats(prev, 0, fresh, 0, len)
+    self.prev = fresh
+    self.prev_owned = true
+    prev = fresh
+  }
   let layers_old = self.has_group_layers(true)
   for t in 0..<n_changed {
     let i = moved_slot_at(t, n_changed, shift_slot)
@@ -1166,22 +1291,55 @@ fn Damage::keep(
   b : Double,
   light_angle : Double,
   grouped~ : Bool = false,
+  swap_ok~ : Bool = false,
 ) -> Unit {
   let len = count * inst_size
   if self.diff_whole && count == self.n && self.prev.length() >= len {
     // (every unit whose numbers differ from the kept frame's is known: those alone copied, the rest are the same)
-    let prev = self.prev
-    for k in self.scratch_diff {
-      blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
+    if !physical_equal(inst, self.prev) {
+      if swap_ok && !physical_equal(inst, self.units) && !physical_equal(inst, self.shown) {
+        let was = self.prev
+        self.prev = inst
+        self.prev_owned = false
+        self.offer_spare_inst(was)
+      } else if !self.prev_owned {
+        let was = self.prev
+        let fresh = make_floats(len * 2, f0)
+        blit_floats(inst, 0, fresh, 0, len)
+        self.prev = fresh
+        self.prev_owned = true
+        self.offer_spare_inst(was)
+      } else {
+        let prev = self.prev
+        for k in self.scratch_diff {
+          blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
+        }
+      }
     }
   } else if physical_equal(inst, self.units) {
     // (the frame's units, Damage::units_of's own: kept as they are, the kept frame's buffer theirs for the next)
     let was = self.prev
     self.prev = self.units
-    self.units = was
-  } else {
-    if self.prev.length() < len {
+    if self.prev_owned {
+      self.units = was
+    } else {
+      self.prev_owned = true
+      self.units = make_floats(0, f0)
+      self.offer_spare_inst(was)
+    }
+  } else if swap_ok && !physical_equal(inst, self.prev) && !physical_equal(inst, self.shown) {
+    // (caller transferred its buffer; keep `prev_owned=false` so later in-place updates detach first,
+    // and never borrow `self.shown` which `occlude` overwrites on the next frame)
+    let was = self.prev
+    self.prev = inst
+    self.prev_owned = false
+    self.offer_spare_inst(was)
+  } else if !physical_equal(inst, self.prev) {
+    if !self.prev_owned || self.prev.length() < len {
+      let was = self.prev
       self.prev = make_floats(len * 2, f0)
+      self.prev_owned = true
+      self.offer_spare_inst(was)
     }
     blit_floats(inst, 0, self.prev, 0, len)
   }
@@ -3245,19 +3403,24 @@ fn Scratch::parts_area(self : Scratch, parts : Array[Rect]) -> Double {
   area
 }
 
-fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
-  if r.empty() {
+fn append_part_xy(parts : Array[Rect], rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
+  if rx1 <= rx0 || ry1 <= ry0 {
     return false
   }
-  for i, p in parts {
-    if p.holds(r) {
+  let n = parts.length()
+  for i in 0..<n {
+    if rx0 >= parts[i].x0 && ry0 >= parts[i].y0 && rx1 <= parts[i].x1 && ry1 <= parts[i].y1 {
       if i < orders.length() && order < orders[i] { orders[i] = order }
       return false
     }
   }
   orders.push(order)
-  parts.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+  parts.push(Rect::{ x0: rx0, y0: ry0, x1: rx1, y1: ry1 })
   true
+}
+
+fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
+  append_part_xy(parts, r.x0, r.y0, r.x1, r.y1, orders~, order~)
 }
 
 fn Scratch::add_part(self : Scratch, parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0, limit~ : Double = 1.0e300) -> Bool {
@@ -3271,11 +3434,13 @@ fn Scratch::add_parts_batch(self : Scratch, parts : Array[Rect], more : Array[Re
   let check_area = stop_hi < 1.0e299
   let mut grew = false
   let mut since_check = 0.0
-  for i, r in more {
-    if append_part(parts, r, orders~, order=more_at[i]) {
+  let n_more = more.length()
+  for i in 0..<n_more {
+    if append_part_xy(parts, more[i].x0, more[i].y0, more[i].x1, more[i].y1, orders~, order=more_at[i]) {
       grew = true
       if check_area {
-        since_check += (r.x1 - r.x0) * (r.y1 - r.y0)
+        let last_p = parts.length() - 1
+        since_check += (parts[last_p].x1 - parts[last_p].x0) * (parts[last_p].y1 - parts[last_p].y0)
       }
       if parts.length() >= compact_at {
         self.merge_near(parts, orders~, limit~)
@@ -3349,40 +3514,352 @@ fn Scratch::merge_bound(self : Scratch, parts : Array[Rect], i : Int, j : Int, b
   if trial > limit { -area } else { trial }
 }
 
-fn Scratch::merge_near(self : Scratch, parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
-  // Sum of areas bounds the union. Tighten it only when a join risks
-  // crossing the whole-frame threshold. Each join keeps the bound valid.
-  let mut bound = 0.0
-  let mut merged = true
-  while merged {
-    merged = false
-    let n = parts.length()
-    for i in 0..<(n - 1) {
-      let a = parts[i]
-      for j in (i + 1)..<n {
-        let b = parts[j]
-        if a.near(b) && compact_pair(a, b) {
-          if limit < 1.0e299 {
-            let next = self.merge_bound(parts, i, j, bound, limit)
-            if next < 0.0 {
-              bound = -next
-              continue
-            }
-            bound = next
-          }
-          if j < orders.length() {
-            if orders[j] < orders[i] { orders[i] = orders[j] }
-            let _ = orders.remove(j)
-          }
-          let _ = remove_rect_at(parts, j)
-          a.add(b.x0, b.y0, b.x1, b.y1)
-          merged = true
+fn Scratch::parts_area_flat(self : Scratch, n : Int) -> Double {
+  if n == 0 { return 0.0 }
+  let x0s = self.merge_x0
+  let y0s = self.merge_y0
+  let x1s = self.merge_x1
+  let y1s = self.merge_y1
+  let areas = self.merge_area
+  if n == 1 { return areas[0] }
+  if n == 2 {
+    return areas[0] + areas[1] - band_area(dmax(x0s[0], x0s[1]), dmax(y0s[0], y0s[1]), dmin(x1s[0], x1s[1]), dmin(y1s[0], y1s[1]))
+  }
+  let xs = if n <= compact_at { self.area_edges } else { FixedArray::make(2 * n, 0.0) }
+  let ys = if n <= compact_at { self.area_by_y } else { FixedArray::make(n, 0) }
+  guard n <= x0s.length() && n <= y0s.length() && n <= x1s.length() && n <= y1s.length() && 2 * n <= xs.length() && n <= ys.length() else {
+    halt::saying("damage: parts_area_flat bounds", loc="damage.pion:parts_area_flat")
+  }
+  unsafe {
+    let px0 = fixed_array_data_ptr(x0s)
+    let py0 = fixed_array_data_ptr(y0s)
+    let px1 = fixed_array_data_ptr(x1s)
+    let py1 = fixed_array_data_ptr(y1s)
+    let pxs = fixed_array_data_ptr(xs)
+    for i in 0..<n {
+      let off = i.to_int64() * 8L
+      let ix0 = ptr_read_f64(px0, off)
+      let ix1 = ptr_read_f64(px1, off)
+      let iy0 = ptr_read_f64(py0, off)
+      ptr_write_f64(pxs, off * 2L, ix0)
+      ptr_write_f64(pxs, off * 2L + 8L, ix1)
+      let mut j = i
+      while j > 0 {
+        let prev_i = ys[j - 1]
+        if ptr_read_f64(py0, prev_i.to_int64() * 8L) > iy0 {
+          ys[j] = prev_i
+          j -= 1
+        } else {
           break
         }
       }
-      if merged {
+      ys[j] = i
+    }
+    let m = 2 * n
+    for i in 1..<m {
+      let x = ptr_read_f64(pxs, i.to_int64() * 8L)
+      let mut j = i
+      while j > 0 {
+        let prev_x = ptr_read_f64(pxs, (j - 1).to_int64() * 8L)
+        if prev_x > x {
+          ptr_write_f64(pxs, j.to_int64() * 8L, prev_x)
+          j -= 1
+        } else {
+          break
+        }
+      }
+      ptr_write_f64(pxs, j.to_int64() * 8L, x)
+    }
+    let mut area = 0.0
+    let mut left = ptr_read_f64(pxs, 0L)
+    for i in 1..<m {
+      let right = ptr_read_f64(pxs, i.to_int64() * 8L)
+      if right > left {
+        let mut length = 0.0
+        let mut end_y = -1.0e300
+        for j in 0..<n {
+          let idx = ys[j].to_int64() * 8L
+          if ptr_read_f64(px0, idx) <= left && ptr_read_f64(px1, idx) >= right {
+            let y0 = dmax(ptr_read_f64(py0, idx), end_y)
+            let y1 = ptr_read_f64(py1, idx)
+            if y1 > y0 {
+              length += y1 - y0
+              end_y = y1
+            }
+          }
+        }
+        area += (right - left) * length
+      }
+      left = right
+    }
+    area
+  }
+}
+
+fn Scratch::merge_bound_flat(self : Scratch, n : Int, i : Int, j : Int, bound : Double, limit : Double) -> Double {
+  let x0s = self.merge_x0
+  let y0s = self.merge_y0
+  let x1s = self.merge_x1
+  let y1s = self.merge_y1
+  let areas = self.merge_area
+  let ax0 = x0s[i]
+  let ay0 = y0s[i]
+  let ax1 = x1s[i]
+  let ay1 = y1s[i]
+  let bx0 = x0s[j]
+  let by0 = y0s[j]
+  let bx1 = x1s[j]
+  let by1 = y1s[j]
+  let aa = areas[i]
+  let ba = areas[j]
+  let mut jx0 = dmin(ax0, bx0)
+  let mut jy0 = dmin(ay0, by0)
+  let mut jx1 = dmax(ax1, bx1)
+  let mut jy1 = dmax(ay1, by1)
+  let joined = (jx1 - jx0) * (jy1 - jy0)
+  let overlap = band_area(dmax(ax0, bx0), dmax(ay0, by0), dmin(ax1, bx1), dmin(ay1, by1))
+  let extra = joined - (aa + ba - overlap)
+  if extra <= 0.0 { return bound }
+  let mut area = bound
+  if area == 0.0 {
+    for k in 0..<n { area += areas[k] }
+  }
+  if area + extra <= limit { return area + extra }
+  if area > limit {
+    area = self.parts_area_flat(n)
+    if area > limit || area + extra <= limit { return area + extra }
+  }
+  // Probe in place. Duplicate `Rect::add(a, b)` to omit b's interior
+  // sweep edges without removing an element or touching its draw order.
+  let mut ta = joined
+  if bx1 <= bx0 || by1 <= by0 {
+    jx0 = ax0
+    jy0 = ay0
+    jx1 = ax1
+    jy1 = ay1
+    ta = aa
+  }
+  x0s[i] = jx0
+  y0s[i] = jy0
+  x1s[i] = jx1
+  y1s[i] = jy1
+  areas[i] = ta
+  x0s[j] = jx0
+  y0s[j] = jy0
+  x1s[j] = jx1
+  y1s[j] = jy1
+  areas[j] = ta
+  let trial = self.parts_area_flat(n)
+  x0s[i] = ax0
+  y0s[i] = ay0
+  x1s[i] = ax1
+  y1s[i] = ay1
+  areas[i] = aa
+  x0s[j] = bx0
+  y0s[j] = by0
+  x1s[j] = bx1
+  y1s[j] = by1
+  areas[j] = ba
+  if trial > limit { -area } else { trial }
+}
+
+fn Scratch::merge_near(self : Scratch, parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
+  let mut n = parts.length()
+  if n <= 1 { return }
+  if self.merge_x0.length() < n {
+    let cap = if n < 32 { 32 } else { n * 2 }
+    self.merge_x0 = FixedArray::make(cap, 0.0)
+    self.merge_y0 = FixedArray::make(cap, 0.0)
+    self.merge_x1 = FixedArray::make(cap, 0.0)
+    self.merge_y1 = FixedArray::make(cap, 0.0)
+    self.merge_area = FixedArray::make(cap, 0.0)
+  }
+  let x0s = self.merge_x0
+  let y0s = self.merge_y0
+  let x1s = self.merge_x1
+  let y1s = self.merge_y1
+  let areas = self.merge_area
+  for k in 0..<n {
+    let x0 = parts[k].x0
+    let y0 = parts[k].y0
+    let x1 = parts[k].x1
+    let y1 = parts[k].y1
+    x0s[k] = x0
+    y0s[k] = y0
+    x1s[k] = x1
+    y1s[k] = y1
+    areas[k] = if x1 <= x0 || y1 <= y0 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+  }
+  let orig_n = n
+  // Sum of areas bounds the union. Tighten it only when a join risks
+  // crossing the whole-frame threshold. Each join keeps the bound valid.
+  // Because `near` and `compact_pair` are monotonic under merging unrelated
+  // rectangles, after merging `(i, j)` into `i` only pairs containing `i`
+  // (`a < i` with `i`, or `i` with `b > i`) can newly become mergeable while
+  // no pair has been rejected by `limit`. Once `merge_bound_flat` rejects a
+  // pair, later merges restart from `i = 0` so union-area overflow behavior
+  // matches a full scan bit-for-bit.
+  let mut bound = 0.0
+  let has_limit = limit < 1.0e299
+  let mut rejected_by_limit = false
+  let mut ord_len = orders.length()
+  let mut dirty_at = -1
+  let mut resume_i = 0
+  let mut running = true
+  while running {
+    running = false
+    if dirty_at >= 0 {
+      let i = dirty_at
+      let ax0 = x0s[i]
+      let ay0 = y0s[i]
+      let ax1 = x1s[i]
+      let ay1 = y1s[i]
+      let aa = areas[i]
+      for a in 0..<i {
+        let bx0 = x0s[a]
+        let by0 = y0s[a]
+        let bx1 = x1s[a]
+        let by1 = y1s[a]
+        if bx0 < ax1 + part_gap && ax0 < bx1 + part_gap && by0 < ay1 + part_gap && ay0 < by1 + part_gap {
+          let cj = (dmax(bx1, ax1) - dmin(bx0, ax0)) * (dmax(by1, ay1) - dmin(by0, ay0))
+          if cj <= (areas[a] + aa) * 1.5 + 4096.0 {
+            if has_limit {
+              let next = self.merge_bound_flat(n, a, i, bound, limit)
+              if next < 0.0 {
+                bound = -next
+                rejected_by_limit = true
+                continue
+              }
+              bound = next
+            }
+            if i < ord_len {
+              if orders[i] < orders[a] { orders[a] = orders[i] }
+              let _ = orders.remove(i)
+              ord_len -= 1
+            }
+            if ax1 > ax0 && ay1 > ay0 {
+              // Keep surviving rect `a`'s coordinate bits on ties (matching `Rect::add`).
+              let jx0 = dmin(ax0, bx0)
+              let jy0 = dmin(ay0, by0)
+              let jx1 = dmax(ax1, bx1)
+              let jy1 = dmax(ay1, by1)
+              x0s[a] = jx0
+              y0s[a] = jy0
+              x1s[a] = jx1
+              y1s[a] = jy1
+              areas[a] = cj
+            }
+            for m in i..<(n - 1) {
+              x0s[m] = x0s[m + 1]
+              y0s[m] = y0s[m + 1]
+              x1s[m] = x1s[m + 1]
+              y1s[m] = y1s[m + 1]
+              areas[m] = areas[m + 1]
+            }
+            n -= 1
+            if rejected_by_limit {
+              dirty_at = -1
+              resume_i = 0
+            } else {
+              dirty_at = a
+              resume_i = a
+            }
+            running = true
+            break
+          }
+        }
+      }
+      if running {
+        continue
+      }
+      dirty_at = -1
+    }
+    let n1 = n - 1
+    for i in resume_i..<n1 {
+      let ax0 = x0s[i]
+      let ay0 = y0s[i]
+      let ax1 = x1s[i]
+      let ay1 = y1s[i]
+      let aa = areas[i]
+      for j in (i + 1)..<n {
+        let bx0 = x0s[j]
+        let by0 = y0s[j]
+        let bx1 = x1s[j]
+        let by1 = y1s[j]
+        if ax0 < bx1 + part_gap && bx0 < ax1 + part_gap && ay0 < by1 + part_gap && by0 < ay1 + part_gap {
+          let cj = (dmax(ax1, bx1) - dmin(ax0, bx0)) * (dmax(ay1, by1) - dmin(ay0, by0))
+          if cj <= (aa + areas[j]) * 1.5 + 4096.0 {
+            if has_limit {
+              let next = self.merge_bound_flat(n, i, j, bound, limit)
+              if next < 0.0 {
+                bound = -next
+                rejected_by_limit = true
+                continue
+              }
+              bound = next
+            }
+            if j < ord_len {
+              if orders[j] < orders[i] { orders[i] = orders[j] }
+              let _ = orders.remove(j)
+              ord_len -= 1
+            }
+            if bx1 > bx0 && by1 > by0 {
+              // Keep surviving rect `i`'s coordinate bits on ties (matching `Rect::add`).
+              let jx0 = dmin(bx0, ax0)
+              let jy0 = dmin(by0, ay0)
+              let jx1 = dmax(bx1, ax1)
+              let jy1 = dmax(by1, ay1)
+              x0s[i] = jx0
+              y0s[i] = jy0
+              x1s[i] = jx1
+              y1s[i] = jy1
+              areas[i] = cj
+            }
+            for m in j..<(n - 1) {
+              x0s[m] = x0s[m + 1]
+              y0s[m] = y0s[m + 1]
+              x1s[m] = x1s[m + 1]
+              y1s[m] = y1s[m + 1]
+              areas[m] = areas[m + 1]
+            }
+            n -= 1
+            if rejected_by_limit {
+              dirty_at = -1
+              resume_i = 0
+            } else {
+              dirty_at = i
+              resume_i = i
+            }
+            running = true
+            break
+          }
+        }
+      }
+      if running {
         break
       }
+    }
+  }
+  if n < orig_n {
+    for k in 0..<n {
+      let mut aliased = false
+      for m in 0..<k {
+        if physical_equal(parts[k], parts[m]) {
+          aliased = true
+          break
+        }
+      }
+      if aliased {
+        parts[k] = Rect::{ x0: x0s[k], y0: y0s[k], x1: x1s[k], y1: y1s[k] }
+      } else {
+        parts[k].x0 = x0s[k]
+        parts[k].y0 = y0s[k]
+        parts[k].x1 = x1s[k]
+        parts[k].y1 = y1s[k]
+      }
+    }
+    while parts.length() > n {
+      let _ = parts.pop()
     }
   }
 }
@@ -3644,6 +4121,8 @@ fn Damage::clone_state(self : Damage) -> Damage {
   }
   Damage::{
     prev: self.prev,
+    prev_owned: self.prev_owned,
+    spare_inst: self.spare_inst,
     n: self.n,
     w: self.w,
     h: self.h,
@@ -3744,6 +4223,8 @@ pub fn Damage::window_fresh(self : Damage) -> Unit {
 
 fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.prev = o.prev
+  self.prev_owned = o.prev_owned
+  self.spare_inst = o.spare_inst
   self.n = o.n
   self.w = o.w
   self.h = o.h

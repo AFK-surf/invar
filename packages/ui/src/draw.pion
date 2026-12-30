@@ -1767,6 +1767,10 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
   }
   let from = ranges[0].0
   self.flat_from(from)
+  self.detach_last_paint_inst()
+  if presented.prev_is(self.inst) {
+    self.detach_inst(keep=true)
+  }
   last_paint_moved(from)
   // For each `ListHead` with span `[h.at, hend)`:
   // - Disjoint prefix (`hend <= from`): untouched.

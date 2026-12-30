@@ -252,6 +252,7 @@ struct LastPaint {
   // them, its pictures; what it was drawn under (last_paint_said), how many times a glyph had moved in the atlas as it
   // began (glyph_moves), and whether it may be drawn from
   mut inst : FixedArray[Float]
+  mut inst_n : Int
   owners : InstOwnersSnap
   mut pics : Array[LastPicture]
   mut said : Array[Double]
@@ -295,6 +296,7 @@ fn LastPaint::new() -> LastPaint {
     tree: -1,
     nodes: ByNode::new(),
     inst: FixedArray::make(0, 0.0f),
+    inst_n: 0,
     owners: InstOwnersSnap::new(),
     pics: [],
     said: [],
@@ -378,10 +380,69 @@ fn WalkCounts::put_back(self : WalkCounts, was : WalkCounts) -> Unit {
 fn last_paint_let_go() -> Unit {
   let last = last_paint.v
   last.stands = false
+  last.inst_n = 0
   last.nodes.clear()
   last.tiles_held = 0
   last.pics = []
   last.owners.clear()
+}
+
+///|
+/// Switch `self.inst` to a writable buffer that aliases neither `presented.prev` nor `last_paint.v.inst`
+/// (reusing `presented`'s recycled spare buffer with zero copy when available).
+/// When `keep=true`, copies `self.inst[0..self.ninst * inst_size]` into the replacement buffer.
+fn Ctx::detach_inst(self : Ctx, keep~ : Bool = false) -> Unit {
+  let prev_n = self.ninst
+  if !keep {
+    self.ninst = 0
+  }
+  let cur = self.inst
+  let shared_last = physical_equal(cur, last_paint.v.inst)
+  let shared_prev = presented.prev_is(cur)
+  if !shared_last && !shared_prev {
+    return
+  }
+  let next = presented.take_spare_inst(cur, last_paint.v.inst)
+  let need = if keep { self.ninst * inst_size } else { 0 }
+  if keep && need > 0 {
+    let buf = if next.length() >= need {
+      next
+    } else {
+      FixedArray::make(need * 2, 0.0f)
+    }
+    cur.blit_to(buf, len=need, src_offset=0, dst_offset=0)
+    self.inst = buf
+  } else if next.length() > 0 {
+    self.inst = next
+  } else {
+    let want_n = if prev_n > 64 { prev_n + prev_n / 2 } else { 64 }
+    self.inst = FixedArray::make(want_n * inst_size, 0.0f)
+  }
+}
+
+///|
+/// Ensure `last_paint.v.inst` does not alias `self.inst` before mutating `self.inst[0..self.ninst]` in place.
+/// Keeps `self.inst` as the exact same array reference so callers holding local aliases remain valid.
+fn Ctx::detach_last_paint_inst(self : Ctx) -> Unit {
+  let last = last_paint.v
+  if !physical_equal(self.inst, last.inst) {
+    return
+  }
+  let need = last.inst_n * inst_size
+  if need <= 0 || !last.stands {
+    last.inst = FixedArray::make(0, 0.0f)
+    last.inst_n = 0
+    last.stands = false
+    return
+  }
+  let spare = presented.take_spare_inst(self.inst, last.inst)
+  let out = if spare.length() >= need {
+    spare
+  } else {
+    FixedArray::make(need * 2, 0.0f)
+  }
+  self.inst.blit_to(out, len=need, src_offset=0, dst_offset=0)
+  last.inst = out
 }
 
 ///|
@@ -446,32 +507,71 @@ fn Ctx::last_paint_end(self : Ctx, n0 : Int, round : Bool) -> Unit {
   let last = last_paint.v
   if last.on {
     let n = self.ninst - n0
-    if n * inst_size > last.inst.length() {
-      let more = FixedArray::make((n + n / 2) * inst_size, 0.0f)
-      last.inst.blit_to(more, len=last.inst.length(), src_offset=0, dst_offset=0)
-      last.inst = more
-    }
     let keep_owners = inst_owners_kept()
     if keep_owners {
       last.owners.ensure(n)
     }
-    let mut from = 0
-    last.wanted_at = 0
-    for r in last.runs {
-      if r.then == r.at {
-        self.last_paint_keep(n0, from, r.at)
-        if keep_owners {
-          last.owners.keep_range(n0, from, r.at)
-        }
-        from = r.at + r.n
+    if n0 == 0 && !looks_ref_pass.v {
+      // Reuse the frame's own instance buffer directly (zero copy). Post-`view_paint`
+      // mutators call `detach_last_paint_inst` before overwriting `[0..n)`, and the
+      // next frame's paint calls `detach_inst` before resetting `ninst = 0`.
+      let old = last.inst
+      last.inst = self.inst
+      last.inst_n = n
+      if old.length() > 0 && !physical_equal(old, self.inst) && !presented.prev_is(old) {
+        presented.offer_spare_inst(old)
       }
-    }
-    self.last_paint_keep(n0, from, n)
-    if keep_owners {
-      last.owners.keep_range(n0, from, n)
-      last.owners.len = n
+      if keep_owners {
+        let mut from = 0
+        for r in last.runs {
+          if r.then == r.at {
+            last.owners.keep_range(n0, from, r.at)
+            from = r.at + r.n
+          }
+        }
+        last.owners.keep_range(n0, from, n)
+        last.owners.len = n
+      } else {
+        last.owners.len = 0
+      }
     } else {
-      last.owners.len = 0
+      let need = n * inst_size
+      let old = last.inst
+      if presented.prev_is(old) || physical_equal(old, self.inst) || need > old.length() {
+        let spare = presented.take_spare_inst(self.inst, old)
+        let more = if spare.length() >= need {
+          spare
+        } else {
+          FixedArray::make((n + n / 2) * inst_size, 0.0f)
+        }
+        let copy_len = imin(imin(last.inst_n, n) * inst_size, old.length())
+        if copy_len > 0 {
+          old.blit_to(more, len=copy_len, src_offset=0, dst_offset=0)
+        }
+        last.inst = more
+        if old.length() > 0 && !physical_equal(old, self.inst) && !presented.prev_is(old) {
+          presented.offer_spare_inst(old)
+        }
+      }
+      let mut from = 0
+      last.wanted_at = 0
+      for r in last.runs {
+        if r.then == r.at {
+          self.last_paint_keep(n0, from, r.at)
+          if keep_owners {
+            last.owners.keep_range(n0, from, r.at)
+          }
+          from = r.at + r.n
+        }
+      }
+      self.last_paint_keep(n0, from, n)
+      if keep_owners {
+        last.owners.keep_range(n0, from, n)
+        last.owners.len = n
+      } else {
+        last.owners.len = 0
+      }
+      last.inst_n = n
     }
     last.pics = last.pics_now
     last.stands = last.depth == 1 && last.open[0].now == n0

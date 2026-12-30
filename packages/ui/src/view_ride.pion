@@ -1792,6 +1792,7 @@ fn Ctx::flat_from(self : Ctx, i0 : Int) -> Unit {
       break
     }
     ride_spans.pop()
+    self.detach_inst(keep=true)
     ride_draw_out(self.inst, at)
   }
 }

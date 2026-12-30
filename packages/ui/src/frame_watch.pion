@@ -774,6 +774,7 @@ fn turn_looks_apply(c : Ctx) -> Bool {
     Some(t) => t
     Option::None => return false
   }
+  c.detach_inst(keep=true)
   let a = c.inst
   let mut mutated = false
   let mut last = view::NodeId::{ at: -1, gen: -1 }
@@ -830,6 +831,7 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
       Option::None => return false
     }
   }
+  c.detach_inst(keep=true)
   let a = c.inst
   let mut mutated = false
   let mut last = view::NodeId::{ at: -1, gen: -1 }
@@ -942,6 +944,7 @@ fn list_looks(c : Ctx) -> Unit {
     return
   }
   guard view_app.v is Some(tree) else { return }
+  c.detach_inst(keep=true)
   let a = c.inst
   // All pieces from a mixed list share one offset and glide deadline.
   let mut last = view::NodeId::{ at: -1, gen: -1 }
@@ -1257,7 +1260,12 @@ fn looks_frame(c : Ctx, t : Double) -> (Double, Double) {
   // (and the moments the rows kept wait for: kept_part.pion's KeptClock)
   dues_wake(c)
   if looks_base.looks {
-    looks_base.inst.blit_to(c.inst, len=looks_base.n * inst_size)
+    c.detach_inst()
+    let len = looks_base.n * inst_size
+    if len > 0 {
+      c.ensure_inst(len)
+      looks_base.inst.blit_to(c.inst, len=len)
+    }
     c.ninst = looks_base.n
     c.trim_shape_tile_spans()
     ride_spans.clear()
