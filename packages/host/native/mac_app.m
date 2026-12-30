@@ -11813,9 +11813,11 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
 
 // A URL handed to the system (@hostapi.open_url): NSWorkspace, the browser or the app that takes it. A scripted run
 // (INVAR_SCRIPT, INVAR_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on. On macOS
-// 10.15+ it asks at once whether any app is registered for the URL (0 where none is: a scheme nothing takes, an app not
-// installed) and then has the system open it without waiting on the main thread for the app to launch: 1 says only
-// that it was handed on, and a launch that fails after that is said on the log alone (open-url failed: …).
+// 10.15+ `http`, `https`, and `mailto` skip the synchronous `URLForApplicationToOpenURL:` check and hand off directly
+// to `openURL:configuration:completionHandler:` on the main thread (1 says it was handed off; a missing handler or
+// launch failure is logged redacted as `open-url failed: …` and emitted asynchronously on `system` as `url_failed`).
+// Other schemes check handler existence synchronously first and return 0 when no app is installed so callers can fall
+// back.
 #ifndef MB_MAC_URL_APP
 #define MB_MAC_URL_APP(u) [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:(u)]
 #endif
@@ -11824,6 +11826,21 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   [NSWorkspace.sharedWorkspace openURL:(u) configuration:[NSWorkspaceOpenConfiguration configuration]               \
                      completionHandler:(cb)]
 #endif
+static void mac_open_url_report_failed(NSString *u, NSError *err) {
+  // (the error's domain and code alone: its description may hold the whole address)
+  char failed[320];
+  mb_url_said(u.UTF8String, failed, sizeof failed);
+  if (err) {
+    fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
+  } else {
+    fprintf(stdout, "open-url failed: %s (no application)\n", failed);
+  }
+  fflush(stdout);
+  NSString *said_ns = [NSString stringWithUTF8String:failed];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    say_system(@{@"url_failed" : @YES, @"url_said" : said_ns ?: @"-"});
+  });
+}
 static int32_t mac_open_url_ns(NSString *u) {
   NSURL *url = u ? [NSURL URLWithString:u] : nil;
   // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
@@ -11833,17 +11850,16 @@ static int32_t mac_open_url_ns(NSString *u) {
   fflush(stdout);
   if (!url || !url.scheme) return 0;
   if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
-  if (!MB_MAC_URL_APP(url)) return 0;
+  // (macOS always has an app for these, and asking which is what holds the main thread: openURL: alone does not wait)
+  NSString *scheme = url.scheme.lowercaseString;
+  BOOL always_taken =
+      [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"mailto"];
+  if (!always_taken && !MB_MAC_URL_APP(url)) return 0;
   if (@available(macOS 10.15, *)) {
+    NSString *uCopy = [u copy];
     MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
       (void)app;
-      if (err) {
-        // (the error's domain and code alone: its description may hold the whole address)
-        char failed[320];
-        mb_url_said(u.UTF8String, failed, sizeof failed);
-        fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
-        fflush(stdout);
-      }
+      if (err) mac_open_url_report_failed(uCopy, err);
     });
     return 1;
   }

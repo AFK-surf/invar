@@ -69,6 +69,14 @@ static id mb_watchdog_make_fake_link(NSView *view, id target, SEL sel) {
 static CFTimeInterval g_clock_ahead;
 #define MB_HOST_MEDIA_TIME() (CACurrentMediaTime() + g_clock_ahead)
 
+static NSURL * (^g_test_url_app)(NSURL *u);
+static void (^g_test_open_url_async)(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err));
+#define MB_MAC_URL_APP(u) (g_test_url_app ? g_test_url_app((u)) : nil)
+#define MB_MAC_OPEN_URL_ASYNC(u, cb)                     \
+  do {                                                   \
+    if (g_test_open_url_async) g_test_open_url_async((u), (cb)); \
+  } while (0)
+
 #include "mac_app.m"
 
 #include "mac_app_stubs.h"
@@ -789,6 +797,223 @@ static void test_retry_asks_its_window_alone(void) {
   end_embeds();
 }
 
+static NSArray<NSString *> *take_system_messages(void) {
+  NSMutableArray<NSString *> *out = [NSMutableArray array];
+  int32_t n = mb_host_post_take();
+  for (int32_t i = 0; i < n; i++) {
+    moonbit_string_t ch = mb_host_post_next();
+    NSString *ch_ns = mb_ns_from_string(ch);
+    moonbit_string_t js = mb_host_post_json();
+    NSString *js_ns = mb_ns_from_string(js);
+    if ([ch_ns isEqualToString:@"system"] && js_ns.length) [out addObject:js_ns];
+  }
+  return out;
+}
+
+static void test_mac_open_url_ns(void) {
+  mb_post_drop("system");
+  NSURL *fake_app = [NSURL fileURLWithPath:@"/Applications/Fake.app"];
+
+  // 1. Invalid or scheme-less URLs return 0 synchronously without dispatching.
+  __block _Atomic int look_calls = 0;
+  __block _Atomic int open_calls = 0;
+  g_test_url_app = ^NSURL *(NSURL *u) {
+    (void)u;
+    atomic_fetch_add(&look_calls, 1);
+    return fake_app;
+  };
+  g_test_open_url_async = ^(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err)) {
+    (void)u;
+    (void)cb;
+    atomic_fetch_add(&open_calls, 1);
+  };
+  CHECK(mac_open_url_ns(nil) == 0);
+  CHECK(mac_open_url_ns(@"example.com/no-scheme") == 0);
+  drain_main();
+  CHECK(atomic_load(&look_calls) == 0);
+  CHECK(atomic_load(&open_calls) == 0);
+
+  // 2. Uninstalled custom scheme returns 0 synchronously (handler check on main thread, no async launch).
+  __block _Atomic int custom_look_on_main = 0;
+  atomic_store(&look_calls, 0);
+  atomic_store(&open_calls, 0);
+  g_test_url_app = ^NSURL *(NSURL *u) {
+    (void)u;
+    atomic_fetch_add(&look_calls, 1);
+    if ([NSThread isMainThread]) atomic_fetch_add(&custom_look_on_main, 1);
+    return nil;
+  };
+  CHECK(mac_open_url_ns(@"myapp://open/path?token=secret") == 0);
+  drain_main();
+  CHECK(atomic_load(&look_calls) == 1);
+  CHECK(atomic_load(&custom_look_on_main) == 1);
+  CHECK(atomic_load(&open_calls) == 0);
+  CHECK(take_system_messages().count == 0);
+
+  // 3. Installed custom scheme checks handler synchronously and initiates openURL: asynchronously before returning.
+  __block _Atomic int open_on_main = 0;
+  atomic_store(&look_calls, 0);
+  atomic_store(&custom_look_on_main, 0);
+  atomic_store(&open_calls, 0);
+  g_test_url_app = ^NSURL *(NSURL *u) {
+    (void)u;
+    atomic_fetch_add(&look_calls, 1);
+    if ([NSThread isMainThread]) atomic_fetch_add(&custom_look_on_main, 1);
+    return fake_app;
+  };
+  g_test_open_url_async = ^(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err)) {
+    (void)u;
+    atomic_fetch_add(&open_calls, 1);
+    if ([NSThread isMainThread]) atomic_fetch_add(&open_on_main, 1);
+    cb(nil, nil);
+  };
+  CHECK(mac_open_url_ns(@"myapp://open/path?token=secret") == 1);
+  CHECK(atomic_load(&open_calls) == 1);
+  CHECK(atomic_load(&open_on_main) == 1);
+  CHECK(atomic_load(&look_calls) == 1);
+  CHECK(atomic_load(&custom_look_on_main) == 1);
+  drain_main();
+  CHECK(take_system_messages().count == 0);
+
+  // 4. http/https/mailto skip MB_MAC_URL_APP completely and initiate openURL: synchronously before returning.
+  atomic_store(&look_calls, 0);
+  atomic_store(&open_calls, 0);
+  atomic_store(&open_on_main, 0);
+  g_test_url_app = ^NSURL *(NSURL *u) {
+    (void)u;
+    atomic_fetch_add(&look_calls, 1);
+    return fake_app;
+  };
+  CHECK(mac_open_url_ns(@"HTTPS://example.com/path?token=secret#frag") == 1);
+  CHECK(atomic_load(&open_calls) == 1);
+  CHECK(mac_open_url_ns(@"http://example.com/path?token=secret") == 1);
+  CHECK(atomic_load(&open_calls) == 2);
+  CHECK(mac_open_url_ns(@"mailto:user@example.com?subject=secret") == 1);
+  CHECK(atomic_load(&open_calls) == 3);
+  CHECK(atomic_load(&open_on_main) == 3);
+  CHECK(atomic_load(&look_calls) == 0);
+  drain_main();
+  CHECK(take_system_messages().count == 0);
+
+  // 4b. Async completion errors for http/mailto (delivered off main thread) emit redacted url_failed without lookup.
+  dispatch_group_t grp = dispatch_group_create();
+  dispatch_queue_t bg = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+  atomic_store(&look_calls, 0);
+  atomic_store(&open_calls, 0);
+  g_test_open_url_async = ^(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err)) {
+    (void)u;
+    atomic_fetch_add(&open_calls, 1);
+    dispatch_group_enter(grp);
+    dispatch_async(bg, ^{
+      NSError *err = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                         code:-10814
+                                     userInfo:@{NSLocalizedDescriptionKey : @"http://example.com/leaked?token=secret"}];
+      cb(nil, err);
+      dispatch_group_leave(grp);
+    });
+  };
+  CHECK(mac_open_url_ns(@"http://example.com/private?token=secret#frag") == 1);
+  CHECK(atomic_load(&open_calls) == 1);
+  CHECK(mac_open_url_ns(@"mailto:user@example.com?subject=secret") == 1);
+  CHECK(atomic_load(&open_calls) == 2);
+  CHECK(atomic_load(&look_calls) == 0);
+  CHECK(dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  drain_main();
+  NSArray<NSString *> *msgs = take_system_messages();
+  CHECK(msgs.count == 2);
+  BOOL saw_http = NO;
+  BOOL saw_mailto = NO;
+  for (NSString *m in msgs) {
+    CHECK([m containsString:@"\"url_failed\":true"]);
+    CHECK(![m containsString:@"private"] && ![m containsString:@"leaked"] && ![m containsString:@"secret"] &&
+          ![m containsString:@"frag"] && ![m containsString:@"user@"]);
+    if ([m containsString:@"\"url_said\":\"http:\\/\\/example.com\""]) saw_http = YES;
+    if ([m containsString:@"\"url_said\":\"mailto:\""]) saw_mailto = YES;
+  }
+  CHECK(saw_http && saw_mailto);
+
+  // 4c. Async launch error for https emits redacted url_failed (never leaking NSError description).
+  atomic_store(&look_calls, 0);
+  atomic_store(&open_calls, 0);
+  g_test_open_url_async = ^(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err)) {
+    (void)u;
+    atomic_fetch_add(&open_calls, 1);
+    dispatch_group_enter(grp);
+    dispatch_async(bg, ^{
+      NSError *err = [NSError errorWithDomain:@"TestDomain"
+                                         code:42
+                                     userInfo:@{NSLocalizedDescriptionKey : @"https://example.com/leaked?token=secret"}];
+      cb(nil, err);
+      dispatch_group_leave(grp);
+    });
+  };
+  CHECK(mac_open_url_ns(@"https://example.com/auth?token=secret#frag") == 1);
+  CHECK(atomic_load(&open_calls) == 1);
+  CHECK(atomic_load(&look_calls) == 0);
+  CHECK(dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  drain_main();
+  msgs = take_system_messages();
+  CHECK(msgs.count == 1);
+  if (msgs.count == 1) {
+    CHECK([msgs[0] containsString:@"\"url_failed\":true"]);
+    CHECK([msgs[0] containsString:@"\"url_said\":\"https:\\/\\/example.com\""]);
+    CHECK(![msgs[0] containsString:@"auth"] && ![msgs[0] containsString:@"leaked"] &&
+          ![msgs[0] containsString:@"secret"] && ![msgs[0] containsString:@"frag"]);
+  }
+
+  // 5. Direct main-thread initiation preserves strict FIFO order across 200 back-to-back pairs while callbacks
+  //    complete concurrently off the main thread.
+  NSMutableArray<NSString *> *order = [NSMutableArray arrayWithCapacity:400];
+  __block _Atomic int callbacks_done = 0;
+  atomic_store(&look_calls, 0);
+  atomic_store(&open_calls, 0);
+  g_test_url_app = ^NSURL *(NSURL *u) {
+    (void)u;
+    atomic_fetch_add(&look_calls, 1);
+    return fake_app;
+  };
+  g_test_open_url_async = ^(NSURL *u, void (^cb)(NSRunningApplication *app, NSError *err)) {
+    CHECK([NSThread isMainThread]);
+    atomic_fetch_add(&open_calls, 1);
+    [order addObject:u.absoluteString];
+    NSURL *uCopy = u;
+    dispatch_group_enter(grp);
+    dispatch_async(bg, ^{
+      if ([uCopy.host isEqualToString:@"first.invalid"]) usleep(150);
+      cb(nil, nil);
+      atomic_fetch_add(&callbacks_done, 1);
+      dispatch_group_leave(grp);
+    });
+  };
+  NSMutableArray<NSString *> *expected = [NSMutableArray arrayWithCapacity:400];
+  for (int i = 0; i < 200; i++) {
+    NSString *first = [NSString stringWithFormat:@"https://first.invalid/%d", i];
+    NSString *second = [NSString stringWithFormat:@"https://second.invalid/%d", i];
+    [expected addObject:first];
+    [expected addObject:second];
+    CHECK(mac_open_url_ns(first) == 1);
+    CHECK(atomic_load(&open_calls) == 2 * i + 1);
+    CHECK(mac_open_url_ns(second) == 1);
+    CHECK(atomic_load(&open_calls) == 2 * i + 2);
+  }
+  CHECK(atomic_load(&look_calls) == 0);
+  CHECK(dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0);
+  drain_main();
+  CHECK(atomic_load(&callbacks_done) == 400);
+  int inversions = 0;
+  CHECK(order.count == expected.count);
+  for (NSUInteger i = 0; i < expected.count && i < order.count; i++) {
+    if (![order[i] isEqualToString:expected[i]]) inversions++;
+  }
+  CHECK(inversions == 0);
+  if (inversions != 0) fprintf(stderr, "mac_open_url_ns order inversions: %d / 400\n", inversions);
+  CHECK(take_system_messages().count == 0);
+
+  g_test_url_app = nil;
+  g_test_open_url_async = nil;
+  mb_post_drop("system");
+}
+
 int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -807,6 +1032,7 @@ int main(void) {
     test_frame_and_present_guards();
     test_embed_window_servers_word();
     test_retry_asks_its_window_alone();
+    test_mac_open_url_ns();
   }
   if (g_failed) {
     fprintf(stderr, "mac_link_watchdog_test: FAILED\n");
