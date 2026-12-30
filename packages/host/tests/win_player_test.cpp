@@ -2501,6 +2501,13 @@ static void check_scrub_cache() {
   CHECK(tw == 64 && th == 36);
   win_scrub_target_size(1000, 1000, 1.0, 1.0, tw, th);
   CHECK(tw == 2 && th == 2);
+  // Longest side capped at kWinScrubMaxSide (1280 px) so 1080p/4K windows keep a multi-second scrub cache.
+  win_scrub_target_size(1920, 1080, 1920.0, 1080.0, tw, th);
+  CHECK(tw == 1280 && th == 720);
+  win_scrub_target_size(3840, 2160, 3840.0, 2160.0, tw, th);
+  CHECK(tw == 1280 && th == 720);
+  win_scrub_target_size(2160, 3840, 2160.0, 3840.0, tw, th);
+  CHECK(tw == 720 && th == 1280);
 
   // 3. win_scrub_extract_bgra: positive/negative stride, crop, rotation 0/90/180/270, alpha forced 0xFF
   // Build a 6x5 BGRA source with a 4x3 crop at (1, 1) where each pixel encodes (B=x, G=y, R=x*10+y, A=0).
@@ -2594,6 +2601,41 @@ static void check_scrub_cache() {
     CHECK(!cancel->attach(s.Get(), g0));
     c->close();
     c->release();
+  }
+
+  // 7. Double-buffered WinScrubFrames coverage + device-lost cleanup
+  {
+    auto older = std::make_shared<WinScrubFrames>();
+    older->width = 4;
+    older->height = 2;
+    older->from_ms = 500.0;
+    older->to_ms = 900.0;
+    older->times = {500.0, 700.0};
+    older->frames.assign(2, std::vector<uint8_t>(32, 0x55));
+
+    auto newer = std::make_shared<WinScrubFrames>();
+    newer->width = 4;
+    newer->height = 2;
+    newer->from_ms = 100.0;
+    newer->to_ms = 500.0;
+    newer->times = {100.0, 300.0};
+    newer->frames.assign(2, std::vector<uint8_t>(32, 0xAA));
+    newer->prev = older;
+
+    CHECK(win_scrub_covers(newer, 200.0));
+    CHECK(win_scrub_covers(newer, 650.0));
+    CHECK(!win_scrub_covers(newer, 50.0));
+    CHECK(!win_scrub_covers(newer, 950.0));
+
+    WinPlayer dummy;
+    dummy.scrub_cancel = std::make_shared<WinScrubCancel>();
+    int gen0 = dummy.scrub_cancel->gen.load();
+    dummy.scrub_frames = newer;
+    dummy.scrub_decoding = true;
+    win_scrub_on_device_lost(&dummy);
+    CHECK(dummy.scrub_frames == nullptr);
+    CHECK(!dummy.scrub_decoding);
+    CHECK(dummy.scrub_cancel->gen.load() == gen0 + 1);
   }
 }
 
@@ -2736,6 +2778,8 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
     if (await_player(sv, bytes, "scrub cancel ready", [&] { return sv->ready != 0; })) {
       ui_control(sv, 9, 1.0);
       ui_control(sv, 3, 500.0);
+      ui_control(sv, 3, 1500.0);
+      ui_control(sv, 3, 900.0);
     }
     close_view(sv);
     for (int k = 0; k < 5; ++k) {

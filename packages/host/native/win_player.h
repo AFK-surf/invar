@@ -2146,6 +2146,7 @@ class WinEngineNotify;
 struct WinEngineOpen;
 struct WinScrubCancel;
 struct WinScrubFrames;
+struct WinScrubSession;
 
 struct WinPlayer {
   int vid = 0;
@@ -2179,13 +2180,17 @@ struct WinPlayer {
   bool scrub_unavailable = false;
   double scrub_last_ms = -1.0;
   double scrub_shown_ms = -1.0;
+  double scrub_frame_ms = -1.0;
   double scrub_want_ms = -1.0;
   int scrub_want_dir = 0;  // -1 backward, 0 centered, +1 forward
   // A scrub target only the scrub window was asked for: the engine is not taken there while the window decodes (its
   // own seek would read the same bytes at the same time), but it is once the window cannot show it, on release or play.
   double scrub_owed_ms = -1.0;
+  uint64_t scrub_target_seq = 0;
+  uint64_t scrub_presented_seq = 0;
   std::shared_ptr<WinScrubCancel> scrub_cancel;
   std::shared_ptr<WinScrubFrames> scrub_frames;
+  std::shared_ptr<WinScrubSession> scrub_session;
   bool seeking = false;
   bool seek_drive = false;  // MF decoding a paused seek, independent of the user's mute/rate
   bool seek_drive_running = false;  // zero-rate Play/Pause started for the active paused seek
@@ -4521,7 +4526,10 @@ static void win_player_device_lost(View *v) {
   p->presented = p->layer_failed = p->layer_waiting = false;
   p->observations = 0;
   v->drawn = 0;
-  if (!p->link) return win_player_stood(v);
+  if (!p->link) {
+    win_scrub_on_device_lost(p);
+    return win_player_stood(v);
+  }
   stood(v);
   win_player_tell_layer(v);
   int gen = ++p->link->layer_gen;
