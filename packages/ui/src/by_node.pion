@@ -196,6 +196,36 @@ fn ByNode::remove_at[V](self : ByNode[V], at : Int, gen : Int) -> Unit {
 }
 
 ///|
+/// Remove and return the value kept at `(at, gen)`, if present.
+fn ByNode::take_at[V](self : ByNode[V], at : Int, gen : Int) -> Option[V] {
+  if self.count == 0 || at < 0 || gen < 0 {
+    return Option::None
+  }
+  let pi = at >> by_node_page_shift
+  if pi >= self.page_of.length() {
+    return Option::None
+  }
+  let page = self.page_of[pi]
+  if page < 0 {
+    return Option::None
+  }
+  let i = (page << by_node_page_shift) | (at & by_node_page_mask)
+  if self.gens[i] != gen {
+    return Option::None
+  }
+  let out = self.vals[i]
+  self.gens[i] = -1
+  self.vals[i] = Option::None
+  self.count = self.count - 1
+  let left = self.page_count[page] - 1
+  self.page_count[page] = left
+  if left == 0 {
+    self.free_page(page)
+  }
+  out
+}
+
+///|
 fn ByNode::remove[V](self : ByNode[V], id : view::NodeId) -> Unit {
   self.remove_at(id.at, id.gen)
 }

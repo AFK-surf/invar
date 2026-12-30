@@ -621,7 +621,17 @@ fn prewarm_plan_shape(text : String, size : Double, weight : Int, style : Int, s
     Some((slot, sc, woff)) => (slot, (sc * 100.0).round().to_int(), woff)
     Option::None => (0, 100, 0)
   }
-  if font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl).contains(text) {
+  let font = font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl)
+  match font.map.get(text) {
+    Some(s) => {
+      if !s.is_from_num_table() || num_table_host_valid(font) {
+        return
+      }
+      num_table_invalidate_font(font)
+    }
+    Option::None => ()
+  }
+  if num_table_admissible(rtl, 0, spacing, style) && num_table_covers(font, text) {
     return
   }
   let variant = ((spacing.reinterpret_as_int64() * 1099511628211L + cjk_slot.to_int64()) * 1099511628211L + cjk_scale_pct.to_int64()) * 1099511628211L +

@@ -238,6 +238,10 @@ pub struct Shaped {
 let shaped_lo32 : Int64 = 0xFFFFFFFFL
 
 ///|
+/// Marks a `Shaped` evicted from `font.map` so stale references can never allocate a `lay0` slot, without mutating `len_flags`.
+let shaped_lay0_dead : Int = -2
+
+///|
 fn Shaped::lay0_id(self : Shaped) -> Int {
   self.lay0_used.to_int()
 }
@@ -284,8 +288,26 @@ let shaped_ahead_known : Int64 = 0x40L
 let shaped_ahead_zoomed : Int64 = 0x80L
 
 ///|
-/// The most glyph moves its bits keep (24 bits); past it, none known.
-let shaped_ahead_moves_most : Int = 0xFFFFFF
+/// The most glyph moves its bits keep (22 bits; bit 30 is `shaped_from_num_table`, bit 31 is `shaped_uncached`); past it, none known.
+let shaped_ahead_moves_most : Int = 0x3FFFFF
+
+///|
+/// Promoted into `font.map` by the `NumTable` fast path (invalidated if the host shaper/cert changes).
+let shaped_from_num_table : Int64 = 0x40000000L
+
+///|
+fn Shaped::is_from_num_table(self : Shaped) -> Bool {
+  (self.len_flags & shaped_from_num_table) != 0L
+}
+
+///|
+/// Uncached temporary `Shaped` (first-miss numeric fast path): never stored in `font.map` or `text_cache.lay0s`.
+let shaped_uncached : Int64 = 0x80000000L
+
+///|
+fn Shaped::is_uncached(self : Shaped) -> Bool {
+  (self.len_flags & shaped_uncached) != 0L
+}
 
 ///|
 /// Whether its glyphs were drawn ahead with no layout kept (words_measured), as a kept layout's were as it was made.
@@ -300,7 +322,7 @@ fn Shaped::ahead_same_phase(self : Shaped, zoomed : Bool) -> Bool {
   let f = self.len_flags
   (f & shaped_ahead_made) != 0L &&
   ((f & shaped_ahead_zoomed) != 0L) == zoomed &&
-  ((f >> 8) & 0xFFFFFFL).to_int() == glyph_moves.v
+  ((f >> 8) & 0x3FFFFFL).to_int() == glyph_moves.v
 }
 
 ///|
@@ -318,7 +340,7 @@ fn Shaped::set_ahead(self : Shaped, known : Bool, zoomed : Bool) -> Unit {
   (if known { shaped_ahead_known } else { 0L }) |
   (if zoomed { shaped_ahead_zoomed } else { 0L }) |
   (glyph_moves.v.to_int64() << 8)
-  self.len_flags = (self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)) | bits
+  self.len_flags = (self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits | shaped_from_num_table | shaped_uncached)) | bits
 }
 
 ///|
@@ -462,6 +484,9 @@ fn Shaped::lay_at(self : Shaped, i : Int) -> KeptTextLay {
 ///|
 /// `k` put in its slot (one taken for it where it has none), the layout it keeps first.
 fn Shaped::lay0_put(self : Shaped, k : KeptTextLay) -> Unit {
+  if self.is_uncached() || self.lay0_id() == shaped_lay0_dead {
+    return
+  }
   if self.extra.cut is Some(_) { self.extra.cut = None }
   let c = text_cache.lay0s
   let e = Lay0::{ max_w: k.max_w, line: k.line, scale: k.scale, w: k.lay.w, ahead_ox: k.ahead_ox, flags: k.flags }
@@ -498,6 +523,9 @@ fn Shaped::lay_touch(self : Shaped, i : Int) -> Unit {
 ///|
 /// `k` kept on it, the most recently used, the least recently used let go past three.
 fn Shaped::lay_keep(self : Shaped, k : KeptTextLay) -> Unit {
+  if self.is_uncached() || self.lay0_id() == shaped_lay0_dead {
+    return
+  }
   if self.lay0_id() >= 0 {
     let first = self.lay_at(0)
     if physical_equal(self.extra.lays_more, empty_kept_lays) {
@@ -518,7 +546,7 @@ fn Shaped::lay_keep(self : Shaped, k : KeptTextLay) -> Unit {
 ///|
 /// The layout `tl` in slot `id` (what the slot keeps besides: `e`) found again as words are measured (layout_text): its
 /// glyphs drawn ahead where they now fall, unless they were where they still fall.
-fn lay0_ahead(tab : Lay0Table, keys : Array[Int], id : Int, tl : TextLayout, e : Lay0) -> Unit {
+fn lay0_ahead(tab : Lay0Table, s : Shaped, id : Int, tl : TextLayout, e : Lay0) -> Unit {
   let flags = e.flags
   let zoomed = words_zoom.v != 1.0
   // (KeptTextLay::ahead_known, ahead_moves, ahead_zoomed)
@@ -526,7 +554,7 @@ fn lay0_ahead(tab : Lay0Table, keys : Array[Int], id : Int, tl : TextLayout, e :
   (flags >> 32).to_int() != glyph_moves.v ||
   ((flags & 8L) != 0L) != zoomed ||
   (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
-    if laid_ahead_layout(keys, tl) {
+    if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(tab.tl[id], tl) {
       tab.lay0[id] = Lay0::{
         ..e,
         ahead_ox: measuring_origin_x.v,
@@ -648,7 +676,7 @@ fn Shaped::clear_lays(self : Shaped) -> Unit {
   }
   // (and how its glyphs were drawn ahead with none kept)
   if (self.len_flags & shaped_ahead_made) != 0L {
-    self.len_flags = self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)
+    self.len_flags = self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits | shaped_from_num_table | shaped_uncached)
   }
 }
 
@@ -983,6 +1011,15 @@ fn GlyphMap::clear(self : GlyphMap) -> Unit {
 struct FontShapes {
   // Web raster keys use the same lifetime as shapes of this face.
   mut zoom_ascii : Option[FixedArray[Int]]
+  // Runtime self-proved ASCII numeric/punctuation shaping fast table (None = not yet probed).
+  mut num_table : Option[NumTable]
+  // Host `shape` and `shape_num_table_ok` closure identities that `num_table` was certified against.
+  mut num_table_shape : Option[(String, Double, Int, Int, FixedArray[Double]) -> Int]
+  mut num_table_cert : Option[(Double, Int, Int, String) -> Bool]
+  // Lazily allocated 256-slot 64-bit fingerprint filter for 2-hit promotion into `map` (only after certified mode 1/2).
+  mut num_seen_fp : Option[FixedArray[Int64]]
+  // Cold numeric-alphabet misses seen before triggering `num_table_for` (avoids probing cold/one-shot fonts).
+  mut num_misses : Int
   size : Double
   weight : Int
   style : Int
@@ -1363,6 +1400,7 @@ fn glyphs_forget(told~ : Bool = true, reason~ : AtlasResetReason = Other) -> Uni
   text_cache.glyphs.clear()
   glyph_scales_reset()
   text_cache.fresh.clear()
+  num_table_clear_fresh_masks()
   glyphs_laid.clear()
   // (unseen words asked ahead into an atlas let go: asked again, view_words_ahead_at)
   hidden_words_asked.clear()
@@ -1415,17 +1453,19 @@ struct KeptGlyphs {
   mut len : Int
   mut gen : Int
   mut shape_base_sc : Double
+  // True once retained by a riding row/list (`ride_glyphs_kept`) or sentinel; never recycle into spare pool.
+  mut shared : Bool
 }
 
 fn KeptGlyphs::new() -> KeptGlyphs {
-  KeptGlyphs::{ key: empty_kept_glyphs.key, uv: empty_kept_glyphs.uv, len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0 }
+  KeptGlyphs::{ key: empty_kept_glyphs.key, uv: empty_kept_glyphs.uv, len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0, shared: false }
 }
 
 fn KeptGlyphs::with_capacity(n : Int) -> KeptGlyphs {
   if n <= 0 {
     return KeptGlyphs::new()
   }
-  KeptGlyphs::{ key: FixedArray::make(n, 0), uv: FixedArray::make(n * 2, 0.0), len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0 }
+  KeptGlyphs::{ key: FixedArray::make(n, 0), uv: FixedArray::make(n * 2, 0.0), len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0, shared: false }
 }
 
 fn KeptGlyphs::length(self : KeptGlyphs) -> Int {
@@ -1474,6 +1514,9 @@ fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Uni
 fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
   if physical_equal(self, empty_kept_glyphs) {
     panic("must not clear shared empty_kept_glyphs sentinel")
+  }
+  if self.shared {
+    panic("must not clear shared kept_glyphs")
   }
   self.len = 0
   self.gen = text_cache.forget_gen
@@ -1528,7 +1571,7 @@ fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
 
 // kept across runs: shared immutable empty sentinel for non-text blocks
 // invar-process-global: immutable shared empty sentinel
-let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0, shape_base_sc: 0.0 }
+let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0, shape_base_sc: 0.0, shared: true }
 
 ///|
 /// Glyph `key` drawn from where `g` is, told to what is made to be kept (glyphs_kept).
@@ -2197,7 +2240,7 @@ fn font_shape_entry(size : Double, weight : Int, style : Int, spacing : Double, 
     }
   }
   let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
-  let f : FontShapes = FontShapes::{ zoom_ascii: None, size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, widths: widths, map: map, line_memo: line_set_memo_new() }
+  let f : FontShapes = FontShapes::{ zoom_ascii: None, num_table: None, num_table_shape: None, num_table_cert: None, num_seen_fp: None, num_misses: 0, size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, widths: widths, map: map, line_memo: line_set_memo_new() }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
   f
@@ -2330,6 +2373,7 @@ fn shapes_thin() -> Unit {
         let s = f.map.slot_val(i)
         if s.used() <= cut {
           s.clear_lays()
+          s.set_lay0(shaped_lay0_dead)
           match gone { Some(a) => a.push(t), None => gone = Some([t]) }
         }
       }
@@ -2367,6 +2411,11 @@ fn clear_shapes() -> Unit {
     // (how lines of its words were set: its metrics may be other now)
     f.line_memo.known = false
     f.zoom_ascii = None
+    f.num_table = None
+    f.num_table_shape = None
+    f.num_table_cert = None
+    f.num_seen_fp = None
+    f.num_misses = 0
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
     if !f.map.is_empty() {
@@ -2374,6 +2423,7 @@ fn clear_shapes() -> Unit {
         if !f.map.slot_live(i) { continue }
         let s = f.map.slot_val(i)
         s.clear_lays()
+        s.set_lay0(shaped_lay0_dead)
       }
     }
     f.map.clear()
@@ -2420,6 +2470,7 @@ fn forget_words_for_face(face : Int) -> Unit {
           if !f.map.slot_live(i) { continue }
           let s = f.map.slot_val(i)
           s.clear_lays()
+          s.set_lay0(shaped_lay0_dead)
         }
       }
       f.map.clear()
@@ -3823,7 +3874,662 @@ fn cold_probe_overflows(tl : TextLayout, tw : Double) -> Bool {
 }
 
 ///|
+/// Runtime self-proved ASCII numeric/punctuation shaping table stored per `FontShapes`.
+/// `mode`: 1 = zero-kerning single-advance assembly, 2 = pairwise-exact kerning assembly, 3 = rejected.
+struct NumTable {
+  mode : Int
+  full : Bool
+  alpha_n : Int
+  single_adv : FixedArray[Double]
+  single_key : FixedArray[Int]
+  pair_adv : FixedArray[Double]
+  // 17-bit mask of alphabet slots already queued into `text_cache.fresh` during this table's lifetime.
+  mut fresh_mask : Int
+}
+
+struct NumTableProbeState {
+  mut active : Bool
+  mut cb_seq : Int
+}
+
+// invar-process-global: re-entrancy guard preventing nested host shape calls from corrupting NumTable probing
+let num_table_probe_state : NumTableProbeState = NumTableProbeState::{ active: false, cb_seq: 0 }
+
+let num_tab17_chars : String = "0123456789.,$%+-#"
+
+let num_dot_chars : String = "0123456789."
+
+let num_table_max_len : Int = 32
+
+// invar-process-global: immutable sample list used during one-time NumTable self-proof
+let num_table_samples : Array[String] = [
+  "0.00", "12.34", "999.99", "10.09", "474.74", "111.11",
+  "$84,611.20+3.88%-#10217-0.05", "0", "9", "00", "##", "..",
+  "7.0", "0.7", "1.1", "9.9",
+]
+
+// invar-process-global: immutable sentinel for fonts where runtime self-proof failed
+let num_table_rejected : NumTable = NumTable::{
+  mode: 3,
+  full: false,
+  alpha_n: 0,
+  single_adv: FixedArray::make(0, 0.0),
+  single_key: FixedArray::make(0, 0),
+  pair_adv: FixedArray::make(0, 0.0),
+  fresh_mask: 0,
+}
+
+fn num_char_slot(c : Int, full : Bool) -> Int {
+  if c >= 48 && c <= 57 {
+    return c - 48
+  }
+  if c == 46 {
+    return 10
+  }
+  if !full {
+    return -1
+  }
+  match c {
+    44 => 11
+    36 => 12
+    37 => 13
+    43 => 14
+    45 => 15
+    35 => 16
+    _ => -1
+  }
+}
+
+fn num_table_eligible(text : String, full : Bool) -> Bool {
+  let n = text.length()
+  if n < 1 || n > num_table_max_len {
+    return false
+  }
+  for i in 0..<n {
+    if num_char_slot(text.code_unit_at(i), full) < 0 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Order-2 de Bruijn sequence over `0..<n` (length `n*n + 1`), visiting every ordered pair `(a, b)` exactly once.
+fn num_db_seq(n : Int, rev : Bool) -> Array[Int] {
+  let raw : Array[Int] = Array::with_capacity(n * n + 1)
+  for i in 0..<n {
+    raw.push(i)
+    for j in (i + 1)..<n {
+      raw.push(i)
+      raw.push(j)
+    }
+  }
+  raw.push(0)
+  if !rev {
+    return raw
+  }
+  let m = raw.length()
+  let out : Array[Int] = Array::with_capacity(m)
+  for k in 0..<m {
+    out.push(raw[m - 1 - k])
+  }
+  out
+}
+
+fn num_db_string(alphabet : String, seq : Array[Int]) -> String {
+  let sb = StringBuilder()
+  for idx in seq {
+    sb.write_char(alphabet.code_unit_at(idx).unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+fn num_table_verify_sample(
+  sample : String,
+  full : Bool,
+  alpha_n : Int,
+  mode : Int,
+  single_adv : FixedArray[Double],
+  single_key : FixedArray[Int],
+  pair_adv : FixedArray[Double],
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : FixedArray[Double],
+) -> Bool {
+  let n = sample.length()
+  if n == 0 || !num_table_eligible(sample, full) {
+    return true
+  }
+  let m = h_shape(sample, size, weight, style, out)
+  if m != n {
+    return false
+  }
+  for i in 0..<n {
+    let ci = num_char_slot(sample.code_unit_at(i), full)
+    let want_adv = if mode == 2 && i + 1 < n {
+      let ni = num_char_slot(sample.code_unit_at(i + 1), full)
+      pair_adv[ci * alpha_n + ni]
+    } else {
+      single_adv[ci]
+    }
+    if out[i * 4].to_int() != i ||
+    out[i * 4 + 1].to_int() != 1 ||
+    out[i * 4 + 3].to_int() != single_key[ci] ||
+    out[i * 4 + 2].to_bits() != want_adv.to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+fn num_table_probe_alphabet(alphabet : String, full : Bool, size : Double, weight : Int, style : Int) -> Option[NumTable] {
+  if !h_shape_num_table_ok(size, weight, style, alphabet) {
+    return Option::None
+  }
+  let n = alphabet.length()
+  let db_len = n * n + 1
+  let out = text_cache_buf(db_len)
+  let single_adv = FixedArray::make(n, 0.0)
+  let single_key = FixedArray::make(n, 0)
+  for i in 0..<n {
+    let ch = alphabet.code_unit_at(i).unsafe_to_char().to_string()
+    let m = h_shape(ch, size, weight, style, out)
+    if m != 1 || out[0].to_int() != 0 || out[1].to_int() != 1 {
+      return Option::None
+    }
+    let a = out[2]
+    let k = out[3].to_int()
+    if !(a >= 0.0 && a.is_finite()) || k < -1 || k == -2 {
+      return Option::None
+    }
+    single_adv[i] = a
+    single_key[i] = k
+  }
+  // Forward order-2 de Bruijn sequence: checks every ordered pair (a, b) at least once.
+  let db_fwd = num_db_seq(n, false)
+  let fwd_s = num_db_string(alphabet, db_fwd)
+  let mf = h_shape(fwd_s, size, weight, style, out)
+  if mf != db_fwd.length() {
+    return Option::None
+  }
+  let pair_adv = FixedArray::make(n * n, 0.0)
+  let seen = FixedArray::make(n * n, false)
+  let mut seen_count = 0
+  let mut all_zero_kern = true
+  for j in 0..<mf {
+    let ci = db_fwd[j]
+    let a = out[j * 4 + 2]
+    let k = out[j * 4 + 3].to_int()
+    if out[j * 4].to_int() != j ||
+    out[j * 4 + 1].to_int() != 1 ||
+    k != single_key[ci] ||
+    !(a >= 0.0 && a.is_finite()) {
+      return Option::None
+    }
+    if j + 1 < mf {
+      let ni = db_fwd[j + 1]
+      let p = ci * n + ni
+      if a.to_bits() != single_adv[ci].to_bits() {
+        all_zero_kern = false
+      }
+      if !seen[p] {
+        seen[p] = true
+        seen_count = seen_count + 1
+        pair_adv[p] = a
+      } else if pair_adv[p].to_bits() != a.to_bits() {
+        return Option::None
+      }
+    } else if a.to_bits() != single_adv[ci].to_bits() {
+      return Option::None
+    }
+  }
+  if seen_count != n * n {
+    return Option::None
+  }
+  // Verify against reversed order-2 de Bruijn sequence (different 3-char contexts) for both mode 1 and mode 2.
+  let db_rev = num_db_seq(n, true)
+  let rev_s = num_db_string(alphabet, db_rev)
+  let mr = h_shape(rev_s, size, weight, style, out)
+  if mr != db_rev.length() {
+    return Option::None
+  }
+  let seen_rev = FixedArray::make(n * n, false)
+  let mut seen_rev_count = 0
+  for j in 0..<mr {
+    let ci = db_rev[j]
+    let a = out[j * 4 + 2]
+    let k = out[j * 4 + 3].to_int()
+    if out[j * 4].to_int() != j || out[j * 4 + 1].to_int() != 1 || k != single_key[ci] {
+      return Option::None
+    }
+    if j + 1 < mr {
+      let ni = db_rev[j + 1]
+      let p = ci * n + ni
+      if a.to_bits() != pair_adv[p].to_bits() {
+        return Option::None
+      }
+      if !seen_rev[p] {
+        seen_rev[p] = true
+        seen_rev_count = seen_rev_count + 1
+      }
+    } else if a.to_bits() != single_adv[ci].to_bits() {
+      return Option::None
+    }
+  }
+  if seen_rev_count != n * n {
+    return Option::None
+  }
+  let mode = if all_zero_kern { 1 } else { 2 }
+  if !num_table_verify_sample(alphabet, full, n, mode, single_adv, single_key, pair_adv, size, weight, style, out) {
+    return Option::None
+  }
+  for s in num_table_samples {
+    if !num_table_verify_sample(s, full, n, mode, single_adv, single_key, pair_adv, size, weight, style, out) {
+      return Option::None
+    }
+  }
+  Some(NumTable::{
+    mode,
+    full,
+    alpha_n: n,
+    single_adv,
+    single_key,
+    pair_adv: if mode == 1 { num_table_rejected.pair_adv } else { pair_adv },
+    fresh_mask: 0,
+  })
+}
+
+let num_table_probe_after : Int = 64
+
+fn num_table_clear_fresh_masks() -> Unit {
+  for f in text_cache.fonts {
+    match f.num_table {
+      Some(nt) => nt.fresh_mask = 0
+      Option::None => ()
+    }
+  }
+}
+
+fn num_cert_same(
+  a : Option[(Double, Int, Int, String) -> Bool],
+  b : Option[(Double, Int, Int, String) -> Bool],
+) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+fn num_table_host_valid(font : FontShapes) -> Bool {
+  let shape_ok = match font.num_table_shape {
+    Some(saved) => physical_equal(hostapi::host().shape, saved)
+    Option::None => false
+  }
+  shape_ok && num_cert_same(font.num_table_cert, hostapi::host().shape_num_table_ok)
+}
+
+fn num_table_admissible(rtl : Bool, widths : Int, spacing : Double, style : Int) -> Bool {
+  !rtl &&
+  widths == 0 &&
+  spacing == 0.0 &&
+  (style & (hostapi::style_diagonal_fractions | hostapi::style_mono)) == 0 &&
+  !text_recording() &&
+  text_table.v is Option::None &&
+  prewarm_shapes.is_empty() &&
+  !num_table_probe_state.active
+}
+
+fn num_table_invalidate_font(font : FontShapes) -> Unit {
+  font.num_table = None
+  font.num_table_shape = None
+  font.num_table_cert = None
+  font.num_seen_fp = None
+  font.num_misses = 0
+  let map = font.map
+  if !map.is_empty() {
+    let stale : Array[String] = []
+    for i in 0..<map.slot_len() {
+      if !map.slot_live(i) { continue }
+      let s = map.slot_val(i)
+      if s.is_from_num_table() {
+        s.clear_lays()
+        s.set_lay0(shaped_lay0_dead)
+        stale.push(map.slot_key(i))
+      }
+    }
+    if !stale.is_empty() {
+      for k in stale {
+        map.remove(k)
+      }
+      text_cache.partial_ahead.clear()
+      text_cache.shaped = imax(0, text_cache.shaped - stale.length())
+      font.line_memo.known = false
+    }
+  }
+}
+
+fn num_table_for(font : FontShapes, size : Double, weight : Int, style : Int) -> NumTable {
+  match font.num_table {
+    Some(nt) if num_table_host_valid(font) => nt
+    _ => {
+      num_table_invalidate_font(font)
+      if num_table_probe_state.active {
+        return num_table_rejected
+      }
+      let cur_shape = hostapi::host().shape
+      let cur_cert = hostapi::host().shape_num_table_ok
+      let gen_before = prewarm_face_gen.v
+      num_table_probe_state.cb_seq = num_table_probe_state.cb_seq + 1
+      num_table_probe_state.active = true
+      let nt = match num_table_probe_alphabet(num_tab17_chars, true, size, weight, style) {
+        Some(t) => t
+        Option::None => match num_table_probe_alphabet(num_dot_chars, false, size, weight, style) {
+          Some(t) => t
+          Option::None => num_table_rejected
+        }
+      }
+      num_table_probe_state.active = false
+      if prewarm_face_gen.v == gen_before &&
+      physical_equal(hostapi::host().shape, cur_shape) &&
+      num_cert_same(hostapi::host().shape_num_table_ok, cur_cert) {
+        font.num_table = Some(nt)
+        font.num_table_shape = Some(cur_shape)
+        font.num_table_cert = cur_cert
+        nt
+      } else {
+        num_table_rejected
+      }
+    }
+  }
+}
+
+// invar-process-global: immutable ASCII code unit -> NumTable slot table (-1 = unsupported)
+let num_char_lut : FixedArray[Int] = [
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, 16, 12, 13, -1, -1, -1, -1, -1, 14, 11, 15, 10, -1,
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+]
+
+// invar-process-global: single-threaded scratch buffer for `shape_num_fast_try` (len = num_table_max_len)
+let num_slot_scratch : FixedArray[Int] = FixedArray::make(32, 0)
+
+fn num_text_fp(text : String, n : Int) -> Int64 {
+  let mut h = -3750763034362895579L
+  for i in 0..<n {
+    h = (h ^ text.code_unit_at(i).to_int64()) * 1099511628211L
+  }
+  if h == 0L { 1L } else { h }
+}
+
+fn shape_num_fast_from_slots(
+  text : String,
+  n : Int,
+  nt : NumTable,
+  font : FontShapes,
+  shapes : collections::OrderedMap[String, Shaped],
+) -> Option[Shaped] {
+  let alpha_n = nt.alpha_n
+  let s_adv = nt.single_adv
+  let s_key = nt.single_key
+  let p_adv = nt.pair_adv
+  let slots = num_slot_scratch
+  let adv = Array::make(n, 0.0)
+  let keys = Array::make(n, 0)
+  let mut sum = 0.0
+  let mut prev_ci = slots[0]
+  if nt.mode == 2 {
+    for i in 0..<(n - 1) {
+      let next_ci = slots[i + 1]
+      let a = p_adv[prev_ci * alpha_n + next_ci]
+      adv[i] = a
+      sum = sum + a
+      keys[i] = s_key[prev_ci]
+      prev_ci = next_ci
+    }
+    let last_a = s_adv[prev_ci]
+    adv[n - 1] = last_a
+    sum = sum + last_a
+    keys[n - 1] = s_key[prev_ci]
+  } else {
+    for i in 0..<n {
+      let ci = slots[i]
+      let a = s_adv[ci]
+      adv[i] = a
+      sum = sum + a
+      keys[i] = s_key[ci]
+    }
+  }
+  let mut callback_ran = false
+  if !text_cache.defer_glyphs && text_cache.fresh.length() < glyphs_ahead_most {
+    callback_ran = true
+    let gen_before = prewarm_face_gen.v
+    num_table_probe_state.cb_seq = num_table_probe_state.cb_seq + 1
+    let able = hostapi::glyphs_ahead_able()
+    if prewarm_face_gen.v != gen_before {
+      return Option::None
+    }
+    if !num_table_host_valid(font) {
+      num_table_invalidate_font(font)
+      return Option::None
+    }
+    let same_nt = match font.num_table {
+      Some(cur_nt) => physical_equal(cur_nt, nt)
+      Option::None => false
+    }
+    if !same_nt || text_recording() || text_table.v is Some(_) || !prewarm_shapes.is_empty() {
+      return Option::None
+    }
+    if able && !text_cache.defer_glyphs {
+      let lut = num_char_lut
+      for i in 0..<n {
+        let ci = lut[text.code_unit_at(i)]
+        if ci < 0 || ci >= alpha_n {
+          continue
+        }
+        let bit = 1 << ci
+        if (nt.fresh_mask & bit) != 0 {
+          continue
+        }
+        let k = keys[i]
+        if k >= 0 {
+          if !glyph_drawn_any_sub(k) {
+            if text_cache.fresh.length() < glyphs_ahead_most {
+              text_cache.fresh.push(k)
+              nt.fresh_mask = nt.fresh_mask | bit
+            }
+          } else {
+            nt.fresh_mask = nt.fresh_mask | bit
+          }
+        } else {
+          nt.fresh_mask = nt.fresh_mask | bit
+        }
+      }
+    }
+  }
+  if callback_ran {
+    match shapes.get(text) {
+      Some(existing) => {
+        existing.set_used(text_cache.frame)
+        return Some(existing)
+      }
+      Option::None => ()
+    }
+  }
+  let fp = num_text_fp(text, n)
+  let seen_idx = ((fp ^ (fp >> 32)) & 255L).to_int()
+  let seen = match font.num_seen_fp {
+    Some(arr) => arr
+    Option::None => {
+      let arr = FixedArray::make(256, 0L)
+      font.num_seen_fp = Some(arr)
+      arr
+    }
+  }
+  let promote = seen[seen_idx] == fp
+  if !promote {
+    seen[seen_idx] = fp
+    return Some(Shaped::{
+      text,
+      adv,
+      keys,
+      extra: no_shaped_extra,
+      lay0_used: (text_cache.frame.to_int64() << 32) | shaped_lo32,
+      len_flags: (n.to_int64() << 32) | ((shaped_simple | shaped_unit).to_int64() & shaped_lo32) | shaped_uncached,
+      one_w: sum,
+    })
+  }
+  if text_cache.shaped > shapes_most {
+    shapes_thin()
+  }
+  let s = Shaped::{
+    text,
+    adv,
+    keys,
+    extra: no_shaped_extra,
+    lay0_used: (text_cache.frame.to_int64() << 32) | shaped_lo32,
+    len_flags: (n.to_int64() << 32) | ((shaped_simple | shaped_unit).to_int64() & shaped_lo32) | shaped_from_num_table,
+    one_w: sum,
+  }
+  shapes.set(text, s)
+  text_cache.shaped = text_cache.shaped + 1
+  Some(s)
+}
+
+fn num_table_covers(font : FontShapes, text : String) -> Bool {
+  let n = text.length()
+  if n < 2 || n > num_table_max_len || !num_table_host_valid(font) {
+    return false
+  }
+  match font.num_table {
+    Some(nt) => {
+      if nt.mode == 3 {
+        return false
+      }
+      let lut = num_char_lut
+      let max_slot = if nt.full { 16 } else { 10 }
+      for i in 0..<n {
+        let c = text.code_unit_at(i)
+        if c < 0 || c >= 128 {
+          return false
+        }
+        let s = lut[c]
+        if s < 0 || s > max_slot {
+          return false
+        }
+      }
+      true
+    }
+    Option::None => false
+  }
+}
+
+fn num_fill_slots(text : String, n : Int, max_slot : Int) -> Bool {
+  let lut = num_char_lut
+  let slots = num_slot_scratch
+  for i in 0..<n {
+    let c = text.code_unit_at(i)
+    if c < 0 || c >= 128 {
+      return false
+    }
+    let s = lut[c]
+    if s < 0 || s > max_slot {
+      return false
+    }
+    slots[i] = s
+  }
+  true
+}
+
+fn shape_num_fast_try(
+  text : String,
+  font : FontShapes,
+  size : Double,
+  weight : Int,
+  style : Int,
+  spacing : Double,
+  rtl : Bool,
+  widths : Int,
+  shapes : collections::OrderedMap[String, Shaped],
+) -> Option[Shaped] {
+  let n = text.length()
+  if n < 2 || n > num_table_max_len {
+    return Option::None
+  }
+  let lut = num_char_lut
+  let c0 = text.code_unit_at(0)
+  if c0 < 0 || c0 >= 128 || lut[c0] < 0 {
+    return Option::None
+  }
+  if font.num_table is Some(_) && !num_table_host_valid(font) {
+    num_table_invalidate_font(font)
+  }
+  match font.num_table {
+    Some(nt) => {
+      if nt.mode == 3 {
+        return Option::None
+      }
+      let max_slot = if nt.full { 16 } else { 10 }
+      if !num_fill_slots(text, n, max_slot) {
+        return Option::None
+      }
+      shape_num_fast_from_slots(text, n, nt, font, shapes)
+    }
+    Option::None => {
+      // Check eligibility before counting misses or probing, and fill `num_slot_scratch` only after
+      // `num_table_for` returns so nested host shape calls can never corrupt the outer call's slots.
+      for i in 1..<n {
+        let c = text.code_unit_at(i)
+        if c < 0 || c >= 128 || lut[c] < 0 {
+          return Option::None
+        }
+      }
+      font.num_misses = font.num_misses + 1
+      if font.num_misses < num_table_probe_after {
+        return Option::None
+      }
+      let gen_before = prewarm_face_gen.v
+      let nt = num_table_for(font, size, weight, style)
+      if prewarm_face_gen.v != gen_before || !num_table_admissible(rtl, widths, spacing, style) {
+        return Option::None
+      }
+      match shapes.get(text) {
+        Some(existing) => {
+          if !existing.is_from_num_table() || num_table_host_valid(font) {
+            existing.set_used(text_cache.frame)
+            return Some(existing)
+          }
+          num_table_invalidate_font(font)
+          return Option::None
+        }
+        Option::None => ()
+      }
+      if nt.mode == 3 {
+        return Option::None
+      }
+      let max_slot = if nt.full { 16 } else { 10 }
+      if !num_fill_slots(text, n, max_slot) {
+        return Option::None
+      }
+      shape_num_fast_from_slots(text, n, nt, font, shapes)
+    }
+  }
+}
+
+///|
 fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0, widths~ : Int = 0) -> Shaped {
+  shape_impl(text, size, weight, style, spacing, cjk_override, rtl, probe_width, widths, true)
+}
+
+///|
+fn shape_impl(text : String, size : Double, weight : Int, style : Int, spacing : Double, cjk_override : Option[view::CjkOverride], rtl : Bool, probe_width : Double, widths : Int, allow_num_fast : Bool) -> Shaped {
+  let raw_style = style
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
   let style = shape_style(style, spacing)
@@ -3841,24 +4547,38 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
   // (right to left, its levels read from a paragraph that runs so: shapes of their own, beside the left to right ones)
-  let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths)
+  let font = font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths)
+  let shapes = font.map
   match shapes.get(text) {
     Some(s) => {
-      s.set_used(text_cache.frame)
-      s
+      if !s.is_from_num_table() || num_table_host_valid(font) {
+        s.set_used(text_cache.frame)
+        return s
+      }
+      num_table_invalidate_font(font)
     }
-    Option::None => {
-      // Only words_measured may request a probe. A warm full string
-      // takes the ordinary hit above, with no second lookup or scan.
-      if probe_width >= 0.0 && probe_width < 1.0e8 && text.length() > 48 && spacing >= 0.0 && size > 0.0 {
-        let end = cold_probe_end(text, size, spacing, probe_width)
-        if end > 0 {
-          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, widths=widths)
+    Option::None => ()
+  }
+  if allow_num_fast && num_table_admissible(rtl, widths, spacing, style) {
+    let cb_before = num_table_probe_state.cb_seq
+    match shape_num_fast_try(text, font, size, weight, style, spacing, rtl, widths, shapes) {
+      Some(s) => return s
+      Option::None => {
+        if num_table_probe_state.cb_seq != cb_before {
+          return shape_impl(text, size, weight, raw_style, spacing, cjk_override, rtl, probe_width, widths, false)
         }
       }
-      shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
     }
   }
+  // Only words_measured may request a probe. A warm full string
+  // takes the ordinary hit above, with no second lookup or scan.
+  if probe_width >= 0.0 && probe_width < 1.0e8 && text.length() > 48 && spacing >= 0.0 && size > 0.0 {
+    let end = cold_probe_end(text, size, spacing, probe_width)
+    if end > 0 {
+      return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, widths=widths)
+    }
+  }
+  shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
 }
 
 // Like text_cache.buf, borrowed only during synchronous host measurement.
@@ -4917,7 +5637,7 @@ fn laid_ahead_single(s : Shaped, max_w~ : Double = 1.0e9, resume~ : Bool = false
     }
     let xc = x_cur
     if max_w >= 0.0 && max_w < 1.0e8 && xc > max_w + 0.5 {
-      if resume && c > start {
+      if resume && c > start && !s.is_uncached() {
         partial.set(s.text, (s, glyph_moves.v, z != 1.0, known, c, xc))
       }
       complete = false
@@ -5069,6 +5789,7 @@ fn glyphs_ahead() -> Unit {
     if !fresh.is_empty() {
       fresh.clear()
     }
+    num_table_clear_fresh_masks()
     if !laid.is_empty() {
       laid.clear()
     }
@@ -6872,7 +7593,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
           (e.flags >> 32).to_int() != glyph_moves.v ||
           ((e.flags & 8L) != 0L) != zoomed ||
           (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
-            if laid_ahead_layout(s.keys, tl) {
+            if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
               c.lay0[id] = Lay0::{
                 ..e,
                 ahead_ox: measuring_origin_x.v,
@@ -6891,7 +7612,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
           (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
           s.lay_touch(i + 1)
           if measuring_origin_known.v && paint_phase.v != 1 {
-            lay0_ahead(c, s.keys, id, kept.lay, c.lay0[id])
+            lay0_ahead(c, s, id, kept.lay, c.lay0[id])
           }
           return kept.lay
         }
@@ -6925,7 +7646,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
       (e.flags >> 32).to_int() != glyph_moves.v ||
       ((e.flags & 8L) != 0L) != zoomed ||
       (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
-        if laid_ahead_layout(s.keys, tl) {
+        if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
           c.lay0[id] = Lay0::{
             ..e,
             ahead_ox: measuring_origin_x.v,
@@ -6944,7 +7665,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
       (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
       s.lay_touch(i + 1)
       if measuring_origin_known.v && paint_phase.v != 1 {
-        lay0_ahead(c, s.keys, id, kept.lay, c.lay0[id])
+        lay0_ahead(c, s, id, kept.lay, c.lay0[id])
       }
       return kept.lay
     }
@@ -7309,7 +8030,7 @@ fn layout_text_made(
     })
     // (a layout kept: what is drawn ahead of it is that layout's from now on, as with layout_text's every hit)
     if s.ahead_made() {
-      s.len_flags = s.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)
+      s.len_flags = s.len_flags & (shaped_lo32.lnot() | shaped_flag_bits | shaped_from_num_table | shaped_uncached)
     }
   }
   tl

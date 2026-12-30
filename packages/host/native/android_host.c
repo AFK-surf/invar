@@ -3071,6 +3071,15 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   return cap;
 }
 
+int32_t mb_host_shape_num_table_ok(double size, int32_t weight, int32_t style, const char *chars, int32_t len) {
+  (void)size;
+  (void)weight;
+  (void)style;
+  (void)chars;
+  (void)len;
+  return 0;
+}
+
 // (read by threads shaping off the app's, mb_host_shape_detached: the generation they were asked in is this plus MBText's)
 static _Atomic int atlas_lost_bumps;
 

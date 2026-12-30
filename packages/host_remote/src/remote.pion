@@ -160,6 +160,7 @@ extern "C" fn shader_run(
 extern "C" fn metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics"
 extern "C" fn base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
 extern "C" fn cap(size : Double, weight : Int, style : Int) -> Double = "mb_host_font_cap_height"
+extern "C" fn num_table_ok(size : Double, weight : Int, style : Int, chars : Ptr, len : Int) -> Int = "mb_host_shape_num_table_ok"
 extern "C" fn shape(p : Ptr, n : Int64, size : Double, weight : Int, style : Int, out : Ptr, len : Int) -> Int = "pion_host_shape"
 extern "C" fn glyph_ink_bbox(p : Ptr, n : Int64, size : Double, weight : Int, style : Int, out : Ptr, len : Int) -> Int = "pion_host_glyph_ink_bbox"
 extern "C" fn text_key(p : Ptr, n : Int64, size : Double, weight : Int, style : Int) -> Int = "pion_host_text_key"
@@ -332,9 +333,16 @@ pub fn install() -> Unit {
   h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { unsafe { metrics(s, w, t, array_data_ptr(out)) } } }
   h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { unsafe { base(s, w, t, array_data_ptr(out)) } } })
   h.font_cap_height = Some(fn(a, b, c) { unsafe { cap(a, b, c) } })
-  h.shape = fn(v, s, w, t, out) {
+  let remote_shape = fn(v : String, s : Double, w : Int, t : Int, out : FixedArray[Double]) -> Int {
     unsafe { shape(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length()) }
   }
+  h.shape_num_table_ok = Some(fn(s : Double, w : Int, t : Int, chars : String) -> Bool {
+    if !physical_equal(hostapi::host().shape, remote_shape) {
+      return false
+    }
+    unsafe { num_table_ok(s, w, t, str_data_ptr(chars), chars.length()) } != 0
+  })
+  h.shape = remote_shape
   h.text_key = fn(v, s, w, t) { unsafe { text_key(str_data_ptr(v), v.length().to_int64(), s, w, t) } }
   h.glyph = fn(k, out) { if out.length() >= 7 { unsafe { glyph(k, array_data_ptr(out)) } } }
   h.glyph_put = fn(a, b, c) { unsafe { glyph_put(a, b, c) } }

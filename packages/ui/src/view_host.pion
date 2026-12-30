@@ -1607,6 +1607,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   old_whole.v = true
   old_around.v = false
   view_blocks.clear()
+  vb_spare_clear()
   view_slide_lost.clear()
   edge_sets.clear()
   line_sets.clear()
@@ -2699,6 +2700,84 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   }
 }
 
+fn vb_spare_clear() -> Unit {
+  for b in vb_spare_inst {
+    b.clear()
+  }
+  vb_spare_inst_count.v = 0
+  vb_spare_glyphs.clear()
+  vb_spare_kept.clear()
+}
+
+fn vb_recycle_block(b : ViewBlock) -> Unit {
+  if !physical_equal(b.slide, no_view_block_slide) {
+    return
+  }
+  let ilen = b.inst.length()
+  if ilen > 0 && ilen % inst_size == 0 {
+    let n = ilen / inst_size
+    if n <= vb_spare_inst_max_n && vb_spare_inst_count.v < vb_spare_inst_cap {
+      vb_spare_inst[n].push(b.inst)
+      vb_spare_inst_count.v = vb_spare_inst_count.v + 1
+    }
+  }
+  let g = b.glyphs
+  if !physical_equal(g, empty_unplaced_glyphs) && g.fit.length() == 0 && g.meta.length() <= 256 && vb_spare_glyphs.length() < vb_spare_inst_cap {
+    g.len = 0
+    vb_spare_glyphs.push(g)
+  }
+  let k = b.kept
+  if !physical_equal(k, empty_kept_glyphs) && !k.shared && k.key.length() <= 128 && vb_spare_kept.length() < vb_spare_inst_cap {
+    k.clear()
+    vb_spare_kept.push(k)
+  }
+}
+
+fn vb_take_inst_copy(src : FixedArray[Float], from : Int, len : Int, n_made : Int) -> FixedArray[Float] {
+  if n_made > 0 && n_made <= vb_spare_inst_max_n {
+    let bucket = vb_spare_inst[n_made]
+    if !bucket.is_empty() {
+      match bucket.pop() {
+        Some(out) => {
+          vb_spare_inst_count.v = vb_spare_inst_count.v - 1
+          src.blit_to(out, len=len, src_offset=from, dst_offset=0)
+          return out
+        }
+        Option::None => ()
+      }
+    }
+  }
+  inst_copy(src, from, len)
+}
+
+fn vb_take_glyphs(cap : Int) -> UnplacedGlyphs {
+  if cap > 0 && !vb_spare_glyphs.is_empty() {
+    match vb_spare_glyphs.pop() {
+      Some(g) => {
+        g.len = 0
+        return g
+      }
+      Option::None => ()
+    }
+  }
+  UnplacedGlyphs::with_capacity(cap)
+}
+
+fn vb_take_kept(cap : Int) -> KeptGlyphs {
+  if cap > 0 && !vb_spare_kept.is_empty() {
+    match vb_spare_kept.pop() {
+      Some(k) => {
+        k.len = 0
+        k.gen = text_cache.forget_gen
+        k.shape_base_sc = 0.0
+        return k
+      }
+      Option::None => ()
+    }
+  }
+  KeptGlyphs::with_capacity(cap)
+}
+
 ///|
 /// What the tree changed of its instances since they were last taken, taken: each made again as it is painted, what was
 /// let go letting go of what it drew. Whoever brought the tree to its moment (view_brought, Tree::bring_to as an input
@@ -2708,7 +2787,13 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   let lp_tiled = last_paint.v.tiles_held != 0
   for id in changed {
     if !view_block_poison.v {
-      view_blocks.remove_at(id.at, id.gen)
+      match view_blocks.take_at(id.at, id.gen) {
+        Option::Some(b) =>
+        if !view_slide_lost.contains_at(id.at, id.gen) {
+          vb_recycle_block(b)
+        }
+        Option::None => ()
+      }
     }
     if lp_tiled {
       match last_paint.v.nodes.get_at(id.at, id.gen) {
@@ -10095,8 +10180,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       if has_text && n_gl > 0 {
         let cap = if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L { n_gl * 9 } else { n_gl }
-        glyphs = UnplacedGlyphs::with_capacity(cap)
-        kept = KeptGlyphs::with_capacity(cap)
+        glyphs = vb_take_glyphs(cap)
+        kept = vb_take_kept(cap)
         glyphs_kept.v = Some(kept)
       }
       if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L {
@@ -10493,7 +10578,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   inst_owners.tree_painting_gen = was_tree_gen
   let n_made = self.ninst - start
   let len = n_made * inst_size
-  let inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, start * inst_size, len) }
+  let inst = if len == 0 { empty_view_inst } else { vb_take_inst_copy(self.inst, start * inst_size, len, n_made) }
   // (the middle of what it draws: worked out from `inst` where it is asked, ViewBlock::drawn_mid)
   let mut cell_x0 : Array[Double] = empty_cell_xs
   let mut cell_x1 : Array[Double] = empty_cell_xs
@@ -10788,7 +10873,8 @@ fn vb_layout_bits(inst : FixedArray[Float], glyphs : UnplacedGlyphs, ground_n : 
       return vb_has_rot
     }
   }
-  if n == 0 || ground_n != 0 || glyphs.len != n || glyphs.fit.length() > 0 {
+  let gl_n = glyphs.len
+  if n == 0 || ground_n < 0 || ground_n >= n || gl_n != n - ground_n || glyphs.fit.length() > 0 {
     return 0L
   }
   let v = glyphs.vals
@@ -10798,11 +10884,11 @@ fn vb_layout_bits(inst : FixedArray[Float], glyphs : UnplacedGlyphs, ground_n : 
     return 0L
   }
   let bits = base.reinterpret_as_int64()
-  for i in 0..<n {
+  for i in 0..<gl_n {
     let p = i * 7
-    if meta[i * 2] != i || v[p + 6] != 1.0 || v[p + 2].reinterpret_as_int64() != bits ||
+    if meta[i * 2] != ground_n + i || v[p + 6] != 1.0 || v[p + 2].reinterpret_as_int64() != bits ||
     v[p + 4].reinterpret_as_int64() != 0L || v[p + 5].reinterpret_as_int64() != 0L {
-      if n >= 128 && v[p + 2] != base {
+      if ground_n == 0 && n >= 128 && v[p + 2] != base {
         return vb_multiline_bits(glyphs, i)
       }
       return 0L
@@ -12009,7 +12095,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     let same_y = ly == words_y
     let has_rot = (mb & vb_has_rot) != 0L
     let simple_clip = a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost
-    let fuse = simple_clip && k_tier == 0 && all_glyphs && sc > 0.0 && !has_rot && ((same_x && same_y) || (mb & vb_dense_plain_glyphs) != 0L)
+    let fuse = simple_clip && k_tier == 0 && sc > 0.0 && !has_rot && ((all_glyphs && same_x && same_y) || ((all_glyphs || (ground_n > 0 && gl_len == n - ground_n)) && (mb & vb_dense_plain_glyphs) != 0L))
     let cx0 = cs[k].to_float()
     let cy0 = cs[k + 1].to_float()
     let cx1 = cs[k + 2].to_float()
@@ -12026,6 +12112,17 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             s[b + 33] = s[b + 33] + xf
             s[b + 34] = s[b + 34] + yf
           }
+          s[b + 16] = cx0
+          s[b + 17] = cy0
+          s[b + 18] = cx1
+          s[b + 19] = cy1
+          b = b + inst_size
+        }
+      } else if ground_n > 0 {
+        let mut b = at
+        for _ in 0..<ground_n {
+          s[b] = s[b] + xf
+          s[b + 1] = s[b + 1] + yf
           s[b + 16] = cx0
           s[b + 17] = cy0
           s[b + 18] = cx1
@@ -12225,7 +12322,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       if sc > 0.0 && (mb & vb_dense_plain_glyphs) != 0L {
         // Bearings vary by glyph and can change on rephase. Only the baseline is shared.
         let row_px = row_tp + (row_f + g_vals[2] * sc + 0.5 + tie_slack).floor()
-        let mut b = at
+        let mut b = at + ground_n * inst_size
         for _ in 0..<gl_len {
           let ox = g_vals[vp + 1]
           let oy = g_vals[vp + 3]

@@ -3746,6 +3746,22 @@ let view_due_at : signals::Ref[String] = signals::ref_new("")
 
 let view_blocks : ByNode[ViewBlock] = ByNode::new()
 
+// Bounded spare buffers recycled from evicted non-sliding ViewBlocks (cleared in view_forget_inner)
+let vb_spare_inst_max_n : Int = 32
+let vb_spare_inst_cap : Int = 1024
+// invar-process-global: bounded spare FixedArray[Float] pool for evicted non-sliding ViewBlocks (cleared in view_forget_inner)
+let vb_spare_inst : Array[Array[FixedArray[Float]]] = [
+  [], [], [], [], [], [], [], [], [], [], [],
+  [], [], [], [], [], [], [], [], [], [], [],
+  [], [], [], [], [], [], [], [], [], [], [],
+]
+// invar-process-global: total entries currently held in vb_spare_inst (cleared in view_forget_inner)
+let vb_spare_inst_count : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: bounded spare UnplacedGlyphs pool for evicted non-sliding ViewBlocks (cleared in view_forget_inner)
+let vb_spare_glyphs : Array[UnplacedGlyphs] = []
+// invar-process-global: bounded spare unshared KeptGlyphs pool for evicted non-sliding ViewBlocks (cleared in view_forget_inner)
+let vb_spare_kept : Array[KeptGlyphs] = []
+
 // invar-process-global: per-paint scratch (view_glyphs_held): blocks let go of as their glyphs left the atlas while they
 // slid, kept for this paint to make them again from where they were set on the pixels (Ctx::view_drawn_at); emptied
 // as the paint ends and with view_blocks

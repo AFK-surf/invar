@@ -4244,15 +4244,20 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
     return
   }
   match row_riding.v {
-    Some(r) => ride_push_kept(r, kept)
+    Some(r) => {
+      kept.shared = true
+      ride_push_kept(r, kept)
+    }
     Option::None => ()
   }
   match list_riding.v {
-    Some(l) =>
-    if physical_equal(l.kept, empty_ride_kept) {
-      l.kept = [kept]
-    } else {
-      l.kept.push(kept)
+    Some(l) => {
+      kept.shared = true
+      if physical_equal(l.kept, empty_ride_kept) {
+        l.kept = [kept]
+      } else {
+        l.kept.push(kept)
+      }
     }
     Option::None => ()
   }

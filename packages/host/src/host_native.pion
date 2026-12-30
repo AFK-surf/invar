@@ -203,6 +203,13 @@ extern "C" fn c_wake_after(ms : Double) -> Unit = "mb_host_wake_after"
 extern "C" fn c_font_metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics"
 extern "C" fn c_font_metrics_base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
 extern "C" fn c_font_cap_height(size : Double, weight : Int, style : Int) -> Double = "mb_host_font_cap_height"
+extern "C" fn c_shape_num_table_ok(
+  size : Double,
+  weight : Int,
+  style : Int,
+  chars : Ptr,
+  chars_len : Int,
+) -> Int = "mb_host_shape_num_table_ok"
 extern "C" fn c_shape(
   text : Ptr,
   text_len : Int64,
@@ -1059,6 +1066,10 @@ fn font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[
 
 fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {
   unsafe { c_font_cap_height(size, weight, style) }
+}
+
+fn shape_num_table_ok(size : Double, weight : Int, style : Int, chars : String) -> Bool {
+  unsafe { c_shape_num_table_ok(size, weight, style, str_data_ptr(chars), chars.length()) } != 0
 }
 
 fn shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
