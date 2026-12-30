@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255]);
 const jpeg = Uint8Array.from([255, 216, 255, 224]);
 
-function openVideo() {
+function openVideo({ listenBeforeOpen = false } = {}) {
   const element = () => ({
     style: {}, setAttribute() {}, appendChild() {}, insertBefore() {}, remove() {}, addEventListener() {},
   });
@@ -21,18 +21,30 @@ function openVideo() {
   const canvas = { ...element(), getContext: () => gl,
     getBoundingClientRect: () => ({ width: 200, height: 200, left: 0, top: 0 }) };
   const document = { body: element(), addEventListener() {},
+    baseURI: 'https://example.test/media/index.html', defaultView: { origin: 'https://example.test' },
     createElement: () => ({ ...element(), getContext: () => ({}) }),
     getElementById: id => id === 'c' ? canvas : element() };
   const win = {
     ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' },
-    URLSearchParams, Intl, Blob, console, devicePixelRatio: 1, performance: { now: () => 0 },
+    URL, URLSearchParams, Intl, Blob, console, devicePixelRatio: 1, performance: { now: () => 0 },
     requestAnimationFrame() {}, cancelAnimationFrame() {}, atob, queueMicrotask, Uint8Array,
   };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
   const H = win.__mbhost;
   H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
-  const video = { ...element(), tagName: 'VIDEO', readyState: 2, videoWidth: 640, videoHeight: 360, pause() {} };
+  const listeners = new Map();
+  const video = { ...element(), ownerDocument: document, tagName: 'VIDEO', readyState: 2, videoWidth: 640, videoHeight: 360,
+    currentTime: 0, paused: true, buffered: { length: 0 }, loads: 0, src: '',
+    pause() { this.paused = true; },
+    removeAttribute(name) { if (name === 'src') this.src = ''; },
+    load() { this.loads++; },
+    addEventListener(name, f) {
+      if (!listeners.has(name)) listeners.set(name, []);
+      listeners.get(name).push(f);
+    },
+  };
+  const fire = name => { for (const f of listeners.get(name) ?? []) f(); };
   // (what is being encoded, each ended by the test: `encodes[i].end(blob)`)
   const draws = [], events = [], encodes = [];
   const create = document.createElement;
@@ -52,8 +64,10 @@ function openVideo() {
       },
     };
   };
+  const listen = () => H.setOutside((...event) => events.push(event));
+  if (listenBeforeOpen) listen();
   const id = H.viewOpen(1, 'video/mp4');
-  H.setOutside((...event) => events.push(event));
+  if (!listenBeforeOpen) listen();
   async function control(op, state, value = 0) {
     H.viewControl(id, op, value);
     await Promise.resolve();
@@ -65,8 +79,116 @@ function openVideo() {
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.deepEqual(events.splice(0), state === undefined ? [] : [[6, id, state]]);
   }
-  return { H, id, video, draws, control, encodes, encoded };
+  const takeViewEvents = () => events.splice(0).filter(([kind]) => kind === 2);
+  return { H, id, video, draws, control, encodes, encoded, takeViewEvents, fire };
 }
+
+test('direct video only reports readiness after replacing the queued read', async () => {
+  for (const injectAfterRead of [false, true]) {
+    const { H, id, video, takeViewEvents, fire } = openVideo({ listenBeforeOpen: true });
+    const out = new Float64Array(2);
+    let req = 0;
+    if (injectAfterRead) {
+      await Promise.resolve();
+      assert.deepEqual(takeViewEvents(), [[2, id, 0]]);
+      req = H.viewReadNext(id, out);
+      assert.ok(req > 0);
+    }
+    H.viewTell(id, 6, './clip.mp4');
+    await Promise.resolve();
+    assert.deepEqual(takeViewEvents(), []);
+    assert.equal(H.viewReadNext(id, out), 0);
+    if (req) H.viewReadAnswer(id, req, new Uint8Array(), -2, false);
+    assert.equal(video.src, 'https://example.test/media/clip.mp4');
+    fire('loadeddata');
+    fire('loadeddata');
+    fire('error');
+    await Promise.resolve();
+    assert.deepEqual(takeViewEvents(), [[2, id, 1]]);
+    H.viewClose(id);
+  }
+});
+
+test('video read notifications follow outstanding replies after the app takes the read', async () => {
+  for (const reply of ['pending', 'partial', 'complete', 'failed', 'closed']) {
+    const { H, id, takeViewEvents } = openVideo({ listenBeforeOpen: true });
+    const req = H.viewReadNext(id, new Float64Array(2));
+    assert.ok(req > 0);
+    if (reply === 'partial') H.viewReadAnswer(id, req, Uint8Array.of(1), 2, true);
+    if (reply === 'complete') H.viewReadAnswer(id, req, Uint8Array.of(1), 1, false);
+    if (reply === 'failed') H.viewReadAnswer(id, req, new Uint8Array(), -2, false);
+    if (reply === 'closed') H.viewClose(id);
+    await Promise.resolve();
+    const expected = {
+      pending: [[2, id, 0]], partial: [[2, id, 0]], complete: [], failed: [[2, id, -1]], closed: [],
+    };
+    assert.deepEqual(takeViewEvents(), expected[reply], reply);
+    if (reply !== 'closed') H.viewClose(id);
+  }
+});
+
+test('direct video drops queued and outstanding reads and releases the element on exit', () => {
+  for (const readStarted of [false, true]) {
+    const { H, id, video } = openVideo();
+    const request = new Float64Array(2);
+    const read = readStarted ? H.viewReadNext(id, request) : 0;
+    if (readStarted) {
+      assert.ok(read > 0);
+      H.viewReadAnswer(id, read, Uint8Array.of(1), 2, true);
+    }
+    H.viewTell(id, 6, './clip.mp4');
+    assert.equal(video.src, 'https://example.test/media/clip.mp4');
+    assert.equal(H.viewReadNext(id, request), 0);
+    if (readStarted) {
+      H.viewReadAnswer(id, read, Uint8Array.of(2), 2, false);
+      H.viewReadAnswer(id, read, new Uint8Array(), -2, false);
+    }
+    assert.equal(video.src, 'https://example.test/media/clip.mp4');
+    assert.equal(H.viewReadNext(id, request), 0);
+    video.paused = false;
+    if (readStarted) H.stop();
+    else H.viewClose(id);
+    assert.equal(video.src, '');
+    assert.equal(video.paused, true);
+    assert.equal(video.loads, 1);
+  }
+});
+
+test('direct video declines unsupported addresses and keeps the ordinary Blob reader', async () => {
+  const { H, id, video, takeViewEvents, fire } = openVideo({ listenBeforeOpen: true });
+  for (const url of ['', ' ', 'http://', '/bad\nname.mp4', 'http://example.test/clip.mp4',
+    '//other.test/clip.mp4', 'https://user@example.test/clip.mp4', 'blob:https://example.test/clip',
+    'data:video/mp4,bytes', 'file:///clip.mp4', 'javascript:void(0)']) {
+    H.viewTell(id, 6, url);
+    assert.equal(video.src, '', url);
+  }
+  video.ownerDocument.baseURI = 'https://other.test/';
+  H.viewTell(id, 6, 'clip.mp4');
+  assert.equal(video.src, '', 'a cross-origin base cannot choose a media origin');
+  const request = new Float64Array(2);
+  await Promise.resolve();
+  assert.deepEqual(takeViewEvents(), [[2, id, 0]]);
+  const first = H.viewReadNext(id, request);
+  assert.ok(first > 0);
+  assert.deepEqual([...request], [0, 4 << 20]);
+  H.viewReadAnswer(id, first, Uint8Array.of(1), 2, false);
+  await Promise.resolve();
+  assert.deepEqual(takeViewEvents(), [[2, id, 0]]);
+  const second = H.viewReadNext(id, request);
+  assert.ok(second > first);
+  assert.equal(request[0], 1);
+  H.viewReadAnswer(id, second, Uint8Array.of(2), 2, false);
+  const blob = video.src;
+  assert.match(blob, /^blob:/);
+  assert.deepEqual(new Uint8Array(await (await fetch(blob)).arrayBuffer()), Uint8Array.of(1, 2));
+  fire('loadeddata');
+  fire('loadeddata');
+  await Promise.resolve();
+  assert.deepEqual(takeViewEvents(), [[2, id, 1]]);
+  H.viewClose(id);
+  assert.equal(video.loads, 0);
+  await assert.rejects(fetch(blob));
+});
 
 test('a grab freezes one frame, then direct reads capture live video again', async () => {
   const { H, id, video, draws, control } = openVideo();
