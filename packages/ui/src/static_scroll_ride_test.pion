@@ -1,0 +1,612 @@
+// Regression tests for stationary mutating scroll-container ride skip and IEEE 754 `list_ride_same` fast comparison.
+
+import "signals"
+import "view"
+
+fn assert_ssr(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("static_scroll_ride_test: " + msg)
+  }
+}
+
+test "list_ride_same preserves IEEE 754 semantics for signed zero, NaN, inf, and odd offsets" {
+  let e = FixedArray::make(clip_n, 0.0)
+  let moves = FixedArray::make(1, 0)
+  let make_pair = fn(at_off : Int) -> (FixedArray[Float], FixedArray[Float]) {
+    let src = FixedArray::make(inst_size + at_off + 2, 0.0f)
+    let inst = FixedArray::make(inst_size, 0.0f)
+    for j in 0..<inst_size {
+      let v = (j + 1).to_float()
+      src[at_off + j] = v
+      inst[j] = v
+    }
+    (src, inst)
+  }
+  let nan = Float::from_bits(0x7fc00001)
+  let pos_zero = Float::from_bits(0x00000000)
+  let neg_zero = Float::from_bits(0x80000000)
+  let pos_inf = Float::from_bits(0x7f800000)
+  for at_off in [0, 1] {
+    let at = [at_off]
+    // Equal baseline.
+    let (s0, i0) = make_pair(at_off)
+    assert_ssr(list_ride_same(s0, at, i0, moves, e, e), "at=\{at_off}: equal instances must match")
+    // -0.0f == +0.0f across all lanes of a 16-byte chunk.
+    for lane in 0..<4 {
+      let (sz, iz) = make_pair(at_off)
+      sz[at_off + lane] = pos_zero
+      iz[lane] = neg_zero
+      assert_ssr(list_ride_same(sz, at, iz, moves, e, e), "at=\{at_off} lane=\{lane}: +0.0f must equal -0.0f")
+    }
+    // +1.0f != -1.0f (sign-only difference on non-zero).
+    for lane in 0..<4 {
+      let (ss, is_) = make_pair(at_off)
+      ss[at_off + lane] = 1.0f
+      is_[lane] = -1.0f
+      assert_ssr(!list_ride_same(ss, at, is_, moves, e, e), "at=\{at_off} lane=\{lane}: +1.0f must differ from -1.0f")
+    }
+    // NaN != NaN (both lanes NaN, identical bit pattern).
+    for lane in 0..<4 {
+      let (sn, in_) = make_pair(at_off)
+      sn[at_off + lane] = nan
+      in_[lane] = nan
+      assert_ssr(!list_ride_same(sn, at, in_, moves, e, e), "at=\{at_off} lane=\{lane}: NaN must not equal NaN")
+    }
+    // NaN != 0.0f and 0.0f != NaN.
+    let (sn0, in0) = make_pair(at_off)
+    sn0[at_off + 7] = nan
+    in0[7] = pos_zero
+    assert_ssr(!list_ride_same(sn0, at, in0, moves, e, e), "at=\{at_off}: NaN must differ from 0.0f")
+    let nan_inst = FixedArray::make(inst_size, 0.0f)
+    sn0.blit_to(nan_inst, len=inst_size, src_offset=at_off)
+    assert_ssr(!list_ride_same(in0, [0], nan_inst, moves, e, e), "at=\{at_off}: 0.0f must differ from NaN")
+    // +inf == +inf, +inf != NaN.
+    let (si, ii) = make_pair(at_off)
+    si[at_off + 63] = pos_inf
+    ii[63] = pos_inf
+    assert_ssr(list_ride_same(si, at, ii, moves, e, e), "at=\{at_off}: +inf must equal +inf")
+    ii[63] = nan
+    assert_ssr(!list_ride_same(si, at, ii, moves, e, e), "at=\{at_off}: +inf must differ from NaN")
+  }
+}
+
+test "stationary mutating Scroll::list skips ride group rebuilds from frame 6, settles, and resumes on scroll" {
+  let msg0 = signals::signal("start")
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xF5F5F7FFL)
+    root.box(fn(panel : view::View) {
+      panel.fill().clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.box(fn(inner : view::View) {
+          inner.as_col().pad(12.0).gap(8.0)
+          for i in 0..<12 {
+            let is_first = i == 0
+            inner.box(fn(card : view::View) {
+              card.ground(0xFFFFFFFFL).radius(8.0).pad(8.0).shrink(0.0)
+              if is_first {
+                card.words(msg0)
+              } else {
+                card.words("Static card " + i.to_string())
+              }
+            })
+          }
+        })
+      })
+    })
+  }, w=600.0, h=700.0, platform=2, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  t.draw()
+  let mut clock = 16.0
+  // Frames 1..5 build caches normally (streak < 6); frames 6..10 skip ride rebuilds.
+  for i in 0..<6 {
+    msg0.set("msg " + i.to_string())
+    t.frame_at(clock)
+    clock = clock + 16.0
+  }
+  t.check_looks(false)
+  let g0 = ride_groups_made.v
+  for i in 6..<11 {
+    msg0.set("msg " + i.to_string())
+    t.frame_at(clock)
+    clock = clock + 16.0
+  }
+  let g1 = ride_groups_made.v
+  assert_ssr(g1 == g0, "stationary mutating Scroll::list rebuilt \{g1 - g0} ride groups across frames 6..10")
+  assert_ssr(list_heads.length() == 0, "stationary mutating Scroll::list should emit flat instances, got \{list_heads.length()} heads")
+  // Verify pixel/instance parity while skipping.
+  t.check_looks(true)
+  msg0.set("msg parity")
+  t.frame_at(clock)
+  clock = clock + 16.0
+  // Settling for one frame and repainting with no list mutation resumes single-group caching.
+  t.check_looks(false)
+  t.draw()
+  assert_ssr(list_heads.length() == 1, "settled Scroll::list should resume single-group caching, got \{list_heads.length()}")
+  // Scrolling resumes ride caching even when content mutates on consecutive frames.
+  let mut y = 24.0
+  for i in 0..<5 {
+    scroll.put(y)
+    msg0.set("scroll " + i.to_string())
+    t.frame_at(clock)
+    y = y + 12.0
+    clock = clock + 16.0
+  }
+  assert_ssr(list_heads.length() >= 1, "scrolling Scroll::list must keep ride caching active, got \{list_heads.length()}")
+  t.dispose()
+}
+
+test "stationary mutating Scroll::list with group_alpha extending past clip keeps unclipped layer bbox parity" {
+  let msg0 = signals::signal("start")
+  let alpha = signals::signal(0.6)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xF5F5F7FFL)
+    root.box(fn(panel : view::View) {
+      panel.fill().clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.box(fn(inner : view::View) {
+          inner.as_col().pad(12.0).gap(8.0).group_alpha(alpha)
+          for i in 0..<12 {
+            let is_first = i == 0
+            inner.box(fn(card : view::View) {
+              card.ground(0xFFFFFFFFL).radius(8.0).pad(12.0).shrink(0.0)
+              if is_first {
+                card.words(msg0)
+              } else {
+                card.words("Layer card " + i.to_string())
+              }
+            })
+          }
+        })
+      })
+    })
+  }, w=400.0, h=200.0, platform=2, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  t.draw()
+  let mut clock = 16.0
+  for i in 0..<12 {
+    msg0.set("layer msg " + i.to_string())
+    alpha.set(0.4 + (i % 5).to_double() * 0.1)
+    t.frame_at(clock)
+    clock = clock + 16.0
+  }
+  t.dispose()
+}
+
+test "stationary mutating Scroll::list scrolled from blank spacer into content registers repaint" {
+  let scroll = view::Scroll::list()
+  let turn = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      panel.over_xy(20.0, 20.0).size(240.0, 120.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_col()
+        held.box(fn(spacer : view::View) {
+          spacer.height(121.0).shrink(0.0).ground(fn() {
+            if turn.get() >= 8 { 0L } else { 0x3344DDFFL + 256L * turn.get().to_int64() }
+          })
+        })
+        held.box(fn(ink : view::View) {
+          ink.height(68.0).width(131.0).shrink(0.0).ground(fn() { 0xFF0011FFL + 256L * turn.get().to_int64() })
+        })
+        held.box(fn(tail : view::View) { tail.height(410.0).shrink(0.0) })
+      })
+    })
+  }, w=320.0, h=220.0, scale=2.0, platform=2, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t.draw()
+  for i in 1..=8 {
+    turn.set(i)
+    t.frame_at(i.to_double() * 16.0)
+  }
+  t.wheel(90.0, 66.0, 24.0)
+  t.frame_at(9.0 * 16.0)
+  let scene = t.scene()
+  for at in ride_spans { ride_draw_out(scene.inst, at) }
+  let mut seen = false
+  for i in 0..<scene.ninst {
+    let b = i * inst_size
+    if scene.inst[b + 2] == 131.0f && scene.inst[b + 3] == 68.0f && scene.inst[b + 1] >= 20.0f && scene.inst[b + 1] < 140.0f {
+      seen = true
+    }
+  }
+  t.dispose()
+  assert_ssr(seen, "scrolling from blank spacer into content must render the colored block")
+}
+
+test "stationary mutating Scroll::list mounting cycle_look keeps scroll parity" {
+  let text0 = signals::signal("warm")
+  let show = signals::signal(false)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xEFEFEFFFL)
+    root.box(fn(panel : view::View) {
+      panel.over_xy(19.0, 21.0).size(260.0, 130.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_col()
+        held.box(fn(msg : view::View) { msg.height(28.0).shrink(0.0).words(text0) })
+        held.show(fn() { show.get() }, fn(at : view::View) {
+          at.width(240.0).height(196.0).shrink(0.0).ground(0x66AAEEFFL)
+          cycle_look(at, 600.0, fn(p) { look(alpha=0.3 + 0.6 * p) }, resident=true)
+          for i in 0..<6 {
+            at.box(fn(line : view::View) {
+              line.height(32.0).width(171.0).ground(if i % 2 == 0 { 0x1234BBFFL } else { 0xFF1144FFL }).words("inner " + i.to_string())
+            })
+          }
+        }, at_once=true)
+        for i in 0..<25 {
+          held.box(fn(row : view::View) {
+            row.height(44.0).shrink(0.0).width(230.0).ground(if i % 2 == 0 { 0x33EE11FFL } else { 0x87223BFFL }).words("row " + i.to_string())
+          })
+        }
+      })
+    })
+  }, w=320.0, h=286.0, platform=2, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.motion_unjudged(true)
+  t.frames_unjudged(true)
+  t.corners_look(false)
+  t.check_looks(true)
+  t.draw()
+  for i in 0..<9 {
+    text0.set("warm " + i.to_string())
+    if i == 8 { show.set(true) }
+    t.frame_at((i + 1).to_double() * 16.0)
+  }
+  scroll.put(82.0)
+  t.frame_at(160.0)
+  scroll.put(279.0)
+  t.frame_at(176.0)
+  scroll.put(695.0)
+  t.frame_at(192.0)
+  scroll.put(0.0)
+  t.frame_at(208.0)
+  t.dispose()
+}
+
+test "stationary mutating Scroll::list switching group_alpha or blur with field on frame 8 keeps bbox parity" {
+  for mode in 0..<2 {
+    let msg0 = signals::signal("start")
+    let fx = signals::signal(if mode == 0 { 1.0 } else { 0.0 })
+    let f = Field::new(text="input")
+    let scroll = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xF5F5F7FFL)
+      root.box(fn(panel : view::View) {
+        panel.fill().clips(true)
+        panel.scrolls(scroll, fn(held : view::View) {
+          held.box(fn(inner : view::View) {
+            inner.as_col().pad(12.0).gap(8.0)
+            if mode == 0 { inner.group_alpha(fx) } else { inner.blur(fx) }
+            if mode == 1 {
+              inner.box(fn(row : view::View) {
+                row.height(32.0).width(200.0).shrink(0.0)
+                field(row, f, label="Input")
+              })
+            }
+            for i in 0..<12 {
+              let is_first = i == 0
+              inner.box(fn(card : view::View) {
+                card.ground(0xFFFFFFFFL).radius(8.0).pad(12.0).shrink(0.0)
+                if is_first { card.words(msg0) } else { card.words("Layer card " + i.to_string()) }
+              })
+            }
+          })
+        })
+      })
+    }, w=400.0, h=200.0, platform=2, scale=2.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(true)
+    t.draw()
+    for i in 0..<12 {
+      msg0.set("layer msg " + i.to_string())
+      if i == 8 { fx.set(if mode == 0 { 0.6 } else { 5.0 }) }
+      t.frame_at((i + 1).to_double() * 16.0)
+    }
+    t.dispose()
+  }
+}
+
+test "scroll_ride_stationary_mutating resets streak on sparse frame gaps and caps map at 4096" {
+  let msg0 = signals::signal("start")
+  let ext = signals::signal(0)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xF5F5F7FFL)
+    root.box(fn(ext_box : view::View) {
+      ext_box.height(20.0).words(fn() { "ext " + ext.get().to_string() })
+    })
+    root.box(fn(panel : view::View) {
+      panel.fill().clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_col().gap(4.0)
+        for i in 0..<8 {
+          let is_first = i == 0
+          held.box(fn(card : view::View) {
+            card.height(30.0).shrink(0.0).ground(0xFFFFFFFFL)
+            if is_first { card.words(msg0) } else { card.words("Row " + i.to_string()) }
+          })
+        }
+      })
+    })
+  }, w=400.0, h=300.0, platform=2, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t.draw()
+  let mut clock = 16.0
+  // Interleave 4 external-only frames between list mutations: streak must reset every gap.
+  for i in 0..<8 {
+    msg0.set("sparse " + i.to_string())
+    t.frame_at(clock)
+    clock = clock + 16.0
+    for j in 0..<4 {
+      ext.set(i * 10 + j + 1)
+      t.frame_at(clock)
+      clock = clock + 16.0
+    }
+  }
+  assert_ssr(list_heads.length() >= 1, "sparse mutations separated by 4-frame gaps must keep ride caching active, got \{list_heads.length()} heads")
+  // Verify hard cap <= 4096 on scroll_ride_states and row_ride_revs.
+  match view_app.v {
+    Some(tree) => {
+      scroll_ride_states.clear()
+      for k in 0..<4097 {
+        scroll_ride_states.set(100000 + k, ScrollRideState::{
+          gen: 0, rev: 0, ox: 0.0, oy: 0.0, put_at: 0.0, frame: 0, mut_streak: 0, mutating: false, saw_cycle: false,
+        })
+      }
+      let _ = g().scroll_ride_stationary_mutating(tree, view::NodeId::{ at: 0, gen: 0 }, false)
+      assert_ssr(scroll_ride_states.length() <= 4096, "scroll_ride_states must stay <= 4096, got \{scroll_ride_states.length()}")
+      row_ride_revs.clear()
+      for k in 0..<4097 {
+        row_ride_revs.set(100000 + k, 0L)
+      }
+      let _ = g().row_ride_stationary_mutating(tree, view::NodeId::{ at: 0, gen: 0 })
+      assert_ssr(row_ride_revs.length() <= 4096, "row_ride_revs must stay <= 4096, got \{row_ride_revs.length()}")
+    }
+    None => assert_ssr(false, "expected active view_app tree")
+  }
+  t.dispose()
+}
+
+test "stationary mutating Scroll::list with nested rounded clips preserves clip_settle candidate order" {
+  for late in [false, true] {
+    let scroll = view::Scroll::list()
+    let tick = signals::signal(0)
+    let ext = signals::signal(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel) {
+        panel.over_xy(28.0, 22.0).size(200.0, 126.0).clips(true)
+        panel.scrolls(scroll, fn(col) {
+          col.as_col()
+          col.box(fn(top) {
+            top.width(15.0).height(15.0).shrink(0.0)
+            .ground(fn() { 0x1020AAFFL + 256L * tick.get().to_int64() })
+          })
+          col.show(fn() { !late || tick.get() >= 8 }, fn(a) {
+            a.over_xy(-12.0, -10.0).size(244.0, 163.0).radius(79.0).clips(true)
+            a.box(fn(b) {
+              b.over_xy(26.0, 19.0).size(224.0, 158.0).radius(55.0).clips(true)
+              b.box(fn(c) {
+                c.over_xy(-45.0, 1.0).size(216.0, 135.0).radius(28.0).clips(true)
+                c.box(fn(red) {
+                  red.over_xy(-40.0, -50.0).size(333.0, 246.0).ground(0xF21118FFL)
+                })
+              })
+            })
+          }, at_once=true)
+          col.box(fn(tail) { tail.height(480.0).shrink(0.0) })
+        })
+      })
+      root.box(fn(p) {
+        p.over_xy(252.0, 172.0).size(8.0, 8.0)
+        .ground(fn() { 0x008822FFL + 65536L * ext.get().to_int64() })
+      })
+    }, w=272.0, h=190.0, platform=2, scale=2.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(true)
+    t.draw()
+    for i in 1..=12 {
+      if i <= 8 { tick.set(i) }
+      if i == 9 { ext.set(1) }
+      if i == 10 { ext.set(0) }
+      if i == 11 { scroll.put(4.0) }
+      if i == 12 { scroll.put(0.0) }
+      t.frame_at(i.to_double() * 16.0)
+    }
+    t.dispose()
+  }
+}
+
+test "stationary mutating Scroll::list keeps clip_settle parity for ground_drawn, morph_overlay, shown_by, and dynamic corners" {
+  // Modes: 0=ground_drawn, 1=morph_overlay(value), 2=morph_overlay(fn), 3=shown_by, 4=dynamic ground_drawn.
+  for mode in 0..<5 {
+    for late in [false, true] {
+      let scroll = view::Scroll::list()
+      let tick = signals::signal(0)
+      let ext = signals::signal(0)
+      let apply_round = fn(v : view::View, other : view::View, r : Double) {
+        let g = view::GroundShape::{ ..view::ground_as_laid, corners: Some((r, r, r, r)) }
+        v.clips(true)
+        match mode {
+          0 => v.ground_drawn(g) |> ignore
+          1 => { let _ = v.morph_overlay(ground_drawn=g) }
+          2 => { let _ = v.morph_overlay(ground_drawn_fn=fn(_, _, _, _) { g }) }
+          3 => v.shown_by(other, fn(_) { g }) |> ignore
+          _ => v.ground_drawn(fn() { if tick.get() >= 8 { g } else { view::ground_as_laid } }) |> ignore
+        }
+      }
+      let t = Tester::tree(fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL)
+        root.box(fn(panel) {
+          panel.over_xy(28.0, 22.0).size(200.0, 126.0).clips(true)
+          panel.scrolls(scroll, fn(col) {
+            col.as_col()
+            col.box(fn(top) {
+              top.width(15.0).height(15.0).shrink(0.0)
+              .ground(fn() { 0x1020AAFFL + 256L * tick.get().to_int64() })
+            })
+            col.show(fn() { !late || tick.get() >= 8 }, fn(a) {
+              a.over_xy(-12.0, -10.0).size(244.0, 163.0)
+              apply_round(a, root, 79.0)
+              a.box(fn(b) {
+                b.over_xy(26.0, 19.0).size(224.0, 158.0)
+                apply_round(b, root, 55.0)
+                b.box(fn(c) {
+                  c.over_xy(-45.0, 1.0).size(216.0, 135.0)
+                  apply_round(c, root, 28.0)
+                  c.box(fn(red) {
+                    red.over_xy(-40.0, -50.0).size(333.0, 246.0).ground(0xF21118FFL)
+                  })
+                })
+              })
+            }, at_once=true)
+            col.box(fn(tail) { tail.height(480.0).shrink(0.0) })
+          })
+        })
+        root.box(fn(p) {
+          p.over_xy(252.0, 172.0).size(8.0, 8.0)
+          .ground(fn() { 0x008822FFL + 65536L * ext.get().to_int64() })
+        })
+      }, w=272.0, h=190.0, platform=2, scale=2.0, time=0.0)
+      t.set_groups(true)
+      t.set_rows_on_pixels(true)
+      t.check_looks(true)
+      looks_every.v = 1
+      t.draw()
+      for i in 1..=12 {
+        if i <= 8 { tick.set(i) }
+        if i == 9 { ext.set(1) }
+        if i == 10 { ext.set(0) }
+        if i == 11 { scroll.put(4.0) }
+        if i == 12 { scroll.put(0.0) }
+        t.frame_at(i.to_double() * 16.0)
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "stationary mutating Scroll::list keeps scaled and turned truncated ellipsis clips consistent" {
+  for mode in 0..<2 {
+    let tick = signals::signal(0)
+    let scroll = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel) {
+        panel.over_xy(28.0, 22.0).size(200.0, 126.0).clips(true)
+        panel.scrolls(scroll, fn(col) {
+          col.as_col()
+          col.box(fn(dot) {
+            dot.size(15.0, 15.0).shrink(0.0).ground(fn() { 0x1020AAFFL + 256L * tick.get().to_int64() })
+          })
+          col.box(fn(label) {
+            let b = label.over_xy(83.0, -16.0).size(if mode == 0 { 8.0 } else { 4.0 }, 28.0)
+            if mode == 0 {
+              b.scale(1.75)
+            } else {
+              b.turn(0.15)
+            } |> ignore
+            b.words("Narrow overflow text", one_line=true, ink=0xEE1618FFL)
+          })
+          col.box(fn(tail) { tail.height(480.0).shrink(0.0) })
+        })
+      })
+    }, w=272.0, h=190.0, scale=2.0, platform=2, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(true)
+    looks_every.v = 1
+    t.draw()
+    for i in 1..=8 {
+      tick.set(i)
+      t.frame_at(i.to_double() * 16.0)
+    }
+    let scene = t.scene()
+    for at in ride_spans { ride_draw_out(scene.inst, at) }
+    let mut saw_glyph = false
+    for q in 0..<scene.ninst {
+      let j = q * inst_size
+      if scene.inst[j + 5] == 1.0f {
+        saw_glyph = true
+        if mode == 0 {
+          assert_ssr(scene.inst[j + 17] == 22.0f, "scaled ellipsis top clip must stay at 22.0, got \{scene.inst[j + 17]}")
+        } else {
+          assert_ssr(scene.inst[j + 17] == 22.0f && scene.inst[j + 19] == 34.0f && scene.inst[j + 16] == 111.0f && scene.inst[j + 18] == 115.0f && scene.inst[j + 35] == 0.0f, "turned ellipsis must match unclipped-then-hc-clamped clip [111,22,115,34] screen=0, got [\{scene.inst[j + 16]},\{scene.inst[j + 17]},\{scene.inst[j + 18]},\{scene.inst[j + 19]}] screen=\{scene.inst[j + 35]}")
+        }
+      }
+    }
+    assert_ssr(saw_glyph, "expected visible ellipsis glyph for mode=\{mode}")
+    t.dispose()
+  }
+}
+
+test "stationary mutating Scroll::list keeps combined scale and turn clip space intact" {
+  let tick = signals::signal(0)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel) {
+      panel.over_xy(28.0, 22.0).size(200.0, 126.0).clips(true)
+      panel.scrolls(scroll, fn(col) {
+        col.as_col()
+        col.box(fn(dot) {
+          dot.size(15.0, 15.0).shrink(0.0).ground(fn() { 0x1020AAFFL + 256L * tick.get().to_int64() })
+        })
+        col.box(fn(a) {
+          a.over_xy(-55.0, -29.0).size(62.0, 51.0).radius(3.0).clips(true)
+          a.box(fn(label) {
+            label.over_xy(56.0, 26.0).size(8.0, 28.0).scale(1.75).turn(0.41)
+            .words("Narrow overflow text", one_line=true, ink=0xEE1618FFL)
+          })
+        })
+        col.box(fn(tail) { tail.height(480.0).shrink(0.0) })
+      })
+    })
+  }, w=272.0, h=190.0, scale=2.0, platform=2, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  looks_every.v = 1
+  t.draw()
+  let mut want_clips : Array[(Float, Float, Float, Float, Float)] = []
+  for i in 1..=8 {
+    tick.set(i)
+    t.frame_at(i.to_double() * 16.0)
+    if i >= 5 {
+      let scene = t.scene()
+      let got_clips : Array[(Float, Float, Float, Float, Float)] = []
+      for q in 0..<scene.ninst {
+        let j = q * inst_size
+        if scene.inst[j + 5] == 1.0f {
+          got_clips.push((scene.inst[j + 16], scene.inst[j + 17], scene.inst[j + 18], scene.inst[j + 19], scene.inst[j + 35]))
+        }
+      }
+      assert_ssr(!got_clips.is_empty(), "frame \{i}: expected glyph instance")
+      if i == 5 {
+        want_clips = got_clips
+      } else {
+        assert_ssr(got_clips.length() == want_clips.length(), "frame \{i}: glyph count mismatch got=\{got_clips.length()} want=\{want_clips.length()}")
+        for k in 0..<got_clips.length() {
+          let g = got_clips[k]
+          let w = want_clips[k]
+          assert_ssr(g == w, "frame \{i}: clip mismatch at glyph \{k}: got=[\{g.0},\{g.1},\{g.2},\{g.3},\{g.4}] want=[\{w.0},\{w.1},\{w.2},\{w.3},\{w.4}]")
+        }
+      }
+    }
+  }
+  t.dispose()
+}

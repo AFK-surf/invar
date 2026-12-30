@@ -5125,7 +5125,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 })
+          let stat_clipped = lc_ok &&
+          sdx == 0.0 &&
+          sdy == 0.0 &&
+          glass_paint.run == glass_run_at &&
+          st.glass_slots.is_empty() &&
+          self.scroll_ride_stationary_mutating(tree, cid, false)
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok && !stat_clipped { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 }, clipped=stat_clipped)
           last_paint_shut()
           list_now = list_riding.v
           // (a sliding page's list: its size told to its end, where it may be held as its picture)
@@ -5443,7 +5449,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Some(k) => {
             // (a row kept lying wholly outside its list's cut where it would be drawn again, and not near enough to what
             // shows for its pictures to be asked ahead: passed over with all it holds, ListCull)
-            if lc_here && !hosted && list_cull_kept_box(k, x - k.x, y - k.y) {
+            if lc_here && list_off >= 0 && !hosted && list_cull_kept_box(k, x - k.x, y - k.y) {
               match list_now {
                 Some(l) => {
                   let b = list_cull_box
@@ -6208,7 +6214,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         ride_spoil_moved()
         // (faded as one alone, its layer moves with the list as any instance of it does: kept with it, list_ride_end)
         match list_now {
-          Some(l) => if cblur > 0.0 { l.spoiled = true } else { l.layers = true }
+          Some(l) => {
+            if cblur > 0.0 { l.spoiled = true } else { l.layers = true }
+            if l.clipped { scroll_ride_note_cycle(l.id, true) }
+          }
           Option::None => ()
         }
         let need_fallback = st.gpu_layers >= max_gpu_layers || (cblur <= 0.0 && (tree.subtree_has_backdrop(cid) || tree_native_within(tree, cid)))

@@ -86,7 +86,7 @@ let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
 /// The cut of a list (ListRiding) whose column is clipped to `hc` (x0, y0, x1, y1), draws what it holds moved by (dx,
 /// dy) and scrolls `across` or down, in a window `ww` by `wh`: none where its clip is not said on every side or none of it
 /// lies in the window.
-fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool, heading~ : Double = 0.0) -> ListCull {
+fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool, heading~ : Double = 0.0, tight~ : Bool = false) -> ListCull {
   if !(ww > 0.0 && wh > 0.0) || hc.length() < 4 || !view_clip_said(hc[0], hc[1], hc[2], hc[3]) {
     return list_cull_none
   }
@@ -97,12 +97,16 @@ fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double,
   if !(sx1 > sx0 && sy1 > sy0) {
     return list_cull_none
   }
-  // (the band kept round what shows the way it scrolls, as view_loose_past_band keeps it for loose instances)
-  let band = if across { dmax(view_band_min, (sx1 - sx0) * 0.25) } else { dmax(view_band_min, (sy1 - sy0) * 0.25) }
-  // (scrolling, the side what it scrolls away from leaves: as narrow as list_cull_trail, what comes in kept the whole
-  // band; that side's band held to it (list_cull_band_hold), the column turning back walks it anew. At rest, both)
-  let lo_band = if heading > list_cull_still { list_cull_trail } else { band }
-  let hi_band = if heading < -list_cull_still { list_cull_trail } else { band }
+  // (the band kept round what shows the way it scrolls, as view_loose_past_band keeps it for loose instances;
+  // `tight` keeps zero scroll margin when a stationary mutating list is flattened back to its clip at list_ride_end)
+  let (lo_band, hi_band) = if tight {
+    (0.0, 0.0)
+  } else {
+    let band = if across { dmax(view_band_min, (sx1 - sx0) * 0.25) } else { dmax(view_band_min, (sy1 - sy0) * 0.25) }
+    // (scrolling, the side what it scrolls away from leaves: as narrow as list_cull_trail, what comes in kept the whole
+    // band; that side's band held to it (list_cull_band_hold), the column turning back walks it anew. At rest, both)
+    (if heading > list_cull_still { list_cull_trail } else { band }, if heading < -list_cull_still { list_cull_trail } else { band })
+  }
   let bx0 = if across { lo_band } else { 0.0 }
   let bx1 = if across { hi_band } else { 0.0 }
   let by0 = if across { 0.0 } else { lo_band }
@@ -555,8 +559,42 @@ fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
   // (each way it was left out by: told the rows round it once, ListCull::leave)
   let mut told = 0
   let mut out = k0
+  // Fast-in bounds matching `list_cull_plain_glyph` (±2pt) and `ListCull::side` (`list_cull_room`) with inward slack:
+  // plain glyphs strictly inside both the list clip and visible window can never be culled and skip all scalar checks.
+  let c_cut = c.cut
+  let in_pad = list_cull_room + 3.0
+  let in_x0 = (dmax(c_cut[0], c_cut[4]) + in_pad).to_float()
+  let in_x1 = (dmin(c_cut[1], c_cut[5]) - in_pad).to_float()
+  let in_y0 = (dmax(c_cut[2], c_cut[6]) + in_pad).to_float()
+  let in_y1 = (dmin(c_cut[3], c_cut[7]) - in_pad).to_float()
+  let fast_in_ok = in_x1 > in_x0 && in_y1 > in_y0
   for i in k0..<n {
     let b = i * inst_size
+    if fast_in_ok && s[b + 5] == 1.0f {
+      let gx = s[b]
+      let gw = s[b + 2]
+      let gy = s[b + 1]
+      let gh = s[b + 3]
+      if gw >= 0.0f && gh >= 0.0f && gx >= in_x0 && gx + gw <= in_x1 && gy >= in_y0 && gy + gh <= in_y1 {
+        if i != out {
+          s.blit_to(s, len=inst_size, src_offset=b, dst_offset=out * inst_size)
+          if owned {
+            o.set_entry(out, o.owner[i], o.cell_x0[i], o.cell_x1[i], o.tree_at[i], o.tree_gen[i], o.mark[i])
+          }
+          if glass_paint.run_start == i {
+            glass_paint.run_start = out
+          }
+          if glass_paint.frost_first == i {
+            glass_paint.frost_first = out
+          }
+          if glass_paint.liquid_first == i {
+            glass_paint.liquid_first = out
+          }
+        }
+        out += 1
+        continue
+      }
+    }
     let mut gone = false
     if list_cull_plain_glyph(s, b) {
       let x = s[b].to_double()

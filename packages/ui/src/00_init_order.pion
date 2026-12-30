@@ -3981,6 +3981,10 @@ let last_paint : signals::Ref[LastPaint] = signals::ref_new(LastPaint::new())
 
 let list_flat_notes : collections::OrderedMap[Int, ListFlatNote] = collections::ordered_map_new()
 
+let scroll_ride_states : collections::OrderedMap[Int, ScrollRideState] = collections::ordered_map_new()
+
+let row_ride_revs : collections::OrderedMap[Int, Int64] = collections::ordered_map_new()
+
 let ride_groups : collections::OrderedMap[Int, RideKept] = collections::ordered_map_new()
 
 // invar-process-global: process-wide shared runtime state

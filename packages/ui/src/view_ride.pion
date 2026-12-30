@@ -603,6 +603,9 @@ struct ListRiding {
   mut pictures : Array[RideSpot]
   // (what it leaves out as it is walked: list_cull_none where it may leave out nothing, zz_invar_list_tree_cull.pion)
   cull : ListCull
+  // (stationary while content mutates at zero offset: draws on standard unclipped clip stack with tight zero-margin
+  // `ListCull`, skips mutated-row `ride_end` and whole-list group rebuild, and clamps emitted clips to `hc` at end.)
+  clipped : Bool
 }
 
 ///|
@@ -1074,6 +1077,8 @@ fn ride_let_go_all() -> Unit {
     ride_groups_gone.push(g)
   }, None => break } } }
   list_flat_notes.clear()
+  scroll_ride_states.clear()
+  row_ride_revs.clear()
   sight_groups_go()
   ride_groups.clear()
   ride_kept.clear()
@@ -2336,6 +2341,19 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
 fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Unit {
   guard row_riding.v is Some(r) else { return }
   row_riding.v = None
+  if !r.island {
+    match list_riding.v {
+      Option::Some(l) if l.clipped =>
+      match view_app.v {
+        Option::Some(tree) if self.row_ride_stationary_mutating(tree, r.id) => {
+          ride_let_go(r.id)
+          return
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
   let win = win_w > 0.0 && win_h > 0.0 && list_riding.v is Option::None
   if !r.spoiled && win {
     // (what it drew that the frame's end may leave out by where it lies: one left out now spoils it; else where each
@@ -4115,7 +4133,7 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// since there were `clips` clips and `rings` edges open: view_paint's).
 /// Where it may leave out what lies far from what its column shows as it is walked (`cull`, its column scrolling `across`
 /// or down in a window `ww` by `wh`): ListCull.
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0, heading~ : Double = 0.0) -> Unit {
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0, heading~ : Double = 0.0, clipped~ : Bool = false) -> Unit {
   let k = clip_top()
   let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   // (a card's rounded corners it is in kept apart, where the window has them: none of what it holds moves them)
@@ -4154,7 +4172,8 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     kept: empty_ride_kept,
     told: true,
     pictures: empty_ride_spots,
-    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none },
+    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~, tight=clipped) } else { list_cull_none },
+    clipped: clipped,
   }))
   if scroll_fastpath_attrib_enabled.v {
     scroll_attrib_drop_flat(id)
@@ -4215,6 +4234,142 @@ struct ListFlatNote {
   sources_rev : Int
   backdrop : Bool
   why : String
+}
+
+///|
+/// Per-scroll-container state for skipping repeated list_ride rebuilds while content mutates without scrolling.
+struct ScrollRideState {
+  gen : Int
+  rev : Int
+  ox : Double
+  oy : Double
+  put_at : Double
+  frame : Int
+  mut_streak : Int
+  mutating : Bool
+  saw_cycle : Bool
+}
+
+///|
+/// Records whether a list kept via `list_ride_end` contained a moving GIF or `cycle_marks` node on its last walk,
+/// so `scroll_ride_stationary_mutating` leaves per-row caching and pacing intact while cycling is active.
+fn scroll_ride_note_cycle(id : view::NodeId, saw : Bool) -> Unit {
+  match scroll_ride_states.get(id.at) {
+    Option::Some(prev) if prev.gen == id.gen && prev.saw_cycle != saw =>
+    scroll_ride_states.set(id.at, ScrollRideState::{ ..prev, saw_cycle: saw })
+    _ => ()
+  }
+}
+
+///|
+/// Returns true when a scrolling container is stationary (`ox`, `oy` and `put_at` unchanged) and its content mutated
+/// for at least 6 consecutive frames (~100 ms at 60 fps) since the last paint, so rebuilding a single retained list
+/// group on every tick would thrash without benefiting scrolling.
+fn Ctx::scroll_ride_stationary_mutating(self : Ctx, tree : view::Tree, id : view::NodeId, forced_page : Bool) -> Bool {
+  if looks_ref_pass.v || shooting.v || dr.mode != 0 {
+    return false
+  }
+  let by = tree.scroll_off_by(id)
+  if forced_page ||
+  (!nav_veils.is_empty() && nav_veil_looks.contains(id)) ||
+  tree.scroll_off_slides(id) == Some(true) ||
+  tree.glide_end_of(by) is Some(_) {
+    return false
+  }
+  let (ox, oy) = tree.scroll_off_of(id, self.clock).unwrap_or((0.0, 0.0))
+  let put_at = tree.scroll_put_at(by)
+  let rev = tree.drawn_rev(id)
+  let valid_kept = match ride_kept.get(id) {
+    Option::Some(k) => k.group() >= 0 && rev <= k.rev()
+    Option::None => false
+  }
+  let frame = frame_serial.v
+  if scroll_ride_states.length() >= 4096 && !scroll_ride_states.contains(id.at) {
+    scroll_ride_states.clear()
+  }
+  if valid_kept {
+    scroll_ride_states.set(id.at, ScrollRideState::{
+      gen: id.gen,
+      rev,
+      ox,
+      oy,
+      put_at,
+      frame,
+      mut_streak: 0,
+      mutating: false,
+      saw_cycle: false,
+    })
+    return false
+  }
+  let mut streak = 0
+  let mut skip = false
+  let mut saw_cycle = false
+  match scroll_ride_states.get(id.at) {
+    Option::Some(prev) if prev.gen == id.gen => {
+      if prev.frame == frame {
+        return prev.mutating
+      }
+      saw_cycle = prev.saw_cycle
+      let moved = ox != prev.ox || oy != prev.oy || put_at != prev.put_at
+      let changed = rev > prev.rev
+      let consecutive = frame > prev.frame && frame - prev.frame <= 2
+      if !moved && changed && consecutive {
+        if !saw_cycle {
+          streak = if prev.mut_streak < 1000 { prev.mut_streak + 1 } else { 1000 }
+          skip = streak >= 6
+        }
+      } else {
+        saw_cycle = false
+      }
+    }
+    _ => ()
+  }
+  scroll_ride_states.set(id.at, ScrollRideState::{
+    gen: id.gen,
+    rev,
+    ox,
+    oy,
+    put_at,
+    frame,
+    mut_streak: streak,
+    mutating: skip,
+    saw_cycle,
+  })
+  skip
+}
+
+///|
+/// Returns true when a row inside a stationary, mutating scroll container changed its `drawn_rev` since the
+/// previous paint, so copying and scanning a retained row group for it would be wasted work.
+fn Ctx::row_ride_stationary_mutating(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
+  if looks_ref_pass.v || shooting.v || dr.mode != 0 {
+    return false
+  }
+  let rev = tree.drawn_rev(id)
+  let mut skip = false
+  match row_ride_revs.get(id.at) {
+    Option::Some(packed) => {
+      let pgen = (packed >> 32).to_int()
+      let prev_rev = (packed & rk_lo32).to_int()
+      if pgen == id.gen && rev > prev_rev {
+        skip = true
+      }
+    }
+    Option::None => ()
+  }
+  if !skip {
+    match ride_kept.get(id) {
+      Option::Some(k) if rev > k.rev() => {
+        skip = true
+      }
+      _ => ()
+    }
+  }
+  if row_ride_revs.length() >= 4096 && !row_ride_revs.contains(id.at) {
+    row_ride_revs.clear()
+  }
+  row_ride_revs.set(id.at, (id.gen.to_int64() << 32) | (rev.to_int64() & rk_lo32))
+  skip
 }
 
 ///|
@@ -4477,10 +4632,12 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
   ride_let_go(l.id)
   let (h0, h2) = nav_flat_strip(l.id, self.clock, h0, h2)
   self.flat_from(l.k0)
-  let s = self.inst
-  for i in 0..<n {
-    let b = (l.k0 + i) * inst_size
-    list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+  if !(l.dx == 0.0 && l.dy == 0.0 && h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0) {
+    let s = self.inst
+    for i in 0..<n {
+      let b = (l.k0 + i) * inst_size
+      list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+    }
   }
   // Deferred edits address the instances by their original index.
   let spans = self.shape_tile_spans
@@ -4575,6 +4732,9 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   }
   let n = self.ninst - l.k0
   if n <= 0 {
+    if l.clipped {
+      offsets_flat.push(l.by)
+    }
     if scroll_fastpath_attrib_enabled.v {
       scroll_attrib_finish_active(l.id, false, "empty list", None, "", 0)
     }
@@ -4592,6 +4752,9 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     if !l.fields.is_empty() { l.anew = true }
   }
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
+    if l.spoiled {
+      scroll_ride_note_cycle(l.id, true)
+    }
     if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
       let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
       let mut bid : Option[view::NodeId] = None
@@ -4629,7 +4792,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   // per-tick host group rebuilds and >50% whole-window redraws (plus Liquid Glass backdrop re-blur).
   // A cycle mark also keeps these row groups. Keep the loose instances in
   // their paint order and place both kinds from the list offset in list_looks.
-  let scroll_looks = l.cycle_marks && !l.anew
+  let scroll_looks = l.cycle_marks && !l.anew && !l.clipped
   // (a sliding page held as one picture of itself: its quad and its veil alone, nav_page_layer.pion; one drawn whole
   // only to be so, for its glass, drawn out flat where it is not)
   let baked = scroll_looks && !moving_gif && self.nav_page_bake(l, layered)
@@ -4660,6 +4823,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   }
   let n = if baked { self.ninst - l.k0 } else { n }
   if moving_gif || l.cycle_marks {
+    scroll_ride_note_cycle(l.id, true)
     let (h0, h2) = if scroll_looks { (h0, h2) } else { nav_flat_strip(l.id, self.clock, h0, h2) }
     ride_let_go(l.id)
     let s = self.inst
@@ -4739,6 +4903,92 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
         Option::None => ()
       }
       Option::None => ()
+    }
+    return
+  }
+  scroll_ride_note_cycle(l.id, l.layers || l.spoiled)
+  if l.clipped {
+    ride_let_go(l.id)
+    let (h0, h2) = nav_flat_strip(l.id, self.clock, h0, h2)
+    let s = self.inst
+    let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
+    let ww = self.width
+    let wh = self.height
+    let h0f = h0.to_float()
+    let h1f = h1.to_float()
+    let h2f = h2.to_float()
+    let h3f = h3.to_float()
+    let exact_f = h0f.to_double() == h0 && h1f.to_double() == h1 && h2f.to_double() == h2 && h3f.to_double() == h3
+    let mut saw_past = cut && (h0 < 0.0 || h1 < 0.0 || h2 > ww || h3 > wh)
+    let mut q = 0
+    while q < n {
+      let b = (l.k0 + q) * inst_size
+      if s[b + 5] == 13.0f {
+        if cut {
+          let a16 = s[b + 16].to_double()
+          let a17 = s[b + 17].to_double()
+          let a18 = s[b + 18].to_double()
+          let a19 = s[b + 19].to_double()
+          if a16 == 0.0 && a17 == 0.0 && a18 == 0.0 && a19 == 0.0 {
+            s[b + 16] = h0f
+            s[b + 17] = h1f
+            s[b + 18] = h2f
+            s[b + 19] = h3f
+          } else {
+            s[b + 16] = dmax(a16, h0).to_float()
+            s[b + 17] = dmax(a17, h1).to_float()
+            s[b + 18] = dmin(a18, h2).to_float()
+            s[b + 19] = dmin(a19, h3).to_float()
+          }
+        }
+        let c = s[b + 14].to_double().to_int()
+        q = q + (if c < 1 { 1 } else { c })
+      } else {
+        if cut {
+          if exact_f {
+            let m0 = s[b + 16]
+            let m1 = s[b + 17]
+            let m2 = s[b + 18]
+            let m3 = s[b + 19]
+            let c0 = if !(m0 > h0f) { s[b + 16] = h0f; h0f } else { m0 }
+            let c1 = if !(m1 > h1f) { s[b + 17] = h1f; h1f } else { m1 }
+            let c2 = if !(m2 < h2f) { s[b + 18] = h2f; h2f } else { m2 }
+            let c3 = if !(m3 < h3f) { s[b + 19] = h3f; h3f } else { m3 }
+            if !saw_past {
+              let x = s[b]
+              let y = s[b + 1]
+              let w = s[b + 2]
+              let h = s[b + 3]
+              if !(c2 >= c0 && c3 >= c1 && w >= 0.0f && h >= 0.0f && x + w >= c0 && x <= c2 && y + h >= c1 && y <= c3) {
+                saw_past = true
+              }
+            }
+          } else {
+            inst_cut_to(s, b, h0, h1, h2, h3)
+            if !saw_past && view_plain_inst_off_window(s, b, ww, wh, self.scale) {
+              saw_past = true
+            }
+          }
+        } else if !saw_past && view_plain_inst_off_window(s, b, ww, wh, self.scale) {
+          saw_past = true
+        }
+        q = q + 1
+      }
+    }
+    if saw_past {
+      view_list_left_past.v = true
+    }
+    offsets_flat.push(l.by)
+    match view_app.v {
+      Some(tree) =>
+      match tree.glide_end_of(l.by) {
+        Some(end) => self.glide_flat_read(end, loc="view_ride.pion:list_ride_end")
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_finish_active(l.id, true, "stationary while content mutates", None, "", n)
     }
     return
   }
@@ -5022,6 +5272,34 @@ fn Ctx::list_cull_band_of_heads(self : Ctx, l : ListRiding) -> Bool {
 /// Invariant for the `same_clip` fast path: `moves` must equal `ride_moves_fast(inst, k_clip)` for every non-header
 /// instance (and `0` for kind-13 headers), guaranteed by every `RideKept` construction site (`Ctx::ride_end` and
 /// `Ctx::list_ride_end`).
+///|
+/// Compares one 64-float (256-byte) instance at `pa` and `pb` with IEEE 754 `!=` semantics (`-0.0f == +0.0f`,
+/// `NaN != NaN`), scanning 16 bytes per iteration and only falling back to scalar float compares on sign-only diffs.
+unsafe fn inst_same_bytes(pa : Ptr, pb : Ptr) -> Bool {
+  let mut ia = 0L
+  while ia < 256L {
+    let lo = ptr_read_i64(pa, ia)
+    let hi = ptr_read_i64(pa, ia + 8L)
+    let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+    ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+    let bits = (lo ^ ptr_read_i64(pb, ia)) | (hi ^ ptr_read_i64(pb, ia + 8L))
+    let nan_signs = nan & 0x8000000080000000L
+    if (bits | nan_signs) != 0L {
+      if ((bits & 0x7fffffff7fffffffL) | nan_signs) != 0L {
+        return false
+      }
+      if Float::from_bits(ptr_read_i32(pa, ia)) != Float::from_bits(ptr_read_i32(pb, ia)) ||
+      Float::from_bits(ptr_read_i32(pa, ia + 4L)) != Float::from_bits(ptr_read_i32(pb, ia + 4L)) ||
+      Float::from_bits(ptr_read_i32(pa, ia + 8L)) != Float::from_bits(ptr_read_i32(pb, ia + 8L)) ||
+      Float::from_bits(ptr_read_i32(pa, ia + 12L)) != Float::from_bits(ptr_read_i32(pb, ia + 12L)) {
+        return false
+      }
+    }
+    ia += 16L
+  }
+  true
+}
+
 fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Float], moves : FixedArray[Int], k_clip : FixedArray[Double], e : FixedArray[Double]) -> Bool {
   let m = at.length()
   guard m * inst_size == inst.length() && m == moves.length() else { return false }
@@ -5034,14 +5312,25 @@ fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Fl
       }
     }
   }
+  let p_src = unsafe { fixed_array_data_ptr(src) }
+  let p_inst = unsafe { fixed_array_data_ptr(inst) }
+  let src_len = src.length()
   for t in 0..<m {
     let i = if t == 0 { 0 } else { m - t }
     let b = at[i]
-    guard b >= 0 && b + inst_size <= src.length() else { return false }
+    guard b >= 0 && inst_size <= src_len - b else { return false }
     let o = i * inst_size
-    for j in 0..<inst_size {
-      if src[b + j] != inst[o + j] {
+    if inst_size == 64 && ((b | o) & 1) == 0 {
+      let pa = unsafe { ptr_offset(p_src, b.to_int64() * 4L) }
+      let pb = unsafe { ptr_offset(p_inst, o.to_int64() * 4L) }
+      if !unsafe { inst_same_bytes(pa, pb) } {
         return false
+      }
+    } else {
+      for j in 0..<inst_size {
+        if src[b + j] != inst[o + j] {
+          return false
+        }
       }
     }
     if same_clip {

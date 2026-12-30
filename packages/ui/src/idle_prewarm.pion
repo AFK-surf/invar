@@ -696,6 +696,7 @@ fn idle_prewarm_field_image_paths() -> Unit {
           told: true,
           pictures: [],
           cull: list_cull_none,
+          clipped: false,
         }
         list_riding.v = Some(scratch_riding)
         let _ = scratch_ctx.list_field(id1, tf1)
