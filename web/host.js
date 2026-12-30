@@ -880,6 +880,7 @@
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
+    for (const v of views.values()) dropGrab(v);
     for (const v of views.values()) if (isVideo(v)) freeVideoPicture(v);
     for (const v of views.values()) if (v.kind === 4) {
       releaseStreamLayerGl2(v);
@@ -16710,8 +16711,16 @@ void main() {
       const el = mk('video');
       el.playsInline = true;
       for (const event of ['loadeddata', 'seeked', 'emptied', 'error', 'resize']) {
-        el.addEventListener(event, () => videoChanged(v));
+        el.addEventListener(event, () => {
+          if (event === 'emptied') {
+            v.failedSnap = '';
+            if (v.grabCheck) v.grabCheck();
+          }
+          videoChanged(v);
+        });
       }
+      el.addEventListener('loadstart', () => { v.failedSnap = ''; });
+      el.addEventListener('error', () => { if (el.networkState === 3) v.failedSnap = inspectVideoSource(v, el).snap; }, true);
       el.style.cssText = 'position:absolute;object-fit:fill';
       el.addEventListener('loadedmetadata', () => {
         v.state = 1;
@@ -17054,10 +17063,7 @@ void main() {
     else if (op === 4) v.el.playbackRate = value;
     // how loud, 0 to 1 (NativeView::volume)
     else if (op === 10) v.el.volume = Math.max(0, Math.min(1, value));
-    else if (op === 21) {
-      dropGrab(v);
-      grabbed(id, v, captureVideoPng(v));
-    }
+    else if (op === 21) grabFrameAt(id, v, value);
     else if (op === 22) grabShown(id, v, value);
     else if (op === 23) dropGrab(v);
   };
@@ -17069,11 +17075,220 @@ void main() {
     const gen = v.grabGen, state = v.still ? 1 : -1;
     queueMicrotask(() => { if (!stopped && outside && views.get(id) === v && v.grabGen === gen) outside(OUTSIDE_GRAB, id, state); });
   }
+  function failInFlightGrab(id, v) {
+    if (!v || !v.grabCancel) return;
+    const cancel = v.grabCancel;
+    v.grabGen = (v.grabGen || 0) + 1;
+    v.grabCancel = v.grabCheck = null;
+    cancel();
+    grabbed(id, v, null);
+  }
   // No grab of `v` going any more, nor one waiting to be read: what is still being encoded is told to no one.
   function dropGrab(v) {
     v.grabGen = (v.grabGen || 0) + 1;
     v.grab = undefined;
     v.still = null;
+    if (v.grabCancel) { const cancel = v.grabCancel; v.grabCancel = v.grabCheck = null; cancel(); }
+  }
+  // Inspect live source selection state and snapshot without reading stale currentSrc / v.url.
+  function inspectVideoSource(v, el) {
+    if (!el) return { state: 'none', src: '', snap: '' };
+    if (el.srcObject) return { state: 'none', src: '', snap: 'obj' };
+    if (typeof el.hasAttribute === 'function' && typeof el.getAttribute === 'function') {
+      const attr = el.getAttribute('src');
+      if (attr) { const s = el.src || attr; return { state: 'ready', src: s, snap: 'a:' + s }; }
+      const ss = typeof el.querySelectorAll === 'function' ? el.querySelectorAll('source') : null;
+      if (ss && ss.length) {
+        let snap = 's:'; const urls = [];
+        for (let i = 0; i < ss.length; i++) {
+          const s = ss[i], sa = typeof s.getAttribute === 'function' ? s.getAttribute('src') : s.src;
+          const u = sa ? (s.src || sa) : '', st = typeof s.getAttribute === 'function' ? (s.getAttribute('type') || '') : (s.type || '');
+          snap += (i ? '\0' : '') + u + '|' + st;
+          if (u) urls.push(u);
+        }
+        if (!urls.length || (el.networkState === 3 && v && v.failedSnap === snap)) return { state: 'none', src: '', snap };
+        return typeof el.readyState === 'number' && el.readyState >= 1 && el.currentSrc && urls.includes(el.currentSrc)
+          ? { state: 'ready', src: el.currentSrc, snap } : { state: 'selecting', src: '', snap };
+      }
+      return el.src ? { state: 'ready', src: el.src, snap: 'p:' + el.src } : { state: 'none', src: '', snap: '' };
+    }
+    if (el.src) return { state: 'ready', src: el.src, snap: 'p:' + el.src };
+    return el.currentSrc && !(el.readyState === 0 && el.networkState === 0)
+      ? { state: 'ready', src: el.currentSrc, snap: 'c:' + el.currentSrc } : { state: 'none', src: '', snap: '' };
+  }
+  // The frame of `v` at `ms` milliseconds, as a PNG (NativeView::grab_frame, op 21).
+  function grabFrameAt(id, v, ms) {
+    dropGrab(v);
+    const el = v && v.el;
+    if (!el || v.kind !== 1) { grabbed(id, v, captureVideoPng(v)); return; }
+    let targetMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+    const mainDur = typeof el.duration === 'number' && Number.isFinite(el.duration) && el.duration >= 0 ? el.duration : -1;
+    if (mainDur >= 0) targetMs = Math.min(targetMs, mainDur * 1000);
+    const srcInfo = inspectVideoSource(v, el);
+    if (srcInfo.state === 'none') {
+      grabbed(id, v, (el.srcObject || v.url || typeof el.hasAttribute === 'function') ? null : captureVideoPng(v));
+      return;
+    }
+    const d = v.doc || doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || typeof d.createElement !== 'function') { grabbed(id, v, null); return; }
+
+    const gen = v.grabGen, reqSnap = srcInfo.snap, reqEpoch = v.srcEpoch || 0;
+    const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+    const deadline = nowMs() + 15000;
+    let cleaned = false, timer = null, off = null, waitingSource = false;
+    let metaHandled = false, needSeek = false, seekDone = false, rvfcId = 0, presentedMeta = null, retries = 0, backSteps = 0;
+    let seekSec = targetMs / 1000, targetUs = seekSec * 1e6, seekAtUs = targetUs;
+
+    const alive = () => !cleaned && !stopped && views.get(id) === v && v.grabGen === gen;
+    const snapValid = () => (v.srcEpoch || 0) === reqEpoch && inspectVideoSource(v, el).snap === reqSnap;
+    const clearTimer = () => { if (timer !== null) { if (typeof clearTimeout === 'function') clearTimeout(timer); timer = null; } };
+    const armTimer = (fn, delayMs) => {
+      clearTimer();
+      const rem = deadline - nowMs();
+      if (rem <= 0) { finish(null); return false; }
+      if (typeof setTimeout === 'function') timer = setTimeout(() => { timer = null; fn(); }, Math.max(0, Math.min(delayMs, rem)));
+      return true;
+    };
+    const armDeadline = () => (timer !== null ? true : armTimer(onFail, Math.max(0, deadline - nowMs())));
+    const setMainWait = (on) => {
+      if (waitingSource === on || typeof el.addEventListener !== 'function') return;
+      waitingSource = on;
+      const fn = on ? 'addEventListener' : 'removeEventListener';
+      if (typeof el[fn] !== 'function') return;
+      el[fn]('loadedmetadata', onMainSourceChange);
+      el[fn]('error', onMainSourceChange, true);
+      el[fn]('emptied', onMainSourceChange);
+    };
+    const offEvs = [
+      ['loadedmetadata', () => onMetadata()], ['seeked', () => { if (!alive()) { cleanup(); return; } seekDone = true; tryCapture(); }],
+      ['loadeddata', () => onFrameReady()], ['canplay', () => onFrameReady()],
+      ['error', () => onFail()], ['abort', () => onFail()],
+    ];
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (v.grabCancel === cleanup) v.grabCancel = v.grabCheck = null;
+      clearTimer(); setMainWait(false);
+      if (!off) return;
+      const curOff = off; off = null;
+      if (rvfcId && typeof curOff.cancelVideoFrameCallback === 'function') { try { curOff.cancelVideoFrameCallback(rvfcId); } catch {} }
+      rvfcId = 0;
+      if (typeof curOff.removeEventListener === 'function') for (const [k, f] of offEvs) curOff.removeEventListener(k, f);
+      try {
+        if (typeof curOff.pause === 'function') curOff.pause();
+        if (typeof curOff.removeAttribute === 'function') curOff.removeAttribute('src');
+        if (typeof curOff.load === 'function') curOff.load();
+      } catch {}
+    };
+    const finish = (bytes) => {
+      if (!alive()) { cleanup(); return; }
+      if (bytes && (nowMs() > deadline || !snapValid())) bytes = null;
+      cleanup(); grabbed(id, v, bytes);
+    };
+    const onFail = () => finish(null);
+    const scheduleRvfc = () => {
+      if (!off || !alive() || typeof off.requestVideoFrameCallback !== 'function') return false;
+      if (rvfcId) return true;
+      try { rvfcId = off.requestVideoFrameCallback(onRvfc); return true; } catch { rvfcId = 0; return false; }
+    };
+    const retryOrFail = (rearmRvfc) => {
+      if (!alive()) { cleanup(); return; }
+      if (retries >= 20 || nowMs() >= deadline || typeof setTimeout !== 'function') { finish(null); return; }
+      retries++;
+      if (rearmRvfc) { presentedMeta = null; scheduleRvfc(); }
+      armTimer(tryCapture, 20);
+    };
+    const backSeek = (frameUs) => {
+      if (targetUs <= 0 || backSteps >= 4) { finish(null); return; }
+      seekAtUs = Math.max(0, seekAtUs - Math.max((frameUs - targetUs) * 2, 1000 << (backSteps * 2)));
+      backSteps++; presentedMeta = null; needSeek = true; seekDone = false;
+      scheduleRvfc();
+      try { off.currentTime = seekAtUs / 1e6; } catch { onFail(); return; }
+      armDeadline();
+    };
+    const onRvfc = (_now, meta) => {
+      rvfcId = 0;
+      if (!alive()) { cleanup(); return; }
+      if (!snapValid()) { finish(null); return; }
+      const mt = meta && typeof meta.mediaTime === 'number' ? meta.mediaTime : Number.NaN;
+      if (!Number.isFinite(mt) || mt < 0) { scheduleRvfc(); armDeadline(); return; }
+      presentedMeta = meta; tryCapture();
+    };
+    const tryCapture = () => {
+      if (!alive()) { cleanup(); return; }
+      if (!snapValid()) { finish(null); return; }
+      if (!off || (needSeek && !seekDone) || (typeof off.readyState === 'number' && off.readyState < 2)) { armDeadline(); return; }
+      const hasRvfc = typeof off.requestVideoFrameCallback === 'function', hasVF = typeof VideoFrame === 'function';
+      if (hasRvfc && !presentedMeta && !(targetUs === 0 && hasVF)) { scheduleRvfc(); armDeadline(); return; }
+      if (hasVF) {
+        let vf = null;
+        try {
+          vf = new VideoFrame(off);
+          const ts = vf.timestamp, fd = typeof vf.duration === 'number' && Number.isFinite(vf.duration) ? vf.duration : 0;
+          if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0 || (presentedMeta && Math.abs(ts - presentedMeta.mediaTime * 1e6) > 1000)) {
+            vf.close(); vf = null; retryOrFail(hasRvfc); return;
+          }
+          if (ts > targetUs) { vf.close(); vf = null; if (targetUs > 0) backSeek(ts); else retryOrFail(hasRvfc); return; }
+          if (targetUs > 0 && fd <= 0 && targetUs - ts > 1000) { vf.close(); vf = null; retryOrFail(hasRvfc); return; }
+          const bytes = captureVideoPng(v, vf);
+          finish(bytes.length ? bytes : null);
+        } catch (e) { if (e && e.name === 'SecurityError') finish(null); else retryOrFail(hasRvfc); }
+        finally { if (vf) { try { vf.close(); } catch {} } }
+        return;
+      }
+      if (!hasRvfc) { finish(null); return; }
+      const mtUs = presentedMeta.mediaTime * 1e6;
+      if (!Number.isFinite(mtUs) || mtUs < 0) { retryOrFail(true); return; }
+      if (mtUs > targetUs) { if (targetUs > 0) backSeek(mtUs); else retryOrFail(true); return; }
+      const bytes = captureVideoPng(v, off);
+      finish(bytes.length ? bytes : null);
+    };
+    const onFrameReady = () => { if (!alive()) { cleanup(); return; } if (!metaHandled) onMetadata(); else tryCapture(); };
+    const onMetadata = () => {
+      if (!alive()) { cleanup(); return; }
+      if (!snapValid()) { finish(null); return; }
+      if (metaHandled || !off) return;
+      metaHandled = true;
+      const offDur = typeof off.duration === 'number' && Number.isFinite(off.duration) && off.duration >= 0 ? off.duration : -1;
+      seekSec = offDur >= 0 ? Math.max(0, Math.min(targetMs / 1000, offDur)) : targetMs / 1000;
+      targetUs = seekSec * 1e6; seekAtUs = targetUs;
+      const offCur = typeof off.currentTime === 'number' && Number.isFinite(off.currentTime) ? off.currentTime : 0;
+      if (Math.abs(offCur - seekSec) < 1e-6) {
+        needSeek = false; seekDone = true; scheduleRvfc(); tryCapture();
+      } else {
+        needSeek = true; seekDone = false; scheduleRvfc();
+        try { off.currentTime = seekSec; } catch { onFail(); return; }
+        if (!off.seeking && Math.abs((off.currentTime || 0) - seekSec) < 1e-6 && seekDone) tryCapture(); else armDeadline();
+      }
+    };
+    const startOffscreen = (src) => {
+      if (!alive()) { cleanup(); return; }
+      if (!snapValid()) { finish(null); return; }
+      off = d.createElement('video');
+      if (!off || (typeof off.requestVideoFrameCallback !== 'function' && typeof VideoFrame !== 'function')) { finish(null); return; }
+      off.muted = true; off.playsInline = true; off.preload = targetMs > 0 ? 'metadata' : 'auto';
+      if (el.crossOrigin) off.crossOrigin = el.crossOrigin;
+      if (typeof off.addEventListener === 'function') for (const [k, f] of offEvs) off.addEventListener(k, f);
+      if (targetMs === 0) scheduleRvfc();
+      armDeadline();
+      try { off.src = src; if (typeof off.load === 'function') off.load(); } catch { onFail(); return; }
+      if (alive() && off && !metaHandled && typeof off.readyState === 'number' && off.readyState >= 1) onMetadata();
+    };
+    const onMainSourceChange = (ev) => {
+      if (!alive()) { cleanup(); return; }
+      if (ev && ev.type === 'error' && el.networkState === 3) v.failedSnap = inspectVideoSource(v, el).snap;
+      if (!snapValid()) { finish(null); return; }
+      const cur = inspectVideoSource(v, el);
+      if (cur.state === 'ready') { setMainWait(false); startOffscreen(cur.src); }
+      else if (cur.state === 'none') finish(null);
+      else armDeadline();
+    };
+
+    v.grabCancel = cleanup;
+    v.grabCheck = () => { if (alive() && !snapValid()) finish(null); };
+    armDeadline();
+    if (srcInfo.state === 'selecting') { setMainWait(true); return; }
+    startOffscreen(srcInfo.src);
   }
   // The frame `v` shows now, at most `side` pixels on its longer side (all of them where that says nothing), as a JPEG
   // (NativeView::grab_shown): drawn at once, encoded off the page's own work, told once it is there.
@@ -17119,14 +17334,15 @@ void main() {
   };
   // The frame `v` shows now on a canvas of its own, at most `side` pixels on its longer side (0: all of them); null
   // where it shows none.
-  function videoCanvas(v, side) {
-    if (!v || !v.el || typeof document === 'undefined') return null;
-    const el = v.el;
+  function videoCanvas(v, side, elOverride) {
+    const el = elOverride || (v && v.el);
+    if (!el || typeof document === 'undefined') return null;
     const tag = (el.tagName || '').toUpperCase();
-    if (tag !== 'VIDEO' && tag !== 'CANVAS') return null;
+    const isFrame = !tag && (el.displayWidth > 0 || el.codedWidth > 0);
+    if (!isFrame && tag !== 'VIDEO' && tag !== 'CANVAS') return null;
     if (tag === 'VIDEO' && typeof el.readyState === 'number' && el.readyState < 2) return null;
-    const fullW = tag === 'VIDEO' ? (el.videoWidth | 0) : (el.width | 0);
-    const fullH = tag === 'VIDEO' ? (el.videoHeight | 0) : (el.height | 0);
+    const fullW = isFrame ? ((el.displayWidth || el.codedWidth) | 0) : (tag === 'VIDEO' ? (el.videoWidth | 0) : (el.width | 0));
+    const fullH = isFrame ? ((el.displayHeight || el.codedHeight) | 0) : (tag === 'VIDEO' ? (el.videoHeight | 0) : (el.height | 0));
     if (fullW <= 0 || fullH <= 0) return null;
     const k = side > 0 ? Math.min(1, side / Math.max(fullW, fullH)) : 1;
     const w = Math.max(1, Math.round(fullW * k));
@@ -17137,16 +17353,16 @@ void main() {
     const ctx = c.getContext('2d');
     if (!ctx) return null;
     // (a front camera's frame as it shows: mirrored)
-    if (v.kind === 6 && v.mirrored) {
+    if (!elOverride && v && v.kind === 6 && v.mirrored) {
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
     }
     ctx.drawImage(el, 0, 0, w, h);
     return c;
   }
-  function captureVideoPng(v) {
+  function captureVideoPng(v, elOverride) {
     try {
-      const c = videoCanvas(v, 0);
+      const c = videoCanvas(v, 0, elOverride);
       if (!c) return new Uint8Array(0);
       const url = c.toDataURL('image/png');
       const idx = url.indexOf(',');
@@ -17212,6 +17428,13 @@ void main() {
     if (total >= 0) v.total = total;
     if (more) return;
     if (r.got > 0 && (v.total < 0 || v.have < v.total)) return v.ask(v.have);
+    const hadSource = !!(v.url || (v.el && (v.el.src || v.el.srcObject)));
+    if (hadSource) {
+      v.srcEpoch = (v.srcEpoch || 0) + 1;
+      v.failedSnap = '';
+      failInFlightGrab(id, v);
+      if (v.url) URL.revokeObjectURL(v.url);
+    }
     v.videoDenied = false;
     v.url = URL.createObjectURL(new Blob(v.parts, { type: v.type }));
     // (the Blob holds the bytes now: the parts let go of, not kept twice)

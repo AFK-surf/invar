@@ -924,3 +924,717 @@ test('cold start: a view opened before the canvas is in the page; an offscreen s
     assert.equal(canvas.style.zIndex, '1', start);
   }
 });
+
+// ---- grab_frame(ms) timestamped offscreen decode (op 21) ----
+
+function openSeekableVideo({ duration = 10, currentTime = 1.5, paused = false, withUrl = true, srcObject = null, mockVideoFrame = null, rvfc = true } = {}) {
+  const element = () => ({
+    style: {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, insertBefore() {}, remove() {},
+    addEventListener() {}, removeEventListener() {},
+  });
+  const gl = new Proxy({}, { get: (_, name) => {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'isContextLost') return () => false;
+    return () => ({});
+  } });
+  const canvas = { ...element(), getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 200, height: 200, left: 0, top: 0 }) };
+  const videos = [];
+  let fakeNow = 1000;
+  const makeVideo = (isMain) => {
+    const listeners = new Map();
+    const sources = [];
+    let srcVal = '';
+    let hasSrcAttr = false;
+    let nextRvfc = 1;
+    const rvfcMap = new Map();
+    const v = {
+      ...element(),
+      tagName: 'VIDEO',
+      readyState: isMain ? 4 : 0,
+      networkState: isMain ? 1 : 0,
+      videoWidth: 640,
+      videoHeight: 360,
+      duration,
+      currentTime: isMain ? currentTime : 0,
+      paused: isMain ? paused : true,
+      ended: false,
+      seeking: false,
+      buffered: { length: 0, start: () => 0, end: () => 0 },
+      currentSrc: '',
+      srcObject: isMain ? srcObject : null,
+      pauseCalls: 0,
+      loadCalls: 0,
+      srcHistory: [],
+      removedAttrs: [],
+      sources,
+      listeners,
+      rvfcMap,
+      hasAttribute(attr) { return attr === 'src' ? hasSrcAttr : false; },
+      getAttribute(attr) { return attr === 'src' && hasSrcAttr ? srcVal : null; },
+      removeAttribute(attr) {
+        this.removedAttrs.push(attr);
+        if (attr === 'src') { hasSrcAttr = false; srcVal = ''; }
+      },
+      querySelectorAll(sel) { return sel === 'source' ? sources.slice() : []; },
+      addEventListener(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name).add(fn);
+      },
+      removeEventListener(name, fn) {
+        listeners.get(name)?.delete(fn);
+      },
+      listenerCount() {
+        let n = 0;
+        for (const s of listeners.values()) n += s.size;
+        return n;
+      },
+      fire(name) {
+        for (const fn of [...(listeners.get(name) || [])]) fn();
+      },
+      presentFrame(mediaTime = this.currentTime, presentedFrames = 1) {
+        const cbs = [...rvfcMap.entries()];
+        rvfcMap.clear();
+        for (const [, fn] of cbs) fn(fakeNow, { mediaTime, presentedFrames });
+      },
+      pause() { this.pauseCalls++; this.paused = true; },
+      load() { this.loadCalls++; },
+    };
+    if (rvfc) {
+      v.requestVideoFrameCallback = (fn) => { const id = nextRvfc++; rvfcMap.set(id, fn); return id; };
+      v.cancelVideoFrameCallback = (id) => { rvfcMap.delete(id); };
+    }
+    Object.defineProperty(v, 'src', {
+      get: () => srcVal,
+      set: (val) => { srcVal = val; hasSrcAttr = true; v.currentSrc = val || v.currentSrc; v.srcHistory.push(val); },
+      enumerable: true,
+    });
+    videos.push(v);
+    return v;
+  };
+
+  const framePng = (ms) => Uint8Array.from([137, 80, 78, 71, (ms >> 8) & 255, ms & 255]);
+  const draws = [];
+  const events = [];
+  const timers = new Map();
+  let nextTimer = 1;
+  const revokedUrls = [];
+  let blobCount = 0;
+  const URLMock = {
+    createObjectURL: () => `blob:test-video-${++blobCount}`,
+    revokeObjectURL: (u) => revokedUrls.push({ url: u, activeOffscreenListeners: videos.slice(1).map((v) => v.listenerCount()) }),
+  };
+
+  const document = {
+    body: element(),
+    addEventListener() {},
+    getElementById: id => id === 'c' ? canvas : element(),
+    createElement: tag => {
+      if (tag === 'video') return makeVideo(videos.length === 0);
+      if (tag !== 'canvas') return { ...element(), getContext: () => ({}) };
+      let drawn = null;
+      return {
+        getContext: type => type === '2d' && {
+          drawImage: (src, ...rest) => { drawn = src; draws.push([src, ...rest]); },
+        },
+        toDataURL(type) {
+          if (drawn && drawn.tainted) throw new DOMException('Tainted canvas', 'SecurityError');
+          if (type !== 'image/png' || !drawn) return 'data:,';
+          const ms = typeof drawn.timestamp === 'number'
+            ? Math.round(drawn.timestamp / 1000)
+            : Math.round((drawn.currentTime || 0) * 1000);
+          return 'data:image/png;base64,' + Buffer.from(framePng(ms)).toString('base64');
+        },
+      };
+    },
+  };
+  const win = {
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' },
+    URL: URLMock, URLSearchParams, Intl, Blob, console, devicePixelRatio: 1,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame() {}, cancelAnimationFrame() {}, atob, queueMicrotask, Uint8Array,
+    setTimeout(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  if (mockVideoFrame) win.VideoFrame = mockVideoFrame;
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const id = H.viewOpen(1, 'video/mp4');
+  if (withUrl) {
+    const reqOut = new Float64Array(2);
+    const reqId = H.viewReadNext(id, reqOut);
+    H.viewReadAnswer(id, reqId, new Uint8Array([1, 2, 3, 4]), 4, false);
+  }
+  H.setOutside((...event) => events.push(event));
+  const flushMicro = async () => { await Promise.resolve(); await Promise.resolve(); };
+  const advance = (ms) => { fakeNow += ms; };
+  return { H, id, main: videos[0], videos, draws, events, timers, revokedUrls, framePng, flushMicro, advance };
+}
+
+test('grab_frame(ms): grabs distinct frames at t1 and t2 via independent offscreen <video> without disturbing main player', async () => {
+  const { H, id, main, videos, events, timers, framePng, flushMicro } = openSeekableVideo({
+    duration: 10, currentTime: 1.5, paused: false,
+  });
+
+  // First grab at 250 ms
+  H.viewControl(id, 21, 250);
+  await flushMicro();
+  assert.equal(events.length, 0, 'not ready until offscreen seek + frame presentation completes');
+  assert.equal(videos.length, 2, 'one offscreen <video> created');
+  const off1 = videos[1];
+  assert.equal(off1.src, 'blob:test-video-1');
+  assert.equal(off1.preload, 'metadata', 'non-zero seek uses preload=metadata');
+  assert.equal(off1.muted, true);
+  assert.equal(off1.playsInline, true);
+  assert.equal(main.currentTime, 1.5, 'main player currentTime untouched');
+  assert.equal(main.paused, false, 'main player remains playing');
+  assert.equal(main.pauseCalls, 0, 'main player never paused');
+
+  off1.readyState = 1;
+  off1.fire('loadedmetadata');
+  assert.equal(off1.currentTime, 0.25, 'offscreen <video> seeked to 250 ms');
+  off1.readyState = 2;
+  off1.fire('seeked');
+  assert.equal(events.length, 0, 'waits for rvfc frame presentation after seeked');
+  off1.presentFrame(0.25);
+  await flushMicro();
+
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.equal(H.viewText(id, 2), '2');
+  const bytes1 = H.viewStill(id);
+  assert.deepEqual(bytes1, framePng(250));
+  assert.equal(off1.listenerCount(), 0, 'offscreen listeners removed after capture');
+  assert.equal(off1.src, '', 'offscreen src removed via removeAttribute');
+  assert.ok(off1.removedAttrs.includes('src'), 'cleanup uses removeAttribute("src")');
+  assert.ok(!off1.srcHistory.includes(''), 'cleanup never assigns src = "" (avoids MEDIA_ERR_SRC_NOT_SUPPORTED)');
+  assert.equal(timers.size, 0, 'offscreen timer cleared after capture');
+
+  // Second grab at 4200 ms
+  H.viewControl(id, 21, 4200);
+  await flushMicro();
+  assert.equal(videos.length, 3, 'second offscreen <video> created');
+  const off2 = videos[2];
+  off2.readyState = 1;
+  off2.fire('loadedmetadata');
+  assert.equal(off2.currentTime, 4.2, 'offscreen <video> seeked to 4200 ms');
+  off2.readyState = 2;
+  off2.fire('seeked');
+  off2.presentFrame(4.2);
+  await flushMicro();
+
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.equal(H.viewText(id, 2), '2');
+  const bytes2 = H.viewStill(id);
+  assert.deepEqual(bytes2, framePng(4200));
+  assert.notDeepEqual(bytes1, bytes2, 'different timestamps return different frame bytes');
+  assert.equal(main.currentTime, 1.5, 'main player currentTime still untouched');
+  assert.equal(main.paused, false, 'main player still playing');
+  assert.equal(off2.listenerCount(), 0);
+  assert.equal(off2.src, '');
+  assert.ok(!off2.srcHistory.includes(''));
+  assert.equal(timers.size, 0);
+});
+
+test('grab_frame(ms): always decodes offscreen even on sub-millisecond boundary deltas (999.6 <-> 1000 ms)', async () => {
+  const { H, id, main, videos, events, framePng, flushMicro } = openSeekableVideo({
+    duration: 2, currentTime: 0.9996, paused: true,
+  });
+
+  for (const [mainMs, grabMs] of [[999.6, 1000], [1000, 999.6], [1000, 1000]]) {
+    main.currentTime = mainMs / 1000;
+    const beforeCount = videos.length;
+    H.viewControl(id, 21, grabMs);
+    await flushMicro();
+    assert.equal(videos.length, beforeCount + 1, `${mainMs}ms -> ${grabMs}ms must decode offscreen`);
+    const off = videos[videos.length - 1];
+    off.readyState = 1;
+    off.fire('loadedmetadata');
+    assert.equal(off.currentTime, grabMs / 1000);
+    off.readyState = 2;
+    off.fire('seeked');
+    off.presentFrame(grabMs / 1000);
+    await flushMicro();
+    assert.deepEqual(events.splice(0), [[6, id, 1]]);
+    assert.deepEqual(H.viewStill(id), framePng(Math.round(grabMs)));
+  }
+});
+
+test('grab_frame(ms): clamps negative, NaN and past-duration timestamps without shifting target, and completes at t=0 via rvfc', async () => {
+  const { H, id, videos, events, framePng, flushMicro } = openSeekableVideo({
+    duration: 5, currentTime: 3.0, paused: false,
+  });
+
+  // Negative ms -> clamped to 0, preload='auto', completes via rvfc without seeked
+  H.viewControl(id, 21, -500);
+  const off0 = videos[1];
+  assert.equal(off0.preload, 'auto');
+  off0.readyState = 1;
+  off0.fire('loadedmetadata');
+  assert.equal(off0.currentTime, 0);
+  assert.equal(events.length, 0);
+  off0.readyState = 2;
+  off0.fire('loadeddata');
+  off0.presentFrame(0);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(0));
+  assert.equal(off0.listenerCount(), 0);
+
+  // Past duration -> clamped to exact duration (5.0 s, never shifted backward)
+  H.viewControl(id, 21, 99999);
+  const offEnd = videos[2];
+  offEnd.readyState = 1;
+  offEnd.fire('loadedmetadata');
+  assert.equal(offEnd.currentTime, 5);
+  offEnd.readyState = 2;
+  offEnd.fire('seeked');
+  offEnd.presentFrame(4.96);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(5000));
+
+  // NaN -> clamped to 0
+  H.viewControl(id, 21, Number.NaN);
+  const offNan = videos[3];
+  offNan.readyState = 2;
+  offNan.fire('loadeddata');
+  offNan.presentFrame(0);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(0));
+});
+
+test('grab_frame(ms): rejects 0-duration stale first frame, non-finite/future timestamps, and fails cleanly when neither rvfc nor VideoFrame exists', async () => {
+  let framesToReturn = [];
+  let closedCount = 0;
+  class MockVideoFrame {
+    constructor(el) {
+      const next = framesToReturn.shift();
+      if (!next) throw new DOMException('No frame', 'InvalidStateError');
+      if (next.error) throw next.error;
+      this.timestamp = next.timestamp;
+      this.duration = next.duration;
+      this.displayWidth = el.videoWidth || 64;
+      this.displayHeight = el.videoHeight || 64;
+      this.closed = false;
+    }
+    close() { if (!this.closed) { this.closed = true; closedCount++; } }
+  }
+
+  const { H, id, videos, events, timers, framePng, flushMicro } = openSeekableVideo({
+    duration: 2, currentTime: 0.2, paused: true, mockVideoFrame: MockVideoFrame,
+  });
+
+  // 1) Request 179ms: stale (ts=0, dur=0) and non-finite timestamp rejected, valid frame (ts=179000, dur=1000) accepted
+  framesToReturn = [
+    { timestamp: 0, duration: 0 },
+    { timestamp: Number.NaN, duration: 1000 },
+    { timestamp: 179000, duration: 1000 },
+  ];
+  H.viewControl(id, 21, 179);
+  const off1 = videos[1];
+  off1.readyState = 1;
+  off1.fire('loadedmetadata');
+  off1.readyState = 4;
+  // Pre-seek rvfc discarded before seeked
+  off1.presentFrame(0);
+  assert.equal(events.length, 0);
+  off1.fire('seeked');
+  off1.presentFrame(0.179);
+  assert.equal(events.length, 0, 'stale (ts=0, dur=0) frame rejected');
+  assert.equal(timers.size, 1);
+  // Retry 1 -> NaN timestamp rejected
+  off1.presentFrame(0.179);
+  assert.equal(events.length, 0, 'non-finite timestamp rejected');
+  // Retry 2 -> valid 179ms frame accepted
+  off1.presentFrame(0.179);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(179));
+  assert.equal(timers.size, 0);
+  assert.equal(closedCount, 3, 'every constructed VideoFrame closed');
+
+  // 2) Request 1500ms: non-zero ts=200ms with fd=0 (unknown/zero duration) rejected, ts=1500ms accepted
+  framesToReturn = [
+    { timestamp: 200000, duration: 0 },
+    { timestamp: 1500000, duration: 0 },
+  ];
+  H.viewControl(id, 21, 1500);
+  const offZeroDur = videos[2];
+  offZeroDur.readyState = 1;
+  offZeroDur.fire('loadedmetadata');
+  offZeroDur.readyState = 4;
+  offZeroDur.fire('seeked');
+  offZeroDur.presentFrame(1.5);
+  assert.equal(events.length, 0, 'non-zero ts=200ms with fd=0 rejected for target=1500ms');
+  offZeroDur.presentFrame(1.5);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(1500));
+
+  // 3) Request 0ms: future timestamp (ts=40000) rejected, ts=0 accepted
+  framesToReturn = [
+    { timestamp: 40000, duration: 40000 },
+    { timestamp: 0, duration: 40000 },
+  ];
+  H.viewControl(id, 21, 0);
+  const off0 = videos[3];
+  off0.readyState = 2;
+  off0.fire('loadeddata');
+  off0.presentFrame(0);
+  assert.equal(events.length, 0, 'future timestamp for 0ms rejected');
+  off0.presentFrame(0);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(0));
+
+  // 4) Overshoot back-seek: request 999ms, Chrome overshoots to 1000ms -> back-seeks and accepts 960ms;
+  //    rVFC arriving BEFORE seeked is latched cleanly (no 15s hang); mediaTime vs vf.timestamp mismatch rejected
+  framesToReturn = [
+    { timestamp: 1000000, duration: 40000 }, // overshoot > 999000 -> backSeek
+    { timestamp: 200000, duration: 40000 },  // mismatch with mediaTime 0.96 -> retry
+    { timestamp: 960000, duration: 40000 },  // matches mediaTime 0.96 and <= 999000 -> accept
+  ];
+  H.viewControl(id, 21, 999);
+  const offBack = videos[4];
+  offBack.readyState = 1;
+  offBack.fire('loadedmetadata');
+  offBack.readyState = 4;
+  // rVFC fires BEFORE seeked -> latched!
+  offBack.presentFrame(1.0);
+  assert.equal(events.length, 0);
+  offBack.fire('seeked');
+  assert.ok(offBack.currentTime < 0.999, 'overshoot triggers bounded back-seek');
+  // Back-seek completes with rVFC before seeked, mismatched vf.timestamp -> retry, then matching 960ms -> accept
+  offBack.presentFrame(0.96);
+  offBack.fire('seeked');
+  assert.equal(events.length, 0, 'mediaTime vs vf.timestamp mismatch rejected');
+  offBack.presentFrame(0.96);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(960));
+
+  // 5) Neither rvfc nor VideoFrame -> fails cleanly with -1 immediately
+  const noCap = openSeekableVideo({ duration: 2, currentTime: 0, paused: true, rvfc: false, mockVideoFrame: null });
+  noCap.H.viewControl(noCap.id, 21, 500);
+  await noCap.flushMicro();
+  assert.deepEqual(noCap.events.splice(0), [[6, noCap.id, -1]]);
+  assert.equal(noCap.H.viewText(noCap.id, 2), '-1');
+});
+
+test('grab_frame(ms): <source> replacement, mid-flight swap to C (-1), unsupported type recovery, and past-deadline delivery guard', async () => {
+  const { H, id, main, videos, events, framePng, flushMicro, advance } = openSeekableVideo({
+    duration: 2, currentTime: 0, paused: true,
+  });
+
+  // Case 1: removeAttribute('src') + <source src="blob:source-B"> while currentSrc still stale A -> waits until B loads
+  main.removeAttribute('src');
+  main.readyState = 0;
+  main.currentSrc = 'blob:test-video-1';
+  const sB = { src: 'blob:source-B', type: 'video/mp4', getAttribute(k) { return k === 'src' ? this.src : k === 'type' ? this.type : null; } };
+  main.sources.push(sB);
+  const beforeCount = videos.length;
+  H.viewControl(id, 21, 500);
+  await flushMicro();
+  assert.equal(videos.length, beforeCount, 'waits while <source> is selecting instead of grabbing stale currentSrc');
+  assert.equal(events.length, 0);
+
+  // Main element finishes selecting B
+  main.readyState = 1;
+  main.currentSrc = 'blob:source-B';
+  main.fire('loadedmetadata');
+  assert.equal(videos.length, beforeCount + 1, 'starts offscreen decode once B is selected');
+  const offB = videos[videos.length - 1];
+  assert.equal(offB.src, 'blob:source-B');
+  offB.readyState = 1;
+  offB.fire('loadedmetadata');
+  offB.readyState = 2;
+  offB.fire('seeked');
+  offB.presentFrame(0.5);
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, 1]]);
+  events.length = 0;
+  assert.deepEqual(H.viewStill(id), framePng(500));
+
+  // Case 2: mid-flight <source> swap from B to C during selecting -> fails immediately with -1 (never follows to C)
+  main.readyState = 0;
+  main.currentSrc = '';
+  H.viewControl(id, 21, 500);
+  sB.src = 'blob:source-C';
+  main.fire('emptied');
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, -1]], 'swapping <source> URL mid-selection fails with -1');
+  events.length = 0;
+
+  // Case 3: unsupported <source type> triggers networkState = 3 -> mutating type to video/mp4 recovers immediately
+  sB.type = 'video/x-unsupported';
+  main.readyState = 0;
+  main.networkState = 3;
+  main.fire('error');
+  events.length = 0;
+  H.viewControl(id, 21, 500);
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, -1]]);
+  events.length = 0;
+  assert.equal(H.viewText(id, 2), '-1');
+
+  // Now fix type to video/mp4 (even while networkState is still 3 before loadstart) -> snapshot changed, recovers!
+  sB.type = 'video/mp4';
+  H.viewControl(id, 21, 500);
+  main.networkState = 1;
+  main.readyState = 1;
+  main.currentSrc = 'blob:source-C';
+  main.fire('loadedmetadata');
+  const offC = videos[videos.length - 1];
+  offC.readyState = 1;
+  offC.fire('loadedmetadata');
+  offC.readyState = 2;
+  offC.fire('seeked');
+  offC.presentFrame(0.5);
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, 1]], 'fixing <source type> recovers without stale failedSnap');
+  events.length = 0;
+
+  // Case 4: delivery past absolute 15s deadline is rejected with -1
+  H.viewControl(id, 21, 500);
+  const offLate = videos[videos.length - 1];
+  offLate.readyState = 1;
+  offLate.fire('loadedmetadata');
+  offLate.readyState = 2;
+  offLate.fire('seeked');
+  advance(15001);
+  offLate.presentFrame(0.5);
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, -1]], 'past-deadline delivery rejected with -1');
+  events.length = 0;
+
+  // Case 5: <source> removed -> fails with -1 immediately
+  main.sources.length = 0;
+  main.networkState = 0;
+  H.viewControl(id, 21, 500);
+  await flushMicro();
+  assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, -1]]);
+  events.length = 0;
+});
+
+test('grab_frame(ms): absolute 15s deadline re-arms after readyState degradation with single timer and zero leaked listeners', async () => {
+  const { H, id, videos, events, timers, flushMicro, advance } = openSeekableVideo({
+    duration: 2, currentTime: 0, paused: true,
+    mockVideoFrame: class { constructor() { throw new DOMException('Not ready', 'InvalidStateError'); } },
+  });
+
+  H.viewControl(id, 21, 500);
+  const off = videos[1];
+  off.readyState = 1;
+  off.fire('loadedmetadata');
+  off.readyState = 2;
+  off.fire('seeked');
+  off.presentFrame(0.5);
+  // First retry timer armed (20ms)
+  assert.equal(timers.size, 1);
+  // Simulate readyState dropping back to 1 when retry timer fires -> must re-arm remaining deadline (not lose timeout!)
+  off.readyState = 1;
+  advance(20);
+  const [[tid1, entry1]] = [...timers.entries()];
+  timers.delete(tid1);
+  entry1.fn();
+  assert.equal(events.length, 0);
+  assert.equal(timers.size, 1, 'deadline timer re-armed when tryCapture returned early on readyState < 2');
+  const [[tid2, entry2]] = [...timers.entries()];
+  assert.equal(entry2.ms, 14980, 'remaining deadline matches 15000 - 20 ms');
+
+  // Advance to deadline -> settles cleanly with -1, 0 timers, 0 listeners
+  advance(14980);
+  timers.delete(tid2);
+  entry2.fn();
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+  assert.equal(H.viewText(id, 2), '-1');
+  assert.equal(timers.size, 0);
+  assert.equal(off.listenerCount(), 0);
+});
+
+test('grab_frame(ms): first viewReadAnswer preserves queued -1 grab and viewText(id, 2)', async () => {
+  for (const [op, val] of [[21, 0], [22, 320]]) {
+    const { H, id, main, events, flushMicro } = openSeekableVideo({
+      duration: 2, currentTime: 0, paused: true, withUrl: false,
+    });
+    main.readyState = 0;
+    const reqOut = new Float64Array(2);
+    const reqId = H.viewReadNext(id, reqOut);
+    H.viewControl(id, op, val);
+    H.viewReadAnswer(id, reqId, new Uint8Array([1, 2, 3, 4]), 4, false);
+    await flushMicro();
+    assert.deepEqual(events.filter((e) => e[0] === 6), [[6, id, -1]], `op ${op}: first supply must not erase queued -1`);
+    events.length = 0;
+    assert.equal(H.viewText(id, 2), '-1', `op ${op}: viewText(id, 2) must remain "-1"`);
+  }
+});
+
+test('grab_frame(ms): implicit clear/replace emits -1 to release outside_grab ticket; stale currentSrc after removeAttribute("src") rejected', async () => {
+  const { H, id, main, videos, events, flushMicro } = openSeekableVideo({
+    duration: 10, currentTime: 0, paused: true,
+  });
+  // Source replaced on el -> offscreen uses new el.src, NOT stale v.url
+  main.src = 'blob:replaced-video';
+  H.viewControl(id, 21, 1000);
+  const offNew = videos[1];
+  assert.equal(offNew.src, 'blob:replaced-video', 'uses replaced el.src instead of stale v.url');
+
+  // Stale emptied while el still points to the same grabSrc must NOT cancel the new grab
+  main.fire('emptied');
+  assert.ok(offNew.listenerCount() > 0, 'emptied matching active grabSrc does not kill new grab');
+
+  // Removing src on el (leaving stale currentSrc as Chromium does) + emptied fails in-flight grab with -1 immediately
+  main.removeAttribute('src');
+  main.readyState = 0;
+  main.networkState = 0;
+  assert.equal(main.currentSrc, 'blob:replaced-video', 'stale currentSrc still present on element');
+  main.fire('emptied');
+  assert.equal(offNew.listenerCount(), 0, 'emptied after removeAttribute("src") cancels in-flight grab');
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, -1]], 'implicit source clear emits OUTSIDE_GRAB(-1) to close ticket');
+  assert.equal(H.viewText(id, 2), '-1');
+
+  // Subsequent grab after removeAttribute('src') + load() must NOT read stale currentSrc or stale v.url
+  const countBefore = videos.length;
+  H.viewControl(id, 21, 1500);
+  await flushMicro();
+  assert.equal(videos.length, countBefore, 'cleared src never falls back to stale currentSrc/v.url');
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+  assert.equal(H.viewText(id, 2), '-1');
+
+  // Setting srcObject on el -> never falls back to stale currentSrc/v.url
+  main.srcObject = { kind: 'MediaSource' };
+  main.readyState = 4;
+  H.viewControl(id, 21, 5000);
+  await flushMicro();
+  assert.equal(videos.length, countBefore, 'el.srcObject never falls back to stale v.url');
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+});
+
+test('grab_frame(ms): concurrent grab, op 23 cancel, viewClose and H.stop cancel stale offscreen grabs cleanly', async () => {
+  const { H, id, videos, events, timers, revokedUrls, framePng, flushMicro } = openSeekableVideo({
+    duration: 10, currentTime: 0, paused: false,
+  });
+
+  // Start first grab at 1000 ms, then supersede with second grab at 3000 ms
+  H.viewControl(id, 21, 1000);
+  const off1 = videos[1];
+  H.viewControl(id, 21, 3000);
+  const off2 = videos[2];
+  assert.equal(off1.listenerCount(), 0, 'superseded offscreen <video> cleaned up immediately');
+  assert.equal(off1.src, '');
+  assert.equal(timers.size, 1, 'only the active grab has a timer');
+
+  // Stale events on off1 must be completely ignored
+  off1.readyState = 2;
+  off1.currentTime = 1.0;
+  off1.fire('loadedmetadata');
+  off1.fire('seeked');
+  off1.fire('error');
+  await flushMicro();
+  assert.equal(events.length, 0, 'stale offscreen events never emit OUTSIDE_GRAB');
+
+  // Second grab finishes normally
+  off2.readyState = 1;
+  off2.fire('loadedmetadata');
+  off2.readyState = 2;
+  off2.fire('seeked');
+  off2.presentFrame(3.0);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, 1]]);
+  assert.deepEqual(H.viewStill(id), framePng(3000));
+
+  // Cancel via op 23 while in flight
+  H.viewControl(id, 21, 2000);
+  const off3 = videos[3];
+  H.viewControl(id, 23, 0);
+  assert.equal(off3.listenerCount(), 0);
+  assert.equal(off3.src, '');
+  assert.equal(timers.size, 0);
+  off3.readyState = 2;
+  off3.fire('seeked');
+  await flushMicro();
+  assert.equal(events.length, 0);
+
+  // Close view while in flight: offscreen <video> cleaned up BEFORE URL.revokeObjectURL
+  H.viewControl(id, 21, 4000);
+  const off4 = videos[4];
+  H.viewClose(id);
+  assert.equal(off4.listenerCount(), 0);
+  assert.equal(off4.src, '');
+  assert.equal(timers.size, 0);
+  assert.equal(revokedUrls.length, 1);
+  assert.deepEqual(revokedUrls[0].activeOffscreenListeners, [0, 0, 0, 0]);
+  off4.readyState = 2;
+  off4.fire('seeked');
+  await flushMicro();
+  assert.equal(events.length, 0);
+
+  // H.stop() while in flight cleans up active offscreen grab
+  const s2 = openSeekableVideo({ duration: 10, currentTime: 0, paused: false });
+  s2.H.viewControl(s2.id, 21, 2500);
+  const off5 = s2.videos[1];
+  s2.H.stop();
+  assert.equal(off5.listenerCount(), 0);
+  assert.equal(off5.src, '');
+  assert.equal(s2.timers.size, 0);
+});
+
+test('grab_frame(ms): offscreen error, timeout, tainted canvas and srcObject-only video fail cleanly with -1', async () => {
+  const { H, id, videos, events, timers, flushMicro } = openSeekableVideo({
+    duration: 10, currentTime: 0, paused: false,
+  });
+
+  // Decode error on offscreen <video>
+  H.viewControl(id, 21, 1500);
+  const offErr = videos[1];
+  offErr.fire('error');
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+  assert.equal(H.viewText(id, 2), '-1');
+  assert.equal(offErr.listenerCount(), 0);
+  assert.equal(offErr.src, '');
+  assert.equal(timers.size, 0);
+
+  // Timeout on offscreen <video>
+  H.viewControl(id, 21, 2500);
+  const offTimeout = videos[2];
+  assert.equal(timers.size, 1);
+  const [[tid, entry]] = [...timers.entries()];
+  timers.delete(tid);
+  entry.fn();
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+  assert.equal(H.viewText(id, 2), '-1');
+  assert.equal(offTimeout.listenerCount(), 0);
+  assert.equal(offTimeout.src, '');
+  assert.equal(timers.size, 0);
+
+  // Tainted canvas on offscreen <video>
+  H.viewControl(id, 21, 3500);
+  const offTainted = videos[3];
+  offTainted.tainted = true;
+  offTainted.readyState = 1;
+  offTainted.fire('loadedmetadata');
+  offTainted.readyState = 2;
+  offTainted.fire('seeked');
+  offTainted.presentFrame(3.5);
+  await flushMicro();
+  assert.deepEqual(events.splice(0), [[6, id, -1]]);
+  assert.equal(H.viewText(id, 2), '-1');
+  assert.equal(offTainted.listenerCount(), 0);
+
+  // MediaSource / srcObject without reusable URL: never detach srcObject, fail cleanly when outside fast path
+  const mediaSource = { kind: 'MediaSource' };
+  const sObj = openSeekableVideo({ duration: 10, currentTime: 0, paused: false, withUrl: false, srcObject: mediaSource });
+  sObj.H.viewControl(sObj.id, 21, 5000);
+  await sObj.flushMicro();
+  assert.equal(sObj.videos.length, 1, 'no offscreen <video> created for srcObject-only video');
+  assert.equal(sObj.main.srcObject, mediaSource, 'main srcObject never detached');
+  assert.deepEqual(sObj.events.splice(0), [[6, sObj.id, -1]]);
+  assert.equal(sObj.H.viewText(sObj.id, 2), '-1');
+});
