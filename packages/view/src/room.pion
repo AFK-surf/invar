@@ -15,8 +15,9 @@ import "signals"
 pub struct Room {
   priv tree : Tree
   priv at : Int
-  priv wide : signals::Signal[Double]
+  priv across : signals::Signal[Double]
   priv high : signals::Signal[Option[Double]]
+  priv measured_wide : Array[(View, signals::Signal[Double])]
   priv measured : Array[(View, signals::Signal[Double])]
 }
 
@@ -47,8 +48,9 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
     let room : Room = Room::{
       tree: tree,
       at: x.at,
-      wide: signals::signal_by(0.0, same=view_eq_same),
+      across: signals::signal_by(0.0, same=view_eq_same),
       high: signals::signal_by(Option::None, same=view_eq_same),
+      measured_wide: [],
       measured: [],
     }
     let placed = RoomPlacement::{ made: false, width: -1.0, height: None, probed: false }
@@ -60,12 +62,12 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
     // Queue it once, and only after it has a real placement to return to.
     let restore = fn() -> Bool {
       placed.probed = false
-      if !held.alive() || (room.wide.untracked() == placed.width && room.high.untracked() == placed.height) {
+      if !held.alive() || (room.across.untracked() == placed.width && room.high.untracked() == placed.height) {
         return false
       }
       tree.in_room(x.at, fn() {
         room.high.set(placed.height)
-        room.wide.set(placed.width)
+        room.across.set(placed.width)
         tree.room_bindings_run()
         room.measure(placed.width)
       })
@@ -110,7 +112,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         }
         if !placed.made {
           placed.made = true
-          room.wide.set(w)
+          room.across.set(w)
           let enter_opt = ctx_enter.v
           ctx_enter.v = None
           match enter_opt {
@@ -124,7 +126,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
             None => held.owning(fn() { make(held, room) })
           }
         } else {
-          room.wide.set(w)
+          room.across.set(w)
         }
         tree.room_bindings_run()
         // (grown down its box where what holds by_room can give that more height than what it holds comes to
@@ -183,7 +185,7 @@ fn Tree::by_room_fills_down(self : Tree, at : Int) -> Bool {
 /// How wide what is made in it is given to be (the content box of View::by_room's node, as the layout comes to it),
 /// followed: what reads it made and said again as it comes out otherwise, in that same layout.
 pub fn Room::width(self : Room) -> Double {
-  self.wide.get()
+  self.across.get()
 }
 
 ///|
@@ -194,6 +196,39 @@ pub fn Room::width(self : Room) -> Double {
 /// made by it would be made by itself.
 pub fn Room::height(self : Room) -> Option[Double] {
   self.high.get()
+}
+
+///|
+/// The natural border-box width of `v` with no width limit, measured and followed
+/// in the same layout as Room::tall. Apply a shared width to a holder around
+/// `v`: what reads this must not change the measured width itself.
+/// Returns zero before measurement or for a dead view or one in another tree.
+pub fn Room::wide(self : Room, v : View) -> Double {
+  guard physical_equal(v.tree, self.tree) && v.alive() else { return 0.0 }
+  for m in self.measured_wide {
+    if m.0.at == v.at && m.0.gen == v.gen {
+      return m.1.get()
+    }
+  }
+  let cell = signals::signal_by(0.0, same=view_eq_same)
+  self.measured_wide.push((v, cell))
+  if self.tree.rooming == self.at {
+    self.measure_one_wide(v, cell)
+    return cell.get()
+  }
+  self.tree.layout_marked_at(self.at)
+  cell.get()
+}
+
+///|
+fn Room::measure_one_wide(self : Room, v : View, cell : signals::Signal[Double]) -> Unit {
+  guard v.alive() else { return }
+  cell.set(self.width_at(v))
+}
+
+///|
+fn Room::width_at(self : Room, v : View) -> Double {
+  self.tree.measured_width_of(self.tree.nodes[v.at].flex, 0.0 / 0.0, outside=false)
 }
 
 ///|
@@ -210,7 +245,7 @@ pub fn Room::tall(self : Room, v : View) -> Double {
   self.measured.push((v, cell))
   // (first asked as it is made in the layout: measured there; else as it is next laid out)
   if self.tree.rooming == self.at {
-    self.measure_one(v, cell, self.wide.untracked())
+    self.measure_one(v, cell, self.across.untracked())
     return cell.get()
   }
   self.tree.layout_marked_at(self.at)
@@ -218,10 +253,18 @@ pub fn Room::tall(self : Room, v : View) -> Double {
 }
 
 ///|
-/// What is measured in it, each measured at width `w` and told, what reads it made and said by that; then measured
-/// again, each the same (what reads how tall it is changes nothing in it). Those let go forgotten.
+/// Settle widths before heights, including widths first requested by a height
+/// binding. Recheck measurements if any binding changed layout.
 fn Room::measure(self : Room, w : Double) -> Unit {
   let mut kept = 0
+  for i, m in self.measured_wide {
+    if m.0.alive() {
+      if kept != i { self.measured_wide[kept] = m }
+      kept += 1
+    }
+  }
+  while self.measured_wide.length() > kept { self.measured_wide.pop() }
+  kept = 0
   for i, m in self.measured {
     if m.0.alive() {
       if kept != i { self.measured[kept] = m }
@@ -229,16 +272,31 @@ fn Room::measure(self : Room, w : Double) -> Unit {
     }
   }
   while self.measured.length() > kept { self.measured.pop() }
-  let mut i = 0
+  let mut wi = 0
+  let mut hi = 0
   let marks = self.tree.room_marks
-  // (one asked as those read are made is measured as it is asked: those after it too)
-  while i < self.measured.length() {
-    let (v, cell) = self.measured[i]
-    self.measure_one(v, cell, w)
+  while wi < self.measured_wide.length() || hi < self.measured.length() {
+    if wi < self.measured_wide.length() {
+      let (v, cell) = self.measured_wide[wi]
+      self.measure_one_wide(v, cell)
+      wi += 1
+    } else {
+      let (v, cell) = self.measured[hi]
+      self.measure_one(v, cell, w)
+      hi += 1
+    }
     self.tree.room_bindings_run()
-    i = i + 1
   }
   if self.tree.room_marks > marks {
+    for m in self.measured_wide {
+      let (v, cell) = m
+      if v.alive() {
+        let nw = self.width_at(v)
+        if nw != cell.untracked() {
+          halt::saying("Room::wide: what reads how wide a node made by its room comes to changed that (\{nw.to_string()} for \{cell.untracked().to_string()}): say it outside what is measured", loc="view/src/room.pion:296:11")
+        }
+      }
+    }
     for m in self.measured {
       let (v, cell) = m
       if v.alive() {
