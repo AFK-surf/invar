@@ -55,7 +55,7 @@ fn speculative_room_case(wrapped : Bool, branches : Bool, outside : Bool, alone~
   })
   tree.frame(400.0, 200.0, now=0.0)
   let (_, _, first, _) = boxes[0].rect()
-  debug_assert(first == 460.0 && rooms[0].wide.untracked() == first, "first frame: \{first} vs \{rooms[0].wide.untracked()}")
+  debug_assert(first == 460.0 && rooms[0].across.untracked() == first, "first frame: \{first} vs \{rooms[0].across.untracked()}")
   widths.clear()
   if outside {
     tree.measured_height_of(tree.nodes[boxes[0].at].flex, 110.0)
@@ -121,7 +121,7 @@ test "speculative room nested tall keeps the probe until measurement returns" {
   debug_assert(tall.v == 30.0, "initial tall \{tall.v}")
   let h = tree.measured_height_of(tree.nodes[boxes[0].at].flex, 110.0)
   debug_assert(h == 20.0, "narrow measurement \{h}")
-  debug_assert(tall.v == 30.0 && rooms[0].wide.untracked() == 360.0, "restored tall \{tall.v}, inner \{rooms[0].wide.untracked()}")
+  debug_assert(tall.v == 30.0 && rooms[0].across.untracked() == 360.0, "restored tall \{tall.v}, inner \{rooms[0].across.untracked()}")
   tree.dispose()
 }
 
@@ -165,11 +165,11 @@ test "speculative room first stretched placement and outside path" {
     }).pad(10.0))
   })
   tree.frame(360.0, 200.0, now=0.0)
-  let initial = rooms[0].wide.untracked()
+  let initial = rooms[0].across.untracked()
   debug_assert(initial == 340.0, "first stretched content width \{initial}")
   let y = tree.y_in_held(boxes[0].at, targets[0].at, 135.0)
   debug_assert(y == Some(10.0), "path through padded room")
-  let actual = rooms[0].wide.untracked()
+  let actual = rooms[0].across.untracked()
   debug_assert(actual == initial, "path left width \{actual}")
   tree.dispose()
 }

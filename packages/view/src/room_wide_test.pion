@@ -1,0 +1,154 @@
+import "signals"
+
+test "Room::wide sizes three columns on the first pass and follows longer and shorter words" {
+  let control = Tree::new(fn(root) {
+    root.by_room(fn(held, _) { held.box(fn(v) { v.width(40.0) }) })
+  })
+  control.frame(240.0, 200.0, now=0.0)
+  let passes = control.work().passes
+  control.dispose()
+  let size = signals::signal(16.0)
+  let first = signals::signal("x")
+  let columns : Array[View] = []
+  let labels : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      for i in 0..<3 {
+        let row = held.box(fn(v) { v.row(true) })
+        let col = row.box(fn(_) { })
+        columns.push(col)
+        labels.push(col.box(fn(v) {
+          if i == 0 { v.words(first) } else { v.words(if i == 1 { "five!" } else { "abc" }) }
+          v.words_look(fn() { WordsLook::of(size.get()) })
+        }))
+      }
+      for col in columns {
+        col.min_width(fn() {
+          Some(dmax(room.wide(labels[0]), dmax(room.wide(labels[1]), room.wide(labels[2]))))
+        })
+      }
+    })
+  }, measure=fn(s, look, _, _) { (s.length().to_double() * look.size / 2.0, 16.0) })
+  let check = fn(now : Double, expected : Double) {
+    t.frame(240.0, 200.0, now=now)
+    debug_assert(columns.length() == 3, "all rows mounted")
+    for col in columns {
+      debug_assert((col.rect().2 - expected).abs() < 0.5, "width \{col.rect().2} expected \{expected}")
+    }
+  }
+  check(0.0, 40.0)
+  debug_assert(t.work().passes == passes, "no extra pass")
+  first.set("abcdefgh")
+  check(16.0, 64.0)
+  first.set("ab")
+  check(32.0, 40.0)
+  size.set(20.0)
+  check(48.0, 50.0)
+  size.set(12.0)
+  check(64.0, 30.0)
+  t.dispose()
+}
+
+test "Room::wide measures icon, gap and words before Room::tall wraps a growing sibling" {
+  let words = signals::signal("abc")
+  let cols : Array[View] = []
+  let labels : Array[View] = []
+  let values : Array[View] = []
+  let heights : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      for i in 0..<2 {
+        let row = held.box(fn(v) { v.row(true) })
+        let col = row.box(fn(_) { })
+        cols.push(col)
+        labels.push(col.box(fn(label) {
+          label.row(true).gap(4.0)
+          label.box(fn(icon) { icon.width(16.0).height(16.0) })
+          label.box(fn(text) {
+            if i == 0 { text.words(words) } else { text.words("xy") }
+          })
+        }))
+        values.push(row.box(fn(v) { v.words("value").grow(1.0) }))
+      }
+      for col in cols {
+        col.width(fn() { Some(dmax(room.wide(labels[0]), room.wide(labels[1]))) })
+      }
+      for value in values {
+        heights.push(held.box(fn(v) { v.height(fn() { Some(room.tall(value)) }) }))
+      }
+    }).width(200.0)
+  }, measure=fn(s, _, w, _) {
+    if s == "value" {
+      if w < 120.0 { (100.0, 40.0) } else { (120.0, 20.0) }
+    } else { (s.length().to_double() * 10.0, 16.0) }
+  })
+  let check = fn(now : Double, width : Double, height : Double) {
+    t.frame(200.0, 240.0, now=now)
+    for i in 0..<2 {
+      debug_assert(cols[i].rect().2 == width, "icon + gap + longest text")
+      debug_assert(heights[i].rect().3 == height && values[i].rect().3 == height, "same frame wrapping")
+    }
+  }
+  check(0.0, 50.0, 20.0)
+  words.set("abcdefgh")
+  check(16.0, 100.0, 40.0)
+  words.set("x")
+  check(32.0, 40.0, 20.0)
+  t.dispose()
+}
+
+test "Room::wide forgets removed rows and rejects stale and foreign views" {
+  let shown = signals::signal(false)
+  let rooms : Array[Room] = []
+  let extra : Array[View] = []
+  let cols : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      rooms.push(room)
+      let badge = held.box(fn(v) {
+        v.padding((5.0, 5.0, 5.0, 5.0)).margin((3.0, 3.0, 3.0, 3.0)).max_width(35.0)
+        v.box(fn(child) { child.width(30.0) })
+      })
+      held.show(fn() { shown.get() }, fn(row) {
+        extra.push(row.box(fn(v) { v.width(80.0) }))
+      })
+      cols.push(held.box(fn(col) {
+        col.width(fn() {
+          let w = room.wide(badge)
+          if shown.get() && !extra.is_empty() { Some(dmax(w, room.wide(extra[extra.length() - 1]))) } else { Some(w) }
+        })
+      }))
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let room = rooms[0]
+  debug_assert(cols[0].rect().2 == 35.0, "padding and max width, excluding margin")
+  shown.set(true)
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(cols[0].rect().2 == 80.0 && room.measured_wide.length() == 2, "new row")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=32.0)
+  debug_assert(cols[0].rect().2 == 35.0 && !extra[0].alive(), "shrink on removal")
+  let other = Tree::new(fn(_) { })
+  debug_assert(room.wide(extra[0]) == 0.0 && room.wide(other.root()) == 0.0, "invalid handles")
+  debug_assert(room.measured_wide.length() == 1, "dead measurement pruned")
+  other.dispose()
+  t.dispose()
+}
+
+let room_wide_cycle : Option[String] = build_define("ROOM_WIDE_CYCLE")
+
+// Run separately with -D ROOM_WIDE_CYCLE=1 to check the fatal Room::wide diagnostic.
+test "Room::wide rejects feedback into the measured width" {
+  let feedback = room_wide_cycle == Some("1")
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      let source = held.box(fn(v) { v.width(20.0) })
+      let target = if feedback { source } else { held.box(fn(_) { }) }
+      target.width(fn() { Some(room.wide(source) + 1.0) })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.dispose()
+  debug_assert(!feedback, "expected Room::wide to halt")
+}
