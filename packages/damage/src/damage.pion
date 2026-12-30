@@ -1238,11 +1238,13 @@ fn Damage::pair_step_from(
     self.step_known = false
     return
   }
-  let oa = ka * inst_size
-  let ob = kb * inst_size
-  guard ka >= 0 && kb >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+  guard ka >= 0 && kb >= 0 && ka < a.length() / inst_size && kb < b.length() / inst_size else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:pair_step_from")
   }
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L) }
+  let pb = unsafe { ptr_offset(fixed_array_data_ptr(b), ob.to_int64() * 4L) }
   let kind = b[ob + 5].to_int()
   if (first_diff == 0 && a[oa + 5] != b[ob + 5]) || kind == 13 {
     self.step_known = false
@@ -1311,7 +1313,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 8 (slots 8..15)
   if first_diff <= 8 {
-    if slots_differ(a, oa + 8, b, ob + 8, 4) {
+    if unsafe { slots_differ_4(pa, pb, 32L) } {
       any = true
       for j in 8..<12 {
         let u = a[oa + j].to_double()
@@ -1321,7 +1323,7 @@ fn Damage::pair_step_from(
         }
       }
     }
-    if slots_differ(a, oa + 12, b, ob + 12, 4) {
+    if unsafe { slots_differ_4(pa, pb, 48L) } {
       any = true
       if kind == 0 {
         for j in 12..<16 {
@@ -1381,7 +1383,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 16 (slots 16..23)
   if first_diff <= 16 {
-    if slots_differ(a, oa + 16, b, ob + 16, 4) {
+    if unsafe { slots_differ_4(pa, pb, 64L) } {
       any = true
       for j in 16..<20 {
         let u = a[oa + j].to_double()
@@ -1395,7 +1397,7 @@ fn Damage::pair_step_from(
         }
       }
     }
-    if slots_differ(a, oa + 20, b, ob + 20, 4) {
+    if unsafe { slots_differ_4(pa, pb, 80L) } {
       if a[oa + 20] != b[ob + 20] {
         self.step_known = false
         return
@@ -1440,7 +1442,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 24 (slots 24..31)
   if first_diff <= 24 {
-    if slots_differ(a, oa + 24, b, ob + 24, 8) {
+    if unsafe { slots_differ_8(pa, pb, 96L) } {
       any = true
       for j in 24..<28 {
         let u = a[oa + j].to_double()
@@ -1480,7 +1482,7 @@ fn Damage::pair_step_from(
         any = true
         turn = (b32 - a32).abs()
       }
-      if slots_differ(a, oa + 33, b, ob + 33, 7) {
+      if unsafe { Float::from_bits(ptr_read_i32(pa, 132L)) != Float::from_bits(ptr_read_i32(pb, 132L)) || slots_differ_4(pa, pb, 136L) || slots_differ_2(pa, pb, 152L) } {
         if a[oa + 35] != b[ob + 35] {
           self.step_known = false
           return
@@ -1508,7 +1510,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 40 (slots 40..47): all length/place (0).
   if first_diff <= 40 {
-    if slots_differ(a, oa + 40, b, ob + 40, 8) {
+    if unsafe { slots_differ_8(pa, pb, 160L) } {
       any = true
       for j in 40..<48 {
         let u = a[oa + j].to_double()
@@ -1525,7 +1527,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 48 (slots 48..55): 48..51 are ink (1), 52..55 are length/place (0).
   if first_diff <= 48 {
-    if slots_differ(a, oa + 48, b, ob + 48, 8) {
+    if unsafe { slots_differ_8(pa, pb, 192L) } {
       any = true
       for j in 48..<52 {
         let u = a[oa + j].to_double()
@@ -1548,7 +1550,7 @@ fn Damage::pair_step_from(
     }
   }
   // Chunk 56 (slots 56..63): all length/place (0): 56..59 where it fades across, 60..63 its first rounded shape's rect.
-  if slots_differ(a, oa + 56, b, ob + 56, 8) {
+  if unsafe { slots_differ_8(pa, pb, 224L) } {
     any = true
     for j in 56..<64 {
       let u = a[oa + j].to_double()
@@ -1606,9 +1608,108 @@ fn Damage::pair_step_from(
   self.step_ink = dmax(self.step_ink, ink)
 }
 
+/// Check whether 2 consecutive Float32 slots starting at `off` bytes differ numerically (`-0.0f == +0.0f`, `NaN != NaN`).
+unsafe fn slots_differ_2(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let lo = ptr_read_i64(pa, off)
+  let nan_signs = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) & 0x8000000080000000L
+  let bits = lo ^ ptr_read_i64(pb, off)
+  if (bits | nan_signs) == 0L {
+    return false
+  }
+  if (bits & 0x7fffffff7fffffffL) != 0L {
+    return true
+  }
+  Float::from_bits(ptr_read_i32(pa, off)) != Float::from_bits(ptr_read_i32(pb, off)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 4L)) != Float::from_bits(ptr_read_i32(pb, off + 4L))
+}
+
+/// Check whether 4 consecutive Float32 slots starting at `off` bytes differ numerically (`-0.0f == +0.0f`, `NaN != NaN`).
+unsafe fn slots_differ_4(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let lo = ptr_read_i64(pa, off)
+  let hi = ptr_read_i64(pa, off + 8L)
+  let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+  ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+  let bits = (lo ^ ptr_read_i64(pb, off)) | (hi ^ ptr_read_i64(pb, off + 8L))
+  if (bits | (nan & 0x8000000080000000L)) == 0L {
+    return false
+  }
+  if (bits & 0x7fffffff7fffffffL) != 0L {
+    return true
+  }
+  Float::from_bits(ptr_read_i32(pa, off)) != Float::from_bits(ptr_read_i32(pb, off)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 4L)) != Float::from_bits(ptr_read_i32(pb, off + 4L)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 8L)) != Float::from_bits(ptr_read_i32(pb, off + 8L)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 12L)) != Float::from_bits(ptr_read_i32(pb, off + 12L))
+}
+
+/// Check whether 8 consecutive Float32 slots starting at `off` bytes differ numerically (`-0.0f == +0.0f`, `NaN != NaN`).
+unsafe fn slots_differ_8(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let a0 = ptr_read_i64(pa, off)
+  let a1 = ptr_read_i64(pa, off + 8L)
+  let a2 = ptr_read_i64(pa, off + 16L)
+  let a3 = ptr_read_i64(pa, off + 24L)
+  let nan = ((a0 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+  ((a1 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+  ((a2 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+  ((a3 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+  let bits = (a0 ^ ptr_read_i64(pb, off)) |
+  (a1 ^ ptr_read_i64(pb, off + 8L)) |
+  (a2 ^ ptr_read_i64(pb, off + 16L)) |
+  (a3 ^ ptr_read_i64(pb, off + 24L))
+  if (bits | (nan & 0x8000000080000000L)) == 0L {
+    return false
+  }
+  if (bits & 0x7fffffff7fffffffL) != 0L {
+    return true
+  }
+  slots_differ_4(pa, pb, off) || slots_differ_4(pa, pb, off + 16L)
+}
+
 fn slots_differ(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int, count : Int) -> Bool {
-  for j in 0..<count {
-    if a[ia + j] != b[ib + j] { return true }
+  if count <= 0 {
+    return false
+  }
+  guard ia >= 0 && ib >= 0 && ia <= a.length() - count && ib <= b.length() - count else {
+    halt::saying("damage: an instance past its frame", loc="damage.pion:slots_differ")
+  }
+  unsafe {
+    let pa = ptr_offset(fixed_array_data_ptr(a), ia.to_int64() * 4L)
+    let pb = ptr_offset(fixed_array_data_ptr(b), ib.to_int64() * 4L)
+    let end = count.to_int64() * 4L
+    let mut at = 0L
+    if ((ia | ib) & 1) != 0 {
+      if (ia & 1) != (ib & 1) {
+        while at < end {
+          if Float::from_bits(ptr_read_i32(pa, at)) != Float::from_bits(ptr_read_i32(pb, at)) {
+            return true
+          }
+          at += 4L
+        }
+        return false
+      }
+      if Float::from_bits(ptr_read_i32(pa, at)) != Float::from_bits(ptr_read_i32(pb, at)) {
+        return true
+      }
+      at += 4L
+    }
+    while at + 8L <= end {
+      let lo = ptr_read_i64(pa, at)
+      let nan_signs = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) & 0x8000000080000000L
+      let bits = lo ^ ptr_read_i64(pb, at)
+      if (bits | nan_signs) != 0L {
+        if (bits & 0x7fffffff7fffffffL) != 0L {
+          return true
+        }
+        if Float::from_bits(ptr_read_i32(pa, at)) != Float::from_bits(ptr_read_i32(pb, at)) ||
+        Float::from_bits(ptr_read_i32(pa, at + 4L)) != Float::from_bits(ptr_read_i32(pb, at + 4L)) {
+          return true
+        }
+      }
+      at += 8L
+    }
+    if at < end {
+      return Float::from_bits(ptr_read_i32(pa, at)) != Float::from_bits(ptr_read_i32(pb, at))
+    }
   }
   false
 }
@@ -2139,8 +2240,7 @@ fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : D
   }
 }
 
-fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
-  let prev = self.prev
+fn Damage::next_changed(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   let was = self.scratch.dmg_was
   let now = self.scratch.dmg_now
   let old_changed = self.scratch_old_changed
@@ -2351,7 +2451,7 @@ fn Damage::try_expanded_diff(
   let r = self.scratch.dmg_was
   let emit_one = fn(buf : FixedArray[Float], k : Int, tag : Int, old : Bool) -> Unit {
     if tag >= 0 {
-      self.next_changed_far(inst, count, n_old, emit_order, most_area, step_skip,
+      self.next_changed_far(prev, inst, count, n_old, emit_order, most_area, step_skip,
         if old { tag } else { -1 }, if old { -1 } else { tag }, 0)
       return
     }
@@ -2387,7 +2487,7 @@ fn Damage::try_expanded_diff(
     } else if ta[ko] >= 0 && tb[kn] >= 0 {
       let diff = self.unit_diff(prev, ta[ko], inst, tb[kn], dirty_tids)
       if diff != -2 {
-        self.next_changed_far(inst, count, n_old, emit_order, most_area, step_skip, ta[ko], tb[kn], diff)
+        self.next_changed_far(prev, inst, count, n_old, emit_order, most_area, step_skip, ta[ko], tb[kn], diff)
       }
     } else if !exp_same(ko, kn) {
       emit_one(ea, ko, ta[ko], true)
@@ -2494,13 +2594,12 @@ fn Damage::lenses_past(self : Damage, prev : FixedArray[Float], inst : FixedArra
 
 /// As Damage::next_changed, of units that may lie anywhere in either frame, noted where the binding of glass may differ
 /// (Damage::note_rebind).
-fn Damage::next_changed_far(self : Damage, inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
-  let prev = self.prev
+fn Damage::next_changed_far(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   if !self.rebind &&
   ((k_old >= 0 && prev[k_old * inst_size + 5] >= f4_5) || (k >= 0 && inst[k * inst_size + 5] >= f4_5)) {
     self.note_rebind(prev, k_old, inst, k)
   }
-  self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k_old, k, diff)
+  self.next_changed(prev, inst, count, n_old, common_prefix, most_area, step_skip, k_old, k, diff)
 }
 
 fn Damage::changed(
@@ -2705,7 +2804,7 @@ fn Damage::changed(
         self.try_expanded_diff(prev, inst, count, n_old, step_skip, k, 1, 1, k, most_area, dirty_tids).0 {
           ()
         } else {
-          self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
+          self.next_changed(prev, inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
           // Runs at most once per frame: the guard above skips this branch once `self.scratch_whole` is true,
           // and `self.scratch_whole` is never reset to false inside this loop.
           if self.scratch_whole && span_possible && span_moves > 0 && news.length() >= 256 {
@@ -2761,7 +2860,7 @@ fn Damage::changed(
     // can split a translation into a deletion and an insertion. No unit
     // matched later can cross this pair in either drawing order.
     while !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size, window) {
-      self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, head, head, 0)
+      self.next_changed_far(prev, inst, count, n_old, common_prefix, most_area, step_skip, head, head, 0)
       head += 1
     }
     let n_a = n_old - tail - head
@@ -2794,17 +2893,17 @@ fn Damage::changed(
         if j < 0 {
           if span_ok { for q in 0..<n { olds.push(head + i + q) } }
           self.alone_changed(prev, head + i, n, true, common_prefix, most_area, fn(k) {
-            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, k, -1, 0)
+            self.next_changed_far(prev, inst, count, n_old, common_prefix, most_area, step_skip, k, -1, 0)
           })
         } else if i < 0 {
           if span_ok { for q in 0..<n { news.push(head + j + q) } }
           self.alone_changed(inst, head + j, n, false, common_prefix, most_area, fn(k) {
-            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, -1, k, 0)
+            self.next_changed_far(prev, inst, count, n_old, common_prefix, most_area, step_skip, -1, k, 0)
           })
         } else if !self.scratch_whole {
           let diff = self.unit_diff(prev, head + i, inst, head + j, dirty_tids)
           if diff != -2 {
-            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, head + i, head + j, diff)
+            self.next_changed_far(prev, inst, count, n_old, common_prefix, most_area, step_skip, head + i, head + j, diff)
           }
         }
         span_ok || !self.scratch_whole
@@ -2834,7 +2933,7 @@ fn Damage::changed(
       }
     } else {
       self.note_rebind(prev, shift_k, inst, shift_k)
-      self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, shift_k, shift_k, shift_diff)
+      self.next_changed(prev, inst, count, n_old, common_prefix, most_area, step_skip, shift_k, shift_k, shift_diff)
     }
   }
   for one in list_diffs {
@@ -2855,7 +2954,7 @@ fn Damage::changed(
       // (one kept as a group of no headers that no shift says: what of it changed where it is)
       ()
     } else {
-      self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
+      self.next_changed(prev, inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
     }
   }
   self.runs_end(most_area)
@@ -3167,14 +3266,26 @@ fn Scratch::add_part(self : Scratch, parts : Array[Rect], r : Rect, orders~ : Ar
   true
 }
 
-fn Scratch::add_parts_batch(self : Scratch, parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int], limit~ : Double = 1.0e300) -> Unit {
+fn Scratch::add_parts_batch(self : Scratch, parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int], limit~ : Double = 1.0e300, stop_at~ : Double = 1.0e300) -> Unit {
+  let stop_hi = if stop_at < 1.0e299 { dmax(stop_at + 1.0, stop_at * (1.0 + 1.0e-6)) } else { 1.0e300 }
+  let check_area = stop_hi < 1.0e299
   let mut grew = false
+  let mut since_check = 0.0
   for i, r in more {
     if append_part(parts, r, orders~, order=more_at[i]) {
       grew = true
+      if check_area {
+        since_check += (r.x1 - r.x0) * (r.y1 - r.y0)
+      }
       if parts.length() >= compact_at {
         self.merge_near(parts, orders~, limit~)
         if parts.length() >= compact_at { fewer(parts, orders~) }
+        if check_area && since_check >= stop_hi * 0.5 {
+          since_check = 0.0
+          if self.parts_area(parts) >= stop_hi {
+            return
+          }
+        }
       }
     }
   }

@@ -1,0 +1,488 @@
+fn sca_put(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) -> Unit {
+  let o = k * inst_size
+  for j in 0..<inst_size {
+    a[o + j] = f0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 8] = 0.5
+  a[o + 9] = 0.6
+  a[o + 10] = 0.7
+  a[o + 11] = alpha.to_float()
+  a[o + 18] = 800.0
+  a[o + 19] = 760.0
+}
+
+/// 120 cards laid out 6 per row across 800px (120px wide, 6px gap, pitch 126px):
+/// `slot = (i + frame) % 120`, matching a 6-column rotating card grid.
+fn sca_reorder_rot6(frame : Int, per_card_clip : Bool, w : Double, h : Double, extra_glyphs : Int) -> FixedArray[Float] {
+  let cards = 120
+  let cols = 6
+  let cw = 120.0
+  let ch = 30.0
+  let gx = 6.0
+  let gy = 6.0
+  let mx = 25.0
+  let my = 16.0
+  let n = 1 + cards * (1 + extra_glyphs)
+  let a = make_floats(n * inst_size, f0)
+  sca_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[18] = w.to_float()
+  a[19] = h.to_float()
+  let mut k = 1
+  for i in 0..<cards {
+    let slot = (i + frame) % cards
+    let r = slot / cols
+    let c = slot % cols
+    let x = mx + c.to_double() * (cw + gx)
+    let y = my + r.to_double() * (ch + gy)
+    sca_put(a, k, x, y, cw, ch, 0, 1.0)
+    let o = k * inst_size
+    a[o + 8] = (0.15 + (i % 23).to_double() * 0.03).to_float()
+    a[o + 9] = (0.20 + (i % 17).to_double() * 0.04).to_float()
+    a[o + 10] = (0.30 + (i % 13).to_double() * 0.05).to_float()
+    if per_card_clip {
+      a[o + 16] = x.to_float()
+      a[o + 17] = y.to_float()
+      a[o + 18] = (x + cw).to_float()
+      a[o + 19] = (y + ch).to_float()
+    } else {
+      a[o + 18] = w.to_float()
+      a[o + 19] = h.to_float()
+    }
+    k += 1
+    for g in 0..<extra_glyphs {
+      sca_put(a, k, x + 8.0 + g.to_double() * 14.0, y + 8.0, 10.0, 14.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 12] = ((i * 7 + g * 3) % 64).to_double().to_float() * 0.01
+      if per_card_clip {
+        a[go + 16] = x.to_float()
+        a[go + 17] = y.to_float()
+        a[go + 18] = (x + cw).to_float()
+        a[go + 19] = (y + ch).to_float()
+      } else {
+        a[go + 18] = w.to_float()
+        a[go + 19] = h.to_float()
+      }
+      k += 1
+    }
+  }
+  a
+}
+
+fn sca_slots_differ_ref(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int, count : Int) -> Bool {
+  for j in 0..<count {
+    if a[ia + j] != b[ib + j] { return true }
+  }
+  false
+}
+
+test "slots_differ and fast width helpers match IEEE-754 inequality" {
+  let vals = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7f800001, 0x7fc00000, 0xffc01234]
+  let a = make_floats(64, f0)
+  let b = make_floats(64, f0)
+  for ia in [0, 1, 8, 33] {
+    for ib in [0, 1, 8, 33] {
+      for count in 0..<10 {
+        // Equal baseline.
+        for j in 0..<count {
+          a[ia + j] = Float::from_double(j.to_double() + 1.0)
+          b[ib + j] = a[ia + j]
+        }
+        debug_assert(slots_differ(a, ia, b, ib, count) == sca_slots_differ_ref(a, ia, b, ib, count), "equal mismatch")
+        if count > 0 {
+          for pos in 0..<count {
+            let saved_a = a[ia + pos]
+            let saved_b = b[ib + pos]
+            for ba in vals {
+              for bb in vals {
+                a[ia + pos] = Float::from_bits(ba)
+                b[ib + pos] = Float::from_bits(bb)
+                let want = sca_slots_differ_ref(a, ia, b, ib, count)
+                let got = slots_differ(a, ia, b, ib, count)
+                debug_assert(got == want, "slots_differ mismatch ia=\{ia} ib=\{ib} count=\{count} pos=\{pos}")
+              }
+            }
+            a[ia + pos] = saved_a
+            b[ib + pos] = saved_b
+          }
+        }
+      }
+    }
+  }
+  // Check slots_differ_2/4/8 directly against scalar scan across signed zero, Inf and NaN payloads.
+  let pa = unsafe { fixed_array_data_ptr(a) }
+  let pb = unsafe { fixed_array_data_ptr(b) }
+  for i in 0..<64 {
+    a[i] = Float::from_double(i.to_double() + 1.0)
+    b[i] = a[i]
+  }
+  for pos in 0..<8 {
+    for ba in vals {
+      for bb in vals {
+        a[16 + pos] = Float::from_bits(ba)
+        b[16 + pos] = Float::from_bits(bb)
+        debug_assert(
+          unsafe { slots_differ_8(pa, pb, 64L) } == sca_slots_differ_ref(a, 16, b, 16, 8),
+          "slots_differ_8 mismatch pos=\{pos}",
+        )
+        if pos < 4 {
+          debug_assert(
+            unsafe { slots_differ_4(pa, pb, 64L) } == sca_slots_differ_ref(a, 16, b, 16, 4),
+            "slots_differ_4 mismatch pos=\{pos}",
+          )
+        }
+        if pos < 2 {
+          debug_assert(
+            unsafe { slots_differ_2(pa, pb, 64L) } == sca_slots_differ_ref(a, 16, b, 16, 2),
+            "slots_differ_2 mismatch pos=\{pos}",
+          )
+        }
+      }
+    }
+    a[16 + pos] = Float::from_double((16 + pos).to_double() + 1.0)
+    b[16 + pos] = a[16 + pos]
+  }
+}
+
+test "pair_step_from preserves exact step across signed zeros and NaNs in slots 8..63" {
+  let d = Damage::new()
+  let a = make_floats(128, f0)
+  let b = make_floats(128, f0)
+  sca_put(a, 0, 10.0, 20.0, 30.0, 40.0, 0, 1.0)
+  sca_put(b, 0, 10.0, 20.0, 30.0, 40.0, 0, 1.0)
+  // Trigger first_diff == 0 with a 1pt x move, then verify -0.0f == +0.0f in all later slots.
+  b[0] = 11.0
+  for slot in 8..<64 {
+    if slot == 32 || slot == 35 { continue }
+    a[slot] = f0
+    b[slot] = -0.0
+    d.step_known = true
+    d.step_far = 0.0
+    d.step_ink = 0.0
+    d.pair_step_from(a, 0, b, 0, 0)
+    debug_assert(d.step_known, "signed zero broke step_known at slot \{slot}")
+    a[slot] = f0
+    b[slot] = f0
+  }
+  // A bit-identical NaN in slot 35 (flag) must compare unequal under IEEE-754 and invalidate step_known.
+  let nan = Float::from_bits(0x7fc00001)
+  a[35] = nan
+  b[35] = nan
+  d.step_known = true
+  d.step_far = 0.0
+  d.step_ink = 0.0
+  d.pair_step_from(a, 0, b, 0, 0)
+  debug_assert(!d.step_known, "bit-identical NaN must invalidate step_known at slot 35")
+  a[35] = f0
+  b[35] = f0
+  // Bit-identical NaN in slot 33 or 56 must still compare unequal (same as scalar slots_differ).
+  for slot in [33, 56] {
+    a[slot] = nan
+    b[slot] = nan
+    d.step_known = true
+    d.step_far = 0.0
+    d.step_ink = 0.0
+    d.pair_step_from(a, 0, b, 0, 0)
+    // `pair_step_from` enters the differing branch; `u.abs() > 1.0e6` is false for NaN, matching pre-existing behavior.
+    debug_assert(d.step_known, "pre-existing pair_step_from NaN behavior changed at slot \{slot}")
+    a[slot] = f0
+    b[slot] = f0
+  }
+}
+
+test "reorder rot6 delta=1 keeps exact partial shift (unclipped and clipped)" {
+  let w = 800.0
+  let h = 760.0
+  for clipped in [false, true] {
+    let a = sca_reorder_rot6(1, clipped, w, h, 6)
+    let b = sca_reorder_rot6(0, clipped, w, h, 6)
+    let n = a.length() / inst_size
+    let d = Damage::new()
+    let _ = d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+    let parts = d.next(b, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+    debug_assert(!cr_whole(parts), "delta=1 rot6 clipped=\{clipped} should stay partial")
+    let sh = d.shift()
+    match sh {
+      Some(s) => debug_assert(s.dx_px == -126 && s.dy_px == 0, "unexpected shift (\{s.dx_px},\{s.dy_px})")
+      None => abort("expected (-126, 0) shift on delta=1 rot6 clipped=\{clipped}")
+    }
+    debug_assert(d.whole_reason() == 0, "expected whole_reason 0")
+  }
+}
+
+test "reorder rot6 delta=3 and delta=2 clipped abort span_find_cut early without leaving shift or bogus told entry" {
+  let w = 800.0
+  let h = 760.0
+  for cfg in [(3, false), (3, true), (2, true)] {
+    let (delta, clipped) = cfg
+    let a = sca_reorder_rot6(delta, clipped, w, h, 6)
+    let b = sca_reorder_rot6(0, clipped, w, h, 6)
+    let n = a.length() / inst_size
+    let d = Damage::new()
+    d.tell(true)
+    let _ = d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+    d.scratch.span_more_parts.clear()
+    let parts = d.next(b, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+    debug_assert(cr_whole(parts), "delta=\{delta} rot6 clipped=\{clipped} must redraw whole")
+    debug_assert(d.shift() is None, "delta=\{delta} rot6 clipped=\{clipped} must clear shift")
+    debug_assert(!d.told().contains("shifted"), "rejected span_find_cut must not record a shift in told()")
+  }
+}
+
+test "add_parts_batch stop_at halts once merged area crosses threshold" {
+  let s = Scratch::new()
+  let more : Array[Rect] = []
+  let more_at : Array[Int] = []
+  // 24 non-overlapping 100x100 tiles along a 600x400 viewport (area = 240,000 == full).
+  for i in 0..<24 {
+    let x = (i % 6).to_double() * 100.0
+    let y = (i / 6).to_double() * 100.0
+    more.push(Rect::{ x0: x, y0: y, x1: x + 100.0, y1: y + 100.0 })
+    more_at.push(i)
+  }
+  let parts : Array[Rect] = []
+  let orders : Array[Int] = []
+  s.add_parts_batch(parts, more, orders, more_at, limit=120000.0, stop_at=120000.0)
+  let area = s.parts_area(parts)
+  debug_assert(area >= 120000.0, "stop_at must stop only once area >= stop_at, got \{area}")
+  debug_assert(area < 240000.0, "stop_at should halt before absorbing all 24 tiles, got \{area}")
+}
+
+test "reorder 3color 800x600 stays whole with no shift or bogus told entry" {
+  let w = 800.0
+  let h = 600.0
+  let cards = 120
+  let cols = 6
+  let cw = 120.0
+  let ch = 34.0
+  let gap = 6.0
+  let pad = 12.0
+  let rad = 6.0
+  let make_frame = fn(frame : Int, slot_order : Bool, per_card_clip : Bool) -> FixedArray[Float] {
+    let mut glyphs_total = 0
+    for i in 0..<cards {
+      let digits = if i >= 100 { 3 } else if i >= 10 { 2 } else { 1 }
+      glyphs_total += 6 + digits
+    }
+    let n = 1 + cards + glyphs_total
+    let a = make_floats(n * inst_size, f0)
+    a[2] = w.to_float()
+    a[3] = h.to_float()
+    a[11] = f1
+    a[18] = w.to_float()
+    a[19] = h.to_float()
+    let mut k = 1
+    for idx in 0..<cards {
+      let (id, pos) = if slot_order { ((idx + frame) % cards, idx) } else { (idx, (idx + frame) % cards) }
+      let r = pos / cols
+      let c = pos % cols
+      let x = pad + c.to_double() * (cw + gap)
+      let y = pad + r.to_double() * (ch + gap)
+      let o = k * inst_size
+      a[o] = x.to_float()
+      a[o + 1] = y.to_float()
+      a[o + 2] = cw.to_float()
+      a[o + 3] = ch.to_float()
+      let pal = id % 3
+      a[o + 8] = (0.18 + pal.to_double() * 0.25).to_float()
+      a[o + 9] = (0.24 + ((pal + 1) % 3).to_double() * 0.22).to_float()
+      a[o + 10] = (0.30 + ((pal + 2) % 3).to_double() * 0.20).to_float()
+      a[o + 11] = f1
+      a[o + 24] = rad.to_float()
+      a[o + 25] = rad.to_float()
+      a[o + 26] = rad.to_float()
+      a[o + 27] = rad.to_float()
+      a[o + 60] = x.to_float()
+      a[o + 61] = y.to_float()
+      a[o + 62] = (x + cw).to_float()
+      a[o + 63] = (y + ch).to_float()
+      if per_card_clip {
+        a[o + 16] = x.to_float()
+        a[o + 17] = y.to_float()
+        a[o + 18] = (x + cw).to_float()
+        a[o + 19] = (y + ch).to_float()
+      } else {
+        a[o + 18] = w.to_float()
+        a[o + 19] = h.to_float()
+      }
+      k += 1
+      let label = "Task #\{id}"
+      for g in 0..<label.length() {
+        let ch_code = label[g].to_int()
+        let go = k * inst_size
+        a[go] = (x + 10.0 + g.to_double() * 7.5).to_float()
+        a[go + 1] = (y + 10.0).to_float()
+        a[go + 2] = 6.5
+        a[go + 3] = 14.0
+        a[go + 5] = f1
+        a[go + 8] = 0.95
+        a[go + 9] = 0.95
+        a[go + 10] = 0.95
+        a[go + 11] = f1
+        a[go + 12] = (ch_code % 64).to_double().to_float() * 0.015
+        a[go + 13] = (ch_code / 64).to_double().to_float() * 0.015
+        if per_card_clip {
+          a[go + 16] = x.to_float()
+          a[go + 17] = y.to_float()
+          a[go + 18] = (x + cw).to_float()
+          a[go + 19] = (y + ch).to_float()
+        } else {
+          a[go + 18] = w.to_float()
+          a[go + 19] = h.to_float()
+        }
+        k += 1
+      }
+    }
+    a
+  }
+  for slot_order in [true, false] {
+    for clipped in [false, true] {
+      let a = make_frame(0, slot_order, clipped)
+      let b = make_frame(1, slot_order, clipped)
+      let n = a.length() / inst_size
+      let d = Damage::new()
+      d.tell(true)
+      let _ = d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+      let parts = d.next(b, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+      debug_assert(cr_whole(parts), "3color 800x600 slot=\{slot_order} clip=\{clipped} must redraw whole")
+      debug_assert(d.shift() is None, "3color 800x600 slot=\{slot_order} clip=\{clipped} must clear shift")
+      debug_assert(!d.told().contains("shifted"), "3color 800x600 must not record bogus shift in told()")
+    }
+  }
+}
+
+test "span_find_cut keeps non-layer side repaint when only one side is in a blur layer" {
+  // Mirrors a 200x140 scene with 8 moving strips and one 54x32 block clipped to 12px inside a blur layer in frame 0
+  // and drawn as a plain unclipped 54x32 rect in frame 1 (shifted by +6px).
+  let make_frame = fn(off : Double, has_layer : Bool) -> (FixedArray[Float], Int) {
+    let n = if has_layer { 11 } else { 9 }
+    let a = make_floats(n * inst_size, f0)
+    let mut k = 0
+    for r in 0..<8 {
+      if r == 4 {
+        let x = 112.0 + off
+        let y = 44.0
+        if has_layer {
+          // push blur layer (kind 14) clipped to [x, y, x+12, y+32]
+          let o0 = k * inst_size
+          a[o0] = x.to_float(); a[o0 + 1] = y.to_float(); a[o0 + 2] = 12.0; a[o0 + 3] = 32.0
+          a[o0 + 5] = 14.0; a[o0 + 7] = 2.0; a[o0 + 11] = f1
+          a[o0 + 16] = x.to_float(); a[o0 + 17] = y.to_float(); a[o0 + 18] = (x + 12.0).to_float(); a[o0 + 19] = (y + 32.0).to_float()
+          k += 1
+          let o1 = k * inst_size
+          a[o1] = x.to_float(); a[o1 + 1] = y.to_float(); a[o1 + 2] = 54.0; a[o1 + 3] = 32.0
+          a[o1 + 8] = 0.8; a[o1 + 11] = f1
+          a[o1 + 16] = x.to_float(); a[o1 + 17] = y.to_float(); a[o1 + 18] = (x + 12.0).to_float(); a[o1 + 19] = (y + 32.0).to_float()
+          k += 1
+          // pop blur layer (kind 15)
+          let o2 = k * inst_size
+          a[o2] = x.to_float(); a[o2 + 1] = y.to_float(); a[o2 + 2] = 12.0; a[o2 + 3] = 32.0
+          a[o2 + 5] = 15.0; a[o2 + 7] = 2.0; a[o2 + 11] = f1
+          a[o2 + 16] = x.to_float(); a[o2 + 17] = y.to_float(); a[o2 + 18] = (x + 12.0).to_float(); a[o2 + 19] = (y + 32.0).to_float()
+          k += 1
+        } else {
+          let o = k * inst_size
+          a[o] = x.to_float(); a[o + 1] = y.to_float(); a[o + 2] = 54.0; a[o + 3] = 32.0
+          a[o + 8] = 0.8; a[o + 11] = f1
+          a[o + 18] = 200.0; a[o + 19] = 140.0
+          k += 1
+        }
+      }
+      let o = k * inst_size
+      a[o] = (10.0 + off).to_float(); a[o + 1] = (4.0 + 16.0 * r.to_double()).to_float()
+      a[o + 2] = 70.0; a[o + 3] = 9.0
+      a[o + 8] = (0.15 + 0.03 * r.to_double()).to_float(); a[o + 9] = 0.2; a[o + 10] = 0.27; a[o + 11] = f1
+      a[o + 18] = 200.0; a[o + 19] = 140.0
+      k += 1
+    }
+    (a, n)
+  }
+  let (a, na) = make_frame(0.0, true)
+  let (b, nb) = make_frame(6.0, false)
+  let d = Damage::new()
+  let _ = d.next(a, na, 200.0, 140.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+  let parts = d.next(b, nb, 200.0, 140.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+  debug_assert(!cr_whole(parts), "expected partial damage")
+  // The full new unclipped block [118, 44, 172, 76] must be covered by dirty parts.
+  let mut covers_right = false
+  for p in parts {
+    if p.0 <= 118.0 && p.0 + p.2 >= 172.0 && p.1 <= 44.0 && p.1 + p.3 >= 76.0 {
+      covers_right = true
+    }
+  }
+  debug_assert(covers_right, "non-layer side [118,44,172,76] must be fully repainted")
+}
+
+test "span_find_cut bounds=true failure still retries bounds=false for paper_sweeps shift" {
+  let make_scene = fn(off : Double) -> FixedArray[Float] {
+    let a = make_floats(10 * inst_size, f0)
+    let put = fn(k : Int, x : Double, y : Double, w : Double, h : Double, left : Double, right : Double) -> Unit {
+      let i = k * inst_size
+      a[i] = x.to_float(); a[i + 1] = y.to_float(); a[i + 2] = w.to_float(); a[i + 3] = h.to_float()
+      a[i + 8] = (0.15 + 0.05 * k.to_double()).to_float(); a[i + 11] = f1
+      a[i + 16] = left.to_float(); a[i + 17] = 20.0; a[i + 18] = right.to_float(); a[i + 19] = 360.0
+    }
+    put(0, -30.0 - off, 35.0, 680.0, 315.0, 240.0, 525.0)
+    for k in 1..<9 {
+      put(k, 14.0 + off, 24.0 + 36.0 * k.to_double(), 160.0, 18.0, off, 200.0 + off)
+    }
+    put(9, 550.0 + off, 324.0, 14.0, 14.0, 540.0 + off, 580.0 + off)
+    a
+  }
+  let a = make_scene(0.0)
+  let b = make_scene(6.0)
+  let d = Damage::new()
+  let _ = d.next(a, 10, 600.0, 400.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+  let parts = d.next(b, 10, 600.0, 400.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+  debug_assert(!cr_whole(parts), "single-cut retry must succeed with partial shift")
+  match d.shift() {
+    Some(sh) => debug_assert(sh.dx_px == 6 && sh.dy_px == 0, "expected (+6, 0) shift")
+    None => abort("expected (+6, 0) shift on paper_sweeps retry")
+  }
+  let area = d.scratch.parts_area(d.scratch_parts)
+  debug_assert(area <= 2472.0 + 1.0, "expected ~2472px partial area, got \{area}")
+}
+
+test "span_find_cut preserves parent merge order across partial-reject scenes" {
+  let run_area = fn(seed : Int, n : Int) -> (Bool, Int) {
+    let make_f = fn(frame : Int) -> FixedArray[Float] {
+      let a = make_floats((n + 2) * inst_size, f0)
+      let mut state = seed.to_int64() + 1L
+      let rand = fn(m : Int) -> Int {
+        state = (state * 48271L) % 2147483647L
+        (state >> 8L).to_int() % m
+      }
+      for k in 0..<(n + 2) {
+        let o = k * inst_size
+        let mode = if k == 0 || k == n + 1 { 0 } else { rand(5) }
+        let w = rand(100) + 12
+        let h = rand(75) + 14
+        let x = 10 + rand(400 - 24 - w)
+        let y = 10 + rand(300 - 24 - h)
+        let l = x + (if mode == 4 { 0 } else { frame * 6 })
+        let t = y
+        a[o] = Float::from_int(l); a[o + 1] = Float::from_int(t)
+        a[o + 2] = Float::from_int(w); a[o + 3] = Float::from_int(h)
+        a[o + 8] = (0.02 * (k + 1).to_double() + (if mode == 4 { 0.12 * frame.to_double() } else { 0.0 })).to_float()
+        a[o + 11] = f1
+        a[o + 18] = Float::from_int(if mode == 3 && frame == 1 { l + w / 2 } else { 400 })
+        a[o + 19] = Float::from_int(300)
+      }
+      a
+    }
+    let d = Damage::new()
+    let _ = d.next(make_f(0), n + 2, 400.0, 300.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+    let parts = d.next(make_f(1), n + 2, 400.0, 300.0, 1.0, 0.93, 0.95, 0.97, shift_ok=true)
+    (cr_whole(parts), d.scratch.parts_area(d.scratch_parts).to_int())
+  }
+  // Exact parent merged areas: 8853->24558, 13395->44895, 10735->47304, 3291->31904.
+  for cfg in [(8853, 10, 24558), (13395, 25, 44895), (10735, 15, 47304), (3291, 3, 31904)] {
+    let (seed, n, want) = cfg
+    let (whole, area) = run_area(seed, n)
+    debug_assert(!whole && area == want, "seed=\{seed} want partial \{want}, got whole=\{whole} area=\{area}")
+  }
+}

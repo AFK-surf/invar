@@ -693,6 +693,11 @@ fn Damage::span_find_cut(
   let mut overflow = false
   // (all those cut, as many instances as they draw)
   let mut total = 0
+  guard count <= inst.length() / inst_size && n_old <= prev.length() / inst_size else {
+    halt::saying("damage: an instance past its frame", loc="span_shift.pion:span_find_cut")
+  }
+  let p_inst = unsafe { fixed_array_data_ptr(inst) }
+  let p_prev = unsafe { fixed_array_data_ptr(prev) }
   for p in 0..<n_run {
     carried.push(8)
     let j = run_new[p]
@@ -700,11 +705,17 @@ fn Damage::span_find_cut(
     if !head_cuts(inst, o) { continue }
     let w = unit_weight(inst, j)
     total += w
+    let o_bytes = (o + 16).to_int64() * 4L
+    let op_bytes = (run_old[p] * inst_size + 16).to_int64() * 4L
     let mut c = 0
     while c < cuts.length() {
       let q = cuts[c]
-      if nums_same(inst, run_new[q] * inst_size, inst, o, 16, 20) &&
-      nums_same(prev, run_old[q] * inst_size, prev, run_old[p] * inst_size, 16, 20) { break }
+      let qo_bytes = (run_new[q] * inst_size + 16).to_int64() * 4L
+      let qop_bytes = (run_old[q] * inst_size + 16).to_int64() * 4L
+      if unsafe {
+        !slots_differ_4(ptr_offset(p_inst, qo_bytes), ptr_offset(p_inst, o_bytes), 0L) &&
+        !slots_differ_4(ptr_offset(p_prev, qop_bytes), ptr_offset(p_prev, op_bytes), 0L)
+      } { break }
       c += 1
     }
     if c == cuts.length() {
@@ -995,14 +1006,16 @@ fn Damage::span_find_cut(
   let merged_at = self.scratch.span_more_orders
   merged_at.clear()
   let limit = if self.scratch_whole { most_area } else { self.scratch.parts_area(parts) }
-  self.scratch.add_parts_batch(merged, more, merged_at, more_at, limit=most_area)
+  self.scratch.add_parts_batch(merged, more, merged_at, more_at, limit=most_area, stop_at=limit)
+  let mut merged_area = self.scratch.parts_area(merged)
   for c in 0..<chg_old.length() {
-    if self.scratch.parts_area(merged) >= limit { break }
+    if merged_area >= limit { break }
     self.changed_reach(inst, chg_old[c], chg_new[c], self.scratch.dmg_was, self.scratch.dmg_now)
     if !self.scratch.dmg_was.empty() { let _ = self.scratch.add_part(merged, self.scratch.dmg_was, orders=merged_at, limit=most_area) }
     if !self.scratch.dmg_now.empty() { let _ = self.scratch.add_part(merged, self.scratch.dmg_now, orders=merged_at, limit=most_area) }
+    merged_area = self.scratch.parts_area(merged)
   }
-  if self.scratch.parts_area(merged) >= limit {
+  if merged_area >= limit {
     return miss
   }
   // (said: the parts compared before set anew)
@@ -1024,9 +1037,9 @@ fn Damage::span_find_cut(
     }
     if same_n {
       self.note_rebind(prev, chg_old[c], inst, chg_new[c])
-      self.next_changed(inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed(prev, inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
     } else {
-      self.next_changed_far(inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed_far(prev, inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
     }
   }
   self.runs_end(most_area)
