@@ -1573,3 +1573,237 @@ test "overlay occlude: quiet 0-angle turn cover rotated in on_before_frame repai
     }
   }
 }
+
+fn occ_idle_wake(kind : String, check : Bool) -> Unit {
+  set_view_cull_enabled(true)
+  let hidden = signals::signal(false)
+  let other = signals::signal(false)
+  let ticks = signals::ref_new(0)
+  let seen = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      page.fill().ground(0x00EE00FFL)
+      page.reacts(fn() { hidden.get() }, fn(value) { seen.v = value }, at_start=false)
+      if kind == "timer" {
+        for n in 1..<4 {
+          page.at_moment(page.cause_at() + n.to_double() * 1000.0, fn() { ticks.v += 1 })
+        }
+      }
+    })
+    root.box(fn(v) {
+      occ_full(v)
+      v.over(true).ground(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(check)
+  t.frames(8, ms=16.0)
+  debug_assert(occlude_hid_now(), "page hidden")
+  let paints = paints_alone.v
+  for i in 0..<3 {
+    if kind == "timer" {
+      debug_assert(g().wake_at > t.time(), "the timer asked for a frame")
+    } else if kind == "other" {
+      other.toggle()
+    } else {
+      hidden.toggle()
+    }
+    if kind == "timer" {
+      let due = g().wake_at
+      t.frame_at(due)
+      debug_assert(t.time() == due && ticks.v == i + 1, "timer ran at its deadline")
+    } else {
+      t.frame_at(t.time() + 16.0)
+    }
+    debug_assert(seen.v == hidden.untracked(), "the hidden page kept its subscription")
+    let f = t.frame_perf()
+    debug_assert(built_why.v == "" && !f.painted && f.looks && paints_alone.v == paints, "\{kind} tick \{i}: painted=\{f.painted} looks=\{f.looks} paints=\{paints_alone.v - paints} build=\{built_why.v} paint=\{painted_why.v}")
+  }
+  t.dispose()
+}
+
+test "opaque idle wake: timer" {
+  for check in [false, true] { occ_idle_wake("timer", check) }
+}
+
+test "opaque idle wake: unrelated write" {
+  for check in [false, true] { occ_idle_wake("other", check) }
+}
+
+test "opaque idle wake: hidden write" {
+  for check in [false, true] { occ_idle_wake("hidden", check) }
+}
+
+/// Empty content behind a still-opaque cover contributes no instances to either hash.
+/// When a change exposes the page, use a contrasting ground to catch a missing paint.
+fn occ_hook_frames(kind : String, enabled : Bool, check : Bool) -> Array[Int64] {
+  let change = signals::signal(false)
+  let armed = signals::ref_new(false)
+  let target : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      page.fill()
+      if kind != "focus" && kind != "look" {
+        page.ground(0x11AA44FFL)
+      }
+    })
+    root.box(fn(v) {
+      occ_full(v)
+      v.over(true).ground(0x101418FFL)
+      if kind == "fade" {
+        v.alpha(fn() { if change.get() { 0.5 } else { 1.0 } })
+      }
+      if kind == "slide" {
+        v.offset(fn() { (if change.get() { 80.0 } else { 0.0 }, 0.0) })
+      }
+      if kind == "round" {
+        v.radius(fn() { if change.get() { 32.0 } else { 0.0 } })
+      }
+      v.box(fn(dot) {
+        dot.size(50.0, 50.0).ground(0x2288FFFFL)
+        if kind == "look" {
+          dot.visual_look(fn(_) {
+            if change.get() { (0.5, 18.0, 5.0, look_by_input()) } else { (1.0, 0.0, 0.0, look_by_input()) }
+          })
+        }
+        if kind == "focus" {
+          dot.focusable(true).focus_ring_theme()
+          target.v = Some(dot.id())
+        }
+      })
+    })
+    if kind == "scrim" {
+      root.show(fn() { change.get() }, fn(layer) {
+        occ_full(layer)
+        layer.over(true).ground(0x00000066L).scrim_under()
+      })
+    }
+  }, w=occ_w, h=occ_h, scale=2.0, begun=fn() { occlude_enabled.v = enabled })
+  t.check_looks(check)
+  let hook = on_before_frame(fn() {
+    if armed.v {
+      armed.v = false
+      change.toggle()
+      if kind == "focus" && view_tree() is Some(tree) {
+        tree.focus_to(if change.untracked() { target.v } else { None }, visible=true)
+      }
+    }
+  })
+  t.frames(8, ms=16.0)
+  debug_assert(occlude_hid_now() == enabled, "\{kind} starts covered")
+  let hashes : Array[Int64] = []
+  for _ in 0..<2 {
+    armed.v = true
+    t.frame_at(t.time())
+    if enabled {
+      let f = t.frame_perf()
+      debug_assert(!f.looks, "\{kind} changed on a looks-only frame")
+    }
+    if kind == "focus" {
+      debug_assert((g().focus != 0) == change.untracked(), "focus moved on the first frame")
+    }
+    hashes.push(t.frame_hash())
+    t.frame_at(t.time() + 16.0)
+    hashes.push(t.frame_hash())
+  }
+  remove_before_frame(hook)
+  t.dispose()
+  occlude_enabled.v = true
+  hashes
+}
+
+test "opaque idle wake: a change in a before-frame hook paints immediately" {
+  set_view_cull_enabled(true)
+  for check in [false, true] {
+    for kind in ["fade", "slide", "round", "scrim", "look", "focus"] {
+      let on = occ_hook_frames(kind, true, check)
+      let off = occ_hook_frames(kind, false, check)
+      for i in 0..<on.length() {
+        debug_assert(on[i] == off[i], "\{kind} frame \{i}, check=\{check}: \{on[i]} vs \{off[i]}")
+      }
+    }
+  }
+}
+
+test "opaque idle wake: resting navigation keeps a background deadline without painting" {
+  for check in [false, true] {
+    let nav = Nav::new("home")
+    let t = occ_nav_tester(nav, signals::signal(true))
+    t.check_looks(check)
+    t.set_frame_period(1000.0 / 240.0)
+    t.frames(3, ms=16.0)
+    nav.push("detail")
+    occ_nav_settle(t, nav)
+    guard view_tree() is Some(tree) else { abort("no tree") }
+    let ticks = signals::ref_new(0)
+    let start = t.time()
+    for i in 1..<3 {
+      tree.root().at_moment(start + i.to_double() * 1000.0, fn() { ticks.v += 1 })
+    }
+    t.frames(8, ms=4.0)
+    debug_assert(occlude_hid_now() && !nav_veils.is_empty() && !nav_clips.is_empty(), "covered stack with idle layers")
+    let paints = paints_alone.v
+    for i in 1..<3 {
+      let at = start + i.to_double() * 1000.0
+      debug_assert(g().wake_at == at, "the stack owes a timer")
+      t.frame_at(at)
+      let f = t.frame_perf()
+      debug_assert(ticks.v == i && f.looks && !f.painted && paints_alone.v == paints, "stack tick \{i}: \{built_why.v} \{painted_why.v}")
+    }
+    t.dispose()
+  }
+}
+
+test "opaque idle wake: compare every instance of one look with a single query" {
+  set_view_cull_enabled(true)
+  let calls = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 8, fn(v) {
+      occ_full(v)
+      v.ground(0x101418FFL)
+      v.box(fn(mark) {
+        mark.size(50.0, 50.0).ground(0x2288FFFFL)
+        mark.visual_look(alpha_only=true, fn(_) {
+          calls.v += 1
+          (1.0, 0.0, 0.0, look_by_input())
+        })
+      })
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(8, ms=16.0)
+  let c = g()
+  debug_assert(occlude_hid_now() && !occlude_needs_paint(c, t.time()), "stationary cover")
+  let n = node_looks.length()
+  let h = node_looks[n - 1]
+  debug_assert(h.alpha_only && h.at < c.ninst && c.ninst > 1, "first instance only follows alpha")
+  node_looks.push(NodeLookHead::{
+    is_nav_veil: false, at: if h.at == 0 { 1 } else { 0 }, base_a: h.base_a, id: h.id, s: h.s,
+    alpha_only: false, pace_hz: 0.0, anchor_valid: false, anchor_x: 0.0, anchor_y: 0.0,
+    anchor_px: 0.0, anchor_py: 0.0, anchor_quad: None, applied_a: 1.0, applied_x: 4.0, applied_y: 0.0,
+  })
+  calls.v = 0
+  let moved = occlude_needs_paint(c, t.time())
+  let queries = calls.v
+  node_looks[n].applied_x = 0.0
+  let still = !occlude_needs_paint(c, t.time())
+  node_looks.truncate(n)
+  t.dispose()
+  debug_assert(moved && still && queries == 1, "second instance moved, then settled, with one query per check")
+}
+
+test "opaque idle wake: focus changed before the hand signal caught up" {
+  set_view_cull_enabled(true)
+  let t = occ_tester(occ_w, occ_h, 2.0, fn(v) {
+    occ_full(v)
+    v.ground(0x101418FFL)
+  })
+  t.frames(8, ms=16.0)
+  let c = g()
+  debug_assert(occlude_hid_now() && !occlude_needs_paint(c, t.time()), "stationary cover")
+  let was = c.focus
+  c.focus = was + 1
+  let changed = occlude_needs_paint(c, t.time())
+  c.focus = was
+  let still = !occlude_needs_paint(c, t.time())
+  t.dispose()
+  debug_assert(changed && still, "only an unsynchronized focus needs paint")
+}
