@@ -700,7 +700,7 @@ static NSString *shader_src = @
 "  o.pq = pq;\n"
 "  o.iid = iid;\n"
 "  o.rect_px = (I.rot.x == 0.0 && kind != 17 && !merged_liquid) ? float4(mb_qpx(I.rect.x, u.scale), mb_qpx(I.rect.y, u.scale), I.rect.zw * u.scale) : I.rect * u.scale;\n"
-"  o.origin_px = u.origin * u.scale;\n"
+"  o.origin_px = u.blur_layer > 0.0 ? round(u.origin * u.scale) : u.origin * u.scale;\n"
 "  o.clip_flags = cflags;\n"
 "  o.ad = ad_out;\n"
 "  return o;\n"
@@ -1108,7 +1108,8 @@ MB_CORNER_SL
 "    texture2d<float> ad_tex [[texture(4)]]) {\n"
 "  Inst I = inst[in.iid];\n"
 "  int kind = (one_kind == 13 || one_kind == 14 || one_kind == 15) ? 6 : (one_kind >= 0 ? one_kind : int(I.p.y + 0.5));\n"
-"  float2 at_p = in.pos.xy / u.scale + u.origin;\n"
+"  float2 layer_px = u.blur_layer > 0.0 ? in.origin_px : float2(0.0);\n"
+"  float2 at_p = (in.pos.xy + layer_px) / u.scale + (u.blur_layer > 0.0 ? float2(0.0) : u.origin);\n"
 "  float2 p = at_p, cp = at_p;\n"
 "  if (kind != 17 && I.rot.x != 0.0) {\n"
 "    float2 d = at_p - I.rot.yz;\n"
@@ -2430,7 +2431,7 @@ MB_CORNER_SL
 "  FastUIOut o;\n"
 "  o.iid = iid;\n"
 "  o.rect_px = float4(mb_qpx(I.rect.x, u.scale), mb_qpx(I.rect.y, u.scale), I.rect.zw * u.scale);\n"
-"  o.origin_px = u.origin * u.scale;\n"
+"  o.origin_px = u.blur_layer > 0.0 ? round(u.origin * u.scale) : u.origin * u.scale;\n"
 "  o.kind = kind;\n"
 "  float2 p0 = I.rect.xy - grow;\n"
 "  float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
@@ -2455,7 +2456,8 @@ MB_CORNER_SL
 "fragment float4 ffast_ui(FastUIOut in [[stage_in]], const device Inst* inst [[buffer(0)]],\n"
 "    constant U& u [[buffer(1)]], texture2d_array<float> atlas [[texture(0)]]) {\n"
 "  Inst I = inst[in.iid];\n"
-"  float2 p = in.pos.xy / u.scale + u.origin;\n"
+"  float2 layer_px = u.blur_layer > 0.0 ? in.origin_px : float2(0.0);\n"
+"  float2 p = (in.pos.xy + layer_px) / u.scale + (u.blur_layer > 0.0 ? float2(0.0) : u.origin);\n"
 "  float2 fpx = in.pos.xy + in.origin_px;\n"
 "  float4 cq = mb_qpx4(I.clip, u.scale);\n"
 "  if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard_fragment();\n"
@@ -3600,11 +3602,17 @@ static void ensure_ltmp(int w, int h) {
   ltmp = level_tex(MTLPixelFormatRGBA16Float, nw, nh);
 }
 
-// Offscreen blur layers (kind == 14 PUSH_BLUR_LAYER / kind == 15 POP_BLUR_LAYER): lazily allocated on first use.
+// Offscreen blur layers (kind == 14 PUSH_BLUR_LAYER / kind == 15 POP_BLUR_LAYER): lazily allocated on first use,
+// one full-window texture per depth (released together on window resize), while each pass renders only to its tight
+// pixel-aligned region via renderTargetWidth/Height.
 #define MB_BLUR_LAYERS 4
-typedef struct { int px0, py0, w, h, active; float sigma; } BlurFrame;
+typedef struct { int px0, py0, ox_px, oy_px, w, h, active; float sigma; } BlurFrame;
 static id<MTLTexture> bl_tex[MB_BLUR_LAYERS];
 static int bl_w, bl_h;
+
+#ifdef MB_RENDER_TEST_HOOKS
+static int mb_test_blur_layer_full_window;
+#endif
 
 static void ensure_blur_layer(int depth, int tw, int th) {
   if (bl_w != tw || bl_h != th) {
@@ -3613,6 +3621,12 @@ static void ensure_blur_layer(int depth, int tw, int th) {
     bl_h = th;
   }
   if (!bl_tex[depth]) bl_tex[depth] = level_tex(MTLPixelFormatBGRA8Unorm, tw, th);
+}
+
+static inline int active_blur_index(const BlurFrame *bstack, int bdepth) {
+  for (int i = bdepth - 1; i >= 0; i--)
+    if (bstack[i].active) return i;
+  return -1;
 }
 
 // one pass of the blur: src into dst's top left (w × h); mode 1 halving, 2 a Gaussian of deviation sg along (dx, dy)
@@ -4032,14 +4046,42 @@ static BOOL ad_rb_uses_shared_tex(void) {
 #endif
 }
 
-static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
+static int blur_into_ex(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out,
+                        const BlurFrame *src_blur, int cap_w, int cap_h) {
   if (!cb || !target || !out) return 0;
   blurs_made++;
-  ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
+  ensure_levels(m->w, m->h, cap_w, cap_h);
   int k = m->k;
   int raw_copy = !m->dual_scale && !m->progressive && !m->contained && k == 0 && m->sg <= 0.3f;
   if (!raw_copy && !lv[0]) return 0;
-  if (!copy_rect_render(cb, target, m->px0, m->py0, m->w, m->h, raw_copy ? out : lv[0], 0, 0, NO, YES)) return 0;
+  id<MTLTexture> copy_dst = raw_copy ? out : lv[0];
+  if (src_blur) {
+    int ix0 = m->px0 > src_blur->px0 ? m->px0 : src_blur->px0;
+    int iy0 = m->py0 > src_blur->py0 ? m->py0 : src_blur->py0;
+    int ix1 = (m->px0 + m->w) < (src_blur->px0 + src_blur->w) ? (m->px0 + m->w) : (src_blur->px0 + src_blur->w);
+    int iy1 = (m->py0 + m->h) < (src_blur->py0 + src_blur->h) ? (m->py0 + m->h) : (src_blur->py0 + src_blur->h);
+    int cw = ix1 - ix0, ch = iy1 - iy0;
+    BOOL need_clear = (cw <= 0 || ch <= 0 || ix0 > m->px0 || iy0 > m->py0 ||
+                       ix1 < m->px0 + m->w || iy1 < m->py0 + m->h);
+    if (cw <= 0 || ch <= 0) {
+      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = copy_dst;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+      if (m->w > 0 && m->h > 0 && m->w <= (int)copy_dst.width && m->h <= (int)copy_dst.height) {
+        rp.renderTargetWidth = (NSUInteger)m->w;
+        rp.renderTargetHeight = (NSUInteger)m->h;
+      }
+      id<MTLRenderCommandEncoder> ce = MB_CORE_ENCODER([cb renderCommandEncoderWithDescriptor:rp]);
+      [ce endEncoding];
+    } else if (!copy_rect_render(cb, target, ix0 - src_blur->ox_px, iy0 - src_blur->oy_px, cw, ch, copy_dst,
+                                 ix0 - m->px0, iy0 - m->py0, need_clear, !need_clear)) {
+      return 0;
+    }
+  } else if (!copy_rect_render(cb, target, m->px0, m->py0, m->w, m->h, copy_dst, 0, 0, NO, YES)) {
+    return 0;
+  }
   if (raw_copy) return 1;
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -4147,6 +4189,10 @@ static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
   post_pass(cb, tmp, lw[k], lh[k], out, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
   return 1;
+}
+
+static inline int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
+  return blur_into_ex(cb, target, m, out, NULL, target ? (int)target.width : 0, target ? (int)target.height : 0);
 }
 
 // The blurs kept, a slot each, as many as a window has groups of glass at once (a bar at the top, a composer and its
@@ -5788,9 +5834,9 @@ static void blur_ready(const Grab *m, int tw, int th) {
 // (the level's texture itself, or its region copied out), so what is shown samples a texture of the same size, to the
 // byte the same; and the grab blurred straight into it (blur_into): no copy after, no level's texture given away.
 // Its index.
-static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, unsigned frame_clock,
-                     uint32_t pinned, int tid) {
-  blur_ready(m, (int)target.width, (int)target.height);
+static int slot_blur_ex(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, unsigned frame_clock,
+                        uint32_t pinned, int tid, const BlurFrame *src_blur, int cap_w, int cap_h) {
+  blur_ready(m, cap_w, cap_h);
   id<MTLTexture> L = grab_blurred(m);
   if (!L) return -1;
   int lw[4], lh[4];
@@ -5880,7 +5926,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
     return -1;
   }
   slots[i].tid = tid;
-  if (!blur_into(cb, target, m, slot_bt[i])) {
+  if (!blur_into_ex(cb, target, m, slot_bt[i], src_blur, cap_w, cap_h)) {
     slots[i].valid = 0;
     slots[i].tid = 0;
     return -1;
@@ -5890,6 +5936,12 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   slots_evict_budget(i, frame_clock, 0);
   lookahead_slot_mask = was;
   return i;
+}
+
+static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, unsigned frame_clock,
+                     uint32_t pinned, int tid) {
+  return slot_blur_ex(cb, target, m, frame_clock, pinned, tid, NULL,
+                      target ? (int)target.width : 0, target ? (int)target.height : 0);
 }
 
 static void slot_show(const Grab *m, int i) {
@@ -6057,8 +6109,17 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   rp.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
   rp.colorAttachments[0].storeAction = MTLStoreActionStore;
   rp.colorAttachments[0].clearColor = MTLClearColorMake(r, g, b, alpha);
+  if (vpw > 0 && vph > 0 && vpw <= (int)target.width && vph <= (int)target.height) {
+    rp.renderTargetWidth = (NSUInteger)vpw;
+    rp.renderTargetHeight = (NSUInteger)vph;
+  } else {
+    rp.renderTargetWidth = 0;
+    rp.renderTargetHeight = 0;
+  }
   id<MTLRenderCommandEncoder> enc = MB_CORE_ENCODER([cb renderCommandEncoderWithDescriptor:rp]);
   rp.colorAttachments[0].texture = nil;
+  rp.renderTargetWidth = 0;
+  rp.renderTargetHeight = 0;
   if (vpw > 0 && vph > 0) {
     [enc setViewport:(MTLViewport){0, 0, (double)vpw, (double)vph, 0, 1}];
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
@@ -6099,14 +6160,44 @@ static id<MTLRenderCommandEncoder> begin_pass(id<MTLCommandBuffer> cb, id<MTLTex
   return begin_pass_ex(cb, target, p, buf, clear, r, g, b, alpha, 0.0f, 0.0f, (float)at_w, (float)at_h, 1, 0, 0, st);
 }
 
+static id<MTLRenderCommandEncoder> begin_cur_pass(id<MTLCommandBuffer> cb, id<MTLTexture> target,
+                                                  id<MTLRenderPipelineState> p, id<MTLBuffer> buf,
+                                                  const BlurFrame *bstack, int bdepth,
+                                                  int clear, double r, double g, double b, double alpha,
+                                                  MBEncState *st) {
+  int bi = active_blur_index(bstack, bdepth);
+  if (bi < 0) return begin_pass(cb, target, p, buf, clear, r, g, b, alpha, st);
+  BlurFrame F = bstack[bi];
+  int rt_w = (F.px0 - F.ox_px) + F.w;
+  int rt_h = (F.py0 - F.oy_px) + F.h;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (mb_test_blur_layer_full_window) {
+    rt_w = (int)target.width;
+    rt_h = (int)target.height;
+  }
+#endif
+  id<MTLRenderCommandEncoder> enc = begin_pass_ex(
+      cb, bl_tex[bi], p, buf, clear, clear ? 0.0 : r, clear ? 0.0 : g, clear ? 0.0 : b, clear ? 0.0 : alpha,
+      (float)((double)F.ox_px * at_w / (double)target.width), (float)((double)F.oy_px * at_h / (double)target.height),
+      (float)((double)rt_w * at_w / (double)target.width), (float)((double)rt_h * at_h / (double)target.height), 0, rt_w, rt_h, st);
+  if (F.px0 != F.ox_px || F.py0 != F.oy_px || rt_w != F.w || rt_h != F.h) {
+    [enc setScissorRect:(MTLScissorRect){(NSUInteger)(F.px0 - F.ox_px), (NSUInteger)(F.py0 - F.oy_px),
+                                         (NSUInteger)F.w, (NSUInteger)F.h}];
+  }
+  return enc;
+}
+
 // Instances start to end drawn, each that pays for it in strips (bands.h), the rest as they come. The pass's pipeline
 // is p when called, and p again when done.
 static void draw_banded(MBEncState *es, id<MTLRenderPipelineState> p, const float *f, int32_t start,
-                        int32_t end, int32_t count, int tw, int th) {
+                        int32_t end, int32_t count, int tw, int th, int ox_px, int oy_px) {
   MB_TEST_COUNT(mb_test_draw_banded_calls);
   id<MTLRenderCommandEncoder> enc = es->enc;
   MBStrip to = sc_on ? mb_strip((int)sc.x, (int)sc.y, (int)(sc.x + sc.width), (int)(sc.y + sc.height))
                      : mb_strip(0, 0, tw, th);
+  MTLScissorRect restore_sc = sc_on
+      ? (MTLScissorRect){(NSUInteger)((int)sc.x - ox_px), (NSUInteger)((int)sc.y - oy_px), sc.width, sc.height}
+      : (MTLScissorRect){0, 0, (NSUInteger)tw, (NSUInteger)th};
   MBStrip st[MB_STRIPS];
   int32_t s = start;
   for (int32_t i = start; i < end; i++) {
@@ -6116,12 +6207,12 @@ static void draw_banded(MBEncState *es, id<MTLRenderPipelineState> p, const floa
     if (i > s) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:i - s baseInstance:s];
     for (int k = 0; k < n; k++) {
       enc_pipe(es, st[k].flat ? fpipe : p);
-      [enc setScissorRect:(MTLScissorRect){(NSUInteger)st[k].x0, (NSUInteger)st[k].y0, (NSUInteger)(st[k].x1 - st[k].x0),
-                                           (NSUInteger)(st[k].y1 - st[k].y0)}];
+      [enc setScissorRect:(MTLScissorRect){(NSUInteger)(st[k].x0 - ox_px), (NSUInteger)(st[k].y0 - oy_px),
+                                           (NSUInteger)(st[k].x1 - st[k].x0), (NSUInteger)(st[k].y1 - st[k].y0)}];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:i];
     }
     enc_pipe(es, p);
-    [enc setScissorRect:sc_on ? sc : (MTLScissorRect){0, 0, (NSUInteger)tw, (NSUInteger)th}];
+    [enc setScissorRect:restore_sc];
     s = i + 1;
   }
   if (end > s) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:end - s baseInstance:s];
@@ -6886,7 +6977,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       if (py1 > th) py1 = th;
       int bw = px1 - px0, bh = py1 - py0;
       if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0.0f)) {
-        bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
+        bstack[bdepth++] = (BlurFrame){px0, py0, px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
         start++;
         continue;
       }
@@ -6912,21 +7003,30 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           continue;
         }
       }
+      // Align pixel origin to an even boundary so 2x2 derivative quad pairing stays consistent
+      // with full-window rendering (notably for kind == 17 perspective quads).
+      int ox_px = px0 & ~1, oy_px = py0 & ~1;
+#ifdef MB_RENDER_TEST_HOOKS
+      if (mb_test_blur_layer_full_window) {
+        ox_px = 0;
+        oy_px = 0;
+      }
+#endif
       [enc endEncoding];
       ensure_blur_layer(bdepth, tw, th);
       if (!bl_tex[bdepth]) {
         encode_degraded = 1;
-        bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
-        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+        bstack[bdepth++] = (BlurFrame){px0, py0, ox_px, oy_px, bw, bh, 0, passthrough ? -1.0f : sigma};
+        enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
         start++;
         continue;
       }
-      bstack[bdepth] = (BlurFrame){px0, py0, bw, bh, 1, passthrough ? -1.0f : sigma};
+      bstack[bdepth] = (BlurFrame){px0, py0, ox_px, oy_px, bw, bh, 1, passthrough ? -1.0f : sigma};
       cur_target = bl_tex[bdepth];
       bdepth++;
       sc_on = 1;
       sc = (MTLScissorRect){(NSUInteger)px0, (NSUInteger)py0, (NSUInteger)bw, (NSUInteger)bh};
-      enc = begin_pass(cb, cur_target, p, buf, 1, 0, 0, 0, 0, &es);
+      enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 1, 0, 0, 0, 0, &es);
       start++;
       continue;
     }
@@ -6962,7 +7062,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             lw[j] = (lw[j - 1] + 1) / 2;
             lh[j] = (lh[j - 1] + 1) / 2;
           }
-          copy_rect_render(cb, bl_tex[bdepth], L.px0, L.py0, L.w, L.h, lv[0], 0, 0, YES, NO);
+          copy_rect_render(cb, bl_tex[bdepth], L.px0 - L.ox_px, L.py0 - L.oy_px, L.w, L.h, lv[0], 0, 0, YES, NO);
           for (int j = 1; j <= k; j++)
             post_pass_clear(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
           if (sg > 0.3f) {
@@ -6976,8 +7076,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           }
         }
       }
-      int parent = bdepth - 1;
-      while (parent >= 0 && !bstack[parent].active) parent--;
+      int parent = active_blur_index(bstack, bdepth);
       cur_target = parent >= 0 ? bl_tex[parent] : target;
       if (parent >= 0) {
         BlurFrame P = bstack[parent];
@@ -6987,7 +7086,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         sc_on = orig_part != NULL;
         if (orig_part) sc = *orig_part;
       }
-      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+      enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
       float comp[MB_INST];
       memcpy(comp, f + (size_t)start * MB_INST, sizeof comp);
       comp[0] = (float)L.px0 / sc_f;
@@ -7004,8 +7103,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       id<MTLTexture> comp_tex = passthrough ? bl_tex[bdepth] : lv[k];
       if (passthrough) {
         float W = (float)comp_tex.width, H = (float)comp_tex.height;
-        comp[12] = (float)L.px0 / W;
-        comp[13] = (float)L.py0 / H;
+        comp[12] = (float)(L.px0 - L.ox_px) / W;
+        comp[13] = (float)(L.py0 - L.oy_px) / H;
         comp[14] = (float)L.w / W;
         comp[15] = (float)L.h / H;
       } else {
@@ -7132,7 +7231,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       ensure_levels(pw, ph, max_dim_w, max_dim_h);
       if (!lv[0]) {
         encode_degraded = 1;
-        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+        enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
         start++;
         continue;
       }
@@ -7203,7 +7302,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       gu.map[2] = -(ox * sc_f) / d_lv / W; gu.map[3] = -(oy * sc_f) / d_lv / H;
       gu.uvc[0] = 0.5f / W; gu.uvc[1] = 0.5f / H;
       gu.uvc[2] = ((float)lw[lk] - 0.5f) / W; gu.uvc[3] = ((float)lh[lk] - 0.5f) / H;
-      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+      enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
       enc_pipe(&es, kind_pipe(p, 8));
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:start];
       start += 1 + child_n;
@@ -7223,7 +7322,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     // (a list's rects and words one run on rpipe_ui, as long as each is drawn by it the same: is_fast_ui_inst)
     int fast_ui = (tid == 0 && run_donor == 0 && ui_pipe && (kind == 0 || kind == 1)) ? is_fast_ui_inst(f, start) : 0;
     int fast_has_rect = fast_ui && kind == 0;
-    int simple = (!fast_ui && tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
+    int simple = (!fast_ui && cur_target == target && tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
     int32_t end = start + 1;
     if (fast_ui) {
       while (end < count && (int)f[end * MB_INST + 20] == 0 && !(donor_of && donor_of[end] != 0) &&
@@ -7237,7 +7336,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if ((k == 9) != hole || (own ? k != kind : tid >= 0 && has_own_pipe(k))) break;
-        if (tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
+        if (cur_target == target && tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
       }
@@ -7316,7 +7415,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
             if (veil_n > 0) veil_run_updates(cb, at_win, f, end, count, (float)tid, 0, eff_ad_dt, ad_serial, donor_of);
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+            enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
           } else {
             ad_fill_gu(at_win);
             [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
@@ -7330,14 +7429,15 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           }
         } else if (shows) {
           [enc endEncoding];
-          slot = slot_blur(cb, cur_target, &m, frame_clock, 0, tid);
+          int bi_g = active_blur_index(bstack, bdepth);
+          slot = slot_blur_ex(cb, cur_target, &m, frame_clock, 0, tid, bi_g >= 0 ? &bstack[bi_g] : NULL, tw, th);
           if (slot < 0 || !slot_bt[slot]) {
             encode_degraded = 1;
             shows = 0;
             kept_ok = 0;
             gtex = stand_tex;
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+            enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
           } else {
             // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
             // kept to be shown again as theirs)
@@ -7360,7 +7460,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
                                 ad_n_upd);
             }
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+            enc = begin_cur_pass(cb, target, p, buf, bstack, bdepth, 0, r, g, b, alpha, &es);
           }
         }
         bound = tid;
@@ -7456,10 +7556,13 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     }
     enc_tex1(&es, t ?: stand_tex);
     enc_gamut(&es, gamut_flags_for_tex(tid, hole));
+    int bi_draw = active_blur_index(bstack, bdepth);
+    int draw_ox = bi_draw >= 0 ? bstack[bi_draw].ox_px : 0;
+    int draw_oy = bi_draw >= 0 ? bstack[bi_draw].oy_px : 0;
     if (!cull_run) {
       if (no_band) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                            instanceCount:end - start baseInstance:start];
-      else draw_banded(&es, kp, f, start, end, count, tw, th);
+      else draw_banded(&es, kp, f, start, end, count, tw, th, draw_ox, draw_oy);
     } else {
       // only the stretches of the run that can reach the scissor, a gap of fewer than MB_CULL_SPLIT_GAP left out
       int32_t cur = first_hit;
@@ -7474,7 +7577,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         }
         if (no_band) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                              instanceCount:hi - lo baseInstance:lo];
-        else draw_banded(&es, kp, f, lo, hi, count, tw, th);
+        else draw_banded(&es, kp, f, lo, hi, count, tw, th, draw_ox, draw_oy);
         cur = hi;
         while (cur < end && !inst_in_px_rect(f + (size_t)cur * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) cur++;
       }
