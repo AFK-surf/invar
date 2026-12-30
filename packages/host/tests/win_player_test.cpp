@@ -2903,17 +2903,22 @@ static void check_scrub_cache() {
     v.player = NULL;
   }
 
-  // 15. Crossed-past target with failed previous-frame extraction must not promote future frame as exact.
+  // 15. Crossed-past target: failed prev extraction or sealed non-covering cache must not claim exact.
   {
     // Uncached prev_sample fails extraction -> must return ERROR, never USE_CURRENT.
-    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 480.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
-    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, false, -1.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 480.0, 520.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, false, -1.0, -1.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
+    // Prev already past target (e.g. 1020) while cached last 960 was already sealed at 1000 -> MUST NOT reuse 960!
+    CHECK(win_scrub_resolve_crossed_past(true, 1020.0, false, true, 960.0, 1000.0, 1010.0) == WIN_SCRUB_CROSS_ERROR);
+    // Prev at 1000 extracted on 1020 crossing (even if 1020 itself fails extraction later) -> USE_PREV!
+    CHECK(win_scrub_resolve_crossed_past(true, 1000.0, true, true, 960.0, 1000.0, 1010.0) == WIN_SCRUB_CROSS_USE_PREV);
     // Prev already cached -> may reuse cached prev.
-    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 960.0, 980.0) == WIN_SCRUB_CROSS_USE_CACHED_PREV);
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 960.0, 1000.0, 980.0) ==
+          WIN_SCRUB_CROSS_USE_CACHED_PREV);
     // Prev extracted -> use prev.
-    CHECK(win_scrub_resolve_crossed_past(true, 960.0, true, false, -1.0, 980.0) == WIN_SCRUB_CROSS_USE_PREV);
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, true, false, -1.0, -1.0, 980.0) == WIN_SCRUB_CROSS_USE_PREV);
     // No preceding frame <= target (stream starts after target) -> current is earliest valid frame.
-    CHECK(win_scrub_resolve_crossed_past(false, -1.0, false, false, -1.0, 100.0) == WIN_SCRUB_CROSS_USE_CURRENT);
+    CHECK(win_scrub_resolve_crossed_past(false, -1.0, false, false, -1.0, -1.0, 100.0) == WIN_SCRUB_CROSS_USE_CURRENT);
   }
 
   // 16. In-progress raw window in-place adoption must reject gaps caused by skipped/failed frames.

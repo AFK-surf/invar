@@ -168,10 +168,11 @@ enum WinScrubCrossedAction {
 
 // Decide what to present when decoding in fill_window crosses past `req_ms` (`ts_ms > req_ms + kWinScrubSlack`).
 // If an immediately preceding decoded frame `prev_sample <= req_ms + 0.5` exists but fails extraction and is not
-// already cached, fail into retry/fallback rather than promoting a future frame as exact.
+// already cached, or if the cached last frame is already sealed before `req_ms`, fail into retry/fallback rather
+// than promoting a non-covering cached frame or a future frame as exact.
 static WinScrubCrossedAction win_scrub_resolve_crossed_past(bool has_prev, double prev_pts_ms, bool prev_extracted,
                                                             bool has_cached_last, double cached_last_ms,
-                                                            double req_ms) {
+                                                            double cached_last_end_ms, double req_ms) {
   if (has_prev && prev_pts_ms <= req_ms + kWinScrubSlack) {
     if (prev_extracted) return WIN_SCRUB_CROSS_USE_PREV;
     if (has_cached_last && fabs(cached_last_ms - prev_pts_ms) <= kWinScrubSlack) {
@@ -180,8 +181,12 @@ static WinScrubCrossedAction win_scrub_resolve_crossed_past(bool has_prev, doubl
     return WIN_SCRUB_CROSS_ERROR;
   }
   if (has_cached_last && cached_last_ms <= req_ms + kWinScrubSlack) {
+    if (cached_last_end_ms > cached_last_ms && req_ms + kWinScrubSlack >= cached_last_end_ms) {
+      return WIN_SCRUB_CROSS_ERROR;
+    }
     return WIN_SCRUB_CROSS_USE_CACHED_PREV;
   }
+  if (has_prev) return WIN_SCRUB_CROSS_ERROR;
   return WIN_SCRUB_CROSS_USE_CURRENT;
 }
 
@@ -2048,49 +2053,64 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                 raw_last_end_sealed = true;
               }
 
+              auto deliver_crossed_past = [&]() -> WinScrubCrossedAction {
+                ComPtr<ID3D11Texture2D> pgtex;
+                std::vector<uint8_t> pbgra;
+                bool has_prev = prev_sample != nullptr;
+                bool prev_ok = has_prev && prev_pts_ms <= req_ms + kWinScrubSlack &&
+                               extract_any(prev_sample.Get(), pgtex, pbgra);
+                bool has_cached = !raw_times.empty();
+                double cached_last = has_cached ? raw_times.back() : -1.0;
+                double cached_last_end =
+                    (has_cached && raw_ends.size() == raw_times.size()) ? raw_ends.back() : -1.0;
+                WinScrubCrossedAction act = win_scrub_resolve_crossed_past(
+                    has_prev, prev_pts_ms, prev_ok, has_cached, cached_last, cached_last_end, req_ms);
+                if (act == WIN_SCRUB_CROSS_USE_PREV) {
+                  post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(pgtex), std::move(pbgra));
+                  presented_any = true;
+                  last_shown_pts_ms = prev_pts_ms;
+                  last_present_wall = GetTickCount64();
+                  target_presented = true;
+                  handled_work_seq = req_wseq;
+                  consecutive_errors = 0;
+                } else if (act == WIN_SCRUB_CROSS_USE_CACHED_PREV && !raw_times.empty()) {
+                  size_t last_i = raw_times.size() - 1;
+                  if (last_i < raw_gpu.size()) {
+                    post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
+                  } else if (last_i < raw_frames.size()) {
+                    post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
+                  }
+                  presented_any = true;
+                  last_shown_pts_ms = raw_times[last_i];
+                  last_present_wall = GetTickCount64();
+                  target_presented = true;
+                  handled_work_seq = req_wseq;
+                  consecutive_errors = 0;
+                } else if (act == WIN_SCRUB_CROSS_ERROR) {
+                  if (hw_active) hw_disabled = true;
+                  hit_error = true;
+                }
+                return act;
+              };
+
               if (ts_ms > to_ms && (req_prefetch || target_presented || ts_ms > req_ms + kWinScrubSlack)) {
                 if (!req_prefetch && !target_presented) {
-                  ComPtr<ID3D11Texture2D> pgtex;
-                  std::vector<uint8_t> pbgra;
-                  bool has_prev = prev_sample != nullptr;
-                  bool prev_ok = has_prev && prev_pts_ms <= req_ms + kWinScrubSlack &&
-                                 extract_any(prev_sample.Get(), pgtex, pbgra);
-                  bool has_cached = !raw_times.empty();
-                  double cached_last = has_cached ? raw_times.back() : -1.0;
-                  WinScrubCrossedAction act =
-                      win_scrub_resolve_crossed_past(has_prev, prev_pts_ms, prev_ok, has_cached, cached_last, req_ms);
-                  if (act == WIN_SCRUB_CROSS_USE_PREV) {
-                    post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(pgtex), std::move(pbgra));
-                    presented_any = true;
-                    last_shown_pts_ms = prev_pts_ms;
-                    last_present_wall = GetTickCount64();
-                    target_presented = true;
-                    handled_work_seq = req_wseq;
-                    consecutive_errors = 0;
-                  } else if (act == WIN_SCRUB_CROSS_USE_CACHED_PREV && !raw_times.empty()) {
-                    size_t last_i = raw_times.size() - 1;
-                    if (last_i < raw_gpu.size()) {
-                      post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
-                    } else if (last_i < raw_frames.size()) {
-                      post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
-                    }
-                    presented_any = true;
-                    last_shown_pts_ms = raw_times[last_i];
-                    last_present_wall = GetTickCount64();
-                    target_presented = true;
-                    handled_work_seq = req_wseq;
-                    consecutive_errors = 0;
-                  } else if (act == WIN_SCRUB_CROSS_ERROR) {
-                    if (hw_active) hw_disabled = true;
-                    hit_error = true;
-                  }
+                  deliver_crossed_past();
                 }
                 break;
               }
 
               bool exact_now = !target_presented && sample_covers_exact(ts_ms, fdur, req_ms, eos);
               bool crossed_past = !target_presented && ts_ms > req_ms + kWinScrubSlack;
-              bool is_target = exact_now || crossed_past;
+              bool need_current_as_target = false;
+              if (!req_prefetch && crossed_past) {
+                // Deliver the preceding frame BEFORE extracting the future frame so a single software extraction
+                // failure on the future frame never discards the valid preceding frame.
+                WinScrubCrossedAction act = deliver_crossed_past();
+                if (act == WIN_SCRUB_CROSS_ERROR) break;
+                if (act == WIN_SCRUB_CROSS_USE_CURRENT) need_current_as_target = true;
+              }
+              bool is_target = exact_now || need_current_as_target;
               bool at_cap = (int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap;
               if (!is_target && at_cap) {
                 if (!eos && (req_prefetch || target_presented)) break;
@@ -2104,47 +2124,16 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                 ComPtr<ID3D11Texture2D> gtex;
                 std::vector<uint8_t> bgra;
                 if (!extract_any(sample.Get(), gtex, bgra)) {
-                  if (hw_active) {
-                    hw_disabled = true;
+                  if (hw_active || (!req_prefetch && is_target)) {
+                    if (hw_active) hw_disabled = true;
                     hit_error = true;
                     break;
                   }
                   if (!eos) continue;
                 } else {
                   if (!req_prefetch && is_target) {
-                    if (exact_now) {
-                      post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
-                      last_shown_pts_ms = ts_ms;
-                    } else {
-                      ComPtr<ID3D11Texture2D> pgtex;
-                      std::vector<uint8_t> pbgra;
-                      bool has_prev = prev_sample != nullptr;
-                      bool prev_ok = has_prev && prev_pts_ms <= req_ms + kWinScrubSlack &&
-                                     extract_any(prev_sample.Get(), pgtex, pbgra);
-                      bool has_cached = !raw_times.empty();
-                      double cached_last = has_cached ? raw_times.back() : -1.0;
-                      WinScrubCrossedAction act = win_scrub_resolve_crossed_past(has_prev, prev_pts_ms, prev_ok,
-                                                                                 has_cached, cached_last, req_ms);
-                      if (act == WIN_SCRUB_CROSS_USE_PREV) {
-                        post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(pgtex), std::move(pbgra));
-                        last_shown_pts_ms = prev_pts_ms;
-                      } else if (act == WIN_SCRUB_CROSS_USE_CACHED_PREV && !raw_times.empty()) {
-                        size_t last_i = raw_times.size() - 1;
-                        if (last_i < raw_gpu.size()) {
-                          post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
-                        } else if (last_i < raw_frames.size()) {
-                          post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
-                        }
-                        last_shown_pts_ms = raw_times[last_i];
-                      } else if (act == WIN_SCRUB_CROSS_USE_CURRENT) {
-                        post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
-                        last_shown_pts_ms = ts_ms;
-                      } else {
-                        if (hw_active) hw_disabled = true;
-                        hit_error = true;
-                        break;
-                      }
-                    }
+                    post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
+                    last_shown_pts_ms = ts_ms;
                     presented_any = true;
                     last_present_wall = GetTickCount64();
                     target_presented = true;
