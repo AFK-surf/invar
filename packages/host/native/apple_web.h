@@ -20,6 +20,7 @@ static void *kBrowserScroll = &kBrowserScroll;
 - (void (^)(WKNavigationActionPolicy))heedsLoad:(WKNavigationAction *)a answer:(void (^)(WKNavigationActionPolicy))decide;
 - (void)grabPage;
 - (void)refreshSnap;
+- (void)scheduleResizeSnap;
 - (BOOL)webObserved:(NSString *)path context:(void *)ctx;
 @end
 
@@ -1324,21 +1325,55 @@ static NSString *new_audio_token(void) {
   [self pageFailed:e];
 }
 
-// The page's picture for snapshots (taking one is asynchronous: the latest kept).
+// The page's picture for snapshots (taking one is asynchronous: single-flight, coalescing concurrent asks).
 - (void)refreshSnap {
-  if (!self.loaded || self.w <= 0 || self.h <= 0) return;
+  if (self.closed || !self.loaded || self.w <= 0 || self.h <= 0) return;
   if (!self.shown || !self.box.superview) {
     self.needsSnap = YES;
     return;
   }
-  __weak MBNative *me = self;
+  if (self.snapping) {
+    self.snapAgain = YES;
+    return;
+  }
+  self.snapTimerGen++;
+  self.needsSnap = NO;
+  self.snapAgain = NO;
+  self.snapTried = YES;
   self.snapping = YES;
+  __weak MBNative *me = self;
   [self.web takeSnapshotWithConfiguration:nil
                         completionHandler:^(PImage *img, NSError *e) {
-                          if (img) me.snap = img;
-                          me.snapping = NO;
+                          (void)e;
+                          MBNative *v = me;
+                          if (!v) return;
+                          if (img && !v.closed) v.snap = img;
+                          v.snapping = NO;
+                          if (!v.closed && v.snapAgain) {
+                            v.snapAgain = NO;
+                            BOOL owed = v.needsSnap;  // the one at rest (mb_host_view_place) stays due
+                            [v refreshSnap];
+                            if (owed) {
+                              v.needsSnap = YES;
+                              [v scheduleResizeSnap];
+                            }
+                            return;
+                          }
                           mb_host_request_frame();
                         }];
+}
+
+- (void)scheduleResizeSnap {
+  if (self.closed || !self.loaded || !self.shown || !self.box.superview || self.w <= 0 || self.h <= 0) return;
+  NSUInteger gen = ++self.snapTimerGen;
+  __weak MBNative *me = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                 dispatch_get_main_queue(), ^{
+                   MBNative *v = me;
+                   if (!v || v.closed || v.snapTimerGen != gen || !v.needsSnap) return;
+                   v.needsSnap = NO;  // asked now: as one is being taken, the next (snapAgain) is the one at rest
+                   [v refreshSnap];
+                 });
 }
 
 - (CGImageRef)copySnap {
