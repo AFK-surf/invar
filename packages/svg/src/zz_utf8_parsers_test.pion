@@ -134,3 +134,14 @@ test "svg css and attribute values: cut or ill-formed UTF-8 read as one byte eac
   let expected = "{a:\xF0}rules=0;ff=none;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | {\xF0\x9F\x98:1}{b:2}rules=0;ff=none;fiiri=none;nl=1 | {x\x80y:1}rules=0;ff=none;fiiri=none;nl=1 | {\xC0\x80:1}rules=0;ff=none;fiiri=none;nl=1 | rules=1;ff=none;fiiri=none;nl=1 | rules=0;ff=none;fiiri=\xE4\xB8;nl=1 | rules=1;ff=none;fiiri=none;nl=1"
   if !(got == expected) { panic("ill-formed: " + got) }
 }
+
+///|
+test "svg xml: a reference to half a surrogate pair reads as U+FFFD" {
+  let src = "<svg xmlns='http://www.w3.org/2000/svg'><g id='a&#xDFFF;'/><text>&#xD83D;&#xDE00;&#55296;b&#x10FFFF;&#xD7FF;&#xE000;</text></svg>"
+  let d = match parse_xml(src) {
+    Some(d) => d
+    None => panic("must parse")
+  }
+  if !(xml_attr_of(d, "id") == "a\u{FFFD}") { panic("attribute: \{xml_attr_of(d, "id")}") }
+  if !(xml_text_of(d) == "\u{FFFD}\u{FFFD}\u{FFFD}b\u{10FFFF}\u{D7FF}\u{E000}") { panic("text: \{xml_text_of(d)}") }
+}

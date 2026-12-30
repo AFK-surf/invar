@@ -164,3 +164,12 @@ test "a link's part with bytes of no character in its own text: decided over all
   // an overlong form is decoded as its value, as it was
   if !opt_str_eq(decode_uri_component("\xC1\x81%42"), Some("AB")) { panic("overlong raw") }
 }
+
+///|
+test "percent escapes: surrogates and what is past U+10FFFF are no UTF-8" {
+  for s in ["%ED%A0%80", "%ED%BF%BF", "%F4%90%80%80", "%F7%BF%BF%BF", "a%ED%A0%80%41", "\xED\xA0\x80%41"] {
+    if !(percent_decoded(s) == s) { panic("kept as written: \{s}") }
+    if !opt_str_eq(decode_uri_component(s), None) { panic("none: \{s}") }
+  }
+  if !(percent_decoded("%ED%9F%BF%EE%80%80%F4%8F%BF%BF") == "\u{D7FF}\u{E000}\u{10FFFF}") { panic("the characters beside them") }
+}

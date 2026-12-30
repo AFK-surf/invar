@@ -95,9 +95,9 @@ pub fn Typeahead::match_next(self : Typeahead, c : Char, at : Double, live : Arr
 /// Handle a key event `k` against `live` nodes: printable characters (excluding Space, allowing Shift or no modifiers)
 /// are forwarded to `match_next`; all other keys return false without disturbing the buffer.
 pub fn Typeahead::handle_key(self : Typeahead, k : view::Key, live : Array[view::View], text_of : (Int) -> String) -> Bool {
-  if k.code > typeahead_key_char && k.code != typeahead_key_space && (k.mods == 0 || k.mods == mod_shift) {
-    let c = (k.code - typeahead_key_char).unsafe_to_char()
-    self.match_next(c, k.at, live, text_of)
+  let c = k.code - typeahead_key_char
+  if c > 0 && c <= 0x10FFFF && !(c >= 0xD800 && c <= 0xDFFF) && k.code != typeahead_key_space && (k.mods == 0 || k.mods == mod_shift) {
+    self.match_next(c.unsafe_to_char(), k.at, live, text_of)
   } else {
     false
   }

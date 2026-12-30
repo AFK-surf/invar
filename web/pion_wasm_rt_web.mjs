@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@fad3cb8cf7f2 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@abc8f487b9f4 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -549,9 +549,11 @@ export function createPionRuntime(opts = {}) {
     return la < lb ? -1 : (la > lb ? 1 : 0);
   }
   function pion_str_slice(s, st, en) {
-    const ps = pNum(s); sync(); const len = Number(g64(ps));
-    let a = Math.max(0, Number(st)), b = Math.min(len, Number(en)); if (b < a) b = a;
-    const n = b - a, o = pion_alloc_uninit(9 + n, TAG_STRING, 0n), d = pNum(o); sync();
+    const ps = pNum(s); sync(); const len = ps ? g64(ps) : 0n;
+    const a0 = BigInt(st), b0 = BigInt(en);
+    if (!ps || a0 < 0n || a0 > b0 || b0 > len) pionDie("slice out of bounds");
+    const a = Number(a0), b = Number(b0), n = b - a;
+    const o = pion_alloc_uninit(9 + n, TAG_STRING, 0n), d = pNum(o); sync();
     s64(d, n); if (n) u8.copyWithin(d + 8, ps + 8 + a, ps + 8 + b); u8[d + 8 + n] = 0; return o;
   }
   const pion_int_to_str = (v) => mkStr(BigInt(v).toString(10));
@@ -744,6 +746,14 @@ export function createPionRuntime(opts = {}) {
     if (g64(pd + 8) < 0n) pionDie("cannot mutate read-only mmap Bytes");
     const ni = Number(n);
     if (ni > 0) u8.copyWithin(Number(g64(pd + 16)) + Number(doff), pNum(srcData) + Number(so), pNum(srcData) + Number(so) + ni);
+  }
+  function pion_bytes_fill(dstObj, dstOff, len, val) {
+    const doff = BigInt(dstOff), n = BigInt(len), pd = pNum(dstObj); sync();
+    const dl = pd ? g64(pd) : 0n;
+    if (!pd || n < 0n || doff < 0n || doff > dl || n > dl - doff) pion_panic_oob(doff < 0n ? doff : (n < 0n ? n : doff + n), dl);
+    if (g64(pd + 8) < 0n) pionDie("cannot mutate read-only mmap Bytes");
+    const ni = Number(n);
+    if (ni > 0) { const d = Number(g64(pd + 16)) + Number(doff); u8.fill(val & 0xff, d, d + ni); }
   }
 
   function pion_strbuf_new(cap) {
@@ -945,11 +955,17 @@ export function createPionRuntime(opts = {}) {
   };
   const pion_arr_sort_str = (a) => arrSort(a, pion_str_cmp);
 
-  function mapNew(vObj, kInt) {
-    const o = pion_alloc_uninit(32, TAG_MAP, 0n), es = rawZero(16 * 32), p = pNum(o); sync();
-    s64(p, 0); s64(p + 8, 16); s32(p + 16, vObj); s32(p + 20, kInt); s64(p + 24, pBig(es)); return o;
+  function mapNew(vObj, kInt, initCap = 16) {
+    const o = pion_alloc_uninit(32, TAG_MAP, 0n), es = initCap > 0 ? rawZero(initCap * 32) : 0, p = pNum(o); sync();
+    s64(p, 0); s64(p + 8, initCap); s32(p + 16, vObj); s32(p + 20, kInt); s64(p + 24, pBig(es)); return o;
   }
   const pion_map_new = (v) => mapNew(v, 0), pion_map_new_int = (v) => mapNew(v, 1);
+  const pion_map_new_cap = (flags, cap) => {
+    const c = typeof cap === "bigint" ? cap : BigInt(cap | 0);
+    let n = 0;
+    if (c > 0n && c <= 23488102n) { n = 16; const c10 = c * 10n; while (c10 >= BigInt(n) * 7n) n *= 2; }
+    return mapNew(flags & 1, (flags >> 1) & 1, n);
+  };
   const pion_map_len = (m) => { sync(); return g64(pNum(m)); };
   const mHash = (k, kInt) => (kInt ? hashI64(k, hashSeed, hashSeed2) : (sync(), hashBytes(u8, dv, pNum(k) + 8, Number(g64(pNum(k))), hashSeed, hashSeed2)));
   const mEq = (a, b, kInt) => (kInt ? a === b : pion_str_eq(a, b) !== 0);
@@ -1290,14 +1306,14 @@ export function createPionRuntime(opts = {}) {
       pion_str_starts_with, pion_str_ends_with, pion_str_contains, pion_str_index_of,
       pion_str_trim, pion_str_split, pion_str_replace, pion_str_to_bytes, pion_bytes_to_str,
       pion_bytes_new, pion_bytes_len, pion_bytes_get, pion_bytes_set,
-      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit,
+      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit, pion_bytes_fill,
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte, pion_strbuf_push_char,
       pion_strbuf_push_int, pion_strbuf_push_double, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
       pion_arr_new, pion_arr_len, pion_arr_push, pion_arr_push_owned, pion_arr_push_flat_grow, pion_arr_get,
       pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_take_imm, pion_arr_extend, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
       pion_arr_join, pion_arr_sort_int, pion_arr_sort_str,
       pion_simd_i8_dot, pion_simd_i8_mv, pion_simd_f32,
-      pion_map_new, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,
+      pion_map_new, pion_map_new_cap, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,
       pion_map_get, pion_map_try_get, pion_map_remove, pion_map_clear, pion_map_copy, pion_map_keys,
       pion_scope_begin, pion_scope_spawn, pion_scope_end,
       pion_chan_new, pion_chan_send, pion_chan_try_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_try_drain, pion_chan_close,

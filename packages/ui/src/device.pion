@@ -1212,7 +1212,8 @@ fn catcher_key(c : Ctx, code : Int, mods : Int) -> Bool {
   match named_key(code) {
     Some((k, kc)) => st.down(code, k, kc, m)
     Option::None =>
-    if code > 1000 {
+    // (a host's code of half a surrogate pair is no character: nothing to say of it)
+    if code > 1000 && code - 1000 <= 0x10FFFF && !(code - 1000 >= 0xD800 && code - 1000 <= 0xDFFF) {
       let ch = code - 1000
       if (mods & (mod_ctrl | mod_alt | mod_cmd)) != 0 {
         // a shortcut: a letter as its key (upper case with Shift), a digit, another character by itself

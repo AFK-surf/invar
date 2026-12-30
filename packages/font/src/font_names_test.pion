@@ -1,0 +1,45 @@
+/// A font of no more than Face::parse asks for, its one name record (Windows, Unicode) holding `units`.
+fn font_named(units : Array[Int]) -> Bytes {
+  let out : Array[Int] = []
+  let be16 = fn(v : Int) { out.push(v / 256); out.push(v % 256) }
+  let be32 = fn(v : Int) { be16(v / 65536); be16(v % 65536) }
+  let sizes = [("head", 54), ("hhea", 36), ("hmtx", 4), ("maxp", 6), ("name", 18 + 2 * units.length())]
+  be32(0x10000); be16(sizes.length()); be16(0); be16(0); be16(0)
+  let mut at = 12 + 16 * sizes.length()
+  for t in sizes {
+    for i in 0..<4 { out.push(t.0.code_unit_at(i)) }
+    be32(0); be32(at); be32(t.1)
+    at += (t.1 + 3) / 4 * 4
+  }
+  for t in sizes {
+    match t.0 {
+      "head" => { for i in 0..<27 { be16(if i == 9 { 1000 } else { 0 }) } }
+      "hhea" => { for i in 0..<18 { be16(if i == 17 { 1 } else { 0 }) } }
+      "maxp" => { be32(0x5000); be16(1) }
+      "name" => {
+        for v in [0, 1, 18, 3, 1, 0x409, 1, units.length() * 2, 0] { be16(v) }
+        for u in units { be16(u) }
+      }
+      _ => be32(0)
+    }
+    while out.length() % 4 != 0 { out.push(0) }
+  }
+  let b = Bytes::new(out.length())
+  for i in 0..<out.length() { b[i] = out[i].to_byte() }
+  b
+}
+
+test "a font's names: half a surrogate pair reads as U+FFFD, and what follows it is kept" {
+  let cases = [
+    ([0x41, 0xD83D, 0xDE00], "A😀"),
+    ([0x41, 0xD83D], "A\u{FFFD}"),
+    ([0xDE00, 0x41], "\u{FFFD}A"),
+    ([0xD800, 0x41, 0x42], "\u{FFFD}AB"),
+    ([0xD83D, 0xD83D, 0xDE00], "\u{FFFD}😀"),
+  ]
+  for c in cases {
+    let f = match Face::parse(font_named(c.0), 0) { Some(f) => f, None => panic("a font") }
+    let names = f.names()
+    if !(names.length() == 1 && names[0].text == c.1) { panic("name: got \{names[0].text}, want \{c.1}") }
+  }
+}

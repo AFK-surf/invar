@@ -173,6 +173,9 @@ fn write_utf8(sb : StringBuilder, raw : Array[Int]) -> Bool {
       }
       code = (code << 6) | (raw[j + k] & 0x3F)
     }
+    if code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) {
+      return false
+    }
     sb.write_char(code.unsafe_to_char())
     j = j + n
   }
