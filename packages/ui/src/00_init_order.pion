@@ -2299,6 +2299,9 @@ let browser_preload_max : Int = 262144
 
 // invar-process-global: process-wide shared runtime state
 let open_views : Array[NativeView] = []
+
+// invar-process-global: count of open_views that satisfy hears(), cleared in reset_globals
+let open_hearing_views : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: the ids a popup's asks were last told under (browser_popup.pion), never given twice in a run
 let popup_ask_seq : signals::Ref[Int] = signals::ref_new(0)
 
