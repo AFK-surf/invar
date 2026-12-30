@@ -1922,7 +1922,8 @@ pub fn set_badge(n : Int) -> Unit {
 /// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,
 /// Ctrl-click, Shift+F10) is said the same way, `kind` `"secondary"`, and `items` never pop there; Linux's tray host
 /// shows `items` itself on a right click either way; on macOS, optional `"hover": "event"` independently opts in to
-/// `{"tray_hover": {"entered": true|false, ...}}` pointer enter/exit events (parsed via `system_tray_hover`) without
+/// `{"tray_hover": {"entered": true|false, ...}}` pointer enter/exit events (parsed via `system_tray_hover`; `true` said
+/// again, with the new place, when the icon moves or changes its width under the pointer, never `false` first) without
 /// affecting `"left"`, and optional `"accessibility_help"` sets VoiceOver's `accessibilityHelp` without setting the
 /// native `toolTip` (useful when omitting `"tooltip"` to draw a custom hover popover; omitting it preserves the
 /// `toolTip`-derived help, and `""` clears it); on Windows, optional `"visible": false` explicitly hides/removes
