@@ -23,8 +23,8 @@ struct LamList {
 }
 
 ///|
-fn lam_list(before? : (Scroll, ListPlace[Int]) -> Unit) -> LamList {
-  let sc = Scroll::list()
+fn lam_list(before? : (Scroll, ListPlace[Int]) -> Unit, plain~ : Bool = false) -> LamList {
+  let sc = if plain { Scroll::plain() } else { Scroll::list() }
   let place : ListPlace[Int] = ListPlace::new()
   let ks : Array[Int] = []
   for i in 0..<60 {
@@ -148,6 +148,610 @@ fn lam_moves() -> Array[(String, (LamList) -> Unit)] {
       l.sc.edge_toward(0.0)
     }),
   ]
+}
+
+///|
+test "list place stands: the reader can take over even after a request is done" {
+  for how in lam_moves() {
+    let (what, move_it) = how
+    let l = lam_list()
+    l.place.bring(5)
+    l.frames(2)
+    debug_assert(!l.place.asking() && l.place.stands(), "the request is done")
+    move_it(l)
+    debug_assert(!l.place.stands(), what)
+    l.place.follow_from(Some(6))
+    debug_assert(!l.place.stands(), "a limit is not a request")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list place stands: each new request takes over, including a glide and the list's End" {
+  let asks : Array[(String, (LamList) -> Unit)] = [
+    ("section", fn(l) { l.place.bring_section(52, glide=false) }),
+    ("section gliding", fn(l) { l.place.bring_section(52, glide=true) }),
+    ("end", fn(l) { l.place.to_end(glide=false) }),
+    ("end gliding", fn(l) { l.place.to_end(glide=true) }),
+    ("End key", fn(l) { l.sc.keyed(l.host(), l.now, scroll_foot) |> ignore }),
+  ]
+  for how in lam_asks() {
+    asks.push((how.0, fn(l) { (how.1)(l, 52) }))
+  }
+  for how in asks {
+    let (what, ask) = how
+    let l = lam_list()
+    l.sc.put(1800.0)
+    l.frames(2)
+    debug_assert(!l.place.stands(), "put before any request")
+    ask(l)
+    debug_assert(l.place.stands(), what)
+    if what == "end gliding" {
+      l.frames(2)
+      debug_assert(l.sc.glides_till() is Some(_), "gliding to the end")
+      ask(l)
+      debug_assert(l.place.stands(), "still gliding")
+    }
+    l.settles()
+    debug_assert(l.place.stands() && !l.place.asking(), what)
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list place stands: a snapshot of the current list only" {
+  let l = lam_list(before=fn(_, p) { debug_assert(p.stands(), "new place") })
+  let p = l.place
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(p.stands()) })
+  l.sc.put(200.0)
+  l.frames(2)
+  debug_assert(!p.stands(), "moved")
+  l.tree.dispose()
+  debug_assert(p.stands(), "no list")
+  l.sc.put(400.0)
+  debug_assert(p.stands(), "detached scroll")
+  let same = l.next(sc=l.sc)
+  debug_assert(!p.stands(), "same scroll")
+  p.bring(5)
+  same.frames(2)
+  debug_assert(p.stands() && !p.asking(), "done on the same scroll")
+  same.tree.dispose()
+  let rebuilt = same.next(sc=l.sc)
+  debug_assert(!p.stands(), "the move belongs to the scroll, the completed request to the old list")
+  rebuilt.tree.dispose()
+  let other = l.next()
+  debug_assert(p.stands(), "fresh scroll")
+  other.sc.put(0.0)
+  p.bring(lam_late)
+  debug_assert(p.stands() && p.asking(), "waiting for its key")
+  other.tree.dispose()
+  other.sc.put(250.0)
+  let next = other.next()
+  debug_assert(p.stands() && p.asking(), "a pending request was handed on")
+  next.comes()
+  next.frames(4)
+  debug_assert(p.stands() && !p.asking() && (next.at() - 1320.0).abs() < 0.01, "request done")
+  stop()
+  debug_assert(seen == [true], "the read must not subscribe")
+  next.tree.dispose()
+}
+
+///|
+test "list place stands: an arrow at the limit, momentum and stopping a glide make no new move" {
+  let l = lam_list()
+  l.sc.keyed(l.host(), l.now, scroll_line_up) |> ignore
+  debug_assert(l.at() == 0.0 && l.place.stands(), "already at the top")
+  l.wheels(40.0, 0)
+  debug_assert(!l.place.stands(), "wheel")
+  l.place.bring(5)
+  l.frames(2)
+  let at = l.at()
+  l.wheels(30.0, wheel_momentum)
+  debug_assert(l.at() > at && l.place.stands(), "the wheel continues")
+  l.place.bring(14, glide=true)
+  l.frames(2)
+  debug_assert(l.sc.glides_till() is Some(_), "gliding")
+  let id = l.host().id()
+  l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+  debug_assert(l.sc.glides_till() is Option::None && l.place.stands(), "stopped without dragging")
+  l.tree.drag_at(id, Up, 150.0, 200.0, l.now + 16.0)
+  l.tree.dispose()
+}
+
+///|
+test "list place stands: revealing focus keeps a placement, a scroll by the Tab search cancels it" {
+  let l = tg_list(40, false)
+  // Rows are 40 high in a 200 high window. Only the top half of row 15 shows.
+  l.place.bring(10, offset=20.0)
+  tg_run(l, 32.0)
+  let before = l.sc.at(l.tree)
+  debug_assert(l.place.stands() && !l.place.asking() && (before - 420.0).abs() < 0.01)
+  let row = l.ids.get(15)
+  debug_assert(row is Some(_) && l.tree.focus_to(row, visible=true))
+  tg_run(l, 16.0)
+  let revealed = l.sc.at(l.tree)
+  debug_assert(revealed > before && l.place.stands(), "the focused control came into view")
+  debug_assert(l.tree.rows_for_tab(false, fn() { () }), "Tab needs another row")
+  tg_run(l, 16.0)
+  debug_assert(l.sc.at(l.tree) > revealed && !l.place.stands(), "Tab moved the list")
+  l.tree.dispose()
+}
+
+///|
+test "list place stands: Tab from row 4 to row 5 drops a pending request only when the search moves the list" {
+  for height in [200.0, 220.0] {
+    let l = tg_list(60, false)
+    guard l.sc.host is Some(window) else { panic("list not mounted") }
+    window.height(height)
+    let frame = fn() {
+      l.t.v += 16.0
+      l.tree.frame(300.0, height, now=l.t.v) |> ignore
+    }
+    l.place.bring(0)
+    frame()
+    frame()
+    tg_focus(l, 4)
+    l.place.bring(lam_late)
+    frame()
+    debug_assert(l.sc.at(l.tree) == 0.0 && l.place.stands() && l.place.asking(), "waiting at the top")
+    // Row 5 begins at 200. Tab looks for more rows only if this stop is out of sight.
+    let partial = height == 220.0
+    let next = fn() { tg_focus(l, 5) }
+    let searched = l.tree.rows_for_tab(false, next)
+    if !searched {
+      next()
+    }
+    frame()
+    debug_assert(searched != partial && l.tree.focused_now().0 == l.ids.get(5))
+    debug_assert((l.sc.at(l.tree) - (240.0 - height)).abs() < 0.01, "row 5 fully in view")
+    debug_assert(l.place.stands() == partial && l.place.asking() == partial, "only the search can cancel the request")
+    let keys = p4_keys(60)
+    keys.insert(30, lam_late)
+    l.keys.set(keys)
+    for _ in 0..<4 {
+      frame()
+    }
+    let expected = if partial { 1200.0 } else { 40.0 }
+    debug_assert(!l.place.asking() && (l.sc.at(l.tree) - expected).abs() < 0.01, "the late key at height \{height}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list place stands: Tab within a tall row can reveal an offscreen stop after the search returns to the start" {
+  for y in [200.0, 320.0] {
+    let keys = signals::signal([0, 1, 2, 3, 4])
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let tree = Tree::new(fn(root) {
+      root.width(240.0).height(200.0)
+      root.scrolls_window(sc, fn() { keys.get() }, fn(row, key) {
+        row.height(400.0).shrink(0.0)
+        if key == 0 {
+          row.box(fn(a) { a.height(40.0).shrink(0.0).focusable(true) })
+          row.box(fn(gap) { gap.height(y - 40.0).shrink(0.0) })
+          row.box(fn(b) { b.height(40.0).shrink(0.0).focusable(true) })
+        }
+      }, est=400.0, place~, at_once=true)
+    })
+    let mut now = 0.0
+    let frame = fn() {
+      now += 16.0
+      tree.frame(240.0, 200.0, now~) |> ignore
+    }
+    place.bring(0)
+    frame()
+    frame()
+    let stops = tree.focus_order()
+    debug_assert(stops.length() == 2 && tree.focus_to(Some(stops[0].id), visible=true), "both stops mounted")
+    place.bring(lam_late)
+    frame()
+    debug_assert(sc.at(tree) == 0.0 && place.stands() && place.asking(), "waiting at the top")
+    // The second stop starts out of sight in both cases. The search keeps the first control in sight,
+    // so it can reach the second at 200 but returns to the top at 320.
+    let reveal_only = y == 320.0
+    let next = fn() {
+      debug_assert((sc.at(tree) == 0.0) == reveal_only, "position after the search at y=\{y}")
+      debug_assert(tree.focus_to(Some(stops[1].id), visible=true))
+    }
+    debug_assert(tree.rows_for_tab(false, next), "Tab searches in both cases")
+    frame()
+    let at = sc.at(tree)
+    debug_assert(tree.focused_now().0 == Some(stops[1].id) && (at - (y + 40.0 - 200.0)).abs() < 0.01, "second stop in view")
+    debug_assert(place.stands() == reveal_only && place.asking() == reveal_only, "pending request at y=\{y}")
+    keys.set([0, 1, lam_late, 2, 3, 4])
+    for _ in 0..<4 {
+      frame()
+    }
+    let expected = if reveal_only { 800.0 } else { at }
+    debug_assert(!place.asking() && (sc.at(tree) - expected).abs() < 0.01, "late key at y=\{y}")
+    tree.dispose()
+  }
+}
+
+///|
+test "list place stands: dragging the bar takes over" {
+  let sc = Scroll::list()
+  let p : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root) {
+    root.width(300.0).height(400.0)
+    root.scrolls_window(sc, fn() { [1, 2, 3, 4] }, fn(row, _) { row.height(300.0) }, est=300.0, place=p, bar=rtl_test_bar())
+  })
+  t.frame(300.0, 400.0, now=0.0)
+  let thumb = t.thumbs_now()[0]
+  let (x, y, _, _) = rtl_thumb_box(t)
+  t.point_at(x + 7.0, y + 7.0)
+  t.frame(300.0, 400.0, now=5.0)
+  debug_assert(t.drag_at(thumb, Down, x + 7.0, y + 7.0, 10.0), "grab")
+  debug_assert(p.stands(), "no movement yet")
+  t.drag_at(thumb, Moved, x + 7.0, y + 27.0, 80.0) |> ignore
+  t.drag_at(thumb, Up, x + 7.0, y + 27.0, 90.0) |> ignore
+  t.frame(300.0, 400.0, now=90.0)
+  debug_assert(sc.at(t) > 0.0 && !p.stands(), "drag")
+  t.dispose()
+}
+
+///|
+/// On a phone with Android's lists: a finger pulls 96 past the end the list is at (its top, or its foot), turns back 72
+/// inside the stretch and lets go there. The stretch takes every move; only the let-go sends the list on.
+fn lam_flicks_in_stretch(l : LamList, foot : Bool) -> Unit {
+  let from = l.at()
+  let way = if foot { -1.0 } else { 1.0 }
+  let id = l.host().id()
+  let mut y = 200.0
+  l.tree.drag_at(id, Down, 150.0, y, l.now)
+  for d in [32.0, 32.0, 32.0, -24.0, -24.0, -24.0] {
+    y += d * way
+    l.now += 8.0
+    l.tree.drag_at(id, Moved, 150.0, y, l.now)
+  }
+  debug_assert(l.at() == from, "only the stretch moved so far")
+  l.lift(y)
+  debug_assert(!l.sc.goes_on() && (l.at() - from).abs() > 100.0, "the let-go sent the list on")
+}
+
+///|
+test "list place stands: releasing a flick inside Android's stretch moves the list from the top" {
+  let l = lam_list()
+  l.tree.lists_feel(fn() { (ListFeel::Android, 3.0) })
+  l.place.bring(0)
+  l.frames(2)
+  debug_assert(l.place.stands() && !l.place.asking(), "the request is done")
+  lam_flicks_in_stretch(l, false)
+  debug_assert(!l.place.stands(), "the reader moved it from 0 to \{l.at()}, and the placement still stands")
+  l.tree.dispose()
+}
+
+///|
+test "list place stands: releasing a flick inside Android's stretch moves the list from the foot" {
+  let l = lam_list()
+  l.tree.lists_feel(fn() { (ListFeel::Android, 3.0) })
+  l.place.to_end(glide=false)
+  l.frames(2)
+  let from = l.at()
+  debug_assert(l.place.stands() && !l.place.asking(), "the request is done")
+  lam_flicks_in_stretch(l, true)
+  debug_assert(!l.place.stands(), "the reader moved it from \{from} to \{l.at()}, and the placement still stands")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: releasing a flick inside Android's stretch cancels a pending request" {
+  let l = lam_list()
+  l.tree.lists_feel(fn() { (ListFeel::Android, 3.0) })
+  l.place.bring(lam_late)
+  l.frames(2)
+  debug_assert(l.place.asking(), "waiting for its key")
+  lam_flicks_in_stretch(l, false)
+  let was = l.at()
+  l.comes()
+  l.frames(6)
+  debug_assert((l.at() - was).abs() < 0.001, "the reader was at \{was}, taken to \{l.at()} as the key came")
+  l.tree.dispose()
+}
+
+///|
+test "list place stands: releasing a stretch at rest keeps the placement" {
+  // (the control: what shows past the end goes back, the list where it was placed)
+  let l = lam_list()
+  l.tree.lists_feel(fn() { (ListFeel::Android, 3.0) })
+  l.place.bring(0)
+  l.frames(2)
+  let id = l.host().id()
+  l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+  for i in 1..<5 {
+    l.now += 8.0
+    l.tree.drag_at(id, Moved, 150.0, 200.0 + 24.0 * i.to_double(), l.now)
+  }
+  l.now += 200.0
+  l.tree.drag_at(id, Up, 150.0, 296.0, l.now)
+  l.settles()
+  debug_assert(l.at() == 0.0 && l.place.stands(), "back at its top, as placed")
+  l.tree.dispose()
+}
+
+///|
+/// Run the same drag on ordinary scrolls and lists for each platform's scrolling physics.
+fn lam_scrolls(check : (LamList, String) -> Unit) -> Unit {
+  for f in [("desktop", ListFeel::Desktop), ("iOS", ListFeel::Ios), ("Android", ListFeel::Android)] {
+    for plain in [false, true] {
+      let l = lam_list(plain~)
+      l.tree.lists_feel(fn() { (f.1, 3.0) })
+      check(l, "\{f.0} plain=\{plain}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+/// Keep the finger down so a request can arrive between the last drag and the release.
+fn LamList::hold(self : LamList, speed : Double) -> Double {
+  let id = self.host().id()
+  let mut y = 200.0
+  self.tree.drag_at(id, Down, 150.0, y, self.now)
+  for _ in 0..<3 {
+    self.now += 8.0
+    y -= speed * 8.0
+    self.tree.drag_at(id, Moved, 150.0, y, self.now)
+  }
+  y
+}
+
+///|
+fn LamList::lift(self : LamList, y : Double) -> Unit {
+  self.tree.drag_at(self.host().id(), Up, 150.0, y, self.now)
+  // A fling can outlast one call to settles.
+  for _ in 0..<4 {
+    self.settles()
+  }
+}
+
+///|
+test "list place stands: release back at the same page keeps a pending request" {
+  lam_scrolls(fn(l, which) {
+    l.sc.settle_to(fn(p, _) { (p / 400.0).round() * 400.0 })
+    l.place.bring(3)
+    l.frames(2)
+    let y = l.hold(0.3)
+    l.place.bring(20, offset=-80.0)
+    l.tree.frame(300.0, 400.0, now=l.now)
+    l.place.bring(lam_late)
+    l.tree.frame(300.0, 400.0, now=l.now)
+    debug_assert(l.at() == 800.0 && l.place.asking(), which)
+    l.lift(y)
+    debug_assert(l.at() == 800.0 && l.place.stands() && l.place.asking(), which)
+    l.comes()
+    l.frames(6)
+    debug_assert(l.at() == 1320.0, which)
+  })
+}
+
+///|
+test "list place stands: a release counts a shift of half a point in either direction" {
+  for shift in [-0.5, -0.25, 0.25, 0.5] {
+    lam_scrolls(fn(l, which) {
+      l.sc.settle_to(fn(_, _) { 800.0 + shift })
+      let y = l.hold(0.3)
+      l.place.bring(20, offset=-80.0)
+      l.tree.frame(300.0, 400.0, now=l.now)
+      l.place.bring(lam_late)
+      l.tree.frame(300.0, 400.0, now=l.now)
+      debug_assert(l.at() == 800.0 && l.place.asking(), which)
+      l.lift(y)
+      let kept = shift.abs() == 0.25
+      debug_assert(l.at() == 800.0 + shift, which)
+      debug_assert(l.place.stands() == kept && l.place.asking() == kept, "\{which} shift=\{shift}")
+    })
+  }
+}
+
+///|
+test "list place stands: release from rest to a new stop cancels a pending request" {
+  let endings : Array[(String, Option[DragIs])] = [
+    ("lift", Some(Up)),
+    ("cancel", Some(Off)),
+    ("caught", None),
+  ]
+  for ending in endings {
+    lam_scrolls(fn(l, which) {
+      let what = "\{which} \{ending.0}"
+      l.sc.settle_to(fn(p, _) { (p / 100.0).round() * 100.0 })
+      l.place.bring(20, offset=-10.0)
+      l.frames(2)
+      l.place.bring(lam_late)
+      l.frames(2)
+      let id = l.host().id()
+      if ending.1 is Some(_) {
+        l.tree.drag_at(id, Down, 150.0, 200.0, l.now) |> ignore
+      } else {
+        let caught = l.tree.scroll_catch(id, l.now)
+        debug_assert(caught is Some(_), what)
+      }
+      l.now += 100.0
+      debug_assert(l.at() == 870.0 && l.place.asking(), what)
+      match ending.1 {
+        Some(kind) => l.tree.drag_at(id, kind, 150.0, 200.0, l.now) |> ignore
+        None => l.tree.scroll_release_caught(l.sc, l.now)
+      }
+      debug_assert(!l.place.stands(), what)
+      l.settles()
+      debug_assert(l.at() == 900.0, what)
+      l.comes()
+      l.frames(6)
+      debug_assert(l.at() == 900.0 && !l.place.asking(), what)
+    })
+  }
+}
+
+///|
+test "list place stands: release into a fling cancels a request made during the drag" {
+  lam_scrolls(fn(l, which) {
+    l.place.bring(3)
+    l.frames(2)
+    let y = l.hold(2.0)
+    l.place.bring(lam_late)
+    l.tree.frame(300.0, 400.0, now=l.now)
+    let was = l.at()
+    debug_assert(l.place.stands() && l.place.asking(), which)
+    l.lift(y)
+    debug_assert(l.at() > was + 100.0 && !l.place.stands() && !l.place.asking(), which)
+  })
+}
+
+///|
+test "list place stands: release against the top keeps a pending request" {
+  lam_scrolls(fn(l, which) {
+    l.place.bring(0)
+    l.frames(2)
+    l.place.bring(lam_late)
+    l.frames(2)
+    let y = l.hold(-2.0)
+    l.lift(y)
+    debug_assert(l.at() == 0.0 && l.place.stands() && l.place.asking(), which)
+    l.comes()
+    l.frames(6)
+    debug_assert(l.at() == 1320.0, which)
+  })
+}
+
+///|
+test "list place stands: release precedes a request and any later move inside settle_to" {
+  for move_again in [false, true] {
+    lam_scrolls(fn(l, which) {
+      l.place.bring(20, offset=-10.0)
+      l.frames(2)
+      l.sc.settle_to(fn(x, _) {
+        l.place.bring(lam_late)
+        if move_again {
+          l.beside.put(x)
+        }
+        900.0
+      })
+      let id = l.host().id()
+      l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+      l.now += 100.0
+      l.tree.drag_at(id, Up, 150.0, 200.0, l.now)
+      debug_assert(l.place.stands() != move_again && l.place.asking() != move_again, which)
+      l.settles()
+      let rest = l.at()
+      l.comes()
+      l.frames(6)
+      let want = if move_again { rest } else { 1320.0 }
+      debug_assert(l.at() == want, "\{which} move again=\{move_again}, at \{l.at()}, expected \{want}")
+    })
+  }
+}
+
+///|
+/// A pager, each page as tall as its window: 2400 pixels at 2.625, a fraction of points. Seven pages down, where the
+/// list is and the app's own `7.0 * page` differ in their last bits.
+fn lam_pager(feel : ListFeel, plain : Bool, page : Double, keys : signals::Signal[Array[Int]]) -> LamList {
+  let sc = if plain { Scroll::plain() } else { Scroll::list() }
+  let place : ListPlace[Int] = ListPlace::new()
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(page)
+    root.scrolls_window(sc, fn() { keys.get() }, fn(row, _) { row.height(page) }, est=page, place~, at_once=true)
+  })
+  tree.lists_feel(fn() { (feel, 2.625) })
+  sc.settle_to(fn(p, _) { (p / page).round() * page })
+  let l = LamList::{ tree, sc, beside: sc.beside(), place, keys, now: 0.0 }
+  l.pages(page, 2, 16.0)
+  l
+}
+
+///|
+fn LamList::pages(self : LamList, page : Double, n : Int, ms : Double) -> Unit {
+  for _ in 0..<n {
+    self.now = self.now + ms
+    self.tree.frame(400.0, page, now=self.now)
+  }
+}
+
+///|
+test "list ask: release back at a last page of fractional height keeps a pending request" {
+  let page = 2400.0 / 2.625
+  let l = lam_pager(ListFeel::Android, false, page, signals::signal([0, 1, 2, 3, 4, 5, 6, 7]))
+  l.place.bring(7)
+  l.pages(page, 2, 16.0)
+  l.place.bring(lam_late)
+  l.pages(page, 1, 16.0)
+  let from = l.at()
+  debug_assert(from != 7.0 * page && (from - 7.0 * page).abs() < 1.0e-6, "the last bits differ: \{from}")
+  let id = l.host().id()
+  let mut y = 400.0
+  l.tree.drag_at(id, Down, 200.0, y, l.now)
+  for d in [32.0, 32.0, 32.0, -12.0, -12.0, -12.0] {
+    y = y - d
+    l.now = l.now + 8.0
+    l.tree.drag_at(id, Moved, 200.0, y, l.now)
+  }
+  l.tree.drag_at(id, Up, 200.0, y, l.now)
+  l.pages(page, 40, 100.0)
+  debug_assert((l.at() - from).abs() < 1.0e-6 && l.place.asking(), "back at the last page, still waiting")
+  l.keys.set([0, 1, 2, 3, 4, 5, 6, 7, lam_late])
+  l.pages(page, 6, 16.0)
+  debug_assert((l.at() - 8.0 * page).abs() < 0.01, "the page come, the list at \{l.at()}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: release back at a fractional page placed during the drag keeps a pending request" {
+  let page = 2400.0 / 2.625
+  for feel in [ListFeel::Desktop, ListFeel::Ios, ListFeel::Android] {
+    for plain in [false, true] {
+      let l = lam_pager(feel, plain, page, signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8]))
+      let id = l.host().id()
+      let mut y = 400.0
+      l.tree.drag_at(id, Down, 200.0, y, l.now)
+      for _ in 0..<3 {
+        y = y - 2.4
+        l.now = l.now + 8.0
+        l.tree.drag_at(id, Moved, 200.0, y, l.now)
+      }
+      l.place.bring(7)
+      l.pages(page, 1, 0.0)
+      l.place.bring(lam_late)
+      l.pages(page, 1, 0.0)
+      let from = l.at()
+      debug_assert((from - 7.0 * page).abs() < 1.0e-6 && l.place.asking(), "at page 7, waiting")
+      l.tree.drag_at(id, Up, 200.0, y, l.now)
+      l.pages(page, 40, 100.0)
+      debug_assert((l.at() - from).abs() < 1.0e-6 && l.place.asking(), "back at page 7, still waiting")
+      l.keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, lam_late])
+      l.pages(page, 6, 16.0)
+      debug_assert((l.at() - 9.0 * page).abs() < 0.01, "the page come, the list at \{l.at()}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list place stands: a refused spring_to and a zero edge_toward make no new move" {
+  let l = lam_list()
+  l.place.bring(5)
+  l.frames(2)
+  let at = l.at()
+  debug_assert(l.place.stands() && !l.place.asking(), "the request is done")
+  l.sc.edge_toward(0.0)
+  debug_assert(l.place.stands(), "an edge_toward of 0 is no move")
+  let id = l.host().id()
+  l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+  l.sc.spring_to(900.0)
+  l.frames(2)
+  debug_assert(l.at() == at && l.place.stands(), "a spring_to refused in the hand is no move")
+  l.now += 200.0
+  l.tree.drag_at(id, Up, 150.0, 200.0, l.now)
+  l.settles()
+  debug_assert(l.at() == at && l.place.stands(), "let go still, where it was placed")
+  // (the controls: taken, both count)
+  l.sc.spring_to(900.0)
+  debug_assert(!l.place.stands(), "a spring_to that is taken")
+  l.place.bring(5)
+  l.frames(2)
+  l.sc.edge_toward(0.5)
+  debug_assert(!l.place.stands(), "an edge_toward that goes")
+  l.tree.dispose()
 }
 
 ///|
@@ -507,6 +1111,40 @@ test "list ask: a glide is stopped where its scroll is put, by one beside it tha
       debug_assert(l.sc.glides_till() is Option::None, "\{ask.0}, put by one beside it \{beside}: gliding still")
       l.settles()
       debug_assert((l.at() - 125.0).abs() < 0.001, "\{ask.0}, put by one beside it \{beside}: at \{l.at()}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll: a glide caught by a control in it and let go rests where it was caught" {
+  // The finger that catches it presses the control, so the list itself gets no Down: the speed of the flick before is
+  // still held as it is let go of.
+  for feel in [ListFeel::Desktop, ListFeel::Ios, ListFeel::Android] {
+    for plain in [false, true] {
+      let sc = if plain { Scroll::plain() } else { Scroll::list() }
+      let ks : Array[Int] = []
+      for i in 0..<60 {
+        ks.push(i)
+      }
+      let l = lam_made(sc, ListPlace::new(), signals::signal(ks))
+      l.tree.lists_feel(fn() { (feel, 3.0) })
+      let id = l.host().id()
+      let mut y = 300.0
+      l.tree.drag_at(id, Down, 150.0, y, l.now)
+      for _ in 0..<4 {
+        y = y - 16.0
+        l.now = l.now + 8.0
+        l.tree.drag_at(id, Moved, 150.0, y, l.now)
+      }
+      l.tree.drag_at(id, Up, 150.0, y, l.now)
+      l.frames(6)
+      debug_assert(l.tree.scroll_catch(id, l.now) is Some(_), "caught")
+      let at = l.at()
+      l.now = l.now + 100.0
+      l.tree.scroll_release_caught(sc, l.now)
+      l.settles()
+      debug_assert(at > 80.0 && l.at() == at, "caught at \{at}, let go it went on to \{l.at()}")
       l.tree.dispose()
     }
   }
