@@ -55,6 +55,32 @@ test "Unicode lowercase context, supplementary planes and invalid UTF-8" {
   debug_assert(table_unicode_lower("A'\u{0301}Σ.\u{0301}B") == "a'\u{0301}σ.\u{0301}b")
   debug_assert(table_unicode_lower("\u{10400}\u{1E900}\u{E0100}") == "\u{10428}\u{1E922}\u{E0100}")
   debug_assert(table_unicode_lower("A\xFFΣ\xC2B") == "a\xFFσ\xC2b")
+  debug_assert(table_unicode_lower("A\xED\xA0\x80B\xED\xBF\xBFC\xF4\x90\x80\x80D") == "a\xED\xA0\x80b\xED\xBF\xBFc\xF4\x90\x80\x80d")
+  debug_assert(table_unicode_lower("\xF0\x8D\xA0\x80B\xF0\x8D\xBF\xBFC\xF0\x80\x81\x81\xE0\x81\x81Z") == "\xF0\x8D\xA0\x80b\xF0\x8D\xBF\xBFc\xF0\x80\x81\x81\xE0\x81\x81z")
+  debug_assert(table_unicode_lower("\u{0800}\u{D7FF}\u{E000}\u{10000}\u{10FFFF}A") == "\u{0800}\u{D7FF}\u{E000}\u{10000}\u{10FFFF}a")
+}
+
+test "TableColumns filter_includes_string survives overlong UTF-8 surrogates in rows and queries" {
+  let bad_lo = "\xF0\x8D\xA0\x80"
+  let bad_hi = "\xF0\x8D\xBF\xBF"
+  let over3 = "\xE0\x81\x81"
+  let pred = filter_includes_string(fn(r : String) { r })
+  debug_assert(pred(bad_lo + "Beta", "b"))
+  debug_assert(!pred(over3 + "Z", "a"))
+  debug_assert(pred("prefix" + bad_hi + "Z", bad_hi + "z"))
+  debug_assert(!pred("clean", bad_lo))
+  let rows = [bad_lo + "Beta", bad_hi + "Gamma", over3 + "Delta", "\u{0800}\u{10000}Alpha"]
+  let model = TableModel::new(fn() { rows }, fn(r : String) { r }, fn(_col : String, a : String, b : String) { if a < b { -1 } else if a > b { 1 } else { 0 } })
+  let cols = TableColumns::new([TableColumn::new("name", filter=filter_includes_string(fn(r : String) { r }))], model)
+  cols.set_filter_value("name", "b")
+  debug_assert(model.shown_count() == 1 && model.rows_shown()[0] == bad_lo + "Beta")
+  cols.set_filter_value("name", bad_hi)
+  debug_assert(model.shown_count() == 1 && model.rows_shown()[0] == bad_hi + "Gamma")
+  cols.set_filter_value("name", over3)
+  debug_assert(model.shown_count() == 1 && model.rows_shown()[0] == over3 + "Delta")
+  cols.set_filter_value("name", "\u{0800}\u{10000}a")
+  debug_assert(model.shown_count() == 1 && model.rows_shown()[0] == "\u{0800}\u{10000}Alpha")
+  cols.dispose()
 }
 
 fn table_test_swap(slot : Mutex[Option[ImmArray[Int]]], value : Option[ImmArray[Int]]) -> Option[ImmArray[Int]] {

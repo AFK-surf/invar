@@ -578,12 +578,13 @@ pub fn Face::names(self : Face) -> Array[NameRecord] {
       let mut i = 0
       while i + 1 < len {
         let u = u16(b, off + i)
-        if u >= 0xD800 && u < 0xDC00 && i + 3 < len {
-          let lo = u16(b, off + i + 2)
+        let lo = if u >= 0xD800 && u < 0xDC00 && i + 3 < len { u16(b, off + i + 2) } else { 0 }
+        if lo >= 0xDC00 && lo < 0xE000 {
           sb.write_char((0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)).unsafe_to_char())
           i += 4
         } else {
-          sb.write_char(u.unsafe_to_char())
+          // (half a surrogate pair is no character)
+          sb.write_char(if u >= 0xD800 && u < 0xE000 { '\u{FFFD}' } else { u.unsafe_to_char() })
           i += 2
         }
       }

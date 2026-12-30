@@ -16,7 +16,7 @@ permissions:
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "15"
-  PION_SHA: bd95f04ff3d3b18c559818f0c5d970dbc53e2a5b
+  PION_SHA: abc8f487b9f48c2c586b84617dd50d26076ce5fc
 
 jobs:
   win-gate:

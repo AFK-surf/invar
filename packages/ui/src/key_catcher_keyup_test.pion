@@ -252,3 +252,27 @@ test "key_catcher_node releases held keys on unmount during build and handles sy
 
   t.dispose()
 }
+
+test "key_catcher_node: a key code of half a surrogate pair says nothing" {
+  let events : Array[KeyIn] = []
+  let kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      kc_ref.v = Some(key_catcher_node(root, "remote", fn(k : KeyIn) { events.push(k) }, fn(v : view::View) {
+        v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+      }))
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  let kc = match kc_ref.v { Some(v) => v, None => panic() }
+  key_catcher_focus_set(kc, true)
+  t.draw()
+  t.key(1000 + 0xD83D)
+  t.key(1000 + 0xDE00, mods=mod_ctrl)
+  debug_assert(events.length() == 0, "no key of no character")
+  t.key(1000 + 0x1F600)
+  debug_assert(events.length() == 1 && events[0] == KeyIn::Text("😀"), "a whole one is typed")
+  t.dispose()
+}

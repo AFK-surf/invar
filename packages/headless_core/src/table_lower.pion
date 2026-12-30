@@ -133,7 +133,7 @@ fn table_decode_next(s : String, i : Int, n : Int) -> (Int, Int) {
   } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n {
     let b1 = s.code_unit_at(i + 1)
     let b2 = s.code_unit_at(i + 2)
-    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && !(b0 == 0xE0 && b1 < 0xA0) && !(b0 == 0xED && b1 >= 0xA0) {
       (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), 3)
     } else {
       (-1, 1)
@@ -142,7 +142,7 @@ fn table_decode_next(s : String, i : Int, n : Int) -> (Int, Int) {
     let b1 = s.code_unit_at(i + 1)
     let b2 = s.code_unit_at(i + 2)
     let b3 = s.code_unit_at(i + 3)
-    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 && !(b0 == 0xF0 && b1 < 0x90) && !(b0 == 0xF4 && b1 >= 0x90) {
       (((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F), 4)
     } else {
       (-1, 1)

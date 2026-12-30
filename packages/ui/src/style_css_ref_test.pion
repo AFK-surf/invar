@@ -72,7 +72,12 @@ fn RefCss::fail[T](self : RefCss, what : String) -> Result[T, RefCssError] {
 /// The character it is at; NUL past the end.
 fn RefCss::peek(self : RefCss) -> Char {
   if self.i < self.n {
-    self.u[self.i].unsafe_to_char()
+    let u = self.u[self.i]
+    if u >= 0xD800 && u <= 0xDFFF {
+      '\u{FFFD}'
+    } else {
+      u.unsafe_to_char()
+    }
   } else {
     '\u{0}'
   }

@@ -336,3 +336,21 @@ test "ui_svg: 4-column fractional tab bar SvgIcons snap onto exact integer pixel
     t.dispose()
   }
 }
+
+test "ui_svg: a picture that names an emoji by its two UTF-16 halves is drawn" {
+  let xml = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><title>&#xD83D;&#xDE00;</title><rect width=\"24\" height=\"24\" fill=\"#f00\"/></svg>"
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <Svg in={root} xml={xml} width={24.0} height={24.0} fit={.Fill} />
+    },
+    w=100.0,
+    h=100.0,
+    scale=2.0,
+    loc="ui_svg_test:surrogates",
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1 && t.image_loads()[0].1 == 48, "loads at 48px")
+  t.dispose()
+}

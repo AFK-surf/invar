@@ -1411,3 +1411,10 @@ test "30 RovingFocus recovers focus when disabled predicate flips while node sti
   assert(nb.focused(), "RovingFocus disabled predicate alone must recover focus to next enabled member b")
   tree.dispose()
 }
+
+test "Typeahead: a key code that is no character is not its key" {
+  let ta = Typeahead::new(window_ms=500.0)
+  for c in [0xD800, 0xD83D, 0xDFFF, 0x110000] {
+    assert(!ta.handle_key(view::Key::{ code: 1000 + c, mods: 0, at: 0.0 }, [], fn(_i) { "" }), "code 1000 + \{c}")
+  }
+}
