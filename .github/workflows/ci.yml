@@ -40,6 +40,9 @@ jobs:
       run_web_shaders: ${{ steps.decide.outputs.run_web_shaders }}
       run_host_remote: ${{ steps.decide.outputs.run_host_remote }}
       run_update_kill: ${{ steps.decide.outputs.run_update_kill }}
+      arm64_cache_warm_only: ${{ steps.decide.outputs.arm64_cache_warm_only }}
+      smoke_cache_warm_only: ${{ steps.decide.outputs.smoke_cache_warm_only }}
+      native_cache_warm_only: ${{ steps.decide.outputs.native_cache_warm_only }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -88,17 +91,23 @@ jobs:
           }
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             run=true; smoke=true; native=true; apple_native=true; web_shaders=true
+            arm64_warm=false; smoke_warm=false; native_warm=false
             if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run macos-smoke=run_smoke macos-native=run_native); then
               if [ "$(field run)" = false ]; then run=false; fi
               if [ "$(field run_smoke)" = false ]; then smoke=false; fi
               if [ "$(field run_native)" = false ]; then native=false; fi
               if [ "$(field run_apple_native)" = false ]; then apple_native=false; fi
               if [ "$(field run_web_shaders)" = false ]; then web_shaders=false; fi
+              if [ "$run" = true ] && [ "$(field arm64_cache_warm_only)" = true ]; then arm64_warm=true; fi
+              if [ "$smoke" = true ] && [ "$(field smoke_cache_warm_only)" = true ]; then smoke_warm=true; host_remote=false; update_kill=false; fi
+              if [ "$native" = true ] && [ "$(field native_cache_warm_only)" = true ]; then native_warm=true; fi
             fi
+            printf 'arm64_cache_warm_only=%s\nsmoke_cache_warm_only=%s\nnative_cache_warm_only=%s\n' "$arm64_warm" "$smoke_warm" "$native_warm" >> "$GITHUB_OUTPUT"
             scopes "$apple_native" "$web_shaders" "push:main" "$native"
             decide "$run" "push:main" "$smoke"
             exit 0
           fi
+          printf 'arm64_cache_warm_only=false\nsmoke_cache_warm_only=false\nnative_cache_warm_only=false\n' >> "$GITHUB_OUTPUT"
           if [ "$EVENT" != pull_request ]; then scopes true true "$EVENT"; decide true "$EVENT"; exit 0; fi
           # The whole records (a renamed file counts under its old name too), parsed and checked in one place. An
           # unreadable or malformed list, an empty one or one at GitHub's 3000-file cap runs everything once ready.
@@ -686,8 +695,13 @@ jobs:
           # Partial and seed archives (even full seeds) may lack native stubs.
           lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
+      - name: macOS arm64 warm-only mode (exact-tree PR verified)
+        if: needs.macos-gate.outputs.arm64_cache_warm_only == 'true'
+        run: echo "exact-tree PR verified macos-arm64 tests; warming CAS and cstub caches only"
+
       - name: Run doctor & unit tests (pipelined)
         env:
+          ARM64_CACHE_WARM_ONLY: ${{ needs.macos-gate.outputs.arm64_cache_warm_only }}
           CAS_EXACT_HIT: ${{ steps.cas-cache.outputs.cache-hit == 'true' || startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
           # Only main, whose CAS the smoke builds read, and only when this run will save one.
           WARM_SMOKE_CAS: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
@@ -697,6 +711,47 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          run_warm_smoke_cas() { python3 scripts/ci-warm-smoke-cas.py; }
+          if [ "${ARM64_CACHE_WARM_ONLY:-}" = "true" ]; then
+            progress "start warm-only cache build (macos-arm64)"
+            rm -f "$RUNNER_TEMP"/ws-test-*.rc
+            python3 - <<'PY'
+          import subprocess, sys
+
+          def run_warm(extra):
+              cmd = [sys.executable, "scripts/invar", "test", "--filter", "__invar_cas_warm__", "--jobs", "2"] + extra
+              subprocess.run(cmd, check=True)
+
+          def run_tests_build(extra):
+              subprocess.run([sys.executable, "scripts/invar", "test", "--no-run", "--jobs", "2"] + extra, check=True)
+
+          def excludes(stage):
+              out = subprocess.check_output(
+                  [sys.executable, "scripts/ci-macos-pkgs.py", "--exclude-for-" + stage],
+                  text=True,
+              )
+              return [a for pkg in out.split() for a in ("--exclude", pkg)]
+
+          run_warm(excludes("stage1"))
+          run_warm(["--pkg", "film", "--pkg", "updater_cli"])
+          run_warm(excludes("rest"))
+          # The zero-match filter skips the test objects (see macos-cas-seed); what this run does not use is trimmed below.
+          run_tests_build(excludes("stage1"))
+          run_tests_build(["--pkg", "film", "--pkg", "updater_cli"])
+          run_tests_build(excludes("rest"))
+          PY
+            for lane in stage1 film rest; do
+              printf '0\n' > "$RUNNER_TEMP/ws-test-$lane.rc"
+            done
+            if [ "$WARM_SMOKE_CAS" = "true" ]; then
+              run_warm_smoke_cas > "${{ runner.temp }}/ci-logs/smoke-cas-warm.log" 2>&1 || true
+              echo "=== smoke CAS warmup ==="
+              cat "${{ runner.temp }}/ci-logs/smoke-cas-warm.log" || true
+            fi
+            progress "done warm-only cache build (macos-arm64)"
+            exec 3>&-
+            exit 0
+          fi
           export INVAR_GPU_LOG_FILE="${{ runner.temp }}/ci-logs/invar-gpu.log"
           rm -f "$INVAR_GPU_LOG_FILE" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_rest.json" "$CI_JSON_DIR/ws_test_updater.json" "$RUNNER_TEMP/ci-bg.pids" "$RUNNER_TEMP"/ws-test-*.rc
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
@@ -817,7 +872,7 @@ jobs:
           # to end leave to the others. Never part of the result: a failed or late build only leaves the next run more to do.
           PID_WARM=""
           if [ "$WARM_SMOKE_CAS" = "true" ]; then
-            python3 scripts/ci-warm-smoke-cas.py > "${{ runner.temp }}/ci-logs/smoke-cas-warm.log" 2>&1 &
+            run_warm_smoke_cas > "${{ runner.temp }}/ci-logs/smoke-cas-warm.log" 2>&1 &
             PID_WARM=$!; track_pid "$PID_WARM"
           fi
 
@@ -955,6 +1010,10 @@ jobs:
           if [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-macos-arm64-); fi
           bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${PREFIXES[@]}"
 
+      - name: macOS arm64 cache warmed (exact-tree PR verified)
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.arm64_cache_warm_only == 'true' && (steps.cstub-save.outcome == 'success' || startsWith(steps.cstub-cache.outputs.cache-matched-key, steps.pion-env.outputs.cstub_key)) && (steps.cas-save.outcome == 'success' || startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base))) }}
+        run: echo "pion-cas and cstub caches are exact/saved for exact-tree PR-verified macos-arm64"
+
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
         if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
@@ -1049,6 +1108,15 @@ jobs:
           # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
+          # As in macos-arm64: disable background macOS daemons that keep trustd busy; no step here reads crash reports.
+          nohup bash -c '
+            launchctl bootout "gui/$(id -u)/com.apple.ReportCrash"
+            sudo -n launchctl bootout system/com.apple.ReportCrash.Root
+            launchctl bootout "gui/$(id -u)/com.apple.SoftwareUpdateNotificationManager"
+            sudo -n launchctl bootout system/com.apple.accessoryupdaterd
+            sudo -n launchctl bootout system/com.apple.softwareupdated
+            launchctl bootout "gui/$(id -u)/com.apple.mediaanalysisd"
+          ' </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1224,6 +1292,11 @@ jobs:
             exit 1
           fi
           echo "Checked out $ACTUAL"
+
+          if [ "${{ needs.macos-gate.outputs.smoke_cache_warm_only }}" = "true" ]; then
+            echo "Skipping early-metal.sh in warm-only mode"
+            exit 0
+          fi
 
           # Launch check_metal.sh immediately so it overlaps pion-env, cas-cache, and cstub restores on an idle runner.
           # It uses an isolated temp dir for the 5 pinned gpu native files and never touches $RUNNER_TEMP/pion-cas.
@@ -1580,7 +1653,26 @@ jobs:
               }
             ]
 
+      - name: macOS smoke warm-only mode (exact-tree PR verified)
+        if: needs.macos-gate.outputs.smoke_cache_warm_only == 'true'
+        run: echo "exact-tree PR verified full macos-smoke; warming pion-cstub-cdylib-v2 cache only"
+
+      - name: Warm pion cdylib cstub cache (exact-tree PR verified)
+        if: needs.macos-gate.outputs.smoke_cache_warm_only == 'true'
+        run: |
+          set -euo pipefail
+          if [ "${{ fromJSON(steps.caches.outputs.exact).cstub-cdylib }}" = "true" ]; then
+            echo "cstub-cdylib: exact cache hit (warm-only)"
+            exit 0
+          fi
+          # check.sh exports CC=clang, and the C objects' keys hold it; run_smoke.sh sets none.
+          (cd packages/host_remote/tests && CC=clang "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_guest.dylib" guest)
+          CC=clang "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_remote.dylib" "$PWD/packages/host_remote"
+          "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_embed_guest.dylib" "$PWD/examples/embed_host/guest"
+          rm -f "$RUNNER_TEMP/warm_guest.dylib" "$RUNNER_TEMP/warm_remote.dylib" "$RUNNER_TEMP/warm_embed_guest.dylib"
+
       - name: Run Metal CLI, MT stress, JSX build & embed host (pipelined)
+        if: needs.macos-gate.outputs.smoke_cache_warm_only != 'true'
         env:
           CAS_EXACT_HIT: ${{ startsWith(fromJSON(steps.caches.outputs.matched).cas, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
@@ -1843,12 +1935,12 @@ jobs:
 
       - name: Full macOS smoke coverage
         # Only a smoke run that included the dual-process check can stand in for main.
-        if: ${{ success() && needs.macos-gate.outputs.run_host_remote == 'true' }}
+        if: ${{ success() && needs.macos-gate.outputs.run_host_remote == 'true' && needs.macos-gate.outputs.smoke_cache_warm_only != 'true' }}
         run: echo "host_remote ran and passed"
 
       - name: Check pion cdylib cstub cache save budget
         id: cstub-cdylib-save-budget
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && (needs.macos-gate.outputs.run_host_remote == 'true' || needs.macos-gate.outputs.smoke_cache_warm_only == 'true') && !fromJSON(steps.caches.outputs.exact).cstub-cdylib }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -gt 165 ]; then
@@ -1922,7 +2014,7 @@ jobs:
 
       - name: Save pion cdylib cstub cache
         id: cstub-cdylib-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1931,6 +2023,10 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_cdylib_key }}
+
+      - name: macOS smoke cstub-cdylib cache warmed (exact-tree PR verified)
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.smoke_cache_warm_only == 'true' && (fromJSON(steps.caches.outputs.exact).cstub-cdylib || steps.cstub-cdylib-save.outcome == 'success') }}
+        run: echo "pion-cstub-cdylib-v2 cache is exact/saved for exact-tree PR-verified macos-smoke"
 
       - name: Prune older main caches (keep newest 2 per prefix)
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cstub-cdylib-save.outcome == 'success' }}
@@ -2121,6 +2217,10 @@ jobs:
           restore-keys: |
             ${{ steps.native-env.outputs.native_host_prefix }}-
 
+      - name: macOS native warm-only mode (exact-tree PR verified)
+        if: needs.macos-gate.outputs.native_cache_warm_only == 'true'
+        run: echo "exact-tree PR verified apple-native tests; building native-host cache only"
+
       - name: Run Apple/iOS native & Metal WebGL shader checks (pipelined)
         run: |
           set -euo pipefail
@@ -2168,6 +2268,30 @@ jobs:
               exit 0
             fi
             SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
+            run_native_build_only() {
+              BUILD_T0=$SECONDS
+              rm -f "${{ runner.temp }}/apple-native.build-ok"
+              if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
+                > "${{ runner.temp }}/ci-logs/apple-native-built.log" 2>&1; then
+                printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
+                grep '^==> Native targets: ' "${{ runner.temp }}/ci-logs/apple-native-built.log" || true
+                echo "apple-native-built-check $(( SECONDS - BUILD_T0 ))s" >> "$RUNNER_TEMP/timings.txt" || true
+                return 0
+              fi
+              tail -n 40 "${{ runner.temp }}/ci-logs/apple-native-built.log"
+              return 1
+            }
+            if [ "${{ needs.macos-gate.outputs.native_cache_warm_only }}" = "true" ]; then
+              if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
+                echo "apple-native: exact native-host cache hit (warm-only)"
+                exit 0
+              fi
+              if ! run_native_build_only; then
+                echo "::error::Apple native warm-only build failed"
+                exit 1
+              fi
+              exit 0
+            fi
             IOS_HOST_ARGS=(--with-native-tests)
             # An exact hit: only run here. A miss builds here, beside the other checks at low priority, what changed
             # since main's restored entry (--incremental), each program run as soon as it is built. A pull request keeps
@@ -2192,16 +2316,9 @@ jobs:
             fi
             INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 168 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
-              BUILD_T0=$SECONDS
-              if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
-                > "${{ runner.temp }}/ci-logs/apple-native-built.log" 2>&1; then
-                printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
-              else
-                tail -n 40 "${{ runner.temp }}/ci-logs/apple-native-built.log"
+              if ! run_native_build_only; then
                 echo "::notice title=Native host cache not saved::not every Apple native target is built"
               fi
-              grep '^==> Native targets: ' "${{ runner.temp }}/ci-logs/apple-native-built.log" || true
-              echo "apple-native-built-check $(( SECONDS - BUILD_T0 ))s" >> "$RUNNER_TEMP/timings.txt" || true
             fi
             exit "$RC"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
@@ -2221,7 +2338,7 @@ jobs:
       - name: Full macOS native coverage (apple-native and web-shaders-metal ran)
         # scripts/ci-main-reuse.py lets a push to main reuse this job from a pull request run only when this step
         # succeeded there: a run that skipped either sub-task never stands in for main's.
-        if: success() && steps.scope.outputs.apple_native == 'run' && steps.scope.outputs.web_shaders == 'run'
+        if: success() && steps.scope.outputs.apple_native == 'run' && steps.scope.outputs.web_shaders == 'run' && needs.macos-gate.outputs.native_cache_warm_only != 'true'
         run: echo "apple-native and web-shaders-metal both ran and passed"
 
       - name: Web shaders Metal coverage (web-shaders-metal ran)
@@ -2231,7 +2348,7 @@ jobs:
         run: echo "web-shaders-metal ran and passed"
 
       - name: Apple native coverage (apple-native ran)
-        if: success() && steps.scope.outputs.apple_native == 'run'
+        if: success() && steps.scope.outputs.apple_native == 'run' && needs.macos-gate.outputs.native_cache_warm_only != 'true'
         run: echo "apple-native ran and passed"
 
       - name: Check if Apple native build artifacts are ready
@@ -2259,6 +2376,12 @@ jobs:
           # (restore and save must name the same paths, or the cache version differs and nothing is ever found).
           path: target/ios-host
           key: ${{ steps.native-env.outputs.native_host_key }}
+
+      - name: Apple native cache warmed (exact-tree PR verified)
+        # scripts/ci-main-reuse.py recognizes this step as a fresh native-host cache baseline only when
+        # the exact-tree PR ran apple-native and this main run either hit or saved native-host-v4.
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.native_cache_warm_only == 'true' && (steps.native-host-cache.outputs.cache-hit == 'true' || steps.native-save.outcome == 'success') }}
+        run: echo "native-host cache is exact/saved for exact-tree PR-verified apple-native"
 
       - name: Prune older main native host caches (keep newest 2)
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-save.outcome == 'success' }}
