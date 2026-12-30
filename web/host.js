@@ -880,7 +880,14 @@
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
-    for (const v of views.values()) if (isVideo(v)) freeVideoPicture(v);
+    for (const v of views.values()) if (isVideo(v)) {
+      freeVideoPicture(v);
+      if (v.direct) {
+        stopFrames(v);
+        v.el.pause();
+        releaseDirectVideo(v);
+      }
+    }
     for (const v of views.values()) if (v.kind === 4) {
       releaseStreamLayerGl2(v);
       if (v.wgpuCtx) {
@@ -1464,14 +1471,16 @@
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
   H.frameAwaiting = (n, what) => { awaiting = n; why = what; };
-  function tell(kind, id, state) {
+  function tell(kind, id, state, stillNeeded) {
     if (stopped || !outside) return;
     if (state !== 0) {
       const k = kind + ':' + id;
       if (told.has(k)) return;
       told.add(k);
     }
-    queueMicrotask(() => { if (!stopped && outside) outside(kind, id, state); });
+    queueMicrotask(() => {
+      if (!stopped && outside && (!stillNeeded || stillNeeded())) outside(kind, id, state);
+    });
   }
   function resize() {
     resizeOnly();
@@ -16185,6 +16194,12 @@ void main() {
   const VIEW_TEX = 8388608;
   // a view whose picture is a <video>'s: a player's (kind 1) or a camera's (kind 6)
   const isVideo = (v) => v.kind === 1 || v.kind === 6;
+  function releaseDirectVideo(v) {
+    if (!v.direct) return;
+    v.direct = false;
+    v.el.removeAttribute('src');
+    v.el.load();
+  }
   function freeVideoPicture(v) {
     if (v.inPicture && !stopped) inWin(v.wid, () => {
       uploadedFor = startNeededGen = -1;
@@ -16624,6 +16639,24 @@ void main() {
     // raised over all the others (the app paints it after them): by z-index, as moving an iframe in the page loads it
     // again
     if (v && what === 5) { v.clip.style.zIndex = String(++nextZ); return; }
+    if (v && v.kind === 1 && what === 6) {
+      if (stopped || v.direct || v.ready || v.url || typeof text !== 'string' ||
+          !text.trim() || /[\u0000-\u001f\u007f]/.test(text)) return;
+      const page = v.el.ownerDocument;
+      let url;
+      try { url = new URL(text, page.baseURI); } catch { return; }
+      if ((url.protocol !== 'https:' && url.protocol !== 'http:') ||
+          url.origin !== page.defaultView?.origin || url.username || url.password) return;
+      // A direct source replaces the app's read, including replies to requests it already took.
+      v.direct = true;
+      v.reads.length = 0;
+      v.waiting.clear();
+      v.parts.length = 0;
+      v.have = 0;
+      v.info[5] = 0;
+      v.el.src = url.href;
+      return;
+    }
     if (v && v.kind === 3) {
       if (what === 2) {
         v.touch = text.split(' ')[0];
@@ -16754,7 +16787,8 @@ void main() {
         const r = { id: ++v.nextRead, offset, length: 4 << 20 };
         v.reads.push(r);
         v.waiting.set(r.id, r);
-        if (!v.ready) tell(OUTSIDE_VIEW, id, 0);
+        // Taking the read leaves it pending until the app answers or a direct source replaces it.
+        if (!v.ready) tell(OUTSIDE_VIEW, id, 0, () => views.get(id) === v && !v.ready && v.waiting.has(r.id));
         H.requestFrame();
       };
       v.ask(0);
@@ -16962,6 +16996,7 @@ void main() {
       stopFrames(v);
       freeVideoPicture(v);
       v.el.pause();
+      releaseDirectVideo(v);
       if (v.url) URL.revokeObjectURL(v.url);
     }
     if (v.kind === 4) {
