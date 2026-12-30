@@ -14144,6 +14144,338 @@ static void test_mac_panel_outside_click_ime_candidate(void) {
   if (before == failed) printf("mac_tray_panel: outside click on IME candidate window ok\n");
 }
 
+@interface MockOutsideClickEvent : NSObject
+@property(nonatomic, strong) NSWindow *window;
+@property(nonatomic) NSInteger windowNumber;
+@property(nonatomic) NSPoint locationInWindow;
+@end
+@implementation MockOutsideClickEvent
+@end
+
+@interface MockOutsideClickOcclusionPanel : MockOutsideClickPanel
+@property(nonatomic) NSWindowOcclusionState mockOcclusionState;
+@end
+@implementation MockOutsideClickOcclusionPanel
+- (NSWindowOcclusionState)occlusionState { return self.mockOcclusionState; }
+@end
+
+static uint64_t test_outside_fake_clock_ns = 0;
+static uint64_t test_outside_read_clock_ns(void) { return test_outside_fake_clock_ns; }
+
+// Global mouse-down events carrying e.window == nil and a windowNumber belonging to one of NSApp's own windows (as seen
+// for ViewBridge NSRemoteView panels on macOS 26) must be ignored by the global monitor path even before any local event
+// arrives or ~12 ms after insertText: has already closed a remembered candidate panel, while foreign or zero window
+// numbers still blur immediately. mac_outside_event_point must also convert window-local coordinates to screen
+// coordinates via the resolved windowNumber when e.window == nil.
+static void test_mac_panel_outside_click_global_own_window(void) {
+  int before = failed;
+  NSMutableSet<NSNumber *> *created_win_nums = [NSMutableSet set];
+  @autoreleasepool {
+    mb_text_fn saved_text = mb_cb.text;
+    uint64_t (*saved_clock)(void) = mac_outside_now_ns_fn;
+    test_outside_fake_clock_ns = 100ULL * NSEC_PER_SEC;
+    mac_outside_now_ns_fn = test_outside_read_clock_ns;
+    mb_cb.text = non_mod_test_text_cb;
+    CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil &&
+          mac_outside_occlusion_observer == nil);
+    NSString *spec_a = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":100,\"y\":120,\"w\":200,\"h\":150}";
+    int a = mb_host_windows(1, 0, mb_string_from_ns(spec_a));
+    MBWinSlot *as = a > 0 ? win_slots[@(a)] : nil;
+    NSWindow *orig_a_win = as ? as.win : nil;
+    NSMutableArray<NSWindow *> *mock_wins = [NSMutableArray array];
+    Method wwn_method = class_getInstanceMethod([NSApplication class], @selector(windowWithWindowNumber:));
+    IMP saved_wwn = NULL;
+    IMP fake_wwn = NULL;
+
+    void (^track_win)(NSWindow *) = ^(NSWindow *w) {
+      if (!w) return;
+      [mock_wins addObject:w];
+      if (w.windowNumber > 0) [created_win_nums addObject:@(w.windowNumber)];
+    };
+
+    CHECK(a > 0 && as && wwn_method != NULL);
+    if (!as || !wwn_method) goto cleanup;
+
+    {
+      MockOutsideClickWindow *panel_win =
+          [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(100, 120, 200, 150)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+      panel_win.releasedWhenClosed = NO;
+      panel_win.mockVisible = YES;
+      panel_win.mockCanBecomeKey = YES;
+      track_win(panel_win);
+      as.win = panel_win;
+      as.hiddenByApp = NO;
+
+      MockOutsideClickOcclusionPanel *cand =
+          [[MockOutsideClickOcclusionPanel alloc] initWithContentRect:NSMakeRect(340, 180, 220, 28)
+                                                            styleMask:NSWindowStyleMaskBorderless
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:NO];
+      cand.releasedWhenClosed = NO;
+      cand.mockVisible = YES;
+      cand.mockCanBecomeKey = NO;
+      cand.mockOcclusionState = NSWindowOcclusionStateVisible;
+      cand.level = NSStatusWindowLevel + 1;
+      track_win(cand);
+
+      MockOutsideClickOcclusionPanel *non_cand =
+          [[MockOutsideClickOcclusionPanel alloc] initWithContentRect:NSMakeRect(360, 240, 180, 40)
+                                                            styleMask:NSWindowStyleMaskBorderless
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:NO];
+      non_cand.releasedWhenClosed = NO;
+      non_cand.mockVisible = YES;
+      non_cand.mockCanBecomeKey = YES;
+      non_cand.mockOcclusionState = NSWindowOcclusionStateVisible;
+      non_cand.level = NSStatusWindowLevel + 1;
+      track_win(non_cand);
+
+      NSInteger cand_wn = cand.windowNumber;
+      NSInteger non_cand_wn = non_cand.windowNumber;
+      CHECK(cand_wn > 0 && non_cand_wn > 0 && cand_wn != non_cand_wn);
+      if (cand_wn <= 0 || non_cand_wn <= 0) goto cleanup;
+
+      __block BOOL cand_alive = YES;
+      NSWindow *(*orig_wwn)(id, SEL, NSInteger) = (NSWindow *(*)(id, SEL, NSInteger))method_getImplementation(wwn_method);
+      NSInteger foreign_wn = MAX(cand_wn, non_cand_wn) + 100000;
+      while (orig_wwn(NSApp, @selector(windowWithWindowNumber:), foreign_wn) != nil) foreign_wn++;
+
+      fake_wwn = imp_implementationWithBlock(^NSWindow *(id app, NSInteger wn) {
+        if (wn == cand_wn) return cand_alive ? cand : nil;
+        if (wn == non_cand_wn) return nil;
+        return orig_wwn(app, @selector(windowWithWindowNumber:), wn);
+      });
+      saved_wwn = method_setImplementation(wwn_method, fake_wwn);
+
+      void (^arm_panel)(void) = ^{
+        panel_win.mockKey = YES;
+        as.outsideArmed = YES;
+        as.blurSaid = NO;
+        mac_outside_sync_monitors();
+        drain_system_posts();
+      };
+
+      NSPoint local_pt = NSMakePoint(20, 14);
+      NSPoint expected_screen_pt = [cand convertPointToScreen:local_pt];
+      CHECK(!NSEqualPoints(expected_screen_pt, local_pt));
+
+      MockOutsideClickEvent *own_ev = [[MockOutsideClickEvent alloc] init];
+      own_ev.window = nil;
+      own_ev.windowNumber = cand_wn;
+      own_ev.locationInWindow = local_pt;
+
+      // 1. Coordinate conversion resolves windowNumber when e.window == nil.
+      NSPoint got_own_pt = mac_outside_event_point((NSEvent *)own_ev);
+      CHECK(NSEqualPoints(got_own_pt, expected_screen_pt));
+
+      MockOutsideClickEvent *direct_ev = [[MockOutsideClickEvent alloc] init];
+      direct_ev.window = cand;
+      direct_ev.windowNumber = 0;
+      direct_ev.locationInWindow = local_pt;
+      CHECK(NSEqualPoints(mac_outside_event_point((NSEvent *)direct_ev), expected_screen_pt));
+
+      MockOutsideClickEvent *foreign_ev = [[MockOutsideClickEvent alloc] init];
+      foreign_ev.window = nil;
+      foreign_ev.windowNumber = foreign_wn;
+      foreign_ev.locationInWindow = local_pt;
+      CHECK(NSEqualPoints(mac_outside_event_point((NSEvent *)foreign_ev), local_pt));
+
+      MockOutsideClickEvent *zero_ev = [[MockOutsideClickEvent alloc] init];
+      zero_ev.window = nil;
+      zero_ev.windowNumber = 0;
+      zero_ev.locationInWindow = local_pt;
+      CHECK(NSEqualPoints(mac_outside_event_point((NSEvent *)zero_ev), local_pt));
+
+      MockOutsideClickEvent *non_cand_ev = [[MockOutsideClickEvent alloc] init];
+      non_cand_ev.window = nil;
+      non_cand_ev.windowNumber = non_cand_wn;
+      non_cand_ev.locationInWindow = local_pt;
+
+      // 2. Global event with e.window == nil and a live in-process windowNumber is ignored (no blur, no
+      //    resignKeyWindow), even before any local monitor event arrives.
+      arm_panel();
+      CHECK(mac_outside_occlusion_observer != nil);
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(mac_outside_event_window((NSEvent *)own_ev) == cand);
+      mac_outside_handle_global_event((NSEvent *)own_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+
+      // 3. Even when not composing, the global handler skips live in-process windowNumber events and leaves the final
+      //    inside/outside verdict to the local monitor path.
+      [as.view unmarkText];
+      arm_panel();
+      mac_outside_handle_global_event((NSEvent *)own_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+      mac_outside_click(mac_outside_event_point((NSEvent *)own_ev), cand, NO);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 4. Global events with windowNumber == 0 or a foreign positive windowNumber still blur and resign key.
+      arm_panel();
+      CHECK(mac_outside_event_window((NSEvent *)zero_ev) == nil);
+      mac_outside_handle_global_event((NSEvent *)zero_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      CHECK(mac_outside_event_window((NSEvent *)foreign_ev) == nil);
+      mac_outside_handle_global_event((NSEvent *)foreign_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 5. Occlusion remembers candidate window -> 10 s later insertText: commits and destroys candidate -> late
+      //    global event 12 ms later with the same windowNumber does not blur; a foreign event 50 ms after commit blurs
+      //    immediately.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      cand_alive = YES;
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                          object:cand];
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_SEC;
+      CHECK(!mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      [as.view insertText:@"你" replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(![as.view hasMarkedText]);
+      cand_alive = NO;
+      test_outside_fake_clock_ns += 12ULL * NSEC_PER_MSEC;
+      CHECK(mac_outside_event_window((NSEvent *)own_ev) == nil);
+      mac_outside_handle_global_event((NSEvent *)own_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+
+      test_outside_fake_clock_ns += 38ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)foreign_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 6. Explicit event_win_num refresh on commit refreshes only the matching entry when present.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      NSInteger other_cand_wn = cand_wn + 1;
+      mac_outside_remember_ime_window(cand_wn, mac_outside_now_ns());
+      mac_outside_remember_ime_window(other_cand_wn, mac_outside_now_ns());
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_SEC;
+      mac_outside_note_ime_commit(cand_wn);
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      CHECK(!mac_outside_is_recent_ime_window(other_cand_wn, mac_outside_now_ns()));
+
+      // 6b. Partial-overlap insertText:replacementRange: clears marked state inside prepareReplacement:, yet still
+      //     refreshes the remembered candidate windowNumber.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      cand_alive = YES;
+      [as.view setMarkedText:@"abcd" selectedRange:NSMakeRange(4, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                          object:cand];
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_SEC;
+      CHECK(!mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      [as.view insertText:@"X" replacementRange:NSMakeRange(0, 2)];
+      CHECK(![as.view hasMarkedText]);
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+
+      // 7. After the 2 s TTL expires with no refresh, the old candidate windowNumber blurs normally.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      cand_alive = YES;
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                          object:cand];
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      [as.view unmarkText];
+      cand_alive = NO;
+      test_outside_fake_clock_ns += 2ULL * NSEC_PER_SEC + 1ULL;
+      CHECK(!mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      mac_outside_handle_global_event((NSEvent *)own_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 8. Monitor teardown clears the ring table so a previously remembered windowNumber no longer matches after
+      //    re-arming.
+      arm_panel();
+      cand_alive = YES;
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                          object:cand];
+      CHECK(mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      as.outsideArmed = NO;
+      as.blurSaid = NO;
+      mac_outside_sync_monitors();
+      CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil &&
+            mac_outside_occlusion_observer == nil);
+      cand_alive = NO;
+      arm_panel();
+      CHECK(!mac_outside_is_recent_ime_window(cand_wn, mac_outside_now_ns()));
+      mac_outside_handle_global_event((NSEvent *)own_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 9. Non-candidate windows (e.g. a keyable panel) are never recorded in the candidate ring table.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                          object:non_cand];
+      CHECK(!mac_outside_is_recent_ime_window(non_cand_wn, mac_outside_now_ns()));
+      mac_outside_handle_global_event((NSEvent *)non_cand_ev);
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+      [as.view unmarkText];
+    }
+
+  cleanup:
+    mac_outside_now_ns_fn = saved_clock;
+    if (wwn_method && saved_wwn) {
+      method_setImplementation(wwn_method, saved_wwn);
+      saved_wwn = NULL;
+    }
+    if (fake_wwn) {
+      imp_removeBlock(fake_wwn);
+      fake_wwn = NULL;
+    }
+    if (as) {
+      [as.view unmarkText];
+      if (orig_a_win) as.win = orig_a_win;
+      as.outsideArmed = NO;
+      as.blurSaid = NO;
+    }
+    mac_outside_sync_monitors();
+
+    for (NSWindow *mw in mock_wins) {
+      if (mw.windowNumber > 0) [created_win_nums addObject:@(mw.windowNumber)];
+      [mw orderOut:nil];
+      [mw close];
+      if ([mw isKindOfClass:[MockOutsideClickWindow class]]) {
+        ((MockOutsideClickWindow *)mw).mockVisible = NO;
+      } else if ([mw isKindOfClass:[MockOutsideClickPanel class]]) {
+        ((MockOutsideClickPanel *)mw).mockVisible = NO;
+      }
+    }
+    [mock_wins removeAllObjects];
+
+    NSMutableArray<NSNumber *> *opened = [NSMutableArray array];
+    if (a > 0) [opened addObject:@(a)];
+    if (opened.count > 0) {
+      setenv("INVAR_WINDOW", "1", 1);
+      for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL {
+              for (NSNumber *k in opened)
+                if (win_slots[k] != nil) return NO;
+              return YES;
+            }, MB_TEST_WAIT_MOST, "global own-window panel slot gone as it closes", ^NSString * { return slots_left(opened); }));
+      unsetenv("INVAR_WINDOW");
+    }
+    CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil &&
+          mac_outside_occlusion_observer == nil);
+    drain_system_posts();
+    mb_cb.text = saved_text;
+  }
+
+  drain_main_queue();
+  NSSet *kept = mac_stream_kept_windows(-1);
+  int leaked = 0;
+  for (NSNumber *wn in created_win_nums)
+    if ([kept containsObject:wn]) leaked++;
+  CHECK(leaked == 0);
+  if (before == failed) printf("mac_tray_panel: global monitor ignores own windowNumber ok\n");
+}
+
 // What a display stream still sees of the app: every window but those kept out of capture and the owner's own,
 // given to the running streams again as windows open, close or are kept out or no longer.
 static void test_mac_stream_kept_windows(void) {
@@ -16908,6 +17240,7 @@ int main(int argc, char **argv) {
       test_mac_tray_custom_icon();
       test_mac_panel_outside_click();
       test_mac_panel_outside_click_ime_candidate();
+      test_mac_panel_outside_click_global_own_window();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
       test_mac_key_down_watchdog_reentry();

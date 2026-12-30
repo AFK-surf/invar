@@ -3564,6 +3564,8 @@ static int shift_down(void) {
   do { \
     if (NSApp.currentEvent.type == NSEventTypeKeyDown) [NSCursor setHiddenUntilMouseMoves:YES]; \
   } while (0)
+static void mac_outside_note_ime_commit(NSInteger event_win_num);
+#define MB_IME_COMMITTED(win_num) mac_outside_note_ime_commit(win_num)
 #include "mac_ime.h"
 
 @end
@@ -4870,9 +4872,73 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 // not outside. The monitors are there only while some panel is watched, removed with the last of them.
 static id mac_outside_global_monitor = nil;
 static id mac_outside_local_monitor = nil;
+static id mac_outside_occlusion_observer = nil;
+static uint64_t (*mac_outside_now_ns_fn)(void) = NULL;
+enum { MAC_OUTSIDE_RECENT_IME_CAP = 8 };
+static const uint64_t MAC_OUTSIDE_RECENT_IME_TTL_NS = 2ULL * NSEC_PER_SEC;
+typedef struct {
+  NSInteger win_num;
+  uint64_t seen_ns;
+} MBRecentImeWin;
+static MBRecentImeWin mac_outside_recent_ime[MAC_OUTSIDE_RECENT_IME_CAP];
 static NSWindow *mac_tray_button_window(void);
 static void tray_panel_shown(MBWinSlot *slot);
 static void say_system(NSDictionary *said);
+
+static uint64_t mac_outside_now_ns(void) {
+  return mac_outside_now_ns_fn ? mac_outside_now_ns_fn() : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static void mac_outside_clear_recent_ime(void) {
+  memset(mac_outside_recent_ime, 0, sizeof(mac_outside_recent_ime));
+}
+
+static void mac_outside_remember_ime_window(NSInteger win_num, uint64_t now_ns) {
+  if (win_num <= 0) return;
+  int empty = -1;
+  int oldest = 0;
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ime[i].win_num == win_num) {
+      mac_outside_recent_ime[i].seen_ns = now_ns;
+      return;
+    }
+    if (empty < 0 && mac_outside_recent_ime[i].win_num <= 0) empty = i;
+    if (mac_outside_recent_ime[i].seen_ns < mac_outside_recent_ime[oldest].seen_ns) oldest = i;
+  }
+  int dst = empty >= 0 ? empty : oldest;
+  mac_outside_recent_ime[dst].win_num = win_num;
+  mac_outside_recent_ime[dst].seen_ns = now_ns;
+}
+
+static BOOL mac_outside_is_recent_ime_window(NSInteger win_num, uint64_t now_ns) {
+  if (win_num <= 0) return NO;
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ime[i].win_num == win_num) {
+      uint64_t seen = mac_outside_recent_ime[i].seen_ns;
+      return now_ns >= seen && now_ns - seen <= MAC_OUTSIDE_RECENT_IME_TTL_NS;
+    }
+  }
+  return NO;
+}
+
+// Called from insertText:replacementRange: when active marked text is committed. Refreshing the matching entry (or all
+// remembered candidate entries when currentEvent carries no matching candidate windowNumber) keeps a candidate panel
+// remembered on occlusion valid for the ~8-12 ms late global-monitor event even if the user stared at the candidate bar
+// for longer than the 2 s TTL before committing.
+static void mac_outside_note_ime_commit(NSInteger event_win_num) {
+  uint64_t now_ns = mac_outside_now_ns();
+  if (event_win_num > 0) {
+    for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+      if (mac_outside_recent_ime[i].win_num == event_win_num) {
+        mac_outside_recent_ime[i].seen_ns = now_ns;
+        return;
+      }
+    }
+  }
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ime[i].win_num > 0) mac_outside_recent_ime[i].seen_ns = now_ns;
+  }
+}
 
 static BOOL mac_outside_eligible(MBWinSlot *slot) {
   if (!slot || !slot.win || slot.embedded || slot.outsideDismiss == 0) return NO;
@@ -4910,21 +4976,40 @@ static BOOL mac_outside_click_in_any_host_window(NSWindow *ewin) {
 // marked text, an unparented NSPanel of the app's above NSFloatingWindowLevel with no windowController that cannot
 // become key and does not belong to any host-created window (the system's in-process input method candidate window;
 // any native app-created NSPanel sharing those same public properties is treated the same while composing). Outside:
-// another app's click (the global monitor's: AppKit gives it only clicks sent to other apps, so one there went to a
-// window over the panel, or through it), any other window of the app's (one over the panel's frame too); while the
+// another app's click (the global monitor's: AppKit gives it clicks sent to other apps, and on macOS 26 also clicks in
+// in-process ViewBridge remote-view candidate panels whose event carries e.window == nil and a local windowNumber —
+// sometimes ~8-12 ms after insertText: has already closed the panel, so mac_outside_handle_global_event skips any live
+// NSApp window and any recently observed in-process IME candidate windowNumber; third-party out-of-process IMKit
+// candidate windows are not covered here), any other window of the app's (one over the panel's frame too); while the
 // panel lets clicks through (window_set_ignores_mouse, or its click regions' outside under the pointer), wherever. A
 // click of the app's own with no window (the local monitor's) in its frame where it takes clicks (in a click region
 // where it has them) is its own.
+static BOOL mac_outside_is_ime_candidate_window(MBWinSlot *slot, NSWindow *ewin) {
+  return slot && ewin && !slot.ignoresMouseEvents && slot.win.isKeyWindow && slot.view && [slot.view hasMarkedText] &&
+         [ewin isKindOfClass:[NSPanel class]] && !ewin.parentWindow && !ewin.sheetParent && !ewin.canBecomeKeyWindow &&
+         ewin.level > NSFloatingWindowLevel && !ewin.windowController && !mac_outside_click_in_any_host_window(ewin);
+}
+
+static BOOL mac_outside_any_watched_ime_candidate_window(NSWindow *ewin) {
+  if (!ewin || ewin.windowNumber <= 0) return NO;
+  __block BOOL found = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (found) return;
+    if (mac_outside_watched(slot) && mac_outside_is_ime_candidate_window(slot, ewin)) found = YES;
+  });
+  return found;
+}
+
 static BOOL mac_outside_click_is_inside(MBWinSlot *slot, NSPoint pt, NSWindow *ewin, BOOL global) {
   NSWindow *w = slot.win;
   if (global) return NO;
   if (mac_outside_click_in_own_window(slot, ewin)) return YES;
   if (ewin && ewin == mac_tray_button_window()) return YES;
-  if (ewin && !slot.ignoresMouseEvents && w.isKeyWindow && slot.view && [slot.view hasMarkedText] &&
-      [ewin isKindOfClass:[NSPanel class]] && !ewin.parentWindow && !ewin.sheetParent &&
-      !ewin.canBecomeKeyWindow && ewin.level > NSFloatingWindowLevel && !ewin.windowController &&
-      !mac_outside_click_in_any_host_window(ewin))
+  if (mac_outside_is_ime_candidate_window(slot, ewin)) {
+    mac_outside_remember_ime_window(ewin.windowNumber, mac_outside_now_ns());
     return YES;
+  }
   if (ewin || slot.ignoresMouseEvents || w.ignoresMouseEvents) return NO;
   if (!NSPointInRect(pt, w.frame)) return NO;
   if (!slot->hitRects.active) return YES;
@@ -4975,8 +5060,30 @@ static void mac_outside_click(NSPoint pt, NSWindow *ewin, BOOL global) {
   mac_outside_sync_monitors();
 }
 
+static NSWindow *mac_outside_event_window(NSEvent *e) {
+  if (e.window) return e.window;
+  return e.windowNumber > 0 ? [NSApp windowWithWindowNumber:e.windowNumber] : nil;
+}
+
 static NSPoint mac_outside_event_point(NSEvent *e) {
-  return e.window ? [e.window convertPointToScreen:e.locationInWindow] : e.locationInWindow;
+  NSWindow *w = mac_outside_event_window(e);
+  return w ? [w convertPointToScreen:e.locationInWindow] : e.locationInWindow;
+}
+
+static void mac_outside_handle_global_event(NSEvent *e) {
+  // On macOS 26, ViewBridge NSRemoteView windows owned by this process (e.g. system input-method candidate panels) can
+  // also deliver a global-monitor event with e.window == nil and a local windowNumber, sometimes before the local
+  // monitor sees the synthesized event or ~8-12 ms after insertText: has already closed the panel. Skip live in-process
+  // windows (so the local monitor and mac_outside_click_is_inside decide) and recently seen in-process IME candidate
+  // windowNumbers. Third-party IMKit candidate windows hosted in a separate process are not covered here.
+  NSWindow *own = mac_outside_event_window(e);
+  if (own) {
+    if (mac_outside_any_watched_ime_candidate_window(own))
+      mac_outside_remember_ime_window(own.windowNumber, mac_outside_now_ns());
+    return;
+  }
+  if (e.windowNumber > 0 && mac_outside_is_recent_ime_window(e.windowNumber, mac_outside_now_ns())) return;
+  mac_outside_click(mac_outside_event_point(e), nil, YES);
 }
 
 static void mac_outside_sync_monitors(void) {
@@ -4987,10 +5094,25 @@ static void mac_outside_sync_monitors(void) {
   });
   const NSEventMask downs = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
   if (need) {
+    if (!mac_outside_occlusion_observer)
+      mac_outside_occlusion_observer =
+          [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeOcclusionStateNotification
+                                                            object:nil
+                                                             queue:nil
+                                                        usingBlock:^(NSNotification *note) {
+                                                          NSWindow *w = [note.object isKindOfClass:[NSWindow class]]
+                                                                            ? (NSWindow *)note.object
+                                                                            : nil;
+                                                          if (!w || (w.occlusionState & NSWindowOcclusionStateVisible) == 0)
+                                                            return;
+                                                          if (mac_outside_any_watched_ime_candidate_window(w))
+                                                            mac_outside_remember_ime_window(w.windowNumber,
+                                                                                            mac_outside_now_ns());
+                                                        }];
     if (!mac_outside_global_monitor)
       mac_outside_global_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:downs
                                                                           handler:^(NSEvent *e) {
-                                                                            mac_outside_click(mac_outside_event_point(e), nil, YES);
+                                                                            mac_outside_handle_global_event(e);
                                                                           }];
     if (!mac_outside_local_monitor)
       mac_outside_local_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:downs
@@ -5007,6 +5129,11 @@ static void mac_outside_sync_monitors(void) {
       [NSEvent removeMonitor:mac_outside_local_monitor];
       mac_outside_local_monitor = nil;
     }
+    if (mac_outside_occlusion_observer) {
+      [[NSNotificationCenter defaultCenter] removeObserver:mac_outside_occlusion_observer];
+      mac_outside_occlusion_observer = nil;
+    }
+    mac_outside_clear_recent_ime();
   }
 }
 
