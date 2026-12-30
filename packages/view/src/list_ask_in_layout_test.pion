@@ -976,7 +976,8 @@ fn LilList::sight(self : LilList) -> String {
 }
 
 ///|
-test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was" {
+/// Interleave the states so that the longer transitions can run on different test workers.
+fn lil_asks_in_layout(part : Int) -> Unit {
   // (of each state and moment, how many lists differ, and the first of them, as it first does)
   let bad : Array[(String, Int, String)] = []
   let laters : Array[(String, (LilList, Int) -> Unit)] = [
@@ -995,7 +996,8 @@ test "list ask in its layout: what is asked in it is as if asked in the change t
       l.place.bring_in_view(near)
     }),
   ]
-  for state in lil_states() {
+  for index, state in lil_states() {
+    if index % 4 != part { continue }
     for first in lil_firsts {
       if first == "its foot" && !state.comes { continue }
       // (where none is let go of for it, as with too few rows to fill it, that is no moment)
@@ -1073,6 +1075,26 @@ test "list ask in its layout: what is asked in it is as if asked in the change t
   }
   let of = collections::arr_map(bad, fn(b) { "\{b.0}: \{b.1}, \{b.2}" })
   debug_assert(bad.is_empty(), "\{bad.length()}: " + of.join(" || "))
+}
+
+///|
+test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was (part 1 of 4)" {
+  lil_asks_in_layout(0)
+}
+
+///|
+test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was (part 2 of 4)" {
+  lil_asks_in_layout(1)
+}
+
+///|
+test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was (part 3 of 4)" {
+  lil_asks_in_layout(2)
+}
+
+///|
+test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was (part 4 of 4)" {
+  lil_asks_in_layout(3)
 }
 
 ///|

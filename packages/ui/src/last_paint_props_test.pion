@@ -288,7 +288,7 @@ fn lpp_run(p : LppProp, kind : Int, ctx : Int, late : Bool, whole : Bool, looks 
         }, scroll=scroll)
       }
     }, at_once=true)
-  }, w=240.0, h=230.0, scale=2.0, time=0.0, images=[("zp-a", 40, 40), ("zp-b", 60, 30)])
+  }, w=240.0, h=230.0, scale=2.0, time=0.0, images=[("zp-a", 40, 40), ("zp-b", 60, 30)], keep_shape_cache=true, keep_glyph_atlas=true)
   t.motion_unjudged(true)
   t.check_looks(looks)
   looks_every.v = 1
@@ -336,7 +336,7 @@ fn lpp_run(p : LppProp, kind : Int, ctx : Int, late : Bool, whole : Bool, looks 
   looks_fail_catch.v = None
   view_skip_enabled.v = true
   view_blocks_enabled.v = true
-  t.dispose()
+  t.dispose(keep_glyph_atlas=true)
   shots
 }
 
@@ -382,6 +382,8 @@ fn lpp_all(ctx : Int, late : Bool, kinds : Array[Int]) -> Unit {
       }
     }
   }
+  // The testers share only exact shape rasters and atlas storage. Leave neither for the next test.
+  reset_globals()
   if bad.length() > 0 {
     halt::saying("\{bad.length()} part\n" + bad.join("\n"), loc="last_paint_props_test")
   }
@@ -396,10 +398,26 @@ fn lpp_shaders_on() -> Unit {
   hostapi::set_shader_hooks(fn(_i, _m, _g, _h) { true }, fn(_i) { () }, fn(_p, _o, _pw, _ph, _u, _nu, _t, _nt, _f) { true })
 }
 
-test "ui: a property set on a node drawn in a list's row is drawn as in a frame painted whole" {
-  lpp_all(2, false, [0, 1, 2, 3, 4, 5])
+test "ui: a property set on a node drawn in a list's row is drawn as in a frame painted whole (card and words)" {
+  lpp_all(2, false, [0, 1])
 }
 
-test "ui: a property said late of a node drawn in a list's row is drawn as in a frame painted whole" {
-  lpp_all(2, true, [0, 1, 2, 3, 4, 5])
+test "ui: a property set on a node drawn in a list's row is drawn as in a frame painted whole (runs and image)" {
+  lpp_all(2, false, [2, 3])
+}
+
+test "ui: a property set on a node drawn in a list's row is drawn as in a frame painted whole (shape and container)" {
+  lpp_all(2, false, [4, 5])
+}
+
+test "ui: a property said late of a node drawn in a list's row is drawn as in a frame painted whole (card and words)" {
+  lpp_all(2, true, [0, 1])
+}
+
+test "ui: a property said late of a node drawn in a list's row is drawn as in a frame painted whole (runs and image)" {
+  lpp_all(2, true, [2, 3])
+}
+
+test "ui: a property said late of a node drawn in a list's row is drawn as in a frame painted whole (shape and container)" {
+  lpp_all(2, true, [4, 5])
 }
