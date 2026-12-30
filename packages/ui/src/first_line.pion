@@ -180,16 +180,32 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
           continue
         }
         let t = self.nodes[w]
-        let (count, lh) = match t.tl {
-          Some(tl) if t.kind == kind_text && tl.line_h > 0.0 => (tl.line_count(), tl.line_h)
-          _ => (1, t.fh)
-        }
-        if lh <= 0.0 {
-          continue
+        // Use the same first line as view_baseline. Only its height includes the extra room.
+        let (count, pitch, rich, first_h) = match (self.words_trim_h(w), t.tl, t.rl) {
+          (Some(h), _, _) if h > 0.0 => (1, h, None, h)
+          (_, Some(tl), _) if t.kind == kind_text && tl.line_h > 0.0 => {
+            let count = tl.line_count()
+            let h = if count > 0 && tl.h > count.to_double() * tl.line_h {
+              tl.h - (count - 1).to_double() * tl.line_h
+            } else { tl.line_h }
+            (count, tl.line_h, None, h)
+          }
+          // A single line in pieces is already trimmed in rl.h. Its baseline may put the full line above the box.
+          (_, _, Some(rl)) if t.kind == kind_rich && rl.lines.length() == 1 => (1, rl.h, None, rl.h)
+          (_, _, Some(rl)) if t.kind == kind_rich && !rl.lines.is_empty() => {
+            (rl.lines.length(), 0.0, t.rl, rl.lines[0].h + rich_first_extra(rl))
+          }
+          _ => (1, t.fh, None, t.fh)
         }
         let top = t.y + t.pad_t
         for li in 0..<count {
-          let y = top + li.to_double() * lh
+          // Runs can give successive lines different heights and offsets.
+          let (y, h) = match rich {
+            Some(rl) => (top + rl.lines[li].y, rl.lines[li].h)
+            None => (top + li.to_double() * pitch, pitch)
+          }
+          let lh = if li == 0 { first_h } else { h }
+          if lh <= 0.0 { continue }
           // (one already there whose middle is within half a line of this one's: the same line)
           let mut same = false
           for l in lines {

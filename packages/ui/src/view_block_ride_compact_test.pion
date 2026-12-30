@@ -3,7 +3,7 @@ import "signals"
 import "view"
 
 // A node's block (ViewBlock) is thirteen words, one 128-byte slab with its header; a row kept (RideKept) seventeen, one
-// 160-byte slab. What few have is in a part of its own (ViewBlockExtra 160 bytes, RideKeptExtra 192), shared and
+// 160-byte slab. What few have is in a part of its own (ViewBlockExtra, RideKeptExtra), shared and
 // never written where it holds the defaults; a sliding block's phases in another (ViewBlockSlide), made when first
 // written (where it is asked to be drawn from elsewhere than where it was set). A full struct literal is the size
 // guard: a field added or taken away fails to build here.
@@ -28,6 +28,7 @@ fn vbr_sentinels_intact() -> Bool {
   physical_equal(e.cell_x1, empty_cell_xs) &&
   physical_equal(e.marks, empty_view_marks) &&
   physical_equal(e.shapes, empty_unplaced_shapes) &&
+  physical_equal(e.run_lines, empty_run_lines) &&
   e.glass_at == -1 &&
   e.glass_layer == 0 &&
   vbr_same_bits(e.glass_merge, 0.0) &&
@@ -44,6 +45,7 @@ fn vbr_sentinels_intact() -> Bool {
   empty_cell_xs.is_empty() &&
   empty_view_marks.is_empty() &&
   empty_unplaced_shapes.is_empty() &&
+  empty_run_lines.is_empty() &&
   vbr_same_bits(s.want_ux, 0.0) &&
   vbr_same_bits(s.want_uy, 0.0) &&
   vbr_same_bits(s.want_at, -1.0) &&
@@ -126,6 +128,7 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     cell_x1: empty_cell_xs,
     marks: empty_view_marks,
     shapes: empty_unplaced_shapes,
+    run_lines: empty_run_lines,
     glass_at: -1,
     glass_layer: 0,
     glass_merge: 0.0,
@@ -141,7 +144,7 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     ring_at: -1,
     ring_count: 0,
   }
-  vbr_check(e.glass_at == no_view_block_extra.glass_at, "seventeen in the block's extra part")
+  vbr_check(e.glass_at == no_view_block_extra.glass_at && physical_equal(e.run_lines, no_view_block_extra.run_lines), "nineteen in the block's extra part")
   let s = ViewBlockSlide::{ want_ux: 0.0, want_uy: 0.0, want_at: -1.0, ahead_ux: 0.0, mid_x: 0.0, mid_y: 0.0 }
   vbr_check(vbr_same_bits(s.want_at, no_view_block_slide.want_at), "six in its slide part")
   let k = RideKept::{

@@ -365,6 +365,8 @@ let view_paint_words_cur : view::PaintWords = view::PaintWords::new()
 // invar-process-global: immutable shared empty sentinel
 let empty_unplaced_shapes : Array[UnplacedShape] = []
 // invar-process-global: immutable shared empty sentinel
+let empty_run_lines : Array[(Int, Double)] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_cell_xs : Array[Double] = []
 // invar-process-global: immutable shared empty sentinel
 let empty_view_marks : Array[Int] = []
@@ -393,7 +395,7 @@ struct ViewBlock {
   // (its yes/no's and small counts in one word: vb_* bits below, its ring's (`ring_at`, `ring_count`) from
   // vb_ring_at_shift on; counts too big for their bits kept in `extra`, vb_counts_extra)
   mut bits : Int64
-  // (what few blocks have: glass, a cut, shapes, marks, glyphs of a colour of their own, who drew what's cells; the
+  // (what few blocks have: glass, a cut, shapes, run lines, marks, glyphs of a colour of their own, who drew what's cells; the
   // shared `no_view_block_extra` where it has none of them, never written)
   extra : ViewBlockExtra
   // (what a block sliding keeps of its phases (view_glyph_phase_ok) and where its middle was as made, once its glyphs
@@ -409,6 +411,8 @@ struct ViewBlockExtra {
   cell_x1 : Array[Double]
   marks : Array[Int]
   shapes : Array[UnplacedShape]
+  // (each strike or underline's instance and its unrounded top from the words' origin)
+  run_lines : Array[(Int, Double)]
   glass_at : Int
   glass_layer : Int
   glass_merge : Double
@@ -459,6 +463,7 @@ let no_view_block_extra : ViewBlockExtra = ViewBlockExtra::{
   cell_x1: empty_cell_xs,
   marks: empty_view_marks,
   shapes: empty_unplaced_shapes,
+  run_lines: empty_run_lines,
   glass_at: -1,
   glass_layer: 0,
   glass_merge: 0.0,
@@ -523,6 +528,8 @@ let vb_fill_unsplit : Int64 = 0x400000L
 // (a big fill of it has no picture of its own and is drawn from the atlas otherwise: made anew once one may be due it,
 // big_fills_settled)
 let vb_big_fill_none : Int64 = 0x800000L
+// (strikes or underlines set on the pixels with their glyphs at composition)
+let vb_has_run_lines : Int64 = 0x1000000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -1665,8 +1672,9 @@ fn view_exact_line(words : String, look : view::WordsLook, width : Double, scale
   }
   let cjk = (scan_shape_flags(words) & shape_flag_cjk) != 0
   let m = words_line_set(size, look.weight, style, view_line(scale, look), cjk)
-  view_words_first_told_at(m.ascent, m.line_h)
-  (width, m.line_h + m.extra)
+  let first_h = m.line_h + m.extra
+  view_words_first_told_at(m.ascent, first_h)
+  (width, first_h)
 }
 
 ///|
@@ -1701,7 +1709,10 @@ fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, w
     Option::None => ()
   }
   // (where their first line is, for what lines them up by it: view_baseline.pion)
-  view_words_first_told_at(m.ascent, m.line_h)
+  let first_h = if m.lines > 0 && m.h > m.lines.to_double() * m.line_h {
+    m.h - (m.lines - 1).to_double() * m.line_h
+  } else { m.line_h }
+  view_words_first_told_at(m.ascent, first_h)
   // (as wide as their widest line, wrapped or not, as an old view's words are, leaf_size, but wrapped no wider than the
   // width, though one thing kept whole is; cut after their last line, as those lines are; the tree's measure hook
   // gives an Exactly width as it is)
@@ -9773,6 +9784,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its glyphs each drawn by a look of its own where it says so, numbered from its first, in the terms it is drawn in:
   // View::glyphs_by, as an old view's node's are, scene.pion's paint; what that is asked under no tracking, its state
   // said by its binding alone)
+  let mut run_lines = empty_run_lines
   let mut glyph_color_locked : Array[Int] = empty_view_marks
   if has_text {
     let prev_color_locks = glyph_color_locks.v
@@ -9955,7 +9967,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           self.scale = saved_scale
           words_zoom.v = saved_zoom
           self.halo_fill(halo_at, c.halo.0)
-          self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in, mids=mids)
+          for run in r.runs {
+            if run.strike || run.underline {
+              run_lines = []
+              self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in, mids=mids, unplaced=run_lines, block_start=start)
+              break
+            }
+          }
           // (past its box where it says so, View::ellipsis_past: as its plain words, below)
           if over && lay.w > tw + 0.5 && !c.ellipsis_past {
             cut_from = from
@@ -10566,13 +10584,16 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   if !unplaced_shapes.is_empty() {
     bits = bits | vb_has_shapes
   }
+  if !run_lines.is_empty() {
+    bits = bits | vb_has_run_lines
+  }
   if content is Some(c) && view_runs_have_images(c.runs) {
     bits = bits | vb_has_inline_images
   }
   if ring_at != -1 || ring_count != 0 {
     bits = vb_bits_counts(bits, ring_at, ring_count)
   }
-  let extra = if (bits & vb_counts_extra) != 0L ||
+  let extra = if (bits & (vb_counts_extra | vb_has_run_lines)) != 0L ||
   !physical_equal(cell_x0, empty_cell_xs) ||
   !physical_equal(cell_x1, empty_cell_xs) ||
   !physical_equal(marks, empty_view_marks) ||
@@ -10592,6 +10613,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       cell_x1,
       marks,
       shapes: unplaced_shapes,
+      run_lines,
       glass_at,
       glass_layer,
       glass_merge,
@@ -10842,6 +10864,7 @@ fn view_block_new(
       cell_x1,
       marks,
       shapes,
+      run_lines: empty_run_lines,
       glass_at,
       glass_layer,
       glass_merge,
@@ -11962,10 +11985,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     // (what it cuts to its own box (a line cut short: made.cut) clipped as a box of its own pushed within the clip it is
     // in: square where its corners are its own, round only at a corner it shares with that clip, that clip's curve kept
     // as its outer where it reaches in; not that clip's corners set on its own box's, which would cut its words round)
-    // (what it cuts and its glass from its extra part: the shared one's none (`cut_from` == `cut_to`, `glass_at` -1))
-    let cut_from = made.extra.cut_from
-    let cut_to = made.extra.cut_to
-    let has_cut = cut_from < cut_to
+    // The ordinary path needs only the bits, without following the block's extra pointer.
+    let has_cut = (mb & vb_has_cut) != 0L
     // (its own ground's clip, where it is a container on its way: the one under its flight's cut, Tree::lift_casts_uncut)
     let k_ground = match lift_shadow_uncut.v {
       Some((sid, lk)) if sid == id => {
@@ -11976,7 +11997,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     let ink_r = glass_paint.ink_r
     let k_tier = clip_tier(k)
-    let glass_at = made.extra.glass_at
+    let glass_at = if (mb & vb_has_glass_at) != 0L { made.extra.glass_at } else { -1 }
     let need_frost = glass_at >= 0 && !paint_glass_solid() && glass_frost_said.v.untracked() > 0.0001
     let xf = x.to_float()
     let yf = y.to_float()
@@ -12054,6 +12075,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         b = b + inst_size
       }
     } else {
+      let cut_from = if has_cut { made.extra.cut_from } else { 0 }
+      let cut_to = if has_cut { made.extra.cut_to } else { 0 }
       let k_cut = if has_cut {
         push_clip_raw(
           dmax(x + made.extra.cut_l, cs[k]),
@@ -12079,7 +12102,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let ink_xf = glass_paint.ink_x.to_float()
       let ink_yf = glass_paint.ink_y.to_float()
       let ink_rf = ink_r.to_float()
-      let locked = made.extra.glyph_color_locked
+      let locked = if ink_r > 0.0 { made.extra.glyph_color_locked } else { empty_view_marks }
       let locked_len = locked.length()
       let mut lock_cur = 0
       let mut b = at
@@ -12285,6 +12308,13 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           mi = mi + 2
           vp = vp + 7
         }
+      }
+    }
+    // Round once from the origin the glyphs are set at, then carry the lines with them while the block slides.
+    if (mb & vb_has_run_lines) != 0L {
+      for line in made.extra.run_lines {
+        let row = glyph_y(ly + line.1, sc)
+        s[at + line.0 * inst_size + 1] = (if same_y { row } else { words_y + row - ly }).to_float()
       }
     }
     if self.set_on {

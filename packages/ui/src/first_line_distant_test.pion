@@ -3,6 +3,7 @@
 // title of one line][a value of two lines], each centred). Where nothing worded lies between (a spacer, or words not
 // seen, laid over the rest or on another line of a wrapping row), it is held as ever.
 
+import "hostapi"
 import "text"
 import "view"
 
@@ -55,6 +56,326 @@ fn fld_faults(make : (view::View) -> Unit, gap? : Double, wraps? : Bool, wide? :
 ///|
 fn fld_check(faults : Array[String], want : Int, label : String) -> Unit {
   debug_assert(faults.length() == want, label + ": \{want} faults of the first line, found \{faults.length()}: " + faults.join("; "))
+}
+
+test "first line: a single-line field keeps its icon still through CJK composition and input" {
+  let jumps : Array[String] = []
+  for dims in [(17.0, 22.0), (13.0, 18.0), (16.0, 16.0), (17.0, 0.0)] {
+    let (size, line) = dims
+    let f = Field::new(text="Hello")
+    let nodes : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up_first_line(true).gap(8.0)
+        nodes.push(row.box(fn(icon) { icon.size(14.0, 14.0).bg(0x225599FFL) }))
+        field(row, f, font_size=size, line=line, min_lines=1, max_lines=1, label="Name").width(200.0)
+      })
+    }, w=320.0, h=80.0, scale=3.0, platform=0)
+    let web = web_lines_on()
+    set_web_lines(false)
+    let restore = fslc_install_metrics(false)
+    let middle = fn() {
+      t.frames(2)
+      let icon = nodes[0].rect()
+      icon.1 + icon.3 / 2.0
+    }
+    f.focus()
+    let before = middle()
+    f.pick(0, 5)
+    t.compose("中国")
+    let marked = middle()
+    debug_assert(f.composing() && f.composed_said() == "中国", "expected a CJK composition")
+    t.type_text("中国")
+    let committed = middle()
+    debug_assert(!f.composing() && f.text() == "中国", "expected committed CJK text")
+    if before != marked || before != committed {
+      jumps.push("\{size}/\{line} marked \{marked - before}, committed \{committed - before}")
+    }
+    set_web_lines(web)
+    restore()
+    t.dispose()
+  }
+  debug_assert(jumps.is_empty(), "icon moved by " + jumps.join(", "))
+}
+
+test "first line: an enlarged CJK code run on the last line leaves the title and its icon in place" {
+  let issues : Array[String] = []
+  for aligned in [true, false] {
+    let nodes : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).align_items(.Start).gap(8.0)
+        if aligned { row.lines_up_first_line(true) }
+        // With start alignment the icon's middle is fixed at 8, independent of the reported first line.
+        nodes.push(row.box(fn(icon) { icon.size(16.0, 16.0).bg(0x225599FFL) }))
+        nodes.push(row.box(fn(label) {
+          let code = view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 2.0, weight_off: 0 }
+          label.words_runs([text::plain("Title\n"), text::span("中国", code=true, scale=2.0)], look=view::WordsLook::of(14.0, line=16.0))
+          .runs_look(view::RunsLook::{ ..view::runs_plain, code_cjk: Some(code) })
+        }))
+      })
+    }, w=320.0, h=140.0, scale=3.0, platform=0)
+    let web = web_lines_on()
+    set_web_lines(true)
+    debug_assert(face_add(hostapi::face_code_cjk, "/fonts/cjk.ttf"), "missing CJK companion")
+    t.frame()
+    let icon = nodes[0].rect()
+    let label = nodes[1].rect()
+    let mid = icon.1 + icon.3 / 2.0 - label.1
+    debug_assert(label.3 > 64.0, "expected extra height below the code line")
+    if mid != 8.0 { issues.push("aligned=\{aligned} icon at \{mid}, expected 8") }
+    for fault in t.first_line_faults() { issues.push(fault) }
+    faces_reset()
+    set_web_lines(web)
+    t.dispose()
+  }
+  debug_assert(issues.is_empty(), issues.join(", "))
+}
+
+test "first line: rich descent keeps an enlarged CJK code line's icon above the paragraph middle" {
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).lines_up_first_line(true).gap(8.0)
+      nodes.push(row.box(fn(icon) { icon.size(16.0, 16.0).bg(0x225599FFL) }))
+      nodes.push(row.box(fn(label) {
+        let code = view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 2.0, weight_off: 0 }
+        label.words_runs([text::span("中国", code=true, scale=2.0), text::plain("\nTitle")], look=view::WordsLook::of(14.0, line=16.0))
+        .runs_look(view::RunsLook::{ ..view::runs_plain, code_cjk: Some(code) })
+      }))
+    })
+  }, w=320.0, h=160.0, scale=3.0, platform=0)
+  let web = web_lines_on()
+  set_web_lines(true)
+  debug_assert(face_add(hostapi::face_code_cjk, "/fonts/cjk.ttf"), "missing CJK companion")
+  t.frame()
+  let icon = nodes[0].rect()
+  let label = nodes[1].rect()
+  let icon_mid = icon.1 + icon.3 / 2.0 - label.1
+  let faults = t.first_line_faults()
+  faces_reset()
+  set_web_lines(web)
+  t.dispose()
+  debug_assert(icon_mid < label.3 / 2.0, "code icon at \{icon_mid}, paragraph middle \{label.3 / 2.0}")
+  debug_assert(faults.is_empty(), faults.join(", "))
+}
+
+test "first line: rich descent counts the space below a Latin title with CJK on the next line once" {
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).lines_up_first_line(true).gap(8.0)
+      nodes.push(row.box(fn(icon) { icon.size(16.0, 16.0).bg(0x225599FFL) }))
+      nodes.push(row.box(fn(label) {
+        label.words_runs([text::plain("Title\n"), text::plain("中国")], look=view::WordsLook::of(16.0, line=16.0))
+      }))
+    })
+  }, w=320.0, h=160.0, scale=3.0, platform=0)
+  let web = web_lines_on()
+  set_web_lines(false)
+  let restore = fslc_install_metrics(false)
+  t.frame()
+  let icon = nodes[0].rect()
+  let label = nodes[1].rect()
+  let icon_mid = icon.1 + icon.3 / 2.0 - label.1
+  let full_cjk = (19.72 + 4.90) * 16.0 / 17.0
+  let faults = t.first_line_faults()
+  restore()
+  set_web_lines(web)
+  t.dispose()
+  debug_assert(icon_mid <= full_cjk / 2.0 + 1.0e-4, "title icon at \{icon_mid}, CJK middle \{full_cjk / 2.0}")
+  debug_assert(faults.is_empty(), faults.join(", "))
+}
+
+test "first line: rich descent exposes a centred icon beside four lines starting with enlarged CJK code" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).align_items(.Middle).gap(8.0)
+      fld_icon(row)
+      row.box(fn(label) {
+        let code = view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 3.0, weight_off: 0 }
+        label.words_runs([text::span("中国", code=true, scale=1.0), text::plain("\nL2\nL3\nL4")], look=view::WordsLook::of(14.0, line=16.0))
+        .runs_look(view::RunsLook::{ ..view::runs_plain, code_cjk: Some(code) })
+      })
+    })
+  }, w=320.0, h=160.0, scale=3.0, platform=0)
+  let web = web_lines_on()
+  set_web_lines(true)
+  let restore = fslc_install_metrics(false)
+  debug_assert(face_add(hostapi::face_code_cjk, "/fonts/cjk.ttf"), "missing CJK companion")
+  t.frame()
+  let faults = t.first_line_faults()
+  faces_reset()
+  restore()
+  set_web_lines(web)
+  t.dispose()
+  fld_check(faults, 1, "icon centred on four lines")
+}
+
+test "first line: Latin and empty lines with room to spare keep the exact baseline and middle" {
+  let t = Tester::new(fn(_) { () }, w=320.0, h=160.0)
+  let web = web_lines_on()
+  set_web_lines(false)
+  let restore = fslc_install_metrics(false)
+  for dims in [(11.0, 16.0), (15.0, 20.0), (13.0, 18.1)] {
+    let (size, line) = dims
+    let base = line_baseline(line, size=size)
+    for exact in [true, false] {
+      for words in ["", "About", "One\ntwo\nthree"] {
+        let multi = words == "One\ntwo\nthree"
+        if multi && exact { continue }
+        let look = view::WordsLook::of(size, line=line, wrap=multi)
+        let (h, ascent, mid) = cut_metrics(words, look, 1.0, false, exact, false)
+        let want_h = if multi { 3.0 * line } else { line }
+        mwf_check(mwf_same(h, want_h) && mwf_same(ascent, base) && mwf_same(mid, line / 2.0), "\{size}/\{line} '\{words}' exact=\{exact}: \{h}, \{ascent}, \{mid}")
+      }
+    }
+  }
+  set_web_lines(web)
+  restore()
+  t.dispose()
+}
+
+test "first line: tight CJK words and runs include the extra height exactly once" {
+  for dims in [(13.0, 18.0), (12.0, 16.0), (14.0, 14.0), (16.0, 16.0), (16.0, 17.0), (24.0, 24.0), (36.0, 36.0)] {
+    let (size, line) = dims
+    let full = (19.72 + 4.90) * size / 17.0
+    debug_assert(full > line, "expected tight CJK metrics")
+    for runs in [false, true] {
+      for words in ["中国", "中国文字", "中国\n文字", "A\n中国", "\n中国"] {
+        let multi = words != "中国"
+        let nodes : Array[view::View] = []
+        let t = Tester::tree(fn(root) {
+          root.box(fn(row) {
+            row.row(true).lines_up_first_line(true).gap(8.0)
+            nodes.push(row.box(fn(icon) { icon.size(14.0, 14.0).bg(0x225599FFL) }))
+            nodes.push(row.box(fn(label) {
+              let look = view::WordsLook::of(size, line=line, wrap=multi)
+              label.width(if words == "中国文字" { size * 2.2 } else { 120.0 })
+              if runs && words == "中国文字" {
+                label.words_runs([text::plain("中国"), text::plain("文字")], look~)
+              } else if runs {
+                label.words_runs([text::plain(words)], look~)
+              } else {
+                label.words(words, look~)
+              }
+            }))
+          })
+        }, w=200.0, h=160.0, scale=3.0, platform=0)
+        let web = web_lines_on()
+        set_web_lines(false)
+        let restore = fslc_install_metrics(false)
+        t.frame()
+        let icon = nodes[0].rect()
+        let label = nodes[1].rect()
+        let got = icon.1 + icon.3 / 2.0 - label.1
+        let want_h = if multi { full + line } else { full }
+        let which = "\{size}/\{line} runs=\{runs} '\{words}'"
+        debug_assert(fslc_near(label.3, want_h), "\{which} height \{label.3}, expected \{want_h}")
+        debug_assert(fslc_near(icon.3, 14.0) && fslc_near(got, full / 2.0), "\{which} icon at \{got}, expected \{full / 2.0}")
+        fld_check(t.first_line_faults(), 0, which)
+        set_web_lines(web)
+        restore()
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "first line: a scaled run sets the middle of its own line above an ordinary second line" {
+  for factor in [2.0, 3.0, 4.0] {
+    for sample in [("A", 24.0), ("国", 16.0)] {
+      let (word, line) = sample
+      let nodes : Array[view::View] = []
+      let t = Tester::tree(fn(root) {
+        root.box(fn(row) {
+          row.row(true).lines_up_first_line(true).gap(8.0)
+          nodes.push(row.box(fn(icon) { icon.size(14.0, 14.0).bg(0x225599FFL) }))
+          nodes.push(row.box(fn(label) {
+            let big = text::Run::{ ..text::plain(word), scale: factor }
+            label.words_runs([big, text::plain("\n" + word)], look=view::WordsLook::of(16.0, line=line))
+          }))
+        })
+      }, w=240.0, h=160.0, scale=3.0, platform=0)
+      let web = web_lines_on()
+      set_web_lines(false)
+      let restore = fslc_install_metrics(false)
+      t.frame()
+      let icon = nodes[0].rect()
+      let label = nodes[1].rect()
+      let got = icon.1 + icon.3 / 2.0 - label.1
+      let first = label.3 - line
+      let which = "\{word} at scale \{factor}"
+      debug_assert(first >= line * factor - 1.0e-4 && fslc_near(got, first / 2.0), "\{which} icon at \{got}, first line \{first} high")
+      fld_check(t.first_line_faults(), 0, which)
+      set_web_lines(web)
+      restore()
+      t.dispose()
+    }
+  }
+}
+
+test "first line: an icon beside trimmed words and runs follows the cap height above a second label" {
+  for size in [16.0, 24.0] {
+    for runs in [true, false] {
+      let nodes : Array[view::View] = []
+      let t = Tester::tree(fn(root) {
+        root.box(fn(row) {
+          row.row(true).lines_up_first_line(true).gap(8.0)
+          nodes.push(row.box(fn(icon) { icon.size(14.0, 14.0).bg(0x225599FFL) }))
+          row.box(fn(block) {
+            block.as_col().align_items(.Start).gap(8.0)
+            nodes.push(block.box(fn(label) {
+              let look = view::WordsLook::of(size, line=size, wrap=false)
+              if runs { label.words_runs([text::plain("国")], look~) } else { label.words("国", look~) }
+              label.words_trim(true)
+            }))
+            block.box(fn(note) { note.words("Note", look=view::WordsLook::of(12.0, line=16.0)) })
+          })
+        })
+      }, w=200.0, h=100.0, scale=3.0, platform=0)
+      let web = web_lines_on()
+      set_web_lines(false)
+      let restore = fslc_install_metrics(false)
+      t.frame()
+      let icon = nodes[0].rect()
+      let label = nodes[1].rect()
+      let which = "trimmed \{size}/\{size}, runs=\{runs}"
+      debug_assert(label.3 > 0.0 && label.3 < size && fslc_near(icon.1 + icon.3 / 2.0, label.1 + label.3 / 2.0), which)
+      fld_check(t.first_line_faults(), 0, which)
+      set_web_lines(web)
+      restore()
+      t.dispose()
+    }
+  }
+}
+
+test "first line: an icon centred on a multiline paragraph in runs misses its first line" {
+  let faults = fld_faults(fn(row) {
+    fld_icon(row)
+    row.box(fn(label) {
+      label.words_runs([text::plain("第一行\n"), text::plain("第二行")], look=view::WordsLook::of(13.0, line=18.0))
+    })
+  })
+  fld_check(faults, 1, "icon centred on two lines")
+  debug_assert(faults[0].contains("first of the 2 lines"), faults[0])
+}
+
+test "first line: an icon aligned to runs stays on the first line with other words beside or below them" {
+  for beside in [false, true] {
+    let faults = fld_faults(fn(row) {
+      row.lines_up_first_line(true)
+      fld_icon(row)
+      row.box(fn(block) {
+        block.row(beside).align_items(.Start).gap(8.0)
+        block.box(fn(label) {
+          label.words_runs([text::plain("第一行\n第二行\n"), text::plain("第三行")], look=view::WordsLook::of(12.0, line=16.0))
+        })
+        block.box(fn(note) { note.words("Note", look=view::WordsLook::of(12.0, line=16.0)) })
+      })
+    })
+    fld_check(faults, 0, "icon aligned to runs, beside=\{beside}")
+  }
 }
 
 ///|
