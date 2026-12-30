@@ -16754,13 +16754,23 @@ void main() {
         stood(id);
       });
       // its first frame can be shown: ready for the app
-      el.addEventListener('loadeddata', () => { v.info[6] = 1; ready(id, v, 1); stood(id); });
+      el.addEventListener('loadeddata', () => {
+        v.info[6] = 1; ready(id, v, 1); stood(id);
+        if (views.get(id) === v && v.grabWait && v.grabWait.gen === v.grabGen) {
+          v.grabWait = null;
+          grabbed(id, v, captureVideoPng(v));
+        }
+      });
       el.addEventListener('error', () => {
         if (v.state < 0) return; // a failed read was already reported, before the media element heard of it
         // A source or decode error can mean either an unsupported format or a damaged file.
         v.state = el.error?.code === 4 || el.error?.code === 3 ? -4 : -1;
         ready(id, v, -1);
         stood(id);
+        if (views.get(id) === v && v.grabWait && v.grabWait.gen === v.grabGen) {
+          v.grabWait = null;
+          grabbed(id, v, null);
+        }
       });
       // how it stands told as it changes: as it plays, waits, stops, jumps, has more; and each frame of its picture
       // shown as it plays (a sound's: each of the page's frames)
@@ -17089,13 +17099,24 @@ void main() {
     else if (op === 4) v.el.playbackRate = value;
     // how loud, 0 to 1 (NativeView::volume)
     else if (op === 10) v.el.volume = Math.max(0, Math.min(1, value));
-    else if (op === 21) {
-      dropGrab(v);
-      grabbed(id, v, captureVideoPng(v));
-    }
+    else if (op === 21) grabFrame(id, v);
     else if (op === 22) grabShown(id, v, value);
     else if (op === 23) dropGrab(v);
   };
+  function grabFrame(id, v) {
+    dropGrab(v);
+    if (v.kind === 1) {
+      if (v.state < 0) {
+        grabbed(id, v, null);
+        return;
+      }
+      if (v.el && v.el.readyState < 2) {
+        v.grabWait = { gen: v.grabGen };
+        return;
+      }
+    }
+    grabbed(id, v, captureVideoPng(v));
+  }
   // What a grab of `v` came to: its bytes, none where it could not be had; the app told of each (not by `tell`, which
   // tells an id once), but of none given up, asked again or closed before it is.
   function grabbed(id, v, bytes) {
@@ -17109,6 +17130,7 @@ void main() {
     v.grabGen = (v.grabGen || 0) + 1;
     v.grab = undefined;
     v.still = null;
+    v.grabWait = null;
   }
   // The frame `v` shows now, at most `side` pixels on its longer side (all of them where that says nothing), as a JPEG
   // (NativeView::grab_shown): drawn at once, encoded off the page's own work, told once it is there.
@@ -17237,7 +17259,16 @@ void main() {
     const r = v && v.waiting.get(req);
     if (!r) return;
     if (!more || total === -2) v.waiting.delete(req);
-    if (total === -2) { v.state = -1; ready(id, v, -1); stood(id); return; }
+    if (total === -2) {
+      v.state = -1;
+      ready(id, v, -1);
+      stood(id);
+      if (v.grabWait && v.grabWait.gen === v.grabGen) {
+        v.grabWait = null;
+        grabbed(id, v, null);
+      }
+      return;
+    }
     const part = new Uint8Array(data);
     v.parts.push(part);
     v.have += part.length;
@@ -17252,6 +17283,7 @@ void main() {
     // (the Blob holds the bytes now: the parts let go of, not kept twice)
     v.parts.length = 0;
     v.el.src = v.url;
+    if (v.state === 0) { v.state = 2; stood(id); }
   };
 
   // ---- images ----

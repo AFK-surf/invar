@@ -35,7 +35,7 @@ function openVideo({ listenBeforeOpen = false } = {}) {
   H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
   const listeners = new Map();
   const video = { ...element(), ownerDocument: document, tagName: 'VIDEO', readyState: 2, videoWidth: 640, videoHeight: 360,
-    currentTime: 0, paused: true, buffered: { length: 0 }, loads: 0, src: '',
+    currentTime: 0, paused: true, ended: false, buffered: { length: 0 }, loads: 0, src: '',
     pause() { this.paused = true; },
     removeAttribute(name) { if (name === 'src') this.src = ''; },
     load() { this.loads++; },
@@ -80,7 +80,7 @@ function openVideo({ listenBeforeOpen = false } = {}) {
     assert.deepEqual(events.splice(0), state === undefined ? [] : [[6, id, state]]);
   }
   const takeViewEvents = () => events.splice(0).filter(([kind]) => kind === 2);
-  return { H, id, video, draws, control, encodes, encoded, takeViewEvents, fire };
+  return { H, id, video, draws, events, control, encodes, encoded, takeViewEvents, fire };
 }
 
 test('direct video only reports readiness after replacing the queued read', async () => {
@@ -206,7 +206,7 @@ test('a grab freezes one frame, then direct reads capture live video again', asy
 
 test('undecoded, empty and tainted frames fail and discard any prior grab', async () => {
   const { H, id, video, draws, control } = openVideo();
-  for (const failure of [{ readyState: 1 }, { videoWidth: 0 }, { videoHeight: 0 }, { tainted: true }]) {
+  for (const failure of [{ videoWidth: 0 }, { videoHeight: 0 }, { tainted: true }]) {
     Object.assign(video, { readyState: 2, videoWidth: 640, videoHeight: 360, tainted: false });
     await control(21, 1);
     const before = draws.length;
@@ -267,8 +267,8 @@ test('grab_shown: undecoded, tainted or not encoded, it fails', async () => {
   assert.equal(H.viewText(id, 2), '-1');
 });
 
-test('a grab there or failed at once, then given up, asked again or closed in the same turn: only the last is told', async () => {
-  // (21 is there at once, 22 fails at once where nothing is decoded)
+test('a grab there, waiting, or failed at once, then given up, asked again or closed in the same turn: only the last is told', async () => {
+  // (21 with readyState 2 is there at once, with readyState 1 waits for loadeddata; 22 fails at once where nothing is decoded)
   for (const [op, readyState] of [[21, 2], [21, 1], [22, 1]]) {
     const { H, id, video, control, encoded } = openVideo();
     const first = () => { video.readyState = readyState; H.viewControl(id, op, 320); video.readyState = 2; };
@@ -1045,4 +1045,165 @@ test('cold start: a view opened before the canvas is in the page; an offscreen s
     try { await H[start](100, 100, 1); } catch (_) { /* a fake GPU: only the canvas is asked of here */ }
     assert.equal(canvas.style.zIndex, '1', start);
   }
+});
+
+test('video grab (op 21) waits for loadeddata when readyState < 2 without changing currentTime', async () => {
+  const { H, id, video, draws, events, control, fire } = openVideo();
+  video.readyState = 1;
+  video.currentTime = 1.25;
+  await control(21, undefined, 3200);
+  assert.equal(video.currentTime, 1.25, 'op 21 does not seek the main player');
+  assert.equal(draws.length, 0, 'nothing drawn before loadeddata');
+  assert.equal(H.viewText(id, 2), '', 'grab still pending');
+
+  video.readyState = 2;
+  fire('loadeddata');
+  await Promise.resolve();
+  assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, 1]], 'OUTSIDE_GRAB reports success after loadeddata');
+  assert.equal(H.viewText(id, 2), '2');
+  assert.deepEqual(H.viewStill(id), png);
+  assert.equal(video.currentTime, 1.25, 'currentTime unchanged after capture');
+  assert.deepEqual(draws, [[video, 0, 0, 640, 360]]);
+
+  // Subsequent loadeddata must not re-fire a stale grab.
+  events.length = 0;
+  fire('loadeddata');
+  await Promise.resolve();
+  assert.deepEqual(events.filter(e => e[0] === 6), []);
+});
+
+test('video grab (op 21) waiting for loadeddata fails with -1 on element error or read failure', async () => {
+  // Element error path discards prior grab and reports -1 once.
+  {
+    const { H, id, video, events, control, fire } = openVideo();
+    await control(21, 1);
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    video.error = { code: 3 };
+    fire('error');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, -1]]);
+    assert.equal(H.viewText(id, 2), '-1');
+    assert.deepEqual(H.viewStill(id), new Uint8Array(0));
+  }
+  // Read failure (total === -2) path reports -1 once even if element error fires later.
+  {
+    const { H, id, video, events, control, fire } = openVideo();
+    const out = new Float64Array(2);
+    const req = H.viewReadNext(id, out);
+    assert.ok(req > 0);
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    H.viewReadAnswer(id, req, new Uint8Array(0), -2, false);
+    video.error = { code: 4 };
+    fire('error');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, -1]]);
+    assert.equal(H.viewText(id, 2), '-1');
+  }
+});
+
+test('video grab (op 21) waiting for loadeddata is cancelled silently by op 23 and viewClose', async () => {
+  {
+    const { H, id, video, events, control, fire } = openVideo();
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    await control(23);
+    video.readyState = 2;
+    fire('loadeddata');
+    fire('error');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), []);
+    assert.equal(H.viewText(id, 2), '');
+  }
+  {
+    const { H, id, video, events, control, fire } = openVideo();
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    H.viewClose(id);
+    video.readyState = 2;
+    fire('loadeddata');
+    fire('error');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), []);
+    assert.equal(H.viewText(id, 2), '');
+  }
+});
+
+test('video grab (op 21) with direct source waits for loadeddata, keeps state 0, and fails cleanly on error', async () => {
+  const info = new Float64Array(10);
+  {
+    const { H, id, video, events, control, fire } = openVideo({ listenBeforeOpen: true });
+    video.readyState = 0;
+    H.viewTell(id, 6, 'https://example.test/direct.mp4');
+    assert.equal(video.src, 'https://example.test/direct.mp4');
+    assert.equal(H.viewInfo(id, info), 0, 'direct source stays state 0 until loadedmetadata');
+    await control(21, undefined, 0);
+    video.readyState = 2;
+    fire('loadeddata');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, 1]]);
+    assert.equal(H.viewText(id, 2), '2');
+    assert.deepEqual(H.viewStill(id), png);
+  }
+  {
+    const { H, id, video, events, control, fire } = openVideo({ listenBeforeOpen: true });
+    video.readyState = 0;
+    H.viewTell(id, 6, 'https://example.test/missing.mp4');
+    await control(21, undefined, 0);
+    video.error = { code: 4 };
+    fire('error');
+    await Promise.resolve();
+    assert.equal(H.viewInfo(id, info), -4);
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, -1]]);
+    assert.equal(H.viewText(id, 2), '-1');
+  }
+});
+
+test('video viewReadAnswer sets state = 2 once all chunks arrive and notifies stood', async () => {
+  const { H, id, video, events, fire } = openVideo();
+  const out = new Float64Array(2);
+  const info = new Float64Array(10);
+  const req1 = H.viewReadNext(id, out);
+  assert.ok(req1 > 0);
+
+  // Partial chunk (more = true): stays state 0 and does not assign src yet.
+  H.viewReadAnswer(id, req1, Uint8Array.from([1, 2]), 4, true);
+  await Promise.resolve();
+  assert.equal(H.viewInfo(id, info), 0);
+  assert.equal(video.src, '');
+
+  // End of first read with bytes still remaining: asks next chunk, stays state 0.
+  H.viewReadAnswer(id, req1, Uint8Array.from([3]), 4, false);
+  await Promise.resolve();
+  assert.equal(H.viewInfo(id, info), 0);
+  assert.equal(video.src, '');
+  const req2 = H.viewReadNext(id, out);
+  assert.ok(req2 > req1);
+  assert.equal(out[0], 3);
+
+  // Final chunk completes the file: sets src, transitions state 0 -> 2, notifies stood (13) for bytes and state 2.
+  events.length = 0;
+  H.viewReadAnswer(id, req2, Uint8Array.from([4]), 4, false);
+  await Promise.resolve();
+  assert.match(video.src, /^blob:/);
+  assert.equal(H.viewInfo(id, info), 2);
+  assert.equal(events.filter(e => e[0] === 13 && e[1] === id).length, 2, 'stood notified for bytes and state 0 -> 2');
+
+  // loadedmetadata moves state 2 -> 1 as usual.
+  video.duration = 10;
+  fire('loadedmetadata');
+  await Promise.resolve();
+  assert.equal(H.viewInfo(id, info), 1);
+  H.viewClose(id);
+
+  // If src assignment synchronously leaves state non-zero, viewReadAnswer does not overwrite it back to 2.
+  const c2 = openVideo();
+  const r = c2.H.viewReadNext(c2.id, out);
+  Object.defineProperty(c2.video, 'src', {
+    set() { c2.video.duration = 5; c2.fire('loadedmetadata'); },
+    get() { return 'blob:sync'; },
+  });
+  c2.H.viewReadAnswer(c2.id, r, Uint8Array.from([1]), 1, false);
+  assert.equal(c2.H.viewInfo(c2.id, info), 1);
 });
