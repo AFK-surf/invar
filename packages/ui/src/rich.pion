@@ -1270,7 +1270,7 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
     Option::None => {
       let arr = Array::make(n, 0)
       if n > 1 {
-        let b = text::line_breaks(self.text)
+        let b = line_breaks_cached(self.text)
         for i in 1..<n {
           // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
           arr[i] = if rich_trails(self, i) || rich_held(self, i) { 0 } else { b[self.starts[i]] }
@@ -2147,7 +2147,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let brk : Array[Int] = empty_rich_ints
   // a label (a run on a ground of its own shape) is one thing, as CSS's inline-block is: a line breaks before it
   // (right to left: each line's clusters put in their visual order, rich_lines)
-  let bd = if r.rtl { Some(text::Bidi::new(text, dir=1)) } else if all_simple_ltr { None } else { text::bidi_mixed(text) }
+  let bd = if r.rtl { Some(text::Bidi::new(text, dir=1)) } else if all_simple_ltr { None } else { bidi_mixed_cached(text) }
   // L4 is the paragraph's: each piece was shaped on its own, mirrored (or not) by its own levels
   match bd {
     Some(b) => rich_mirror_keys(r, text, b, starts, lens, keys, run_of, pieces_bidi)

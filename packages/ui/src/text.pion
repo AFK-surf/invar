@@ -76,6 +76,16 @@ fn KeptTextLay::set_ahead(self : KeptTextLay, ox : Double, zoomed : Bool, moves 
 }
 
 ///|
+/// Precomputed break-segment widths for O(words) greedy wrapping on plain LTR paragraphs
+/// (no newlines, bidi, inline replacements, trail/lead spacing, or negative advances).
+struct WordBreakTable {
+  seg_start : Array[Int]
+  seg_w : Array[Double]
+  // Non-trailing-space width of each segment, or -1.0 for pure-space segments.
+  seg_word_w : Array[Double]
+}
+
+///|
 /// What few shapes have: a paragraph's levels where it reads right to left, its line breaks once computed, and where
 /// its glyphs are placed or spaced otherwise than by their advances (see Shaped). Most shapes share
 /// no_shaped_extra, never written. A shape gets its own before keeping breaks or a second layout.
@@ -91,6 +101,7 @@ struct ShapedExtra {
   pad : Double
   bidi : Option[text::Bidi]
   mut brk : Array[Int]
+  mut word_brk : Option[WordBreakTable]
   // Only populated for contextual glyph placement. Carets use the advance.
   shift : Array[Double]
   // where its Chinese or Japanese words are spaced (words_spaced_in): how much of each cluster's advance is room after
@@ -548,6 +559,18 @@ let no_shaped_inl : ShapedInl = ShapedInl::{ grounds: [], images: [], draw: [], 
 // invar-process-global: immutable shared empty sentinel
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
+let no_word_break_table : WordBreakTable = WordBreakTable::{
+  seg_start: empty_shape_ints,
+  seg_w: empty_shape_doubles,
+  seg_word_w: empty_shape_doubles,
+}
+// invar-process-global: immutable sentinel marking a shape wrapped once so single-width shapes skip building a table
+let seen_word_break_table : WordBreakTable = WordBreakTable::{
+  seg_start: empty_shape_ints,
+  seg_w: empty_shape_doubles,
+  seg_word_w: empty_shape_doubles,
+}
+// invar-process-global: immutable shared empty sentinel
 let no_shaped_extra : ShapedExtra = ShapedExtra::{
   cut: None,
   zoom_run: None,
@@ -557,6 +580,7 @@ let no_shaped_extra : ShapedExtra = ShapedExtra::{
   pad: 0.0,
   bidi: Option::None,
   brk: empty_shape_ints,
+  word_brk: Option::None,
   shift: empty_shape_doubles,
   trail: empty_shape_doubles,
   lead: empty_shape_doubles,
@@ -2361,6 +2385,11 @@ fn clear_shapes() -> Unit {
   text_cache.seg_fonts.clear()
   ()
   text_cache.seg_shaped = 0
+  text_aux_cache_cur.v.clear()
+  text_aux_cache_prev.v.clear()
+  for i in 0..<text_aux_seen_fp.length() {
+    text_aux_seen_fp[i] = 0L
+  }
 }
 
 ///|
@@ -3152,6 +3181,138 @@ fn unit_clusters(text : String) -> Bool {
 }
 
 ///|
+/// Combined size/weight/style-independent text analysis entry so `scan_shape_info`, `line_breaks`,
+/// and `bidi_mixed` share a single `String` hash lookup when a string is shaped at multiple sizes.
+struct TextAuxEntry {
+  mut info : Int64
+  mut has_info : Bool
+  mut brk : FixedArray[Int]
+  mut has_brk : Bool
+  mut bidi : Option[text::Bidi]
+  mut has_bidi : Bool
+}
+
+// invar-process-global: immutable shared empty sentinel
+let empty_aux_breaks : FixedArray[Int] = FixedArray::make(0, 0)
+
+let text_aux_bit_info : Int64 = 1L
+
+let text_aux_bit_brk : Int64 = 2L
+
+let text_aux_bit_bidi : Int64 = 4L
+
+///|
+/// O(1) 4-point fingerprint admission filter: returns `false` on the first sight of `(text, bit)`
+/// so unique per-keystroke strings typically bypass `OrderedMap` hashing and insertion on first sight
+/// (fingerprint collisions only affect admission).
+fn text_aux_admit(text : String, bit : Int64) -> Bool {
+  let n = text.length()
+  if n == 0 {
+    return false
+  }
+  let c0 = text.code_unit_at(0).to_int64()
+  let cm = text.code_unit_at(n >> 1).to_int64()
+  let c1 = text.code_unit_at(n - 1).to_int64()
+  let h = (n.to_int64() * 0x9E3779B1L) ^ (c0 << 32) ^ (cm << 16) ^ c1
+  let mixed = (h ^ (h >> 27)) * 0x517CC1B727220A95L
+  let fp = ((mixed ^ (mixed >> 31)) & 7L.lnot()) | 8L
+  let slot = ((fp >> 4) & 255L).to_int()
+  let cur = text_aux_seen_fp[slot]
+  if (cur & 7L.lnot()) != fp {
+    text_aux_seen_fp[slot] = fp | bit
+    return false
+  }
+  if (cur & bit) == 0L {
+    text_aux_seen_fp[slot] = cur | bit
+    return false
+  }
+  true
+}
+
+fn text_aux_entry_for(text : String) -> TextAuxEntry {
+  let cur = text_aux_cache_cur.v
+  match cur.get(text) {
+    Some(e) => return e
+    Option::None => ()
+  }
+  let prev = text_aux_cache_prev.v
+  if !prev.is_empty() {
+    match prev.get(text) {
+      Some(e) => {
+        if cur.length() >= text_aux_cache_gen_cap {
+          text_aux_cache_prev.v = cur
+          let next : collections::OrderedMap[String, TextAuxEntry] = collections::ordered_map_new()
+          next.set(text, e)
+          text_aux_cache_cur.v = next
+        } else {
+          cur.set(text, e)
+        }
+        return e
+      }
+      Option::None => ()
+    }
+  }
+  let e = TextAuxEntry::{ info: 0L, has_info: false, brk: empty_aux_breaks, has_brk: false, bidi: Option::None, has_bidi: false }
+  if cur.length() >= text_aux_cache_gen_cap {
+    text_aux_cache_prev.v = cur
+    let next : collections::OrderedMap[String, TextAuxEntry] = collections::ordered_map_new()
+    next.set(text, e)
+    text_aux_cache_cur.v = next
+  } else {
+    cur.set(text, e)
+  }
+  e
+}
+
+///|
+/// Two-generation bounded string cache for size/weight/style-independent analysis.
+fn scan_shape_info_cached(text : String) -> Int64 {
+  if text.length() < 32 || !text_aux_admit(text, text_aux_bit_info) {
+    return scan_shape_info(text)
+  }
+  let e = text_aux_entry_for(text)
+  if e.has_info {
+    return e.info
+  }
+  let v = scan_shape_info(text)
+  e.info = v
+  e.has_info = true
+  v
+}
+
+///|
+/// Cached read-only `text::line_breaks(text)` across sizes/weights/faces. Callers must never mutate the returned array.
+fn line_breaks_cached(text : String) -> FixedArray[Int] {
+  if !text_aux_admit(text, text_aux_bit_brk) {
+    return text::line_breaks(text)
+  }
+  let e = text_aux_entry_for(text)
+  if e.has_brk {
+    return e.brk
+  }
+  let v = text::line_breaks(text)
+  e.brk = v
+  e.has_brk = true
+  v
+}
+
+///|
+/// Cached read-only `text::bidi_mixed(text)` across sizes/weights/faces. Callers must never mutate the returned `Bidi`.
+fn bidi_mixed_cached(text : String) -> Option[text::Bidi] {
+  if !text_aux_admit(text, text_aux_bit_bidi) {
+    return text::bidi_mixed(text)
+  }
+  let e = text_aux_entry_for(text)
+  if e.has_bidi {
+    return e.bidi
+  }
+  let v = text::bidi_mixed(text)
+  e.bidi = v
+  e.has_bidi = true
+  v
+}
+
+///|
 /// UAX line-break opportunities before each cluster of `self`, computed once on demand and kept on `self`.
 fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
   let n = self.count()
@@ -3161,7 +3322,7 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
   }
   let brk = Array::make(n, 0)
   if n > 1 {
-    let b = text::line_breaks(text)
+    let b = line_breaks_cached(text)
     let starts = self.extra.starts_raw
     let unit = starts.is_empty()
     for k in 1..<n {
@@ -3555,7 +3716,7 @@ fn shaped_make(
       starts_raw: if unit { empty_shape_ints } else { starts },
       lens_raw: if unit { empty_shape_ints } else { lens },
       lays_more: empty_kept_lays,
-      pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead, inl: inl,
+      pad: pad, bidi: bd, brk: brk, word_brk: Option::None, shift: shift, trail: trail, lead: lead, inl: inl,
       mono_clamped: empty_shape_ints,
     }
   }
@@ -3828,7 +3989,7 @@ fn shape_made(
     style
   }
   // (the words' flags, whether they are all ASCII, and their length in UTF-16 units, in one pass over them)
-  let info = if text.length() == 0 { shape_flag_simple.to_int64() } else { scan_shape_info(text) }
+  let info = if text.length() == 0 { shape_flag_simple.to_int64() } else { scan_shape_info_cached(text) }
   let flags = (info & 0x1FL).to_int()
   let all_ascii = text.length() == 0 || (info & shape_flag_ascii.to_int64()) != 0L
   let u16_len = (info >> 8).to_int()
@@ -4152,7 +4313,7 @@ fn shape_made(
         let b = match lb {
           Some(b) => b
           Option::None => {
-            let b = text::line_breaks(text)
+            let b = line_breaks_cached(text)
             lb = Some(b)
             b
           }
@@ -4251,7 +4412,7 @@ fn shape_made(
     }
     Option::None => empty_shape_ints
   }
-  let bd = if rtl { Some(text::Bidi::new(text, dir=1)) } else if !has_bidi { None } else { text::bidi_mixed(text) }
+  let bd = if rtl { Some(text::Bidi::new(text, dir=1)) } else if !has_bidi { None } else { bidi_mixed_cached(text) }
   // (right to left, every cluster's place kept: what reorders them reads the arrays; and none kept of words whose
   // clusters are not all theirs, the k-th at offset k)
   if (unit || ascii_cu) && (bd is Some(_) || n != u16_len) {
@@ -6308,10 +6469,232 @@ fn finish_text_line(
   line_w.push(lw)
 }
 
+fn Shaped::set_word_brk(self : Shaped, wb : WordBreakTable) -> Unit {
+  if physical_equal(self.extra, no_shaped_extra) {
+    self.extra = ShapedExtra::{ ..no_shaped_extra, word_brk: Some(wb) }
+  } else {
+    self.extra.word_brk = Some(wb)
+  }
+}
+
+///|
+/// Lazily builds the word-segment break table for fast O(words) greedy wrapping on plain LTR paragraphs.
+fn Shaped::word_breaks(self : Shaped, text : String) -> WordBreakTable {
+  match self.extra.word_brk {
+    Some(wb) if !physical_equal(wb, seen_word_break_table) => return wb
+    _ => ()
+  }
+  let n = self.count()
+  let eligible = n >= 16 &&
+  !self.has_inl() &&
+  self.extra.bidi is Option::None &&
+  !self.has_nl() &&
+  self.extra.trail.is_empty() &&
+  self.extra.lead.is_empty()
+  if !eligible {
+    self.set_word_brk(no_word_break_table)
+    return no_word_break_table
+  }
+  let brk = self.breaks(text)
+  let ascii = self.keys.length() == n
+  let adv = self.adv
+  let seg_start : Array[Int] = [0]
+  let seg_w : Array[Double] = []
+  let seg_word_w : Array[Double] = []
+  let mut i = 0
+  let mut ok = true
+  while i < n && ok {
+    let a = i
+    let mut b = i + 1
+    while b < n && brk[b] == 0 {
+      b = b + 1
+    }
+    let mut sum = 0.0
+    let mut word_sum = -1.0
+    let mut seen_space = false
+    for j in a..<b {
+      let aj = adv[j]
+      if !(aj >= 0.0) {
+        ok = false
+        break
+      }
+      sum = sum + aj
+      let cj = if ascii { self.text.code_unit_at(j) } else { self.keys[n + j] }
+      if cj == 32 {
+        seen_space = true
+      } else {
+        if seen_space {
+          ok = false
+          break
+        }
+        word_sum = sum
+      }
+    }
+    if !ok {
+      break
+    }
+    seg_start.push(b)
+    seg_w.push(sum)
+    seg_word_w.push(word_sum)
+    i = b
+  }
+  let wb = if ok {
+    WordBreakTable::{ seg_start, seg_w, seg_word_w }
+  } else {
+    no_word_break_table
+  }
+  self.set_word_brk(wb)
+  wb
+}
+
+///|
+/// O(words) greedy wrapping fast path matching `break_text_lines` bit-for-bit on plain LTR paragraphs.
+/// Returns `-1` to fall back cleanly to the cluster-by-cluster loop whenever ineligible, near an IEEE-754
+/// wrap boundary (`tol`), or when a single segment overflows `max_w`.
+fn try_break_text_lines_words(
+  s : Shaped,
+  text : String,
+  max_w : Double,
+  indent : Double,
+  wrap : Bool,
+  collect : Bool,
+  xs : Array[Double],
+  line_of : Array[Int],
+  leads : Array[Double],
+  line_start : Array[Int],
+  line_end : Array[Int],
+  line_w : Array[Double],
+) -> Int {
+  let n = s.count()
+  if !wrap || n < 16 || s.has_inl() || s.extra.bidi is Some(_) || s.has_nl() || !s.extra.trail.is_empty() || !s.extra.lead.is_empty() {
+    return -1
+  }
+  let wb = match s.extra.word_brk {
+    Option::None => {
+      // Wait for a second wrap call before building so single-width shapes (e.g. zoom) avoid unused table work.
+      s.set_word_brk(seen_word_break_table)
+      return -1
+    }
+    Some(t) if physical_equal(t, no_word_break_table) => return -1
+    Some(t) if physical_equal(t, seen_word_break_table) => s.word_breaks(text)
+    Some(t) => t
+  }
+  let m = wb.seg_w.length()
+  if m == 0 {
+    return -1
+  }
+  let seg_start = wb.seg_start
+  let seg_w = wb.seg_w
+  let seg_word_w = wb.seg_word_w
+  let lim = max_w + 0.01
+  if !(lim >= -1.0e300 && lim <= 1.0e300) || !(indent >= -1.0e300 && indent <= 1.0e300) {
+    return -1
+  }
+  let base_mag = lim.abs() + indent.abs() * 2.0 + 1.0
+  let mut lines = 0
+  let mut line_seg = 0
+  let mut x = indent
+  let mut k = 0
+  while k < m {
+    let ww = seg_word_w[k]
+    if ww >= 0.0 {
+      // Higham rounding bound for re-associated summation of non-negative doubles on this line:
+      // covers up to 4*u*K*mag (u = 2^-53), floored at 1e-6 so normal lines stay fast.
+      let k_terms = (seg_start[k + 1] - seg_start[line_seg] + 2).to_double()
+      let ku = k_terms * 4.5e-16
+      if !(ku < 0.5) {
+        if collect {
+          line_start.clear()
+          line_end.clear()
+          line_w.clear()
+        }
+        return -1
+      }
+      let bound = ku * base_mag
+      let tol = if bound > 1.0e-6 { bound } else { 1.0e-6 }
+      let diff = (x + ww) - lim
+      if !(diff >= -1.0e300 && diff <= 1.0e300) || (diff >= -tol && diff <= tol) {
+        if collect {
+          line_start.clear()
+          line_end.clear()
+          line_w.clear()
+        }
+        return -1
+      }
+      if diff > 0.0 {
+        if k == line_seg {
+          if collect {
+            line_start.clear()
+            line_end.clear()
+            line_w.clear()
+          }
+          return -1
+        }
+        if collect {
+          let ls = seg_start[line_seg]
+          let le = seg_start[k]
+          let mut lx = if lines == 0 { indent } else { 0.0 }
+          let adv = s.adv
+          for i in ls..<le {
+            xs[i] = lx
+            line_of[i] = lines
+            lx = lx + adv[i]
+          }
+          finish_text_line(s, n, xs, leads, max_w, true, line_start, line_end, line_w, ls, le, true)
+        }
+        lines = lines + 1
+        line_seg = k
+        x = 0.0
+        continue
+      }
+    }
+    x = x + seg_w[k]
+    k = k + 1
+  }
+  if collect {
+    let ls = seg_start[line_seg]
+    let mut lx = if lines == 0 { indent } else { 0.0 }
+    let adv = s.adv
+    for i in ls..<n {
+      xs[i] = lx
+      line_of[i] = lines
+      lx = lx + adv[i]
+    }
+    finish_text_line(s, n, xs, leads, max_w, true, line_start, line_end, line_w, ls, n, false)
+  }
+  lines + 1
+}
+
 ///|
 /// Single SSOT line-breaking engine shared by `count_text_lines` (probe) and `layout_text` (collect=true),
 /// avoiding per-call `finish` closures, `mut_cell` boxes, and 4-tuple `Option` wrappers.
 fn break_text_lines(
+  s : Shaped,
+  text : String,
+  max_w : Double,
+  indent : Double,
+  set : Array[WordsSet],
+  wrap : Bool,
+  collect : Bool,
+  xs : Array[Double],
+  line_of : Array[Int],
+  leads : Array[Double],
+  line_start : Array[Int],
+  line_end : Array[Int],
+  line_w : Array[Double],
+) -> Int {
+  if set.is_empty() {
+    let fast = try_break_text_lines_words(s, text, max_w, indent, wrap, collect, xs, line_of, leads, line_start, line_end, line_w)
+    if fast >= 0 {
+      return fast
+    }
+  }
+  break_text_lines_clusters(s, text, max_w, indent, set, wrap, collect, xs, line_of, leads, line_start, line_end, line_w)
+}
+
+///|
+/// Reference cluster-by-cluster line breaker (called directly on fallback and by parity tests).
+fn break_text_lines_clusters(
   s : Shaped,
   text : String,
   max_w : Double,
