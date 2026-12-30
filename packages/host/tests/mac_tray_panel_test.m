@@ -103,6 +103,9 @@ static int fake_app_active = -1;
 #define MB_APP_IS_ACTIVE() (fake_app_active >= 0 ? fake_app_active != 0 : NSApp.isActive)
 static int test_low_power_mode = -1;
 #define MB_MAC_LOW_POWER_MODE() (test_low_power_mode >= 0 ? test_low_power_mode : (NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0))
+static BOOL test_use_fake_mouse = NO;
+static NSPoint test_fake_mouse = {0, 0};
+#define MB_MAC_MOUSE_LOCATION() (test_use_fake_mouse ? test_fake_mouse : [NSEvent mouseLocation])
 
 // The host's media clock (display links, the wedged-link watchdog: requestFrame), held still where a test asserts what
 // a call leaves behind before anything has had time to happen: a main thread stalled 0.25 s inside that call (a loaded
@@ -14811,6 +14814,360 @@ static void test_tray_update_and_place(void) {
   CHECK(tray_item == nil && test_tray_place_dict() == nil);
 }
 
+static void check_tray_hover_payload(NSDictionary *post, BOOL want_entered, MBTrayPlace want_place) {
+  NSDictionary *h = post[@"tray_hover"];
+  CHECK([h isKindOfClass:NSDictionary.class]);
+  id raw_entered = h[@"entered"];
+  CHECK(raw_entered != nil && CFGetTypeID((__bridge CFTypeRef)raw_entered) == CFBooleanGetTypeID());
+  CHECK([raw_entered boolValue] == want_entered);
+  CHECK(fabs([h[@"x"] doubleValue] - want_place.sr.origin.x) < 0.01);
+  CHECK(fabs([h[@"y"] doubleValue] - want_place.sr.origin.y) < 0.01);
+  CHECK(fabs([h[@"w"] doubleValue] - want_place.sr.size.width) < 0.01);
+  CHECK(fabs([h[@"h"] doubleValue] - want_place.sr.size.height) < 0.01);
+  CHECK(fabs([h[@"work_x"] doubleValue] - want_place.vf.origin.x) < 0.01);
+  CHECK(fabs([h[@"work_y"] doubleValue] - want_place.vf.origin.y) < 0.01);
+  CHECK(fabs([h[@"work_w"] doubleValue] - want_place.vf.size.width) < 0.01);
+  CHECK(fabs([h[@"work_h"] doubleValue] - want_place.vf.size.height) < 0.01);
+  CHECK(fabs([h[@"scale"] doubleValue] - want_place.scale) < 0.001);
+}
+
+static void check_tray_ax_help(NSStatusBarButton *btn, NSString *want_tip, NSString *want_help) {
+  if (want_tip) {
+    CHECK([btn.toolTip isEqualToString:want_tip]);
+  } else {
+    CHECK(btn.toolTip == nil);
+  }
+  id ax = NSAccessibilityUnignoredDescendant(btn);
+  CHECK(ax != nil);
+  NSString *btn_help = btn.accessibilityHelp;
+  NSString *ax_help = [ax accessibilityHelp];
+  NSString *ax_attr = [ax accessibilityAttributeValue:NSAccessibilityHelpAttribute];
+  if (want_help) {
+    CHECK([btn_help isEqualToString:want_help]);
+    CHECK([ax_help isEqualToString:want_help]);
+    CHECK([ax_attr isEqualToString:want_help]);
+  } else {
+    CHECK(btn_help == nil);
+    CHECK(ax_help == nil);
+    CHECK(ax_attr == nil);
+  }
+}
+
+@interface MBFakeTrayHoverItem : NSObject
+@property(nonatomic, strong) NSStatusBarButton *button;
+@end
+@implementation MBFakeTrayHoverItem
+@end
+
+@interface MBFakeTrayHoverWindow : MockTrayWindow
+@end
+@implementation MBFakeTrayHoverWindow
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+  (void)s;
+  return r;
+}
+@end
+
+static void test_mac_tray_hover_and_a11y_help(void) {
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  drain_system_posts();
+  test_use_fake_mouse = NO;
+  test_fake_mouse = NSZeroPoint;
+
+  // 1. Default without "hover": zero tracking areas, zero observer, zero owner; no toolTip when omitted.
+  test_tray_menu(@"\"title\":\"Plain\"");
+  NSStatusBarButton *btn = tray_item.button;
+  CHECK(btn != nil);
+  CHECK(!tray_hover_event && !tray_hovered);
+  CHECK(tray_hover_area == nil && tray_hover_screen_observer == nil && tray_hover_owner == nil);
+  CHECK(btn.trackingAreas.count == 0);
+  check_tray_ax_help(btn, nil, nil);
+
+  // 2. Three-state "accessibility_help" checked on both button and unignored AXButton cell:
+  //    (a) omitted with "tooltip" keeps/restores toolTip-derived help (legacy compat);
+  //    (b) non-empty sets custom accessibilityHelp without setting toolTip;
+  //    (c) explicit "" clears accessibilityHelp even when toolTip is present;
+  //    re-running mb_host_menu_setup updates all transitions (not skipped by menu_setup_again).
+  test_tray_menu(@"\"title\":\"Plain\",\"tooltip\":\"Sync\"");
+  btn = tray_item.button;
+  check_tray_ax_help(btn, @"Sync", @"Sync");
+  test_tray_menu(@"\"title\":\"Plain\",\"accessibility_help\":\"Open status popover\"");
+  btn = tray_item.button;
+  check_tray_ax_help(btn, nil, @"Open status popover");
+  test_tray_menu(@"\"title\":\"Plain\",\"tooltip\":\"Tip\",\"accessibility_help\":\"Read me\"");
+  check_tray_ax_help(btn, @"Tip", @"Read me");
+  test_tray_menu(@"\"title\":\"Plain\",\"accessibility_help\":\"Show quick actions\"");
+  check_tray_ax_help(btn, nil, @"Show quick actions");
+  // Removing accessibility_help and reverting to tooltip-only restores toolTip-derived help.
+  test_tray_menu(@"\"title\":\"Plain\",\"tooltip\":\"Reset\"");
+  check_tray_ax_help(btn, @"Reset", @"Reset");
+  // Explicit empty string clears accessibilityHelp even with tooltip set.
+  test_tray_menu(@"\"title\":\"Plain\",\"tooltip\":\"Fallback\",\"accessibility_help\":\"\"");
+  check_tray_ax_help(btn, @"Fallback", nil);
+  test_tray_menu(@"\"title\":\"Plain\",\"accessibility_help\":\"\"");
+  check_tray_ax_help(btn, nil, nil);
+  test_tray_menu(@"\"title\":\"Plain\",\"accessibility_help\":\"Back\"");
+  check_tray_ax_help(btn, nil, @"Back");
+  test_tray_menu(@"\"title\":\"Plain\"");
+  check_tray_ax_help(btn, nil, nil);
+
+  // 3. "hover": "event" is independent of "left": "event" and installs exact NSTrackingArea on MBTrayHoverOwner.
+  test_tray_menu(@"\"title\":\"HoverOnly\",\"hover\":\"event\",\"accessibility_help\":\"Hover me\"");
+  btn = tray_item.button;
+  CHECK(btn != nil && !tray_left_event && tray_item.menu != nil);
+  CHECK(tray_hover_event && !tray_hovered);
+  CHECK(tray_hover_area != nil && tray_hover_screen_observer != nil && tray_hover_owner != nil);
+  CHECK([tray_hover_owner class] == [MBTrayHoverOwner class]);
+  CHECK([btn class] == [NSStatusBarButton class]);
+  CHECK(btn.trackingAreas.count == 1 && btn.trackingAreas.firstObject == tray_hover_area);
+  NSTrackingArea *area = tray_hover_area;
+  NSTrackingAreaOptions want_opts =
+      NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+  CHECK(NSEqualRects(area.rect, NSZeroRect));
+  CHECK(area.options == want_opts);
+  CHECK((area.options & NSTrackingMouseMoved) == 0);
+  CHECK(area.owner == tray_hover_owner);
+  CHECK(btn.toolTip == nil && [btn.accessibilityHelp isEqualToString:@"Hover me"]);
+
+  // Edge deduplication + exact payload matching tray_read_place(btn, &place, NO).
+  MBTrayHoverOwner *owner = (MBTrayHoverOwner *)tray_hover_owner;
+  NSEvent *fake_ev = nil;
+  [owner mouseExited:fake_ev];
+  CHECK(!tray_hovered && drain_system_posts().count == 0);
+
+  MBTrayPlace enter_place = {0};
+  CHECK(tray_read_place(btn, &enter_place, NO));
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered);
+  NSArray<NSDictionary *> *posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], YES, enter_place);
+
+  // Duplicate enter ignored.
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+
+  MBTrayPlace exit_place = {0};
+  CHECK(tray_read_place(btn, &exit_place, YES) || tray_read_place(btn, &exit_place, NO));
+  [owner mouseExited:fake_ev];
+  CHECK(!tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], NO, exit_place);
+
+  // Duplicate exit ignored.
+  [owner mouseExited:fake_ev];
+  CHECK(!tray_hovered && drain_system_posts().count == 0);
+
+  // 4a. Anti-stick: removing tray while hovered emits entered:false with last recorded MBTrayPlace.
+  CHECK(tray_read_place(btn, &enter_place, NO));
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && !tray_hovered && !tray_hover_event);
+  CHECK(tray_hover_area == nil && tray_hover_screen_observer == nil && tray_hover_owner == nil);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], NO, enter_place);
+
+  // 4b. Anti-stick: disabling "hover" via mb_host_menu_setup while hovered emits entered:false.
+  test_tray_menu(@"\"title\":\"HoverToggle\",\"hover\":\"event\"");
+  btn = tray_item.button;
+  owner = (MBTrayHoverOwner *)tray_hover_owner;
+  CHECK(btn != nil && owner != nil && btn.trackingAreas.count == 1);
+  CHECK(tray_read_place(btn, &enter_place, NO));
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  test_tray_menu(@"\"title\":\"HoverToggle\"");
+  CHECK(!tray_hovered && !tray_hover_event);
+  CHECK(tray_hover_area == nil && tray_hover_screen_observer == nil && tray_hover_owner == nil);
+  CHECK(btn.trackingAreas.count == 0);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], NO, enter_place);
+
+  // 4c. Anti-stick: mb_host_tray_update keeps hovered when mouse is inside, clears when outside.
+  test_tray_menu(@"\"title\":\"HoverResize\",\"hover\":\"event\"");
+  btn = tray_item.button;
+  owner = (MBTrayHoverOwner *)tray_hover_owner;
+  CHECK(btn != nil && btn.window != nil && owner != nil);
+  CHECK(test_tray_update_ns(@"{\"length\":60}") == 1);
+  NSRect sr_cocoa = [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]];
+  test_use_fake_mouse = YES;
+  if (btn.window.isVisible && sr_cocoa.size.width > 0 && sr_cocoa.size.height > 0) {
+    // Near right edge stays inside after growing from 60 -> 64 pt.
+    test_fake_mouse = NSMakePoint(NSMaxX(sr_cocoa) - 4.0, NSMidY(sr_cocoa));
+    [owner mouseEntered:fake_ev];
+    CHECK(tray_hovered && drain_system_posts().count == 1);
+    CHECK(test_tray_update_ns(@"{\"length\":64}") == 1);
+    NSPoint local_after = [btn convertPoint:[btn.window convertPointFromScreen:test_fake_mouse] fromView:nil];
+    if ([btn mouse:local_after inRect:btn.visibleRect]) {
+      CHECK(tray_hovered && drain_system_posts().count == 0);
+    } else {
+      // If AppKit shifted the right edge during layout, verify hovered cleared cleanly instead of sticking.
+      CHECK(!tray_hovered && drain_system_posts().count == 1);
+      [owner mouseEntered:fake_ev];
+      CHECK(tray_hovered && drain_system_posts().count == 1);
+    }
+    NSRect sr_after = [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]];
+
+    // Move mouse outside and resize again -> emits entered:false.
+    test_fake_mouse = NSMakePoint(NSMaxX(sr_after) + 200.0, NSMidY(sr_after));
+    CHECK(test_tray_update_ns(@"{\"length\":40}") == 1);
+    CHECK(!tray_hovered);
+    posts = drain_system_posts();
+    CHECK(posts.count == 1);
+    if (posts.count == 1) {
+      MBTrayPlace now_place = {0};
+      CHECK(tray_read_place(btn, &now_place, YES));
+      check_tray_hover_payload(posts[0], NO, now_place);
+    }
+  } else {
+    // Headless fallback: ensure window-not-visible path emits entered:false using fallback place.
+    CHECK(tray_read_place(btn, &enter_place, NO));
+    [owner mouseEntered:fake_ev];
+    CHECK(tray_hovered && drain_system_posts().count == 1);
+    CHECK(test_tray_update_ns(@"{\"length\":40}") == 1);
+    CHECK(!tray_hovered);
+    posts = drain_system_posts();
+    CHECK(posts.count == 1);
+    if (posts.count == 1) check_tray_hover_payload(posts[0], NO, enter_place);
+  }
+
+  // 4d. Anti-stick: NSApplicationDidChangeScreenParametersNotification clears hovered when mouse outside.
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  sr_cocoa = [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]];
+  test_fake_mouse = NSMakePoint(NSMaxX(sr_cocoa) + 300.0, NSMidY(sr_cocoa));
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:nil];
+  CHECK(!tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace cur_place = {0};
+    if (tray_read_place(btn, &cur_place, YES)) {
+      check_tray_hover_payload(posts[0], NO, cur_place);
+    } else {
+      CHECK([posts[0][@"tray_hover"][@"entered"] boolValue] == NO);
+    }
+  }
+
+  // 4e. Anti-stick: button instance switch clears area and emits entered:false with last recorded place.
+  CHECK(tray_read_place(btn, &enter_place, NO));
+  [owner mouseEntered:fake_ev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  NSStatusBarButton *other_btn = [NSStatusBarButton new];
+  tray_hover_switch_button(other_btn);
+  CHECK(!tray_hovered && tray_hover_area == nil && tray_hover_button == nil);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], NO, enter_place);
+
+  // 4f. Fallback zero place with scale: 1.0 when cleared with no recorded place.
+  tray_hover_has_place = NO;
+  tray_hover_last_place = (MBTrayPlace){0};
+  tray_hovered = YES;
+  tray_hover_clear();
+  MBTrayPlace zero = {0};
+  zero.scale = 1.0;
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) check_tray_hover_payload(posts[0], NO, zero);
+
+  // Clean up real status item before synthetic visibleRect boundary regression.
+  test_use_fake_mouse = NO;
+  test_fake_mouse = NSZeroPoint;
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  drain_system_posts();
+
+  // 4g. Boundary & clipping parity with AppKit [btn mouse:local inRect:btn.visibleRect] (7/7 cases):
+  //     top edge, bottom edge, top-0.5, bottom-0.5, left edge, right edge, and clipped superview.
+  CGFloat screen_h = NSScreen.screens.firstObject ? NSScreen.screens.firstObject.frame.size.height : 1080.0;
+  NSRect wr = NSMakeRect(30.0, screen_h - 24.0, 24.0, 24.0);
+  MBFakeTrayHoverWindow *hw =
+      [[MBFakeTrayHoverWindow alloc] initWithContentRect:wr
+                                               styleMask:NSWindowStyleMaskBorderless
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO];
+  hw.releasedWhenClosed = NO;
+  hw.mockVisible = YES;
+  [hw setFrame:wr display:NO];
+  NSStatusBarButton *hb = [[NSStatusBarButton alloc] initWithFrame:NSMakeRect(0.0, 0.0, 24.0, 24.0)];
+  NSView *clip = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 24.0, 24.0)];
+  hw.contentView = clip;
+  [clip addSubview:hb];
+  MBFakeTrayHoverItem *fake_item = [MBFakeTrayHoverItem new];
+  fake_item.button = hb;
+  tray_item = (NSStatusItem *)fake_item;
+  NSRect hsr = [hw convertRectToScreen:[hb convertRect:hb.bounds toView:nil]];
+  CHECK(hw.isVisible && !NSIsEmptyRect(hsr) && !NSIsEmptyRect(hb.visibleRect));
+
+  tray_hover_install(hb);
+  test_use_fake_mouse = YES;
+  CHECK(tray_hover_button == hb && tray_hover_area != nil);
+  NSTrackingArea *harea = hb.trackingAreas.firstObject;
+  id howner = harea.owner;
+  MBFakeTrackingEvent *hev = [MBFakeTrackingEvent new];
+  hev.trackingArea = harea;
+
+  NSPoint edge_cases[] = {
+      {NSMidX(hsr), NSMaxY(hsr)},        // top edge: hit (unflipped AppKit includes maxY)
+      {NSMidX(hsr), NSMinY(hsr)},        // bottom edge: miss (unflipped AppKit excludes minY)
+      {NSMidX(hsr), NSMaxY(hsr) - 0.5},  // just inside top
+      {NSMidX(hsr), NSMinY(hsr) - 0.5},  // just outside bottom
+      {NSMinX(hsr), NSMidY(hsr)},        // left edge: hit
+      {NSMaxX(hsr), NSMidY(hsr)},        // right edge: miss
+  };
+  for (int i = 0; i < 6; i++) {
+    NSPoint mouse = edge_cases[i];
+    hev.type = NSEventTypeMouseExited;
+    [howner mouseExited:(NSEvent *)hev];
+    drain_system_posts();
+    hev.type = NSEventTypeMouseEntered;
+    [howner mouseEntered:(NSEvent *)hev];
+    CHECK(drain_system_posts().count == 1);
+    NSPoint local = [hb convertPoint:[hw convertPointFromScreen:mouse] fromView:nil];
+    BOOL hit = [hb mouse:local inRect:hb.visibleRect];
+    CHECK(hit == NSMouseInRect(mouse, hsr, NO));
+    test_fake_mouse = mouse;
+    CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+    NSArray<NSDictionary *> *after = drain_system_posts();
+    BOOL exited = after.count == 1 && [after[0][@"tray_hover"][@"entered"] isEqual:@NO];
+    CHECK(exited == !hit);
+    CHECK(tray_hovered == hit);
+  }
+  // Clipped visibleRect: button widened to 48 pt while superview shows only the first 24 pt.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  drain_system_posts();
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(drain_system_posts().count == 1);
+  [hb setFrameSize:NSMakeSize(48.0, 24.0)];
+  NSPoint clipped_pt = NSMakePoint(NSMaxX(hsr) + 12.0, NSMidY(hsr));
+  NSPoint clipped_local = [hb convertPoint:[hw convertPointFromScreen:clipped_pt] fromView:nil];
+  CHECK(![hb mouse:clipped_local inRect:hb.visibleRect] && [hb mouse:clipped_local inRect:hb.bounds]);
+  test_fake_mouse = clipped_pt;
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+  CHECK(!tray_hovered);
+
+  // Clean up completely so subsequent tests see pristine state.
+  tray_hover_teardown();
+  tray_item = nil;
+  hw.mockVisible = NO;
+  [hw close];
+  test_use_fake_mouse = NO;
+  test_fake_mouse = NSZeroPoint;
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  drain_system_posts();
+  CHECK(tray_item == nil && !tray_hovered && !tray_hover_event);
+  CHECK(tray_hover_area == nil && tray_hover_screen_observer == nil && tray_hover_owner == nil);
+}
+
 static BOOL show_in_startup_frame, skip_startup_present;
 static void startup_frame(int32_t wid, double w, double h, double scale, double t) {
   CHECK(((CAMetalLayer *)the_view.layer).presentsWithTransaction);
@@ -15419,6 +15776,7 @@ int main(int argc, char **argv) {
 
     test_tray_press_releases_button();
     test_tray_update_and_place();
+    test_mac_tray_hover_and_a11y_help();
     test_checked_menu();
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.

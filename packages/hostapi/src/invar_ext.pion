@@ -4635,6 +4635,56 @@ pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
   }
 }
 
+/// Tray hover payload delivered on `system_channel` under `"tray_hover"` on macOS when a tray menu
+/// configured with `"hover": "event"` reports pointer enter (`entered: true`) or exit (`entered: false`).
+/// All coordinates are unified top-left logical screen coordinates (macOS points).
+pub struct TrayHover {
+  pub entered : Bool
+  pub x : Double
+  pub y : Double
+  pub w : Double
+  pub h : Double
+  pub work_x : Double
+  pub work_y : Double
+  pub work_w : Double
+  pub work_h : Double
+  pub scale : Double
+}
+
+/// Parses a `"tray_hover"` event from a `system_channel` JSON payload, if present.
+/// Returns `None` when `"entered"` is missing or not a JSON boolean.
+pub fn system_tray_hover(json : String) -> Option[TrayHover] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("tray_hover") {
+    Some(.Object(a)) => {
+      let entered = match a.get("entered") {
+        Some(.True) => true
+        Some(.False) => false
+        _ => return None
+      }
+      let raw_scale = ext_json_num(a, "scale")
+      let scale = if raw_scale > 0.0 { raw_scale } else { 1.0 }
+      Some(TrayHover::{
+        entered: entered,
+        x: ext_json_num(a, "x"),
+        y: ext_json_num(a, "y"),
+        w: ext_json_num(a, "w"),
+        h: ext_json_num(a, "h"),
+        work_x: ext_json_num(a, "work_x"),
+        work_y: ext_json_num(a, "work_y"),
+        work_w: ext_json_num(a, "work_w"),
+        work_h: ext_json_num(a, "work_h"),
+        scale: scale,
+      })
+    }
+    _ => None
+  }
+}
+
 /// Parses a `"window_blur"` event (`{"window_blur": wid}` or `{"window_blur": {"wid": wid}}`)
 /// from a `system_channel` JSON payload, returning the blurred window id if present and non-negative.
 pub fn system_window_blur(json : String) -> Option[Int] {
