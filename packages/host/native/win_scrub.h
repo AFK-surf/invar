@@ -112,17 +112,52 @@ struct WinScrubFrames {
     return (int)idx;
   }
 
-  // True when frame `idx` is an exact hit for `ms`. When `end_times[idx]` is present, enforce its half-open
-  // coverage even on dense windows so internal gaps (e.g. EOS last-slot replacement) never falsely claim exact.
+  // True when frame `idx` is an exact hit for `ms`. When `end_times` is populated, enforce its half-open
+  // coverage even on dense windows so internal gaps or missing-duration frames never falsely claim exact.
   bool is_exact_at(int idx, double ms) const {
     if (idx < 0 || (size_t)idx >= times.size()) return false;
     if (fabs(ms - times[(size_t)idx]) <= kWinScrubSlack) return true;
-    if ((size_t)idx < end_times.size() && end_times[(size_t)idx] > times[(size_t)idx]) {
-      return ms + kWinScrubSlack < end_times[(size_t)idx];
+    if ((size_t)idx < end_times.size()) {
+      if (end_times[(size_t)idx] > times[(size_t)idx]) {
+        return ms + kWinScrubSlack < end_times[(size_t)idx];
+      }
+      return false;
     }
     return !sparse;
   }
 };
+
+// Strict half-open frame match: PTS <= target + 0.5 < nextPTS (never inclusive of right boundary!).
+// When per-sample duration `fdur <= 0` (missing on VFR) and no peek/EOS is known, only match exact PTS
+// so the worker reads the next sample or EOS to confirm the interval instead of trusting an estimate.
+static bool win_scrub_sample_covers_exact(double ts_ms, double fdur, bool has_peek, double peek_pts_ms,
+                                          double req_ms, bool known_eos) {
+  if (ts_ms > req_ms + kWinScrubSlack) return false;
+  if (known_eos) return true;
+  if (has_peek && peek_pts_ms > ts_ms) return req_ms + kWinScrubSlack < peek_pts_ms;
+  if (fdur > 0.0) return req_ms + kWinScrubSlack < ts_ms + fdur;
+  return fabs(req_ms - ts_ms) <= kWinScrubSlack;
+}
+
+// Find an exact frame inside the in-progress raw window using per-frame half-open `raw_ends`, so gaps from
+// skipped/failed frames inside a stride-1 window are never falsely treated as exact hits.
+static int win_scrub_find_raw_exact(const std::vector<double> &raw_times, const std::vector<double> &raw_ends,
+                                    double target_ms) {
+  if (raw_times.empty() || raw_ends.size() != raw_times.size()) return -1;
+  if (target_ms < raw_times.front() - kWinScrubSlack) return -1;
+  size_t best = 0;
+  bool found = false;
+  for (size_t i = 0; i < raw_times.size(); ++i) {
+    if (raw_times[i] <= target_ms + kWinScrubSlack) {
+      best = i;
+      found = true;
+    }
+  }
+  if (!found) return -1;
+  if (fabs(target_ms - raw_times[best]) <= kWinScrubSlack) return (int)best;
+  if (raw_ends[best] > raw_times[best] && target_ms + kWinScrubSlack < raw_ends[best]) return (int)best;
+  return -1;
+}
 
 enum WinScrubCrossedAction {
   WIN_SCRUB_CROSS_USE_PREV = 0,
@@ -633,15 +668,22 @@ static bool win_scrub_preview_monotonic(const WinPlayer *p, double frame_ms) {
   return true;
 }
 
+static bool win_scrub_accept_frame(const WinPlayer *p, const WinScrubFrameMsg *m) {
+  if (!p || !m || !p->scrubbing || !p->scrub_cancel) return false;
+  if (p->gen != m->player_gen || p->scrub_cancel->gen.load() != m->scrub_gen) return false;
+  if (m->width <= 0 || m->height <= 0) return false;
+  bool fresh_seq = m->target_seq >= p->scrub_presented_seq && m->target_seq >= p->scrub_dir_seq;
+  if (!fresh_seq) return false;
+  bool is_current_exact = m->exact && m->target_seq >= p->scrub_target_seq;
+  return is_current_exact || win_scrub_preview_monotonic(p, m->frame_ms);
+}
+
 static void win_scrub_frame_ui(void *arg) {
   WinScrubFrameMsg *m = (WinScrubFrameMsg *)arg;
   View *v = win_player_view(m->vid);
   if (v && !v->closed && !v->failed && v->kind == 1 && v->player) {
     WinPlayer *p = v->player;
-    bool fresh_seq = m->target_seq >= p->scrub_presented_seq && m->target_seq >= p->scrub_dir_seq;
-    bool allow_preview = m->exact || win_scrub_preview_monotonic(p, m->frame_ms);
-    if (p->gen == m->player_gen && p->scrubbing && p->scrub_cancel &&
-        p->scrub_cancel->gen.load() == m->scrub_gen && fresh_seq && allow_preview && m->width > 0 && m->height > 0) {
+    if (win_scrub_accept_frame(p, m)) {
       bool presented = false;
       double prev_frame_ms = p->scrub_frame_ms;
       if (m->gpu_tex) {
@@ -1300,8 +1342,9 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         if (s) {
           double ts_ms = (double)ts / 10000.0;
           LONGLONG sdur = 0;
-          s->GetSampleDuration(&sdur);
-          double fdur = sdur > 0 ? (double)sdur / 10000.0 : measured_frame_ms;
+          HRESULT dhr = s->GetSampleDuration(&sdur);
+          // Preserve 0.0 when per-sample duration is absent so exact matching reads the next PTS/EOS instead of guessing.
+          double fdur = (SUCCEEDED(dhr) && sdur > 0) ? (double)sdur / 10000.0 : 0.0;
           if (fdur > 1.0 && fdur < 250.0) measured_frame_ms = fdur;
           out_s = std::move(s);
           out_ms = ts_ms;
@@ -1313,10 +1356,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
 
       // Strict half-open frame match: PTS <= target + 0.5 < nextPTS (never inclusive of right boundary!).
       auto sample_covers_exact = [&](double ts_ms, double fdur, double req_ms, bool known_eos) -> bool {
-        if (ts_ms > req_ms + kWinScrubSlack) return false;
-        if (known_eos) return true;
-        double end_ms = (peek_sample && peek_pts_ms > ts_ms) ? peek_pts_ms : (ts_ms + fdur);
-        return req_ms + kWinScrubSlack < end_ms;
+        return win_scrub_sample_covers_exact(ts_ms, fdur, peek_sample != nullptr, peek_pts_ms, req_ms, known_eos);
       };
 
       auto compute_window = [&](double ms, int dir, double &from_ms, double &to_ms, int &max_keep_frames,
@@ -1385,8 +1425,8 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         }
         out->from_ms = out->times.front();
         double last = out->times.back();
-        double last_end = (!out->end_times.empty() && out->end_times.back() > last)
-                              ? out->end_times.back()
+        double last_end = !out->end_times.empty()
+                              ? (out->end_times.back() > last ? out->end_times.back() : (last + kWinScrubSlack))
                               : (last + (measured_frame_ms > 0.0 ? measured_frame_ms : (1000.0 / 30.0)));
         bool has_true_eos_frame = hit_eos && eos_last_pts_ms >= 0.0 && fabs(last - eos_last_pts_ms) <= kWinScrubSlack;
         if (has_true_eos_frame && dur_ms > last) {
@@ -1772,9 +1812,8 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
           }
           if (l_shown >= 0.0) last_shown_pts_ms = l_shown;
           if (l_wseq != req_wseq && !first_sample) {
-            bool in_raw = !raw_times.empty() && keep_stride == 1 && !l_pf && l_ms >= raw_times.front() - kWinScrubSlack &&
-                          l_ms <= raw_times.back() + measured_frame_ms;
-            if (in_raw) {
+            int raw_hit = (keep_stride == 1 && !l_pf) ? win_scrub_find_raw_exact(raw_times, raw_ends, l_ms) : -1;
+            if (raw_hit >= 0) {
               req_ms = l_ms;
               req_seq = l_seq;
               req_wseq = l_wseq;
@@ -1783,28 +1822,18 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
               req_prefetch = false;
               consecutive_errors = 0;
               update_decoding_target(req_ms);
-              size_t best = 0;
-              for (size_t i = 0; i < raw_times.size(); ++i) {
-                if (raw_times[i] <= l_ms + kWinScrubSlack) best = i;
+              size_t best = (size_t)raw_hit;
+              if (best < raw_gpu.size()) {
+                post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, raw_gpu[best], {});
+              } else if (best < raw_frames.size()) {
+                post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, nullptr, raw_frames[best]);
               }
-              bool covers_best = (best + 1 < raw_times.size())
-                                     ? (l_ms + kWinScrubSlack < raw_times[best + 1])
-                                     : (l_ms + kWinScrubSlack < raw_ends[best]);
-              if (covers_best) {
-                if (best < raw_gpu.size()) {
-                  post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, raw_gpu[best], {});
-                } else if (best < raw_frames.size()) {
-                  post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, nullptr, raw_frames[best]);
-                }
-                presented_any = true;
-                last_shown_pts_ms = raw_times[best];
-                last_present_wall = GetTickCount64();
-                target_presented = true;
-                handled_work_seq = req_wseq;
-                if (req_dir < 0) break;
-              } else {
-                target_presented = false;
-              }
+              presented_any = true;
+              last_shown_pts_ms = raw_times[best];
+              last_present_wall = GetTickCount64();
+              target_presented = true;
+              handled_work_seq = req_wseq;
+              if (req_dir < 0) break;
             } else if (req_dir < 0 && !l_pf && kf_ms >= 0.0 && l_ms >= kf_ms - kWinScrubSlack &&
                        l_ms >= cur_pts_ms - kWinScrubSlack && l_ms < req_ms) {
               req_ms = l_ms;
@@ -2508,8 +2537,9 @@ static bool win_scrub_to(View *v, double ms) {
   std::shared_ptr<WinScrubFrames> hit;
   bool hit_exact = false;
   if (win_scrub_show(v, ms, &hit, &hit_exact)) {
-    uint64_t seq = ++p->scrub_target_seq;
-    if (hit_exact) p->scrub_presented_seq = seq;
+    // Always advance scrub_presented_seq on any visible cache hit (including sparse preview) so stale queued
+    // exact frames from earlier drag positions can never overwrite the newer drag position.
+    p->scrub_presented_seq = ++p->scrub_target_seq;
     p->scrub_decoding = false;
     p->has_pending_seek = false;
     if (p->scrub_session) p->scrub_session->note_cache_hit(ms, dir, p->scrub_target_seq, p->scrub_frame_ms);

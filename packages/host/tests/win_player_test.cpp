@@ -2799,7 +2799,7 @@ static void check_scrub_cache() {
     CHECK(win_scrub_pick_frame(&p, w, 1500.0, true, exact) == 1 && exact);
   }
 
-  // 14. Prefetch evicting the only sparse window covering the owed target must still trigger settle refinement.
+  // 14. Same-direction sparse hit blocks stale queued exact callback, AND prefetch eviction still triggers settle.
   {
     auto t = std::make_shared<WinPlayerThread>();
     View v;
@@ -2814,11 +2814,12 @@ static void check_scrub_cache() {
     p.scrub_last_ms = 1200.0;
     p.scrub_owed_ms = 1200.0;
     p.scrub_last_dir = -1;
+    p.scrub_dir_seq = 2;
     p.scrub_frame_ms = 1160.0;
-    p.scrub_served = true;
+    p.scrub_served = false;  // matches win_scrub_show_from on sparse preview
     p.scrub_decoding = false;
     p.scrub_target_seq = 5;
-    p.scrub_presented_seq = 4;
+    p.scrub_presented_seq = 5;  // advanced on sparse preview hit at 1200 ms
     p.scrub_prefetch_ms = 960.0;
     p.scrub_cancel = std::make_shared<WinScrubCancel>();
     int sgen = p.scrub_cancel->gen.load();
@@ -2842,7 +2843,36 @@ static void check_scrub_cache() {
     t->own = &v;
     ActAs act(t.get());
 
-    // Deliver prefetch window [0, 1000) which evicts prev [1000, 2000); 1200 is now uncovered yet still owed.
+    // First, verify a stale queued exact callback from earlier miss at 2160 ms (seq=4 < presented=5) is
+    // rejected by win_scrub_accept_frame BEFORE Present, with a positive control for the current target (seq=5).
+    WinScrubFrameMsg *stale_fm = new WinScrubFrameMsg();
+    stale_fm->vid = 201;
+    stale_fm->player_gen = 1;
+    stale_fm->scrub_gen = sgen;
+    stale_fm->target_seq = 4;
+    stale_fm->target_ms = 2160.0;
+    stale_fm->frame_ms = 2160.0;
+    stale_fm->exact = true;
+    stale_fm->width = 4;
+    stale_fm->height = 2;
+    stale_fm->bgra.assign(32, 0x99);
+    CHECK(!win_scrub_accept_frame(&p, stale_fm));
+    WinScrubFrameMsg current_fm;
+    current_fm.vid = 201;
+    current_fm.player_gen = 1;
+    current_fm.scrub_gen = sgen;
+    current_fm.target_seq = 5;
+    current_fm.target_ms = 1200.0;
+    current_fm.frame_ms = 1200.0;
+    current_fm.exact = true;
+    current_fm.width = 4;
+    current_fm.height = 2;
+    CHECK(win_scrub_accept_frame(&p, &current_fm));
+    win_scrub_frame_ui(stale_fm);
+    CHECK(fabs(p.scrub_frame_ms - 1160.0) < 0.1);
+    CHECK(fabs(p.scrub_owed_ms - 1200.0) < 0.1);
+
+    // Next, deliver prefetch window [0, 1000) which evicts prev [1000, 2000); 1200 is now uncovered yet still owed.
     auto pf_win = std::make_shared<WinScrubFrames>();
     pf_win->width = 4; pf_win->height = 2; pf_win->from_ms = 0.0; pf_win->to_ms = 1000.0;
     pf_win->times = {0.0, 960.0}; pf_win->end_times = {960.0, 1000.0};
@@ -2884,6 +2914,29 @@ static void check_scrub_cache() {
     CHECK(win_scrub_resolve_crossed_past(true, 960.0, true, false, -1.0, 980.0) == WIN_SCRUB_CROSS_USE_PREV);
     // No preceding frame <= target (stream starts after target) -> current is earliest valid frame.
     CHECK(win_scrub_resolve_crossed_past(false, -1.0, false, false, -1.0, 100.0) == WIN_SCRUB_CROSS_USE_CURRENT);
+  }
+
+  // 16. In-progress raw window in-place adoption must reject gaps caused by skipped/failed frames.
+  {
+    std::vector<double> rt = {1000.0, 1080.0};
+    std::vector<double> re = {1040.0, 1120.0};
+    CHECK(win_scrub_find_raw_exact(rt, re, 1020.0) == 0);
+    CHECK(win_scrub_find_raw_exact(rt, re, 1040.0) == -1);  // gap where 1040 failed extraction
+    CHECK(win_scrub_find_raw_exact(rt, re, 1060.0) == -1);
+    CHECK(win_scrub_find_raw_exact(rt, re, 1080.0) == 1);
+  }
+
+  // 17. Missing per-sample duration on VFR must not guess coverage with estimated frame duration.
+  {
+    // Frame at 1000 ms has missing duration (fdur=0) and no peek yet; next real frame will be 1020 ms.
+    CHECK(win_scrub_sample_covers_exact(1000.0, 0.0, false, -1.0, 1000.0, false));
+    CHECK(!win_scrub_sample_covers_exact(1000.0, 0.0, false, -1.0, 1030.0, false));  // must read ahead!
+    CHECK(!win_scrub_sample_covers_exact(1000.0, 0.0, false, -1.0, 1010.0, false));  // must read ahead!
+    // Once peek arrives at 1020 ms, [1000, 1020) is known exact and 1030 is excluded.
+    CHECK(win_scrub_sample_covers_exact(1000.0, 0.0, true, 1020.0, 1010.0, false));
+    CHECK(!win_scrub_sample_covers_exact(1000.0, 0.0, true, 1020.0, 1030.0, false));
+    // Known EOS covers past last frame.
+    CHECK(win_scrub_sample_covers_exact(1000.0, 0.0, false, -1.0, 1030.0, true));
   }
 }
 
