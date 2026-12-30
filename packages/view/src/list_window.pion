@@ -12493,6 +12493,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     _ => None
   }
   let out = self.scrolls(s, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
+    // Measuring one slot can move the next. Check its contents relative to the slot with any scroll.
+    if !s.rows_list {
+      self.tree.nodes[held.at].set_input_bit(input_window_rows, true)
+    }
     held.padding(Live::By(fn() { (0.0, 0.0, 0.0, room_under() + s.tuck_room.get() + foot_room.get()) }))
     if gap_by is Some(_) || gap_static > 0.0 {
       held.gap(Live::By(fn() { laid.get().gap })) |> ignore
