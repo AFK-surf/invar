@@ -1,0 +1,200 @@
+// Unit tests for IEEE-754 exact 64-bit `list_ride_same` and `ride_scan_range` fast paths.
+
+fn lrs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_list_ride_same_ieee_test: " + msg)
+  }
+}
+
+fn lrs_make_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> FixedArray[Double] {
+  let e = FixedArray::make(clip_n, 0.0)
+  e[0] = x0
+  e[1] = y0
+  e[2] = x1
+  e[3] = y1
+  e
+}
+
+test "list_ride_same: IEEE-754 signed zeros, NaN, Inf, sign-only diffs, every slot 0..63, and odd offset" {
+  let e = lrs_make_clip(0.0, 0.0, 800.0, 600.0)
+  let e_diff = lrs_make_clip(10.0, 0.0, 800.0, 600.0)
+  let neg_zero = Float::from_bits(0x80000000)
+  let pos_zero = Float::from_bits(0x00000000)
+  let qnan_a = Float::from_bits(0x7fc00000)
+  let qnan_b = Float::from_bits(0x7fc00001)
+  let neg_qnan = Float::from_bits(0xffc00000)
+  let snan_pat = Float::from_bits(0x7f800001)
+  let pos_inf = Float::from_bits(0x7f800000)
+  let neg_inf = Float::from_bits(0xff800000)
+
+  // Verify exact IEEE-754 bit constants used in view_ride.pion.
+  lrs_check((9.0f).to_bits() == 0x41100000, "9.0f bit pattern")
+  lrs_check((13.0f).to_bits() == 0x41500000, "13.0f bit pattern")
+  lrs_check((17.0f).to_bits() == 0x41880000, "17.0f bit pattern")
+
+  // Empty list returns true even when src is empty.
+  lrs_check(list_ride_same([], [], [], [], e, e), "empty must match")
+
+  let base : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
+  for j in 0..<inst_size {
+    base[j] = (j + 1).to_float()
+  }
+  base[16] = 0.0f
+  base[17] = 0.0f
+  base[18] = 800.0f
+  base[19] = 600.0f
+  let moves : FixedArray[Int] = [0]
+  let at : Array[Int] = [0]
+
+  // Same clip and differing clip baseline.
+  lrs_check(list_ride_same(base, at, base, moves, e, e), "identical instance must match")
+  lrs_check(!list_ride_same(base, at, base, moves, e, e_diff), "differing clip changing move bit 0 must reject")
+
+  // Exhaustive single-slot checks across all 64 slots.
+  for s in 0..<inst_size {
+    let a = base.copy()
+    let b = base.copy()
+
+    // Normal value diff.
+    b[s] = a[s] + 0.25f
+    lrs_check(!list_ride_same(a, at, b, moves, e, e), "slot \{s} value diff must reject")
+
+    // Sign-bit-only diff on non-zero finite value (-x != +x).
+    a[s] = 1.0f
+    b[s] = -1.0f
+    lrs_check(!list_ride_same(a, at, b, moves, e, e), "slot \{s} sign-only non-zero diff must reject")
+
+    // +0.0f == -0.0f in both directions.
+    a[s] = pos_zero
+    b[s] = neg_zero
+    lrs_check(list_ride_same(a, at, b, moves, e, e), "slot \{s} +0.0f vs -0.0f must match")
+    a[s] = neg_zero
+    b[s] = pos_zero
+    lrs_check(list_ride_same(a, at, b, moves, e, e), "slot \{s} -0.0f vs +0.0f must match")
+
+    // Identical Inf matches; opposite Inf rejects.
+    a[s] = pos_inf
+    b[s] = pos_inf
+    lrs_check(list_ride_same(a, at, b, moves, e, e), "slot \{s} +Inf == +Inf must match")
+    a[s] = neg_inf
+    b[s] = neg_inf
+    lrs_check(list_ride_same(a, at, b, moves, e, e), "slot \{s} -Inf == -Inf must match")
+    b[s] = pos_inf
+    lrs_check(!list_ride_same(a, at, b, moves, e, e), "slot \{s} -Inf != +Inf must reject")
+
+    // NaN != NaN across identical quiet, different quiet, opposite-sign, and signaling-bit patterns.
+    for pair in [(qnan_a, qnan_a), (qnan_a, qnan_b), (qnan_a, neg_qnan), (snan_pat, snan_pat), (qnan_a, pos_zero), (pos_zero, qnan_a)] {
+      a[s] = pair.0
+      b[s] = pair.1
+      lrs_check(!list_ride_same(a, at, b, moves, e, e), "slot \{s} NaN pair must reject")
+    }
+  }
+
+  // Misaligned odd offset in src.
+  let padded : FixedArray[Float] = FixedArray::make(inst_size + 3, 99.0f)
+  base.blit_to(padded, len=inst_size, src_offset=0, dst_offset=1)
+  lrs_check(list_ride_same(padded, [1], base, moves, e, e), "odd src offset equal must match")
+  let odd_diff = base.copy()
+  odd_diff[63] = -base[63]
+  lrs_check(!list_ride_same(padded, [1], odd_diff, moves, e, e), "odd src offset slot 63 diff must reject")
+  let odd_zero_a = base.copy()
+  let odd_zero_b = base.copy()
+  odd_zero_a[17] = pos_zero
+  odd_zero_b[17] = neg_zero
+  odd_zero_a.blit_to(padded, len=inst_size, src_offset=0, dst_offset=1)
+  lrs_check(list_ride_same(padded, [1], odd_zero_b, moves, e, e), "odd src offset signed zero must match")
+}
+
+test "list_ride_same: same_clip true/false and kind == 13.0f / -13.0f boundary" {
+  let e = lrs_make_clip(0.0, 0.0, 800.0, 600.0)
+  let e_diff = lrs_make_clip(1.0, 0.0, 800.0, 600.0)
+
+  let hdr : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
+  hdr[5] = 13.0f
+  hdr[16] = 0.0f
+  hdr[17] = 0.0f
+  hdr[18] = 800.0f
+  hdr[19] = 600.0f
+
+  // kind == 13.0f requires moves[i] == 0 for both same_clip = true and false.
+  lrs_check(list_ride_same(hdr, [0], hdr, [0], e, e), "hdr same_clip=true mv=0 must match")
+  lrs_check(!list_ride_same(hdr, [0], hdr, [1], e, e), "hdr same_clip=true mv=1 must reject")
+  lrs_check(list_ride_same(hdr, [0], hdr, [0], e, e_diff), "hdr same_clip=false mv=0 must match")
+  lrs_check(!list_ride_same(hdr, [0], hdr, [1], e, e_diff), "hdr same_clip=false mv=1 must reject")
+
+  // kind == -13.0f is NOT a header; under same_clip=false its moves come from ride_moves_fast.
+  let neg_hdr = hdr.copy()
+  neg_hdr[5] = -13.0f
+  lrs_check(!list_ride_same(neg_hdr, [0], neg_hdr, [0], e, e_diff), "kind=-13.0f must use ride_moves_fast under same_clip=false")
+  lrs_check(list_ride_same(neg_hdr, [0], neg_hdr, [1], e, e_diff), "kind=-13.0f mv=1 must match under same_clip=false")
+}
+
+test "ride_scan_range: IEEE-754 parity with ride_moves_fast on signed zeros, NaN, and t edge cases" {
+  let neg_zero = Float::from_bits(0x80000000)
+  let qnan = Float::from_bits(0x7fc00000)
+  let e_zero = lrs_make_clip(0.0, 0.0, 800.0, 600.0)
+  let e_neg0 = lrs_make_clip(-0.0, 0.0, 800.0, 600.0)
+  let e_nan = lrs_make_clip(0.0 / 0.0, 0.0, 800.0, 600.0)
+
+  let n = 6
+  let inst : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0f)
+  // 0: -0.0f in clip, outer, rot, fade, t -> same as +0.0f
+  inst[16] = neg_zero
+  inst[17] = 0.0f
+  inst[18] = 800.0f
+  inst[19] = 600.0f
+  inst[20] = neg_zero
+  inst[32] = neg_zero
+  inst[40] = neg_zero
+  inst[53] = neg_zero
+  // 1: NaN in clip slot 16
+  let b1 = 1 * inst_size
+  inst[b1 + 16] = qnan
+  inst[b1 + 17] = 0.0f
+  inst[b1 + 18] = 800.0f
+  inst[b1 + 19] = 600.0f
+  // 2: NaN in outer slot 40
+  let b2 = 2 * inst_size
+  inst[b2 + 16] = 0.0f
+  inst[b2 + 17] = 0.0f
+  inst[b2 + 18] = 800.0f
+  inst[b2 + 19] = 600.0f
+  inst[b2 + 40] = qnan
+  // 3: NaN in rounded slot 24
+  let b3 = 3 * inst_size
+  inst[b3 + 16] = 0.0f
+  inst[b3 + 17] = 0.0f
+  inst[b3 + 18] = 800.0f
+  inst[b3 + 19] = 600.0f
+  inst[b3 + 24] = qnan
+  // 4: NaN in t (slot 20) with kind 1 -> still groupable
+  let b4 = 4 * inst_size
+  inst[b4 + 5] = 1.0f
+  inst[b4 + 16] = 0.0f
+  inst[b4 + 17] = 0.0f
+  inst[b4 + 18] = 800.0f
+  inst[b4 + 19] = 600.0f
+  inst[b4 + 20] = qnan
+  // 5: rounded clip cache with signed zero and NaN
+  let b5 = 5 * inst_size
+  inst[b5 + 16] = 0.0f
+  inst[b5 + 17] = 0.0f
+  inst[b5 + 18] = 800.0f
+  inst[b5 + 19] = 600.0f
+  inst[b5 + 24] = 4.0f
+  inst[b5 + 25] = qnan
+
+  for e in [e_zero, e_neg0, e_nan] {
+    let moves = FixedArray::make(n, 0)
+    let (has_outer, union, grp) = ride_scan_range(inst, moves, 0, n, e, false, 0, true)
+    let mut want_union = 0
+    for i in 0..<n {
+      let want = ride_moves_fast(inst, i * inst_size, e)
+      lrs_check(moves[i] == want, "ride_scan_range moves[\{i}] got=\{moves[i]} want=\{want}")
+      want_union = want_union | want
+    }
+    lrs_check(union == want_union, "ride_scan_range union mismatch")
+    lrs_check(has_outer, "NaN in outer clip must set has_outer")
+    lrs_check(grp, "NaN in t with kind=1 must remain groupable")
+  }
+}
