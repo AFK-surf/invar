@@ -1,8 +1,8 @@
 import "collections"
 import "signals"
 
-// Where a node is laid out and whether it is seen, followed by what asks (View::on_layout, View::on_visibility), and
-// the box that lays it out through those of no box (View::layout_parent).
+// Where a node is laid out, its size, and whether it is seen, followed by what asks (View::on_layout, View::on_size,
+// View::on_visibility), and the box that lays it out through those of no box (View::layout_parent).
 //
 // Told once all of the tree is laid out and placed (Tree::laid_out, the outermost pass, outside a change), each frame
 // it lays out, as the window is resized and as what scrolls it moves (where it is drawn off by a column read at the
@@ -18,6 +18,19 @@ struct LayoutWatch {
   key : Int
   told : (Double, Double, Double, Double) -> Unit
   mut last : Option[(Double, Double, Double, Double)]
+  mut on : Bool
+}
+
+///|
+/// One following how big a node is laid out (View::on_size): what is told, and what was told last (`has_last` false:
+/// nothing yet, or since it was laid out nowhere).
+struct SizeWatch {
+  id : NodeId
+  key : Int
+  told : (Double, Double) -> Unit
+  mut has_last : Bool
+  mut last_w : Double
+  mut last_h : Double
   mut on : Bool
 }
 
@@ -61,6 +74,7 @@ struct PointerWatch {
 /// What follows where the tree's nodes are laid out, whether they are seen, and where the pointer moves (the tree's `observe`).
 struct ObserveBook {
   layouts : Array[LayoutWatch]
+  sizes : Array[SizeWatch]
   sights : Array[SightWatch]
   withins : Array[WithinWatch]
   pointers : Array[PointerWatch]
@@ -80,7 +94,7 @@ struct ObserveBook {
 
 ///|
 fn ObserveBook::any(self : ObserveBook) -> Bool {
-  self.layouts.length() > 0 || self.sights.length() > 0 || self.withins.length() > 0
+  self.layouts.length() > 0 || self.sizes.length() > 0 || self.sights.length() > 0 || self.withins.length() > 0
 }
 
 ///|
@@ -90,6 +104,7 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
     Option::None => {
       let b = ObserveBook::{
         layouts: [],
+        sizes: [],
         sights: [],
         withins: [],
         pointers: [],
@@ -258,6 +273,60 @@ pub fn View::on_layout(self : View, cb : (Double, Double, Double, Double) -> Uni
   let unown = self.owns_while(stop)
   self.tree.observed_marked()
   fn() {
+    unown()
+    stop()
+  }
+}
+
+///|
+/// `cb` told how big it is laid out `(width, height)`, once all of the tree is laid out and placed: first as it is
+/// first laid out (or on the next frame if registered on an already-laid-out node), then each time its width or height
+/// comes out otherwise, never twice the same. Pure scrolling or window/ancestor translation that leaves its own
+/// `(width, height)` unchanged does not invoke `cb`. Laid out nowhere (put by, left out of its row:
+/// `View::shown_nowhere`) or parked as a hidden virtualized spare (`View::is_spare_hidden`), it is told nothing and
+/// resets its remembered size, so it is told again once laid out somewhere again even if `(width, height)` matches
+/// what it had before. For a box, reports its laid-out `(width, height)` (`View::laid_size`); for one of no box
+/// (`View::contents`, a slot), reports the `(width, height)` of the smallest rect round the visible boxes it holds using
+/// their pure layout positions and sizes: `View::beside` overlays and any child or ancestor offset, shift, scale, or
+/// scroll are excluded, unlike `View::on_layout` (`View::rect`). All watched sizes are snapshotted before `on_layout`
+/// and `on_size` callbacks run in a pass, so a watcher registered inside an `on_layout` callback reports on the next
+/// pass of the same frame. Told untracked, in one batch with `View::on_layout`: what it sets is laid out in the same
+/// pass, and what it lets go of (this or another following, nodes) takes effect at once. A direct `laid_size()` read
+/// in an `on_size` callback returns the size just placed in this tree; changes made in this batch are reported in the
+/// next one. Returns a function to stop following (safe to call more than once, including after the tree is disposed);
+/// also stops automatically when the node is released.
+pub fn View::on_size(self : View, cb : (Double, Double) -> Unit) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let key = book.next
+  book.next = book.next + 1
+  let w = SizeWatch::{
+    id: self.id(),
+    key: key,
+    told: cb,
+    has_last: false,
+    last_w: 0.0,
+    last_h: 0.0,
+    on: true,
+  }
+  book.sizes.push(w)
+  let tree = self.tree
+  let stop = fn() {
+    guard w.on else { return }
+    w.on = false
+    match tree.observe {
+      Some(b) =>
+      match collections::arr_search_by(b.sizes, fn(x) { x.key == key }) {
+        Some(i) => collections::arr_remove(b.sizes, i) |> ignore
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let unown = self.owns_while(stop)
+  self.tree.observed_marked()
+  fn() {
+    guard w.on && !tree.gone else { return }
     unown()
     stop()
   }
@@ -470,24 +539,114 @@ fn Tree::observed_told(self : Tree, upto : Double) -> Unit {
 }
 
 ///|
-/// Each following told once where what it follows came out otherwise: whether any was. Those taken as they stand
-/// first: one let go of or stopped by what another is told is passed by, one asked by it told next time.
+/// Whether node `id` is live, placed (or a slot), held from the root, and neither left out (`out_at`) nor parked as a
+/// hidden spare slot (`node_spare_hidden`).
+fn Tree::observed_in_tree(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let n = self.nodes[id.at]
+  guard n.placed() || n.slot() else { return false }
+  let mut i = id.at
+  while i > 0 {
+    let m = self.nodes[i]
+    if m.draw_flag(node_out | node_spare_hidden) {
+      return false
+    }
+    i = m.parent()
+  }
+  i == 0 && !self.nodes[0].draw_flag(node_out | node_spare_hidden)
+}
+
+///|
+/// How big node `at` is laid out (View::on_size), in pure layout coordinates: a box's own laid-out size; for one of no
+/// box (a slot), the smallest rect round the live visible boxes it holds, through nested slots, using each child's pure
+/// layout position and size (excluding any child or ancestor offset, shift, scale, scroll, or sticky displacement).
+fn Tree::observed_size(self : Tree, at : Int) -> (Double, Double) {
+  let n = self.nodes[at]
+  if !n.slot() {
+    return (n.lw, n.lh)
+  }
+  let (x0, y0, x1, y1) = self.observed_span(at, (1.0e30, 1.0e30, -1.0e30, -1.0e30))
+  if x1 < x0 { (0.0, 0.0) } else { (x1 - x0, y1 - y0) }
+}
+
+///|
+/// `b` grown round live visible boxes of slot `at` in pure layout coordinates (skips left-out, spare-hidden, `View::beside`, and zero-size boxes).
+fn Tree::observed_span(self : Tree, at : Int, b : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  let mut b = b
+  for i in 0..<self.kid_count(at) {
+    let k = self.kid_at(at, i)
+    let n = self.nodes[k]
+    if !n.is_live() || n.draw_flag(node_out | node_spare_hidden) {
+      continue
+    }
+    if n.slot() {
+      b = self.observed_span(k, b)
+    } else if n.interact.input.extra.beside is Some(_) {
+      continue
+    } else if n.lw > 0.0 && n.lh > 0.0 {
+      let x = n.flex.left
+      let y = n.flex.top
+      b = (dmin(b.0, x), dmin(b.1, y), dmax(b.2, x + n.lw), dmax(b.3, y + n.lh))
+    }
+  }
+  b
+}
+
+///|
+/// Snapshot all changed `View::on_size` watchers before any callback runs; returns `None` (zero alloc) when unchanged.
+fn Tree::observed_take_sizes(self : Tree, book : ObserveBook) -> Option[Array[(SizeWatch, Double, Double)]] {
+  let mut pending : Option[Array[(SizeWatch, Double, Double)]] = Option::None
+  for w in book.sizes {
+    guard w.on && self.alive_id(w.id) else { continue }
+    if !self.observed_in_tree(w.id) {
+      w.has_last = false
+      continue
+    }
+    let (sw, sh) = self.observed_size(w.id.at)
+    if w.has_last && (sw == w.last_w || (sw - w.last_w).abs() < 0.00001) && (sh == w.last_h || (sh - w.last_h).abs() < 0.00001) {
+      continue
+    }
+    match pending {
+      Some(xs) => xs.push((w, sw, sh))
+      Option::None => pending = Some([(w, sw, sh)])
+    }
+  }
+  pending
+}
+
+///|
+/// Each following told once where what it follows came out otherwise: whether any was. Sizes are snapshotted before
+/// callbacks run; stopped/released watchers are skipped and newly added ones report on the next pass.
 fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
   let mut told = false
-  if book.layouts.length() > 0 {
+  if book.layouts.length() > 0 || book.sizes.length() > 0 {
+    let pending_sizes = if book.sizes.length() > 0 { self.observed_take_sizes(book) } else { Option::None }
     book.telling_layout = true
-    for w in book.layouts.copy() {
-      guard w.on && self.alive_id(w.id) else { continue }
-      match self.observed_rect(w.id) {
-        Some(r) =>
-        if w.last != Some(r) {
-          w.last = Some(r)
-          told = true
-          let (x, y, rw, rh) = r
-          (w.told)(x, y, rw, rh)
+    if book.layouts.length() > 0 {
+      for w in book.layouts.copy() {
+        guard w.on && self.alive_id(w.id) else { continue }
+        match self.observed_rect(w.id) {
+          Some(r) =>
+          if w.last != Some(r) {
+            w.last = Some(r)
+            told = true
+            let (x, y, rw, rh) = r
+            (w.told)(x, y, rw, rh)
+          }
+          // (laid out nowhere: told nothing, and told where it is once it is laid out again)
+          Option::None => w.last = Option::None
         }
-        // (laid out nowhere: told nothing, and told where it is once it is laid out again)
-        Option::None => w.last = Option::None
+      }
+    }
+    if pending_sizes is Some(xs) && !self.gone {
+      for item in xs {
+        let (w, sw, sh) = item
+        guard !self.gone && w.on && self.alive_id(w.id) else { continue }
+        w.has_last = true
+        w.last_w = sw
+        w.last_h = sh
+        told = true
+        (w.told)(sw, sh)
       }
     }
     book.telling_layout = false

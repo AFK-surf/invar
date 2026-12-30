@@ -1,0 +1,871 @@
+import "signals"
+
+fn os_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("on_size_test: " + msg)
+  }
+}
+
+fn os_p(s : (Double, Double)) -> String {
+  "(\{s.0}, \{s.1})"
+}
+
+test "on_size: initial notification, size changes, never twice the same" {
+  let w = signals::signal(100.0)
+  let h = signals::signal(20.0)
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.pad(10.0) |> ignore
+      let b = p.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(fn() { Some(h.get()) }) |> ignore })
+      b.on_size(fn(ww, hh) { told.push((ww, hh)) }) |> ignore
+    })
+    |> ignore
+  })
+  os_check(told.length() == 0, "nothing before first layout")
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(told == [(100.0, 20.0)], "initial size: \{told.length()}")
+  tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=32.0)
+  os_check(told.length() == 1, "unchanged frames do not re-fire: \{told.length()}")
+  w.set(150.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  os_check(told == [(100.0, 20.0), (150.0, 20.0)], "width changed: \{told.length()}")
+  h.set(44.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  os_check(told == [(100.0, 20.0), (150.0, 20.0), (150.0, 44.0)], "height changed: \{told.length()}")
+  w.set(150.0)
+  tree.frame(300.0, 200.0, now=80.0)
+  os_check(told.length() == 3, "same size again does not fire: \{told.length()}")
+  tree.dispose()
+}
+
+test "on_size: pure scrolling and ancestor/window translation do not fire when size is unchanged" {
+  let sc = Scroll::plain()
+  let pad_top = signals::signal(0.0)
+  let off_x = signals::signal(0.0)
+  let size_told : Array[(Double, Double)] = []
+  let layout_told : Array[(Double, Double, Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(200.0).height(100.0).offset(fn() { (off_x.get(), 0.0) }).scrolls(sc, fn(held : View) {
+        held.width(200.0).pad(fn() { pad_top.get() }) |> ignore
+        held.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+        let t = held.box(fn(b : View) { b.width(Some(120.0)).height(Some(40.0)) |> ignore })
+        t.on_size(fn(w, h) { size_told.push((w, h)) }) |> ignore
+        t.on_layout(fn(x, y, w, h) { layout_told.push((x, y, w, h)) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(size_told == [(120.0, 40.0)] && layout_told.length() == 1, "initial")
+  // Pure scroll via offset_told
+  sc.put(220.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(layout_told.length() == 2 && layout_told[1].1 == 80.0, "on_layout fired on scroll")
+  os_check(size_told.length() == 1, "on_size silent on pure scroll: \{size_told.length()}")
+  // Ancestor offset translation
+  off_x.set(25.0)
+  tree.frame(300.0, 200.0, now=32.0)
+  os_check(layout_told.length() == 3 && layout_told[2].0 == 25.0, "on_layout fired on ancestor offset")
+  os_check(size_told.length() == 1, "on_size silent on ancestor offset: \{size_told.length()}")
+  // Ancestor padding translation
+  pad_top.set(12.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  os_check(layout_told.length() == 4 && layout_told[3].1 == 92.0, "on_layout fired on ancestor pad")
+  os_check(size_told.length() == 1, "on_size silent on ancestor pad: \{size_told.length()}")
+  // Window resize that does not change the fixed-size node
+  tree.frame(500.0, 400.0, now=64.0)
+  os_check(size_told.length() == 1, "on_size silent on window resize with unchanged size: \{size_told.length()}")
+  tree.dispose()
+}
+
+test "on_size: late registration on already-laid-out node fires without layout recompute" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    got.push(root.box(fn(b : View) { b.size(90.0, 30.0) }))
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let computes_before = tree.work.computes
+  let told : Array[(Double, Double)] = []
+  got[0].on_size(fn(w, h) { told.push((w, h)) }) |> ignore
+  os_check(told.length() == 0, "not fired synchronously on register")
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(told == [(90.0, 30.0)], "late registration fired on next frame: \{told.length()}")
+  os_check(tree.work.computes == computes_before, "fired without requiring flex recompute")
+  tree.dispose()
+}
+
+test "on_size: parked (shown_nowhere), out_at (laid_nowhere), and hidden spare reset last and re-report same size" {
+  // 1. pick(keeps=true): parked -> unparked with same size
+  let which = signals::signal(0)
+  let told_pick : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { which.get() }, fn(k : View, i : Int) {
+      if i == 0 {
+        k.box(fn(b : View) { b.size(50.0, 10.0) }).on_size(fn(w, h) { told_pick.push((w, h)) }) |> ignore
+      } else {
+        k.box(fn(b : View) { b.size(10.0, 10.0) }) |> ignore
+      }
+    }, keeps=true, at_once=true)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  os_check(told_pick == [(50.0, 10.0)], "pick initial")
+  which.set(1)
+  tree.frame(200.0, 200.0, now=16.0)
+  os_check(told_pick.length() == 1, "pick parked: nothing told")
+  which.set(0)
+  tree.frame(200.0, 200.0, now=32.0)
+  os_check(told_pick == [(50.0, 10.0), (50.0, 10.0)], "pick unparked: re-reported same size")
+  tree.dispose()
+
+  // 2. laid_nowhere (out_at): hidden -> shown with same size
+  let out = signals::signal(false)
+  let told_out : Array[(Double, Double)] = []
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.size(70.0, 24.0).laid_nowhere(out) |> ignore }).on_size(fn(w, h) { told_out.push((w, h)) }) |> ignore
+  })
+  tree2.frame(200.0, 200.0, now=0.0)
+  os_check(told_out == [(70.0, 24.0)], "out_at initial")
+  out.set(true)
+  tree2.frame(200.0, 200.0, now=16.0)
+  os_check(told_out.length() == 1, "out_at hidden: nothing told")
+  out.set(false)
+  tree2.frame(200.0, 200.0, now=32.0)
+  os_check(told_out == [(70.0, 24.0), (70.0, 24.0)], "out_at shown again: re-reported same size")
+  tree2.dispose()
+
+  // 3. node_spare_hidden (virtualized list spare slot): hidden -> shown with same size
+  let told_spare : Array[(Double, Double)] = []
+  let host_ref : Array[View] = []
+  let tree3 = Tree::new(fn(root : View) {
+    let slot = root.box(fn(s : View) {
+      s.box(fn(b : View) { b.size(88.0, 32.0) }).on_size(fn(w, h) { told_spare.push((w, h)) }) |> ignore
+    })
+    host_ref.push(slot)
+  })
+  tree3.frame(200.0, 200.0, now=0.0)
+  os_check(told_spare == [(88.0, 32.0)], "spare initial")
+  host_ref[0].set_spare_hidden(true) |> ignore
+  tree3.frame(200.0, 200.0, now=16.0)
+  os_check(told_spare.length() == 1, "spare hidden: nothing told")
+  host_ref[0].set_spare_hidden(false) |> ignore
+  tree3.frame(200.0, 200.0, now=32.0)
+  os_check(told_spare == [(88.0, 32.0), (88.0, 32.0)], "spare shown again: re-reported same size")
+  tree3.dispose()
+}
+
+test "on_size: node_no_box (View::contents and slot) aligns with on_layout span" {
+  let w = signals::signal(60.0)
+  let size_told : Array[(Double, Double)] = []
+  let layout_told : Array[(Double, Double, Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0) |> ignore
+      let c = p.contents(fn(c : View) {
+        c.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(25.0)) |> ignore }) |> ignore
+        c.box(fn(b : View) { b.width(Some(40.0)).height(Some(15.0)) |> ignore }) |> ignore
+      })
+      c.on_size(fn(ww, hh) { size_told.push((ww, hh)) }) |> ignore
+      c.on_layout(fn(x, y, ww, hh) { layout_told.push((x, y, ww, hh)) }) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(layout_told.length() == 1 && size_told.length() == 1, "contents initial")
+  os_check(size_told[0] == (layout_told[0].2, layout_told[0].3), "contents size \{os_p(size_told[0])} matches on_layout (\{layout_told[0].2}, \{layout_told[0].3})")
+  os_check(size_told[0] == (60.0, 40.0), "contents span is 60x40: \{os_p(size_told[0])}")
+  w.set(95.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(size_told.length() == 2 && size_told[1] == (95.0, 40.0), "contents span updated to 95x40")
+  os_check(size_told[1] == (layout_told[1].2, layout_told[1].3), "contents updated size matches on_layout")
+  tree.dispose()
+}
+
+test "on_size: laid_size() inside callback sees placed size, mutations converge in same pass" {
+  let seen : Array[(Double, Double)] = []
+  let live : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b : View) { b.size(80.0, 40.0) })
+    b.on_size(fn(w, _) {
+      if w == 80.0 {
+        b.width(160.0)
+        // Direct laid_size() read sees just-placed size (telling_layout == true)
+        seen.push((w, b.laid_size().0))
+        // Live queries still measure pending writes
+        live.push(b.laid_place_now().2)
+        live.push(b.laid_window_now().2)
+      } else {
+        seen.push((w, b.laid_size().0))
+      }
+    }) |> ignore
+    // Co-exists with on_layout in the same observed_tell batch
+    b.on_layout(fn(_, _, w, _) { seen.push((w, b.laid_size().0)) }) |> ignore
+  })
+  tree.frame(400.0, 150.0, now=0.0)
+  os_check(live == [160.0, 160.0], "live queries saw pending width")
+  os_check(seen == [(80.0, 80.0), (80.0, 80.0), (160.0, 160.0), (160.0, 160.0)], "both callbacks saw placed size in each pass")
+  tree.dispose()
+}
+
+test "on_size: self-cancel, cancel other watcher, release node, and dead node registration" {
+  let on = signals::signal(true)
+  let w = signals::signal(10.0)
+  let a_told = signals::ref_new(0)
+  let b_told = signals::ref_new(0)
+  let stops : Array[() -> Unit] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      let a = s.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+      let b = s.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+      stops.push(a.on_size(fn(_, _) {
+        a_told.v = a_told.v + 1
+        if a_told.v == 2 {
+          stops[1]()
+          stops[0]()
+        }
+      }))
+      stops.push(b.on_size(fn(_, _) { b_told.v = b_told.v + 1 }))
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  os_check(a_told.v == 1 && b_told.v == 1, "first pass: \{a_told.v} \{b_told.v}")
+  w.set(20.0)
+  tree.frame(200.0, 200.0, now=16.0)
+  os_check(a_told.v == 2 && b_told.v == 1, "a cancelled b before b ran: \{a_told.v} \{b_told.v}")
+  w.set(30.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  os_check(a_told.v == 2 && b_told.v == 1, "neither fires after cancel")
+  stops[0]()
+  stops[1]()
+  os_check(tree.observe is Some(bk) && bk.sizes.length() == 0, "none kept after cancel")
+  tree.dispose()
+
+  // Node release cleans up watcher automatically; registering on dead node is no-op
+  let c_told = signals::ref_new(0)
+  let lv : Array[View] = []
+  let tree2 = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      let c = s.box(fn(b : View) { b.height(Some(10.0)) |> ignore })
+      lv.push(c)
+      c.on_size(fn(_, _) { c_told.v = c_told.v + 1 }) |> ignore
+    }, at_once=true)
+  })
+  tree2.frame(200.0, 200.0, now=0.0)
+  os_check(c_told.v == 1 && tree2.observe is Some(bk) && bk.sizes.length() == 1, "one kept")
+  on.set(false)
+  tree2.frame(200.0, 200.0, now=16.0)
+  os_check(c_told.v == 1 && tree2.observe is Some(bk) && bk.sizes.length() == 0, "released node cleaned up")
+  let dead_stop = lv[0].on_size(fn(_, _) { c_told.v = c_told.v + 1 })
+  os_check(tree2.observe is Some(bk) && bk.sizes.length() == 0, "dead node registration is a no-op before stop")
+  dead_stop()
+  tree2.dispose()
+
+  // Registering a new on_size watcher from inside an on_size callback fires in the same frame's next pass,
+  // and releasing a sibling node inside an on_size callback prevents that sibling's watcher from firing.
+  let sibling_on = signals::signal(true)
+  let late_told : Array[(Double, Double)] = []
+  let sibling_told = signals::ref_new(0)
+  let w3 = signals::signal(40.0)
+  let tree3 = Tree::new(fn(root : View) {
+    let a = root.box(fn(b : View) { b.width(fn() { Some(w3.get()) }).height(Some(20.0)) |> ignore })
+    let target = root.box(fn(b : View) { b.size(65.0, 25.0) })
+    a.on_size(fn(ww, _) {
+      if ww == 40.0 {
+        target.on_size(fn(tw, th) { late_told.push((tw, th)) }) |> ignore
+      } else if ww == 80.0 {
+        sibling_on.set(false)
+      }
+    }) |> ignore
+    root.show(fn() { sibling_on.get() }, fn(s : View) {
+      s.box(fn(b : View) { b.width(fn() { Some(w3.get()) }).height(Some(10.0)) |> ignore }).on_size(fn(_, _) {
+        sibling_told.v = sibling_told.v + 1
+      }) |> ignore
+    }, at_once=true)
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  os_check(late_told == [(65.0, 25.0)], "watcher registered inside callback fired in same frame: \{late_told.length()}")
+  os_check(sibling_told.v == 1, "sibling fired initially")
+  w3.set(80.0)
+  tree3.frame(300.0, 200.0, now=16.0)
+  os_check(sibling_told.v == 2, "sibling sees current batch before unmount: \{sibling_told.v}")
+  w3.set(120.0)
+  tree3.frame(300.0, 200.0, now=32.0)
+  os_check(sibling_told.v == 2, "released sibling does not fire at 120: \{sibling_told.v}")
+  w3.set(140.0)
+  tree3.frame(300.0, 200.0, now=48.0)
+  os_check(sibling_told.v == 2, "released sibling never fires again: \{sibling_told.v}")
+  tree3.dispose()
+}
+
+test "on_size: laid_as_now does not fire; next frame does; oscillating feedback bounded" {
+  let w = signals::signal(100.0)
+  let told : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+    b.on_size(fn(ww, _) { told.push(ww) }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(told == [100.0], "first")
+  w.set(150.0)
+  tree.laid_as_now()
+  os_check(told == [100.0], "laid_as_now does not fire")
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(told == [100.0, 150.0], "next frame fires")
+  tree.dispose()
+
+  let w2 = signals::signal(100.0)
+  let count = signals::ref_new(0)
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w2.get()) }).height(Some(10.0)) |> ignore }).on_size(fn(ww, _) {
+      count.v = count.v + 1
+      w2.set(if ww == 100.0 { 200.0 } else { 100.0 })
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  os_check(count.v > 1 && count.v <= laid_passes_most + 1, "bounded in one frame: \{count.v}")
+  tree2.dispose()
+}
+
+fn os_line(told : Array[(Double, Double)]) -> String {
+  let mut s = "\{told.length()}:"
+  for i, t in told { if i < 6 { s = s + " (\{t.0}, \{t.1})" } }
+  s
+}
+
+/// Two boxes, one under the other: 60 by 27.4 and 40 by 15.2.
+fn os_two(v : View) -> Unit {
+  v.box(fn(b : View) { b.width(Some(60.0)).height(Some(27.4)) |> ignore }) |> ignore
+  v.box(fn(b : View) { b.width(Some(40.0)).height(Some(15.2)) |> ignore }) |> ignore
+}
+
+test "on_size: of no box, told nothing as what holds it scrolls, moves or is scaled, nor as what it holds is" {
+  let sc = Scroll::plain()
+  let off = signals::signal((0.0, 0.0))
+  let scale = signals::signal(1.0)
+  let own = signals::signal(1.0)
+  let box_told : Array[(Double, Double)] = []
+  let slot_told : Array[(Double, Double)] = []
+  let one_told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(200.0).height(100.0).offset(off).scale(scale).scrolls(sc, fn(held : View) {
+        held.width(200.0) |> ignore
+        held.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+        held.box(os_two).on_size(fn(w, h) { box_told.push((w, h)) }) |> ignore
+        held.contents(os_two).on_size(fn(w, h) { slot_told.push((w, h)) }) |> ignore
+        held.contents(fn(c : View) {
+          c.box(fn(b : View) { b.width(Some(60.0)).height(Some(25.0)).scale(own) |> ignore }) |> ignore
+        }).on_size(fn(w, h) { one_told.push((w, h)) })
+        |> ignore
+        held.box(fn(b : View) { b.height(Some(900.0)) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  let mut now = 0.0
+  let step = fn() {
+    tree.frame(300.0, 200.0, now=now)
+    now = now + 16.0
+  }
+  step()
+  let once = fn(what : String) {
+    os_check(box_told.length() == 1 && slot_told.length() == 1 && one_told.length() == 1, "\{what}: a box \{os_line(box_told)}, of no box \{os_line(slot_told)}, holding one \{os_line(one_told)}")
+  }
+  once("first")
+  for i in 1..<100 {
+    // (a screen of three pixels a point)
+    sc.put(i.to_double() / 3.0)
+    step()
+  }
+  once("scrolled")
+  for i in 1..<100 {
+    off.set((i.to_double() * 0.7, i.to_double() / 7.0))
+    step()
+  }
+  once("moved")
+  for i in 1..<11 {
+    scale.set(1.0 - i.to_double() * 0.01)
+    step()
+  }
+  once("scaled")
+  for i in 1..<11 {
+    own.set(1.0 - i.to_double() * 0.01)
+    step()
+  }
+  once("what it holds scaled")
+  os_check((slot_told[0].0 - 60.0).abs() < 0.001 && (slot_told[0].1 - 42.6).abs() < 0.001, "as big as what it holds: \{os_line(slot_told)}")
+  tree.dispose()
+}
+
+test "on_size: of no box, a height that puts down what it was measured of settles" {
+  for boxed in [true, false] {
+    for a in 1..<61 {
+      let h = signals::signal(0.0)
+      let calls = signals::ref_new(0)
+      let tree = Tree::new(fn(root : View) {
+        root.box(fn(p : View) {
+          p.width(300.0).height(300.0) |> ignore
+          p.box(fn(b : View) { b.height(fn() { Some((300.0 - h.get()) / 2.0) }) |> ignore }) |> ignore
+          let fill = fn(c : View) {
+            c.box(fn(b : View) { b.width(Some(60.0)).height(Some(a.to_double() + 0.4)) |> ignore }) |> ignore
+            c.box(fn(b : View) { b.width(Some(40.0)).height(Some(15.2)) |> ignore }) |> ignore
+          }
+          (if boxed { p.box(fill) } else { p.contents(fill) }).on_size(fn(_, now) {
+            calls.v += 1
+            h.set(now)
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      for i in 0..<4 { tree.frame(300.0, 600.0, now=i.to_double() * 16.0) }
+      os_check(calls.v <= 2 && !tree.due, "box \{boxed}, \{a}.4 and 15.2 tall: told \{calls.v} times in 4 frames, a frame still wanted \{tree.due}")
+      tree.dispose()
+    }
+  }
+}
+
+test "on_size: one after another told in the same pass: by its width, its height, of no box, back from nowhere" {
+  let first = signals::signal(10.0)
+  let size = signals::signal((20.0, 20.0))
+  let held = signals::signal(30.0)
+  let out = signals::signal(false)
+  let told : Array[(Double, Double)] = []
+  let slot_told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    // (each frame's first told: those after it are told as they stood then)
+    root.box(fn(b : View) { b.width(fn() { Some(first.get()) }).height(Some(5.0)) |> ignore }).on_size(fn(_, _) { }) |> ignore
+    root.box(fn(b : View) { b.width(fn() { Some(size.get().0) }).height(fn() { Some(size.get().1) }).laid_nowhere(out) |> ignore })
+    .on_size(fn(w, h) { told.push((w, h)) })
+    |> ignore
+    root.contents(fn(c : View) {
+      c.box(fn(b : View) { b.width(fn() { Some(held.get()) }).height(Some(7.0)) |> ignore }) |> ignore
+    }).on_size(fn(w, h) { slot_told.push((w, h)) })
+    |> ignore
+  })
+  let mut now = 0.0
+  let step = fn() {
+    first.set(first.untracked() + 1.0)
+    tree.frame(300.0, 200.0, now=now)
+    now = now + 16.0
+  }
+  step()
+  os_check(told == [(20.0, 20.0)] && slot_told == [(30.0, 7.0)], "first \{os_line(told)} \{os_line(slot_told)}")
+  step()
+  os_check(told.length() == 1 && slot_told.length() == 1, "as big as before \{os_line(told)} \{os_line(slot_told)}")
+  size.set((25.0, 20.0))
+  held.set(35.0)
+  step()
+  os_check(told.length() == 2 && told[1] == (25.0, 20.0) && slot_told.length() == 2 && slot_told[1] == (35.0, 7.0), "wider \{os_line(told)} \{os_line(slot_told)}")
+  size.set((25.0, 28.0))
+  step()
+  os_check(told.length() == 3 && told[2] == (25.0, 28.0), "taller \{os_line(told)}")
+  out.set(true)
+  step()
+  os_check(told.length() == 3, "nowhere \{os_line(told)}")
+  out.set(false)
+  step()
+  os_check(told.length() == 4 && told[3] == (25.0, 28.0), "back, as big as before \{os_line(told)}")
+  tree.dispose()
+}
+
+test "on_size: laid_size in it is what was placed with no on_layout about; one that stops itself skips none after it" {
+  let w = signals::signal(10.0)
+  let seen : Array[(Double, Double)] = []
+  let told : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  let tree = Tree::new(fn(root : View) {
+    let vs : Array[View] = []
+    for _ in 0..<4 { vs.push(root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })) }
+    vs[0].on_size(fn(ww, _) {
+      if ww == 10.0 { w.set(20.0) }
+      seen.push((ww, vs[0].laid_size().0))
+    })
+    |> ignore
+    for i in 1..<4 {
+      stops.push(vs[i].on_size(fn(_, _) {
+        told.push(i)
+        stops[i - 1]()
+      }))
+    }
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(seen == [(10.0, 10.0), (20.0, 20.0)], "laid_size: \{os_line(seen)}")
+  os_check(told == [1, 2, 3], "each told once, then no more: \{told.length()}")
+  tree.dispose()
+}
+
+test "on_size: asked for of a node let go of, nothing is kept" {
+  let on = signals::signal(true)
+  let lv : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) { lv.push(s.box(fn(b : View) { b.size(10.0, 10.0) })) }, at_once=true)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  on.set(false)
+  tree.frame(200.0, 200.0, now=16.0)
+  let stop = lv[0].on_size(fn(_, _) { })
+  os_check(!(tree.observe is Some(bk) && bk.sizes.length() > 0), "kept before its stop is called")
+  stop()
+  tree.dispose()
+}
+
+test "on_size: of no box, as big as what those of no box in it hold, none of it of what has no size" {
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0) |> ignore
+      p.contents(fn(c : View) {
+        c.contents(fn(k : View) { k.box(fn(b : View) { b.width(Some(60.0)).height(Some(25.0)) |> ignore }) |> ignore }) |> ignore
+        c.show(fn() { true }, fn(s : View) { s.box(fn(b : View) { b.width(Some(30.0)).height(Some(10.0)) |> ignore }) |> ignore }, at_once=true, contents=true)
+        // (as wide as it says and of no height: nothing of it is seen)
+        c.box(fn(b : View) { b.width(Some(200.0)).height(Some(0.0)) |> ignore }) |> ignore
+      }).on_size(fn(w, h) { told.push((w, h)) })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(told == [(60.0, 35.0)], "as big as the two in it: \{os_line(told)}")
+  tree.dispose()
+}
+
+test "on_size: of no box, a heading held at the top as it scrolls (View::sticky) is no change of its size" {
+  for sc in [Scroll::list(), Scroll::new()] {
+    let told : Array[(Double, Double)] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(200.0).height(100.0).scrolls(sc, fn(held : View) {
+          held.contents(fn(c : View) {
+            c.box(fn(b : View) { b.width(Some(200.0)).height(Some(30.0)).sticky(Some(0.0)) |> ignore }) |> ignore
+            c.box(fn(b : View) { b.width(Some(200.0)).height(Some(300.0)) |> ignore }) |> ignore
+          }).on_size(fn(w, h) { told.push((w, h)) })
+          |> ignore
+          held.box(fn(b : View) { b.height(Some(900.0)) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    for i in 0..<41 {
+      sc.put(i.to_double())
+      tree.frame(300.0, 200.0, now=i.to_double() * 16.0)
+    }
+    os_check(told == [(200.0, 330.0)], "scrolled 40 points, laid out once: \{os_line(told)}")
+    tree.dispose()
+  }
+}
+
+test "on_size: of no box, child offset driven by reported height settles in one callback" {
+  let h = signals::signal(0.0)
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(200.0).height(200.0) |> ignore
+      p.contents(fn(c : View) {
+        c.box(fn(b : View) { b.size(40.0, 20.0) }) |> ignore
+        c.box(fn(b : View) { b.size(40.0, 20.0).offset(fn() { (0.0, 60.0 - h.get()) }) |> ignore }) |> ignore
+      }).on_size(fn(w, hh) {
+        told.push((w, hh))
+        h.set(hh)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  for i in 0..<5 {
+    tree.frame(200.0, 200.0, now=i.to_double() * 16.0)
+  }
+  os_check(told == [(40.0, 40.0)], "child offset does not re-trigger on_size: \{os_line(told)}")
+  os_check(!tree.due, "settled with no pending frame")
+  tree.dispose()
+}
+
+test "on_size: of no box, left-out and hidden-spare children are excluded from span" {
+  let hide_out = signals::signal(false)
+  let spare_ref : Array[View] = []
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0) |> ignore
+      p.contents(fn(c : View) {
+        c.box(fn(b : View) { b.size(50.0, 20.0) }) |> ignore
+        c.box(fn(b : View) { b.size(120.0, 30.0).laid_nowhere(hide_out) |> ignore }) |> ignore
+        spare_ref.push(c.box(fn(b : View) { b.size(180.0, 40.0) }))
+      }).on_size(fn(w, hh) { told.push((w, hh)) })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(told == [(180.0, 90.0)], "all visible: \{os_line(told)}")
+  hide_out.set(true)
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(told.length() == 2 && told[1] == (180.0, 60.0), "laid_nowhere child excluded: \{os_line(told)}")
+  spare_ref[0].set_spare_hidden(true) |> ignore
+  tree.frame(300.0, 200.0, now=32.0)
+  os_check(told.length() == 3 && told[2] == (50.0, 20.0), "hidden-spare child excluded: \{os_line(told)}")
+  spare_ref[0].set_spare_hidden(false) |> ignore
+  hide_out.set(false)
+  tree.frame(300.0, 200.0, now=48.0)
+  os_check(told.length() == 4 && told[3] == (180.0, 90.0), "restored children included again: \{os_line(told)}")
+  tree.dispose()
+}
+
+test "on_size: calling stop after tree.dispose on a non-root node is safe" {
+  let prev = faults_stop.v
+  for stop_on_fault in [true, false] {
+    faults_stop.v = stop_on_fault
+    let stop_ref = signals::ref_new(fn() { })
+    let tree = Tree::new(fn(root : View) {
+      let child = root.box(fn(b : View) { b.size(60.0, 30.0) })
+      stop_ref.v = child.on_size(fn(_, _) { })
+    })
+    tree.frame(200.0, 200.0, now=0.0)
+    tree.dispose()
+    (stop_ref.v)()
+    (stop_ref.v)()
+  }
+  faults_stop.v = prev
+}
+
+test "on_size: boxless snapshot is isolated from earlier callbacks that mutate layout and query live placement" {
+  // 1. Earlier on_layout callbacks set card heights and another queries laid_window_now():
+  //    boxless on_size only ever reports true placed sizes.
+  let wrong : Array[String] = []
+  let cards : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(row : View) {
+      row.row(true) |> ignore
+      let col = row.box(fn(c : View) {
+        c.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0)) |> ignore
+        c.contents(fn(g : View) {
+          for words in [60000.0, 36000.0] {
+            let content_h = signals::signal(0.0)
+            let tall = fn() {
+              let h = content_h.get()
+              Some(if h > 0.0 { h } else { 44.0 })
+            }
+            cards.push(g.box(fn(card : View) {
+              card.scrolls(Scroll::plain(), fn(inner : View) {
+                inner.on_layout(fn(_, _, _, h) { content_h.set(h) }) |> ignore
+                inner.box(fn(b : View) { b.height(fn() { Some((words / dmax(1.0, b.window_w())).floor()) }).shrink(0.0) |> ignore }) |> ignore
+              })
+              .min_height(tall)
+              .height(tall)
+              .shrink(0.0)
+              |> ignore
+            }))
+          }
+        })
+        .on_size(fn(_, h) {
+          let (_, y0, _, _) = cards[0].placed_now()
+          let (_, y1, _, h1) = cards[1].placed_now()
+          if (y1 + h1 - y0 - h).abs() > 0.001 {
+            wrong.push("told \{h}, actual \{y1 + h1 - y0}")
+          }
+        })
+        |> ignore
+      })
+      row.box(fn(b : View) { b.size(40.0, 40.0).shrink(0.0) |> ignore }).on_layout(fn(_, _, _, _) { col.laid_window_now() |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 2000.0, now=0.0)
+  tree.frame(305.0, 2000.0, now=16.0)
+  os_check(wrong.length() == 0, "snapshot isolated from on_layout + laid_window_now: \{wrong.length()} wrong")
+  tree.dispose()
+
+  // 2. Earlier on_size temporarily grows a boxless child, calls laid_place_now(), then restores it:
+  //    the boxless node settles at its true size with no pending frame.
+  let h = signals::signal(20.0)
+  let kept = signals::signal(0.0)
+  let told : Array[(Double, Double)] = []
+  let tree2 = Tree::new(fn(root : View) {
+    let bar = root.box(fn(b : View) {
+      b.width(Some(50.0)).height(fn() { Some(if kept.get() > 100.0 { 30.0 } else { 20.0 }) }) |> ignore
+    })
+    bar.on_size(fn(_, _) {
+      h.set(100.0)
+      bar.laid_place_now() |> ignore
+      h.set(20.0)
+    })
+    |> ignore
+    root.contents(fn(c : View) {
+      c.box(fn(b : View) { b.width(Some(60.0)).height(fn() { Some(h.get()) }) |> ignore }) |> ignore
+      c.box(fn(b : View) { b.width(Some(40.0)).height(Some(20.0)) |> ignore }) |> ignore
+    })
+    .on_size(fn(w, hh) {
+      told.push((w, hh))
+      kept.set(hh)
+    })
+    |> ignore
+  })
+  for i in 0..<5 {
+    tree2.frame(300.0, 600.0, now=i.to_double() * 16.0)
+  }
+  os_check(told == [(60.0, 40.0)] && !tree2.due, "provisional resize restored: \{os_line(told)}, due=\{tree2.due}")
+  tree2.dispose()
+}
+
+test "on_size: boxless span excludes beside overlays" {
+  for side in [Side::Bottom, Side::Right] {
+    for lead in [0.0, 100.0] {
+      let open = signals::signal(false)
+      let told : Array[(Double, Double)] = []
+      let tree = Tree::new(fn(root : View) {
+        root.box(fn(p : View) {
+          p.width(600.0).height(700.0).row(true) |> ignore
+          p.box(fn(b : View) { b.width(Some(lead)).height(Some(5.0)) |> ignore }) |> ignore
+          p.contents(fn(c : View) {
+            let btn = c.box(fn(b : View) { b.size(80.0, 30.0) })
+            c.show(fn() { open.get() }, fn(s : View) {
+              s.box(fn(b : View) { b.over(true).size(200.0, 120.0).beside(btn.id(), side=side, along=Along::Start, offset=4.0) |> ignore }) |> ignore
+            }, at_once=true, contents=true)
+          })
+          .on_size(fn(w, h) { told.push((w, h)) })
+          |> ignore
+        })
+        |> ignore
+      })
+      tree.frame(600.0, 700.0, now=0.0)
+      open.set(true)
+      tree.frame(600.0, 700.0, now=16.0)
+      os_check(told == [(80.0, 30.0)], "beside overlay excluded (lead=\{lead}): \{os_line(told)}")
+      tree.dispose()
+    }
+  }
+}
+
+test "on_size: boxless span away from parent left edge measures own width" {
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(row : View) {
+      row.row(true).gap(10.0) |> ignore
+      row.box(fn(b : View) { b.size(80.0, 10.0) }) |> ignore
+      row.contents(fn(c : View) {
+        c.box(fn(b : View) { b.size(60.0, 25.0) }) |> ignore
+        c.box(fn(b : View) { b.size(40.0, 15.0) }) |> ignore
+      })
+      .on_size(fn(w, h) { told.push((w, h)) })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  os_check(told == [(110.0, 25.0)], "span away from left edge: \{os_line(told)}")
+  tree.dispose()
+}
+
+test "on_size: unchanged leading watchers do not hide changes in later watchers" {
+  let ws : Array[signals::Signal[Double]] = []
+  for i in 0..<6 {
+    ws.push(signals::signal(10.0 + i.to_double()))
+  }
+  let told : Array[Int] = []
+  let tree = Tree::new(fn(root : View) {
+    for i in 0..<6 {
+      root.box(fn(b : View) { b.width(fn() { Some(ws[i].get()) }).height(Some(5.0)) |> ignore }).on_size(fn(_, _) { told.push(i) }) |> ignore
+    }
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  told.clear()
+  for i in [2, 3, 5] {
+    ws[i].set(50.0)
+  }
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(told == [2, 3, 5], "middle and later watchers reported: \{told.length()}")
+  tree.dispose()
+}
+
+test "on_size: sub-half-point change and gradual drift against last reported size both fire" {
+  // 1. A 0.25pt delta must fire (tolerance is 0.00001, not 0.5).
+  let w = signals::signal(10.0)
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(5.0)) |> ignore }).on_size(fn(a, b) { told.push((a, b)) }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  w.set(10.25)
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(told == [(10.0, 5.0), (10.25, 5.0)], "quarter-point change fired: \{os_line(told)}")
+  tree.dispose()
+
+  // 2. Small per-frame increments accumulate against the last reported size, not the previous frame.
+  let w2 = signals::signal(10.0)
+  let told2 : Array[(Double, Double)] = []
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w2.get()) }).height(Some(5.0)) |> ignore }).on_size(fn(a, b) { told2.push((a, b)) }) |> ignore
+  })
+  for i in 0..<30 {
+    w2.set(10.0 + i.to_double() * 0.000004)
+    tree2.frame(300.0, 200.0, now=i.to_double() * 16.0)
+  }
+  let last = told2[told2.length() - 1].0
+  os_check((last - w2.untracked()).abs() < 0.00001, "gradual drift tracked: last=\{last}, actual=\{w2.untracked()}")
+  tree2.dispose()
+}
+
+test "on_size: repeated subscribe and stop leaves no owned closures on the node" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    got.push(root.box(fn(b : View) { b.size(10.0, 5.0) }))
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let before = got[0].owned_count()
+  for _ in 0..<100 {
+    got[0].on_size(fn(_, _) { })()
+  }
+  os_check(got[0].owned_count() == before, "owned_count stayed \{before}, got \{got[0].owned_count()}")
+  tree.dispose()
+}
+
+test "on_size: chained size updates converge within the same frame" {
+  let ws : Array[signals::Signal[Double]] = []
+  for _ in 0..<5 {
+    ws.push(signals::signal(10.0))
+  }
+  let boxes : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    for i in 0..<5 {
+      let one = root.box(fn(b : View) { b.width(fn() { Some(ws[i].get()) }).height(Some(5.0)) |> ignore })
+      one.on_size(fn(w, _) {
+        if i < 4 {
+          ws[i + 1].set(w + 10.0)
+        }
+      })
+      |> ignore
+      boxes.push(one)
+    }
+  })
+  let widths = fn() {
+    let xs : Array[Double] = []
+    for one in boxes {
+      xs.push(one.placed_now().2)
+    }
+    xs
+  }
+  tree.frame(300.0, 200.0, now=0.0)
+  os_check(widths() == [10.0, 20.0, 30.0, 40.0, 50.0], "frame 0 chain converged")
+  ws[0].set(15.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  os_check(widths() == [15.0, 25.0, 35.0, 45.0, 55.0], "frame 1 chain converged")
+  tree.dispose()
+}
+
+test "on_size: non-finite width reports once without refiring each frame" {
+  let inf = 1.0 / 0.0
+  let told : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(Some(inf)).height(Some(10.0)) |> ignore }).on_size(fn(w, h) { told.push((w, h)) }) |> ignore
+  })
+  for i in 0..<10 {
+    tree.frame(300.0, 200.0, now=i.to_double() * 16.0)
+  }
+  os_check(told.length() == 1, "infinite width reported once, got \{told.length()}")
+  tree.dispose()
+}
