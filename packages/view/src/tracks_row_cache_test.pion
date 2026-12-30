@@ -1,0 +1,376 @@
+import "signals"
+import "text"
+
+// TracksKept per-row caching (tracks.pion): streaming appends, single-row edits/inserts/deletes, shrinking without
+// leaking removed rows, full invalidation on scale/face/face_rev/redone changes, full-table rewrite parity, and
+// cross-slice sharing.
+
+fn trc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tracks_row_cache_test: " + msg)
+  }
+}
+
+fn trc_row(tag : String, cols : Int, face? : Option[Int]) -> Array[TrackCell] {
+  let out : Array[TrackCell] = Array::with_capacity(cols)
+  for c in 0..<cols {
+    let rf = match face {
+      Some(f) if c == 0 => Some(f)
+      _ => Option::None
+    }
+    let s = tag + "-c" + c.to_string()
+    let run = match rf {
+      Some(f) => text::span(s, face=f)
+      Option::None => text::span(s)
+    }
+    out.push(TrackCell::Said([run], words_plain, runs_plain))
+  }
+  out
+}
+
+fn trc_rows(prefix : String, n : Int, cols : Int) -> Array[Array[TrackCell]] {
+  let out : Array[Array[TrackCell]] = Array::with_capacity(n)
+  for r in 0..<n {
+    out.push(trc_row(prefix + "r" + r.to_string(), cols))
+  }
+  out
+}
+
+fn trc_sum_share(extents : Array[Array[TrackExtent]], _room : Double) -> (Array[Double], Double) {
+  let mut cols = 0
+  for row in extents {
+    if row.length() > cols {
+      cols = row.length()
+    }
+  }
+  let widths : Array[Double] = Array::make(cols, 0.0)
+  for row in extents {
+    for c in 0..<row.length() {
+      let w = row[c].whole
+      if w > widths[c] {
+        widths[c] = w
+      }
+    }
+  }
+  let mut total = 0.0
+  for w in widths {
+    total = total + w
+  }
+  (widths, total)
+}
+
+fn trc_runs_len(runs : Array[text::Run]) -> Double {
+  let mut n = 0
+  for run in runs {
+    n = n + run.text.length()
+  }
+  n.to_double()
+}
+
+fn trc_make_tree(
+  make : (View) -> Unit,
+  bump : signals::Ref[Double],
+) -> Tree {
+  Tree::new(
+    make,
+    measure_runs=fn(runs, _, _, _, scale) {
+      let w = trc_runs_len(runs) * 10.0 * scale + bump.v
+      (w, 16.0 * scale)
+    },
+    measure_runs_least=fn(runs, _, _, scale) {
+      trc_runs_len(runs) * 4.0 * scale + bump.v
+    },
+  )
+}
+
+test "tracks_kept: streaming append 1 to 20 rows measures O(R) not O(R^2)" {
+  let rows = signals::signal(trc_rows("s", 1, 3))
+  let kp = TracksKept::new()
+  let tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(root) {
+    tr_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 600.0 }, trc_sum_share, kept=kp))
+  }, bump)
+  let tr = match tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no tracks")
+  }
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured == 3, "row 1 measures 3 cells, got \{tree.work.measured}")
+  for n in 2..=20 {
+    let before = tree.work.measured
+    rows.set(trc_rows("s", n, 3))
+    let (_, total) = (tr.widths)()
+    let delta = tree.work.measured - before
+    trc_check(delta == 3, "append to \{n} rows must measure only 3 cells, got \{delta}")
+    trc_check(total > 0.0, "non-empty total width at \{n}")
+  }
+  trc_check(tree.work.measured == 60, "total measured across 1..20 must be 60 (not 630), got \{tree.work.measured}")
+  tree.dispose()
+}
+
+test "tracks_kept: single-row edit, insert, and delete reuse unchanged rows" {
+  let base = trc_rows("e", 20, 3)
+  let rows = signals::signal(base)
+  let kp = TracksKept::new()
+  let tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(root) {
+    tr_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 600.0 }, trc_sum_share, kept=kp))
+  }, bump)
+  let tr = match tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no tracks")
+  }
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured == 60, "initial 20x3 = 60, got \{tree.work.measured}")
+
+  // Edit single middle row -> re-measure only that row (3 cells).
+  let edited = trc_rows("e", 20, 3)
+  edited[7] = trc_row("EDITED-ROW-7-LONG", 3)
+  let before_edit = tree.work.measured
+  rows.set(edited)
+  let (_, total_edit) = (tr.widths)()
+  trc_check(tree.work.measured - before_edit == 3, "single-row edit must measure 3 cells, got \{tree.work.measured - before_edit}")
+  let expected_w = ("EDITED-ROW-7-LONG-c0").length().to_double() * 10.0
+  trc_check(total_edit == 3.0 * expected_w, "edited long row sets width: got \{total_edit}, expected \{3.0 * expected_w}")
+
+  // Insert one row at index 0 -> shifted rows 1..20 hit cache; only 1 row measured.
+  let inserted : Array[Array[TrackCell]] = [trc_row("HEAD-NEW", 3)]
+  for row in edited {
+    inserted.push(row)
+  }
+  let before_ins = tree.work.measured
+  rows.set(inserted)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_ins == 3, "single-row insert at top must measure 3 cells, got \{tree.work.measured - before_ins}")
+
+  // Delete index 0 -> shifted rows hit cache; 0 rows measured.
+  let del_top : Array[Array[TrackCell]] = []
+  for r in 1..<inserted.length() {
+    del_top.push(inserted[r])
+  }
+  let before_del1 = tree.work.measured
+  rows.set(del_top)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_del1 == 0, "single-row delete at top must measure 0 cells, got \{tree.work.measured - before_del1}")
+
+  // Delete another row in the middle (two cumulative deletions) -> 0 rows measured.
+  let del_mid : Array[Array[TrackCell]] = []
+  for r in 0..<del_top.length() {
+    if r != 5 {
+      del_mid.push(del_top[r])
+    }
+  }
+  let before_del2 = tree.work.measured
+  rows.set(del_mid)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_del2 == 0, "second single-row delete must measure 0 cells, got \{tree.work.measured - before_del2}")
+
+  // Insert one row in the middle -> only 3 cells measured.
+  let ins_mid : Array[Array[TrackCell]] = []
+  for r in 0..<del_mid.length() {
+    if r == 10 {
+      ins_mid.push(trc_row("MID-NEW", 3))
+    }
+    ins_mid.push(del_mid[r])
+  }
+  let before_ins_mid = tree.work.measured
+  rows.set(ins_mid)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_ins_mid == 3, "single-row insert in middle must measure 3 cells, got \{tree.work.measured - before_ins_mid}")
+  tree.dispose()
+}
+
+test "tracks_kept: shrinking drops stale cached rows" {
+  let rows = signals::signal(trc_rows("k", 12, 3))
+  let kp = TracksKept::new()
+  let tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(root) {
+    tr_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 600.0 }, trc_sum_share, kept=kp))
+  }, bump)
+  let tr = match tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no tracks")
+  }
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured == 36, "initial 12x3 = 36, got \{tree.work.measured}")
+
+  // Shrink to first 3 rows -> no re-measure, rows 3..11 evicted from cache.
+  let before_shrink = tree.work.measured
+  rows.set(trc_rows("k", 3, 3))
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_shrink == 0, "shrink keeps first 3 rows, got \{tree.work.measured - before_shrink}")
+
+  // Re-adding old row 7 at index 3 must miss and re-measure (proves no stale retention).
+  let re_add = trc_rows("k", 3, 3)
+  re_add.push(trc_row("kr7", 3))
+  let before_readd = tree.work.measured
+  rows.set(re_add)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_readd == 3, "evicted row must be re-measured, got \{tree.work.measured - before_readd}")
+
+  // Shrink to empty, then add back row 0 -> row 0 must be re-measured.
+  rows.set([])
+  let (empty_w, empty_t) = (tr.widths)()
+  trc_check(empty_w.length() == 0 && empty_t == 0.0, "empty table produces zero widths")
+  let before_restore = tree.work.measured
+  rows.set([trc_row("kr0", 3)])
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_restore == 3, "after empty shrink row 0 must be re-measured, got \{tree.work.measured - before_restore}")
+  tree.dispose()
+}
+
+test "tracks_kept: scale, face, face_rev, and redone invalidate all rows" {
+  let cap = signals::signal(Some(1.0))
+  let face = signals::signal(Some(4))
+  let initial_rows = [
+    trc_row("f0", 3, face=Some(8)),
+    trc_row("f1", 3),
+    trc_row("f2", 3),
+    trc_row("f3", 3),
+    trc_row("f4", 3),
+  ]
+  let kp = TracksKept::new()
+  let tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(root) {
+    root.words_scale_max(cap)
+    root.words_face(face)
+    tr_ref.v = Some(root.tracks(fn() { initial_rows }, fn() { 600.0 }, trc_sum_share, kept=kp))
+  }, bump)
+  tree.drawn_by(words_scale=fn() { 2.0 })
+  tree.frame(600.0, 400.0, now=0.0)
+  let tr = match tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no tracks")
+  }
+  let (_, total0) = (tr.widths)()
+  trc_check(tree.work.measured == 15, "initial 5x3 = 15, got \{tree.work.measured}")
+
+  // 1) scale change (via cap, without touching words_redone)
+  let wr0 = tree.words_redone.untracked()
+  let before_scale = tree.work.measured
+  cap.set(Some(1.5))
+  tree.frame(600.0, 400.0, now=16.0)
+  let (_, total_scale) = (tr.widths)()
+  trc_check(tree.words_redone.untracked() == wr0, "cap change must not bump words_redone")
+  trc_check(tree.work.measured - before_scale == 15, "scale change must re-measure all 15 cells, got \{tree.work.measured - before_scale}")
+  trc_check(total_scale > total0 * 1.49 && total_scale < total0 * 1.51, "scale 1.5x updates total: \{total0} -> \{total_scale}")
+
+  // 2) face change (between 4 and 5, both < 7 so face_rev stays unchanged)
+  let before_face = tree.work.measured
+  face.set(Some(5))
+  tree.frame(600.0, 400.0, now=32.0)
+  let _ = (tr.widths)()
+  trc_check(tree.work.measured - before_face == 15, "face change must re-measure all 15 cells, got \{tree.work.measured - before_face}")
+
+  // 3) face_rev change (words_again_for_face on run face 8, without touching words_redone)
+  let wr_before_fr = tree.words_redone.untracked()
+  let before_fr = tree.work.measured
+  bump.v = 5.0
+  tree.words_again_for_face(8)
+  tree.frame(600.0, 400.0, now=48.0)
+  let (_, total_fr) = (tr.widths)()
+  trc_check(tree.words_redone.untracked() == wr_before_fr, "words_again_for_face must not bump words_redone")
+  trc_check(tree.work.measured - before_fr == 15, "face_rev change must re-measure all 15 cells, got \{tree.work.measured - before_fr}")
+  trc_check(total_fr == total_scale + 15.0, "face_rev re-measure picked up updated metric: \{total_fr} vs \{total_scale + 15.0}")
+
+  // 4) redone change (words_again)
+  let before_rd = tree.work.measured
+  bump.v = 12.0
+  tree.words_again()
+  tree.frame(600.0, 400.0, now=64.0)
+  let (_, total_rd) = (tr.widths)()
+  trc_check(tree.work.measured - before_rd == 15, "words_again must re-measure all 15 cells, got \{tree.work.measured - before_rd}")
+  trc_check(total_rd == total_scale + 36.0, "redone re-measure picked up updated metric: \{total_rd} vs \{total_scale + 36.0}")
+  tree.dispose()
+}
+
+test "tracks_kept: full 50-row rewrite matches unkept tracks exactly" {
+  let make_set = fn(prefix : String, wide_mod : Int) -> Array[Array[TrackCell]] {
+    let out : Array[Array[TrackCell]] = Array::with_capacity(50)
+    for r in 0..<50 {
+      if r % wide_mod == 0 {
+        out.push([
+          TrackCell::Wide(40.0 + r.to_double()),
+          TrackCell::Said([text::span(prefix + "a" + r.to_string())], words_plain, runs_plain),
+          TrackCell::Said([text::span(prefix + "b" + (r * 3).to_string())], words_plain, runs_plain),
+        ])
+      } else {
+        out.push(trc_row(prefix + "x" + r.to_string(), 3))
+      }
+    }
+    out
+  }
+  let rows = signals::signal(make_set("old", 7))
+  let kp = TracksKept::new()
+  let kept_ext_ref : signals::Ref[Array[Array[TrackExtent]]] = signals::ref_new([])
+  let unkept_ext_ref : signals::Ref[Array[Array[TrackExtent]]] = signals::ref_new([])
+  let kept_tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let unkept_tr_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree_kept = trc_make_tree(fn(root) {
+    kept_tr_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 900.0 }, fn(e, r) {
+      kept_ext_ref.v = e
+      trc_sum_share(e, r)
+    }, kept=kp))
+  }, bump)
+  let tree_unkept = trc_make_tree(fn(root) {
+    unkept_tr_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 900.0 }, fn(e, r) {
+      unkept_ext_ref.v = e
+      trc_sum_share(e, r)
+    }))
+  }, bump)
+  let kt = match kept_tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no kept tracks")
+  }
+  let ut = match unkept_tr_ref.v {
+    Some(x) => x
+    Option::None => abort("no unkept tracks")
+  }
+  let (kw0, kt0) = (kt.widths)()
+  let (uw0, ut0) = (ut.widths)()
+  trc_check(kw0 == uw0 && kt0 == ut0, "initial 50-row widths match")
+  let before_rewrite = tree_kept.work.measured
+
+  rows.set(make_set("COMPLETELY-NEW-CONTENT-", 5))
+  let (kw1, kt1) = (kt.widths)()
+  let (uw1, ut1) = (ut.widths)()
+  trc_check(kw1 == uw1 && kt1 == ut1, "rewritten 50-row widths match unkept")
+  trc_check(kept_ext_ref.v == unkept_ext_ref.v, "rewritten 50-row TrackExtent matrices match exactly")
+  let said_cells = 50 * 3 - 10 // r % 5 == 0 has 1 Wide cell (10 rows)
+  trc_check(tree_kept.work.measured - before_rewrite == said_cells, "rewrite measures all \{said_cells} Said cells, got \{tree_kept.work.measured - before_rewrite}")
+  tree_kept.dispose()
+  tree_unkept.dispose()
+}
+
+test "tracks_kept: two slices sharing one TracksKept measure once" {
+  let rows = signals::signal(trc_rows("m", 6, 3))
+  let kp = TracksKept::new()
+  let t1_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let t2_ref : signals::Ref[Option[Tracks]] = signals::ref_new(Option::None)
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(root) {
+    t1_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 600.0 }, trc_sum_share, kept=kp))
+    t2_ref.v = Some(root.tracks(fn() { rows.get() }, fn() { 600.0 }, trc_sum_share, kept=kp))
+  }, bump)
+  let t1 = match t1_ref.v {
+    Some(x) => x
+    Option::None => abort("no t1")
+  }
+  let t2 = match t2_ref.v {
+    Some(x) => x
+    Option::None => abort("no t2")
+  }
+  let w1 = (t1.widths)()
+  let w2 = (t2.widths)()
+  trc_check(w1 == w2 && tree.work.measured == 18, "two slices measure 18 once, got \{tree.work.measured}")
+  rows.set(trc_rows("m", 7, 3))
+  let w1b = (t1.widths)()
+  let w2b = (t2.widths)()
+  trc_check(w1b == w2b && tree.work.measured == 21, "append measured only 3 across both slices, got \{tree.work.measured}")
+  tree.dispose()
+}
