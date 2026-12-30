@@ -210,3 +210,33 @@ test "moved as one: a page moved beside a side that stays, cut otherwise, is tol
   debug_assert(list.run_new.length() == 60 && list.run_new[0] == 30, "the page's units alone, \{list.run_new.length()}")
   debug_assert(asked.at.is_empty(), "looked for elsewhere, \{asked.at.length()} of them")
 }
+
+test "units moved: moved_as_one_with checks 25% quorum by instance weight" {
+  let clip = (0.0, 0.0, sp_w, sp_h)
+  let build = fn(span : Double, n_loose : Int, off : Double, tone : Double, extra : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    for r in 0..<4 {
+      let h = f.put(13, 0.0, 80.0 + r.to_double() * 52.0 + off, 0.0, 0.0, 0.0, clip)
+      f.set(h, 12, (100 + r).to_double())
+      f.set(h, 14, span)
+    }
+    for i in 0..<n_loose {
+      let _ = f.put(1, 20.0 + (i % 10).to_double() * 14.0, 320.0 + (i / 10).to_double() * 14.0, 10.0, 12.0, tone, clip)
+    }
+    if extra {
+      let _ = f.put(1, 200.0, 400.0, 10.0, 12.0, tone, clip)
+    }
+    f.done()
+  }
+  let d = Damage::new()
+  // 4 headers x weight 60 = 240 instances outweight 40 animating loose glyphs despite 4 < 40/4.
+  let a = build(60.0, 40, 0.0, 0.2, false)
+  let b = build(60.0, 40, -10.0, 0.5, true)
+  let res = d.moved_as_one(a, sp_units(a, 0), b, sp_units(b, 0), 2.0, true, false)
+  debug_assert(res == Some((0, -20)), "weighted quorum accepts 4 heavy headers: got \{res is Some(_)}")
+  // Negative case: 4 light headers x weight 2 = 8 instances vs 200 unmatched loose glyphs (8*4 < 208).
+  let a2 = build(2.0, 200, 0.0, 0.2, false)
+  let b2 = build(2.0, 200, -10.0, 0.5, true)
+  let res2 = d.moved_as_one(a2, sp_units(a2, 0), b2, sp_units(b2, 0), 2.0, true, false)
+  debug_assert(res2 is None, "weighted quorum rejects 4 light headers: got \{res2 is Some(_)}")
+}

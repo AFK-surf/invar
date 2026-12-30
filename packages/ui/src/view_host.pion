@@ -5716,14 +5716,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             Some(l) => l.spoiled = true
             Option::None => ()
           }
-          let vx = pf.to_x - pf.from_x
-          let vy = pf.to_y - pf.from_y
-          let spread = dclamp((vx * vx + vy * vy).sqrt() * 0.13, 12.0, 34.0)
-          let max_w = dmax(pf.from_w, pf.to_w)
-          let max_h = dmax(pf.from_h, pf.to_h)
-          if !shooting.v {
-            damage_known.push((dmin(pf.from_x, pf.to_x) - spread - 12.0, dmin(pf.from_y, pf.to_y) - spread - 12.0, dmax(pf.from_x, pf.to_x) + max_w + spread + 12.0, dmax(pf.from_y, pf.to_y) + max_h + spread + 12.0),)
-          }
+          // `particle_apply` emits all particle instances directly into `self.inst` (and `rm_particling` prevents
+          // caching/skipping), so `Damage::next` already tracks exact pixel changes without blocking scroll shifts.
           let ck = cs.length() - clip_n
           let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { cs[ck + j] })
           if particling.length() >= 1024 { st.oversized = true }

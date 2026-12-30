@@ -359,30 +359,42 @@ fn Damage::moved_as_one(self : Damage, prev : FixedArray[Float], olds : Array[In
 fn Damage::moved_as_one_with(self : Damage, prev : FixedArray[Float], olds : Array[Int], inst : FixedArray[Float], news : Array[Int], scale : Double, exact : Bool, in_place : InPlace, held : Array[Int]) -> Option[(Int, Int)] {
   let run_old = self.scratch.list.run_old
   let run_new = self.scratch.list.run_new
-  let mut few = 0
+  // Match `moved_most` / `moved_in_place`: check the 25% quorum by instance weight (`unit_weight`), not raw unit count,
+  // so ungrouped loose glyphs from one animating item do not outvote whole row headers (`kind 13`).
+  let mut few_w = 0L
+  let mut held_w = 0L
+  for k in held {
+    held_w += unit_weight(inst, k).to_int64()
+  }
   if !(in_place is Moved(_, _, true)) {
     let was = self.scratch.movers_was
     let now = self.scratch.movers_now
     self.span_movers(was, prev, olds, scale, exact)
     self.span_movers(now, inst, news, scale, exact)
-    few = if was.at.length() < now.at.length() { was.at.length() } else { now.at.length() }
+    let mut w_was = 0L
+    for w in was.n { w_was += w.to_int64() }
+    let mut w_now = 0L
+    for w in now.n { w_now += w.to_int64() }
+    few_w = if w_was < w_now { w_was } else { w_now }
     if self.scratch.moved_most(was, now, scale, exact) is Some((x, y)) {
       let dirty_tids = self.dirty_tids
+      let mut run_w = 0L
       self.scratch.moved_by(was, now, x, y, scale, exact, fn(i, j) {
         if span_alike(prev, i, inst, j, exact, dirty_tids) {
           run_old.push(i)
           run_new.push(j)
+          run_w += unit_weight(inst, j).to_int64()
         }
       })
-      if run_old.length() > held.length() {
-        return if run_old.length() * 4 < few { None } else { Some((x, y)) }
+      if run_w > held_w {
+        return if run_w * 4L < few_w { None } else { Some((x, y)) }
       }
       run_old.clear()
       run_new.clear()
     }
   }
   match in_place {
-    Moved(x, y, _) if held.length() * 4 >= few => {
+    Moved(x, y, _) if held_w * 4L >= few_w => {
       for k in held {
         run_old.push(k)
         run_new.push(k)
