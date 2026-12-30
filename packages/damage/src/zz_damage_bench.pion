@@ -519,3 +519,288 @@ bench "damage var scroll grid insert 600" {
     }
   }
 }
+
+/// 120 cards laid out 6 per row across 800px (120px wide, 6px gap, pitch 126px): advancing `frame` by 1
+/// shifts 5/6 of the cards left by (-126, 0) while the leftmost card in every row wraps to the previous row.
+fn zb_reorder_rot6(frame : Int, per_card_clip : Bool, w : Double, h : Double) -> FixedArray[Float] {
+  let cards = 120
+  let cols = 6
+  let cw = 120.0
+  let ch = 30.0
+  let gx = 6.0
+  let gy = 6.0
+  let mx = 25.0
+  let my = 16.0
+  let n = 1 + cards * 7
+  let a = make_floats(n * inst_size, f0)
+  zb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[18] = w.to_float()
+  a[19] = h.to_float()
+  let mut k = 1
+  for i in 0..<cards {
+    let slot = (i + frame) % cards
+    let r = slot / cols
+    let c = slot % cols
+    let x = mx + c.to_double() * (cw + gx)
+    let y = my + r.to_double() * (ch + gy)
+    zb_put(a, k, x, y, cw, ch, 0, 1.0)
+    let o = k * inst_size
+    a[o + 8] = (0.15 + (i % 23).to_double() * 0.03).to_float()
+    a[o + 9] = (0.20 + (i % 17).to_double() * 0.04).to_float()
+    a[o + 10] = (0.30 + (i % 13).to_double() * 0.05).to_float()
+    if per_card_clip {
+      a[o + 16] = x.to_float()
+      a[o + 17] = y.to_float()
+      a[o + 18] = (x + cw).to_float()
+      a[o + 19] = (y + ch).to_float()
+    } else {
+      a[o + 18] = w.to_float()
+      a[o + 19] = h.to_float()
+    }
+    k += 1
+    for g in 0..<6 {
+      zb_put(a, k, x + 8.0 + g.to_double() * 14.0, y + 8.0, 10.0, 14.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 12] = ((i * 7 + g * 3) % 64).to_double().to_float() * 0.01
+      if per_card_clip {
+        a[go + 16] = x.to_float()
+        a[go + 17] = y.to_float()
+        a[go + 18] = (x + cw).to_float()
+        a[go + 19] = (y + ch).to_float()
+      } else {
+        a[go + 18] = w.to_float()
+        a[go + 19] = h.to_float()
+      }
+      k += 1
+    }
+  }
+  a
+}
+
+bench "damage reorder rot6 120" {
+  let w = 800.0
+  let h = 760.0
+  let a = zb_reorder_rot6(1, false, w, h)
+  let b = zb_reorder_rot6(0, false, w, h)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder rot6 clipped 120" {
+  let w = 800.0
+  let h = 760.0
+  let a = zb_reorder_rot6(1, true, w, h)
+  let b = zb_reorder_rot6(0, true, w, h)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder rot6 delta2 clipped 120" {
+  let w = 800.0
+  let h = 760.0
+  let a = zb_reorder_rot6(2, true, w, h)
+  let b = zb_reorder_rot6(0, true, w, h)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder rot6 delta3 120" {
+  let w = 800.0
+  let h = 760.0
+  let a = zb_reorder_rot6(3, false, w, h)
+  let b = zb_reorder_rot6(0, false, w, h)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage motion 2153" {
+  let n = 2153
+  let w = 800.0
+  let h = 600.0
+  let a = make_floats(n * inst_size, f0)
+  let b = make_floats(n * inst_size, f0)
+  for k in 0..<n {
+    let x = (k % 50).to_double() * 14.0 + 10.0
+    let y = (k / 50).to_double() * 12.0 + 10.0
+    zb_put(a, k, x, y, 10.0, 10.0, 0, 1.0)
+    zb_put(b, k, x + 0.35, y + 0.25, 10.0, 10.0, 0, 1.0)
+    a[k * inst_size + 18] = w.to_float()
+    a[k * inst_size + 19] = h.to_float()
+    b[k * inst_size + 18] = w.to_float()
+    b[k * inst_size + 19] = h.to_float()
+  }
+  let d = Damage::new()
+  d.next(a, n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, w, h, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+/// 800x600 window, 120 rounded cards (120x34, gap=6, pad=12, radius=6), 3 cyclic bg colors (id % 3),
+/// text "Task #$id", rotating id = (pos + frame) % 120.
+fn zb_reorder_3color_800x600(frame : Int, slot_order : Bool, per_card_clip : Bool) -> FixedArray[Float] {
+  let w = 800.0
+  let h = 600.0
+  let cards = 120
+  let cols = 6
+  let cw = 120.0
+  let ch = 34.0
+  let gap = 6.0
+  let pad = 12.0
+  let rad = 6.0
+  let mut glyphs_total = 0
+  for i in 0..<cards {
+    let digits = if i >= 100 { 3 } else if i >= 10 { 2 } else { 1 }
+    glyphs_total += 6 + digits
+  }
+  let n = 1 + cards + glyphs_total
+  let a = make_floats(n * inst_size, f0)
+  zb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[18] = w.to_float()
+  a[19] = h.to_float()
+  let mut k = 1
+  for idx in 0..<cards {
+    let (id, pos) = if slot_order {
+      ((idx + frame) % cards, idx)
+    } else {
+      (idx, (idx + frame) % cards)
+    }
+    let r = pos / cols
+    let c = pos % cols
+    let x = pad + c.to_double() * (cw + gap)
+    let y = pad + r.to_double() * (ch + gap)
+    zb_put(a, k, x, y, cw, ch, 0, 1.0)
+    let o = k * inst_size
+    let pal = id % 3
+    a[o + 8] = (0.18 + pal.to_double() * 0.25).to_float()
+    a[o + 9] = (0.24 + ((pal + 1) % 3).to_double() * 0.22).to_float()
+    a[o + 10] = (0.30 + ((pal + 2) % 3).to_double() * 0.20).to_float()
+    a[o + 24] = rad.to_float()
+    a[o + 25] = rad.to_float()
+    a[o + 26] = rad.to_float()
+    a[o + 27] = rad.to_float()
+    a[o + 60] = x.to_float()
+    a[o + 61] = y.to_float()
+    a[o + 62] = (x + cw).to_float()
+    a[o + 63] = (y + ch).to_float()
+    if per_card_clip {
+      a[o + 16] = x.to_float()
+      a[o + 17] = y.to_float()
+      a[o + 18] = (x + cw).to_float()
+      a[o + 19] = (y + ch).to_float()
+    } else {
+      a[o + 18] = w.to_float()
+      a[o + 19] = h.to_float()
+    }
+    k += 1
+    let label = "Task #\{id}"
+    for g in 0..<label.length() {
+      let ch_code = label[g].to_int()
+      zb_put(a, k, x + 10.0 + g.to_double() * 7.5, y + 10.0, 6.5, 14.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 8] = 0.95
+      a[go + 9] = 0.95
+      a[go + 10] = 0.95
+      a[go + 12] = (ch_code % 64).to_double().to_float() * 0.015
+      a[go + 13] = (ch_code / 64).to_double().to_float() * 0.015
+      if per_card_clip {
+        a[go + 16] = x.to_float()
+        a[go + 17] = y.to_float()
+        a[go + 18] = (x + cw).to_float()
+        a[go + 19] = (y + ch).to_float()
+      } else {
+        a[go + 18] = w.to_float()
+        a[go + 19] = h.to_float()
+      }
+      k += 1
+    }
+  }
+  a
+}
+
+bench "damage reorder 3color 800x600 slot" {
+  let a = zb_reorder_3color_800x600(0, true, false)
+  let b = zb_reorder_3color_800x600(1, true, false)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder 3color 800x600 slot clipped" {
+  let a = zb_reorder_3color_800x600(0, true, true)
+  let b = zb_reorder_3color_800x600(1, true, true)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder 3color 800x600 id" {
+  let a = zb_reorder_3color_800x600(0, false, false)
+  let b = zb_reorder_3color_800x600(1, false, false)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder 3color 800x600 id clipped" {
+  let a = zb_reorder_3color_800x600(0, false, true)
+  let b = zb_reorder_3color_800x600(1, false, true)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
