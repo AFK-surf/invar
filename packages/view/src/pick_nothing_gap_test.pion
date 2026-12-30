@@ -1,0 +1,193 @@
+import "halt"
+import "signals"
+
+// The place of a pick(leave=) that shows nothing: no gap of its own at rest, whatever way it came there by
+// (pick_leave.pion).
+
+///|
+let png_mark : Int64 = 0xAA6622FFL
+
+///|
+/// The ground of what side `k` shows.
+fn png_shown(k : Int) -> Int64 { 0x000099FFL + k.to_int64() * 0x01000000L }
+
+///|
+/// A page (`held` 0), a page's list of one block (1), or one said `flips` (2), that holds a pick(leave=) of `key`, its
+/// sides made by `side`, then a mark 14 after it. `other`: whether something else is there after the mark.
+fn png_tree(row : Bool, held : Int, leave : Double, key : signals::Signal[Int], side : (View, Int) -> Unit, other? : () -> Bool) -> Tree {
+  let holds = fn(page : View) {
+    page.row(row).gap(14.0).pick(fn() { key.get() }, side, leave=leave, along_row=row)
+    page.box(fn(v : View) { v.fixed(16.0, 16.0).ground(png_mark) |> ignore }) |> ignore
+    if other is Some(on) { page.show(on, fn(v : View) { v.fixed(30.0, 30.0) |> ignore }, along_row=row) |> ignore }
+  }
+  Tree::new(fn(root : View) {
+    root.transitions_only().box(fn(page : View) {
+      page.fixed(340.0, 500.0)
+      if held > 0 {
+        page.scrolls_window(Scroll::list(), fn() { [0] }, fn(r : View, _ : Int) { r.box(fn(b : View) { holds(b) }) |> ignore }, flips=held == 2) |> ignore
+      } else {
+        holds(page)
+      }
+    }) |> ignore
+  })
+}
+
+///|
+/// A side that shows a box 60 long, 100 for 2, and nothing for an odd one.
+fn png_side(row : Bool) -> (View, Int) -> Unit {
+  fn(v : View, k : Int) {
+    let long = 60.0 + k.to_double() * 20.0
+    if k % 2 == 0 { v.box(fn(b : View) { (if row { b.fixed(long, 16.0) } else { b.fixed(16.0, long) }).ground(png_shown(k)) |> ignore }) |> ignore }
+  }
+}
+
+///|
+/// Whether anything on `ground` is seen in the last frame.
+fn png_seen(tree : Tree, ground : Int64) -> Bool {
+  let mut seen = false
+  for d in tree.drawn() { seen = seen || d.ground == ground && d.alpha > 0.0 && d.w > 0.0 && d.h > 0.0 }
+  seen
+}
+
+///|
+/// Where the mark is in the frame at `at`.
+fn png_frame(tree : Tree, row : Bool, at : Double) -> Double {
+  tree.frame(340.0, 500.0, now=at) |> ignore
+  let mut mark = -1.0
+  for d in tree.drawn() { if d.ground == png_mark { mark = if row { d.x } else { d.y } } }
+  mark
+}
+
+///|
+/// Told at `at`: by a cause (0), as an answer tells it (1), or outside a transition (2).
+fn png_tell(tree : Tree, at : Double, by : Int, f : () -> Unit) -> Unit {
+  tree.event(at, fn() { if by == 0 { transition(f) } else if by == 1 { answering(f) } else { f() } })
+}
+
+///|
+test "a pick that shows nothing: no gap at rest, whatever told it, and what it shows after that is there" {
+  for row in [false, true] {
+    for held in 0..<3 {
+      // (none picked again as it goes, 1, 3, 1: in a block said `flips` it comes back, keeping its gap)
+      for keys in [[1], [2, 1], [1, 3], [2, 1, 3], [1, 2, 1, 3], [1, 2], [1, 3, 2]] {
+        for every in [4.0, 160.0] {
+          // (told by a cause, or as `by` says where `told` has the bit of that change)
+          for by in 1..<3 {
+            for told in 0..<(1 << keys.length()) {
+              let key = signals::signal(0)
+              let tree = png_tree(row, held, 40.0, key, png_side(row))
+              png_frame(tree, row, 0.0) |> ignore
+              let last = keys.length() - 1
+              for i, k in keys {
+                let at = 100.0 + every * i.to_double()
+                png_tell(tree, at, if (told >> i) % 2 == 1 { by } else { 0 }, fn() { key.set(k) })
+                png_frame(tree, row, at) |> ignore
+                if i < last { png_frame(tree, row, at + every / 2.0) |> ignore }
+              }
+              let mark = png_frame(tree, row, 2500.0)
+              let want = if keys[last] == 2 { 114.0 } else { 0.0 }
+              if mark != want {
+                halt::saying("row \{row}, held \{held}, \{last + 1} from \{keys[0]} on every \{every}, by \{by} \{told}: the mark at rest at \{mark}, not \{want}")
+              }
+              if tree.clock_read() || tree.wake() is Some(_) { halt::saying("row \{row}, held \{held}: at rest something still asks for a frame") }
+              tree.dispose()
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a pick that shows nothing: no gap at rest, whatever else comes or goes as its place closes" {
+  for row in [false, true] {
+    for held in 0..<3 {
+      for leave in [100.0, 600.0] {
+        // (told so many ms after what goes came, and something else so many after that)
+        for shown in [8.0, 100.0, 1000.0] {
+          for then in [40.0, 120.0, 260.0] {
+            let (key, other) = (signals::signal(1), signals::signal(false))
+            let tree = png_tree(row, held, leave, key, png_side(row), other=fn() { other.get() })
+            png_frame(tree, row, 0.0) |> ignore
+            // (it comes, then it goes)
+            for turn in 0..<2 {
+              let at = 100.0 + 4000.0 * turn.to_double()
+              png_tell(tree, at, 0, fn() { key.set(2) })
+              png_frame(tree, row, at) |> ignore
+              png_tell(tree, at + shown, 0, fn() { key.set(1) })
+              png_frame(tree, row, at + shown) |> ignore
+              png_tell(tree, at + shown + then, 0, fn() { other.toggle() })
+              png_frame(tree, row, at + shown + then) |> ignore
+              let mark = png_frame(tree, row, at + 3900.0)
+              if mark != 0.0 { halt::saying("row \{row}, held \{held}, leave \{leave}, shown \{shown}, another \{then} after, turn \{turn}: the mark at rest at \{mark}") }
+            }
+            tree.dispose()
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a pick that shows nothing: what goes is seen to its end, though its place is closed before" {
+  let key = signals::signal(0)
+  let tree = png_tree(false, 0, 600.0, key, png_side(false))
+  png_frame(tree, false, 0.0) |> ignore
+  // (its place on its way to 2 as an answer tells it 1: 0 fades on after that way)
+  png_tell(tree, 100.0, 0, fn() { key.set(2) })
+  for i in 0..<70 {
+    let at = 100.0 + 8.0 * i.to_double()
+    if i == 5 { png_tell(tree, at, 0, fn() { key.set(1) }) }
+    png_frame(tree, false, at) |> ignore
+    if !png_seen(tree, png_shown(0)) { halt::saying("0 is seen no more \{8 * i} after") }
+  }
+  if png_frame(tree, false, 2500.0) != 0.0 { halt::saying("a gap at rest") }
+  tree.dispose()
+}
+
+///|
+test "a pick that shows nothing: what is put in it later is seen where its place is laid out" {
+  // (its way made longer: a show in it opens after that, or a box is put in it before)
+  for shut in [true, false] {
+    let (key, open, other) = (signals::signal(0), signals::signal(false), signals::signal(false))
+    let inner = fn(b : View) { b.fixed(16.0, 30.0).ground(png_shown(1)) |> ignore }
+    let tree = png_tree(false, 0, 100.0, key, fn(v : View, k : Int) {
+      if k == 0 {
+        v.box(fn(b : View) { b.fixed(16.0, 60.0) |> ignore }) |> ignore
+      } else if shut {
+        v.show(fn() { open.get() }, inner) |> ignore
+      } else {
+        v.at_moment(300.0, fn() { v.box(inner) |> ignore }) |> ignore
+      }
+    }, other=fn() { other.get() })
+    png_frame(tree, false, 0.0) |> ignore
+    png_tell(tree, 100.0, 0, fn() { key.set(1) })
+    png_frame(tree, false, 100.0) |> ignore
+    png_tell(tree, 220.0, 0, fn() { other.set(true) })
+    for at in [220.0, 300.0, 1500.0] { png_frame(tree, false, at) |> ignore }
+    png_tell(tree, 1600.0, 0, fn() { open.set(true) })
+    for at in [1600.0, 3000.0] { png_frame(tree, false, at) |> ignore }
+    if !png_seen(tree, png_shown(1)) { halt::saying("shut \{shut}: what is put in it is not seen") }
+    tree.dispose()
+  }
+}
+
+///|
+test "a pick that shows nothing: nothing is kept of its place once that is let go of" {
+  let (key, there) = (signals::signal(0), signals::signal(true))
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { there.get() }, fn(v : View) { v.pick(fn() { key.get() }, png_side(false), leave=40.0) }) |> ignore
+  })
+  png_frame(tree, false, 0.0) |> ignore
+  png_tell(tree, 100.0, 0, fn() { key.set(1) })
+  png_frame(tree, false, 100.0) |> ignore
+  let kept = tree.motion_aux().pick_rests.length()
+  png_tell(tree, 1000.0, 0, fn() { there.set(false) })
+  png_frame(tree, false, 1000.0) |> ignore
+  png_frame(tree, false, 3000.0) |> ignore
+  let left = tree.motion_aux().pick_rests.length()
+  if kept != 1 || left != 0 { halt::saying("\{kept} kept, \{left} left") }
+  tree.dispose()
+}

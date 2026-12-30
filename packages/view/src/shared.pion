@@ -3779,6 +3779,8 @@ struct TreeMotionAux {
   feet_lead : collections::OrderedMap[Int, (Double, Bool)]
   flight_cells : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
   pick_faders : collections::OrderedMap[Int, Int]
+  // (a pick's place with nothing in it: what is done as its way is over, come_done)
+  pick_rests : collections::OrderedMap[Int, () -> Unit]
   opens_in_sight : collections::OrderedMap[Int, Int]
   shared_how : collections::OrderedMap[Int, SharedHow]
   kept_departures : Array[(Departure, Double)]
@@ -3819,6 +3821,7 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     feet_lead: collections::ordered_map_new(),
     flight_cells: collections::ordered_map_new(),
     pick_faders: collections::ordered_map_new(),
+    pick_rests: collections::ordered_map_new(),
     opens_in_sight: collections::ordered_map_new(),
     shared_how: collections::ordered_map_new(),
     kept_departures: [],
@@ -3854,6 +3857,7 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     aux.feet_lead.clear()
     aux.flight_cells.clear()
     aux.pick_faders.clear()
+    aux.pick_rests.clear()
     aux.opens_in_sight.clear()
     aux.shared_how.clear()
     aux.kept_departures.clear()
