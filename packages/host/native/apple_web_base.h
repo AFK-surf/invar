@@ -96,6 +96,10 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic, copy) NSString *audioTok;
 @property(nonatomic, strong) PImage *snap;
 @property(nonatomic) BOOL snapping;  // a picture of it being taken (refreshSnap)
+@property(nonatomic) BOOL snapAgain; // another refreshSnap requested while snapping
+@property(nonatomic) BOOL snapTried; // at least one refreshSnap has been attempted
+@property(nonatomic) NSUInteger snapTimerGen;  // invalidates pending post-resize refreshSnap debounce
+@property(nonatomic) BOOL maskDirty;           // corner mask out of sync after a deferred place
 // a site's
 @property(nonatomic, strong) MBSiteHandler *handler;
 @property(nonatomic, strong) NSMutableArray<NSString *> *said;

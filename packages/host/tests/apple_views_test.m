@@ -4606,12 +4606,491 @@ static void run_browser_find_in_page(void) {
   mb_views_use(0);
 }
 
+static void run_web_resize_snap_and_mask(void) {
+  CGRect fr = CGRectMake(0, 0, 1200, 800);
+  PView *root = mb_views_root_of(0, fr);
+  mb_views_use(0);
+  if (!views) views = [NSMutableDictionary new];
+
+  int32_t vid = 9100;
+  MBNative *v = [MBNative new];
+  v.vid = vid;
+  v.kind = 2;
+  v.wid = -1;
+  v.box = new_box();
+  v.bg = new_bg_view();
+  v.content = new_box();
+  [v.box addSubview:v.bg];
+  [v.box addSubview:v.content];
+  MBFakeSnapshotWeb *fake = [MBFakeSnapshotWeb new];
+  v.web = (WKWebView *)fake;
+  v.loaded = YES;
+  views[@(vid)] = v;
+
+  NSImage *img1 = make_1x1_image();
+  NSImage *img2 = make_1x1_image();
+  CHECK(img1 != img2);
+
+  // 1. Loaded while hidden: refreshSnap records needsSnap, first visible place immediately captures once.
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 12, 12, 12, 12, 0);
+  [v refreshSnap];
+  CHECK(fake.handlers.count == 0);
+  CHECK(v.needsSnap == YES);
+  CHECK(v.snap == nil);
+
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(v.box.superview == root && !v.box.hidden);
+  CHECK(fake.handlers.count == 1);
+  CHECK(mb_views_snapping() == 1);
+  fake.handlers[0](img1, nil);
+  CHECK(v.snap == img1);
+  CHECK(mb_views_snapping() == 0);
+  CHECK(v.needsSnap == NO);
+
+  // 2. Repeated interactive resizes with existing snap: 0 snapshots during drag, pure translation does not reset
+  // debounce, and 1 coalesced snapshot fires after 250ms settle.
+  request_frame_count = 0;
+  mb_host_view_place(vid, 10, 20, 560, 300, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  mb_host_view_place(vid, 10, 20, 640, 330, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  mb_host_view_place(vid, 10, 20, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(fake.handlers.count == 1);
+  CHECK(v.needsSnap == YES);
+  CHECK(mb_views_snapping() == 0);
+  CHECK(request_frame_count == 0);
+
+  NSUInteger debounceGen = v.snapTimerGen;
+  mb_host_view_place(vid, 14, 24, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  mb_host_view_place(vid, 10, 20, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(v.snapTimerGen == debounceGen);
+
+  double end = CACurrentMediaTime() + 1.5;
+  while (CACurrentMediaTime() < end && fake.handlers.count < 2) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+  }
+  CHECK(fake.handlers.count == 2);
+  CHECK(mb_views_snapping() == 1);
+  CHECK(v.needsSnap == NO);
+  fake.handlers[1](img2, nil);
+  CHECK(v.snap == img2);
+  CHECK(mb_views_snapping() == 0);
+
+  // 3. Explicit mb_views_snap_all coalesces via snapAgain, preserves old snap on nil/error, and terminates if hidden.
+  mb_views_snap_all();
+  CHECK(fake.handlers.count == 3);
+  CHECK(mb_views_snapping() == 1);
+  CHECK(v.snapAgain == NO);
+
+  mb_views_snap_all();
+  CHECK(fake.handlers.count == 3);
+  CHECK(mb_views_snapping() == 1);
+  CHECK(v.snapAgain == YES);
+
+  NSError *snapErr = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
+  fake.handlers[2](nil, snapErr);
+  CHECK(v.snap == img2);  // nil/error preserves previous snapshot
+  CHECK(fake.handlers.count == 4);
+  CHECK(mb_views_snapping() == 1);
+  CHECK(v.snapAgain == NO);
+
+  request_frame_count = 0;
+  fake.handlers[3](img1, nil);
+  CHECK(mb_views_snapping() == 0);
+  CHECK(v.snapAgain == NO);
+  CHECK(v.snap == img1);
+  CHECK(request_frame_count == 1);
+
+  // snapAgain queued then view hidden before completion: ends cleanly with snapping == 0 and no loop.
+  mb_views_snap_all();
+  mb_views_snap_all();
+  CHECK(fake.handlers.count == 5);
+  CHECK(v.snapping == YES && v.snapAgain == YES);
+  mb_host_view_place(vid, 10, 20, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 0);
+  fake.handlers[4](img2, nil);
+  CHECK(v.snap == img2);
+  CHECK(mb_views_snapping() == 0);
+  CHECK(v.snapAgain == NO);
+  CHECK(v.needsSnap == YES);
+  CHECK(fake.handlers.count == 5);
+
+  // Restore visible: becameReady && needsSnap triggers an immediate refreshSnap; complete it before testing
+  // snapAgain queued then zero-sized before completion.
+  mb_host_view_place(vid, 10, 20, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(fake.handlers.count == 6);
+  fake.handlers[5](img2, nil);
+  CHECK(mb_views_snapping() == 0);
+  v.needsSnap = NO;
+  v.snapTimerGen++;
+  mb_views_snap_all();
+  mb_views_snap_all();
+  CHECK(fake.handlers.count == 7);
+  CHECK(v.snapping == YES && v.snapAgain == YES);
+  mb_host_view_place(vid, 10, 20, 0, 0, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  fake.handlers[6](img2, nil);
+  CHECK(mb_views_snapping() == 0);
+  CHECK(v.snapAgain == NO);
+  CHECK(fake.handlers.count == 7);
+
+  // Restore visible size: becameReady && needsSnap triggers an immediate refreshSnap; complete it and clear
+  // pending debounce so subsequent translation checks stay quiet.
+  mb_host_view_place(vid, 10, 20, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(fake.handlers.count == 8);
+  fake.handlers[7](img2, nil);
+  CHECK(mb_views_snapping() == 0);
+  v.needsSnap = NO;
+  v.snapTimerGen++;
+
+  // 4. Pure (x, y) translation preserves CAShapeLayer mask object/path; bgMismatch, resize, or corner change updates it.
+  CAShapeLayer *contentMask = [v.content.layer.mask isKindOfClass:CAShapeLayer.class]
+                                  ? (CAShapeLayer *)v.content.layer.mask
+                                  : nil;
+  CAShapeLayer *bgMask = [v.bg.layer.mask isKindOfClass:CAShapeLayer.class]
+                             ? (CAShapeLayer *)v.bg.layer.mask
+                             : nil;
+  CHECK(contentMask != nil && bgMask != nil);
+  CGPathRef contentPathBefore = contentMask.path;
+  CGPathRef bgPathBefore = bgMask.path;
+  CHECK(contentPathBefore != NULL && bgPathBefore != NULL);
+
+  mb_host_view_place(vid, 40, 50, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK(v.content.layer.mask == contentMask);
+  CHECK(v.bg.layer.mask == bgMask);
+  CHECK(contentMask.path == contentPathBefore);
+  CHECK(bgMask.path == bgPathBefore);
+
+  // bgMismatch: dropping v.bg.layer.mask alone triggers repair on next place with same size & corners.
+  v.bg.layer.mask = nil;
+  mb_host_view_place(vid, 41, 50, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK([v.bg.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([v.bg.layer.mask isKindOfClass:CAShapeLayer.class] && [v.content.layer.mask isKindOfClass:CAShapeLayer.class]) {
+    CGRect bgBox = CGPathGetBoundingBox(((CAShapeLayer *)v.bg.layer.mask).path);
+    CGRect ctBox = CGPathGetBoundingBox(((CAShapeLayer *)v.content.layer.mask).path);
+    CHECK(CGRectEqualToRect(bgBox, ctBox));
+  }
+
+  // wantMask != hasMask: so does the content's own mask gone alone.
+  v.content.layer.mask = nil;
+  mb_host_view_place(vid, 42, 50, 720, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK([v.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+
+  CGPathRef savedPath = CGPathCreateCopy(((CAShapeLayer *)v.content.layer.mask).path);
+  mb_host_view_place(vid, 41, 50, 500, 360, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK([v.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CHECK([v.bg.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CHECK(!CGPathEqualToPath(((CAShapeLayer *)v.content.layer.mask).path, savedPath));
+  CHECK(CGPathEqualToPath(((CAShapeLayer *)v.content.layer.mask).path,
+                          ((CAShapeLayer *)v.bg.layer.mask).path));
+
+  CGPathRelease(savedPath);
+  savedPath = CGPathCreateCopy(((CAShapeLayer *)v.content.layer.mask).path);
+  mb_host_view_place(vid, 41, 50, 500, 360, 0, 0, 1200, 800, 24, 24, 24, 24, 1);
+  CHECK([v.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CHECK([v.bg.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CHECK(!CGPathEqualToPath(((CAShapeLayer *)v.content.layer.mask).path, savedPath));
+  CHECK(CGPathEqualToPath(((CAShapeLayer *)v.content.layer.mask).path,
+                          ((CAShapeLayer *)v.bg.layer.mask).path));
+  CGPathRelease(savedPath);
+
+  // 5. Closing while a snapshot and coalesced snapAgain are pending clears snapAgain and ignores stale callback.
+  mb_views_snap_all();
+  mb_views_snap_all();
+  CHECK(fake.handlers.count == 9);
+  CHECK(v.snapping == YES && v.snapAgain == YES);
+  mb_host_view_close(vid);
+  CHECK(v.closed == YES && v.snapAgain == NO);
+  CHECK(mb_views_snapping() == 0);
+  fake.handlers[8](img1, nil);
+  CHECK(fake.handlers.count == 9);
+  CHECK(v.snap == img2);
+
+  // 6. Failed initial snapshot sets snapTried so subsequent interactive resizes stay debounced (0 immediate IPCs).
+  int32_t fvid = 9101;
+  MBNative *fv = [MBNative new];
+  fv.vid = fvid;
+  fv.kind = 2;
+  fv.wid = -1;
+  fv.box = new_box();
+  fv.bg = new_bg_view();
+  fv.content = new_box();
+  [fv.box addSubview:fv.bg];
+  [fv.box addSubview:fv.content];
+  MBFakeSnapshotWeb *ffake = [MBFakeSnapshotWeb new];
+  fv.web = (WKWebView *)ffake;
+  fv.loaded = YES;
+  views[@(fvid)] = fv;
+  mb_host_view_place(fvid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(ffake.handlers.count == 1);
+  CHECK(fv.snapTried == YES);
+  ffake.handlers[0](nil, snapErr);
+  CHECK(fv.snap == nil && fv.snapTried == YES && mb_views_snapping() == 0);
+  mb_host_view_place(fvid, 10, 20, 560, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  mb_host_view_place(fvid, 10, 20, 640, 320, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  mb_host_view_place(fvid, 10, 20, 720, 360, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(ffake.handlers.count == 1);
+  mb_host_view_close(fvid);
+
+  // 7. Stream view (kind 4) deferred hide via stream_leaves with changed size/corners updates mask on same-rect restore.
+  int32_t svid = open_stream();
+  CHECK(svid > 0);
+  MBNative *sv = views[@(svid)];
+  mb_host_view_place(svid, 10, 20, 200, 100, 0, 0, 1200, 800, 10, 10, 10, 10, 1);
+  CHECK([sv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([sv.content.layer.mask isKindOfClass:CAShapeLayer.class]) {
+    CHECK(fabs(CGPathGetBoundingBox(((CAShapeLayer *)sv.content.layer.mask).path).size.width - 200.0) < 0.5);
+  }
+  mb_host_view_place(svid, 10, 20, 300, 100, 0, 0, 1200, 800, 20, 20, 20, 20, 0);
+  CHECK(sv.maskDirty == YES);
+  mb_host_view_place(svid, 10, 20, 300, 100, 0, 0, 1200, 800, 20, 20, 20, 20, 1);
+  CHECK(sv.maskDirty == NO);
+  CHECK([sv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([sv.content.layer.mask isKindOfClass:CAShapeLayer.class]) {
+    CHECK(fabs(CGPathGetBoundingBox(((CAShapeLayer *)sv.content.layer.mask).path).size.width - 300.0) < 0.5);
+  }
+  mb_host_view_close(svid);
+
+  // 8. INVAR_RECORD=1 mode: resizing an already-snapped page requests an immediate snapshot (single-flight coalesced
+  // via snapAgain) and preserves the owed at-rest debounce capture after the coalesced snapshot completes.
+  const char *prevRecord = getenv("INVAR_RECORD");
+  NSString *savedRecord = prevRecord ? @(prevRecord) : nil;
+  setenv("INVAR_RECORD", "1", 1);
+  @try {
+    int32_t rvid = 9102;
+    MBNative *rv = [MBNative new];
+    rv.vid = rvid;
+    rv.kind = 2;
+    rv.wid = -1;
+    rv.box = new_box();
+    rv.bg = new_bg_view();
+    rv.content = new_box();
+    [rv.box addSubview:rv.bg];
+    [rv.box addSubview:rv.content];
+    MBFakeSnapshotWeb *rfake = [MBFakeSnapshotWeb new];
+    rv.web = (WKWebView *)rfake;
+    rv.loaded = YES;
+    views[@(rvid)] = rv;
+
+    mb_host_view_place(rvid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+    CHECK(rfake.handlers.count == 1);
+    rfake.handlers[0](img1, nil);
+    CHECK(rv.snap == img1 && rv.snapTried == YES && rv.needsSnap == NO && mb_views_snapping() == 0);
+
+    // Resize #1 fires immediately; Resize #2 while in flight coalesces into snapAgain (concurrency stays 1).
+    mb_host_view_place(rvid, 10, 20, 560, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+    CHECK(rfake.handlers.count == 2);
+    CHECK(rv.snapping == YES && rv.snapAgain == NO && rv.needsSnap == YES && mb_views_snapping() == 1);
+
+    mb_host_view_place(rvid, 10, 20, 680, 340, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+    CHECK(rfake.handlers.count == 2);
+    CHECK(rv.snapping == YES && rv.snapAgain == YES && rv.needsSnap == YES && mb_views_snapping() == 1);
+
+    // Resize #1 finishes -> launches coalesced Resize #2 and keeps needsSnap == YES for the at-rest capture.
+    rfake.handlers[1](img2, nil);
+    CHECK(rfake.handlers.count == 3);
+    CHECK(rv.snapping == YES && rv.snapAgain == NO && rv.needsSnap == YES && mb_views_snapping() == 1);
+
+    // Resize #2 finishes -> still owes the at-rest debounce capture.
+    rfake.handlers[2](img1, nil);
+    CHECK(rv.snapping == NO && rv.needsSnap == YES && mb_views_snapping() == 0);
+
+    double restEnd = CACurrentMediaTime() + 1.5;
+    while (CACurrentMediaTime() < restEnd && rfake.handlers.count < 4) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+    }
+    CHECK(rfake.handlers.count == 4);
+    CHECK(rv.snapping == YES && rv.needsSnap == NO);
+    rfake.handlers[3](img2, nil);
+    CHECK(rv.snap == img2 && mb_views_snapping() == 0);
+    mb_host_view_close(rvid);
+  } @finally {
+    if (savedRecord) {
+      setenv("INVAR_RECORD", savedRecord.UTF8String, 1);
+    } else {
+      unsetenv("INVAR_RECORD");
+    }
+  }
+
+  // 9. Stale debounce timer cancellation (snapTimerGen != gen) across repeated resizes, snap_all, and hide.
+  int32_t gvid = 9103;
+  MBNative *gv = [MBNative new];
+  gv.vid = gvid;
+  gv.kind = 2;
+  gv.wid = -1;
+  gv.box = new_box();
+  gv.bg = new_bg_view();
+  gv.content = new_box();
+  [gv.box addSubview:gv.bg];
+  [gv.box addSubview:gv.content];
+  MBFakeSnapshotWeb *gfake = [MBFakeSnapshotWeb new];
+  gv.web = (WKWebView *)gfake;
+  gv.loaded = YES;
+  views[@(gvid)] = gv;
+
+  mb_host_view_place(gvid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(gfake.handlers.count == 1);
+  gfake.handlers[0](img1, nil);
+
+  // A drag longer than the wait at rest: each step puts the picture off, none is asked till it ends (a step held up as
+  // long as the wait is a rest, and right to ask).
+  BOOL heldUp = NO;
+  for (int i = 1; i <= 5; i++) {
+    double at = CACurrentMediaTime();
+    mb_host_view_place(gvid, 10, 20, 440 + i * 16, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+    while (CACurrentMediaTime() < at + 0.12) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+    if (CACurrentMediaTime() - at > 0.2) heldUp = YES;
+    if (!heldUp) CHECK(gfake.handlers.count == 1);
+  }
+  [gfake.handlers removeAllObjects];
+  [gfake.handlers addObject:^(PImage *i, NSError *e) { (void)i, (void)e; }];
+  gv.snapping = gv.snapAgain = NO;
+
+  mb_host_view_place(gvid, 10, 20, 520, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  NSUInteger gen1 = gv.snapTimerGen;
+  mb_host_view_place(gvid, 10, 20, 600, 320, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  NSUInteger gen2 = gv.snapTimerGen;
+  CHECK(gen2 != gen1);
+
+  mb_views_snap_all();
+  NSUInteger gen3 = gv.snapTimerGen;
+  CHECK(gen3 != gen2);
+  CHECK(gfake.handlers.count == 2);
+  gfake.handlers[1](img2, nil);
+  CHECK(gv.needsSnap == NO);
+
+  // Another resize followed by hide invalidates the pending debounce timer too.
+  mb_host_view_place(gvid, 10, 20, 640, 320, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  NSUInteger gen4 = gv.snapTimerGen;
+  CHECK(gen4 != gen3);
+  mb_host_view_place(gvid, 10, 20, 640, 320, 0, 0, 1200, 800, 0, 0, 0, 0, 0);
+  CHECK(gv.snapTimerGen != gen4);
+
+  double quietEnd = CACurrentMediaTime() + 0.35;
+  while (CACurrentMediaTime() < quietEnd) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+  }
+  CHECK(gfake.handlers.count == 2);
+  mb_host_view_close(gvid);
+
+  // 10. wantMask != hasMask: corner radius toggling 0 -> >0 -> 0 installs and clears CAShapeLayer masks on content & bg.
+  int32_t mvid = 9104;
+  MBNative *mv = [MBNative new];
+  mv.vid = mvid;
+  mv.kind = 2;
+  mv.wid = -1;
+  mv.box = new_box();
+  mv.bg = new_bg_view();
+  mv.content = new_box();
+  [mv.box addSubview:mv.bg];
+  [mv.box addSubview:mv.content];
+  MBFakeSnapshotWeb *mfake = [MBFakeSnapshotWeb new];
+  mv.web = (WKWebView *)mfake;
+  mv.loaded = YES;
+  views[@(mvid)] = mv;
+
+  mb_host_view_place(mvid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(mv.content.layer.mask == nil);
+  CHECK(mv.bg.layer.mask == nil);
+
+  mb_host_view_place(mvid, 10, 20, 440, 300, 0, 0, 1200, 800, 12, 12, 12, 12, 1);
+  CHECK([mv.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  CHECK([mv.bg.layer.mask isKindOfClass:CAShapeLayer.class]);
+
+  mb_host_view_place(mvid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(mv.content.layer.mask == nil);
+  CHECK(mv.bg.layer.mask == nil);
+  mb_host_view_close(mvid);
+}
+
+// A page is owed a picture for snapshots by what changed out of sight (the page it is at, its size): asked as it is
+// shown again, as nothing is being dragged there, and mb_host_drive's 4, INVAR_RECORD, iOS's shot() and host::snapshot
+// draw the one kept as it is.
+static void run_web_shown_again_snap(void) {
+  mb_views_root_of(0, CGRectMake(0, 0, 1200, 800));
+  mb_views_use(0);
+  if (!views) views = [NSMutableDictionary new];
+  int32_t vid = 9110;
+  MBNative *v = [MBNative new];
+  v.vid = vid;
+  v.kind = 2;
+  v.wid = -1;
+  v.box = new_box();
+  v.bg = new_bg_view();
+  v.content = new_box();
+  [v.box addSubview:v.bg];
+  [v.box addSubview:v.content];
+  MBFakeSnapshotWeb *fake = [MBFakeSnapshotWeb new];
+  v.web = (WKWebView *)fake;
+  v.loaded = YES;
+  views[@(vid)] = v;
+  NSImage *first = make_1x1_image(), *second = make_1x1_image();
+
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(fake.handlers.count == 1);
+  fake.handlers.lastObject(first, nil);
+  CHECK(v.snap == first);
+
+  // At another page since it was hidden.
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 0);
+  [v refreshSnap];
+  CHECK(fake.handlers.count == 1 && v.needsSnap);
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(fake.handlers.count == 2);
+  fake.handlers.lastObject(second, nil);
+  CHECK(v.snap == second);
+
+  // Of another size since it was hidden.
+  NSUInteger asked = fake.handlers.count;
+  mb_host_view_place(vid, 10, 20, 640, 360, 0, 0, 1200, 800, 0, 0, 0, 0, 0);
+  CHECK(fake.handlers.count == asked);
+  mb_host_view_place(vid, 10, 20, 640, 360, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(fake.handlers.count == asked + 1);
+  mb_host_view_close(vid);
+}
+
+// A page slow to take a picture of (each longer than the wait at rest): as nothing changes any more the asks end.
+static void run_web_slow_snap_ends(void) {
+  mb_views_root_of(0, CGRectMake(0, 0, 1200, 800));
+  mb_views_use(0);
+  if (!views) views = [NSMutableDictionary new];
+  int32_t vid = 9111;
+  MBNative *v = [MBNative new];
+  v.vid = vid;
+  v.kind = 2;
+  v.wid = -1;
+  v.box = new_box();
+  v.bg = new_bg_view();
+  v.content = new_box();
+  [v.box addSubview:v.bg];
+  [v.box addSubview:v.content];
+  MBFakeSnapshotWeb *fake = [MBFakeSnapshotWeb new];
+  v.web = (WKWebView *)fake;
+  v.loaded = YES;
+  views[@(vid)] = v;
+  NSImage *img = make_1x1_image();
+
+  mb_host_view_place(vid, 10, 20, 440, 300, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  CHECK(fake.handlers.count == 1);
+  fake.handlers[0](img, nil);
+
+  // Of another size since it was hidden, then shown and left alone; each picture asked is there 0.3 s later.
+  mb_host_view_place(vid, 10, 20, 640, 360, 0, 0, 1200, 800, 0, 0, 0, 0, 0);
+  mb_host_view_place(vid, 10, 20, 640, 360, 0, 0, 1200, 800, 0, 0, 0, 0, 1);
+  NSUInteger answered = 1;
+  for (int i = 0; i < 3; i++) {
+    double end = CACurrentMediaTime() + 0.3;
+    while (CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+    if (answered < fake.handlers.count) fake.handlers[answered++](img, nil);
+  }
+  CHECK(fake.handlers.count <= 3);  // the first, the one as it is shown, the one at rest
+  CHECK(mb_views_snapping() == 0);
+  mb_host_view_close(vid);
+}
+
 // Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks,
 // rebalanced so Lane A (part 1 -> part 3) and Lane B (mac_page_keys_test -> part 2 -> part 4) keep total WebKit
 // processes including mac_page_keys_test at <= 2 while WebGL shader checks run in dual-lane CI and <= 4 afterwards
 // (and in single-lane CI, where all four WebKit parts run once mac_page_keys_test releases part 2);
-// part 5 holds the pure camera/stream/look checks that never touch WebKit (gated behind WebGL in dual-lane CI so
-// AVFoundation/IOSurface/NSWindow work stays out of the Chrome window, and running immediately in single-lane CI).
+// part 5 holds the pure camera/stream/look and fake-WebView snapshot/mask checks that never spawn WebKit (gated behind
+// WebGL in dual-lane CI so AVFoundation/IOSurface/NSWindow work stays out of the Chrome window, and running immediately
+// in single-lane CI).
 // (One not in here does not compile: a static function unused.) A part goes by a name of its own, so what the app
 // and WebKit keep on the device under the program's is the other's no more than another app's: the first browser a
 // program opens deletes every partition it finds left to delete. The checks that count or make files in the one
@@ -4658,6 +5137,9 @@ static const struct {
     C(5, run_camera_luma),
     C(5, run_camera),
     C(5, run_camera_races),
+    C(5, run_web_shown_again_snap),
+    C(5, run_web_resize_snap_and_mask),
+    C(5, run_web_slow_snap_ends),
 #undef C
 };
 

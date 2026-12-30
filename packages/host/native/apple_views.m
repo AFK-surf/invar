@@ -2114,6 +2114,13 @@ static void looks_as_it_was(MBNative *v) {
   layer_looks_till(l, look, till);
 }
 
+// Whether this run writes pictures of the app as they are, without asking for its pages' anew first (mb_host_drive's 4,
+// INVAR_RECORD, iOS's shot()): a page's is asked at each new size there too, one at a time.
+static BOOL pictures_read(void) {
+  return invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64") ||
+         invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_RECORD");
+}
+
 void mb_host_view_place(int32_t vid, double x, double y, double w, double h, double cx0, double cy0, double cx1,
                         double cy1, double r0, double r1, double r2, double r3, int32_t shown) {
   MBNative *v = views[@(vid)];
@@ -2132,6 +2139,8 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
       v.r3 == r3)
     return;
   BOOL resized = !v.placed || v.w != w || v.h != h;
+  BOOL cornersChanged = !v.placed || v.r0 != r0 || v.r1 != r1 || v.r2 != r2 || v.r3 != r3;
+  BOOL wasReady = v.placed && v.shown && v.box.superview == views_root && v.w > 0 && v.h > 0;
   // (its window held till a time, its hole there with it: seen in it, it looks till then as it does now, however often it
   // is placed meanwhile)
   double till = v.box.hidden || v.box.superview != views_root ? 0 : mb_render_held_till(wid);
@@ -2159,6 +2168,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   // Defer embedded frame, clip, and corner-mask writes while WebKit owns its system fullscreen window.
   if (v.kind == 5 && v.browserFullscreen) {
     v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
+    if (resized || cornersChanged) v.maskDirty = YES;
     v.fullscreenNeedsRestore = YES;
     return;
   }
@@ -2166,6 +2176,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   [CATransaction setDisableActions:YES];
   if (v.kind == 4 && !s && !v.box.hidden && v.box.superview == views_root && !mb_render_clear_of(wid)) {
     v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
+    if (resized || cornersChanged) v.maskDirty = YES;
     stream_leaves(v);
     [CATransaction commit];
     return;
@@ -2218,12 +2229,19 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   } else
 #endif
   // (the mask it has asked, not what was told last: a stream's view leaves as it was, its new corners only told)
-  if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.content.layer.mask) {
+  {
+    BOOL wantMask = r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0;
+    BOOL hasMask = [v.content.layer.mask isKindOfClass:CAShapeLayer.class];
+    BOOL bgMismatch = v.bg != nil && ([v.bg.layer.mask isKindOfClass:CAShapeLayer.class] != wantMask);
+    if ((wantMask || hasMask || bgMismatch) &&
+        (v.maskDirty || resized || cornersChanged || wantMask != hasMask || bgMismatch)) {
 #if TARGET_OS_OSX
-    v.content.wantsLayer = YES;
+      v.content.wantsLayer = YES;
 #endif
-    round_layer(v.content, r0, r1, r2, r3);
-    if (v.bg) round_layer(v.bg, r0, r1, r2, r3);
+      round_layer(v.content, r0, r1, r2, r3);
+      if (v.bg) round_layer(v.bg, r0, r1, r2, r3);
+    }
+    v.maskDirty = NO;
   }
   v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
   [CATransaction commit];
@@ -2266,11 +2284,18 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
          fmax(fmax(k0, k1), fmax(k2, k3)) * px, k0 * px, k1 * px, k2 * px, k3 * px);
   }
   if (is_page(v)) {
-    if (s && (resized || v.needsSnap)) {
-      v.needsSnap = NO;
-      [v refreshSnap];
-    } else if (!s && resized) {
-      v.needsSnap = YES;
+    BOOL becameReady = s && w > 0 && h > 0 && !wasReady;
+    if (resized) v.needsSnap = YES;
+    if (s && v.needsSnap && (resized || becameReady)) {
+      BOOL first = !v.snapTried;
+      if (first || becameReady || pictures_read()) [v refreshSnap];
+      // Once more at rest: one asked as the size changes may be of the page not laid out for it yet.
+      if (!first) {
+        v.needsSnap = YES;
+        [v scheduleResizeSnap];
+      }
+    } else if (!s) {
+      v.snapTimerGen++;
     }
   }
 }
@@ -2334,6 +2359,8 @@ void mb_host_view_close(int32_t vid) {
   if (!v) return;
   [views removeObjectForKey:@(vid)];
   v.closed = YES;
+  v.snapAgain = NO;
+  v.snapTimerGen++;
 #if TARGET_OS_OSX
   if (@available(macOS 11.3, *)) {
     for (MBBrowserDownload *x in v.downloads.allValues) [x cancel];
