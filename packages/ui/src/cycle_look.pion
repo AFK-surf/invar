@@ -955,6 +955,7 @@ let cycle_looks_gone : signals::Ref[Int] = signals::ref_new(0)
 /// Each tagged instance (`tagged`, in their order) drawn with its look, its tag let go: the spinners that may be handed
 /// over (`cands`) alone, or all but them. One the compositor turns (`turned`) drawn as nothing here.
 fn Ctx::cycle_looks_apply(self : Ctx, tagged : Array[Int], boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool, has_tag_co : Bool) -> Unit {
+  self.detach_inst(keep=true)
   let a = self.inst
   cycle_looks_gone.v = cycle_looks_gone.v + tagged.length()
   for q in tagged {

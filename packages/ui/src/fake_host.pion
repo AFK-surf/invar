@@ -4953,6 +4953,12 @@ fn FakeHost::drive_stop(self : FakeHost) -> Unit {
 fn FakeHost::drive_frame(self : FakeHost, at : Double) -> Unit {
   let c = g()
   let len = self.drive_n * inst_size
+  if len > 0 {
+    c.detach_inst()
+    c.ensure_inst(len)
+  } else {
+    c.detach_inst()
+  }
   if c.inst.length() < len {
     return
   }

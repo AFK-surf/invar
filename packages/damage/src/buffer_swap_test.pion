@@ -1,0 +1,434 @@
+// Unit tests for zero-copy Damage buffer swapping (`next_taking`, `prev_is`, `take_spare_inst`,
+// `offer_spare_inst`), multi-window isolation, and flat zero-RC `merge_near` / `add_parts_batch`.
+
+fn bs_make_box(x : Double, y : Double, w : Double, h : Double, r : Double, g : Double, b : Double) -> FixedArray[Float] {
+  let a = FixedArray::make(inst_size, f0)
+  a[0] = x.to_float()
+  a[1] = y.to_float()
+  a[2] = w.to_float()
+  a[3] = h.to_float()
+  a[5] = f0
+  a[8] = r.to_float()
+  a[9] = g.to_float()
+  a[10] = b.to_float()
+  a[11] = f1
+  a[16] = f0
+  a[17] = f0
+  a[18] = (1000.0).to_float()
+  a[19] = (1000.0).to_float()
+  a
+}
+
+fn bs_make_frame(n : Int, seed : Int) -> FixedArray[Float] {
+  let buf = FixedArray::make(n * inst_size, f0)
+  for i in 0..<n {
+    let o = i * inst_size
+    let x = ((i * 37 + seed * 13) % 700).to_double()
+    let y = ((i * 23 + seed * 7) % 500).to_double()
+    buf[o] = x.to_float()
+    buf[o + 1] = y.to_float()
+    buf[o + 2] = (40.0).to_float()
+    buf[o + 3] = (24.0).to_float()
+    buf[o + 5] = f0
+    buf[o + 8] = (((i + seed) % 3).to_double() * 0.3 + 0.1).to_float()
+    buf[o + 9] = (0.4).to_float()
+    buf[o + 10] = (0.7).to_float()
+    buf[o + 11] = f1
+    buf[o + 16] = f0
+    buf[o + 17] = f0
+    buf[o + 18] = (800.0).to_float()
+    buf[o + 19] = (600.0).to_float()
+  }
+  buf
+}
+
+fn bs_rects_exact(a : Array[(Double, Double, Double, Double)], b : Array[(Double, Double, Double, Double)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 || a[i].2 != b[i].2 || a[i].3 != b[i].3 {
+      return false
+    }
+  }
+  true
+}
+
+fn bs_fill_frame(dst : FixedArray[Float], n : Int, seed : Int) -> Unit {
+  for i in 0..<n {
+    let o = i * inst_size
+    let x = ((i * 37 + seed * 13) % 700).to_double()
+    let y = ((i * 23 + seed * 7) % 500).to_double()
+    dst[o] = x.to_float()
+    dst[o + 1] = y.to_float()
+    dst[o + 2] = (40.0).to_float()
+    dst[o + 3] = (24.0).to_float()
+    dst[o + 5] = f0
+    dst[o + 8] = (((i + seed) % 3).to_double() * 0.3 + 0.1).to_float()
+    dst[o + 9] = (0.4).to_float()
+    dst[o + 10] = (0.7).to_float()
+    dst[o + 11] = f1
+    dst[o + 16] = f0
+    dst[o + 17] = f0
+    dst[o + 18] = (800.0).to_float()
+    dst[o + 19] = (600.0).to_float()
+  }
+}
+
+test "buffer swap: two-buffer ping-pong matches copy path across dirty, unchanged, and resize frames" {
+  let d_ref = Damage::new()
+  let d_swap = Damage::new()
+  let n = 16
+  let mut cur = bs_make_frame(n, 0)
+  for f in 0..<12 {
+    let seed = if f == 4 || f == 5 { 3 } else { f }
+    let count = if f == 7 { 20 } else { n }
+    // Reference path (`Damage::next`, copy).
+    let ref_buf = bs_make_frame(count, seed)
+    let want = d_ref.next(ref_buf, count, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+    // Swap path: detach before overwriting, hand `cur` with `Damage::next_taking`.
+    if d_swap.prev_is(cur) {
+      let spare = d_swap.take_spare_inst(cur, cur)
+      cur = if spare.length() >= count * inst_size { spare } else { bs_make_frame(count, seed) }
+    } else if cur.length() < count * inst_size {
+      cur = FixedArray::make(count * inst_size, f0)
+    }
+    bs_fill_frame(cur, count, seed)
+    let got = d_swap.next_taking(cur, count, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+    debug_assert(bs_rects_exact(got, want), "frame \{f}: swap dirty rects must match copy path")
+    debug_assert(d_swap.why() == d_ref.why(), "frame \{f}: why must match")
+    if f != 4 && f != 5 {
+      // Every dirty frame swaps `cur` directly into `self.prev`.
+      debug_assert(d_swap.prev_is(cur), "frame \{f}: dirty frame must adopt cur as prev")
+    }
+    // `take_spare_inst` must never alias `prev`.
+    let probe = d_swap.take_spare_inst(cur, cur)
+    if probe.length() > 0 {
+      debug_assert(!d_swap.prev_is(probe), "spare must never alias prev")
+      d_swap.offer_spare_inst(probe)
+    }
+  }
+}
+
+test "buffer swap: diff_whole and unchanged frames stay bit-exact under next_taking" {
+  let d_ref = Damage::new()
+  let d_swap = Damage::new()
+  let f0_ref = bs_make_box(10.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let f0_swap = bs_make_box(10.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let _ = d_ref.next(f0_ref, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  let _ = d_swap.next_taking(f0_swap, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d_swap.prev_is(f0_swap), "initial frame adopted")
+  // Single small change triggers diff_whole=true with count==self.n.
+  let f1_ref = bs_make_box(20.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let f1_swap = bs_make_box(20.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let want1 = d_ref.next(f1_ref, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  let got1 = d_swap.next_taking(f1_swap, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(bs_rects_exact(got1, want1), "diff_whole swap matches reference")
+  debug_assert(d_swap.prev_is(f1_swap), "diff_whole swap adopted f1_swap")
+  // Unchanged frame must not corrupt prev or drop f0_swap spare.
+  let f2_swap = bs_make_box(20.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let got2 = d_swap.next_taking(f2_swap, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(got2.is_empty(), "unchanged frame has empty damage")
+  debug_assert(d_swap.prev_is(f1_swap), "unchanged frame keeps previous prev")
+  let spare = d_swap.take_spare_inst(f2_swap, f1_swap)
+  debug_assert(physical_equal(spare, f0_swap), "spare recycled old prev f0_swap")
+}
+
+test "buffer swap: multi-window window_take/window_fresh keeps prev and spare strictly isolated" {
+  let d = Damage::new()
+  let w0_a = bs_make_frame(10, 1)
+  let _ = d.next_taking(w0_a, 10, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+  let w0_restore = d.window_take()
+
+  // Window 1 gets a fresh Damage state.
+  d.window_fresh()
+  debug_assert(!d.prev_is(w0_a), "fresh window must not see window 0 prev")
+  let w1_a = bs_make_frame(6, 1)
+  let w1_r0 = d.next_taking(w1_a, 6, 400.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(w1_r0.length() == 1 && w1_r0[0].2 < 0.0, "window 1 first frame is whole")
+  let w1_b = bs_make_frame(6, 2)
+  let w1_r1 = d.next_taking(w1_b, 6, 400.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  let w1_spare = d.take_spare_inst(w1_b, w1_b)
+  debug_assert(physical_equal(w1_spare, w1_a), "window 1 spare is w1_a")
+  debug_assert(!physical_equal(w1_spare, w0_a), "window 1 spare must not alias window 0")
+  let w1_restore = d.window_take()
+
+  // Restore Window 0 and compare against a clean single-window reference.
+  w0_restore()
+  debug_assert(d.prev_is(w0_a), "window 0 restored prev is w0_a")
+  let d_ref = Damage::new()
+  let _ = d_ref.next(bs_make_frame(10, 1), 10, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+  let w0_b = bs_make_frame(10, 2)
+  let got_w0 = d.next_taking(w0_b, 10, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+  let want_w0 = d_ref.next(bs_make_frame(10, 2), 10, 800.0, 600.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(bs_rects_exact(got_w0, want_w0), "window 0 damage unaffected by window 1")
+
+  // Restore Window 1 and verify its state stayed intact.
+  w1_restore()
+  debug_assert(d.prev_is(w1_b), "window 1 restored prev is w1_b")
+  debug_assert(!w1_r1.is_empty(), "window 1 second frame had damage")
+  let w1_idle = d.next_taking(bs_make_frame(6, 2), 6, 400.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(w1_idle.is_empty(), "window 1 idle frame unchanged after window 0 activity")
+}
+
+test "buffer swap: borrowed prev_owned=false buffer is never overwritten by units reuse or next" {
+  // 1) diff_whole with Damage::next must allocate an owned buffer instead of patching borrowed prev.
+  let d1 = Damage::new()
+  let b1 = bs_make_box(10.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let b1_x0 = b1[0].reinterpret_as_int()
+  let _ = d1.next_taking(b1, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d1.prev_is(b1) && !d1.prev_owned, "frame 0 borrowed b1 with prev_owned=false")
+  let f1_edit = bs_make_box(25.0, 10.0, 40.0, 20.0, 1.0, 0.0, 0.0)
+  let _ = d1.next(f1_edit, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d1.prev_owned && !d1.prev_is(b1), "diff_whole non-swap must transition to owned buffer")
+  debug_assert(b1[0].reinterpret_as_int() == b1_x0, "borrowed b1 must not be mutated by diff_whole")
+
+  // 2) Full blit_floats path with Damage::next must allocate instead of overwriting borrowed prev.
+  let d2 = Damage::new()
+  let b2 = bs_make_frame(4, 1)
+  let b2_x0 = b2[0].reinterpret_as_int()
+  let _ = d2.next_taking(b2, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d2.prev_is(b2) && !d2.prev_owned, "frame 0 borrowed b2")
+  let f2_small = bs_make_frame(2, 2)
+  let _ = d2.next(f2_small, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d2.prev_owned && !d2.prev_is(b2), "blit non-swap must transition to owned buffer")
+  debug_assert(b2[0].reinterpret_as_int() == b2_x0, "borrowed b2 must not be mutated by full blit")
+
+  // 3) units_of fast swap must never hand borrowed prev into self.units.
+  let d3 = Damage::new()
+  let b3 = bs_make_frame(3, 7)
+  let b3_x0 = b3[0].reinterpret_as_int()
+  let _ = d3.next_taking(b3, 3, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  debug_assert(d3.prev_is(b3) && !d3.prev_owned, "frame 0 borrowed b3")
+  let g_id = 42
+  let g_inst = bs_make_box(0.0, 0.0, 20.0, 20.0, 0.0, 1.0, 0.0)
+  d3.group_set(g_id, g_inst, 1)
+  let frame_g = make_floats(inst_size * 2, f0)
+  // Emit kind 13 header pointing to group g_id.
+  frame_g[0] = Float::from_double(10.0)
+  frame_g[1] = Float::from_double(20.0)
+  frame_g[5] = Float::from_double(13.0)
+  frame_g[11] = f1
+  frame_g[12] = Float::from_double(g_id.to_double())
+  frame_g[14] = f1
+  let (u1, un1) = d3.units_of(frame_g, 1)
+  let _ = d3.next(u1, un1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, groups=true)
+  debug_assert(d3.prev_owned && !d3.prev_is(b3), "units swap must take ownership of self.units")
+  debug_assert(!physical_equal(d3.units, b3), "borrowed b3 must never enter self.units")
+  frame_g[0] = Float::from_double(88.0)
+  let _ = d3.units_of(frame_g, 1)
+  debug_assert(b3[0].reinterpret_as_int() == b3_x0, "subsequent units_of must not mutate borrowed b3")
+
+  // 4) offer_spare_inst accepts equal-sized non-empty buffer and rejects smaller / empty / self.shown.
+  let d4 = Damage::new()
+  let sp_a = make_floats(inst_size * 4, f0)
+  let sp_b = make_floats(inst_size * 4, f0)
+  let sp_small = make_floats(inst_size * 2, f0)
+  d4.offer_spare_inst(sp_a)
+  d4.offer_spare_inst(sp_b)
+  d4.offer_spare_inst(sp_small)
+  d4.offer_spare_inst(make_floats(0, f0))
+  d4.offer_spare_inst(d4.shown)
+  let got_sp = d4.take_spare_inst(make_floats(0, f0), make_floats(0, f0))
+  debug_assert(physical_equal(got_sp, sp_b), "offer_spare_inst replaces equal size and ignores smaller/empty/shown")
+}
+
+test "merge_near flat buffer: handles >32 rects, orders, empty rects, and limit probing" {
+  let s = Scratch::new()
+  let parts : Array[Rect] = []
+  let orders : Array[Int] = []
+  let more : Array[Rect] = []
+  let more_at : Array[Int] = []
+  // 40 rects exceeds initial merge_x0 capacity (32), forcing reallocation.
+  for i in 0..<40 {
+    let x = (i * 20).to_double()
+    more.push(Rect::{ x0: x, y0: 0.0, x1: x + 15.0, y1: 15.0 })
+    more_at.push(40 - i)
+  }
+  // Include an empty rect that must be ignored cleanly.
+  more.push(Rect::{ x0: 10.0, y0: 10.0, x1: 10.0, y1: 20.0 })
+  more_at.push(0)
+  s.add_parts_batch(parts, more, orders, more_at)
+  debug_assert(parts.length() == 1, "40 adjacent rects merge into 1, got \{parts.length()}")
+  debug_assert(parts[0].x0 == 0.0 && parts[0].y0 == 0.0 && parts[0].x1 == 795.0 && parts[0].y1 == 15.0, "merged bounds exact")
+  debug_assert(orders.length() == 1 && orders[0] == 1, "minimum non-empty order preserved, got len=\{orders.length()} first=\{orders[0]}")
+
+  // Direct merge_near with an empty rect and tight limit.
+  let p2 : Array[Rect] = [
+    Rect::{ x0: 0.0, y0: 0.0, x1: 100.0, y1: 100.0 },
+    Rect::{ x0: 10.0, y0: 10.0, x1: 10.0, y1: 10.0 },
+    Rect::{ x0: 110.0, y0: 0.0, x1: 210.0, y1: 100.0 },
+  ]
+  let o2 : Array[Int] = [5, 2, 3]
+  s.merge_near(p2, orders=o2, limit=20500.0)
+  debug_assert(p2.length() == 2, "limit prevents merging across extra gap area")
+  debug_assert(o2.length() == 2, "orders length stays aligned with parts")
+}
+
+fn bs_merge_near_ref(s : Scratch, parts : Array[Rect], orders : Array[Int], limit : Double) -> Unit {
+  let mut bound = 0.0
+  let mut merged = true
+  while merged {
+    merged = false
+    let n = parts.length()
+    for i in 0..<(n - 1) {
+      let a = parts[i]
+      for j in (i + 1)..<n {
+        let b = parts[j]
+        if a.near(b) && compact_pair(a, b) {
+          if limit < 1.0e299 {
+            let next = s.merge_bound(parts, i, j, bound, limit)
+            if next < 0.0 {
+              bound = -next
+              continue
+            }
+            bound = next
+          }
+          if j < orders.length() {
+            if orders[j] < orders[i] { orders[i] = orders[j] }
+            let _ = orders.remove(j)
+          }
+          let _ = remove_rect_at(parts, j)
+          a.add(b.x0, b.y0, b.x1, b.y1)
+          merged = true
+          break
+        }
+      }
+      if merged {
+        break
+      }
+    }
+  }
+}
+
+test "merge_near flat buffer: differential parity against reference on 100 random batches" {
+  let s_ref = Scratch::new()
+  let s_fast = Scratch::new()
+  let mut seed = 1234567L
+  for t in 0..<100 {
+    seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+    let n = 2 + (seed % 24L).to_int()
+    let p_ref : Array[Rect] = []
+    let p_fast : Array[Rect] = []
+    let o_ref : Array[Int] = []
+    let o_fast : Array[Int] = []
+    for k in 0..<n {
+      seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+      let x = ((seed >> 16) % 300L).to_double()
+      seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+      let y = ((seed >> 16) % 300L).to_double()
+      seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+      let w = ((seed >> 16) % 60L).to_double()
+      seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+      let h = ((seed >> 16) % 60L).to_double()
+      p_ref.push(Rect::{ x0: x, y0: y, x1: x + w, y1: y + h })
+      p_fast.push(Rect::{ x0: x, y0: y, x1: x + w, y1: y + h })
+      o_ref.push((k * 7 + t) % 19)
+      o_fast.push((k * 7 + t) % 19)
+    }
+    let lim = if t % 2 == 0 { 1.0e300 } else { (15000 + (t * 733) % 40000).to_double() }
+    bs_merge_near_ref(s_ref, p_ref, o_ref, lim)
+    s_fast.merge_near(p_fast, orders=o_fast, limit=lim)
+    debug_assert(p_ref.length() == p_fast.length(), "trial \{t}: length mismatch")
+    debug_assert(o_ref.length() == o_fast.length(), "trial \{t}: orders length mismatch")
+    for k in 0..<p_ref.length() {
+      debug_assert(
+        p_ref[k].x0 == p_fast[k].x0 &&
+        p_ref[k].y0 == p_fast[k].y0 &&
+        p_ref[k].x1 == p_fast[k].x1 &&
+        p_ref[k].y1 == p_fast[k].y1 &&
+        o_ref[k] == o_fast[k],
+        "trial \{t} rect \{k}: exact parity mismatch",
+      )
+    }
+  }
+}
+
+test "buffer swap: moved detaches borrowed prev for box and shifted header" {
+  let d = Damage::new()
+  let old = mk_frame([(10.0, 10.0, 20.0, 12.0, 0)])
+  let now = mk_frame([(90.0, 10.0, 20.0, 12.0, 0)])
+  let _ = d.next_taking(old, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(!d.prev_owned && d.prev_is(old), "next_taking borrows old")
+  let m = d.moved(now, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0])
+  debug_assert(m is Some(_), "moved should accept a kind-0 box")
+  debug_assert(d.prev_owned && !d.prev_is(old), "moved must detach borrowed prev before mutating")
+  debug_assert(old[0] == 10.0f, "moved overwrote borrowed old.x with \{old[0]}")
+  debug_assert(d.prev[0] == 90.0f, "moved did not keep new box in owned prev")
+
+  let ds = Damage::new()
+  msx_set_rows(ds, 1)
+  let s_old = msx_list_frame(0.0, 0.0)
+  let s_now = msx_list_frame(0.0, -20.0)
+  let _ = ds.next_taking(s_old, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(!ds.prev_owned && ds.prev_is(s_old), "next_taking borrows s_old")
+  let sm = ds.moved(s_now, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], shift_ok=true)
+  let shift_px = match ds.shift() { Some(s) => s.dy_px, None => 0 }
+  debug_assert(sm is Some(_) && shift_px == -40, "must shift by -40 pixels")
+  debug_assert(ds.prev_owned && !ds.prev_is(s_old), "shifted moved must detach borrowed prev")
+  debug_assert(s_old[65] == 0.0f, "old header y overwritten with \{s_old[65]}")
+  debug_assert(ds.prev[65] == -20.0f, "shifted moved did not keep new header y")
+}
+
+test "buffer swap: next_taking never borrows self.shown (cold and warm)" {
+  // Cold path
+  let d1 = Damage::new()
+  let first1 = mk_frame([(10.0, 10.0, 20.0, 12.0, 0), (500.0, 4.0, 10.0, 12.0, 1)])
+  let after1 = copy_frame(first1)
+  after1[0] = 90.0f
+  let (old1, n1) = d1.occlude(first1, 2, 400.0, 300.0)
+  debug_assert(n1 == 1 && old1[0] == 10.0f, "cold: expected one visible box")
+  let _ = d1.next_taking(old1, n1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(!physical_equal(d1.prev, d1.shown), "cold: prev must never alias shown")
+  let (now1, m1) = d1.occlude(after1, 2, 400.0, 300.0)
+  let parts1 = d1.next_taking(now1, m1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(m1 == 1 && now1[0] == 90.0f && parts1.length() > 0, "cold: visible move was lost")
+
+  // Warm path (diff_whole swap branch)
+  let d2 = Damage::new()
+  let warm = mk_frame([(4.0, 10.0, 20.0, 12.0, 0)])
+  let _ = d2.next(warm, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  let first2 = mk_frame([(10.0, 10.0, 20.0, 12.0, 0), (500.0, 4.0, 10.0, 12.0, 1)])
+  let after2 = copy_frame(first2)
+  after2[0] = 90.0f
+  let (old2, n2) = d2.occlude(first2, 2, 400.0, 300.0)
+  debug_assert(n2 == 1 && old2[0] == 10.0f, "warm: expected one visible box")
+  let _ = d2.next_taking(old2, n2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(!physical_equal(d2.prev, d2.shown), "warm: prev must never alias shown")
+  let (now2, m2) = d2.occlude(after2, 2, 400.0, 300.0)
+  let parts2 = d2.next_taking(now2, m2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  debug_assert(m2 == 1 && now2[0] == 90.0f && parts2.length() > 0, "warm: visible move was lost")
+}
+
+test "merge_near flat buffer: repeated rect reference and signed zero tie parity" {
+  // Aliased Rect references must not overwrite each other on writeback.
+  let a = Rect::{ x0: 0.0, y0: 1.0, x1: 9.0, y1: 4.0 }
+  let b = Rect::{ x0: 100.0, y0: 1.0, x1: 109.0, y1: 4.0 }
+  let parts = [a, a, b]
+  let orders = [4, 2, 7]
+  let s = Scratch::new()
+  s.merge_near(parts, orders=orders)
+  debug_assert(parts.length() == 2 && orders.length() == 2, "expected 2 merged regions")
+  debug_assert(orders[0] == 2 && orders[1] == 7, "orders must match baseline")
+  debug_assert(parts[0].x0 == 0.0 && parts[1].x0 == 100.0, "aliased rect writeback corrupted region")
+  debug_assert(s.parts_area(parts) == 54.0, "merged area must be 54.0")
+
+  // +0.0 / -0.0 ties must preserve surviving rect's coordinate bits (matching Rect::add).
+  let neg_zero = Double::from_bits(0x8000000000000000L)
+  let batch = [
+    Rect::{ x0: 0.0, y0: 1.0, x1: 9.0, y1: 4.0 },
+    Rect::{ x0: neg_zero, y0: 2.0, x1: 9.0, y1: 5.0 },
+  ]
+  let zparts : Array[Rect] = []
+  let zorder : Array[Int] = []
+  s.add_parts_batch(zparts, batch, zorder, [4, 2], limit=36.0)
+  debug_assert(zparts.length() == 1 && zorder[0] == 2, "expected single merged region with order 2")
+  debug_assert(zparts[0].x0.to_bits() == 0L, "surviving +0.0 bits must be preserved")
+
+  // Also cover the dirty_at re-scan loop tie-breaking where earlier rect `a` survives `i`.
+  let dparts : Array[Rect] = [
+    Rect::{ x0: 0.0, y0: 0.0, x1: 9.0, y1: 4.0 },
+    Rect::{ x0: 20.0, y0: 0.0, x1: 29.0, y1: 4.0 },
+    Rect::{ x0: neg_zero, y0: 0.0, x1: 21.0, y1: 4.0 },
+  ]
+  s.merge_near(dparts)
+  debug_assert(dparts.length() == 1 && dparts[0].x0.to_bits() == 0L, "dirty_at loop must preserve surviving +0.0 bits")
+}

@@ -1414,6 +1414,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   paint_clock_at.v = ""
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
+  c.detach_inst()
   c.ninst = 0
   // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
   c.reveal.replayed = false
@@ -1535,6 +1536,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       view_blocks_enabled.v = false
       let saved_dry = dry_run_glyphs.v
       dry_run_glyphs.v = true
+      c.detach_last_paint_inst()
       c.ninst = underlay_n
       finger_ends_done.v = false
       c.view_paint(root)
@@ -1559,6 +1561,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       view_blocks_enabled.v = saved_blocks
       in_frame_looks_hook.v = Some(hook)
       view_paint_work.put_back(saved_work)
+      c.ninst = 0
       if saved_ninst > 0 {
         let len = saved_ninst * inst_size
         c.ensure_inst(len)

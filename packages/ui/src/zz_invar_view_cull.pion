@@ -868,6 +868,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double,
     }
     if drop && !remapping {
       // (the first left out: what was kept before it stays where it was)
+      self.detach_last_paint_inst()
       remapping = true
       for q in n0..<i {
         remap.push(q)

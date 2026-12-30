@@ -4392,6 +4392,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what changes how the tree is drawn from here on counted past what its rows are kept as now: Ctx::ride_kept_for)
   let paint_rev = tree.drawn_rev_taken()
   let n0 = self.ninst
+  if n0 == 0 {
+    self.detach_inst()
+  }
   if !shooting.v && !dry_run_glyphs.v {
     node_turns.clear()
     tree.turn_fast_clear()

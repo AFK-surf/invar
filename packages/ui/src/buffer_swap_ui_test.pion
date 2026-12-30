@@ -1,0 +1,456 @@
+// UI-layer tests for zero-copy buffer swap safety between `Ctx.inst`, `last_paint.v.inst`, and `presented.prev`.
+
+test "buffer swap ui: consecutive frames detach before write and keep last_paint valid" {
+  let frame = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.bg(0xFFFFFFFFL).as_col().gap_px(4.0).pad_all(8.0) |> ignore
+      for i in 0..<8 {
+        let idx = i
+        root.box(fn(b) {
+          b
+          .size(80.0, 24.0)
+          .r(4.0)
+          .ground(view::Live::By(fn() {
+            if (frame.get() + idx) % 2 == 0 { 0xEEF2FFFFL } else { 0xDBEAFEFFL }
+          })) |> ignore
+          b.words(
+            view::Live::By(fn() { "Row \{idx}-\{frame.get()}" }),
+            ink=0x111827FFL,
+            look=view::WordsLook::of(11.0, weight=400, wrap=false),
+          ) |> ignore
+        }) |> ignore
+      }
+    },
+    w=320.0,
+    h=320.0,
+  )
+  t.frame()
+  for f in 1..<7 {
+    frame.set(f)
+    t.frame()
+    let c = g()
+    let (inst, n, _) = t.presented()
+    debug_assert(n == c.ninst && n > 0, "presented count matches ctx")
+    debug_assert(physical_equal(inst, c.inst), "Tester::presented sees current frame buffer")
+    debug_assert(last_paint.v.stands, "last_paint stands on frame \{f}")
+    debug_assert(last_paint.v.inst_n > 0, "last_paint recorded inst_n on frame \{f}")
+  }
+  // Confirm detach_inst switches away from shared buffer without losing contents when keep=true.
+  let c = g()
+  let before = c.inst
+  let snap_n = c.ninst
+  let first_bit = before[0].reinterpret_as_int()
+  c.detach_inst(keep=true)
+  if physical_equal(before, last_paint.v.inst) || presented.prev_is(before) {
+    debug_assert(!physical_equal(c.inst, before), "detach_inst(keep=true) must switch off shared buffer")
+    debug_assert(c.ninst == snap_n && c.inst[0].reinterpret_as_int() == first_bit, "detach_inst(keep=true) preserves bytes")
+  }
+  t.dispose()
+}
+
+test "buffer swap ui: detach_last_paint_inst protects last_paint from in-place mutation" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.bg(0xFFFFFFFFL).as_col().pad_all(8.0) |> ignore
+      root.box(fn(b) {
+        b.size(120.0, 32.0).bg(0xFEF3C7FFL) |> ignore
+        b.words(
+          view::Live::By(fn() { "Tick \{tick.get()}" }),
+          ink=0x111827FFL,
+          look=view::WordsLook::of(12.0, weight=400, wrap=false),
+        ) |> ignore
+      }) |> ignore
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame()
+  tick.set(1)
+  t.frame()
+  let c = g()
+  if physical_equal(c.inst, last_paint.v.inst) && last_paint.v.inst_n > 0 {
+    let saved_x = c.inst[0]
+    let old_ctx_buf = c.inst
+    c.detach_last_paint_inst()
+    debug_assert(physical_equal(c.inst, old_ctx_buf), "detach_last_paint_inst preserves ctx array reference")
+    debug_assert(!physical_equal(c.inst, last_paint.v.inst), "last_paint must no longer alias ctx")
+    c.inst[0] = saved_x + 999.0f
+    debug_assert(last_paint.v.inst[0] == saved_x, "mutating ctx after detach must not corrupt last_paint")
+  }
+  t.dispose()
+}
+
+test "buffer swap ui: off-window cull compaction does not corrupt last_paint buffer" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.bg(0xFFFFFFFFL).as_col().pad_all(8.0) |> ignore
+      root.box(fn(b) {
+        b.size(80.0, 24.0).bg(0xDBEAFEFFL) |> ignore
+        b.words(
+          view::Live::By(fn() { "In \{tick.get()}" }),
+          ink=0x111827FFL,
+          look=view::WordsLook::of(11.0, weight=400, wrap=false),
+        ) |> ignore
+      }) |> ignore
+      root.box(fn(off) {
+        off.size(80.0, 24.0).drawn_off(view::Live::By(fn() { (0.0, 900.0) })).bg(0xFECACAFFL) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=200.0,
+  )
+  t.frame()
+  tick.set(1)
+  t.frame()
+  tick.set(2)
+  t.frame()
+  let c = g()
+  debug_assert(c.ninst > 0, "visible content still drawn")
+  debug_assert(!physical_equal(c.inst, last_paint.v.inst) || !last_paint.v.stands || last_paint.v.inst_n == c.ninst, "last_paint stays consistent across cull")
+  t.dispose()
+}
+
+test "buffer swap ui: multi-window frames keep ctx, last_paint, and presented buffers strictly isolated" {
+  let w0_tick = signals::signal(0)
+  let w1_tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.bg(0xFFFFFFFFL).as_col().pad_all(8.0) |> ignore
+      root.box(fn(b) {
+        b
+        .size(100.0, 28.0)
+        .bg(0xEEF2FFFFL) |> ignore
+        b.words(
+          view::Live::By(fn() { "W0-\{w0_tick.get()}" }),
+          ink=0x111827FFL,
+          look=view::WordsLook::of(11.0, weight=400, wrap=false),
+        ) |> ignore
+      }) |> ignore
+    },
+    w=320.0,
+    h=240.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.bg(0xF9FAFBFFL).as_col().pad_all(8.0) |> ignore
+      root.box(fn(b) {
+        b
+        .size(120.0, 32.0)
+        .bg(0xDBEAFEFFL) |> ignore
+        b.words(
+          view::Live::By(fn() { "W1-\{w1_tick.get()}" }),
+          ink=0x111827FFL,
+          look=view::WordsLook::of(11.0, weight=400, wrap=false),
+        ) |> ignore
+      }) |> ignore
+    }
+  })
+  let sec = window_open_here("sec")
+  debug_assert(sec > 0, "secondary window opens")
+  t.frame()
+  let w0_buf0 = g().inst
+  let _ = window_frame(sec, 280.0, 200.0, 2.0, 10.0)
+  as_window(sec, fn() {
+    let w1_buf0 = g().inst
+    debug_assert(!physical_equal(w1_buf0, w0_buf0), "secondary window must not share window 0 ctx buffer")
+  })
+  for step in 1..<5 {
+    w0_tick.set(step)
+    t.frame()
+    let w0_cur = g().inst
+    w1_tick.set(step * 10)
+    let _ = window_frame(sec, 280.0, 200.0, 2.0, (10 + step * 16).to_double())
+    as_window(sec, fn() {
+      let w1_cur = g().inst
+      debug_assert(!physical_equal(w1_cur, w0_cur), "window 1 ctx buffer isolated on step \{step}")
+      debug_assert(!presented.prev_is(w0_cur), "window 1 Damage::prev must not alias window 0")
+      debug_assert(!physical_equal(last_paint.v.inst, w0_cur), "window 1 last_paint must not alias window 0")
+    })
+  }
+  window_close_here(sec)
+  t.dispose()
+}
+
+test "buffer swap ui: first underlay frame and moved box invalidate both locations" {
+  let dirty : Array[(Double, Double, Double, Double)] = []
+  let child_x = signals::signal(20.0)
+  let fake = FakeHost::new(width=400.0, height=300.0, scale=2.0)
+  let prev_ext = hostapi::host_ext()
+  let prev_host = fake.install()
+  let h = hostapi::host()
+  h.rn_dirty = fn(x, y, w, height) { dirty.push((x, y, w, height)) }
+  set_view_app(fn(root : view::View) {
+    root.transitions_only()
+    root.box(fn(box : view::View) {
+      box.over(true).offset(view::Live::By(fn() { (child_x.get(), 40.0) })).size(48.0, 32.0).bg(0x336699FFL) |> ignore
+    }) |> ignore
+  })
+  view_frame(400.0, 300.0, 2.0, 0.0)
+  let c = g()
+  let held = c.inst
+  let old_x = held[0]
+  let n = c.ninst
+  dirty.clear()
+  set_underlay_painter(Some(fn(sc : Scene, _w, _h, _s, _now) {
+    sc.push_inst(300.0, 200.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0xFF0000FFL, 1.0, 0.0, 0.0, 0.0, 0.0) |> ignore
+  }))
+  child_x.set(120.0)
+  view_frame(400.0, 300.0, 2.0, 16.0)
+  let mut old = false
+  let mut new_ = false
+  for d in dirty {
+    let (x, y, w, hh) = d
+    if w < 0.0 || (x <= 30.0 && x + w >= 30.0 && y <= 50.0 && y + hh >= 50.0) { old = true }
+    if w < 0.0 || (x <= 130.0 && x + w >= 130.0 && y <= 50.0 && y + hh >= 50.0) { new_ = true }
+  }
+  set_underlay_painter(None)
+  debug_assert(n == 1 && old_x == 20.0f && c.ninst == 2 && c.inst[inst_size] == 120.0f, "expected 1->2 instances")
+  debug_assert(old && new_, "underlay transition must invalidate both old and new box locations")
+  view_forget()
+  hostapi::set_host(prev_host)
+  hostapi::set_host_ext(prev_ext)
+}
+
+test "buffer swap ui: small frame then expansion then looks-only keeps ninst safe" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(mark : view::View) {
+        mark.size(10.0, 10.0).bg(0x781289FFL)
+        cycle_look(mark, 1000.0, fn(p) { look(dx=p * 5.0) })
+      })
+      root.show(fn() { expanded.get() }, fn(list : view::View) {
+        list.size(600.0, 400.0)
+        for k in 0..<600 {
+          list.box(fn(v : view::View) {
+            v.over(true).offset(((k % 30).to_double() * 20.0, (k / 30).to_double() * 20.0)).size(8.0, 8.0).bg(0x336699FFL)
+          })
+        }
+      })
+    },
+    w=800.0,
+    h=600.0,
+    time=0.0,
+  )
+  t.frame_at(24.0)
+  expanded.set(true)
+  t.frame_at(48.0)
+  let before = t.looks_alone()
+  t.frame_at(72.0)
+  debug_assert(g().ninst > 500 && t.looks_alone() == before + 1, "need a large looks-only frame")
+  t.dispose()
+}
+
+test "buffer swap ui: caret handle raised after last_paint_end preserves sibling" {
+  let f = Field::new(text="hello\nworld")
+  let tick = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over(true).offset((20.0, 260.0)).width(300.0)
+        field(b, f, label="field", font_size=17.0, max_lines=4) |> ignore
+      })
+      root.box(fn(b : view::View) {
+        b.over(true).offset((345.0, 152.0)).size(23.0, 31.0).bg(0xEE8811FFL)
+      })
+      root.box(fn(b : view::View) {
+        b.over(true).offset((170.0, 55.0)).size(12.0, 18.0).ground(fn() { if tick.get() { 0x77BB11FFL } else { 0x2288BBFFL } })
+      })
+    },
+    w=390.0,
+    h=400.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.draw()
+  t.tap(40.0, 270.0)
+  debug_assert(f.st.handle_on, "expected caret handle")
+  for i in 0..<5 {
+    tick.set(i % 2 == 0)
+    t.frame()
+    let c = g()
+    let mut count = 0
+    for j in 0..<c.ninst {
+      let b = j * inst_size
+      if c.inst[b] == 345.0f && c.inst[b + 1] == 152.0f {
+        count += 1
+      }
+    }
+    debug_assert(count == 1, "marker overwritten on frame \{i}")
+  }
+  t.dispose()
+}
+
+test "buffer swap ui: direct drive_frame overwrite after expansion keeps ninst safe" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(mark : view::View) {
+        mark.size(10.0, 10.0).bg(0x781289FFL)
+        cycle_look(mark, 1000.0, fn(p) { look(dx=p * 5.0) })
+      })
+      root.show(fn() { expanded.get() }, fn(list : view::View) {
+        list.size(600.0, 400.0)
+        for k in 0..<600 {
+          list.box(fn(v : view::View) {
+            v.over(true).offset(((k % 30).to_double() * 20.0, (k / 30).to_double() * 20.0)).size(8.0, 8.0).bg(0x336699FFL)
+          })
+        }
+      })
+    },
+    w=800.0,
+    h=600.0,
+    time=0.0,
+  )
+  t.frame_at(24.0)
+  expanded.set(true)
+  t.frame_at(48.0)
+  let c = g()
+  t.fake.drive_inst = inst_copy(c.inst, 0, c.ninst * inst_size)
+  t.fake.drive_n = c.ninst
+  t.fake.drive_spans = []
+  t.fake.drive_frame(72.0)
+  debug_assert(c.ninst == 601, "drive count")
+  t.dispose()
+}
+
+test "buffer swap ui: real head handoff drives groups after expansion" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(390.0).height(844.0).ground(0xFFEEEEEEL)
+        p.show(fn() { expanded.get() }, fn(o : view::View) {
+          lrhd_card(o, 844.0, 100.0)
+          lrhd_card(o, 844.0, 600.0)
+        })
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  t.frame(ms=16.0)
+  expanded.set(true)
+  for _ in 0..<60 {
+    t.frame_as_host() |> ignore
+  }
+  debug_assert(t.self_driven_frames() > 0, "expected at least one host frame")
+  t.dispose()
+}
+
+test "buffer swap ui: run restores stationary boxes after a zero-diff substitution" {
+  let moving = signals::signal(false)
+  let angle = signals::signal(0.0)
+  let fake = FakeHost::new(width=200.0, height=200.0, scale=2.0)
+  let old_ext = hostapi::host_ext()
+  let old_host = fake.install()
+  let h = hostapi::host()
+  let draw = h.present
+  let dirty = h.rn_dirty
+  let start = h.run
+  let turns : Array[Float] = []
+  let widths : Array[Double] = []
+  h.present = fn(a, n, r, g, b) {
+    debug_assert(n == 3, "expected root and two boxes")
+    turns.push(a[96])
+    draw(a, n, r, g, b)
+  }
+  h.rn_dirty = fn(x, y, wid, hei) {
+    widths.push(wid)
+    dirty(x, y, wid, hei)
+  }
+  h.run = fn(_title, frame, _pointer, _wheel, _key, _text) {
+    let tick = fn(ms : Double) {
+      fake.time = ms
+      frame(0, 200.0, 200.0, 2.0, ms)
+    }
+    tick(0.0)
+    set_view_cull_enabled(false)
+    moving.set(true)
+    tick(16.0)
+    set_view_cull_enabled(true)
+    angle.set(1.0)
+    tick(32.0)
+    moving.set(false)
+    widths.clear()
+    tick(48.0)
+  }
+  let box = fn(b : view::View) -> Unit {
+    b.over(true).offset((40.0, 40.0)).size(24.0, 24.0).ground(0xCC4433FFL) |> ignore
+  }
+  run("Static boxes", fn(root : view::View) {
+    root.size(200.0, 200.0).ground(0xFFFFFFFFL)
+    root.show(fn() { moving.get() }, fn(b : view::View) {
+      box(b)
+      b.turn(fn() { angle.get() }) |> ignore
+    }, at_once=true)
+    root.box(fn(b : view::View) { box(b) }) |> ignore
+    root.show(fn() { !moving.get() }, fn(b : view::View) { box(b) }, at_once=true)
+  })
+  h.present = draw
+  h.rn_dirty = dirty
+  h.run = start
+  view_forget()
+  hostapi::set_host(old_host)
+  hostapi::set_host_ext(old_ext)
+  debug_assert(turns.length() == 4 && widths.length() > 0, "expected four frames with damage callbacks")
+  debug_assert(turns[2] == 1.0f && turns[3] == 0.0f && widths[0] != 0.0, "static sibling inherited rotation")
+}
+
+test "buffer swap ui: static siblings return to zero rotation on host via Tester" {
+  let moving = signals::signal(false)
+  let angle = signals::signal(0.0)
+  let box = fn(b : view::View) -> Unit {
+    b.over(true).offset((40.0, 40.0)).size(24.0, 24.0).ground(0xCC4433FFL) |> ignore
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.size(200.0, 200.0).ground(0xFFFFFFFFL)
+      root.show(fn() { moving.get() }, fn(b : view::View) {
+        box(b)
+        b.turn(fn() { angle.get() }) |> ignore
+      }, at_once=true)
+      root.box(fn(b : view::View) { box(b) }) |> ignore
+      root.show(fn() { !moving.get() }, fn(b : view::View) { box(b) }, at_once=true)
+    },
+    w=200.0,
+    h=200.0,
+    time=0.0,
+    transitions_only=false,
+  )
+  let h = hostapi::host()
+  let draw = h.present
+  let dirty = h.rn_dirty
+  let turns : Array[Float] = []
+  let widths : Array[Double] = []
+  h.present = fn(a, n, r, g, b) {
+    debug_assert(n == 3, "expected root and two boxes")
+    turns.push(a[96])
+    draw(a, n, r, g, b)
+  }
+  h.rn_dirty = fn(x, y, wid, hei) {
+    widths.push(wid)
+    dirty(x, y, wid, hei)
+  }
+  set_view_cull_enabled(false)
+  moving.set(true)
+  t.frame_at(16.0)
+  angle.set(1.0)
+  t.frame_at(32.0)
+  set_view_cull_enabled(true)
+  moving.set(false)
+  widths.clear()
+  t.frame_at(48.0)
+  h.present = draw
+  h.rn_dirty = dirty
+  let (a, n, _) = t.presented()
+  let slot = a[96]
+  t.dispose()
+  debug_assert(n == 3 && turns.length() == 3 && turns[1] == 1.0f && turns[2] == 0.0f && slot == 0.0f, "static sibling inherited rotation")
+  debug_assert(widths.length() > 0 && widths[0] != 0.0, "expected non-zero damage width")
+}

@@ -357,6 +357,7 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     return
   }
   // 4. Apply permutation to `self.inst` within [lo ..< hi] and keep `ride_spans` / `list_heads` indices in sync.
+  self.detach_last_paint_inst()
   let saved = inst_copy(self.inst, lo * inst_size, total * inst_size)
   let inv_perm = Array::make(total, 0)
   for dst_rel in 0..<total {
