@@ -5,12 +5,13 @@
 //   for GPU NV12/BGRA decode & blit straight to standalone D3D11 textures (with automatic CPU RGB32 fallback on
 //   WARP or unsupported codecs).
 // - Every pointer move updates a latest-wins mailbox; in-flight decodes preempt immediately when the cursor moves
-//   outside the active decode range, forward drags inside a GOP chase sequentially without re-seeking, backward
-//   drags cache decoded GOP frames monotonically (never flashing forward-moving frames) into a double-buffered
-//   LRU window with proactive adjacent-GOP prefetch, and fast sweeps emit progressive keyframes (~6-10 ms on
-//   hardware GPUs) without dropping frames on a stale 200 ms gate.
-// - Releasing the scrubber stops the session, drops cached frames immediately, and hands off a single exact landing
-//   seek to IMFMediaEngine without flashing black. Included by win_player.h.
+//   outside the active decode range, forward drags inside a GOP chase sequentially using a 1-sample lookahead
+//   (exact half-open frame interval PTS <= target + 0.5 < nextPTS), backward drags cache decoded GOP frames
+//   monotonically into a 3-way-budgeted double-buffered LRU window (current + prev + in-progress <= 256 MiB,
+//   longest side capped at 1280 px) with adjacent-window prefetch and settle-to-exact refinement when sparse.
+// - The player thread adjudicates monotonicity, direction reversals, and exact-vs-preview state using its actual
+//   last-presented PTS; prefetch failures never disable scrubbing or corrupt user landing state; worker lifecycle
+//   pins module + Media Foundation references and drains cleanly on fail/close/device-lost. Included by win_player.h.
 #pragma once
 
 #include <algorithm>
@@ -32,6 +33,9 @@ static constexpr int kWinScrubMaxSide = 1280;
 static constexpr double kWinScrubForwardChaseHwMs = 2500.0;
 static constexpr double kWinScrubForwardChaseSwMs = 450.0;
 static constexpr ULONGLONG kWinScrubLiveIntervalMs = 16;
+
+// Active threadpool scrub workers (tracked so tests can wait for teardown before MFShutdown).
+static std::atomic<int> win_scrub_workers{0};
 
 struct WinScrubCancel {
   std::atomic<int> gen{0};
@@ -68,7 +72,9 @@ struct WinScrubFrames {
   double to_ms = 0.0;
   int width = 0;
   int height = 0;
+  bool sparse = false;  // true when subsampled (keep_stride > 1): hits render immediately, settle refines exact
   std::vector<double> times;
+  std::vector<double> end_times;  // optional per-frame exact coverage end (PTS + dur); empty => dense/consecutive
   std::vector<std::vector<uint8_t>> frames;
   std::vector<ComPtr<ID3D11Texture2D>> gpu_frames;
   std::shared_ptr<WinScrubFrames> prev;  // 1-deep double buffer so prefetch never evicts the active window
@@ -99,6 +105,17 @@ struct WinScrubFrames {
     }
     if (lo == 0) return -1;
     return (int)(lo - 1);
+  }
+
+  // True when frame `idx` is an exact hit for `ms` (dense window, or sparse frame whose own interval covers `ms`).
+  bool is_exact_at(int idx, double ms) const {
+    if (idx < 0 || (size_t)idx >= times.size()) return false;
+    if (!sparse) return true;
+    if (fabs(ms - times[(size_t)idx]) <= kWinScrubSlack) return true;
+    if ((size_t)idx < end_times.size() && end_times[(size_t)idx] > times[(size_t)idx]) {
+      return ms + kWinScrubSlack < end_times[(size_t)idx];
+    }
+    return false;
   }
 };
 
@@ -544,8 +561,13 @@ struct WinScrubFrameMsg {
   bool exact = false;
   int width = 0;
   int height = 0;
+  std::shared_ptr<std::atomic<int>> inflight;
   ComPtr<ID3D11Texture2D> gpu_tex;
   std::vector<uint8_t> bgra;
+
+  ~WinScrubFrameMsg() {
+    if (inflight) inflight->fetch_sub(1);
+  }
 };
 
 struct WinScrubWindowMsg {
@@ -553,22 +575,37 @@ struct WinScrubWindowMsg {
   int player_gen = 0;
   int scrub_gen = 0;
   uint64_t target_seq = 0;
+  bool is_prefetch = false;
   bool reader_failed = false;
   bool done_idle = false;
   std::shared_ptr<WinScrubFrames> frames;
 };
 
-static bool win_scrub_show(View *v, double ms, std::shared_ptr<WinScrubFrames> *hit_out = NULL);
+static bool win_scrub_show(View *v, double ms, std::shared_ptr<WinScrubFrames> *hit_out = NULL,
+                           bool *exact_out = NULL);
 static void win_scrub_stop_session(WinPlayer *p);
+static void win_scrub_schedule(View *v, double ms, int dir, bool prefetch = false, bool settle = false);
+
+static bool win_scrub_preview_monotonic(const WinPlayer *p, double frame_ms) {
+  if (!p || p->scrub_frame_ms < 0.0) return true;
+  if (p->scrub_last_dir > 0) {
+    if (frame_ms < p->scrub_frame_ms - kWinScrubSlack) return false;
+    if (p->scrub_last_ms >= 0.0 && frame_ms > p->scrub_last_ms + kWinScrubSlack) return false;
+  } else if (p->scrub_last_dir < 0) {
+    if (frame_ms > p->scrub_frame_ms + kWinScrubSlack) return false;
+  }
+  return true;
+}
 
 static void win_scrub_frame_ui(void *arg) {
   WinScrubFrameMsg *m = (WinScrubFrameMsg *)arg;
   View *v = win_player_view(m->vid);
   if (v && !v->closed && !v->failed && v->kind == 1 && v->player) {
     WinPlayer *p = v->player;
+    bool fresh_seq = m->target_seq >= p->scrub_presented_seq && m->target_seq >= p->scrub_dir_seq;
+    bool allow_preview = m->exact || win_scrub_preview_monotonic(p, m->frame_ms);
     if (p->gen == m->player_gen && p->scrubbing && p->scrub_cancel &&
-        p->scrub_cancel->gen.load() == m->scrub_gen && m->target_seq >= p->scrub_presented_seq && m->width > 0 &&
-        m->height > 0) {
+        p->scrub_cancel->gen.load() == m->scrub_gen && fresh_seq && allow_preview && m->width > 0 && m->height > 0) {
       bool presented = false;
       double prev_frame_ms = p->scrub_frame_ms;
       if (m->gpu_tex) {
@@ -580,6 +617,7 @@ static void win_scrub_frame_ui(void *arg) {
       }
       if (!presented) {
         p->scrub_frame_ms = prev_frame_ms;
+        if (m->exact && m->target_seq >= p->scrub_target_seq) p->scrub_decoding = false;
       } else {
         p->scrub_presented_seq = m->target_seq;
         if (m->exact && m->target_seq >= p->scrub_target_seq) {
@@ -613,30 +651,53 @@ static void win_scrub_window_ui(void *arg) {
             m->frames->prev = std::move(old);
           }
           p->scrub_frames = std::move(m->frames);
-          vlog("view %d: scrub frames %.0f-%.0f ms (%u at %dx%d%s)", v->vid, p->scrub_frames->from_ms,
+          vlog("view %d: scrub frames %.0f-%.0f ms (%u at %dx%d%s%s)", v->vid, p->scrub_frames->from_ms,
                p->scrub_frames->to_ms, (unsigned)p->scrub_frames->times.size(), p->scrub_frames->width,
-               p->scrub_frames->height, p->scrub_frames->gpu_frames.empty() ? "" : " hw");
-        } else if (m->reader_failed) {
+               p->scrub_frames->height, p->scrub_frames->gpu_frames.empty() ? "" : " hw",
+               p->scrub_frames->sparse ? " sparse" : "");
+        } else if (m->reader_failed && !m->is_prefetch) {
+          // Only a real user-target failure disables scrubbing; a prefetch failure simply drops the prefetch.
           p->scrub_unavailable = true;
+          p->scrub_served = false;
+          p->scrub_shown_ms = -1.0;
+          p->scrub_frames.reset();
           win_scrub_stop_session(p);
         }
-        if (m->done_idle && m->target_seq >= p->scrub_target_seq) {
+        if (m->done_idle && !m->is_prefetch && m->target_seq >= p->scrub_target_seq) {
           p->scrub_decoding = false;
         }
         double now = p->scrub_last_ms;
-        if (now >= 0.0 && p->scrub_frames &&
-            (!p->scrub_served || p->scrub_presented_seq < p->scrub_target_seq) && win_scrub_show(v, now)) {
-          p->scrub_presented_seq = p->scrub_target_seq;
-          p->scrub_want_ms = -1.0;
-          p->scrub_want_dir = 0;
-          p->has_pending_seek = false;
-          v->pos = now;
-          v->ended = 0;
-          win_player_stood(v);
+        if (now >= 0.0 && p->scrub_frames && (!p->scrub_served || p->scrub_presented_seq < p->scrub_target_seq)) {
+          bool hit_exact = false;
+          if (win_scrub_show(v, now, NULL, &hit_exact)) {
+            if (hit_exact) {
+              p->scrub_presented_seq = p->scrub_target_seq;
+              p->scrub_want_ms = -1.0;
+              p->scrub_want_dir = 0;
+              p->has_pending_seek = false;
+              v->pos = now;
+              v->ended = 0;
+              win_player_stood(v);
+            } else if (!p->scrub_decoding) {
+              win_scrub_schedule(v, now, 0, false, true);
+            }
+          }
         }
-        if (p->scrubbing && p->scrub_unavailable && p->scrub_owed_ms >= 0.0) {
+        // If scrubbing became unavailable (or an active target went idle without being served, e.g. empty EOS tail),
+        // hand off cleanly to IMFMediaEngine without leaving scrub_holding() blocking it.
+        if (p->scrubbing && p->scrub_unavailable && (p->scrub_owed_ms >= 0.0 || p->scrub_last_ms >= 0.0)) {
+          double handoff = p->scrub_owed_ms >= 0.0 ? p->scrub_owed_ms : p->scrub_last_ms;
           p->scrub_decoding = false;
-          win_player_seek_to(v, p->scrub_owed_ms, false);
+          p->scrub_served = false;
+          p->scrub_shown_ms = -1.0;
+          p->scrub_owed_ms = -1.0;
+          win_player_seek_to(v, handoff, false);
+        } else if (p->scrubbing && !m->is_prefetch && m->done_idle && m->target_seq >= p->scrub_target_seq &&
+                   !p->scrub_decoding && !p->scrub_served && p->scrub_owed_ms >= 0.0 &&
+                   (!p->scrub_frames || !p->scrub_frames->sparse)) {
+          double handoff = p->scrub_owed_ms;
+          p->scrub_owed_ms = -1.0;
+          win_player_seek_to(v, handoff, false);
         }
       }
     }
@@ -656,6 +717,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
   WinMediaCache *cache = NULL;
   std::shared_ptr<WinPlayerThread> home;
   std::shared_ptr<WinScrubCancel> cancel;
+  std::shared_ptr<std::atomic<int>> inflight = std::make_shared<std::atomic<int>>(0);
   ComPtr<ID3D11Device> hw_dev;
   ComPtr<ID3D11DeviceContext> hw_ctx;
   ComPtr<IMFDXGIDeviceManager> hw_mgr;
@@ -667,6 +729,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
   double place_h = 0.0;
   double target_ms = -1.0;
   double prev_target_ms = -1.0;
+  double player_shown_pts_ms = -1.0;
   int target_dir = 0;
   uint64_t target_seq = 0;
   ULONGLONG target_wall_ms = 0;
@@ -674,16 +737,19 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
   int fast_dir = 0;
   int fast_streak = 0;
   bool prefetch_only = false;
+  bool settle_refine = false;  // sparse cache hit: wait briefly before decoding exact so active drag stays fast
   bool io_cancellable = false;
   double decoding_target_ms = -1.0;
   ComPtr<WinByteStream> io_stream;
 
-  void set_target(double ms, int dir, uint64_t seq, bool prefetch, double pw, double ph) {
+  void set_target(double ms, int dir, uint64_t seq, bool prefetch, double pw, double ph, double shown_pts_ms,
+                  bool settle = false) {
     ComPtr<WinByteStream> cancel_stream;
     AcquireSRWLockExclusive(&mu);
     if (!stop) {
       place_w = pw;
       place_h = ph;
+      if (shown_pts_ms >= 0.0) player_shown_pts_ms = shown_pts_ms;
       ULONGLONG now = GetTickCount64();
       if (!prefetch) {
         if (target_wall_ms != 0 && prev_target_ms >= 0.0) {
@@ -714,9 +780,10 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       target_dir = dir;
       target_seq = seq;
       prefetch_only = prefetch;
+      settle_refine = settle;
       // If the worker is blocked waiting on network bytes for a far-away stale target, cancel that read now.
       // Never cancel while open_reader() is still parsing container headers (which does not depend on target_ms).
-      if (!prefetch && io_cancellable && io_stream && decoding_target_ms >= 0.0 &&
+      if (!prefetch && !settle && io_cancellable && io_stream && decoding_target_ms >= 0.0 &&
           fabs(ms - decoding_target_ms) > 500.0) {
         EnterCriticalSection(&cache->mu);
         bool blocked = io_stream->sync_waiters > 0;
@@ -737,10 +804,45 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
     if (cancel_stream) cancel_stream->Close();
   }
 
+  // Notify worker that a cache hit superseded any older non-prefetch miss and updated the player's shown PTS.
+  void note_cache_hit(double ms, int dir, uint64_t seq, double shown_pts_ms) {
+    ComPtr<WinByteStream> cancel_stream;
+    AcquireSRWLockExclusive(&mu);
+    if (!stop) {
+      if (shown_pts_ms >= 0.0) player_shown_pts_ms = shown_pts_ms;
+      prev_target_ms = ms;
+      target_wall_ms = GetTickCount64();
+      if (!prefetch_only && target_seq < seq) {
+        target_ms = -1.0;
+        target_dir = dir;
+        target_seq = seq;
+        settle_refine = false;
+        if (io_cancellable && io_stream && decoding_target_ms >= 0.0 && fabs(ms - decoding_target_ms) > 500.0) {
+          EnterCriticalSection(&cache->mu);
+          bool blocked = io_stream->sync_waiters > 0;
+          if (!blocked) {
+            for (const auto &pr : cache->pending_async) {
+              if (pr.owner == io_stream.Get()) {
+                blocked = true;
+                break;
+              }
+            }
+          }
+          LeaveCriticalSection(&cache->mu);
+          if (blocked) cancel_stream = io_stream;
+        }
+        WakeConditionVariable(&cv);
+      }
+    }
+    ReleaseSRWLockExclusive(&mu);
+    if (cancel_stream) cancel_stream->Close();
+  }
+
   void request_stop() {
     ComPtr<WinByteStream> closing;
     AcquireSRWLockExclusive(&mu);
     stop = true;
+    io_cancellable = false;
     closing.Swap(io_stream);
     WakeConditionVariable(&cv);
     ReleaseSRWLockExclusive(&mu);
@@ -752,7 +854,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
   }
 
   void snapshot_target(double &ms, int &dir, uint64_t &seq, double &vel, bool &prefetch, bool &stopped, double &pw,
-                       double &ph) {
+                       double &ph, double &shown_pts, bool &settle) {
     AcquireSRWLockExclusive(&mu);
     ms = target_ms;
     dir = target_dir;
@@ -762,13 +864,24 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
     stopped = stop;
     pw = place_w;
     ph = place_h;
+    shown_pts = player_shown_pts_ms;
+    settle = settle_refine;
     ReleaseSRWLockExclusive(&mu);
   }
 
-  void post_frame(uint64_t seq, double tgt_ms, double fms, bool exact, int w, int h,
+  void update_decoding_target(double ms) {
+    AcquireSRWLockExclusive(&mu);
+    decoding_target_ms = ms;
+    ReleaseSRWLockExclusive(&mu);
+  }
+
+  bool post_frame(uint64_t seq, double tgt_ms, double fms, bool exact, int w, int h,
                   ComPtr<ID3D11Texture2D> gpu_tex, std::vector<uint8_t> bgra) {
-    if (is_stopped() || w <= 0 || h <= 0) return;
-    if (!gpu_tex && bgra.size() != (size_t)w * (size_t)h * 4u) return;
+    if (is_stopped() || w <= 0 || h <= 0) return false;
+    if (!gpu_tex && bgra.size() != (size_t)w * (size_t)h * 4u) return false;
+    // Coalesce non-exact live previews when player thread already has 2 frames queued (bounds in-flight VRAM).
+    if (!exact && inflight->load() >= 2) return false;
+    inflight->fetch_add(1);
     WinScrubFrameMsg *fm = new WinScrubFrameMsg();
     fm->vid = vid;
     fm->player_gen = player_gen;
@@ -779,18 +892,25 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
     fm->exact = exact;
     fm->width = w;
     fm->height = h;
+    fm->inflight = inflight;
     fm->gpu_tex = std::move(gpu_tex);
     fm->bgra = std::move(bgra);
-    if (!win_player_post(home, win_scrub_frame_ui, fm)) delete fm;
+    if (!win_player_post(home, win_scrub_frame_ui, fm)) {
+      delete fm;
+      return false;
+    }
+    return true;
   }
 
-  void post_window(uint64_t seq, std::shared_ptr<WinScrubFrames> frames, bool reader_failed, bool done_idle) {
+  void post_window(uint64_t seq, std::shared_ptr<WinScrubFrames> frames, bool reader_failed, bool done_idle,
+                   bool is_prefetch) {
     if (is_stopped()) return;
     WinScrubWindowMsg *wm = new WinScrubWindowMsg();
     wm->vid = vid;
     wm->player_gen = player_gen;
     wm->scrub_gen = scrub_gen;
     wm->target_seq = seq;
+    wm->is_prefetch = is_prefetch;
     wm->reader_failed = reader_failed;
     wm->done_idle = done_idle;
     wm->frames = std::move(frames);
@@ -806,15 +926,26 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       return s;
     };
 
-    if (stale() || !cache || cache->wait_total() <= 0 || stale()) {
-      post_window(target_seq, nullptr, !stale(), true);
+    if (stale() || !cache) return;
+    if (cache->wait_total() <= 0) {
+      if (stale()) return;
+      uint64_t seq = 0;
+      bool pf = false;
+      AcquireSRWLockExclusive(&mu);
+      seq = target_seq;
+      pf = prefetch_only;
+      ReleaseSRWLockExclusive(&mu);
+      post_window(seq, nullptr, true, true, pf);
       return;
     }
+    if (stale()) return;
 
     HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     bool co_init = SUCCEEDED(co);
+    HRESULT mf = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+    bool mf_init = SUCCEEDED(mf);
 
-    {
+    if (mf_init) {
       std::wstring url = win_player_url_for_mime(mime);
       ComPtr<WinByteStream> stream;
       ComPtr<IMFSourceReader> reader;
@@ -828,11 +959,29 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       bool full_range = false;
       int crop_x = 0, crop_y = 0, cw = 0, ch = 0, rot = 0, tw = 0, th = 0;
       double cur_place_w = 0.0, cur_place_h = 0.0;
+      // Persistent 1-sample current + 1-sample lookahead buffer so exact half-open frame matching
+      // (cur_ms <= target + 0.5 < next_ms) works accurately across VFR, 25fps boundaries, and same-frame moves.
+      ComPtr<IMFSample> cur_sample;
       double cur_pts_ms = -1.0;
-      double last_shown_pts_ms = -1.0;
+      double cur_dur_ms = 0.0;
+      ComPtr<IMFSample> peek_sample;
+      double peek_pts_ms = -1.0;
+      double peek_dur_ms = 0.0;
+      bool reader_hit_eos = false;
       bool reader_pos_valid = false;
+      double last_shown_pts_ms = -1.0;
       double measured_frame_ms = frame_ms_hint > 1.0 ? frame_ms_hint : (1000.0 / 30.0);
       ULONGLONG last_present_wall = 0;
+
+      auto reset_sample_cursor = [&]() {
+        cur_sample.Reset();
+        cur_pts_ms = -1.0;
+        cur_dur_ms = 0.0;
+        peek_sample.Reset();
+        peek_pts_ms = -1.0;
+        peek_dur_ms = 0.0;
+        reader_hit_eos = false;
+      };
 
       auto update_target_dims = [&](double pw, double ph) {
         cur_place_w = pw;
@@ -857,8 +1006,8 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         reader.Reset();
         gpu_blit.reset();
         hw_active = false;
-        cur_pts_ms = -1.0;
         reader_pos_valid = false;
+        reset_sample_cursor();
       };
 
       auto refresh_type = [&]() -> bool {
@@ -1040,22 +1189,77 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         var.hVal.QuadPart = hns;
         HRESULT hr = reader->SetCurrentPosition(GUID_NULL, var);
         PropVariantClear(&var);
-        cur_pts_ms = -1.0;
+        reset_sample_cursor();
         reader_pos_valid = SUCCEEDED(hr);
         return reader_pos_valid;
+      };
+
+      // Pull the next sample (from 1-sample lookahead peek_sample if present, else reader->ReadSample).
+      // Returns 1 if sample returned, 0 if EOS (without sample), -1 on error, -2 on type-changed without sample.
+      auto next_sample = [&](ComPtr<IMFSample> &out_s, double &out_ms, double &out_dur, bool &out_type_changed,
+                             bool &out_eos) -> int {
+        out_s.Reset();
+        out_type_changed = false;
+        out_eos = false;
+        if (peek_sample) {
+          out_s.Swap(peek_sample);
+          out_ms = peek_pts_ms;
+          out_dur = peek_dur_ms;
+          peek_pts_ms = -1.0;
+          peek_dur_ms = 0.0;
+          return 1;
+        }
+        if (reader_hit_eos) {
+          out_eos = true;
+          return 0;
+        }
+        DWORD flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, &ts, &s);
+        if (FAILED(hr)) return -1;
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+          if (!refresh_type()) return -1;
+          out_type_changed = true;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+          reader_hit_eos = true;
+          out_eos = true;
+        }
+        if (s) {
+          double ts_ms = (double)ts / 10000.0;
+          LONGLONG sdur = 0;
+          s->GetSampleDuration(&sdur);
+          double fdur = sdur > 0 ? (double)sdur / 10000.0 : measured_frame_ms;
+          if (fdur > 1.0 && fdur < 250.0) measured_frame_ms = fdur;
+          out_s = std::move(s);
+          out_ms = ts_ms;
+          out_dur = fdur;
+          return 1;
+        }
+        return out_eos ? 0 : -2;
+      };
+
+      // Strict half-open frame match: PTS <= target + 0.5 < nextPTS (never inclusive of right boundary!).
+      auto sample_covers_exact = [&](double ts_ms, double fdur, double req_ms, bool known_eos) -> bool {
+        if (ts_ms > req_ms + kWinScrubSlack) return false;
+        if (known_eos) return true;
+        double end_ms = (peek_sample && peek_pts_ms > ts_ms) ? peek_pts_ms : (ts_ms + fdur);
+        return req_ms + kWinScrubSlack < end_ms;
       };
 
       auto compute_window = [&](double ms, int dir, double &from_ms, double &to_ms, int &max_keep_frames,
                                 double &byte_cap) {
         double fms = measured_frame_ms > 1.0 ? measured_frame_ms : (1000.0 / 30.0);
         double bytes_per_frame = (double)tw * (double)th * 4.0;
-        // Split budget across the 2-slot double buffer so current + prev never exceed kWinScrub(Gpu)Keep.
-        byte_cap = (hw_active ? kWinScrubGpuKeep : kWinScrubKeep) * 0.5;
-        double max_f = all_bytes.load() ? (double)kWinScrubMaxFrames * 0.5 : 60.0;
+        // Budget 1/3 per window so current + prev + in-progress building window strictly stay <= 256 MiB!
+        byte_cap = (hw_active ? kWinScrubGpuKeep : kWinScrubKeep) / 3.0;
+        double max_f = all_bytes.load() ? floor((double)kWinScrubMaxFrames / 3.0) : 60.0;
         double count_cap = bytes_per_frame > 0.0 ? floor(byte_cap / bytes_per_frame) : max_f;
         double count = (std::min)(max_f, (std::max)(2.0, count_cap));
         max_keep_frames = (int)count;
-        double span_ms = count * fms;
+        // Leave 2 frames headroom so normal non-long-GOP backward windows stay dense (keep_stride == 1).
+        double span_ms = (std::max)(2.0, count - 2.0) * fms;
         double margin_ms = (std::max)(100.0, 2.0 * fms);
         if (dir < 0) {
           from_ms = (std::max)(0.0, ms - span_ms);
@@ -1076,9 +1280,10 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         }
       };
 
-      auto build_frames = [&](std::vector<double> &raw_times, std::vector<std::vector<uint8_t>> &raw_frames,
+      auto build_frames = [&](std::vector<double> &raw_times, std::vector<double> &raw_ends,
+                              std::vector<std::vector<uint8_t>> &raw_frames,
                               std::vector<ComPtr<ID3D11Texture2D>> &raw_gpu, int out_w, int out_h, double to_ms,
-                              bool hit_eos) -> std::shared_ptr<WinScrubFrames> {
+                              bool hit_eos, bool sparse) -> std::shared_ptr<WinScrubFrames> {
         if (raw_times.empty()) return nullptr;
         std::vector<size_t> order(raw_times.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -1086,12 +1291,15 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         auto out = std::make_shared<WinScrubFrames>();
         out->width = out_w;
         out->height = out_h;
+        out->sparse = sparse;
         out->times.reserve(order.size());
+        if (raw_ends.size() == raw_times.size()) out->end_times.reserve(order.size());
         bool is_gpu = raw_gpu.size() == raw_times.size();
         if (is_gpu) out->gpu_frames.reserve(order.size());
         else out->frames.reserve(order.size());
         for (size_t idx : order) {
           out->times.push_back(raw_times[idx]);
+          if (raw_ends.size() == raw_times.size()) out->end_times.push_back(raw_ends[idx]);
           if (is_gpu) out->gpu_frames.push_back(std::move(raw_gpu[idx]));
           else out->frames.push_back(std::move(raw_frames[idx]));
         }
@@ -1113,18 +1321,17 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       uint64_t handled_seq = 0;
       uint64_t error_seq = 0;
       int consecutive_errors = 0;
-      auto handle_decode_error = [&](uint64_t seq) -> bool {
+      auto handle_decode_error = [&](uint64_t seq, bool is_pf) -> bool {
         bool was_hw = hw_active;
         close_reader();
         if (stale()) return false;
-        double e_ms = 0.0, e_vel = 0.0, e_pw = 0.0, e_ph = 0.0;
+        double e_ms = 0.0, e_vel = 0.0, e_pw = 0.0, e_ph = 0.0, e_shown = -1.0;
         int e_dir = 0;
         uint64_t e_seq = seq;
-        bool e_pf = false, e_stop = false;
-        snapshot_target(e_ms, e_dir, e_seq, e_vel, e_pf, e_stop, e_pw, e_ph);
+        bool e_pf = false, e_stop = false, e_settle = false;
+        snapshot_target(e_ms, e_dir, e_seq, e_vel, e_pf, e_stop, e_pw, e_ph, e_shown, e_settle);
         if (e_stop) return false;
         if (e_seq != seq) {
-          // Preempted by a newer target (e.g., cancelled blocked I/O): retry cleanly without burning budget.
           consecutive_errors = 0;
           return true;
         }
@@ -1136,7 +1343,14 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
           ++consecutive_errors;
         }
         if (consecutive_errors >= 3) {
-          post_window(seq, nullptr, true, true);
+          if (is_pf) {
+            // Prefetch failure only drops this prefetch; keep worker alive for user targets!
+            handled_seq = seq;
+            consecutive_errors = 0;
+            post_window(seq, nullptr, true, true, true);
+            return true;
+          }
+          post_window(seq, nullptr, true, true, false);
           return false;
         }
         return true;
@@ -1149,7 +1363,8 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         uint64_t req_seq = 0;
         double req_vel = 0.0;
         bool req_prefetch = false;
-        double req_pw = 0.0, req_ph = 0.0;
+        bool req_settle = false;
+        double req_pw = 0.0, req_ph = 0.0, req_shown = -1.0;
         {
           AcquireSRWLockExclusive(&mu);
           while (!stop && target_seq == handled_seq) {
@@ -1165,8 +1380,10 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
           req_seq = target_seq;
           req_vel = velocity_ms_per_s;
           req_prefetch = prefetch_only;
+          req_settle = settle_refine;
           req_pw = place_w;
           req_ph = place_h;
+          req_shown = player_shown_pts_ms;
           decoding_target_ms = req_ms;
           ReleaseSRWLockExclusive(&mu);
         }
@@ -1174,42 +1391,80 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
           handled_seq = req_seq;
           continue;
         }
+        if (req_shown >= 0.0) last_shown_pts_ms = req_shown;
+
+        // For sparse cache hits, wait briefly (55 ms) before decoding exact so active backward drags keep hitting
+        // cached frames + adjacent prefetch at full speed, while stopping immediately refines to the exact frame!
+        if (req_settle && !req_prefetch) {
+          bool superseded = false;
+          AcquireSRWLockExclusive(&mu);
+          if (!stop && target_seq == req_seq) {
+            SleepConditionVariableSRW(&cv, &mu, 55, 0);
+          }
+          if (stop || target_seq != req_seq) superseded = true;
+          ReleaseSRWLockExclusive(&mu);
+          if (superseded) continue;
+        }
 
         if (!reader && !open_reader()) {
-          if (!stale()) post_window(req_seq, nullptr, true, true);
+          if (!stale()) {
+            if (req_prefetch) {
+              handled_seq = req_seq;
+              post_window(req_seq, nullptr, true, true, true);
+              continue;
+            }
+            post_window(req_seq, nullptr, true, true, false);
+          }
           break;
         }
         update_target_dims(req_pw, req_ph);
 
         double forward_chase_max = hw_active ? kWinScrubForwardChaseHwMs : kWinScrubForwardChaseSwMs;
-        bool fast_forward = !req_prefetch && req_dir >= 0 && req_vel >= 2000.0;
-        bool whip_backward = !req_prefetch && req_dir < 0 && req_fast_streak >= 2 && req_vel >= 18000.0;
+        bool fast_forward = !req_prefetch && !req_settle && req_dir >= 0 && req_vel >= 2000.0;
+        bool whip_backward = !req_prefetch && !req_settle && req_dir < 0 && req_fast_streak >= 2 && req_vel >= 18000.0;
 
-        // Path 1: Sequential forward chase on the persistent reader (zero seek cost!).
-        if (!req_prefetch && req_dir >= 0 && reader_pos_valid && cur_pts_ms >= 0.0 &&
+        // Path 1: Sequential forward chase on the persistent reader (zero seek cost, exact 1-sample lookahead!).
+        if (!req_prefetch && req_dir >= 0 && reader_pos_valid && cur_sample && cur_pts_ms >= 0.0 &&
             req_ms >= cur_pts_ms - kWinScrubSlack && req_ms - cur_pts_ms <= forward_chase_max) {
-          bool presented_any = false;
+          bool exact_sent = false;
           bool aborted = false;
           bool hit_error = false;
-          ComPtr<IMFSample> last_sample;
-          double last_sample_ms = -1.0;
 
-          for (int reads = 0; reads < 600; ++reads) {
+          // Check if current held sample ALREADY covers req_ms (e.g. same-frame micro-move 1000 -> 1010 ms!).
+          if (sample_covers_exact(cur_pts_ms, cur_dur_ms, req_ms, reader_hit_eos)) {
+            ComPtr<ID3D11Texture2D> gtex;
+            std::vector<uint8_t> bgra;
+            if (!extract_any(cur_sample.Get(), gtex, bgra)) {
+              if (hw_active) hw_disabled = true;
+              hit_error = true;
+            } else {
+              consecutive_errors = 0;
+              post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+              last_shown_pts_ms = cur_pts_ms;
+              last_present_wall = GetTickCount64();
+              exact_sent = true;
+              handled_seq = req_seq;
+            }
+          }
+
+          for (int reads = 0; !exact_sent && !hit_error && reads < 600; ++reads) {
             if (stale()) {
               aborted = true;
               break;
             }
-            double l_ms = req_ms, l_vel = req_vel, l_pw = req_pw, l_ph = req_ph;
+            double l_ms = req_ms, l_vel = req_vel, l_pw = req_pw, l_ph = req_ph, l_shown = -1.0;
             int l_dir = req_dir;
             uint64_t l_seq = req_seq;
-            bool l_pf = false, l_stop = false;
-            snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph);
+            bool l_pf = false, l_stop = false, l_settle = false;
+            snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph, l_shown, l_settle);
             if (l_stop) {
               aborted = true;
               break;
             }
+            if (l_shown >= 0.0) last_shown_pts_ms = l_shown;
             if (l_seq != req_seq) {
-              if (l_dir < 0 || l_ms < cur_pts_ms - kWinScrubSlack || l_ms - cur_pts_ms > forward_chase_max) {
+              if (l_pf || l_dir < 0 || l_ms < cur_pts_ms - kWinScrubSlack ||
+                  l_ms - cur_pts_ms > forward_chase_max) {
                 aborted = true;
                 break;
               }
@@ -1217,70 +1472,108 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
               req_seq = l_seq;
               req_dir = l_dir;
               req_vel = l_vel;
+              update_decoding_target(req_ms);
               update_target_dims(l_pw, l_ph);
-            }
-
-            DWORD flags = 0;
-            LONGLONG ts = 0;
-            ComPtr<IMFSample> sample;
-            HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, &ts, &sample);
-            if (stale()) {
-              aborted = true;
-              break;
-            }
-            if (FAILED(hr)) {
-              hit_error = true;
-              break;
-            }
-            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
-              if (!refresh_type()) {
-                hit_error = true;
-                break;
-              }
-            }
-            if (sample) {
-              double ts_ms = (double)ts / 10000.0;
-              LONGLONG sdur = 0;
-              sample->GetSampleDuration(&sdur);
-              double fdur = sdur > 0 ? (double)sdur / 10000.0 : measured_frame_ms;
-              if (fdur > 1.0 && fdur < 250.0) measured_frame_ms = fdur;
-              cur_pts_ms = ts_ms;
-              last_sample = sample;
-              last_sample_ms = ts_ms;
-
-              bool reached = (ts_ms <= req_ms + kWinScrubSlack && ts_ms + fdur >= req_ms - kWinScrubSlack) ||
-                             (ts_ms >= req_ms - kWinScrubSlack);
-              ULONGLONG now_wall = GetTickCount64();
-              bool live_due = !reached && (now_wall - last_present_wall >= kWinScrubLiveIntervalMs) &&
-                              (last_shown_pts_ms < 0.0 || ts_ms >= last_shown_pts_ms - kWinScrubSlack);
-              if (reached || live_due) {
+              if (sample_covers_exact(cur_pts_ms, cur_dur_ms, req_ms, reader_hit_eos)) {
                 ComPtr<ID3D11Texture2D> gtex;
                 std::vector<uint8_t> bgra;
-                if (!extract_any(sample.Get(), gtex, bgra)) {
+                if (!extract_any(cur_sample.Get(), gtex, bgra)) {
                   if (hw_active) hw_disabled = true;
                   hit_error = true;
                   break;
                 }
                 consecutive_errors = 0;
-                post_frame(req_seq, req_ms, ts_ms, reached, tw, th, std::move(gtex), std::move(bgra));
-                last_shown_pts_ms = ts_ms;
-                last_present_wall = now_wall;
-                presented_any = true;
-                if (reached) {
-                  handled_seq = req_seq;
+                post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+                last_shown_pts_ms = cur_pts_ms;
+                last_present_wall = GetTickCount64();
+                exact_sent = true;
+                handled_seq = req_seq;
+                break;
+              }
+            }
+
+            ComPtr<IMFSample> s;
+            double ts_ms = 0.0, fdur = measured_frame_ms;
+            bool type_changed = false, eos = false;
+            int rc = next_sample(s, ts_ms, fdur, type_changed, eos);
+            if (stale()) {
+              aborted = true;
+              break;
+            }
+            if (rc < 0 && rc != -2) {
+              hit_error = true;
+              break;
+            }
+            if (rc == 1 && s) {
+              if (ts_ms > req_ms + kWinScrubSlack) {
+                // We just crossed past req_ms: cur_sample IS the exact frame for req_ms, and s stays in peek_sample!
+                peek_sample = std::move(s);
+                peek_pts_ms = ts_ms;
+                peek_dur_ms = fdur;
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (!extract_any(cur_sample.Get(), gtex, bgra)) {
+                  if (hw_active) hw_disabled = true;
+                  hit_error = true;
                   break;
+                }
+                consecutive_errors = 0;
+                post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+                last_shown_pts_ms = cur_pts_ms;
+                last_present_wall = GetTickCount64();
+                exact_sent = true;
+                handled_seq = req_seq;
+                break;
+              }
+              cur_sample = std::move(s);
+              cur_pts_ms = ts_ms;
+              cur_dur_ms = fdur;
+
+              if (sample_covers_exact(cur_pts_ms, cur_dur_ms, req_ms, eos)) {
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (!extract_any(cur_sample.Get(), gtex, bgra)) {
+                  if (hw_active) hw_disabled = true;
+                  hit_error = true;
+                  break;
+                }
+                consecutive_errors = 0;
+                post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+                last_shown_pts_ms = cur_pts_ms;
+                last_present_wall = GetTickCount64();
+                exact_sent = true;
+                handled_seq = req_seq;
+                break;
+              }
+
+              ULONGLONG now_wall = GetTickCount64();
+              if (now_wall - last_present_wall >= kWinScrubLiveIntervalMs &&
+                  (last_shown_pts_ms < 0.0 || cur_pts_ms >= last_shown_pts_ms - kWinScrubSlack)) {
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (!extract_any(cur_sample.Get(), gtex, bgra)) {
+                  if (hw_active) hw_disabled = true;
+                  hit_error = true;
+                  break;
+                }
+                consecutive_errors = 0;
+                if (post_frame(req_seq, req_ms, cur_pts_ms, false, tw, th, std::move(gtex), std::move(bgra))) {
+                  last_shown_pts_ms = cur_pts_ms;
+                  last_present_wall = now_wall;
                 }
               }
             }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-              if (!presented_any && last_sample) {
+            if (eos) {
+              // EOS reached before req_ms: always finish with exact presentation of cur_sample (the last video frame).
+              if (!exact_sent && cur_sample) {
                 ComPtr<ID3D11Texture2D> gtex;
                 std::vector<uint8_t> bgra;
-                if (extract_any(last_sample.Get(), gtex, bgra)) {
+                if (extract_any(cur_sample.Get(), gtex, bgra)) {
                   consecutive_errors = 0;
-                  post_frame(req_seq, req_ms, last_sample_ms, true, tw, th, std::move(gtex), std::move(bgra));
-                  last_shown_pts_ms = last_sample_ms;
+                  post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+                  last_shown_pts_ms = cur_pts_ms;
                   last_present_wall = GetTickCount64();
+                  exact_sent = true;
                 }
               }
               handled_seq = req_seq;
@@ -1288,27 +1581,28 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
             }
           }
           if (hit_error) {
-            if (!handle_decode_error(req_seq)) break;
+            if (!handle_decode_error(req_seq, false)) break;
             continue;
           }
           if (aborted) continue;
+          if (!exact_sent && !stale()) {
+            handled_seq = req_seq;
+            post_window(req_seq, nullptr, false, true, false);
+          }
           continue;
         }
 
-        // Path 2: Seek required (initial scrub, fast sweep jump, or backward miss/prefetch).
+        // Path 2: Seek required (initial scrub, fast sweep jump, backward miss/prefetch, or sparse exact settle).
         double from_ms = req_ms;
         double to_ms = req_ms;
         int max_keep_frames = 60;
-        double byte_cap = kWinScrubKeep * 0.5;
+        double byte_cap = kWinScrubKeep / 3.0;
         compute_window(req_ms, req_dir, from_ms, to_ms, max_keep_frames, byte_cap);
 
-        bool fill_window = !fast_forward && !whip_backward;
+        bool fill_window = !fast_forward && !whip_backward && !req_settle;
         double seek_ms = req_ms;
         if (fill_window) {
           if (req_dir < 0) {
-            // For backward scrub/prefetch, seek straight to req_ms (which lands on the GOP keyframe <= req_ms)
-            // or slightly earlier if GOPs are short, then cache the entire [kf .. req_ms] span so backward steps
-            // across the GOP are 0 ms monotonic cache hits!
             double back_cap = dur_ms <= 3000.0 ? dur_ms : (hw_active ? 2200.0 : 900.0);
             if (req_ms - from_ms > back_cap) from_ms = (std::max)(0.0, req_ms - back_cap);
             seek_ms = from_ms;
@@ -1322,28 +1616,12 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         }
 
         if (!seek_reader(seek_ms)) {
-          close_reader();
-          if (stale()) break;
-          double l_ms = req_ms, l_vel = req_vel, l_pw = req_pw, l_ph = req_ph;
-          int l_dir = req_dir;
-          uint64_t l_seq = req_seq;
-          bool l_pf = false, l_stop = false;
-          snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph);
-          if (l_stop) break;
-          if (l_seq != req_seq) continue;  // preempted by a newer target (e.g., cancelled blocked network read)
-          if (!open_reader() || !seek_reader(seek_ms)) {
-            if (stale()) break;
-            snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph);
-            if (!l_stop && l_seq != req_seq) {
-              close_reader();
-              continue;
-            }
-            if (!stale()) post_window(req_seq, nullptr, true, true);
-            break;
-          }
+          if (!handle_decode_error(req_seq, req_prefetch)) break;
+          continue;
         }
 
         std::vector<double> raw_times;
+        std::vector<double> raw_ends;
         std::vector<std::vector<uint8_t>> raw_frames;
         std::vector<ComPtr<ID3D11Texture2D>> raw_gpu;
         int out_w = tw;
@@ -1360,10 +1638,9 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         int in_range_idx = 0;
         ComPtr<IMFSample> pre_sample;
         double pre_sample_ms = -1.0;
-        ComPtr<IMFSample> last_sample;
-        double last_sample_ms = -1.0;
+        double pre_sample_dur = 0.0;
 
-        auto push_cached = [&](double fms, ComPtr<ID3D11Texture2D> gtex, std::vector<uint8_t> &&bgra) {
+        auto push_cached = [&](double fms, double fend, ComPtr<ID3D11Texture2D> gtex, std::vector<uint8_t> &&bgra) {
           if (raw_times.empty()) {
             out_w = tw;
             out_h = th;
@@ -1376,6 +1653,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
             raw_frames.push_back(std::move(bgra));
           }
           raw_times.push_back(fms);
+          raw_ends.push_back(fend);
         };
 
         for (int reads = 0; reads < 2000; ++reads) {
@@ -1383,86 +1661,93 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
             preempted = true;
             break;
           }
-          double l_ms = req_ms, l_vel = req_vel, l_pw = req_pw, l_ph = req_ph;
+          double l_ms = req_ms, l_vel = req_vel, l_pw = req_pw, l_ph = req_ph, l_shown = -1.0;
           int l_dir = req_dir;
           uint64_t l_seq = req_seq;
-          bool l_pf = false, l_stop = false;
-          snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph);
+          bool l_pf = false, l_stop = false, l_settle = false;
+          snapshot_target(l_ms, l_dir, l_seq, l_vel, l_pf, l_stop, l_pw, l_ph, l_shown, l_settle);
           if (l_stop) {
             preempted = true;
             break;
           }
+          if (l_shown >= 0.0) last_shown_pts_ms = l_shown;
           if (l_seq != req_seq && !first_sample) {
-            if (!raw_times.empty() && l_ms >= raw_times.front() - kWinScrubSlack &&
-                l_ms <= raw_times.back() + measured_frame_ms) {
-              // New target is already inside the frames we just decoded!
+            bool in_raw = !raw_times.empty() && keep_stride == 1 && l_ms >= raw_times.front() - kWinScrubSlack &&
+                          l_ms <= raw_times.back() + measured_frame_ms;
+            if (in_raw) {
               req_ms = l_ms;
               req_seq = l_seq;
               req_dir = l_dir;
               req_vel = l_vel;
               req_prefetch = l_pf;
+              update_decoding_target(req_ms);
               if (!l_pf) {
                 size_t best = 0;
                 for (size_t i = 0; i < raw_times.size(); ++i) {
                   if (raw_times[i] <= l_ms + kWinScrubSlack) best = i;
                 }
-                if (best < raw_gpu.size()) {
-                  post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, raw_gpu[best], {});
-                } else if (best < raw_frames.size()) {
-                  post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, nullptr, raw_frames[best]);
+                bool covers_best = (best + 1 < raw_times.size())
+                                       ? (l_ms + kWinScrubSlack < raw_times[best + 1])
+                                       : (l_ms + kWinScrubSlack < raw_ends[best]);
+                if (covers_best) {
+                  if (best < raw_gpu.size()) {
+                    post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, raw_gpu[best], {});
+                  } else if (best < raw_frames.size()) {
+                    post_frame(req_seq, req_ms, raw_times[best], true, out_w, out_h, nullptr, raw_frames[best]);
+                  }
+                  presented_any = true;
+                  last_shown_pts_ms = raw_times[best];
+                  last_present_wall = GetTickCount64();
+                  target_presented = true;
+                  handled_seq = req_seq;
+                  if (req_dir < 0) break;
+                } else {
+                  target_presented = false;
                 }
-                last_shown_pts_ms = raw_times[best];
-                last_present_wall = GetTickCount64();
-                target_presented = true;
-                handled_seq = req_seq;
-                if (req_dir < 0) break;  // stop decoding past the backward cursor
               }
             } else if (req_dir < 0 && !l_pf && kf_ms >= 0.0 && l_ms >= kf_ms - kWinScrubSlack &&
                        l_ms >= cur_pts_ms - kWinScrubSlack && l_ms < req_ms) {
-              // Cursor moved further backward within the same GOP we are currently decoding: pull req_ms in so we
-              // land & publish the cache earlier!
               req_ms = l_ms;
               req_seq = l_seq;
               req_dir = l_dir;
               req_vel = l_vel;
               req_prefetch = l_pf;
+              update_decoding_target(req_ms);
               to_ms = req_ms + (std::max)(100.0, 2.0 * measured_frame_ms);
             } else if (req_dir >= 0 && l_dir >= 0 && cur_pts_ms >= 0.0 && l_ms >= cur_pts_ms - kWinScrubSlack &&
-                       l_ms - cur_pts_ms <= forward_chase_max && l_ms <= to_ms + forward_chase_max) {
-              // Still moving forward within this GOP: chase in place without re-seeking!
+                       l_ms - cur_pts_ms <= forward_chase_max) {
               req_ms = l_ms;
               req_seq = l_seq;
               req_dir = l_dir;
               req_vel = l_vel;
               req_prefetch = l_pf;
-              if (l_vel >= 2000.0) fill_window = false;
+              update_decoding_target(req_ms);
+              if (l_vel >= 2000.0 || l_ms > to_ms - measured_frame_ms) {
+                fill_window = false;
+              }
               target_presented = false;
             } else {
-              // Moved outside this GOP (or reversed past our decode head): preempt immediately!
               preempted = true;
               break;
             }
           }
 
-          DWORD flags = 0;
-          LONGLONG ts = 0;
           ComPtr<IMFSample> sample;
-          HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, &ts, &sample);
+          double ts_ms = 0.0, fdur = measured_frame_ms;
+          bool type_changed = false, eos = false;
+          int rc = next_sample(sample, ts_ms, fdur, type_changed, eos);
           if (stale()) {
             preempted = true;
             break;
           }
-          if (FAILED(hr)) {
+          if (rc < 0 && rc != -2) {
             hit_error = true;
             break;
           }
-          if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
-            if (!refresh_type()) {
-              hit_error = true;
-              break;
-            }
+          if (type_changed) {
             pre_sample.Reset();
             pre_sample_ms = -1.0;
+            pre_sample_dur = 0.0;
             if (raw_times.empty()) {
               out_w = tw;
               out_h = th;
@@ -1470,37 +1755,24 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
               break;
             }
           }
-          if (sample) {
-            double ts_ms = (double)ts / 10000.0;
-            LONGLONG sdur = 0;
-            sample->GetSampleDuration(&sdur);
-            double fdur = sdur > 0 ? (double)sdur / 10000.0 : measured_frame_ms;
-            if (fdur > 1.0 && fdur < 250.0) measured_frame_ms = fdur;
-            cur_pts_ms = ts_ms;
-            last_sample = sample;
-            last_sample_ms = ts_ms;
-
+          if (rc == 1 && sample) {
             if (first_sample) {
               first_sample = false;
               kf_ms = ts_ms;
-              // For backward window fill, expand from_ms down to kf_ms (we have to decode from kf_ms anyway!)
-              // and compute adaptive keep_stride so [kf_ms .. req_ms] always fits in max_keep_frames.
+              cur_sample = sample;
+              cur_pts_ms = ts_ms;
+              cur_dur_ms = fdur;
               if (fill_window && req_dir < 0) {
                 if (kf_ms < from_ms) from_ms = kf_ms;
                 double span = (std::max)(measured_frame_ms, req_ms - from_ms);
-                int est_frames = (int)ceil(span / (std::max)(4.0, measured_frame_ms)) + 2;
+                int est_frames = (int)ceil(span / (std::max)(4.0, measured_frame_ms)) + 1;
                 int cap = (std::max)(2, max_keep_frames - 1);
                 if (est_frames > cap) keep_stride = (est_frames + cap - 1) / cap;
               }
-              bool exact_kf = (ts_ms <= req_ms + kWinScrubSlack && ts_ms + fdur >= req_ms - kWinScrubSlack) ||
-                              ts_ms >= req_ms - kWinScrubSlack;
-              // Emit keyframe preview immediately ONLY when it moves monotonically in the drag direction:
-              // - Forward fast drag: emit if ts_ms >= last_shown_pts_ms (or first frame ever)
-              // - Backward ultra-fast whip: emit if ts_ms < last_shown_pts_ms (jumping to an earlier GOP!)
-              // - Backward normal/slow drag: NEVER flash an earlier keyframe only to jump forward later;
-              //   only emit if exact_kf or first frame ever!
+              bool exact_kf = sample_covers_exact(ts_ms, fdur, req_ms, eos) || ts_ms > req_ms + kWinScrubSlack;
               bool mono_ok = last_shown_pts_ms < 0.0 ||
-                             (req_dir >= 0 ? (ts_ms >= last_shown_pts_ms - kWinScrubSlack)
+                             (req_dir >= 0 ? (ts_ms >= last_shown_pts_ms - kWinScrubSlack &&
+                                              ts_ms <= req_ms + kWinScrubSlack)
                                            : (whip_backward && ts_ms < last_shown_pts_ms - kWinScrubSlack));
               if (!req_prefetch && (exact_kf || (mono_ok && (!fill_window || req_ms - ts_ms > 200.0)))) {
                 ComPtr<ID3D11Texture2D> gtex;
@@ -1511,22 +1783,20 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                   break;
                 }
                 consecutive_errors = 0;
-                post_frame(req_seq, req_ms, ts_ms, exact_kf, tw, th, gtex, bgra);
-                presented_any = true;
-                last_shown_pts_ms = ts_ms;
-                last_present_wall = GetTickCount64();
+                if (post_frame(req_seq, req_ms, ts_ms, exact_kf, tw, th, gtex, bgra)) {
+                  presented_any = true;
+                  last_shown_pts_ms = ts_ms;
+                  last_present_wall = GetTickCount64();
+                }
                 if (exact_kf) {
                   target_presented = true;
                   handled_seq = req_seq;
                 }
                 if (fill_window && ts_ms >= from_ms - kWinScrubSlack && ts_ms <= to_ms) {
-                  push_cached(ts_ms, std::move(gtex), std::move(bgra));
+                  push_cached(ts_ms, ts_ms + fdur, std::move(gtex), std::move(bgra));
                   ++in_range_idx;
                 }
                 if (whip_backward) {
-                  // Ultra-fast backward whip: pause briefly (<=50 ms) to see if another backward step arrives
-                  // so we jump keyframe-to-keyframe with zero forward jitter; if the user stops here, continue
-                  // decoding to the exact req_ms frame.
                   bool moved_on = false;
                   AcquireSRWLockExclusive(&mu);
                   if (!stop && target_seq == req_seq) {
@@ -1538,20 +1808,43 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                     preempted = true;
                     break;
                   }
-                  // User paused after whipping: decode exact frame now.
                 }
                 if (!fill_window && exact_kf) break;
-                continue;
+                if (!eos) continue;
               }
+            } else {
+              // Not first_sample: check if this sample crossed past req_ms in fast/settle chase mode!
+              if (!fill_window && ts_ms > req_ms + kWinScrubSlack && cur_sample) {
+                peek_sample = std::move(sample);
+                peek_pts_ms = ts_ms;
+                peek_dur_ms = fdur;
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (!extract_any(cur_sample.Get(), gtex, bgra)) {
+                  if (hw_active) hw_disabled = true;
+                  hit_error = true;
+                  break;
+                }
+                consecutive_errors = 0;
+                post_frame(req_seq, req_ms, cur_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
+                presented_any = true;
+                last_shown_pts_ms = cur_pts_ms;
+                last_present_wall = GetTickCount64();
+                target_presented = true;
+                handled_seq = req_seq;
+                break;
+              }
+              cur_sample = sample;
+              cur_pts_ms = ts_ms;
+              cur_dur_ms = fdur;
             }
 
             if (!fill_window) {
-              // Fast-forward chase: emit monotonically increasing frames at up to 60 fps.
-              bool reached = (ts_ms <= req_ms + kWinScrubSlack && ts_ms + fdur >= req_ms - kWinScrubSlack) ||
-                             (ts_ms >= req_ms - kWinScrubSlack);
+              bool reached = sample_covers_exact(ts_ms, fdur, req_ms, eos);
               ULONGLONG now_wall = GetTickCount64();
               bool live_due = !reached && req_dir >= 0 && (now_wall - last_present_wall >= kWinScrubLiveIntervalMs) &&
-                              (last_shown_pts_ms < 0.0 || ts_ms >= last_shown_pts_ms - kWinScrubSlack);
+                              (last_shown_pts_ms < 0.0 || ts_ms >= last_shown_pts_ms - kWinScrubSlack) &&
+                              ts_ms <= req_ms + kWinScrubSlack;
               if (reached || live_due) {
                 ComPtr<ID3D11Texture2D> gtex;
                 std::vector<uint8_t> bgra;
@@ -1561,144 +1854,60 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                   break;
                 }
                 consecutive_errors = 0;
-                post_frame(req_seq, req_ms, ts_ms, reached, tw, th, std::move(gtex), std::move(bgra));
-                presented_any = true;
-                last_shown_pts_ms = ts_ms;
-                last_present_wall = now_wall;
+                if (post_frame(req_seq, req_ms, ts_ms, reached, tw, th, std::move(gtex), std::move(bgra))) {
+                  presented_any = true;
+                  last_shown_pts_ms = ts_ms;
+                  last_present_wall = now_wall;
+                }
                 if (reached) {
                   target_presented = true;
                   handled_seq = req_seq;
                   break;
                 }
               }
-              continue;
+              if (!eos) continue;
             }
 
-            // Window-fill mode (slow/initial/backward scrub & prefetch).
-            if (ts_ms < from_ms - kWinScrubSlack) {
-              pre_sample = sample;
-              pre_sample_ms = ts_ms;
-              if (!req_prefetch && !target_presented && req_dir >= 0 &&
-                  (last_shown_pts_ms < 0.0 || ts_ms >= last_shown_pts_ms - kWinScrubSlack) &&
-                  GetTickCount64() - last_present_wall >= kWinScrubLiveIntervalMs * 2) {
-                ComPtr<ID3D11Texture2D> gtex;
-                std::vector<uint8_t> bgra;
-                if (extract_any(sample.Get(), gtex, bgra)) {
-                  post_frame(req_seq, req_ms, ts_ms, false, tw, th, std::move(gtex), std::move(bgra));
-                  presented_any = true;
-                  last_shown_pts_ms = ts_ms;
-                  last_present_wall = GetTickCount64();
+            if (fill_window) {
+              // Window-fill mode (slow/initial/backward scrub & prefetch).
+              if (ts_ms < from_ms - kWinScrubSlack) {
+                pre_sample = sample;
+                pre_sample_ms = ts_ms;
+                pre_sample_dur = fdur;
+                if (!req_prefetch && !target_presented && req_dir >= 0 &&
+                    (last_shown_pts_ms < 0.0 || ts_ms >= last_shown_pts_ms - kWinScrubSlack) &&
+                    ts_ms <= req_ms + kWinScrubSlack &&
+                    GetTickCount64() - last_present_wall >= kWinScrubLiveIntervalMs * 2) {
+                  ComPtr<ID3D11Texture2D> gtex;
+                  std::vector<uint8_t> bgra;
+                  if (extract_any(sample.Get(), gtex, bgra)) {
+                    if (post_frame(req_seq, req_ms, ts_ms, false, tw, th, std::move(gtex), std::move(bgra))) {
+                      presented_any = true;
+                      last_shown_pts_ms = ts_ms;
+                      last_present_wall = GetTickCount64();
+                    }
+                  }
                 }
+                if (!eos) continue;
               }
-              continue;
-            }
 
-            if (pre_sample) {
-              if (ts_ms > from_ms + kWinScrubSlack) {
-                ComPtr<ID3D11Texture2D> gtex;
-                std::vector<uint8_t> bgra;
-                if (extract_any(pre_sample.Get(), gtex, bgra)) {
-                  push_cached(pre_sample_ms, std::move(gtex), std::move(bgra));
+              if (pre_sample) {
+                if (ts_ms > from_ms + kWinScrubSlack &&
+                    !((int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap)) {
+                  ComPtr<ID3D11Texture2D> gtex;
+                  std::vector<uint8_t> bgra;
+                  if (extract_any(pre_sample.Get(), gtex, bgra)) {
+                    push_cached(pre_sample_ms, ts_ms, std::move(gtex), std::move(bgra));
+                  }
                 }
+                pre_sample.Reset();
+                pre_sample_ms = -1.0;
+                pre_sample_dur = 0.0;
               }
-              pre_sample.Reset();
-              pre_sample_ms = -1.0;
-            }
 
-            if (ts_ms > to_ms) {
-              if (!req_prefetch && !target_presented && !raw_times.empty()) {
-                size_t last_i = raw_times.size() - 1;
-                if (last_i < raw_gpu.size()) {
-                  post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
-                } else if (last_i < raw_frames.size()) {
-                  post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
-                }
-                last_shown_pts_ms = raw_times[last_i];
-                last_present_wall = GetTickCount64();
-                target_presented = true;
-                handled_seq = req_seq;
-              }
-              break;
-            }
-
-            bool is_target = !target_presented &&
-                             ((ts_ms <= req_ms + kWinScrubSlack &&
-                               (ts_ms + fdur >= req_ms - kWinScrubSlack || ts_ms >= req_ms - kWinScrubSlack)) ||
-                              ts_ms > req_ms + kWinScrubSlack);
-            bool at_cap = (int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap;
-            if (!is_target && at_cap) {
-              if (req_prefetch || target_presented) break;
-              continue;
-            }
-            bool keep_this = is_target || (in_range_idx % keep_stride == 0);
-            ++in_range_idx;
-            if (!keep_this) continue;
-
-            ComPtr<ID3D11Texture2D> gtex;
-            std::vector<uint8_t> bgra;
-            if (!extract_any(sample.Get(), gtex, bgra)) {
-              if (hw_active) {
-                hw_disabled = true;
-                hit_error = true;
-                break;
-              }
-              continue;
-            }
-            consecutive_errors = 0;
-
-            if (!req_prefetch && is_target) {
-              if (ts_ms <= req_ms + kWinScrubSlack) {
-                post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
-                last_shown_pts_ms = ts_ms;
-              } else if (!raw_times.empty()) {
-                size_t last_i = raw_times.size() - 1;
-                if (last_i < raw_gpu.size()) {
-                  post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
-                } else if (last_i < raw_frames.size()) {
-                  post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
-                }
-                last_shown_pts_ms = raw_times[last_i];
-              } else {
-                post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
-                last_shown_pts_ms = ts_ms;
-              }
-              presented_any = true;
-              last_present_wall = GetTickCount64();
-              target_presented = true;
-              handled_seq = req_seq;
-            }
-
-            if (!at_cap) push_cached(ts_ms, std::move(gtex), std::move(bgra));
-            // For backward drags/prefetch, stop as soon as we reached req_ms: frames past req_ms are behind us!
-            if (req_dir < 0 && ts_ms >= req_ms - kWinScrubSlack) break;
-            if (((int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap) &&
-                (req_prefetch || target_presented)) {
-              break;
-            }
-          }
-
-          if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-            hit_eos = true;
-            if (!req_prefetch && !target_presented && !fill_window && last_sample) {
-              ComPtr<ID3D11Texture2D> gtex;
-              std::vector<uint8_t> bgra;
-              if (extract_any(last_sample.Get(), gtex, bgra)) {
-                consecutive_errors = 0;
-                post_frame(req_seq, req_ms, last_sample_ms, true, tw, th, std::move(gtex), std::move(bgra));
-                presented_any = true;
-                last_shown_pts_ms = last_sample_ms;
-                last_present_wall = GetTickCount64();
-                target_presented = true;
-                handled_seq = req_seq;
-              }
-            }
-            if (raw_times.empty() && pre_sample) {
-              ComPtr<ID3D11Texture2D> gtex;
-              std::vector<uint8_t> bgra;
-              if (extract_any(pre_sample.Get(), gtex, bgra)) {
-                consecutive_errors = 0;
-                push_cached(pre_sample_ms, std::move(gtex), std::move(bgra));
-                if (!req_prefetch && !target_presented) {
+              if (ts_ms > to_ms && (req_prefetch || target_presented || ts_ms > req_ms + kWinScrubSlack)) {
+                if (!req_prefetch && !target_presented && !raw_times.empty() &&
+                    raw_times.back() <= req_ms + kWinScrubSlack) {
                   size_t last_i = raw_times.size() - 1;
                   if (last_i < raw_gpu.size()) {
                     post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
@@ -1711,31 +1920,114 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                   target_presented = true;
                   handled_seq = req_seq;
                 }
+                break;
               }
-              pre_sample.Reset();
-              pre_sample_ms = -1.0;
+
+              bool exact_now = !target_presented && sample_covers_exact(ts_ms, fdur, req_ms, eos);
+              bool crossed_past = !target_presented && ts_ms > req_ms + kWinScrubSlack;
+              bool is_target = exact_now || crossed_past;
+              bool at_cap = (int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap;
+              if (!is_target && at_cap) {
+                if (req_prefetch || target_presented) break;
+                if (!eos) continue;
+              }
+              bool keep_this = is_target || (in_range_idx % keep_stride == 0);
+              ++in_range_idx;
+              if (!keep_this && !eos) continue;
+
+              if (keep_this) {
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (!extract_any(sample.Get(), gtex, bgra)) {
+                  if (hw_active) {
+                    hw_disabled = true;
+                    hit_error = true;
+                    break;
+                  }
+                  if (!eos) continue;
+                } else {
+                  consecutive_errors = 0;
+                  if (!req_prefetch && is_target) {
+                    if (exact_now) {
+                      post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
+                      last_shown_pts_ms = ts_ms;
+                    } else if (!raw_times.empty() && raw_times.back() <= req_ms + kWinScrubSlack) {
+                      size_t last_i = raw_times.size() - 1;
+                      if (last_i < raw_gpu.size()) {
+                        post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
+                      } else if (last_i < raw_frames.size()) {
+                        post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
+                      }
+                      last_shown_pts_ms = raw_times[last_i];
+                    } else {
+                      post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
+                      last_shown_pts_ms = ts_ms;
+                    }
+                    presented_any = true;
+                    last_present_wall = GetTickCount64();
+                    target_presented = true;
+                    handled_seq = req_seq;
+                  }
+                  if (!at_cap) push_cached(ts_ms, ts_ms + fdur, std::move(gtex), std::move(bgra));
+                }
+              }
+              if (req_dir < 0 && ts_ms >= req_ms - kWinScrubSlack && (req_prefetch || target_presented)) break;
+              if (((int)raw_times.size() >= max_keep_frames || (double)kept_bytes >= byte_cap) &&
+                  (req_prefetch || target_presented)) {
+                break;
+              }
             }
+          }
+
+          if (eos) {
+            hit_eos = true;
+            if (!req_prefetch && !target_presented) {
+              IMFSample *tail = cur_sample ? cur_sample.Get() : pre_sample.Get();
+              double tail_ms = cur_sample ? cur_pts_ms : pre_sample_ms;
+              double tail_dur = cur_sample ? cur_dur_ms : pre_sample_dur;
+              if (tail && tail_ms >= 0.0) {
+                ComPtr<ID3D11Texture2D> gtex;
+                std::vector<uint8_t> bgra;
+                if (extract_any(tail, gtex, bgra)) {
+                  consecutive_errors = 0;
+                  post_frame(req_seq, req_ms, tail_ms, true, tw, th, gtex, bgra);
+                  if (fill_window && raw_times.empty()) {
+                    push_cached(tail_ms, tail_ms + (tail_dur > 0.0 ? tail_dur : measured_frame_ms), std::move(gtex),
+                                std::move(bgra));
+                  }
+                  presented_any = true;
+                  last_shown_pts_ms = tail_ms;
+                  last_present_wall = GetTickCount64();
+                  target_presented = true;
+                  handled_seq = req_seq;
+                }
+              }
+            }
+            pre_sample.Reset();
+            pre_sample_ms = -1.0;
+            pre_sample_dur = 0.0;
             break;
           }
         }
 
         if (hit_error) {
-          if (!handle_decode_error(req_seq)) break;
+          if (!handle_decode_error(req_seq, req_prefetch)) break;
           continue;
         }
 
         if (!stale()) {
           if (!raw_times.empty()) {
-            auto frames = build_frames(raw_times, raw_frames, raw_gpu, out_w, out_h, to_ms, hit_eos);
+            auto frames = build_frames(raw_times, raw_ends, raw_frames, raw_gpu, out_w, out_h, to_ms, hit_eos,
+                                       keep_stride > 1);
             if (!preempted) handled_seq = req_seq;
-            post_window(req_seq, std::move(frames), false, !preempted);
+            post_window(req_seq, std::move(frames), false, !preempted, req_prefetch);
           } else if (!preempted) {
             handled_seq = req_seq;
             if (!presented_any && !target_presented && !req_prefetch && !hit_eos) {
-              post_window(req_seq, nullptr, true, true);
+              post_window(req_seq, nullptr, true, true, false);
               break;
             }
-            post_window(req_seq, nullptr, false, true);
+            post_window(req_seq, nullptr, false, true, req_prefetch);
           }
         }
       }
@@ -1743,16 +2035,26 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       close_reader();
     }
 
+    if (mf_init) MFShutdown();
     if (co_init) CoUninitialize();
   }
 };
 
-static void CALLBACK win_scrub_session_worker(PTP_CALLBACK_INSTANCE, void *arg) {
-  auto *holder = (std::shared_ptr<WinScrubSession> *)arg;
-  std::shared_ptr<WinScrubSession> session = std::move(*holder);
-  delete holder;
+struct WinScrubWorkerArg {
+  std::shared_ptr<WinScrubSession> session;
+  HMODULE dll = NULL;
+};
+
+static void CALLBACK win_scrub_session_worker(PTP_CALLBACK_INSTANCE inst, void *arg) {
+  auto *w = (WinScrubWorkerArg *)arg;
+  std::shared_ptr<WinScrubSession> session = std::move(w->session);
+  HMODULE dll = w->dll;
+  delete w;
   session->run();
   if (session->cache) session->cache->release();
+  session.reset();
+  win_scrub_workers.fetch_sub(1);
+  if (dll) FreeLibraryWhenCallbackReturns(inst, dll);
 }
 
 static void win_scrub_stop_session(WinPlayer *p) {
@@ -1786,6 +2088,8 @@ static void win_scrub_reset(WinPlayer *p) {
   p->scrub_last_ms = -1.0;
   p->scrub_shown_ms = -1.0;
   p->scrub_frame_ms = -1.0;
+  p->scrub_last_dir = 0;
+  p->scrub_dir_seq = 0;
   p->scrub_want_ms = -1.0;
   p->scrub_want_dir = 0;
   p->scrub_owed_ms = -1.0;
@@ -1795,13 +2099,15 @@ static void win_scrub_reset(WinPlayer *p) {
   p->scrub_frames.reset();
 }
 
-static bool win_scrub_show_from(View *v, const std::shared_ptr<WinScrubFrames> &win, double ms) {
+static bool win_scrub_show_from(View *v, const std::shared_ptr<WinScrubFrames> &win, double ms, bool *exact_out) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !win) return false;
   int idx = win->find_frame(ms);
   if (idx < 0) return false;
   bool ok = false;
-  p->scrub_frame_ms = win->times[(size_t)idx];
+  double prev_frame_ms = p->scrub_frame_ms;
+  double cand_ms = win->times[(size_t)idx];
+  p->scrub_frame_ms = cand_ms;
   if ((size_t)idx < win->gpu_frames.size() && win->gpu_frames[(size_t)idx]) {
     ok = win_player_present_texture(v, win->width, win->height, win->gpu_frames[(size_t)idx].Get());
   } else if ((size_t)idx < win->frames.size()) {
@@ -1810,22 +2116,34 @@ static bool win_scrub_show_from(View *v, const std::shared_ptr<WinScrubFrames> &
       ok = win_player_present_bgra(v, win->width, win->height, frame.data());
     }
   }
-  if (!ok) return false;
-  p->scrub_served = true;
-  p->scrub_owed_ms = -1.0;
-  p->scrub_shown_ms = ms;
+  if (!ok) {
+    p->scrub_frame_ms = prev_frame_ms;
+    return false;
+  }
+  bool exact = win->is_exact_at(idx, ms);
+  if (exact_out) *exact_out = exact;
+  if (exact) {
+    p->scrub_served = true;
+    p->scrub_owed_ms = -1.0;
+    p->scrub_shown_ms = ms;
+  } else {
+    // Sparse cache hit renders immediately for 60 fps backward fluidity, while keeping owed_ms so stopping or
+    // releasing refines to the exact frame.
+    p->scrub_served = false;
+    p->scrub_owed_ms = ms;
+  }
   win_player_ask_frame();
   return true;
 }
 
-static bool win_scrub_show(View *v, double ms, std::shared_ptr<WinScrubFrames> *hit_out) {
+static bool win_scrub_show(View *v, double ms, std::shared_ptr<WinScrubFrames> *hit_out, bool *exact_out) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !p->scrub_frames) return false;
-  if (win_scrub_show_from(v, p->scrub_frames, ms)) {
+  if (win_scrub_show_from(v, p->scrub_frames, ms, exact_out)) {
     if (hit_out) *hit_out = p->scrub_frames;
     return true;
   }
-  if (p->scrub_frames->prev && win_scrub_show_from(v, p->scrub_frames->prev, ms)) {
+  if (p->scrub_frames->prev && win_scrub_show_from(v, p->scrub_frames->prev, ms, exact_out)) {
     if (hit_out) *hit_out = p->scrub_frames->prev;
     return true;
   }
@@ -1842,7 +2160,7 @@ static double win_scrub_frame_ms_hint(const WinPlayer *p) {
   return 1000.0 / 30.0;
 }
 
-static void win_scrub_schedule(View *v, double ms, int dir, bool prefetch = false) {
+static void win_scrub_schedule(View *v, double ms, int dir, bool prefetch, bool settle) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !p->cache || p->scrub_unavailable || !v->ready || p->recovering) return;
   if (!p->scrub_cancel) p->scrub_cancel = std::make_shared<WinScrubCancel>();
@@ -1874,19 +2192,24 @@ static void win_scrub_schedule(View *v, double ms, int dir, bool prefetch = fals
         session->hw_ctx = ctx;
       }
     }
-    session->set_target(ms, dir, seq, prefetch, p->place_w, p->place_h);
+    session->set_target(ms, dir, seq, prefetch, p->place_w, p->place_h, p->scrub_frame_ms, settle);
+    HMODULE dll = NULL;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&win_scrub_session_worker, &dll);
     p->cache->add_ref();
-    auto *holder = new std::shared_ptr<WinScrubSession>(session);
-    if (!TrySubmitThreadpoolCallback(win_scrub_session_worker, holder, NULL)) {
-      delete holder;
+    win_scrub_workers.fetch_add(1);
+    auto *warg = new WinScrubWorkerArg{session, dll};
+    if (!TrySubmitThreadpoolCallback(win_scrub_session_worker, warg, NULL)) {
+      delete warg;
+      win_scrub_workers.fetch_sub(1);
       p->cache->release();
+      if (dll) FreeLibrary(dll);
       if (!prefetch) p->scrub_decoding = false;
       return;
     }
     p->scrub_session = std::move(session);
   } else {
     p->scrub_session->all_bytes.store(p->all_bytes);
-    p->scrub_session->set_target(ms, dir, seq, prefetch, p->place_w, p->place_h);
+    p->scrub_session->set_target(ms, dir, seq, prefetch, p->place_w, p->place_h, p->scrub_frame_ms, settle);
   }
 }
 
@@ -1898,6 +2221,9 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
     p->scrubbing = true;
     p->io_paused = false;
     p->scrub_last_ms = -1.0;
+    p->scrub_frame_ms = -1.0;
+    p->scrub_last_dir = 0;
+    p->scrub_dir_seq = 0;
     p->scrub_unavailable = false;
     p->scrub_target_seq = 0;
     p->scrub_presented_seq = 0;
@@ -1917,6 +2243,8 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
   p->scrub_decoding = false;
   p->scrub_want_ms = -1.0;
   p->scrub_want_dir = 0;
+  p->scrub_last_dir = 0;
+  p->scrub_dir_seq = 0;
   p->scrub_target_seq = 0;
   p->scrub_presented_seq = 0;
   win_scrub_stop_session(p);
@@ -1961,31 +2289,46 @@ static bool win_scrub_to(View *v, double ms) {
                                      : (ms < p->scrub_last_ms - kWinScrubSlack
                                             ? -1
                                             : (ms > p->scrub_last_ms + kWinScrubSlack ? 1 : 0));
+  if (dir != 0 && p->scrub_last_dir != 0 && dir != p->scrub_last_dir) {
+    // Direction reversed: invalidate any in-flight opposite-direction previews immediately.
+    p->scrub_dir_seq = ++p->scrub_target_seq;
+  }
+  if (dir != 0) p->scrub_last_dir = dir;
   p->scrub_last_ms = ms;
   std::shared_ptr<WinScrubFrames> hit;
-  if (win_scrub_show(v, ms, &hit)) {
+  bool hit_exact = false;
+  if (win_scrub_show(v, ms, &hit, &hit_exact)) {
     p->scrub_presented_seq = ++p->scrub_target_seq;
+    p->scrub_decoding = false;
     p->has_pending_seek = false;
+    if (p->scrub_session) p->scrub_session->note_cache_hit(ms, dir, p->scrub_target_seq, p->scrub_frame_ms);
     double span = hit->to_ms - hit->from_ms;
     double step = win_scrub_frame_ms_hint(p);
-    if (span > 0.0 && !p->scrub_decoding) {
+    bool prefetched = false;
+    if (span > 0.0) {
       if (dir < 0 && hit->from_ms > kWinScrubSlack && ms < hit->from_ms + span * 0.5) {
         double next_ms = (std::max)(0.0, hit->from_ms - step);
         if (!win_scrub_covers(p->scrub_frames, next_ms)) {
-          win_scrub_schedule(v, next_ms, -1, true);
+          win_scrub_schedule(v, next_ms, -1, true, false);
+          prefetched = true;
         }
       } else if (dir > 0 && (v->dur <= 0.0 || hit->to_ms < v->dur - kWinScrubSlack) &&
                  ms > hit->to_ms - span * 0.5) {
         double next_ms = hit->to_ms;
         if (v->dur > 0.0 && next_ms > v->dur) next_ms = v->dur;
         if (!win_scrub_covers(p->scrub_frames, next_ms)) {
-          win_scrub_schedule(v, next_ms, 1, true);
+          win_scrub_schedule(v, next_ms, 1, true, false);
+          prefetched = true;
         }
       }
+    }
+    if (!hit_exact && !prefetched) {
+      // Sparse hit already presented visually; schedule a 55 ms settle-to-exact decode if the cursor stops here.
+      win_scrub_schedule(v, ms, 0, false, true);
     }
     return true;
   }
   p->scrub_served = false;
-  win_scrub_schedule(v, ms, dir, false);
+  win_scrub_schedule(v, ms, dir, false, false);
   return false;
 }

@@ -2642,6 +2642,84 @@ static void check_scrub_cache() {
     CHECK(dummy.scrub_owed_ms == 1234.0);
     CHECK(dummy.scrub_cancel->gen.load() == gen0 + 1);
   }
+
+  // 8. Sparse WinScrubFrames exact-interval contract (half-open [pts, end_pts))
+  {
+    WinScrubFrames sp;
+    sp.width = 4;
+    sp.height = 2;
+    sp.sparse = true;
+    sp.from_ms = 1280.0;
+    sp.to_ms = 1400.0;
+    sp.times = {1280.0, 1360.0};
+    sp.end_times = {1320.0, 1400.0};
+    sp.frames.assign(2, std::vector<uint8_t>(32, 0x33));
+    int i0 = sp.find_frame(1280.0);
+    CHECK(i0 == 0 && sp.is_exact_at(i0, 1280.0));
+    CHECK(sp.is_exact_at(i0, 1300.0));
+    CHECK(!sp.is_exact_at(i0, 1320.0));  // 1320 ms is NOT covered by 1280..1320 (skipped frame!)
+    int i1 = sp.find_frame(1360.0);
+    CHECK(i1 == 1 && sp.is_exact_at(i1, 1360.0));
+  }
+
+  // 9. Player-thread monotonicity adjudication for progressive previews
+  {
+    WinPlayer p;
+    p.scrub_frame_ms = 1600.0;
+    p.scrub_last_dir = 1;
+    p.scrub_last_ms = 5000.0;
+    CHECK(!win_scrub_preview_monotonic(&p, 1200.0));  // backward flash during forward drag blocked
+    CHECK(win_scrub_preview_monotonic(&p, 2000.0));
+    CHECK(!win_scrub_preview_monotonic(&p, 5200.0));  // overshoot past cursor blocked
+    p.scrub_last_dir = -1;
+    p.scrub_last_ms = 500.0;
+    CHECK(!win_scrub_preview_monotonic(&p, 1800.0));  // forward flash during backward drag blocked
+    CHECK(win_scrub_preview_monotonic(&p, 1000.0));
+  }
+
+  // 10. Prefetch failure must not set scrub_unavailable or clear served state; user-target failure clears served
+  {
+    View v;
+    v.vid = 199;
+    v.kind = 1;
+    WinPlayer p;
+    v.player = &p;
+    p.gen = 7;
+    p.scrubbing = true;
+    p.scrub_served = true;
+    p.scrub_shown_ms = 1000.0;
+    p.scrub_last_ms = 1000.0;
+    p.scrub_cancel = std::make_shared<WinScrubCancel>();
+    p.scrub_frames = std::make_shared<WinScrubFrames>();
+    p.scrub_frames->times = {1000.0};
+    views[v.vid] = &v;
+
+    // Prefetch failure leaves scrub available and served intact.
+    auto *pf_fail = new WinScrubWindowMsg();
+    pf_fail->vid = v.vid;
+    pf_fail->player_gen = p.gen;
+    pf_fail->scrub_gen = p.scrub_cancel->gen.load();
+    pf_fail->is_prefetch = true;
+    pf_fail->reader_failed = true;
+    pf_fail->done_idle = true;
+    win_scrub_window_ui(pf_fail);
+    CHECK(!p.scrub_unavailable && p.scrub_served && p.scrub_shown_ms == 1000.0 && p.scrub_frames != nullptr);
+
+    // User-target failure marks unavailable and clears scrub_served so IMFMediaEngine is never blocked.
+    p.scrub_last_ms = 2000.0;
+    auto *user_fail = new WinScrubWindowMsg();
+    user_fail->vid = v.vid;
+    user_fail->player_gen = p.gen;
+    user_fail->scrub_gen = p.scrub_cancel->gen.load();
+    user_fail->is_prefetch = false;
+    user_fail->reader_failed = true;
+    user_fail->done_idle = true;
+    win_scrub_window_ui(user_fail);
+    CHECK(p.scrub_unavailable && !p.scrub_served && p.scrub_shown_ms < 0.0 && p.scrub_frames == nullptr);
+
+    views.erase(v.vid);
+    v.player = NULL;
+  }
 }
 
 static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
@@ -4939,11 +5017,12 @@ static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_
 
 static bool ends_over(int left = 0) {
   ULONGLONG t0 = GetTickCount64();
-  while ((win_player_threads || win_player_ends > left) && GetTickCount64() - t0 < 20000) {
+  while ((win_player_threads || win_player_ends > left || win_scrub_workers.load() > 0) &&
+         GetTickCount64() - t0 < 20000) {
     pump_ui(NULL, NULL, 0, 0);
     Sleep(2);
   }
-  return !win_player_threads && win_player_ends == left;
+  return !win_player_threads && win_player_ends == left && win_scrub_workers.load() == 0;
 }
 
 static void process_cost(int *threads, DWORD *handles) {

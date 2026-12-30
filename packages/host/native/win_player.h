@@ -2181,6 +2181,8 @@ struct WinPlayer {
   double scrub_last_ms = -1.0;
   double scrub_shown_ms = -1.0;
   double scrub_frame_ms = -1.0;
+  int scrub_last_dir = 0;         // -1 backward, 0 none, +1 forward (player thread)
+  uint64_t scrub_dir_seq = 0;     // bumped on direction reversal to drop stale opposite-direction previews
   double scrub_want_ms = -1.0;
   int scrub_want_dir = 0;  // -1 backward, 0 centered, +1 forward
   // A scrub target only the scrub window was asked for: the engine is not taken there while the window decodes (its
@@ -3232,9 +3234,12 @@ static void win_player_hold_position(View *v) {
   p->presented = false;
 }
 
+static void win_scrub_reset(WinPlayer *p);
+
 static void win_player_fail(View *v, const char *why, HRESULT hr) {
   win_player_hold_position(v);
   WinPlayer *p = v->player;
+  win_scrub_reset(p);
   p->want_play = p->seeking = p->has_pending_seek = p->scrub_landing = p->io_paused = false;
   if (p->seek_drive) win_player_restore_seek(p);
   else if (p->engine) p->engine->Pause();
@@ -4739,7 +4744,14 @@ static void win_player_control(View *v, int op, double value) {
           return;
         }
       }
-      if (op == 11 && p->scrub_served) p->scrub_served = false;
+      if (p->scrub_served) {
+        p->scrub_served = false;
+        p->scrub_shown_ms = -1.0;
+      }
+      if (p->scrubbing) {
+        p->scrub_owed_ms = -1.0;
+        p->scrub_last_ms = ms;
+      }
       win_player_seek_to(v, ms, approximate);
       break;
     }
