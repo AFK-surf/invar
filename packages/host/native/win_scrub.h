@@ -112,17 +112,43 @@ struct WinScrubFrames {
     return (int)idx;
   }
 
-  // True when frame `idx` is an exact hit for `ms` (dense window, or sparse frame whose own interval covers `ms`).
+  // True when frame `idx` is an exact hit for `ms`. When `end_times[idx]` is present, enforce its half-open
+  // coverage even on dense windows so internal gaps (e.g. EOS last-slot replacement) never falsely claim exact.
   bool is_exact_at(int idx, double ms) const {
     if (idx < 0 || (size_t)idx >= times.size()) return false;
-    if (!sparse) return true;
     if (fabs(ms - times[(size_t)idx]) <= kWinScrubSlack) return true;
     if ((size_t)idx < end_times.size() && end_times[(size_t)idx] > times[(size_t)idx]) {
       return ms + kWinScrubSlack < end_times[(size_t)idx];
     }
-    return false;
+    return !sparse;
   }
 };
+
+enum WinScrubCrossedAction {
+  WIN_SCRUB_CROSS_USE_PREV = 0,
+  WIN_SCRUB_CROSS_USE_CACHED_PREV = 1,
+  WIN_SCRUB_CROSS_USE_CURRENT = 2,
+  WIN_SCRUB_CROSS_ERROR = 3,
+};
+
+// Decide what to present when decoding in fill_window crosses past `req_ms` (`ts_ms > req_ms + kWinScrubSlack`).
+// If an immediately preceding decoded frame `prev_sample <= req_ms + 0.5` exists but fails extraction and is not
+// already cached, fail into retry/fallback rather than promoting a future frame as exact.
+static WinScrubCrossedAction win_scrub_resolve_crossed_past(bool has_prev, double prev_pts_ms, bool prev_extracted,
+                                                            bool has_cached_last, double cached_last_ms,
+                                                            double req_ms) {
+  if (has_prev && prev_pts_ms <= req_ms + kWinScrubSlack) {
+    if (prev_extracted) return WIN_SCRUB_CROSS_USE_PREV;
+    if (has_cached_last && fabs(cached_last_ms - prev_pts_ms) <= kWinScrubSlack) {
+      return WIN_SCRUB_CROSS_USE_CACHED_PREV;
+    }
+    return WIN_SCRUB_CROSS_ERROR;
+  }
+  if (has_cached_last && cached_last_ms <= req_ms + kWinScrubSlack) {
+    return WIN_SCRUB_CROSS_USE_CACHED_PREV;
+  }
+  return WIN_SCRUB_CROSS_USE_CURRENT;
+}
 
 static void win_scrub_target_size(int rot_w, int rot_h, double place_w, double place_h, int &tw, int &th) {
   if (rot_w <= 0 || rot_h <= 0) {
@@ -688,9 +714,10 @@ static void win_scrub_window_ui(void *arg) {
           p->scrub_decoding = false;
         }
         double now = p->scrub_last_ms;
-        if (now >= 0.0 && p->scrub_frames && (!p->scrub_served || p->scrub_presented_seq < p->scrub_target_seq)) {
+        bool needs_exact = p->scrub_owed_ms >= 0.0 || !p->scrub_served || p->scrub_presented_seq < p->scrub_target_seq;
+        if (now >= 0.0 && needs_exact) {
           bool hit_exact = false;
-          if (win_scrub_show(v, now, NULL, &hit_exact)) {
+          if (p->scrub_frames && win_scrub_show(v, now, NULL, &hit_exact)) {
             if (hit_exact) {
               p->scrub_presented_seq = p->scrub_target_seq;
               p->scrub_want_ms = -1.0;
@@ -702,9 +729,14 @@ static void win_scrub_window_ui(void *arg) {
             } else if (!p->scrub_decoding) {
               win_scrub_schedule(v, now, 0, false, true);
             }
+          } else if (!p->scrub_decoding && p->scrub_owed_ms >= 0.0 && !p->scrub_unavailable &&
+                     (m->is_prefetch || m->target_seq < p->scrub_target_seq)) {
+            // Prefetch (or an older window) evicted the only cache window covering `now` while `now` still
+            // owes an exact frame: schedule settle-to-exact independently of cache residency.
+            win_scrub_schedule(v, now, 0, false, true);
           }
         }
-        // If scrubbing became unavailable (or an active target went idle without being served, e.g. empty EOS tail),
+        // If scrubbing became unavailable (or an active target went idle without clearing owed, e.g. empty EOS tail),
         // hand off cleanly to IMFMediaEngine without leaving scrub_holding() blocking it.
         if (p->scrubbing && p->scrub_unavailable && (p->scrub_owed_ms >= 0.0 || p->scrub_last_ms >= 0.0)) {
           double handoff = p->scrub_owed_ms >= 0.0 ? p->scrub_owed_ms : p->scrub_last_ms;
@@ -714,9 +746,11 @@ static void win_scrub_window_ui(void *arg) {
           p->scrub_owed_ms = -1.0;
           win_player_seek_to(v, handoff, false);
         } else if (p->scrubbing && !m->is_prefetch && m->done_idle && m->target_seq >= p->scrub_target_seq &&
-                   !p->scrub_decoding && !p->scrub_served && p->scrub_owed_ms >= 0.0) {
+                   !p->scrub_decoding && p->scrub_owed_ms >= 0.0) {
           double handoff = p->scrub_owed_ms;
           p->scrub_owed_ms = -1.0;
+          p->scrub_served = false;
+          p->scrub_shown_ms = -1.0;
           win_player_seek_to(v, handoff, false);
         }
       }
@@ -1340,6 +1374,14 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
           if (raw_ends.size() == raw_times.size()) out->end_times.push_back(raw_ends[idx]);
           if (is_gpu) out->gpu_frames.push_back(std::move(raw_gpu[idx]));
           else out->frames.push_back(std::move(raw_frames[idx]));
+        }
+        if (!out->sparse && out->end_times.size() == out->times.size()) {
+          for (size_t i = 0; i + 1 < out->times.size(); ++i) {
+            if (out->end_times[i] > out->times[i] && out->end_times[i] + kWinScrubSlack < out->times[i + 1]) {
+              out->sparse = true;
+              break;
+            }
+          }
         }
         out->from_ms = out->times.front();
         double last = out->times.back();
@@ -1979,19 +2021,24 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
 
               if (ts_ms > to_ms && (req_prefetch || target_presented || ts_ms > req_ms + kWinScrubSlack)) {
                 if (!req_prefetch && !target_presented) {
-                  if (prev_sample && prev_pts_ms <= req_ms + kWinScrubSlack) {
-                    ComPtr<ID3D11Texture2D> gtex;
-                    std::vector<uint8_t> bgra;
-                    if (extract_any(prev_sample.Get(), gtex, bgra)) {
-                      post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(gtex), std::move(bgra));
-                      presented_any = true;
-                      last_shown_pts_ms = prev_pts_ms;
-                      last_present_wall = GetTickCount64();
-                      target_presented = true;
-                      handled_work_seq = req_wseq;
-                      consecutive_errors = 0;
-                    }
-                  } else if (!raw_times.empty() && raw_times.back() <= req_ms + kWinScrubSlack) {
+                  ComPtr<ID3D11Texture2D> pgtex;
+                  std::vector<uint8_t> pbgra;
+                  bool has_prev = prev_sample != nullptr;
+                  bool prev_ok = has_prev && prev_pts_ms <= req_ms + kWinScrubSlack &&
+                                 extract_any(prev_sample.Get(), pgtex, pbgra);
+                  bool has_cached = !raw_times.empty();
+                  double cached_last = has_cached ? raw_times.back() : -1.0;
+                  WinScrubCrossedAction act =
+                      win_scrub_resolve_crossed_past(has_prev, prev_pts_ms, prev_ok, has_cached, cached_last, req_ms);
+                  if (act == WIN_SCRUB_CROSS_USE_PREV) {
+                    post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(pgtex), std::move(pbgra));
+                    presented_any = true;
+                    last_shown_pts_ms = prev_pts_ms;
+                    last_present_wall = GetTickCount64();
+                    target_presented = true;
+                    handled_work_seq = req_wseq;
+                    consecutive_errors = 0;
+                  } else if (act == WIN_SCRUB_CROSS_USE_CACHED_PREV && !raw_times.empty()) {
                     size_t last_i = raw_times.size() - 1;
                     if (last_i < raw_gpu.size()) {
                       post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
@@ -2004,6 +2051,9 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                     target_presented = true;
                     handled_work_seq = req_wseq;
                     consecutive_errors = 0;
+                  } else if (act == WIN_SCRUB_CROSS_ERROR) {
+                    if (hw_active) hw_disabled = true;
+                    hit_error = true;
                   }
                 }
                 break;
@@ -2036,27 +2086,35 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
                     if (exact_now) {
                       post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
                       last_shown_pts_ms = ts_ms;
-                    } else if (prev_sample && prev_pts_ms <= req_ms + kWinScrubSlack) {
+                    } else {
                       ComPtr<ID3D11Texture2D> pgtex;
                       std::vector<uint8_t> pbgra;
-                      if (extract_any(prev_sample.Get(), pgtex, pbgra)) {
+                      bool has_prev = prev_sample != nullptr;
+                      bool prev_ok = has_prev && prev_pts_ms <= req_ms + kWinScrubSlack &&
+                                     extract_any(prev_sample.Get(), pgtex, pbgra);
+                      bool has_cached = !raw_times.empty();
+                      double cached_last = has_cached ? raw_times.back() : -1.0;
+                      WinScrubCrossedAction act = win_scrub_resolve_crossed_past(has_prev, prev_pts_ms, prev_ok,
+                                                                                 has_cached, cached_last, req_ms);
+                      if (act == WIN_SCRUB_CROSS_USE_PREV) {
                         post_frame(req_seq, req_ms, prev_pts_ms, true, tw, th, std::move(pgtex), std::move(pbgra));
                         last_shown_pts_ms = prev_pts_ms;
-                      } else {
+                      } else if (act == WIN_SCRUB_CROSS_USE_CACHED_PREV && !raw_times.empty()) {
+                        size_t last_i = raw_times.size() - 1;
+                        if (last_i < raw_gpu.size()) {
+                          post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
+                        } else if (last_i < raw_frames.size()) {
+                          post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
+                        }
+                        last_shown_pts_ms = raw_times[last_i];
+                      } else if (act == WIN_SCRUB_CROSS_USE_CURRENT) {
                         post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
                         last_shown_pts_ms = ts_ms;
+                      } else {
+                        if (hw_active) hw_disabled = true;
+                        hit_error = true;
+                        break;
                       }
-                    } else if (!raw_times.empty() && raw_times.back() <= req_ms + kWinScrubSlack) {
-                      size_t last_i = raw_times.size() - 1;
-                      if (last_i < raw_gpu.size()) {
-                        post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, raw_gpu[last_i], {});
-                      } else if (last_i < raw_frames.size()) {
-                        post_frame(req_seq, req_ms, raw_times[last_i], true, out_w, out_h, nullptr, raw_frames[last_i]);
-                      }
-                      last_shown_pts_ms = raw_times[last_i];
-                    } else {
-                      post_frame(req_seq, req_ms, ts_ms, true, tw, th, gtex, bgra);
-                      last_shown_pts_ms = ts_ms;
                     }
                     presented_any = true;
                     last_present_wall = GetTickCount64();
@@ -2450,7 +2508,8 @@ static bool win_scrub_to(View *v, double ms) {
   std::shared_ptr<WinScrubFrames> hit;
   bool hit_exact = false;
   if (win_scrub_show(v, ms, &hit, &hit_exact)) {
-    p->scrub_presented_seq = ++p->scrub_target_seq;
+    uint64_t seq = ++p->scrub_target_seq;
+    if (hit_exact) p->scrub_presented_seq = seq;
     p->scrub_decoding = false;
     p->has_pending_seek = false;
     if (p->scrub_session) p->scrub_session->note_cache_hit(ms, dir, p->scrub_target_seq, p->scrub_frame_ms);

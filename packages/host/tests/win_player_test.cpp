@@ -2774,6 +2774,117 @@ static void check_scrub_cache() {
     CHECK(win_scrub_pick_frame(&p, sp, 240.0, true, exact) == 1 && exact);
     CHECK(win_scrub_pick_frame(&p, sp, 210.0, true, exact) == -1);
   }
+
+  // 13. Internal gap (e.g. full-window EOS replacement) must not claim exact even when sparse == false.
+  {
+    WinPlayer p;
+    p.scrubbing = true;
+    p.scrub_last_dir = -1;
+    p.scrub_last_ms = 600.0;
+    p.scrub_frame_ms = 780.0;
+    auto w = std::make_shared<WinScrubFrames>();
+    w->width = 4;
+    w->height = 2;
+    w->sparse = false;
+    w->from_ms = 460.0;
+    w->to_ms = 2000.5;
+    w->times = {460.0, 780.0};
+    w->end_times = {480.0, 2000.5};
+    w->frames.assign(2, std::vector<uint8_t>(32, 0x77));
+
+    bool exact = false;
+    CHECK(win_scrub_pick_frame(&p, w, 600.0, true, exact) == -1);
+    CHECK(win_scrub_pick_frame(&p, w, 600.0, false, exact) == 0 && !exact);
+    CHECK(win_scrub_pick_frame(&p, w, 470.0, true, exact) == 0 && exact);
+    CHECK(win_scrub_pick_frame(&p, w, 1500.0, true, exact) == 1 && exact);
+  }
+
+  // 14. Prefetch evicting the only sparse window covering the owed target must still trigger settle refinement.
+  {
+    auto t = std::make_shared<WinPlayerThread>();
+    View v;
+    v.vid = 201;
+    v.kind = 1;
+    v.ready = 1;
+    WinPlayer p;
+    v.player = &p;
+    p.vid = 201;
+    p.gen = 1;
+    p.scrubbing = true;
+    p.scrub_last_ms = 1200.0;
+    p.scrub_owed_ms = 1200.0;
+    p.scrub_last_dir = -1;
+    p.scrub_frame_ms = 1160.0;
+    p.scrub_served = true;
+    p.scrub_decoding = false;
+    p.scrub_target_seq = 5;
+    p.scrub_presented_seq = 4;
+    p.scrub_prefetch_ms = 960.0;
+    p.scrub_cancel = std::make_shared<WinScrubCancel>();
+    int sgen = p.scrub_cancel->gen.load();
+    auto sess = std::make_shared<WinScrubSession>();
+    p.scrub_session = sess;
+    WinMediaCache *dummy_cache = new WinMediaCache(201);
+    p.cache = dummy_cache;
+
+    auto cur = std::make_shared<WinScrubFrames>();
+    cur->width = 4; cur->height = 2; cur->from_ms = 3000.0; cur->to_ms = 4000.0;
+    cur->times = {3000.0}; cur->end_times = {4000.0};
+    cur->frames.assign(1, std::vector<uint8_t>(32, 0x11));
+    auto prev = std::make_shared<WinScrubFrames>();
+    prev->width = 4; prev->height = 2; prev->sparse = true; prev->from_ms = 1000.0; prev->to_ms = 2000.0;
+    prev->times = {1160.0, 1240.0}; prev->end_times = {1200.0, 1280.0};
+    prev->frames.assign(2, std::vector<uint8_t>(32, 0x22));
+    cur->prev = prev;
+    p.scrub_frames = cur;
+
+    t->vid = 201;
+    t->own = &v;
+    ActAs act(t.get());
+
+    // Deliver prefetch window [0, 1000) which evicts prev [1000, 2000); 1200 is now uncovered yet still owed.
+    auto pf_win = std::make_shared<WinScrubFrames>();
+    pf_win->width = 4; pf_win->height = 2; pf_win->from_ms = 0.0; pf_win->to_ms = 1000.0;
+    pf_win->times = {0.0, 960.0}; pf_win->end_times = {960.0, 1000.0};
+    pf_win->frames.assign(2, std::vector<uint8_t>(32, 0x33));
+    WinScrubWindowMsg *wm = new WinScrubWindowMsg();
+    wm->vid = 201;
+    wm->player_gen = 1;
+    wm->scrub_gen = sgen;
+    wm->target_seq = 5;
+    wm->is_prefetch = true;
+    wm->done_idle = true;
+    wm->frames = pf_win;
+    win_scrub_window_ui(wm);
+
+    CHECK(p.scrub_decoding);
+    CHECK(p.scrub_target_seq == 6);
+    double sm = 0.0, sv = 0.0, spw = 0.0, sph = 0.0, ssh = 0.0;
+    int sdir = 0;
+    uint64_t sseq = 0, swseq = 0;
+    bool spf = true, sstop = true, ssettle = false;
+    sess->snapshot_target(sm, sdir, sseq, swseq, sv, spf, sstop, spw, sph, ssh, ssettle);
+    CHECK(fabs(sm - 1200.0) < 0.1 && !spf && ssettle && sseq == 6);
+
+    p.cache = NULL;
+    dummy_cache->release();
+    p.scrub_session.reset();
+    t->own = NULL;
+    v.player = NULL;
+  }
+
+  // 15. Crossed-past target with failed previous-frame extraction must not promote future frame as exact.
+  {
+    // Uncached prev_sample fails extraction -> must return ERROR, never USE_CURRENT.
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 480.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, false, -1.0, 980.0) == WIN_SCRUB_CROSS_ERROR);
+    // Prev already cached -> may reuse cached prev.
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, false, true, 960.0, 980.0) == WIN_SCRUB_CROSS_USE_CACHED_PREV);
+    // Prev extracted -> use prev.
+    CHECK(win_scrub_resolve_crossed_past(true, 960.0, true, false, -1.0, 980.0) == WIN_SCRUB_CROSS_USE_PREV);
+    // No preceding frame <= target (stream starts after target) -> current is earliest valid frame.
+    CHECK(win_scrub_resolve_crossed_past(false, -1.0, false, false, -1.0, 100.0) == WIN_SCRUB_CROSS_USE_CURRENT);
+  }
 }
 
 static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
