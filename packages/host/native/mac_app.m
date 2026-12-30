@@ -7524,7 +7524,10 @@ static int win_open(NSString *what) {
     p.becomesKeyOnlyIfNeeded = NO;
     p.hidesOnDeactivate = NO;
     p.level = mac_ns_level(desired_level);
-    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                           NSWindowCollectionBehaviorFullScreenAuxiliary |
+                           NSWindowCollectionBehaviorStationary |
+                           NSWindowCollectionBehaviorIgnoresCycle;
     // Disable default utility-panel open/close WindowServer animations so transparent CAMetalLayer panels disappear
     // atomically without compositing `(0,0,0,0)` outer corners into solid black during orderOut:/close transitions.
     p.animationBehavior = NSWindowAnimationBehaviorNone;

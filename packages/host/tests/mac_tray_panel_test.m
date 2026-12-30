@@ -16422,6 +16422,8 @@ int main(int argc, char **argv) {
     CHECK(ps.win.level == NSStatusWindowLevel);
     CHECK((ps.win.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) != 0);
     CHECK((ps.win.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0);
+    CHECK((ps.win.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0);
+    CHECK((ps.win.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) != 0);
     CHECK(ps.win.opaque == NO);
     CHECK(ps.win.hasShadow == NO);
     CHECK(ps.win.animationBehavior == NSWindowAnimationBehaviorNone);
@@ -16458,6 +16460,8 @@ int main(int argc, char **argv) {
       MBWinSlot *ns = win_slots[@(norm)];
       CHECK(ns != nil && ns.win != nil);
       CHECK(ns.win.animationBehavior == NSWindowAnimationBehaviorDefault);
+      CHECK((ns.win.collectionBehavior & NSWindowCollectionBehaviorStationary) == 0);
+      CHECK((ns.win.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) == 0);
       // App-managed clear/round helpers also opt into NSWindowAnimationBehaviorNone and clear box/under layer opacity.
       mb_app_window_round(norm, 14.0);
       CHECK(ns.win.opaque == NO && ns.win.animationBehavior == NSWindowAnimationBehaviorNone);
