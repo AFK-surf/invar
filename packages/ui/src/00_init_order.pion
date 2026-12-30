@@ -3358,7 +3358,27 @@ let words_zoom : signals::Ref[Double] = signals::ref_new(1.0)
 // invar-process-global: process-wide shared runtime state
 let web_lines : signals::Ref[Bool] = signals::ref_new(false)
 
-let seg_shapes_most : Int = 2048
+let seg_shapes_most : Int = 8192
+
+let text_aux_cache_gen_cap : Int = 512
+
+// invar-process-global: O(1) admission filter for text_aux_cache so unique typing strings skip string hashing
+let text_aux_seen_fp : FixedArray[Int64] = FixedArray::make(256, 0L)
+
+// invar-process-global: process-wide shared font/glyph/shaping cache or table
+let text_aux_cache_cur : signals::Ref[collections::OrderedMap[String, TextAuxEntry]] = signals::ref_new(collections::ordered_map_new())
+
+// invar-process-global: process-wide shared font/glyph/shaping cache or table
+let text_aux_cache_prev : signals::Ref[collections::OrderedMap[String, TextAuxEntry]] = signals::ref_new(collections::ordered_map_new())
+
+// invar-process-global: scratch template validated bit-for-bit against clip_stack[k..k+28]
+let emit_clip_tpl : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
+
+// invar-process-global: scratch template key bits validated against clip_stack[k..k+28]
+let emit_clip_tpl_bits : FixedArray[Int64] = FixedArray::make(clip_n, 0L)
+
+// invar-process-global: whether emit_clip_tpl holds a validated clip template
+let emit_clip_tpl_ok : signals::Ref[Bool] = signals::ref_new(false)
 
 let seg_font_shapes_gone : SegFontShapes = SegFontShapes::{ size: 0.0, weight: 0, style: 0, map: collections::ordered_map_new() }
 

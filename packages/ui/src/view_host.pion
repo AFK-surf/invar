@@ -10021,10 +10021,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       halos.gather is Option::None &&
       clip_out_top() < 0 &&
       clip_top() >= 0 {
-        one_s = view_words_one_line_shaped(view_words_set(shown, k, pw_breaks), k, size, style, spacing, tw)
-        if !physical_equal(one_s, empty_shaped) {
-          one_w = x_one_line(one_s, if k.wrap { tw } else { 1.0e9 }, k.wrap)
-        }
+        let (s0, w0) = view_words_one_line_shaped_w(view_words_set(shown, k, pw_breaks), k, size, style, spacing, tw)
+        one_s = s0
+        one_w = w0
       }
       let one = !physical_equal(one_s, empty_shaped)
       // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
@@ -11355,27 +11354,31 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
 /// enough on one line) nor wrapped onto more lines; their glyphs drawn ahead as words_measured draws them
 /// (shaped_one_line_ahead), or by the layout kept of them where the origin is not known, as layout_text's hit would.
 /// empty_shaped where they are not.
-fn view_words_one_line_shaped(words : String, k : view::WordsLook, size : Double, style : Int, spacing : Double, tw : Double) -> Shaped {
+fn view_words_one_line_shaped_w(words : String, k : view::WordsLook, size : Double, style : Int, spacing : Double, tw : Double) -> (Shaped, Double) {
   // Let the shared cut path decide whether a cold source needs shaping.
   if !k.wrap && single_cold(words, size, k.weight, style, spacing, tw) && cold_probe_end(words, size, spacing, tw) > 0 {
-    return empty_shaped
+    return (empty_shaped, -1.0)
   }
   let s = shape(words, size, k.weight, style=style, spacing=spacing)
   if s.has_inl() || !(s.one_line_w() >= 0.0) {
-    return empty_shaped
+    return (empty_shaped, -1.0)
   }
   let w = x_one_line(s, if k.wrap { tw } else { 1.0e9 }, k.wrap)
   if !(w >= 0.0 && (k.wrap || w <= tw + 0.5)) {
-    return empty_shaped
+    return (empty_shaped, -1.0)
   }
   // (where drawn ahead on this host: with a layout kept of them, laid out as layout_words lays it out, its kept one
   // checked and drawn ahead as it does; else drawn ahead as one line at the zoom drawn at, as words_measured draws it)
   if laid_ahead_enabled() {
     if s.lay0_id() >= 0 || !shaped_one_line_ahead(s, words_zoom.v != 1.0) {
-      return empty_shaped
+      return (empty_shaped, -1.0)
     }
   }
-  s
+  (s, w)
+}
+
+fn view_words_one_line_shaped(words : String, k : view::WordsLook, size : Double, style : Int, spacing : Double, tw : Double) -> Shaped {
+  view_words_one_line_shaped_w(words, k, size, style, spacing, tw).0
 }
 
 ///|

@@ -1,0 +1,357 @@
+// Regression & parity tests for seg_shapes_most, string-keyed text analysis caches,
+// O(words) greedy wrapping, emit_text_first_clip template cache, and view_words_one_line_shaped_w.
+
+import "text"
+import "view"
+
+fn tcw_dbl_eq_bits(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].to_bits() != b[i].to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+fn tcw_int_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn tcw_fixed_int_eq(a : FixedArray[Int], b : FixedArray[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn tcw_ref_first_clip(dst : FixedArray[Float], b : Int, k : Int) -> Unit {
+  for j in 0..<inst_size {
+    dst[b + j] = 0.0f
+  }
+  for j in 0..<4 {
+    dst[b + 16 + j] = clip_stack[k + j].to_float()
+  }
+  for j in 0..<8 {
+    dst[b + 24 + j] = clip_stack[k + 4 + j].to_float()
+  }
+  for j in 0..<12 {
+    dst[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+  }
+  for j in 0..<4 {
+    dst[b + 60 + j] = clip_stack[k + 24 + j].to_float()
+  }
+}
+
+///|
+test "text aux caches: seg_shapes_most, scan_shape_info, line_breaks, bidi_mixed parity, eviction, and clear_shapes" {
+  let _t = Tester::new(fn(_) { })
+  debug_assert(seg_shapes_most == 8192, "expected seg_shapes_most == 8192, got \{seg_shapes_most}")
+  clear_shapes()
+  let samples = [
+    "",
+    "$123.45",
+    "Hello world",
+    "The quick brown fox jumps over the lazy dog 0123456789.",
+    "Mixed 混排段落 #0：Hello World 与中文标点（测试），包含 123.45 数值与长句折行效果验证。",
+    "English & Français #1: Quick typography check with “smart quotes”, em—dashes, ellipsis… and 2026.",
+    "Bidi 测试 #2: Hello שלום עולם and العربية مرحبا بالعالم with (parens) and 42 items.",
+    "Line one\nLine two with trailing   \nLine three",
+  ]
+  for s in samples {
+    // First sight populates the O(1) admission filter; second sight populates the combined cache; third hits.
+    let want_info = scan_shape_info(s)
+    debug_assert(scan_shape_info_cached(s) == want_info, "shape info sight1 mismatch for: \{s}")
+    debug_assert(scan_shape_info_cached(s) == want_info, "shape info admit mismatch for: \{s}")
+    debug_assert(scan_shape_info_cached(s) == want_info, "shape info hit mismatch for: \{s}")
+    let want_lb = text::line_breaks(s)
+    debug_assert(tcw_fixed_int_eq(line_breaks_cached(s), want_lb), "line_breaks sight1 mismatch for: \{s}")
+    debug_assert(tcw_fixed_int_eq(line_breaks_cached(s), want_lb), "line_breaks admit mismatch for: \{s}")
+    debug_assert(tcw_fixed_int_eq(line_breaks_cached(s), want_lb), "line_breaks hit mismatch for: \{s}")
+    let want_bd = text::bidi_mixed(s)
+    ignore(bidi_mixed_cached(s))
+    ignore(bidi_mixed_cached(s))
+    let got_bd = bidi_mixed_cached(s)
+    match (want_bd, got_bd) {
+      (Option::None, Option::None) => ()
+      (Some(a), Some(b)) => debug_assert(a.levels.length() == b.levels.length(), "bidi levels len mismatch for: \{s}")
+      _ => halt::saying("bidi_mixed presence mismatch for: \{s}", loc="zz_invar_text_cache_and_wrap_test.pion")
+    }
+  }
+  // Short strings (< 32 bytes) must not populate text_aux_cache_cur via scan_shape_info_cached.
+  let cur_before = text_aux_cache_cur.v.length()
+  ignore(scan_shape_info_cached("$999.99"))
+  ignore(scan_shape_info_cached("$999.99"))
+  debug_assert(text_aux_cache_cur.v.length() == cur_before, "short string should skip shape_info cache")
+
+  // Drive past one generation cap (512) and confirm 2-generation rotation stays bounded.
+  for i in 0..<(text_aux_cache_gen_cap + 60) {
+    let key = "Long paragraph padding text for cache eviction verification #" + i.to_string() + "!"
+    let want = scan_shape_info(key)
+    debug_assert(scan_shape_info_cached(key) == want, "eviction shape info sight1 mismatch at \{i}")
+    debug_assert(scan_shape_info_cached(key) == want, "eviction shape info admit mismatch at \{i}")
+    ignore(line_breaks_cached(key))
+    ignore(line_breaks_cached(key))
+  }
+  debug_assert(text_aux_cache_cur.v.length() <= text_aux_cache_gen_cap, "text_aux cur exceeded cap")
+  debug_assert(text_aux_cache_prev.v.length() <= text_aux_cache_gen_cap, "text_aux prev exceeded cap")
+
+  clear_shapes()
+  debug_assert(text_aux_cache_cur.v.is_empty() && text_aux_cache_prev.v.is_empty(), "clear_shapes clears text_aux cache")
+  debug_assert(text_aux_seen_fp[0] == 0L && text_aux_seen_fp[17] == 0L, "clear_shapes clears admission filter")
+}
+
+///|
+test "text aux caches: admission filter uses both even and odd slots" {
+  let t = Tester::new(fn(_) { })
+  clear_shapes()
+  for i in 0..<5000 {
+    let a = (35 + i % 79).unsafe_to_char().to_string()
+    let b = (35 + (i / 79)).unsafe_to_char().to_string()
+    ignore(text_aux_admit(a + "xxx" + b, text_aux_bit_brk))
+  }
+  let mut even = 0
+  let mut odd = 0
+  for k in 0..<256 {
+    if text_aux_seen_fp[k] != 0L {
+      if k % 2 == 0 {
+        even = even + 1
+      } else {
+        odd = odd + 1
+      }
+    }
+  }
+  t.dispose()
+  debug_assert(even > 64 && odd > 64, "expected balanced 256-slot admission filter, got even=\{even} odd=\{odd}")
+}
+
+///|
+test "WordBreakTable: randomized width-oscillation parity with cluster-by-cluster break_text_lines" {
+  let _t = Tester::new(fn(_) { })
+  clear_shapes()
+  let paragraphs = [
+    "The quick brown fox jumps over the lazy dog while responsive layout engines measure and wrap every paragraph smoothly across oscillating viewport widths without redundant allocations.",
+    "Double  spaces   between   words and trailing spaces here   ",
+    "Hyphenated-words and punctuation, semicolons; colons: (parentheses) [brackets] \"quotes\"! End.",
+    "Supercalifragilisticexpialidocious followed by normal words that should still wrap cleanly afterwards.",
+    "Short text",
+    "中文与 English 混合段落测试：123.45 与标点（括号）折行。",
+    "Hebrew שלום עולם mixed with English words and numbers 42.",
+    "Line one with newline\nLine two after newline should fall back cleanly.",
+    "   Leading spaces followed by words and more trailing spaces    ",
+  ]
+  let indents = [0.0, 18.0]
+  for text in paragraphs {
+    let s = shape(text, 15.0, 400)
+    let n = s.count()
+    for indent in indents {
+      let mut seed = 1234567
+      for step in 0..<45 {
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        let max_w = if step < 5 {
+          20.0 + step.to_double() * 15.0
+        } else {
+          35.0 + (seed % 850).to_double() + ((seed >> 10) % 100).to_double() * 0.01
+        }
+        // Reference (cluster-by-cluster)
+        let ref_xs = Array::make(n, 0.0)
+        let ref_lo = Array::make(n, 0)
+        let ref_ls : Array[Int] = []
+        let ref_le : Array[Int] = []
+        let ref_lw : Array[Double] = []
+        let ref_leads : Array[Double] = []
+        let ref_n = break_text_lines_clusters(
+          s, text, max_w, indent, empty_words_set, true, true,
+          ref_xs, ref_lo, ref_leads, ref_ls, ref_le, ref_lw,
+        )
+        // Fast path (via break_text_lines, which falls back cleanly when ineligible or near tol)
+        let got_xs = Array::make(n, 0.0)
+        let got_lo = Array::make(n, 0)
+        let got_ls : Array[Int] = []
+        let got_le : Array[Int] = []
+        let got_lw : Array[Double] = []
+        let got_leads : Array[Double] = []
+        let got_n = break_text_lines(
+          s, text, max_w, indent, empty_words_set, true, true,
+          got_xs, got_lo, got_leads, got_ls, got_le, got_lw,
+        )
+        debug_assert(got_n == ref_n, "line count mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        debug_assert(tcw_int_eq(got_ls, ref_ls), "line_start mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        debug_assert(tcw_int_eq(got_le, ref_le), "line_end mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        debug_assert(tcw_dbl_eq_bits(got_lw, ref_lw), "line_w bits mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        debug_assert(tcw_dbl_eq_bits(got_xs, ref_xs), "xs bits mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        debug_assert(tcw_int_eq(got_lo, ref_lo), "line_of mismatch w=\{max_w} indent=\{indent} text=\{text}")
+        // Probe (collect=false)
+        let probe_n = break_text_lines(
+          s, text, max_w, indent, empty_words_set, true, false,
+          empty_shape_doubles, empty_shape_ints, empty_shape_doubles,
+          empty_shape_ints, empty_shape_ints, empty_shape_doubles,
+        )
+        debug_assert(probe_n == ref_n, "probe line count mismatch w=\{max_w} indent=\{indent} text=\{text}")
+      }
+    }
+  }
+  // Confirm the main English paragraph actually built a non-empty WordBreakTable.
+  let doc_s = shape(paragraphs[0], 15.0, 400)
+  debug_assert(doc_s.word_breaks(paragraphs[0]).seg_w.length() > 10, "expected WordBreakTable for English paragraph")
+}
+
+///|
+test "WordBreakTable: very long 50000-word line matches cluster-by-cluster wrap" {
+  let t = Tester::new(fn(_) { })
+  let sb = StringBuilder()
+  for _ in 0..<50000 {
+    sb.write_string("a ")
+  }
+  sb.write_string("b")
+  let source = sb.to_string()
+  let s = shape(source, 21.4, 400)
+  let n = s.count()
+  let lim = s.one_line_w()
+  let width = lim - 0.01
+  let ref_n = break_text_lines_clusters(s, source, width, 0.0, empty_words_set, true, false, [], [], [], [], [], [])
+  let once = count_text_lines(s, source, width, 0.0, empty_words_set)
+  let fast = count_text_lines(s, source, width, 0.0, empty_words_set)
+  let ls : Array[Int] = []
+  let le : Array[Int] = []
+  let got = break_text_lines(s, source, width, 0.0, empty_words_set, true, true, Array::make(n, 0.0), Array::make(n, 0), [], ls, le, [])
+  debug_assert(ref_n == once && ref_n == fast && ref_n == got, "50k wrap mismatch ref=\{ref_n} once=\{once} fast=\{fast} got=\{got}")
+  // Same input twice with indent=1.0 must produce identical line count and height.
+  let mut sum = 1.0
+  for a in s.adv {
+    sum = sum + a
+  }
+  let wi = sum - 0.01
+  let f1 = layout_text(source, 21.4, 400, wi, true, indent=1.0)
+  let f2 = layout_text(source, 21.4, 400, wi, true, indent=1.0)
+  debug_assert(f1.line_count() == f2.line_count() && f1.h == f2.h, "indent=1 repeat mismatch \{f1.line_count()}->\{f2.line_count()}")
+  // Monotonic boundary check with zero indent and +1e-7 width.
+  let source2 = source + " z"
+  let s2 = shape(source2, 21.4, 400)
+  let mut sum2 = 0.0
+  for i in 0..<(s2.count() - 2) {
+    sum2 = sum2 + s2.adv[i]
+  }
+  let w2 = sum2 - 0.01
+  let m1 = layout_text(source2, 21.4, 400, w2, true)
+  let m2 = layout_text(source2, 21.4, 400, w2 + 1.0e-7, true)
+  debug_assert(m1.lines.line_end[0] <= m2.lines.line_end[0], "non-monotonic wrap \{m1.lines.line_end[0]} -> \{m2.lines.line_end[0]}")
+  t.dispose()
+}
+
+///|
+test "WordBreakTable: all-spaces paragraph with non-finite indent falls back" {
+  let t = Tester::new(fn(_) { })
+  let spaces = "                        "
+  let s = shape(spaces, 16.0, 400)
+  ignore(s.word_breaks(spaces))
+  for bad in [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    let got = try_break_text_lines_words(s, spaces, 80.0, bad, true, false, [], [], [], [], [], [])
+    debug_assert(got == -1, "expected fallback for non-finite indent=\{bad}, got \{got}")
+  }
+  t.dispose()
+}
+
+///|
+test "emit_text_first_clip: 28-double template cache matches reference and invalidates on any bit change" {
+  let saved_ok = emit_clip_tpl_ok.v
+  let saved_stack : Array[Double] = []
+  for j in 0..<clip_n {
+    saved_stack.push(clip_stack[j])
+  }
+  let saved_tpl = FixedArray::make(inst_size, 0.0f)
+  let saved_bits = FixedArray::make(clip_n, 0L)
+  for j in 0..<inst_size {
+    saved_tpl[j] = emit_clip_tpl[j]
+  }
+  for j in 0..<clip_n {
+    saved_bits[j] = emit_clip_tpl_bits[j]
+  }
+
+  let check_clip = fn(label : String) -> Unit {
+    let got = FixedArray::make(inst_size * 2, 1.25f)
+    let want = FixedArray::make(inst_size * 2, 1.25f)
+    emit_text_first_clip(got, inst_size, 0)
+    tcw_ref_first_clip(want, inst_size, 0)
+    for j in 0..<(inst_size * 2) {
+      debug_assert(got[j].to_bits() == want[j].to_bits(), "\{label}: float bits mismatch at \{j}: got=\{got[j]} want=\{want[j]}")
+    }
+  }
+
+  emit_clip_tpl_ok.v = false
+  for j in 0..<clip_n {
+    clip_stack[j] = (j + 1).to_double() * 0.5
+  }
+  check_clip("cold fill")
+  debug_assert(emit_clip_tpl_ok.v, "expected template cache armed")
+  check_clip("cache hit")
+
+  // Change individual slots including start (0), middle (15), end (27), and signed zero (-0.0 vs +0.0).
+  clip_stack[0] = 9.25
+  check_clip("slot 0 changed")
+  clip_stack[15] = -3.75
+  check_clip("slot 15 changed")
+  clip_stack[27] = 12.125
+  check_clip("slot 27 changed")
+  clip_stack[4] = 0.0
+  check_clip("slot 4 +0.0")
+  clip_stack[4] = -0.0
+  check_clip("slot 4 -0.0")
+  debug_assert(emit_clip_tpl_bits[4] == (-0.0).to_bits(), "expected -0.0 bit pattern retained")
+
+  // Restore global scratch and clip_stack cleanly.
+  for j in 0..<clip_n {
+    clip_stack[j] = saved_stack[j]
+    emit_clip_tpl_bits[j] = saved_bits[j]
+  }
+  for j in 0..<inst_size {
+    emit_clip_tpl[j] = saved_tpl[j]
+  }
+  emit_clip_tpl_ok.v = saved_ok
+}
+
+///|
+test "view_words_one_line_shaped_w: single-pass width matches view_words_one_line_shaped and x_one_line" {
+  let _t = Tester::new(fn(_) { })
+  clear_shapes()
+  let plain = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 20.0, wrap: false }
+  let wrapped = view::WordsLook::{ ..plain, wrap: true }
+  let cases = [
+    ("Hello world", plain, 400.0),
+    ("Hello world", wrapped, 400.0),
+    ("This sentence is definitely too wide for a tiny box", plain, 20.0),
+    ("", plain, 200.0),
+    ("Line one\nLine two", plain, 400.0),
+    ("中文测试 123.45", plain, 400.0),
+  ]
+  for c in cases {
+    let words = c.0
+    let look = c.1
+    let tw = c.2
+    let (s_w, w) = view_words_one_line_shaped_w(words, look, look.size, 0, 0.0, tw)
+    let s_ref = view_words_one_line_shaped(words, look, look.size, 0, 0.0, tw)
+    let is_empty = physical_equal(s_ref, empty_shaped)
+    debug_assert(physical_equal(s_w, s_ref), "shaped mismatch for words=\{words} wrap=\{look.wrap} tw=\{tw}")
+    if is_empty {
+      debug_assert(w == -1.0, "expected -1.0 width for empty shape, got \{w}")
+    } else {
+      let want_w = x_one_line(s_ref, if look.wrap { tw } else { 1.0e9 }, look.wrap)
+      debug_assert(w.to_bits() == want_w.to_bits(), "width bits mismatch for words=\{words} wrap=\{look.wrap} tw=\{tw}: got=\{w} want=\{want_w}")
+    }
+  }
+}
