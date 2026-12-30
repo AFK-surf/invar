@@ -723,74 +723,43 @@ fn canon_look_hash(a : FixedArray[Float], k : Int) -> Int64 {
 ///   When this reaches `max(most_area + 1.0, most_area * (1 + 1e-6))`, NO shift can succeed.
 ///   Uses `AreaBound` in Pass 1 (O(1) monotone bands), and falls back to order-independent 128x128 `AreaGrid`
 ///   in Pass 2 only when `use_grid` is true and raw `area_sum - cap_upper >= limit`.
-fn Damage::span_impossible_kind0_core(
+fn Damage::span_impossible_scan_news(
   self : Damage,
   prev : FixedArray[Float],
   n_prev : Int,
-  olds : Array[Int],
-  from_old : Int,
-  to_old : Int,
   inst : FixedArray[Float],
   count : Int,
   news : Array[Int],
+  arr_i : FixedArray[Int],
+  use_arr_i : Bool,
   from_new : Int,
-  to_new : Int,
+  lo : Int,
+  hi : Int,
   scale : Double,
   exact : Bool,
   window : Rect,
-  most_area : Double,
+  same_n : Bool,
   skip_same_pos : Bool,
   use_grid : Bool,
-) -> Bool {
+  any_old : Bool,
+  keys : FixedArray[Int],
+  vals : FixedArray[Int],
+  gen : FixedArray[Int],
+  stamp : Int,
+  mask : Int,
+  slack : Double,
+  limit : Double,
+  area_sum0 : Double,
+) -> (Bool, Double) {
   let dirty_tids = self.dirty_tids
-  let same_n = count == n_prev
-  let old_range = from_old >= 0
-  let new_range = from_new >= 0
-  let n_old = if old_range { to_old - from_old } else { olds.length() }
-  let (keys, vals, gen, stamp, mask) = self.scratch.list.own_ht_begin(n_old)
-  let mut any_old = false
-  if old_range {
-    for i in from_old..<to_old {
-      if prev[i * inst_size + 5] != f0 { continue }
-      any_old = true
-      let key = span_hash_mix(canon_look_hash(prev, i))
-      let at = own_ht_find(keys, gen, stamp, mask, key)
-      if gen[at] == stamp {
-        vals[at] = -1
-      } else {
-        gen[at] = stamp
-        keys[at] = key
-        vals[at] = i
-      }
-    }
-  } else {
-    for i in olds {
-      if i < 0 || prev[i * inst_size + 5] != f0 { continue }
-      any_old = true
-      let key = span_hash_mix(canon_look_hash(prev, i))
-      let at = own_ht_find(keys, gen, stamp, mask, key)
-      if gen[at] == stamp {
-        vals[at] = -1
-      } else {
-        gen[at] = stamp
-        keys[at] = key
-        vals[at] = i
-      }
-    }
-  }
   let bound = self.scratch.span_area_bound
   let cap = self.scratch.span_shift_cap
   let keep_j = self.scratch.list.pair_key
-  if use_grid { keep_j.clear() }
-  bound.reset()
-  cap.reset()
   let r = self.scratch.dmg_now
-  let slack = 1.0 + 1.0e-6
-  let limit = dmax(most_area + 1.0, most_area * slack)
-  let mut area_sum = 0.0
-  let n_new = if new_range { to_new - from_new } else { news.length() }
-  for idx in 0..<n_new {
-    let j = if new_range { from_new + idx } else { news[idx] }
+  let new_range = from_new >= 0
+  let mut area_sum = area_sum0
+  for idx in lo..<hi {
+    let j = if use_arr_i { arr_i[idx] } else if new_range { from_new + idx } else { news[idx] }
     if j < 0 { continue }
     let oj = j * inst_size
     if inst[oj + 5] != f0 { continue }
@@ -845,10 +814,173 @@ fn Damage::span_impossible_kind0_core(
     }
     if bound.area() - cap.upper_max() * slack >= limit {
       if use_grid { keep_j.clear() }
-      return true
+      return (true, area_sum)
     }
     if use_grid { keep_j.push(j) }
   }
+  (false, area_sum)
+}
+
+fn Damage::span_impossible_kind0_core(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_prev : Int,
+  olds : Array[Int],
+  from_old : Int,
+  to_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  news : Array[Int],
+  from_new : Int,
+  to_new : Int,
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+  skip_same_pos : Bool,
+  use_grid : Bool,
+) -> Bool {
+  let same_n = count == n_prev
+  let old_range = from_old >= 0
+  let new_range = from_new >= 0
+  let n_old = if old_range { to_old - from_old } else { olds.length() }
+  let n_new = if new_range { to_new - from_new } else { news.length() }
+  let keep_j = self.scratch.list.pair_key
+  if use_grid { keep_j.clear() }
+  let r = self.scratch.dmg_now
+  let slack = 1.0 + 1.0e-6
+  let limit = dmax(most_area + 1.0, most_area * slack)
+  let uncov = self.scratch.span_sample_uncov
+  let mut saved_uncov = 0
+  let mut resume_idx = 0
+  // Zero-false-negative duplicate-look prefilter: skip own_ht only when every new kind-0 rect
+  // either hits a hash seen at >= 2 distinct old indices (guaranteed vals[at] < 0 in own_ht)
+  // or <= 16 uncovered rects have total clipped area strictly below `limit`. On fallback, replay
+  // only the saved uncovered indices plus `resume_idx..<n_new` to avoid double-scanning duplicates.
+  if n_old >= 8 && n_new >= 8 {
+    let sample_h = self.scratch.span_sample_h
+    let sample_cnt = self.scratch.span_sample_cnt
+    let sample_first = self.scratch.span_sample_first
+    let old_probe_end = if n_old < 128 { n_old } else { 128 }
+    let mut old_checked = 0
+    let mut u = 0
+    let mut old_dups = 0
+    for idx in 0..<old_probe_end {
+      let i = if old_range { from_old + idx } else { olds[idx] }
+      if i < 0 || prev[i * inst_size + 5] != f0 { continue }
+      let h = canon_look_hash(prev, i)
+      let mut found = false
+      for b in 0..<u {
+        if sample_h[b] == h {
+          if sample_first[b] != i {
+            sample_cnt[b] += 1
+            old_dups += 1
+          }
+          found = true
+          break
+        }
+      }
+      if !found {
+        sample_h[u] = h
+        sample_cnt[u] = 1
+        sample_first[u] = i
+        u += 1
+      }
+      old_checked += 1
+      if old_checked >= 12 { break }
+    }
+    if old_checked >= 8 && old_dups >= 4 {
+      let mut dup_u = 0
+      for b in 0..<u {
+        if sample_cnt[b] >= 2 {
+          sample_h[dup_u] = sample_h[b]
+          dup_u += 1
+        }
+      }
+      if dup_u > 0 {
+        let mut uncovered_count = 0
+        let mut uncovered_area = 0.0
+        let mut can_skip = true
+        for idx in 0..<n_new {
+          let j = if new_range { from_new + idx } else { news[idx] }
+          if j < 0 { continue }
+          let oj = j * inst_size
+          if inst[oj + 5] != f0 { continue }
+          let h = canon_look_hash(inst, j)
+          let mut dup = false
+          for b in 0..<dup_u {
+            if sample_h[b] == h {
+              dup = true
+              break
+            }
+          }
+          if dup { continue }
+          r.clear()
+          reach_kind(inst, j, 0, r, true)
+          r.cut_to(window)
+          let a = r.area()
+          if a <= 0.0 { continue }
+          let next_area = uncovered_area + a
+          if uncovered_count >= 16 || !(next_area < limit) {
+            saved_uncov = uncovered_count
+            resume_idx = idx
+            can_skip = false
+            break
+          }
+          uncov[uncovered_count] = j
+          uncovered_count += 1
+          uncovered_area = next_area
+        }
+        if can_skip {
+          return false
+        }
+      }
+    }
+  }
+  let (keys, vals, gen, stamp, mask) = self.scratch.list.own_ht_begin(n_old)
+  let mut any_old = false
+  if old_range {
+    for i in from_old..<to_old {
+      if prev[i * inst_size + 5] != f0 { continue }
+      any_old = true
+      let key = span_hash_mix(canon_look_hash(prev, i))
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
+      } else {
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
+      }
+    }
+  } else {
+    for i in olds {
+      if i < 0 || prev[i * inst_size + 5] != f0 { continue }
+      any_old = true
+      let key = span_hash_mix(canon_look_hash(prev, i))
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
+      } else {
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
+      }
+    }
+  }
+  let bound = self.scratch.span_area_bound
+  let cap = self.scratch.span_shift_cap
+  bound.reset()
+  cap.reset()
+  let mut area_sum = 0.0
+  if saved_uncov > 0 {
+    let (hit, sum1) = self.span_impossible_scan_news(prev, n_prev, inst, count, news, uncov, true, -1, 0, saved_uncov, scale, exact, window, same_n, skip_same_pos, use_grid, any_old, keys, vals, gen, stamp, mask, slack, limit, area_sum)
+    if hit { return true }
+    area_sum = sum1
+  }
+  let (hit2, sum2) = self.span_impossible_scan_news(prev, n_prev, inst, count, news, uncov, false, from_new, resume_idx, n_new, scale, exact, window, same_n, skip_same_pos, use_grid, any_old, keys, vals, gen, stamp, mask, slack, limit, area_sum)
+  if hit2 { return true }
+  area_sum = sum2
   if !use_grid {
     return false
   }

@@ -83,6 +83,11 @@ struct Scratch {
   span_area_bound : AreaBound
   span_area_grid : AreaGrid
   span_shift_cap : ShiftCap
+  /// Reusable 12-sample duplicate-look prefilter buffers for `Damage::span_impossible_kind0_core`.
+  span_sample_h : FixedArray[Int64]
+  span_sample_cnt : FixedArray[Int]
+  span_sample_first : FixedArray[Int]
+  span_sample_uncov : FixedArray[Int]
 }
 
 fn Scratch::new() -> Scratch {
@@ -142,5 +147,9 @@ fn Scratch::new() -> Scratch {
     span_area_bound: AreaBound::new(),
     span_area_grid: AreaGrid::new(),
     span_shift_cap: ShiftCap::new(),
+    span_sample_h: FixedArray::make(12, 0L),
+    span_sample_cnt: FixedArray::make(12, 0),
+    span_sample_first: FixedArray::make(12, -1),
+    span_sample_uncov: FixedArray::make(16, 0),
   }
 }

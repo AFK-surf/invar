@@ -667,3 +667,190 @@ test "early bail: ShiftCap Misra-Gries upper bound invariant" {
     debug_assert(s <= up + 1.0e-6, "ShiftCap under-estimated move \{m}: true=\{s} > upper=\{up}")
   }
 }
+
+fn eb_reorder_3color(seed : Int, rows : Int, h : Double) -> FixedArray[Float] {
+  let cols = 4
+  let cards = cols * rows
+  let w = 1200.0
+  let cw = w / cols.to_double()
+  let ch = h / rows.to_double()
+  let n = 1 + cards * 9
+  let a = make_floats(n * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[19] = h.to_float()
+  let mut k = 1
+  for i in 0..<cards {
+    let id = i
+    let slot = if seed == 0 { i } else { (i * 37 + 13) % cards }
+    let r = slot / cols
+    let c = slot % cols
+    let x = c.to_double() * cw
+    let y = r.to_double() * ch
+    eb_put(a, k, x + 2.0, y + 1.0, cw - 4.0, ch - 2.0, 0, 1.0)
+    let o = k * inst_size
+    let pal = id % 3
+    a[o + 8] = (0.20 + pal.to_double() * 0.25).to_float()
+    a[o + 9] = (0.30 + ((pal + 1) % 3).to_double() * 0.22).to_float()
+    a[o + 10] = (0.40 + ((pal + 2) % 3).to_double() * 0.18).to_float()
+    a[o + 19] = h.to_float()
+    k += 1
+    for g in 0..<8 {
+      eb_put(a, k, x + 10.0 + g.to_double() * 14.0, y + 6.0, 10.0, 12.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 12] = ((id * 7 + g * 3) % 64).to_double().to_float() * 0.01
+      a[go + 19] = h.to_float()
+      k += 1
+    }
+  }
+  a
+}
+
+test "early bail: 3-color 120-card reorder skips own_ht build while keeping d.next unchanged" {
+  let a = eb_reorder_3color(0, 30, 800.0)
+  let b = eb_reorder_3color(1, 30, 800.0)
+  let n = a.length() / inst_size
+  let body : Array[Int] = []
+  for k in 1..<n { body.push(k) }
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let d = Damage::new()
+  let s0 = d.scratch.list.own_ht_stamp
+  debug_assert(!d.span_impossible_whole(a, body, n, b, n, body, 2.0, true, win, 480000.0, false), "3-color reorder must skip early bail")
+  debug_assert(d.scratch.list.own_ht_stamp == s0, "3-color reorder must not build own_ht")
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let s1 = d.scratch.list.own_ht_stamp
+  let parts = d.next(b, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(d.scratch.list.own_ht_stamp == s1 + 1, "3-color reorder d.next must skip span_impossible_whole own_ht (only moved_most builds it)")
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.whole_reason() == 4 || d.whole_reason() == 5, "unexpected whole reason: \{d.whole_reason()}")
+}
+
+test "early bail: 3-color old frame replaced with distinct new colors still bails early" {
+  let a = eb_reorder_3color(0, 30, 800.0)
+  let b = eb_reorder(1, 30, 800.0, visual_order=true)
+  let n = a.length() / inst_size
+  let body : Array[Int] = []
+  for k in 1..<n { body.push(k) }
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let d = Damage::new()
+  let s0 = d.scratch.list.own_ht_stamp
+  debug_assert(d.span_impossible_whole(a, body, n, b, n, body, 2.0, true, win, 480000.0, false), "distinct new colors must still early-bail")
+  debug_assert(d.scratch.list.own_ht_stamp == s0 + 1, "distinct new colors must pass prefilter into own_ht")
+}
+
+test "early bail: 8-card 3-color prefix with 112 distinct cards still bails early" {
+  let a = eb_reorder(0, 30, 800.0, visual_order=true)
+  let b = eb_reorder(1, 30, 800.0, visual_order=true)
+  for i in 0..<8 {
+    let o = (1 + 9 * i) * inst_size
+    let pal = i % 3
+    let pal_b = (i + 1) % 3
+    a[o + 8] = (0.20 + pal.to_double() * 0.25).to_float()
+    a[o + 9] = (0.30 + ((pal + 1) % 3).to_double() * 0.22).to_float()
+    a[o + 10] = (0.40 + ((pal + 2) % 3).to_double() * 0.18).to_float()
+    b[o + 8] = (0.20 + pal_b.to_double() * 0.25).to_float()
+    b[o + 9] = (0.30 + ((pal_b + 1) % 3).to_double() * 0.22).to_float()
+    b[o + 10] = (0.40 + ((pal_b + 2) % 3).to_double() * 0.18).to_float()
+  }
+  let n = a.length() / inst_size
+  let body : Array[Int] = []
+  for k in 1..<n { body.push(k) }
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let d = Damage::new()
+  let s0 = d.scratch.list.own_ht_stamp
+  debug_assert(d.span_impossible_whole(a, body, n, b, n, body, 2.0, true, win, 480000.0, false), "distinct tail after 3-color prefix must still early-bail")
+  debug_assert(d.scratch.list.own_ht_stamp == s0 + 1, "distinct tail must pass prefilter into own_ht")
+}
+
+test "early bail: 6 duplicate-bucket hits plus 2 large uncovered rects still bails early" {
+  let a = make_floats(8 * inst_size, f0)
+  let b = make_floats(8 * inst_size, f0)
+  for i in 0..<6 {
+    let pal = i % 2
+    eb_put(a, i, i.to_double() * 20.0, 10.0, 16.0, 16.0, 0, 1.0)
+    a[i * inst_size + 8] = (0.20 + pal.to_double() * 0.35).to_float()
+    eb_put(b, i, i.to_double() * 20.0, 20.0, 16.0, 16.0, 0, 1.0)
+    b[i * inst_size + 8] = a[i * inst_size + 8]
+  }
+  eb_put(a, 6, 200.0, 10.0, 16.0, 16.0, 0, 1.0)
+  a[6 * inst_size + 8] = 0.71
+  eb_put(a, 7, 240.0, 10.0, 16.0, 16.0, 0, 1.0)
+  a[7 * inst_size + 8] = 0.83
+  eb_put(b, 6, 0.0, 0.0, 500.0, 600.0, 0, 1.0)
+  b[6 * inst_size + 8] = 0.91
+  eb_put(b, 7, 500.0, 0.0, 500.0, 600.0, 0, 1.0)
+  b[7 * inst_size + 8] = 0.97
+  let all = [0, 1, 2, 3, 4, 5, 6, 7]
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let d = Damage::new()
+  let s0 = d.scratch.list.own_ht_stamp
+  debug_assert(d.span_impossible_whole(a, all, 8, b, 8, all, 2.0, true, win, 480000.0, false), "2 large uncovered rects must still early-bail")
+  debug_assert(d.scratch.list.own_ht_stamp == s0 + 1, "2 large uncovered rects must pass prefilter into own_ht")
+}
+
+test "early bail: local update of first 8 cards stays partial" {
+  let a = eb_reorder_3color(0, 30, 800.0)
+  let b = eb_reorder_3color(0, 30, 800.0)
+  let n = a.length() / inst_size
+  let changed : Array[Int] = []
+  for i in 0..<8 {
+    let k = 1 + 9 * i
+    let o = k * inst_size
+    b[o + 8] = (0.11 + i.to_double() * 0.09).to_float()
+    b[o + 9] = (0.17 + i.to_double() * 0.08).to_float()
+    b[o + 10] = (0.23 + i.to_double() * 0.07).to_float()
+    changed.push(k)
+  }
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let d = Damage::new()
+  debug_assert(!d.span_impossible_whole(a, changed, n, b, n, changed, 2.0, true, win, 480000.0, false), "8-card local update must not early-bail")
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(!cr_whole(parts), "8-card local update must remain partial")
+  debug_assert(!parts.is_empty(), "8-card local update must produce non-empty damage")
+  debug_assert(d.shift() is None, "8-card local update must not emit a shift")
+  debug_assert(d.whole_reason() == 0, "expected whole_reason 0, got \{d.whole_reason()}")
+}
+
+test "early bail: duplicate-look fallback replays saved uncovered index before trailing large rects" {
+  let na = 12
+  let nb = 1200
+  let a = make_floats(na * inst_size, f0)
+  let b = make_floats(nb * inst_size, f0)
+  for i in 0..<na {
+    let x = (i % 40).to_double() * 30.0
+    let y = (i / 40).to_double() * 26.0
+    eb_put(a, i, x, y, 27.0, 25.0, 0, 1.0)
+    a[i * inst_size + 8] = (0.25 + (i % 6).to_double() * 0.09).to_float()
+  }
+  // Index 0 is a small uncovered rect, 1..1197 repeat the 6 old colors, and 1198..1199 are two 500x600 uncovered rects.
+  eb_put(b, 0, 0.0, 0.5, 27.0, 25.0, 0, 1.0)
+  b[8] = 0.93
+  for i in 1..<(nb - 2) {
+    let col = i % 40
+    let row = (i / 40) % 30
+    let x = col.to_double() * 30.0 + ((row % 6) + 1).to_double() * 0.5
+    let y = row.to_double() * 26.0
+    eb_put(b, i, x, y, 27.0, 25.0, 0, 1.0)
+    b[i * inst_size + 8] = (0.25 + ((i + 1) % 6).to_double() * 0.09).to_float()
+  }
+  eb_put(b, nb - 2, 0.0, 0.0, 500.0, 600.0, 0, 1.0)
+  b[(nb - 2) * inst_size + 8] = 0.01
+  eb_put(b, nb - 1, 500.0, 0.0, 500.0, 600.0, 0, 1.0)
+  b[(nb - 1) * inst_size + 8] = 0.03
+
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let olds : Array[Int] = []
+  let news : Array[Int] = []
+  for k in 0..<na { olds.push(k) }
+  for k in 0..<nb { news.push(k) }
+  let d = Damage::new()
+  let rc = d.span_impossible_range_kind0_run(a, na, 0, na, b, nb, 0, nb, 2.0, true, win, 480000.0)
+  debug_assert(rc == 2, "expected span_impossible_range_kind0_run == 2, got \{rc}")
+  debug_assert(d.span_impossible_whole(a, olds, na, b, nb, news, 2.0, true, win, 480000.0, false), "expected span_impossible_whole == true")
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.whole_reason() == 4 || d.whole_reason() == 5, "unexpected whole reason: \{d.whole_reason()}")
+}
