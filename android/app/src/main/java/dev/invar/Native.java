@@ -133,6 +133,18 @@ public final class Native {
         postBytes(channel, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
+    /**
+     * Runs {@code task} on the app's single {@code invar-logic} thread (starting it if no view has opened yet).
+     * Headless Android entry points (push wake, JobService, BroadcastReceiver) that enter {@code invar_main} before any
+     * Activity exists must run here so single-thread-owned runtime globals are initialized on the same thread that
+     * {@code Native.start()} later uses when a view opens. Executes inline synchronously if the caller is already on
+     * {@code invar-logic}; ignores {@code null} and is a no-op if a view already locked the process into single-thread
+     * {@code ONE} mode.
+     */
+    public static void runOnLogic(Runnable task) {
+        MBView.runOnLogic(task);
+    }
+
     /** `json` posted as UTF-8 alongside optional binary `data`. */
     static void postWithData(String channel, String json, byte[] data) {
         if (channel == null || json == null) return;
