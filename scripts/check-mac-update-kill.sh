@@ -54,7 +54,7 @@ one() {
   local dir="$WORK/$2-$1" rc=0
   mkdir -p "$dir/updater"
   env -u INVAR_WINDOW -u INVAR_WINDOW_OF TEST_ROOT="$dir" TEST_UPDATER="$WORK/updater" \
-    TEST_KILL_LIB="$WORK/kill_step.dylib" "$WORK/test" --kill-at "$1" "$2" > "$dir.log" 2>&1 || rc=$?
+    TEST_KILL_LIB="$WORK/kill_step.dylib" KILL_TRACE="$dir.steps" "$WORK/test" --kill-at "$1" "$2" > "$dir.log" 2>&1 || rc=$?
   case "$rc" in
     0) ;;
     3) : > "$WORK/$2.through.$1" ;;
@@ -107,9 +107,26 @@ for what in $KINDS; do
   old="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened 2042' || true)"
   echo "update killed at each of $killed steps ($what): the app opened after each ($old old, $((killed - old)) new)"
   want="$(want_of "$what")"
-  [ "$killed" -eq "$want" ] || { echo "$killed steps were killed, not $want ($what)" >&2; bad=1; }
+  if [ "$killed" -ne "$want" ]; then
+    echo "$killed steps were killed, not $want ($what)" >&2
+    for sf in "$WORK/$what-$killed.steps" "$WORK/$what-$((want + 1)).steps"; do
+      if [ -f "$sf" ]; then
+        echo "=== steps in $(basename "$sf") ===" >&2
+        cat "$sf" >&2
+        break
+      fi
+    done
+    bad=1
+  fi
   # (and it was through at the step after them: else as many steps were killed, but not each of the first $want)
-  [ "$want" -eq 0 ] || [ -e "$WORK/$what.through.$((want + 1))" ] || { echo "not through at step $((want + 1)) ($what)" >&2; bad=1; }
+  if [ "$want" -ne 0 ] && [ ! -e "$WORK/$what.through.$((want + 1))" ]; then
+    echo "not through at step $((want + 1)) ($what)" >&2
+    if [ "$killed" -eq "$want" ] && [ -f "$WORK/$what-$((want + 1)).steps" ]; then
+      echo "=== steps in $what-$((want + 1)).steps ===" >&2
+      cat "$WORK/$what-$((want + 1)).steps" >&2
+    fi
+    bad=1
+  fi
 done
 [ -z "${bad:-}" ] || exit 1
 echo "check-mac-update-kill: ok (${SECONDS}s)"
