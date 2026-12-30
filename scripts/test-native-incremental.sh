@@ -549,6 +549,33 @@ TIPROBE
   grep -Fq 'wait_for_gate_files apple_render_veil_test' "$ROOT/scripts/check-ios-host.sh" \
     || { echo "FAIL: check-ios-host.sh missing WebKit gate for apple_render_veil_test" >&2; exit 1; }
   echo "OK: wait_for_gate_files, timeout warning, and --build-only semantics"
+
+  # Verify wait_for_any_gate_file unblocks as soon as any non-empty gate appears and warns on timeout.
+  eval "$(awk '/^wait_for_any_gate_file\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  for which in first second; do
+    a1="$sub/any-$which-1.done"
+    a2="$sub/any-$which-2.done"
+    aout="$sub/any-$which.out"
+    rm -f "$a1" "$a2" "$aout"
+    (
+      wait_for_any_gate_file apple_views_test "" "$a1" "$a2"
+      echo "any-ok" > "$aout"
+    ) &
+    p_any=$!
+    sleep 0.15
+    if [ -e "$aout" ]; then echo "FAIL: wait_for_any_gate_file ($which) returned before any gate existed" >&2; exit 1; fi
+    if [ "$which" = "first" ]; then : > "$a1"; else : > "$a2"; fi
+    wait "$p_any"
+    [ "$(cat "$aout")" = "any-ok" ] || { echo "FAIL: wait_for_any_gate_file ($which) did not unblock" >&2; exit 1; }
+  done
+  any_warn="$(INVAR_STEP_START_EPOCH="$(date +%s)" INVAR_GPU_WAIT_TIMEOUT=1 wait_for_any_gate_file apple_views_test "$sub/any-miss-1" "$sub/any-miss-2" 2>&1)"
+  case "$any_warn" in
+    *"WARN   apple_views_test: timed out after 1s waiting for any of "*" (at +"*"s); proceeding"*) ;;
+    *) echo "FAIL: unexpected wait_for_any_gate_file timeout warning: $any_warn" >&2; exit 1 ;;
+  esac
+  grep -Fq 'wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"' "$ROOT/scripts/check-ios-host.sh" \
+    || { echo "FAIL: check-ios-host.sh missing wait_for_any_gate_file for dual-lane apple_views_test --part 4" >&2; exit 1; }
+  echo "OK: wait_for_any_gate_file unblocks on first gate and warns on timeout"
 )
 
 # Verify critical-path trio (apple_views_test, apple_webview_test, mac_page_keys_test) scheduling:
@@ -898,6 +925,86 @@ inc_res = subprocess.run(sr_cmd(d, "big3-check-or-run", 2, 1, extra=[
 ]), stdout=subprocess.PIPE, text=True, timeout=30)
 assert inc_res.returncode == 0 and "FRESH   mac_tray_panel_test" in inc_res.stdout, inc_res.stdout
 assert_all_locks_free(d, 2, 1)
+
+# 3b) big3-check-or-run --reserve-slot-gate:
+#     - FRESH bypasses reserve-slot-gate and occupies at most max(1, run_jobs - 1) slots so crit keeps 1 slot.
+#     - Once reserve-slot-gate appears, the reserved slot opens for the remaining FRESH worker.
+#     - MISS still blocks on reserve-slot-gate before writing miss_file and releasing the wait lock.
+d = sub / "big3-reserve"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+built = d / "built.done"
+built.touch()
+reserve_gate = d / "mac-page-keys-built.done"
+release_hold = d / "release.hold"
+hold_bin = d / "hold_fresh"
+hold_bin.write_text(
+    f"#!{PY}\nimport pathlib, sys, time\n"
+    "tag = sys.argv[1]\n"
+    f"pathlib.Path({str(d)!r}, f'started-{{tag}}').touch()\n"
+    f"rel = pathlib.Path({str(release_hold)!r})\n"
+    "while not rel.exists():\n"
+    "    time.sleep(0.02)\n"
+)
+os.chmod(hold_bin, 0o755)
+fresh_procs = []
+for idx in range(3):
+    wbin = d / f"hold_fresh_{idx}"
+    wbin.write_text(f"#!/bin/sh\nexec {PY} {hold_bin} {idx}\n")
+    os.chmod(wbin, 0o755)
+    p = subprocess.Popen(sr_cmd(d, "big3-check-or-run", 3, 1, extra=[
+        "--key", f"k{idx}", "--name", f"fresh_{idx}", "--out", str(wbin),
+        "--gate-file", str(built), "--reserve-slot-gate", str(reserve_gate),
+        "--reuse-archive", "--run-bin", str(wbin),
+    ]))
+    fresh_procs.append(p)
+wait_for(lambda: len(list(d.glob("started-*"))) == 2,
+         msg="expected 2 FRESH workers to bypass reserve-slot-gate and start immediately")
+time.sleep(0.15)
+assert len(list(d.glob("started-*"))) == 2, f"FRESH workers stole reserved slot: {list(d.glob('started-*'))}"
+# crit bypasses prio tickets and takes the reserved 3rd slot immediately.
+crit_res = subprocess.run(sr_cmd(d, "crit", 3, 1, cmd=[PY, "-c", "pass"]), timeout=30)
+assert crit_res.returncode == 0, f"crit failed to take reserved slot: rc={crit_res.returncode}"
+# Once reserve-slot-gate lands, the 3rd FRESH worker expands into the 3rd slot.
+reserve_gate.touch()
+wait_for(lambda: len(list(d.glob("started-*"))) == 3,
+         msg="3rd FRESH worker did not expand into 3rd slot after reserve-slot-gate appeared")
+release_hold.touch()
+for p in fresh_procs:
+    assert p.wait(timeout=30) == 0
+assert_all_locks_free(d, 3, 1)
+
+# MISS must still wait for reserve-slot-gate before creating miss_file and releasing big3.<key>.wait.
+reserve_gate.unlink()
+miss_res_file = d / "miss-reserve.miss"
+p_miss = subprocess.Popen(sr_cmd(d, "big3-check-or-run", 3, 1, extra=[
+    "--key", "miss-res", "--name", "miss_res_test", "--out", str(d / "no-such-bin"),
+    "--gate-file", str(built), "--reserve-slot-gate", str(reserve_gate),
+    "--reuse-archive", "--run-bin", str(d / "no-such-bin"),
+    "--miss-file", str(miss_res_file),
+]))
+wait_for(lambda: is_locked(d / "locks" / "big3.miss-res.wait"),
+         msg="MISS worker did not acquire wait lock")
+time.sleep(0.15)
+assert p_miss.poll() is None, "MISS worker exited before reserve-slot-gate existed"
+assert not miss_res_file.exists(), "MISS worker wrote miss_file before reserve-slot-gate existed"
+reserve_gate.touch()
+assert p_miss.wait(timeout=30) == 0
+assert miss_res_file.exists(), "MISS worker did not write miss_file after reserve-slot-gate appeared"
+assert_all_locks_free(d, 3, 1)
+
+# run_jobs=1 edge case: FRESH still runs (max(1, 0) == 1) without deadlocking.
+reserve_gate.unlink()
+single_bin = d / "single_fresh"
+single_bin.write_text(f"#!{PY}\npass\n")
+os.chmod(single_bin, 0o755)
+single_res = subprocess.run(sr_cmd(d, "big3-check-or-run", 1, 1, extra=[
+    "--key", "single", "--name", "single_fresh", "--out", str(single_bin),
+    "--gate-file", str(built), "--reserve-slot-gate", str(reserve_gate),
+    "--reuse-archive", "--run-bin", str(single_bin),
+]), timeout=30)
+assert single_res.returncode == 0, f"run_jobs=1 FRESH deadlocked/failed: rc={single_res.returncode}"
+assert_all_locks_free(d, 1, 1)
 
 # 4) Mixed mode: gpu holds gpu.0, gpu_excl queued (no ticket yet), short gets idle run.1 immediately.
 d = sub / "mixed"
