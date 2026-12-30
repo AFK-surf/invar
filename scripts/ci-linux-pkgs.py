@@ -8,7 +8,7 @@ linux-x86_64 runs every testable workspace package across three disjoint stages:
                         the Stage 1 build on a cache miss.
   Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`. Together with Stage 0, their dependency
                         closure covers the dependencies of all CAS_WAITERS (checked by --self-test).
-                        Without an exact full cache hit, warm Stage 1 with a zero-match filter before releasing waiters.
+                        Without an exact full cache hit, warm it via lg_shots with a zero-match filter before releasing waiters.
                         Run all five suites alongside Stage 2.
   Stage 2 (`--rest`):   remaining packages that need apt or reuse the Stage 1 build.
 
@@ -337,6 +337,12 @@ def self_test(root: Path = ROOT) -> list[str]:
 
     # 4. Every dependency the CAS waiters build is warmed by (pure U stage1)'s closure.
     warm = closure([*pure, *stage1], edges)
+    # On a cross-tree restore, native_cas.ready follows just the lg_shots warmup.
+    # It must build the Stage 1 packages as dependencies, not as test roots.
+    native = closure(edges.get("lg_shots", ()), edges)
+    missing = sorted(set(stage1) - set(edges.get("lg_shots", ())))
+    if missing:
+        problems.append(f"lg_shots must directly depend on Stage 1 packages {missing}")
     for w in CAS_WAITERS:
         if w not in edges:
             problems.append(f"CAS waiter {w!r} is not a workspace package")
@@ -344,6 +350,9 @@ def self_test(root: Path = ROOT) -> list[str]:
         cold = sorted(closure(edges[w], edges) - warm)
         if cold:
             problems.append(f"{w} builds {cold} outside (pure U stage1)'s dependency closure")
+        cold = sorted(closure(edges[w], edges) - native)
+        if cold:
+            problems.append(f"{w} builds {cold} outside the lg_shots warmup")
 
     # 5. A dependency of Stage 1 can stay pure. Direct and indirect users of Stage 1 cannot.
     try:
