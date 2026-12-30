@@ -6222,6 +6222,62 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let sight_waits = signals::ref_new(false)
   let fill_keeps : Array[Int] = []
   let fill_ways : Array[(View, Int, Option[Int])] = []
+  let top_spacer_adj_k : signals::Ref[Int] = signals::ref_new(-1)
+  let top_spacer_adj : signals::Signal[Double] = signals::signal_by(0.0, same=fn(a, b) { a == b })
+  let sync_top_spacer_adj = fn(all : Places[Int], ks : Array[Int]) {
+    let (k0, adj) = if ways.is_empty() && curtain_tail_spans.is_empty() {
+      (-1, 0.0)
+    } else {
+      match collections::arr_get(ks, 0) {
+        Some(k) =>
+        match laid_at.get(k) {
+          Some(i) if i < all.length() => {
+            // Only subtract heights that flex does NOT lay out above `slot_keys[0]`:
+            // (1) folded `tail_spans` skipped by `slots_cover`, and (2) out-of-flow
+            // opening ways (`come_to() >= 1.0`, e.g. pinned/keep_alive rows with `wi < i`).
+            // Leaving (`going`) rows stay in flow in `each_by`, so never negate them here.
+            let mut sum = 0.0
+            for sp in all.tail_spans {
+              let (sa, sb, tot) = sp
+              if i > sb {
+                sum = sum + tot
+              } else if i > sa {
+                sum = sum + (all.col.top_summed(i) - all.col.top_summed(sa))
+              }
+            }
+            if !ways.is_empty() {
+              let t = self.tree.logic_said()
+              let laying = self.tree.rooming_in(self.at)
+              let g = all.col.grid
+              for w in ways {
+                guard w.0.live() is Some(m) else { continue }
+                let st = m.flex.style
+                if st.come_to() >= 1.0 {
+                  match laid_at.get(w.1) {
+                    Some(wi) if wi < i => {
+                      let h = all.col.h(wi)
+                      let at = if laying && st.come_now() == st.come_now() { st.come_now() } else { t }
+                      let raw_now = flex::come_tall_at(st, h, at)
+                      let now = rows_way_on(st, raw_now, st.come_to() * h, at, g)
+                      sum = sum + (h - now)
+                    }
+                    _ => ()
+                  }
+                }
+              }
+            }
+            (k, sum)
+          }
+          _ => (-1, 0.0)
+        }
+        Option::None => (-1, 0.0)
+      }
+    }
+    top_spacer_adj_k.v = k0
+    if top_spacer_adj.untracked() != adj {
+      top_spacer_adj.set(adj, loc="view/src/list_window.pion:top_spacer_adj")
+    }
+  }
   let compute_pinned_kept = fn() -> Array[Int] {
     let raw = match keep_alive {
       Some(get_kept) => {
@@ -6326,27 +6382,54 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // on its way there)
   let keep_ways = fn(ks : Array[Int], a : Int, b : Int) {
     guard filling.v && !(ways.is_empty() && fill_ways.is_empty()) else { return }
-    while fill_ways.pop() is Some(w) {
-      ways.push(w)
-    }
     // (most often there still, as its place says: `ks` all from `a` to `b`, or less what is folded away)
     let whole = ks.length() == b - a + 1
-    let gone : Array[(View, Int, Option[Int])] = []
-    for w in ways {
-      let k = w.1
-      if laid_at.get(k) is Some(i) && i >= a && i <= b && (whole || ks.contains(k)) { continue }
-      if w.0.live() is Some(m) &&
-      m.flex.style.come_to() >= 1.0 &&
-      pinned_key.untracked() != Some(k) &&
-      !pinned_sections.untracked().contains(k) &&
-      (fill_keeps.contains(k) || !pinned_kept.untracked().contains(k)) {
-        gone.push(w)
+    let in_ks = fn(k : Int) { laid_at.get(k) is Some(i) && i >= a && i <= b && (whole || ks.contains(k)) }
+    if !fill_ways.is_empty() {
+      let mut kept_fw = 0
+      for read, w in fill_ways {
+        if w.0.live() is Option::None {
+          continue
+        }
+        if in_ks(w.1) {
+          ways.push(w)
+        } else {
+          if read != kept_fw { fill_ways[kept_fw] = w }
+          kept_fw = kept_fw + 1
+        }
+      }
+      if kept_fw != fill_ways.length() {
+        fill_ways.truncate(kept_fw)
       }
     }
-    for w in gone {
-      list_remove_way(ways, w.0.at)
-      fill_ways.push(w)
-      if !fill_keeps.contains(w.1) { fill_keeps.push(w.1) }
+    if !ways.is_empty() {
+      let pk = pinned_key.untracked()
+      let secs = pinned_sections.untracked()
+      let kept_p = pinned_kept.untracked()
+      let mut kept_w = 0
+      for read, w in ways {
+        let k = w.1
+        let drop = if in_ks(k) {
+          false
+        } else if w.0.live() is Some(m) &&
+        m.flex.style.come_to() >= 1.0 &&
+        pk != Some(k) &&
+        !secs.contains(k) &&
+        (fill_keeps.contains(k) || !kept_p.contains(k)) {
+          fill_ways.push(w)
+          if !fill_keeps.contains(k) { fill_keeps.push(k) }
+          true
+        } else {
+          false
+        }
+        if !drop {
+          if read != kept_w { ways[kept_w] = w }
+          kept_w = kept_w + 1
+        }
+      }
+      if kept_w != ways.length() {
+        ways.truncate(kept_w)
+      }
     }
   }
   // (as a fill is done, its scroll put or not: what it had in hand no more)
@@ -6410,6 +6493,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let slots_put = fn(ks : Array[Int], found : Option[(Column[Int], Int, Int)]) {
     keep_leaving(with_pinned(ks))
     slots_found.v = found
+    if ways.is_empty() && curtain_tail_spans.is_empty() && top_spacer_adj.untracked() == 0.0 {
+      top_spacer_adj_k.v = -1
+    } else {
+      sync_top_spacer_adj(places(laid.untracked()), ks)
+    }
     slot_keys.set(ks, loc="ui/src/view/list_window.pion:3863:5")
     bump_prefetch_frontier()
   }
@@ -9478,16 +9566,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     show_only_core(found, !budget_yielded)
     self.tree.room_bindings_run()
-    // (the first slice kept worked out where the fill comes to rest: one kept anew made in this frame, held at the top
-    // as it shows, not a frame later)
-    let pinned_was = pinned_key.untracked()
-    let pinned_secs_was = pinned_sections.untracked()
-    let pinned_kept_was = pinned_kept.untracked()
-    let post_all = places(laid.untracked())
-    slots_cover(post_all, found, keep_top, keep_vh, true, top, vh)
-    prune_prefetch(post_all, found, prefetch_dir.v)
-    if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
-      self.tree.room_bindings_run()
+    let post_cover_deferred = !fill_ways.is_empty()
+    if !post_cover_deferred {
+      let pinned_was = pinned_key.untracked()
+      let pinned_secs_was = pinned_sections.untracked()
+      let pinned_kept_was = pinned_kept.untracked()
+      let post_all = places(laid.untracked())
+      slots_cover(post_all, found, keep_top, keep_vh, true, top, vh)
+      prune_prefetch(post_all, found, prefetch_dir.v)
+      if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
+        self.tree.room_bindings_run()
+      }
     }
     let mut kept = 0
     for read, b in blocks {
@@ -9499,7 +9588,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if kept != blocks.length() {
       blocks.truncate(kept)
     }
-    let all = places(laid.untracked())
+    let mut all = places(laid.untracked())
+    let mut reanchor_pressed = false
     // (keys come in or gone since its last pass, or yielded mid-fill after measuring new row heights, or blocks on their
     // way let go of as they show no more, there at once so, whole:
     // recompute `top` with the exact same post-measurement anchor decision used inside the fill loop)
@@ -9668,6 +9758,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         trans_at_foot.v = true
       }
       put_stands = by_put && !held && !asked && !pressed_holds && !follows_foot && !to_end && !binds
+      reanchor_pressed = pressed_holds
       end_at_foot = follows_foot || (to_end && !(to_end_follows && binds))
       keep_at_foot = keep_foot_now(end_at_foot || (held && row_holds && !s.held))
       let (kt_post, kv_post) = trans_keep_span(top, vh, eff_vh, keep_at_foot)
@@ -9678,11 +9769,53 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       end_kt_now = ekt_post
       end_kv_now = ekv_post
     }
+    if post_cover_deferred {
+      let pinned_was = pinned_key.untracked()
+      let pinned_secs_was = pinned_sections.untracked()
+      let pinned_kept_was = pinned_kept.untracked()
+      let ways_was = ways.length()
+      let fw_was = fill_ways.length()
+      slots_cover(all, found, keep_top, keep_vh, true, top, vh)
+      prune_prefetch(all, found, prefetch_dir.v)
+      if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
+        self.tree.room_bindings_run()
+      }
+      if ways.length() != ways_was || fill_ways.length() != fw_was {
+        all = places(laid.untracked())
+        if all.length() > 0 {
+          let most = dmax(0.0, whole_now() - vh)
+          top = if follows_foot || to_end {
+            most
+          } else if section_pin_active.v && section_pin.v is Some((pk, raw_proj_y, _, r_j, cur_tx, was_pushed)) && laid_at.get(pk) is Some(_) && !asked && !unpins {
+            dclamp(solve_section_pin_x(all, vh, pk, raw_proj_y, r_j, cur_tx, was_pushed), 0.0, most)
+          } else {
+            let ai_c = collections::int_max(collections::int_min(ai, all.length() - 1), 0)
+            let moved = match s0 {
+              Some(was) if !asked && !reanchor_pressed && !centring && !binds =>
+              match start_of(all, ai_c) {
+                Some(now) => now - was
+                Option::None => 0.0
+              }
+              _ => 0.0
+            }
+            dclamp(all.top(ai_c) + aoff + moved, 0.0, most)
+          }
+          let (kt_post, kv_post) = trans_keep_span(top, vh, eff_vh, keep_at_foot)
+          keep_top = kt_post
+          keep_vh = kv_post
+          let (ep_post, ekt_post, ekv_post) = fill_end_span(all, ai, top, vh, eff_vh, end_at_foot, keep_at_foot)
+          end_places_now = ep_post
+          end_kt_now = ekt_post
+          end_kv_now = ekv_post
+        }
+      }
+    }
     if budget_yielded {
       set_deferred_reveal_geom(all, keep_top, keep_vh, end_places_now, end_kt_now, end_kv_now)
     } else {
       clear_deferred_reveal()
     }
+    sync_top_spacer_adj(all, slot_keys.untracked())
     // (how tall the column is as this fill leaves it and where its blocks are: what a floor armed next is held to)
     laid_whole.v = blocks_foot(all) + foot_room.untracked()
     laid_last.v = Some(all)
@@ -12642,19 +12775,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let top_spacer_state = fn() -> (Bool, Double) {
         let all = laid.get()
+        let adj_raw = top_spacer_adj.get()
         match collections::arr_get(slot_keys.get(), 0) {
           Option::Some(k) =>
           match laid_at.get(k) {
             Some(i) if i < all.length() => {
+              let adj = if top_spacer_adj_k.v == k { adj_raw } else { 0.0 }
+              let base_top = dmax(0.0, all.top(i) - adj - all.start)
               if all.gap > 0.0 && all.has_gap_before(i) {
-                (false, dmax(0.0, all.top(i) - all.start - all.gap))
+                (false, dmax(0.0, base_top - all.gap))
               } else if all.gap > 0.0 && i > 0 {
                 // Continuation slice (`!has_gap_before(i)`) already carries `STYLE_NO_GAP_BEFORE`, so flex adds
                 // zero gap after `top_spacer`. Keep `no_gap = false` so `top_spacer` preserves flex `seen = 1.0`
                 // for settled keys mounted below entering slices.
-                (false, all.top(i) - all.start)
+                (false, base_top)
               } else {
-                (true, all.top(i) - all.start)
+                (true, base_top)
               }
             }
             _ => (true, 0.0)

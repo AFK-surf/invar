@@ -1,0 +1,408 @@
+import "signals"
+
+fn run_put_end_while_opening(had : Int, n : Int, after : Int, start : Double, est : Double, variable : Bool, follows : Bool) -> (Double, Int, Int) {
+  let vh = 400.0
+  let sc = Scroll::list()
+  let init : Array[Int] = []
+  for i in 0..<had {
+    init.push(i)
+  }
+  let keys = signals::signal(init)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        let h = if variable { 40.0 + ((k * 37) % 120).to_double() } else { 40.0 }
+        row.width(300.0).height(h).words("row-\{k}") |> ignore
+      }, est=est, follows=fn() { follows })
+    })
+  })
+  if start > 0.0 {
+    sc.put(start)
+  }
+  for f in 0..<4 {
+    tree.frame(300.0, vh, now=f.to_double() * 16.0)
+  }
+  let next : Array[Int] = []
+  for i in 0..<(had - after) {
+    next.push(i)
+  }
+  for i in 0..<n {
+    next.push(1000 + i)
+  }
+  for i in (had - after)..<had {
+    next.push(i)
+  }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set(next) })
+    sc.put(90000.0)
+  })
+  let mut bare = 0
+  let mut empty_geom = 0
+  for f in 0..<100 {
+    tree.frame(300.0, vh, now=56.0 + f.to_double() * 8.0)
+    let mut seen = 0
+    let mut in_view = 0
+    for d in tree.drawn() {
+      if d.words.starts_with("row-") && d.h > 0.0 && d.y + d.h > 0.0 && d.y < vh {
+        in_view += 1
+        if d.alpha > 0.0 {
+          seen += 1
+        }
+      }
+    }
+    if in_view == 0 {
+      empty_geom += 1
+    }
+    if seen == 0 {
+      bare += 1
+    }
+  }
+  let short = sc.most() - sc.drawn(tree)
+  tree.dispose()
+  (short, bare, empty_geom)
+}
+
+fn check_viewport_populated(n : Int, expand_tail : Bool, pin_sections : Bool, curtain : Bool, keep : Int) -> Unit {
+  let vh = 180.0
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let init : Array[Int] = []
+  for i in 0..<40 {
+    init.push(i)
+  }
+  let keys = signals::signal(init)
+  let expanded = signals::signal(false)
+  let marker = fn(k : Int) -> Bool { k % 11 == 0 }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        if !curtain {
+          row.read_from()
+        }
+        if pin_sections && marker(k) {
+          row.sticky_section()
+        }
+        let h = if curtain { 40.0 } else { 40.0 + ((k * 37) % 120).to_double() }
+        if expand_tail {
+          row.width(300.0).height(fn() { Some(h + (if expanded.get() && k % 3 == 0 { 147.0 } else { 0.0 })) }).words("r\{k}") |> ignore
+        } else {
+          row.width(300.0).height(h).words("r\{k}") |> ignore
+        }
+      }, est=40.0, place=place, follows=fn() { !curtain }, gap=if curtain { 12.0 } else { 0.0 },
+      keep_alive?=if keep >= 0 { Some(fn() { [keep] }) } else { None })
+    })
+  })
+  if pin_sections {
+    place.set_sections(marker, rows=fn() { (1, 0) })
+  }
+  if curtain {
+    place.set_curtain(fn(k) { k >= 1000 && k % 12 < 9 })
+  }
+  for f in 0..<4 {
+    tree.frame(300.0, vh, now=f.to_double() * 16.0)
+  }
+  let next : Array[Int] = []
+  for i in 0..<37 {
+    next.push(i)
+  }
+  for i in 0..<n {
+    next.push(1000 + i)
+  }
+  for i in 37..<40 {
+    next.push(i)
+  }
+  tree.event(56.0, fn() {
+    transition(fn() {
+      keys.set(next)
+      if expand_tail {
+        expanded.set(true)
+      }
+    })
+    sc.put(90000.0)
+  })
+  let mut bare = 0
+  let mut first_bare = -1
+  let mut first_at = 0.0
+  for f in 0..<85 {
+    tree.frame(300.0, vh, now=56.0 + f.to_double() * 12.0)
+    let mut seen = 0
+    for entry in tree.drawn_held(cull=(0.0, 0.0, 300.0, vh)) {
+      let d = entry.0
+      if d.words.starts_with("r") && d.alpha > 0.0 && d.h > 0.0 && d.y + d.h > 0.0 && d.y < vh {
+        seen += 1
+      }
+    }
+    if seen == 0 {
+      if first_bare < 0 {
+        first_bare = f
+        first_at = sc.drawn(tree)
+      }
+      bare += 1
+    }
+  }
+  let short = sc.most() - sc.drawn(tree)
+  tree.dispose()
+  assert(bare == 0, "bare=\{bare} first_bare=\{first_bare} first_at=\{first_at} short=\{short}")
+}
+
+// The two non-following tests below assert `empty_geom == 0` rather than `bare == 0`:
+// newly inserted rows are laid out inside the viewport from the first frame, while default
+// `comes` starts at `alpha == 0` during its initial fade-in frames.
+test "list_window: put past end while 500 uniform rows open does not loop measure_reach" {
+  let (short, _, empty_geom) = run_put_end_while_opening(40, 500, 3, 90000.0, 40.0, false, false)
+  assert(empty_geom == 0 && short.is_finite(), "empty_geom=\{empty_geom} short=\{short}")
+}
+
+test "list_window: put past end while 200 variable rows open does not loop measure_reach" {
+  let (short, _, empty_geom) = run_put_end_while_opening(40, 200, 3, 90000.0, 40.0, true, false)
+  assert(empty_geom == 0 && short.is_finite(), "empty_geom=\{empty_geom} short=\{short}")
+}
+
+test "list_window: following list put past end while 500 rows open settles without abort" {
+  let (short, bare, empty_geom) = run_put_end_while_opening(40, 500, 3, 90000.0, 40.0, false, true)
+  assert(empty_geom == 0 && bare == 0 && short <= 1.0, "empty_geom=\{empty_geom} bare=\{bare} short=\{short}")
+}
+
+test "list_window: viewport stays populated when a curtain opens before a visible tail" {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let initial : Array[Int] = []
+  for i in 0..<12 {
+    initial.push(i)
+  }
+  let keys = signals::signal(initial)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(600.0).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        let h = 40.0 + ((k * 37) % 120).to_double()
+        row.width(300.0).height(h).words("r\{k}") |> ignore
+      }, est=40.0, place=place)
+    })
+  })
+  place.set_curtain(fn(k) { k >= 1000 && k % 12 < 9 })
+  sc.put(90000.0)
+  for f in 0..<4 {
+    tree.frame(300.0, 600.0, now=f.to_double() * 16.0)
+  }
+  let next = [0, 1, 2, 3, 4]
+  for i in 0..<75 {
+    next.push(1000 + i)
+  }
+  for i in 5..<12 {
+    next.push(i)
+  }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set(next) })
+    sc.put(90000.0)
+  })
+  let mut bare = 0
+  let mut first_bare = -1
+  let mut first = ""
+  for f in 0..<85 {
+    tree.frame(300.0, 600.0, now=56.0 + f.to_double() * 12.0)
+    let mut seen = 0
+    for d in tree.drawn() {
+      if d.words.starts_with("r") && d.alpha > 0.0 && d.y < 600.0 && d.h > 0.0 && d.y + d.h > 0.0 {
+        seen += 1
+      }
+    }
+    if f == 0 {
+      first = "\{sc.drawn(tree)}/\{sc.most()} visible=\{seen}"
+    }
+    if seen == 0 {
+      if first_bare < 0 {
+        first_bare = f
+      }
+      bare += 1
+    }
+  }
+  tree.dispose()
+  assert(bare == 0, "first=\{first} first_bare=\{first_bare} bare=\{bare}")
+}
+
+test "list_window: viewport stays populated on expansion while following with one kept key" {
+  check_viewport_populated(30, true, false, false, 1029)
+}
+
+test "list_window: viewport stays populated while following with one kept key and sections" {
+  check_viewport_populated(75, false, true, false, 1037)
+}
+
+test "list_window: viewport stays populated with sections, curtain, and gap" {
+  check_viewport_populated(40, false, true, true, -1)
+}
+
+fn run_return_to_foot(vh : Double, gap : Double, est : Double, check_fade_only : Bool) -> Unit {
+  let sc = Scroll::list()
+  let initial : Array[Int] = []
+  for i in 0..<24 { initial.push(i) }
+  let keys = signals::signal(initial)
+  let expand = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(vh).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(fn() { Some(40.0 + (if expand.get() && k % 3 == 0 { 147.0 } else { 0.0 })) }).words("r\{k}") |> ignore
+      }, est=est, gap=gap, follows=fn() { true })
+    })
+  })
+  sc.put(90000.0)
+  for f in 0..<4 { tree.frame(300.0, vh, now=f.to_double() * 16.0) }
+  let next : Array[Int] = []
+  for i in 0..<21 { if i % 4 != 1 { next.push(i) } }
+  for i in 0..<23 { next.push(1000 + i) }
+  for i in 21..<24 { next.push(i) }
+  let mix : Array[Int] = []
+  for k in next { if k < 1000 || k % 3 != 2 { mix.push(k) } }
+  for j in 0..<11 { mix.push(2000 + j) }
+  let mut bare = 0
+  let mut empty_geom = 0
+  let mut first = -1
+  let mut top = ""
+  let mut end_ok = false
+  for f in 0..<85 {
+    let now = 56.0 + f.to_double() * 16.0
+    if f == 0 || f == 2 || f == 5 || f == 9 {
+      tree.event(now, fn() {
+        transition(fn() {
+          keys.set(if f == 0 || f == 5 { next } else { mix })
+          expand.set(f == 0 || f == 5)
+        })
+        sc.put(if f == 2 { 0.0 } else { 1000000.0 })
+      })
+    }
+    tree.frame(300.0, vh, now=now)
+    let mut rows = 0
+    let mut geom = 0
+    let mut last_bot = -1.0
+    let mut last_h = -1.0
+    let mut last_a = -1.0
+    for entry in tree.drawn_held(cull=(0.0, 0.0, 300.0, vh)) {
+      let d = entry.0
+      if d.words.starts_with("r") && d.h > 0.0 && d.y + d.h > 0.0 && d.y < vh {
+        geom += 1
+        if d.alpha > 0.0 { rows += 1 }
+        if d.words == "r2010" {
+          last_bot = d.y + d.h
+          last_h = d.h
+          last_a = d.alpha
+        }
+      }
+    }
+    if geom == 0 { empty_geom += 1 }
+    if rows == 0 {
+      if first < 0 {
+        first = f
+        top = "\{sc.drawn(tree)}/\{sc.most()}"
+      }
+      bare += 1
+    }
+    if f == 84 {
+      end_ok = last_a >= 0.99 && (last_h - 40.0).abs() <= 0.5 && (last_bot - vh).abs() <= 0.5
+    }
+  }
+  let short = sc.most() - sc.drawn(tree)
+  tree.dispose()
+  if check_fade_only {
+    // At t=200 all 11 newly appended rows animate open together via `comes`; on f=11..12
+    // they fill the 120pt viewport while still in the initial alpha==0 fade-in window.
+    assert(empty_geom == 0 && short.abs() <= 0.5 && end_ok, "empty_geom=\{empty_geom} bare=\{bare} short=\{short} end_ok=\{end_ok}")
+  } else {
+    assert(bare == 0 && short.abs() <= 0.5, "first=\{first} pos=\{top} bare=\{bare} short=\{short}")
+  }
+}
+
+fn run_foot_exact_estimate(tail : Int, gap : Double) -> Unit {
+  let sc = Scroll::list()
+  let initial : Array[Int] = []
+  for i in 0..<40 { initial.push(i) }
+  let keys = signals::signal(initial)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(180.0).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(40.0).words("r\{k}") |> ignore
+      }, est=40.0, gap=gap, follows=fn() { true })
+    })
+  })
+  for f in 0..<4 { tree.frame(300.0, 180.0, now=f.to_double() * 16.0) }
+  let next : Array[Int] = []
+  for i in 0..<(40 - tail) { next.push(i) }
+  for i in 0..<40 { next.push(1000 + i) }
+  for i in (40 - tail)..<40 { next.push(i) }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set(next) })
+    sc.put(90000.0)
+  })
+  let mut err = ""
+  let mut miss = 0
+  for f in 0..<52 {
+    tree.frame(300.0, 180.0, now=56.0 + f.to_double() * 12.0)
+    let mut end_y = -1.0
+    for entry in tree.drawn_held(cull=(0.0, 0.0, 300.0, 180.0)) {
+      let d = entry.0
+      if d.words == "r39" && d.h > 0.0 && d.alpha > 0.0 { end_y = d.y + d.h }
+    }
+    if (end_y - 180.0).abs() > 0.5 || (sc.most() - sc.drawn(tree)).abs() > 0.5 {
+      if miss == 0 { err = "first=\{f} bottom=\{end_y} pos=\{sc.drawn(tree)}/\{sc.most()}" }
+      miss += 1
+    }
+  }
+  tree.dispose()
+  assert(miss == 0, "\{err} miss=\{miss}")
+}
+
+test "list_window: single insertion before two retained rows keeps viewport populated" {
+  let sc = Scroll::list()
+  let keys = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(80.0).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(40.0).words("r\{k}") |> ignore
+      }, est=400.0)
+    })
+  })
+  for f in 0..<4 {
+    tree.frame(300.0, 80.0, now=f.to_double() * 16.0)
+  }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set([0, 3, 1, 2]) })
+    sc.put(90000.0)
+  })
+  let mut bare = 0
+  let mut state = ""
+  for f in 0..<65 {
+    tree.frame(300.0, 80.0, now=56.0 + f.to_double() * 16.0)
+    let mut n = 0
+    for entry in tree.drawn_held(cull=(0.0, 0.0, 300.0, 80.0)) {
+      let d = entry.0
+      if d.words.starts_with("r") && d.h > 0.0 && d.alpha > 0.0 && d.y < 80.0 && d.y + d.h > 0.0 {
+        n += 1
+      }
+    }
+    if n == 0 {
+      if bare == 0 { state = "f=\{f} pos=\{sc.drawn(tree)}/\{sc.most()}" }
+      bare += 1
+    }
+  }
+  tree.dispose()
+  assert(bare == 0, "\{state} bare=\{bare}")
+}
+
+test "list_window: return to foot stays populated at 400pt" {
+  run_return_to_foot(400.0, 12.0, 200.0, false)
+}
+
+test "list_window: return to foot stays populated at 180pt without gap" {
+  run_return_to_foot(180.0, 0.0, 200.0, false)
+}
+
+test "list_window: return to foot stays laid out and converges at 120pt with exact estimate" {
+  run_return_to_foot(120.0, 12.0, 40.0, true)
+}
+
+test "list_window: following foot with exact estimate stays anchored without gap" {
+  run_foot_exact_estimate(3, 0.0)
+}
+
+test "list_window: following foot with exact estimate stays anchored with gap 12" {
+  run_foot_exact_estimate(1, 12.0)
+}
