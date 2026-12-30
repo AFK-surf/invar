@@ -145,6 +145,7 @@ struct WinD3DPassEnv {
   WinD3DCore *core;
   ID3D11ShaderResourceView *atlas_srv;
   int atlas_side;
+  int atlas_height;
   float text_tuning;
   ID3D11Buffer *vbuf;
   double vw, vh, vscale;
@@ -274,6 +275,11 @@ static inline void pass_device_lost(WinD3DPasses *p, HRESULT hr) {
 
 static inline float pass_inv_atlas(const WinD3DPassEnv *env) {
   return env->atlas_side > 0 ? 1.0f / (float)env->atlas_side : 0.0f;
+}
+
+static inline float pass_inv_atlas_y(const WinD3DPassEnv *env) {
+  int h = env->atlas_height > 0 ? env->atlas_height : env->atlas_side;
+  return h > 0 ? 1.0f / (float)h : 0.0f;
 }
 
 // Two numbers in [-1, 1] as one uint, snorm16 each, the first in the low half (GLSL's packSnorm2x16).
@@ -1449,9 +1455,9 @@ static inline void draw_capture_streams(WinD3DPasses *p, const float *f, int fir
   main_state(p, p->lv[0].rt, pw, ph);
   const float sc = (float)env->vscale;
   D3D11_VIEWPORT vp = {0, 0, (float)m->w, (float)m->h, 0, 1};
-  struct { float vp[2], scale, inv_atlas, origin[2], padding[2], blur_layer, gamut_flags, pad[2]; } u = {
+  struct { float vp[2], scale, inv_atlas, origin[2], padding[2], blur_layer, gamut_flags, inv_atlas_y, pad; } u = {
     {(float)m->w / sc, (float)m->h / sc}, sc, pass_inv_atlas(env),
-    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, {0}};
+    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, pass_inv_atlas_y(env), 0.0f};
   ctx->UpdateSubresource(core->ubuf, 0, NULL, &u, 0, 0);
   D3D11_RECT slice = {0, 0, m->w, m->h};
   ctx->RSSetViewports(1, &vp);
@@ -2600,8 +2606,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
     }
     if (count <= 0 && (!overalloc_rtv || clear_win)) return;
   }
-  struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, gamut_flags, pad[2]; } u = {
-    {(float)env->vw, (float)env->vh}, (float)env->vscale, pass_inv_atlas(env), {0, 0}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, {0}};
+  struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, gamut_flags, inv_atlas_y, pad; } u = {
+    {(float)env->vw, (float)env->vh}, (float)env->vscale, pass_inv_atlas(env), {0, 0}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, pass_inv_atlas_y(env), 0.0f};
   ctx->UpdateSubresource(core->ubuf, 0, NULL, &u, 0, 0);
   if (count <= 0) {
     // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
@@ -3029,8 +3035,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         D3D11_VIEWPORT lvp = {0, 0, (float)lpw, (float)lph, 0, 1};
         ctx->RSSetViewports(1, &lvp);
         ctx->RSSetState(core->raster);
-        struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, gamut_flags, pad[2]; } lu = {
-          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, pass_inv_atlas(env), {ox, oy}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, {0}};
+        struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, gamut_flags, inv_atlas_y, pad; } lu = {
+          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, pass_inv_atlas(env), {ox, oy}, {(float)env->atlas_side, env->text_tuning}, 0.0f, 0.0f, pass_inv_atlas_y(env), 0.0f};
         ctx->UpdateSubresource(core->ubuf, 0, NULL, &lu, 0, 0);
         ctx->PSSetShaderResources(0, 1, &env->atlas_srv);
         ctx->VSSetShaderResources(2, 1, &core->stand_srv);

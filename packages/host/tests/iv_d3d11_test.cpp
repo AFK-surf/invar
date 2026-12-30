@@ -425,7 +425,7 @@ static void test_draw(ID3D11Texture2D *t) {
   CHECK(refs_of(t) == target_refs + 1);
   iv_d3d11_test_stats st = stats();
   CHECK(st.submitted >= 5 && st.encode_missing == 0);
-  CHECK(st.bytes == (size_t)1024 * 1024 * 4 + 4 * 4 * 4 && st.pending == st.bytes);
+  CHECK(st.bytes == (size_t)1024 * 256 * 4 + 4 * 4 * 4 && st.pending == st.bytes);
   CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
   CHECK(refs_of(t) == target_refs);
   CHECK(stats().pending == 0);
@@ -832,19 +832,20 @@ static void test_budget(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
   CHECK(st.pending == 0 && st.intermediates > 0 && st.intermediates <= st.live_bytes);
 }
 
-// The atlas grown (1024 to 2048 a side): the old page copied from leased with the frame, counted pending beside the
-// new one (over the budget refused, the table as it was), given back once the frame retires; the glyph drawn from
-// the copy.
+// The atlas grown (1024x256 to 2048x256, then 2048x256 to 2048x512): the old page copied from leased with the frame,
+// counted pending beside the new one (over the budget refused, the table as it was), given back once the frame
+// retires; the glyphs drawn from the copy and from the grown height band.
 static void test_grow(ID3D11Texture2D *t) {
   const size_t mib = 1024 * 1024;
   iv_gpu_lease lease;
-  iv_d3d11_test_set_live_bytes(gpu, 16 * mib);
+  iv_d3d11_test_set_live_bytes(gpu, 2 * mib);
   begin(1, 0, 0, IV_FULL_FRAME | IV_FULL_RESOURCES);
   update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 0, 0, 64, 16, atlas_px);
   glyph(60, 56, 32, 0.1, 0.9, 0.1);
   CHECK(submit(t, NULL, &lease) == IV_OK);
   CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
-  CHECK(stats().bytes == 4 * mib && stats().pending == 0);
+  CHECK(stats().bytes == 1 * mib && stats().pending == 0);
+  iv_d3d11_test_set_live_bytes(gpu, mib + mib / 2);
   for (int pass = 0; pass < 2; pass++) {
     begin(1, 0, 0, IV_FULL_FRAME);
     update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 1500, 0, 16, 16, atlas_px);
@@ -852,19 +853,50 @@ static void test_grow(ID3D11Texture2D *t) {
     if (pass == 0) {
       CHECK(submit(t, NULL, &lease) == IV_LIMIT);
       serials[1]--;
-      CHECK(stats().bytes == 4 * mib && stats().pending == 0);
-      iv_d3d11_test_set_live_bytes(gpu, 20 * mib);
+      CHECK(stats().bytes == 1 * mib && stats().pending == 0);
+      iv_d3d11_test_set_live_bytes(gpu, 3 * mib);
       continue;
     }
     CHECK(submit(t, NULL, &lease) == IV_OK);
     iv_d3d11_test_stats st = stats();
     printf("iv_d3d11_test: atlas grown: live %zu, pending %zu\n", st.bytes, st.pending);
-    CHECK(st.bytes == 16 * mib && st.pending == 20 * mib);
+    CHECK(st.bytes == 2 * mib && st.pending == 3 * mib);
+    CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
+    CHECK(stats().pending == 0);
+  }
+  static uint8_t red_patch[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; i++) {
+    red_patch[i * 4 + 0] = 0;
+    red_patch[i * 4 + 1] = 0;
+    red_patch[i * 4 + 2] = 255;
+    red_patch[i * 4 + 3] = 255;
+  }
+  iv_d3d11_test_set_live_bytes(gpu, 3 * mib);
+  for (int pass = 0; pass < 2; pass++) {
+    begin(1, 0, 0, IV_FULL_FRAME);
+    update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 1500, 300, 16, 16, red_patch);
+    glyph(60, 56, 32, 0.1, 0.9, 0.1);
+    float *g2 = glyph(90, 56, 1500, 1.0, 0.0, 0.0);
+    g2[13] = 300.0f;
+    if (pass == 0) {
+      CHECK(submit(t, NULL, &lease) == IV_LIMIT);
+      serials[1]--;
+      CHECK(stats().bytes == 2 * mib && stats().pending == 0);
+      iv_d3d11_test_set_live_bytes(gpu, 6 * mib);
+      continue;
+    }
+    CHECK(submit(t, NULL, &lease) == IV_OK);
+    iv_d3d11_test_stats st = stats();
+    printf("iv_d3d11_test: atlas height grown: live %zu, pending %zu\n", st.bytes, st.pending);
+    CHECK(st.bytes == 4 * mib && st.pending == 6 * mib);
     CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
     CHECK(stats().pending == 0);
   }
   uint8_t *px = pixels(t);
-  if (px) CHECK(at(px, 68, 64)[1] > 180 && at(px, 68, 64)[2] < 80);
+  if (px) {
+    CHECK(at(px, 68, 64)[1] > 180 && at(px, 68, 64)[2] < 80);
+    CHECK(at(px, 98, 64)[2] > 180 && at(px, 98, 64)[1] < 60 && at(px, 98, 64)[0] < 60);
+  }
   free(px);
   iv_d3d11_test_set_live_bytes(gpu, IV_GPU_LIVE_BYTES);
 }
@@ -926,7 +958,7 @@ static bool two_leases(ID3D11Texture2D *t, ID3D11Texture2D *t2, iv_gpu_lease *l0
   iv_result r0 = submit(t, NULL, l0);
   CHECK(r0 == IV_OK);
   if (r0 != IV_OK) return false;
-  CHECK(stats().bytes == 4 * mib + 64 && stats().pending == 4 * mib + 64);
+  CHECK(stats().bytes == 1 * mib + 64 && stats().pending == 1 * mib + 64);
   begin(1, 1, 0, IV_FULL_FRAME);
   update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 1500, 0, 16, 16, atlas_px);
   glyph(60, 56, 32, 0.1, 0.9, 0.1);
@@ -942,7 +974,7 @@ static bool two_leases(ID3D11Texture2D *t, ID3D11Texture2D *t2, iv_gpu_lease *l0
          st.bytes, st.pending, (unsigned long)refs_of(t), (unsigned long)t_base + 1, (unsigned long)refs_of(t2),
          (unsigned long)t2_base + 1);
   // (live: the grown atlas and the image; pending: the old atlas, the grown one and the image, each once)
-  CHECK(st.bytes == 16 * mib + 64 && st.pending == 20 * mib + 64);
+  CHECK(st.bytes == 2 * mib + 64 && st.pending == 3 * mib + 64);
   CHECK(refs_of(t) == t_base + 1 && refs_of(t2) == t2_base + 1);
   return true;
 }
@@ -1067,7 +1099,7 @@ static void test_device_lost(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
       CHECK(iv_gpu_retire(gpu, &l0) == IV_OK);
       iv_d3d11_test_stats st = stats();
       printf("iv_d3d11_test: slot 0 retired, slot 1 in flight: live %zu, pending %zu\n", st.bytes, st.pending);
-      CHECK(st.bytes == 16 * mib + 64 && st.pending == 20 * mib);
+      CHECK(st.bytes == 2 * mib + 64 && st.pending == 3 * mib);
       CHECK(refs_of(t) == t_base && refs_of(t2) == t2_base + 1);
       CHECK(iv_gpu_retire(gpu, &l1) == IV_OK);
       CHECK(stats().pending == 0 && refs_of(t2) == t2_base);
@@ -8210,6 +8242,224 @@ static void test_v2_import(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
   if (dev2) dev2->Release();
 }
 
+static void fill_solid_bgra(uint8_t *dst, uint32_t count, uint8_t b, uint8_t g, uint8_t r, uint8_t a) {
+  for (uint32_t i = 0; i < count; ++i) {
+    dst[i * 4 + 0] = b;
+    dst[i * 4 + 1] = g;
+    dst[i * 4 + 2] = r;
+    dst[i * 4 + 3] = a;
+  }
+}
+
+static iv_update make_atlas_upd(uint32_t fmt, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *px) {
+  iv_update u = {};
+  u.id = IV_ATLAS_MASK;
+  u.format = fmt;
+  u.rect = {x, y, w, h};
+  u.length = w * h * (fmt == IV_R8 ? 1u : 4u);
+  u.pixels = px;
+  return u;
+}
+
+static iv_result submit_atlas_frame(iv_gpu *vg, ID3D11Texture2D *t, uint32_t surface, uint64_t *ser, uint32_t flags,
+                                      const iv_update *upds, uint32_t n_upds, const float *insts, uint32_t n_insts,
+                                      iv_gpu_lease *lease) {
+  iv_frame f = {};
+  f.struct_size = sizeof f;
+  f.abi_version = IV_WIRE_V1;
+  f.capabilities = IV_CAP_BACKDROP;
+  f.flags = flags;
+  f.epoch = EPOCH;
+  f.generation = GEN;
+  f.serial = ++(*ser);
+  f.surface = surface;
+  f.slot = 0;
+  f.atlas_generation = 1;
+  f.width = W;
+  f.height = H;
+  f.scale = 1.0f;
+  f.logical_width = (float)W;
+  f.logical_height = (float)H;
+  f.clear[3] = 1.0f;
+  f.update_count = n_upds;
+  for (uint32_t i = 0; i < n_upds && i < IV_MAX_UPDATES; ++i) f.updates[i] = upds[i];
+  f.instance_count = n_insts;
+  size_t size = 0;
+  iv_result wire = iv_wire_encode(&f, insts, (size_t)n_insts * INST, packet, sizeof packet, &size);
+  CHECK(wire == IV_OK);
+  if (wire != IV_OK) return wire;
+  iv_gpu_pass pass = {};
+  pass.struct_size = sizeof pass;
+  pass.backend = IV_GPU_D3D11;
+  pass.surface = surface;
+  pass.slot = 0;
+  pass.native.d3d11.context = ctx;
+  pass.native.d3d11.target = t;
+  return iv_gpu_encode(vg, &pass, packet, size, lease);
+}
+
+// Non-square single-page IV_ATLAS_MASK across 4 and 7 concurrent surfaces crossing x>=2048, y<512
+// (8 MiB each, 32 MiB and 56 MiB total << 128 MiB default), exact inv_atlas_y=1/512 sampling,
+// per-surface isolation, clean release, and 2-page 4096x4096 fallback.
+static void test_nonsquare_atlas_multi_surface(void) {
+  const size_t mib = 1024 * 1024;
+  iv_gpu_device dd = device_of(dev, ctx);
+  iv_gpu *vg = NULL;
+  CHECK(iv_gpu_create(&dd, &vg) == IV_OK && vg != NULL);
+  if (!vg) return;
+  ID3D11Texture2D *ts[7] = {};
+  for (int i = 0; i < 7; ++i) {
+    CHECK(iv_gpu_bind(vg, (uint32_t)(i + 1), GEN) == IV_OK);
+    ts[i] = target();
+    CHECK(ts[i] != NULL);
+  }
+  static uint8_t patch_hi[128 * 21 * 4], patch_green[16 * 16 * 4], colors[7][64 * 16 * 4];
+  fill_solid_bgra(patch_hi, 128 * 21, 0, 0, 255, 255);
+  fill_solid_bgra(patch_green, 16 * 16, 0, 255, 0, 255);
+  for (int i = 0; i < 7; ++i) {
+    fill_solid_bgra(colors[i], 64 * 16, (uint8_t)((i + 1) & 1 ? 255 : 0),
+                    (uint8_t)((i + 1) & 2 ? 255 : 0), (uint8_t)((i + 1) & 4 ? 255 : 0), 255);
+  }
+  uint64_t ser[8] = {};
+  iv_gpu_lease leases[7] = {};
+  int held[7] = {};
+  iv_d3d11_test_stats st;
+
+  // All 7 surfaces simultaneously hold their own 4096x512 (8 MiB) atlas with leases in flight.
+  // Green at y=61 and red at y=491 (if inv_atlas_y were 1/4096 instead of 1/512, v=491 would hit y=61 green).
+  for (int i = 0; i < 7; ++i) {
+    uint32_t s = (uint32_t)(i + 1);
+    iv_update upds[3] = {
+      make_atlas_upd(IV_BGRA8_PREMUL, 0, 0, 64, 16, colors[i]),
+      make_atlas_upd(IV_BGRA8_PREMUL, 2048, 61, 16, 16, patch_green),
+      make_atlas_upd(IV_BGRA8_PREMUL, 2048, 491, 128, 21, patch_hi),
+    };
+    float insts[3 * INST];
+    fill_glyph_inst(insts + 0 * INST, 10, 10, 2048, 1.0f, 1.0f, 1.0f);
+    insts[0 * INST + 13] = 491.0f;
+    fill_glyph_inst(insts + 1 * INST, 40, 10, 2048, 1.0f, 1.0f, 1.0f);
+    insts[1 * INST + 13] = 61.0f;
+    fill_glyph_inst(insts + 2 * INST, 70, 10, 0, 1.0f, 1.0f, 1.0f);
+    iv_result rc = submit_atlas_frame(vg, ts[i], s, &ser[s], IV_FULL_FRAME | IV_FULL_RESOURCES, upds, 3, insts, 3,
+                                      &leases[i]);
+    CHECK(rc == IV_OK);
+    if (rc == IV_OK) held[i] = 1;
+    iv_d3d11_test_stats_of(vg, &st);
+    if (i == 3) {
+      printf("iv_d3d11_test: 4 surfaces 4096x512: live %zu, pending %zu\n", st.bytes, st.pending);
+      CHECK(st.bytes == 32 * mib && st.pending == 32 * mib);
+    }
+    CHECK(iv_d3d11_test_check_invariants(vg) == 1);
+  }
+  iv_d3d11_test_stats_of(vg, &st);
+  printf("iv_d3d11_test: 7 surfaces 4096x512: live %zu, pending %zu\n", st.bytes, st.pending);
+  CHECK(st.bytes == 56 * mib && st.pending == 56 * mib);
+  for (int i = 0; i < 7; ++i) {
+    if (held[i]) CHECK(iv_gpu_retire(vg, &leases[i]) == IV_OK);
+    uint8_t *px = pixels(ts[i]);
+    if (px) {
+      const uint8_t *c_hi = at(px, 18, 18), *c_lo = at(px, 48, 18), *c_own = at(px, 78, 18);
+      CHECK(c_hi[2] > 200 && c_hi[1] < 40 && c_hi[0] < 40);
+      CHECK(c_lo[1] > 200 && c_lo[2] < 40 && c_lo[0] < 40);
+      CHECK((c_own[0] > 200) == (((i + 1) & 1) != 0));
+      CHECK((c_own[1] > 200) == (((i + 1) & 2) != 0));
+      CHECK((c_own[2] > 200) == (((i + 1) & 4) != 0));
+    }
+    free(px);
+  }
+  for (int i = 0; i < 7; ++i) CHECK(iv_gpu_unbind(vg, (uint32_t)(i + 1), GEN) == IV_OK);
+  iv_d3d11_test_stats_of(vg, &st);
+  CHECK(st.bytes == 0 && st.pending == 0 && iv_d3d11_test_check_invariants(vg) == 1);
+
+  // Main-scene single-page height bound check + 2-page 4096x4096 fallback (128 MiB).
+  CHECK(iv_gpu_bind(vg, 1, GEN) == IV_OK);
+  iv_update upds_1p[1] = {make_atlas_upd(IV_BGRA8_PREMUL, 2048, 491, 16, 16, patch_hi)};
+  float g_oob[INST];
+  fill_glyph_inst(g_oob, 10, 10, 2048, 1.0f, 1.0f, 1.0f);
+  g_oob[13] = 512.0f;
+  iv_gpu_lease l = {};
+  CHECK(submit_atlas_frame(vg, ts[0], 1, &ser[1], IV_FULL_FRAME | IV_FULL_RESOURCES, upds_1p, 1, NULL, 0, &l) == IV_OK);
+  CHECK(iv_gpu_retire(vg, &l) == IV_OK);
+  CHECK(submit_atlas_frame(vg, ts[0], 1, &ser[1], IV_FULL_FRAME, NULL, 0, g_oob, 1, &l) == IV_INVALID);
+  ser[1]--;
+  iv_update upds_2p[2] = {
+    make_atlas_upd(IV_BGRA8_PREMUL, 0, 0, 64, 16, atlas_px),
+    make_atlas_upd(IV_BGRA8_PREMUL, 0, 4096, 16, 16, patch_green),
+  };
+  float g_p1[INST];
+  fill_glyph_inst(g_p1, 10, 10, 0, 1.0f, 1.0f, 1.0f);
+  g_p1[13] = 4096.0f;
+  CHECK(submit_atlas_frame(vg, ts[0], 1, &ser[1], IV_FULL_FRAME | IV_FULL_RESOURCES, upds_2p, 2, g_p1, 1, &l) == IV_OK);
+  CHECK(iv_gpu_retire(vg, &l) == IV_OK);
+  iv_d3d11_test_stats_of(vg, &st);
+  printf("iv_d3d11_test: 2-page atlas: live %zu, pending %zu\n", st.bytes, st.pending);
+  CHECK(st.bytes == 128 * mib && st.pending == 0 && iv_d3d11_test_check_invariants(vg) == 1);
+  uint8_t *px = pixels(ts[0]);
+  if (px) CHECK(at(px, 18, 18)[1] > 200 && at(px, 18, 18)[2] < 40 && at(px, 18, 18)[0] < 40);
+  free(px);
+
+  CHECK(iv_d3d11_test_check_context_clean(vg) == 1);
+  for (int i = 0; i < 7; ++i) {
+    if (ts[i]) ts[i]->Release();
+  }
+  CHECK(iv_gpu_destroy(vg) == IV_OK);
+}
+
+// Offscreen IV_OP_LAYER_RENDER with non-square 4096x512 atlas: verifies inv_atlas_y=1/512 sampling
+// and single-page height bound rejection (y=512 -> IV_OP_FAIL_LAYER_CONTENT).
+static void test_nonsquare_atlas_layer_bounds(void) {
+  const uint32_t caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+  iv_gpu_device dd = {};
+  dd.struct_size = sizeof dd;
+  dd.abi_version = IV_WIRE_V2;
+  dd.capabilities = caps;
+  dd.backend = IV_GPU_D3D11;
+  dd.epoch = EPOCH;
+  dd.native.d3d11.device = dev;
+  dd.native.d3d11.context = ctx;
+  iv_gpu *vg = NULL;
+  CHECK(iv_gpu_create(&dd, &vg) == IV_OK && vg != NULL);
+  ID3D11Texture2D *t1 = target();
+  if (vg && t1) {
+    CHECK(iv_gpu_bind(vg, 1, GEN) == IV_OK);
+    static uint8_t patch_red[16 * 16 * 4], patch_green[16 * 16 * 4];
+    fill_solid_bgra(patch_red, 16 * 16, 0, 0, 255, 255);
+    fill_solid_bgra(patch_green, 16 * 16, 0, 255, 0, 255);
+    uint64_t ser = 0;
+    iv_gpu_lease l = {};
+    iv_update upds[2] = {
+      make_atlas_upd(IV_BGRA8_PREMUL, 2048, 61, 16, 16, patch_green),
+      make_atlas_upd(IV_BGRA8_PREMUL, 2048, 491, 16, 16, patch_red),
+    };
+    CHECK(submit_v2_updates(vg, t1, 1, caps, &ser, IV_FULL_FRAME | IV_FULL_RESOURCES, upds, 2, NULL, 0, 0, NULL, 0,
+                            &l) == IV_OK);
+    CHECK(iv_gpu_retire(vg, &l) == IV_OK);
+    float g_ok[INST], g_oob[INST];
+    fill_glyph_inst(g_ok, 0, 0, 2048.0f, 1.0f, 1.0f, 1.0f);
+    g_ok[13] = 491.0f;
+    fill_glyph_inst(g_oob, 0, 0, 2048.0f, 1.0f, 1.0f, 1.0f);
+    g_oob[13] = 512.0f;
+    iv_op ops[2] = {
+      make_layer_render(10, 32, 32, 1, 1.0f, g_ok, 1),
+      make_layer_render(11, 32, 32, 1, 1.0f, g_oob, 1),
+    };
+    CHECK(submit_v2_updates(vg, t1, 1, caps, &ser, IV_FULL_FRAME, NULL, 0, NULL, 0, 1, ops, 2, &l) == IV_OK);
+    CHECK(iv_gpu_retire(vg, &l) == IV_OK);
+    uint8_t rgba[32 * 32 * 4];
+    CHECK(iv_d3d11_test_layer_read_rgba(vg, 10, rgba, sizeof rgba) == sizeof rgba);
+    CHECK(rgba[(8 * 32 + 8) * 4 + 0] > 200 && rgba[(8 * 32 + 8) * 4 + 1] < 40 && rgba[(8 * 32 + 8) * 4 + 2] < 40);
+    uint8_t rep[IV_REPORT_MAX];
+    size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+    CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES &&
+          rd32_le(rep + IV_REPORT_HEADER_BYTES + 0) == IV_OP_FAIL_LAYER_CONTENT &&
+          rd32_le(rep + IV_REPORT_HEADER_BYTES + 8) == 11);
+    CHECK(iv_d3d11_test_check_invariants(vg) == 1);
+    CHECK(iv_d3d11_test_check_context_clean(vg) == 1);
+  }
+  if (t1) t1->Release();
+  if (vg) CHECK(iv_gpu_destroy(vg) == IV_OK);
+}
+
 int main(void) {
   if (!make_device(&dev, &ctx)) return 1;
   fixtures();
@@ -8245,6 +8495,8 @@ int main(void) {
     test_refused(t, t2);
     test_budget(t, t2);
     test_grow(t);
+    test_nonsquare_atlas_multi_surface();
+    test_nonsquare_atlas_layer_bounds();
     CHECK(iv_gpu_settling(gpu, 1) == 0 || iv_gpu_settling(gpu, 1) == 1);
     CHECK(iv_gpu_settling(gpu, 99) == 0);
     CHECK(iv_gpu_unbind(gpu, 2, GEN + 1) == IV_STALE);

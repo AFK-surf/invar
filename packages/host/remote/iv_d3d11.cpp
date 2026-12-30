@@ -50,6 +50,7 @@ enum {
   // One page starts at 1024 texels and doubles to what a patch reaches; two or more are this side each.
   IV_D3D11_ATLAS_SIDE = 4096,
   IV_D3D11_ATLAS_FIRST = 1024,
+  IV_D3D11_ATLAS_FIRST_H = 256,
   IV_D3D11_ATLAS_PAGES = 32,  // atlas_pages.h MB_ATLAS_PAGES_MOST
   IV_D3D11_IMAGE_MAX_ID = 0xffffff,
   IV_D3D11_PARTS = 8,
@@ -986,10 +987,16 @@ static iv_result plan_updates(iv_gpu *g, IvSurface *s, const iv_frame *f, int *a
       if (page >= IV_D3D11_ATLAS_PAGES || r.x + r.width > IV_D3D11_ATLAS_SIDE || y + r.height > IV_D3D11_ATLAS_SIDE)
         return IV_INVALID;
       pages = p && p->pages > page + 1 ? p->pages : page + 1;
-      w = pages > 1 ? IV_D3D11_ATLAS_SIDE : IV_D3D11_ATLAS_FIRST;
-      if (p && p->w > w) w = p->w;
-      while (r.x + r.width > w || y + r.height > w) w *= 2;
-      h = w;
+      if (pages > 1) {
+        w = IV_D3D11_ATLAS_SIDE;
+        h = IV_D3D11_ATLAS_SIDE;
+      } else {
+        w = p && p->w > IV_D3D11_ATLAS_FIRST ? p->w : IV_D3D11_ATLAS_FIRST;
+        while (r.x + r.width > w || y + r.height > w) w *= 2;
+        h = p && p->h > IV_D3D11_ATLAS_FIRST_H ? p->h : IV_D3D11_ATLAS_FIRST_H;
+        while (y + r.height > h) h *= 2;
+        if (h > w) h = w;
+      }
     } else if (p) {
       w = p->w;
       h = p->h;
@@ -1044,9 +1051,13 @@ static iv_result validate_draw(iv_gpu *g, const float *v, uint32_t n, uint32_t b
     }
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
       float side = atlas ? (float)atlas->w : 0.0f;
-      if (!atlas || v[12] < 0 || v[13] < 0 || v[14] <= 0 || v[15] <= 0 || v[12] + v[14] > side ||
-          v[13] + v[15] > side * (float)atlas->pages || fmodf(v[13], side) + v[15] > side)
-        return IV_INVALID;
+      float ah = atlas ? (float)atlas->h : 0.0f;
+      int bad = !atlas || v[12] < 0 || v[13] < 0 || v[14] <= 0 || v[15] <= 0 || v[12] + v[14] > side;
+      if (!bad) {
+        if (atlas->pages == 1) bad = v[13] + v[15] > ah;
+        else bad = v[13] + v[15] > side * (float)atlas->pages || fmodf(v[13], side) + v[15] > side;
+      }
+      if (bad) return IV_INVALID;
     }
     if (kind == 6 && (fabsf(v[21]) > (float)IV_MAX_SIDE || fabsf(v[22]) > 16.0f)) return IV_INVALID;
   }
@@ -1081,9 +1092,12 @@ static iv_result apply_updates(iv_gpu *g, const iv_frame *f) {
     IvPlan *p = &g->plan[i];
     if (!p->made || !p->r) continue;
     uint32_t keep = p->r->pages < p->pages ? p->r->pages : p->pages;
+    uint32_t cw = p->r->w < p->made->w ? p->r->w : p->made->w;
+    uint32_t ch = p->r->h < p->made->h ? p->r->h : p->made->h;
+    D3D11_BOX box = {0, 0, 0, cw, ch, 1};
     for (uint32_t k = 0; k < keep; ++k)
       g->ctx->CopySubresourceRegion(p->made->t, D3D11CalcSubresource(0, k, 1), 0, 0, 0, p->r->t,
-                                    D3D11CalcSubresource(0, k, 1), NULL);
+                                    D3D11CalcSubresource(0, k, 1), &box);
   }
   for (uint32_t k = 0; k < f->update_count; ++k) {
     const iv_update *u = &f->updates[k];
@@ -1159,6 +1173,7 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   IvRes *atlas = table_find(s, IV_ATLAS_MASK);
   e->atlas_srv = atlas ? atlas->srv : NULL;
   e->atlas_side = atlas ? (int)atlas->w : 0;
+  e->atlas_height = atlas ? (int)atlas->h : 0;
   WinD3DPasses *p = &g->passes;
   g->pass_error = IV_OK;
   p->glass_drawn = 0;
@@ -1922,9 +1937,14 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
         if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
           uses_glyph = 1;
           float side = atlas_plan ? (float)atlas_plan->w : 0.0f;
-          if (lr->atlas_generation != f->atlas_generation || !atlas_plan || v[12] < 0 || v[13] < 0 || v[14] <= 0 ||
-              v[15] <= 0 || v[12] + v[14] > side || v[13] + v[15] > side * (float)atlas_plan->pages ||
-              fmodf(v[13], side) + v[15] > side) {
+          float ah = atlas_plan ? (float)atlas_plan->h : 0.0f;
+          int bad = lr->atlas_generation != f->atlas_generation || !atlas_plan || v[12] < 0 || v[13] < 0 ||
+                    v[14] <= 0 || v[15] <= 0 || v[12] + v[14] > side;
+          if (!bad) {
+            if (atlas_plan->pages == 1) bad = v[13] + v[15] > ah;
+            else bad = v[13] + v[15] > side * (float)atlas_plan->pages || fmodf(v[13], side) + v[15] > side;
+          }
+          if (bad) {
             content_bad = 1;
             break;
           }
@@ -2072,6 +2092,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       IvRes *atlas_res = table_find(s, IV_ATLAS_MASK);
       e->atlas_srv = atlas_res ? atlas_res->srv : NULL;
       e->atlas_side = atlas_res ? (int)atlas_res->w : 0;
+      e->atlas_height = atlas_res ? (int)atlas_res->h : 0;
       g->passes.ad_mode = -1;
       g->passes.donor_plan_ready = 0;
       g->passes.damage_pins.mask = 0;

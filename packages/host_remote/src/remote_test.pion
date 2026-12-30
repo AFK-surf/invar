@@ -91,6 +91,13 @@ test "remote embed preserves demand under back pressure and ignores stale receip
   if !available() || !hostapi::groups_here() || hostapi::atlas_pages_now(false) < 1 {
     panic("missing remote host")
   }
+  let init_m = hostapi::atlas_initial_size(false)
+  let init_c = hostapi::atlas_initial_size(true)
+  let full_m = hostapi::atlas_size(false)
+  let full_c = hostapi::atlas_size(true)
+  if init_m != (if full_m > 1024 { 1024 } else { full_m }) || init_c != (if full_c > 512 { 512 } else { full_c }) {
+    panic("remote host atlas_initial_size mismatch: mono=\{init_m}/\{full_m} colour=\{init_c}/\{full_c}")
+  }
   if ui::texture_warp_supported() || !(ui::TextureWarp::new(32, 32) is None) {
     panic("remote host must not report texture_warp_supported or construct TextureWarp")
   }
