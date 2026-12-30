@@ -116,6 +116,7 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.font_metrics = native.font_metrics
   cur.font_metrics_base = native.font_metrics_base
   cur.font_cap_height = native.font_cap_height
+  cur.shape_num_table_ok = native.shape_num_table_ok
   // Honor both the Tester's `env` table (including per-tree overrides) and process `INVAR_AUTOSPACE=off`,
   // falling back to native shaper probing (`native.words_spaced()`).
   cur.words_spaced = Some(fn() -> Int {

@@ -1434,6 +1434,15 @@ extern "C" double mb_host_font_cap_height(double size, int32_t weight, int32_t s
   return size > 0 && cap > 0 && m.designUnitsPerEm > 0 ? size * cap / m.designUnitsPerEm : -1.0;
 }
 
+extern "C" int32_t mb_host_shape_num_table_ok(double size, int32_t weight, int32_t style, const char *chars, int32_t len) {
+  (void)size;
+  (void)weight;
+  (void)style;
+  (void)chars;
+  (void)len;
+  return 0;
+}
+
 // The face's own line (ascent, descent, line height: out[0..2]) and its design metrics in `mo`, whether it has Han in
 // `han` (mb_host_font_metrics and its _base).
 static void own_metrics(double size, int32_t weight, int32_t style, double *out, DWRITE_FONT_METRICS *mo, bool *han) {

@@ -1305,6 +1305,15 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   return ink.height > 0 && cap > 0 ? cap : -1.0;
 }
 
+int32_t mb_host_shape_num_table_ok(double size, int32_t weight, int32_t style, const char *chars, int32_t len) {
+  (void)size;
+  (void)weight;
+  (void)style;
+  (void)chars;
+  (void)len;
+  return 0;
+}
+
 // ---- the clusters' keys ----
 
 static uint32_t hash(const uint16_t *s, int len, double size, int weight, int style, int fg) {

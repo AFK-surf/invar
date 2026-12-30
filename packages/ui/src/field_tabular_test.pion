@@ -194,6 +194,7 @@ test "field_tabular 03: placeholder and idle_prewarm use style_tabular consisten
   }
   let asked : Array[Int] = []
   fake_ahead.v = Some(asked)
+  clear_shapes()
   t.fake.last_shape_style = 0
   match view_app.v {
     Some(tree) => match tree.drawn_one(ids[1]) {

@@ -411,6 +411,15 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   return own_metrics(size, weight, style, &m) && m.capHeight > 0 ? m.capHeight : -1.0;
 }
 
+int32_t mb_host_shape_num_table_ok(double size, int32_t weight, int32_t style, const char *chars, int32_t len) {
+  (void)size;
+  (void)weight;
+  (void)style;
+  (void)chars;
+  (void)len;
+  return 0;
+}
+
 // ---- shaping ----
 
 typedef struct {

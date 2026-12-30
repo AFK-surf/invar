@@ -1251,6 +1251,997 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   return fe->cap_height;
 }
 
+// ---- NumTable certification: OpenType GSUB/GPOS & AAT morx/mort/kerx/kern inspection ----
+
+static CTLineRef make_line_cached_entry(CFStringRef s, font_entry *fe, int style);
+
+static inline uint16_t nt_u16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+static inline uint32_t nt_u32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+typedef struct {
+  CGGlyph g[64];
+  int n;
+} nt_glyph_set;
+
+static int nt_set_has(const nt_glyph_set *s, uint16_t g) {
+  for (int i = 0; i < s->n; i++) {
+    if (s->g[i] == g) return 1;
+  }
+  return 0;
+}
+
+static int nt_set_add(nt_glyph_set *s, uint16_t g) {
+  if (nt_set_has(s, g)) return 0;
+  if (s->n >= 64) return -1;
+  s->g[s->n++] = g;
+  return 1;
+}
+
+static int nt_cov_hits(const uint8_t *t, size_t len, size_t off, const nt_glyph_set *s) {
+  if (off + 4 > len) return -1;
+  uint16_t fmt = nt_u16(t + off);
+  uint16_t cnt = nt_u16(t + off + 2);
+  if (fmt == 1) {
+    if (off + 4 + (size_t)cnt * 2 > len) return -1;
+    for (uint16_t i = 0; i < cnt; i++) {
+      if (nt_set_has(s, nt_u16(t + off + 4 + (size_t)i * 2))) return 1;
+    }
+    return 0;
+  }
+  if (fmt == 2) {
+    if (off + 4 + (size_t)cnt * 6 > len) return -1;
+    for (uint16_t i = 0; i < cnt; i++) {
+      const uint8_t *rec = t + off + 4 + (size_t)i * 6;
+      uint16_t a = nt_u16(rec), b = nt_u16(rec + 2);
+      if (a > b) return -1;
+      for (int k = 0; k < s->n; k++) {
+        if (s->g[k] >= a && s->g[k] <= b) return 1;
+      }
+    }
+    return 0;
+  }
+  return -1;
+}
+
+// Returns 1 if glyph at coverage index `idx` is in `s`, 0 if not, -1 on bounds/format error.
+static int nt_cov_at_hits(const uint8_t *t, size_t len, size_t off, uint16_t idx, const nt_glyph_set *s) {
+  if (off + 4 > len) return -1;
+  uint16_t fmt = nt_u16(t + off);
+  uint16_t cnt = nt_u16(t + off + 2);
+  if (fmt == 1) {
+    if (off + 4 + (size_t)cnt * 2 > len) return -1;
+    if (idx >= cnt) return -1;
+    return nt_set_has(s, nt_u16(t + off + 4 + (size_t)idx * 2));
+  }
+  if (fmt == 2) {
+    if (off + 4 + (size_t)cnt * 6 > len) return -1;
+    for (uint16_t i = 0; i < cnt; i++) {
+      const uint8_t *rec = t + off + 4 + (size_t)i * 6;
+      uint16_t a = nt_u16(rec), b = nt_u16(rec + 2), start = nt_u16(rec + 4);
+      if (a > b) return -1;
+      uint32_t span = (uint32_t)(b - a) + 1u;
+      if (idx >= start && (uint32_t)(idx - start) < span) {
+        return nt_set_has(s, (uint16_t)(a + (idx - start)));
+      }
+    }
+    return 0;
+  }
+  return -1;
+}
+
+// Returns glyph class in ClassDef (0 if uncovered), or -1 on error.
+static int nt_class_of(const uint8_t *t, size_t len, size_t off, uint16_t g) {
+  if (off + 4 > len) return -1;
+  uint16_t fmt = nt_u16(t + off);
+  if (fmt == 1) {
+    uint16_t start = nt_u16(t + off + 2);
+    if (off + 6 > len) return -1;
+    uint16_t cnt = nt_u16(t + off + 4);
+    if (off + 6 + (size_t)cnt * 2 > len) return -1;
+    if (g >= start && (uint32_t)(g - start) < cnt) return nt_u16(t + off + 6 + (size_t)(g - start) * 2);
+    return 0;
+  }
+  if (fmt == 2) {
+    uint16_t cnt = nt_u16(t + off + 2);
+    if (off + 4 + (size_t)cnt * 6 > len) return -1;
+    for (uint16_t i = 0; i < cnt; i++) {
+      const uint8_t *rec = t + off + 4 + (size_t)i * 6;
+      uint16_t a = nt_u16(rec), b = nt_u16(rec + 2), cls = nt_u16(rec + 4);
+      if (a > b) return -1;
+      if (g >= a && g <= b) return cls;
+    }
+    return 0;
+  }
+  return -1;
+}
+
+// Returns 1 if any glyph in `s` has class `cls` under ClassDef at `off`, 0 if none, -1 on error.
+static int nt_class_hits(const uint8_t *t, size_t len, size_t off, uint16_t cls, const nt_glyph_set *s) {
+  for (int i = 0; i < s->n; i++) {
+    int c = nt_class_of(t, len, off, s->g[i]);
+    if (c < 0) return -1;
+    if ((uint16_t)c == cls) return 1;
+  }
+  return 0;
+}
+
+// Returns 1 if feature `tag` is active under `effective_feats` (built by `build_face_feature_settings`)
+// or required by `ScriptList.requiredFeatureIndex`. Unknown tags return 1 (fail-closed).
+static int nt_ot_feature_active(const char tag[4], int is_required, NSArray<NSDictionary *> *effective_feats) {
+  if (is_required) return 1;
+  int found = -1;
+  if (effective_feats) {
+    for (NSDictionary *item in effective_feats) {
+      NSString *ft = item[(__bridge id)kCTFontOpenTypeFeatureTag];
+      if (ft && ft.length == 4) {
+        const char *u = ft.UTF8String;
+        if (u && memcmp(u, tag, 4) == 0) {
+          found = [item[(__bridge id)kCTFontOpenTypeFeatureValue] intValue] != 0 ? 1 : 0;
+        }
+      }
+    }
+  }
+  // CoreText ignores value=0 for default-on/required features (e.g. kern, ccmp),
+  // so only an explicit non-zero value forces active; 0 falls through to the optional list.
+  if (found > 0) return 1;
+  // Known optional features that Core Text keeps inactive by default unless explicitly requested.
+  if (memcmp(tag, "ss", 2) == 0 && tag[2] >= '0' && tag[2] <= '2' && tag[3] >= '0' && tag[3] <= '9') {
+    int n = (tag[2] - '0') * 10 + (tag[3] - '0');
+    if (n >= 1 && n <= 20) return 0;
+  }
+  if (memcmp(tag, "cv", 2) == 0 && tag[2] >= '0' && tag[2] <= '9' && tag[3] >= '0' && tag[3] <= '9') {
+    int n = (tag[2] - '0') * 10 + (tag[3] - '0');
+    if (n >= 1 && n <= 99) return 0;
+  }
+  if (memcmp(tag, "jp", 2) == 0 && tag[2] >= '0' && tag[2] <= '9' && tag[3] >= '0' && tag[3] <= '9') return 0;
+  static const char *const inactive[] = {
+      "frac", "afrc", "dnom", "numr", "sups", "subs", "sinf", "ordn", "smcp", "c2sc", "salt", "case",
+      "cpsp", "zero", "onum", "pnum", "tnum", "lnum", "hwid", "fwid", "pwid", "twid", "qwid", "trad",
+      "smpl", "titl", "swsh", "cswh", "hist", "dlig", "hlig", "nalt", "ruby", "pcap", "unic", "c2pc",
+      "mgrk", "vkrn", "vpal", "vhal", "valt", "vkna", "vert", "vrt2", NULL,
+  };
+  for (int i = 0; inactive[i]; i++) {
+    if (memcmp(tag, inactive[i], 4) == 0) return 0;
+  }
+  return 1;
+}
+
+// Check whether a Context (fmt 1/2/3) or Chaining Context (fmt 1/2/3) or Reverse Chaining (fmt 1) subtable can match
+// a string drawn solely from `s`. Returns 1 if it can match (reject), 0 if disjoint (safe), -1 on error (reject).
+static int nt_check_context_subtable(const uint8_t *t, size_t len, uint16_t ltype, size_t sp, int is_gpos,
+                                     const nt_glyph_set *s) {
+  if (sp + 2 > len) return -1;
+  uint16_t fmt = nt_u16(t + sp);
+  int is_chain = is_gpos ? (ltype == 8) : (ltype == 6);
+  int is_rev = (!is_gpos && ltype == 8);
+  if (is_rev) {
+    if (fmt != 1 || sp + 6 > len) return -1;
+    int h = nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+    if (h != 1) return h;
+    uint16_t bc = nt_u16(t + sp + 4);
+    size_t p = sp + 6;
+    if (p + (size_t)bc * 2 + 2 > len) return -1;
+    for (uint16_t i = 0; i < bc; i++) {
+      h = nt_cov_hits(t, len, sp + nt_u16(t + p + (size_t)i * 2), s);
+      if (h != 1) return h;
+    }
+    p += (size_t)bc * 2;
+    uint16_t lc = nt_u16(t + p);
+    p += 2;
+    if (p + (size_t)lc * 2 > len) return -1;
+    for (uint16_t i = 0; i < lc; i++) {
+      h = nt_cov_hits(t, len, sp + nt_u16(t + p + (size_t)i * 2), s);
+      if (h != 1) return h;
+    }
+    return 1;
+  }
+  if (!is_chain) {
+    // Context (GSUB 5 / GPOS 7)
+    if (fmt == 1) {
+      if (sp + 6 > len) return -1;
+      size_t cov = sp + nt_u16(t + sp + 2);
+      uint16_t rsc = nt_u16(t + sp + 4);
+      if (sp + 6 + (size_t)rsc * 2 > len) return -1;
+      for (uint16_t ri = 0; ri < rsc; ri++) {
+        uint16_t rso = nt_u16(t + sp + 6 + (size_t)ri * 2);
+        if (!rso) continue;
+        int fh = nt_cov_at_hits(t, len, cov, ri, s);
+        if (fh < 0) return -1;
+        if (!fh) continue;
+        size_t rs = sp + rso;
+        if (rs + 2 > len) return -1;
+        uint16_t rc = nt_u16(t + rs);
+        if (rs + 2 + (size_t)rc * 2 > len) return -1;
+        for (uint16_t k = 0; k < rc; k++) {
+          size_t rp = rs + nt_u16(t + rs + 2 + (size_t)k * 2);
+          if (rp + 4 > len) return -1;
+          uint16_t gc = nt_u16(t + rp);
+          uint16_t sc = nt_u16(t + rp + 2);
+          if (gc == 0 || rp + 4 + (size_t)(gc - 1) * 2 + (size_t)sc * 4 > len) return -1;
+          int all = 1;
+          for (uint16_t j = 1; j < gc; j++) {
+            if (!nt_set_has(s, nt_u16(t + rp + 4 + (size_t)(j - 1) * 2))) {
+              all = 0;
+              break;
+            }
+          }
+          if (all) return 1;
+        }
+      }
+      return 0;
+    }
+    if (fmt == 2) {
+      if (sp + 8 > len) return -1;
+      size_t cov = sp + nt_u16(t + sp + 2);
+      int ch = nt_cov_hits(t, len, cov, s);
+      if (ch != 1) return ch;
+      size_t cls_off = sp + nt_u16(t + sp + 4);
+      uint16_t csc = nt_u16(t + sp + 6);
+      if (sp + 8 + (size_t)csc * 2 > len) return -1;
+      for (uint16_t ci = 0; ci < csc; ci++) {
+        uint16_t cso = nt_u16(t + sp + 8 + (size_t)ci * 2);
+        if (!cso) continue;
+        int fh = nt_class_hits(t, len, cls_off, ci, s);
+        if (fh < 0) return -1;
+        if (!fh) continue;
+        size_t cs = sp + cso;
+        if (cs + 2 > len) return -1;
+        uint16_t rc = nt_u16(t + cs);
+        if (cs + 2 + (size_t)rc * 2 > len) return -1;
+        for (uint16_t k = 0; k < rc; k++) {
+          size_t rp = cs + nt_u16(t + cs + 2 + (size_t)k * 2);
+          if (rp + 4 > len) return -1;
+          uint16_t gc = nt_u16(t + rp);
+          uint16_t sc = nt_u16(t + rp + 2);
+          if (gc == 0 || rp + 4 + (size_t)(gc - 1) * 2 + (size_t)sc * 4 > len) return -1;
+          int all = 1;
+          for (uint16_t j = 1; j < gc; j++) {
+            int mh = nt_class_hits(t, len, cls_off, nt_u16(t + rp + 4 + (size_t)(j - 1) * 2), s);
+            if (mh < 0) return -1;
+            if (!mh) {
+              all = 0;
+              break;
+            }
+          }
+          if (all) return 1;
+        }
+      }
+      return 0;
+    }
+    if (fmt == 3) {
+      if (sp + 6 > len) return -1;
+      uint16_t gc = nt_u16(t + sp + 2);
+      uint16_t sc = nt_u16(t + sp + 4);
+      if (gc == 0 || sp + 6 + (size_t)gc * 2 + (size_t)sc * 4 > len) return -1;
+      for (uint16_t i = 0; i < gc; i++) {
+        int h = nt_cov_hits(t, len, sp + nt_u16(t + sp + 6 + (size_t)i * 2), s);
+        if (h != 1) return h;
+      }
+      return 1;
+    }
+    return -1;
+  }
+  // Chaining Context (GSUB 6 / GPOS 8)
+  if (fmt == 1) {
+    if (sp + 6 > len) return -1;
+    size_t cov = sp + nt_u16(t + sp + 2);
+    uint16_t rsc = nt_u16(t + sp + 4);
+    if (sp + 6 + (size_t)rsc * 2 > len) return -1;
+    for (uint16_t ri = 0; ri < rsc; ri++) {
+      uint16_t rso = nt_u16(t + sp + 6 + (size_t)ri * 2);
+      if (!rso) continue;
+      int fh = nt_cov_at_hits(t, len, cov, ri, s);
+      if (fh < 0) return -1;
+      if (!fh) continue;
+      size_t rs = sp + rso;
+      if (rs + 2 > len) return -1;
+      uint16_t rc = nt_u16(t + rs);
+      if (rs + 2 + (size_t)rc * 2 > len) return -1;
+      for (uint16_t k = 0; k < rc; k++) {
+        size_t rp = rs + nt_u16(t + rs + 2 + (size_t)k * 2);
+        size_t p = rp;
+        if (p + 2 > len) return -1;
+        uint16_t bc = nt_u16(t + p);
+        p += 2;
+        if (p + (size_t)bc * 2 + 2 > len) return -1;
+        int all = 1;
+        for (uint16_t i = 0; i < bc; i++) {
+          if (!nt_set_has(s, nt_u16(t + p + (size_t)i * 2))) {
+            all = 0;
+            break;
+          }
+        }
+        p += (size_t)bc * 2;
+        uint16_t ic = nt_u16(t + p);
+        p += 2;
+        if (ic == 0 || p + (size_t)(ic - 1) * 2 + 2 > len) return -1;
+        for (uint16_t i = 1; all && i < ic; i++) {
+          if (!nt_set_has(s, nt_u16(t + p + (size_t)(i - 1) * 2))) {
+            all = 0;
+            break;
+          }
+        }
+        p += (size_t)(ic - 1) * 2;
+        uint16_t lc = nt_u16(t + p);
+        p += 2;
+        if (p + (size_t)lc * 2 > len) return -1;
+        for (uint16_t i = 0; all && i < lc; i++) {
+          if (!nt_set_has(s, nt_u16(t + p + (size_t)i * 2))) {
+            all = 0;
+            break;
+          }
+        }
+        if (all) return 1;
+      }
+    }
+    return 0;
+  }
+  if (fmt == 2) {
+    if (sp + 12 > len) return -1;
+    size_t cov = sp + nt_u16(t + sp + 2);
+    int ch = nt_cov_hits(t, len, cov, s);
+    if (ch != 1) return ch;
+    uint16_t bc_off_r = nt_u16(t + sp + 4);
+    uint16_t ic_off_r = nt_u16(t + sp + 6);
+    uint16_t lc_off_r = nt_u16(t + sp + 8);
+    size_t bc_off = sp + bc_off_r;
+    size_t ic_off = sp + ic_off_r;
+    size_t lc_off = sp + lc_off_r;
+    uint16_t csc = nt_u16(t + sp + 10);
+    if (sp + 12 + (size_t)csc * 2 > len) return -1;
+    for (uint16_t ci = 0; ci < csc; ci++) {
+      uint16_t cso = nt_u16(t + sp + 12 + (size_t)ci * 2);
+      if (!cso) continue;
+      // First input glyph must be in Coverage ∩ S ∩ InputClass(ci).
+      int fh = 0;
+      for (int gi = 0; gi < s->n; gi++) {
+        int icls = nt_class_of(t, len, ic_off, s->g[gi]);
+        if (icls < 0) return -1;
+        if ((uint16_t)icls == ci) {
+          nt_glyph_set one = {.n = 1};
+          one.g[0] = s->g[gi];
+          int h = nt_cov_hits(t, len, cov, &one);
+          if (h < 0) return -1;
+          if (h) {
+            fh = 1;
+            break;
+          }
+        }
+      }
+      if (!fh) continue;
+      size_t cs = sp + cso;
+      if (cs + 2 > len) return -1;
+      uint16_t rc = nt_u16(t + cs);
+      if (cs + 2 + (size_t)rc * 2 > len) return -1;
+      for (uint16_t k = 0; k < rc; k++) {
+        size_t rp = cs + nt_u16(t + cs + 2 + (size_t)k * 2);
+        size_t p = rp;
+        if (p + 2 > len) return -1;
+        uint16_t bc = nt_u16(t + p);
+        p += 2;
+        if (p + (size_t)bc * 2 + 2 > len) return -1;
+        int all = 1;
+        for (uint16_t i = 0; i < bc; i++) {
+          int mh = nt_class_hits(t, len, bc_off, nt_u16(t + p + (size_t)i * 2), s);
+          if (mh < 0) return -1;
+          if (!mh) {
+            all = 0;
+            break;
+          }
+        }
+        p += (size_t)bc * 2;
+        uint16_t ic = nt_u16(t + p);
+        p += 2;
+        if (ic == 0 || p + (size_t)(ic - 1) * 2 + 2 > len) return -1;
+        for (uint16_t i = 1; all && i < ic; i++) {
+          int mh = nt_class_hits(t, len, ic_off, nt_u16(t + p + (size_t)(i - 1) * 2), s);
+          if (mh < 0) return -1;
+          if (!mh) {
+            all = 0;
+            break;
+          }
+        }
+        p += (size_t)(ic - 1) * 2;
+        uint16_t lc = nt_u16(t + p);
+        p += 2;
+        if (p + (size_t)lc * 2 > len) return -1;
+        for (uint16_t i = 0; all && i < lc; i++) {
+          int mh = nt_class_hits(t, len, lc_off, nt_u16(t + p + (size_t)i * 2), s);
+          if (mh < 0) return -1;
+          if (!mh) {
+            all = 0;
+            break;
+          }
+        }
+        if (all) return 1;
+      }
+    }
+    return 0;
+  }
+  if (fmt == 3) {
+    size_t p = sp + 2;
+    if (p + 2 > len) return -1;
+    uint16_t bc = nt_u16(t + p);
+    p += 2;
+    if (p + (size_t)bc * 2 + 2 > len) return -1;
+    for (uint16_t i = 0; i < bc; i++) {
+      int h = nt_cov_hits(t, len, sp + nt_u16(t + p + (size_t)i * 2), s);
+      if (h != 1) return h;
+    }
+    p += (size_t)bc * 2;
+    uint16_t ic = nt_u16(t + p);
+    p += 2;
+    if (ic == 0 || p + (size_t)ic * 2 + 2 > len) return -1;
+    for (uint16_t i = 0; i < ic; i++) {
+      int h = nt_cov_hits(t, len, sp + nt_u16(t + p + (size_t)i * 2), s);
+      if (h != 1) return h;
+    }
+    p += (size_t)ic * 2;
+    uint16_t lc = nt_u16(t + p);
+    p += 2;
+    if (p + (size_t)lc * 2 > len) return -1;
+    for (uint16_t i = 0; i < lc; i++) {
+      int h = nt_cov_hits(t, len, sp + nt_u16(t + p + (size_t)i * 2), s);
+      if (h != 1) return h;
+    }
+    return 1;
+  }
+  return -1;
+}
+
+// Collect active SingleSubst (Type 1) target glyphs into `s` (bounded at 64 glyphs).
+// Returns 1 on success (added if any changed), -1 on error/overflow.
+static int nt_gsub_single_closure(const uint8_t *t, size_t len, size_t sp, nt_glyph_set *s, int *changed) {
+  if (sp + 6 > len) return -1;
+  uint16_t fmt = nt_u16(t + sp);
+  size_t cov = sp + nt_u16(t + sp + 2);
+  if (cov + 4 > len) return -1;
+  uint16_t cfmt = nt_u16(t + cov);
+  uint16_t ccnt = nt_u16(t + cov + 2);
+  if (fmt == 1) {
+    int16_t delta = (int16_t)nt_u16(t + sp + 4);
+    int n0 = s->n;
+    for (int i = 0; i < n0; i++) {
+      nt_glyph_set one = {.n = 1};
+      one.g[0] = s->g[i];
+      int h = nt_cov_hits(t, len, cov, &one);
+      if (h < 0) return -1;
+      if (h) {
+        uint16_t out_g = (uint16_t)(s->g[i] + delta);
+        int a = nt_set_add(s, out_g);
+        if (a < 0) return -1;
+        if (a > 0) *changed = 1;
+      }
+    }
+    return 1;
+  }
+  if (fmt == 2) {
+    uint16_t gcnt = nt_u16(t + sp + 4);
+    if (sp + 6 + (size_t)gcnt * 2 > len) return -1;
+    if (cfmt == 1) {
+      if (cov + 4 + (size_t)ccnt * 2 > len) return -1;
+      for (uint16_t i = 0; i < ccnt && i < gcnt; i++) {
+        if (nt_set_has(s, nt_u16(t + cov + 4 + (size_t)i * 2))) {
+          int a = nt_set_add(s, nt_u16(t + sp + 6 + (size_t)i * 2));
+          if (a < 0) return -1;
+          if (a > 0) *changed = 1;
+        }
+      }
+      return 1;
+    }
+    if (cfmt == 2) {
+      if (cov + 4 + (size_t)ccnt * 6 > len) return -1;
+      for (uint16_t r = 0; r < ccnt; r++) {
+        const uint8_t *rec = t + cov + 4 + (size_t)r * 6;
+        uint16_t a = nt_u16(rec), b = nt_u16(rec + 2), start = nt_u16(rec + 4);
+        if (a > b) return -1;
+        for (int k = 0; k < s->n; k++) {
+          if (s->g[k] >= a && s->g[k] <= b) {
+            uint32_t idx = (uint32_t)start + (uint32_t)(s->g[k] - a);
+            if (idx >= gcnt) return -1;
+            int ad = nt_set_add(s, nt_u16(t + sp + 6 + idx * 2));
+            if (ad < 0) return -1;
+            if (ad > 0) *changed = 1;
+          }
+        }
+      }
+      return 1;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+static int nt_check_gsub_sub(const uint8_t *t, size_t len, uint16_t ltype, size_t sp, const nt_glyph_set *s, int depth) {
+  if (depth > 2 || sp + 2 > len) return -1;
+  if (ltype == 7) {
+    if (sp + 8 > len || nt_u16(t + sp) != 1) return -1;
+    return nt_check_gsub_sub(t, len, nt_u16(t + sp + 2), sp + nt_u32(t + sp + 4), s, depth + 1);
+  }
+  if (ltype == 1) return 0;
+  if (ltype == 2 || ltype == 3) {
+    if (sp + 4 > len) return -1;
+    return nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+  }
+  if (ltype == 4) {
+    if (sp + 6 > len || nt_u16(t + sp) != 1) return -1;
+    size_t cov = sp + nt_u16(t + sp + 2);
+    uint16_t scnt = nt_u16(t + sp + 4);
+    if (sp + 6 + (size_t)scnt * 2 > len) return -1;
+    for (uint16_t si = 0; si < scnt; si++) {
+      int fh = nt_cov_at_hits(t, len, cov, si, s);
+      if (fh < 0) return -1;
+      if (!fh) continue;
+      size_t ls = sp + nt_u16(t + sp + 6 + (size_t)si * 2);
+      if (ls + 2 > len) return -1;
+      uint16_t lcnt = nt_u16(t + ls);
+      if (ls + 2 + (size_t)lcnt * 2 > len) return -1;
+      for (uint16_t k = 0; k < lcnt; k++) {
+        size_t lp = ls + nt_u16(t + ls + 2 + (size_t)k * 2);
+        if (lp + 4 > len) return -1;
+        uint16_t cc = nt_u16(t + lp + 2);
+        if (cc == 0 || lp + 4 + (size_t)(cc - 1) * 2 > len) return -1;
+        int all = 1;
+        for (uint16_t c = 1; c < cc; c++) {
+          if (!nt_set_has(s, nt_u16(t + lp + 4 + (size_t)(c - 1) * 2))) {
+            all = 0;
+            break;
+          }
+        }
+        if (all) return 1;
+      }
+    }
+    return 0;
+  }
+  if (ltype == 5 || ltype == 6 || ltype == 8) {
+    return nt_check_context_subtable(t, len, ltype, sp, 0, s);
+  }
+  return -1;
+}
+
+typedef struct {
+  int present;
+  int valid;
+  const uint8_t *data;
+  size_t len;
+  uint16_t class_off;
+} nt_gdef_info;
+
+static int nt_check_gpos_sub(const uint8_t *t, size_t len, uint16_t ltype, uint16_t lflag, size_t sp,
+                             const nt_glyph_set *s, const nt_gdef_info *gdef, int depth) {
+  if (depth > 2 || sp + 2 > len) return -1;
+  if (ltype == 9) {
+    if (sp + 8 > len || nt_u16(t + sp) != 1) return -1;
+    return nt_check_gpos_sub(t, len, nt_u16(t + sp + 2), lflag, sp + nt_u32(t + sp + 4), s, gdef, depth + 1);
+  }
+  if (ltype == 1) {
+    if (sp + 6 > len) return -1;
+    uint16_t fmt = nt_u16(t + sp);
+    if (fmt != 1 && fmt != 2) return -1;
+    int h = nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+    if (h <= 0) return h;
+    uint16_t vf = nt_u16(t + sp + 4);
+    return (vf & ~0x0044u) == 0 ? 0 : 1;
+  }
+  if (ltype == 2) {
+    if (sp + 8 > len) return -1;
+    uint16_t fmt = nt_u16(t + sp);
+    if (fmt != 1 && fmt != 2) return -1;
+    int h = nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+    if (h <= 0) return h;
+    uint16_t vf1 = nt_u16(t + sp + 4);
+    uint16_t vf2 = nt_u16(t + sp + 6);
+    if (vf2 != 0 || (vf1 & ~0x0044u) != 0) return 1;
+    uint16_t lf = (uint16_t)(lflag & 0xFF1Eu);
+    if (lf == 0) return 0;
+    if ((lf & 0xFF10u) != 0) return 1;
+    if (!gdef || !gdef->valid) return -1;
+    if (gdef->present && gdef->class_off != 0) {
+      for (int i = 0; i < s->n; i++) {
+        int cls = nt_class_of(gdef->data, gdef->len, gdef->class_off, s->g[i]);
+        if (cls < 0) return -1;
+        if (((lf & 0x0002u) && cls == 1) || ((lf & 0x0004u) && cls == 2) || ((lf & 0x0008u) && cls == 3)) return 1;
+      }
+      return 0;
+    }
+    return ((lf & 0x000Eu) == 0x0008u) ? 0 : 1;
+  }
+  if (ltype == 3) {
+    if (sp + 4 > len) return -1;
+    return nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+  }
+  if (ltype == 4 || ltype == 5 || ltype == 6) {
+    if (sp + 6 > len) return -1;
+    int h1 = nt_cov_hits(t, len, sp + nt_u16(t + sp + 2), s);
+    int h2 = nt_cov_hits(t, len, sp + nt_u16(t + sp + 4), s);
+    if (h1 < 0 || h2 < 0) return -1;
+    return (h1 && h2) ? 1 : 0;
+  }
+  if (ltype == 7 || ltype == 8) {
+    return nt_check_context_subtable(t, len, ltype, sp, 1, s);
+  }
+  return -1;
+}
+
+static int nt_collect_required_features(const uint8_t *t, size_t len, uint16_t script_off, uint16_t fcnt,
+                                        uint8_t *req_feat) {
+  if (script_off + 2 > len) return 0;
+  uint16_t scnt = nt_u16(t + script_off);
+  if (script_off + 2 + (size_t)scnt * 6 > len) return 0;
+  for (uint16_t si = 0; si < scnt; si++) {
+    size_t sc = script_off + nt_u16(t + script_off + 2 + (size_t)si * 6 + 4);
+    if (sc + 4 > len) return 0;
+    uint16_t def_ls_rel = nt_u16(t + sc);
+    if (def_ls_rel != 0) {
+      size_t ls = sc + def_ls_rel;
+      if (ls + 6 > len) return 0;
+      uint16_t rfi = nt_u16(t + ls + 2);
+      if (rfi != 0xFFFFu) {
+        if (rfi >= fcnt) return 0;
+        req_feat[rfi] = 1;
+      }
+    }
+    uint16_t lscnt = nt_u16(t + sc + 2);
+    if (sc + 4 + (size_t)lscnt * 6 > len) return 0;
+    for (uint16_t li = 0; li < lscnt; li++) {
+      size_t ls = sc + nt_u16(t + sc + 4 + (size_t)li * 6 + 4);
+      if (ls + 6 > len) return 0;
+      uint16_t rfi = nt_u16(t + ls + 2);
+      if (rfi != 0xFFFFu) {
+        if (rfi >= fcnt) return 0;
+        req_feat[rfi] = 1;
+      }
+    }
+  }
+  return 1;
+}
+
+static int nt_collect_active_lookups(const uint8_t *t, size_t len, uint16_t script_off, uint16_t feat_off,
+                                     uint16_t lcnt, uint8_t *active, NSArray<NSDictionary *> *effective_feats) {
+  if (feat_off + 2 > len) return 0;
+  uint16_t fcnt = nt_u16(t + feat_off);
+  if (feat_off + 2 + (size_t)fcnt * 6 > len) return 0;
+  uint8_t *req_feat = fcnt ? calloc(fcnt, 1) : NULL;
+  if (fcnt && !req_feat) return 0;
+  if (!nt_collect_required_features(t, len, script_off, fcnt, req_feat)) {
+    free(req_feat);
+    return 0;
+  }
+  for (uint16_t fi = 0; fi < fcnt; fi++) {
+    const uint8_t *rec = t + feat_off + 2 + (size_t)fi * 6;
+    char tag[4];
+    memcpy(tag, rec, 4);
+    if (!nt_ot_feature_active(tag, req_feat ? req_feat[fi] : 0, effective_feats)) continue;
+    size_t fp = feat_off + nt_u16(rec + 4);
+    if (fp + 4 > len) {
+      free(req_feat);
+      return 0;
+    }
+    uint16_t lc = nt_u16(t + fp + 2);
+    if (fp + 4 + (size_t)lc * 2 > len) {
+      free(req_feat);
+      return 0;
+    }
+    for (uint16_t j = 0; j < lc; j++) {
+      uint16_t li = nt_u16(t + fp + 4 + (size_t)j * 2);
+      if (li >= lcnt) {
+        free(req_feat);
+        return 0;
+      }
+      active[li] = 1;
+    }
+  }
+  free(req_feat);
+  return 1;
+}
+
+static int nt_check_ot_table(CTFontRef f, CTFontTableTag ttag, int is_gpos, nt_glyph_set *s,
+                             NSArray<NSDictionary *> *effective_feats, const nt_gdef_info *gdef) {
+  CFDataRef d = CTFontCopyTable(f, ttag, kCTFontTableOptionNoOptions);
+  if (!d) return 1;
+  const uint8_t *t = CFDataGetBytePtr(d);
+  size_t len = (size_t)CFDataGetLength(d);
+  int ok = 0;
+  if (len < 10) goto out;
+  uint16_t maj = nt_u16(t), min_ = nt_u16(t + 2);
+  if (maj != 1 || min_ > 1) goto out;
+  if (min_ == 1) {
+    if (len < 14 || nt_u32(t + 10) != 0) goto out;
+  }
+  uint16_t script_off = nt_u16(t + 4), feat_off = nt_u16(t + 6), lookup_off = nt_u16(t + 8);
+  if (lookup_off + 2 > len) goto out;
+  uint16_t lcnt = nt_u16(t + lookup_off);
+  if (lookup_off + 2 + (size_t)lcnt * 2 > len) goto out;
+  uint8_t *active = lcnt ? calloc(lcnt, 1) : NULL;
+  if (lcnt && !active) goto out;
+  if (!nt_collect_active_lookups(t, len, script_off, feat_off, lcnt, active, effective_feats)) {
+    free(active);
+    goto out;
+  }
+  if (!is_gpos) {
+    // Expand `s` with any active SingleSubst (Type 1) targets so Type 1 -> Type 4/6 chains cannot hide.
+    int changed = 1;
+    for (int iter = 0; changed && iter < 8; iter++) {
+      changed = 0;
+      for (uint16_t li = 0; li < lcnt; li++) {
+        if (!active[li]) continue;
+        size_t lp = lookup_off + nt_u16(t + lookup_off + 2 + (size_t)li * 2);
+        if (lp + 6 > len) {
+          free(active);
+          goto out;
+        }
+        uint16_t ltype = nt_u16(t + lp), scnt = nt_u16(t + lp + 4);
+        if (lp + 6 + (size_t)scnt * 2 > len) {
+          free(active);
+          goto out;
+        }
+        for (uint16_t si = 0; si < scnt; si++) {
+          size_t sp = lp + nt_u16(t + lp + 6 + (size_t)si * 2);
+          uint16_t et = ltype;
+          size_t esp = sp;
+          if (ltype == 7) {
+            if (sp + 8 > len || nt_u16(t + sp) != 1) {
+              free(active);
+              goto out;
+            }
+            et = nt_u16(t + sp + 2);
+            esp = sp + nt_u32(t + sp + 4);
+          }
+          if (et == 1 && nt_gsub_single_closure(t, len, esp, s, &changed) < 0) {
+            free(active);
+            goto out;
+          }
+        }
+      }
+    }
+    if (changed) {
+      free(active);
+      goto out;
+    }
+  }
+  for (uint16_t li = 0; li < lcnt; li++) {
+    if (!active[li]) continue;
+    size_t lp = lookup_off + nt_u16(t + lookup_off + 2 + (size_t)li * 2);
+    if (lp + 6 > len) {
+      free(active);
+      goto out;
+    }
+    uint16_t ltype = nt_u16(t + lp), lflag = nt_u16(t + lp + 2), scnt = nt_u16(t + lp + 4);
+    if (lp + 6 + (size_t)scnt * 2 > len) {
+      free(active);
+      goto out;
+    }
+    for (uint16_t si = 0; si < scnt; si++) {
+      size_t sp = lp + nt_u16(t + lp + 6 + (size_t)si * 2);
+      int hit = is_gpos ? nt_check_gpos_sub(t, len, ltype, lflag, sp, s, gdef, 0)
+                        : nt_check_gsub_sub(t, len, ltype, sp, s, 0);
+      if (hit != 0) {
+        free(active);
+        goto out;
+      }
+    }
+  }
+  free(active);
+  ok = 1;
+out:
+  CFRelease(d);
+  return ok;
+}
+
+static int nt_check_aat_tables(CTFontRef f, const nt_glyph_set *s) {
+  // Legacy `mort` table: fail-closed if present.
+  CFDataRef mort = CTFontCopyTable(f, kCTFontTableMort, kCTFontTableOptionNoOptions);
+  if (mort) {
+    size_t mlen = (size_t)CFDataGetLength(mort);
+    CFRelease(mort);
+    if (mlen > 0) return 0;
+  }
+  // `morx`: fail-closed on unknown version/type or active non-empty state-machine subtable that can touch `s`.
+  CFDataRef morx = CTFontCopyTable(f, kCTFontTableMorx, kCTFontTableOptionNoOptions);
+  if (morx) {
+    const uint8_t *t = CFDataGetBytePtr(morx);
+    size_t len = (size_t)CFDataGetLength(morx);
+    int ok = 0;
+    if (len >= 8) {
+      uint16_t maj = nt_u16(t);
+      uint32_t nchains = nt_u32(t + 4);
+      if (maj == 2 || maj == 3) {
+        size_t pos = 8;
+        ok = 1;
+        for (uint32_t ci = 0; ci < nchains && ok; ci++) {
+          if (pos + 16 > len) {
+            ok = 0;
+            break;
+          }
+          uint32_t clen = nt_u32(t + pos + 4);
+          uint32_t nfeat = nt_u32(t + pos + 8);
+          uint32_t nsub = nt_u32(t + pos + 12);
+          if (clen < 16 || pos + clen > len || (size_t)nfeat * 12 > clen - 16) {
+            ok = 0;
+            break;
+          }
+          size_t spos = pos + 16 + (size_t)nfeat * 12;
+          for (uint32_t si = 0; si < nsub && ok; si++) {
+            if (spos + 12 > pos + clen) {
+              ok = 0;
+              break;
+            }
+            uint32_t slen = nt_u32(t + spos);
+            uint32_t cov = nt_u32(t + spos + 4);
+            uint32_t type = cov & 0xFFu;
+            if (slen < 12 || spos + slen > pos + clen) {
+              ok = 0;
+              break;
+            }
+            // Non-contextual glyph substitution (type 4) is a 1:1 mapping already reflected in single-char shaping.
+            if (type != 4) {
+              (void)s;
+              ok = 0;
+              break;
+            }
+            spos += slen;
+          }
+          pos += clen;
+        }
+      }
+    }
+    CFRelease(morx);
+    if (!ok) return 0;
+  }
+  // `kerx`: allow pure pairwise formats 0/2/6 (no cross-stream / variation tuples); reject state-machine 1/4.
+  CFDataRef kerx = CTFontCopyTable(f, kCTFontTableKerx, kCTFontTableOptionNoOptions);
+  if (kerx) {
+    const uint8_t *t = CFDataGetBytePtr(kerx);
+    size_t len = (size_t)CFDataGetLength(kerx);
+    int ok = 0;
+    if (len >= 8) {
+      uint16_t maj = nt_u16(t);
+      uint32_t ntables = nt_u32(t + 4);
+      if (maj == 2 || maj == 3 || maj == 4) {
+        size_t pos = 8;
+        ok = 1;
+        for (uint32_t ti = 0; ti < ntables && ok; ti++) {
+          if (pos + 12 > len) {
+            ok = 0;
+            break;
+          }
+          uint32_t tlen = nt_u32(t + pos);
+          uint32_t cov = nt_u32(t + pos + 4);
+          uint32_t ntuple = nt_u32(t + pos + 8);
+          uint32_t fmt = cov & 0xFFu;
+          if (tlen < 12 || pos + tlen > len || ntuple > 1 || (cov & 0x40000000u)) {
+            ok = 0;
+            break;
+          }
+          if (fmt != 0 && fmt != 2 && fmt != 6) {
+            ok = 0;
+            break;
+          }
+          pos += tlen;
+        }
+      }
+    }
+    CFRelease(kerx);
+    if (!ok) return 0;
+  }
+  // Legacy `kern`: allow pure pairwise formats 0/2/3 (no cross-stream); reject state-machine format 1 or unknown.
+  CFDataRef kern = CTFontCopyTable(f, kCTFontTableKern, kCTFontTableOptionNoOptions);
+  if (kern) {
+    const uint8_t *t = CFDataGetBytePtr(kern);
+    size_t len = (size_t)CFDataGetLength(kern);
+    int ok = 0;
+    if (len >= 4) {
+      uint16_t ver = nt_u16(t);
+      if (ver == 0) {
+        uint16_t ntables = nt_u16(t + 2);
+        size_t pos = 4;
+        ok = 1;
+        for (uint16_t ti = 0; ti < ntables && ok; ti++) {
+          if (pos + 6 > len) {
+            ok = 0;
+            break;
+          }
+          uint16_t tlen = nt_u16(t + pos + 2);
+          uint16_t cov = nt_u16(t + pos + 4);
+          uint16_t fmt = cov >> 8;
+          if (tlen < 6 || pos + tlen > len || (cov & 0x0004u) || (fmt != 0 && fmt != 2)) {
+            ok = 0;
+            break;
+          }
+          pos += tlen;
+        }
+      } else if (ver == 1 && len >= 8) {
+        uint32_t ntables = nt_u32(t + 4);
+        size_t pos = 8;
+        ok = 1;
+        for (uint32_t ti = 0; ti < ntables && ok; ti++) {
+          if (pos + 8 > len) {
+            ok = 0;
+            break;
+          }
+          uint32_t tlen = nt_u32(t + pos);
+          uint16_t cov = nt_u16(t + pos + 4);
+          uint16_t fmt = cov & 0xFFu;
+          if (tlen < 8 || pos + tlen > len || (cov & 0x4000u) || (fmt != 0 && fmt != 2 && fmt != 3)) {
+            ok = 0;
+            break;
+          }
+          pos += tlen;
+        }
+      }
+    }
+    CFRelease(kern);
+    if (!ok) return 0;
+  }
+  return 1;
+}
+
+int32_t mb_host_shape_num_table_ok(double size, int32_t weight, int32_t style, const char *chars, int32_t len) {
+  if (!chars || len <= 0 || len > 64 || !isfinite(size) || size <= 0.0) return 0;
+  if ((style & 128) != 0) return 0;
+  font_entry *fe = font_entry_for(size, weight, style);
+  if (!fe || !fe->font || fe->feat_frac) return 0;
+  CTFontRef f = fe->font;
+  nt_glyph_set s = {.n = 0};
+  for (int32_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)chars[i];
+    if (ch < 0x20 || ch > 0x7E) return 0;
+    unichar uc = (unichar)ch;
+    CGGlyph cmap_g = 0;
+    if (!CTFontGetGlyphsForCharacters(f, &uc, &cmap_g, 1) || cmap_g == 0 || nt_set_add(&s, cmap_g) < 0) return 0;
+    CFStringRef cs = CFStringCreateWithCharactersNoCopy(NULL, &uc, 1, kCFAllocatorNull);
+    CTLineRef line = make_line_cached_entry(cs, fe, style);
+    int single_ok = 0;
+    CGGlyph g = 0;
+    if (line) {
+      CFArrayRef runs = CTLineGetGlyphRuns(line);
+      if (CFArrayGetCount(runs) == 1) {
+        CTRunRef run = CFArrayGetValueAtIndex(runs, 0);
+        CTRunStatus st = CTRunGetStatus(run);
+        CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        if (!(st & (kCTRunStatusRightToLeft | kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix)) &&
+            CTRunGetGlyphCount(run) == 1 && (rf == f || (rf && CFEqual(rf, f)))) {
+          CTRunGetGlyphs(run, CFRangeMake(0, 1), &g);
+          single_ok = (g != 0);
+        }
+      }
+      CFRelease(line);
+    }
+    CFRelease(cs);
+    if (!single_ok || nt_set_add(&s, g) < 0) return 0;
+  }
+  NSArray *descs = nil, *fb_descs = nil;
+  NSArray<NSNumber *> *ws = nil, *fb_ws = nil;
+  NSArray<NSDictionary *> *feats = nil;
+  font_snap fs = font_snap_of(style, &descs, &ws, &feats, &fb_descs, &fb_ws, false);
+  NSArray<NSDictionary *> *effective_feats = build_face_feature_settings(
+      fs.face, fs.no_lig, (style & 8) != 0, fs.feat_set, feats, (style & 32) != 0, (style & 64) != 0,
+      (style & 128) != 0);
+  nt_gdef_info gdef = {.present = 0, .valid = 1, .data = NULL, .len = 0, .class_off = 0};
+  CFDataRef gdef_d = CTFontCopyTable(f, kCTFontTableGDEF, kCTFontTableOptionNoOptions);
+  if (gdef_d) {
+    const uint8_t *gt = CFDataGetBytePtr(gdef_d);
+    size_t glen = (size_t)CFDataGetLength(gdef_d);
+    gdef.present = 1;
+    gdef.valid = 0;
+    if (glen >= 12 && nt_u16(gt) == 1) {
+      uint16_t gmin = nt_u16(gt + 2);
+      if (gmin == 0 || gmin == 2 || (gmin == 3 && glen >= 14)) {
+        gdef.valid = 1;
+        gdef.data = gt;
+        gdef.len = glen;
+        gdef.class_off = nt_u16(gt + 4);
+      }
+    }
+  }
+  int ok = nt_check_ot_table(f, kCTFontTableGSUB, 0, &s, effective_feats, &gdef) &&
+           nt_check_ot_table(f, kCTFontTableGPOS, 1, &s, effective_feats, &gdef) && nt_check_aat_tables(f, &s);
+  if (gdef_d) CFRelease(gdef_d);
+  return ok;
+}
+
 // Whether Core Text's own spacing of Chinese and Japanese words is left out (INVAR_AUTOSPACE=off or =invar takes
 // priority over runtime mb_host_set_host_autospace): the line said to be English, where Core Text (macOS 27) puts
 // no room between Han and a Latin letter and sets no full-width mark closer, its letters kerned as before.

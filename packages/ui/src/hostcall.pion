@@ -692,6 +692,11 @@ fn h_font_cap_height(size : Double, weight : Int, style : Int) -> Double {
 }
 
 ///|
+fn h_shape_num_table_ok(size : Double, weight : Int, style : Int, chars : String) -> Bool {
+  hostapi::shape_num_table_ok(size, weight, style, chars)
+}
+
+///|
 fn h_font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   hostapi::font_metrics(size, weight, style, out)
   rec_metrics(size, weight, style, out)

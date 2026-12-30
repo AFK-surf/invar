@@ -132,6 +132,11 @@ pub struct Host {
   pub mut font_metrics_base : Option[(Double, Int, Int, FixedArray[Double]) -> Unit]
   // (the font's cap height at a size, weight and style, in points: font_cap_height; none where the host says nothing)
   pub mut font_cap_height : Option[(Double, Int, Int) -> Double]
+  // (whether the host certifies that every string made solely of `chars` shapes cleanly into one glyph per char with
+  // no contextual substitution, ligature, reordering, or non-pairwise positioning; none = uncertified / fail-closed.
+  // Contract: must be pure for a given `(shape, shape_num_table_ok)` closure pair and `(size, weight, style, chars)`;
+  // to revoke certification dynamically, replace/clear `shape_num_table_ok` or call `clear_shapes()`.)
+  pub mut shape_num_table_ok : Option[(Double, Int, Int, String) -> Bool]
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
   pub mut text_key : (String, Double, Int, Int) -> Int
   pub mut glyph : (Int, FixedArray[Double]) -> Unit
@@ -595,6 +600,7 @@ pub fn Host::noop() -> Host {
     font_metrics: fn(_, _, _, _) { () },
     font_metrics_base: Option::None,
     font_cap_height: Option::None,
+    shape_num_table_ok: Option::None,
     shape: fn(_, _, _, _, _) { 0 },
     text_key: fn(_, _, _, _) { 0 },
     glyph: local_unit_int_fixedarray_double,
@@ -2392,6 +2398,23 @@ pub fn Host::font_cap_height(self : Host, size : Double, weight : Int, style : I
   match self.font_cap_height {
     Some(f) => f(size, weight, style)
     Option::None => -1.0
+  }
+}
+
+///|
+/// Whether the current host certifies that strings drawn solely from `chars` at `(size, weight, style)` may be
+/// assembled from single-glyph advances and optional pairwise kerning without contextual shaping, ligatures,
+/// reordering, or non-pairwise positioning. Returns false (fail-closed) when uncertified.
+pub fn shape_num_table_ok(size : Double, weight : Int, style : Int, chars : String) -> Bool {
+  current.v.shape_num_table_ok(size, weight, style, chars)
+}
+
+///|
+/// This host's shape_num_table_ok: false where it does not certify the alphabet.
+pub fn Host::shape_num_table_ok(self : Host, size : Double, weight : Int, style : Int, chars : String) -> Bool {
+  match self.shape_num_table_ok {
+    Some(f) => f(size, weight, style, chars)
+    Option::None => false
   }
 }
 

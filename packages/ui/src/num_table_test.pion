@@ -1,0 +1,1014 @@
+// Tests for the numeric/punctuation shaping fast path (`NumTable`),
+// `ViewBlock` buffer reuse safety with shared `KeptGlyphs`, and dense glyph
+// blitting on plain blocks with background fills (`ground_n > 0`).
+
+fn nt_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("num_table check failed: " + msg)
+  }
+}
+
+fn nt_same_shaped(a : Shaped, b : Shaped) -> Bool {
+  if a.count() != b.count() || a.has_cjk() != b.has_cjk() || a.one_line_w().to_bits() != b.one_line_w().to_bits() {
+    return false
+  }
+  let n = a.count()
+  for i in 0..<n {
+    if a.adv[i].to_bits() != b.adv[i].to_bits() || a.keys[i] != b.keys[i] {
+      return false
+    }
+    if a.start_at(i) != b.start_at(i) || a.len_at(i) != b.len_at(i) || a.cu_at(i) != b.cu_at(i) {
+      return false
+    }
+  }
+  true
+}
+
+test "num_table: de Bruijn order-2 sequence covers every ordered pair" {
+  let n = num_tab17_chars.length()
+  for rev in [false, true] {
+    let seq = num_db_seq(n, rev)
+    nt_check(seq.length() == n * n + 1, "length must be n*n+1")
+    let seen = FixedArray::make(n * n, false)
+    let mut cnt = 0
+    for i in 0..<(seq.length() - 1) {
+      let p = seq[i] * n + seq[i + 1]
+      if !seen[p] {
+        seen[p] = true
+        cnt = cnt + 1
+      }
+    }
+    nt_check(cnt == n * n, "must cover all n*n ordered pairs (rev=\{rev}, got \{cnt})")
+  }
+}
+
+fn nt_warm_misses(size : Double, weight : Int, style : Int, count : Int) -> Unit {
+  for i in 0..<count {
+    ignore(shape("\{900000 + i}", size, weight, style=style))
+  }
+}
+
+test "num_table: zero-kern fast path matches h_shape and skips shapes map" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0)
+  clear_shapes()
+  let size = 11.0
+  let weight = 400
+  let style = 0
+  let samples = ["0.00", "12.34", "999.99", "$84,611.20", "+3.88%", "-#10217", "10.09"]
+  let font = font_shape_entry(size, weight, style, 0.0, 0, 100, 0, false)
+  // First 63 distinct cold numeric misses must NOT probe or allocate `num_seen_fp`.
+  nt_warm_misses(size, weight, style, num_table_probe_after - 1)
+  nt_check(font.num_table is Option::None, "must not probe before num_table_probe_after misses")
+  nt_check(font.num_seen_fp is Option::None, "num_seen_fp must stay None before probe")
+  nt_check(font.num_misses == num_table_probe_after - 1, "num_misses mismatch: \{font.num_misses}")
+  let shaped0 = shape("123.45", size, weight, style=style)
+  match font.num_table {
+    Some(nt) => nt_check(nt.mode == 1 && nt.full, "FakeHost must self-prove TAB_17 mode=1, got mode=\{nt.mode} full=\{nt.full}")
+    Option::None => nt_check(false, "font.num_table should be populated on miss #\{num_table_probe_after}")
+  }
+  nt_check(font.num_seen_fp is Some(_), "num_seen_fp must be allocated lazily on certified fast path")
+  nt_check(!font.map.contains("123.45"), "first miss on numeric fast path must not insert into shapes map")
+  // Verify bit-exact parity against full `shape_made` for every sample (first miss -> uncached, 2nd hit -> promoted).
+  let calls_before = fake_shape_calls.v
+  fake_shape_calls.v = Some(0)
+  for s in samples {
+    let fast = shape(s, size, weight, style=style)
+    let slow = shape_made(s, size, weight, style, 0.0, false, font.map, 0, 100, 0, 1.0)
+    nt_check(nt_same_shaped(fast, slow), "sample '\{s}' must match shape_made bit-for-bit")
+    nt_check(fast.one_line_w().to_bits() == slow.one_line_w().to_bits(), "one_w mismatch on '\{s}'")
+  }
+  // Only `shape_made` should have hit `FakeHost::shape`, never `shape`.
+  nt_check(fake_shape_calls.v == Some(samples.length()), "fast path must call h_shape 0 times, got \{fake_shape_calls.v.unwrap_or(-1)} for \{samples.length()} slow shapes")
+  fake_shape_calls.v = calls_before
+  // Second hit on "123.45" promotes it into `font.map` with zero host calls; third hit serves from `font.map`.
+  let calls_p = fake_shape_calls.v
+  fake_shape_calls.v = Some(0)
+  let shaped1 = shape("123.45", size, weight, style=style)
+  nt_check(font.map.contains("123.45"), "second hit must promote into font.map")
+  nt_check(!shaped1.is_uncached(), "promoted shape must not carry shaped_uncached")
+  nt_check(nt_same_shaped(shaped0, shaped1), "promoted shape must match first miss")
+  let shaped2 = shape("123.45", size, weight, style=style)
+  nt_check(physical_equal(shaped1, shaped2), "third hit must return cached shape from font.map")
+  nt_check(fake_shape_calls.v == Some(0), "promotion and cache hit must make 0 host shape calls")
+  fake_shape_calls.v = calls_p
+  // `clear_shapes()` resets `num_table`, `num_table_shape`, `num_table_cert`, `num_seen_fp`, and `num_misses`.
+  clear_shapes()
+  nt_check(font.num_table is Option::None, "clear_shapes must reset num_table")
+  nt_check(font.num_table_shape is Option::None, "clear_shapes must reset num_table_shape")
+  nt_check(font.num_table_cert is Option::None, "clear_shapes must reset num_table_cert")
+  nt_check(font.num_seen_fp is Option::None, "clear_shapes must reset num_seen_fp")
+  nt_check(font.num_misses == 0, "clear_shapes must reset num_misses")
+  t.dispose()
+}
+
+test "num_table: pairwise kerning mode=2, uncertified rejection, and mode=1 reversed probe" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0)
+  clear_shapes()
+  let h = hostapi::host()
+  let prev_shape = h.shape
+  let prev_ok = h.shape_num_table_ok
+  // Custom host with deterministic pair kerning between '0'..'9' and '.'.
+  let kern_shape = fn(text : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
+    let n = text.length()
+    for i in 0..<n {
+      let c = text.code_unit_at(i)
+      let base_adv = if c == 46 { size * 0.25 } else { size * 0.55 }
+      let next_c = if i + 1 < n { text.code_unit_at(i + 1) } else { -1 }
+      let kern = if next_c == 46 && c == 55 {
+        -size * 0.08
+      } else if c == 48 && next_c == 55 {
+        -size * 0.03
+      } else if c == 55 && next_c == 48 {
+        -size * 0.02
+      } else {
+        0.0
+      }
+      out[i * 4] = i.to_double()
+      out[i * 4 + 1] = 1.0
+      out[i * 4 + 2] = base_adv + kern
+      out[i * 4 + 3] = (1000 + c).to_double()
+    }
+    n
+  }
+  // Without explicit host certification, replacing `h.shape` must fail closed (mode=3) without allocating num_seen_fp.
+  h.shape = kern_shape
+  clear_shapes()
+  let font_uncert = font_shape_entry(13.0, 400, 0, 0.0, 0, 100, 0, false)
+  nt_warm_misses(13.0, 400, 0, num_table_probe_after - 1)
+  let _ = shape("7.07", 13.0, 400, style=0)
+  match font_uncert.num_table {
+    Some(nt) => nt_check(nt.mode == 3, "uncertified custom shape must reject (mode=3), got \{nt.mode}")
+    Option::None => nt_check(false, "expected rejected num_table")
+  }
+  nt_check(font_uncert.num_seen_fp is Option::None, "rejected font must not allocate num_seen_fp")
+  // With explicit certification on `kern_shape`, mode=2 is proved and matches `shape_made`.
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { physical_equal(hostapi::host().shape, kern_shape) })
+  clear_shapes()
+  let font = font_shape_entry(13.0, 400, 0, 0.0, 0, 100, 0, false)
+  nt_warm_misses(13.0, 400, 0, num_table_probe_after - 1)
+  let f0 = shape("7.07", 13.0, 400, style=0)
+  match font.num_table {
+    Some(nt) => nt_check(nt.mode == 2 && nt.full, "certified pair-kerned host must prove mode=2, got \{nt.mode}")
+    Option::None => nt_check(false, "expected num_table")
+  }
+  nt_check(!font.map.contains("7.07"), "first miss in mode=2 must not pollute shapes map")
+  for s in ["7.07", "07.70", "123.45", "$7.00+7.7%"] {
+    let fast = shape(s, 13.0, 400, style=0)
+    let slow = shape_made(s, 13.0, 400, 0, 0.0, false, font.map, 0, 100, 0, 1.0)
+    nt_check(nt_same_shaped(fast, slow), "mode=2 mismatch on '\{s}'")
+  }
+  ignore(f0)
+  // Host with context-dependent 3-char kerning must be rejected (mode=3) even if certified.
+  let ctx_shape = fn(text : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
+    let n = text.length()
+    for i in 0..<n {
+      let c = text.code_unit_at(i)
+      let bump = if i > 0 && i + 1 < n && text.code_unit_at(i - 1) == 48 && c == 49 && text.code_unit_at(i + 1) == 50 {
+        size * 0.1
+      } else {
+        0.0
+      }
+      out[i * 4] = i.to_double()
+      out[i * 4 + 1] = 1.0
+      out[i * 4 + 2] = size * 0.5 + bump
+      out[i * 4 + 3] = (2000 + c).to_double()
+    }
+    n
+  }
+  h.shape = ctx_shape
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { true })
+  clear_shapes()
+  let font2 = font_shape_entry(13.0, 400, 0, 0.0, 0, 100, 0, false)
+  nt_warm_misses(13.0, 400, 0, num_table_probe_after - 1)
+  let _ = shape("012", 13.0, 400, style=0)
+  match font2.num_table {
+    Some(nt) => nt_check(nt.mode == 3, "3-char context kerning must reject (mode=3), got \{nt.mode}")
+    Option::None => nt_check(false, "expected rejected num_table")
+  }
+  nt_check(font2.map.contains("012"), "rejected font must fall back to shapes map")
+  // Zero-kern anomaly appearing only in the reversed de Bruijn sequences (TAB17 and DOT11) must reject mode=1.
+  let rev_s = num_db_string(num_tab17_chars, num_db_seq(num_tab17_chars.length(), true))
+  let rev_dot_s = num_db_string(num_dot_chars, num_db_seq(num_dot_chars.length(), true))
+  let rev_only_shape = fn(text : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
+    let n = text.length()
+    let hit = text == rev_s || text == rev_dot_s
+    for i in 0..<n {
+      let c = text.code_unit_at(i)
+      out[i * 4] = i.to_double()
+      out[i * 4 + 1] = 1.0
+      out[i * 4 + 2] = if hit && i == 2 { size * 0.7 } else { size * 0.5 }
+      out[i * 4 + 3] = (3000 + c).to_double()
+    }
+    n
+  }
+  h.shape = rev_only_shape
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { true })
+  clear_shapes()
+  let font3 = font_shape_entry(13.0, 400, 0, 0.0, 0, 100, 0, false)
+  nt_warm_misses(13.0, 400, 0, num_table_probe_after - 1)
+  let _ = shape("123", 13.0, 400, style=0)
+  match font3.num_table {
+    Some(nt) => nt_check(nt.mode == 3, "reversed-sequence anomaly must reject mode=1 (mode=3), got \{nt.mode}")
+    Option::None => nt_check(false, "expected rejected num_table")
+  }
+  h.shape = prev_shape
+  h.shape_num_table_ok = prev_ok
+  clear_shapes()
+  t.dispose()
+}
+
+fn nt_live_lay0_slots() -> Int {
+  text_cache.lay0s.tl.length() - text_cache.lay0s.free.length()
+}
+
+test "num_table: no lay0s leak, fresh queue dedup, prewarm agreement" {
+  // 1. 1000-frame alternating 13x90 wrapped cell must clear back to 0 lay0s slots.
+  let sig = signals::signal(1)
+  let t1 = Tester::tree(w=320.0, h=120.0, begun=tester_as_device, fn(root : view::View) {
+    root.box(fn(cell : view::View) {
+      cell.size(13.0, 90.0).ground(0xC6E9C8FFL).words(
+        view::Live::By(fn() { "\{sig.get()}.45" }),
+        ink=0x101010FFL,
+        look=view::WordsLook::of(11.0, weight=400, wrap=true),
+      ) |> ignore
+    }) |> ignore
+  })
+  clear_shapes()
+  let before_ui = nt_live_lay0_slots()
+  for i in 0..<1000 {
+    sig.set(i % 2 + 1)
+    t1.frame(ms=16.0)
+  }
+  clear_shapes()
+  nt_check(nt_live_lay0_slots() == before_ui, "alternating cell lay0s leaked: \{before_ui} -> \{nt_live_lay0_slots()}")
+  t1.dispose()
+
+  // 2. 100,000 layout_text calls with periodic clear_shapes() must stay bounded and clear to 0.
+  let t2 = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0)
+  clear_shapes()
+  let before_lay = nt_live_lay0_slots()
+  for step in 0..<4 {
+    ignore(step)
+    for _ in 0..<25000 {
+      ignore(layout_text("12", 14.0, 400, 200.0, false))
+    }
+    let mid = nt_live_lay0_slots()
+    nt_check(mid <= before_lay + 1, "repeated layout_text('12') grew lay0s to \{mid}")
+    clear_shapes()
+    nt_check(nt_live_lay0_slots() == before_lay, "clear_shapes failed to release lay0s: \{nt_live_lay0_slots()}")
+  }
+  // First 63 cold misses bypass probing and use normal lay0s; once warmed at miss 64,
+  // subsequent one-shot numeric strings must occupy 0 additional lay0s slots.
+  for i in 0..<2000 {
+    ignore(layout_text("\{100000 + i}", 14.0, 400, 200.0, false))
+  }
+  let warm_lay = nt_live_lay0_slots()
+  nt_check(warm_lay - before_lay == num_table_probe_after - 1, "one-shot numeric layout_text before warmup should occupy \{num_table_probe_after - 1} lay0s slots, got \{warm_lay - before_lay}")
+  for i in 2000..<4000 {
+    ignore(layout_text("\{100000 + i}", 14.0, 400, 200.0, false))
+  }
+  nt_check(nt_live_lay0_slots() == warm_lay, "post-warmup one-shot numeric layout_text must occupy 0 lay0s slots, got \{nt_live_lay0_slots() - warm_lay}")
+  clear_shapes()
+  nt_check(nt_live_lay0_slots() == before_lay, "clear_shapes failed to release warmup lay0s: \{nt_live_lay0_slots()}")
+
+  // 3. `text_cache.fresh` deduplicates numeric keys across repeated calls (no starvation of "34").
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  text_cache.defer_glyphs = false
+  text_cache.fresh.clear()
+  num_table_clear_fresh_masks()
+  for _ in 0..<2048 {
+    ignore(shape("12", 14.0, 400))
+  }
+  let repeated = text_cache.fresh.length()
+  ignore(shape("34", 14.0, 400))
+  let total = text_cache.fresh.length()
+  glyphs_ahead()
+  nt_check(repeated == 2 && total == 4 && asked.length() == 4, "fresh dedup failed: repeated=\{repeated} total=\{total} asked=\{asked.length()}")
+  nt_check(asked[0] == 49 && asked[1] == 50 && asked[2] == 51 && asked[3] == 52, "fresh keys mismatch")
+  // Disabling `glyphs_ahead_able` and running `glyphs_ahead()` must clear `nt.fresh_mask`.
+  let h = hostapi::host()
+  let prev_able = h.glyphs_ahead_able
+  h.glyphs_ahead_able = fn() { false }
+  glyphs_ahead()
+  let f14 = font_shape_entry(14.0, 400, 0, 0.0, 0, 100, 0, false)
+  let mask_after_disable = match f14.num_table {
+    Some(nt) => nt.fresh_mask
+    Option::None => -1
+  }
+  nt_check(mask_after_disable == 0, "disabling glyphs_ahead_able must clear fresh_mask, got \{mask_after_disable}")
+  // Re-entrant `glyphs_ahead_able()` calling `shape("89", ...)` must not corrupt `"56"`'s queued keys or mask.
+  let re_able = signals::ref_new(false)
+  h.glyphs_ahead_able = fn() {
+    if !re_able.v {
+      re_able.v = true
+      ignore(shape("89", 14.0, 400))
+    }
+    true
+  }
+  text_cache.fresh.clear()
+  num_table_clear_fresh_masks()
+  ignore(shape("56", 14.0, 400))
+  let has_5 = text_cache.fresh.contains(53)
+  let has_6 = text_cache.fresh.contains(54)
+  nt_check(has_5 && has_6, "re-entrant glyphs_ahead_able corrupted fresh keys for '56'")
+  h.glyphs_ahead_able = prev_able
+  fake_ahead.v = None
+  clear_shapes()
+
+  // 4. `prewarm_plan_shape` and `shape` agree when `prewarm_shapes` is non-empty.
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("12", 14.0, 400))
+  fake_shape_calls.v = Some(0)
+  let key = prewarm_key("other", 14.0, 400, 0)
+  prewarm_shape_put(key, PrewarmShape::{ gen: text_cache.generation, face_gen: prewarm_face_gen.v, owner: 44, seq: 321, n: 0, data: ImmArray::new(), takes: 1 })
+  let out : Array[RichPrewarmReq] = []
+  prewarm_plan_shape("34", 14.0, 400, 0, 0.0, None, false, out)
+  ignore(shape("34", 14.0, 400))
+  let calls = fake_shape_calls.v.unwrap_or(-1)
+  nt_check(out.length() == 1 && calls == 1, "prewarm plan/exec mismatch: planned=\{out.length()} host_calls=\{calls}")
+  fake_shape_calls.v = None
+  clear_shapes()
+
+  // 5. Promoted dynamic numeric pairs must trigger `shapes_thin()` so `text_cache.shaped` stays bounded.
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  let total_pairs = shapes_most + 2000
+  for i in 0..<total_pairs {
+    if i % 256 == 0 {
+      text_cache.frame = text_cache.frame + 1
+    }
+    let s = "\{200000 + i}"
+    ignore(shape(s, 14.0, 400))
+    ignore(shape(s, 14.0, 400))
+  }
+  nt_check(text_cache.shaped <= shapes_most + 512, "promoted numeric strings bypassed shapes_thin: shaped=\{text_cache.shaped} most=\{shapes_most}")
+  clear_shapes()
+  t2.dispose()
+}
+
+test "num_table: host swap invalidation, cert revocation, and re-entrant probe isolation" {
+  // 1. Host swap via `set_host(Host::noop())` with identical `atlas_generation` must invalidate NumTable.
+  let t = Tester::new(fn(_c) { () }, w=160.0, h=100.0, scale=2.0)
+  let h = hostapi::host()
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("12", 14.0, 400))
+  // Revoking `shape_num_table_ok` with identical `h.shape` must immediately invalidate NumTable and prewarm agreement.
+  let prev_cert = h.shape_num_table_ok
+  h.shape_num_table_ok = None
+  let f14 = font_shape_entry(14.0, 400, 0, 0.0, 0, 100, 0, false)
+  nt_check(!num_table_host_valid(f14), "revoking shape_num_table_ok must invalidate num_table_host_valid")
+  nt_check(!num_table_covers(f14, "34"), "revoking shape_num_table_ok must invalidate num_table_covers")
+  let rev_out : Array[RichPrewarmReq] = []
+  prewarm_plan_shape("34", 14.0, 400, 0, 0.0, None, false, rev_out)
+  nt_check(rev_out.length() == 1, "prewarm_plan_shape must plan cold shape after cert revocation")
+  h.shape_num_table_ok = prev_cert
+  clear_shapes()
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("12", 14.0, 400))
+  let replacement = fn(text : String, _size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
+    for i in 0..<text.length() {
+      out[i * 4] = i.to_double()
+      out[i * 4 + 1] = 1.0
+      out[i * 4 + 2] = 17.0
+      out[i * 4 + 3] = (7100 + text.code_unit_at(i)).to_double()
+    }
+    text.length()
+  }
+  let next = hostapi::Host::noop()
+  next.shape = replacement
+  let same_gen = hostapi::atlas_generation()
+  next.atlas_generation = fn() { same_gen }
+  hostapi::set_host(next)
+  let now = shape("34", 14.0, 400)
+  text_arrive(scale=2.0)
+  let after = shape("56", 14.0, 400)
+  clear_shapes()
+  let reset = shape("78", 14.0, 400)
+  nt_check(now.one_line_w() == 34.0 && after.one_line_w() == 34.0 && reset.one_line_w() == 34.0, "host swap stale table: now=\{now.one_line_w()} after=\{after.one_line_w()} reset=\{reset.one_line_w()}")
+  hostapi::set_host(h)
+  clear_shapes()
+
+  // 2. Re-entrant `shape("89")` during probe of `shape("12")` must not corrupt outer keys.
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after - 1)
+  let orig = h.shape
+  let nested = signals::ref_new(false)
+  h.shape = fn(text, size, weight, style, out) {
+    if !nested.v {
+      nested.v = true
+      ignore(shape("89", 13.0, 400))
+    }
+    orig(text, size, weight, style, out)
+  }
+  let outer = shape("12", 14.0, 400)
+  nt_check(outer.keys[0] == 49 && outer.keys[1] == 50, "re-entrant shape corrupted outer keys: got \{outer.keys[0]},\{outer.keys[1]} expected 49,50")
+  h.shape = orig
+  clear_shapes()
+
+  // 3. Promoted NumTable entries in `font.map` must be invalidated on pure cert revocation or cert replacement.
+  let prev_cert2 = h.shape_num_table_ok
+  let orig_shape2 = h.shape
+  let shape_calls = signals::ref_new(0)
+  let wide_222 = signals::ref_new(false)
+  let wrapped_shape = fn(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    shape_calls.v = shape_calls.v + 1
+    let n = orig_shape2(text, size, weight, style, out)
+    if wide_222.v && text == "222" {
+      for i in 0..<n {
+        out[i * 4 + 2] = 19.0
+      }
+    }
+    n
+  }
+  let wrapped_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool {
+    physical_equal(hostapi::host().shape, wrapped_shape)
+  }
+  h.shape = wrapped_shape
+  h.shape_num_table_ok = Some(wrapped_cert)
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  let base_222_a = shape("222", 14.0, 400)
+  let base_222_b = shape("222", 14.0, 400)
+  nt_check(base_222_a.is_uncached() && !base_222_b.is_uncached() && base_222_b.is_from_num_table(), "second hit on '222' must promote with shaped_from_num_table")
+  let f14_prom = font_shape_entry(14.0, 400, 0, 0.0, 0, 100, 0, false)
+  let prom_plan0 : Array[RichPrewarmReq] = []
+  prewarm_plan_shape("222", 14.0, 400, 0, 0.0, None, false, prom_plan0)
+  nt_check(prom_plan0.length() == 0, "promoted '222' should plan 0 prewarm shapes while cert is valid")
+
+  // 3a. Pure cert revocation with identical `h.shape`: invalidates both `prewarm_plan_shape` and `shape`.
+  h.shape_num_table_ok = None
+  let rev_plan : Array[RichPrewarmReq] = []
+  prewarm_plan_shape("222", 14.0, 400, 0, 0.0, None, false, rev_plan)
+  nt_check(rev_plan.length() == 1, "cert revocation must invalidate promoted '222' for prewarm_plan_shape")
+  nt_check(f14_prom.map.get("222") is Option::None, "cert revocation must evict promoted '222' from font.map")
+
+  // Re-promote under same `h.shape`, then revoke and call `shape("222")` directly.
+  clear_shapes()
+  h.shape_num_table_ok = Some(wrapped_cert)
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("222", 14.0, 400))
+  ignore(shape("222", 14.0, 400))
+  nt_check(f14_prom.map.get("222") is Some(_), "re-promoted '222' must exist in font.map before shape revocation")
+  wide_222.v = true
+  shape_calls.v = 0
+  h.shape_num_table_ok = None
+  let rev_222 = shape("222", 14.0, 400)
+  nt_check(shape_calls.v == 1 && rev_222.one_line_w() == 57.0, "revoked cert shape('222') must bypass evicted NumTable entry and return host width 57.0, got \{rev_222.one_line_w()} calls=\{shape_calls.v}")
+  nt_check(!rev_222.is_from_num_table(), "fresh host-shaped '222' must not carry shaped_from_num_table")
+
+  // 3b. Pure cert replacement with identical `h.shape`: invalidates both `prewarm_plan_shape` and `shape`.
+  clear_shapes()
+  wide_222.v = false
+  h.shape_num_table_ok = Some(wrapped_cert)
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("222", 14.0, 400))
+  ignore(shape("222", 14.0, 400))
+  nt_check(f14_prom.map.get("222") is Some(_), "re-promoted '222' must exist in font.map before cert swap")
+  let alt_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool { false }
+  h.shape_num_table_ok = Some(alt_cert)
+  let swap_plan : Array[RichPrewarmReq] = []
+  prewarm_plan_shape("222", 14.0, 400, 0, 0.0, None, false, swap_plan)
+  nt_check(swap_plan.length() == 1, "cert replacement must invalidate promoted '222' for prewarm_plan_shape")
+  nt_check(f14_prom.map.get("222") is Option::None, "cert replacement must evict promoted '222' from font.map")
+
+  clear_shapes()
+  h.shape_num_table_ok = Some(wrapped_cert)
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  ignore(shape("222", 14.0, 400))
+  ignore(shape("222", 14.0, 400))
+  wide_222.v = true
+  shape_calls.v = 0
+  h.shape_num_table_ok = Some(alt_cert)
+  let swap_222 = shape("222", 14.0, 400)
+  nt_check(shape_calls.v == 1 && swap_222.one_line_w() == 57.0, "replaced cert shape('222') must bypass evicted NumTable entry and return host width 57.0, got \{swap_222.one_line_w()} calls=\{shape_calls.v}")
+  h.shape = orig_shape2
+  h.shape_num_table_ok = prev_cert2
+  clear_shapes()
+  t.dispose()
+}
+
+test "view_block buffer reuse: shared KeptGlyphs is never recycled, unshared buffers are reused" {
+  let sig = signals::signal(1)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(w=320.0, h=120.0, fn(root : view::View) {
+    root.box(fn(cell : view::View) {
+      ids.push(cell.id())
+      cell.size(64.0, 24.0).ground(0xC6E9C8FFL).words(
+        view::Live::By(fn() { "\{sig.get()}.45" }),
+        ink=0x101010FFL,
+        look=view::WordsLook::of(11.0, weight=400, wrap=false),
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(ms=16.0)
+  let id = ids[0]
+  let b0 = match view_blocks.get(id) {
+    Some(b) => b
+    Option::None => panic("expected ViewBlock")
+  }
+  nt_check(b0.ground_n == 1 && (b0.bits & vb_dense_plain_glyphs) != 0L, "plain bg+text cell should have vb_dense_plain_glyphs")
+  // Trigger eviction -> recycle -> rebuild on next frame.
+  let saved_inst = b0.inst
+  sig.set(2)
+  t.frame(ms=16.0)
+  let b1 = match view_blocks.get(id) {
+    Some(b) => b
+    Option::None => panic("expected rebuilt ViewBlock")
+  }
+  nt_check(physical_equal(saved_inst, b1.inst), "same-size unshared inst buffer should be reused")
+  // If KeptGlyphs is marked shared (as ride_glyphs_kept does), it must NOT be recycled.
+  let shared_kept = b1.kept
+  shared_kept.shared = true
+  let saved_len = shared_kept.len
+  sig.set(3)
+  t.frame(ms=16.0)
+  let b2 = match view_blocks.get(id) {
+    Some(b) => b
+    Option::None => panic("expected rebuilt ViewBlock 2")
+  }
+  nt_check(!physical_equal(shared_kept, b2.kept), "shared KeptGlyphs must never be recycled")
+  nt_check(shared_kept.len == saved_len, "shared KeptGlyphs contents must remain intact")
+  t.dispose()
+}
+
+test "num_table: reentrant glyphs_ahead_able same-key, clear_shapes, and cert revocation" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=1.0)
+  let h = hostapi::host()
+  let save_able = h.glyphs_ahead_able
+  let save_shape = h.shape
+  let save_cert = h.shape_num_table_ok
+  let f = font_shape_entry(14.0, 400, 0, 0.0, 0, 100, 0, false)
+  clear_shapes()
+  let base_slots = nt_live_lay0_slots()
+
+  // 1. Same-key re-entrancy during promotion in mode=1 with glyphs_ahead_able returning true and false.
+  for able_ret in [true, false] {
+    clear_shapes()
+    nt_warm_misses(14.0, 400, 0, num_table_probe_after - 1)
+    ignore(shape("222", 14.0, 400))
+    let armed = signals::ref_new(true)
+    let inner = signals::ref_new(-1)
+    h.glyphs_ahead_able = fn() {
+      if armed.v {
+        armed.v = false
+        inner.v = layout_text("222", 14.0, 400, 140.0, false).shaped.lay0_id()
+      }
+      able_ret
+    }
+    let outer = shape("222", 14.0, 400)
+    h.glyphs_ahead_able = save_able
+    let id = inner.v
+    nt_check(id >= 0, "re-entrant layout_text must allocate lay0 slot (able=\{able_ret})")
+    nt_check(outer.lay0_id() == id && physical_equal(outer, text_cache.lay0s.tl[id].shaped), "outer shape must reuse inner promoted entry (able=\{able_ret})")
+    nt_check(f.map.length() == text_cache.shaped, "map/shaped count mismatch (able=\{able_ret}): map=\{f.map.length()} shaped=\{text_cache.shaped}")
+    nt_check(nt_live_lay0_slots() == base_slots + 1, "expected 1 live lay0 slot before clear (able=\{able_ret}), got \{nt_live_lay0_slots()} base=\{base_slots}")
+    clear_shapes()
+    nt_check(f.map.length() == 0 && text_cache.shaped == 0 && nt_live_lay0_slots() == base_slots, "lay0 slot leaked after clear_shapes (able=\{able_ret}): slots=\{nt_live_lay0_slots()} base=\{base_slots}")
+  }
+
+  // 2. Same-key and other-key re-entrancy in mode=2 (certified pair-kerned host).
+  let kern_shape = fn(text : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
+    let n = text.length()
+    for i in 0..<n {
+      let c = text.code_unit_at(i)
+      let base_adv = if c == 46 { size * 0.25 } else { size * 0.55 }
+      let next_c = if i + 1 < n { text.code_unit_at(i + 1) } else { -1 }
+      let kern = if next_c == 46 && c == 55 {
+        -size * 0.08
+      } else if c == 48 && next_c == 55 {
+        -size * 0.03
+      } else {
+        0.0
+      }
+      out[i * 4] = i.to_double()
+      out[i * 4 + 1] = 1.0
+      out[i * 4 + 2] = base_adv + kern
+      out[i * 4 + 3] = (1200 + c).to_double()
+    }
+    n
+  }
+  let kern_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool {
+    physical_equal(hostapi::host().shape, kern_shape)
+  }
+  h.shape = kern_shape
+  h.shape_num_table_ok = Some(kern_cert)
+  for same_key in [true, false] {
+    clear_shapes()
+    nt_warm_misses(14.0, 400, 0, num_table_probe_after - 1)
+    ignore(shape("222", 14.0, 400))
+    match f.num_table {
+      Some(nt) => nt_check(nt.mode == 2, "expected mode=2 for kern_shape, got \{nt.mode}")
+      Option::None => nt_check(false, "expected num_table for kern_shape")
+    }
+    let target = if same_key { "222" } else { "999999" }
+    let armed = signals::ref_new(true)
+    let inner = signals::ref_new(-1)
+    h.glyphs_ahead_able = fn() {
+      if armed.v {
+        armed.v = false
+        inner.v = layout_text(target, 14.0, 400, 140.0, false).shaped.lay0_id()
+      }
+      true
+    }
+    let outer = shape("222", 14.0, 400)
+    h.glyphs_ahead_able = save_able
+    if same_key {
+      let id = inner.v
+      nt_check(id >= 0 && outer.lay0_id() == id && physical_equal(outer, text_cache.lay0s.tl[id].shaped), "mode=2 outer must reuse inner promoted entry")
+    }
+    nt_check(f.map.length() == text_cache.shaped, "mode=2 map/shaped mismatch (same_key=\{same_key}): map=\{f.map.length()} shaped=\{text_cache.shaped}")
+    clear_shapes()
+    nt_check(nt_live_lay0_slots() == base_slots, "mode=2 lay0 leaked after clear_shapes (same_key=\{same_key}): slots=\{nt_live_lay0_slots()} base=\{base_slots}")
+  }
+  h.shape = save_shape
+  h.shape_num_table_ok = save_cert
+
+  // 3. glyphs_ahead_able() calling clear_shapes() (alone and followed by layout_text("222")).
+  for relayout in [false, true] {
+    clear_shapes()
+    nt_warm_misses(14.0, 400, 0, num_table_probe_after - 1)
+    ignore(shape("222", 14.0, 400))
+    let armed = signals::ref_new(true)
+    let inner = signals::ref_new(-1)
+    h.glyphs_ahead_able = fn() {
+      if armed.v {
+        armed.v = false
+        clear_shapes()
+        if relayout {
+          inner.v = layout_text("222", 14.0, 400, 140.0, false).shaped.lay0_id()
+        }
+      }
+      true
+    }
+    let outer = shape("222", 14.0, 400)
+    h.glyphs_ahead_able = save_able
+    nt_check(f.map.length() == text_cache.shaped && f.map.length() == 1, "clear_shapes in callback count mismatch (relayout=\{relayout}): map=\{f.map.length()} shaped=\{text_cache.shaped}")
+    if relayout {
+      let id = inner.v
+      nt_check(id >= 0 && outer.lay0_id() == id, "clear_shapes+relayout must reuse inner lay0 slot")
+    }
+    nt_check(!outer.is_from_num_table(), "post-clear shape must fall back to host shape")
+    clear_shapes()
+    nt_check(f.map.length() == 0 && text_cache.shaped == 0 && nt_live_lay0_slots() == base_slots, "clear_shapes in callback leaked slots (relayout=\{relayout}): slots=\{nt_live_lay0_slots()} base=\{base_slots}")
+  }
+
+  // 4. glyphs_ahead_able() revoking or replacing shape_num_table_ok (alone and with layout_text("222")).
+  for replace_cert in [false, true] {
+    for relayout in [false, true] {
+      clear_shapes()
+      let wide_222 = signals::ref_new(false)
+      let wrapped_shape = fn(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+        let n = save_shape(text, size, weight, style, out)
+        if wide_222.v && text == "222" {
+          for i in 0..<n {
+            out[i * 4 + 2] = 19.0
+          }
+        }
+        n
+      }
+      let wrapped_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool {
+        physical_equal(hostapi::host().shape, wrapped_shape)
+      }
+      let reject_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool { false }
+      h.shape = wrapped_shape
+      h.shape_num_table_ok = Some(wrapped_cert)
+      nt_warm_misses(14.0, 400, 0, num_table_probe_after - 1)
+      ignore(shape("222", 14.0, 400))
+      let armed = signals::ref_new(true)
+      let inner = signals::ref_new(-1)
+      h.glyphs_ahead_able = fn() {
+        if armed.v {
+          armed.v = false
+          wide_222.v = true
+          h.shape_num_table_ok = if replace_cert { Some(reject_cert) } else { None }
+          if relayout {
+            inner.v = layout_text("222", 14.0, 400, 140.0, false).shaped.lay0_id()
+          }
+        }
+        true
+      }
+      let outer = shape("222", 14.0, 400)
+      h.glyphs_ahead_able = save_able
+      nt_check(outer.one_line_w() == 57.0 && !outer.is_from_num_table(), "cert change in callback must fall back to new host width 57.0 (replace=\{replace_cert} relayout=\{relayout}), got \{outer.one_line_w()}")
+      if relayout {
+        let id = inner.v
+        nt_check(id >= 0 && outer.lay0_id() == id, "cert change+relayout must reuse inner lay0 slot")
+      }
+      nt_check(f.map.length() == text_cache.shaped, "cert change in callback count mismatch (replace=\{replace_cert} relayout=\{relayout}): map=\{f.map.length()} shaped=\{text_cache.shaped}")
+      clear_shapes()
+      nt_check(nt_live_lay0_slots() == base_slots, "cert change in callback leaked slots: slots=\{nt_live_lay0_slots()} base=\{base_slots}")
+      h.shape = save_shape
+      h.shape_num_table_ok = save_cert
+    }
+  }
+
+  // 5. Multi-frame words_ahead same-key re-entrancy must never accumulate orphan lay0 slots.
+  clear_shapes()
+  let pending = signals::ref_new("")
+  let left = signals::ref_new(0)
+  let entered = signals::ref_new(0)
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false, tabular=Some(false))
+  h.glyphs_ahead_able = fn() {
+    if left.v > 0 {
+      left.v = left.v - 1
+      if left.v == 0 {
+        entered.v = entered.v + 1
+        if words_ahead(pending.v, look, 0.0, 1.0) == 0.0 {
+          panic("empty inner words_ahead")
+        }
+      }
+    }
+    true
+  }
+  for j in 0..<(num_table_probe_after - 1) {
+    ignore(words_ahead("\{900000 + j}", look, 0.0, 1.0))
+  }
+  for i in 1..<501 {
+    text_frame_step()
+    let text = "\{100000 + i}"
+    let first = words_ahead(text, look, 0.0, 1.0)
+    pending.v = text
+    left.v = 2
+    let second = words_ahead(text, look, 0.0, 1.0)
+    left.v = 0
+    nt_check(first == second && second > 0.0, "words_ahead re-entrant width mismatch at step \{i}")
+  }
+  h.glyphs_ahead_able = save_able
+  nt_check(entered.v == 500, "expected 500 re-entrancies, got \{entered.v}")
+  let live_before = nt_live_lay0_slots()
+  let map_before = f.map.length()
+  nt_check(live_before <= base_slots + map_before && map_before == text_cache.shaped, "live slots exceeded map or shaped mismatch: live=\{live_before} base=\{base_slots} map=\{map_before} shaped=\{text_cache.shaped}")
+  clear_shapes()
+  nt_check(nt_live_lay0_slots() == base_slots && f.map.length() == 0 && text_cache.shaped == 0, "multi-frame re-entrancy leaked after clear_shapes: slots=\{nt_live_lay0_slots()} base=\{base_slots}")
+  t.dispose()
+}
+
+fn nt_total_map_count() -> Int {
+  let mut count = 0
+  for f in text_cache.fonts {
+    count = count + f.map.length()
+  }
+  count
+}
+
+test "num_table: reentrant glyphs_ahead_able cache clear, face change, and host swap" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=1.0)
+  let h = hostapi::host()
+  let save_able = h.glyphs_ahead_able
+  let save_shape = h.shape
+  let save_auto = cjk_autospace()
+  let alt = fn(s : String, sz : Double, w : Int, st : Int, out : FixedArray[Double]) -> Int {
+    save_shape(s, sz, w, st, out)
+  }
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false, tabular=Some(false))
+  let measure = fn(s : String) -> Double { words_ahead(s, look, 0.0, 1.0) }
+  clear_shapes()
+  let base_slots = nt_live_lay0_slots()
+  let actions = ["change", "both", "clear", "clear-inner", "face", "swap", "late"]
+  for action in actions {
+    let armed = signals::ref_new(0)
+    let entered = signals::ref_new(0)
+    let nested = signals::ref_new(0.0)
+    h.glyphs_ahead_able = fn() {
+      if armed.v > 0 {
+        armed.v = armed.v - 1
+        if armed.v == 0 {
+          entered.v = entered.v + 1
+          if action == "change" || action == "both" {
+            set_cjk_autospace(!cjk_autospace())
+          }
+          if action == "clear" || action == "clear-inner" {
+            clear_shapes()
+          }
+          if action == "face" {
+            face_set_ligatures(1, entered.v % 2 == 0)
+          }
+          if action == "swap" || action == "late" {
+            h.shape = alt
+          }
+          if action != "change" && action != "clear" && action != "face" {
+            nested.v = measure("222")
+          }
+        }
+      }
+      true
+    }
+    for step in 1..<21 {
+      h.shape = save_shape
+      text_frame_step()
+      for j in 0..<(num_table_probe_after - 1) {
+        ignore(measure("\{900000 + j}"))
+      }
+      let first = measure("222")
+      armed.v = if action == "late" { 3 } else { 2 }
+      let second = measure("222")
+      armed.v = 0
+      nt_check(first == second && first > 0.0, "swap action=\{action} step=\{step} width mismatch: \{first} vs \{second}")
+      nt_check(nt_total_map_count() == text_cache.shaped, "swap action=\{action} step=\{step} count mismatch: map=\{nt_total_map_count()} shaped=\{text_cache.shaped}")
+      clear_shapes()
+      nt_check(nt_live_lay0_slots() == base_slots && nt_total_map_count() == 0 && text_cache.shaped == 0, "swap action=\{action} step=\{step} leaked slots: live=\{nt_live_lay0_slots()} base=\{base_slots}")
+    }
+    nt_check(entered.v == 20, "swap action=\{action} expected 20 entries, got \{entered.v}")
+  }
+  h.glyphs_ahead_able = save_able
+  h.shape = save_shape
+  set_cjk_autospace(save_auto)
+  face_set_ligatures(1, true)
+  clear_shapes()
+  t.dispose()
+}
+
+test "num_table: reentrant laid_ahead_layout slot reassignment and eviction" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=1.0)
+  let h = hostapi::host()
+  let save_able = h.glyphs_ahead_able
+  let save_shape = h.shape
+  let save_cert = h.shape_num_table_ok
+  let save_auto = cjk_autospace()
+  let normal = view::WordsLook::of(14.0, weight=400, wrap=false, tabular=Some(false))
+  let narrow = view::WordsLook::of(14.0, weight=400, wrap=true, line=48.0, tabular=Some(false))
+  let full = fn(s : String, x : Double) -> Double { words_ahead(s, normal, x, 1.0) }
+  let reject_cert = fn(_size : Double, _weight : Int, _style : Int, _chars : String) -> Bool { false }
+  clear_shapes()
+  let base_slots = nt_live_lay0_slots()
+  for how in ["off", "swap", "clear", "revoke"] {
+    clear_shapes()
+    let left = signals::ref_new(0)
+    let inner = signals::ref_new(-1.0)
+    let entered = signals::ref_new(0)
+    h.glyphs_ahead_able = fn() {
+      if left.v > 0 {
+        left.v = left.v - 1
+        if left.v == 0 {
+          entered.v = entered.v + 1
+          if how == "swap" {
+            h.shape = fn(s, sz, w, st, out) { save_shape(s, sz, w, st, out) }
+          }
+          if how == "clear" {
+            clear_shapes()
+          }
+          if how == "revoke" {
+            h.shape_num_table_ok = Some(reject_cert)
+          }
+          inner.v = words_ahead("777", narrow, 0.5, 1.0, width=8.0)
+        }
+      }
+      true
+    }
+    for i in 0..<(num_table_probe_after - 1) {
+      ignore(full("\{900000 + i}", 0.0))
+    }
+    let a = full("222", 0.0)
+    let b = full("222", 0.0)
+    left.v = 2
+    let c = full("222", 0.5)
+    left.v = 0
+    let d = full("777", 0.5)
+    let e = full("777", 0.0)
+    set_cjk_autospace(!save_auto)
+    let clean = full("777", 0.5)
+    set_cjk_autospace(save_auto)
+    nt_check(entered.v == 1 && a == b && c == a && inner.v > 0.0, "other how=\{how} unexpected state: entered=\{entered.v} inner=\{inner.v} outer=\{c}")
+    nt_check(d == clean && e == clean, "other how=\{how} width corrupted: next=\{d} again=\{e} clean=\{clean}")
+    clear_shapes()
+    nt_check(nt_live_lay0_slots() == base_slots && nt_total_map_count() == 0 && text_cache.shaped == 0, "other how=\{how} leaked slots: live=\{nt_live_lay0_slots()} base=\{base_slots}")
+    h.glyphs_ahead_able = save_able
+    h.shape = save_shape
+    h.shape_num_table_ok = save_cert
+  }
+  t.dispose()
+}
+
+test "num_table: reentrant num_table_for probe stage" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=1.0)
+  let h = hostapi::host()
+  let save_able = h.glyphs_ahead_able
+  let save_shape = h.shape
+  let save_cert = h.shape_num_table_ok
+  let save_defer = text_cache.defer_glyphs
+  clear_shapes()
+  let base_slots = nt_live_lay0_slots()
+  for target in ["+222", "222"] {
+    for defer in [false, true] {
+      let nested = signals::ref_new(0)
+      let armed = signals::ref_new(false)
+      let inner_id = signals::ref_new(-1)
+      let sh = fn(s : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+        if armed.v && s == "0" {
+          armed.v = false
+          nested.v = nested.v + 1
+          inner_id.v = layout_text(target, 14.0, 400, 140.0, false).shaped.lay0_id()
+        }
+        save_shape(s, size, weight, style, out)
+      }
+      h.shape = sh
+      h.shape_num_table_ok = Some(fn(_, _, _, alphabet) { alphabet.length() == 11 })
+      h.glyphs_ahead_able = fn() { true }
+      text_cache.defer_glyphs = defer
+      clear_shapes()
+      for j in 0..<(num_table_probe_after - 1) {
+        ignore(shape("\{900000 + j}", 14.0, 400))
+      }
+      armed.v = true
+      let outer = layout_text(target, 14.0, 400, 140.0, false)
+      let f = font_shape_entry(14.0, 400, 0, 0.0, 0, 100, 0, false)
+      nt_check(nested.v == 1, "probe-stage target=\{target} defer=\{defer} expected nested=1, got \{nested.v}")
+      nt_check(inner_id.v >= 0 && outer.shaped.lay0_id() == inner_id.v, "probe-stage target=\{target} defer=\{defer} lost inner lay0 slot: inner=\{inner_id.v} outer=\{outer.shaped.lay0_id()}")
+      nt_check(f.map.length() == text_cache.shaped, "probe-stage target=\{target} defer=\{defer} count mismatch: map=\{f.map.length()} shaped=\{text_cache.shaped}")
+      clear_shapes()
+      nt_check(nt_live_lay0_slots() == base_slots && nt_total_map_count() == 0 && text_cache.shaped == 0, "probe-stage target=\{target} defer=\{defer} leaked slots: live=\{nt_live_lay0_slots()} base=\{base_slots}")
+      h.shape = save_shape
+      h.shape_num_table_ok = save_cert
+      h.glyphs_ahead_able = save_able
+      text_cache.defer_glyphs = save_defer
+    }
+  }
+  t.dispose()
+}
+
+// A draw-ahead cursor is of use only while its shape is kept, so none may outlive it, nor stand for one never kept.
+test "partial ahead: measured numbers that miss once leave no more cursors than kept shapes" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0)
+  let h = hostapi::host()
+  let able = h.glyphs_ahead_able
+  let ahead = h.glyphs_ahead
+  h.glyphs_ahead_able = fn() { true }
+  h.glyphs_ahead = fn(_k, _n) { () }
+  clear_shapes()
+  for i in 0..<3000 {
+    if i % 1000 == 0 {
+      text_frame_step()
+      glyphs_ahead()
+    }
+    let m = words_measured(
+      "\{10000000 + i}.25",
+      14.0,
+      400,
+      30.0,
+      false,
+      balance=false,
+      line=0.0,
+      spacing=0.0,
+      style=0,
+    )
+    if !(m.w > 30.0) {
+      panic("must overflow")
+    }
+  }
+  let records = text_cache.partial_ahead.length()
+  let kept = text_cache.shaped
+  h.glyphs_ahead_able = able
+  h.glyphs_ahead = ahead
+  clear_shapes()
+  t.dispose()
+  if records > kept {
+    panic("\{records} draw-ahead cursors for \{kept} kept shapes")
+  }
+}
+
+test "partial ahead: a certificate taken back leaves no cursor of the shapes it drops" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0)
+  let h = hostapi::host()
+  let able = h.glyphs_ahead_able
+  let ahead = h.glyphs_ahead
+  let cert = h.shape_num_table_ok
+  h.glyphs_ahead_able = fn() { true }
+  h.glyphs_ahead = fn(_k, _n) { () }
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { true })
+  clear_shapes()
+  for i in 0..<64 {
+    ignore(shape("\{90000000 + i}", 14.0, 400))
+  }
+  for i in 0..<100 {
+    // (asked for twice, so kept)
+    for _ in 0..<2 {
+      ignore(
+        words_measured(
+          "\{10000000 + i}.25",
+          14.0,
+          400,
+          30.0,
+          false,
+          balance=false,
+          line=0.0,
+          spacing=0.0,
+          style=0,
+        ),
+      )
+    }
+  }
+  let before = text_cache.partial_ahead.length()
+  h.shape_num_table_ok = None
+  ignore(shape("12345678", 14.0, 400))
+  let left = text_cache.partial_ahead.length()
+  h.shape_num_table_ok = cert
+  h.glyphs_ahead_able = able
+  h.glyphs_ahead = ahead
+  clear_shapes()
+  t.dispose()
+  if before != 100 {
+    panic("\{before} cursors before, not 100")
+  }
+  if left != 0 {
+    panic("\{left} cursors left of shapes dropped")
+  }
+}

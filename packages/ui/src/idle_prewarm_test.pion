@@ -799,7 +799,7 @@ test "idle prewarm step 6 records unique offscreen glyphs and step 7+ uploads in
   let recorded_scales = idle_prewarm_upload_scales.copy()
 
   // Set frame state guards right before Step 7 to verify Step 7 saves/restores them without pollution.
-  let kept_sentinel = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0, shape_base_sc: 0.0 }
+  let kept_sentinel = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0, shape_base_sc: 0.0, shared: true }
   let saved_kept = glyphs_kept.v
   let saved_phase = paint_phase.v
   let saved_drawn = paint_glyph_drawn.v

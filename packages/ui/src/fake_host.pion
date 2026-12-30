@@ -6216,7 +6216,19 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   }
   h.font_cap_height = Some(fn(a0, a1, a2) { self.font_cap_height(a0, a1, a2) })
   h.words_spaced = Some(fn() { self.words_spaced() })
-  h.shape = fn(a0, a1, a2, a3, a4) { self.shape(a0, a1, a2, a3, a4) }
+  let default_shape = fn(a0 : String, a1 : Double, a2 : Int, a3 : Int, a4 : FixedArray[Double]) -> Int {
+    self.shape(a0, a1, a2, a3, a4)
+  }
+  h.shape = default_shape
+  h.shape_num_table_ok = Some(fn(s, w, st, chars) {
+    if !physical_equal(hostapi::host().shape, default_shape) {
+      return false
+    }
+    match self.live {
+      Some(l) => l.host.shape_num_table_ok(s, w, st, chars)
+      Option::None => true
+    }
+  })
   h.text_key = fn(a0, a1, a2, a3) { self.text_key(a0, a1, a2, a3) }
   h.glyphs_ahead = fn(a0, a1) { self.glyphs_ahead(a0, a1) }
   h.glyphs_ahead_able = fn() { self.glyphs_ahead_able() }
