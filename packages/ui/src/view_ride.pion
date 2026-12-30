@@ -2184,6 +2184,58 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> In
 }
 
 ///|
+/// Check whether 4 consecutive Float32 slots starting at `off` bytes differ numerically (`-0.0f == +0.0f`, `NaN != NaN`).
+unsafe fn inst_slots_differ_4(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let lo = ptr_read_i64(pa, off)
+  let hi = ptr_read_i64(pa, off + 8L)
+  let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+  ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+  let bits = (lo ^ ptr_read_i64(pb, off)) | (hi ^ ptr_read_i64(pb, off + 8L))
+  if (bits | (nan & 0x8000000080000000L)) == 0L {
+    return false
+  }
+  if (bits & 0x7fffffff7fffffffL) != 0L {
+    return true
+  }
+  Float::from_bits(ptr_read_i32(pa, off)) != Float::from_bits(ptr_read_i32(pb, off)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 4L)) != Float::from_bits(ptr_read_i32(pb, off + 4L)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 8L)) != Float::from_bits(ptr_read_i32(pb, off + 8L)) ||
+  Float::from_bits(ptr_read_i32(pa, off + 12L)) != Float::from_bits(ptr_read_i32(pb, off + 12L))
+}
+
+///|
+/// Check whether two 64-float (256-byte) instances differ numerically (`-0.0f == +0.0f`, `NaN != NaN`).
+/// Checks chunk 0 (slots 0..7) first for fast early exit on changed geometry, then scans chunks 1..7 inline
+/// with zero nested calls on the common non-NaN, non-sign-diff path.
+unsafe fn inst_64_differ(pa : Ptr, pb : Ptr) -> Bool {
+  let mut off = 0L
+  while off < 256L {
+    let a0 = ptr_read_i64(pa, off)
+    let a1 = ptr_read_i64(pa, off + 8L)
+    let a2 = ptr_read_i64(pa, off + 16L)
+    let a3 = ptr_read_i64(pa, off + 24L)
+    let nan = ((a0 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+    ((a1 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+    ((a2 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+    ((a3 & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+    let bits = (a0 ^ ptr_read_i64(pb, off)) |
+    (a1 ^ ptr_read_i64(pb, off + 8L)) |
+    (a2 ^ ptr_read_i64(pb, off + 16L)) |
+    (a3 ^ ptr_read_i64(pb, off + 24L))
+    if (bits | (nan & 0x8000000080000000L)) != 0L {
+      if (bits & 0x7fffffff7fffffffL) != 0L {
+        return true
+      }
+      if inst_slots_differ_4(pa, pb, off) || inst_slots_differ_4(pa, pb, off + 16L) {
+        return true
+      }
+    }
+    off += 32L
+  }
+  false
+}
+
+///|
 /// Scans kept instances `[i0, i1)` in a single pointer-advancing pass, computing `moves`, `moves_union`,
 /// `has_outer_clip` and `groupable`.
 fn ride_scan_range(
@@ -2199,7 +2251,7 @@ fn ride_scan_range(
   if i0 >= i1 {
     return (has_outer_in, moves_union_in, groupable_in)
   }
-  if !(i0 >= 0 && i1 * inst_size <= inst.length() && i1 <= moves.length()) {
+  if !(i0 >= 0 && i1 <= inst.length() / inst_size && i1 <= moves.length() && e.length() >= clip_n) {
     halt::saying("ride_scan_range: an instance past its frame", loc="view_ride.pion:ride_scan_range")
   }
   let stream_base_f = damage::stream_tex_base.to_float()
@@ -2210,6 +2262,9 @@ fn ride_scan_range(
   let e1 = e[1].to_float()
   let e2 = e[2].to_float()
   let e3 = e[3].to_float()
+  let e_no_nan = e0 == e0 && e1 == e1 && e2 == e2 && e3 == e3
+  let e01_bits = (e0.to_bits().to_int64() & 0xffffffffL) | ((e1.to_bits().to_int64() & 0xffffffffL) << 32)
+  let e23_bits = (e2.to_bits().to_int64() & 0xffffffffL) | ((e3.to_bits().to_int64() & 0xffffffffL) << 32)
   let mut last_valid = false
   let mut last_c0 = 0.0f
   let mut last_c1 = 0.0f
@@ -2219,11 +2274,107 @@ fn ride_scan_range(
   let mut last_r_off = -1
   let mut last_r_mv = 0
   let mut b = i0 * inst_size
+  if inst_size == 64 {
+    unsafe {
+      let p_inst = fixed_array_data_ptr(inst)
+      let p_moves = fixed_array_data_ptr(moves)
+      for i in i0..<i1 {
+        let pb = ptr_offset(p_inst, b.to_int64() * 4L)
+        let kind_bits = ptr_read_i32(pb, 20L)
+        let outer = ((ptr_read_i64(pb, 160L) | ptr_read_i64(pb, 168L)) & 0x7fffffff7fffffffL) != 0L
+        if outer { has_outer_clip = true }
+        // Each range is scanned once into freshly zeroed storage.
+        if kind_bits != 0x41880000 && !outer &&
+        ((ptr_read_i32(pb, 128L) |
+          ptr_read_i32(pb, 212L) |
+          ptr_read_i32(pb, 220L) |
+          ptr_read_i32(pb, 228L) |
+          ptr_read_i32(pb, 236L)) &
+        0x7fffffff) ==
+        0 {
+          if ((ptr_read_i64(pb, 96L) | ptr_read_i64(pb, 104L)) & 0x7fffffff7fffffffL) == 0L {
+            if !(e_no_nan && ptr_read_i64(pb, 64L) == e01_bits && ptr_read_i64(pb, 72L) == e23_bits) {
+              let c0 = Float::from_bits(ptr_read_i32(pb, 64L))
+              let c1 = Float::from_bits(ptr_read_i32(pb, 68L))
+              let c2 = Float::from_bits(ptr_read_i32(pb, 72L))
+              let c3 = Float::from_bits(ptr_read_i32(pb, 76L))
+              if !(c0 == e0 && c1 == e1 && c2 == e2 && c3 == e3) {
+                let mv = if last_valid && c0 == last_c0 && c1 == last_c1 && c2 == last_c2 && c3 == last_c3 {
+                  last_mv
+                } else {
+                  let m = (if c0 != e0 { 1 } else { 0 }) |
+                  (if c1 != e1 { 2 } else { 0 }) |
+                  (if c2 != e2 { 4 } else { 0 }) |
+                  (if c3 != e3 { 8 } else { 0 })
+                  last_valid = c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
+                  last_c0 = c0
+                  last_c1 = c1
+                  last_c2 = c2
+                  last_c3 = c3
+                  last_mv = m
+                  m
+                }
+                ptr_write_i32(p_moves, i.to_int64() * 4L, mv)
+                moves_union = moves_union | mv
+              }
+            }
+          } else if last_r_off >= 0 {
+            let pr = ptr_offset(p_inst, last_r_off.to_int64() * 4L)
+            if !inst_slots_differ_4(pb, pr, 64L) &&
+            !inst_slots_differ_4(pb, pr, 96L) &&
+            !inst_slots_differ_4(pb, pr, 112L) &&
+            !inst_slots_differ_4(pb, pr, 240L) {
+              let mv = last_r_mv
+              ptr_write_i32(p_moves, i.to_int64() * 4L, mv)
+              moves_union = moves_union | mv
+            } else {
+              let mv = ride_moves_fast(inst, b, e)
+              last_r_off = b
+              last_r_mv = mv
+              ptr_write_i32(p_moves, i.to_int64() * 4L, mv)
+              moves_union = moves_union | mv
+            }
+          } else {
+            let mv = ride_moves_fast(inst, b, e)
+            last_r_off = b
+            last_r_mv = mv
+            ptr_write_i32(p_moves, i.to_int64() * 4L, mv)
+            moves_union = moves_union | mv
+          }
+        } else {
+          let mv = ride_moves_fast(inst, b, e)
+          ptr_write_i32(p_moves, i.to_int64() * 4L, mv)
+          moves_union = moves_union | mv
+        }
+        // (a gradient's piece: where along it the piece begins, no texture; a plain one's below 0 is its cycle's tag)
+        let t_bits = ptr_read_i32(pb, 80L)
+        if (t_bits & 0x7fffffff) == 0 {
+          if kind_bits == 0x41100000 {
+            groupable = false
+          }
+        } else {
+          let t = Float::from_bits(t_bits)
+          let t = if t < 0.0f && is_gradient_shape_inst(inst, b) { 0.0f } else { t }
+          if t < 0.0f {
+            groupable = false
+          } else {
+            if groupable && t >= stream_base_f {
+              groupable = false
+            }
+            if kind_bits == 0x41100000 {
+              groupable = false
+            }
+          }
+        }
+        b = b + inst_size
+      }
+    }
+    return (has_outer_clip, moves_union, groupable)
+  }
   for i in i0..<i1 {
     let kind = inst[b + 5]
     let outer = !(inst[b + 40] == 0.0f && inst[b + 41] == 0.0f && inst[b + 42] == 0.0f && inst[b + 43] == 0.0f)
     if outer { has_outer_clip = true }
-    // Each range is scanned once into freshly zeroed storage.
     if kind != 17.0f && !outer &&
     inst[b + 32] == 0.0f && inst[b + 53] == 0.0f && inst[b + 55] == 0.0f &&
     inst[b + 57] == 0.0f && inst[b + 59] == 0.0f {
@@ -2275,7 +2426,6 @@ fn ride_scan_range(
       moves[i] = mv
       moves_union = moves_union | mv
     }
-    // (a gradient's piece: where along it the piece begins, no texture; a plain one's below 0 is its cycle's tag)
     let t = inst[b + 20]
     let t = if t < 0.0f && is_gradient_shape_inst(inst, b) { 0.0f } else { t }
     if t < 0.0f {
@@ -4802,9 +4952,14 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
           q = q + (if c < 1 { 1 } else { c })
           i = i + 1
         } else {
-          let mut r = q + 1
-          while r < n && src[(l.k0 + r) * inst_size + 5] != 13.0f {
-            r = r + 1
+          let r = if !heads {
+            n
+          } else {
+            let mut r = q + 1
+            while r < n && src[(l.k0 + r) * inst_size + 5] != 13.0f {
+              r = r + 1
+            }
+            r
           }
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
           let (hoc, mu, grp) = ride_scan_range(
@@ -5025,6 +5180,12 @@ fn Ctx::list_cull_band_of_heads(self : Ctx, l : ListRiding) -> Bool {
 fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Float], moves : FixedArray[Int], k_clip : FixedArray[Double], e : FixedArray[Double]) -> Bool {
   let m = at.length()
   guard m * inst_size == inst.length() && m == moves.length() else { return false }
+  if m == 0 {
+    return true
+  }
+  let src_len = src.length()
+  guard src_len >= inst_size else { return false }
+  let max_b = src_len - inst_size
   let mut same_clip = k_clip.length() >= clip_n && e.length() >= clip_n
   if same_clip {
     for j in 0..<clip_n {
@@ -5034,10 +5195,53 @@ fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Fl
       }
     }
   }
+  if inst_size == 64 {
+    unsafe {
+      let p_src = fixed_array_data_ptr(src)
+      let p_inst = fixed_array_data_ptr(inst)
+      let p_moves = fixed_array_data_ptr(moves)
+      if same_clip {
+        for t in 0..<m {
+          let i = if t == 0 { 0 } else { m - t }
+          let b = at[i]
+          guard b >= 0 && b <= max_b else { return false }
+          let pa = ptr_offset(p_src, b.to_int64() * 4L)
+          let pb = ptr_offset(p_inst, i.to_int64() * 256L)
+          if inst_64_differ(pa, pb) {
+            return false
+          }
+          if ptr_read_i32(p_moves, i.to_int64() * 4L) != 0 && ptr_read_i32(pa, 20L) == 0x41500000 {
+            return false
+          }
+        }
+      } else {
+        for t in 0..<m {
+          let i = if t == 0 { 0 } else { m - t }
+          let b = at[i]
+          guard b >= 0 && b <= max_b else { return false }
+          let pa = ptr_offset(p_src, b.to_int64() * 4L)
+          let pb = ptr_offset(p_inst, i.to_int64() * 256L)
+          if inst_64_differ(pa, pb) {
+            return false
+          }
+          // (a header: its moves none)
+          let mv = if ptr_read_i32(pa, 20L) == 0x41500000 {
+            0
+          } else {
+            ride_moves_fast(src, b, e)
+          }
+          if ptr_read_i32(p_moves, i.to_int64() * 4L) != mv {
+            return false
+          }
+        }
+      }
+    }
+    return true
+  }
   for t in 0..<m {
     let i = if t == 0 { 0 } else { m - t }
     let b = at[i]
-    guard b >= 0 && b + inst_size <= src.length() else { return false }
+    guard b >= 0 && b <= max_b else { return false }
     let o = i * inst_size
     for j in 0..<inst_size {
       if src[b + j] != inst[o + j] {
