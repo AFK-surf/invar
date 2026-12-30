@@ -215,3 +215,250 @@ bench "damage solid scroll miss" {
     black_box(d.next(black_box(a), n, zb_w, zb_h, 2.0, 1.0, 1.0, 1.0)) |> ignore
   }
 }
+
+/// 600-cell grid (20x30) with 1 bg rect + 6 glyphs per cell (~4,201 instances), `extra` glyphs inserted in cell 50.
+fn zb_grid(seed : Int, extra : Int) -> FixedArray[Float] {
+  let cols = 20
+  let rows = 30
+  let w = 1200.0
+  let h = 800.0
+  let cw = w / cols.to_double()
+  let ch = h / rows.to_double()
+  let n = 1 + cols * rows * 7 + extra
+  let a = make_floats(n * inst_size, f0)
+  zb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[18] = w.to_float()
+  a[19] = h.to_float()
+  let mut k = 1
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let idx = r * cols + c
+      let x = c.to_double() * cw
+      let y = r.to_double() * ch
+      zb_put(a, k, x + 1.0, y + 1.0, cw - 2.0, ch - 2.0, 0, 1.0)
+      let o = k * inst_size
+      a[o + 8] = (0.1 + ((idx * 17 + seed * 31) % 97).to_double() * 0.008).to_float()
+      a[o + 9] = (0.2 + ((idx * 13 + seed * 19) % 89).to_double() * 0.008).to_float()
+      a[o + 10] = (0.3 + ((idx * 11 + seed * 23) % 83).to_double() * 0.008).to_float()
+      a[o + 18] = w.to_float()
+      a[o + 19] = h.to_float()
+      k += 1
+      let glyphs = if idx == 50 { 6 + extra } else { 6 }
+      for g in 0..<glyphs {
+        let dig = (idx * 7 + seed * 5 + g * 3) % 10
+        let gx = x + 4.0 + g.to_double() * 7.5 + (if g == 5 && (seed % 2 == 1) { 0.5 } else { 0.0 })
+        zb_put(a, k, gx, y + 6.0, 6.0, 12.0, 1, 1.0)
+        let go = k * inst_size
+        a[go + 8] = 0.9
+        a[go + 9] = 0.9
+        a[go + 10] = 0.9
+        a[go + 12] = dig.to_double().to_float() * 0.05
+        a[go + 18] = w.to_float()
+        a[go + 19] = h.to_float()
+        k += 1
+      }
+    }
+  }
+  a
+}
+
+/// 120 cards (each 1 bg rect + 8 glyphs = 1,081 instances) permuted into distinct rows when `seed == 1`.
+/// `visual_order`: emitted in slot order (different card at each index `k`, matching visual paint order).
+fn zb_reorder(seed : Int, visual_order~ : Bool = false) -> FixedArray[Float] {
+  let cards = 120
+  let cols = 4
+  let rows = 30
+  let w = 1200.0
+  let h = 800.0
+  let cw = w / cols.to_double()
+  let ch = h / rows.to_double()
+  let n = 1 + cards * 9
+  let a = make_floats(n * inst_size, f0)
+  zb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[18] = w.to_float()
+  a[19] = h.to_float()
+  let mut k = 1
+  for i in 0..<cards {
+    let (id, slot) = if visual_order {
+      (if seed == 0 { i } else { (i * 37 + 13) % cards }, i)
+    } else {
+      (i, if seed == 0 { i } else { (i * 37 + 13) % cards })
+    }
+    let r = slot / cols
+    let c = slot % cols
+    let x = c.to_double() * cw
+    let y = r.to_double() * ch
+    zb_put(a, k, x + 2.0, y + 1.0, cw - 4.0, ch - 2.0, 0, 1.0)
+    let o = k * inst_size
+    a[o + 8] = (0.15 + (id % 23).to_double() * 0.03).to_float()
+    a[o + 9] = (0.20 + (id % 17).to_double() * 0.04).to_float()
+    a[o + 10] = (0.30 + (id % 13).to_double() * 0.05).to_float()
+    a[o + 18] = w.to_float()
+    a[o + 19] = h.to_float()
+    k += 1
+    for g in 0..<8 {
+      zb_put(a, k, x + 10.0 + g.to_double() * 14.0, y + 6.0, 10.0, 12.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 12] = ((id * 7 + g * 3) % 64).to_double().to_float() * 0.01
+      a[go + 18] = w.to_float()
+      a[go + 19] = h.to_float()
+      k += 1
+    }
+  }
+  a
+}
+
+bench "damage grid same count 600" {
+  let a = zb_grid(0, 0)
+  let b = zb_grid(1, 0)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage grid var count 600" {
+  let a = zb_grid(0, 0)
+  let b = zb_grid(1, 1)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    if flip {
+      black_box(d.next(black_box(b), nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    } else {
+      black_box(d.next(black_box(a), na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    }
+  }
+}
+
+bench "damage reorder 120" {
+  let a = zb_reorder(0)
+  let b = zb_reorder(1)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage reorder visual 120" {
+  let a = zb_reorder(0, visual_order=true)
+  let b = zb_reorder(1, visual_order=true)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+  }
+}
+
+fn zb_scroll_list(count : Int, dy : Double, distinct : Bool, insert_one : Bool) -> FixedArray[Float] {
+  let n = count + (if insert_one { 1 } else { 0 })
+  let a = make_floats(n * inst_size, f0)
+  zb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  a[18] = 1200.0
+  a[19] = 800.0
+  let off = if insert_one { 1 } else { 0 }
+  if insert_one {
+    zb_put(a, 1, 10.0, 2.0, 80.0, 20.0, 0, 1.0)
+    a[1 * inst_size + 8] = 0.9
+    a[1 * inst_size + 18] = 1200.0
+    a[1 * inst_size + 19] = 800.0
+  }
+  for k in 1..<count {
+    let i = k + off
+    let col = k % 16
+    let row = k / 16
+    zb_put(a, i, col.to_double() * 72.0 + 4.0, row.to_double() * 12.0 + 4.0 + dy, 64.0, 10.0, 0, 1.0)
+    let o = i * inst_size
+    a[o + 18] = 1200.0
+    a[o + 19] = 800.0
+    if distinct {
+      a[o + 8] = (0.1 + (k % 29).to_double() * 0.03).to_float()
+      a[o + 9] = (0.2 + (k % 23).to_double() * 0.03).to_float()
+      a[o + 10] = (0.3 + (k % 19).to_double() * 0.03).to_float()
+    } else {
+      a[o + 8] = 0.4
+      a[o + 9] = 0.5
+      a[o + 10] = 0.6
+    }
+  }
+  a
+}
+
+bench "damage var scroll insert 1024 diff" {
+  let a = zb_scroll_list(1024, 0.0, true, false)
+  let b = zb_scroll_list(1024, -10.0, true, true)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    if flip {
+      black_box(d.next(black_box(b), nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    } else {
+      black_box(d.next(black_box(a), na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    }
+  }
+}
+
+bench "damage var scroll insert 1024 same" {
+  let a = zb_scroll_list(1024, 0.0, false, false)
+  let b = zb_scroll_list(1024, -10.0, false, true)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    if flip {
+      black_box(d.next(black_box(b), nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    } else {
+      black_box(d.next(black_box(a), na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    }
+  }
+}
+
+bench "damage var scroll grid insert 600" {
+  let a = zb_grid(0, 0)
+  let b0 = zb_grid(0, 0)
+  let na = a.length() / inst_size
+  let nb = na + 1
+  let b = make_floats(nb * inst_size, f0)
+  blit_floats(b0, 0, b, 0, inst_size)
+  zb_put(b, 1, 10.0, 10.0, 20.0, 12.0, 0, 1.0)
+  blit_floats(b0, inst_size, b, 2 * inst_size, (na - 1) * inst_size)
+  for k in 2..<nb {
+    b[k * inst_size + 1] -= 10.0
+  }
+  let d = Damage::new()
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    if flip {
+      black_box(d.next(black_box(b), nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    } else {
+      black_box(d.next(black_box(a), na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true).length()) |> ignore
+    }
+  }
+}

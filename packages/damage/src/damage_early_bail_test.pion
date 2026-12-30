@@ -1,0 +1,669 @@
+fn eb_put(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) -> Unit {
+  let o = k * inst_size
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = kind.to_double().to_float()
+  a[o + 8] = 0.5
+  a[o + 9] = 0.6
+  a[o + 10] = 0.7
+  a[o + 11] = alpha.to_float()
+  a[o + 18] = 1200.0
+  a[o + 19] = 800.0
+}
+
+fn eb_grid(seed : Int, extra : Int) -> FixedArray[Float] {
+  let cols = 20
+  let rows = 30
+  let w = 1200.0
+  let h = 800.0
+  let cw = w / cols.to_double()
+  let ch = h / rows.to_double()
+  let n = 1 + cols * rows * 7 + extra
+  let a = make_floats(n * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  let mut k = 1
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let idx = r * cols + c
+      let x = c.to_double() * cw
+      let y = r.to_double() * ch
+      eb_put(a, k, x + 1.0, y + 1.0, cw - 2.0, ch - 2.0, 0, 1.0)
+      let o = k * inst_size
+      a[o + 8] = (0.1 + ((idx * 17 + seed * 31) % 97).to_double() * 0.008).to_float()
+      a[o + 9] = (0.2 + ((idx * 13 + seed * 19) % 89).to_double() * 0.008).to_float()
+      a[o + 10] = (0.3 + ((idx * 11 + seed * 23) % 83).to_double() * 0.008).to_float()
+      k += 1
+      let glyphs = if idx == 50 { 6 + extra } else { 6 }
+      for g in 0..<glyphs {
+        let dig = (idx * 7 + seed * 5 + g * 3) % 10
+        let gx = x + 4.0 + g.to_double() * 7.5 + (if g == 5 && (seed % 2 == 1) { 0.5 } else { 0.0 })
+        eb_put(a, k, gx, y + 6.0, 6.0, 12.0, 1, 1.0)
+        a[k * inst_size + 12] = dig.to_double().to_float() * 0.05
+        k += 1
+      }
+    }
+  }
+  a
+}
+
+fn eb_reorder(seed : Int, rows : Int, h : Double, visual_order~ : Bool = false, shift_glyph~ : Bool = false) -> FixedArray[Float] {
+  let cols = 4
+  let cards = cols * rows
+  let w = 1200.0
+  let cw = w / cols.to_double()
+  let ch = h / rows.to_double()
+  let n = 1 + cards * 9
+  let a = make_floats(n * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, w, h, 0, 1.0)
+  a[19] = h.to_float()
+  let mut k = 1
+  for i in 0..<cards {
+    let (id, slot) = if visual_order {
+      (if seed == 0 { i } else { (i * 37 + 13) % cards }, i)
+    } else {
+      (i, if seed == 0 { i } else { (i * 37 + 13) % cards })
+    }
+    let r = slot / cols
+    let c = slot % cols
+    let x = c.to_double() * cw
+    let y = r.to_double() * ch
+    eb_put(a, k, x + 2.0, y + 1.0, cw - 4.0, ch - 2.0, 0, 1.0)
+    let o = k * inst_size
+    a[o + 8] = (0.15 + (id % 23).to_double() * 0.03).to_float()
+    a[o + 9] = (0.20 + (id % 17).to_double() * 0.04).to_float()
+    a[o + 10] = (0.30 + (id % 13).to_double() * 0.05).to_float()
+    a[o + 19] = h.to_float()
+    k += 1
+    for g in 0..<8 {
+      let gx = x + 10.0 + g.to_double() * 14.0 + (if shift_glyph && g == 7 && seed == 1 { 0.5 } else { 0.0 })
+      eb_put(a, k, gx, y + 6.0, 10.0, 12.0, 1, 1.0)
+      let go = k * inst_size
+      a[go + 12] = ((id * 7 + g * 3) % 64).to_double().to_float() * 0.01
+      a[go + 19] = h.to_float()
+      k += 1
+    }
+  }
+  a
+}
+
+test "early bail: 600-cell grid same-count refresh skips span_movers" {
+  let a = eb_grid(0, 0)
+  let b = eb_grid(1, 0)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch.movers_now.begin()
+  let parts = d.next(b, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.whole_reason() == 4 || d.whole_reason() == 5, "unexpected whole reason: \{d.whole_reason()}")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "grid same-count must not fall into span_movers")
+}
+
+test "early bail: 600-cell grid var-count refresh skips hashing and span_movers" {
+  let a = eb_grid(0, 0)
+  let b = eb_grid(1, 1)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch_ha.clear()
+  d.scratch.movers_now.begin()
+  let parts = d.next(b, nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.whole_reason() == 4, "expected whole_reason 4, got \{d.whole_reason()}")
+  debug_assert(d.scratch_ha.is_empty(), "grid var-count must skip hashes_into")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "grid var-count must not fall into span_movers")
+}
+
+test "early bail: 120-card multi-way reorder skips span_movers (fractional and whole-pixel rows)" {
+  for cfg in [(30, 800.0), (32, 800.0)] {
+    let (rows, h) = cfg
+    let a = eb_reorder(0, rows, h)
+    let b = eb_reorder(1, rows, h)
+    let n = a.length() / inst_size
+    let d = Damage::new()
+    d.next(a, n, 1200.0, h, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+    d.scratch.movers_now.begin()
+    let parts = d.next(b, n, 1200.0, h, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+    debug_assert(cr_whole(parts), "expected whole redraw for rows=\{rows}")
+    debug_assert(d.shift() is None, "expected no shift for rows=\{rows}")
+    debug_assert(d.whole_reason() == 4 || d.whole_reason() == 5, "unexpected whole reason: \{d.whole_reason()}")
+    debug_assert(d.scratch.movers_now.at.is_empty(), "reorder rows=\{rows} must not fall into span_movers")
+  }
+}
+
+test "early bail: visual-order 120-card reorder with glyph jitter skips span_movers" {
+  let a = eb_reorder(0, 30, 800.0, visual_order=true, shift_glyph=true)
+  let b = eb_reorder(1, 30, 800.0, visual_order=true, shift_glyph=true)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch.movers_now.begin()
+  let parts = d.next(b, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "visual reorder must not fall into span_movers")
+}
+
+test "early bail: blur layer disables span_impossible_whole and span_impossible_range_kind0" {
+  let a = eb_grid(0, 0)
+  let na = a.length() / inst_size
+  let b0 = eb_grid(1, 0)
+  let b = make_floats((na + 2) * inst_size, f0)
+  blit_floats(b0, 0, b, 0, na * inst_size)
+  eb_put(b, na, 0.0, 0.0, 100.0, 100.0, 14, 1.0)
+  eb_put(b, na + 1, 0.0, 0.0, 100.0, 100.0, 15, 1.0)
+  let d = Damage::new()
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let all = Array::new()
+  for k in 0..<na { all.push(k) }
+  debug_assert(!d.span_impossible_whole(a, all, na, b, na + 2, all, 2.0, true, win, 480000.0, true), "has_blur=true must return false")
+  debug_assert(!d.span_impossible_range_kind0(a, na, 1, na, b, na + 2, 1, na, 2.0, true, win, 480000.0), "blur layer in inst must return false")
+  debug_assert(!d.span_impossible_news_kind0(a, na, b, na + 2, all, 2.0, true, win, 480000.0), "blur layer in inst must return false for news")
+}
+
+test "early bail: non-exact kind 14 blur layer scrolls partially without bailing" {
+  let blur_kinds = [Float::from_bits(0x41600001), Float::from_double(14.25)]
+  let sizes = [(12, 13), (68, 69), (268, 268)]
+  for bk in blur_kinds {
+    for pair in sizes {
+      let (na, nb) = pair
+      let extra = nb - na
+      let build = fn(count : Int, dy : Double, inserted : Bool) -> FixedArray[Float] {
+        let a = make_floats(count * inst_size, f0)
+        // Ground stays put; rest shifts by (0, -5) => (0, -10 px) at scale=2.0.
+        eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+        let mut k = 1
+        if inserted {
+          eb_put(a, k, 20.0, 760.0, 40.0, 20.0, 0, 1.0)
+          a[k * inst_size + 8] = 0.85
+          k += 1
+        }
+        // Small moving rect before the blur layer so equal-count `span_moves > 0` before the broad blur trips `scratch_whole`.
+        eb_put(a, k, 960.0, 760.0 + dy, 40.0, 20.0, 0, 1.0)
+        a[k * inst_size + 8] = 0.72
+        k += 1
+        // Broad shifted card wrapped inside a non-exact kind-14 blur layer.
+        let blur_at = k
+        eb_put(a, blur_at, 20.0, 100.0 + dy, 900.0, 620.0, 0, 1.0)
+        a[blur_at * inst_size + 5] = bk
+        a[blur_at * inst_size + 7] = 2.0
+        k += 1
+        eb_put(a, k, 20.0, 100.0 + dy, 900.0, 620.0, 0, 1.0)
+        a[k * inst_size + 8] = 0.42
+        a[k * inst_size + 9] = 0.51
+        a[k * inst_size + 10] = 0.63
+        k += 1
+        eb_put(a, k, 20.0, 100.0 + dy, 900.0, 620.0, 15, 1.0)
+        a[k * inst_size + 7] = 2.0
+        k += 1
+        let mut idx = 0
+        while k < count {
+          let col = idx % 16
+          let row = idx / 16
+          eb_put(a, k, 30.0 + col.to_double() * 68.0, 120.0 + row.to_double() * 24.0 + dy, 52.0, 16.0, 0, 1.0)
+          let o = k * inst_size
+          a[o + 8] = (0.15 + (idx % 23).to_double() * 0.03).to_float()
+          a[o + 9] = (0.20 + (idx % 17).to_double() * 0.04).to_float()
+          a[o + 10] = (0.30 + (idx % 13).to_double() * 0.05).to_float()
+          idx += 1
+          k += 1
+        }
+        a
+      }
+      let a = build(na, 0.0, false)
+      let b = build(nb, -5.0, extra > 0)
+      debug_assert(has_blur_layer(b, nb), "has_blur_layer must detect non-exact kind 14")
+      let d = Damage::new()
+      d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+      let parts = d.next(b, nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+      guard d.shift() is Some(sh) else {
+        panic("expected shift for non-exact blur layer (\{na}->\{nb}), whole_reason=\{d.whole_reason()}")
+      }
+      debug_assert(sh.dx_px == 0 && sh.dy_px == -10, "unexpected shift \{sh.dx_px}, \{sh.dy_px} for \{na}->\{nb}")
+      debug_assert(!cr_whole(parts), "expected partial damage for non-exact blur layer (\{na}->\{nb})")
+      debug_assert(d.whole_reason() == 0, "expected whole_reason 0 for \{na}->\{nb}, got \{d.whole_reason()}")
+    }
+  }
+}
+
+test "early bail: tall first card (>50% window) with moving children still hits span_find" {
+  let page = fn(dy : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let win = (0.0, 0.0, sp_w, sp_h)
+    f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, win) |> ignore
+    f.put(0, 10.0, 20.0 + dy, sp_w - 20.0, sp_h * 0.6, 0.70, win) |> ignore
+    for i in 0..<6 {
+      f.put(0, 20.0 + i.to_double() * 20.0, 40.0 + i.to_double() * 14.0 + dy, 80.0, 10.0, 0.25, win) |> ignore
+    }
+    f.done()
+  }
+  let d = Damage::new()
+  let a = page(0.0)
+  let b = page(-10.0)
+  sp_next(d, a, 2.0) |> ignore
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else { panic("expected shift for tall first card: \{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -20, "unexpected shift \{sh.dx_px}, \{sh.dy_px}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "pixel mismatch")
+}
+
+test "early bail: AreaBound and AreaGrid lower-bound invariants" {
+  let b = AreaBound::new()
+  b.add(Rect::{ x0: 0.0, y0: 0.0, x1: 100.0, y1: 50.0 })
+  b.add(Rect::{ x0: 50.0, y0: 0.0, x1: 150.0, y1: 50.0 })
+  b.add(Rect::{ x0: 20.0, y0: 25.0, x1: 80.0, y1: 100.0 })
+  // True union = 150*50 + 60*50 = 10500.
+  let ba = b.area()
+  debug_assert(ba >= 0.0 && ba <= 10500.0 + 1.0e-6, "AreaBound over-estimated: \{ba}")
+
+  // Explicit Row Case 4 counterexample: rect2 starts past rx1 with a gap.
+  b.reset()
+  b.add(Rect::{ x0: 0.0, y0: 50.0, x1: 100.0, y1: 100.0 })
+  b.add(Rect::{ x0: 190.0, y0: 0.0, x1: 200.0, y1: 100.0 })
+  // True union = 5000 + 1000 = 6000 (old Case 4 falsely reported 10000).
+  debug_assert(b.area() <= 6000.0 + 1.0e-6, "AreaBound Row Case 4 over-estimated: \{b.area()}")
+
+  // Symmetric Col Case 4 counterexample.
+  b.reset()
+  b.add(Rect::{ x0: 50.0, y0: 0.0, x1: 100.0, y1: 100.0 })
+  b.add(Rect::{ x0: 0.0, y0: 190.0, x1: 100.0, y1: 200.0 })
+  debug_assert(b.area() <= 6000.0 + 1.0e-6, "AreaBound Col Case 4 over-estimated: \{b.area()}")
+
+  let win = Rect::{ x0: 100.0, y0: 50.0, x1: 1300.0, y1: 850.0 }
+  let g = AreaGrid::new()
+  // Right half crossing boundary 64, plus full-width band.
+  g.add(Rect::{ x0: 600.0, y0: 100.0, x1: 900.0, y1: 300.0 }, win)
+  g.add(Rect::{ x0: 100.0, y0: 400.0, x1: 1300.0, y1: 600.0 }, win)
+  g.add(Rect::{ x0: 800.0, y0: 150.0, x1: 1200.0, y1: 250.0 }, win)
+  let ga = g.area(win)
+  debug_assert(ga > 250000.0 && ga <= 310000.0, "AreaGrid unexpected area: \{ga}")
+  g.reset()
+  g.add(win, win)
+  debug_assert((g.area(win) - 1200.0 * 800.0).abs() < 1.0e-3, "AreaGrid full span mismatch: \{g.area(win)}")
+}
+
+fn eb_sort_uniq(vals : Array[Double]) -> Array[Double] {
+  let a : Array[Double] = []
+  for v in vals { a.push(v) }
+  for i in 1..<a.length() {
+    let key = a[i]
+    let mut j = i - 1
+    while j >= 0 && a[j] > key {
+      a[j + 1] = a[j]
+      j -= 1
+    }
+    a[j + 1] = key
+  }
+  let out : Array[Double] = []
+  for v in a {
+    if out.is_empty() || v > out[out.length() - 1] {
+      out.push(v)
+    }
+  }
+  out
+}
+
+fn eb_exact_union(rects : Array[Rect]) -> Double {
+  let xs : Array[Double] = []
+  let ys : Array[Double] = []
+  for r in rects {
+    if r.x1 > r.x0 && r.y1 > r.y0 {
+      xs.push(r.x0)
+      xs.push(r.x1)
+      ys.push(r.y0)
+      ys.push(r.y1)
+    }
+  }
+  let ux = eb_sort_uniq(xs)
+  let uy = eb_sort_uniq(ys)
+  let mut area = 0.0
+  for ix in 0..<(ux.length() - 1) {
+    let mx = (ux[ix] + ux[ix + 1]) * 0.5
+    let dx = ux[ix + 1] - ux[ix]
+    for iy in 0..<(uy.length() - 1) {
+      let my = (uy[iy] + uy[iy + 1]) * 0.5
+      let mut covered = false
+      for r in rects {
+        if mx > r.x0 && mx < r.x1 && my > r.y0 && my < r.y1 {
+          covered = true
+          break
+        }
+      }
+      if covered {
+        area += dx * (uy[iy + 1] - uy[iy])
+      }
+    }
+  }
+  area
+}
+
+test "early bail: randomized property test for AreaBound and AreaGrid vs exact union" {
+  let b = AreaBound::new()
+  let g = AreaGrid::new()
+  let win = Rect::{ x0: 10.0, y0: 20.0, x1: 210.0, y1: 140.0 }
+  let mut seed = 1234567L
+  let next_i = fn(bound : Int) -> Int {
+    seed = (seed * 6364136223846793005L + 1442695040888963407L) & 0x7fffffffffffffffL
+    ((seed >> 16) % bound.to_int64()).to_int()
+  }
+  for trial in 0..<200 {
+    let n = 2 + next_i(10)
+    let rects : Array[Rect] = []
+    let clipped : Array[Rect] = []
+    b.reset()
+    g.reset()
+    for _ in 0..<n {
+      let x0 = next_i(230).to_double()
+      let y0 = next_i(170).to_double()
+      let x1 = x0 + (1 + next_i(120)).to_double()
+      let y1 = y0 + (1 + next_i(100)).to_double()
+      let r = Rect::{ x0, y0, x1, y1 }
+      rects.push(r)
+      b.add(r)
+      let cr = Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 }
+      cr.cut_to(win)
+      if !cr.empty() {
+        clipped.push(cr)
+        g.add(cr, win)
+      }
+    }
+    let exact_all = eb_exact_union(rects)
+    let exact_win = eb_exact_union(clipped)
+    debug_assert(b.area() <= exact_all + 1.0e-6, "trial \{trial}: AreaBound \{b.area()} > exact \{exact_all}")
+    debug_assert(g.area(win) <= exact_win + 1.0e-6, "trial \{trial}: AreaGrid \{g.area(win)} > exact \{exact_win}")
+  }
+}
+
+test "early bail: >500 changed kind-0 rects (<50% area) + big trigger stays sound without quadratic blowup" {
+  // 520 tiny distinct kind-0 rects (total area ~3.5% of 1200x800) + 1 large moving rect (>50% area).
+  let make_f = fn(seed : Int) -> FixedArray[Float] {
+    let small = 520
+    let n = 1 + small + 1
+    let a = make_floats(n * inst_size, f0)
+    eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    for i in 0..<small {
+      let col = i % 40
+      let row = i / 40
+      eb_put(a, 1 + i, col.to_double() * 20.0 + (if seed == 1 && i < 2 { 0.5 } else { 0.0 }), row.to_double() * 14.0, 8.0, 8.0, 0, 1.0)
+      let o = (1 + i) * inst_size
+      a[o + 8] = (0.1 + ((i * 19 + seed * 37) % 97).to_double() * 0.008).to_float()
+      a[o + 9] = (0.2 + ((i * 13 + seed * 23) % 89).to_double() * 0.008).to_float()
+      a[o + 10] = (0.3 + ((i * 11 + seed * 29) % 83).to_double() * 0.008).to_float()
+    }
+    // Large rect at the end (>50% area) whose color changes on seed 1, triggering scratch_whole after >256 news.
+    eb_put(a, 1 + small, 0.0, 0.0, 1000.0, 600.0, 0, 1.0)
+    let lo = (1 + small) * inst_size
+    a[lo + 8] = if seed == 0 { 0.25 } else { 0.75 }
+    a
+  }
+  let a = make_f(0)
+  let b = make_f(1)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch.movers_now.begin()
+  let parts = d.next(b, n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "must skip span_movers via span_impossible_whole")
+}
+
+test "early bail: canon_look_hash normalizes signed zeros and preserves partial damage" {
+  // Single large rect with only a +0.0f -> -0.0f flip in slot 12 (looks equal).
+  let a = make_floats(65 * inst_size, f0)
+  let b = make_floats(66 * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  eb_put(b, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  for k in 1..<65 {
+    let x = (k % 8).to_double() * 140.0 + 4.0
+    let y = (k / 8).to_double() * 90.0 + 4.0
+    eb_put(a, k, x, y, 120.0, 70.0, 0, 1.0)
+    eb_put(b, k, x, y, 120.0, 70.0, 0, 1.0)
+    a[k * inst_size + 8] = (0.1 + (k % 17).to_double() * 0.04).to_float()
+    b[k * inst_size + 8] = a[k * inst_size + 8]
+    a[k * inst_size + 12] = 0.0
+    b[k * inst_size + 12] = Float::from_bits(0x80000000)
+    debug_assert(look_same(a, k, b, k), "expected look_same across signed zero")
+    debug_assert(canon_look_hash(a, k) == canon_look_hash(b, k), "canon_look_hash must match across signed zero")
+  }
+  eb_put(b, 65, 10.0, 10.0, 4.0, 4.0, 0, 1.0)
+  let d = Damage::new()
+  d.next(a, 65, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, 66, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(!cr_whole(parts), "signed-zero flip must not blow up to whole redraw")
+  debug_assert(d.whole_reason() == 0, "expected whole_reason 0, got \{d.whole_reason()}")
+}
+
+test "early bail: moved_in_place Parted stays whole without mis-pairing identical rects" {
+  // 4 identical-look rects where 3 move fractionally (Parted) and 1 moves by a whole pixel (0, -10).
+  let make_f = fn(phase : Int) -> FixedArray[Float] {
+    let a = make_floats(4 * inst_size, f0)
+    for k in 0..<4 {
+      let y = 100.0 + k.to_double() * 140.0
+      let dy = if phase == 0 { 0.0 } else if k == 3 { -10.0 } else { -0.25 }
+      eb_put(a, k, 20.0, y + dy, 300.0, 100.0, 0, 1.0)
+      a[k * inst_size + 8] = 0.4
+    }
+    a
+  }
+  let d = Damage::new()
+  let a = make_f(0)
+  let b = make_f(1)
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let held : Array[Int] = []
+  let res = d.moved_in_place(a, b, [0, 1, 2, 3], held, 2.0, true)
+  debug_assert(res is Parted, "3/4 fractional moves must return Parted")
+  d.next(a, 4, win.x1, win.y1, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, 4, win.x1, win.y1, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(d.shift() is None, "Parted frame must not be paired as a shift")
+  debug_assert(parts.length() > 0, "expected non-empty parts")
+}
+
+test "early bail: var-count paper_pair background is exempt in span_impossible_whole" {
+  // Broad paper sheet translated vertically alongside moving items while count grows (4->5 and 63->64).
+  for extra_items in [0, 59] {
+    let na = 4 + extra_items
+    let nb = na + 1
+    let a = make_floats(na * inst_size, f0)
+    let b = make_floats(nb * inst_size, f0)
+    eb_put(a, 0, 0.0, 0.0, 1200.0, 900.0, 0, 1.0)
+    eb_put(b, 0, 0.0, -5.25, 1200.0, 900.0, 0, 1.0)
+    for k in 1..<na {
+      let y = 30.0 + k.to_double() * 8.0
+      eb_put(a, k, 20.0, y, 100.0, 6.0, 0, 1.0)
+      eb_put(b, k, 20.0, y - 5.0, 100.0, 6.0, 0, 1.0)
+      a[k * inst_size + 8] = (0.2 + (k % 13).to_double() * 0.05).to_float()
+      b[k * inst_size + 8] = a[k * inst_size + 8]
+    }
+    eb_put(b, na, 20.0, 750.0, 100.0, 6.0, 0, 1.0)
+    let d = Damage::new()
+    let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+    let olds : Array[Int] = []
+    let news : Array[Int] = []
+    for k in 0..<na { olds.push(k) }
+    for k in 0..<nb { news.push(k) }
+    let s0 = d.scratch.list.own_ht_stamp
+    debug_assert(!d.span_impossible_kind0_core(a, na, olds, -1, -1, b, nb, news, -1, -1, 2.0, true, win, 480000.0, false, true), "paper_pair prefix core must not trigger (n=\{na}->\{nb})")
+    debug_assert(d.scratch.list.own_ht_stamp == s0 + 1, "paper_pair prefix core must write own_ht")
+    debug_assert(!d.span_impossible_whole(a, olds, na, b, nb, news, 2.0, true, win, 480000.0, false), "paper_pair prefix must not trigger span_impossible_whole (n=\{na}->\{nb})")
+    debug_assert(!d.span_impossible_range_kind0(a, na, 0, na, b, nb, 0, nb, 2.0, true, win, 480000.0), "paper_pair prefix must not trigger span_impossible_range_kind0 (n=\{na}->\{nb})")
+
+    // Also verify suffix-aligned paper_pair (`tail_i = n_old - (count - j)`) is exempt.
+    let sa = make_floats(na * inst_size, f0)
+    let sb = make_floats(nb * inst_size, f0)
+    eb_put(sa, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    eb_put(sb, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    eb_put(sb, 1, 20.0, 750.0, 100.0, 6.0, 0, 1.0)
+    for k in 1..<(na - 1) {
+      let y = 30.0 + k.to_double() * 8.0
+      eb_put(sa, k, 20.0, y, 100.0, 6.0, 0, 1.0)
+      eb_put(sb, k + 1, 20.0, y - 5.0, 100.0, 6.0, 0, 1.0)
+      sa[k * inst_size + 8] = (0.2 + (k % 13).to_double() * 0.05).to_float()
+      sb[(k + 1) * inst_size + 8] = sa[k * inst_size + 8]
+    }
+    eb_put(sa, na - 1, 0.0, 0.0, 1200.0, 900.0, 0, 1.0)
+    eb_put(sb, nb - 1, 0.0, -5.25, 1200.0, 900.0, 0, 1.0)
+    let s1 = d.scratch.list.own_ht_stamp
+    debug_assert(!d.span_impossible_kind0_core(sa, na, olds, -1, -1, sb, nb, news, -1, -1, 2.0, true, win, 480000.0, false, true), "paper_pair suffix core must not trigger (n=\{na}->\{nb})")
+    debug_assert(d.scratch.list.own_ht_stamp == s1 + 1, "paper_pair suffix core must write own_ht")
+    debug_assert(!d.span_impossible_whole(sa, olds, na, sb, nb, news, 2.0, true, win, 480000.0, false), "paper_pair suffix must not trigger span_impossible_whole (n=\{na}->\{nb})")
+    debug_assert(!d.span_impossible_range_kind0(sa, na, 0, na, sb, nb, 0, nb, 2.0, true, win, 480000.0), "paper_pair suffix must not trigger span_impossible_range_kind0 (n=\{na}->\{nb})")
+  }
+}
+
+test "early bail: var-count same-index unit_diff == -2 duplicate is exempt in span_impossible_whole" {
+  // Large rect at index 1 identical in prev and inst (different clip in a copy matched to index 0).
+  let a = make_floats(4 * inst_size, f0)
+  let b = make_floats(5 * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  eb_put(b, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  // Large rect at #1 unchanged between a and b, excluded from `olds` to simulate inst_hash stealing old #1.
+  eb_put(a, 1, 10.0, 10.0, 1000.0, 600.0, 0, 1.0)
+  eb_put(b, 1, 10.0, 10.0, 1000.0, 600.0, 0, 1.0)
+  eb_put(a, 2, 20.0, 20.0, 40.0, 40.0, 0, 1.0)
+  eb_put(b, 2, 20.0, 10.0, 40.0, 40.0, 0, 1.0)
+  eb_put(a, 3, 80.0, 20.0, 40.0, 40.0, 0, 1.0)
+  eb_put(b, 3, 80.0, 10.0, 40.0, 40.0, 0, 1.0)
+  eb_put(b, 4, 140.0, 10.0, 40.0, 40.0, 0, 1.0)
+  let d = Damage::new()
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  let s0 = d.scratch.list.own_ht_stamp
+  debug_assert(!d.span_impossible_kind0_core(a, 4, [2, 3], -1, -1, b, 5, [1, 2, 3, 4], -1, -1, 2.0, true, win, 480000.0, false, true), "same-index identical rect core must not trigger")
+  debug_assert(d.scratch.list.own_ht_stamp == s0 + 1, "same-index identical rect core must write own_ht")
+  debug_assert(!d.span_impossible_whole(a, [2, 3], 4, b, 5, [1, 2, 3, 4], 2.0, true, win, 480000.0, false), "same-index identical rect must not trigger span_impossible_whole")
+}
+
+test "early bail: equal-count tied moved_in_place shift stays valid" {
+  // True tie: 2 broad rects (550x600) shift (0, -5) (area > 50% viewport so `scratch_whole` triggers)
+  // and 2 small rects (40x40) shift (5, 0) with equal unit vote weights (plus fixed ground).
+  let a = make_floats(5 * inst_size, f0)
+  let b = make_floats(5 * inst_size, f0)
+  eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  eb_put(b, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+  for k in 1..<5 {
+    let (x, y, w, h, dx, dy) = if k == 1 {
+      (20.0, 100.0, 550.0, 600.0, 0.0, -5.0)
+    } else if k == 2 {
+      (630.0, 100.0, 550.0, 600.0, 0.0, -5.0)
+    } else if k == 3 {
+      (20.0, 20.0, 40.0, 40.0, 5.0, 0.0)
+    } else {
+      (80.0, 20.0, 40.0, 40.0, 5.0, 0.0)
+    }
+    eb_put(a, k, x, y, w, h, 0, 1.0)
+    eb_put(b, k, x + dx, y + dy, w, h, 0, 1.0)
+    a[k * inst_size + 8] = (0.1 + k.to_double() * 0.2).to_float()
+    b[k * inst_size + 8] = a[k * inst_size + 8]
+  }
+  let d = Damage::new()
+  let held : Array[Int] = []
+  let res = d.moved_in_place(a, b, [0, 1, 2, 3, 4], held, 2.0, true)
+  guard res is Moved(mx, my, all_known) else {
+    panic("expected Moved on equal-count tied move")
+  }
+  debug_assert((mx == 0 && my == -10) || (mx == 10 && my == 0), "unexpected tied move \{mx}, \{my}")
+  debug_assert(!all_known, "expected all_known=false for tied whole-pixel move")
+  d.next(a, 5, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, 5, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  guard d.shift() is Some(sh) else { panic("expected shift on equal-count tied move, whole_reason=\{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -10, "unexpected shift \{sh.dx_px}, \{sh.dy_px}")
+  debug_assert(!cr_whole(parts), "expected partial damage")
+}
+
+test "early bail: telling mode skips pre-hash early bail" {
+  let a = eb_grid(0, 0)
+  let b0 = eb_grid(1, 1)
+  let na = a.length() / inst_size
+  let nb0 = b0.length() / inst_size
+  let nb = nb0 + 3
+  // Insert two small rects followed by an unchanged anchor (`a[1]`) so `match_runs` emits `k >= 0`
+  // entries into `d.seen` before the remaining grid diff hits `most_area`.
+  let b = make_floats(nb * inst_size, f0)
+  blit_floats(b0, 0, b, 0, inst_size)
+  eb_put(b, 1, 2.0, 2.0, 6.0, 6.0, 0, 1.0)
+  b[1 * inst_size + 8] = 0.91
+  eb_put(b, 2, 12.0, 2.0, 6.0, 6.0, 0, 1.0)
+  b[2 * inst_size + 8] = 0.92
+  blit_floats(a, inst_size, b, 3 * inst_size, inst_size)
+  blit_floats(b0, inst_size, b, 4 * inst_size, (nb0 - 1) * inst_size)
+  let d = Damage::new()
+  d.tell(true)
+  d.next(a, na, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch_ha.clear()
+  let parts = d.next(b, nb, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(!d.scratch_ha.is_empty(), "telling mode must not skip hashing")
+  let told = d.told()
+  debug_assert(told.contains("#") && d.seen.length() >= 2, "expected concrete told() entries, got: \{told}")
+}
+
+test "early bail: var-count unchanged non-finite position rect keeps partial damage" {
+  // 65 -> 66 (65 items after common ground, crossing damage.pion n_b >= 64):
+  // a 900x600 rect with +inf/-inf position (and rotated or +inf height) shifts from index 1 to 3 unchanged.
+  let pos_inf = Float::from_bits(0x7f800000)
+  let neg_inf = Float::from_bits(0xff800000)
+  let ten : Float = 10.0
+  let cases = [(pos_inf, ten, 600.0, 0.25), (ten, neg_inf, 600.0, 0.0), (pos_inf, neg_inf, pos_inf.to_double(), 0.0)]
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 1200.0, y1: 800.0 }
+  for cfg in cases {
+    let (ix, iy, ih, rot) = cfg
+    let na = 65
+    let nb = 66
+    let a = make_floats(na * inst_size, f0)
+    let b = make_floats(nb * inst_size, f0)
+    eb_put(a, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    eb_put(b, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    // Unchanged large rect at index 1 in `a`, moved to index 3 in `b` (two tiny rects inserted before it).
+    eb_put(a, 1, 0.0, 0.0, 900.0, ih, 0, 1.0)
+    a[1 * inst_size] = ix
+    a[1 * inst_size + 1] = iy
+    a[1 * inst_size + 32] = rot.to_float()
+    eb_put(b, 1, 10.0, 10.0, 6.0, 6.0, 0, 1.0)
+    eb_put(b, 2, 20.0, 10.0, 6.0, 6.0, 0, 1.0)
+    eb_put(b, 3, 0.0, 0.0, 900.0, ih, 0, 1.0)
+    b[3 * inst_size] = ix
+    b[3 * inst_size + 1] = iy
+    b[3 * inst_size + 32] = rot.to_float()
+    // Fill remaining slots with distinct small rects shifted cleanly so span_impossible_range_kind0_run crosses the gate.
+    for k in 2..<na {
+      let x = (k % 10).to_double() * 80.0 + 4.0
+      let y = (k / 10).to_double() * 60.0 + 4.0
+      eb_put(a, k, x, y, 50.0, 40.0, 0, 1.0)
+      eb_put(b, if k == na - 1 { nb - 1 } else { k + 2 }, x, y, 50.0, 40.0, 0, 1.0)
+      a[k * inst_size + 8] = (0.1 + (k % 17).to_double() * 0.04).to_float()
+      if k < na - 1 {
+        b[(k + 2) * inst_size + 8] = a[k * inst_size + 8]
+      }
+    }
+    let d_check = Damage::new()
+    let rc = d_check.span_impossible_range_kind0_run(a, na, 1, na, b, nb, 1, nb, 1.0, true, win, 480000.0)
+    debug_assert(rc == 1, "expected span_impossible_range_kind0_run to execute core and return 1, got \{rc}")
+    let d = Damage::new()
+    d.next(a, na, 1200.0, 800.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+    let parts = d.next(b, nb, 1200.0, 800.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+    debug_assert(!cr_whole(parts), "unchanged non-finite rect must not blow up to whole redraw")
+    debug_assert(d.whole_reason() == 0, "expected whole_reason 0, got \{d.whole_reason()}")
+  }
+}
+
+test "early bail: ShiftCap Misra-Gries upper bound invariant" {
+  let cap = ShiftCap::new()
+  let truth : Map[Int, Double] = Map::new()
+  let moves = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 11, 12, 1, 9]
+  for i in 0..<moves.length() {
+    let m = moves[i]
+    let w = (if m == 1 { 50.0 } else { 10.0 + (i % 7).to_double() })
+    cap.add(m, 0, w)
+    truth.set(m, truth.get(m).unwrap_or(0.0) + w)
+  }
+  let up = cap.upper_max()
+  for m in truth.keys() {
+    let s = truth.get(m).unwrap_or(0.0)
+    debug_assert(s <= up + 1.0e-6, "ShiftCap under-estimated move \{m}: true=\{s} > upper=\{up}")
+  }
+}
