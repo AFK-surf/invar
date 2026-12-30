@@ -4637,6 +4637,8 @@ pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
 
 /// Tray hover payload delivered on `system_channel` under `"tray_hover"` on macOS when a tray menu
 /// configured with `"hover": "event"` reports pointer enter (`entered: true`) or exit (`entered: false`).
+/// `entered: true` comes again, with the icon's new place, when the icon moves or changes its width while the pointer
+/// stays in it: still in, not a second arrival.
 /// All coordinates are unified top-left logical screen coordinates (macOS points).
 pub struct TrayHover {
   pub entered : Bool

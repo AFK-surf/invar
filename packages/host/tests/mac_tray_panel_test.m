@@ -14855,8 +14855,17 @@ static void check_tray_ax_help(NSStatusBarButton *btn, NSString *want_tip, NSStr
 
 @interface MBFakeTrayHoverItem : NSObject
 @property(nonatomic, strong) NSStatusBarButton *button;
+@property(nonatomic) CGFloat length;
 @end
 @implementation MBFakeTrayHoverItem
+- (void)setLength:(CGFloat)length {
+  _length = length;
+  if (self.button && length > 0) {
+    NSRect f = self.button.frame;
+    f.size.width = length;
+    self.button.frame = f;
+  }
+}
 @end
 
 @interface MBFakeTrayHoverWindow : MockTrayWindow
@@ -14867,6 +14876,22 @@ static void check_tray_ax_help(NSStatusBarButton *btn, NSString *want_tip, NSStr
   return r;
 }
 @end
+
+static BOOL test_fake_screen_active = NO;
+static NSRect test_fake_visible_frame = {0};
+static CGFloat test_fake_scale = 2.0;
+static NSRect (*orig_screen_visible_frame)(id, SEL) = NULL;
+static CGFloat (*orig_screen_backing_scale)(id, SEL) = NULL;
+
+static NSRect swizzled_screen_visible_frame(id self, SEL _cmd) {
+  if (test_fake_screen_active) return test_fake_visible_frame;
+  return orig_screen_visible_frame(self, _cmd);
+}
+
+static CGFloat swizzled_screen_backing_scale(id self, SEL _cmd) {
+  if (test_fake_screen_active) return test_fake_scale;
+  return orig_screen_backing_scale(self, _cmd);
+}
 
 static void test_mac_tray_hover_and_a11y_help(void) {
   mb_host_menu_setup(mb_string_from_ns(@"[]"));
@@ -14995,17 +15020,28 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   NSRect sr_cocoa = [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]];
   test_use_fake_mouse = YES;
   if (btn.window.isVisible && sr_cocoa.size.width > 0 && sr_cocoa.size.height > 0) {
-    // Near right edge stays inside after growing from 60 -> 64 pt.
+    // Near right edge stays inside after growing from 60 -> 64 pt; if geometry changed, tray_hover_reconcile()
+    // says "in" again with the new place, and hover goes on.
     test_fake_mouse = NSMakePoint(NSMaxX(sr_cocoa) - 4.0, NSMidY(sr_cocoa));
     [owner mouseEntered:fake_ev];
     CHECK(tray_hovered && drain_system_posts().count == 1);
+    MBTrayPlace before_grow = tray_hover_last_place;
     CHECK(test_tray_update_ns(@"{\"length\":64}") == 1);
+    MBTrayPlace after_grow = {0};
+    BOOL read_grow = tray_read_place(btn, &after_grow, YES);
     NSPoint local_after = [btn convertPoint:[btn.window convertPointFromScreen:test_fake_mouse] fromView:nil];
-    if ([btn mouse:local_after inRect:btn.visibleRect]) {
-      CHECK(tray_hovered && drain_system_posts().count == 0);
+    BOOL inside_after = [btn mouse:local_after inRect:btn.visibleRect];
+    BOOL geom_changed = !read_grow || !NSEqualRects(after_grow.sr, before_grow.sr) ||
+                        !NSEqualRects(after_grow.vf, before_grow.vf) || after_grow.scale != before_grow.scale;
+    posts = drain_system_posts();
+    if (inside_after && !geom_changed) {
+      CHECK(tray_hovered && posts.count == 0);
+    } else if (inside_after) {
+      CHECK(tray_hovered && posts.count == 1);
+      if (posts.count == 1 && read_grow) check_tray_hover_payload(posts[0], YES, after_grow);
     } else {
-      // If AppKit shifted the right edge during layout, verify hovered cleared cleanly instead of sticking.
-      CHECK(!tray_hovered && drain_system_posts().count == 1);
+      CHECK(!tray_hovered && posts.count == 1);
+      if (posts.count == 1 && read_grow) check_tray_hover_payload(posts[0], NO, after_grow);
       [owner mouseEntered:fake_ev];
       CHECK(tray_hovered && drain_system_posts().count == 1);
     }
@@ -15082,6 +15118,59 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   mb_host_menu_setup(mb_string_from_ns(@"[]"));
   drain_system_posts();
 
+  // 4f2. Overlay accessibilityDescription fallback: omitted tooltip + show_title:false falls back to title,
+  //      stays in sync across tray_set_button updates while overlay is active, and restores base image cleanly.
+  NSString *base_png = test_png_b64(36, 36);
+  NSString *ov_png = test_png_b64(72, 36);
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"StatusIcon\",\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"",
+                                            base_png]);
+  btn = tray_item.button;
+  CHECK(btn != nil && btn.toolTip == nil && tray_base_title.length == 0);
+  CHECK([tray_base_a11y_desc isEqualToString:@"StatusIcon"]);
+  CHECK([btn.image.accessibilityDescription isEqualToString:@"StatusIcon"]);
+
+  CHECK(test_tray_update_ns([NSString stringWithFormat:@"{\"icon_png\":\"%@\"}", ov_png]) == 1);
+  CHECK(tray_overlay_image != nil && btn.image == tray_overlay_image);
+  CHECK([btn.image.accessibilityDescription isEqualToString:@"StatusIcon"]);
+
+  // Updating menu_setup title while overlay is in place refreshes overlay accessibilityDescription.
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"StatusRenamed\",\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"",
+                                            base_png]);
+  CHECK(tray_overlay_image != nil && btn.image == tray_overlay_image);
+  CHECK([tray_base_a11y_desc isEqualToString:@"StatusRenamed"]);
+  CHECK([btn.image.accessibilityDescription isEqualToString:@"StatusRenamed"]);
+
+  // Explicit tooltip takes precedence while overlay is active; empty tooltip falls back to title.
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"StatusRenamed\",\"tooltip\":\"HoverTip\",\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"",
+                                            base_png]);
+  CHECK(btn.image == tray_overlay_image && [btn.image.accessibilityDescription isEqualToString:@"HoverTip"]);
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"AfterEmptyTip\",\"tooltip\":\"\",\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"",
+                                            base_png]);
+  CHECK(btn.image == tray_overlay_image && [btn.image.accessibilityDescription isEqualToString:@"AfterEmptyTip"]);
+
+  // Omitting both tooltip and title clears overlay accessibilityDescription.
+  test_tray_menu([NSString stringWithFormat:@"\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"", base_png]);
+  CHECK(btn.image == tray_overlay_image && tray_base_a11y_desc == nil && btn.image.accessibilityDescription == nil);
+
+  // Restore title and clear overlay -> base image still carries title as accessibilityDescription.
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"Restored\",\"hover\":\"event\",\"show_title\":false,\"icon_png\":\"%@\"",
+                                            base_png]);
+  CHECK(btn.image == tray_overlay_image && [btn.image.accessibilityDescription isEqualToString:@"Restored"]);
+  CHECK(test_tray_update_ns(@"{\"icon_png\":\"\"}") == 1);
+  CHECK(tray_overlay_image == nil && btn.image == tray_base_image);
+  CHECK([btn.image.accessibilityDescription isEqualToString:@"Restored"]);
+
+  // An empty tooltip leaves the title as the name of the item's own picture and of its symbol too.
+  test_tray_menu([NSString stringWithFormat:@"\"title\":\"OwnPicture\",\"tooltip\":\"\",\"show_title\":false,\"icon_png\":\"%@\"", base_png]);
+  CHECK(tray_overlay_image == nil && [tray_item.button.image.accessibilityDescription isEqualToString:@"OwnPicture"]);
+  test_tray_menu(@"\"title\":\"OwnSymbol\",\"tooltip\":\"\",\"show_title\":false,\"symbol\":\"star\"");
+  CHECK(tray_overlay_image == nil && [tray_item.button.image.accessibilityDescription isEqualToString:@"OwnSymbol"]);
+
+  // Removing tray clears tray_base_a11y_desc.
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && tray_base_a11y_desc == nil);
+  drain_system_posts();
+
   // 4g. Boundary & clipping parity with AppKit [btn mouse:local inRect:btn.visibleRect] (7/7 cases):
   //     top edge, bottom edge, top-0.5, bottom-0.5, left edge, right edge, and clipped superview.
   CGFloat screen_h = NSScreen.screens.firstObject ? NSScreen.screens.firstObject.frame.size.height : 1080.0;
@@ -15155,7 +15244,195 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
   CHECK(!tray_hovered);
 
+  // 4h. Geometry change while mouse remains inside btn.visibleRect says "in" again with the new geometry, never "out", and hover goes on.
+  Method vf_method = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+  Method scale_method = class_getInstanceMethod(NSScreen.class, @selector(backingScaleFactor));
+  CHECK(vf_method != NULL && scale_method != NULL);
+  orig_screen_visible_frame = (NSRect (*)(id, SEL))method_setImplementation(vf_method, (IMP)swizzled_screen_visible_frame);
+  orig_screen_backing_scale = (CGFloat (*)(id, SEL))method_setImplementation(scale_method, (IMP)swizzled_screen_backing_scale);
+  test_fake_visible_frame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  test_fake_scale = 2.0;
+  test_fake_screen_active = YES;
+
+  [clip setFrameSize:NSMakeSize(64.0, 24.0)];
+  [hb setFrameSize:NSMakeSize(24.0, 24.0)];
+  NSRect g_wr = NSMakeRect(30.0, screen_h - 24.0, 64.0, 24.0);
+  [hw setFrame:g_wr display:NO];
+  NSRect g_sr = [hw convertRectToScreen:[hb convertRect:hb.bounds toView:nil]];
+  NSPoint inside_pt = NSMakePoint(NSMinX(g_sr) + 8.0, NSMidY(g_sr));
+  test_fake_mouse = inside_pt;
+
+  // Unchanged geometry: tray_hover_reconcile() and mb_host_tray_update do not emit.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  drain_system_posts();
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  tray_hover_reconcile();
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+
+  // Screen work area (visibleFrame) changes while pointer stays inside visibleRect.
+  test_fake_visible_frame = NSMakeRect(0.0, 40.0, 1440.0, 860.0);
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:nil];
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // Backing scale changes while pointer stays inside visibleRect.
+  test_fake_scale = 1.0;
+  tray_hover_reconcile();
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // Button geometry (width) changes via tray_hover_reconcile() while pointer stays inside visibleRect.
+  [hb setFrameSize:NSMakeSize(36.0, 24.0)];
+  NSPoint inside_local = [hb convertPoint:[hw convertPointFromScreen:inside_pt] fromView:nil];
+  CHECK([hb mouse:inside_local inRect:hb.visibleRect]);
+  tray_hover_reconcile();
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // Button width changes via mb_host_tray_update while pointer stays inside visibleRect.
+  CHECK(test_tray_update_ns(@"{\"length\":48}") == 1);
+  CHECK([hb mouse:[hb convertPoint:[hw convertPointFromScreen:inside_pt] fromView:nil] inRect:hb.visibleRect]);
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // And when the pointer does leave, that is said, once.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  CHECK(!tray_hovered && drain_system_posts().count == 1);
+
+  // 4i. Window move/resize notifications trigger tray_hover_reconcile() for the tray window only,
+  //     and remain symmetrically registered across remove_observer + install and full clear + install cycles.
+  CHECK(tray_hover_window_observed);
+  NSWindow *other_win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0.0, 0.0, 10.0, 10.0)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+  other_win.releasedWhenClosed = NO;
+  test_fake_mouse = inside_pt;
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+
+  // Unrelated window move/resize is ignored even if tray button geometry changed.
+  [hb setFrameSize:NSMakeSize(30.0, 24.0)];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:other_win];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResizeNotification object:other_win];
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+
+  // Resize notification on the tray window reconciles geometry and keeps hover alive.
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResizeNotification object:hw];
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // Standalone remove_observer + re-install (with tray_hover_owner still set) re-subscribes window notifications.
+  tray_hover_remove_observer();
+  CHECK(!tray_hover_window_observed && tray_hover_owner != nil);
+  test_fake_mouse = NSMakePoint(34.0 + 8.0, NSMidY(g_sr));
+  [hw setFrameOrigin:NSMakePoint(34.0, screen_h - 24.0)];
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+  tray_hover_install(hb);
+  CHECK(tray_hover_window_observed);
+  test_fake_mouse = NSMakePoint(38.0 + 8.0, NSMidY(g_sr));
+  [hw setFrameOrigin:NSMakePoint(38.0, screen_h - 24.0)];
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+
+  // Full clear + re-install (disabling and re-enabling "hover":"event") re-subscribes window notifications.
+  tray_hover_clear();
+  CHECK(!tray_hovered && !tray_hover_event && !tray_hover_window_observed && tray_hover_owner == nil);
+  CHECK(drain_system_posts().count == 1);
+  tray_hover_install(hb);
+  CHECK(tray_hover_event && tray_hover_window_observed && tray_hover_owner != nil);
+  harea = hb.trackingAreas.firstObject;
+  howner = harea.owner;
+  hev.trackingArea = harea;
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  test_fake_mouse = NSMakePoint(42.0 + 8.0, NSMidY(g_sr));
+  [hw setFrameOrigin:NSMakePoint(42.0, screen_h - 24.0)];
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+  [other_win close];
+
+  // 4j. An app that shows a wider icon while hovered. The pointer rests in it throughout, so the app hears once that it is
+  //     in and widens the icon once; what the new width then says must not make it change the icon again. (Told that the
+  //     pointer left, which it did not, the app narrows the icon, and is told again: two for each, twice as many each turn.)
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  CHECK(test_tray_update_ns(@"{\"length\":24}") == 1);
+  drain_system_posts();
+  g_sr = [hw convertRectToScreen:[hb convertRect:hb.bounds toView:nil]];
+  test_fake_mouse = NSMakePoint(NSMinX(g_sr) + 8.0, NSMidY(g_sr));
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  BOOL app_in = NO;
+  int app_changes = 0, app_turns = 0;
+  for (; app_turns < 8 && (posts = drain_system_posts()).count > 0; app_turns++) {
+    for (NSDictionary *p in posts) {
+      BOOL in = [p[@"tray_hover"][@"entered"] boolValue];
+      if (in == app_in) continue;
+      app_in = in;
+      app_changes++;
+      CHECK(test_tray_update_ns(in ? @"{\"length\":48}" : @"{\"length\":24}") == 1);
+    }
+  }
+  CHECK(app_in && app_changes == 1 && app_turns < 8);
+  CHECK(tray_hovered && hb.frame.size.width == 48.0);
+
   // Clean up completely so subsequent tests see pristine state.
+  test_fake_screen_active = NO;
+  if (vf_method && orig_screen_visible_frame) method_setImplementation(vf_method, (IMP)orig_screen_visible_frame);
+  if (scale_method && orig_screen_backing_scale) method_setImplementation(scale_method, (IMP)orig_screen_backing_scale);
   tray_hover_teardown();
   tray_item = nil;
   hw.mockVisible = NO;
@@ -15166,6 +15443,7 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   drain_system_posts();
   CHECK(tray_item == nil && !tray_hovered && !tray_hover_event);
   CHECK(tray_hover_area == nil && tray_hover_screen_observer == nil && tray_hover_owner == nil);
+  CHECK(!tray_hover_window_observed);
 }
 
 static BOOL show_in_startup_frame, skip_startup_present;
