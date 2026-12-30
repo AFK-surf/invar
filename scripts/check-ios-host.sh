@@ -516,6 +516,27 @@ wait_for_gate_files() {
   done
 }
 
+wait_for_any_gate_file() {
+  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" wait_start=$SECONDS gate_file ts
+  shift
+  local gates=()
+  for gate_file in "$@"; do
+    [ -n "$gate_file" ] && gates+=("$gate_file")
+  done
+  [ "${#gates[@]}" -gt 0 ] || return 0
+  while true; do
+    for gate_file in "${gates[@]}"; do
+      if [ -e "$gate_file" ]; then return 0; fi
+    done
+    if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
+      if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
+      echo "  WARN   $label: timed out after ${wait_limit}s waiting for any of ${gates[*]} (at +${ts}s); proceeding" >&2
+      return 0
+    fi
+    sleep 0.2 6<&- 7<&- 8<&- 9<&-
+  done
+}
+
 # Runs one test program (bounded by RUN_JOBS), yielding to waiting priority tickets.
 run_t() { run_timed slot "$@"; }
 # As run_t, for critical-path WebKit-side tests that never yield to priority tickets.
@@ -678,7 +699,7 @@ run_big3_worker() {
   local key="$1" name="$2" out="$3" g1="$4" g2="$5" g3="$6" rc=0
   shift 6
   if [ "$BUILD_ONLY" = "1" ]; then
-    wait_for_gate_files "$name" "$g1" "$g2" "$g3"
+    wait_for_gate_files "$name" "$g1" "$g2" "$g3" ${INVAR_BIG3_RESERVE_GATE:+"$INVAR_BIG3_RESERVE_GATE"}
     build_one "$name" "$out" "$@"
     return $?
   fi
@@ -696,13 +717,15 @@ run_big3_worker() {
     --stamp "$STAMP_DIR/$name"
     --compiler-id "$COMPILER_ID"
     --fingerprint-script "$NATIVE_FINGERPRINT"
-    --gate-file "$g1"
-    --gate-file "$g2"
-    --gate-file "$g3"
     --run-bin "$out"
     --miss-file "$miss_file"
     --print-run-timing
   )
+  local g
+  for g in "$g1" "$g2" "$g3"; do
+    [ -n "$g" ] && py_args+=(--gate-file "$g")
+  done
+  [ -n "${INVAR_BIG3_RESERVE_GATE:-}" ] && py_args+=(--reserve-slot-gate "$INVAR_BIG3_RESERVE_GATE")
   [ "$REUSE_ARCHIVE" = "1" ] && py_args+=(--reuse-archive)
   [ "$INCREMENTAL" = "1" ] && py_args+=(--incremental)
   python3 -S "${py_args[@]}" -- "$@" || rc=$?
@@ -775,20 +798,30 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         fi
         run_waiting "$OUT_DIR/apple_views_test" --part 2 || rc_b=1
         touch "$SLOT_DIR/apple-views-2.done" 6<&- 7<&- 8<&- 9<&- || rc_b=1
-        run_waiting "$OUT_DIR/apple_views_test" --part 4 || rc_b=1
-        touch "$SLOT_DIR/apple-views-4.done" 6<&- 7<&- 8<&- 9<&- || rc_b=1
         exit "$rc_b"
       ) > "$SLOT_DIR/apple-views-b.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
       pid_vb=$!
+      (
+        rc_4=0
+        if [ "$BUILD_ONLY" != "1" ]; then
+          # Stay at <=2 WebKit processes while Chrome runs; once Chrome ends, start --part 4 immediately.
+          wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"
+        fi
+        run_waiting "$OUT_DIR/apple_views_test" --part 4 || rc_4=1
+        touch "$SLOT_DIR/apple-views-4.done" 6<&- 7<&- 8<&- 9<&- || rc_4=1
+        exit "$rc_4"
+      ) > "$SLOT_DIR/apple-views-4.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_v4=$!
       rc=0
       run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
       touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&- || rc=1
       run_waiting "$OUT_DIR/apple_views_test" --part 3 || rc=1
       touch "$SLOT_DIR/apple-views-3.done" 6<&- 7<&- 8<&- 9<&- || rc=1
       wait "$pid_vb" || rc=1
+      wait "$pid_v4" || rc=1
       touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&- || rc=1
       wait "$pid_v5" || rc=1
-      cat "$SLOT_DIR/apple-views-b.log" "$SLOT_DIR/apple-views-5.log" 6<&- 7<&- 8<&- 9<&- || rc=1
+      cat "$SLOT_DIR/apple-views-b.log" "$SLOT_DIR/apple-views-4.log" "$SLOT_DIR/apple-views-5.log" 6<&- 7<&- 8<&- 9<&- || rc=1
       exit "$rc"
     else
       (
@@ -921,8 +954,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # ticket until it acquires a RUN_JOBS slot; short run_t tests yield while either is held.
   (
     set -euo pipefail
+    INVAR_BIG3_RESERVE_GATE="$SLOT_DIR/mac-page-keys-built.done" \
     run_big3_worker apple-text apple_text_test "$OUT_DIR/apple_text_test" \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
       -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
       -o "$OUT_DIR/apple_text_test"
@@ -933,8 +967,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # of the short C tests so it can overlap the window and Metal checks.
   (
     set -euo pipefail
+    INVAR_BIG3_RESERVE_GATE="$SLOT_DIR/mac-page-keys-built.done" \
     run_big3_worker gpu3d-exec gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
       -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
       -lm -o "$OUT_DIR/gpu3d_exec_test"

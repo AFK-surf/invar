@@ -196,13 +196,21 @@ class Runner:
                     return False
         return _GOT_SIGNAL == 0
 
-    def _acquire_any(self, prefix: str, count: int) -> Optional[int]:
+    def _acquire_any(
+        self,
+        prefix: str,
+        count: int,
+        expand_when_exists: str = "",
+        full_count: int = 0,
+    ) -> Optional[int]:
         if count <= 0:
             return None
-        paths = [self.locks_dir / f"{prefix}.{i}" for i in range(count)]
         while not _GOT_SIGNAL:
-            for p in paths:
-                fd = _open_lock(p)
+            eff_count = count
+            if expand_when_exists and full_count > count and os.path.exists(expand_when_exists):
+                eff_count = full_count
+            for i in range(eff_count):
+                fd = _open_lock(self.locks_dir / f"{prefix}.{i}")
                 if _try_flock(fd):
                     return fd
                 os.close(fd)
@@ -379,6 +387,9 @@ class Runner:
                 fresh = True
 
         if not fresh:
+            if self.args.reserve_slot_gate:
+                if not self._wait_for_files(label, [self.args.reserve_slot_gate]):
+                    return 128 + _GOT_SIGNAL
             if self.args.miss_file:
                 miss_path = Path(self.args.miss_file)
                 miss_path.parent.mkdir(parents=True, exist_ok=True)
@@ -391,7 +402,17 @@ class Runner:
         self.ticket = _create_ticket(self.prio_dir)
         self._release_wait_lock()
 
-        run_fd = self._acquire_any("run", self.args.run_jobs)
+        reserve_gate = self.args.reserve_slot_gate
+        init_jobs = self.args.run_jobs
+        if reserve_gate and not os.path.exists(reserve_gate):
+            # Keep one run slot open for crit (mac_page_keys_test) until its build finishes.
+            init_jobs = max(1, self.args.run_jobs - 1)
+        run_fd = self._acquire_any(
+            "run",
+            init_jobs,
+            expand_when_exists=reserve_gate,
+            full_count=self.args.run_jobs,
+        )
         if run_fd is None:
             return 128 + _GOT_SIGNAL
         self.held_fds.append(run_fd)
@@ -511,6 +532,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--name", default="")
     parser.add_argument("--out", default="")
     parser.add_argument("--gate-file", action="append", default=[])
+    parser.add_argument(
+        "--reserve-slot-gate",
+        default="",
+        help="big3-check-or-run: wait before miss; when fresh, run immediately while leaving 1 run slot until this file exists",
+    )
     parser.add_argument("--reuse-archive", action="store_true")
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--fingerprint-script", default="scripts/native-fingerprint.py")
