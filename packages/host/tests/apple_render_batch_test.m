@@ -2215,6 +2215,387 @@ static void test_partial_blur_layers(void) {
   }
 }
 
+static void test_tight_blur_layer_offscreen(void) {
+  int f0 = failed;
+  // 1. Small overlay group_alpha uses full-window bl_tex[0] with tight renderTargetWidth/Height;
+  // empty and offscreen group_alpha layers skip cleanly without allocating deeper depths.
+  @autoreleasepool {
+    const double W = 1440.0, H = 900.0, sc = 2.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    glass_free();
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
+    double xs[3] = {120.5, 680.0, 1280.25}, ys[3] = {84.5, 412.0, 790.75};
+    for (int i = 0; i < 3; i++) {
+      float *push = add(&s, xs[i], ys[i], 64, 28, 14, 0, 0, 0, 0);
+      push[6] = 1.0f; push[7] = 0.0f;
+      float *r = add(&s, xs[i], ys[i], 64, 28, 0, 0.15 + 0.2 * i, 0.45, 0.85, 0);
+      r[4] = 8.0f;
+      float *pop = add(&s, xs[i], ys[i], 64, 28, 15, 1, 1, 1, 0);
+      pop[6] = 1.0f; pop[7] = 0.0f; pop[11] = 0.55f;
+    }
+    // Empty / completely offscreen group_alpha layers must skip cleanly without allocating deeper bl_tex.
+    float *off_push = add(&s, -200, -100, 64, 28, 14, 0, 0, 0, 0);
+    off_push[6] = 1.0f; off_push[7] = 0.0f;
+    add(&s, -200, -100, 64, 28, 0, 1, 0, 0, 0);
+    float *off_pop = add(&s, -200, -100, 64, 28, 15, 1, 1, 1, 0);
+    off_pop[6] = 1.0f; off_pop[7] = 0.0f; off_pop[11] = 0.5f;
+    float *empty_push = add(&s, 200, 200, 0, 20, 14, 0, 0, 0, 0);
+    empty_push[6] = 1.0f; empty_push[7] = 0.0f;
+    float *empty_pop = add(&s, 200, 200, 0, 20, 15, 1, 1, 1, 0);
+    empty_pop[6] = 1.0f; empty_pop[7] = 0.0f; empty_pop[11] = 0.5f;
+
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    encode_rects(cb, off_target, mpipe, buf, s.n, 0.96, 0.96, 0.97, 1.0, NULL, -1, -1, 0);
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+      fprintf(stderr, "apple_render_batch_test: tight_blur_layer cb failed: status=%ld err=%s\n",
+              (long)cb.status, cb.error ? cb.error.description.UTF8String : "(null)");
+    }
+    CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+    CHECK(bl_tex[0] != nil);
+    CHECK((int)bl_tex[0].width == (int)off_target.width && (int)bl_tex[0].height == (int)off_target.height);
+    CHECK(bl_w == (int)off_target.width && bl_h == (int)off_target.height);
+    CHECK(bl_tex[1] == nil);
+    free(s.d);
+  }
+  // 2. Tight vs full-window byte-for-byte parity across banded rects, simple rects (frect guard),
+  // foreground lens (kind 8), nested group_alpha, odd-pixel blur layer + frosted glass reuse, and DPRs.
+  const double scales[] = {1.0, 1.25, 1.5, 2.0, 3.0, 3.25};
+  for (int si = 0; si < 6; si++) @autoreleasepool {
+    double sc = scales[si];
+    const double W = 400.0, H = 300.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    glass_free();
+
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 0.95, 0.95, 0.95, 0);
+    // First: large bright red layer at depth 0 (non-zero origin) to populate bl_tex[0] beyond small boxes,
+    // exercising draw_banded (wide rounded rect), simple sharp rect, foreground lens (kind 8), and nested depth 1.
+    float *big_push = add(&s, 61.5, 21.5, 190, 170, 14, 0, 0, 0, 0);
+    big_push[6] = 1.0f; big_push[7] = 0.0f;
+    // Wide rounded rect triggering mb_bands / draw_banded at non-zero layer origin.
+    float *br = add(&s, 61.5, 21.5, 190, 170, 0, 0.9, 0.1, 0.1, 0);
+    br[4] = 12.0f;
+    // Simple sharp borderless rect exercising the frect-in-layer guard when plain=1.
+    add(&s, 72.0, 32.0, 44, 28, 0, 0.15, 0.25, 0.75, 0);
+    // Foreground lens (kind 8) inside group_alpha followed by a sibling rect (exercises lens pass re-open).
+    float *hl = add(&s, 130.0, 34.0, 72, 32, 8, 1, 1, 1, 0);
+    hl[4] = 12.0f; hl[7] = 2.0f; hl[11] = 1.0f; hl[12] = 1.0f; hl[14] = 4.0f;
+    float *hc = add(&s, 138.0, 40.0, 56, 20, 0, 0.95, 0.85, 0.2, 0);
+    hc[4] = 4.0f;
+    add(&s, 134.0, 74.0, 64, 18, 0, 0.2, 0.7, 0.85, 0);
+    // Nested depth-1 small group_alpha inside the outer layer.
+    float *in_push = add(&s, 81.5, 113.5, 64, 28, 14, 0, 0, 0, 0);
+    in_push[6] = 1.0f; in_push[7] = 0.0f;
+    float *ir = add(&s, 81.5, 113.5, 64, 28, 0, 0.1, 0.4, 0.9, 0);
+    ir[4] = 6.0f;
+    float *in_pop = add(&s, 81.5, 113.5, 64, 28, 15, 1, 1, 1, 0);
+    in_pop[6] = 1.0f; in_pop[7] = 0.0f; in_pop[11] = 0.5f;
+    float *big_pop = add(&s, 61.5, 21.5, 190, 170, 15, 1, 1, 1, 0);
+    big_pop[6] = 1.0f; big_pop[7] = 0.0f; big_pop[11] = 0.7f;
+    // Second: smaller blur layer on depth 0 at an odd pixel x/y (exercises tight clear, blur copy offset,
+    // and frosted glass source crop against stale pixels from the larger layer above).
+    float *sm_push = add(&s, 290.5, 140.5, 64, 40, 14, 0, 0, 0, 0);
+    sm_push[6] = 0.0f; sm_push[7] = 3.0f;
+    float *sr = add(&s, 290.5, 140.5, 64, 40, 0, 0.2, 0.7, 0.3, 0);
+    sr[4] = 6.0f;
+    frosted(&s, 296.5, 146.5, 48, 28, 4.0, -1);
+    float *sm_pop = add(&s, 290.5, 140.5, 64, 40, 15, 1, 1, 1, 0);
+    sm_pop[6] = 0.0f; sm_pop[7] = 3.0f; sm_pop[11] = 0.85f;
+
+    int w = 0, h = 0;
+    for (int plain = 0; plain <= 1; plain++) {
+      uint8_t *px_tight = NULL, *px_full = NULL;
+      for (int full = 0; full <= 1; full++) {
+        glass_free();
+        id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        mb_test_enc_plain = plain;
+        mb_test_blur_layer_full_window = full;
+        encode_rects(cb, off_target, mpipe, buf, s.n, 0.95, 0.95, 0.95, 1.0, NULL, -1, -1, 0);
+        mb_test_blur_layer_full_window = 0;
+        mb_test_enc_plain = 0;
+        [cb commit];
+        [cb waitUntilCompleted];
+        CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+        if (full) px_full = read_texture(off_target, &w, &h);
+        else {
+          CHECK(bl_tex[1] != nil);
+          px_tight = read_texture(off_target, &w, &h);
+        }
+      }
+      CHECK(px_tight && px_full && memcmp(px_tight, px_full, (size_t)w * (size_t)h * 4) == 0);
+      free(px_tight);
+      free(px_full);
+    }
+    free(s.d);
+  }
+  // 3. Single non-overlapping rect in group_alpha(0.5) must match direct alpha=0.5 placement pixel-for-pixel
+  // (catches any composite UV offset bug such as a 1-px shift that would affect both tight and full-window modes).
+  @autoreleasepool {
+    const double W = 200.0, H = 120.0, sc = 2.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    Scene s_layer = {.W = W, .H = H}, s_direct = {.W = W, .H = H};
+    add(&s_layer, 0, 0, W, H, 0, 1, 1, 1, 0);
+    add(&s_direct, 0, 0, W, H, 0, 1, 1, 1, 0);
+    float *lp = add(&s_layer, 61.5, 25.5, 44, 24, 14, 0, 0, 0, 0);
+    lp[6] = 1.0f; lp[7] = 0.0f;
+    add(&s_layer, 61.5, 25.5, 44, 24, 0, 0.8, 0.2, 0.1, 0);
+    float *lpop = add(&s_layer, 61.5, 25.5, 44, 24, 15, 1, 1, 1, 0);
+    lpop[6] = 1.0f; lpop[7] = 0.0f; lpop[11] = 0.5f;
+    float *dr = add(&s_direct, 61.5, 25.5, 44, 24, 0, 0.8, 0.2, 0.1, 0);
+    dr[11] = 0.5f;
+
+    uint8_t *px_l = NULL, *px_d = NULL;
+    int w = 0, h = 0;
+    for (int direct = 0; direct <= 1; direct++) {
+      glass_free();
+      Scene *cur = direct ? &s_direct : &s_layer;
+      id<MTLBuffer> buf = ring_put(cur->d, cur->n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      encode_rects(cb, off_target, mpipe, buf, cur->n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      if (direct) px_d = read_texture(off_target, &w, &h);
+      else px_l = read_texture(off_target, &w, &h);
+    }
+    CHECK(px_l && px_d && memcmp(px_l, px_d, (size_t)w * (size_t)h * 4) == 0);
+    free(px_l);
+    free(px_d);
+    free(s_layer.d);
+    free(s_direct.d);
+  }
+  // 4. Frosted glass touching the edge of a passthrough group_alpha layer (no blur margin) after a larger
+  // red layer populated bl_tex[0]: exercises src_blur right/bottom crop, transparent surround clear, and offset.
+  @autoreleasepool {
+    const double W = 400.0, H = 300.0, sc = 2.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+    // Populate bl_tex[0] with red across [20..320] x [20..240]
+    add(&s, 20, 20, 300, 220, 14, 0, 0, 0, 0)[6] = 1.0f;
+    add(&s, 20, 20, 300, 220, 0, 1, 0, 0, 0);
+    add(&s, 20, 20, 300, 220, 15, 1, 1, 1, 0)[6] = 1.0f;
+    add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+    // Smaller passthrough layer [61..161] x [61..141] with frosted glass touching both top-left and bottom-right edges
+    add(&s, 61, 61, 100, 80, 14, 0, 0, 0, 0)[6] = 1.0f;
+    add(&s, 61, 61, 100, 80, 0, 0, 0.6, 0, 0);
+    add(&s, 71, 71, 60, 40, 0, 0, 0, 0.8, 0);
+    frosted(&s, 111, 91, 50, 50, 8.0, -1);
+    frosted(&s, 61, 61, 30, 30, 8.0, -2);
+    // Also a glass wholly outside the layer bounds (empty intersection crop)
+    frosted(&s, 260, 180, 60, 40, 8.0, -3);
+    add(&s, 61, 61, 100, 80, 15, 1, 1, 1, 0)[6] = 1.0f;
+    uint8_t *px_t = NULL, *px_f = NULL;
+    int w = 0, h = 0;
+    for (int full = 0; full <= 1; full++) {
+      glass_free();
+      id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      mb_test_blur_layer_full_window = full;
+      encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      mb_test_blur_layer_full_window = 0;
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      if (full) px_f = read_texture(off_target, &w, &h);
+      else px_t = read_texture(off_target, &w, &h);
+    }
+    CHECK(px_t && px_f && memcmp(px_t, px_f, (size_t)w * (size_t)h * 4) == 0);
+    free(px_t);
+    free(px_f);
+    free(s.d);
+  }
+  // 5. Edge-touching glass invariance: another glass elsewhere before it or empty padding around the layer must not change it.
+  @autoreleasepool {
+    const double W = 400.0, H = 300.0, sc = 2.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    uint8_t *px[3] = {NULL, NULL, NULL};
+    int w = 0, h = 0;
+    for (int mode = 0; mode < 3; mode++) {
+      double x = mode == 2 ? 21.0 : 61.0, y = mode == 2 ? 31.0 : 61.0;
+      double bw = mode == 2 ? 169.0 : 100.0, bh = mode == 2 ? 169.0 : 80.0;
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      add(&s, 200, 0, 200, 300, 0, 1, 0, 0, 0);
+      if (mode == 1) frosted(&s, 260, 100, 100, 100, 8.0, -3);
+      add(&s, x, y, bw, bh, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 61, 61, 100, 80, 0, 0, 0.6, 0, 0);
+      add(&s, 75, 61, 20, 80, 0, 0.9, 0.1, 0.1, 0);
+      frosted(&s, 111, 91, 50, 50, 8.0, -1);
+      frosted(&s, 61, 61, 30, 30, 8.0, -2);
+      add(&s, x, y, bw, bh, 15, 1, 1, 1, 0)[6] = 1.0f;
+      glass_free();
+      id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      px[mode] = read_texture(off_target, &w, &h);
+      free(s.d);
+    }
+    for (int k = 1; k <= 2; k++) {
+      int most = 0;
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < 360; x++) {
+          for (int c = 0; c < 4; c++) {
+            int e = abs((int)px[0][((size_t)y * (size_t)w + (size_t)x) * 4 + c] -
+                        (int)px[k][((size_t)y * (size_t)w + (size_t)x) * 4 + c]);
+            if (e > most) most = e;
+          }
+        }
+      }
+      CHECK(most <= 1);
+    }
+    for (int k = 0; k < 3; k++) free(px[k]);
+  }
+  // 6. Fractional-pixel window dimensions (100.4x80.4 @ 1.25x, 161.7x93.4 @ 1.75x): tight vs full-window parity.
+  {
+    const double fw[2] = {100.4, 161.7}, fh[2] = {80.4, 93.4}, fsc[2] = {1.25, 1.75};
+    for (int i = 0; i < 2; i++) @autoreleasepool {
+      double W = fw[i], H = fh[i], sc = fsc[i];
+      mb_render_init_offscreen(W, H, sc);
+      at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      double lx = i == 0 ? 62.4 : 121.4, ly = i == 0 ? 42.8 : 52.8;
+      add(&s, lx, ly, 30, 30, 14, 0, 0, 0, 0)[6] = 1.0f;
+      float *r1 = add(&s, lx, ly, 30, 30, 0, 0.1, 0.3, 0.9, 0); r1[4] = 9.0f;
+      float *r2 = add(&s, lx + 7.8, ly + 7.8, 13.3, 11.7, 0, 1.0, 0.8, 0.0, 0); r2[4] = 3.0f;
+      add(&s, lx, ly, 30, 30, 15, 1, 1, 1, 0)[6] = 1.0f;
+      uint8_t *px_t = NULL, *px_f = NULL;
+      int w = 0, h = 0;
+      for (int full = 0; full <= 1; full++) {
+        glass_free();
+        id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        mb_test_blur_layer_full_window = full;
+        encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+        mb_test_blur_layer_full_window = 0;
+        [cb commit];
+        [cb waitUntilCompleted];
+        CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+        if (full) px_f = read_texture(off_target, &w, &h);
+        else px_t = read_texture(off_target, &w, &h);
+      }
+      int most = 0;
+      for (size_t k = 0; k < (size_t)w * (size_t)h * 4; k++) {
+        int e = abs((int)px_t[k] - (int)px_f[k]);
+        if (e > most) most = e;
+      }
+      CHECK(most <= 1);
+      free(px_t);
+      free(px_f);
+      free(s.d);
+    }
+  }
+  // 7. Nested parent target checks: 3-deep layers, glass after nested layer, and active layer inside offscreen outer layer.
+  @autoreleasepool {
+    const double W = 400.0, H = 300.0, sc = 2.0;
+    mb_render_init_offscreen(W, H, sc);
+    at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+    // (a) 3-deep nested layers: verify each depth's before/after draws land in the exact enclosing layer.
+    {
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      add(&s, 20, 20, 300, 200, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 20, 20, 300, 200, 0, 0, 0, 1, 0);
+      add(&s, 40, 40, 200, 150, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 40, 40, 200, 150, 0, 0, 1, 0, 0);
+      add(&s, 60, 60, 80, 60, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 60, 60, 80, 60, 0, 1, 0, 0, 0);
+      add(&s, 60, 60, 80, 60, 15, 1, 1, 1, 0)[6] = 1.0f;
+      add(&s, 160, 60, 40, 40, 0, 1, 1, 0, 0);
+      add(&s, 40, 40, 200, 150, 15, 1, 1, 1, 0)[6] = 1.0f;
+      add(&s, 260, 60, 40, 40, 0, 0, 0, 0, 0);
+      add(&s, 20, 20, 300, 200, 15, 1, 1, 1, 0)[6] = 1.0f;
+      glass_free();
+      id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      int w = 0, h = 0;
+      uint8_t *px = read_texture(off_target, &w, &h);
+      const int pts[6][5] = {
+        {10, 10, 255, 255, 255}, {30, 30, 0, 0, 255}, {50, 50, 0, 255, 0},
+        {100, 90, 255, 0, 0}, {180, 80, 255, 255, 0}, {280, 80, 0, 0, 0},
+      };
+      for (int i = 0; i < 6; i++) {
+        const uint8_t *p = px + ((size_t)(pts[i][1] * 2) * (size_t)w + (size_t)(pts[i][0] * 2)) * 4;
+        CHECK(abs((int)p[2] - pts[i][2]) <= 2 && abs((int)p[1] - pts[i][3]) <= 2 && abs((int)p[0] - pts[i][4]) <= 2);
+      }
+      free(px);
+      free(s.d);
+    }
+    // (b) Frosted glass after a nested layer must sample the enclosing red layer, not the white window.
+    {
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      add(&s, 20, 20, 300, 200, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 20, 20, 300, 200, 0, 1, 0, 0, 0);
+      add(&s, 40, 40, 50, 30, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 40, 40, 50, 30, 0, 0, 0, 1, 0);
+      add(&s, 40, 40, 50, 30, 15, 1, 1, 1, 0)[6] = 1.0f;
+      frosted(&s, 150, 90, 80, 60, 6.0, -1);
+      s.d[(size_t)(s.n - 1) * MB_INST + 11] = 0.0f;
+      add(&s, 20, 20, 300, 200, 15, 1, 1, 1, 0)[6] = 1.0f;
+      glass_free();
+      id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      int w = 0, h = 0;
+      uint8_t *px = read_texture(off_target, &w, &h);
+      const uint8_t *p = px + ((size_t)(120 * 2) * (size_t)w + (size_t)(190 * 2)) * 4;
+      CHECK(p[2] >= 253 && p[1] <= 2 && p[0] <= 2);
+      free(px);
+      free(s.d);
+    }
+    // (c) Active layer nested inside an offscreen (inactive) outer layer must composite onto the window.
+    {
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      add(&s, -200, -200, 100, 100, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, -200, -200, 100, 100, 0, 1, 0, 0, 0);
+      add(&s, 100, 100, 80, 60, 14, 0, 0, 0, 0)[6] = 1.0f;
+      add(&s, 100, 100, 80, 60, 0, 0, 1, 0, 0);
+      add(&s, 100, 100, 80, 60, 15, 1, 1, 1, 0)[6] = 1.0f;
+      add(&s, 220, 100, 40, 40, 0, 0, 0, 1, 0);
+      add(&s, -200, -200, 100, 100, 15, 1, 1, 1, 0)[6] = 1.0f;
+      glass_free();
+      id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      encode_rects(cb, off_target, mpipe, buf, s.n, 1, 1, 1, 1, NULL, -1, -1, 0);
+      [cb commit];
+      [cb waitUntilCompleted];
+      CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+      int w = 0, h = 0;
+      uint8_t *px = read_texture(off_target, &w, &h);
+      const uint8_t *p1 = px + ((size_t)(130 * 2) * (size_t)w + (size_t)(140 * 2)) * 4;
+      const uint8_t *p2 = px + ((size_t)(120 * 2) * (size_t)w + (size_t)(240 * 2)) * 4;
+      CHECK(p1[2] <= 2 && p1[1] >= 253 && p1[0] <= 2);
+      CHECK(p2[2] <= 2 && p2[1] <= 2 && p2[0] >= 253);
+      free(px);
+      free(s.d);
+    }
+  }
+  if (failed == f0) printf("apple_render_batch_test: tight_blur_layer_offscreen ok\n");
+}
+
 static void test_partial_encode_rects_cull_and_parity(void) {
   int f0 = failed;
   const double W = 390.0, H = 844.0, sc = 3.0;
@@ -6759,6 +7140,7 @@ int main(int argc, char **argv) {
       test_glass_overlay_damage(); ran++;
       test_partial_encode_rects_cull_and_parity(); ran++;
       test_partial_blur_layers(); ran++;
+      test_tight_blur_layer_offscreen(); ran++;
       test_enc_state_tracking(); ran++;
       test_liquid_single_specialization_parity(); ran++;
       test_fast_ui_coalesce_parity(); ran++;
@@ -6794,9 +7176,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (part == 0) {
-    printf("apple_render_batch_test: OK (%d of 56)\n", ran);
+    printf("apple_render_batch_test: OK (%d of 57)\n", ran);
   } else {
-    printf("apple_render_batch_test: OK (%d of 56, part %d)\n", ran, part);
+    printf("apple_render_batch_test: OK (%d of 57, part %d)\n", ran, part);
   }
   return 0;
 }
