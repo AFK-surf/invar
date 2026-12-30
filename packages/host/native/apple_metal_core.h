@@ -3259,69 +3259,48 @@ static BOOL base_pipes_complete(const MBBasePipes *c) {
 
 static BOOL build_base_pipelines_candidate(id<MTLLibrary> lib, BOOL from_baked, MBBasePipes *out) {
   if (!lib || !out) return NO;
-  __block MBBasePipes c = {0};
-  // Each job owns its descriptor and writes a separate candidate slot.
+  MBBasePipes c = {0};
+  // Build serially on the caller's thread (startup runs on prepare_gpu's background queue)
+  // to avoid fanning out 15-17 concurrent compilations against MTLCompilerService XPC.
   // Nothing is published to renderer globals or pipe_cache until the batch passes validation.
-  dispatch_block_t jobs[] = {
-    ^{
 #ifdef MB_RENDER_TEST_HOOKS
-      if (atomic_load_explicit(&mb_test_fail_both_mpipe, memory_order_acquire)) {
-        c.mpipe = nil;
-        return;
-      }
+  if (atomic_load_explicit(&mb_test_fail_both_mpipe, memory_order_acquire)) c.mpipe = nil;
+  else
 #endif
-      c.mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
-    },
-    ^{ c.hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
-    ^{ c.hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
-    ^{ c.fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
-    ^{
+    c.mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
+  c.hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1);
+  c.hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero);
+  c.fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1);
 #ifdef MB_RENDER_TEST_HOOKS
-      if (!from_baked && atomic_load_explicit(&mb_test_fail_source_frect, memory_order_acquire)) {
-        c.rpipe_rect = nil;
-        return;
-      }
+  if (!from_baked && atomic_load_explicit(&mb_test_fail_source_frect, memory_order_acquire)) c.rpipe_rect = nil;
+  else
 #endif
-      c.rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
-    },
-    ^{ c.rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
-    ^{ c.ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
-    ^{
+    c.rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
+  c.rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm);
+  c.ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost");
 #ifdef MB_RENDER_TEST_HOOKS
-      if (from_baked && atomic_load_explicit(&mb_test_fail_baked_fpost16, memory_order_acquire) > 0) {
-        atomic_fetch_sub_explicit(&mb_test_fail_baked_fpost16, 1, memory_order_acq_rel);
-        c.ppipe_deep = nil;
-        return;
-      }
+  if (from_baked && atomic_load_explicit(&mb_test_fail_baked_fpost16, memory_order_acquire) > 0) {
+    atomic_fetch_sub_explicit(&mb_test_fail_baked_fpost16, 1, memory_order_acq_rel);
+    c.ppipe_deep = nil;
+  } else
 #endif
-      c.ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost");
-    },
-    ^{ c.cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
-    ^{ c.csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
-    ^{ c.csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
-    ^{ c.csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+    c.ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost");
+  c.cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy");
+  c.csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub");
+  c.csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub");
+  c.csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub");
 #ifdef MB_REMOTE_UPLOAD
-    // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
-    ^{ c.kpipe4 = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
-    ^{ c.csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+  // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
+  c.kpipe4 = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4);
+  c.csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub");
 #endif
-    ^{
 #ifdef MB_RENDER_TEST_HOOKS
-      if (!from_baked && atomic_load_explicit(&mb_test_fail_source_adpipe, memory_order_acquire)) {
-        c.adpipe = nil;
-        return;
-      }
+  if (!from_baked && atomic_load_explicit(&mb_test_fail_source_adpipe, memory_order_acquire)) c.adpipe = nil;
+  else
 #endif
-      c.adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad");
-    },
-    ^{ c.adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
-    ^{ c.veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
-  };
-  dispatch_group_t base_group = dispatch_group_create();
-  dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-  for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
-    dispatch_group_async(base_group, q, jobs[i]);
-  dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+    c.adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad");
+  c.adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak");
+  c.veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil");
 
   *out = c;
   // Require every pipeline (including optional ones) before accepting a baked library; on the source
