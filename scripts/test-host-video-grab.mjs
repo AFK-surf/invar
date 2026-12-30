@@ -1190,20 +1190,107 @@ test('video viewReadAnswer sets state = 2 once all chunks arrive and notifies st
   assert.equal(H.viewInfo(id, info), 2);
   assert.equal(events.filter(e => e[0] === 13 && e[1] === id).length, 2, 'stood notified for bytes and state 0 -> 2');
 
-  // loadedmetadata moves state 2 -> 1 as usual.
+  // Chunked video stays state 2 on loadedmetadata while readyState < 2 (updating duration/size),
+  // and transitions state 2 -> 1 only once loadeddata arrives.
   video.duration = 10;
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.readyState = 1;
   fire('loadedmetadata');
   await Promise.resolve();
-  assert.equal(H.viewInfo(id, info), 1);
+  assert.equal(H.viewInfo(id, info), 2, 'chunked video stays state 2 before first decoded frame');
+  assert.equal(info[0], 10000);
+  assert.equal(info[3], 1280);
+  assert.equal(info[4], 720);
+  video.readyState = 2;
+  fire('loadeddata');
+  await Promise.resolve();
+  assert.equal(H.viewInfo(id, info), 1, 'loadeddata transitions chunked video from state 2 to 1');
   H.viewClose(id);
 
-  // If src assignment synchronously leaves state non-zero, viewReadAnswer does not overwrite it back to 2.
+  // If src assignment synchronously fires loadedmetadata with readyState >= 2, state becomes 1 and is not overwritten back to 2.
   const c2 = openVideo();
   const r = c2.H.viewReadNext(c2.id, out);
   Object.defineProperty(c2.video, 'src', {
-    set() { c2.video.duration = 5; c2.fire('loadedmetadata'); },
+    set() { c2.video.duration = 5; c2.video.readyState = 2; c2.fire('loadedmetadata'); },
     get() { return 'blob:sync'; },
   });
   c2.H.viewReadAnswer(c2.id, r, Uint8Array.from([1]), 1, false);
   assert.equal(c2.H.viewInfo(c2.id, info), 1);
+
+  // If src assignment synchronously fires loadeddata, state becomes 1 and is not overwritten back to 2.
+  const c3 = openVideo();
+  const r3 = c3.H.viewReadNext(c3.id, out);
+  Object.defineProperty(c3.video, 'src', {
+    set() { c3.video.readyState = 2; c3.fire('loadeddata'); },
+    get() { return 'blob:sync2'; },
+  });
+  c3.H.viewReadAnswer(c3.id, r3, Uint8Array.from([1]), 1, false);
+  assert.equal(c3.H.viewInfo(c3.id, info), 1);
+});
+
+test('video grab (op 21) after seek waits until readyState >= 2 on seeked or canplay and settles once', async () => {
+  // Seek lands with readyState=1 (does not finish early), then canplay with readyState=2 finishes once.
+  {
+    const { H, id, video, draws, events, control, fire } = openVideo();
+    video.readyState = 2;
+    fire('loadeddata');
+    await Promise.resolve();
+    events.length = 0;
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    fire('seeked');
+    await Promise.resolve();
+    assert.equal(draws.length, 0, 'seeked with readyState=1 must not finish grab early');
+    assert.deepEqual(events.filter(e => e[0] === 6), []);
+    video.readyState = 2;
+    fire('canplay');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, 1]]);
+    assert.equal(draws.length, 1);
+    assert.equal(H.viewText(id, 2), '2');
+    assert.deepEqual(H.viewStill(id), png);
+    // Subsequent canplay/seeked do not re-fire.
+    events.length = 0;
+    fire('canplay');
+    fire('seeked');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), []);
+    assert.equal(draws.length, 1);
+  }
+  // Seeked with readyState=2 finishes once immediately.
+  {
+    const { H, id, video, draws, events, control, fire } = openVideo();
+    video.readyState = 1;
+    await control(21, undefined, 0);
+    video.readyState = 2;
+    fire('seeked');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, 1]]);
+    assert.equal(draws.length, 1);
+    assert.equal(H.viewText(id, 2), '2');
+    assert.deepEqual(H.viewStill(id), png);
+    events.length = 0;
+    fire('canplay');
+    await Promise.resolve();
+    assert.deepEqual(events.filter(e => e[0] === 6), []);
+    assert.equal(draws.length, 1);
+  }
+});
+
+test('H.stop cancels pending video grab so late media events do not draw, store, or emit', async () => {
+  const { H, id, video, draws, events, control, fire } = openVideo();
+  video.readyState = 1;
+  await control(21, undefined, 0);
+  H.stop();
+  video.readyState = 2;
+  fire('loadeddata');
+  fire('canplay');
+  fire('seeked');
+  await Promise.resolve();
+  assert.equal(draws.length, 0, 'no draw after H.stop');
+  assert.deepEqual(events.filter(e => e[0] === 6), [], 'no OUTSIDE_GRAB after H.stop');
+  assert.equal(H.viewText(id, 2), '', 'no grab status stored after H.stop');
+  video.readyState = 1;
+  assert.deepEqual(H.viewStill(id), new Uint8Array(0), 'no still kept after H.stop');
 });

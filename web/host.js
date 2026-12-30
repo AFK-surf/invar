@@ -881,6 +881,7 @@
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
     for (const v of views.values()) if (isVideo(v)) {
+      dropGrab(v);
       freeVideoPicture(v);
       if (v.direct) {
         stopFrames(v);
@@ -16747,7 +16748,7 @@ void main() {
       }
       el.style.cssText = 'position:absolute;object-fit:fill';
       el.addEventListener('loadedmetadata', () => {
-        v.state = 1;
+        if (v.state >= 0 && (v.direct || !v.url || el.readyState >= 2)) v.state = 1;
         v.info[0] = el.duration * 1000;
         v.info[3] = el.videoWidth;
         v.info[4] = el.videoHeight;
@@ -16755,11 +16756,9 @@ void main() {
       });
       // its first frame can be shown: ready for the app
       el.addEventListener('loadeddata', () => {
+        if (v.state >= 0) v.state = 1;
         v.info[6] = 1; ready(id, v, 1); stood(id);
-        if (views.get(id) === v && v.grabWait && v.grabWait.gen === v.grabGen) {
-          v.grabWait = null;
-          grabbed(id, v, captureVideoPng(v));
-        }
+        tryFinishGrab(id, v);
       });
       el.addEventListener('error', () => {
         if (v.state < 0) return; // a failed read was already reported, before the media element heard of it
@@ -16767,15 +16766,16 @@ void main() {
         v.state = el.error?.code === 4 || el.error?.code === 3 ? -4 : -1;
         ready(id, v, -1);
         stood(id);
-        if (views.get(id) === v && v.grabWait && v.grabWait.gen === v.grabGen) {
-          v.grabWait = null;
-          grabbed(id, v, null);
-        }
+        failPendingGrab(id, v);
       });
       // how it stands told as it changes: as it plays, waits, stops, jumps, has more; and each frame of its picture
       // shown as it plays (a sound's: each of the page's frames)
-      for (const e of ['play', 'playing', 'waiting', 'pause', 'stalled', 'canplay', 'ended', 'seeking',
+      for (const e of ['play', 'playing', 'waiting', 'pause', 'stalled', 'ended', 'seeking',
         'progress', 'durationchange', 'ratechange']) el.addEventListener(e, () => stood(id));
+      el.addEventListener('canplay', () => {
+        stood(id);
+        tryFinishGrab(id, v);
+      });
       el.addEventListener('seeked', () => {
         if (v.pendingSeek !== null) {
           const p = v.pendingSeek;
@@ -16785,6 +16785,7 @@ void main() {
           else el.currentTime = t;
         }
         stood(id);
+        tryFinishGrab(id, v);
       });
       followFrames(id, v, el);
       v.el = el;
@@ -17103,6 +17104,17 @@ void main() {
     else if (op === 22) grabShown(id, v, value);
     else if (op === 23) dropGrab(v);
   };
+  function tryFinishGrab(id, v) {
+    if (stopped || views.get(id) !== v || !v.grabWait || v.grabWait.gen !== v.grabGen) return;
+    if (v.el && v.el.readyState < 2) return;
+    v.grabWait = null;
+    grabbed(id, v, captureVideoPng(v));
+  }
+  function failPendingGrab(id, v) {
+    if (stopped || views.get(id) !== v || !v.grabWait || v.grabWait.gen !== v.grabGen) return;
+    v.grabWait = null;
+    grabbed(id, v, null);
+  }
   function grabFrame(id, v) {
     dropGrab(v);
     if (v.kind === 1) {
@@ -17263,10 +17275,7 @@ void main() {
       v.state = -1;
       ready(id, v, -1);
       stood(id);
-      if (v.grabWait && v.grabWait.gen === v.grabGen) {
-        v.grabWait = null;
-        grabbed(id, v, null);
-      }
+      failPendingGrab(id, v);
       return;
     }
     const part = new Uint8Array(data);
@@ -17282,8 +17291,9 @@ void main() {
     v.url = URL.createObjectURL(new Blob(v.parts, { type: v.type }));
     // (the Blob holds the bytes now: the parts let go of, not kept twice)
     v.parts.length = 0;
+    if (v.state === 0) v.state = 2;
     v.el.src = v.url;
-    if (v.state === 0) { v.state = 2; stood(id); }
+    stood(id);
   };
 
   // ---- images ----
