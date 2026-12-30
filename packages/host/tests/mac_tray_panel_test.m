@@ -11992,6 +11992,9 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
   MockStateWindow *w[3];
   MBView *v[3];
   int drawn[3];
+  // Hold cur_key_down_active across setup so v[1]'s 100 ms embedFallback timer cannot fire
+  // during drain_main_queue() on a saturated runner before test_media_held advances past occWordBy.
+  cur_key_down_active = YES;
   for (int i = 0; i < 3; i++) {
     v[i] = hosts_canvas(w[i] = hosts_window(host));
     if (i < 2) {
@@ -12019,7 +12022,6 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
   // (the second over while its timer runs, a key held down, its link overdue: neither its timer nor the link's recovery
   // waits for the key to be let go)
   MBView *late = v[1], *hidden = v[2];
-  cur_key_down_active = YES;
   late.linkAskedAt = test_media_held - 0.3;
   [late requestFrame];
   test_media_held += 1.01;
@@ -14922,9 +14924,17 @@ static void test_tray_pressed_over_real_click(NSStatusBarButton *btn) {
   }
   int activations = (int)got.count;
   NSString *kind = activations > 0 ? got[0][@"tray_activate"][@"kind"] : nil;
+  // Both the local event monitor and trayClicked: restore the held pressed look via
+  // dispatch_async(dispatch_get_main_queue(), ...) after mouseUp; drain that turn first.
+  drain_main_queue_once();
   BOOL held = tray_button_pressed(btn);
   printf("mac_tray_real_click: delivered: activations=%d kind=%s held after mouse up=%d\n", activations,
          kind.UTF8String ?: "none", (int)held);
+  if (!held) {
+    fprintf(stderr, "diag mac_tray_real_click: hold=%d btn=%p highlighted=%d cell.highlighted=%d state=%ld\n",
+            (int)tray_pressed_hold, (__bridge void *)btn, (int)btn.highlighted,
+            (int)(btn ? btn.cell.highlighted : NO), (long)(btn ? btn.state : -1));
+  }
   CHECK(activations == 1 && [kind isEqual:@"primary"]);
   CHECK(held);
 }

@@ -2316,7 +2316,10 @@ jobs:
             fi
             INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 168 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
-              if ! run_native_build_only; then
+              ELAPSED_NOW=$(( $(date +%s) - JOB_START_EPOCH ))
+              if [ "$RC" -ne 0 ] || [ "$ELAPSED_NOW" -ge 160 ]; then
+                echo "::notice title=Skip native build-only check::skipping --build-only (rc=$RC, elapsed=${ELAPSED_NOW}s)"
+              elif ! run_native_build_only; then
                 echo "::notice title=Native host cache not saved::not every Apple native target is built"
               fi
             fi
@@ -2398,16 +2401,28 @@ jobs:
       - name: Dump unprinted Apple native logs on failure or cancel
         if: failure() || cancelled()
         run: |
+          FAIL_RE='FAIL|ERROR:|failed:|timed out|Assertion|SIGABRT|SIGSEGV'
           if [ ! -f "$RUNNER_TEMP/apple-native.printed" ]; then
             if [ -f "$RUNNER_TEMP/ci-logs/apple-native.log" ]; then
+              echo "=== iOS & Apple native checks (matching failure lines) ==="
+              grep -E "$FAIL_RE" "$RUNNER_TEMP/ci-logs/apple-native.log" | head -n 80 || true
               echo "=== iOS & Apple native checks (unprinted tail) ==="
-              tail -n 80 "$RUNNER_TEMP/ci-logs/apple-native.log" || true
+              tail -n 100 "$RUNNER_TEMP/ci-logs/apple-native.log" || true
             fi
             if [ -d "target/ios-host/test-logs" ]; then
               for log in target/ios-host/test-logs/*.log; do
                 [ -f "$log" ] || continue
-                echo "=== ${log} (tail) ==="
-                tail -n 10 "$log" || true
+                if grep -Eq "$FAIL_RE" "$log"; then
+                  echo "=== ${log} (FAILURE tail) ==="
+                  tail -n 40 "$log" || true
+                fi
+              done
+              for log in target/ios-host/test-logs/*.log; do
+                [ -f "$log" ] || continue
+                if ! grep -Eq "$FAIL_RE" "$log"; then
+                  echo "=== ${log} (tail) ==="
+                  tail -n 10 "$log" || true
+                fi
               done
             fi
           fi

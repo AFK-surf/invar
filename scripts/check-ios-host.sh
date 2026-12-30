@@ -748,7 +748,11 @@ if [ "$WITH_NATIVE_TESTS" != "1" ]; then
 fi
 
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
-  TEST_LOG_DIR="$OUT_DIR/test-logs"
+  if [ "$BUILD_ONLY" = "1" ]; then
+    TEST_LOG_DIR="$OUT_DIR/build-only-logs"
+  else
+    TEST_LOG_DIR="$OUT_DIR/test-logs"
+  fi
   # (this run's logs only: one a renamed or removed test left would be counted in the summary)
   rm -rf "$TEST_LOG_DIR" 6<&- 7<&- 8<&- 9<&-
   mkdir -p "$TEST_LOG_DIR" 6<&- 7<&- 8<&- 9<&-

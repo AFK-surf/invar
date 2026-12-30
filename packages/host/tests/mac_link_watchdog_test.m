@@ -24,6 +24,7 @@
 //     -framework Security -o target/mac_link_watchdog_test && target/mac_link_watchdog_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -985,6 +986,10 @@ static void test_mac_open_url_ns(void) {
       dispatch_group_leave(grp);
     });
   };
+  fflush(stdout);
+  int saved_stdout = dup(STDOUT_FILENO);
+  int devnull = saved_stdout >= 0 ? open("/dev/null", O_WRONLY) : -1;
+  if (devnull >= 0) dup2(devnull, STDOUT_FILENO);
   NSMutableArray<NSString *> *expected = [NSMutableArray arrayWithCapacity:400];
   for (int i = 0; i < 200; i++) {
     NSString *first = [NSString stringWithFormat:@"https://first.invalid/%d", i];
@@ -996,6 +1001,13 @@ static void test_mac_open_url_ns(void) {
     CHECK(mac_open_url_ns(second) == 1);
     CHECK(atomic_load(&open_calls) == 2 * i + 2);
   }
+  fflush(stdout);
+  if (devnull >= 0) {
+    dup2(saved_stdout, STDOUT_FILENO);
+    close(devnull);
+  }
+  if (saved_stdout >= 0) close(saved_stdout);
+  printf("mac_open_url_ns: dispatched 400 FIFO stress URLs (stdout suppressed)\n");
   CHECK(atomic_load(&look_calls) == 0);
   CHECK(dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0);
   drain_main();
