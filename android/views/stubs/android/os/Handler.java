@@ -26,4 +26,8 @@ public class Handler {
     public void clear() {
         queue.clear();
     }
+
+    public int pendingCount() {
+        return queue.size();
+    }
 }

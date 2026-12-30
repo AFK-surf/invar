@@ -257,6 +257,11 @@ public final class NativeViews {
         /** Where it was told to go before it was made (made once the window has had the focus): put there as it is. */
         float[] pendingTo;
         boolean pendingShown;
+        String touchMode;
+        float touchSlopPt;
+        float[] coversPt;
+        float touchDensity;
+        boolean touchDensityExplicit;
         /**
          * (the app's thread) Where it was last told to go (device pixels, as `at`) and whether shown; moved there in the frame
          * being drawn; told and not put there yet (it moves with what holds it: its frame follows once it rests, settle).
@@ -1037,6 +1042,8 @@ public final class NativeViews {
                 : kind == 2 ? "page of " + arg.length() + " characters"
                 : kind == 5 ? "browser" : kind == CameraView.KIND ? "camera" : "site at a path of " + arg.length()));
         Host.main.post(() -> {
+            if (v.closed) return;
+            if (!zOrder.contains(v)) zOrder.add(v);
             if ((kind == 3 || kind == 5) && cookiesClearing) {
                 afterCookies.add(() -> make(v, kind));
                 return;
@@ -1059,6 +1066,44 @@ public final class NativeViews {
     /** Views waiting for that (main thread). */
     static final java.util.ArrayList<Runnable> afterFocus = new java.util.ArrayList<>();
 
+    /** Desired front-to-back stacking order of open views (bottom to top, main thread). */
+    static final java.util.ArrayList<NView> zOrder = new java.util.ArrayList<>();
+
+    private static float validDensity(float d) {
+        return Float.isFinite(d) && d > 0f ? d : 0f;
+    }
+
+    private static float frameDensity(NView v) {
+        float d = validDensity(v.toldDensity);
+        if (d > 0f) return d;
+        d = validDensity(MBView.appDensity);
+        if (d > 0f) return d;
+        if (Host.view != null) {
+            d = validDensity(Host.view.density);
+            if (d > 0f) return d;
+        }
+        return 1f;
+    }
+
+    private static void applyTouch(NView v, float d, boolean explicit) {
+        float dd = validDensity(d);
+        if (dd > 0f) {
+            v.touchDensity = dd;
+            if (explicit) v.touchDensityExplicit = true;
+        }
+        if (v.clip == null) return;
+        float scale = v.touchDensity > 0f ? v.touchDensity : 1f;
+        if (v.touchMode != null) {
+            v.clip.mode = v.touchMode;
+            v.clip.slop = v.touchSlopPt * scale;
+        }
+        if (v.coversPt != null) {
+            float[] px = new float[v.coversPt.length];
+            for (int i = 0; i < px.length; i++) px[i] = v.coversPt[i] * scale;
+            v.clip.covers = px;
+        }
+    }
+
     /** The window has the focus (MainActivity.onWindowFocusChanged): the views waiting for it made after this event. */
     static void focused() {
         if (focusedOnce) return;
@@ -1078,11 +1123,18 @@ public final class NativeViews {
         }
         v.context = new android.content.MutableContextWrapper(layer.getContext());
         v.clip = new TouchFrame(v.context, v);
+        float d = (v.touchDensityExplicit && v.touchDensity > 0f) ? v.touchDensity : frameDensity(v);
+        applyTouch(v, d, false);
         v.clip.setClipChildren(true);
         v.clip.setBackgroundColor(kind == 1 ? Color.BLACK : kind == 2 ? Color.WHITE : Color.TRANSPARENT);
         v.clip.setVisibility(View.GONE);
         v.make(v.context);
-        layer.addView(v.clip, new FrameLayout.LayoutParams(0, 0));
+        int idx = zOrder.indexOf(v);
+        if (idx < 0) {
+            idx = zOrder.size();
+            zOrder.add(v);
+        }
+        insertAtZOrder(layer, v, idx, new FrameLayout.LayoutParams(0, 0));
         if (v.pendingTo != null) {
             put(v, v.pendingTo, v.pendingShown);
             v.pendingTo = null;
@@ -1113,6 +1165,7 @@ public final class NativeViews {
 
     private static void place(NView v, float[] to, boolean shown, float d) {
         float[] was = v.toldTo;
+        boolean densityChanged = was == null || v.toldDensity != d;
         v.partOf(to, was, shown);
         boolean moved = was != null && d == v.toldDensity && shown && v.toldShown && Math.abs(to[2] - was[2]) < 0.5f
                 && Math.abs(to[3] - was[3]) < 0.5f && Math.abs(to[8] - was[8]) < 0.5f
@@ -1129,13 +1182,22 @@ public final class NativeViews {
             return;
         }
         v.unsettled = false;
-        tellPut(v, to, shown);
+        tellPut(v, to, shown, densityChanged ? validDensity(d) : 0f);
     }
 
     /** App thread, after placement callbacks: the app only re-sends views whose point geometry changed. */
     static void rescale(float d) {
+        float dd = validDensity(d);
         for (NView v : views.values()) {
-            if (v.toldTo == null || v.toldDensity == d) continue;
+            if (v.closed) continue;
+            if (v.toldTo == null || v.toldDensity == d) {
+                if (dd > 0f) {
+                    Host.main.post(() -> {
+                        if (!v.closed) applyTouch(v, dd, true);
+                    });
+                }
+                continue;
+            }
             float[] to = v.toldTo.clone();
             float ratio = d / v.toldDensity;
             for (int i = 0; i < to.length; i++) {
@@ -1157,14 +1219,15 @@ public final class NativeViews {
                 if (more) continue;
             }
             v.unsettled = false;
-            tellPut(v, v.toldTo, v.toldShown);
+            tellPut(v, v.toldTo, v.toldShown, 0f);
         }
     }
 
     /** View `v` put at `to`, shown or not, on the main thread (once made: where it is to go kept until then). */
-    private static void tellPut(NView v, float[] to, boolean shown) {
+    private static void tellPut(NView v, float[] to, boolean shown, float touchD) {
         Host.main.post(() -> {
             if (v.closed) return;
+            if (touchD > 0f) applyTouch(v, touchD, true);
             if (v.clip == null) {
                 v.pendingTo = to;
                 v.pendingShown = shown;
@@ -1223,6 +1286,28 @@ public final class NativeViews {
         return "1".equals(Env.get("INVAR_DRAW_LOG"));
     }
 
+    private static void insertAtZOrder(FrameLayout to, NView v, int zIdx, FrameLayout.LayoutParams p) {
+        int insertAt = -1;
+        for (int j = zIdx + 1; j < zOrder.size(); j++) {
+            NView u = zOrder.get(j);
+            if (!u.closed && u.clip != null && u.clip.getParent() == to) {
+                insertAt = to.indexOfChild(u.clip);
+                break;
+            }
+        }
+        if (insertAt < 0) {
+            for (int j = zIdx - 1; j >= 0; j--) {
+                NView u = zOrder.get(j);
+                if (!u.closed && u.clip != null && u.clip.getParent() == to) {
+                    insertAt = to.indexOfChild(u.clip) + 1;
+                    break;
+                }
+            }
+        }
+        if (insertAt >= 0) to.addView(v.clip, insertAt, p);
+        else to.addView(v.clip, p);
+    }
+
     /**
      * The layer of the activity resumed (MainActivity's, OverActivity's: each has its own), the views still open moved
      * into it from the other's, where they were placed; laid out in it as they were, and made in it from then on (a
@@ -1230,13 +1315,30 @@ public final class NativeViews {
      */
     static void moveTo(FrameLayout to) {
         layer = to;
-        for (NView v : views.values()) {
+        NView next = null;
+        int nextIdx = Integer.MAX_VALUE;
+        for (int i = zOrder.size() - 1; i >= 0; i--) {
+            NView v = zOrder.get(i);
+            if (v.closed || v.clip == null || v.clip.getParent() != to) continue;
+            int idx = to.indexOfChild(v.clip);
+            if (idx > nextIdx) {
+                FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.clip.getLayoutParams();
+                to.removeView(v.clip);
+                int at = to.indexOfChild(next.clip);
+                to.addView(v.clip, at, p);
+                idx = at;
+            }
+            next = v;
+            nextIdx = idx;
+        }
+        for (int i = 0; i < zOrder.size(); i++) {
+            NView v = zOrder.get(i);
             if (v.closed || v.clip == null || v.clip.getParent() == to) continue;
             android.view.ViewGroup from = (android.view.ViewGroup) v.clip.getParent();
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.clip.getLayoutParams();
             if (from != null) from.removeView(v.clip);
             v.context.setBaseContext(to.getContext());
-            to.addView(v.clip, p);
+            insertAtZOrder(to, v, i, p);
         }
     }
 
@@ -1359,6 +1461,14 @@ public final class NativeViews {
         Picture p = v.picture;
         p.drop();
         Host.main.post(() -> {
+            zOrder.remove(v);
+            v.pendingTo = null;
+            v.pendingShown = false;
+            v.touchMode = null;
+            v.touchSlopPt = 0f;
+            v.coversPt = null;
+            v.touchDensity = 0f;
+            v.touchDensityExplicit = false;
             v.destroy();
             // out of whichever layer it is in (an activity's other than the one resumed now, not yet moved)
             if (v.clip != null && v.clip.getParent() != null) ((android.view.ViewGroup) v.clip.getParent()).removeView(v.clip);
@@ -2834,6 +2944,9 @@ public final class NativeViews {
         if (what == 5) {
             // raised over the others (the app paints it after them): what takes a touch where they meet
             Host.main.post(() -> {
+                if (v.closed) return;
+                zOrder.remove(v);
+                zOrder.add(v);
                 if (v.clip != null && v.clip.getParent() != null) v.clip.bringToFront();
             });
         } else if (what == 1) {
@@ -2841,32 +2954,47 @@ public final class NativeViews {
             if ((v instanceof Browser && !((Browser) v).bridged()) || v.unbridged) Host.log("view " + id + ": refused a script");
             else v.script(text);
         } else if (what == 2) {
+            if (text == null) return;
             String[] p = text.split(" ");
+            if (p.length == 0 || p[0].isEmpty()) return;
+            String mode = p[0];
             float slop;
             try {
-                slop = p.length > 1 ? Float.parseFloat(p[1]) : 0;
+                slop = p.length > 1 ? Float.parseFloat(p[1]) : 0f;
             } catch (NumberFormatException e) {
-                slop = 0;
+                slop = 0f;
             }
-            float px = slop * Host.view.density;
+            if (!Float.isFinite(slop) || slop < 0f) slop = 0f;
+            float slopPt = slop;
+            float d = frameDensity(v);
             Host.main.post(() -> {
-                if (v.clip == null) return;
-                v.clip.mode = p[0];
-                v.clip.slop = px;
-                if ("through".equals(p[0]) && v instanceof Browser) ((Browser) v).cancelScrollDrag();
+                if (v.closed) return;
+                v.touchMode = mode;
+                v.touchSlopPt = slopPt;
+                applyTouch(v, (v.touchDensityExplicit && v.touchDensity > 0f) ? v.touchDensity : d, false);
+                if (v.clip != null && "through".equals(mode) && v instanceof Browser) ((Browser) v).cancelScrollDrag();
             });
         } else if (what == 4) {
-            String[] p = text.isEmpty() ? new String[0] : text.split(" ");
-            float d = Host.view.density;
+            String[] p = (text == null || text.isEmpty()) ? new String[0] : text.split(" ");
             float[] covers = new float[p.length - p.length % 4];
             try {
-                for (int j = 0; j < covers.length; j++) covers[j] = Float.parseFloat(p[j]) * d;
+                for (int j = 0; j < covers.length; j++) {
+                    float val = Float.parseFloat(p[j]);
+                    if (!Float.isFinite(val)) {
+                        covers = new float[0];
+                        break;
+                    }
+                    covers[j] = val;
+                }
             } catch (NumberFormatException e) {
                 covers = new float[0];
             }
-            float[] c = covers;
+            float[] coversPt = covers;
+            float d = frameDensity(v);
             Host.main.post(() -> {
-                if (v.clip != null) v.clip.covers = c;
+                if (v.closed) return;
+                v.coversPt = coversPt;
+                applyTouch(v, (v.touchDensityExplicit && v.touchDensity > 0f) ? v.touchDensity : d, false);
             });
         } else if (what == 8 && v instanceof Browser) {
             // a browser's background from now on (0xRRGGBBAA in digits, as its settings' `bg`)

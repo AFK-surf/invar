@@ -14,4 +14,8 @@ public final class Rect {
         this.right = right;
         this.bottom = bottom;
     }
+
+    public boolean contains(int x, int y) {
+        return left < right && top < bottom && x >= left && x < right && y >= top && y < bottom;
+    }
 }
