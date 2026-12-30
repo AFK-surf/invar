@@ -38,20 +38,23 @@ pub struct Tracks {
 ///|
 /// What one table cut in pieces (a few of its rows a block of a page's list, each piece's View::tracks over all of its
 /// rows) keeps of its columns, given each piece's View::tracks (`kept`): the cells as last measured, at the size of
-/// words and the shaping they were measured at, and what they came to; the room as last shared out and the widths that
-/// gave. A piece asking what another asked last is given what that came to, nothing measured or shared out again:
-/// each cell measured once for all the pieces, not once a piece. Kept by value, never by what asked it (a piece may be
-/// let go of, or its block taken for another key's): what is asked anew of other cells, another room or another size
-/// of words is worked out anew.
+/// words and the shaping they were measured at, and what they came to; per-row extents under the same size/shaping
+/// environment (probed at bounded positions around each row index, strictly O(R) worst case, so streaming appends and
+/// single-row edits/inserts/deletes reuse unchanged rows without leaking removed rows); the room as last shared out and
+/// the widths that gave. A piece asking what another asked last is given what that came to, nothing measured or shared
+/// out again: each cell measured once for all the pieces, not once a piece. Kept by value, never by what asked it (a
+/// piece may be let go of, or its block taken for another key's): what is asked anew of other cells, another room or
+/// another size of words is worked out anew.
 pub struct TracksKept {
   priv mut measured : Option[((Array[Array[TrackCell]], Double, Int, Int, Int), Array[Array[TrackExtent]])]
+  priv mut row_cache : Option[((Double, Int, Int, Int), Array[(Array[TrackCell], Array[TrackExtent])])]
   priv mut shared : Option[(Array[Array[TrackExtent]], Double, (Array[Double], Double))]
 }
 
 ///|
 /// Nothing kept yet.
 pub fn TracksKept::new() -> TracksKept {
-  TracksKept::{ measured: Option::None, shared: Option::None }
+  TracksKept::{ measured: Option::None, row_cache: Option::None, shared: Option::None }
 }
 
 ///|
@@ -64,25 +67,77 @@ pub fn TracksKept::new() -> TracksKept {
 /// rule as the others'.
 pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : () -> Double, share : (Array[Array[TrackExtent]], Double) -> (Array[Double], Double), kept? : TracksKept) -> Tracks {
   let tree = self.tree
+  let measure_row = fn(row : Array[TrackCell], scale : Double) -> Array[TrackExtent] {
+    collections::arr_map(row, fn(cell) {
+      match cell {
+        TrackCell::Said(runs, look, set) => {
+          tree.work.measured = tree.work.measured + 1
+          TrackExtent::{
+            least: (tree.by_host.measure_runs_least)(runs, look, set, scale),
+            whole: (tree.by_host.measure_runs)(runs, look, set, -1.0, scale).0,
+            wide: false,
+          }
+        }
+        TrackCell::Wide(w) => TrackExtent::{ least: w, whole: w, wide: true }
+      }
+    })
+  }
   let measured = fn(rows : Array[Array[TrackCell]], scale : Double, face : Int) {
     let prev_face = tree.measuring_face
     tree.measuring_face = face
-    let out = collections::arr_map(rows, fn(row) {
-      collections::arr_map(row, fn(cell) {
-        match cell {
-          TrackCell::Said(runs, look, set) => {
-            tree.work.measured = tree.work.measured + 1
-            TrackExtent::{
-              least: (tree.by_host.measure_runs_least)(runs, look, set, scale),
-              whole: (tree.by_host.measure_runs)(runs, look, set, -1.0, scale).0,
-              wide: false,
-            }
-          }
-          TrackCell::Wide(w) => TrackExtent::{ least: w, whole: w, wide: true }
-        }
-      })
-    })
+    let out = collections::arr_map(rows, fn(row) { measure_row(row, scale) })
     tree.measuring_face = prev_face
+    out
+  }
+  let measured_kept = fn(kp : TracksKept, k : (Array[Array[TrackCell]], Double, Int, Int, Int)) {
+    let (rows, scale, redone, face, face_rev) = k
+    let env = (scale, redone, face, face_rev)
+    let prev_rows = match kp.row_cache {
+      Some((was_env, entries)) if was_env == env => entries
+      _ => []
+    }
+    let prev_len = prev_rows.length()
+    let n_rows = rows.length()
+    let next_rows : Array[(Array[TrackCell], Array[TrackExtent])] = Array::with_capacity(n_rows)
+    let out : Array[Array[TrackExtent]] = Array::with_capacity(n_rows)
+    let prev_face = tree.measuring_face
+    tree.measuring_face = face
+    let mut shift = 0
+    for r in 0..<n_rows {
+      let row = rows[r]
+      let primary = r + shift
+      let mut found : Option[Array[TrackExtent]] = Option::None
+      if primary >= 0 && primary < prev_len && prev_rows[primary].0 == row {
+        found = Some(prev_rows[primary].1)
+      }
+      if found is Option::None && primary != r && r < prev_len && prev_rows[r].0 == row {
+        found = Some(prev_rows[r].1)
+        shift = 0
+      }
+      if found is Option::None {
+        let up = primary - 1
+        if up >= 0 && up < prev_len && up != r && prev_rows[up].0 == row {
+          found = Some(prev_rows[up].1)
+          shift = up - r
+        }
+      }
+      if found is Option::None {
+        let dn = primary + 1
+        if dn >= 0 && dn < prev_len && dn != r && prev_rows[dn].0 == row {
+          found = Some(prev_rows[dn].1)
+          shift = dn - r
+        }
+      }
+      let ext = match found {
+        Some(cached) => cached
+        Option::None => measure_row(row, scale)
+      }
+      next_rows.push((row, ext))
+      out.push(ext)
+    }
+    tree.measuring_face = prev_face
+    kp.row_cache = Some((env, next_rows))
+    kp.measured = Some((k, out))
     out
   }
   // (worked out again only as what the cells say, their size of words or how words are shaped comes to be otherwise:
@@ -129,11 +184,7 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
       Option::Some(payload_1) if (match payload_1.measured { Some((was, e)) => (was == k), _ => false }) => match payload_1.measured { Some((was, e)) => e, _ => panic("unreachable") }
-      Some(kp) => {
-        let e = measured(k.0, k.1, k.3)
-        kp.measured = Some((k, e))
-        e
-      }
+      Some(kp) => measured_kept(kp, k)
       Option::None => measured(k.0, k.1, k.3)
       _ => panic("unreachable")
     }
