@@ -67,6 +67,7 @@ pub struct NativeView {
   priv leave_heard : Bool
   priv replies : collections::OrderedMap[Int, SiteReply]
   priv mut path : String
+  priv mut last_site_json : String
   priv mut can_back : Bool
   priv mut can_forward : Bool
   priv mut loading : Bool
@@ -401,6 +402,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     replies: collections::ordered_map_new(),
     // (a browser's address alone, its settings past it not: browser_settings)
     path: match path { Some(p) => p, None => if kind == 3 || kind == 5 { arg } else { "" } },
+    last_site_json: "",
     can_back: false,
     can_forward: false,
     loading: (kind == 3 || kind == 5) && refused == "",
@@ -442,6 +444,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.loading = false
   } else {
     open_views.push(v)
+    if v.hears() {
+      open_hearing_views.v += 1
+    }
     // (how it stands as it opens; from now on, as its host says it changes; a glass piece has no state)
     if kind != hostapi::view_kind_glass {
       v.stood()
@@ -2435,6 +2440,7 @@ pub fn NativeView::load(self : NativeView, path : String) -> Unit {
     self.navigates()
     if self.kind != 5 {
       self.path = path
+      self.last_site_json = ""
       self.page_told.set(self.page_told.untracked() + 1)
     }
     h_view_site_load(self.id, path)
@@ -2712,6 +2718,7 @@ fn NativeView::close_alone(self : NativeView) -> Unit {
     return
   }
   self.closed = true
+  self.last_site_json = ""
   self.luma_asked = false
   self.dialog_asks.clear()
   self.media_asks.clear()
@@ -2724,8 +2731,9 @@ fn NativeView::close_alone(self : NativeView) -> Unit {
   }
   if self.id != 0 {
     h_view_close(self.id)
+    let before = open_views.length()
     let mut views = 0
-    for i in 0..<open_views.length() {
+    for i in 0..<before {
       let item = open_views[i]
       if !physical_equal(item, self) {
         if views != i {
@@ -2735,6 +2743,9 @@ fn NativeView::close_alone(self : NativeView) -> Unit {
       }
     }
     open_views.truncate(views)
+    if open_views.length() < before && self.hears() && open_hearing_views.v > 0 {
+      open_hearing_views.v -= 1
+    }
     let mut ids = 0
     for i in 0..<stacked_views.length() {
       let item = stacked_views[i]
@@ -3303,17 +3314,58 @@ fn views_arrive() -> Unit {
 /// what a node of the window's tree binds of it (a visualization's height as its page says it) is laid out and drawn
 /// by this frame. What comes meanwhile is the next one's (sites_after_frame).
 fn sites_arrive() -> Unit {
-  if open_views.length() == 0 {
+  if open_views.length() == 0 || open_hearing_views.v == 0 {
     return
   }
-  // (all a frame takes told as one: a page's dozens of heights set once, not laid out a time each)
-  signals::start_batch()
-  for v in open_views.copy() {
-    if !v.closed && v.hears() {
-      v.take_site()
+  // Scan without copying `open_views` until a view actually has an event or changed state;
+  // before running any callback or signal write, snapshot the remaining views so re-entrant
+  // open/close preserves exact `open_views.copy()` iteration order.
+  let mut snapshot : Option[Array[NativeView]] = Option::None
+  let mut batched = false
+  let n = open_views.length()
+  for i in 0..<n {
+    let v = open_views[i]
+    if v.closed || !v.hears() {
+      continue
     }
+    let first_said = h_view_site_next(v.id)
+    let st = if first_said == "" {
+      v.prune_ended_replies()
+      h_view_site_state(v.id)
+    } else {
+      ""
+    }
+    if first_said == "" && (st == "" || st == v.last_site_json) {
+      continue
+    }
+    let rem : Array[NativeView] = Array::with_capacity(n - i - 1)
+    for j in (i + 1)..<n {
+      rem.push(open_views[j])
+    }
+    snapshot = Some(rem)
+    // (all a frame takes told as one: a page's dozens of heights set once, not laid out a time each)
+    signals::start_batch()
+    batched = true
+    if first_said != "" {
+      v.take_site_with_first(first_said)
+    } else {
+      v.apply_site_state(st)
+    }
+    break
   }
-  signals::end_batch()
+  match snapshot {
+    Some(rem) => {
+      for v in rem {
+        if !v.closed && v.hears() {
+          v.take_site()
+        }
+      }
+    }
+    Option::None => ()
+  }
+  if batched {
+    signals::end_batch()
+  }
 }
 
 ///|
@@ -3377,10 +3429,49 @@ fn NativeView::tell_glass_alpha(self : NativeView, c : Ctx, at : Option[Int], sh
 /// ends (sync_views): the frame was drawn without it, and a Tester building the same frame whole again
 /// (tester_looks.pion) would build it from what this one never had.
 fn sites_after_frame() -> Unit {
-  for v in open_views.copy() {
-    if !v.closed && v.wid == window_now.now && v.hears() {
-      v.take_site()
+  if open_views.length() == 0 || open_hearing_views.v == 0 {
+    return
+  }
+  let mut snapshot : Option[Array[NativeView]] = Option::None
+  let n = open_views.length()
+  for i in 0..<n {
+    let v = open_views[i]
+    if v.closed || v.wid != window_now.now || !v.hears() {
+      continue
     }
+    let first_said = h_view_site_next(v.id)
+    let st = if first_said == "" {
+      v.prune_ended_replies()
+      h_view_site_state(v.id)
+    } else {
+      ""
+    }
+    if first_said == "" && (st == "" || st == v.last_site_json) {
+      continue
+    }
+    let rem : Array[NativeView] = Array::with_capacity(n - i - 1)
+    for j in (i + 1)..<n {
+      rem.push(open_views[j])
+    }
+    snapshot = Some(rem)
+    if first_said != "" {
+      v.take_site_with_first(first_said)
+    } else {
+      signals::start_batch()
+      v.apply_site_state(st)
+      signals::end_batch()
+    }
+    break
+  }
+  match snapshot {
+    Some(rem) => {
+      for v in rem {
+        if !v.closed && v.wid == window_now.now && v.hears() {
+          v.take_site()
+        }
+      }
+    }
+    Option::None => ()
   }
 }
 
@@ -3782,22 +3873,118 @@ fn NativeView::flush_scroll(self : NativeView, sc : BrowserScroll) -> Unit {
   }
 }
 
+fn NativeView::prune_ended_replies(self : NativeView) -> Unit {
+  if self.replies.is_empty() {
+    return
+  }
+  let done = []
+  for slot in 0..<self.replies.slot_len() {
+    guard self.replies.slot_live(slot) else { continue }
+    let k = self.replies.slot_key(slot)
+    let r = self.replies.slot_val(slot)
+    if r.ended {
+      done.push(k)
+    }
+  }
+  for k in done {
+    self.replies.remove(k)
+  }
+}
+
+fn NativeView::apply_site_state(self : NativeView, st : String) -> Unit {
+  let v = self
+  v.last_site_json = st
+  match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(.Object(m)) => {
+      let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
+      let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress)
+      match m.get("path") {
+        Option::Some(String(p)) if v.kind == 5 || p != "" => v.path = p
+        _ => ()
+      }
+      v.keeps_cookies = flag("cookies")
+      v.framed = flag("frame")
+      v.can_back = flag("back")
+      v.can_forward = flag("forward")
+      v.loading = flag("loading")
+      match m.get("progress") {
+        Option::Some(.Number(n, _)) if v.kind == 5 => v.progress = if n < 0.0 { 0.0 } else if n > 1.0 { 1.0 } else { n }
+        _ => ()
+      }
+      match m.get("title") {
+        Option::Some(String(t)) => v.title = t
+        _ => ()
+      }
+      match m.get("icon") {
+        Option::Some(String(ic)) if v.kind == 5 =>
+        v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
+        _ => ()
+      }
+      // (a browser's error message, its kind and its address updated together so page_error(),
+      // page_error_kind() and page_error_url() never expose an intermediate mismatch; refused client-side errors stay apart)
+      if v.kind == 5 {
+        match (m.get("error"), m.get("error_kind")) {
+          (Option::Some(String(e)), Option::Some(String(ek))) => {
+            v.error = e
+            v.error_kind = hostapi::browser_error_kind_from_wire(ek, e)
+          }
+          (Option::Some(String(e)), _) => {
+            v.error = e
+            v.error_kind = if e == "" { hostapi::BrowserErrorKind::None } else { hostapi::BrowserErrorKind::LoadFailed }
+          }
+          _ => ()
+        }
+        v.error_url = match m.get("error_url") {
+          Option::Some(String(u)) if v.error != "" => u
+          _ => ""
+        }
+      }
+      if v.kind == 5 && v.refused != "" && was.0 != v.path {
+        v.refused = ""
+        v.refused_url = ""
+        v.page_told.set(v.page_told.untracked() + 1)
+      }
+      if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress) {
+        g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
+        v.page_told.set(v.page_told.untracked() + 1)
+      }
+    }
+    _ => ()
+  }
+}
+
 ///|
 /// What a page's or a site's host has said since the last frame, in the order said: what its page said to the app
 /// (`said`), requests handed to `serve`, requests let go, answered late or read too slowly, links left by; where its
 /// page is now.
 fn NativeView::take_site(self : NativeView) -> Unit {
   let v = self
+  let first_said = if v.closed { "" } else { h_view_site_next(v.id) }
+  if first_said == "" {
+    v.prune_ended_replies()
+    let st = h_view_site_state(v.id)
+    if st != "" && st != v.last_site_json {
+      signals::start_batch()
+      v.apply_site_state(st)
+      signals::end_batch()
+    }
+    return
+  }
+  v.take_site_with_first(first_said)
+}
+
+fn NativeView::take_site_with_first(self : NativeView, first_said : String) -> Unit {
+  let v = self
   let mut heard = false
   let mut pending_scroll : Option[BrowserScroll] = Option::None
   // (what it heard told as one, as stood tells it: sites_after_frame's take_site too)
   signals::start_batch()
-  for _ in 0..<64 {
+  for step in 0..<64 {
     // (closed by what it heard: the rest its host had for it is told to no one)
     if v.closed {
       break
     }
-    let said = h_view_site_next(v.id)
+    let said = if step == 0 { first_said } else { h_view_site_next(v.id) }
     if said == "" {
       break
     }
@@ -4276,77 +4463,10 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     input_came()
   }
   // ended replies kept no longer
-  let done = []
-  for slot in 0..<v.replies.slot_len() {
-    guard v.replies.slot_live(slot) else { continue }
-    let k = v.replies.slot_key(slot)
-    let r = v.replies.slot_val(slot)
-    if r.ended {
-      done.push(k)
-    }
-  }
-  for k in done {
-    v.replies.remove(k)
-  }
+  v.prune_ended_replies()
   let st = h_view_site_state(v.id)
-  if st != "" {
-    match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
-      Some(.Object(m)) => {
-        let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress)
-        match m.get("path") {
-          Option::Some(String(p)) if v.kind == 5 || p != "" => v.path = p
-          _ => ()
-        }
-        v.keeps_cookies = flag("cookies")
-        v.framed = flag("frame")
-        v.can_back = flag("back")
-        v.can_forward = flag("forward")
-        v.loading = flag("loading")
-        match m.get("progress") {
-          Option::Some(.Number(n, _)) if v.kind == 5 => v.progress = if n < 0.0 { 0.0 } else if n > 1.0 { 1.0 } else { n }
-          _ => ()
-        }
-        match m.get("title") {
-          Option::Some(String(t)) => v.title = t
-          _ => ()
-        }
-        match m.get("icon") {
-          Option::Some(String(ic)) if v.kind == 5 =>
-          v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
-          _ => ()
-        }
-        // (a browser's error message, its kind and its address updated together so page_error(),
-        // page_error_kind() and page_error_url() never expose an intermediate mismatch; refused client-side errors stay apart)
-        if v.kind == 5 {
-          match (m.get("error"), m.get("error_kind")) {
-            (Option::Some(String(e)), Option::Some(String(ek))) => {
-              v.error = e
-              v.error_kind = hostapi::browser_error_kind_from_wire(ek, e)
-            }
-            (Option::Some(String(e)), _) => {
-              v.error = e
-              v.error_kind = if e == "" { hostapi::BrowserErrorKind::None } else { hostapi::BrowserErrorKind::LoadFailed }
-            }
-            _ => ()
-          }
-          v.error_url = match m.get("error_url") {
-            Option::Some(String(u)) if v.error != "" => u
-            _ => ""
-          }
-        }
-        if v.kind == 5 && v.refused != "" && was.0 != v.path {
-          v.refused = ""
-          v.refused_url = ""
-          v.page_told.set(v.page_told.untracked() + 1)
-        }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress) {
-          g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
-          v.page_told.set(v.page_told.untracked() + 1)
-        }
-      }
-      _ => ()
-    }
+  if st != "" && st != v.last_site_json {
+    v.apply_site_state(st)
   }
   signals::end_batch()
 }

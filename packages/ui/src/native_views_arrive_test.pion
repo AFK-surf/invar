@@ -97,3 +97,156 @@ test "views arrive: closing sibling stirred in same frame skips closed view" {
   t.frame()
   t.dispose()
 }
+
+test "sites arrive: steady-state site JSON cache skips reparsing while every browser mutation updates" {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start")
+    held.push(v)
+    native(root, v, kept=true).width(320.0).height(200.0)
+  })
+  t.frame()
+  let v = held[0]
+  nva_check(open_hearing_views.v == 1, "one hearing view tracked")
+  let b = collections::opt_unwrap(t.fake.browsers.get(v.id()))
+  nva_check(!b.state_dirty && b.state_cache != "", "FakeBrowser state cached after first frame")
+  nva_check(v.last_site_json == b.state_cache, "NativeView last_site_json matches cached state")
+  let cached0 = b.state_cache
+
+  // Steady-state frame: cache stays clean and page_told does not bump.
+  let told0 = v.page_told.untracked()
+  t.frame()
+  nva_check(!b.state_dirty && b.state_cache == cached0, "steady-state frame reuses cached browser state")
+  nva_check(v.page_told.untracked() == told0, "steady-state frame does not bump page_told")
+
+  // Every browser state mutation marks dirty and reaches NativeView on next frame.
+  t.browser_page(v.id(), title="Title 1", loading=true, icon="https://example.com/a.ico")
+  nva_check(b.state_dirty, "browser_page marks state_dirty")
+  t.frame()
+  let (p1, back1, fwd1, loading1, title1) = v.page_at()
+  nva_check(p1 == "https://example.com/start" && !back1 && !fwd1 && loading1 && title1 == "Title 1", "title/loading updated")
+  nva_check(v.page_icon() == "https://example.com/a.ico", "icon updated")
+
+  t.browser_progress(v.id(), 0.5)
+  t.frame()
+  nva_check(v.page_progress() == 0.5, "progress updated")
+
+  v.load("https://example.com/next")
+  t.frame()
+  let (p2, back2, fwd2, _, _) = v.page_at()
+  nva_check(p2 == "https://example.com/next" && back2 && !fwd2, "load updated path and back")
+
+  v.go_back()
+  t.frame()
+  let (p3, back3, fwd3, _, _) = v.page_at()
+  nva_check(p3 == "https://example.com/start" && !back3 && fwd3, "back updated path and forward")
+
+  t.browser_fails(v.id(), "offline")
+  t.frame()
+  nva_check(v.page_error() == "offline", "error updated")
+
+  t.browser_recovers(v.id())
+  t.frame()
+  nva_check(v.page_error() == "", "recover cleared error")
+
+  v.close()
+  nva_check(open_hearing_views.v == 0, "closing view decrements open_hearing_views")
+  t.frame()
+  t.dispose()
+}
+
+test "sites arrive: re-entrant close of sibling inside said callback preserves safe iteration" {
+  let held : Array[NativeView] = []
+  let heard_v2 : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v1 = NativeView::page("<html>1</html>", said=fn(words) {
+      if words == "close_v2" && held.length() >= 2 {
+        held[1].close()
+      }
+    })
+    let v2 = NativeView::page("<html>2</html>", said=fn(words) {
+      heard_v2.push(words)
+    })
+    held.push(v1)
+    held.push(v2)
+    native(root, v1, kept=true).width(160.0).height(90.0)
+    native(root, v2, kept=true).width(160.0).height(90.0)
+  })
+  t.frame()
+  let (v1, v2) = (held[0], held[1])
+  nva_check(open_hearing_views.v == 2, "two hearing views tracked")
+  t.view_says(v1.id(), "close_v2")
+  t.view_says(v2.id(), "after_close")
+  t.frame()
+  nva_check(v2.closed, "v2 closed re-entrantly by v1 said callback")
+  nva_check(heard_v2.is_empty(), "closed v2 skipped cleanly in snapshot iteration")
+  nva_check(open_hearing_views.v == 1, "one hearing view remains")
+  v1.close()
+  t.frame()
+  t.dispose()
+}
+
+test "sites arrive: closing stale view from prior Tester does not decrement new Tester open_hearing_views" {
+  let old_held : Array[NativeView] = []
+  let t1 = Tester::tree(fn(root : view::View) {
+    let old = NativeView::page("<html>old</html>", said=fn(_) { () })
+    old_held.push(old)
+    native(root, old, kept=true).width(160.0).height(90.0)
+  })
+  t1.frame()
+  let old = old_held[0]
+  t1.dispose()
+
+  let new_held : Array[NativeView] = []
+  let heard : Array[String] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    // Open a non-hearing view first so `p.id != old.id` and `old.close()` cannot match `p` in `open_views`.
+    let dummy = NativeView::video("video/mp4", nva_read)
+    let p = NativeView::page("<html>new</html>", said=fn(words) {
+      heard.push(words)
+    })
+    new_held.push(dummy)
+    new_held.push(p)
+    native(root, dummy, kept=true).width(160.0).height(90.0)
+    native(root, p, kept=true).width(160.0).height(90.0)
+  })
+  t2.frame()
+  let (dummy, p) = (new_held[0], new_held[1])
+  nva_check(p.id() != old.id(), "new page has distinct view id")
+  nva_check(open_hearing_views.v == 1, "new Tester tracks one hearing view")
+
+  // Closing the stale view from t1 must not touch t2's open_hearing_views count.
+  old.close()
+  nva_check(open_hearing_views.v == 1, "closing prior Tester view must not decrement active open_hearing_views")
+
+  t2.view_says(p.id(), "hello_t2")
+  t2.frame()
+  nva_check(heard == ["hello_t2"], "new Tester page still receives said messages after stale close")
+
+  dummy.close()
+  p.close()
+  t2.frame()
+  t2.dispose()
+}
+
+test "sites arrive: site NativeView::load invalidates last_site_json so unchanged host state reconciles path" {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::site("/", fn(_req, _reply) { () })
+    held.push(v)
+    native(root, v, kept=true).width(160.0).height(90.0)
+  })
+  t.frame()
+  let v = held[0]
+  nva_check(v.page_at().0 == "/", "site starts at root path")
+
+  // Optimistic load("/next") updates v.path, while fake host still reports "/".
+  v.load("/next")
+  nva_check(v.page_at().0 == "/next", "optimistic load updates local path immediately")
+  t.frame()
+  nva_check(v.page_at().0 == "/", "next frame reconciles back to host state path even when JSON matches prior frame")
+
+  v.close()
+  t.frame()
+  t.dispose()
+}

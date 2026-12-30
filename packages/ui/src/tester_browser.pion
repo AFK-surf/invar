@@ -150,6 +150,7 @@ pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? :
     Some(ic) => b.icon = ic
     Option::None => ()
   }
+  b.state_dirty = true
   f.wants = true
   g().wants_frame = true
 }
@@ -177,6 +178,7 @@ pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : ho
     Option::None => if error == "" { "none" } else { "load_failed" }
   }
   b.error_url = if error == "" { "" } else { url.unwrap_or(b.hist[b.at]) }
+  b.state_dirty = true
   // (one that does not answer is there all the same)
   if error != "" && b.error_kind != "renderer_unresponsive" {
     if b.isolated_leaves && b.error_kind == "load_failed" {
@@ -393,6 +395,7 @@ pub fn Tester::browser_progress(self : Tester, id : Int, p : Double) -> Unit {
     fake_isolated_leaves(b, b.isolated_there)
   }
   b.loading = true
+  b.state_dirty = true
   f.wants = true
   g().wants_frame = true
 }
@@ -483,6 +486,7 @@ pub fn Tester::browser_downloads(self : Tester, id : Int, url : String, name? : 
   guard f.browsers.get(id) is Some(b) else { return }
   if b.isolated_leaves {
     b.loading = false
+    b.state_dirty = true
     fake_isolated_stays(f, id, b)
   }
   if b.download_ask {
