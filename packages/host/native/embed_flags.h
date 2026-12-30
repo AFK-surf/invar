@@ -16,10 +16,11 @@
 #define MB_EMBED_CLICK_THROUGH 2
 #define MB_EMBED_FLAGS_MASK (MB_EMBED_NON_ACTIVATING | MB_EMBED_CLICK_THROUGH)
 
-// What WM_MOUSEACTIVATE answers (mb_embed_win_mouse_activate): 0 the window's own handling (DefWindowProc), else
-// MA_NOACTIVATE's value (winuser.h; win_app.c checks they agree).
+// What WM_MOUSEACTIVATE / WM_POINTERACTIVATE answer: 0 defers to DefWindowProc, else MA_NOACTIVATE / PA_NOACTIVATE
+// (winuser.h; win_app.c checks they agree).
 #define MB_EMBED_MA_DEFAULT 0
 #define MB_EMBED_MA_NOACTIVATE 3
+#define MB_WIN_PA_NOACTIVATE 3
 
 // The flags kept: those known, the rest dropped.
 static inline int32_t mb_embed_flags_sanitize(int32_t flags) { return flags & MB_EMBED_FLAGS_MASK; }
@@ -51,6 +52,44 @@ static inline int mb_embed_accepts_first_mouse(int embedded, int32_t flags, int 
 // (the root window not activated, the focus where it was), else MB_EMBED_MA_DEFAULT.
 static inline int mb_embed_win_mouse_activate(int embedded, int32_t flags) {
   return mb_embed_is_non_activating(embedded, flags) ? MB_EMBED_MA_NOACTIVATE : MB_EMBED_MA_DEFAULT;
+}
+
+// Whether a standalone Windows floating panel (`panel` nonzero, not `embedded`) opted out of press-time activation
+// (`"activateOnPress": false` in the window spec).
+static inline int mb_win_panel_non_activating_on_press(int embedded, int panel, int no_activate_on_press) {
+  return !embedded && panel && no_activate_on_press;
+}
+
+// Whether a pointer press on a Windows surface or window gives it keyboard focus (SetFocus / press-time WebView2
+// MoveFocus): false for a non-activating embedded surface and for a standalone panel with `"activateOnPress": false`.
+// Explicit focus requests (NativeView::focus, focus_back, foreground IME recovery) still use `mb_embed_should_focus`.
+static inline int mb_win_should_focus_on_press(int embedded, int32_t embed_flags, int panel,
+                                               int no_activate_on_press) {
+  return mb_embed_should_focus(embedded, embed_flags) &&
+         !mb_win_panel_non_activating_on_press(embedded, panel, no_activate_on_press);
+}
+
+// What Windows' WM_MOUSEACTIVATE answers for a window or embedded surface: MB_EMBED_MA_NOACTIVATE for a
+// non-activating embedded surface or a standalone panel with `"activateOnPress": false`, else MB_EMBED_MA_DEFAULT.
+static inline int mb_win_mouse_activate(int embedded, int32_t embed_flags, int panel, int no_activate_on_press) {
+  if (mb_embed_is_non_activating(embedded, embed_flags) ||
+      mb_win_panel_non_activating_on_press(embedded, panel, no_activate_on_press)) {
+    return MB_EMBED_MA_NOACTIVATE;
+  }
+  return MB_EMBED_MA_DEFAULT;
+}
+
+// What Windows' WM_POINTERACTIVATE answers for a primary touch contact: MB_WIN_PA_NOACTIVATE for a standalone panel
+// with `"activateOnPress": false`, else MB_EMBED_MA_DEFAULT (DefWindowProc).
+static inline int mb_win_pointer_activate(int embedded, int panel, int no_activate_on_press) {
+  return mb_win_panel_non_activating_on_press(embedded, panel, no_activate_on_press) ? MB_WIN_PA_NOACTIVATE
+                                                                                     : MB_EMBED_MA_DEFAULT;
+}
+
+// Whether a double-click on a `.moves_window(true)` drag region toggles maximize/restore: skipped for a standalone
+// panel with `"activateOnPress": false` so a double-click never invokes activating ShowWindow(SW_MAXIMIZE/SW_RESTORE).
+static inline int mb_win_should_dblclick_zoom(int embedded, int panel, int no_activate_on_press) {
+  return !mb_win_panel_non_activating_on_press(embedded, panel, no_activate_on_press);
 }
 
 // Whether the flags a surface changes to (mb_embed_set_flags) take the keys from it where it has them: only as

@@ -158,9 +158,10 @@ double mb_app_scale(void) { return g_stub_wid == 1 ? 1.5 : 1.0; }
 double mb_app_scale_for(int wid) { return wid == 1 ? 1.5 : 1.0; }
 int mb_app_top_inset_px(int) { return 0; }
 int mb_app_wid(void) { return g_stub_wid; }
-// (whether a press on the window in place gives it the keys: win_app.c's, a non-activating embedded surface's 0)
+// (whether window `wid` may take keyboard focus: win_app.c's, a non-activating embedded surface's 0)
 static int g_stub_may_focus[2] = {1, 1};
 int mb_app_may_focus(int wid) { return wid >= 0 && wid < 2 && g_stub_may_focus[wid]; }
+int mb_app_may_focus_on_press(int wid) { return mb_app_may_focus(wid); }
 // (the run's first frame begun: a view opened here is made at once, as one opened after it)
 static int g_stub_first_frame_begun = 1;
 int mb_app_first_frame_begun(void) { return g_stub_first_frame_begun; }

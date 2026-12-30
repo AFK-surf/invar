@@ -63,6 +63,12 @@
 #ifndef WM_DPICHANGED_AFTERPARENT
 #define WM_DPICHANGED_AFTERPARENT 0x02E3
 #endif
+#ifndef WM_POINTERACTIVATE
+#define WM_POINTERACTIVATE 0x024B
+#endif
+#ifndef PA_NOACTIVATE
+#define PA_NOACTIVATE MA_NOACTIVATE
+#endif
 #ifndef WS_EX_NOREDIRECTIONBITMAP
 #define WS_EX_NOREDIRECTIONBITMAP MB_WIN_EX_NOREDIRECTIONBITMAP
 #endif
@@ -215,8 +221,8 @@ typedef struct WinSlot {
   // the size in pixels its last frame drawn was set at (draw_frame): a WM_SIZE to another drawn at once (win_size_sync)
   int drawn_pw, drawn_ph;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
-  int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
-      exclude_capture, syncing_exclude_capture, hidden_by_app, keep_cloaked;
+  int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, no_activate_on_press, ignores_mouse,
+      layered_by_ignores, exclude_capture, syncing_exclude_capture, hidden_by_app, keep_cloaked;
   // cloaked by DWM as Invar last set it (cloak): held or not, kept cloaked by the app (keep_cloaked) after its frame,
   // closing; WindowFromPoint finds it all the same, so it passes the pointer through (win_slot_click_through)
   int cloaked;
@@ -2481,11 +2487,16 @@ static int touch_at(UINT32 id) {
     if (ws->touch_taken[i] == id) return i;
   return -1;
 }
-// Whether a press on window `s` gives it the focus (SetFocus): not a non-activating embedded one (embed_flags.h).
+// Whether window `s` may take keyboard focus (not a non-activating embedded surface, embed_flags.h).
 static int win_may_focus(const WinSlot *s) { return mb_embed_should_focus(s->is_embedded_child, s->embed_flags); }
+// Whether a pointer press on window `s` gives it the focus (SetFocus): not a non-activating embedded surface
+// nor a standalone panel opted out via "activateOnPress": false (embed_flags.h).
+static int win_may_focus_on_press(const WinSlot *s) {
+  return mb_win_should_focus_on_press(s->is_embedded_child, s->embed_flags, s->panel, s->no_activate_on_press);
+}
 // The canvas of the window in place pressed at (x, y): the keys its own again, from a page or one about to take them.
 static void win_canvas_pressed(HWND h, double x, double y) {
-  if (!win_may_focus(ws)) return;
+  if (!win_may_focus_on_press(ws)) return;
   SetFocus(h);
   mb_views_canvas_pressed(x, y);
 }
@@ -3088,11 +3099,16 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return HTCLIENT;
       }
       break;
-    // a press on a non-activating embedded surface: its root window not activated, the focus where it was (the press
-    // itself the app's as any)
+    // a press on a non-activating embedded surface or a standalone panel with "activateOnPress": false:
+    // not activated, the focus stays where it was (the press itself reaches the app as usual)
     case WM_MOUSEACTIVATE: {
-      int ma = mb_embed_win_mouse_activate(ws->is_embedded_child, ws->embed_flags);
+      int ma = mb_win_mouse_activate(ws->is_embedded_child, ws->embed_flags, ws->panel, ws->no_activate_on_press);
       if (ma != MB_EMBED_MA_DEFAULT) return ma;
+      break;
+    }
+    case WM_POINTERACTIVATE: {
+      int pa = mb_win_pointer_activate(ws->is_embedded_child, ws->panel, ws->no_activate_on_press);
+      if (pa != MB_EMBED_MA_DEFAULT) return pa;
       break;
     }
     // the pointer on the app's maximize button, which is the system's for it (HTMAXBUTTON): its Snap Layouts opened by
@@ -5011,8 +5027,9 @@ void mb_embed_set_host_pump(int active) {
   }
 }
 
-// (embed_flags.h answers WM_MOUSEACTIVATE with winuser.h's value)
+// (embed_flags.h answers WM_MOUSEACTIVATE / WM_POINTERACTIVATE with winuser.h's values)
 typedef char mb_embed_ma_noactivate_is_winuser[(MB_EMBED_MA_NOACTIVATE == MA_NOACTIVATE) ? 1 : -1];
+typedef char mb_win_pa_noactivate_is_winuser[(MB_WIN_PA_NOACTIVATE == PA_NOACTIVATE) ? 1 : -1];
 
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   return mb_embed_attach_ex(parent_hwnd, clear_bg, 0);
@@ -5530,6 +5547,7 @@ void mb_app_sync_canvas_hover(int wid) {
 void *mb_app_hwnd(void) { return hwnd; }
 int mb_app_wid(void) { return win_active; }
 int mb_app_may_focus(int wid) { return wid >= 0 && wid < MB_WINS && win_may_focus(&win_slots[wid]); }
+int mb_app_may_focus_on_press(int wid) { return wid >= 0 && wid < MB_WINS && win_may_focus_on_press(&win_slots[wid]); }
 void *mb_app_hwnd_now(void) { return ws->h; }
 void *mb_app_hwnd_of(int wid) { return wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL; }
 
@@ -6230,6 +6248,8 @@ static int win_open(moonbit_string_t what) {
   else if (panel) clear = 1;
   const jv *no_act_v = jget(&spec, "noActivate");
   if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
+  const jv *act_press_v = jget(&spec, "activateOnPress");
+  int no_activate_on_press = act_press_v && act_press_v->kind == 'f';
   const jv *ign_v = jget(&spec, "ignoresMouseEvents");
   int ignores_mouse = ign_v && ign_v->kind == 't';
   // (a rounded panel or borderless window: composition clips, win_backdrop.h; kept warm while hidden: win_render.h)
@@ -6364,6 +6384,7 @@ static int win_open(moonbit_string_t what) {
   w->desired_level = desired_level;
   w->step_down_on_resign = step_down;
   w->no_activate = no_activate;
+  w->no_activate_on_press = no_activate_on_press;
   w->ignores_mouse = ignores_mouse;
   w->hidden_by_app = !want_visible;
   win_sync_fg_event_hook();
@@ -8658,11 +8679,12 @@ void mb_host_window_drag(void) {
   if (ws->drag_time && now - ws->drag_time <= GetDoubleClickTime() &&
       abs(at.x - ws->drag_at.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
       abs(at.y - ws->drag_at.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2) {
+    ws->drag_time = 0;
+    ws->drag_state = MB_WIN_DRAG_IDLE;
+    if (!mb_win_should_dblclick_zoom(ws->is_embedded_child, ws->panel, ws->no_activate_on_press)) return;
     HWND child = ws->h;
     HWND orig_target = (embed_mode && child) ? GetAncestor(child, GA_ROOT) : child;
     if (!orig_target) orig_target = child;
-    ws->drag_time = 0;
-    ws->drag_state = MB_WIN_DRAG_IDLE;
     ReleaseCapture();
     if (child) {
       int child_ok = IsWindow(child) != 0;
