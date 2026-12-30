@@ -2817,7 +2817,13 @@ fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Doubl
 
   let tl = layout_field_words(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl=false)
   // (where their first line is drawn, for what lines the field up by it: view_baseline.pion)
-  view_words_first_told_at(field_first_ascent(tl, font_size, weight, style, line, trim, wrap), tl.line_h)
+  if !wrap && tl.line_count() == 1 {
+    // Use the same script-independent line as field_first_ascent, even while composing.
+    let m = text_line_set(font_size, weight, style, Option::None, line, trim, false)
+    view_words_first_told_at(m.ascent, m.line_h)
+  } else {
+    view_words_first_told(tl)
+  }
   (tl.w, tl.h)
 }
 

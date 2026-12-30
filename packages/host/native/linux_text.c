@@ -1223,15 +1223,35 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
 
-// How high `f`'s line stands over its baseline and how far under it: pango_font_get_metrics' ascent and descent, without
-// the widths that comes with, for which it lays a sample text out in the family the font's file names.
-static void font_line(PangoFont *f, double *ascent, double *descent) {
+// Keep the font's line height and move its baseline so the sample's ink is centred in the line (as on Windows).
+static void centred_line(double ascent, double descent, double above, double below, double *a, double *d) {
+  double half = (ascent + descent) / 2.0, mid = (above - below) / 2.0;
+  *a = half + mid;
+  *d = half - mid;
+}
+
+// Read both the line and the sample glyph from the same font, without laying out text or matching another family.
+static void font_line(PangoFont *f, uint32_t sample_cp, double *ascent, double *descent) {
+  hb_font_t *hb = pango_font_get_hb_font(f);
   hb_font_extents_t e;
-  hb_font_get_extents_for_direction(pango_font_get_hb_font(f), HB_DIRECTION_LTR, &e);
+  hb_font_get_extents_for_direction(hb, HB_DIRECTION_LTR, &e);
   FcMatrix *m = NULL;
   double y = FcPatternGetMatrix(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_MATRIX, 0, &m) == FcResultMatch ? m->yy : 1;
   *ascent = metric((int)(e.ascender * y));
   *descent = metric((int)(-e.descender * y));
+  hb_codepoint_t gid;
+  hb_glyph_extents_t ge;
+  if (!hb_font_get_nominal_glyph(hb, sample_cp, &gid) || !gid || !hb_font_get_glyph_extents(hb, gid, &ge) ||
+      ge.height >= 0) return;
+  double above = metric((int)(ge.y_bearing * y));
+  double below = metric((int)(-(ge.y_bearing + ge.height) * y));
+  if (above <= 0) return;
+  double a, d;
+  centred_line(*ascent, *descent, above, below, &a, &d);
+  if (a > 0 && d >= 0) {
+    *ascent = a;
+    *descent = d;
+  }
 }
 
 // The font's own line (ascent, descent, line height: out[0..2]) of description `d`.
@@ -1239,7 +1259,7 @@ static void own_metrics(PangoFontDescription *d, double size, double *out) {
   PangoFont *f = pango_context_load_font(ctx, d);
   out[0] = size * 0.93;
   out[1] = size * 0.24;
-  if (f) font_line(f, &out[0], &out[1]);
+  if (f) font_line(f, 'H', &out[0], &out[1]);
   out[2] = round(size * 1.42);
   if (f) g_object_unref(f);
 }
@@ -1253,7 +1273,7 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
   PangoFont *han = fs ? pango_fontset_get_font(fs, 0x56FD) : NULL;
   out[3] = out[0];
   out[4] = out[1];
-  if (han) font_line(han, &out[3], &out[4]);
+  if (han) font_line(han, 0x56FD, &out[3], &out[4]);
   out[5] = 0;  // lines as asked, not on whole pixels
   if (han) g_object_unref(han);
   if (fs) g_object_unref(fs);

@@ -3992,7 +3992,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
 ///|
 /// The lines through or under a paragraph's runs laid out in `lay` at (ox, oy) (strike, underline), in their inks
 /// (`colors`), over its words: a code run's room either side, a label's after it, not under them.
-fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, center_in? : Double, mids? : Array[Double]) -> Unit {
+/// A node keeps the unrounded tops for view_blit. A paragraph drawn in place already knows its origin.
+fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, center_in? : Double, mids? : Array[Double], unplaced? : Array[(Int, Double)], block_start~ : Int = 0) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
 
   let sc = self.scale
@@ -4027,16 +4028,28 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
-      let base = oy + lay.lines[l].y + lay.lines[l].base - rise
+      let base = lay.lines[l].y + lay.lines[l].base - rise
       let (sx0, sx1) = lay.span_x(c0, c1)
       let x0 = ox + sx0 + (if c0 == lay.prep.runs[k].c0 { room_l } else { 0.0 })
       let x1 = ox + sx1 - (if c1 == lay.prep.runs[k].c1 { room_r } else { 0.0 })
       if run.strike {
-        let y = glyph_y(base - strike_up - t / 2.0, sc)
+        let top = oy + (base - strike_up - t / 2.0)
+        let y = if unplaced is Some(lines) {
+          lines.push((self.ninst - block_start, top))
+          top
+        } else {
+          glyph_y(top, sc)
+        }
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
       }
       if run.underline {
-        let y = glyph_y(base + under_down, sc)
+        let top = oy + (base + under_down)
+        let y = if unplaced is Some(lines) {
+          lines.push((self.ninst - block_start, top))
+          top
+        } else {
+          glyph_y(top, sc)
+        }
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
       }
     }

@@ -21,8 +21,8 @@ fn drf_paragraphs() -> Array[Array[text::Run]] {
     [text::plain("Call "), code("layout_rich"), text::plain(" 之后再画。")],
     [text::plain("A piece of code that wraps: "), code("a long piece of code, cut where its line ends"), text::plain(" and on.")],
     [text::plain("see "), text::link("the page", "https://example.com"), text::plain(" or "), text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(box), color: 0x2266CCFFL }, text::Run::{ ..text::plain(" here"), underline: true }],
-    // (last: its line is not a whole number of pixels high, and a node's strike and underline are not brought to whole
-    // pixels where what is above them is not, a block's are)
+    // The paragraphs above can leave a fractional origin. Both paths must place the strike and underline
+    // on the same pixel rows after accounting for that origin.
     [text::plain("small "), text::Run::{ ..text::plain("Big gy"), scale: 1.8 }, text::plain(" and "), text::Run::{ ..text::bold("tiny"), scale: 0.7 }, text::Run::{ ..text::plain(" struck"), strike: true, color: 0xCC2244FFL }],
   ]
 }

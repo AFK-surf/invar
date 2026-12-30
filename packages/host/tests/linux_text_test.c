@@ -1751,9 +1751,35 @@ static void cap_height(void) {
   check(semi > 0.6 * 11.0 && semi < 0.8 * 11.0, "11pt semibold cap height %g not 0.6..0.8 em", semi);
 }
 
-// Each family's own line as Pango's font metrics say it, and asked of fontconfig once a font: no text laid out for it.
+// The line keeps Pango's height. Its middle is the glyph's ink middle, or the font's own where it has no such ink.
+static int check_line(PangoFont *f, uint32_t cp, const double *got, const char *name) {
+  PangoFontMetrics *m = pango_font_get_metrics(f, NULL);
+  double up = metric(pango_font_metrics_get_ascent(m)), down = metric(pango_font_metrics_get_descent(m));
+  pango_font_metrics_unref(m);
+  check(got[0] + got[1] == up + down, "%s's line %g + %g, Pango's %g + %g", name, got[0], got[1], up, down);
+  hb_font_t *hb = pango_font_get_hb_font(f);
+  hb_codepoint_t gid;
+  hb_glyph_extents_t ink;
+  if (hb_font_get_nominal_glyph(hb, cp, &gid) && gid && hb_font_get_glyph_extents(hb, gid, &ink) && ink.height < 0) {
+    FcMatrix *matrix = NULL;
+    double y = FcPatternGetMatrix(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_MATRIX, 0, &matrix) == FcResultMatch
+                   ? matrix->yy : 1;
+    double mid = (ink.y_bearing + ink.height / 2.0) * y / PANGO_SCALE;
+    double half = (up + down) / 2.0;
+    if (ink.y_bearing * y >= 1 && mid > -half && mid <= half) {
+      // Each edge is truncated to a Pango unit when scaled.
+      check(fabs((got[0] - got[1]) / 2.0 - mid) < metric(1), "%s's middle %g, U+%04X ink middle %g", name,
+            (got[0] - got[1]) / 2.0, cp, mid);
+      return 1;
+    }
+  }
+  check(got[0] == up && got[1] == down, "%s without usable U+%04X: %g %g, Pango's %g %g", name, cp, got[0], got[1], up, down);
+  return 0;
+}
+
+// Each family's line centred on its capitals, fontconfig asked once a font: no text laid out for it.
 static void metrics_line(void) {
-  int before = failures, n = 0;
+  int before = failures, n = 0, caps = 0;
   init();
   PangoFontFamily **fams = NULL;
   pango_font_map_list_families(fontmap, &fams, &n);
@@ -1766,17 +1792,35 @@ static void metrics_line(void) {
       check(fc_matches - asked <= 1, "%s's line: fontconfig asked %ld times", pango_font_family_get_name(fams[i]),
             fc_matches - asked);
       PangoFont *f = pango_context_load_font(ctx, d);
-      PangoFontMetrics *m = pango_font_get_metrics(f, NULL);
-      double up = metric(pango_font_metrics_get_ascent(m)), down = metric(pango_font_metrics_get_descent(m));
-      check(got[0] == up && got[1] == down, "%s's line %g %g, Pango's %g %g", pango_font_family_get_name(fams[i]), got[0],
-            got[1], up, down);
-      pango_font_metrics_unref(m);
+      caps += check_line(f, 'H', got, pango_font_family_get_name(fams[i]));
       g_object_unref(f);
       pango_font_description_free(d);
     }
   }
   g_free(fams);
-  printf("metrics_line: %s (%d families)\n", failures == before ? "ok" : "FAILED", n);
+  check(caps > 0, "no capital H measured");
+  printf("metrics_line: %s (%d families, %d capitals)\n", failures == before ? "ok" : "FAILED", n, caps);
+}
+
+// The Han fallback's own ascent can leave much more room above an ideograph than below it.
+static void metrics_han(void) {
+  int before = failures, centred = 0;
+  for (int size = 12; size <= 13; size++) {
+    double got[6];
+    mb_host_font_metrics(size, 400, 0, got);
+    PangoFontDescription *d = desc_for(size, 400, 0);
+    PangoFontset *fs = pango_context_load_fontset(ctx, d, pango_language_from_string("zh-cn"));
+    PangoFont *han = fs ? pango_fontset_get_font(fs, 0x56FD) : NULL;
+    if (han) {
+      centred += check_line(han, 0x56FD, got + 3, "Han");
+      g_object_unref(han);
+    } else {
+      check(got[3] == got[0] && got[4] == got[1], "no Han font: expected the face's own line");
+    }
+    if (fs) g_object_unref(fs);
+    pango_font_description_free(d);
+  }
+  printf("metrics_han: %s (%d lines with Han ink)\n", failures == before ? "ok" : "FAILED", centred);
 }
 
 // mb_host_font_metrics_base: the font's own ascent, descent, line and sixth number as mb_host_font_metrics says
@@ -2901,6 +2945,7 @@ int main(void) {
   local_fonts();
   cap_height();
   metrics_line();
+  metrics_han();
   metrics_base();
   detached_parity();
   detached_edges();

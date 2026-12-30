@@ -10,7 +10,7 @@ struct DocRunsCase {
   node : signals::Ref[Option[view::View]]
 }
 
-fn doc_runs_case(rs : Array[text::Run], w~ : Double = 420.0, words? : String, finger~ : Bool = false) -> DocRunsCase {
+fn doc_runs_case(rs : Array[text::Run], w~ : Double = 420.0, words? : String, finger~ : Bool = false, top~ : Double = 16.0, scale~ : Double = 2.0) -> DocRunsCase {
   let runs = signals::signal(rs)
   let sel = signals::signal(Some(DocSelection::caret("b0", 0)))
   let shown = fn() {
@@ -36,7 +36,7 @@ fn doc_runs_case(rs : Array[text::Run], w~ : Double = 420.0, words? : String, fi
   let node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      root.padding((16.0, 16.0, 16.0, 16.0))
+      root.padding((16.0, top, 16.0, 16.0))
       root.box(fn(doc : view::View) -> Unit {
         doc_surface(doc, ds) |> ignore
         doc.box(fn(b : view::View) -> Unit {
@@ -47,6 +47,7 @@ fn doc_runs_case(rs : Array[text::Run], w~ : Double = 420.0, words? : String, fi
     },
     w=w,
     h=300.0,
+    scale~,
     pointing=if finger { Pointing::Finger } else { Pointing::Mouse },
   )
   t.draw()
@@ -170,6 +171,68 @@ test "doc_block draws its runs as a node's words in pieces" {
       debug_assert(again.length() == doc.length() && doc_runs_alike(again[i], s), "\{one.0}: instance \{i} drawn again as kept is\n\{doc_runs_said(again[i])}, not\n\{doc_runs_said(s)}")
     }
     debug_assert(high >= 22.0, "\{one.0}: \{high} high")
+  }
+}
+
+test "words_runs sets strikes and underlines at a fractional origin, on a slide and at rest" {
+  let rs = [text::plain("a "), text::span("line\nnext", strike=true, underline=true)]
+  for scale in [2.0, 3.0] {
+    let at = fn(top : Double) {
+      let k = doc_runs_case(rs, top~, scale~)
+      let lines = k.t.drawn_rects()
+      k.t.dispose()
+      debug_assert(lines.length() == 4, "one strike and one underline on each of two lines")
+      lines
+    }
+    let from = 16.125
+    let to = 16.425
+    let first = at(from)
+    let last = at(to)
+    let top = signals::signal(from)
+    let moving = signals::signal(false)
+    let zoom = signals::signal(1.0)
+    let nodes : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(clock) {
+        clock.width(fn() {
+          if moving.get() {
+            clock.drawn_while(fn(_) { true }) |> ignore
+          }
+          Some(1.0)
+        })
+      })
+      nodes.push(root.box(fn(b) {
+        b.offset(fn() { (16.0, top.get()) }).scale(zoom, about=view::Pivot::At(0.0, 0.0))
+        .words_runs(rs, look=view::WordsLook::of(14.0, line=22.0))
+        .runs_look(view::RunsLook::{ ..view::runs_plain, words: true }).words_breaks(true)
+      }))
+    }, w=420.0, h=300.0, scale~)
+    let check = fn(want : Array[(Double, Double, Double, Double, Int64)], at : Double, shift : Double, grow : Double) {
+      let lines = t.drawn_rects()
+      debug_assert(lines.length() == 4, "both decorations on both lines")
+      for i, r in lines {
+        let y = at + (want[i].1 - at) * grow + shift
+        debug_assert((r.1 - y).abs() < 1.0e-4, "\{scale}x line \{i} at \{at}, shift \{shift}, scale \{grow}: expected \{y}, got \{r.1}")
+      }
+    }
+    t.draw()
+    check(first, from, 0.0, 1.0)
+    let block = fn() { collections::opt_unwrap(view_blocks.get(nodes[0].id())) }
+    let kept = block()
+    moving.set(true)
+    t.frame(ms=16.0)
+    top.set(to)
+    t.frame(ms=16.0)
+    debug_assert(physical_equal(block(), kept) && kept.rephase_pending(), "slide the same block from its original phase")
+    check(first, from, to - from, 1.0)
+    moving.set(false)
+    t.frame(ms=16.0)
+    debug_assert(physical_equal(block(), kept) && !kept.rephase_pending(), "settle the same block at the new origin")
+    check(last, to, 0.0, 1.0)
+    zoom.set(1.25)
+    t.frame(ms=16.0)
+    check(last, to, 0.0, 1.25)
+    t.dispose()
   }
 }
 
