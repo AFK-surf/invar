@@ -354,7 +354,11 @@ pub fn install() -> Unit {
   ext.atlas_pages_now = fn(c) { unsafe { pages(bit(c)) } }
   ext.atlas_pages_most = ext.atlas_pages_now
   ext.atlas_pages = fn(c, n) { n > 0 && n <= unsafe { pages(bit(c)) } }
-  ext.atlas_initial_size = h.atlas_size
+  ext.atlas_initial_size = fn(c) {
+    let s = (h.atlas_size)(c)
+    let cap = if c { 512 } else { 1024 }
+    if s > cap { cap } else { s }
+  }
   ext.layer_supported = fn() { unsafe { layer_supported() } != 0 }
   ext.layer_render_supported = Some(fn() { unsafe { layer_render_supported() } != 0 })
   ext.layer_render = fn(id, pw, ph, sc, inst, count) {
