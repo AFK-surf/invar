@@ -62,17 +62,47 @@ pub fn View::words_placed(self : View, into spans : Live[Array[text::PlacedSpan]
   self
 }
 
+fn Tree::node_has_words_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  if n.words != "" || !n.look.extra_part.runs.is_empty() {
+    return true
+  }
+  if self.placed_words_n > 0 {
+    match self.placed_at(at, n.gen()) {
+      Some(sp) => return !sp.is_empty()
+      Option::None => ()
+    }
+  }
+  false
+}
+
 ///|
 /// Its line placed ahead of time `spans` set (View::words_placed): their words one after another, the pieces kept by the
 /// tree, any words in pieces let go, and what follows them told.
 fn apply_placed(tree : Tree, at : Int, spans : Array[text::PlacedSpan]) -> Unit {
   let nd = tree.nodes[at]
+  let cap_track = tree.words_caps_said > 0 || tree.committed_words_caps_n > 0
+  let was_empty = if cap_track { !tree.node_has_words_at(at) } else { false }
+  if nd.placed() {
+    tree.snapshot_words_frame_at(at)
+  }
   if !nd.look.extra_part.runs.is_empty() {
     nd.set_look_runs(tree, at, no_text_runs)
     tree.runs_linked_told(at, nd)
   }
-  nd.set_look_words(tree, at, text::placed_words(spans))
+  let words = text::placed_words(spans)
+  nd.set_look_words(tree, at, words)
   tree.set_placed_at(at, nd.gen(), spans)
+  if cap_track {
+    let now_empty = words == "" && spans.is_empty()
+    if was_empty && !now_empty {
+      if tree.words_caps_said > 0 {
+        tree.words_cap_commit_due.set(at, true)
+      }
+    } else if !was_empty && now_empty && tree.committed_words_caps_n > 0 {
+      tree.words_cap_commit_due.set(at, true)
+    }
+  }
   if nd.words_framed() && !spans.is_empty() {
     tree.words_padded_track(at)
   }
@@ -183,4 +213,101 @@ fn placed_measure_by(measure : (String, WordsLook, Double, Double) -> (Double, D
     }
     (w, h)
   }
+}
+
+///|
+/// Snapshot of a placed text node's committed frame box, scale, and placed spans captured before a dirty mutation.
+struct CommittedWordsFrame {
+  gen : Int
+  l : Double
+  t : Double
+  r : Double
+  b : Double
+  middle : Bool
+  scale : Double
+  placed : Option[Array[text::PlacedSpan]]
+}
+
+fn Tree::committed_words_scale_at(self : Tree, at : Int, gen : Int) -> Double {
+  if at < 0 || at >= self.nodes.length() {
+    return 1.0
+  }
+  let n = self.nodes[at]
+  if !n.is_live() || n.gen() != gen || n.draw_flag(node_words_as_said) || !self.has_committed_words_scale {
+    return 1.0
+  }
+  if self.committed_words_caps_n > 0 {
+    if self.committed_words_caps.get(at) is Some((entry_gen, cap)) && entry_gen == gen {
+      return words_cap_effective(self.committed_words_scale, cap)
+    }
+  }
+  self.committed_words_scale
+}
+
+///|
+/// Drop slot `at`'s committed per-node cap entry when its slot is freed or recycled.
+fn Tree::drop_committed_words_cap_at(self : Tree, at : Int) -> Unit {
+  if self.committed_words_caps.contains(at) {
+    self.committed_words_caps.remove(at)
+    self.committed_words_caps_n -= 1
+  }
+}
+
+///|
+/// Record node `at`'s current committed frame/scale/placed state if it is placed, committed, and has not already
+/// been snapshotted since its last content commit (including committed-empty nodes so newly set text/padding/middle
+/// never leaks before commit).
+fn Tree::snapshot_words_frame_at(self : Tree, at : Int) -> Unit {
+  guard self.has_committed_words_scale && at >= 0 && at < self.nodes.length() else { return }
+  let n = self.nodes[at]
+  guard n.is_live() && n.placed() else { return }
+  let gen = n.gen()
+  if self.committed_words_frame_n > 0 {
+    if self.committed_words_frames.get(at) is Some(prev) && prev.gen == gen {
+      return
+    }
+  }
+  let p = n.parent()
+  let cb_w = if p >= 0 && p < self.nodes.length() { self.nodes[p].flex.width } else { n.flex.width }
+  let (l, t, r, b) = if n.words_framed() { n.flex.style.content_inset(cb_w) } else { (0.0, 0.0, 0.0, 0.0) }
+  let placed = if self.placed_words_n > 0 { self.placed_at(at, gen) } else { Option::None }
+  let scale = self.committed_words_scale_at(at, gen)
+  if !self.committed_words_frames.contains(at) {
+    self.committed_words_frame_n += 1
+  }
+  self.committed_words_frames.set(at, CommittedWordsFrame::{
+    gen, l, t, r, b, middle: n.look.words_middle(), scale, placed,
+  })
+}
+
+///|
+/// Drop node `at`'s committed frame snapshot once its content is cleared/committed or its slot is freed.
+fn Tree::drop_committed_words_frame_at(self : Tree, at : Int) -> Unit {
+  if self.committed_words_frames.contains(at) {
+    self.committed_words_frames.remove(at)
+    self.committed_words_frame_n -= 1
+  }
+}
+
+///|
+/// The committed `(l, t, r, b, words_middle, words_scale, placed_words)` for `id`, using the pre-mutation snapshot
+/// when a dirty mutation occurred after the last commit; pure read-only with zero layout or signal side effects.
+/// Returns a neutral state for dead or stale IDs, and scale `1.0` before the first layout commit.
+pub fn Tree::committed_words_state(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Bool, Double, Option[Array[text::PlacedSpan]]) {
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return (0.0, 0.0, 0.0, 0.0, false, 1.0, Option::None)
+  }
+  let n = self.nodes[id.at]
+  if !n.is_live() || n.gen() != id.gen {
+    return (0.0, 0.0, 0.0, 0.0, false, 1.0, Option::None)
+  }
+  if self.committed_words_frame_n > 0 {
+    if self.committed_words_frames.get(id.at) is Some(snap) && snap.gen == id.gen {
+      return (snap.l, snap.t, snap.r, snap.b, snap.middle, snap.scale, snap.placed)
+    }
+  }
+  let (l, t, r, b, mid) = self.words_frame(id)
+  let scale = self.committed_words_scale_at(id.at, id.gen)
+  let placed = if self.placed_words_n > 0 { self.placed_words_of(id) } else { Option::None }
+  (l, t, r, b, mid, scale, placed)
 }

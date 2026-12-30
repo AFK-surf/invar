@@ -201,7 +201,9 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String) -> TextLay
   current_cut_source(tl) && !shaped.has_inl() && s == shaped.text
   if reuse && shaped.extra.cut is Some(k) && k.width == w && k.dots == dots &&
   k.layout.shaped.lay0_id() >= 0 {
-    k.layout.shaped.set_used(text_cache.frame)
+    if !text_cache.read_only {
+      k.layout.shaped.set_used(text_cache.frame)
+    }
     return k.layout
   }
   let mark = if dots { "…" } else { "" }
@@ -249,7 +251,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String) -> TextLay
   }
   // A miss can thin the shape cache. Recheck ownership, and only retain strictly
   // shorter strings so even a mark cut to itself cannot form a reference cycle.
-  if reuse && current_cut_source(tl) && out.shaped.len() < shaped.len() {
+  if !text_cache.read_only && reuse && current_cut_source(tl) && out.shaped.len() < shaped.len() {
     let cut = Some(KeptCut::{ width: w, dots: dots, layout: out })
     if physical_equal(shaped.extra, no_shaped_extra) {
       shaped.extra = ShapedExtra::{ ..no_shaped_extra, cut: cut }

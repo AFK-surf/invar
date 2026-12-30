@@ -160,18 +160,24 @@ fn Shaped::set_mono_clamped(self : Shaped, marks : Array[Int]) -> Unit {
 }
 
 ///|
-/// The clusters mono_cells_clamp_into clamped (mono_clamp_scratch, in order) kept on it, the scratch emptied.
-fn Shaped::attach_mono_clamped_from_scratch(self : Shaped) -> Unit {
-  let n = mono_clamp_scratch.length()
+/// The clusters clamped to its code face's cell (`clamp_buf`, in order) kept on it, `clamp_buf` emptied.
+fn Shaped::attach_mono_clamped_from(self : Shaped, clamp_buf : Array[Int]) -> Unit {
+  let n = clamp_buf.length()
   if n == 0 {
     return
   }
-  let marks = Array::make(mono_clamp_scratch[n - 1] + 1, 0)
-  for idx in mono_clamp_scratch {
+  let marks = Array::make(clamp_buf[n - 1] + 1, 0)
+  for idx in clamp_buf {
     marks[idx] = 1
   }
-  mono_clamp_scratch.clear()
+  clamp_buf.clear()
   self.set_mono_clamped(marks)
+}
+
+///|
+/// The clusters mono_cells_clamp_into clamped (mono_clamp_scratch, in order) kept on it, the scratch emptied.
+fn Shaped::attach_mono_clamped_from_scratch(self : Shaped) -> Unit {
+  self.attach_mono_clamped_from(mono_clamp_scratch)
 }
 
 ///|
@@ -1098,6 +1104,8 @@ struct Lay0Table {
 struct TextCache {
   // Synchronous source/probe layouts. Only their final cut is drawn ahead.
   mut defer_glyphs : Bool
+  // Pure read-only queries: do not mutate caches, LRU metadata, prewarm queues, or reactive signals.
+  mut read_only : Bool
   // Only partial, no-layout measurements need a cursor. Cleared with shapes.
   partial_ahead : collections::OrderedMap[String, (Shaped, Int, Bool, Bool, Int, Double)]
   fonts : Array[FontShapes]
@@ -1794,6 +1802,99 @@ fn web_ascii_zoom_keys(text : String, s : Shaped, size : Double, weight : Int, s
 }
 
 ///|
+/// Read-only lookup of a cached shape without creating font tables, triggering shaping, updating LRU metadata,
+/// or subscribing reactive dependencies. Returns `None` when the exact zoomed shape is not already cached.
+fn font_shape_entry_peek(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool, widths~ : Int = 0) -> Option[FontShapes] {
+  match text_cache.last_font {
+    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl && f.widths == widths => return Some(f)
+    _ => ()
+  }
+  for f in text_cache.fonts {
+    if f.size == size &&
+    f.weight == weight &&
+    f.style == style &&
+    f.spacing == spacing &&
+    f.cjk_slot == cjk_slot &&
+    f.cjk_scale_pct == cjk_scale_pct &&
+    f.cjk_weight_off == cjk_weight_off &&
+    f.rtl == rtl &&
+    f.widths == widths {
+      return Some(f)
+    }
+  }
+  Option::None
+}
+
+///|
+fn shape_peek(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, widths~ : Int = 0) -> Option[Shaped] {
+  let style = shape_style(style, spacing)
+  let eff = effective_cjk(style, cjk_override)
+  let mut cjk_slot = 0
+  let mut cjk_scale_pct = 100
+  let mut cjk_weight_off = 0
+  match eff {
+    Some((slot, sc, woff)) => {
+      cjk_slot = slot
+      cjk_scale_pct = (sc * 100.0).round().to_int()
+      cjk_weight_off = woff
+    }
+    Option::None => ()
+  }
+  match font_shape_entry_peek(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths) {
+    Some(f) => f.map.get(text)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Read-only mirror of `zoomed_keys` using only already-cached entries.
+/// Returns `None` on cold cache miss (caller returns zero shift without falling back to unzoomed keys),
+/// `Some(None)` when the cached zoomed shape exists but cluster count differs (caller falls back to `z = 1.0`),
+/// and `Some(Some(keys))` on an exact hit.
+fn zoomed_keys_peek(text : String, s : Shaped, zoom : Double, size : Double, weight : Int, style : Int, spacing : Double, cjk_override? : Option[view::CjkOverride], widths~ : Int = 0) -> Option[Option[Array[Int]]] {
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
+  if zoom == 1.0 {
+    return Some(Option::None)
+  }
+  if hostapi::platform() == 4 && !rec_whole.v && text_table.v is None {
+    let n = s.count()
+    if n > 0 && n == text.length() && s.keys.length() == n && s.bidi() is None && (physical_equal(text, s.text) || text == s.text) {
+      if s.extra.zoom_run is Some(run) &&
+      run.face_gen == prewarm_face_gen.v && run.size == size * zoom && run.weight == weight &&
+      run.style == style && run.spacing == spacing * zoom {
+        return Some(Some(run.keys))
+      }
+    }
+  }
+  let big = match shape_peek(text, size * zoom, weight, style=style, spacing=spacing * zoom, cjk_override=cjk_override, widths=widths) {
+    Some(b) => b
+    Option::None => return Option::None
+  }
+  if big.count() != s.count() {
+    return Some(Option::None)
+  }
+  match s.bidi() {
+    Some(bd) => {
+      let keys = if big.keys.length() == big.count() { big.keys.copy() } else { big.keys_all() }
+      let starts = s.starts_all()
+      let lens = s.lens_all()
+      for i in 0..<starts.length() {
+        let c = mirror_target(text, bd, starts, lens, keys, i)
+        if c >= 0 {
+          match shape_peek(c.unsafe_to_char().to_string(), size * zoom, weight, style=style, spacing=spacing * zoom, cjk_override=cjk_override, widths=widths) {
+            Some(one) if one.count() == 1 && one.keys[0] >= 0 => keys[i] = one.keys[0]
+            Option::None => return Option::None
+            _ => ()
+          }
+        }
+      }
+      Some(Some(keys))
+    }
+    Option::None => Some(Some(big.keys_all()))
+  }
+}
+
+///|
 /// The glyphs of words `text`, shaped as `s` is in `size`, `weight`, `style` and `spacing`, shaped again words_zoom
 /// times as large, cluster for cluster: a shot drawn at more pixels a point than the window's draws its words by them,
 /// each made by the host as crisp as that. None at 1, or where they do not come to as many clusters.
@@ -1867,8 +1968,7 @@ fn font_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Doubl
 /// YaHei): taller than most Latin faces. A host that does not say (a kept text from before) answers the font's own.
 fn han_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double) {
   let m = all_metrics(size, weight, style)
-  ensure_cjk_metrics(m, size, weight, style)
-  (m.cjk_asc, m.cjk_desc)
+  cjk_metrics_of(m, size, weight, style)
 }
 
 ///|
@@ -1998,8 +2098,8 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_o
   if web_lines.v {
     (web_px(a), web_px(d))
   } else if cjk {
-    ensure_cjk_metrics(m, size, weight, style)
-    (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
+    let (ca, cd) = cjk_metrics_of(m, size, weight, style)
+    (dmax(a, ca), dmax(d, cd))
   } else {
     (a, d)
   }
@@ -2053,8 +2153,11 @@ fn cap_height(size : Double, weight : Int, style~ : Int = 0) -> Double {
 
 ///|
 fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
+  let ro = text_cache.read_only
   // (measured in what the host measures in now, followed: measured again as that changes)
-  words_shaped_in.get()
+  if !ro {
+    words_shaped_in.get()
+  }
   // (the font's figures and diagonal fractions change no line of it: its metrics are the same either way)
   let style = style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot()
   // (the size in tenths, the weight, the style's bits: 5-bit faces and all, each in a field of its own)
@@ -2062,7 +2165,7 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
   match text_cache.metrics.get(key) {
     Some(m) => m
     Option::None => {
-      let o = metrics_out_buf
+      let o = if ro { FixedArray::make(6, -1.0) } else { metrics_out_buf }
       for i in 0..<6 { o[i] = -1.0 }
       // (the Han fallback's not asked for: the host loads its font only once Han is measured, ensure_cjk_metrics)
       h_font_metrics_base(size, weight, style, o)
@@ -2079,10 +2182,29 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
         cap_height: cap_or_estimate(h_font_cap_height(size, weight, style), size),
         mono_cell: -2.0,
       }
-      text_cache.metrics.set(key, m)
+      if !ro {
+        text_cache.metrics.set(key, m)
+      }
       m
     }
   }
+}
+
+///|
+/// Return the Han fallback ascent and descent for `m` without mutating shared `FontMetrics` in read-only mode.
+fn cjk_metrics_of(m : FontMetrics, size : Double, weight : Int, style : Int) -> (Double, Double) {
+  if m.cjk_ready {
+    return (m.cjk_asc, m.cjk_desc)
+  }
+  if text_cache.read_only {
+    let o = FixedArray::make(6, -1.0)
+    h_font_metrics(size, weight, style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot(), o)
+    let asc = if o[3] < 0.0 { m.asc } else { o[3] }
+    let desc = if o[4] < 0.0 { m.desc } else { o[4] }
+    return (asc, desc)
+  }
+  ensure_cjk_metrics(m, size, weight, style)
+  (m.cjk_asc, m.cjk_desc)
 }
 
 ///|
@@ -2390,6 +2512,14 @@ fn shapes_thin() -> Unit {
 
 ///|
 fn clear_shapes() -> Unit {
+  clear_shapes_core(true)
+}
+
+///|
+fn clear_shapes_core(bump_stops : Bool) -> Unit {
+  if bump_stops {
+    spaced_stops_gen.v = spaced_stops_gen.v + 1
+  }
   text_cache.partial_ahead.clear()
   text_cache.rich_thinned = -1
   // (and what was shaped ahead off this thread: in the faces and glyphs of before, and what is asked in them yet)
@@ -2555,6 +2685,15 @@ fn forget_words_for_face(face : Int) -> Unit {
     for k in keys {
       spaced_stops_left.remove(k)
     }
+    if !tree_spaced_stops.is_empty() {
+      for i in 0..<tree_spaced_stops.slot_len() {
+        if !tree_spaced_stops.slot_live(i) { continue }
+        let (_, tm) = tree_spaced_stops.slot_val(i)
+        for k in keys {
+          tm.remove(k)
+        }
+      }
+    }
   }
   presented.forget()
   let g = h_atlas_generation()
@@ -2635,18 +2774,22 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
       }
     }
   }
-  if seen != known {
+  if !text_cache.read_only && seen != known {
     marks_narrow.set(face, seen)
   }
   guard wide else { return k }
   let cap = out.length() / 4
   // A short segment may be using the scratch of a much longer paragraph.
-  let part = match text_cache.part_buf {
-    Some(b) if b.length() / 4 >= text_u16_len => b
-    _ => {
-      let b = new_shape_buf(text_u16_len)
-      if text_u16_len <= shape_kept_units { text_cache.part_buf = Some(b) }
-      b
+  let part = if text_cache.read_only {
+    new_shape_buf(text_u16_len)
+  } else {
+    match text_cache.part_buf {
+      Some(b) if b.length() / 4 >= text_u16_len => b
+      _ => {
+        let b = new_shape_buf(text_u16_len)
+        if text_u16_len <= shape_kept_units { text_cache.part_buf = Some(b) }
+        b
+      }
     }
   }
   let mut k = 0
@@ -2720,7 +2863,9 @@ fn spaced_now() -> Int {
     Some(s) => s
     Option::None => {
       let s = hostapi::words_spaced()
-      spaced_said.v = Some(s)
+      if !text_cache.read_only {
+        spaced_said.v = Some(s)
+      }
       s
     }
   }
@@ -2759,6 +2904,57 @@ fn spaced_stop(i : Int) -> String {
 // moved to 00_init_order.pion: spaced_stops_left
 
 ///|
+fn spaced_stops_mask_of(left : FixedArray[Bool]) -> Int {
+  let mut mask = 0
+  for k in 0..<5 {
+    if left[k] {
+      mask = mask | (1 << k)
+    }
+  }
+  mask
+}
+
+///|
+fn spaced_stop_left_probe(slot : Int, stop_weight : Int, cache_key : Int) -> FixedArray[Bool] {
+  let size = 16.0
+  let out = FixedArray::make(16 * 4, 0.0)
+  let g = FixedArray::make(8, 0.0)
+  let l = FixedArray::make(5, false)
+  let probe_style = if slot > 0 { hostapi::style_face(slot) } else { 0 }
+  for k in 0..<5 {
+    let n = h_shape(spaced_stop(k), size, stop_weight, probe_style, out)
+    let key = if n == 1 { out[3].to_int() } else { -1 }
+    l[k] = if n != 1 {
+      // (not one cluster as a mark is: not known to be left)
+      false
+    } else if key < 0 {
+      // (nothing drawn: no ink to meet)
+      true
+    } else {
+      h_glyph(key, g)
+      // its ink (where it starts from the pen, how wide) ends before the em's middle, or there is none
+      g[2] == 0.0 || g[4] + g[2] <= size * 0.45
+    }
+  }
+  spaced_stops_left.set(cache_key, l)
+  l
+}
+
+///|
+fn spaced_stop_ensure_in(tm : collections::OrderedMap[Int, Int], slot : Int, weight : Int) -> Unit {
+  let w = imin(imax(weight, 100), 900)
+  let key = (slot << 12) | (w & 0xFFF)
+  if tm.contains(key) {
+    return
+  }
+  let left = match spaced_stops_left.get(key) {
+    Some(l) => l
+    Option::None => spaced_stop_left_probe(slot, w, key)
+  }
+  tm.set(key, spaced_stops_mask_of(left))
+}
+
+///|
 fn spaced_stop_left(i : Int, stop_style? : Int, stop_weight? : Int) -> Bool {
   let stop_style = stop_style.unwrap_or(0)
   let stop_weight = stop_weight.unwrap_or(400)
@@ -2768,28 +2964,17 @@ fn spaced_stop_left(i : Int, stop_style? : Int, stop_weight? : Int) -> Bool {
   let left = match spaced_stops_left.get(cache_key) {
     Some(l) => l
     Option::None => {
-      let size = 16.0
-      let out = FixedArray::make(16 * 4, 0.0)
-      let g = FixedArray::make(8, 0.0)
-      let l = FixedArray::make(5, false)
-      let probe_style = if slot > 0 { hostapi::style_face(slot) } else { 0 }
-      for k in 0..<5 {
-        let n = h_shape(spaced_stop(k), size, stop_weight, probe_style, out)
-        let key = if n == 1 { out[3].to_int() } else { -1 }
-        l[k] = if n != 1 {
-          // (not one cluster as a mark is: not known to be left)
-          false
-        } else if key < 0 {
-          // (nothing drawn: no ink to meet)
-          true
-        } else {
-          h_glyph(key, g)
-          // its ink (where it starts from the pen, how wide) ends before the em's middle, or there is none
-          g[2] == 0.0 || g[4] + g[2] <= size * 0.45
+      if text_cache.read_only {
+        match ro_spaced_stops.v {
+          Some(m) =>
+          match m.get(cache_key) {
+            Some(mask) => return (mask & (1 << i)) != 0
+            Option::None => return false
+          }
+          Option::None => return false
         }
       }
-      spaced_stops_left.set(cache_key, l)
-      l
+      spaced_stop_left_probe(slot, stop_weight, cache_key)
     }
   }
   left[i]
@@ -3318,7 +3503,7 @@ fn text_aux_entry_for(text : String) -> TextAuxEntry {
 ///|
 /// Two-generation bounded string cache for size/weight/style-independent analysis.
 fn scan_shape_info_cached(text : String) -> Int64 {
-  if text.length() < 32 || !text_aux_admit(text, text_aux_bit_info) {
+  if text_cache.read_only || text.length() < 32 || !text_aux_admit(text, text_aux_bit_info) {
     return scan_shape_info(text)
   }
   let e = text_aux_entry_for(text)
@@ -3334,7 +3519,7 @@ fn scan_shape_info_cached(text : String) -> Int64 {
 ///|
 /// Cached read-only `text::line_breaks(text)` across sizes/weights/faces. Callers must never mutate the returned array.
 fn line_breaks_cached(text : String) -> FixedArray[Int] {
-  if !text_aux_admit(text, text_aux_bit_brk) {
+  if text_cache.read_only || !text_aux_admit(text, text_aux_bit_brk) {
     return text::line_breaks(text)
   }
   let e = text_aux_entry_for(text)
@@ -3350,7 +3535,7 @@ fn line_breaks_cached(text : String) -> FixedArray[Int] {
 ///|
 /// Cached read-only `text::bidi_mixed(text)` across sizes/weights/faces. Callers must never mutate the returned `Bidi`.
 fn bidi_mixed_cached(text : String) -> Option[text::Bidi] {
-  if !text_aux_admit(text, text_aux_bit_bidi) {
+  if text_cache.read_only || !text_aux_admit(text, text_aux_bit_bidi) {
     return text::bidi_mixed(text)
   }
   let e = text_aux_entry_for(text)
@@ -3388,6 +3573,9 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
         }
       }
     }
+  }
+  if text_cache.read_only {
+    return brk
   }
   // (no_shaped_extra is every other shape's too, never written: this one's own first)
   if physical_equal(extra, no_shaped_extra) {
@@ -3806,13 +3994,23 @@ fn single_cold(words : String, size : Double, weight : Int, style : Int, spacing
   if words.length() <= 48 || !(tw >= 0.0 && tw < 1.0e8 && spacing >= 0.0 && size > 0.0) {
     return false
   }
-  words_shaped_in.get()
+  let ro = text_cache.read_only
+  if !ro {
+    words_shaped_in.get()
+  }
   let st = shape_style(style, spacing)
   let (slot, pct, off) = match effective_cjk(st, Option::None) {
     Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
     None => (0, 100, 0)
   }
-  !font_shapes(size, weight, st, spacing, slot, pct, off, false).contains(words)
+  if ro {
+    match font_shape_entry_peek(size, weight, st, spacing, slot, pct, off, false) {
+      Some(f) => !f.map.contains(words)
+      Option::None => true
+    }
+  } else {
+    !font_shapes(size, weight, st, spacing, slot, pct, off, false).contains(words)
+  }
 }
 
 ///|
@@ -4530,8 +4728,11 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
 ///|
 fn shape_impl(text : String, size : Double, weight : Int, style : Int, spacing : Double, cjk_override : Option[view::CjkOverride], rtl : Bool, probe_width : Double, widths : Int, allow_num_fast : Bool) -> Shaped {
   let raw_style = style
+  let ro = text_cache.read_only
   // (measured in what the host measures in now, followed: measured again as that changes)
-  words_shaped_in.get()
+  if !ro {
+    words_shaped_in.get()
+  }
   let style = shape_style(style, spacing)
   let eff = effective_cjk(style, cjk_override)
   let mut cjk_slot = 0
@@ -4547,6 +4748,17 @@ fn shape_impl(text : String, size : Double, weight : Int, style : Int, spacing :
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
   // (right to left, its levels read from a paragraph that runs so: shapes of their own, beside the left to right ones)
+  if ro {
+    match font_shape_entry_peek(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths) {
+      Some(f) =>
+      match f.map.get(text) {
+        Some(s) if !s.is_from_num_table() || num_table_host_valid(f) => return s
+        _ => ()
+      }
+      Option::None => ()
+    }
+    return shape_made_opt(text, size, weight, style, spacing, rtl, Option::None, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
+  }
   let font = font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths)
   let shapes = font.map
   match shapes.get(text) {
@@ -4578,7 +4790,7 @@ fn shape_impl(text : String, size : Double, weight : Int, style : Int, spacing :
       return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, widths=widths)
     }
   }
-  shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
+  shape_made_opt(text, size, weight, style, spacing, rtl, Some(shapes), cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
 }
 
 // Like text_cache.buf, borrowed only during synchronous host measurement.
@@ -4698,7 +4910,28 @@ fn shape_made(
   cjk_scale : Double,
   widths~ : Int = 0,
 ) -> Shaped {
-  if text_cache.shaped > shapes_most {
+  shape_made_opt(text, size, weight, style, spacing, rtl, Some(shapes), cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
+}
+
+///|
+fn shape_made_opt(
+  text : String,
+  size : Double,
+  weight : Int,
+  style : Int,
+  spacing : Double,
+  rtl : Bool,
+  shapes : Option[collections::OrderedMap[String, Shaped]],
+  cjk_slot : Int,
+  cjk_scale_pct : Int,
+  cjk_weight_off : Int,
+  cjk_scale : Double,
+  widths~ : Int = 0,
+) -> Shaped {
+  let ro = text_cache.read_only
+  let ro_mono_lig : Array[Int] = []
+  let ro_mono_clamp : Array[Int] = []
+  if !ro && text_cache.shaped > shapes_most {
     shapes_thin()
   }
   let cjk_size = size * cjk_scale
@@ -4713,7 +4946,7 @@ fn shape_made(
   let flags = (info & 0x1FL).to_int()
   let all_ascii = text.length() == 0 || (info & shape_flag_ascii.to_int64()) != 0L
   let u16_len = (info >> 8).to_int()
-  let out = text_cache_buf(u16_len)
+  let out = if ro { new_shape_buf(u16_len) } else { text_cache_buf(u16_len) }
   let simple = (flags & shape_flag_simple) != 0
   let has_cjk = (flags & shape_flag_cjk) != 0
   // (marks of ambiguous width a placed piece says how wide to set (widths, View::words_placed): set so whole, not cut where
@@ -4791,12 +5024,16 @@ fn shape_made(
       out_cjk = shape_scratch.out_cjk
       seg_ends = shape_scratch.seg_ends
       let cap = out.length() / 4
-      let seg_buf = match text_cache.seg_buf {
-        Some(b) if b.length() >= out.length() => b
-        _ => {
-          let b = FixedArray::make(out.length(), 0.0)
-          if u16_len <= shape_kept_units { text_cache.seg_buf = Some(b) }
-          b
+      let seg_buf = if ro {
+        FixedArray::make(out.length(), 0.0)
+      } else {
+        match text_cache.seg_buf {
+          Some(b) if b.length() >= out.length() => b
+          _ => {
+            let b = FixedArray::make(out.length(), 0.0)
+            if u16_len <= shape_kept_units { text_cache.seg_buf = Some(b) }
+            b
+          }
         }
       }
       let mut k = 0
@@ -4816,7 +5053,7 @@ fn shape_made(
         let seg_weight = if is_c { cjk_weight } else { weight }
         let seg_style = if is_c { cjk_style } else { style }
         // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
-        if extra == 0 && widths == 0 && utf16::len(sub) <= 64 {
+        if !ro && extra == 0 && widths == 0 && utf16::len(sub) <= 64 {
           let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
           match smap.get(sub) {
             Some(cached) => {
@@ -5092,7 +5329,11 @@ fn shape_made(
       // (the cluster a ligature is drawn in, its advance shared with its letters: never kept to a code face's cell,
       // mono_cells_clamp_into)
       if !all_ascii && style_is_mono(style) {
-        mono_lig_scratch.push(u)
+        if ro {
+          ro_mono_lig.push(u)
+        } else {
+          mono_lig_scratch.push(u)
+        }
       }
       let mut a = 0.0
       for k in u..<e {
@@ -5109,7 +5350,12 @@ fn shape_made(
   }
   // (a code face's symbols kept to its grid: only words with more than ASCII in a monospaced style ever look)
   let has_mono_clamped = if !all_ascii && style_is_mono(style) {
-    mono_cells_clamp_into(text, adv, keys, starts, lens, cu, simple, size, weight, style)
+    if ro {
+      mono_cells_clamp_scan_with(text, adv, keys, starts, lens, cu, simple, size, weight, style, ro_mono_lig, ro_mono_clamp)
+      !ro_mono_clamp.is_empty()
+    } else {
+      mono_cells_clamp_into(text, adv, keys, starts, lens, cu, simple, size, weight, style)
+    }
   } else {
     false
   }
@@ -5167,20 +5413,28 @@ fn shape_made(
   if need_spacing || (cjk_slot != 0 && (has_cjk || has_ambig_seg)) { shape_scratch.reset() }
   let s = shaped_make(text, starts, lens, adv, keys, cu, brk, u16_len, bd, simple, spacing / 2.0, has_cjk, shift, trail, lead, (info & shape_flag_nl.to_int64()) != 0L)
   if has_mono_clamped {
-    s.attach_mono_clamped_from_scratch()
+    if ro {
+      s.attach_mono_clamped_from(ro_mono_clamp)
+    } else {
+      s.attach_mono_clamped_from_scratch()
+    }
   }
-  shapes.set(text, s)
-  text_cache.shaped = text_cache.shaped + 1
-  // (what this shaping did, for the tree whose segment asked for it: view's WorkMeter)
-  view::meter_add(view::WorkCount::ShapeRuns, 1)
-  view::meter_add(view::WorkCount::ShapeChars, u16_len)
-  view::meter_add(view::WorkCount::ShapeClusters, n)
-  // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
-  if !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() {
-    for i in 0..<n {
-      let k = keys[i]
-      if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
-        text_cache.fresh.push(k)
+  if !ro {
+    if shapes is Some(map) {
+      map.set(text, s)
+      text_cache.shaped = text_cache.shaped + 1
+    }
+    // (what this shaping did, for the tree whose segment asked for it: view's WorkMeter)
+    view::meter_add(view::WorkCount::ShapeRuns, 1)
+    view::meter_add(view::WorkCount::ShapeChars, u16_len)
+    view::meter_add(view::WorkCount::ShapeClusters, n)
+    // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
+    if !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() {
+      for i in 0..<n {
+        let k = keys[i]
+        if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
+          text_cache.fresh.push(k)
+        }
       }
     }
   }
@@ -6475,6 +6729,30 @@ fn glyph_idle_upload(key : Int, sc : Double) -> Int {
 /// is drawn by the host and put there (its pixels its size at `sc`), in place of the glyphs drawn from longest ago where
 /// it is full (@hostapi.Atlas); with no room while this frame is drawn, it is not drawn in it (none_short, for the
 /// next). One put there at another scale is drawn and put again: its cell at this one would take in what lies beside it.
+///|
+/// Pure read-only lookup in `text_cache.glyphs` for `key` at scale `sc`.
+/// Never invokes the host rasterizer, mutates atlas/meters/`glyph_kept`, or enqueues prewarm work.
+fn glyph_peek(key : Int, sc : Double) -> Option[Glyph] {
+  if !glyph_scale_valid(sc) {
+    return Option::None
+  }
+  let sl = glyph_scale_slot_peek(sc)
+  if sl < 0 {
+    return Option::None
+  }
+  let ck = if key < 0 { key } else { (key & glyph_key_mask) | (sl << 28) }
+  let glyphs = text_cache.glyphs
+  let slot = glyphs.find_slot(ck)
+  if slot < 0 {
+    return Option::None
+  }
+  let g = glyphs.val_at(slot)
+  if glyph_other_scale(g, sc) {
+    return Option::None
+  }
+  Some(g)
+}
+
 fn glyph(key : Int, sc : Double) -> Glyph {
   if !glyph_scale_valid(sc) {
     return no_glyph
@@ -7213,7 +7491,9 @@ fn Shaped::word_breaks(self : Shaped, text : String) -> WordBreakTable {
   self.extra.trail.is_empty() &&
   self.extra.lead.is_empty()
   if !eligible {
-    self.set_word_brk(no_word_break_table)
+    if !text_cache.read_only {
+      self.set_word_brk(no_word_break_table)
+    }
     return no_word_break_table
   }
   let brk = self.breaks(text)
@@ -7264,7 +7544,9 @@ fn Shaped::word_breaks(self : Shaped, text : String) -> WordBreakTable {
   } else {
     no_word_break_table
   }
-  self.set_word_brk(wb)
+  if !text_cache.read_only {
+    self.set_word_brk(wb)
+  }
   wb
 }
 
@@ -7293,11 +7575,18 @@ fn try_break_text_lines_words(
   let wb = match s.extra.word_brk {
     Option::None => {
       // Wait for a second wrap call before building so single-width shapes (e.g. zoom) avoid unused table work.
-      s.set_word_brk(seen_word_break_table)
+      if !text_cache.read_only {
+        s.set_word_brk(seen_word_break_table)
+      }
       return -1
     }
     Some(t) if physical_equal(t, no_word_break_table) => return -1
-    Some(t) if physical_equal(t, seen_word_break_table) => s.word_breaks(text)
+    Some(t) if physical_equal(t, seen_word_break_table) => {
+      if text_cache.read_only {
+        return -1
+      }
+      s.word_breaks(text)
+    }
     Some(t) => t
   }
   let m = wb.seg_w.length()
@@ -7586,7 +7875,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
       (!wrap || max_w == e.max_w ||
         (plain && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
         let tl = c.tl[id]
-        if measuring_origin_known.v && paint_phase.v != 1 {
+        if !text_cache.read_only && measuring_origin_known.v && paint_phase.v != 1 {
           // (lay0_ahead's, with what is read already)
           let zoomed = words_zoom.v != 1.0
           if (e.flags & 4L) == 0L ||
@@ -7610,9 +7899,11 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         if kept.line == line && kept.scale == cur_sc && (kept.flags & 3L) == want &&
         (!wrap || max_w == kept.max_w ||
           (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
-          s.lay_touch(i + 1)
-          if measuring_origin_known.v && paint_phase.v != 1 {
-            lay0_ahead(c, s, id, kept.lay, c.lay0[id])
+          if !text_cache.read_only {
+            s.lay_touch(i + 1)
+            if measuring_origin_known.v && paint_phase.v != 1 {
+              lay0_ahead(c, s, id, kept.lay, c.lay0[id])
+            }
           }
           return kept.lay
         }
@@ -7724,6 +8015,9 @@ fn x_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
 /// text_line_set's for words just shaped (shape(): in TextCache's last_font) at no trim, as no CJK companion of their own
 /// says: its font's line_memo where it was set so last.
 fn words_line_set(size : Double, weight : Int, style : Int, line : Double, cjk : Bool) -> LineSet {
+  if text_cache.read_only {
+    return text_line_set(size, weight, style, Option::None, line, false, cjk)
+  }
   match text_cache.last_font {
     // (its font's: of this size and weight, whatever shaped last)
     Some(f) if f.size == size && f.weight == weight => {
@@ -7767,7 +8061,9 @@ fn Shaped::one_line_w(self : Shaped) -> Double {
     sum = sum + a
   }
   let w = if ordered { sum } else { -1.0 }
-  self.one_w = w
+  if !text_cache.read_only {
+    self.one_w = w
+  }
   w
 }
 
@@ -7990,6 +8286,9 @@ fn layout_text_made(
     ascent: ascent,
     line_h: line_h,
   }
+  if text_cache.read_only {
+    return tl
+  }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead; where measured on one
   // line with no layout kept they were (words_measured), not again: on one line its glyphs fall where they did in any
   // width, at any line, so it draws none ahead as a kept layout's hit does (none where the origin is not known, none
@@ -8121,9 +8420,9 @@ fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option
       asc = web_px(asc)
       desc = web_px(desc)
     } else if cjk {
-      ensure_cjk_metrics(mb, size, weight, base_style)
-      asc = dmax(asc, mb.cjk_asc)
-      desc = dmax(desc, mb.cjk_desc)
+      let (ca, cd) = cjk_metrics_of(mb, size, weight, base_style)
+      asc = dmax(asc, ca)
+      desc = dmax(desc, cd)
     }
   }
   let cjk_enlarged = match eff_cjk {

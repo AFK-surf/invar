@@ -321,6 +321,8 @@ let notches : collections::OrderedMap[SideKey, (Double, Double, Double)] = colle
 
 let glass_edge_solid_hooks : collections::OrderedMap[Int, () -> Bool] = collections::ordered_map_new()
 
+let words_commit_hooks : collections::OrderedMap[Int, (Array[Int], Bool) -> Unit] = collections::ordered_map_new()
+
 let shadows_out : collections::OrderedMap[SideKey, Bool] = collections::ordered_map_new()
 
 let cuts_across : collections::OrderedMap[SideKey, (Double, Double)] = collections::ordered_map_new()

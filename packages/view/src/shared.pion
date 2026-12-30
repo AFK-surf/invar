@@ -155,6 +155,8 @@ struct Lift {
   mut origin : (Double, Double, Double, Double)
   mut t_lin : Double
   has_old : Bool
+  mut raster_scale : Double
+  mut raster_committed : Bool
 }
 
 ///|
@@ -1614,7 +1616,8 @@ fn lift_scale(n : Node, l : Lift, w : Double) -> Double {
 /// window's terms, nothing that holds it counted.
 fn Tree::lifted_place(self : Tree, n : Node, l : Lift) -> (Double, Double, Double, Double) {
   let (x, y, w, _) = self.lift_rect(l)
-  (x, y, n.look.alpha * l.a, lift_scale(n, l, w))
+  let s = lift_scale(n, l, w)
+  (x, y, n.look.alpha * l.a, s)
 }
 
 ///|
@@ -1857,6 +1860,8 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   let particle_active = l.particle && l.t_lin > 0.001 && l.t_lin < 0.999
   let (_, _, w, h) = self.lift_rect(l)
   let s = if particle_active { 1.0 } else { lift_scale(n, l, w) }
+  l.raster_scale = s
+  l.raster_committed = true
   let p = lift_look_p(l)
   let to = self.nodes[l.follow].look
   let (a, b, cc, d) = if particle_active {
@@ -2507,6 +2512,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     origin: d.from,
     t_lin: 0.0,
     has_old: true,
+    raster_scale: 1.0,
+    raster_committed: false,
   })
   g.motion_mut().lift = Some(Lift::{
     follow: to.at,
@@ -2534,6 +2541,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     origin: d.from,
     t_lin: 0.0,
     has_old: true,
+    raster_scale: 1.0,
+    raster_committed: false,
   })
   self.lifted_order()
   // (drawn as of each frame's moment while it goes; over at its end, a moment of its own)
@@ -3299,6 +3308,8 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     origin: from,
     t_lin: 0.0,
     has_old: false,
+    raster_scale: 1.0,
+    raster_committed: false,
   })
   // (drawn as it sets out from the frame it does: its look the one it sets out with, not its own till its way is next
   // read (a frame drawn before that, as a host's while its list waits for the old view in its foot, drew its bubble's

@@ -53,7 +53,7 @@ test "paint walk: shared defaults and independent flag sources" {
     kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: rect, late: 0.0,
     k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(id.at, 1.0),
     stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
-    origin: rect, t_lin: 0.0, has_old: false,
+    origin: rect, t_lin: 0.0, has_old: false, raster_scale: 1.0, raster_committed: false,
   })
   walk_check(flags() == (mapped | PAINT_LIFT), "flying lift")
   walk_check(t.paint_flags_of(id) == mapped, "no flights")

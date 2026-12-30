@@ -1,0 +1,1675 @@
+// Tests for `words_drawn_runs` and visual horizontal bounds of Bidi/RTL lines in `collect_text_runs`.
+
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+fn wdr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("words_drawn_runs_test: " + msg)
+  }
+}
+
+fn wdr_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+fn wdr_assert_same(got : Array[TextRun], want : Array[TextRun], label : String) -> Unit {
+  wdr_check(got.length() == want.length(), "\{label}: length \{got.length()} != \{want.length()}")
+  for i in 0..<got.length() {
+    let g = got[i]
+    let w = want[i]
+    wdr_check(g.text == w.text, "\{label}[\{i}]: text \"\{g.text}\" != \"\{w.text}\"")
+    wdr_check(wdr_near(g.x0, w.x0, 1.0e-6), "\{label}[\{i}]: x0 \{g.x0} != \{w.x0}")
+    wdr_check(wdr_near(g.x1, w.x1, 1.0e-6), "\{label}[\{i}]: x1 \{g.x1} != \{w.x1}")
+    wdr_check(wdr_near(g.base, w.base, 1.0e-6), "\{label}[\{i}]: base \{g.base} != \{w.base}")
+    wdr_check(wdr_near(g.top, w.top, 1.0e-6), "\{label}[\{i}]: top \{g.top} != \{w.top}")
+    wdr_check(wdr_near(g.bottom, w.bottom, 1.0e-6), "\{label}[\{i}]: bottom \{g.bottom} != \{w.bottom}")
+  }
+}
+
+fn wdr_ref(holder : signals::Ref[Option[view::View]]) -> view::View {
+  match holder.v {
+    Some(v) => v
+    None => panic("words_drawn_runs_test: view handle not captured")
+  }
+}
+
+test "words_drawn_runs matches Tester::text_runs on wrapped multi-line text" {
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((12.0, 18.0, 12.0, 12.0))
+    root.align_items(view::Along::Start)
+    let v = root.box(fn(b : view::View) {
+      b.width(Some(140.0))
+      b.words("alpha beta gamma delta epsilon zeta eta theta iota", look=view::words_plain)
+    })
+    target.v = Some(v)
+  }, w=320.0, h=240.0)
+  t.frame(ms=16.0)
+  let got = words_drawn_runs(wdr_ref(target))
+  let want = t.text_runs()
+  wdr_check(got.length() >= 2, "expected wrapped lines, got \{got.length()}")
+  wdr_assert_same(got, want, "wrapped")
+  t.dispose()
+}
+
+test "words_drawn_runs matches CJK continuation line opening punctuation indent" {
+  let sample = "一二三四（五）"
+  let look = view::WordsLook::of(16.0, line=24.0, wrap=true)
+  let measure_cont_x0 = fn(spaced : Bool, rich : Bool) -> Double {
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.padding((1.0, 0.0, 0.0, 0.0))
+      root.align_items(view::Along::Start)
+      let v = root.box(fn(b : view::View) {
+        b.width(Some(64.0))
+        if rich {
+          b.words_runs([text::plain(sample)], look=look) |> ignore
+        } else {
+          b.words(sample, look=look) |> ignore
+        }
+      })
+      target.v = Some(v)
+    }, w=200.0, h=120.0)
+    if spaced {
+      t.words_spaced_here(by_host=true)
+    }
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(wdr_ref(target))
+    let want = t.text_runs()
+    let tag = if rich { "rich" } else { "plain" }
+    let sp = if spaced { "spaced" } else { "unspaced" }
+    wdr_assert_same(got, want, "cjk-\{tag}-\{sp}")
+    wdr_check(got.length() >= 2, "cjk-\{tag}-\{sp}: expected >=2 lines, got \{got.length()}")
+    wdr_check(got[1].text.starts_with("（"), "cjk-\{tag}-\{sp}: line 2 should start with opening paren, got \"\{got[1].text}\"")
+    let x0 = got[1].x0
+    t.dispose()
+    x0
+  }
+  let plain_off = measure_cont_x0(false, false)
+  let plain_on = measure_cont_x0(true, false)
+  wdr_check(wdr_near(plain_off - plain_on, 8.0, 1.0e-6), "plain CJK opening punct shift expected 8pt, got \{plain_off} -> \{plain_on}")
+  let rich_off = measure_cont_x0(false, true)
+  let rich_on = measure_cont_x0(true, true)
+  wdr_check(wdr_near(rich_off - rich_on, 8.0, 1.0e-6), "rich CJK opening punct shift expected 8pt, got \{rich_off} -> \{rich_on}")
+}
+
+test "words_drawn_runs matches single-line ellipsis truncation for ASCII, leading spaces, and Devanagari" {
+  let one_line = view::WordsLook::{ ..view::words_plain, wrap: false }
+  let cases = [
+    ("ascii", "abcdefghijklmnopqrstuvwxyz", 72.0),
+    ("spaces", "     abcdef", 16.0),
+    ("nbsp", "\u{00A0}\u{00A0}\u{00A0}\u{00A0}abcdef", 16.0),
+    ("fullwidth-space", "\u{3000}\u{3000}\u{3000}abcdef", 16.0),
+    ("devanagari", "किराया भुगतान विवरण", 44.0),
+  ]
+  for entry in cases {
+    let (label, words, box_w) = entry
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.align_items(view::Along::Start)
+      let v = root.box(fn(b : view::View) {
+        b.width(Some(box_w))
+        b.words(words, look=one_line)
+      })
+      target.v = Some(v)
+    }, w=240.0, h=120.0)
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(wdr_ref(target))
+    let want = t.text_runs()
+    wdr_assert_same(got, want, "ellipsis-\{label}")
+    if label == "spaces" || label == "nbsp" || label == "fullwidth-space" {
+      wdr_check(got.length() == 1 && got[0].text == "\u{2026}", "\{label}: expected bare ellipsis, got \{got.length()}")
+    } else {
+      wdr_check(got.length() == 1 && got[0].text.ends_with("\u{2026}"), "\{label}: expected trailing ellipsis")
+    }
+    t.dispose()
+  }
+}
+
+test "words_drawn_runs tracks wrapped middle paragraph height for subsequent line" {
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    let v = root.box(fn(b : view::View) {
+      b.width(Some(22.0))
+      b.words_breaks(true)
+      b.words("A\n中文\nB", look=view::words_plain)
+    })
+    target.v = Some(v)
+  }, w=200.0, h=200.0)
+  t.frame(ms=16.0)
+  let got = words_drawn_runs(wdr_ref(target))
+  let want = t.text_runs()
+  wdr_check(got.length() >= 4, "expected narrow middle paragraph to wrap to >=4 lines, got \{got.length()}")
+  wdr_assert_same(got, want, "multi-paragraph")
+  let last = got[got.length() - 1]
+  wdr_check(last.text == "B", "expected final line B, got \"\{last.text}\"")
+  let expected_top = (got.length() - 1).to_double() * view::words_plain.line
+  wdr_check(wdr_near(last.top, expected_top, 1.0e-6), "final line top \{last.top} != \{expected_top}")
+  t.dispose()
+}
+
+test "collect_text_runs and words_drawn_runs give ordered visual bounds for RTL and bidi lines" {
+  let cases = [
+    ("hebrew-single", "שלום עולם", 220.0, false),
+    ("hebrew-wrap", "שלום עולם בדיקה ארוכה של שורות מרובות", 110.0, true),
+    ("arabic-single", "مرحبا بالعالم", 220.0, false),
+    ("arabic-wrap", "مرحبا بالعالم هذا نص عربي طويل للالتفاف", 110.0, true),
+    ("mixed-single", "hello שלום world", 220.0, false),
+    ("mixed-wrap", "alpha مرحبا beta שלום gamma delta", 105.0, true),
+  ]
+  for entry in cases {
+    let (label, sample, box_w, wrap) = entry
+    let look = view::WordsLook::{ ..view::words_plain, wrap: wrap }
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Rtl))
+      root.align_items(view::Along::Start)
+      let v = root.box(fn(b : view::View) {
+        b.width(Some(box_w))
+        b.words(sample, look=look)
+      })
+      target.v = Some(v)
+    }, w=280.0, h=200.0)
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(wdr_ref(target))
+    let want = t.text_runs()
+    wdr_check(!got.is_empty(), "\{label}: expected non-empty runs")
+    if wrap {
+      wdr_check(got.length() >= 2, "\{label}: expected wrapped RTL lines, got \{got.length()}")
+    }
+    wdr_assert_same(got, want, label)
+    for i in 0..<got.length() {
+      wdr_check(got[i].x0 < got[i].x1, "\{label}[\{i}]: expected x0 < x1, got \{got[i].x0}..\{got[i].x1}")
+      wdr_check(want[i].x0 < want[i].x1, "\{label}[\{i}]: Tester::text_runs expected x0 < x1, got \{want[i].x0}..\{want[i].x1}")
+    }
+    // Verify the union covers the leftmost and rightmost rendered glyph bounds.
+    let gs = t.glyphs_shown()
+    if !gs.is_empty() {
+      let mut min_gx = gs[0].0
+      let mut max_gx = gs[0].2
+      for g in gs {
+        if g.0 < min_gx { min_gx = g.0 }
+        if g.2 > max_gx { max_gx = g.2 }
+      }
+      let mut min_rx = got[0].x0
+      let mut max_rx = got[0].x1
+      for r in got {
+        if r.x0 < min_rx { min_rx = r.x0 }
+        if r.x1 > max_rx { max_rx = r.x1 }
+      }
+      wdr_check(min_rx <= min_gx + 1.0, "\{label}: run left \{min_rx} > glyph left \{min_gx}")
+      wdr_check(max_rx >= max_gx - 1.0, "\{label}: run right \{max_rx} < glyph right \{max_gx}")
+    }
+    t.dispose()
+  }
+}
+
+test "words_drawn_runs reports placed coordinates for nodes scrolled out of viewport" {
+  let one_line = view::WordsLook::{ ..view::words_plain, wrap: false }
+  let far_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let far_h : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    scroll_box(root, fn(col : view::View) {
+      col.box(fn(s : view::View) { s.height(Some(900.0)) }) |> ignore
+      let v = col.box(fn(b : view::View) {
+        b.width(Some(240.0))
+        b.words("offscreen vertical line", look=one_line)
+      })
+      far_v.v = Some(v)
+      scroll_row(col, fn(row : view::View) {
+        row.row(true)
+        row.box(fn(s : view::View) { s.width(Some(900.0)).height(Some(30.0)).shrink(0.0) }) |> ignore
+        let h = row.box(fn(b : view::View) {
+          b.width(Some(240.0)).shrink(0.0)
+          b.words("offscreen horizontal line", look=one_line)
+        })
+        far_h.v = Some(h)
+      }, fill=false) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  let visible = t.text_runs()
+  wdr_check(visible.is_empty(), "expected offscreen nodes not in Tester::text_runs, got \{visible.length()}")
+  let v_node = wdr_ref(far_v)
+  let h_node = wdr_ref(far_h)
+  let (vx, vy, _, _) = v_node.placed_window_now()
+  let (hx, hy, _, _) = h_node.placed_window_now()
+  wdr_check(vy >= 900.0, "expected vertical node offscreen, got vy=\{vy}")
+  wdr_check(hx >= 900.0, "expected horizontal node offscreen, got hx=\{hx}")
+  let v_runs = words_drawn_runs(v_node)
+  let h_runs = words_drawn_runs(h_node)
+  wdr_check(v_runs.length() == 1 && v_runs[0].text == "offscreen vertical line", "vertical offscreen run: len=\{v_runs.length()} first=\"\{if v_runs.is_empty() { "" } else { v_runs[0].text }}\"")
+  wdr_check(wdr_near(v_runs[0].top, vy, 1.0e-6) && wdr_near(v_runs[0].x0, vx, 1.0e-6), "vertical offscreen coords: (\{v_runs[0].x0}, \{v_runs[0].top}) vs (\{vx}, \{vy})")
+  wdr_check(h_runs.length() == 1 && h_runs[0].text == "offscreen horizontal line", "horizontal offscreen run: len=\{h_runs.length()} first=\"\{if h_runs.is_empty() { "" } else { h_runs[0].text }}\"")
+  wdr_check(wdr_near(h_runs[0].top, hy, 1.0e-6) && wdr_near(h_runs[0].x0, hx, 1.0e-6), "horizontal offscreen coords: (\{h_runs[0].x0}, \{h_runs[0].top}) vs (\{hx}, \{hy})")
+  t.dispose()
+}
+
+test "words_drawn_runs handles empty, zero-size, dead nodes, and preserves defer_glyphs" {
+  let empty_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ws_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let zero_w : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let zero_h : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let live_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let mounted = signals::signal(true)
+  let dead_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    empty_v.v = Some(root.box(fn(b : view::View) { b.width(Some(100.0)).words("", look=view::words_plain) }))
+    ws_v.v = Some(root.box(fn(b : view::View) { b.width(Some(100.0)).words("   \t ", look=view::words_plain) }))
+    zero_w.v = Some(root.box(fn(b : view::View) { b.width(Some(0.0)).words("hidden", look=view::words_plain) }))
+    zero_h.v = Some(root.box(fn(b : view::View) { b.width(Some(100.0)).height(Some(0.0)).words("hidden", look=view::words_plain) }))
+    live_v.v = Some(root.box(fn(b : view::View) { b.width(Some(120.0)).words("visible", look=view::words_plain) }))
+    root.show(fn() { mounted.get() }, fn(s : view::View) {
+      dead_v.v = Some(s.box(fn(b : view::View) { b.width(Some(100.0)).words("ephemeral", look=view::words_plain) }))
+    })
+  }, w=240.0, h=200.0)
+  t.frame(ms=16.0)
+  wdr_check(words_drawn_runs(wdr_ref(empty_v)).is_empty(), "empty text returns []")
+  wdr_check(words_drawn_runs(wdr_ref(ws_v)).is_empty(), "whitespace-only text returns []")
+  wdr_check(words_drawn_runs(wdr_ref(zero_w)).is_empty(), "zero-width node returns []")
+  wdr_check(words_drawn_runs(wdr_ref(zero_h)).is_empty(), "zero-height node returns []")
+  mounted.set(false)
+  t.frame(ms=16.0)
+  wdr_check(!wdr_ref(dead_v).alive(), "unmounted node is dead")
+  wdr_check(words_drawn_runs(wdr_ref(dead_v)).is_empty(), "dead node returns []")
+  let saved = text_cache.defer_glyphs
+  text_cache.defer_glyphs = false
+  wdr_check(words_drawn_runs(wdr_ref(live_v)).length() == 1, "live node returns 1 run")
+  wdr_check(!text_cache.defer_glyphs, "defer_glyphs restored when false")
+  text_cache.defer_glyphs = true
+  wdr_check(words_drawn_runs(wdr_ref(live_v)).length() == 1, "live node returns 1 run with defer true")
+  wdr_check(text_cache.defer_glyphs, "defer_glyphs restored when true")
+  text_cache.defer_glyphs = saved
+  t.dispose()
+}
+
+test "words_drawn_runs matches Tester::text_runs on rich runs nodes" {
+  let runs = [
+    text::plain("rich alpha beta "),
+    text::span("gamma delta ", bold=true, scale=1.4),
+    text::span("epsilon zeta", mono=true, weight=600),
+  ]
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    let v = root.box(fn(b : view::View) {
+      b.width(Some(140.0))
+      b.words_runs(runs, ink=0x111111FFL, look=view::words_plain)
+    })
+    target.v = Some(v)
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  let got = words_drawn_runs(wdr_ref(target))
+  let want = t.text_runs()
+  wdr_check(got.length() >= 2, "expected wrapped rich runs, got \{got.length()}")
+  wdr_assert_same(got, want, "rich-runs")
+  t.dispose()
+}
+
+test "words_drawn_runs returns [] for switch_kept parked nodes and unplaced switch-back" {
+  let tab = signals::signal(0)
+  let tab0 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    root.switch_kept(fn() { tab.get() }, fn(p : view::View, k : Int) {
+      if k == 0 {
+        let v = p.box(fn(b : view::View) {
+          b.width(Some(120.0)).height(Some(24.0)).words("tab0", look=view::words_plain) |> ignore
+        })
+        tab0.v = Some(v)
+      } else {
+        p.box(fn(b : view::View) {
+          b.width(Some(120.0)).height(Some(24.0)).words("tab1", look=view::words_plain) |> ignore
+        }) |> ignore
+      }
+    })
+  }, w=240.0, h=120.0)
+  t.frame(ms=16.0)
+  let v0 = wdr_ref(tab0)
+  wdr_check(v0.was_placed() && words_drawn_runs(v0).length() == 1, "tab0 visible on frame 1")
+  tab.set(1)
+  t.frame(ms=16.0)
+  wdr_check(v0.alive(), "switch_kept keeps tab0 alive")
+  wdr_check(!v0.was_placed(), "parked tab0 is not placed")
+  wdr_check(words_drawn_runs(v0).is_empty(), "parked tab0 must return []")
+  // Switch back before layout runs: still not placed until next frame.
+  tab.set(0)
+  wdr_check(!v0.was_placed() && words_drawn_runs(v0).is_empty(), "unsettled switch-back tab0 must return []")
+  t.frame(ms=16.0)
+  wdr_check(v0.was_placed() && words_drawn_runs(v0).length() == 1, "settled switch-back tab0 returns runs")
+  t.dispose()
+}
+
+test "words_drawn_runs never settles pending layout under laid_before_moves and transition" {
+  let w = signals::signal(140.0)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.laid_before_moves()
+    root.align_items(view::Along::Start)
+    root.box(fn(s : view::View) { s.transitions_only() |> ignore }) |> ignore
+    let v = root.box(fn(b : view::View) {
+      b.width(fn() { Some(w.get()) }).words("abc def ghi jkl", look=view::words_plain) |> ignore
+    })
+    target.v = Some(v)
+  }, w=240.0, h=160.0)
+  t.frame(ms=16.0)
+  let v = wdr_ref(target)
+  let tree = v.tree
+  wdr_check(words_drawn_runs(v).length() == 1, "initial width 140 fits 1 line")
+  tree.event(1100.0, fn() { w.set(42.0) })
+  let mut p0 = 0
+  let mut s0 = 0
+  let mut l0 = 0
+  let mut p1 = 0
+  let mut s1 = 0
+  let mut l1 = 0
+  let mut got : Array[TextRun] = []
+  view::transition(fn() {
+    p0 = tree.work.passes
+    s0 = tree.work.settles
+    l0 = tree.work.laid
+    got = words_drawn_runs(v)
+    p1 = tree.work.passes
+    s1 = tree.work.settles
+    l1 = tree.work.laid
+  })
+  wdr_check(p1 == p0 && s1 == s0 && l1 == l0, "query must not run layout: passes \{p0}->\{p1} settles \{s0}->\{s1} laid \{l0}->\{l1}")
+  wdr_check(got.length() == 1, "query must still report committed 1-line layout, got \{got.length()}")
+  t.frame(ms=16.0)
+  wdr_check(words_drawn_runs(v).length() >= 4, "settled width 42 wraps to >=4 lines")
+  t.dispose()
+}
+
+test "words_drawn_runs stays atomic across dirty padding, text, words_middle, words_placed, and words_scale" {
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let pad_l = signals::signal(0.0)
+  let txt = signals::signal("OLDabcd")
+  let mid = signals::signal(false)
+  let spans = signals::signal([text::placed_span("AA", 0.0)])
+  let p_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let m_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let pl_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    p_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(80.0)).height(Some(40.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words(fn() { txt.get() }, look=look) |> ignore
+    }))
+    m_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(80.0)).height(Some(60.0)).words_middle(fn() { mid.get() }).words("MID", look=look) |> ignore
+    }))
+    pl_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(80.0)).height(Some(40.0)).words_placed(fn() { spans.get() }, look=look) |> ignore
+    }))
+  }, w=300.0, h=260.0)
+  t.frame(ms=16.0)
+  let pv = wdr_ref(p_v)
+  let mv = wdr_ref(m_v)
+  let plv = wdr_ref(pl_v)
+  let before_p = words_drawn_runs(pv)
+  let before_m = words_drawn_runs(mv)
+  let before_pl = words_drawn_runs(plv)
+  wdr_check(before_p.length() == 1 && before_p[0].text == "OLDabcd" && wdr_near(before_p[0].x0, 0.0, 1.0e-6), "initial OLDabcd at x=0, got \{if before_p.is_empty() { "" } else { before_p[0].text }}")
+  let tree = pv.tree
+  tree.event(1100.0, fn() {
+    pad_l.set(40.0)
+    txt.set("NEW")
+    mid.set(true)
+    spans.set([text::placed_span("BB", 20.0)])
+  })
+  // Dirty, before next frame: every node must still report the previous committed frame atomically.
+  wdr_assert_same(words_drawn_runs(pv), before_p, "dirty-pad-text")
+  wdr_assert_same(words_drawn_runs(mv), before_m, "dirty-words-middle")
+  wdr_assert_same(words_drawn_runs(plv), before_pl, "dirty-words-placed")
+  t.frame(ms=16.0)
+  let after_p = words_drawn_runs(pv)
+  let after_m = words_drawn_runs(mv)
+  let after_pl = words_drawn_runs(plv)
+  wdr_check(after_p.length() == 1 && after_p[0].text == "NEW" && wdr_near(after_p[0].x0, 40.0, 1.0e-6), "committed NEW at x=40")
+  wdr_check(after_m.length() == 1 && after_m[0].top > before_m[0].top + 10.0, "committed words_middle shifted down")
+  wdr_check(after_pl.length() == 1 && after_pl[0].text == "BB" && wdr_near(after_pl[0].x0, 20.0, 1.0e-6), "committed words_placed BB at x=20")
+  t.dispose()
+
+  let cap : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  let host_scale = signals::signal(1.5)
+  let sc_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ts = Tester::tree(fn(root : view::View) {
+    root.tree.drawn_by(words_scale=fn() { host_scale.get() })
+    root.align_items(view::Along::Start)
+    root.box(fn(c : view::View) {
+      c.words_scale_max(fn() { cap.get() }) |> ignore
+      sc_v.v = Some(c.box(fn(b : view::View) {
+        b.width(Some(160.0)).height(Some(60.0)).words("Scale", look=look) |> ignore
+      }))
+    }) |> ignore
+  }, w=240.0, h=140.0)
+  ts.frame(ms=16.0)
+  let scv = wdr_ref(sc_v)
+  let before_sc = words_drawn_runs(scv)
+  scv.tree.event(1100.0, fn() { cap.set(Some(1.0)) })
+  wdr_assert_same(words_drawn_runs(scv), before_sc, "dirty-words-scale-cap")
+  ts.frame(ms=16.0)
+  let after_sc = words_drawn_runs(scv)
+  wdr_check(after_sc.length() == 1 && (after_sc[0].bottom - after_sc[0].top) < (before_sc[0].bottom - before_sc[0].top) - 5.0, "committed words_scale_max reduced line height")
+  scv.tree.event(1200.0, fn() {
+    cap.set(Option::None)
+    host_scale.set(2.0)
+  })
+  wdr_assert_same(words_drawn_runs(scv), after_sc, "dirty-host-words-scale")
+  ts.frame(ms=16.0)
+  let after_host = words_drawn_runs(scv)
+  wdr_check((after_host[0].bottom - after_host[0].top) > (after_sc[0].bottom - after_sc[0].top) + 5.0, "committed host words_scale grew line height")
+  ts.dispose()
+}
+
+test "words_drawn_runs preserves words_placed spans including negative x, overflow, and tracking" {
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((100.0, 0.0, 0.0, 0.0))
+    root.align_items(view::Along::Start)
+    let v = root.box(fn(b : view::View) {
+      b.width(Some(50.0)).height(Some(40.0)).words_placed([
+        text::placed_span("AB", -20.0),
+        text::placed_span("CD", 10.0),
+        text::placed_span("EF", 80.0, tracking_pt=4.0),
+      ], look=look) |> ignore
+    })
+    target.v = Some(v)
+  }, w=300.0, h=120.0)
+  t.frame(ms=16.0)
+  let got = words_drawn_runs(wdr_ref(target))
+  let want = t.text_runs()
+  wdr_assert_same(got, want, "words-placed")
+  wdr_check(got.length() == 3, "expected 3 placed spans, got \{got.length()}")
+  wdr_check(got[0].text == "AB" && wdr_near(got[0].x0, 80.0, 1.0e-6), "AB at x0=80, got \"\{got[0].text}\" x0=\{got[0].x0}")
+  wdr_check(got[1].text == "CD" && wdr_near(got[1].x0, 110.0, 1.0e-6), "CD at x0=110, got \"\{got[1].text}\" x0=\{got[1].x0}")
+  wdr_check(got[2].text == "EF" && wdr_near(got[2].x0, 180.0, 1.0e-6), "EF at x0=180 (tracking/2 applied), got \"\{got[2].text}\" x0=\{got[2].x0}")
+  t.dispose()
+}
+
+test "rich_runs_into uses per-cluster pre_at on bidi lines" {
+  let look = view::WordsLook::of(20.0, line=32.0, wrap=false)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((20.0, 20.0, 20.0, 20.0))
+    root.dir(Some(view::Direction::Rtl))
+    root.align_items(view::Along::Start)
+    let v = root.box(fn(b : view::View) {
+      b.width(Some(230.0)).height(Some(55.0)).words_runs([
+        text::span("abc", code=true),
+        text::plain("אבגד"),
+      ], look=look) |> ignore
+    })
+    target.v = Some(v)
+  }, w=350.0, h=140.0)
+  t.frame(ms=16.0)
+  let got = words_drawn_runs(wdr_ref(target))
+  let want = t.text_runs()
+  wdr_check(got.length() == 1, "expected 1 rich bidi run, got \{got.length()}")
+  wdr_assert_same(got, want, "rich-bidi-pre")
+  let gs = t.glyphs_shown()
+  wdr_check(!gs.is_empty(), "expected glyphs")
+  let mut min_gx = gs[0].0
+  let mut max_gx = gs[0].2
+  for g in gs {
+    if g.0 < min_gx { min_gx = g.0 }
+    if g.2 > max_gx { max_gx = g.2 }
+  }
+  wdr_check((got[0].x0 - min_gx).abs() <= 1.0, "rich bidi x0=\{got[0].x0} must match leftmost glyph \{min_gx}")
+  wdr_check(got[0].x1 >= max_gx - 1.0, "rich bidi x1=\{got[0].x1} must cover rightmost glyph \{max_gx}")
+  t.dispose()
+}
+
+test "words_drawn_runs includes optical and cached optical_ink shifts with zero cold side effects" {
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let measure_opt = fn(rich : Bool, opt : Bool, opt_ink : Bool) -> (Double, Double, Double, Double) {
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.padding((20.0, 20.0, 20.0, 20.0))
+      root.align_items(view::Along::Start)
+      let v = root.box(fn(b : view::View) {
+        b.width(Some(80.0)).height(Some(44.0)).words_centered(true).words_middle(true)
+        if rich {
+          b.words_runs([text::plain("Hi")], look=look) |> ignore
+        } else {
+          b.words("Hi", look=look) |> ignore
+        }
+        if opt { b.words_optical(true) |> ignore }
+        if opt_ink { b.words_optical_ink(true) |> ignore }
+      })
+      target.v = Some(v)
+    }, w=200.0, h=120.0, scale=3.0)
+    t.frame(ms=16.0)
+    let v = wdr_ref(target)
+    let got = words_drawn_runs(v)
+    let want = t.text_runs()
+    wdr_assert_same(got, want, "opt")
+    wdr_check(got.length() == 1, "expected 1 run")
+    let gs = t.glyphs_shown()
+    wdr_check(!gs.is_empty(), "expected glyphs")
+    let gx0 = gs[0].0
+    let gy0 = gs[0].1
+    let rx0 = got[0].x0
+    let rbase = got[0].base
+    if opt_ink {
+      // Cold cache check: clearing glyph cache must make words_drawn_runs pure read-only with zero prewarm/rasterize.
+      text_cache.glyphs.clear()
+      let fresh_before = text_cache.fresh.length()
+      let laid_before = glyphs_laid.length()
+      let cold = words_drawn_runs(v)
+      wdr_check(text_cache.fresh.length() == fresh_before && glyphs_laid.length() == laid_before, "cold words_optical_ink must not enqueue glyphs")
+      wdr_check(cold.length() == 1 && (cold[0].x0 - rx0).abs() > 0.5 || (cold[0].base - rbase).abs() > 0.5, "cold fallback drops ink shift")
+    }
+    t.dispose()
+    (rx0, rbase, gx0, gy0)
+  }
+  let (plain_x0, plain_b, _, plain_gy) = measure_opt(false, false, false)
+  let (_, plain_opt_b, _, plain_opt_gy) = measure_opt(false, true, false)
+  wdr_check(wdr_near(plain_opt_b - plain_b, plain_opt_gy - plain_gy, 1.0), "plain words_optical shift matches glyphs")
+  wdr_check((plain_opt_b - plain_b).abs() > 0.5, "expected non-zero plain optical shift")
+
+  let (_, rich_b, _, rich_gy) = measure_opt(true, false, false)
+  let (_, rich_opt_b, _, rich_opt_gy) = measure_opt(true, true, false)
+  wdr_check(wdr_near(rich_opt_b - rich_b, rich_opt_gy - rich_gy, 1.0), "rich words_optical shift matches glyphs")
+  wdr_check((rich_opt_b - rich_b).abs() > 0.5, "expected non-zero rich optical shift")
+
+  let (ink_x0, ink_b, ink_gx, ink_gy) = measure_opt(false, false, true)
+  let (_, _, p_gx, _) = measure_opt(false, false, false)
+  wdr_check(wdr_near(ink_x0 - plain_x0, ink_gx - p_gx, 1.0), "words_optical_ink x0 matches glyph shift")
+  wdr_check(wdr_near(ink_b - plain_b, ink_gy - plain_gy, 1.0), "words_optical_ink base matches glyph shift")
+}
+
+test "collect_text_runs and rich_runs_into ignore standalone U+200B at line edges" {
+  let look_nowrap = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let look_wrap = view::WordsLook::of(20.0, line=30.0, wrap=true)
+  // Isolated "\u{200b} \u{200b}" must return [] for plain and single-run rich, wrap and nowrap.
+  for rich in [false, true] {
+    for wrap in [false, true] {
+      let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let look = if wrap { look_wrap } else { look_nowrap }
+      let t = Tester::tree(fn(root : view::View) {
+        root.padding((15.0, 0.0, 0.0, 0.0))
+        root.align_items(view::Along::Start)
+        target.v = Some(root.box(fn(b : view::View) {
+          b.width(Some(80.0))
+          if rich {
+            b.words_runs([text::plain("\u{200b} \u{200b}")], look=look) |> ignore
+          } else {
+            b.words("\u{200b} \u{200b}", look=look) |> ignore
+          }
+        }))
+      }, w=200.0, h=100.0)
+      t.frame(ms=16.0)
+      wdr_check(words_drawn_runs(wdr_ref(target)).is_empty(), "isolated ZWSP should be empty (rich=\{rich} wrap=\{wrap})")
+      wdr_check(t.text_runs().is_empty(), "Tester::text_runs isolated ZWSP should be empty (rich=\{rich} wrap=\{wrap})")
+      t.dispose()
+    }
+  }
+  // Leading ZWSP + spaces must not pull left bound before 'A'.
+  for rich in [false, true] {
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.padding((15.0, 0.0, 0.0, 0.0))
+      root.align_items(view::Along::Start)
+      target.v = Some(root.box(fn(b : view::View) {
+        b.width(Some(160.0))
+        if rich {
+          b.words_runs([text::plain("\u{200b}   ABC")], look=look_nowrap) |> ignore
+        } else {
+          b.words("\u{200b}   ABC", look=look_nowrap) |> ignore
+        }
+      }))
+    }, w=240.0, h=100.0)
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(wdr_ref(target))
+    wdr_check(got.length() == 1 && got[0].text == "ABC", "leading ZWSP text should be ABC, rich=\{rich}")
+    let gs = t.glyphs_shown()
+    wdr_check(!gs.is_empty() && wdr_near(got[0].x0, gs[0].0, 1.0), "leading ZWSP x0=\{got[0].x0} must match glyph A at \{gs[0].0} (rich=\{rich})")
+    t.dispose()
+  }
+  // Blank ZWSP line inside a paragraph must not produce a bogus line run.
+  let para : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    para.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(120.0)).words_breaks(true).words("ABC\n\u{200b} \u{200b}\nDEF", look=look_wrap) |> ignore
+    }))
+  }, w=200.0, h=140.0)
+  t.frame(ms=16.0)
+  let runs = words_drawn_runs(wdr_ref(para))
+  wdr_check(runs.length() == 2 && runs[0].text == "ABC" && runs[1].text == "DEF", "paragraph ZWSP line skipped: got \{runs.length()}")
+  t.dispose()
+  // Internal ZWSP must still provide a line-break opportunity.
+  let wrap_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let tw = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    wrap_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(72.0)).words("hello\u{200b}world", look=look_wrap) |> ignore
+    }))
+  }, w=160.0, h=120.0)
+  tw.frame(ms=16.0)
+  wdr_check(words_drawn_runs(wdr_ref(wrap_v)).length() == 2, "internal ZWSP preserves wrap opportunity")
+  tw.dispose()
+}
+
+test "words_drawn_runs keeps committed scale across host drop then direct cap and origin updates" {
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  for drop_first in [true, false] {
+    let host_scale = signals::ref_new(2.0)
+    let p_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let c_plain : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let c_rich : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let c_placed : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.tree.drawn_by(words_scale=fn() { host_scale.v })
+      root.align_items(view::Along::Start)
+      p_v.v = Some(root.box(fn(p : view::View) {
+        p.words_scale_max(Option::None) |> ignore
+        c_plain.v = Some(p.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(60.0)).words("ABC", look=look) |> ignore }))
+        c_rich.v = Some(p.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(60.0)).words_runs([text::plain("PQR")], look=look) |> ignore }))
+        c_placed.v = Some(p.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(60.0)).words_placed([text::placed_span("VW", 9.0)], look=look) |> ignore }))
+      }))
+    }, w=240.0, h=220.0)
+    t.frame(ms=16.0)
+    let p = wdr_ref(p_v)
+    let cp = wdr_ref(c_plain)
+    let cr = wdr_ref(c_rich)
+    let cpl = wdr_ref(c_placed)
+    let b_p = words_drawn_runs(cp)
+    let b_r = words_drawn_runs(cr)
+    let b_pl = words_drawn_runs(cpl)
+    if drop_first {
+      host_scale.v = 1.0
+      p.tree.words_again()
+      p.words_scale_max(Some(1.25)) |> ignore
+    } else {
+      p.words_scale_max(Some(1.25)) |> ignore
+      host_scale.v = 1.0
+      p.tree.words_again()
+    }
+    wdr_assert_same(words_drawn_runs(cp), b_p, "plain-dirty-drop-\{drop_first}")
+    wdr_assert_same(words_drawn_runs(cr), b_r, "rich-dirty-drop-\{drop_first}")
+    wdr_assert_same(words_drawn_runs(cpl), b_pl, "placed-dirty-drop-\{drop_first}")
+    t.frame(ms=16.0)
+    wdr_check(words_drawn_runs(cp)[0].x1 < b_p[0].x1 - 10.0, "plain committed shrunk")
+    wdr_check(words_drawn_runs(cr)[0].x1 < b_r[0].x1 - 10.0, "rich committed shrunk")
+    wdr_check(words_drawn_runs(cpl)[0].x1 < b_pl[0].x1 - 5.0, "placed committed shrunk")
+    t.dispose()
+  }
+
+  let a1_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let a2_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let lv : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let tv : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.tree.drawn_by(words_scale=fn() { 2.0 })
+    root.align_items(view::Along::Start)
+    a1_v.v = Some(root.box(fn(a : view::View) { a.words_scale_max(Some(1.0)) |> ignore }))
+    a2_v.v = Some(root.box(fn(a : view::View) { a.words_scale_max(Some(1.5)) |> ignore }))
+    lv.v = Some(root.box(fn(l : view::View) {
+      tv.v = Some(l.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(60.0)).words("LNK", look=look) |> ignore }))
+    }))
+  }, w=240.0, h=160.0)
+  wdr_ref(lv).inherit_context_from(wdr_ref(a1_v)) |> ignore
+  t2.frame(ms=16.0)
+  let r1 = words_drawn_runs(wdr_ref(tv))
+  wdr_ref(lv).inherit_context_from(wdr_ref(a2_v)) |> ignore
+  wdr_assert_same(words_drawn_runs(wdr_ref(tv)), r1, "origin-redirect-dirty")
+  t2.frame(ms=16.0)
+  let r2 = words_drawn_runs(wdr_ref(tv))
+  wdr_check(r2[0].x1 > r1[0].x1 + 5.0 && r2[0].base > r1[0].base + 3.0, "origin-redirect-committed")
+  wdr_ref(lv).clear_context_origin()
+  wdr_assert_same(words_drawn_runs(wdr_ref(tv)), r2, "origin-clear-dirty")
+  t2.frame(ms=16.0)
+  let r3 = words_drawn_runs(wdr_ref(tv))
+  wdr_check(r3[0].x1 > r2[0].x1 + 5.0 && r3[0].base > r2[0].base + 3.0, "origin-clear-committed")
+  t2.dispose()
+}
+
+test "collect_text_runs handles negative tracking on words_placed and words_beside_faults" {
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let cases = [
+    (4.0, 100.0, 138.0),
+    (0.0, 100.0, 130.0),
+    (-4.0, 100.0, 122.0),
+    (-10.0, 100.0, 110.0),
+    (-12.0, 96.0, 110.0),
+    (-15.0, 90.0, 110.0),
+    (-17.0, 86.0, 110.0),
+  ]
+  for item in cases {
+    let (trk, want_x0, want_x1) = item
+    let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.padding((80.0, 0.0, 0.0, 0.0))
+      root.align_items(view::Along::Start)
+      target.v = Some(root.box(fn(b : view::View) {
+        b.width(Some(45.0)).height(Some(40.0)).words_placed([
+          text::placed_span("L", -28.0),
+          text::placed_span("ABC", 20.0, tracking_pt=trk),
+          text::placed_span("JK", 96.0),
+        ], look=look) |> ignore
+      }))
+    }, w=260.0, h=100.0)
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(wdr_ref(target))
+    wdr_assert_same(got, t.text_runs(), "neg-trk-\{trk}")
+    wdr_check(got.length() == 3, "tracking \{trk}: expected 3 runs, got \{got.length()}")
+    wdr_check(got[1].text == "ABC" && wdr_near(got[1].x0, want_x0, 1.0e-6) && wdr_near(got[1].x1, want_x1, 1.0e-6), "tracking \{trk}: expected [\{want_x0},\{want_x1}], got [\{got[1].x0},\{got[1].x1}]")
+    // Verify x0 covers leftmost drawn glyph of ABC (skipping L at index 0).
+    let gs = t.glyphs_shown()
+    wdr_check(gs.length() >= 4, "tracking \{trk}: expected >= 4 glyphs")
+    let mut min_abc = gs[1].0
+    for i in 2..<4 {
+      if gs[i].0 < min_abc { min_abc = gs[i].0 }
+    }
+    wdr_check((got[1].x0 - min_abc).abs() <= 1.0, "tracking \{trk}: x0=\{got[1].x0} must match leftmost ABC glyph \{min_abc}")
+    t.dispose()
+  }
+
+  // words_beside_faults() must catch negative-tracking overflow past left padding.
+  let beside_cases = [(5.0, 0.0, 0), (-5.0, 0.0, 1), (5.0, -15.0, 1)]
+  for item in beside_cases {
+    let (x_pt, trk, want_n) = item
+    let t = Tester::tree(fn(root : view::View) {
+      root.padding((20.0, 10.0, 20.0, 10.0))
+      root.align_items(view::Along::Start)
+      root.box(fn(b : view::View) {
+        b.padding((8.0, 0.0, 8.0, 0.0)).width(Some(111.0)).height(Some(40.0)).words_placed([
+          text::placed_span("ABC", x_pt, tracking_pt=trk),
+        ], look=look) |> ignore
+      }) |> ignore
+    }, w=200.0, h=100.0, words_beside_held=false)
+    t.frame(ms=16.0)
+    let faults = t.words_beside_faults()
+    wdr_check(faults.length() == want_n, "words_beside_faults x=\{x_pt} trk=\{trk}: expected \{want_n}, got \{faults.length()}")
+    t.dispose()
+  }
+}
+
+test "words_drawn_runs and Tester::text_runs match scaled words_optical_ink with zero cold side effects" {
+  let look = view::WordsLook::of(21.0, line=32.0, wrap=false)
+  for screen_sc in [2.0, 3.0] {
+    for node_sc in [1.0, 1.5, 2.0, 2.5] {
+      for parent_scaled in [false, true] {
+        let v_off : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let v_on : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let t = Tester::tree(fn(root : view::View) {
+          root.padding((20.0, 20.0, 20.0, 20.0)).gap(40.0)
+          root.align_items(view::Along::Start)
+          let mk = fn(host : view::View, on : Bool) -> view::View {
+            host.box(fn(b : view::View) {
+              b.width(Some(102.0)).height(Some(55.0)).words_centered(true).words_middle(true).words("MX", look=look) |> ignore
+              if on { b.words_optical_ink(true) |> ignore }
+              if !parent_scaled { b.scale(node_sc) |> ignore }
+            })
+          }
+          if parent_scaled {
+            root.box(fn(p : view::View) {
+              p.scale(node_sc) |> ignore
+              v_off.v = Some(mk(p, false))
+            }) |> ignore
+            root.box(fn(p : view::View) {
+              p.scale(node_sc) |> ignore
+              v_on.v = Some(mk(p, true))
+            }) |> ignore
+          } else {
+            v_off.v = Some(mk(root, false))
+            v_on.v = Some(mk(root, true))
+          }
+        }, w=420.0, h=520.0, scale=screen_sc)
+        t.frame(ms=16.0)
+        let vo = wdr_ref(v_off)
+        let vn = wdr_ref(v_on)
+        let r_off = words_drawn_runs(vo)
+        let r_on = words_drawn_runs(vn)
+        let tr = t.text_runs()
+        wdr_check(r_off.length() == 1 && r_on.length() == 1 && tr.length() == 2, "sc=\{screen_sc} ns=\{node_sc} ps=\{parent_scaled}: expected runs")
+        // Verify local ink shift matches drawn glyph on/off delta (subtracting node origin delta).
+        let (ox0, oy0, _, _) = vo.placed_window_raw()
+        let (ox1, oy1, _, _) = vn.placed_window_raw()
+        let q_dx = (r_on[0].x0 - r_off[0].x0) - (ox1 - ox0)
+        let q_dy = (r_on[0].base - r_off[0].base) - (oy1 - oy0)
+        let gs = t.glyphs_shown()
+        wdr_check(gs.length() >= 4, "expected MX glyphs for both boxes")
+        let d_off = match vo.tree.drawn_of(vo.id()) {
+          Some(d) => d
+          Option::None => panic("missing drawn_of for v_off")
+        }
+        let d_on = match vn.tree.drawn_of(vn.id()) {
+          Some(d) => d
+          Option::None => panic("missing drawn_of for v_on")
+        }
+        let g_dx = ((gs[2].0 - gs[0].0) - (d_on.x - d_off.x)) / node_sc
+        let g_dy = ((gs[2].1 - gs[0].1) - (d_on.y - d_off.y)) / node_sc
+        // Difference of two independently pixel-snapped positions can differ from the raw ink shift by up to 1 / screen_sc.
+        let tol_local = 1.0 / screen_sc + 1.0e-4
+        wdr_check(wdr_near(q_dx, g_dx, tol_local) && wdr_near(q_dy, g_dy, tol_local), "sc=\{screen_sc} ns=\{node_sc} ps=\{parent_scaled}: q=(\{q_dx},\{q_dy}) g=(\{g_dx},\{g_dy})")
+        // Verify Tester::text_runs window delta matches drawn glyph window delta (allowing view_blit pixel snap).
+        let t_dx = (tr[1].x0 - tr[0].x0) - (d_on.x - d_off.x)
+        let t_dy = (tr[1].base - tr[0].base) - (d_on.y - d_off.y)
+        let gw_dx = (gs[2].0 - gs[0].0) - (d_on.x - d_off.x)
+        let gw_dy = (gs[2].1 - gs[0].1) - (d_on.y - d_off.y)
+        let tol_win = node_sc / screen_sc + 1.0e-4
+        wdr_check(wdr_near(t_dx, gw_dx, tol_win) && wdr_near(t_dy, gw_dy, tol_win), "tester sc=\{screen_sc} ns=\{node_sc} ps=\{parent_scaled}: t=(\{t_dx},\{t_dy}) gw=(\{gw_dx},\{gw_dy})")
+        // Cold cache check on zoomed optical_ink: zero rasterize/prewarm/zoomed-shape side effects.
+        if screen_sc == 2.0 && node_sc == 2.0 && !parent_scaled {
+          text_cache.glyphs.clear()
+          text_cache.fonts.clear()
+          text_cache.last_font = Option::None
+          let fresh0 = text_cache.fresh.length()
+          let laid0 = glyphs_laid.length()
+          let glyphs0 = text_cache.glyphs.length()
+          let cold = words_drawn_runs(vn)
+          wdr_check(text_cache.fresh.length() == fresh0 && glyphs_laid.length() == laid0 && text_cache.glyphs.length() == glyphs0, "cold zoomed optical_ink must not rasterize or enqueue glyphs")
+          wdr_check(shape_peek("MX", view_sp(1.0, look.size) * 2.0, look.weight).is_none(), "cold zoomed optical_ink must not shape zoomed font")
+          let cold_dx = (cold[0].x0 - r_off[0].x0) - (ox1 - ox0)
+          let cold_dy = (cold[0].base - r_off[0].base) - (oy1 - oy0)
+          wdr_check(wdr_near(cold_dx, 0.0, 1.0e-5) && wdr_near(cold_dy, 0.0, 1.0e-5), "cold zoomed optical_ink falls back to zero shift, got (\{cold_dx},\{cold_dy})")
+        }
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "rich_runs_into matches drawn bounds across negative and positive tracking and bidi" {
+  let cases : Array[(Int, String, Int)] = [
+    (0, "ABC", 3),
+    (1, "ABC", 3),
+    (3, "ABC", 3),
+    (2, "ABC", 3),
+    (0, "אבג", 3),
+    (1, "אבג", 3),
+    (0, "AאבB", 4),
+    (1, "AאבB", 4),
+    (2, "AאבB", 4),
+  ]
+  for item in cases {
+    let (kind, label, count) = item
+    for ti in -17..<5 {
+      let k = ti.to_double()
+      let look = view::WordsLook::of(20.0, line=30.0, wrap=false, tracking=view::Spacing::Points(if kind == 2 { 0.0 } else { k }))
+      let boxes : Array[view::View] = []
+      let t = Tester::tree(fn(root : view::View) {
+        root.align_items(view::Along::Start).padding((90.0, 30.0, 0.0, 0.0))
+        boxes.push(root.box(fn(b : view::View) {
+          b.width(190.0).height(60.0)
+          if kind == 0 { b.words(label, look=look) }
+          if kind == 1 { b.words_runs([text::plain(label)], look=look) }
+          if kind == 2 { b.words_placed([text::placed_span(label, 0.0, tracking_pt=k)], look=look) }
+          if kind == 3 { b.words_runs([text::plain("A"), text::plain("BC")], look=look) }
+        }))
+      }, w=360.0, h=160.0, scale=2.0)
+      t.frame(ms=16.0)
+      let v = boxes[0]
+      let x = v.placed_window_raw().0
+      let q = words_drawn_runs(v)
+      let first = x + (if kind == 2 { 0.0 } else { k / 2.0 })
+      let last = first + (count - 1).to_double() * (10.0 + k)
+      let lo = dmin(first, last)
+      let hi = dmax(first, last) + 10.0
+      wdr_check(q.length() == 1 && q[0].text == label && wdr_near(q[0].x0, lo, 1.0e-6) && wdr_near(q[0].x1, hi, 1.0e-6), "kind=\{kind} label=\{label} k=\{k}: expected [\{lo},\{hi}] got \{q.length()}")
+      t.dispose()
+    }
+  }
+}
+
+test "layout observers see newly committed words scale before callbacks run" {
+  for phase in 0..<4 {
+    let vs : Array[view::View] = []
+    let host = signals::ref_new(2.0)
+    let width = signals::signal(165.0)
+    let word = signals::signal("AAAA")
+    let look = view::WordsLook::of(20.0, line=32.0, wrap=false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.tree.drawn_by(words_scale=fn() { host.v })
+      root.align_items(view::Along::Start)
+      vs.push(root.box(fn(b : view::View) {
+        b.height(80.0).width(fn() { Some(width.get()) }).words(word, look=look)
+      }))
+    }, w=340.0, h=250.0, scale=2.0)
+    t.frame(ms=16.0)
+    let v = vs[0]
+    let samples : Array[(String, Double, Double, Double)] = []
+    let snap = fn() {
+      let q = words_drawn_runs(v)
+      wdr_check(q.length() == 1, "expected one line")
+      samples.push((q[0].text, v.placed_window_raw().2, q[0].bottom - q[0].top, v.tree.committed_words_state(v.id()).5))
+    }
+    if phase == 0 { v.on_layout(fn(_, _, _, _) { snap() }) }
+    if phase == 1 { v.on_visibility(fn(_, _) { snap() }, every_rect=true) }
+    if phase == 2 { v.on_shown_within(fn() { snap() }) }
+    if phase == 3 { v.after_layout(fn() { snap() }) }
+    host.v = 1.0
+    v.tree.words_again()
+    width.set(115.0)
+    word.set("BB")
+    t.frame(ms=16.0)
+    wdr_check(!samples.is_empty(), "expected callback phase=\{phase}")
+    let during = samples[samples.length() - 1]
+    snap()
+    let done = samples[samples.length() - 1]
+    t.dispose()
+    wdr_check(during == done && done.0 == "BB" && done.1 == 115.0 && done.3 == 1.0, "phase=\{phase} during=(\{during.0},\{during.1},\{during.2},\{during.3}) done=(\{done.0},\{done.1},\{done.2},\{done.3})")
+  }
+}
+
+test "words_drawn_runs does not track words_shaped_in or publish pending host scale" {
+  // 1) Reactive isolation across plain, rich, placed, and zoomed optical ink.
+  for kind in 0..<4 {
+    let boxes : Array[view::View] = []
+    let look = view::WordsLook::of(20.0, line=28.0, wrap=false)
+    let t = Tester::tree(fn(r : view::View) {
+      r.align_items(view::Along::Start)
+      boxes.push(r.box(fn(b : view::View) {
+        b.width(164.0).height(60.0)
+        if kind == 0 { b.words("ABC", look=look) }
+        if kind == 1 { b.words_runs([text::plain("ABC"), text::plain("123")], look=look) }
+        if kind == 2 { b.words_placed([text::placed_span("ABC", 15.0, tracking_pt=-4.0)], look=look) }
+        if kind == 3 { b.words("ABC", look=look).words_optical_ink(true).scale(1.5) }
+      }))
+    }, w=400.0, h=200.0, scale=2.0)
+    t.frame(ms=16.0)
+    let v = boxes[0]
+    let hits = signals::ref_new(0)
+    let w = signals::watch(fn() { hits.v += 1 })
+    let lines = w.read(fn() { words_drawn_runs(v) })
+    let empty = w.reads_nothing()
+    words_shaped_in.set(words_shaped_in.untracked() + 1)
+    let callbacks = hits.v
+    w.stop()
+    t.dispose()
+    wdr_check(lines.length() == 1 && empty && callbacks == 0, "kind=\{kind} empty=\{empty} callbacks=\{callbacks}")
+  }
+
+  // 2) Pre-frame read on a second tree must not publish pending set_font_scale.
+  let t = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=120.0, scale=2.0)
+  t.frame(ms=16.0)
+  let second = view::Tree::new(fn(_) { () })
+  second.drawn_by(words_scale=fn() { font_scale() })
+  let entry = second.root().box(fn(b : view::View) { b.words("before") })
+  let hits = signals::ref_new(0)
+  let w = signals::watch(fn() { hits.v += 1 })
+  let _ = w.read(fn() { font_scale() })
+  t.set_font_scale(1.8)
+  let sets0 = signals::sets_said()
+  let eff0 = signals::effects_said()
+  let sc = second.committed_words_state(entry.id()).5
+  let empty = words_drawn_runs(entry).is_empty()
+  let d_sets = signals::sets_said() - sets0
+  let d_eff = signals::effects_said() - eff0
+  let seen = hits.v
+  w.stop()
+  second.dispose()
+  t.dispose()
+  wdr_check(sc == 1.0 && empty && d_sets == 0 && d_eff == 0 && seen == 0, "pre-frame sc=\{sc} sets=\{d_sets} eff=\{d_eff} seen=\{seen}")
+}
+
+test "words_drawn_runs preserves LRU, xs_raw, prewarm_shapes, and sibling zoomed shapes" {
+  // 1) Hot read must not update shape LRU frame or materialize xs_raw.
+  let vs : Array[view::View] = []
+  let look = view::WordsLook::of(20.0, line=26.0, wrap=false, tabular=Some(false))
+  let t = Tester::tree(fn(r : view::View) {
+    r.align_items(view::Along::Start)
+    vs.push(r.box(fn(b : view::View) { b.width(190.0).height(60.0).words("wordcase", look=look) }))
+  }, w=360.0, h=180.0, scale=2.0)
+  t.frame(ms=16.0)
+  let v = vs[0]
+  let c = v.tree.paint_content_at(v.id().at)
+  let tl = view_words_drawn_layout("wordcase", look, 1.0, 190.0, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  text_frame_step()
+  let used0 = tl.shaped.used()
+  let xs0 = tl.xs_raw.length()
+  let r0 = words_drawn_runs(v)
+  wdr_check(r0.length() == 1 && tl.shaped.used() == used0 && tl.xs_raw.length() == xs0, "hot read mutated used or xs_raw")
+
+  // 2) Cold read must not populate shape cache or consume prewarm_shapes.
+  clear_shapes()
+  text_cache.fonts.clear()
+  prewarm_shapes.clear()
+  let style = view_words_style_for(c.words_tabular, look, face=c.words_face)
+  let buf = FixedArray::make(160, 0.0)
+  let n = h_shape("wordcase", look.size, look.weight, style, buf)
+  let data : Array[Double] = []
+  for i in 0..<(n * 4) { data.push(buf[i]) }
+  prewarm_shape_put(prewarm_key("wordcase", look.size, look.weight, style), PrewarmShape::{
+    gen: text_cache.generation, face_gen: prewarm_face_gen.v, owner: 1, seq: 0, n: n, data: data.to_imm(), takes: 1,
+  })
+  let fonts0 = text_cache.fonts.length()
+  let shaped0 = text_cache.shaped
+  let pk0 = prewarm_shapes_kept()
+  let pt0 = prewarm_shapes_taken()
+  let r1 = words_drawn_runs(v)
+  wdr_check(r1.length() == 1 && text_cache.fonts.length() == fonts0 && text_cache.shaped == shaped0 && prewarm_shapes_kept() == pk0 && prewarm_shapes_taken() == pt0, "cold read mutated cache or prewarm queue")
+  t.dispose()
+
+  // 3) Cold query past shapes_most must not evict another node's zoomed shape.
+  let vs2 : Array[view::View] = []
+  let look2 = view::WordsLook::of(21.0, line=31.0, wrap=false)
+  let t2 = Tester::tree(fn(r : view::View) {
+    r.align_items(view::Along::Start)
+    vs2.push(r.box(fn(b : view::View) {
+      b.width(137.0).height(53.0).words_centered(true).words_middle(true)
+      b.words("MX", look=look2).words_optical_ink(true).scale(2.0)
+    }))
+    vs2.push(r.box(fn(b : view::View) { b.width(182.0).height(68.0).words("other word", look=look2) }))
+  }, w=340.0, h=215.0, scale=2.0)
+  t2.frame(ms=16.0)
+  let c2 = vs2[0].tree.paint_content_at(vs2[0].id().at)
+  let st2 = view_words_style_for(c2.words_tabular, look2, face=c2.words_face)
+  text_frame_step()
+  shape("MX", 42.0, look2.weight, style=st2) |> ignore
+  for i in 0..<(shapes_most + 12) { shape("entry \{i}", 14.0, 400) |> ignore }
+  text_frame_step()
+  let before = words_drawn_runs(vs2[0])[0]
+  let n_before = text_cache.shaped
+  let other = words_drawn_runs(vs2[1])
+  let n_after = text_cache.shaped
+  let after = words_drawn_runs(vs2[0])[0]
+  wdr_check(other.length() == 1 && n_after == n_before && shape_peek("MX", 42.0, look2.weight, style=st2) is Some(_) && after.x0 == before.x0 && after.base == before.base, "cold query evicted sibling zoomed shape")
+  t2.dispose()
+}
+
+test "zoomed_keys_peek misses when mirrored bidi bracket zoomed shape is absent" {
+  let vs : Array[view::View] = []
+  let look = view::WordsLook::of(21.0, line=31.0, wrap=false)
+  let t = Tester::tree(fn(r : view::View) {
+    r.align_items(view::Along::Start)
+    r.dir(Some(view::Direction::Rtl))
+    vs.push(r.box(fn(b : view::View) {
+      b.width(137.0).height(53.0).words_centered(true).words_middle(true).scale(2.0)
+      b.words("(AB)", look=look).words_optical_ink(true)
+    }))
+  }, w=360.0, h=180.0, scale=2.0)
+  t.frame(ms=16.0)
+  let v = vs[0]
+  let c = v.tree.paint_content_at(v.id().at)
+  let style = view_words_style_for(c.words_tabular, look, face=c.words_face)
+  let tl = view_words_drawn_layout("(AB)", look, 1.0, 137.0, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  let font = (look.size, look.weight, style, 0.0)
+  let y = (53.0 - tl.h) * 0.5
+  let mut removed = 0
+  for f in text_cache.fonts {
+    if f.size == 42.0 {
+      for ch in ["(", ")", "[", "]"] {
+        if f.map.contains(ch) {
+          f.map.remove(ch)
+          removed += 1
+        }
+      }
+    }
+  }
+  let keys = zoomed_keys_peek("(AB)", tl.shaped, 2.0, 21.0, look.weight, style, 0.0)
+  let shift = words_ink_shift_peek(tl, 0.0, y, 137.0, (0.0, 0.0, 137.0, 53.0), true, 21.0, 4.0, 2.0, font=font)
+  t.dispose()
+  wdr_check(removed > 0 && keys.is_none() && shift.0 == 0.0 && shift.1 == 0.0, "expected miss on absent mirrored bracket zoomed shape, removed=\{removed}")
+}
+
+fn wdr_linear_flight(ms : Double) -> view::Flight {
+  view::Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { dclamp(t / ms, 0.0, 1.0) } })
+  } }
+}
+
+test "FlightRoute.place sees consistent same-round text, width, and scale for flying and sibling nodes" {
+  let look = view::WordsLook::of(20.0, line=32.0, wrap=false)
+  for target_is_flying in [true, false] {
+    let open = signals::signal(false)
+    let word = signals::signal("AAAA")
+    let width = signals::signal(176.0)
+    let cap : signals::Signal[Option[Double]] = signals::signal(Some(0.75))
+    let flying_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let sibling_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let samples : Array[(String, Double, Double, Double)] = []
+    let armed = signals::ref_new(false)
+    let route = view::FlightRoute::{
+      far: fn(_e) { 100.0 },
+      place: fn(e, p) {
+        if armed.v {
+          let holder = if target_is_flying { flying_ref } else { sibling_ref }
+          if holder.v is Some(v) {
+            let runs = words_drawn_runs(v)
+            if runs.length() == 1 {
+              let sc = v.tree.committed_words_state(v.id()).5
+              samples.push((runs[0].text, v.placed_window_raw().2, sc, runs[0].bottom - runs[0].top))
+            }
+          }
+        }
+        let (a, b) = (e.from, e.to)
+        (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p, a.2 + (b.2 - a.2) * p, a.3 + (b.3 - a.3) * p)
+      },
+      opened: fn(e, p) { if e.from_stays { p } else { 1.0 - p } },
+      in_stays: fn(_e, _p) { false },
+    }
+    let flight = wdr_linear_flight(200.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.align_items(view::Along::Start)
+      root.box(fn(page : view::View) {
+        page.width(360.0).height(260.0).words_scale_max(fn() { cap.get() }) |> ignore
+        page.box(fn(thumb : view::View) {
+          thumb.over(true).offset((10.0, 10.0)).width(40.0).height(30.0).shared("wdr-r5", flight, stays=true) |> ignore
+        }) |> ignore
+        sibling_ref.v = Some(page.box(fn(b : view::View) {
+          b.offset((10.0, 90.0)).over(true).width(fn() { Some(width.get()) }).height(Some(60.0)).words(fn() { word.get() }, look=look) |> ignore
+        }))
+        root.show(fn() { open.get() }, fn(layer : view::View) {
+          flying_ref.v = Some(layer.box(fn(p : view::View) {
+            p.over(true).offset((60.0, 20.0)).width(fn() { Some(width.get()) }).height(Some(80.0)).words_scale_max(fn() { cap.get() }).words(fn() { word.get() }, look=look).shared("wdr-r5", flight, with_stays=true, route=route) |> ignore
+          }))
+        })
+      }) |> ignore
+    }, w=400.0, h=300.0, scale=2.0)
+    t.frame(ms=16.0)
+    open.set(true)
+    t.frame(ms=16.0)
+    armed.v = true
+    word.set("BB")
+    width.set(124.0)
+    cap.set(Option::None)
+    t.frame(ms=16.0)
+    wdr_check(!samples.is_empty(), "target_is_flying=\{target_is_flying}: expected route callback samples")
+    for s in samples {
+      let old_ok = s.0 == "AAAA" && wdr_near(s.1, 176.0, 1.0e-6) && wdr_near(s.2, 0.75, 1.0e-6) && wdr_near(s.3, 24.0, 1.0e-6)
+      let new_ok = s.0 == "BB" && wdr_near(s.1, 124.0, 1.0e-6) && wdr_near(s.2, 1.0, 1.0e-6) && wdr_near(s.3, 32.0, 1.0e-6)
+      wdr_check(old_ok || new_ok, "target_is_flying=\{target_is_flying}: mixed state (\{s.0}, w=\{s.1}, sc=\{s.2}, lh=\{s.3})")
+    }
+    t.dispose()
+  }
+}
+
+test "optical_ink words_drawn_runs never invokes or re-enters FlightRoute.place" {
+  let look = view::WordsLook::of(21.0, line=32.0, wrap=false)
+  let open = signals::signal(false)
+  let flying_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let calls = signals::ref_new(0)
+  let depth = signals::ref_new(0)
+  let max_depth = signals::ref_new(0)
+  let nest = signals::ref_new(false)
+  let route = view::FlightRoute::{
+    far: fn(_e) { 100.0 },
+    place: fn(e, p) {
+      calls.v += 1
+      depth.v += 1
+      if depth.v > max_depth.v {
+        max_depth.v = depth.v
+      }
+      if nest.v && depth.v < 8 {
+        if flying_ref.v is Some(v) {
+          words_drawn_runs(v) |> ignore
+        }
+      }
+      depth.v -= 1
+      let (a, b) = (e.from, e.to)
+      (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p, a.2 + (b.2 - a.2) * p, a.3 + (b.3 - a.3) * p)
+    },
+    opened: fn(e, p) { if e.from_stays { p } else { 1.0 - p } },
+    in_stays: fn(_e, _p) { false },
+  }
+  let flight = wdr_linear_flight(400.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.width(360.0).height(260.0)
+      page.box(fn(thumb : view::View) {
+        thumb.over(true).offset((10.0, 10.0)).width(60.0).height(40.0).shared("wdr-opt-r5", flight, stays=true) |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.show(fn() { open.get() }, fn(layer : view::View) {
+      flying_ref.v = Some(layer.box(fn(p : view::View) {
+        p.over(true).offset((60.0, 30.0)).width(Some(140.0)).height(Some(60.0)).words_centered(true).words_middle(true).words("MX", look=look).words_optical_ink(true).shared("wdr-opt-r5", flight, with_stays=true, route=route) |> ignore
+      }))
+    })
+  }, w=400.0, h=300.0, scale=2.0)
+  t.frame(ms=16.0)
+  open.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let fv = wdr_ref(flying_ref)
+  let calls_before = calls.v
+  let runs_out = words_drawn_runs(fv)
+  wdr_check(runs_out.length() == 1 && calls.v == calls_before, "external query must not invoke FlightRoute.place: \{calls_before}->\{calls.v}")
+  nest.v = true
+  max_depth.v = 0
+  t.frame(ms=16.0)
+  wdr_check(max_depth.v == 1, "nested query inside FlightRoute.place must not re-enter: max_depth=\{max_depth.v}")
+  t.dispose()
+}
+
+test "cold words_drawn_runs on 20.01pt does not pollute 20.09pt all_metrics bucket" {
+  let run_case = fn(probe_a : Bool) -> (Double, Double, Double) {
+    let w = signals::signal(166.0)
+    let a_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let b_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.align_items(view::Along::Start)
+      b_ref.v = Some(root.box(fn(b : view::View) {
+        b.width(fn() { Some(w.get()) }).words("Hello", look=view::WordsLook::of(20.09, wrap=false)) |> ignore
+      }))
+      a_ref.v = Some(root.box(fn(a : view::View) {
+        a.width(Some(160.0)).words("World", look=view::WordsLook::of(20.01, wrap=false)) |> ignore
+      }))
+    }, w=260.0, h=180.0, scale=2.0)
+    t.frame(ms=16.0)
+    clear_text_cache()
+    if probe_a {
+      let _ = words_drawn_runs(wdr_ref(a_ref))
+      wdr_check(text_cache.metrics.is_empty(), "cold read must not write shared text_cache.metrics")
+    }
+    w.set(164.0)
+    t.frame(ms=16.0)
+    let br = words_drawn_runs(wdr_ref(b_ref))
+    wdr_check(br.length() == 1, "expected 1 run for B")
+    let gs = t.glyphs_shown()
+    wdr_check(!gs.is_empty(), "expected glyphs for B")
+    let out = (br[0].bottom - br[0].top, br[0].base - br[0].top, gs[0].1)
+    t.dispose()
+    out
+  }
+  let without_a = run_case(false)
+  let with_a = run_case(true)
+  wdr_check(wdr_near(with_a.0, without_a.0, 1.0e-6) && wdr_near(with_a.1, without_a.1, 1.0e-6) && wdr_near(with_a.2, without_a.2, 1.0e-6), "20.01 cold query polluted 20.09 sibling: without=(\{without_a.0},\{without_a.1},\{without_a.2}) with=(\{with_a.0},\{with_a.1},\{with_a.2})")
+}
+
+test "cold words_drawn_runs keeps punctuation, ellipsis, marks_narrow, and recorder read-only" {
+  // 1) Cold CJK punctuation query with words_spaced_here and text_rec enabled: 0 h_glyph, 0 cache/recorder writes.
+  let cjk_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let long_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    cjk_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(220.0)).words("昨晚，。今天，！", look=view::WordsLook::of(16.0, line=24.0, wrap=false)) |> ignore
+    }))
+    long_v.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(55.0)).words("abcdefghijklmnop", look=view::WordsLook::of(16.0, line=24.0, wrap=false)) |> ignore
+    }))
+  }, w=300.0, h=180.0, scale=2.0)
+  t.words_spaced_here()
+  t.frame(ms=16.0)
+  // Verify hit-path ellipsis query does not bump cut.layout.shaped.used().
+  let lv = wdr_ref(long_v)
+  let lc = lv.tree.paint_content_at(lv.id().at)
+  let ltl = view_words_drawn_layout("abcdefghijklmnop", lc.words_look, 1.0, 55.0, lc.words_breaks, lc.words_tabular, rtl=lc.words_rtl, face=lc.words_face)
+  let cut_before = match ltl.shaped.extra.cut {
+    Some(k) => (k.width, k.layout.shaped.used())
+    Option::None => (-1.0, -1)
+  }
+  text_frame_step()
+  let _ = words_drawn_runs(lv)
+  let cut_after = match ltl.shaped.extra.cut {
+    Some(k) => (k.width, k.layout.shaped.used())
+    Option::None => (-1.0, -1)
+  }
+  wdr_check(cut_after.0 == cut_before.0 && cut_after.1 == cut_before.1, "ellipsis hit must not mutate cut cache used frame: (\{cut_before.0},\{cut_before.1})->(\{cut_after.0},\{cut_after.1})")
+  // Verify miss-path ellipsis query does not overwrite existing cut width.
+  let wide_tl = view_words_drawn_layout("abcdefghijklmnop", lc.words_look, 1.0, 95.0, lc.words_breaks, lc.words_tabular, rtl=lc.words_rtl, face=lc.words_face)
+  let _ = ellipsized("abcdefghijklmnop", wide_tl, 95.0, fn(s) {
+    view_words_drawn_layout(s, lc.words_look, 1.0, 95.0, lc.words_breaks, lc.words_tabular, rtl=lc.words_rtl, face=lc.words_face)
+  })
+  let wide_cut_w0 = match wide_tl.shaped.extra.cut {
+    Some(k) => k.width
+    Option::None => -1.0
+  }
+  let _ = words_drawn_runs(lv)
+  let wide_cut_w1 = match wide_tl.shaped.extra.cut {
+    Some(k) => k.width
+    Option::None => -1.0
+  }
+  wdr_check(wide_cut_w1 == wide_cut_w0, "ellipsis miss must not overwrite existing cut width: \{wide_cut_w0}->\{wide_cut_w1}")
+
+  // Now clear all caches and wrap host glyph hook.
+  clear_text_cache()
+  spaced_stops_left.clear()
+  spaced_said.v = Option::None
+  marks_narrow.clear()
+  let prev_rec = text_rec.v
+  text_rec.v = 1
+  let said0 = text_said.length()
+  let glyph_calls = signals::ref_new(0)
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  h.glyph = fn(k, out) {
+    glyph_calls.v += 1
+    prev_glyph(k, out)
+  }
+  let cjk_runs = words_drawn_runs(wdr_ref(cjk_v))
+  let long_runs = words_drawn_runs(lv)
+  h.glyph = prev_glyph
+  text_rec.v = prev_rec
+  wdr_check(cjk_runs.length() == 1 && long_runs.length() == 1, "cold queries return runs")
+  wdr_check(glyph_calls.v == 0, "cold CJK punctuation query must make 0 h_glyph calls, got \{glyph_calls.v}")
+  wdr_check(spaced_stops_left.is_empty(), "cold query must not populate spaced_stops_left")
+  wdr_check(spaced_said.v is Option::None, "cold query must not populate spaced_said")
+  wdr_check(marks_narrow.is_empty(), "cold query must not populate marks_narrow")
+  wdr_check(text_cache.metrics.is_empty(), "cold query must not populate text_cache.metrics")
+  wdr_check(text_cache.fonts.is_empty(), "cold query must not populate text_cache.fonts")
+  wdr_check(text_said.length() == said0, "cold query must not write text_said: \{said0}->\{text_said.length()}")
+  t.dispose()
+}
+
+test "R6 P1-1: empty words_placed under parent cap matches drawn runs across host 1 and 2" {
+  let look = view::WordsLook::of(16.0, line=24.0, wrap=false)
+  let spans : signals::Signal[Array[text::PlacedSpan]] = signals::signal([])
+  let host = signals::signal(1.0)
+  let v_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.tree.drawn_by(words_scale=fn() { host.get() })
+    root.align_items(view::Along::Start)
+    root.box(fn(p : view::View) {
+      p.words_scale_max(Some(0.75)) |> ignore
+      v_ref.v = Some(p.box(fn(b : view::View) {
+        b.width(Some(120.0)).height(Some(40.0)).words_placed(fn() { spans.get() }, look=look) |> ignore
+      }))
+    }) |> ignore
+  }, w=240.0, h=120.0, scale=2.0)
+  t.frame(ms=16.0)
+  spans.set([text::placed_span("ABC", 9.0)])
+  t.frame(ms=16.0)
+  let v = wdr_ref(v_ref)
+  for hs in [1.0, 2.0, 1.0, 2.0] {
+    host.set(hs)
+    t.frame(ms=16.0)
+    let got = words_drawn_runs(v)
+    let want = t.text_runs()
+    wdr_check(got.length() == 1 && want.length() == 1, "host=\{hs}: expected 1 run")
+    wdr_check(wdr_near(v.tree.committed_words_state(v.id()).5, 0.75, 1.0e-6), "host=\{hs}: committed scale must stay 0.75")
+    wdr_check(wdr_near(got[0].bottom - got[0].top, 18.0, 1.0e-6), "host=\{hs}: expected capped lh=18, got \{got[0].bottom - got[0].top}")
+    wdr_check(wdr_near(got[0].x0, 9.0, 1.0e-6) && wdr_near(got[0].x1, 27.0, 1.0e-6), "host=\{hs}: expected x=[9,27], got [\{got[0].x0},\{got[0].x1}]")
+  }
+  t.dispose()
+}
+
+test "R6 P1-2: shared flight with beside anchor never mixes words, box, padding, middle, or scale" {
+  let look = view::WordsLook::of(16.0, line=24.0, wrap=false)
+  let open = signals::signal(false)
+  let word = signals::signal("AAAA")
+  let width = signals::signal(164.0)
+  let pad_l = signals::signal(1.0)
+  let mid = signals::signal(false)
+  let cap : signals::Signal[Option[Double]] = signals::signal(Some(0.75))
+  let flying_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sibling_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let samples : Array[(String, Double, Double, Double, Bool, Double)] = []
+  let armed = signals::ref_new(false)
+  let route = view::FlightRoute::{
+    far: fn(_e) { 100.0 },
+    place: fn(e, p) {
+      if armed.v {
+        for holder in [flying_ref, sibling_ref] {
+          if holder.v is Some(v) {
+            let runs = words_drawn_runs(v)
+            if runs.length() == 1 {
+              let st = v.tree.committed_words_state(v.id())
+              samples.push((runs[0].text, runs[0].bottom - runs[0].top, v.placed_window_raw().2, st.0, st.4, st.5))
+            }
+          }
+        }
+      }
+      let (a, b) = (e.from, e.to)
+      (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p, a.2 + (b.2 - a.2) * p, a.3 + (b.3 - a.3) * p)
+    },
+    opened: fn(e, p) { if e.from_stays { p } else { 1.0 - p } },
+    in_stays: fn(_e, _p) { false },
+  }
+  let flight = wdr_linear_flight(200.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    root.box(fn(page : view::View) {
+      page.width(360.0).height(260.0).words_scale_max(fn() { cap.get() }) |> ignore
+      page.box(fn(thumb : view::View) {
+        thumb.over(true).offset((10.0, 10.0)).width(40.0).height(30.0).shared("wdr-r6-anchor", flight, stays=true) |> ignore
+      }) |> ignore
+      sibling_ref.v = Some(page.box(fn(b : view::View) {
+        b.offset((10.0, 90.0)).over(true).width(fn() { Some(width.get()) }).height(Some(60.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words_middle(fn() { mid.get() }).words(fn() { word.get() }, look=look) |> ignore
+      }))
+      root.show(fn() { open.get() }, fn(layer : view::View) {
+        let fv = layer.box(fn(p : view::View) {
+          p.over(true).offset((60.0, 20.0)).width(fn() { Some(width.get()) }).height(Some(80.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words_middle(fn() { mid.get() }).words_scale_max(fn() { cap.get() }).words(fn() { word.get() }, look=look).shared("wdr-r6-anchor", flight, with_stays=true, route=route) |> ignore
+        })
+        flying_ref.v = Some(fv)
+        layer.box(fn(tag : view::View) {
+          tag.width(Some(16.0)).height(Some(16.0)).beside(fv.id()) |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  }, w=400.0, h=300.0, scale=2.0)
+  t.frame(ms=16.0)
+  open.set(true)
+  t.frame(ms=16.0)
+  armed.v = true
+  word.set("BB")
+  width.set(122.0)
+  pad_l.set(13.0)
+  mid.set(true)
+  cap.set(Option::None)
+  t.frame(ms=16.0)
+  wdr_check(!samples.is_empty(), "expected anchored route callback samples")
+  for s in samples {
+    let old_ok = s.0 == "AAAA" && wdr_near(s.1, 18.0, 1.0e-6) && wdr_near(s.2, 164.0, 1.0e-6) && wdr_near(s.3, 1.0, 1.0e-6) && !s.4 && wdr_near(s.5, 0.75, 1.0e-6)
+    let new_ok = s.0 == "BB" && wdr_near(s.1, 24.0, 1.0e-6) && wdr_near(s.2, 122.0, 1.0e-6) && wdr_near(s.3, 13.0, 1.0e-6) && s.4 && wdr_near(s.5, 1.0, 1.0e-6)
+    wdr_check(old_ok || new_ok, "anchored route mixed read: (\{s.0}, lh=\{s.1}, w=\{s.2}, pad=\{s.3}, mid=\{s.4}, sc=\{s.5})")
+  }
+  t.dispose()
+}
+
+test "R6 P1-3: natural cold CJK punctuation matches drawn layout before paint and after clear_text_cache" {
+  let look_wrap = view::WordsLook::of(16.0, line=24.0, wrap=true)
+  let look_one = view::WordsLook::of(16.0, line=24.0, wrap=false)
+  let txt1 = signals::signal("X")
+  let txt2 = signals::signal("X")
+  let txt3 = signals::signal("X")
+  let v1_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let v2_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let v3_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let early_1 : signals::Ref[Array[TextRun]] = signals::ref_new([])
+  let early_2 : signals::Ref[Array[TextRun]] = signals::ref_new([])
+  let early_3 : signals::Ref[Array[TextRun]] = signals::ref_new([])
+  let capture = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.align_items(view::Along::Start)
+    v1_ref.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(56.0)).height(Some(96.0)).words(fn() { txt1.get() }, look=look_wrap) |> ignore
+    }))
+    v2_ref.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(72.0)).height(Some(32.0)).words(fn() { txt2.get() }, look=look_one) |> ignore
+    }))
+    v3_ref.v = Some(root.box(fn(b : view::View) {
+      b.width(Some(180.0)).height(Some(32.0)).words(fn() { txt3.get() }, look=look_one) |> ignore
+    }))
+  }, w=300.0, h=240.0, scale=2.0)
+  t.words_spaced_here()
+  t.frame(ms=16.0)
+  let ran_early = signals::ref_new(false)
+  wdr_ref(v1_ref).after_layout(fn() {
+    ran_early.v = true
+    early_1.v = words_drawn_runs(wdr_ref(v1_ref))
+    early_2.v = words_drawn_runs(wdr_ref(v2_ref))
+    early_3.v = words_drawn_runs(wdr_ref(v3_ref))
+  })
+  capture.v = true
+  txt1.set("一二三。四五")
+  txt2.set("甲，「乙」")
+  txt3.set("昨日，，。「甲」")
+  t.frame(ms=16.0)
+  wdr_check(ran_early.v, "after_layout must fire on frame 2")
+  ignore(capture)
+  let all_drawn = t.text_runs()
+  let d1 = words_drawn_runs(wdr_ref(v1_ref))
+  let d2 = words_drawn_runs(wdr_ref(v2_ref))
+  let d3 = words_drawn_runs(wdr_ref(v3_ref))
+  wdr_assert_same(early_1.v, d1, "natural cold CJK wrap")
+  wdr_assert_same(early_2.v, d2, "natural cold CJK ellipsis")
+  wdr_assert_same(early_3.v, d3, "natural cold CJK width")
+  wdr_check(all_drawn.length() == d1.length() + d2.length() + d3.length(), "drawn count matches")
+  // After clear_text_cache(), cold query must still match committed masks with 0 h_glyph and empty spaced_stops_left.
+  clear_text_cache()
+  let glyph_calls = signals::ref_new(0)
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  h.glyph = fn(k, out) {
+    glyph_calls.v += 1
+    prev_glyph(k, out)
+  }
+  let c1 = words_drawn_runs(wdr_ref(v1_ref))
+  let c2 = words_drawn_runs(wdr_ref(v2_ref))
+  let c3 = words_drawn_runs(wdr_ref(v3_ref))
+  h.glyph = prev_glyph
+  wdr_check(glyph_calls.v == 0, "cold CJK after clear_text_cache must make 0 h_glyph calls, got \{glyph_calls.v}")
+  wdr_check(spaced_stops_left.is_empty(), "cold query must keep spaced_stops_left empty")
+  wdr_assert_same(c1, d1, "clear_text_cache CJK wrap")
+  wdr_assert_same(c2, d2, "clear_text_cache CJK ellipsis")
+  wdr_assert_same(c3, d3, "clear_text_cache CJK width")
+  t.dispose()
+}
+
+test "R6 P1-4: half-warm 20.01pt mono query does not mutate mono_cell or shift 20.09pt sibling" {
+  let arrows = "→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→"
+  let run_case = fn(query_b : Bool) -> (Double, Double) {
+    let txt_a = signals::signal("W0")
+    let txt_b = signals::signal("abc")
+    let b_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let queried = signals::ref_new(false)
+    let look_a = view::WordsLook::of(20.09, line=28.0, wrap=false)
+    let look_b = view::WordsLook::of(20.01, line=28.0, wrap=false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.align_items(view::Along::Start)
+      root.box(fn(a : view::View) {
+        a.width(Some(500.0)).height(Some(32.0)).words_runs(fn() { [text::span(txt_a.get(), mono=true)] }, look=look_a) |> ignore
+      }) |> ignore
+      b_ref.v = Some(root.box(fn(b : view::View) {
+        b.width(Some(200.0)).height(Some(32.0)).words_runs(fn() { [text::span(txt_b.get(), mono=true)] }, look=look_b) |> ignore
+      }))
+    }, w=520.0, h=120.0, scale=2.0)
+    clear_text_cache()
+    t.frame(ms=16.0)
+    if query_b {
+      wdr_ref(b_ref).after_layout(fn() {
+        queried.v = true
+        let _ = words_drawn_runs(wdr_ref(b_ref))
+      })
+    }
+    txt_a.set(arrows)
+    txt_b.set("A→B")
+    t.frame(ms=16.0)
+    if query_b {
+      wdr_check(queried.v, "half-warm mono after_layout must fire")
+    }
+    let runs = t.text_runs()
+    let gs = t.glyphs_shown()
+    let width_a = if !runs.is_empty() { runs[0].x1 - runs[0].x0 } else { -1.0 }
+    let g30_x = if gs.length() > 30 { gs[30].0 } else { -1.0 }
+    t.dispose()
+    (width_a, g30_x)
+  }
+  let without_q = run_case(false)
+  let with_q = run_case(true)
+  wdr_check(wdr_near(with_q.0, without_q.0, 1.0e-6) && wdr_near(with_q.1, without_q.1, 1.0e-6), "half-warm mono query shifted sibling: without=(\{without_q.0},\{without_q.1}) with=(\{with_q.0},\{with_q.1})")
+}
+
+test "R6 P1-5: particle flight and first-frame 2x flight preserve committed raster scale" {
+  // 1) Particle flight: calling drawn_scale() inside after_layout must not shift optical_ink baseline.
+  let look = view::WordsLook::of(21.0, line=32.0, wrap=false)
+  let show_p = signals::signal(false)
+  let pv_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let flight_p = wdr_linear_flight(200.0)
+  let t1 = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show_p.get() }, fn(layer : view::View) {
+      pv_ref.v = Some(layer.box(fn(b : view::View) {
+        b.over(true).offset((20.0, 20.0)).width(Some(150.0)).height(Some(60.0)).words_centered(true).words_middle(true).words("MX", look=look).words_optical_ink(true).flies_in(flight_p, fn(to) { Some((to.0, to.1, to.2 * 2.0, to.3 * 2.0)) }, lead=true, particle=true) |> ignore
+      }))
+    })
+  }, w=400.0, h=200.0, scale=2.0)
+  t1.frame(ms=16.0)
+  show_p.set(true)
+  t1.frame(ms=16.0)
+  let pv = wdr_ref(pv_ref)
+  for _ in 0..<5 {
+    t1.frame(ms=30.0)
+    let b0 = words_drawn_runs(pv)
+    let _ = pv.drawn_scale()
+    let b1 = words_drawn_runs(pv)
+    wdr_assert_same(b0, b1, "particle baseline unchanged after drawn_scale()")
+  }
+  t1.dispose()
+
+  // 2) Brand-new 2x flight (with 1x & 2x "MX" prewarmed): first FlightRoute.place must return [] rather than stale 1.0x baseline.
+  let open = signals::signal(false)
+  let fv_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let first_lens : Array[Int] = []
+  let first_bases : Array[Double] = []
+  let route = view::FlightRoute::{
+    far: fn(_e) { 100.0 },
+    place: fn(e, p) {
+      if fv_ref.v is Some(fv) {
+        let rs = words_drawn_runs(fv)
+        first_lens.push(rs.length())
+        if rs.length() == 1 {
+          first_bases.push(rs[0].base)
+        }
+      }
+      let (a, b) = (e.from, e.to)
+      (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p, b.2 * 2.0, b.3 * 2.0)
+    },
+    opened: fn(e, p) { if e.from_stays { p } else { 1.0 - p } },
+    in_stays: fn(_e, _p) { false },
+  }
+  let flight_z = wdr_linear_flight(400.0)
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.width(360.0).height(260.0)
+      page.box(fn(thumb : view::View) {
+        thumb.over(true).offset((10.0, 10.0)).width(60.0).height(40.0).shared("wdr-r6-2x", flight_z, stays=true) |> ignore
+      }) |> ignore
+      // Prewarm "MX" at 1x and 2x so cold zoomed glyph lookup does not mask a scale mismatch.
+      page.box(fn(w1 : view::View) {
+        w1.over(true).offset((10.0, 80.0)).width(Some(140.0)).height(Some(60.0)).words_centered(true).words_middle(true).words("MX", look=look).words_optical_ink(true) |> ignore
+      }) |> ignore
+      page.box(fn(w2 : view::View) {
+        w2.over(true).offset((10.0, 150.0)).width(Some(140.0)).height(Some(60.0)).scale(2.0).words_centered(true).words_middle(true).words("MX", look=look).words_optical_ink(true) |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.show(fn() { open.get() }, fn(layer : view::View) {
+      fv_ref.v = Some(layer.box(fn(p : view::View) {
+        p.over(true).offset((60.0, 30.0)).width(Some(140.0)).height(Some(60.0)).words_centered(true).words_middle(true).words("MX", look=look).words_optical_ink(true).shared("wdr-r6-2x", flight_z, with_stays=true, route=route) |> ignore
+      }))
+    })
+  }, w=400.0, h=300.0, scale=2.0)
+  t2.frame(ms=16.0)
+  open.set(true)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  let end_runs = words_drawn_runs(wdr_ref(fv_ref))
+  wdr_check(!first_lens.is_empty(), "expected route callback samples on first 2x flight")
+  wdr_check(first_lens[0] == 0, "uncommitted first callback must return [], got len=\{first_lens[0]}")
+  for b in first_bases {
+    wdr_check(end_runs.length() == 1 && wdr_near(b, end_runs[0].base, 1.0e-6), "first-frame 2x flight leaked mismatched baseline \{b} vs \{end_runs[0].base}")
+  }
+  t2.dispose()
+}
+
+test "R6 P2-1: read_only queries leave Shaped.one_w, word_brk, and RichPrep.brk untouched" {
+  let t = Tester::tree(fn(_) { () }, w=400.0, h=200.0, scale=2.0)
+  clear_text_cache()
+  let txt = "hello world one two three four five six"
+  let s = shape(txt, 16.0, 400)
+  let r = edges_one_rich([text::plain("hello world one two three four")])
+  let prep = rich_prep(r)
+  wdr_check(s.one_w == -2.0, "fresh shape one_w == -2.0")
+  wdr_check(s.extra.word_brk is Option::None, "fresh shape word_brk is None")
+  wdr_check(prep.brk.is_empty(), "fresh prep brk is empty")
+  let prev_ro = text_cache.read_only
+  text_cache.read_only = true
+  let _ = s.one_line_w()
+  let _ = break_text_lines(s, txt, 64.0, 0.0, [], true, false, [], [], [], [], [], [])
+  let _ = break_text_lines(s, txt, 64.0, 0.0, [], true, false, [], [], [], [], [], [])
+  let _ = prep.breaks()
+  text_cache.read_only = prev_ro
+  wdr_check(s.one_w == -2.0, "read_only must not mutate Shaped.one_w, got \{s.one_w}")
+  wdr_check(s.extra.word_brk is Option::None, "read_only must not mutate Shaped.word_brk")
+  wdr_check(prep.brk.is_empty(), "read_only must not mutate RichPrep.brk")
+  t.dispose()
+}

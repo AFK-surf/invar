@@ -1,0 +1,642 @@
+// Tests for `View::placed_window_raw` (read-only, never settles pending layout) and
+// `Tree::committed_words_state` (pre-mutation frame/scale/placed snapshot until content commit).
+
+import "signals"
+import "text"
+
+fn wcs_view(r : signals::Ref[Option[View]]) -> View {
+  match r.v {
+    Some(v) => v
+    None => panic("words_committed_state_test: missing view")
+  }
+}
+
+fn wcs_spans(s : Option[Array[text::PlacedSpan]]) -> Array[text::PlacedSpan] {
+  match s {
+    Some(xs) => xs
+    None => panic("words_committed_state_test: missing placed spans")
+  }
+}
+
+test "View::placed_window_raw does not settle pending layout under laid_before_moves" {
+  let w = signals::signal(140.0)
+  let target : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.laid_before_moves()
+    root.align_items(Along::Start)
+    root.box(fn(s : View) { s.transitions_only() |> ignore }) |> ignore
+    target.v = Some(root.box(fn(b : View) {
+      b.width(fn() { Some(w.get()) }).height(Some(24.0)) |> ignore
+    }))
+  })
+  t.frame(240.0, 120.0, now=1000.0) |> ignore
+  let v = wcs_view(target)
+  t.event(1100.0, fn() { w.set(42.0) })
+  let mut p0 = 0
+  let mut s0 = 0
+  let mut l0 = 0
+  let mut rect = (0.0, 0.0, 0.0, 0.0)
+  transition(fn() {
+    p0 = t.work.passes
+    s0 = t.work.settles
+    l0 = t.work.laid
+    rect = v.placed_window_raw()
+    debug_assert(t.work.passes == p0 && t.work.settles == s0 && t.work.laid == l0, "placed_window_raw must not run layout")
+  })
+  debug_assert(rect.2 == 140.0, "expected pre-settle width 140.0, got \{rect.2}")
+  t.frame(240.0, 120.0, now=1116.0) |> ignore
+  debug_assert(v.placed_window_raw().2 == 42.0, "expected settled width 42.0")
+  t.dispose()
+}
+
+test "Tree::committed_words_state keeps pre-mutation padding, middle, placed spans, and scale until commit" {
+  let pad_l = signals::signal(0.0)
+  let mid = signals::signal(false)
+  let spans = signals::signal([text::placed_span("AA", 0.0)])
+  let cap : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  let host_scale = signals::signal(1.5)
+  let p_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let m_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let pl_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.tree.drawn_by(words_scale=fn() { host_scale.get() })
+    root.align_items(Along::Start)
+    p_v.v = Some(root.box(fn(b : View) {
+      b.width(Some(80.0)).height(Some(40.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words("OLD") |> ignore
+    }))
+    m_v.v = Some(root.box(fn(b : View) {
+      b.width(Some(80.0)).height(Some(40.0)).words_middle(fn() { mid.get() }).words("MID") |> ignore
+    }))
+    pl_v.v = Some(root.box(fn(b : View) {
+      b.width(Some(80.0)).height(Some(40.0)).words_placed(fn() { spans.get() }) |> ignore
+    }))
+    root.box(fn(c : View) {
+      c.words_scale_max(fn() { cap.get() }) |> ignore
+      sc_v.v = Some(c.box(fn(b : View) {
+        b.width(Some(80.0)).height(Some(40.0)).words("SC") |> ignore
+      }))
+    }) |> ignore
+  })
+  t.frame(240.0, 200.0, now=1000.0) |> ignore
+  let pv = wcs_view(p_v)
+  let mv = wcs_view(m_v)
+  let plv = wcs_view(pl_v)
+  let scv = wcs_view(sc_v)
+  t.event(1100.0, fn() {
+    pad_l.set(40.0)
+    mid.set(true)
+    spans.set([text::placed_span("BB", 20.0)])
+    cap.set(Some(1.0))
+  })
+  debug_assert(t.committed_words_state(pv.id()).0 == 0.0, "dirty padding stays 0.0")
+  debug_assert(!t.committed_words_state(mv.id()).4, "dirty words_middle stays false")
+  let dirty_pl = wcs_spans(t.committed_words_state(plv.id()).6)
+  debug_assert(dirty_pl.length() == 1 && dirty_pl[0].text == "AA", "dirty placed stays AA")
+  debug_assert(t.committed_words_state(scv.id()).5 == 1.5, "dirty words_scale_max stays 1.5")
+  t.frame(240.0, 200.0, now=1116.0) |> ignore
+  debug_assert(t.committed_words_state(pv.id()).0 == 40.0, "committed padding becomes 40.0")
+  debug_assert(t.committed_words_state(mv.id()).4, "committed words_middle becomes true")
+  let after_pl = wcs_spans(t.committed_words_state(plv.id()).6)
+  debug_assert(after_pl.length() == 1 && after_pl[0].text == "BB", "committed placed becomes BB")
+  debug_assert(t.committed_words_state(scv.id()).5 == 1.0, "committed words_scale_max becomes 1.0")
+  t.dispose()
+}
+
+test "Tree::committed_words_state keeps old committed scale across host drop then direct cap, origin redirect/clear, anchor unmount, and take_in" {
+  // 1) Host scale drops 2.0 -> 1.0 + words_again(), then direct words_scale_max(Some(1.25)) (and reverse order),
+  //    both with and without content_cached; words_as_said remains 1.0.
+  for with_cache in [false, true] {
+    for drop_first in [true, false] {
+      let host_scale = signals::ref_new(2.0)
+      let p_v : signals::Ref[Option[View]] = signals::ref_new(None)
+      let c_plain : signals::Ref[Option[View]] = signals::ref_new(None)
+      let c_rich : signals::Ref[Option[View]] = signals::ref_new(None)
+      let c_placed : signals::Ref[Option[View]] = signals::ref_new(None)
+      let c_said : signals::Ref[Option[View]] = signals::ref_new(None)
+      let t = Tree::new(fn(root : View) {
+        root.tree.drawn_by(words_scale=fn() { host_scale.v })
+        root.align_items(Along::Start)
+        p_v.v = Some(root.box(fn(p : View) {
+          p.words_scale_max(Option::None) |> ignore
+          c_plain.v = Some(p.box(fn(b : View) { b.width(Some(80.0)).height(Some(40.0)).words("ABC") |> ignore }))
+          c_rich.v = Some(p.box(fn(b : View) { b.width(Some(80.0)).height(Some(40.0)).words_runs([text::plain("PQR")]) |> ignore }))
+          c_placed.v = Some(p.box(fn(b : View) { b.width(Some(80.0)).height(Some(40.0)).words_placed([text::placed_span("VW", 9.0)]) |> ignore }))
+          c_said.v = Some(p.box(words_as_said=true, fn(b : View) { b.width(Some(80.0)).height(Some(40.0)).words("SAID") |> ignore }))
+        }))
+      })
+      t.frame(240.0, 220.0, now=1000.0) |> ignore
+      if with_cache {
+        t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { true })
+      }
+      let p = wcs_view(p_v)
+      let cp = wcs_view(c_plain)
+      let cr = wcs_view(c_rich)
+      let cpl = wcs_view(c_placed)
+      let cs = wcs_view(c_said)
+      if drop_first {
+        host_scale.v = 1.0
+        t.words_again()
+        p.words_scale_max(Some(1.25)) |> ignore
+      } else {
+        p.words_scale_max(Some(1.25)) |> ignore
+        host_scale.v = 1.0
+        t.words_again()
+      }
+      debug_assert(t.committed_words_state(cp.id()).5 == 2.0, "plain dirty scale stays 2.0 (cache=\{with_cache} drop_first=\{drop_first}), got \{t.committed_words_state(cp.id()).5}")
+      debug_assert(t.committed_words_state(cr.id()).5 == 2.0, "rich dirty scale stays 2.0 (cache=\{with_cache} drop_first=\{drop_first}), got \{t.committed_words_state(cr.id()).5}")
+      debug_assert(t.committed_words_state(cpl.id()).5 == 2.0, "placed dirty scale stays 2.0 (cache=\{with_cache} drop_first=\{drop_first}), got \{t.committed_words_state(cpl.id()).5}")
+      debug_assert(t.committed_words_state(cs.id()).5 == 1.0, "words_at_scale stays 1.0")
+      t.frame(240.0, 220.0, now=1016.0) |> ignore
+      debug_assert(t.committed_words_state(cp.id()).5 == 1.0, "plain committed scale becomes 1.0")
+      debug_assert(t.committed_words_state(cr.id()).5 == 1.0, "rich committed scale becomes 1.0")
+      debug_assert(t.committed_words_state(cpl.id()).5 == 1.0, "placed committed scale becomes 1.0")
+      debug_assert(t.committed_words_state(cs.id()).5 == 1.0, "words_at_scale stays 1.0 after commit")
+      t.dispose()
+    }
+  }
+
+  // 2) inherit_context_from redirect (1.0 -> 1.5), clear_context_origin (1.5 -> 2.0), and anchor unmount.
+  let a1_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let a2_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let show_a2 = signals::signal(true)
+  let link_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let txt_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t2 = Tree::new(fn(root : View) {
+    root.tree.drawn_by(words_scale=fn() { 2.0 })
+    root.align_items(Along::Start)
+    a1_v.v = Some(root.box(fn(a : View) { a.words_scale_max(Some(1.0)) |> ignore }))
+    root.show(fn() { show_a2.get() }, fn(s : View) {
+      a2_v.v = Some(s.box(fn(a : View) { a.words_scale_max(Some(1.5)) |> ignore }))
+    })
+    link_v.v = Some(root.box(fn(l : View) {
+      txt_v.v = Some(l.box(fn(b : View) { b.width(Some(120.0)).height(Some(40.0)).words("LNK") |> ignore }))
+    }))
+  })
+  let lv = wcs_view(link_v)
+  let tv = wcs_view(txt_v)
+  lv.inherit_context_from(wcs_view(a1_v)) |> ignore
+  t2.frame(240.0, 180.0, now=1000.0) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.0, "initial origin cap 1.0")
+  lv.inherit_context_from(wcs_view(a2_v)) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.0, "redirected origin stays 1.0 before commit")
+  t2.frame(240.0, 180.0, now=1016.0) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.5, "redirected origin becomes 1.5 after commit")
+  lv.clear_context_origin()
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.5, "cleared origin stays 1.5 before commit")
+  t2.frame(240.0, 180.0, now=1032.0) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 2.0, "cleared origin becomes 2.0 after commit")
+  // Re-link to a2, commit, then unmount a2.
+  lv.inherit_context_from(wcs_view(a2_v)) |> ignore
+  t2.frame(240.0, 180.0, now=1048.0) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.5, "relinked origin 1.5")
+  t2.event(1060.0, fn() { show_a2.set(false) })
+  debug_assert(t2.committed_words_state(tv.id()).5 == 1.5, "anchor unmount stays 1.5 before commit")
+  t2.frame(240.0, 180.0, now=1064.0) |> ignore
+  debug_assert(t2.committed_words_state(tv.id()).5 == 2.0, "anchor unmount becomes 2.0 after commit")
+  t2.dispose()
+
+  // 3) take_in cross-cap move while keeping placement (parked_from_place).
+  let dst1_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let dst2_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let mov_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let mov_t : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t3 = Tree::new(fn(root : View) {
+    root.tree.drawn_by(words_scale=fn() { 2.0 })
+    root.align_items(Along::Start)
+    dst1_v.v = Some(root.box(fn(d : View) {
+      d.words_scale_max(Some(1.0)) |> ignore
+      mov_v.v = Some(d.box(fn(m : View) {
+        mov_t.v = Some(m.box(fn(b : View) { b.width(Some(120.0)).height(Some(40.0)).words("MOV") |> ignore }))
+      }))
+    }))
+    dst2_v.v = Some(root.box(fn(d : View) {
+      d.words_scale_max(Some(1.5)) |> ignore
+    }))
+  })
+  t3.frame(240.0, 180.0, now=1000.0) |> ignore
+  let mv = wcs_view(mov_v)
+  let mt = wcs_view(mov_t)
+  debug_assert(t3.committed_words_state(mt.id()).5 == 1.0, "moved initial scale 1.0")
+  wcs_view(dst1_v).park(mv)
+  t3.parked_from_place.set(mv.at, true)
+  wcs_view(dst2_v).take_in(mv)
+  debug_assert(t3.committed_words_state(mt.id()).5 == 1.0, "take_in cross-cap stays 1.0 before commit")
+  t3.frame(240.0, 180.0, now=1016.0) |> ignore
+  debug_assert(t3.committed_words_state(mt.id()).5 == 1.5, "take_in cross-cap becomes 1.5 after commit")
+  t3.dispose()
+}
+
+test "snapshot_words_frame_at skips background-only cached parent containers" {
+  let pv : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.tree.drawn_by(words_scale=fn() { 2.0 })
+    root.align_items(Along::Start)
+    pv.v = Some(root.box(fn(p : View) {
+      p.bg(0xFF223344L).width(Some(160.0)).height(Some(160.0)) |> ignore
+      p.box(fn(b : View) { b.width(Some(80.0)).height(Some(30.0)).words("ONE") |> ignore }) |> ignore
+      p.box(fn(b : View) { b.width(Some(80.0)).height(Some(30.0)).words("TWO") |> ignore }) |> ignore
+      p.box(fn(b : View) { b.width(Some(80.0)).height(Some(30.0)).words("THREE") |> ignore }) |> ignore
+    }))
+  })
+  t.frame(240.0, 200.0, now=1000.0) |> ignore
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { true })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { true })
+  let p = wcs_view(pv)
+  p.words_scale_max(Some(1.25)) |> ignore
+  // Scale changes do not create pre-mutation frame snapshots; committed scale is published on layout commit.
+  debug_assert(t.committed_words_frame_n == 0 && t.committed_words_frames.length() == 0, "scale change must not snapshot frames, got n=\{t.committed_words_frame_n}")
+  p.padding((4.0, 0.0, 0.0, 0.0)) |> ignore
+  // Dirty padding keeps pre-mutation 0.0 until commit, then updates to 4.0 and clears snapshots to 0/0.
+  debug_assert(t.committed_words_state(p.id()).0 == 0.0, "dirty padding stays 0.0 before commit")
+  t.frame(240.0, 200.0, now=1016.0) |> ignore
+  debug_assert(t.committed_words_state(p.id()).0 == 4.0, "committed padding becomes 4.0")
+  debug_assert(t.committed_words_frame_n == 0 && t.committed_words_frames.length() == 0, "snapshots must clear to 0/0 after commit, got n=\{t.committed_words_frame_n} len=\{t.committed_words_frames.length()}")
+  t.dispose()
+}
+
+test "remount kept branch linked to receiving slot terminates without cycle hang" {
+  for early_origin in [false, true] {
+    let which = signals::signal(0)
+    let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+    let root = t.root()
+    root.tree.drawn_by(words_scale=fn() { 2.0 })
+    root.words_scale_max(Some(1.25)) |> ignore
+    let held : Array[View] = []
+    let holder = if early_origin {
+      root.box(fn(b : View) {
+        b.inherit_context_from(root) |> ignore
+        b.width(Some(240.0)).height(Some(135.0)) |> ignore
+      })
+    } else {
+      root
+    }
+    holder.pick_kept(fn() { which.get() }, fn(page, k) {
+      held.push(page)
+      page.box(fn(b) { b.words("Page \{k}").width(Some(120.0)).height(Some(50.0)) |> ignore }) |> ignore
+    }, keeps=true, at_once=true)
+    t.frame(300.0, 200.0, now=1000.0) |> ignore
+    let a = held[0]
+    let slot = a.parent().unwrap_or(root)
+    let link_target = if early_origin { holder } else { slot }
+    which.set(1)
+    t.frame(300.0, 200.0, now=1016.0) |> ignore
+    link_target.inherit_context_from(a) |> ignore
+    debug_assert(link_target.context_parent() == Some(a), "origin active")
+    which.set(0)
+    t.frame(300.0, 200.0, now=1032.0) |> ignore
+    debug_assert(a.parent() == Some(slot) && link_target.context_parent() == Some(root), "restored parent/origin early=\{early_origin}")
+    t.dispose()
+  }
+}
+
+test "anchor drop keeps committed scale until next commit across show and retire_parked" {
+  for kind in 0..<4 {
+    for retire in [false, true] {
+      let alive = signals::signal(true)
+      let t = Tree::new(fn(_) { () })
+      let r = t.root()
+      t.drawn_by(words_scale=fn() { 2.0 })
+      r.align_items(Along::Start)
+      let saved : Array[View] = []
+      let shell = r.box(fn(b) {
+        if kind == 1 { b.words_scale_max(Some(1.25)) |> ignore }
+        b.width(Some(200.0)).height(Some(18.0)) |> ignore
+      })
+      let create = fn(s : View) {
+        saved.push(s.box(fn(a) {
+          if kind == 1 || kind == 2 { a.words_scale_max(Some(1.25)) |> ignore }
+          if kind == 3 { a.words_scale_max(Option::None) |> ignore }
+          a.width(Some(5.0)).height(Some(5.0)) |> ignore
+        }))
+      }
+      if retire { create(shell) } else { shell.show(fn() { alive.get() }, create, at_once=true) }
+      let a = saved[0]
+      let parent = r.box(fn(b) {
+        if kind != 1 && kind != 2 { b.words_scale_max(Some(1.0)) |> ignore }
+        b.width(Some(220.0)).height(Some(90.0)) |> ignore
+      })
+      let link = parent.box(fn(b) { b.inherit_context_from(a) |> ignore })
+      let textnode = link.box(fn(b) { b.width(Some(200.0)).height(Some(50.0)).words("ABC") |> ignore })
+      t.frame(340.0, 240.0, now=100.0) |> ignore
+      let old = t.committed_words_state(textnode.id()).5
+      let wanted = if kind == 1 || kind == 2 { 1.25 } else { 2.0 }
+      let dest = if kind == 1 || kind == 2 { 2.0 } else { 1.0 }
+      debug_assert(old == wanted && textnode.was_placed(), "precondition kind=\{kind} retire=\{retire} old=\{old}")
+      if retire {
+        shell.park(a)
+        a.retire_parked()
+        t.drain_parked_garbage()
+      } else {
+        t.event(105.0, fn() { alive.set(false) })
+      }
+      debug_assert(!a.alive() && textnode.alive(), "only anchor removed")
+      let dirty = t.committed_words_state(textnode.id()).5
+      let live_scale = t.words_scale_of(textnode.id())
+      t.frame(340.0, 240.0, now=116.0) |> ignore
+      let final_scale = t.committed_words_state(textnode.id()).5
+      t.dispose()
+      debug_assert(old == dirty && live_scale == dest && final_scale == dest, "drop kind=\{kind} retire=\{retire} old=\{old} dirty=\{dirty} live=\{live_scale} final=\{final_scale}")
+    }
+  }
+}
+
+test "leaving sub-1.0 cap updates committed scale and clears entries across 64 live nodes" {
+  for host in [1.0, 2.0] {
+    for kind in 0..<3 {
+      let t = Tree::new(fn(_) { () })
+      let root = t.root()
+      t.drawn_by(words_scale=fn() { host })
+      root.align_items(Along::Start)
+      let a = root.box(fn(b) { b.words_scale_max(Some(0.75)).width(Some(120.0)).height(Some(40.0)) |> ignore })
+      let dest = root.box(fn(b) { b.width(Some(120.0)).height(Some(90.0)) |> ignore })
+      let src = if kind == 2 { a } else { root }
+      let link = src.box(fn(b) { if kind != 2 { b.inherit_context_from(a) |> ignore } })
+      let leaf = link.box(fn(b) { b.words("XY").width(Some(120.0)).height(Some(35.0)) |> ignore })
+      t.frame(300.0, 300.0, now=100.0) |> ignore
+      let old = t.committed_words_state(leaf.id()).5
+      debug_assert(old == 0.75, "old=\{old}")
+      if kind == 0 { link.clear_context_origin() }
+      if kind == 1 { link.inherit_context_from(dest) |> ignore }
+      if kind == 2 {
+        let wake = a.park(link)
+        dest.take_in(link)
+        wake()
+      }
+      let dirty = t.committed_words_state(leaf.id()).5
+      let live = t.words_scale_of(leaf.id())
+      for i in 1..<5 {
+        t.frame(300.0, 300.0, now=100.0 + i.to_double() * 16.0) |> ignore
+      }
+      let cur = t.committed_words_state(leaf.id()).5
+      let n_scales = t.committed_words_caps_n
+      let n_frames = t.committed_words_frame_n
+      t.dispose()
+      debug_assert(live == host && dirty == old && cur == host && n_scales == 0 && n_frames == 0, "host=\{host} kind=\{kind} dirty=\{dirty} cur=\{cur} n_scales=\{n_scales} n_frames=\{n_frames}")
+    }
+  }
+  // 64 live nodes release committed entries after cap cleared.
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  t.drawn_by(words_scale=fn() { 1.0 })
+  let a = root.box(fn(b) { b.words_scale_max(Some(0.75)) |> ignore })
+  let p = root.box(fn(b) { b.inherit_context_from(a) |> ignore })
+  let old : Array[View] = []
+  for i in 0..<64 {
+    old.push(p.box(fn(b) { b.width(Some(100.0)).height(Some(20.0)).words("item \{i}") |> ignore }))
+  }
+  t.frame(300.0, 1700.0, now=100.0) |> ignore
+  debug_assert(t.committed_words_caps_n == 64, "expected 64 committed entries")
+  p.clear_context_origin()
+  for j in 0..<4 {
+    t.frame(300.0, 1700.0, now=116.0 + 16.0 * j.to_double()) |> ignore
+  }
+  debug_assert(t.committed_words_state(old[63].id()).5 == 1.0, "reverted to 1.0")
+  debug_assert(t.committed_words_caps_n == 0 && t.committed_words_frame_n == 0, "maps released")
+  t.dispose()
+}
+
+test "pre-frame committed_words_state avoids host subscription and stale NodeId stays neutral" {
+  let t = Tree::new(fn(_) { () })
+  let sc = signals::signal(1.5)
+  t.drawn_by(words_scale=fn() { sc.get() })
+  let txt = t.root().box(fn(b) { b.words("xy") |> ignore })
+  let hits = signals::ref_new(0)
+  let w = signals::watch(fn() { hits.v += 1 })
+  let pre = w.read(fn() { t.committed_words_state(txt.id()).5 })
+  let empty = w.reads_nothing()
+  sc.set(1.6)
+  let h = hits.v
+  w.stop()
+  t.dispose()
+  debug_assert(pre == 1.0 && empty && h == 0, "pre=\{pre} empty=\{empty} hits=\{h}")
+
+  // Stale NodeId isolation after slot reuse.
+  let t2 = Tree::new(fn(_) { () })
+  t2.drawn_by(words_scale=fn() { 2.0 })
+  let r = t2.root()
+  let first = r.box(fn(b) { b.width(Some(100.0)).height(Some(30.0)).words("ONE") |> ignore })
+  t2.frame(200.0, 120.0, now=100.0) |> ignore
+  let old = first.id()
+  first.words_scale_max(Some(1.1)) |> ignore
+  r.park(first)
+  first.retire_parked()
+  t2.drain_parked_garbage()
+  let other = r.box(fn(b) { b.words_scale_max(Some(1.3)).words("TWO").width(Some(120.0)).height(Some(50.0)) |> ignore })
+  debug_assert(other.at == old.at && other.gen != old.gen && !first.alive(), "slot reused")
+  t2.frame(200.0, 120.0, now=116.0) |> ignore
+  let before = t2.committed_words_state(old).5
+  other.words_scale_max(Some(1.6)) |> ignore
+  let after = t2.committed_words_state(old).5
+  let actual = t2.committed_words_state(other.id()).5
+  t2.dispose()
+  debug_assert(before == 1.0 && after == 1.0 && actual == 1.3, "stale=\{before}->\{after} actual=\{actual}")
+}
+
+test "non-empty text update under active cap does not enqueue cap commit work" {
+  let word_in = signals::signal("MX")
+  let word_out = signals::signal("MX")
+  let t = Tree::new(fn(root : View) {
+    root.tree.drawn_by(words_scale=fn() { 1.0 })
+    root.box(fn(capped : View) {
+      capped.words_scale_max(Some(0.75)) |> ignore
+      for i in 0..<64 {
+        capped.box(fn(b : View) { b.width(Some(60.0)).height(Some(16.0)).words("s\{i}") |> ignore }) |> ignore
+      }
+      capped.box(fn(b : View) { b.width(Some(60.0)).height(Some(16.0)).words(word_in) |> ignore }) |> ignore
+    }) |> ignore
+    root.box(fn(b : View) { b.width(Some(60.0)).height(Some(16.0)).words(word_out) |> ignore }) |> ignore
+  })
+  t.frame(300.0, 1200.0, now=100.0) |> ignore
+  debug_assert(t.committed_words_caps_n == 65, "64 static + 1 dynamic capped nodes")
+  t.event(116.0, fn() {
+    word_in.set("NY")
+    word_out.set("NY")
+  })
+  debug_assert(t.words_cap_commit_due.is_empty(), "non-empty text updates must not queue cap commit work")
+  t.frame(300.0, 1200.0, now=132.0) |> ignore
+  debug_assert(t.committed_words_caps_n == 65, "existing entries preserved")
+  t.dispose()
+}
+
+test "parking page updates still-visible external context receiver scale" {
+  for host in [1.0, 2.0] {
+    let which = signals::signal(0)
+    let anchor_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+    let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+    let root = t.root()
+    root.tree.drawn_by(words_scale=fn() { host })
+    let capped = root.box(fn(b : View) { b.words_scale_max(Some(0.75)).width(Some(200.0)).height(Some(100.0)) |> ignore })
+    capped.pick_kept(fn() { which.get() }, fn(page, k) {
+      if k == 0 {
+        anchor_ref.v = Some(page.box(fn(a : View) { a.width(Some(10.0)).height(Some(10.0)) |> ignore }))
+      } else {
+        page.width(Some(20.0)).height(Some(20.0)) |> ignore
+      }
+    }, keeps=true, at_once=true)
+    let ext = root.box(fn(b : View) { b.width(Some(120.0)).height(Some(40.0)).words("EXT") |> ignore })
+    let anchor = wcs_view(anchor_ref)
+    ext.inherit_context_from(anchor) |> ignore
+    t.frame(300.0, 200.0, now=100.0) |> ignore
+    debug_assert(t.committed_words_state(ext.id()).5 == 0.75, "initially capped 0.75")
+    which.set(1)
+    t.frame(300.0, 200.0, now=116.0) |> ignore
+    let live = t.words_scale_of(ext.id())
+    let committed = t.committed_words_state(ext.id()).5
+    t.dispose()
+    debug_assert(live == host && committed == host, "host=\{host}: parked anchor must update receiver live=\{live} committed=\{committed}")
+  }
+}
+
+test "committed empty node keeps old empty state and style until commit" {
+  let pad_l = signals::signal(3.0)
+  let mid = signals::signal(false)
+  let mid2 = signals::signal(true)
+  let spans : signals::Signal[Array[text::PlacedSpan]] = signals::signal([])
+  let v_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let s_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let s2_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.align_items(Along::Start)
+    v_ref.v = Some(root.box(fn(b : View) { b.width(Some(100.0)).height(Some(40.0)).words_placed(fn() { spans.get() }) |> ignore }))
+    s_ref.v = Some(root.box(fn(b : View) { b.width(Some(100.0)).height(Some(40.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words_middle(fn() { mid.get() }) |> ignore }))
+    s2_ref.v = Some(root.box(fn(b : View) { b.width(Some(100.0)).height(Some(40.0)).padding(fn() { (pad_l.get(), 0.0, 0.0, 0.0) }).words_middle(fn() { mid2.get() }) |> ignore }))
+  })
+  t.frame(240.0, 180.0, now=100.0) |> ignore
+  let v = wcs_view(v_ref)
+  let s = wcs_view(s_ref)
+  let s2 = wcs_view(s2_ref)
+  debug_assert(wcs_spans(t.committed_words_state(v.id()).6).is_empty(), "initially empty")
+  t.event(116.0, fn() {
+    spans.set([text::placed_span("ONE", 0.0)])
+    pad_l.set(24.0)
+    mid.set(true)
+    mid2.set(false)
+  })
+  t.event(120.0, fn() {
+    spans.set([text::placed_span("TWO", 0.0)])
+  })
+  debug_assert(wcs_spans(t.committed_words_state(v.id()).6).is_empty(), "must not expose uncommitted ONE")
+  let st = t.committed_words_state(s.id())
+  debug_assert(st.0 == 3.0 && !st.4, "empty style node keeps pre-mutation (3,false), got (\{st.0},\{st.4})")
+  let st_f = t.committed_words_state(s2.id())
+  debug_assert(st_f.0 == 3.0 && st_f.4, "empty framed style node keeps pre-mutation (3,true), got (\{st_f.0},\{st_f.4})")
+  t.frame(240.0, 180.0, now=132.0) |> ignore
+  let committed_spans = wcs_spans(t.committed_words_state(v.id()).6)
+  debug_assert(committed_spans.length() == 1 && committed_spans[0].text == "TWO", "committed TWO")
+  let st2 = t.committed_words_state(s.id())
+  debug_assert(st2.0 == 24.0 && st2.4 && t.committed_words_frame_n == 0, "committed style updated and cleared")
+  let st2_f = t.committed_words_state(s2.id())
+  debug_assert(st2_f.0 == 24.0 && !st2_f.4, "committed framed style updated")
+  t.dispose()
+}
+
+test "deleting capped text leaves drops committed_words_caps entries immediately" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  t.drawn_by(words_scale=fn() { 2.0 })
+  let capped = root.box(fn(b : View) { b.words_scale_max(Some(1.1)) |> ignore })
+  let leaves : Array[View] = []
+  for i in 0..<64 {
+    leaves.push(capped.box(fn(b : View) { b.width(Some(80.0)).height(Some(18.0)).words("L\{i}") |> ignore }))
+  }
+  t.frame(300.0, 1400.0, now=100.0) |> ignore
+  debug_assert(t.committed_words_caps_n == 64, "64 capped entries")
+  for v in leaves {
+    v.let_go()
+  }
+  let after_drop = t.committed_words_caps_n
+  t.dispose()
+  debug_assert(after_drop == 0, "freed leaves must release cap entries immediately, got \{after_drop}")
+}
+
+test "R6 P1-1: empty words_placed under existing parent cap refreshes cap across all setters and host scales" {
+  let host = signals::signal(1.0)
+  let t = Tree::new(fn(_) { () })
+  t.drawn_by(words_scale=fn() { host.get() })
+  let root = t.root()
+  let capped = root.box(fn(b : View) { b.words_scale_max(Some(0.75)) |> ignore })
+  let placed_spans : signals::Signal[Array[text::PlacedSpan]] = signals::signal([])
+  let plain_txt = signals::signal("")
+  let rich_runs : signals::Signal[Array[text::Run]] = signals::signal([])
+  let p_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let mode_placed = signals::signal(true)
+  let mode_plain = signals::signal(false)
+  let mode_rich = signals::signal(false)
+  p_ref.v = Some(capped.box(fn(b : View) {
+    b.width(Some(120.0)).height(Some(40.0)) |> ignore
+    b.words_placed(fn() { placed_spans.get() }) |> ignore
+  }))
+  let q_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let r_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  q_ref.v = Some(capped.box(fn(b : View) {
+    b.width(Some(120.0)).height(Some(40.0)).words_placed([]) |> ignore
+  }))
+  r_ref.v = Some(capped.box(fn(b : View) {
+    b.width(Some(120.0)).height(Some(40.0)).words_placed([]) |> ignore
+  }))
+  let pv = wcs_view(p_ref)
+  let qv = wcs_view(q_ref)
+  let rv = wcs_view(r_ref)
+  t.frame(300.0, 300.0, now=100.0) |> ignore
+  debug_assert(t.committed_words_caps_n == 0, "empty placed nodes must not enter committed_words_caps")
+  t.event(116.0, fn() {
+    placed_spans.set([text::placed_span("ABC", 9.0)])
+    qv.words("ABC") |> ignore
+    rv.words_runs([text::plain("ABC")]) |> ignore
+    plain_txt.set("ABC")
+    rich_runs.set([text::plain("ABC")])
+    mode_placed.set(true)
+    mode_plain.set(true)
+    mode_rich.set(true)
+  })
+  t.frame(300.0, 300.0, now=132.0) |> ignore
+  for h in [2.0, 1.0, 2.0, 1.0, 2.0] {
+    t.event(140.0, fn() { host.set(h) })
+    t.frame(300.0, 300.0, now=156.0) |> ignore
+    let want = if h > 0.75 { 0.75 } else { h }
+    debug_assert(t.committed_words_state(pv.id()).5 == want, "placed cap host=\{h}: got \{t.committed_words_state(pv.id()).5}")
+    debug_assert(t.committed_words_state(qv.id()).5 == want, "plain cap host=\{h}: got \{t.committed_words_state(qv.id()).5}")
+    debug_assert(t.committed_words_state(rv.id()).5 == want, "rich cap host=\{h}: got \{t.committed_words_state(rv.id()).5}")
+  }
+  ignore(plain_txt)
+  ignore(rich_runs)
+  ignore(mode_placed)
+  ignore(mode_plain)
+  ignore(mode_rich)
+  t.dispose()
+}
+
+test "R6 P1-5: drawn_scale_committed stays None before lifted_content and ignores lifted_place ratio" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let child_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  child_ref.v = Some(root.box(fn(b : View) {
+    b.width(Some(100.0)).height(Some(40.0)).words("HI") |> ignore
+  }))
+  t.frame(300.0, 200.0, now=100.0) |> ignore
+  let cv = wcs_view(child_ref)
+  let cn = t.nodes[cv.id().at]
+  let rect = (0.0, 0.0, 100.0, 40.0)
+  let l = Lift::{
+    follow: cv.id().at, top: 0, top_gen: 0, top_watches: None, host: 0, box: false,
+    kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: (0.0, 0.0, 100.0, 0.0), late: 0.0,
+    k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(cv.id().at, 1.0),
+    stays: None, within: None, from_cut: None, particle: true, bare_ground: false,
+    origin: rect, t_lin: 0.5, has_old: false, raster_scale: 1.0, raster_committed: false,
+  }
+  cn.motion_mut().lift = Some(l)
+  debug_assert(t.drawn_scale_committed(cv.id()) is None, "brand-new lift must report None before lifted_content")
+  let (_, _, _, proj_s) = t.lifted_place(cn, l)
+  debug_assert(proj_s == 2.0, "projection scale should be 2.0, got \{proj_s}")
+  debug_assert(!l.raster_committed && l.raster_scale == 1.0, "lifted_place must never mutate raster_scale/raster_committed")
+  debug_assert(t.drawn_scale_committed(cv.id()) is None, "still None after lifted_place alone")
+  let base = t.paint_content_at(cv.id().at)
+  let _ = t.lifted_content(cn, l, base)
+  debug_assert(l.raster_committed && l.raster_scale == 1.0, "particle lifted_content commits raster_scale=1.0")
+  debug_assert(t.drawn_scale_committed(cv.id()) == Some(1.0), "drawn_scale_committed returns Some(1.0)")
+  let _ = t.lifted_place(cn, l)
+  debug_assert(t.drawn_scale_committed(cv.id()) == Some(1.0), "lifted_place must not clobber committed particle raster_scale")
+  cn.motion_mut().lift = None
+  t.dispose()
+}
