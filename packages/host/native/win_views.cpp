@@ -1493,8 +1493,9 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
     }
     captured = v->vid;
     captured_buttons |= mb_views_button_of(msg, wp);
-    // (not on a non-activating embedded surface: the press the page's, the keys left where the host has them)
-    if (mb_app_may_focus(v->wid)) {
+    // (not on a non-activating embedded surface or an activateOnPress: false panel: the press reaches the page,
+    // while keyboard focus stays where it was)
+    if (mb_app_may_focus_on_press(v->wid)) {
       browser_focus_elsewhere(v);
       v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }

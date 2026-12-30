@@ -588,9 +588,12 @@ int mb_views_button_of(unsigned msg, uintptr_t wp);
 // its that had it is given it back.
 void mb_views_window_left(int wid);
 void mb_views_focus_back(int wid);
-// whether a press on window `wid` gives it the keys (not a non-activating embedded surface's, embed_flags.h):
-// a web view's press moves the keys to its page only where it does
+// whether window `wid` may take keyboard focus (not a non-activating embedded surface, embed_flags.h):
+// explicit focus requests (NativeView::focus, focus_back, foreground IME recovery) check this
 int mb_app_may_focus(int wid);
+// whether a pointer press on window `wid` moves keyboard focus to it (false for non-activating embedded surfaces
+// and standalone Windows panels with "activateOnPress": false, embed_flags.h)
+int mb_app_may_focus_on_press(int wid);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);

@@ -409,6 +409,65 @@ static void test_root_cloak(void) {
   CHECK(!dwm_cloaked[1] && !dwm_cloaked[2] && !dwm_cloaked[3] && clk_settled());
 }
 
+static void test_win_panel_activate_on_press(void) {
+  CHECK(MB_WIN_PA_NOACTIVATE == 3);
+
+  // Standalone floating panel with "activateOnPress": false:
+  // - mouse and primary-touch presses return MA_NOACTIVATE / PA_NOACTIVATE
+  // - press-time focus (SetFocus / WebView2 press MoveFocus) is skipped
+  // - explicit focus (mb_embed_should_focus -> NativeView::focus, focus_back, foreground IME) stays allowed
+  // - .moves_window(true) double-click auto-maximize/restore is skipped
+  CHECK(mb_win_panel_non_activating_on_press(0, 1, 1) == 1);
+  CHECK(mb_win_mouse_activate(0, 0, 1, 1) == MB_EMBED_MA_NOACTIVATE);
+  CHECK(mb_win_pointer_activate(0, 1, 1) == MB_WIN_PA_NOACTIVATE);
+  CHECK(mb_win_should_focus_on_press(0, 0, 1, 1) == 0);
+  CHECK(mb_embed_should_focus(0, 0) == 1);
+  CHECK(mb_win_should_dblclick_zoom(0, 1, 1) == 0);
+  // Unknown or embedded-only flags on a standalone panel do not change its behavior.
+  CHECK(mb_win_mouse_activate(0, MB_EMBED_FLAGS_MASK, 1, 1) == MB_EMBED_MA_NOACTIVATE);
+  CHECK(mb_win_should_focus_on_press(0, MB_EMBED_FLAGS_MASK, 1, 1) == 0);
+
+  // Default omitted or "activateOnPress": true: standalone panel keeps existing activating/focus/dblclick behavior.
+  CHECK(mb_win_panel_non_activating_on_press(0, 1, 0) == 0);
+  CHECK(mb_win_mouse_activate(0, 0, 1, 0) == MB_EMBED_MA_DEFAULT);
+  CHECK(mb_win_pointer_activate(0, 1, 0) == MB_EMBED_MA_DEFAULT);
+  CHECK(mb_win_should_focus_on_press(0, 0, 1, 0) == 1);
+  CHECK(mb_win_should_dblclick_zoom(0, 1, 0) == 1);
+  CHECK(mb_win_mouse_activate(0, MB_EMBED_NON_ACTIVATING, 1, 0) == MB_EMBED_MA_DEFAULT);
+  CHECK(mb_win_should_focus_on_press(0, MB_EMBED_NON_ACTIVATING, 1, 0) == 1);
+
+  // Non-panel top-level windows are unaffected even if no_activate_on_press is set.
+  for (int no_act = 0; no_act <= 1; no_act++) {
+    CHECK(mb_win_panel_non_activating_on_press(0, 0, no_act) == 0);
+    CHECK(mb_win_mouse_activate(0, 0, 0, no_act) == MB_EMBED_MA_DEFAULT);
+    CHECK(mb_win_pointer_activate(0, 0, no_act) == MB_EMBED_MA_DEFAULT);
+    CHECK(mb_win_should_focus_on_press(0, 0, 0, no_act) == 1);
+    CHECK(mb_win_should_dblclick_zoom(0, 0, no_act) == 1);
+  }
+
+  // Embedded child surfaces follow embed_flags only; panel / no_activate_on_press never alter them.
+  int embedded_vals[] = {1, 5, -1};
+  for (int ei = 0; ei < 3; ei++) {
+    int embedded = embedded_vals[ei];
+    for (int32_t f = 0; f <= 3; f++) {
+      for (int hi = 0; hi <= 1; hi++) {
+        int32_t flags = f | (hi ? (int32_t)0x40000000 : 0) | (hi ? 4 : 0);
+        for (int panel = 0; panel <= 1; panel++) {
+          for (int no_act = 0; no_act <= 1; no_act++) {
+            CHECK(mb_win_panel_non_activating_on_press(embedded, panel, no_act) == 0);
+            CHECK(mb_win_mouse_activate(embedded, flags, panel, no_act) ==
+                  mb_embed_win_mouse_activate(embedded, flags));
+            CHECK(mb_win_pointer_activate(embedded, panel, no_act) == MB_EMBED_MA_DEFAULT);
+            CHECK(mb_win_should_focus_on_press(embedded, flags, panel, no_act) ==
+                  mb_embed_should_focus(embedded, flags));
+            CHECK(mb_win_should_dblclick_zoom(embedded, panel, no_act) == 1);
+          }
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
   // The values the C ABI and hostapi (embed_non_activating, embed_click_through) share.
   CHECK(MB_EMBED_NON_ACTIVATING == 1);
@@ -602,6 +661,7 @@ int main(void) {
   test_present_flags();
   test_bounds_and_reentry();
   test_root_cloak();
+  test_win_panel_activate_on_press();
 
   if (failed) return 1;
   printf("embed_flags_test: ok\n");
