@@ -1,0 +1,385 @@
+import "collections"
+import "signals"
+
+fn slg_way() -> Flight {
+  Flight::{ way: fn(_ : Double) { (160.0, fn(t : Double) { dclamp(t / 160.0, 0.0, 1.0) }) } }
+}
+
+fn slg_drawn(t : Tree, v : View) -> Bool {
+  let seen = signals::ref_new(false)
+  t.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if c.id == v.id() && a > 0.0 { seen.v = true }
+    false
+  })
+  seen.v
+}
+
+test "shared leaving guard: a -> b -> a while old a is leaving reports zero faults" {
+  let phase = signals::signal(0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(320.0).height(240.0)
+    r.show(fn() { phase.get() == 0 }, fn(v) {
+      v.over(true).offset((20.0, 20.0)).width(80.0).height(60.0).ground(0x226699FFL).shared("photo/a", slg_way())
+    }, leave=240.0)
+    r.show(fn() { phase.get() == 1 }, fn(v) {
+      v.over(true).offset((120.0, 20.0)).width(80.0).height(60.0).ground(0x669922FFL).shared("photo/b", slg_way())
+    }, leave=240.0)
+    r.show(fn() { phase.get() == 2 }, fn(v) {
+      v.over(true).offset((40.0, 100.0)).width(120.0).height(90.0).ground(0x226699FFL).shared("photo/a", slg_way())
+    }, leave=240.0)
+  })
+  t.frame(320.0, 240.0, now=0.0)
+  t.event(20.0, fn() { phase.set(1) })
+  t.frame(320.0, 240.0, now=40.0)
+  t.frame(320.0, 240.0, now=60.0)
+  // Old "photo/a" is still leaving (leave=240ms); new "photo/a" appears immediately.
+  t.event(80.0, fn() { phase.set(2) })
+  for now in [100.0, 120.0, 180.0, 260.0, 360.0] {
+    t.frame(320.0, 240.0, now=now)
+  }
+  let got = fs.exit()
+  t.dispose()
+  debug_assert(got.is_empty(), "expected zero faults for a -> b -> a during leave, got: " + got.join(" | "))
+}
+
+test "shared leaving guard: nested leaving container and rapid a -> b -> a -> b report zero faults" {
+  let page = signals::signal(0)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(320.0).height(240.0)
+    r.show(fn() { page.get() == 0 }, fn(wrap) {
+      wrap.over(true).width(320.0).height(240.0)
+      wrap.box(fn(pic) {
+        pic.offset((16.0, 16.0)).width(64.0).height(64.0).ground(0x226699FFL).shared("hero", slg_way())
+      })
+    }, leave=240.0)
+    r.show(fn() { page.get() == 1 }, fn(wrap) {
+      wrap.over(true).width(320.0).height(240.0)
+      wrap.box(fn(pic) {
+        pic.offset((140.0, 16.0)).width(64.0).height(64.0).ground(0x996622FFL).shared("other", slg_way())
+      })
+    }, leave=240.0)
+    r.show(fn() { page.get() == 2 }, fn(wrap) {
+      wrap.over(true).width(320.0).height(240.0)
+      wrap.box(fn(pic) {
+        pic.offset((60.0, 80.0)).width(120.0).height(90.0).ground(0x226699FFL).shared("hero", slg_way())
+      })
+    }, leave=240.0)
+  })
+  t.frame(320.0, 240.0, now=0.0)
+  let mut now = 20.0
+  for next in [1, 2, 1, 0, 1, 2] {
+    t.event(now, fn() { page.set(next) })
+    t.frame(320.0, 240.0, now=now + 16.0)
+    now += 32.0
+  }
+  for _ in 0..<20 {
+    t.frame(320.0, 240.0, now=now)
+    now += 16.0
+  }
+  let got = fs.exit()
+  t.dispose()
+  debug_assert(got.is_empty(), "expected zero faults for nested rapid transitions, got: " + got.join(" | "))
+}
+
+test "shared leaving guard: stays thumbnail remains visible when reopening during leave" {
+  let open = signals::signal(false)
+  let thumb_ref : signals::Ref[Option[View]] = ref_new(None)
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(320.0).height(240.0)
+    r.box(fn(thumb) {
+      thumb_ref.v = Some(thumb)
+      thumb.over(true).offset((20.0, 20.0)).width(60.0).height(60.0).ground(0x3366CCFFL).shared("thumb/a", slg_way(), stays=true)
+    })
+    r.show(fn() { open.get() }, fn(overlay) {
+      overlay.over(true).width(320.0).height(240.0)
+      overlay.box(fn(pic) {
+        pic.over(true).offset((80.0, 40.0)).width(160.0).height(120.0).ground(0x3366CCFFL).shared("thumb/a", slg_way(), with_stays=true)
+      })
+    }, leave=240.0)
+  })
+  t.frame(320.0, 240.0, now=0.0)
+  let thumb = collections::opt_unwrap(thumb_ref.v)
+  debug_assert(slg_drawn(t, thumb), "thumbnail visible at rest")
+
+  // Open -> close (leaving) -> reopen before leave completes, sampling every 20 ms.
+  t.event(20.0, fn() { open.set(true) })
+  let mut now = 40.0
+  while now <= 220.0 {
+    t.frame(320.0, 240.0, now=now)
+    now += 20.0
+  }
+  t.event(240.0, fn() { open.set(false) })
+  let mut saw_thumb_back = false
+  let mut vanished_after_back = false
+  now = 260.0
+  while now <= 320.0 {
+    t.frame(320.0, 240.0, now=now)
+    if slg_drawn(t, thumb) { saw_thumb_back = true }
+    now += 20.0
+  }
+  t.event(340.0, fn() { open.set(true) })
+  now = 360.0
+  while now <= 620.0 {
+    t.frame(320.0, 240.0, now=now)
+    now += 20.0
+  }
+  // Close again and sample every 20 ms to verify thumbnail lands and never disappears.
+  t.event(640.0, fn() { open.set(false) })
+  saw_thumb_back = false
+  now = 660.0
+  while now <= 1060.0 {
+    t.frame(320.0, 240.0, now=now)
+    let vis = slg_drawn(t, thumb)
+    if vis {
+      saw_thumb_back = true
+    } else if saw_thumb_back {
+      vanished_after_back = true
+    }
+    now += 20.0
+  }
+  let got = fs.exit()
+  t.dispose()
+  debug_assert(got.is_empty(), "expected zero faults during stays reopen, got: " + got.join(" | "))
+  debug_assert(saw_thumb_back, "thumbnail must reappear after closing")
+  debug_assert(!vanished_after_back, "thumbnail must not vanish after landing back")
+}
+
+test "shared leaving guard: same-frame and cross-frame live duplicates still fault" {
+  let both = signals::signal(false)
+  let fs_same = faults_enter()
+  let t1 = Tree::new(fn(r) {
+    r.width(240.0).height(200.0)
+    r.show(fn() { both.get() }, fn(wrap) {
+      wrap.box(fn(a) { a.width(40.0).height(40.0).ground(0x112233FFL).shared("dup/same", slg_way()) })
+      wrap.box(fn(b) { b.width(40.0).height(40.0).ground(0x332211FFL).shared("dup/same", slg_way()) })
+    })
+  })
+  t1.frame(240.0, 200.0, now=0.0)
+  t1.event(20.0, fn() { both.set(true) })
+  t1.frame(240.0, 200.0, now=36.0)
+  let got_same = fs_same.exit()
+  t1.dispose()
+  debug_assert(!got_same.is_empty(), "same-frame duplicate moving shared id must fault")
+
+  let open = signals::signal(false)
+  let fs_cross = faults_enter()
+  let t2 = Tree::new(fn(r) {
+    r.width(240.0).height(200.0)
+    r.box(fn(a) { a.width(40.0).height(40.0).ground(0x112233FFL).shared("dup/cross", slg_way()) })
+    r.show(fn() { open.get() }, fn(b) {
+      b.over(true).offset((80.0, 80.0)).width(40.0).height(40.0).ground(0x332211FFL).shared("dup/cross", slg_way())
+    })
+  })
+  t2.frame(240.0, 200.0, now=0.0)
+  t2.event(20.0, fn() { open.set(true) })
+  t2.frame(240.0, 200.0, now=36.0)
+  let got_cross = fs_cross.exit()
+  t2.dispose()
+  debug_assert(!got_cross.is_empty(), "cross-frame duplicate moving shared id must fault")
+}
+
+fn slg_list_dup(kind : Int, far : Double) -> Array[String] {
+  let s = Scroll::list()
+  let page = signals::signal(0)
+  let open = signals::signal(false)
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let shape : (Int) -> Int = fn(k) { if k == 0 { 0 } else { 1 } }
+  let pic : (View) -> Unit = fn(b) { b.width(50.0).height(30.0).ground(0x226699FFL).shared("row/0", slg_way()) }
+  let made : (View, () -> Int) -> Unit = fn(row, _k) { row.height(40.0); if row.reused_kind() == Some(0) { row.box(pic) } }
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(240.0).height(300.0)
+    r.box(fn(l) {
+      l.width(240.0).height(160.0)
+      if kind == 0 {
+        l.scrolls_reused(s, fn() { keys }, made, shape=shape, est=40.0, at_once=true)
+      } else if kind == 1 {
+        l.each(fn() { if page.get() == 0 { [0, 1] } else { [1] } }, fn(k) { k }, fn(row, k) {
+          row.height(40.0); if k.untracked() == 0 { row.box(pic) }
+        }, keeps=fn() { [0, 1] }, at_once=true)
+      } else {
+        l.pick_kept(fn() { page.get() }, fn(row, k) {
+          row.height(40.0); if k == 0 { row.box(pic) }
+        }, at_once=true)
+      }
+    })
+    r.show(fn() { open.get() }, fn(v) {
+      v.over(true).offset((20.0, 180.0)).width(100.0).height(80.0).ground(0x992266FFL).shared("row/0", slg_way())
+    })
+  })
+  t.frame(240.0, 300.0, now=0.0)
+  t.event(20.0, fn() { s.put(far); page.set(1) })
+  for now in [32.0, 48.0, 64.0] { t.frame(240.0, 300.0, now=now) }
+  t.event(100.0, fn() { open.set(true) })
+  t.frame(240.0, 300.0, now=116.0)
+  t.event(140.0, fn() { s.put(0.0); page.set(0) })
+  t.frame(240.0, 300.0, now=156.0)
+  let got = fs.exit()
+  t.dispose()
+  got
+}
+
+test "shared leaving guard: parked hidden slot and out-of-tree kept rows still fault" {
+  debug_assert(!slg_list_dup(0, 41.0).is_empty(), "scrolls_reused hidden slot duplicate must fault")
+  debug_assert(!slg_list_dup(0, 440.0).is_empty(), "scrolls_reused out-of-tree kept duplicate must fault")
+  debug_assert(!slg_list_dup(1, 0.0).is_empty(), "each(keeps) out-of-tree duplicate must fault")
+  debug_assert(!slg_list_dup(2, 0.0).is_empty(), "pick_kept out-of-tree duplicate must fault")
+}
+
+fn slg_frame(t : Tree, now : Double) -> Unit {
+  t.frame(400.0, 300.0, now=now)
+  t.drawn_rev_taken() |> ignore
+}
+
+fn slg_on(t : Tree, pics : Array[View], id : String) -> Int {
+  let mut n = 0
+  for v in pics {
+    if v.alive() && !v.leaving_now() && v.shared_id() == Some(id) && t.attached(v.at) { n += 1 }
+  }
+  n
+}
+
+fn slg_run(t : Tree, pics : Array[View], id : String, from : Double, to : Double, most : signals::Ref[Int]) -> Int {
+  let mut both = 0
+  let mut now = from + 16.0
+  while now <= to {
+    slg_frame(t, now)
+    let n = slg_on(t, pics, id)
+    if n > most.v { most.v = n }
+    let mut d = 0
+    for v in pics {
+      if v.alive() && !v.leaving_now() && slg_drawn(t, v) { d += 1 }
+    }
+    if n > 1 && d > 1 { both += 1 }
+    now += 16.0
+  }
+  both
+}
+
+fn slg_pic(v : View, x : Double, id : String) -> Unit {
+  v.over(true).offset((x, 20.0)).width(60.0).height(40.0).ground(0x226699FFL).shared(id, slg_way())
+}
+
+// kind: 0 direct show; 1 page show; 2 each row; 3 show nested inside a page show.
+fn slg_come_back_dup(kind : Int) -> (Int, Bool, Int, Array[String]) {
+  let a_on = signals::signal(true)
+  let b_on = signals::signal(false)
+  let pics : Array[View] = []
+  let fs = faults_enter()
+  let pic : (View) -> Unit = fn(v) { pics.push(v); slg_pic(v, 20.0, "back/k") }
+  let t = Tree::new(fn(r) {
+    r.width(400.0).height(300.0)
+    if kind == 0 {
+      r.show(fn() { a_on.get() }, pic, leave=300.0)
+    } else if kind == 1 {
+      r.show(fn() { a_on.get() }, fn(p) { p.width(200.0).height(100.0); p.box(pic) }, leave=300.0)
+    } else if kind == 2 {
+      r.each(fn() { if a_on.get() { [1, 2] } else { [2] } }, fn(i) { i }, fn(row, i) {
+        row.width(100.0).height(50.0)
+        if i.untracked() == 1 { row.box(pic) }
+      }, leave=300.0)
+    } else {
+      r.show(fn() { a_on.get() }, fn(p) { p.width(200.0).height(100.0); p.show(fn() { true }, pic, leave=100.0) }, leave=300.0)
+    }
+    r.show(fn() { b_on.get() }, fn(v) { pics.push(v); slg_pic(v, 200.0, "back/k") })
+  })
+  let most = signals::ref_new(0)
+  slg_frame(t, 0.0)
+  t.event(20.0, fn() { a_on.set(false) })
+  slg_run(t, pics, "back/k", 20.0, 68.0, most) |> ignore
+  t.event(80.0, fn() { b_on.set(true) })
+  slg_run(t, pics, "back/k", 80.0, 128.0, most) |> ignore
+  let one_then = most.v == 1
+  t.event(140.0, fn() { a_on.set(true) })
+  let both = slg_run(t, pics, "back/k", 140.0, 1740.0, most)
+  let got = fs.exit()
+  let made = pics.length()
+  t.dispose()
+  (made, one_then, both, got)
+}
+
+test "shared leaving guard: come_back creating live duplicate still faults" {
+  let labels = ["direct show", "page show", "each row", "nested show in page"]
+  for kind in 0..<4 {
+    let (made, one_then, both, got) = slg_come_back_dup(kind)
+    debug_assert(made == 2 && one_then && both == 100, labels[kind] + " must leave two live drawn nodes after come_back")
+    debug_assert(!got.is_empty(), labels[kind] + " come_back duplicate must fault")
+  }
+}
+
+// kind: 0 alternating shows; 1 pick with at_once=true; 2 pick with leave=240.0 (unseen page let go of at once).
+fn slg_replaced_while_older_leaves(kind : Int) -> (Int, Int, Array[String]) {
+  let a_on = signals::signal(true)
+  let which = signals::signal(0)
+  let pics : Array[View] = []
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(400.0).height(300.0)
+    let page : (View, Int) -> Unit = fn(p, k) {
+      p.width(300.0).height(100.0)
+      if k > 0 {
+        p.box(fn(v) { pics.push(v); slg_pic(v, 20.0 + 90.0 * k.to_double(), "swap/k") })
+      }
+    }
+    r.show(fn() { a_on.get() }, fn(v) { pics.push(v); slg_pic(v, 20.0, "swap/k") }, leave=300.0)
+    if kind == 1 {
+      r.pick(fn() { which.get() }, page, at_once=true)
+    } else if kind == 2 {
+      r.pick(fn() { which.get() }, page, leave=240.0)
+    } else {
+      r.show(fn() { which.get() == 1 }, fn(p) { page(p, 1) })
+      r.show(fn() { which.get() == 2 }, fn(p) { page(p, 2) })
+    }
+  })
+  let most = signals::ref_new(0)
+  slg_frame(t, 0.0)
+  t.event(20.0, fn() { a_on.set(false) })
+  slg_run(t, pics, "swap/k", 20.0, 68.0, most) |> ignore
+  t.event(80.0, fn() { which.set(1) })
+  slg_run(t, pics, "swap/k", 80.0, 128.0, most) |> ignore
+  t.event(140.0, fn() { which.set(2) })
+  slg_run(t, pics, "swap/k", 128.0, 1740.0, most) |> ignore
+  let got = fs.exit()
+  let made = pics.length()
+  t.dispose()
+  (made, most.v, got)
+}
+
+test "shared leaving guard: same-change replacement while older node leaves reports zero faults" {
+  let labels = ["show alternation", "pick at_once", "pick with leave"]
+  for kind in 0..<3 {
+    let (made, most, got) = slg_replaced_while_older_leaves(kind)
+    debug_assert(made == 3 && most == 1, labels[kind] + " must keep at most one live node")
+    debug_assert(got.is_empty(), labels[kind] + " must report zero faults, got: " + got.join(" | "))
+  }
+}
+
+test "shared leaving guard: new node created inside leaving container reports zero faults" {
+  let page = signals::signal(true)
+  let inner = signals::signal(false)
+  let other_on = signals::signal(false)
+  let pics : Array[View] = []
+  let fs = faults_enter()
+  let t = Tree::new(fn(r) {
+    r.width(400.0).height(300.0)
+    r.show(fn() { page.get() }, fn(p) {
+      p.width(300.0).height(100.0)
+      p.show(fn() { inner.get() }, fn(v) { pics.push(v); slg_pic(v, 20.0, "inside/k") })
+    }, leave=300.0)
+    r.show(fn() { other_on.get() }, fn(v) { pics.push(v); slg_pic(v, 200.0, "inside/k") })
+  })
+  let most = signals::ref_new(0)
+  slg_frame(t, 0.0)
+  t.event(20.0, fn() { page.set(false); other_on.set(true) })
+  slg_run(t, pics, "inside/k", 20.0, 68.0, most) |> ignore
+  t.event(80.0, fn() { inner.set(true) })
+  slg_run(t, pics, "inside/k", 80.0, 1680.0, most) |> ignore
+  let got = fs.exit()
+  let made = pics.length()
+  t.dispose()
+  debug_assert(made == 2 && most.v == 1, "must keep at most one live node when inner node is created in leaving container")
+  debug_assert(got.is_empty(), "creating inside leaving container must report zero faults, got: " + got.join(" | "))
+}

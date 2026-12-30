@@ -32,8 +32,10 @@ import "color"
 // one change: a page's list's blocks shown by their count in one pass of its fill, then not in a later; or made in a
 // box placed before, the box let go of in the same change) is none to fly from (Tree::departs_of, Node's `placed`).
 // Two of an id let go of or made in one change, or one made while another of its id lives, is a fault (Tree::fault: a
-// test fails), and none of them flies. A pair made again on its way (opened, then closed before it is there) sets out
-// from where it is drawn then, its old copy let go of at once.
+// test fails), and none of them flies. A node leaving or held by one that is, or the one let go of in that same change,
+// counts as no other living one (and one made in what is leaving faults nothing); if what was leaving comes back while
+// another still lives, the fault is told as the next pass ends. A pair made again on its way (opened, then closed
+// before it is there) sets out from where it is drawn then, its old copy let go of at once.
 // One end may stay where it is (View::shared's `stays`: a picture's thumbnail, the other end the picture opened over
 // everything): it is never let go of for a flight nor made for one, and pairs with no other that stays. One that moves
 // may fly with one that stays alone (`with_stays`): made in the place of another of its id that moves (the picture's
@@ -1151,6 +1153,42 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
 }
 
 ///|
+/// Whether another that moves of `id` lives than node `but` and than `gone` (the one let go of in this very change, -1:
+/// none), neither leaving nor held by one that is; none where `but` itself leaves so. Looked for through the whole tree,
+/// only where a fault may be told.
+fn Tree::shared_other_lives(self : Tree, id : String, but : Int, gone : Int) -> Bool {
+  guard !self.leaving_at(but) else { return false }
+  for at, n in self.nodes {
+    if at == but || at == gone || !n.is_live() || n.interact.motion.share_stays || n.interact.motion.share != Some(id) { continue }
+    if !self.leaving_at(at) { return true }
+  }
+  false
+}
+
+///|
+/// What came back as it left (View::come_back) while another of its id was there: told where both live still as the next
+/// pass is over, what the change let go of let go of and the ids said By read by then.
+fn Tree::shared_back_told(self : Tree) -> Unit {
+  let back = self.motion_aux().back
+  guard !back.is_empty() else { return }
+  let tops = back.copy()
+  back.clear()
+  let faults : Array[(NodeId, String)] = []
+  for at, n in self.nodes {
+    guard n.is_live() && !n.interact.motion.share_stays && n.interact.motion.share is Some(id) else { continue }
+    guard collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) > 1 else { continue }
+    if collections::arr_search_by(tops, fn(top) { self.alive_id(top) && self.holds_at(top.at, at) }) is Some(_) && self.shared_other_lives(id, at, -1) {
+      faults.push((NodeId::{ at: at, gen: n.gen() }, "shared: \{id} made while another of it lives"))
+    }
+  }
+  for f in faults {
+    if self.alive_id(f.0) {
+      self.fault(f.0, f.1)
+    }
+  }
+}
+
+///|
 /// Whether node `n` (one that stays: View::shared's `stays`) is drawn nowhere now: one of its id that moves lives.
 fn Tree::stays_hidden(self : Tree, n : Node) -> Bool {
   match n.interact.motion.share {
@@ -2108,7 +2146,10 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       let under = if come >= 0 { made[come] } else { deps[gone].node }
       self.fault(under, "shared: \{id} let go of or made more than once in one change")
     } else if come >= 0 && living > 1 {
-      self.fault(made[come], "shared: \{id} made while another of it lives")
+      // (one on its way out, or held by one that is, is no other of it: what comes is there at once, nothing flies)
+      if self.shared_other_lives(id, made[come].at, if gone >= 0 { deps[gone].node.at } else { -1 }) {
+        self.fault(made[come], "shared: \{id} made while another of it lives")
+      }
     } else if gone >= 0 && come >= 0 {
       // (one said `with_stays` made in the place of another that moves: the same thing made again, there at once, the
       // old let go of with the rest)
@@ -2967,6 +3008,7 @@ fn Tree::share_rest(self : Tree, at : Int) -> Bool {
 /// again, as one made: in a change, flying out from where what stays of it is drawn (Tree::pairs_now), else there at
 /// once, what stays drawn nowhere.
 fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
+  if self.sharing() { self.motion_aux().back.push(NodeId::{ at: top, gen: self.nodes[top].gen() }) }
   let rested = self.motion_aux().rested
   guard rested.length() > 0 else { return }
   let back : Array[(Int, String, Bool)] = []
@@ -3745,6 +3787,8 @@ struct TreeMotionAux {
   // (one that moves flown back to where its id stays while what holds it leaves: its making, its id, and whether a
   // list's fill has it hidden as a spare meanwhile, Tree::share_rest)
   rested : collections::OrderedMap[Int, (Int, String, Bool)]
+  // (what came back as it left since the last pass was over, Tree::shared_back_told)
+  back : Array[NodeId]
 }
 
 ///|
@@ -3781,6 +3825,7 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     apart: collections::ordered_map_new(),
     fade_out: collections::ordered_map_new(),
     rested: collections::ordered_map_new(),
+    back: [],
   }
   tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
@@ -3815,6 +3860,7 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     aux.apart.clear()
     aux.fade_out.clear()
     aux.rested.clear()
+    aux.back.clear()
   }
 }
 
@@ -4350,15 +4396,17 @@ pub fn Tree::lifted_at(self : Tree, at : Int) -> Bool {
 fn Tree::departures_kept_go(self : Tree) -> Unit {
   guard tree_motion_auxs.v.length() > 0 else { return }
   let kept = self.motion_aux().kept_departures
-  guard !kept.is_empty() else { return }
-  let all = kept.copy()
-  kept.clear()
-  for k in all {
-    let d = k.0
-    if !d.leaving && self.alive_id(d.held) {
-      self.handle(d.held.at).let_go()
+  if !kept.is_empty() {
+    let all = kept.copy()
+    kept.clear()
+    for k in all {
+      let d = k.0
+      if !d.leaving && self.alive_id(d.held) {
+        self.handle(d.held.at).let_go()
+      }
     }
   }
+  self.shared_back_told()
 }
 
 ///|
