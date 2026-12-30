@@ -83,10 +83,8 @@ let occlude_found : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::
 let occlude_passed : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-/// The window's trees (by Tree::phys_id) whose last paint passed over anything under a cover: any non-quiet frame or
-/// frame with active looks, wakes, motion or resident reads is painted rather than drawn of its looks alone
-/// (frame_watch.pion: preventing a cover's look from fading or moving over omitted content), while fully quiet idle
-/// frames stay on `looks_frame`.
+/// Trees whose last paint passed over content under a cover. Before reusing that paint,
+/// check the inputs that can change outside the frame and paint watches (occlude_needs_paint).
 // invar-process-global: process-wide occlusion cache keyed by tree phys_id
 let occlude_hid : Map[Int, Bool] = Map::new()
 
@@ -406,6 +404,8 @@ fn occlude_begin(self : Ctx, tree : view::Tree, phys : Int, root : Int, paint : 
   // (what has the focus, a node of the tree's: drawn, with what holds it, its touch handles over everything; one of an
   // old view's, of a document surface (its blocks' handles drawn over everything from within it) or of an island
   // hosted: nothing passed over this frame)
+  // A change of focus changes which subtree must be kept, even without a new layout.
+  hand.focus_id.get() |> ignore
   if self.focus != 0 {
     match tree_said_ids.get(self.focus) {
       Some(fid) if tree.lives(fid) && !tree_doc_surfaces.contains(fid) && !old_box_of.contains(fid) => occlude_keeps.push(fid)
@@ -516,7 +516,6 @@ fn occlude_end(phys : Int, paint : Bool) -> Unit {
   } else {
     occlude_seen.remove(phys)
   }
-  // (this paint passing over anything: the window's next active frame painted)
   if !paint {
     ()
   } else if occlude_passed.v != occlude_passed_from.v ||
@@ -651,8 +650,7 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
 }
 
 ///|
-/// Whether the last paint of the window's tree now passed over anything under a cover (occlude_hid): its next active
-/// frame repaints (frame_watch.pion), while quiet frames at rest may stay on looks_alone.
+/// Whether the last paint of the window's tree now passed over anything under a cover (occlude_hid).
 fn occlude_hid_now() -> Bool {
   if occlude_hid.length() == 0 {
     return false
@@ -718,21 +716,45 @@ fn glides_unseen(t : Double) -> Bool {
 }
 
 ///|
-/// Whether any fast-path `node_turns` entry changed angle since the last paint (e.g. via `on_before_frame` after
-/// `frame_quiet.v` was sampled), which could uncover pixels under a 0-angle opaque cover.
-fn occlude_turn_changed() -> Bool {
-  if node_turns.is_empty() {
-    return false
+/// The frame and paint watches already cover window size, layout, focus and changes to
+/// the tree's drawing. A timer or a signal write alone says nothing about the cover.
+/// Recheck the untracked layers and transforms after the before-frame hooks have run.
+fn occlude_needs_paint(c : Ctx, t : Double) -> Bool {
+  if looks_base.looks || looks_own.cycling || (looks_own.wake >= 0.0 && t >= looks_own.wake) ||
+  c.motion_left || view_resident_read() || hand.focus_id.untracked() != c.focus {
+    return true
   }
-  match view_app.v {
-    Some(tree) => {
-      for h in node_turns {
-        if tree.turn_angle_of(h.id) != h.applied_r {
-          return true
-        }
-      }
-      false
+  guard view_app.v is Some(tree) else { return true }
+  let phys = tree.phys_id()
+  if !occlude_enabled.v || !view_cull_enabled.v || shooting.v || dry_run_glyphs.v ||
+  c.reveal.on || tree.reveals_any() || perspective_has_tree(phys) || perspective_strips_has_tree(phys) ||
+  tree.has_particle_flights() || tree.flights_now() || tree.scrims_up() ||
+  !tree.raised_blocks_for_paint().is_empty() || !view::magnifiers_kept().is_empty() ||
+  ((!nav_veils.is_empty() || !nav_clips.is_empty()) && occlude_nav_active(tree, t, c.width, c.height)) {
+    return true
+  }
+  for h in node_turns {
+    if tree.turn_angle_of(h.id) != h.applied_r {
+      return true
     }
-    None => false
   }
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut veil = false
+  let mut now : Option[(Double, Double, Double, Double)] = None
+  for h in node_looks {
+    if h.at >= c.ninst {
+      continue
+    }
+    // The query is shared, but each instance has its own applied transform.
+    if h.id != last || h.is_nav_veil != veil {
+      last = h.id
+      veil = h.is_nav_veil
+      now = if veil { nav_veil_look_at(last, t) } else { tree.node_look_at(last, t) }
+    }
+    guard now is Some((a, x, y, _)) else { return true }
+    if a != h.applied_a || (!h.alpha_only && (x != h.applied_x || y != h.applied_y)) {
+      return true
+    }
+  }
+  false
 }
