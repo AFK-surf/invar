@@ -342,6 +342,60 @@ PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
 PARTIAL_APPLE_NATIVE_STEP = "Apple native coverage (apple-native ran)"
 MACOS_NATIVE_EXEC_STEP = "Run Apple/iOS native & Metal WebGL shader checks (pipelined)"
 
+WARM_ONLY_ARM64_MODE_STEP = "macOS arm64 warm-only mode (exact-tree PR verified)"
+WARM_ONLY_ARM64_SAVED_STEP = "macOS arm64 cache warmed (exact-tree PR verified)"
+WARM_ONLY_NATIVE_MODE_STEP = "macOS native warm-only mode (exact-tree PR verified)"
+WARM_ONLY_APPLE_NATIVE_STEP = "Apple native cache warmed (exact-tree PR verified)"
+WARM_ONLY_SMOKE_MODE_STEP = "macOS smoke warm-only mode (exact-tree PR verified)"
+WARM_ONLY_SMOKE_STEP = "macOS smoke cstub-cdylib cache warmed (exact-tree PR verified)"
+
+# Meta-infrastructure paths that prevent push:main from entering cache-warm-only mode:
+# any change to workflows, reuse/placement gates, or test/build harnesses fails open to full runs.
+WARM_ONLY_BLOCKING_PATHS = (
+    "scripts/ci-pr-reuse.py",
+    "scripts/ci-macos-relevant.py",
+    "scripts/ci-macos-pkgs.py",
+    "scripts/ci-warm-smoke-cas.py",
+    "scripts/check-ios-host.sh",
+    "scripts/check-mac-update-kill.sh",
+    "scripts/test-invar-cli.sh",
+    "scripts/ci-caches/**",
+    "scripts/test-ci-caches.mjs",
+    "examples/embed_host/run_smoke.sh",
+    "examples/worker_app/scripts/verify-mt.sh",
+    "packages/host/tests/mac_update_kill_test.m",
+    "packages/host/tests/mac_kill_step.c",
+    "packages/host/tests/mac_app_stubs.h",
+    "packages/host_remote/tests/check.sh",
+    "packages/host/remote/check_metal.sh",
+)
+
+# Exact ordered hashFiles(...) patterns for macOS CSTUB_HASH (pion-cstub-cdylib-v2-*).
+# self_test() verifies this list matches ci.yml verbatim.
+MACOS_CSTUB_HASH_PATTERNS = (
+    "packages/**/pion.toml",
+    "examples/**/pion.toml",
+    "packages/**/*.c",
+    "packages/**/*.m",
+    "packages/**/*.h",
+    "packages/host/native/corner.sl",
+    "!packages/host/native/win.h",
+    "!packages/host/native/win_*",
+    "!packages/host/native/android_*",
+    "!packages/host/native/android/**",
+    "!packages/host/native/linux.h",
+    "!packages/host/native/linux_*",
+    "!packages/host/native/ios_*",
+    "!packages/**/*_test.c",
+    "!packages/**/*_test.m",
+    "!packages/**/*_test.h",
+    "!packages/host_remote/tests/consumer.m",
+    "!packages/host_remote/tests/producer.m",
+    "!packages/host_remote/tests/reliability.m",
+    "!packages/host_remote/tests/target.m",
+    "!packages/host_remote/tests/bench_hair/**",
+)
+
 # Unconditional ubuntu-latest gate jobs emit this step only on same-repo PRs targeting main.
 # GitHub clears workflow_runs[].pull_requests to [] after merge, so push:main checks this marker
 # on every reused PR run to prove the run targeted main at execution time.
@@ -1185,7 +1239,75 @@ def has_full_coverage(job_name: str, job_obj: dict) -> bool:
     return has_step(job_obj, step_name)
 
 
+def _glob_to_re(pattern: str) -> re.Pattern[str]:
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+_MACOS_CSTUB_HASH_RES = tuple(
+    (pat.startswith("!"), _glob_to_re(pat[1:] if pat.startswith("!") else pat))
+    for pat in MACOS_CSTUB_HASH_PATTERNS
+)
+
+
+def path_invalidates_macos_cstub_cdylib(path: str) -> bool:
+    """Return True if path affects macOS CSTUB_HASH (ordered hashFiles include/exclude semantics)."""
+    norm = normalize_path(path)
+    matched = False
+    for negated, regex in _MACOS_CSTUB_HASH_RES:
+        if regex.match(norm):
+            matched = not negated
+    return matched
+
+
+def path_blocks_cache_warm_only(workflow: str, path: str) -> bool:
+    """Return True if touching path forces a full push:main run instead of cache-warm-only."""
+    norm = normalize_path(path)
+    block_patterns = (workflow, f".github/workflows/{workflow}") + COMMON_INVALIDATE + WARM_ONLY_BLOCKING_PATHS
+    return any(fnmatch.fnmatchcase(norm, p) for p in block_patterns)
+
+
+def has_warm_only_cache_fresh(job: str, job_obj: dict) -> bool:
+    """For warm-only main runs, require the matching cache-warmed marker step."""
+    if job == "macos-arm64" and has_step(job_obj, WARM_ONLY_ARM64_MODE_STEP):
+        return has_step(job_obj, WARM_ONLY_ARM64_SAVED_STEP)
+    if job == "macos-native" and has_step(job_obj, WARM_ONLY_NATIVE_MODE_STEP):
+        return has_step(job_obj, WARM_ONLY_APPLE_NATIVE_STEP)
+    return True
+
+
 def has_apple_native_coverage(job_obj: dict) -> bool:
+    return (
+        has_step(job_obj, FULL_COVERAGE_STEPS["macos-native"])
+        or has_step(job_obj, PARTIAL_APPLE_NATIVE_STEP)
+        or has_step(job_obj, WARM_ONLY_APPLE_NATIVE_STEP)
+    )
+
+
+def has_apple_native_pr_test_coverage(job_obj: dict) -> bool:
+    """Only accept real test execution on a PR (never a warm-only marker)."""
     return (
         has_step(job_obj, FULL_COVERAGE_STEPS["macos-native"])
         or has_step(job_obj, PARTIAL_APPLE_NATIVE_STEP)
@@ -1531,6 +1653,7 @@ def evaluate_reuse(
     now_epoch: float | None = None,
     current_run_id: int | None = None,
     macos_native_lanes: dict[str, Decision] | None = None,
+    macos_cache_warm_only: dict[str, Decision] | None = None,
 ) -> dict[str, Decision]:
     now = time.time() if now_epoch is None else now_epoch
 
@@ -1538,6 +1661,9 @@ def evaluate_reuse(
         if macos_native_lanes is not None:
             macos_native_lanes["apple_native"] = Decision(True, reason)
             macos_native_lanes["web_shaders"] = Decision(True, reason)
+        if macos_cache_warm_only is not None:
+            for wj in ("macos-arm64", "macos-smoke", "macos-native"):
+                macos_cache_warm_only[wj] = Decision(False, reason)
         return {job: Decision(True, reason) for job in jobs}
 
     if not repo or "/" not in repo:
@@ -1685,14 +1811,17 @@ def evaluate_reuse(
     parent_proof = None
     cached_pr_runs: object | None = None
     current_pr_run_id: int | None = None
+    exact_pr_succeeded: dict[str, dict] = {}
+    exact_pr_touched_paths: list[str] | None = None
 
     def run_pr_exact_tree_reuse() -> None:
         nonlocal partial_smoke_pr, partial_web_shaders_pr, parent_proof, cached_pr_runs, current_pr_run_id
+        nonlocal exact_pr_succeeded, exact_pr_touched_paths
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
                 f"repos/{repo}/actions/workflows/{workflow}/runs"
-                "?event=pull_request&status=completed&per_page=25"
+                "?event=pull_request&status=completed&per_page=100"
             )
         except Exception as exc:
             for j in candidates:
@@ -1764,6 +1893,7 @@ def evaluate_reuse(
                 )
             return
 
+        exact_pr_succeeded = pr_succeeded
         after_pr: list[str] = []
         for job in candidates:
             if job not in pr_succeeded:
@@ -1794,12 +1924,26 @@ def evaluate_reuse(
             for j in after_pr:
                 decisions[j] = Decision(True, "compare not ahead or >=300 files or malformed")
             return
+        exact_pr_touched_paths = touched_paths
 
         need_freshness: list[str] = []
         for job in after_pr:
             hit = next((p for p in touched_paths if path_invalidates_job(job, workflow, p)), None)
             if hit is not None:
-                decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
+                if (
+                    workflow == "ci.yml"
+                    and job == "macos-smoke"
+                    and has_full_coverage(job, pr_succeeded[job])
+                    and not any(path_blocks_cache_warm_only(workflow, p) for p in touched_paths)
+                    and not any(path_invalidates_macos_cstub_cdylib(p) for p in touched_paths)
+                ):
+                    decisions[job] = Decision(
+                        False,
+                        f"reused tree {head_tree[:12]} from PR run {pr_run_id} "
+                        "(macos-smoke cstub-cdylib inputs unchanged)",
+                    )
+                else:
+                    decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
             elif job == "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
                 decisions[job] = Decision(True, f"partial smoke coverage in PR run {pr_run_id}")
                 steps = pr_succeeded[job].get("steps")
@@ -1853,6 +1997,12 @@ def evaluate_reuse(
                 comp_ts = parse_iso8601(job_obj.get("completed_at"))
                 if comp_ts is not None and (now - comp_ts) > MAIN_CACHE_MAX_AGE_S:
                     still_unresolved.append(job)
+                    continue
+                if not has_warm_only_cache_fresh(job, job_obj):
+                    decisions[job] = Decision(
+                        True,
+                        f"latest non-skipped main run {main_run_id} ran warm-only without saving cache",
+                    )
                     continue
                 decisions[job] = Decision(
                     False,
@@ -1909,6 +2059,12 @@ def evaluate_reuse(
                             decisions[job] = Decision(
                                 True,
                                 f"latest non-skipped main run {main_run_id} lacked full-coverage step",
+                            )
+                            continue
+                        if not has_warm_only_cache_fresh(job, job_obj):
+                            decisions[job] = Decision(
+                                True,
+                                f"latest non-skipped main run {main_run_id} ran warm-only without saving cache",
                             )
                             continue
                         comp_ts = parse_iso8601(job_obj.get("completed_at"))
@@ -2197,6 +2353,82 @@ def evaluate_reuse(
             macos_native_lanes["web_shaders"] = Decision(
                 decisions["macos-native"].run, decisions["macos-native"].reason
             )
+
+    if macos_cache_warm_only is not None:
+        for wj in ("macos-arm64", "macos-smoke", "macos-native"):
+            macos_cache_warm_only[wj] = Decision(False, "not eligible for cache-warm-only")
+        if workflow == "ci.yml" and current_pr_run_id is not None and exact_pr_touched_paths is not None:
+            blocker = next(
+                (p for p in exact_pr_touched_paths if path_blocks_cache_warm_only(workflow, p)),
+                None,
+            )
+            if blocker is not None:
+                msg = f"diff touches meta-infra path {blocker} (fail-open full run)"
+                for wj in ("macos-arm64", "macos-smoke", "macos-native"):
+                    macos_cache_warm_only[wj] = Decision(False, msg)
+            else:
+                if "macos-arm64" in candidates and decisions["macos-arm64"].run:
+                    pr_arm64 = exact_pr_succeeded.get("macos-arm64")
+                    if (
+                        pr_arm64 is not None
+                        and pr_arm64.get("conclusion") == "success"
+                        and not has_step(pr_arm64, WARM_ONLY_ARM64_MODE_STEP)
+                    ):
+                        macos_cache_warm_only["macos-arm64"] = Decision(
+                            True,
+                            f"exact-tree PR run {current_pr_run_id} passed macos-arm64; warming CAS/cstub only",
+                        )
+                    else:
+                        macos_cache_warm_only["macos-arm64"] = Decision(
+                            False,
+                            f"PR run {current_pr_run_id} lacks verified macos-arm64 full run",
+                        )
+                if "macos-smoke" in candidates and decisions["macos-smoke"].run:
+                    pr_smoke = exact_pr_succeeded.get("macos-smoke")
+                    if pr_smoke is not None and has_full_coverage("macos-smoke", pr_smoke):
+                        cstub_hit = next(
+                            (p for p in exact_pr_touched_paths if path_invalidates_macos_cstub_cdylib(p)),
+                            None,
+                        )
+                        if cstub_hit is not None:
+                            macos_cache_warm_only["macos-smoke"] = Decision(
+                                True,
+                                f"exact-tree PR run {current_pr_run_id} passed full smoke; "
+                                f"warming cstub-cdylib for {cstub_hit}",
+                            )
+                        else:
+                            macos_cache_warm_only["macos-smoke"] = Decision(
+                                False,
+                                "cstub-cdylib inputs unchanged",
+                            )
+                    else:
+                        macos_cache_warm_only["macos-smoke"] = Decision(
+                            False,
+                            f"PR run {current_pr_run_id} lacks Full macOS smoke coverage step",
+                        )
+                if "macos-native" in candidates and decisions["macos-native"].run:
+                    pr_native = exact_pr_succeeded.get("macos-native")
+                    lane_web_dec = (
+                        macos_native_lanes.get("web_shaders")
+                        if macos_native_lanes is not None
+                        else None
+                    )
+                    if pr_native is None or not has_apple_native_pr_test_coverage(pr_native):
+                        macos_cache_warm_only["macos-native"] = Decision(
+                            False,
+                            f"PR run {current_pr_run_id} lacks verified apple-native test step",
+                        )
+                    elif lane_web_dec is None or lane_web_dec.run:
+                        macos_cache_warm_only["macos-native"] = Decision(
+                            False,
+                            "web-shaders-metal still required",
+                        )
+                    else:
+                        macos_cache_warm_only["macos-native"] = Decision(
+                            True,
+                            f"exact-tree PR run {current_pr_run_id} passed apple-native; "
+                            "warming native-host cache only",
+                        )
 
     return decisions
 
@@ -5682,6 +5914,384 @@ def self_test() -> int:
         else:
             check_parent_web_shaders(ws_case, want_tuple=(True, True, True))
 
+    # --- cache-warm-only, per_page=100, CSTUB_HASH parity, and C1 -> C2 safety ---
+    def expect_warm(
+        name: str,
+        got: dict[str, Decision],
+        warm: dict[str, Decision],
+        want_run: dict[str, bool],
+        want_warm: dict[str, bool],
+    ) -> None:
+        nonlocal scenarios
+        scenarios += 1
+        for job, wr in want_run.items():
+            d = got.get(job)
+            if d is None or d.run != wr:
+                errors.append(f"{name} run[{job}]: got {d}, expected run={wr}")
+        for job, ww in want_warm.items():
+            wd = warm.get(job)
+            if wd is None or wd.run != ww:
+                errors.append(f"{name} warm[{job}]: got {wd}, expected warm={ww}")
+
+    def make_pr_jobs_full(
+        *,
+        native_steps: list[dict] | None = None,
+        smoke_steps: list[dict] | None = None,
+        arm64_conclusion: str = "success",
+        arm64_steps: list[dict] | None = None,
+        native_conclusion: str = "success",
+        smoke_conclusion: str = "success",
+    ) -> dict:
+        if native_steps is None:
+            native_steps = full_steps("macos-native") + [
+                {"name": PARTIAL_WEB_SHADERS_STEP, "status": "completed", "conclusion": "success"},
+                {"name": PARTIAL_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success"},
+            ]
+        if smoke_steps is None:
+            smoke_steps = full_steps("macos-smoke")
+        if arm64_steps is None:
+            arm64_steps = full_steps("macos-arm64")
+        return {
+            "jobs": [
+                make_gate_job("ci.yml"),
+                {
+                    "name": "macos-arm64",
+                    "status": "completed",
+                    "conclusion": arm64_conclusion,
+                    "completed_at": iso_recent,
+                    "steps": arm64_steps,
+                },
+                {
+                    "name": "macos-smoke",
+                    "status": "completed",
+                    "conclusion": smoke_conclusion,
+                    "completed_at": iso_recent,
+                    "steps": smoke_steps,
+                },
+                {
+                    "name": "macos-native",
+                    "status": "completed",
+                    "conclusion": native_conclusion,
+                    "completed_at": iso_recent,
+                    "steps": native_steps,
+                },
+            ]
+        }
+
+    # 1) per_page=100 in PR runs query URL
+    calls_100: list[str] = []
+    evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64"], fetcher=make_mock(calls_out=calls_100), now_epoch=now,
+    )
+    scenarios += 1
+    if not any("event=pull_request&status=completed&per_page=100" in c for c in calls_100):
+        errors.append(f"pr-runs-per-page-100: query missing per_page=100 in {calls_100}")
+
+    # 2) ci.yml CSTUB_HASH parity and warm-only step names
+    if workflow_text:
+        scenarios += 1
+        mac_smoke_body = re.search(r"^  macos-smoke:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+        cstub_match = (
+            re.search(r"CSTUB_HASH: \$\{\{ hashFiles\(([^)]+)\) \}\}", mac_smoke_body.group(1))
+            if mac_smoke_body else None
+        )
+        if not cstub_match:
+            errors.append("ci.yml macos-smoke missing CSTUB_HASH hashFiles(...) definition")
+        else:
+            parsed_pats = tuple(re.findall(r"'([^']+)'", cstub_match.group(1)))
+            if parsed_pats != MACOS_CSTUB_HASH_PATTERNS:
+                errors.append(
+                    f"MACOS_CSTUB_HASH_PATTERNS drift vs ci.yml:\n  py={MACOS_CSTUB_HASH_PATTERNS}\n  yml={parsed_pats}"
+                )
+        scenarios += 1
+        for job_name, step_list in (
+            ("macos-arm64", (WARM_ONLY_ARM64_MODE_STEP, WARM_ONLY_ARM64_SAVED_STEP)),
+            ("macos-smoke", (WARM_ONLY_SMOKE_MODE_STEP, WARM_ONLY_SMOKE_STEP)),
+            ("macos-native", (WARM_ONLY_NATIVE_MODE_STEP, WARM_ONLY_APPLE_NATIVE_STEP)),
+        ):
+            jbody = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+            for sname in step_list:
+                if not jbody or f"- name: {sname}\n" not in jbody.group(1):
+                    errors.append(f"ci.yml {job_name} missing warm-only step {sname!r}")
+
+    # 3) path_invalidates_macos_cstub_cdylib ordered glob semantics
+    for cpath, want_hit in (
+        ("packages/host/native/mac_app.m", True),
+        ("packages/host/native/apple_views.m", True),
+        ("packages/host/native/corner.sl", True),
+        ("packages/host/compat/pion_mb_compat.c", True),
+        ("packages/host/pion.toml", True),
+        ("examples/embed_host/guest/pion.toml", True),
+        ("packages/host/native/win_backdrop.h", False),
+        ("packages/host/native/linux_host.c", False),
+        ("packages/host/native/ios_app.m", False),
+        ("packages/host/tests/mac_update_kill_test.m", False),
+        ("packages/host_remote/tests/consumer.m", False),
+        ("packages/host_remote/tests/bench_hair/a.h", False),
+        ("examples/jsx_app/src/main.pion", False),
+        ("packages/host/compat/README.md", False),
+    ):
+        scenarios += 1
+        got_hit = path_invalidates_macos_cstub_cdylib(cpath)
+        if got_hit != want_hit:
+            errors.append(f"cstub-hash[{cpath}]: got {got_hit}, expected {want_hit}")
+
+    # 4) CORE_CAS_PACKAGES change -> macos-arm64 warm-only; smoke/native reuse
+    warm_res: dict[str, Decision] = {}
+    lanes_res: dict[str, Decision] = {}
+    got_core = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(),
+            compare={"status": "ahead", "files": [{"filename": "packages/view/src/layout.pion"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-core-cas", got_core, warm_res,
+        {"macos-arm64": True, "macos-smoke": False, "macos-native": False},
+        {"macos-arm64": True, "macos-smoke": False, "macos-native": False},
+    )
+
+    # 5) mac_app.m (in CSTUB_HASH + smoke + arm64 + native) -> all 3 enter warm-only
+    warm_res, lanes_res = {}, {}
+    got_mac = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(),
+            compare={"status": "ahead", "files": [{"filename": "packages/host/native/mac_app.m"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-mac-app-all-three", got_mac, warm_res,
+        {"macos-arm64": True, "macos-smoke": True, "macos-native": True},
+        {"macos-arm64": True, "macos-smoke": True, "macos-native": True},
+    )
+
+    # 6) Non-CSTUB_HASH macos-smoke input (examples/jsx_app/src/main.pion) skips directly (0s)
+    warm_res, lanes_res = {}, {}
+    got_jsx = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(),
+            compare={"status": "ahead", "files": [{"filename": "examples/jsx_app/src/main.pion"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "smoke-skip-non-cstub-input", got_jsx, warm_res,
+        {"macos-arm64": False, "macos-smoke": False, "macos-native": False},
+        {"macos-arm64": False, "macos-smoke": False, "macos-native": False},
+    )
+
+    # 7) Fork PR rejected (never warm-only)
+    warm_res, lanes_res = {}, {}
+    fork_pr_runs = {
+        "workflow_runs": [{
+            "id": 101, "event": "pull_request", "status": "completed", "conclusion": "success",
+            "created_at": iso_recent, "updated_at": iso_recent, "run_attempt": 1, "head_sha": pr_head,
+            "head_repository": {"full_name": "external/invar-fork"},
+            "head_commit": {"tree_id": tree}, "pull_requests": [],
+        }]
+    }
+    got_fork = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        fetcher=make_mock(
+            pr_runs=fork_pr_runs,
+            pr_jobs=make_pr_jobs_full(),
+            compare={"status": "ahead", "files": [{"filename": "packages/host/native/mac_app.m"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-reject-fork-pr", got_fork, warm_res,
+        {"macos-arm64": True, "macos-smoke": True, "macos-native": True},
+        {"macos-arm64": False, "macos-smoke": False, "macos-native": False},
+    )
+
+    # 8) PR skipped by ci-pr-reuse.py or missing coverage marker rejected
+    warm_res, lanes_res = {}, {}
+    got_skipped = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(
+                arm64_conclusion="skipped",
+                smoke_steps=[],
+                native_steps=[{"name": "Tested merge abc", "status": "completed", "conclusion": "success"}],
+            ),
+            compare={"status": "ahead", "files": [{"filename": "packages/host/native/mac_app.m"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-reject-skipped-and-missing-markers", got_skipped, warm_res,
+        {"macos-arm64": True, "macos-smoke": True, "macos-native": True},
+        {"macos-arm64": False, "macos-smoke": False, "macos-native": False},
+    )
+
+    # 9) PR macos-native carrying warm-only marker instead of real test step rejected
+    warm_res, lanes_res = {}, {}
+    got_warm_marker_pr = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(
+                native_steps=[
+                    {"name": WARM_ONLY_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success"},
+                    {"name": PARTIAL_WEB_SHADERS_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            ),
+            compare={"status": "ahead", "files": [{"filename": "packages/host/native/mac_app.m"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-reject-warm-marker-on-pr", got_warm_marker_pr, warm_res,
+        {"macos-native": True},
+        {"macos-native": False},
+    )
+
+    # 10) Meta-infra paths force fail-open full run (never warm-only, never non-cstub smoke skip)
+    for meta_path in (
+        ".github/workflows/ci.yml",
+        ".pion-rev",
+        "scripts/pion-rev.sh",
+        "scripts/ci-main-reuse.py",
+        "scripts/check-ios-host.sh",
+        "scripts/ci-pr-reuse.py",
+    ):
+        warm_res, lanes_res = {}, {}
+        got_meta = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-arm64", "macos-smoke", "macos-native"],
+            fetcher=make_mock(
+                pr_jobs=make_pr_jobs_full(),
+                compare={
+                    "status": "ahead",
+                    "files": [
+                        {"filename": "packages/host/native/mac_app.m"},
+                        {"filename": meta_path},
+                    ],
+                },
+            ),
+            now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+        )
+        expect_warm(
+            f"warm-only-meta-failopen[{meta_path}]", got_meta, warm_res,
+            {"macos-arm64": True, "macos-smoke": True, "macos-native": True},
+            {"macos-arm64": False, "macos-smoke": False, "macos-native": False},
+        )
+
+    # 11) macos-native with web-shaders still required (lane_web.run=True) never enters warm-only
+    warm_res, lanes_res = {}, {}
+    got_web_req = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-native"],
+        fetcher=make_mock(
+            pr_jobs=make_pr_jobs_full(
+                native_steps=[
+                    {"name": PARTIAL_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            ),
+            compare={"status": "ahead", "files": [{"filename": "web/host.js"}]},
+        ),
+        now_epoch=now, macos_native_lanes=lanes_res, macos_cache_warm_only=warm_res,
+    )
+    expect_warm(
+        "warm-only-native-requires-web-shaders", got_web_req, warm_res,
+        {"macos-native": True},
+        {"macos-native": False},
+    )
+
+    # 12) C1 -> C2 rolling freshness & Path B safety
+    c1_sha = "5" * 40
+    c1_main_runs = {
+        "workflow_runs": [{
+            "id": 301, "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
+            "created_at": iso_recent, "updated_at": iso_recent, "head_sha": c1_sha,
+            "run_attempt": 1, "repository": {"full_name": repo},
+        }]
+    }
+    # C1 arm64 warm-only WITH saved marker satisfies C2 Step 4
+    c1_arm64_saved = {
+        "jobs": [
+            {
+                "name": "macos-arm64", "status": "completed", "conclusion": "success",
+                "completed_at": iso_recent, "run_id": 301, "head_sha": c1_sha, "run_attempt": 1,
+                "steps": [
+                    {"name": WARM_ONLY_ARM64_MODE_STEP, "status": "completed", "conclusion": "success"},
+                    {"name": WARM_ONLY_ARM64_SAVED_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            },
+            {
+                "name": "macos-native", "status": "completed", "conclusion": "success",
+                "completed_at": iso_recent, "run_id": 301, "head_sha": c1_sha, "run_attempt": 1,
+                "steps": [
+                    {"name": WARM_ONLY_NATIVE_MODE_STEP, "status": "completed", "conclusion": "success"},
+                    {"name": WARM_ONLY_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            },
+        ],
+        "total_count": 2,
+    }
+    expect(
+        "c1-warm-saved-satisfies-c2-step4",
+        evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-arm64", "macos-native"],
+            fetcher=make_mock(main_runs=c1_main_runs, main_jobs_by_id={301: c1_arm64_saved}),
+            now_epoch=now,
+        ),
+        {"macos-arm64": False, "macos-native": False},
+    )
+    # C1 arm64 & native warm-only WITHOUT saved marker force C2 Step 4 fail-open (run=True)
+    c1_unsaved = {
+        "jobs": [
+            {
+                "name": "macos-arm64", "status": "completed", "conclusion": "success",
+                "completed_at": iso_recent, "run_id": 301, "head_sha": c1_sha, "run_attempt": 1,
+                "steps": [
+                    {"name": WARM_ONLY_ARM64_MODE_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            },
+            {
+                "name": "macos-native", "status": "completed", "conclusion": "success",
+                "completed_at": iso_recent, "run_id": 301, "head_sha": c1_sha, "run_attempt": 1,
+                "steps": [
+                    {"name": WARM_ONLY_NATIVE_MODE_STEP, "status": "completed", "conclusion": "success"},
+                ],
+            },
+        ],
+        "total_count": 2,
+    }
+    expect(
+        "c1-warm-unsaved-fails-open-c2",
+        evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-arm64", "macos-native"],
+            fetcher=make_mock(main_runs=c1_main_runs, main_jobs_by_id={301: c1_unsaved}),
+            now_epoch=now,
+        ),
+        {"macos-arm64": True, "macos-native": True},
+    )
+    # C1 smoke warm-only does NOT satisfy has_full_coverage
+    scenarios += 1
+    if has_full_coverage("macos-smoke", {"steps": [{"name": WARM_ONLY_SMOKE_STEP, "status": "completed", "conclusion": "success"}]}):
+        errors.append("c1-smoke-warm-only must not satisfy has_full_coverage")
+    # C1 native warm-only satisfies apple-native lane (not full coverage)
+    scenarios += 1
+    c1_nat_job = {"steps": [{"name": WARM_ONLY_NATIVE_MODE_STEP, "status": "completed", "conclusion": "success"},
+                            {"name": WARM_ONLY_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success"}]}
+    if has_full_coverage("macos-native", c1_nat_job) or not has_apple_native_coverage(c1_nat_job):
+        errors.append("c1-native-warm-only must satisfy apple-native lane only, not full coverage")
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
@@ -5730,6 +6340,7 @@ def main(argv: list[str] | None = None) -> int:
     current_run_id = int(current_run_id_raw) if current_run_id_raw.isdigit() else None
 
     macos_native_lanes: dict[str, Decision] = {}
+    macos_cache_warm_only: dict[str, Decision] = {}
     if not token:
         decisions = {job: Decision(True, "missing GitHub token") for job in job_names}
     else:
@@ -5745,6 +6356,7 @@ def main(argv: list[str] | None = None) -> int:
             fetcher=fetcher,
             current_run_id=current_run_id,
             macos_native_lanes=macos_native_lanes,
+            macos_cache_warm_only=macos_cache_warm_only,
         )
 
     for job, key in specs:
@@ -5758,6 +6370,18 @@ def main(argv: list[str] | None = None) -> int:
             lval = "true" if ldec.run else "false"
             print(f"{key}={lval}")
             print(f"ci-main-reuse: macos-native:{lane} -> {lval} ({ldec.reason})", file=sys.stderr)
+    if args.workflow == "ci.yml":
+        for job, key in (
+            ("macos-arm64", "arm64_cache_warm_only"),
+            ("macos-smoke", "smoke_cache_warm_only"),
+            ("macos-native", "native_cache_warm_only"),
+        ):
+            if job not in job_names:
+                continue
+            wdec = macos_cache_warm_only.get(job, Decision(False, "not evaluated"))
+            wval = "true" if (decisions.get(job, Decision(True, "")).run and wdec.run) else "false"
+            print(f"{key}={wval}")
+            print(f"ci-main-reuse: {job}:warm_only -> {wval} ({wdec.reason})", file=sys.stderr)
     return 0
 
 
