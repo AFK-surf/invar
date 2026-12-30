@@ -1812,19 +1812,47 @@ fn bo_random(way : Int, own : Int, modal : Bool, first : Int) -> (Int, Int) {
 }
 
 ///|
-test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over" {
-  for way in 0..<6 {
-    let mut tapped = 0
-    let mut swiped = 0
-    for own in 0..<3 {
-      for seed in 1..=10 {
-        let took = bo_random(way, own, seed % 2 == 0, seed * 7919 + way * 31 + own)
-        tapped = tapped + took.0
-        swiped = swiped + took.1
-      }
+fn bo_random_way(way : Int) -> Unit {
+  let mut tapped = 0
+  let mut swiped = 0
+  for own in 0..<3 {
+    for seed in 1..=10 {
+      let took = bo_random(way, own, seed % 2 == 0, seed * 7919 + way * 31 + own)
+      tapped = tapped + took.0
+      swiped = swiped + took.1
     }
-    bo_check(tapped > 100 && swiped > 5, "way \{way}: \{tapped} pages gone by a tap, \{swiped} with a finger")
   }
+  bo_check(tapped > 100 && swiped > 5, "way \{way}: \{tapped} pages gone by a tap, \{swiped} with a finger")
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (tree pages)" {
+  bo_random_way(0)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (old pages in the tree)" {
+  bo_random_way(1)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (old stack)" {
+  bo_random_way(2)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (old stack in the tree)" {
+  bo_random_way(3)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (held stack)" {
+  bo_random_way(4)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over (pages pushed over the first)" {
+  bo_random_way(5)
 }
 
 ///|
