@@ -70,9 +70,10 @@ import "collections"
 // - `{"splash": true|false}`: on Android 12+, whether the system launch splash screen is covering the app window
 //   (`true` before the first frame while the host holds the splash, `false` after the system exit callback removes it
 //   or the host fallback fires; the fallback only ends host waiting and does not prove OS removal).
-// - `{"url_failed": true, "url_said": "scheme://host"}`: nothing took a link or a tab the app opened (Android, whose
-//   `open_url` and `open_tab` answer before the system does). `url_said` says which: its scheme, host and port alone,
-//   never its path, query or user, "scheme:" where it has no host and "-" where it has no scheme. Read by url_failed.
+// - `{"url_failed": true, "url_said": "scheme://host"}`: nothing took a link or a tab the app opened (Android and
+//   macOS 10.15+, whose `open_url` and `open_tab` answer before the system does; on macOS, custom schemes without a
+//   registered app still return false synchronously). `url_said` says which: its scheme, host and port alone, never its
+//   path, query or user, "scheme:" where it has no host and "-" where it has no scheme. Read by url_failed.
 //
 // Android's (dev.invar.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
 // where its Info.plist's InvarEdge lays it out edge to edge, as Android's manifest's dev.invar.edge) and macOS's (mac_app.m:
