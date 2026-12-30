@@ -3,6 +3,11 @@
 #ifndef MB_KEY_WROTE_WORDS
 #define MB_KEY_WROTE_WORDS() ((void)0)
 #endif
+// Called when insertText: clears active marked text (an IME commit); nothing where the host that includes this says
+// nothing of it.
+#ifndef MB_IME_COMMITTED
+#define MB_IME_COMMITTED(win_num) ((void)0)
+#endif
 - (void)clearMarkedState {
   self.markedLen = 0;
   self.markedText = nil;
@@ -56,9 +61,14 @@
   if (wid < 0) return;
   self.imeHandled = YES;
   MB_KEY_WROTE_WORDS();
-  if (![self prepareReplacement:r windowID:wid]) return;
+  BOOL wasMarked = self.markedLen > 0;
+  if (![self prepareReplacement:r windowID:wid]) {
+    if (wasMarked) MB_IME_COMMITTED(NSApp.currentEvent ? NSApp.currentEvent.windowNumber : 0);
+    return;
+  }
   NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   [self clearMarkedState];
+  if (wasMarked) MB_IME_COMMITTED(NSApp.currentEvent ? NSApp.currentEvent.windowNumber : 0);
   NSString *m = self.mirror ?: @"";
   NSUInteger start = MIN(self.sel.location, m.length);
   NSUInteger end = MIN(start + self.sel.length, m.length);
