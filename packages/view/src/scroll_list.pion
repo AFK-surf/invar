@@ -455,6 +455,7 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
     past_told = past_told || feel == ListFeel::Ios
   }
   if past_told && !moved {
+    self.aim_now()
     self.offset_said()
   }
 }

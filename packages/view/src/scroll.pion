@@ -230,6 +230,8 @@ pub struct Scroll {
   // it: what a page's list on any of them was asked before that and has not done yet, it does no more,
   // PlacedList::waiting)
   priv moved_rev : signals::Ref[Int]
+  // Also records requests and reveals that leave a pending list placement standing.
+  priv aim_rev : signals::Ref[Int]
   priv mut wheel_at : Double
   priv mut keys_at : Double
   priv mut scroll_input : () -> Unit
@@ -358,6 +360,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     settle_to: self.settle_to,
     put_rev: self.put_rev,
     moved_rev: self.moved_rev,
+    aim_rev: self.aim_rev,
     past: self.past,
     // (scrolled by the hand in any of them: the bar of each told, wherever it is)
     peers_scrolled: self.peers_scrolled,
@@ -444,6 +447,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     put_at: -1.0e9,
     put_rev: signals::signal_by(0, same=view_eq_same),
     moved_rev: signals::ref_new(0),
+    aim_rev: signals::ref_new(0),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
     scroll_input: fn() { },
@@ -1043,7 +1047,32 @@ fn Scroll::put_counted(self : Scroll, to : Double) -> Unit {
 /// right itself. Scroll::released counts a move once it knows the target. The ensuing glide, marked trackpad
 /// momentum and a notch easing in are continuations of a move already counted.
 fn Scroll::moved_now(self : Scroll) -> Unit {
-  self.moved_rev.v = scroll_rev_next()
+  let rev = scroll_rev_next()
+  self.moved_rev.v = rev
+  self.aim_rev.v = rev
+}
+
+///|
+/// Record a move that leaves the list's pending request alone.
+fn Scroll::aim_now(self : Scroll) -> Unit {
+  self.aim_rev.v = scroll_rev_next()
+}
+
+///|
+/// Returns a check for a new scroll request or user movement on this scroll or any `beside` peer since this call.
+/// A `put`, an accepted `spring_to`, or a `ListPlace` request on an attached list (including End) counts
+/// immediately, even for a spring to the current offset or a `bring_in_view` for a row already in sight.
+/// When layout carries out a pending list request and moves the list, that movement also counts, even if
+/// the request preceded this check.
+///
+/// An explicit focus reveal, including by Tab, counts only when it scrolls. Dragging the iOS rubber band
+/// counts even at a fixed offset. A release counts if the new target is at least half a point away.
+///
+/// Content adjustments (`grew_above`, `put_quiet`), layout clamping, keeping focus visible as the viewport changes,
+/// Android stretch alone, rebound, and continuing a glide or momentum do not count.
+pub fn Scroll::moved_since(self : Scroll) -> () -> Bool {
+  let rev = self.aim_rev.v
+  fn() { self.aim_rev.v != rev }
 }
 
 ///|
@@ -1618,6 +1647,9 @@ fn Scroll::released(self : Scroll, v : View, t : Double, use_speed~ : Bool) -> U
   }
   if (end_x - x0).abs() >= 0.5 && self.moved_rev.v < rev {
     self.moved_rev.v = rev
+    if self.aim_rev.v < rev {
+      self.aim_rev.v = rev
+    }
   }
 }
 
@@ -2918,6 +2950,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     if dclamp(to, 0.0, s.most()) == x { return 0.0 }
     // (at once, as a scroll key moves it: no step of its rows' own, Tree::scroll_put_at)
     if s.sent(t, to) {
+      if self.tree.in_shown_now {
+        s.aim_now()
+      }
       s.put_at = t
     }
     (if rtl { -1.0 } else { 1.0 }) * (s.at(self.tree) - x)

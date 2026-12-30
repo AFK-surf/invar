@@ -4832,7 +4832,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     self.tree.frame_budget_active() && seq > 0 && yielded_frame.v == seq
   }
   // (its place's list from here, till another is given it)
-  place_at.given_to(placed, s.moved_rev)
+  place_at.given_to(placed, s.moved_rev, s.aim_rev)
   // (what is asked of it at a cause: done as the column is laid out again, or at once where it glides there)
   match place {
     Some(p) => {
@@ -9889,6 +9889,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       row_vh.v = vh
       let has_pin = fill_done(asked, to_end, row, in_view_moves, !budget_yielded)
+      // A layout anchor may have been taken after the request, before this fill moved the list.
+      if asked && (top - x).abs() > 0.000001 {
+        s.aim_now()
+      }
       // (put further than it went (Scroll::put), and held by another since, a block asked in sight or what was pressed:
       // from here where it shows, no further to where it was put as what it holds grows; the later says where it goes)
       if (was_put is Some(_) || in_view_asked) && !put_there && !s.at_foot() && s.x.untracked() > x && s.rest_now() is Option::None {
@@ -13518,6 +13522,8 @@ struct PlacedList {
   // of one count: PlacedList::stands)
   mut asked_rev : Int
   mut moved_rev : signals::Ref[Int]
+  // Share requests with Scroll::moved_since without cancelling another list's request on a peer.
+  mut aim_rev : signals::Ref[Int]
   // (which of its key's slices was asked: for the next list the place is given, where this one's are in none, or this
   // one is no list yet)
   mut asked_slice : Int
@@ -13776,6 +13782,7 @@ fn PlacedList::new(slices~ : SliceIds = list_unsliced) -> PlacedList {
     asked: Option::None,
     asked_rev: 0,
     moved_rev: signals::ref_new(0),
+    aim_rev: signals::ref_new(0),
     asked_slice: 0,
     asked_by: Option::None,
     doing: Option::None,
@@ -13806,9 +13813,10 @@ fn PlacedList::new(slices~ : SliceIds = list_unsliced) -> PlacedList {
 /// The place is `list`'s from here, whose scroll's own moves `moved` counts (Scroll::moved_rev): what is asked of it
 /// and not done yet goes on to that one (PlacedList::takes_over). The one it was for, if it is there still, has none of
 /// what is asked from now on, nor tells what it has in sight; what it is on by itself it goes on with.
-fn PlaceAt::given_to(self : PlaceAt, list : PlacedList, moved : signals::Ref[Int]) -> Unit {
+fn PlaceAt::given_to(self : PlaceAt, list : PlacedList, moved : signals::Ref[Int], aim : signals::Ref[Int]) -> Unit {
   let was = self.list
   list.moved_rev = moved
+  list.aim_rev = aim
   list.takes_over(was)
   (was.sight_unheard)()
   self.lists.push(list)
@@ -13832,6 +13840,7 @@ fn PlaceAt::let_go(self : PlaceAt, list : PlacedList) -> Unit {
     // (what is asked and not done yet is the next list's, wherever this one's scroll is put from now)
     list.waiting()
     list.moved_rev = signals::ref_new(0)
+    list.aim_rev = signals::ref_new(0)
     return
   }
   let back = self.lists[kept - 1]
@@ -13852,7 +13861,9 @@ fn PlacedList::asks(self : PlacedList, ask : ListAsk[Int], slice~ : Int = 0, by_
   self.asked = Some(ask)
   self.asked_slice = slice
   self.asked_by = if by_end { Some(self.moved_rev) } else { Option::None }
-  self.asked_rev = scroll_rev_next()
+  let rev = scroll_rev_next()
+  self.asked_rev = rev
+  self.aim_rev.v = rev
   self.handed = false
 }
 
@@ -13861,7 +13872,9 @@ fn PlacedList::asks(self : PlacedList, ask : ListAsk[Int], slice~ : Int = 0, by_
 fn PlacedList::glides(self : PlacedList, ask : ListAsk[Int]) -> Bool {
   self.asked = Option::None
   self.doing = Option::None
-  self.asked_rev = scroll_rev_next()
+  let rev = scroll_rev_next()
+  self.asked_rev = rev
+  self.aim_rev.v = rev
   (self.glide)(ask)
 }
 
@@ -13891,6 +13904,9 @@ fn PlacedList::takes_over(self : PlacedList, was : PlacedList) -> Bool {
         .ToEnd => .ToEnd
       })
       self.asked_rev = was.asked_rev
+      if self.aim_rev.v < was.asked_rev {
+        self.aim_rev.v = was.asked_rev
+      }
       self.asked_slice = was.asked_slice
       self.asked_by = was.asked_by
       self.handed = was.handed || was.asked is Option::None

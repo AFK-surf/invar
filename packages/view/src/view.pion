@@ -605,6 +605,8 @@ pub struct Tree {
   sized : Array[Int]
   mut sizes_due : Bool
   shows_due : Array[(NodeId, () -> Option[(Double, Double)], Option[() -> Bool])]
+  // The same scroll callback also keeps focus in sight when the available room changes.
+  mut in_shown_now : Bool
   focus_holds : collections::OrderedMap[Int, (NodeId, () -> Option[(Double, Double)], () -> Bool, signals::Ref[(Double, Double, Double)])]
   outs_gone : Array[Int]
   order : Array[Int]
@@ -1332,6 +1334,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     sizes_due: false,
     sized: [],
     shows_due: [],
+    in_shown_now: false,
     focus_holds: collections::ordered_map_new(),
     outs_gone: [],
     time: time,
@@ -21914,6 +21917,8 @@ fn Tree::shown_now(self : Tree) -> Unit {
   let due = self.shows_due.copy()
   self.shows_due.clear()
   signals::start_batch()
+  let was_shown = self.in_shown_now
+  self.in_shown_now = true
   for e in due {
     let (id, within, holds) = e
     guard self.alive_id(id) else { continue }
@@ -21965,6 +21970,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
       i = n.parent()
     }
   }
+  self.in_shown_now = was_shown
   signals::end_batch()
 }
 
