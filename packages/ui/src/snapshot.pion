@@ -688,6 +688,7 @@ pub fn capture_subtree_snapshot(
           image_ready=fn(src, _) { image_ready_asking_none(src) },
           image_ask=fn(src, px) { g().image_ready(src, px) |> ignore },
         )
+        root.tree.set_measure_grid(view_grid_measure)
         root.box(fn(b) {
           b.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
           build(b)

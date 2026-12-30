@@ -124,10 +124,35 @@ fn picked_end_live(ends_in : view::NodeId, end : SelKey, within : view::NodeId) 
   match view_app.v {
     Some(tree) =>
     match tree.view_of(ends_in) {
-      Some(end_v) =>
-      !end_v.shown_nowhere() &&
-      end_v.lent(words_picks) == Some(within) &&
-      signals::untracked(fn() { tree_key(end_v) }) == end
+      Some(end_v) => {
+        if end_v.shown_nowhere() || end_v.lent(words_picks) != Some(within) {
+          return false
+        }
+        match end {
+          SelKey::GridCell(t, r_at, r_gen, row_head, place_text, abs_row, col) => {
+            if t != view_tree_made.v {
+              return false
+            }
+            let (row_owner, row_path) = signals::untracked(fn() { end_v.row_place() })
+            let cur_head = if row_path.length() > 0 { Some(row_path[0]) } else { Option::None }
+            if row_owner.at != r_at || row_owner.gen != r_gen || cur_head != row_head || list_text(row_path) != place_text {
+              return false
+            }
+            match tree.grid_text_of(ends_in) {
+              Some(grid) => {
+                for row in grid.rows {
+                  if row.abs_row == abs_row && col >= 0 && col < row.cells.length() {
+                    return true
+                  }
+                }
+                false
+              }
+              Option::None => false
+            }
+          }
+          _ => signals::untracked(fn() { tree_key(end_v) }) == end
+        }
+      }
       Option::None => false
     }
     Option::None => false

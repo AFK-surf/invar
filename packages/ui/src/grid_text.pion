@@ -1,0 +1,579 @@
+import "collections"
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+// Host measurement, flat single-block painting, link interaction, and geometry helpers for `view::View::grid_text`.
+
+///|
+/// State returned by `grid_links`: `pointed` tracks `(row, col, first_run)` of the currently hovered link, or
+/// `(-1, -1, -1)` when none is hovered.
+pub struct GridLinks {
+  pub pointed : signals::Signal[(Int, Int, Int)]
+}
+
+///|
+/// Measure a `view::GridText` using the exact same rich-text shaping and line-grid rules as `view_runs_measure_set`.
+fn view_grid_measure(grid : view::GridText, scale : Double, line_grid : Double, inherited_face : Int) -> view::GridRowMetrics {
+  let n_rows = grid.rows.length()
+  let row_y : Array[Double] = Array::make(n_rows, 0.0)
+  let row_h : Array[Double] = Array::make(n_rows, 0.0)
+  let boxes : Array[view::GridCellBox] = []
+  let mut y = 0.0
+  let mut max_w = grid.total_w
+  for r in 0..<n_rows {
+    let row = grid.rows[r]
+    row_y[r] = y
+    let n_cells = row.cells.length()
+    let cell_xs : Array[Double] = Array::make(n_cells, 0.0)
+    let cell_ws : Array[Double] = Array::make(n_cells, 0.0)
+    let mut h_content = 0.0
+    let mut col_x = 0.0
+    for c in 0..<n_cells {
+      let cell = row.cells[c]
+      let cw = if c < grid.widths.length() { grid.widths[c] } else { 0.0 }
+      cell_xs[c] = col_x
+      cell_ws[c] = cw
+      let inner_w = if cw - cell.pad_l - cell.pad_r > 0.0 { cw - cell.pad_l - cell.pad_r } else { 0.0 }
+      let eff_face = if cell.face > 0 { cell.face } else { inherited_face }
+      let (_, th) = if cell.runs.is_empty() {
+        (0.0, 0.0)
+      } else {
+        view_runs_measure_set(cell.runs, cell.look, cell.runs_look, cell.breaks, inner_w, scale, tabular=cell.tabular, face=eff_face, trim=cell.trim)
+      }
+      let ch = th + cell.pad_t + cell.pad_b
+      if ch > h_content {
+        h_content = ch
+      }
+      col_x = col_x + cw
+    }
+    if col_x > max_w {
+      max_w = col_x
+    }
+    let rule_h = if row.rule_h > 0.0 && row.rule_h <= 1.0 { view::line_len(row.rule_h, line_grid) } else { row.rule_h }
+    let rh = h_content + (if rule_h > 0.0 { rule_h } else { 0.0 })
+    row_h[r] = rh
+    for c in 0..<n_cells {
+      let cell = row.cells[c]
+      let cw = cell_ws[c]
+      let tw = if cw - cell.pad_l - cell.pad_r > 0.0 { cw - cell.pad_l - cell.pad_r } else { 0.0 }
+      let th_room = if h_content - cell.pad_t - cell.pad_b > 0.0 { h_content - cell.pad_t - cell.pad_b } else { 0.0 }
+      boxes.push(view::GridCellBox::{
+        row: r,
+        col: c,
+        abs_row: row.abs_row,
+        head: row.head,
+        x: cell_xs[c],
+        y: y,
+        w: cw,
+        h: h_content,
+        tx: cell_xs[c] + cell.pad_l,
+        ty: y + cell.pad_t,
+        tw: tw,
+        th: th_room,
+        tmid: cell.align_middle,
+        halign: cell.halign,
+      })
+    }
+    y = y + rh
+  }
+  view::GridRowMetrics::{ row_y, row_h, total_w: max_w, total_h: y, boxes }
+}
+
+///|
+fn grid_hover_color(pressed_bg : Int64) -> Int64 {
+  let a = pressed_bg & 0xFFL
+  let ha = a / 2L
+  if ha <= 0L { 0L } else { (pressed_bg & 0xFFFFFF00L) | ha }
+}
+
+///|
+/// Paint every cell, mark, selection highlight, hover/pressed link ground, rich glyph run, underline/strike, and
+/// horizontal/vertical divider rule of `grid` directly into the node's single `ViewBlock`.
+fn Ctx::view_grid_made(
+  self : Ctx,
+  tree : view::Tree,
+  cid : view::NodeId,
+  grid : view::GridText,
+  start : Int,
+  glyph_scale : Double,
+  glyph_zoom : Double,
+  base_scale : Double,
+  glyphs_in : UnplacedGlyphs,
+  kept_in : KeptGlyphs,
+  unplaced_shapes_in : Array[UnplacedShape],
+  run_lines_in : Array[(Int, Double)],
+) -> (UnplacedGlyphs, KeptGlyphs, Array[UnplacedShape], Array[(Int, Double)]) {
+  let mut glyphs = glyphs_in
+  let mut kept = kept_in
+  let mut unplaced_shapes = unplaced_shapes_in
+  let mut run_lines = run_lines_in
+  let metrics = match tree.grid_metrics_of(cid) {
+    Some(m) => m
+    Option::None => return (glyphs, kept, unplaced_shapes, run_lines)
+  }
+  let words_scale = tree.words_scale_of(cid)
+  let inherited_face = tree.grid_inherited_face_of(cid)
+  let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
+  let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
+  let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
+  let k = clip_top()
+  let cy0 = clip_stack[k + 1]
+  let cy1 = clip_stack[k + 3]
+  let link_state = match grid_link_states.get(cid) {
+    Some(st) => st
+    Option::None => (-1, -1, -1, -1, -1, -1)
+  }
+  let mut sel_scope : Option[view::NodeId] = Option::None
+  let mut sel_doc_scope : Option[view::NodeId] = Option::None
+  let mut sel_tree_no = 0
+  let mut sel_row_owner = view::NodeId::{ at: -1, gen: -1 }
+  let mut sel_row_head : Option[Int] = Option::None
+  let mut sel_place_text = ""
+  if grid_sel_has_any.v || picked.all is Some(_) {
+    match tree.view_of(cid) {
+      Some(v) =>
+      if v.lent(words_picks) is Some(sc_id) {
+        sel_scope = Some(sc_id)
+        sel_doc_scope = Some(match v.lent(select_all_docs) {
+          Some(d) => d
+          Option::None => sc_id
+        })
+        let (row_owner, row_path) = v.row_place()
+        sel_tree_no = view_tree_made.v
+        sel_row_owner = row_owner
+        sel_row_head = if row_path.length() > 0 { Some(row_path[0]) } else { Option::None }
+        sel_place_text = list_text(row_path)
+      }
+      Option::None => ()
+    }
+  }
+  let mut has_glyphs = !physical_equal(glyphs, empty_unplaced_glyphs)
+  for bx in metrics.boxes {
+    let row = grid.rows[bx.row]
+    let cell = row.cells[bx.col]
+    let has_runs = !cell.runs.is_empty() && (runs_words(cell.runs) != "" || inline_runs_show(cell.runs))
+    if !has_runs {
+      continue
+    }
+    let eff_face = if cell.face > 0 { cell.face } else { inherited_face }
+    let (r, lay, _) = view_runs_laid(cell.runs, cell.look, cell.runs_look, bx.tw, words_scale, kept=cell.breaks, tabular=cell.tabular, rtl=cell.rtl, face=eff_face, trim=cell.trim)
+    let n_gl = lay.prep.starts.length()
+    if n_gl > 0 && !has_glyphs {
+      glyphs = UnplacedGlyphs::with_capacity(n_gl * metrics.boxes.length())
+      kept = KeptGlyphs::with_capacity(n_gl * metrics.boxes.length())
+      glyphs_kept.v = Some(kept)
+      has_glyphs = true
+    }
+    let rx = bx.tx
+    let ry = bx.ty + words_mid(bx.th, lay.h, bx.tmid)
+    let ink = if cell.ink < 0L { tree_theme_fg_untracked() } else { cell.ink }
+    let colors = r.run_colors(ink)
+    let dy = if !cell.look.wrap && cell.optical && !cell.trim && lay.lines.length() == 1 {
+      optical_shift_y(lay.prep.text, view_sp(words_scale, cell.look.size), lay.lines[0].base, lay.lines[0].h, weight=cell.look.weight, style=view_words_style_for(cell.tabular, cell.look, face=eff_face))
+    } else {
+      0.0
+    }
+    let center_in = words_align_in(bx.halign == 1, bx.halign == 2 || cell.rtl, bx.tw)
+    let held = if cell.pressed >= 0 {
+      cell.pressed
+    } else if link_state.3 == bx.row && link_state.4 == bx.col && link_state.5 >= 0 {
+      link_state.5
+    } else {
+      -1
+    }
+    let hovered = if cell.hovered >= 0 {
+      cell.hovered
+    } else if link_state.0 == bx.row && link_state.1 == bx.col && link_state.2 >= 0 {
+      link_state.2
+    } else {
+      -1
+    }
+    let mut rich_may_shape = false
+    for d in lay.prep.rare.drawings {
+      if d is Some(_) {
+        rich_may_shape = true
+        break
+      }
+    }
+    let mut paint_grounds = held >= 0
+    if !paint_grounds || (!rich_may_shape && lay.lines.length() > 1) {
+      for run in r.runs {
+        if r.run_has_ground(run) {
+          paint_grounds = true
+          rich_may_shape = rich_may_shape || lay.lines.length() > 1
+          break
+        }
+      }
+    }
+    let rich_shapes : Option[Array[UnplacedShape]] = if rich_may_shape {
+      if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+        unplaced_shapes = []
+      }
+      Some(unplaced_shapes)
+    } else {
+      Option::None
+    }
+    let saved_scale = self.scale
+    let saved_zoom = words_zoom.v
+    self.scale = glyph_scale
+    words_zoom.v = glyph_zoom
+    let mids = self.rich_ink_mids(r, lay, colors, rx, center_in)
+    self.scale = saved_scale
+    words_zoom.v = saved_zoom
+    if paint_grounds {
+      self.paint_run_grounds(r, lay, rx, ry, 1.0, held, Option::None, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
+    }
+    if hovered >= 0 && hovered != held {
+      let hov_c = grid_hover_color(r.pressed_bg)
+      if hov_c != 0L {
+        let (h0, h1) = link_runs(r.runs, hovered)
+        for j in h0..<h1 {
+          for p in lay.pieces(j) {
+            let (l, c0, c1) = p
+            let ox = rich_line_x(lay, l, rx, center_in)
+            let top = ry + lay.lines[l].y
+            let (sx0, sx1) = lay.span_x(c0, c1)
+            let base = top + lay.lines[l].base
+            let a = lay.prep.runs[j].a
+            let d = lay.prep.runs[j].d
+            self.emit_rect(ox + sx0 - 2.0, base - a - 1.0, sx1 - sx0 + 4.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0), hov_c, 0.0, 0L, 1.0)
+          }
+        }
+      }
+    }
+    if !cell.marks.is_empty() {
+      let mark_size = view_sp(words_scale, cell.look.size)
+      let mut mark_cjk = false
+      for m in cell.marks {
+        if m.round > 0.0 {
+          mark_cjk = words_cjk(lay.prep.text)
+          break
+        }
+      }
+      for m in cell.marks {
+        if m.from < m.to {
+          let raw = lay.rects(m.from, m.to)
+          let lines : Array[(Double, Double, Double, Double)] = if m.round > 0.0 {
+            let merged : Array[(Double, Double, Double, Double)] = []
+            for rect in raw {
+              let (x, y, w, h) = rect
+              match collections::arr_last(merged) {
+                Some((lx, ly, lw, lh)) if y < ly + lh && y + h > ly => {
+                  let x0 = dmin(lx, x)
+                  let y0 = dmin(ly, y)
+                  merged[merged.length() - 1] = (x0, y0, dmax(lx + lw, x + w) - x0, dmax(ly + lh, y + h) - y0)
+                }
+                _ => merged.push(rect)
+              }
+            }
+            merged
+          } else {
+            raw
+          }
+          for li, line_rect in lines {
+            let rect = if m.round > 0.0 { mark_round_rect(lay, line_rect, mark_size, mark_cjk) } else { line_rect }
+            let dx = rich_shift_at(lay, line_rect.1 + line_rect.3 / 2.0, center_in)
+            if (m.ground & 0xFFL) != 0L {
+              self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, m.ground, 0.0, 0L, 1.0)
+              if m.round > 0.0 {
+                let rad = dmin(m.round, dmin(rect.2, rect.3) / 2.0)
+                let first = if li == 0 && m.starts { rad } else { 0.0 }
+                let last = if li == lines.length() - 1 && m.ends { rad } else { 0.0 }
+                self.corners_each(self.ninst - 1, first, last, last, first)
+              }
+            }
+            if (m.line & 0xFFL) != 0L && m.line_w > 0.0 {
+              self.emit_rect(rx + rect.0 + dx, ry + rect.1 + rect.3 - m.line_w, rect.2, m.line_w, 0.0, m.line, 0.0, 0L, 1.0)
+            }
+          }
+        }
+      }
+    }
+    let (pa, pb) = if cell.picked.0 < cell.picked.1 {
+      cell.picked
+    } else if sel_scope is Some(_) {
+      let key = SelKey::GridCell(sel_tree_no, sel_row_owner.at, sel_row_owner.gen, sel_row_head, sel_place_text, bx.abs_row, bx.col)
+      match picked.spans.get(key) {
+        Some(s) if s.a < s.b => (s.a, s.b)
+        _ =>
+        match sel_doc_scope {
+          Some(doc_sc) if picked_all_in(doc_sc) => (0, utf16::len(lay.prep.text))
+          _ => (0, 0)
+        }
+      }
+    } else {
+      (0, 0)
+    }
+    if pa < pb {
+      let sel_c = if cell.picked_ink != 0L { cell.picked_ink } else { desk.sel_color }
+      for rect in sel_line_rects(lay.rects(pa, pb)) {
+        let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, center_in)
+        self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, sel_line_round(rect.2, rect.3), sel_c, 0.0, 0L, 1.0)
+      }
+    }
+    self.scale = glyph_scale
+    words_zoom.v = glyph_zoom
+    self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, cy0, cy1, unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult, mids=mids)
+    self.scale = saved_scale
+    words_zoom.v = saved_zoom
+    for run in r.runs {
+      if run.strike || run.underline {
+        if physical_equal(run_lines, empty_run_lines) {
+          run_lines = []
+        }
+        self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in, mids=mids, unplaced=run_lines, block_start=start)
+        break
+      }
+    }
+  }
+  let lg = tree.line_grid_now()
+  let sc = if self.scale > 0.0 { self.scale } else { 1.0 }
+  let (hrx, hrw) = snap_ends(0.0, metrics.total_w, sc)
+  for r in 0..<grid.rows.length() {
+    let row = grid.rows[r]
+    if row.rule_h > 0.0 && (row.rule_color & 0xFFL) != 0L {
+      let rule_h = if row.rule_h <= 1.0 { view::line_len(row.rule_h, lg) } else { row.rule_h }
+      let rule_y = metrics.row_y[r] + metrics.row_h[r] - rule_h
+      let (sy, sh) = snap_ends(rule_y, rule_h, sc)
+      self.emit_rect(hrx, sy, hrw, sh, 0.0, row.rule_color, 0.0, 0L, 1.0)
+    }
+  }
+  if grid.col_rule_w > 0.0 && (grid.col_rule_color & 0xFFL) != 0L && grid.widths.length() > 1 {
+    let col_rw = if grid.col_rule_w <= 1.0 { view::line_len(grid.col_rule_w, lg) } else { grid.col_rule_w }
+    let (vry, vrh) = snap_ends(0.0, metrics.total_h, sc)
+    let mut col_x = 0.0
+    for c in 0..<(grid.widths.length() - 1) {
+      col_x = col_x + grid.widths[c]
+      let (sx, sw) = snap_ends(col_x, col_rw, sc)
+      self.emit_rect(sx, vry, sw, vrh, 0.0, grid.col_rule_color, 0.0, 0L, 1.0)
+    }
+  }
+  (glyphs, kept, unplaced_shapes, run_lines)
+}
+
+///|
+/// Computed height of row `row` in `v`'s grid, or `0.0` when not a grid or out of range.
+pub fn grid_row_height(v : view::View, row : Int) -> Double {
+  v.grid_row_height(row)
+}
+
+///|
+/// Computed cell boxes for `v`'s grid, or empty when not a grid.
+pub fn grid_cell_boxes(v : view::View) -> Array[view::GridCellBox] {
+  v.grid_cell_boxes()
+}
+
+///|
+/// Local link hit rectangles `(row, col, first_run, x0, y0, x1, y1, href)` for every link run inside grid node `v`.
+pub fn grid_link_rects(v : view::View) -> Array[(Int, Int, Int, Double, Double, Double, Double, String)] {
+  let out : Array[(Int, Int, Int, Double, Double, Double, Double, String)] = []
+  let tree = v.tree
+  guard tree.grid_text_of(v.id()) is Some(grid) && tree.grid_metrics_of(v.id()) is Some(metrics) else {
+    return out
+  }
+  let words_scale = tree.words_scale_of(v.id())
+  let inherited_face = tree.grid_inherited_face_of(v.id())
+  for bx in metrics.boxes {
+    let cell = grid.rows[bx.row].cells[bx.col]
+    if !cell.has_link || cell.runs.is_empty() {
+      continue
+    }
+    let eff_face = if cell.face > 0 { cell.face } else { inherited_face }
+    let (r, lay, _) = view_runs_laid(cell.runs, cell.look, cell.runs_look, bx.tw, words_scale, kept=cell.breaks, tabular=cell.tabular, rtl=cell.rtl, face=eff_face, trim=cell.trim)
+    let ry = bx.ty + words_mid(bx.th, lay.h, bx.tmid)
+    let center_in = words_align_in(bx.halign == 1, bx.halign == 2 || cell.rtl, bx.tw)
+    for p in rich_link_pieces(r, lay, bx.tx, ry, center_in=center_in) {
+      let href = if p.0 >= 0 && p.0 < cell.runs.length() { cell.runs[p.0].link } else { "" }
+      out.push((bx.row, bx.col, p.0, p.1, p.2, p.3, p.4, href))
+    }
+  }
+  out
+}
+
+///|
+/// Return `(row, col, first_run, x0, y0, x1, y1, href)` for the link at local grid coordinates `(lx, ly)`, if any.
+pub fn grid_link_at(v : view::View, lx : Double, ly : Double) -> Option[(Int, Int, Int, Double, Double, Double, Double, String)] {
+  for p in grid_link_rects(v) {
+    if lx >= p.3 && lx < p.5 && ly >= p.4 && ly < p.6 {
+      return Some(p)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Wire link hit-testing, hover state/cursor, press feedback, tap, and optional long-press/context-menu handling on
+/// a `View::grid_text` node without allocating per-cell nodes or cloning `GridText`.
+pub fn grid_links(
+  v : view::View,
+  tap : (String) -> Unit,
+  hold? : (String, (Double, Double, Double, Double)) -> Unit,
+) -> GridLinks {
+  let pointed = signals::signal((-1, -1, -1))
+  let cid = v.id()
+  let tree = v.tree
+  let set_state = fn(hov : (Int, Int, Int), prs : (Int, Int, Int)) {
+    let next = (hov.0, hov.1, hov.2, prs.0, prs.1, prs.2)
+    let prev = match grid_link_states.get(cid) {
+      Some(st) => st
+      Option::None => (-1, -1, -1, -1, -1, -1)
+    }
+    if next != prev {
+      if next == (-1, -1, -1, -1, -1, -1) {
+        grid_link_states.remove(cid)
+      } else {
+        grid_link_states.set(cid, next)
+      }
+      tree.grid_paint_stale_at(cid)
+    }
+  }
+  let get_state = fn() {
+    match grid_link_states.get(cid) {
+      Some(st) => st
+      Option::None => (-1, -1, -1, -1, -1, -1)
+    }
+  }
+  let under_hand = fn(d : view::Drag) {
+    guard tree.drawn_bounds(cid, drawn=true) is Some((x, y, w, _)) else {
+      return Option::None
+    }
+    let lw = v.placed_now().2
+    guard lw > 0.0 && w > 0.0 else { return Option::None }
+    let s = w / lw
+    match grid_link_at(v, (d.wx - x) / s, (d.wy - y) / s) {
+      Some(p) => Some((p.0, p.1, p.2, y + p.4 * s, (p.6 - p.4) * s, p.7))
+      Option::None => Option::None
+    }
+  }
+  v.takes(fn(_, _, _) {
+    collections::arr_map(grid_link_rects(v), fn(p) { (p.3, p.4, p.5, p.6) })
+  })
+  v.as_ground()
+  v.cursor(.By(fn() {
+    if pointed.get().2 >= 0 {
+      Some(view::Cursor::Hand)
+    } else if v.lent(words_picks) is Some(_) {
+      Option::None
+    } else {
+      Some(view::Cursor::Arrow)
+    }
+  }))
+  let point_idx = fn(lx : Double, ly : Double) -> Int {
+    let rects = grid_link_rects(v)
+    for i in 0..<rects.length() {
+      let p = rects[i]
+      if lx >= p.3 && lx < p.5 && ly >= p.4 && ly < p.6 {
+        return i
+      }
+    }
+    -1
+  }
+  let set_hov_idx = fn(idx : Int) {
+    let hov = if idx >= 0 {
+      let rects = grid_link_rects(v)
+      if idx < rects.length() {
+        let p = rects[idx]
+        (p.0, p.1, p.2)
+      } else {
+        (-1, -1, -1)
+      }
+    } else {
+      (-1, -1, -1)
+    }
+    pointed.set(hov)
+    let st = get_state()
+    set_state(hov, (st.3, st.4, st.5))
+  }
+  v.on_pointer_moved(fn() {
+    let idx = match v.pointer_here() {
+      Some((lx, ly)) => point_idx(lx, ly)
+      Option::None => -1
+    }
+    set_hov_idx(idx)
+  })
+  v.reacts(fn() {
+    if v.pointed() {
+      v.pointer_piece(point_idx)
+    } else {
+      -1
+    }
+  }, set_hov_idx)
+  let was_held = signals::ref_new(false)
+  let hold_by = match hold {
+    Some(f) =>
+    Some((
+      long_press_ms,
+      fn(d : view::Drag) {
+        if pointing() is Pointing::Finger {
+          was_held.v = true
+          let st = get_state()
+          set_state((st.0, st.1, st.2), (-1, -1, -1))
+          match under_hand(d) {
+            Some((_, _, _, top, height, href)) => f(href, (d.wx, top, 0.0, height))
+            Option::None => ()
+          }
+        }
+      },
+    ))
+    Option::None => Option::None
+  }
+  v.gesture(
+    touch_slop(),
+    press=fn(d) {
+      was_held.v = false
+      let st = get_state()
+      match under_hand(d) {
+        Some((r, c, fr, _, _, _)) => set_state((st.0, st.1, st.2), (r, c, fr))
+        Option::None => set_state((st.0, st.1, st.2), (-1, -1, -1))
+      }
+    },
+    tap=fn(d) {
+      let st = get_state()
+      set_state((st.0, st.1, st.2), (-1, -1, -1))
+      if !was_held.v {
+        match under_hand(d) {
+          Some((_, _, _, _, _, href)) => tap(href)
+          Option::None => ()
+        }
+      }
+    },
+    hold?=hold_by,
+    drag=fn(d) {
+      match d.kind {
+        view::DragIs::Up => {
+          let st = get_state()
+          if pointing() is Pointing::Mouse && !was_held.v && st.5 >= 0 {
+            match under_hand(d) {
+              Some((r, c, fr, _, _, href)) if r == st.3 && c == st.4 && fr == st.5 => tap(href)
+              _ => ()
+            }
+          }
+          set_state((st.0, st.1, st.2), (-1, -1, -1))
+        }
+        view::DragIs::Off => {
+          let st = get_state()
+          set_state((st.0, st.1, st.2), (-1, -1, -1))
+        }
+        _ => ()
+      }
+    },
+  )
+  match hold {
+    Some(f) =>
+    v.on_menu(fn(m) {
+      match grid_link_at(v, m.x, m.y) {
+        Some(p) => {
+          let s = v.drawn_scale()
+          f(p.7, (m.wx, m.wy + (p.4 - m.y) * s, 0.0, (p.6 - p.4) * s))
+        }
+        Option::None => leave_menu_to_host()
+      }
+    })
+    |> ignore
+    Option::None => ()
+  }
+  v.owns(fn() { grid_link_states.remove(cid) }) |> ignore
+  GridLinks::{ pointed }
+}

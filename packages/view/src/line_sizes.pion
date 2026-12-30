@@ -134,5 +134,8 @@ pub fn Tree::set_line_grid(self : Tree, g : Double) -> Unit {
       }
     }
   }
+  if self.grid_texts_n > 0 {
+    self.grid_mark_line_grid_changed()
+  }
   self.line_grid_said.set(g)
 }

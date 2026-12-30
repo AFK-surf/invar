@@ -236,6 +236,7 @@ enum SelKey {
   NoSel
   Para(Int)
   Words(Int, Int, Int, Option[Int], String)
+  GridCell(Int, Int, Int, Option[Int], String, Int, Int)
 }
 impl collections::Hash for SelKey {
   fn hash_combine(self : SelKey, hasher : collections::Hasher) -> Unit {
@@ -243,6 +244,7 @@ impl collections::Hash for SelKey {
       .NoSel => hasher.combine_int(0)
       .Para(__v0) => { hasher.combine_int(1); hasher.combine_int(__v0); }
       .Words(__v0, __v1, __v2, __v3, __v4) => { hasher.combine_int(2); hasher.combine_int(__v0); hasher.combine_int(__v1); hasher.combine_int(__v2); match __v3 { Option::None => hasher.combine_int(0), Option::Some(__hv3) => { hasher.combine_int(1); hasher.combine_int(__hv3) } }; hasher.combine_string(__v4); }
+      .GridCell(__v0, __v1, __v2, __v3, __v4, __v5, __v6) => { hasher.combine_int(3); hasher.combine_int(__v0); hasher.combine_int(__v1); hasher.combine_int(__v2); match __v3 { Option::None => hasher.combine_int(0), Option::Some(__hv3) => { hasher.combine_int(1); hasher.combine_int(__hv3) } }; hasher.combine_string(__v4); hasher.combine_int(__v5); hasher.combine_int(__v6); }
     }
   }
 }
@@ -965,7 +967,7 @@ pub fn picked_words() -> String {
 fn refresh_at(base : SelKey, at : Array[Int], row_depth : Int) -> Array[Int] {
   guard row_depth >= 0 && row_depth < at.length() else { return at }
   match (base, view_app.v) {
-    (SelKey::Words(tree_no, list_at, list_gen, Some(first_row), _), Some(tree)) if tree_no == view_tree_made.v =>
+    (SelKey::Words(tree_no, list_at, list_gen, Some(first_row), _), Some(tree)) | (SelKey::GridCell(tree_no, list_at, list_gen, Some(first_row), _, _, _), Some(tree)) if tree_no == view_tree_made.v =>
     match tree.row_order_of(view::NodeId::{ at: list_at, gen: list_gen }, first_row) {
       Some(cur) if at[row_depth] != cur => {
         let next = at.copy()

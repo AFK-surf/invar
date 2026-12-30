@@ -1,0 +1,682 @@
+import "collections"
+import "text"
+
+// A flat multi-column grid of rich-text cells drawn as a single node and paint block (View::grid_text).
+// Rows share column widths and draw optional horizontal and vertical rules directly inside the same block, avoiding
+// per-cell layout nodes, reactive bindings, and paint blocks while preserving exact cell text layout, marks,
+// cross-cell selection ranges, link hit-testing rectangles, hover/pressed states, and virtual accessibility nodes.
+// All state lives in a sparse Tree side table (`grid_texts`, guarded by `grid_texts_n`), adding zero bytes to Node,
+// NodeInput, Bound, NodeLife, or non-grid nodes.
+
+///|
+#derive(Eq)
+pub struct GridCell {
+  pub runs : Array[text::Run]
+  pub look : WordsLook
+  pub runs_look : RunsLook
+  pub ink : Int64
+  pub pad_l : Double
+  pub pad_t : Double
+  pub pad_r : Double
+  pub pad_b : Double
+  pub align_middle : Bool
+  /// Horizontal alignment within the cell content width: `0` = start, `1` = center, `2` = end.
+  pub halign : Int
+  pub breaks : Bool
+  pub tabular : Option[Bool]
+  /// Explicit face override (`0` = inherit the grid node's `View::words_face`).
+  pub face : Int
+  pub trim : Bool
+  pub optical : Bool
+  pub rtl : Bool
+  pub marks : Array[RunsMark]
+  pub picked : (Int, Int)
+  pub picked_ink : Int64
+  /// First run index of a pressed link, or `< 0` when none.
+  pub pressed : Int
+  /// First run index of a hovered link, or `< 0` when none.
+  pub hovered : Int
+  pub has_link : Bool
+}
+
+///|
+pub fn grid_cell(
+  runs : Array[text::Run],
+  look? : WordsLook,
+  runs_look? : RunsLook,
+  ink? : Int64,
+  pad_l? : Double,
+  pad_t? : Double,
+  pad_r? : Double,
+  pad_b? : Double,
+  align_middle? : Bool,
+  halign? : Int,
+  breaks? : Bool,
+  tabular? : Option[Bool],
+  face? : Int,
+  trim? : Bool,
+  optical? : Bool,
+  rtl? : Bool,
+  marks? : Array[RunsMark],
+  picked? : (Int, Int),
+  picked_ink? : Int64,
+  pressed? : Int,
+  hovered? : Int,
+  has_link? : Bool,
+) -> GridCell {
+  let mut link = false
+  match has_link {
+    Some(v) => link = v
+    Option::None => {
+      for r in runs {
+        if r.link != "" {
+          link = true
+          break
+        }
+      }
+    }
+  }
+  GridCell::{
+    runs,
+    look: look.unwrap_or(words_plain),
+    runs_look: runs_look.unwrap_or(runs_plain),
+    ink: ink.unwrap_or(ink_theme),
+    pad_l: pad_l.unwrap_or(0.0),
+    pad_t: pad_t.unwrap_or(0.0),
+    pad_r: pad_r.unwrap_or(0.0),
+    pad_b: pad_b.unwrap_or(0.0),
+    align_middle: align_middle.unwrap_or(false),
+    halign: halign.unwrap_or(0),
+    breaks: breaks.unwrap_or(false),
+    tabular: match tabular { Some(v) => v, Option::None => Option::None },
+    face: face.unwrap_or(0),
+    trim: trim.unwrap_or(false),
+    optical: optical.unwrap_or(false),
+    rtl: rtl.unwrap_or(false),
+    marks: marks.unwrap_or([]),
+    picked: picked.unwrap_or((0, 0)),
+    picked_ink: picked_ink.unwrap_or(0L),
+    pressed: pressed.unwrap_or(-1),
+    hovered: hovered.unwrap_or(-1),
+    has_link: link,
+  }
+}
+
+///|
+#derive(Eq)
+pub struct GridRow {
+  pub cells : Array[GridCell]
+  pub head : Bool
+  pub rule_h : Double
+  pub rule_color : Int64
+  pub abs_row : Int
+}
+
+///|
+#derive(Eq)
+pub struct GridText {
+  pub widths : Array[Double]
+  pub total_w : Double
+  pub rows : Array[GridRow]
+  pub table_id : Int
+  pub col_rule_w : Double
+  pub col_rule_color : Int64
+}
+
+///|
+pub struct GridCellBox {
+  pub row : Int
+  pub col : Int
+  pub abs_row : Int
+  pub head : Bool
+  pub x : Double
+  pub y : Double
+  pub w : Double
+  pub h : Double
+  pub tx : Double
+  pub ty : Double
+  pub tw : Double
+  pub th : Double
+  pub tmid : Bool
+  pub halign : Int
+}
+
+///|
+pub struct GridRowMetrics {
+  pub row_y : Array[Double]
+  pub row_h : Array[Double]
+  pub total_w : Double
+  pub total_h : Double
+  pub boxes : Array[GridCellBox]
+}
+
+///|
+#derive(Eq)
+struct GridMeasureKey {
+  scale : Double
+  line_grid : Double
+  words_redone : Int
+  face : Int
+  face_rev : Int
+}
+
+///|
+struct GridSlot {
+  gen : Int
+  grid : GridText
+  mut metrics : Option[(GridMeasureKey, GridRowMetrics)]
+}
+
+///|
+/// Register the host measurement callback for `View::grid_text` without adding parameters to `Tree::new`.
+pub fn Tree::set_measure_grid(self : Tree, f : (GridText, Double, Double, Int) -> GridRowMetrics) -> Unit {
+  self.by_host.measure_grid = f
+}
+
+///|
+/// Bind a flat multi-column rich-text grid to `self`: measured and drawn as one node and one cached paint block.
+pub fn View::grid_text(self : View, into grid : Live[GridText], loc~ : String = "") -> View {
+  guard self.live() is Some(n) else { return self }
+  let tree = self.tree
+  if !tree.flow_held_whole {
+    tree.flow_held_changed(self.at)
+  }
+  let at = self.at
+  n.flex.set_measure(fn(w, wm, _h, _hm) {
+    match tree.grid_slot_at(at, tree.nodes[at].gen()) {
+      Some(slot) => {
+        let m = tree.grid_metrics_for_slot(at, slot)
+        match wm {
+          .Exactly => (w, m.total_h)
+          _ => (m.total_w, m.total_h)
+        }
+      }
+      Option::None => (0.0, 0.0)
+    }
+  })
+  match grid {
+    Live::Is(g) => {
+      let mode = self.bind_is_begin(.Measured, loc)
+      if mode != 0 {
+        apply_grid_text(tree, at, g)
+        self.bind_is_finish(.Measured, .Both, mode)
+      }
+    }
+    Live::By(_) => self.bind(loc=loc, .Measured, grid, .Both, apply_grid_text)
+  }
+  tree.soft_min_applied(at)
+  self
+}
+
+///|
+fn grid_cell_layout_same(a : GridCell, b : GridCell) -> Bool {
+  a.runs == b.runs &&
+  a.look == b.look &&
+  a.runs_look == b.runs_look &&
+  a.pad_l == b.pad_l &&
+  a.pad_t == b.pad_t &&
+  a.pad_r == b.pad_r &&
+  a.pad_b == b.pad_b &&
+  a.align_middle == b.align_middle &&
+  a.halign == b.halign &&
+  a.breaks == b.breaks &&
+  a.tabular == b.tabular &&
+  a.face == b.face &&
+  a.trim == b.trim &&
+  a.optical == b.optical &&
+  a.rtl == b.rtl
+}
+
+///|
+fn grid_layout_same(a : GridText, b : GridText) -> Bool {
+  if a.widths != b.widths || a.total_w != b.total_w || a.rows.length() != b.rows.length() {
+    return false
+  }
+  for r in 0..<a.rows.length() {
+    let ra = a.rows[r]
+    let rb = b.rows[r]
+    if ra.abs_row != rb.abs_row || ra.head != rb.head || ra.rule_h != rb.rule_h || ra.cells.length() != rb.cells.length() {
+      return false
+    }
+    for c in 0..<ra.cells.length() {
+      if !grid_cell_layout_same(ra.cells[c], rb.cells[c]) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+fn grid_face_mask(grid : GridText, inherited_face : Int, max_face : Int) -> Int {
+  let mut mask = if inherited_face >= words_face_least && inherited_face < max_face { 1 << inherited_face } else { 0 }
+  for row in grid.rows {
+    for cell in row.cells {
+      if cell.face >= words_face_least && cell.face < max_face {
+        mask = mask | (1 << cell.face)
+      }
+      match cell.runs_look.cjk {
+        Some(ov) if ov.face >= words_face_least && ov.face < max_face => mask = mask | (1 << ov.face)
+        _ => ()
+      }
+      match cell.runs_look.code_cjk {
+        Some(ov) if ov.face >= words_face_least && ov.face < max_face => mask = mask | (1 << ov.face)
+        _ => ()
+      }
+      for run in cell.runs {
+        match run.face {
+          Some(f) if f >= words_face_least && f < max_face => mask = mask | (1 << f)
+          _ => ()
+        }
+      }
+    }
+  }
+  mask
+}
+
+///|
+fn Tree::grid_measure_key(self : Tree, at : Int, grid : GridText) -> GridMeasureKey {
+  let scale = self.words_scale_at(at)
+  let lg = self.line_grid
+  let wr = self.words_redone.untracked()
+  let face = self.words_face_at(at)
+  let max_face = self.face_redone.length()
+  let mask = grid_face_mask(grid, face, max_face)
+  let mut face_rev = 0
+  if mask != 0 {
+    for f in words_face_least..<max_face {
+      if (mask & (1 << f)) != 0 {
+        face_rev = face_rev * 31 + self.face_redone[f].untracked() + 1
+      }
+    }
+  }
+  GridMeasureKey::{ scale, line_grid: lg, words_redone: wr, face, face_rev }
+}
+
+///|
+fn Tree::grid_metrics_for_slot(self : Tree, at : Int, slot : GridSlot) -> GridRowMetrics {
+  let key = self.grid_measure_key(at, slot.grid)
+  match slot.metrics {
+    Some((cached_key, cached)) if cached_key == key => cached
+    _ => {
+      self.work.measured = self.work.measured + 1
+      let computed = (self.by_host.measure_grid)(slot.grid, key.scale, key.line_grid, key.face)
+      slot.metrics = Some((key, computed))
+      computed
+    }
+  }
+}
+
+///|
+fn apply_grid_text(tree : Tree, at : Int, grid : GridText) -> Unit {
+  let nd = tree.nodes[at]
+  let gen = nd.gen()
+  let mut keep_metrics : Option[(GridMeasureKey, GridRowMetrics)] = Option::None
+  let mut relayout = true
+  match tree.grid_texts.get(at) {
+    Some(slot) if slot.gen == gen => {
+      if slot.grid == grid {
+        return
+      }
+      if grid_layout_same(slot.grid, grid) {
+        keep_metrics = slot.metrics
+        relayout = false
+      }
+    }
+    _ => ()
+  }
+  if !tree.grid_texts.contains(at) {
+    tree.grid_texts_n += 1
+  }
+  tree.grid_texts.set(at, GridSlot::{ gen, grid, metrics: keep_metrics })
+  if relayout {
+    nd.flex.set_dirty(true)
+    tree.layout_marked_at(at)
+  }
+  tree.drawn_stale_from(at)
+  tree.hits_bump()
+  nd.set_draw_flag(content_draws_any, true)
+  tree.draws_rev = tree.draws_rev + 1
+  tree.draws_any_rev = tree.draws_any_rev + 1
+  tree.sel_rev = tree.sel_rev + 1
+  tree.look_marked_at(at, words=true, said=true)
+}
+
+///|
+fn Tree::drop_grid_text_at(self : Tree, at : Int) -> Unit {
+  if self.grid_texts.contains(at) {
+    self.grid_texts.remove(at)
+    self.grid_texts_n -= 1
+  }
+}
+
+///|
+fn Tree::grid_slot_at(self : Tree, at : Int, gen : Int) -> Option[GridSlot] {
+  match self.grid_texts.get(at) {
+    Some(slot) if slot.gen == gen => Some(slot)
+    _ => Option::None
+  }
+}
+
+///|
+fn grid_map_has(grid_texts : collections::OrderedMap[Int, GridSlot], at : Int, gen : Int) -> Bool {
+  match grid_texts.get(at) {
+    Some(slot) => slot.gen == gen
+    Option::None => false
+  }
+}
+
+///|
+fn Tree::has_grid_text_at(self : Tree, at : Int, gen : Int) -> Bool {
+  grid_map_has(self.grid_texts, at, gen)
+}
+
+///|
+/// Grid-aware seek path for `Tree::marked_up` kept out of line so trees with zero grids keep `said_entry_at` inlined
+/// with no extra reference-count pin on `self.nodes`.
+fn Tree::marked_up_grid(
+  self : Tree,
+  at : Int,
+  drawn : Bool,
+  words : Bool,
+  state : Bool,
+  kids : Bool,
+  holds : Bool,
+  drawn_self : Bool,
+) -> Unit {
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  guard at >= 0 && at < nlen else { return }
+  let r = self.drawn_revs
+  let sr = self.said_revs
+  let me = nodes[at]
+  if state {
+    self.set_own_rev_at(at, sr)
+  }
+  let skip_me = drawn && !drawn_self
+  let mut seek = true
+  let mut i = if holds { at } else { unpack_lo(me.gen_parent) }
+  if kids && !holds {
+    self.set_said_rev_at(at, sr)
+    if words {
+      self.set_words_rev_at(at, sr)
+    }
+    if drawn && drawn_self {
+      me.set_drawn_rev(r)
+    }
+  } else {
+    i = at
+  }
+  let aux = self.perf_aux()
+  while i >= 0 && i < nlen {
+    let n = nodes[i]
+    if seek {
+      let seen = (n.draw_flags & node_kids_seek_seen) != 0L
+      if i == 0 || self.said_entry_at(i) || (!n.hosted() && self.has_grid_text_at(i, n.gen())) {
+        self.set_kids_rev_at(i, sr)
+        seek = false
+        if !seen {
+          n.draw_flags = n.draw_flags | node_kids_seek_seen
+          aux.kids_seek_list.push(i)
+        }
+      } else if seen {
+        seek = false
+      } else {
+        n.draw_flags = n.draw_flags | node_kids_seek_seen
+        aux.kids_seek_list.push(i)
+      }
+    }
+    let mine = skip_me && i == at
+    if !seek &&
+    !mine &&
+    self.said_rev_at(i) == sr &&
+    (!words || self.words_rev_at(i) == sr) &&
+    (!drawn || n.drawn_rev() == r) {
+      break
+    }
+    self.set_said_rev_at(i, sr)
+    if words {
+      self.set_words_rev_at(i, sr)
+    }
+    if drawn && !mine {
+      n.set_drawn_rev(r)
+    }
+    i = unpack_lo(n.gen_parent)
+  }
+}
+
+///|
+fn Tree::grid_text_at(self : Tree, at : Int, gen : Int) -> Option[GridText] {
+  match self.grid_slot_at(at, gen) {
+    Some(slot) => Some(slot.grid)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Number of live nodes currently bound with `View::grid_text`.
+pub fn Tree::grid_texts_said(self : Tree) -> Int {
+  self.grid_texts_n
+}
+
+///|
+/// Untracked, allocation-free lookup of the inherited `View::words_face` at live node `id`, or `0` when none.
+pub fn Tree::grid_inherited_face_of(self : Tree, id : NodeId) -> Int {
+  if self.faces_said == 0 || !self.lives(id) {
+    return 0
+  }
+  self.words_face_at(id.at)
+}
+
+///|
+/// Read the `GridText` bound to live node `id`, if any.
+pub fn Tree::grid_text_of(self : Tree, id : NodeId) -> Option[GridText] {
+  if self.grid_texts_n == 0 || !self.lives(id) {
+    return Option::None
+  }
+  self.grid_text_at(id.at, id.gen)
+}
+
+///|
+/// Read (or lazily compute and cache) row and cell metrics for live grid node `id`.
+pub fn Tree::grid_metrics_of(self : Tree, id : NodeId) -> Option[GridRowMetrics] {
+  if self.grid_texts_n == 0 || !self.lives(id) {
+    return Option::None
+  }
+  match self.grid_slot_at(id.at, id.gen) {
+    Some(slot) => Some(self.grid_metrics_for_slot(id.at, slot))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Height of row `row` in live grid node `id`, or `0.0` if out of range or not a grid.
+pub fn Tree::grid_row_height(self : Tree, id : NodeId, row : Int) -> Double {
+  match self.grid_metrics_of(id) {
+    Some(m) if row >= 0 && row < m.row_h.length() => m.row_h[row]
+    _ => 0.0
+  }
+}
+
+///|
+/// Computed cell boxes for live grid node `id`, or empty if not a grid.
+pub fn Tree::grid_cell_boxes(self : Tree, id : NodeId) -> Array[GridCellBox] {
+  match self.grid_metrics_of(id) {
+    Some(m) => m.boxes
+    Option::None => []
+  }
+}
+
+///|
+/// All live node IDs currently bound with `View::grid_text`.
+pub fn Tree::grid_text_ids(self : Tree) -> Array[NodeId] {
+  let out : Array[NodeId] = []
+  if self.grid_texts_n == 0 {
+    return out
+  }
+  for slot_i in 0..<self.grid_texts.slot_len() {
+    guard self.grid_texts.slot_live(slot_i) else { continue }
+    let at = self.grid_texts.slot_key(slot_i)
+    let slot = self.grid_texts.slot_val(slot_i)
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == slot.gen {
+      out.push(NodeId::{ at, gen: slot.gen })
+    }
+  }
+  out
+}
+
+///|
+/// Current device-pixel line grid configured via `Tree::set_line_grid`.
+pub fn Tree::line_grid_now(self : Tree) -> Double {
+  self.line_grid
+}
+
+///|
+/// Mark a live grid node's cached paint block stale without invalidating layout metrics (e.g. selection, hover, or press changes).
+pub fn Tree::grid_paint_stale_at(self : Tree, id : NodeId) -> Unit {
+  if self.grid_texts_n == 0 || !self.lives(id) {
+    return
+  }
+  if self.grid_slot_at(id.at, id.gen) is Some(_) {
+    self.drawn_stale_from(id.at)
+    self.draws_rev = self.draws_rev + 1
+    self.draws_any_rev = self.draws_any_rev + 1
+    self.look_marked_at(id.at, words=true)
+  }
+}
+
+///|
+fn Tree::grid_mark_line_grid_changed(self : Tree) -> Unit {
+  for slot_i in 0..<self.grid_texts.slot_len() {
+    guard self.grid_texts.slot_live(slot_i) else { continue }
+    let at = self.grid_texts.slot_key(slot_i)
+    let slot = self.grid_texts.slot_val(slot_i)
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == slot.gen {
+      slot.metrics = Option::None
+      self.nodes[at].flex.set_dirty(true)
+      self.layout_marked_at(at)
+      self.drawn_stale_from(at)
+      self.draws_rev = self.draws_rev + 1
+      self.draws_any_rev = self.draws_any_rev + 1
+      self.sel_rev = self.sel_rev + 1
+      self.look_marked_at(at, words=true, said=true)
+    }
+  }
+}
+
+///|
+fn Tree::grid_mark_face_changed(self : Tree, face : Int) -> Unit {
+  let max_face = self.face_redone.length()
+  if face < words_face_least || face >= max_face {
+    return
+  }
+  let bit = 1 << face
+  for slot_i in 0..<self.grid_texts.slot_len() {
+    guard self.grid_texts.slot_live(slot_i) else { continue }
+    let at = self.grid_texts.slot_key(slot_i)
+    let slot = self.grid_texts.slot_val(slot_i)
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == slot.gen {
+      let mask = grid_face_mask(slot.grid, self.words_face_at(at), max_face)
+      if (mask & bit) != 0 {
+        slot.metrics = Option::None
+        self.nodes[at].flex.set_dirty(true)
+        self.layout_marked_at(at)
+        self.drawn_stale_from(at)
+        self.draws_rev = self.draws_rev + 1
+        self.draws_any_rev = self.draws_any_rev + 1
+        self.sel_rev = self.sel_rev + 1
+        self.look_marked_at(at, words=true, said=true)
+      }
+    }
+  }
+}
+
+///|
+/// Height of row `row` in this grid node, or `0.0` if out of range or not a grid.
+pub fn View::grid_row_height(self : View, row : Int) -> Double {
+  self.tree.grid_row_height(self.id(), row)
+}
+
+///|
+/// Computed cell boxes for this grid node, or empty if not a grid.
+pub fn View::grid_cell_boxes(self : View) -> Array[GridCellBox] {
+  self.tree.grid_cell_boxes(self.id())
+}
+
+///|
+/// Default standalone grid measurement using `measure_runs` when no host callback is registered.
+fn grid_measure_by(
+  measure_runs : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double),
+) -> (GridText, Double, Double, Int) -> GridRowMetrics {
+  fn(grid : GridText, scale : Double, line_grid : Double, _inherited_face : Int) {
+    let n_rows = grid.rows.length()
+    let row_y : Array[Double] = Array::make(n_rows, 0.0)
+    let row_h : Array[Double] = Array::make(n_rows, 0.0)
+    let boxes : Array[GridCellBox] = []
+    let mut y = 0.0
+    let mut max_w = grid.total_w
+    for r in 0..<n_rows {
+      let row = grid.rows[r]
+      row_y[r] = y
+      let mut h_content = 0.0
+      let mut col_x = 0.0
+      let cell_hs : Array[Double] = Array::make(row.cells.length(), 0.0)
+      let cell_xs : Array[Double] = Array::make(row.cells.length(), 0.0)
+      let cell_ws : Array[Double] = Array::make(row.cells.length(), 0.0)
+      for c in 0..<row.cells.length() {
+        let cell = row.cells[c]
+        let cw = if c < grid.widths.length() { grid.widths[c] } else { 0.0 }
+        cell_xs[c] = col_x
+        cell_ws[c] = cw
+        let inner_w = if cw - cell.pad_l - cell.pad_r > 0.0 { cw - cell.pad_l - cell.pad_r } else { 0.0 }
+        let (_, th) = if cell.runs.is_empty() {
+          (0.0, 0.0)
+        } else {
+          measure_runs(cell.runs, cell.look, cell.runs_look, inner_w, scale)
+        }
+        cell_hs[c] = th
+        let ch = th + cell.pad_t + cell.pad_b
+        if ch > h_content {
+          h_content = ch
+        }
+        col_x = col_x + cw
+      }
+      if col_x > max_w {
+        max_w = col_x
+      }
+      let rh_rule = if row.rule_h > 0.0 && row.rule_h <= 1.0 { line_len(row.rule_h, line_grid) } else { row.rule_h }
+      let rh = h_content + (if rh_rule > 0.0 { rh_rule } else { 0.0 })
+      row_h[r] = rh
+      for c in 0..<row.cells.length() {
+        let cell = row.cells[c]
+        let cw = cell_ws[c]
+        let tw = if cw - cell.pad_l - cell.pad_r > 0.0 { cw - cell.pad_l - cell.pad_r } else { 0.0 }
+        let th_room = if h_content - cell.pad_t - cell.pad_b > 0.0 { h_content - cell.pad_t - cell.pad_b } else { 0.0 }
+        let ty = if cell.align_middle {
+          cell.pad_t
+        } else {
+          cell.pad_t
+        }
+        ignore(cell_hs[c])
+        boxes.push(GridCellBox::{
+          row: r,
+          col: c,
+          abs_row: row.abs_row,
+          head: row.head,
+          x: cell_xs[c],
+          y: y,
+          w: cw,
+          h: h_content,
+          tx: cell_xs[c] + cell.pad_l,
+          ty: y + ty,
+          tw: tw,
+          th: th_room,
+          tmid: cell.align_middle,
+          halign: cell.halign,
+        })
+      }
+      y = y + rh
+    }
+    GridRowMetrics::{ row_y, row_h, total_w: max_w, total_h: y, boxes }
+  }
+}

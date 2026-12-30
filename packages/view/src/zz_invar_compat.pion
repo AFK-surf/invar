@@ -2906,11 +2906,12 @@ pub fn Tree::each_drawn_words_nodes_ord(
   self.each_drawn_nodes_in_order(
     fn(ord, _, at, x, y, a, s, _, _) {
       let n = self.nodes[at]
+      let has_grid = self.grid_texts_n > 0 && self.has_grid_text_at(at, n.gen())
       match n.content(self, at) {
-        Some(c) => f(ord, at, c.id, c.w, c.h, c.clips, !c.runs.is_empty(), x, y, a, s)
+        Some(c) => f(ord, at, c.id, c.w, c.h, c.clips, !c.runs.is_empty() || has_grid, x, y, a, s)
         Option::None => {
           let ext = n.look.extra_part
-          let has_runs = !physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()
+          let has_runs = (!physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()) || has_grid
           f(ord, at, self.id_at(at, n.gen()), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
         }
       }

@@ -546,11 +546,29 @@ pub struct A11yTold {
   priv mut passes : Int
   /// the node what is selected was last told with (-1 none)
   priv mut sel_node : Int
+  priv grid_ids : collections::OrderedMap[(Int, Int, Int), Int]
+  priv mut next_grid_id : Int
 }
 
 ///|
 fn A11yTold::new() -> A11yTold {
-  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: collections::ordered_map_new(), refs: collections::ordered_map_new(), passes: 0, sel_node: -1 }
+  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: collections::ordered_map_new(), refs: collections::ordered_map_new(), passes: 0, sel_node: -1, grid_ids: collections::ordered_map_new_triple(), next_grid_id: 0x40000000 }
+}
+
+///|
+fn a11y_grid_id(told : A11yTold, table_num : Int, abs_row : Int, col : Int) -> Int {
+  let k = (table_num, abs_row, col)
+  match told.grid_ids.get(k) {
+    Some(id) => id
+    Option::None => {
+      let id = told.next_grid_id
+      if told.next_grid_id < 0x7FFFFFFE {
+        told.next_grid_id = told.next_grid_id + 1
+      }
+      told.grid_ids.set(k, id)
+      id
+    }
+  }
 }
 
 /// Resolve an optional target `view::NodeId` (e.g., `controls` or `active_descendant`) to its live a11y wire id (`0` if unmounted, hidden, or modal-occluded).
@@ -693,6 +711,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
   let num = Array::make(tree.length(), 0)
   let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
   let sb = StringBuilder()
+  let mut next_grid_fallback = self.a11y.next_grid_id
   for k, s in tree {
     if s.hidden {
       continue
@@ -757,6 +776,87 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     sb.write_string(a11y_actions(s.actions))
     a11y_write_refs(sb, ctrl_id, act_id, Option::None, role_desc, current, haspopup)
     sb.write_char('\n')
+    match (view_app.v, tree_said_ids.get(s.id)) {
+      (Some(vtree), Some(nid)) if vtree.grid_texts_said() > 0 =>
+      match (vtree.grid_text_of(nid), vtree.grid_metrics_of(nid)) {
+        (Some(grid), Some(metrics)) => {
+          let mut bi = 0
+          for r in 0..<grid.rows.length() {
+            let row = grid.rows[r]
+            let rid = match self.a11y.grid_ids.get((n, row.abs_row, -1)) {
+              Some(id) => id
+              Option::None => {
+                let id = next_grid_fallback
+                next_grid_fallback = next_grid_fallback + 1
+                id
+              }
+            }
+            a11y_write_int(sb, rid)
+            sb.write_char(a11y_sep_char)
+            a11y_write_int(sb, n)
+            sb.write_char(a11y_sep_char)
+            a11y_write_int(sb, 0)
+            sb.write_char(a11y_sep_char)
+            sb.write_string("Row")
+            sb.write_char(a11y_sep_char)
+            sb.write_char(a11y_sep_char)
+            a11y_write_length(sb, a11y_at(x))
+            sb.write_char(a11y_sep_char)
+            a11y_write_length(sb, a11y_at(y + metrics.row_y[r]))
+            sb.write_char(a11y_sep_char)
+            a11y_write_length(sb, a11y_at(metrics.total_w))
+            sb.write_char(a11y_sep_char)
+            a11y_write_length(sb, a11y_at(metrics.row_h[r]))
+            sb.write_char(a11y_sep_char)
+            sb.write_char(a11y_sep_char)
+            sb.write_char(a11y_sep_char)
+            sb.write_char(a11y_sep_char)
+            a11y_write_range(sb, Option::None)
+            sb.write_char(a11y_sep_char)
+            sb.write_char('\n')
+            for c in 0..<row.cells.length() {
+              let bx = metrics.boxes[bi]
+              bi = bi + 1
+              let cell = row.cells[c]
+              let cid = match self.a11y.grid_ids.get((n, row.abs_row, c)) {
+                Some(id) => id
+                Option::None => {
+                  let id = next_grid_fallback
+                  next_grid_fallback = next_grid_fallback + 1
+                  id
+                }
+              }
+              a11y_write_int(sb, cid)
+              sb.write_char(a11y_sep_char)
+              a11y_write_int(sb, rid)
+              sb.write_char(a11y_sep_char)
+              a11y_write_int(sb, 0)
+              sb.write_char(a11y_sep_char)
+              sb.write_string(if row.head { "ColumnHeader" } else { "Cell" })
+              sb.write_char(a11y_sep_char)
+              sb.write_char(a11y_sep_char)
+              a11y_write_length(sb, a11y_at(x + bx.x))
+              sb.write_char(a11y_sep_char)
+              a11y_write_length(sb, a11y_at(y + bx.y))
+              sb.write_char(a11y_sep_char)
+              a11y_write_length(sb, a11y_at(bx.w))
+              sb.write_char(a11y_sep_char)
+              a11y_write_length(sb, a11y_at(bx.h))
+              sb.write_char(a11y_sep_char)
+              a11y_escape(sb, runs_words(cell.runs))
+              sb.write_char(a11y_sep_char)
+              sb.write_char(a11y_sep_char)
+              sb.write_char(a11y_sep_char)
+              a11y_write_range(sb, Option::None)
+              sb.write_char(a11y_sep_char)
+              sb.write_char('\n')
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
   }
   sb.to_string()
 }
@@ -1301,6 +1401,10 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       _ => ""
     }
   }, set=fn(w, k) { view_words_set(w, k, false) }, under=old_modal, whole=full)
+  if full {
+    told.grid_ids.clear()
+    told.next_grid_id = 0x40000000
+  }
   // the view: what the window holds, the old frame's layers over all of it among the tree's by their places in the
   // window's stack of layers (hidden under a modal layer of the tree's over them), as Ctx::semantics_spliced puts them
   match pass.root {
@@ -1398,6 +1502,111 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       ))
       Option::None => Option::None
     }
+    let grid_opt = if tree.grid_texts_said() > 0 { tree.grid_text_of(e.id) } else { Option::None }
+    let emit_grid_kids = grid_opt is Some(_) && (e.said is Some(_) || vp_clip is Option::None)
+    let table_kids = if emit_grid_kids {
+      match grid_opt {
+        Some(grid) =>
+        match tree.grid_metrics_of(e.id) {
+          Some(metrics) => {
+            let keep_keys : collections::OrderedMap[(Int, Int, Int), Bool] = collections::ordered_map_new_triple()
+            let row_ids : Array[Int] = Array::with_capacity(grid.rows.length())
+            let mut bi = 0
+            for r in 0..<grid.rows.length() {
+              let row = grid.rows[r]
+              let rk = (n, row.abs_row, -1)
+              keep_keys.set(rk, true)
+              let rid = a11y_grid_id(told, n, row.abs_row, -1)
+              row_ids.push(rid)
+              let cell_ids : Array[Int] = Array::with_capacity(row.cells.length())
+              for c in 0..<row.cells.length() {
+                let bx = metrics.boxes[bi]
+                bi = bi + 1
+                let cell = row.cells[c]
+                let ck = (n, row.abs_row, c)
+                keep_keys.set(ck, true)
+                let cid = a11y_grid_id(told, n, row.abs_row, c)
+                cell_ids.push(cid)
+                out.push(A11yNode::{
+                  id: cid,
+                  role: if row.head { "ColumnHeader" } else { "Cell" },
+                  flags: "",
+                  x: a11y_at(bx.x),
+                  y: 0.0,
+                  w: a11y_at(bx.w),
+                  h: a11y_at(bx.h),
+                  label: runs_words(cell.runs),
+                  value: "",
+                  description: "",
+                  range: Option::None,
+                  actions: "",
+                  widget: 0,
+                  kids: [],
+                  controls: 0,
+                  active_descendant: 0,
+                  clip: Option::None,
+                  role_description: "",
+                  current: "",
+                  haspopup: "",
+                  sel: Option::None,
+                })
+              }
+              out.push(A11yNode::{
+                id: rid,
+                role: "Row",
+                flags: "",
+                x: 0.0,
+                y: a11y_at(metrics.row_y[r]),
+                w: a11y_at(metrics.total_w),
+                h: a11y_at(metrics.row_h[r]),
+                label: "",
+                value: "",
+                description: "",
+                range: Option::None,
+                actions: "",
+                widget: 0,
+                kids: cell_ids,
+                controls: 0,
+                active_descendant: 0,
+                clip: Option::None,
+                role_description: "",
+                current: "",
+                haspopup: "",
+                sel: Option::None,
+              })
+            }
+            // Prune removed rows/cells for this table so `grid_ids` stays bounded on incremental passes too.
+            if !full {
+              let stale_keys : Array[(Int, Int, Int)] = []
+              for slot in 0..<told.grid_ids.slot_len() {
+                guard told.grid_ids.slot_live(slot) else { continue }
+                let k = told.grid_ids.slot_key(slot)
+                if k.0 == n && !keep_keys.contains(k) {
+                  stale_keys.push(k)
+                }
+              }
+              for k in stale_keys {
+                told.grid_ids.remove(k)
+              }
+            }
+            let merged : Array[Int] = []
+            for kid_id in kids {
+              if kid_id < 0x40000000 {
+                merged.push(kid_id)
+              }
+            }
+            for rid in row_ids {
+              merged.push(rid)
+            }
+            merged
+          }
+          Option::None => kids
+        }
+        Option::None => kids
+      }
+    } else {
+      kids
+    }
     let node : A11yNode = match e.said {
       Some(s) => {
         if s.controls is Some(_) || s.active_descendant is Some(_) {
@@ -1419,7 +1628,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           range: s.range,
           actions: a11y_actions_for(s.actions, e.disabled, e.presses, e.focus),
           widget: tree_said_id(e.id),
-          kids: kids,
+          kids: table_kids,
           controls: a11y_resolve_tree_ref(tree, s.controls, old_modal),
           active_descendant: a11y_resolve_tree_ref(tree, s.active_descendant, old_modal),
           clip: vp_clip,
@@ -1431,10 +1640,11 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       }
       None => {
         told.refs.remove(n)
+        let is_grid_table = grid_opt is Some(_) && vp_clip is Option::None
         A11yNode::{
           id: n,
-          role: "ScrollArea",
-          flags: "v",
+          role: if is_grid_table { "Table" } else { "ScrollArea" },
+          flags: if is_grid_table { "" } else { "v" },
           x: a11y_at(x - holder_at.0),
           y: a11y_at(y - holder_at.1),
           w: a11y_at(w),
@@ -1444,8 +1654,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           description: "",
           range: Option::None,
           actions: "",
-          widget: 0,
-          kids: kids,
+          widget: if is_grid_table { tree_said_id(e.id) } else { 0 },
+          kids: table_kids,
           controls: 0,
           active_descendant: 0,
           clip: vp_clip,
@@ -1457,6 +1667,28 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       }
     }
     out.push(node)
+  }
+  // Reclaim stale virtual grid node IDs on incremental passes when a grid node unmounts or stops binding `grid_text`.
+  if !full && !told.grid_ids.is_empty() {
+    if tree.grid_texts_said() == 0 {
+      told.grid_ids.clear()
+    } else {
+      let live_grid_nums : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+      for gid in tree.grid_text_ids() {
+        live_grid_nums.set(a11y_tree_num(gid), true)
+      }
+      let dead_grid_keys : Array[(Int, Int, Int)] = []
+      for slot in 0..<told.grid_ids.slot_len() {
+        guard told.grid_ids.slot_live(slot) else { continue }
+        let k = told.grid_ids.slot_key(slot)
+        if !live_grid_nums.contains(k.0) {
+          dead_grid_keys.push(k)
+        }
+      }
+      for k in dead_grid_keys {
+        told.grid_ids.remove(k)
+      }
+    }
   }
   // Keep virtual-focus references (`controls` / `active_descendant`) synchronized in O(R) across incremental passes
   // for BOTH target disappearance (live -> 0) and late target appearance/readability (0 -> live), scanning zero nodes

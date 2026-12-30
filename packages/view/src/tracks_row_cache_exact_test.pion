@@ -1,0 +1,68 @@
+import "signals"
+import "text"
+
+// The rows a TracksKept hands back are each row's own extents, measured in the table's own face: held against
+// View::tracks with nothing kept, every row of another width, through each kind of change.
+
+fn tre_row(chars : Int) -> Array[TrackCell] {
+  let mut s = ""
+  for _i in 0..<chars { s = s + "x" }
+  [TrackCell::Said([text::span(s)], words_plain, runs_plain), TrackCell::Said([text::span(s + "yy")], words_plain, runs_plain)]
+}
+
+fn tre_table(at : Array[Int]) -> Array[Array[TrackCell]] {
+  let out : Array[Array[TrackCell]] = []
+  for n in at { out.push(tre_row(n)) }
+  out
+}
+
+// every cell's extents as they are, one after another: what `share` was given
+fn tre_flat(e : Array[Array[TrackExtent]], _room : Double) -> (Array[Double], Double) {
+  let out : Array[Double] = []
+  for row in e { for x in row { out.push(x.least); out.push(x.whole) } }
+  (out, 0.0)
+}
+
+test "tracks_kept: each row reused keeps its own extents, in the table's own face" {
+  let start = [5, 9, 2, 14, 7, 11, 3, 8]
+  let rows = signals::signal(tre_table(start))
+  let kp = TracksKept::new()
+  let trs : Array[Tracks] = []
+  let held : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let wide = fn(runs : Array[text::Run], a : Double) {
+    let mut n = 0
+    for r in runs { n = n + r.text.length() }
+    // (a face 4 is wider by 1000: words measured in no face, or in another's, are told apart)
+    let face = match held.v { Some(t) => t.measuring_face(), Option::None => 0 }
+    n.to_double() * a + face.to_double() * 250.0
+  }
+  let tree = Tree::new(fn(root) {
+    held.v = Some(root.tree)
+    root.words_face(Live::Is(Some(4))) |> ignore
+    trs.push(root.tracks(fn() { rows.get() }, fn() { 600.0 }, tre_flat, kept=kp))
+    trs.push(root.tracks(fn() { rows.get() }, fn() { 600.0 }, tre_flat))
+  }, measure_runs=fn(runs, _, _, _, _) { (wide(runs, 10.0), 16.0) }, measure_runs_least=fn(runs, _, _, _) { wide(runs, 4.0) })
+  // each step: what changed, the rows after it, the rows of it the kept table measures (2 cells each)
+  let steps : Array[(String, Array[Int], Int)] = [
+    ("made", start, 8),
+    ("a row at its end", [5, 9, 2, 14, 7, 11, 3, 8, 6], 1),
+    ("a row in its middle other words", [5, 9, 2, 13, 7, 11, 3, 8, 6], 1),
+    ("a row at its start", [4, 5, 9, 2, 13, 7, 11, 3, 8, 6], 1),
+    ("two rows put in, apart", [4, 5, 20, 9, 2, 13, 7, 21, 11, 3, 8, 6], 2),
+    ("two rows taken out, apart", [4, 5, 9, 2, 13, 7, 11, 3, 8, 6], 0),
+    ("a row put in, another taken out after it", [4, 5, 22, 9, 2, 13, 11, 3, 8, 6], 1),
+    ("a row taken out, another put in after it", [4, 5, 9, 2, 13, 11, 23, 3, 8, 6], 1),
+    ("two rows changed places", [4, 5, 2, 9, 13, 11, 23, 3, 8, 6], 1),
+  ]
+  for s in steps {
+    let before = tree.work.measured
+    rows.set(tre_table(s.1))
+    let kept = (trs[0].widths)().0
+    let cells = tree.work.measured - before
+    let plain = (trs[1].widths)().0
+    debug_assert(kept == plain, "\{s.0}: each row its own extents")
+    debug_assert(cells == 2 * s.2, "\{s.0}: \{cells} cells measured, not \{2 * s.2}")
+    debug_assert(tree.measuring_face() == 0, "\{s.0}: the face measured in put back")
+  }
+  tree.dispose()
+}

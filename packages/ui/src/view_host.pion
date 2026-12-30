@@ -1190,6 +1190,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   }, measure_shorter=fn(words, shorter, look, width, scale) {
     view_tree_measure_shorter(made, words, shorter, look, width, scale)
   }, measure_placed=view_placed_measure, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
+  t.set_measure_grid(view_grid_measure)
   building_tree.v = prev_building
   made.v = Some(t)
   t
@@ -1538,6 +1539,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   c.back_held = Option::None
   c.back_off = false
   tree_links.clear()
+  grid_link_states.clear()
+  grid_sel_has_any.v = false
   view_app.v = None
   // (the spans and rows said picked of the tree let go, each keyed by it and read by its nodes alone: tree_select.pion)
   picked_said_forget()
@@ -10229,6 +10232,30 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         color_locks_buf[li] = color_locks_buf[li] - start
       }
       glyph_color_locked = color_locks_buf
+    }
+  }
+  if bones == 0L && tree.grid_texts_said() > 0 {
+    match tree.grid_text_of(cid) {
+      Some(grid) => {
+        let (g, kp, sh, rl) = self.view_grid_made(
+          tree,
+          cid,
+          grid,
+          start,
+          glyph_scale,
+          glyph_zoom,
+          base_scale,
+          glyphs,
+          kept,
+          unplaced_shapes,
+          run_lines,
+        )
+        glyphs = g
+        kept = kp
+        unplaced_shapes = sh
+        run_lines = rl
+      }
+      Option::None => ()
     }
   }
   // (its shapes, worked out once for the outlines said (kept by them, whatever colour they are drawn in), in

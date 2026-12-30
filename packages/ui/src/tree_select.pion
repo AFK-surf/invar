@@ -306,7 +306,7 @@ fn picked_row_has_any(tree_id : Int, list : view::NodeId, row_num : Int) -> Bool
     let s = picked.spans.slot_val(i)
     if s.a < s.b {
       match k {
-        SelKey::Words(t, r_at, r_gen, Some(first_row), _) if t == tree_id && r_at == list.at && r_gen == list.gen && first_row == row_num => return true
+        SelKey::Words(t, r_at, r_gen, Some(first_row), _) | SelKey::GridCell(t, r_at, r_gen, Some(first_row), _, _, _) if t == tree_id && r_at == list.at && r_gen == list.gen && first_row == row_num => return true
         _ => ()
       }
     }
@@ -371,6 +371,7 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
 fn picked_told() -> Unit {
   let active_rows : collections::OrderedSet[(Int, view::NodeId, Int)] = collections::ordered_set_from_array_triple([])
   let mut any = picked.all is Some(_)
+  let mut grid_any = picked.all is Some(_)
   for i in 0..<picked.spans.slot_len() {
     guard picked.spans.slot_live(i) else { continue }
     let k = picked.spans.slot_key(i)
@@ -380,8 +381,26 @@ fn picked_told() -> Unit {
       match k {
         SelKey::Words(t, r_at, r_gen, Some(first_row), _) =>
         active_rows.insert((t, view::NodeId::{ at: r_at, gen: r_gen }, first_row))
+        SelKey::GridCell(t, r_at, r_gen, row_head, _, _, _) => {
+          grid_any = true
+          if row_head is Some(first_row) {
+            active_rows.insert((t, view::NodeId::{ at: r_at, gen: r_gen }, first_row))
+          }
+        }
         _ => ()
       }
+    }
+  }
+  let grid_was = grid_sel_has_any.v
+  grid_sel_has_any.v = grid_any
+  if grid_was || grid_any {
+    match view_app.v {
+      Some(tree) if tree.grid_texts_said() > 0 => {
+        for gid in tree.grid_text_ids() {
+          tree.grid_paint_stale_at(gid)
+        }
+      }
+      _ => ()
     }
   }
   // (something picked now where nothing was: each paragraph that was made while nothing was, and so follows nothing,
@@ -809,6 +828,63 @@ fn sel_target_of(
 }
 
 ///|
+fn grid_sel_target_of(
+  tree : view::Tree,
+  v : view::View,
+  cid : view::NodeId,
+  layer : SelLayer,
+  base : SelKey,
+  place : Array[Int],
+  row_depth : Int,
+  bx : view::GridCellBox,
+  cell : view::GridCell,
+  grid : view::GridText,
+  x : Double,
+  y : Double,
+  s : Double,
+  inherited_face : Int,
+) -> Option[SelTarget] {
+  let (vx0, vy0, vx1, vy1) = tree.seen_bounds(cid)
+  let cx0 = dmax(x + bx.x * s, vx0)
+  let cy0 = dmax(y + bx.y * s, vy0)
+  let cx1 = dmin(x + (bx.x + bx.w) * s, vx1)
+  let cy1 = dmin(y + (bx.y + bx.h) * s, vy1)
+  if cx1 <= cx0 || cy1 <= cy0 {
+    return Option::None
+  }
+  let eff_face = if cell.face > 0 { cell.face } else { inherited_face }
+  let (_, lay, _) = view_runs_laid(cell.runs, cell.look, cell.runs_look, bx.tw, tree.words_scale_of(cid), kept=cell.breaks, tabular=cell.tabular, rtl=cell.rtl, face=eff_face, trim=cell.trim)
+  let cell_place = place.copy()
+  cell_place.push(bx.abs_row)
+  cell_place.push(bx.col)
+  Some(SelTarget::{
+    base: base,
+    layer: layer,
+    island: Option::None,
+    at: cell_place,
+    row_depth: row_depth,
+    lay: lay,
+    text: lay.prep.text,
+    ox: x + bx.tx * s,
+    oy: y + (bx.ty + words_mid(bx.th, lay.h, bx.tmid)) * s,
+    x0: cx0,
+    y0: cy0,
+    x1: cx1,
+    y1: cy1,
+    hx0: cx0,
+    hy0: cy0,
+    hx1: cx1,
+    hy1: cy1,
+    sc: s,
+    center: words_align_in(bx.halign == 1, bx.halign == 2 || cell.rtl, bx.tw),
+    node: Some(cid),
+    of: v.lent(picked_ofs),
+    shape: Some(WordsShape::Cell(grid.table_id, bx.abs_row, bx.col, bx.head)),
+    runs: cell.runs,
+  })
+}
+
+///|
 /// Direct O(1) lookup of a single paragraph `SelTarget` by its `SelKey` for `paint_finger_ends()`.
 /// Returns `(true, Some(t))` if visible, `(true, None)` if the owning node is alive and clipped/hidden,
 /// or `(false, None)` if the node was recycled/evicted and the caller must fall back to `tree_sels()`.
@@ -816,6 +892,41 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
   guard view_app.v is Some(tree) && picked_shown.get(base) is Some((nid, _, sc)) else { return (false, Option::None) }
   tree.laid_as_now()
   guard tree.view_of(nid) is Some(v) && !v.shown_nowhere() else { return (false, Option::None) }
+  if base is SelKey::GridCell(t_no, r_at, r_gen, row_head, place_text, abs_row, col) {
+    guard t_no == view_tree_made.v else { return (false, Option::None) }
+    let (row_owner, row_path) = v.row_place()
+    let cur_head = if row_path.length() > 0 { Some(row_path[0]) } else { Option::None }
+    guard row_owner.at == r_at && row_owner.gen == r_gen && cur_head == row_head && list_text(row_path) == place_text else {
+      return (false, Option::None)
+    }
+    if !tree.allows(nid) {
+      return (true, Option::None)
+    }
+    let layer = SelLayer::TreeScope(tree.stack_of(nid), sc)
+    if layer != want_layer {
+      return (false, Option::None)
+    }
+    guard v.lent(words_picks) == Some(sc) &&
+    collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) else {
+      return (false, Option::None)
+    }
+    guard tree.grid_text_of(nid) is Some(grid) && tree.grid_metrics_of(nid) is Some(metrics) else {
+      return (false, Option::None)
+    }
+    guard tree.drawn_one(nid) is Some((_, x, y, a, s, _, _, _)) else { return (false, Option::None) }
+    if a <= 0.0 || tree.in_unseen_group(nid) {
+      return (true, Option::None)
+    }
+    let inherited_face = tree.grid_inherited_face_of(nid)
+    let (place, row_depth) = tree_place_with_row(v)
+    for bx in metrics.boxes {
+      if bx.abs_row == abs_row && bx.col == col {
+        let cell = grid.rows[bx.row].cells[bx.col]
+        return (true, grid_sel_target_of(tree, v, nid, layer, base, place, row_depth, bx, cell, grid, x, y, s, inherited_face))
+      }
+    }
+    return (false, Option::None)
+  }
   guard tree_key(v) == base else { return (false, Option::None) }
   if !tree.allows(nid) {
     return (true, Option::None)
@@ -882,6 +993,27 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         match tree.view_of(cid) {
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
           Some(v) if v.lent(words_picks) is Some(scope_id) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
+            if tree.grid_texts_said() > 0 && tree.grid_text_of(cid) is Some(grid) {
+              if tree.grid_metrics_of(cid) is Some(metrics) {
+                let (place, row_depth, row_owner, row_path) = place_memo.place_and_row(v)
+                let row_head = if row_path.length() > 0 { Some(row_path[0]) } else { Option::None }
+                let place_text = list_text(row_path)
+                let inherited_face = tree.grid_inherited_face_of(cid)
+                let layer = SelLayer::TreeScope(tree.stack_of(cid), scope_id)
+                for bx in metrics.boxes {
+                  let cell = grid.rows[bx.row].cells[bx.col]
+                  let base = SelKey::GridCell(view_tree_made.v, row_owner.at, row_owner.gen, row_head, place_text, bx.abs_row, bx.col)
+                  match grid_sel_target_of(tree, v, cid, layer, base, place, row_depth, bx, cell, grid, x, y, s, inherited_face) {
+                    Some(t) => {
+                      picked_shown_by(base, v, scope_id)
+                      out.push(t)
+                    }
+                    Option::None => ()
+                  }
+                }
+              }
+              return false
+            }
             let c = tree.paint_content_at(node_at)
             guard sel_target_boxes(tree, v, cid, x, y, cw, ch, s, c.runs) is Some(boxes) else {
               return false

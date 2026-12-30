@@ -3654,6 +3654,10 @@ let word_at_win_kept : signals::Ref[(String, Int, Int, String, Int)] = signals::
 
 let sel_move_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
+let grid_sel_has_any : signals::Ref[Bool] = signals::ref_new(false)
+
+let grid_link_states : collections::OrderedMap[view::NodeId, (Int, Int, Int, Int, Int, Int)] = collections::ordered_map_new()
+
 let tree_field_pending_move : signals::Ref[Option[(view::NodeId, Double, Double, Double)]] = signals::ref_new(None)
 
 let doc_surface_pending_move : signals::Ref[Option[(view::NodeId, Double, Double)]] = signals::ref_new(None)

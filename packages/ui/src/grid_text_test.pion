@@ -1,0 +1,736 @@
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn ugt_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("grid_text_test: " + msg)
+  }
+}
+
+///|
+fn ugt_sample_grid(
+  widths : Array[Double],
+  rows_data : Array[(Bool, Array[(Array[text::Run], Int, Bool, Array[view::RunsMark])])],
+  table_id~ : Int = 1,
+  rule_h~ : Double = 0.5,
+  rule_color~ : Int64 = 0xD0D7DEFFL,
+  col_rule_w~ : Double = 0.0,
+  col_rule_color~ : Int64 = 0L,
+) -> view::GridText {
+  let mut tw = 0.0
+  for w in widths {
+    tw = tw + w
+  }
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, wrap: true }
+  let rlook = view::RunsLook::{
+    link: 0x0969DAFFL,
+    pressed: 0x0969DA33L,
+    code_ink: 0x1F2328FFL,
+    code_ground: 0xEFF1F3FFL,
+    code_scale: 0.92,
+    words: false,
+    cjk: Option::None,
+    code_cjk: Option::None,
+  }
+  let rows : Array[view::GridRow] = []
+  for r in 0..<rows_data.length() {
+    let (head, cols) = rows_data[r]
+    let cells : Array[view::GridCell] = []
+    for c in 0..<cols.length() {
+      let (runs, halign, align_middle, marks) = cols[c]
+      cells.push(view::grid_cell(
+        runs,
+        look=if head { view::WordsLook::{ ..look, weight: 600 } } else { look },
+        runs_look=rlook,
+        ink=0x1F2328FFL,
+        pad_l=8.0,
+        pad_t=6.0,
+        pad_r=8.0,
+        pad_b=6.0,
+        align_middle=align_middle,
+        halign=halign,
+        rtl=halign == 2,
+        marks=marks,
+      ))
+    }
+    rows.push(view::GridRow::{
+      cells,
+      head,
+      rule_h,
+      rule_color,
+      abs_row: r,
+    })
+  }
+  view::GridText::{ widths, total_w: tw, rows, table_id, col_rule_w, col_rule_color }
+}
+
+///|
+fn ugt_build_equiv_data() -> (Array[Double], Array[(Bool, Array[(Array[text::Run], Int, Bool, Array[view::RunsMark])])]) {
+  let widths = [90.0, 120.0, 80.0]
+  let rows : Array[(Bool, Array[(Array[text::Run], Int, Bool, Array[view::RunsMark])])]= [
+    (true, [
+      ([text::plain("Metric")], 0, true, []),
+      ([text::plain("Detail")], 1, true, []),
+      ([text::plain("Delta")], 2, true, []),
+    ]),
+  ]
+  for i in 0..<12 {
+    let detail_runs = if i % 3 == 0 {
+      [
+        text::plain("Cache "),
+        text::Run::{ ..text::plain("slot_\{i}"), code: true },
+        text::plain(" see "),
+        text::Run::{ ..text::plain("doc"), link: "https://example.com/doc/\{i}" },
+      ]
+    } else if i % 3 == 1 {
+      [
+        text::Run::{ ..text::plain("Wrapped"), weight: 600 },
+        text::plain(" rich cell row \{i} with longer text"),
+      ]
+    } else {
+      [text::plain("Plain row \{i} note")]
+    }
+    let marks = if i == 2 {
+      [view::RunsMark::{ from: 6, to: 9, ground: 0xFFE58F99L, line: 0xD48806FFL, line_w: 1.0, round: 2.0, starts: true, ends: true }]
+    } else {
+      []
+    }
+    rows.push((false, [
+      ([text::plain("Row \{i}")], 0, true, []),
+      (detail_runs, if i % 2 == 0 { 0 } else { 1 }, i % 2 == 0, marks),
+      ([text::plain("-\{i + 1}0%")], 2, true, []),
+    ]))
+  }
+  (widths, rows)
+}
+
+///|
+fn ugt_named_instances() -> Array[Array[Double]] {
+  let c = g()
+  let named = image_numbers(c)
+  let keys = glyph_keys_by_uv().copy()
+  let out : Array[Array[Double]] = Array::with_capacity(c.ninst)
+  for k in 0..<c.ninst {
+    let row : Array[Double] = Array::with_capacity(inst_size)
+    for j in 0..<inst_size {
+      row.push(inst_named(c, named, keys, k, j))
+    }
+    out.push(row)
+  }
+  out
+}
+
+///|
+fn ugt_sort_insts(insts : Array[Array[Double]]) -> Array[Array[Double]] {
+  let out = insts.copy()
+  collections::arr_sort_by(out, fn(a, b) {
+    let n = if a.length() < b.length() { a.length() } else { b.length() }
+    for i in 0..<n {
+      if a[i] < b[i] {
+        return -1
+      }
+      if a[i] > b[i] {
+        return 1
+      }
+    }
+    a.length() - b.length()
+  })
+  out
+}
+
+///|
+fn ugt_inst_diff_count(a : Array[Array[Double]], b : Array[Array[Double]]) -> (Int, String) {
+  let sa = ugt_sort_insts(a)
+  let sb = ugt_sort_insts(b)
+  if sa.length() != sb.length() {
+    return (if sa.length() > sb.length() { sa.length() - sb.length() } else { sb.length() - sa.length() }, "len \{sa.length()} vs \{sb.length()}")
+  }
+  let mut diffs = 0
+  let mut first = ""
+  for i in 0..<sa.length() {
+    let ra = sa[i]
+    let rb = sb[i]
+    let n = if ra.length() < rb.length() { ra.length() } else { rb.length() }
+    let mut bad = ra.length() != rb.length()
+    for j in 0..<n {
+      if (ra[j] - rb[j]).abs() > 1.0e-4 {
+        bad = true
+        if first == "" {
+          first = "idx=\{i} col=\{j} \{ra[j]} vs \{rb[j]} (kind=\{ra[5]})"
+        }
+        break
+      }
+    }
+    if bad {
+      diffs = diffs + 1
+    }
+  }
+  (diffs, first)
+}
+
+///|
+fn ugt_build_node_tree(
+  parent : view::View,
+  widths : Array[Double],
+  rows_data : Array[(Bool, Array[(Array[text::Run], Int, Bool, Array[view::RunsMark])])],
+  rule_h : Double,
+  rule_color : Int64,
+) -> Unit {
+  let mut tw = 0.0
+  for w in widths {
+    tw = tw + w
+  }
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, wrap: true }
+  let rlook = view::RunsLook::{
+    link: 0x0969DAFFL,
+    pressed: 0x0969DA33L,
+    code_ink: 0x1F2328FFL,
+    code_ground: 0xEFF1F3FFL,
+    code_scale: 0.92,
+    words: false,
+    cjk: Option::None,
+    code_cjk: Option::None,
+  }
+  parent.box(fn(tbl) {
+    tbl.as_col()
+    tbl.width(view::Live::Is(Some(tw)))
+    for r in 0..<rows_data.length() {
+      let (head, cols) = rows_data[r]
+      tbl.box(fn(rw) {
+        rw.as_row()
+        rw.width(view::Live::Is(Some(tw)))
+        for c in 0..<cols.length() {
+          let (runs, halign, align_middle, marks) = cols[c]
+          rw.box(fn(cell_b) {
+            cell_b.width(view::Live::Is(Some(widths[c])))
+            cell_b.pad_xy(8.0, 6.0)
+            cell_b.words_runs(view::Live::Is(runs), ink=0x1F2328FFL, look=if head { view::WordsLook::{ ..look, weight: 600 } } else { look }) |> ignore
+            cell_b.runs_look(view::Live::Is(rlook)) |> ignore
+            if align_middle {
+              cell_b.words_middle(view::Live::Is(true)) |> ignore
+            }
+            if halign == 1 {
+              cell_b.words_centered(view::Live::Is(true)) |> ignore
+            } else if halign == 2 {
+              cell_b.dir(view::Live::Is(Some(view::Direction::Rtl))) |> ignore
+            }
+            if !marks.is_empty() {
+              cell_b.runs_marks(view::Live::Is(marks)) |> ignore
+            }
+          }) |> ignore
+        }
+      }) |> ignore
+      if rule_h > 0.0 {
+        tbl.box(fn(line) {
+          line.width(view::Live::Is(Some(tw))).height(view::Live::Is(Some(rule_h))).ground(view::Live::Is(rule_color)) |> ignore
+        }) |> ignore
+      }
+    }
+  }) |> ignore
+}
+
+///|
+test "grid_text: double-viewport VIS_GEOM EXACT_0_DIFF parity and wBlk reduction" (world : World) {
+  let (widths, rows_data) = ugt_build_equiv_data()
+  let rule_h = 0.5
+  let rule_color = 0xD0D7DEFFL
+  let viewports : Array[(Double, Double, Double)] = [
+    (351.0, 805.0, 3.25),
+    (692.0, 763.0, 2.25),
+  ]
+  for vp in viewports {
+    let (vw, vh, sc) = vp
+    let t_base = Tester::tree(
+      fn(root) {
+        root.box(fn(s) {
+          s.as_col()
+          ugt_build_node_tree(s, widths, rows_data, rule_h, rule_color)
+        }) |> ignore
+      },
+      w=vw,
+      h=vh,
+      scale=sc,
+      platform=2,
+    )
+    let wblk_base = view_paint_work.made
+    let inst_base = ugt_named_instances()
+    let hash_base = drawn_hash()
+    let rects_base = t_base.drawn_rects()
+    let glyphs_base = t_base.drawn_glyphs()
+    let measured_base = match view_app.v {
+      Some(tr) => tr.work.measured
+      Option::None => -1
+    }
+
+    let grid = ugt_sample_grid(widths, rows_data, rule_h=rule_h, rule_color=rule_color)
+    let t_grid = Tester::tree(
+      fn(root) {
+        root.box(fn(s) {
+          s.as_col()
+          let g = s.box(fn(b) { b.width(view::Live::Is(Some(grid.total_w))) })
+          g.grid_text(view::Live::Is(grid)) |> ignore
+        }) |> ignore
+      },
+      w=vw,
+      h=vh,
+      scale=sc,
+      platform=2,
+    )
+    let wblk_grid = view_paint_work.made
+    let inst_grid = ugt_named_instances()
+    let hash_grid = drawn_hash()
+    let rects_grid = t_grid.drawn_rects()
+    let glyphs_grid = t_grid.drawn_glyphs()
+    let measured_grid = match view_app.v {
+      Some(tr) => tr.work.measured
+      Option::None => -1
+    }
+    io_println(world, "VIS_GEOM vp=\{vw}x\{vh}@\{sc} wblk=\{wblk_base}->\{wblk_grid} measured=\{measured_base}->\{measured_grid} inst=\{inst_base.length()}->\{inst_grid.length()} rects=\{rects_base.length()}->\{rects_grid.length()} glyphs=\{glyphs_base.length()}->\{glyphs_grid.length()} hash_eq=\{hash_base == hash_grid}")
+
+    let (inst_diffs, inst_msg) = ugt_inst_diff_count(inst_base, inst_grid)
+    ugt_check(inst_diffs == 0, "vp \{vw}x\{vh}@\{sc}: expected 0 instance diffs, got \{inst_diffs}: \{inst_msg}")
+    ugt_check(rects_base.length() == rects_grid.length(), "vp \{vw}x\{vh}@\{sc}: rect count \{rects_base.length()} vs \{rects_grid.length()}")
+    ugt_check(glyphs_base.length() == glyphs_grid.length(), "vp \{vw}x\{vh}@\{sc}: glyph count \{glyphs_base.length()} vs \{glyphs_grid.length()}")
+    ugt_check(wblk_grid < wblk_base, "vp \{vw}x\{vh}@\{sc}: expected fewer ViewBlocks (\{wblk_grid} vs \{wblk_base})")
+  }
+}
+
+///|
+test "grid_text: virtual a11y Table/Row/ColumnHeader/Cell hierarchy, updates, shrinking, and disjoint IDs" {
+  let rows_sig = signals::signal(ugt_sample_grid(
+    [100.0, 120.0],
+    [
+      (true, [([text::plain("Name")], 0, false, []), ([text::plain("Value")], 0, false, [])]),
+      (false, [([text::plain("CPU")], 0, false, []), ([text::plain("42%")], 0, false, [])]),
+      (false, [([text::plain("Mem")], 0, false, []), ([text::plain("128 MB")], 0, false, [])]),
+    ],
+    table_id=0,
+  ))
+  let second_grid = ugt_sample_grid(
+    [80.0, 80.0],
+    [
+      (true, [([text::plain("K")], 0, false, []), ([text::plain("V")], 0, false, [])]),
+    ],
+    table_id=0,
+  )
+  let t = Tester::tree(fn(root) {
+    root.box(fn(col) {
+      col.as_col()
+      let g1 = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g1.grid_text(view::Live::By(fn() { rows_sig.get() })) |> ignore
+      let g2 = col.box(fn(b) { b.width(view::Live::Is(Some(160.0))) })
+      g2.grid_text(view::Live::Is(second_grid)) |> ignore
+    }) |> ignore
+  }, w=400.0, h=400.0, scale=2.0)
+  t.set_a11y(true)
+  t.frames(2)
+  let d1 = t.a11y_dump()
+  ugt_check(d1.contains("Table"), "expected Table role in a11y dump: \{d1}")
+  ugt_check(d1.contains("Row"), "expected Row role in a11y dump: \{d1}")
+  ugt_check(d1.contains("ColumnHeader"), "expected ColumnHeader role in a11y dump: \{d1}")
+  ugt_check(d1.contains("Cell"), "expected Cell role in a11y dump: \{d1}")
+  ugt_check(d1.contains("128 MB"), "expected initial cell label 128 MB")
+
+  // Incremental update + row shrink: 128 MB removed, 256 MB present.
+  rows_sig.set(ugt_sample_grid(
+    [100.0, 120.0],
+    [
+      (true, [([text::plain("Name")], 0, false, []), ([text::plain("Value")], 0, false, [])]),
+      (false, [([text::plain("CPU")], 0, false, []), ([text::plain("256 MB")], 0, false, [])]),
+    ],
+    table_id=0,
+  ))
+  t.frames(2)
+  let upd = t.a11y_update()
+  ugt_check(upd.contains("256 MB"), "expected incremental update to contain 256 MB: \{upd}")
+  let d2 = t.a11y_dump()
+  ugt_check(!d2.contains("128 MB"), "removed row label 128 MB must not remain in live tree: \{d2}")
+
+  // Verify disjoint virtual IDs across both table_id=0 grids.
+  let c = g()
+  guard view_app.v is Some(tree) else { panic("missing view_app") }
+  let out : Array[A11yNode] = []
+  c.a11y_tree_pass(tree, true, out) |> ignore
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let mut table_n = 0
+  let mut row_n = 0
+  let mut hdr_n = 0
+  let mut cell_n = 0
+  for nd in out {
+    ugt_check(!seen.contains(nd.id), "duplicate a11y id \{nd.id}")
+    seen.set(nd.id, true)
+    if nd.role == "Table" {
+      table_n = table_n + 1
+    } else if nd.role == "Row" {
+      row_n = row_n + 1
+    } else if nd.role == "ColumnHeader" {
+      hdr_n = hdr_n + 1
+    } else if nd.role == "Cell" {
+      cell_n = cell_n + 1
+    }
+    if nd.role == "Row" || nd.role == "ColumnHeader" || nd.role == "Cell" {
+      ugt_check(nd.id >= 0x40000000, "virtual grid node id must be >= 0x40000000, got \{nd.id}")
+    }
+  }
+  ugt_check(table_n == 2, "expected 2 Table nodes, got \{table_n}")
+  ugt_check(row_n == 3, "expected 3 Row nodes (2 + 1), got \{row_n}")
+  ugt_check(hdr_n == 4, "expected 4 ColumnHeader nodes, got \{hdr_n}")
+  ugt_check(cell_n == 2, "expected 2 Cell nodes, got \{cell_n}")
+}
+
+///|
+test "grid_text: cross-cell selection produces TSV and HTML and clears on outside press" {
+  let grid = ugt_sample_grid(
+    [100.0, 120.0],
+    [
+      (true, [([text::plain("Name")], 0, true, []), ([text::plain("Note")], 0, true, [])]),
+      (false, [([text::plain("Alpha")], 0, true, []), ([text::Run::{ ..text::plain("fast"), code: true }], 0, true, [])]),
+    ],
+    table_id=42,
+  )
+  let gv : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    words_picked(root)
+    root.box(fn(col) {
+      col.as_col()
+      col.box(fn(p) {
+        p.words_runs(view::Live::Is([text::plain("Intro")]), ink=0x1F2328FFL) |> ignore
+      }) |> ignore
+      let g = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g.grid_text(view::Live::Is(grid)) |> ignore
+      gv.push(g)
+      col.box(fn(p) {
+        p.words_runs(view::Live::Is([text::plain("Outro")]), ink=0x1F2328FFL) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=400.0, scale=2.0)
+
+  let boxes = grid_cell_boxes(gv[0])
+  ugt_check(boxes.length() == 4, "expected 4 boxes")
+  let (_, gy, _, _) = gv[0].rect()
+  let b0 = boxes[0]
+  let b3 = boxes[3]
+  t.drag(b0.x + 2.0, gy + b0.y + b0.h / 2.0, b3.x + b3.w - 2.0, gy + b3.y + b3.h / 2.0, steps=6)
+  let tsv = selected_words()
+  let html = picked_html()
+  ugt_check(tsv == "Name\tNote\nAlpha\tfast", "unexpected TSV: \{tsv}")
+  ugt_check(html == "<table><tr><th>Name</th><th>Note</th></tr><tr><td>Alpha</td><td><code>fast</code></td></tr></table>", "unexpected HTML: \{html}")
+  ugt_check(picked_now() is Some(_), "picked_now must be Some after release")
+
+  t.press_at(380.0, 380.0)
+  ugt_check(selected_words() == "", "outside press must clear selection")
+  ugt_check(picked_now() is Option::None, "picked_now must be None after outside press")
+}
+
+///|
+test "grid_text: link rects, hover pill/cursor, tap, hold menu, and col rules" {
+  let tapped : Array[String] = []
+  let held : Array[String] = []
+  let grid = ugt_sample_grid(
+    [120.0, 120.0],
+    [
+      (false, [
+        ([text::plain("Go "), text::Run::{ ..text::plain("Home"), link: "https://example.com/home" }], 0, true, []),
+        ([text::plain("Plain")], 0, true, []),
+      ]),
+    ],
+    table_id=9,
+    rule_h=0.5,
+    rule_color=0xAABBCCFFL,
+    col_rule_w=0.5,
+    col_rule_color=0x112233FFL,
+  )
+  let gv : Array[view::View] = []
+  let gl_ref : Array[GridLinks] = []
+  let t = Tester::tree(fn(root) {
+    let g = root.box(fn(b) { b.width(view::Live::Is(Some(240.0))) })
+    g.grid_text(view::Live::Is(grid)) |> ignore
+    gl_ref.push(grid_links(g, fn(href) { tapped.push(href) }, hold=fn(href, _rect) { held.push(href) }))
+    gv.push(g)
+  }, w=300.0, h=200.0, scale=2.0)
+
+  let rects = grid_link_rects(gv[0])
+  ugt_check(rects.length() == 1, "expected 1 link rect, got \{rects.length()}")
+  let lp = rects[0]
+  let lx = (lp.3 + lp.5) / 2.0
+  let ly = (lp.4 + lp.6) / 2.0
+  ugt_check(grid_link_at(gv[0], lx, ly) is Some(_), "grid_link_at must hit link")
+  ugt_check(grid_link_at(gv[0], 200.0, ly) is Option::None, "grid_link_at must miss plain cell")
+
+  let base_rects = t.drawn_rects().length()
+  let mut has_col_rule = false
+  for r in t.drawn_rects() {
+    if r.4 == 0x112233FFL {
+      has_col_rule = true
+    }
+  }
+  ugt_check(has_col_rule, "expected vertical column rule rect")
+
+  // Hover link -> pointed updated and hover tint pill emitted.
+  t.move_to(lx, ly)
+  let p_now = gl_ref[0].pointed.untracked()
+  ugt_check(p_now == (0, 0, 1), "hover should set pointed=(0,0,1), got (\{p_now.0},\{p_now.1},\{p_now.2})")
+  ugt_check(t.drawn_rects().length() == base_rects + 1, "hover should emit subtle link pill rect")
+
+  // Click link -> tap invoked.
+  t.tap(lx, ly)
+  ugt_check(tapped.length() == 1 && tapped[0] == "https://example.com/home", "expected link tap")
+
+  // Right-click link -> hold callback invoked.
+  t.right_click(lx, ly)
+  ugt_check(held.length() == 1 && held[0] == "https://example.com/home", "expected link hold/menu")
+}
+
+///|
+test "grid_text: set_line_grid invalidates and re-snaps divider rules" {
+  let grid = ugt_sample_grid(
+    [100.0, 100.0],
+    [
+      (false, [([text::plain("A")], 0, false, []), ([text::plain("B")], 0, false, [])]),
+    ],
+    rule_h=0.5,
+    rule_color=0x334455FFL,
+  )
+  let gv : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    let g = root.box(fn(b) { b.width(view::Live::Is(Some(200.0))) })
+    g.grid_text(view::Live::Is(grid)) |> ignore
+    gv.push(g)
+  }, w=300.0, h=200.0, scale=2.0)
+
+  let h2 = grid_row_height(gv[0], 0)
+  t.set_scale(3.0)
+  t.frames(2)
+  let h3 = grid_row_height(gv[0], 0)
+  let diff = h3 - h2
+  let want_diff = view::line_len(0.5, 3.0) - view::line_len(0.5, 2.0)
+  ugt_check((diff - want_diff).abs() < 1.0e-5, "set_line_grid 2.0->3.0 height delta \{diff} vs \{want_diff}")
+}
+
+///|
+fn ugt_rule_rects_rel(t : Tester, gx : Double, gy : Double, rule_color : Int64, col_color : Int64) -> Array[(Double, Double, Double, Double, Int64)] {
+  let out : Array[(Double, Double, Double, Double, Int64)] = []
+  for r in t.drawn_rects() {
+    if r.4 == rule_color || r.4 == col_color {
+      out.push((r.0 - gx, r.1 - gy, r.2, r.3, r.4))
+    }
+  }
+  out
+}
+
+///|
+test "grid_text: rule rects stay block-local and invariant across scroll displacement and ViewBlock reuse" {
+  let rule_color = 0xD0D7DEFFL
+  let col_color = 0x112233FFL
+  let grid = ugt_sample_grid(
+    [100.0, 120.0],
+    [
+      (true, [([text::plain("H1")], 0, false, []), ([text::plain("H2")], 0, false, [])]),
+      (false, [([text::plain("R1")], 0, false, []), ([text::plain("V1")], 0, false, [])]),
+      (false, [([text::plain("R2")], 0, false, []), ([text::plain("V2")], 0, false, [])]),
+    ],
+    rule_h=0.5,
+    rule_color=rule_color,
+    col_rule_w=0.5,
+    col_rule_color=col_color,
+  )
+  let sc_bar = view::Scroll::new()
+  let gv : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.scroll_box(fn(col) {
+      col.as_col()
+      col.box(fn(s) { s.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(40.0))) }) |> ignore
+      let g = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g.grid_text(view::Live::Is(grid)) |> ignore
+      gv.push(g)
+      col.box(fn(s) { s.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(600.0))) }) |> ignore
+    }, scroll=sc_bar) |> ignore
+  }, w=300.0, h=200.0, scale=2.25)
+  let (gx0, gy0, _, _) = gv[0].rect()
+  let rel0 = ugt_rule_rects_rel(t, gx0, gy0, rule_color, col_color)
+  ugt_check(rel0.length() == 4, "expected 3 horizontal + 1 vertical rule rects, got \{rel0.length()}")
+
+  // Scroll to fractional offsets and confirm cached ViewBlock is reused and local rule rects are unchanged.
+  let offsets : Array[Double] = [13.3, 27.7]
+  for off in offsets {
+    let made_before = view_paint_work.made
+    sc_bar.put(off)
+    t.frames(1)
+    let made_after = view_paint_work.made
+    let (gx, gy, _, _) = gv[0].rect()
+    let snapped_off = snap_px(off, 2.25)
+    ugt_check((gy - (gy0 - snapped_off)).abs() < 0.05, "expected grid y shifted by -\{snapped_off} (from \{off}), got \{gy} vs \{gy0}")
+    ugt_check(made_after == made_before, "scrolling grid must reuse cached ViewBlock (made \{made_before}->\{made_after})")
+    let rel = ugt_rule_rects_rel(t, gx, gy, rule_color, col_color)
+    ugt_check(rel.length() == rel0.length(), "rule rect count changed at scroll=\{off}")
+    for i in 0..<rel0.length() {
+      let a = rel0[i]
+      let b = rel[i]
+      ugt_check(
+        a.4 == b.4 && (a.0 - b.0).abs() < 1.0e-4 && (a.1 - b.1).abs() < 1.0e-4 && (a.2 - b.2).abs() < 1.0e-4 && (a.3 - b.3).abs() < 1.0e-4,
+        "rule[\{i}] shifted at scroll=\{off}: (\{b.0},\{b.1},\{b.2},\{b.3}) vs (\{a.0},\{a.1},\{a.2},\{a.3})",
+      )
+    }
+  }
+
+  // Freshly built ViewBlock at fractional origin_y=13.3 must emit identical block-local rule rects.
+  let gf : Array[view::View] = []
+  let t_fresh = Tester::tree(fn(root) {
+    root.box(fn(col) {
+      col.as_col()
+      col.box(fn(s) { s.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(13.3))) }) |> ignore
+      let g = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g.grid_text(view::Live::Is(grid)) |> ignore
+      gf.push(g)
+    }) |> ignore
+  }, w=300.0, h=200.0, scale=2.25)
+  let (gfx, gfy, _, _) = gf[0].rect()
+  let rel_fresh = ugt_rule_rects_rel(t_fresh, gfx, gfy, rule_color, col_color)
+  ugt_check(rel_fresh.length() == rel0.length(), "fresh fractional rule rect count mismatch")
+  for i in 0..<rel0.length() {
+    let a = rel0[i]
+    let b = rel_fresh[i]
+    ugt_check(
+      a.4 == b.4 && (a.0 - b.0).abs() < 1.0e-4 && (a.1 - b.1).abs() < 1.0e-4 && (a.2 - b.2).abs() < 1.0e-4 && (a.3 - b.3).abs() < 1.0e-4,
+      "fresh fractional rule[\{i}] mismatch: (\{b.0},\{b.1},\{b.2},\{b.3}) vs (\{a.0},\{a.1},\{a.2},\{a.3})",
+    )
+  }
+}
+
+///|
+test "grid_text: incremental a11y pass reclaims grid_ids on unmount and preserves ScrollArea role" {
+  let show1 = signals::signal(true)
+  let show2 = signals::signal(true)
+  let g1_ref : Array[view::NodeId] = []
+  let g2_ref : Array[view::NodeId] = []
+  let sample = ugt_sample_grid(
+    [100.0, 120.0],
+    [
+      (true, [([text::plain("K")], 0, false, []), ([text::plain("V")], 0, false, [])]),
+      (false, [([text::plain("A")], 0, false, []), ([text::plain("1")], 0, false, [])]),
+    ],
+    table_id=0,
+  )
+  let t = Tester::tree(fn(root) {
+    root.box(fn(col) {
+      col.as_col()
+      col.show(fn() { show1.get() }, fn(p) {
+        let g1 = p.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+        g1.grid_text(view::Live::Is(sample)) |> ignore
+        g1_ref.push(g1.id())
+      }) |> ignore
+      col.show(fn() { show2.get() }, fn(p) {
+        let g2 = p.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+        g2.grid_text(view::Live::Is(sample)) |> ignore
+        g2_ref.push(g2.id())
+      }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=400.0, scale=2.0)
+  t.set_a11y(true)
+  t.frames(2)
+  let _ = t.a11y_update()
+  let c = g()
+  let n1 = a11y_tree_num(g1_ref[0])
+  let n2 = a11y_tree_num(g2_ref[0])
+  ugt_check(c.a11y.grid_ids.length() == 12, "expected 12 grid_ids for two 2x2 grids, got \{c.a11y.grid_ids.length()}")
+
+  // Unmount first grid and run incremental pass (full=false); only g2's 6 keys may remain.
+  show1.set(false)
+  t.frames(2)
+  let _ = t.a11y_update()
+  ugt_check(c.a11y.grid_ids.length() == 6, "expected 6 grid_ids after unmounting g1, got \{c.a11y.grid_ids.length()}")
+  for slot in 0..<c.a11y.grid_ids.slot_len() {
+    guard c.a11y.grid_ids.slot_live(slot) else { continue }
+    let k = c.a11y.grid_ids.slot_key(slot)
+    ugt_check(k.0 != n1 && k.0 == n2, "stale grid_id owner \{k.0} survived incremental reclaim (n1=\{n1}, n2=\{n2})")
+  }
+
+  // Unmount second grid and run incremental pass; grid_ids must be completely empty.
+  show2.set(false)
+  t.frames(2)
+  let _ = t.a11y_update()
+  ugt_check(c.a11y.grid_ids.is_empty(), "expected empty grid_ids after unmounting all grids, got \{c.a11y.grid_ids.length()}")
+
+  // ScrollArea content holder (`inner`, where vp_clip is Some) with grid_text bound must retain role "ScrollArea".
+  let vp_ref : Array[view::NodeId] = []
+  let t2 = Tester::tree(fn(root) {
+    root.scroll_box(fn(inner) {
+      inner.width(view::Live::Is(Some(220.0)))
+      inner.grid_text(view::Live::Is(sample)) |> ignore
+      inner.box(fn(btn) {
+        btn.over(view::Live::Is(true)) |> ignore
+        btn.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(20.0)))
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label="InnerBtn")))) |> ignore
+      }) |> ignore
+      vp_ref.push(inner.id())
+    }, fill=false).width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(20.0))) |> ignore
+  }, w=300.0, h=200.0, scale=2.0)
+  t2.set_a11y(true)
+  t2.frames(2)
+  guard view_app.v is Some(tree2) else { panic("missing view_app") }
+  let out2 : Array[A11yNode] = []
+  g().a11y_tree_pass(tree2, true, out2) |> ignore
+  let vp_num = a11y_tree_num(vp_ref[0])
+  let mut saw_vp = false
+  for nd in out2 {
+    if nd.id == vp_num {
+      saw_vp = true
+      ugt_check(nd.clip is Some(_), "expected ScrollArea content holder to carry viewport clip")
+      ugt_check(nd.role == "ScrollArea", "ScrollArea must not be overwritten to \{nd.role}")
+      ugt_check(nd.flags == "v" && nd.widget == 0, "ScrollArea flags/widget overwritten: flags=\{nd.flags} widget=\{nd.widget}")
+    }
+  }
+  ugt_check(saw_vp, "expected ScrollArea node in a11y_tree_pass output")
+}
+
+///|
+test "grid_text: cross-slice selection across two GridText nodes sharing table_id produces unified TSV" {
+  let make_slice = fn(rows_data : Array[(Bool, Array[String])], abs_start : Int) {
+    let converted : Array[(Bool, Array[(Array[text::Run], Int, Bool, Array[view::RunsMark])])] = []
+    for r in rows_data {
+      converted.push((r.0, [([text::plain(r.1[0])], 0, true, []), ([text::plain(r.1[1])], 0, true, [])]))
+    }
+    let g0 = ugt_sample_grid(
+      [100.0, 120.0],
+      converted,
+      table_id=42,
+    )
+    let rows : Array[view::GridRow] = []
+    for i in 0..<g0.rows.length() {
+      rows.push(view::GridRow::{ ..g0.rows[i], abs_row: abs_start + i })
+    }
+    view::GridText::{ ..g0, rows }
+  }
+  let slice1 = make_slice([(true, ["Name", "Note"]), (false, ["Alpha", "10"])], 0)
+  let slice2 = make_slice([(false, ["Beta", "20"]), (false, ["Gamma", "30"])], 2)
+  let gv : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    words_picked(root)
+    root.box(fn(col) {
+      col.as_col()
+      let g1 = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g1.grid_text(view::Live::Is(slice1)) |> ignore
+      gv.push(g1)
+      let g2 = col.box(fn(b) { b.width(view::Live::Is(Some(220.0))) })
+      g2.grid_text(view::Live::Is(slice2)) |> ignore
+      gv.push(g2)
+    }) |> ignore
+  }, w=400.0, h=400.0, scale=2.0)
+
+  let boxes1 = grid_cell_boxes(gv[0])
+  let boxes2 = grid_cell_boxes(gv[1])
+  ugt_check(boxes1.length() == 4 && boxes2.length() == 4, "expected 4 boxes in each slice")
+  ugt_check(boxes1[0].abs_row == 0 && boxes1[3].abs_row == 1, "slice1 abs_row mismatch")
+  ugt_check(boxes2[0].abs_row == 2 && boxes2[3].abs_row == 3, "slice2 abs_row mismatch")
+  let (_, g1y, _, _) = gv[0].rect()
+  let (_, g2y, _, _) = gv[1].rect()
+  let start_b = boxes1[0]
+  let end_b = boxes2[3]
+  t.drag(start_b.x + 2.0, g1y + start_b.y + start_b.h / 2.0, end_b.x + end_b.w - 2.0, g2y + end_b.y + end_b.h / 2.0, steps=8)
+  let want = "Name\tNote\nAlpha\t10\nBeta\t20\nGamma\t30"
+  let got = picked_words()
+  ugt_check(got == want, "cross-slice picked_words mismatch:\ngot:  \{got}\nwant: \{want}")
+}

@@ -104,6 +104,22 @@ fn Tree::words_face_put(self : Tree, at : Int, face : Int) -> Unit {
     }
     self.bind_set_marked(at, .WordsFace, .Both)
   }
+  if self.grid_texts_n > 0 && self.grid_slot_at(at, n.gen()) is Some(slot) {
+    let stale = match slot.metrics {
+      Some((cached_key, _)) => cached_key.face != face
+      Option::None => true
+    }
+    if stale {
+      slot.metrics = Option::None
+      n.flex.set_dirty(true)
+      self.layout_marked_at(at)
+      self.drawn_stale_from(at)
+      self.draws_rev = self.draws_rev + 1
+      self.draws_any_rev = self.draws_any_rev + 1
+      self.sel_rev = self.sel_rev + 1
+      self.look_marked_at(at, words=true, said=true)
+    }
+  }
   if !self.words_face_reads.is_empty() && self.words_face_reads.get(at) is Some(s) {
     s.set(face)
   }

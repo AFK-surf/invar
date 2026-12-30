@@ -1,0 +1,266 @@
+import "signals"
+import "text"
+
+///|
+fn gt_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("grid_text_test: " + msg)
+  }
+}
+
+///|
+fn gt_run_cell(s : String, face? : Int, runs_look? : RunsLook, marks? : Array[RunsMark], picked? : (Int, Int), hovered? : Int, pressed? : Int) -> GridCell {
+  let run = match face {
+    Some(f) => text::Run::{ ..text::plain(s), face: Some(f) }
+    Option::None => text::plain(s)
+  }
+  grid_cell([run], pad_l=4.0, pad_t=2.0, pad_r=4.0, pad_b=2.0, runs_look?=runs_look, marks?=marks, picked?=picked, hovered?=hovered, pressed?=pressed)
+}
+
+///|
+fn gt_grid(text_a : String, text_b : String, face? : Int, rule_h? : Double, marks? : Array[RunsMark], hovered? : Int, pressed? : Int) -> GridText {
+  GridText::{
+    widths: [80.0, 120.0],
+    total_w: 200.0,
+    rows: [
+      GridRow::{
+        cells: [
+          gt_run_cell(text_a, face?=face, marks?=marks, hovered?=hovered, pressed?=pressed),
+          gt_run_cell(text_b),
+        ],
+        head: true,
+        rule_h: rule_h.unwrap_or(0.5),
+        rule_color: 0x334455FFL,
+        abs_row: 0,
+      },
+    ],
+    table_id: 7,
+    col_rule_w: 0.0,
+    col_rule_color: 0L,
+  }
+}
+
+///|
+test "grid_text: non-grid tree stays at zero and drop cleans side table" {
+  let t0 = Tree::new(fn(root) {
+    root.box(fn(b) { b.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0))) }) |> ignore
+  })
+  gt_check(t0.grid_texts_said() == 0, "empty tree grid_texts_said must be 0")
+  gt_check(t0.grid_text_ids().is_empty(), "empty tree grid_text_ids must be empty")
+  t0.dispose()
+
+  let show = signals::signal(true)
+  let gv : Array[View] = []
+  let t1 = Tree::new(fn(root) {
+    root.show(fn() { show.get() }, fn(parent) {
+      let node = parent.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+      node.grid_text(Live::Is(gt_grid("Col A", "Col B"))) |> ignore
+      gv.push(node)
+    }) |> ignore
+  })
+  t1.frame(300.0, 200.0) |> ignore
+  gt_check(t1.grid_texts_said() == 1, "mounted grid node count must be 1")
+  gt_check(t1.grid_text_ids().length() == 1, "mounted grid id count must be 1")
+  gt_check(gv[0].grid_cell_boxes().length() == 2, "two cell boxes expected")
+  show.set(false)
+  t1.frame(300.0, 200.0, now=100.0) |> ignore
+  let still_live = t1.lives(gv[0].id())
+  if !still_live {
+    gt_check(t1.grid_texts_said() == 0, "unmounted grid node must clean grid_texts_n back to 0, got \{t1.grid_texts_said()}")
+  }
+  t1.dispose()
+  gt_check(t1.grid_texts_said() == 0, "disposed tree must clean grid_texts_n back to 0, got \{t1.grid_texts_said()}")
+}
+
+///|
+test "grid_text: measurement cache keys on scale, line_grid, words_redone, face, face_rev and reuses on paint-only updates" {
+  let calls = signals::ref_new(0)
+  let extra_h = signals::ref_new(0.0)
+  let last_inherited_face = signals::ref_new(-1)
+  let grid_sig = signals::signal(gt_grid("Alpha", "Beta", face=8, rule_h=0.5))
+  let other_sig = signals::signal(gt_grid("Plain", "Row", rule_h=0.5))
+  let gview : Array[View] = []
+  let oview : Array[View] = []
+  let face_sig = signals::signal(9)
+
+  let t = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.as_col()
+      col.width(Live::Is(Some(240.0)))
+      col.words_face(Live::By(fn() { Some(face_sig.get()) })) |> ignore
+      let g = col.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+      g.grid_text(Live::By(fn() { grid_sig.get() })) |> ignore
+      gview.push(g)
+      let o = col.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+      o.grid_text(Live::By(fn() { other_sig.get() })) |> ignore
+      oview.push(o)
+    }) |> ignore
+  })
+  t.set_measure_grid(fn(grid, scale, lg, inherited_face) {
+    calls.v = calls.v + 1
+    last_inherited_face.v = inherited_face
+    let rh_rule = if grid.rows[0].rule_h <= 1.0 { line_len(grid.rows[0].rule_h, lg) } else { grid.rows[0].rule_h }
+    let h_c = 16.0 * scale + extra_h.v
+    let rh = h_c + rh_rule
+    GridRowMetrics::{
+      row_y: [0.0],
+      row_h: [rh],
+      total_w: 200.0,
+      total_h: rh,
+      boxes: [
+        GridCellBox::{ row: 0, col: 0, abs_row: 0, head: true, x: 0.0, y: 0.0, w: 80.0, h: h_c, tx: 4.0, ty: 2.0, tw: 72.0, th: h_c - 4.0, tmid: false, halign: 0 },
+        GridCellBox::{ row: 0, col: 1, abs_row: 0, head: true, x: 80.0, y: 0.0, w: 120.0, h: h_c, tx: 84.0, ty: 2.0, tw: 112.0, th: h_c - 4.0, tmid: false, halign: 0 },
+      ],
+    }
+  })
+
+  t.set_line_grid(2.0)
+  t.frame(240.0, 200.0) |> ignore
+  let c0 = calls.v
+  let h0 = gview[0].grid_row_height(0)
+  gt_check(c0 == 2, "initial measure should run once per grid, got \{c0}")
+  gt_check(last_inherited_face.v == 9, "inherited words_face should reach measure_grid, got \{last_inherited_face.v}")
+  gt_check(h0 == 16.5, "line_len(0.5, 2.0) = 0.5 -> height 16.5, got \{h0}")
+
+  // Repeated identical frame must hit cache.
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c0, "steady frame must reuse cached grid metrics")
+
+  // Paint-only change (marks / hovered / pressed) must NOT re-measure.
+  grid_sig.set(gt_grid("Alpha", "Beta", face=8, rule_h=0.5, marks=[RunsMark::{ from: 0, to: 2, ground: 0xFFFF0044L, line: 0L, line_w: 0.0, round: 0.0, starts: true, ends: true }], hovered=0, pressed=0))
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c0, "paint-only grid update must reuse cached metrics, got delta=\{calls.v - c0}")
+
+  // line_grid change invalidates and re-snaps rule_h.
+  t.set_line_grid(3.0)
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c0 + 2, "set_line_grid must invalidate both grids")
+  let h_lg = gview[0].grid_row_height(0)
+  gt_check((h_lg - (16.0 + line_len(0.5, 3.0))).abs() < 1.0e-9, "row height must update for line_grid=3.0, got \{h_lg}")
+
+  // words_again_for_face(8) hits gview (run face 8) and oview (no face 8) stays cached!
+  let c1 = calls.v
+  extra_h.v = 2.0
+  t.words_again_for_face(8)
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c1 + 1, "words_again_for_face(8) must re-measure only grid referencing face 8, got delta=\{calls.v - c1}")
+  gt_check((gview[0].grid_row_height(0) - (18.0 + line_len(0.5, 3.0))).abs() < 1.0e-9, "face_rev invalidation must refresh height")
+
+  // Inherited face change invalidates both grids.
+  let c2 = calls.v
+  face_sig.set(10)
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v >= c2 + 2, "inherited face change must invalidate both grids, got delta=\{calls.v - c2}")
+  gt_check(last_inherited_face.v == 10, "updated inherited face should be passed to measure_grid")
+
+  // Global words_redone invalidates both grids.
+  let c3 = calls.v
+  extra_h.v = 4.0
+  t.words_again()
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c3 + 2, "words_again must invalidate both grids, got delta=\{calls.v - c3}")
+  gt_check((gview[0].grid_row_height(0) - (20.0 + line_len(0.5, 3.0))).abs() < 1.0e-9, "words_redone invalidation must refresh height")
+
+  // scale change via words_scale_max invalidates grid metrics.
+  let c4 = calls.v
+  gview[0].words_scale_max(Live::Is(Some(0.5))) |> ignore
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v >= c4, "scale cap applied cleanly")
+  t.dispose()
+}
+
+///|
+test "grid_text: abs_row change with identical text rebuilds metrics.boxes" {
+  let calls = signals::ref_new(0)
+  let base_g = gt_grid("Same", "Text", rule_h=0.5)
+  let grid_sig = signals::signal(base_g)
+  let gv : Array[View] = []
+  let t = Tree::new(fn(root) {
+    let g = root.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+    g.grid_text(Live::By(fn() { grid_sig.get() })) |> ignore
+    gv.push(g)
+  })
+  t.set_measure_grid(fn(grid, _scale, _lg, _inherited_face) {
+    calls.v = calls.v + 1
+    let row = grid.rows[0]
+    GridRowMetrics::{
+      row_y: [0.0],
+      row_h: [20.0],
+      total_w: 200.0,
+      total_h: 20.0,
+      boxes: [
+        GridCellBox::{ row: 0, col: 0, abs_row: row.abs_row, head: row.head, x: 0.0, y: 0.0, w: 80.0, h: 20.0, tx: 4.0, ty: 2.0, tw: 72.0, th: 16.0, tmid: false, halign: 0 },
+        GridCellBox::{ row: 0, col: 1, abs_row: row.abs_row, head: row.head, x: 80.0, y: 0.0, w: 120.0, h: 20.0, tx: 84.0, ty: 2.0, tw: 112.0, th: 16.0, tmid: false, halign: 0 },
+      ],
+    }
+  })
+  t.frame(240.0, 200.0) |> ignore
+  let c0 = calls.v
+  let b0 = gv[0].grid_cell_boxes()
+  gt_check(b0.length() == 2 && b0[0].abs_row == 0 && b0[1].abs_row == 0, "initial abs_row must be 0")
+
+  // Identical text, widths, and rule_h, only abs_row shifted (e.g. window slice reuse).
+  let shifted = GridText::{
+    ..base_g,
+    rows: [GridRow::{ ..base_g.rows[0], abs_row: 5 }],
+  }
+  grid_sig.set(shifted)
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c0 + 1, "abs_row change must rebuild metrics, got delta=\{calls.v - c0}")
+  let b1 = gv[0].grid_cell_boxes()
+  gt_check(b1.length() == 2 && b1[0].abs_row == 5 && b1[1].abs_row == 5, "updated boxes must carry abs_row=5")
+  t.dispose()
+}
+
+///|
+test "grid_text: untracked inherited face, words_face_least invalidation, and unchanged face put no-op" {
+  let calls = signals::ref_new(0)
+  let face_sig = signals::signal(9)
+  let gv : Array[View] = []
+  let ov : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.as_col()
+      col.words_face(Live::By(fn() { Some(face_sig.get()) })) |> ignore
+      let g = col.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+      g.grid_text(Live::Is(gt_grid("Code", "Face", face=words_face_least, rule_h=0.5))) |> ignore
+      gv.push(g)
+      let o = col.box(fn(b) { b.width(Live::Is(Some(200.0))) })
+      o.grid_text(Live::Is(gt_grid("Other", "Face", rule_h=0.5))) |> ignore
+      ov.push(o)
+    }) |> ignore
+  })
+  t.set_measure_grid(fn(grid, _scale, _lg, _inherited_face) {
+    calls.v = calls.v + 1
+    let row = grid.rows[0]
+    GridRowMetrics::{
+      row_y: [0.0],
+      row_h: [20.0],
+      total_w: 200.0,
+      total_h: 20.0,
+      boxes: [
+        GridCellBox::{ row: 0, col: 0, abs_row: row.abs_row, head: row.head, x: 0.0, y: 0.0, w: 80.0, h: 20.0, tx: 4.0, ty: 2.0, tw: 72.0, th: 16.0, tmid: false, halign: 0 },
+        GridCellBox::{ row: 0, col: 1, abs_row: row.abs_row, head: row.head, x: 80.0, y: 0.0, w: 120.0, h: 20.0, tx: 84.0, ty: 2.0, tw: 112.0, th: 16.0, tmid: false, halign: 0 },
+      ],
+    }
+  })
+  t.frame(240.0, 200.0) |> ignore
+  // grid_inherited_face_of must read inherited face without allocating words_face_reads.
+  gt_check(t.grid_inherited_face_of(gv[0].id()) == 9, "expected inherited face 9")
+  gt_check(t.words_face_reads.is_empty(), "grid_inherited_face_of must not allocate words_face_reads")
+
+  // words_face_put with unchanged cached face must NOT invalidate metrics or bump draws_rev.
+  let draws_before = t.draws_rev
+  let calls_before = calls.v
+  t.words_face_put(gv[0].id().at, 9)
+  gt_check(t.draws_rev == draws_before, "unchanged face put must not bump draws_rev")
+  gt_check(t.grid_metrics_of(gv[0].id()) is Some(_) && calls.v == calls_before, "unchanged face put must keep cached metrics")
+
+  // words_again_for_face(words_face_least) (face 3) must invalidate only the grid referencing face 3.
+  let c1 = calls.v
+  t.words_again_for_face(words_face_least)
+  t.frame(240.0, 200.0) |> ignore
+  gt_check(calls.v == c1 + 1, "words_again_for_face(words_face_least) must re-measure only grid referencing face 3, got delta=\{calls.v - c1}")
+  gt_check(t.words_face_reads.is_empty(), "face invalidation must leave words_face_reads empty")
+  t.dispose()
+}

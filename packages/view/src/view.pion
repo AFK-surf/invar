@@ -846,6 +846,9 @@ pub struct Tree {
   // nothing more of it, a word read)
   priv placed_words : collections::OrderedMap[Int, PlacedSlot]
   priv mut placed_words_n : Int
+  // (flat multi-column rich-text grids, by node: View::grid_text; guarded by grid_texts_n)
+  priv grid_texts : collections::OrderedMap[Int, GridSlot]
+  priv mut grid_texts_n : Int
   // (what reads where a node holding no extra input part takes a finger follows (Tree::takes_said): told as any node
   // says where it takes one, none made for each such node; None till the first is read)
   priv mut takes_unsaid_ver : Option[signals::Signal[Int]]
@@ -1648,6 +1651,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     words_cap_reads: collections::ordered_map_new(),
     placed_words: collections::ordered_map_new(),
     placed_words_n: 0,
+    grid_texts: collections::ordered_map_new(),
+    grid_texts_n: 0,
     takes_unsaid_ver: Option::None,
     parent_revs: collections::ordered_map_new(),
     dir_said_n: 0,
@@ -1979,6 +1984,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       }
       n.words = ""
       if self.placed_words_n > 0 { self.drop_placed_words_at(i) }
+      if self.grid_texts_n > 0 { self.drop_grid_text_at(i) }
       self.perf.inputs_rev = self.perf.inputs_rev + 1
       n.drawn_walked = pack_i32_pair(0, -1)
       if self.node_looks_n > 0 || self.turn_fast_n > 0 { self.drop_slot_looks(i) }
@@ -3248,6 +3254,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.words_cap_reads.clear()
   self.placed_words.clear()
   self.placed_words_n = 0
+  self.grid_texts.clear()
+  self.grid_texts_n = 0
   self.takes_unsaid_ver = Option::None
   self.parent_revs.clear()
   self.dir_said_n = 0
@@ -14875,6 +14883,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if !self.words_face_reads.is_empty() { self.words_face_reads.remove(at) }
   if !self.words_cap_reads.is_empty() { self.words_cap_reads.remove(at) }
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
+  if self.grid_texts_n > 0 { self.drop_grid_text_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -15065,6 +15074,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.words_face_reads.remove(at)
   if !self.words_cap_reads.is_empty() { self.words_cap_reads.remove(at) }
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
+  if self.grid_texts_n > 0 { self.drop_grid_text_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -19648,6 +19658,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     // clear quiet_cycles side-table entry on drain_parked_garbage
     self.quiet_cycles_clear_node(at)
     if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
+    if self.grid_texts_n > 0 { self.drop_grid_text_at(at) }
     self.drawn_clear_set(n, Option::None)
     n.drag_said_let_go()
     self.release_slot(at, n)
@@ -23005,7 +23016,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   let ring = if focused { n.look.extra_part.rare.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
   // a gradient, inset shadows or the shadows it casts (View::shadows, which share the inset shadows' bit) draw even
   // where it has no ground of its own
-  let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
+  let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows) || (self.grid_texts_n > 0 && grid_map_has(self.grid_texts, at, n.gen()))
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = self.node_clips_way(at, n)
   n.clear_content(self, at)
@@ -23469,15 +23480,15 @@ fn Tree::said_marked(self : Tree, at : Int, words~ : Bool = true, state~ : Bool 
 /// read out again where it is drawn, Tree::said_pass); `said` false with none of `words`, `state`, `kids`, `holds`:
 /// drawn alone, nothing of what is read out marked (a pass after it goes through nothing for it).
 fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bool, kids : Bool, holds : Bool, drawn_self~ : Bool = true, said~ : Bool = true) -> Unit {
-  let nodes = self.nodes
-  let nlen = nodes.length()
-  guard at >= 0 && at < nlen else { return }
-  let r = self.drawn_revs
   // (nothing read out of it tracked, no screen reader having asked: how it is drawn alone, Tree::said_pass reads every
   // node the first time it is asked)
   if !self.said_tracking || (!said && !words && !state && !kids && !holds) {
     // (how it is drawn alone: each that holds it drawn otherwise, no further than one marked so already)
     guard drawn else { return }
+    let nodes = self.nodes
+    let nlen = nodes.length()
+    guard at >= 0 && at < nlen else { return }
+    let r = self.drawn_revs
     let mut i = at
     while i >= 0 && i < nlen {
       let n = nodes[i]
@@ -23491,6 +23502,14 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
     }
     return
   }
+  if self.grid_texts_n > 0 && (kids || holds) {
+    self.marked_up_grid(at, drawn, words, state, kids, holds, drawn_self)
+    return
+  }
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  guard at >= 0 && at < nlen else { return }
+  let r = self.drawn_revs
   let sr = self.said_revs
   let me = nodes[at]
   if state {
@@ -23588,7 +23607,7 @@ fn Tree::said_reveal_subtree(self : Tree, root_at : Int) -> Unit {
     if !m.is_live() || (cur != root_at && m.draw_flag(node_spare_hidden)) {
       continue
     }
-    if self.said_entry_at(cur) {
+    if self.said_entry_at(cur) || (self.grid_texts_n > 0 && cur != 0 && !m.hosted() && grid_map_has(self.grid_texts, cur, m.gen())) {
       self.set_words_rev_at(cur, sr)
       self.set_kids_rev_at(cur, sr)
     }

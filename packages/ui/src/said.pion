@@ -272,6 +272,7 @@ fn said_sel(k : SelKey) -> String {
     .NoSel => "0"
     SelKey::Para(id) => said_id(id).to_string()
     SelKey::Words(tree, row_at, row_gen, _, place_text) => "w\{tree}/\{row_at}/\{row_gen}/\{place_text}"
+    SelKey::GridCell(tree, row_at, row_gen, _, place_text, abs_row, col) => "g\{tree}/\{row_at}/\{row_gen}/\{place_text}/\{abs_row}/\{col}"
   }
 }
 

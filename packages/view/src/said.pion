@@ -756,6 +756,12 @@ pub struct SaidPass {
   pub root : Option[Array[(Int, Array[SaidKid])]]
 }
 
+fn Tree::is_scroll_held_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  let pat = n.parent()
+  pat >= 0 && pat < self.nodes.length() && self.nodes[pat].is_live() && self.nodes[pat].scroll_held() == at
+}
+
 ///|
 /// Plain words have no stored Said. Only a reading needs to find out
 /// whether an ancestor already spoke them. An explicit title cuts off
@@ -764,6 +770,7 @@ fn Tree::plain_words(self : Tree, at : Int, set : (String, WordsLook) -> String)
   let n = self.nodes[at]
   // Keep declared entries and virtual scroll holders in their original roles.
   if at == 0 || n.hosted() || !n.content_ready() || self.said_entry_at(at) ||
+  (self.grid_texts_n > 0 && self.has_grid_text_at(at, n.gen())) ||
   (n.words == "" && !n.draw_flag(content_cached)) {
     return ""
   }
@@ -964,7 +971,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     return SaidPass::{ entries: entries, root: None }
   }
   let kept_off = fn(at : Int) { !self.allows_at(at) || self.stack_at(at) <= under }
-  let read = fn(at : Int) { (self.said_entry_at(at) || self.plain_words(at, set) != "") && !kept_off(at) }
+  let read = fn(at : Int) { (self.said_entry_at(at) || (self.grid_texts_n > 0 && at != 0 && !self.nodes[at].hosted() && self.has_grid_text_at(at, self.nodes[at].gen()) && !self.is_scroll_held_at(at)) || self.plain_words(at, set) != "") && !kept_off(at) }
   let read_cap_1 = read; let self_cap_1 = self; ()
 
   let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -1190,6 +1197,11 @@ fn said_order_walk_fast(
       if words == "" { n.interact.input.said } else { Some(said(.Text, label=words)) }
     }
     _ => n.interact.input.said
+  }
+  let spoken = match spoken {
+    Some(_) => spoken
+    Option::None if !hid && self.grid_texts_n > 0 && self.has_grid_text_at(at, n.gen()) && !self.is_scroll_held_at(at) => Some(said(.Table))
+    Option::None => Option::None
   }
   if spoken is Some(_) || n.hosted() {
     let id = NodeId::{ at: at, gen: n.gen() }
