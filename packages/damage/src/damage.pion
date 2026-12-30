@@ -2075,22 +2075,26 @@ fn plain_paper(a : FixedArray[Float], o : Int) -> Bool {
 
 // Only translations of broad sheets under the same hard cut. Keeping the
 // perpendicular geometry identical also keeps its shader arithmetic identical.
-fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int, window : Rect) -> Bool {
+fn paper_pair_at(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, window : Rect) -> Bool {
   // An empty cut can still have a padded reach. Keep that bookkeeping
   // for degenerate instances and require an actual translation.
-  guard a[o + 18] > a[o + 16] && a[o + 19] > a[o + 17] &&
-  a[o + 2] == b[o + 2] && a[o + 3] == b[o + 3] &&
-  a[o + 2] > f0 && a[o + 3] > f0 &&
-  a[o] == a[o] && b[o] == b[o] && a[o + 1] == a[o + 1] && b[o + 1] == b[o + 1] &&
-  ((a[o] == b[o]) != (a[o + 1] == b[o + 1])) &&
-  (a[o + 2].to_double() >= window.x1 || a[o + 3].to_double() >= window.y1) &&
-  plain_paper(a, o) && plain_paper(b, o) else { return false }
+  guard a[oa + 18] > a[oa + 16] && a[oa + 19] > a[oa + 17] &&
+  a[oa + 2] == b[ob + 2] && a[oa + 3] == b[ob + 3] &&
+  a[oa + 2] > f0 && a[oa + 3] > f0 &&
+  a[oa] == a[oa] && b[ob] == b[ob] && a[oa + 1] == a[oa + 1] && b[ob + 1] == b[ob + 1] &&
+  ((a[oa] == b[ob]) != (a[oa + 1] == b[ob + 1])) &&
+  (a[oa + 2].to_double() >= window.x1 || a[oa + 3].to_double() >= window.y1) &&
+  plain_paper(a, oa) && plain_paper(b, ob) else { return false }
   for j in 8..<12 {
-    if a[o + j].reinterpret_as_int() != b[o + j].reinterpret_as_int() || a[o + j + 8] != b[o + j + 8] {
+    if a[oa + j].reinterpret_as_int() != b[ob + j].reinterpret_as_int() || a[oa + j + 8] != b[ob + j + 8] {
       return false
     }
   }
   true
+}
+
+fn paper_pair(a : FixedArray[Float], b : FixedArray[Float], o : Int, window : Rect) -> Bool {
+  paper_pair_at(a, o, b, o, window)
 }
 
 // Replace the two reaches by the sweeps of the leading and trailing
@@ -2567,10 +2571,12 @@ fn Damage::changed(
   // each frame, and how many moved (their first numbers differing: a header's place or a box's, glyph's or picture's),
   // two or more asking whether they move as one, Damage::span_find)
   let span_ok = shift_ok && scale > 0.0
+  let mut span_possible = span_ok
   let mut span_first = -1
   let mut span_end = 0
   let mut span_moves = 0
   let mut spanned = false
+  let mut range_bailed_checked = false
   // (a lens may hold other units than it did: Damage::lenses_changed)
   let mut lenses = count != n_old
   let olds = self.scratch.span_olds
@@ -2586,7 +2592,7 @@ fn Damage::changed(
     for k in 0..<count {
       // (known drawn whole: gone on with only where units moved, as they may move as one; the first is often the ground
       // of a card, more than half the window by itself)
-      if self.scratch_whole && (!span_ok || span_moves == 0) {
+      if self.scratch_whole && (!span_possible || span_moves == 0) {
         break
       }
       let mut bits_moved = false
@@ -2700,6 +2706,16 @@ fn Damage::changed(
           ()
         } else {
           self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
+          // Runs at most once per frame: the guard above skips this branch once `self.scratch_whole` is true,
+          // and `self.scratch_whole` is never reset to false inside this loop.
+          if self.scratch_whole && span_possible && span_moves > 0 && news.length() >= 256 {
+            let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+            if self.span_impossible_news_kind0(prev, n_old, inst, count, news, scale, span_exact, window, most_area) {
+              self.scratch.list.reset()
+              span_possible = false
+              break
+            }
+          }
         }
       }
       o += inst_size
@@ -2755,6 +2771,20 @@ fn Damage::changed(
     } else { (false, common_prefix, common_prefix) }
     old_prefix = before
     new_prefix = after
+    if !handled && span_ok && shift_k < 0 && n_a > 0 && n_b >= 64 && !self.telling {
+      let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+      let rc = self.span_impossible_range_kind0_run(prev, n_old, head, n_old - tail, inst, count, head, count - tail, scale, span_exact, window, most_area)
+      if rc == 2 {
+        self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 4 }
+        self.why = 5
+        self.step_known = false
+        self.scratch.list.reset()
+        return [(0.0, 0.0, -1.0, -1.0)]
+      } else if rc == 1 {
+        range_bailed_checked = true
+      }
+    }
     if !handled && (span_ok || !self.scratch_whole) {
       let ha = self.scratch_ha
       hashes_into(prev, head, n_a, ha)
@@ -2830,8 +2860,8 @@ fn Damage::changed(
   }
   self.runs_end(most_area)
   // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
-  if span_ok && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
-    spanned = self.span_find(prev, n_old, inst, count, span_first, span_end, scale, window, most_area, step_skip)
+  if span_possible && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+    spanned = self.span_find(prev, n_old, inst, count, span_first, span_end, scale, window, most_area, step_skip, known_has_blur=any_layer_now, blur_known=count == n_old, skip_impossible=range_bailed_checked)
     if spanned {
       if count != n_old {
         old_prefix = common_prefix

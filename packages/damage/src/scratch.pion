@@ -79,6 +79,10 @@ struct Scratch {
   movers_now : Movers
   moved_ha : Array[Int64]
   moved_hb : Array[Int64]
+  /// Conservative lower-bound area & displacement summary for `Damage::changed` / `Damage::span_impossible_whole`.
+  span_area_bound : AreaBound
+  span_area_grid : AreaGrid
+  span_shift_cap : ShiftCap
 }
 
 fn Scratch::new() -> Scratch {
@@ -135,5 +139,8 @@ fn Scratch::new() -> Scratch {
     movers_now: Movers::new(),
     moved_ha: [],
     moved_hb: [],
+    span_area_bound: AreaBound::new(),
+    span_area_grid: AreaGrid::new(),
+    span_shift_cap: ShiftCap::new(),
   }
 }

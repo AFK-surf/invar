@@ -353,6 +353,10 @@ fn Damage::moved_as_one(self : Damage, prev : FixedArray[Float], olds : Array[In
   if in_place is Parted {
     return None
   }
+  self.moved_as_one_with(prev, olds, inst, news, scale, exact, in_place, held)
+}
+
+fn Damage::moved_as_one_with(self : Damage, prev : FixedArray[Float], olds : Array[Int], inst : FixedArray[Float], news : Array[Int], scale : Double, exact : Bool, in_place : InPlace, held : Array[Int]) -> Option[(Int, Int)] {
   let run_old = self.scratch.list.run_old
   let run_new = self.scratch.list.run_new
   let mut few = 0
@@ -387,6 +391,634 @@ fn Damage::moved_as_one(self : Damage, prev : FixedArray[Float], olds : Array[In
     }
     _ => None
   }
+}
+
+/// Conservative O(1) lower bound on the union area of axis-aligned rectangles fed in paint order.
+/// Maintains two orthogonal monotone band invariants (row-major and column-major):
+///   Row: every counted pixel lies in { y < ry0 } U { ry0 <= y < ry1 && x < rx1 }.
+///   Col: every counted pixel lies in { x < cx0 } U { cx0 <= x < cx1 && y < cy1 }.
+/// Thus max(rarea, carea) <= true union area for ANY sequence of rectangles in ANY order.
+struct AreaBound {
+  mut ry0 : Double
+  mut ry1 : Double
+  mut rx1 : Double
+  mut rarea : Double
+  mut cx0 : Double
+  mut cx1 : Double
+  mut cy1 : Double
+  mut carea : Double
+}
+
+fn AreaBound::new() -> AreaBound {
+  AreaBound::{
+    ry0: -1.0e18,
+    ry1: -1.0e18,
+    rx1: -1.0e18,
+    rarea: 0.0,
+    cx0: -1.0e18,
+    cx1: -1.0e18,
+    cy1: -1.0e18,
+    carea: 0.0,
+  }
+}
+
+fn AreaBound::reset(self : AreaBound) -> Unit {
+  self.ry0 = -1.0e18
+  self.ry1 = -1.0e18
+  self.rx1 = -1.0e18
+  self.rarea = 0.0
+  self.cx0 = -1.0e18
+  self.cx1 = -1.0e18
+  self.cy1 = -1.0e18
+  self.carea = 0.0
+}
+
+fn AreaBound::add(self : AreaBound, r : Rect) -> Unit {
+  let x0 = r.x0
+  let y0 = r.y0
+  let x1 = r.x1
+  let y1 = r.y1
+  if x1 <= x0 || y1 <= y0 {
+    return
+  }
+  // Row-major band update.
+  if y0 >= self.ry1 {
+    self.rarea += (x1 - x0) * (y1 - y0)
+    self.ry0 = y0
+    self.ry1 = y1
+    self.rx1 = x1
+  } else if y0 >= self.ry0 && x1 > self.rx1 {
+    let sx0 = dmax(x0, self.rx1)
+    self.rarea += (x1 - sx0) * (y1 - y0)
+    self.ry1 = dmax(self.ry1, y1)
+    self.rx1 = x1
+  } else if y1 > self.ry1 {
+    self.rarea += (x1 - x0) * (y1 - self.ry1)
+    self.ry0 = self.ry1
+    self.ry1 = y1
+    self.rx1 = x1
+  } else if x1 > self.rx1 && y1 > self.ry0 {
+    let sx0 = dmax(x0, self.rx1)
+    self.rarea += (x1 - sx0) * (y1 - self.ry0)
+    self.rx1 = x1
+  }
+  // Column-major band update.
+  if x0 >= self.cx1 {
+    self.carea += (x1 - x0) * (y1 - y0)
+    self.cx0 = x0
+    self.cx1 = x1
+    self.cy1 = y1
+  } else if x0 >= self.cx0 && y1 > self.cy1 {
+    let sy0 = dmax(y0, self.cy1)
+    self.carea += (x1 - x0) * (y1 - sy0)
+    self.cx1 = dmax(self.cx1, x1)
+    self.cy1 = y1
+  } else if x1 > self.cx1 {
+    self.carea += (x1 - self.cx1) * (y1 - y0)
+    self.cx0 = self.cx1
+    self.cx1 = x1
+    self.cy1 = y1
+  } else if y1 > self.cy1 && x1 > self.cx0 {
+    let sy0 = dmax(y0, self.cy1)
+    self.carea += (x1 - self.cx0) * (y1 - sy0)
+    self.cy1 = y1
+  }
+}
+
+fn AreaBound::area(self : AreaBound) -> Double {
+  dmax(self.rarea, self.carea)
+}
+
+/// Fixed 8-slot Misra-Gries summary over weighted whole-pixel displacements (dx, dy).
+/// Guarantees: for EVERY move m (in the table or evicted), true_sum(m) <= slot_w(m) + delta.
+struct ShiftCap {
+  dx : FixedArray[Int]
+  dy : FixedArray[Int]
+  w : FixedArray[Double]
+  mut delta : Double
+}
+
+fn ShiftCap::new() -> ShiftCap {
+  ShiftCap::{ dx: FixedArray::make(8, 0), dy: FixedArray::make(8, 0), w: FixedArray::make(8, 0.0), delta: 0.0 }
+}
+
+fn ShiftCap::reset(self : ShiftCap) -> Unit {
+  for i in 0..<8 {
+    self.w[i] = 0.0
+  }
+  self.delta = 0.0
+}
+
+fn ShiftCap::add(self : ShiftCap, dx : Int, dy : Int, a : Double) -> Unit {
+  let mut empty = -1
+  let mut min_i = 0
+  let mut min_w = self.w[0]
+  for i in 0..<8 {
+    let wi = self.w[i]
+    if wi == 0.0 {
+      if empty < 0 { empty = i }
+    } else if self.dx[i] == dx && self.dy[i] == dy {
+      self.w[i] = wi + a
+      return
+    }
+    if wi < min_w {
+      min_w = wi
+      min_i = i
+    }
+  }
+  if empty >= 0 {
+    self.dx[empty] = dx
+    self.dy[empty] = dy
+    self.w[empty] = a
+    return
+  }
+  let d = dmin(a, min_w)
+  for i in 0..<8 {
+    self.w[i] = self.w[i] - d
+  }
+  self.delta += d
+  if a > d {
+    self.dx[min_i] = dx
+    self.dy[min_i] = dy
+    self.w[min_i] = a - d
+  }
+}
+
+fn ShiftCap::upper_max(self : ShiftCap) -> Double {
+  let mut best = 0.0
+  for i in 0..<8 {
+    if self.w[i] > best {
+      best = self.w[i]
+    }
+  }
+  best + self.delta
+}
+
+fn popcount64(x : Int64) -> Int {
+  let m1 = 0x5555555555555555L
+  let m2 = 0x3333333333333333L
+  let m4 = 0x0f0f0f0f0f0f0f0fL
+  let h01 = 0x0101010101010101L
+  let mut v = x - ((x >> 1) & m1)
+  v = (v & m2) + ((v >> 2) & m2)
+  v = (v + (v >> 4)) & m4
+  ((v * h01) >> 56).to_int() & 0xff
+}
+
+/// Order-independent O(1) lower bound on the union area of axis-aligned rectangles inside `window`.
+/// Tracks a 128x128 bitset (2 KB) of cells strictly contained inside at least one added rectangle.
+struct AreaGrid {
+  lo : FixedArray[Int64]
+  hi : FixedArray[Int64]
+  mut cells : Int
+}
+
+fn AreaGrid::new() -> AreaGrid {
+  AreaGrid::{ lo: FixedArray::make(128, 0L), hi: FixedArray::make(128, 0L), cells: 0 }
+}
+
+fn AreaGrid::reset(self : AreaGrid) -> Unit {
+  let lo = self.lo
+  let hi = self.hi
+  for i in 0..<128 {
+    lo[i] = 0L
+    hi[i] = 0L
+  }
+  self.cells = 0
+}
+
+fn AreaGrid::add(self : AreaGrid, r : Rect, window : Rect) -> Unit {
+  let w = window.x1 - window.x0
+  let h = window.y1 - window.y0
+  if w <= 0.0 || h <= 0.0 || r.x1 <= r.x0 || r.y1 <= r.y0 {
+    return
+  }
+  let rx0 = r.x0 - window.x0
+  let ry0 = r.y0 - window.y0
+  let rx1 = r.x1 - window.x0
+  let ry1 = r.y1 - window.y0
+  let inv_w = 128.0 / w
+  let inv_h = 128.0 / h
+  let mut cx0 = if rx0 <= 0.0 { 0 } else { (rx0 * inv_w + 1.0e-9).ceil().to_int() }
+  let mut cx1 = if rx1 >= w { 128 } else { (rx1 * inv_w - 1.0e-9).floor().to_int() }
+  let mut cy0 = if ry0 <= 0.0 { 0 } else { (ry0 * inv_h + 1.0e-9).ceil().to_int() }
+  let mut cy1 = if ry1 >= h { 128 } else { (ry1 * inv_h - 1.0e-9).floor().to_int() }
+  if cx0 < 0 { cx0 = 0 }
+  if cx1 > 128 { cx1 = 128 }
+  if cy0 < 0 { cy0 = 0 }
+  if cy1 > 128 { cy1 = 128 }
+  if cx0 >= cx1 || cy0 >= cy1 {
+    return
+  }
+  let mask_lo = if cx0 < 64 {
+    let lx1 = if cx1 < 64 { cx1 } else { 64 }
+    let span = lx1 - cx0
+    if span == 64 { -1L } else { ((1L << span) - 1L) << cx0 }
+  } else {
+    0L
+  }
+  let mask_hi = if cx1 > 64 {
+    let hx0 = if cx0 > 64 { cx0 - 64 } else { 0 }
+    let span = (cx1 - 64) - hx0
+    if span == 64 { -1L } else { ((1L << span) - 1L) << hx0 }
+  } else {
+    0L
+  }
+  let lo = self.lo
+  let hi = self.hi
+  let mut added = 0
+  if mask_lo != 0L && mask_hi != 0L {
+    for cy in cy0..<cy1 {
+      let cur_l = lo[cy]
+      let next_l = cur_l | mask_lo
+      if next_l != cur_l {
+        lo[cy] = next_l
+        added += popcount64(next_l ^ cur_l)
+      }
+      let cur_h = hi[cy]
+      let next_h = cur_h | mask_hi
+      if next_h != cur_h {
+        hi[cy] = next_h
+        added += popcount64(next_h ^ cur_h)
+      }
+    }
+  } else if mask_lo != 0L {
+    for cy in cy0..<cy1 {
+      let cur_l = lo[cy]
+      let next_l = cur_l | mask_lo
+      if next_l != cur_l {
+        lo[cy] = next_l
+        added += popcount64(next_l ^ cur_l)
+      }
+    }
+  } else {
+    for cy in cy0..<cy1 {
+      let cur_h = hi[cy]
+      let next_h = cur_h | mask_hi
+      if next_h != cur_h {
+        hi[cy] = next_h
+        added += popcount64(next_h ^ cur_h)
+      }
+    }
+  }
+  self.cells += added
+}
+
+fn AreaGrid::area(self : AreaGrid, window : Rect) -> Double {
+  self.cells.to_double() * ((window.x1 - window.x0) * (window.y1 - window.y0)) / 16384.0
+}
+
+fn has_blur_layer(inst : FixedArray[Float], count : Int) -> Bool {
+  for k in 0..<count {
+    if kind_at(inst, k) == 14 {
+      return true
+    }
+  }
+  false
+}
+
+/// Normalize -0.0f lanes to +0.0f so `look_same(a, b)` implies equal hash values.
+fn canon_pair_i64(bits : Int64) -> Int64 {
+  if (bits & 0x8000000080000000L) == 0L {
+    return bits
+  }
+  let neg_zero = 0x80000000L
+  let lo = bits & 0xFFFFFFFFL
+  let hi = (bits >> 32) & 0xFFFFFFFFL
+  let clo = if lo == neg_zero { 0L } else { lo }
+  let chi = if hi == neg_zero { 0L } else { hi }
+  clo | (chi << 32)
+}
+
+fn canon_look_hash(a : FixedArray[Float], k : Int) -> Int64 {
+  guard k >= 0 && k < a.length() / inst_size else {
+    halt::saying("damage: an instance past its frame", loc="unit_move.pion:canon_look_hash")
+  }
+  let by = hash_by
+  unsafe {
+    let p = ptr_offset(fixed_array_data_ptr(a), k.to_int64() * 256L)
+    let mut h = canon_pair_i64(ptr_read_i64(p, 8L)) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 16L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 24L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 32L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 40L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 48L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 56L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 80L))) * by
+    h = (h + canon_pair_i64(ptr_read_i64(p, 88L))) * by
+    h ^ ((h >> 32) & 0xFFFFFFFFL)
+  }
+}
+
+/// Shared conservative `kind == 0` early-bail check used by `span_impossible_news_kind0`,
+/// `span_impossible_whole`, and `span_impossible_range_kind0`.
+/// Proof:
+///   When `inst` has no kind-14 blur layer, every changed `kind == 0` rect `j` (excluding prefix/suffix
+///   `unit_diff == -2` pairs and `paper_pair_at` sheets) that is lone, unpairable (`!span_can_pair`), or
+///   uniquely matched in `olds` with `(0, 0)` or non-whole-pixel displacement MUST be redrawn in full by
+///   `span_find_cut` (`span_left` or `span_changes`) under any shift `B`.
+///   A rect uniquely matched with a non-zero whole-pixel move `m` can only be carried when `B == m`.
+///   By subadditivity:
+///     parts_area(merged) >= union(U_all \ U_B) >= lower_bound(U_all) - cap.upper_max() * (1 + 1e-6).
+///   When this reaches `max(most_area + 1.0, most_area * (1 + 1e-6))`, NO shift can succeed.
+///   Uses `AreaBound` in Pass 1 (O(1) monotone bands), and falls back to order-independent 128x128 `AreaGrid`
+///   in Pass 2 only when `use_grid` is true and raw `area_sum - cap_upper >= limit`.
+fn Damage::span_impossible_kind0_core(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_prev : Int,
+  olds : Array[Int],
+  from_old : Int,
+  to_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  news : Array[Int],
+  from_new : Int,
+  to_new : Int,
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+  skip_same_pos : Bool,
+  use_grid : Bool,
+) -> Bool {
+  let dirty_tids = self.dirty_tids
+  let same_n = count == n_prev
+  let old_range = from_old >= 0
+  let new_range = from_new >= 0
+  let n_old = if old_range { to_old - from_old } else { olds.length() }
+  let (keys, vals, gen, stamp, mask) = self.scratch.list.own_ht_begin(n_old)
+  let mut any_old = false
+  if old_range {
+    for i in from_old..<to_old {
+      if prev[i * inst_size + 5] != f0 { continue }
+      any_old = true
+      let key = span_hash_mix(canon_look_hash(prev, i))
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
+      } else {
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
+      }
+    }
+  } else {
+    for i in olds {
+      if i < 0 || prev[i * inst_size + 5] != f0 { continue }
+      any_old = true
+      let key = span_hash_mix(canon_look_hash(prev, i))
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
+      } else {
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
+      }
+    }
+  }
+  let bound = self.scratch.span_area_bound
+  let cap = self.scratch.span_shift_cap
+  let keep_j = self.scratch.list.pair_key
+  if use_grid { keep_j.clear() }
+  bound.reset()
+  cap.reset()
+  let r = self.scratch.dmg_now
+  let slack = 1.0 + 1.0e-6
+  let limit = dmax(most_area + 1.0, most_area * slack)
+  let mut area_sum = 0.0
+  let n_new = if new_range { to_new - from_new } else { news.length() }
+  for idx in 0..<n_new {
+    let j = if new_range { from_new + idx } else { news[idx] }
+    if j < 0 { continue }
+    let oj = j * inst_size
+    if inst[oj + 5] != f0 { continue }
+    if j < n_prev && ((!same_n && self.unit_diff(prev, j, inst, j, dirty_tids) == -2) || paper_pair_at(prev, j * inst_size, inst, oj, window)) {
+      continue
+    }
+    if !same_n {
+      let tail_i = n_prev - (count - j)
+      if tail_i >= 0 && tail_i < n_prev && (self.unit_diff(prev, tail_i, inst, j, dirty_tids) == -2 || paper_pair_at(prev, tail_i * inst_size, inst, oj, window)) {
+        continue
+      }
+    }
+    let mut dx = px_apart
+    let mut dy = px_apart
+    let mut is_lone = !any_old
+    if any_old {
+      let key = span_hash_mix(canon_look_hash(inst, j))
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      let matched = gen[at] == stamp
+      if matched && vals[at] < 0 {
+        continue
+      }
+      is_lone = !matched
+      if matched {
+        let i = vals[at]
+        if !look_same(prev, i, inst, j) {
+          is_lone = true
+        } else {
+          let oi = i * inst_size
+          dx = px_moved(prev[oi], inst[oj], scale, exact)
+          dy = if dx == px_apart { px_apart } else { px_moved(prev[oi + 1], inst[oj + 1], scale, exact) }
+          // For pre-hash `count != n_old`, skip exact-position matches (including +inf/-inf) because `match_runs` may cancel them as unchanged.
+          if skip_same_pos && ((dx == 0 && dy == 0) || (prev[oi] == inst[oj] && prev[oi + 1] == inst[oj + 1])) {
+            continue
+          }
+          if dx == px_apart || dy == px_apart || (dx == 0 && dy == 0) ||
+          !span_can_pair(inst, j, exact, dirty_tids) || !span_can_pair(prev, i, exact, dirty_tids) {
+            is_lone = true
+          }
+        }
+      }
+    }
+    r.clear()
+    reach_kind(inst, j, 0, r, true)
+    r.cut_to(window)
+    let a = r.area()
+    if a <= 0.0 { continue }
+    area_sum += a
+    bound.add(r)
+    if !is_lone {
+      cap.add(dx, dy, a)
+    }
+    if bound.area() - cap.upper_max() * slack >= limit {
+      if use_grid { keep_j.clear() }
+      return true
+    }
+    if use_grid { keep_j.push(j) }
+  }
+  if !use_grid {
+    return false
+  }
+  let cap_upper = cap.upper_max() * slack
+  // Skip AreaGrid unless the raw sum of candidate areas can mathematically exceed `limit + cap_upper`.
+  if area_sum - cap_upper < limit || keep_j.is_empty() {
+    keep_j.clear()
+    return false
+  }
+  let grid = self.scratch.span_area_grid
+  grid.reset()
+  for j in keep_j {
+    r.clear()
+    reach_kind(inst, j, 0, r, true)
+    r.cut_to(window)
+    if r.empty() { continue }
+    grid.add(r, window)
+    if grid.area(window) - cap_upper >= limit {
+      keep_j.clear()
+      return true
+    }
+  }
+  keep_j.clear()
+  false
+}
+
+fn Damage::span_impossible_news_kind0(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  news : Array[Int],
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+) -> Bool {
+  // Cheap gate: only run the sound check when at least 4 of the first 8 changed kind-0 rects fail look_same in place.
+  let mut checked = 0
+  let mut missed = 0
+  for j in news {
+    if inst[j * inst_size + 5] != f0 { continue }
+    checked += 1
+    if !look_same(prev, j, inst, j) {
+      missed += 1
+      if missed >= 4 { break }
+    }
+    if checked >= 8 { break }
+  }
+  if missed < 4 || has_blur_layer(inst, count) {
+    return false
+  }
+  self.span_impossible_kind0_core(prev, n_old, news, 0, n_old, inst, count, news, -1, -1, scale, exact, window, most_area, false, false)
+}
+
+fn kind0_shiftable_at(prev : FixedArray[Float], idx : Int, inst : FixedArray[Float], j : Int, scale : Double, exact : Bool) -> Bool {
+  let oi = idx * inst_size
+  let oj = j * inst_size
+  prev[oi + 5] == f0 &&
+  look_same(prev, idx, inst, j) &&
+  px_moved(prev[oi], inst[oj], scale, exact) != px_apart &&
+  px_moved(prev[oi + 1], inst[oj + 1], scale, exact) != px_apart
+}
+
+/// Pre-hash rejection test for `count != n_old` before running `hashes_into` / `match_runs`.
+/// Returns 0 if skipped by the cheap gate, 1 if the full core check ran and did not rule out a shift,
+/// or 2 if a shift is proven impossible.
+fn Damage::span_impossible_range_kind0_run(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_prev : Int,
+  from_old : Int,
+  to_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  from_new : Int,
+  to_new : Int,
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+) -> Int {
+  // Cheap strided gate (before scanning for blur or allocating the hash table):
+  // skip small partial edits, whole-pixel prefix/suffix scrolls, and glyph-only documents.
+  let n_new = to_new - from_new
+  let stride = if n_new > 64 { n_new / 64 } else { 1 }
+  let mut k0_changed = 0
+  let mut s_area = 0.0
+  let mut s_count = 0
+  let mut sj = from_new
+  while sj < to_new {
+    let oj = sj * inst_size
+    s_count += 1
+    if inst[oj + 5] == f0 {
+      let ti = n_prev - (count - sj)
+      let shiftable = (sj < to_old && kind0_shiftable_at(prev, sj, inst, sj, scale, exact)) ||
+      (ti >= from_old && ti < to_old && kind0_shiftable_at(prev, ti, inst, sj, scale, exact))
+      if !shiftable {
+        k0_changed += 1
+        s_area += inst[oj + 2].to_double() * inst[oj + 3].to_double()
+      }
+    }
+    sj += stride
+  }
+  if k0_changed < 3 || s_area * n_new.to_double() < most_area * s_count.to_double() * 0.5 || has_blur_layer(inst, count) {
+    return 0
+  }
+  if self.span_impossible_kind0_core(prev, n_prev, self.scratch.span_olds, from_old, to_old, inst, count, self.scratch.span_news, from_new, to_new, scale, exact, window, most_area, true, true) {
+    2
+  } else {
+    1
+  }
+}
+
+fn Damage::span_impossible_range_kind0(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_prev : Int,
+  from_old : Int,
+  to_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  from_new : Int,
+  to_new : Int,
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+) -> Bool {
+  self.span_impossible_range_kind0_run(prev, n_prev, from_old, to_old, inst, count, from_new, to_new, scale, exact, window, most_area) == 2
+}
+
+fn Damage::span_impossible_whole(
+  self : Damage,
+  prev : FixedArray[Float],
+  olds : Array[Int],
+  n_prev : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  news : Array[Int],
+  scale : Double,
+  exact : Bool,
+  window : Rect,
+  most_area : Double,
+  has_blur : Bool,
+) -> Bool {
+  if has_blur {
+    return false
+  }
+  if count != n_prev {
+    let mut checked = 0
+    let mut missed = 0
+    for j in news {
+      if inst[j * inst_size + 5] != f0 { continue }
+      checked += 1
+      let ti = n_prev - (count - j)
+      let shiftable = (j < n_prev && kind0_shiftable_at(prev, j, inst, j, scale, exact)) ||
+      (ti >= 0 && ti < n_prev && kind0_shiftable_at(prev, ti, inst, j, scale, exact))
+      if !shiftable {
+        missed += 1
+        if missed >= 4 { break }
+      }
+      if checked >= 8 { break }
+    }
+    if missed < 4 {
+      return false
+    }
+  }
+  self.span_impossible_kind0_core(prev, n_prev, olds, -1, -1, inst, count, news, -1, -1, scale, exact, window, most_area, false, true)
 }
 
 /// Whether a box or a glyph at `o` of `a`, unturned, placed at `x`, `y`, lies wholly outside `clip`, with all that its

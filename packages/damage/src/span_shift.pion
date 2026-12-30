@@ -579,6 +579,9 @@ fn Damage::span_find(
   window : Rect,
   most_area : Double,
   step_skip : Option[Array[Int]],
+  known_has_blur~ : Bool = true,
+  blur_known~ : Bool = false,
+  skip_impossible~ : Bool = false,
 ) -> Bool {
   if head < 0 {
     return false
@@ -596,7 +599,22 @@ fn Damage::span_find(
   if lone_covers(prev, olds, inst, self.scratch.span_news, most_area, covers) {
     return false
   }
-  let (win_x, win_y) = match self.moved_as_one(prev, olds, inst, self.scratch.span_news, scale, exact, same_n) {
+  let has_blur = if self.scratch_whole {
+    if blur_known { known_has_blur } else { has_blur_layer(inst, count) }
+  } else {
+    true
+  }
+  let held = self.scratch.list.pair_new
+  let in_place = if same_n { self.moved_in_place(prev, inst, self.scratch.span_news, held, scale, exact) } else { Unsaid }
+  if in_place is Parted {
+    return false
+  }
+  if self.scratch_whole && !has_blur && !skip_impossible && !(in_place is Moved(_, _, true)) {
+    if self.span_impossible_whole(prev, olds, n_old, inst, count, self.scratch.span_news, scale, exact, window, most_area, has_blur) {
+      return false
+    }
+  }
+  let (win_x, win_y) = match self.moved_as_one_with(prev, olds, inst, self.scratch.span_news, scale, exact, in_place, held) {
     Some(w) => w
     None => return false
   }
