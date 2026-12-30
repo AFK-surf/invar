@@ -16642,8 +16642,7 @@ void main() {
     if (v && what === 5) { v.clip.style.zIndex = String(++nextZ); return; }
     if (v && v.kind === 1 && what === 6) {
       if (stopped || v.direct || v.ready || v.url || typeof text !== 'string' ||
-          !text.trim() || /[\u0000-\u001f\u007f]/.test(text) ||
-          !/^(?:https?:\/\/|\/(?!\/)|\.\/|\.\.\/)/i.test(text)) return;
+          !text.trim() || /[\u0000-\u001f\u007f"<>{}]/.test(text)) return;
       const page = v.el.ownerDocument;
       let url;
       try { url = new URL(text, page.baseURI); } catch { return; }

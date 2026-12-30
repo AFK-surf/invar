@@ -587,7 +587,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_imagesUntold(JNIEnv *env, jclass c)
   // In two-thread mode the GL thread already bumped ctx_gen; do not bump it a second time here.
   if (one_thread) discard_context_layer_ops();
   else discard_context_layer_ops_keep_gen();
-  for (int i = 0; i < nimgs; i++) {
+  for (int i = 1; i < nimgs; i++) {
     if (!imgs[i].freed) imgs[i].told = 0;
   }
   if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);

@@ -159,7 +159,7 @@ test('direct video declines unsupported addresses and keeps the ordinary Blob re
   for (const url of ['', ' ', 'http://', '/bad\nname.mp4', 'http://example.test/clip.mp4',
     '//other.test/clip.mp4', 'https://user@example.test/clip.mp4', 'blob:https://example.test/clip',
     'data:video/mp4,bytes', 'file:///clip.mp4', 'javascript:void(0)',
-    JSON.stringify({ call: 'x', params: {}, size: 1024 }), 'clip.mp4']) {
+    JSON.stringify({ call: 'x', params: {}, size: 1024 }), '{}']) {
     H.viewTell(id, 6, url);
     assert.equal(video.src, '', url);
   }
@@ -221,10 +221,13 @@ test('direct video ignores JSON descriptor, preserves chunked state 0->2->1 and 
     assert.deepEqual(H.viewStill(id), png);
     H.viewClose(id);
   }
-  // Explicit same-origin URL forms remain accepted.
+  // Same-origin URL forms (including bare and nested relative paths and same-origin //) remain accepted.
   for (const [input, expected] of [
     ['https://example.test/media/clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['//example.test/clip.mp4', 'https://example.test/clip.mp4'],
     ['/media/clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['media/clip.mp4', 'https://example.test/media/media/clip.mp4'],
     ['./clip.mp4', 'https://example.test/media/clip.mp4'],
     ['../video/clip.mp4', 'https://example.test/video/clip.mp4'],
   ]) {
