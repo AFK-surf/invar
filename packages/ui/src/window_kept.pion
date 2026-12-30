@@ -29,12 +29,25 @@ fn kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> WindowKept {
 ///|
 /// (each of the plain kinds a window starts with a constant of: one function each, no closure made per value)
 fn kept_int(r : signals::Ref[Int], init : Int) -> WindowKept {
-  WindowKept::{ take: fn() { let v = r.v; fn() { r.v = v } }, fresh: fn() { r.v = init } }
+  let reset = fn() { r.v = init }
+  WindowKept::{
+    take: fn() {
+      let v = r.v
+      if v == init { return reset }
+      fn() { r.v = v }
+    },
+    fresh: reset,
+  }
 }
 
 ///|
 fn kept_bool(r : signals::Ref[Bool], init : Bool) -> WindowKept {
-  WindowKept::{ take: fn() { let v = r.v; fn() { r.v = v } }, fresh: fn() { r.v = init } }
+  let on = fn() { r.v = true }
+  let off = fn() { r.v = false }
+  WindowKept::{
+    take: fn() { if r.v { on } else { off } },
+    fresh: if init { on } else { off },
+  }
 }
 
 ///|
@@ -141,9 +154,14 @@ fn kept_same_double(a : Double, b : Double) -> Bool {
 }
 
 ///|
+/// Most of these collections are empty at a window switch. Restoring an empty
+/// snapshot only has to clear the original collection, even if another window
+/// filled it since. Share that action across snapshots of the same collection.
 fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
+  let empty = fn() { m.clear() }
   WindowKept::{
     take: fn() {
+      if m.is_empty() { return empty }
       let held = m.copy()
       fn() {
         m.clear()
@@ -152,14 +170,16 @@ fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
         }, None => break } } }
       }
     },
-    fresh: fn() { m.clear() },
+    fresh: empty,
   }
 }
 
 ///|
 fn kept_set[K : collections::Hash + Eq + collections::MapKey](s : collections::OrderedSet[K]) -> WindowKept {
+  let empty = fn() { s.clear() }
   WindowKept::{
     take: fn() {
+      if s.is_empty() { return empty }
       let held = s.iter().collect()
       fn() {
         s.clear()
@@ -168,15 +188,17 @@ fn kept_set[K : collections::Hash + Eq + collections::MapKey](s : collections::O
         }
       }
     },
-    fresh: fn() { s.clear() },
+    fresh: empty,
   }
 }
 
 ///|
 /// (a window made anew starts with `fresh()`, or empty)
 fn kept_array[T](a : Array[T], fresh? : () -> Array[T]) -> WindowKept {
+  let empty = fn() { a.clear() }
   WindowKept::{
     take: fn() {
+      if a.is_empty() { return empty }
       let held = a.copy()
       fn() {
         a.clear()

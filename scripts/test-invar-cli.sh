@@ -28,6 +28,32 @@ assert_py() {
   python3 -B -c "$code" "$@"
 }
 
+# The CLI branches can wait concurrently. Poll in one process per pending
+# sentinel instead of forking a new sleep every 100 ms. Callers still decide
+# whether a timeout or a producer's non-zero status is fatal.
+poll_sentinel() {
+  local file="$1" strict="${2:-0}"
+  if [ "$strict" = 1 ]; then
+    [ ! -s "$file" ] || return 0
+  else
+    [ ! -f "$file" ] || return 0
+  fi
+  python3 -IS - "$file" "$strict" <<'PY'
+import os, sys, time
+
+path, strict = sys.argv[1:]
+deadline = time.monotonic() + 150
+while time.monotonic() < deadline:
+    try:
+        ready = os.path.getsize(path) > 0 if strict == "1" else os.path.isfile(path)
+        if ready:
+            break
+    except OSError:
+        pass
+    time.sleep(0.1)
+PY
+}
+
 # Optional CAS readiness sentinel (used by CI so workspace native compiles in steps 5, 5b & 11 reuse
 # ws-test's warm PION_CACHE_DIR instead of racing to cold-compile packages/ui/lg/film/host).
 # In CI, ws-test's EXIT trap guarantees touching the sentinel on pass or fail; the 150s
@@ -38,10 +64,7 @@ wait_native_cas() {
     return 0
   fi
   local start="$SECONDS"
-  local deadline=$((start + 150))
-  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$deadline" ]; do
-    sleep 0.1
-  done
+  poll_sentinel "$sentinel"
   if [ "${1:-}" != "quiet" ] && [ -n "${RUNNER_TEMP:-}" ]; then
     echo "cli-wait-cas $((SECONDS - start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
   fi
@@ -55,10 +78,7 @@ wait_pure_cas() {
     return 0
   fi
   local start="$SECONDS"
-  local deadline=$((start + 150))
-  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$deadline" ]; do
-    sleep 0.1
-  done
+  poll_sentinel "$sentinel"
   if [ "${1:-}" != "quiet" ] && [ -n "${RUNNER_TEMP:-}" ]; then
     echo "cli-wait-pure-cas $((SECONDS - start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
   fi
@@ -73,16 +93,7 @@ wait_ready_file() {
     return 0
   fi
   local w_start="$SECONDS"
-  local w_deadline=$((w_start + 150))
-  if [ "$strict" = "1" ]; then
-    while [ ! -s "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
-      sleep 0.1
-    done
-  else
-    while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
-      sleep 0.1
-    done
-  fi
+  poll_sentinel "$sentinel" "$strict"
   local w_elapsed=$((SECONDS - w_start))
   if [ ! -f "$sentinel" ]; then
     if [ "$strict" = "1" ]; then

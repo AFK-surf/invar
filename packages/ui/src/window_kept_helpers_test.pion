@@ -2,6 +2,7 @@
 // kept_array with or without fresh): a window made anew starts with each one's first, the one taken out is put back
 // whole, and two windows each hold their own.
 
+import "collections"
 import "signals"
 import "view"
 
@@ -96,6 +97,20 @@ test "window kept: kept_array with and without fresh, and the plain kinds, take 
   let o = signals::ref_new(false)
   (kept_bool(o, true).fresh)()
   debug_assert(o.v, "kept_bool starts at its first")
+  let ko = kept_bool(o, false)
+  let was_on = (ko.take)()
+  (ko.fresh)()
+  let was_off = (ko.take)()
+  was_on()
+  debug_assert(o.v, "the saved true value is independent of the initializer")
+  was_off()
+  debug_assert(!o.v, "the saved false value resets a later true")
+  (kr.fresh)()
+  let was_first = (kr.take)()
+  put_r()
+  debug_assert(r.v == 5, "reusing a non-default integer snapshot")
+  was_first()
+  debug_assert(r.v == -1, "restoring an integer captured at its initial value")
 }
 
 test "window kept: values held apart in a window beside the first, each window's its own" {
@@ -128,4 +143,36 @@ test "window kept: values held apart in a window beside the first, each window's
   aside_why.v = ""
   window_close_here(w1)
   t.dispose()
+}
+
+test "window kept: empty snapshots clear later contents and stay distinct from a fresh array" {
+  let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let s : collections::OrderedSet[Int] = collections::ordered_set_new()
+  let a : Array[Int] = []
+  let km = kept_map(m)
+  let ks = kept_set(s)
+  let ka = kept_array(a, fresh=fn() { [9] })
+  let empty_m = (km.take)()
+  let empty_s = (ks.take)()
+  let empty_a = (ka.take)()
+  m.set(1, 2)
+  s.insert(3)
+  a.push(4)
+  let full_m = (km.take)()
+  let full_s = (ks.take)()
+  let full_a = (ka.take)()
+  empty_m()
+  empty_s()
+  empty_a()
+  debug_assert(m.is_empty() && s.is_empty() && a.is_empty(), "the original collections are empty again")
+  full_m()
+  full_s()
+  full_a()
+  debug_assert(m.get(1) == Some(2) && s.contains(3) && a == [4], "the other snapshot still holds the contents")
+  (km.fresh)()
+  (ks.fresh)()
+  (ka.fresh)()
+  debug_assert(m.is_empty() && s.is_empty() && a == [9], "a new window uses its initializer")
+  empty_a()
+  debug_assert(a.is_empty(), "the saved empty array stays empty")
 }

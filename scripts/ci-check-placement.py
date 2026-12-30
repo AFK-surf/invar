@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CLI = "scripts/test-invar-cli.sh"
 STAGE1_WARMUP = 'test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}"'
+LINUX_WARMUP = "test --filter __invar_cas_warm__ --jobs 2 --pkg lg_shots"
 # check -> pattern of the command that runs it
 COMMANDS = {
     "main-reuse": re.compile(r"^\s*python3 scripts/ci-main-reuse\.py --self-test\b"),
@@ -421,6 +422,8 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
 
     pure_run = position('PION_NO_FAST_LD=1 python3 scripts/invar test "${PURE_ARGS[@]}" --json >')
     apt_wait = position('while [ ! -f "${{ runner.temp }}/apt.rc" ]; do')
+    if not 0 <= position("export PION_JOBS=2") < position("export PION_NO_TEST_CACHE=1") < pure_run:
+        errors.append("ci.yml:linux-x86_64 must limit concurrent builds and avoid test result lookups in the pure suite")
     if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
         errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
 
@@ -459,10 +462,10 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
         errors.append("ci.yml:linux-x86_64 must guard only the non-exact CAS warmup with CAS_EXACT_HIT != true")
     else:
         cold = lines[ws_if + 1:ws_fi]
-        build = position(f"python3 scripts/invar {STAGE1_WARMUP} >", cold)
+        build = position(f"python3 scripts/invar {LINUX_WARMUP} >", cold)
         release = position('touch "$CI_JSON_DIR/native_cas.ready"', cold)
         if not (0 <= build < release):
-            errors.append("ci.yml:linux-x86_64 must build stage1 with the zero-match filter and two workers, then release native CAS")
+            errors.append("ci.yml:linux-x86_64 must warm lg_shots dependencies with the zero-match filter and two workers, then release native CAS")
         if any("ws_test_pure.ready" in ln for ln in cold):
             errors.append("ci.yml:linux-x86_64 must not block stage1-build on ws_test_pure.ready")
 
@@ -470,7 +473,7 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
         end = position("PID_WS_TEST=$!", start_at=ws_fi + 1)
         shared = lines[ws_fi + 1:end] if end >= 0 else []
         lanes = [
-            ("stage1", 'python3 scripts/invar test --jobs 4 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json"', "STAGE1_PID"),
+            ("stage1", 'python3 scripts/invar test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json"', "STAGE1_PID"),
             ("rest", 'python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json"', "REST_PID"),
         ]
         rc_pos = position("RC=0", shared)
@@ -488,7 +491,7 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
                 and max(pids) < min(waits)
                 and max(waits) < exit_pos
                 and all(p > 0 and shared[p - 1] == ") &" for p in pids)):
-            errors.append("ci.yml:linux-x86_64 must launch stage1 and rest in parallel with 4 + 2 workers and propagate all failures")
+            errors.append("ci.yml:linux-x86_64 must launch stage1 and rest in parallel with two build workers each, four Stage 1 runners and propagate all failures")
         elif any(re.search(r"(?:^|[;&]\s*)wait(?:\s|$)", line) for line in shared[min(cmds):max(pids) + 1]):
             errors.append("ci.yml:linux-x86_64 must not wait between stage1/rest lane launches")
 
@@ -1025,11 +1028,15 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', 'while false'),
             ("warmup condition inverted", 'if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', "if false; then"),
             ("pure wait reintroduced", "BUILD_T0=$SECONDS", 'while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do sleep 0.1; done\n                BUILD_T0=$SECONDS'),
-            ("stage1 build warmup filter dropped", STAGE1_WARMUP, 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"'),
-            ("stage1 build --jobs 2 dropped", STAGE1_WARMUP, STAGE1_WARMUP.replace(" --jobs 2", "")),
+            ("stage1 build warmup filter dropped", LINUX_WARMUP, "test --no-run --jobs 2 --pkg lg_shots"),
+            ("stage1 build --jobs 2 dropped", LINUX_WARMUP, LINUX_WARMUP.replace(" --jobs 2", "")),
+            ("stage1 build warms only ui", LINUX_WARMUP, LINUX_WARMUP.replace("lg_shots", "ui")),
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
             ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
-            ("stage1 --jobs 4 dropped", 'test --jobs 4 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
+            ("default build cap removed", "export PION_JOBS=2", "export PION_JOBS=4"),
+            ("pure result lookup restored", "export PION_NO_TEST_CACHE=1", "export PION_NO_TEST_CACHE=0"),
+            ("stage1 --run-jobs 4 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"'),
+            ("stage1 --jobs 2 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
             ("rest --jobs 2 dropped", 'test --jobs 2 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),
             ("rest back to one worker", 'test --jobs 2 "${REST_ARGS[@]}"', 'test --jobs 1 "${REST_ARGS[@]}"'),
             ("stage1 failure ignored", 'wait "$STAGE1_PID" || RC=$?', 'wait "$STAGE1_PID" || true'),
