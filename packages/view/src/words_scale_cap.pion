@@ -46,6 +46,21 @@ pub fn View::words_scale_cap(self : View) -> Option[Double] {
 }
 
 ///|
+fn Tree::words_cap_commit_mark_node(self : Tree, at : Int) -> Unit {
+  if at < 0 || at >= self.nodes.length() {
+    return
+  }
+  let n = self.nodes[at]
+  if !n.is_live() {
+    return
+  }
+  let has_text = self.node_has_words_at(at)
+  if has_text || (self.committed_words_caps_n > 0 && self.committed_words_caps.contains(at)) {
+    self.words_cap_commit_due.set(at, true)
+  }
+}
+
+///|
 fn Tree::words_cap_says(self : Tree, at : Int, cap : Double) -> Unit {
   let first = !self.says_itself(at, says_words_cap)
   if !first && self.words_caps.get(at).unwrap_or(0.0) == cap {
@@ -58,9 +73,9 @@ fn Tree::words_cap_says(self : Tree, at : Int, cap : Double) -> Unit {
     self.words_caps_said = self.words_caps_said + 1
     self.words_caps_ever = true
   }
+  let scale_changed = words_cap_effective(raw, prev_eff_cap) != words_cap_effective(raw, cap)
   self.words_caps[at] = cap
   self.says(at, says_words_cap)
-  let scale_changed = words_cap_effective(raw, prev_eff_cap) != words_cap_effective(raw, cap)
   if first && prev_caps == 0 && self.drawn_revs > 1 && raw > 1.0 {
     if self.rooming >= 0 {
       self.once_laid_out(fn() { self.words_redone.set(self.words_redone.untracked() + 1) })
@@ -72,8 +87,55 @@ fn Tree::words_cap_says(self : Tree, at : Int, cap : Double) -> Unit {
 }
 
 ///|
+/// Atomically publish the current host scale and incrementally refresh only nodes queued in `words_cap_commit_due`.
+/// Storing per-node caps (not `min(host, cap)`) makes host scale changes O(1) with zero tree traversal.
+fn Tree::publish_committed_words_scale(self : Tree, host : Double) -> Unit {
+  self.committed_words_scale = host
+  self.has_committed_words_scale = true
+  if self.committed_words_frame_n > 0 {
+    self.committed_words_frames.clear()
+    self.committed_words_frame_n = 0
+  }
+  if self.words_cap_commit_due.is_empty() {
+    return
+  }
+  let due = self.words_cap_commit_due.keys()
+  self.words_cap_commit_due.clear()
+  for k in due {
+    if k < 0 || k >= self.nodes.length() {
+      continue
+    }
+    let kn = self.nodes[k]
+    if !kn.is_live() || kn.draw_flag(node_words_as_said) {
+      if self.committed_words_caps_n > 0 {
+        self.drop_committed_words_cap_at(k)
+      }
+      continue
+    }
+    let has_text = self.node_has_words_at(k)
+    if !has_text {
+      if self.committed_words_caps_n > 0 {
+        self.drop_committed_words_cap_at(k)
+      }
+      continue
+    }
+    let cap = if self.words_caps_said == 0 { 0.0 } else { self.words_cap_raw_at(k) }
+    if cap > 0.0 {
+      if !self.committed_words_caps.contains(k) {
+        self.committed_words_caps_n += 1
+      }
+      self.committed_words_caps.set(k, (kn.gen(), cap))
+    } else if self.committed_words_caps_n > 0 {
+      self.drop_committed_words_cap_at(k)
+    }
+  }
+}
+
+///|
 fn Tree::words_cap_sayer_at(self : Tree, at : Int) -> Int {
   let mut i = self.said_by(at, says_words_cap | says_origin)
+  let mut slow = i
+  let mut tick = false
   while i >= 0 {
     if self.says_itself(i, says_words_cap) {
       return i
@@ -81,6 +143,15 @@ fn Tree::words_cap_sayer_at(self : Tree, at : Int) -> Int {
     let linked = self.context_linked_to(i)
     let up = if linked >= 0 { linked } else { self.nodes[i].parent() }
     i = if up >= 0 { self.said_by(up, says_words_cap | says_origin) } else { -1 }
+    if i >= 0 && i == slow {
+      return -1
+    }
+    if tick && slow >= 0 {
+      let sl = self.context_linked_to(slow)
+      let sup = if sl >= 0 { sl } else { self.nodes[slow].parent() }
+      slow = if sup >= 0 { self.said_by(sup, says_words_cap | says_origin) } else { -1 }
+    }
+    tick = !tick
   }
   -1
 }
@@ -125,7 +196,8 @@ fn Tree::words_cap_told(self : Tree, at : Int) -> Unit {
   let raw = signals::untracked(fn() { (self.env.words_scale)() })
   let cap = self.words_cap_raw_at(at)
   // At normal 1.0x (or when host scale <= 1.0 and cap does not tighten below host scale), moving or
-  // reparenting a node into a >= 1.0x capped container does not change its effective words scale.
+  // reparenting a node into a >= 1.0x capped container does not change its effective words scale unless
+  // a node leaves a previously committed sub-host cap (checked per node in words_cap_put).
   let may_change = raw > 1.0 || (cap > 0.0 && cap < raw)
   self.words_cap_told_with(at, may_change)
 }
@@ -136,9 +208,23 @@ fn Tree::words_cap_told_with(self : Tree, at : Int, mark_words : Bool) -> Unit {
     return
   }
   let cap = self.words_cap_raw_at(at)
+  let raw = if !mark_words && self.committed_words_caps_n > 0 {
+    signals::untracked(fn() { (self.env.words_scale)() })
+  } else {
+    0.0
+  }
   signals::start_batch()
   self.said_told(at, says_words_cap, fn(k, _said) {
-    self.words_cap_put(k, cap, mark_words)
+    self.words_cap_commit_mark_node(k)
+    let mut do_mark = mark_words
+    if !do_mark && self.committed_words_caps_n > 0 {
+      if self.committed_words_caps.get(k) is Some((egen, prev_cap)) && egen == self.nodes[k].gen() {
+        if words_cap_effective(raw, prev_cap) != words_cap_effective(raw, cap) {
+          do_mark = true
+        }
+      }
+    }
+    self.words_cap_put(k, cap, do_mark)
   })
   signals::end_batch()
 }

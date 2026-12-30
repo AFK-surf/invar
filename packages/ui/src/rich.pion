@@ -958,6 +958,25 @@ fn slice_edge_outlines(w : Double, h : Double, hw : Double, corner : Double, fro
 /// the same way and its faces measured the same (rich_kept), in a width that gives it the same lines; else what any
 /// width shares of it as it was (its text, where it breaks, its bidi levels), laid out in this one.
 fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
+  if text_cache.read_only {
+    let sc = g().scale
+    let web = web_lines.v
+    let gen = text_cache.generation
+    let key = rich_key(r)
+    let prep = match rich_kept.get(key) {
+      Some(k) if k.sc == sc && k.web == web && k.gen == gen && rich_geom_eq(k.r, r) => {
+        for e in k.lays {
+          if e.reusable_at(max_w, r.wrap) {
+            return e.lay
+          }
+        }
+        k.prep
+      }
+      _ => rich_prep(r)
+    }
+    let full = rich_lines(r, prep, max_w)
+    return if r.balance && r.wrap { rich_balanced(r, prep, full, max_w) } else { full }
+  }
   let k = rich_kept_of(r)
   for i, e in k.lays {
     if e.reusable_at(max_w, r.wrap) {
@@ -1279,7 +1298,9 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
       arr
     }
   }
-  self.brk = brk
+  if !text_cache.read_only {
+    self.brk = brk
+  }
   brk
 }
 
@@ -1695,8 +1716,8 @@ fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, s
   if web_lines.v {
     (web_px(a), web_px(d))
   } else if cjk {
-    ensure_cjk_metrics(m, size, weight, style)
-    (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
+    let (ca, cd) = cjk_metrics_of(m, size, weight, style)
+    (dmax(a, ca), dmax(d, cd))
   } else {
     (a, d)
   }
@@ -3675,7 +3696,7 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
   let cy0 = clip_stack[k + 1]
   let cx1 = clip_stack[k + 2]
   let cy1 = clip_stack[k + 3]
-  keep_rich_runs(lay, ox, oy, cy0, cy1)
+  keep_rich_runs(lay, ox, oy, cy0, cy1, spacing=r.spacing)
   let colors = r.run_colors(n.color)
   // bottom to top: its runs' own grounds (code, a pressed link), then what of it is selected or picked, then the words,
   // then the lines through or under them, so a highlight lies over an opaque code ground, never under it; links' pieces

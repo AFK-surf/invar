@@ -699,14 +699,16 @@ fn h_shape_num_table_ok(size : Double, weight : Int, style : Int, chars : String
 ///|
 fn h_font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   hostapi::font_metrics(size, weight, style, out)
-  rec_metrics(size, weight, style, out)
+  if !text_cache.read_only {
+    rec_metrics(size, weight, style, out)
+  }
 }
 
 ///|
 /// font_metrics without the Han fallback's (hostapi::font_metrics_base); all of them while text is recorded, so a kept
 /// text says them as ever (its first word on a font the one kept).
 fn h_font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
-  if text_recording() {
+  if !text_cache.read_only && text_recording() {
     h_font_metrics(size, weight, style, out)
   } else {
     hostapi::font_metrics_base(size, weight, style, out)
@@ -716,7 +718,7 @@ fn h_font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArra
 ///|
 fn h_shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
   // (shaped ahead off this thread: a RichPrewarmer's, taken once, as shape keeps what it makes of it)
-  if prewarm_shapes.length() > 0 {
+  if !text_cache.read_only && prewarm_shapes.length() > 0 {
     match prewarm_shape_take(text, size, weight, style, out) {
       Some(k) => {
         rec_shape(text, size, weight, style, out, k)
@@ -726,7 +728,9 @@ fn h_shape(text : String, size : Double, weight : Int, style : Int, out : FixedA
     }
   }
   let k = hostapi::shape(text, size, weight, style, out)
-  rec_shape(text, size, weight, style, out, k)
+  if !text_cache.read_only {
+    rec_shape(text, size, weight, style, out, k)
+  }
   k
 }
 
@@ -734,14 +738,18 @@ fn h_shape(text : String, size : Double, weight : Int, style : Int, out : FixedA
 /// The key of `text` drawn as one piece (a word of a joining script).
 fn h_text_key(text : String, size : Double, weight : Int, style : Int) -> Int {
   let k = hostapi::text_key(text, size, weight, style)
-  rec_key(text, size, weight, style, k)
+  if !text_cache.read_only {
+    rec_key(text, size, weight, style, k)
+  }
   k
 }
 
 ///|
 fn h_glyph(key : Int, out : FixedArray[Double]) -> Unit {
   hostapi::glyph(key, out)
-  rec_glyph(key, out)
+  if !text_cache.read_only {
+    rec_glyph(key, out)
+  }
 }
 
 ///|

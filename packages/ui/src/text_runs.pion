@@ -36,6 +36,13 @@ fn run_space(cu : Int) -> Bool {
 }
 
 ///|
+/// Whether a cluster starting with code unit `cu` of UTF-16 length `len` is ignored at line edges
+/// (whitespace or a standalone single-code-unit U+200B zero-width space).
+fn run_edge_skip(cu : Int, len : Int) -> Bool {
+  run_space(cu) || (cu == 0x200B && len == 1)
+}
+
+///|
 /// The lines of `tl`, drawn at (`ox`, `oy`) (aligned within `center_in`), kept for the frame, those inside the
 /// clip [cy0, cy1] alone.
 fn keep_text_runs(tl : TextLayout, ox : Double, oy : Double, center_in : Double, cy0 : Double, cy1 : Double) -> Unit {
@@ -62,10 +69,25 @@ fn collect_text_runs(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Do
   let n = s.adv.length()
   let one = tl.lines.line_start.is_empty()
   let ascii = s.keys.length() == n
+  let unit_len = s.extra.lens_raw.is_empty()
   // (one line kept in no array: its x worked out once and kept on it, TextLayout::xs_all, as runs are read frame after
-  // frame where they are kept)
-  if n > 0 && tl.xs_raw.is_empty() {
-    tl.xs_all() |> ignore
+  // frame where they are kept; in read-only mode compute locally without mutating `tl.xs_raw`)
+  let ro = text_cache.read_only
+  let xs : Array[Double] = if n > 0 && tl.xs_raw.is_empty() {
+    if ro {
+      let local_xs = Array::make(n, 0.0)
+      let mut acc = 0.0
+      for i in 0..<n {
+        local_xs[i] = acc
+        acc = acc + s.adv[i]
+      }
+      local_xs
+    } else {
+      tl.xs_all() |> ignore
+      tl.xs_raw
+    }
+  } else {
+    tl.xs_raw
   }
   let lines = if one { 1 } else { tl.lines.line_start.length() }
   for l in 0..<lines {
@@ -88,7 +110,111 @@ fn collect_text_runs(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Do
       }
     } else {
       for c in from..<to {
-        if c < n && !run_space(s.keys[n + c]) {
+        if c < n {
+          let clen = if unit_len { 1 } else { s.extra.lens_raw[c] }
+          if !run_edge_skip(s.keys[n + c], clen) {
+            if first < 0 {
+              first = c
+            }
+            last = c
+          }
+        }
+      }
+    }
+    if first < 0 {
+      continue
+    }
+    let x_first = xs[first]
+    let x_last = xs[last]
+    // (Shaped::start_at, len_at: one unit each, the k-th at offset k, where the shape keeps no starts)
+    let a = if s.extra.starts_raw.is_empty() { first } else { s.extra.starts_raw[first] }
+    // (to the end of the words an inline replacement shows where it ends the line, Shaped::end_at)
+    let b = if s.extra.starts_raw.is_empty() { last + 1 } else if s.has_inl() { s.end_at(last) } else { s.extra.starts_raw[last] + s.extra.lens_raw[last] }
+    let offset = match dx {
+      Some(f) => f(l)
+      None => words_line_dx(center_in, tl.line_w_of(l))
+    }
+    let x = ox + offset
+    let (x0, x1) = match s.bidi() {
+      Option::None if s.extra.pad >= 0.0 => (
+        // (TextLayout::pen_x)
+        x + (x_first + s.extra.pad + sparse_at(s.extra.shift, first) - sparse_at(tl.lines.lead, first)),
+        x + x_last + s.adv[last] - s.extra.pad,
+      )
+      _ => {
+        // `text::visual_order` places RTL clusters left-to-right, and negative tracking (`pad < 0.0`) can move
+        // later clusters left of earlier ones, so logical `first`/`last` need not bound the line.
+        let mut min_x0 = x + (x_first + s.extra.pad + sparse_at(s.extra.shift, first) - sparse_at(tl.lines.lead, first))
+        let mut max_x1 = x + x_first + s.adv[first] - s.extra.pad
+        for c in (first + 1)..<(last + 1) {
+          if c < n {
+            let skip = if ascii {
+              run_space(s.text.code_unit_at(c))
+            } else {
+              let clen = if unit_len { 1 } else { s.extra.lens_raw[c] }
+              run_edge_skip(s.keys[n + c], clen)
+            }
+            if !skip {
+              let cx0 = x + (xs[c] + s.extra.pad + sparse_at(s.extra.shift, c) - sparse_at(tl.lines.lead, c))
+              let cx1 = x + xs[c] + s.adv[c] - s.extra.pad
+              if cx0 < min_x0 {
+                min_x0 = cx0
+              }
+              if cx1 > max_x1 {
+                max_x1 = cx1
+              }
+            }
+          }
+        }
+        (min_x0, max_x1)
+      }
+    }
+    out.push(TextRun::{
+      text: utf16::substr(s.text, start=a, end=b),
+      x0: x0,
+      x1: x1,
+      base: top + tl.ascent,
+      top: top,
+      bottom: top + tl.line_h,
+    })
+  }
+}
+
+///|
+/// The lines of the rich words `lay` drawn at (`ox`, `oy`), kept as keep_text_runs keeps a plain text's.
+fn keep_rich_runs(lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double, spacing~ : Double = 0.0) -> Unit {
+  // (a node of the window's tree's words, made where it is its own (0, 0) and kept to be composed wherever it is
+  // drawn: read where it is drawn, tree_text_runs, not here)
+  if !text_runs.on || inst_owners.tree_painting_at >= 0 {
+    return
+  }
+  rich_runs_into(text_runs.runs, lay, ox, oy, cy0, cy1, spacing=spacing)
+}
+
+///|
+/// The lines of the rich words `lay` drawn at (`ox`, `oy`), those inside the clip [cy0, cy1], put in `out`
+/// (keep_rich_runs, tree_text_runs).
+fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double, spacing~ : Double = 0.0) -> Unit {
+  let prep = lay.prep
+  let cu = prep.cu
+  let starts = prep.starts
+  let lines = lay.lines
+  let is_bidi = !lay.lv.is_empty()
+  let half_sp = spacing / 2.0
+  let scan_all = is_bidi || spacing < 0.0
+  for l in 0..<lines.length() {
+    let line = lines[l]
+    let top = oy + line.y
+    if top > cy1 || top + line.h < cy0 {
+      continue
+    }
+    let mut first = -1
+    let mut last = -1
+    for c in line.start..<line.end {
+      if c < cu.length() {
+        let ac = starts[c]
+        let bc = if c + 1 < starts.length() { starts[c + 1] } else { prep.len }
+        if !run_edge_skip(cu[c], bc - ac) {
           if first < 0 {
             first = c
           }
@@ -99,73 +225,37 @@ fn collect_text_runs(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Do
     if first < 0 {
       continue
     }
-    let x_first = tl.xs_raw[first]
-    let x_last = tl.xs_raw[last]
-    // (Shaped::start_at, len_at: one unit each, the k-th at offset k, where the shape keeps no starts)
-    let a = if s.extra.starts_raw.is_empty() { first } else { s.extra.starts_raw[first] }
-    // (to the end of the words an inline replacement shows where it ends the line, Shaped::end_at)
-    let b = if s.extra.starts_raw.is_empty() { last + 1 } else if s.has_inl() { s.end_at(last) } else { s.extra.starts_raw[last] + s.extra.lens_raw[last] }
-    let offset = match dx {
-      Some(f) => f(l)
-      None => words_line_dx(center_in, tl.line_w_of(l))
-    }
-    let x = ox + offset
-    out.push(TextRun::{
-      text: utf16::substr(s.text, start=a, end=b),
-      // (TextLayout::pen_x)
-      x0: x + (x_first + s.extra.pad + sparse_at(s.extra.shift, first) - sparse_at(tl.lines.lead, first)),
-      x1: x + x_last + s.adv[last] - s.extra.pad,
-      base: top + tl.ascent,
-      top: top,
-      bottom: top + tl.line_h,
-    })
-  }
-}
-
-///|
-/// The lines of the rich words `lay` drawn at (`ox`, `oy`), kept as keep_text_runs keeps a plain text's.
-fn keep_rich_runs(lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double) -> Unit {
-  // (a node of the window's tree's words, made where it is its own (0, 0) and kept to be composed wherever it is
-  // drawn: read where it is drawn, tree_text_runs, not here)
-  if !text_runs.on || inst_owners.tree_painting_at >= 0 {
-    return
-  }
-  rich_runs_into(text_runs.runs, lay, ox, oy, cy0, cy1)
-}
-
-///|
-/// The lines of the rich words `lay` drawn at (`ox`, `oy`), those inside the clip [cy0, cy1], put in `out`
-/// (keep_rich_runs, tree_text_runs).
-fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double) -> Unit {
-  let prep = lay.prep
-  let cu = prep.cu
-  let starts = prep.starts
-  let lines = lay.lines
-  for l in 0..<lines.length() {
-    let line = lines[l]
-    let top = oy + line.y
-    if top > cy1 || top + line.h < cy0 {
-      continue
-    }
-    let mut first = -1
-    let mut last = -1
-    for c in line.start..<line.end {
-      if c < cu.length() && !run_space(cu[c]) {
-        if first < 0 {
-          first = c
-        }
-        last = c
-      }
-    }
-    if first < 0 {
-      continue
-    }
     let a = starts[first]
     let b = if last + 1 < starts.length() { starts[last + 1] } else { prep.len }
-    let (x0, x1) = lay.span_x(first, last + 1)
+    let (x0, x1) = if scan_all {
+      let pad0 = if lay.keys[first] == -2 { 0.0 } else { half_sp }
+      let mut min_x0 = lay.xs[first] + lay.pre_at(first)
+      let mut max_x1 = lay.xs[first] + lay.adv[first] - pad0
+      for c in (first + 1)..<(last + 1) {
+        if c < cu.length() {
+          let ac = starts[c]
+          let bc = if c + 1 < starts.length() { starts[c + 1] } else { prep.len }
+          if !run_edge_skip(cu[c], bc - ac) {
+            let pad = if lay.keys[c] == -2 { 0.0 } else { half_sp }
+            let cx0 = lay.xs[c] + lay.pre_at(c)
+            let cx1 = lay.xs[c] + lay.adv[c] - pad
+            if cx0 < min_x0 {
+              min_x0 = cx0
+            }
+            if cx1 > max_x1 {
+              max_x1 = cx1
+            }
+          }
+        }
+      }
+      (min_x0, max_x1)
+    } else {
+      let pad_last = if lay.keys[last] == -2 { 0.0 } else { half_sp }
+      (lay.xs[first] + lay.pre_at(first), lay.xs[last] + lay.adv[last] - pad_last)
+    }
     out.push(TextRun::{
       text: utf16::trim(utf16::substr(prep.text, start=a, end=b), chars=" \t\n\r\u{3000}\u{a0}"),
-      x0: ox + x0 + lay.pre_at(first),
+      x0: ox + x0,
       x1: ox + x1,
       base: top + line.base,
       top: top,
@@ -184,21 +274,130 @@ pub fn Tester::text_runs(self : Tester) -> Array[TextRun] {
 }
 
 ///|
+/// The non-empty lines of words node `v` draws in its current placed box, in the same window coordinates (points) as
+/// `View::placed_window_raw()`, including when `v` is scrolled outside the viewport. Shares `tree_words_drawn_runs_with`
+/// with rendering and `Tester::text_runs`, reads committed frame/scale/placed state atomically, and never settles
+/// layout or enqueues glyphs for ahead rasterization. Returns `[]` when `v` is dead, unplaced (`!v.was_placed()` or
+/// `pw <= 0.0 || ph <= 0.0`), showing bones, has no text, or sits under a flying `Lift` whose first raster scale has
+/// not yet committed. For `words_optical_ink` lines, cold caches missing the zoomed or mirrored glyph shapes fall back
+/// to zero optical shift rather than rasterizing glyphs during a read-only query.
+pub fn words_drawn_runs(v : view::View) -> Array[TextRun] {
+  signals::untracked(fn() {
+    guard v.alive() && v.was_placed() else { return [] }
+    let (px, py, pw, ph) = v.placed_window_raw()
+    guard pw > 0.0 && ph > 0.0 else { return [] }
+    let c = v.tree.paint_content_at(v.id().at)
+    guard c.bones == 0L && (!c.runs.is_empty() || c.words != "" || c.words_drawn is Some(_)) else { return [] }
+    let (fl, ft, fr, fb, fmid, scale, placed) = v.tree.committed_words_state(v.id())
+    let c = if c.w != pw || c.h != ph { view::Content::{ ..c, w: pw, h: ph } } else { c }
+    let node_scale = if c.words_optical_ink && !c.words_look.wrap {
+      match v.tree.drawn_scale_committed(v.id()) {
+        Some(ns) => ns
+        Option::None => return []
+      }
+    } else {
+      1.0
+    }
+    let prev_defer = text_cache.defer_glyphs
+    let prev_ro = text_cache.read_only
+    let prev_stops = ro_spaced_stops.v
+    ro_spaced_stops.v = match tree_spaced_stops.get(v.tree.phys_id) {
+      Some((_, m)) => Some(m)
+      Option::None => Option::None
+    }
+    text_cache.defer_glyphs = true
+    text_cache.read_only = true
+    let (mine, tx, tw, has_cut) = tree_words_drawn_runs_with(c, (fl, ft, fr, fb, fmid), scale, placed, node_scale=node_scale)
+    text_cache.read_only = prev_ro
+    ro_spaced_stops.v = prev_stops
+    text_cache.defer_glyphs = prev_defer
+    guard !mine.is_empty() else { return [] }
+    let out : Array[TextRun] = []
+    for r in mine {
+      let mut rx0 = px + r.x0
+      let mut rx1 = px + r.x1
+      let mut top = py + r.top
+      let mut bottom = py + r.bottom
+      if has_cut {
+        rx0 = dmax(rx0, px + tx)
+        rx1 = dmin(rx1, px + tx + tw)
+        top = dmax(top, py)
+        bottom = dmin(bottom, py + ph)
+      }
+      if rx1 > rx0 && bottom > top {
+        out.push(TextRun::{ text: r.text, x0: rx0, x1: rx1, base: py + r.base, top: top, bottom: bottom })
+      }
+    }
+    out
+  })
+}
+
+///|
 /// The lines of node `c`'s own words in its local coordinates as Ctx::view_made draws them (wrapped or cut to its
 /// content box), together with its content box's left and width (`tx`, `tw`) and whether Ctx::view_made clips those
 /// glyphs to `[tx, 0, tx + tw, c.h]` (cut short past its content width without `ellipsis_past`).
 fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun], Double, Double, Bool) {
+  let placed = if tree.placed_words_said() > 0 { tree.placed_words_of(c.id) } else { Option::None }
+  let node_scale = if c.words_optical_ink && !c.words_look.wrap { tree.drawn_scale(c.id) } else { 1.0 }
+  tree_words_drawn_runs_with(c, tree.words_frame(c.id), tree.words_scale_of(c.id), placed, node_scale=node_scale)
+}
+
+fn tree_words_drawn_runs_with(
+  c : view::Content,
+  frame : (Double, Double, Double, Double, Bool),
+  scale : Double,
+  placed : Option[Array[text::PlacedSpan]],
+  node_scale~ : Double = 1.0,
+) -> (Array[TextRun], Double, Double, Bool) {
   let mine : Array[TextRun] = []
   // (set in its content box, in its middle where it says so: view_made's, Tree::words_frame)
-  let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
+  let (l, t, r, b, tmid) = frame
+  let tx = l
+  let ty = t
+  let tw = dmax(c.w - l - r, 0.0)
+  let th = dmax(c.h - t - b, 0.0)
   let mut has_cut = false
-  if !c.runs.is_empty() {
-    let (_, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
+  if placed is Some(spans) {
+    let one = c.words_look.one_line()
+    let size = view_sp(scale, one.size)
+    let base_style = view_words_style_for(c.words_tabular, one, face=c.words_face)
+    let base = layout_text(view_words_set(c.words, one, false), size, one.weight, 1.0e9, false, line=view_line(scale, one), spacing=view_spacing(scale, one), style=base_style)
+    let line_y = match words_trimmed_lines(c.words_trim, one, 1, size, base_style) {
+      Some((trim_h, base_y)) => ty + words_mid(th, trim_h, tmid) + base_y - base.ascent
+      Option::None => {
+        let dy = if c.words_optical && !c.words_optical_ink {
+          optical_shift_y(base.text(), size, base.ascent, base.line_h, weight=one.weight, style=base_style)
+        } else {
+          0.0
+        }
+        ty + words_mid(th, base.h, tmid) + dy
+      }
+    }
+    let baseline = line_y + base.ascent
+    for sp in spans {
+      if sp.text == "" {
+        continue
+      }
+      let tl = view_placed_layout(sp, one, scale, c.words_tabular, c.words_face)
+      if tl.shaped.count() == 0 {
+        continue
+      }
+      let ox = tx + sp.x_pt - sp.tracking_pt / 2.0
+      let oy = baseline - tl.ascent
+      collect_text_runs(mine, tl, ox, oy, -1.0, None, -1.0e9, 1.0e9)
+    }
+  } else if !c.runs.is_empty() {
+    let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
     has_cut = over && lay.w > tw + 0.5 && !c.ellipsis_past
     let align_in = words_align_in(c.words_center, c.words_rtl, tw)
     let shifted = lay.lines.length() > 0 && words_lined_in(align_in)
-    let oy = ty + words_mid(th, lay.h, tmid)
-    rich_runs_into(mine, lay, tx, oy, -1.0e9, 1.0e9)
+    let dy = if !c.words_look.wrap && c.words_optical && !c.words_trim && lay.lines.length() == 1 {
+      optical_shift_y(lay.prep.text, view_sp(scale, c.words_look.size), lay.lines[0].base, lay.lines[0].h, weight=c.words_look.weight, style=view_words_style_for(c.words_tabular, c.words_look, face=c.words_face))
+    } else {
+      0.0
+    }
+    let oy = ty + words_mid(th, lay.h, tmid) + dy
+    rich_runs_into(mine, lay, tx, oy, -1.0e9, 1.0e9, spacing=r.spacing)
     if shifted {
       for k in 0..<mine.length() {
         let r = mine[k]
@@ -210,15 +409,35 @@ fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun
     let shown = c.words_drawn.unwrap_or(c.words)
     if shown != "" {
       // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
-      let tl = view_words_drawn_layout(shown, c.words_look, tree.words_scale_of(c.id), tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+      let tl = view_words_drawn_layout(shown, c.words_look, scale, tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
       has_cut = !c.words_look.wrap && tl.w > tw + 0.5 && !c.ellipsis_past
       // (one line trimmed to its ink's box where it says so: View::words_trim, as view_made draws it)
-      let scale = tree.words_scale_of(c.id)
-      let top = match words_trimmed(c.words_trim, c.words_look, tl, view_sp(scale, c.words_look.size), view_words_style_for(c.words_tabular, c.words_look, face=c.words_face)) {
+      let size = view_sp(scale, c.words_look.size)
+      let style = view_words_style_for(c.words_tabular, c.words_look, face=c.words_face)
+      let line_y = match words_trimmed(c.words_trim, c.words_look, tl, size, style) {
         Some((trim_h, base)) => ty + words_mid(th, trim_h, tmid) + base - tl.ascent
-        Option::None => ty + words_mid(th, tl.h, tmid)
+        Option::None => {
+          let dy = if !c.words_look.wrap && c.words_optical && !c.words_optical_ink && tl.line_count() == 1 {
+            optical_shift_y(shown, size, tl.ascent, tl.line_h, weight=c.words_look.weight, style=style)
+          } else {
+            0.0
+          }
+          ty + words_mid(th, tl.h, tmid) + dy
+        }
       }
-      collect_text_runs(mine, tl, tx, top, words_align_in(c.words_center, c.words_rtl, tw), None, -1.0e9, 1.0e9)
+      let center_in = words_align_in(c.words_center, c.words_rtl, tw)
+      let (ink_dx, ink_dy) = if c.words_optical_ink && !c.words_look.wrap && tl.line_count() == 1 && tl.w <= tw + 0.5 {
+        let (glyph_sc, glyph_zm) = view_glyph_raster(g().scale, 1.0, node_scale)
+        let emit_font = if glyph_zm != 1.0 {
+          Some((size, c.words_look.weight, style, view_spacing(scale, c.words_look)))
+        } else {
+          Option::None
+        }
+        words_ink_shift_peek(tl, tx, line_y, center_in, (tx, ty, tw, th), c.words_center, size, glyph_sc, glyph_zm, font?=emit_font)
+      } else {
+        (0.0, 0.0)
+      }
+      collect_text_runs(mine, tl, tx + ink_dx, line_y + ink_dy, center_in, None, -1.0e9, 1.0e9)
     }
   }
   (mine, tx, tw, has_cut)

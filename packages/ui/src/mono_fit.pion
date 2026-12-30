@@ -102,7 +102,8 @@ fn mono_cell_wall(u : Int) -> Bool {
 fn mono_cell_width(size : Double, weight : Int, style : Int) -> Double {
   let m = all_metrics(size, weight, style)
   if m.mono_cell == -2.0 {
-    let out = mono_cell_scratch
+    let ro = text_cache.read_only
+    let out = if ro { FixedArray::make(mono_cell_scratch.length(), 0.0) } else { mono_cell_scratch }
     let k = h_shape("iW0 ", size, weight, style, out)
     let mut ok = k == 4
     let mut lo = 0.0
@@ -118,7 +119,11 @@ fn mono_cell_width(size : Double, weight : Int, style : Int) -> Double {
         hi = if i == 0 { a } else { dmax(hi, a) }
       }
     }
-    m.mono_cell = if ok && hi - lo <= out[2] * 0.02 { out[10] } else { -1.0 }
+    let cell = if ok && hi - lo <= out[2] * 0.02 { out[10] } else { -1.0 }
+    if !ro {
+      m.mono_cell = cell
+    }
+    return cell
   }
   m.mono_cell
 }
@@ -135,26 +140,26 @@ fn mono_cell_width(size : Double, weight : Int, style : Int) -> Double {
 /// clamped.
 fn mono_cells_clamp_into(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int) -> Bool {
   mono_clamp_scratch.clear()
-  mono_cells_clamp_scan(text, adv, keys, starts, lens, cu, simple, size, weight, style)
+  mono_cells_clamp_scan_with(text, adv, keys, starts, lens, cu, simple, size, weight, style, mono_lig_scratch, mono_clamp_scratch)
   mono_lig_scratch.clear()
   !mono_clamp_scratch.is_empty()
 }
 
 ///|
-/// (mono_cells_clamp_into's scan: its every way out leaves the scratches to it)
-fn mono_cells_clamp_scan(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int) -> Unit {
+/// (mono_cells_clamp_into's scan using caller-provided ligature and clamp buffers so read-only queries never touch globals)
+fn mono_cells_clamp_scan_with(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int, lig_buf : Array[Int], clamp_buf : Array[Int]) -> Unit {
   let n = adv.length()
-  let ligs = mono_lig_scratch.length()
+  let ligs = lig_buf.length()
   let mut lig_i = 0
   let mut cell = -2.0
   for c in 0..<n {
     if keys[c] < 0 {
       continue
     }
-    while lig_i < ligs && mono_lig_scratch[lig_i] < c {
+    while lig_i < ligs && lig_buf[lig_i] < c {
       lig_i += 1
     }
-    if lig_i < ligs && mono_lig_scratch[lig_i] == c {
+    if lig_i < ligs && lig_buf[lig_i] == c {
       continue
     }
     let unit = starts.is_empty()
@@ -174,7 +179,7 @@ fn mono_cells_clamp_scan(text : String, adv : Array[Double], keys : Array[Int], 
     if a > 0.0 && a != cell {
       adv[c] = cell
       if (a - cell).abs() > cell * 0.02 {
-        mono_clamp_scratch.push(c)
+        clamp_buf.push(c)
       }
     }
   }

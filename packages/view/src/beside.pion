@@ -839,6 +839,41 @@ pub fn Tree::drawn_scale(self : Tree, id : NodeId) -> Double {
 }
 
 ///|
+/// Read-only committed raster scale of `id`, using `Lift::raster_scale` on lifted nodes so querying
+/// never invokes `FlightRoute.place`. Returns `None` while any `Lift` ancestor has not yet committed
+/// its first raster scale via `lifted_content`.
+pub fn Tree::drawn_scale_committed(self : Tree, id : NodeId) -> Option[Double] {
+  if !self.alive_id(id) {
+    return Some(1.0)
+  }
+  let mut s = 1.0
+  let mut i = id.at
+  while i >= 0 {
+    let m = self.nodes[i]
+    if !m.slot() {
+      match m.interact.motion.lift {
+        Some(l) => {
+          if !l.raster_committed {
+            return Option::None
+          }
+          return Some(s * l.raster_scale)
+        }
+        Option::None => s = s * m.ls()
+      }
+    }
+    i = m.parent()
+  }
+  Some(s)
+}
+
+///|
+/// Read-only committed drawn scale of `id`, using `Lift::raster_scale` on lifted nodes so querying
+/// never invokes `FlightRoute.place`. Falls back to `1.0` before the first `lifted_content` commit.
+pub fn Tree::drawn_scale_raw(self : Tree, id : NodeId) -> Double {
+  self.drawn_scale_committed(id).unwrap_or(1.0)
+}
+
+///|
 /// How big it is drawn (Tree::drawn_scale's).
 pub fn View::drawn_scale(self : View) -> Double {
   self.tree.drawn_scale(self.id())

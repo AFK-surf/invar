@@ -846,6 +846,22 @@ pub struct Tree {
   // nothing more of it, a word read)
   priv placed_words : collections::OrderedMap[Int, PlacedSlot]
   priv mut placed_words_n : Int
+  // (per-node committed text frame/placed snapshots captured before a dirty mutation, cleared on content commit;
+  // committed host scale and per-node caps are published incrementally on layout commit)
+  priv committed_words_frames : collections::OrderedMap[Int, CommittedWordsFrame]
+  priv mut committed_words_frame_n : Int
+  priv mut committed_words_scale : Double
+  priv mut has_committed_words_scale : Bool
+  priv committed_words_caps : collections::OrderedMap[Int, (Int, Double)]
+  priv mut committed_words_caps_n : Int
+  priv words_cap_commit_due : Map[Int, Bool]
+  // (during two-phase layout commit, lifted nodes defer `lifted_content` / `FlightRoute.place` until all base contents
+  // and committed words scales for the pass are published; allocated lazily with O(1) dedup)
+  priv mut defer_lifted_active : Bool
+  priv mut defer_lifted : Option[DeferredLifted]
+  // (per-tree hook invoked on commit to publish CJK punctuation masks before observers run)
+  priv mut has_words_commit_hook : Bool
+  priv words_commit_stop_keys : Array[Int]
   // (what reads where a node holding no extra input part takes a finger follows (Tree::takes_said): told as any node
   // says where it takes one, none made for each such node; None till the first is read)
   priv mut takes_unsaid_ver : Option[signals::Signal[Int]]
@@ -1648,6 +1664,17 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     words_cap_reads: collections::ordered_map_new(),
     placed_words: collections::ordered_map_new(),
     placed_words_n: 0,
+    committed_words_frames: collections::ordered_map_new(),
+    committed_words_frame_n: 0,
+    committed_words_scale: 1.0,
+    has_committed_words_scale: false,
+    committed_words_caps: collections::ordered_map_new(),
+    committed_words_caps_n: 0,
+    words_cap_commit_due: Map::new(),
+    defer_lifted_active: false,
+    defer_lifted: Option::None,
+    has_words_commit_hook: false,
+    words_commit_stop_keys: [],
     takes_unsaid_ver: Option::None,
     parent_revs: collections::ordered_map_new(),
     dir_said_n: 0,
@@ -1979,6 +2006,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       }
       n.words = ""
       if self.placed_words_n > 0 { self.drop_placed_words_at(i) }
+      if self.committed_words_frame_n > 0 { self.drop_committed_words_frame_at(i) }
+      if self.committed_words_caps_n > 0 { self.drop_committed_words_cap_at(i) }
       self.perf.inputs_rev = self.perf.inputs_rev + 1
       n.drawn_walked = pack_i32_pair(0, -1)
       if self.node_looks_n > 0 || self.turn_fast_n > 0 { self.drop_slot_looks(i) }
@@ -3225,6 +3254,15 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.owning_gen.clear()
   // clear phys_id-keyed side tables on Tree::dispose so entries never leak
   glass_edge_solid_hooks.remove(self.phys_id)
+  if self.has_words_commit_hook {
+    match words_commit_hooks.get(self.phys_id) {
+      Some(hook) => hook([], true)
+      Option::None => ()
+    }
+    words_commit_hooks.remove(self.phys_id)
+    self.has_words_commit_hook = false
+  }
+  self.words_commit_stop_keys.clear()
   self.buttons_aux_clear()
   self.motion_aux_clear()
   self.untracked_read_log_clear()
@@ -3248,6 +3286,15 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.words_cap_reads.clear()
   self.placed_words.clear()
   self.placed_words_n = 0
+  self.committed_words_frames.clear()
+  self.committed_words_frame_n = 0
+  self.committed_words_scale = 1.0
+  self.has_committed_words_scale = false
+  self.committed_words_caps.clear()
+  self.committed_words_caps_n = 0
+  self.words_cap_commit_due.clear()
+  self.defer_lifted_active = false
+  self.defer_lifted = Option::None
   self.takes_unsaid_ver = Option::None
   self.parent_revs.clear()
   self.dir_said_n = 0
@@ -6513,6 +6560,9 @@ fn apply_padding(tree : Tree, at : Int, l : Double, t : Double, r : Double, b : 
   let st = n.flex.style
   let moved = st.padding_left_value() != l || st.padding_top_value() != t || st.padding_right_value() != r ||
   st.padding_bottom_value() != b
+  if moved && n.placed() {
+    tree.snapshot_words_frame_at(at)
+  }
   n.flex.set_style_padding_pt(l, t, r, b)
   // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
   let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
@@ -7803,6 +7853,9 @@ pub fn View::words_middle(self : View, into on : Live[Bool], loc~ : String = "")
   self.bind(loc=loc, .WordsMiddle, on, .Paint, fn(tree, at, on) {
     let n = tree.nodes[at]
     let was = n.look.words_middle()
+    if was != on && n.placed() {
+      tree.snapshot_words_frame_at(at)
+    }
     n.set_look_words_middle(tree, at, on)
     if on && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
       tree.words_padded_track(at)
@@ -8351,6 +8404,78 @@ pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
     return no_notch
   }
   notches.get(side_key(self, id)).unwrap_or(no_notch)
+}
+
+///|
+/// Registers a hook invoked at layout commit (with non-default `(face << 12) | weight` stop keys seen in committed
+/// nodes) and with `disposing=true` on `Tree::dispose`, kept in a phys_id side map so `Tree` size stays unchanged.
+pub fn Tree::set_words_commit_hook(self : Tree, f : (Array[Int], Bool) -> Unit) -> Unit {
+  words_commit_hooks.set(self.phys_id, f)
+  self.has_words_commit_hook = true
+}
+
+fn Tree::record_words_commit_stop_key(self : Tree, key : Int) -> Unit {
+  let n = self.words_commit_stop_keys.length()
+  if n > 0 && self.words_commit_stop_keys[n - 1] == key {
+    return
+  }
+  self.words_commit_stop_keys.push(key)
+}
+
+fn Tree::note_words_commit_stops(self : Tree, at : Int, n : Node) -> Unit {
+  if !self.has_words_commit_hook || n.words == "" {
+    return
+  }
+  let base_f = n.look.words_face()
+  let base_w = n.look.words_look.weight
+  let base_k = (base_f << 12) | (base_w & 0xFFF)
+  if base_k != 400 {
+    self.record_words_commit_stop_key(base_k)
+  }
+  let runs = n.look.extra_part.runs
+  if !runs.is_empty() {
+    for r in runs {
+      let rf = match r.face {
+        Some(f) if f > 0 => f
+        _ => base_f
+      }
+      let rw = if r.weight > 0 { r.weight } else { base_w }
+      let rk = (rf << 12) | (rw & 0xFFF)
+      if rk != 400 {
+        self.record_words_commit_stop_key(rk)
+      }
+    }
+  }
+  if self.placed_words_n > 0 {
+    match self.placed_at(at, n.gen()) {
+      Some(spans) => {
+        for sp in spans {
+          let sf = match sp.face {
+            Some(f) if f > 0 => f
+            _ => base_f
+          }
+          let sw = if sp.weight > 0 { sp.weight } else { base_w }
+          let sk = (sf << 12) | (sw & 0xFFF)
+          if sk != 400 {
+            self.record_words_commit_stop_key(sk)
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+}
+
+fn Tree::run_words_commit_hook(self : Tree) -> Unit {
+  match words_commit_hooks.get(self.phys_id) {
+    Some(hook) => {
+      hook(self.words_commit_stop_keys, false)
+      if !self.words_commit_stop_keys.is_empty() {
+        self.words_commit_stop_keys.clear()
+      }
+    }
+    Option::None => self.has_words_commit_hook = false
+  }
 }
 
 ///|
@@ -9959,6 +10084,14 @@ pub fn View::placed_window_base_now(self : View) -> (Double, Double, Double, Dou
 }
 
 ///|
+/// Pure read-only version of `View::placed_window_now()` that never flushes unsettled layout, writes signals,
+/// or invokes `laid_as_now()`. Returns `(0.0, 0.0, 0.0, 0.0)` when `self` is dead.
+pub fn View::placed_window_raw(self : View) -> (Double, Double, Double, Double) {
+  guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
+  self.tree.placed_window_raw(self.at, n, false)
+}
+
+///|
 /// Node `id` as it was last placed against how it is laid out now, for a Tester's check that what a frame draws was
 /// placed by the layout it draws by (tester_placed.pion): whether it was placed at all, how big it was placed, how big it
 /// is laid out. None: no such node.
@@ -11315,7 +11448,19 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
   let fixed = nd.words != "" && s != "" && nd.look.extra_part.runs.is_empty() &&
   !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut() && tree.fixed_words(at, nd)
+  let cap_track = tree.words_caps_said > 0 || tree.committed_words_caps_n > 0
+  let was_empty = if cap_track { !tree.node_has_words_at(at) } else { false }
   nd.set_look_words(tree, at, s)
+  if cap_track {
+    let now_empty = s == ""
+    if was_empty && !now_empty {
+      if tree.words_caps_said > 0 {
+        tree.words_cap_commit_due.set(at, true)
+      }
+    } else if !was_empty && now_empty && tree.committed_words_caps_n > 0 {
+      tree.words_cap_commit_due.set(at, true)
+    }
+  }
   if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
   }
@@ -11325,6 +11470,9 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   // (no longer a line placed ahead of time: View::words_placed's let go)
   if tree.placed_words_n > 0 {
+    if tree.placed_words.contains(at) {
+      tree.snapshot_words_frame_at(at)
+    }
     tree.drop_placed_words_at(at)
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
@@ -11772,10 +11920,25 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
       sb.to_string()
     }
   }
+  let cap_track = tree.words_caps_said > 0 || tree.committed_words_caps_n > 0
+  let was_empty = if cap_track { !tree.node_has_words_at(at) } else { false }
   nd.set_look_words(tree, at, words)
   nd.set_look_runs(tree, at, rs)
+  if cap_track {
+    let now_empty = words == "" && rs.is_empty()
+    if was_empty && !now_empty {
+      if tree.words_caps_said > 0 {
+        tree.words_cap_commit_due.set(at, true)
+      }
+    } else if !was_empty && now_empty && tree.committed_words_caps_n > 0 {
+      tree.words_cap_commit_due.set(at, true)
+    }
+  }
   // (no longer a line placed ahead of time: View::words_placed's let go)
   if tree.placed_words_n > 0 {
+    if tree.placed_words.contains(at) {
+      tree.snapshot_words_frame_at(at)
+    }
     tree.drop_placed_words_at(at)
   }
   if nd.words_framed() && !rs.is_empty() {
@@ -21173,6 +21336,62 @@ fn Tree::places_due_run(self : Tree) -> Unit {
 }
 
 ///|
+struct DeferredLifted {
+  items : Array[(Int, Int)]
+  seen : Map[Int, Int]
+}
+
+///|
+/// Flushes pending look-only updates, atomically publishes `host` and incremental per-node caps, invokes the per-tree
+/// words-commit hook (CJK punctuation masks), restores the previous `defer_lifted` state, and drains any lifted
+/// nodes queued during this layout pass so all subsequent observers see one coherent committed round.
+fn Tree::commit_looks_words_and_restore_lifted(
+  self : Tree,
+  host : Double,
+  prev_defer_active : Bool,
+  prev_defer_lifted : Option[DeferredLifted],
+) -> Unit {
+  if !self.looks_due.is_empty() {
+    for at in self.looks_due {
+      let n = self.nodes[at]
+      if n.is_live() && n.look_due() {
+        self.work.visited = self.work.visited + 1
+        self.made_again(at)
+      }
+    }
+    self.looks_due.clear()
+  }
+  self.publish_committed_words_scale(host)
+  if self.has_words_commit_hook {
+    self.run_words_commit_hook()
+  }
+  let local_dl = self.defer_lifted
+  self.defer_lifted_active = prev_defer_active
+  self.defer_lifted = prev_defer_lifted
+  match local_dl {
+    Some(dl) => {
+      for item in dl.items {
+        let (lat, lgen) = item
+        if lat < 0 || lat >= self.nodes.length() {
+          continue
+        }
+        let ln = self.nodes[lat]
+        if !ln.is_live() || ln.gen() != lgen {
+          continue
+        }
+        if ln.interact.motion.lift is Some(l) && ln.content(self, lat) is Some(base) {
+          let lifted = self.lifted_content(ln, l, base)
+          if ln.is_live() && ln.gen() == lgen {
+            ln.cache_content(self, lat, lifted)
+          }
+        }
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   let w = self.last_w
   let h = self.last_h
@@ -21215,10 +21434,17 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   self.part_ended("tree bindings", t_bound)
   guard self.nodes[0].is_live() else { return }
   let t_laid = self.part_began()
+  // Read the host words scale before layout/walk mutates any node Content so scale-observer callbacks still see the
+  // entire previous committed round.
+  let next_host_scale = signals::untracked(fn() { (self.env.words_scale)() })
   // (laid out in a change holding its boxes, a host drawing a frame at once as it is told of one: those put first)
   self.boxes_flushed()
   // (what goes beside another placed by it only where anything was laid out or placed again: View::beside)
   let mut placing = self.layout_due || !self.places_due.is_empty()
+  let prev_defer_active = self.defer_lifted_active
+  let prev_defer_lifted = self.defer_lifted
+  self.defer_lifted_active = true
+  self.defer_lifted = Option::None
   self.moves_pass += 1
   // (a pass is one that lays out or places something: one that only runs bindings or changes looks is none)
   if placing {
@@ -21238,7 +21464,11 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     } else {
       let g = flex::computes() + 1
       self.alone_laid_out()
-      guard self.nodes[0].is_live() else { return }
+      guard self.nodes[0].is_live() else {
+        self.defer_lifted_active = prev_defer_active
+        self.defer_lifted = prev_defer_lifted
+        return
+      }
       let root = self.nodes[0].flex
       if root.dirty() || !root.p_ok() || root.p_kw() != w || root.p_kh() != h {
         self.work.computes = self.work.computes + 1
@@ -21258,7 +21488,11 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     self.walk_from = -1
     // (what moves nodes, told: asked by this layout, before any is placed by it)
     self.moves_run()
-    guard self.nodes[0].is_live() else { return }
+    guard self.nodes[0].is_live() else {
+      self.defer_lifted_active = prev_defer_active
+      self.defer_lifted = prev_defer_lifted
+      return
+    }
     if self.nodes[0].flex.laid_out_at() >= gen {
       self.walk(0, gen, true)
     }
@@ -21286,6 +21520,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   if !self.parked_from_place.is_empty() {
     self.parked_from_place.clear()
   }
+  // Commit pending look-only content, host/cap words scales, and CJK punctuation masks before any timing, placement,
+  // `besides_placed`, `holders_told`, or `FlightRoute.place` callback runs so every observer sees one coherent round.
+  self.commit_looks_words_and_restore_lifted(next_host_scale, prev_defer_active, prev_defer_lifted)
   self.part_ended("tree layout", t_laid)
   // (the words measured since this was last said, in that layout or as something asked a size: how long in all)
   if self.measured_ms > 0.0 {
@@ -21332,14 +21569,13 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   if self.holders_any && !self.holders_due.is_empty() {
     self.holders_told()
   }
-  for at in self.looks_due {
-    let n = self.nodes[at]
-    if n.is_live() && n.look_due() {
-      self.work.visited = self.work.visited + 1
-      self.made_again(at)
-    }
+  if !self.looks_due.is_empty() || !self.words_cap_commit_due.is_empty() || self.committed_words_frame_n > 0 {
+    let re_prev_active = self.defer_lifted_active
+    let re_prev_lifted = self.defer_lifted
+    self.defer_lifted_active = true
+    self.defer_lifted = Option::None
+    self.commit_looks_words_and_restore_lifted(next_host_scale, re_prev_active, re_prev_lifted)
   }
-  self.looks_due.clear()
   let ordered = self.order_due
   if ordered {
     self.order_due = false
@@ -23013,6 +23249,9 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   n.set_draw_flag(content_draws_any, draws)
   n.set_draw_flag(content_focused, focused)
   n.set_draw_flag(content_clips_self, n.node_clips_self())
+  if self.has_words_commit_hook && n.words != "" {
+    self.note_words_commit_stops(at, n)
+  }
 
   // Flight geometry and inherited bones depend on other nodes. Capture them while committing this content.
   let bones = self.bones_of_at(at)
@@ -23022,9 +23261,27 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
       let base = n.materialize_content(at, bones, bone_as)
       // Route callbacks can query the tree while the flight geometry is being resolved.
       n.cache_content(self, at, base)
-      let lifted = self.lifted_content(n, l, base)
-      guard n.is_live() && n.gen() == id.gen else { return }
-      n.cache_content(self, at, lifted)
+      if self.defer_lifted_active {
+        match self.defer_lifted {
+          Some(dl) =>
+          match dl.seen.get(at) {
+            Some(g) if g == id.gen => ()
+            _ => {
+              dl.seen.set(at, id.gen)
+              dl.items.push((at, id.gen))
+            }
+          }
+          Option::None => {
+            let seen : Map[Int, Int] = Map::new()
+            seen.set(at, id.gen)
+            self.defer_lifted = Some(DeferredLifted::{ items: [(at, id.gen)], seen })
+          }
+        }
+      } else {
+        let lifted = self.lifted_content(n, l, base)
+        guard n.is_live() && n.gen() == id.gen else { return }
+        n.cache_content(self, at, lifted)
+      }
     }
     None => {
       if bones != 0L { n.cache_content(self, at, n.materialize_content(at, bones, bone_as)) }
@@ -30894,6 +31151,7 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
 fn Tree::release_slot(self : Tree, at : Int, n : Node) -> Unit {
   if !self.key_delegates.is_empty() { self.key_delegates.remove(at) }
   if !self.combobox_scope_revs.is_empty() { self.combobox_scope_revs.remove(at) }
+  if self.committed_words_caps_n > 0 { self.drop_committed_words_cap_at(at) }
   if self.node_looks_n > 0 || self.turn_fast_n > 0 { self.drop_slot_looks(at) }
   n.let_go_held(self, at)
   if !self.flow_held_whole {

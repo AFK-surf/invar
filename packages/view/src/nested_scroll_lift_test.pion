@@ -43,7 +43,7 @@ test "list_round_goes stops at a lifting layer node" {
     kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: rect, late: 0.0,
     k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(lid.at, 1.0),
     stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
-    origin: rect, t_lin: 0.0, has_old: false,
+    origin: rect, t_lin: 0.0, has_old: false, raster_scale: 1.0, raster_committed: false,
   })
   debug_assert(!t.list_round_goes(iid.at, true), "lift stops downward handoff")
   debug_assert(!t.list_round_goes(iid.at, false), "lift stops upward handoff")

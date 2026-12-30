@@ -283,7 +283,7 @@ fn doc_runs_shapes(r : Rich, lay : RichLayout) -> Bool {
 fn Ctx::paint_doc_runs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, ink : Int64, picked : Array[(Double, Double, Double, Double)], sel_color : Int64, alpha : Double) -> Unit {
   let k = clip_top()
   let (cy0, cy1) = (clip_stack[k + 1], clip_stack[k + 3])
-  keep_rich_runs(lay, ox, oy, cy0, cy1)
+  keep_rich_runs(lay, ox, oy, cy0, cy1, spacing=r.spacing)
   let colors = r.run_colors(ink)
   let mids = self.rich_ink_mids(r, lay, colors, ox, -1.0)
   self.paint_run_grounds(r, lay, ox, oy, alpha, -1, Option::None, mids)

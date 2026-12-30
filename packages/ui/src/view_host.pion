@@ -1423,6 +1423,73 @@ fn view_drawn_by(t : view::Tree) -> Unit {
       }
     }
   })
+  let phys_id = t.phys_id
+  t.set_words_commit_hook(fn(stop_keys, disposing) {
+    if disposing {
+      tree_spaced_stops.remove(phys_id)
+      return
+    }
+    if spaced_now() == hostapi::words_spaced_none {
+      return
+    }
+    let gen = spaced_stops_gen.v
+    let tm = match tree_spaced_stops.get(phys_id) {
+      Some((tgen, m)) if tgen == gen => m
+      _ => {
+        let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+        tree_spaced_stops.set(phys_id, (gen, m))
+        m
+      }
+    }
+    // Sync any already-probed punctuation masks.
+    if !spaced_stops_left.is_empty() && tm.length() < spaced_stops_left.length() {
+      for i in 0..<spaced_stops_left.slot_len() {
+        if !spaced_stops_left.slot_live(i) { continue }
+        let k = spaced_stops_left.slot_key(i)
+        if !tm.contains(k) {
+          tm.set(k, spaced_stops_mask_of(spaced_stops_left.slot_val(i)))
+        }
+      }
+    }
+    // Ensure default (0, 400) and any active companion slots are resolved.
+    spaced_stop_ensure_in(tm, 0, 400)
+    match resolve_slot_cjk(hostapi::face_ui) {
+      Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, 400 + woff)
+      Option::None => ()
+    }
+    match resolve_slot_cjk(hostapi::face_text) {
+      Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, 400 + woff)
+      Option::None => ()
+    }
+    match resolve_slot_cjk(hostapi::face_code) {
+      Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, 400 + woff)
+      Option::None => ()
+    }
+    for k in stop_keys {
+      let slot = k >> 12
+      let w = k & 0xFFF
+      spaced_stop_ensure_in(tm, slot, w)
+      if slot > 0 {
+        match resolve_slot_cjk(slot) {
+          Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, w + woff)
+          Option::None => ()
+        }
+      } else {
+        match resolve_slot_cjk(hostapi::face_ui) {
+          Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, w + woff)
+          Option::None => ()
+        }
+        match resolve_slot_cjk(hostapi::face_text) {
+          Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, w + woff)
+          Option::None => ()
+        }
+        match resolve_slot_cjk(hostapi::face_code) {
+          Some((cs, _, woff)) => spaced_stop_ensure_in(tm, cs, w + woff)
+          Option::None => ()
+        }
+      }
+    }
+  })
 }
 
 ///|
@@ -9238,6 +9305,70 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
   let on_px = fn(d : Double) { (dmax(-bound, dmin(bound, d)) * sc).round() / sc }
   let dx = if across { on_px(fx + fw * 0.5 - (x0 + x1) * 0.5) } else { 0.0 }
   // (a picture's room round its ink is the host's pixels where it is made: larger where it is made larger)
+  let gsc = if z == zoom || zoom <= 0.0 { sc } else { sc / zoom }
+  (dx, on_px(fy + fh * 0.5 - ink_middle_y(boxes, gsc)))
+}
+
+///|
+/// Read-only mirror of `Ctx::words_ink_shift` using `glyph_peek` and `zoomed_keys_peek`.
+/// Returns `(0.0, 0.0)` whenever the zoomed shape (if `zoom != 1.0`) or any visible cluster is not already cached.
+fn words_ink_shift_peek(tl : TextLayout, ox : Double, oy : Double, center_in : Double, frame : (Double, Double, Double, Double), across : Bool, size : Double, sc : Double, zoom : Double, font? : (Double, Int, Int, Double)) -> (Double, Double) {
+  let s = tl.shaped
+  if sc <= 0.0 || size <= 0.0 {
+    return (0.0, 0.0)
+  }
+  let mut keys = s.keys
+  let mut z = 1.0
+  if zoom != 1.0 {
+    match font {
+      Some((fsize, weight, style, spacing)) =>
+      match zoomed_keys_peek(tl.text(), s, zoom, fsize, weight, style, spacing) {
+        Some(Some(big)) => {
+          keys = big
+          z = zoom
+        }
+        Some(Option::None) => ()
+        Option::None => return (0.0, 0.0)
+      }
+      Option::None => ()
+    }
+  }
+  let dx_line = if tl.line_count() > 0 { words_line_dx(center_in, tl.line_w_of(0)) } else { 0.0 }
+  let mut x0 = 1.0e18
+  let mut x1 = -1.0e18
+  let boxes : Array[(Double, Double, Double)] = []
+  let summed = tl.xs_raw.is_empty()
+  let mut x_cur = 0.0
+  for c in 0..<s.count() {
+    let xc = if summed { x_cur } else { tl.xs_raw[c] }
+    if summed {
+      x_cur = x_cur + s.adv[c]
+    }
+    let base_key = keys[c]
+    if base_key < 0 {
+      continue
+    }
+    let pen = ox + dx_line + tl.pen_x_at(c, xc)
+    let g = match glyph_peek(glyph_sub(base_key, pen, sc, z), sc / zoom) {
+      Some(g) => g
+      Option::None => return (0.0, 0.0)
+    }
+    if g.gw <= 0.0 || g.gh <= 0.0 {
+      continue
+    }
+    let gx = glyph_x(pen, g.ox / z, sc, z=z)
+    let gy = glyph_row(oy, tl.ascent, g.oy / z, sc)
+    x0 = dmin(x0, gx)
+    x1 = dmax(x1, gx + g.gw / z)
+    boxes.push((gy, g.gh / z, g.gw / z))
+  }
+  if boxes.is_empty() {
+    return (0.0, 0.0)
+  }
+  let (fx, fy, fw, fh) = frame
+  let bound = 0.35 * size
+  let on_px = fn(d : Double) { (dmax(-bound, dmin(bound, d)) * sc).round() / sc }
+  let dx = if across { on_px(fx + fw * 0.5 - (x0 + x1) * 0.5) } else { 0.0 }
   let gsc = if z == zoom || zoom <= 0.0 { sc } else { sc / zoom }
   (dx, on_px(fy + fh * 0.5 - ink_middle_y(boxes, gsc)))
 }
