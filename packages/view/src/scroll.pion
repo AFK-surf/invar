@@ -1040,7 +1040,8 @@ fn Scroll::put_counted(self : Scroll, to : Double) -> Unit {
 ///|
 /// Moved on purpose now, by its caller (Scroll::put, spring_to) or the hand (a finger, the wheel, a key, the bar's
 /// thumb, a selection dragged past its edge), wherever that has it, where it was too: never said of what its list puts
-/// right itself, nor of what goes on from a move before (a fling, a trackpad's momentum, a notch easing in).
+/// right itself. Scroll::released counts a move once it knows the target. The ensuing glide, marked trackpad
+/// momentum and a notch easing in are continuations of a move already counted.
 fn Scroll::moved_now(self : Scroll) -> Unit {
   self.moved_rev.v = scroll_rev_next()
 }
@@ -1590,6 +1591,33 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
       self.scrolled_at(t)
       self.list_settles(v, t)
     }
+  }
+}
+
+///|
+/// A lift may carry the hand's speed. A cancellation or a caught scroll settles from rest.
+fn Scroll::released(self : Scroll, v : View, t : Double, use_speed~ : Bool) -> Unit {
+  let x0 = signals::untracked(fn() { self.where_at(t) })
+  // A request or move made inside settle_to comes after this release.
+  let rev = scroll_rev_next()
+  if self.as_list {
+    if !use_speed {
+      self.hand_v = 0.0
+    }
+    self.let_go(v, t)
+  } else if use_speed {
+    self.flung(v, t)
+  } else {
+    self.stopped(t) |> ignore
+  }
+  self.aimed(v, t)
+  // settle_to can return a fling to its start or send a stationary scroll to a new stop.
+  let end_x = match self.fling.untracked() {
+    Some(f) => f.end_x
+    None => signals::untracked(fn() { self.where_at(t) })
+  }
+  if (end_x - x0).abs() >= 0.5 && self.moved_rev.v < rev {
+    self.moved_rev.v = rev
   }
 }
 
@@ -2823,12 +2851,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         }
         s.caught_v = 0.0
         s.caught_at = -1.0e9
-        if s.as_list {
-          s.let_go(self, at)
-        } else {
-          s.flung(self, at)
-        }
-        s.aimed(self, at)
+        s.released(self, at, use_speed=true)
       }
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
@@ -2842,13 +2865,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.claimed = false
         s.hand_on.set(false)
         s.pull_free = false
-        if s.as_list {
-          s.hand_v = 0.0
-          s.let_go(self, at)
-        } else {
-          s.stopped(at) |> ignore
-        }
-        s.aimed(self, at)
+        s.released(self, at, use_speed=false)
       }
     }
   }, fingers=10)
@@ -3133,13 +3150,7 @@ pub fn Tree::scroll_release_caught(self : Tree, s : Scroll, at : Double, unless_
   self.event(t, fn() {
     let shown = self.shown_by(t)
     signals::untracked(fn() {
-      if target.as_list {
-        target.hand_v = 0.0
-        target.let_go(v, shown)
-      } else {
-        target.stopped(shown) |> ignore
-      }
-      target.aimed(v, shown)
+      target.released(v, shown, use_speed=false)
     })
   })
 }

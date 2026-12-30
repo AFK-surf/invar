@@ -14077,6 +14077,28 @@ pub fn ListPlace::asking[K](self : ListPlace[K]) -> Bool {
 }
 
 ///|
+/// Whether the last placement still stands, even after the list has finished carrying it out.
+/// True on a fresh scroll and after a request such as `bring` or `to_end` (including the list's End key).
+/// A move by hand, wheel or scroll key, an accepted `spring_to` or a nonzero `edge_toward` on a mounted scroll
+/// makes it false until the next request. A `Scroll::put` counts even before the list is mounted.
+/// `follow_from` only sets a limit.
+///
+/// Letting go counts if the target after `Scroll::settle_to` is half a point or more from the position at release.
+/// Gliding, stopping in place and springing back from past an end or to a pull-to-refresh dock do not count.
+/// Trackpad momentum marked by the native macOS host does not count. In a browser, momentum reported as ordinary
+/// wheel events counts when it moves the list.
+///
+/// Tab counts when the list's search for the next stop changes its scroll position. Scrolling solely to reveal
+/// the focus or caret leaves the placement in effect, even if the focused control was entirely outside the viewport.
+///
+/// True with no list attached. Of the previous list's placement requests, only pending ones can carry over.
+/// Reusing a scroll that was moved can give false even if the previous list finished a request after that move.
+/// Like `asking`, this is an untracked snapshot. Reading it in an effect does not subscribe to changes.
+pub fn ListPlace::stands[K](self : ListPlace[K]) -> Bool {
+  self.at.list.stands()
+}
+
+///|
 /// Block `key` brought to the middle of where the list shows, between what covers its top (Scroll::top_covered) and its
 /// pinned foot's top, its middle there as tall as it is counted then (an entry gone to).
 pub fn ListPlace::centre[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], key : K) -> Unit {
