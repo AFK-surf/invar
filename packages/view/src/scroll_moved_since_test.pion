@@ -1,0 +1,568 @@
+// Unit tests for `Scroll::moved_since()`.
+
+import "signals"
+
+///|
+fn sms_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("scroll_moved_since_test: " + msg, loc="scroll_moved_since_test.pion")
+  }
+}
+
+///|
+fn sms_make_tree(
+  sc : Scroll,
+  reduced : signals::Signal[Bool],
+  content_h : signals::Signal[Double],
+) -> (Tree, NodeId, Double) {
+  let t0 = 100.0
+  let host_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0)
+    root.box(fn(box : View) {
+      host_id.v = Some(box.id())
+      box
+      .width(320.0)
+      .height(400.0)
+      .scrolls(sc, fn(held : View) {
+        held.box(fn(inner : View) {
+          inner.width(320.0).rigid().height(fn() { Some(content_h.get()) })
+        })
+      })
+    })
+  })
+  tree.by_host.motion_reduced = fn() { reduced.get() }
+  tree.at(t0)
+  tree.frame(320.0, 400.0, now=t0)
+  let id = match host_id.v {
+    Some(x) => x
+    Option::None => abort("missing scroll host")
+  }
+  (tree, id, t0)
+}
+
+///|
+fn sms_step(tree : Tree, t : Double) -> Unit {
+  tree.at(t)
+  tree.frame(320.0, 400.0, now=t)
+}
+
+///|
+test "scroll moved_since: idle, put, zero-distance put, and same-timestamp consecutive puts" {
+  let reduced = signals::signal(false)
+  let content_h = signals::signal(1600.0)
+  let sc = Scroll::list()
+  let (tree, _id, t0) = sms_make_tree(sc, reduced, content_h)
+
+  // Idle stays false across frames.
+  let idle = sc.moved_since()
+  sms_check(!idle(), "fresh check must be false")
+  sms_step(tree, t0 + 16.0)
+  sms_step(tree, t0 + 32.0)
+  sms_check(!idle(), "idle frames must stay false")
+
+  // put(0.0) while already at 0.0 counts as an intentional move.
+  let zero_at_origin = sc.moved_since()
+  sc.put(0.0)
+  sms_check(zero_at_origin(), "put(0.0) while at 0.0 must be true")
+  sms_check(idle(), "earlier check must also be true")
+
+  // put(new_pos) -> true.
+  let moved = sc.moved_since()
+  sms_check(!moved(), "new check resets to false")
+  sc.put(300.0)
+  sms_step(tree, t0 + 32.0)
+  sms_check(moved(), "put(300.0) must be true")
+
+  // Identity put(same_pos) -> true.
+  let same = sc.moved_since()
+  sc.put(300.0)
+  sms_check(same(), "put(same_pos) must be true")
+
+  // Two consecutive puts at the exact same frame timestamp.
+  let t_same = t0 + 48.0
+  tree.at(t_same)
+  sc.put(420.0)
+  let between = sc.moved_since()
+  sms_check(!between(), "check taken right after first put starts false")
+  sc.put(560.0)
+  sms_check(between(), "second put at same timestamp must flip check to true")
+  sms_step(tree, t_same)
+  sms_check(between(), "stays true after frame")
+
+  tree.dispose()
+}
+
+///|
+test "scroll moved_since: beside peers link bidirectionally and unrelated scroll is isolated" {
+  let reduced = signals::signal(false)
+  let base = Scroll::list()
+  let peer_a = base.beside()
+  let peer_b = base.beside()
+  let other = Scroll::list()
+
+  let tree = Tree::new(fn(root : View) {
+    root.width(640.0).height(400.0).row(true)
+    root.box(fn(box : View) {
+      box
+      .width(200.0)
+      .height(400.0)
+      .scrolls(peer_a, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(200.0).height(1600.0) })
+      })
+    })
+    root.box(fn(box : View) {
+      box
+      .width(200.0)
+      .height(400.0)
+      .scrolls(peer_b, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(200.0).height(1600.0) })
+      })
+    })
+    root.box(fn(box : View) {
+      box
+      .width(200.0)
+      .height(400.0)
+      .scrolls(other, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(200.0).height(1600.0) })
+      })
+    })
+  })
+  tree.by_host.motion_reduced = fn() { reduced.get() }
+  sms_step(tree, 100.0)
+
+  // Unrelated scroll move must not affect base or peers.
+  let c_base = base.moved_since()
+  let c_a = peer_a.moved_since()
+  let c_b = peer_b.moved_since()
+  let c_other = other.moved_since()
+  other.put(250.0)
+  sms_check(c_other(), "other.put must mark other")
+  sms_check(!c_base() && !c_a() && !c_b(), "unrelated scroll put must stay false for beside group")
+
+  // peer_a.put -> peer_b & base true, other false.
+  let c_b2 = peer_b.moved_since()
+  let c_base2 = base.moved_since()
+  let c_other2 = other.moved_since()
+  peer_a.put(200.0)
+  sms_check(c_b2() && c_base2(), "peer_a.put must mark peer_b and base")
+  sms_check(!c_other2(), "peer_a.put must not mark unrelated scroll")
+
+  // peer_b.spring_to -> peer_a & base true, other false.
+  let c_a3 = peer_a.moved_since()
+  let c_base3 = base.moved_since()
+  let c_other3 = other.moved_since()
+  peer_b.spring_to(500.0)
+  sms_check(c_a3() && c_base3(), "peer_b.spring_to must mark peer_a and base")
+  sms_check(!c_other3(), "peer_b.spring_to must not mark unrelated scroll")
+
+  // Unmounted base.put -> both peers true.
+  let c_a4 = peer_a.moved_since()
+  let c_b4 = peer_b.moved_since()
+  base.put(100.0)
+  sms_check(c_a4() && c_b4(), "base.put must mark mounted peers")
+
+  // Unmounted base.spring_to -> both peers true.
+  let c_a5 = peer_a.moved_since()
+  let c_b5 = peer_b.moved_since()
+  base.spring_to(300.0)
+  sms_check(c_a5() && c_b5(), "base.spring_to must mark mounted peers")
+
+  tree.dispose()
+}
+
+///|
+test "scroll moved_since: grew_above, put_quiet, layout shrink clamp, and glide continuations stay false" {
+  let reduced = signals::signal(false)
+  let content_h = signals::signal(1000.0)
+  let sc = Scroll::new()
+  let (tree, id, t0) = sms_make_tree(sc, reduced, content_h)
+  // most() == 1000 - 400 == 600
+  sc.put(300.0)
+  sms_step(tree, t0)
+
+  // grew_above stays false.
+  let c_grew = sc.moved_since()
+  sc.grew_above(80.0)
+  sms_step(tree, t0 + 16.0)
+  sms_check(!c_grew(), "grew_above must stay false")
+
+  // put_quiet stays false.
+  let c_quiet = sc.moved_since()
+  sc.put_quiet(250.0)
+  sms_step(tree, t0 + 32.0)
+  sms_check(!c_quiet(), "put_quiet must stay false")
+
+  // Layout shrink clamp (most shrinks from 600 to 200 while at 600) stays false.
+  sc.put(600.0)
+  sms_step(tree, t0 + 48.0)
+  sms_check((sc.at(tree) - 600.0).abs() < 0.5, "starts at 600 before shrink")
+  let c_clamp = sc.moved_since()
+  content_h.set(600.0)
+  sms_step(tree, t0 + 64.0)
+  sms_check((sc.at(tree) - 200.0).abs() < 0.5, "shrink must clamp offset to 200")
+  sms_check(!c_clamp(), "layout shrink clamp must stay false")
+
+  // Restore taller content and test trackpad momentum wheel continuation.
+  content_h.set(3000.0)
+  sms_step(tree, t0 + 80.0)
+  sc.put(500.0)
+  sms_step(tree, t0 + 80.0)
+  let c_mom = sc.moved_since()
+  let mom_ok = tree.wheel_at(150.0, 200.0, 0.0, 40.0, wheel_momentum, t0 + 96.0)
+  sms_check(mom_ok && sc.at(tree) > 500.0, "momentum wheel must actually advance scroll")
+  sms_check(!c_mom(), "trackpad momentum continuation must stay false")
+
+  // Test fling continuation after drag+release: check taken after fling begins stays false through landing.
+  let mut t = t0 + 112.0
+  tree.drag_at(id, Down, 150.0, 300.0, t, finger=0)
+  for _ in 0..<5 {
+    t = t + 16.0
+    tree.drag_at(id, Moved, 150.0, 300.0 - (t - (t0 + 112.0)) * 1.5, t, finger=0)
+  }
+  tree.drag_at(id, Up, 150.0, 300.0 - (t - (t0 + 112.0)) * 1.5, t, finger=0)
+  let end = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sms_check(false, "drag flick must start a fling")
+      t
+    }
+  }
+  let c_glide = sc.moved_since()
+  let before_glide = sc.drawn_now()
+  while t < end + 20.0 {
+    t = t + 16.0
+    sms_step(tree, t)
+  }
+  sms_check(sc.at(tree) > before_glide + 10.0, "fling must continue moving")
+  sms_check(!c_glide(), "continuing an already-started fling must stay false")
+
+  // Also check spring_to glide continuation stays false once started.
+  sc.spring_to(100.0)
+  let spring_end = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sms_check(false, "spring_to must start a glide")
+      t
+    }
+  }
+  let c_spring_cont = sc.moved_since()
+  while t < spring_end + 20.0 {
+    t = t + 16.0
+    sms_step(tree, t)
+  }
+  sms_check((sc.at(tree) - 100.0).abs() < 0.5, "spring must finish at 100")
+  sms_check(!c_spring_cont(), "spring glide continuation must stay false")
+
+  tree.dispose()
+}
+
+///|
+test "scroll moved_since: spring_to boundaries and user input (wheel & drag)" {
+  // Unmounted spring_to must stay false.
+  let unmounted = Scroll::list()
+  let c_unmounted = unmounted.moved_since()
+  unmounted.spring_to(100.0)
+  sms_check(!c_unmounted(), "unmounted spring_to must stay false")
+
+  let reduced = signals::signal(false)
+  let content_h = signals::signal(2000.0)
+  let sc = Scroll::list()
+  let (tree, id, t0) = sms_make_tree(sc, reduced, content_h)
+  sc.put(400.0)
+  sms_step(tree, t0)
+
+  // NaN spring_to -> false.
+  let c_nan = sc.moved_since()
+  sc.spring_to(0.0 / 0.0)
+  sms_check(!c_nan(), "spring_to(NaN) must stay false")
+
+  // hand_on spring_to -> false.
+  tree.drag_at(id, Down, 150.0, 200.0, t0 + 16.0, finger=0)
+  sms_check(sc.in_hand(), "finger down sets in_hand")
+  let c_hand = sc.moved_since()
+  sc.spring_to(800.0)
+  sms_check(!c_hand(), "spring_to while in_hand must stay false")
+  tree.drag_at(id, Up, 150.0, 200.0, t0 + 32.0, finger=0)
+
+  // Normal spring_to -> true.
+  let c_norm = sc.moved_since()
+  sc.spring_to(600.0)
+  sms_check(c_norm(), "normal spring_to must be true")
+  let end = sc.glides_till().unwrap_or(t0 + 32.0)
+  sms_step(tree, end + 16.0)
+  sms_check((sc.at(tree) - 600.0).abs() < 0.5, "settled at 600")
+
+  // Zero-distance spring_to -> true.
+  let c_zero = sc.moved_since()
+  sc.spring_to(600.0)
+  sms_check(c_zero(), "zero-distance spring_to must be true")
+
+  // Reduced motion spring_to -> true.
+  reduced.set(true)
+  let c_red = sc.moved_since()
+  sc.spring_to(200.0)
+  sms_check(c_red(), "reduced motion spring_to must be true")
+  sms_check((sc.at(tree) - 200.0).abs() < 0.5, "reduced motion snaps to 200")
+  reduced.set(false)
+
+  // User wheel input -> true.
+  let t_wheel = end + 32.0
+  let c_wheel = sc.moved_since()
+  let wheel_ok = tree.wheel_at(150.0, 200.0, 0.0, 60.0, 0, t_wheel)
+  sms_check(wheel_ok, "wheel must move scroll")
+  sms_check(c_wheel(), "user wheel must be true")
+
+  // User drag input -> true.
+  let t_drag = t_wheel + 32.0
+  let c_drag = sc.moved_since()
+  tree.drag_at(id, Down, 150.0, 250.0, t_drag, finger=0)
+  tree.drag_at(id, Moved, 150.0, 180.0, t_drag + 16.0, finger=0)
+  tree.drag_at(id, Up, 150.0, 180.0, t_drag + 32.0, finger=0)
+  sms_check(c_drag(), "user drag must be true")
+
+  tree.dispose()
+}
+
+///|
+test "scroll moved_since: End is visible before layout and leaves the other list's request standing" {
+  let l = lam_list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let peer = lam_made(l.beside, place, l.keys)
+  place.bring(lam_late)
+  l.tree.point_at(150.0, 200.0)
+  let own = l.sc.moved_since()
+  let other = peer.sc.moved_since()
+  sms_check(l.tree.stroke(9, 0, l.now), "End handled by the list")
+  sms_check(own() && other() && l.place.asking(), "End requested before layout")
+  let layout = l.sc.moved_since()
+  let beside = peer.sc.moved_since()
+  l.frames(2)
+  sms_check(l.at() == l.sc.most() && l.at() > 2000.0 && layout() && beside(), "End moved both scrolls")
+  sms_check(l.place.stands() && place.stands() && place.asking(), "both requests still stand")
+  let after_end = peer.sc.moved_since()
+  let after_end_beside = l.sc.moved_since()
+  l.comes()
+  peer.frames(4)
+  sms_check(!place.asking() && after_end() && after_end_beside(), "the late key moved both scrolls")
+  let anchor = l.sc.moved_since()
+  l.frames(4)
+  // The late row is inserted at 1320 and the first list keeps its anchor one row farther down.
+  sms_check((peer.at() - 1364.0).abs() < 0.5 && !anchor(), "keeping the anchor is quiet")
+  peer.tree.dispose()
+  l.tree.dispose()
+}
+
+///|
+test "scroll moved_since: list requests count immediately, including waiting keys and nearby glides" {
+  // bring (both glide modes), bring_sought, centre and bring_in_view (both glide modes).
+  for how in lam_asks() {
+    let (what, ask, want) = how
+    let l = lam_list()
+    let own = l.sc.moved_since()
+    let other = l.beside.moved_since()
+    ask(l, lam_late)
+    sms_check(own() && other() && l.place.asking() && l.place.stands(), what)
+    let after = l.sc.moved_since()
+    l.frames(1)
+    sms_check(!after() && l.place.asking(), what + " still waiting")
+    l.comes()
+    l.settles()
+    sms_check((l.at() - want).abs() < 0.5 && after(), what + " moved when the key arrived")
+    l.tree.dispose()
+  }
+  for glide in [false, true] {
+    for end in [false, true] {
+      let l = lam_list()
+      l.sc.put(1800.0)
+      l.frames(2)
+      let own = l.sc.moved_since()
+      let other = l.beside.moved_since()
+      if end { l.place.to_end(glide~) } else { l.place.bring(46, glide~) }
+      sms_check(own() && other() && l.place.stands(), "nearby request")
+      let after = l.beside.moved_since()
+      if glide {
+        sms_check(l.sc.glides_till() is Some(_), "nearby glide started")
+      }
+      l.settles()
+      let want = if end { l.sc.most() } else { 46.0 * 44.0 }
+      sms_check((l.at() - want).abs() < 0.5, "nearby destination")
+      if glide {
+        sms_check(!after(), "landing an existing glide is quiet")
+      } else {
+        sms_check(after(), "layout moved the list")
+      }
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll moved_since: a snapshot after a request sees the move during layout on either peer" {
+  // A layout callback can take its snapshot as a batch ends, after the request but before its fill.
+  let requests = lam_asks()
+  requests.push(("to_end", fn(l, _) { l.place.to_end(glide=false) }, 2240.0))
+  for how in requests {
+    let (what, ask, want) = how
+    let l = lam_list()
+    ask(l, 30)
+    let own = l.sc.moved_since()
+    let other = l.beside.moved_since()
+    sms_check(l.at() == 0.0 && l.place.asking() && !own() && !other(), what + " pending")
+    l.frames(1)
+    sms_check((l.at() - want).abs() < 0.5 && own() && other() && l.place.stands(), what + " moved")
+    // Ask for the same destination again. The request counts immediately, the stationary fill does not.
+    let again = l.beside.moved_since()
+    ask(l, 30)
+    sms_check(again(), what + " repeated")
+    let still = l.sc.moved_since()
+    let peer = l.beside.moved_since()
+    l.frames(2)
+    sms_check((l.at() - want).abs() < 0.5 && !still() && !peer(), what + " already there")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll moved_since: a pending request follows its place without overwriting a later move" {
+  for moved in [false, true] {
+    let l = lam_list()
+    l.tree.dispose()
+    let old = l.beside.moved_since()
+    l.place.bring(lam_late)
+    let sc = Scroll::list()
+    if moved { sc.put(100.0) }
+    let check = sc.beside().moved_since()
+    let next = l.next(sc~)
+    sms_check(!old() && check() != moved, "only the scroll receiving a newer request changes")
+    sms_check(next.place.asking() != moved, "a later put takes precedence")
+    next.tree.dispose()
+  }
+}
+
+///|
+test "scroll moved_since: release counts a new stop and preserves a later request made inside settle_to" {
+  for request in [false, true] {
+    let l = lam_list()
+    l.sc.put(870.0)
+    l.frames(2)
+    let inside : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+    l.sc.settle_to(fn(_, _) {
+      if request { l.place.bring(lam_late) }
+      inside.v = l.beside.moved_since()
+      900.0
+    })
+    let id = l.host().id()
+    l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+    let before = l.sc.moved_since()
+    l.now += 100.0
+    l.tree.drag_at(id, Up, 150.0, 200.0, l.now)
+    sms_check(before() && (inside.v)() != request && l.place.asking() == request, "release order")
+    let after = l.beside.moved_since()
+    l.settles()
+    sms_check(l.at() == 900.0 && !after() && l.place.stands() == request, "settled without another request")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll moved_since: Tab reveals an already mounted stop without cancelling a pending placement" {
+  let l = tg_list(40, false)
+  let peer = l.sc.beside()
+  l.place.bring(10, offset=20.0)
+  tg_run(l, 32.0)
+  l.place.bring(lam_late)
+  let was = l.sc.at(l.tree)
+  let visible = l.sc.moved_since()
+  sms_check(l.tree.focus_to(l.ids.get(14), visible=true, show_in_sight=true), "visible stop")
+  tg_run(l, 16.0)
+  sms_check(!visible() && l.sc.at(l.tree) == was && l.place.asking(), "already in sight")
+  // Row 15 is half visible. Tab can focus it without scrolling to build more rows.
+  let own = l.sc.moved_since()
+  let other = peer.moved_since()
+  let next = fn() {
+    sms_check(l.tree.focus_to(l.ids.get(15), visible=true, show_in_sight=true), "next stop")
+  }
+  sms_check(!l.tree.rows_for_tab(false, next), "no search needed")
+  next()
+  tg_run(l, 16.0)
+  sms_check(l.sc.at(l.tree) > was && own() && other(), "focus scrolled into view")
+  sms_check(l.place.stands() && l.place.asking(), "focus leaves the request standing")
+  l.tree.dispose()
+}
+
+///|
+test "scroll moved_since: viewport and keyboard changes keep focus in sight quietly" {
+  let sc = Scroll::new()
+  let height = signals::signal(400.0)
+  let kb = signals::signal(0.0)
+  let ready = signals::signal(false)
+  let field : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root) {
+    root.width(300.0).height(400.0)
+    root.show(fn() { ready.get() }, fn(slot) {
+      slot.box(fn(port) {
+        port.width(300.0).height(fn() { Some(height.get()) }).rigid().scrolls(sc, fn(body) {
+          body.box(fn(v) { v.height(600.0).rigid() })
+          body.box(fn(v) {
+            v.height(40.0).rigid().focusable(true)
+            field.v = Some(v.id())
+          })
+          body.box(fn(v) { v.height(600.0).rigid() })
+        })
+      })
+    })
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  ready.set(true)
+  tree.frame(300.0, 400.0, now=0.0)
+  let reveal = sc.moved_since()
+  sms_check(tree.focus_to(field.v, visible=true, show_in_sight=true), "focus the field")
+  tree.frame(300.0, 400.0, now=16.0)
+  sms_check(reveal() && sc.at(tree) == 240.0, "explicit focus reveals the field")
+  let own = sc.moved_since()
+  let other = sc.beside().moved_since()
+  height.set(320.0)
+  tree.frame(300.0, 400.0, now=32.0)
+  sms_check(sc.at(tree) == 320.0 && !own() && !other(), "shorter viewport")
+  kb.set(160.0)
+  tree.frame(300.0, 240.0, now=48.0)
+  sms_check(sc.at(tree) == 400.0 && !own() && !other(), "keyboard covers the bottom")
+  tree.dispose()
+}
+
+///|
+test "scroll moved_since: iOS edge drags count on each pull, Android stretch and rebound stay quiet" {
+  for feel in [ListFeel::Ios, ListFeel::Android] {
+    let ios = feel == ListFeel::Ios
+    for foot in [false, true] {
+      let l = lam_list()
+      l.tree.lists_feel(fn() { (feel, 3.0) })
+      let edge = if foot { l.sc.most() } else { 0.0 }
+      let sign = if foot { -1.0 } else { 1.0 }
+      l.sc.put(edge)
+      l.frames(2)
+      l.place.bring(lam_late)
+      let id = l.host().id()
+      l.tree.drag_at(id, Down, 150.0, 200.0, l.now)
+      for d in [32.0, 72.0, 112.0] {
+        let own = l.sc.moved_since()
+        let other = l.beside.moved_since()
+        l.now += 16.0
+        l.tree.drag_at(id, Moved, 150.0, 200.0 + d * sign, l.now)
+        l.frames(1)
+        sms_check(l.at() == edge && l.sc.past(l.tree) * sign > 0.0, "pulled past the edge")
+        sms_check(own() == ios && other() == ios, "only the rubber band moves the rows")
+        sms_check(l.place.stands() && l.place.asking(), "stretching leaves the request standing")
+      }
+      let release = l.sc.moved_since()
+      let peer = l.beside.moved_since()
+      l.now += 200.0
+      l.tree.drag_at(id, Up, 150.0, 200.0 + 112.0 * sign, l.now)
+      l.settles()
+      sms_check(l.at() == edge && l.sc.past(l.tree) == 0.0, "back at rest")
+      sms_check(!release() && !peer(), "passive rebound")
+      l.tree.dispose()
+    }
+  }
+}
