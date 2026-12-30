@@ -2146,6 +2146,7 @@ class WinEngineNotify;
 struct WinEngineOpen;
 struct WinScrubCancel;
 struct WinScrubFrames;
+struct WinScrubSession;
 
 struct WinPlayer {
   int vid = 0;
@@ -2179,13 +2180,20 @@ struct WinPlayer {
   bool scrub_unavailable = false;
   double scrub_last_ms = -1.0;
   double scrub_shown_ms = -1.0;
+  double scrub_frame_ms = -1.0;
+  int scrub_last_dir = 0;         // -1 backward, 0 none, +1 forward (player thread)
+  uint64_t scrub_dir_seq = 0;     // bumped on direction reversal to drop stale opposite-direction previews
+  double scrub_prefetch_ms = -1.0;  // deduplicates in-flight prefetch requests
   double scrub_want_ms = -1.0;
   int scrub_want_dir = 0;  // -1 backward, 0 centered, +1 forward
   // A scrub target only the scrub window was asked for: the engine is not taken there while the window decodes (its
   // own seek would read the same bytes at the same time), but it is once the window cannot show it, on release or play.
   double scrub_owed_ms = -1.0;
+  uint64_t scrub_target_seq = 0;
+  uint64_t scrub_presented_seq = 0;
   std::shared_ptr<WinScrubCancel> scrub_cancel;
   std::shared_ptr<WinScrubFrames> scrub_frames;
+  std::shared_ptr<WinScrubSession> scrub_session;
   bool seeking = false;
   bool seek_drive = false;  // MF decoding a paused seek, independent of the user's mute/rate
   bool seek_drive_running = false;  // zero-rate Play/Pause started for the active paused seek
@@ -3227,9 +3235,12 @@ static void win_player_hold_position(View *v) {
   p->presented = false;
 }
 
+static void win_scrub_reset(WinPlayer *p);
+
 static void win_player_fail(View *v, const char *why, HRESULT hr) {
   win_player_hold_position(v);
   WinPlayer *p = v->player;
+  win_scrub_reset(p);
   p->want_play = p->seeking = p->has_pending_seek = p->scrub_landing = p->io_paused = false;
   if (p->seek_drive) win_player_restore_seek(p);
   else if (p->engine) p->engine->Pause();
@@ -4521,7 +4532,10 @@ static void win_player_device_lost(View *v) {
   p->presented = p->layer_failed = p->layer_waiting = false;
   p->observations = 0;
   v->drawn = 0;
-  if (!p->link) return win_player_stood(v);
+  if (!p->link) {
+    win_scrub_on_device_lost(p);
+    return win_player_stood(v);
+  }
   stood(v);
   win_player_tell_layer(v);
   int gen = ++p->link->layer_gen;
@@ -4552,11 +4566,22 @@ static void win_player_device_restored(View *v) {
   }
   if (p->layer_waiting || !win_player_layer_ok(v) || p->layer_failed) return;
   if (win_player_lost_decoder(v)) return;
-  if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
-    win_scrub_show(v, p->scrub_shown_ms);
-  } else {
-    win_player_render_frame(v, true);
+  if (p->scrubbing) {
+    double target = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : p->scrub_shown_ms;
+    if (target >= 0.0 && p->scrub_frames && win_scrub_show(v, target, NULL, NULL, true)) {
+      p->scrub_served = true;
+      p->scrub_shown_ms = target;
+      return;
+    }
+    if (p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+      win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
+      return;
+    }
+  } else if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0 &&
+             win_scrub_show(v, p->scrub_shown_ms, NULL, NULL, true)) {
+    return;
   }
+  win_player_render_frame(v, true);
 }
 
 static void win_player_set_visible(View *v, bool vis) {
@@ -4577,8 +4602,22 @@ static void win_player_set_visible(View *v, bool vis) {
     p->presented_pts = INT64_MIN;
   }
   if (vis && !win_player_layer_ok(v)) return;
-  if (vis && !was && p->engine) {
-    win_player_render_frame(v, true);
+  if (vis && !was) {
+    if (p->scrubbing) {
+      double target = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : p->scrub_shown_ms;
+      if (target >= 0.0 && p->scrub_frames && win_scrub_show(v, target, NULL, NULL, true)) {
+        p->scrub_served = true;
+        p->scrub_shown_ms = target;
+        return;
+      }
+      if (p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+        win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
+        return;
+      }
+    }
+    if (p->engine) {
+      win_player_render_frame(v, true);
+    }
   }
 }
 
@@ -4729,7 +4768,14 @@ static void win_player_control(View *v, int op, double value) {
           return;
         }
       }
-      if (op == 11 && p->scrub_served) p->scrub_served = false;
+      if (p->scrub_served) {
+        p->scrub_served = false;
+        p->scrub_shown_ms = -1.0;
+      }
+      if (p->scrubbing) {
+        p->scrub_owed_ms = -1.0;
+        p->scrub_last_ms = ms;
+      }
       win_player_seek_to(v, ms, approximate);
       break;
     }
