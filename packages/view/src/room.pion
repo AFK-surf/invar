@@ -1,3 +1,4 @@
+import "collections"
 import "flex"
 import "halt"
 import "signals"
@@ -18,6 +19,7 @@ pub struct Room {
   priv across : signals::Signal[Double]
   priv high : signals::Signal[Option[Double]]
   priv measured_wide : Array[(View, signals::Signal[Double])]
+  priv mut measured_wide_at : Option[collections::OrderedMap[Int, Int]]
   priv measured : Array[(View, signals::Signal[Double])]
 }
 
@@ -51,6 +53,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       across: signals::signal_by(0.0, same=view_eq_same),
       high: signals::signal_by(Option::None, same=view_eq_same),
       measured_wide: [],
+      measured_wide_at: Option::None,
       measured: [],
     }
     let placed = RoomPlacement::{ made: false, width: -1.0, height: None, probed: false }
@@ -201,16 +204,26 @@ pub fn Room::height(self : Room) -> Option[Double] {
 ///|
 /// The natural border-box width of `v` with no width limit, measured and followed
 /// in the same layout as Room::tall. Apply a shared width to a holder around
-/// `v`: what reads this must not change the measured width itself.
+/// `v`: what reads this must not change any width measured in the same room.
 /// Returns zero before measurement or for a dead view or one in another tree.
 pub fn Room::wide(self : Room, v : View) -> Double {
   guard physical_equal(v.tree, self.tree) && v.alive() else { return 0.0 }
-  for m in self.measured_wide {
+  let index = match self.measured_wide_at {
+    Some(index) => index
+    None => {
+      let index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+      self.measured_wide_at = Some(index)
+      index
+    }
+  }
+  if !self.measured_wide.is_empty() && index.get(v.at) is Some(i) {
+    let m = self.measured_wide[i]
     if m.0.at == v.at && m.0.gen == v.gen {
       return m.1.get()
     }
   }
   let cell = signals::signal_by(0.0, same=view_eq_same)
+  index.set(v.at, self.measured_wide.length())
   self.measured_wide.push((v, cell))
   if self.tree.rooming == self.at {
     self.measure_one_wide(v, cell)
@@ -256,15 +269,24 @@ pub fn Room::tall(self : Room, v : View) -> Double {
 /// Settle widths before heights, including widths first requested by a height
 /// binding. Recheck measurements if any binding changed layout.
 fn Room::measure(self : Room, w : Double) -> Unit {
-  let mut kept = 0
-  for i, m in self.measured_wide {
-    if m.0.alive() {
-      if kept != i { self.measured_wide[kept] = m }
-      kept += 1
+  if self.measured_wide_at is Some(index) && !self.measured_wide.is_empty() {
+    let mut kept = 0
+    for i, m in self.measured_wide {
+      if m.0.alive() {
+        if kept != i { self.measured_wide[kept] = m }
+        kept += 1
+      }
+    }
+    if kept < self.measured_wide.length() {
+      while self.measured_wide.length() > kept { self.measured_wide.pop() }
+      // A recycled slot can already have a new measurement after the dead one.
+      index.clear()
+      for i in 0..<kept {
+        index.set(self.measured_wide[i].0.at, i)
+      }
     }
   }
-  while self.measured_wide.length() > kept { self.measured_wide.pop() }
-  kept = 0
+  let mut kept = 0
   for i, m in self.measured {
     if m.0.alive() {
       if kept != i { self.measured[kept] = m }
@@ -277,10 +299,24 @@ fn Room::measure(self : Room, w : Double) -> Unit {
   let marks = self.tree.room_marks
   while wi < self.measured_wide.length() || hi < self.measured.length() {
     if wi < self.measured_wide.length() {
-      let (v, cell) = self.measured_wide[wi]
-      self.measure_one_wide(v, cell)
-      wi += 1
+      // A width probe can lay out a nested room. Batch only the writes so the
+      // nested room can settle its bindings before its probe returns.
+      let measured : Array[(signals::Signal[Double], Double)] = []
+      while wi < self.measured_wide.length() {
+        let (v, cell) = self.measured_wide[wi]
+        wi += 1
+        if v.alive() { measured.push((cell, self.width_at(v))) }
+      }
+      if measured.length() == 1 {
+        let (cell, nw) = measured[0]
+        cell.set(nw)
+      } else if measured.length() > 1 {
+        signals::batch(fn() {
+          for m in measured { m.0.set(m.1) }
+        })
+      }
     } else {
+      // Nested rooms must settle their own bindings during a height probe.
       let (v, cell) = self.measured[hi]
       self.measure_one(v, cell, w)
       hi += 1
@@ -293,7 +329,7 @@ fn Room::measure(self : Room, w : Double) -> Unit {
       if v.alive() {
         let nw = self.width_at(v)
         if nw != cell.untracked() {
-          halt::saying("Room::wide: what reads how wide a node made by its room comes to changed that (\{nw.to_string()} for \{cell.untracked().to_string()}): say it outside what is measured", loc="view/src/room.pion:296:11")
+          halt::saying("Room::wide: what reads how wide a node made by its room comes to changed that (\{nw.to_string()} for \{cell.untracked().to_string()}): say it outside what is measured", loc="view/src/room.pion:332:11")
         }
       }
     }
