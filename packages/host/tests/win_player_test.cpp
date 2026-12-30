@@ -2729,14 +2729,14 @@ static void check_scrub_cache() {
     v.player = NULL;
   }
 
-  // 11. VFR dense window must not extrapolate last frame past its known end_time.
+  // 11. VFR dense window must not extrapolate last frame past its known end_time (even if to_ms > end_times.back()).
   {
     WinScrubFrames vfr;
     vfr.width = 4;
     vfr.height = 2;
     vfr.sparse = false;
     vfr.from_ms = 200.0;
-    vfr.to_ms = 400.0;
+    vfr.to_ms = 500.0;  // intentionally > end_times.back() so range check alone cannot pass
     vfr.times = {200.0, 350.0};
     vfr.end_times = {350.0, 400.0};
     vfr.frames.assign(2, std::vector<uint8_t>(32, 0x44));
@@ -2747,17 +2747,10 @@ static void check_scrub_cache() {
     CHECK(vfr.find_frame(400.0) == -1);
   }
 
-  // 12. Sparse window micro-move after exact settle must not flash backward (200 -> 210 over {160, 240}).
+  // 12. Sparse window micro-move after exact settle must not flash backward (positive & negative controls).
   {
-    auto t = std::make_shared<WinPlayerThread>();
-    View v;
-    v.vid = 200;
-    v.kind = 1;
     WinPlayer p;
-    v.player = &p;
-    p.vid = 200;
     p.scrubbing = true;
-    p.scrub_frame_ms = 200.0;
     p.scrub_last_dir = 1;
     p.scrub_last_ms = 210.0;
     auto sp = std::make_shared<WinScrubFrames>();
@@ -2769,14 +2762,17 @@ static void check_scrub_cache() {
     sp->times = {160.0, 240.0};
     sp->end_times = {200.0, 280.0};
     sp->frames.assign(2, std::vector<uint8_t>(32, 0x66));
-    p.scrub_frames = sp;
-    t->vid = 200;
-    t->own = &v;
-    ActAs act(t.get());
-    CHECK(!win_scrub_show(&v, 210.0));  // 160 < 200 while dragging forward -> rejected before Present!
-    CHECK(p.scrub_frame_ms == 200.0);
-    t->own = NULL;
-    v.player = NULL;
+
+    bool exact = false;
+    // Positive control: previously at 120 ms, dragging forward to 210 ms -> sparse 160 ms is monotonic and allowed.
+    p.scrub_frame_ms = 120.0;
+    CHECK(win_scrub_pick_frame(&p, sp, 210.0, false, exact) == 0 && !exact);
+    // Negative control: previously settled at 200 ms, dragging forward to 210 ms -> 160 < 200 MUST be rejected!
+    p.scrub_frame_ms = 200.0;
+    CHECK(win_scrub_pick_frame(&p, sp, 210.0, false, exact) == -1);
+    // Exact control: require_exact=true accepts 240 ms and rejects 210 ms.
+    CHECK(win_scrub_pick_frame(&p, sp, 240.0, true, exact) == 1 && exact);
+    CHECK(win_scrub_pick_frame(&p, sp, 210.0, true, exact) == -1);
   }
 }
 

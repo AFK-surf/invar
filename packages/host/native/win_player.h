@@ -4566,13 +4566,22 @@ static void win_player_device_restored(View *v) {
   }
   if (p->layer_waiting || !win_player_layer_ok(v) || p->layer_failed) return;
   if (win_player_lost_decoder(v)) return;
-  if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
-    win_scrub_show(v, p->scrub_shown_ms);
-  } else if (p->scrubbing && p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
-    win_scrub_schedule(v, p->scrub_last_ms, 0, false);
-  } else {
-    win_player_render_frame(v, true);
+  if (p->scrubbing) {
+    double target = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : p->scrub_shown_ms;
+    if (target >= 0.0 && p->scrub_frames && win_scrub_show(v, target, NULL, NULL, true)) {
+      p->scrub_served = true;
+      p->scrub_shown_ms = target;
+      return;
+    }
+    if (p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+      win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
+      return;
+    }
+  } else if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0 &&
+             win_scrub_show(v, p->scrub_shown_ms, NULL, NULL, true)) {
+    return;
   }
+  win_player_render_frame(v, true);
 }
 
 static void win_player_set_visible(View *v, bool vis) {
@@ -4594,11 +4603,19 @@ static void win_player_set_visible(View *v, bool vis) {
   }
   if (vis && !win_player_layer_ok(v)) return;
   if (vis && !was) {
-    if (p->scrubbing && p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
-      win_scrub_show(v, p->scrub_shown_ms);
-    } else if (p->scrubbing && !p->scrub_served && p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
-      win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
-    } else if (p->engine) {
+    if (p->scrubbing) {
+      double target = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : p->scrub_shown_ms;
+      if (target >= 0.0 && p->scrub_frames && win_scrub_show(v, target, NULL, NULL, true)) {
+        p->scrub_served = true;
+        p->scrub_shown_ms = target;
+        return;
+      }
+      if (p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+        win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
+        return;
+      }
+    }
+    if (p->engine) {
       win_player_render_frame(v, true);
     }
   }
