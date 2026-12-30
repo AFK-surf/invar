@@ -59,9 +59,10 @@ public final class ExternalHostApiCompileTest {
         long hiddenAt = MainActivity.hiddenAt();
         Host.log(envKey + "," + edgeKey + "," + groundKey + ":" + hiddenAt);
 
-        // Native message posting (String & pre-encoded UTF-8 bytes)
+        // Native message posting (String & pre-encoded UTF-8 bytes) and headless invar-logic dispatch
         Native.post("native:ext", "{\"ok\":true}");
         Native.postBytes("native:ext", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+        Native.runOnLogic(() -> Host.log("external package logic ping"));
 
         // Natives bidirectional call handlers
         Natives.Handler handler = (params, reply) -> {

@@ -73,26 +73,38 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * draws): decided as the first view is made, once the activity has taken its hooks (MainActivity).
      */
     static boolean ONE;
-    private static boolean decided;
 
     /** The app's thread (null with ONE): the app's frames, input and what it is told run here, one at a time. */
+    private static final LogicThreadGate<android.os.Handler> logicGate = new LogicThreadGate<>();
     private static android.os.HandlerThread logicThread;
-    private static android.os.Handler logic;
+    private static volatile android.os.Handler logic;
     private static int logicTid;
+
+    /** Creates the single process-wide {@code invar-logic} thread (invoked at most once under {@link #logicGate}). */
+    private static android.os.Handler createLogic() {
+        logicThread = new android.os.HandlerThread("invar-logic", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        logicThread.start();
+        android.os.Handler h = new android.os.Handler(logicThread.getLooper());
+        logic = h;
+        h.post(() -> logicTid = android.os.Process.myTid());
+        return h;
+    }
+
+    /**
+     * Runs {@code task} on the app's single {@code invar-logic} thread (starting it if no view has opened yet).
+     * Executes inline synchronously when already on {@code invar-logic}; ignores {@code null} or single-thread
+     * {@code ONE} mode.
+     */
+    static void runOnLogic(Runnable task) {
+        logicGate.run(task, MBView::createLogic,
+                h -> android.os.Looper.myLooper() == h.getLooper(),
+                h -> h.post(task));
+    }
 
     public MBView(Context c) {
         super(c);
         density = DisplayDensity.updated(1f, c.getResources().getDisplayMetrics().density);
-        if (!decided) {
-            decided = true;
-            ONE = Host.shotAt >= 0 || Env.get("INVAR_DL") != null;
-            if (!ONE) {
-                logicThread = new android.os.HandlerThread("invar-logic", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
-                logicThread.start();
-                logic = new android.os.Handler(logicThread.getLooper());
-                logic.post(() -> logicTid = android.os.Process.myTid());
-            }
-        }
+        ONE = logicGate.decideMode(Host.shotAt >= 0 || Env.get("INVAR_DL") != null, MBView::createLogic);
         setEGLContextClientVersion(3);
         setEGLConfigChooser(8, 8, 8, 8, 0, 0);
         // On top of the window, translucent: the app over another app (OverActivity) draws over that app, nothing of

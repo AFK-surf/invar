@@ -91,6 +91,8 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/host/OrientationStateTest.java \
     android/app/src/main/java/dev/invar/WindowCaptureState.java \
     android/host/WindowCaptureStateTest.java \
+    android/app/src/main/java/dev/invar/LogicThreadGate.java \
+    android/host/LogicThreadGateTest.java \
     android/app/src/main/java/dev/invar/KeepStage.java \
     android/keeps/KeepStageTest.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
@@ -107,6 +109,7 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HighTextContrastTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.OrientationStateTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCaptureStateTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.LogicThreadGateTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.SitePolicyTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.PageErrorTest
@@ -1173,6 +1176,7 @@ allowlist = {
     "Native": {
         "public static native void postBytes(java.lang.String, byte[]);",
         "public static void post(java.lang.String, java.lang.String);",
+        "public static void runOnLogic(java.lang.Runnable);",
     },
     "Natives": {
         "public static void put(java.lang.String, dev.invar.Natives$Handler);",
