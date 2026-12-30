@@ -60,6 +60,8 @@ final class Images {
         final boolean now;
         /** The GL context (Native.imagesContext) a `now` one was last uploaded in, or failed to be; GL thread. */
         int triedIn = -1;
+        /** Whether a `now` upload failed and must report its recovery once a later context succeeds; GL thread. */
+        boolean failed;
 
         Req(String src, byte[] data, int maxPx) {
             this(src, data, maxPx, null);
@@ -350,8 +352,17 @@ final class Images {
         if (!ImageMips.tells(done)) return;  // freed meanwhile
         // (not kept, ImageMips.DONE_FAILED: its texture let go, told as failed, so it never waits as decoding)
         boolean ok = ImageMips.ready(done, tex);
-        // (said ready before it was uploaded: nothing to tell, and no frame to ask for, unless it failed)
-        if (ok && now) return;
+        if (now) {
+            Req r = live.get(id);
+            if (!ok) {
+                if (r != null) r.failed = true;
+            } else if (r == null || !r.failed) {
+                // (said ready before it was uploaded: nothing to tell, and no frame to ask for, unless it failed before)
+                return;
+            } else {
+                r.failed = false;
+            }
+        }
         int tw = ok ? w : 0, th = ok ? h : 0;
         if (MBView.ONE) Native.imageTold(id, ok, tw, th, ow, oh);
         else MBView.onApp(() -> Native.imageTold(id, ok, tw, th, ow, oh));

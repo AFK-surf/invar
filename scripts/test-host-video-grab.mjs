@@ -158,7 +158,8 @@ test('direct video declines unsupported addresses and keeps the ordinary Blob re
   const { H, id, video, takeViewEvents, fire } = openVideo({ listenBeforeOpen: true });
   for (const url of ['', ' ', 'http://', '/bad\nname.mp4', 'http://example.test/clip.mp4',
     '//other.test/clip.mp4', 'https://user@example.test/clip.mp4', 'blob:https://example.test/clip',
-    'data:video/mp4,bytes', 'file:///clip.mp4', 'javascript:void(0)']) {
+    'data:video/mp4,bytes', 'file:///clip.mp4', 'javascript:void(0)',
+    JSON.stringify({ call: 'x', params: {}, size: 1024 }), 'clip.mp4']) {
     H.viewTell(id, 6, url);
     assert.equal(video.src, '', url);
   }
@@ -188,6 +189,50 @@ test('direct video declines unsupported addresses and keeps the ordinary Blob re
   H.viewClose(id);
   assert.equal(video.loads, 0);
   await assert.rejects(fetch(blob));
+});
+
+test('direct video ignores JSON descriptor, preserves chunked state 0->2->1 and grab, and accepts explicit same-origin URLs', async () => {
+  // Non-URL JSON descriptor must be ignored so chunked reads, state transitions, and op 21 grab proceed normally.
+  {
+    const { H, id, video, events, control, takeViewEvents, fire } = openVideo({ listenBeforeOpen: true });
+    const reqBuf = new Float64Array(2);
+    const info = new Float64Array(8);
+    await Promise.resolve();
+    assert.deepEqual(takeViewEvents(), [[2, id, 0]]);
+    H.viewTell(id, 6, JSON.stringify({ call: 'x', params: {}, size: 1024 }));
+    assert.equal(video.src, '');
+    const req = H.viewReadNext(id, reqBuf);
+    assert.ok(req > 0);
+    assert.deepEqual([...reqBuf], [0, 4 << 20]);
+    video.readyState = 1;
+    H.viewReadAnswer(id, req, Uint8Array.of(1, 2, 3), 3, false);
+    assert.match(video.src, /^blob:/);
+    assert.equal(H.viewInfo(id, info), 2);
+    await Promise.resolve();
+    events.length = 0;
+    await control(21, undefined, 0);
+    video.readyState = 2;
+    fire('loadeddata');
+    await Promise.resolve();
+    assert.equal(H.viewInfo(id, info), 1);
+    assert.deepEqual(events.filter(e => e[0] === 2), [[2, id, 1]]);
+    assert.deepEqual(events.filter(e => e[0] === 6), [[6, id, 1]]);
+    assert.equal(H.viewText(id, 2), '2');
+    assert.deepEqual(H.viewStill(id), png);
+    H.viewClose(id);
+  }
+  // Explicit same-origin URL forms remain accepted.
+  for (const [input, expected] of [
+    ['https://example.test/media/clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['/media/clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['./clip.mp4', 'https://example.test/media/clip.mp4'],
+    ['../video/clip.mp4', 'https://example.test/video/clip.mp4'],
+  ]) {
+    const { H, id, video } = openVideo();
+    H.viewTell(id, 6, input);
+    assert.equal(video.src, expected, input);
+    H.viewClose(id);
+  }
 });
 
 test('a grab freezes one frame, then direct reads capture live video again', async () => {
