@@ -76,6 +76,13 @@ static int app_main(void) {
   if (atoi(getenv("TEST_SICK") ?: "0") != mb_host_app_version()) {
     mb_host_update_mark_ready();
     if (getenv("TEST_HOLD")) wait_until(20, ^BOOL { return access(in_root(@"go").fileSystemRepresentation, F_OK) == 0; });
+    // apply-mac releases the lock after saving the trial PID, before waiting for health. An earlier receipt
+    // makes apply-mac write state.json and lkg.json in place of commit-health, adding four steps to its count.
+    // (less than the test's own 20 s, so that app.log says what was waited for when the test gives up)
+    if (!wait_until(15, ^BOOL { return !update_helper_lock_held(); })) {
+      said("lock-timeout");
+      return 1;
+    }
     update_commit_health_once();
   }
   sleep(60);

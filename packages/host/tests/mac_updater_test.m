@@ -688,6 +688,16 @@ int main(void) {
     close(held);
     CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 1 && [updater_spawn_calls[0][@"args"][0] isEqualToString:@"recover"]);
+    // Left alone too where the helper writes this PID down and lets its lock go just before the host looks at the lock.
+    [updater_spawn_calls removeAllObjects];
+    held = open([stateDir stringByAppendingPathComponent:@"updater.lock"].fileSystemRepresentation, O_RDWR);
+    CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+    before_lock_probe = ^{
+      CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      close(held);
+    };
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 0);
     updater_accept_should_reject = NO;
 
     // Interrupted `swapping`: spawns `recover --caller-pid --reopen 1 --accept-file`; exits cleanly when handoff accepted.

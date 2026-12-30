@@ -14649,6 +14649,9 @@ static BOOL update_startup_check(void) {
   if (cur <= 0 || script || update_is_child_window() || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return NO;
   NSString *stateDir = update_state_dir();
   NSFileManager *fm = NSFileManager.defaultManager;
+  // (the lock before the journal: the updater writes this process's PID down and then lets go. Read the other way round,
+  // a new build it starts could see no PID and then a free lock, and run `recover` on a trial that is being watched)
+  BOOL held = update_helper_lock_held();
   NSDictionary *j = update_read_journal();
   NSString *phase = (j && [j[@"phase"] isKindOfClass:NSString.class]) ? j[@"phase"] : @"";
   long long trialBuild = (j && [j[@"trialBuild"] isKindOfClass:NSNumber.class]) ? [j[@"trialBuild"] longLongValue] : 0;
@@ -14664,7 +14667,7 @@ static BOOL update_startup_check(void) {
       needRecover = YES;
     } else if (trialPid > 0 && trialPid != (long long)getpid()) {
       needRecover = YES;
-    } else if (trialPid <= 0 && !update_helper_lock_held()) {
+    } else if (trialPid <= 0 && !held) {
       // No PID known: this build's first start (`recover` then takes it for the trial and writes its PID down).
       needRecover = YES;
     }

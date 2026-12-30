@@ -58,7 +58,10 @@ one() {
   case "$rc" in
     0) ;;
     3) : > "$WORK/$2.through.$1" ;;
-    *) { echo "FAILED at step $1 ($2), rc=$rc"; tail -n 30 "$dir.log" "$dir/app.log" "$dir/helpers" "$dir/updater/updater.log"; } >&2 || true
+    *) { echo "FAILED at step $1 ($2), rc=$rc"
+         if [ -f "$dir.steps" ]; then cat "$dir.steps"; fi
+         tail -n 30 "$dir.log" "$dir/app.log" "$dir/helpers" "$dir/updater/updater.log"
+       } >&2 || true
        touch "$WORK/failed" ;;
   esac
   rm -rf "$dir"
@@ -109,7 +112,14 @@ for what in $KINDS; do
   want="$(want_of "$what")"
   if [ "$killed" -ne "$want" ]; then
     echo "$killed steps were killed, not $want ($what)" >&2
-    for sf in "$WORK/$what-$killed.steps" "$WORK/$what-$((want + 1)).steps"; do
+    at=$killed
+    if [ "$killed" -lt "$want" ]; then
+      # The last killed run has a truncated trace. Find the first full one in step order.
+      for ((at = 1; at <= want; at++)); do
+        [ ! -e "$WORK/$what.through.$at" ] || break
+      done
+    fi
+    for sf in "$WORK/$what-$at.steps" "$WORK/$what-$((want + 1)).steps"; do
       if [ -f "$sf" ]; then
         echo "=== steps in $(basename "$sf") ===" >&2
         cat "$sf" >&2
