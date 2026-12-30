@@ -2678,12 +2678,16 @@ static void check_scrub_cache() {
   }
 
   // 10. Prefetch failure must not set scrub_unavailable or clear served state; user-target failure clears served
+  //     and queues a pending seek to the user's current target.
   {
+    auto t = std::make_shared<WinPlayerThread>();
     View v;
     v.vid = 199;
     v.kind = 1;
+    v.ready = 1;
     WinPlayer p;
     v.player = &p;
+    p.vid = 199;
     p.gen = 7;
     p.scrubbing = true;
     p.scrub_served = true;
@@ -2692,7 +2696,10 @@ static void check_scrub_cache() {
     p.scrub_cancel = std::make_shared<WinScrubCancel>();
     p.scrub_frames = std::make_shared<WinScrubFrames>();
     p.scrub_frames->times = {1000.0};
-    views[v.vid] = &v;
+    t->vid = 199;
+    t->own = &v;
+    ActAs act(t.get());
+    CHECK(win_player_view(199) == &v);
 
     // Prefetch failure leaves scrub available and served intact.
     auto *pf_fail = new WinScrubWindowMsg();
@@ -2705,8 +2712,9 @@ static void check_scrub_cache() {
     win_scrub_window_ui(pf_fail);
     CHECK(!p.scrub_unavailable && p.scrub_served && p.scrub_shown_ms == 1000.0 && p.scrub_frames != nullptr);
 
-    // User-target failure marks unavailable and clears scrub_served so IMFMediaEngine is never blocked.
+    // User-target failure marks unavailable, clears scrub_served, and hands off 2000 ms to the engine seek path.
     p.scrub_last_ms = 2000.0;
+    p.scrub_owed_ms = 2000.0;
     auto *user_fail = new WinScrubWindowMsg();
     user_fail->vid = v.vid;
     user_fail->player_gen = p.gen;
@@ -2716,8 +2724,58 @@ static void check_scrub_cache() {
     user_fail->done_idle = true;
     win_scrub_window_ui(user_fail);
     CHECK(p.scrub_unavailable && !p.scrub_served && p.scrub_shown_ms < 0.0 && p.scrub_frames == nullptr);
+    CHECK(p.has_pending_seek && fabs(p.pending_seek_ms - 2000.0) < 1.0);
+    t->own = NULL;
+    v.player = NULL;
+  }
 
-    views.erase(v.vid);
+  // 11. VFR dense window must not extrapolate last frame past its known end_time.
+  {
+    WinScrubFrames vfr;
+    vfr.width = 4;
+    vfr.height = 2;
+    vfr.sparse = false;
+    vfr.from_ms = 200.0;
+    vfr.to_ms = 400.0;
+    vfr.times = {200.0, 350.0};
+    vfr.end_times = {350.0, 400.0};
+    vfr.frames.assign(2, std::vector<uint8_t>(32, 0x44));
+    CHECK(vfr.find_frame(200.0) == 0);
+    CHECK(vfr.find_frame(349.0) == 0);
+    CHECK(vfr.find_frame(350.0) == 1);
+    CHECK(vfr.find_frame(399.0) == 1);
+    CHECK(vfr.find_frame(400.0) == -1);
+  }
+
+  // 12. Sparse window micro-move after exact settle must not flash backward (200 -> 210 over {160, 240}).
+  {
+    auto t = std::make_shared<WinPlayerThread>();
+    View v;
+    v.vid = 200;
+    v.kind = 1;
+    WinPlayer p;
+    v.player = &p;
+    p.vid = 200;
+    p.scrubbing = true;
+    p.scrub_frame_ms = 200.0;
+    p.scrub_last_dir = 1;
+    p.scrub_last_ms = 210.0;
+    auto sp = std::make_shared<WinScrubFrames>();
+    sp->width = 4;
+    sp->height = 2;
+    sp->sparse = true;
+    sp->from_ms = 160.0;
+    sp->to_ms = 280.0;
+    sp->times = {160.0, 240.0};
+    sp->end_times = {200.0, 280.0};
+    sp->frames.assign(2, std::vector<uint8_t>(32, 0x66));
+    p.scrub_frames = sp;
+    t->vid = 200;
+    t->own = &v;
+    ActAs act(t.get());
+    CHECK(!win_scrub_show(&v, 210.0));  // 160 < 200 while dragging forward -> rejected before Present!
+    CHECK(p.scrub_frame_ms == 200.0);
+    t->own = NULL;
     v.player = NULL;
   }
 }

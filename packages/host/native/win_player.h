@@ -2183,6 +2183,7 @@ struct WinPlayer {
   double scrub_frame_ms = -1.0;
   int scrub_last_dir = 0;         // -1 backward, 0 none, +1 forward (player thread)
   uint64_t scrub_dir_seq = 0;     // bumped on direction reversal to drop stale opposite-direction previews
+  double scrub_prefetch_ms = -1.0;  // deduplicates in-flight prefetch requests
   double scrub_want_ms = -1.0;
   int scrub_want_dir = 0;  // -1 backward, 0 centered, +1 forward
   // A scrub target only the scrub window was asked for: the engine is not taken there while the window decodes (its
@@ -4592,8 +4593,14 @@ static void win_player_set_visible(View *v, bool vis) {
     p->presented_pts = INT64_MIN;
   }
   if (vis && !win_player_layer_ok(v)) return;
-  if (vis && !was && p->engine) {
-    win_player_render_frame(v, true);
+  if (vis && !was) {
+    if (p->scrubbing && p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
+      win_scrub_show(v, p->scrub_shown_ms);
+    } else if (p->scrubbing && !p->scrub_served && p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+      win_scrub_schedule(v, p->scrub_last_ms, 0, false, false);
+    } else if (p->engine) {
+      win_player_render_frame(v, true);
+    }
   }
 }
 
