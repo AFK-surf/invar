@@ -132,6 +132,7 @@ test "Room::wide forgets removed rows and rejects stale and foreign views" {
   let other = Tree::new(fn(_) { })
   debug_assert(room.wide(extra[0]) == 0.0 && room.wide(other.root()) == 0.0, "invalid handles")
   debug_assert(room.measured_wide.length() == 1, "dead measurement pruned")
+  debug_assert(room.measured_wide_at is Some(index) && !index.contains(extra[0].at), "dead slot removed from the index")
   other.dispose()
   t.dispose()
 }
@@ -151,4 +152,160 @@ test "Room::wide rejects feedback into the measured width" {
   t.frame(200.0, 200.0, now=0.0)
   t.dispose()
   debug_assert(!feedback, "expected Room::wide to halt")
+}
+
+test "Room::wide publishes all changed widths to a shared computed once" {
+  let words = signals::signal("abcd")
+  let reads = signals::ref_new(0)
+  let labels : Array[View] = []
+  let columns : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      for _ in 0..<60 {
+        let row = held.box(fn(v) { v.row(true) })
+        let col = row.box(fn(_) { })
+        columns.push(col)
+        labels.push(col.box(fn(v) { v.words(words) }))
+      }
+      let widest = signals::broadcast_computed(fn(_) {
+        reads.v += 1
+        let mut width = 0.0
+        for label in labels { width = dmax(width, room.wide(label)) }
+        width
+      })
+      for col in columns {
+        col.reacts(fn() { widest.get() }, fn(w) { col.width(w) |> ignore })
+      }
+    })
+  }, measure=fn(s, _, _, _) { (s.length().to_double() * 8.0, 16.0) })
+  t.frame(240.0, 1200.0, now=0.0)
+  debug_assert(columns.length() == 60, "all rows mounted")
+  for col in columns { debug_assert(col.rect().2 == 32.0, "first frame") }
+  reads.v = 0
+  words.set("abcdefgh")
+  t.frame(240.0, 1200.0, now=16.0)
+  debug_assert(reads.v == 1, "one evaluation for sixty changed widths, got \{reads.v}")
+  for col in columns { debug_assert(col.rect().2 == 64.0, "updated together") }
+  t.dispose()
+}
+
+fn check_room_wide_reuse(removed : Int) -> Unit {
+  let rooms : Array[Room] = []
+  let holders : Array[View] = []
+  let labels : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      rooms.push(room)
+      holders.push(held)
+      labels.push(held.box(fn(v) { v.width(20.0) }))
+      labels.push(held.box(fn(v) { v.width(30.0) }))
+      for label in labels { room.wide(label) |> ignore }
+    })
+  })
+  t.frame(240.0, 200.0, now=0.0)
+  let room = rooms[0]
+  let old = labels[removed]
+  let live = labels[1 - removed]
+  let expected = if removed == 0 { 30.0 } else { 20.0 }
+  debug_assert(room.wide(labels[0]) == 20.0 && room.wide(labels[1]) == 30.0, "original widths")
+  old.let_go()
+  let fresh = holders[0].box(fn(v) { v.width(40.0) })
+  debug_assert(old.at == fresh.at && old.gen != fresh.gen, "recycled slot")
+  debug_assert(room.wide(fresh) == 0.0 && room.wide(old) == 0.0, "no stale measurement")
+  t.frame(240.0, 200.0, now=16.0)
+  debug_assert(room.wide(live) == expected && room.wide(fresh) == 40.0, "both live widths")
+  debug_assert(room.measured_wide.length() == 2, "only live measurements")
+  guard room.measured_wide_at is Some(index) else { panic("missing width index") }
+  debug_assert(index.get(live.at) == Some(0) && index.get(fresh.at) == Some(1), "compacted indices")
+  t.dispose()
+}
+
+test "Room::wide distinguishes a recycled slot before and after compaction" {
+  check_room_wide_reuse(0)
+  check_room_wide_reuse(1)
+}
+
+fn room_wide_nested(root : View, make : (View, Room) -> Unit) -> Unit {
+  root.by_room(fn(held, room) {
+    let measured = held.box(fn(b) {
+      b.row(true)
+      b.box(fn(h) { h.by_room(make) })
+    })
+    held.box(fn(target) { target.height(2.0).width(fn() { Some(room.wide(measured)) }) })
+  })
+  |> ignore
+}
+
+test "Room::wide lets a nested room settle its shared column width" {
+  let words = signals::signal("abcd")
+  let cells : Array[View] = []
+  let t = Tree::new(fn(root) {
+    room_wide_nested(root, fn(inner, room) {
+      let labels : Array[View] = []
+      for i in 0..<2 {
+        let row = inner.box(fn(r) { r.row(true) })
+        let cell = row.box(fn(_) { })
+        cells.push(cell)
+        labels.push(cell.box(fn(v) {
+          if i == 0 { v.words(words) } else { v.words("ab") }
+        }))
+        if i == 1 { row.box(fn(v) { v.width(50.0).height(2.0) }) |> ignore }
+      }
+      for cell in cells {
+        cell.min_width(fn() { Some(dmax(room.wide(labels[0]), room.wide(labels[1]))) })
+      }
+    })
+  }, measure=fn(s, _, _, _) { (s.length().to_double() * 10.0, 16.0) })
+  let check = fn(now : Double, expected : Double) {
+    t.frame(400.0, 400.0, now=now)
+    debug_assert(cells[0].rect().2 == expected && cells[1].rect().2 == expected, "nested columns")
+  }
+  check(0.0, 40.0)
+  words.set("abcdefgh")
+  check(16.0, 80.0)
+  words.set("a")
+  check(32.0, 20.0)
+  t.dispose()
+}
+
+test "Room::wide lets a nested room settle a width based on Room::tall" {
+  let height = signals::signal(20.0)
+  let cells : Array[View] = []
+  let t = Tree::new(fn(root) {
+    room_wide_nested(root, fn(inner, room) {
+      let source = inner.box(fn(v) { v.width(10.0).height(fn() { Some(height.get()) }) })
+      cells.push(inner.box(fn(v) { v.height(2.0).width(fn() { Some(room.tall(source) * 2.0) }) }))
+    })
+  })
+  let check = fn(now : Double, expected : Double) {
+    t.frame(400.0, 400.0, now=now)
+    debug_assert(cells[0].rect().2 == expected, "width follows nested height")
+  }
+  check(0.0, 40.0)
+  height.set(45.0)
+  check(16.0, 90.0)
+  height.set(8.0)
+  check(32.0, 16.0)
+  t.dispose()
+}
+
+test "Room::tall publishes each height before measuring the next dependent node" {
+  let height = signals::signal(20.0)
+  let rooms : Array[Room] = []
+  let targets : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(held, room) {
+      rooms.push(room)
+      let source = held.box(fn(v) { v.height(fn() { Some(height.get()) }) })
+      let middle = held.box(fn(v) { v.height(fn() { Some(room.tall(source) + 1.0) }) })
+      targets.push(held.box(fn(v) { v.height(fn() { Some(room.tall(middle) + 1.0) }) }))
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  debug_assert(targets[0].rect().3 == 22.0, "initial height chain")
+  height.set(40.0)
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(targets[0].rect().3 == 42.0, "same frame height chain")
+  debug_assert(rooms[0].measured_wide_at is Option::None, "no width index for heights alone")
+  t.dispose()
 }
