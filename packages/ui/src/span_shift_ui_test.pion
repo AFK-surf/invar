@@ -130,3 +130,167 @@ test "ui: a list painted anew as it ends says why" {
   }
   debug_assert(said, "why it is painted anew said: \{blocks.join(" | ")}")
 }
+
+test "ui: spatial_reveal and particle flight scroll without false whole-frame damage" {
+  let w = 351.0
+  let h = 805.0
+  let s = 3.25
+  let mk_tester = fn() -> Tester {
+    let t = Tester::new(fn(_) { () }, platform=2, w=w, h=h, scale=s, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.motion = MotionJudged::Count
+    t.glyph_box((6.0 * s).round() / s, (10.0 * s).round() / s)
+    t
+  }
+  // 1) spatial_reveal on a 4-paragraph row while scrolling 20 frames.
+  let t1 = mk_tester()
+  let sc1 = view::Scroll::list()
+  let keys1 = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let reveal_at = signals::signal(-1.0)
+  let mut para = ""
+  for p in 0..<4 {
+    para = para + "Paragraph \{p + 1}: verifying partial damage rect propagation and scroll shift reuse. "
+  }
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(o) {
+      o.over(true)
+      o.scrolls_window(sc1, fn() { keys1.get() }, est=72.0, bar=tree_scroll_bar(), top_covered=fn() { 84.0 }, foot_clear=fn() { 106.0 }, head=fn(hd) {
+        hd.height(84.0).shrink(0.0) |> ignore
+      }, fn(row, id : Int) {
+        row.shrink(0.0).pad_xy(12.0, 6.0).as_row().gap(8.0)
+        row.box(fn(av) { av.size(28.0, 28.0).shrink(0.0).radius(14.0).ground(0x3B82F6FFL) |> ignore }) |> ignore
+        row.box(fn(card) {
+          card.grow(1.0).shrink(1.0).ground(0xF2F2F7FFL).radius(14.0).pad(10.0)
+          if id == 41 {
+            card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0, span=fn() { card.list_item_span() }) |> ignore
+            card.words(para) |> ignore
+          } else {
+            card.words("Reply #\{id}: checking scroll shift stability across frames.") |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t1.draw()
+  sc1.put(9000.0)
+  t1.frame_at(16.0)
+  t1.frame_at(32.0)
+  keys1.set(collections::arr_makei(42, fn(i) { i }))
+  reveal_at.set(48.0)
+  t1.frame_at(48.0)
+  sc1.put(9000.0)
+  t1.frame_at(64.0)
+  let mut has_fading_glyph = false
+  for inst in t1.drawn_instances() {
+    if inst.length() > 11 && inst[5] == 1.0 && inst[11] > 0.0 && inst[11] < 0.99 {
+      has_fading_glyph = true
+      break
+    }
+  }
+  debug_assert(has_fading_glyph, "spatial_reveal still fades glyphs mid-flight")
+  let mut k3 = 0
+  let mut d4 = 0
+  let mut off = sc1.drawn_now()
+  let mut at = 80.0
+  let sh1 = t1.scroll_shift_count(fn() {
+    for _ in 0..<20 {
+      off -= 6.0
+      sc1.put(off)
+      t1.frame_at(at)
+      at += 16.0
+      let wr = presented.whole_reason()
+      if wr == 3 { k3 += 1 }
+      if wr == 4 { d4 += 1 }
+    }
+  })
+  t1.frame_at(1200.0)
+  let mut has_settled_fading = false
+  for inst in t1.drawn_instances() {
+    if inst.length() > 11 && inst[5] == 1.0 && inst[11] < 0.99 {
+      has_settled_fading = true
+      break
+    }
+  }
+  debug_assert(!has_settled_fading, "spatial_reveal settles all glyphs to opaque")
+  t1.dispose()
+  debug_assert(k3 == 0 && d4 <= 2 && sh1 >= 17, "spatial_reveal scroll: k3=\{k3} d4=\{d4} sh=\{sh1}")
+  // 2) flies_in(particle=true) on an appended row while scrolling 19 frames.
+  // Keep `looks_every = 1` here so `looks_unlooked_let_go` does not alternate the list between grouped (`kind 13`)
+  // and flat every other frame when the suite runs under `-D INVAR_LOOKS_EVERY=2`.
+  let saved_every = looks_every.v
+  let t2 = mk_tester()
+  looks_every.v = 1
+  let sc2 = view::Scroll::list()
+  let keys2 = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let flight = view::Flight::{ way: fn(_) { (320.0, fn(ms) { ms / 320.0 }) } }
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(o) {
+      o.over(true)
+      o.scrolls_window(sc2, fn() { keys2.get() }, est=72.0, bar=tree_scroll_bar(), top_covered=fn() { 84.0 }, foot_clear=fn() { 106.0 }, head=fn(hd) {
+        hd.height(84.0).shrink(0.0) |> ignore
+      }, fn(row, id : Int) {
+        row.shrink(0.0).pad_xy(12.0, 6.0).as_row().gap(8.0)
+        row.box(fn(av) {
+          av.size(28.0, 28.0).shrink(0.0).radius(14.0).ground(0x3B82F6FFL)
+          if id == 41 {
+            av.flies_in(flight, fn(to) { Some((to.0 + 40.0, to.1 - 120.0, to.2, to.3)) }, in_list=true, particle=true) |> ignore
+          }
+        }) |> ignore
+        row.box(fn(card) {
+          card.grow(1.0).shrink(1.0).ground(0xF2F2F7FFL).radius(14.0).pad(10.0)
+          card.words("Reply #\{id}: checking particle flight scroll reuse.") |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t2.draw()
+  sc2.put(9000.0)
+  t2.frame_at(16.0)
+  t2.frame_at(32.0)
+  keys2.set(collections::arr_makei(42, fn(i) { i }))
+  t2.frame_at(48.0)
+  let mut k3p = 0
+  let mut d4p = 0
+  let mut hp_any = false
+  let mut saw_dust = false
+  let mut off2 = 9000.0
+  let mut at2 = 64.0
+  let sh2 = t2.scroll_shift_count(fn() {
+    for i in 0..<19 {
+      if i == 0 {
+        sc2.put(off2)
+      } else {
+        off2 -= 6.0
+        sc2.put(off2)
+      }
+      t2.frame_at(at2)
+      match view_tree() { Some(tr) => if tr.has_particle_flights() { hp_any = true }, None => () }
+      if i == 0 { off2 = sc2.drawn_now() }
+      for inst in t2.drawn_instances() {
+        if inst.length() > 11 && inst[5] == 0.0 && inst[2] <= 4.0 && inst[11] > 0.0 && inst[11] < 0.99 {
+          saw_dust = true
+          break
+        }
+      }
+      at2 += 16.0
+      let wr = presented.whole_reason()
+      if wr == 3 { k3p += 1 }
+      if wr == 4 { d4p += 1 }
+    }
+  })
+  t2.frame_at(600.0)
+  let mut has_settled_fade = false
+  for inst in t2.drawn_instances() {
+    if inst.length() > 11 && inst[5] == 0.0 && inst[11] > 0.0 && inst[11] < 0.99 {
+      has_settled_fade = true
+      break
+    }
+  }
+  t2.dispose()
+  looks_every.v = saved_every
+  debug_assert(hp_any && saw_dust && !has_settled_fade, "particle flight animates transient dust: hp_any=\{hp_any} saw_dust=\{saw_dust} settled_fade=\{has_settled_fade}")
+  debug_assert(k3p == 0 && d4p == 0 && sh2 >= 12, "particle scroll: k3=\{k3p} d4=\{d4p} sh=\{sh2}")
+}

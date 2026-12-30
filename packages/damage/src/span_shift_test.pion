@@ -1195,3 +1195,80 @@ test "span: a mark gone across the window as the page scrolls is drawn where it 
   debug_assert(d.shift() is Some(_) && !sp_whole(parts) && sp_share(parts) < 0.1, "\{d.shift() is Some(_)}, \{sp_share(parts)} drawn again")
   debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "drawn to the pixel")
 }
+
+test "span shift: unclipped kind-13 headers carry when inside cut and repair when crossing cut" {
+  let clip = (0.0, 60.0, sp_w, sp_h)
+  let zero_clip = (0.0, 0.0, 0.0, 0.0)
+  let frame = fn(off : Double, turn : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    // Row 0 crosses cut.y0 = 60 and must be repaired instead of carried.
+    let h0 = f.put(13, 0.0, 44.0 + off, 0.0, 0.0, 0.0, zero_clip)
+    f.set(h0, 12, 100.0)
+    f.set(h0, 14, 1.0)
+    for r in 1..<8 {
+      let y = 80.0 + r.to_double() * 52.0 + off
+      let h = f.put(13, 0.0, y, 0.0, 0.0, 0.0, zero_clip)
+      f.set(h, 12, (100 + r).to_double())
+      f.set(h, 14, 1.0)
+    }
+    let _ = f.put(1, 20.0, 120.0 + off, 10.0, 14.0, 0.2, clip)
+    let m = f.put(0, 260.0, 220.0 + off, 14.0, 14.0, 0.4, clip)
+    f.set(m, 32, turn)
+    f.set(m, 33, 267.0)
+    f.set(m, 34, 227.0 + off)
+    let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0))
+    f.done()
+  }
+  let groups = sp_group_map(8)
+  let d = Damage::new()
+  sp_groups(d, 8)
+  let a = frame(0.0, 0.0)
+  let b = frame(-8.0, 0.4)
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else { panic("expected shift: \{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "shift dy: \{sh.dy_px}")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "parts share: \{sp_share(parts)}")
+  // Unclipped row 0 crosses the top bar edge, so it is repaired; in-cut rows 2..7 stay carried.
+  debug_assert(sp_covers(parts, 8.0, 62.0, 232.0, 74.0), "crossing header repaired")
+  debug_assert(!sp_covers(parts, 8.0, 300.0, 232.0, 340.0), "in-cut header carried")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, groups) == 0, "pixel-exact parity")
+}
+
+test "span shift: all unclipped kind-13 headers shift within window when cuts is empty" {
+  let zero_clip = (0.0, 0.0, 0.0, 0.0)
+  let frame = fn(off : Double, turn : Double, rows : Int) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for r in 0..<rows {
+      let h = f.put(13, 0.0, 80.0 + r.to_double() * 52.0 + off, 0.0, 0.0, 0.0, zero_clip)
+      f.set(h, 12, (100 + r).to_double())
+      f.set(h, 14, 1.0)
+    }
+    // Rotating loose unit prevents matching itself, so `run_new` holds only unclipped kind-13 headers.
+    let m = f.put(0, 260.0, 220.0 + off, 14.0, 14.0, 0.4, (0.0, 0.0, sp_w, sp_h))
+    f.set(m, 32, turn)
+    f.set(m, 33, 267.0)
+    f.set(m, 34, 227.0 + off)
+    let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0))
+    f.done()
+  }
+  let groups = sp_group_map(6)
+  let d = Damage::new()
+  sp_groups(d, 6)
+  let a = frame(0.0, 0.0, 6)
+  let b = frame(-8.0, 0.5, 6)
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else { panic("expected shift with empty cuts: \{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "shift dy: \{sh.dy_px}")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "parts share: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, groups) == 0, "pixel-exact parity")
+  // A single unclipped kind-13 header must not satisfy the >=2 carried header requirement.
+  let d1 = Damage::new()
+  sp_groups(d1, 1)
+  let _ = sp_next(d1, frame(0.0, 0.0, 1), 2.0)
+  let _ = sp_next(d1, frame(-8.0, 0.5, 1), 2.0)
+  debug_assert(d1.shift() is None, "single unclipped header must not shift")
+}

@@ -561,6 +561,20 @@ fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
   a[o + 19].to_double() <= cut.y1
 }
 
+/// Whether an unclipped header pair `(i, j)` (neither header carries its own clip 16..19) stays wholly within `cut`
+/// in both frames, so carrying its subtree by a shift of `clean` never moves or reveals pixels outside `cut`.
+fn Damage::span_head_within(self : Damage, prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, cut : Rect) -> Bool {
+  let r = self.scratch.overlay_reach
+  r.clear()
+  self.reach_of(prev, i, r, old=true)
+  if r.empty() || !cut.holds(r) {
+    return false
+  }
+  r.clear()
+  self.reach_of(inst, j, r, old=false)
+  !r.empty() && cut.holds(r)
+}
+
 /// The units of the frame `inst` (`count` of them) and of the kept frame `prev` (`n_old`) that
 /// differ (`span_olds`, `span_news`), all from `head` on and before `end` of this frame's (the same from there to the
 /// last in both): whether most of them moved by the same whole pixels of the window (a list drawn unit by unit, its
@@ -729,68 +743,45 @@ fn Damage::span_find_cut(
     carried[p] = c
     cut_n[c] += w
   }
+  let mut has_unclipped_heads = false
   if cuts.is_empty() {
-    return 0
+    let mut n_uh = 0
+    for p in 0..<n_run {
+      let oi = run_old[p] * inst_size
+      let oj = run_new[p] * inst_size
+      if inst[oj + 5] == f13 && prev[oi + 5] == f13 && !head_cuts(prev, oi) && !head_cuts(inst, oj) {
+        n_uh += 1
+        if n_uh >= 2 {
+          has_unclipped_heads = true
+          break
+        }
+      }
+    }
+    if !has_unclipped_heads {
+      return 0
+    }
   }
-  // The observed cut that holds most, both places of it where it moves.
   let mut best = 0
-  let mut score = -1
+  let mut oc = 0
+  let mut op = 0
   let mut cut = Rect::none()
-  for c in 0..<cuts.length() {
-    let oc = run_new[cuts[c]] * inst_size
-    let op = run_old[cuts[c]] * inst_size
-    let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
-    if span_clip_moved(prev, op, inst, oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
-      box.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
-    }
-    let mut weight = 0
-    for k in 0..<cuts.length() {
-      let q = cuts[k]
-      if span_cut_within(prev, run_old[q] * inst_size, box) && span_cut_within(inst, run_new[q] * inst_size, box) {
-        weight += cut_n[k]
-      }
-    }
-    if overflow {
-      for p in 0..<n_run {
-        if carried[p] != 8 { continue }
-        let j = run_new[p]
-        if span_cut_within(prev, run_old[p] * inst_size, box) && span_cut_within(inst, j * inst_size, box) {
-          weight += unit_weight(inst, j)
-        }
-      }
-    }
-    if weight > score {
-      score = weight
-      best = c
-      cut = box
-    }
-  }
-  // Units each cut to a clip of their own that moves with them (cards down a column): no one cut holds the rest. The
-  // bounds of the moving cuts, both places of each, asked where they hold more. What lies between them is no unit's
-  // that moves: under the first it is the ground or trimmed clear of (shift_ground_clean), among those carried it is
-  // drawn again where it was moved to and where it is (span_left), over the last where it is and where moved to
-  // (Damage::shift_parts), as for any cut. A cut left where it is never widens them.
   let mut miss = 0
-  if bounds && score < total && (overflow || cuts.length() >= 2) {
-    let ub = Rect::none()
-    let mut n_moving = 0
+  if has_unclipped_heads {
+    cut = window
+  } else {
+    // The observed cut that holds most, both places of it where it moves.
+    let mut score = -1
     for c in 0..<cuts.length() {
-      if span_cut_moves(prev, run_old[cuts[c]], inst, run_new[cuts[c]], ub, dx, dy, dx_px, dy_px, scale, exact) {
-        n_moving += 1
+      let cand_oc = run_new[cuts[c]] * inst_size
+      let cand_op = run_old[cuts[c]] * inst_size
+      let box = Rect::{ x0: inst[cand_oc + 16].to_double(), y0: inst[cand_oc + 17].to_double(), x1: inst[cand_oc + 18].to_double(), y1: inst[cand_oc + 19].to_double() }
+      if span_clip_moved(prev, cand_op, inst, cand_oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
+        box.add(prev[cand_op + 16].to_double(), prev[cand_op + 17].to_double(), prev[cand_op + 18].to_double(), prev[cand_op + 19].to_double())
       }
-    }
-    if overflow {
-      for p in 0..<n_run {
-        if carried[p] == 8 && span_cut_moves(prev, run_old[p], inst, run_new[p], ub, dx, dy, dx_px, dy_px, scale, exact) {
-          n_moving += 1
-        }
-      }
-    }
-    if n_moving >= 2 {
       let mut weight = 0
       for k in 0..<cuts.length() {
         let q = cuts[k]
-        if span_cut_within(prev, run_old[q] * inst_size, ub) && span_cut_within(inst, run_new[q] * inst_size, ub) {
+        if span_cut_within(prev, run_old[q] * inst_size, box) && span_cut_within(inst, run_new[q] * inst_size, box) {
           weight += cut_n[k]
         }
       }
@@ -798,19 +789,63 @@ fn Damage::span_find_cut(
         for p in 0..<n_run {
           if carried[p] != 8 { continue }
           let j = run_new[p]
-          if span_cut_within(prev, run_old[p] * inst_size, ub) && span_cut_within(inst, j * inst_size, ub) {
+          if span_cut_within(prev, run_old[p] * inst_size, box) && span_cut_within(inst, j * inst_size, box) {
             weight += unit_weight(inst, j)
           }
         }
       }
       if weight > score {
-        cut = ub
-        miss = 2
+        score = weight
+        best = c
+        cut = box
       }
     }
+    // Units each cut to a clip of their own that moves with them (cards down a column): no one cut holds the rest. The
+    // bounds of the moving cuts, both places of each, asked where they hold more. What lies between them is no unit's
+    // that moves: under the first it is the ground or trimmed clear of (shift_ground_clean), among those carried it is
+    // drawn again where it was moved to and where it is (span_left), over the last where it is and where moved to
+    // (Damage::shift_parts), as for any cut. A cut left where it is never widens them.
+    if bounds && score < total && (overflow || cuts.length() >= 2) {
+      let ub = Rect::none()
+      let mut n_moving = 0
+      for c in 0..<cuts.length() {
+        if span_cut_moves(prev, run_old[cuts[c]], inst, run_new[cuts[c]], ub, dx, dy, dx_px, dy_px, scale, exact) {
+          n_moving += 1
+        }
+      }
+      if overflow {
+        for p in 0..<n_run {
+          if carried[p] == 8 && span_cut_moves(prev, run_old[p], inst, run_new[p], ub, dx, dy, dx_px, dy_px, scale, exact) {
+            n_moving += 1
+          }
+        }
+      }
+      if n_moving >= 2 {
+        let mut weight = 0
+        for k in 0..<cuts.length() {
+          let q = cuts[k]
+          if span_cut_within(prev, run_old[q] * inst_size, ub) && span_cut_within(inst, run_new[q] * inst_size, ub) {
+            weight += cut_n[k]
+          }
+        }
+        if overflow {
+          for p in 0..<n_run {
+            if carried[p] != 8 { continue }
+            let j = run_new[p]
+            if span_cut_within(prev, run_old[p] * inst_size, ub) && span_cut_within(inst, j * inst_size, ub) {
+              weight += unit_weight(inst, j)
+            }
+          }
+        }
+        if weight > score {
+          cut = ub
+          miss = 2
+        }
+      }
+    }
+    oc = run_new[cuts[best]] * inst_size
+    op = run_old[cuts[best]] * inst_size
   }
-  let oc = run_new[cuts[best]] * inst_size
-  let op = run_old[cuts[best]] * inst_size
   let clip = cut.within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return miss
@@ -860,7 +895,7 @@ fn Damage::span_find_cut(
   let keep = self.scratch_shift_keep
   keep.reset()
   let unit_keep = self.scratch.span_unit_keep
-  let winner_fits = span_cut_within(prev, op, cut) && span_cut_within(inst, oc, cut) &&
+  let winner_fits = !has_unclipped_heads && span_cut_within(prev, op, cut) && span_cut_within(inst, oc, cut) &&
   span_clip_moved(prev, op, inst, oc, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact)
   let old_layers : Array[SpanBlur] = []
   let new_layers : Array[SpanBlur] = []
@@ -893,7 +928,15 @@ fn Damage::span_find_cut(
     let oj = j * inst_size
     // (one cut to more than the clip draws where nothing is moved: drawn again)
     let shared = winner_fits && carried[p] == best
-    let verdict = if !shared && (!span_cut_within(prev, oi, cut) || !span_cut_within(inst, oj, cut)) {
+    let unclipped_head = inst[oj + 5] == f13 && prev[oi + 5] == f13 && !head_cuts(prev, oi) && !head_cuts(inst, oj)
+    let in_cut = if shared {
+      true
+    } else if unclipped_head {
+      self.span_head_within(prev, i, inst, j, cut)
+    } else {
+      span_cut_within(prev, oi, cut) && span_cut_within(inst, oj, cut)
+    }
+    let verdict = if !in_cut {
       1
     } else if inst[oj + 5] == f13 {
       if !self.group_same(prev, i) {
