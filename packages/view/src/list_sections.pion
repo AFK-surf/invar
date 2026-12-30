@@ -705,7 +705,7 @@ struct SectionWindowHost {
   held_node : signals::Ref[Int]
   sec_index_cache : signals::Ref[Option[(Array[Int], Int, Array[Int], Int)]]
   sec_head_set : collections::OrderedMap[Int, Bool]
-  sec_cache : signals::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, SectionSolved)]]
+  sec_cache : signals::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, Double, SectionSolved)]]
   hooks_attached : signals::Ref[Bool]
   chrome_v : signals::Ref[Option[View]]
   // (the solve the pass of the drawn under way found (Tree::section_pass_begin), taken up again for each heading it
@@ -740,6 +740,33 @@ struct SectionWalkEdges {
   srev : Int
   top : Double
   bottom : Double
+}
+
+///|
+/// A heading can slide back into sight as an edge crosses a gap without any row entering or leaving the window.
+/// Follow the scroll only while the list has sections. During layout the fill places the headings itself.
+fn SectionWindowHost::follow_scroll(self : SectionWindowHost, at : () -> Double, yielded_this_frame : () -> Bool, way_may : () -> Bool, top_now : (Places[Int], Double) -> Double, foot_top : (Places[Int], Double) -> Double, sync : (Places[Int], Double, Double) -> Unit) -> Unit {
+  let list = self.list
+  let s = self.scroll
+  list.reacts(fn() {
+    self.sections_ver.get() |> ignore
+    guard self.place_at.sections is Some(_) && s.seen.get() is Some((_, vh)) && vh > 0.0 else { return Option::None }
+    Some((at(), vh))
+  }, fn(now) {
+    guard now is Some((x, vh)) &&
+    list.alive() &&
+    !list.tree.rooming_in(list.at) &&
+    !list.tree.nowhere_at(list.at) &&
+    !yielded_this_frame() &&
+    !way_may() else {
+      return
+    }
+    let all = (self.places_of.v)((self.laid_untracked)())
+    guard all.length() > 0 else { return }
+    let most = foot_top(all, vh)
+    let top = if s.at_foot() { most } else { dclamp(top_now(all, x), 0.0, most) }
+    sync(all, top, vh)
+  }, at_start=false)
 }
 
 ///|
@@ -798,7 +825,7 @@ fn SectionWindowHost::solve_in_pass(self : SectionWindowHost, x : Double, vh : D
 /// (what it is laid out from, its sections or their members changed) since.
 fn SectionWindowHost::kept_solve_is(self : SectionWindowHost, solved : SectionSolved) -> Bool {
   match self.sec_cache.v {
-    Some((_, _, _, _, _, _, _, _, _, _, _, _, _, kept)) => physical_equal(kept, solved)
+    Some((_, _, _, _, _, _, _, _, _, _, _, _, _, start, kept)) => physical_equal(kept, solved) && start == (self.laid_untracked)().start
     Option::None => false
   }
 }
@@ -1020,14 +1047,16 @@ fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x :
     signals::end_untracked(prev_t)
   }
   let g = if tree.rows_grid > 0.0 { tree.rows_grid } else { tree.pixel_grid }
+  // Measuring the list header can move every row without changing the row heights or their revision.
+  let start = all.col.start
   match self.sec_cache.v {
-    Some((c_lrev, c_srev, c_st, c_dt, c_lt, c_x, c_vh, c_te, c_be, c_tc, c_bc, c_off, c_g, solved)) if c_lrev == lrev && c_srev == srev && c_st == static_places && c_dt == drawn_t && c_lt == logic_t && c_x == x && c_vh == vh && c_te == te && c_be == be && c_tc == tc && c_bc == bc && c_off == off && c_g == g => return solved
+    Some((c_lrev, c_srev, c_st, c_dt, c_lt, c_x, c_vh, c_te, c_be, c_tc, c_bc, c_off, c_g, c_start, solved)) if c_lrev == lrev && c_srev == srev && c_st == static_places && c_dt == drawn_t && c_lt == logic_t && c_x == x && c_vh == vh && c_te == te && c_be == be && c_tc == tc && c_bc == bc && c_off == off && c_g == g && c_start == start => return solved
     _ => ()
   }
   let (heads, tail_idx) = self.indices_now(all)
   if heads.is_empty() {
     let empty = SectionSolved::empty(te, be)
-    self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, empty))
+    self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, start, empty))
     return empty
   }
   let n = all.length()
@@ -1039,12 +1068,12 @@ fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x :
   }
   if geoms.is_empty() {
     let empty = SectionSolved::empty(te, be)
-    self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, empty))
+    self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, start, empty))
     return empty
   }
   let tail_end = if tail_idx >= 0 && tail_idx < n { all.top(tail_idx) + off } else { all.foot() + off }
   let solved = solve_sections(geoms, tail_end, x, vh, te, be, tc, bc, g)
-  self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, solved))
+  self.sec_cache.v = Some((lrev, srev, static_places, drawn_t, logic_t, x, vh, te, be, tc, bc, off, g, start, solved))
   solved
 }
 

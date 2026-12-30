@@ -1,0 +1,738 @@
+import "signals"
+
+///|
+fn coverage_rows(t : Tree, want : Array[(Int, Double)]) -> Unit {
+  let rows = lwg_rows(t)
+  debug_assert(rows.length() == want.length(), "expected \{want.length()} rows, got \{rows.length()}")
+  for i, row in rows {
+    debug_assert(row.0 == want[i].0 && row.1 == want[i].1, "row \{i}: got \{row.0} at \{row.1}")
+  }
+}
+
+///|
+test "list coverage: a viewport edge in a gap needs no extra layout until a neighbour shows" {
+  for live in [false, true] {
+    let gap = signals::signal(8.0)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let t = Tree::new(fn(root : View) {
+      root.scrolls_window(
+        sc,
+        fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) { b.height(40.0).words("grow\{k}") |> ignore }) |> ignore
+        },
+        est=40.0,
+        gap=8.0,
+        gap_by?=if live { Some(fn() { gap.get() }) } else { None },
+        place~,
+        at_once=true,
+      ) |> ignore
+      place.to_end(glide=false)
+    })
+    let clock = signals::ref_new(0.0)
+    let frame = fn(passes : Int, rows : Array[(Int, Double)]) {
+      let before = t.passes_run()
+      t.frame(300.0, 92.0, now=clock.v)
+      let ran = t.passes_run() - before
+      debug_assert(ran == passes, "at \{sc.drawn_now()} with gap \{gap.get()}: \{ran} passes, expected \{passes}")
+      coverage_rows(t, rows)
+      clock.v += 16.0
+    }
+    // At the foot the top four points are blank. At row 3 the bottom four are.
+    frame(1, [(6, 4.0), (7, 52.0)])
+    place.bring(3)
+    frame(1, [(3, 0.0), (4, 48.0)])
+    sc.put(148.0)
+    frame(0, [(3, -4.0), (4, 44.0)])
+    sc.put(149.0)
+    frame(1, [(3, -5.0), (4, 43.0), (5, 91.0)])
+    sc.put(144.0)
+    frame(1, [(3, 0.0), (4, 48.0)])
+    sc.put(136.0)
+    frame(0, [(3, 8.0), (4, 56.0)])
+    sc.put(135.0)
+    frame(1, [(2, -39.0), (3, 9.0), (4, 57.0)])
+    if live {
+      sc.put(0.0)
+      frame(1, [(0, 0.0), (1, 48.0)])
+      gap.set(0.0)
+      frame(1, [(0, 0.0), (1, 40.0), (2, 80.0)])
+      gap.set(-2.0)
+      frame(0, [(0, 0.0), (1, 40.0), (2, 80.0)])
+      gap.set(12.0)
+      frame(1, [(0, 0.0), (1, 52.0)])
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "list coverage: measured slices meet inside a key and leave space only between keys" {
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      sc,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7] },
+      fn(_, _) {},
+      slices=fn(_) { 2 },
+      make_slice=fn(row : View, k : Int, sl : Int) {
+        row.box(fn(b : View) { b.height(20.0).words("grow\{k * 2 + sl}") |> ignore }) |> ignore
+      },
+      est=13.0,
+      gap=8.0,
+      at_once=true,
+    ) |> ignore
+  })
+  t.frame(300.0, 92.0, now=0.0)
+  coverage_rows(t, [(0, 0.0), (1, 20.0), (2, 48.0), (3, 68.0)])
+  let before = t.passes_run()
+  sc.put(4.0)
+  t.frame(300.0, 92.0, now=16.0)
+  debug_assert(t.passes_run() == before, "the next key only touches the viewport")
+  let most = sc.most()
+  sc.put(5.0)
+  t.frame(300.0, 92.0, now=32.0)
+  coverage_rows(t, [(0, -5.0), (1, 15.0), (2, 43.0), (3, 63.0), (4, 91.0)])
+  debug_assert(sc.most() == most + 7.0, "the new slice was measured")
+  sc.put(24.0)
+  t.frame(300.0, 92.0, now=48.0)
+  coverage_rows(t, [(1, -4.0), (2, 24.0), (3, 44.0), (4, 72.0)])
+  sc.put(25.0)
+  t.frame(300.0, 92.0, now=64.0)
+  coverage_rows(t, [(1, -5.0), (2, 23.0), (3, 43.0), (4, 71.0), (5, 91.0)])
+  t.dispose()
+}
+
+///|
+test "list coverage: a viewport wholly inside a gap can return to either row" {
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(sc, fn() { [0, 1, 2] }, fn(slot : View, k : Int) {
+      slot.box(fn(b : View) { b.height(40.0).words("grow\{k}") |> ignore }) |> ignore
+    }, est=40.0, gap=120.0, at_once=true) |> ignore
+  })
+  t.frame(300.0, 60.0, now=0.0)
+  coverage_rows(t, [(0, 0.0)])
+  for i, x in [40.0, 60.0, 100.0, 101.0, 40.0, 39.0] {
+    sc.put(x)
+    t.frame(300.0, 60.0, now=(i + 1).to_double() * 16.0)
+    if x == 101.0 {
+      coverage_rows(t, [(1, 59.0)])
+    } else if x == 39.0 {
+      coverage_rows(t, [(0, -39.0)])
+    } else {
+      for row in lwg_rows(t) {
+        debug_assert(row.1 >= 60.0 || row.1 + row.2 <= 0.0, "no row in the gap")
+      }
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "list coverage: skip hidden tails but stop at the first missing row" {
+  let col : Column[Int] = Column::new()
+  let ids = LaidIndex::new()
+  col.refill([0, 1, 2, 3, 4, 5, 6, 7, 8], 0.0)
+  col.set_gap(8.0)
+  for i in 0..<col.length() {
+    col.put(i, 40.0, true)
+    ids.set(i, i)
+  }
+  col.summed()
+  let tails = [(1, 1, 48.0), (2, 2, 48.0), (5, 6, 96.0)]
+  let all = Places::{ col, froms: [], lefts: [], own_at: [], own_h: [], tail_spans: tails }
+  let bounds = list_made_bounds(all, ids, [3, 4])
+  debug_assert(!past_made_at(40.0, 104.0, bounds), "exactly between rows 0 and 7")
+  debug_assert(past_made_at(39.0, 104.0, bounds), "one point of row 0")
+  debug_assert(past_made_at(41.0, 104.0, bounds), "one point of row 7")
+  debug_assert(past_made_at(88.0, 50.0, bounds), "row 3 has left")
+  debug_assert(past_made_at(44.0, 52.0, bounds), "row 4 has left")
+  let split = list_made_bounds(all, ids, [0, 3, 7])
+  debug_assert(!past_made_at(0.0, 96.0, split), "hidden tails do not split a run")
+  debug_assert(past_made_at(0.0, 97.0, split), "row 7 cannot cover missing row 4")
+  tails.push((0, 0, 48.0))
+  tails.push((7, 8, 96.0))
+  debug_assert(!past_made_at(-100.0, 300.0, list_made_bounds(all, ids, [3, 4])), "both ends hidden")
+  debug_assert(past_made_at(0.0, 40.0, list_made_bounds(all, ids, [])), "rows still to be made")
+  debug_assert(!past_made_at(0.0, 40.0, MadeBounds::empty(0)), "no keys")
+}
+
+///|
+test "list coverage: a row entering from zero meets the top at equality" {
+  let col : Column[Int] = Column::new()
+  col.refill([0, 1, 2], 0.0)
+  col.set_gap(8.0)
+  for i in 0..<col.length() {
+    col.put(i, 40.0, true)
+  }
+  col.summed()
+  let ids = LaidIndex::new()
+  ids.set(2, 2)
+  let all = Places::{ col, froms: [2], lefts: [40.0], own_at: [1], own_h: [0.0], tail_spans: [] }
+  let bounds = list_made_bounds(all, ids, [2])
+  for x in [47.0, 48.0, 49.0] {
+    debug_assert(past_made_at(x, 40.0, bounds) == all.meets_top(1, x), "entry at \{x}")
+  }
+}
+
+///|
+test "list coverage: a heading kept at an edge comes back over a gap" {
+  // Rows are 36 tall and 8 apart, every sixth a heading: row 6 is at 264, row 12 at 528.
+  for at_top in [true, false] {
+    let keys : Array[Int] = []
+    for i in 0..<40 {
+      keys.push(i)
+    }
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    place.set_sections(fn(k) { k % 6 == 0 }, rows=fn() { if at_top { (1, 0) } else { (0, 1) } })
+    let t = Tree::new(fn(root : View) {
+      root.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k % 6 == 0 {
+              b.sticky_section() |> ignore
+            }
+            b.height(36.0).words("grow\{k}") |> ignore
+          }) |> ignore
+        },
+        est=36.0,
+        gap=8.0,
+        place~,
+        at_once=true,
+      ) |> ignore
+    })
+    let clock = signals::ref_new(0.0)
+    // Read the drawn heading, including the part pushed beyond the edge.
+    let heading = fn(x : Double, k : Int) -> Double {
+      sc.put(x)
+      t.frame(300.0, 200.0, now=clock.v)
+      clock.v += 16.0
+      for row in lwg_rows(t) {
+        if row.0 == k { return row.1 }
+      }
+      panic("heading \{k} missing at \{x}")
+    }
+    heading(if at_top { 274.0 } else { 90.0 }, 6) |> ignore
+    for d in 1..=12 {
+      let d = d.to_double()
+      // The top edge goes up over the gap above row 6, then the bottom edge down over the one below it.
+      let (x, k, want) = if at_top { (264.0 - d, 0, d - 36.0) } else { (100.0 + d, 12, 200.0 - d) }
+      let got = heading(x, k)
+      debug_assert(got == want, "scrolled to \{x}, heading \{k} is at \{got}, not \{want}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// Scroll by hand, then change the width, the gap or the reported heights.
+/// The first row in sight should stay where it was when the hand stopped.
+fn coverage_after_scroll(gap : Double, change_gap~ : Bool = false, report_heights~ : Bool = false) -> Unit {
+  let keys : Array[Int] = []
+  for i in 0..<60 {
+    keys.push(i)
+  }
+  for steps in 1..=40 {
+    let wide = signals::signal(300.0)
+    let spacing = signals::signal(gap)
+    let version = signals::signal(0)
+    let tall = fn(k : Int) -> Double {
+      let chars = if version.get() == 0 { wide.get() / 10.0 } else { 24.0 }
+      ((40 + k * 97 % 400).to_double() / chars).ceil() * 20.0
+    }
+    let sc = Scroll::list()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(fn() { Some(wide.get()) }).height(300.0)
+        p.scrolls_window(
+          sc,
+          fn() { keys },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) { b.height(fn() { Some(tall(k)) }).words("grow\{k}") |> ignore }) |> ignore
+          },
+          est=60.0,
+          gap~,
+          gap_by?=if change_gap { Some(fn() { spacing.get() }) } else { None },
+          heights_version=fn() { version.get() },
+          at_once=true,
+        ) |> ignore
+      }) |> ignore
+    })
+    let clock = signals::ref_new(0.0)
+    // Find the first row in sight before the change and that same row after it.
+    let row = fn(named : Option[Int]) -> (Int, Double) {
+      t.frame(300.0, 300.0, now=clock.v)
+      clock.v += 16.0
+      for r in lwg_rows(t) {
+        if (match named { Some(k) => r.0 == k; None => r.1 + r.2 > 0.0 }) { return (r.0, r.1) }
+      }
+      panic("missing row after \{steps} wheel steps with gap \{gap}")
+    }
+    sc.put(2000.0)
+    row(None) |> ignore
+    row(None) |> ignore
+    for _ in 0..<steps {
+      t.wheel_at(150.0, 100.0, 0.0, 7.0, wheel_fingers, clock.v) |> ignore
+      row(None) |> ignore
+    }
+    let (k, was) = row(None)
+    if change_gap {
+      spacing.set(gap + 4.0)
+    } else if report_heights {
+      version.set(1)
+    } else {
+      wide.set(240.0)
+    }
+    let (_, now) = row(Some(k))
+    debug_assert((now - was).abs() < 0.01, "gap \{gap}, scrolled \{steps} times: row \{k} went from \{was} to \{now}")
+    t.dispose()
+  }
+}
+
+///|
+test "list anchor: narrow the window after scrolling with no gap" { coverage_after_scroll(0.0) }
+
+///|
+test "list anchor: narrow the window after scrolling with an 8 point gap" { coverage_after_scroll(8.0) }
+
+///|
+test "list anchor: narrow the window after scrolling with a 24 point gap" { coverage_after_scroll(24.0) }
+
+///|
+test "list anchor: widen the gap after scrolling" { coverage_after_scroll(8.0, change_gap=true) }
+
+///|
+test "list anchor: report new heights after scrolling" { coverage_after_scroll(8.0, report_heights=true) }
+
+///|
+fn coverage_y(t : Tree, k : Int) -> Double {
+  for r in lwg_rows(t) {
+    if r.0 == k { return r.1 }
+  }
+  panic("row \{k} missing")
+}
+
+///|
+fn coverage_text(n : Int) -> String {
+  let mut s = ""
+  for _ in 0..<n {
+    s = s + "q"
+  }
+  s
+}
+
+///|
+/// Each character is ten points wide, with twenty points per line.
+fn coverage_measure(s : String, _look : WordsLook, w : Double, _h : Double) -> (Double, Double) {
+  let n = s.length().to_double()
+  if !(w > 0.0) || w.is_inf() || n * 10.0 <= w {
+    (n * 10.0, 20.0)
+  } else {
+    let per = dmax(1.0, (w / 10.0).floor())
+    (per * 10.0, (n / per).ceil() * 20.0)
+  }
+}
+
+///|
+test "list scroll anchor: a quote wraps above the reading mark after a small scroll" {
+  let keys = liv_keys(60)
+  for item in [(2000.0, 19, 240.0), (2170.0, 20, 420.0)] {
+    let (start, k, width) = item
+    let wide = signals::signal(300.0)
+    let sc = Scroll::list()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(fn() { Some(wide.get()) }).height(300.0)
+        p.scrolls_window(sc, fn() { keys }, fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.box(fn(q : View) { q.words(coverage_text(28 + k % 3 * 28)) |> ignore }) |> ignore
+            b.box(fn(m : View) { m.height(120.0).words("grow\{k}").read_from() |> ignore }) |> ignore
+          }) |> ignore
+        }, est=100.0, gap=8.0, at_once=true) |> ignore
+      }) |> ignore
+    }, measure=coverage_measure)
+    sc.put(start)
+    t.frame(300.0, 300.0, now=0.0)
+    t.frame(300.0, 300.0, now=16.0)
+    t.wheel_at(150.0, 100.0, 0.0, 7.0, wheel_fingers, 32.0) |> ignore
+    t.frame(300.0, 300.0, now=32.0)
+    let y = coverage_y(t, k)
+    debug_assert(y >= 0.0 && y < 300.0, "reading mark in sight")
+    wide.set(width)
+    for now in [48.0, 64.0] {
+      t.frame(300.0, 300.0, now~)
+      lwg_assert_close(coverage_y(t, k), y, "reading mark after resizing to \{width}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// A scroll reveals rows above one that was already in sight. Those rows can change height or spacing in this frame.
+fn coverage_scroll_up(change : String, marks : Bool) -> Unit {
+  let keys = liv_keys(80)
+  let wide = signals::signal(420.0)
+  let version = signals::signal(0)
+  let gap = signals::signal(8.0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(fn() { Some(wide.get()) }).height(400.0)
+      p.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.box(fn(m : View) {
+              m.height(20.0).words("grow\{k}")
+              if marks { m.read_from() |> ignore }
+            }) |> ignore
+            b.box(fn(q : View) { q.words(coverage_text(60 + k * 37 % 11 * 25)) |> ignore }) |> ignore
+            b.box(fn(a : View) { a.height(fn() { Some(if version.get() == 1 && k % 2 == 1 { 44.0 } else { 0.0 }) }) |> ignore }) |> ignore
+          }) |> ignore
+        },
+        est=120.0,
+        gap_by=fn() { gap.get() },
+        heights_version=fn() { version.get() },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  }, measure=coverage_measure)
+  let clock = signals::ref_new(0.0)
+  let frame = fn() {
+    t.advance(clock.v)
+    t.frame(700.0, 700.0, now=clock.v)
+    clock.v += 16.0
+  }
+  for x in 0..<10 {
+    sc.put(x.to_double() * 300.0)
+    frame()
+  }
+  sc.put(2000.0)
+  frame()
+  frame()
+  let y = coverage_y(t, 16)
+  debug_assert(y < 0.0 && y > -200.0, "row 16 straddles the top")
+  t.wheel_at(50.0, 100.0, 0.0, -200.0, wheel_fingers, clock.v) |> ignore
+  match change {
+    "width" => wide.set(300.0)
+    "height" => version.set(1)
+    _ => gap.set(20.0)
+  }
+  for _ in 0..<2 {
+    frame()
+    lwg_assert_close(coverage_y(t, 16), y + 200.0, "row already in sight during change of \{change}")
+  }
+  t.dispose()
+}
+
+///|
+test "list scroll anchor: newly revealed rows wrap" { coverage_scroll_up("width", false) }
+
+///|
+test "list scroll anchor: newly revealed rows report new heights" { coverage_scroll_up("height", false) }
+
+///|
+test "list scroll anchor: newly revealed rows gain space" { coverage_scroll_up("gap", false) }
+
+///|
+test "list scroll anchor: the previous mark holds through a new height report" { coverage_scroll_up("height", true) }
+
+///|
+fn coverage_press(change : String) -> Unit {
+  let keys = signals::signal(liv_keys(60))
+  let wide = signals::signal(400.0)
+  let version = signals::signal(0)
+  let button : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(fn() { Some(wide.get()) }).height(300.0)
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.box(fn(m : View) { m.height(160.0).words("grow\{k}") |> ignore }) |> ignore
+            if k == 11 {
+              b.box(fn(x : View) {
+                x.height(20.0).says(said(Role::Button, label="open", expanded=false)).focusable(true).on_press(fn() { }) |> ignore
+                button.v = Some(x)
+              }) |> ignore
+            }
+          }) |> ignore
+        },
+        est=160.0,
+        gap=8.0,
+        heights_version=fn() { version.get() },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  let clock = signals::ref_new(0.0)
+  let frame = fn() {
+    t.advance(clock.v)
+    t.frame(400.0, 300.0, now=clock.v)
+    clock.v += 16.0
+  }
+  sc.put(1760.0)
+  frame()
+  frame()
+  let y = coverage_y(t, 11)
+  guard button.v is Some(b) else { panic("missing disclosure") }
+  t.event(clock.v, fn() { b.press() |> ignore })
+  frame()
+  for i in 1..=10 {
+    t.wheel_at(150.0, 100.0, 0.0, 3.0, wheel_fingers, clock.v) |> ignore
+    if change == "width" { wide.set(wide.untracked() - 4.0) }
+    frame()
+    lwg_assert_close(coverage_y(t, 11), y - i.to_double() * 3.0, "wheel step \{i}")
+  }
+  if change == "height" { version.set(1) }
+  if change == "append" { keys.set(liv_keys(61)) }
+  // Check both the change itself and the end of the hold half a second after the press.
+  for _ in 0..<34 {
+    frame()
+    lwg_assert_close(coverage_y(t, 11), y - 30.0, "after \{change} at \{clock.v}")
+  }
+  t.dispose()
+}
+
+///|
+test "list scroll anchor: a wheel releases a disclosure as the window narrows" { coverage_press("width") }
+
+///|
+test "list scroll anchor: a height report after the wheel cannot restore a press" { coverage_press("height") }
+
+///|
+test "list scroll anchor: an append after the wheel cannot restore a press" { coverage_press("append") }
+
+///|
+test "list scroll anchor: a heading pins as the list header collapses during a scroll" {
+  let keys = liv_keys(40)
+  for item in [(0.0, 12.0), (8.0, 40.0)] {
+    let (gap, wheel) = item
+    let header = signals::signal(50.0)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    place.set_sections(fn(k) { k % 6 == 0 })
+    let t = Tree::new(fn(root : View) {
+      root.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k % 6 == 0 {
+              b.sticky_section().height(30.0) |> ignore
+            } else {
+              b.height(24.0 + (k * 53 % 7).to_double() * 22.0) |> ignore
+            }
+            b.words("grow\{k}") |> ignore
+          }) |> ignore
+        },
+        est=60.0,
+        gap~,
+        place~,
+        at_once=true,
+        head=fn(h : View) { h.height(fn() { Some(header.get()) }) |> ignore },
+      ) |> ignore
+    })
+    t.frame(300.0, 300.0, now=0.0)
+    lwg_assert_close(coverage_y(t, 0), 50.0, "heading below header")
+    t.wheel_at(50.0, 40.0, 0.0, wheel, wheel_fingers, 16.0) |> ignore
+    header.set(0.0)
+    for now in [16.0, 528.0] {
+      t.advance(now)
+      t.frame(300.0, 300.0, now~)
+      lwg_assert_close(coverage_y(t, 0), 0.0, "heading after \{wheel} points of scroll")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "list coverage: a heading follows only a live scroll between fills" {
+  let ks = liv_keys(6)
+  let host = index_host(signals::signal(ks), fn(k) { k == 0 }, fn(_) { false })
+  index_lay(host, ks) |> ignore
+  let list = host.list
+  let t = list.tree
+  let x = signals::signal(0.0)
+  let yielded = signals::ref_new(false)
+  let moving = signals::ref_new(false)
+  let seen : Array[(Double, Double)] = []
+  host.scroll.seen.set(Some((300.0, 100.0)))
+  host.follow_scroll(
+    fn() { x.get() },
+    fn() { yielded.v },
+    fn() { moving.v },
+    fn(_, raw) { raw + 8.0 },
+    fn(all, vh) { all.foot() - vh },
+    fn(_, top, vh) { seen.push((top, vh)) },
+  )
+  debug_assert(seen.is_empty(), "the initial fill places the headings")
+  t.rooming = list.at
+  x.set(1.0)
+  t.rooming = -1
+  list.laid_nowhere(true) |> ignore
+  x.set(2.0)
+  list.laid_nowhere(false) |> ignore
+  yielded.v = true
+  x.set(3.0)
+  yielded.v = false
+  moving.v = true
+  x.set(4.0)
+  moving.v = false
+  debug_assert(seen.is_empty(), "layout, hidden, deferred and transitioning lists own their headings")
+  x.set(5.0)
+  x.set(180.0)
+  x.set(-10.0)
+  host.scroll.x.set(Double::from_bits(0x7ff0000000000000L))
+  x.set(6.0)
+  host.scroll.x.set(0.0)
+  debug_assert(seen == [(13.0, 100.0), (140.0, 100.0), (0.0, 100.0), (140.0, 100.0)], "project, clamp and follow the foot")
+  seen.clear()
+  let sections = host.place_at.sections
+  host.place_at.sections = None
+  host.sections_ver.set(1)
+  x.set(7.0)
+  debug_assert(seen.is_empty(), "disabled sections stop observing the scroll")
+  host.place_at.sections = sections
+  host.sections_ver.set(2)
+  debug_assert(seen == [(15.0, 100.0)], "sections enabled again at the current offset")
+  host.scroll.seen.set(Some((300.0, 0.0)))
+  x.set(8.0)
+  host.scroll.seen.set(None)
+  x.set(9.0)
+  host.scroll.seen.set(Some((300.0, 90.0)))
+  debug_assert(seen == [(15.0, 100.0), (17.0, 90.0)], "wait for a positive viewport")
+  index_lay(host, []) |> ignore
+  x.set(10.0)
+  debug_assert(seen.length() == 2, "no rows to pin")
+  index_lay(host, ks) |> ignore
+  t.dispose()
+  x.set(11.0)
+  debug_assert(seen.length() == 2, "the watch ends with its list")
+}
+
+///|
+test "list coverage: the header can move rows within a single walk of the headings" {
+  let ks = liv_keys(6)
+  let host = index_host(signals::signal(ks), fn(k) { k == 0 }, fn(_) { false })
+  let all = index_lay(host, ks)
+  let t = host.list.tree
+  let pass = t.section_pass_begin()
+  let first = host.solve_in_pass(12.0, 100.0)
+  debug_assert(physical_equal(first, host.solve_in_pass(12.0, 100.0)), "reuse a solve within the pass")
+  all.col.start_at(44.0)
+  let shifted = host.solve_in_pass(12.0, 100.0)
+  debug_assert(!physical_equal(first, shifted), "new origin even with unchanged row heights and revisions")
+  debug_assert(physical_equal(shifted, host.solve_in_pass(12.0, 100.0)), "reuse the shifted solve")
+  t.section_pass_end(pass)
+  t.dispose()
+}
+
+///|
+test "list coverage: a pending measurement releases the anchor callback with the list" {
+  let t = Tree::new(fn(_) { })
+  let take = t.root().list_anchor_hook()
+  let column : Column[Int] = Column::new()
+  let calls = signals::ref_new(0)
+  take.v = fn(_) { calls.v += 1 }
+  (take.v)(column)
+  t.dispose()
+  (take.v)(column)
+  debug_assert(calls.v == 1, "a late measurement cannot use a disposed list")
+}
+
+///|
+test "list coverage: an initial jump keeps the preceding heading and disposal releases the watches" {
+  let ks = liv_keys(120)
+  let heading = signals::ref_new(false)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let gap = signals::signal(8.0)
+  let version = signals::signal(0)
+  place.set_sections(fn(k) { k % 30 == 0 })
+  let nodes = signals::live_node_count()
+  let links = signals::live_link_count()
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(sc, fn() { ks }, fn(slot : View, k : Int) {
+      if k == 60 { heading.v = true }
+      if k == 77 { debug_assert(heading.v, "the pinned heading is available when the first visible row mounts") }
+      slot.box(fn(b : View) {
+        if k % 30 == 0 { b.sticky_section() |> ignore }
+        b.height(36.0).words("grow\{k}") |> ignore
+      }) |> ignore
+    }, est=36.0, gap_by=fn() { gap.get() }, heights_version=fn() { version.get() }, place~, at_once=true) |> ignore
+  })
+  // Land well outside the first set of slots. The preceding heading is outside the natural window.
+  sc.put(77.0 * 44.0 + 8.0)
+  t.frame(300.0, 100.0, now=0.0)
+  lwg_assert_close(coverage_y(t, 60), 0.0, "heading after a jump")
+  t.wheel_at(40.0, 32.0, 0.0, 2.0, wheel_fingers, 16.0) |> ignore
+  gap.set(12.0)
+  t.frame(280.0, 100.0, now=16.0)
+  t.dispose()
+  gap.set(16.0)
+  version.set(1)
+  sc.put(100.0)
+  debug_assert(signals::live_node_count() == nodes && signals::live_link_count() == links, "released list watches")
+}
+
+///|
+test "list coverage: a jump with a gap and estimate change uses the old estimates to choose a row" {
+  let ks = liv_keys(120)
+  let sc = Scroll::list()
+  let changed = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(sc, fn() { ks }, fn(slot : View, k : Int) {
+      slot.box(fn(b : View) { b.height(36.0).words("grow\{k}") |> ignore }) |> ignore
+    }, est=36.0, est_by=fn() { if changed.get() { 72.0 } else { 36.0 } },
+    gap_by=fn() { if changed.get() { 20.0 } else { 8.0 } }, at_once=true) |> ignore
+  })
+  t.frame(300.0, 140.0, now=0.0)
+  signals::batch(fn() {
+    t.wheel_at(70.0, 50.0, 0.0, 28.0 * 44.0, wheel_fingers, 16.0) |> ignore
+    changed.set(true)
+  })
+  for now in [16.0, 32.0] {
+    t.frame(300.0, 140.0, now~)
+    lwg_assert_close(coverage_y(t, 28), 0.0, "row at the requested location before the estimates changed")
+  }
+  t.dispose()
+}
+
+///|
+/// After the gap shrinks the mark above the reader can re-enter the viewport. Its row also grows below the
+/// mark. The two changes cancel at the next row, where the reader was looking before either change.
+test "list scroll anchor: keep the original reading mark when a smaller gap reveals another" {
+  let keys = liv_keys(12)
+  let sc = Scroll::list()
+  let changed = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(sc, fn() { keys }, fn(slot : View, k : Int) {
+      slot.box(fn(b : View) {
+        b.box(fn(p : View) { p.height(20.0) |> ignore }) |> ignore
+        b.box(fn(m : View) { m.height(20.0).words("grow\{k}").read_from() |> ignore }) |> ignore
+        b.box(fn(q : View) { q.height(fn() { Some(if k == 0 && changed.get() { 120.0 } else { 80.0 }) }) |> ignore }) |> ignore
+      }) |> ignore
+    }, est=120.0, gap_by=fn() { if changed.get() { 8.0 } else { 48.0 } }, at_once=true) |> ignore
+  })
+  sc.put(44.0)
+  t.frame(300.0, 280.0, now=0.0)
+  t.frame(300.0, 280.0, now=16.0)
+  lwg_assert_close(coverage_y(t, 1), 144.0, "second mark in sight")
+  t.wheel_at(60.0, 100.0, 0.0, 2.0, wheel_fingers, 32.0) |> ignore
+  changed.set(true)
+  for now in [32.0, 48.0] {
+    t.frame(300.0, 280.0, now~)
+    lwg_assert_close(coverage_y(t, 1), 142.0, "the hand moved this mark by two points")
+  }
+  t.dispose()
+}
