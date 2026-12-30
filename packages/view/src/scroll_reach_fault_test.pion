@@ -1,0 +1,321 @@
+import "signals"
+
+let scroll_reach_fault_msg : String = "View::scrolls: how far it can go changes what it holds and that how far it can go, on and on"
+
+fn srf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("scroll_reach_fault_test: " + msg)
+  }
+}
+
+fn srf_finite_nonneg(x : Double) -> Bool {
+  x == x && x >= 0.0 && x < 1.0e12
+}
+
+test "scroll reach oscillation (> 8 rounds) reports once via fault without halting and recovers" {
+  let orig_stop = faults_stop.v
+  let fs = faults_enter()
+  let sc = Scroll::new()
+  let oscillating = signals::signal(true)
+  let fills = signals::ref_new(0)
+  let row_at = signals::ref_new(-1)
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let port = root.scrolls(sc, fn(body : View) {
+    body.box(fn(row : View) {
+      row_at.v = row.at
+      row.height(.By(fn() {
+        let r = sc.reach()
+        let h = if oscillating.get() {
+          if r > 250.0 { 300.0 } else { 500.0 }
+        } else {
+          420.0
+        }
+        Some(h)
+      })) |> ignore
+    }) |> ignore
+  })
+  port.width(300.0).height(200.0).rigid() |> ignore
+  sc.fill = fn(_, _, _) { fills.v = fills.v + 1 }
+
+  tree.frame(300.0, 200.0, now=0.0)
+  srf_check(
+    fills.v == 9,
+    "expected 1 initial fill + 8 loop fills before breaking on round 9, got \{fills.v}",
+  )
+  let f1 = fs.faults()
+  srf_check(
+    f1.length() == 1 && f1[0] == scroll_reach_fault_msg,
+    "expected one scroll reach fault after frame 1, got \{f1.length()}",
+  )
+  srf_check(
+    tree.nodes[port.at].flex.width == 300.0 && tree.nodes[port.at].flex.height == 200.0,
+    "viewport geometry must remain valid after breaking",
+  )
+  srf_check(
+    row_at.v >= 0 &&
+    srf_finite_nonneg(tree.nodes[row_at.v].flex.width) &&
+    srf_finite_nonneg(tree.nodes[row_at.v].flex.height) &&
+    srf_finite_nonneg(sc.reach()),
+    "child geometry and reach must be finite and non-negative after breaking",
+  )
+
+  // A second frame re-laying out the scroller while still oscillating must stay alive,
+  // break before a 9th loop fill again, and keep the fault deduplicated.
+  let fills_before_f2 = fills.v
+  tree.nodes[port.at].flex.set_dirty(true)
+  tree.layout_marked_at(port.at)
+  tree.frame(300.0, 200.0, now=16.0)
+  srf_check(fills.v > fills_before_f2, "frame 2 should re-enter layout while oscillating")
+  srf_check(fills.v - fills_before_f2 == 9, "frame 2 should also break before a 9th loop fill")
+  let f2 = fs.faults()
+  srf_check(f2.length() == 1, "fault must remain deduplicated across frames, got \{f2.length()}")
+
+  // Stopping oscillation must converge cleanly on the next frame with no extra fault.
+  oscillating.set(false)
+  tree.frame(300.0, 200.0, now=32.0)
+  srf_check(
+    tree.nodes[row_at.v].flex.height == 420.0 && sc.reach() == 220.0,
+    "expected converged height 420.0 and reach 220.0, got h=\{tree.nodes[row_at.v].flex.height} reach=\{sc.reach()}",
+  )
+  let f3 = fs.faults()
+  srf_check(f3.length() == 1, "recovery frame must not emit additional faults, got \{f3.length()}")
+
+  tree.dispose()
+  let got = fs.exit()
+  srf_check(got.length() == 1 && got[0] == scroll_reach_fault_msg, "exit must return caught fault")
+  srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+}
+
+test "scroll reach overtaken !stands retries (> 32 retries) break and report once via fault" {
+  let orig_stop = faults_stop.v
+  let fs = faults_enter()
+  let sc = Scroll::new()
+  let overtaken = signals::ref_new(true)
+  let fills = signals::ref_new(0)
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let port = root.scrolls(sc, fn(body : View) {
+    body.box(fn(row : View) { row.height(400.0) |> ignore }) |> ignore
+  })
+  port.width(300.0).height(200.0).rigid() |> ignore
+  sc.fill = fn(_, _, _) {
+    fills.v = fills.v + 1
+    if overtaken.v {
+      sc.fill_put = fn() { false }
+    }
+  }
+
+  tree.frame(300.0, 200.0, now=0.0)
+  srf_check(
+    fills.v == 33,
+    "expected 1 initial fill + 32 !stands retries before breaking on retry 33, got \{fills.v}",
+  )
+  let f1 = fs.faults()
+  srf_check(
+    f1.length() == 1 && f1[0] == scroll_reach_fault_msg,
+    "expected one scroll reach fault after !stands cap, got \{f1.length()}",
+  )
+  srf_check(
+    tree.nodes[port.at].flex.width == 300.0 && tree.nodes[port.at].flex.height == 200.0,
+    "viewport geometry must remain valid after !stands break",
+  )
+
+  overtaken.v = false
+  tree.nodes[port.at].flex.set_dirty(true)
+  tree.layout_marked_at(port.at)
+  tree.frame(300.0, 200.0, now=16.0)
+  srf_check(sc.reach() == 200.0, "expected reach 200.0 after recovery, got \{sc.reach()}")
+  let f2 = fs.faults()
+  srf_check(f2.length() == 1, "recovery frame must not emit additional faults, got \{f2.length()}")
+
+  tree.dispose()
+  let got = fs.exit()
+  srf_check(got.length() == 1 && got[0] == scroll_reach_fault_msg, "exit must return caught fault")
+  srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+}
+
+fn srf_run_converging_8_rounds() -> Unit {
+  let sc = Scroll::new()
+  let fills = signals::ref_new(0)
+  let row_at = signals::ref_new(-1)
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let port = root.scrolls(sc, fn(body : View) {
+    body.box(fn(row : View) {
+      row_at.v = row.at
+      row.height(.By(fn() {
+        let r = sc.reach()
+        let h = if r < 800.0 { r + 300.0 } else { 1000.0 }
+        Some(h)
+      })) |> ignore
+    }) |> ignore
+  })
+  port.width(300.0).height(200.0).rigid() |> ignore
+  sc.fill = fn(_, _, _) { fills.v = fills.v + 1 }
+
+  tree.frame(300.0, 200.0, now=0.0)
+  srf_check(
+    fills.v == 9,
+    "expected 1 initial fill + 8 converging loop fills, got \{fills.v}",
+  )
+  srf_check(
+    tree.nodes[row_at.v].flex.height == 1000.0 && sc.reach() == 800.0,
+    "expected converged height 1000.0 and reach 800.0, got h=\{tree.nodes[row_at.v].flex.height} reach=\{sc.reach()}",
+  )
+  tree.dispose()
+}
+
+test "scroll reach converging in 8 rounds records zero faults and preserves behavior" {
+  let orig_stop = faults_stop.v
+  let fs = faults_enter()
+  srf_run_converging_8_rounds()
+  let got = fs.exit()
+  srf_check(got.length() == 0, "8 converging rounds must record zero faults, got \{got.length()}")
+  srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+  // Also confirm default mode (faults_stop untouched) behaves identically.
+  srf_run_converging_8_rounds()
+}
+
+fn srf_run_mixed_window(extra : Int, cycles : Int, held : Bool) -> Unit {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys : Array[Int] = []
+  for k in 0..<500 {
+    keys.push(k)
+  }
+  let changed = signals::ref_new(0)
+  let retries = signals::ref_new(0)
+  let asks = signals::ref_new(0)
+  let advance = fn() {
+    asks.v += 1
+    place.bring(asks.v * 14)
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(200.0).scrolls_window(sc, fn() { keys }, fn(row : View, k : Int) {
+        row.width(300.0).height(41.0).words("r\{k}") |> ignore
+        if k == asks.v * 14 && changed.v < cycles && retries.v < 3 + (if changed.v < extra { 1 } else { 0 }) {
+          retries.v += 1
+          advance()
+        }
+      }, est=40.0, place=place)
+    })
+  })
+  let stop = signals::effect(fn() {
+    if sc.reach() > 0.0 {
+      signals::untracked(fn() {
+        changed.v += 1
+        if changed.v < cycles {
+          retries.v = 0
+          advance()
+        }
+      })
+    }
+  })
+  let orig_stop = faults_stop.v
+  let capture = if held { Some(faults_enter()) } else { None }
+  tree.frame(300.0, 200.0, now=0.0)
+  let first = sc.drawn(tree)
+  let reach = sc.most()
+  let n = asks.v
+  let changes = changed.v
+  let mut top = ""
+  for d in tree.drawn() {
+    if d.y.abs() < 0.01 && d.words.starts_with("r") {
+      top = d.words
+    }
+  }
+  tree.frame(300.0, 200.0, now=16.0)
+  let faults = match capture {
+    Some(c) => {
+      let out = c.exit().length()
+      srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+      out
+    }
+    None => 0
+  }
+  let stable = sc.drawn(tree) == first && sc.most() == reach && n == asks.v && changes == changed.v
+  stop()
+  tree.dispose()
+  srf_check(
+    faults == 0 && n == cycles * 4 + extra - 1 && changes == cycles && stable && top == "r\{n * 14}",
+    "mixed window failed: faults=\{faults} changes=\{changes} retry=\{n - changes + 1} n=\{n} pos=\{first}/\{reach} top=\{top} stable=\{stable}",
+  )
+}
+
+test "scroll reach mixed rounds and !stands retries in scrolls_window converge without faulting" {
+  // 24 retries + 8 rounds, 25 retries + 8 rounds (strict and FaultScope), and 28 retries + 7 rounds.
+  srf_run_mixed_window(0, 8, false)
+  srf_run_mixed_window(1, 8, false)
+  srf_run_mixed_window(1, 8, true)
+  srf_run_mixed_window(7, 7, false)
+  srf_run_mixed_window(7, 7, true)
+  srf_run_mixed_window(0, 7, false)
+}
+
+fn srf_run_mixed_fill_put(extra_retry : Int) -> Unit {
+  let sc = Scroll::new()
+  let fills = signals::ref_new(0)
+  let row_at = signals::ref_new(-1)
+  let last_reach = signals::ref_new(-1.0)
+  let cur_retries = signals::ref_new(0)
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let port = root.scrolls(sc, fn(body : View) {
+    body.box(fn(row : View) {
+      row_at.v = row.at
+      row.height(.By(fn() {
+        let r = sc.reach()
+        let h = if r < 800.0 { r + 300.0 } else { 1000.0 }
+        Some(h)
+      })) |> ignore
+    }) |> ignore
+  })
+  port.width(300.0).height(200.0).rigid() |> ignore
+  sc.fill = fn(_, _, _) {
+    fills.v = fills.v + 1
+    let r = signals::untracked(fn() { sc.reach() })
+    if r != last_reach.v {
+      last_reach.v = r
+      cur_retries.v = 0
+    }
+    let limit = if r < 800.0 { 4 } else { extra_retry }
+    if cur_retries.v < limit {
+      cur_retries.v = cur_retries.v + 1
+      sc.fill_put = fn() { false }
+    }
+  }
+
+  tree.frame(300.0, 200.0, now=0.0)
+  srf_check(
+    fills.v == 41,
+    "expected 1 initial fill + 8 rounds + 32 retry fills (41 total), got \{fills.v}",
+  )
+  srf_check(
+    tree.nodes[row_at.v].flex.height == 1000.0 && sc.reach() == 800.0,
+    "expected height 1000.0 and reach 800.0, got h=\{tree.nodes[row_at.v].flex.height} reach=\{sc.reach()}",
+  )
+  tree.dispose()
+}
+
+test "scroll reach mixed boundary converges at 8 rounds + 32 retries and faults at 8 rounds + 33 retries" {
+  let orig_stop = faults_stop.v
+  // Exactly 8 rounds + 32 retries must converge with zero faults in both FaultScope and default strict mode.
+  let ok_fs = faults_enter()
+  srf_run_mixed_fill_put(0)
+  let ok_got = ok_fs.exit()
+  srf_check(ok_got.length() == 0, "8 rounds + 32 retries must record zero faults, got \{ok_got.length()}")
+  srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+  srf_run_mixed_fill_put(0)
+
+  // 8 rounds + 33 retries must break before a 33rd retry fill and report exactly one fault.
+  let bad_fs = faults_enter()
+  srf_run_mixed_fill_put(1)
+  let bad_got = bad_fs.exit()
+  srf_check(
+    bad_got.length() == 1 && bad_got[0] == scroll_reach_fault_msg,
+    "8 rounds + 33 retries must record one scroll reach fault, got \{bad_got.length()}",
+  )
+  srf_check(faults_stop.v == orig_stop, "scope.exit must restore faults_stop")
+}

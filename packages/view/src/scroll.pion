@@ -1,6 +1,5 @@
 import "dmath"
 import "flex"
-import "halt"
 import "collections"
 import "signals"
 
@@ -2317,15 +2316,24 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           if told {
             // (what reads them may change what it holds (room kept at its foot for its bar, or for what is tucked
             // over its top): measured again till it comes out as it was, in this same layout)
+            // Check bounds before re-running s.fill so <= 8 converging rounds and <= 32 overtaken (!stands)
+            // retries behave identically, while a runaway loop (> 8 reach-changing rounds or > 32 overtaken
+            // retries) breaks right after measure_reach has measured held and updated last_whole/s.seen/reach
+            // without leaving an unmeasured extra fill. Count `rounds` and `retries` separately so valid mixed
+            // sequences (up to 8 + 32 = 40 iterations) are not cut short. Reporting via fault() keeps
+            // halt::saying in tests/tools (faults_stop == true) and deduplicates a single report via fault_told
+            // in apps and FaultScope without halting the process or tripping an enclosing View::boundary.
             let mut rounds = 0
+            let mut retries = 0
             while measure_reach(held, w, wm, h, hm) is Some(told) {
+              // (one done over is no round: its list has it done so a few times in a row at most)
+              if told { rounds = rounds + 1 } else { retries = retries + 1 }
+              if rounds > 8 || retries > 32 {
+                fault("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on")
+                break
+              }
               // (what shows of it made again by that: made and measured in turn)
               (s.fill)(Option::None, Option::None, true)
-              // (one done over is no round: its list has it done so a few times in a row at most)
-              if told { rounds = rounds + 1 }
-              if rounds > 8 {
-                halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
-              }
             }
           } else {
             last_whole.v = sizes(held, w, wm, h, hm).1
