@@ -4562,6 +4562,8 @@ static void win_player_device_restored(View *v) {
   if (win_player_lost_decoder(v)) return;
   if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
     win_scrub_show(v, p->scrub_shown_ms);
+  } else if (p->scrubbing && p->scrub_last_ms >= 0.0 && !p->scrub_unavailable) {
+    win_scrub_schedule(v, p->scrub_last_ms, 0, false);
   } else {
     win_player_render_frame(v, true);
   }

@@ -346,8 +346,15 @@ struct WinScrubGpuBlit {
     if (sd.Width == 0 || sd.Height == 0) return false;
 
     rot = ((rot % 360) + 360) % 360;
+    ComPtr<ID3D11Device> src_dev;
+    src_tex->GetDevice(&src_dev);
+    if (src_dev.Get() != dev.Get()) return false;
     ComPtr<ID3D11Device> locked_dev;
     if (FAILED(dxgi_mgr->LockDevice(dev_handle, IID_PPV_ARGS(&locked_dev), TRUE))) return false;
+    if (locked_dev.Get() != dev.Get()) {
+      dxgi_mgr->UnlockDevice(dev_handle, FALSE);
+      return false;
+    }
     bool ok = false;
     if (mt) mt->Enter();
 
@@ -549,6 +556,7 @@ struct WinScrubWindowMsg {
 };
 
 static bool win_scrub_show(View *v, double ms, std::shared_ptr<WinScrubFrames> *hit_out = NULL);
+static void win_scrub_stop_session(WinPlayer *p);
 
 static void win_scrub_frame_ui(void *arg) {
   WinScrubFrameMsg *m = (WinScrubFrameMsg *)arg;
@@ -604,6 +612,7 @@ static void win_scrub_window_ui(void *arg) {
                p->scrub_frames->height, p->scrub_frames->gpu_frames.empty() ? "" : " hw");
         } else if (m->reader_failed) {
           p->scrub_unavailable = true;
+          win_scrub_stop_session(p);
         }
         if (m->done_idle && m->target_seq >= p->scrub_target_seq) {
           p->scrub_decoding = false;
@@ -659,6 +668,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
   int fast_dir = 0;
   int fast_streak = 0;
   bool prefetch_only = false;
+  bool io_cancellable = false;
   double decoding_target_ms = -1.0;
   ComPtr<WinByteStream> io_stream;
 
@@ -699,7 +709,9 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
       target_seq = seq;
       prefetch_only = prefetch;
       // If the worker is blocked waiting on network bytes for a far-away stale target, cancel that read now.
-      if (!prefetch && io_stream && decoding_target_ms >= 0.0 && fabs(ms - decoding_target_ms) > 500.0) {
+      // Never cancel while open_reader() is still parsing container headers (which does not depend on target_ms).
+      if (!prefetch && io_cancellable && io_stream && decoding_target_ms >= 0.0 &&
+          fabs(ms - decoding_target_ms) > 500.0) {
         EnterCriticalSection(&cache->mu);
         bool blocked = io_stream->sync_waiters > 0;
         if (!blocked) {
@@ -830,6 +842,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
         if (stream) {
           cancel->detach(stream.Get());
           AcquireSRWLockExclusive(&mu);
+          io_cancellable = false;
           if (io_stream.Get() == stream.Get()) io_stream.Reset();
           ReleaseSRWLockExclusive(&mu);
           stream->Close();
@@ -947,6 +960,9 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
               return false;
             }
           }
+          AcquireSRWLockExclusive(&mu);
+          io_cancellable = true;
+          ReleaseSRWLockExclusive(&mu);
           return true;
         };
 
@@ -1652,7 +1668,7 @@ struct WinScrubSession : std::enable_shared_from_this<WinScrubSession> {
             post_window(req_seq, std::move(frames), false, !preempted);
           } else if (!preempted) {
             handled_seq = req_seq;
-            if (!presented_any && !target_presented && !req_prefetch) {
+            if (!presented_any && !target_presented && !req_prefetch && !hit_eos) {
               post_window(req_seq, nullptr, true, true);
               break;
             }
@@ -1690,6 +1706,10 @@ static void win_scrub_on_device_lost(WinPlayer *p) {
   if (p->scrub_cancel) p->scrub_cancel->bump();
   p->scrub_frames.reset();
   p->scrub_decoding = false;
+  if (p->scrubbing) {
+    p->scrub_served = false;
+    if (p->scrub_last_ms >= 0.0) p->scrub_owed_ms = p->scrub_last_ms;
+  }
 }
 
 static void win_scrub_reset(WinPlayer *p) {

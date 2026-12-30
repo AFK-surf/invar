@@ -2630,11 +2630,16 @@ static void check_scrub_cache() {
     WinPlayer dummy;
     dummy.scrub_cancel = std::make_shared<WinScrubCancel>();
     int gen0 = dummy.scrub_cancel->gen.load();
+    dummy.scrubbing = true;
+    dummy.scrub_served = true;
+    dummy.scrub_last_ms = 1234.0;
     dummy.scrub_frames = newer;
     dummy.scrub_decoding = true;
     win_scrub_on_device_lost(&dummy);
     CHECK(dummy.scrub_frames == nullptr);
     CHECK(!dummy.scrub_decoding);
+    CHECK(!dummy.scrub_served);
+    CHECK(dummy.scrub_owed_ms == 1234.0);
     CHECK(dummy.scrub_cancel->gen.load() == gen0 + 1);
   }
 }
