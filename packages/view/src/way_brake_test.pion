@@ -1,3 +1,4 @@
+import "flex"
 import "signals"
 
 ///|
@@ -50,4 +51,52 @@ test "way_brake: a slowing is told of what it can move apart alone, the last to 
   shown.set(false)
   tree.frame(200.0, 200.0, now=40.0) |> ignore
   gd_check(tree.way_brakes.length() == 2 && apex(0.0, 100.0) == 45.0, "let go with its node")
+}
+
+///|
+test "way_brake: a resize turning toward a smaller natural height reports its own apex, even in a group" {
+  for paired in [false, true] {
+    let height = signals::signal(67.0)
+    let other = signals::signal(20.0)
+    let boxes : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      boxes.push(root)
+      for size in [height, other] {
+        root.box(fn(frame) {
+          boxes.push(frame)
+          frame.box(fn(content) { content.height(fn() { Some(size.get()) }) })
+        })
+      }
+    })
+    let (root, a, b) = (boxes[0], boxes[1], boxes[2])
+    tree.frame(320.0, 800.0, now=100.0)
+    tree.event(100.0, fn() {
+      a.resizes()
+      height.set(227.0)
+      if paired {
+        b.resizes()
+        other.set(420.0)
+      }
+    })
+    tree.frame(320.0, 800.0, now=200.0)
+    gd_check(!tree.has_way_brakes(), "starting from rest says nothing")
+    guard flex::come_state(tree.nodes[a.at].flex.style, 200.0) is Some((h, v)) else { panic("missing resize") }
+    gd_check(h > 67.0 && v > 0.0, "the box is growing")
+    tree.event(200.0, fn() {
+      a.resizes()
+      height.set(67.0)
+    })
+    tree.frame(320.0, 800.0, now=200.0)
+    let style = tree.nodes[a.at].flex.style
+    let brake = if paired {
+      guard style.come_group() is Some(g) else { panic("missing resize group") }
+      gd_check(g.t1 == 0.0 && tree.nodes[b.at].flex.style.come_v() > 0.0, "the other box keeps growing")
+      flex::come_turn_brake_ms(h, v, 67.0, along=flex::ComeWith::{ start: g.at, ends: style.come_ends() })
+    } else {
+      flex::come_turn_brake_ms(h, v, 67.0)
+    }
+    let apex = tree.way_brake_apex(Some(root.id()), a.id(), b.id(), 200.0, 200.0)
+    gd_check(brake > 0.0 && (apex - 200.0 - brake).abs() < 1.0e-7, "say when this box actually turns")
+    tree.dispose()
+  }
 }

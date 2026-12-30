@@ -1,0 +1,100 @@
+import "signals"
+import "view"
+
+///|
+fn resize_test_frame(col : view::View, height : signals::Signal[Double]) -> view::View {
+  col.box(fn(frame) {
+    frame.fills_across(true).shrink(0.0)
+    frame.box(fn(content) { content.height(fn() { Some(height.get()) }) })
+  })
+}
+
+///|
+test "resizes: changing one target twice keeps both speeds and a real step below them is still seen" {
+  for step in [false, true] {
+    let a = signals::signal(67.0)
+    let b = signals::signal(107.0)
+    let extra = signals::signal(0.0)
+    let boxes : Array[view::View] = []
+    let t = Tester::tree(fn(root : view::View) {
+      boxes.push(root)
+      boxes.push(resize_test_frame(root, a))
+      root.box(fn(mid) { mid.height(68.0) })
+      boxes.push(resize_test_frame(root, b))
+      boxes.push(root.box(fn(v) {
+        v.height(48.0).ground(0x774455FFL).says(view::said(view::Role::Button, label="Answer")).drawn_off(fn() { (0.0, extra.get()) })
+      }))
+    }, w=360.0, h=700.0, transitions_only=false)
+    t.motion = MotionJudged::Count
+    let (root, first, second, below) = (boxes[0], boxes[1], boxes[2], boxes[3])
+    for _ in 0..<12 { t.frame(ms=1000.0 / 60.0) }
+    view::transition(fn() {
+      first.resizes()
+      a.set(227.0)
+      second.resizes()
+      b.set(67.0)
+    }, within=root)
+    for i in 0..<48 {
+      if i == 6 || i == 8 {
+        let one = first.height_going_now()
+        let two = second.height_going_now()
+        let y = below.placed_now().1
+        view::transition(fn() {
+          second.resizes()
+          b.set(if i == 6 { 107.0 } else { 67.0 })
+          if step && i == 8 { extra.set(23.0) }
+        }, within=root)
+        debug_assert(one.1 > 0.0 && two.1 < 0.0, "the second box is still braking when asked to shrink again")
+        debug_assert(first.height_going_now() == one && second.height_going_now() == two, "keep both ways continuous")
+        debug_assert(below.placed_now().1 == y, "nothing jumps in layout")
+      }
+      t.frame(ms=1000.0 / 60.0)
+    }
+    debug_assert(below.placed_now().1 == 227.0 + 68.0 + 67.0, "both heights settled")
+    debug_assert((sizes_steady.found.length() > 0) == step, "only the extra offset steps")
+    t.dispose()
+  }
+}
+
+///|
+test "resizes: a gap may turn after an action while the box slows, but not by itself or later" {
+  for grow in [true, false] {
+    for change in [(true, false), (false, false), (true, true)] {
+      let (action, step) = change
+      let (from, goal) = if grow { (67.0, 227.0) } else { (227.0, 67.0) }
+      let size = signals::signal(from)
+      let y = signals::signal(0.0)
+      let extra = signals::signal(0.0)
+      let boxes : Array[view::View] = []
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(col) {
+          col.fills_across(true).shrink(0.0).drawn_off(fn() { (0.0, y.get()) })
+          let line = fn(words : String) {
+            col.box(fn(v) { v.width(192.0).height(32.0).words(words, ink=0x111111FFL, look=view::words_plain) })
+          }
+          boxes.push(col)
+          line("Top")
+          boxes.push(resize_test_frame(col, size))
+          line("Under").drawn_off(fn() { (0.0, extra.get()) })
+        })
+      }, w=350.0, h=990.0, transitions_only=false)
+      t.motion = MotionJudged::Count
+      for _ in 0..<8 { t.frame(ms=1000.0 / 60.0) }
+      for i in 0..<60 {
+        if i == 0 || i == 6 {
+          if i == 0 || action { rows_steady_action() }
+          view::transition(fn() {
+            boxes[1].resizes()
+            size.set(if i == 0 { goal } else { from })
+          }, within=boxes[0])
+        }
+        if i < 49 { y.update(fn(p) { p + 11.0 }) }
+        if step && i == 33 { extra.set(8.0) }
+        if step && i == 36 { extra.set(0.0) }
+        t.frame(ms=1000.0 / 60.0)
+      }
+      debug_assert((gaps_steady.found.length() > 0) == (!action || step), "only an action explains the brake")
+      t.dispose()
+    }
+  }
+}

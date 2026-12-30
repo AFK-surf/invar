@@ -165,7 +165,9 @@ fn come_turned(v : Double, far : Double, along : Option[ComeWith]) -> ComeTurn {
   let w = come_turn_w(v)
   let stop = move_stop_points(v)
   let a_stop = speed * speed / (2.0 * stop)
-  let mut s = 0.0
+  // Even at the goal, braking carries us past it. Start with that distance when the gap alone
+  // would give the way back no time and stop the iteration before it finds the turn.
+  let mut s = if far.abs() < 0.5 { stop } else { 0.0 }
   let mut a = a_stop
   let mut t1 = 0.0
   let mut dur = 0.0
@@ -380,16 +382,21 @@ pub fn come_turn_brake_ms(from : Double, v : Double, goal : Double, along? : Com
 
 ///|
 /// How long (ms) from the moment its way was said an item coming or going (Style's come_*) goes on away from where it
-/// goes before it turns: with its group where it goes in one (come_group_way), else its own (come_turn_brake_ms). None
-/// on a way said by a curve, which keeps no speed, nor one of a curtain.
+/// goes before it turns. A group brakes together only when all its moving members turn back. A curve keeps no
+/// speed, and a curtain turns as a whole, never at an individual slot.
 pub fn come_brake_ms(s : Style) -> Double {
   let come = s.come_style()
-  if s.come_curtain() is Some(_) || !known(come.come_goal) || !(come.come_v * (come.come_goal - come.come_from) < 0.0) {
+  if s.come_curtain() is Some(_) || !known(come.come_goal) || come.come_v == 0.0 {
     return 0.0
   }
   match (come.come_group, come.come_spec) {
-    (Some(g), _) if g.set => if g.spec is None && g.v < 0.0 { g.t1 } else { 0.0 }
+    (Some(g), _) if g.set =>
+    match come.come_turn {
+      Some(tr) => tr.t1
+      Option::None => g.t1
+    }
     (_, Some(_)) => 0.0
+    _ if !(come.come_v * (come.come_goal - come.come_from) < 0.0) => 0.0
     _ => come_turn_brake_ms(come.come_from, come.come_v, plan_of(s, come.come_goal))
   }
 }
@@ -497,6 +504,13 @@ pub fn come_way_by(from : Double, v : Double, goal : Double, plan : Double, t : 
   }
   // (turned back: slowing at one rate to rest, then its way back from there set out still and gaining as it slowed)
   let tr = come_turned_kept(v, plan - from, along, kept, turn?=turn)
+  come_turned_on(tr, from, goal, t)
+}
+
+///|
+/// Sample a turn already timed for this way, whether alone or ending with its group.
+fn come_turned_on(tr : ComeTurn, from : Double, goal : Double, t : Double) -> (Double, Double) {
+  let v = tr.v
   // (at its end, there: its slowing and its way back as long as come_way_ms says, to the bit)
   if t >= tr.t1 + tr.dur {
     return (goal, 0.0)
@@ -510,14 +524,10 @@ pub fn come_way_by(from : Double, v : Double, goal : Double, plan : Double, t : 
 }
 
 ///|
-/// What comes or goes down one column at one moment, with what was on its way there then (a
-/// change come while others go is put with what is left of theirs, one whole going to where it all ends): one way for
-/// all of it, each item its share. Its speed (`v`, points a ms) the items' toward where each goes, summed, and how far
-/// all of them go (`far`, the most of any); turned away from where it goes (v < 0), all of it slows as one first, each
-/// on along its own speed by that one slowing (at one rate, `a`, `t1` long, carried `s`: as come_turned's), then one way
-/// back from where each has come to, `dur` long, set out still and gaining as all of it slowed (come_back_path); else one Move from rest or on from `v` (no faster
-/// than it goes past where it goes: ω·D), `dur` long. Said once, at the moment it is said for (come_group_set); read by
-/// flex alone, each item laid out by it (come_height).
+/// Items changing in one column at one moment finish together. A curve said for the group sets their progress.
+/// Otherwise each keeps its own velocity. Only when every moving item is turning back do they brake together:
+/// their summed speed toward their goals (`v`) is then negative, they stop at `t1` and return over `dur` ms.
+/// For all other groups `t1` is zero and `dur` covers the longest member's whole way, including its own turn.
 pub struct ComeGroup {
   pub at : Double
   pub members : Array[Style]
@@ -619,8 +629,10 @@ pub fn CurtainRun::set_whole(self : CurtainRun, idx : Int, natural : Double) -> 
   if self.goal_total > 0.0 {
     self.goal_total = self.total
   }
-  self.turn = Option::None
-  if !(self.group is Some(g) && g.set) {
+  if self.group is Some(g) && g.set {
+    self.turn = come_group_turn(g, self.from_total, self.v_total, self.goal_total)
+  } else {
+    self.turn = Option::None
     self.ends = self.at + come_way_ms(self.from_total, self.v_total, self.goal_total)
   }
 }
@@ -650,7 +662,7 @@ pub fn CurtainRun::state_on(self : CurtainRun, t : Double) -> (Double, Double) {
     return (self.goal_total, 0.0)
   }
   let (r, v) = match self.group {
-    Some(g) if g.set => come_group_way_scalar(g, self.from_total, self.v_total, self.goal_total, t)
+    Some(g) if g.set => come_group_way_scalar(g, self.from_total, self.v_total, self.goal_total, t, self.turn)
     _ => come_way_by(self.from_total, self.v_total, self.goal_total, self.goal_total, t, turn?=curtain_turn(self))
   }
   (fmax(fmin(r, self.total), 0.0), v)
@@ -763,7 +775,8 @@ pub fn CurtainRun::slot_height_at(self : CurtainRun, idx : Int, at : Double) -> 
 /// it holds no more than one: that one goes its own way (come_way), so as it always did.
 /// Each distinct `CurtainRun` referenced by members participates as a single scalar member `(from_total, v_total, goal_total)`.
 pub fn come_group_set(g : ComeGroup) -> Unit {
-  let plain : Array[Style] = []
+  // Signed distance and initial speed, once per item or whole curtain.
+  let ways : Array[(Double, Double)] = []
   let curtains : Array[CurtainRun] = []
   for m in g.members {
     match m.come_curtain() {
@@ -777,12 +790,16 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
         }
         if !seen {
           curtains.push(run)
+          ways.push((run.goal_total - run.from_total, run.v_total))
         }
       }
-      Option::None => plain.push(m)
+      Option::None => {
+        let c = m.come_style()
+        ways.push((c.come_goal - c.come_from, c.come_v))
+      }
     }
   }
-  if plain.length() + curtains.length() < 2 {
+  if ways.length() < 2 {
     for m in g.members {
       if m.come_style().come_group is Some(_) {
         m.come_mut().come_group = Option::None
@@ -799,119 +816,124 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
     }
     return
   }
+  let mut far = 0.0
+  let mut d = 0.0
   let mut v = 0.0
-  for m in plain {
-    let d = m.come_style().come_goal - m.come_style().come_from
-    v = v + (if d >= 0.0 { m.come_style().come_v } else { -m.come_style().come_v })
-  }
-  for run in curtains {
-    let d = run.goal_total - run.from_total
-    v = v + (if d >= 0.0 { run.v_total } else { -run.v_total })
+  let mut all_back = true
+  for way in ways {
+    let (delta, speed) = way
+    far = fmax(far, delta.abs())
+    d = d + delta.abs()
+    v = v + (if delta >= 0.0 { speed } else { -speed })
+    if speed != 0.0 && delta * speed >= 0.0 {
+      all_back = false
+    }
   }
   g.v = v
-  // (its way said: that long on that curve, from where each is, whatever its speed)
+  g.d = d
+  g.t1 = 0.0
+  g.s = 0.0
+  g.a = 0.0
+  g.w = 0.0
   match g.spec {
     Some((ms, _)) if ms > 0.0 => {
       g.v = 0.0
       g.dur = ms
-      g.d = 0.0
-      for m in plain {
-        g.d = g.d + (m.come_style().come_goal - m.come_style().come_from).abs()
-      }
-      for run in curtains {
-        g.d = g.d + (run.goal_total - run.from_total).abs()
-      }
-      for run in curtains {
-        run.group = Some(g)
-        run.ends = g.at + ms
-      }
-      for m in g.members {
-        let come = m.come_mut()
-        come.come_group = Some(g)
-        come.come_ends = g.at + ms
-        come.come_plan = come.come_goal
-      }
-      g.set = true
-      return
     }
-    _ => ()
+    _ if all_back && v < 0.0 => come_group_brake(g, ways, far)
+    _ => {
+      // Only a group at rest can settle a subpixel move at once. A turn needs time to brake too.
+      let mut dur = if all_back { come_move_ms(far, 0.0, Option::None) } else { move_ms(far) }
+      for way in ways {
+        let (delta, speed) = way
+        if speed != 0.0 && delta * speed <= 0.0 {
+          dur = fmax(dur, come_way_ms(0.0, speed, delta))
+        }
+      }
+      g.dur = dur
+    }
   }
-  // (turned away as a whole: slowing at one rate to rest, as one (come_turned's, of its speed and how far all of it
-  // goes back: its gain then a Move's from rest for all of it, ω²·D, where it is all but still), each carried as far as
-  // its own speed is of the group's, then its way back from there; what each then goes worked out again from how far
-  // that carries it, the same number of times)
-  let speed = -v
-  let w = if v < 0.0 { come_turn_w(v) } else { 0.0 }
-  let a_stop = if v < 0.0 { speed * speed / (2.0 * move_stop_points(v)) } else { 0.0 }
-  let mut s = 0.0
-  let mut a = a_stop
-  let mut far = 0.0
-  let mut dd = 0.0
-  let mut t1 = 0.0
-  let mut dur = 0.0
-  let measure = fn(s : Double) {
-    let mut far = 0.0
-    let mut dd = 0.0
-    for m in plain {
-      let start = if v < 0.0 { m.come_style().come_from + m.come_style().come_v * s / v } else { m.come_style().come_from }
-      let d = (m.come_style().come_goal - start).abs()
-      far = fmax(far, d)
-      dd = dd + d
-    }
-    for run in curtains {
-      let start = if v < 0.0 { run.from_total + run.v_total * s / v } else { run.from_total }
-      let d = (run.goal_total - start).abs()
-      far = fmax(far, d)
-      dd = dd + d
-    }
-    (far, dd)
-  }
-  if v < 0.0 {
-    for _ in 0..<come_turn_rounds {
-      let (f, d) = measure(s)
-      t1 = speed / a
-      let du = come_move_ms(f, t1, Option::None)
-      let om = if du > 0.0 { move_k / du } else { 0.0 }
-      let a_move = om * om * d * move_start_gain
-      if a_move <= 0.0 {
-        break
-      }
-      let was = a
-      a = 1.0 / ((1.0 - w) / a_stop + w / a_move)
-      s = -(speed * speed / (2.0 * a))
-      if (a - was).abs() <= 1.0e-12 * a {
-        break
-      }
-    }
-    t1 = speed / a
-  }
-  let (f, d) = measure(s)
-  far = f
-  dd = d
-  dur = if v < 0.0 { come_move_ms(far, t1, Option::None) } else if far < 0.5 { 0.0 } else { move_ms(far) }
-  g.s = s
-  g.t1 = t1
-  g.a = a
-  g.w = w
-  g.d = dd
-  g.dur = dur
-  let ends = g.at + (if v < 0.0 { t1 + g.dur } else { g.dur })
+  let ends = g.at + (g.t1 + g.dur)
   for run in curtains {
     run.group = Some(g)
     run.ends = ends
+    run.turn = come_group_turn(g, run.from_total, run.v_total, run.goal_total)
   }
   for m in g.members {
     let come = m.come_mut()
     come.come_group = Some(g)
     come.come_ends = ends
     come.come_plan = come.come_goal
+    // A slot keeps its reference to the curtain in this same field.
+    if m.come_curtain() is None {
+      come.come_turn = come_group_turn(g, come.come_from, come.come_v, come.come_plan)
+    }
   }
   g.set = true
 }
 
 ///|
+/// Time each individual turn once, so layout and read-only probes sample the same path.
+fn come_group_turn(g : ComeGroup, from : Double, v : Double, goal : Double) -> Option[ComeTurn] {
+  if v == 0.0 || come_toward(from, v, goal) || g.t1 > 0.0 || (g.spec is Some((ms, _)) && ms > 0.0) {
+    return Option::None
+  }
+  let along = ComeWith::{ start: g.at, ends: g.at + g.dur }
+  Some(come_turned(v, goal - from, Some(along)))
+}
+
+///|
+fn come_group_brake(g : ComeGroup, ways : Array[(Double, Double)], initial_far : Double) -> Unit {
+  // (turned away as a whole: slowing at one rate to rest, as one (come_turned's, of its speed and how far all of it
+  // goes back: its gain then a Move's from rest for all of it, ω²·D, where it is all but still), each carried as far as
+  // its own speed is of the group's, then its way back from there; what each then goes worked out again from how far
+  // that carries it, the same number of times)
+  let v = g.v
+  let speed = -v
+  let w = come_turn_w(v)
+  let stop = move_stop_points(v)
+  let a_stop = speed * speed / (2.0 * stop)
+  // As in come_turned, count the braking distance even if every member is already near its goal.
+  let mut s = if initial_far < 0.5 { -stop } else { 0.0 }
+  let mut a = a_stop
+  let measure = fn(s : Double) {
+    let mut far = 0.0
+    let mut dd = 0.0
+    for way in ways {
+      let d = (way.0 - way.1 * s / v).abs()
+      far = fmax(far, d)
+      dd = dd + d
+    }
+    (far, dd)
+  }
+  for _ in 0..<come_turn_rounds {
+    let (f, d) = measure(s)
+    let t1 = speed / a
+    let du = come_move_ms(f, t1, Option::None)
+    let om = if du > 0.0 { move_k / du } else { 0.0 }
+    let a_move = om * om * d * move_start_gain
+    if a_move <= 0.0 {
+      break
+    }
+    let was = a
+    a = 1.0 / ((1.0 - w) / a_stop + w / a_move)
+    s = -(speed * speed / (2.0 * a))
+    if (a - was).abs() <= 1.0e-12 * a {
+      break
+    }
+  }
+  let (far, d) = measure(s)
+  g.s = s
+  g.t1 = speed / a
+  g.a = a
+  g.w = w
+  g.d = d
+  g.dur = come_move_ms(far, g.t1, Option::None)
+}
+
+///|
 /// Where a scalar member `(from, v, goal)` of group `g` is `t` ms on from the group's moment, and how fast (points a ms).
-fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double, t : Double) -> (Double, Double) {
+fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double, t : Double, turn : Option[ComeTurn]) -> (Double, Double) {
   match g.spec {
     Some((ms, curve)) if ms > 0.0 => {
       if t >= ms {
@@ -925,7 +947,8 @@ fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double
     }
     _ => ()
   }
-  if g.v < 0.0 {
+  if t <= 0.0 { return (from, v) }
+  if g.t1 > 0.0 {
     let k = v / g.v
     if t <= g.t1 {
       let x = g.v * t + g.a * t * t / 2.0
@@ -935,22 +958,19 @@ fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double
     let (y, yv) = if g.d > 0.0 { come_back_path(1.0, g.a / g.d, g.w, t - g.t1, g.dur) } else { (0.0, 0.0) }
     (start + (goal - start) * (1.0 - y), -(goal - start) * yv)
   } else {
-    let (p, pv) = if g.d <= 0.0 || g.dur <= 0.0 || t >= time_gone(g.dur, 0.0) {
-      (1.0, 0.0)
-    } else {
-      let gv = fmin(g.v, move_k / g.dur * g.d)
-      let (off, ov) = move_path(-g.d, gv, t, g.dur)
-      (1.0 + off / g.d, ov / g.d)
-    }
-    (from + (goal - from) * p, (goal - from) * pv)
+    // Sharing one fraction of the distance would replace each velocity by its share of the sum.
+    if turn is Some(tr) { return come_turned_on(tr, from, goal, t) }
+    let (off, ov) = move_path(from - goal, v, t, g.dur)
+    (goal + off, ov)
   }
 }
 
 ///|
 /// Where item `s` of group `g` is `t` ms on from the group's moment, going to `goal` now, and how fast (points a ms):
-/// its share of the group's way.
+/// with its turn timed for the end the group set.
 fn come_group_way(g : ComeGroup, s : Style, goal : Double, t : Double) -> (Double, Double) {
-  come_group_way_scalar(g, s.come_style().come_from, s.come_style().come_v, goal, t)
+  let c = s.come_style()
+  come_group_way_scalar(g, c.come_from, c.come_v, goal, t, c.come_turn)
 }
 
 ///|
@@ -1211,7 +1231,7 @@ fn curtain_slot_height_on_ro(r : CurtainRun, idx : Int, t : Double) -> Double {
     r.goal_total
   } else {
     let (rv, _) = match r.group {
-      Some(g) if g.set => come_group_way_scalar(g, r.from_total, r.v_total, r.goal_total, t)
+      Some(g) if g.set => come_group_way_scalar(g, r.from_total, r.v_total, r.goal_total, t, r.turn)
       _ => come_way_by(r.from_total, r.v_total, r.goal_total, r.goal_total, t, turn?=curtain_turn_ro(r))
     }
     fmax(fmin(rv, r.total), 0.0)
@@ -1278,7 +1298,7 @@ fn curtain_content_dy_ro(r : CurtainRun, idx : Int, come_now : Double, natural :
     goal_total
   } else {
     let (rv, _) = match r.group {
-      Some(g) if g.set => come_group_way_scalar(g, r.from_total, r.v_total, goal_total, t)
+      Some(g) if g.set => come_group_way_scalar(g, r.from_total, r.v_total, goal_total, t, r.turn)
       _ => come_way_by(r.from_total, r.v_total, goal_total, goal_total, t, turn?=curtain_turn_ro(r))
     }
     fmax(fmin(rv, total), 0.0)

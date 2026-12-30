@@ -1,0 +1,149 @@
+fn group_item(from : Double, v : Double, goal : Double) -> Style {
+  let s = Style::new()
+  let c = s.come_mut()
+  c.come_from = from
+  c.come_v = v
+  c.come_goal = goal
+  c.come_to = 1.0
+  c.come_at = 100.0
+  c.come_now = 100.0
+  s
+}
+
+fn group_sample(s : Style, t : Double) -> (Double, Double) {
+  match come_state(s, 100.0 + t) {
+    Some(state) => state
+    Option::None => panic("missing group member")
+  }
+}
+
+test "ComeGroup: mixed directions and unequal speeds share an end without exchanging velocity" {
+  // The net speed toward the goals can be positive, zero or negative. A resting member must stay
+  // at rest at the join, even when its neighbour is moving fast.
+  for speeds in [(0.5, 0.3), (0.3, 0.3), (0.1, 0.6), (1.2, 0.0), (0.4, -0.1)] {
+    let a = group_item(100.0, speeds.0, 180.0)
+    let b = group_item(110.0, speeds.1, 70.0)
+    let g = ComeGroup::new(100.0)
+    g.members.push(a)
+    g.members.push(b)
+    come_group_set(g)
+    let dur = fmax(come_way_ms(100.0, speeds.0, 180.0), come_way_ms(110.0, speeds.1, 70.0))
+    let along = ComeWith::{ start: g.at, ends: g.at + dur }
+    for s in g.members {
+      let c = s.come_mut()
+      let (from, v, goal) = (c.come_from, c.come_v, c.come_goal)
+      debug_assert(c.come_ends == along.ends && group_sample(s, dur) == (goal, 0.0), "settle together")
+      debug_assert(group_sample(s, 0.0) == (from, v), "keep each initial velocity")
+      let slope = (group_sample(s, 0.001).0 - from) / 0.001
+      debug_assert((slope - v).abs() < 0.0001, "the position has that derivative too")
+      debug_assert(come_brake_ms(s) == come_turn_brake_ms(from, v, goal, along~), "each turns on its own path")
+      for t in [1.0, 30.0, 80.0, 150.0] {
+        c.come_now = g.at + t
+        let expected = come_way(from, v, goal, t, along~)
+        let (h, speed) = group_sample(s, t)
+        debug_assert((h - expected.0).abs() < 1.0e-9 && (speed - expected.1).abs() < 1.0e-9, "individual path")
+        debug_assert(come_height_probe(s, goal).0 == h && come_height(s, goal) == h, "probe and layout agree")
+      }
+    }
+  }
+}
+
+test "ComeGroup: braking at the goal or within half a point returns from the apex, alone and together" {
+  for sign in [-1.0, 1.0] {
+    for gap in [0.0, 0.001, 0.49] {
+      let v = sign * 0.5
+      let goal = 100.0 - sign * gap
+      let a = group_item(100.0, v, goal)
+      let g = ComeGroup::new(100.0)
+      g.members.push(a)
+      g.members.push(group_item(50.0, 0.4, 250.0))
+      come_group_set(g)
+      for grouped in [false, true] {
+        let sample = fn(t : Double) { if grouped { group_sample(a, t) } else { come_way(100.0, v, goal, t) } }
+        let stop = if grouped { come_brake_ms(a) } else { come_turn_brake_ms(100.0, v, goal) }
+        let dur = if grouped { a.come_ends() - g.at } else { come_way_ms(100.0, v, goal) }
+        debug_assert(stop > 0.0 && dur > stop && sample(0.0) == (100.0, v), "brake before coming back")
+        let (before, incoming) = sample(stop - 0.001)
+        let (after, outgoing) = sample(stop + 0.001)
+        let apex = 100.0 + v * stop / 2.0
+        debug_assert((before - apex).abs() < 1.0e-6 && (after - apex).abs() < 1.0e-6, "no step at the turn")
+        debug_assert(incoming * v > 0.0 && outgoing * v < 0.0 && (incoming - outgoing).abs() < 0.0001, "turn through rest")
+        debug_assert(sample(dur) == (goal, 0.0), "finish at the goal")
+      }
+    }
+  }
+}
+
+test "ComeGroup: a shared brake carries each member to the turn even when every goal is close" {
+  for gap in [0.001, 0.49, 0.5] {
+    for speed in [0.0, -0.3] {
+      let a = group_item(100.0, 0.5, 100.0 - gap)
+      let b = group_item(150.0, speed, 150.0 + gap)
+      let g = ComeGroup::new(100.0)
+      g.members.push(a)
+      g.members.push(b)
+      come_group_set(g)
+      let stop = come_brake_ms(a)
+      debug_assert(stop > 0.0 && g.dur > 0.0 && (speed == 0.0 || come_brake_ms(b) == stop), "stop together, then return")
+      for s in g.members {
+        let c = s.come_style()
+        let apex = c.come_from + c.come_v * stop / 2.0
+        for t in [stop - 0.001, stop + 0.001] {
+          let (h, v) = group_sample(s, t)
+          debug_assert((h - apex).abs() < 1.0e-6 && v.abs() < 0.0001, "meet at rest at the end of the brake")
+        }
+        debug_assert(group_sample(s, stop + g.dur) == (c.come_goal, 0.0), "return together")
+      }
+    }
+  }
+}
+
+test "ComeGroup: a shared brake and an explicit group curve each replace individual turns" {
+  let a = group_item(100.0, 0.5, 180.0)
+  let b = group_item(110.0, 0.3, 70.0)
+  let g = ComeGroup::new(100.0)
+  g.members.push(a)
+  g.members.push(b)
+  come_group_set(g)
+  debug_assert(come_brake_ms(a) == 0.0 && come_brake_ms(b) > 0.0, "only the second turns")
+  a.come_mut().come_v = -0.5
+  come_group_set(g)
+  let stop = come_brake_ms(a)
+  debug_assert(stop > 0.0 && stop == come_brake_ms(b), "both reverse together")
+  for s in g.members {
+    debug_assert(group_sample(s, 0.0).1 == s.come_v() && group_sample(s, stop).1.abs() < 1.0e-7, "one stop")
+    debug_assert(group_sample(s, stop - 1.0).1 * group_sample(s, stop + 1.0).1 < 0.0, "both change direction")
+  }
+  g.spec = Some((200.0, fn(x : Double) { x }))
+  come_group_set(g)
+  debug_assert(come_brake_ms(a) == 0.0 && come_brake_ms(b) == 0.0, "the group curve has no brake")
+  debug_assert(group_sample(a, 50.0).0 == 120.0 && group_sample(b, 50.0).0 == 100.0, "one quarter on the curve")
+}
+
+test "ComeGroup: a curtain keeps one velocity and turn across all its slots" {
+  let run = CurtainRun::new([80.0, 80.0], 90.0, 0.3, 0.0, 100.0)
+  let g = ComeGroup::new(run.at)
+  let other = group_item(70.0, 0.6, 420.0)
+  g.members.push(other)
+  for i in 0..<2 {
+    let slot = Style::new()
+    slot.set_come_curtain(Some((run, i)))
+    g.members.push(slot)
+  }
+  come_group_set(g)
+  debug_assert(g.d == 440.0 && run.ends == other.come_ends(), "one distance for the whole curtain")
+  debug_assert(run.state_on(0.0) == (90.0, 0.3) && group_sample(other, 0.0) == (70.0, 0.6), "separate speeds")
+  let along = ComeWith::{ start: run.at, ends: run.ends }
+  guard run.turn is Some(turn) else { panic("the curtain has no turn") }
+  for t in [1.0, 40.0, 90.0, 175.0] {
+    debug_assert(run.state_on(t) == come_way(90.0, 0.3, 0.0, t, along~), "one turn for the whole curtain")
+    for i in 0..<2 {
+      let slot = g.members[i + 1]
+      debug_assert(slot.come_curtain() is Some((r, j)) && physical_equal(r, run) && j == i, "keep the slot")
+      debug_assert(curtain_slot_height_on_ro(run, i, t) == run.slot_height_on(i, t), "same aperture")
+      debug_assert(curtain_content_dy_ro(run, i, run.at + t, 80.0) == run.content_dy_on(i, t), "same slide")
+    }
+  }
+  debug_assert(run.turn is Some(saved) && physical_equal(saved, turn), "reuse the turn")
+  debug_assert(run.state_at(run.ends) == (0.0, 0.0), "closed at the shared end")
+}
