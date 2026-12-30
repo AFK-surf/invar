@@ -25564,7 +25564,7 @@ pub fn Tree::each_drawn_sizes(
         } else {
           0.0
         }
-        let rows = alive && n.interact.input.bit(input_list_rows)
+        let rows = alive && n.interact.input.bit(input_rows_for_sizes)
         let scroll_held = if alive {
           let p = n.parent()
           p >= 0 && nodes[p].scroll_held() == id_at
@@ -25604,7 +25604,7 @@ pub fn Tree::each_drawn_sizes(
         } else {
           0.0
         }
-        let rows = alive && n.interact.input.bit(input_list_rows)
+        let rows = alive && n.interact.input.bit(input_rows_for_sizes)
         let scroll_held = if alive {
           let p = n.parent()
           p >= 0 && nodes[p].scroll_held() == node_at

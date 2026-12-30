@@ -1,0 +1,28 @@
+///|
+test "window rows: a window in a page list can scroll without claiming its own pixel grid" {
+  for s in [Scroll::new(), Scroll::plain()] {
+    let faults = faults_enter()
+    let panes : Array[View] = []
+    let tree = Tree::new(fn(root : View) {
+      root.scrolls(Scroll::list(), fn(page) {
+        page.box(fn(pane) {
+          panes.push(pane)
+          pane.height(120.0).scrolls_window(s, fn() { [0, 1, 2, 3] }, fn(row, _) {
+            row.height(60.0)
+          }, est=60.0)
+        })
+      })
+    })
+    tree.set_rows_grid(3.0)
+    tree.frame(240.0, 320.0, now=0.0)
+    tree.frame(240.0, 320.0, now=16.0)
+    let said = faults.exit()
+    debug_assert(said.is_empty(), said.join("\n"))
+    let page = tree.nodes[tree.root().at].scroll_held()
+    let held = tree.nodes[panes[0].at].scroll_held()
+    debug_assert(tree.nodes[page].flex.style.rows_grid() == 3.0, "the page owns its grid")
+    debug_assert(tree.nodes[held].flex.style.rows_grid() == 0.0, "the nested window stays off the page grid")
+    debug_assert(tree.holds_rows(tree.handle(held).id()) && s.most() > 0.0, "the nested slots still move as rows")
+    tree.dispose()
+  }
+}

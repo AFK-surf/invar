@@ -2980,10 +2980,10 @@ fn View::keyboard_cover(self : View) -> Double {
 }
 
 ///|
-/// Whether node `id` holds a page's list's rows (View::scrolls as a list, Scroll::list): each of what it holds is a row,
-/// whose place is the list's, moved as the list moves it (what grows above kept where it is drawn: Scroll::grew_above).
+/// Whether node `id` holds rows whose contents are measured relative to each row for motion checks.
+/// Both a page list (Scroll::list) and the slots of View::scrolls_window can move as rows above change height.
 pub fn Tree::holds_rows(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_list_rows)
+  self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_rows_for_sizes)
 }
 
 ///|
