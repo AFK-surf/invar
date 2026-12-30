@@ -423,6 +423,7 @@ pub fn glyph_atlas_epoch() -> Int {
   hostapi::atlas_generation()
 }
 
+/// Out-of-tree text width measurement for legacy callers; prefer declarative layout primitives (`view::View::tracks` / `view::View::words`) instead.
 pub fn measure_text_width(
   text : String,
   size : Double,

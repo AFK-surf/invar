@@ -55,7 +55,8 @@ pub fn TracksKept::new() -> TracksKept {
 }
 
 ///|
-/// The widths of a table's columns and all of them together, as `share` gives them of each cell's extent (`cells`, as
+/// CSS `subgrid` / aligned same-width columns sized by measured cell text widths (`min-content` / `max-content`):
+/// the widths of a table's columns and all of them together, as `share` gives them of each cell's extent (`cells`, as
 /// they change: a row each, the head's first, a cell each; measured at the size of words `self` is at, again as that
 /// changes) and the room (`room`, as it changes). Each cell is measured once as the cells or the size of words change
 /// (each counted as one measure, Tree's work: its words shaped once for both), never as the room does; `share` works again as either changes.
