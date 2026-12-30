@@ -1006,6 +1006,40 @@ test "system_tray_activate and system_window_blur parse system_channel payloads"
   ha_assert(system_window_blur("{").is_none(), "malformed json returns None")
 }
 
+test "system_tray_hover parses system_channel tray_hover payloads" {
+  let enter_json = "{\"tray_hover\":{\"entered\":true,\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
+  match system_tray_hover(enter_json) {
+    Some(ev) => {
+      ha_assert(ev.entered, "entered true")
+      ha_assert(ev.x == 1180.0 && ev.y == 0.0 && ev.w == 28.0 && ev.h == 24.0, "enter anchor rect")
+      ha_assert(ev.work_x == 0.0 && ev.work_y == 24.0 && ev.work_w == 1512.0 && ev.work_h == 958.0, "enter work rect")
+      ha_assert(ev.scale == 2.0, "enter scale")
+    }
+    None => panic("hostapi_test: expected Some(TrayHover) for entered=true")
+  }
+  let exit_json = "{\"tray_hover\":{\"entered\":false,\"x\":-200.0,\"y\":10.0,\"w\":24.0,\"h\":24.0,\"work_x\":-1920.0,\"work_y\":0.0,\"work_w\":1920.0,\"work_h\":1040.0,\"scale\":0.0}}"
+  match system_tray_hover(exit_json) {
+    Some(ev) => {
+      ha_assert(!ev.entered, "entered false")
+      ha_assert(ev.x == -200.0 && ev.work_x == -1920.0, "negative secondary monitor coords")
+      ha_assert(ev.scale == 1.0, "zero scale defaults to 1.0")
+    }
+    None => panic("hostapi_test: expected Some(TrayHover) for entered=false")
+  }
+  let neg_scale_json = "{\"tray_hover\":{\"entered\":true,\"x\":10.0,\"y\":0.0,\"w\":20.0,\"h\":22.0,\"work_x\":0.0,\"work_y\":22.0,\"work_w\":1440.0,\"work_h\":878.0,\"scale\":-2.0}}"
+  match system_tray_hover(neg_scale_json) {
+    Some(ev) => ha_assert(ev.scale == 1.0, "negative scale defaults to 1.0")
+    None => panic("hostapi_test: expected Some(TrayHover) for negative scale")
+  }
+  ha_assert(system_tray_hover("{\"tray_hover\":{\"x\":1.0}}").is_none(), "missing entered rejected")
+  ha_assert(system_tray_hover("{\"tray_hover\":{\"entered\":1}}").is_none(), "numeric entered rejected")
+  ha_assert(system_tray_hover("{\"tray_hover\":{\"entered\":\"true\"}}").is_none(), "string entered rejected")
+  ha_assert(system_tray_hover("{\"tray_hover\":{\"entered\":null}}").is_none(), "null entered rejected")
+  ha_assert(system_tray_hover("{\"tray_hover\":true}").is_none(), "non-object tray_hover rejected")
+  ha_assert(system_tray_hover("{\"menu\":\"quit\"}").is_none(), "unrelated system event returns None")
+  ha_assert(system_tray_hover("not-json").is_none(), "invalid json returns None")
+}
+
 test "system_display_changed parses system_channel display_changed payloads" {
   ha_assert(system_display_changed("{\"display_changed\":true}"), "display_changed true")
   ha_assert(!system_display_changed("{\"display_changed\":false}"), "display_changed false rejected")

@@ -1916,7 +1916,11 @@ pub fn set_badge(n : Int) -> Unit {
 /// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
 /// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,
 /// Ctrl-click, Shift+F10) is said the same way, `kind` `"secondary"`, and `items` never pop there; Linux's tray host
-/// shows `items` itself on a right click either way; on Windows, optional `"visible": false` explicitly hides/removes
+/// shows `items` itself on a right click either way; on macOS, optional `"hover": "event"` independently opts in to
+/// `{"tray_hover": {"entered": true|false, ...}}` pointer enter/exit events (parsed via `system_tray_hover`) without
+/// affecting `"left"`, and optional `"accessibility_help"` sets VoiceOver's `accessibilityHelp` without setting the
+/// native `toolTip` (useful when omitting `"tooltip"` to draw a custom hover popover; omitting it preserves the
+/// `toolTip`-derived help, and `""` clears it); on Windows, optional `"visible": false` explicitly hides/removes
 /// the notification-area icon without auto-readding it on Explorer restart, and optional `"close_without_tray": "quit"`
 /// lets closing the primary window quit cleanly when no tray icon is shown instead of minimizing to the taskbar). Given
 /// again as what it shows changes. An app action may include `"checked": true` to show a checkmark or

@@ -8558,6 +8558,8 @@ static BOOL tray_right_event;
 static BOOL tray_pressed_hold;
 static id tray_pressed_monitor;
 static id tray_pressed_menu_observer;
+static void tray_hover_teardown(void);
+static void tray_hover_reconcile(void);
 static NSImage *tray_overlay_image;
 static CGFloat tray_explicit_length;
 
@@ -8764,6 +8766,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
   mac_terminated = YES;
   cancel_hidden_trim();
   tray_remove_pressed_monitor();
+  tray_hover_teardown();
   mac_cancel_quit_fallback_timer();
   mac_pinch_cancel_all();
   mac_pointer_lock_release();
@@ -9339,6 +9342,7 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
     if (has_pressed) {
       tray_set_pressed_hold(want_pressed);
     }
+    tray_hover_reconcile();
     return 1;
   }
 }
@@ -9418,6 +9422,199 @@ static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
   return !made_tray_menu && !made_tray_items && !tray_item;
 }
 
+#ifndef MB_MAC_MOUSE_LOCATION
+#define MB_MAC_MOUSE_LOCATION() ([NSEvent mouseLocation])
+#endif
+
+static BOOL tray_hover_event;
+static BOOL tray_hovered;
+static BOOL tray_hover_has_place;
+static MBTrayPlace tray_hover_last_place;
+static NSTrackingArea *tray_hover_area;
+static __weak NSStatusBarButton *tray_hover_button;
+static id tray_hover_owner;
+static id tray_hover_screen_observer;
+
+static MBTrayPlace tray_hover_fallback_place(void) {
+  if (tray_hover_has_place) return tray_hover_last_place;
+  MBTrayPlace zero = {0};
+  zero.scale = 1.0;
+  return zero;
+}
+
+static void tray_hover_emit(BOOL entered, MBTrayPlace place) {
+  say_system(@{
+    @"tray_hover" : @{
+      @"entered" : @(entered),
+      @"x" : @(place.sr.origin.x),
+      @"y" : @(place.sr.origin.y),
+      @"w" : @(place.sr.size.width),
+      @"h" : @(place.sr.size.height),
+      @"work_x" : @(place.vf.origin.x),
+      @"work_y" : @(place.vf.origin.y),
+      @"work_w" : @(place.vf.size.width),
+      @"work_h" : @(place.vf.size.height),
+      @"scale" : @(place.scale),
+    }
+  });
+}
+
+static void tray_hover_remove_area(void) {
+  NSStatusBarButton *old_btn = tray_hover_button;
+  if (tray_hover_area && old_btn) {
+    [old_btn removeTrackingArea:tray_hover_area];
+  }
+  tray_hover_area = nil;
+  tray_hover_button = nil;
+}
+
+static void tray_hover_remove_observer(void) {
+  if (tray_hover_screen_observer) {
+    [NSNotificationCenter.defaultCenter removeObserver:tray_hover_screen_observer];
+    tray_hover_screen_observer = nil;
+  }
+}
+
+static void tray_hover_teardown(void) {
+  tray_hover_remove_area();
+  tray_hover_remove_observer();
+  tray_hovered = NO;
+  tray_hover_event = NO;
+  tray_hover_has_place = NO;
+  tray_hover_last_place = (MBTrayPlace){0};
+  tray_hover_owner = nil;
+}
+
+static void tray_hover_clear(void) {
+  tray_hover_remove_area();
+  tray_hover_remove_observer();
+  if (tray_hovered) {
+    MBTrayPlace place = tray_hover_fallback_place();
+    tray_hovered = NO;
+    tray_hover_emit(NO, place);
+  }
+  tray_hover_event = NO;
+  tray_hover_has_place = NO;
+  tray_hover_last_place = (MBTrayPlace){0};
+  tray_hover_owner = nil;
+}
+
+static void tray_hover_switch_button(NSStatusBarButton *btn) {
+  if (tray_hover_button && tray_hover_button != btn) {
+    tray_hover_remove_area();
+    if (tray_hovered) {
+      MBTrayPlace place = tray_hover_fallback_place();
+      tray_hovered = NO;
+      tray_hover_emit(NO, place);
+    }
+  }
+}
+
+static void tray_hover_reconcile(void) {
+  if (!tray_hovered) return;
+  NSStatusBarButton *btn = tray_item.button;
+  NSWindow *bw = btn.window;
+  if (!tray_hover_event || !btn || !bw || !bw.isVisible) {
+    MBTrayPlace place = tray_hover_fallback_place();
+    tray_hovered = NO;
+    tray_hover_emit(NO, place);
+    return;
+  }
+  NSPoint mouse = MB_MAC_MOUSE_LOCATION();
+  NSPoint local = [btn convertPoint:[bw convertPointFromScreen:mouse] fromView:nil];
+  if (![btn mouse:local inRect:btn.visibleRect]) {
+    MBTrayPlace place;
+    if (tray_read_place(btn, &place, YES)) {
+      tray_hover_last_place = place;
+      tray_hover_has_place = YES;
+    } else {
+      place = tray_hover_fallback_place();
+    }
+    tray_hovered = NO;
+    tray_hover_emit(NO, place);
+  }
+}
+
+static void tray_hover_set_entered(BOOL entered, NSEvent *event) {
+  if (!tray_hover_event) return;
+  if (event && event.trackingArea && tray_hover_area && event.trackingArea != tray_hover_area) return;
+  NSStatusBarButton *btn = tray_item.button;
+  if (entered) {
+    if (tray_hovered || !btn) return;
+    MBTrayPlace place;
+    if (!tray_read_place(btn, &place, NO)) return;
+    tray_hovered = YES;
+    tray_hover_last_place = place;
+    tray_hover_has_place = YES;
+    tray_hover_emit(YES, place);
+  } else {
+    if (!tray_hovered) return;
+    MBTrayPlace place;
+    if (btn && tray_read_place(btn, &place, YES)) {
+      tray_hover_last_place = place;
+      tray_hover_has_place = YES;
+    } else {
+      place = tray_hover_fallback_place();
+    }
+    tray_hovered = NO;
+    tray_hover_emit(NO, place);
+  }
+}
+
+@interface MBTrayHoverOwner : NSObject
+- (void)mouseEntered:(NSEvent *)event;
+- (void)mouseExited:(NSEvent *)event;
+@end
+
+@implementation MBTrayHoverOwner
+- (void)mouseEntered:(NSEvent *)event {
+  tray_hover_set_entered(YES, event);
+}
+- (void)mouseExited:(NSEvent *)event {
+  tray_hover_set_entered(NO, event);
+}
+@end
+
+static void tray_hover_install(NSStatusBarButton *btn) {
+  if (!btn) {
+    tray_hover_clear();
+    return;
+  }
+  tray_hover_switch_button(btn);
+  tray_hover_event = YES;
+  if (!tray_hover_owner) {
+    tray_hover_owner = [MBTrayHoverOwner new];
+  }
+  if (!tray_hover_area || tray_hover_button != btn) {
+    tray_hover_remove_area();
+    NSTrackingAreaOptions opts =
+        NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                        options:opts
+                                                          owner:tray_hover_owner
+                                                       userInfo:nil];
+    [btn addTrackingArea:area];
+    tray_hover_area = area;
+    tray_hover_button = btn;
+  }
+  if (!tray_hover_screen_observer) {
+    tray_hover_screen_observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                  (void)note;
+                  if (NSThread.isMainThread) {
+                    tray_hover_reconcile();
+                  } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                      tray_hover_reconcile();
+                    });
+                  }
+                }];
+  }
+}
+
 // The tray icon's button as `mac_tray` says, its own picture `custom` (nil none: "symbol", "title", the app's icon).
 static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   NSStatusBarButton *btn = tray_item.button;
@@ -9426,6 +9623,13 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   NSString *t_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : nil;
   NSString *tooltip = [mac_tray[@"tooltip"] isKindOfClass:NSString.class] ? mac_tray[@"tooltip"] : nil;
   btn.toolTip = tooltip.length ? tooltip : nil;
+  id raw_a11y_help = mac_tray[@"accessibility_help"];
+  if ([raw_a11y_help isKindOfClass:NSString.class]) {
+    NSString *a11y_help = (NSString *)raw_a11y_help;
+    btn.accessibilityHelp = a11y_help.length ? a11y_help : nil;
+  } else {
+    btn.accessibilityHelp = btn.toolTip;
+  }
   NSImage *base_img = tray_dressed(custom, mac_tray, tooltip ?: t_title);
   if (!base_img && symbol.length) {
     if (@available(macOS 11.0, *)) {
@@ -9459,6 +9663,8 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   } else {
     tray_restore_base(btn);
   }
+  tray_hover_switch_button(btn);
+  tray_hover_reconcile();
 }
 
 void mb_host_menu_setup(moonbit_string_t json_s) {
@@ -9527,7 +9733,11 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       if ([path isEqualToString:tray_path_read ?: @""]) custom = tray_path_image;
       tray_read_path(mac_tray, path, gen);
     }
+    BOOL want_hover_event = [mac_tray[@"hover"] isKindOfClass:NSString.class] &&
+                            [mac_tray[@"hover"] isEqualToString:@"event"];
+    if (!want_hover_event) tray_hover_clear();
     tray_set_button(mac_tray, custom);
+    if (want_hover_event) tray_hover_install(btn);
     NSString *m_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : @"";
     NSMenu *tmenu = [[NSMenu alloc] initWithTitle:m_title];
     tmenu.autoenablesItems = NO;
@@ -9565,6 +9775,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     // (a tray icon given while the first window is already out of sight, started hidden: to it now)
     if (window_hidden) mac_tray_demote();
   } else if (tray_item) {
+    tray_hover_clear();
     tray_pressed_hold = NO;
     tray_remove_pressed_monitor();
     tray_overlay_image = nil;
