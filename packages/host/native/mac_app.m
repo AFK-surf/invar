@@ -11602,9 +11602,9 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
 
 // A URL handed to the system (@hostapi.open_url): NSWorkspace, the browser or the app that takes it. A scripted run
 // (INVAR_SCRIPT, INVAR_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on. On macOS
-// 10.15+ it asks at once whether any app is registered for the URL (0 where none is: a scheme nothing takes, an app not
-// installed) and then has the system open it without waiting on the main thread for the app to launch: 1 says only
-// that it was handed on, and a launch that fails after that is said on the log alone (open-url failed: …).
+// 10.15+ both URLForApplicationToOpenURL: and openURL:configuration:completionHandler: run off the main thread so
+// LaunchServices XPC never blocks the UI thread: 1 says only that it was handed off, and a missing handler or failed
+// launch is logged redacted (open-url failed: …) and reported asynchronously on the system channel (url_failed).
 #ifndef MB_MAC_URL_APP
 #define MB_MAC_URL_APP(u) [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:(u)]
 #endif
@@ -11613,6 +11613,13 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   [NSWorkspace.sharedWorkspace openURL:(u) configuration:[NSWorkspaceOpenConfiguration configuration]               \
                      completionHandler:(cb)]
 #endif
+static void mac_open_url_say_failed(const char *failed) {
+  NSString *said = [NSString stringWithUTF8String:failed] ?: @"";
+  dispatch_async(dispatch_get_main_queue(), ^{
+    say_system(@{@"url_failed" : @YES, @"url_said" : said});
+  });
+}
+
 static int32_t mac_open_url_ns(NSString *u) {
   NSURL *url = u ? [NSURL URLWithString:u] : nil;
   // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
@@ -11622,20 +11629,32 @@ static int32_t mac_open_url_ns(NSString *u) {
   fflush(stdout);
   if (!url || !url.scheme) return 0;
   if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
-  if (!MB_MAC_URL_APP(url)) return 0;
   if (@available(macOS 10.15, *)) {
-    MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
-      (void)app;
-      if (err) {
-        // (the error's domain and code alone: its description may hold the whole address)
+    NSString *uCopy = [u copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      if (!MB_MAC_URL_APP(url)) {
         char failed[320];
-        mb_url_said(u.UTF8String, failed, sizeof failed);
-        fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
+        mb_url_said(uCopy.UTF8String, failed, sizeof failed);
+        fprintf(stdout, "open-url failed: %s (no application)\n", failed);
         fflush(stdout);
+        mac_open_url_say_failed(failed);
+        return;
       }
+      MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
+        (void)app;
+        if (err) {
+          // (the error's domain and code alone: its description may hold the whole address)
+          char failed[320];
+          mb_url_said(uCopy.UTF8String, failed, sizeof failed);
+          fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
+          fflush(stdout);
+          mac_open_url_say_failed(failed);
+        }
+      });
     });
     return 1;
   }
+  if (!MB_MAC_URL_APP(url)) return 0;
   return [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
 }
 
@@ -13386,6 +13405,35 @@ static BOOL update_working;
 static BOOL update_applying_now;
 static BOOL update_app_ready;
 static BOOL update_health_sent;
+// Monotonic request generation: incremented on the main thread when a fetch starts/preempts or apply/quit takes over,
+// mirrored atomically so background workers can bail out early before touching disk or posting stale callbacks.
+static uint64_t update_req_gen = 1;
+static _Atomic uint64_t update_req_gen_atomic = 1;
+// Main-thread-only preflight state while update_working is YES before the real download/unpack starts.
+static BOOL update_preflighting;
+static NSString *update_preflight_name;
+static BOOL update_preflight_now;
+static BOOL update_preflight_has_left;
+static BOOL update_preflight_downloading;
+static NSURL *update_preflight_old_staged;
+static long long update_preflight_old_staged_build;
+static pthread_mutex_t update_pending_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t update_next_gen(void) {
+  uint64_t g = ++update_req_gen;
+  atomic_store(&update_req_gen_atomic, g);
+  return g;
+}
+
+static void update_clear_preflight(void) {
+  update_preflighting = NO;
+  update_preflight_name = nil;
+  update_preflight_now = NO;
+  update_preflight_has_left = NO;
+  update_preflight_downloading = NO;
+  update_preflight_old_staged = nil;
+  update_preflight_old_staged_build = 0;
+}
 // the build asked for (its file's name), and once ready, its extracted .app bundle and version
 static NSString *update_file = @"";
 static NSURL *update_staged;
@@ -13784,16 +13832,22 @@ static NSString *update_prepare_helper(NSString **why) {
 #ifndef UPDATE_SAID
 #define UPDATE_SAID(phase)
 #endif
-static void update_say_code(NSString *phase, int percent, NSString *error, int code) {
-  UPDATE_SAID(phase);
+static void update_say_code_gen_impl(uint64_t gen, NSString *phase, int percent, NSString *error, int code,
+                                     BOOL release_work) {
+  if (gen != atomic_load(&update_req_gen_atomic)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
+    if (gen != update_req_gen) return;
+    UPDATE_SAID(phase);
     int next_percent = percent == -2 ? update_percent : percent;
     BOOL changed = ![phase isEqualToString:update_phase] || next_percent != update_percent;
     update_phase = phase;
     update_percent = next_percent;
     update_error = error ?: @"";
     update_code = code;
-    if ([phase isEqualToString:@"failed"] || [phase isEqualToString:@"ready"]) update_working = NO;
+    if (release_work && ([phase isEqualToString:@"failed"] || [phase isEqualToString:@"ready"])) {
+      update_working = NO;
+      update_clear_preflight();
+    }
     if (changed) {
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, [phase isEqualToString:@"failed"] ? -1 : [phase isEqualToString:@"ready"] ? 1 : 0);
       [the_view requestFrame];
@@ -13801,7 +13855,17 @@ static void update_say_code(NSString *phase, int percent, NSString *error, int c
   });
 }
 
-static void update_say(NSString *phase, int percent, NSString *error) { update_say_code(phase, percent, error, 0); }
+static void update_say_code_gen(uint64_t gen, NSString *phase, int percent, NSString *error, int code) {
+  update_say_code_gen_impl(gen, phase, percent, error, code, YES);
+}
+
+static void update_say_gen(uint64_t gen, NSString *phase, int percent, NSString *error) {
+  update_say_code_gen_impl(gen, phase, percent, error, 0, YES);
+}
+
+static void update_say_status_gen(uint64_t gen, NSString *phase, int percent, NSString *error) {
+  update_say_code_gen_impl(gen, phase, percent, error, 0, NO);
+}
 
 // Durable host update log in Application Support beside `updater.log` (never in Caches).
 static NSString *update_log_path(void) {
@@ -13857,9 +13921,35 @@ static BOOL update_write_pending_apply(NSString *staged, NSString *target, long 
   if (leftAt > 0) pa[@"markLeftAt"] = @(leftAt);
   NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
   NSString *path = update_pending_apply_path();
+  pthread_mutex_lock(&update_pending_lock);
   [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
                           withIntermediateDirectories:YES attributes:nil error:NULL];
-  return json && [json writeToFile:path atomically:YES];
+  BOOL ok = json && [json writeToFile:path atomically:YES];
+  pthread_mutex_unlock(&update_pending_lock);
+  return ok;
+}
+
+// Removes pending-apply.json only if `expected_gen` is still current and it still names the same quarantine-left
+// record (markLeftAt > 0, and matching `expected_left_at` when > 0) for `stagedPath`. Synchronized with
+// update_write_pending_apply so neither a quit-time record (markLeftAt == 0) nor a newer rejection record is lost.
+static void update_remove_left_pending_if_matching(uint64_t expected_gen, NSString *stagedPath,
+                                                   double expected_left_at) {
+  if (!stagedPath.length) return;
+  NSString *path = update_pending_apply_path();
+  pthread_mutex_lock(&update_pending_lock);
+  if (expected_gen != 0 && expected_gen != atomic_load(&update_req_gen_atomic)) {
+    pthread_mutex_unlock(&update_pending_lock);
+    return;
+  }
+  NSData *data = [NSData dataWithContentsOfFile:path];
+  id obj = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+  NSDictionary *pa = [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+  double markLeftAt = [pa[@"markLeftAt"] isKindOfClass:NSNumber.class] ? [pa[@"markLeftAt"] doubleValue] : 0;
+  if (markLeftAt > 0 && (expected_left_at <= 0 || fabs(markLeftAt - expected_left_at) <= 1e-3) &&
+      update_paths_equal(pa[@"stagedPath"], stagedPath)) {
+    [NSFileManager.defaultManager removeItemAtPath:path error:NULL];
+  }
+  pthread_mutex_unlock(&update_pending_lock);
 }
 
 static BOOL update_is_bad_build(long long build) {
@@ -14438,6 +14528,7 @@ static void update_commit_health_once(void) {
 @interface MBUpdateFetch : NSObject <NSURLSessionDataDelegate>
 @property(nonatomic, strong) NSFileHandle *out;
 @property(nonatomic) long long done, size;
+@property(nonatomic) uint64_t reqGen;
 @property(nonatomic) BOOL longer;
 @property(nonatomic) NSInteger status;
 @property(nonatomic, strong) NSError *error;
@@ -14448,6 +14539,10 @@ static void update_commit_health_once(void) {
               dataTask:(NSURLSessionDataTask *)t
     didReceiveResponse:(NSURLResponse *)r
      completionHandler:(void (^)(NSURLSessionResponseDisposition))h {
+  if (self.reqGen != 0 && self.reqGen != atomic_load(&update_req_gen_atomic)) {
+    h(NSURLSessionResponseCancel);
+    return;
+  }
   self.status = [(NSHTTPURLResponse *)r statusCode];
   if (self.status == 200) {
     [self.out truncateFileAtOffset:0];
@@ -14456,6 +14551,10 @@ static void update_commit_health_once(void) {
   h(self.status == 200 || self.status == 206 ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+  if (self.reqGen != 0 && self.reqGen != atomic_load(&update_req_gen_atomic)) {
+    [t cancel];
+    return;
+  }
   if (self.longer) return;
   if (self.size > 0 && self.done + (long long)d.length > self.size) {
     self.longer = YES;
@@ -14464,7 +14563,7 @@ static void update_commit_health_once(void) {
   }
   [self.out writeData:d];
   self.done += d.length;
-  if (self.size > 0) update_say(@"downloading", (int)(self.done * 100 / self.size), nil);
+  if (self.size > 0) update_say_gen(self.reqGen, @"downloading", (int)(self.done * 100 / self.size), nil);
 }
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
   self.error = e;
@@ -14472,7 +14571,14 @@ static void update_commit_health_once(void) {
 }
 @end
 
-static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL fresh, BOOL *retry, BOOL *longer, NSString **why) {
+static BOOL update_fetch_gen(uint64_t gen, NSURL *url, NSString *part, long long size, BOOL fresh, BOOL *retry,
+                             BOOL *longer, NSString **why) {
+  if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+    *retry = NO;
+    *longer = NO;
+    *why = @"cancelled";
+    return NO;
+  }
   if (fresh) [NSFileManager.defaultManager removeItemAtPath:part error:NULL];
   if (![NSFileManager.defaultManager fileExistsAtPath:part])
     [NSFileManager.defaultManager createFileAtPath:part contents:nil attributes:nil];
@@ -14480,6 +14586,7 @@ static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL fresh,
   f.out = [NSFileHandle fileHandleForWritingAtPath:part];
   f.done = (long long)[f.out seekToEndOfFile];
   f.size = size;
+  f.reqGen = gen;
   f.finished = dispatch_semaphore_create(0);
   NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
   cfg.timeoutIntervalForRequest = 30;
@@ -14548,14 +14655,24 @@ static void update_leave_only(NSString *dir, NSArray<NSString *> *keep) {
     if (![keep containsObject:f]) [fm removeItemAtPath:[dir stringByAppendingPathComponent:f] error:NULL];
 }
 
-static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name, NSString **why);
-static NSString *update_download(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name,
-                                 NSString **why) {
+static NSString *update_get_gen(uint64_t gen, NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name,
+                                NSString **why);
+static NSString *update_download_gen(uint64_t gen, NSString *dir, NSURL *url, NSString *sha256, long long size,
+                                     NSString *name, NSString **why) {
+  if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+    *why = @"cancelled";
+    return nil;
+  }
   update_leave_only(dir, @[ name, [name stringByAppendingString:@".part"] ]);
-  return update_get(dir, url, sha256, size, name, why);
+  return update_get_gen(gen, dir, url, sha256, size, name, why);
 }
 
-static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name, NSString **why) {
+static NSString *update_get_gen(uint64_t gen, NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name,
+                                NSString **why) {
+  if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+    *why = @"cancelled";
+    return nil;
+  }
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *zip = [dir stringByAppendingPathComponent:name];
   NSString *part = [zip stringByAppendingString:@".part"];
@@ -14565,7 +14682,7 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   }
   long long have = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
   if (size > 0 && have > size) [fm removeItemAtPath:part error:NULL], have = 0;
-  if (size > 0) update_say(@"downloading", (int)(have * 100 / size), nil);
+  if (size > 0) update_say_gen(gen, @"downloading", (int)(have * 100 / size), nil);
   // Bytes that are not the feed's (more than its size, another SHA-256) are never a cut connection: never "retrying".
   // They are asked once more whole, past any cache between (a copy a cache kept of a file put again under its name,
   // FB-138), then given up as "mismatch", what the app tells as such.
@@ -14574,10 +14691,18 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   BOOL fresh = NO, nowFresh = NO;
   NSString *got = nil;
   for (;;) {
+    if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+      *why = @"cancelled";
+      return nil;
+    }
     long long before = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
     BOOL retry = NO, longer = NO;
     *why = nil;
-    BOOL whole = update_fetch(url, part, size, nowFresh, &retry, &longer, why);
+    BOOL whole = update_fetch_gen(gen, url, part, size, nowFresh, &retry, &longer, why);
+    if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+      *why = @"cancelled";
+      return nil;
+    }
     nowFresh = NO;
     if (whole) {
       got = update_sha256(part);
@@ -14593,15 +14718,15 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
         return nil;
       }
       fresh = nowFresh = YES;
-      update_say(@"downloading", 0, nil);
+      update_say_gen(gen, @"downloading", 0, nil);
       continue;
     }
     if (!retry) return nil;
     if ((long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize] > before) failures = 0;
     if (++failures >= retries) return nil;
-    update_say(@"retrying", -2, nil);
+    update_say_gen(gen, @"retrying", -2, nil);
     [NSThread sleepForTimeInterval:(double)(1 << (failures - 1))];
-    update_say(@"downloading", -2, nil);
+    update_say_gen(gen, @"downloading", -2, nil);
   }
   if (![fm moveItemAtPath:part toPath:zip error:NULL]) {
     *why = @"incomplete";
@@ -14609,6 +14734,11 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   }
   update_log([NSString stringWithFormat:@"%@ downloaded, sha256 %@ as the feed says", name, got]);
   return zip;
+}
+
+__attribute__((unused)) static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long long size,
+                                                    NSString *name, NSString **why) {
+  return update_get_gen(atomic_load(&update_req_gen_atomic), dir, url, sha256, size, name, why);
 }
 
 static unsigned char *update_old_file(void *root, const char *rel, size_t *size) {
@@ -14628,7 +14758,11 @@ static unsigned char *update_old_file(void *root, const char *rel, size_t *size)
 
 static int update_made_bytes(void *out, const unsigned char *b, size_t n) { return fwrite(b, 1, n, (FILE *)out) == n; }
 
-static NSString *update_by_delta(NSString *dir, NSDictionary *d, NSString *name, NSString **why) {
+static NSString *update_by_delta_gen(uint64_t gen, NSString *dir, NSDictionary *d, NSString *name, NSString **why) {
+  if (gen != 0 && gen != atomic_load(&update_req_gen_atomic)) {
+    *why = @"cancelled";
+    return nil;
+  }
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *(^text)(NSString *) = ^NSString *(NSString *key) {
     return [d isKindOfClass:NSDictionary.class] && [d[key] isKindOfClass:NSString.class] ? d[key] : @"";
@@ -14654,7 +14788,7 @@ static NSString *update_by_delta(NSString *dir, NSDictionary *d, NSString *name,
     }
     [fm removeItemAtPath:out error:NULL];
   }
-  NSString *got = update_get(dir, url, sha256, size, delta, why);
+  NSString *got = update_get_gen(gen, dir, url, sha256, size, delta, why);
   if (!got) {
     [fm removeItemAtPath:[[dir stringByAppendingPathComponent:delta] stringByAppendingString:@".part"] error:NULL];
     *why = [NSString stringWithFormat:@"not downloaded (%@)", *why ?: @"failed"];
@@ -14909,11 +15043,17 @@ static void update_apply_at_quit(void) {
   if (update_powering_off_now() || update_applying_now || update_is_child_window()) return;
   NSURL *app = update_staged;
   long long newBuild = update_staged_build;
-  if (!app || newBuild <= 0 || ![update_phase isEqualToString:@"ready"]) return;
+  BOOL left_ready = update_preflighting && update_preflight_has_left && update_preflight_now;
+  if (!app || newBuild <= 0 || (![update_phase isEqualToString:@"ready"] && !left_ready)) return;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (left_ready && ![fm fileExistsAtPath:app.path]) return;
+  (void)update_next_gen();
+  update_clear_preflight();
+  update_working = NO;
+  update_left_at = 0;
   update_staged = nil;
   update_staged_build = 0;
   update_applying_now = YES;
-  NSFileManager *fm = NSFileManager.defaultManager;
   NSURL *here = update_home();
   if (!MB_MAC_UPDATER_HELPER_CONFIGURED()) {
     struct stat prevSt;
@@ -14951,76 +15091,21 @@ static long long update_build_from_filename(NSString *name) {
   return r.location != NSNotFound ? [[name substringWithRange:r] longLongValue] : 0;
 }
 
-void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, double size, moonbit_string_t name_s,
-                          int32_t now, moonbit_string_t delta_s) {
-  if (update_working || mb_host_app_version() <= 0) return;
-  NSURL *url = [NSURL URLWithString:mb_ns_from_string(url_s)];
-  NSString *sha256 = mb_ns_from_string(sha256_s), *name = mb_ns_from_string(name_s).lastPathComponent;
-  NSData *delta_json = [mb_ns_from_string(delta_s) dataUsingEncoding:NSUTF8StringEncoding];
-  if (!url || !name.length) return;
-  if ([update_phase isEqualToString:@"installing"] ||
-      ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
-    return;
-  // (one whose record names no file is known by its build)
-  if (update_left_at > 0 && update_staged && !update_file.length && update_staged_build > 0 &&
-      update_build_from_filename(name) == update_staged_build) {
-    update_file = name;
-    mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
-    [the_view requestFrame];
-  }
-  // Left out for its quarantine mark: the package is here, not to be downloaded again.
-  if (update_left_at > 0 && update_staged && [name isEqualToString:update_file] &&
-      [NSFileManager.defaultManager fileExistsAtPath:update_staged.path]) {
-    if (!now && update_left_waits(update_left_at)) return;
-    update_left_at = 0;
-    // (its record goes too: a try that ends another way, or a run killed first, is not to be told at the next start as
-    // the mark that stayed then)
-    if (update_paths_equal(update_read_pending_apply()[@"stagedPath"], update_staged.path))
-      [NSFileManager.defaultManager removeItemAtPath:update_pending_apply_path() error:NULL];
-    update_phase = @"ready";
-    update_percent = -1;
-    update_error = @"";
-    update_code = 0;
-    mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
-    [the_view requestFrame];
-    return;
-  }
-  long long hintedBuild = update_build_from_filename(name);
-  if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
-    update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
-                                          name, hintedBuild]);
-    // (a check of its own stays quiet and leaves the phase as it was, as on Linux and Windows: what a press was told
-    // stays said; the person's press is told why, never a key that does nothing)
-    if (now) {
-      update_file = name;
-      update_phase = @"failed";
-      update_percent = -1;
-      update_error = @"quarantined";
-      update_code = 0;
-      mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
-      [the_view requestFrame];
-    }
-    return;
-  }
-  NSURL *old_staged = update_staged;
-  update_staged = nil;
-  update_staged_build = 0;
-  update_left_at = 0;
-  NSString *dl_dir = [update_state_dir() stringByAppendingPathComponent:@"downloads"];
-  update_working = YES;
-  update_file = name;
-  update_phase = @"downloading";
-  update_percent = -1;
-  update_error = @"";
-  mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
+static void update_start_download(uint64_t req_gen, NSString *dl_dir, NSURL *old_staged, NSURL *url,
+                                  NSString *sha256, long long size, NSString *name, NSData *delta_json) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    if (old_staged) [NSFileManager.defaultManager removeItemAtURL:old_staged.URLByDeletingLastPathComponent error:NULL];
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+    if (old_staged) {
+      update_remove_left_pending_if_matching(req_gen, old_staged.path, 0);
+      [NSFileManager.defaultManager removeItemAtURL:old_staged.URLByDeletingLastPathComponent error:NULL];
+    }
     NSString *why = nil;
     NSURL *app = nil;
     long long stagedBuild = 0;
     if (delta_json.length) {
       id d = [NSJSONSerialization JSONObjectWithData:delta_json options:0 error:NULL];
-      NSString *made = update_by_delta(dl_dir, d, name, &why);
+      NSString *made = update_by_delta_gen(req_gen, dl_dir, d, name, &why);
+      if (req_gen != atomic_load(&update_req_gen_atomic)) return;
       if (made) {
         why = nil;
         app = update_stage(made, nil, &stagedBuild, &why);
@@ -15029,22 +15114,36 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
       if (!app && why) update_log([NSString stringWithFormat:@"delta not used: %@", why]);
       why = nil;
     }
-    NSString *zip = app ? nil : update_download(dl_dir, url, sha256, (long long)size, name, &why);
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+    NSString *zip = app ? nil : update_download_gen(req_gen, dl_dir, url, sha256, size, name, &why);
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
     if (!app) app = zip ? update_stage(zip, nil, &stagedBuild, &why) : nil;
+    if (req_gen != atomic_load(&update_req_gen_atomic)) {
+      if (app) [NSFileManager.defaultManager removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+      return;
+    }
     if (!app) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);
-      update_say(@"failed", -1, why);
+      update_say_gen(req_gen, @"failed", -1, why);
       return;
     }
     update_log([NSString stringWithFormat:@"%@ (build %lld) ready in durable staging", app.path, stagedBuild]);
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (req_gen != update_req_gen) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+          [NSFileManager.defaultManager removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+        });
+        return;
+      }
       update_staged = app;
       update_staged_build = stagedBuild;
       BOOL changed = ![@"ready" isEqualToString:update_phase] || update_percent != -1;
       update_phase = @"ready";
       update_percent = -1;
       update_error = @"";
+      update_code = 0;
       update_working = NO;
+      update_clear_preflight();
       if (changed) {
         mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
         [the_view requestFrame];
@@ -15053,50 +15152,249 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   });
 }
 
+void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, double size, moonbit_string_t name_s,
+                          int32_t now, moonbit_string_t delta_s) {
+  if (mb_host_app_version() <= 0) return;
+  NSURL *url = [NSURL URLWithString:mb_ns_from_string(url_s)];
+  NSString *sha256 = [mb_ns_from_string(sha256_s) copy];
+  NSString *name = [mb_ns_from_string(name_s).lastPathComponent copy];
+  NSData *delta_json = [mb_ns_from_string(delta_s) dataUsingEncoding:NSUTF8StringEncoding];
+  if (!url || !name.length) return;
+  if ([update_phase isEqualToString:@"installing"] ||
+      ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
+    return;
+  if (update_working) {
+    if (!update_preflighting || !now) return;
+    if ([name isEqualToString:update_preflight_name]) {
+      if (!update_preflight_now) {
+        update_preflight_now = YES;
+        if ([update_phase isEqualToString:@"ready"] && !update_preflight_has_left) {
+          update_preflight_old_staged = update_staged;
+          update_preflight_old_staged_build = update_staged_build;
+          update_staged = nil;
+          update_staged_build = 0;
+          update_left_at = 0;
+          update_file = name;
+          update_phase = @"downloading";
+          update_percent = -1;
+          update_error = @"";
+          update_code = 0;
+          update_preflight_downloading = YES;
+          mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
+          [the_view requestFrame];
+        }
+      }
+      return;
+    }
+    // A manual request for a different target preempts the in-flight preflight.
+  }
+  // (one whose record names no file is known by its build)
+  if (update_left_at > 0 && update_staged && !update_file.length && update_staged_build > 0 &&
+      update_build_from_filename(name) == update_staged_build) {
+    update_file = name;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
+    [the_view requestFrame];
+  }
+  BOOL has_left = update_left_at > 0 && update_staged && [name isEqualToString:update_file];
+  double left_at = has_left ? update_left_at : 0;
+  NSURL *staged_url = update_staged ?: (update_preflight_downloading ? update_preflight_old_staged : nil);
+  long long staged_build = update_staged ? update_staged_build
+                                         : (update_preflight_downloading ? update_preflight_old_staged_build : 0);
+  long long hintedBuild = update_build_from_filename(name);
+  uint64_t req_gen = update_next_gen();
+  update_clear_preflight();
+  update_working = YES;
+  update_preflighting = YES;
+  update_preflight_name = name;
+  update_preflight_now = (now != 0);
+  update_preflight_has_left = has_left;
+  if (now && !has_left) {
+    update_preflight_old_staged = staged_url;
+    update_preflight_old_staged_build = staged_build;
+    update_preflight_downloading = YES;
+    update_staged = nil;
+    update_staged_build = 0;
+    update_left_at = 0;
+    update_file = name;
+    update_phase = @"downloading";
+    update_percent = -1;
+    update_error = @"";
+    update_code = 0;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
+    [the_view requestFrame];
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+    // Branch A: left out for its quarantine mark; check disk existence and cooldown off the main thread.
+    if (has_left && staged_url && [NSFileManager.defaultManager fileExistsAtPath:staged_url.path]) {
+      BOOL cooling = !now && update_left_waits(left_at);
+      if (!cooling && req_gen == atomic_load(&update_req_gen_atomic))
+        update_remove_left_pending_if_matching(req_gen, staged_url.path, left_at);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (req_gen != update_req_gen) return;
+        BOOL effectiveNow = (now != 0) || update_preflight_now;
+        if (cooling && !effectiveNow) {
+          update_working = NO;
+          update_clear_preflight();
+          return;
+        }
+        void (^commitReady)(void) = ^{
+          if (req_gen != update_req_gen) return;
+          BOOL canReady = (update_staged == staged_url && !update_applying_now && ![update_phase isEqualToString:@"installing"]);
+          update_working = NO;
+          update_clear_preflight();
+          if (canReady) {
+            update_left_at = 0;
+            update_phase = @"ready";
+            update_percent = -1;
+            update_error = @"";
+            update_code = 0;
+            mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
+            [the_view requestFrame];
+          }
+        };
+        if (cooling) {
+          // Upgraded from quiet cooldown to manual press during preflight: remove the mark record before clearing working.
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            if (req_gen == atomic_load(&update_req_gen_atomic))
+              update_remove_left_pending_if_matching(req_gen, staged_url.path, left_at);
+            dispatch_async(dispatch_get_main_queue(), commitReady);
+          });
+          return;
+        }
+        commitReady();
+      });
+      return;
+    }
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+    // Branch B: quarantined build check off the main thread.
+    if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
+      if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+      update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
+                                            name, hintedBuild]);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (req_gen != update_req_gen) return;
+        BOOL effectiveNow = (now != 0) || update_preflight_now;
+        NSURL *restore_staged = update_preflight_old_staged;
+        long long restore_build = update_preflight_old_staged_build;
+        update_working = NO;
+        update_clear_preflight();
+        if (restore_staged && !update_staged) {
+          update_staged = restore_staged;
+          update_staged_build = restore_build;
+        }
+        // (a check of its own stays quiet and leaves the phase as it was, as on Linux and Windows: what a press was
+        // told stays said; the person's press is told why, never a key that does nothing)
+        if (effectiveNow && !update_applying_now && ![update_phase isEqualToString:@"installing"]) {
+          update_file = name;
+          update_phase = @"failed";
+          update_percent = -1;
+          update_error = @"quarantined";
+          update_code = 0;
+          mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
+          [the_view requestFrame];
+        }
+      });
+      return;
+    }
+    if (req_gen != atomic_load(&update_req_gen_atomic)) return;
+    // Branch C: resolve downloads dir off the main thread, commit downloading if not already emitted, and start download.
+    NSString *dl_dir = [update_state_dir() stringByAppendingPathComponent:@"downloads"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (req_gen != update_req_gen) return;
+      if (update_applying_now || [update_phase isEqualToString:@"installing"]) {
+        update_working = NO;
+        update_clear_preflight();
+        return;
+      }
+      BOOL already_emitted = update_preflight_downloading;
+      NSURL *old_staged = already_emitted ? update_preflight_old_staged
+                                          : (update_staged == staged_url ? update_staged : nil);
+      if (!already_emitted && update_staged == staged_url) {
+        update_staged = nil;
+        update_staged_build = 0;
+        update_left_at = 0;
+      }
+      update_clear_preflight();
+      if (!already_emitted) {
+        update_file = name;
+        update_phase = @"downloading";
+        update_percent = -1;
+        update_error = @"";
+        update_code = 0;
+        mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
+        [the_view requestFrame];
+      }
+      update_start_download(req_gen, dl_dir, old_staged, url, sha256, (long long)size, name, delta_json);
+    });
+  });
+}
+
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;
   if (update_powering_off_now()) {
     update_log(@"refusing update apply during system power-off");
-    update_say(@"failed", -1, @"system is shutting down");
+    update_say_status_gen(update_req_gen, @"failed", -1, @"system is shutting down");
     return;
   }
   NSURL *app = update_staged;
   long long newBuild = update_staged_build;
-  if (!app || newBuild <= 0 || ![update_phase isEqualToString:@"ready"]) return;
+  BOOL left_ready = update_preflighting && update_preflight_has_left && update_preflight_now;
+  if (!app || newBuild <= 0 || (![update_phase isEqualToString:@"ready"] && !left_ready)) return;
   NSString *stateDir = update_state_dir();
   NSURL *here = update_home();
   int32_t curBuild = mb_host_app_version();
   NSFileManager *fm = NSFileManager.defaultManager;
+  if (left_ready && ![update_phase isEqualToString:@"ready"] && ![fm fileExistsAtPath:app.path]) return;
   if (update_is_bad_build(newBuild)) {
     NSString *msg = [NSString stringWithFormat:@"build %lld was quarantined after a previous failed update", newBuild];
     update_log(msg);
+    uint64_t fail_gen = update_next_gen();
+    update_working = NO;
+    update_clear_preflight();
+    update_left_at = 0;
     update_staged = nil;
     update_staged_build = 0;
-    update_say(@"failed", -1, msg);
+    update_say_gen(fail_gen, @"failed", -1, msg);
     return;
   }
   if (![fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
     NSString *msg = [NSString stringWithFormat:@"cannot write to %@", here.URLByDeletingLastPathComponent.path];
     update_log(msg);
-    update_say(@"failed", -1, msg);
+    uint64_t fail_gen = update_next_gen();
+    update_working = NO;
+    update_clear_preflight();
+    update_say_gen(fail_gen, @"failed", -1, msg);
     return;
   }
   if (![fm fileExistsAtPath:app.path]) {
     update_log(@"staged update bundle missing");
+    uint64_t fail_gen = update_next_gen();
+    update_working = NO;
+    update_clear_preflight();
+    update_left_at = 0;
     update_staged = nil;
     update_staged_build = 0;
-    update_say(@"failed", -1, @"staged update bundle missing");
+    update_say_gen(fail_gen, @"failed", -1, @"staged update bundle missing");
     return;
   }
   NSString *applied_file = [update_file copy];
   BOOL helperConfigured = MB_MAC_UPDATER_HELPER_CONFIGURED();
+  double was_left_at = update_left_at;
+  uint64_t apply_gen = update_next_gen();
+  update_clear_preflight();
+  update_working = NO;
+  update_left_at = 0;
   update_staged = nil;
   update_staged_build = 0;
   update_phase = @"installing";
   update_percent = -1;
+  update_error = @"";
+  update_code = 0;
   update_applying_now = YES;
   mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (was_left_at > 0) update_remove_left_pending_if_matching(apply_gen, app.path, was_left_at);
     NSString *why = nil;
     if (!helperConfigured) {
       struct stat prevSt;
@@ -15110,8 +15408,11 @@ void mb_host_update_apply(moonbit_string_t said) {
       [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
       if (why) {
         update_log([NSString stringWithFormat:@"failed: %@", why]);
-        dispatch_async(dispatch_get_main_queue(), ^{ update_applying_now = NO; });
-        update_say(@"failed", -1, why);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (apply_gen != update_req_gen) return;
+          update_applying_now = NO;
+        });
+        update_say_gen(apply_gen, @"failed", -1, why);
         return;
       }
       NSString *dl_dir = [stateDir stringByAppendingPathComponent:@"downloads"];
@@ -15124,6 +15425,7 @@ void mb_host_update_apply(moonbit_string_t said) {
       NSString *appPath = here.path;
       NSString *logPath = update_log_path();
       mac_run_on_main_runloop(^{
+        if (apply_gen != update_req_gen) return;
         MB_MAC_UPDATER_REOPEN(appPath, logPath);
         // (put in place and reopened, this one quitting now: @hostapi.relaunch's to leave to it; set here alone, so a
         // failed apply, or one still being checked, leaves relaunch as it was)
@@ -15135,11 +15437,12 @@ void mb_host_update_apply(moonbit_string_t said) {
     if (!helper) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);
       dispatch_async(dispatch_get_main_queue(), ^{
+        if (apply_gen != update_req_gen) return;
         update_applying_now = NO;
         update_staged = app;
         update_staged_build = newBuild;
       });
-      update_say(@"failed", -1, why);
+      update_say_gen(apply_gen, @"failed", -1, why);
       return;
     }
     NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".apply-accept-%d-%u",
@@ -15163,8 +15466,10 @@ void mb_host_update_apply(moonbit_string_t said) {
       int code = update_helper_status;
       double leftAt = code == MB_MAC_UPDATER_QUARANTINE_LEFT ? NSDate.date.timeIntervalSince1970 : 0;
       // (named for the next start, which would otherwise clear the package away and download it again)
-      if (leftAt > 0) update_write_pending_apply(app.path, here.path, newBuild, applied_file, leftAt);
+      if (leftAt > 0 && apply_gen == atomic_load(&update_req_gen_atomic))
+        update_write_pending_apply(app.path, here.path, newBuild, applied_file, leftAt);
       dispatch_async(dispatch_get_main_queue(), ^{
+        if (apply_gen != update_req_gen) return;
         update_applying_now = NO;
         if (!update_is_bad_build(newBuild)) {
           update_staged = app;
@@ -15172,11 +15477,12 @@ void mb_host_update_apply(moonbit_string_t said) {
           update_left_at = leftAt;
         }
       });
-      update_say_code(@"failed", -1, why ?: @"updater rejected update", code);
+      update_say_code_gen(apply_gen, @"failed", -1, why ?: @"updater rejected update", code);
       return;
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
     mac_run_on_main_runloop(^{
+      if (apply_gen != update_req_gen) return;
       update_quit_after_handoff();
     });
   });

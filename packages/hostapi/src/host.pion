@@ -3959,9 +3959,10 @@ pub fn word_at(text : String, off : Int) -> (Int, Int) {
 
 ///|
 /// `url` handed to the system: the browser, or the app it belongs to (Android's ACTION_VIEW, macOS's NSWorkspace,
-/// iOS's UIApplication, Windows' ShellExecute). False when nothing took it. On macOS 10.15+ the host asks at once
-/// whether an app is registered for it (false where none is) and opens it without waiting for that app to launch: true
-/// says it was handed on, and a launch that fails after is said only on the log (`open-url failed: …`).
+/// iOS's UIApplication, Windows' ShellExecute). False when nothing took it (on macOS 10.15+, false immediately for an
+/// invalid or scheme-less URL; handler lookup and launch run off the main thread, so true means handed off and a missing
+/// handler or launch failure is reported asynchronously via `system.pion`'s `url_failed` alongside the redacted log
+/// `open-url failed: …`).
 pub fn open_url(url : String) -> Bool {
   (current.v.open_url)(url)
 }
@@ -3975,7 +3976,8 @@ pub fn over_done(open_app~ : Bool) -> Unit {
 
 ///|
 /// A page shown in a browser's tab over the app, the app under it (Android's Custom Tab, the system's browser where
-/// none takes one; iOS's SFSafariViewController); elsewhere as open_url. False when nothing took it.
+/// none takes one; iOS's SFSafariViewController); elsewhere as `open_url` (including macOS 10.15+ async `url_failed`
+/// reporting). False when nothing took it.
 pub fn open_tab(url : String) -> Bool {
   (current.v.open_tab)(url)
 }

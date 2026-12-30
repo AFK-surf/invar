@@ -17,6 +17,8 @@
 //     -framework UserNotifications -framework Security -o target/mac_updater_test && target/mac_updater_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,8 +90,91 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
   return YES;
 }
 
+static _Atomic int state_dir_on_main;
+static _Atomic int state_dir_off_main;
+static _Atomic int state_dir_block_once;
+static dispatch_semaphore_t state_dir_entered;
+static dispatch_semaphore_t state_dir_gate;
+static NSString *test_updater_state_dir(void) {
+  if ([NSThread isMainThread]) {
+    atomic_fetch_add(&state_dir_on_main, 1);
+  } else {
+    atomic_fetch_add(&state_dir_off_main, 1);
+    if (atomic_exchange(&state_dir_block_once, 0)) {
+      dispatch_semaphore_t entered = state_dir_entered;
+      dispatch_semaphore_t gate = state_dir_gate;
+      if (entered) dispatch_semaphore_signal(entered);
+      if (gate) dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+  }
+  return fake_updater_state_dir ?: NSTemporaryDirectory();
+}
+
+static NSString *watch_file_exists_path;
+static _Atomic int watch_file_exists_on_main;
+static _Atomic int watch_file_exists_off_main;
+static _Atomic int watch_file_exists_block_once;
+static dispatch_semaphore_t watch_file_exists_entered;
+static dispatch_semaphore_t watch_file_exists_gate;
+
+@interface NSFileManager (InvarUpdaterTest)
+- (BOOL)invar_test_fileExistsAtPath:(NSString *)path;
+@end
+
+@implementation NSFileManager (InvarUpdaterTest)
+- (BOOL)invar_test_fileExistsAtPath:(NSString *)path {
+  NSString *watched = watch_file_exists_path;
+  if (watched && [path isEqualToString:watched]) {
+    if ([NSThread isMainThread]) {
+      atomic_fetch_add(&watch_file_exists_on_main, 1);
+    } else {
+      atomic_fetch_add(&watch_file_exists_off_main, 1);
+      if (atomic_exchange(&watch_file_exists_block_once, 0)) {
+        dispatch_semaphore_t entered = watch_file_exists_entered;
+        dispatch_semaphore_t gate = watch_file_exists_gate;
+        if (entered) dispatch_semaphore_signal(entered);
+        if (gate) dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+      }
+    }
+  }
+  return [self invar_test_fileExistsAtPath:path];
+}
+@end
+
+static NSURL *url_app_result;
+static _Atomic int url_app_calls;
+static _Atomic int url_app_on_main;
+static dispatch_semaphore_t url_app_entered;
+static dispatch_semaphore_t url_app_gate;
+static _Atomic int open_url_async_calls;
+static _Atomic int open_url_async_on_main;
+static NSError *open_url_async_error;
+static dispatch_semaphore_t open_url_async_done;
+
+static NSURL *test_url_app(NSURL *u) {
+  (void)u;
+  atomic_fetch_add(&url_app_calls, 1);
+  if ([NSThread isMainThread]) atomic_fetch_add(&url_app_on_main, 1);
+  dispatch_semaphore_t entered = url_app_entered;
+  dispatch_semaphore_t gate = url_app_gate;
+  if (entered) dispatch_semaphore_signal(entered);
+  if (gate) dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+  return url_app_result;
+}
+
+static void test_open_url_async(NSURL *u, void (^cb)(NSRunningApplication *, NSError *)) {
+  (void)u;
+  atomic_fetch_add(&open_url_async_calls, 1);
+  if ([NSThread isMainThread]) atomic_fetch_add(&open_url_async_on_main, 1);
+  if (cb) cb(nil, open_url_async_error);
+  dispatch_semaphore_t done = open_url_async_done;
+  if (done) dispatch_semaphore_signal(done);
+}
+
 #define MB_MAC_APP_VERSION() (fake_app_ver)
-#define MB_MAC_UPDATER_STATE_DIR() (fake_updater_state_dir ?: NSTemporaryDirectory())
+#define MB_MAC_UPDATER_STATE_DIR() test_updater_state_dir()
+#define MB_MAC_URL_APP(u) test_url_app(u)
+#define MB_MAC_OPEN_URL_ASYNC(u, cb) test_open_url_async((u), (cb))
 #define MB_MAC_UPDATER_HELPER() (fake_updater_helper ?: @"")
 #define MB_MAC_UPDATER_HELPER_CONFIGURED() (fake_updater_helper_configured)
 #define MB_MAC_UPDATER_HOME() (fake_updater_home ?: [NSURL fileURLWithPath:@"/Applications/Test.app"])
@@ -362,8 +447,72 @@ static void test_terminate(void) {
   CHECK(before_quit_calls == 0);
 }
 
+static void drain_update_working(void) {
+  for (int i = 0; i < 200 && update_working; i++) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  }
+}
+
+static int test_outside_events;
+static void (^test_outside_on_ready)(void);
+static void test_outside_cb(int32_t kind, int32_t i, int32_t state) {
+  (void)i;
+  if (kind != MB_OUTSIDE_UPDATE) return;
+  test_outside_events++;
+  if (state == 1 && test_outside_on_ready) {
+    void (^cb)(void) = test_outside_on_ready;
+    test_outside_on_ready = nil;
+    cb();
+  }
+}
+
+static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
+  NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+  mb_host_post_take();
+  for (;;) {
+    NSString *ch = mb_ns_from_string(mb_host_post_next());
+    if (!ch.length) break;
+    if ([ch isEqualToString:@"system"]) {
+      NSString *raw = mb_ns_from_string(mb_host_post_json());
+      id obj = [NSJSONSerialization JSONObjectWithData:[raw dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+      if ([obj isKindOfClass:NSDictionary.class]) [out addObject:obj];
+    }
+  }
+  return out;
+}
+
+static NSString *capture_stdout_until(int saved_fd, int read_fd, const char *needle) {
+  NSMutableData *buf = [NSMutableData data];
+  char chunk[512];
+  double end = mb_now_ms() + 2000.0;
+  while (mb_now_ms() < end) {
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(read_fd, &fds);
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
+    int r = select(read_fd + 1, &fds, NULL, NULL, &tv);
+    if (r > 0) {
+      ssize_t n = read(read_fd, chunk, sizeof chunk);
+      if (n > 0) {
+        [buf appendBytes:chunk length:(NSUInteger)n];
+        NSString *s = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
+        if (s && (!needle || [s containsString:[NSString stringWithUTF8String:needle]])) {
+          (void)saved_fd;
+          return s;
+        }
+      }
+    }
+  }
+  return [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding] ?: @"";
+}
+
 int main(void) {
   @autoreleasepool {
+    {
+      Method orig = class_getInstanceMethod(NSFileManager.class, @selector(fileExistsAtPath:));
+      Method swiz = class_getInstanceMethod(NSFileManager.class, @selector(invar_test_fileExistsAtPath:));
+      method_exchangeImplementations(orig, swiz);
+    }
     watch_sleep();
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tmpRoot = [NSTemporaryDirectory()
@@ -827,33 +976,107 @@ int main(void) {
       }
     }
 
-    // 4. Quarantined builds in `badBuilds` are skipped quietly before download (stays idle, never redownloads).
+    // 4. Quarantined builds in `badBuilds` are skipped quietly before download (stays idle, never flashes downloading,
+    //    and checks/logs off the main thread).
     [updater_spawn_calls removeAllObjects];
     CHECK([@"{\"phase\":\"idle\",\"currentBuild\":1200,\"badBuilds\":[1209]}"
         writeToFile:journalPath
          atomically:YES
            encoding:NSUTF8StringEncoding
               error:NULL]);
+    update_applying_now = NO;
     update_working = NO;
     update_phase = @"idle";
     update_error = @"";
+    atomic_store(&state_dir_on_main, 0);
+    atomic_store(&state_dir_off_main, 0);
     mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
                          mb_string_from_ns(@"0"), 1024.0,
                          mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+    CHECK([update_phase isEqualToString:@"idle"] && update_working && update_error.length == 0);
+    CHECK(atomic_load(&state_dir_on_main) == 0);
+    drain_update_working();
     CHECK([update_phase isEqualToString:@"idle"] && !update_working && update_error.length == 0);
-    // The person's press (now) is told it failed and why, for that build: never a key that does nothing.
+    CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+    // The person's press (now) immediately enters downloading for that build, then settles failed/quarantined off main.
+    atomic_store(&state_dir_on_main, 0);
+    atomic_store(&state_dir_off_main, 0);
     mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
                          mb_string_from_ns(@"0"), 1024.0,
                          mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+    CHECK([update_phase isEqualToString:@"downloading"] && update_working);
+    CHECK(atomic_load(&state_dir_on_main) == 0);
+    drain_update_working();
     CHECK([update_phase isEqualToString:@"failed"] && !update_working &&
           [update_error isEqualToString:@"quarantined"] && [update_file isEqualToString:@"app-0.1.1209-arm64-mac.zip"]);
+    CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
     // A later check of its own leaves what the press was told (as Linux and Windows do), never offering the build again.
+    atomic_store(&state_dir_on_main, 0);
+    atomic_store(&state_dir_off_main, 0);
     mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
                          mb_string_from_ns(@"0"), 1024.0,
                          mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+    CHECK([update_phase isEqualToString:@"failed"] && update_working && [update_error isEqualToString:@"quarantined"]);
+    CHECK(atomic_load(&state_dir_on_main) == 0);
+    drain_update_working();
     CHECK([update_phase isEqualToString:@"failed"] && !update_working && [update_error isEqualToString:@"quarantined"]);
+    CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+    // Branch B must not overwrite an in-flight apply/quit (`update_applying_now` / `installing`).
+    update_phase = @"ready";
+    update_error = @"";
+    update_file = @"app-0.1.1208-arm64-mac.zip";
+    update_applying_now = NO;
+    atomic_store(&state_dir_on_main, 0);
+    atomic_store(&state_dir_off_main, 0);
+    state_dir_entered = dispatch_semaphore_create(0);
+    state_dir_gate = dispatch_semaphore_create(0);
+    atomic_store(&state_dir_block_once, 1);
+    mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
+                         mb_string_from_ns(@"0"), 1024.0,
+                         mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+    CHECK(update_working && [update_phase isEqualToString:@"downloading"]);
+    CHECK(dispatch_semaphore_wait(state_dir_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+    update_applying_now = YES;
+    update_phase = @"installing";
+    dispatch_semaphore_signal(state_dir_gate);
+    drain_update_working();
+    state_dir_entered = nil;
+    state_dir_gate = nil;
+    CHECK(!update_working && [update_phase isEqualToString:@"installing"]);
+    CHECK(![update_error isEqualToString:@"quarantined"]);
+    CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+    update_applying_now = NO;
     update_phase = @"idle";
     update_error = @"";
+    update_file = @"";
+
+    // 4b. Branch C (real download path) switches to downloading synchronously for manual requests, resolves `downloads`
+    //     dir off the main thread, and completes failed after 404.
+    {
+      scripted_server s404 = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th404;
+      NSURL *u404 = scripted_start(&s404, &th404);
+      update_working = NO;
+      update_phase = @"idle";
+      update_error = @"";
+      update_staged = nil;
+      update_staged_build = 0;
+      update_left_at = 0;
+      atomic_store(&state_dir_on_main, 0);
+      atomic_store(&state_dir_off_main, 0);
+      mb_host_update_fetch(mb_string_from_ns(u404.absoluteString), mb_string_from_ns(@"0"), 1024.0,
+                           mb_string_from_ns(@"app-0.1.1210-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK(update_working && [update_phase isEqualToString:@"downloading"]);
+      CHECK(atomic_load(&state_dir_on_main) == 0);
+      drain_update_working();
+      pthread_join(th404, NULL);
+      CHECK(!update_working && [update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+      CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+      update_phase = @"idle";
+      update_error = @"";
+      update_file = @"";
+    }
 
     // 5. NSWorkspaceWillPowerOffNotification blocks apply/quit, and clears after timeout if shutdown was cancelled.
     [updater_spawn_calls removeAllObjects];
@@ -1000,7 +1223,16 @@ int main(void) {
         CHECK(!update_startup_check());
       };
       for (int run = 0; run < 3; run++) {
+        atomic_store(&state_dir_on_main, 0);
+        atomic_store(&state_dir_off_main, 0);
+        atomic_store(&watch_file_exists_on_main, 0);
+        atomic_store(&watch_file_exists_off_main, 0);
+        watch_file_exists_path = leftApp;
         for (int i = 0; i < 48; i++) fetch(0);
+        drain_update_working();
+        watch_file_exists_path = nil;
+        CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) == 0);
+        CHECK(atomic_load(&watch_file_exists_on_main) == 0 && atomic_load(&watch_file_exists_off_main) > 0);
         CHECK([update_phase isEqualToString:@"failed"] && !update_working);
         CHECK([fm fileExistsAtPath:leftApp]);
         [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
@@ -1011,10 +1243,30 @@ int main(void) {
         CHECK([said()[@"file"] isEqualToString:leftName]);
       }
 
-      // the person asks for it: ready at once from the package kept; put off to the next start, it is refused there
-      // too, and kept again
+      // the person asks for it: returns immediately on main while disk checks and pending-apply removal run off main,
+      // then turns ready from the package kept; put off to the next start, it is refused there too, and kept again
+      atomic_store(&state_dir_on_main, 0);
+      atomic_store(&state_dir_off_main, 0);
+      atomic_store(&watch_file_exists_on_main, 0);
+      atomic_store(&watch_file_exists_off_main, 0);
+      watch_file_exists_path = leftApp;
+      watch_file_exists_entered = dispatch_semaphore_create(0);
+      watch_file_exists_gate = dispatch_semaphore_create(0);
+      atomic_store(&watch_file_exists_block_once, 1);
       fetch(1);
-      CHECK([said()[@"phase"] isEqualToString:@"ready"] && [said()[@"code"] intValue] == 0 && !update_working);
+      CHECK(update_working && [update_phase isEqualToString:@"failed"]);
+      CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&watch_file_exists_on_main) == 0);
+      CHECK(dispatch_semaphore_wait(watch_file_exists_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      CHECK(update_working && [update_phase isEqualToString:@"failed"]);
+      dispatch_semaphore_signal(watch_file_exists_gate);
+      drain_update_working();
+      watch_file_exists_path = nil;
+      watch_file_exists_entered = nil;
+      watch_file_exists_gate = nil;
+      CHECK(atomic_load(&watch_file_exists_on_main) == 0 && atomic_load(&watch_file_exists_off_main) == 1);
+      CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+      CHECK([said()[@"phase"] isEqualToString:@"ready"] && [said()[@"code"] intValue] == 0 && !update_working &&
+            update_left_at == 0);
       [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
                                                                   object:nil]];
       open_again();
@@ -1022,20 +1274,35 @@ int main(void) {
       CHECK([said()[@"phase"] isEqualToString:@"failed"] && [said()[@"code"] intValue] == 3);
       CHECK([fm fileExistsAtPath:leftApp]);
       for (int i = 0; i < 48; i++) fetch(0);
+      drain_update_working();
       CHECK([update_phase isEqualToString:@"failed"] && !update_working);
       open_again();
       CHECK(updater_spawn_calls.count == 0);
 
-      // a record that names no file: known by its build, and kept as well
+      // a record that names no file: known by its build in memory (zero disk I/O), and kept as well
       update_write_pending_apply(leftApp, targetPath, 1209, @"", NSDate.date.timeIntervalSince1970 - 10);
       open_again();
       CHECK([said()[@"file"] isEqualToString:@""]);
+      atomic_store(&state_dir_on_main, 0);
+      atomic_store(&state_dir_off_main, 0);
+      atomic_store(&watch_file_exists_on_main, 0);
+      atomic_store(&watch_file_exists_off_main, 0);
+      watch_file_exists_path = leftApp;
       fetch(0);
+      drain_update_working();
+      watch_file_exists_path = nil;
+      CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) == 0);
+      CHECK(atomic_load(&watch_file_exists_on_main) == 0 && atomic_load(&watch_file_exists_off_main) > 0);
       CHECK([update_phase isEqualToString:@"failed"] && !update_working && [said()[@"file"] isEqualToString:leftName]);
 
       // the person asks for it, and it ends another way: that is said, and nothing of the mark at the next start
+      atomic_store(&state_dir_on_main, 0);
+      atomic_store(&state_dir_off_main, 0);
       fetch(1);
-      CHECK([update_phase isEqualToString:@"ready"] && !update_working);
+      CHECK(update_working);
+      drain_update_working();
+      CHECK(atomic_load(&state_dir_on_main) == 0 && atomic_load(&state_dir_off_main) > 0);
+      CHECK([update_phase isEqualToString:@"ready"] && !update_working && update_left_at == 0);
       CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
       updater_accept_status = 1;
       mb_host_update_apply(mb_string_from_ns(@""));
@@ -1324,6 +1591,495 @@ int main(void) {
       CHECK(said_retrying == 0);
       CHECK([why isEqualToString:@"mismatch"]);
       CHECK(![fm fileExistsAtPath:[[dl stringByAppendingPathComponent:name] stringByAppendingString:@".part"]]);
+    }
+
+    // 14. mac_open_url_ns moves URLForApplicationToOpenURL: and openURL:configuration:completionHandler: off the main
+    //     thread, returns 1 immediately on handoff, skips open on missing handler, rejects invalid URLs synchronously,
+    //     and keeps failure logs redacted.
+    {
+      unsetenv("INVAR_SCRIPT");
+      unsetenv("INVAR_DRIVE");
+      unsetenv("INVAR_DRIVE_B64");
+
+      // Case A: valid URL with path/query/fragment; block background MB_MAC_URL_APP on a semaphore to prove main
+      // returns 1 without waiting, both hooks run off the main thread, and error log stays redacted.
+      int pfd[2] = {-1, -1};
+      CHECK(pipe(pfd) == 0);
+      fflush(stdout);
+      int saved_stdout = dup(STDOUT_FILENO);
+      CHECK(saved_stdout >= 0 && dup2(pfd[1], STDOUT_FILENO) == STDOUT_FILENO);
+      close(pfd[1]);
+
+      url_app_result = [NSURL fileURLWithPath:@"/Applications/Safari.app"];
+      mb_post_drop("system");
+      atomic_store(&url_app_calls, 0);
+      atomic_store(&url_app_on_main, 0);
+      atomic_store(&open_url_async_calls, 0);
+      atomic_store(&open_url_async_on_main, 0);
+      open_url_async_error = [NSError errorWithDomain:@"TestErr"
+                                                 code:42
+                                             userInfo:@{NSLocalizedDescriptionKey : @"https://example.com/path?token=secret#frag"}];
+      url_app_entered = dispatch_semaphore_create(0);
+      url_app_gate = dispatch_semaphore_create(0);
+      open_url_async_done = dispatch_semaphore_create(0);
+
+      CHECK(mac_open_url_ns(@"https://example.com/path?token=secret#frag") == 1);
+      CHECK(dispatch_semaphore_wait(url_app_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      CHECK(atomic_load(&open_url_async_calls) == 0);
+      dispatch_semaphore_signal(url_app_gate);
+      CHECK(dispatch_semaphore_wait(open_url_async_done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      NSString *logA = capture_stdout_until(saved_stdout, pfd[0], "open-url failed: https://example.com: TestErr 42\n");
+      CHECK(atomic_load(&url_app_calls) == 1 && atomic_load(&url_app_on_main) == 0);
+      CHECK(atomic_load(&open_url_async_calls) == 1 && atomic_load(&open_url_async_on_main) == 0);
+      CHECK([logA containsString:@"open-url failed: https://example.com: TestErr 42\n"]);
+      CHECK(![logA containsString:@"secret"] && ![logA containsString:@"/path"] && ![logA containsString:@"frag"]);
+      NSMutableArray<NSDictionary *> *sysA = [NSMutableArray array];
+      for (int i = 0; i < 50 && sysA.count == 0; i++) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        [sysA addObjectsFromArray:drain_system_posts()];
+      }
+      CHECK(sysA.count == 1 && [sysA[0][@"url_failed"] boolValue]);
+      NSString *saidA = [sysA[0][@"url_said"] isKindOfClass:NSString.class] ? sysA[0][@"url_said"] : @"";
+      CHECK([saidA isEqualToString:@"https://example.com"]);
+      CHECK(![saidA containsString:@"secret"] && ![saidA containsString:@"/path"] && ![saidA containsString:@"frag"]);
+
+      // Case B: no registered handler (MB_MAC_URL_APP returns nil) logs redacted failure off main, posts url_failed,
+      // and never opens.
+      url_app_result = nil;
+      open_url_async_error = nil;
+      mb_post_drop("system");
+      atomic_store(&url_app_calls, 0);
+      atomic_store(&url_app_on_main, 0);
+      atomic_store(&open_url_async_calls, 0);
+      atomic_store(&open_url_async_on_main, 0);
+      url_app_entered = dispatch_semaphore_create(0);
+      url_app_gate = nil;
+      open_url_async_done = nil;
+
+      CHECK(mac_open_url_ns(@"myapp://host/path?token=secret#frag") == 1);
+      CHECK(dispatch_semaphore_wait(url_app_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      NSString *logB = capture_stdout_until(saved_stdout, pfd[0], "open-url failed: myapp://host (no application)\n");
+      CHECK(atomic_load(&url_app_calls) == 1 && atomic_load(&url_app_on_main) == 0);
+      CHECK(atomic_load(&open_url_async_calls) == 0);
+      CHECK([logB containsString:@"open-url failed: myapp://host (no application)\n"]);
+      CHECK(![logB containsString:@"secret"] && ![logB containsString:@"/path"] && ![logB containsString:@"frag"]);
+      NSMutableArray<NSDictionary *> *sysB = [NSMutableArray array];
+      for (int i = 0; i < 50 && sysB.count == 0; i++) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        [sysB addObjectsFromArray:drain_system_posts()];
+      }
+      CHECK(sysB.count == 1 && [sysB[0][@"url_failed"] boolValue]);
+      NSString *saidB = [sysB[0][@"url_said"] isKindOfClass:NSString.class] ? sysB[0][@"url_said"] : @"";
+      CHECK([saidB isEqualToString:@"myapp://host"]);
+      CHECK(![saidB containsString:@"secret"] && ![saidB containsString:@"/path"] && ![saidB containsString:@"frag"]);
+
+      // Case C: invalid or scheme-less URLs still return 0 synchronously without dispatching.
+      url_app_entered = nil;
+      url_app_gate = nil;
+      open_url_async_done = nil;
+      open_url_async_error = nil;
+      atomic_store(&url_app_calls, 0);
+      atomic_store(&open_url_async_calls, 0);
+      CHECK(mac_open_url_ns(@"not-a-url") == 0);
+      CHECK(mac_open_url_ns(nil) == 0);
+      CHECK(atomic_load(&url_app_calls) == 0 && atomic_load(&open_url_async_calls) == 0);
+
+      // Case D: scripted mode still returns 1 synchronously without dispatching.
+      setenv("INVAR_SCRIPT", "1", 1);
+      CHECK(mac_open_url_ns(@"https://example.com/path?token=secret") == 1);
+      CHECK(atomic_load(&url_app_calls) == 0 && atomic_load(&open_url_async_calls) == 0);
+      unsetenv("INVAR_SCRIPT");
+
+      fflush(stdout);
+      dup2(saved_stdout, STDOUT_FILENO);
+      close(saved_stdout);
+      close(pfd[0]);
+    }
+
+    // 15. Generation & preflight state machine regressions (stale callbacks, quiet->manual upgrade, reentrancy,
+    //     immediate quit/apply handoff, missing staged package during cooldown).
+    {
+      CHECK([@"{\"phase\":\"idle\",\"currentBuild\":1200,\"badBuilds\":[1210]}"
+          writeToFile:journalPath
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]);
+      mb_host_set_outside(test_outside_cb);
+
+      // 15a. Quiet check upgraded to manual press while preflighting (from idle): single event, ends quarantined.
+      test_outside_events = 0;
+      update_working = NO;
+      update_clear_preflight();
+      update_phase = @"idle";
+      update_error = @"";
+      update_file = @"";
+      update_staged = nil;
+      update_staged_build = 0;
+      update_left_at = 0;
+      state_dir_entered = dispatch_semaphore_create(0);
+      state_dir_gate = dispatch_semaphore_create(0);
+      atomic_store(&state_dir_block_once, 1);
+      mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1210-arm64-mac.zip"),
+                           mb_string_from_ns(@"0"), 1024, mb_string_from_ns(@"app-0.1.1210-arm64-mac.zip"), 0,
+                           mb_string_from_ns(@""));
+      CHECK(update_working && update_preflighting && [update_phase isEqualToString:@"idle"]);
+      CHECK(dispatch_semaphore_wait(state_dir_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1210-arm64-mac.zip"),
+                           mb_string_from_ns(@"0"), 1024, mb_string_from_ns(@"app-0.1.1210-arm64-mac.zip"), 1,
+                           mb_string_from_ns(@""));
+      CHECK([update_phase isEqualToString:@"idle"] && test_outside_events == 0);
+      dispatch_semaphore_signal(state_dir_gate);
+      drain_update_working();
+      state_dir_entered = nil;
+      state_dir_gate = nil;
+      CHECK(!update_working && [update_phase isEqualToString:@"failed"] &&
+            [update_error isEqualToString:@"quarantined"] && test_outside_events == 1);
+
+      // 15b. Stale Branch B preflight preempted by newer fetch: stale callback cannot clobber newer 404 result.
+      scripted_server s15b = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15b;
+      NSURL *u15b = scripted_start(&s15b, &th15b);
+      update_phase = @"idle";
+      update_error = @"";
+      update_file = @"";
+      state_dir_entered = dispatch_semaphore_create(0);
+      state_dir_gate = dispatch_semaphore_create(0);
+      atomic_store(&state_dir_block_once, 1);
+      mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1210-arm64-mac.zip"),
+                           mb_string_from_ns(@"0"), 1024, mb_string_from_ns(@"app-0.1.1210-arm64-mac.zip"), 1,
+                           mb_string_from_ns(@""));
+      CHECK(dispatch_semaphore_wait(state_dir_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      mb_host_update_fetch(mb_string_from_ns(u15b.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      drain_update_working();
+      pthread_join(th15b, NULL);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"] &&
+            [update_file isEqualToString:@"app-0.1.1211-arm64-mac.zip"]);
+      dispatch_semaphore_signal(state_dir_gate);
+      for (int i = 0; i < 20; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+      state_dir_entered = nil;
+      state_dir_gate = nil;
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"] &&
+            [update_file isEqualToString:@"app-0.1.1211-arm64-mac.zip"]);
+
+      // 15c. c-ready-then-install: manual fetch for a new build immediately clears old staged bundle so apply cannot
+      //      install the superseded build.
+      NSString *cStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-214"];
+      NSString *cApp = [cStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGED_NAME];
+      CHECK([fm createDirectoryAtPath:[cApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      scripted_server s15c = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15c;
+      NSURL *u15c = scripted_start(&s15c, &th15c);
+      [updater_spawn_calls removeAllObjects];
+      update_applying_now = NO;
+      update_phase = @"ready";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:cApp];
+      update_staged_build = 1209;
+      mb_host_update_fetch(mb_string_from_ns(u15c.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK([update_phase isEqualToString:@"downloading"] && update_staged == nil);
+      mb_host_update_apply(mb_string_from_ns(@""));
+      drain_update_working();
+      pthread_join(th15c, NULL);
+      CHECK(updater_spawn_calls.count == 0);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+
+      // 15d. a-reenter: re-entering mb_host_update_fetch from the ready notification callback must start immediately.
+      NSString *reStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-215"];
+      NSString *reApp = [reStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGED_NAME];
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+          writeToFile:[reApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+           atomically:YES]));
+      scripted_server s15d = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15d;
+      NSURL *u15d = scripted_start(&s15d, &th15d);
+      update_write_pending_apply(reApp, targetPath, 1209, @"app-0.1.1209-arm64-mac.zip",
+                                 NSDate.date.timeIntervalSince1970 - 60);
+      update_phase = @"failed";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_applying_now = NO;
+      test_outside_on_ready = ^{
+        mb_host_update_fetch(mb_string_from_ns(u15d.absoluteString), mb_string_from_ns(@"0"), 1024,
+                             mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      };
+      mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
+                           mb_string_from_ns(@"0"), 1024, mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1,
+                           mb_string_from_ns(@""));
+      drain_update_working();
+      pthread_join(th15d, NULL);
+      CHECK(test_outside_on_ready == nil);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"] &&
+            [update_file isEqualToString:@"app-0.1.1211-arm64-mac.zip"]);
+
+      // 15e. a-quit: quitting during has_left manual preflight preserves quit-time pending-apply.json (no markLeftAt).
+      // (15d's reentrant fetch deleted reStage; recreate it before testing quit handoff.)
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+          writeToFile:[reApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+           atomically:YES]));
+      update_write_pending_apply(reApp, targetPath, 1209, @"app-0.1.1209-arm64-mac.zip",
+                                 NSDate.date.timeIntervalSince1970 - 60);
+      fake_updater_helper_configured = YES;
+      fake_updater_helper = srcHelper;
+      update_phase = @"failed";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_applying_now = NO;
+      watch_file_exists_path = reApp;
+      watch_file_exists_entered = dispatch_semaphore_create(0);
+      watch_file_exists_gate = dispatch_semaphore_create(0);
+      atomic_store(&watch_file_exists_block_once, 1);
+      mb_host_update_fetch(mb_string_from_ns(@"https://example.invalid/app-0.1.1209-arm64-mac.zip"),
+                           mb_string_from_ns(@"0"), 1024, mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1,
+                           mb_string_from_ns(@""));
+      CHECK(dispatch_semaphore_wait(watch_file_exists_entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                  object:nil]];
+      dispatch_semaphore_signal(watch_file_exists_gate);
+      for (int i = 0; i < 20; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+      watch_file_exists_path = nil;
+      watch_file_exists_entered = nil;
+      watch_file_exists_gate = nil;
+      NSDictionary *paQuit = update_read_pending_apply();
+      CHECK([paQuit[@"build"] longLongValue] == 1209 && paQuit[@"markLeftAt"] == nil);
+      [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+
+      // 15f. a-missing-cool: deleted staged package during quiet cooldown falls through to download.
+      [fm removeItemAtPath:reStage error:NULL];
+      scripted_server s15f = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15f;
+      NSURL *u15f = scripted_start(&s15f, &th15f);
+      update_phase = @"failed";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_applying_now = NO;
+      mb_host_update_fetch(mb_string_from_ns(u15f.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+      drain_update_working();
+      pthread_join(th15f, NULL);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+
+      // 15g. apply early-exit (!fileExistsAtPath on ready bundle) uses fail_gen and clears working synchronously so an
+      //      immediate fetch is neither dropped nor overwritten by the stale failed message.
+      scripted_server s15g = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15g;
+      NSURL *u15g = scripted_start(&s15g, &th15g);
+      update_phase = @"ready";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = 0;
+      update_working = NO;
+      update_clear_preflight();
+      update_applying_now = NO;
+      mb_host_update_apply(mb_string_from_ns(@""));
+      CHECK(!update_working && !update_preflighting && update_staged == nil);
+      mb_host_update_fetch(mb_string_from_ns(u15g.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK(update_working && [update_phase isEqualToString:@"downloading"]);
+      drain_update_working();
+      pthread_join(th15g, NULL);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"] &&
+            [update_file isEqualToString:@"app-0.1.1211-arm64-mac.zip"]);
+
+      // 15h. Replacing a quarantine-left old_staged with a newer download removes its markLeftAt pending-apply.json.
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+          writeToFile:[reApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+           atomically:YES]));
+      update_write_pending_apply(reApp, targetPath, 1209, @"app-0.1.1209-arm64-mac.zip",
+                                 NSDate.date.timeIntervalSince1970 - 60);
+      scripted_server s15h = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15h;
+      NSURL *u15h = scripted_start(&s15h, &th15h);
+      update_phase = @"failed";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_applying_now = NO;
+      mb_host_update_fetch(mb_string_from_ns(u15h.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      drain_update_working();
+      pthread_join(th15h, NULL);
+      CHECK(![fm fileExistsAtPath:reStage]);
+      CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+
+      // 15i. update_remove_left_pending_if_matching enforces expected_gen and expected_left_at inside the lock.
+      double t1 = NSDate.date.timeIntervalSince1970 - 60;
+      double t2 = t1 + 10;
+      uint64_t curGen = update_next_gen();
+      update_write_pending_apply(reApp, targetPath, 1209, @"app-0.1.1209-arm64-mac.zip", t2);
+      update_remove_left_pending_if_matching(curGen - 1, reApp, t2);
+      CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
+      update_remove_left_pending_if_matching(curGen, reApp, t1);
+      CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
+      update_remove_left_pending_if_matching(curGen, reApp, t2);
+      CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+
+      // 15j. Read-only target parent during quiet preflight: apply early-exit clears preflight so immediate same-target
+      //      manual fetch starts downloading instead of merging into the invalidated preflight.
+      NSString *roParent = [tmpRoot stringByAppendingPathComponent:@"ro-parent"];
+      CHECK([fm createDirectoryAtPath:roParent withIntermediateDirectories:YES attributes:nil error:NULL]);
+      CHECK(chmod(roParent.fileSystemRepresentation, 0555) == 0);
+      NSURL *savedHome = fake_updater_home;
+      fake_updater_home = [NSURL fileURLWithPath:[roParent stringByAppendingPathComponent:@"Target.app"]];
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      scripted_server s15j = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15j;
+      NSURL *u15j = scripted_start(&s15j, &th15j);
+      update_phase = @"ready";
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = 0;
+      update_working = NO;
+      update_clear_preflight();
+      update_applying_now = NO;
+      mb_host_update_fetch(mb_string_from_ns(u15j.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 0, mb_string_from_ns(@""));
+      CHECK(update_working && update_preflighting);
+      mb_host_update_apply(mb_string_from_ns(@""));
+      CHECK(!update_working && !update_preflighting && update_staged_build == 1209);
+      mb_host_update_fetch(mb_string_from_ns(u15j.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK(update_working && [update_phase isEqualToString:@"downloading"]);
+      drain_update_working();
+      pthread_join(th15j, NULL);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"] &&
+            [update_file isEqualToString:@"app-0.1.1211-arm64-mac.zip"]);
+      fake_updater_home = savedHome;
+      CHECK(chmod(roParent.fileSystemRepresentation, 0755) == 0);
+
+      // 15k. Deleted retained package with manual fetch immediately followed by apply: apply returns silently so the
+      //      in-flight fetch falls through to re-download instead of cancelling it.
+      [fm removeItemAtPath:reStage error:NULL];
+      scripted_server s15k = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15k;
+      NSURL *u15k = scripted_start(&s15k, &th15k);
+      update_phase = @"failed";
+      update_error = @"quarantine mark left";
+      update_code = 3;
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_working = NO;
+      update_clear_preflight();
+      update_applying_now = NO;
+      mb_host_update_fetch(mb_string_from_ns(u15k.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1209-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK(update_working && update_preflighting && update_preflight_has_left && update_preflight_now);
+      mb_host_update_apply(mb_string_from_ns(@""));
+      CHECK(update_working && update_preflighting);
+      drain_update_working();
+      pthread_join(th15k, NULL);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+
+      // 15l. Power-off refusal uses generation-checked status callback (no gen=0 bypass) so a subsequent fetch still
+      //      owns and cleans up old_staged.
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+          writeToFile:[reApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+           atomically:YES]));
+      update_write_pending_apply(reApp, targetPath, 1209, @"app-0.1.1209-arm64-mac.zip",
+                                 NSDate.date.timeIntervalSince1970 - 60);
+      scripted_server s15l = {.count = 1,
+                              .answers = {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"}};
+      pthread_t th15l;
+      NSURL *u15l = scripted_start(&s15l, &th15l);
+      update_phase = @"ready";
+      update_error = @"";
+      update_code = 0;
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = NSDate.date.timeIntervalSince1970 - 60;
+      update_working = NO;
+      update_clear_preflight();
+      update_applying_now = NO;
+      system_powering_off = YES;
+      system_powering_off_at = mb_now_ms();
+      mb_host_update_apply(mb_string_from_ns(@""));
+      mb_host_update_fetch(mb_string_from_ns(u15l.absoluteString), mb_string_from_ns(@"0"), 1024,
+                           mb_string_from_ns(@"app-0.1.1211-arm64-mac.zip"), 1, mb_string_from_ns(@""));
+      CHECK(update_working && [update_phase isEqualToString:@"downloading"]);
+      system_powering_off = NO;
+      system_powering_off_at = 0;
+      drain_update_working();
+      pthread_join(th15l, NULL);
+      CHECK(![fm fileExistsAtPath:reStage]);
+      CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+      CHECK([update_phase isEqualToString:@"failed"] && [update_error isEqualToString:@"status 404"]);
+
+      // 15m. Entering installing clears stale error and code synchronously.
+      CHECK([fm createDirectoryAtPath:[reApp stringByAppendingPathComponent:@"Contents"]
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+          writeToFile:[reApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+           atomically:YES]));
+      [updater_spawn_calls removeAllObjects];
+      reset_termination();
+      updater_accept_should_reject = NO;
+      update_applying_now = NO;
+      update_phase = @"ready";
+      update_error = @"previous error";
+      update_code = 3;
+      update_file = @"app-0.1.1209-arm64-mac.zip";
+      update_staged = [NSURL fileURLWithPath:reApp];
+      update_staged_build = 1209;
+      update_left_at = 0;
+      updater_spawn_sem = dispatch_semaphore_create(0);
+      mb_host_update_apply(mb_string_from_ns(@""));
+      CHECK([update_phase isEqualToString:@"installing"] && update_error.length == 0 && update_code == 0);
+      CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+      updater_spawn_sem = nil;
+      for (int i = 0; i < 100 && updater_terminate_calls == 0; i++) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      }
+      CHECK(updater_terminate_calls == 1);
+      [fm removeItemAtPath:reStage error:NULL];
+
+      mb_host_set_outside(NULL);
+      test_outside_on_ready = nil;
     }
 
     fake_app_ver = 0;
