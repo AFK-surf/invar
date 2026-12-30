@@ -10628,18 +10628,27 @@ def _docs_scan_pkg(pkg, cache, active):
             name = nm.group(0)
             signature = _docs_signature(lines, ln, kind)
             doc = []
+            raw_doc_lines = []
+            saw_blank = False
             k = ln - 1
             while k >= 0:
                 l = lines[k].strip()
                 if l.startswith("///"):
+                    raw_doc_lines.append(l)
                     body = l[3:].strip() if l[3:4] == " " else l[3:]
                     if body.strip() != "|":  # bare `///|` block separators are not documentation
                         doc.append(body)
                 elif l.startswith("#") and not doc:
                     pass  # attributes such as #render_thread between doc and decl
+                elif not l and not doc and not saw_blank:
+                    saw_blank = True  # single blank line left between /// block and decl
                 else:
                     break
                 k -= 1
+            # A `///| <prose>` block separated from the declaration by a blank line is a file header
+            # (e.g. `00_init_order.pion`), not documentation for the first declaration beneath it.
+            if saw_blank and any(l.startswith("///|") and l != "///|" for l in raw_doc_lines):
+                doc = []
             doc.reverse()
             direct.append({
                 "name": name,
@@ -10749,6 +10758,97 @@ def _docs_suggest(query, symbols):
         if q_low and q_low in name.lower() and name not in out:
             out.append(name)
     return out
+
+
+_DOCS_PHRASE_SYNONYMS = (
+    (("display", "none"), ("view::View::laid_nowhere",)),
+    (("same", "width"), ("view::View::tracks",)),
+    (("equal", "width"), ("view::View::tracks",)),
+    (("column", "width"), ("view::View::tracks",)),
+    (("first", "line"), ("view::View::lines_up_first_line", "view::View::lines_up_baseline")),
+    (("space", "between"), ("view::View::lies_along", "view::View::justify")),
+    (("justify", "content"), ("view::View::lies_along", "view::View::justify")),
+    (("align", "items"), ("view::View::lines_up", "view::View::align_items")),
+    (("align", "self"), ("view::View::lined_up", "view::View::fills_across")),
+    (("aria", "hidden"), ("view::View::hides",)),
+    (("min", "content"), ("view::View::tracks", "view::View::min_width", "view::View::keeps_held")),
+    (("max", "content"), ("view::View::keeps_held", "view::View::tracks")),
+    (("fit", "content"), ("view::View::tracks", "view::View::lined_up")),
+    (("z", "index"), ("view::View::over", "view::View::over_all")),
+    (("position", "sticky"), ("view::View::sticky", "view::View::sticky_section")),
+    (("position", "absolute"), ("view::View::over", "view::View::over_at", "view::View::over_edges")),
+    (("text", "overflow"), ("view::View::allow_ellipsis", "view::View::shorter", "view::WordsLook::one_line", "view::View::cut_middle")),
+    (("line", "clamp"), ("view::View::shorter", "view::WordsLook::one_line", "view::View::allow_ellipsis")),
+    (("white", "space"), ("view::WordsLook::one_line", "view::View::words")),
+    (("measure", "text", "width"), ("view::View::tracks", "view::View::words")),
+    (("measure", "text"), ("view::View::tracks", "view::View::words")),
+)
+
+_DOCS_TERM_SYNONYMS = {
+    "align": ("view::View::lines_up", "view::View::lines_up_first_line", "view::View::lines_up_baseline", "view::View::lined_up", "view::View::tracks"),
+    "baseline": ("view::View::lines_up_baseline", "view::View::lines_up_first_line"),
+    "firsttextbaseline": ("view::View::lines_up_baseline", "view::View::lines_up_first_line"),
+    "justify": ("view::View::lies_along", "view::View::justify"),
+    "subgrid": ("view::View::tracks",),
+    "label": ("view::View::tracks", "view::View::words"),
+    "labels": ("view::View::tracks", "view::View::words"),
+    "column": ("view::View::tracks",),
+    "columns": ("view::View::tracks",),
+    "hide": ("view::View::laid_nowhere", "view::View::hides"),
+    "hidden": ("view::View::laid_nowhere", "view::View::hides"),
+    "visibility": ("view::View::laid_nowhere", "view::View::hides"),
+    "invisible": ("view::View::laid_nowhere", "view::View::hides"),
+    "collapse": ("view::View::laid_nowhere",),
+    "collapsed": ("view::View::laid_nowhere",),
+    "truncate": ("view::View::shorter", "view::WordsLook::one_line", "view::View::one_of", "view::View::fits", "view::View::drops", "view::View::allow_ellipsis", "view::View::cut_middle", "view::View::words"),
+    "truncation": ("view::View::shorter", "view::WordsLook::one_line", "view::View::allow_ellipsis", "view::View::cut_middle"),
+    "ellipsis": ("view::View::allow_ellipsis", "view::View::ellipsis_past", "view::View::shorter", "view::WordsLook::one_line", "view::View::words"),
+    "overflow": ("view::View::fits", "view::View::drops", "view::View::one_of", "view::View::shorter", "view::View::allow_ellipsis", "view::View::clips"),
+    "clamp": ("view::View::shorter", "view::WordsLook::one_line", "view::View::allow_ellipsis"),
+    "nowrap": ("view::WordsLook::one_line", "view::View::words"),
+    "intrinsic": ("view::View::tracks", "view::View::min_width", "view::View::keeps_held"),
+    "gap": ("view::View::gap", "view::View::gap_px"),
+    "spacing": ("view::View::gap", "view::View::gap_px"),
+    "sticky": ("view::View::sticky", "view::View::sticky_section"),
+    "pin": ("view::View::sticky", "view::View::sticky_section"),
+    "pinned": ("view::View::sticky", "view::View::sticky_section"),
+    "overlay": ("view::View::over", "view::View::over_all"),
+    "zindex": ("view::View::over", "view::View::over_all"),
+    "stack": ("view::View::over", "view::View::over_all"),
+    "shrink": ("view::View::shrink", "view::View::cuts"),
+}
+
+
+def _docs_search_bridge(terms):
+    """Expand mainstream CSS/SwiftUI/Flutter phrases and terms into target Invar symbols.
+
+    Tokens containing `::` are treated as opaque Pion identifiers and never split or expanded.
+    Returns (norm_tokens, phrase_targets, term_targets) where each target maps lowercased
+    qualified symbol name -> set of covered normalized token indices.
+    """
+    norm_tokens = []
+    for t in terms:
+        if "::" in t:
+            norm_tokens.append(t)
+        else:
+            parts = [p for p in re.split(r"[-_:]+", t) if p]
+            norm_tokens.extend(parts or [t])
+    phrase_targets = {}
+    n = len(norm_tokens)
+    for phrase, targets in _DOCS_PHRASE_SYNONYMS:
+        m = len(phrase)
+        for i in range(n - m + 1):
+            if tuple(norm_tokens[i:i + m]) == phrase:
+                idxs = set(range(i, i + m))
+                for qname in targets:
+                    phrase_targets.setdefault(qname.lower(), set()).update(idxs)
+    term_targets = {}
+    for i, tok in enumerate(norm_tokens):
+        if "::" in tok:
+            continue
+        for qname in _DOCS_TERM_SYNONYMS.get(tok, ()):
+            term_targets.setdefault(qname.lower(), set()).add(i)
+    return norm_tokens, phrase_targets, term_targets
 
 
 def _docs_print_section(sec, body):
@@ -10890,7 +10990,8 @@ def cmd_docs(args):
         return 0
 
     # search
-    terms = [t.lower() for t in terms if t.strip()]
+    raw_terms = [t for t in terms if t.strip()]
+    terms = [t.lower() for t in raw_terms]
     query = " ".join(terms)
     if not terms:
         return fail("search", "", "search needs at least one word, e.g. `invar docs search liquid bottom tabs`")
@@ -10906,7 +11007,16 @@ def cmd_docs(args):
         search_topics = []
     else:
         search_topics = list(DOCS_TOPICS)
+    norm_tokens, phrase_targets, term_targets = _docs_search_bridge(terms)
+    n_terms = len(terms)
+    n_norm = len(norm_tokens)
+    all_bridge_targets = set(phrase_targets) | set(term_targets)
+    has_non_compat_target = any(
+        not s["file"].endswith("zz_invar_compat.pion") and s["qualified"].lower() in all_bridge_targets
+        for s in symbols
+    )
     found = []
+    partial_hints = []
     for entry in search_topics:
         try:
             secs = _docs_topic_sections(entry)
@@ -10922,29 +11032,83 @@ def cmd_docs(args):
                     if any(t in line.lower() for t in terms):
                         snippet = line.strip()[:200]
                         break
-                found.append((-score * 2, 1, s["loc"], {
+                found.append((2, 0, -score * 2, 0, 1, s["loc"], {
                     "type": "section", "topic": s["topic"], "heading": s["heading"], "file": s["file"],
                     "line": s["line"], "loc": s["loc"], "snippet": snippet,
                 }))
     for s in symbols:
         hay = (s["qualified"] + "\n" + s["signature"] + "\n" + s["doc"]).lower()
-        if all(t in hay for t in terms):
-            name_low = s["name"].lower()
-            score = sum(1 for t in terms if t in name_low)
-            first = re.sub(r"\(\s+", "(", re.sub(r",?\s*\)", ")", " ".join(s["signature"].split()))) if s["signature"] else s["name"]
-            if len(first) > 200:
-                first = first[:197] + "..."
-            found.append((-score * 2, 0 if s["kind"] != "let" else 2, s["loc"], {
-                "type": "symbol", "name": s["name"], "qualified": s["qualified"], "kind": s["kind"], "pkg": s["pkg"],
-                "file": s["file"], "line": s["line"], "loc": s["loc"], "signature": first,
-                "doc": next((l for l in s["doc"].splitlines() if any(t in l.lower() for t in terms)),
-                            s["doc"].splitlines()[0] if s["doc"] else "")[:200],
-            }))
-    found.sort(key=lambda x: (x[0], x[1], x[2]))
+        name = s["name"]
+        base = name.rsplit("::", 1)[-1]
+        qual = s["qualified"]
+        name_low = name.lower()
+        base_low = base.lower()
+        qual_low = qual.lower()
+        exact_case_rank = -1
+        exact_ci_rank = -1
+        if n_terms == 1:
+            raw_q, low_q = raw_terms[0], terms[0]
+            if raw_q == qual:
+                exact_case_rank = 0
+            elif raw_q == name:
+                exact_case_rank = 1
+            elif raw_q == base:
+                exact_case_rank = 2
+            if low_q == qual_low:
+                exact_ci_rank = 0
+            elif low_q == name_low:
+                exact_ci_rank = 1
+            elif low_q == base_low:
+                exact_ci_rank = 2
+        is_literal_and = all(t in hay for t in terms)
+        direct_norm = {i for i, tok in enumerate(norm_tokens) if tok in hay}
+        p_cov = phrase_targets.get(qual_low, set())
+        t_cov = term_targets.get(qual_low, set())
+        bridge_cov = p_cov | t_cov
+        full_bridge = bool(bridge_cov) and len(direct_norm | bridge_cov) == n_norm
+        if not (exact_case_rank >= 0 or exact_ci_rank >= 0 or is_literal_and or full_bridge):
+            if bridge_cov or (n_terms >= 2 and len(direct_norm) >= n_norm - 1 and direct_norm):
+                partial_hints.append((-len(direct_norm | bridge_cov), -len(direct_norm), s["qualified"]))
+            continue
+        is_compat = 1 if (has_non_compat_target and s["file"].endswith("zz_invar_compat.pion")) else 0
+        score = sum(1 for t in terms if t in name_low)
+        first = re.sub(r"\(\s+", "(", re.sub(r",?\s*\)", ")", " ".join(s["signature"].split()))) if s["signature"] else s["name"]
+        if len(first) > 200:
+            first = first[:197] + "..."
+        doc_line = next((l for l in s["doc"].splitlines() if any(t in l.lower() for t in terms)),
+                        s["doc"].splitlines()[0] if s["doc"] else "")[:200]
+        item = {
+            "type": "symbol", "name": s["name"], "qualified": s["qualified"], "kind": s["kind"], "pkg": s["pkg"],
+            "file": s["file"], "line": s["line"], "loc": s["loc"], "signature": first,
+            "doc": doc_line,
+        }
+        kind_rank = 0 if s["kind"] != "let" else 2
+        if exact_case_rank >= 0:
+            # Tier 0: exact-case match (qualified -> Type::method/name -> basename).
+            found.append((0, exact_case_rank, -score * 2, is_compat if exact_case_rank > 0 else 0, kind_rank, s["loc"], item))
+        elif exact_ci_rank >= 0:
+            # Tier 1: case-insensitive exact match (qualified -> Type::method/name -> basename).
+            found.append((1, exact_ci_rank, -score * 2, is_compat if exact_ci_rank > 0 else 0, kind_rank, s["loc"], item))
+        elif is_literal_and:
+            # Tier 2: full literal AND match. Within Tier 2, prefer explicit phrase targets, then name hits,
+            # then non-compat symbols when a non-compat alternative exists in scope.
+            found.append((2, -len(p_cov), -score * 2, is_compat, kind_rank, s["loc"], item))
+        else:
+            # Tier 3: full bridge-covered match (every normalized query token covered literally or by rule).
+            found.append((3, -len(p_cov), -len(direct_norm), is_compat, kind_rank, s["loc"], item))
+    found.sort(key=lambda x: x[:6])
     total = len(found)
-    matches = [f[3] for f in found[:limit]]
+    matches = [f[6] for f in found[:limit]]
     if not matches:
-        return fail("search", query, f"no doc section or symbol matches all of: {', '.join(terms)}", _docs_suggest(terms[0], symbols))
+        sugg = _docs_suggest(terms[0], symbols)
+        if partial_hints:
+            partial_hints.sort()
+            for _, _, qname in partial_hints:
+                if len(sugg) >= 8:
+                    break
+                if qname not in sugg:
+                    sugg.append(qname)
+        return fail("search", query, f"no doc section or symbol matches all of: {', '.join(terms)}", sugg)
     res = {"ok": True, "mode": "search", "query": query, "total": total, "truncated": total > limit, "matches": matches}
     if args.json:
         emit_json(res)

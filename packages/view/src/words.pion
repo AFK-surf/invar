@@ -1729,7 +1729,8 @@ pub fn Tree::measuring_origin_known(self : Tree) -> Bool {
 }
 
 ///|
-/// A last-resort ellipsis is intended without changing the words' layout sizing (as Ctx::text's allow_ellipsis).
+/// CSS `text-overflow: ellipsis` truncate hint: a last-resort ellipsis is intended without changing the words' layout
+/// sizing (as Ctx::text's allow_ellipsis).
 
 pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(tree, at, v) { tree.nodes[at].set_input_bit(input_allow_ellipsis, v) })
@@ -1801,11 +1802,11 @@ fn apply_shrink(tree : Tree, at : Int, s : Double) -> Unit {
 }
 
 ///|
-/// How much it gives way where what holds it is short of room, as it changes (0: none, laid out as big as it would
-/// be): one that does gives way down to as wide as it is at least (View::min_width: its own, else as wide as what it
-/// holds needs; Some(0) to give way down to nothing), what it shows cut to what is left (words on one line ending in an
-/// ellipsis: WordsLook's `wrap` false), the others kept whole. Its share alone: how wide it is at least is min_width's
-/// (one binding to a field). Layout's.
+/// CSS `flex-shrink`: how much it gives way where what holds it is short of room, as it changes (0: none, laid out as
+/// big as it would be): one that does gives way down to as wide as it is at least (View::min_width: its own, else as
+/// wide as what it holds needs; Some(0) to give way down to nothing), what it shows cut to what is left (words on one
+/// line ending in an ellipsis: WordsLook's `wrap` false), the others kept whole. Its share alone: how wide it is at
+/// least is min_width's (one binding to a field). Layout's.
 
 pub fn View::shrink(self : View, into s : Live[Double], loc~ : String = "") -> View {
   // (said so, not cut short by what holds it: its one say of how it gives way, View::cuts let go of)
@@ -1946,7 +1947,8 @@ fn apply_gap(tree : Tree, at : Int, said : Double) -> Unit {
 }
 
 ///|
-/// How far apart what it holds is laid out (points, along and across), as it changes: layout's.
+/// CSS `gap` / SwiftUI `spacing`: how far apart what it holds is laid out (points, along and across), as it changes.
+/// Layout's.
 
 pub fn View::gap(self : View, into g : Live[Double], loc~ : String = "") -> View {
   match g {
@@ -2012,8 +2014,9 @@ fn apply_min_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
 }
 
 ///|
-/// How wide it is at least (points; None: as what it holds makes it), as it changes; `within`: no wider for it than the
-/// width what holds it gives it where that is less (CSS's `min-width: min(100%, w)`). Layout's.
+/// CSS `min-width` / `min-content` floor: how wide it is at least (points; None: as what it holds makes it), as it
+/// changes; `within`: no wider for it than the width what holds it gives it where that is less (CSS's
+/// `min-width: min(100%, w)`). Layout's.
 
 pub fn View::min_width(self : View, into w : Live[Option[Double]], within? : Bool, loc~ : String = "") -> View {
   let within = within.unwrap_or(false)
@@ -2116,6 +2119,10 @@ fn apply_laid_nowhere_core(tree : Tree, at : Int, on : Bool) -> Unit {
   }
 }
 
+///|
+/// CSS `display: none`: hides this node and its subtree from layout, drawing, hit-testing, and accessibility while
+/// `on` holds; unlike `View::hides` (accessibility-only `aria-hidden`, which stays laid out and drawn), it takes no
+/// space. Layout's.
 pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   match on {
     Live::Is(v) => {
@@ -2147,9 +2154,9 @@ fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
 }
 
 ///|
-/// How what it holds lines up across it (None: stretched across it; their starts, middles or ends), as it changes:
-/// layout's. Across a column right to left (View::dir) its start is its right and its end its left. A stretched
-/// item with a width of its own or limited by a maximum width sits at that start.
+/// CSS `align-items`: how what it holds lines up across it (None: stretched across it; their starts, middles or ends),
+/// as it changes. Across a column right to left (View::dir) its start is its right and its end its left. A stretched
+/// item with a width of its own or limited by a maximum width sits at that start. Layout's.
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, along, .Layout, apply_lines_up)
@@ -2225,9 +2232,9 @@ fn apply_lies_along(tree : Tree, at : Int, a : Lies) -> Unit {
 }
 
 ///|
-/// Where what it holds lies along it, as it changes (its start, by default; their middle; its end; spread from its
-/// start to its end, Lies's Between): what is left of its room on its main way before it, round it, after it or between
-/// them. Layout's.
+/// CSS `justify-content` (including `Lies::Between` for `space-between`): where what it holds lies along it, as it
+/// changes (its start, by default; their middle; its end; spread from its start to its end, Lies's Between): what is
+/// left of its room on its main way before it, round it, after it or between them. Layout's.
 
 pub fn View::lies_along(self : View, into along : Live[Lies], loc~ : String = "") -> View {
   self.bind(loc=loc, .LiesAlong, along, .Layout, apply_lies_along)
@@ -2369,7 +2376,6 @@ pub fn GlyphLook::of(
 ///   the points its words are laid out in (the system's size of words applied; not what places, moves or scales them,
 ///   nor a centred line's shift). What it is in the cells its words are cut into (ui's glyph_cells). 0 for what is not
 ///   a glyph.
-
 /// - `w`: its advance width along that line, in the same points as `cx` (`[cx - w * 0.5, cx + w * 0.5]` spans its
 ///   advance cell). 0 for what is not a glyph.
 /// - `line_w`: how wide that line is, in the same points (without the blanks it ends in): what runs along a line runs

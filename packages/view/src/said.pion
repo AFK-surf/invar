@@ -650,8 +650,8 @@ pub fn Tree::said_order(self : Tree, set? : (String, WordsLook) -> String) -> Ar
 }
 
 ///|
-/// It and all it holds kept from what is read out while `hidden` holds (ARIA's aria-hidden: what only decorates, what is
-/// shown and not there to be used), whatever it says; drawn and pressed as ever.
+/// Accessibility-only (`aria-hidden`): hides this node and its subtree from screen readers while `hidden` holds, yet it
+/// stays laid out, drawn, and pressable; to hide it from layout and drawing (`display: none`), use `View::laid_nowhere`.
 
 pub fn View::hides(self : View, into hidden : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(tree, at, h) { tree.nodes[at].set_input_bit(input_said_hidden, h) })

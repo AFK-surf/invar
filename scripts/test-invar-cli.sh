@@ -2509,6 +2509,59 @@ rc, d = docs("--topic", "rules", "--search", "scrolling")
 assert rc == 0 and d["matches"] and all(m["type"] == "section" and m["topic"] == "rules" for m in d["matches"]), d
 rc, d = docs("search", "keyed", "--pkg", "signals")
 assert rc == 0 and d["matches"] and all(m["type"] == "symbol" and m["pkg"] == "signals" for m in d["matches"]), d
+# Terminology bridge regression queries (CSS/SwiftUI/Flutter terms -> Invar layout primitives).
+def _search_names(*words, limit=10):
+    rc, d = docs("search", *words, "--limit", str(limit))
+    assert rc == 0 and d["ok"] and d["matches"], (words, rc, d)
+    return [m.get("name") for m in d["matches"] if m["type"] == "symbol"], d
+
+names, d = _search_names("align", "labels", "column", "same", "width")
+assert names[0] == "View::tracks", (names, d)
+names, d = _search_names("first", "line", "icon", "align")
+assert names[0] == "View::lines_up_first_line", (names, d)
+names, d = _search_names("truncate", "ellipsis")
+assert names[0] == "View::allow_ellipsis" and {"View::shorter", "WordsLook::one_line", "View::words"} & set(names[:10]), (names, d)
+names, d = _search_names("min-content")
+assert names[0] == "View::tracks" and {"View::min_width", "View::keeps_held"} & set(names[:5]), (names, d)
+names, d = _search_names("display", "none", "hide")
+assert names[0] == "View::laid_nowhere" and "View::hides" in names[:5], (names, d)
+names, d = _search_names("measure", "text", "width", limit=10)
+assert names[0] == "View::tracks" and "measure_text_width" in names[:5], (names, d)
+# Exact-identifier priority (case-sensitive before case-insensitive) and scope-aware compat handling.
+for q, want in (
+    (("--pkg", "view", "--search", "view::View::align_items", "--limit", "1"), "view::View::align_items"),
+    (("search", "ui::measure_text_width", "--limit", "1"), "ui::measure_text_width"),
+    (("search", "view::View::on_visibility", "--limit", "1"), "view::View::on_visibility"),
+    (("search", "view::View::lines_up_first_line", "--limit", "1"), "view::View::lines_up_first_line"),
+    (("search", "View::tracks", "--limit", "1"), "view::View::tracks"),
+    (("search", "view::Tracks", "--limit", "1"), "view::Tracks"),
+    (("search", "view::View::tracks", "--limit", "1"), "view::View::tracks"),
+    (("search", "headless::overlay", "--limit", "1"), "headless::overlay"),
+    (("search", "headless::Overlay", "--limit", "1"), "headless::Overlay"),
+    (("--pkg", "ui", "--search", "measure text width", "--limit", "1"), "ui::measure_text_width"),
+):
+    rc, d = docs(*q)
+    assert rc == 0 and d["ok"] and d["matches"] and d["matches"][0]["qualified"] == want, (q, rc, d)
+# Strict AND contract: any uncovered word (even with phrase/term/topic/pkg hits) must exit 1.
+for bad in (
+    ("search", "gap", "zzqqxx"),
+    ("search", "first", "line", "zzqqxx"),
+    ("search", "display-none-zzqqxx"),
+    ("search", "foo", "bar", "zzqqxx"),
+    ("search", "liquid", "bottom", "tabs", "zzqqxx"),
+    ("--topic", "rules", "--search", "render thread zzqqxx"),
+    ("--pkg", "signals", "--search", "keyed signals zzqqxx"),
+):
+    rc, d = docs(*bad)
+    assert rc == 1 and d["ok"] is False and "matches" not in d and "matches all of" in d["error"], (bad, rc, d)
+# File-header `///| <prose>` blocks must never attach across a blank line to constants beneath them.
+for pkg in ("glass", "player", "skia"):
+    rc, d = docs("search", "topologically", "--pkg", pkg)
+    assert rc == 1 and d["ok"] is False and "matches all of" in d["error"], (pkg, rc, d)
+# `view::GlyphAt` keeps its full contiguous doc comment.
+rc, d = docs("view::GlyphAt", "--pkg", "view")
+assert rc == 0 and "- `index`" in d["symbols"][0]["doc"] and "- `line_x`" in d["symbols"][0]["doc"], d
+print("OK: invar docs search terminology bridge, strict AND, exact-id priority, file-header boundary")
 print("OK: invar docs one-line signatures, ///| separators, --pkg dedup, --topic/--pkg search scope")
 
 for argv in (("NoSuchSymbolXyz",), ("--topic", "nosuchtopic"), ("catalog", "zzzz-no-heading"), ("search", "zzqqxx-none"), ("Keyed", "--pkg", "nosuchpkg"), ("search",),
