@@ -1,0 +1,107 @@
+import "signals"
+import "view"
+
+///|
+fn check_vector_prefetch(clipped : Bool) -> Unit {
+  let src = "mem:prefetch-icon"
+  let scale = signals::signal(0.25)
+  let show = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(frame) {
+      frame.size(80.0, 80.0).clips(true)
+      frame.box(fn(icon) {
+        icon.over_xy(12.0, 12.0).size(24.0, 24.0).scale(scale).image((src, "", 0))
+        if clipped {
+          // Outside the frame but inside its prefetch margin, even at quarter scale.
+          icon.offset(fn() { if show.get() { (0.0, 0.0) } else { (80.0, 0.0) } })
+        } else {
+          icon.alpha(fn() { if show.get() { 1.0 } else { 0.0 } })
+        }
+      })
+    })
+  }, w=200.0, h=200.0, scale=3.0)
+  let rasters : Array[Int] = []
+  set_vector_pictures_premul(fn(_data, px) {
+    rasters.push(px)
+    Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+  })
+  add_image(src, it_make_svg_bytes("prefetch"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  let first = t.host_image_bytes_most()
+  debug_assert(first > 0 && it_find_kind4(t).is_empty(), "prefetch at quarter scale before the icon shows")
+  for step in 1..<41 {
+    scale.set(0.25 + step.to_double() / 40.0)
+    t.frame(ms=16.0)
+    t.finish_all()
+    debug_assert(it_find_kind4(t).is_empty(), "the icon is still hidden")
+  }
+  let loads = t.image_loads()
+  let peak = t.host_image_bytes_most()
+  debug_assert(loads.length() == 1 && loads[0].1 == 72, "expected one 72px prefetch, got \{loads.length()} loads, \{rasters.length()} rasters, \{t.images_kept()} images and \{peak} bytes")
+  debug_assert(peak == first, "scaling must not increase the bytes held by the host")
+  show.set(true)
+  t.frame(ms=16.0)
+  debug_assert(it_find_kind4(t).length() == 1, "the prefetched icon draws immediately")
+  debug_assert(rasters.length() == 1 && rasters[0] == 72, "revealing the icon reuses its resting raster")
+  debug_assert(t.image_loads().length() == 1 && t.images_kept() == 1 && t.host_image_bytes_most() == peak, "one decode throughout")
+  clear_vector_pictures()
+  t.dispose()
+}
+
+///|
+test "image_vector_prefetch: a transparent icon keeps its resting decode as it scales" {
+  check_vector_prefetch(false)
+}
+
+///|
+test "image_vector_prefetch: an icon outside its clip keeps its resting decode as it scales" {
+  check_vector_prefetch(true)
+}
+
+///|
+/// A fresh host for each size so no earlier decode can satisfy the request.
+fn check_prefetched_px(w : Double, s : Double, want : Int, stand_in~ : String = "", room~ : (Double, Double) = (0.0, 0.0), most~ : Int = 0, inset~ : Bool = false) -> Unit {
+  let src = "mem:prefetch-size"
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(icon) {
+      icon.size(w, 24.0).alpha(0.0).scale(s).image((src, stand_in, most)).image_for(room)
+      if inset {
+        icon.image_in(Some(((5.0, 1.0, 18.0, 22.0), 0L)))
+      }
+    })
+  }, w=240.0, h=240.0, scale=2.0)
+  set_vector_pictures_premul(fn(_data, px) {
+    Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+  })
+  add_image(src, it_make_svg_bytes("size"))
+  t.frame(ms=16.0)
+  let loads = t.image_loads()
+  debug_assert(loads.length() == 1 && loads[0].1 == want, "expected one \{want}px decode at width \{w}, scale \{s}")
+  clear_vector_pictures()
+  t.dispose()
+}
+
+///|
+test "image_vector_prefetch: size overrides and the limits for locking a vector icon" {
+  check_prefetched_px(24.0, 0.5, 24, stand_in="thumb.png")
+  check_prefetched_px(24.0, 0.5, 102, room=(0.0, 51.0))
+  check_prefetched_px(24.0, 0.0, 102, room=(0.0, 51.0))
+  check_prefetched_px(24.0, 0.24, 12)
+  check_prefetched_px(24.0, 1.26, 60)
+  check_prefetched_px(128.0, 0.5, 256)
+  check_prefetched_px(129.0, 0.5, 129)
+  check_prefetched_px(150.0, 0.5, 44, inset=true)
+  check_prefetched_px(24.0, 0.5, 39, most=39)
+}
+
+///|
+test "image_vector_prefetch: an empty source stays idle and a raster follows the scaled box" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(icon) { icon.size(24.0, 24.0).alpha(0.0).scale(0.5).image(("", "thumb.png", 0)) })
+    root.box(fn(photo) { photo.size(60.0, 24.0).alpha(0.0).scale(0.5).image(("photo.png", "", 0)) })
+  }, w=200.0, h=200.0, scale=2.0, images=[("thumb.png", 40, 40), ("photo.png", 320, 320)])
+  let loads = t.image_loads()
+  debug_assert(loads.length() == 1 && loads[0].0 == "photo.png" && loads[0].1 == 64, "only the 60px raster request")
+  t.dispose()
+}

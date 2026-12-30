@@ -8054,6 +8054,27 @@ fn view_image_fit(c : view::Content) -> Fit {
 }
 
 ///|
+/// The picture within its matte, or the whole box when it fills it.
+fn view_image_size(c : view::Content, s : Double) -> (Double, Double) {
+  match c.image_in {
+    Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
+    Option::None => (c.w * s, c.h * s)
+  }
+}
+
+///|
+/// The size requested by View::image_for or the resting size of a small vector icon.
+/// Prefetch and paint use the same override throughout a scale animation.
+fn Ctx::view_image_decode_size(self : Ctx, c : view::Content, src : String, stand_in : String, s : Double) -> Option[(Double, Double)] {
+  if c.image_for.0 > 0.0 || c.image_for.1 > 0.0 {
+    return Some(c.image_for)
+  }
+  guard stand_in == "" && s >= 0.25 && s <= 1.25 && is_vector_image(src) else { return None }
+  let (w, h) = view_image_size(c, 1.0)
+  if dmax(w, h) * self.scale <= 256.0 { Some((w, h)) } else { None }
+}
+
+///|
 /// Content `c`'s picture, each frame where it is drawn (at (x, y), `s` times as big, as opaque as `a`) and as big, over what
 /// its block draws: its decode the one for that size, asked for as an old view's is, its own kept as one shown this
 /// frame, View::image; not in its block, whose instances are kept as they were made.
@@ -8071,19 +8092,12 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
   // (what stands in for it till it is decoded for the pixels it is drawn at, now, or for the room it is judged
   // ready for where that is said (View::image_for): asked for then, whatever stands in)
   let (w, h) = (c.w * s, c.h * s)
-  // (its picture where it lies in it, as big, a matte round it: View::image_in)
-  let (pw, ph) = match c.image_in {
-    Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
-    Option::None => (w, h)
-  }
-  let (fw, fh) = c.image_for
-  let judged = fw > 0.0 || fh > 0.0
   let fit = view_image_fit(c)
-  // (judged for the room said, whatever it is drawn at now: a flight's every frame asks for the one decode it lands on)
-  let (rw, rh) = if judged { (fw, fh) } else { (pw, ph) }
+  let request = self.view_image_decode_size(c, src, stand_in, s)
   let shown = if stand_in == "" {
     src
   } else if src != "" {
+    let (rw, rh) = request.unwrap_or(view_image_size(c, s))
     let px_check = dmin(self.image_px(src, rw, rh, fit), most.to_double())
     if moving_images.contains(src) && self.image_ready_cached(src, px_check) {
       src
@@ -8099,23 +8113,8 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     // (a stand-in shown for it till it is decoded: nav_page_layer.pion)
     nav_page_picture_unsettled()
   }
-  let (base_w, base_h) = match c.image_in {
-    Some(((_, _, iw, ih), _)) => (iw, ih)
-    Option::None => (c.w, c.h)
-  }
-  // Lock small vector SVGs (`<= 256px`) to their unscaled layout size during press/hover/spring scale animations
-  // (`s in [0.25, 1.25]`) so animated scaling reuses the crisp resting texture instead of re-rasterizing every frame.
-  let lock_vector_layout_px = !judged && stand_in == "" && is_vector_image(shown) &&
-  s >= 0.25 && s <= 1.25 && dmax(base_w, base_h) * self.scale <= 256.0
-  // (the picture itself decoded for the room it is judged by, stand-in or not; what stands in for it, for where it is
-  // drawn: a thumbnail is never decoded for the whole room)
-  let decode_size = if judged && shown == src {
-    Some((fw, fh))
-  } else if lock_vector_layout_px {
-    Some((base_w, base_h))
-  } else {
-    None
-  }
+  // A stand-in is decoded for where it is drawn, never for the room reserved for the source.
+  let decode_size = if shown == src { request } else { None }
   match c.image_in {
     // (the picture and its matte as one, cut once at the node's edge, as Ctx::picture's matte is)
     // (filling its rect, or covering it where it says so: View::image_covers, View::image_covers_at)
@@ -18718,19 +18717,11 @@ fn tree_glides_end() -> Option[Double] {
 fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
   match c.image {
     // (none in its bones: nothing it would show asked for, View::bones)
-    // (none in its bones: nothing it would show asked for, View::bones)
-    Some((src, _, most)) if c.bones == 0L => {
+    Some((src, stand_in, most)) if c.bones == 0L && src != "" => {
       // (0 or less: uncapped, View::image)
       let most = image_max_px(most)
-      let (fw, fh) = c.image_for
-      let (rw, rh) = if fw > 0.0 || fh > 0.0 {
-        (fw, fh)
-      } else {
-        match c.image_in {
-          Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
-          Option::None => (c.w * s, c.h * s)
-        }
-      }
+      let request = self.view_image_decode_size(c, src, stand_in, s)
+      let (rw, rh) = request.unwrap_or(view_image_size(c, s))
       self.image_ready(src, dmin(self.image_px(src, rw, rh, view_image_fit(c)), most.to_double())) |> ignore
     }
     _ => ()
