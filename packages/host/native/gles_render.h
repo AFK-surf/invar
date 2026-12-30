@@ -7774,6 +7774,68 @@ static int main_floor_off;
 static long main_floor_passes, main_floor_folds;
 static uint32_t main_floor_skipped, clear_skipped;
 
+// Full-frame rounded-panel glClearColor fold (GLES3 only, never scissored glClear): when a full-frame opaque surface
+// sits on an outer ground floor_i whose visible margins are dwarfed by one or more opaque rounded panels drawn early
+// in the pass, clear the full framebuffer to the dominant panel's color C*, skip each matching panel's flat interior
+// strip F_p, and subtract all recorded opaque panel holes from floor_i and every overlapping bandable instance before
+// each hole's panel so the result is bit-exact against main_floor_off=1.
+static int panel_floor_off;
+static long panel_floor_folds;
+static uint32_t panel_floor_cand_scans, panel_floor_shut_checks;
+
+#define MB_PANEL_MAX 4
+#define MB_PANEL_CAND_MAX 16
+typedef struct {
+  int32_t idx;
+  MBStrip rect;
+  float rgb[3];
+  long area;
+  int folded;
+} mb_panel_hole;
+
+static struct {
+  int active;
+  int n;
+  int32_t last_idx;
+  int32_t ground_end;  // (from the floor to here: rects of one colour that cover the window whole)
+  float rgb[3];
+  mb_panel_hole h[MB_PANEL_MAX];
+} panel_fold_state;
+
+static int panel_hits_holes(int32_t i, const float *a, int kind, float scale, MBStrip to) {
+  if (!panel_fold_state.active || band_lv_on || i > panel_fold_state.last_idx) return 0;
+  MBStrip w = {0, 0, 0, 0, 0};
+  int got_w = 0;
+  for (int q = 0; q < panel_fold_state.n; q++) {
+    const mb_panel_hole *h = &panel_fold_state.h[q];
+    if (!(h->idx > i || (h->idx == i && h->folded))) continue;
+    if (!got_w) {
+      w = mb_whole(a, kind, scale, to);
+      got_w = 1;
+    }
+    if (mb_strip_hits(w, h->rect)) return 1;
+  }
+  return 0;
+}
+
+static int panel_apply_holes(int32_t i, const float *a, int kind, float scale, MBStrip to,
+                             MBStrip st[MB_STRIPS], int n) {
+  if (n < 0) {
+    st[0] = mb_whole(a, kind, scale, to);
+    st[0].flat = 0;
+    n = mb_strip_area(st[0]) > 0 ? 1 : 0;
+  }
+  for (int q = 0; q < panel_fold_state.n; q++) {
+    const mb_panel_hole *h = &panel_fold_state.h[q];
+    if (!(h->idx > i || (h->idx == i && h->folded))) continue;
+    MBStrip tmp[MB_STRIPS];
+    n = mb_strips_sub_rect(st, n, h->rect, tmp, MB_STRIPS);
+    if (n < 0) return -1;
+    if (n > 0) memcpy(st, tmp, sizeof(MBStrip) * (size_t)n);
+  }
+  return n;
+}
+
 // Whether instance b, under a floor (main_floor_of), can be left undrawn with nothing but its pixels left out, all of
 // them the floor's: no glass (its capture, slot, adaptive states and lookahead are the frame's state, kept for frames
 // after), lens, blur layer, native view's picture or shape's band, no adaptive ink (u_ad, u_veil), no bare words a
@@ -7844,7 +7906,9 @@ static int floor_bars(const float *b) {
 // one every instance before which is floor_inert, the floor as it was first taken).
 // The pass begins at it, what is before it never drawn. -1: none.
 #define MF_TRIES 6
-static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4], const int *donor_of) {
+static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4], const int *donor_of,
+                             int32_t *end_out) {
+  if (end_out) *end_out = 0;
   if (main_floor_off || !(dep[2] > dep[0]) || !(dep[3] > dep[1]) || !(cur_scale > 0.0) || !(cur_w > 0.0) ||
       !(cur_h > 0.0) || fb_w <= 0 || vhp <= 0)
     return -1;
@@ -7853,11 +7917,12 @@ static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4],
   int32_t cand[MF_TRIES];
   int nc = 0, inert = 1, in_blur = 0;
   int32_t inert_fl = -1, lens_end = -1;
+  int32_t end = pieces;
   for (int32_t i = 0; i < pieces; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int k = (int)(b[5] + 0.5f);
     if (k == 12) continue;
-    if (floor_bars(b) || !floor_prog_ready(f, i, compile)) break;
+    if (floor_bars(b) || !floor_prog_ready(f, i, compile)) { end = i; break; }
     if (inert && !floor_inert(b, donor_of ? donor_of[i] : 0)) inert = 0;
     // (a lens's children drawn into its own levels; a blur layer's into its own target: none a floor)
     if (i < lens_end) continue;
@@ -7880,6 +7945,7 @@ static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4],
     nc++;
     if (inert) inert_fl = i;
   }
+  if (end_out) *end_out = end;
   int tried_inert = 0;
   for (int t = nc - 1; t >= 0 && t >= nc - MF_TRIES; t--) {
     int32_t fl = cand[t % MF_TRIES];
@@ -8013,6 +8079,282 @@ static void floor_bury(const float *f, int32_t fl, int32_t count, const float de
 static int floor_clears(const float *b) {
   return b[11] == 1.0f && b[8] >= 0.0f && b[8] <= 1.0f && b[9] >= 0.0f && b[9] <= 1.0f && b[10] >= 0.0f &&
          b[10] <= 1.0f;
+}
+
+// Conservative axis-aligned pixel bbox for a non-bandable instance (used only to reject panel-fold holes that overlap
+// an instance we cannot safely subtract in strips). Returns 0 if bounds are non-finite and the caller must fail-open.
+static int mb_nonband_bbox(const float *b, float scale, MBStrip to, MBStrip *out) {
+  if (!mb_box_finite(b) || !isfinite(b[0] + b[2]) || !isfinite(b[1] + b[3]) ||
+      !isfinite(b[16]) || !isfinite(b[17]) || !isfinite(b[18]) || !isfinite(b[19]))
+    return 0;
+  float grow = 2.0f;
+  float x0 = fminf(b[0], b[0] + b[2]) - grow;
+  float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
+  float y0 = fminf(b[1], b[1] + b[3]) - grow;
+  float y1 = fmaxf(b[1], b[1] + b[3]) + grow;
+  MBStrip bb = mb_strip((int)floorf(fmaxf(fminf(x0 * scale, 1e8f), -1e8f)) - 1,
+                        (int)floorf(fmaxf(fminf(y0 * scale, 1e8f), -1e8f)) - 1,
+                        (int)ceilf(fmaxf(fminf(x1 * scale, 1e8f), -1e8f)) + 1,
+                        (int)ceilf(fmaxf(fminf(y1 * scale, 1e8f), -1e8f)) + 1);
+  if (b[35] < 0.5f) {
+    MBStrip clip = mb_strip((int)floorf(fmaxf(fminf(b[16] * scale, 1e8f), -1e8f)) - 1,
+                            (int)floorf(fmaxf(fminf(b[17] * scale, 1e8f), -1e8f)) - 1,
+                            (int)ceilf(fmaxf(fminf(b[18] * scale, 1e8f), -1e8f)) + 1,
+                            (int)ceilf(fmaxf(fminf(b[19] * scale, 1e8f), -1e8f)) + 1);
+    bb = mb_strip_meet(bb, clip);
+  }
+  *out = mb_strip_meet(bb, to);
+  return 1;
+}
+
+// Whether no hole may be cut over instance j regardless of hole placement.
+static int panel_shut(const float *f, int32_t j) {
+  const float *jb = f + (size_t)j * MB_INST;
+  int jk = (int)(jb[5] + 0.5f);
+  if (jk == 12) return 0;
+  // Perspective quads store vertex coordinates in slots 32..39 instead of a rotation angle; fail-open.
+  if (jk == 17) return 1;
+  // Reject rotated instances or clips from rotated ancestors: axis-aligned hole bounds cannot cover them safely.
+  if (jb[32] != 0.0f || jb[35] >= 0.5f) return 1;
+  if (mb_band_kind(f, j)) {
+    if (jb[20] != 0.0f || !mb_box_finite(jb)) return 1;
+    if (jb[2] < 0.0f || jb[3] < 0.0f || fabsf(jb[0]) > 1e7f || fabsf(jb[1]) > 1e7f || jb[2] > 1e7f ||
+        jb[3] > 1e7f || !isfinite(jb[16]) || !isfinite(jb[17]) || !isfinite(jb[18]) || !isfinite(jb[19]) ||
+        jb[16] > 1e7f || jb[17] > 1e7f || jb[18] < -1e7f || jb[19] < -1e7f)
+      return 1;
+    if ((jb[24] > 0.0f || jb[25] > 0.0f || jb[26] > 0.0f || jb[27] > 0.0f) &&
+        (!isfinite(jb[60]) || !isfinite(jb[61]) || !isfinite(jb[62]) || !isfinite(jb[63]) ||
+         jb[60] > 1e7f || jb[61] > 1e7f || jb[62] < -1e7f || jb[63] < -1e7f ||
+         // (inverted clip box: mb_whole drops it, shaders still emit half a pixel along its edge)
+         jb[62] < jb[60] || jb[63] < jb[61]))
+      return 1;
+    if (jk == 2 && (!isfinite(jb[7]) || jb[7] < 0.0f || jb[7] > 1e5f)) return 1;
+    return 0;
+  }
+  // Fail open for barriers and unknown/future kinds whose fragment bounds are not explicitly modeled.
+  if (!(jk == 1 || jk == 3 || jk == 4 || jk == 10 || jk == 11 || jk == 16 || jk == 18)) return 1;
+  return !mb_box_finite(jb) || !isfinite(jb[0] + jb[2]) || !isfinite(jb[1] + jb[3]) || !isfinite(jb[16]) ||
+         !isfinite(jb[17]) || !isfinite(jb[18]) || !isfinite(jb[19]);
+}
+
+// Check hole F under panel p using frame-shared seen/shut memoization to avoid O(cands * instances) rescans.
+static int panel_hole_precheck(const float *f, int32_t floor_i, int32_t p, MBStrip F, float scale, MBStrip to,
+                               int32_t *seen, int32_t *shut) {
+  if (p > *shut) return 0;
+  float pad = 2.5f + 3.0f / scale;
+  float x0 = (float)F.x0 / scale - pad, y0 = (float)F.y0 / scale - pad;
+  float x1 = (float)F.x1 / scale + pad, y1 = (float)F.y1 / scale + pad;
+  for (int32_t j = floor_i; j < p; j++) {
+    if (j >= *seen) {
+      panel_floor_shut_checks++;
+      if (panel_shut(f, j)) { *shut = j; return 0; }
+      *seen = j + 1;
+    }
+    const float *jb = f + (size_t)j * MB_INST;
+    if (mb_band_kind(f, j) || mb_kind_is(jb[5], 12)) continue;
+    float jx = jb[0] + jb[2], jy = jb[1] + jb[3];
+    if ((jb[0] < x0 && jx < x0) || (jb[0] > x1 && jx > x1) || (jb[1] < y0 && jy < y0) || (jb[1] > y1 && jy > y1)) continue;
+    MBStrip bb;
+    if (!mb_nonband_bbox(jb, scale, to, &bb) || mb_strip_hits(bb, F)) return 0;
+  }
+  return 1;
+}
+
+static void panel_floor_plan(const float *f, int32_t pieces, int32_t count, int32_t floor_i, int32_t floor_end,
+                             int32_t red_start, double r, double g, double b, const int *donor_of) {
+  panel_fold_state.active = 0;
+  if (panel_floor_off || main_floor_off || mb_strips_disabled() || !prog_flat) return;
+  if (floor_i < 0 || floor_i >= pieces || fb_w <= 0 || vhp <= 0 || !(cur_scale > 0.0)) return;
+  if (floor_end > pieces) floor_end = pieces;
+  if (floor_end <= floor_i + 1) return;
+  if (fabs((double)fb_w - cur_w * cur_scale) > 0.5 || fabs((double)vhp - cur_h * cur_scale) > 0.5) return;
+  for (int32_t j = floor_i; j < red_start; j++) {
+    const float *bj = f + (size_t)j * MB_INST;
+    if (bj[8] != (float)r || bj[9] != (float)g || bj[10] != (float)b || bj[11] != 1.0f) return;
+  }
+
+  float scale = (float)cur_scale;
+  MBStrip to = mb_strip(0, 0, fb_w, vhp);
+  // Size-only upper bound: exit before per-instance checks if the largest MB_PANEL_MAX rects cannot pay off.
+  double win = (double)fb_w * vhp, least = 16.0 * MB_BAND_COST / ((double)scale * (double)scale), big[MB_PANEL_MAX] = {0};
+  int32_t last = floor_i;
+  for (int32_t i = floor_i + 1; i < floor_end; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if (!((double)b[2] * (double)b[3] >= least) || !mb_kind_is(b[5], 0)) continue;
+    last = i;
+    double ar = fmin(((double)b[2] * scale + 2.0) * ((double)b[3] * scale + 2.0), win);
+    for (int q = 0; q < MB_PANEL_MAX; q++)
+      if (ar > big[q]) { double was = big[q]; big[q] = ar; ar = was; }
+  }
+  double at_best = 0;
+  for (int q = 0; q < MB_PANEL_MAX; q++) at_best += big[q];
+  if (last == floor_i || at_best - (win - at_best) <= 8.0 * MB_BAND_COST) return;
+
+  mb_panel_hole cands[MB_PANEL_CAND_MAX];
+  int nc = 0;
+  MBStrip pcs[MB_STRIPS];
+  for (int32_t i = floor_i + 1; i <= last && i < floor_end; i++) {
+    panel_floor_cand_scans++;
+    const float *b = f + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    if (k == 12) continue;
+    // Stop at any barrier whose output or side effects depend on earlier framebuffer contents or external state.
+    if (k == 5 || k == 6 || k == 8 || k == 9 || k == 13 || k == 14 || k == 15) break;
+    if (b[20] != 0.0f) break;
+    if (inst_inked(b) || (donor_of && donor_of[i] != 0)) break;
+
+    if (k != 0 || b[21] != 0.0f || b[22] != 0.0f || b[23] != 0.0f) continue;
+    if (b[32] != 0.0f || b[35] >= 0.5f || !floor_clears(b) || !mb_box_finite(b)) continue;
+    if (!(b[2] > 0.0f && b[3] > 0.0f)) continue;
+    if (fabsf(b[0]) > 1e7f || fabsf(b[1]) > 1e7f || b[2] > 1e7f || b[3] > 1e7f) continue;
+    if (!isfinite(b[6]) || fabsf(b[6]) > 1e5f) continue;
+    if (!isfinite(b[16]) || !isfinite(b[17]) || !isfinite(b[18]) || !isfinite(b[19]) ||
+        b[16] > 1e7f || b[17] > 1e7f || b[18] < -1e7f || b[19] < -1e7f)
+      continue;
+    if (!isfinite(b[24]) || !isfinite(b[25]) || !isfinite(b[26]) || !isfinite(b[27]) ||
+        !isfinite(b[36]) || !isfinite(b[37]) || !isfinite(b[38]) || !isfinite(b[39]) ||
+        !isfinite(b[44]) || !isfinite(b[45]) || !isfinite(b[46]) || !isfinite(b[47]))
+      continue;
+    if ((b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) &&
+        (!isfinite(b[60]) || !isfinite(b[61]) || !isfinite(b[62]) || !isfinite(b[63]) ||
+         b[60] > 1e7f || b[61] > 1e7f || b[62] < -1e7f || b[63] < -1e7f ||
+         b[62] < b[60] || b[63] < b[61]))
+      continue;
+    if ((double)b[2] * (double)b[3] * (double)scale * (double)scale < (double)(16L * MB_BAND_COST)) continue;
+
+    int np = mb_pieces(b, scale, to, pcs);
+    if (np <= 0) continue;
+    MBStrip F = {0, 0, 0, 0, 0};
+    long best_area = 0;
+    for (int q = 0; q < np; q++) {
+      if (!pcs[q].flat) continue;
+      long ar = mb_strip_area(pcs[q]);
+      if (ar > best_area) {
+        best_area = ar;
+        F = pcs[q];
+      }
+    }
+    if (best_area < 16L * MB_BAND_COST) continue;
+    if (nc < MB_PANEL_CAND_MAX) {
+      cands[nc].idx = i;
+      cands[nc].rect = F;
+      cands[nc].rgb[0] = b[8];
+      cands[nc].rgb[1] = b[9];
+      cands[nc].rgb[2] = b[10];
+      cands[nc].area = best_area;
+      cands[nc].folded = 0;
+      nc++;
+    }
+  }
+  if (nc == 0) return;
+  // (at best: its largest MB_PANEL_MAX all kept, all of one colour, none over another)
+  long top[MB_PANEL_MAX] = {0}, most = 0;
+  for (int i = 0; i < nc; i++) {
+    long ar = cands[i].area;
+    for (int q = 0; q < MB_PANEL_MAX; q++)
+      if (ar > top[q]) { long t = top[q]; top[q] = ar; ar = t; }
+  }
+  for (int q = 0; q < MB_PANEL_MAX; q++) most += top[q];
+  if (most - ((long)fb_w * vhp - most) <= 8L * MB_BAND_COST) return;
+
+  // Greedily pick up to MB_PANEL_MAX largest mutually disjoint candidate holes.
+  int used[MB_PANEL_CAND_MAX] = {0};
+  int nh = 0;
+  int32_t seen = floor_i, shut = pieces;
+  while (nh < MB_PANEL_MAX) {
+    int best = -1;
+    for (int i = 0; i < nc; i++) {
+      if (used[i]) continue;
+      int hits = 0;
+      for (int q = 0; q < nh; q++) {
+        if (mb_strip_hits(cands[i].rect, panel_fold_state.h[q].rect)) {
+          hits = 1;
+          break;
+        }
+      }
+      if (hits) continue;
+      if (best < 0 || cands[i].area > cands[best].area) best = i;
+    }
+    if (best < 0) break;
+    used[best] = 1;
+    if (!panel_hole_precheck(f, floor_i, cands[best].idx, cands[best].rect, scale, to, &seen, &shut)) continue;
+    panel_fold_state.h[nh++] = cands[best];
+  }
+  if (nh == 0) return;
+
+  // Keep holes sorted by ascending instance index for clean traversal.
+  for (int i = 1; i < nh; i++) {
+    mb_panel_hole tmp = panel_fold_state.h[i];
+    int j = i - 1;
+    while (j >= 0 && panel_fold_state.h[j].idx > tmp.idx) {
+      panel_fold_state.h[j + 1] = panel_fold_state.h[j];
+      j--;
+    }
+    panel_fold_state.h[j + 1] = tmp;
+  }
+
+  // Group by exact RGB and pick C* maximizing saved_px.
+  int best_c = 0;
+  long best_saved = -1;
+  for (int i = 0; i < nh; i++) {
+    long sum = 0;
+    for (int j = 0; j < nh; j++) {
+      if (panel_fold_state.h[i].rgb[0] == panel_fold_state.h[j].rgb[0] &&
+          panel_fold_state.h[i].rgb[1] == panel_fold_state.h[j].rgb[1] &&
+          panel_fold_state.h[i].rgb[2] == panel_fold_state.h[j].rgb[2]) {
+        sum += panel_fold_state.h[j].area;
+      }
+    }
+    if (sum > best_saved) {
+      best_saved = sum;
+      best_c = i;
+    }
+  }
+
+  // Remaining ground area after subtracting ALL recorded opaque panel holes (whether matching C* or not).
+  MBStrip rem[MB_STRIPS];
+  rem[0] = to;
+  int rn = 1;
+  for (int q = 0; q < nh; q++) {
+    MBStrip tmp[MB_STRIPS];
+    int nn = mb_strips_sub_rect(rem, rn, panel_fold_state.h[q].rect, tmp, MB_STRIPS);
+    if (nn < 0) return;
+    if (nn > 0) memcpy(rem, tmp, sizeof(MBStrip) * (size_t)nn);
+    rn = nn;
+  }
+  long ground_rem_px = 0;
+  for (int i = 0; i < rn; i++) ground_rem_px += mb_strip_area(rem[i]);
+  if (best_saved - ground_rem_px <= 8L * MB_BAND_COST) return;
+
+  panel_fold_state.n = nh;
+  panel_fold_state.ground_end = !floor_clears(f + (size_t)floor_i * MB_INST) ? floor_i : red_start > floor_i ? red_start : floor_i + 1;
+  panel_fold_state.last_idx = panel_fold_state.h[nh - 1].idx;
+  memcpy(panel_fold_state.rgb, panel_fold_state.h[best_c].rgb, sizeof panel_fold_state.rgb);
+  for (int q = 0; q < nh; q++) {
+    panel_fold_state.h[q].folded =
+        panel_fold_state.h[q].rgb[0] == panel_fold_state.rgb[0] &&
+        panel_fold_state.h[q].rgb[1] == panel_fold_state.rgb[1] &&
+        panel_fold_state.h[q].rgb[2] == panel_fold_state.rgb[2];
+  }
+  panel_fold_state.active = 1;
+
+  // Dry-run hole subtraction for every overlapping bandable instance to guarantee MB_STRIPS is never exceeded.
+  MBStrip st[MB_STRIPS];
+  long more = 0;  // (the draws the holes cost: each piece of what they cut one of its own; the ground had none, cleared)
+  for (int32_t j = floor_i; j <= panel_fold_state.last_idx; j++) {
+    if (!mb_band_kind(f, j)) continue;
+    const float *jb = f + (size_t)j * MB_INST;
+    int jk = (int)(jb[5] + 0.5f);
+    if (!panel_hits_holes(j, jb, jk, scale, to)) continue;
+    int was = mb_bands(f, j, count, scale, to, st);
+    int n = panel_apply_holes(j, jb, jk, scale, to, st, was);
+    if (n < 0) {
+      panel_fold_state.active = 0;
+      return;
+    }
+    more += n - (was > 0 && j >= panel_fold_state.ground_end ? was : 0);
+  }
+  if (best_saved - ground_rem_px <= more * MB_BAND_COST) panel_fold_state.active = 0;
 }
 
 static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4], float slack,
@@ -12834,8 +13176,17 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
   int32_t s = start;
   for (int32_t i = start; i < end; i++) {
     if (!mb_band_kind(fbuf, i)) continue;
+    const float *a = fbuf + (size_t)i * MB_INST;
+    int kind = (int)(a[5] + 0.5f);
+    int apply_holes = panel_hits_holes(i, a, kind, (float)cur_scale, to);
     int n = mb_bands(fbuf, i, count, (float)cur_scale, to, st);
-    if (n < 0) continue;
+    if (n < 0 && !apply_holes) continue;
+    if (apply_holes) {
+      n = panel_apply_holes(i, a, kind, (float)cur_scale, to, st, n);
+      if (n < 0) continue;
+      // (what a clear of the ground writes, to the byte: no cover worked out an ulp short of 1 on the outermost line)
+      if (i < panel_fold_state.ground_end) for (int k = 0; k < n; k++) st[k].flat = 1;
+    }
     int has_flat = 0;
     for (int k = 0; k < n; k++)
       if (st[k].flat) {
@@ -12844,7 +13195,10 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
       }
     if (has_flat && !prog_flat) {
       ensure_prog_flat_impl(allow_flat_compile ? 0 : 2);
-      if (!prog_flat) continue;
+      if (!prog_flat) {
+        if (!apply_holes) continue;
+        for (int k = 0; k < n; k++) st[k].flat = 0;
+      }
     }
     if (i > s) draw_run(s, i - s);
     glEnable(GL_SCISSOR_TEST);
@@ -12997,6 +13351,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // (its states kept after the pre-scan: floor_bury below).
   int32_t floor_i = -1;
   int floor_fold = 0;
+  panel_fold_state.active = 0;
   // (the leading rects the ground's own colour, within is_redundant_clear_rect's tolerance, left undrawn on an opaque
   // surface: the clear is theirs; a floor among them stays the ground's colour, never folded)
   int32_t red_start = 0;
@@ -13006,10 +13361,16 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   }
   if (!is_partial && pieces > 0) {
     float dep[4];
+    int32_t floor_end = 0;
     floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
-    floor_i = main_floor_of(fbuf, pieces, dep, donor_of);
+    if (!over_other && !panel_floor_off) ensure_prog_flat_impl(2), ensure_prog_rect_impl(2);
+    floor_i = main_floor_of(fbuf, pieces, dep, donor_of, &floor_end);
     floor_fold = floor_i >= red_start && !over_other && vy0 == 0 && vhp == fb_h &&
                  floor_clears(fbuf + (size_t)floor_i * MB_INST);
+    if (!over_other && vy0 == 0 && vhp == fb_h && !main_floor_off && !panel_floor_off && floor_i >= 0) {
+      panel_floor_plan(fbuf, pieces, count, floor_i, floor_end, red_start, r, g, b, donor_of);
+      if (panel_fold_state.active) floor_fold = 0;
+    }
   }
   int levels_sized = 0;
   gl_glass_group groups[MB_GLASS_GROUPS_MAX];
@@ -13168,6 +13529,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         glClear(GL_COLOR_BUFFER_BIT);
       }
       glViewport(0, vy0, fb_w, vhp);
+      panel_fold_state.active = 0;
       mark_draw_hard_failed();
       target_fb = was;
       return;
@@ -13177,7 +13539,9 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   glViewport(0, 0, fb_w, fb_h);
   if (!is_partial) {
     glDisable(GL_SCISSOR_TEST);
-    if (floor_fold) {
+    if (panel_fold_state.active) {
+      glClearColor(panel_fold_state.rgb[0], panel_fold_state.rgb[1], panel_fold_state.rgb[2], 1.0f);
+    } else if (floor_fold) {
       const float *fb_fl = fbuf + (size_t)floor_i * MB_INST;
       glClearColor(fb_fl[8], fb_fl[9], fb_fl[10], 1);
     } else if (over_other) {
@@ -13189,6 +13553,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   }
   glViewport(0, vy0, fb_w, vhp);
   if (count <= 0 && !is_partial) {
+    panel_fold_state.active = 0;
     target_fb = was;
     return;
   }
@@ -13250,7 +13615,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         pdep[2] = fmaxf(pdep[2], d[2]);
         pdep[3] = fmaxf(pdep[3], d[3]);
       }
-      floor_i = pieces > 0 ? main_floor_of(fbuf, pieces, pdep, donor_of) : -1;
+      floor_i = pieces > 0 ? main_floor_of(fbuf, pieces, pdep, donor_of, NULL) : -1;
       floor_fold = floor_i >= red_start && !over_other && floor_clears(fbuf + (size_t)floor_i * MB_INST);
       if (active_scan_flags & (MB_SCAN_GLASS | MB_SCAN_VEIL))
         floor_bury(fbuf, floor_i, count, pdep, 0, donor_of);
@@ -13309,15 +13674,18 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     } BlurLayer;
     BlurLayer bstack[MB_BLUR_LAYERS];
     int bdepth = 0, bover = 0;
-    clear_skipped += (uint32_t)red_start;
-    int32_t start = red_start;
+    if (!panel_fold_state.active) clear_skipped += (uint32_t)red_start;
+    int32_t start = panel_fold_state.active ? floor_i : red_start;
     if (floor_i >= 0) {
       int32_t fs = floor_fold ? floor_i + 1 : floor_i;
       main_floor_passes++;
       main_floor_folds += floor_fold;
+      if (panel_fold_state.active) panel_floor_folds++;
       if (fs > start) {
         main_floor_skipped += (uint32_t)(fs - start);
         start = fs;
+      } else if (panel_fold_state.active && floor_i > 0) {
+        main_floor_skipped += (uint32_t)floor_i;
       }
     }
     int bound = 0, shows = 0;
@@ -13983,6 +14351,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     donor_slot_mask = 0;
     lookahead_slot_mask = 0;
   }
+  panel_fold_state.active = 0;
   if (levels_sized && slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) slots_evict_budget(-1, frame_clock, 1);
   if (cut_on) glDisable(GL_SCISSOR_TEST);
   cut_on = 0;

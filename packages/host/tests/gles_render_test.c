@@ -1011,6 +1011,7 @@ static double now_ms(void) {
   X(glass_topdown_height, 183) \
   X(shift_trim, 490) \
   X(fractional_floor, 113) \
+  X(panel_floor_fold, 600) \
   X(scroll_density_1_0, 239) \
   X(scroll_density_2_0, 617) \
   X(scroll_density_3_0, 1018) \
@@ -2759,6 +2760,1115 @@ static void scroll_overlay_test(GLuint fb, float *sc, int base, double scale) {
       }
     }
   }
+}
+
+static void pff_round_rect(float *d, double x, double y, double w, double h, double r, double cr, double cg, double cb,
+                           double cw, double ch) {
+  rect_at(d, x, y, w, h, 0, cr, cg, cb, 0, cw, ch);
+  d[4] = (float)r;
+  d[36] = d[37] = d[38] = d[39] = (float)r;
+}
+
+static void pff_shadow(float *d, double x, double y, double w, double h, double r, double blur, double a, double cw,
+                       double ch) {
+  memset(d, 0, MB_INST * sizeof(float));
+  d[0] = (float)x;
+  d[1] = (float)y;
+  d[2] = (float)w;
+  d[3] = (float)h;
+  d[4] = (float)r;
+  d[5] = 2.0f;
+  d[7] = (float)blur;
+  d[11] = (float)a;
+  d[12] = 0.0f;
+  d[18] = (float)cw;
+  d[19] = (float)ch;
+  d[36] = d[37] = d[38] = d[39] = (float)r;
+}
+
+typedef struct {
+  mf_stats st;
+  long panel_folds;
+  uint32_t cand_scans;
+  uint32_t shut_checks;
+} pff_stats;
+
+static unsigned char *pff_render(const float *a, int n, const double (*dirty)[4], int nd, double r, double g, double b,
+                                 int m_off, int p_off, int warm_first, pff_stats *out) {
+  int was_m = main_floor_off, was_p = panel_floor_off;
+  main_floor_off = m_off;
+  panel_floor_off = p_off;
+  if (warm_first) {
+    gl_present(a, n, r, g, b);
+    glFinish();
+  }
+  glass_forget();
+  canvas_lost();
+  gl_adaptive_reset();
+  dirty_told = dirty_whole = dirty_n = 0;
+  if (dirty && nd > 0) {
+    gl_present(a, n, r, g, b);
+    gl_dirty_add(0.0, cur_h - 2.0, 2.0, 2.0);
+    gl_present(a, n, r, g, b);
+  }
+  gl_gpu_stages_enable(1, test_gs_proc);
+  glFinish();
+  gs_poll();
+  long p0 = main_floor_passes, s0 = main_floor_skipped, f0 = main_floor_folds, pf0 = panel_floor_folds;
+  uint32_t cs0 = panel_floor_cand_scans, sh0 = panel_floor_shut_checks;
+  int d0 = instanced_draws;
+  gs.cover_u = -1.0;
+  gs.cover_g = 0.0;
+  if (dirty && nd > 0) {
+    for (int i = 0; i < nd; i++) gl_dirty_add(dirty[i][0], dirty[i][1], dirty[i][2], dirty[i][3]);
+  }
+  gl_present(a, n, r, g, b);
+  out->st.passes = main_floor_passes - p0;
+  out->st.skipped = main_floor_skipped - s0;
+  out->st.folds = main_floor_folds - f0;
+  out->panel_folds = panel_floor_folds - pf0;
+  out->cand_scans = panel_floor_cand_scans - cs0;
+  out->shut_checks = panel_floor_shut_checks - sh0;
+  out->st.draws = instanced_draws - d0;
+  out->st.mpx = gs.ok > 0 && gs.cover_u >= 0.0 ? gs.cover_u + gs.cover_g : -1.0;
+  out->st.missing = encode_missing;
+  out->st.pics_missing = pictures_missing;
+  glFinish();
+  gs_poll();
+  double drop[22];
+  gl_gpu_stages_take(drop);
+  gl_gpu_stages_enable(0, NULL);
+  main_floor_off = was_m;
+  panel_floor_off = was_p;
+  return pixels_of_fb(target_fb);
+}
+
+static int pff_build_page(float *a, double W, double H, int dark, int with_border, int ground_matches_clear,
+                          double *cr, double *cg, double *cb) {
+  double gr = dark ? 0.06 : 0.96, gg = dark ? 0.06 : 0.96, gb = dark ? 0.07 : 0.96;
+  double sr = dark ? 0.10 : 0.92, sg = dark ? 0.10 : 0.92, sb = dark ? 0.12 : 0.93;
+  double pr = dark ? 0.12 : 1.00, pg = dark ? 0.12 : 1.00, pb = dark ? 0.14 : 1.00;
+  *cr = ground_matches_clear ? gr : (dark ? 0.0 : 0.80);
+  *cg = ground_matches_clear ? gg : (dark ? 0.0 : 0.82);
+  *cb = ground_matches_clear ? gb : (dark ? 0.0 : 0.85);
+  int n = 0;
+  rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, gr, gg, gb, 0, W, H);
+  // Shadow placed before peeking sidebars so mb_bands alone cannot pair it with the main panel.
+  pff_shadow(a + n++ * MB_INST, 64, 6, 564, 751, 16, 14, dark ? 0.45 : 0.14, W, H);
+  pff_round_rect(a + n++ * MB_INST, 4, 6, 54, 751, 16, sr, sg, sb, W, H);
+  pff_round_rect(a + n++ * MB_INST, 634, 6, 54, 751, 16, sr, sg, sb, W, H);
+  float *mp = a + n++ * MB_INST;
+  pff_round_rect(mp, 64, 6, 564, 751, 16, pr, pg, pb, W, H);
+  if (with_border) {
+    mp[6] = 1.0f;
+    mp[12] = dark ? 0.25f : 0.80f;
+    mp[13] = dark ? 0.25f : 0.80f;
+    mp[14] = dark ? 0.28f : 0.82f;
+    mp[15] = with_border == 2 ? 0.5f : (with_border == 3 ? -1.0f : 1.0f);
+  }
+  for (int i = 0; i < 14; i++) {
+    pff_round_rect(a + n++ * MB_INST, 88, 28 + 48 * i, 420, 28, 6,
+                   dark ? 0.18 : 0.94, dark ? 0.19 : 0.95, dark ? 0.22 : 0.97, W, H);
+  }
+  return n;
+}
+
+static int pff_build_side(float *a, double W, double H, int same_color, double *cr, double *cg, double *cb) {
+  *cr = 0.96; *cg = 0.96; *cb = 0.96;
+  int n = 0;
+  rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0, W, H);
+  pff_shadow(a + n++ * MB_INST, 6, 6, 290, 751, 16, 12, 0.12, W, H);
+  pff_round_rect(a + n++ * MB_INST, 6, 6, 290, 751, 16,
+                 same_color ? 1.0 : 0.92, same_color ? 1.0 : 0.93, same_color ? 1.0 : 0.95, W, H);
+  pff_shadow(a + n++ * MB_INST, 302, 6, 384, 751, 16, 14, 0.14, W, H);
+  pff_round_rect(a + n++ * MB_INST, 302, 6, 384, 751, 16, 1.0, 1.0, 1.0, W, H);
+  for (int i = 0; i < 14; i++) {
+    rect_at(a + n++ * MB_INST, 324, 28 + 48 * i, 320, 20, 0, 0.90, 0.91, 0.93, 0, W, H);
+  }
+  return n;
+}
+
+static void panel_floor_fold_test(void) {
+  // (run alone, nothing before it has made the two programs a fold needs)
+  ensure_prog_rect_impl(0);
+  ensure_prog_flat_impl(0);
+  int f0 = failed;
+  int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen, save_over = over_other;
+  double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+  GLuint save_target = target_fb;
+  offscreen = 0;
+  over_other = 0;
+
+  // 1. Multi-panel 692x763 page and side scenes across DPRs, themes, borders, and exact/rounded surface sizes.
+  const struct {
+    const char *name;
+    double scale;
+    int round_fb;
+    int dark;
+    int border;
+    int ground_match;
+    int mode; // 0: page, 1: side same color, 2: side diff color
+    double min_drop;
+  } cases[] = {
+      {"page_3x_light", 3.0, 0, 0, 0, 1, 0, 40.0},
+      {"page_3x_dark_border", 3.0, 0, 1, 1, 1, 0, 40.0},
+      {"page_3x_light_ground_diff", 3.0, 0, 0, 2, 0, 0, 40.0},
+      {"page_3x_cutout_border", 3.0, 0, 0, 3, 1, 0, 40.0},
+      {"page_2.625x_light", 2.625, 0, 0, 1, 1, 0, 40.0},
+      {"page_2.625x_rounded_fb", 2.625, 1, 0, 1, 1, 0, 40.0},
+      {"page_3.077x_dark", 3.077, 0, 1, 1, 1, 0, 40.0},
+      {"page_3.077x_rounded_fb", 3.077, 1, 1, 1, 1, 0, 40.0},
+      {"side_same_3x", 3.0, 0, 0, 0, 1, 1, 30.0},
+      {"side_diff_3x", 3.0, 0, 0, 0, 1, 2, 30.0},
+      {"side_diff_2.625x", 2.625, 0, 0, 0, 1, 2, 30.0},
+      {"side_same_3.077x", 3.077, 0, 0, 0, 1, 1, 30.0},
+  };
+  float a[48 * MB_INST];
+  for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+    mb_render_trim();
+    const double W = 692.0, H = 763.0;
+    cur_scale = cases[ci].scale;
+    if (cases[ci].round_fb) {
+      fb_w = (int)floor(W * cur_scale + 0.5);
+      fb_h = (int)floor(H * cur_scale + 0.5);
+      cur_w = W;
+      cur_h = H;
+    } else {
+      fb_w = (int)floor(W * cur_scale + 0.5);
+      fb_h = (int)floor(H * cur_scale + 0.5);
+      cur_w = (double)fb_w / cur_scale;
+      cur_h = (double)fb_h / cur_scale;
+    }
+    GLuint tex = 0, fb = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = fb;
+
+    double cr, cg, cb;
+    double ground_w = cases[ci].round_fb ? fmax(cur_w, (double)fb_w / cur_scale) : cur_w;
+    double ground_h = cases[ci].round_fb ? fmax(cur_h, (double)fb_h / cur_scale) : cur_h;
+    int n = cases[ci].mode == 0 ? pff_build_page(a, ground_w, ground_h, cases[ci].dark, cases[ci].border,
+                                                 cases[ci].ground_match, &cr, &cg, &cb)
+                                : pff_build_side(a, ground_w, ground_h, cases[ci].mode == 1, &cr, &cg, &cb);
+    if (cases[ci].round_fb) {
+      // Keep the outer ground covering the rounded pixel extent while the inner panels sit at logical coordinates.
+      a[2] = (float)ground_w;
+      a[3] = (float)ground_h;
+      a[18] = (float)ground_w;
+      a[19] = (float)ground_h;
+    }
+    pff_stats ref_s, base_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *base = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 1, 1, &base_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    int diff_base = max_pixel_diff(ref, base, (size_t)fb_w * (size_t)fb_h * 4u);
+    double drop = (base_s.st.mpx > 0.0 && opt_s.st.mpx >= 0.0)
+                      ? (base_s.st.mpx - opt_s.st.mpx) * 100.0 / base_s.st.mpx
+                      : -1.0;
+    printf("gles_render: panel_floor_fold %s: folds=%ld base_mpx=%.4f opt_mpx=%.4f drop=%.1f%% diff=%d diff_base=%d\n",
+           cases[ci].name, opt_s.panel_folds, base_s.st.mpx, opt_s.st.mpx, drop, diff, diff_base);
+    CHECK(diff == 0 && diff_base == 0);
+    CHECK(opt_s.panel_folds == 1 && base_s.panel_folds == 0);
+    if (base_s.st.mpx > 0.0) CHECK(drop >= cases[ci].min_drop);
+    free(ref);
+    free(base);
+    free(opt);
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(1, &tex);
+  }
+
+  // 2. Special positive cases and full guard matrix on 692x763 at 2.0x (fast llvmpipe).
+  mb_render_trim();
+  cur_scale = 2.0;
+  fb_w = 1384;
+  fb_h = 1526;
+  cur_w = 692.0;
+  cur_h = 763.0;
+  GLuint tex = 0, fb = 0;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  target_fb = fb;
+
+  // 2a. floor_i > 0: covered rect before fullscreen ground #1.
+  {
+    double cr, cg, cb;
+    int n = pff_build_page(a + MB_INST, cur_w, cur_h, 0, 1, 1, &cr, &cg, &cb);
+    rect_at(a, 0, 0, cur_w, cur_h, 0, 0.2, 0.4, 0.8, 0, cur_w, cur_h);
+    n += 1;
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 1 && opt_s.st.skipped == 1);
+    free(ref);
+    free(opt);
+  }
+
+  // 2b. Non-overlapping glyph in peeking sidebar (clipped to x <= 60) must still allow main panel fold.
+  {
+    double cr, cg, cb;
+    int n = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 4));
+    float *glp = a + 4 * MB_INST;
+    rect_at(glp, 12, 40, 36, 14, 1, 0.1, 0.1, 0.1, 0, cur_w, cur_h);
+    glp[18] = 60.0f;
+    glp[14] = 0.05f; glp[15] = 0.05f;
+    n++;
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 1);
+    free(ref);
+    free(opt);
+  }
+
+  // 2c. Overlapping panels (#2 behind #4): picks larger #4 and still matches bit-for-bit.
+  {
+    double cr, cg, cb;
+    int n = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    pff_round_rect(a + 2 * MB_INST, 4, 6, 300, 751, 16, 0.85, 0.87, 0.90, cur_w, cur_h);
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 1);
+    free(ref);
+    free(opt);
+  }
+
+  // 2d. Glass AFTER folded panel captures the folded panel cleanly.
+  {
+    double cr, cg, cb;
+    int n = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    liquid_at(a + n * MB_INST, 120, 40, 120, 40, 20, -110, cur_w, cur_h, 0);
+    a[n * MB_INST + 15] = 1.0f;
+    n++;
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 1);
+    free(ref);
+    free(opt);
+  }
+
+  // 2e. Five disjoint panels (> MB_PANEL_MAX = 4): caps cleanly and matches bit-for-bit.
+  {
+    int n = 0;
+    rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.96, 0.96, 0.96, 0, cur_w, cur_h);
+    double pw = 128.0;
+    for (int i = 0; i < 5; i++) {
+      pff_round_rect(a + n++ * MB_INST, 8.0 + i * 136.0, 6.0, pw, 751.0, 12.0, 1.0, 1.0, 1.0, cur_w, cur_h);
+    }
+    for (int i = 0; i < 12; i++) rect_at(a + n++ * MB_INST, 20, 20 + 20 * i, 60, 10, 0, 0.2, 0.2, 0.2, 0, cur_w, cur_h);
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, 0.96, 0.96, 0.96, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, 0.96, 0.96, 0.96, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 1);
+    free(ref);
+    free(opt);
+  }
+
+  // 2f. Dual panels straddling 0.5 (127.5/255) by 8e-7f must NOT be merged into one glClearColor.
+  {
+    const float c_lo = 0.4999996f, c_hi = 0.5000004f;
+    double cr, cg, cb;
+    int n = pff_build_side(a, cur_w, cur_h, 0, &cr, &cg, &cb);
+    pff_round_rect(a + 2 * MB_INST, 6, 6, 290, 751, 16, c_hi, c_hi, c_hi, cur_w, cur_h);
+    pff_round_rect(a + 4 * MB_INST, 302, 6, 384, 751, 16, c_hi, c_hi, c_hi, cur_w, cur_h);
+    pff_stats same_s, ref_s, opt_s;
+    unsigned char *same = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &same_s);
+    pff_round_rect(a + 2 * MB_INST, 6, 6, 290, 751, 16, c_lo, c_lo, c_lo, cur_w, cur_h);
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && same_s.panel_folds == 1 && opt_s.panel_folds == 1);
+    CHECK(opt_s.st.mpx > same_s.st.mpx + 0.5);
+    free(same);
+    free(ref);
+    free(opt);
+  }
+
+  // 2g. Leading redundant clear rects with alpha drift in [floor_i, red_start) must reject panel fold.
+  {
+    double cr, cg, cb;
+    int n = pff_build_page(a + MB_INST, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    rect_at(a, 0, 0, cur_w, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+    a[1 * MB_INST + 11] = 0.9999995f;
+    n += 1;
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+    unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff == 0 && opt_s.panel_folds == 0);
+    free(ref);
+    free(opt);
+  }
+
+  // 2h. Disjoint small rects in peeking sidebar before main panel stay batched in draw_run.
+  {
+    double cr, cg, cb;
+    int n1 = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n1 - 4));
+    rect_at(a + 4 * MB_INST, 14, 24, 20, 12, 0, 0.3, 0.35, 0.4, 0, cur_w, cur_h);
+    n1 += 1;
+    pff_stats ref1_s, opt1_s;
+    unsigned char *ref1 = pff_render(a, n1, NULL, 0, cr, cg, cb, 1, 1, 1, &ref1_s);
+    unsigned char *opt1 = pff_render(a, n1, NULL, 0, cr, cg, cb, 0, 0, 1, &opt1_s);
+    int diff1 = max_pixel_diff(ref1, opt1, (size_t)fb_w * (size_t)fb_h * 4u);
+
+    int n8 = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    memmove(a + 12 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n8 - 4));
+    for (int i = 0; i < 8; i++) {
+      rect_at(a + (4 + i) * MB_INST, 14, 24 + 28 * i, 20, 12, 0, 0.3, 0.35, 0.4, 0, cur_w, cur_h);
+    }
+    n8 += 8;
+    pff_stats ref8_s, opt8_s;
+    unsigned char *ref8 = pff_render(a, n8, NULL, 0, cr, cg, cb, 1, 1, 1, &ref8_s);
+    unsigned char *opt8 = pff_render(a, n8, NULL, 0, cr, cg, cb, 0, 0, 1, &opt8_s);
+    int diff8 = max_pixel_diff(ref8, opt8, (size_t)fb_w * (size_t)fb_h * 4u);
+    CHECK(diff1 == 0 && diff8 == 0 && opt1_s.panel_folds == 1 && opt8_s.panel_folds == 1);
+    CHECK(opt8_s.st.draws == opt1_s.st.draws);
+    free(ref1);
+    free(opt1);
+    free(ref8);
+    free(opt8);
+  }
+
+  // 3. Negative / guard cases (must NOT fold and must match main_floor_off=1 bit-for-bit).
+  const char *guard_names[] = {
+      "frosted_before", "liquid_before", "translucent_panel", "rotated_panel", "neg_outer_clip",
+      "fade_panel", "over_other", "soft_keyboard_vy0", "partial_redraw", "glyph_overlap",
+      "small_panel", "rotated_before", "neg_shadow_blur", "adaptive_panel_slot23", "hdr_panel_color",
+      "cold_no_prog_flat",
+  };
+  for (int g = 0; g < 16; g++) {
+    double cr, cg, cb;
+    int n = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+    double dirty[1][4] = {{100, 100, 200, 200}};
+    int nd = 0;
+    int warm = 1;
+    over_other = 0;
+    cur_h = 763.0;
+    switch (g) {
+      case 0: // frosted glass before panel
+        memmove(a + 4 * MB_INST, a + 3 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 3));
+        prog_top_at(a + 3 * MB_INST, 0, 200, 40, -111, cur_w, cur_h);
+        n++;
+        break;
+      case 1: // liquid glass before panel
+        memmove(a + 4 * MB_INST, a + 3 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 3));
+        liquid_at(a + 3 * MB_INST, 8, 8, 48, 30, 15, -112, cur_w, cur_h, 0);
+        a[3 * MB_INST + 15] = 1.0f;
+        n++;
+        break;
+      case 2: // translucent panel
+        a[4 * MB_INST + 11] = 0.92f;
+        break;
+      case 3: // rotated panel
+        a[4 * MB_INST + 32] = 0.12f;
+        a[4 * MB_INST + 33] = 346.0f;
+        a[4 * MB_INST + 34] = 381.0f;
+        break;
+      case 4: // negative outer rounded clip
+        a[4 * MB_INST + 40] = 80.0f; a[4 * MB_INST + 41] = 80.0f;
+        a[4 * MB_INST + 42] = 160.0f; a[4 * MB_INST + 43] = 160.0f;
+        a[4 * MB_INST + 44] = -8.0f; a[4 * MB_INST + 45] = -8.0f;
+        a[4 * MB_INST + 46] = -8.0f; a[4 * MB_INST + 47] = -8.0f;
+        break;
+      case 5: // fade on panel
+        a[4 * MB_INST + 52] = 600.0f;
+        a[4 * MB_INST + 53] = 40.0f;
+        break;
+      case 6: // over_other=1
+        over_other = 1;
+        break;
+      case 7: // vy0 != 0 (soft keyboard shrinks viewport height)
+        cur_h = 500.0;
+        break;
+      case 8: // is_partial=1
+        nd = 1;
+        break;
+      case 9: // non-bandable glyph overlapping F_p
+        memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 4));
+        rect_at(a + 4 * MB_INST, 120, 100, 40, 18, 1, 0.2, 0.2, 0.2, 0, cur_w, cur_h);
+        a[4 * MB_INST + 14] = 0.05f; a[4 * MB_INST + 15] = 0.05f;
+        n++;
+        break;
+      case 10: // small panel (unprofitable vs #0 floor_fold)
+        pff_round_rect(a + 4 * MB_INST, 200, 200, 220, 260, 16, 1.0, 1.0, 1.0, cur_w, cur_h);
+        pff_round_rect(a + 2 * MB_INST, 4, 6, 40, 120, 12, 0.92, 0.92, 0.93, cur_w, cur_h);
+        pff_round_rect(a + 3 * MB_INST, 648, 6, 40, 120, 12, 0.92, 0.92, 0.93, cur_w, cur_h);
+        cr = 0.80; cg = 0.82; cb = 0.85; // force #0 to stay on existing main_floor_folds
+        break;
+      case 11: // rotated non-panel instance before panel
+        a[2 * MB_INST + 32] = 0.2f;
+        a[2 * MB_INST + 33] = 30.0f;
+        a[2 * MB_INST + 34] = 300.0f;
+        break;
+      case 12: // negative shadow blur before panel
+        a[1 * MB_INST + 7] = -4.0f;
+        break;
+      case 13: // panel with adaptive/notch metadata in slot 23
+        a[4 * MB_INST + 23] = 1.0f;
+        break;
+      case 14: // HDR panel color outside [0, 1]
+        a[4 * MB_INST + 8] = 1.2f;
+        break;
+      case 15: // cold context without prog_flat compiled yet (tiny frame <= MB_TINY_FRAME_PIECES)
+        gl_set_prog_cache_dir(NULL);
+        gl_setup();
+        n = 5;
+        warm = 0;
+        break;
+    }
+    pff_stats ref_s, opt_s;
+    unsigned char *ref = pff_render(a, n, nd ? dirty : NULL, nd, cr, cg, cb, 1, 1, warm, &ref_s);
+    unsigned char *opt = pff_render(a, n, nd ? dirty : NULL, nd, cr, cg, cb, 0, 0, warm, &opt_s);
+    int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+    if (diff != 0 || opt_s.panel_folds != 0) {
+      fprintf(stderr, "gles_render_test: panel_floor_fold guard %s: folds=%ld diff=%d\n",
+              guard_names[g], opt_s.panel_folds, diff);
+      failed = 1;
+    }
+    if (g == 10) CHECK(opt_s.st.folds == 1);
+    if (g == 15) {
+      CHECK(prog_flat == 0 && prog_rect == 0);
+      ensure_prog_flat_impl(2);
+      ensure_prog_rect_impl(2);
+      CHECK(prog_flat == 0 && prog_rect == 0);
+      gl_setup();
+      pff_stats warm_s;
+      unsigned char *wref = pff_render(a, 5, NULL, 0, cr, cg, cb, 0, 0, 1, &warm_s);
+      free(wref);
+    }
+    free(ref);
+    free(opt);
+    over_other = 0;
+    cur_h = 763.0;
+  }
+
+  // 4. Negative-width/negative-height non-bandable instances touching or outside a panel hole (768x512 @1x).
+  {
+    mb_render_trim();
+    cur_scale = 1.0;
+    fb_w = 768;
+    fb_h = 512;
+    cur_w = 768.0;
+    cur_h = 512.0;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+
+    const double cr = 0.11, cg = 0.29, cb = 0.68;
+    float s[3 * MB_INST];
+    ensure_prog_flat_impl(0);
+
+    // 4a. Minimal 3-instance negative-width kind 10 segment touching left edge of hole [54, 746) x [25, 479).
+    {
+      memset(s, 0, sizeof s);
+      rect_at(s, 0, 0, cur_w, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+      rect_at(s + MB_INST, 55, 124, -18, 14, 10, 0.07, 0.95, 0.04, 0, cur_w, cur_h);
+      s[MB_INST + 4] = 9.0f;
+      s[MB_INST + 12] = 0.0f; s[MB_INST + 13] = 0.5f; s[MB_INST + 14] = 1.0f; s[MB_INST + 15] = 0.5f;
+      pff_round_rect(s + 2 * MB_INST, 52, 10, 696, 484, 10, 0.95, 0.95, 0.96, cur_w, cur_h);
+      pff_stats ref_s, off_s, opt_s;
+      unsigned char *ref = pff_render(s, 3, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+      unsigned char *off = pff_render(s, 3, NULL, 0, cr, cg, cb, 0, 1, 1, &off_s);
+      unsigned char *opt = pff_render(s, 3, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+      int d_ref = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      int d_off = max_pixel_diff(off, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      if (d_ref != 0 || d_off != 0 || opt_s.panel_folds != 0) {
+        fprintf(stderr, "gles_render_test: panel_floor_fold neg-w line repro: folds=%ld d_ref=%d d_off=%d\n",
+                opt_s.panel_folds, d_ref, d_off);
+        failed = 1;
+      }
+      free(ref);
+      free(off);
+      free(opt);
+    }
+
+    // 4b. Matrix across reachable non-bandable kinds (1, 3, 4, 10, 11, 16, 18) for touching and outside cases.
+    const int nb_kinds[] = {1, 3, 4, 10, 11, 16, 18};
+    const struct {
+      const char *name;
+      double x, y, w, h;
+      int expect_fold;
+    } nb_pos[] = {
+        {"left_neg_w", 55, 124, -18, 14, 0},
+        {"right_neg_w", 763, 124, -18, 14, 0},
+        {"top_neg_h", 200, 26, 20, -18, 0},
+        {"bot_neg_h", 200, 496, 20, -18, 0},
+        {"outside_neg_wh", 28, 124, -18, -14, 1},
+    };
+    for (size_t ki = 0; ki < sizeof(nb_kinds) / sizeof(nb_kinds[0]); ki++) {
+      int kind = nb_kinds[ki];
+      for (size_t pi = 0; pi < sizeof(nb_pos) / sizeof(nb_pos[0]); pi++) {
+        memset(s, 0, sizeof s);
+        rect_at(s, 0, 0, cur_w, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+        rect_at(s + MB_INST, nb_pos[pi].x, nb_pos[pi].y, nb_pos[pi].w, nb_pos[pi].h,
+                kind, 0.07, 0.95, 0.04, 0, cur_w, cur_h);
+        if (kind == 10) {
+          s[MB_INST + 4] = 9.0f;
+          s[MB_INST + 12] = 0.0f; s[MB_INST + 13] = 0.5f; s[MB_INST + 14] = 1.0f; s[MB_INST + 15] = 0.5f;
+        } else if (kind == 1 || kind == 3 || kind == 11) {
+          s[MB_INST + 14] = 0.05f; s[MB_INST + 15] = 0.05f;
+        }
+        pff_round_rect(s + 2 * MB_INST, 52, 10, 696, 484, 10, 0.95, 0.95, 0.96, cur_w, cur_h);
+        pff_stats off_s, opt_s;
+        unsigned char *off = pff_render(s, 3, NULL, 0, cr, cg, cb, 0, 1, 1, &off_s);
+        unsigned char *opt = pff_render(s, 3, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+        int diff = max_pixel_diff(off, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+        if (diff != 0 || opt_s.panel_folds != nb_pos[pi].expect_fold) {
+          fprintf(stderr, "gles_render_test: panel_floor_fold kind=%d %s: folds=%ld expect=%d diff=%d\n",
+                  kind, nb_pos[pi].name, opt_s.panel_folds, nb_pos[pi].expect_fold, diff);
+          failed = 1;
+        }
+        free(off);
+        free(opt);
+      }
+    }
+
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5. Additional guard and parity regressions.
+  {
+    mb_render_trim();
+    const double W = 692.0, H = 763.0;
+    cur_scale = 2.0;
+    fb_w = 1384;
+    fb_h = 1526;
+    cur_w = W;
+    cur_h = H;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
+
+    // 5a. kind 17 (perspective quad) and unknown kind 99 touching hole must not fold.
+    {
+      double cr, cg, cb;
+      int n = pff_build_page(a, W, H, 0, 0, 1, &cr, &cg, &cb);
+      memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 4));
+      float *p = a + 4 * MB_INST;
+      memset(p, 0, sizeof(float) * MB_INST);
+      p[0] = 100.0f; p[1] = 100.0f; p[2] = 60.0f; p[3] = 40.0f;
+      p[5] = 17.0f;
+      p[8] = 0.2f; p[9] = 0.5f; p[10] = 0.8f; p[11] = 1.0f;
+      p[18] = (float)W; p[19] = (float)H;
+      p[32] = 100.0f; p[33] = 100.0f; p[34] = 160.0f; p[35] = 100.0f;
+      p[36] = 160.0f; p[37] = 140.0f; p[38] = 100.0f; p[39] = 140.0f;
+      n++;
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0);
+      free(ref);
+      free(opt);
+
+      n = pff_build_page(a, W, H, 0, 0, 1, &cr, &cg, &cb);
+      memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 4));
+      rect_at(a + 4 * MB_INST, 100, 100, 60, 40, 99, 0.2, 0.5, 0.8, 0, W, H);
+      n++;
+      ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+      opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+      diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0);
+      free(ref);
+      free(opt);
+    }
+
+    // 5b. inst_inked adaptive-ink instance covering boundary must not fold.
+    {
+      double cr, cg, cb;
+      int n = pff_build_page(a, W, H, 0, 0, 1, &cr, &cg, &cb);
+      memmove(a + 5 * MB_INST, a + 4 * MB_INST, sizeof(float) * MB_INST * (size_t)(n - 4));
+      rect_at(a + 4 * MB_INST, 60, 100, 20, 16, 0, 0.1, 0.1, 0.1, 0, W, H);
+      a[4 * MB_INST + 21] = 70.0f;
+      a[4 * MB_INST + 22] = 108.0f;
+      a[4 * MB_INST + 23] = 1.0f;
+      n++;
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0);
+      free(ref);
+      free(opt);
+    }
+
+    // 5c. Stretched surface (fabs(fb_w - cur_w * cur_scale) > 0.5) must fall back without folding.
+    {
+      double cr, cg, cb;
+      cur_w = W - 0.5;
+      int n = pff_build_page(a, cur_w, cur_h, 0, 0, 1, &cr, &cg, &cb);
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0);
+      free(ref);
+      free(opt);
+      cur_w = W;
+    }
+
+    // 5d. panel_hits_holes grow edge tolerance across plain rect (1pt), tail bubble (9pt), and shadow (3*blur+2pt).
+    {
+      typeof(panel_fold_state) saved_pf = panel_fold_state;
+      int saved_blv = band_lv_on;
+      band_lv_on = 0;
+      memset(&panel_fold_state, 0, sizeof panel_fold_state);
+      panel_fold_state.active = 1;
+      panel_fold_state.n = 1;
+      panel_fold_state.last_idx = 5;
+      panel_fold_state.h[0].idx = 5;
+      panel_fold_state.h[0].rect = mb_strip(200, 100, 400, 300);
+      panel_fold_state.h[0].folded = 1;
+      MBStrip to = mb_strip(0, 0, fb_w, fb_h);
+      float inst[MB_INST];
+      // Plain rect grow = 1pt (2px at 2x): right edge at x=99.5pt (199px + 2px > 200px hits), x=98.5pt (197px + 2px <= 200px misses).
+      rect_at(inst, 79.5, 100, 20, 20, 0, 1, 0, 0, 0, W, H);
+      CHECK(panel_hits_holes(1, inst, 0, 2.0f, to) == 1);
+      rect_at(inst, 78.5, 100, 20, 20, 0, 1, 0, 0, 0, W, H);
+      CHECK(panel_hits_holes(1, inst, 0, 2.0f, to) == 0);
+      // Tail bubble grow = 9pt (18px at 2x): right edge at x=92pt (184px + 18px > 200px hits), x=90.5pt (181px + 18px <= 200px misses).
+      rect_at(inst, 72.0, 100, 20, 20, 0, 1, 0, 0, 0, W, H);
+      inst[23] = -1.0f;
+      CHECK(panel_hits_holes(1, inst, 0, 2.0f, to) == 1);
+      rect_at(inst, 70.5, 100, 20, 20, 0, 1, 0, 0, 0, W, H);
+      inst[23] = -1.0f;
+      CHECK(panel_hits_holes(1, inst, 0, 2.0f, to) == 0);
+      // Shadow blur=4 -> grow = 14pt (28px at 2x): right edge at x=87pt (174px + 28px > 200px hits), x=85.5pt (171px + 28px <= 200px misses).
+      pff_shadow(inst, 67.0, 100, 20, 20, 4, 4, 0.2, W, H);
+      CHECK(panel_hits_holes(1, inst, 2, 2.0f, to) == 1);
+      pff_shadow(inst, 65.5, 100, 20, 20, 4, 4, 0.2, W, H);
+      CHECK(panel_hits_holes(1, inst, 2, 2.0f, to) == 0);
+      panel_fold_state = saved_pf;
+      band_lv_on = saved_blv;
+    }
+
+    // 5e. Inverted rounded clip box on earlier instance (both X and Y) and on candidate panel itself.
+    {
+      for (int ic = 0; ic < 4; ic++) {
+        double cr = 0.0, cg = 0.0, cb = 0.0;
+        int n = 0;
+        rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.0, 0.0, 0.0, 0, W, H);
+        if (ic < 2) {
+          float *d = a + n++ * MB_INST;
+          rect_at(d, 40, 100.5 - 2.5, 150, 5, 0, 1.0, 1.0, 1.0, 0, W, H);
+          d[24] = d[25] = d[26] = d[27] = 8.0f;
+          d[28] = d[29] = d[30] = d[31] = 1.0f;
+          if (ic == 0) {
+            d[60] = 30.0f; d[61] = 100.5f; d[62] = 198.0f; d[63] = 100.0f; // jb[63] < jb[61]
+          } else {
+            d[60] = 100.0f; d[61] = 100.0f; d[62] = 99.5f; d[63] = 105.0f; // jb[62] < jb[60]
+          }
+          d[16] = fminf(d[60], d[62]) - 1.0f; d[17] = fminf(d[61], d[63]) - 1.0f;
+          d[18] = fmaxf(d[60], d[62]) + 1.0f; d[19] = fmaxf(d[61], d[63]) + 1.0f;
+          pff_round_rect(a + n++ * MB_INST, 5, 5, 564, 751, 16, 0.0, 0.6, 0.0, W, H);
+        } else {
+          float *mp = a + n++ * MB_INST;
+          pff_round_rect(mp, 64, 6, 564, 751, 16, 1.0, 1.0, 1.0, W, H);
+          mp[24] = mp[25] = mp[26] = mp[27] = 8.0f;
+          mp[28] = mp[29] = mp[30] = mp[31] = 1.0f;
+          if (ic == 2) {
+            mp[60] = 300.0f; mp[61] = 100.0f; mp[62] = 299.5f; mp[63] = 400.0f; // b[62] < b[60]
+          } else {
+            mp[60] = 100.0f; mp[61] = 300.0f; mp[62] = 400.0f; mp[63] = 299.5f; // b[63] < b[61]
+          }
+          mp[16] = 0.0f; mp[17] = 0.0f; mp[18] = (float)W; mp[19] = (float)H;
+        }
+        pff_stats ref_s, opt_s;
+        unsigned char *ref = pff_render(a, n, NULL, 0, cr, cg, cb, 1, 1, 1, &ref_s);
+        unsigned char *opt = pff_render(a, n, NULL, 0, cr, cg, cb, 0, 0, 1, &opt_s);
+        int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+        if (diff != 0 || opt_s.panel_folds != 0) {
+          fprintf(stderr, "gles_render_test: panel_floor_fold inverted_rclip case=%d: folds=%ld diff=%d\n",
+                  ic, opt_s.panel_folds, diff);
+          failed = 1;
+        }
+        free(ref);
+        free(opt);
+      }
+    }
+
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5f. Half-step ground colors (0.1f, 0.5f, 0.9f) across 1.5x, 2.625x, 3.0x DPR match bit-for-bit.
+  {
+    const float gcols[] = {0.1f, 0.5f, 0.9f};
+    const double dprs[] = {1.5, 2.625, 3.0};
+    for (size_t di = 0; di < sizeof(dprs) / sizeof(dprs[0]); di++) {
+      mb_render_trim();
+      cur_scale = dprs[di];
+      fb_w = (int)floor(692.0 * cur_scale + 0.5);
+      fb_h = (int)floor(763.0 * cur_scale + 0.5);
+      cur_w = (double)fb_w / cur_scale;
+      cur_h = (double)fb_h / cur_scale;
+      GLuint nt = 0, nf = 0;
+      glGenTextures(1, &nt);
+      glBindTexture(GL_TEXTURE_2D, nt);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+      glGenFramebuffers(1, &nf);
+      glBindFramebuffer(GL_FRAMEBUFFER, nf);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+      CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+      target_fb = nf;
+      ensure_prog_rect_impl(0);
+      ensure_prog_flat_impl(0);
+      for (size_t ci = 0; ci < sizeof(gcols) / sizeof(gcols[0]); ci++) {
+        float c = gcols[ci];
+        int n = 0;
+        rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, c, c, c, 0, cur_w, cur_h);
+        pff_shadow(a + n++ * MB_INST, 64, 6, 564, 751, 16, 14, 0.14, cur_w, cur_h);
+        pff_round_rect(a + n++ * MB_INST, 64, 6, 564, 751, 16, 1.0, 1.0, 1.0, cur_w, cur_h);
+        for (int i = 0; i < 6; i++)
+          pff_round_rect(a + n++ * MB_INST, 88, 28 + 48 * i, 420, 28, 6, 0.94, 0.95, 0.97, cur_w, cur_h);
+        pff_stats ref_s, off_s, opt_s;
+        unsigned char *ref = pff_render(a, n, NULL, 0, c, c, c, 1, 1, 1, &ref_s);
+        unsigned char *off = pff_render(a, n, NULL, 0, c, c, c, 0, 1, 1, &off_s);
+        unsigned char *opt = pff_render(a, n, NULL, 0, c, c, c, 0, 0, 1, &opt_s);
+        int d_ref = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+        int d_off = max_pixel_diff(off, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+        if (d_ref != 0 || d_off != 0 || opt_s.panel_folds != 1) {
+          fprintf(stderr, "gles_render_test: panel_floor_fold half_step dpr=%.3f c=%.1f: folds=%ld d_ref=%d d_off=%d\n",
+                  cur_scale, c, opt_s.panel_folds, d_ref, d_off);
+          failed = 1;
+        }
+        free(ref);
+        free(off);
+        free(opt);
+      }
+      mb_render_trim();
+      glDeleteFramebuffers(1, &nf);
+      glDeleteTextures(1, &nt);
+    }
+  }
+
+  // 5g. Opaque multi-row list page (non-foldable) guard: folds=0 diff=0.
+  {
+    mb_render_trim();
+    cur_scale = 3.0;
+    fb_w = 1080;
+    fb_h = 2400;
+    cur_w = (double)fb_w / cur_scale;
+    cur_h = (double)fb_h / cur_scale;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
+    const int rows = 11, words = 20;
+    float *la = (float *)malloc((size_t)(1 + rows * (1 + words)) * MB_INST * sizeof(float));
+    CHECK(la != NULL);
+    if (la) {
+      int n = 0;
+      rect_at(la + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.94, 0.94, 0.94, 0, cur_w, cur_h);
+      for (int r = 0; r < rows; r++) {
+        double y = 0.5 + r * 72.5;
+        rect_at(la + n++ * MB_INST, 0, y, cur_w, 72.0, 0, 1.0, 1.0, 1.0, 0, cur_w, cur_h);
+        for (int g = 0; g < words; g++) {
+          float *wd = la + n++ * MB_INST;
+          rect_at(wd, 8 + g * 16, y + 8, 12, 10, 1, 0.1, 0.1, 0.1, 0, cur_w, cur_h);
+          wd[14] = 21.0f; wd[15] = 30.0f;
+        }
+      }
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(la, n, NULL, 0, 0.94, 0.94, 0.94, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(la, n, NULL, 0, 0.94, 0.94, 0.94, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0 && opt_s.cand_scans == 0);
+      free(ref);
+      free(opt);
+      free(la);
+    }
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5h. Notched panels (slots 21/22/23 non-zero) must not fold and must match main_floor_off=1.
+  {
+    mb_render_trim();
+    cur_scale = 1.0;
+    fb_w = 700;
+    fb_h = 700;
+    cur_w = 700.0;
+    cur_h = 700.0;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
+    for (int nc_case = 0; nc_case < 5; nc_case++) {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.25, 0.25, 0.25, 0, cur_w, cur_h);
+      float *p = a + n++ * MB_INST;
+      pff_round_rect(p, 9, 7, 680, 684, 14, 0.75, 0.75, 0.75, cur_w, cur_h);
+      if (nc_case == 0) { p[21] = 6.0f; p[22] = 80.0f; p[23] = 10.0f; }
+      else if (nc_case == 1) { p[21] = 6.0f; }
+      else if (nc_case == 2) { p[22] = 80.0f; }
+      else if (nc_case == 3) { p[23] = -1.0f; }
+      else { p[23] = -3.0f; }
+      rect_at(a + n++ * MB_INST, 30, 30, 50, 20, 0, 0.2, 0.3, 0.4, 0, cur_w, cur_h);
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, 0.6, 0.6, 0.6, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, 0.6, 0.6, 0.6, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0);
+      free(ref);
+      free(opt);
+    }
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5i. Independent guards for each cost gate: most upper bound, more draw cost, and 8 * MB_BAND_COST net savings.
+  {
+    mb_render_trim();
+    cur_scale = 1.0;
+    fb_w = 1000;
+    fb_h = 1000;
+    cur_w = 1000.0;
+    cur_h = 1000.0;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
+
+    // Passes at_best (padded box 722^2 * 2 - 1e6 > 8 * MB_BAND_COST) and single-panel floor, fails most (594^2 * 2 - 1e6 < 0).
+    {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.94, 0.94, 0.94, 0, cur_w, cur_h);
+      pff_round_rect(a + n++ * MB_INST, 140, 140, 720, 720, 50, 1.0, 1.0, 1.0, cur_w, cur_h);
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0 && opt_s.cand_scans > 0 && opt_s.shut_checks == 0);
+      free(ref);
+      free(opt);
+    }
+
+    // Passes at_best, most, MB_STRIPS, and 8 * MB_BAND_COST (~137k > 32,768), fails more * MB_BAND_COST (44 * 4096 = 180,224).
+    {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.94, 0.94, 0.94, 0, cur_w, cur_h);
+      for (int i = 0; i < 20; i++)
+        rect_at(a + n++ * MB_INST, 180, 220 + i * 20, 800, 10, 0, 0.2, 0.4, 0.7, 0, cur_w, cur_h);
+      pff_round_rect(a + n++ * MB_INST, 200, 200, 760, 760, 2, 1.0, 1.0, 1.0, cur_w, cur_h);
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0 && opt_s.shut_checks > 0);
+      free(ref);
+      free(opt);
+    }
+
+    // Passes at_best, most, and more (more == 0), fails 0 < best_saved - ground_rem_px (21,000) <= 8 * MB_BAND_COST (32,768).
+    {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.94, 0.94, 0.94, 0, cur_w, cur_h);
+      pff_round_rect(a + n++ * MB_INST, -10, -10, 1020, 362, 4, 0.8, 0.2, 0.2, cur_w, cur_h);
+      pff_round_rect(a + n++ * MB_INST, -10, 668, 1020, 360, 4, 0.2, 0.8, 0.2, cur_w, cur_h);
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(a, n, NULL, 0, 0.94, 0.94, 0.94, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0 && opt_s.shut_checks > 0);
+      free(ref);
+      free(opt);
+    }
+
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5j. Worst-case page (2400 glyphs + 1 rotated hairline + 16 cards): O(N) memoized shut checks, folds=0, diff=0.
+  {
+    mb_render_trim();
+    cur_scale = 2.0;
+    fb_w = 2560;
+    fb_h = 1600;
+    cur_w = 1280.0;
+    cur_h = 800.0;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
+    const int cap = 2464;
+    float *wa = (float *)malloc((size_t)cap * MB_INST * sizeof(float));
+    CHECK(wa != NULL);
+    if (wa) {
+      int n = 0;
+      rect_at(wa + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.94, 0.94, 0.94, 0, cur_w, cur_h);
+      for (int i = 0; i < 2400; i++) {
+        float *g = wa + n++ * MB_INST;
+        rect_at(g, 4 + (i % 100) * 12, 2 + (i / 100) * 14, 9, 11, 1, 0.1, 0.1, 0.1, 0, cur_w, cur_h);
+        g[12] = (float)(i % 300);
+        g[14] = 18.0f;
+        g[15] = 22.0f;
+      }
+      float *hr = wa + n++ * MB_INST;
+      rect_at(hr, 0, 0, cur_w, 2, 0, 0.2, 0.2, 0.2, 0, cur_w, cur_h);
+      hr[32] = 0.01f; hr[33] = 10.0f; hr[34] = 1.0f;
+      for (int i = 0; i < 16; i++) {
+        int c = i % 4, q0 = i / 4;
+        double x = 4 + (c % 2) * (cur_w / 2), y = 4 + (c / 2) * (cur_h / 2);
+        double w = cur_w / 2 - 8, h = cur_h / 2 - 8;
+        if (q0) { x += 12; w -= 24; y += 8 + (q0 - 1) * (h - 16) / 3; h = (h - 16) / 3 - 6; }
+        double shade = q0 ? 0.97 : 1.0;
+        pff_round_rect(wa + n++ * MB_INST, x, y, w, h, 10, shade, shade, shade, cur_w, cur_h);
+      }
+      pff_stats ref_s, opt_s;
+      unsigned char *ref = pff_render(wa, n, NULL, 0, 0.94, 0.94, 0.94, 1, 1, 1, &ref_s);
+      unsigned char *opt = pff_render(wa, n, NULL, 0, 0.94, 0.94, 0.94, 0, 0, 1, &opt_s);
+      int diff = max_pixel_diff(ref, opt, (size_t)fb_w * (size_t)fb_h * 4u);
+      CHECK(diff == 0 && opt_s.panel_folds == 0 && opt_s.cand_scans > 0 && opt_s.shut_checks > 0 &&
+            opt_s.shut_checks <= (uint32_t)n);
+      free(ref);
+      free(opt);
+      free(wa);
+    }
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  // 5k. Cold start (>16 instances, no other plain square rect): first frame once ahead programs are ready folds cleanly.
+  {
+    mb_render_trim();
+    cur_scale = 2.0;
+    fb_w = 1384;
+    fb_h = 1526;
+    cur_w = 692.0;
+    cur_h = 763.0;
+    GLuint nt = 0, nf = 0;
+    glGenTextures(1, &nt);
+    glBindTexture(GL_TEXTURE_2D, nt);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &nf);
+    glBindFramebuffer(GL_FRAMEBUFFER, nf);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nt, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = nf;
+    int n = 0;
+    rect_at(a + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.96, 0.96, 0.96, 0, cur_w, cur_h);
+    pff_round_rect(a + n++ * MB_INST, 64, 6, 564, 751, 16, 1.0, 1.0, 1.0, cur_w, cur_h);
+    while (n < 24) {
+      int row = n;
+      pff_round_rect(a + row * MB_INST, 88, 20 + 24 * (row % 28), 420, 14, 5, 0.9, 0.9, 0.95, cur_w, cur_h);
+      n++;
+    }
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    CHECK(prog_flat == 0 && prog_rect == 0);
+    glass_forget();
+    canvas_lost();
+    gl_adaptive_reset();
+    dirty_told = dirty_whole = dirty_n = 0;
+    long pf0 = panel_floor_folds;
+    gl_present(a, n, 0.96, 0.96, 0.96);
+    CHECK(panel_floor_folds - pf0 == 0 && prog_rect == 0);
+    unsigned char *cold0 = pixels_of_fb(nf);
+    pthread_mutex_lock(&ahead_mu);
+    uint32_t want = (prog_flat ? 0u : (1u << MB_SLOT_FLAT)) | (prog_rect ? 0u : (1u << MB_SLOT_RECT));
+    ahead_claimed = slots_all() & ~want;
+    ahead_busy_until_ns = 0;
+    ahead_optional_until_ns = 0;
+    unsigned agen = ahead_gen;
+    pthread_mutex_unlock(&ahead_mu);
+    int made = gl_progs_ahead(agen);
+    CHECK(made >= 1 && prog_rect == 0);
+    int sc0 = shader_compiles;
+    pf0 = panel_floor_folds;
+    dirty_told = dirty_whole = dirty_n = 0;
+    gl_present(a, n, 0.96, 0.96, 0.96);
+    CHECK(panel_floor_folds - pf0 == 1 && shader_compiles == sc0 && prog_rect != 0 && prog_flat != 0);
+    unsigned char *cold1 = pixels_of_fb(nf);
+    pff_stats ref_s;
+    unsigned char *ref = pff_render(a, n, NULL, 0, 0.96, 0.96, 0.96, 1, 1, 1, &ref_s);
+    CHECK(max_pixel_diff(ref, cold0, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+    CHECK(max_pixel_diff(ref, cold1, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+    free(cold0);
+    free(cold1);
+    free(ref);
+    mb_render_trim();
+    glDeleteFramebuffers(1, &nf);
+    glDeleteTextures(1, &nt);
+  }
+
+  mb_render_trim();
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &tex);
+  fb_w = save_fb_w; fb_h = save_fb_h;
+  cur_w = save_w; cur_h = save_h; cur_scale = save_sc;
+  offscreen = save_off; over_other = save_over;
+  target_fb = save_target;
+  CHECK(glGetError() == GL_NO_ERROR);
+  if (failed == f0) printf("gles_render: panel_floor_fold ok\n");
 }
 
 // Android passes the view dimensions as floats. Use a blue clear under the full white
@@ -12532,6 +13642,9 @@ int main(int argc, char **argv) {
   // whole (short of an edge by a fraction of a pixel, translucent, rounded, bordered, fading), a transparent surface,
   // the app short of the surface (the soft keyboard's part cleared to the ground, never the floor).
   SEG(main_floor) {
+    // (run alone, nothing before it has made the two programs a fold needs)
+    ensure_prog_rect_impl(0);
+    ensure_prog_flat_impl(0);
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     int saved_over = over_other;
@@ -12662,8 +13775,22 @@ int main(int argc, char **argv) {
           v[1 * MB_INST + 14] = 1.0f; v[1 * MB_INST + 15] = 1.0f;
           break;
       }
+      long pf0 = panel_floor_folds;
       CHECK(mf_same(v, m, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      long pf = panel_floor_folds - pf0;
       if (g == 11) CHECK(on.missing == 1);
+      if (g == 0 || g == 2 || g == 3 || g == 5) {
+        // Near-fullscreen opaque panels are folded directly into glClearColor with bit-exact parity.
+        if (pf != 1 || on.folds != 0 || on.skipped != 0) {
+          fprintf(stderr, "gles_render_test: main_floor guard %d: skipped %ld folds %ld panel_folds %ld\n",
+                  g, on.skipped, on.folds, pf);
+          failed = 1;
+        }
+        int was_p = panel_floor_off;
+        panel_floor_off = 1;
+        CHECK(mf_same(v, m, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+        panel_floor_off = was_p;
+      }
       if (on.skipped != want_skip || on.folds != 1) {
         fprintf(stderr, "gles_render_test: main_floor guard %d: skipped %ld folds %ld\n", g, on.skipped, on.folds);
         failed = 1;
@@ -12705,8 +13832,14 @@ int main(int argc, char **argv) {
       }
       mf_progs = 0;
       gl_setup();
-      // (made, the next frame folds it)
+      // (made, the next frame folds the dominant panel with bit-exact parity; with panel_floor_off it folds #0)
+      long pf0 = panel_floor_folds;
       CHECK(mf_same(c, CN, NULL, 0, NULL, 0, 0.0, 0.0, 0.0, &on, &off));
+      CHECK(panel_floor_folds - pf0 == 1 && on.folds == 0 && on.skipped == 0);
+      int was_p = panel_floor_off;
+      panel_floor_off = 1;
+      CHECK(mf_same(c, CN, NULL, 0, NULL, 0, 0.0, 0.0, 0.0, &on, &off));
+      panel_floor_off = was_p;
       CHECK(on.folds == 1 && on.skipped == 1);
     }
     // (f) no ground of the window's: glass of one capture both sides of the floor, nothing a floor before it
@@ -15696,6 +16829,7 @@ int main(int argc, char **argv) {
   cur_scale = 3;
   CHECK(gl_view_height() == fb_h && shift_stretched());
   SEG(fractional_floor) fractional_floor_test();
+  SEG(panel_floor_fold) panel_floor_fold_test();
   SEG(scroll_density_1_0) scroll_density_test(1, 0);
   SEG(scroll_density_2_0) scroll_density_test(2, 0);
   SEG(scroll_density_3_0) scroll_density_test(3, 0);

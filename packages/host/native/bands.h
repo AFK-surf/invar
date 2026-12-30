@@ -85,10 +85,59 @@ static long mb_strip_area(MBStrip s) {
   return s.x1 > s.x0 && s.y1 > s.y0 ? (long)(s.x1 - s.x0) * (s.y1 - s.y0) : 0;
 }
 
+static inline int mb_strip_hits(MBStrip a, MBStrip b) {
+  return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
 static MBStrip mb_strip_meet(MBStrip a, MBStrip b) {
   MBStrip m = {a.x0 > b.x0 ? a.x0 : b.x0, a.y0 > b.y0 ? a.y0 : b.y0, a.x1 < b.x1 ? a.x1 : b.x1, a.y1 < b.y1 ? a.y1 : b.y1,
                0};
   return m;
+}
+
+// Subtract hole `h` from every strip in `in[0..n-1]`, writing resulting non-empty disjoint strips into `out`
+// (capacity `cap`). Returns the new strip count, or -1 if the result would exceed `cap`. Preserves each strip's `flat`.
+// Aliasing `out == in` is only safe on the empty-hole / non-overlapping early path; when a strip is split into
+// multiple parts, callers must pass a distinct output buffer.
+static inline int mb_strips_sub_rect(const MBStrip *in, int n, MBStrip h, MBStrip *out, int cap) {
+  int m = 0;
+  if (h.x1 <= h.x0 || h.y1 <= h.y0) {
+    if (n > cap) return -1;
+    if (out != in && n > 0) memcpy(out, in, sizeof(MBStrip) * (size_t)n);
+    return n;
+  }
+  for (int i = 0; i < n; i++) {
+    MBStrip s = in[i];
+    if (s.x1 <= s.x0 || s.y1 <= s.y0) continue;
+    if (!mb_strip_hits(s, h)) {
+      if (m >= cap) return -1;
+      out[m++] = s;
+      continue;
+    }
+    int my0 = s.y0 > h.y0 ? s.y0 : h.y0;
+    int my1 = s.y1 < h.y1 ? s.y1 : h.y1;
+    MBStrip parts[4] = {
+        {s.x0, s.y0, s.x1, my0, s.flat},
+        {s.x0, my1, s.x1, s.y1, s.flat},
+        {s.x0, my0, h.x0, my1, s.flat},
+        {h.x1, my0, s.x1, my1, s.flat},
+    };
+    for (int p = 0; p < 4; p++) {
+      if (parts[p].x1 <= parts[p].x0 || parts[p].y1 <= parts[p].y0) continue;
+      if (m >= cap) return -1;
+      out[m++] = parts[p];
+    }
+  }
+  return m;
+}
+
+static inline int mb_strips_disabled(void) {
+  static int off = -1;
+  if (off < 0) {
+    const char *e = invar_getenv("INVAR_STRIPS");
+    off = e && e[0] == '0';
+  }
+  return off;
 }
 
 // The inside of the box of instance `a` (its rect moved up by `up`, shrunk by `in`), in pixels: its corners as
@@ -297,12 +346,7 @@ static inline int mb_band_kind(const float *f, int32_t i) {
 // the draw calls, or nothing to leave out).
 static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
   // (INVAR_STRIPS=0: every instance whole, the picture to compare with: scripts/render_dl.sh render_strips)
-  static int off = -1;
-  if (off < 0) {
-    const char *e = invar_getenv("INVAR_STRIPS");
-    off = e && e[0] == '0';
-  }
-  if (off) return -1;
+  if (mb_strips_disabled()) return -1;
   const float *a = f + (size_t)i * MB_BAND_INST;
   int kind = (int)(a[5] + 0.5f);
   // (nothing turned: its strips are where it is laid out; no ground under bare adaptive words, slot 23 < 0 except tail bubbles)
