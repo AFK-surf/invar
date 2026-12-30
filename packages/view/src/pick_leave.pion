@@ -604,18 +604,21 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         let now = fader(p, k, waits)
         had.v = Some((k, now))
         // (holding nothing once what fades is gone and its way is over (at `ends`): laid out nowhere, no gap of its own
-        // left in its column, as a show's that is not there; not where a newer change took over, or still on a way)
+        // left in its column, as a show's that is not there; not where a newer change took over. Still on a way then (one
+        // made longer by what comes or goes beside it, or an older one that an answer left it on): asked again as that is
+        // over, come_done. Something is in it by then: left as it is, what opens there seen only where its place is laid out)
         let rests_nowhere = fn(ends : Double) {
           guard now.none else { return }
-          p.at_moment(ends, fn() {
-            guard changes.v == change && p.live() is Some(n) && !n.coming() else { return }
+          let rests = fn() {
+            guard changes.v == change && p.live() is Some(n) && !n.coming() && tree.cause_now() >= ends else { return }
             n.flex.set_style_display(flex::Display::DisplayNone)
             if !tree.flow_held_whole {
               tree.flow_held_moved(p.at)
             }
             tree.layout_marked_at(p.at)
-          })
-          |> ignore
+          }
+          p.at_moment(ends, rests) |> ignore
+          tree.motion_aux().pick_rests.set(p.at, fn() { if tree.kid_count(now.fader.at) == 0 { rests() } })
         }
         // (to one that made nothing: closing to nothing and staying there, its padding and gap with it, as a pick's)
         let to = if now.none { 0.0 } else { 1.0 }
@@ -699,6 +702,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         let made = signals::ref_new(None)
         let p = slot.box(fn(p) { made.v = Some(fader(p, k, -1.0 / 0.0)) }, loc=loc)
         place.v = Some(p)
+        p.owns(fn() { tree.motion_aux().pick_rests.remove(p.at) }) |> ignore
         // (made with nothing in it: laid out nowhere, as a show's that is not there)
         if made.v is Some(s) && s.none && p.live() is Some(n) {
           n.flex.set_style_display(flex::Display::DisplayNone)

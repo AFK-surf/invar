@@ -18492,6 +18492,11 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   m.prop_stop(tree, Comes.ord())
   tree.layout_marked_at(v.at)
   tree.look_marked_at(v.at, words=true, state=true)
+  // (a pick's place with nothing in it: laid out nowhere from here on, pick_leave.pion)
+  match collections::ordered_map_get_mapkey(tree.motion_aux().pick_rests, v.at) {
+    Some(rests) => rests()
+    Option::None => ()
+  }
 }
 
 ///|
