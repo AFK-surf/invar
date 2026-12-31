@@ -10,6 +10,7 @@ import android.text.Selection;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.view.Choreographer;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewTreeObserver;
@@ -1949,13 +1950,62 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private final TouchMoves touchMoves = new TouchMoves();
 
+    // Keep sub-millisecond spacing where the OS exposes it, on the same uptime
+    // clock as every other touch. A negative index selects the current sample.
+    private static double touchTime(MotionEvent e, int history) {
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            long ns = history < 0 ? e.getEventTimeNanos() : e.getHistoricalEventTimeNanos(history);
+            return ns / 1_000_000.0;
+        }
+        return history < 0 ? e.getEventTime() : e.getHistoricalEventTime(history);
+    }
+
+    private static void sendTouch(int kind, int id, float x, float y, double time, TouchMoves.Stylus pen) {
+        if (pen == null) Native.touch(kind, id, x, y, time);
+        else Native.stylus(kind, id, x, y, time, pen.tool, pen.force, pen.maximum, pen.altitude, pen.azimuth, pen.flags);
+    }
+
+    // Read the source-specific ranges once per pen in this event. An absent axis returns
+    // zero on Android, which is also a valid measurement. Never infer support from a value.
+    private static InputDevice.MotionRange range(InputDevice device, int source, int axis) {
+        InputDevice.MotionRange r = device == null ? null : device.getMotionRange(axis, source);
+        return r != null && r.getRange() > 0 && Float.isFinite(r.getMax()) ? r : null;
+    }
+
+    // Snapshot on the UI thread before Android recycles the event. Only the action pointer
+    // on a boundary, or each pointer with its own history on MOVE. No allocation for fingers.
+    private static TouchMoves.Stylus[] pens(MotionEvent e, int first, int count, int h) {
+        TouchMoves.Stylus[] samples = null;
+        for (int p = first; p < first + count; p++) {
+            int type = e.getToolType(p);
+            if (type != MotionEvent.TOOL_TYPE_STYLUS && type != MotionEvent.TOOL_TYPE_ERASER) continue;
+            if (samples == null) samples = new TouchMoves.Stylus[count * (h + 1)];
+            int tool = type == MotionEvent.TOOL_TYPE_ERASER ? TouchMoves.Stylus.ERASER : TouchMoves.Stylus.TIP;
+            InputDevice device = e.getDevice();
+            int source = e.getSource();
+            InputDevice.MotionRange pressure = range(device, source, MotionEvent.AXIS_PRESSURE);
+            float max = pressure == null ? 0 : Math.max(0, pressure.getMax());
+            boolean tilt = range(device, source, MotionEvent.AXIS_TILT) != null;
+            boolean azimuth = range(device, source, MotionEvent.AXIS_ORIENTATION) != null;
+            for (int k = 0; k <= h; k++) {
+                float force = k == h ? e.getPressure(p) : e.getHistoricalPressure(p, k);
+                float lean = !tilt ? 0 : k == h ? e.getAxisValue(MotionEvent.AXIS_TILT, p)
+                        : e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, p, k);
+                float orientation = !azimuth ? 0 : k == h ? e.getOrientation(p) : e.getHistoricalOrientation(p, k);
+                samples[(p - first) * (h + 1) + k] =
+                        new TouchMoves.Stylus(tool, force, max, tilt, lean, azimuth, orientation);
+            }
+        }
+        return samples;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         // each finger by its pointer id (an index is only its place in this event): handed on as it comes, down, moved,
         // up or called off (pointer kinds 10-14, the id where a button goes), what they come to the app's to work out
         // (touches.mbt: two of them its, the first let go the second the first, one called off all of it)
         final int a = e.getActionMasked();
-        final double t = e.getEventTime();
+        final double t = touchTime(e, -1);
         switch (a) {
             case MotionEvent.ACTION_DOWN: {
                 stopDrive(true);
@@ -1983,7 +2033,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final float x = e.getX(i) / density, y = e.getY(i) / density;
                 final int phase = a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN ? 10 : 12;
                 touchMoves.seal();
-                toApp(() -> Native.touch(phase, id, x, y, t));
+                TouchMoves.Stylus[] samples = pens(e, i, 1, 0);
+                TouchMoves.Stylus pen = samples == null ? null : samples[0];
+                // A cancelled pen lift ends the gesture without committing a stroke.
+                // Keep a rejected palm's pointer-up independent of a pen still writing.
+                if (phase == 12 && pen != null && (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                    toApp(() -> Native.touch(13, id, x, y, t));
+                } else {
+                    toApp(() -> sendTouch(phase, id, x, y, t, pen));
+                }
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
@@ -2009,7 +2067,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final int[] ids = new int[n];
                 final float[] xs = new float[n * (h + 1)], ys = new float[n * (h + 1)];
                 final double[] ts = new double[h + 1];
-                for (int k = 0; k < h; k++) ts[k] = e.getHistoricalEventTime(k);
+                for (int k = 0; k < h; k++) ts[k] = touchTime(e, k);
                 ts[h] = t;
                 for (int p = 0; p < n; p++) {
                     ids[p] = e.getPointerId(p);
@@ -2020,9 +2078,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     xs[p * (h + 1) + h] = e.getX(p) / density;
                     ys[p * (h + 1) + h] = e.getY(p) / density;
                 }
-                final TouchMoves.Bucket bucket = touchMoves.enqueue(ids, xs, ys, ts, n, h);
+                final TouchMoves.Bucket bucket = touchMoves.enqueue(ids, xs, ys, ts, n, h, pens(e, 0, n, h));
                 if (bucket != null) {
-                    toApp(() -> touchMoves.drain(bucket, Native::touch));
+                    toApp(() -> touchMoves.drain(bucket, MBView::sendTouch));
                 }
                 return true;
             }

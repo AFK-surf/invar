@@ -179,6 +179,7 @@ extern "C" fn c_wall_ms() -> Double = "mb_host_wall_ms"
 extern "C" fn c_utc_offset_min(at_ms : Double) -> Int = "mb_host_utc_offset_min"
 extern "C" fn c_event_time() -> Double = "mb_host_event_time"
 extern "C" fn c_event_finger() -> Int = "mb_host_event_finger"
+extern "C" fn c_event_stylus(out : Ptr, len : Int) -> Int = "mb_host_event_stylus"
 extern "C" fn c_frame_late() -> Double = "mb_host_frame_late"
 extern "C" fn c_platform() -> Int = "mb_host_platform"
 extern "C" fn c_request_frame() -> Unit = "mb_host_request_frame"
@@ -1026,6 +1027,9 @@ fn wall_ms() -> Double { unsafe { c_wall_ms() } }
 fn utc_offset_min(at_ms : Double) -> Int { unsafe { c_utc_offset_min(at_ms) } }
 fn event_time() -> Double { unsafe { c_event_time() } }
 fn event_finger() -> Int { unsafe { c_event_finger() } }
+fn event_stylus(out : FixedArray[Double]) -> Int {
+  unsafe { c_event_stylus(array_data_ptr(out), out.length()) }
+}
 fn frame_late() -> Double { unsafe { c_frame_late() } }
 fn platform() -> Int { unsafe { c_platform() } }
 

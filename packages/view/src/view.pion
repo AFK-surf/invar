@@ -13224,6 +13224,7 @@ pub struct Drag {
   pub w : Double
   pub h : Double
   priv speed : DragSpeed
+  priv pen : Option[Stylus]
 }
 
 ///|
@@ -13539,6 +13540,7 @@ pub fn Tree::hold_lost_in(self : Tree, at : Int) -> Unit {
             w: 0.0,
             h: 0.0,
             speed: drag_still,
+            pen: None,
           })
         }
       })
@@ -13654,6 +13656,12 @@ fn Tree::drag_pressed(self : Tree, t : Double, x : Double, y : Double) -> Unit {
 /// one takes no press by then (leaving, or what holds it said to take none) the hold is called off, told so once (Off),
 /// and nothing more goes to it; let go (View::let_go), it is told nothing. Whether it took the event.
 pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Double, at : Double, finger? : Int, track? : Array[(Double, Double, Double)]) -> Bool {
+  self.drag_sample(id, kind, x, y, at, None, finger?=finger, track?=track)
+}
+
+/// Deliver a physical drag with its optional pen reading. The reading travels with
+/// this call, so nested events or another finger cannot inherit it.
+pub fn Tree::drag_sample(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Double, at : Double, stylus : Option[Stylus], finger? : Int, track? : Array[(Double, Double, Double)]) -> Bool {
   let finger = finger.unwrap_or(0)
   let track = match track { Some(v) => v, None => [] }
 
@@ -13719,6 +13727,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
             w: n.flex.width,
             h: n.flex.height,
             speed: speed,
+            pen: if kind == .Off { None } else { stylus },
           })
         }
         // (called off, all of it: the hold and the fingers let go of first, then each finger down told so while the node
@@ -13871,7 +13880,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
     _ => halt::saying("a gesture's hold told or handed through, not both", loc="ui/src/view/view.pion:9226:10")
   }
   // (where the finger is, within the slop: where a hold handed through is handed)
-  let last = signals::ref_new((0.0, 0.0))
+  let last : signals::Ref[(Double, Double, Option[Stylus])] = signals::ref_new((0.0, 0.0, None))
   // (what this finger has come to so far: where it went down, whether it moved past the slop, whether held; whether
   // this gesture is over for good (its node's on_drag said anew, the node let go): nothing more told from it)
   let down : signals::Ref[Option[Drag]] = signals::ref_new(Option::None)
@@ -13902,7 +13911,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
         over()
         let gen = press_gen.v
         down.v = Some(d)
-        last.v = (d.wx, d.wy)
+        last.v = (d.wx, d.wy, d.stylus())
         moved.v = false
         held.v = false
         passed.v = false
@@ -13941,7 +13950,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           self.tree.through_cover = Some(id)
         }
         if through is Some(_) || first.v {
-          self.tree.through_found(id, d.wx, d.wy, d.since, d.finger)
+          self.tree.through_found(id, d.wx, d.wy, d.since, d.finger, d.stylus())
         }
         match hold_ms {
           Some(ms) => {
@@ -13981,7 +13990,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
                     if self.tree.hold_guard_cancelled() {
                       return
                     }
-                    if !self.tree.hand_through(id, last.v.0, last.v.1) &&
+                    if !self.tree.hand_through(id, last.v.0, last.v.1, last.v.2) &&
                     !self.tree.hold_guard_breaks(o.wx, o.wy, slop) {
                       held.v = true
                     }
@@ -14014,10 +14023,10 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
             if first.v && !held.v {
               passed.v = true
               match drag {
-                Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0 }, o)
+                Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0, pen: None }, o)
                 Option::None => ()
               }
-              self.tree.hand_through(id, d.wx, d.wy, moved=true)
+              self.tree.hand_through(id, d.wx, d.wy, d.stylus(), moved=true)
               return
             }
             match drag {
@@ -14030,7 +14039,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
               Option::None => ()
             }
           } else {
-            last.v = (d.wx, d.wy)
+            last.v = (d.wx, d.wy, d.stylus())
           }
         }
         Option::None => ()
@@ -14057,7 +14066,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           // off, no drag of it, no tap)
           Some(o) if was_first && !was_held && d.kind == DragIs::Up && ((d.wx - o.wx).abs() > slop || (d.wy - o.wy).abs() > slop) =>
           match drag {
-            Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0 }, o)
+            Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0, pen: None }, o)
             Option::None => ()
           }
           // (let go, or called off, after a drag or a hold: its end, where it went down said with it)

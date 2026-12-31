@@ -100,6 +100,8 @@ public final class Native {
     static native void pointer(int kind, float x, float y, double time);
     /** A touch screen's finger (kind 10 down, 11 moved, 12 up, 13 called off), by its pointer id, at its own time. */
     static native void touch(int kind, int id, float x, float y, double time);
+    static native void stylus(int kind, int id, float x, float y, double time, int tool,
+                              float force, float maximum, double altitude, double azimuth, int flags);
     static native void key(int code, int mods);
     /** A keyboard's key as the keyboard has it (Device.physicalKey): flags Device.PHYS_*. */
     static native void keyPhysical(int flags, int scan, int code, int mods, int plain, int typed);

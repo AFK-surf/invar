@@ -1,0 +1,58 @@
+import "hostapi"
+import "view"
+
+// The host, the tester and both tape formats use the same seven slots (hostapi::event_stylus).
+// Only this window's scratch buffer is reused. Take an immutable snapshot before routing any event.
+fn h_event_stylus() -> Option[view::Stylus] {
+  let buf = g().stylus_buf
+  if hostapi::event_stylus(buf) == hostapi::stylus_slots { stylus_read(buf) } else { None }
+}
+
+fn stylus_read(buf : FixedArray[Double]) -> Option[view::Stylus] {
+  let end : view::StylusEnd = if buf[0] == 1.0 { .Tip } else if buf[0] == 2.0 { .Eraser } else { return None }
+  let flags = buf[6].to_int()
+  let has_tilt = (flags & 1) != 0
+  let has_azimuth = (flags & 2) != 0
+  Some(view::Stylus::{
+    end,
+    force: buf[1],
+    max_force: buf[2],
+    relative_force: (flags & 4) != 0,
+    altitude: if has_tilt { buf[3] } else { 1.5707963267948966 },
+    azimuth: if has_azimuth { buf[4] } else { 0.0 },
+    has_tilt,
+    has_azimuth,
+    expecting_updates: buf[5].to_int(),
+  })
+}
+
+fn stylus_write(buf : FixedArray[Double], s : view::Stylus) -> Int {
+  if buf.length() < hostapi::stylus_slots { return 0 }
+  buf[0] = if s.end == .Tip { 1.0 } else { 2.0 }
+  buf[1] = s.force
+  buf[2] = s.max_force
+  buf[3] = s.altitude
+  buf[4] = s.azimuth
+  buf[5] = s.expecting_updates.to_double()
+  buf[6] = (if s.has_tilt { 1.0 } else { 0.0 }) +
+  (if s.has_azimuth { 2.0 } else { 0.0 }) +
+  (if s.relative_force { 4.0 } else { 0.0 })
+  hostapi::stylus_slots
+}
+
+fn stylus_append(args : Array[Double], s : view::Stylus) -> Unit {
+  let buf = FixedArray::make(hostapi::stylus_slots, 0.0)
+  stylus_write(buf, s)
+  for i in 0..<hostapi::stylus_slots {
+    args.push(buf[i])
+  }
+}
+
+fn stylus_from_args(args : Array[Double], start : Int) -> Option[view::Stylus] {
+  if args.length() < start + hostapi::stylus_slots { return None }
+  let buf = FixedArray::make(hostapi::stylus_slots, 0.0)
+  for i in 0..<hostapi::stylus_slots {
+    buf[i] = args[start + i]
+  }
+  stylus_read(buf)
+}

@@ -6203,6 +6203,13 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.clock_at_wall = Some(fn(a0) { self.clock_at_wall(a0) })
   h.event_time = fn() { self.event_time() }
   h.event_finger = fn() { self.event_finger() }
+  h.event_stylus = Some(fn(out) {
+    // A callback can enter a different window, even without sending it an event.
+    match self.event_pen {
+      Some((owner, s)) if physical_equal(owner, g()) => stylus_write(out, s)
+      _ => 0
+    }
+  })
   h.frame_late = fn() { self.frame_late() }
   h.platform = fn() { self.platform() }
   h.keys_platform = fn() { self.keys_platform() }

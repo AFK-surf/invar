@@ -1,0 +1,302 @@
+import "hostapi"
+import "view"
+
+fn stylus_board(log : Array[view::Drag]) -> Tester {
+  let t = Tester::tree(fn(root) {
+    root.fill().on_drag(fn(d) { log.push(d) }, fingers=4) |> ignore
+  }, w=240.0, h=200.0, platform=2, pointing=.Finger)
+  t.draw()
+  t
+}
+
+test "stylus: down, coalesced moves and lift are immutable samples" {
+  let log : Array[view::Drag] = []
+  let t = stylus_board(log)
+  let a = t.time()
+  t.start_tape()
+  let pen = view::Stylus::{
+    end: .Tip, force: 1.0, max_force: 4.0, relative_force: false,
+    altitude: 0.75, azimuth: 2.0, has_tilt: true, has_azimuth: true, expecting_updates: 1,
+  }
+  t.stylus_raw(0, 91, 20.0, 12.0, a, pen)
+  t.stylus_raw(4, 91, 21.0, 12.0, a + 1.5, view::Stylus::{ ..pen, force: 2.0, expecting_updates: 4 })
+  t.stylus_raw(1, 91, 22.0, 12.0, a + 2.5, view::Stylus::{ ..pen, force: 3.0, azimuth: 1.0 })
+  t.stylus_raw(2, 91, 22.0, 12.0, a + 4.0, view::Stylus::{ ..pen, force: 0.0 })
+  debug_assert(log.length() == 4, "exactly one callback per sample")
+  debug_assert(log[0].stylus() == Some(pen) && pen.pressure() == 0.25 && pen.expects_force_updates(), "first sample")
+  guard log[1].stylus() is Some(mid) else { panic("missing history") }
+  debug_assert(mid.pressure() == 0.5 && !mid.expects_force_updates() && log[1].at == a + 1.5, "history")
+  debug_assert(log[2].stylus() is Some(s) && s.azimuth == 1.0 && s.force == 3.0 && log[2].at == a + 2.5, "last move")
+  debug_assert(log[3].kind == .Up && log[3].stylus() is Some(up) && up.force == 0.0 && log[3].at == a + 4.0, "lift")
+  t.frame_at(a + 8.0)
+  let tape = t.tape()
+  t.dispose()
+  let replay : Array[view::Drag] = []
+  let again = stylus_board(replay)
+  let frames = again.replay_frames(tape)
+  debug_assert(!frames.is_empty() && replay.length() == log.length(), "recorded frame and samples")
+  for i in 0..<log.length() {
+    debug_assert(replay[i].stylus() == log[i].stylus() && replay[i].at == log[i].at && replay[i].kind == log[i].kind, "replay sample")
+  }
+  again.dispose()
+}
+
+fn stylus_relative() -> view::Stylus {
+  view::Stylus::{
+    end: .Tip,
+    force: 0.625,
+    max_force: 0.0,
+    relative_force: true,
+    altitude: 1.5707963267948966,
+    azimuth: 0.0,
+    has_tilt: false,
+    has_azimuth: false,
+    expecting_updates: 0,
+  }
+}
+
+test "stylus: no pressure, no range, missing axes and unsupported hosts" {
+  let log : Array[view::Drag] = []
+  let t = stylus_board(log)
+  let s = stylus_relative()
+  let flat = view::Stylus::{ ..s, relative_force: false, force: 1.0, has_tilt: true, altitude: 0.875 }
+  debug_assert(flat.pressure_scale() == 0.0 && flat.pressure() == 0.0 && flat.force == 1.0, "unpressured pen")
+  debug_assert(s.pressure_scale() == 1.0 && s.pressure() == 0.625 && s.max_force == 0.0, "relative pressure")
+  let strong = view::Stylus::{ ..s, force: 1.25, altitude: 0.0, azimuth: 3.0 }
+  debug_assert(strong.pressure() == 1.0 && strong.force == 1.25, "keep raw out of range")
+  let a = t.time()
+  t.stylus_raw(0, 17, 30.0, 30.0, a, flat)
+  t.stylus_raw(2, 17, 30.0, 30.0, a + 1.0, flat)
+  t.stylus_raw(0, 17, 30.0, 30.0, a + 2.0, strong)
+  t.stylus_raw(2, 17, 31.0, 31.0, a + 3.0, s)
+  debug_assert(log[0].stylus() == Some(flat) && log[1].stylus() == Some(flat), "still a tilted pen")
+  debug_assert(log[2].stylus() == Some(view::Stylus::{ ..s, force: 1.25 }), "missing axes are neutral")
+  let buf = FixedArray::make(hostapi::stylus_slots, 0.0)
+  debug_assert(hostapi::event_stylus(buf) == 0, "outside callback")
+  debug_assert(stylus_read(buf) == None && stylus_write(FixedArray::make(3, 0.0), s) == 0, "no partial samples")
+  t.press_at(30.0, 30.0)
+  t.release(30.0, 30.0)
+  debug_assert(log.length() == 6 && log[4].stylus() == None && log[5].stylus() == None, "mouse has no pen")
+  t.dispose()
+}
+
+test "stylus: pointer indices change, fingers are promoted, extras leave last" {
+  let log : Array[view::Drag] = []
+  let t = stylus_board(log)
+  let a = t.time()
+  let tip = stylus_relative()
+  let eraser = view::Stylus::{ ..tip, end: .Eraser, force: 0.0 }
+  t.start_tape()
+  t.touch_raw(0, 42, 10.0, 20.0, a)
+  t.stylus_raw(0, 7, 20.0, 20.0, a + 1.0, tip)
+  t.stylus_raw(0, 31, 30.0, 20.0, a + 2.0, eraser)
+  t.stylus_raw(4, 31, 31.0, 20.0, a + 3.0, eraser)
+  t.touch_raw(4, 42, 11.0, 20.0, a + 3.0)
+  debug_assert(moves_batched.v, "batch remains open across tools")
+  t.stylus_raw(1, 7, 21.0, 20.0, a + 3.0, tip)
+  debug_assert(!moves_batched.v, "only the tail closes the batch")
+  t.touch_raw(2, 42, 11.0, 20.0, a + 4.0)
+  t.stylus_raw(1, 7, 22.0, 20.0, a + 5.0, tip)
+  t.stylus_raw(2, 7, 23.0, 20.0, a + 6.0, tip)
+  t.stylus_raw(1, 31, 32.0, 20.0, a + 7.0, eraser)
+  t.stylus_raw(2, 31, 32.0, 20.0, a + 8.0, eraser)
+  let fingers = [0, 1, 2, 2, 0, 1, 0, 1, 1, 2, 2]
+  debug_assert(log.length() == fingers.length(), "every physical sample once")
+  for i in 0..<log.length() {
+    let s = match fingers[i] { 0 => None, 1 => Some(tip), _ => Some(eraser) }
+    debug_assert(log[i].finger == fingers[i] && log[i].stylus() == s, "no mixed sample")
+  }
+  t.frame_at(a + 10.0)
+  let tape = t.tape()
+  t.dispose()
+  let replay : Array[view::Drag] = []
+  let again = stylus_board(replay)
+  again.replay_frames(tape) |> ignore
+  debug_assert(log.length() == replay.length(), "all tools on tape")
+  for i in 0..<log.length() {
+    debug_assert(log[i].finger == replay[i].finger && log[i].stylus() == replay[i].stylus() && log[i].at == replay[i].at, "mixed replay")
+  }
+  again.dispose()
+}
+
+test "stylus: cancel clears outstanding history and a reused id stays a finger" {
+  let log : Array[view::Drag] = []
+  let t = stylus_board(log)
+  let pen = stylus_relative()
+  let a = t.time()
+  t.stylus_raw(0, 4, 20.0, 20.0, a, pen)
+  t.touch_raw(0, 7, 30.0, 20.0, a + 1.0)
+  t.stylus_raw(4, 4, 21.0, 20.0, a + 2.0, pen)
+  t.stylus_raw(3, 4, 21.0, 20.0, a + 3.0, pen)
+  t.touch_raw(3, 7, 30.0, 20.0, a + 3.0)
+  t.stylus_raw(1, 4, 22.0, 20.0, a + 4.0, pen)
+  debug_assert(!moves_batched.v && log.length() == 5, "one cancel per held finger, no orphan move")
+  debug_assert(log[3].kind == .Off && log[4].kind == .Off && log[3].stylus() == None && log[4].stylus() == None, "clean cancellation")
+  t.touch_raw(0, 4, 22.0, 20.0, a + 5.0)
+  t.touch_raw(2, 4, 22.0, 20.0, a + 6.0)
+  debug_assert(log.length() == 7 && log[5].stylus() == None && log[6].stylus() == None, "reused id")
+  t.dispose()
+}
+
+test "stylus: raw input tape preserves tools, pointer ids, time and batch boundaries" {
+  let log : Array[view::Drag] = []
+  let t = stylus_board(log)
+  let a = t.time()
+  let tape = InputTape::new()
+  let pen = stylus_relative()
+  tape.record_touch(0, 9, 10.0, 30.0, a, stylus=pen)
+  tape.record_touch(0, 8, 20.0, 30.0, a + 0.5)
+  tape.record_touch(4, 9, 12.0, 30.0, a + 1.125, stylus=pen)
+  tape.record_touch(1, 8, 22.0, 30.0, a + 1.25)
+  tape.record_touch(2, 8, 22.0, 30.0, a + 1.75)
+  tape.record_touch(2, 9, 12.0, 30.0, a + 2.0, stylus=pen)
+  let restored = InputTape::from_lines(tape.to_lines())
+  debug_assert(restored.events == tape.events, "exact tape round trip")
+  restored.replay(t)
+  debug_assert(log.length() == 6 && log[2].stylus() == Some(pen) && log[2].at == a + 1.125 && log[3].stylus() == None, "raw replay")
+  debug_assert(!moves_batched.v && log[5].kind == .Up && log[5].finger == 0, "closed batch and stroke")
+  t.dispose()
+}
+
+test "stylus: a gesture handed through keeps the original down and distinct move" {
+  let log : Array[view::Drag] = []
+  let cover : Array[view::Drag] = []
+  let t = Tester::tree(fn(root) {
+    root.fill().on_drag(fn(d) { log.push(d) })
+    root.box(fn(c) {
+      c.over(true).width(180.0).height(120.0).gesture(
+        4.0, held_first=fn(_) { true }, hold=(400.0, fn(_) { () }),
+        drag=fn(d) { cover.push(d) },
+      )
+    }) |> ignore
+  }, w=240.0, h=200.0, platform=2, pointing=.Finger)
+  t.draw()
+  let a = t.time()
+  let down = stylus_relative()
+  let moved = view::Stylus::{ ..down, force: 0.875 }
+  let up = view::Stylus::{ ..down, force: 0.0 }
+  t.stylus_raw(0, 17, 20.0, 20.0, a, down)
+  t.stylus_raw(1, 17, 50.0, 20.0, a + 8.0, moved)
+  t.stylus_raw(2, 17, 50.0, 20.0, a + 10.0, up)
+  debug_assert(cover.length() == 1 && cover[0].kind == .Off && cover[0].stylus() == None, "cover cancelled")
+  debug_assert(log.length() == 3 && log[0].kind == .Down && log[0].stylus() == Some(down), "original down")
+  debug_assert(log[1].kind == .Moved && log[1].stylus() == Some(moved) && log[2].stylus() == Some(up), "separate samples")
+  t.dispose()
+}
+
+test "stylus: an absent reader, short read and old tapes cannot reuse the previous reading" {
+  let t = stylus_board([])
+  let host = hostapi::host()
+  let saved = host.event_stylus
+  let pen = stylus_relative()
+  host.event_stylus = Some(fn(buf) { stylus_write(buf, pen) })
+  debug_assert(h_event_stylus() == Some(pen), "populated scratch buffer")
+  host.event_stylus = Some(fn(_) { 6 })
+  debug_assert(h_event_stylus() == None, "incomplete read")
+  host.event_stylus = hostapi::Host::noop().event_stylus
+  debug_assert(h_event_stylus() == None, "no reader")
+  host.event_stylus = saved
+  debug_assert(stylus_from_args([0.0, 4.0, 7.0, 0.0, 0.0, 1.0, 0.0], 7) == None, "legacy pointer")
+  debug_assert(InputTape::from_lines("H [1,9,1,2,3,1,0.25]\nP 1 2 3").len() == 1, "truncated touch ignored")
+  t.dispose()
+}
+
+test "stylus: nested delivery reuses only the current window's buffer, then resets" {
+  let main : Array[view::Drag] = []
+  let beside : Array[view::Drag] = []
+  let nested : Array[() -> Unit] = []
+  let pen = stylus_relative()
+  let eraser = view::Stylus::{ ..pen, end: .Eraser, force: 0.125 }
+  let t = Tester::tree(fn(root) {
+    root.fill().on_drag(fn(d) {
+      main.push(d)
+      if d.kind == .Down {
+        debug_assert(h_event_stylus() == Some(pen), "outer reading")
+        nested[0]()
+        debug_assert(h_event_stylus() == Some(pen) && d.stylus() == Some(pen), "outer reading restored")
+      }
+    }) |> ignore
+  }, w=240.0, h=200.0, windows_beside=true, platform=4)
+  set_window_tree(fn(_, _) {
+    fn(root) {
+      root.fill().on_drag(fn(d) {
+        beside.push(d)
+        debug_assert(h_event_stylus() == d.stylus(), "inner reading belongs to this event")
+      }) |> ignore
+    }
+  })
+  let w = window_open_here("second")
+  t.draw()
+  let a = t.time()
+  let buf = g().stylus_buf
+  nested.push(fn() {
+    t.in_window(w, fn() {
+      let other = g().stylus_buf
+      debug_assert(!physical_equal(buf, other) && h_event_stylus() == None, "no reading inherited across windows")
+      t.touch_raw(0, 17, 20.0, 20.0, a)
+      t.touch_raw(2, 17, 20.0, 20.0, a + 1.0)
+      t.stylus_raw(0, 17, 40.0, 20.0, a + 2.0, eraser)
+      t.stylus_raw(3, 17, 40.0, 20.0, a + 3.0, eraser)
+      debug_assert(physical_equal(other, g().stylus_buf) && h_event_stylus() == None, "cancelled")
+    })
+  })
+  t.stylus_raw(0, 17, 10.0, 10.0, a, pen)
+  t.stylus_raw(1, 17, 11.0, 10.0, a + 4.0, pen)
+  t.stylus_raw(2, 17, 12.0, 10.0, a + 5.0, pen)
+  debug_assert(main.length() == 3 && main[1].stylus() == Some(pen) && main[2].stylus() == Some(pen), "outer sequence")
+  debug_assert(beside.length() == 4 && beside[0].stylus() == None && beside[1].stylus() == None, "inner finger")
+  debug_assert(beside[2].stylus() == Some(eraser) && beside[3].kind == .Off && beside[3].stylus() == None, "inner pen")
+  debug_assert(physical_equal(buf, g().stylus_buf) && h_event_stylus() == None, "outer buffer reused")
+  window_close_here(w)
+  t.dispose()
+  let fresh = stylus_board([])
+  debug_assert(!physical_equal(buf, g().stylus_buf) && g().stylus_buf[0] == 0.0 && h_event_stylus() == None, "reset_globals")
+  fresh.dispose()
+}
+
+test "stylus: InputTape::replay advances frames across separate Touch events but not within a coalesced batch" {
+  let frames : Array[Double] = []
+  let drag_frames : Array[Int] = []
+  let keep_animating = ref_new(false)
+  let t = Tester::tree(fn(root) {
+    root.fill().on_drag(fn(d) {
+      drag_frames.push(frames.length())
+      if d.kind == .Down {
+        keep_animating.v = true
+        wake_now()
+      } else if d.kind == .Up {
+        keep_animating.v = false
+      }
+    }, fingers=4) |> ignore
+  }, w=240.0, h=200.0, platform=2, pointing=.Finger)
+  t.draw()
+  let a = t.time()
+  let hook = on_before_frame(fn() {
+    frames.push(t.time())
+    if keep_animating.v {
+      wake_now()
+    }
+  })
+  let pen = stylus_relative()
+  let tape = InputTape::new()
+  tape.record_touch(0, 9, 10.0, 30.0, a, stylus=pen)
+  // 200ms gap before a coalesced batch: intermediate frames should run.
+  tape.record_touch(4, 9, 12.0, 30.0, a + 200.0, stylus=pen)
+  // Same coalesced batch: no intermediate frames even across >16ms gaps.
+  tape.record_touch(4, 9, 14.0, 30.0, a + 225.0, stylus=pen)
+  tape.record_touch(1, 9, 16.0, 30.0, a + 250.0, stylus=pen)
+  // 200ms gap after the batch closes: intermediate frames should run again.
+  tape.record_touch(2, 9, 16.0, 30.0, a + 450.0, stylus=pen)
+  tape.replay(t)
+  remove_before_frame(hook)
+  debug_assert(drag_frames.length() == 5, "all five touch events delivered")
+  debug_assert(drag_frames[1] > drag_frames[0], "frames advance across 200ms gap before batch")
+  debug_assert(drag_frames[2] == drag_frames[1] && drag_frames[3] == drag_frames[1], "no frame inserted inside coalesced batch")
+  debug_assert(drag_frames[4] > drag_frames[3], "frames advance across 200ms gap between separate Touch events")
+  debug_assert(frames[drag_frames[1] - 1] <= a + 200.01, "last pre-batch frame at or before batch start")
+  debug_assert(frames[drag_frames[3]] >= a + 249.99, "first post-batch frame at or after batch end")
+  for ft in frames {
+    debug_assert(!(ft > a + 201.0 && ft < a + 249.0), "no frame timestamp inside coalesced batch")
+  }
+  t.dispose()
+}

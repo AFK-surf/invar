@@ -11250,6 +11250,11 @@ double mb_host_event_time(void) { return event_time; }
 
 // What a pointer's event came from (@hostapi.event_finger): not said (a Mac's pointer).
 int32_t mb_host_event_finger(void) { return -1; }
+int32_t mb_host_event_stylus(double *out, int32_t len) {
+  (void)out;
+  (void)len;
+  return 0;
+}
 
 double mb_host_frame_late(void) { return frame_late; }
 

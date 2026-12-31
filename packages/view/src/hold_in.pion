@@ -180,6 +180,7 @@ fn Tree::hold_in_due(self : Tree) -> Unit {
   }
   let n = self.nodes[h.node.at]
   let th : Through = Through::{
+    pen: None,
     cover: h.node,
     under: Target::Dragged(h.node),
     token: Option::None,
@@ -189,5 +190,5 @@ fn Tree::hold_in_due(self : Tree) -> Unit {
     x0: h.x0,
     y0: h.y0,
   }
-  self.hand_on(th, Handed::Held, h.x, h.y, self.logic_said(), found=true)
+  self.hand_on(th, Handed::Held, h.x, h.y, self.logic_said(), None, found=true)
 }

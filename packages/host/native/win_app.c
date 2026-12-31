@@ -2318,6 +2318,11 @@ static void char_in(WCHAR c) {
 // finger the system made a mouse of: over a web view), -1 none being handled
 static int event_by = -1;
 int32_t mb_host_event_finger(void) { return event_by; }
+int32_t mb_host_event_stylus(double *out, int32_t len) {
+  (void)out;
+  (void)len;
+  return 0;
+}
 
 static void pointer_by(int by, int kind, double x, double y, int button) {
   event_by = by;
