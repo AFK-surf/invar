@@ -8,8 +8,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.function.Consumer;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
 
 /**
  * An update's package downloaded (Updates.java's): plain Java, no Android, so its tests run on the JDK
@@ -79,12 +82,31 @@ final class UpdateFetch {
         }
     }
 
+    /**
+     * Configures a single-shot update download connection: closes the socket after the transfer and gives each HTTPS
+     * attempt a fresh SSLContext so Conscrypt/BoringSSL cannot hit TLS 1.3
+     * ATTEMPT_TO_REUSE_SESSION_IN_DIFFERENT_CONTEXT against Cloudflare / anycast edges or stale process-wide tickets.
+     */
+    static void configureConnection(HttpURLConnection conn) {
+        if (conn instanceof HttpsURLConnection) {
+            try {
+                SSLContext ctx = SSLContext.getInstance("TLS");
+                ctx.init(null, null, null);
+                ((HttpsURLConnection) conn).setSSLSocketFactory(ctx.getSocketFactory());
+            } catch (GeneralSecurityException ignored) {
+                // Keep platform default SSLSocketFactory if TLS initialization fails.
+            }
+        }
+        conn.setConnectTimeout(15_000);
+        conn.setReadTimeout(30_000);
+        conn.setRequestProperty("Connection", "close");
+    }
+
     /** One try: appends to `part` from where it ends (`fresh`: the whole of it, past caches). Whether the file is whole. */
     static boolean fetch(UpdatesQueue q, String url, File part, long size, boolean fresh) throws IOException {
         long have = part.length();
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(15_000);
-        conn.setReadTimeout(30_000);
+        configureConnection(conn);
         if (fresh) {
             conn.setUseCaches(false);
             conn.setRequestProperty("Cache-Control", "no-cache");

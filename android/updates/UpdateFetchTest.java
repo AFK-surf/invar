@@ -6,11 +6,17 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Deterministic tests for {@link UpdateFetch} (plain Java, no Android) against a server on 127.0.0.1.
@@ -49,7 +55,7 @@ public final class UpdateFetchTest {
             int[] at = {0};
             http.createContext("/", x -> {
                 asked.add("range=" + x.getRequestHeaders().getFirst("Range") + " cache=" + x.getRequestHeaders().getFirst("Cache-Control")
-                        + " pragma=" + x.getRequestHeaders().getFirst("Pragma"));
+                        + " pragma=" + x.getRequestHeaders().getFirst("Pragma") + " conn=" + x.getRequestHeaders().getFirst("Connection"));
                 byte[] b = bodies[Math.min(at[0]++, bodies.length - 1)].getBytes(StandardCharsets.US_ASCII);
                 x.sendResponseHeaders(200, b.length);
                 try (OutputStream o = x.getResponseBody()) {
@@ -68,6 +74,20 @@ public final class UpdateFetchTest {
         }
     }
 
+    private static final class StubHttpsConnection extends HttpsURLConnection {
+        final Map<String, String> headers = new HashMap<>();
+
+        StubHttpsConnection(URL u) { super(u); }
+        @Override public String getCipherSuite() { return ""; }
+        @Override public Certificate[] getLocalCertificates() { return new Certificate[0]; }
+        @Override public Certificate[] getServerCertificates() { return new Certificate[0]; }
+        @Override public void disconnect() {}
+        @Override public boolean usingProxy() { return false; }
+        @Override public void connect() {}
+        @Override public void setRequestProperty(String key, String value) { headers.put(key, value); }
+        @Override public String getRequestProperty(String key) { return headers.get(key); }
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = Files.createTempDirectory("update-fetch-test").toFile();
         File part = new File(dir, "app-7.apk.part");
@@ -83,7 +103,8 @@ public final class UpdateFetchTest {
             check("longer copy, then the origin's: taken", want.equals(got), String.valueOf(got));
             check("never retrying", !phases.contains(UpdatesQueue.RETRYING), phases.toString());
             check("asked twice, the second whole past caches", s.asked.size() == 2
-                    && s.asked.get(1).equals("range=null cache=no-cache pragma=no-cache"), s.asked.toString());
+                    && s.asked.get(0).endsWith(" conn=close")
+                    && s.asked.get(1).equals("range=null cache=no-cache pragma=no-cache conn=close"), s.asked.toString());
         }
         part.delete();
 
@@ -115,6 +136,18 @@ public final class UpdateFetchTest {
             check("other bytes twice: two asks", s.asked.size() == 2, s.asked.toString());
             check("other bytes twice: never retrying", !phases.contains(UpdatesQueue.RETRYING), phases.toString());
         }
+
+        // 4. each HTTPS attempt receives a fresh SSLSocketFactory and Connection: close
+        StubHttpsConnection c1 = new StubHttpsConnection(new URL("https://example.invalid/app-1.apk"));
+        StubHttpsConnection c2 = new StubHttpsConnection(new URL("https://example.invalid/app-2.apk"));
+        UpdateFetch.configureConnection(c1);
+        UpdateFetch.configureConnection(c2);
+        SSLSocketFactory f1 = c1.getSSLSocketFactory();
+        SSLSocketFactory f2 = c2.getSSLSocketFactory();
+        check("fresh SSLSocketFactory per HTTPS attempt", f1 != null && f2 != null && f1 != f2, f1 + " vs " + f2);
+        check("Connection: close set on HTTPS attempts",
+                "close".equals(c1.getRequestProperty("Connection")) && "close".equals(c2.getRequestProperty("Connection")),
+                c1.headers + " / " + c2.headers);
 
         for (File f : dir.listFiles()) f.delete();
         dir.delete();
