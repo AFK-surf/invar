@@ -1091,6 +1091,8 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 /// extent stays steady during exit animations; the room retracts smoothly on wheel/touch scroll, pointer leave, or
 /// `ListPlace::release_foot_room`. Also anchors to the surviving row above when removing the top visible row even for
 /// quiet, reduced-motion, or `at_once` removals.
+/// Prefer `View::scrolls_reused` / `View::list_reused` (or `View::list_uniform` for fixed-height rows) for new lists:
+/// calling `View::scrolls_window` without `reused` / `reused_slice` destroys and rebuilds rows on every scroll.
 pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, keeps_foot_room? : Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, clips_past_of? : (K) -> Double, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
@@ -1387,6 +1389,35 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 }
 
 ///|
+/// `laid_waits` drains before `room_spill_marked()`, so keep a short-window spare hold while
+/// this list's fill is still queued in `room_spill` or a newer hold generation (`saw_gen != gen.v`)
+/// has not yet reached `fill_window` (fail-open before `laid_passes_most` because `Tree::laid_waits`
+/// stops draining once `laid_passes == laid_passes_most`).
+fn spare_defer_until_filled(
+  list : View,
+  gen : signals::Ref[Int],
+  filled : signals::Ref[Int],
+  queued : signals::Ref[Bool],
+  saw_gen : Int,
+  release : () -> Unit,
+) -> Unit {
+  queued.v = false
+  guard gen.v != filled.v else { return }
+  let newer_jump = saw_gen != gen.v
+  let spilled = !list.tree.room_spill.is_empty() && list.tree.room_spill.contains(list.id())
+  if list.alive() && !list.tree.gone && list.tree.laid_passes + 1 < laid_passes_most &&
+  (newer_jump || spilled) {
+    let next_gen = gen.v
+    queued.v = true
+    list.tree.once_laid_out(fn() {
+      spare_defer_until_filled(list, gen, filled, queued, next_gen, release)
+    })
+    return
+  }
+  filled.v = gen.v
+  release()
+}
+
 /// What View::scrolls_window and View::scrolls_reused hand on where nothing was said, made once for every key type
 /// (no default made, nor a key looked up, at each mount or each read).
 fn list_zero_int() -> Int {
@@ -1901,6 +1932,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let spare : collections::OrderedMap[Int, Array[(View, signals::Signal[Int], () -> Unit, Option[View], Bool, Bool)]] = collections::ordered_map_new()
   // Let a window's entering rows take all its departing blocks before capping the leftovers.
   let spare_hold : signals::Ref[Int] = signals::ref_new(0)
+  // At most one deferred hold (active iff `gen != filled`) and one queued `once_laid_out` callback per list.
+  let spare_defer_gen : signals::Ref[Int] = signals::ref_new(0)
+  let spare_defer_filled : signals::Ref[Int] = signals::ref_new(0)
+  let spare_hold_queued : signals::Ref[Bool] = signals::ref_new(false)
   // (what a slot past the end of one holds once a block is taken out of it: none of them. An array cut shorter keeps
   // what its slots held, counted as held (native's counting, moonbitlang/core's Array::remove and pop): the block, and
   // what wakes it, holding all it binds)
@@ -7468,9 +7503,26 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       prune_prefetch(all, now, prefetch_dir.v)
       // The scroll effect stops at the first unmeasured row. Keep the other
       // departing blocks for the rest of this window, mounted by the following fill.
-      if reused is Some(_) && (short || window_short.v) {
-        spare_hold.v += 1
-        self.tree.once_laid_out(spare_release)
+      if reused is Some(_) && (short || window_short.v) &&
+      (self.tree.laid_depth == 0 || self.tree.laid_passes + 1 < laid_passes_most) {
+        if spare_defer_gen.v == spare_defer_filled.v {
+          spare_defer_gen.v += 1
+          spare_hold.v += 1
+        }
+        if !spare_hold_queued.v {
+          let armed_gen = spare_defer_gen.v
+          spare_hold_queued.v = true
+          self.tree.once_laid_out(fn() {
+            spare_defer_until_filled(
+              self,
+              spare_defer_gen,
+              spare_defer_filled,
+              spare_hold_queued,
+              armed_gen,
+              spare_release,
+            )
+          })
+        }
       }
     })
     made_now(all, visible)
@@ -10224,7 +10276,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     let mut put = s.fill_put
-    with_spare_hold(fn() { put = fill_window(w, shows, put_was) })
+    with_spare_hold(fn() {
+      // Consume any deferred hold as this real fill begins (while `with_spare_hold` still guards the
+      // fill itself), so a follow-up `room_spill` cannot keep the old callback armed or clobber a new jump.
+      if spare_defer_gen.v != spare_defer_filled.v {
+        spare_defer_filled.v = spare_defer_gen.v
+        spare_hold.v -= 1
+      }
+      put = fill_window(w, shows, put_was)
+    })
     s.fill_put = put
   }
   s.whole = Some((whole_now, pressed_room))
