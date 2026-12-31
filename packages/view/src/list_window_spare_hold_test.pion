@@ -1,0 +1,254 @@
+import "collections"
+import "signals"
+
+// Count what actually reached the viewport. A skipped mount must not look like a successful reuse.
+fn spare_hold_drawn(tree : Tree, first : Int, count : Int) -> Unit {
+  let mut seen = 0
+  for d in tree.drawn() {
+    if d.words.starts_with("row ") && d.h > 0.0 {
+      if d.words != "row \{first + seen}" { abort("expected row \{first + seen}, drew \{d.words}") }
+      seen += 1
+    }
+  }
+  if seen != count || !tree.scroll_faults().is_empty() {
+    abort("expected \{count} rows from \{first}, drew \{seen} with \{tree.scroll_faults().length()} scroll faults")
+  }
+}
+
+test "list_window spare hold: first measurements and measured jumps recycle a full viewport by shape" {
+  for count in [16, 20, 15] {
+    let mixed = count == 15
+    let height = count.to_double() * 20.0
+    let keys = collections::arr_makei(240, fn(i) { i })
+    let shape = fn(k : Int) { if mixed && k % 5 == 4 { 1 } else { 0 } }
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let tree = Tree::new(fn(root : View) {
+      root.list_reused(
+        fn() { keys },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.on_reused(fn() { reused.v += 1 })
+          let kind = row.reused_kind()
+          row.height(20.0).words(fn() {
+            if kind != Some(shape(key())) { abort("wrong kind for \{key()}") }
+            "row \{key()}"
+          })
+        },
+        scroll=scroll,
+        shape=shape,
+        est=20.0,
+        at_once=true,
+      )
+    })
+    tree.frame(320.0, height, now=0.0)
+    spare_hold_drawn(tree, 0, count)
+    if made.v != count || dropped.v != 0 { abort("cold viewport must make exactly \{count} rows") }
+    // On the way out the scroll effect stops at the first unmeasured row. The fill
+    // steps through the rest. On the way back the whole window is already measured.
+    for i, offset in [440, 900, 3000, 900, 440, 0] {
+      scroll.put(offset.to_double())
+      let at_put = reused.v - i * count
+      tree.frame(320.0, height, now=(i + 1).to_double() * 16.0)
+      spare_hold_drawn(tree, offset / 20, count)
+      if made.v != count || dropped.v != 0 || reused.v != (i + 1) * count {
+        abort("jump to \{offset}, mixed=\{mixed}: made \{made.v - count}, dropped \{dropped.v}, reused \{reused.v}")
+      }
+      if at_put != (if i < 3 { 1 } else { count }) { abort("jump to \{offset} took \{at_put} blocks before layout") }
+    }
+    tree.dispose()
+    if dropped.v != count { abort("each block must be released once") }
+  }
+}
+
+test "list_window spare hold: four rows per frame, then trim when the last row fills the viewport" {
+  for giant in [false, true] {
+    let keys = collections::arr_makei(120, fn(i) { i })
+    let scroll = Scroll::list()
+    let blocks : Array[View] = []
+    let dropped = signals::ref_new(0)
+    let base = signals::live_node_count()
+    let tree = Tree::new(fn(root : View) {
+      root.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : View, key : () -> Int) {
+          blocks.push(row)
+          row.owns(fn() { dropped.v += 1 })
+          row.height(fn() { Some(if giant && key() == 54 { 600.0 } else { 20.0 }) })
+          row.words(fn() { "row \{key()}" })
+        },
+        est=20.0,
+        at_once=true,
+      )
+    })
+    tree.frame(320.0, 320.0, now=0.0)
+    spare_hold_drawn(tree, 0, 16)
+    let frames = if giant { 2 } else { 4 }
+    for i in 0..<frames {
+      // Charge the same unit to every mount, including a recycled block.
+      tree.begin_frame_budget(4.0, fn() { tree.frame_rows_mounted().to_double() })
+      if i == 0 { scroll.put(1000.0) }
+      tree.frame(320.0, 320.0, now=(i + 1).to_double() * 16.0)
+      let mounts = tree.frame_rows_mounted()
+      tree.end_frame_budget()
+      let last = i + 1 == frames
+      let showing = if giant && last { 5 } else { 4 * (i + 1) }
+      if mounts != (if giant && last { 1 } else { 4 }) || tree.has_deferred_fills() == last {
+        abort("frame \{i}: mounts=\{mounts}, deferred=\{tree.has_deferred_fills()}")
+      }
+      spare_hold_drawn(tree, 50, showing)
+      let spare = if last && giant { 4 } else { 16 - showing }
+      let mut frozen = 0
+      for row in blocks {
+        if row.alive() && tree.effective_frozen(row.at) { frozen += 1 }
+      }
+      if blocks.length() != 16 || dropped.v != 16 - showing - spare || frozen != spare ||
+      tree.reused_slots.length() != showing + spare {
+        abort("frame \{i}: made \{blocks.length()}, dropped \{dropped.v}, frozen \{frozen} of \{spare}")
+      }
+    }
+    tree.dispose()
+    if dropped.v != 16 || signals::live_node_count() != base { abort("budgeted list leaked a block or binding") }
+  }
+}
+
+test "list_window spare hold: shrink to two, reverse with a full pool, then remove the keys" {
+  let keys = signals::signal(collections::arr_makei(80, fn(i) { i }))
+  let scroll = Scroll::list()
+  let blocks : Array[View] = []
+  let dropped = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.list_reused(
+      fn() { keys.get() },
+      fn(row : View, key : () -> Int) {
+        blocks.push(row)
+        row.owns(fn() { dropped.v += 1 })
+        row.height(20.0).words(fn() { "row \{key()}" })
+      },
+      scroll=scroll,
+      est=20.0,
+      at_once=true,
+    )
+  })
+  tree.frame(320.0, 320.0, now=0.0)
+  spare_hold_drawn(tree, 0, 16)
+  tree.frame(320.0, 40.0, now=16.0)
+  spare_hold_drawn(tree, 0, 2)
+  if blocks.length() != 16 || dropped.v != 10 || tree.reused_slots.length() != 6 {
+    abort("expected two active and four spare blocks, dropped \{dropped.v}")
+  }
+  for i, row in blocks {
+    if row.alive() != (i < 2 || i >= 12) { abort("wrong block kept at \{i}") }
+  }
+  for i, offset in [40, 0] {
+    scroll.put(offset.to_double())
+    tree.frame(320.0, 40.0, now=32.0 + i.to_double() * 16.0)
+    spare_hold_drawn(tree, offset / 20, 2)
+    if dropped.v != 10 || blocks.length() != 16 { abort("churn while reversing with four spares") }
+  }
+  // The newest spares no longer have a slot to release them when their key is deleted.
+  keys.set(collections::arr_makei(14, fn(i) { i }))
+  tree.frame(320.0, 40.0, now=64.0)
+  spare_hold_drawn(tree, 0, 2)
+  if dropped.v != 12 || !blocks[12].alive() || !blocks[13].alive() || blocks[14].alive() || blocks[15].alive() {
+    abort("only spares for removed keys should be released")
+  }
+  keys.set([])
+  tree.frame(320.0, 40.0, now=80.0)
+  if dropped.v != 16 || !tree.reused_slots.is_empty() { abort("removed keys kept \{16 - dropped.v} blocks") }
+  tree.dispose()
+}
+
+test "list_window spare hold: trim attached rows from both trees and wake the four newest in place" {
+  let keys = signals::signal(collections::arr_makei(80, fn(i) { i }))
+  let scroll = Scroll::list()
+  let rows : Array[View] = []
+  let slots : Array[View] = []
+  let dropped = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_reused(
+      scroll,
+      fn() { keys.get() },
+      fn(row : View, key : () -> Int) {
+        rows.push(row)
+        guard row.parent() is Some(slot) else { abort("missing slot") }
+        slots.push(slot)
+        row.owns(fn() { dropped.v += 1 })
+        row.height(20.0).words(fn() { "row \{key()}" })
+      },
+      shape=fn(k) { if k < 16 { 0 } else { 1 } },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  tree.frame(320.0, 320.0, now=0.0)
+  spare_hold_drawn(tree, 0, 16)
+  scroll.put(320.0)
+  tree.frame(320.0, 320.0, now=16.0)
+  spare_hold_drawn(tree, 16, 16)
+  if rows.length() != 32 || dropped.v != 12 { abort("expected four attached spares") }
+  for i in 0..<16 {
+    guard slots[i].live() is Some(slot) else { abort("slot \{i} left the margin") }
+    let expected = if i < 12 { 0 } else { 1 }
+    if rows[i].alive() != (i >= 12) || slots[i].kids().length() != expected || slot.flex.kid_count() != expected {
+      abort("wrong child count after trimming slot \{i}")
+    }
+  }
+  scroll.put(240.0)
+  tree.frame(320.0, 320.0, now=32.0)
+  spare_hold_drawn(tree, 12, 16)
+  for i in 12..<16 {
+    guard rows[i].parent() is Some(slot) && slot.same(slots[i]) && tree.drawn_one(rows[i].id()) is Some(d) &&
+    d.0.words == "row \{i}" else { abort("row \{i} did not wake in its own slot") }
+  }
+  if rows.length() != 32 || dropped.v != 12 { abort("returning rows must reuse their own blocks") }
+  keys.set([])
+  tree.frame(320.0, 320.0, now=48.0)
+  if dropped.v != 32 || !tree.reused_slots.is_empty() { abort("removed slots leaked their blocks") }
+  tree.dispose()
+}
+
+test "list_window spare hold: a release can reverse the scroll while the pool is being trimmed" {
+  let keys = collections::arr_makei(90, fn(i) { i })
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let reverse = signals::ref_new(false)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.list_reused(
+      fn() { keys },
+      fn(row : View, key : () -> Int) {
+        made.v += 1
+        row.owns(fn() {
+          dropped.v += 1
+          if reverse.v {
+            reverse.v = false
+            scroll.put(0.0)
+          }
+        })
+        row.height(20.0).words(fn() { "row \{key()}" })
+      },
+      scroll=scroll,
+      shape=fn(k) { k / 16 },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  tree.frame(320.0, 320.0, now=0.0)
+  spare_hold_drawn(tree, 0, 16)
+  reverse.v = true
+  scroll.put(320.0)
+  tree.frame(320.0, 320.0, now=16.0)
+  tree.frame(320.0, 320.0, now=32.0)
+  spare_hold_drawn(tree, 0, 16)
+  if reverse.v || made.v - dropped.v != 20 || tree.reused_slots.length() != 20 {
+    abort("expected the returning viewport and four spares, made \{made.v}, dropped \{dropped.v}")
+  }
+  tree.dispose()
+  if made.v != dropped.v || signals::live_node_count() != base { abort("release during trim leaked blocks") }
+}
