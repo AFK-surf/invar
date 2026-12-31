@@ -857,3 +857,138 @@ test "event that unsubscribes, sleeps >=200ms, and resubscribes before returning
   hang_summary_told(None)
   journal_reset()
 }
+
+///|
+fn jns_repeat(ch : String, n : Int) -> String {
+  let mut s = ""
+  for _ in 0..<n {
+    s = s + ch
+  }
+  s
+}
+
+///|
+test "struct_site_safe and View show/pick/each preserve *.pion@<pkg> and *.pion@<pkg>:<digits>" {
+  // Direct whitelist checks in journal
+  jns_check(struct_site_safe("each src/pages/chat_node.pion@demo_app") == "each src/pages/chat_node.pion@demo_app", "pkg without line")
+  jns_check(struct_site_safe("pick src/settings/adb_node.pion@demo_app:42") == "pick src/settings/adb_node.pion@demo_app:42", "pkg with line")
+  jns_check(struct_site_safe("show src/pages/chat_node.pion@Demo_App-1") == "show src/pages/chat_node.pion@Demo_App-1", "pkg mixed chars")
+  let pkg32 = jns_repeat("p", 32)
+  jns_check(struct_site_safe("show a.pion@" + pkg32) == "show a.pion@" + pkg32, "pkg len 32")
+  jns_check(struct_site_safe("show a.pion@" + pkg32 + ":7") == "show a.pion@" + pkg32 + ":7", "pkg len 32 with line")
+  let loc96 = jns_repeat("d", 80) + "/a.pion@demo_app"
+  jns_check(struct_site_safe("each " + loc96) == "each " + loc96, "loc len 96")
+  let loc97 = jns_repeat("d", 81) + "/a.pion@demo_app"
+  jns_check(struct_site_safe("each " + loc97) == "each", "loc len 97 rejected")
+  jns_check(struct_site_safe("show /src/a.pion@demo_app") == "show", "abs @pkg rejected")
+  jns_check(struct_site_safe("show ../a.pion@demo_app") == "show", "dot-dot @pkg rejected")
+  jns_check(struct_site_safe("show src//a.pion@demo_app") == "show", "double slash @pkg rejected")
+  jns_check(struct_site_safe("show src/a b.pion@demo_app") == "show", "space in @pkg path rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo app") == "show", "space in @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app user=secret") == "show", "trailing secret @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app\n") == "show", "newline @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app\t") == "show", "tab @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app\u{00}") == "show", "nul @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@") == "show", "empty @ rejected")
+  jns_check(struct_site_safe("show src/a.pion@:42") == "show", "empty @ with line rejected")
+  jns_check(struct_site_safe("show a.pion@" + jns_repeat("p", 33)) == "show", "pkg len 33 rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo.app") == "show", "dot in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo/app") == "show", "slash in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo@app") == "show", "at in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo?a=1") == "show", "query in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo#frag") == "show", "hash in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo=1") == "show", "equals in pkg rejected")
+  jns_check(struct_site_safe("show src/a.rs@demo_app") == "show", "non-pion @pkg rejected")
+  jns_check(struct_site_safe("show src/panel.rs@demo_app") == "show", "long non-pion @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo\"app") == "show", "quote in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo\\app") == "show", "backslash in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo,app") == "show", "comma in pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion:42@") == "show", "at after line rejected")
+  jns_check(struct_site_safe("show a/.pion@demo_app") == "show", "empty stem @pkg rejected")
+  jns_check(struct_site_safe("show cust@example.pion:42") == "show", "email @ rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app:") == "show", "empty line after @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app:abc") == "show", "non-digit line after @pkg rejected")
+  jns_check(struct_site_safe("show src/a.pion@demo_app:42:10") == "show", "col after @pkg line rejected")
+  jns_check(struct_site_safe("show src/a.pion:42@demo_app") == "show", "@pkg after line rejected")
+
+  // End-to-end View::show, View::pick, View::each -> journal -> HangSummary
+  journal_reset()
+  let now = signals::ref_new(10000.0)
+  let show_on = signals::signal(false)
+  let pick_sel = signals::signal(0)
+  let list_items = signals::signal([1])
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.show(fn() { show_on.get() }, fn(v : view::View) {
+        now.v += 5.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="src/pages/chat_node.pion@demo_app")
+      root.pick(fn() { pick_sel.get() }, fn(v : view::View, _k : Int) {
+        now.v += 7.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="src/settings/adb_node.pion@demo_app:42")
+      root.each(fn() { list_items.get() }, fn(x) { x }, fn(v : view::View, _item : signals::Signal[Int]) {
+        now.v += 9.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="src/pages/chat_node.pion@demo_app")
+      root.show(fn() { show_on.get() }, fn(v : view::View) {
+        now.v += 3.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="src/pages/chat_node.pion@bad.pkg?user=secret")
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { now.v }, fn(_, _) { () })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  show_on.set(true)
+  pick_sel.set(1)
+  list_items.set([1, 2])
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for @pkg end-to-end")
+  match summaries[0].tree_structures_worst() {
+    Some(sw) => {
+      jns_check(sw.site == "each src/pages/chat_node.pion@demo_app", "e2e worst each site: " + sw.site)
+    }
+    Option::None => jns_check(false, "expected e2e tree_structures_worst")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      match o.get("tree_struct_by_site") {
+        Some(codec::Json::Array(arr)) => {
+          let mut saw_show = false
+          let mut saw_pick = false
+          let mut saw_each = false
+          let mut saw_bare_show = false
+          for item in arr {
+            match item {
+              codec::Json::Object(row) => {
+                match row.get("site") {
+                  Some(codec::Json::String(s)) => {
+                    if s == "show src/pages/chat_node.pion@demo_app" { saw_show = true }
+                    if s == "pick src/settings/adb_node.pion@demo_app:42" { saw_pick = true }
+                    if s == "each src/pages/chat_node.pion@demo_app" { saw_each = true }
+                    if s == "show" { saw_bare_show = true }
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+          jns_check(saw_show, "e2e show @pkg preserved")
+          jns_check(saw_pick, "e2e pick @pkg:line preserved")
+          jns_check(saw_each, "e2e each @pkg preserved")
+          jns_check(saw_bare_show, "e2e dirty show fell back to bare show")
+        }
+        _ => jns_check(false, "expected tree_struct_by_site array")
+      }
+    }
+    _ => jns_check(false, "expected json object")
+  }
+  tree.dispose()
+  hang_summary_told(None)
+  journal_reset()
+}

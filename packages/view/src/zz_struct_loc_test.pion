@@ -1,0 +1,93 @@
+// Regression tests for struct_loc_is_safe covering *.pion:<digits>, *.pion@<pkg>, and *.pion@<pkg>:<digits>.
+
+///|
+fn sl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("struct_loc_is_safe: " + msg)
+  }
+}
+
+///|
+fn sl_repeat(ch : String, n : Int) -> String {
+  let mut s = ""
+  for _ in 0..<n {
+    s = s + ch
+  }
+  s
+}
+
+///|
+test "struct_loc_is_safe accepts relative pion paths with optional @pkg and :line" {
+  // Valid legacy *.pion:<digits>
+  sl_check(struct_loc_is_safe("a.pion:1"), "min legacy")
+  sl_check(struct_loc_is_safe("app/panel.pion:99"), "relative legacy")
+  // Valid *.pion@<pkg>
+  sl_check(struct_loc_is_safe("a.pion@p"), "min pkg")
+  sl_check(struct_loc_is_safe("src/pages/chat_node.pion@demo_app"), "pkg without line")
+  sl_check(struct_loc_is_safe("src/pages/chat_node.pion@Demo_App-1"), "pkg mixed chars")
+  let pkg32 = sl_repeat("p", 32)
+  sl_check(struct_loc_is_safe("a.pion@" + pkg32), "pkg len 32")
+  // Valid *.pion@<pkg>:<digits>
+  sl_check(struct_loc_is_safe("a.pion@p:1"), "min pkg with line")
+  sl_check(struct_loc_is_safe("src/settings/adb_node.pion@demo_app:42"), "pkg with line")
+  sl_check(struct_loc_is_safe("a.pion@" + pkg32 + ":123"), "pkg len 32 with line")
+  // Length boundary: 96 accepted, 97 rejected
+  let loc96 = sl_repeat("d", 80) + "/a.pion@demo_app"
+  sl_check(loc96.length() == 96, "expected loc96 len 96")
+  sl_check(struct_loc_is_safe(loc96), "length 96 accepted")
+  let loc97 = sl_repeat("d", 81) + "/a.pion@demo_app"
+  sl_check(loc97.length() == 97, "expected loc97 len 97")
+  sl_check(!struct_loc_is_safe(loc97), "length 97 rejected")
+  let loc96_line = sl_repeat("d", 77) + "/a.pion@demo_app:42"
+  sl_check(loc96_line.length() == 96, "expected loc96_line len 96")
+  sl_check(struct_loc_is_safe(loc96_line), "length 96 with line accepted")
+  let loc97_line = sl_repeat("d", 78) + "/a.pion@demo_app:42"
+  sl_check(loc97_line.length() == 97, "expected loc97_line len 97")
+  sl_check(!struct_loc_is_safe(loc97_line), "length 97 with line rejected")
+  // Rejected malicious/dirty paths
+  sl_check(!struct_loc_is_safe(""), "empty rejected")
+  sl_check(!struct_loc_is_safe("src/pages/chat_node.pion"), "bare pion without suffix rejected")
+  sl_check(!struct_loc_is_safe("/src/pages/chat_node.pion@demo_app"), "leading slash rejected")
+  sl_check(!struct_loc_is_safe("/a.pion@demo_app:1"), "leading slash with line rejected")
+  sl_check(!struct_loc_is_safe("../a.pion@demo_app"), "dot-dot rejected")
+  sl_check(!struct_loc_is_safe("src/../a.pion@demo_app:1"), "inner dot-dot rejected")
+  sl_check(!struct_loc_is_safe("src//a.pion@demo_app"), "double slash rejected")
+  sl_check(!struct_loc_is_safe("src/a b.pion@demo_app"), "space in path rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo app"), "space in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app user=secret"), "trailing text rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app\n"), "newline rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app\t"), "tab rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app\r"), "cr rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app\u{00}"), "nul rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app\u{7f}"), "del rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@"), "empty @ rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@:42"), "empty @ with line rejected")
+  sl_check(!struct_loc_is_safe("a.pion@" + sl_repeat("p", 33)), "pkg len 33 rejected")
+  sl_check(!struct_loc_is_safe("a.pion@" + sl_repeat("p", 33) + ":1"), "pkg len 33 with line rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo.app"), "dot in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo/app"), "slash in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo@app"), "at in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo?app"), "question in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo#app"), "hash in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo=app"), "equals in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo+app"), "plus in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.rs@demo_app"), "non-pion ext rejected")
+  sl_check(!struct_loc_is_safe("src/a.rs@demo_app:1"), "non-pion ext with line rejected")
+  sl_check(!struct_loc_is_safe("src/panel.rs@demo_app"), "long non-pion ext rejected")
+  sl_check(!struct_loc_is_safe("src/panel.rs@demo_app:1"), "long non-pion ext with line rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo\"app"), "quote in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo\\app"), "backslash in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo,app"), "comma in pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion:42@"), "at after line rejected")
+  sl_check(!struct_loc_is_safe(".pion@demo_app"), "empty root stem rejected")
+  sl_check(!struct_loc_is_safe("a/.pion@demo_app:1"), "empty dir stem rejected")
+  sl_check(!struct_loc_is_safe("cust@example.pion:note"), "email-like non-digit rejected")
+  sl_check(!struct_loc_is_safe("cust@example.pion:42"), "email-like digit rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app:"), "empty line after pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app:abc"), "non-digit line after pkg rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app:42:10"), "col suffix after pkg line rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion:42@demo_app"), "pkg after line rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app?token=1"), "query suffix rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app#frag"), "fragment suffix rejected")
+  sl_check(!struct_loc_is_safe("src/a.pion@demo_app=1"), "equals suffix rejected")
+}
