@@ -656,7 +656,8 @@ fn Scroll::wheel_stops(self : Scroll, v : View, t : Double) -> Unit {
 /// Ctx::ease_list); whether it moves it (under way already, or not at its end that way: ListState::wheel_moves).
 fn Scroll::notched(self : Scroll, v : View, t : Double, d : Double) -> Bool {
   let (x0, total, v0) = match self.notch.untracked() {
-    Some(n) => {
+    // Carry only the rest of earlier wheel notches, never a programmatic destination.
+    Some(n) if n.by_user => {
       let (came, speed) = if t - n.t0 >= n.end {
         (n.total, 0.0)
       } else {
@@ -664,7 +665,7 @@ fn Scroll::notched(self : Scroll, v : View, t : Double, d : Double) -> Bool {
       }
       (dclamp(n.x0 + came, signals::untracked(fn() { self.top_now() }), self.most()), n.total - came + d, speed)
     }
-    Option::None => {
+    _ => {
       let x = self.stopped(t)
       if (d > 0.0 && x >= self.most()) || (d < 0.0 && x <= signals::untracked(fn() { self.top_now() })) {
         return false
@@ -745,7 +746,10 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
   self.arm_settle(v, rest, fn(sc : Scroll) {
     let flung = sc.fling.untracked()
     let notch = sc.notch.untracked()
-    if flung is Some(_) || notch is Some(_) {
+    // The first reduced frame may also cross the original deadline. Layout must measure
+    // the target in either case, even if the estimated motion is already due.
+    let jumped = sc.host is Some(host) && host.is_motion_reduced() && signals::untracked(fn() { sc.goes_by_code() })
+    if !jumped && (flung is Some(_) || notch is Some(_)) {
       let by_user = (match flung { Some(f) => f.by_user, Option::None => false }) ||
       (match notch { Some(n) => n.by_user, Option::None => false })
       sc.scrolled_at(rest, by_user=by_user)
@@ -762,8 +766,13 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
       _ => ()
     }
     sc.tuck_met(sc.x.untracked())
-    if notch is Some(_) {
-      (sc.glide_ended)()
+    if jumped {
+      // Like an immediate put, publish the offset without starting another bar hold.
+      sc.put_at = match sc.host { Some(host) => host.tree.logic_said(), None => rest }
+      sc.offset_said()
+    }
+    if notch is Some(_) || jumped {
+      (sc.glide_ended)(jumped)
     }
   })
 }

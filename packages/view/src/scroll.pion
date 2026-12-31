@@ -164,7 +164,7 @@ pub struct Scroll {
   // was put or asked in that fill has it done over)
   priv mut fill_put : () -> Bool
   // (what eased it in, a glide its page asked for or a wheel's notch, come to its end, at rest there: told to its list)
-  priv mut glide_ended : () -> Unit
+  priv mut glide_ended : (Bool) -> Unit
   // (a page's list's: how tall what it holds comes to, and how much of that is the room kept under it for what was
   // pressed in it, press_stays.pion)
   priv mut whole : Option[(() -> Double, () -> Double)]
@@ -413,7 +413,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     seen: signals::signal_by(Option::None, same=view_eq_same),
     fill: fn(_, _, _) { },
     fill_put: fn() { true },
-    glide_ended: fn() { },
+    glide_ended: fn(_) { },
     whole: Option::None,
     settle_off: signals::ref_new(fn() { }),
     settle_owner: signals::ref_new(Option::None),
@@ -1455,8 +1455,10 @@ fn Scroll::arm_settle(self : Scroll, v : View, end_t : Double, on_end : (Scroll)
   self.settle_owner.v = Some((v, end_t, on_end))
   let hand_off = v.tree.hand_at_end_off(end_t)
   let unkeep_hand = v.owns_while(hand_off)
-  let settle_at = v.at_moment(end_t, fn() {
+  let by_code = signals::untracked(fn() { self.goes_by_code() })
+  let settle_at = v.schedule_once(end_t, reduce_on_frame=by_code, fn() {
     unkeep_hand()
+    hand_off()
     self.settle_off.v = fn() { }
     self.settle_owner.v = Option::None
     on_end(self)
@@ -2598,7 +2600,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           } else {
             signals::untracked(fn() { s.goes_on() })
           }
-          state.woke(b, self, t, scrolled=true, by_hand=!goes)
+          state.woke(b, self, t, scrolled=true, by_hand=!goes, by_code=!by_user)
         })
       }
       if signals::untracked(bar_room) {
@@ -2700,7 +2702,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.set_notch_landed(false)
     s.fill = fn(_, _, _) { }
     s.fill_put = fn() { true }
-    s.glide_ended = fn() { }
+    s.glide_ended = fn(_) { }
     s.whole = Option::None
     s.seen.set(Option::None)
     s.tall = fn() { 0.0 }

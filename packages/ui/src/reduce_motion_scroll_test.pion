@@ -1,0 +1,251 @@
+import "signals"
+import "view"
+
+///|
+fn reduced_scroll_list(tall~ : Bool = false, bar~ : Bool = false) -> (Tester, view::Scroll, view::ListPlace[Int], signals::Signal[Array[Int]]) {
+  let s = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let rows : Array[Int] = []
+  for i in 0..<18 { rows.push(i) }
+  let keys = signals::signal(rows)
+  let t = Tester::tree(w=350.0, h=320.0, fn(root : view::View) {
+    root.list_reused(fn() { keys.get() }, fn(row, k) {
+      row.width(300.0).height(fn() { Some(if tall && k() >= 10 { 80.0 } else { 40.0 }) }).ground(0xFFFFFFFFL)
+      .words(view::Live::By(fn() { "Row \{k()}" }), ink=0x111111FFL, look=view::words_plain)
+      |> ignore
+    }, scroll=s, place=place, est=40.0, at_once=true, bar?=if bar { Some(tree_scroll_bar()) } else { None }) |> ignore
+  })
+  t.host_says_finger(Some(false))
+  t.check_looks(true)
+  t.set_frame_period(16.0)
+  t.frame()
+  if !tall { s.put(260.0) }
+  for _ in 0..<3 { t.frame() }
+  debug_assert(s.drawn_now() == (if tall { 0.0 } else { 260.0 }) && s.most() == 400.0)
+  (t, s, place, keys)
+}
+
+///|
+/// Check what reached the screen, then let the host sleep through the old deadline.
+fn reduced_scroll_row(t : Tester, s : view::Scroll, key : Int, y : Double) -> Unit {
+  t.record_host()
+  t.run_as_host(16.0, skip_unasked=true)
+  let drew = t.host_frames()
+  debug_assert(drew.length() == 1 && drew[0].asked, "no first frame for row \{key}")
+  debug_assert(!s.goes_on() && s.glides_till() is None)
+  let mut seen = false
+  for row in t.drawn() {
+    if row.words == "Row \{key}" && row.alpha > 0.5 {
+      debug_assert((row.y - y).abs() < 0.251, "row \{key} at \{row.y}, wanted \{y}")
+      seen = true
+    }
+  }
+  debug_assert(seen, "missing row \{key}")
+  t.run_as_host(500.0, skip_unasked=true)
+  let extra = t.host_frames()
+  debug_assert(extra.is_empty(), "\{extra.length()} frames after reaching row \{key}")
+  t.run_as_host(1200.0, skip_unasked=true)
+  debug_assert(t.host_frames().is_empty(), "late wake after reaching row \{key}")
+}
+
+///|
+fn reduced_scroll_landed(t : Tester, s : view::Scroll, goal : Double) -> Unit {
+  reduced_scroll_row(t, s, 12, 480.0 - goal)
+  debug_assert(s.drawn_now() == goal, "wanted \{goal}, got \{s.drawn_now()}")
+}
+
+///|
+test "reduced scroll: a glide ends at its own destination once, with no new request or wake" {
+  for end in [false, true] {
+    let (t, s, place, _) = reduced_scroll_list(bar=true)
+    let goal = if end { 400.0 } else { 360.0 }
+    let go = fn() { if end { place.to_end() } else { s.spring_to(goal) } }
+    go()
+    for _ in 0..<4 { t.frame() }
+    debug_assert(s.goes_by_code() && s.drawn_now() > 260.0 && s.drawn_now() < goal)
+    let since = s.moved_since()
+    let laid = s.moved_since_layout()
+    t.set_reduce_motion(true)
+    reduced_scroll_landed(t, s, goal)
+    debug_assert(!since() && !laid() && !s.moved_since_layout()())
+    s.put(260.0)
+    t.frame()
+    go()
+    reduced_scroll_landed(t, s, goal)
+    debug_assert(since() && laid())
+    t.set_reduce_motion(false)
+    s.put(260.0)
+    t.frame()
+    place.to_end(glide=false)
+    reduced_scroll_landed(t, s, 400.0)
+    t.dispose()
+  }
+}
+
+///|
+test "reduced scroll: a list change and a request in either order use the new bounds" {
+  for end in [false, true] {
+    for first in [false, true] {
+      for append in [false, true] {
+        let (t, s, place, keys) = reduced_scroll_list()
+        t.set_reduce_motion(true)
+        t.frame()
+        let rows = keys.untracked().copy()
+        if append { rows.push(18) } else { rows.pop() |> ignore }
+        let go = fn() { if end { place.to_end() } else { s.spring_to(360.0) } }
+        let since = s.moved_since()
+        signals::batch(fn() {
+          if first { go() }
+          keys.set(rows)
+          if !first { go() }
+          debug_assert(s.moved_since_layout()())
+        })
+        debug_assert(since())
+        let after = s.moved_since()
+        reduced_scroll_landed(t, s, if end && append { 440.0 } else { 360.0 })
+        // The list moves in layout. The reduced spring already moved at the call.
+        debug_assert(after() == end && !s.moved_since_layout()())
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "reduced scroll: the first frame measures the requested row or foot and leaves no bar wake" {
+  // At 16 ms per frame the first reduced frame after 12 ticks also ends the bar's fade-in.
+  for steps in [0, 4, 12] {
+    let during = steps > 0
+    for key in [17, 12, 16] {
+      let (t, s, place, _) = reduced_scroll_list(tall=true, bar=true)
+      if !during {
+        t.set_reduce_motion(true)
+        t.frame()
+      }
+      let before = s.moved_since()
+      match key {
+        17 => place.to_end()
+        12 => place.bring(key, glide=true)
+        _ => place.bring_in_view(key, glide=true)
+      }
+      debug_assert(before() && s.moved_since_layout()())
+      let after = s.moved_since()
+      if during {
+        for _ in 0..<steps { t.frame() }
+        debug_assert(s.goes_by_code() && !s.moved_since_layout()())
+        t.set_reduce_motion(true)
+      } else {
+        debug_assert(!s.goes_on())
+      }
+      reduced_scroll_row(t, s, key, if key == 12 { 0.0 } else { 240.0 })
+      if key == 17 { debug_assert(s.at_foot_now() && s.drawn_now() == s.most()) }
+      // A pending placement that moves counts. Measuring the end of a running glide is a continuation.
+      debug_assert(after() == !during && !s.moved_since_layout()())
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "reduced scroll: the original deadline and a replacement request cannot keep the old target or bar" {
+  for replace in [false, true] {
+    let (t, s, place, _) = reduced_scroll_list(tall=true, bar=true)
+    place.bring(12, glide=true, sought=true)
+    // Step until the next frame would cross the estimated deadline.
+    let end = s.glides_till().unwrap_or(-1.0)
+    for _ in 0..<40 {
+      if t.next_frame_time() >= end { break }
+      t.frame()
+    }
+    debug_assert(s.goes_by_code() && t.next_frame_time() >= end)
+    let after = s.moved_since()
+    t.set_reduce_motion(true)
+    if replace {
+      s.spring_to(160.0)
+      reduced_scroll_row(t, s, 4, 0.0)
+      debug_assert(s.drawn_now() == 160.0)
+    } else {
+      reduced_scroll_row(t, s, 12, 0.0)
+    }
+    debug_assert(after() == replace && !s.moved_since_layout()())
+    t.dispose()
+  }
+}
+
+///|
+test "reduced scroll: bringing an appended key uses the new bound in either order" {
+  for first in [false, true] {
+    let (t, s, place, keys) = reduced_scroll_list()
+    t.set_reduce_motion(true)
+    t.frame()
+    let rows = keys.untracked().copy()
+    rows.push(18)
+    if first { place.bring(18, glide=true) }
+    keys.set(rows)
+    if !first { place.bring(18, glide=true) }
+    let after = s.moved_since()
+    reduced_scroll_row(t, s, 18, 280.0)
+    debug_assert(s.drawn_now() == 440.0 && after() && !s.moved_since_layout()())
+    t.dispose()
+  }
+}
+
+///|
+test "reduced scroll: input wins in either order until a fresh request" {
+  for end in [false, true] {
+    for first in [false, true] {
+      for finger in [false, true] {
+        let (t, s, place, _) = reduced_scroll_list()
+        let go = fn() { if end { place.to_end() } else { s.spring_to(360.0) } }
+        go()
+        for _ in 0..<4 { t.frame() }
+        let from = s.drawn_now()
+        debug_assert(s.goes_by_code())
+        if first { t.set_reduce_motion(true) }
+        if finger {
+          t.host_says_finger(Some(true))
+          t.touch(0, 120.0, 100.0)
+        } else {
+          t.wheel(120.0, 145.0, -80.0)
+        }
+        if !first { t.set_reduce_motion(true) }
+        t.frame()
+        if finger {
+          debug_assert(s.in_hand() && s.drawn_now() == from)
+          for i in 1..=4 {
+            t.touch(1, 120.0, 100.0 + i.to_double() * 20.0)
+            t.frame()
+          }
+          t.frame(ms=240.0)
+          t.touch(2, 120.0, 180.0)
+          t.host_says_finger(Some(false))
+        }
+        for _ in 0..<36 {
+          t.frame()
+          debug_assert((s.drawn_now() - from + 80.0).abs() < 0.000001 && s.glides_till() is None)
+        }
+        go()
+        reduced_scroll_landed(t, s, if end { 400.0 } else { 360.0 })
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "reduced scroll: a discrete wheel takes over only the distance it asked for" {
+  for first in [false, true] {
+    let (t, s, place, _) = reduced_scroll_list()
+    place.to_end()
+    for _ in 0..<4 { t.frame() }
+    let from = s.drawn_now()
+    if first { t.set_reduce_motion(true) }
+    t.wheel_with(120.0, 145.0, 0.0, -80.0, view::wheel_notch)
+    if !first { t.set_reduce_motion(true) }
+    t.frame()
+    debug_assert(!s.goes_by_code() && s.goes_on() && s.drawn_now() < from)
+    t.run_as_host(600.0, skip_unasked=true)
+    debug_assert((s.drawn_now() - from + 80.0).abs() < 0.000001 && !s.goes_on())
+    t.dispose()
+  }
+}
