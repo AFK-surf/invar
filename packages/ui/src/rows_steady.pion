@@ -68,6 +68,7 @@ struct RowsSteady {
   mut lists : collections::OrderedMap[Int, Double]
   mut window : (Double, Double)
   mut words : Double
+  mut motion_reduced : Bool
   mut turned : collections::OrderedMap[String, (Double, Int)]
   mut went : collections::OrderedMap[String, (Double, Double, Double, Double, Double, Bool, Bool)]
   mut hand : Double
@@ -214,6 +215,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
   rows_steady.anchors.clear()
   rows_steady.window = (-1.0, -1.0)
   rows_steady.words = -1.0
+  rows_steady.motion_reduced = false
   rows_steady.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -229,7 +231,10 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
   // (the window made another size, or words by the system's setting, since the last frame: what each list's rows are
   // laid out at for it is there at once, none of it a row's move; from this frame on anew, what was found kept)
   let words = signals::untracked(font_scale)
-  let resized = rows_steady.window != (self.width, self.height) || rows_steady.words != words
+  let motion = steady_motion_reduced()
+  let motion_on = !rows_steady.motion_reduced && motion
+  rows_steady.motion_reduced = motion
+  let resized = rows_steady.window != (self.width, self.height) || rows_steady.words != words || motion_on
   rows_steady.window = (self.width, self.height)
   rows_steady.words = words
   for i in 0..<self.count {

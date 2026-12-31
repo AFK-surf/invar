@@ -79,6 +79,7 @@ struct SizesScratch {
   mut crest_own : FixedArray[Option[view::WayTurn]]
   mut crest_on : Bool
   mut scroll_on : Bool
+  mut motion_on : Bool
   mut in_row : FixedArray[Bool]
   mut by_scroll : FixedArray[Bool]
   mut put_now : FixedArray[Bool]
@@ -166,6 +167,7 @@ fn SizesScratch::new() -> SizesScratch {
     crest_own: FixedArray::make(0, Option::None),
     crest_on: false,
     scroll_on: false,
+    motion_on: false,
     in_row: FixedArray::make(0, false),
     by_scroll: FixedArray::make(0, false),
     put_now: FixedArray::make(0, false),
@@ -429,6 +431,7 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Bool {
 ///|
 fn SizesScratch::reset(self : SizesScratch) -> Unit {
   self.mark = 0
+  self.motion_on = false
   let clamp_at = self.clamp_at
   let clamp_across = self.clamp_across
   for i in 0..<self.cap {
@@ -453,6 +456,7 @@ struct SizesSteady {
   mut window : (Double, Double)
   mut bars : (Double, Double, Double, Double)
   mut words : Double
+  mut motion_reduced : Bool
   mut hand : Double
   mut action_seq : Int
   mut puts : collections::OrderedMap[Int, (Double, Double)]
@@ -850,6 +854,7 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.window = (-1.0, -1.0)
   sizes_steady.bars = (-1.0, -1.0, -1.0, -1.0)
   sizes_steady.words = -1.0
+  sizes_steady.motion_reduced = false
   sizes_steady.hand = -1.0e9
   sizes_steady.action_seq = 0
   sizes_steady.puts.clear()
@@ -1388,6 +1393,9 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   if sizes_steady.window != (self.width, self.height) {
     return false
   }
+  if sizes_steady.motion_reduced != steady_motion_reduced() {
+    return false
+  }
   if sizes_steady.words != signals::untracked(font_scale) {
     return false
   }
@@ -1485,7 +1493,7 @@ fn sizes_check_measure(
     ns.turned_seq[slot] = -1
   }
   let base = slot * 5
-  let slen = ns.seen_len[slot]
+  let mut slen = ns.seen_len[slot]
   let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
   if gap {
     steady_flags[4] = true
@@ -1512,8 +1520,6 @@ fn sizes_check_measure(
     ns.first_unasked[slot] = false
     return
   }
-  // A tap can replace the carrier's path after this sample was judged. Do not
-  // judge the identical window again with evidence from the next movement.
   let scroll_on = scratch.scroll_on
   let scroll_kept = ns.seen_scroll.length() > 0
   let scroll_live = scroll_on || scroll_kept
@@ -1528,6 +1534,29 @@ fn sizes_check_measure(
       held_val = scratch.held_x_at[i]
     }
   }
+  // Keep the history of a stationary measure so a jump on the next frame still counts.
+  // If this step or the last moved, start again with the actual landing sample below.
+  if scratch.motion_on && slen > 0 {
+    let last = base + slen - 1
+    let first = if slen > 1 { last - 1 } else { last }
+    for j in first..=last {
+      let moved = if scroll_kept {
+        ns.seen_scroll[j] != scroll_val || ns.seen_held[j] != held_val
+      } else {
+        scroll_val != 0.0 || held_val != 0.0
+      }
+      if moved || ns.seen_val[j] != m_val {
+        ns.reset_window(slot)
+        ns.turned[slot] = -1.0e9
+        ns.turned_seq[slot] = -1
+        ns.first_unasked[slot] = false
+        slen = 0
+        break
+      }
+    }
+  }
+  // A tap can replace the carrier's path after this sample was judged. Do not
+  // judge the identical window again with evidence from the next movement.
   if ns.accepted != 0 {
     let bit = 1 << slot
     if (ns.accepted & bit) != 0 {
@@ -2454,7 +2483,7 @@ fn Ctx::sizes_faults_from_buf(
   // nothing but the places' own records told of any of them, then and now)
   // A particle flight can hide a node without changing its place. Check both the flight and the frame after it.
   let plain = !(has_legacy || has_way_rev || has_way_rev_measure || has_sticks || has_shakes || has_laids || has_lifted || has_particles || has_placed)
-  let quick = kept && plain && scratch.plain && unique_idents && tb.known > 0 && sizes_steady.skip_enabled
+  let quick = kept && plain && scratch.plain && unique_idents && tb.known > 0 && sizes_steady.skip_enabled && !scratch.motion_on
   scratch.plain = plain
   let mut scroll_on = quick && scratch.scrolled
   let mut scroll_any = false
@@ -3158,7 +3187,8 @@ fn Ctx::sizes_faults_from_buf(
         ns.scale_prev_y = sy_i
         ns.scale_now_x = sx_i
         ns.scale_now_y = sy_i
-      } else if ns.scale_at < -1.0e8 {
+      } else if ns.scale_at < -1.0e8 || (scratch.motion_on &&
+        (sx_i != ns.scale_now_x || sy_i != ns.scale_now_y || sx_i != ns.scale_prev_x || sy_i != ns.scale_prev_y)) {
         ns.scale_at = now
         ns.scale_end = now
         ns.scale_prev_x = sx_i
@@ -3341,6 +3371,10 @@ fn Ctx::sizes_faults_prep(self : Ctx, now : Double) -> (Int, Int, Int, Bool, Boo
   // it, as the window made another size is)
   let b = signals::untracked(system_bars)
   let bars = (b.top, b.bottom, b.left, b.right)
+  // Enabling reduced motion settles a move at once. Turning it off leaves the last frame in place.
+  let motion = steady_motion_reduced()
+  sizes_steady.scratch.motion_on = !sizes_steady.motion_reduced && motion
+  sizes_steady.motion_reduced = motion
   let resized = sizes_steady.window != (self.width, self.height) || sizes_steady.words != words || sizes_steady.bars != bars
   sizes_steady.window = (self.width, self.height)
   sizes_steady.bars = bars
@@ -3397,6 +3431,7 @@ fn Ctx::sizes_faults_finish(
     })
   }
   let steady_ok = sizes_steady.skip_enabled &&
+  !scratch.motion_on &&
   !resized &&
   !hand_now &&
   !action_now &&
