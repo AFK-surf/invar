@@ -3444,7 +3444,8 @@ jobs:
         id: linux-ci
         env:
           CAS_EXACT_HIT: ${{ startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
-          CAS_FULL_RUN: ${{ steps.cas-cache.outcome == 'success' && contains(steps.cas-cache.outputs.cache-matched-key, '-full-run-') }}
+          CAS_RESTORED: ${{ steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-matched-key != '' }}
+          CAS_FULL_RESTORED: ${{ steps.cas-cache.outcome == 'success' && contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}
         run: |
           set -euo pipefail
           # Several pionc processes share four cores. Bound each default pool
@@ -3465,7 +3466,11 @@ jobs:
             CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
             rm -f "$f"
           }
-          progress "start pipelined checks (linux-x86_64, cas_exact=${CAS_EXACT_HIT:-false})"
+          CAS_HAS_TESTRES=false
+          if [ "${CAS_RESTORED:-}" = "true" ] && [ -d "$PION_CACHE_DIR/testres" ] && [ -n "$(find "$PION_CACHE_DIR/testres" -maxdepth 1 -type f -print -quit 2>/dev/null || true)" ]; then
+            CAS_HAS_TESTRES=true
+          fi
+          progress "start pipelined checks (linux-x86_64, cas_exact=${CAS_EXACT_HIT:-false}, cas_testres=${CAS_HAS_TESTRES})"
 
           # Single-worker native builds do not coordinate CAS misses across processes.
           # Even a full restore from a different tree needs the shared Stage 1 warmup.
@@ -3488,10 +3493,12 @@ jobs:
             # Warm shared dependencies during apt. Defer suites that depend on ui until
             # Stage 1 has built it so the two processes cannot race on a cache miss.
             # PION_NO_FAST_LD=1 avoids racing dpkg installing lld and only affects link keys.
-            # A prior run can contain pure passes even across trees. Let pionc
-            # validate them. Avoid rebuilding reachability just to probe a seed
-            # or a cold/partial cache. This does not skip the Stage 1 warmup.
-            if [ "${CAS_FULL_RUN:-}" != "true" ]; then
+            # A restored cache can hold pure passes across trees whenever testres/
+            # is present (including warm -full-seed- and -partial- restores); let
+            # pionc validate them instead of discarding them. Only allow probing
+            # an empty full cache on main so its first run seeds testres/ without
+            # wasting PR time on cold preseed/seed or cold/partial misses.
+            if [ "${CAS_RESTORED:-}" != "true" ] || { [ "${CAS_HAS_TESTRES:-}" != "true" ] && { [ "${CAS_FULL_RESTORED:-}" != "true" ] || [ "${GITHUB_REF:-}" != "refs/heads/main" ]; }; }; then
               export PION_NO_TEST_CACHE=1
             fi
             PURE_OUT="$(python3 scripts/ci-linux-pkgs.py --pure)"
