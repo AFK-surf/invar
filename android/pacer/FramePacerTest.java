@@ -3410,6 +3410,40 @@ public final class FramePacerTest {
         check("a vsync's deadline stays with the shows of its own timeline", bad.length() == 0, bad.toString());
     }
 
+    /** Picture-only demand does not steal a kept-ahead vsync beat from an imminent interactive app frame. */
+    static void pictureFrameDoesNotStealAheadBeatFromAppCase() {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        long t = 12 * ph.period;
+        long shows = t + 2 * ph.period;
+        final FramePacer.Taken[] taken = new FramePacer.Taken[1];
+        final int[] rendersAfterPicture = new int[1];
+        ph.main(t - ph.period / 2, () -> {
+            ph.nextVsync.add(() -> {
+                // 1) vsyncCame with no pending demand keeps beat t as aheadBeatSeq.
+                ph.pacer.vsyncCame(t, shows);
+                // 2) Camera/video pictureFrame() arrives before the touch move: must NOT steal aheadBeatSeq.
+                ph.pacer.pictureFrame();
+                rendersAfterPicture[0] = ph.renderRequests;
+                // 3) Touch move calls wantFrame() on the same beat: must claim aheadBeatSeq and latch picture together.
+                ph.pacer.wantFrame();
+                taken[0] = ph.pacer.takeRender();
+                ph.renderRequested = false;
+            });
+        });
+        ph.runUntil(t + 3 * ph.period);
+        boolean ok = rendersAfterPicture[0] == 0
+                && taken[0] != null
+                && taken[0].app
+                && taken[0].pictured
+                && taken[0].vsyncAt[0] == t
+                && taken[0].vsyncAt[1] == shows;
+        check("pictureFrame does not steal aheadBeatSeq from imminent app frame",
+                ok, "rendersAfterPicture=" + rendersAfterPicture[0]
+                        + ", app=" + (taken[0] != null && taken[0].app)
+                        + ", pictured=" + (taken[0] != null && taken[0].pictured)
+                        + ", vsync=" + (taken[0] != null ? taken[0].vsyncAt[0] : -1));
+    }
+
     public static void main(String[] args) throws IOException {
         deadlineWithItsShowsCase();
         solidGlassWake();
@@ -3475,6 +3509,7 @@ public final class FramePacerTest {
         wantImmediateFramePreservesFrameNowWallClockDedupCase();
         pacedExitAndStaleLtpoTimingCase();
         drivenAtMonotonicCase();
+        pictureFrameDoesNotStealAheadBeatFromAppCase();
         if (args.length > 0) {
             replay(args[0], 1);
             replay(args[0], 7);

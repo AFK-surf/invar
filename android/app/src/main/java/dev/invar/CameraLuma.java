@@ -91,11 +91,47 @@ final class CameraLuma {
 
         byte[] data = new byte[(int) area];
         int origin = (int) (y.position() + (long) top * rowStride + (long) left * pixelStride);
-        if (rotation == 0 && pixelStride == 1 && w == width && h == height) {
+        if (pixelStride == 1) {
             ByteBuffer rows = y.duplicate();
-            for (int j = 0; j < h; j++) {
-                rows.position(origin + j * rowStride);
-                rows.get(data, j * w, w);
+            if (rotation == 0 && w == width && h == height) {
+                for (int j = 0; j < h; j++) {
+                    rows.position(origin + j * rowStride);
+                    rows.get(data, j * w, w);
+                }
+                return new Frame(w, h, data);
+            }
+            byte[] rowBuf = new byte[width];
+            if (rotation == 0 || rotation == 180) {
+                int[] xMap = new int[w];
+                for (int i = 0; i < w; i++) {
+                    int sx = (int) ((long) i * width / w);
+                    xMap[i] = rotation == 0 ? sx : (width - 1 - sx);
+                }
+                for (int j = 0; j < h; j++) {
+                    int sy = (int) ((long) j * height / h);
+                    int srcY = rotation == 0 ? sy : (height - 1 - sy);
+                    rows.position(origin + srcY * rowStride);
+                    rows.get(rowBuf, 0, width);
+                    int dstRow = j * w;
+                    for (int i = 0; i < w; i++) {
+                        data[dstRow + i] = rowBuf[xMap[i]];
+                    }
+                }
+            } else {
+                int[] xMap = new int[h];
+                for (int j = 0; j < h; j++) {
+                    int sx = (int) ((long) j * width / h);
+                    xMap[j] = rotation == 90 ? sx : (width - 1 - sx);
+                }
+                for (int i = 0; i < w; i++) {
+                    int sy = (int) ((long) i * height / w);
+                    int srcY = rotation == 90 ? (height - 1 - sy) : sy;
+                    rows.position(origin + srcY * rowStride);
+                    rows.get(rowBuf, 0, width);
+                    for (int j = 0; j < h; j++) {
+                        data[j * w + i] = rowBuf[xMap[j]];
+                    }
+                }
             }
             return new Frame(w, h, data);
         }
