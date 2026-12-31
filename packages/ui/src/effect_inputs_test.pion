@@ -1,0 +1,748 @@
+import "hostapi"
+import "signals"
+import "view"
+
+test "ui: effect_layer first external input is sampled with the subtree" {
+  let received : Array[Int] = []
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(70, 30, 120, 255))
+    handles.push(effect_layer(v, fn() { spec.get() }))
+  }, w=32.0, h=24.0)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_, _, _, _, _, _) { true }
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { true })
+  hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, _, _, _, _, _, ids, n, _) {
+    received.clear()
+    for i in 0..<n {
+      received.push(ids[i])
+    }
+    true
+  })
+  let sh = el_dummy_shader()
+  let light = ShaderTarget::new(1, 1)
+  el_check(light.upload_rgba(Bytes::new(4), 1, 1), "input must be ready")
+  spec.set(Effect::shader(sh).with_inputs([light]))
+  t.frame(ms=16.0)
+  let el = handles[0]
+  el_check(el.is_active(), "effect is active")
+  el_check(received.length() == 2, "expected 2 shader inputs, got \{received.length()}")
+  el_check(received[0] == el.source_texture_id() && received[1] == light.texture_id(), "slot order")
+  light.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+struct InputRuns {
+  mut captures : Int
+  mut runs : Int
+  last : Array[Int]
+  mut fail : Bool
+}
+
+fn input_runs() -> InputRuns {
+  let log = InputRuns::{ captures: 0, runs: 0, last: [], fail: false }
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_, _, _, _, _, _) { log.captures += 1; true }
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { true })
+  hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, _, _, _, _, _, ids, n, _) {
+    log.runs += 1
+    log.last.clear()
+    for i in 0..<n {
+      log.last.push(ids[i])
+    }
+    !log.fail
+  })
+  log
+}
+
+fn input_write(t : ShaderTarget) -> Unit {
+  el_check(t.upload_rgba(Bytes::new(4), 1, 1), "upload")
+}
+
+test "ui: effect_layer inputs are borrowed in order, bounded, copied and compared by content" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(10, 20, 30, 255))
+    handles.push(effect_layer(v, fn() { spec.get() }))
+  }, w=64.0, h=48.0)
+  let el = handles[0]
+  let log = input_runs()
+  let sh = el_dummy_shader()
+  let single = Effect::shader(sh, uniforms=[0.25])
+  let pp = PingPongTarget::new(1, 1, float16=false)
+  let (a, b) = (pp.read(), pp.write())
+  let c = ShaderTarget::new(1, 1)
+  let unused = ShaderTarget::new(1, 1)
+  for target in [a, b, c] {
+    input_write(target)
+  }
+  el_check(physical_equal(single, single.with_inputs([])), "empty on a plain shader returns self")
+  let none = Effect::none()
+  el_check(physical_equal(none, none.with_inputs([a])), "none ignores inputs")
+  let list = [pp.read(), b, c, unused]
+  let saved = single.with_inputs(list)
+  el_check(physical_equal(single, saved.with_inputs([])), "clearing a list reuses the original shader")
+  el_check(saved.hidden().with_inputs([]).is_hidden, "clearing a hidden binding cannot reveal it")
+  list[1] = unused
+  list.clear()
+  spec.set(saved)
+  t.frame()
+  let src = el.source_texture_id()
+  let (x, y, z) = (a.texture_id(), b.texture_id(), c.texture_id())
+  el_check(log.captures == 1 && log.runs == 1 && log.last == [src, x, y, z], "a copy of the first three")
+  let rev = el.rev()
+  spec.set(single.with_inputs([a, b, c]).hidden())
+  t.frame()
+  el_check(log.runs == 1 && el.rev() == rev && el_count_kind4_with_tex(t.scene(), el.texture_id()) == 0, "same ids/revs hidden")
+  pp.swap()
+  spec.set(single.hidden().with_inputs([pp.read(), a, c]))
+  t.frame()
+  el_check(log.runs == 2 && log.last == [src, y, x, z] && el_count_kind4_with_tex(t.scene(), el.texture_id()) == 0, "swap equal revisions")
+  spec.set(saved.with_inputs([b, a]))
+  t.frame()
+  el_check(log.runs == 3 && log.last == [src, y, x], "shorter, same prefix")
+  spec.set(saved.with_inputs([b, b]))
+  t.frame()
+  el_check(log.runs == 4 && log.last == [src, y, y], "a repeated handle is two slots")
+  input_write(a)
+  t.frame()
+  el_check(log.runs == 4, "dropped handle no longer affects the output")
+  input_write(b)
+  t.frame()
+  el_check(log.captures == 1 && log.runs == 5, "one rerun for both slots without recapture")
+  spec.set(saved.with_inputs([]))
+  t.frame()
+  el_check(log.runs == 6 && log.last == [src], "empty restores just the subtree")
+  spec.set(single)
+  t.frame()
+  el_check(log.runs == 6 && log.captures == 1, "unchanged legacy shader skips")
+  spec.set(Effect::none())
+  t.frame()
+  el_check(!el.is_active() && effect_layer_live_count() == 0 && perspective_live_count() == 0, "release both layers")
+  el_check(shader_target_live_count() == 4, "targets still owned by the caller")
+  pp.destroy()
+  c.destroy()
+  unused.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer inputs update during the frame, skip when still, and recover from a lost layer or GPU reset" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(70, 30, 120, 255))
+    handles.push(effect_layer(v, fn() { spec.get() }))
+  }, w=32.0, h=24.0)
+  let el = handles[0]
+  let log = input_runs()
+  let sh = el_dummy_shader()
+  let target = ShaderTarget::new(1, 1)
+  spec.set(Effect::shader(sh).with_inputs([target]))
+  t.frame()
+  el_check(!el.is_active() && log.captures == 0 && log.runs == 0 && t.scene().ninst > 0, "unwritten paints flat")
+  input_write(target)
+  el_check(t.frame_as_host() && el.is_active() && log.runs == 1 && log.captures == 1, "first ready frame")
+  let out = el.texture_id()
+  let rev = el.rev()
+  for _ in 0..<4 {
+    paint_watch_of().touch()
+    t.frame()
+  }
+  el_check(log.runs == 1 && log.captures == 1 && el.rev() == rev, "steady paint skips all GPU work")
+  t.assert_idle()
+  let hook = on_before_frame(fn() {
+    input_write(target)
+    input_write(target)
+  })
+  t.set_frame_requested(false)
+  t.frame()
+  remove_before_frame(hook)
+  el_check(log.runs == 2 && log.captures == 1 && el.rev() != rev && presented_share.v > 0.0, "same-frame revision, no recapture")
+  el_check(!t.frame_requested(), "no frame pump")
+  el_check(!t.frame_as_host() && log.runs == 2, "quiet after two writes")
+  on_outside(hostapi::outside_layer_lost, target.layer_id(), 0)
+  el_check(t.frame_as_host() && !el.is_active() && log.runs == 2, "lost input")
+  el_check(t.scene().ninst > 0 && el_count_kind4_with_tex(t.scene(), out) == 0, "no stale output quad")
+  input_write(target)
+  el_check(t.frame_as_host() && el.is_active() && log.runs == 3, "restored input")
+  on_outside(outside_gpu_reset, 0, 0)
+  el_check(t.frame_as_host() && !el.is_active() && log.runs == 3, "old GPU epoch cannot be sampled")
+  input_write(target)
+  el_check(t.frame_as_host() && el.is_active() && log.runs == 4 && log.captures == 2, "new GPU epoch")
+  target.destroy()
+  el_check(t.frame_as_host() && !el.is_active() && log.runs == 4, "destruction wakes the consumer")
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer rejects invalid and self inputs and distinguishes reused ids" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(8, 9, 10, 255))
+    handles.push(effect_layer(v, fn() { spec.get() }))
+  }, w=40.0, h=40.0)
+  let log = input_runs()
+  let sh = el_dummy_shader()
+  let el = handles[0]
+  let old = ShaderTarget::new(1, 1)
+  input_write(old)
+  let old_spec = Effect::shader(sh).with_inputs([old])
+  spec.set(old_spec)
+  t.frame()
+  let id = old.layer_id()
+  let out = el.texture_id()
+  el_check(log.runs == 1 && el.is_active(), "initial draw")
+  old.destroy()
+  shader_next_layer_id.v = id
+  let fresh = ShaderTarget::new(1, 1)
+  input_write(fresh)
+  el_check(fresh.layer_id() == id && fresh.rev() == old.rev(), "same id and revision")
+  let ready = Effect::shader(sh).with_inputs([fresh])
+  spec.set(ready)
+  t.frame()
+  el_check(log.runs == 2 && el.is_active(), "a recycled id is a new instance")
+  spec.set(old_spec.hidden())
+  t.frame()
+  el_check(log.runs == 2 && !el.is_active() && el_count_kind4_with_tex(t.scene(), out) == 0 && t.scene().ninst > 0, "dead handle paints flat")
+  // Public constructors never alias an output. Model a corrupted handle for this guard.
+  fresh.lid = el.state.out_layer_id
+  spec.set(ready)
+  t.frame()
+  fresh.lid = id
+  el_check(log.runs == 2 && !el.is_active() && t.scene().ninst > 0, "never sample the destination")
+  paint_watch_of().touch()
+  t.frame()
+  el_check(el.is_active() && log.runs == 3, "valid again")
+  fresh.resize(2, 1)
+  el_check(t.frame_as_host() && !el.is_active() && log.runs == 3, "resized but not drawn")
+  let before_fail = log.runs
+  log.fail = true
+  input_write(fresh)
+  t.frame()
+  el_check(log.runs > before_fail && !el.is_active(), "host refused the pass")
+  let before_retry = log.runs
+  log.fail = false
+  paint_watch_of().touch()
+  t.frame()
+  el_check(log.runs == before_retry + 1 && el.is_active(), "failed pass is retried")
+  images_reset()
+  el_check(!el.is_active() && el.texture_id() == 0 && !fresh.is_alive(), "reset invalidates old handles")
+  el_check(shader_target_live_count() == 0 && perspective_live_count() == 0 && effect_layer_live_count() == 0, "reset releases layers")
+  t.dispose()
+}
+
+test "ui: effect_layer inputs share a value but cache and release per window" {
+  let first = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(1, 2, 3, 255))
+    handles.push(effect_layer(v, fn() { first.get() }))
+  }, w=32.0, h=24.0, windows_beside=true)
+  let log = input_runs()
+  let sh = el_dummy_shader()
+  let a = ShaderTarget::new(1, 1)
+  let b = ShaderTarget::new(1, 1)
+  input_write(a)
+  input_write(b)
+  let shared = Effect::shader(sh).with_inputs([a])
+  first.set(shared)
+  t.frame()
+  set_window_tree(fn(_, _) {
+    fn(v : view::View) {
+      v.fill().ground(rgba(4, 5, 6, 255))
+      handles.push(effect_layer(v, fn() { shared }))
+    }
+  })
+  let sec = window_open_here("beside")
+  el_check(sec > 0, "window opened")
+  t.set_window_beside_size(sec, 32.0, 24.0)
+  t.frame()
+  let (main, other) = (handles[0], handles[1])
+  el_check(main.is_active() && other.is_active() && main.texture_id() != other.texture_id(), "distinct output layers")
+  el_check(log.runs == 2 && log.captures == 2, "one capture each")
+  input_write(a)
+  t.frame()
+  el_check(log.runs == 4 && log.captures == 2, "both see the new content, got \{log.runs} runs and \{log.captures} captures")
+  let rev = other.rev()
+  first.set(shared.with_inputs([b]))
+  t.frame()
+  el_check(log.runs == 5 && other.rev() == rev && log.last[1] == b.texture_id(), "only the first changed")
+  window_close_here(sec)
+  el_check(!other.is_active() && main.is_active() && effect_layer_live_count() == 2 && shader_target_live_count() == 2, "close releases just one output")
+  input_write(a)
+  t.frame()
+  el_check(log.runs == 5, "no remaining consumer of a")
+  a.destroy()
+  b.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer inputs release immediately on none and keep pointer delivery on the main window" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let presses = [0]
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(rgba(15, 15, 15, 255))
+    root.box(fn(card : view::View) {
+      card.over_xy(12.0, 12.0).size(72.0, 56.0).ground(rgba(32, 160, 88, 255))
+      .on_press(fn() { presses[0] += 1 })
+      .says(Some(view::said(view::Role::Button, label="Card")))
+      handles.push(effect_layer(card, fn() { spec.get() }))
+    })
+    root.box(fn(bar : view::View) {
+      bar.over_xy(0.0, 76.0).size(96.0, 12.0).ground(rgba(144, 12, 15, 255))
+    })
+  }, w=96.0, h=88.0)
+  let log = input_runs()
+  let sh = el_dummy_shader()
+  let light = ShaderTarget::new(1, 1)
+  input_write(light)
+  let el = handles[0]
+  t.frame()
+  let flat = t.scene().ninst
+  let lit = Effect::shader(sh).with_inputs([light])
+  spec.set(lit)
+  el_check(t.frame_as_host() && el.is_active() && log.runs == 1, "first lit presentation")
+  let tid = el.texture_id()
+  el_check(el_count_kind4_with_tex(t.scene(), tid) == 1, "main window has the effect output")
+  finger(0, 40.0, 40.0)
+  spec.set(Effect::none())
+  el_check(effect_layer_live_count() == 0 && !el.is_active() && light.is_alive(), "synchronous detach, borrowed target retained")
+  el_check(t.frame_as_host() && presented_share.v > 0.0 && t.scene().ninst == flat && el_count_kind4_with_tex(t.scene(), tid) == 0, "first off frame presents all original content")
+  finger(2, 40.0, 40.0)
+  t.frame()
+  el_check(presses[0] == 1, "pointer held across detach")
+  t.tap(40.0, 40.0)
+  el_check(presses[0] == 2 && log.runs == 1, "flat card still receives taps")
+  spec.set(lit)
+  el_check(t.frame_as_host() && el.is_active() && log.runs == 2, "first frame after reattachment")
+  t.tap(40.0, 40.0)
+  el_check(presses[0] == 3, "lit card still receives taps")
+  light.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer only samples completed writes and sees a before-frame shader pass immediately" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let t = Tester::tree(fn(v : view::View) {
+    v.fill().ground(rgba(11, 22, 33, 255))
+    handles.push(effect_layer(v, fn() { spec.get() }))
+  }, w=56.0, h=48.0)
+  let h = god_install()
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_, _, _, _, _, _) { true }
+  let sh = god_shader()
+  let target = ShaderTarget::new(16, 16)
+  el_check(god_upload(target, 12), "seed")
+  let pipe = god_pipe()
+  let pass = god_pass(pipe, 5, true, [])
+  el_check(target.draw_3d(pass) && !gpu_owed.v.is_empty(), "a replacement is pending")
+  spec.set(Effect::shader(sh, uniforms=[9.0]).with_inputs([target]))
+  t.frame()
+  let el = handles[0]
+  el_check(!el.is_active() && h.runs == 0 && t.scene().ninst > 0, "pending replacement paints flat")
+  h.ready(pipe)
+  t.frame()
+  el_check(el.is_active() && h.runs == 1 && h.passes == 1 && gpu_owed.v.is_empty(), "completed replacement")
+  let rev = el.rev()
+  let hook = on_before_frame(fn() {
+    el_check(sh.run(target, uniforms=[7.0]), "producer")
+  })
+  t.set_frame_requested(false)
+  t.frame()
+  remove_before_frame(hook)
+  el_check(el.rev() != rev && h.runs == 3 && !t.frame_requested(), "producer and consumer in one frame")
+  let verts : FixedArray[Float] = FixedArray::make(hostapi::mesh_vert_stride, 0.0)
+  let cmds : FixedArray[Float] = FixedArray::make(hostapi::mesh_cmd_stride, 0.0)
+  el_check(target.draw_mesh_batch(true, verts, 0, FixedArray::make(1, 0), 0, cmds, 0), "clear")
+  el_check(t.frame_as_host() && !el.is_active() && h.runs == 3 && t.scene().ninst > 0, "cleared input paints flat")
+  god_release(pass)
+  pipe.release()
+  target.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+fn input_rest_frames(t : Tester) -> Int {
+  let mut n = 0
+  while n < 12 && t.frame_as_host() {
+    n = n + 1
+  }
+  n
+}
+
+fn input_install_tracking_host(missing : Array[Int], req : Array[Int]) -> Map[Int, Bool] {
+  let live : Map[Int, Bool] = Map::new()
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(id, _, _, _, _, _) {
+    live.set(id, true)
+    true
+  }
+  ext.layer_destroy = fn(id) { live.remove(id) |> ignore }
+  hostapi::set_layer_upload_hook(fn(id, _, _, _) {
+    live.set(id, true)
+    true
+  })
+  hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, out, _, _, _, _, ids, n, _) {
+    for i in 0..<n {
+      let lid = ids[i] - hostapi::layer_tex_base
+      if !live.contains(lid) && !shader_targets_by_lid.contains(out) {
+        missing[0] += 1
+      }
+    }
+    live.set(out, true)
+    true
+  })
+  hostapi::set_mesh_hook(fn(id, _, _, _, _, _, _, _, _, _) {
+    live.set(id, true)
+    true
+  })
+  hostapi::set_layer_import_hooks(fn() { true }, fn(_, _, _, _, _) {
+    req[0] += 1
+    req[0]
+  })
+  hostapi::set_display_capture_hook(fn(_, _, _) {
+    req[0] += 1
+    req[0]
+  })
+  hostapi::set_display_capture_cursor_hook(fn(_, _) {
+    req[0] += 1
+    req[0]
+  })
+  hostapi::set_display_capture_stream_support_hook(fn() { true })
+  hostapi::set_display_capture_stream_hooks(
+    fn(_, _, _, _, _) {
+      req[0] += 1
+      req[0]
+    },
+    fn(_) { () },
+  )
+  live
+}
+
+fn input_async_stage(
+  spec : signals::Signal[Effect],
+  handles : Array[EffectLayer],
+  tint : signals::Signal[Bool],
+) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    root.box(fn(v : view::View) {
+      v.size(32.0, 24.0).ground(rgba(70, 30, 120, 255))
+      handles.push(effect_layer(v, fn() { spec.get() }))
+    })
+    root.box(fn(dot : view::View) {
+      dot.over_xy(40.0, 4.0).size(4.0, 4.0).ground(fn() {
+        if tint.get() { 0x010101FFL } else { 0x020202FFL }
+      })
+    })
+  }, w=64.0, h=48.0)
+  t
+}
+
+test "ui: effect_layer skips inputs with pending or failed async requests after gpu reset" {
+  // 1. In-flight and failed texture import after GPU reset
+  {
+    let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+    let handles : Array[EffectLayer] = []
+    let tint = signals::signal(false)
+    let t = input_async_stage(spec, handles, tint)
+    let missing = [0]
+    let req = [0]
+    let live = input_install_tracking_host(missing, req)
+    let sh = el_dummy_shader()
+    let target = ShaderTarget::new(1, 1)
+    input_write(target)
+    spec.set(Effect::shader(sh).with_inputs([target]))
+    t.frame()
+    let el = handles[0]
+    el_check(el.is_active() && missing[0] == 0, "import baseline active")
+    live.clear()
+    on_outside(outside_gpu_reset, 0, 0)
+    el_check(texture_import_to_target(7, 1, 1, target, fn(_) { () }), "import accepted")
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "import in flight stays flat")
+    on_outside(hostapi::outside_layer_import, req[0], 0)
+    for _ in 0..<2 {
+      tint.toggle()
+      input_rest_frames(t) |> ignore
+    }
+    el_check(!el.is_active() && missing[0] == 0, "failed import stays flat")
+    target.destroy()
+    sh.destroy()
+    t.dispose()
+  }
+  // 2. Failed display capture and unarrived/stopped/failed capture stream after GPU reset
+  {
+    let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+    let handles : Array[EffectLayer] = []
+    let tint = signals::signal(false)
+    let t = input_async_stage(spec, handles, tint)
+    let missing = [0]
+    let req = [0]
+    let live = input_install_tracking_host(missing, req)
+    let sh = el_dummy_shader()
+    let target = ShaderTarget::new(1, 1)
+    let stream = display_capture_stream_start(0, target)
+    el_check(stream > 0, "initial stream started")
+    spec.set(Effect::shader(sh).with_inputs([target]))
+    input_rest_frames(t) |> ignore
+    let el = handles[0]
+    el_check(!el.is_active() && missing[0] == 0, "stream flat before first frame")
+    live.set(target.layer_id(), true)
+    shader_target_stream_frame(hostapi::DisplayCaptureResult::{
+      id: stream,
+      layer_id: target.layer_id(),
+      ok: true,
+      width: 1,
+      height: 1,
+    })
+    input_rest_frames(t) |> ignore
+    el_check(el.is_active() && missing[0] == 0, "stream active once frame arrives")
+    // GPU reset followed by stream failure
+    live.clear()
+    on_outside(outside_gpu_reset, 0, 0)
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "reset falls back")
+    shader_target_stream_frame(hostapi::DisplayCaptureResult::{
+      id: stream,
+      layer_id: target.layer_id(),
+      ok: false,
+      width: 0,
+      height: 0,
+    })
+    tint.toggle()
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "stream failure after reset stays flat")
+    // New stream started then stopped with no frame after reset
+    let stream2 = display_capture_stream_start(0, target)
+    el_check(stream2 > 0, "second stream started")
+    tint.toggle()
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "new stream without frame stays flat")
+    display_capture_stream_stop(stream2)
+    tint.toggle()
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "stopped stream after reset stays flat")
+    // Single-frame display capture failure after reset
+    let cap_req = display_capture_to_target(0, target)
+    el_check(cap_req > 0, "capture started")
+    shader_target_apply_display_capture(hostapi::DisplayCaptureResult::{
+      id: cap_req,
+      layer_id: target.layer_id(),
+      ok: false,
+      width: 0,
+      height: 0,
+    })
+    tint.toggle()
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "failed capture after reset stays flat")
+    // The same for a capture at the cursor
+    el_check(display_capture_at_cursor_to_target(target) > 0, "cursor capture started")
+    tint.toggle()
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active() && missing[0] == 0, "cursor capture without a picture stays flat")
+    target.destroy()
+    sh.destroy()
+    t.dispose()
+  }
+}
+
+test "ui: effect_layer keeps cleared input flat when a stream starts and stops without a frame" {
+  let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+  let handles : Array[EffectLayer] = []
+  let tint = signals::signal(false)
+  let t = input_async_stage(spec, handles, tint)
+  let missing = [0]
+  let req = [0]
+  let _live = input_install_tracking_host(missing, req)
+  let sh = el_dummy_shader()
+  let target = ShaderTarget::new(4, 4)
+  el_check(target.upload_rgba(Bytes::new(64), 4, 4), "written")
+  spec.set(Effect::shader(sh).with_inputs([target]))
+  input_rest_frames(t) |> ignore
+  let el = handles[0]
+  el_check(el.is_active(), "active before clear")
+  let verts : FixedArray[Float] = FixedArray::make(hostapi::mesh_vert_stride, 0.0)
+  let cmds : FixedArray[Float] = FixedArray::make(hostapi::mesh_cmd_stride, 0.0)
+  el_check(target.draw_mesh_batch(true, verts, 0, FixedArray::make(1, 0), 0, cmds, 0), "clear")
+  input_rest_frames(t) |> ignore
+  el_check(!el.is_active(), "cleared target paints flat")
+  let stream = display_capture_stream_start(0, target)
+  el_check(stream > 0, "stream started")
+  tint.toggle()
+  input_rest_frames(t) |> ignore
+  el_check(!el.is_active(), "stream with no frame does not mark cleared target ready")
+  display_capture_stream_stop(stream)
+  tint.toggle()
+  input_rest_frames(t) |> ignore
+  el_check(!el.is_active(), "stopping stream without frame keeps cleared target flat")
+  target.destroy()
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer wakes when an input resizes back to its rendered size or is destroyed afterward" {
+  // 1. Resize away while unwatched, watch, then resize back to rendered size
+  {
+    let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+    let handles : Array[EffectLayer] = []
+    let tint = signals::signal(false)
+    let t = input_async_stage(spec, handles, tint)
+    let missing = [0]
+    let req = [0]
+    let _live = input_install_tracking_host(missing, req)
+    let sh = el_dummy_shader()
+    let target = ShaderTarget::new(1, 1)
+    input_write(target)
+    target.resize(2, 2)
+    spec.set(Effect::shader(sh).with_inputs([target]))
+    input_rest_frames(t) |> ignore
+    let el = handles[0]
+    el_check(!el.is_active(), "flat at mismatched size")
+    target.resize(1, 1)
+    el_check(t.frame_as_host() && el.is_active(), "resize back to rendered size wakes effect")
+    target.destroy()
+    sh.destroy()
+    t.dispose()
+  }
+  // 2. Resize away while watched, detach, resize back while unwatched, reattach, then destroy
+  {
+    let spec = signals::signal_by(Effect::none(), same=fn(_, _) { false })
+    let handles : Array[EffectLayer] = []
+    let tint = signals::signal(false)
+    let t = input_async_stage(spec, handles, tint)
+    let missing = [0]
+    let req = [0]
+    let _live = input_install_tracking_host(missing, req)
+    let sh = el_dummy_shader()
+    let target = ShaderTarget::new(1, 1)
+    input_write(target)
+    let lit = Effect::shader(sh).with_inputs([target])
+    spec.set(lit)
+    input_rest_frames(t) |> ignore
+    let el = handles[0]
+    el_check(el.is_active(), "initial active")
+    target.resize(2, 2)
+    input_rest_frames(t) |> ignore
+    el_check(!el.is_active(), "resized away")
+    spec.set(Effect::none())
+    input_rest_frames(t) |> ignore
+    target.resize(1, 1)
+    spec.set(lit)
+    input_rest_frames(t) |> ignore
+    el_check(el.is_active(), "active again after reattach")
+    let out = el.texture_id()
+    target.destroy()
+    el_check(
+      t.frame_as_host() && !el.is_active() && el_count_kind4_with_tex(t.scene(), out) == 0,
+      "destroy wakes effect and removes cached output",
+    )
+    sh.destroy()
+    t.dispose()
+  }
+}
+
+struct TargetFollowCounts {
+  before : Int
+  after_reset : Int
+  after_write : Int
+  after_second : Int
+}
+
+fn follow_target_after_gpu_reset(write : (ShaderTarget) -> Unit) -> TargetFollowCounts {
+  let show = signals::signal(false)
+  let src_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v : view::View) {
+      match src_ref.v {
+        Some(st) =>
+        match TextureWarp::new(64, 64, cols=2, rows=2) {
+          Some(tw) => {
+            let bound = tw.bind(v)
+            let _ = bound.set(TextureSource::of_target(st), WarpFrame::new(WarpGrid::identity(2, 2)))
+          }
+          None => ()
+        }
+        None => ()
+      }
+    })
+  }, w=100.0, h=100.0)
+  let log = fake_tw_install()
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { true })
+  hostapi::set_layer_import_hooks(fn() { true }, fn(_, _, _, _, _) { 71 })
+  hostapi::set_display_capture_stream_support_hook(fn() { true })
+  hostapi::set_display_capture_stream_hooks(fn(_, _, _, _, _) { 72 }, fn(_) { () })
+  let src = ShaderTarget::new(8, 8)
+  el_check(src.upload_rgba(Bytes::new(8 * 8 * 4), 8, 8), "first picture")
+  src_ref.v = Some(src)
+  show.set(true)
+  t.frame()
+  let draws = fn() { log.mesh_draws }
+  let before = draws()
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  let after_reset = draws()
+  write(src)
+  t.frame()
+  t.frame()
+  let after_write = draws()
+  el_check(src.upload_rgba(Bytes::new(src.width() * src.height() * 4), src.width(), src.height()), "second picture")
+  t.frame()
+  let after_second = draws()
+  src.destroy()
+  t.dispose()
+  TargetFollowCounts::{ before, after_reset, after_write, after_second }
+}
+
+fn format_follow_counts(name : String, f : TargetFollowCounts) -> String {
+  "\{name}: drawn \{f.before} at first, +\{f.after_reset - f.before} for reset, +\{f.after_write - f.after_reset} after write, +\{f.after_second - f.after_write} after second write"
+}
+
+test "ui: TextureWarp follows ShaderTarget writes of any size after GPU reset" {
+  let up = fn(w : Int, h : Int) {
+    fn(x : ShaderTarget) { el_check(x.upload_rgba(Bytes::new(w * h * 4), w, h), "upload") }
+  }
+  let ways : Array[(String, (ShaderTarget) -> Unit)] = [
+    ("upload_rgba same size", up(8, 8)),
+    ("upload_rgba larger", up(16, 12)),
+    ("upload_rgba smaller", up(4, 4)),
+    ("stream frame another size", fn(x) {
+      let s = display_capture_stream_start(0, x)
+      el_check(s == 72, "stream")
+      shader_target_stream_frame(hostapi::DisplayCaptureResult::{
+        id: s,
+        layer_id: x.layer_id(),
+        ok: true,
+        width: 16,
+        height: 12,
+      })
+      display_capture_stream_stop(s)
+    }),
+    ("import another size", fn(x) {
+      el_check(texture_import_to_target(7, 16, 12, x, fn(_) { () }), "import")
+      on_outside(hostapi::outside_layer_import, 71, 1)
+    }),
+  ]
+  let said : Array[String] = []
+  let mut bad = 0
+  for way in ways {
+    let f = follow_target_after_gpu_reset(way.1)
+    if f.after_write - f.after_reset != 1 {
+      bad += 1
+    }
+    said.push(format_follow_counts(way.0, f))
+  }
+  el_check(bad == 0, "\{bad} of \{ways.length()} paths not followed\n" + said.join("\n"))
+}

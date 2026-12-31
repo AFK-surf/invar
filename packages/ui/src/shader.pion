@@ -272,6 +272,9 @@ pub struct ShaderTarget {
   /// Tracks whether the target has no drawn content (freshly created or cleared with `n_cmds == 0`).
   /// Empty clears on a target with `cleared_empty == true` skip texture allocation and leave `rendered_w/h` unchanged.
   mut cleared_empty : Bool
+  /// An import, a capture, or a stream was asked to write this target and may do so at any time:
+  /// an empty clear is not skipped while `asked` is true.
+  mut asked : Bool
   /// Set when an accepted async pass fails (`outside_layer_lost`, never context loss) so the next
   /// `draw_3d` on this target returns `false` (`Invalid`) instead of looping silently forever.
   mut pass_failed : Bool
@@ -284,6 +287,8 @@ pub struct ShaderTarget {
   mut stream : Int
   mut rev_n : Int
   rev_sig : signals::Signal[Int]
+  // What is no write but decides whether it can be sampled (a resize, its end). Read by effect inputs alone.
+  wake_sig : signals::Signal[Int]
   mut alive : Bool
 }
 
@@ -329,6 +334,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     rendered_w: 0,
     rendered_h: 0,
     cleared_empty: true,
+    asked: false,
     pass_failed: false,
     owed_failed: false,
     attached: 0L,
@@ -337,6 +343,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     stream: 0,
     rev_n: 0,
     rev_sig: signals::signal(0),
+    wake_sig: signals::signal(0),
     alive,
   }
   if alive {
@@ -421,7 +428,7 @@ pub fn ShaderTarget::draw_mesh_batch(
   }
   let (lid, pw, ph) = (self.lid, self.pw, self.ph)
   if gpu_owed.v.is_empty() || n_cmds < 0 || n_cmds > cmds.length() / hostapi::mesh_cmd_stride {
-    return (empty && self.cleared_empty) ||
+    return (empty && self.cleared_empty && !self.asked) ||
     self.run_mesh_batch(lid, pw, ph, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
   }
   // (it may have to come after a draw that waits: gpu_owed.pion)
@@ -448,7 +455,7 @@ pub fn ShaderTarget::draw_mesh_batch(
     makes: self.bytes_at(pw, ph),
     n: 0,
     draw: fn() {
-      (empty && self.cleared_empty) ||
+      (empty && self.cleared_empty && !self.asked) ||
       self.run_mesh_batch(lid, pw, ph, clear, vs, n_verts, ixs, n_indices, cs, n_cmds)
     },
   })
@@ -472,6 +479,7 @@ fn ShaderTarget::run_mesh_batch(
     self.rendered_w = pw
     self.rendered_h = ph
     self.cleared_empty = n_cmds == 0 && clear
+    self.asked = false
     perf_budget_record_mesh_batch(area_px=pw.to_double() * ph.to_double())
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
@@ -555,6 +563,7 @@ fn ShaderTarget::run_upload(self : ShaderTarget, lid : Int, rgba : Bytes, width 
     self.rendered_w = width
     self.rendered_h = height
     self.cleared_empty = false
+    self.asked = false
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
   }
@@ -569,6 +578,12 @@ pub fn ShaderTarget::src(self : ShaderTarget) -> String {
     return ""
   }
   shader_target_src_prefix + self.lid.to_string()
+}
+
+fn ShaderTarget::wake_followers(self : ShaderTarget) -> Unit {
+  if self.wake_sig.watched() {
+    self.wake_sig.set(self.wake_sig.untracked() + 1)
+  }
 }
 
 /// Resize the target's physical dimensions (clamped to `>= 1`); the GPU texture reallocates on next `run`.
@@ -593,6 +608,10 @@ pub fn ShaderTarget::resize(self : ShaderTarget, phys_w : Int, phys_h : Int) -> 
         e.oh = h.to_double()
       }
       Option::None => ()
+    }
+    // A resize can invalidate or restore a previously drawn input without writing a new revision.
+    if self.rendered_w > 0 && !self.cleared_empty {
+      self.wake_followers()
     }
   }
 }
@@ -710,6 +729,8 @@ fn retire_shader_target(id : Int) -> Unit {
       t.lid = 0
       t.rendered_w = 0
       t.rendered_h = 0
+      // A paint that sampled the target must stop presenting its cached output.
+      t.wake_followers()
     }
     None => ()
   }
@@ -801,7 +822,7 @@ pub fn texture_import_to_target(
   if req_id <= 0 {
     return false
   }
-  target.cleared_empty = false
+  target.asked = true
   let wid = current_window_id()
   let win_gen = snapshot_win_gen(wid)
   texture_import_waiters.set(
@@ -878,7 +899,7 @@ fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, m
   if handle > 0 {
     capture_streams.set(handle, (wid, target))
     target.stream = handle
-    target.cleared_empty = false
+    target.asked = true
   }
   handle
 }
@@ -908,7 +929,7 @@ pub fn display_capture_stream_stop(handle : Int) -> Unit {
     Some((_, t)) => {
       capture_streams.remove(handle)
       t.stream = 0
-      t.cleared_empty = false
+      t.asked = true
       hostapi::display_capture_stream_stop(handle)
     }
     None => ()
@@ -949,7 +970,7 @@ pub fn display_capture_to_target(wid : Int, target : ShaderTarget, max_dim~ : In
   }
   let req_id = hostapi::display_capture_to_layer(wid, target.lid, max_dim=max_dim)
   if req_id > 0 {
-    target.cleared_empty = false
+    target.asked = true
     shader_target_capture_reqs.set(req_id, target.lid)
   }
   req_id
@@ -964,7 +985,7 @@ pub fn display_capture_at_cursor_to_target(target : ShaderTarget, max_dim~ : Int
   }
   let req_id = hostapi::display_capture_at_cursor_to_layer(target.lid, max_dim=max_dim)
   if req_id > 0 {
-    target.cleared_empty = false
+    target.asked = true
     shader_target_capture_reqs.set(req_id, target.lid)
   }
   req_id
@@ -1007,6 +1028,7 @@ fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int, resize~
   self.rendered_w = w
   self.rendered_h = h
   self.cleared_empty = false
+  self.asked = false
   self.mark_updated_and_notify() |> ignore
 }
 
@@ -1166,6 +1188,7 @@ fn CustomShader::run_into(
     target.rendered_w = pw
     target.rendered_h = ph
     target.cleared_empty = false
+    target.asked = false
     perf_budget_record_shader_run(area_px=pw.to_double() * ph.to_double())
     target.mark_updated_and_notify() |> ignore
   } else if !ok {
@@ -1375,6 +1398,7 @@ fn gpu_surface_reset() -> Unit {
       if shader_targets_by_lid.slot_live(i) {
         let t = shader_targets_by_lid.slot_val(i)
         t.cleared_empty = true
+        t.asked = false
         t.pass_failed = false
         t.owed_failed = false
       }
@@ -1394,6 +1418,7 @@ fn shader_target_mark_lost(t : ShaderTarget, wids : Array[Int]) -> Unit {
   t.rendered_w = 0
   t.rendered_h = 0
   t.cleared_empty = true
+  t.asked = false
   t.pass_failed = true
   t.rev_n = t.rev_n + 1
   t.rev_sig.set(t.rev_n)

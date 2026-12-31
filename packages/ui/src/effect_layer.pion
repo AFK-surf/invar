@@ -12,11 +12,11 @@ import "view"
 
 /// Declarative per-frame effect specification for `ui::effect_layer`.
 /// The framework compares each frame's `Effect` with the previous frame and skips GPU work
-/// whenever the subtree, shader, uniforms, and GPU surface epoch are unchanged.
+/// whenever the subtree, shader, uniforms, inputs, and GPU surface epoch are unchanged.
 pub struct Effect {
-  priv kind : Int
   priv shader : Option[CustomShader]
   priv uniforms : Array[Double]
+  priv inputs : Option[EffectInputs]
   priv warp_frame : Option[WarpFrame]
   priv warp_dim : WarpDim
   priv is_hidden : Bool
@@ -25,9 +25,9 @@ pub struct Effect {
 /// No effect: paint the subtree directly in-place with zero offscreen overhead.
 pub fn Effect::none() -> Effect {
   Effect::{
-    kind: 0,
     shader: Option::None,
     uniforms: [],
+    inputs: Option::None,
     warp_frame: Option::None,
     warp_dim: WarpDim::Content,
     is_hidden: false,
@@ -57,9 +57,9 @@ pub fn Effect::shader(
     u_copy.push(uniforms[i])
   }
   Effect::{
-    kind: 1,
     shader: Some(shader),
     uniforms: u_copy,
+    inputs: Option::None,
     warp_frame: Option::None,
     warp_dim: WarpDim::Content,
     is_hidden: false,
@@ -82,24 +82,65 @@ pub fn Effect::warp(
   dim~ : WarpDim = WarpDim::Content,
 ) -> Effect {
   Effect::{
-    kind: 2,
     shader: Option::None,
     uniforms: [],
+    inputs: Option::None,
     warp_frame: Some(frame),
     warp_dim: dim,
     is_hidden: false,
   }
 }
 
+// Keep the original unbound value, including hidden(), so clearing a binding needs
+// neither a new Effect nor a new array. Never chain several lists together.
+struct EffectInputs {
+  plain : Effect
+  targets : FixedArray[ShaderTarget]
+}
+
+fn Effect::bind_targets(self : Effect, targets : FixedArray[ShaderTarget]) -> Effect {
+  Effect::{ ..self, inputs: Some(EffectInputs::{ plain: self, targets }) }
+}
+
+/// Bind up to three ready color targets to `invar_tex1` through `invar_tex3` in order.
+/// `invar_tex0` is always the subtree. For example, `Effect::shader(sh).with_inputs([light])`.
+/// The list is copied, replacing any earlier list. As with `CustomShader::run`, excess inputs
+/// are ignored. An empty list restores the single-input shader. Has no effect on none or warp.
+///
+/// Targets are borrowed. Finish writing them before paint (e.g. in `on_before_frame`).
+/// A missing, empty, lost or destroyed input paints the subtree directly until ready.
+/// `PingPongTarget::read()` does not subscribe to step swaps; read `pp.src()` (or another
+/// reactive signal) inside the effect closure if swaps should re-evaluate the spec.
+/// This does not schedule producers or chain effects.
+pub fn Effect::with_inputs(self : Effect, inputs : Array[ShaderTarget]) -> Effect {
+  if self.shader is None { return self }
+  let plain = match self.inputs {
+    Some(bound) => bound.plain
+    None => self
+  }
+  if inputs.is_empty() { return plain }
+  let limit = hostapi::shader_max_textures - 1
+  let n = if inputs.length() > limit { limit } else { inputs.length() }
+  let copy = FixedArray::make(n, inputs[0])
+  for i in 1..<n {
+    copy[i] = inputs[i]
+  }
+  plain.bind_targets(copy)
+}
+
 /// Compute the effect output as usual without drawing the in-place quad, so a display path
 /// that samples by texture ID during paint can consume `EffectLayer::texture_id()` directly.
 pub fn Effect::hidden(self : Effect) -> Effect {
+  if self.is_hidden { return self }
+  if self.inputs is Some(bound) {
+    return bound.plain.hidden().bind_targets(bound.targets)
+  }
   Effect::{ ..self, is_hidden: true }
 }
 
 /// Whether this `Effect` is a no-op (`Effect::none()`).
 pub fn Effect::is_none(self : Effect) -> Bool {
-  self.kind == 0
+  self.shader is None && self.warp_frame is None
 }
 
 /// Handle returned by `ui::effect_layer` for querying the latest completed window paint's
@@ -299,6 +340,64 @@ fn effect_layer_snap_rect(
   (lx, ly, lw, lh, phys_w, phys_h)
 }
 
+// Read revisions under the window's paint watch, even for an unwritten input. A producer
+// completing a write invalidates just its consumers, without re-evaluating their specs.
+fn effect_inputs_ready(inputs : FixedArray[ShaderTarget], out_id : Int) -> Bool {
+  for i in 0..<inputs.length() {
+    let t = inputs[i]
+    let lid = t.layer_id()
+    if lid < shader_layer_id_min || lid > shader_layer_id_max || lid == out_id {
+      return false
+    }
+    t.rev_sig.get()
+    t.wake_sig.get()
+    if t.cleared_empty || t.rendered_w != t.pw || t.rendered_h != t.ph {
+      return false
+    }
+    for draw in gpu_owed.v {
+      if draw.lid == lid {
+        return false
+      }
+    }
+  }
+  true
+}
+
+// Per node, never on the Effect value: one spec can be painted by several windows.
+// Retaining the handles also distinguishes a recycled layer id at the same revision.
+struct EffectInputCache {
+  mut targets : FixedArray[ShaderTarget]
+  revs : FixedArray[Int]
+}
+
+fn PerspectiveNodeState::same_effect_inputs(self : PerspectiveNodeState, inputs : FixedArray[ShaderTarget]) -> Bool {
+  guard self.last_eff_inputs is Some(last) else { return false }
+  if last.targets.length() != inputs.length() {
+    return false
+  }
+  for i in 0..<inputs.length() {
+    if last.targets[i].texture_id() != inputs[i].texture_id() || last.revs[i] != inputs[i].rev() {
+      return false
+    }
+  }
+  true
+}
+
+fn PerspectiveNodeState::remember_effect_inputs(self : PerspectiveNodeState, inputs : FixedArray[ShaderTarget]) -> Unit {
+  let last = match self.last_eff_inputs {
+    Some(c) => c
+    None => {
+      let c = EffectInputCache::{ targets: inputs, revs: FixedArray::make(hostapi::shader_max_textures - 1, 0) }
+      self.last_eff_inputs = Some(c)
+      c
+    }
+  }
+  last.targets = inputs
+  for i in 0..<inputs.length() {
+    last.revs[i] = inputs[i].rev()
+  }
+}
+
 fn effect_doubles_eq(a : Array[Double], n : Int, b : Array[Double]) -> Bool {
   if b.length() != n {
     return false
@@ -481,10 +580,9 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
   }
   bucket.set(nid, st)
   v.reacts_by(spec, fn(_, _) { false }, fn(next) {
-    let was_kind = st.effect.kind
+    let was_warp = st.effect.warp_frame is Some(_)
     let was_none = st.effect.is_none()
     st.effect = next
-    let now_kind = next.kind
     let now_none = next.is_none()
     if now_none {
       if st.layer_id > 0 {
@@ -498,14 +596,18 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
       release_effect_warp(st)
       st.last_total = -1
       st.effect_active = false
-    } else if was_kind != now_kind {
-      if was_kind == 2 {
+    } else if was_warp != (next.warp_frame is Some(_)) {
+      if was_warp {
         release_effect_warp(st)
-      } else if was_kind == 1 && st.out_layer_id > 0 {
+      } else if st.out_layer_id > 0 {
         free_effect_out_layer_id(st.out_layer_id)
         st.out_layer_id = 0
       }
       st.effect_active = false
+    }
+    if next.inputs is None && st.last_eff_inputs is Some(_) {
+      st.last_eff_inputs = Option::None
+      st.last_eff_epoch = -1
     }
     if was_none != now_none {
       ride_let_go_all()

@@ -1,0 +1,221 @@
+// A real shader reads the subtree and one, two or three borrowed targets. Only
+// the final frame is captured for the oracle. No layer readback is available.
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn effect_input_pixels(top : Int, bottom : Int) -> Bytes {
+  let px = Bytes::new(8)
+  px[1] = top.to_byte()
+  px[3] = 255.to_byte()
+  px[5] = bottom.to_byte()
+  px[7] = 255.to_byte()
+  px
+}
+
+test "film_effect_layer_external_inputs_sample_all_slots_without_layer_readback" {
+  host::install()
+  let w = 144.0
+  let h = 48.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+  let enabled = signals::signal(true)
+  let reads = [0]
+  let counts : Array[Int] = []
+  let targets : Array[ui::ShaderTarget] = []
+  let handles : Array[ui::EffectLayer] = []
+  let build = fn(root : view::View) {
+    root.fill().ground(ui::rgba(10, 10, 10, 255))
+    let a = ui::ShaderTarget::new(1, 2)
+    let b = ui::ShaderTarget::new(1, 1)
+    let c = ui::ShaderTarget::new(1, 1)
+    let blue = Bytes::new(4)
+    blue[2] = 192.to_byte()
+    blue[3] = 255.to_byte()
+    let red = Bytes::new(4)
+    red[0] = 240.to_byte()
+    red[3] = 255.to_byte()
+    film_check(a.upload_rgba(effect_input_pixels(128, 224), 1, 2), "green input")
+    film_check(b.upload_rgba(blue, 1, 1) && c.upload_rgba(red, 1, 1), "blue and red inputs")
+    for target in [a, b, c] {
+      target.bind(root)
+      targets.push(target)
+    }
+    for i in 0..<3 {
+      let r = if i == 2 { "(invar_tex0(uv).r + invar_tex3(uv).r) * 0.5" } else { "invar_tex0(uv).r" }
+      let z = if i == 0 { "invar_tex0(uv).b" } else { "invar_tex2(uv).b" }
+      let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(" + r + ", invar_tex1(uv).g, " + z + ", 1.0); }")
+      let inputs = if i == 0 { [a] } else if i == 1 { [a, b] } else { [a, b, c] }
+      root.box(fn(card : view::View) {
+        card.over_xy(i.to_double() * 48.0, 0.0).width(48.0).height(48.0).ground(ui::rgba(64, 12, 32, 255))
+        handles.push(ui::effect_layer(card, fn() {
+          if !enabled.get() { return ui::Effect::none() }
+          guard pass.get(card) is Some(sh) else { abort("shader compile") }
+          ui::Effect::shader(sh).with_inputs(inputs)
+        }))
+      })
+    }
+  }
+  let t = native_tester(build, w, h, scale, None, false, -1, true, false, 0.0, on_begun=fn() {
+    hostapi::set_layer_read_hook(fn(_, _, _) { reads[0] += 1; 0 })
+    hostapi::set_layer_read_async_hooks(fn(_) { reads[0] += 1; 0 }, fn(_, _, _) { reads[0] += 1; 0 }, fn(_) { () })
+    hostapi::set_shader_hooks(host::shader_create, host::shader_destroy, fn(sh, dst, pw, ph, us, nu, ids, n, flags) {
+      counts.push(n)
+      host::shader_run(sh, dst, pw, ph, us, nu, ids, n, flags)
+    })
+  })
+  let paths : Array[String] = []
+  for frame in 0..<5 {
+    if frame == 1 {
+      film_check(targets[0].upload_rgba(effect_input_pixels(208, 56), 1, 2), "same-id update")
+    }
+    if frame == 2 || frame == 3 {
+      enabled.set(frame == 3)
+      film_check(t.frame_as_host(), "the toggle requests a frame")
+    } else {
+      if frame == 4 {
+        targets[0].destroy()
+      }
+      t.frame(ms=16.0)
+    }
+    film_check(handles.length() == 3, "three effects")
+    for el in handles {
+      film_check(el.is_active() == (frame != 2 && frame != 4), "flat on disable or release")
+    }
+    let path = film_test_tmp("effect-inputs-\{frame}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot")
+    paths.push(path)
+  }
+  film_check(counts == [2, 3, 4, 2, 3, 4, 2, 3, 4], "one run per effect and write")
+  film_check(reads[0] == 0, "no intermediate layer readback")
+  t.dispose()
+  for frame in 0..<5 {
+    let flat = frame == 2 || frame == 4
+    let px = decode_png_rgba(paths[frame], 288, 96)
+    remove_file(paths[frame])
+    for i in 0..<3 {
+      for y in [12, 84] {
+        let k = (y * 288 + i * 96 + 48) * 4
+        let r = if !flat && i == 2 { 152 } else { 64 }
+        let g = if flat { 12 } else if frame == 0 {
+          if y < 48 { 128 } else { 224 }
+        } else {
+          if y < 48 { 208 } else { 56 }
+        }
+        let b = if !flat && i > 0 { 192 } else { 32 }
+        let (pr, pg, pb) = (px[k].to_int(), px[k + 1].to_int(), px[k + 2].to_int())
+        film_check(
+          (pr - r).abs() <= 1 && (pg - g).abs() <= 1 && (pb - b).abs() <= 1 && px[k + 3].to_int() == 255,
+          "frame \{frame} pane \{i} row \{y}: (\{pr},\{pg},\{pb}) vs (\{r},\{g},\{b})",
+        )
+      }
+    }
+  }
+}
+
+fn effect_inputs_assert_card_rgb(
+  path : String,
+  w : Int,
+  h : Int,
+  want_r : Int,
+  want_g : Int,
+  want_b : Int,
+  label : String,
+) -> Unit {
+  let px = decode_png_rgba(path, w, h)
+  let k = ((h / 2) * w + (w / 2)) * 4
+  let (r, g, b) = (px[k].to_int(), px[k + 1].to_int(), px[k + 2].to_int())
+  remove_file(path)
+  film_check(
+    (r - want_r).abs() <= 2 && (g - want_g).abs() <= 2 && (b - want_b).abs() <= 2,
+    "\{label}: got (\{r},\{g},\{b}) expected (\{want_r},\{want_g},\{want_b})",
+  )
+}
+
+test "film_effect_layer_async_input_reset_fallback_no_black_quad" {
+  host::install()
+  let w = 96.0
+  let h = 48.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+  let targets : Array[ui::ShaderTarget] = []
+  let handles : Array[ui::EffectLayer] = []
+  let poke = signals::signal(0)
+  let build = fn(root : view::View) {
+    root.fill().ground(ui::rgba(10, 10, 10, 255))
+    let light = ui::ShaderTarget::new(1, 1)
+    light.bind(root)
+    targets.push(light)
+    let pass = ui::GpuPass::portable(
+      "vec4 invar_frag(vec2 uv) { return vec4(invar_tex0(uv).rgb * invar_tex1(uv).rgb, 1.0); }",
+    )
+    root.box(fn(card : view::View) {
+      card.over_xy(8.0, 8.0).width(80.0).height(32.0).ground(ui::rgba(240, 180, 60, 255))
+      handles.push(ui::effect_layer(card, fn() {
+        guard pass.get(card) is Some(sh) else { abort("shader compile") }
+        ui::Effect::shader(sh).with_inputs([light])
+      }))
+    })
+    root.box(fn(dot : view::View) {
+      dot.over_xy(0.0, 0.0).width(2.0).height(2.0).ground(fn() {
+        ui::rgba(10 + poke.get(), 10, 10, 255)
+      })
+    }) |> ignore
+  }
+  let t = native_tester(build, w, h, scale, None, false, -1, true, false, 0.0)
+  let light = targets[0]
+  let lid = light.layer_id()
+  let settle = fn() {
+    poke.set(poke.untracked() + 1)
+    for _ in 0..<4 { t.frame(ms=16.0) }
+  }
+  let shots : Array[(String, String, Int, Int, Int)] = []
+  let snap = fn(tag : String, want_active : Bool, r : Int, g : Int, b : Int) {
+    film_check(handles[0].is_active() == want_active, "\{tag}: active=\{handles[0].is_active()}")
+    let path = film_test_tmp("effect-inputs-reset-\{tag}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot \{tag}")
+    shots.push((tag, path, r, g, b))
+  }
+  hostapi::set_display_capture_stream_support_hook(fn() { true })
+  hostapi::set_display_capture_stream_hooks(fn(_, _, _, _, _) { 7 }, fn(_) { () })
+  hostapi::set_display_capture_hook(fn(_, _, _) { 9 })
+  film_check(ui::display_capture_stream_start(0, light) == 7, "stream start")
+  settle()
+  snap("before-first-frame", false, 240, 180, 60)
+  let half = Bytes::new(4)
+  half[0] = 128.to_byte()
+  half[1] = 128.to_byte()
+  half[2] = 128.to_byte()
+  half[3] = 255.to_byte()
+  film_check(hostapi::layer_upload_rgba(lid, 1, 1, half), "stream frame upload")
+  t.post(hostapi::system_channel, "{\"display_capture_stream\":{\"id\":7,\"layer\":\{lid},\"ok\":true,\"w\":1,\"h\":1}}")
+  settle()
+  snap("stream-active", true, 120, 90, 30)
+  // Simulate GPU reset + stream failure, then new stream start/stop, then failed single capture
+  hostapi::layer_destroy(lid)
+  ui::view_outside_event(22, 0, 0)
+  settle()
+  snap("after-reset", false, 240, 180, 60)
+  t.post(hostapi::system_channel, "{\"display_capture_stream\":{\"id\":7,\"layer\":\{lid},\"ok\":false,\"w\":0,\"h\":0}}")
+  settle()
+  snap("stream-failed-after-reset", false, 240, 180, 60)
+  film_check(ui::display_capture_stream_start(0, light) == 7, "stream2 start")
+  settle()
+  snap("stream2-no-frame", false, 240, 180, 60)
+  ui::display_capture_stream_stop(7)
+  settle()
+  snap("stream2-stopped", false, 240, 180, 60)
+  film_check(ui::display_capture_to_target(0, light) == 9, "capture start")
+  settle()
+  snap("capture-in-flight", false, 240, 180, 60)
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":9,\"layer\":\{lid},\"ok\":false,\"w\":0,\"h\":0}}")
+  settle()
+  snap("capture-failed", false, 240, 180, 60)
+  t.dispose()
+  for shot in shots {
+    let (tag, path, r, g, b) = shot
+    effect_inputs_assert_card_rgb(path, 192, 96, r, g, b, tag)
+  }
+}
