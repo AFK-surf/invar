@@ -15,8 +15,9 @@ import "view"
 
 ///|
 /// What content `c`'s picture is drawn again from (Ctx::picture_again): where it was drawn and as big and opaque, in which
-/// clip (none: not seen, asked for ahead alone), whether with circular corners (View::circular_corners), and whether its
-/// source was one of shapes then (picture_shapes), its box set on the pixels by that.
+/// clip (none: not seen, asked for ahead alone), how it waits for its decode in a list (`waits`, list_picture_waits),
+/// whether with circular corners (View::circular_corners), and whether its source was one of shapes then (picture_shapes),
+/// its box set on the pixels by that.
 struct PaintedPicture {
   c : view::Content
   x : Double
@@ -26,6 +27,7 @@ struct PaintedPicture {
   s : Double
   a : Double
   clip : Option[FixedArray[Double]]
+  waits : ListPictureWait
   apart : Bool
   window : Bool
   round : Bool
@@ -601,7 +603,8 @@ struct ListRiding {
   // (whether `kept` tells all the glyphs it draws from: RideKept's `told`, each of its rows' so)
   mut told : Bool
   mut pictures : Array[RideSpot]
-  // (what it leaves out as it is walked: list_cull_none where it may leave out nothing, zz_invar_list_tree_cull.pion)
+  // (what it leaves out as it is walked, its pictures far from what its column shows among it: list_cull_none where it
+  // may leave out nothing, zz_invar_list_tree_cull.pion)
   cull : ListCull
 }
 
@@ -2863,8 +2866,10 @@ fn ride_part_copied(e : PaintedNode, x : Double, y : Double) -> Unit {
 /// what it draws anew each time, where it was among its instances kept (no closure made for it: one a node); of the
 /// list drawn whole as one, one of its pictures (ListRiding's). What is no picture, or is in its bones, draws nothing
 /// here and asks for none (Ctx::view_picture, Ctx::view_unseen): none of the row's nor the list's (a list holding a
-/// node seen through or cut off wholly was drawn anew every frame for it, till 2026-11-15).
-fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
+/// node seen through or cut off wholly was drawn anew every frame for it, till 2026-11-15). One that `waits`
+/// (list_picture_waits) may be left out (Ctx::ride_draw): asked again wherever its row is drawn again, and none of the
+/// list's, which is told how near it lies instead (ListCull).
+fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true, waits~ : ListPictureWait = list_waits_none) -> Unit {
   guard c.image is Some(_) && c.bones == 0L else { return }
   let riding = row_riding.v
   picture_last[6] = -1
@@ -2875,13 +2880,13 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
     self.last_paint_picture(at, c, x, y, s, a, seen, ux, uy)
     return
   }
-  self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
+  let left = self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap, waits=waits)
   // (where it is among the row's told anew each time: gone through, never copied with the row's other parts)
   last_paint_anew()
   let spot = RideSpot::{
     at,
     end: self.ninst,
-    p: self.painted_picture(c, x, y, s, a, seen, ux, uy),
+    p: self.painted_picture(c, x, y, s, a, seen, ux, uy, waits=waits),
     fuse: ride_no_fuse,
     fuse_clip: ride_no_fuse_clip,
     fuse_apart: false,
@@ -2895,6 +2900,9 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
       picture_last[6] = r.spots.length() - 1
     }
     Option::None => ()
+  }
+  if left {
+    return
   }
   list_picture(spot)
   picture_last[7] = match list_riding.v {
@@ -2915,7 +2923,7 @@ fn picture_shapes(c : view::Content) -> Bool {
 
 ///|
 /// What content `c`'s picture, drawn so (`seen`) in the clip open now or asked for ahead, is drawn again from.
-fn Ctx::painted_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux : Double, uy : Double) -> PaintedPicture {
+fn Ctx::painted_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux : Double, uy : Double, waits~ : ListPictureWait = list_waits_none) -> PaintedPicture {
   let k = clip_top()
   PaintedPicture::{
     c,
@@ -2926,6 +2934,7 @@ fn Ctx::painted_picture(self : Ctx, c : view::Content, x : Double, y : Double, s
     s,
     a,
     clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
+    waits,
     apart: clip_is_apart(k),
     window: clip_is_window(k),
     round: self.corners_round,
@@ -2955,23 +2964,24 @@ fn PaintedPicture::moved(self : PaintedPicture, e : FixedArray[Double], dx : Dou
     }
     Option::None => Option::None
   }
-  PaintedPicture::{ ..self, x: self.x + dx, y: self.y + dy, ux: self.ux + dx, uy: self.uy + dy, clip }
+  PaintedPicture::{ ..self, x: self.x + dx, y: self.y + dy, ux: self.ux + dx, uy: self.uy + dy, clip, waits: self.waits.moved(e, dx, dy) }
 }
 
 ///|
-/// Picture `p` drawn again where it was, after the frame's instances; one not seen asked for again.
-fn Ctx::picture_again(self : Ctx, p : PaintedPicture) -> Unit {
+/// Picture `p` drawn again where it was, after the frame's instances; one not seen asked for again. Whether it is left
+/// out of the list being walked (Ctx::ride_draw).
+fn Ctx::picture_again(self : Ctx, p : PaintedPicture) -> Bool {
   guard p.clip is Some(cl) else {
-    self.view_unseen(p.c, p.s)
-    return
+    return self.ride_draw(p.c, p.x, p.y, p.s, p.a, false, waits=p.waits)
   }
   let round = self.corners_round
   self.corners_round = p.round
   ride_push_moved_clip(cl, cl, 0.0, 0.0, p.apart, p.window)
   // (none is kept in what is lifted or in perspective: each may set itself on the pixels)
-  self.view_picture(p.c, p.x, p.y, p.s, p.a, ux=p.ux, uy=p.uy, allow_snap=true)
+  let left = self.ride_draw(p.c, p.x, p.y, p.s, p.a, true, ux=p.ux, uy=p.uy, allow_snap=true, waits=p.waits)
   pop_clip()
   self.corners_round = round
+  left
 }
 
 ///|
@@ -2995,25 +3005,37 @@ fn Ctx::ride_spot_again(self : Ctx, sp : RideSpot) -> Int {
 }
 
 ///|
-/// Content `c`'s picture drawn (`seen`), or asked for where it is not seen.
-fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
+/// Content `c`'s picture drawn (`seen`), or asked for where it is not seen; one that `waits` (list_picture_waits), far
+/// from what the list being walked shows, is left out before any loading, polling or animation.
+fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true, waits~ : ListPictureWait = list_waits_none) -> Bool {
+  let n = waits.shown
+  if !n.is_empty() && list_riding.v is Some(l) && !l.cull.shown.is_empty() &&
+  !l.picture_near(n, x, y, c.w * s, c.h * s, s) {
+    l.leave_picture(n, x, y, c.w * s, c.h * s, s)
+    // A row with an edge to fold needs to see this picture when it comes into range.
+    if seen { picture_last[5] = 1 }
+    return true
+  }
   if seen {
     self.view_picture(c, x, y, s, a, ux=ux, uy=uy, allow_snap=allow_snap)
   } else {
     self.view_unseen(c, s)
   }
+  false
 }
 
 ///|
-/// The picture `p` of spot `sp`, one kept, drawn again where `p` says, its node's look baked into it as it was.
-fn Ctx::spot_picture(self : Ctx, sp : RideSpot, p : PaintedPicture) -> Unit {
+/// The picture `p` of spot `sp`, one kept, drawn again where `p` says, its node's look baked into it as it was. Whether it
+/// is left out of the list being walked (Ctx::ride_draw).
+fn Ctx::spot_picture(self : Ctx, sp : RideSpot, p : PaintedPicture) -> Bool {
   let at = self.ninst
-  self.picture_again(p)
+  let left = self.picture_again(p)
   if sp.look.length() > 0 {
     for q in at..<self.ninst {
       node_look_write(self.inst, q * inst_size, sp.look[0], sp.look[1], sp.look[2], p.s, sp.look[3] != 0.0)
     }
   }
+  left
 }
 
 ///|
@@ -3135,7 +3157,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     self.ride_copy(k, from, sp.at, dx, dy)
     let at = self.ninst
     let p = sp.p.moved(e, dx, dy)
-    self.spot_picture(sp, p)
+    let left = self.spot_picture(sp, p)
     let end = self.ninst
     // (the edge it took in as it was kept: taken in again where it is drawn as it was, cut then by the ring's clip
     // moved as the row is; else the ring drawn on its own after it, as its node drew it, in that clip, and kept so
@@ -3158,7 +3180,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
       pop_clip()
     }
     // (of the list drawn whole as one it is in, one of its pictures: ListRiding's)
-    if list_riding.v is Some(_) {
+    if list_riding.v is Some(_) && !left {
       list_picture(RideSpot::{ ..sp, at, end, p, fuse, fuse_clip })
     }
     from = sp.end
@@ -4269,9 +4291,10 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// window drawing it `s` times as big, (dx, dy) off that as the column has it scrolled now, the column's clip `hc` (the
 /// clip it is in now, square): what it holds drawn in a clip open from here (popped as it ends, with what it opened
 /// since there were `clips` clips and `rings` edges open: view_paint's).
-/// Where it may leave out what lies far from what its column shows as it is walked (`cull`, its column scrolling `across`
-/// or down in a window `ww` by `wh`): ListCull.
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0, heading~ : Double = 0.0) -> Unit {
+/// Where the column bounds its pictures (`pictures`, `across` or down), they are asked for only near what
+/// that shows, and where it may (`cull`, in a window `ww` by `wh`) what lies far from that is left out as it is walked:
+/// ListCull.
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, pictures~ : Bool = false, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0, heading~ : Double = 0.0) -> Unit {
   let k = clip_top()
   let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   // (a card's rounded corners it is in kept apart, where the window has them: none of what it holds moves them)
@@ -4310,7 +4333,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     kept: empty_ride_kept,
     told: true,
     pictures: empty_ride_spots,
-    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none },
+    cull: if pictures { list_cull_begin(cull, k, hc, dx, dy, ww, wh, across, heading) } else { list_cull_none },
   }))
   if scroll_fastpath_attrib_enabled.v {
     scroll_attrib_drop_flat(id)
@@ -4648,13 +4671,19 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
     // (left uncut to the window: what of it lies off it left out once the frame is drawn, where that may be)
     view_list_left_past.v = true
   }
-  offsets_flat.push(l.by)
-  // (its column going on by itself (a fling, a wheel's notches easing in, what shows past an end going back): painted
-  // anew each frame till that ends, as it is drawn moved so, nothing else telling the paint)
+  self.list_painted_as_scrolled(l.by, "view_ride.pion:list_ride_flat")
+}
+
+///|
+/// What column `by` scrolls painted anew as it scrolls, no header of its moving it: where that goes on by itself (a fling,
+/// a wheel's notches easing in, what shows past an end going back), each frame till it ends, as nothing else tells the
+/// paint.
+fn Ctx::list_painted_as_scrolled(self : Ctx, by : Int, loc : String) -> Unit {
+  offsets_flat.push(by)
   match view_app.v {
     Some(tree) =>
-    match tree.glide_end_of(l.by) {
-      Some(end) => self.glide_flat_read(end, loc="view_ride.pion:list_ride_flat")
+    match tree.glide_end_of(by) {
+      Some(end) => self.glide_flat_read(end, loc~)
       Option::None => ()
     }
     Option::None => ()
@@ -4736,6 +4765,10 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     }
     nav_page_layer_page_done(l.id)
     ride_let_go(l.id)
+    // (nothing drawn but something left out, no header to tell how far its column may scroll before that shows)
+    if l.cull.any {
+      self.list_painted_as_scrolled(l.by, "view_ride.pion:list_ride_end")
+    }
     return
   }
   let e = l.clip
@@ -4887,15 +4920,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     if scroll_fastpath_attrib_enabled.v {
       scroll_attrib_finish_active(l.id, true, why, None, "", n)
     }
-    offsets_flat.push(l.by)
-    match view_app.v {
-      Some(tree) =>
-      match tree.glide_end_of(l.by) {
-        Some(end) => self.glide_flat_read(end, loc="view_ride.pion:list_ride_end")
-        Option::None => ()
-      }
-      Option::None => ()
-    }
+    self.list_painted_as_scrolled(l.by, "view_ride.pion:list_ride_end")
     return
   }
   // (its instances, each of its rows kept among them by a header (Ctx::ride_head) in one place, the room after it
@@ -5312,41 +5337,34 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
 }
 
 ///|
-/// Whether each picture of list kept `k` (its `pictures`) draws now what it drew as it was kept, among the instances
-/// kept for it: each drawn once more where it was drawn then, in the clip it was drawn in, after the frame's, and
-/// taken off again (what drawing it asks, a decode of the size it is drawn at, its being drawn this frame
-/// (ImageEntry's `used`), done so as when it is drawn); one not seen asked for again. A picture decoded since, fading
-/// in, a frame of a GIF that moves, one standing in for another: drawn otherwise, the list gone through again.
+/// Reuse only a settled group whose primary textures still serve the same sizes. Missing, changing
+/// or evicted pictures need the walk to decide whether they are close enough to request. Checking
+/// a group must never paint it, poll a decode or start a fade.
 fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
-  let n0 = self.ninst
-  let mut same = true
-  for sp in k.pictures() {
-    let n = self.ride_spot_again(sp)
-    if n != sp.end - sp.at {
-      same = false
-    } else if n > 0 {
-      let s = self.inst
-      let a = k.inst
-      let b = n0 * inst_size
-      let o = sp.at * inst_size
-      if o + n * inst_size <= a.length() {
-        for j in 0..<(n * inst_size) {
-          if s[b + j] != a[o + j] {
-            same = false
-            break
-          }
-        }
-      } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:list_pictures_same") }
+  let pictures = k.pictures()
+  let ready : Array[(String, ImageEntry)] = Array::with_capacity(pictures.length())
+  for sp in pictures {
+    let p = sp.p
+    let c = p.c
+    guard c.image is Some((src, stand_in, most)) && p.placed_still() else { return false }
+    let seen = p.clip is Some(_)
+    let (w, h) = self.view_image_size(c, p.s, seen && stand_in == "" && p.shapes)
+    guard self.image_for_kept(src, w, h, view_image_fit(c), most, seen) is Some(e) else { return false }
+    if seen {
+      // A tinted inset can have a matte before its image. The image is always last.
+      if sp.end <= sp.at { return false }
+      let at = (sp.end - 1) * inst_size
+      if k.inst[at + 5] != 4.0f || k.inst[at + 20] != e.id.to_float() { return false }
     }
-    self.ninst = n0
-    self.trim_shape_tile_spans()
-    if !same {
-      break
-    }
+    ready.push((src, e))
   }
-  self.ninst = n0
-  self.trim_shape_tile_spans()
-  same
+  // Only the chosen group follows and keeps its textures alive.
+  for pair in ready {
+    let (src, e) = pair
+    image_decodes_read(src)
+    image_used(e, self.frame_no)
+  }
+  true
 }
 
 ///|
@@ -5446,8 +5464,9 @@ fn Ctx::island_in_list(self : Ctx, k0 : Int) -> Unit {
 /// opaque, laid out, as big, set on the pixels and its words as big as then, moved by whole pixels; the host keeping its
 /// group.
 /// One that left out what lay far from what its column showed as it was walked (RideKept's `cull_out`): only where it may
-/// leave out so now (`cull_ok`) and none of that may show where it is drawn now (list_cull_clear).
-fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, sdx : Double, sdy : Double, cull_ok~ : Bool = false) -> Option[RideKept] {
+/// leave out so now (`cull_ok`; one walked whole, its `cut_across` none, left out pictures alone: `pictures_ok`) and none
+/// of that may show where it is drawn now (list_cull_clear).
+fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, sdx : Double, sdy : Double, pictures_ok~ : Bool = false, cull_ok~ : Bool = false) -> Option[RideKept] {
   guard ride_kept.get(id) is Option::Some(k) else {
     if scroll_fastpath_attrib_enabled.v {
       scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "cold (no kept group)", None, Some(tree))
@@ -5523,10 +5542,11 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   let out = k.cull_out()
   if !out.is_empty() {
     let cs = clip_stack
-    if !cull_ok ||
+    let may = if k.cut_across().is_empty() { pictures_ok } else { cull_ok }
+    if !may ||
     !list_cull_clear(out, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, cs[at], cs[at + 1], cs[at + 2], cs[at + 3], list_cull_win[0], list_cull_win[1]) {
       if scroll_fastpath_attrib_enabled.v {
-        if cull_ok {
+        if may {
           scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "scrolled out of cull band", None, Some(tree))
         }
       }

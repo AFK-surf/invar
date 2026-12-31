@@ -1,0 +1,1065 @@
+// A list drawn whole as one (ListRiding) asks for its pictures near what its column shows alone, those in a scroller of its
+// own as one drawn flat does, once some of that scroller shows (ListRiding::picture_near): cut short or walked whole, its rows
+// drawn anew or as kept; one left out till then comes as its column brings it near, the list moved by its header alone
+// meanwhile.
+
+import "collections"
+import "paint"
+import "signals"
+import "view"
+
+let lpn_w : Double = 402.0
+
+let lpn_h : Double = 874.0
+
+// (strips a page holds, tiles a strip holds: each strip 91 high, 125 below the one before; its tiles 78 apart)
+let lpn_strips : Int = 6
+
+let lpn_tiles : Int = 12
+
+fn lpn_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_invar_list_pictures_near_test.pion")
+  }
+}
+
+// (what holds a strip's pictures: a list scrolled across, a card that cuts them to its edge, or a box that cuts nothing)
+enum LpnStrip {
+  LpnAcross
+  LpnCut
+  LpnOpen
+}
+
+// (how a tile shows elsewhere than it is laid out, or past that: turned, moved by the clock, moved by a still look of its
+// own, blurred)
+enum LpnStray {
+  LpnTurned
+  LpnMoved
+  LpnLooked
+  LpnBlurred
+}
+
+// (what holds a page's column: the window, at its foot; one 900 down a column of its own, as wide and high as the window;
+// a box that cuts it to the window, brought up from 900 down; one that opens over it, its top 8 above the column's)
+enum LpnHeld {
+  LpnFoot
+  LpnDown
+  LpnRising
+  LpnOpening
+}
+
+// (a page: a column 300 high holding strips of pictures)
+struct LpnPage {
+  // (its column's edges faded, which has it drawn flat; else whole as one)
+  flat : Bool
+  // (a mark raised over a shade beside it: its list walked whole, cut short nowhere)
+  raised : Bool
+  // (its column in a card cut to round corners)
+  round : Bool
+  // (every third tile seen through)
+  faint : Bool
+  // (each tile edged in this, 0 none, its strip and the card that is in cut to round corners)
+  edge : Int64
+  // (a ring round each tile: drawn flat, such a picture is asked for wherever it is)
+  ringed : Bool
+  // (how wide each tile is: its edges on whole pixels, or set on them as it is drawn)
+  wide : Double
+  // (one picture standing in for each tile's till that is decoded)
+  still : Bool
+  // (the strip drawn stretched, what it holds elsewhere than it is laid out; -1 none)
+  pulled : Int
+  // (each tile shown so)
+  stray : Option[LpnStray]
+  // (no titles, the first strip this far down: nothing drawn till it shows)
+  bare : Double
+  // (a column that holds it drawn flat, or whole as one, as it is)
+  held : LpnHeld
+  strip : LpnStrip
+  strips : Int
+  // (the first tile of each strip that is a picture)
+  from : Int
+}
+
+let lpn_plain : LpnPage = LpnPage::{
+  flat: false,
+  raised: false,
+  round: false,
+  faint: false,
+  edge: 0L,
+  ringed: false,
+  wide: 70.0,
+  still: false,
+  pulled: -1,
+  stray: Option::None,
+  bare: 0.0,
+  held: LpnFoot,
+  strip: LpnAcross,
+  strips: lpn_strips,
+  from: 0,
+}
+
+let lpn_still : String = "lpn/still.png"
+
+fn lpn_src(strip : Int, tile : Int) -> String {
+  "lpn/\{strip}-\{tile}.png"
+}
+
+// (which strip `src` is of)
+fn lpn_strip(src : String) -> Double {
+  parse_double_token(src.split("/")[1])
+}
+
+// (what moves on a page: its column, its second strip across, the column that is held in, how far it is brought up or its
+// box opened, how high it is, and a mark beside it that changes colour)
+struct LpnMoves {
+  scroll : view::Scroll
+  across : view::Scroll
+  around : view::Scroll
+  by : signals::Signal[Double]
+  tall : signals::Signal[Double]
+  mark : signals::Signal[Bool]
+}
+
+fn lpn_build(root : view::View, p : LpnPage, m : LpnMoves) -> Unit {
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(mark : view::View) {
+    mark.over_xy(0.0, 0.0).size(8.0, 8.0).ground(fn() { if m.mark.get() { 0x332211FFL } else { 0x112233FFL } }).over_scrim(p.raised)
+  })
+  match p.held {
+    LpnFoot => { root.box(fn(card : view::View) { lpn_column(card.over_xy(0.0, 574.0), p, m) }) }
+    LpnDown => {
+      root.box(fn(page : view::View) {
+        page.fill()
+        page.scrolls(m.around, fn(held : view::View) {
+          held.as_col()
+          held.box(fn(gap : view::View) { gap.size(lpn_w, 900.0).shrink(0.0) })
+          held.box(fn(card : view::View) { lpn_column(card.shrink(0.0), p, m) })
+        }, fades=p.flat, fill=false)
+      })
+    }
+    LpnRising => {
+      root.box(fn(page : view::View) {
+        page.fill().clips(true)
+        page.box(fn(card : view::View) { lpn_column(card.over_xy(0.0, 900.0).offset(fn() { (0.0, -m.by.get()) }), p, m) })
+      })
+    }
+    LpnOpening => {
+      root.box(fn(opening : view::View) {
+        opening.over_xy(0.0, 566.0).width(lpn_w).height(fn() { Some(m.by.get()) }).clips(true)
+        opening.box(fn(card : view::View) { lpn_column(card.over_xy(0.0, 8.0), p, m) })
+      })
+    }
+  }
+  if p.raised {
+    root.box(fn(shade : view::View) { shade.over(true).scrim_under().ground(0x00000020L) })
+  }
+}
+
+fn lpn_column(card : view::View, p : LpnPage, m : LpnMoves) -> Unit {
+  card.width(lpn_w).height(fn() { Some(m.tall.get()) })
+  if p.round {
+    card.radius(24.0).clips(true)
+  }
+  card.scrolls(m.scroll, fn(held : view::View) {
+    held.as_col().gap(12.0)
+    if p.bare > 0.0 {
+      held.box(fn(gap : view::View) { gap.size(lpn_w, p.bare - 12.0).shrink(0.0) })
+    }
+    for r in 0..<p.strips {
+      held.box(fn(part : view::View) {
+        part.as_col().gap(6.0).width(lpn_w).shrink(0.0)
+        if p.edge != 0L {
+          part.radius(16.0).clips(true)
+        }
+        if p.bare <= 0.0 {
+          part.box(fn(title : view::View) { title.size(100.0, 16.0).shrink(0.0).words("Strip \{r}") })
+        }
+        part.box(fn(strip : view::View) {
+          strip.size(lpn_w, 91.0).shrink(0.0)
+          if p.edge != 0L {
+            strip.radius(16.0)
+          }
+          if r == p.pulled {
+            strip.stretches(8.0)
+          }
+          let hold = fn(tiles : view::View) {
+            tiles.as_row().gap(8.0)
+            for c in 0..<lpn_tiles {
+              tiles.box(fn(tile : view::View) {
+                tile.size(p.wide, 91.0).shrink(0.0).radius(8.0)
+                if c >= p.from {
+                  tile.image(Some((lpn_src(r, c), if p.still { lpn_still } else { "" }, 0))).image_fades(false)
+                }
+                if p.edge != 0L {
+                  tile.clips(true).edge((1.0, p.edge))
+                }
+                if p.ringed {
+                  tile.ring((1.0, 0.0, 0x223344FFL))
+                }
+                if p.faint && c % 3 == 1 {
+                  tile.alpha(0.0)
+                }
+                match p.stray {
+                  Some(LpnTurned) => { tile.turn(0.5) }
+                  Some(LpnMoved) => cycle_look(tile, 1000.0, fn(at) { look(dx=-300.0 * at) })
+                  Some(LpnLooked) => { tile.visual_look(fn(_) { (1.0, -300.0, 0.0, 1.0e300) }) }
+                  Some(LpnBlurred) => { tile.blur(4.0) }
+                  Option::None => ()
+                }
+              })
+            }
+          }
+          match p.strip {
+            LpnAcross => { strip.scrolls(if r == 1 { m.across } else { view::Scroll::across() }, hold, fades=false, fill=false) }
+            LpnCut => hold(strip.clips(true))
+            LpnOpen => hold(strip)
+          }
+        })
+      })
+    }
+  }, fades=p.flat, fill=false)
+}
+
+struct LpnTester {
+  t : Tester
+  m : LpnMoves
+  mut at : Double
+}
+
+fn lpn_tester(p : LpnPage, groups~ : Bool = true, down~ : Double = 0.0, tall~ : Double = 300.0, effect_of? : (view::View, LpnMoves) -> Unit) -> LpnTester {
+  let images : Array[(String, Int, Int)] = []
+  for r in 0..<p.strips {
+    for c in 0..<lpn_tiles {
+      images.push((lpn_src(r, c), 140, 182))
+    }
+  }
+  images.push((lpn_still, 140, 182))
+  let m = LpnMoves::{
+    scroll: view::Scroll::new(),
+    across: view::Scroll::across(),
+    around: view::Scroll::new(),
+    by: signals::signal(0.0),
+    tall: signals::signal(tall),
+    mark: signals::signal(false),
+  }
+  if down > 0.0 {
+    m.scroll.put(down)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    match effect_of {
+      Some(f) => f(root, m)
+      Option::None => ()
+    }
+    lpn_build(root, p, m)
+  }, w=lpn_w, h=lpn_h, platform=1, scale=2.0, time=0.0, images=images)
+  t.set_groups(groups)
+  t.set_rows_on_pixels(true)
+  LpnTester::{ t, m, at: 0.0 }
+}
+
+fn LpnTester::frame(self : LpnTester) -> Unit {
+  self.at = self.at + 16.0
+  self.t.frame_at(self.at)
+}
+
+// (what was asked for so far, each time it was)
+fn LpnTester::asked(self : LpnTester) -> Array[String] {
+  let out : Array[String] = []
+  for l in self.t.image_loads() {
+    out.push(l.0)
+  }
+  out.sort()
+  out
+}
+
+// (a frame on, what was asked for in it, then all of it decoded and a frame on again)
+fn LpnTester::step(self : LpnTester) -> Array[String] {
+  self.frame()
+  let asked = self.asked()
+  self.t.finish_all()
+  self.frame()
+  asked
+}
+
+// (what shows of the last frame, its groups drawn out: its pictures alone, each by its source and where it lies; or all of
+// it, `whole`, each as it is drawn)
+fn LpnTester::shown(self : LpnTester, whole~ : Bool = false) -> Array[String] {
+  let out : Array[String] = []
+  for line in ltc_drawn(lpn_w, lpn_h).shown {
+    let parts : Array[String] = []
+    for part in line.split(" ") {
+      parts.push(part)
+    }
+    if parts[0] == "\{4.0f}" {
+      let src = self.t.image_src(parse_double_token(parts[6]).to_int())
+      out.push(if whole { "\{src} \{parts[1]} \{parts[2]} \{parts[3]} \{parts[4]} \{parts[5]}" } else { "\{src} \{parts[1]} \{parts[2]} \{parts[3]} \{parts[4]}" })
+    } else if whole {
+      out.push(line)
+    }
+  }
+  out.sort()
+  out
+}
+
+fn lpn_held(held : LpnHeld) -> String {
+  match held {
+    LpnFoot => "at the foot"
+    LpnDown => "down a column"
+    LpnRising => "rising"
+    LpnOpening => "in a box opening"
+  }
+}
+
+fn lpn_words(list : Array[String]) -> String {
+  let mut out = ""
+  for s in list { out = out + " " + s }
+  out
+}
+
+// (a column opened at the first of `steps` and scrolled to each, or itself `down` and what holds it moved so, the second
+// strip across to the other: asked for and in sight at each)
+fn lpn_run(p : LpnPage, steps : Array[(Double, Double)], groups~ : Bool = true, down~ : Double = 0.0) -> Array[(Array[String], Array[String])] {
+  let run = lpn_tester(p, groups=groups, down=if p.held is LpnFoot { steps[0].0 } else { down })
+  let out : Array[(Array[String], Array[String])] = []
+  for step in steps {
+    match p.held {
+      LpnFoot => run.m.scroll.put(step.0)
+      LpnDown => run.m.around.put(step.0)
+      LpnRising | LpnOpening => run.m.by.set(step.0)
+    }
+    run.m.across.put(step.1)
+    let asked = run.step()
+    out.push((asked, run.shown()))
+  }
+  let left = run.asked().length()
+  run.t.dispose()
+  lpn_check(left == out[out.length() - 1].0.length(), "nothing asked for once decoded: \{left}")
+  out
+}
+
+// (as a column drawn flat does, at every step: `list` as `flat`)
+fn lpn_alike(list : Array[(Array[String], Array[String])], flat : Array[(Array[String], Array[String])], said : String) -> Unit {
+  for i in 0..<flat.length() {
+    lpn_check(list[i].0 == flat[i].0, "\{said}, step \{i}: \{list[i].0.length()} asked for, \{flat[i].0.length()} drawn flat:\{lpn_words(list[i].0)}")
+    lpn_check(list[i].1 == flat[i].1, "\{said}, step \{i}: in sight\{lpn_words(list[i].1)}, drawn flat\{lpn_words(flat[i].1)}")
+  }
+}
+
+fn lpn_counts(run : Array[(Array[String], Array[String])]) -> Array[Int] {
+  let out : Array[Int] = []
+  for step in run { out.push(step.0.length()) }
+  out
+}
+
+// (`97`: the fourth strip at the column's very edge, `98` a point of it in; `222` and `223` the fifth's so)
+let lpn_steps : Array[(Double, Double)] = [
+  (0.0, 0.0), (20.0, 0.0), (60.0, 0.0), (60.0, 300.0), (97.0, 300.0), (98.0, 300.0), (150.0, 0.0), (222.0, 0.0), (223.0, 0.0), (438.0, 0.0), (300.0, 0.0), (100.0, 0.0), (0.0, 0.0),
+]
+
+test "list pictures near: a column's strips ask for the pictures a flat column's do, at every step it scrolls" {
+  for raised in [false, true] {
+    for round in [false, true] {
+      for p in [
+        LpnPage::{ ..lpn_plain, raised, round },
+        LpnPage::{ ..lpn_plain, raised, round, faint: true },
+        LpnPage::{ ..lpn_plain, raised, round, wide: 70.3 },
+        // (edges seen through, then opaque: each such picture in sight drawn in a clip of its own within its edge; with a
+        // ring as well, each wherever it is)
+        LpnPage::{ ..lpn_plain, raised, round, edge: 0x33445566L },
+        LpnPage::{ ..lpn_plain, raised, round, edge: 0x334455FFL },
+        LpnPage::{ ..lpn_plain, raised, round, edge: 0x334455FFL, ringed: true },
+        // (the eighth tile, at the edge of the margin across: near as its strip shows, no other of its strip nearer)
+        LpnPage::{ ..lpn_plain, raised, round, from: 7 },
+      ] {
+        let said = "raised \{raised}, round \{round}, faint \{p.faint}, wide \{p.wide}, edge \{p.edge}, ringed \{p.ringed}, from \{p.from}"
+        // (as without rings, which has it ask for none of those cut away)
+        let flat = lpn_run(LpnPage::{ ..p, flat: true, ringed: false }, lpn_steps)
+        // (the first strip and two more in sight of the six, a fourth at the sixth step: of their twelve tiles each, those
+        // near what shows, the second strip's others once it is scrolled across)
+        let come = [flat[0].0.length(), flat[4].0.length(), flat[5].0.length()]
+        lpn_check(come == (if p.from == 0 { [24, 28, 36] } else { [3, 7, 8] }) && !flat[3].1.is_empty(), "\{said}, flat:\{ltc_ints(come)} asked for")
+        for groups in [true, false] {
+          if groups || !p.ringed {
+            lpn_alike(lpn_run(p, lpn_steps, groups=groups), flat, "\{said}, groups \{groups}")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "list pictures near: a column opened far down asks for the strips above as each shows again" {
+  // (`363`: the third strip at the column's very edge, `362` a point of it in; `238` and `237` the second's so, `113` and
+  // `112` the first's)
+  let steps = [(438.0, 0.0), (363.0, 0.0), (362.0, 0.0), (238.0, 0.0), (237.0, 0.0), (113.0, 0.0), (112.0, 0.0), (0.0, 0.0)]
+  for raised in [false, true] {
+    for round in [false, true] {
+      let p = LpnPage::{ ..lpn_plain, raised, round }
+      let flat = lpn_run(LpnPage::{ ..p, flat: true }, steps)
+      lpn_check(lpn_counts(flat) == [24, 24, 32, 32, 40, 40, 48, 48], "raised \{raised}, round \{round}, flat:\{ltc_ints(lpn_counts(flat))} asked for")
+      lpn_alike(lpn_run(p, steps), flat, "raised \{raised}, round \{round}")
+    }
+  }
+}
+
+test "list pictures near: a column brought into view asks for its strips as each shows" {
+  for at in [
+    // (its first strip 922 down what it is brought up: at the window's very foot at `48`, a point of it in at `49`)
+    ([LpnDown, LpnRising], 0.0, [(0.0, 0.0), (48.0, 0.0), (49.0, 0.0), (200.0, 0.0), (326.0, 0.0)], [0, 0, 8, 16, 24]),
+    // (itself scrolled till that strip lies across its top edge, 862 to 953 down: in the window below that edge, 900, from
+    // the first, the column in it from `27`; its second strip from `114`)
+    ([LpnDown, LpnRising], 60.0, [(0.0, 0.0), (26.0, 0.0), (27.0, 0.0), (113.0, 0.0), (114.0, 0.0), (326.0, 0.0)], [0, 0, 8, 8, 16, 24]),
+    // (its box open to its first strip's top edge at `30`, a point past that at `31`; to its second's at `155`)
+    ([LpnOpening], 0.0, [(0.0, 0.0), (30.0, 0.0), (31.0, 0.0), (155.0, 0.0), (156.0, 0.0), (308.0, 0.0)], [0, 0, 8, 8, 16, 24]),
+  ] {
+    let (ways, down, steps, come) = at
+    for held in ways {
+      for raised in [false, true] {
+        for round in [false, true] {
+          let p = LpnPage::{ ..lpn_plain, raised, round, held }
+          let said = "held \{lpn_held(held)}, itself \{down} down, raised \{raised}, round \{round}"
+          let flat = lpn_run(LpnPage::{ ..p, flat: true }, steps, down=down)
+          lpn_check(lpn_counts(flat) == come, "\{said}, flat:\{ltc_ints(lpn_counts(flat))} asked for")
+          lpn_alike(lpn_run(p, steps, down=down), flat, said)
+        }
+      }
+    }
+  }
+}
+
+test "list pictures near: a list drawn in a window of no size asks for none, and for what it shows as that has one" {
+  for raised in [false, true] {
+    for flat in [true, false] {
+      let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, flat, held: LpnRising })
+      run.t.resize(0.0, 0.0)
+      run.m.by.set(326.0)
+      let none = run.step().length()
+      run.t.resize(lpn_w, lpn_h)
+      let some = run.step().length()
+      run.t.dispose()
+      lpn_check(none == 0 && some == 24, "raised \{raised}, flat \{flat}: \{none} asked for, then \{some}")
+    }
+  }
+}
+
+test "list pictures near: pictures drawn elsewhere than laid out are asked for wherever they are" {
+  for raised in [false, true] {
+    let p = LpnPage::{ ..lpn_plain, raised, pulled: 4 }
+    let flat = lpn_run(LpnPage::{ ..p, flat: true }, [(0.0, 0.0)])
+    lpn_check(lpn_counts(flat) == [36], "raised \{raised}, flat:\{ltc_ints(lpn_counts(flat))} asked for")
+    lpn_alike(lpn_run(p, [(0.0, 0.0)]), flat, "raised \{raised}")
+  }
+}
+
+test "list pictures near: a picture its own look shows elsewhere than it is laid out waits for nothing" {
+  // (where a flat column draws the ninth tile, laid out 624 across, off the 402 it shows and its margin: turned or blurred
+  // there, past its box, moved to within that nine tenths through its cycle)
+  for look in [(LpnTurned, 624.0), (LpnMoved, 349.2), (LpnBlurred, 624.0)] {
+    let (stray, across) = look
+    for strip in [LpnAcross, LpnCut, LpnOpen] {
+      for raised in [false, true] {
+        for flat in [true, false] {
+          let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, flat, strip, stray: Some(stray) })
+          let asked = run.step()
+          run.at = 884.0
+          run.step()
+          let drawn : Array[Double] = []
+          for inst in run.t.drawn_instances() {
+            if inst[5] == 4.0 && run.t.image_src(inst[20].to_int()) == lpn_src(0, 8) { drawn.push(inst[0]) }
+          }
+          run.t.dispose()
+          lpn_check(
+            asked.contains(lpn_src(0, 8)) && (!flat || (drawn.length() == 1 && (drawn[0] - across).abs() < 0.01)),
+            "to be drawn at \{across}, raised \{raised}, flat \{flat}: \{drawn.length()} drawn, asked for\{lpn_words(asked)}",
+          )
+        }
+      }
+    }
+  }
+}
+
+test "list pictures near: a picture a still look of its own moves into sight waits for nothing" {
+  // (the ninth tile, laid out 624 across, off the 402 its column shows and its margin: 300 back from there)
+  for raised in [false, true] {
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, strip: LpnOpen, stray: Some(LpnLooked) })
+    let asked = run.step()
+    run.t.dispose()
+    lpn_check(asked.contains(lpn_src(0, 8)), "raised \{raised}, asked for\{lpn_words(asked)}")
+  }
+}
+
+test "list pictures near: with the cull off a list drawn with it on asks for its pictures wherever they are" {
+  for raised in [false, true] {
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, raised })
+    let near = run.step().length()
+    run.m.mark.set(true)
+    set_view_cull_enabled(false)
+    let asked = run.step()
+    set_view_cull_enabled(true)
+    run.t.dispose()
+    lpn_check(near == 24 && asked.contains(lpn_src(5, 0)), "raised \{raised}: \{near} asked for, then\{lpn_words(asked)}")
+  }
+}
+
+test "list pictures near: a column's first screen takes as many bytes of its strips' pictures as a flat column's" {
+  let side = 32
+  let raw = match raw_premul_of(side, side, FixedArray::make(side * side * 4, 255.to_byte())) {
+    Some(b) => b
+    Option::None => panic("raw_premul_of")
+  }
+  for p in [LpnPage::{ ..lpn_plain, flat: true }, lpn_plain, LpnPage::{ ..lpn_plain, raised: true }] {
+    for r in 0..<lpn_strips {
+      for c in 0..<lpn_tiles {
+        add_image(lpn_src(r, c), raw)
+      }
+    }
+    let run = lpn_tester(p)
+    let asked = run.step().length()
+    let bytes = run.t.host_image_bytes_most()
+    for r in 0..<lpn_strips {
+      for c in 0..<lpn_tiles {
+        forget_image(lpn_src(r, c))
+      }
+    }
+    run.t.dispose()
+    lpn_check(asked == 24 && bytes == 24 * raw.length(), "flat \{p.flat}, raised \{p.raised}: \{asked} asked for, \{bytes} bytes of \{raw.length()} each")
+  }
+}
+
+test "list pictures near: pictures its column alone scrolls are asked for within its margin, before they show" {
+  // (in a box that cuts nothing, in a card that cuts them to its edge)
+  for strip in [LpnOpen, LpnCut] {
+    let cut = strip is LpnCut
+    for raised in [false, true] {
+      let p = LpnPage::{ ..lpn_plain, raised, strip, strips: 24 }
+      // (opened anywhere down it: the strips within the margin of what shows a side, as a flat column's asks for those
+      // nothing else cuts)
+      for down in [0.0, 260.0, 1500.0] {
+        let flat = lpn_tester(LpnPage::{ ..p, flat: true, strip: LpnOpen }, down=down)
+        let want = flat.step()
+        flat.t.dispose()
+        let list = lpn_tester(p, down=down)
+        let asked = list.step()
+        list.t.dispose()
+        lpn_check(want.length() >= 40 && asked == want, "cut \{cut}, raised \{raised}, opened at \{down}: \{asked.length()} asked for, \{want.length()} drawn flat")
+      }
+      // (scrolled down it, by its header alone but where one comes near)
+      let run = lpn_tester(p)
+      let mut y = 0.0
+      while y <= 1500.0 {
+        run.m.scroll.put(y)
+        let asked = run.step()
+        for r in 0..<p.strips {
+          let top = 125.0 * r.to_double() + 22.0 - y
+          let has = asked.contains(lpn_src(r, 0))
+          lpn_check(if has { top <= 600.0 } else { top > 440.0 }, "cut \{cut}, raised \{raised}, scrolled to \{y}: strip \{r} at \{top}, asked for \{has}")
+        }
+        y = y + 10.0
+      }
+      run.t.dispose()
+    }
+  }
+}
+
+test "list pictures near: a moving picture far down a column asks for nothing and wakes nothing till it comes near" {
+  let gif = gif_test_full_rect_frames_gif(8, 6, 6)
+  let key = lpn_src(3, 0)
+  // (its frames alone are handed over as bytes)
+  let of_it = fn(asked : Array[String]) { collections::arr_iter(asked).filter(fn(src) { src.starts_with("bytes:") }).count() }
+  for raised in [false, true] {
+    // (what shows as each of its frames comes, drawn flat, then in a list)
+    let shown : Array[Array[String]] = []
+    for flat in [true, false] {
+      let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, flat })
+      add_image(key, gif)
+      run.step()
+      let far = of_it(run.step())
+      lpn_check(far == 0 && run.t.wanted_why() == "", "raised \{raised}, flat \{flat}: \{far} of its frames asked for far off, woken for \{run.t.wanted_why()}")
+      run.m.scroll.put(240.0)
+      run.step()
+      let near = of_it(run.asked())
+      lpn_check(near >= 2 && run.t.wanted_why() != "", "raised \{raised}, flat \{flat}: \{near} of its frames asked for in sight, woken for \{run.t.wanted_why()}")
+      let frames : Array[String] = []
+      for _ in 0..<8 {
+        run.at = run.at + 68.0
+        run.step()
+        for line in run.shown() {
+          if line.starts_with(key) {
+            frames.push(line)
+          }
+        }
+      }
+      shown.push(frames)
+      // (left behind again, each of its frames decoded by now)
+      run.m.scroll.put(0.0)
+      run.step()
+      run.step()
+      lpn_check(run.t.wanted_why() == "", "raised \{raised}, flat \{flat}: left behind, woken for \{run.t.wanted_why()}")
+      forget_image(key)
+      run.t.dispose()
+    }
+    lpn_check(shown[0].length() == 8 && shown[0][0] != shown[0][1] && shown[1] == shown[0], "raised \{raised}: in a list\{lpn_words(shown[1])}, drawn flat\{lpn_words(shown[0])}")
+  }
+}
+
+test "list pictures near: a column opened far down has the unseen words of what it shows there drawn ahead" {
+  for raised in [false, true] {
+    for flat in [true, false] {
+      hidden_words_asked.clear()
+      fake_ahead.v = Some([])
+      let scroll = view::Scroll::new()
+      scroll.put(1480.0)
+      // (a window 320 high, its rows 40: the thirty-eighth and seven more in sight)
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.fill()
+          if raised {
+            root.box(fn(mark : view::View) { mark.over_xy(0.0, 0.0).size(8.0, 8.0).ground(0x112233FFL).over_scrim(true) })
+          }
+          root.box(fn(column : view::View) {
+            column.over(true, edges=(Some(0.0), Some(10.0), Option::None, Option::None)).size(lpn_w, 300.0)
+            column.scrolls(scroll, fn(rows : view::View) {
+              for i in 0..<100 {
+                rows.box(fn(row : view::View) {
+                  row.size(lpn_w, 40.0).shrink(0.0).clips(true).ground(0xEEEEEEFFL)
+                  // (one of three far above, those in sight)
+                  if i < 3 || (i >= 37 && i < 45) {
+                    row.box(fn(mark : view::View) { mark.size(200.0, 20.0).alpha(0.0).words("Unseen \{i}") })
+                  }
+                })
+              }
+            }, fades=flat, fill=false)
+          })
+          if raised {
+            root.box(fn(shade : view::View) { shade.over(true).scrim_under().ground(0x00000020L) })
+          }
+        },
+        w=lpn_w,
+        h=320.0,
+        scale=2.0,
+      )
+      t.frames(3, ms=16.0)
+      let near = hidden_words_asked.length()
+      fake_ahead.v = Option::None
+      hidden_words_asked.clear()
+      t.dispose()
+      lpn_check(near == 8, "raised \{raised}, flat \{flat}: \{near} rows' words asked for where it opened")
+    }
+  }
+}
+
+test "list pictures near: a list whose pictures wait is moved by its header alone till one comes near" {
+  for raised in [false, true] {
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, raised })
+    let first = run.step().length()
+    lpn_check(first == 24 && image_cache.length() == first, "raised \{raised}: \{first} asked for at first, \{image_cache.length()} kept")
+    let alone = run.t.looks_alone()
+    run.t.fake.clear_scroll_shifts()
+    for k in 1..<10 {
+      run.m.scroll.put(10.0 * k.to_double())
+      run.frame()
+    }
+    let shifts = run.t.fake.scroll_shifts().length()
+    let moved = run.t.looks_alone() - alone
+    lpn_check(shifts == 9 && moved == 9, "raised \{raised}: of 9 steps \{shifts} shifted, \{moved} by its looks alone")
+    lpn_check(run.asked().length() == first, "raised \{raised}: none asked for till one shows: \{run.asked().length()}")
+    run.m.scroll.put(98.0)
+    let asked = run.step().length()
+    lpn_check(asked == first + 8, "raised \{raised}: the next strip's asked for as it shows: \{asked}")
+    // (at rest, a strip more waiting below: no frame asked for, none asked for by one drawn)
+    run.step()
+    lpn_check(run.t.wanted_why() == "" && run.asked().length() == asked, "raised \{raised}: at rest: \{run.t.wanted_why()}")
+    run.t.dispose()
+  }
+}
+
+test "list pictures near: a column whose list draws nothing till a strip shows asks for it then" {
+  for raised in [false, true] {
+    let p = LpnPage::{ ..lpn_plain, raised, bare: 420.0 }
+    let steps = [(0.0, 0.0), (60.0, 0.0), (120.0, 0.0), (121.0, 0.0), (230.0, 0.0), (0.0, 0.0), (300.0, 0.0)]
+    let flat = lpn_run(LpnPage::{ ..p, flat: true }, steps)
+    lpn_check(flat[2].0.is_empty() && flat[3].0.length() == 8, "raised \{raised}: \{flat[2].0.length()} then \{flat[3].0.length()} drawn flat")
+    lpn_alike(lpn_run(p, steps), flat, "raised \{raised}")
+  }
+}
+
+test "list pictures near: a column flicked over a list that draws nothing yet asks for its strips on its way" {
+  let run = lpn_tester(LpnPage::{ ..lpn_plain, bare: 420.0 })
+  run.step()
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  run.t.drag(200.0, 860.0, 200.0, 760.0, steps=4)
+  let mut past = 0
+  for k in 0..<120 {
+    run.t.run_for(16.0)
+    let y = run.m.scroll.at(tree)
+    // (each strip 103 below the one before, the first 420 down: those come, but for one at the column's very edge)
+    let mut least = 0
+    let mut most = 0
+    for r in 0..<lpn_strips {
+      let top = 420.0 + 103.0 * r.to_double() - y
+      if top < 299.0 { least = least + 1 }
+      if top < 301.0 { most = most + 1 }
+    }
+    past = least
+    let asked = run.asked().length()
+    lpn_check(asked >= 8 * least && asked <= 8 * most, "frame \{k}, scrolled to \{y}: \{asked} asked for, \{least} to \{most} strips come")
+  }
+  lpn_check(past >= 2 && !run.shown().is_empty(), "\{past} strips come,\{lpn_words(run.shown())} in sight")
+  run.t.dispose()
+}
+
+test "list pictures near: rows drawn again as kept ask for a picture let go of only as it shows" {
+  let p = LpnPage::{ ..lpn_plain, strips: 24 }
+  for raised in [false, true] {
+    let run = lpn_tester(LpnPage::{ ..p, raised })
+    let mut y = 0.0
+    while y <= 1500.0 {
+      run.m.scroll.put(y)
+      run.step()
+      y = y + 60.0
+    }
+    // (all but what the last paint drew let go of)
+    run.t.ctx().trim_images_to(0.0)
+    let mut had = run.asked().length()
+    y = 1500.0
+    while y >= 0.0 {
+      run.m.scroll.put(y)
+      run.frame()
+      let loads = run.t.image_loads()
+      for i in had..<loads.length() {
+        let top = 125.0 * lpn_strip(loads[i].0) + 22.0 - y
+        lpn_check(top < 300.0 && top + 91.0 > 0.0, "raised \{raised}, scrolled to \{y}: \{loads[i].0} asked for at \{top}")
+      }
+      had = loads.length()
+      run.t.finish_all()
+      run.frame()
+      y = y - 20.0
+    }
+    let back = run.shown(whole=true)
+    run.t.dispose()
+    // (as a page first drawn there)
+    let anew = lpn_tester(LpnPage::{ ..p, raised })
+    anew.step()
+    anew.step()
+    let cold = anew.shown(whole=true)
+    anew.t.dispose()
+    lpn_check(!cold.is_empty() && back == cold, "raised \{raised}: back at its top\{lpn_words(back)}, first drawn there\{lpn_words(cold)}")
+  }
+}
+
+test "list pictures near: a list whose pictures wait is drawn again as kept as the page round it is painted" {
+  for raised in [false, true] {
+    // (and with lists cut nowhere: the window's size not asked, as while something in it is magnified)
+    for cut in [true, false] {
+      let run = lpn_tester(LpnPage::{ ..lpn_plain, raised })
+      list_tree_cull_enabled.v = cut
+      let first = run.step().length()
+      run.step()
+      run.m.mark.set(true)
+      let how = run.t.scroll_fastpath_trace(fn() { run.frame() })
+      let mut said = ""
+      for r in how { said = said + " " + r.to_string() }
+      let asked = run.asked().length()
+      run.t.dispose()
+      // The trace can include the reference frame as well. Both must reuse the header.
+      lpn_check(!how.is_empty() && arr_all(how, fn(r) { r.reason == "kept header" }) && asked == first, "raised \{raised}, cut \{cut}: \{asked} asked for,\{said}")
+    }
+  }
+}
+
+test "list pictures near: a picture let go of is asked for again by a list drawn as kept where it is near alone" {
+  for raised in [false, true] {
+    // (the fourth strip, asked for as it shows, 97 below its column again; each third
+    // tile's picture seen through, drawn nowhere)
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, faint: true })
+    for y in [98.0, 0.0] {
+      run.m.scroll.put(y)
+      run.step()
+    }
+    for strip in [0, 3] {
+      for tile in [0, 1] {
+        let src = lpn_src(strip, tile)
+        let had = run.asked().length()
+        forget_image(src)
+        run.m.mark.toggle()
+        let asked = run.step().length() - had
+        lpn_check(asked == (if strip == 0 { 1 } else { 0 }), "raised \{raised}, \{src} let go of: \{asked} asked for")
+      }
+    }
+    run.t.dispose()
+  }
+}
+
+test "list pictures near: a picture left out draws nothing of what stands in for it" {
+  for raised in [false, true] {
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, still: true })
+    let asked = run.step().length()
+    run.step()
+    let c = run.t.ctx()
+    let mut drawn = 0
+    for i in 0..<c.ninst {
+      if c.inst[i * inst_size + 5] == 4.0f { drawn = drawn + 1 }
+    }
+    let shown = run.shown().length()
+    run.t.dispose()
+    // (the pictures and what stands in for each)
+    lpn_check(asked == 25 && drawn == 18 && shown == 18, "raised \{raised}: \{asked} asked for, \{drawn} drawn, \{shown} in sight")
+  }
+}
+
+test "list pictures near: what a list left out by its clip alone is told clear of it in a window of no size known" {
+  let (none_lo, none_hi) = (list_cull_lo_none, list_cull_hi_none)
+  // (below its column's clip, 100 to 300: ListCull's `out`)
+  let out : Array[Double] = [none_lo, none_hi, none_lo, none_hi, none_lo, 400.0, none_lo, none_hi]
+  lpn_check(list_cull_clear(out, 0.0, 0.0, 0.0, 100.0, 402.0, 300.0, 0.0, 0.0), "clear of its clip")
+  lpn_check(!list_cull_clear(out, 0.0, -97.0, 0.0, 100.0, 402.0, 300.0, 0.0, 0.0), "scrolled till it nears that")
+  // (and by the window, whose size it takes)
+  out[7] = 900.0
+  lpn_check(!list_cull_clear(out, 0.0, 0.0, 0.0, 100.0, 402.0, 300.0, 0.0, 0.0), "by a window of no size known")
+  lpn_check(list_cull_clear(out, 0.0, 0.0, 0.0, 100.0, 402.0, 300.0, 402.0, 874.0), "clear of both")
+}
+
+test "list pictures near: a picture come to after waiting is drawn as one first drawn there, its edge taken in" {
+  for look in [(0x33445566L, false), (0x334455FFL, false), (0x334455FFL, true)] {
+    let (edge, ringed) = look
+    for round in [false, true] {
+      let p = LpnPage::{ ..lpn_plain, round, edge, ringed }
+      let run = lpn_tester(p)
+      for y in [0.0, 40.0, 98.0, 160.0, 240.0] {
+        run.m.scroll.put(y)
+        run.step()
+      }
+      let come = run.shown(whole=true)
+      run.t.dispose()
+      let anew = lpn_tester(p, down=240.0)
+      anew.step()
+      anew.step()
+      let cold = anew.shown(whole=true)
+      anew.t.dispose()
+      lpn_check(!cold.is_empty() && come == cold, "edge \{edge}, ringed \{ringed}, round \{round}: scrolled there\{lpn_words(come)}, first drawn there\{lpn_words(cold)}")
+    }
+  }
+}
+
+test "list pictures near: a column showing nothing asks for none, and for what it shows as it opens" {
+  for raised in [false, true] {
+    for flat in [true, false] {
+      let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, flat }, tall=0.0)
+      let asked : Array[Int] = []
+      for tall in [0.0, 0.0, 22.0, 23.0, 148.0, 300.0] {
+        run.m.tall.set(tall)
+        asked.push(run.step().length())
+      }
+      let shown = run.shown().length()
+      run.t.dispose()
+      lpn_check(asked == [0, 0, 0, 8, 16, 24] && shown == 18, "raised \{raised}, flat \{flat}:\{ltc_ints(asked)} asked for, \{shown} in sight")
+    }
+  }
+}
+
+// A solid row at the origin keeps a group alive even if its picture is left out. Optionally the same
+// source stands in for a second picture in a strip just below the column.
+fn lpn_first(flat : Bool, strip~ : LpnStrip = LpnOpen, raised~ : Bool = false, stand_in~ : Bool = false) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().clips(true)
+    if raised {
+      root.box(fn(mark : view::View) { mark.over_xy(0.0, 0.0).size(8.0, 8.0).ground(0x112233FFL).over_scrim(true) })
+    }
+    root.box(fn(column : view::View) {
+      column.over_xy(0.0, 0.0).size(300.0, 180.0)
+      column.scrolls(view::Scroll::new(), fn(rows : view::View) {
+        rows.box(fn(row : view::View) {
+          row.size(300.0, 91.0).shrink(0.0).ground(0xFFFFFFFFL)
+          let hold = fn(tiles : view::View) -> Unit {
+            tiles.as_row().box(fn(tile : view::View) {
+              tile.size(300.0, 91.0).image(Some((lpn_still, "", 0))).image_fades(false)
+            })
+          }
+          match strip {
+            LpnAcross => { row.scrolls(view::Scroll::across(), hold, fades=false, fill=false) }
+            LpnCut => hold(row.clips(true))
+            LpnOpen => hold(row)
+          }
+        })
+        rows.box(fn(gap : view::View) { gap.size(300.0, 160.0).shrink(0.0) })
+        if stand_in {
+          rows.box(fn(strip : view::View) {
+            strip.size(300.0, 91.0).shrink(0.0)
+            strip.scrolls(view::Scroll::across(), fn(tiles : view::View) {
+              tiles.as_row().box(fn(tile : view::View) {
+                tile.size(300.0, 91.0).image(Some((lpn_src(2, 0), lpn_still, 0))).image_fades(true)
+              })
+            }, fades=false, fill=false)
+          })
+        }
+      }, fades=flat, fill=false)
+    })
+    if raised {
+      root.box(fn(shade : view::View) { shade.over(true).scrim_under().ground(0x00000020L) })
+    }
+  }, w=if stand_in { 300.0 } else { 0.0 }, h=if stand_in { 180.0 } else { 0.0 }, platform=1, scale=2.0, time=0.0, images=[(lpn_still, 600, 182), (lpn_src(2, 0), 600, 182)])
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t
+}
+
+fn lpn_first_drawn() -> Int {
+  collections::arr_iter(ltc_drawn(300.0, 180.0).shown).filter(fn(line) { line.starts_with("\{4.0f} ") }).count()
+}
+
+test "list pictures near: a picture at the origin returns with the window" {
+  let mut failures = ""
+  for strip in [LpnOpen, LpnCut, LpnAcross] {
+    let kind = match strip { LpnOpen => "open"; LpnCut => "cut"; LpnAcross => "across" }
+    for raised in [false, true] {
+      for flat in [true, false] {
+        let t = lpn_first(flat, strip~, raised~)
+        t.resize(0.0, 0.0)
+        t.frame_at(16.0)
+        let empty = t.image_loads().length()
+        t.resize(300.0, 180.0)
+        let opened = t.image_loads().length()
+        t.finish_all()
+        t.frame_at(32.0)
+        let drawn = lpn_first_drawn()
+        t.dispose()
+        if empty != 0 || opened != 1 || drawn != 1 {
+          failures += " \{kind}, raised \{raised}, flat \{flat}: \{empty} -> \{opened} loads, \{drawn} drawn;"
+        }
+      }
+    }
+  }
+  lpn_check(failures == "", failures)
+}
+
+test "list pictures near: opening a lens over a kept column asks for the whole list" {
+  let mut failures = ""
+  for raised in [false, true] {
+    for flat in [true, false] {
+      let run = lpn_tester(LpnPage::{ ..lpn_plain, raised, flat }, effect_of=fn(root, m) {
+        root.content_lens(fn() {
+          if m.mark.get() { paint::ContentLens::{ blur: 3.0, refraction: 0.2, bezel: 4.0, alpha: 1.0 } } else { paint::ContentLens::none() }
+        })
+      })
+      let first = run.step().length()
+      run.step()
+      run.m.mark.set(true)
+      let open = run.step().length()
+      run.t.dispose()
+      if first != 24 || open != 72 {
+        failures += " raised \{raised}, flat \{flat}: \{first} -> \{open} loads;"
+      }
+    }
+  }
+  lpn_check(failures == "", failures)
+}
+
+test "list pictures near: no fade for a stand-in in a strip below a still column" {
+  for flat in [true, false] {
+    let t = lpn_first(flat, stand_in=true)
+    t.draw()
+    t.finish_all()
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let why = t.wanted_why()
+    let loads = t.image_loads().length()
+    let drawn = lpn_first_drawn()
+    t.dispose()
+    lpn_check(loads == 1 && drawn == 1 && why == "", "flat \{flat}: \{loads} loads, \{drawn} drawn, woken for \{why}")
+  }
+}
+
+test "list pictures near: a stretch over a column walked whole disallows its old cut" {
+  for flat in [true, false] {
+    let run = lpn_tester(LpnPage::{ ..lpn_plain, flat, raised: true }, effect_of=fn(root, m) {
+      root.stretches(fn() { if m.mark.get() { 8.0 } else { 0.0 } })
+    })
+    let first = run.step().length()
+    run.step()
+    run.m.mark.set(true)
+    let open = run.step().length()
+    run.t.dispose()
+    lpn_check(first == 24 && open == 72, "flat \{flat}: \{first} -> \{open} loads")
+  }
+}
+
+test "list pictures near: a moved row keeps its enclosing edge fixed for prefetch too" {
+  let run = lpn_tester(lpn_plain)
+  run.step()
+  let mut checked = 0
+  for id in ride_kept.keys() {
+    guard ride_kept.get(id) is Some(k) else { continue }
+    for sp in k.spots() {
+      let p = sp.p
+      guard p.c.image is Some((src, _, _)) && src == lpn_src(0, 0) && p.clip is Some(cl) else { continue }
+      // Show just the first ten points. A row moving 32 points to the right leaves the picture
+      // within the prefetch margin only if the strip's left edge belongs to the enclosing clip.
+      let ctx = run.t.ctx()
+      push_clip(0.0, 574.0, 10.0, 874.0)
+      let cut = list_cull_begin(false, clip_top(), [], 0.0, 0.0, 0.0, 0.0, false, 0.0)
+      ctx.list_ride_begin_at(id, id.at, 0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+      guard list_riding.v is Some(list) else { panic("list not begun") }
+      list_riding.v = Some(ListRiding::{ ..list, cull: cut })
+      let before = run.t.image_loads().length()
+      forget_image(src)
+      for fixed in [false, true] {
+        let e = FixedArray::make(clip_n, 0.0)
+        cl.blit_to(e, len=clip_n)
+        if !fixed { e[0] -= 1.0 }
+        let moved = p.moved(e, 32.0, 0.0)
+        let left = ctx.picture_again(moved)
+        lpn_check(left != fixed, "edge fixed \{fixed}, picture omitted \{left}")
+      }
+      list_riding.v = None
+      pop_clip()
+      pop_clip()
+      lpn_check(run.t.image_loads().length() == before + 1, "only the fixed edge brings the picture near")
+      checked += 1
+    }
+  }
+  run.t.dispose()
+  lpn_check(checked == 1, "checked \{checked} row pictures")
+}
+
+test "list pictures near: rejecting a kept list neither uses nor loads any picture" {
+  let run = lpn_tester(lpn_plain)
+  run.step()
+  run.step()
+  guard lsh_list() is Some(k) && k.pictures().length() > 1 else { panic("missing kept list") }
+  let ctx = run.t.ctx()
+  lpn_check(ctx.list_pictures_same(k), "a settled list can be kept")
+  guard k.pictures()[0].p.c.image is Some((first, _, _)) &&
+  k.pictures()[1].p.c.image is Some((next, _, _)) && first != next &&
+  image_cache.get(first) is Some(entries) && !entries.is_empty() else { panic("missing pictures") }
+  let before = run.t.image_loads().length()
+  let n = ctx.ninst
+  forget_image(next)
+  entries[0].used = -1
+  let same = ctx.list_pictures_same(k)
+  let used = entries[0].used
+  let loads = run.t.image_loads().length()
+  lpn_check(!same && used == -1 && loads == before && ctx.ninst == n, "rejected list: same \{same}, used \{used}, loads \{before} -> \{loads}")
+  run.m.mark.toggle()
+  run.step()
+  let after = run.t.image_loads().length()
+  run.t.dispose()
+  lpn_check(after == before + 1, "the walk asks once for the missing picture: \{before} -> \{after}")
+}
+
+test "list pictures near: checking a smaller picture uses only settled mipmaps" {
+  let run = lpn_tester(lpn_plain)
+  run.step()
+  let src = lpn_src(0, 0)
+  guard image_cache.get(src) is Some(entries) && entries.length() == 1 else { panic("missing decode") }
+  let ctx = run.t.ctx()
+  let e = entries[0]
+  let small = fn() { ctx.image_for_kept(src, 12.0, 12.0, Fit::FitFill, 0, true) }
+  e.mipmap_status = -1
+  let pending = small()
+  lpn_check(pending is Option::None && e.mipmap_status == -1, "a check must not poll an upload")
+  e.mipmap_status = 0
+  lpn_check(small() is Option::None, "a fallback needs a fresh walk")
+  e.mipmap_status = 1
+  lpn_check(small() is Some(ready) && ready.id == e.id, "a mipmapped raster serves the smaller picture")
+  run.t.dispose()
+}

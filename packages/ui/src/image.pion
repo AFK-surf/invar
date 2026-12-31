@@ -758,7 +758,7 @@ fn ascii_same_at_ci(s : String, at : Int, lit : String) -> Bool {
 ///|
 /// Whether ready decode `e` shows the picture at `want`: at that tier, a whole raster at or above its native
 /// size, or a bigger raster with mipmaps for drawing. CPU pixel readback still needs the decoded size.
-fn image_entry_serves(src : String, e : ImageEntry, want : Int, texture~ : Bool = true) -> Bool {
+fn image_entry_serves(src : String, e : ImageEntry, want : Int, texture~ : Bool = true, refresh~ : Bool = true) -> Bool {
   if e.state != 1 || e.px <= 0 {
     return false
   }
@@ -771,7 +771,7 @@ fn image_entry_serves(src : String, e : ImageEntry, want : Int, texture~ : Bool 
   if !(whole || minified) || image_is_scalable(src) {
     return false
   }
-  if !whole && e.mipmap_status < 0 {
+  if !whole && refresh && e.mipmap_status < 0 {
     e.mipmap_status = hostapi::image_mipmap_status(e.id)
   }
   whole || e.mipmap_status == 1
@@ -1041,12 +1041,17 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   let r = if good is Some(_) { good } else { fallback }
   match r {
     Some(e) => {
-      e.used = used
-      built_used(fn() { e.used = g().frame_no })
+      image_used(e, used)
     }
     Option::None => ()
   }
   r
+}
+
+///|
+fn image_used(e : ImageEntry, frame : Int) -> Unit {
+  e.used = frame
+  built_used(fn() { e.used = g().frame_no })
 }
 
 ///|
@@ -1121,7 +1126,12 @@ fn image_size(src : String) -> Option[(Double, Double)] {
 /// cropped. (A wide screenshot covering a square tile is as tall as the tile and several times as wide: decoded at the
 /// tile's side it would be stretched several times over, blurred.)
 fn Ctx::image_px(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) -> Double {
-  match (fit, image_size(src)) {
+  self.image_px_at_size(image_size(src), bw, bh, fit)
+}
+
+///|
+fn Ctx::image_px_at_size(self : Ctx, size : Option[(Double, Double)], bw : Double, bh : Double, fit : Fit) -> Double {
+  match (fit, size) {
     (FitCover, Some((ow, oh))) | (FitCoverAt(_), Some((ow, oh))) | (FitCoverFrom(_, _), Some((ow, oh))) if ow > 0.0 && oh > 0.0 && bw > 0.0 && bh > 0.0 =>
     dmax(ow, oh) * dmax(bw / ow, bh / oh) * self.scale
     _ => dmax(bw, bh) * self.scale
@@ -1527,6 +1537,12 @@ fn snap_vector_px(v : Double, sc : Double) -> Double {
 }
 
 ///|
+/// A picture drawn before its layout has a size still needs a decode to learn its proportions.
+fn image_draw_px(px : Double) -> Double {
+  if px <= 0.0 { 256.0 } else { px }
+}
+
+///|
 /// Draws the image from `src` in the box (x, y, w, h), loading it at the
 /// size of the box; `ground` under it until it is in (decoded, faded in), never under it once it is: its edge's
 /// pixels, partly covered by it, would show that through as a rim round it. A `matte` is instead composited into the
@@ -1547,11 +1563,8 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
 
   let (gx, gy, gw, gh) = frame.unwrap_or((bx, by, bw, bh))
   let grounded = (ground & 0xFFL) != 0L && gw > 0.0 && gh > 0.0
-  // a side still 0 waits for the image's proportions: load it anyway,
-  // small if it has no size yet at all
   let (dw, dh) = decode_size.unwrap_or((bw, bh))
-  let px = dmin(self.image_px(src, dw, dh, fit), max_px.to_double())
-  let px = if px <= 0.0 { 256.0 } else { px }
+  let px = image_draw_px(dmin(self.image_px(src, dw, dh, fit), max_px.to_double()))
   let found = if cached_only { self.image_for_cached(src, px) } else { self.image_for(src, px) }
   // The failed pictures this frame actually needed (paint_faults). A good decode at the requested size makes
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
@@ -1612,7 +1625,8 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     self.emit_rect(bx, by, bw, bh, radius, ground, 0.0, 0L, alpha)
   }
   if fade < 1.0 {
-    // (fading in: drawn otherwise each frame till it is whole, nav_page_layer.pion)
+    // A partial fade cannot be kept as a settled list texture or a sliding page.
+    list_drawn_anew()
     nav_page_picture_unsettled()
   }
   if fade < 1.0 && !e.fade_told {
@@ -2181,8 +2195,7 @@ pub fn image_texture(src : String, px~ : Double = 0.0) -> Option[Int] {
   }
   match found {
     Some(e) => {
-      e.used = g().frame_no
-      built_used(fn() { e.used = g().frame_no })
+      image_used(e, g().frame_no)
       images_texture_handed.set(e.id, src)
       Some(e.id)
     }
@@ -2191,11 +2204,23 @@ pub fn image_texture(src : String, px~ : Double = 0.0) -> Option[Int] {
 }
 
 ///|
+/// Which texture can be reused at the requested size without running the loader. Reading the
+/// size untracked also leaves no dependency behind if a later picture rejects the group.
+fn Ctx::image_for_kept(self : Ctx, src : String, w : Double, h : Double, fit : Fit, most : Int, seen : Bool) -> Option[ImageEntry] {
+  guard src != "" && !is_snapshot_src(src) && !moving_images.contains(src) &&
+  images_said.get(src) is Some(said) else { return Option::None }
+  let px = dmin(self.image_px_at_size(said.size.untracked(), w, h, fit), image_max_px(most).to_double())
+  let want = image_want_px(src, if seen { image_draw_px(px) } else { px })
+  image_texture_pick(src, want, settled_only=true).0
+}
+
+///|
 /// The ready decode of `src` image_texture hands out at `want` (image_want_px's), as image_entry_for_opts picks it (that
 /// size's, a raster that serves it, the smallest bigger, the biggest smaller), and whether a decode of that
 /// size is still to be asked for (none ready, none coming at least as big, none failed at least as big). Reads the cache
-/// only: no decode asked, no signal written.
-fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
+/// only: no decode asked, no signal written. A retained list needs a settled texture, never a fallback
+/// or a host query about unfinished mipmaps.
+fn image_texture_pick(src : String, want : Int, settled_only~ : Bool = false) -> (Option[ImageEntry], Bool) {
   guard image_cache.get(src) is Some(list) else { return (Option::None, true) }
   let mut good : Option[ImageEntry] = Option::None
   let mut serving : Option[ImageEntry] = Option::None
@@ -2218,7 +2243,7 @@ fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
     if e.px == want {
       good = Some(e)
     } else {
-      if image_bucket_closer(e, serving) && image_entry_serves(src, e, want) {
+      if image_bucket_closer(e, serving) && image_entry_serves(src, e, want, refresh=!settled_only) {
         serving = Some(e)
       }
       if e.px > want {
@@ -2231,7 +2256,7 @@ fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
   let asks = good is Option::None && serving is Option::None && !pending && !failed
   let r = if good is Some(_) {
     good
-  } else if serving is Some(_) {
+  } else if settled_only || serving is Some(_) {
     serving
   } else if bigger is Some(_) {
     bigger
