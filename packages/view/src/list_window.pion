@@ -2499,6 +2499,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let laid_once_pre = signals::untracked(fn() { s.seen.get() is Some(_) })
       let quiet_answer_pre = answering_now() || self.tree.answer_holds(self.at)
       (pre_close_snap.v)(column, ks, reuse, laid_once_pre, quiet_answer_pre)
+      let floor_from = match floor.v {
+        Some((k, _)) => laid_at.get(k)
+        None => None
+      }
       let p = column.refill(ks, g, reuse_head=reuse, matched_suffix=matched_suffix)
       let prepend = column.shift > 0
       let shift_trim = column.shift < 0
@@ -3175,8 +3179,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
           j = j - 1
         }
-        // (an unmarked key gone at the foot ends it, as ever; one gone under L, among the keys that stay under the run,
-        // too)
+        // A removal at or below the held key can leave the last row in place. In the old indices a trim
+        // removes only [p, p - shift). Otherwise j stays and the keys past it were checked above.
+        if !let_go && !prepend && floor_from is Some(l) {
+          let upto = if shift_trim { p - column.shift } else { j }
+          for i in collections::int_max(l, p)..<upto {
+            if !laid_at.contains(was[i]) && !signals::untracked(fn() { leaves_room(was[i]) }) {
+              let_go = true
+              break
+            }
+          }
+        }
         match came_at_foot {
           _ if let_go => (floor_end.v)()
           Some((_, _, _, true)) => (floor_end.v)()
