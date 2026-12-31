@@ -400,9 +400,21 @@ LINUX_EXACT_CAS = (
     "CAS_EXACT_HIT: ${{ startsWith(steps.cas-cache.outputs.cache-matched-key, "
     "format('{0}-full-', steps.pion-env.outputs.cas_base)) }}"
 )
-LINUX_FULL_RUN = (
-    "CAS_FULL_RUN: ${{ steps.cas-cache.outcome == 'success' && "
-    "contains(steps.cas-cache.outputs.cache-matched-key, '-full-run-') }}"
+LINUX_CAS_RESTORED = (
+    "CAS_RESTORED: ${{ steps.cas-cache.outcome == 'success' && "
+    "steps.cas-cache.outputs.cache-matched-key != '' }}"
+)
+LINUX_CAS_FULL_RESTORED = (
+    "CAS_FULL_RESTORED: ${{ steps.cas-cache.outcome == 'success' && "
+    "contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}"
+)
+LINUX_TESTRES_PROBE = (
+    'if [ "${CAS_RESTORED:-}" = "true" ] && [ -d "$PION_CACHE_DIR/testres" ] && '
+    '[ -n "$(find "$PION_CACHE_DIR/testres" -maxdepth 1 -type f -print -quit 2>/dev/null || true)" ]; then'
+)
+LINUX_TEST_CACHE_GUARD = (
+    'if [ "${CAS_RESTORED:-}" != "true" ] || { [ "${CAS_HAS_TESTRES:-}" != "true" ] && '
+    '{ [ "${CAS_FULL_RESTORED:-}" != "true" ] || [ "${GITHUB_REF:-}" != "refs/heads/main" ]; }; }; then'
 )
 
 
@@ -430,14 +442,21 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
     apt_wait = position('while [ ! -f "${{ runner.temp }}/apt.rc" ]; do')
     if not 0 <= position("export PION_JOBS=2") < pure_run:
         errors.append("ci.yml:linux-x86_64 must limit concurrent builds")
-    guard = 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then'
-    gate = position(guard)
     pure_start = next((i for i, line in enumerate(lines)
                        if line.startswith("SECONDS=0; trap ") and '"$CI_JSON_DIR/ws_test_pure.ready"' in line), -1)
-    if (LINUX_FULL_RUN not in lines or not 0 <= pure_start < gate < pure_run
-            or lines[gate:gate + 3] != [guard, "export PION_NO_TEST_CACHE=1", "fi"]
+    probe_init = position("CAS_HAS_TESTRES=false")
+    probe_if = position(LINUX_TESTRES_PROBE)
+    if (LINUX_CAS_RESTORED not in lines or LINUX_CAS_FULL_RESTORED not in lines
+            or not 0 <= probe_init < probe_if < pure_start
+            or lines[probe_init:probe_init + 4] != ["CAS_HAS_TESTRES=false", LINUX_TESTRES_PROBE, "CAS_HAS_TESTRES=true", "fi"]
+            or job_text.count("CAS_HAS_TESTRES=true") != 1
+            or job_text.count("CAS_HAS_TESTRES=false") != 1):
+        errors.append("ci.yml:linux-x86_64 must probe restored CAS testres/ regular files before starting ws-test-pure")
+    gate = position(LINUX_TEST_CACHE_GUARD)
+    if (not 0 <= pure_start < gate < pure_run
+            or lines[gate:gate + 3] != [LINUX_TEST_CACHE_GUARD, "export PION_NO_TEST_CACHE=1", "fi"]
             or job_text.count("PION_NO_TEST_CACHE") != 1):
-        errors.append("ci.yml:linux-x86_64 must allow pure test result lookups only after restoring a full run")
+        errors.append("ci.yml:linux-x86_64 must gate PION_NO_TEST_CACHE on restored CAS, testres/, or main full restore")
     if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
         errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
 
@@ -1050,10 +1069,26 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
             ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
             ("default build cap removed", "export PION_JOBS=2", "export PION_JOBS=4"),
-            ("seed treated as prior run", LINUX_FULL_RUN, LINUX_FULL_RUN.replace("-full-run-", "-full-")),
+            ("CAS_RESTORED missing outcome check", LINUX_CAS_RESTORED,
+             "CAS_RESTORED: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}"),
+            ("CAS_RESTORED missing non-empty key check", LINUX_CAS_RESTORED,
+             "CAS_RESTORED: ${{ steps.cas-cache.outcome == 'success' }}"),
+            ("CAS_FULL_RESTORED loosened to partial", LINUX_CAS_FULL_RESTORED,
+             LINUX_CAS_FULL_RESTORED.replace("-full-", "-partial-")),
+            ("CAS_FULL_RESTORED missing full marker", LINUX_CAS_FULL_RESTORED,
+             LINUX_CAS_FULL_RESTORED.replace("-full-", "-")),
+            ("CAS_HAS_TESTRES probe drops CAS_RESTORED", LINUX_TESTRES_PROBE,
+             LINUX_TESTRES_PROBE.replace('[ "${CAS_RESTORED:-}" = "true" ] && ', "")),
+            ("CAS_HAS_TESTRES probe drops -type f", LINUX_TESTRES_PROBE,
+             LINUX_TESTRES_PROBE.replace(" -type f", "")),
+            ("pure test cache guard drops GITHUB_REF", LINUX_TEST_CACHE_GUARD,
+             'if [ "${CAS_RESTORED:-}" != "true" ] || { [ "${CAS_HAS_TESTRES:-}" != "true" ] && [ "${CAS_FULL_RESTORED:-}" != "true" ]; }; then'),
+            ("pure test cache guard drops CAS_HAS_TESTRES", LINUX_TEST_CACHE_GUARD,
+             'if [ "${CAS_RESTORED:-}" != "true" ] || [ "${CAS_FULL_RESTORED:-}" != "true" ] || [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then'),
             ("pure result lookup unconditional", "export PION_NO_TEST_CACHE=1", "export PION_NO_TEST_CACHE=0"),
-            ("pure result lookup suppressed", 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then', "if true; then"),
-            ("pure result lookup inverted", 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then', 'if [ "${CAS_FULL_RUN:-}" = "true" ]; then'),
+            ("pure result lookup suppressed", LINUX_TEST_CACHE_GUARD, "if true; then"),
+            ("pure result lookup inverted", LINUX_TEST_CACHE_GUARD,
+             LINUX_TEST_CACHE_GUARD.replace('[ "${CAS_RESTORED:-}" != "true" ]', '[ "${CAS_RESTORED:-}" = "true" ]')),
             ("stage1 --run-jobs 4 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"'),
             ("stage1 --jobs 2 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
             ("rest --jobs 2 dropped", 'test --jobs 2 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),
@@ -1063,6 +1098,24 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         ]:
             broken = ci_text[:linux_start] + ci_text[linux_start:].replace(old, new, 1)
             cases.append((f"linux-x86_64 {name}", {**workflows, "ci.yml": broken}))
+        probe_block = (
+            "          CAS_HAS_TESTRES=false\n"
+            f"          {LINUX_TESTRES_PROBE}\n"
+            "            CAS_HAS_TESTRES=true\n"
+            "          fi\n"
+        )
+        guard_line = f"            {LINUX_TEST_CACHE_GUARD}\n"
+        linux_tail = ci_text[linux_start:]
+        if linux_tail.count(probe_block) == 1 and linux_tail.count(guard_line) == 1:
+            moved = linux_tail.replace(probe_block, "", 1).replace(
+                guard_line,
+                probe_block.replace("          ", "            ") + guard_line,
+                1,
+            )
+            cases.append(("linux-x86_64 CAS_HAS_TESTRES probe moved after ws-test-pure",
+                          {**workflows, "ci.yml": ci_text[:linux_start] + moved}))
+        else:
+            problems.append("self-test: could not construct CAS_HAS_TESTRES move negative case")
     else:
         problems.append("self-test: could not construct linux-x86_64 negative cases")
 
