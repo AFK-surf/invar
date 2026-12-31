@@ -19501,11 +19501,11 @@ pub fn Tree::subtree_timeline_bys(self : Tree, root : View) -> Array[String] {
 }
 
 ///|
-/// Which timer the soonest due is (Tree::wake_waited): where it was said, for a timer said once (View::at_moment's
-/// caller); "" for the rest. What tells one that keeps saying itself again from others that each come once.
+/// Where the soonest wake (Tree::wake_waited) was said, for a visible way or a timer said once
+/// (View::at_moment's caller); "" for the rest. What tells one that keeps saying itself again from others that each come once.
 pub fn Tree::wake_waited_by(self : Tree) -> String {
-  let mut soonest = -1.0
-  let mut by = ""
+  let mut soonest = self.by_host.paint_wake
+  let mut by = self.by_host.paint_wake_by
   for d in self.timeline {
     let at = match d {
       .Steps(s, _) => if s.live.v && s.k < s.count { stepped_at(s, s.count - 1) } else { -1.0 }
@@ -19535,10 +19535,12 @@ pub fn Tree::clock_brought(self : Tree) -> Double {
 ///|
 /// The soonest moment what is yet to be done is done with, if anything is: a leaving or coming back ending, a moment's
 /// `f` not said `later` (View::at_moment), what goes by steps at its last step (View::steps: a stretch, its steps all
-/// done by then; Tree::wake still each step's). What a test's run goes on to and is not idle before (an old view's wake,
+/// done by then; Tree::wake still each step's), or the next wake of a painted way (a visible reveal's start or end).
+/// What a test's run goes on to and is not idle before (an old view's wake,
 /// Ctx::wake_in, as it is). Not what is said `later`, nor a wait drawn by a cycle (View::cycle: no end of its own).
 pub fn Tree::wake_waited(self : Tree) -> Option[Double] {
-  let mut soonest : Option[Double] = Option::None
+  let wake = self.by_host.paint_wake
+  let mut soonest : Option[Double] = if wake >= 0.0 { Some(wake) } else { None }
   for d in self.timeline {
     let at = match d {
       .Steps(s, _) => if s.live.v && s.k < s.count { stepped_at(s, s.count - 1) } else { -1.0 }
@@ -19854,7 +19856,8 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
 
 ///|
 fn Tree::ways_going_at(self : Tree, at : Double) -> Bool {
-  self.ways_end() > at || self.clock_read()
+  // A paint-only way does not move the hand or delay recycling parked nodes.
+  self.hand_ends_max() > at || self.clock_read()
 }
 
 ///|
@@ -30047,13 +30050,44 @@ fn Tree::hand_end_drop_owner(self : Tree, at : Double, oid : Int) -> Unit {
 }
 
 ///|
+/// Begin a live paint. Only the host knows which glides and reveals survived clipping.
+/// Repainting replaces their deadlines, even when the build and its timers are reused.
+pub fn Tree::begin_painted_ways(self : Tree) -> Unit {
+  if self.by_host.paint_end >= 0.0 {
+    self.by_host.paint_wake = -1.0
+    self.by_host.paint_wake_by = ""
+    self.by_host.paint_end = -1.0
+  }
+  // Settle once, including delayed starts. Turning motion back on must not hide the content again.
+  if !self.reveals.is_empty() && (self.by_host.motion_reduced)() {
+    for i in 0..<self.reveals.slot_len() {
+      if self.reveals.slot_live(i) {
+        self.paint_map_clear(self.reveals.slot_key(i), paint_map_reveal)
+      }
+    }
+    self.reveals.clear()
+  }
+}
+
+///|
+/// The next wake and final rest of a visible way. A delayed reveal wakes first at its start.
+pub fn Tree::painted_way(self : Tree, wake : Double, end : Double, by : String) -> Unit {
+  if self.by_host.paint_wake < 0.0 || wake < self.by_host.paint_wake {
+    self.by_host.paint_wake = wake
+    self.by_host.paint_wake_by = by
+  }
+  self.by_host.paint_end = dmax(self.by_host.paint_end, end)
+}
+
+///|
 /// The latest moment a way under way now ends, as the ways said it (Tree::hand_at_end: a Move, a way in or out, a
-/// glide, a Way read as it goes): where all that moves now comes to rest; -1 where none is on its way (what a finger
+/// glide, a Way read as it goes) or as painted (a flat glide or a visible reveal, including one waiting to start):
+/// where all that moves now comes to rest; -1 where none is on its way (what a finger
 /// drags has no end said: none). The Tester's to read (where the focus a key moved comes to rest:
 /// ui's tester_focus_off.pion), never an app's: what is built or done reads no motion's state (the app's AGENTS.md:
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
-  self.hand_ends_max()
+  dmax(self.hand_ends_max(), self.by_host.paint_end)
 }
 
 ///|
