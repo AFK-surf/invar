@@ -1040,13 +1040,14 @@
   const picks = new Map(), heldFiles = new Map();
   let nextPick = 1, nextHeld = 1;
   H.pickStart = (kind) => {
-    const k = kind & 15, hold = (kind & 16) !== 0;
+    const k = kind & 15, hold = (kind & 16) !== 0, single = (kind & 64) !== 0, imagesOnly = (kind & 128) !== 0;
     if (k < 1 || k > 4) return 0;
     const id = nextPick++;
     const input = document.createElement('input');
     input.type = 'file';
-    input.multiple = k !== 3;
-    if (k === 1) input.accept = 'image/*,video/*';
+    input.multiple = !single && k !== 3;
+    if (k === 1) input.accept = imagesOnly ? 'image/*' : 'image/*,video/*';
+    if (k === 2 && imagesOnly) input.accept = 'image/*';
     if (k === 3) { input.accept = 'image/*'; input.capture = 'environment'; }
     if (k === 4) { input.webkitdirectory = true; input.directory = true; }
     const pick = { state: 0, files: [], heldIds: [], taken: false, cancelled: false };

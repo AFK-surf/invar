@@ -82,6 +82,10 @@ pub fn Pick::id(self : Pick) -> Int {
 ///   (`Picked.held > 0`, `Picked.bytes` empty) regardless of size or unknown-size provider metadata so callers can
 ///   check file-count and byte-size quotas with zero upfront RAM before calling `picked_read` / `picked_release`;
 ///   Web ignores bit `32` and keeps hybrid `> 16 MiB` holding because synchronous `picked_read` is unavailable on Web.
+/// - `single` (default false): adds bit `64` to the host kind so pickers allow choosing only one item (e.g. avatar or
+///   icon selection) instead of multi-select.
+/// - `images_only` (default false): adds bit `128` to the host kind so `Photos` (and `Files`) restrict selection to
+///   images (`image/*` / `PHPickerFilter.imagesFilter`) and omit videos.
 /// - `PickKind::Folder` (`4`):
 ///   - On desktop (macOS / Windows / Linux): always returns the selected folder itself in O(1) with zero recursive
 ///     host walk and zero file bytes read into RAM (regardless of `by_path` / `hold`): `Picked.name` = folder basename
@@ -95,9 +99,17 @@ pub fn Pick::id(self : Pick) -> Int {
 ///     browser `webkitdirectory` yields files only (empty directories are omitted and OS metadata files such as
 ///     `.DS_Store` are not filtered by the browser).
 ///   - On iOS and Android: returns `Option::None`.
-pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
+pub fn pick(
+  kind : PickKind,
+  hold? : Bool,
+  by_path? : Bool,
+  single? : Bool,
+  images_only? : Bool,
+) -> Option[Pick] {
   let hold = hold.unwrap_or(false)
   let by_path = by_path.unwrap_or(false)
+  let single = single.unwrap_or(false)
+  let images_only = images_only.unwrap_or(false)
 
   let id = pk_start((match kind {
     PickKind::Photos => 1
@@ -106,7 +118,9 @@ pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
     PickKind::Folder => 4
   }) +
   (if hold { 16 } else { 0 }) +
-  (if by_path { 32 } else { 0 }))
+  (if by_path { 32 } else { 0 }) +
+  (if single { 64 } else { 0 }) +
+  (if images_only { 128 } else { 0 }))
   if id == 0 {
     Option::None
   } else {

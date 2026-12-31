@@ -294,8 +294,9 @@ test "desktop_sys: files_onto and paths_onto over a Field accept drops instead o
   let _ = pick(hostapi::PickKind::Files, hold=true)
   let _ = pick(hostapi::PickKind::Folder, by_path=true)
   let _ = pick(hostapi::PickKind::Folder)
-  debug_assert(seen_kinds.length() == 4 && seen_kinds[0] == 50 && seen_kinds[1] == 18 && seen_kinds[2] == 36 && seen_kinds[3] == 4, "ui::pick forwarded Files(50,18) and Folder(36,4)")
+  let _ = pick(hostapi::PickKind::Photos, single=true, images_only=true)
+  debug_assert(seen_kinds.length() == 5 && seen_kinds[0] == 50 && seen_kinds[1] == 18 && seen_kinds[2] == 36 && seen_kinds[3] == 4 && seen_kinds[4] == 193, "ui::pick forwarded Files(50,18), Folder(36,4), and Photos(single+images_only=193)")
   let asks = t3.pick_asks()
-  debug_assert(asks.length() == 4 && asks[2] == hostapi::PickKind::Folder && asks[3] == hostapi::PickKind::Folder, "FakeHost recorded PickKind::Folder")
+  debug_assert(asks.length() == 5 && asks[2] == hostapi::PickKind::Folder && asks[3] == hostapi::PickKind::Folder && asks[4] == hostapi::PickKind::Photos, "FakeHost recorded PickKind::Folder and PickKind::Photos")
   t3.dispose()
 }

@@ -126,6 +126,8 @@ public final class Picks {
     static synchronized int start(int kind) {
         int what = kind & 15;
         if (what < 1 || what > 3) return 0;
+        boolean single = (kind & 64) != 0;
+        boolean imagesOnly = (kind & 128) != 0;
         int id = next++;
         Ask ask = new Ask();
         ask.hold = (kind & 16) != 0;
@@ -135,7 +137,7 @@ public final class Picks {
         if (given != null && !given.isEmpty()) {
             new Thread(() -> given(id, given.split("\\|")), "invar-pick").start();
         } else {
-            Host.main.post(() -> open(id, what));
+            Host.main.post(() -> open(id, what, single, imagesOnly));
         }
         return id;
     }
@@ -179,20 +181,26 @@ public final class Picks {
         done(id, k, k.names.isEmpty() ? -1 : 1);
     }
 
-    private static void open(int id, int kind) {
+    private static void open(int id, int kind, boolean single, boolean imagesOnly) {
         Activity a = Host.activity;
         Intent i;
         if (kind == 1) {
             if (Build.VERSION.SDK_INT >= 33
                     || (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)) {
                 i = new Intent(MediaStore.ACTION_PICK_IMAGES);
-                i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+                if (imagesOnly) {
+                    i.setType("image/*");
+                }
+                if (!single) {
+                    i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+                }
             } else {
-                i = documents("*/*");
-                i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
+                i = documents(imagesOnly ? "image/*" : "*/*", !single);
+                i.putExtra(Intent.EXTRA_MIME_TYPES,
+                        imagesOnly ? new String[] {"image/*"} : new String[] {"image/*", "video/*"});
             }
         } else if (kind == 2) {
-            i = documents("*/*");
+            i = documents(imagesOnly ? "image/*" : "*/*", !single);
         } else {
             i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             Ask k = asks.get(id);
@@ -227,11 +235,11 @@ public final class Picks {
         }
     }
 
-    private static Intent documents(String type) {
+    private static Intent documents(String type, boolean allowMultiple) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(type);
-        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
         return i;
     }
 

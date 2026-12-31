@@ -245,6 +245,8 @@ typedef struct {
   int state;           // 0 asking, 1 files, -1 none (called off, nothing readable)
   int by_path;         // 1: zero-copy metadata + path via pk_info (kind & 32); 0: read whole
   int pick_folder;     // 1: PickKind::Folder (kind == 4)
+  int single_pick;     // 1: single-item selection (kind & 64)
+  int images_only;     // 1: image filter on Photos/Files (kind & 128)
   int lazy_drop;       // 1: dropped paths stored lazily; reading starts only on mb_host_pick_state()
   int reading;         // 1: worker thread active (must not be freed/reused by main thread)
   int cancelled;       // 1: mb_host_pick_end() called while reading; worker frees slot on finish
@@ -366,8 +368,11 @@ static DWORD WINAPI pick_thread(void *arg) {
         d->lpVtbl->SetOptions(d, (o & ~(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST)) | FOS_PICKFOLDERS |
                                      FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
       } else {
-        d->lpVtbl->SetOptions(d, o | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-        if (p->kind == 1) {
+        FILEOPENDIALOGOPTIONS flags = FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if (p->single_pick) o &= ~FOS_ALLOWMULTISELECT;
+        else flags |= FOS_ALLOWMULTISELECT;
+        d->lpVtbl->SetOptions(d, o | flags);
+        if (p->kind == 1 || (p->kind == 2 && p->images_only)) {
           // (the pictures' own kinds, said as their patterns: no words of the app's here)
           static const WCHAR kinds[] = L"*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.heic;*.heif;*.tif;*.tiff;*.avif";
           COMDLG_FILTERSPEC spec = {kinds, kinds};
@@ -375,7 +380,7 @@ static DWORD WINAPI pick_thread(void *arg) {
         }
       }
       if (SUCCEEDED(d->lpVtbl->Show(d, hwnd))) {
-        if (p->kind == 4) {
+        if (p->kind == 4 || p->single_pick) {
           IShellItem *it = NULL;
           PWSTR path = NULL;
           if (SUCCEEDED(d->lpVtbl->GetResult(d, &it)) &&
@@ -423,12 +428,16 @@ static int32_t pick_begin(win_pick *p) {
 
 int32_t mb_host_pick_start(int32_t kind) {
   int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info (16 ignored: whole-file read)
+  int single_pick = (kind & 64) != 0;
+  int images_only = (kind & 128) != 0;
   kind &= 15;
   if (kind != 1 && kind != 2 && kind != 4) return 0;  // (no camera here)
   win_pick *p = pick_new();
   if (!p) return 0;
   p->by_path = by_path;
   p->pick_folder = (kind == 4);
+  p->single_pick = single_pick;
+  p->images_only = images_only;
   p->reading = 1;
   const WCHAR *canned = invar_wgetenv(L"INVAR_PICK_FILES");
   if (canned && *canned) {
