@@ -584,10 +584,10 @@ static inline int ad_collect_and_match(WinD3DPasses *p, WinD3DSurfaceState *w, c
       ni++;
     }
   } else {
-    float tid = a[20];
+    float tid = mb_inst_tid(a);
     for (int32_t i = start; i < count && ni < MB_ADAPTIVE_MAX; i++) {
       const float *b = f + (size_t)i * MB_INST;
-      if (b[20] != tid) continue;
+      if (mb_inst_tid(b) != tid) continue;
       if ((int)(b[5] + 0.5f) != 6 || b[23] > 0.0f) continue;
       int is_clear = (b[7] <= 0.1f && b[11] < 0.12f);
       int is_adaptive = b[14] < -0.5f;
@@ -685,9 +685,10 @@ static inline int ad_collect_and_match(WinD3DPasses *p, WinD3DSurfaceState *w, c
       int32_t run = 0;
       for (int32_t i = 0; i < start; i++) {
         const float *b = f + (size_t)i * MB_INST;
-        if (i > 0 && b[20] != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+        float tid = mb_inst_tid(b);
+        if (i > 0 && tid != mb_inst_tid(f + (size_t)(i - 1) * MB_INST)) run = i;
         if (!reaches(f, i, run, g)) continue;
-        if (b[20] > (float)MB_STREAM_TEX) has_stream = 1;
+        if (tid > (float)MB_STREAM_TEX) has_stream = 1;
         h = fnv1a_bytes(h, b, (size_t)MB_INST * sizeof(float));
       }
       if (is_new || !s->under_valid || has_stream || h != s->under_hash) item_changed = 1;
@@ -921,13 +922,14 @@ static inline int veil_run_updates(WinD3DPasses *p, WinD3DSurfaceState *w, const
   WinD3DCore *core = p->e->core;
   ID3D11DeviceContext *ctx = p->e->ctx;
   if (!w || p->ad_mode <= 0 || !p->gsrv || !core->veil_ps || !core->veil_cb || !w->veil_tex[0].t || !w->veil_tex[1].t) return 0;
-  float tid = f[(size_t)start * MB_INST + 20];
+  float tid = mb_inst_tid(f + (size_t)start * MB_INST);
   int ran = 0, past = 0;
   int cur = w->veil_cur, nxt = 1 - cur;
   for (int32_t i = end; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int bk = (int)(b[5] + 0.5f);
-    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+    float btid = mb_inst_tid(b);
+    if ((bk == 5 || bk == 6) && btid < 0.0f && btid != tid) {
       // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
       if (!donor_of) break;
       past = 1;
@@ -1186,6 +1188,7 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
   const float *a = f + start * MB_INST;
   // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
   int kind = (int)(a[5] + 0.5f);
+  float capture_tid = mb_inst_tid(a);
   int is_contained = (kind == 5 && a[7] < 0.0f);
   int is_progressive = (kind == 5 && a[22] < -0.5f);
   float raw_blur = (kind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
@@ -1253,7 +1256,7 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
   }
   for (int32_t i = end; (kind == 5 || unmerged_liquid) && i < count; i++) {
     const float *b = f + i * MB_INST;
-    if (b[20] != a[20]) continue;
+    if (mb_inst_tid(b) != capture_tid) continue;
     float bx0, by0, bx1, by1;
     if (unmerged_liquid) {
       float m23 = fmaxf(b[23], 0.0f) + (b[23] <= -2.5f ? 13.0f : (b[23] < -0.5f ? 8.0f : 0.0f));
@@ -1292,7 +1295,8 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
       i += 1 + child_n;
       continue;
     }
-    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
+    float btid = mb_inst_tid(b);
+    if ((bk == 5 || bk == 6) && btid < 0.0f && btid != capture_tid) break;
     if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
@@ -1321,7 +1325,8 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
       float hx0 = fmaxf(hb[0], hb[16]), hy0 = fmaxf(hb[1], hb[17]);
       float hx1 = fminf(hb[0] + hb[2], hb[18]), hy1 = fminf(hb[1] + hb[3], hb[19]);
       if (!(hx1 > hx0 && hy1 > hy0 && hx0 < gx1 && gx0 < hx1 && hy0 < gy1 && gy0 < hy1)) continue;
-      int32_t vid = (hb[20] > (float)MB_VIEW_TEX && hb[20] < (float)MB_LAYER_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
+      float view_tid = mb_inst_tid(hb);
+      int32_t vid = (view_tid > (float)MB_VIEW_TEX && view_tid < (float)MB_LAYER_TEX) ? (int32_t)view_tid - MB_VIEW_TEX : 0;
       int sid = (vid > 0 && p->e->view_stream_of) ? p->e->view_stream_of(p->e->user, vid) : 0;
       int has_srv = (sid > 0 && pass_srv(p, MB_STREAM_TEX + sid) != NULL) ? 1 : 0;
       if (core->under_ps && core->blend_under && has_srv && m->stream_hole_n < MB_GRAB_STREAMS) {
@@ -1465,7 +1470,7 @@ static inline void draw_capture_streams(WinD3DPasses *p, const float *f, int fir
   ctx->RSSetScissorRects(1, &slice);
   for (int i = first; i < end; ++i) {
     const float *b = f + (size_t)i * MB_INST;
-    int tex = (int)b[20];
+    int tex = (int)mb_inst_tid(b);
     if (!is_backdrop_stream(p, (int)(b[5] + 0.5f), tex)) continue;
     ID3D11ShaderResourceView *srv = pass_srv(p, tex);
     if (!srv) continue;
@@ -1728,7 +1733,7 @@ static inline int slot_uses_tid(const WinD3DGlassSlot *s, int32_t target_tid) {
   if (!s->valid || !s->under || s->picked <= 0) return 0;
   float target = (float)target_tid;
   for (int32_t p = 0; p < s->picked; p++) {
-    if (s->under[(size_t)p * MB_INST + 20] == target) return 1;
+    if (mb_inst_tid(s->under + (size_t)p * MB_INST) == target) return 1;
   }
   return 0;
 }
@@ -1817,7 +1822,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
     int fwd = (pass & 1) != 0;
     for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
-      float tid = bi[20];
+      float tid = mb_inst_tid(bi);
       int k = (int)(bi[5] + 0.5f);
       if (k == 8) {
         int32_t cn = (int32_t)(bi[12] + 0.5f);
@@ -1851,7 +1856,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+        while (run > 0 && mb_inst_tid(f + (size_t)(run - 1) * MB_INST) == tid) run--;
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -1864,10 +1869,10 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+          if (mb_inst_tid(f + (size_t)j * MB_INST) == tid) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
+        while (run_end < count && mb_inst_tid(f + (size_t)run_end * MB_INST) == tid) {
           int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
           if (ek == 8 || ek == 14 || ek == 15) break;
           run_end++;
@@ -1916,8 +1921,8 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
   int in_blur = 0, blur_hit = 0;
   for (int32_t i = 0; i < start; i++) {
     const float *bi = f + (size_t)i * MB_INST;
-    float tid = bi[20];
-    if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+    float tid = mb_inst_tid(bi);
+    if (i > 0 && tid != mb_inst_tid(f + (size_t)(i - 1) * MB_INST)) run = i;
     int k = (int)(bi[5] + 0.5f);
     mb_glass_copy_step(&copies, k, tid, picked);
     if (is_backdrop_stream_ready(p, k, (int)tid)) mb_glass_copy_reset(&copies);
@@ -1931,11 +1936,12 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
       if (hit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          float jt = mb_inst_tid(bj);
+          int32_t jtid = (int32_t)jt;
           if (jtid > MB_LAYER_TEX) {
             if (!pass_srv(p, jtid)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
-          if (bj[20] > 0.0f) has_img = 1;
+          if (jt > 0.0f) has_img = 1;
           memcpy(o, bj, MB_INST * sizeof(float));
           o += MB_INST;
           picked++;
@@ -2051,7 +2057,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
       k += 1 + cn;
       continue;
     }
-    int t = (int)pk[20];
+    int t = (int)mb_inst_tid(pk);
     if (t < 0) {
       int found = 0;
       for (int u = 0; u < neg_n; u++) {
@@ -2100,7 +2106,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
       i += 1 + child_n;
       continue;
     }
-    int tid = (int)pi[20];
+    int tid = (int)mb_inst_tid(pi);
     if (tid < 0 && kind == 5 && pi[22] < -0.5f && n_elig < MB_MAX_DONORS &&
         pi[11] <= 0.001f && pi[15] >= 0.999f && fabsf(pi[6] - 1.0f) <= 0.001f &&
         pi[12] == 0.0f && pi[13] == 0.0f && pi[14] == 0.0f && pi[32] == 0.0f &&
@@ -2219,7 +2225,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
                     j++;
                     continue;
                   }
-                  float tid_j = bj[20];
+                  float tid_j = mb_inst_tid(bj);
                   if (tid_j < 0.0f) {
                     if (!has_prev_tid || tid_j != prev_tid_j) {
                       run_j = j;
@@ -2423,7 +2429,7 @@ static inline int capture(WinD3DPasses *p, ID3D11RenderTargetView *target, int p
   int slot = own_target ? mb_damage_slot(&p->damage_pins, start) : -1;
   int known = slot < 0 && !p->e->resizing && own_target && under_take(p, f, start, count, pieces, &m, pw, ph, clear_surface);
   if (known) slot = slot_same(p, &m, key);
-  int tid = (int)f[start * MB_INST + 20];
+  int tid = (int)mb_inst_tid(f + start * MB_INST);
   int reblurred = slot < 0;
   if (slot >= 0) {
     if (tid != 0) p->gslots[slot].tid = tid;
@@ -2663,7 +2669,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
     int n_donors = 0;
     p->donor_slot_mask = 0;
     while (start < count) {
-      int tid = (int)f[start * MB_INST + 20];
+      int tid = (int)mb_inst_tid(f + start * MB_INST);
       int kind0 = (int)(f[start * MB_INST + 5] + 0.5f);
       if (mb_glass_binding_boundary(kind0)) bound = 0;
       if (kind0 == 14 || kind0 == 15) first_backdrop_stream = -1;
@@ -2858,7 +2864,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         continue;
       }
       int32_t end = start + 1;
-      while (end < count && (int)f[end * MB_INST + 20] == tid) end++;
+      while (end < count && (int)mb_inst_tid(f + end * MB_INST) == tid) end++;
       if (tid < 0) {
         int new_capture = (tid != bound);
         p->glass_drawn = 1;
@@ -2995,7 +3001,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         for (int32_t j = start + 1 + child_n; can_cull_lens && j < count; j++) {
           const float *jb = f + (size_t)j * MB_INST;
           int jk = (int)(jb[5] + 0.5f);
-          if ((int)jb[20] < 0) break;
+          if ((int)mb_inst_tid(jb) < 0) break;
           if (jk == 8) {
             int32_t cn = (int32_t)(jb[12] + 0.5f);
             if (cn < 0) cn = 0;
@@ -3043,7 +3049,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         ctx->PSSetShaderResources(2, 1, &core->stand_srv);
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
-          int ctid = (int)f[cs * MB_INST + 20];
+          int ctid = (int)mb_inst_tid(f + cs * MB_INST);
           int ck = (int)(f[cs * MB_INST + 5] + 0.5f);
           if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid < 0) {
             cs++;
@@ -3051,7 +3057,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
           }
           int cown = has_own_ps(ck);
           int32_t ce = cs + 1;
-          while (ce < cend_all && (int)f[ce * MB_INST + 20] == ctid) {
+          while (ce < cend_all && (int)mb_inst_tid(f + ce * MB_INST) == ctid) {
             int kk = (int)(f[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
             if (cown ? kk != ck : has_own_ps(kk)) break;
@@ -3114,7 +3120,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
       // 0) a run of their own, drawn over its capture)
       int run_donor = donor_of ? donor_of[start] : 0;
       end = start + 1;
-      while (end < count && (int)f[end * MB_INST + 20] == tid) {
+      while (end < count && (int)mb_inst_tid(f + end * MB_INST) == tid) {
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if ((k == 9) != hole || (own ? k != kind : (k != 6 && has_own_ps(k)))) break;

@@ -5486,15 +5486,16 @@ static int glass_unseen(const float *f, int32_t start, int32_t end, int32_t coun
   for (int32_t i = start; i < end; i++)
     if (f[(size_t)i * MB_INST + 32] != 0.0f) return 0;
   float sx = (float)fb_w / vw, sy = (float)vhp / vh;
-  float tid = f[(size_t)start * MB_INST + 20];
+  float tid = mb_inst_tid(f + (size_t)start * MB_INST);
   int other_glass = 0;
   for (int32_t i = end; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int k = (int)(b[5] + 0.5f);
     if (k == 12) continue;
-    if (b[20] < 0.0f && b[20] != tid) other_glass = 1;
+    float btid = mb_inst_tid(b);
+    if (btid < 0.0f && btid != tid) other_glass = 1;
     int reads = 0;
-    if (b[20] == tid) {
+    if (btid == tid) {
       // (its capture's glass again: its own bounds, as far out as liquid's merge reaches)
       float g = pad + fmaxf(b[23], 0.0f) + 8.0f;
       if (b[32] != 0.0f || (fmaxf(b[0], b[0] + b[2]) + g > 0.0f && fminf(b[0], b[0] + b[2]) - g < vw &&
@@ -5502,7 +5503,7 @@ static int glass_unseen(const float *f, int32_t start, int32_t end, int32_t coun
         return 0;
       continue;
     }
-    if (!other_glass && b[20] >= 0.0f && inst_inked(b)) reads = 1;
+    if (!other_glass && btid >= 0.0f && inst_inked(b)) reads = 1;
     if (donor_of && (float)donor_of[i] == tid) reads = 1;
     if (reads && inst_in_px_rect(b, sx, sy, 0, 0, fb_w, vhp)) return 0;
   }
@@ -5519,6 +5520,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   const float *a = f + start * MB_INST;
   // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
   int kind = (int)(a[5] + 0.5f);
+  float capture_tid = mb_inst_tid(a);
   int is_contained = (kind == 5 && a[7] < 0.0f);
   int is_progressive = (kind == 5 && a[22] < -0.5f);
   float raw_blur = (kind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
@@ -5587,7 +5589,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   }
   for (int32_t i = end; (kind == 5 || unmerged_liquid) && i < count; i++) {
     const float *b = f + i * MB_INST;
-    if (b[20] != a[20]) continue;
+    if (mb_inst_tid(b) != capture_tid) continue;
     if (kind == 5 && b[12] + b[13] + b[14] > 0.0f) has_rim = 1;
     float bx0, by0, bx1, by1;
     if (unmerged_liquid) {
@@ -5628,7 +5630,8 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       i += 1 + child_n;
       continue;
     }
-    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
+    float btid = mb_inst_tid(b);
+    if ((bk == 5 || bk == 6) && btid < 0.0f && btid != capture_tid) break;
     if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
       if (bk == 2 || bk == 7) {
@@ -5669,7 +5672,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     for (int32_t i = 0; i < start; i++) {
       const float *b = f + i * MB_INST;
       if ((int)(b[5] + 0.5f) != 9) continue;
-      int btid = (int)b[20];
+      int btid = (int)mb_inst_tid(b);
       if (btid <= MB_VIEW_TEX || btid > MB_LAYER_TEX || !view_under(btid)) continue;
       float hx0 = b[0] > b[16] ? b[0] : b[16], hy0 = b[1] > b[17] ? b[1] : b[17];
       float hx1 = b[0] + b[2] < b[18] ? b[0] + b[2] : b[18], hy1 = b[1] + b[3] < b[19] ? b[1] + b[3] : b[19];
@@ -5937,7 +5940,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       }
       continue;
     }
-    int tid = (int)a[20];
+    int tid = (int)mb_inst_tid(a);
     GLuint t = tid ? image_tex(tid) : stand_tex;
     if (!t) continue;
     if (o->fast) {
@@ -6669,10 +6672,10 @@ static int ad_items_of(const float *f, int32_t start, int32_t count, const float
       ni++;
     }
   } else {
-    float tid = a[20];
+    float tid = mb_inst_tid(a);
     for (int32_t i = start; i < count && ni < MB_ADAPTIVE_MAX; i++) {
       const float *b = f + (size_t)i * MB_INST;
-      if (b[20] != tid) continue;
+      if (mb_inst_tid(b) != tid) continue;
       if ((int)(b[5] + 0.5f) != 6 || b[23] > 0.0f) continue;
       int is_clear = (b[7] <= 0.1f && b[11] < 0.12f);
       int is_adaptive = b[14] < -0.5f;
@@ -7264,12 +7267,13 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
                             const float uvc[4], int backdrop_changed, uint64_t cap_gen, double dt,
                             uint64_t serial, const int *donor_of) {
   if (ad_mode <= 0 || !bt || !veil_tex[0]) return 0;
-  float tid = f[(size_t)start * MB_INST + 20];
+  float tid = mb_inst_tid(f + (size_t)start * MB_INST);
   int ran = 0, past = 0;
   for (int32_t i = end; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int bk = (int)(b[5] + 0.5f);
-    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+    float btid = mb_inst_tid(b);
+    if ((bk == 5 || bk == 6) && btid < 0.0f && btid != tid) {
       // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
       if (!donor_of) break;
       past = 1;
@@ -7377,7 +7381,7 @@ static int slot_uses_tid(const glass_slot *s, int32_t target_tid) {
   if (!s->valid || !s->under || s->picked <= 0) return 0;
   float target = (float)target_tid;
   for (int32_t p = 0; p < s->picked; p++) {
-    if (s->under[(size_t)p * MB_INST + 20] == target) return 1;
+    if (mb_inst_tid(s->under + (size_t)p * MB_INST) == target) return 1;
   }
   return 0;
 }
@@ -7626,7 +7630,7 @@ static void merged_bounds(const float *f, int32_t from, int32_t to, float tid, f
   out[2] = out[3] = -1e9f;
   for (int32_t i = from; i < to; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    if (b[20] != tid || (int)(b[5] + 0.5f) != 6) continue;
+    if (mb_inst_tid(b) != tid || (int)(b[5] + 0.5f) != 6) continue;
     float g = fmaxf(b[23], 0.0f) + 2.0f;
     out[0] = fminf(out[0], fminf(b[0], b[0] + b[2]) - g);
     out[1] = fminf(out[1], fminf(b[1], b[1] + b[3]) - g);
@@ -7643,14 +7647,16 @@ static int floor_early_ad_boxes(const float *f, int32_t fl, float *out, int max)
   int nd = 0;
   for (int32_t i = 0; i < fl; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    if ((int)(b[5] + 0.5f) != 6 || b[20] >= 0.0f || b[14] >= -0.5f || (b[7] <= 0.1f && b[11] < 0.12f)) continue;
+    int k = (int)(b[5] + 0.5f);
+    float tid = mb_inst_tid(b);
+    if (k != 6 || tid >= 0.0f || b[14] >= -0.5f || (b[7] <= 0.1f && b[11] < 0.12f)) continue;
     if (n >= max) return -1;
     if (b[23] > 0.0f) {
       int seen = 0;
-      for (int q = 0; q < nd; q++) seen |= done[q] == b[20];
+      for (int q = 0; q < nd; q++) seen |= done[q] == tid;
       if (seen) continue;
-      done[nd++] = b[20];
-      merged_bounds(f, 0, fl, b[20], out + n * 4);
+      done[nd++] = tid;
+      merged_bounds(f, 0, fl, tid, out + n * 4);
     } else {
       out[n * 4 + 0] = fminf(b[0], b[0] + b[2]);
       out[n * 4 + 1] = fminf(b[1], b[1] + b[3]);
@@ -7683,6 +7689,7 @@ static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t
                               const float *early, int early_n) {
   const float *b = f + (size_t)i * MB_INST;
   int k = (int)(b[5] + 0.5f);
+  float tid = mb_inst_tid(b);
   float x, y;
   if (inst_inked(b)) {
     if (k == 7 && b[23] < 0.0f) return 1;
@@ -7690,10 +7697,10 @@ static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t
     if ((k == 10 || k == 11 || k == 18) && b[23] < 0.0f) return 0;
     x = b[21];
     y = b[22];
-  } else if (k == 6 && b[20] < 0.0f && b[14] < -0.5f) {
+  } else if (k == 6 && tid < 0.0f && b[14] < -0.5f) {
     if (b[23] > 0.0f) {
       float gb[4];
-      merged_bounds(f, fl, start, b[20], gb);
+      merged_bounds(f, fl, start, tid, gb);
       x = (gb[0] + gb[2]) * 0.5f;
       y = (gb[1] + gb[3]) * 0.5f;
     } else {
@@ -7719,7 +7726,7 @@ static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t
 static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *donor_of) {
   if (fl <= 0) return 1;
   int glass_before = 0;
-  for (int32_t i = 0; i < fl && !glass_before; i++) glass_before = f[(size_t)i * MB_INST + 20] < 0.0f;
+  for (int32_t i = 0; i < fl && !glass_before; i++) glass_before = mb_inst_tid(f + (size_t)i * MB_INST) < 0.0f;
   float early[MB_ADAPTIVE_MAX * 4];
   int early_n = glass_before ? floor_early_ad_boxes(f, fl, early, MB_ADAPTIVE_MAX) : 0;
   int glass_since = 0, in_blur = 0, later_ad = 0;
@@ -7731,15 +7738,15 @@ static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *
     int ki = (int)(bi[5] + 0.5f);
     if (glass_before && floor_reads_before(f, fl, start, i, glass_since, early, early_n)) return 0;
     // (adaptive states after the floor: with the early ones more than the frame keeps, one may take the other's slot)
-    if (glass_before && ki == 6 && bi[20] < 0.0f && bi[14] < -0.5f && !(bi[7] <= 0.1f && bi[11] < 0.12f) &&
-        (bi[23] <= 0.0f || i == fl || f[(size_t)(i - 1) * MB_INST + 20] != bi[20]) &&
+    float t = mb_inst_tid(bi);
+    if (glass_before && ki == 6 && t < 0.0f && bi[14] < -0.5f && !(bi[7] <= 0.1f && bi[11] < 0.12f) &&
+        (bi[23] <= 0.0f || i == fl || mb_inst_tid(f + (size_t)(i - 1) * MB_INST) != t) &&
         ++later_ad + (early_n < 0 ? MB_ADAPTIVE_MAX : early_n) > MB_ADAPTIVE_MAX)
       return 0;
     if (ki == 14) in_blur++;
     else if (ki == 15 && in_blur > 0) in_blur--;
     else if (ki == 8 && i >= lens_end) lens_end = i + 1 + (int32_t)fmaxf(bi[12] + 0.5f, 0.0f);
-    else if (bi[20] < 0.0f && floor_glass_binds(bi, in_blur > 0 || i < lens_end)) glass_since = 1;
-    float t = f[(size_t)i * MB_INST + 20];
+    else if (t < 0.0f && floor_glass_binds(bi, in_blur > 0 || i < lens_end)) glass_since = 1;
     float dt = (donor_of && donor_of[i] < 0) ? (float)donor_of[i] : 0.0f;
     for (int q = 0; q < 2; q++) {
       float v = q == 0 ? t : dt;
@@ -7755,7 +7762,7 @@ static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *
   }
   if (nt == 0) return 1;
   for (int32_t i = 0; i < fl; i++) {
-    float t = f[(size_t)i * MB_INST + 20];
+    float t = mb_inst_tid(f + (size_t)i * MB_INST);
     if (t >= 0.0f) continue;
     for (int u = 0; u < nt; u++) {
       if (tids[u] == t) return 0;
@@ -7783,9 +7790,10 @@ static uint32_t main_floor_skipped, clear_skipped;
 static int floor_inert(const float *b, int donor) {
   int k = (int)(b[5] + 0.5f);
   if (k == 5 || k == 6 || k == 8 || k == 9 || k == 12 || k == 13 || k == 14 || k == 15) return 0;
-  if (b[20] < 0.0f || b[20] > (float)MB_STREAM_TEX || donor != 0) return 0;
+  float tid = mb_inst_tid(b);
+  if (tid < 0.0f || tid > (float)MB_STREAM_TEX || donor != 0) return 0;
   // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
-  if (b[20] > 0.0f && !image_tex((int)b[20])) return 0;
+  if (tid > 0.0f && !image_tex((int)tid)) return 0;
   return !inst_inked(b);
 }
 
@@ -7829,9 +7837,10 @@ static void floor_dep_of_px(int px0, int py0, int px1, int py1, float dep[4]) {
 static int floor_bars(const float *b) {
   int k = (int)(b[5] + 0.5f);
   if (k == 12) return 0;
-  if (k == 9 || k == 13 || b[20] > (float)MB_STREAM_TEX) return 1;
+  float tid = mb_inst_tid(b);
+  if (k == 9 || k == 13 || tid > (float)MB_STREAM_TEX) return 1;
   // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
-  return b[20] > 0.0f && !image_tex((int)b[20]);
+  return tid > 0.0f && !image_tex((int)tid);
 }
 
 // The surface's pass's floor within dep (floor_dep_of_px's): the last instance whose own pixels cover every pixel of
@@ -7939,17 +7948,18 @@ static void floor_bury(const float *f, int32_t fl, int32_t count, const float de
       }
       continue;
     }
-    if (k != 6 || b[20] >= 0.0f) continue;
+    float tid = mb_inst_tid(b);
+    if (k != 6 || tid >= 0.0f) continue;
     // (each capture's glass once, from its first instance: ad_collect_and_match's run of it)
     int seen = 0;
-    for (int q = 0; q < nt && !seen; q++) seen = tids[q] == b[20];
+    for (int q = 0; q < nt && !seen; q++) seen = tids[q] == tid;
     if (seen) continue;
-    if (nt < 64) tids[nt++] = b[20];
+    if (nt < 64) tids[nt++] = tid;
     float gb[4];
     if (keep) {
       // (its run, as the pre-scan takes it; a capture the frame would not make: its states not taken, as drawn with it)
       int32_t e = i + 1;
-      while (e < fl && f[(size_t)e * MB_INST + 20] == b[20]) {
+      while (e < fl && mb_inst_tid(f + (size_t)e * MB_INST) == tid) {
         int ek = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
         if (ek == 8 || ek == 14 || ek == 15) break;
         e++;
@@ -7958,7 +7968,7 @@ static void floor_bury(const float *f, int32_t fl, int32_t count, const float de
       if (!grab_of_with_donors(&gm, f, i, e, count, donor_of)) continue;
       memcpy(gb, gm.gb, sizeof gb);
     } else {
-      merged_bounds(f, 0, fl, b[20], gb);
+      merged_bounds(f, 0, fl, tid, gb);
     }
     gl_ad_item items[MB_ADAPTIVE_MAX];
     int ni = ad_items_of(f, i, fl, gb, items);
@@ -8039,7 +8049,7 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
     }
     for (int32_t i = fwd ? fl : start - 1; fwd ? (i < start) : (i >= fl); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
-      float tid = bi[20];
+      float tid = mb_inst_tid(bi);
       int k = (int)(bi[5] + 0.5f);
       if (k == 8) {
         int32_t cn = (int32_t)(bi[12] + 0.5f);
@@ -8073,7 +8083,7 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+        while (run > 0 && mb_inst_tid(f + (size_t)(run - 1) * MB_INST) == tid) run--;
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -8086,10 +8096,10 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+          if (mb_inst_tid(f + (size_t)j * MB_INST) == tid) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
+        while (run_end < count && mb_inst_tid(f + (size_t)run_end * MB_INST) == tid) {
           int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
           if (ek == 8 || ek == 14 || ek == 15) break;
           run_end++;
@@ -8152,8 +8162,8 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   int in_blur = 0, blur_hit = 0;
   int32_t picked = 0, run = fl;
   for (int32_t i = fl; i < start; i++) {
-    float tid = f[(size_t)i * MB_INST + 20];
-    if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+    float tid = mb_inst_tid(f + (size_t)i * MB_INST);
+    if (i > 0 && tid != mb_inst_tid(f + (size_t)(i - 1) * MB_INST)) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
     mb_glass_copy_step(&copies, k, tid, picked);
     if (k == 8) {
@@ -8164,7 +8174,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          int32_t jtid = (int32_t)mb_inst_tid(bj);
           if (jtid > MB_LAYER_TEX) {
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
@@ -8325,8 +8335,8 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   int in_blur = 0, blur_hit = 0;
   int32_t matched = 0, run = fl;
   for (int32_t i = fl; i < start; i++) {
-    float tid = f[(size_t)i * MB_INST + 20];
-    if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+    float tid = mb_inst_tid(f + (size_t)i * MB_INST);
+    if (i > 0 && tid != mb_inst_tid(f + (size_t)(i - 1) * MB_INST)) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
     mb_glass_copy_step(&copies, k, tid, matched);
     if (k == 8) {
@@ -8337,7 +8347,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          int32_t jtid = (int32_t)mb_inst_tid(bj);
           if (jtid > MB_LAYER_TEX) {
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return NULL;
           } else if (jtid > MB_STREAM_TEX) return NULL;
@@ -8495,26 +8505,28 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
         break;
       }
       case 41: case 42: case 43: break;
-      case 20:
-        if (u[20] < 0.0f && s[20] < 0.0f) {
+      case 20: {
+        float from = mb_inst_tid(s), to = mb_inst_tid(u);
+        if (from < 0.0f && to < 0.0f) {
           int found = 0;
           for (int q = 0; q < tm->n; q++) {
-            if (bits_eq(tm->from[q], s[20]) || bits_eq(tm->to[q], u[20])) {
-              if (!bits_eq(tm->from[q], s[20]) || !bits_eq(tm->to[q], u[20])) return 0;
+            if (bits_eq(tm->from[q], from) || bits_eq(tm->to[q], to)) {
+              if (!bits_eq(tm->from[q], from) || !bits_eq(tm->to[q], to)) return 0;
               found = 1;
               break;
             }
           }
           if (!found) {
             if (tm->n >= 32) return 0;
-            tm->from[tm->n] = s[20];
-            tm->to[tm->n] = u[20];
+            tm->from[tm->n] = from;
+            tm->to[tm->n] = to;
             tm->n++;
           }
         } else if (!bits_eq(u[20], s[20])) {
           return 0;
         }
         break;
+      }
       case 12:
         if (kind == 11) break;
         if (!bits_eq(u[12], s[12])) return 0;
@@ -8707,7 +8719,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
     int32_t run = fl;
     for (int32_t i = fl; i < tn && ok; i++) {
       const float *bi = shift_t + (size_t)i * MB_INST;
-      if (i > 0 && bi[20] != bi[20 - MB_INST]) run = i;
+      if (i > 0 && mb_inst_tid(bi) != mb_inst_tid(bi - MB_INST)) run = i;
       int k = (int)(bi[5] + 0.5f);
       if (k == 8) {
         int32_t cn = (int32_t)(bi[12] + 0.5f);
@@ -8854,7 +8866,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       k += 1 + cn;
       continue;
     }
-    int t = (int)pk[20];
+    int t = (int)mb_inst_tid(pk);
     if (t < 0) {
       if (kk == 5 && pk[22] < -0.5f && pk[11] <= 0.001f) has_elig_cand = 1;
       int found = 0;
@@ -8915,7 +8927,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       i += 1 + child_n;
       continue;
     }
-    int tid = (int)p[20];
+    int tid = (int)mb_inst_tid(p);
     if (tid < 0 && kind == 5 && p[22] < -0.5f && n_elig < MB_MAX_DONORS &&
         p[11] <= 0.001f && p[15] >= 0.999f && fabsf(p[6] - 1.0f) <= 0.001f &&
         p[12] == 0.0f && p[13] == 0.0f && p[14] == 0.0f && p[32] == 0.0f &&
@@ -9034,7 +9046,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
                     j++;
                     continue;
                   }
-                  float tid_j = bj[20];
+                  float tid_j = mb_inst_tid(bj);
                   if (tid_j < 0.0f) {
                     if (!has_prev_tid || tid_j != prev_tid_j) {
                       run_j = j;
@@ -9322,10 +9334,10 @@ static int region_untouched_in_range(const float *f, int32_t from, int32_t to, i
       j += 1 + cn;
       continue;
     }
+    float tid = mb_inst_tid(b);
     if (kind == 6 && b[23] > 0.0f) {
-      float tid = b[20];
       int32_t run_end = j + 1;
-      while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid &&
+      while (run_end < count && mb_inst_tid(f + (size_t)run_end * MB_INST) == tid &&
              (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f) == 6) run_end++;
       float m23 = fmaxf(b[23], 0.0f) + 3.0f;
       float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
@@ -9356,11 +9368,11 @@ static int region_untouched_in_range(const float *f, int32_t from, int32_t to, i
       continue;
     }
     int32_t rj = j;
-    if (b[20] < 0.0f) {
-      if (run_j < 0 || b[20] != run_tid || j == 0 || f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
+    if (tid < 0.0f) {
+      if (run_j < 0 || tid != run_tid || j == 0 || mb_inst_tid(f + (size_t)(j - 1) * MB_INST) != tid) {
         run_j = j;
-        while (run_j > 0 && f[(size_t)(run_j - 1) * MB_INST + 20] == b[20]) run_j--;
-        run_tid = b[20];
+        while (run_j > 0 && mb_inst_tid(f + (size_t)(run_j - 1) * MB_INST) == tid) run_j--;
+        run_tid = tid;
       }
       rj = run_j;
     } else {
@@ -9414,7 +9426,7 @@ static int ad_item_boxes(const float *f, int32_t start, int32_t count, const Gra
   }
   for (int32_t i = start; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    if (b[20] != a[20] || (int)(b[5] + 0.5f) != 6 || b[23] > 0.0f) continue;
+    if (mb_inst_tid(b) != mb_inst_tid(a) || (int)(b[5] + 0.5f) != 6 || b[23] > 0.0f) continue;
     if (b[14] >= -0.5f || (b[7] <= 0.1f && b[11] < 0.12f)) continue;
     if (n >= max) return max;
     out[n * 4 + 0] = fminf(b[0], b[0] + b[2]);
@@ -9521,10 +9533,10 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       j += 1 + cn;
       continue;
     }
-    int tid = (int)b[20];
+    int tid = (int)mb_inst_tid(b);
     if (tid < 0) {
       int32_t e = j + 1;
-      while (e < to && (int)f[(size_t)e * MB_INST + 20] == tid) {
+      while (e < to && (int)mb_inst_tid(f + (size_t)e * MB_INST) == tid) {
         int ek = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
         if (ek == 8 || ek == 14 || ek == 15) break;
         e++;
@@ -9583,7 +9595,7 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
     int fast = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(f, j) && prog_rect_ready(allow);
     int run_donor = donor_of ? donor_of[j] : 0;
     int32_t e = j + 1;
-    while (e < pieces && (int)f[(size_t)e * MB_INST + 20] == tid) {
+    while (e < pieces && (int)mb_inst_tid(f + (size_t)e * MB_INST) == tid) {
       int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
       if (k == 8 || k == 14 || k == 15) break;
       if (prog_group_of(k, f[(size_t)e * MB_INST + 23], f[(size_t)e * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind)) break;
@@ -9636,7 +9648,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                    int *la_hits_n, const gl_glass_group *groups, int groups_n, uint64_t pre_slots_gen,
                    const int *donor_of) {
   Grab m;
-  int tid = (int)f[start * MB_INST + 20];
+  int tid = (int)mb_inst_tid(f + start * MB_INST);
   int shows = 0;
   glass_slot *s = NULL;
   int ad_done = 0, veil_done = 0, reblurred = 0;
@@ -9894,7 +9906,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
               } else {
                 for (int32_t ii = gg->start; ii < count && gg_ad_need < MB_ADAPTIVE_MAX; ii++) {
                   const float *bi = f + (size_t)ii * MB_INST;
-                  if (bi[20] != ga[20]) continue;
+                  if (mb_inst_tid(bi) != mb_inst_tid(ga)) continue;
                   if ((int)(bi[5] + 0.5f) != 6 || bi[23] > 0.0f) continue;
                   if (bi[14] < -0.5f && !(bi[7] <= 0.1f && bi[11] < 0.12f)) gg_ad_need++;
                 }
@@ -10123,7 +10135,7 @@ static void canvas_shown(void);
 static int views_drawn_in(void) {
   if (!(active_scan_flags & MB_SCAN_POS_TEX)) return 0;
   for (int32_t i = 0; i < kept_count; i++) {
-    int tid = (int)fbuf[i * MB_INST + 20];
+    int tid = (int)mb_inst_tid(fbuf + i * MB_INST);
     if (tid <= MB_VIEW_TEX || tid > MB_LAYER_TEX) continue;
 #ifdef MB_VIEWS_UNDER
     if (view_under(tid)) continue;
@@ -10430,7 +10442,7 @@ static int flip_layer_instances(float *buf, int32_t count, int only_tid) {
     size_t b = (size_t)i * MB_INST;
     int k = (int)(buf[b + 5] + 0.5f);
     if (k != 4 && k != 17) continue;
-    int tid = (int)buf[b + 20];
+    int tid = (int)mb_inst_tid(buf + b);
     if (only_tid ? tid == only_tid : gl_layer_flip(tid)) {
       buf[b + 13] = 1.0f - buf[b + 13];
       buf[b + 15] = -buf[b + 15];
@@ -11898,7 +11910,7 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   int ok = s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
   if (!ok) {
     const float *fa = f + (size_t)start * MB_INST;
-    int fk = (int)(fa[5] + 0.5f), ftid = (int)fa[20];
+    int fk = (int)(fa[5] + 0.5f), ftid = (int)mb_inst_tid(fa);
     sp_glass_fail_sub = (s ? 0x01000000u : 0u) | ((uint32_t)(fk & 0xff) << 16) | ((uint32_t)((-ftid) & 0xffff));
   }
   return ok;
@@ -12019,7 +12031,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   if (active_scan_flags & (MB_SCAN_BLUR_LAYER | MB_SCAN_HOLE | MB_SCAN_POS_TEX)) {
     for (int32_t i = 0; i < count; i++) {
       const float *a = fbuf + (size_t)i * MB_INST;
-      int k = (int)(a[5] + 0.5f), tid = (int)a[20];
+      int k = (int)(a[5] + 0.5f), tid = (int)mb_inst_tid(a);
       if (k == 12) continue;
       // (an offscreen layer there, above MB_LAYER_TEX, is a picture as any: this rests on every write to one having
       // called canvas_invalidate, layer_changed, so the run holds only frames that showed it as it is now)
@@ -12051,7 +12063,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
       } else {
         int total_glass = 0;
         for (int32_t i = 0; i < count; i++)
-          if (fbuf[(size_t)i * MB_INST + 20] < 0.0f) total_glass++;
+          if (mb_inst_tid(fbuf + (size_t)i * MB_INST) < 0.0f) total_glass++;
         fail_sub = total_glass > MB_GLASS_GROUPS_MAX ? (0x10000000u | (uint32_t)total_glass) : 0x30000000u;
       }
     }
@@ -13030,11 +13042,11 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         s0 += 1 + cn;
         continue;
       }
-      int stid = (int)fbuf[s0 * MB_INST + 20];
+      int stid = (int)mb_inst_tid(fbuf + s0 * MB_INST);
       int32_t e0 = s0 + 1;
       if (scan_bd == 0 && stid < 0) {
         any_glass = 1;
-        while (e0 < pieces && (int)fbuf[e0 * MB_INST + 20] == stid) {
+        while (e0 < pieces && (int)mb_inst_tid(fbuf + e0 * MB_INST) == stid) {
           int ek = (int)(fbuf[e0 * MB_INST + 5] + 0.5f);
           if (ek == 8 || ek == 14 || ek == 15) break;
           e0++;
@@ -13330,7 +13342,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     unsigned rect_u_gen = prog_gen - 1;
     GLuint tex1_now = 0;
     while (start < pieces) {
-      int tid = (int)fbuf[start * MB_INST + 20];
+      int tid = (int)mb_inst_tid(fbuf + start * MB_INST);
       int kind = (int)(fbuf[start * MB_INST + 5] + 0.5f);
       // Only carry a binding across ordinary runs. Captures, lenses, layers and
       // external picture callbacks may all change texture units, even on a skipped run.
@@ -13613,7 +13625,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             for (int32_t j = start + 1 + child_n; can_cull && j < pieces; j++) {
               const float *jb = fbuf + (size_t)j * MB_INST;
               int jk = (int)(jb[5] + 0.5f);
-              if ((int)jb[20] < 0) break;
+              if ((int)mb_inst_tid(jb) < 0) break;
               if (jk == 8) {
                 int32_t cn = (int32_t)(jb[12] + 0.5f);
                 if (cn < 0) cn = 0;
@@ -13635,7 +13647,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             // (an image among its children with no texture yet: the frame is not kept as drawn whole, as when the
             // lens is drawn: apple_render.m's culled lens)
             for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
-              int ctid = (int)fbuf[ci * MB_INST + 20];
+              int ctid = (int)mb_inst_tid(fbuf + ci * MB_INST);
               int ck = (int)(fbuf[ci * MB_INST + 5] + 0.5f);
               if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid <= 0 ||
                   ctid > MB_STREAM_TEX)
@@ -13672,7 +13684,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         prog_gen++;
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
-          int ctid = (int)fbuf[cs * MB_INST + 20];
+          int ctid = (int)mb_inst_tid(fbuf + cs * MB_INST);
           int ck = (int)(fbuf[cs * MB_INST + 5] + 0.5f);
           if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid < 0) {
             cs++;
@@ -13680,7 +13692,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
           int cgrp = prog_group_of(ck, fbuf[cs * MB_INST + 23], fbuf[cs * MB_INST + 11]);
           int32_t ce = cs + 1;
-          while (ce < cend_all && (int)fbuf[ce * MB_INST + 20] == ctid) {
+          while (ce < cend_all && (int)mb_inst_tid(fbuf + ce * MB_INST) == ctid) {
             int kk = (int)(fbuf[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
             if (prog_group_of(kk, fbuf[ce * MB_INST + 23], fbuf[ce * MB_INST + 11]) != cgrp || (gl_batch_split_kinds && kk != ck)) break;
@@ -13759,7 +13771,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
       int has_band = kind == 0 || kind == 2;
       int32_t end = start + 1;
-      while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
+      while (end < pieces && (int)mb_inst_tid(fbuf + end * MB_INST) == tid) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
@@ -13776,10 +13788,10 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           levels_sized = 1;
           int max_w = 0, max_h = 0, scan_bound = 0;
           for (int32_t s0 = start; s0 < pieces;) {
-            int stid = (int)fbuf[s0 * MB_INST + 20];
+            int stid = (int)mb_inst_tid(fbuf + s0 * MB_INST);
             int32_t e0 = s0 + 1;
             if (stid < 0) {
-              while (e0 < pieces && (int)fbuf[e0 * MB_INST + 20] == stid) e0++;
+              while (e0 < pieces && (int)mb_inst_tid(fbuf + e0 * MB_INST) == stid) e0++;
               if (stid != scan_bound) {
                 scan_bound = stid;
                 Grab gm;

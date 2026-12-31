@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "inst_tid.h"
+
 // A progressive blur's (kind 5, a[22] < -0.5) level j of k: its Gaussian's deviation, in whole-size pixels. sp^(j/k),
 // but with three levels the middle one sits at the soft scroll edge's core, 3.25 of its 32 (at least 1.35 of lv1's, at
 // most sp^(2/3)), so mode 4 reads that core as a level whole (the shaders' mb_prog_pyr, sig2)
@@ -239,7 +241,8 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
       i += 1 + child_n;
       continue;
     }
-    if (a[20] < 0.0f) {
+    float id = mb_inst_tid(a);
+    if (id < 0.0f) {
       double x0 = kind == 6 ? a[0] : fmax(a[0], a[16]);
       double y0 = kind == 6 ? a[1] : fmax(a[1], a[17]);
       double x1 = kind == 6 ? a[0] + a[2] : fmin(a[0] + a[2], a[18]);
@@ -266,9 +269,9 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
       double refract = kind == 6 ? fmax(0.0, a[21] * clear_scale * (1.0 + fabs(a[22]))) : 0.0;
       double rim = kind == 6 ? (a[23] < -0.5f ? 8.0 : fmax(a[23], 0.0)) : 0.0;
       int k = 0;
-      while (k < ng && groups[k].id != a[20]) k++;
+      while (k < ng && groups[k].id != id) k++;
       if (k == ng) {
-        MBGlassDamage g = {a[20], x0, y0, x1, y1, blur, refract, rim, 0, 0, 0, 0};
+        MBGlassDamage g = {id, x0, y0, x1, y1, blur, refract, rim, 0, 0, 0, 0};
         groups[ng++] = g;
       } else {
         MBGlassDamage *g = &groups[k];
@@ -364,7 +367,7 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
   *pn = n;
   if (!n) return 1;
   int total = 0;
-  for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
+  for (int32_t i = 0; i < count; i++) if (mb_inst_tid(f + (size_t)i * MB_INST) < 0.0f) total++;
   if (!total) return 1;
   if (require_cached && !scratch) return 0;
   if (scratch && (!probe || capacity <= 0)) return 0;
@@ -377,7 +380,7 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
     int bound = 0, depth = 0;
     for (int32_t start = 0; start < pieces;) {
       const float *a = f + (size_t)start * MB_INST;
-      int kind = (int)(a[5] + 0.5f), tid = (int)a[20];
+      int kind = (int)(a[5] + 0.5f), tid = (int)mb_inst_tid(a);
       if (mb_glass_binding_boundary(kind)) bound = 0;
       if (kind == 8) {
         int children = (int)(a[12] + 0.5f);
@@ -396,7 +399,7 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
         continue;
       }
       int32_t end = start + 1;
-      while (end < pieces && (int)f[(size_t)end * MB_INST + 20] == tid) {
+      while (end < pieces && (int)mb_inst_tid(f + (size_t)end * MB_INST) == tid) {
         int k = (int)(f[(size_t)end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15 || (k == 9) != (kind == 9)) break;
         end++;

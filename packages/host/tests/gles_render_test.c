@@ -12655,6 +12655,7 @@ int main(int argc, char **argv) {
           want_skip = FL + 1;
           break;
         case 10:  // drawn in a capture's run, its capture's id after the floor too
+          v[1 * MB_INST + 5] = 5.0f;
           v[1 * MB_INST + 20] = -1.0f;
           break;
         case 11:  // a decoded image not there yet (the frame drawn whole again once it is)
@@ -15251,6 +15252,47 @@ int main(int argc, char **argv) {
       CHECK(px[bot + 2] > 240 && px[bot + 0] > 220 && px[bot + 1] > 220);
     }
     free(px);
+    // The same diagonal ramp as on Metal. The stripe behind the top blur is
+    // drawn after the gradient so a spurious early capture cannot match it.
+    float *stripe = sc + MB_INST, *glass = stripe + MB_INST;
+    sc[1] = 140;
+    sc[38] = sc[39] = 1;
+    rect_at(stripe, 71, 0, 8, 50, 0, 0, 0, 0, 0, 150, 300);
+    chain_progressive_at(glass, 0, 50, 1, -1, 0);
+    gl_present(stripe, 2, 1, 1, 1);
+    unsigned char *ref = pixels_of_fb(test_fb);
+    size_t top = (size_t)(fb_h - 100) * fb_w * 4;
+    int blurred = ref[((fb_h - 1 - 24) * fb_w + 150) * 4];
+    CHECK(blurred > 0 && blurred < 255 && !encode_missing);
+    const float offsets[] = {-0.125f, -1, -1.25f, 1, 1.125f};
+    for (size_t i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+      sc[20] = offsets[i];
+      sc[21] = sc[22] = 0.5f - sc[20];
+      glass_forget();
+      gl_present(sc, 3, 1, 1, 1);
+      px = pixels_of_fb(test_fb);
+      int diff = max_pixel_diff(px + top, ref + top, (size_t)100 * fb_w * 4);
+      printf("gradient t0=%g: top max delta=%d, missing=%d\n", sc[20], diff, encode_missing);
+      CHECK(!encode_missing && diff == 0);
+      int a = px[((fb_h - 1 - 282) * fb_w + 22) * 4 + 2];
+      int b = px[((fb_h - 1 - 309) * fb_w + 49) * 4 + 2];
+      CHECK(sc[20] < 0 ? a < 32 && b > 223 : a > 223 && b < 32);
+      free(px);
+    }
+    free(ref);
+    // A scroll may renumber glass captures. Changing a gradient's offset
+    // or a shadow's arrow must still invalidate the cached pixels.
+    float saved[MB_INST] = {0}, next[MB_INST] = {0}, dep[4] = {0, 0, 150, 300};
+    shift_tid_map map = {0};
+    saved[20] = -3;
+    next[20] = -4;
+    saved[5] = next[5] = 11;
+    CHECK(!inst_shift_eq(next, saved, 0, 0, dep, 0, &map));
+    saved[5] = next[5] = 2;
+    CHECK(!inst_shift_eq(next, saved, 0, 0, dep, 0, &map));
+    CHECK(map.n == 0);
+    saved[5] = next[5] = 5;
+    CHECK(inst_shift_eq(next, saved, 0, 0, dep, 0, &map) && map.n == 1);
     CHECK(glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: shape_kind11_linear_gradient ok\n");
   }

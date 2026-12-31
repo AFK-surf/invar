@@ -790,8 +790,9 @@ static iv_result validate_layer_instances(const float *v, uint32_t n, uint32_t t
                                           uint32_t backdrop_id, IVTextures *textures, IVTextures *layers) {
   for (uint32_t i = 0; i < n; ++i, v += MB_INST) {
     int kind = (int)v[5];
-    int tid = (int)v[20];
-    if (v[20] != (float)tid) return IV_INVALID;
+    float raw_tid = mb_inst_tid(v);
+    int tid = (int)raw_tid;
+    if (raw_tid != (float)tid) return IV_INVALID;
     if (tid > 0) {
       if ((uint32_t)tid == target_tid || (backdrop_id && (uint32_t)tid == backdrop_id)) return IV_INVALID;
       id<MTLTexture> image = tid > MB_LAYER_TEX ? layers[@(tid)] : textures[@(tid)];
@@ -1301,7 +1302,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       BOOL missing_input = NO;
       const float *iv = buf.contents;
       for (uint32_t i = 0; i < icount; ++i, iv += MB_INST) {
-        int tid = (int)iv[20];
+        int tid = (int)mb_inst_tid(iv);
         if (tid > 0) {
           id<MTLTexture> t = tid > MB_LAYER_TEX ? layers[@(tid)] : textures[@(tid)];
           if (t) {
@@ -1898,8 +1899,9 @@ static iv_result validate_draw(const float *v, int n, IVTextures *textures, IVTe
   if (!track(pending, textures[@(IV_ATLAS_MASK)]) || !track(pending, textures[@(IV_ATLAS_COLOR)])) return IV_LIMIT;
   for (int i = 0; i < n; ++i, v += MB_INST) {
     int kind = (int)v[5];
-    int tid = (int)v[20];
-    if (v[20] != (float)tid) return IV_INVALID;
+    float raw_tid = mb_inst_tid(v);
+    int tid = (int)raw_tid;
+    if (raw_tid != (float)tid) return IV_INVALID;
     if (tid > 0 && (uint32_t)tid != backdrop_id) {
       id<MTLTexture> image = resolve_tex(tid, textures, layers, backdrop_id, backdrop_tex);
       if (image) {

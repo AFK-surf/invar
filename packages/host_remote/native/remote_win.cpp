@@ -1178,7 +1178,7 @@ static void id_list_add_sorted(IdList *list, uint32_t id) {
 
 static void collect_instance_image_ids(const float *data, int count, float max_img, uint32_t backdrop, IdList *out) {
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
-    float tid = data[20];
+    float tid = mb_inst_tid(data);
     if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
     id_list_add_sorted(out, (uint32_t)tid);
   }
@@ -1197,7 +1197,7 @@ static void collect_op_ready_images(const iv_op *op, float max_img, uint32_t bac
   uint32_t distinct = 0;
   size_t sum_bytes = 0;
   for (uint32_t i = 0; i < n; ++i, d += IV_INSTANCE_FLOATS) {
-    float tid = d[20];
+    float tid = mb_inst_tid(d);
     if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
     uint32_t id = (uint32_t)tid;
     Image *im = image((int)id);
@@ -1356,7 +1356,7 @@ static int sim_ops_prefix_lossless(const iv_host_sim *h, const iv_op *ops, uint3
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       Image *im = image((int)id);
@@ -1399,7 +1399,7 @@ static PathPOutcome sim_run_path_p(SimState *st, const IdList *scene_ids, const 
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       if (sim_find(st, id) >= 0) {
@@ -1643,7 +1643,7 @@ static PathFResult sim_run_path_f(SimState *st, const IdList *scene_ids, const i
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       int idx = sim_find(st, id);
@@ -2152,7 +2152,7 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           auto it = s->bound.find((int)tid);
           if (it != s->bound.end() && it->second < op_seq) it->second = op_seq;
@@ -2335,7 +2335,7 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           uint32_t id = (uint32_t)tid;
           if (s->bound.count((int)id)) {
@@ -2402,7 +2402,7 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
       const float *d = batch.ops[i].u.layer_render.instances;
       uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
       for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-        float tid = d[20];
+        float tid = mb_inst_tid(d);
         if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
         auto it = s->bound.find((int)tid);
         if (it != s->bound.end() && it->second < stamp) it->second = stamp;
@@ -2541,7 +2541,7 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           uint32_t id = (uint32_t)tid;
           Image *im = image((int)id);

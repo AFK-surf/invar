@@ -152,6 +152,7 @@ GLES_RENDER = (
     "packages/host/native/contained.h",
     "packages/host/native/bands.h",
     "packages/host/native/groups.h",
+    "packages/host/native/inst_tid.h",
     "packages/host/native/head_way.h",
     "packages/host/native/atlas_pages.h",
     "packages/host/native/glass_damage.h",
@@ -184,6 +185,7 @@ STATIC_CONTROL = (
 STATIC_WIRE = (
     "packages/host/wire/**",
     "packages/host/native/groups.h",
+    "packages/host/native/inst_tid.h",
     "packages/host/native/head_way.h",
     *STATIC_CONTROL,
 )

@@ -249,6 +249,14 @@
   }
   // the numbers of an instance (packages/ui/src/scene.pion)
   const INST = 64;
+  // Keep in sync with native/inst_tid.h. A shadow's arrow and a gradient's t0
+  // are part of the drawing, even when their value matches a live texture ID.
+  function instTid(arr, b) {
+    const id = arr[b + 20];
+    if (id === 0) return 0;
+    const kind = Math.round(arr[b + 5]);
+    return kind === 4 || kind === 5 || kind === 6 || kind === 9 || kind === 17 ? id : 0;
+  }
   // What the GPU reads of an instance: its 64 numbers 16 RGBA32F texels of instTex, 64 instances to a row of
   // INST_TEX_W (frameUpload), fetched by the vertex shader (u_inst, unit 6): WebGL2 promises 16 vertex attributes, so
   // the main programs take one, the quad's corner and vertex (quadBuf).
@@ -5745,7 +5753,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
         continue;
       }
-      const tid = f32[o + 20] | 0;
+      const tid = instTid(f32, o) | 0;
       if (kind === 8) {
         request(8);
         const sp = f32[o + 7] * sc;
@@ -5757,7 +5765,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const childN = lensChildren(i, n);
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
-          if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (f32[c * INST + 20] | 0) < 0) continue;
+          if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (instTid(f32, c * INST) | 0) < 0) continue;
           request(hasOwnProg(ck) ? ck : MB_KINDS);
         }
         i += childN;
@@ -7109,12 +7117,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // while what is behind them moved lately or they are new.
   function veilRunUpdates(start, end, count, backdropChanged, dt, serial, donorOf = null) {
     if (adMode <= 0 || !bdTex || !veil.tex[0]) return;
-    const tid = f32[start * INST + 20];
+    const tid = instTid(f32, start * INST);
     let ran = false, past = false;
     for (let i = end; i < count; i++) {
       const b = i * INST;
       const bk = Math.round(f32[b + 5]);
-      if ((bk === 5 || bk === 6) && f32[b + 20] < 0 && f32[b + 20] !== tid) {
+      const btid = instTid(f32, b);
+      if ((bk === 5 || bk === 6) && btid < 0 && btid !== tid) {
         // (past the next glass: only the words this capture serves as their donor, computeDonorPlan)
         if (!donorOf) break;
         past = true;
@@ -7263,10 +7272,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         });
       }
     } else {
-      const tid = f32[a + 20];
+      const tid = instTid(f32, a);
       for (let i = start; i < count && items.length < AD_MAX; i++) {
         const b = i * INST;
-        if (f32[b + 20] !== tid) continue;
+        if (instTid(f32, b) !== tid) continue;
         if (Math.round(f32[b + 5]) !== 6 || f32[b + 23] > 0) continue;
         const isClear = f32[b + 7] <= 0.1 && f32[b + 11] < 0.12;
         const isAdaptive = f32[b + 14] < -0.5;
@@ -7506,7 +7515,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!s || !s.valid || !s.under || !s.picked) return false;
     const u = s.under;
     for (let p = 0; p < s.picked; p++) {
-      if (u[p * INST + 20] === target) return true;
+      if (instTid(u, p * INST) === target) return true;
     }
     return false;
   }
@@ -8184,7 +8193,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     // (its capture's instances further on: frameIndex's, in order)
     const ix = frameIndex(count);
-    const sameTid = (kind === 5 || unmergedLiquid) && f32[a + 20] < 0 ? ix.tidAt.get(f32[a + 20]) : null;
+    const captureTid = instTid(f32, a);
+    const sameTid = (kind === 5 || unmergedLiquid) && captureTid < 0 ? ix.tidAt.get(captureTid) : null;
     for (let q = 0; sameTid && q < sameTid.length; q++) {
       const i = sameTid[q];
       if (i < end) continue;
@@ -8219,7 +8229,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         i += 1 + childN;
         continue;
       }
-      if ((bk === 5 || bk === 6) && f32[b + 20] < 0 && f32[b + 20] !== f32[a + 20]) break;
+      const btid = instTid(f32, b);
+      if ((bk === 5 || bk === 6) && btid < 0 && btid !== captureTid) break;
       if ((bk === 2 || bk === 7 || bk === 10 || bk === 11 || bk === 18) && f32[b + 23] < 0 && (!donorOf || donorOf[i] >= 0)) {
         let cx, cy, hx, hy;
         if (bk === 2 || bk === 7) {
@@ -8365,7 +8376,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (pieces > 0 && Math.round(f32[(pieces - 1) * INST + 5]) === 12) pieces--;
     for (let start = 0; start < pieces;) {
       const kind = Math.round(f32[start * INST + 5]);
-      const tid = f32[start * INST + 20] | 0;
+      const keyId = instTid(f32, start * INST);
+      const tid = keyId | 0;
       if (kind === 12) { start++; continue; }
       if (resetsGlassBinding(kind)) bound = 0;
       if (kind === 8) {
@@ -8381,11 +8393,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (tid >= 0 || tid === bound) { start++; continue; }
       // Damage probes can visit captures out of order. Reject ambiguous
       // child IDs before any parent can pin a stale hit.
-      const keyId = f32[start * INST + 20];
       if (seenTids.has(keyId)) captureKeys.set(keyId, null);
       else seenTids.add(keyId);
       let end = start + 1;
-      while (end < pieces && (f32[end * INST + 20] | 0) === tid && Math.round(f32[end * INST + 5]) === kind) end++;
+      while (end < pieces && (instTid(f32, end * INST) | 0) === tid && Math.round(f32[end * INST + 5]) === kind) end++;
       bound = tid;
       const m = grabOf(start, end, count, donorOf, true);
       if (m) {
@@ -8755,7 +8766,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let wideN = 0, holesN = 0;
     for (let i = 0; i < n; i++) {
       const b = i * INST;
-      const tid = f32[b + 20];
+      const tid = instTid(f32, b);
       const k = Math.round(f32[b + 5]);
       kind[i] = k;
       if (tid < 0) {
@@ -8777,7 +8788,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const box = ix.box;
     let run = 0;
     for (let i = 0; i < ix.n; i++) {
-      if (i > 0 && f32[i * INST + 20] !== f32[(i - 1) * INST + 20]) run = i;
+      if (i > 0 && instTid(f32, i * INST) !== instTid(f32, (i - 1) * INST)) run = i;
       reachBox(i, run, box, i * 4);
     }
     ix.boxed = true;
@@ -8797,7 +8808,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const at = ix.tidAt.get(tid);
     const firstI = at[0];
     let runEnd = firstI + 1;
-    while (runEnd < count && f32[runEnd * INST + 20] === tid) {
+    while (runEnd < count && instTid(f32, runEnd * INST) === tid) {
       const ek = ix.kind[runEnd];
       if (ek === 8 || ek === 14 || ek === 15) break;
       runEnd++;
@@ -8809,7 +8820,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function unstableUnder(i) {
-    const tid = f32[i * INST + 20] | 0;
+    const tid = instTid(f32, i * INST) | 0;
     const wgpu = isWgpuActive();
     if (tid >= LAYER_DEPTH_TEX) return true;
     if (tid > LAYER_TEX) {
@@ -8859,7 +8870,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (i >= start) continue;
         if (!boxHits(box, i, dep)) continue;
         const bi = i * INST;
-        const tid = f32[bi + 20];
+        const tid = instTid(f32, bi);
         if (tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
           if (seenTids.length >= 32) return false;
@@ -9114,9 +9125,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let off = 0;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
-      const tid = f32[b + 20];
+      const tid = instTid(f32, b);
       if (refs && refs[p]) {
-        if (!(tid < 0) || tid === f32[start * INST + 20] || captureKeys.get(tid) !== refs[p]) return false;
+        if (!(tid < 0) || tid === instTid(f32, start * INST) || captureKeys.get(tid) !== refs[p]) return false;
       }
       let exact = true;
       for (let j = 0; j < INST; j++) {
@@ -9231,9 +9242,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let off = 0;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
-      const tid = f32[b + 20];
+      const tid = instTid(f32, b);
       if (refs && refs[p]) {
-        if (!(tid < 0) || tid === f32[start * INST + 20] || captureKeys.get(tid) !== refs[p]) return false;
+        if (!(tid < 0) || tid === instTid(f32, start * INST) || captureKeys.get(tid) !== refs[p]) return false;
         for (let j = 0; j < INST; j++) if (j !== 20 && kept[off + j] !== f32[b + j]) return false;
       } else {
         for (let j = 0; j < INST; j++) if (kept[off + j] !== f32[b + j]) return false;
@@ -9286,7 +9297,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         k += 1 + cn;
         continue;
       }
-      const t = f32[ko + 20] | 0;
+      const t = instTid(f32, ko) | 0;
       if (t < 0) {
         topTidCounts.set(t, (topTidCounts.get(t) || 0) + 1);
         if (kk === 5 && f32[ko + 22] < -0.5) anyDonor = true;
@@ -9307,7 +9318,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         i += 1 + childN;
         continue;
       }
-      const tid = f32[o + 20] | 0;
+      const tid = instTid(f32, o) | 0;
       if (tid < 0 && kind === 5 && f32[o + 22] < -0.5 && elig.length < MAX_DONORS &&
           f32[o + 11] <= 0.001 && f32[o + 15] >= 0.999 && Math.abs(f32[o + 6] - 1.0) <= 0.001 &&
           f32[o + 12] === 0 && f32[o + 13] === 0 && f32[o + 14] === 0 && f32[o + 32] === 0 &&
@@ -9406,7 +9417,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
                     j++;
                     continue;
                   }
-                  const tidJ = f32[bo + 20];
+                  const tidJ = instTid(f32, bo);
                   if (tidJ < 0) {
                     if (!hasPrevTid || tidJ !== prevTidJ) {
                       runJ = j;
@@ -9484,7 +9495,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // same texture. Store only the tokens, not a chain of old slot buffers.
   const captureKeys = new Map();
   function rememberCapture(start, slot) {
-    const tid = f32[start * INST + 20];
+    const tid = instTid(f32, start * INST);
     const token = slot && slot.valid ? slot.key : null;
     if (!captureKeys.has(tid)) captureKeys.set(tid, token);
     else if (captureKeys.get(tid) !== token) captureKeys.set(tid, null);
@@ -9499,10 +9510,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let off = 0;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
-      const tid = f32[b + 20];
+      const tid = instTid(f32, b);
       if (tid < 0) {
         const child = captureKeys.get(tid);
-        if (!child || tid === f32[start * INST + 20]) return;
+        if (!child || tid === instTid(f32, start * INST)) return;
         (refs ??= [])[p] = child;
       }
       for (let j = 0; j < INST; j++) kept[off + j] = f32[b + j];
@@ -10018,7 +10029,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < count; i++) {
       const b = i * INST;
       const k = Math.round(arr[b + 5]);
-      const tid = arr[b + 20] | 0;
+      const tid = instTid(arr, b) | 0;
       if (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX && (k === 4 || k === 17)) {
         const L = layers.get(tid - LAYER_TEX);
         if (!L || !L.topDown) {
@@ -10205,7 +10216,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const job = { f64, count, scale, whole, angle: glassLightAngle, at, pends: null, tids: new Set(), cells: [], going: false };
     const jobShows = () => {
       for (let b = 0; b < count * INST; b += INST) {
-        const tid = f64[b + 20] | 0, k = Math.round(f64[b + 5]);
+        const tid = instTid(f64, b) | 0, k = Math.round(f64[b + 5]);
         if (tid > STREAM_TEX || (tid > 0 && (k === 4 || k === 17))) job.tids.add(tid);
         if (k === 1 || k === 3 || k === 7 || k === 11) job.cells.push(f64[b + 12], f64[b + 13], f64[b + 14], f64[b + 15]);
       }
@@ -10279,7 +10290,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Whether the frame's `n` instances show a layer that `is` holds of.
   function frameShows(n, is) {
     for (let i = 0; i < n; i++) {
-      const tid = f32[i * INST + 20] | 0;
+      const tid = instTid(f32, i * INST) | 0;
       if (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX && is(tid - LAYER_TEX)) return true;
     }
     return false;
@@ -10387,7 +10398,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (isWgpuActive()) return wgpuLayerRender(id, physW, physH, scale, f64, count);
         if (!gl || id <= 0 || id >= (LAYER_DEPTH_TEX - LAYER_TEX) || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
         for (let i = 0; i < count; i++) {
-          if ((f64[i * INST + 20] | 0) >= LAYER_DEPTH_TEX) return 0;
+          if ((instTid(f64, i * INST) | 0) >= LAYER_DEPTH_TEX) return 0;
         }
         return glLayerRender(id, physW, physH, scale, f64, count);
       } finally {
@@ -10402,7 +10413,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (rendered && (boundVideos || layerVideos.size)) {
       let ids;
       for (let i = 0; i < count; i++) {
-        const tid = f64[i * INST + 20];
+        const tid = instTid(f64, i * INST);
         if (tid > STREAM_TEX && tid < VIEW_TEX && streams.get(tid - STREAM_TEX)?.videoBinding) {
           (ids ??= new Set()).add(tid - STREAM_TEX);
         }
@@ -15490,10 +15501,10 @@ void main() {
         s0 += 1 + lensChildren(s0, n);
         continue;
       }
-      const stid = f32[s0 * INST + 20] | 0;
+      const stid = instTid(f32, s0 * INST) | 0;
       let e0 = s0 + 1;
       if (stid < 0) {
-        while (e0 < n && (f32[e0 * INST + 20] | 0) === stid) e0++;
+        while (e0 < n && (instTid(f32, e0 * INST) | 0) === stid) e0++;
         if (stid !== scanBound) {
           scanBound = stid;
           // This sizing scan groups by texture alone and includes delegated ink.
@@ -15601,7 +15612,7 @@ void main() {
     const cutPt = part ? [cut[0] / sc - cutPad, (th - (cut[1] + cut[3])) / sc - cutPad, (cut[0] + cut[2]) / sc + cutPad, (th - cut[1]) / sc + cutPad] : null;
     let cutBox = null;
     while (start < n) {
-      const tid = f32[start * INST + 20] | 0;
+      const tid = instTid(f32, start * INST) | 0;
       const kind = Math.round(f32[start * INST + 5]);
       if (kind === 12) { start++; continue; }
       if (resetsGlassBinding(kind)) bound = 0;
@@ -15884,7 +15895,7 @@ void main() {
         if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {
           // Missing child images still invalidate the retained canvas.
           for (let ci = start + 1; ci <= start + childN; ci++) {
-            const id = f32[ci * INST + 20] | 0;
+            const id = instTid(f32, ci * INST) | 0;
             if (id > 0 && id <= STREAM_TEX && !images.get(id)?.tex) drewMissing = true;
           }
           if (!lensLv || pw > lensW || ph > lensH) {
@@ -15913,7 +15924,7 @@ void main() {
         progGen++;
         let cs = start + 1, cendAll = start + 1 + childN;
         while (cs < cendAll) {
-          const ctid = f32[cs * INST + 20] | 0;
+          const ctid = instTid(f32, cs * INST) | 0;
           const ck = Math.round(f32[cs * INST + 5]);
           if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || ctid < 0) {
             cs++;
@@ -15921,7 +15932,7 @@ void main() {
           }
           const cown = hasOwnProg(ck);
           let ce = cs + 1;
-          while (ce < cendAll && (f32[ce * INST + 20] | 0) === ctid) {
+          while (ce < cendAll && (instTid(f32, ce * INST) | 0) === ctid) {
             const kk = Math.round(f32[ce * INST + 5]);
             if (kk === 5 || kk === 6 || kk === 8 || kk === 9 || kk === 12 || kk === 14 || kk === 15) break;
             if (cown ? kk !== ck : hasOwnProg(kk)) break;
@@ -15996,7 +16007,7 @@ void main() {
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
-      while (end < n && (f32[end * INST + 20] | 0) === tid) {
+      while (end < n && (instTid(f32, end * INST) | 0) === tid) {
         const k = Math.round(f32[end * INST + 5]);
         if (k === 8 || k === 14 || k === 15) break;
         if ((k === 9) !== h) break;
@@ -16266,7 +16277,7 @@ void main() {
     }
     for (let q = 0; q < ix.holesN; q++) {
       const i = ix.holes[q], b = i * INST;
-      const v = views.get(arr[b + 20] - VIEW_TEX);
+      const v = views.get(instTid(arr, b) - VIEW_TEX);
       if (!v || !isVideo(v) || v.wid !== winActive || v.clip.style.display === 'none') continue;
       const x = Math.max(0, arr[b], arr[b + 16]), y = Math.max(0, arr[b + 1], arr[b + 17]);
       const r = Math.min(curW / dpr, arr[b] + arr[b + 2], arr[b + 18]);
@@ -18605,7 +18616,7 @@ void main() {
           const extra = 3 * Math.max(f32[o + 7], 0) + Math.max(f32[o + 14], 0) + 4;
           scopes.push({ i, end: i + lensChildren(i, n), extra });
         }
-        if (!changed.has(f32[o + 20])) continue;
+        if (!changed.has(instTid(f32, o))) continue;
         damage(i);
         for (const scope of scopes) {
           if (scope.damaged) continue;
@@ -24715,7 +24726,7 @@ void main() {
   const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
   const WGPU_TEX_BINDING = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
   const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
-  const WGPU_MODULE_ABI = 4;
+  const WGPU_MODULE_ABI = 5;
   function destroyWgpuTex(tex) {
     if (!tex) return;
     if (wgpuState && wgpuState.cancelPendingMipmap) wgpuState.cancelPendingMipmap(tex);
@@ -25255,6 +25266,7 @@ void main() {
       finishPresent,
       frameBoxes,
       frameIndex,
+      instTid,
       freeVideoPicture,
       gadBox,
       ggb,

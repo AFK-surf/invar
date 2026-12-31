@@ -904,7 +904,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           NSNumber *key = @((uint32_t)tid);
           NSNumber *cur = s->bound_images[key];
@@ -956,7 +956,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     const float *d = batch.ops[i].u.layer_render.instances;
     uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
       uint32_t id = (uint32_t)tid;
       NSNumber *key = @(id);
@@ -1120,7 +1120,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           uint32_t id = (uint32_t)tid;
           if (s->bound_images[@(id)] && !id_list_has(&scene_ids, id)) s->bound_images[@(id)] = @(op_seq);
@@ -1188,7 +1188,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
       const float *d = batch.ops[i].u.layer_render.instances;
       uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
       for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-        float tid = d[20];
+        float tid = mb_inst_tid(d);
         if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
         NSNumber *key = @((uint32_t)tid);
         NSNumber *cur = s->bound_images[key];
@@ -1341,7 +1341,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
         const float *d = batch.ops[i].u.layer_render.instances;
         uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
         for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
-          float tid = d[20];
+          float tid = mb_inst_tid(d);
           if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
           uint32_t id = (uint32_t)tid;
           IVImage *im = images[@(id)];

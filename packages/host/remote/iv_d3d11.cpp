@@ -1038,8 +1038,9 @@ static iv_result validate_draw(iv_gpu *g, const float *v, uint32_t n, uint32_t b
   if (atlas) atlas->used = 1;
   for (uint32_t i = 0; i < n; ++i, v += MB_INST) {
     int kind = (int)v[5];
-    int tid = (int)v[20];
-    if (v[20] != (float)tid) return IV_INVALID;
+    float raw_tid = mb_inst_tid(v);
+    int tid = (int)raw_tid;
+    if (raw_tid != (float)tid) return IV_INVALID;
     if (tid > 0 && (uint32_t)tid != backdrop_id) {
       if (tid > MB_LAYER_TEX && (g->capabilities & IV_CAP_SHADER)) {
         // Layer textures are service-wide; a missing layer simply skips drawing that instance.
@@ -1919,8 +1920,9 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       for (uint32_t i = 0; i < lr->instance_count; ++i) {
         const float *v = g->layer_inst + (size_t)i * MB_INST;
         int kind = (int)v[5];
-        int tid = (int)v[20];
-        if (v[20] != (float)tid) {
+        float raw_tid = mb_inst_tid(v);
+        int tid = (int)raw_tid;
+        if (raw_tid != (float)tid) {
           content_bad = 1;
           break;
         }
@@ -2007,7 +2009,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       int missing_input = 0, pending_fail = 0;
       if (uses_glyph && atlas_plan && !use_surface(g, atlas_plan, reserve)) pending_fail = 1;
       for (uint32_t i = 0; i < lr->instance_count && !pending_fail; ++i) {
-        int tid = (int)g->layer_inst[(size_t)i * MB_INST + 20];
+        int tid = (int)mb_inst_tid(g->layer_inst + (size_t)i * MB_INST);
         if (tid > MB_LAYER_TEX) {
           IvLayer *il = layer_find(g, (uint32_t)tid - MB_LAYER_TEX, NULL);
           if (!il) {
@@ -2760,7 +2762,7 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   if (g->capabilities & IV_CAP_SHADER) {
     const float *v = g->inst;
     for (uint32_t i = 0; i < f.instance_count; ++i, v += MB_INST) {
-      int tid = (int)v[20];
+      int tid = (int)mb_inst_tid(v);
       if (tid <= MB_LAYER_TEX) continue;
       IvLayer *l = layer_find(g, (uint32_t)tid - MB_LAYER_TEX, NULL);
       if (!l) continue;

@@ -191,7 +191,7 @@ static void id_list_add(IVIdList *list, uint32_t id) {
 static void collect_instance_image_ids(const float *data, int count, float max_img, uint32_t backdrop,
                                        IVIdList *out) {
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
-    float tid = data[20];
+    float tid = mb_inst_tid(data);
     if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
     id_list_add(out, (uint32_t)tid);
   }
@@ -211,7 +211,7 @@ static void collect_op_ready_images(const iv_op *op, float max_img, uint32_t bac
   uint32_t distinct = 0;
   size_t sum_bytes = 0;
   for (uint32_t i = 0; i < n; ++i, data += IV_INSTANCE_FLOATS) {
-    float tid = data[20];
+    float tid = mb_inst_tid(data);
     if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
     uint32_t id = (uint32_t)tid;
     IVImage *im = images[@(id)];
@@ -479,7 +479,7 @@ static BOOL sim_ops_prefix_lossless(const iv_host_sim *h, const iv_op *ops, uint
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       IVImage *im = images[@(id)];
@@ -525,7 +525,7 @@ static IVPathPOutcome sim_run_path_p(IVSimState *st, NSMutableDictionary<NSNumbe
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       if (sim_find(st, id) >= 0 && !id_list_has(scene_ids, id)) {
@@ -780,7 +780,7 @@ static IVPathFResult sim_run_path_f(IVSimState *st, const IVIdList *scene_ids, c
     const float *d = ops[i].u.layer_render.instances;
     uint32_t n = ops[i].u.layer_render.instance_count;
     for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
-      float tid = d[20];
+      float tid = mb_inst_tid(d);
       if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
       uint32_t id = (uint32_t)tid;
       int idx = sim_find(st, id);

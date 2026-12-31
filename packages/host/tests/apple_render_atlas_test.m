@@ -564,6 +564,45 @@ static void check_kind11_linear_gradient(void) {
   free(px);
 }
 
+// A diagonal gradient well below the scroll edge must neither take its capture (-1)
+// before the black stripe is drawn nor request a missing image on the reverse ramp.
+static void check_gradient_and_glass(void) {
+  float f[3 * MB_INST], *stripe = f + MB_INST, *glass = stripe + MB_INST;
+  glyph_at(f, 40, 140, 32, 32, 128, 128, 32, 32, 1, 0, 0);
+  f[5] = 11;
+  f[38] = f[39] = 1;
+  glyph_at(stripe, 96, 0, 8, 60, 0, 0, 0, 0, 0, 0, 0);
+  stripe[5] = 0;
+  glyph_at(glass, 0, 0, 200, 60, 0, 0, 0, 1, 1, 1, 1);
+  glass[5] = 5; glass[6] = 1; glass[7] = 8; glass[11] = 0;
+  glass[20] = -1; glass[22] = -1; glass[54] = 60; glass[55] = 36;
+  int w, h;
+  uint8_t *ref = mb_render_read(stripe, 2, 1, 1, 1, &w, &h);
+  CHECK(ref && w == 200 && h == 200 && !encode_missing);
+  if (!ref || w != 200 || h != 200) { free(ref); return; }
+  int blurred = ref[(12 * w + 100) * 4];
+  CHECK(blurred > 0 && blurred < 255);
+  const float offsets[] = {-0.125f, -1, -1.25f, 1, 1.125f};
+  for (size_t i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+    f[20] = offsets[i];
+    f[21] = f[22] = 0.5f - f[20];
+    glass_forget();
+    uint8_t *px = mb_render_read(f, 3, 1, 1, 1, &w, &h);
+    CHECK(px && w == 200 && h == 200 && !encode_missing);
+    if (px && w == 200 && h == 200) {
+      int diff = 0;
+      for (int p = 0; p < w * 60; ++p) diff += memcmp(px + p * 4, ref + p * 4, 4) != 0;
+      printf("gradient t0=%g: top pixels changed=%d, missing=%d\n", f[20], diff, encode_missing);
+      CHECK(diff == 0);
+      // The gradient itself must still run from red to blue (or back).
+      int a = px[(142 * w + 42) * 4], b = px[(169 * w + 69) * 4];
+      CHECK(f[20] < 0 ? a < 32 && b > 223 : a > 223 && b < 32);
+    }
+    free(px);
+  }
+  free(ref);
+}
+
 // What the GPU makes of a frame is no part of these checks: the outcome of window 0's next frame is held back, in its
 // completed handler, until frames_over().
 static dispatch_semaphore_t outcome_at, outcome_go;
@@ -1019,6 +1058,7 @@ int main(void) {
 
     // 10. kind 11 GPU linear gradient fill (opaque red->blue, blue->transparent fade, solid regression).
     check_kind11_linear_gradient();
+    check_gradient_and_glass();
 
     // 11. The colour glyphs' atlas made only as a colour glyph is put in or its pages are asked for.
     check_lazy_colour_atlas();

@@ -612,6 +612,35 @@ function buildHarnessHtml() {
       return { gpu: s, gl: s, check };
     }, [0.95, 0.95, 0.97]);
 
+    // V18c: a popover's outside shadow extends below the box at the arrow.
+    for (const mode of ['rounded_clip', 'edge_fade', 'unclipped']) {
+      await runParityCase(report.vectors, 'V18c_arrow_shadow_' + mode, (Hg, Hl) => {
+        const sh = makeInst(24, 40, 80, 56, 2);
+        sh[4] = 10; sh.fill(10, 36, 40);
+        sh[7] = 3; sh[11] = 0.8;
+        sh[12] = 1; sh[13] = 5;
+        sh[20] = -(3 + 4096 + 2 * 40); // Bottom edge, offset 40 pt encoded in half-points.
+        if (mode === 'rounded_clip') {
+          sh.set([32, 30, 96, 116], 16);
+          sh.fill(16, 24, 28);
+          sh.set(sh.subarray(16, 20), 60);
+        } else if (mode === 'edge_fade') {
+          sh[54] = 112; sh[55] = -16;
+        }
+        let s = pack(sh);
+        if (mode === 'unclipped') {
+          // A layer compiles its selected pipeline synchronously, even on a cold SHORT_CLIP cache.
+          for (const H of [Hg, Hl]) {
+            if (H.layerRender(18, W * SC, Hh * SC, SC, s.buf, s.n) !== 1) throw new Error('Arrow shadow layer failed');
+          }
+          s = pack(makeLayerImg(0, 0, W, Hh, 18));
+        }
+        const visible = p => p && p.px && pxAt(p.px, p.w, 64 * SC, 102 * SC)[0] + 40 <
+          pxAt(p.px, p.w, 44 * SC, 102 * SC)[0];
+        return { gpu: s, gl: s, check: (gpu, gl) => visible(gpu) && visible(gl) };
+      }, [1, 1, 1]);
+    }
+
     // V19: Frame snapshot FBO layer + circular clip_out cutout
     await runParityCase(report.vectors, 'V19_frame_snapshot_and_circular_clip_out', (Hg, Hl) => {
       const lb = pack(makeRect(0, 0, 64, 32, 1, 0.15, 0.1, 1), makeRect(0, 32, 64, 32, 0.1, 0.25, 1, 1));

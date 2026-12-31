@@ -2467,6 +2467,7 @@ static void test_v2_layer_render(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
   // 5d: non-integer tid
   float bad_tid[INST];
   fill_rect_inst(bad_tid, 0, 0, 16, 16, 1, 1, 1, 1);
+  bad_tid[5] = 4;
   bad_tid[20] = 1.5f;
   bad_ops[3] = make_layer_render(18, 32, 32, 1, 1.0f, bad_tid, 1);
   // 5e: kind 6 out-of-range param
