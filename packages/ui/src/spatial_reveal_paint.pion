@@ -46,7 +46,7 @@ fn Ctx::reveal_begin(self : Ctx, c : view::Content, r : view::SpatialReveal, x :
     Some(l) => l.spoiled = true
     Option::None => ()
   }
-  self.now_before(r.end_at, loc="spatial_reveal_paint.pion:52")
+  self.glide_flat_read(r.end_at, loc="spatial_reveal_paint.pion:49")
   Some(RevealAt::{ id: c.id, r: r, k0: k0, top: top, foot: foot, x0: x, w: c.w * s, s: s })
 }
 

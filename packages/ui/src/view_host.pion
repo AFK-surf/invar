@@ -5666,11 +5666,40 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if !no_rides || list_now is Some(_) {
       ride_node_at(cid, pcw, ch, hosted, bones, has_glass, px0, y, s, p.adaptive_ink)
     }
-    // (what reveals what it holds, its reveal not yet begun: none of it seen (@view.Tree::each_drawn_in_order), a frame
-    // asked for till its way is over, so that it is drawn as it begins)
+    // (what reveals what it holds, its reveal not yet begun: none of it seen (@view.Tree::each_drawn_in_order); wake
+    // immediately at start_at or once when still waiting, only while visible in clip, so hosts that skip unasked
+    // frames still run the reveal without spinning off-screen or before a delayed start)
     if reveals && a <= 0.002 {
       match tree.spatial_reveal_of(cid, self.clock) {
-        Some(r) if self.clock <= r.start_at => self.now_before(r.end_at, loc="view_host.pion:2165") |> ignore
+        Some(r) if self.clock <= r.start_at => {
+          let k = clip_top()
+          let (rtop, rfoot) = match r.span {
+            Some(f) =>
+            match f() {
+              Some(sp) => sp
+              Option::None => (y, y + ch * s)
+            }
+            Option::None => (y, y + ch * s)
+          }
+          let clip_ok = k < 0 ||
+          (
+            dmin(rfoot, clip_stack[k + 3]) > dmax(rtop, clip_stack[k + 1]) &&
+            (r.span is Some(_) || pw <= 0.0 || (px0 + pw > clip_stack[k] && px0 < clip_stack[k + 2]))
+          )
+          let win_ok = (st.rare_open & rm_window_cull_block) != 0 ||
+          (pflags & view::PAINT_ROOT_STACK) != 0 ||
+          (!off_window && !off_view && list_off < 0)
+          if clip_ok && win_ok {
+            if self.clock == r.start_at {
+              self.glide_flat_read(r.end_at, loc="view_host.pion:5673")
+            } else {
+              self.now_before(r.end_at, loc="view_host.pion:5673") |> ignore
+              if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v {
+                self.wake_at_time(r.start_at, later=true, loc="view_host.pion:5673")
+              }
+            }
+          }
+        }
         _ => ()
       }
     }

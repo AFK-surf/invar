@@ -1023,6 +1023,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   let saved_looks_ok = looks_base.ok
   let saved_looks_wake = looks_base.wake
   let saved_looks_wake_by = looks_base.wake_by
+  let saved_wake_at = c.wake_at
+  let saved_wake_at_loc = wake_at_loc.v
   let saved_cull_bands : Option[Array[ListCullBand]] = if list_cull_bands.is_empty() {
     None
   } else {
@@ -1259,6 +1261,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_base.ok = saved_looks_ok
   looks_base.wake = saved_looks_wake
   looks_base.wake_by = saved_looks_wake_by
+  c.wake_at = saved_wake_at
+  wake_at_loc.v = saved_wake_at_loc
   looks_own.wake = wake
   looks_own.cycling = cycling
   looks_own.node_pace_hz = node_pace_hz

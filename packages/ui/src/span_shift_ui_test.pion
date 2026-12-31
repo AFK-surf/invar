@@ -144,7 +144,12 @@ test "ui: spatial_reveal and particle flight scroll without false whole-frame da
     t
   }
   // 1) spatial_reveal on a 4-paragraph row while scrolling 20 frames.
+  // Keep `looks_every = 1` here to isolate flat-instance comparison: `looks_looked`'s reference rebuild drops
+  // `ride_kept` on every compared frame, so under `-D INVAR_LOOKS_EVERY=2` with `check_looks(true)` adjacent frames
+  // alternate between grouped (`kind 13` row headers) and flat instances (see the dynamic test below).
+  let saved_every1 = looks_every.v
   let t1 = mk_tester()
+  looks_every.v = 1
   let sc1 = view::Scroll::list()
   let keys1 = signals::signal(collections::arr_makei(40, fn(i) { i }))
   let reveal_at = signals::signal(-1.0)
@@ -215,10 +220,12 @@ test "ui: spatial_reveal and particle flight scroll without false whole-frame da
   }
   debug_assert(!has_settled_fading, "spatial_reveal settles all glyphs to opaque")
   t1.dispose()
+  looks_every.v = saved_every1
   debug_assert(k3 == 0 && d4 <= 2 && sh1 >= 17, "spatial_reveal scroll: k3=\{k3} d4=\{d4} sh=\{sh1}")
   // 2) flies_in(particle=true) on an appended row while scrolling 19 frames.
-  // Keep `looks_every = 1` here so `looks_unlooked_let_go` does not alternate the list between grouped (`kind 13`)
-  // and flat every other frame when the suite runs under `-D INVAR_LOOKS_EVERY=2`.
+  // Keep `looks_every = 1` here to isolate flat-instance comparison: `looks_looked`'s reference rebuild drops
+  // `ride_kept` on every compared frame, so under `-D INVAR_LOOKS_EVERY=2` with `check_looks(true)` adjacent frames
+  // alternate between grouped (`kind 13` row headers) and flat instances.
   let saved_every = looks_every.v
   let t2 = mk_tester()
   looks_every.v = 1
@@ -293,4 +300,509 @@ test "ui: spatial_reveal and particle flight scroll without false whole-frame da
   looks_every.v = saved_every
   debug_assert(hp_any && saw_dust && !has_settled_fade, "particle flight animates transient dust: hp_any=\{hp_any} saw_dust=\{saw_dust} settled_fade=\{has_settled_fade}")
   debug_assert(k3p == 0 && d4p == 0 && sh2 >= 12, "particle scroll: k3=\{k3p} d4=\{d4p} sh=\{sh2}")
+}
+
+test "ui: spatial_reveal wakes frames alone and keeps full rate alongside a resident cycle" {
+  // 1) Standalone spatial_reveal must report a finite wanted_after() while active and rest after end.
+  let reveal_at = signals::signal(-1.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+        card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+        card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+        card.words("Checking spatial reveal frame wakeup and pacing.") |> ignore
+      }) |> ignore
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.draw()
+  debug_assert(!t.wanted_after().is_finite(), "standalone reveal idle before start: \{t.wanted_after()}")
+  reveal_at.set(t.time())
+  t.frame(ms=16.0)
+  let mid_wake = t.wanted_after()
+  let mid_motion = g().motion_left
+  let mid_clock_want = t.fake.clock_frame_wanted
+  t.frame_at(t.time() + 1500.0)
+  let end_wake = t.wanted_after()
+  t.dispose()
+  debug_assert(mid_wake.is_finite() && mid_wake == 0.0, "standalone reveal wanted_after must be finite (0.0), got \{mid_wake}")
+  debug_assert(mid_motion && mid_clock_want, "standalone reveal must keep motion_left and clock_frame_wanted")
+  debug_assert(!end_wake.is_finite(), "standalone reveal must rest after end, got \{end_wake}")
+
+  // 2) Alongside a slow ambient resident cycle, spatial_reveal must hold full display rate (frames_paced == 0.0)
+  // instead of being throttled to the cycle's paced cadence, then restore pacing after reveal ends.
+  set_reduced_motion(Some(false))
+  let reveal_at2 = signals::signal(-1.0)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL).as_row().gap(12.0).pad(12.0)
+      root.box(fn(mark : view::View) {
+        mark.size(14.0, 14.0).ground(0x3366CCFFL).alpha(view::Live::By(fn() { mark.cycle(6000.0) })) |> ignore
+      }) |> ignore
+      root.box(fn(card : view::View) {
+        card.size(220.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+        card.spatial_reveal(view::Live::By(fn() { reveal_at2.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+        card.words("Checking full rate alongside a slow resident cycle.") |> ignore
+      }) |> ignore
+    },
+    w=320.0,
+    h=240.0,
+    transitions_only=false,
+  )
+  t2.draw()
+  let mut now = t2.time()
+  let dt = 1000.0 / 120.0
+  let mut paced_before = 0.0
+  for _ in 0..<12 {
+    now += dt
+    t2.frame_at(now)
+    if t2.frames_paced() > 0.0 {
+      paced_before = t2.frames_paced()
+      break
+    }
+  }
+  debug_assert(paced_before > 0.0, "slow resident cycle must pace below display rate before reveal, got \{paced_before}")
+  reveal_at2.set(now)
+  let mut active_frames = 0
+  let mut max_active_paced = 0.0
+  let mut all_motion = true
+  for _ in 0..<6 {
+    now += dt
+    t2.frame_at(now)
+    active_frames += 1
+    let hz = t2.frames_paced()
+    if hz > max_active_paced { max_active_paced = hz }
+    if !g().motion_left { all_motion = false }
+  }
+  now += 1500.0
+  let mut paced_after = 0.0
+  for _ in 0..<12 {
+    now += dt
+    t2.frame_at(now)
+    if t2.frames_paced() > 0.0 {
+      paced_after = t2.frames_paced()
+      break
+    }
+  }
+  set_reduced_motion(None)
+  t2.dispose()
+  debug_assert(active_frames == 6 && all_motion && max_active_paced == 0.0, "reveal alongside resident cycle must keep full display rate: motion=\{all_motion} max_hz=\{max_active_paced} (before=\{paced_before})")
+  debug_assert(paced_after > 0.0, "resident cycle must resume pacing after reveal ends, got \{paced_after}")
+}
+
+test "ui: dynamic looks cadence covers reveal scroll, overhanging edge rows, and fade fallback" {
+  // Never overrides `looks_every.v`: runs genuinely under whatever `-D INVAR_LOOKS_EVERY` the suite uses.
+  let w = 351.0
+  let h = 805.0
+  let s = 3.25
+  let start_every = test_looks_every()
+  let mk_tester = fn() -> Tester {
+    let t = Tester::new(fn(_) { () }, platform=2, w=w, h=h, scale=s, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.motion = MotionJudged::Count
+    t.glyph_box((6.0 * s).round() / s, (10.0 * s).round() / s)
+    t
+  }
+  let mut para = ""
+  for p in 0..<4 {
+    para = para + "Paragraph \{p + 1}: verifying dynamic cadence scroll reuse and reveal fallback. "
+  }
+  let has_fading_glyph = fn(t : Tester) -> Bool {
+    for inst in t.drawn_instances() {
+      if inst.length() > 11 && inst[5] == 1.0 && inst[11] > 0.0 && inst[11] < 0.99 {
+        return true
+      }
+    }
+    false
+  }
+
+  // (a) Edge-to-edge rows with drop shadows overhanging viewport left/right edges (check_looks(true), no override).
+  let te = mk_tester()
+  let sce = view::Scroll::list()
+  let keyse = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let sh_spec = [paint::drop_shadow(color=0x00000038L, dx=0.0, dy=2.0, blur=8.0, spread=2.0)]
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(o) {
+      o.over(true)
+      o.scrolls_window(sce, fn() { keyse.get() }, est=72.0, bar=tree_scroll_bar(), top_covered=fn() { 84.0 }, foot_clear=fn() { 106.0 }, head=fn(hd) {
+        hd.height(84.0).shrink(0.0) |> ignore
+      }, fn(row, id : Int) {
+        row.shrink(0.0).pad_xy(0.0, 6.0).as_row()
+        row.box(fn(card) {
+          card.grow(1.0).shrink(1.0).ground(0xF2F2F7FFL).pad(10.0).shadows(view::Live::Is(sh_spec))
+          card.words("Edge row #\{id}: shadow overhangs viewport sides.") |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  te.draw()
+  sce.put(9000.0)
+  te.frame_at(16.0)
+  te.frame_at(32.0)
+  let mut k3_e = 0
+  let mut d4_e = 0
+  let mut offe = sce.drawn_now()
+  let mut ate = 48.0
+  let she = te.scroll_shift_count(fn() {
+    for _ in 0..<20 {
+      offe -= 6.0
+      sce.put(offe)
+      te.frame_at(ate)
+      ate += 16.0
+      let wr = presented.whole_reason()
+      if wr == 3 { k3_e += 1 }
+      if wr == 4 { d4_e += 1 }
+    }
+  })
+  te.dispose()
+  // Keep `check_looks(true)` active: the reference rebuild affects `scroll_shift_count` on flat-identical frames,
+  // while steady-state per-frame overhanging `kind 13` shift reuse is asserted directly in `packages/damage/src/span_shift_test.pion`.
+  debug_assert(k3_e == 0 && d4_e == 0 && she > 0, "edge-row overhanging-shadow scroll (every=\{start_every}): k3=\{k3_e} d4=\{d4_e} sh=\{she}")
+
+  // (b) spatial_reveal scroll with `check_looks(true)` and NO `looks_every` override: exercises fade fallback
+  // and full reference comparison on every due frame.
+  let tf = mk_tester()
+  let scf = view::Scroll::list()
+  let keysf = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let reveal_atf = signals::signal(-1.0)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(o) {
+      o.over(true)
+      o.scrolls_window(scf, fn() { keysf.get() }, est=72.0, bar=tree_scroll_bar(), top_covered=fn() { 84.0 }, foot_clear=fn() { 106.0 }, head=fn(hd) {
+        hd.height(84.0).shrink(0.0) |> ignore
+      }, fn(row, id : Int) {
+        row.shrink(0.0).pad_xy(12.0, 6.0).as_row().gap(8.0)
+        row.box(fn(av) { av.size(28.0, 28.0).shrink(0.0).radius(14.0).ground(0x3B82F6FFL) |> ignore }) |> ignore
+        row.box(fn(card) {
+          card.grow(1.0).shrink(1.0).ground(0xF2F2F7FFL).radius(14.0).pad(10.0)
+          if id == 41 {
+            card.spatial_reveal(view::Live::By(fn() { reveal_atf.get() }), line_ms=100.0, glyph_ms=180.0, span=fn() { card.list_item_span() }) |> ignore
+            card.words(para) |> ignore
+          } else {
+            card.words("Reply #\{id}: verifying fade fallback under native looks cadence.") |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tf.draw()
+  scf.put(9000.0)
+  tf.frame_at(16.0)
+  tf.frame_at(32.0)
+  keysf.set(collections::arr_makei(42, fn(i) { i }))
+  reveal_atf.set(48.0)
+  tf.frame_at(48.0)
+  scf.put(9000.0)
+  tf.frame_at(64.0)
+  let mut mid_fadef = has_fading_glyph(tf)
+  let mut k3_f = 0
+  let mut d4_f = 0
+  let mut offf = scf.drawn_now()
+  let mut atf = 80.0
+  let shf = tf.scroll_shift_count(fn() {
+    for _ in 0..<20 {
+      offf -= 6.0
+      scf.put(offf)
+      tf.frame_at(atf)
+      if !mid_fadef && has_fading_glyph(tf) { mid_fadef = true }
+      atf += 16.0
+      let wr = presented.whole_reason()
+      if wr == 3 { k3_f += 1 }
+      if wr == 4 { d4_f += 1 }
+    }
+  })
+  tf.frame_at(1200.0)
+  let end_fadef = has_fading_glyph(tf)
+  let active_every = looks_every.v
+  tf.dispose()
+  debug_assert(active_every == start_every, "dynamic test must run under test_looks_every(): expected=\{start_every} got=\{active_every}")
+  debug_assert(mid_fadef && !end_fadef, "fade fallback animates then settles: mid=\{mid_fadef} end=\{end_fadef}")
+  debug_assert(k3_f == 0, "fade fallback must not trigger known whole-frame damage: k3=\{k3_f}")
+  if start_every == 1 {
+    debug_assert(d4_f == 0 && shf >= 18, "EVERY=1 flat-instance fade scroll shifts every frame: d4=\{d4_f} sh=\{shf}")
+  } else {
+    // Under INVAR_LOOKS_EVERY > 1, looks_looked drops ride_kept on compared frames only, so adjacent frames alternate
+    // grouped/flat and fall back cleanly to full-frame diff without visual mismatch or k3.
+    debug_assert(d4_f > 0, "EVERY=\{start_every} alternates grouped/flat fallback: d4=\{d4_f} sh=\{shf}")
+  }
+}
+
+test "ui: spatial_reveal idles quietly with zero extra wakes or CPU work" {
+  let run_case = fn(with_reveal : Bool) -> (Bool, Bool, Bool, Bool, Int, Array[Bool], Array[Int], Array[Int], Array[Int], Array[Int], Array[Int], Array[Double]) {
+    let reveal_at = signals::signal(-1.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          if with_reveal {
+            card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+          }
+          card.words("Checking post-reveal idle wakeup and frame work parity.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+    )
+    t.draw()
+    let mut mid_ok = true
+    if with_reveal {
+      reveal_at.set(t.time())
+      t.frame(ms=16.0)
+      mid_ok = t.wanted_after().is_finite() && g().motion_left && t.fake.clock_frame_wanted
+    }
+    // Settle frame after reveal ends, then verify zero host wakeups over a full 1000 ms idle window.
+    t.frame_at(t.time() + 1500.0)
+    let end_fin = t.wanted_after().is_finite()
+    let end_motion = g().motion_left
+    let end_clock = t.fake.clock_frame_wanted
+    t.record_host()
+    t.run_as_host(1000.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    // Advance past the two quiet-paint guard ticks so both cases enter steady looks-only idle.
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let looks_arr : Array[Bool] = []
+    let nodes_arr : Array[Int] = []
+    let passes_arr : Array[Int] = []
+    let laid_arr : Array[Int] = []
+    let insts_arr : Array[Int] = []
+    let parts_arr : Array[Int] = []
+    let share_arr : Array[Double] = []
+    for _ in 0..<3 {
+      t.frame(ms=16.0)
+      let f = t.frame_perf()
+      looks_arr.push(f.looks)
+      nodes_arr.push(f.nodes)
+      passes_arr.push(f.passes)
+      laid_arr.push(f.laid)
+      insts_arr.push(f.insts)
+      parts_arr.push(presented_parts.v)
+      share_arr.push(presented_share.v)
+    }
+    t.dispose()
+    (mid_ok, end_fin, end_motion, end_clock, woken, looks_arr, nodes_arr, passes_arr, laid_arr, insts_arr, parts_arr, share_arr)
+  }
+
+  let rev = run_case(true)
+  let ctrl = run_case(false)
+  debug_assert(rev.0, "reveal must actively wake mid-flight")
+  debug_assert(!rev.1 && !rev.2 && !rev.3 && rev.4 == 0, "reveal idle after end: fin=\{rev.1} motion=\{rev.2} clock=\{rev.3} woken=\{rev.4}")
+  debug_assert(!ctrl.1 && !ctrl.2 && !ctrl.3 && ctrl.4 == 0, "control idle: fin=\{ctrl.1} motion=\{ctrl.2} clock=\{ctrl.3} woken=\{ctrl.4}")
+  for i in 0..<3 {
+    debug_assert(rev.5[i] && ctrl.5[i] && rev.6[i] == 0 && ctrl.6[i] == 0 && rev.7[i] == 0 && ctrl.7[i] == 0 && rev.8[i] == 0 && ctrl.8[i] == 0, "steady idle parity tick \{i}: looks=\{rev.5[i]}/\{ctrl.5[i]} nodes=\{rev.6[i]}/\{ctrl.6[i]} passes=\{rev.7[i]}/\{ctrl.7[i]} laid=\{rev.8[i]}/\{ctrl.8[i]}")
+    debug_assert(rev.9[i] == ctrl.9[i] && rev.10[i] == 0 && ctrl.10[i] == 0 && rev.11[i] == 0.0 && ctrl.11[i] == 0.0, "steady idle damage tick \{i}: insts=\{rev.9[i]}/\{ctrl.9[i]} parts=\{rev.10[i]}/\{ctrl.10[i]} share=\{rev.11[i]}/\{ctrl.11[i]}")
+  }
+}
+
+test "ui: spatial_reveal waiting branches wake under run_as_host(skip_unasked=true)" {
+  let visible_glyphs = fn(t : Tester, min_y : Double) -> Int {
+    let mut n = 0
+    for inst in t.drawn_instances() {
+      if inst.length() > 11 && inst[5] == 1.0 && inst[1] >= min_y && inst[11] > 0.01 {
+        n += 1
+      }
+    }
+    n
+  }
+
+  let check_settles_quiet = fn(t : Tester, label : String) -> Unit {
+    t.record_host()
+    t.run_as_host(1000.0, skip_unasked=true)
+    let idle_woken = t.host_frames().length()
+    debug_assert(!t.wanted_after().is_finite() && idle_woken == 0, "\{label}: must idle quietly after reveal, wake=\{t.wanted_after()} woken=\{idle_woken}")
+  }
+
+  let fails : Array[String] = []
+  let check_case = fn(label : String, ok : Bool, detail : String) -> Unit {
+    if !ok {
+      fails.push("\{label}: \{detail}")
+    }
+  }
+
+  // 1a) Worker::bind (on_before_frame) sets reveal_at = clock_now()
+  {
+    let reveal_at = signals::signal(-1.0)
+    let w : Worker[Int, Int] = Worker::inline(fn(cmd, emit) { emit(cmd) })
+    let t = Tester::tree(
+      fn(root : view::View) {
+        w.bind_in(root, fn(mode) {
+          if mode == 1 {
+            reveal_at.set(clock_now())
+          } else {
+            reveal_at.set(frame_target_ms())
+          }
+        })
+        root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+          card.words("Worker clock_now reveal check.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+    )
+    t.draw()
+    w.send(1) |> ignore
+    t.frame(ms=16.0)
+    let wake0 = t.wanted_after()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    let vg = visible_glyphs(t, 0.0)
+    check_case("worker_clock_now", wake0 == 0.0 && woken > 0 && vg > 0, "wake=\{wake0} woken=\{woken} visible_glyphs=\{vg}")
+    if woken > 0 && vg > 0 { check_settles_quiet(t, "worker_clock_now") }
+    t.dispose()
+  }
+
+  // 1b) Worker::bind (on_before_frame) sets reveal_at = frame_target_ms()
+  {
+    let reveal_at = signals::signal(-1.0)
+    let w : Worker[Int, Int] = Worker::inline(fn(cmd, emit) { emit(cmd) })
+    let t = Tester::tree(
+      fn(root : view::View) {
+        w.bind_in(root, fn(_) { reveal_at.set(frame_target_ms()) })
+        root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+          card.words("Worker frame_target_ms reveal check.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+    )
+    t.draw()
+    w.send(2) |> ignore
+    t.frame(ms=16.0)
+    let wake0 = t.wanted_after()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    let vg = visible_glyphs(t, 0.0)
+    check_case("worker_frame_target_ms", wake0 == 0.0 && woken > 0 && vg > 0, "wake=\{wake0} woken=\{woken} visible_glyphs=\{vg}")
+    if woken > 0 && vg > 0 { check_settles_quiet(t, "worker_frame_target_ms") }
+    t.dispose()
+  }
+
+  // 2) Button View::on_press triggers staggered delayed reveal at clock_now() + 80.0 ms
+  {
+    let reveal_at = signals::signal(-1.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).as_col().gap(8.0)
+        root.box(fn(btn : view::View) {
+          btn.size(120.0, 40.0).ground(0x3B82F6FFL).on_press(fn() {
+            reveal_at.set(clock_now() + 80.0)
+          })
+          btn.words("Reveal") |> ignore
+        }) |> ignore
+        root.box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+          card.words("Delayed on_press reveal check.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+    )
+    t.draw()
+    t.tap(40.0, 20.0)
+    t.frame(ms=16.0)
+    let t0 = t.time()
+    let wake0 = t.wanted_after()
+    t.record_host()
+    t.run_as_host(40.0, skip_unasked=true)
+    let early_woken = t.host_frames().length()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    let vg = visible_glyphs(t, 44.0)
+    check_case("on_press_delay_80ms", wake0 > t0 && wake0.is_finite() && early_woken == 0 && woken > 0 && vg > 0, "t0=\{t0} wake0=\{wake0} early_woken=\{early_woken} woken=\{woken} visible_glyphs=\{vg}")
+    if woken > 0 && vg > 0 { check_settles_quiet(t, "on_press_delay_80ms") }
+    t.dispose()
+  }
+
+  // 3) First mount spatial_reveal(0.0) at t = 0.0
+  {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          card.spatial_reveal(0.0, line_ms=100.0, glyph_ms=180.0) |> ignore
+          card.words("Initial mount t=0 reveal check.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+      time=0.0,
+    )
+    t.draw()
+    let wake0 = t.wanted_after()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    let vg = visible_glyphs(t, 0.0)
+    check_case("initial_mount_t0", wake0 == 0.0 && woken > 0 && vg > 0, "wake=\{wake0} woken=\{woken} visible_glyphs=\{vg}")
+    if woken > 0 && vg > 0 { check_settles_quiet(t, "initial_mount_t0") }
+    t.dispose()
+  }
+
+  // 4) Far-future sentinel (1.0e12) must not spin at 120Hz or wake within 1500ms
+  {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).box(fn(card : view::View) {
+          card.size(240.0, 100.0).ground(0xF2F2F7FFL).pad(10.0)
+          card.spatial_reveal(1.0e12, line_ms=100.0, glyph_ms=180.0) |> ignore
+          card.words("Far future reveal sentinel.") |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+      time=0.0,
+    )
+    t.draw()
+    let wake0 = t.wanted_after()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    let vg = visible_glyphs(t, 0.0)
+    check_case("far_future_1e12", wake0 > 1500.0 && woken == 0 && vg == 0, "wake=\{wake0} woken=\{woken} visible_glyphs=\{vg}")
+    t.dispose()
+  }
+
+  // 5) Offscreen/clipped waiting reveal must not wake or spin
+  {
+    let reveal_at = signals::signal(0.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).box(fn(vp : view::View) {
+          vp.size(240.0, 100.0).clips(true)
+          vp.box(fn(card : view::View) {
+            card.over_xy(0.0, 400.0).size(240.0, 100.0).ground(0xF2F2F7FFL)
+            card.spatial_reveal(view::Live::By(fn() { reveal_at.get() }), line_ms=100.0, glyph_ms=180.0) |> ignore
+            card.words("Offscreen reveal must not wake.") |> ignore
+          }) |> ignore
+        }) |> ignore
+      },
+      w=320.0,
+      h=240.0,
+      time=0.0,
+    )
+    t.draw()
+    let wake_eq = t.wanted_after()
+    reveal_at.set(t.time() + 80.0)
+    t.frame(ms=16.0)
+    let wake_lt = t.wanted_after()
+    t.record_host()
+    t.run_as_host(1500.0, skip_unasked=true)
+    let woken = t.host_frames().length()
+    check_case("offscreen_no_wake", !wake_eq.is_finite() && !wake_lt.is_finite() && woken == 0, "wake_eq=\{wake_eq} wake_lt=\{wake_lt} woken=\{woken}")
+    t.dispose()
+  }
+
+  debug_assert(fails.is_empty(), "spatial_reveal waiting branches failed: " + fails.join(" | "))
 }

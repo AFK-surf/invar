@@ -1272,3 +1272,73 @@ test "span shift: all unclipped kind-13 headers shift within window when cuts is
   let _ = sp_next(d1, frame(-8.0, 0.5, 1), 2.0)
   debug_assert(d1.shift() is None, "single unclipped header must not shift")
 }
+
+test "span shift: unclipped kind-13 headers clip reach to window and reject out-of-window or inner-cut spill" {
+  let zero_clip = (0.0, 0.0, 0.0, 0.0)
+  let set_full_groups = fn(d : Damage, rows : Int) -> Map[Int, FixedArray[Float]] {
+    let m : Map[Int, FixedArray[Float]] = Map::new()
+    for r in 0..<rows {
+      let g = FixedArray::make(64, f0)
+      // Full-width row whose shadow extends 12pt past both left and right window edges.
+      g[0] = -12.0
+      g[2] = (sp_w + 24.0).to_float()
+      g[3] = 40.0
+      g[8] = (0.3 + r.to_double() * 0.01).to_float()
+      g[11] = 1.0
+      g[16] = -10000.0
+      g[17] = -10000.0
+      g[18] = 10000.0
+      g[19] = 10000.0
+      d.group_set(100 + r, g, 1, moves=FixedArray::make(1, 0))
+      m.set(100 + r, g)
+    }
+    m
+  }
+  let mk_rows = fn(ys : Array[Double], loose_clip : (Double, Double, Double, Double), off : Double, turn : Double, with_loose : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for r in 0..<ys.length() {
+      let h = f.put(13, 0.0, ys[r] + off, 0.0, 0.0, 0.0, zero_clip)
+      f.set(h, 12, (100 + r).to_double())
+      f.set(h, 14, 1.0)
+    }
+    if with_loose {
+      let _ = f.put(1, 30.0, 120.0 + off, 10.0, 14.0, 0.2, loose_clip)
+    }
+    let m = f.put(0, 260.0, 220.0 + off, 14.0, 14.0, 0.4, loose_clip)
+    f.set(m, 32, turn)
+    f.set(m, 33, 267.0)
+    f.set(m, 34, 227.0 + off)
+    let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0))
+    f.done()
+  }
+  // 1) Shadow overhanging left/right window edges stays within `cut` once clipped to `window`.
+  let ys_in = [80.0, 132.0, 184.0, 236.0, 288.0, 340.0]
+  let d_ok = Damage::new()
+  let groups_ok = set_full_groups(d_ok, ys_in.length())
+  let edge_clip = (0.0, 60.0, sp_w, sp_h)
+  let a_ok = mk_rows(ys_in, edge_clip, 0.0, 0.0, true)
+  let b_ok = mk_rows(ys_in, edge_clip, -8.0, 0.4, true)
+  let _ = sp_next(d_ok, a_ok, 2.0)
+  let parts_ok = sp_next(d_ok, b_ok, 2.0)
+  guard d_ok.shift() is Some(sh) else { panic("expected shift with window-clipped shadow overhang: \{d_ok.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "shift dy: \{sh.dy_px}")
+  debug_assert(!sp_whole(parts_ok) && sp_share(parts_ok) < 0.35, "parts share: \{sp_share(parts_ok)}")
+  debug_assert(sp_kept_differs(a_ok, b_ok, parts_ok, d_ok.shift(), 2.0, groups_ok) == 0, "pixel-exact parity")
+
+  // 2) A row completely scrolled out of window (`r.cut_to(window).empty()`) must be rejected so
+  // 1 onscreen + 1 offscreen header (with no loose moving unit) cannot satisfy the >=2 carried requirement.
+  let d_out = Damage::new()
+  let _ = set_full_groups(d_out, 2)
+  let _ = sp_next(d_out, mk_rows([-60.0, 140.0], edge_clip, 0.0, 0.0, false), 2.0)
+  let _ = sp_next(d_out, mk_rows([-60.0, 140.0], edge_clip, -8.0, 0.4, false), 2.0)
+  debug_assert(d_out.shift() is None, "completely out-of-window header must be rejected")
+
+  // 3) Full-width rows spilling past an interior non-edge `cut` ([20, sp_w-20]) must still be rejected.
+  let d_spill = Damage::new()
+  let _ = set_full_groups(d_spill, ys_in.length())
+  let inner_clip = (20.0, 60.0, sp_w - 20.0, sp_h)
+  let _ = sp_next(d_spill, mk_rows(ys_in, inner_clip, 0.0, 0.0, true), 2.0)
+  let _ = sp_next(d_spill, mk_rows(ys_in, inner_clip, -8.0, 0.4, true), 2.0)
+  debug_assert(d_spill.shift() is None, "header spilling past interior cut must be rejected")
+}
