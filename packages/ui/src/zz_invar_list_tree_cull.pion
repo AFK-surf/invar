@@ -83,6 +83,26 @@ let list_cull_win : FixedArray[Double] = FixedArray::make(2, 0.0)
 let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 ///|
+/// Per-`view_paint` conservative vertical ink envelope of the block just emitted by `Ctx::view_drawn_at` when it is an
+/// unscaled, unrotated, untransformed `vb_y_sorted_glyphs` block covering `[k0, k0 + n)`: `y0..y1` bounds every
+/// glyph's padded vertical span (`dmin/dmax(y, y + h) ± 2.0`), including `view_blit`'s rounding and Float32 conversion.
+/// Owned locally by each `Ctx::view_paint` call and passed explicitly so nested paints/snapshots cannot clobber it.
+struct ListCullGlyphEnv {
+  mut k0 : Int
+  mut n : Int
+  mut y0 : Double
+  mut y1 : Double
+}
+
+///|
+/// Whether `Ctx::list_cull_own_glyphs` may skip the per-glyph loop using `ListCullGlyphEnv` (a test's switch).
+// invar-process-global: a test's switch
+let list_cull_glyph_env_on : signals::Ref[Bool] = signals::ref_new(true)
+
+// invar-process-global: diagnostic hit count for tests, read as differences across a frame
+let list_cull_glyph_env_hits : FixedArray[Int] = [0]
+
+///|
 /// The cut of a list (ListRiding) whose column is clipped to `hc` (x0, y0, x1, y1), draws what it holds moved by (dx,
 /// dy) and scrolls `across` or down, in a window `ww` by `wh`: none where its clip is not said on every side or none of it
 /// lies in the window.
@@ -536,8 +556,20 @@ fn list_cull_clip_void(k : Int) -> Bool {
 /// they lie: no capture's ink, texture, turn, fade or cut out of them, list_leaf_outside's), moved down in their order
 /// with who drew each (as list_compact moves them); never where what else names the frame's instances by their place
 /// from `k0` on (a shape's tiles, bones, a glass's run begun in it) may be told of them.
-fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
+fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int, cull_glyph_env~ : Option[ListCullGlyphEnv] = Option::None) -> Unit {
   let n = self.ninst
+  let mut env_match = false
+  let mut env_y0 = 0.0
+  let mut env_y1 = 0.0
+  match cull_glyph_env {
+    Some(env) => {
+      env_match = env.k0 >= 0 && env.k0 == k0 && env.n == n - k0
+      env_y0 = env.y0
+      env_y1 = env.y1
+      env.k0 = -1
+    }
+    Option::None => ()
+  }
   if n - k0 <= 0 || !l.cull.on || !bone_insts.is_empty() {
     return
   }
@@ -551,6 +583,20 @@ fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
   let owned = inst_owners_kept()
   if owned {
     o.pad_to(n)
+  }
+  // Vertical list fast path: if the block just emitted at [k0, n) is an untransformed `vb_y_sorted_glyphs` block whose
+  // conservative vertical ink envelope cannot lie wholly outside either vertical cut (clip or window), and horizontal
+  // culling cannot fire (`list_cull_off_window_across` returns false whenever the clip lies inside `win_across`), no
+  // glyph can be culled. Uses monotone IEEE 754 addition/subtraction to match `ListCull::side_along`.
+  if env_match && list_cull_glyph_env_on.v && !c.across {
+    let w = c.win_across
+    if w.length() < 2 || (c.cut[0] >= w[0] && c.cut[1] <= w[1]) {
+      let m = list_cull_room
+      if env_y0 + m >= c.cut[2] && env_y1 - m <= c.cut[3] && env_y0 + m >= c.cut[6] && env_y1 - m <= c.cut[7] {
+        list_cull_glyph_env_hits[0] += 1
+        return
+      }
+    }
   }
   // (each way it was left out by: told the rows round it once, ListCull::leave)
   let mut told = 0

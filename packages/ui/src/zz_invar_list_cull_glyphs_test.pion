@@ -451,3 +451,407 @@ test "list cull glyphs: rows holding a ring round their words, their page slid h
     }
   }
 }
+
+struct LcgEnvSnap {
+  ninst : Int
+  lanes : Array[Int]
+  shown : Array[String]
+  owners_len : Int
+  owners : Array[Int]
+  cell_x0 : Array[Int64]
+  cell_x1 : Array[Int64]
+  tree_at : Array[Int]
+  tree_gen : Array[Int]
+  marks : Array[Int]
+  hits : Int
+  left : Int
+  node_bits : Int64
+}
+
+fn lcg_env_snap(c : Ctx, w : Double, h : Double, hits0 : Int, left0 : Int, id : view::NodeId) -> LcgEnvSnap {
+  let n = c.ninst
+  let lanes : Array[Int] = Array::with_capacity(n * inst_size)
+  for j in 0..<(n * inst_size) {
+    lanes.push(c.inst[j].reinterpret_as_int())
+  }
+  let o = inst_owners
+  let on = o.owner.length()
+  let owners : Array[Int] = []
+  let cell_x0 : Array[Int64] = []
+  let cell_x1 : Array[Int64] = []
+  let tree_at : Array[Int] = []
+  let tree_gen : Array[Int] = []
+  let marks : Array[Int] = []
+  for i in 0..<on {
+    owners.push(o.owner[i])
+    cell_x0.push(o.cell_x0[i].to_bits())
+    cell_x1.push(o.cell_x1[i].to_bits())
+    tree_at.push(o.tree_at[i])
+    tree_gen.push(o.tree_gen[i])
+    marks.push(o.mark[i])
+  }
+  let node_bits = match view_blocks.get(id) {
+    Some(b) => b.bits
+    Option::None => 0L
+  }
+  LcgEnvSnap::{
+    ninst: n,
+    lanes,
+    shown: ltc_drawn(w, h).shown,
+    owners_len: on,
+    owners,
+    cell_x0,
+    cell_x1,
+    tree_at,
+    tree_gen,
+    marks,
+    hits: list_cull_glyph_env_hits[0] - hits0,
+    left: walk_counts.list_left - left0,
+    node_bits,
+  }
+}
+
+fn lcg_env_same(a : LcgEnvSnap, b : LcgEnvSnap, label : String) -> Unit {
+  ltc_check(a.ninst == b.ninst, "\{label}: ninst \{a.ninst} vs \{b.ninst}")
+  for j in 0..<a.lanes.length() {
+    if a.lanes[j] != b.lanes[j] {
+      ltc_check(false, "\{label}: inst lane \{j} \{a.lanes[j]} vs \{b.lanes[j]}")
+      return
+    }
+  }
+  ltc_check(a.shown.length() == b.shown.length(), "\{label}: shown len \{a.shown.length()} vs \{b.shown.length()}")
+  for j in 0..<a.shown.length() {
+    if a.shown[j] != b.shown[j] {
+      ltc_check(false, "\{label}: shown[\{j}] differs")
+      return
+    }
+  }
+  ltc_check(a.owners_len == b.owners_len, "\{label}: owners len \{a.owners_len} vs \{b.owners_len}")
+  for i in 0..<a.owners_len {
+    if a.owners[i] != b.owners[i] || a.cell_x0[i] != b.cell_x0[i] || a.cell_x1[i] != b.cell_x1[i] ||
+    a.tree_at[i] != b.tree_at[i] || a.tree_gen[i] != b.tree_gen[i] || a.marks[i] != b.marks[i] {
+      ltc_check(false, "\{label}: inst_owners[\{i}] differs")
+      return
+    }
+  }
+  ltc_check(a.left == b.left, "\{label}: list_left \{a.left} vs \{b.left}")
+}
+
+fn lcg_env_paragraph(mode : Int, lines : Int) -> String {
+  let sb = StringBuilder()
+  if mode == 2 {
+    for j in 0..<lines {
+      sb.write_string("Long unwrapped line \{j} extending well past the viewport right edge to verify horizontal fallback culling.")
+      if j + 1 < lines { sb.write_string("\n") }
+    }
+  } else {
+    for j in 0..<lines {
+      sb.write_string("Paragraph line \{j} wrapping cleanly across the list column with enough glyphs. ")
+    }
+  }
+  sb.to_string()
+}
+
+// mode: 0 enclosed, 1 vertical crossing, 2 wrap=false wide lines slid right, 3 negative offset past left edge while
+// clip extends right, 4 scale != 1.0, 5 rephased clears vb_y_sorted_glyphs, 6 negative offset slid left (root clip
+// clamps hc[0] to 0, so list_cull_off_window_across stays false and fast path still matches)
+fn lcg_env_run(env_on : Bool, mode : Int) -> LcgEnvSnap {
+  let prev_on = list_cull_glyph_env_on.v
+  let prev_track = inst_owners.track
+  list_cull_glyph_env_on.v = env_on
+  set_view_cull_enabled(true)
+  let w = 360.0
+  let h = 480.0
+  let sc = 2.0
+  let scroll = view::Scroll::list()
+  let dx = signals::signal(if mode == 2 || mode == 3 { 180.0 } else if mode == 6 { -120.0 } else { 0.0 })
+  let tick = signals::signal(0)
+  let target_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let para = lcg_env_paragraph(mode, if mode == 1 { 40 } else if mode == 2 { 6 } else { 4 })
+  let t = Tester::new(fn(_) { () }, platform=1, w~, h~, scale=sc, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.over(true).offset(view::Live::By(fn() { (dx.get(), 0.0) })).width(w).height(h).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col().pad(12.0).gap(8.0)
+        held.box(fn(hdr : view::View) {
+          hdr.words(view::Live::By(fn() { "Tick \{tick.get()}" })) |> ignore
+        })
+        if mode == 1 {
+          held.box(fn(spacer : view::View) { spacer.height(10.0) })
+        }
+        held.box(fn(row : view::View) {
+          row.shrink(0.0).fills_across(true)
+          row.offset(view::Live::By(fn() { (if mode == 3 { -240.0 } else if mode == 6 { -140.0 } else { 0.0 }, if tick.get() > 0 { 1.0 } else { 0.0 }) })) |> ignore
+          if mode == 4 {
+            row.scale(1.25, about=view::Pivot::At(0.0, 0.0)) |> ignore
+          }
+          row.box(fn(p : view::View) {
+            p.shrink(0.0).fills_across(true)
+            target_id.v = p.id()
+            if mode == 2 {
+              p.words(para, look=view::WordsLook::{ ..view::words_plain, wrap: false }) |> ignore
+            } else {
+              p.words(para) |> ignore
+            }
+          })
+        })
+        let n_rows = if mode == 0 || mode == 6 { 2 } else { 24 }
+        for i in 0..<n_rows {
+          held.box(fn(row : view::View) {
+            row.shrink(0.0).height(44.0).words("Row \{i}") |> ignore
+          })
+        }
+      })
+    })
+  })
+  inst_owners.track = true
+  t.draw()
+  t.frame_at(16.0)
+  if mode == 1 {
+    scroll.put(320.0)
+  } else if mode == 5 {
+    match view_blocks.get(target_id.v) {
+      Some(b) => {
+        ltc_check((b.bits & vb_y_sorted_glyphs) != 0L, "mode 5 starts with vb_y_sorted_glyphs")
+        let key0 = b.kept.key[0]
+        rephased(b, 0, key0, sc, 1.0) |> ignore
+        ltc_check((b.bits & vb_y_sorted_glyphs) == 0L, "rephased clears vb_y_sorted_glyphs")
+      }
+      Option::None => ltc_check(false, "mode 5 missing ViewBlock")
+    }
+  }
+  tick.set(tick.untracked() + 1)
+  let hits0 = list_cull_glyph_env_hits[0]
+  let left0 = walk_counts.list_left
+  t.frame_at(32.0)
+  let snap = lcg_env_snap(g(), w, h, hits0, left0, target_id.v)
+  inst_owners.track = prev_track
+  list_cull_glyph_env_on.v = prev_on
+  t.dispose()
+  snap
+}
+
+test "list cull glyph envelope: enclosed hits fast path and matches per-glyph cull identically" {
+  for entry in [(0, "enclosed"), (6, "negative offset with clip inside win_across")] {
+    let (mode, label) = entry
+    let on = lcg_env_run(true, mode)
+    let off = lcg_env_run(false, mode)
+    ltc_check((on.node_bits & vb_y_sorted_glyphs) != 0L, "\{label}: has vb_y_sorted_glyphs")
+    ltc_check(on.hits > 0, "\{label}: expected fast-path hit, got \{on.hits}")
+    ltc_check(off.hits == 0, "\{label}: expected disabled fast path to record 0 hits")
+    ltc_check(on.left == 0, "\{label}: should cull 0 glyphs, got \{on.left}")
+    lcg_env_same(on, off, label)
+  }
+}
+
+test "list cull glyph envelope: vertical overflow, horizontal overflow, scale, and rephased fall back identically" {
+  let modes = [(1, "vertical crossing"), (2, "wrap=false wide slid right"), (3, "negative offset past left with clip right"), (4, "scale != 1.0"), (5, "rephased")]
+  for entry in modes {
+    let (mode, label) = entry
+    let on = lcg_env_run(true, mode)
+    let off = lcg_env_run(false, mode)
+    ltc_check(on.hits == 0, "\{label}: expected fallback (0 hits), got \{on.hits}")
+    ltc_check(off.hits == 0, "\{label}: disabled fast path recorded \{off.hits}")
+    if mode == 1 || mode == 2 || mode == 3 {
+      ltc_check(on.left > 0, "\{label}: expected glyphs culled, got \{on.left}")
+    }
+    lcg_env_same(on, off, label)
+  }
+}
+
+test "list cull glyph envelope: early exit preserves inst_owners.pad_to and ListCull state" {
+  let prev_on = list_cull_glyph_env_on.v
+  let prev_track = inst_owners.track
+  let c = Ctx::new()
+  c.inst = FixedArray::make(200 * inst_size, 0.0f)
+  for i in 100..<200 {
+    let b = i * inst_size
+    c.inst[b] = 20.0f
+    c.inst[b + 1] = (60.0 + ((i - 100) % 10).to_double() * 16.0).to_float()
+    c.inst[b + 2] = 8.0f
+    c.inst[b + 3] = 12.0f
+    c.inst[b + 5] = 1.0f
+  }
+  c.ninst = 200
+  let o = inst_owners
+  let saved_owner = o.owner.copy()
+  let saved_x0 = o.cell_x0.copy()
+  let saved_x1 = o.cell_x1.copy()
+  let saved_at = o.tree_at.copy()
+  let saved_gen = o.tree_gen.copy()
+  let saved_mark = o.mark.copy()
+  o.owner.clear()
+  o.cell_x0.clear()
+  o.cell_x1.clear()
+  o.tree_at.clear()
+  o.tree_gen.clear()
+  o.mark.clear()
+  inst_owners.track = true
+  let hc : FixedArray[Double] = [0.0, 0.0, 400.0, 600.0]
+  let cull_on = list_cull_new(hc, 0.0, 0.0, 400.0, 600.0, false)
+  let cull_off = list_cull_new(hc, 0.0, 0.0, 400.0, 600.0, false)
+  let nid = view::NodeId::{ at: -1, gen: -1 }
+  let l_on = ListRiding::{ id: nid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0, dy: 0.0, ax: 0.0, ay: 0.0, hc, clip: [], cycle_marks: false, spoiled: false, anew: false, layers: false, fields: [], slide_deferred: false, nodes: 0, kept: [], told: false, pictures: [], cull: cull_on }
+  let l_off = ListRiding::{ id: nid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0, dy: 0.0, ax: 0.0, ay: 0.0, hc, clip: [], cycle_marks: false, spoiled: false, anew: false, layers: false, fields: [], slide_deferred: false, nodes: 0, kept: [], told: false, pictures: [], cull: cull_off }
+  let env_on = ListCullGlyphEnv::{ k0: 100, n: 100, y0: 50.0, y1: 250.0 }
+  list_cull_glyph_env_on.v = true
+  let hits0 = list_cull_glyph_env_hits[0]
+  let left_pos0 = walk_counts.list_left
+  c.list_cull_own_glyphs(l_on, 100, cull_glyph_env=Some(env_on))
+  let hits = list_cull_glyph_env_hits[0] - hits0
+  let culled_on = walk_counts.list_left - left_pos0
+  let padded_len = o.owner.length()
+  let ninst_on = c.ninst
+  let env_off = ListCullGlyphEnv::{ k0: 100, n: 100, y0: 50.0, y1: 250.0 }
+  list_cull_glyph_env_on.v = false
+  let left_off0 = walk_counts.list_left
+  c.list_cull_own_glyphs(l_off, 100, cull_glyph_env=Some(env_off))
+  let culled_off = walk_counts.list_left - left_off0
+  ltc_check(hits == 1, "expected 1 fast-path hit, got \{hits}")
+  ltc_check(env_on.k0 == -1 && env_off.k0 == -1, "expected env consumed and reset")
+  ltc_check(padded_len == 200, "expected inst_owners.pad_to(200), got \{padded_len}")
+  ltc_check(ninst_on == 200 && c.ninst == 200, "expected 200 kept glyphs, got \{ninst_on} vs \{c.ninst}")
+  ltc_check(culled_on == 0 && culled_off == 0, "expected 0 culled glyphs, got \{culled_on} vs \{culled_off}")
+  ltc_check(cull_on.any == cull_off.any, "cull.any mismatch")
+  for i in 0..<8 {
+    ltc_check(cull_on.out[i] == cull_off.out[i], "cull.out[\{i}] mismatch")
+  }
+  // Left-side clip past win_across[0] must fall back and cull plain glyphs lying left of the window.
+  let hc_left : FixedArray[Double] = [-120.0, 0.0, 240.0, 600.0]
+  let cull_left_on = list_cull_new(hc_left, 0.0, 0.0, 400.0, 600.0, false)
+  let cull_left_off = list_cull_new(hc_left, 0.0, 0.0, 400.0, 600.0, false)
+  let l_left_on = ListRiding::{ ..l_on, hc: hc_left, cull: cull_left_on }
+  let l_left_off = ListRiding::{ ..l_off, hc: hc_left, cull: cull_left_off }
+  let left_b = 100 * inst_size
+  c.inst[left_b] = -80.0f
+  c.inst[left_b + 1] = 100.0f
+  c.inst[left_b + 2] = 10.0f
+  c.inst[left_b + 3] = 12.0f
+  c.inst[left_b + 5] = 1.0f
+  c.ninst = 101
+  let left0 = walk_counts.list_left
+  let hits_l0 = list_cull_glyph_env_hits[0]
+  let env_left_on = ListCullGlyphEnv::{ k0: 100, n: 1, y0: 50.0, y1: 250.0 }
+  list_cull_glyph_env_on.v = true
+  c.list_cull_own_glyphs(l_left_on, 100, cull_glyph_env=Some(env_left_on))
+  let hits_left = list_cull_glyph_env_hits[0] - hits_l0
+  let culled_left = walk_counts.list_left - left0
+  c.ninst = 101
+  c.inst[left_b] = -80.0f
+  c.inst[left_b + 1] = 100.0f
+  c.inst[left_b + 2] = 10.0f
+  c.inst[left_b + 3] = 12.0f
+  c.inst[left_b + 5] = 1.0f
+  let env_left_off = ListCullGlyphEnv::{ k0: 100, n: 1, y0: 50.0, y1: 250.0 }
+  list_cull_glyph_env_on.v = false
+  c.list_cull_own_glyphs(l_left_off, 100, cull_glyph_env=Some(env_left_off))
+  ltc_check(hits_left == 0, "left clip past win_across must fall back, got \{hits_left}")
+  ltc_check(culled_left == 1, "left-side glyph must be culled, got \{culled_left}")
+  ltc_check(cull_left_on.any == cull_left_off.any, "left cull.any mismatch")
+  for i in 0..<8 {
+    ltc_check(cull_left_on.out[i] == cull_left_off.out[i], "left cull.out[\{i}] mismatch")
+  }
+  // Exact restore of all 6 inst_owners arrays (so original len 0 stays len 0).
+  o.owner.clear()
+  o.cell_x0.clear()
+  o.cell_x1.clear()
+  o.tree_at.clear()
+  o.tree_gen.clear()
+  o.mark.clear()
+  for i in 0..<saved_owner.length() {
+    o.owner.push(saved_owner[i])
+    o.cell_x0.push(saved_x0[i])
+    o.cell_x1.push(saved_x1[i])
+    o.tree_at.push(saved_at[i])
+    o.tree_gen.push(saved_gen[i])
+    o.mark.push(saved_mark[i])
+  }
+  inst_owners.track = prev_track
+  list_cull_glyph_env_on.v = prev_on
+}
+
+fn lcg_nested_snapshot_run(env_on : Bool) -> (LcgEnvSnap, Int) {
+  let prev_on = list_cull_glyph_env_on.v
+  let prev_track = inst_owners.track
+  list_cull_glyph_env_on.v = env_on
+  set_view_cull_enabled(true)
+  let w = 360.0
+  let h = 400.0
+  let sc = 2.0
+  let scroll = view::Scroll::list()
+  let f = Field::new(text="")
+  let target_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let snap_calls = signals::ref_new(0)
+  let outer_sb = StringBuilder()
+  let inner_sb = StringBuilder()
+  for i in 0..<60 {
+    outer_sb.write_string("abcd")
+    if i + 1 < 60 { outer_sb.write_string("\n") }
+  }
+  for i in 0..<6 {
+    inner_sb.write_string("0123456789012345678901234567890123456789")
+    if i + 1 < 6 { inner_sb.write_string("\n") }
+  }
+  let outer_text = outer_sb.to_string()
+  let inner_text = inner_sb.to_string()
+  let t = Tester::new(fn(_) { () }, platform=1, w~, h~, scale=sc, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.set_layer_render_supported(Some(true))
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.width(w).height(h).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col().pad(0.0)
+        held.box(fn(p : view::View) {
+          p.shrink(0.0).fills_across(true)
+          let sel = fn() -> Int64 {
+            snap_calls.v = snap_calls.v + 1
+            match capture_subtree_snapshot(
+              240.0,
+              200.0,
+              fn(sb : view::View) {
+                sb.box(fn(ip : view::View) {
+                  ip.shrink(0.0).fills_across(true)
+                  ip.words(inner_text) |> ignore
+                }) |> ignore
+              },
+              scale=sc,
+              bg=(1.0, 1.0, 1.0, 1.0),
+            ) {
+              Some(snap) => snap.release()
+              Option::None => ()
+            }
+            0x0A84FF40L
+          }
+          target_id.v = field(p, f, max_lines=1, color=0x111111FFL, caret_color=0x34C759FFL, sel_color=sel).words(outer_text).id()
+        })
+      })
+    })
+  })
+  inst_owners.track = true
+  let hits0 = list_cull_glyph_env_hits[0]
+  let left0 = walk_counts.list_left
+  t.draw()
+  let snap = lcg_env_snap(g(), w, h, hits0, left0, target_id.v)
+  let calls = snap_calls.v
+  inst_owners.track = prev_track
+  list_cull_glyph_env_on.v = prev_on
+  t.dispose()
+  (snap, calls)
+}
+
+test "list cull glyph envelope: nested capture_subtree_snapshot inside field sel_color cannot clobber outer envelope" {
+  let (on, calls_on) = lcg_nested_snapshot_run(true)
+  let (off, calls_off) = lcg_nested_snapshot_run(false)
+  ltc_check(calls_on > 0 && calls_off > 0, "expected nested snapshot to run, got \{calls_on} / \{calls_off}")
+  ltc_check((on.node_bits & vb_y_sorted_glyphs) != 0L, "outer paragraph has vb_y_sorted_glyphs")
+  ltc_check(on.hits == 0, "nested snapshot must not cause false fast-path hit, got \{on.hits}")
+  ltc_check(on.left > 0 && on.left == off.left, "expected out-of-band glyphs culled identically: \{on.left} vs \{off.left}")
+  lcg_env_same(on, off, "nested snapshot")
+}
