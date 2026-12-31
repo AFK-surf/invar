@@ -5376,11 +5376,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (one scrolled one way alone by its column's scroll, its clip and its rows' places told it alone: what lies far
       // from what it shows left out as it is walked, ListCull)
       let lc_across = tree.scroll_off_across(cid)
-      let lc_ok = !in_unsnapped_scope &&
+      let lc_pictures = view_cull_enabled.v && tree.scroll_off_slides(cid) == Some(false) && list_picture_scope(st)
+      let lc_ok = lc_pictures &&
       list_cull_win[0] > 0.0 &&
-      (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
       lc_across is Some(_) &&
-      tree.scroll_off_slides(cid) == Some(false) &&
       !(has_nav_clips && nav_clips.get(cid) is Some(_)) &&
       !(has_nav_veils && nav_veil_looks.contains(cid)) &&
       !self.list_cull_needs_whole(tree, cid) &&
@@ -5388,7 +5387,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (nothing held at a top in it: moved by its offset as it is drawn)
       !(tree_sticks && tree.has_sticky_in(cid))
       let lc_row = lc_across == Some(true)
-      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy, cull_ok=lc_ok) }) {
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy, pictures_ok=lc_pictures, cull_ok=lc_ok) }) {
         Some(k) => {
           let at = cs.length() - clip_n
           let hc = collections::fixed_array_makei(4, fn(j) { cs[at + j] })
@@ -5402,7 +5401,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 })
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, pictures=lc_pictures, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 })
           last_paint_shut()
           list_now = list_riding.v
           // (a sliding page's list: its size told to its end, where it may be held as its picture)
@@ -5823,11 +5822,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       ride_note_cycling(tree, cid)
       // (its words, laid out and not seen (a title faded in as a page scrolls, a page's bar before it shows): shaped
       // and their glyphs handed to the host to draw ahead, near the clip and at their own size only, as what is culled
-      // has its words, so the frame it shows in draws them from the atlas rather than drawing them itself)
+      // has its words, so the frame it shows in draws them from the atlas rather than drawing them itself; in a list,
+      // near the window where its column has it now, whatever its column shows of it yet: nothing asks later, the list
+      // moved by its header alone and its rows drawn again as kept)
       if (p.has_words_or_runs || p.has_words_drawn) && bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
       !looks_ref_pass.v && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
       view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) &&
-      view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) {
+      list_near_window(list_now, list_shows(list_now, st), x, y, cw * s, ch * s, self.width, self.height, s) {
         if hidden_words_budget_left(frame_serial.v) {
           let mid_x = self.words_ahead_mid_x(tree, node_at, cid, pflags, p, x, y, ux, uy, cw, ch, s, has_image, perspectiving, (st.rare_open & rm_perspectiving) != 0, fading)
           view_words_ahead_at(tree, node_at, cid, cw, ch, ux, s, true, mid_x=mid_x)
@@ -5841,7 +5842,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // then push clipping containers' clips (respecting `clips_way`) for their children so
       // off-screen strip tiles stay bounded even while faded out or scaled down.
       if has_image && bones == 0L && view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) {
-        self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
+        self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false, waits=list_picture_waits(tree, cid, list_shows(list_now, st)))
       }
       if clips && !clips_self {
         let clip_h = dmax(0.0, ch + tree.clips_past_of(cid)) * s
@@ -6474,7 +6475,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
       // pictures and glyphs wanted in the frames that follow.)
       if has_image && bones == 0L && list_near && view_near_clip(x, y, cw * s, ch * s, k, s) {
-        self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
+        self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false, waits=list_picture_waits(tree, cid, list_shows(list_now, st)))
       }
     } else if !view_draws_at(draws_any, cat, cgen) {
       if view_blocks.count != 0 {
@@ -6629,7 +6630,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       } else {
         Option::None
       }
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam, cull_glyph_env=env_here)
+      // (its picture waiting for its decode by where it is laid out, list_picture_waits: never where what it draws may
+      // show elsewhere or past that: turned, moved by the clock or a look of its own (View::visual_look), blurred)
+      let list_shown = has_image &&
+      turn == 0.0 &&
+      !cycle_mark &&
+      !(tree.node_looks_n > 0 && tree.has_node_look(cat) && !tree.node_look_alpha_only(cat)) &&
+      cblur <= 0.0 &&
+      list_shows(list_now, st)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam, cull_glyph_env=env_here, list_shown=list_shown)
       // (its words' glyphs lying wholly outside the cut of the list it is in left out, as were each a node of its own:
       // ListCull, Ctx::list_cull_own_glyphs; never where anything names its instances by their place in it (its glass's
       // capture, its rings, a picture's spot, a cover it is, a fade's scope of what it drew), nor what is moved after it
@@ -7881,9 +7890,10 @@ fn view_plain_forget(id : view::NodeId) -> Unit {
 /// drawn as `ground_drawn` says: its block made or kept and composed into the frame, its picture and its field over it.
 /// Avoids materializing a 512 B `view::Content` on containers, `view_blocks` cache hits, and plain/plain-text
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
-/// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
-/// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, clip_glyphs~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0), cull_glyph_env~ : Option[ListCullGlyphEnv] = Option::None) -> Int64 {
+/// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Its picture waits for its decode where the list being
+/// walked shows it as its column does (`list_shown`, list_shows), where it is laid out. Where among the frame's instances
+/// its edge was composed, drawn after what it holds (-1: none).
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, clip_glyphs~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0), cull_glyph_env~ : Option[ListCullGlyphEnv] = Option::None, list_shown~ : Bool = false) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -8211,6 +8221,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     // what holds it may be taken in by it, Ctx::view_ring_fold)
     let pic_at = self.ninst
     let pic_depth = clip_stack.length()
+    let waits = list_picture_waits(tree, cid, list_shown)
     picture_last[5] = 0
     let img_ring_w = opaque_border_ring_w(self.inst, if ring_at >= 0 { i0 + ring_at } else { -1 }, ring_count)
     let img_clipped = if img_ring_w > 0.0 {
@@ -8273,9 +8284,9 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         _ => c.image_for
       }
       let c = view::Content::{ ..c, w: c.w + self.set_dw, h: c.h + self.set_dh, image_for: for_laid }
-      self.ride_spot(c, x + self.set_dx * s, y + self.set_dy * s, s, a, true, ux=ux + self.set_dx, uy=uy + self.set_dy, allow_snap=allow_snap)
+      self.ride_spot(c, x + self.set_dx * s, y + self.set_dy * s, s, a, true, ux=ux + self.set_dx, uy=uy + self.set_dy, allow_snap=allow_snap, waits=waits)
     } else {
-      self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap)
+      self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap, waits=waits)
     }
     picture_last[0] = pic_at
     picture_last[1] = self.ninst
@@ -8609,6 +8620,24 @@ fn view_image_fit(c : view::Content) -> Fit {
 }
 
 ///|
+/// Logical size for the primary decode, shared by painting, prefetch and list reuse. A flight can
+/// name its destination. A small vector drawn without a stand-in stays at its resting resolution
+/// through a press or spring animation.
+fn Ctx::view_image_size(self : Ctx, c : view::Content, s : Double, lock_vector : Bool) -> (Double, Double) {
+  let (fw, fh) = c.image_for
+  if fw > 0.0 || fh > 0.0 { return (fw, fh) }
+  let (w, h) = match c.image_in {
+    Some(((_, _, iw, ih), _)) => (iw, ih)
+    Option::None => (c.w, c.h)
+  }
+  if lock_vector && s >= 0.25 && s <= 1.25 && dmax(w, h) * self.scale <= 256.0 {
+    (w, h)
+  } else {
+    (w * s, h * s)
+  }
+}
+
+///|
 /// Content `c`'s picture, each frame where it is drawn (at (x, y), `s` times as big, as opaque as `a`) and as big, over what
 /// its block draws: its decode the one for that size, asked for as an old view's is, its own kept as one shown this
 /// frame, View::image; not in its block, whose instances are kept as they were made.
@@ -8626,16 +8655,8 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
   // (what stands in for it till it is decoded for the pixels it is drawn at, now, or for the room it is judged
   // ready for where that is said (View::image_for): asked for then, whatever stands in)
   let (w, h) = (c.w * s, c.h * s)
-  // (its picture where it lies in it, as big, a matte round it: View::image_in)
-  let (pw, ph) = match c.image_in {
-    Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
-    Option::None => (w, h)
-  }
-  let (fw, fh) = c.image_for
-  let judged = fw > 0.0 || fh > 0.0
   let fit = view_image_fit(c)
-  // (judged for the room said, whatever it is drawn at now: a flight's every frame asks for the one decode it lands on)
-  let (rw, rh) = if judged { (fw, fh) } else { (pw, ph) }
+  let (rw, rh) = self.view_image_size(c, s, stand_in == "" && is_vector_image(src))
   let shown = if stand_in == "" {
     src
   } else if src != "" {
@@ -8654,23 +8675,8 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     // (a stand-in shown for it till it is decoded: nav_page_layer.pion)
     nav_page_picture_unsettled()
   }
-  let (base_w, base_h) = match c.image_in {
-    Some(((_, _, iw, ih), _)) => (iw, ih)
-    Option::None => (c.w, c.h)
-  }
-  // Lock small vector SVGs (`<= 256px`) to their unscaled layout size during press/hover/spring scale animations
-  // (`s in [0.25, 1.25]`) so animated scaling reuses the crisp resting texture instead of re-rasterizing every frame.
-  let lock_vector_layout_px = !judged && stand_in == "" && is_vector_image(shown) &&
-  s >= 0.25 && s <= 1.25 && dmax(base_w, base_h) * self.scale <= 256.0
-  // (the picture itself decoded for the room it is judged by, stand-in or not; what stands in for it, for where it is
-  // drawn: a thumbnail is never decoded for the whole room)
-  let decode_size = if judged && shown == src {
-    Some((fw, fh))
-  } else if lock_vector_layout_px {
-    Some((base_w, base_h))
-  } else {
-    None
-  }
+  // A stand-in is decoded at the size it is drawn, never for the destination of a flight.
+  let decode_size = if shown == src { Some((rw, rh)) } else { None }
   match c.image_in {
     // (the picture and its matte as one, cut once at the node's edge, as Ctx::picture's matte is)
     // (filling its rect, or covering it where it says so: View::image_covers, View::image_covers_at)
@@ -19447,15 +19453,7 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
     Some((src, _, most)) if c.bones == 0L => {
       // (0 or less: uncapped, View::image)
       let most = image_max_px(most)
-      let (fw, fh) = c.image_for
-      let (rw, rh) = if fw > 0.0 || fh > 0.0 {
-        (fw, fh)
-      } else {
-        match c.image_in {
-          Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
-          Option::None => (c.w * s, c.h * s)
-        }
-      }
+      let (rw, rh) = self.view_image_size(c, s, false)
       self.image_ready(src, dmin(self.image_px(src, rw, rh, view_image_fit(c)), most.to_double())) |> ignore
     }
     _ => ()

@@ -32,11 +32,23 @@ fn view_near_box(x : Double, y : Double, w : Double, h : Double, cx0 : Double, c
   if cx1 <= cx0 || cy1 <= cy0 {
     return false
   }
-  let sc = dmax(s, 0.0)
-  let min_m = view_unseen_prefetch_min * sc
-  let mx = dclamp((cx1 - cx0) * 0.5, min_m, view_unseen_prefetch_max_x * sc)
-  let my = dclamp(cy1 - cy0, min_m, view_unseen_prefetch_max_y * sc)
+  let mx = view_near_margin_x(cx1 - cx0, s)
+  let my = view_near_margin_y(cy1 - cy0, s)
   !(x > cx1 + mx || y > cy1 + my || x + w < cx0 - mx || y + h < cy0 - my)
+}
+
+///|
+/// The prefetch margin (view_near_box) beside a box `size` wide, for what is drawn `s` times as big.
+fn view_near_margin_x(size : Double, s : Double) -> Double {
+  let sc = dmax(s, 0.0)
+  dclamp(size * 0.5, view_unseen_prefetch_min * sc, view_unseen_prefetch_max_x * sc)
+}
+
+///|
+/// The prefetch margin (view_near_box) over and under a box `size` high, for what is drawn `s` times as big.
+fn view_near_margin_y(size : Double, s : Double) -> Double {
+  let sc = dmax(s, 0.0)
+  dclamp(size, view_unseen_prefetch_min * sc, view_unseen_prefetch_max_y * sc)
 }
 
 ///|

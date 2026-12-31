@@ -15,6 +15,9 @@
 // down its list), and is kept with the cut across where that lay off it (Riding's `cut`), drawn again only where its
 // list's cut across is no wider (list_cull_row_fits). Besides, what is drawn in a clip said on every side and empty, a
 // picture's box asked for as ever, is left out wherever it is (list_cull_clip_void).
+// Decide whether a picture is near the column before painting or requesting it. A nested scroller
+// must itself intersect the column. Record each omission in the same bounds as the rest of the list
+// so a header can move only until a new picture may be needed (ListRiding::leave_picture).
 
 import "signals"
 import "view"
@@ -35,6 +38,9 @@ struct ListCull {
   across_cut : Array[Double]
   // (the window in the list's own terms, the way it never scrolls: lo, hi)
   win_across : Array[Double]
+  // (what its column shows in the list's own terms, list_cull_shown's: what its pictures are asked for near, walked whole
+  // or not; none: a list no column scrolls)
+  shown : FixedArray[Double]
   mut any : Bool
 }
 
@@ -50,7 +56,7 @@ let list_cull_trail : Double = 48.0
 ///|
 /// The cut of a list that leaves nothing out (none written).
 // invar-process-global: immutable shared sentinel
-let list_cull_none : ListCull = ListCull::{ on: false, across: false, cut: [], out: [], across_cut: [], win_across: [], any: false }
+let list_cull_none : ListCull = ListCull::{ on: false, across: false, cut: [], out: [], across_cut: [], win_across: [], shown: [], any: false }
 
 ///|
 /// How far past a cut a node's box may yet show, in points: the renderers' own (view_clip_edge_room) and one more for
@@ -132,15 +138,147 @@ fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double,
     sx0 - dx - bx0, sx1 - dx + bx1, sy0 - dy - by0, sy1 - dy + by1,
     sx0 - dx, sx1 - dx, sy0 - dy, sy1 - dy,
   ]
+  let ax = if across { 1 } else { 0 }
+  let across_cut = [cut[ax * 2], cut[ax * 2 + 1], cut[4 + ax * 2], cut[4 + ax * 2 + 1]]
+  let win_across = if across { [-dy, wh - dy] } else { [-dx, ww - dx] }
+  ListCull::{ on: true, across, cut, out: list_cull_out_new(), across_cut, win_across, shown: [], any: false }
+}
+
+///|
+/// ListCull's `out`, none left out yet.
+fn list_cull_out_new() -> Array[Double] {
   let out : Array[Double] = Array::with_capacity(8)
   for _ in 0..<4 {
     out.push(list_cull_lo_none)
     out.push(list_cull_hi_none)
   }
-  let ax = if across { 1 } else { 0 }
-  let across_cut = [cut[ax * 2], cut[ax * 2 + 1], cut[4 + ax * 2], cut[4 + ax * 2 + 1]]
-  let win_across = if across { [-dy, wh - dy] } else { [-dx, ww - dx] }
-  ListCull::{ on: true, across, cut, out, across_cut, win_across, any: false }
+  out
+}
+
+///|
+/// ListCull's `shown` of a list whose column is clipped by the clip at `k`, drawing what it holds moved by (dx, dy): what
+/// can show in that clip (clip_seen_at: x0, y0, x1, y1), then its square cut alone, which reaches past its round corners'
+/// boxes for their edges (clip_aa_room).
+fn list_cull_shown(k : Int, dx : Double, dy : Double) -> FixedArray[Double] {
+  let c = clip_stack
+  let v = clip_seen_at(k)
+  [v[0] - dx, v[1] - dy, v[2] - dx, v[3] - dy, c[k] - dx, c[k + 1] - dy, c[k + 2] - dx, c[k + 3] - dy]
+}
+
+///|
+/// The cut of a list its column scrolls, clipped by the clip at `k` (`hc` its square cut): list_cull_new's where it may be
+/// cut (`cull`), else walked whole, none of it left out but its pictures far from what its column shows. None with the cull
+/// off (set_view_cull_enabled).
+fn list_cull_begin(cull : Bool, k : Int, hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool, heading : Double) -> ListCull {
+  let shown = list_cull_shown(k, dx, dy)
+  let c = if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none }
+  if c.on {
+    ListCull::{ ..c, shown }
+  } else {
+    ListCull::{ ..list_cull_none, across, out: list_cull_out_new(), shown }
+  }
+}
+
+///|
+/// A column can bound the pictures it holds only while the paint draws them where they are laid out.
+/// Apply the same test to an old group, a new walk and any effects opened inside it.
+fn list_picture_scope(st : ViewPaintScratch) -> Bool {
+  (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 && st.lens_open.is_empty()
+}
+
+///|
+fn list_shows(list : Option[ListRiding], st : ViewPaintScratch) -> Bool {
+  list is Some(l) && !l.cull.shown.is_empty() && list_picture_scope(st)
+}
+
+///|
+/// The clip of a nested scroller, before a picture's own inset. Only a row that can move independently
+/// needs the original clip as well as its visible bounds (ride_push_moved_clip).
+struct ListPictureWait {
+  shown : FixedArray[Double]
+  clip : FixedArray[Double]
+}
+
+///|
+// invar-process-global: immutable sentinel for a picture drawn wherever it lies
+let list_waits_none : ListPictureWait = ListPictureWait::{ shown: [], clip: [] }
+
+///|
+// invar-process-global: immutable sentinel for a picture scrolled by the column alone
+let list_waits_open : ListPictureWait = ListPictureWait::{ shown: [-1.0e300, -1.0e300, 1.0e300, 1.0e300, -1.0e300, -1.0e300, 1.0e300, 1.0e300], clip: [] }
+
+///|
+fn list_picture_waits(tree : view::Tree, id : view::NodeId, shows : Bool) -> ListPictureWait {
+  guard shows && list_riding.v is Some(l) else { return list_waits_none }
+  if tree.scroller_over(id) == tree.scroller_over(l.id) { return list_waits_open }
+  let k = clip_top()
+  ListPictureWait::{ shown: list_cull_shown(k, 0.0, 0.0), clip: if row_riding.v is Some(_) { ride_clip_kept_at(k) } else { [] } }
+}
+
+///|
+/// Move the nested cut exactly like the drawn clip. Edges inherited from the row's enclosing clip stay put.
+fn ListPictureWait::moved(self : ListPictureWait, e : FixedArray[Double], dx : Double, dy : Double) -> ListPictureWait {
+  if self.clip.is_empty() || (dx == 0.0 && dy == 0.0) { return self }
+  ride_push_moved_clip(self.clip, e, dx, dy, ride_clip_apart(self.clip), false)
+  let k = clip_top()
+  let now = ListPictureWait::{ shown: list_cull_shown(k, 0.0, 0.0), clip: ride_clip_kept_at(k) }
+  pop_clip()
+  now
+}
+
+///|
+/// Whether a picture that waits so (`n`, list_picture_waits), drawn at (x, y), `w` by `h`, as big as `s`, lies near what
+/// the list's column shows (view_near_box's): of the scroller of its own it is in, as where every clip is cut to its
+/// column's (view_near_clip); a list drawn whole opens its own cut by nothing (push_unclipped).
+fn ListRiding::picture_near(self : ListRiding, n : FixedArray[Double], x : Double, y : Double, w : Double, h : Double, s : Double) -> Bool {
+  let v = self.cull.shown
+  dmin(n[2], v[2]) > dmax(n[0], v[0]) &&
+  dmin(n[3], v[3]) > dmax(n[1], v[1]) &&
+  view_near_box(x, y, w, h, dmax(n[4], v[4]), dmax(n[5], v[5]), dmin(n[6], v[6]), dmin(n[7], v[7]), s)
+}
+
+///|
+/// Whether a box drawn at (x, y), `w` by `h`, as big as `s` in list `list` being walked (none: in none), which shows it so
+/// (`shows`, list_shows), lies near the window `ww` by `wh` (view_near_box's): where its column has it now.
+fn list_near_window(list : Option[ListRiding], shows : Bool, x : Double, y : Double, w : Double, h : Double, ww : Double, wh : Double, s : Double) -> Bool {
+  match list {
+    Some(l) if shows => view_near_box(x + l.dx, y + l.dy, w, h, 0.0, 0.0, ww, wh, s)
+    _ => view_near_box(x, y, w, h, 0.0, 0.0, ww, wh, s)
+  }
+}
+
+///|
+/// A picture outside the prefetch region is omitted before looking up any image. Record the first
+/// boundary that could bring it back, across the column first since scrolling cannot change that axis.
+/// Along the scroll axis leave half the prefetch margin for the next walk. For a nested scroller both
+/// the scroller itself and the tile must come into range.
+fn ListRiding::leave_picture(self : ListRiding, n : FixedArray[Double], x : Double, y : Double, w : Double, h : Double, s : Double) -> Unit {
+  let c = self.cull
+  c.any = true
+  let v = c.shown
+  let cross = if c.across { 1 } else { 0 }
+  for step in 0..<2 {
+    let axis = if step == 0 { cross } else { 1 - cross }
+    let p0 = if axis == 0 { x } else { y }
+    let p1 = p0 + (if axis == 0 { w } else { h })
+    let (v0, v1) = (v[axis + 4], v[axis + 6])
+    let size = dmin(n[axis + 6], v1) - dmax(n[axis + 4], v0)
+    let m = (if axis == 0 { view_near_margin_x(size, s) } else { view_near_margin_y(size, s) }) * (if step == 0 { 1.0 } else { 0.5 })
+    // list_cull_clear compares square edges, with list_cull_room on each side.
+    let hi = dmax(n[axis] + (v1 - v[axis + 2]), p0 - m)
+    if hi >= v1 {
+      c.out[axis * 4 + 1] = dmin(c.out[axis * 4 + 1], hi + list_cull_room)
+      return
+    }
+    let lo = dmin(n[axis + 2] - (v[axis] - v0), p1 + m)
+    if lo <= v0 {
+      c.out[axis * 4] = dmax(c.out[axis * 4], lo - list_cull_room)
+      return
+    }
+  }
+  // An empty clip can open over the picture with no separating edge. Never keep an incomplete
+  // group without a boundary that makes the column walk it again.
+  self.spoiled = true
 }
 
 ///|
@@ -440,19 +578,19 @@ fn list_cull_kept_box(k : RideKept, dx : Double, dy : Double) -> Bool {
 fn Ctx::list_cull_kept_spots(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
   for sp in k.spots() {
     let p = sp.p
-    self.ride_spot(p.c, p.x + dx, p.y + dy, p.s, p.a, false, ux=p.ux + dx, uy=p.uy + dy)
+    self.ride_spot(p.c, p.x + dx, p.y + dy, p.s, p.a, false, ux=p.ux + dx, uy=p.uy + dy, waits=p.waits.moved(k.clip, dx, dy))
   }
 }
 
 ///|
 /// Whether all a list left out (`out`, ListCull's) stays unseen where it is drawn moved by (dx, dy) now, its column's
-/// clip (h0, h1, h2, h3), in a window `ww` by `wh`: each lying outside the cut it was left out by, past its edge by
-/// list_cull_room. None where none was left out.
+/// clip (h0, h1, h2, h3), in a window `ww` by `wh` (0: not cut to it, none by what it shows clear): each lying outside the
+/// cut it was left out by, past its edge by list_cull_room. None where none was left out.
 fn list_cull_clear(out : Array[Double], dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, ww : Double, wh : Double) -> Bool {
   if out.is_empty() {
     return true
   }
-  if !(ww > 0.0 && wh > 0.0) || !view_clip_said(h0, h1, h2, h3) {
+  if !view_clip_said(h0, h1, h2, h3) {
     return false
   }
   let m = list_cull_room
@@ -464,6 +602,9 @@ fn list_cull_clear(out : Array[Double], dx : Double, dy : Double, h0 : Double, h
     }
     let axis = i / 4
     let seen = (i / 2) % 2 == 1
+    if seen && !(ww > 0.0 && wh > 0.0) {
+      return false
+    }
     let d = if axis == 0 { dx } else { dy }
     let win = if axis == 0 { ww } else { wh }
     let c_lo = if axis == 0 { h0 } else { h1 }
