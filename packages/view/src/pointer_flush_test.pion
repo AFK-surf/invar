@@ -1,0 +1,165 @@
+import "signals"
+
+test "pointer flush skips layout for a bar with no pointer and settles a still mouse" {
+  for mouse in [false, true] {
+    let width = signals::signal(100.0)
+    let near = signals::ref_new(false)
+    let inside = signals::ref_new(false)
+    let made = signals::ref_new(0)
+    let tree = Tree::new(fn(root) {
+      root.box(fn(b) {
+        b.width(fn() { Some(width.get()) }).height(100.0).ground(0x2244CCFFL)
+        b.reacts(fn() { b.bar_near(16.0) }, fn(v) { near.v = v })
+        b.reacts(fn() { b.pointer_within() }, fn(v) { inside.v = v })
+        b.by_room(fn(inner, room) {
+          inner.show(fn() { room.width() > 120.0 }, fn(v) {
+            made.v += 1
+            v.size(10.0, 10.0).ground(0x777777FFL)
+          }, at_once=true)
+        })
+      })
+    }, sources=true)
+    tree.frame(300.0, 200.0, now=0.0)
+    if mouse { tree.point_at(148.0, 12.0) }
+    tree.passes_said() |> ignore
+    debug_assert(!tree.bar_cols.is_empty() && !inside.v && !near.v && made.v == 0, "start outside")
+    let structures = signals::ref_new(0)
+    signals::batch(fn() {
+      tree.at_cause(fn() {
+        width.set(150.0)
+        true
+      })
+      signals::after_flush(fn() {
+        tree.timed_by(Some((fn() { 0.0 }, fn(what, _) {
+          if what == "tree structures" { structures.v += 1 }
+        })))
+        tree.advance_logic(10.0)
+        tree.timed_by(None)
+      })
+    })
+    let passes = tree.passes_said()
+    debug_assert((if mouse { passes.length() > 0 && passes[0].starts_with("now for the pointer") } else { passes.is_empty() }) && (structures.v > 0) == mouse && (made.v == 1) == mouse,
+      "mouse=\{mouse} passes=\{passes.join(", ")} structures=\{structures.v} mounts=\{made.v}")
+    debug_assert(inside.v == mouse && near.v == mouse, "a still pointer sees the new edge")
+    tree.frame(300.0, 200.0, now=16.0)
+    debug_assert(made.v == 1, "the first frame opens the room once")
+    for edge in [(-1.0, 12.0), (148.0, -1.0), (-1.0, -1.0)] {
+      tree.point_at(148.0, 12.0)
+      debug_assert(inside.v && near.v, "re-enter the expanded box")
+      tree.point_at(edge.0, edge.1)
+      debug_assert(tree.pointer_x < 0.0 && tree.pointer_y < 0.0 && !inside.v && !near.v, "leaving on either axis clears both observations")
+    }
+    tree.passes_said() |> ignore
+    tree.event(17.0, fn() { width.set(100.0) })
+    debug_assert(tree.passes_said().is_empty() && !near.v && !inside.v, "a change after leave needs no hover pass")
+    tree.dispose()
+  }
+}
+
+test "pointer flush keeps one moment through callbacks queued while draining" {
+  let now = signals::ref_new(10.0)
+  let advances = signals::ref_new(0)
+  let seen : Array[Double] = []
+  let tree = Tree::new(fn(_) { () }, time=fn() { now.v }, host_clock=fn() {
+    advances.v += 1
+    false
+  })
+  advances.v = 0
+  let commit = fn() {
+    tree.at_cause(fn() {
+      seen.push(tree.moment_at())
+      false
+    })
+  }
+  signals::batch(fn() {
+    commit()
+    signals::after_flush(fn() {
+      now.v = 11.0
+      commit()
+      signals::after_flush(fn() {
+        now.v = 12.0
+        commit()
+      })
+    })
+  })
+  debug_assert(seen == [10.0, 10.0, 10.0] && advances.v == 1, "moments=\{seen[0]} \{seen[1]} \{seen[2]} advances=\{advances.v}")
+  debug_assert(tree.flush_cause_at == -1.0, "no moment held after the drain")
+  commit()
+  debug_assert(seen[3] == 12.0 && advances.v == 2, "the next change advances afresh")
+  tree.dispose()
+}
+
+test "pointer flush measures a foot arrival at a live pointer even if the frame budget is spent" {
+  for spent in [false, true] {
+    let keys = signals::signal_by(ifb_keys(12), same=ifb_arr_eq)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let clock = signals::ref_new(0.0)
+    let mounts = signals::ref_new(0)
+    let near = signals::ref_new(false)
+    let tree = Tree::new(fn(root) {
+      root.width(300.0).height(200.0)
+      root.reacts(fn() { root.bar_near(16.0) }, fn(v) { near.v = v })
+      root.scrolls_window(sc, fn() { keys.get() }, fn(v, k) {
+        if k == 12 { mounts.v += 1 }
+        v.height(if k == 12 { 52.0 } else { 40.0 }).ground(0x111111FFL)
+        v.words("foot-" + k.to_string())
+      }, est=90.0, follows=fn() { true }, at_once=true, place=place)
+    }, sources=true)
+    place.to_end(glide=false)
+    ifb_drain_budgeted(tree, clock, 0.0, 300.0, 200.0) |> ignore
+    tree.point_at(296.0, 15.0)
+    debug_assert(near.v && sc.at_foot(), "mouse at the bar of an already filled list")
+    let y = ifb_row_screen_y(tree, "foot-11").unwrap_or(-1000.0)
+    tree.passes_said() |> ignore
+    tree.begin_frame_budget(1.0, fn() { clock.v })
+    if spent {
+      tree.note_frame_work_done()
+      clock.v = 5.0
+    }
+    signals::batch(fn() {
+      keys.set(ifb_keys(13))
+      signals::after_flush(fn() { tree.withins_owed_now() })
+    })
+    let passes = tree.passes_said()
+    debug_assert(passes.length() > 0 && passes[0].starts_with("now for the pointer") && mounts.v == 1 && !tree.has_deferred_fills(),
+      "spent=\{spent} passes=\{passes.join(", ")} mounted before frame=\{mounts.v} deferred=\{tree.has_deferred_fills()}")
+    tree.frame(300.0, 200.0, now=100.0)
+    tree.end_frame_budget()
+    debug_assert(mounts.v == 1 && ifb_row_screen_y(tree, "foot-12") is Some(_) && !tree.has_deferred_fills(),
+      "first frame draws the row without remounting it, spent=\{spent} mounts=\{mounts.v}")
+    let shifted = ifb_row_screen_y(tree, "foot-11").unwrap_or(-2000.0)
+    debug_assert(sc.at_foot() && (shifted - (y - 52.0)).abs() <= 1.0, "follow the real height, not the estimate")
+    tree.dispose()
+  }
+}
+
+test "pointer flush keeps a first read through commit and restores it across an isolated turn" {
+  let now = signals::ref_new(10.0)
+  let seen : Array[Double] = []
+  let tree = Tree::new(fn(_) { () }, time=fn() { now.v })
+  let commit = fn() {
+    tree.at_cause(fn() {
+      seen.push(tree.moment_at())
+      false
+    })
+  }
+  signals::batch(fn() {
+    debug_assert(tree.change_now() == 10.0, "first read")
+    signals::after_flush(fn() {
+      now.v = 11.0
+      commit()
+      signals::isolate_turn(fn() {
+        signals::batch(fn() {
+          debug_assert(tree.change_now() == 11.0, "independent read inside the isolated turn")
+          now.v = 12.0
+          signals::after_flush(commit)
+        })
+      })
+      signals::after_flush(commit)
+    })
+  })
+  debug_assert(seen == [10.0, 11.0, 10.0], "the first read commits once per turn")
+  debug_assert(tree.change_now() == 12.0 && tree.flush_read_at < 0.0 && tree.flush_cause_at < 0.0, "reads outside a batch leave no state behind")
+  tree.dispose()
+}

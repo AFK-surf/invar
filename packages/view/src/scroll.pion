@@ -269,7 +269,7 @@ fn scroll_aim(aim : signals::Ref[Int], rev : Int) -> Unit {
   let first = scroll_batch.length()
   scroll_batch.push(key)
   if first == 0 || scroll_batch[first - 1].0 != depth {
-    signals::after_flush(fn() { scroll_batch.truncate(first) })
+    signals::on_flush_end(fn() { scroll_batch.truncate(first) })
   }
 }
 

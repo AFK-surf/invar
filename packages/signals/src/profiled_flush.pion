@@ -359,31 +359,19 @@ fn flush_profiled_in(st : GraphState, now : () -> Double) -> FlushProfile {
   }
   st.flushing -= 1
   if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
-    st.draining = true
-    let mut a = 0
-    while a < st.afters.length() {
-      let cb = st.afters[a]
-      st.afters[a] = None
-      a += 1
-      match cb {
-        Some(f) => {
-          let t0 = now()
-          f()
-          let dt = now() - t0
-          after_n += 1
-          if dt > 0.0 {
-            after_ms += dt
-            if dt > max_item_ms {
-              max_item_ms = dt
-              max_item_kind = FlushItemKind::After
-            }
-          }
+    drain_afters_in(st, fn(f) {
+      let t0 = now()
+      f()
+      let dt = now() - t0
+      after_n += 1
+      if dt > 0.0 {
+        after_ms += dt
+        if dt > max_item_ms {
+          max_item_ms = dt
+          max_item_kind = FlushItemKind::After
         }
-        None => ()
       }
-    }
-    st.afters.clear()
-    st.draining = false
+    })
   }
   FlushProfile::{
     watch_n,
