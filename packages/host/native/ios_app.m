@@ -3608,6 +3608,7 @@ static void watch_shown(void) {
     mb_render_memory_warning();
     mb_spin_pics_trim();
     mb_views_prewarm_release();
+    ios_haptic_clear();
     say_system(@{@"memory_warning" : @YES});
   }];
   [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue
