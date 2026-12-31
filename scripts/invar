@@ -4018,13 +4018,15 @@ def _strip_c_comments_and_strings(src):
     return "".join(out)
 
 
-def _c_matching_brace(code, open_at):
-    """Offset of the `}` closing the `{` at open_at in comment- and string-free C, or -1."""
+def _matching_close(code, open_at):
+    """Offset of the matching brace or parenthesis in literal- and comment-free code, or -1."""
+    left = code[open_at]
+    right = "}" if left == "{" else ")"
     depth = 0
     for i in range(open_at, len(code)):
-        if code[i] == "{":
+        if code[i] == left:
             depth += 1
-        elif code[i] == "}":
+        elif code[i] == right:
             depth -= 1
             if depth == 0:
                 return i
@@ -4069,12 +4071,17 @@ def _splice_c_lines(src):
 # is W007, so the list only ever shrinks, and an allowlist that is not valid JSON or off its schema is E023 with
 # nothing waived (fail-closed).
 DOWNSTREAM_ALLOWLIST_FILE = ".invar-audit-allowlist.json"
+_LAYOUT_CODES = (
+    "INVAR_W008_MANUAL_FIRST_LINE_OFFSET",
+    "INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC",
+    "INVAR_W010_EMPTY_TRACKS_NOOP",
+)
 _DOWNSTREAM_CODES = (
     "INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL",
     "INVAR_E020_BYPASSED_NATIVE_GLUE",
     "INVAR_E021_DUPLICATE_PACKAGE_NAME",
     "INVAR_E022_WEB_ENV_PSEUDO_RPC",
-)
+) + _LAYOUT_CODES
 _DOWNSTREAM_SKIP_DIRS = {
     ".git", "target", "build", "node_modules", ".pion", "dist", "_build", ".pion_cache", "out", "__pycache__",
 }
@@ -4616,19 +4623,70 @@ def _source_label(src, root):
     return "registry"
 
 
-def _run_downstream_redline_audit(target_dir, add_diag):
-    """E019-E022 over a downstream app's own sources, then the allowlist ratchet (W007 for entries nothing hits)."""
+_LINE = r"(?:line(?:_h|_height)?(?:\(\))?|(?:\w+::)?style_line_of\([^()]*\))"
+_SIZE = r"[\w.:]+(?:\(\))?"
+_HALF_LINE = re.compile(rf"\(\s*(?:{_LINE}\s*-\s*{_SIZE}|{_SIZE}\s*-\s*{_LINE})\s*\)\s*/\s*2(?:\.0+)?(?![\w.])")
+_WIDTH_PRODUCT = (
+    r"\.length\(\)(?:\.to_double\(\))?\s*\*\s*(?:[\w.:]+(?:\([^()]*\))?\s*\*\s*)+"
+    r"0\.(?:5\d*|6[0-4]\d*|650*|6)(?![\w.])"
+)
+
+
+_COUNT_WIDTH = re.compile(r"\b(\w+)" + _WIDTH_PRODUCT)
+_TOKEN_GAP = r"(?:\s|//[^\n]*\n)*"
+_LINE_CANDIDATE = re.compile(_HALF_LINE.pattern.replace(r"\s*", _TOKEN_GAP))
+_WIDTH_CANDIDATE = re.compile(_WIDTH_PRODUCT.replace(r"\s*", _TOKEN_GAP))
+
+
+def _layout_warnings(src, hit):
+    code = _blank_source(src, ".pion", False)
+    for call in re.finditer(r"\.(margin|offset)\s*\(", code):
+        end = _matching_close(code, call.end() - 1)
+        m = _HALF_LINE.search(code, call.end(), end)
+        if m:
+            hit("INVAR_W008_MANUAL_FIRST_LINE_OFFSET", m, call[1],
+                "Manual first-line offset in `" + call[1] + "`", "Use `lines_up_first_line(true)` on the row.",
+                span=(call.start(), end))
+    for m in _COUNT_WIDTH.finditer(code):
+        hit("INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC", m, m[1],
+            "Estimating text width from a character count",
+            "Measure the text with `words_width` or `words_width_in`, or the view with `Room::wide`.")
+    for m in re.finditer(r"\.tracks\s*\(\s*fn\s*\(\s*\)\s*\{\s*\[\s*\]\s*\}\s*(?=[,)])", code):
+        # Tracks.of can take real cells later, even when the initial supplier is empty.
+        binding = re.search(r"\blet\s+(\w+)\s*=\s*[\w.]+\s*$", code[:m.start()])
+        if binding and re.search(rf"\b{binding[1]}\.of\b", code[m.end():]):
+            continue
+        hit("INVAR_W010_EMPTY_TRACKS_NOOP", m, "tracks",
+            "The tracks supplier always returns an empty array",
+            "Use declarative layout or `Room::wide` when there are no cells to measure.")
+
+
+def _run_downstream_redline_audit(target_dir, add_diag, layout_only=False):
+    """Check layout in production Pion sources and apply E019-E022 only to downstream apps."""
     root = os.path.realpath(target_dir)
     hits = []  # (code, rel, line, symbol, message, fixit)
 
     for fp, rel in _downstream_files(root):
         ext = os.path.splitext(fp)[1].lower()
-        if ext not in _E019_EXTS and ext not in _E022_EXTS:
+        layout = ext == ".pion" and not rel.endswith("_test.pion")
+        if not layout and (layout_only or (ext not in _E019_EXTS and ext not in _E022_EXTS)):
             continue
         try:
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
                 raw = f.read()
         except OSError:
+            continue
+        need_w008 = (".margin" in raw or ".offset" in raw) and "line" in raw and "/" in raw
+        need_w009 = ".length()" in raw and ("0.5" in raw or "0.6" in raw)
+        need_w010 = ".tracks" in raw and "[" in raw and "]" in raw
+        # Test the expressions before lexing. Allow line comments between tokens
+        # and leave nested block comments to the lexer.
+        check_layout = layout and (
+            (need_w008 and ("/*" in raw or _LINE_CANDIDATE.search(raw)))
+            or (need_w009 and ("/*" in raw or _WIDTH_CANDIDATE.search(raw)))
+            or (need_w010 and re.search(r"\{\s*(?:\[\s*(?:\]|/)|/[/*])", raw))
+        )
+        if layout_only and not check_layout:
             continue
         raw_lines = raw.split("\n")
         starts = [0] + [m.end() for m in re.finditer("\n", raw)]
@@ -4636,11 +4694,16 @@ def _run_downstream_redline_audit(target_dir, add_diag):
         def line_of(off):
             return bisect.bisect_right(starts, off)
 
-        def hit(code, m, symbol, message, fixit):
+        def hit(code, m, symbol, message, fixit, span=None):
             first, last = line_of(m.start()), line_of(max(m.end() - 1, m.start()))
-            if not _downstream_inline_allowed(raw_lines, first, last, code):
+            lo, hi = (line_of(span[0]), line_of(span[1])) if span else (first, last)
+            if not _downstream_inline_allowed(raw_lines, lo, hi, code):
                 hits.append((code, rel, first, symbol, message, fixit))
 
+        if check_layout:
+            _layout_warnings(raw, hit)
+        if layout_only:
+            continue
         # (Pion keeps its strings for E019 too: a Pion extern names its C symbol in one)
         with_strings = _blank_source(raw, ext, keep_strings=True)
         code_txt = with_strings if ext == ".pion" or ext not in _E019_EXTS else _blank_source(raw, ext, False)
@@ -4681,6 +4744,12 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                     f"`env(\"{key}\")` used as a pseudo RPC to the web host",
                     "Use the `webpage` package for page state (location, title, history) instead of `__` env keys.")
 
+    if not layout_only:
+        _duplicate_package_hits(root, hits)
+    _report_audit_hits(root, hits, add_diag, layout_only)
+
+
+def _duplicate_package_hits(root, hits):
     # E021: one package name, two sources, across every pion.toml of the app
     decls = {}  # name -> [(rel toml, line, source)]
     for fp, rel in _downstream_files(root):
@@ -4703,6 +4772,8 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                              f"Point every `{name}` dependency at one source (one git repository and subdir, or one "
                              "path)."))
 
+
+def _report_audit_hits(root, hits, add_diag, layout_only):
     entries = _load_downstream_allowlist(root, add_diag)
     used = set()
     allowed = {(e["code"], e["path"], e["symbol"]): i for i, e in enumerate(entries or [])}
@@ -4711,8 +4782,10 @@ def _run_downstream_redline_audit(target_dir, add_diag):
         if i is not None:
             used.add(i)
             continue
-        add_diag(code, "error", rel, line, message, fixit)
+        add_diag(code, "warning" if code.startswith("INVAR_W") else "error", rel, line, message, fixit)
     for i, e in enumerate(entries or []):
+        if layout_only and e["code"] not in _LAYOUT_CODES:
+            continue
         if i not in used:
             add_diag(
                 "INVAR_W007_STALE_AUDIT_ALLOWLIST",
@@ -5607,7 +5680,7 @@ def _cmd_audit_body(
             if fn == "gles_render.h":
                 for hm in _E017_HELPER_DEF.finditer(code_e017):
                     open_at = hm.end() - 1
-                    close_at = _c_matching_brace(code_e017, open_at)
+                    close_at = _matching_close(code_e017, open_at)
                     if close_at >= 0:
                         allowed.append((open_at, close_at))
             rel_e017 = os.path.relpath(fp_e017, e017_root).replace(os.sep, "/")
@@ -6006,6 +6079,8 @@ def _cmd_audit_body(
     if is_external_app and not _is_invar_checkout(os.path.realpath(target_dir)):
         _run_downstream_redline_audit(target_dir, add_diag)
         _run_retired_app_key_audit(target_dir, add_diag)
+    else:
+        _run_downstream_redline_audit(target_dir or INVAR_ROOT, add_diag, layout_only=True)
 
     # Collect overlapped E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard)
     # results and append diagnostics in deterministic order.

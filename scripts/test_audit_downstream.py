@@ -31,8 +31,11 @@ CODES = (
     "INVAR_E022_WEB_ENV_PSEUDO_RPC",
     "INVAR_E023_INVALID_AUDIT_ALLOWLIST",
     "INVAR_W007_STALE_AUDIT_ALLOWLIST",
+    "INVAR_W008_MANUAL_FIRST_LINE_OFFSET",
+    "INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC",
+    "INVAR_W010_EMPTY_TRACKS_NOOP",
 )
-E019, E020, E021, E022, E023, W007 = CODES
+E019, E020, E021, E022, E023, W007, W008, W009, W010 = CODES
 
 
 def _load_cli():
@@ -69,14 +72,14 @@ class App:
     def allow(self, entries, version=1):
         self.write(".invar-audit-allowlist.json", json.dumps({"version": version, "entries": entries}, indent=2))
 
-    def audit(self):
+    def audit(self, layout_only=False):
         diags = []
 
         def add(code, severity, file_path, line, message, fixit):
             diags.append({"code": code, "severity": severity, "file": file_path, "line": line,
                           "message": message, "fixit": fixit})
 
-        CLI._run_downstream_redline_audit(self.root, add)
+        CLI._run_downstream_redline_audit(self.root, add, layout_only=layout_only)
         return diags
 
 
@@ -297,6 +300,48 @@ class DownstreamRedlines(unittest.TestCase):
         self.app.write("invar/scripts/invar", "")
         self.app.write("invar/packages/host/native/apple_net.m", "NSURLSession *s;\n")
         self.assertEqual(redlines(self.app.audit()), [])
+
+    def test_layout_warnings_and_waivers(self):
+        path = "src/row.pion"
+        cases = [
+            (W008, "margin", "v.margin(fn() { (0.0, (line - d) / 2.0, gap, 0.0) })"),
+            (W008, "offset", "v.offset((0.0, (theme::style_line_of(v, style) - icon) / 2))"),
+            (W009, "text", "let w = text.length().to_double() * st.size() * k * 0.62"),
+            (W010, "tracks", "v.tracks(fn() { [] }, room, share)"),
+        ]
+        self.app.write(path, "\n".join(expr for _, _, expr in cases))
+        self.assertEqual(redlines(self.app.audit()), sorted(
+            (code, path, i, "warning") for i, (code, _, _) in enumerate(cases, 1)))
+        self.app.allow([dict(code=c, path=path, symbol=s, reason="test") for c, s, _ in cases])
+        self.assertEqual(self.app.audit(), [])
+        self.app.allow([])
+        self.app.write(path, "\n".join(f"{expr} // invar-audit-allow: {c}" for c, _, expr in cases))
+        self.assertEqual(self.app.audit(), [])
+
+    def test_layout_only_stale_entries(self):
+        self.app.allow([dict(code=c, path="src/page.pion", symbol="unused", reason="test")
+                        for c in (E019, E020, E021, E022, W008, W009, W010)])
+        stale = self.app.audit(layout_only=True)
+        self.assertEqual([d["code"] for d in stale], [W007] * 3)
+        for d, code in zip(stale, (W008, W009, W010)):
+            self.assertIn(code, d["message"])
+        self.assertEqual([d["code"] for d in self.app.audit()], [W007] * 7)
+
+    def test_layout_boundaries(self):
+        self.app.write("src/page.pion", "\n".join([
+            "v.margin(fn() {", "  let top = (line() - d) / 2.0", "  (0, top, 0, 0) })",
+            "x.length() * px * 0.5", "y.length() * px * 0.650",
+            "v.offset((0, (height - icon) / 2))", "let outside = (line - d) / 2",
+            "x.length() * px * 0.651", "n.length() * px * 0.49",
+            "v.tracks(fn() { rows }, room, share)", "// v.tracks(fn() { [] })",
+            'let sample = "v.margin((line - h) / 2)"',
+            "let measure = table.tracks(fn() { [] }, room, share)", "(measure.of)([cells])",
+        ]))
+        self.assertEqual(redlines(self.app.audit()), [
+            (W008, "src/page.pion", 2, "warning"),
+            (W009, "src/page.pion", 4, "warning"),
+            (W009, "src/page.pion", 5, "warning"),
+        ])
 
     def test_inline_allow(self):
         self.app.write("native/net.c", "\n".join([

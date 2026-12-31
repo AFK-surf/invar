@@ -176,13 +176,137 @@ test "lg_list_rows_centre_one_line_and_hang_multi_line_from_the_first" {
       debug_assert(r.h > ovl_list_row_min_h + 10.0, "the subtitle row grows downward, got \{r.h}")
     }
   }
-  // the first-line offsets come from the line box, not hand-tuned constants
-  debug_assert((ovl_first_line_icon_pt - 0.8).abs() < 0.001, "icon: (19.6 - 18) / 2")
-  debug_assert((ovl_first_line_chevron_pt - 2.8).abs() < 0.001, "chevron: (19.6 - 14) / 2")
-  debug_assert((ovl_first_line_sub_pt - 0.7).abs() < 0.001, "13pt words: (19.6 - 18.2) / 2")
+  for pair in [("Appearance", "Auto"), ("Privacy", "On")] {
+    let (title, value) = pair
+    guard t.rect_of(title) is Some((_, y, _, h)) else { panic("missing list text") }
+    guard t.rect_of(value) is Some((_, vy, _, vh)) else { panic("missing list text") }
+    debug_assert((vy + vh / 2.0 - (y + h / 2.0)).abs() < 0.5, "value on the first line of \{title}")
+  }
   t.assert_first_line(label="list rows")
   assert_apple_ui(t, label="list rows")
   t.dispose()
+}
+
+fn check_toast_line(title : String, subtitle : String, action~ : Bool, dismiss~ : Bool, wrapped~ : Bool = false) -> Unit {
+  let t = lg_case(
+    fn(page) {
+      let press = fn() { () }
+      liquid_toast_node(
+        page,
+        fn() { true },
+        fn() { title },
+        subtitle=fn() { subtitle },
+        action_label=fn() { "撤销" },
+        on_action?=if action { Some(press) } else { None },
+        on_dismiss?=if dismiss { Some(press) } else { None },
+      )
+      .width(324.0)
+    },
+    w=404.0,
+    h=300.0,
+  )
+  t.run_shown(springs_out)
+  let toast = require_drawn(t, title, view::Role::Status)
+  guard t.rect_of(title) is Some((x, y, _, h)) else { panic("missing toast title") }
+  debug_assert((h > ovl_list_first_line_h * 1.5) == wrapped, "unexpected toast title height \{h}")
+  let first = y + (if wrapped { ovl_list_first_line_h } else { h }) / 2.0
+  let single = !wrapped && subtitle == ""
+  let mid = if single { toast.y + toast.h / 2.0 } else { first }
+  let aligned = fn(name : String, centre : Double) {
+    debug_assert((centre - mid).abs() <= 0.5, "toast \{name} at \{centre}, expected \{mid}")
+  }
+  if single {
+    debug_assert((toast.h - 40.0).abs() <= 0.5, "single-line toast with controls is 40pt, got \{toast.h}")
+    aligned("title", first)
+  }
+  if subtitle != "" {
+    guard t.rect_of(subtitle) is Some((sx, sy, _, sh)) else { panic("missing toast subtitle") }
+    debug_assert((sx - x).abs() <= 0.5 && (sy - y - h - ovl_text_gap).abs() <= 0.5, "subtitle follows the entire title")
+    debug_assert((toast.y + toast.h - sy - sh - ovl_toast_py).abs() <= 0.5, "toast keeps its bottom padding")
+  }
+  let top = toast.y + ovl_toast_py
+  if !action && !dismiss {
+    debug_assert((y - top).abs() <= 0.5, "title keeps the top inset without controls")
+  }
+  if action {
+    let button = require_drawn(t, "撤销", view::Role::Button)
+    debug_assert((button.y - top).abs() <= 0.5, "action keeps the top inset")
+    aligned("action", button.y + button.h / 2.0)
+    guard t.rect_of("撤销") is Some((_, ay, _, ah)) else { panic("missing action label") }
+    aligned("action label", ay + ah / 2.0)
+  }
+  if dismiss {
+    let button = require_drawn(t, "Dismiss", view::Role::Button)
+    aligned("dismiss", button.y + button.h / 2.0)
+  }
+  let mut icon = false
+  let mut close = false
+  for d in t.drawn() {
+    if d.shapes.length() > 0 && d.w == ovl_toast_icon_size {
+      aligned("status icon", d.y + d.h / 2.0)
+      icon = true
+    }
+    if d.shapes.length() > 0 && d.w == ovl_close_icon_size {
+      aligned("close mark", d.y + d.h / 2.0)
+      close = true
+    }
+  }
+  debug_assert(icon && close == dismiss, "toast shows its status and requested close mark")
+  t.assert_first_line(label="toast")
+  assert_apple_ui(t, label="toast")
+  t.dispose()
+}
+
+test "lg_toast_centres_a_single_line_with_controls" {
+  check_toast_line("已保存", "", action=true, dismiss=true)
+  check_toast_line("已保存", "", action=true, dismiss=false)
+  check_toast_line("已保存", "", action=false, dismiss=true)
+}
+
+test "lg_toast_hangs_wrapped_text_and_subtitle_below_the_first_line" {
+  check_toast_line("已保存", "已同步到云端", action=false, dismiss=false)
+  check_toast_line("在所有设备上保留最近使用的文稿，即使处于离线状态也可以随时访问和编辑", "已同步到云端", action=true, dismiss=true, wrapped=true)
+}
+
+test "lg_wrapped_titles_keep_marks_on_the_first_line" {
+  let title = "Keep the most recent documents available on all your devices even when you are offline"
+  check_toast_line(title, "", action=true, dismiss=true, wrapped=true)
+  for part in ["list", "button", "disclosure"] {
+    let t = lg_case(
+      fn(page) {
+        let _ = page.box(fn(p) {
+          p.width(280.0)
+          if part == "disclosure" {
+            liquid_disclosure_node(p, fn() { title }, fn() { false }, fn(_) { () }, fn(_) { () }) |> ignore
+          } else {
+            let press = if part == "button" { Some(fn() { () }) } else { None }
+            liquid_list_node(p, fn() { [LiquidListRow::new(title~, value="Auto", icon=list_icon(IconKind::Sun), chevron=true, on_press?=press)] }) |> ignore
+          }
+        })
+      },
+      w=360.0,
+      h=360.0,
+    )
+    t.run_shown(springs_out)
+    guard t.rect_of(title) is Some((_, y, _, h)) else { panic("missing list text") }
+    debug_assert(h > ovl_list_first_line_h * 1.5, "\{part} title wraps")
+    let mid = y + ovl_list_first_line_h / 2.0
+    let mut icon = false
+    let mut arrow = false
+    for d in t.drawn() {
+      if d.shapes.length() > 0 && (d.w == ovl_toast_icon_size || d.w == ovl_list_chevron) {
+        debug_assert((d.y + d.h / 2.0 - mid).abs() < 0.5, "\{part} mark at \{d.y + d.h / 2.0}, first line at \{mid}")
+        if d.w == ovl_toast_icon_size { icon = true } else { arrow = true }
+      }
+    }
+    debug_assert(icon == (part != "disclosure") && arrow, "\{part} has its marks")
+    if part == "list" || part == "button" {
+      guard t.rect_of("Auto") is Some((_, vy, _, vh)) else { panic("missing list text") }
+      debug_assert((vy + vh / 2.0 - mid).abs() < 0.5, "value follows the first line")
+    }
+    assert_apple_ui(t, label=part)
+    t.dispose()
+  }
 }
 
 test "lg_page_list_is_a_card_with_concentric_capsule_rows" {
