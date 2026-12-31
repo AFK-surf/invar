@@ -69,6 +69,8 @@ fn Tree::boxes_snapshot_prev(self : Tree) -> Unit {
   while self.boxes_prev_x.length() < n {
     self.boxes_prev_x.push(0.0)
     self.boxes_prev_y.push(0.0)
+    self.boxes_beside_dx.push(0.0)
+    self.boxes_beside_dy.push(0.0)
     self.boxes_prev_w.push(0.0)
     self.boxes_prev_h.push(0.0)
     self.boxes_prev_gen.push(-1)
@@ -78,6 +80,8 @@ fn Tree::boxes_snapshot_prev(self : Tree) -> Unit {
     if nd.is_live() {
       self.boxes_prev_x[i] = nd.flex.left
       self.boxes_prev_y[i] = nd.flex.top
+      self.boxes_beside_dx[i] = 0.0
+      self.boxes_beside_dy[i] = 0.0
       self.boxes_prev_w[i] = nd.flex.width
       self.boxes_prev_h[i] = nd.flex.height
       self.boxes_prev_gen[i] = nd.gen()
@@ -768,8 +772,26 @@ fn Tree::over_step(self : Tree, q : Int) -> Option[(Double, Double)] {
 }
 
 ///|
-/// How far box `hang` moved in its layout because of `boxes_changed` (`dx`, `dy`), where a layout ran after the
-/// change was kept; `(0.0, 0.0)` where none ran; None where `hang` or an ancestor of it is new since then.
+/// Node `at` beside its anchor placed again in a frame a kept change is in: how far what it holds steps in the window by
+/// nothing but its own size going from the frame before's to now's, its anchor, side and window as they are (`from`:
+/// where its size before would go now, and on which side; `to`: where it goes, and on which; `hs`: how big what holds
+/// it is drawn, `ls`: how big it is itself, about `pivot`). None on another side than its size before would go: a flip
+/// is no step of its size's.
+fn Tree::beside_size_step(self : Tree, at : Int, from : (Double, Double, Side), to : (Double, Double, Side), hs : Double, ls : Double, pivot : (Double, Double)) -> Unit {
+  guard from.2 == to.2 && over_finite(hs) && over_finite(ls) else {
+    self.boxes_beside_dx[at] = 0.0
+    self.boxes_beside_dy[at] = 0.0
+    return
+  }
+  let (px0, py0) = self.pivot_of(at, self.boxes_prev_w[at], self.boxes_prev_h[at])
+  self.boxes_beside_dx[at] = to.0 - from.0 + hs * (1.0 - ls) * (pivot.0 - px0)
+  self.boxes_beside_dy[at] = to.1 - from.1 + hs * (1.0 - ls) * (pivot.1 - py0)
+}
+
+///|
+/// How far box `hang` moved in the window because of `boxes_changed` (`dx`, `dy`: each step of a layout as big as what
+/// holds it is drawn), where a layout ran after the change was kept; `(0.0, 0.0)` where none ran; None where `hang` or
+/// an ancestor of it is new since then.
 pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Option[(Double, Double)] {
   guard hang >= 0 && hang < tree.nodes.length() && tree.nodes[hang].is_live() else { return Option::None }
   if !self.had_prev {
@@ -784,17 +806,29 @@ pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Opti
       return Option::None
     }
     if !self.through(tree, i) {
-      let p = self.holder(tree, i)
-      if self.on_chain(tree, p) {
-        if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen() {
-          return Option::None
-        }
-        match self.rel_step_explained(tree, p, i) {
-          Some((dx, dy)) => {
-            ex = ex + dx
-            ey = ey + dy
+      if self.on_chain(tree, i) && tree.lies_over(i) && n.interact.input.extra.beside is Some(_) && n.interact.input.extra.beside_last is Some(_) {
+        // (what its own size makes of where it goes beside its anchor: Tree::beside_size_step)
+        ex = ex + tree.boxes_beside_dx[i]
+        ey = ey + tree.boxes_beside_dy[i]
+      } else {
+        let p = self.holder(tree, i)
+        if self.on_chain(tree, p) {
+          if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen() {
+            return Option::None
           }
-          Option::None => return Option::None
+          match self.rel_step_explained(tree, p, i) {
+            Some((dx, dy)) => {
+              if dx != 0.0 || dy != 0.0 {
+                let hs = match tree.window_place(n.parent()) {
+                  Some((_, _, s)) => s
+                  Option::None => 1.0
+                }
+                ex = ex + dx * hs
+                ey = ey + dy * hs
+              }
+            }
+            Option::None => return Option::None
+          }
         }
       }
     }

@@ -1385,6 +1385,11 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   // (as big about the side it went on, its max_shift kept from there: Tree::place had the side it went on last)
   let ls = n.scaled_at(n.lw, n.lh, px, py)
   let (lx, ly) = ((x - hx) / hs, (y - hy) / hs)
+  if self_cap.boxes_kept && self_cap.boxes_prev_taken && at < self_cap.boxes_prev_gen.length() && self_cap.boxes_prev_gen[at] == n.gen() && n.interact.input.extra.beside_slide is Option::None {
+    let (w0, h0) = (self_cap.boxes_prev_w[at], self_cap.boxes_prev_h[at])
+    let from = place_beside(rect, w0 * hs, h0 * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side || rest_side is Some(_), along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
+    self_cap.beside_size_step(at, from, (x, y, went), hs, ls, (px, py))
+  }
   n.input_extra_mut().beside_last = Some((lx, ly, px, py))
   set_unplaced_cap(at, false)
   n.record_placed_overlay(0.0, 0.0, n.lw, n.lh, px, py)

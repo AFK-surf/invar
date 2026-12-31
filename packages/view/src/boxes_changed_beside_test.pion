@@ -1,0 +1,389 @@
+// Regression tests for BoxesReach::hang_step: how far a beside overlay goes in the window by its own size alone (placed
+// again as big as it was, its anchor, side and window as they are now), nothing for a flip or a move of its anchor, and
+// each step of a layout as big as what holds it is drawn.
+
+///|
+fn bcb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("boxes_changed_beside_test: " + msg)
+  }
+}
+
+///|
+fn bcb_fmt(v : Option[(Double, Double)]) -> String {
+  match v {
+    Some((x, y)) => "Some(\{x}, \{y})"
+    Option::None => "None"
+  }
+}
+
+///|
+fn bcb_near(got : Option[(Double, Double)], want_x : Double, want_y : Double) -> Bool {
+  match got {
+    Some((gx, gy)) => (gx - want_x).abs() < 0.01 && (gy - want_y).abs() < 0.01
+    Option::None => false
+  }
+}
+
+///|
+fn bcb_run_step(
+  tree : Tree,
+  now : Double,
+  hang : Int,
+) -> Option[(Double, Double)] {
+  let changed = tree.boxes_changed_between(-1.0e18, now)
+  bcb_check(changed.length() > 0, "expected a kept quiet box change")
+  let reach = tree.boxes_reach(changed, now)
+  match reach.of(tree, hang) {
+    Some((what, _)) => {
+      bcb_check(what == hang, "expected hang=\{hang}, got what=\{what}")
+      reach.hang_step(tree, what)
+    }
+    Option::None => Option::None
+  }
+}
+
+test "boxes changed beside: Side::Top quiet resize grow and shrink explain child shift" {
+  let expanded = signals::signal(false)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true, edges=(Some(100.0), Some(300.0), None, None)).width(80.0).height(32.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.beside(anchor_id.v, side=Side::Top, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(40.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let grow = bcb_run_step(tree, 16.0, header_at.v)
+  bcb_check(bcb_near(grow, 0.0, -40.0), "Side::Top grow expected (0, -40), got \{bcb_fmt(grow)}")
+
+  expanded.set(false)
+  tree.frame(400.0, 400.0, now=32.0)
+  let shrink = bcb_run_step(tree, 32.0, header_at.v)
+  bcb_check(bcb_near(shrink, 0.0, 40.0), "Side::Top shrink expected (0, 40), got \{bcb_fmt(shrink)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: Side::Left quiet resize widen and narrow explain child shift" {
+  let expanded = signals::signal(false)
+  let badge_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true, edges=(Some(300.0), Some(120.0), None, None)).width(40.0).height(32.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.row(true).beside(anchor_id.v, side=Side::Left, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(b : View) {
+          badge_at.v = b.at
+          b.width(30.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(60.0).height(24.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let widen = bcb_run_step(tree, 16.0, badge_at.v)
+  bcb_check(bcb_near(widen, -60.0, 0.0), "Side::Left widen expected (-60, 0), got \{bcb_fmt(widen)}")
+
+  expanded.set(false)
+  tree.frame(400.0, 400.0, now=32.0)
+  let narrow = bcb_run_step(tree, 32.0, badge_at.v)
+  bcb_check(bcb_near(narrow, 60.0, 0.0), "Side::Left narrow expected (60, 0), got \{bcb_fmt(narrow)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: Along::Middle quiet resize widen and narrow explain half shift" {
+  let expanded = signals::signal(false)
+  let badge_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true, edges=(Some(180.0), Some(220.0), None, None)).width(40.0).height(32.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.row(true).beside(anchor_id.v, side=Side::Top, along=Along::Middle, offset=4.0, flip=false) |> ignore
+        pop.box(fn(b : View) {
+          badge_at.v = b.at
+          b.width(60.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(60.0).height(24.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let widen = bcb_run_step(tree, 16.0, badge_at.v)
+  bcb_check(bcb_near(widen, -30.0, 0.0), "Along::Middle widen expected (-30, 0), got \{bcb_fmt(widen)}")
+
+  expanded.set(false)
+  tree.frame(400.0, 400.0, now=32.0)
+  let narrow = bcb_run_step(tree, 32.0, badge_at.v)
+  bcb_check(bcb_near(narrow, 30.0, 0.0), "Along::Middle narrow expected (30, 0), got \{bcb_fmt(narrow)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: static scaled overlay accounts for scale and pivot shift" {
+  let expanded = signals::signal(false)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true, edges=(Some(100.0), Some(300.0), None, None)).width(80.0).height(32.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.scale(0.8).beside(anchor_id.v, side=Side::Top, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(40.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let grow = bcb_run_step(tree, 16.0, header_at.v)
+  // Default center pivot moves from (60, 12) to (60, 32) while unscaled top moves -40:
+  // -40 + (1 - 0.8) * (32 - 12) = -36 in the window.
+  bcb_check(bcb_near(grow, 0.0, -36.0), "scaled Side::Top grow expected (0, -36), got \{bcb_fmt(grow)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: viewport clamp shift from resize is replayed exactly" {
+  let expanded = signals::signal(false)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true, edges=(Some(100.0), Some(300.0), None, None)).width(80.0).height(32.0) |> ignore
+      })
+      |> ignore
+      // Side::Bottom with flip=false near bottom edge: anchor ends at 332, offset 4 -> y=336.
+      // Window 400 with padding 8 -> max bottom is 392. Height 40 fits (376), height 80 clamps to y=312 (delta=-24).
+      root.box(fn(pop : View) {
+        pop.beside(anchor_id.v, side=Side::Bottom, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(40.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(40.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let clamped = bcb_run_step(tree, 16.0, header_at.v)
+  bcb_check(bcb_near(clamped, 0.0, -24.0), "clamped Side::Bottom grow expected (0, -24), got \{bcb_fmt(clamped)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: anchor teleport with unchanged size explains zero shift" {
+  let expanded = signals::signal(false)
+  let anchor_y = signals::signal(300.0)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true)
+        .over_at(Live::By(fn() { (Some(100.0), Some(anchor_y.get()), None, None) }))
+        .width(80.0)
+        .height(32.0)
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.beside(anchor_id.v, side=Side::Top, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(0.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  anchor_y.set(280.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let res = bcb_run_step(tree, 16.0, header_at.v)
+  bcb_check(bcb_near(res, 0.0, 0.0), "anchor teleport with dh=0 must explain (0, 0), got \{bcb_fmt(res)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: flip from Bottom to Top explains zero shift" {
+  let expanded = signals::signal(false)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        // At y=290..322 in 400h window: room below is 400-322-4-8 = 66.
+        // Height 50 fits below (y=326); height 90 flips to Top (y=196).
+        a.over(true, edges=(Some(100.0), Some(290.0), None, None)).width(80.0).height(32.0) |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.beside(anchor_id.v, side=Side::Bottom, along=Along::Start, offset=4.0, flip=true) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(50.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(40.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let res = bcb_run_step(tree, 16.0, header_at.v)
+  bcb_check(bcb_near(res, 0.0, 0.0), "flip from Bottom to Top must explain (0, 0), got \{bcb_fmt(res)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: small resize paired with larger anchor jump explains only size delta" {
+  let expanded = signals::signal(false)
+  let anchor_y = signals::signal(300.0)
+  let header_at = ref_new(-1)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.tree.keep_boxes_changed(true)
+      root.transitions_only()
+      let anchor_id = ref_new(NodeId::{ at: -1, gen: 0 })
+      root.box(fn(a : View) {
+        anchor_id.v = a.id()
+        a.over(true)
+        .over_at(Live::By(fn() { (Some(100.0), Some(anchor_y.get()), None, None) }))
+        .width(80.0)
+        .height(32.0)
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(pop : View) {
+        pop.beside(anchor_id.v, side=Side::Top, along=Along::Start, offset=4.0, flip=false) |> ignore
+        pop.box(fn(hdr : View) {
+          header_at.v = hdr.at
+          hdr.width(120.0).height(24.0) |> ignore
+        })
+        |> ignore
+        pop.show(fn() { expanded.get() }, fn(v : View) { v.width(120.0).height(10.0) |> ignore }, at_once=true)
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 400.0, now=0.0)
+  // Height grows +10 (top shifts -10), while anchor jumps -30 -> only -10 is explained by size.
+  anchor_y.set(270.0)
+  expanded.set(true)
+  tree.frame(400.0, 400.0, now=16.0)
+  let res = bcb_run_step(tree, 16.0, header_at.v)
+  bcb_check(bcb_near(res, 0.0, -10.0), "expected only size delta (0, -10), got \{bcb_fmt(res)}")
+  tree.dispose()
+}
+
+test "boxes changed beside: a layout's step is as big as what holds it is drawn, whatever the box's own scale" {
+  // (the column's scale, its box's own, how far that goes in the window as 40 is put in above it)
+  for c in [(1.0, 1.0, 40.0), (1.0, 0.8, 40.0), (0.8, 1.0, 32.0), (0.8, 0.8, 32.0)] {
+    let on = signals::signal(false)
+    let card_id = ref_new(NodeId::{ at: -1, gen: 0 })
+    let tree = Tree::new(
+      fn(root : View) {
+        root.tree.keep_boxes_changed(true)
+        root.transitions_only()
+        root.box(fn(col : View) {
+          col.over(true, edges=(Some(20.0), Some(20.0), None, None)).scale(c.0, about=Pivot::At(0.0, 0.0)) |> ignore
+          col.show(fn() { on.get() }, fn(v : View) { v.width(120.0).height(40.0) |> ignore }, at_once=true)
+          col.box(fn(card : View) {
+            card_id.v = card.id()
+            card.scale(c.1).width(120.0).height(24.0) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      time=fn() { 0.0 },
+    )
+    let top = fn() -> Double {
+      match tree.drawn_bounds(card_id.v) {
+        Some((_, y, _, _)) => y
+        Option::None => -9999.0
+      }
+    }
+    tree.frame(400.0, 400.0, now=0.0)
+    let was = top()
+    on.set(true)
+    tree.frame(400.0, 400.0, now=16.0)
+    let step = bcb_run_step(tree, 16.0, card_id.v.at)
+    bcb_check((top() - was - c.2).abs() < 0.01, "expected the box to go \{c.2} in the window, went \{top() - was}")
+    bcb_check(bcb_near(step, 0.0, c.2), "column at \{c.0}, box at \{c.1}: expected (0, \{c.2}), got \{bcb_fmt(step)}")
+    tree.dispose()
+  }
+}
