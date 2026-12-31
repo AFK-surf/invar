@@ -5296,7 +5296,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let lc_across = tree.scroll_off_across(cid)
       let lc_ok = !in_unsnapped_scope &&
       list_cull_win[0] > 0.0 &&
-      occlude_ord.v < 0 &&
       (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
       lc_across is Some(_) &&
       tree.scroll_off_slides(cid) == Some(false) &&
@@ -6239,7 +6238,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         dr.mode == 0 &&
         !shooting.v &&
         !dry_run_glyphs.v &&
-        occlude_ord.v < 0 &&
         // (while a glass may yet take what is drawn next as its own too: drawing nothing on any renderer, it gives no
         // capture anything, glass_local_share_ok)
         // (nothing it holds or shows elsewhere going on off the window: a field's caret, a native view told hidden,

@@ -128,3 +128,151 @@ test "scroll_layer: words turned about their middle are in the layer they are in
   debug_assert(y.to_double() <= top && (y + h).to_double() >= foot, "the layer from \{y} to \{y + h}, letters from \{top} to \{foot}")
   t.dispose()
 }
+
+// The first row overhangs the left edge by half a point. It widens the layer at the top but is far outside the cut at the bottom.
+fn scroll_layer_page(col : view::View, alpha : signals::Signal[Double], row : (view::View) -> Unit) -> Unit {
+  col.pad_xy(30.0, 0.0)
+  col.box(fn(mark : view::View) { mark.over(true).size(12.25, 12.25).drawn_off((4.25, 500.0)).ground(0x008800ffL) })
+  col.box(fn(page : view::View) {
+    page.size(180.0, 600.25).shrink(0.0).group_alpha(alpha)
+    page.box(fn(first : view::View) { first.size(40.0, 16.0).drawn_off((-0.5, 0.0)).ground(0xff0000ffL) })
+    page.box(fn(last : view::View) {
+      last.size(40.0, 16.0).drawn_off((40.0, 504.0))
+      row(last)
+    })
+  })
+}
+
+fn scroll_layer_look(last : view::View) -> Unit {
+  // An active look makes both passes measure the layer instead of replaying the list.
+  last.ground(0x0000ffffL).visual_look(alpha_only=true, fn(_) { (1.0, 0.0, 0.0, -1.0) })
+}
+
+test "scroll_layer: a cover behind a list does not widen its fading page" {
+  let scroll = view::Scroll::list()
+  let shown = signals::signal(false)
+  let alpha = signals::signal(1.0)
+  let covers : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(under : view::View) { under.size(24.0, 24.0).ground(0xff0000ffL) })
+    root.show(fn() { shown.get() }, fn(cover : view::View) {
+      covers.push(cover.id())
+      cover.over(true).size(240.0, 120.0).ground(0xffffffffL)
+      scroll_box(cover, fn(col) { scroll_layer_page(col, alpha, scroll_layer_look) }, scroll=scroll, bar=false)
+    }, at_once=true)
+  }, w=240.0, h=120.0, scale=2.0)
+  t.set_groups(true)
+  for reverse in [false, true] {
+    alpha.set(1.0)
+    shown.set(true)
+    t.frames(2, ms=16.0)
+    let before = looks_ref_seq.v
+    let passed = occlude_passed.v
+    if reverse { alpha.set(0.75) }
+    scroll.put(480.0)
+    if !reverse { alpha.set(0.75) }
+    t.frame(ms=16.0)
+    debug_assert(t.painted_why() != "" && looks_ref_seq.v > before, "paint alone and reference build")
+    debug_assert(occlude_passed.v > passed, "the cover hid the box under it")
+    debug_assert(scroll_layer_bounds() == (30.0f, -480.0f, 180.0f, 600.25f), "the distant first row is outside the cut")
+    scroll.put(0.0)
+    t.frame(ms=16.0)
+    debug_assert(scroll_layer_bounds() == (29.5f, 0.0f, 180.5f, 600.25f), "the visible first row widens the page")
+    shown.set(false)
+    t.frame(ms=16.0)
+    debug_assert(!occlude_hid_now(), "the previous cover is gone")
+  }
+  debug_assert(covers[0].at == covers[1].at && covers[0].gen != covers[1].gen, "new cover in the recycled slot")
+  t.dispose()
+}
+
+test "scroll_layer: a look keeps the list under a cover in both paints" {
+  let scroll = view::Scroll::list()
+  let alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    scroll_box(root, fn(col) { scroll_layer_page(col, alpha, scroll_layer_look) }, scroll=scroll, bar=false)
+    root.box(fn(cover) { cover.over(true).size(240.0, 120.0).ground(0xffffffffL) })
+  }, w=240.0, h=120.0, scale=2.0)
+  t.set_groups(true)
+  t.frames(2, ms=16.0)
+  let before = looks_ref_seq.v
+  let passed = occlude_passed.v
+  scroll.put(480.0)
+  alpha.set(0.75)
+  t.frame(ms=16.0)
+  debug_assert(t.painted_why() != "" && looks_ref_seq.v > before, "paint alone and reference build")
+  debug_assert(!occlude_keeps.is_empty() && occlude_passed.v == passed && !occlude_hid_now(), "the look kept the only page under the cover")
+  debug_assert(scroll_layer_bounds() == (30.0f, -480.0f, 180.0f, 600.25f), "the distant row stays out under the cover")
+  t.dispose()
+}
+
+test "scroll_layer: a focused list refreshed under a cover keeps its cut as the cover fades" {
+  let scroll = view::Scroll::list()
+  let alpha = signals::signal(1.0)
+  let tint = signals::signal(0x0000ffffL)
+  let opacity = signals::signal(0.0)
+  let targets : Array[(view::NodeId, view::NodeId)] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(under) { under.over(true).size(24.0, 24.0).ground(0xff0000ffL) })
+    scroll_box(root, fn(col) {
+      scroll_layer_page(col, alpha, fn(last) {
+        targets.push((col.id(), last.id()))
+        last.focusable(true).ground(tint)
+      })
+    }, scroll=scroll, bar=false)
+    root.box(fn(cover) { cover.over(true).size(240.0, 120.0).ground(0xffffffffL).alpha(opacity) })
+  }, w=240.0, h=120.0, scale=2.0)
+  t.set_groups(true)
+  t.frame(ms=16.0)
+  let (list, row) = targets[0]
+  guard view_tree() is Some(tree) else { panic("no tree") }
+  tree.focus_to(Some(row), show_in_sight=false)
+  scroll.put(480.0)
+  alpha.set(0.75)
+  opacity.set(1.0)
+  t.frame(ms=16.0)
+  guard ride_kept.get(list) is Some(old) else { panic("no list before the refresh") }
+  debug_assert(scroll_layer_bounds() == (30.0f, -480.0f, 180.0f, 600.25f), "the page starts with its usual cut")
+  // Rebuild under the opaque cover, then change only the cover so the same list is replayed.
+  let passed = occlude_passed.v
+  tint.set(0x008800ffL)
+  t.frame(ms=16.0)
+  debug_assert(g().focus != 0 && occlude_keeps.contains(row), "the focused row kept its list")
+  debug_assert(occlude_passed.v > passed && occlude_hid_now(), "the cover hid the other box")
+  guard ride_kept.get(list) is Some(fresh) else { panic("no refreshed list") }
+  debug_assert(fresh.group() >= 0 && fresh.rev() > old.rev(), "the list was rebuilt under the cover")
+  opacity.set(0.5)
+  t.frame(ms=16.0)
+  debug_assert(!occlude_hid_now(), "the list shows through")
+  debug_assert(ride_kept.get(list) is Some(k) && physical_equal(k, fresh), "the refreshed list was reused")
+  let box = scroll_layer_bounds()
+  debug_assert(box == (30.0f, -480.0f, 180.0f, 600.25f), "the refreshed page at \{box.0}, \{box.1} is \{box.2} by \{box.3}")
+  debug_assert(!fresh.cull_out().is_empty(), "the list left out the distant first row")
+  t.dispose()
+}
+
+test "scroll_layer: an empty clip over a cover still drops a box across the origin" {
+  // A box across the origin passes the ordinary outside test for the empty clip (0, 0, -1, -1).
+  let clip = signals::signal(true)
+  let tint = signals::signal(0xff0000ffL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(under) { under.size(24.0, 24.0).ground(0xff0000ffL) })
+    root.box(fn(cover) {
+      cover.over(true).size(240.0, 120.0).ground(0xffffffffL)
+      cover.box(fn(cut) {
+        cut.over(true).size(0.0, 0.0).drawn_off((-2.0, -2.0)).clips(clip)
+        cut.box(fn(box) { box.size(40.0, 16.0).shrink(0.0).ground(tint) })
+      })
+    })
+  }, w=240.0, h=120.0, scale=2.0)
+  t.frames(2, ms=16.0)
+  let passed = occlude_passed.v
+  tint.set(0x008800ffL)
+  t.frame(ms=16.0)
+  debug_assert(occlude_passed.v > passed, "the cover hid the box under it")
+  debug_assert(g().ninst == 1, "only the cover should draw, got \{g().ninst} instances")
+  clip.set(false)
+  t.frame(ms=16.0)
+  debug_assert(g().ninst == 2, "without the clip the box shows")
+  t.dispose()
+}
