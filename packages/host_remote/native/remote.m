@@ -23,6 +23,12 @@ void ivr_group_drop(int id) { mb_host_group_drop(id); }
 
 extern int32_t mb_render_atlas_lost_bumps(void);
 extern int32_t mb_text_generation_now(void);
+// apple_text.m's refusals, kept for each surface (as apple.h's mb_text_refusals): one surface's refused glyphs ask
+// for one frame, and another surface's frame drawn whole never clears them.
+typedef struct {
+  int in_frame, asked;
+} mb_text_refusals;
+extern void mb_text_window(mb_text_refusals *r);
 extern void ivr_frame(int, double, double, double, double);
 extern void ivr_pointer(int, int, double, double, int);
 extern void ivr_wheel(int, double, double, double, double, int);
@@ -75,6 +81,7 @@ extern void ivr_import_sync(int);
   NSArray *children;
   NSRect ax_bounds;
   id focus;
+  mb_text_refusals text_refusals;
 }
 @end
 @implementation IVSurface
@@ -207,6 +214,14 @@ void ivr_request_surface(int wid) {
 }
 static void wake(void *unused) {
   dispatch_async(dispatch_get_main_queue(), ^{ ivr_request_all(); });
+}
+static void text_wake(void *unused) {
+  (void)unused;
+  if (drawing && NSThread.isMainThread) {
+    schedule(drawing);
+    return;
+  }
+  wake(NULL);
 }
 static void wake_now(void) { wake(NULL); }
 void *ivr_wake_ptr(void) { return wake_now; }
@@ -341,7 +356,7 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   last_frame_text_gen = mb_text_generation_now();
   last_frame_atlas_gen = (uint32_t)(last_frame_text_gen + last_frame_lost);
   scheduled_in_tick = scheduled_external = NO;
-  iv_mac_frame_callback(wake, NULL);
+  iv_mac_frame_callback(text_wake, NULL);
   ivr_shader_sync(ivo_shader_enabled() ? 1 : 0);
   ivr_mesh_sync(ivo_mesh_enabled() ? 1 : 0);
   ivr_gpu3d_sync(ivo_gpu3d_enabled() ? 1 : 0);
@@ -468,7 +483,10 @@ int ivr_attach(void *parent, int clear, int flags) {
 void ivr_detach(int id) {
   IVSurface *s = surfaces[@(id)];
   if (!s) return;
-  if (drawing == s) drawing = nil;
+  if (drawing == s) {
+    drawing = nil;
+    mb_text_window(NULL);
+  }
   if (s->focused) modifiers = 0;
   ivo_surface_detached(id);
   if (id > 0 && id <= MaxSurfaces) atomic_store_explicit(&surface_attach_tokens[id], 0, memory_order_release);
@@ -1662,6 +1680,7 @@ iv_result iv_remote_tick(double ms) {
         fprintf(stderr, "invar.trace defer wid=%d reason=slot_busy ms=%.3f\n", s->wid, ms);
       continue;
     }
+    mb_text_window(&s->text_refusals);
     result = iv_host_begin(s->host, slot, &s->target_bounds, &frame);
     if (result == IV_OK) {
       if (remote_frame_trace_on())
@@ -1678,11 +1697,14 @@ iv_result iv_remote_tick(double ms) {
       s->painted = YES;
       iv_remote_abort(s->wid);
       current = nil;
+      mb_text_window(NULL);
       if (s->host && mb_render_atlas_lost_bumps() != frame_lost) {
         invalidate_present_baseline(s);
         result = IV_LIMIT;
         recover_atlas(s);
       }
+    } else {
+      mb_text_window(NULL);
     }
     if (result != IV_OK) rc = result;
   }

@@ -92,6 +92,8 @@ static uint32_t px_sum(int colour, int w, int h, const uint8_t *px) {
   for (size_t i = 0, n = (size_t)w * h * (colour ? 4 : 1); i < n; i++) s = (s ^ px[i]) * 16777619u;
   return s;
 }
+int __real_mb_atlas_can_put(size_t bytes);
+int __wrap_mb_atlas_can_put(size_t bytes) { return !refusing && __real_mb_atlas_can_put(bytes); }
 int __wrap_mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
   uint32_t s = px_sum(colour, w, h, px);
   if (refusing) {
@@ -359,6 +361,28 @@ int main(void) {
   __real_mb_host_request_frame();
   pump(400);
   CHECK(taken == 2, "once taken again: %d taken", taken);
+
+  // Input frames while the queue still refuses must not rasterize the same words again.
+  f0 = frames, asked0 = text_asked;
+  taken = refused = 0;
+  mb_text_atlas_lost();
+  refuse_frames = -1;
+  __real_mb_host_request_frame();
+  pump(600);
+  int gen = seen_generation;
+  for (int i = 3; i <= 5; i++) {
+    __real_mb_host_request_frame();
+    pump(250);
+    CHECK(frames == f0 + i && seen_generation == gen && refused == 4 && taken == 0 && text_asked == asked0 + 1,
+          "input frame %d: %d frames, generation %+d, %d refused, %d taken, %d asked", i, frames - f0,
+          seen_generation - gen, refused, taken, text_asked - asked0);
+  }
+  refuse_frames = 0;
+  __real_mb_host_request_frame();
+  pump(400);
+  CHECK(frames == f0 + 6 && seen_generation == gen + 1 && taken == 2 && text_asked == asked0 + 1,
+        "recovery after input: %d frames, generation %+d, %d taken, %d asked", frames - f0, seen_generation - gen,
+        taken, text_asked - asked0);
 
   // 4. Start with a valid partial canvas. Hold the requested retry until we see which texture GTK kept.
   upload = PRIME;

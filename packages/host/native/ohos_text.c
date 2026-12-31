@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "glyph_trim.h"
 #include "linux.h"
 #include "ohos.h"
@@ -149,15 +150,6 @@ static void keys_sweep(void) {
   if (table) memset(table, 0, table_cap * sizeof *table);
   held_drop();
 }
-
-int32_t mb_host_atlas_generation(void) {
-  keys_sweep();
-  return generation;
-}
-
-void mb_text_atlas_lost(void) { generation++; }
-
-int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
 
 // ---- faces given (mb_host_face_add, style.pion) ----
 
@@ -552,20 +544,54 @@ int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weigh
 
 // ---- glyphs refused by the atlas's queue (linux_text.c says it whole) ----
 
+static uint64_t global_rearm_epoch;
 static mb_text_refusals own_refusals;
 static mb_text_refusals *refusals = &own_refusals;
 void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
-static void put_refused(void) {
+
+static uint64_t text_monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void refusal_sync_epoch(mb_text_refusals *r) {
+  if (r->rearm_epoch != global_rearm_epoch) mb_text_refusal_clear(r, global_rearm_epoch);
+}
+
+int32_t mb_host_atlas_generation(void) {
+  refusal_sync_epoch(refusals);
+  if (mb_text_queue_recovered(refusals) || mb_text_backoff_due(refusals, text_monotonic_ms())) generation++;
+  keys_sweep();
+  return generation;
+}
+
+int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
+
+// A new GL context has no glyphs, even if the previous atlas was refusing uploads.
+void mb_text_atlas_lost(void) {
+  global_rearm_epoch++;
+  refusal_sync_epoch(refusals);
   generation++;
+}
+
+static void put_refused(void) {
+  refusal_sync_epoch(refusals);
   refusals->in_frame++;
-  if (refusals->asked) return;
+  if (refusals->asked) {
+    if (!refusals->woke) mb_text_refusal_backoff_arm(refusals, text_monotonic_ms());
+    return;
+  }
   refusals->asked = refusals->woke = 1;
+  refusals->rearm_epoch = global_rearm_epoch;
+  generation++;
   mb_host_request_frame();
 }
 
 int mb_text_atlas_uploaded(int lost, int lowered) {
+  refusal_sync_epoch(refusals);
   if (lost) {
-    if (lowered && !refusals->woke) refusals->asked = 0;
+    if (lowered && !refusals->woke) mb_text_refusal_clear(refusals, global_rearm_epoch);
     put_refused();
     if (refusals->woke) refusals->upload_lost = 1;
   }
@@ -573,7 +599,10 @@ int mb_text_atlas_uploaded(int lost, int lowered) {
 }
 
 void mb_text_set_scale(double scale) {
-  if (!refusals->in_frame) refusals->asked = 0;
+  refusal_sync_epoch(refusals);
+  if (!refusals->in_frame && (!refusals->unrecovered || refusals->replaying_backoff)) {
+    mb_text_refusal_clear(refusals, global_rearm_epoch);
+  }
   refusals->in_frame = refusals->woke = refusals->upload_lost = 0;
   text_scale = scale;
 }
@@ -657,7 +686,10 @@ void mb_host_glyph(int32_t key, double *out) {
 
 void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   if (key != held_key || !held_px) return;
-  if (!mb_atlas_put(held_colour, held_colour ? x - MB_ATLAS_COLOR_U : x, y, held_w, held_h, held_px)) put_refused();
+  if (!mb_atlas_put(held_colour, held_colour ? x - MB_ATLAS_COLOR_U : x, y, held_w, held_h, held_px)) {
+    mb_text_queue_refused(refusals, held_colour, held_w, held_h);
+    put_refused();
+  }
   held_drop();
 }
 

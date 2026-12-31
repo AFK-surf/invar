@@ -2548,16 +2548,16 @@ static bool make_pipeline(const volatile LONG *external_stop) {
   if (!win_d3d_core_init(&d3d_core, dev, &opts)) return false;
 
   // (a device made anew has its atlas anew, one page: what it held is drawn again, its generation moved on)
-  if (atlas_pages_n > 1) {
-    atlas_pages_n = 1;
-    atlas_occ_drop_from(1);
-    mb_atlas_lost();
-  }
   atlas_side = atlas_initial_side();
   if (!atlas_make(atlas_side, 1, &atlas, &atlas_srv)) {
     fprintf(stderr, "win_render: glyph atlas texture/SRV creation failed\n");
     release_pipeline();
     return false;
+  }
+  if (!external_stop) {
+    atlas_pages_n = 1;
+    atlas_occ_drop_from(0);
+    mb_atlas_lost();
   }
   return true;
 }
@@ -2953,7 +2953,11 @@ static int atlas_occ_mark(int page, int x, int y, int w, int h) {
 // The window renderer moves the text generation on itself (mb_atlas_lost, its device made anew): it counts no losses
 // of its own for win_text.cpp's mb_host_atlas_generation, and its atlas keeps what was put until the app puts again.
 extern "C" int32_t mb_render_atlas_lost_bumps(void) { return 0; }
+extern "C" int32_t mb_render_atlas_rearm_bumps(void) { return 0; }
 extern "C" void mb_render_atlas_reset(void) {}
+static int atlas_grow_refused_side;
+static int atlas_grow_backoff_ms;
+static ULONGLONG atlas_grow_retry_at_ms;
 
 // Whether x, y, w × h lies in one page the atlas has (y: page * side + where on it).
 extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
@@ -3048,7 +3052,20 @@ static bool atlas_replace(int side, int n) {
   atlas_flush();
   ID3D11Texture2D *t = NULL;
   ID3D11ShaderResourceView *v = NULL;
-  if (!atlas_make(side, n, &t, &v)) return false;
+  if (!atlas_make(side, n, &t, &v)) {
+    if (side > 0) {
+      if (atlas_grow_refused_side) {
+        ULONGLONG now = GetTickCount64();
+        if (!atlas_grow_retry_at_ms || now >= atlas_grow_retry_at_ms) {
+          atlas_grow_backoff_ms = atlas_grow_backoff_ms ? (atlas_grow_backoff_ms < 8000 ? atlas_grow_backoff_ms * 2 : 16000) : 500;
+          atlas_grow_retry_at_ms = now + (ULONGLONG)atlas_grow_backoff_ms;
+          mb_host_wake_after((double)atlas_grow_backoff_ms + 16.0);
+        }
+      }
+      if (!atlas_grow_refused_side || side < atlas_grow_refused_side) atlas_grow_refused_side = side;
+    }
+    return false;
+  }
   int keep = n < atlas_pages_n ? n : atlas_pages_n;
   for (int i = 0; i < keep; i++)
     ctx->CopySubresourceRegion(t, D3D11CalcSubresource(0, (UINT)i, 1), 0, 0, 0, atlas,
@@ -3060,6 +3077,13 @@ static bool atlas_replace(int side, int n) {
   atlas = t;
   atlas_srv = v;
   atlas_side = side;
+  if (atlas_grow_refused_side && side >= atlas_grow_refused_side) {
+    atlas_grow_refused_side = 0;
+    atlas_grow_backoff_ms = 0;
+    atlas_grow_retry_at_ms = 0;
+    mb_atlas_lost();
+    mb_host_request_frame();
+  }
   return true;
 }
 
@@ -5638,6 +5662,9 @@ static void win_device_teardown(void) {
   off_ok = 0;
   atlas_occ_drop_from(0);
   atlas_pages_n = 1;
+  atlas_grow_refused_side = 0;
+  atlas_grow_backoff_ms = 0;
+  atlas_grow_retry_at_ms = 0;
   g_atlas_overwrite_seq++;
   release_pipeline();
   RenderWin *saved_rw = rw;

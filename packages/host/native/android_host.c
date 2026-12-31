@@ -6456,16 +6456,22 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_atlasReset(JNIEnv *env, jclass c) {
   atlas_lost_seen = atomic_load(&atlas_lost);
 }
 
-// Pages the GL thread had no memory for, since the app's thread last looked: as many as it has from now on, every glyph
-// drawn again (the generation moves on).
+// Synchronize the page counts even for a failed batch that FrameMail accepts in degraded mode.
 static void atlas_told_sync(void) {
   int lost = atomic_load(&atlas_lost);
   if (lost != atlas_lost_seen) {
     atlas_lost_seen = lost;
     atlas_told[0] = gl_atlas_have[0];
     atlas_told[1] = gl_atlas_have[1];
-    atlas_lost_bumps++;
   }
+}
+
+// FrameMail spends one retry per failure, plus one for each new lower limit. Keep generation
+// changes in step with those retries, not the number of failed uploads or app-thread polls.
+JNIEXPORT void JNICALL Java_dev_invar_Native_atlasRetry(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  atomic_fetch_add(&atlas_lost_bumps, 1);
 }
 
 int32_t mb_host_atlas_pages_most(int32_t colour) {

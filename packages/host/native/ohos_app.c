@@ -273,7 +273,6 @@ static void context_setup(void) {
   gl_made = 1;
   LOG("drawing with %{public}s", (const char *)glGetString(GL_RENDERER));
   if (gl_ever) {
-    mb_text_atlas_lost();
     if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
     ctx_remade = 1;
   }

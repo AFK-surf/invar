@@ -10766,18 +10766,52 @@ test('invalidatePopupImage: main-only image decode preserves unrelated popup cvO
   env.H.stop();
 });
 
-test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses textureDimensions, and guards timeout/cancel/lost', async () => {
-  const mkImageDataWindow = () => ({
-    ImageData: class {
-      constructor(a, b, c) {
-        if (typeof a === 'number') {
-          this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
-        } else {
-          this.data = a; this.width = b; this.height = c;
-        }
+const mkImageDataWindow = () => ({
+  ImageData: class {
+    constructor(a, b, c) {
+      if (typeof a === 'number') {
+        this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
+      } else {
+        this.data = a; this.width = b; this.height = c;
       }
-    },
-  });
+    }
+  },
+});
+
+test('WebGPU glyph uploads failing on successive frames invalidate once, then device loss forces a fresh upload', async () => {
+  const gpu = makeMockGpu();
+  const { H, rafs } = createEnv({ mockGpu: gpu, rich2d: true, windowExtra: mkImageDataWindow() });
+  const put = () => {
+    const k = H.textKey('A', 16, 400, 0);
+    H.glyph(k, new Float64Array(8));
+    return H.glyphPut(k, 0, 0);
+  };
+  H.run('glyphs', () => {}, () => {}, () => {}, () => {}, () => {});
+  assert.equal((await H.ready).backend, 'webgpu');
+  await flushMicrotasks(12);
+  rafs.shift()(16);
+  let writes = 0;
+  gpu.createdDevices[0].queue.writeTexture = () => { writes++; throw new Error('refused'); };
+  const gen = H.atlasGeneration();
+  for (let i = 0; i < 5; i++) {
+    if (i > 1) H.requestFrame();
+    if (i) rafs.shift()(16 * (i + 1));
+    assert.equal(put(), false);
+    assert.equal(writes, i + 1);
+    assert.equal(H.atlasGeneration(), gen + 1);
+    assert.equal(rafs.length, i ? 0 : 1);
+  }
+  gpu.triggerLost('unknown');
+  await flushMicrotasks(12);
+  assert.equal(H.backendKind(), 'webgl2');
+  assert.equal(H.atlasGeneration(), gen + 2);
+  assert.equal(rafs.length, 1);
+  rafs.shift()(96);
+  assert.equal(put(), true);
+  H.stop();
+});
+
+test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses textureDimensions, and guards timeout/cancel/lost', async () => {
   // 1. 4096x4096 2d-array sync throw -> shrinks to 2048 without recompiling invar-basic; all shaders use textureDimensions(u_atlas).
   {
     const texSizes = [];
@@ -10858,6 +10892,10 @@ test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses text
     // Glyph & cover put on page 1 (y = 2048+) use origin [x, y - 2048, 1]
     const out = new Float64Array(8);
     const k = env.H.textKey('A', 16, 400, 0);
+    const gen = env.H.atlasGeneration();
+    env.H.glyph(k, out);
+    assert.equal(env.H.glyphPut(k, -1, 0), false);
+    assert.equal(env.H.atlasGeneration(), gen, 'an invalid address is not a refused upload');
     env.H.glyph(k, out);
     assert.equal(env.H.glyphPut(k, 2048, 0), false);
     env.H.glyph(k, out);

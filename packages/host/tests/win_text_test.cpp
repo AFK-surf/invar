@@ -76,7 +76,9 @@ int mb_atlas_upload(int x, int y, int w, int h, const void *px) {
 }
 int mb_atlas_fits(int x, int y, int w, int h) { return w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= 4096 && y + h <= 4096; }
 int mb_render_snapshot(const wchar_t *) { return 0; }
+static int32_t fake_atlas_rearm_bumps;
 int32_t mb_render_atlas_lost_bumps(void) { return 0; }
+int32_t mb_render_atlas_rearm_bumps(void) { return fake_atlas_rearm_bumps; }
 void mb_render_atlas_reset(void) {}
 static int request_frame_n;
 void mb_host_request_frame(void) { request_frame_n++; }
@@ -4218,28 +4220,77 @@ static void test_glyph_put_refused(void) {
   CHECK(request_frame_n == asked);
   // refused: the generation moved on, one frame asked for however many are refused in the frame
   put_glyph(1, 20);
-  CHECK(mb_atlas_gen_now() > gen);
+  CHECK(mb_atlas_gen_now() == gen + 1);
   CHECK(request_frame_n == asked + 1);
   put_glyph(1, 40);
+  CHECK(mb_atlas_gen_now() == gen + 1);
   CHECK(request_frame_n == asked + 1);
-  // the frame drawn for them refused too: nothing more asked
-  mb_text_set_scale(1.0);
-  gen = mb_atlas_gen_now();
-  put_glyph(1, 0);
-  CHECK(mb_atlas_gen_now() > gen);
-  CHECK(request_frame_n == asked + 1);
+  // The retry and three more frames of input fail too.
+  for (int frame = 2; frame <= 5; frame++) {
+    mb_text_set_scale(1.0);
+    put_glyph(1, 0);
+    CHECK(mb_atlas_gen_now() == gen + 1);
+    CHECK(request_frame_n == asked + 1);
+  }
   // another window's first refusal is asked for, though this one's waits
   mb_text_window(&two);
   mb_text_set_scale(1.0);
   put_glyph(1, 0);
   CHECK(request_frame_n == asked + 2);
-  // a frame of the first with none refused, then one refused: asked again
+  CHECK(mb_atlas_gen_now() == gen + 2);
+  // an unrelated clean frame before backoff expires does not rearm an unrecovered refusal
   mb_text_window(&one);
   mb_text_set_scale(1.0);
   put_glyph(0, 0);
   mb_text_set_scale(1.0);
   put_glyph(1, 0);
+  CHECK(request_frame_n == asked + 2);
+  CHECK(mb_atlas_gen_now() == gen + 2);
+  // after bounded backoff elapses, a clean replay clears unrecovered state and rearms
+  Sleep(520);
+  mb_text_set_scale(1.0);
+  CHECK(mb_host_atlas_generation() == gen + 3);
+  put_glyph(0, 0);
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
   CHECK(request_frame_n == asked + 3);
+  CHECK(mb_atlas_gen_now() == gen + 4);
+  // a refused retry on window one is also rearmed when mb_atlas_lost() fires while window two is active
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(mb_atlas_gen_now() == gen + 4 && request_frame_n == asked + 3);
+  mb_text_window(&two);
+  mb_atlas_lost();
+  CHECK(mb_atlas_gen_now() == gen + 5);
+  mb_text_window(&one);
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(mb_atlas_gen_now() == gen + 6 && request_frame_n == asked + 4);
+  // a rearm bump from the renderer rearms without relying on mb_atlas_lost
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(mb_atlas_gen_now() == gen + 6 && request_frame_n == asked + 4);
+  mb_text_window(&two);
+  fake_atlas_rearm_bumps++;
+  CHECK(mb_host_atlas_generation() == gen + 7);
+  mb_text_window(&one);
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(mb_atlas_gen_now() == gen + 8 && request_frame_n == asked + 5);
+  // two glyphs refused in the first frame must not arm unrecovered backoff; a clean retry clears asked
+  mb_text_refusals two_same = {};
+  mb_text_window(&two_same);
+  mb_text_set_scale(1.0);
+  int gen_s = mb_host_atlas_generation();
+  int asked_s = request_frame_n;
+  put_glyph(1, 0);
+  put_glyph(1, 0);
+  CHECK(request_frame_n == asked_s + 1 && mb_host_atlas_generation() == gen_s + 1);
+  mb_text_set_scale(1.0);  // clean retry frame
+  mb_text_set_scale(1.0);  // clears asked
+  CHECK(two_same.asked == 0);
+  Sleep(520);
+  CHECK(mb_host_atlas_generation() == gen_s + 1);
   mb_text_window(NULL);
   printf("win_text: glyph put refused ok\n");
 }

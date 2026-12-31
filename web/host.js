@@ -6593,7 +6593,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function atlasMake(g, pages, side = atlasSide, watch = true) {
     glDrainError(g);  // (another's error before it not taken for its own)
     const t = g.createTexture();
-    if (!t) return null;
+    if (!t) {
+      if (watch) atlasWatch();
+      return null;
+    }
     g.bindTexture(g.TEXTURE_2D_ARRAY, t);
     g.texStorage3D(g.TEXTURE_2D_ARRAY, 1, g.RGBA8, side, side, Math.max(1, pages));
     let bad = g.isContextLost() === true;
@@ -19986,9 +19989,14 @@ void main() {
   let keysStale = false;
   // (whether the generation was read since it last moved on: the app may have shaped by the keys under it, textSweep)
   let generationRead = false;
+  const advanceAtlas = () => {
+    clearGlyphAhead();
+    generation++;
+    generationRead = false;
+  };
   const FACE_TRY = 7;
   const textChanged = () => {
-    clearGlyphAhead();
+    advanceAtlas();
     mctxFont = rctxFont = '';
     fontStates.clear();
     fontMetricsCache.clear();
@@ -19996,8 +20004,6 @@ void main() {
     advTotal = 0;
     boundsGen++;
     held = null;
-    generation++;
-    generationRead = false;
     keysStale = true;
   };
   // the faces falling back to `face` (H.faceSetFallback), which change with it: `whole` where one is not a face tried
@@ -21696,8 +21702,13 @@ void main() {
   });
 
   // the glyph drawn last put in the atlas, its top left at x, y (y: its page, ATLAS down for each, and where on it)
-  // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far each page is
-  // filled kept, for a window opened later to copy that much of the page's: slotAtlas)
+  // A new popup copies this much of the main window's atlas (slotAtlas), even if another
+  // popup refused the same write and closed without ever recovering.
+  const atlasWritten = (page, x, y, w, h) => {
+    const used = atlasUsed[page];
+    used[0] = Math.min(atlasSide, Math.max(used[0], x + w));
+    used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + h));
+  };
   // (false where it did not reach `tex`: its context lost, no texture, or the upload threw. No getError after it: on
   // WebGL2 that is a synchronous round trip to the GPU process, CommandBufferHelper::Finish, and a put into the
   // immutable texStorage3D pages allocates nothing, so out of memory is read only where they are made, atlasMake)
@@ -21730,23 +21741,19 @@ void main() {
         try { g.unpackColorSpace = prevUnpackCs; } catch {}
       }
     }
+    if (ok && g === mainGl()) atlasWritten(page, x, y, w, h);
     return ok;
   };
   // A glyph's put that did not reach every window's texture of the atlas (a context lost, no texture, or it threw):
-  // what the app placed there holds nothing in one at least. The generation moves on, so every
-  // glyph is drawn and put again in every window, this one with them, and a frame is asked for to do it. Asked once
-  // however many are refused in a frame, and not again while no frame of that window has gone by with none refused:
-  // where the frame drawn to put them back is refused too, it asks nothing more (apple_text.m, linux_text.c
-  // put_refused). Kept for each window (frameBegins: the one whose frame is drawn).
+  // invalidate and request a retry together, once per window until a clean frame. Invalidating on a failed retry
+  // would make even an unrelated input frame redraw every glyph and fail again.
   const refusals = [];
   const putRefused = () => {
-    clearGlyphAhead();
-    generation++;
-    generationRead = false;
     const r = refusals[winActive] || (refusals[winActive] = { inFrame: 0, asked: false });
     r.inFrame++;
     if (r.asked) return;
     r.asked = true;
+    advanceAtlas();
     H.requestFrame();
   };
   // A frame of the window in place begins (tick, tickSlot): one of its before it with none refused ends what was asked.
@@ -21765,7 +21772,8 @@ void main() {
   // A window's atlas made where it had none: every glyph put again, in every window (what the others' hold was never
   // put in it), and a frame asked for to do it, whatever refusals asked before.
   const atlasRemade = () => {
-    putRefused();
+    refusals.length = 0;
+    advanceAtlas();
     H.requestFrame();
   };
   const atlasAgain = () => {
@@ -21818,9 +21826,9 @@ void main() {
   // (false where it is not in every window's texture: refused, putRefused)
   H.glyphPut = (key, x, y) => {
     if (!held || held.key !== key) return false;
-    atlasAgain();
+    if (activeBackendKind !== 'webgpu') atlasAgain();
     const page = Math.floor(y / atlasSide);
-    if (page < 0 || page >= atlasPagesN || x + held.pw > atlasSide || y - page * atlasSide + held.ph > atlasSide) {
+    if (x < 0 || page < 0 || page >= atlasPagesN || x + held.pw > atlasSide || y - page * atlasSide + held.ph > atlasSide) {
       held = null;
       return false;
     }
@@ -21829,9 +21837,7 @@ void main() {
       const pw = held.pw, ph = held.ph;
       held = null;
       if (!ok) { putRefused(); return false; }
-      const used = atlasUsed[page];
-      used[0] = Math.min(atlasSide, Math.max(used[0], x + pw));
-      used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + ph));
+      atlasWritten(page, x, y, pw, ph);
       return true;
     }
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
@@ -21845,16 +21851,9 @@ void main() {
         }
       }
     }
-    const pw = held.pw, ph = held.ph;
     held = null;
-    if (!ok) {
-      putRefused();
-      return false;
-    }
-    const used = atlasUsed[page];
-    used[0] = Math.min(atlasSide, Math.max(used[0], x + pw));
-    used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + ph));
-    return true;
+    if (!ok) putRefused();
+    return ok;
   };
 
   // The picture of the glyph drawn last (H.glyph), as H.glyphPut would put it, into `out` as RGBA premultiplied (a
@@ -21913,9 +21912,7 @@ void main() {
     const rgba = atlasPutU8.subarray(0, n * 4);
     if (activeBackendKind === 'webgpu') {
       if (!isWgpuActive() || !wgpuAtlasPut(x, y, w, h, rgba)) return false;
-      const used = atlasUsed[page];
-      used[0] = Math.min(atlasSide, Math.max(used[0], x + w));
-      used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + h));
+      atlasWritten(page, x, y, w, h);
       return true;
     }
     let ok = atlasWrite(gl, atlasTex, x, y, w, h, rgba, false);
@@ -21925,11 +21922,7 @@ void main() {
         if (i !== winActive && s && !s.closed && s.gl && !atlasWrite(s.gl, s.atlasTex, x, y, w, h, rgba, false)) ok = false;
       }
     }
-    if (!ok) return false;
-    const used = atlasUsed[page];
-    used[0] = Math.min(atlasSide, Math.max(used[0], x + w));
-    used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + h));
-    return true;
+    return ok;
   };
 
   // The atlas's pages (one atlas: colour glyphs in it with the others; atlas_pages.h's cap, at least 2, at most 32 and
@@ -23244,8 +23237,9 @@ void main() {
             glassLost();
             uploadedFor = -1;
             if (wins[wid] && wins[wid].texs) wins[wid].texs.clear();
-            slotAtlas();
-            H.requestFrame();
+            // Copy what can be shown right away. Even if the copy fails, re-place all glyphs.
+            try { slotAtlas(); } catch (e) { H.log('invar popup atlas copy failed: ' + e); }
+            atlasRemade();
           });
         }, withSignal(undefined, sig));
       }
@@ -24013,6 +24007,7 @@ void main() {
     // (no segsTex)
     uploadedFor = -1;
     resetTextCanvases();
+    refusals.length = 0;
     textChanged();
     streamGpuEpoch++;
     for (const s of streams.values()) {
@@ -25622,6 +25617,7 @@ void main() {
       meshLoc = null;
       uploadedFor = -1;
       resetTextCanvases();
+      refusals.length = 0;
       textChanged();
       for (const s of streams.values()) {
         s.tex = null;
@@ -26439,6 +26435,7 @@ void main() {
     if (s.closed) return;
     if (winActive === s.wid) winUse(0);
     s.closed = true;
+    refusals[s.wid] = null;
     // (closed by the app, or gone with the page: nothing of it is asked for)
     unsavedSaid(s, false);
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);

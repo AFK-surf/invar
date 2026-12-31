@@ -19,6 +19,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static double text_scale = 2.0;
 
@@ -642,28 +643,105 @@ static void face_changed_after(uint32_t changed) {
 }
 
 void mb_host_request_frame(void);
-// A glyph its queue had no memory for (mb_host_glyph_put): what the app placed there holds nothing. The generation
-// moves on, so every glyph is drawn and put again, this one with them, and a frame is asked for to do it, so words
-// that stand still are drawn whole again too. Asked once however many are refused in a frame, and not again while no
-// frame has gone by with none refused: where the frame drawn to put them back is refused too, it asks nothing more
-// (as words the atlas has no room for: text.pion's none_short), their glyphs put back by the next frame something
-// else asks for.
+// Invalidate and request one retry together. Advancing the generation on a failed retry would
+// make even an unrelated input frame redraw every glyph and fail again. If the retry itself is
+// refused, retain the refusal across unrelated clean frames and retry on a real atlas rearm or
+// after a bounded exponential backoff (500 ms doubling to 16 s).
+// Extra per-window state is keyed by pointer while r->asked is non-zero so apple.h keeps its ABI.
+static uint64_t global_rearm_epoch;
+static uint64_t refusal_lru_seq;
+typedef struct {
+  mb_text_refusals *key;
+  uint64_t rearm_epoch;
+  uint64_t retry_at_ms;
+  uint64_t lru;
+  int unrecovered;
+  int replaying_backoff;
+  int woke_in_frame;
+  int backoff_ms;
+} mb_refusal_state;
+static mb_refusal_state refusal_states[64];
+static uint64_t text_monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+static mb_refusal_state *refusal_find(mb_text_refusals *r, int create) {
+  mb_refusal_state *empty = NULL, *oldest = &refusal_states[0];
+  for (int i = 0; i < 64; i++) {
+    if (refusal_states[i].key == r) {
+      refusal_states[i].lru = ++refusal_lru_seq;
+      return &refusal_states[i];
+    }
+    if (!refusal_states[i].key && !empty) empty = &refusal_states[i];
+    if (refusal_states[i].lru < oldest->lru) oldest = &refusal_states[i];
+  }
+  if (!create) return NULL;
+  mb_refusal_state *slot = empty ? empty : oldest;
+  *slot = (mb_refusal_state){.key = r, .rearm_epoch = global_rearm_epoch, .lru = ++refusal_lru_seq};
+  return slot;
+}
+static void refusal_clear(mb_text_refusals *r) {
+  r->asked = 0;
+  for (int i = 0; i < 64; i++) {
+    if (refusal_states[i].key == r) {
+      refusal_states[i] = (mb_refusal_state){0};
+      return;
+    }
+  }
+}
+static void refusal_sync_epoch(mb_text_refusals *r) {
+  if (!r->asked) {
+    refusal_clear(r);
+    return;
+  }
+  mb_refusal_state *s = refusal_find(r, 0);
+  if (s && s->rearm_epoch != global_rearm_epoch) refusal_clear(r);
+}
+static int refusal_backoff_due(mb_text_refusals *r) {
+  if (!r->asked) return 0;
+  mb_refusal_state *s = refusal_find(r, 0);
+  if (!s || !s->unrecovered || !s->retry_at_ms || text_monotonic_ms() < s->retry_at_ms) return 0;
+  s->retry_at_ms = 0;
+  s->replaying_backoff = 1;
+  return 1;
+}
 // Kept for each window (mb_text_window): the one whose frame is drawn.
 static mb_text_refusals own_refusals;
 static mb_text_refusals *refusals = &own_refusals;
 void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
 static void put_refused(void) {
+  refusal_sync_epoch(refusals);
+  refusals->in_frame++;
+  if (refusals->asked) {
+    mb_refusal_state *s = refusal_find(refusals, 1);
+    if (s && !s->woke_in_frame && (!s->unrecovered || s->replaying_backoff)) {
+      s->unrecovered = 1;
+      s->replaying_backoff = 0;
+      s->backoff_ms = s->backoff_ms ? (s->backoff_ms < 8000 ? s->backoff_ms * 2 : 16000) : 500;
+      s->retry_at_ms = text_monotonic_ms() + (uint64_t)s->backoff_ms;
+    }
+    return;
+  }
+  refusals->asked = 1;
+  mb_refusal_state *s = refusal_find(refusals, 1);
+  *s = (mb_refusal_state){.key = refusals, .rearm_epoch = global_rearm_epoch, .lru = ++refusal_lru_seq, .woke_in_frame = 1};
   generation++;
   publish_gen();
-  refusals->in_frame++;
-  if (refusals->asked) return;
-  refusals->asked = 1;
   mb_host_request_frame();
 }
 // A frame of a window begins (mb_text_set_scale, as the host draws each): one of its before it with none refused ends
-// what was asked for them.
+// what was asked for them, unless a retry already failed and has not been replayed yet.
 static void frame_begins(void) {
-  if (!refusals->in_frame) refusals->asked = 0;
+  refusal_sync_epoch(refusals);
+  if (refusals->asked) {
+    mb_refusal_state *s = refusal_find(refusals, 0);
+    if (!refusals->in_frame && (!s || !s->unrecovered || s->replaying_backoff)) {
+      refusal_clear(refusals);
+    } else if (s) {
+      s->woke_in_frame = 0;
+    }
+  }
   refusals->in_frame = 0;
 }
 
@@ -3835,12 +3913,15 @@ void mb_text_trim(void) {
   // (none made since it was last let go of: the generation as it is, nothing the app placed dropped again)
   if (entries_n() == 0 && main_ctx.n_bmp == 0) return;
   keys_stale = 1;
+  global_rearm_epoch++;
   keys_sweep();
 }
 
-// (apple_render.m) how many times an atlas's pages failed to be made: each a generation of its own
+// (apple_render.m / iv_host.c) how many times an atlas's pages failed to be made, or truly recovered/reset
 int32_t mb_render_atlas_lost_bumps(void);
+int32_t mb_render_atlas_rearm_bumps(void);
 
+static int32_t last_atlas_rearm;
 static int32_t last_atlas_generation;
 static uint64_t atlas_gen_calls;
 
@@ -3854,7 +3935,17 @@ int32_t mb_host_atlas_generation(void) {
   atlas_gen_calls++;
   keys_sweep();
   mb_text_flush_ahead();
-  last_atlas_bumps = mb_render_atlas_lost_bumps();
+  int32_t bumps = mb_render_atlas_lost_bumps();
+  int32_t rearm = mb_render_atlas_rearm_bumps();
+  int32_t prev_bumps = last_atlas_bumps;
+  last_atlas_bumps = bumps;
+  if (rearm != last_atlas_rearm) {
+    last_atlas_rearm = rearm;
+    global_rearm_epoch++;
+    if (bumps == prev_bumps) generation++;
+  }
+  refusal_sync_epoch(refusals);
+  if (bumps == prev_bumps && refusal_backoff_due(refusals)) generation++;
   publish_gen();
   int32_t g = generation + last_atlas_bumps;
   if (g != last_atlas_generation) {
@@ -4130,7 +4221,11 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   if (key != held_key || !held.px || colour != held.color) return;
   // (no memory to queue it: what the app placed there holds nothing; the generation moved on, so every glyph is
   // drawn and put again as the next frame begins, this one with them, not left drawn from an empty place)
-  if (!mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px)) put_refused();
+  if (!mb_atlas_upload(colour, x - (colour ? MB_ATLAS_COLOR_U : 0), y, held.pw, held.ph, held.px)) {
+    put_refused();
+  } else if (mb_render_atlas_rearm_bumps() != last_atlas_rearm) {
+    mb_host_request_frame();
+  }
   held = nil;
   held_key = -1;
 }

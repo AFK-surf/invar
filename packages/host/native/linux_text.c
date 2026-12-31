@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <time.h>
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <pango/pangoft2.h>
@@ -1732,38 +1733,58 @@ static void keys_sweep(void) {
   held_key = -1;
 }
 
+// Invalidate and request one retry together. Advancing the generation on a failed retry would
+// make even an unrelated input frame redraw every glyph and fail again.
+// Kept for each window (mb_text_window): the one whose frame is drawn.
+static uint64_t global_rearm_epoch;
+static mb_text_refusals own_refusals;
+static mb_text_refusals *refusals = &own_refusals;
+void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
+
+static uint64_t text_monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void refusal_sync_epoch(mb_text_refusals *r) {
+  if (r->rearm_epoch != global_rearm_epoch) mb_text_refusal_clear(r, global_rearm_epoch);
+}
+
 int32_t mb_host_atlas_generation(void) {
+  refusal_sync_epoch(refusals);
+  if (mb_text_queue_recovered(refusals) || mb_text_backoff_due(refusals, text_monotonic_ms())) gen_moved();
   keys_sweep();
   return generation;
 }
 
-// A context made anew (linux_render.c): every glyph drawn again in the frame already due.
-void mb_text_atlas_lost(void) { gen_moved(); }
-
 int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
 
-// A glyph its queue had no memory for (mb_host_glyph_put): what the app placed there holds nothing. The generation
-// moves on, so every glyph is drawn and put again, this one with them, and a frame is asked for to do it, so words
-// that stand still are drawn whole again too. Asked once however many are refused in a frame, and not again while no
-// frame has gone by with none refused: where the frame drawn to put them back is refused too, it asks nothing more
-// (as words the atlas has no room for: text.pion's none_short), their glyphs put back by the next frame something
-// else asks for.
-// Kept for each window (mb_text_window): the one whose frame is drawn.
-static mb_text_refusals own_refusals;
-static mb_text_refusals *refusals = &own_refusals;
-void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
-static void put_refused(void) {
+// A new GL context has no glyphs, even if the previous atlas was refusing uploads.
+void mb_text_atlas_lost(void) {
+  global_rearm_epoch++;
+  refusal_sync_epoch(refusals);
   gen_moved();
+}
+
+static void put_refused(void) {
+  refusal_sync_epoch(refusals);
   refusals->in_frame++;
-  if (refusals->asked) return;
+  if (refusals->asked) {
+    if (!refusals->woke) mb_text_refusal_backoff_arm(refusals, text_monotonic_ms());
+    return;
+  }
   refusals->asked = refusals->woke = 1;
+  refusals->rearm_epoch = global_rearm_epoch;
+  gen_moved();
   mb_host_request_frame();
 }
 // Each smaller square or lower page cap needs a new layout, even on a retry. Neither limit can keep
 // falling. If the retry fails without making progress, present what fits instead of freezing the window.
 int mb_text_atlas_uploaded(int lost, int lowered) {
+  refusal_sync_epoch(refusals);
   if (lost) {
-    if (lowered && !refusals->woke) refusals->asked = 0;
+    if (lowered && !refusals->woke) mb_text_refusal_clear(refusals, global_rearm_epoch);
     put_refused();
     if (refusals->woke) refusals->upload_lost = 1;
   }
@@ -1771,9 +1792,12 @@ int mb_text_atlas_uploaded(int lost, int lowered) {
   return refusals == &own_refusals ? !lost : !refusals->upload_lost;
 }
 // A frame of a window begins (mb_text_set_scale, as the host draws each): one of its before it with none refused ends
-// what was asked for them.
+// what was asked for them, unless a retry already failed and has not been replayed yet.
 static void frame_begins(void) {
-  if (!refusals->in_frame) refusals->asked = 0;
+  refusal_sync_epoch(refusals);
+  if (!refusals->in_frame && (!refusals->unrecovered || refusals->replaying_backoff)) {
+    mb_text_refusal_clear(refusals, global_rearm_epoch);
+  }
   refusals->in_frame = 0;
   refusals->woke = 0;
   refusals->upload_lost = 0;
@@ -1928,9 +1952,10 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   if (key != held_key || !held_px) return;
   int ok = held_colour ? mb_atlas_put(1, x - MB_ATLAS_COLOR_U, y, held_w, held_h, held_px)
                        : mb_atlas_put(0, x, y, held_w, held_h, held_px);
-  // (no memory to queue it: what the app placed there holds nothing; the generation moved on, so every glyph is
-  // drawn and put again as the next frame begins, this one with them, not left drawn from an empty place)
-  if (!ok) put_refused();
+  if (!ok) {
+    mb_text_queue_refused(refusals, held_colour, held_w, held_h);
+    put_refused();
+  }
   free(held_px);
   held_px = NULL;
   held_key = -1;

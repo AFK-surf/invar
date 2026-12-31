@@ -56,8 +56,10 @@ int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : pages_now;
 static int frames_asked;
 void mb_host_request_frame(void) { frames_asked++; }
 static int32_t fake_atlas_lost_bumps;
+static int32_t fake_atlas_rearm_bumps;
 static int atlas_reset_calls;
 int32_t mb_render_atlas_lost_bumps(void) { return fake_atlas_lost_bumps; }
+int32_t mb_render_atlas_rearm_bumps(void) { return fake_atlas_lost_bumps + fake_atlas_rearm_bumps; }
 void mb_render_atlas_reset(void) { atlas_reset_calls++; }
 int mb_render_snapshot(const char *path) {
   (void)path;
@@ -2158,9 +2160,9 @@ static void atlas_put_and_picture(void) {
     up_refuse = 0;
   }
   int gen1 = mb_host_atlas_generation();
-  CHECK(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+  CHECK(gen1 == gen0 + 1, "two refused in a frame advanced generation by %d", gen1 - gen0);
   CHECK(frames_asked == asked0 + 1, "two refused in a frame asked %d frames", frames_asked - asked0);
-  // (the frame asked for, refused too: nothing more asked)
+  // (the frame asked for, refused too: nothing more asked; unrelated clean frames do not drop unrecovered state)
   mb_text_set_scale(text_scale);
   mb_host_glyph(k, out);
   up_refuse = 1;
@@ -2168,39 +2170,97 @@ static void atlas_put_and_picture(void) {
   up_refuse = 0;
   CHECK(frames_asked == asked0 + 1, "the frame drawn to put them back, refused too, asked %d more",
         frames_asked - asked0 - 1);
-  // (the next frame takes it: put, the generation as it was, nothing asked)
+  // (an immediate unrelated frame with no generation bump or rearm keeps the refusal armed)
   mb_text_set_scale(text_scale);
   int gen2 = mb_host_atlas_generation();
+  CHECK(gen2 == gen1, "the refused retry advanced the generation");
   mb_host_glyph(k, out);
   up_n = 0;
   mb_host_glyph_put(k, 0, 0);
   CHECK(up_n == 1 && mb_host_atlas_generation() == gen2, "a glyph put again: %d puts", up_n);
   CHECK(frames_asked == asked0 + 1, "a glyph taken asked a frame");
-  // (refused again after a frame with none refused: asked again)
   mb_text_set_scale(text_scale);
   mb_host_glyph(k, out);
   up_refuse = 1;
   mb_host_glyph_put(k, 0, 0);
   up_refuse = 0;
-  CHECK(frames_asked == asked0 + 2, "refused after a frame with none refused asked %d frames",
+  CHECK(frames_asked == asked0 + 1 && mb_host_atlas_generation() == gen2,
+        "an unrelated clean frame prematurely rearmed an unrecovered refusal");
+  // (after the bounded backoff elapses, a replay that finishes clean clears unrecovered state)
+  usleep(520 * 1000);
+  mb_text_set_scale(text_scale);
+  int gen3 = mb_host_atlas_generation();
+  CHECK(gen3 == gen2 + 1, "bounded backoff did not advance generation");
+  mb_host_glyph(k, out);
+  up_n = 0;
+  mb_host_glyph_put(k, 0, 0);
+  CHECK(up_n == 1 && mb_host_atlas_generation() == gen3, "backoff replay put failed: %d", up_n);
+  mb_text_set_scale(text_scale);
+  mb_host_glyph(k, out);
+  up_refuse = 1;
+  mb_host_glyph_put(k, 0, 0);
+  up_refuse = 0;
+  CHECK(frames_asked == asked0 + 2, "refused after a clean backoff replay asked %d frames",
         frames_asked - asked0 - 1);
+  CHECK(mb_host_atlas_generation() == gen3 + 1, "a clean backoff replay did not rearm the generation");
   mb_text_set_scale(text_scale);
   mb_text_set_scale(text_scale);
   // (two windows, each its own: one refused on frame after frame while the other's frames go by with none refused asks
   // once; each one's first refusal asked for, though the other's is waiting)
   mb_text_refusals a = {0}, b = {0};
   asked0 = frames_asked;
+  gen0 = mb_host_atlas_generation();
   for (int round = 0; round < 8; round++) {
     two_windows_frame(&a, k, 1);
     two_windows_frame(&b, k, 0);
+    CHECK(mb_host_atlas_generation() == gen0 + 1, "generation after refused frame %d", round + 1);
   }
   CHECK(frames_asked == asked0 + 1, "one window refused 8 frames between another's asked %d frames",
         frames_asked - asked0);
+  mb_text_window(&a);
+  int resets = atlas_reset_calls;
+  fake_atlas_lost_bumps++;
+  CHECK(mb_host_atlas_generation() == gen0 + 2 && atlas_reset_calls == resets + 1,
+        "a refused retry hid a renderer reset");
+  two_windows_frame(&a, k, 1);
+  CHECK(mb_host_atlas_generation() == gen0 + 3 && frames_asked == asked0 + 2,
+        "a replacement atlas has its own retry");
+  // (cross-window rearm: a rearm observed while window b is active also rearms window a)
+  two_windows_frame(&a, k, 1);
+  CHECK(mb_host_atlas_generation() == gen0 + 3 && frames_asked == asked0 + 2,
+        "window a retried early before rearm");
+  mb_text_window(&b);
+  fake_atlas_rearm_bumps++;
+  CHECK(mb_host_atlas_generation() == gen0 + 4, "growth rearm did not advance generation");
+  two_windows_frame(&a, k, 1);
+  CHECK(mb_host_atlas_generation() == gen0 + 5 && frames_asked == asked0 + 3,
+        "cross-window rearm did not rearm window a");
   mb_text_refusals c = {0}, d = {0};
   asked0 = frames_asked;
   two_windows_frame(&c, k, 1);
   two_windows_frame(&d, k, 1);
   CHECK(frames_asked == asked0 + 2, "two windows' first refusals asked %d frames", frames_asked - asked0);
+  // (two glyphs refused in the first frame must not arm unrecovered backoff; a clean retry clears asked)
+  mb_text_refusals e = {0};
+  mb_text_window(&e);
+  mb_text_set_scale(text_scale);
+  int gen_e = mb_host_atlas_generation();
+  asked0 = frames_asked;
+  mb_host_glyph(k, out);
+  up_refuse = 1;
+  mb_host_glyph_put(k, 0, 0);
+  mb_host_glyph(k, out);
+  mb_host_glyph_put(k, 0, 0);
+  up_refuse = 0;
+  CHECK(frames_asked == asked0 + 1 && mb_host_atlas_generation() == gen_e + 1,
+        "two first-frame refusals asked %d frames", frames_asked - asked0);
+  mb_text_set_scale(text_scale);  // clean retry frame (in_frame == 0)
+  mb_text_set_scale(text_scale);  // clears asked because unrecovered was not armed
+  CHECK(e.asked == 0, "asked remained set after a clean retry following two first-frame refusals");
+  usleep(520 * 1000);
+  CHECK(mb_host_atlas_generation() == gen_e + 1,
+        "generation spuriously advanced after clean retry of two first-frame refusals");
+  mb_text_window(NULL);
   mb_text_set_scale(text_scale);
   mb_text_set_scale(text_scale);
 }

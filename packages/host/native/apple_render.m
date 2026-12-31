@@ -884,6 +884,7 @@ static int atlas_side_at(int c) {
 // One bit per atlas. After a failed promotion refuse further growth until the next submission,
 // and omit glyphs out of the current side until a full texture is queued.
 static unsigned atlas_refused, atlas_blocked;
+static int atlas_grow_refused_side[2], atlas_grow_rearm;
 static int atlas_resize_side(int c, int n, int side);
 #endif
 
@@ -1987,6 +1988,7 @@ static void atlas_give_back(void) {
   atlas_plots_forget(1, 0);
 #if TARGET_OS_OSX
   atlas_refused = atlas_blocked = 0;
+  atlas_grow_refused_side[0] = atlas_grow_refused_side[1] = 0;
   // (as atlas_initial makes it again: the full side where it had pages, the initial one where a single page)
   for (int c = 0; c < 2; c++) atlas_side_now[c] = atomic_load(&atlas_held[c]) > 1 ? atlas_occ_side(c) : 0;
 #endif
@@ -4846,6 +4848,15 @@ int32_t mb_render_atlas_lost_bumps(void) {
   return atlas_lost_bumps + atlas_trims;
 }
 
+int32_t mb_render_atlas_rearm_bumps(void) {
+  int32_t base = mb_render_atlas_lost_bumps();
+#if TARGET_OS_OSX
+  return base + atlas_grow_rearm;
+#else
+  return base;
+#endif
+}
+
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_pages_n[colour ? 1 : 0]; }
 
 int32_t mb_host_atlas_initial_size(int32_t colour) {
@@ -4885,11 +4896,21 @@ static int atlas_resize_side(int c, int n, int side) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev) return 0;
   id<MTLTexture> t = atlas_texture(c, side, n);
-  if (!t) return 0;
+  if (!t) {
+#if TARGET_OS_OSX
+    if (side > 0 && (!atlas_grow_refused_side[c] || side < atlas_grow_refused_side[c]))
+      atlas_grow_refused_side[c] = side;
+#endif
+    return 0;
+  }
   int fewer = n < atlas_pages_n[c];
   os_unfair_lock_lock(&present_mu);
   if (!atlas_put_room()) {
     os_unfair_lock_unlock(&present_mu);
+#if TARGET_OS_OSX
+    if (side > 0 && (!atlas_grow_refused_side[c] || side < atlas_grow_refused_side[c]))
+      atlas_grow_refused_side[c] = side;
+#endif
     return 0;
   }
   if (fewer) {
@@ -4903,6 +4924,10 @@ static int atlas_resize_side(int c, int n, int side) {
   atlas_side_now[c] = side;
   // (glyphs refused may still reach past a side not yet full: omit_refused keeps emptying those)
   if (side >= atlas_occ_side(c)) atlas_refused &= ~(1u << c);
+  if (atlas_grow_refused_side[c] && side >= atlas_grow_refused_side[c]) {
+    atlas_grow_refused_side[c] = 0;
+    atlas_grow_rearm++;
+  }
   atlas_blocked &= ~(1u << c);
 #endif
   atlas_pages_n[c] = n;

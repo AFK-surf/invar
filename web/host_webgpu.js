@@ -5749,10 +5749,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   function wgpuPutGlyph(x, y, img) {
     const st = B.wgpuState;
     if (!st || st.lost || !st.atlasTex || !img) return false;
-    const side = st.atlasSide || B.atlasSide || ATLAS;
-    const page = Math.floor(y / side);
     const pw = img.width | 0, ph = img.height | 0;
-    if (page < 0 || page >= B.atlasPagesN || !(pw > 0 && ph > 0)) return false;
+    if (!(pw > 0 && ph > 0)) return false;
     const src = img.data;
     const buf = new Uint8Array(pw * ph * 4);
     for (let i = 0; i < buf.length; i += 4) {
@@ -5766,17 +5764,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         buf[i + 3] = a;
       }
     }
-    try {
-      st.queue.writeTexture(
-        { texture: st.atlasTex, origin: [x, y - page * side, page] },
-        buf,
-        { bytesPerRow: pw * 4, rowsPerImage: ph },
-        [pw, ph, 1]
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    return wgpuAtlasPut(x, y, pw, ph, buf);
   }
 
   function wgpuAtlasPut(x, y, w, h, rgba) {
@@ -5784,6 +5772,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (!st || st.lost || !st.atlasTex) return false;
     const side = st.atlasSide || B.atlasSide || ATLAS;
     const page = Math.floor(y / side);
+    if (x < 0 || page < 0 || page >= B.atlasPagesN || x + w > side || y - page * side + h > side) return false;
     try {
       st.queue.writeTexture(
         { texture: st.atlasTex, origin: [x, y - page * side, page] },
