@@ -1,0 +1,413 @@
+// The window's summary tracks non-layout moved frames of 8 ms or more (`kind == 2 && band >= 2`) separately from
+// `moved_laid` frames (`kind == 3 && band >= 2`): dominant phase breakdown (`HangSummary::moved_over_8_dominant`) and
+// raw thread CPU classification (`HangSummary::moved_over_8_cpu`).
+
+import "codec"
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn jmo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mo8: " + msg)
+  }
+}
+
+///|
+fn jmo_frame(at : Double, ms : Double, moved : Bool, laid : Bool, took : Option[(Double, Double, Double, Double, Double)]) -> Unit {
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Present, at - ms, at, away=false)
+  journal_moved.v = moved
+  journal_laid.v = laid
+  match took {
+    Some((f, tr, p, g, m)) => {
+      journal_mlo8_took[0] = f
+      journal_mlo8_took[1] = tr
+      journal_mlo8_took[2] = p
+      journal_mlo8_took[3] = g
+      journal_mlo8_took[4] = m
+    }
+    None => ()
+  }
+  journal_seal(Seal::Presented, at + 0.5, away=false, hidden=false)
+}
+
+///|
+fn jmo_dom_counted() -> (Int, Int, Int, Int, Int) {
+  (journal_mo8_dom[0], journal_mo8_dom[1], journal_mo8_dom[2], journal_mo8_dom[3], journal_mo8_dom[4])
+}
+
+///|
+fn jmo_cpu_counted() -> (Int, Int) {
+  (journal_mo8_cpu[0], journal_mo8_cpu[1])
+}
+
+///|
+fn jmo_mlo_dom_counted() -> (Int, Int, Int, Int, Int) {
+  (journal_mlo8_dom[0], journal_mlo8_dom[1], journal_mlo8_dom[2], journal_mlo8_dom[3], journal_mlo8_dom[4])
+}
+
+///|
+fn jmo_mlo_cpu_counted() -> (Int, Int) {
+  (journal_mlo8_cpu[0], journal_mlo8_cpu[1])
+}
+
+///|
+fn jmo_took_clear() -> Bool {
+  for i in 0..<5 {
+    if journal_mlo8_took[i] != 0.0 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn jmo_json_keys(s : HangSummary, keys : Array[String]) -> Map[String, Double] {
+  let m : Map[String, Double] = Map::new()
+  match s.json() {
+    codec::Json::Object(o) => {
+      for k in keys {
+        match o.get(k) {
+          Some(codec::Json::Number(n, _)) => m[k] = n
+          Some(_) => jmo_check(false, "\{k}: not a number")
+          None => ()
+        }
+      }
+    }
+    _ => jmo_check(false, "HangSummary::json must be Object")
+  }
+  m
+}
+
+///|
+fn jmo_mo8_json_keys(s : HangSummary) -> Map[String, Double] {
+  jmo_json_keys(s, [
+    "mo8_dom_tree",
+    "mo8_dom_glyph",
+    "mo8_dom_paint",
+    "mo8_dom_msgs",
+    "mo8_dom_other",
+    "mo8_cpu_over_8",
+    "mo8_cpu_measured",
+  ])
+}
+
+///|
+fn jmo_mlo8_json_keys(s : HangSummary) -> Map[String, Double] {
+  jmo_json_keys(s, [
+    "mlo8_dom_tree",
+    "mlo8_dom_glyph",
+    "mlo8_dom_paint",
+    "mlo8_dom_msgs",
+    "mlo8_dom_other",
+    "mlo8_cpu_over_8",
+    "mlo8_cpu_measured",
+  ])
+}
+
+///|
+fn jmo_over_8(s : HangSummary) -> Int {
+  s.moved[2] + s.moved[3] + s.moved[4] + s.moved[5]
+}
+
+///|
+fn jmo_dom_sum(d : (Int, Int, Int, Int, Int)) -> Int {
+  d.0 + d.1 + d.2 + d.3 + d.4
+}
+
+///|
+fn jmo_cpu_invariant(s : HangSummary) -> Unit {
+  let (over_8, measured) = s.moved_over_8_cpu()
+  let total = jmo_over_8(s)
+  jmo_check(0 <= over_8 && over_8 <= measured && measured <= total, "invariant failed: over_8=\{over_8} measured=\{measured} total=\{total}")
+}
+
+///|
+test "mo8 dom: each dominant part counted once for kind==2, clears took, emits JSON" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  jmo_frame(100.0, 10.0, true, false, Some((10.0, 6.0, 2.0, 0.5, 1.0)))
+  jmo_check(jmo_dom_counted() == (1, 0, 0, 0, 0), "tree")
+  jmo_check(jmo_took_clear(), "took cleared after seal")
+  jmo_frame(200.0, 13.0, true, false, Some((9.0, 1.0, 6.0, 4.0, 1.0)))
+  jmo_check(jmo_dom_counted() == (1, 1, 0, 0, 0), "glyph over paint less glyphs")
+  jmo_frame(300.0, 20.0, true, false, Some((10.0, 1.0, 7.0, 2.0, 1.0)))
+  jmo_check(jmo_dom_counted() == (1, 1, 1, 0, 0), "paint less glyphs")
+  jmo_frame(400.0, 10.0, true, false, Some((10.0, 1.0, 2.0, 0.5, 6.0)))
+  jmo_check(jmo_dom_counted() == (1, 1, 1, 1, 0), "msgs")
+  jmo_frame(500.0, 30.0, true, false, Some((30.0, 1.0, 2.0, 0.5, 1.0)))
+  jmo_check(jmo_dom_counted() == (1, 1, 1, 1, 1), "other")
+  jmo_frame(600.0, 10.0, true, false, None)
+  jmo_check(jmo_dom_counted() == (1, 1, 1, 1, 2), "none said: other")
+  jmo_frame(700.0, 10.0, true, false, Some((10.0, 4.0, 1.0, 0.0, 4.0)))
+  jmo_check(jmo_dom_counted() == (2, 1, 1, 1, 2), "tie breaks to first (tree before msgs)")
+  jmo_check(jmo_mlo_dom_counted() == (0, 0, 0, 0, 0), "mlo8 dom untouched")
+  journal_said_shown(800.0)
+  jmo_check(summaries.length() == 1, "one summary")
+  let s = summaries[0]
+  let d = s.moved_over_8_dominant()
+  jmo_check(d == (2, 1, 1, 1, 2), "summary dom")
+  jmo_check(jmo_dom_sum(d) == jmo_over_8(s), "sum == moved over 8")
+  jmo_check(s.moved[2] == 4 && s.moved[3] == 1 && s.moved[4] == 1 && s.moved[5] == 1, "moved bands 2..5")
+  jmo_check(s.moved_laid_over_8_dominant() == (0, 0, 0, 0, 0), "summary mlo8 dom zero")
+  let j = jmo_mo8_json_keys(s)
+  jmo_check(j.length() == 5, "five dom keys")
+  jmo_check(j.get("mo8_dom_tree") == Some(2.0), "json tree")
+  jmo_check(j.get("mo8_dom_glyph") == Some(1.0), "json glyph")
+  jmo_check(j.get("mo8_dom_paint") == Some(1.0), "json paint")
+  jmo_check(j.get("mo8_dom_msgs") == Some(1.0), "json msgs")
+  jmo_check(j.get("mo8_dom_other") == Some(2.0), "json other")
+  jmo_check(jmo_mlo8_json_keys(s).length() == 0, "mlo8 json omitted")
+  jmo_check(jmo_dom_counted() == (0, 0, 0, 0, 0) && jmo_took_clear(), "cleared after summary roll")
+  jmo_frame(900.0, 3.0, true, false, None)
+  journal_said_shown(1000.0)
+  jmo_check(summaries[1].moved_over_8_dominant() == (0, 0, 0, 0, 0), "next window dom zero")
+  jmo_check(jmo_mo8_json_keys(summaries[1]).length() == 0, "next window json omits mo8")
+  hang_summary_told(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "mo8 cpu: classifies CPU >= 8ms, non-CPU wait, straddles, dirty cutoff, spoofed notes, sub-4ms, invalid and full ring" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  // Pure CPU >= 8ms -> (1, 1)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=9.5, away=false)
+  journal_work(Done::Present, 112.0, 112.4, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 112.6, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (1, 1), "pure CPU >= 8ms")
+  // Non-CPU OS wait/preemption -> (0, 1)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("wait"), 200.0, 212.0, cpu_ms=3.1, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 212.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (1, 2), "OS wait counts measured only")
+  // Straddling 8ms interval (unmeasured wall + small_ms) -> undecided
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("part"), 300.0, 305.0, cpu_ms=4.8, away=false)
+  journal_work(Done::Present, 305.0, 308.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 308.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (1, 2), "unmeasured wall straddle undecided")
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("part"), 400.0, 407.5, cpu_ms=7.5, away=false)
+  journal_work(Done::Event("tiny"), 407.5, 408.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 408.0, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (1, 2), "exact cpu_hi==8.0 undecided")
+  // Dirty cutoff excludes earlier heavy piece; w.end == dirty included
+  journal_work(Done::Event("old"), 490.0, 500.0, cpu_ms=9.5, away=false)
+  journal_dirty_at.v = 505.0
+  journal_work(Done::Event("cur"), 505.0, 515.0, cpu_ms=2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 515.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (1, 3), "dirty cutoff excludes earlier piece")
+  journal_dirty_at.v = 610.0
+  journal_work(Done::Event("edge"), 600.0, 610.0, cpu_ms=8.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 610.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (2, 4), "w.end == dirty included")
+  // Raw side-table avoids 0.1ms rounding and spoofed "cpu" notes
+  journal_dirty_at.v = -1.0
+  hostapi::work_took("cpu", 9.0)
+  journal_work(Done::Event("raw"), 700.0, 712.0, cpu_ms=7.96, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 712.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (2, 5), "7.96 raw and spoofed note ignored")
+  // Sub-4ms pieces without "cpu" note sum to >= 8.0
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("p1"), 800.0, 806.5, cpu_ms=6.0, away=false)
+  journal_work(Done::Present, 806.5, 809.0, cpu_ms=2.1, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 809.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (3, 6), "sub-4ms piece summed")
+  // Invalid CPU sample (NaN) and missing clock (-1.0) leave counters unchanged
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("nan"), 900.0, 912.0, cpu_ms=0.0 / 0.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 912.5, away=false, hidden=false)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("noclock"), 1000.0, 1012.0, cpu_ms=-1.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 1012.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (3, 6), "NaN and missing clock ignored")
+  // Full ring skips CPU classification while DOM still counts
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("first"), 1100.0, 1110.0, cpu_ms=9.0, away=false)
+  for k in 0..<(journal_cap - 1) {
+    let s = 1110.0 + k.to_double() * 4.0
+    journal_work(Done::Event("pad"), s, s + 4.0, cpu_ms=0.0, away=false)
+  }
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 1110.0 + (journal_cap - 1).to_double() * 4.0 + 0.5, away=false, hidden=false)
+  jmo_check(jmo_cpu_counted() == (3, 6), "full ring skips cpu classification")
+  jmo_check(jmo_mlo_cpu_counted() == (0, 0), "mlo8 cpu untouched")
+  journal_said_shown(9000.0)
+  let s = summaries[0]
+  jmo_check(s.moved_over_8_cpu() == (3, 6), "summary cpu (3, 6)")
+  jmo_check(s.moved_laid_over_8_cpu() == (0, 0), "summary mlo8 cpu zero")
+  jmo_cpu_invariant(s)
+  let j = jmo_mo8_json_keys(s)
+  jmo_check(j.get("mo8_cpu_over_8") == Some(3.0), "json mo8_cpu_over_8")
+  jmo_check(j.get("mo8_cpu_measured") == Some(6.0), "json mo8_cpu_measured")
+  jmo_check(jmo_mlo8_json_keys(s).length() == 0, "mlo8 json omitted")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mo8: strict isolation between kind==2, kind==3, kind==0/1, band<2, away, Idle and Hidden" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let heavy_tree = Some((10.0, 8.0, 1.0, 0.0, 0.5))
+  let heavy_msgs = Some((12.0, 1.0, 1.0, 0.0, 9.0))
+  // Under 8ms (bands 0 and 1): ignored in mo8, took still cleared
+  jmo_frame(100.0, 3.9, true, false, heavy_tree)
+  jmo_check(jmo_took_clear(), "band 0 clears took")
+  jmo_frame(200.0, 7.9, true, false, heavy_tree)
+  jmo_check(jmo_took_clear(), "band 1 clears took")
+  // Non-moved kinds (0 and 1) >= 8ms: ignored in both mo8 and mlo8
+  jmo_frame(300.0, 10.0, false, false, heavy_tree)
+  jmo_frame(400.0, 12.0, false, true, heavy_tree)
+  // away / Idle / Hidden with moved && !laid && >= 8ms: ignored
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("away"), 500.0, 512.0, cpu_ms=10.0, away=true)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Presented, 512.5, away=true, hidden=false)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("idle"), 600.0, 612.0, cpu_ms=10.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Idle, 612.5, away=false, hidden=false)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("hidden"), 700.0, 712.0, cpu_ms=10.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_seal(Seal::Hidden, 712.5, away=false, hidden=true)
+  jmo_check(jmo_dom_counted() == (0, 0, 0, 0, 0) && jmo_cpu_counted() == (0, 0), "filtered frames ignored for mo8")
+  jmo_check(jmo_mlo_dom_counted() == (0, 0, 0, 0, 0) && jmo_mlo_cpu_counted() == (0, 0), "filtered frames ignored for mlo8")
+  // Exact boundary 8.0ms kind==2 -> ONLY mo8
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("mo8_work"), 800.0, 808.0, cpu_ms=2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_mlo8_took[0] = 8.0
+  journal_mlo8_took[1] = 1.0
+  journal_mlo8_took[2] = 1.0
+  journal_mlo8_took[3] = 0.0
+  journal_mlo8_took[4] = 5.0
+  journal_seal(Seal::Presented, 808.5, away=false, hidden=false)
+  jmo_check(jmo_dom_counted() == (0, 0, 0, 1, 0), "kind==2 dom msgs")
+  jmo_check(jmo_cpu_counted() == (0, 1), "kind==2 cpu (0, 1)")
+  jmo_check(jmo_mlo_dom_counted() == (0, 0, 0, 0, 0) && jmo_mlo_cpu_counted() == (0, 0), "kind==2 does not leak into mlo8")
+  // kind==3 >= 8ms -> ONLY mlo8
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("mlo8_work"), 900.0, 912.0, cpu_ms=9.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_mlo8_took[0] = 12.0
+  journal_mlo8_took[1] = 9.0
+  journal_mlo8_took[2] = 1.0
+  journal_mlo8_took[3] = 0.0
+  journal_mlo8_took[4] = 1.0
+  journal_seal(Seal::Presented, 912.5, away=false, hidden=false)
+  jmo_check(jmo_dom_counted() == (0, 0, 0, 1, 0) && jmo_cpu_counted() == (0, 1), "kind==3 does not leak into mo8")
+  jmo_check(jmo_mlo_dom_counted() == (1, 0, 0, 0, 0) && jmo_mlo_cpu_counted() == (1, 1), "kind==3 recorded in mlo8")
+  // Unused heavy_msgs sanity check for second kind==2 frame
+  jmo_frame(1000.0, 12.0, true, false, heavy_msgs)
+  journal_said_shown(1100.0)
+  let s = summaries[0]
+  jmo_check(s.moved_over_8_dominant() == (0, 0, 0, 2, 0), "summary mo8 dom")
+  jmo_check(s.moved_over_8_cpu() == (0, 1), "summary mo8 cpu")
+  jmo_check(s.moved_laid_over_8_dominant() == (1, 0, 0, 0, 0), "summary mlo8 dom")
+  jmo_check(s.moved_laid_over_8_cpu() == (1, 1), "summary mlo8 cpu")
+  jmo_cpu_invariant(s)
+  let jm = jmo_mo8_json_keys(s)
+  jmo_check(jm.length() == 2 && jm.get("mo8_dom_msgs") == Some(2.0) && jm.get("mo8_cpu_measured") == Some(1.0), "mo8 json exact")
+  let jl = jmo_mlo8_json_keys(s)
+  jmo_check(jl.length() == 3 && jl.get("mlo8_dom_tree") == Some(1.0) && jl.get("mlo8_cpu_over_8") == Some(1.0) && jl.get("mlo8_cpu_measured") == Some(1.0), "mlo8 json exact")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mo8: non-layout journal_frame attributes glyph phase and reset_globals clears all state" {
+  let words = signals::signal("static")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.words(fn() { words.get() })
+      ()
+    })
+    ()
+  })
+  t.draw()
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  t.frame(ms=16.0)
+  // Keep tree laid count unchanged so journal_frame records laid == false (kind == 2 with journal_moved = true).
+  let kept = journal_tree_work.v
+  journal_moved.v = true
+  journal_mlo8_dom.fill(0)
+  journal_mo8_dom.fill(0)
+  journal_mo8_cpu.fill(0)
+  let tw = t.time() + 1000.0
+  let c = g()
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_layout = 0.0
+  c.t_paint = 6.0
+  journal_notes.set("paint/view", 6.0)
+  journal_notes.set("paint glyphs", 5.0)
+  let notes = journal_take_notes()
+  jmo_check(journal_tree_work.v.2 == kept.2, "tree laid count unchanged")
+  journal_frame(c, tw, tw + 3.0, tw + 12.0, tw + 13.0, cw=1.0, c3=10.0, frame_notes=Some(notes))
+  jmo_check(jmo_took_clear(), "journal_frame seal cleared took")
+  jmo_check(jmo_dom_counted() == (0, 1, 0, 0, 0), "journal_frame kind==2 glyph dom")
+  jmo_check(jmo_cpu_counted() == (1, 1), "journal_frame kind==2 cpu (1, 1)")
+  jmo_check(jmo_mlo_dom_counted() == (0, 0, 0, 0, 0) && jmo_mlo_cpu_counted() == (0, 0), "mlo8 untouched")
+  journal_said_shown(tw + 20.0)
+  let s0 = summaries[summaries.length() - 1]
+  jmo_check(s0.moved_over_8_dominant() == (0, 1, 0, 0, 0), "s0 dom glyph")
+  jmo_check(s0.moved_over_8_cpu() == (1, 1), "s0 cpu (1, 1)")
+  // Populate live counters and took, then verify reset_globals() clears live state and expires summaries.
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), tw + 30.0, tw + 42.0, cpu_ms=9.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = false
+  journal_mlo8_took[0] = 12.0
+  journal_mlo8_took[1] = 8.0
+  journal_seal(Seal::Presented, tw + 42.5, away=false, hidden=false)
+  journal_mlo8_took[1] = 5.0
+  jmo_check(jmo_dom_counted() == (1, 0, 0, 0, 0) && jmo_cpu_counted() == (1, 1), "populated before reset_globals")
+  reset_globals()
+  jmo_check(jmo_dom_counted() == (0, 0, 0, 0, 0), "reset_globals clears mo8 dom")
+  jmo_check(jmo_cpu_counted() == (0, 0), "reset_globals clears mo8 cpu")
+  jmo_check(jmo_took_clear(), "reset_globals clears took")
+  jmo_check(s0.moved_over_8_dominant() == (0, 0, 0, 0, 0), "reset_globals expires s0 dom")
+  jmo_check(s0.moved_over_8_cpu() == (0, 0), "reset_globals expires s0 cpu")
+  jmo_check(jmo_mo8_json_keys(s0).length() == 0, "reset_globals omits s0 mo8 json")
+  t.dispose()
+}
