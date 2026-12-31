@@ -1,0 +1,295 @@
+// Regression tests for `h_present`'s `shift_ok` gate:
+// - Fixed-layout grids updating variable-length text keep constant geometry keys,
+//   produce 0 dirty rects when idle, exact local rects on single-cell edits, and
+//   still paint cleanly on full-grid updates.
+// - White-box verification that 3 consecutive large non-shift redraws trigger
+//   skipping (`skipped` 1..7), every 8th frame re-probes (`skipped` -> 0), and
+//   `reset_globals()` clears `valid`/`misses`/`skipped`.
+// - `View::offset` motion keeps `ScrollShift`, `Scroll::list()` stays off the
+//   skip path, and `view_cycle_looks` clears a valid key.
+// - Tree replacement changes `tree_id`, multi-window switching isolates
+//   `present_shift_key` (including `misses`/`skipped`), and `underlay_painter` clears it.
+
+fn sok_hash(x : Int) -> Int {
+  let mut h = x ^ (x >> 16)
+  h = h * 0x45d9f3b
+  h = h ^ (h >> 16)
+  h = h * 0x45d9f3b
+  h = h ^ (h >> 16)
+  if h < 0 { -h } else { h }
+}
+
+fn sok_rgba(r : Int, g : Int, b : Int, a : Int) -> Int64 {
+  ((r.to_int64() & 0xFFL) << 24) |
+  ((g.to_int64() & 0xFFL) << 16) |
+  ((b.to_int64() & 0xFFL) << 8) |
+  (a.to_int64() & 0xFFL)
+}
+
+fn sok_grid_text(id : Int, tk : Int) -> String {
+  let v = sok_hash(id * 1009 + tk * 9176)
+  if (v % 3) == 0 {
+    (v % 9999).to_string()
+  } else if (v % 3) == 1 {
+    (v % 97).to_string() + "." + ((v / 97) % 100).to_string()
+  } else {
+    "+" + (v % 999).to_string() + "%"
+  }
+}
+
+test "shift_ok gate: fixed 20x30 var-len grid keeps geom key, idle=0, 1-cell exact" {
+  let tick = signals::signal(0)
+  let one_cell = signals::signal("INIT")
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(255, 255, 255, 255)).box(fn(grid : view::View) {
+      grid.fill()
+      for r in 0..<20 {
+        grid.box(fn(row : view::View) {
+          row.row(true).height(28.0).shrink(0.0).ground(if r % 2 == 0 { sok_rgba(250, 251, 253, 255) } else { sok_rgba(255, 255, 255, 255) })
+          for c in 0..<30 {
+            let id = r * 30 + c
+            row.box(fn(cell : view::View) {
+              cell.width(40.0).height(28.0).shrink(0.0).words(fn() {
+                if id == 0 {
+                  one_cell.get()
+                } else {
+                  sok_grid_text(id, tick.get())
+                }
+              })
+            })
+          }
+        })
+      }
+    })
+  }, platform=1, w=1200.0, h=800.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.draw()
+  t.frame_at(16.0)
+  debug_assert(present_shift_key.valid, "baseline frame must populate present_shift_key")
+  let k0_tree = present_shift_key.tree_id
+  let k0_places = present_shift_key.places_rev
+  let k0_laids = present_shift_key.laids
+  let k0_order_len = present_shift_key.order_len
+  let k0_order_stamp = present_shift_key.order_stamp
+  let k0_words_redone = present_shift_key.words_redone
+  let k0_held = present_shift_key.held_under
+
+  // Idle frame: 0 dirty rects and unchanged geometry key
+  t.frame_at(32.0)
+  debug_assert(presented_parts.v == 0, "idle grid frame must report 0 dirty rects, got \{presented_parts.v}")
+  debug_assert(present_shift_key.valid && present_shift_key.places_rev == k0_places && present_shift_key.laids == k0_laids, "idle frame keeps geom key")
+
+  // Single-cell edit: exact local dirty rect inside cell (0,0)
+  one_cell.set("Z99")
+  t.frame_at(48.0)
+  debug_assert(presented_parts.v == 1, "single-cell edit must report 1 dirty rect, got \{presented_parts.v}")
+  debug_assert(presented_share.v < 0.05, "single-cell edit must stay tiny, got share=\{presented_share.v}")
+  debug_assert(present_shift_key.places_rev == k0_places && present_shift_key.laids == k0_laids, "single-cell edit keeps geom key")
+
+  // Full var-len grid update: geometry key stays completely constant
+  tick.set(1)
+  t.frame_at(64.0)
+  debug_assert(presented_parts.v > 0, "full grid update must report damage")
+  debug_assert(present_shift_key.valid, "full grid update keeps present_shift_key valid")
+  debug_assert(present_shift_key.tree_id == k0_tree, "same tree_id")
+  debug_assert(present_shift_key.places_rev == k0_places, "places_rev must stay constant on fixed-cell var-len update")
+  debug_assert(present_shift_key.laids == k0_laids, "laids must stay constant")
+  debug_assert(present_shift_key.order_len == k0_order_len, "order_len must stay constant")
+  debug_assert(present_shift_key.order_stamp == k0_order_stamp, "order_stamp must stay constant")
+  debug_assert(present_shift_key.words_redone == k0_words_redone, "words_redone must stay constant")
+  debug_assert(present_shift_key.held_under == k0_held, "held_under must stay constant")
+  t.dispose()
+}
+
+test "shift_ok gate: View::offset animation preserves ScrollShift" {
+  let off = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(245, 247, 250, 255)).clips(true).box(fn(stack : view::View) {
+      stack.as_col().gap(8.0).pad(16.0).offset(fn() { (0.0, off.get()) })
+      for i in 0..<30 {
+        stack.box(fn(card : view::View) {
+          card.row(true).width(700.0).height(48.0).shrink(0.0).ground(if i % 2 == 0 { sok_rgba(255, 255, 255, 255) } else { sok_rgba(235, 240, 248, 255) }).pad(12.0)
+          card.box(fn(lbl : view::View) { lbl.words("Card #\{i}").size(200.0, 20.0) })
+        })
+      }
+    })
+  }, platform=1, w=800.0, h=700.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.draw()
+  t.frame_at(16.0)
+  let p0 = present_shift_key.places_rev
+  t.fake.clear_scroll_shifts()
+  off.set(-32.0)
+  t.frame_at(32.0)
+  debug_assert(present_shift_key.places_rev != p0, "View::offset must bump places_rev")
+  debug_assert(!t.fake.scroll_shifts().is_empty(), "View::offset animation must preserve ScrollShift")
+  t.dispose()
+}
+
+test "shift_ok gate: tree replacement updates tree_id and underlay clears key" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(255, 255, 255, 255)).box(fn(b : view::View) {
+      b.size(100.0, 40.0).words("Tree A")
+    })
+  }, platform=1, w=400.0, h=300.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.draw()
+  t.frame_at(16.0)
+  debug_assert(present_shift_key.valid, "tree A key valid")
+  let tid_a = present_shift_key.tree_id
+
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(sok_rgba(255, 255, 255, 255)).box(fn(b : view::View) {
+      b.size(100.0, 40.0).words("Tree B")
+    })
+  })
+  t.frame_at(32.0)
+  debug_assert(present_shift_key.valid && present_shift_key.tree_id != tid_a, "tree replacement must change tree_id")
+
+  set_underlay_painter(Some(fn(_sc : Scene, _w : Double, _h : Double, _s : Double, _now : Double) { () }))
+  t.frame_at(48.0)
+  debug_assert(!present_shift_key.valid, "underlay_painter must invalidate present_shift_key")
+  set_underlay_painter(None)
+  t.dispose()
+}
+
+test "shift_ok gate: present_shift_key is isolated per window" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(255, 255, 255, 255)).box(fn(b : view::View) {
+      b.size(100.0, 40.0).words("Win 0")
+    })
+  }, platform=1, w=400.0, h=300.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.draw()
+  t.frame_at(16.0)
+  debug_assert(present_shift_key.valid, "window 0 key valid")
+  let saved_tid = present_shift_key.tree_id
+  let saved_places = present_shift_key.places_rev
+
+  present_shift_key.misses = 3
+  present_shift_key.skipped = 5
+
+  window_use(2)
+  debug_assert(!present_shift_key.valid && present_shift_key.misses == 0 && present_shift_key.skipped == 0, "fresh secondary window must start with clean present_shift_key")
+  present_shift_key.valid = true
+  present_shift_key.tree_id = 999999
+  present_shift_key.places_rev = 424242
+  present_shift_key.misses = 9
+  present_shift_key.skipped = 2
+
+  window_use(0)
+  debug_assert(present_shift_key.valid, "window 0 key restored")
+  debug_assert(present_shift_key.tree_id == saved_tid, "window 0 tree_id restored")
+  debug_assert(present_shift_key.places_rev == saved_places, "window 0 places_rev restored")
+  debug_assert(present_shift_key.misses == 3 && present_shift_key.skipped == 5, "window 0 misses/skipped restored")
+
+  window_use(2)
+  debug_assert(present_shift_key.valid && present_shift_key.tree_id == 999999 && present_shift_key.places_rev == 424242 && present_shift_key.misses == 9 && present_shift_key.skipped == 2, "window 2 key and misses/skipped restored")
+  window_use(0)
+  t.dispose()
+}
+
+test "shift_ok gate: Scroll::list stays off shift-skip and cycle_look clears key" {
+  let sc = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(245, 247, 250, 255)).box(fn(vp : view::View) {
+      vp.width(400.0).height(300.0).shrink(0.0).clips(true)
+      vp.scrolls(sc, fn(held : view::View) {
+        held.as_col()
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.width(400.0).height(40.0).shrink(0.0).ground(if i % 2 == 0 { sok_rgba(255, 255, 255, 255) } else { sok_rgba(235, 240, 248, 255) })
+          })
+        }
+      })
+    })
+  }, platform=1, w=400.0, h=300.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.draw()
+  sc.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  t.fake.clear_scroll_shifts()
+  sc.put(30.0)
+  t.frame_at(48.0)
+  debug_assert(!present_shift_key.valid, "Scroll::list scroll frame must clear present_shift_key (keep shift_ok=true)")
+  t.dispose()
+
+  let held_b : Array[view::View] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.fill().ground(sok_rgba(255, 255, 255, 255)).box(fn(b : view::View) {
+      b.size(80.0, 80.0).ground(sok_rgba(40, 120, 220, 255))
+      held_b.push(b)
+    })
+  }, platform=1, w=400.0, h=300.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t2.set_groups(true)
+  t2.draw()
+  t2.frame_at(16.0)
+  debug_assert(present_shift_key.valid, "cycle_look baseline key must be valid")
+  cycle_look(held_b[0], 1000.0, fn(p : Double) { look(dx=p * 10.0) })
+  t2.frame_at(32.0)
+  debug_assert(!present_shift_key.valid, "view_cycle_looks must invalidate present_shift_key")
+  t2.dispose()
+}
+
+test "shift_ok gate: skips after 3 large non-shift redraws, re-probes every 8th, reset clears" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().fill().ground(sok_rgba(245, 247, 250, 255))
+    for r in 0..<20 {
+      root.box(fn(row : view::View) {
+        row.row(true).height(32.0).shrink(0.0)
+        for c in 0..<15 {
+          let idx = r * 15 + c
+          row.box(fn(cell : view::View) {
+            cell.size(52.0, 28.0).shrink(0.0).words(fn() {
+              let v = sok_hash(tick.get() * 1009 + idx * 37)
+              "\{v % 99999}"
+            })
+          })
+        }
+      })
+    }
+  }, platform=1, w=800.0, h=660.0, scale=2.0, time=0.0, fanout_limit=10000)
+  t.set_groups(true)
+  t.draw()
+  let m0 = present_shift_key.misses
+  let s0 = present_shift_key.skipped
+  debug_assert(present_shift_key.valid, "baseline key valid")
+  debug_assert(m0 == 1 && s0 == 0, "initial full paint counts as 1 miss: got \{m0}/\{s0}")
+  t.frame_at(16.0)
+  debug_assert(present_shift_key.misses == 1 && present_shift_key.skipped == 0, "idle frame keeps misses=1 skipped=0, got \{present_shift_key.misses}/\{present_shift_key.skipped}")
+
+  let mut now = 32.0
+  // Next 2 large non-shift redraws bring misses from 1 -> 3 without skipping yet.
+  for k in 1..<3 {
+    tick.set(k)
+    t.frame_at(now)
+    now += 16.0
+    let want_m = 1 + k
+    debug_assert(presented_share.v >= 0.1, "expected large redraw share >= 0.1, got \{presented_share.v}")
+    debug_assert(present_shift_key.misses == want_m && present_shift_key.skipped == 0, "frame \{k}: expected misses=\{want_m} skipped=0, got \{present_shift_key.misses}/\{present_shift_key.skipped}")
+  }
+  // Next 7 frames: shift scan is skipped (`shift_ok == false`), incrementing `skipped` 1..7.
+  for k in 3..<10 {
+    tick.set(k)
+    t.frame_at(now)
+    now += 16.0
+    let want_skip = k - 2
+    debug_assert(present_shift_key.misses == 3 && present_shift_key.skipped == want_skip, "frame \{k}: expected misses=3 skipped=\{want_skip}, got \{present_shift_key.misses}/\{present_shift_key.skipped}")
+  }
+  // 8th frame since skipping began: re-probes (`shift_ok == true`), resetting skipped to 0.
+  tick.set(10)
+  t.frame_at(now)
+  now += 16.0
+  debug_assert(present_shift_key.misses == 4 && present_shift_key.skipped == 0, "re-probe frame: expected misses=4 skipped=0, got \{present_shift_key.misses}/\{present_shift_key.skipped}")
+  // Following frame resumes skipping immediately.
+  tick.set(11)
+  t.frame_at(now)
+  debug_assert(present_shift_key.misses == 4 && present_shift_key.skipped == 1, "post-probe frame: expected misses=4 skipped=1, got \{present_shift_key.misses}/\{present_shift_key.skipped}")
+
+  t.dispose()
+  reset_globals()
+  debug_assert(!present_shift_key.valid && present_shift_key.misses == 0 && present_shift_key.skipped == 0, "reset_globals must clear valid/misses/skipped")
+}

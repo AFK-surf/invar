@@ -427,7 +427,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_4() -> Array[WindowKept] {
-  [kept_array(lists_scrolled), WindowKept::{ take: fn() { presented.window_take() }, fresh: fn() { presented.window_fresh() } }, kept_ref(shape_reset_seen, fn() { shape_atlas_reset_gen.v }), kept_ref(shape_evict_seen, fn() { shape_evict_gen.v }), kept_double(presented_share, 1.0), kept_double(presented_ms, 0.0), kept_int(presented_parts, 0), kept_bool(inputs_since, false), kept_double(press_moment, -1.0), kept_bool(inputs_taken, false), kept_map(kept_nodes), kept_struct(fn() { let held = NodesRun::{ ..nodes_run }; fn() { nodes_run.window_put(held) } }, fn() { nodes_run.window_put(NodesRun::{
+  [kept_array(lists_scrolled), WindowKept::{ take: fn() { presented.window_take() }, fresh: fn() { presented.window_fresh() } }, kept_ref(shape_reset_seen, fn() { shape_atlas_reset_gen.v }), kept_ref(shape_evict_seen, fn() { shape_evict_gen.v }), kept_struct(fn() { let kept = PresentShiftKey::{ ..present_shift_key }; fn() { present_shift_key.window_put(kept) } }, fn() { present_shift_key.window_put(PresentShiftKey::none()) }), kept_double(presented_share, 1.0), kept_double(presented_ms, 0.0), kept_int(presented_parts, 0), kept_bool(inputs_since, false), kept_double(press_moment, -1.0), kept_bool(inputs_taken, false), kept_map(kept_nodes), kept_struct(fn() { let held = NodesRun::{ ..nodes_run }; fn() { nodes_run.window_put(held) } }, fn() { nodes_run.window_put(NodesRun::{
     fresh: true,
     evented: false,
     evented_only: -1,

@@ -4526,6 +4526,7 @@ fn Node::set_look_glass(self : Node, t : Tree, at : Int, v : Option[paint::Glass
 
 ///|
 fn Node::set_look_glyphs_said(self : Node, t : Tree, at : Int, v : Int) -> Unit {
+  t.slid_rev = t.slid_rev + 1
   if !self.look.rare_shared() || v != default_look_rare.glyphs_said {
     self.preserve_content(t, at)
     self.look_mut().rare_mut().glyphs_said = v

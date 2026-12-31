@@ -959,20 +959,105 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
       }
     }
   }
-  let moved = if looks_heads_only.v {
+  let heads_only = looks_heads_only.v
+  let moved = if heads_only {
     presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, moved_at, known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
   } else {
     None
   }
   looks_heads_only.v = false
   let heads_moved = moved is Some(_)
+  // Skip Damage shift detection only on eligible pure view-tree frames whose exact
+  // geometry and draw/slide revisions match the previous frame, and only after 3
+  // consecutive large redraws with no shift found (re-probing every 8th such frame).
+  // Any ineligible frame keeps `shift_ok=true` and clears the saved key.
+  let pure_tree_inert_ctx = c.count == 0 ||
+  (c.count == 1 && {
+    let r = c.nodes[0]
+    !r.draws_own() && r.parent < 0 && !r.clip && r.opacity == 1.0 && r.kind == kind_box && r.scroller == 0 && c.drawn_entry(0) is Option::None
+  })
+  let can_track_geom = !heads_only &&
+  !scroll_paint_uncompared.v &&
+  lists_scrolled.is_empty() &&
+  node_looks.is_empty() &&
+  node_turns.is_empty() &&
+  list_folded_node_looks.is_empty() &&
+  view_cycle_looks.is_empty() &&
+  nav_veil_looks.is_empty() &&
+  view_shape_motion.is_empty() &&
+  !old_whole.v &&
+  old_islands.is_empty() &&
+  !tree_nodes_scope.v.0 &&
+  !c.reveal.on &&
+  pure_tree_inert_ctx &&
+  underlay_painter_hook.v is None &&
+  !tree_gliding(c.clock) &&
+  !tree_edge_moving()
+  let mut shift_ok = true
+  if can_track_geom {
+    match view_app.v {
+      Some(tree) => {
+        let (places_rev, laids, order_len, order_stamp, _sel_rev, words_redone, held_under, stable) = tree.sel_geometry_rev()
+        if stable && tree.node_looks_n == 0 {
+          let tid = tree.phys_id()
+          let off_rev = view_offset_rev.v
+          let mv_rev = moves_said.v
+          let dr_rev = tree_fields_rev.v + tree_doc_blocks_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v + tree.slid_rev()
+          let wz = words_zoom.v
+          let prev = present_shift_key
+          if prev.valid &&
+          prev.tree_id == tid &&
+          prev.places_rev == places_rev &&
+          prev.laids == laids &&
+          prev.order_len == order_len &&
+          prev.order_stamp == order_stamp &&
+          prev.words_redone == words_redone &&
+          prev.held_under == held_under &&
+          prev.offset_rev == off_rev &&
+          prev.moves_rev == mv_rev &&
+          prev.draws_rev == dr_rev &&
+          prev.scale == c.scale &&
+          prev.win_w == c.window_w &&
+          prev.win_h == c.window_h &&
+          prev.words_zoom == wz {
+            // (words said again in boxes that stay put may be the next lines', slid up a row, which no count says: the
+            // scan left out only where the last ones found no shift, and done again every eighth such frame)
+            if prev.misses >= 3 && prev.skipped < 7 { shift_ok = false }
+          } else {
+            prev.misses = 0
+            prev.skipped = 0
+          }
+          prev.valid = true
+          prev.tree_id = tid
+          prev.places_rev = places_rev
+          prev.laids = laids
+          prev.order_len = order_len
+          prev.order_stamp = order_stamp
+          prev.words_redone = words_redone
+          prev.held_under = held_under
+          prev.offset_rev = off_rev
+          prev.moves_rev = mv_rev
+          prev.draws_rev = dr_rev
+          prev.scale = c.scale
+          prev.win_w = c.window_w
+          prev.win_h = c.window_h
+          prev.words_zoom = wz
+        } else {
+          present_shift_key.valid = false
+        }
+      }
+      Option::None => present_shift_key.valid = false
+    }
+  } else {
+    present_shift_key.valid = false
+  }
   let parts = match moved {
     Some(parts) => parts
     Option::None =>
     if physical_equal(buf, c.inst) {
-      presented.next_taking(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
+      presented.next_taking(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=shift_ok, step_skip?=step_skip)
     } else {
-      presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
+      presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=shift_ok, step_skip?=step_skip)
     }
   }
   presented_whole_reason.v = presented.whole_reason()
@@ -1002,6 +1087,17 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   } else {
     0.0
   })
+  if present_shift_key.valid && moved is None && !parts.is_empty() {
+    if presented_share.v < 0.1 || presented.shift() is Some(_) {
+      present_shift_key.misses = 0
+      present_shift_key.skipped = 0
+    } else if shift_ok {
+      present_shift_key.misses += 1
+      present_shift_key.skipped = 0
+    } else {
+      present_shift_key.skipped += 1
+    }
+  }
   // (what of it cannot be seen left out: drawn the same, to the byte, with less to draw; where only its lists' headers
   // moved, those alone asked again)
   let occluded = if heads_moved {

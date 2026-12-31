@@ -1530,6 +1530,75 @@ let presented_parts : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide performance/telemetry/journal state
 let presented_whole_reason : signals::Ref[Int] = signals::ref_new(0)
 
+// Previous presented frame's geometry and draw-revision snapshot for `h_present`'s `shift_ok` gate:
+// combines exact invalidation signals (`Tree::slid_rev` for in-place content slides and `Field`
+// scroll-offset invalidation in layout) with an adaptive miss/probe gate (skip Damage's shift
+// scan after 3 consecutive large redraws with no shift found, then re-probe every 8th such frame).
+struct PresentShiftKey {
+  mut valid : Bool
+  mut tree_id : Int
+  mut places_rev : Int
+  mut laids : Int
+  mut order_len : Int
+  mut order_stamp : Int
+  mut words_redone : Int
+  mut held_under : Int
+  mut offset_rev : Int
+  mut moves_rev : Int
+  mut draws_rev : Int
+  mut scale : Double
+  mut win_w : Double
+  mut win_h : Double
+  mut words_zoom : Double
+  // frames running of this key that drew much of the window anew with no shift found, and those of them not scanned since
+  mut misses : Int
+  mut skipped : Int
+}
+
+fn PresentShiftKey::none() -> PresentShiftKey {
+  PresentShiftKey::{
+    valid: false,
+    tree_id: -1,
+    places_rev: 0,
+    laids: 0,
+    order_len: 0,
+    order_stamp: 0,
+    words_redone: 0,
+    held_under: 0,
+    offset_rev: 0,
+    moves_rev: 0,
+    draws_rev: 0,
+    scale: 0.0,
+    win_w: 0.0,
+    win_h: 0.0,
+    words_zoom: 1.0,
+    misses: 0,
+    skipped: 0,
+  }
+}
+
+fn PresentShiftKey::window_put(self : PresentShiftKey, o : PresentShiftKey) -> Unit {
+  self.valid = o.valid
+  self.tree_id = o.tree_id
+  self.places_rev = o.places_rev
+  self.laids = o.laids
+  self.order_len = o.order_len
+  self.order_stamp = o.order_stamp
+  self.words_redone = o.words_redone
+  self.held_under = o.held_under
+  self.offset_rev = o.offset_rev
+  self.moves_rev = o.moves_rev
+  self.draws_rev = o.draws_rev
+  self.scale = o.scale
+  self.win_w = o.win_w
+  self.win_h = o.win_h
+  self.words_zoom = o.words_zoom
+  self.misses = o.misses
+  self.skipped = o.skipped
+}
+
+let present_shift_key : PresentShiftKey = PresentShiftKey::none()
+
 struct SecretClipboardState {
   mut highest_confirmed_seq : Int
   mut active_seq : Int

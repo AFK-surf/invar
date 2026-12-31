@@ -1696,6 +1696,10 @@ fn Ctx::lay_out_field_inner(self : Ctx, st : EditorState, fb : FieldBox, focused
     defer_follow=defer_follow,
     force_follow=force_follow,
   )
+  // (its words slid in their box, nothing laid out or placed anew: a shift looked for as this frame is presented)
+  if st.scroll_x != sx || st.scroll != sy {
+    present_shift_key.valid = false
+  }
   st.scroll_x = sx
   if follow_changed && !defer_follow {
     st.followed = now

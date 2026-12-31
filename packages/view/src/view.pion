@@ -817,6 +817,8 @@ pub struct Tree {
   // the count as it was last painted (Tree::drawn_rev_taken): what was made past it, nobody has seen
   priv mut painted_rev : Int
   priv mut places_rev : Int
+  // the count of what a node draws said again where that may slide it, nothing laid out or placed (Tree::slid_rev)
+  priv mut slid_rev : Int
   priv mut sel_rev : Int
   // per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
   priv slot_order_revs : collections::OrderedMap[Int, signals::Signal[Int]]
@@ -1656,6 +1658,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     drawn_revs: 1,
     painted_rev: 0,
     places_rev: 0,
+    slid_rev: 0,
     sel_rev: 0,
     slot_order_revs: collections::ordered_map_new(),
     holder_specs: collections::ordered_map_new(),
@@ -9304,6 +9307,7 @@ pub fn View::carries_until(self : View, ends : () -> Double) -> View {
 
 ///|
 fn apply_rects(tree : Tree, at : Int, value : Array[paint::Rect]) -> Unit {
+  tree.slid_rev = tree.slid_rev + 1
   tree.nodes[at].set_look_rects(tree, at, value)
 }
 
@@ -9884,7 +9888,10 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 /// also bounds descendant input to that reshaped box (the container itself stays hit as laid out).
 
 pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
-  self.bind(loc=loc, .GroundDrawn, d, .Place, fn(tree, at, d) { tree.nodes[at].set_look_ground_drawn(d) })
+  self.bind(loc=loc, .GroundDrawn, d, .Place, fn(tree, at, d) {
+    tree.slid_rev = tree.slid_rev + 1
+    tree.nodes[at].set_look_ground_drawn(d)
+  })
   self
 }
 
@@ -24264,6 +24271,13 @@ pub fn Tree::drawn_rev(self : Tree, id : NodeId) -> Int {
 /// (Tree::placed_by_clock), node `id` is drawn where it was.
 pub fn Tree::places_rev(self : Tree) -> Int {
   self.places_rev
+}
+
+///|
+/// The count of View::rects, View::ground_drawn and View::glyphs_by said again: what a node draws may slide by them with
+/// nothing laid out or placed anew (Tree::places_rev and Tree::sel_geometry_rev as they were).
+pub fn Tree::slid_rev(self : Tree) -> Int {
+  self.slid_rev
 }
 
 ///|
