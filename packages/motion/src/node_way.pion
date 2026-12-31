@@ -302,7 +302,8 @@ fn NodeWay::note_mid_flight(
 
 ///|
 /// Off to `to` as `spec` says from `n`'s cause's moment, from where it is then (as fast as it goes then, or at
-/// `velocity` per second); its end a moment of `n`'s, what reads it told then.
+/// `velocity` per second); its end a moment of `n`'s, what reads it told then. When `view::answering_now()` holds,
+/// stops any in-flight way and puts `to` immediately (preserving any `axis` registration).
 /// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
 /// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`. `axis`: the measure of `n` it drives
 /// (NodeWay::drives), its turns told there so sizes_steady lets their speed crests pass.
@@ -314,6 +315,10 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   match axis {
     Some(ax) => self.drives(n, ax)
     Option::None => ()
+  }
+  if view::answering_now() {
+    self.put(to, loc=loc)
+    return
   }
   // (one that is no speed told as none: said again to where it goes, it would set off anew)
   let velocity = speed_said(velocity)
@@ -356,9 +361,14 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 ///|
 /// Start at `from` at the moment `at` and tell `n` when the way ends. An explicit `velocity` is in units per second.
 /// Pass zero to start at rest. An omitted or nonfinite velocity keeps the previous way's speed at `at` and emits
-/// mid-flight reversal/brake/turn notifications when redirecting a running way.
+/// mid-flight reversal/brake/turn notifications when redirecting a running way. When `view::answering_now()` holds,
+/// stops any in-flight way and puts `to` immediately.
 
 pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, origin_shifted~ : Bool = false, discontinuous~ : Bool = false, loc~ : String = "") -> Unit {
+  if view::answering_now() {
+    self.put(to, loc=loc)
+    return
+  }
   let vel_said = speed_said(velocity)
   let was_going = vel_said is Option::None && self.way.goes_at(at)
   let (cur, vel) = if was_going { self.way.at(at) } else { (0.0, 0.0) }
