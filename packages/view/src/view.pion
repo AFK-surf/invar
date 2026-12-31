@@ -13807,9 +13807,13 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           // (past the slop by how far the finger itself went: the drag begins where it is now)
           if !moved.v && ((d.wx - o.wx).abs() > slop || (d.wy - o.wy).abs() > slop) {
             moved.v = true
-            match self.live() {
-              Some(n) => n.set_yields(false)
-              Option::None => ()
+            // A diagonal move can rule out a tap before it goes far enough along the
+            // scroll axis. With no drag of its own a finger can still yield to the list.
+            if drag is Some(_) || first.v || held.v || !self.window_down_is_finger() {
+              match self.live() {
+                Some(n) => n.set_yields(false)
+                Option::None => ()
+              }
             }
             (cancel_hold.v)()
             cancel_hold.v = fn() { }
