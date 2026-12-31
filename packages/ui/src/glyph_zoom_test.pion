@@ -1,4 +1,7 @@
+import "paint"
+import "pixels"
 import "signals"
+import "text"
 import "view"
 
 test "glyph zoom uses quarter octaves and caps node magnification" {
@@ -75,4 +78,678 @@ test "glyph zoom reuses atlas entries while mixed text wraps and hit-tests at ac
   t.frame()
   debug_assert(t.fake.glyphs_put == crossing, "returning to a warm bucket does not upload again")
   t.dispose()
+}
+
+fn gz_inst_eq(a : Array[Float], b : Array[Float], label : String) -> Unit {
+  debug_assert(a.length() == b.length(), "\{label}: inst length \{a.length()} != \{b.length()}")
+  for i in 0..<a.length() {
+    debug_assert(a[i].to_bits() == b[i].to_bits(), "\{label}: inst[\{i}] \{a[i]} != \{b[i]}")
+  }
+}
+
+fn gz_inst_eq_no_atlas_xy(a : Array[Float], b : Array[Float], label : String) -> Unit {
+  debug_assert(a.length() == b.length(), "\{label}: length \{a.length()} != \{b.length()}")
+  let mut i = 0
+  while i < a.length() {
+    let slot = i % inst_size
+    let base = i - slot
+    let kind = a[base + 5].to_double()
+    let is_glyph_uv_xy = (kind == 1.0 || kind == 3.0 || kind == 7.0) && (slot == 12 || slot == 13)
+    if !is_glyph_uv_xy {
+      debug_assert(a[i].to_bits() == b[i].to_bits(), "\{label}: inst[\{i}] \{a[i]} != \{b[i]}")
+    }
+    i += 1
+  }
+}
+
+fn gz_ref_insts(build : (view::View) -> Unit, zoom : signals::Signal[Double], scales : Array[Double], scale : Double, web_lines_on~ : Bool = false, whole_px_on~ : Bool = false) -> Array[Array[Float]] {
+  let outs : Array[Array[Float]] = []
+  let mut restore_metrics = fn() {}
+  zoom.set(scales[0])
+  let t = Tester::tree(build, w=400.0, h=300.0, scale=scale, begun=fn() {
+    set_view_blocks_enabled(false)
+    set_web_lines(web_lines_on)
+    if whole_px_on {
+      restore_metrics = fslc_install_metrics(true)
+    }
+    view_paint_work_reset()
+  })
+  st_sized_glyphs(t)
+  let w0 = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && w0.made > 0 && w0.copied == 0, "reference frame 0 must bypass view_blocks (made=\{w0.made}, copied=\{w0.copied})")
+  outs.push(t.presented_instances())
+  for i in 1..<scales.length() {
+    let before = view_paint_work_now()
+    zoom.set(scales[i])
+    t.frame()
+    let after = view_paint_work_now()
+    debug_assert(!view_blocks_enabled.v && after.made > before.made && after.copied == before.copied, "reference frame \{i} (s=\{scales[i]}) must bypass view_blocks (made \{before.made} -> \{after.made}, copied \{before.copied} -> \{after.copied})")
+    outs.push(t.presented_instances())
+  }
+  t.dispose()
+  restore_metrics()
+  set_view_blocks_enabled(true)
+  outs
+}
+
+fn gz_block_of(nid : view::NodeId, label : String) -> ViewBlock {
+  match view_blocks.get_at(nid.at, nid.gen) {
+    Option::Some(b) => b
+    Option::None => {
+      debug_assert(false, "\{label}: expected cached ViewBlock")
+      panic("missing ViewBlock")
+    }
+  }
+}
+
+test "view_blocks caches plain text by glyph_zoom_bucket across s > 1.0 and matches uncached output" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let zoom = signals::signal(1.01)
+  let mut nid = view::NodeId::{ at: -1, gen: 0 }
+  let make_tree = fn(root : view::View) {
+    let node = root.box(fn(b : view::View) {
+      let _ = b.width(180.0).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0)).words("Hello bucketed scaling")
+    })
+    nid = node.id()
+  }
+  let t = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() { set_web_lines(false) })
+  st_sized_glyphs(t)
+  let b1 = gz_block_of(nid, "s=1.01")
+  debug_assert((b1.bits & vb_draw_scale_exact) == 0L, "plain text must not set vb_draw_scale_exact")
+  debug_assert(b1.scale == 2.0 && (b1.zoom - 1.0).abs() < 1.0e-9, "bucket 1.0 stores glyph_scale=2.0, glyph_zoom=1.0")
+  let check_scales : Array[Double] = [1.01]
+  let got_insts : Array[Array[Float]] = [t.presented_instances()]
+
+  // Same glyph_zoom_bucket (1.0): 1.01 -> 1.02 -> 1.03 must hit view_blocks with zero rebuilds.
+  for s in [1.02, 1.03] {
+    let before_made = view_paint_work_now().made
+    let before_copied = view_paint_work_now().copied
+    zoom.set(s)
+    t.frame()
+    let after = view_paint_work_now()
+    debug_assert(after.made == before_made, "s=\{s} in bucket 1.0 must reuse cached ViewBlock (made \{before_made} -> \{after.made})")
+    debug_assert(after.copied > before_copied, "s=\{s} must copy cached ViewBlock")
+    check_scales.push(s)
+    got_insts.push(t.presented_instances())
+  }
+
+  // Oscillate like motion (0.94 + 0.08 * sin): crosses 1.0 repeatedly inside bucket 1.0 with zero rebuilds.
+  let warm_made = view_paint_work_now().made
+  for i in 1..=20 {
+    let s = 0.94 + 0.08 * (i.to_double() * 0.35).sin()
+    zoom.set(s)
+    t.frame()
+    debug_assert(view_paint_work_now().made == warm_made, "oscillation step \{i} (s=\{s}) must stay cached")
+    check_scales.push(s)
+    got_insts.push(t.presented_instances())
+  }
+
+  // Same higher bucket (1.1892...): 1.15 -> 1.20 -> 1.25 builds once then hits.
+  zoom.set(1.15)
+  t.frame()
+  let high_made = view_paint_work_now().made
+  let bh = gz_block_of(nid, "s=1.15")
+  let want_b1 = glyph_zoom_bucket(1.15)
+  debug_assert(bh.scale == 2.0 * want_b1 && (bh.zoom - want_b1).abs() < 1.0e-9, "bucketed higher scale stored")
+  check_scales.push(1.15)
+  got_insts.push(t.presented_instances())
+  for s in [1.20, 1.25] {
+    zoom.set(s)
+    t.frame()
+    debug_assert(view_paint_work_now().made == high_made, "s=\{s} in same higher bucket must hit cache")
+    check_scales.push(s)
+    got_insts.push(t.presented_instances())
+  }
+
+  // Cross bucket boundaries: 1.08 (1.0) -> 1.10 (1.1892...) -> 1.30 (1.4142...) -> 1.05 (1.0) -> 1.00 (1.0).
+  zoom.set(1.08)
+  t.frame()
+  let m_108 = view_paint_work_now().made
+  let b_108 = gz_block_of(nid, "s=1.08")
+  debug_assert(b_108.scale == 2.0, "s=1.08 uses bucket 1.0")
+  zoom.set(1.10)
+  t.frame()
+  let m_110 = view_paint_work_now().made
+  debug_assert(m_110 == m_108 + 1, "crossing 1.08 -> 1.10 must rebuild")
+  debug_assert(gz_block_of(nid, "s=1.10").scale == 2.0 * glyph_zoom_bucket(1.10), "s=1.10 stores next bucket")
+  zoom.set(1.30)
+  t.frame()
+  let m_130 = view_paint_work_now().made
+  debug_assert(m_130 == m_110 + 1, "crossing 1.10 -> 1.30 must rebuild")
+  debug_assert(gz_block_of(nid, "s=1.30").scale == 2.0 * glyph_zoom_bucket(1.30), "s=1.30 stores sqrt(2) bucket")
+  zoom.set(1.05)
+  t.frame()
+  let m_105 = view_paint_work_now().made
+  debug_assert(m_105 == m_130 + 1, "crossing 1.30 -> 1.05 must rebuild")
+  debug_assert(gz_block_of(nid, "s=1.05").scale == 2.0, "s=1.05 returns to bucket 1.0")
+  zoom.set(1.00)
+  t.frame()
+  debug_assert(view_paint_work_now().made == m_105, "1.05 -> 1.00 shares bucket 1.0 and must hit")
+  t.dispose()
+
+  let ref_insts = gz_ref_insts(make_tree, zoom, check_scales, 2.0)
+  set_web_lines(was_web)
+  for i in 0..<check_scales.length() {
+    gz_inst_eq(got_insts[i], ref_insts[i], "plain step=\{i} s=\{check_scales[i]}")
+  }
+}
+
+test "view_blocks keeps exact scale/zoom matching for picture, shapes, lines, halo, rich grounds, run lines, and glyphs_by" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let vec = pixels::Vector::{
+    w: 16.0,
+    h: 16.0,
+    layers: [pixels::VectorPath::{ d: "M 1 1 L 15 1 L 15 15 L 1 15 Z", fill: 0xFF0000FFL, stroke: 0L, width: 0.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }],
+  }
+  let sq = paint::shape_of([([1.0, 1.0, 15.0, 1.0, 15.0, 15.0, 1.0, 15.0], true)], fill=0x0088FFFFL)
+  let run_ground = [text::span("Pill", bg=0xEEEEEEFFL, ground=Some(text::ground(room=0.15, height=1.2)))]
+  let run_line = [text::span("Under", underline=true)]
+  let poly = paint::line([(5.0, 20.0), (35.0, 20.0), (65.0, 20.0)], width=3.2, color=0x44556680L)
+
+  let assert_exact_rebuilds = fn(label : String, w : Double, h : Double, expect_insts : Int, decorate : (view::View) -> Unit) {
+    let zoom = signals::signal(1.01)
+    let mut nid = view::NodeId::{ at: -1, gen: 0 }
+    let make_tree = fn(root : view::View) {
+      let node = root.box(fn(b : view::View) {
+        b.size(w, h).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
+        decorate(b)
+      })
+      nid = node.id()
+    }
+    let t = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() { set_web_lines(false) })
+    st_sized_glyphs(t)
+    let b1 = gz_block_of(nid, label)
+    debug_assert((b1.bits & vb_draw_scale_exact) != 0L, "\{label}: must set vb_draw_scale_exact")
+    debug_assert(b1.scale == 2.0 * 1.01, "\{label}: must store exact unbucketed scale")
+    let check_scales = [1.01, 1.02, 1.03]
+    let got_insts : Array[Array[Float]] = [t.presented_instances()]
+    for s in [1.02, 1.03] {
+      let before = view_paint_work_now().made
+      zoom.set(s)
+      t.frame()
+      let after = view_paint_work_now().made
+      debug_assert(after == before + 1, "\{label}: s=\{s} must rebuild on exact scale change (\{before} -> \{after})")
+      debug_assert(gz_block_of(nid, label).scale == 2.0 * s, "\{label}: updated exact scale at s=\{s}")
+      let cur = t.presented_instances()
+      if expect_insts >= 0 {
+        debug_assert(cur.length() == expect_insts * inst_size, "\{label} s=\{s}: expected \{expect_insts} instances, got \{cur.length() / inst_size}")
+      }
+      got_insts.push(cur)
+    }
+    t.dispose()
+
+    let ref_insts = gz_ref_insts(make_tree, zoom, check_scales, 2.0)
+    for i in 0..<check_scales.length() {
+      gz_inst_eq(got_insts[i], ref_insts[i], "\{label} s=\{check_scales[i]}")
+    }
+  }
+
+  assert_exact_rebuilds("has_picture", 24.0, 24.0, -1, fn(b : view::View) { b.picture(Some(vec)) })
+  assert_exact_rebuilds("shapes", 160.0, 40.0, -1, fn(b : view::View) { b.shapes(fn() { [sq] }) })
+  assert_exact_rebuilds("shapes+words", 160.0, 40.0, -1, fn(b : view::View) { b.shapes(fn() { [sq] }).words("Label") })
+  assert_exact_rebuilds("words+translucent_polyline", 160.0, 40.0, 9, fn(b : view::View) { b.words("A").lines([poly]) })
+  assert_exact_rebuilds("halo", 160.0, 40.0, -1, fn(b : view::View) { b.words("Halo").words_halo((3.0, 0x000000FFL)) })
+  assert_exact_rebuilds("rich_grounds", 160.0, 40.0, -1, fn(b : view::View) { b.words_runs(run_ground) })
+  assert_exact_rebuilds("rich_run_lines", 160.0, 40.0, -1, fn(b : view::View) { b.words_runs(run_line) })
+  assert_exact_rebuilds("glyphs_by", 160.0, 40.0, -1, fn(b : view::View) { b.words("Look").glyphs_by(0, fn(_ : Int, _ : view::GlyphAt) { view::GlyphLook::still() }) })
+  set_web_lines(was_web)
+}
+
+test "view_blocks keeps exact scale/zoom matching under web_lines and whole_pixel_lines" {
+  let was_web = web_lines_on()
+  let assert_web_exact = fn(label : String, decorate : (view::View) -> Unit) {
+    let zoom = signals::signal(1.01)
+    let mut nid = view::NodeId::{ at: -1, gen: 0 }
+    let make_tree = fn(root : view::View) {
+      let node = root.box(fn(b : view::View) {
+        b.size(180.0, 60.0).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
+        decorate(b)
+      })
+      nid = node.id()
+    }
+    let t = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() { set_web_lines(true) })
+    st_sized_glyphs(t)
+    let b1 = gz_block_of(nid, label)
+    debug_assert((b1.bits & vb_draw_scale_exact) != 0L, "\{label}: must set vb_draw_scale_exact under web_lines")
+    debug_assert(b1.scale == 2.0 * 1.01, "\{label}: must store exact scale under web_lines")
+    let before = view_paint_work_now().made
+    let got0 = t.presented_instances()
+    zoom.set(1.05)
+    t.frame()
+    let after = view_paint_work_now().made
+    debug_assert(after == before + 1, "\{label}: s=1.05 must rebuild under web_lines (\{before} -> \{after})")
+    let got1 = t.presented_instances()
+    t.dispose()
+
+    let refs = gz_ref_insts(make_tree, zoom, [1.01, 1.05], 2.0, web_lines_on=true)
+    gz_inst_eq(got0, refs[0], "\{label} web_lines s=1.01")
+    gz_inst_eq(got1, refs[1], "\{label} web_lines s=1.05")
+  }
+
+  assert_web_exact("web_plain", fn(b : view::View) { b.words("Hello") |> ignore })
+  assert_web_exact("web_rich", fn(b : view::View) { b.words_runs([text::plain("Hello"), text::span(" world", bold=true)]) |> ignore })
+  assert_web_exact("web_placed", fn(b : view::View) { b.words_placed([text::placed_span("Hello", 0.0)]) |> ignore })
+  set_web_lines(false)
+
+  let assert_whole_px_exact = fn(label : String, scales : Array[Double], decorate : (view::View) -> Unit) {
+    let zoom = signals::signal(scales[0])
+    let mut nid = view::NodeId::{ at: -1, gen: 0 }
+    let mut restore_metrics = fn() {}
+    let make_tree = fn(root : view::View) {
+      let node = root.box(fn(b : view::View) {
+        b.size(180.0, 60.0).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
+        decorate(b)
+      })
+      nid = node.id()
+    }
+    let t = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() {
+      set_web_lines(false)
+      restore_metrics = fslc_install_metrics(true)
+    })
+    st_sized_glyphs(t)
+    let b1 = gz_block_of(nid, label)
+    debug_assert((b1.bits & vb_draw_scale_exact) != 0L, "\{label}: must set vb_draw_scale_exact under whole_pixel_lines")
+    debug_assert(b1.scale == 2.0 * scales[0], "\{label}: must store exact scale under whole_pixel_lines")
+    let got_insts : Array[Array[Float]] = [t.presented_instances()]
+    for i in 1..<scales.length() {
+      let before = view_paint_work_now().made
+      zoom.set(scales[i])
+      t.frame()
+      let after = view_paint_work_now().made
+      debug_assert(after == before + 1, "\{label}: s=\{scales[i]} must rebuild under whole_pixel_lines (\{before} -> \{after})")
+      got_insts.push(t.presented_instances())
+    }
+    t.dispose()
+    restore_metrics()
+
+    let refs = gz_ref_insts(make_tree, zoom, scales, 2.0, whole_px_on=true)
+    for i in 0..<scales.length() {
+      gz_inst_eq(got_insts[i], refs[i], "\{label} whole_px s=\{scales[i]}")
+    }
+  }
+
+  assert_whole_px_exact("whole_px_multiline", [1.01, 1.03], fn(b : view::View) { b.words("Hello\nWorld") |> ignore })
+  assert_whole_px_exact("whole_px_rich", [1.01, 1.03], fn(b : view::View) { b.words_runs([text::plain("Hello"), text::span(" world", bold=true)]) |> ignore })
+  assert_whole_px_exact("whole_px_placed", [1.01, 1.03], fn(b : view::View) { b.words_placed([text::placed_span("Hello", 0.0)]) |> ignore })
+
+  // Registered face (slot 7) reporting whole_px=0 while default style=0 reports whole_px=1:
+  // text_line_set still queries style=0, so plain words and words_placed must keep exact scale.
+  let install_face7_non_whole_px = fn() -> () -> Unit {
+    let host = hostapi::host()
+    let metrics_was = host.font_metrics
+    let base_was = host.font_metrics_base
+    let fill = fn(size : Double, style : Int, out : FixedArray[Double], include_cjk : Bool) -> Unit {
+      let k = size / 17.0
+      let is_default = hostapi::face_of_style(style) == 0
+      let mut asc = 16.47 * k
+      let mut desc = 4.10 * k
+      let mut line = (size * 1.42).round()
+      let mut cjk_asc = 19.72 * k
+      let mut cjk_desc = 4.90 * k
+      if is_default {
+        asc = asc.ceil()
+        desc = desc.ceil()
+        line = (asc + desc + 2.0).ceil()
+        cjk_asc = cjk_asc.ceil()
+        cjk_desc = cjk_desc.ceil()
+      }
+      out[0] = asc
+      out[1] = desc
+      out[2] = line
+      out[3] = if include_cjk { cjk_asc } else { -1.0 }
+      out[4] = if include_cjk { cjk_desc } else { -1.0 }
+      out[5] = if is_default { 1.0 } else { 0.0 }
+    }
+    host.font_metrics = fn(size, _weight, style, out) { fill(size, style, out, true) }
+    host.font_metrics_base = Some(fn(size, _weight, style, out) { fill(size, style, out, false) })
+    words_forgotten()
+    fn() {
+      host.font_metrics = metrics_was
+      host.font_metrics_base = base_was
+      words_forgotten()
+    }
+  }
+  let assert_face7_default_whole_px = fn(label : String, decorate : (view::View) -> Unit) {
+    let zoom = signals::signal(1.0)
+    let mut nid = view::NodeId::{ at: -1, gen: 0 }
+    let mut restore_metrics = fn() {}
+    let make_tree = fn(root : view::View) {
+      let node = root.box(fn(b : view::View) {
+        b.size(180.0, 60.0).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0)).words_face(Some(7))
+        decorate(b)
+      })
+      nid = node.id()
+    }
+    let t = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() {
+      set_web_lines(false)
+      restore_metrics = install_face7_non_whole_px()
+    })
+    st_sized_glyphs(t)
+    let b0 = gz_block_of(nid, label)
+    debug_assert((b0.bits & vb_draw_scale_exact) != 0L, "\{label}: must set vb_draw_scale_exact from default style=0 whole_pixel_lines")
+    debug_assert(b0.scale == 2.0, "\{label}: must store exact scale 2.0")
+    let got0 = t.presented_instances()
+    let before = view_paint_work_now().made
+    zoom.set(1.03)
+    t.frame()
+    let after = view_paint_work_now().made
+    debug_assert(after == before + 1, "\{label}: s=1.03 must rebuild (\{before} -> \{after})")
+    let got1 = t.presented_instances()
+    t.dispose()
+    restore_metrics()
+
+    let mut restore_ref = fn() {}
+    zoom.set(1.0)
+    let tr = Tester::tree(make_tree, w=400.0, h=300.0, scale=2.0, begun=fn() {
+      set_view_blocks_enabled(false)
+      set_web_lines(false)
+      restore_ref = install_face7_non_whole_px()
+      view_paint_work_reset()
+    })
+    st_sized_glyphs(tr)
+    let w0 = view_paint_work_now()
+    debug_assert(!view_blocks_enabled.v && w0.made > 0 && w0.copied == 0, "\{label} ref frame 0 must bypass view_blocks")
+    let ref0 = tr.presented_instances()
+    zoom.set(1.03)
+    tr.frame()
+    let w1 = view_paint_work_now()
+    debug_assert(!view_blocks_enabled.v && w1.made > w0.made && w1.copied == w0.copied, "\{label} ref frame 1 must bypass view_blocks")
+    let ref1 = tr.presented_instances()
+    tr.dispose()
+    restore_ref()
+    set_view_blocks_enabled(true)
+
+    gz_inst_eq(got0, ref0, "\{label} s=1.0")
+    gz_inst_eq(got1, ref1, "\{label} s=1.03")
+  }
+  assert_face7_default_whole_px("face7_whole_px_plain", fn(b : view::View) { b.words("Hello\nWorld") |> ignore })
+  assert_face7_default_whole_px("face7_whole_px_placed", fn(b : view::View) { b.words_placed([text::placed_span("Hello", 0.0)]) |> ignore })
+  set_web_lines(was_web)
+}
+
+test "view_blocks bucket cache handles 1.0905077 boundary, subpixel move to settle, shot scales, eviction, and glyphs_ahead" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  // 1. Exact 2^(1/8) (~1.0905077) boundary.
+  let zoom = signals::signal(1.09)
+  let mut nid = view::NodeId::{ at: -1, gen: 0 }
+  let make_plain = fn(root : view::View) {
+    let node = root.box(fn(b : view::View) {
+      let _ = b.width(180.0).scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0)).words("Boundary check")
+    })
+    nid = node.id()
+  }
+  let t = Tester::tree(make_plain, w=400.0, h=300.0, scale=2.0, begun=fn() { set_web_lines(false) })
+  st_sized_glyphs(t)
+  debug_assert(glyph_zoom_bucket(1.09) == 1.0 && glyph_zoom_bucket(1.091) > 1.0, "1.09 and 1.091 must straddle 2^(1/8)")
+  let m0 = view_paint_work_now().made
+  zoom.set(1.089)
+  t.frame()
+  debug_assert(view_paint_work_now().made == m0, "1.09 -> 1.089 stays in bucket 1.0")
+  zoom.set(1.091)
+  t.frame()
+  debug_assert(view_paint_work_now().made == m0 + 1, "1.09 -> 1.091 crosses 2^(1/8) and must rebuild")
+  debug_assert(gz_block_of(nid, "s=1.091").scale == 2.0 * glyph_zoom_bucket(1.091), "s=1.091 stores next bucket")
+
+  // 2. Atlas eviction inside the same bucket forces a rebuild with exact output parity.
+  let kept_key = gz_block_of(nid, "before evict").kept.key[0]
+  let m_before_evict = view_paint_work_now().made
+  glyph_gone(kept_key)
+  zoom.set(1.095)
+  t.frame()
+  debug_assert(view_paint_work_now().made == m_before_evict + 1, "evicted glyph must rebuild even within same bucket")
+  let got_after_evict = t.presented_instances()
+  t.dispose()
+
+  zoom.set(1.09)
+  let tr_ev = Tester::tree(make_plain, w=400.0, h=300.0, scale=2.0, begun=fn() {
+    set_view_blocks_enabled(false)
+    set_web_lines(false)
+    view_paint_work_reset()
+  })
+  st_sized_glyphs(tr_ev)
+  let ev_w0 = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && ev_w0.made > 0 && ev_w0.copied == 0, "evict ref frame 0 uncached")
+  zoom.set(1.089)
+  tr_ev.frame()
+  let ev_w1 = view_paint_work_now()
+  debug_assert(ev_w1.made > ev_w0.made && ev_w1.copied == ev_w0.copied, "evict ref frame 1 uncached")
+  zoom.set(1.091)
+  tr_ev.frame()
+  let ev_before = view_paint_work_now()
+  debug_assert(ev_before.made > ev_w1.made && ev_before.copied == ev_w1.copied, "evict ref frame 2 uncached")
+  glyph_gone(kept_key)
+  zoom.set(1.095)
+  tr_ev.frame()
+  let ev_after = view_paint_work_now()
+  debug_assert(ev_after.made > ev_before.made && ev_after.copied == ev_before.copied, "evict ref final uncached")
+  let ref_after_evict = tr_ev.presented_instances()
+  tr_ev.dispose()
+  set_view_blocks_enabled(true)
+  gz_inst_eq(got_after_evict, ref_after_evict, "after eviction s=1.095")
+
+  // 3. Same-bucket subpixel move while sliding (including eviction mid-slide) -> settle at rest matches forced redraw.
+  let pos = signals::signal((10.0, 12.0))
+  let mv = signals::signal(true)
+  let s_move = signals::signal(1.02)
+  let mut move_id = view::NodeId::{ at: -1, gen: 0 }
+  let make_moving = fn(root : view::View) {
+    let _ = root.box(fn(clock : view::View) {
+      let _ = clock.width(fn() {
+        if mv.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    let node = root.box(fn(b : view::View) {
+      let _ = b.width(180.0).offset(fn() { pos.get() }).scale(view::Live::By(fn() { s_move.get() }), about=view::Pivot::At(0.0, 0.0)).words("Sliding bucket text")
+    })
+    move_id = node.id()
+  }
+  let tm = Tester::tree(make_moving, w=400.0, h=300.0, scale=2.0, begun=fn() { set_web_lines(false) })
+  st_sized_glyphs(tm)
+  let move_made = view_paint_work_now().made
+  pos.set((10.25, 12.35))
+  s_move.set(1.03)
+  tm.frame(ms=16.0)
+  let bm = gz_block_of(move_id, "sliding")
+  debug_assert(view_paint_work_now().made == move_made, "subpixel move within same bucket must reuse block while sliding")
+  debug_assert(bm.rephase_pending(), "sliding block must defer rephase while moving")
+  // Evict a glyph mid-slide: must rebuild on the next frame even while moving in the same bucket.
+  let slide_key = bm.kept.key[0]
+  glyph_gone(slide_key)
+  pos.set((10.50, 12.35))
+  s_move.set(1.04)
+  tm.frame(ms=16.0)
+  debug_assert(view_paint_work_now().made == move_made + 1, "mid-slide eviction must rebuild in same bucket")
+  mv.set(false)
+  tm.frame(ms=16.0)
+  let settled_made = view_paint_work_now().made
+  let bs = gz_block_of(move_id, "settled")
+  debug_assert(!bs.rephase_pending(), "block must settle at rest")
+  debug_assert(settled_made == move_made + 1, "settling plain rigid text rephases in place without extra rebuild")
+  let got_settled = tm.presented_instances()
+  tm.dispose()
+
+  pos.set((10.0, 12.0))
+  mv.set(true)
+  s_move.set(1.02)
+  let tr = Tester::tree(make_moving, w=400.0, h=300.0, scale=2.0, begun=fn() {
+    set_view_blocks_enabled(false)
+    set_web_lines(false)
+    view_paint_work_reset()
+  })
+  st_sized_glyphs(tr)
+  let tr_w0 = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && tr_w0.made > 0 && tr_w0.copied == 0, "settle ref frame 0 must bypass view_blocks")
+  pos.set((10.25, 12.35))
+  s_move.set(1.03)
+  tr.frame(ms=16.0)
+  let tr_w1 = view_paint_work_now()
+  debug_assert(tr_w1.made > tr_w0.made && tr_w1.copied == tr_w0.copied, "settle ref frame 1 must bypass view_blocks")
+  glyph_gone(slide_key)
+  pos.set((10.50, 12.35))
+  s_move.set(1.04)
+  tr.frame(ms=16.0)
+  let tr_before = view_paint_work_now()
+  debug_assert(tr_before.made > tr_w1.made && tr_before.copied == tr_w1.copied, "settle ref frame 2 must bypass view_blocks")
+  mv.set(false)
+  tr.frame(ms=16.0)
+  let tr_after = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && tr_after.made > tr_before.made && tr_after.copied == tr_before.copied, "settle ref must bypass view_blocks")
+  let ref_settled = tr.presented_instances()
+  tr.dispose()
+  // The uncached 4-frame run also rasterizes the intermediate moving phase at (10.25, 12.35),
+  // shifting subsequent atlas packing offsets (slots 12/13) without changing geometry/UV size.
+  gz_inst_eq_no_atlas_xy(got_settled, ref_settled, "settled subpixel move after mid-slide eviction s=1.04")
+
+  // Also check full bit-for-bit parity (including atlas u/v) when matching the deferred raster sequence.
+  pos.set((10.0, 12.0))
+  mv.set(true)
+  s_move.set(1.02)
+  let tre = Tester::tree(make_moving, w=400.0, h=300.0, scale=2.0, begun=fn() {
+    set_view_blocks_enabled(false)
+    set_web_lines(false)
+    view_paint_work_reset()
+  })
+  st_sized_glyphs(tre)
+  let tre_w0 = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && tre_w0.made > 0 && tre_w0.copied == 0, "settle exact ref frame 0 must bypass view_blocks")
+  glyph_gone(slide_key)
+  pos.set((10.50, 12.35))
+  s_move.set(1.04)
+  tre.frame(ms=16.0)
+  let tre_before = view_paint_work_now()
+  debug_assert(tre_before.made > tre_w0.made && tre_before.copied == tre_w0.copied, "settle exact ref frame 1 must bypass view_blocks")
+  mv.set(false)
+  tre.frame(ms=16.0)
+  let tre_after = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && tre_after.made > tre_before.made && tre_after.copied == tre_before.copied, "settle exact ref must bypass view_blocks")
+  let ref_exact = tre.presented_instances()
+  tre.dispose()
+  set_view_blocks_enabled(true)
+  gz_inst_eq(got_settled, ref_exact, "settled subpixel move after mid-slide eviction exact atlas s=1.04")
+
+  // 4. Capture/shot scales (1x, 2x, 3x) cache within bucket and match true uncached tree_shot_paint output.
+  for dpr in [1.0, 2.0, 3.0] {
+    let zs = signals::signal(1.01)
+    let mut sid = view::NodeId::{ at: -1, gen: 0 }
+    let make_dpr = fn(root : view::View) {
+      let node = root.box(fn(b : view::View) {
+        let _ = b.width(180.0).scale(view::Live::By(fn() { zs.get() }), about=view::Pivot::At(0.0, 0.0)).words("Shot scale check")
+      })
+      sid = node.id()
+    }
+    let ts = Tester::tree(make_dpr, w=400.0, h=300.0, scale=dpr, begun=fn() { set_web_lines(false) })
+    st_sized_glyphs(ts)
+    let b0 = gz_block_of(sid, "dpr=\{dpr}")
+    debug_assert(b0.scale == dpr && (b0.zoom - 1.0).abs() < 1.0e-9, "dpr=\{dpr}: bucket 1.0 scale")
+    let made0 = view_paint_work_now().made
+    let got_dpr : Array[Array[Float]] = [ts.presented_instances()]
+    zs.set(1.02)
+    ts.frame()
+    debug_assert(view_paint_work_now().made == made0, "dpr=\{dpr}: s=1.02 must hit cache")
+    got_dpr.push(ts.presented_instances())
+    let prev_shooting = shooting.v
+    shooting.v = true
+    zs.set(1.03)
+    ts.frame()
+    shooting.v = prev_shooting
+    debug_assert(view_paint_work_now().made == made0, "dpr=\{dpr}: shooting s=1.03 must hit bucket cache")
+    got_dpr.push(ts.presented_instances())
+    // Direct tree_shot_paint (which swaps in empty view_blocks and saves/restores view_paint_work)
+    // matches an uncached tree_shot_paint across DPR 1x/2x/3x.
+    let shot_tr = collections::opt_unwrap(view_tree())
+    let ctx = g()
+    ctx.ninst = 0
+    push_clip(0.0, 0.0, 400.0, 300.0)
+    ctx.tree_shot_paint(shot_tr)
+    pop_clip()
+    let got_shot : Array[Float] = []
+    for k in 0..<(ctx.ninst * inst_size) {
+      got_shot.push(ctx.inst[k])
+    }
+    ts.dispose()
+
+    let ref_dpr = gz_ref_insts(make_dpr, zs, [1.01, 1.02, 1.03], dpr)
+    for i in 0..<3 {
+      gz_inst_eq(got_dpr[i], ref_dpr[i], "dpr=\{dpr} step=\{i}")
+    }
+    zs.set(1.03)
+    let tsr = Tester::tree(make_dpr, w=400.0, h=300.0, scale=dpr, begun=fn() {
+      set_view_blocks_enabled(false)
+      set_web_lines(false)
+      view_paint_work_reset()
+    })
+    st_sized_glyphs(tsr)
+    let w_tsr = view_paint_work_now()
+    debug_assert(!view_blocks_enabled.v && w_tsr.made > 0 && w_tsr.copied == 0, "tree_shot_paint ref frame 0 must bypass view_blocks")
+    let rshot_tr = collections::opt_unwrap(view_tree())
+    let rctx = g()
+    rctx.ninst = 0
+    push_clip(0.0, 0.0, 400.0, 300.0)
+    let before_shot = view_paint_work_now()
+    rctx.tree_shot_paint(rshot_tr)
+    let after_shot = view_paint_work_now()
+    pop_clip()
+    debug_assert(!view_blocks_enabled.v && rctx.ninst > 0 && after_shot.made == before_shot.made && after_shot.copied == before_shot.copied, "tree_shot_paint swaps view_blocks and restores view_paint_work")
+    let ref_shot : Array[Float] = []
+    for k in 0..<(rctx.ninst * inst_size) {
+      ref_shot.push(rctx.inst[k])
+    }
+    tsr.dispose()
+    set_view_blocks_enabled(true)
+    gz_inst_eq(got_shot, ref_shot, "dpr=\{dpr} tree_shot_paint s=1.03")
+  }
+
+  // 5. glyphs_ahead prefetch matches bucketed ViewBlock scale/zoom on s > 1.0.
+  let asked : Array[Int] = []
+  let prev_ahead = fake_ahead.v
+  fake_ahead.v = Some(asked)
+  let za = signals::signal(1.01)
+  let scroll = view::Scroll::new()
+  let mut ahead_id = view::NodeId::{ at: -1, gen: 0 }
+  let make_ahead = fn(root : view::View) {
+    let _ = root.scrolls(scroll, fn(inner : view::View) {
+      inner.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(400.0))).clips(view::Live::Is(true))
+      let row = inner.box(fn(b : view::View) {
+        let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((0.25, 0.0))).width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(40.0)))
+        .scale(view::Live::By(fn() { za.get() }), about=view::Pivot::At(0.0, 0.0))
+        .words("Ahead bucket row")
+      })
+      ahead_id = row.id()
+    })
+  }
+  let ta = Tester::tree(make_ahead, w=320.0, h=120.0, scale=2.0, platform=3, begun=fn() { set_web_lines(false) })
+  st_sized_glyphs(ta)
+  let ahead_made = view_paint_work_now().made
+  let ahead_b = gz_block_of(ahead_id, "ahead cached")
+  debug_assert((ahead_b.bits & vb_draw_scale_exact) == 0L && ahead_b.scale == 2.0, "ahead row cached with bucket scale 2.0")
+  za.set(1.03)
+  ta.frame()
+  debug_assert(view_paint_work_now().made == ahead_made, "ahead row s=1.03 must reuse bucketed ViewBlock")
+  let got_ahead = ta.presented_instances()
+  ta.dispose()
+  fake_ahead.v = prev_ahead
+
+  za.set(1.01)
+  let tar = Tester::tree(make_ahead, w=320.0, h=120.0, scale=2.0, platform=3, begun=fn() {
+    set_view_blocks_enabled(false)
+    set_web_lines(false)
+    view_paint_work_reset()
+  })
+  st_sized_glyphs(tar)
+  let tar_before = view_paint_work_now()
+  za.set(1.03)
+  tar.frame()
+  let tar_after = view_paint_work_now()
+  debug_assert(!view_blocks_enabled.v && tar_after.made > tar_before.made && tar_after.copied == tar_before.copied, "ahead ref must bypass view_blocks")
+  let ref_ahead = tar.presented_instances()
+  tar.dispose()
+  set_view_blocks_enabled(true)
+  gz_inst_eq(got_ahead, ref_ahead, "glyphs_ahead row s=1.03")
+  set_web_lines(was_web)
 }
