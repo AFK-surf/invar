@@ -197,6 +197,7 @@ extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
   float inst[2][64] = {};
   inst[0][2] = inst[0][3] = 8;
   inst[1][2] = inst[1][3] = 4;
+  inst[1][5] = 4;
   inst[1][20] = (float)draw_image;
   ivr_present(&inst[0][0], draw_image ? 2 : 1, 1, 1, 1);
 }
@@ -1020,6 +1021,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
   // 14a. Scene image ready -> bound & sent
   v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
   v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+  v2_custom_inst[5] = 4;
   v2_custom_inst[20] = (float)img_ready;
   v2_custom_count = 1;
   iv_remote_invalidate(s1);
@@ -1037,6 +1039,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
   CHECK_V2(wait_for([&] { return image_state[img_op] == 1; }));
   float lr_inst[IV_INSTANCE_FLOATS] = {};
   lr_inst[2] = lr_inst[3] = 8.0f;
+  lr_inst[5] = 4;
   lr_inst[20] = (float)img_op;
   CHECK_V2(ivr_layer_render(s1, 30, 16, 16, 1.0, lr_inst, 1) == 1);
   v2_custom_inst[20] = 0.0f;
@@ -1101,6 +1104,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
         CHECK_V2(wait_for([&] { return image_state[img_cached] == 1; }));
         v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
         v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+        v2_custom_inst[5] = 4;
         v2_custom_inst[20] = (float)img_cached;
         v2_custom_count = 1;
         iv_remote_invalidate(s1);
@@ -1178,6 +1182,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
         // Referencing the cached image again must not trigger a re-upload.
         v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
         v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+        v2_custom_inst[5] = 4;
         v2_custom_inst[20] = (float)img_cached;
         v2_custom_count = 1;
         iv_remote_invalidate(s1);

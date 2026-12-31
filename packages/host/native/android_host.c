@@ -1507,7 +1507,9 @@ static int image_log_scan(const float *f, int32_t count, int *shown) {
   int n = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    int id = b[5] == 4.0f && b[20] > 0.0f && b[20] < (float)MB_STREAM_TEX ? (int)b[20] : 0;
+    if (b[5] != 4.0f) continue;
+    float tid = mb_inst_tid(b);
+    int id = tid > 0.0f && tid < (float)MB_STREAM_TEX ? (int)tid : 0;
     if (!id) continue;
     n++;
     if (!shown) continue;

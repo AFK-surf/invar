@@ -1,4 +1,5 @@
 #include "iv_wire.h"
+#include "../native/inst_tid.h"
 
 #include <float.h>
 #include <string.h>
@@ -112,7 +113,7 @@ static int valid_instances(const float *native, const uint8_t *wire, uint32_t co
         if (v < 0 || v > (float)(count - i - 1) || v != (float)(int)v) return 0;
         lens_end = i + 1 + (uint32_t)v;
       }
-      if (j == 20 && child && v < 0) return 0;
+      if (j == 20 && child && mb_inst_tid_f((int)kind, v) < 0) return 0;
     }
   }
   return depth == 0;

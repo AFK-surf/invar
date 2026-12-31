@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "head_way.h"
+#include "inst_tid.h"
 
 #define MB_GROUP_INST 64
 #define MB_GROUP_HEAD 13.0f
@@ -65,8 +66,8 @@ typedef struct {
   float clip_min_x, clip_min_y, clip_max_x, clip_max_y;
 } mb_group;
 
-// What a renderer asks of a frame's instances once they are drawn out (apple_render.m's present): glass (20 below 0),
-// a picture, stream or layer's texture (20 above 0), adaptive glass (kind 6 that adapts and is not clear), a word's
+// What a renderer asks of a frame's instances once they are drawn out (apple_render.m's present): glass (negative texture ID),
+// a picture, stream or layer's texture (positive ID), adaptive glass (kind 6 that adapts and is not clear), a word's
 // veil (kind 2 or 7, 23 below 0, 6 not 0) and a native view's hole (kind 9). None of the numbers they read is one a
 // group's move or cut changes (mb_group_inst_moved), so an instance's flags are its kept instance's.
 #define MB_SCAN_GLASS (1u << 0)
@@ -78,7 +79,7 @@ typedef struct {
 
 static inline uint32_t mb_inst_scan_flags(const float *b) {
   int kind = (int)(b[5] + 0.5f);
-  float t = b[20];
+  float t = mb_inst_tid(b);
   uint32_t s = 0;
   if (t < 0.0f) s |= MB_SCAN_GLASS;
   else if (t > 0.0f) s |= MB_SCAN_POS_TEX;

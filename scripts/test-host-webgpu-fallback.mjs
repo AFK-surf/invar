@@ -470,12 +470,12 @@ function createEnv({
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'factory-throws') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(4, () => { throw new Error('factory boom'); });
+            vmCtx.__mbhost._registerWebGPUFactory(5, () => { throw new Error('factory boom'); });
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'incomplete-factory') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(4, () => ({}));
+            vmCtx.__mbhost._registerWebGPUFactory(5, () => ({}));
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'hang') {
@@ -2319,7 +2319,7 @@ test('PR6 eager compile timeout, fail-fast vs hanging adapter, and late registra
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, wantReason, `mode=${mode} must fail-fast with ${wantReason}, not timeout`);
     // Late registration after settle/fallback must be completely ignored
-    env.H._registerWebGPUFactory(4, () => { throw new Error('late factory must never be called'); });
+    env.H._registerWebGPUFactory(5, () => { throw new Error('late factory must never be called'); });
     assert.equal(env.H.backendKind(), 'webgl2');
     env.H.stop();
   }
@@ -8264,17 +8264,17 @@ test('WebGPU sync 5c0d6eee: top-level plain blur layer reuses blPyCache and inva
   env.H.stop();
 });
 
-test('WebGPU ABI 4 bidirectional mismatch: ABI 4 host + ABI 3 module and ABI 3 host + ABI 4 module both fall back cleanly', async () => {
-  // 1. ABI 4 host + ABI 3 module
+test('WebGPU ABI 5 bidirectional mismatch: ABI 5 host + ABI 4 module and ABI 4 host + ABI 5 module both fall back cleanly', async () => {
+  // 1. ABI 5 host + ABI 4 module
   {
     const mock = makeMockGpu();
     const env = createEnv({
       search: '?INVAR_WEB_BACKEND=webgpu',
       mockGpu: mock,
-      wgpuInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 4;', 'const WGPU_MODULE_ABI = 3;'),
+      wgpuInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 5;', 'const WGPU_MODULE_ABI = 4;'),
     });
     let frames = 0;
-    env.H.run('abi-4-host-3-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    env.H.run('abi-5-host-4-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     await flushMicrotasks(12);
     assert.equal(ready.backend, 'webgl2');
@@ -8284,16 +8284,16 @@ test('WebGPU ABI 4 bidirectional mismatch: ABI 4 host + ABI 3 module and ABI 3 h
     assert.equal(frames, 1);
     env.H.stop();
   }
-  // 2. ABI 3 host + ABI 4 module
+  // 2. ABI 4 host + ABI 5 module
   {
     const mock = makeMockGpu();
     const env = createEnv({
       search: '?INVAR_WEB_BACKEND=webgpu',
       mockGpu: mock,
-      hostInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 4;', 'const WGPU_MODULE_ABI = 3;'),
+      hostInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 5;', 'const WGPU_MODULE_ABI = 4;'),
     });
     let frames = 0;
-    env.H.run('abi-3-host-4-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    env.H.run('abi-4-host-5-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     await flushMicrotasks(12);
     assert.equal(ready.backend, 'webgl2');
@@ -10438,7 +10438,7 @@ test('Display P3 WebGL2 contextRestored: clears popup static-image copies, inval
       'H._setImgGamutForTest = (id, v) => { const im = images.get(id); if (im) im.gamutP3 = v; }; ' +
       'H._debugPopupCopy = (wid, tid) => { const s = wins[wid]; const e = s && s.texs ? s.texs.get(tid) : null; return e ? { hasTex: !!e.tex, gamutP3: e.gamutP3 } : null; }; ' +
       'H._debugPopupCaches = (wid) => { const s = wins[wid]; return s ? { cvOk: !!s.cvOk, blPyCache: s.blPyCache, slot0Valid: !!(s.glassSlots && s.glassSlots[0] && s.glassSlots[0].valid) } : null; }; ' +
-      'H._seedPopupCachesForImg = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.blPyCache = { tag: 1 }; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
+      'H._seedPopupCachesForImg = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.blPyCache = { tag: 1 }; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[5] = 4; s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
       'H._presentInPopup = (wid, buf, n, dirtyRect = null) => inWin(wid, () => { if (dirtyRect) H.renderDirty(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3]); H.present(buf, n, 0, 0, 0); }); ' +
       'globalThis.__mbhost = H;'
     ),
@@ -10619,7 +10619,7 @@ test('invalidatePopupImage: main-only image decode preserves unrelated popup cvO
       'globalThis.__mbhost = H;',
       'H._debugPopupState = (wid) => { const s = wins[wid]; return s ? { cvOk: !!s.cvOk, blPyCache: s.blPyCache, slot0Valid: !!(s.glassSlots && s.glassSlots[0] && s.glassSlots[0].valid), hasTex: (tid) => !!(s.texs && s.texs.has(tid)) } : null; }; ' +
       'H._setPopupBlPy = (wid, obj) => { wins[wid].blPyCache = obj; }; ' +
-      'H._seedPopupGlassRef = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
+      'H._seedPopupGlassRef = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[5] = 4; s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
       'H._presentInPopup = (wid, buf, n, dirtyRect = null) => inWin(wid, () => { if (dirtyRect) H.renderDirty(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3]); H.present(buf, n, 0, 0, 0); }); ' +
       'H._callInvalidatePopupImage = (tid) => invalidatePopupImage(tid); ' +
       'globalThis.__mbhost = H;'

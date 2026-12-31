@@ -70,6 +70,26 @@ static int probe_scratch_vis(const float *f, int32_t start, int32_t end, int32_t
   return scratch_cache_hit && mb_damage_pin(&pins, start, 4, 4);
 }
 
+// A gradient's t0 (including an exact collision with the scroll edge's capture)
+// and a shadow's arrow code must stay out of both damage paths.
+static void test_capture_ids(void) {
+  float f[5 * MB_INST];
+  inst(f, 20, 300, 32, 32, 11, -0.125f);
+  inst(f + MB_INST, 60, 300, 32, 32, 11, -1);
+  inst(f + 2 * MB_INST, 100, 300, 32, 32, 2, -3);
+  scene(f + 3 * MB_INST);
+  f[3 * MB_INST + 22] = -1;
+  inst(f + 4 * MB_INST, 140, 300, 32, 32, 11, -1);
+  MBGlassDamage groups[5] = {0};
+  CHECK(mb_damage_uncached_groups(f, 5, groups, 300, 600, 2, NULL) == 1);
+  CHECK(groups[0].id == -1 && groups[0].y1 < 300);
+  double dirty[][4] = {{15, 20, 5, 5}};
+  int n = 1;
+  scratch_cache_hit = 0;
+  CHECK(mb_glass_damage_plan_ex(f, 5, dirty, &n, 300, 600, 2, NULL, probe_scratch_vis, NULL, NULL, groups, 1, 0));
+  CHECK(groups[0].start == 3 && groups[0].end == 4);
+}
+
 static void test_scratch_expansion(void) {
   float f[2 * MB_INST];
   inst(f, 10, 10, 100, 40, 5, -1);
@@ -257,6 +277,7 @@ static void test_dirty_parts(void) {
 }
 
 int main(void) {
+  test_capture_ids();
   test_dirty_parts();
   // 1) the box packed in slot 23 as -(hw * 4096 + hh), each at least 1
   {

@@ -206,9 +206,16 @@ static void sequence(void) {
     data[S + 5] = (float)skipped[i];
     check_sequence(data, 2, IV_INVALID);
   }
-  data[S + 5] = 0;
+  data[S + 5] = 4;
   data[S + 20] = -1;
   check_sequence(data, 2, IV_INVALID);
+  data[S + 5] = 11;
+  data[S + 20] = -1.25f;  // gradient in a lens
+  check_sequence(data, 2, IV_OK);
+  data[S + 5] = 2;
+  data[S + 20] = -3;  // shadow arrow
+  check_sequence(data, 2, IV_OK);
+  data[S + 5] = 0;
   data[S + 20] = 0;
   check_sequence(data, 2, IV_OK);
   data[12] = 2;

@@ -470,6 +470,10 @@ static void pictures(void *parent) {
   assert(!surfaces[@1]->bound_images.count && failed == 3 && image_failed == 2);
   ivr_image_free(huge);
 
+  scene[0][5] = 11;
+  scene[0][20] = 1;  // a reversed gradient, even after image 1 has gone
+  assert(!pin_images(surfaces[@1], *scene, 1, YES).count);
+  scene[0][5] = 4;
   frame.backdrop = 77;
   scene[0][20] = frame.backdrop;
   assert(!pin_images(surfaces[@1], *scene, 1, YES).count);

@@ -4350,7 +4350,8 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
   for (int32_t i = 0; i < count && nholes < MB_STREAM_GLASS_MAX * 2; i++) {
     const float *hb = f + (size_t)i * MB_INST;
     if ((int)(hb[5] + 0.5f) != 9) continue;
-    int32_t vid = (hb[20] > (float)MB_VIEW_TEX && hb[20] < (float)MB_LAYER_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
+    float view_tid = mb_inst_tid(hb);
+    int32_t vid = (view_tid > (float)MB_VIEW_TEX && view_tid < (float)MB_LAYER_TEX) ? (int32_t)view_tid - MB_VIEW_TEX : 0;
     int sid = (vid > 0) ? mb_views_stream_of(vid) : 0;
     if (sid <= 0) continue;
     float hx0 = fmaxf(hb[0], hb[16]), hy0 = fmaxf(hb[1], hb[17]);
@@ -4815,7 +4816,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   if (drawn) {
     win_track_stream_glass(rw, last_inst, last_count);
     for (int32_t i = 0; i < last_count; i++) {
-      float tid = last_inst[(size_t)i * MB_INST + 20];
+      float tid = mb_inst_tid(last_inst + (size_t)i * MB_INST);
       if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
         int32_t sid = (int32_t)(tid - (float)MB_STREAM_TEX);
         int seen = 0;

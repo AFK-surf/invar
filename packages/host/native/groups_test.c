@@ -564,7 +564,7 @@ static uint32_t scan_same(const float *f, int32_t count) {
   return got;
 }
 
-static void flag_glass(float *e) { e[20] = -1.0f; }
+static void flag_glass(float *e) { e[5] = 5.0f; e[20] = -1.0f; }
 static void flag_tex(float *e) { e[20] = 3.0f; }
 static void flag_ad(float *e) {
   e[5] = 6.0f;
@@ -603,6 +603,20 @@ static void test_scan(void) {
   CHECK(mb_inst_scan_flags(e) == 0);
   inst_at(e, 0, 0, 9);
   CHECK(mb_inst_scan_flags(e) == MB_SCAN_HOLE);
+  e[20] = 8388609.0f;
+  CHECK(mb_inst_tid(e) == 8388609.0f); // MB_VIEW_TEX + 1: never round a texture ID
+  CHECK(mb_inst_scan_flags(e) == (MB_SCAN_HOLE | MB_SCAN_POS_TEX));
+  e[5] = 17;
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_POS_TEX);
+  e[5] = 11;
+  e[21] = e[22] = 0.625f;
+  e[20] = -0.125f;
+  CHECK(mb_inst_scan_flags(e) == 0);
+  e[20] = 1.125f;
+  CHECK(mb_inst_scan_flags(e) == 0);
+  inst_at(e, 0, 0, 2);
+  e[20] = -3.0f; // popover arrow
+  CHECK(mb_inst_scan_flags(e) == 0);
   memset(e, 0, sizeof e);
   e[20] = NAN;
   CHECK(mb_inst_scan_flags(e) == 0);

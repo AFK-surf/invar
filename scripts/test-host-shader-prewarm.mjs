@@ -3072,8 +3072,8 @@ test('plain clip variants preserve mixed runs and wait for every program before 
     if (kind === 0) plain.set([5, 3, 4, 6], 36); // rounded shape, rectangular clip
     const key = kind === 0 ? '16' : '1';
     const run = (instances, program) => {
-      frame.push(...instances, makeInst(kind, 0, 7)); // texture boundary uses the original program
-      expected.push([program, instances.length], [String(kind), 1]);
+      frame.push(...instances, makeInst(4, 0, 7)); // split each run with a textured quad
+      expected.push([program, instances.length], ['4', 1]);
     };
     const clips = [24, 25, 26, 27, 44, 45, 46, 47].map((slot) => {
       const clipped = plain.slice();
@@ -3090,7 +3090,7 @@ test('plain clip variants preserve mixed runs and wait for every program before 
   }
   b.H.present(frameOf(...frame), frame.length, 1, 1, 1);
   assert.equal(b.H.isShaderWaiting(), true);
-  assert.deepEqual(b.gl.oneKinds(), [1, 16, 0, 11]);
+  assert.deepEqual(b.gl.oneKinds(), [1, 4, 16]);
   const { ops } = b.gl;
   assert.equal(ops.some(([op, , param]) => op === 'getProgramParameter' && param === 0x8b82), false);
   const polled = new Set(ops.filter(([op, , param]) => op === 'getProgramParameter' && param === 0x91b1).map((op) => op[1]));
@@ -3176,7 +3176,7 @@ test('any nonzero clip component forces the entire kind to full across mixed and
   }
 });
 
-test('texture runs and lens children force full clips for earlier regular draws too', () => {
+test('outer clips and lens children force full clips for earlier regular draws too', () => {
   for (const lens of [false, true]) {
     const b = makeBrowser({ parallel: false });
     const regular = clipInstances().slice(0, 4);
@@ -3187,7 +3187,7 @@ test('texture runs and lens children force full clips for earlier regular draws 
       head[12] = children.length;
       items.push(head);
     } else {
-      for (const child of children) child[20] = 7;
+      for (const child of children) child[47] = -3;
     }
     items.push(...children);
     b.H.present(frameOf(...items), items.length, 1, 1, 1);
@@ -3474,7 +3474,8 @@ test('layerRender uses full programs across runs even when the plain variants ar
     const glyph = makeInst(1);
     const gradient = makeInst(16); gradient[22] = 1; gradient[47] = -3;
     if (cached) b.H.present(frameOf(box, glyph), 2, 1, 1, 1);
-    const frame = frameOf(box, glyph, gradient, makeInst(1, 0, 7));
+    const clipped = makeInst(1); clipped[47] = -3;
+    const frame = frameOf(box, glyph, gradient, clipped);
     assert.equal(b.H.layerRender(1, 128, 128, 1, frame, 4), 1);
     assert.deepEqual(b.gl.oneKinds(), cached ? [16, 1, 16, 1] : [16, 1]);
     assert.deepEqual(kindDraws(b.gl).slice(-4), [['16', 1], ['1', 1], ['16', 1], ['1', 1]]);

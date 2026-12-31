@@ -3,7 +3,7 @@
 // skipped on mobile/tablet and Safari/WebKit auto-fallback and when ?INVAR_WEB_BACKEND=webgl2 is set.
 (() => {
   'use strict';
-  const WGPU_MODULE_ABI = 4;
+  const WGPU_MODULE_ABI = 5;
 
   function createWebGPUModule(B) {
     const {
@@ -74,6 +74,7 @@
       finishPresent,
       frameBoxes,
       frameIndex,
+      instTid,
       freeVideoPicture,
       gadBox,
       ggb,
@@ -6579,8 +6580,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         isInsidePlainClip(arr, b, sc);
     }
 
+    // Only the full shader without SHORT_CLIP draws a popover's arrow shadow.
+    function hasShadowArrow(arr, b, kind) {
+      return kind === 2 && arr[b + 20] <= -2.5;
+    }
+
     function needsFullCoreForInst(arr, b, kind) {
       if (!WGPU_BASIC_KIND_SET.has(kind)) return true;
+      if (hasShadowArrow(arr, b, kind)) return true;
       if (arr[b + 23] < 0) return true;
       if (kind === 11 && arr[b + 23] !== 0) return true;
       return false;
@@ -6598,9 +6605,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       // 1) kind exact equality (catches NaN / kind switch / kind===12 continuation)
       if (oldArr[off + 5] !== newArr[off + 5]) return false;
       const kind = Math.round(oldArr[off + 5]);
-      // 2) tid exact equality (catches texture / glass switch)
+      // 2) Compare the whole slot, including gradient and shadow payloads.
       if (oldArr[off + 20] !== newArr[off + 20]) return false;
-      const tid = oldArr[off + 20] | 0;
+      const tid = instTid(oldArr, off) | 0;
       // 3) adaptive / veil sign & veil enable equality
       const oldNeg23 = oldArr[off + 23] < 0;
       const newNeg23 = newArr[off + 23] < 0;
@@ -6679,7 +6686,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     function scanBatchRun(arr, start, n, sc, donorOf, fastRectReady, fastGlyphReady, allowMulti, minFlat) {
       if (minFlat === undefined) minFlat = wgpuMinFlat();
       const b0 = start * INST;
-      const tid = arr[b0 + 20] | 0;
+      const tid = instTid(arr, b0) | 0;
       const kind = Math.round(arr[b0 + 5]);
       const runDonor = donorOf ? donorOf[start] : 0;
 
@@ -6689,7 +6696,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let allShort = !simpleRect && !simpleGlyph && isShortClipInst(arr, b0, kind, sc);
         let bandableCount = (kind === 0 && isBandableKind0(arr, b0, sc, minFlat)) ? 1 : 0;
         let sameEnd = start + 1;
-        while (sameEnd < n && (arr[sameEnd * INST + 20] | 0) === 0) {
+        while (sameEnd < n && (instTid(arr, sameEnd * INST) | 0) === 0) {
           const eb = sameEnd * INST;
           const ek = Math.round(arr[eb + 5]);
           if (ek !== kind) break;
@@ -6702,7 +6709,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           sameEnd++;
         }
         const canMergeNext = sameEnd < n &&
-          (arr[sameEnd * INST + 20] | 0) === 0 &&
+          (instTid(arr, sameEnd * INST) | 0) === 0 &&
           (!donorOf || donorOf[sameEnd] === runDonor) &&
           isBasicMultiKind(arr, sameEnd * INST, Math.round(arr[sameEnd * INST + 5]));
         const wantMulti = canMergeNext && !((simpleRect || simpleGlyph) && (sameEnd - start) >= WGPU_FAST_RUN_MIN);
@@ -6725,7 +6732,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let end = sameEnd;
         let fastKind = -1;
         let fastStart = -1;
-        while (end < n && (arr[end * INST + 20] | 0) === 0) {
+        while (end < n && (instTid(arr, end * INST) | 0) === 0) {
           const eb = end * INST;
           const ek = Math.round(arr[eb + 5]);
           if (donorOf && donorOf[end] !== runDonor) break;
@@ -6780,7 +6787,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       let allShort = kind !== 9 && isShortClipInst(arr, b0, kind, sc);
       let bandableCount = (tid === 0 && (kind === 2 || (kind === 0 && isBandableKind0(arr, b0, sc, minFlat)))) ? 1 : 0;
       let end = start + 1;
-      while (end < n && (arr[end * INST + 20] | 0) === tid) {
+      while (end < n && (instTid(arr, end * INST) | 0) === tid) {
         const eb = end * INST;
         const ek = Math.round(arr[eb + 5]);
         if (ek === 8 || ek === 14 || ek === 15) break;
@@ -6929,6 +6936,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
     function isShortClipInst(arr, b, kind, sc = 0) {
       if ((WGPU_SHORT_CLIP_MASK & (1 << kind)) === 0) return false;
+      if (hasShadowArrow(arr, b, kind)) return false;
       if (arr[b + 32] !== 0) return false;
       if (!isInsidePlainClip(arr, b, sc)) return false;
       if (arr[b + 53] !== 0 || arr[b + 55] !== 0 || arr[b + 57] !== 0 || arr[b + 59] !== 0) return false;
@@ -8518,10 +8526,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       let off = 0;
       for (let p = 0; p < B.underPicked; p++) {
         const b = B.underIdx[p] * INST;
-        const tid = B.f32[b + 20];
+        const tid = instTid(B.f32, b);
         if (tid < 0) {
           const child = captureKeys.get(tid);
-          if (!child || tid === B.f32[start * INST + 20]) return;
+          if (!child || tid === instTid(B.f32, start * INST)) return;
           (refs ??= [])[p] = child;
         }
         for (let j = 0; j < INST; j++) kept[off + j] = B.f32[b + j];
@@ -8936,12 +8944,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
     function wgpuVeilRunUpdates(enc, state, ww, bdView, start, end, count, backdropChanged, dt, serial, donorOf = null, onBeforeFirstPass = null) {
       if (B.adMode <= 0 || !bdView) return 1;
-      const tid = B.f32[start * INST + 20];
+      const tid = instTid(B.f32, start * INST);
       let veilPass = null, cur = 0, nxt = 0, past = false;
       for (let i = end; i < count; i++) {
         const b = i * INST;
         const bk = Math.round(B.f32[b + 5]);
-        if ((bk === 5 || bk === 6) && B.f32[b + 20] < 0 && B.f32[b + 20] !== tid) {
+        const btid = instTid(B.f32, b);
+        if ((bk === 5 || bk === 6) && btid < 0 && btid !== tid) {
           if (!donorOf) break;
           past = true;
           continue;
@@ -9304,7 +9313,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let regionRunIdx = 0;
 
         while (start < n) {
-          const tid = arr[start * INST + 20] | 0;
+          const tid = instTid(arr, start * INST) | 0;
           const kind = Math.round(arr[start * INST + 5]);
           if (kind === 12) { start++; continue; }
           if (resetsGlassBinding(kind)) bound = 0;
@@ -9555,7 +9564,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 const cb = ci * INST;
                 const ck = Math.round(arr[cb + 5]);
                 if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15) continue;
-                const id = arr[cb + 20] | 0;
+                const id = instTid(arr, cb) | 0;
                 if (id > 0 && (id <= STREAM_TEX || id > LAYER_TEX) && !texSourceOf(id)?.wgpuView) B.drewMissing = true;
               }
               if (!ww.lensLv || pw > ww.lensW || ph > ww.lensH) {
@@ -9576,7 +9585,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let cs = start + 1, cendAll = start + 1 + childN;
             let lReady = true;
             while (cs < cendAll) {
-              const ctid = arr[cs * INST + 20] | 0;
+              const ctid = instTid(arr, cs * INST) | 0;
               const ck = Math.round(arr[cs * INST + 5]);
               if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || ctid < 0) {
                 cs++;
@@ -9584,7 +9593,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
               }
               let ce = cs + 1;
               const cCore = needsFullCoreForInst(arr, cs * INST, ck);
-              while (ce < cendAll && (arr[ce * INST + 20] | 0) === ctid && Math.round(arr[ce * INST + 5]) === ck &&
+              while (ce < cendAll && (instTid(arr, ce * INST) | 0) === ctid && Math.round(arr[ce * INST + 5]) === ck &&
                 needsFullCoreForInst(arr, ce * INST, ck) === cCore) ce++;
               let cShort = (WGPU_SHORT_CLIP_MASK & (1 << ck)) !== 0;
               if (cShort) {
@@ -9695,7 +9704,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           const h = kind === 9;
           if (tid < 0) {
             let end = start + 1;
-            while (end < n && (arr[end * INST + 20] | 0) === tid) {
+            while (end < n && (instTid(arr, end * INST) | 0) === tid) {
               const ek = Math.round(arr[end * INST + 5]);
               if (ek === 8 || ek === 14 || ek === 15) break;
               if (ek !== kind) break;
@@ -10001,7 +10010,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           };
 
           while (start < n) {
-            const tid = arr[start * INST + 20] | 0;
+            const tid = instTid(arr, start * INST) | 0;
             const kind = Math.round(arr[start * INST + 5]);
             if (kind === 12) { start++; continue; }
             const h = kind === 9;
@@ -10482,7 +10491,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           unsupKind = kind;
           break;
         }
-        const tid = arr[b + 20] | 0;
+        const tid = instTid(arr, b) | 0;
         if (tid < 0) {
           hasGlass = true;
           if (tid !== prevGlassTid) {
@@ -10531,7 +10540,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
               unsupKind = ck;
               break;
             }
-            const ctid = arr[cb + 20] | 0;
+            const ctid = instTid(arr, cb) | 0;
             if (ck === 9) seenHole = true;
             if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 14 || ck === 15 || ctid < 0) {
               prevCk = -1; prevCtid = 0; prevCCore = false;
@@ -11540,7 +11549,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         const b = i * INST;
         const k = Math.round(f64[b + 5]);
         if (k !== 12 && !WGPU_ALL_INST_KIND_SET.has(k)) return 0;
-        const tid = f64[b + 20] | 0;
+        const tid = instTid(f64, b) | 0;
         if (tid === targetTid || tid >= LAYER_DEPTH_TEX) return 0;
         if (tid < 0 && tid !== prevGlassTid) { glassCaptures++; prevGlassTid = tid; }
         else if (tid >= 0 && resetsGlassBinding(k)) prevGlassTid = 0;

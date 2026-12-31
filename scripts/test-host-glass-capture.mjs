@@ -14,6 +14,7 @@ function scene({ missing = false, shared = false } = {}) {
       H.left = () => adSlots.filter(s => s.active).map(s => s.settleLeft);
       H.replay = () => { dirtyTold = true; dirtyWhole = false; dirty = []; return presentCached(true); };
       H.captures = [];
+      H.missing = () => drewMissing;
       globalThis.__mbhost = H;`)
     .replace('    rememberCapture(start, s);', `
       rememberCapture(start, s);
@@ -38,6 +39,28 @@ function scene({ missing = false, shared = false } = {}) {
   }
   return { H, frame };
 }
+
+test('WebGL2 only captures the scroll edge alongside a gradient and an arrow shadow', () => {
+  const { H } = scene();
+  const shape = inst(20, 140, 32, 32, 11);
+  shape[14] = shape[15] = 32;
+  shape[38] = shape[39] = 1;
+  const edge = inst(0, 0, 320, 60, 5, -1);
+  edge[7] = 8;
+  edge[22] = -1;
+  edge[54] = 60;
+  edge[55] = 36;
+  const shapes = [shape, inst(20, 180, 32, 32, 2, -3), inst(156, 0, 8, 60, 0), edge];
+  for (const t0 of [-0.125, -1, -1.25, 1, 1.125]) {
+    shape[20] = t0;
+    shape[21] = shape[22] = 0.5 - t0;
+    H.captures.length = 0;
+    H.renderDirty(0, 0, -1, -1);
+    assert.equal(H.present(new Float64Array(shapes.flatMap(a => [...a])), shapes.length, 1, 1, 1), 'presented');
+    assert.equal(H.captures.length, 1, 'capture count at t0=' + t0);
+    assert.equal(H.missing(), false, 'missing image at t0=' + t0);
+  }
+});
 
 for (const shared of [false, true]) {
   test(`renumbering nested captures preserves the blur and settled slots (shared=${shared})`, () => {
@@ -83,10 +106,11 @@ function extract(name) {
 for (const conflict of [false, true]) {
   test((conflict ? 'conflicting captures' : 'a self reference') + ' cannot seed a cache entry', () => {
     const f32 = new Float32Array(3 * INST);
+    f32[5] = f32[INST + 5] = f32[2 * INST + 5] = 6;
     f32[20] = f32[INST + 20] = -1;
     f32[2 * INST + 20] = conflict ? -2 : -1;
     const ctx = { INST, f32, captureKeys: new Map(), underIdx: [0], underPicked: 1, underNowN: INST, underRowsN: 0 };
-    vm.runInNewContext(['rememberCapture', 'slotKeep'].map(extract).join('\n'), ctx);
+    vm.runInNewContext(['instTid', 'rememberCapture', 'slotKeep'].map(extract).join('\n'), ctx);
     ctx.rememberCapture(0, { valid: true, key: [] });
     if (conflict) ctx.rememberCapture(1, { valid: true, key: [] });
     const slot = { valid: false };
@@ -477,7 +501,7 @@ test('WebGPU prescanFrame reserves glassFills and requests destout + kind0 fallb
     const ctx = {
       INST,
       BLUR_LAYERS: 4,
-      WGPU_ALL_INST_KIND_SET: new Set([0, 5, 6, 8, 9, 12, 14, 15]),
+      WGPU_ALL_INST_KIND_SET: new Set([0, 2, 5, 6, 8, 9, 11, 12, 14, 15]),
       B: { fastRectOn, dpr: 1, firstFrameSubmitted: true },
       st: { fastPipes: new Map() },
       wgpuMinFlat: () => 16,
@@ -523,10 +547,15 @@ test('WebGPU prescanFrame reserves glassFills and requests destout + kind0 fallb
       if (spec.prog) arr[b + 22] = -1;
       arr[b + 23] = spec.merge ?? 0;
     }
-    vm.runInNewContext(prescanSrc, ctx);
+    vm.runInNewContext(extract('instTid') + '\n' + prescanSrc, ctx);
     const scan = ctx.prescanFrame(arr, kinds.length, 'bgra8unorm', clearAlpha, clearSurface);
     return { scan, asked, checkedPipes };
   }
+
+  const mixed = runPrescan({ kinds: [
+    { kind: 11, tid: -1.25 }, { kind: 2, tid: -3 }, { kind: 11, tid: 1.125 }, { kind: 5, tid: -1, prog: true },
+  ] });
+  assert.equal(mixed.scan.glassCaptures, 1);
 
   // Build n=4095 (4093 kind 0 + 1 kind 9 + 1 kind 6) so n + 1 == 4096 hits the initial instBuf capacity exactly;
   // adding 1 standIn requires 4097 > 4096.

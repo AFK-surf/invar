@@ -639,7 +639,7 @@ function settleScene({ adaptive = true, words = false, stream = 0 } = {}) {
   const page = inst(0, 0, W, Hh, 0);
   page[8] = page[9] = page[10] = 1;
   const parts = [page];
-  if (stream) parts.push(inst(180, 0, 160, 60, 0, STREAM_TEX + stream));
+  if (stream) parts.push(inst(180, 0, 160, 60, 4, STREAM_TEX + stream));
   const pill = liquid(200, 10, 120, 36, -1);
   if (!adaptive) pill[14] = 0;
   parts.push(pill);

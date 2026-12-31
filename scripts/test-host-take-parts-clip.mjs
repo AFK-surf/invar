@@ -19,7 +19,7 @@ function extractFn(name) {
 }
 
 const takePartsSrc = extractFn('takeParts');
-const closeSrc = ['partsMergeable', 'trimStripParts', 'closeGlassParts'].map(extractFn).join('\n');
+const closeSrc = ['instTid', 'partsMergeable', 'trimStripParts', 'closeGlassParts'].map(extractFn).join('\n');
 const shiftBundleSrc = closeSrc + '\n' + ['takeParts', 'shiftStretched', 'shiftBlitTrimmed', 'canvasShiftBlit', 'rideNext', 'rideJoin', 'rideShown']
   .map(extractFn)
   .join('\n') + '\n' + /const RIDE_DRAWN[^\n]*|const partsArea = [^\n]*/g[Symbol.match](source).join('\n');

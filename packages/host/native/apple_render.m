@@ -1161,14 +1161,15 @@ static int glass_through(const float *f, int32_t count) {
       }
       continue;
     }
-    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || b[20] >= 0 || !nh || through_n >= MB_THROUGH ||
-        is_through(b[20]) || !shows_of(b, r))
+    float tid = mb_inst_tid(b);
+    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || tid >= 0 || !nh || through_n >= MB_THROUGH ||
+        is_through(tid) || !shows_of(b, r))
       continue;
     // (its blur and liquid refraction reach a hole near it too)
     float m = glass_reach_of(b);
     for (int h = 0; h < nh; h++)
       if (holes[h][0] < r[2] + m && r[0] - m < holes[h][2] && holes[h][1] < r[3] + m && r[1] - m < holes[h][3]) {
-        through_tid[through_n++] = b[20];
+        through_tid[through_n++] = tid;
         break;
       }
   }
@@ -1184,19 +1185,20 @@ static int glass_through(const float *f, int32_t count) {
   for (int32_t i = 0; i < count && through_n; i++) {
     const float *b = f + i * MB_INST;
     int kind = (int)(b[5] + 0.5f);
+    float tid = mb_inst_tid(b);
     float r[4];
     if (kind == 9) {
       // b[20] >= MB_VIEW_TEX (2^23) has float32 ULP == 1.0, so adding 0.5f would round odd view IDs up to even!
-      if (shows_of(b, r)) under = (int32_t)b[20] - MB_VIEW_TEX;
+      if (shows_of(b, r)) under = (int32_t)tid - MB_VIEW_TEX;
       continue;
     }
-    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || !is_through(b[20]) || under <= 0 ||
+    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || !is_through(tid) || under <= 0 ||
         !shows_of(b, r))
       continue;
     if (n >= MB_FROSTS) {
       // Drop any tid that could not fit all its instances within MB_FROSTS so it never renders transparent without a CABackdropLayer.
       for (int t = 0; t < through_n; t++) {
-        if (through_tid[t] == b[20]) {
+        if (through_tid[t] == tid) {
           through_tid[t] = through_tid[--through_n];
           overflowed = 1;
           break;
@@ -1204,7 +1206,7 @@ static int glass_through(const float *f, int32_t count) {
       }
       continue;
     }
-    frost_tid[n] = b[20];
+    frost_tid[n] = tid;
     double *e = frosts + n++ * MB_FROST_N;
     int has_rr = fmaxf(fmaxf(fabsf(b[36]), fabsf(b[37])), fmaxf(fabsf(b[38]), fabsf(b[39]))) > 0.0f;
     for (int k = 0; k < 4; k++) {
@@ -1344,7 +1346,7 @@ static void frame_texs(MBFrameTexTable *t, const float *f, int32_t count) {
   int last = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    int tid = (int)b[20];
+    int tid = (int)mb_inst_tid(b);
     if (tid <= 0 || tid == last || (int)(b[5] + 0.5f) == 9) continue;
     last = tid;
     if (tex_find(t, tid)) continue;
@@ -1447,7 +1449,7 @@ static void mb_scan_frame_tex(const float *f, int32_t count, int *out_streams, i
   int streams = 0, has_ext_tex = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    float t = b[20];
+    float t = mb_inst_tid(b);
     if (!(t > 0.0f)) continue;
     if (!streams && t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX) streams = 1;
     if (!has_ext_tex && (int)t > 0 && (int)(b[5] + 0.5f) != 9) has_ext_tex = 1;
@@ -1624,7 +1626,7 @@ static id<MTLBuffer> ring_put_parts(const float *f, int32_t count, float sx, flo
   for (int32_t i = 0; i < count; i++) {
     const float *row = f + (size_t)i * MB_INST;
     int kind = (int)(row[5] + 0.5f);
-    if (kind == 8 || kind == 12 || kind == 14 || kind == 15 || row[20] != 0.0f) {
+    if (kind == 8 || kind == 12 || kind == 14 || kind == 15 || mb_inst_tid(row) != 0.0f) {
       memcpy(d, f, (size_t)count * MB_INST * sizeof(float));
       k = count;
       break;
@@ -4218,7 +4220,7 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count) {
   for (int32_t i = 0; i < count; i++) {
     const float *b = inst + (size_t)i * MB_INST;
     if (b[5] != 4.0f) continue;
-    int tid = (int)b[20];
+    int tid = (int)mb_inst_tid(b);
     if (tid <= 0 || tid >= MB_STREAM_TEX || !mb_image_texture(tid)) return 0;
   }
   return 1;

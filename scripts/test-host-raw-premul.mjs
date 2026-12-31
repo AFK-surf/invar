@@ -572,10 +572,10 @@ test('slotTex downscales to secondary gl.MAX_TEXTURE_SIZE and retries instead of
   let hostRef = null;
   const drawImageFrame = () => {
     if (!imageId || !hostRef) return;
-    // INST = 64 floats: kind=2 (image) at offset 5, tex=imageId at offset 20, clip [-1e9, -1e9, 1e9, 1e9] at 16..19
+    // INST = 64 floats: kind=4 (image) at offset 5, tex=imageId at offset 20, clip [-1e9, -1e9, 1e9, 1e9] at 16..19
     const inst = new Float32Array(64);
     inst[0] = 0; inst[1] = 0; inst[2] = 64; inst[3] = 32;
-    inst[5] = 2;
+    inst[5] = 4;
     inst[8] = 1; inst[9] = 1; inst[10] = 1; inst[11] = 1;
     inst[12] = 0; inst[13] = 0; inst[14] = 1; inst[15] = 1;
     inst[16] = -1e9; inst[17] = -1e9; inst[18] = 1e9; inst[19] = 1e9;

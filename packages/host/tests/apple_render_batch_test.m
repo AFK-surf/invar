@@ -4437,6 +4437,7 @@ static void test_texture_tables(void) {
       NSObject *token = [NSObject new];
       weak = token;
       for (int i = 0; i < n; i++) {
+        data[i * MB_INST + 5] = data[(i + n) * MB_INST + 5] = 4;
         data[i * MB_INST + 20] = data[(i + n) * MB_INST + 20] = MB_LAYER_TEX + base + i;
         if (i) CHECK(tex_set(&layer_texs, base + i, token));
       }
@@ -4493,6 +4494,14 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0);
 
+  // Gradient offsets and shadow arrows neither allocate a table nor request a capture.
+  add(&s, 5, 5, 10, 10, 11, 1, 1, 1, MB_LAYER_TEX + 2);
+  add(&s, 5, 5, 10, 10, 11, 1, 1, 1, -1);
+  add(&s, 5, 5, 10, 10, 2, 1, 1, 1, -3);
+  frame_texs(&snapshot->texs, s.d, s.n);
+  CHECK(snapshot->texs.n == 0 && !snapshot->texs.heap);
+  CHECK(mb_scan_frame_flags(s.d, s.n) == 0);
+
   // 2. Hole-only positive tid (kind == 9): skipped by frame_texs and has_ext_tex == 0.
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
@@ -4505,9 +4514,9 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   // 3. Mixed frame: image, video stream, offscreen layer, hole (ignored), and adaptive liquid glass.
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
-  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
-  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
-  add(&s, 200, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 2);
+  add(&s, 10, 10, 80, 80, 4, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 4, 1, 1, 1, MB_STREAM_TEX + 3);
+  add(&s, 200, 10, 80, 80, 4, 1, 1, 1, MB_LAYER_TEX + 2);
   add(&s, 290, 10, 80, 80, 9, 0, 0, 0, 99);
   liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
   mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
@@ -4531,7 +4540,7 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   // 4. Offscreen layer without video stream + non-adaptive frosted glass: streams == 0, has_ad == 0, glass == 1, has_ext_tex == 1.
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
-  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 5);
+  add(&s, 10, 10, 80, 80, 4, 1, 1, 1, MB_LAYER_TEX + 5);
   frosted(&s, 100, 10, 100, 60, 4.0, -2);
   mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   CHECK(glass == 1 && has_ad == 0 && streams == 0 && has_ext_tex == 1 && has_veil == 0);
@@ -4616,8 +4625,8 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
   int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1, has_hole = -1;
   // 1. all five flags met by the instances before a hole, the hole last
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
-  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
-  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+  add(&s, 10, 10, 80, 80, 4, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 4, 1, 1, 1, MB_STREAM_TEX + 3);
   liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
   float *v = add(&s, 20, 200, 80, 20, 7, 1, 1, 1, 0);
   v[6] = 1.0f;
@@ -4725,7 +4734,7 @@ static void test_partial_ring(id<MTLTexture> ref) {
     if (mode == 8 || mode == 12 || mode == 14)
       add(&s, 270, 200, 12, 12, mode, 0, 0, 0, 0);
     if (mode == 14) add(&s, 270, 200, 12, 12, 15, 0, 0, 0, 0);
-    if (mode == 2) add(&s, 270, 200, 12, 12, 0, 1, 1, 1, 42);
+    if (mode == 2) add(&s, 270, 200, 12, 12, 4, 1, 1, 1, 42);
     if (mode == 6) liquid(&s, 270, 200, 12, 12, 3, 0.3, -31);
     fr->inst = s.d;
     fr->count = s.n;
@@ -4960,8 +4969,8 @@ static void test_fused_scan(void) {
     row.n = 0;
     add(&row, 0, 0, 400, 30, 0, 1, 1, 1, 0);
     add(&row, 8, 6, 100, 18, 1, 0, 0, 0, 0);
-    if (kind == 1) add(&row, 300, 4, 20, 20, 3, 1, 1, 1, 7);
-    if (kind == 2) add(&row, 300, 4, 20, 20, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+    if (kind == 1) add(&row, 300, 4, 20, 20, 4, 1, 1, 1, 7);
+    if (kind == 2) add(&row, 300, 4, 20, 20, 4, 1, 1, 1, MB_STREAM_TEX + 3);
     if (kind == 3) liquid(&row, 200, 2, 80, 26, 2.0, 0.4, -1);
     if (kind == 4) {
       float *v = add(&row, 120, 6, 60, 18, 7, 1, 1, 1, 0);
@@ -5002,8 +5011,8 @@ static void test_fused_scan(void) {
   // instances of the frame's own with each flag
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
-  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
-  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+  add(&s, 10, 10, 80, 80, 4, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 4, 1, 1, 1, MB_STREAM_TEX + 3);
   liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
   float *v = add(&s, 20, 200, 80, 20, 7, 1, 1, 1, 0);
   v[6] = 1.0f;
@@ -5134,7 +5143,7 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
   free(copy);
 
   // The last buffer now has a picture. A settle frame must capture it again.
-  add(&s, 20, 20, 24, 24, 3, 1, 1, 1, 42);
+  add(&s, 20, 20, 24, 24, 4, 1, 1, 1, 42);
   mb_host_render_dirty(0, 0, 400, 300);
   CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
   present_drain();
