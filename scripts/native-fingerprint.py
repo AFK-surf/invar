@@ -63,7 +63,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import unicodedata
 
@@ -353,6 +352,7 @@ def record(stamp, compiler_id, cmd, root):
         pass
     listed = compiler_list()
     if listed is None:
+        import subprocess
         p = subprocess.run(dep_command(cmd), capture_output=True, text=True)
         if p.returncode != 0 or ":" not in p.stdout:
             sys.stderr.write(f"native-fingerprint: dependency pass failed ({p.returncode}); this target is rebuilt every run\n")

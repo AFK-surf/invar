@@ -2691,7 +2691,7 @@ jobs:
             wait "$FILM_PID" || RC=$?
             FILM_PID=""
             # Warm --emit-cdylib PIC objects and cstubs matching host_remote check.sh and embed_host run_smoke.sh.
-            (cd packages/host_remote/tests && "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_guest.dylib" guest) >> "$RUNNER_TEMP/seed.err" 2>&1 &
+            (cd packages/host_remote/tests && CC=clang "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_guest.dylib" guest) >> "$RUNNER_TEMP/seed.err" 2>&1 &
             CHILD=$!
             wait "$CHILD" || RC=$?
             CHILD=""
@@ -3444,6 +3444,7 @@ jobs:
         id: linux-ci
         env:
           CAS_EXACT_HIT: ${{ startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+          CAS_FULL_RUN: ${{ steps.cas-cache.outcome == 'success' && contains(steps.cas-cache.outputs.cache-matched-key, '-full-run-') }}
         run: |
           set -euo pipefail
           # Several pionc processes share four cores. Bound each default pool
@@ -3487,9 +3488,12 @@ jobs:
             # Warm shared dependencies during apt. Defer suites that depend on ui until
             # Stage 1 has built it so the two processes cannot race on a cache miss.
             # PION_NO_FAST_LD=1 avoids racing dpkg installing lld and only affects link keys.
-            # The seed has objects but no passing test results. Run every test without
-            # rebuilding missing reachability data to look up those results.
-            export PION_NO_TEST_CACHE=1
+            # A prior run can contain pure passes even across trees. Let pionc
+            # validate them. Avoid rebuilding reachability just to probe a seed
+            # or a cold/partial cache. This does not skip the Stage 1 warmup.
+            if [ "${CAS_FULL_RUN:-}" != "true" ]; then
+              export PION_NO_TEST_CACHE=1
+            fi
             PURE_OUT="$(python3 scripts/ci-linux-pkgs.py --pure)"
             PURE_EXCL="$(python3 scripts/ci-linux-pkgs.py --exclude-for-pure)"
             PURE_ARGS=()

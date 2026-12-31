@@ -54,6 +54,12 @@ else
   MIN_FLAG="-mios-simulator-version-min=$MIN_VER"
 fi
 
+# Overlap the syntax pass with SDK discovery, but check its result before
+# installing the EXIT trap. On macOS Bash 3.2 a parse error after the trap
+# can otherwise report success (even an apostrophe in a heredoc comment).
+for script in scripts/*.sh; do "$BASH" -n "$script" || exit 1; done &
+SYNTAX_PID=$!
+
 IOS_SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
 IOS_SDK_VER="$(xcrun --sdk "$SDK" --show-sdk-version)"
 IOS_CLANG="$(xcrun --sdk "$SDK" -f clang)"
@@ -93,9 +99,7 @@ fi
 
 # build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
 source scripts/native-build-one.sh
-# A script the shell cannot read to its end leaves by the EXIT trap below, with the trap's own 0: nothing run, and green.
-# macOS' bash 3.2 counts quotes in a here-document inside $(...), its comments' apostrophes too.
-for script in scripts/*.sh; do "$BASH" -n "$script"; done
+wait "$SYNTAX_PID"
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
 trap 'rm -rf "$SLOT_DIR" 6<&- 7<&- 8<&- 9<&-' EXIT
 NATIVE_SLOT_RUN="$ROOT/scripts/native-slot-run.py"
@@ -205,7 +209,6 @@ else
 fi
 
 echo "==> Verifying exported core symbols in $LIB"
-NM_OUT="$(nm -gU "$LIB")"
 REQUIRED_SYMS=(
   _pion_host_app_scheme
   _pion_host_web_auth_start
@@ -316,20 +319,23 @@ REQUIRED_SYMS=(
   _mb_host_native_push
 )
 
-MISSING=0
-for sym in "${REQUIRED_SYMS[@]}"; do
-  if grep -q " T ${sym}$" <<< "$NM_OUT"; then
-    echo "  OK   $sym"
-  else
-    echo "  MISS $sym" >&2
-    MISSING=1
-  fi
-done
+# Index the text exports once. Bash 3.2 otherwise copies the entire nm
+# listing to a new here-string and launches grep for each required name.
+python3 -IS - "$LIB" "${REQUIRED_SYMS[@]}" <<'PY'
+import re, subprocess, sys
 
-if [ "$MISSING" -ne 0 ]; then
-  echo "ERROR: Missing required iOS host symbols!" >&2
-  exit 1
-fi
+listing = subprocess.check_output(["nm", "-gU", sys.argv[1]])
+exports = set(re.findall(rb" T (\w+)$", listing, re.M))
+missing = False
+for sym in sys.argv[2:]:
+    if sym.encode() in exports:
+        print(f"  OK   {sym}")
+    else:
+        print(f"  MISS {sym}", file=sys.stderr)
+        missing = True
+if missing:
+    sys.exit("ERROR: Missing required iOS host symbols!")
+PY
 
 NM_M_OUT="$(nm -m "$LIB")"
 for sym in _mb_core_pushed _mb_core_pushed_info; do
@@ -499,42 +505,50 @@ PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 }
 
+# No child for ready gates. For pending ones, keep one waiter for the
+# whole chain instead of forking sleep from every blocked build or test.
 wait_for_gate_files() {
-  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" gate_file wait_start ts
+  local mode=all gate_file pending=0
+  if [ "$1" = --any ]; then mode=any; shift; fi
+  local label="$1"
   shift
   for gate_file in "$@"; do
     [ -n "$gate_file" ] || continue
-    wait_start=$SECONDS
-    while [ ! -e "$gate_file" ]; do
-      if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
-        if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
-        echo "  WARN   $label: timed out after ${wait_limit}s waiting for $gate_file (at +${ts}s); proceeding" >&2
-        break
-      fi
-      sleep 0.2 6<&- 7<&- 8<&- 9<&-
-    done
+    if [ ! -e "$gate_file" ]; then
+      pending=1
+      if [ "$mode" = all ]; then break; fi
+    elif [ "$mode" = any ]; then
+      return 0
+    fi
   done
+  [ "$pending" = 1 ] || return 0
+  python3 -IS - "$mode" "$label" "${INVAR_GPU_WAIT_TIMEOUT:-150}" "${INVAR_STEP_START_EPOCH:-}" "$SECONDS" "$@" 6<&- 7<&- 8<&- 9<&- <<'PY'
+import os, sys, time
+
+mode, label, limit, epoch, elapsed = sys.argv[1:6]
+gates = [path for path in sys.argv[6:] if path]
+origin = int(epoch) if epoch else int(time.time()) - int(elapsed)
+
+def wait(paths, description):
+    deadline = time.monotonic() + int(limit)
+    while not any(os.path.exists(path) for path in paths):
+        if time.monotonic() >= deadline:
+            ts = int(time.time()) - origin
+            print(f"  WARN   {label}: timed out after {limit}s waiting for {description} (at +{ts}s); proceeding",
+                  file=sys.stderr)
+            return
+        time.sleep(0.05)
+
+if mode == "all":
+    for path in gates:
+        wait([path], path)
+elif gates:
+    wait(gates, "any of " + " ".join(gates))
+PY
 }
 
 wait_for_any_gate_file() {
-  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" wait_start=$SECONDS gate_file ts
-  shift
-  local gates=()
-  for gate_file in "$@"; do
-    [ -n "$gate_file" ] && gates+=("$gate_file")
-  done
-  [ "${#gates[@]}" -gt 0 ] || return 0
-  while true; do
-    for gate_file in "${gates[@]}"; do
-      if [ -e "$gate_file" ]; then return 0; fi
-    done
-    if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
-      if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
-      echo "  WARN   $label: timed out after ${wait_limit}s waiting for any of ${gates[*]} (at +${ts}s); proceeding" >&2
-      return 0
-    fi
-    sleep 0.2 6<&- 7<&- 8<&- 9<&-
-  done
+  wait_for_gate_files --any "$@"
 }
 
 # Runs one test program (bounded by RUN_JOBS), yielding to waiting priority tickets.
@@ -764,11 +778,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # so a source change takes a compile slot immediately. Part 5 (camera/stream/look checks, zero WebKit) runs in a normal
   # RUN_JOBS slot and never blocks the WebKit->Metal gate; with INVAR_GPU_WAIT_FILE set (dual-lane CI alongside
   # web-shaders-metal) it waits for INVAR_GPU_WAIT_FILE so AVFoundation/IOSurface/NSWindow work stays out of the Chrome
-  # window, and runs immediately in single-lane CI. Parts 1..4 (WebKit) run in no slot, with --part 2 waiting for
-  # mac-page-keys.done so total WebKit test processes including mac_page_keys_test stay <= 2 while Chrome runs (dual-lane
-  # CI: part 1 -> part 3 alongside mac_page_keys_test -> part 2 -> part 4) and <= 4 afterwards once apple_webview_test
-  # joins (and in single-lane CI). They take the focus from no other
-  # test: a program with no activation policy of its own is never the active one.
+  # window, and runs immediately in single-lane CI. Parts 1..4 run outside the slots. While Chrome runs there
+  # are two WebKit lanes: 1 -> 3 and mac_page_keys_test -> 2 -> 4. Otherwise there are four, shared with
+  # apple_webview_test below. The views tests take the focus from no other test (no activation policy).
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-views-1.done" "$SLOT_DIR/apple-views-2.done" "$SLOT_DIR/apple-views-3.done" "$SLOT_DIR/apple-views-4.done" "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-' EXIT
@@ -831,7 +843,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       (
         rc_p=0
         if [ "$BUILD_ONLY" != "1" ]; then
-          wait_for_gate_files apple_views_test "$SLOT_DIR/mac-page-keys.done"
+          # A rebuild can delay page keys. Part 2 takes the first lane
+          # released by keys or part 4. The WebView checks take the other.
+          wait_for_any_gate_file apple_views_test "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-4.done"
         fi
         run_waiting "$OUT_DIR/apple_views_test" --part 2 || rc_p=1
         touch "$SLOT_DIR/apple-views-2.done" 6<&- 7<&- 8<&- 9<&- || rc_p=1
@@ -877,50 +891,42 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
     touch "$SLOT_DIR/apple-webview-built.done" 6<&- 7<&- 8<&- 9<&-
-    # (its parts wait for pages: in dual-lane CI wait for web-shaders-metal to finish before starting WebKit lanes,
-    # then overlap Lane 1 behind part 1 and Lane 2 behind part 2 alongside parts 3 and 4 (<= 2 WebKit processes while
-    # Chrome runs, <= 4 afterwards); in single-lane CI overlap them behind parts 1 and 4, not behind part 2: it starts
-    # only once mac_page_keys_test is done, and that one may have to be compiled first; still <= 4 WebKit processes)
-    webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
-    if [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
-      (
-        rc_w=0
-        if [ "$BUILD_ONLY" != "1" ]; then
-          wait_for_gate_files apple_webview_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"
-        fi
-        webview_parts 5 4 3 || rc_w=1
-        exit "$rc_w"
-      ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
-      pid_wv2=$!
-      rc=0
-      if [ "$BUILD_ONLY" != "1" ]; then
-        wait_for_gate_files apple_webview_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-1.done"
+    # Each lane takes over one finished WebKit test. Its last, independent part can use a
+    # second lane when that one is free, or stay on the first if the views are still busy.
+    webview_lane() {
+      local first=$1 second=$2 last=$3 spare=$4 pid rc=0
+      shift 4
+      if [ "$BUILD_ONLY" != 1 ]; then
+        wait_for_gate_files apple_webview_test "$@" || return 1
       fi
-      webview_parts 2 1 6 || rc=1
-      wait "$pid_wv2" || rc=1
-      touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&- || rc=1
-      cat "$SLOT_DIR/apple-webview-2.log" 6<&- 7<&- 8<&- 9<&- || rc=1
-      exit "$rc"
-    else
       (
-        rc_w=0
-        if [ "$BUILD_ONLY" != "1" ]; then
-          wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-4.done"
+        if [ "$BUILD_ONLY" != 1 ]; then
+          wait_for_any_gate_file apple_webview_test "$spare" "$SLOT_DIR/webview-$second.done" || exit 1
         fi
-        webview_parts 5 4 3 || rc_w=1
-        exit "$rc_w"
-      ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
-      pid_wv2=$!
-      rc=0
-      if [ "$BUILD_ONLY" != "1" ]; then
-        wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-1.done"
+        run_waiting "$OUT_DIR/apple_webview_test" --part "$last" || exit 1
+      ) > "$SLOT_DIR/webview-$last.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid=$!
+      run_waiting "$OUT_DIR/apple_webview_test" --part "$first" || rc=1
+      run_waiting "$OUT_DIR/apple_webview_test" --part "$second" || rc=1
+      touch "$SLOT_DIR/webview-$second.done" 6<&- 7<&- 8<&- 9<&- || rc=1
+      wait "$pid" || rc=1
+      cat "$SLOT_DIR/webview-$last.log" 6<&- 7<&- 8<&- 9<&- || rc=1
+      return "$rc"
+    }
+    (
+      if [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
+        webview_lane 5 4 3 "$SLOT_DIR/apple-views-4.done" "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"
+      else
+        webview_lane 5 4 3 "$SLOT_DIR/apple-views-2.done" "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-4.done"
       fi
-      webview_parts 2 1 6 || rc=1
-      wait "$pid_wv2" || rc=1
-      touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&- || rc=1
-      cat "$SLOT_DIR/apple-webview-2.log" 6<&- 7<&- 8<&- 9<&- || rc=1
-      exit "$rc"
-    fi
+    ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+    pid_wv2=$!
+    rc=0
+    webview_lane 2 1 6 "$SLOT_DIR/apple-views-3.done" "${INVAR_GPU_WAIT_FILE:-}" "$SLOT_DIR/apple-views-1.done" || rc=1
+    wait "$pid_wv2" || rc=1
+    touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&- || rc=1
+    cat "$SLOT_DIR/apple-webview-2.log" 6<&- 7<&- 8<&- 9<&- || rc=1
+    exit "$rc"
   ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
   PID_APPLE_WEBVIEW=$!
 
@@ -991,6 +997,12 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
+  # All remaining workers need the same three builds. Wait in the parent
+  # without holding a slot, after the priority workers have registered.
+  # Each critical worker also opens its gate on exit, even on failure.
+  wait_for_gate_files native_builds \
+    "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
+
   # apple_render_batch_test reads nothing the iOS archive makes: it defers compiling until the critical-path trio
   # (apple_views_test, apple_webview_test, mac_page_keys_test) finishes building, waits without holding slots until
   # all WebKit tests finish, and then packs its three parts alongside apple_render_sleep_test on GPU_JOBS=2
@@ -1000,8 +1012,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-batch-1.done" "$SLOT_DIR/apple-batch-2.done" "$SLOT_DIR/apple-batch-3.done" "$SLOT_DIR/apple-batch.done" 6<&- 7<&- 8<&- 9<&-' EXIT
-    wait_for_gate_files apple_render_batch_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1039,8 +1049,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-sleep.done" 6<&- 7<&- 8<&- 9<&-' EXIT
-    wait_for_gate_files apple_render_sleep_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1058,8 +1066,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-' EXIT
-    wait_for_gate_files apple_render_retry_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     # Keep -O2 here so ARC lifetime optimization remains exercised for the readback completion handler test.
     build_one apple_render_retry_test "$OUT_DIR/apple_render_retry_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
@@ -1079,8 +1085,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-veil.done" 6<&- 7<&- 8<&- 9<&-' EXIT
-    wait_for_gate_files apple_render_veil_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
       -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1098,16 +1102,12 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files ios_archive \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     ios_archive
   ) > "$IOS_ARCHIVE_LOG" 2>&1 &
   PID_IOS_ARCHIVE=$!
 
   (
     set -euo pipefail
-    wait_for_gate_files mac_glass_view_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one mac_glass_view_test "$OUT_DIR/mac_glass_view_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_glass_view_test.m \
@@ -1120,8 +1120,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_midi_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_midi_test "$OUT_DIR/apple_midi_test" \
       cc -Wall -Wextra -Werror -Wno-unused-parameter -mmacosx-version-min=13.0 -fobjc-arc \
       -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
@@ -1136,8 +1134,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # so they never introduce a slot-drain bubble while batch+sleep are packed at GPU_JOBS=2.
   (
     set -euo pipefail
-    wait_for_gate_files apple_spin_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_spin_test "$OUT_DIR/apple_spin_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1153,8 +1149,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_color_gamut_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_color_gamut_test "$OUT_DIR/apple_color_gamut_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_color_gamut_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
@@ -1172,8 +1166,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_render_atlas_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_atlas_test "$OUT_DIR/apple_render_atlas_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1189,8 +1181,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_offscreen_layer_pipelines_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_offscreen_layer_pipelines_test "$OUT_DIR/apple_offscreen_layer_pipelines_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_offscreen_layer_pipelines_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -1206,8 +1196,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_baked_shaders_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     python3 packages/host/tools/bake_apple_shaders.py --check
     build_one apple_baked_shaders_test "$OUT_DIR/apple_baked_shaders_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_baked_shaders_test.m \
@@ -1224,8 +1212,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_image_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_image_test "$OUT_DIR/apple_image_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_image_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
@@ -1236,8 +1222,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_stream_ack_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
       -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
@@ -1249,8 +1233,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files mac_before_quit_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one mac_before_quit_test "$OUT_DIR/mac_before_quit_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_before_quit_test.m \
@@ -1271,8 +1253,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files mac_link_watchdog_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one mac_link_watchdog_test "$OUT_DIR/mac_link_watchdog_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_link_watchdog_test.m \
@@ -1295,8 +1275,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # Runs outside PID_APPLE_WEBVIEW so compiling apple_webview.o + apple_views_mac.o never delays apple_webview_test.
   (
     set -euo pipefail
-    wait_for_gate_files apple_webview_syms \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_webview.o "$OUT_DIR/apple_webview.o" \
       cc -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror -O2 -mmacosx-version-min=13.0 -fobjc-arc \
       -Ipackages/host/compat -Ipackages/host/native -c packages/host/native/apple_webview.m -o "$OUT_DIR/apple_webview.o"
@@ -1318,8 +1296,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files mac_updater_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_updater_test.m \
@@ -1332,8 +1308,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # Lightweight tests follow once heavy tests have claimed initial slots.
   (
     set -euo pipefail
-    wait_for_gate_files mac_backdrop_warp_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one mac_backdrop_warp_test "$OUT_DIR/mac_backdrop_warp_test" \
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -fno-autolink -Ipackages/host/native \
       packages/host/tests/mac_backdrop_warp_test.m \
@@ -1345,8 +1319,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_grab_nav_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_grab_nav_test "$OUT_DIR/apple_grab_nav_test" \
       cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
       -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
@@ -1357,8 +1329,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_idle_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_idle_test "$OUT_DIR/apple_idle_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/apple_idle_test.m \
       -framework Foundation -framework ApplicationServices -o "$OUT_DIR/apple_idle_test"
@@ -1368,8 +1338,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    wait_for_gate_files raw_premul_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one raw_premul_test "$OUT_DIR/raw_premul_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
       -lm -o "$OUT_DIR/raw_premul_test"
@@ -1534,8 +1502,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files ios_ime_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one ios_ime_test "$OUT_DIR/ios_ime_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
       -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
@@ -1581,8 +1547,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files app_calls_post_utf8_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     # Prove pure-UTF-8 public headers compile in strict C99 with zero moonbit.h on the include path.
     printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
       | cc -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
@@ -1595,8 +1559,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files bands_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one bands_test "$OUT_DIR/bands_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/bands_test.c \
       -lm -o "$OUT_DIR/bands_test"
@@ -1606,8 +1568,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files embed_receipt_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one embed_receipt_test "$OUT_DIR/embed_receipt_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/embed_receipt_test.c \
       -o "$OUT_DIR/embed_receipt_test"
@@ -1617,8 +1577,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files embed_prepare_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one embed_prepare_test "$OUT_DIR/embed_prepare_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/embed_prepare_test.c \
       -o "$OUT_DIR/embed_prepare_test"
@@ -1628,8 +1586,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files embed_flags_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one embed_flags_test "$OUT_DIR/embed_flags_test" \
       cc -std=c99 -Wall -Wextra -Wcomment -Werror -O2 -Ipackages/host/native packages/host/tests/embed_flags_test.c \
       -o "$OUT_DIR/embed_flags_test"
@@ -1639,8 +1595,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files update_delta_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one update_delta_test "$OUT_DIR/update_delta_test" \
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/update_delta_test.c \
       -o "$OUT_DIR/update_delta_test"
@@ -1650,8 +1604,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_share_pick_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_share_pick_test "$OUT_DIR/apple_share_pick_test" \
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/native \
       packages/host/tests/apple_share_pick_test.m \
@@ -1663,8 +1615,6 @@ PY
 
   (
     set -euo pipefail
-    wait_for_gate_files apple_native_test \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_native_test "$OUT_DIR/apple_native_test" \
       cc -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc \
       -Ipackages/host/compat -Ipackages/host/native \
@@ -1685,8 +1635,6 @@ PY
   if [ "$REUSE_ARCHIVE" != "1" ]; then
     (
       set -euo pipefail
-      wait_for_gate_files mac_syntax \
-        "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
       # Verify every macOS Objective-C host source compiles cleanly against a macOS 13.0 deployment target.
       SYN_PIDS=()
       SYN_FAIL=0

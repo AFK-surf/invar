@@ -2693,29 +2693,30 @@ def _has_inline_allow(file_lines_cache, file_path, line, code):
     return False
 
 
-def _bfs_find_call_chain(direct_calls, fn_calls, pred, opaque_nodes=()):
-    q = deque()
-    visited = set()
-    for c in direct_calls:
-        t = c.get("target", "")
-        if not t or t in opaque_nodes:
-            continue
-        if pred(t):
-            return [t]
-        if t not in visited:
-            visited.add(t)
-            q.append((t, [t]))
-    while q:
-        cur, path = q.popleft()
-        for nxt in fn_calls.get(cur, ()):
-            if not nxt or nxt in opaque_nodes:
-                continue
-            if pred(nxt):
-                return path + [nxt]
-            if nxt not in visited:
-                visited.add(nxt)
-                q.append((nxt, path + [nxt]))
-    return None
+def _call_chain_finder(fn_calls, pred, opaque_nodes=()):
+    """Find the first shortest path in one complete graph for one rule."""
+    skip = set(opaque_nodes)
+
+    def find(direct_calls):
+        visited = set()
+        q = deque([([c.get("target", "") for c in direct_calls], [])])
+        while q:
+            calls, path = q.popleft()
+            for target in calls:
+                if not target or target in skip or target in visited:
+                    continue
+                if pred(target):
+                    return path + [target]
+                visited.add(target)
+                if target in fn_calls:
+                    q.append((fn_calls[target], path + [target]))
+        # Only an exhausted search proves that *every* visited node is
+        # unable to reach a match, even through cycles. Never cache a
+        # partial traversal: another closure can enter it at any node.
+        skip.update(visited)
+        return None
+
+    return find
 
 
 def _discover_analyze_targets(target_dir):
@@ -2936,6 +2937,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
         return {"ran": False, "reason": "no Pion packages found in target"}
 
     env = build_pion_env(pionc)
+    realpath = functools.lru_cache(maxsize=None)(os.path.realpath)
     fn_calls = {}
     closures = []
     seen_closures = set()
@@ -2987,7 +2989,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
             if not t_pkg or not t_name or not t_file or not isinstance(t_line, int):
                 continue
             t_key = f"{t_pkg}::{t_name}"
-            t_loc = (os.path.realpath(t_file), t_line, t_name)
+            t_loc = (realpath(t_file), t_line, t_name)
             if t_key in struct_index and struct_index[t_key] != t_loc:
                 struct_index[t_key] = None
             else:
@@ -3000,7 +3002,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
 
         sole_fw_signals = _sole_framework_signals(payload)
         for cl in payload.get("closures", []):
-            fpath = os.path.realpath(cl.get("file", "")) if cl.get("file") else ""
+            fpath = realpath(cl.get("file", "")) if cl.get("file") else ""
             key = (fpath, cl.get("line", 0), cl.get("col", 0), cl.get("context_callee", ""), cl.get("context_arg", ""))
             if key not in seen_closures:
                 seen_closures.add(key)
@@ -3012,6 +3014,12 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
     file_lines_cache = {}
     struct_fields_cache = {}
     closures_checked = 0
+
+    find_write = _call_chain_finder(fn_calls, REACTIVE_SIGNAL_WRITES.__contains__, REACTIVE_E007_OPAQUE_INTERNALS)
+    find_io = _call_chain_finder(fn_calls, _is_reactive_io_target)
+    find_read = _call_chain_finder(fn_calls, REACTIVE_SIGNAL_READS.__contains__)
+    find_writable_read = _call_chain_finder(
+        fn_calls, REACTIVE_WRITABLE_SIGNAL_READS.__contains__, REACTIVE_READONLY_SIGNAL_READS)
 
     for fpath, cl in closures:
         if not fpath:
@@ -3031,12 +3039,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
         if _is_reactive_read_closure(cl):
             # E007: Reactive read closure writing signals directly or transitively
             if not _has_inline_allow(file_lines_cache, fpath, line, "INVAR_E007_REACTIVE_WRITE"):
-                wchain = _bfs_find_call_chain(
-                    cl.get("calls", []),
-                    fn_calls,
-                    lambda tgt: tgt in REACTIVE_SIGNAL_WRITES,
-                    opaque_nodes=REACTIVE_E007_OPAQUE_INTERNALS,
-                )
+                wchain = find_write(cl.get("calls", []))
                 if wchain:
                     chain_str = " -> ".join(["closure"] + wchain)
                     add_diag(
@@ -3084,11 +3087,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
 
             # E010: Reactive read closure performing blocking IO or spawning threads
             if not _has_inline_allow(file_lines_cache, fpath, line, "INVAR_E010_REACTIVE_IO"):
-                iochain = _bfs_find_call_chain(
-                    cl.get("calls", []),
-                    fn_calls,
-                    _is_reactive_io_target,
-                )
+                iochain = find_io(cl.get("calls", []))
                 if iochain:
                     chain_str = " -> ".join(["closure"] + iochain)
                     add_diag(
@@ -3108,17 +3107,8 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
                     cap for cap in captures
                     if _is_writable_signal_ty(cap.get("ty", ""))
                 ]
-                rchain_any = _bfs_find_call_chain(
-                    cl.get("calls", []),
-                    fn_calls,
-                    lambda tgt: tgt in REACTIVE_SIGNAL_READS,
-                )
-                wchain = _bfs_find_call_chain(
-                    cl.get("calls", []),
-                    fn_calls,
-                    lambda tgt: tgt in REACTIVE_SIGNAL_WRITES,
-                    opaque_nodes=REACTIVE_E007_OPAQUE_INTERNALS,
-                )
+                rchain_any = find_read(cl.get("calls", []))
+                wchain = find_write(cl.get("calls", []))
                 if rchain_any and wchain:
                     col = int(cl.get("col", 1) or 1)
                     emitted_e009 = False
@@ -3138,12 +3128,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
                             )
                             emitted_e009 = True
                         elif id_kind == "unknown":
-                            rchain_w = _bfs_find_call_chain(
-                                cl.get("calls", []),
-                                fn_calls,
-                                lambda tgt: tgt in REACTIVE_WRITABLE_SIGNAL_READS,
-                                opaque_nodes=REACTIVE_READONLY_SIGNAL_READS,
-                            )
+                            rchain_w = find_writable_read(cl.get("calls", []))
                             if rchain_w:
                                 cap_names = ", ".join(c.get("name", "") for c in writable_caps)
                                 add_diag(
@@ -4629,6 +4614,14 @@ def _run_downstream_redline_audit(target_dir, add_diag):
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
                 raw = f.read()
         except OSError:
+            continue
+        # Blanking replaces characters with spaces. It cannot create these
+        # case-sensitive literals, even when comments separate other tokens.
+        # E019 covers moonbit.h, moonbit_*, pion_mb_* and private mb_* names.
+        # Keep E021 (manifests) and the allowlist checks outside this filter.
+        if not ((ext in _E019_EXTS and ("moonbit" in raw or "mb_" in raw))
+                or (ext in _E020_EXTS and any(api in raw for api in _E020_FIX))
+                or (ext in _E022_EXTS and "::env(" in raw)):
             continue
         raw_lines = raw.split("\n")
         starts = [0] + [m.end() for m in re.finditer("\n", raw)]
