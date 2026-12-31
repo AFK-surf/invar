@@ -1400,6 +1400,11 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   let alone = alone.unwrap_or(false)
 
   paint_phase.v = 1
+  // A pointer or build callback can still move a column after the tree's layout.
+  // Until paint begins, view_offset_moved counts on this frame to draw that offset.
+  if !alone && view_app.v is Some(tree) {
+    tree.scroll_offsets_delivered()
+  }
   c.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
   if c.frame_p3 != c.last_frame_p3 {
     view_blocks.clear()

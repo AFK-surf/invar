@@ -232,6 +232,8 @@ pub struct Scroll {
   priv moved_rev : signals::Ref[Int]
   // Also records requests and reveals that leave a pending list placement standing.
   priv aim_rev : signals::Ref[Int]
+  // The last request with no layout to come and the preceding one that needed layout.
+  priv quiet_aim : signals::Ref[(Int, Int)]
   priv mut wheel_at : Double
   priv mut keys_at : Double
   priv mut scroll_input : () -> Unit
@@ -253,6 +255,28 @@ pub struct Scroll {
 fn scroll_rev_next() -> Int {
   scroll_revs.v = scroll_revs.v + 1
   scroll_revs.v
+}
+
+///|
+/// An effect can take its snapshot as the batch flushes. Isolated turns have their own
+/// requests, even when the same scroll moves in both. Restore the outer batch on return.
+fn scroll_aim(aim : signals::Ref[Int], rev : Int) -> Unit {
+  aim.v = rev
+  let depth = signals::batch_turn_depth()
+  guard depth > 0 else { return }
+  let key = (depth, aim.phys_id)
+  guard !scroll_batch.contains(key) else { return }
+  let first = scroll_batch.length()
+  scroll_batch.push(key)
+  if first == 0 || scroll_batch[first - 1].0 != depth {
+    signals::after_flush(fn() { scroll_batch.truncate(first) })
+  }
+}
+
+///|
+/// Forget outstanding batch marks between test runs. Revision numbers remain monotonic.
+pub fn scroll_batch_reset() -> Unit {
+  scroll_batch.clear()
 }
 
 ///|
@@ -361,6 +385,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     put_rev: self.put_rev,
     moved_rev: self.moved_rev,
     aim_rev: self.aim_rev,
+    quiet_aim: self.quiet_aim,
     past: self.past,
     // (scrolled by the hand in any of them: the bar of each told, wherever it is)
     peers_scrolled: self.peers_scrolled,
@@ -448,6 +473,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     put_rev: signals::signal_by(0, same=view_eq_same),
     moved_rev: signals::ref_new(0),
     aim_rev: signals::ref_new(0),
+    quiet_aim: signals::ref_new((0, 0)),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
     scroll_input: fn() { },
@@ -1049,13 +1075,13 @@ fn Scroll::put_counted(self : Scroll, to : Double) -> Unit {
 fn Scroll::moved_now(self : Scroll) -> Unit {
   let rev = scroll_rev_next()
   self.moved_rev.v = rev
-  self.aim_rev.v = rev
+  scroll_aim(self.aim_rev, rev)
 }
 
 ///|
 /// Record a move that leaves the list's pending request alone.
 fn Scroll::aim_now(self : Scroll) -> Unit {
-  self.aim_rev.v = scroll_rev_next()
+  scroll_aim(self.aim_rev, scroll_rev_next())
 }
 
 ///|
@@ -1073,6 +1099,46 @@ fn Scroll::aim_now(self : Scroll) -> Unit {
 pub fn Scroll::moved_since(self : Scroll) -> () -> Bool {
   let rev = self.aim_rev.v
   fn() { self.aim_rev.v != rev }
+}
+
+///|
+/// Like `moved_since`, also counting requests earlier in this signals batch and movement
+/// awaiting layout in this scroll's tree. A check that starts true stays true, even after layout.
+/// Otherwise it sees the same future requests as `moved_since`.
+///
+/// A spring already at rest at its target needs no layout. It counts for its batch and for
+/// checks taken before the request. A stationary `put` between frames still awaits layout.
+/// A frame also delivers offsets applied before drawing once layout has settled. Requests
+/// made after the frame wait for the next layout. An isolated signals turn has its own batch.
+/// Peers made with `beside` share requests, but each tree delivers its own layout. With no
+/// live host only requests in this batch and future requests count.
+pub fn Scroll::moved_since_layout(self : Scroll) -> () -> Bool {
+  let rev = self.aim_rev.v
+  let (quiet, previous) = self.quiet_aim.v
+  let pending = if rev == quiet { previous } else { rev }
+  if (!scroll_batch.is_empty() && scroll_batch.contains((signals::batch_turn_depth(), self.aim_rev.phys_id))) ||
+  (self.host is Some(v) && v.alive() && pending > v.tree.scroll_laid_rev) {
+    fn() { true }
+  } else {
+    self.moved_since()
+  }
+}
+
+///|
+/// A stationary request still counts for moved_since. Keep any outstanding movement across
+/// consecutive stationary requests, and leave a newer request from a callback alone.
+fn Scroll::quiet_request(self : Scroll, rev : Int, previous : Int) -> Unit {
+  guard self.aim_rev.v == rev else { return }
+  let (quiet, prior) = self.quiet_aim.v
+  self.quiet_aim.v = (rev, if previous == quiet { prior } else { previous })
+}
+
+///|
+fn Scroll::has_motion(self : Scroll) -> Bool {
+  self.past.untracked() is Some(_) ||
+  self.fling.untracked() is Some(_) ||
+  self.edge.untracked() is Some(_) ||
+  self.notch.untracked() is Some(_)
 }
 
 ///|
@@ -1648,7 +1714,7 @@ fn Scroll::released(self : Scroll, v : View, t : Double, use_speed~ : Bool) -> U
   if (end_x - x0).abs() >= 0.5 && self.moved_rev.v < rev {
     self.moved_rev.v = rev
     if self.aim_rev.v < rev {
-      self.aim_rev.v = rev
+      scroll_aim(self.aim_rev, rev)
     }
   }
 }
@@ -1677,9 +1743,10 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
   }
   guard active is Some((v, s)) else { return }
   if !s.hand_on.untracked() {
+    let previous = s.aim_rev.v
     s.moved_now()
+    s.spring_here(v, to, 0.0, request=(s.aim_rev.v, previous))
   }
-  s.spring_here(v, to, 0.0)
 }
 
 ///|
@@ -1695,18 +1762,14 @@ fn scroll_spring(x0 : Double, t : Double, want : Double, velocity : Double, by_u
 
 ///|
 /// Stay on the same host when a shorter layout clips an ongoing spring.
-fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double, to_start? : Bool) -> Unit {
+fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double, to_start? : Bool, request? : (Int, Int)) -> Unit {
   signals::untracked(fn() {
     if s.hand_on.untracked() {
       return
     }
     let t = v.tree.logic_said()
-    let had_past = s.past.untracked() is Some(_)
-    let was_moving = had_past ||
-    s.fling.untracked() is Some(_) ||
-    s.edge.untracked() is Some(_) ||
-    s.notch.untracked() is Some(_)
-    if had_past {
+    let was_moving = s.has_motion()
+    if s.past.untracked() is Some(_) {
       (s.settle_off.v)()
       s.settle_off.v = fn() { }
       s.past.set(Option::None)
@@ -1717,6 +1780,9 @@ fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double, to_
     let top = s.top_now()
     let most = s.most()
     let want = dclamp(to, top, most)
+    if !was_moving && x0 == want && request is Some((rev, previous)) {
+      s.quiet_request(rev, previous)
+    }
     if v.is_motion_reduced() {
       if x0 != want || was_moving {
         if want >= 0.0 {

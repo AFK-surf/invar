@@ -545,6 +545,8 @@ pub struct Tree {
   after_bindings : Array[() -> Unit]
   mut told_passes : Int
   mut laid_depth : Int
+  // The last scroll request covered by this tree when it delivered layout.
+  mut scroll_laid_rev : Int
   // (the depth of the layout pass whose end tells what is under the pointer, Tree::laid_out: 0 none under way; passes
   // run inside it before its end leave that to it)
   mut pointer_tail : Int
@@ -1400,6 +1402,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     after_bindings: [],
     told_passes: 0,
     laid_depth: 0,
+    scroll_laid_rev: 0,
     pointer_tail: 0,
     laid_passes: 0,
     pass_log: [],
@@ -21118,9 +21121,26 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
     self.after_layout_now(book, upto)
   }
   self.sights_now()
+  if self.in_frame {
+    self.scroll_offsets_delivered()
+  }
   self.clear_unsettled()
   if !self.in_change() && !self.ways_going_at(upto) {
     self.drain_parked_garbage()
+  }
+}
+
+///|
+/// Record the scroll offsets this frame will draw once placement and its callbacks have settled.
+/// A host that can change offsets after bringing the tree calls this again just before painting
+/// the new frame. Repainting an earlier frame cannot deliver a request made between frames.
+pub fn Tree::scroll_offsets_delivered(self : Tree) -> Unit {
+  let observe_quiet = match self.observe {
+    Some(book) => book.after is None && !book.telling && !book.running_after
+    Option::None => true
+  }
+  if !self.due && observe_quiet && self.laid_depth == 0 && !self.gone && !self.in_change() && !self.measuring_bound {
+    self.scroll_laid_rev = scroll_revs.v
   }
 }
 
@@ -21313,6 +21333,10 @@ fn Tree::laid_out(self : Tree, upto : Double, passes~ : Int = 0) -> Unit {
   }
   // (what follows where nodes are laid out and whether they are seen, told once all of it is, in the outermost pass:
   // what that lays out again counted with its passes, observe.pion)
+  if self.laid_depth == 1 && !self.gone && !self.in_change() && !self.measuring_bound {
+    // Even a tree without observers delivers a layout. A request from an observer comes after it.
+    self.scroll_laid_rev = scroll_revs.v
+  }
   if self.laid_depth == 1 && self.observe is Some(book) {
     self.observed_told(upto)
     // A forced layout can consume due without taking the queue. The host
