@@ -5695,6 +5695,8 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL hol
 int32_t mb_host_pick_start(int32_t kind) {
   BOOL hold = (kind & 16) != 0;
   BOOL holdAll = hold && ((kind & 32) != 0);
+  BOOL singlePick = (kind & 64) != 0;
+  BOOL imagesOnly = (kind & 128) != 0;
   kind &= 15;
   if (kind < 1 || kind > 3) return 0;
 #if INVAR_IOS_CAMERA
@@ -5735,17 +5737,20 @@ int32_t mb_host_pick_start(int32_t kind) {
 #endif
     if (kind == 1) {
       PHPickerConfiguration *cfg = [PHPickerConfiguration new];
-      // (photos and films, as Android's picker offers both)
-      cfg.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[ PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter ]];
-      cfg.selectionLimit = 0;
+      // (photos and films by default, or images only when images_only=true)
+      cfg.filter = imagesOnly
+          ? PHPickerFilter.imagesFilter
+          : [PHPickerFilter anyFilterMatchingSubfilters:@[ PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter ]];
+      cfg.selectionLimit = singlePick ? 1 : 0;
       // (as the other apps read them: JPEG for a HEIC the library keeps)
       cfg.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCompatible;
       PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:cfg];
       p.delegate = d;
       vc = p;
     } else {
-      UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeItem ] asCopy:YES];
-      p.allowsMultipleSelection = YES;
+      UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc]
+          initForOpeningContentTypes:@[ imagesOnly ? UTTypeImage : UTTypeItem ] asCopy:YES];
+      p.allowsMultipleSelection = !singlePick;
       p.delegate = d;
       vc = p;
     }

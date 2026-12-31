@@ -6009,10 +6009,8 @@ static gpointer pick_stage_run(gpointer data) {
   return NULL;
 }
 
-static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
-  int32_t id = (int32_t)GPOINTER_TO_INT(data);
+static void pick_done_files(int32_t id, GObject *src, GListModel *files) {
   pick *k = pick_of(id);
-  GListModel *files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, NULL);
   if (k && k->state == 0) {
     int has_nonlocal = 0;
     guint n_items = files ? g_list_model_get_n_items(files) : 0;
@@ -6082,6 +6080,24 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
   picks_wake();
 }
 
+static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
+  int32_t id = (int32_t)GPOINTER_TO_INT(data);
+  GListModel *files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, NULL);
+  pick_done_files(id, src, files);
+}
+
+static void pick_single_done(GObject *src, GAsyncResult *res, gpointer data) {
+  int32_t id = (int32_t)GPOINTER_TO_INT(data);
+  GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
+  GListStore *store = NULL;
+  if (f) {
+    store = g_list_store_new(G_TYPE_FILE);
+    g_list_store_append(store, f);
+    g_object_unref(f);
+  }
+  pick_done_files(id, src, store ? G_LIST_MODEL(store) : NULL);
+}
+
 static void pick_folder_done(GObject *src, GAsyncResult *res, gpointer data) {
   int32_t id = (int32_t)GPOINTER_TO_INT(data);
   pick *k = pick_of(id);
@@ -6109,8 +6125,10 @@ static void pick_folder_done(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info
-  int hold = (kind & 16) != 0;     // 16: allow staging non-local GVFS files as held handles under by_path=1
+  int by_path = (kind & 32) != 0;      // 32: zero-copy metadata + path via pk_info
+  int hold = (kind & 16) != 0;         // 16: allow staging non-local GVFS files as held handles under by_path=1
+  int single = (kind & 64) != 0;       // 64: single-file selection
+  int images_only = (kind & 128) != 0; // 128: filter to image/*
   int what = kind & 15;
   if (what != 1 && what != 2 && what != 4) return 0;
   const char *canned = invar_getenv("INVAR_PICK_FILES");
@@ -6159,7 +6177,7 @@ int32_t mb_host_pick_start(int32_t kind) {
     gtk_file_dialog_select_folder(d, GTK_WINDOW(ws->win), k->cancellable, pick_folder_done, GINT_TO_POINTER(id));
     return id;
   }
-  if (what == 1) {
+  if (what == 1 || (what == 2 && images_only)) {
     GtkFileFilter *f = gtk_file_filter_new();
     gtk_file_filter_add_mime_type(f, "image/*");
     GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
@@ -6169,7 +6187,11 @@ int32_t mb_host_pick_start(int32_t kind) {
     g_object_unref(filters);
     g_object_unref(f);
   }
-  gtk_file_dialog_open_multiple(d, GTK_WINDOW(ws->win), k->cancellable, pick_done, GINT_TO_POINTER(id));
+  if (single) {
+    gtk_file_dialog_open(d, GTK_WINDOW(ws->win), k->cancellable, pick_single_done, GINT_TO_POINTER(id));
+  } else {
+    gtk_file_dialog_open_multiple(d, GTK_WINDOW(ws->win), k->cancellable, pick_done, GINT_TO_POINTER(id));
+  }
   return id;
 }
 

@@ -16086,6 +16086,8 @@ static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls) {
 
 int32_t mb_host_pick_start(int32_t kind) {
   BOOL by_path = (kind & 32) != 0;  // 32: zero-copy metadata + local path via pk_info (16 ignored: whole-file read)
+  BOOL singlePick = (kind & 64) != 0;
+  BOOL imagesOnly = (kind & 128) != 0;
   kind &= 15;
   if (kind != 1 && kind != 2 && kind != 4) return 0;  // no camera here
   BOOL is_folder = (kind == 4);
@@ -16107,12 +16109,12 @@ int32_t mb_host_pick_start(int32_t kind) {
       panel.canChooseDirectories = YES;
       panel.canChooseFiles = NO;
     } else {
-      panel.allowsMultipleSelection = YES;
+      panel.allowsMultipleSelection = !singlePick;
       panel.canChooseDirectories = NO;
       panel.canChooseFiles = YES;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      if (kind == 1) panel.allowedFileTypes = @[ @"public.image" ];
+      if (kind == 1 || (kind == 2 && imagesOnly)) panel.allowedFileTypes = @[ @"public.image" ];
 #pragma clang diagnostic pop
     }
     void (^done)(NSModalResponse) = ^(NSModalResponse r) {
