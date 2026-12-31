@@ -125,6 +125,10 @@ fn Damage::row_kept(self : Damage, rows : Array[GroupAt], i : Int, list : Int) -
   if id == list {
     return false
   }
+  if !self.dirty_atlas.is_empty() {
+    self.scratch.walk_path[0] = list
+    if self.group_atlas_dirty(rows[i], 1) { return false }
+  }
   match self.info(id, true) {
     None => return false
     Some(g) => {
@@ -499,6 +503,10 @@ fn Damage::list_diff_rows(
     None => return false
   }
   if !list_group_diffable(g_old) || !list_group_diffable(g_new) {
+    return false
+  }
+  // Keep the conservative group damage when a mutable list itself owns tiles.
+  if !self.dirty_atlas.is_empty() && g_new.has_atlas_tile && g_new.given is None {
     return false
   }
   let rows_old = self.scratch.list.rows_old

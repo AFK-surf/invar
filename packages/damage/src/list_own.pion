@@ -112,7 +112,8 @@ fn own_still(a : GroupAt, b : GroupAt) -> Bool {
 /// from a picture that changes as its numbers stay.
 fn Damage::own_same(self : Damage, was : OwnSide, i : Int, now : OwnSide, j : Int) -> Bool {
   let m = was.bits(i)
-  if m != now.bits(j) || was.bucket(i) != now.bucket(j) || inst_tex_dirty(now.inst, j, self.dirty_tids) {
+  if m != now.bits(j) || was.bucket(i) != now.bucket(j) || inst_tex_dirty(now.inst, j, self.dirty_tids) ||
+  (!self.dirty_atlas.is_empty() && self.atlas_tile_dirty(now.inst, j * inst_size)) {
     return false
   }
   let diff = same_pair_diff(was.inst, i, now.inst, j)

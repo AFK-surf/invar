@@ -910,11 +910,7 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   let t0 = h_now()
   let la = signals::untracked(glass_light_angle)
   hostapi::set_glass_light_angle(la)
-  // A different shape can reuse the same atlas rectangle with every instance slot unchanged.
-  if shape_evict_seen.v != shape_evict_gen.v {
-    presented.forget()
-    shape_evict_seen.v = shape_evict_gen.v
-  }
+  apply_shape_evictions(presented, shape_reset_seen, shape_evict_seen)
   // Exclude explicitly-paced NodeLook instances (`pace_hz > 0.0`) from `Damage::step` so their
   // declared cadence (`looks_own.node_pace_hz`) does not inflate `pace_by_clock(t)` for coexisting
   // slower ambient cycles.

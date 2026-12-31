@@ -220,6 +220,8 @@ pub struct Damage {
   /// Offscreen layer / custom-shader texture IDs (`>= layer_tex_base`) whose GPU contents changed
   /// since the previous presented frame (`Damage::mark_tex_dirty`). Consumed and cleared by `next`.
   mut dirty_tids : Map[Int, Bool]
+  /// Reclaimed shape atlas rectangles in texels, four floats (u0, v0, u1, v1) per entry.
+  mut dirty_atlas : Array[Float]
   scratch_ha : Array[Int64]
   scratch_hb : Array[Int64]
   mut scratch_exp_a : FixedArray[Float]
@@ -328,6 +330,7 @@ pub fn Damage::new() -> Damage {
     step_ink: 0.0,
     step_known: false,
     dirty_tids: Map::new(),
+    dirty_atlas: [],
     scratch_ha: [],
     scratch_hb: [],
     scratch_exp_a: make_floats(0, f0),
@@ -377,6 +380,7 @@ pub fn Damage::forget(self : Damage) -> Unit {
   self.has = false
   self.whole_sub = 0
   self.dirty_tids.clear()
+  self.dirty_atlas.clear()
 }
 
 /// Mark offscreen GPU layer / custom-shader texture `tid` (`>= layer_tex_base`) dirty for the next
@@ -384,6 +388,39 @@ pub fn Damage::forget(self : Damage) -> Unit {
 /// instead of invalidating the entire window.
 pub fn Damage::mark_tex_dirty(self : Damage, tid : Int) -> Unit {
   if tid.to_double() >= layer_tex_base { self.dirty_tids.set(tid, true) }
+}
+
+/// A shape atlas slot was freed. Its replacement may sample all or part of it
+/// with the same instance bits. Keep this mark until the next frame comparison.
+pub fn Damage::mark_atlas_rect_dirty(self : Damage, u0 : Double, v0 : Double, u1 : Double, v1 : Double) -> Unit {
+  if u0 < u1 && v0 < v1 {
+    self.dirty_atlas.push(u0.to_float())
+    self.dirty_atlas.push(v0.to_float())
+    self.dirty_atlas.push(u1.to_float())
+    self.dirty_atlas.push(v1.to_float())
+  }
+}
+
+/// Kind 11 with positive source dimensions samples the atlas. Legacy bands do not.
+fn atlas_tile_at(buf : FixedArray[Float], o : Int) -> Bool {
+  buf[o + 5] == f11 && buf[o + 14] > f0 && buf[o + 15] > f0
+}
+
+fn Damage::atlas_tile_dirty(self : Damage, buf : FixedArray[Float], o : Int) -> Bool {
+  if !atlas_tile_at(buf, o) { return false }
+  let u = buf[o + 12]
+  let v = buf[o + 13]
+  let right = u + buf[o + 14]
+  let bottom = v + buf[o + 15]
+  let rects = self.dirty_atlas
+  let mut i = 0
+  while i < rects.length() {
+    if u < rects[i + 2] && right > rects[i] && v < rects[i + 3] && bottom > rects[i + 1] {
+      return true
+    }
+    i += 4
+  }
+  false
 }
 
 fn is_dirty_tex(dirty_tids : Map[Int, Bool], t : Double) -> Bool {
@@ -520,7 +557,7 @@ fn Damage::next_inner(
   }
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty()
+  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty() && self.dirty_atlas.is_empty()
   self.diff_whole = false
   self.paper_moved = false
   let out = if same_frame {
@@ -546,6 +583,9 @@ fn Damage::next_inner(
   self.stale_clear()
   if !self.dirty_tids.is_empty() {
     self.dirty_tids.clear()
+  }
+  if !self.dirty_atlas.is_empty() {
+    self.dirty_atlas.clear()
   }
   if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale && !self.paper_moved) {
     self.keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups, swap_ok=swap_ok)
@@ -850,7 +890,7 @@ pub fn Damage::moved(
     self.kept_layers = blur_layers(prev, self.n)
     self.kept_read = true
   }
-  if self.kept_streams || !self.dirty_tids.is_empty() {
+  if self.kept_streams || !self.dirty_tids.is_empty() || !self.dirty_atlas.is_empty() {
     return None
   }
   let window = self.scratch.dmg_win
@@ -2318,6 +2358,9 @@ fn Damage::unit_diff(
   if kind < f4_5 {
     return -2
   }
+  if kind == f11 && !self.dirty_atlas.is_empty() && self.atlas_tile_dirty(inst, o) {
+    return 0
+  }
   if kind == f13 && !self.group_same(prev, k_old) { -1 } else { -2 }
 }
 
@@ -2584,6 +2627,7 @@ fn Damage::try_expanded_diff(
     let o = ib * inst_size
     let kind = eb[o + 5]
     if kind < f4_5 { return true }
+    if kind == f11 && !self.dirty_atlas.is_empty() && self.atlas_tile_dirty(eb, o) { return false }
     kind != f13 || (ta[ia] >= 0 && tb[ib] >= 0 && self.group_same(prev, ta[ia]))
   }
   let least = if na < nb { na } else { nb }
@@ -2875,6 +2919,8 @@ fn Damage::changed(
           bits_moved = d == -3
           if kv < f4_5 {
             -2
+          } else if kv == f11 && !self.dirty_atlas.is_empty() && self.atlas_tile_dirty(inst, o) {
+            0
           } else if kv == f13 && !self.group_same(prev, k) {
             -1
           } else {
@@ -4175,6 +4221,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     step_ink: self.step_ink,
     step_known: self.step_known,
     dirty_tids: self.dirty_tids,
+    dirty_atlas: self.dirty_atlas,
     scratch_ha: [],
     scratch_hb: [],
     scratch_exp_a: make_floats(0, f0),
@@ -4275,6 +4322,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_ink = o.step_ink
   self.step_known = o.step_known
   self.dirty_tids = o.dirty_tids
+  self.dirty_atlas = o.dirty_atlas
   self.shift_now = None
   self.moved_hits = o.moved_hits
   self.occlude_moved_hits = o.occlude_moved_hits

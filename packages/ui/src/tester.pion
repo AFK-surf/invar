@@ -358,6 +358,16 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   } else {
     shapes_forget_all()
   }
+  // Both pictures and the shared eviction history start afresh after the run's last atlas reset.
+  presented.forget()
+  host_presented.v.forget()
+  shape_atlas_reset_gen.v = 0L
+  shape_evict_gen.v = 0L
+  shape_evict_ring.fill(0)
+  shape_reset_seen.v = 0L
+  shape_evict_seen.v = 0L
+  host_shape_reset_seen.v = 0L
+  host_shape_evict_seen.v = 0L
   paint_faults.v.halo_none = false
   paint_faults.v.transient_miss = false
   shape_clip_override.v = ShapeClipOverride::Default

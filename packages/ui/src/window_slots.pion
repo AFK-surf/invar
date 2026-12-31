@@ -3,6 +3,7 @@ import "hostapi"
 import "codec"
 import "collections"
 import "signals"
+import "damage"
 import "view"
 
 // The windows of one run (window_kept.pion's head): which is in place, what each of the others keeps meanwhile, what
@@ -971,8 +972,8 @@ pub fn window_kept_set[K : collections::Hash + Eq + collections::MapKey](s : col
 /// The window just put back in place, where another window's frames moved a glyph it may draw from since it was in
 /// place (another scale, another zoom, a plot emptied): its next frame painted again, what it keeps of its nodes looked
 /// through again (view_glyphs_held), as a glyph its own frames moved is. A new atlas position changes the instance.
-/// A replacement shape at the same position may leave it identical, so h_present checks for shape evictions since
-/// this window last presented, even if it has switched in and out without presenting.
+/// The shape reset and eviction cursors belong to each retained picture. Only presenting, never switching
+/// windows, consumes them: a replacement shape at the same position may leave every instance identical.
 fn glyphs_moved_since() -> Unit {
   if glyph_moves_seen.v == glyph_moves.v {
     return
@@ -982,4 +983,28 @@ fn glyphs_moved_since() -> Unit {
   }
   glyphs_held_sc.v = 0.0
   glyphs_held_shape_sc.v = 0.0
+}
+
+///|
+/// Replaying the shared eviction log against each retained picture also covers
+/// slots reused with identical instance bits. A reset or a gap loses that history.
+fn apply_shape_evictions(dmg : damage::Damage, reset_seen : signals::Ref[Int64], evict_seen : signals::Ref[Int64]) -> Unit {
+  let reset = shape_atlas_reset_gen.v
+  let last = shape_evict_gen.v
+  let mut seq = evict_seen.v
+  if seq == last && reset_seen.v == reset { return }
+  if reset_seen.v != reset || last < seq || last - seq > shape_evict_ring_cap.to_int64() {
+    dmg.forget()
+  } else {
+    while seq < last {
+      seq += 1L
+      let i = shape_evict_offset(seq)
+      dmg.mark_atlas_rect_dirty(
+        shape_evict_ring[i].to_double(), shape_evict_ring[i + 1].to_double(),
+        shape_evict_ring[i + 2].to_double(), shape_evict_ring[i + 3].to_double(),
+      )
+    }
+  }
+  reset_seen.v = reset
+  evict_seen.v = last
 }

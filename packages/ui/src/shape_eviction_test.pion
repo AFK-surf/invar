@@ -3,6 +3,7 @@ import "view"
 
 fn eviction_tile(points : Array[Double]) -> FixedArray[Float] {
   let c = g()
+  c.detach_inst(keep=false)
   c.ninst = 0
   c.emit_shape(0.0, 0.0, [(points, true)], true, 0.0, false, 0x2266CCFFL, 1.0)
   debug_assert(c.ninst == 1 && c.inst[5] == 11.0f, "one atlas tile")
@@ -15,12 +16,19 @@ fn eviction_tile(points : Array[Double]) -> FixedArray[Float] {
 
 fn eviction_present(tile : FixedArray[Float]) -> Unit {
   let c = g()
+  c.detach_inst(keep=false)
   c.ensure_inst(inst_size)
   c.ninst = 1
   for i in 0..<inst_size {
     c.inst[i] = tile[i]
   }
   h_present(c.inst, 1)
+}
+
+fn eviction_covers_icon(parts : Array[(Double, Double, Double, Double)]) -> Bool {
+  guard parts.length() == 1 else { return false }
+  let (x, y, w, h) = parts[0]
+  x <= 2.0 && y <= 2.0 && x + w >= 22.0 && y + h >= 22.0 && w * h < 3200.0
 }
 
 fn check_shape_reuse(trim : Bool) -> Unit {
@@ -32,10 +40,15 @@ fn check_shape_reuse(trim : Bool) -> Unit {
   t.atlas_pages_most(2)
   t.draw()
   t.record_host()
+  let parts : Array[(Double, Double, Double, Double)] = []
+  let host = hostapi::host()
+  let dirty = host.rn_dirty
+  host.rn_dirty = fn(x, y, w, h) { parts.push((x, y, w, h)) }
   glyphs_forget()
   let atlas = atlas_of(false)
   // Keep the first page full so the two triangles use the same slot on a page given back and grown again.
   let shelves = []
+  let reset = shape_atlas_reset_gen.v
   if trim {
     let n = atlas.side() / hostapi::atlas_plot
     for i in 0..<(n * n) {
@@ -64,8 +77,8 @@ fn check_shape_reuse(trim : Bool) -> Unit {
     debug_assert(atlas.pages() == 1, "second page trimmed")
   } else {
     glyphs_forget()
-    presented.forget()
   }
+  debug_assert(shape_atlas_reset_gen.v == reset + (if trim { 0L } else { 1L }), "only an atlas reset advances the reset generation")
   debug_assert(!shapes_cache.glyph_to_tile.contains(key), "first tile evicted")
   let b = eviction_tile([22.0, 2.0, 22.0, 22.0, 2.0, 22.0])
   debug_assert(shape_tile_cover_at(b, 0, 5.0, 5.0, g().scale) < 0.1, "replacement misses sample")
@@ -77,18 +90,31 @@ fn check_shape_reuse(trim : Bool) -> Unit {
     t.in_window(wid, fn() {
       host_asked_next.v = false
       looks_heads_only.v = wid == other
+      let seen = host_shape_evict_seen.v
+      let reset_seen = host_shape_reset_seen.v
+      parts.clear()
       eviction_present(b)
-      debug_assert(presented_share.v == 1.0, "same slot replacement must repaint window " + wid.to_string())
+      if trim {
+        debug_assert(presented_share.v > 0.0 && presented_share.v < 0.5 && presented_whole_reason.v == 0, "only the icon repaints after trim")
+        debug_assert(eviction_covers_icon(parts), "the actual dirty rectangle covers the icon")
+      } else {
+        debug_assert(presented_share.v == 1.0, "reset repaints window " + wid.to_string())
+      }
+      debug_assert(host_shape_evict_seen.v == seen && host_shape_reset_seen.v == reset_seen, "unasked frame keeps both cursors")
       debug_assert(host_parts_last.v.is_empty(), "unasked frame skipped")
       host_asked_next.v = true
       eviction_present(b)
       debug_assert(presented_share.v == 0.0 && !host_parts_last.v.is_empty(), "same slot must repaint once when asked")
+      debug_assert(if trim { eviction_covers_icon(host_parts_last.v) } else { host_parts_last.v[0].2 < 0.0 }, "recording follows its own cursor")
+      let gen = shape_evict_gen.v
       glyph_gone(999901)
       glyph_gone(shapes_cache.next_glyph_key)
       eviction_present(b)
+      debug_assert(shape_evict_gen.v == gen, "no eviction record for unknown keys")
       debug_assert(presented_share.v == 0.0 && host_parts_last.v.is_empty(), "no redraw for text or an unknown key")
     })
   }
+  host.rn_dirty = dirty
   t.dispose()
 }
 
@@ -98,4 +124,153 @@ test "shape: same slot after idle page trim repaints each window once" {
 
 test "shape: same slot after atlas reset repaints the other window" {
   check_shape_reuse(false)
+}
+
+// At 1x this black and white scene has one byte per pixel (R = G = B, opaque).
+// Draw the host's actual A8 upload through its dirty clip into a retained picture.
+// Compare every byte, including the stationary sibling, to an unclipped L1 draw.
+fn eviction_pixels(
+  kept : FixedArray[Byte],
+  parts : Array[(Double, Double, Double, Double)],
+  put : (Int, Int, Int, Int, FixedArray[Byte]),
+) -> Unit {
+  let (u, v, w, h, bytes) = put
+  let a = g().inst
+  let mut tile = -1
+  let mut box = -1
+  for k in 0..<g().ninst {
+    let o = k * inst_size
+    if a[o + 5] == 11.0f { tile = o }
+    if a[o + 5] == 0.0f && a[o] == 48.0f { box = o }
+  }
+  debug_assert(tile >= 0 && box >= 0 && parts.length() == 1, "one clip, icon and static box")
+  debug_assert(a[tile + 12].to_int() == u && a[tile + 13].to_int() == v, "sampling the upload")
+  debug_assert(a[tile + 2].to_int() == w && a[tile + 3].to_int() == h, "one texel per pixel")
+  let (x0, y0, dw, dh) = parts[0]
+  debug_assert(dw < 0.0 || x0 + dw < 48.0, "the sibling stays outside the damage")
+  let mut changed = false
+  for y in 0..<40 {
+    for x in 0..<80 {
+      let i = y * 80 + x
+      let px = x.to_double() + 0.5
+      let py = y.to_double() + 0.5
+      let sibling = x >= 48 && x < 48 + a[box + 2].to_int() && y >= a[box + 1].to_int() && y < (a[box + 1] + a[box + 3]).to_int()
+      let full = if sibling { 255 } else { (255.0 * shape_tile_cover_at(a, tile, px, py, 1.0)).round().to_int() }
+      if kept[i].to_int() != full { changed = true }
+      if dw < 0.0 || (px >= x0 && px < x0 + dw && py >= y0 && py < y0 + dh) {
+        let tx = x - a[tile].to_int()
+        let ty = y - a[tile + 1].to_int()
+        kept[i] = if sibling {
+          255.to_byte()
+        } else if tx >= 0 && tx < w && ty >= 0 && ty < h {
+          bytes[ty * w + tx]
+        } else {
+          0.to_byte()
+        }
+      }
+      if kept[i].to_int() != full { panic("stale pixel at \{x},\{y}") }
+    }
+  }
+  debug_assert(changed && kept[5 * 80 + 52].to_int() == 255, "different picture with a visible sibling")
+}
+
+test "shape_eviction: a 240 Hz vector animation matches whole draws through reused and fresh slots" {
+  let flip = signals::signal(false)
+  let a = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 2.0, 22.0], true)], fill=0xFFFFFFFFL)
+  let b = paint::shape_of([([22.0, 2.0, 22.0, 22.0, 2.0, 22.0], true)], fill=0xFFFFFFFFL)
+  let parts : Array[(Double, Double, Double, Double)] = []
+  let puts : Array[(Int, Int, Int, Int, FixedArray[Byte])] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.bg(0x000000FFL)
+    root.box(fn(icon) {
+      icon.size(24.0, 24.0).shapes(fn() { if flip.get() { [b] } else { [a] } })
+    })
+    root.box(fn(sibling) {
+      sibling.over(true).offset((48.0, 0.0)).size(20.0, 20.0).ground(0xFFFFFFFFL)
+    })
+  }, w=80.0, h=40.0, scale=1.0, begun=fn() {
+    let host = hostapi::host()
+    host.rn_dirty = fn(x, y, w, h) { parts.push((x, y, w, h)) }
+    host.atlas_put_cover = fn(x, y, w, h, px) {
+      puts.push((x, y, w, h, px))
+      true
+    }
+  })
+  let kept = FixedArray::make(80 * 40, 0.to_byte())
+  debug_assert(puts.length() == 1, "initial uploads: \{puts.length()}")
+  eviction_pixels(kept, [(0.0, 0.0, -1.0, -1.0)], puts[0])
+  t.record_host()
+  t.set_frame_period(1000.0 / 240.0)
+  t.draw()
+  t.host_frames() |> ignore
+  let reset = shape_atlas_reset_gen.v
+  let mut reused = 0
+  for frame in 0..<504 {
+    let (u, v, _, _, _) = puts[0]
+    guard shapes_cache.uv_to_glyph.get(shape_uv_key(u, v)) is Some(k) else { panic("missing icon") }
+    let before = shape_evict_gen.v
+    glyph_gone(k)
+    debug_assert(shapes_cache.glyph_to_tile.is_empty(), "the icon was the only tile")
+    // Rewind the empty allocator for reuse, or leave it to place the next mask in a fresh slot.
+    if frame % 3 != 1 { atlas_of(false).clear() }
+    parts.clear()
+    puts.clear()
+    flip.toggle()
+    t.run_as_host(t.frame_period(), skip_unasked=true)
+    let frames = t.host_frames()
+    debug_assert(frames.length() == 1 && frames[0].asked && puts.length() == 1, "one requested draw and upload")
+    debug_assert(shape_evict_gen.v == before + 1L && shape_atlas_reset_gen.v == reset, "single tile eviction")
+    debug_assert(presented_whole_reason.v == 0 && presented_share.v > 0.0 && presented_share.v < 0.5, "local presentation")
+    debug_assert(frames[0].damage_share > 0.0 && frames[0].damage_share < 0.5, "local recording")
+    if puts[0].0 == u && puts[0].1 == v { reused += 1 }
+    eviction_pixels(kept, parts, puts[0])
+  }
+  debug_assert(reused > 0 && reused < 504, "both same-slot and new-slot replacements")
+  t.dispose()
+}
+
+test "shape_eviction: a full ring keeps the oldest rectangle and overflow forgets once" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=80.0, h=80.0, scale=1.0)
+  t.draw()
+  t.record_host()
+  let points = [2.0, 2.0, 22.0, 2.0, 2.0, 22.0]
+  for count in [shape_evict_ring_cap, shape_evict_ring_cap + 1] {
+    let before = shape_evict_gen.v
+    let reset = shape_atlas_reset_gen.v
+    for i in 0..<count {
+      let k = shapes_cache.next_glyph_key
+      let tile = eviction_tile(points)
+      if i == 0 { eviction_present(tile) }
+      glyph_gone(k)
+    }
+    debug_assert(shape_evict_gen.v == before + count.to_int64() && shape_atlas_reset_gen.v == reset, "only individual evictions")
+    atlas_of(false).clear()
+    let b = eviction_tile([22.0, 2.0, 22.0, 22.0, 2.0, 22.0])
+    eviction_present(b)
+    if count == shape_evict_ring_cap {
+      debug_assert(presented_share.v > 0.0 && presented_share.v < 0.5 && eviction_covers_icon(host_parts_last.v), "oldest mark retained")
+    } else {
+      debug_assert(presented_share.v == 1.0 && host_parts_last.v[0].2 < 0.0, "lost history redraws both pictures")
+    }
+    eviction_present(b)
+    debug_assert(presented_share.v == 0.0 && host_parts_last.v.is_empty(), "caught up")
+    glyphs_forget()
+  }
+  t.dispose()
+}
+
+test "shape_eviction: empty resets leave no gap and a cursor ahead of the log fails open" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=80.0, h=80.0, scale=1.0)
+  t.record_host()
+  shapes_atlas_forget()
+  debug_assert(shape_atlas_reset_gen.v == 0L && shape_evict_gen.v == 0L, "fresh run with an empty atlas")
+  let tile = eviction_tile([2.0, 2.0, 22.0, 2.0, 2.0, 22.0])
+  eviction_present(tile)
+  shape_evict_seen.v += 1L
+  eviction_present(tile)
+  debug_assert(presented_share.v == 1.0 && host_parts_last.v.is_empty(), "only the window lost history")
+  host_shape_evict_seen.v += 1L
+  eviction_present(tile)
+  debug_assert(presented_share.v == 0.0 && host_parts_last.v[0].2 < 0.0, "only the recording lost history")
+  t.dispose()
 }

@@ -578,6 +578,12 @@ fn ShapeCache::new() -> ShapeCache {
 }
 
 ///|
+/// Four coordinates per sequence number, wrapping at the power-of-two capacity.
+fn shape_evict_offset(gen : Int64) -> Int {
+  (gen.to_int() & (shape_evict_ring_cap - 1)) * 4
+}
+
+///|
 /// Called from `glyph_gone` when the atlas evicts a shape tile key (`<= -0x40000000`).
 /// Leaves the L1 A8 raster intact so re-uploading after eviction or atlas reset needs zero re-rasterisation.
 fn shape_glyph_gone(k : Int) -> Unit {
@@ -585,6 +591,13 @@ fn shape_glyph_gone(k : Int) -> Unit {
     match shapes_cache.glyph_to_tile.get(k) {
       Some(tile) => {
         shape_evict_gen.v += 1L
+        let i = shape_evict_offset(shape_evict_gen.v)
+        let x = (tile.uv_key >> 32).to_int()
+        let y = (tile.uv_key & 0xFFFFFFFFL).to_int()
+        shape_evict_ring[i] = x
+        shape_evict_ring[i + 1] = y
+        shape_evict_ring[i + 2] = x + tile.sw
+        shape_evict_ring[i + 3] = y + tile.sh
         let tkey = ShapeTileKey::{
           content_id: tile.rkey.content_id,
           sc_bits: tile.rkey.sc_bits,
@@ -614,6 +627,7 @@ fn shape_glyph_gone(k : Int) -> Unit {
 /// (re-uploads on the next frame without re-rasterising).
 fn shapes_atlas_forget() -> Unit {
   if !shapes_cache.glyph_to_tile.is_empty() {
+    shape_atlas_reset_gen.v += 1L
     shape_evict_gen.v += 1L
     // (each tile gone as one a shelf let go of is: glyph_gone)
     glyphs_lost.v = true
