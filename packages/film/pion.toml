@@ -76,3 +76,11 @@ c_sources = [
   "native/film_bridge.c",
 ]
 cc_flags = ["-O2", "-fPIC"]
+
+# HarmonyOS / OpenHarmony: the same bridge over the host's film_none.c (-fPIC for lib*.so), so a program
+# that links film links on HarmonyOS; film::is_supported() answers false there.
+[link.ohos]
+c_sources = [
+  "native/film_bridge.c",
+]
+cc_flags = ["-O2", "-fPIC"]
