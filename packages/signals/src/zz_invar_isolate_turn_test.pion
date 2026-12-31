@@ -337,3 +337,71 @@ test "batch_turn_depth follows a flush and separates isolated turns" {
   cause_assert_ints(seen, [0, 1, 1, 0, 2, 2, 0, 1, 1, 1, 0, 1, 0], "batch, effect and drain")
   stop()
 }
+
+test "signals isolate_turn: flush restorations wait through the whole FIFO and stay local to their turn" {
+  let log : Array[String] = []
+  on_flush_end(fn() { log.push("immediate") })
+  batch(fn() {
+    let outer = batch_turn_depth()
+    on_flush_end(fn() { log.push("outer end") })
+    after_flush(fn() {
+      log.push("first")
+      isolate_turn(fn() {
+        iso_assert(batch_turn_depth() != outer, "inner turn cannot see the held outer moment")
+        batch(fn() {
+          on_flush_end(fn() { log.push("inner end") })
+          after_flush(fn() { log.push("inner") })
+        })
+      })
+      iso_assert(batch_turn_depth() == outer, "outer scope restored")
+      batch(fn() {
+        on_flush_end(fn() {
+          log.push("last end")
+          batch(fn() { after_flush(fn() { log.push("notified") }) })
+          log.push("restored")
+        })
+        after_flush(fn() { log.push("last") })
+      })
+    })
+    after_flush(fn() { log.push("second") })
+  })
+  iso_assert_log(log, ["immediate", "first", "inner", "inner end", "second", "last", "last end", "restored", "notified", "outer end"], "FIFO then restore")
+  iso_assert(g.flush_ends.is_empty() && g.flush_base == 0 && !g.draining, "nothing carried to the next flush")
+}
+
+test "flush end waits through a profiled drain and leaves nothing for the next turn" {
+  let log : Array[String] = []
+  start_batch()
+  on_flush_end(fn() { log.push("done") })
+  after_flush(fn() {
+    log.push("first")
+    after_flush(fn() { log.push("last") })
+  })
+  let p = end_batch_profiled(fn() { 0.0 })
+  iso_assert_log(log, ["first", "last", "done"], "profiled flush ends after callbacks")
+  iso_assert(g.flush_ends.is_empty() && g.flush_base == 0 && !g.draining, "profiled drain clears the stack")
+  iso_assert(p.after_n == 3, "after work includes the restoration")
+}
+
+test "flush end follows a watch marked by an unbatched write and never leaks into a reset" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let w = watch(fn() { log.push("changed") })
+  w.read(fn() { s.get() })
+  w.on_marked(fn() {
+    on_flush_end(fn() { log.push("done") })
+    after_flush(fn() {
+      iso_assert(!flush_marks_left(reset=true), "do not drop a live drain")
+      isolate_turn(fn() { iso_assert(!flush_marks_left(reset=true), "keep the suspended outer turn") })
+      log.push("after")
+    })
+  })
+  s.set(1)
+  w.stop()
+  iso_assert_log(log, ["changed", "after", "done"], "watch marked in a temporary batch")
+  iso_assert(!flush_marks_left() && !g.draining, "the write finished its own drain")
+  g.flush_ends.push(fn() { log.push("leaked") })
+  iso_assert(flush_marks_left() && flush_marks_left(reset=true) && !flush_marks_left(), "detect and discard an orphan")
+  batch(fn() { () })
+  iso_assert(log.length() == 3, "nothing from the previous run was called")
+}

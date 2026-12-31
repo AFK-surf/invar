@@ -249,6 +249,8 @@ pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
 /// the packages over it: on_reset) emptied; then checked (leaked_state), so that what is added later and not
 /// forgotten here fails the next Tester at once rather than a test somewhere else.
 fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fonts? : Bool) -> Unit {
+  // Check before a signal write here can run callbacks left by the previous test.
+  let flush_left = signals::flush_marks_left(reset=true)
   let keep_glyph_atlas = keep_glyph_atlas.unwrap_or(false)
   let keep_shape_cache = keep_shape_cache.unwrap_or(false)
   let keep_app_fonts = keep_app_fonts.unwrap_or(false)
@@ -499,6 +501,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   timers_reset()
   reset_drawing()
   let left = leaked_state()
+  if flush_left { left.push("signals callbacks left before reset") }
   view::scroll_batch_reset()
   view::hold_reset()
   view::untracked_read_reset()
@@ -531,6 +534,7 @@ fn leaked_state() -> Array[String] {
   // (the signals' graph in the middle of a change or a read: what ran before stopped inside one, and every set after it
   // tells nothing (view's 185 of 435 on wasm-gc, 2026-11-11))
   check("signals' change begun and never ended (batch)", signals::batch_depth())
+  check("signals callbacks left outside a flush", if signals::flush_marks_left() { 1 } else { 0 })
   check("signals' reader left reading", if signals::active_sub() is Some(_) { 1 } else { 0 })
   check("desk.menus", desk.menus.length() + desk.mutable_menus.length())
   check("desk.keys", desk.keys.length() + desk.mutable_keys.length() + desk.key_repeats.length() + desk.mutable_key_repeats.length())

@@ -822,7 +822,7 @@ pub fn batch_depth() -> Int {
 
 /// The nesting level of the current batch and its flush, or zero outside both.
 /// Nested batches share a level. An isolated turn has its own level until it returns.
-/// Use only with state cleared by `after_flush`, as later batches reuse the same level.
+/// Use only with state cleared by the end of the flush, as later batches reuse the same level.
 pub fn batch_turn_depth() -> Int {
   let st = g
   if st.batch_depth > 0 || st.flushing > 0 || st.draining { st.turn_depth + 1 } else { 0 }
@@ -889,6 +889,8 @@ pub fn isolate_turn[T](f : () -> T) -> T {
   let batch_depth_was = st.batch_depth
   let flushing_was = st.flushing
   let draining_was = st.draining
+  let base_was = st.flush_base
+  st.flush_base = st.flush_ends.length()
   let afters_was = if st.afters.is_empty() {
     st.afters
   } else {
@@ -927,6 +929,7 @@ pub fn isolate_turn[T](f : () -> T) -> T {
   st.batch_depth = batch_depth_was
   st.flushing = flushing_was
   st.draining = draining_was
+  st.flush_base = base_was
   st.afters = afters_was
   if batch_depth_was > 0 {
     match st.outer_batch_brds.pop() {
@@ -1944,20 +1947,53 @@ fn flush_in(st : GraphState) -> Unit {
   }
   st.flushing -= 1
   if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
-    st.draining = true
-    let mut a = 0
+    if st.afters.is_empty() && st.flush_ends.length() == st.flush_base { return }
+    drain_afters_in(st, fn(f) { f() })
+  }
+}
+
+// Both regular and profiled flushes take the same callbacks in the same order.
+// A restoration that notifies an effect can itself queue another after_flush.
+fn drain_afters_in(st : GraphState, run : (() -> Unit) -> Unit) -> Unit {
+  st.draining = true
+  let mut a = 0
+  while true {
     while a < st.afters.length() {
       let cb = st.afters[a]
       st.afters[a] = None
       a += 1
-      match cb {
-        Some(f) => f()
-        None => ()
-      }
+      if cb is Some(f) { run(f) }
     }
-    st.afters.clear()
-    st.draining = false
+    if st.flush_ends.length() <= st.flush_base { break }
+    if st.flush_ends.pop() is Some(f) { run(f) }
   }
+  st.afters.clear()
+  st.draining = false
+}
+
+/// Restore local state after the last after_flush callback, including callbacks
+/// queued by callbacks. Restorations run in reverse order, immediately outside
+/// a batch or flush. An isolate_turn finishes only its own restorations.
+pub fn on_flush_end(restore : () -> Unit) -> Unit {
+  if batch_turn_depth() > 0 {
+    g.flush_ends.push(restore)
+  } else {
+    restore()
+  }
+}
+
+/// Test hosts may reset between runs, including inside a live callback. Only
+/// callbacks stranded outside a turn belong to a previous run.
+pub fn flush_marks_left(reset~ : Bool = false) -> Bool {
+  let st = g
+  if st.turn_depth != 0 || batch_turn_depth() != 0 { return false }
+  let left = !st.afters.is_empty() || !st.flush_ends.is_empty() || st.flush_base != 0
+  if left && reset {
+    st.afters.clear()
+    st.flush_ends.clear()
+    st.flush_base = 0
+  }
+  left
 }
 
 pub fn after_flush(f : () -> Unit) -> Unit {

@@ -458,6 +458,7 @@ pub struct Tree {
   time : Option[() -> Double]
   mut cause_at : Double
   // keep sibling reactive effects within the same flush sharing one cause_at
+  priv mut flush_turn : Int
   mut flush_cause_at : Double
   // (the host's now as something read in this flush took it before its first cause: that cause's too, Tree::change_now)
   mut flush_read_at : Double
@@ -569,6 +570,8 @@ pub struct Tree {
   mut bindings : Int
   pulls_marked : Array[Bound]
   mut layout_due : Bool
+  // Layout requested outside an event or frame, still owed to the next key.
+  mut outside_layout_due : Bool
   mut order_due : Bool
   order_in : Array[Int]
   mut kept_seen : (Int, Int, Int, Int, Int)
@@ -1357,6 +1360,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     outs_gone: [],
     time: time,
     cause_at: -1.0,
+    flush_turn: 0,
     flush_cause_at: -1.0,
     flush_read_at: -1.0,
     by_host: TreeSaid::{
@@ -1463,6 +1467,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     advance_host_clock: false,
     logic: start,
     layout_due: true,
+    outside_layout_due: false,
     order_due: true,
     order_in: [],
     kept_seen: (0, 0, 0, 0, 0),
@@ -3220,6 +3225,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.unsettled_at = -1.0
   self.batch_owed_at = -1.0
   self.defer_event_settle = false
+  self.outside_layout_due = false
   self.wheel_burst_on = false
   self.wheel_hit_valid = false
   self.wheel_plain = false
@@ -3678,6 +3684,11 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
   }
   if self.sources && !self.layout_due && self.layout_first < 0 {
     self.layout_first = at
+  }
+  // An external change can follow a key that has already dirtied the layout.
+  // The next key must see it even when a still pointer has nothing to observe.
+  if self.in_events == 0 && !self.in_frame {
+    self.outside_layout_due = true
   }
   self.layout_due = true
   // (what was laid out to be read no more where it stands)
@@ -5072,12 +5083,13 @@ fn Tree::structured_by(
 // share flush_cause_at across sibling effects in the same flush so at_moment(cause_at) runs after sibling mounts
 fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   let already_in_cause = self.cause_at >= 0.0
-  let already_in_flush = !already_in_cause && self.flush_cause_at >= 0.0
+  let same_turn = !already_in_cause && self.flush_turn == signals::batch_turn_depth()
+  let already_in_flush = same_turn && self.flush_cause_at >= 0.0
   let at = if already_in_cause {
     self.cause_at
   } else if already_in_flush {
     self.flush_cause_at
-  } else if self.flush_read_at >= 0.0 {
+  } else if same_turn && self.flush_read_at >= 0.0 {
     self.read_moment()
   } else {
     match self.time {
@@ -5099,8 +5111,8 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   cause_open.v += 1
   signals::start_batch()
   if !already_in_cause && !already_in_flush {
+    self.hold_flush(signals::batch_turn_depth())
     self.flush_cause_at = at
-    signals::after_flush(fn() { self.flush_cause_at = -1.0 })
   }
   self.advance_clock(at)
   let was = self.cause_at
@@ -10877,6 +10889,12 @@ fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
 ///|
 /// Whether any pending layout, hit-moving place, or hit-moving binding can change what is under the pointer.
 fn Tree::has_withins_work(self : Tree) -> Bool {
+  // pointer_now clears within, piece and bar observations on leave. A leave during
+  // notification sets pointer_again instead, until the outstanding pass sees it.
+  // A timer can open a room whose flight must start at its due time (via 6).
+  if !self.advancing && !self.pointer_on() && !self.pointer_again {
+    return false
+  }
   if self.layout_due || self.hits_place_due || self.moves_left() {
     return true
   }
@@ -17623,25 +17641,45 @@ fn Tree::cause_now(self : Tree) -> Double {
 }
 
 ///|
+/// Keep the first read and its commit together until all the effects and their
+/// after_flush callbacks have run. An isolated turn borrows the same tree.
+fn Tree::hold_flush(self : Tree, turn : Int) -> Unit {
+  if self.flush_turn == turn { return }
+  let prev_turn = self.flush_turn
+  let prev_cause = self.flush_cause_at
+  let prev_read = self.flush_read_at
+  self.flush_turn = turn
+  self.flush_cause_at = -1.0
+  self.flush_read_at = -1.0
+  signals::on_flush_end(fn() {
+    self.flush_turn = prev_turn
+    self.flush_cause_at = prev_cause
+    self.flush_read_at = prev_read
+  })
+}
+
+///|
 /// The moment of the change being told, for what works out its data before the change is committed (a list's keys): its
 /// cause's, else the one what it sets going will start at (Tree::at_cause): this flush's, else the host's now, which
 /// is this flush's from then on. What is due by then is still at_cause's to do, once. In what a committed change does,
 /// the same as `cause_now`.
 fn Tree::change_now(self : Tree) -> Double {
-  if self.cause_at >= 0.0 {
-    self.cause_at
-  } else if self.flush_cause_at >= 0.0 {
+  if self.cause_at >= 0.0 { return self.cause_at }
+  let turn = signals::batch_turn_depth()
+  let same_turn = self.flush_turn == turn
+  if same_turn && self.flush_cause_at >= 0.0 {
     self.flush_cause_at
-  } else if self.flush_read_at >= 0.0 {
+  } else if same_turn && self.flush_read_at >= 0.0 {
     self.read_moment()
   } else {
     match self.time {
       Some(now) => {
-        self.flush_read_at = signals::untracked(now)
-        // (read before the flush's end is waited for: outside any, that is told at once)
-        let at = self.read_moment()
-        signals::after_flush(fn() { self.flush_read_at = -1.0 })
-        at
+        let at = signals::untracked(now)
+        if turn > 0 {
+          self.hold_flush(turn)
+          self.flush_read_at = at
+        }
+        if self.logic > at { self.logic } else { at }
       }
       Option::None => self.logic
     }
@@ -21517,6 +21555,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     // (what is laid out may come out another size: Tree::sizes_told)
     self.sizes_due = true
     self.layout_due = false
+    self.outside_layout_due = false
     // (laid out already to be read, nothing marked since: placed by that; else laid out now, what was laid out to be
     // read before it and not placed by yet placed too, Tree::measured_now)
     let gen = if self.measured_gen >= 0 {

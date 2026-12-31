@@ -632,6 +632,10 @@ struct GraphState {
   mut flushing : Int
   mut afters : Array[Option[() -> Unit]]
   mut draining : Bool
+  // Cleanup callbacks live through the entire FIFO drain. An isolated turn
+  // uses the suffix above the outer turn's callbacks.
+  flush_ends : Array[() -> Unit]
+  mut flush_base : Int
   mut computing : Int
   computed_afters : Array[Option[() -> Unit]]
   // (one per `Computed::get_detached` working a value out with no node, innermost last: the reader it was read under,
@@ -724,6 +728,8 @@ let g : GraphState = GraphState::{
   flushing: 0,
   afters: [],
   draining: false,
+  flush_ends: [],
+  flush_base: 0,
   computing: 0,
   computed_afters: [],
   detached_subs: [],

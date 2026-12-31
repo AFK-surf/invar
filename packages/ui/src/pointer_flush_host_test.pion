@@ -1,0 +1,85 @@
+import "signals"
+import "view"
+import "collections"
+
+// A message arrives as a frame is about to run. A second event in the same
+// drain may need fresh hover geometry even before that frame draws the list.
+test "pointer flush presents a new foot row on the first requested frame in either event order" {
+  for mode in ["mouse-rows", "finger", "finger-bar", "finger-within", "mouse-left", "mouse"] {
+    let mouse = mode.starts_with("mouse")
+    for append_first in [true, false] {
+      let scroll = view::Scroll::list()
+      let place : view::ListPlace[Int] = view::ListPlace::new()
+      let count = signals::signal(12)
+      let selected = signals::signal(false)
+      let entered : Array[Int] = []
+      let made = signals::ref_new(0)
+      let before = signals::ref_new(-1)
+      let pointing = if mouse { Pointing::Mouse } else { Pointing::Finger }
+      let t = Tester::tree(fn(root) {
+        root.width(300.0).height(200.0)
+        // The default bar only registers proximity on a mouse host. Exercise
+        // both kinds of explicit observation on a finger-only host as well.
+        if mode == "finger-bar" {
+          root.reacts(fn() { root.bar_near(16.0) }, fn(_) { () })
+        }
+        if mode == "finger-within" {
+          root.reacts(fn() { root.pointer_within() }, fn(_) { () })
+        }
+        root.scrolls_window(scroll, fn() { collections::arr_makei(count.get(), fn(i) { i }) }, fn(row, id) {
+          if id == 12 { made.v += 1 }
+          if mode == "mouse-rows" {
+            row.reacts(fn() { row.pointer_within() }, fn(inside) { if inside { entered.push(id) } })
+          }
+          row.height(if id == 12 { 52.0 } else { 40.0 })
+          row.ground(fn() { if selected.get() && id == 12 { 0x223366FFL } else { 0x333333FFL } })
+          row.words("message-\{id}")
+        }, follows=fn() { true }, est=90.0, at_once=true, place=place, bar=tree_scroll_bar())
+      }, w=300.0, h=200.0, pointing=pointing, native=pointing, begun=fn() { set_frame_work_budget(10.0) })
+      set_work_clock(Some(fn() { 0.0 }))
+      t.set_frame_period(10.0)
+      place.to_end(glide=false)
+      t.frame()
+      if mode == "mouse-rows" {
+        // At y=85 the pointer moves from row 9 to row 10. Using the new
+        // row's estimate (90) instead of its height (52) first tells row 11.
+        t.move_to(125.0, 85.0)
+        debug_assert(entered == [9], "the pointer starts on row 9")
+        entered.clear()
+      } else if mouse { t.move_to(296.0, 15.0) }
+      if mode == "mouse-left" { t.leave() }
+      guard view_tree() is Some(tree) else { abort("missing list tree") }
+      debug_assert(scroll.at_foot_now() && t.rect_of("message-11") is Some(_) && made.v == 0, "start at the foot")
+      let hook = on_before_frame(fn() {
+        debug_assert(tree.frame_budget_active(), "the host already started this frame's budget")
+        signals::after_flush(fn() {
+          let start = tree.passes_run()
+          for append in [append_first, !append_first] {
+            tree.event(t.time(), fn() {
+              if append { count.set(13) } else { selected.set(true) }
+            })
+          }
+          let passes = tree.passes_run() - start
+          debug_assert((passes > 0) == (mode == "mouse" || mode == "mouse-rows"), "\{mode} hover passes=\{passes}")
+          if mode == "mouse-rows" {
+            debug_assert(entered == [10], "a still pointer sees only row 10 before drawing, count=\{entered.length()}")
+          }
+          before.v = made.v
+        })
+      })
+      t.record_host()
+      t.post("wake-list", "1")
+      t.run_as_host(10.0, skip_unasked=true)
+      remove_before_frame(hook)
+      let frames = t.host_frames()
+      debug_assert(frames.length() == 1 && frames[0].asked && frames[0].changed, "first requested frame drawn")
+      guard t.rect_of("message-12") is Some(rect) else { abort("missing foot row") }
+      if mode == "mouse-rows" { debug_assert(entered == [10], "no intermediate hover") }
+      let expected = if mode == "mouse" || mode == "mouse-rows" { 1 } else { 0 }
+      debug_assert(before.v == expected && made.v == 1 && (rect.1 - 148.0).abs() <= 1.0 && scroll.at_foot_now(),
+        "\{mode} append first=\{append_first} before frame=\{before.v} after=\{made.v}")
+      t.dispose()
+      set_work_clock(None)
+    }
+  }
+}

@@ -285,3 +285,21 @@ test "moved_since_layout waits for layout or a callback requested by a sight han
   msl_sight_tree(change=true)
   msl_sight_tree(queue=true)
 }
+
+///|
+test "moved_since_layout keeps the same request through the last callback in either order" {
+  for put_first in [false, true] {
+    // A detached scroll has no pending layout that could mask a lost batch mark.
+    let sc = Scroll::list()
+    let seen : Array[Bool] = []
+    signals::batch(fn() {
+      if put_first { sc.put(23.0) }
+      signals::after_flush(fn() {
+        seen.push(sc.moved_since_layout()())
+        signals::after_flush(fn() { seen.push(sc.moved_since_layout()()) })
+      })
+      if !put_first { sc.put(23.0) }
+    })
+    sms_check(seen == [true, true] && !sc.moved_since_layout()(), "request clears only after the drain")
+  }
+}
