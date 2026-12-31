@@ -44,6 +44,8 @@ struct BarState {
   held : signals::Signal[Bool]
   let_go : signals::Signal[Double]
   mut phase : Int
+  // Who last brought it out. A hold can outlive the motion that started it.
+  mut by_code : Bool
   shown_on : signals::Signal[Bool]
   mut rest_off : () -> Unit
   fling_end : () -> Double
@@ -61,6 +63,7 @@ fn BarState::new(fling_end : () -> Double) -> BarState {
     held: signals::signal_by(false, same=view_eq_same),
     let_go: signals::signal_by(-1.0e9, same=view_eq_same),
     phase: 0,
+    by_code: false,
     shown_on: signals::signal_by(false, same=view_eq_same),
     rest_off: fn() { },
   }
@@ -97,10 +100,13 @@ fn BarState::shown(self : BarState, b : ScrollBar, now : Double) -> Double {
 /// Come out at `now` (what it is for scrolled then, `scrolled`, by the hand, `by_hand`; the pointer come to it, its
 /// thumb held), from how far it shows then unless it is out already, as one change; at rest, said on the timeline, once
 /// it has gone (or come, while it stays).
-fn BarState::woke(self : BarState, b : ScrollBar, v : View, now : Double, scrolled? : Bool, by_hand? : Bool) -> Unit {
+fn BarState::woke(self : BarState, b : ScrollBar, v : View, now : Double, scrolled? : Bool, by_hand? : Bool, by_code~ : Bool = false) -> Unit {
   let scrolled = scrolled.unwrap_or(false)
   let by_hand = by_hand.unwrap_or(false)
 
+  // A reduced placement cannot start a bar animation or take one away from the hand.
+  if by_code && v.is_motion_reduced() { return }
+  self.by_code = by_code
   signals::untracked(fn() {
     if !(b.drawn)() {
       if self.phase != 0 {
@@ -135,7 +141,12 @@ fn BarState::rested_at(self : BarState, b : ScrollBar, v : View) -> Unit {
   (self.rest_off)()
   self.rest_off = fn() { }
   signals::untracked(fn() {
-    if !(b.drawn)() {
+    let reduced = self.by_code && v.is_motion_reduced() && !self.near.get() && !self.held.get()
+    if reduced {
+      self.scrolled = -1.0e9
+      self.in_at.set(-1.0e9)
+    }
+    if reduced || !(b.drawn)() {
       self.phase = 0
       self.shown_on.set(false, loc="ui/src/view/scroll_bar.pion:141:5")
       return
@@ -694,9 +705,10 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     // also tracks `(b.drawn)()` so switching from mouse to finger cancels any pending hold/fade wake at once)
     over.reacts(fn() {
       let drawn = (b.drawn)()
-      (drawn, drawn && self.bar_near(if has_bar() { b.near } else { 0.0 }, across=across))
+      let near = drawn && self.bar_near(if has_bar() { b.near } else { 0.0 }, across=across)
+      (drawn, near, drawn && !near && (self.tree.by_host.motion_reduced)())
     }, fn(st) {
-      let (drawn, on) = st
+      let (drawn, on, reduced) = st
       let t = self.tree.logic_said()
       if !drawn {
         if bar.near.untracked() {
@@ -715,6 +727,9 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       } else if bar.near.untracked() {
         bar.near.set(false, loc="ui/src/view/scroll_bar.pion:313:9")
         bar.near_left.set(t, loc="ui/src/view/scroll_bar.pion:314:9")
+        bar.rested_at(b, self)
+      } else if reduced && bar.by_code && bar.phase != 0 {
+        // Its hold and fade have their own timer, even if another request stopped the glide.
         bar.rested_at(b, self)
       }
     })

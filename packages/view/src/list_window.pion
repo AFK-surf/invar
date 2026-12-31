@@ -4473,11 +4473,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         asked_again()
         return
       }
-      // (brought here by its glide back to its foot: still on it, or gone because it ran out, the moment at or past
-      // where it ends (its notch kept as it was last said or gone on); gone before then, stopped: the hand's, the wheel's)
+      // A programmatic landing may precede its deadline. A hand or wheel clears the landing instead.
       let glided = match (end_glide.v, s.notch.untracked()) {
         (Some(g), Some(n)) => physical_equal(g, n)
-        (Some(g), None) => self.tree.logic_said() >= g.t0 + g.end - 0.001
+        (Some(_), None) => s.is_notch_landed()
         _ => false
       }
       // (the hand's: the scroll moved off where its last fill put it, before a fill has seen it; not put by its caller
@@ -5014,6 +5013,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         (p.sight_listened)()
       }
       p.glide = fn(ask, previous) {
+        // A placement needs this fill's measured rows and bounds. Only a glide can use an estimate.
+        if self.is_motion_reduced() { return false }
         let rev = p.asked_rev
         // (its pinned foot not laid out as tall as it is yet: where all of it ends not known, nothing to glide to; the
         // fill takes the ask, keeping it till it is: foot_unbuilt)
@@ -5103,7 +5104,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               _ => Option::None
             })
             bring_glide.v = match (ask, s.notch.untracked()) {
-              (Bring(_, _, false), Some(n)) => Some((n, ask, p.asked_rev))
+              (Bring(_, _, _), Some(n)) => Some((n, ask, p.asked_rev))
               _ => Option::None
             }
             true
@@ -7724,7 +7725,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       i,
       to,
       // (near, as `bring` glides; at once as it is first laid out)
-      glides: iv.glide && anchor_x.v is Some(_) && (to - top).abs() > 0.001 && (to - top).abs() <= glide_most * vh,
+      glides: iv.glide && !self.is_motion_reduced() && anchor_x.v is Some(_) && (to - top).abs() > 0.001 && (to - top).abs() <= glide_most * vh,
       from: iv.from.unwrap_or(if foot { InViewFrom::AtFoot } else { InViewFrom::By(all.key(ai), at - ends.top(ai)) }),
     })
   }
@@ -7732,15 +7733,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // comes would have it elsewhere: not all that shows there made and measured, or blocks set on their way with no frame
   // left of the glide to go on with them; or where another ask's glide or the wheel's, left to go on as it was to show
   // the block, does not: what it came over is not as tall as it was counted)
-  s.glide_ended = fn() {
+  s.glide_ended = fn(jumped) {
+    if jumped {
+      // A jump ends the run of directional deltas. Do not wake for a row beyond the destination.
+      reset_prefetch_scroll()
+      prefetch_last_x.v = Option::None
+      if !s.is_notch_landed() { return }
+      // Finish the original request in layout, even if the estimated target looks exact.
+      // Keep its revision until the fill takes it so the correction counts as part of the glide.
+      if bring_glide.v is Some((_, ask, rev)) && place is Some(p) && p.asked_rev == rev && p.stands() && p.waiting() is None {
+        p.asked = Some(ask)
+        asked_again()
+        return
+      }
+    }
     // (back at its foot, what came there still on its way: on down with that, as one that asked its foot at once is)
     if end_glide.v is Some(_) &&
     place is Some(p) &&
     p.stands() &&
     p.waiting() is Option::None &&
     !signals::untracked(follows) &&
-    dmax(0.0, whole_of(counted(laid.untracked())) - row_vh.v) > signals::untracked(at) + 0.000001 {
+    (jumped || dmax(0.0, whole_of(counted(laid.untracked())) - row_vh.v) > signals::untracked(at) + 0.000001) {
       p.asked = Some(.ToEnd)
+      if jumped { asked_again() }
     }
     let ended = bring_glide.v
     bring_glide.v = Option::None
@@ -7910,6 +7925,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (Some(_), None) => (false, s.is_notch_landed())
       _ => (false, false)
     }
+    let brought = bring_glide.v is Some((_, _, rev)) && rev == asked_was && s.notch.untracked() is None && s.is_notch_landed()
+    if brought { bring_glide.v = Option::None }
     // (a limit said anew where the one before held it, not moved by the reader since: following its foot still, back at
     // it first, the new one holding it from there: ListPlace::follow_from)
     // (not on its glide back to its foot: that glide ends where the new one holds it instead, glide_limit)
@@ -9905,9 +9922,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         return fill_undone(slots_was, found_was, showed, was_capped, if first_fill { Option::None } else { Some(x) }, put_was, moved_was)
       }
       row_vh.v = vh
+      // A glide finishing at a measured row or foot continues the same request.
+      // A new immediate placement or an End key still counts when layout moves the list.
+      let continued = brought || (to_end && glide_landed && !placed.jumped_to_end && placed.asked_by is None)
       let has_pin = fill_done(asked, to_end, row, in_view_moves, !budget_yielded)
       // A layout anchor may have been taken after the request, before this fill moved the list.
-      if asked && (top - x).abs() > 0.000001 {
+      if asked && !continued && (top - x).abs() > 0.000001 {
         s.aim_now()
       }
       // (put further than it went (Scroll::put), and held by another since, a block asked in sight or what was pressed:
@@ -10091,6 +10111,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (gliding to a brought key: redirect smoothly as newly measured blocks above it shift its top, preventing
       // overshoot when jumping across unmeasured variable-height rows)
       match (bring_glide.v, s.notch.untracked()) {
+        // A sought mark uses the position measured at the call until layout takes over.
+        (Some((g, .Bring(_, _, true), _)), Some(n)) if physical_equal(g, n) => ()
         (Some((g, ask, rev)), Some(n)) if physical_equal(g, n) && vh > 0.0 => {
           let most = dmax(0.0, whole_now() - vh)
           let goes = match ask {
@@ -10140,7 +10162,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       // (over in this layout, what it glided to come to be where it had got, or gone)
       if on_way && s.notch.untracked() is Option::None {
-        (s.glide_ended)()
+        (s.glide_ended)(false)
         end_glide_set(Option::None)
       }
       true
@@ -13892,6 +13914,7 @@ fn PlacedList::asks(self : PlacedList, ask : ListAsk[Int], slice~ : Int = 0, by_
 /// `ask` done at once where its list glides there: whether it does. In the place of what was asked before all the same.
 fn PlacedList::glides(self : PlacedList, ask : ListAsk[Int]) -> Bool {
   self.asked = Option::None
+  self.asked_by = Option::None
   self.doing = Option::None
   let previous = self.aim_rev.v
   let rev = scroll_rev_next()

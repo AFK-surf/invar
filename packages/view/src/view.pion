@@ -20191,6 +20191,8 @@ struct Once {
   // (a finger's hold come due: an event at or past its moment says so, a frame only once the host owes no event from
   // before it: Tree::hold_waits)
   hold : Bool
+  // A programmatic motion can finish on the first reduced frame, after input has had a chance to cancel it.
+  reduce_on_frame : Bool
 }
 
 ///|
@@ -20523,7 +20525,11 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       let due = self.due_at(d)
       // A closing structure is removed by Leaves, not by the resize end timer.
       // Keep its normal ordering and disposal, but do not wait out the move.
-      let at = if due > upto && d is .Leaves(id, _) && self.nodes[id.at].coming() &&
+      // An input also advances the timeline before dispatch. Only a frame may finish a programmatic
+      // scroll early, so that a finger or wheel can first take it over where it was shown.
+      let at = if due > upto &&
+      ((d is .Leaves(id, _) && self.nodes[id.at].coming()) ||
+        (d is .Once(o, _) && o.reduce_on_frame && self.in_frame)) &&
       signals::untracked(self.by_host.motion_reduced) {
         upto
       } else {
@@ -28286,10 +28292,11 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
 pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, hold? : Bool, loc~ : String = "") -> () -> Unit {
-  let later = later.unwrap_or(false)
-  let hold = hold.unwrap_or(false)
-  let every = every.unwrap_or(false)
+  self.schedule_once(when, f, later=later.unwrap_or(false), hold=hold.unwrap_or(false), every=every.unwrap_or(false), goes_from=goes_from.unwrap_or(-1.0), loc=loc)
+}
 
+///|
+fn View::schedule_once(self : View, when : Double, f : () -> Unit, later~ : Bool = false, hold~ : Bool = false, every~ : Bool = false, goes_from~ : Double = -1.0, reduce_on_frame~ : Bool = false, loc~ : String = "") -> () -> Unit {
   guard self.live() is Some(_) else { return fn() { } }
   let live = signals::ref_new(true)
   let tree = self.tree
@@ -28324,7 +28331,7 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   let at = dmax(when, tree.cause_now())
   let (at2, after) = if every || hold { (at, -1.0) } else { tree.once_at_late(when, at) }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0), hold: hold }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from, hold: hold, reduce_on_frame }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -28411,7 +28418,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0, hold: false, reduce_on_frame: false }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -29983,6 +29990,7 @@ fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
     asked: at,
     goes_from: -1.0,
     hold: false,
+    reduce_on_frame: false,
   }, self.told))
   self.told = self.told + 1
   self.marked()
