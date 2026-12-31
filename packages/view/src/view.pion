@@ -570,8 +570,6 @@ pub struct Tree {
   mut bindings : Int
   pulls_marked : Array[Bound]
   mut layout_due : Bool
-  // Layout requested outside an event or frame, still owed to the next key.
-  mut outside_layout_due : Bool
   mut order_due : Bool
   order_in : Array[Int]
   mut kept_seen : (Int, Int, Int, Int, Int)
@@ -1467,7 +1465,6 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     advance_host_clock: false,
     logic: start,
     layout_due: true,
-    outside_layout_due: false,
     order_due: true,
     order_in: [],
     kept_seen: (0, 0, 0, 0, 0),
@@ -3225,7 +3222,6 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.unsettled_at = -1.0
   self.batch_owed_at = -1.0
   self.defer_event_settle = false
-  self.outside_layout_due = false
   self.wheel_burst_on = false
   self.wheel_hit_valid = false
   self.wheel_plain = false
@@ -3684,11 +3680,6 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
   }
   if self.sources && !self.layout_due && self.layout_first < 0 {
     self.layout_first = at
-  }
-  // An external change can follow a key that has already dirtied the layout.
-  // The next key must see it even when a still pointer has nothing to observe.
-  if self.in_events == 0 && !self.in_frame {
-    self.outside_layout_due = true
   }
   self.layout_due = true
   // (what was laid out to be read no more where it stands)
@@ -10889,12 +10880,6 @@ fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
 ///|
 /// Whether any pending layout, hit-moving place, or hit-moving binding can change what is under the pointer.
 fn Tree::has_withins_work(self : Tree) -> Bool {
-  // pointer_now clears within, piece and bar observations on leave. A leave during
-  // notification sets pointer_again instead, until the outstanding pass sees it.
-  // A timer can open a room whose flight must start at its due time (via 6).
-  if !self.advancing && !self.pointer_on() && !self.pointer_again {
-    return false
-  }
   if self.layout_due || self.hits_place_due || self.moves_left() {
     return true
   }
@@ -21564,7 +21549,6 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     // (what is laid out may come out another size: Tree::sizes_told)
     self.sizes_due = true
     self.layout_due = false
-    self.outside_layout_due = false
     // (laid out already to be read, nothing marked since: placed by that; else laid out now, what was laid out to be
     // read before it and not placed by yet placed too, Tree::measured_now)
     let gen = if self.measured_gen >= 0 {

@@ -60,7 +60,7 @@ test "pointer flush presents a new foot row on the first requested frame in eith
             })
           }
           let passes = tree.passes_run() - start
-          debug_assert((passes > 0) == (mode == "mouse" || mode == "mouse-rows"), "\{mode} hover passes=\{passes}")
+          debug_assert((passes > 0) == (mode != "finger"), "\{mode} layout passes=\{passes}")
           if mode == "mouse-rows" {
             debug_assert(entered == [10], "a still pointer sees only row 10 before drawing, count=\{entered.length()}")
           }
@@ -75,11 +75,93 @@ test "pointer flush presents a new foot row on the first requested frame in eith
       debug_assert(frames.length() == 1 && frames[0].asked && frames[0].changed, "first requested frame drawn")
       guard t.rect_of("message-12") is Some(rect) else { abort("missing foot row") }
       if mode == "mouse-rows" { debug_assert(entered == [10], "no intermediate hover") }
-      let expected = if mode == "mouse" || mode == "mouse-rows" { 1 } else { 0 }
+      let expected = if mode == "finger" { 0 } else { 1 }
       debug_assert(before.v == expected && made.v == 1 && (rect.1 - 148.0).abs() <= 1.0 && scroll.at_foot_now(),
         "\{mode} append first=\{append_first} before frame=\{before.v} after=\{made.v}")
       t.dispose()
       set_work_clock(None)
+    }
+  }
+}
+
+test "pointer flush settles a touch host's row at each key or external event at 7 and 60 fps" {
+  for hz in [7.0, 60.0] {
+    for bar in [false, true] {
+      for key_first in [false, true] {
+        let wide = signals::signal(true)
+        let sizes : Array[(Double, Double)] = []
+        let outs : Array[(Double, Bool)] = []
+        let seen : Array[(Int, Int)] = []
+        let nodes : Array[(view::View, view::View)] = []
+        let t = Tester::tree(fn(root) {
+          root.box(fn(row) {
+            row.row(true).fits(true).height(40.0).focusable(true, keys=0).ground(0x2244CCFFL)
+            if bar {
+              row.reacts(fn() { row.bar_near(16.0) }, fn(_) { () })
+            } else {
+              row.reacts(fn() { row.pointer_within() }, fn(_) { () })
+            }
+            row.reacts(fn() { wide.get() }, fn(v) { row.width(if v { 160.0 } else { 80.0 }) })
+            row.box(fn(a) { a.size(60.0, 20.0) })
+            let last = row.box(fn(b) { b.size(60.0, 20.0).drops(1) })
+            nodes.push((row, last))
+            row.on_focused_key(fn(_) {
+              seen.push((sizes.length(), outs.length()))
+              wide.toggle()
+              true
+            })
+          })
+        }, w=300.0, h=200.0, pointing=Pointing::Finger, native=Pointing::Finger)
+        t.frame()
+        let (row, last) = nodes[0]
+        let stop_size = signals::effect(fn() {
+          if row.laid_size_told() is Some((w, _)) { sizes.push((row.logic_at(), w)) }
+        })
+        let stop_out = signals::effect(fn() { outs.push((row.logic_at(), last.left_out())) })
+        row.tree.focus_to(Some(row.id()))
+        t.frame()
+        debug_assert(row.tree.pointer_x < 0.0 && row.tree.pointer_y < 0.0, "no pointer")
+        sizes.clear()
+        outs.clear()
+        t.set_frame_period(1000.0 / hz)
+        let start = t.time()
+        let first = start + 4.0
+        let second = start + 9.0
+        let third = start + 26.0
+        let label = "\{hz} fps, bar=\{bar}, key first=\{key_first}"
+        let before = row.tree.passes_run()
+        for i, key in [key_first, !key_first] {
+          let at = if i == 0 { first } else { second }
+          t.input_at(at)
+          if key {
+            t.key_told(65, 0, at)
+          } else {
+            row.tree.event(at, fn() { wide.toggle() })
+          }
+          debug_assert(sizes.length() == i + 1 && outs.length() == i + 1, "\{label}: event at \{at} settled on return")
+        }
+        // Only the faster display has a frame between the second and third changes.
+        t.record_host()
+        t.input_at(third)
+        debug_assert(t.host_frames().length() == (if hz == 60.0 { 1 } else { 0 }), "\{label}: intervening frames")
+        t.key_told(65, 0, third)
+        let n = if key_first { 0 } else { 1 }
+        debug_assert(seen == [(n, n), (2, 2)], "\{label}: earlier layout reached each handler")
+        debug_assert(sizes == [(first, 80.0), (second, 160.0), (third, 80.0)],
+          "\{label}: sizes at their causes, expected times=\{first},\{second},\{third} sizes=" +
+          collections::arr_makei(sizes.length(), fn(i) { "(\{sizes[i].0},\{sizes[i].1})" }).join(", ") +
+          " outs=" + collections::arr_makei(outs.length(), fn(i) { "(\{outs[i].0},\{outs[i].1})" }).join(", "))
+        debug_assert(outs == [(first, true), (second, false), (third, true)], "\{label}: overflow at its causes")
+        t.run_as_host(1.0, skip_unasked=true)
+        let frames = t.host_frames()
+        debug_assert(frames.length() == 1 && frames[0].asked && frames[0].changed, "\{label}: first requested frame")
+        debug_assert(sizes.length() == 3 && outs.length() == 3, "\{label}: no repeated notifications on draw")
+        let passes = row.tree.passes_run() - before
+        debug_assert(passes == 3, "\{label}: expected one layout per event, got \{passes}")
+        stop_size()
+        stop_out()
+        t.dispose()
+      }
     }
   }
 }

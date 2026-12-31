@@ -3798,11 +3798,12 @@ fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
 }
 
 ///|
-/// A key must see the rows brought by a deferred scroll or an external change
-/// such as a page switch. A previous key's own changes can wait for the frame.
+/// Whether what the window's tree's last event left was left for the frame (Tree::event_settle_deferred: a scrolling
+/// finger's move, a wheel burst's sample): a key coming before that frame brings the tree to its moment before it is
+/// taken, as an input does, so what it does finds the rows the scroll brought; else a key brings nothing of its own.
 fn view_settle_deferred() -> Bool {
   match view_app.v {
-    Some(t) => t.event_settle_deferred() || t.outside_layout_due
+    Some(t) => t.event_settle_deferred()
     Option::None => false
   }
 }

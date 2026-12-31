@@ -6,12 +6,14 @@ test "keys before a frame never settle the previous key's own show change" {
   for pointing in [Pointing::Finger, Pointing::Mouse] {
     let shown = signals::signal(false)
     let passes : Array[Int] = []
+    let seen : Array[Bool] = []
     let nodes : Array[view::View] = []
     let t = Tester::tree(fn(root) {
       nodes.push(root.box(fn(b) {
         b.size(80.0, 40.0).focusable(true, keys=0)
         b.on_focused_key(fn(_) {
           passes.push(b.tree.passes_run())
+          seen.push(shown.get())
           shown.toggle()
           true
         })
@@ -34,18 +36,21 @@ test "keys before a frame never settle the previous key's own show change" {
     debug_assert(during == 0, "passes during five keys=\{during}")
     t.frame_at(now + 10.0)
     debug_assert(tree.passes_run() > start, "the frame laid out the change")
-    // Both orders: the external update can arrive with a clean tree or
-    // while a key already has a layout pending. Only the next key brings it.
+    // With no hover readers, keys see the external change in either order
+    // without forcing a layout of their own.
     for key_first in [true, false] {
       let at = t.time()
       let before = tree.passes_run()
       if key_first { t.key_told(65, 0, at + 1.0) }
       shown.toggle()
+      let outside = shown.untracked()
       debug_assert(tree.layout_due && tree.passes_run() == before, "outside change still waiting")
       passes.clear()
+      seen.clear()
       t.key_told(65, 0, at + 2.0)
       t.key_told(65, 0, at + 3.0)
-      debug_assert(passes.length() == 2 && passes[0] > before && passes[0] == passes[1], "brought once before the first handler")
+      debug_assert(seen == [outside, !outside], "the first key saw the external change and the next saw the first key")
+      debug_assert(passes == [before, before], "neither key forced layout")
       debug_assert(tree.layout_due && tree.passes_run() == passes[1], "the keys' own changes still wait")
       t.frame_at(at + 10.0)
     }

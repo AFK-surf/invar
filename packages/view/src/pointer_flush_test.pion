@@ -1,6 +1,6 @@
 import "signals"
 
-test "pointer flush skips layout for a bar with no pointer and settles a still mouse" {
+test "pointer flush settles an observed room with or without a still mouse" {
   for mouse in [false, true] {
     let width = signals::signal(100.0)
     let near = signals::ref_new(false)
@@ -24,8 +24,10 @@ test "pointer flush skips layout for a bar with no pointer and settles a still m
     tree.passes_said() |> ignore
     debug_assert(!tree.bar_cols.is_empty() && !inside.v && !near.v && made.v == 0, "start outside")
     let structures = signals::ref_new(0)
+    let laid : Array[Double] = []
     signals::batch(fn() {
       tree.at_cause(fn() {
+        tree.once_laid_out(fn() { laid.push(tree.logic_at()) })
         width.set(150.0)
         true
       })
@@ -38,8 +40,9 @@ test "pointer flush skips layout for a bar with no pointer and settles a still m
       })
     })
     let passes = tree.passes_said()
-    debug_assert((if mouse { passes.length() > 0 && passes[0].starts_with("now for the pointer") } else { passes.is_empty() }) && (structures.v > 0) == mouse && (made.v == 1) == mouse,
+    debug_assert(passes.length() > 0 && passes[0].starts_with("now for the pointer") && structures.v > 0 && made.v == 1,
       "mouse=\{mouse} passes=\{passes.join(", ")} structures=\{structures.v} mounts=\{made.v}")
+    debug_assert(laid == [0.0], "the outside change settled before logic advanced to 10")
     debug_assert(inside.v == mouse && near.v == mouse, "a still pointer sees the new edge")
     tree.frame(300.0, 200.0, now=16.0)
     debug_assert(made.v == 1, "the first frame opens the room once")
@@ -50,8 +53,11 @@ test "pointer flush skips layout for a bar with no pointer and settles a still m
       debug_assert(tree.pointer_x < 0.0 && tree.pointer_y < 0.0 && !inside.v && !near.v, "leaving on either axis clears both observations")
     }
     tree.passes_said() |> ignore
-    tree.event(17.0, fn() { width.set(100.0) })
-    debug_assert(tree.passes_said().is_empty() && !near.v && !inside.v, "a change after leave needs no hover pass")
+    tree.event(17.0, fn() {
+      tree.once_laid_out(fn() { laid.push(tree.logic_at()) })
+      width.set(100.0)
+    })
+    debug_assert(laid == [0.0, 17.0] && !near.v && !inside.v, "layout after leave settles at the event without restoring hover")
     tree.dispose()
   }
 }
