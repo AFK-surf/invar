@@ -325,6 +325,12 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
   let gone_by = signals::ref_new(-1.0 / 0.0)
   // (how many times it changed: what a moment asked for by one change finds no newer one took over)
   let changes = signals::ref_new(0)
+  // Only the current change can restart the way or put its empty place to rest.
+  let timers : Array[() -> Unit] = []
+  let cancel = fn() {
+    for off in timers { off() }
+    timers.clear()
+  }
   // (told as its place's way is said and as the change's layout has measured where it goes: what is drawn by that way
   // (leave_held_progress) worked out again then, its way not read by the clock till it is known)
   let way_told = signals::signal_by(0, same=view_eq_same)
@@ -407,6 +413,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // last placed, laying out nothing: a list said `flips` that met its block at another height before it is told of
         // this change would let go of its way, what is under the block jumping to where it rests)
         let (was_x, was_y, _, _) = p.placed_window_now()
+        cancel()
         changes.v = changes.v + 1
         let change = changes.v
         // (laid out again where it rested holding nothing: its way from nothing)
@@ -441,6 +448,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           had.v = Some((k, now))
           if now.none && p.live() is Some(n) {
             n.flex.set_style_display(flex::Display::DisplayNone)
+            if tree.boxes_kept && !tree.nowhere_at(slot.at) { tree.box_changed_at_once(p.at) }
             if !tree.flow_held_whole {
               tree.flow_held_moved(p.at)
             }
@@ -452,14 +460,14 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // is let go then) it is at rest, whole, drawn by nothing's way; a later way of its place or of its list (the
         // list's rows going as what is under or over them grows, a row edited or growing in place) is no change of
         // its, and drew it from nothing again each time (preventing repeated re-entry animations on stable labels))
+        let end_at = fn(end : Double, f : () -> Unit) { timers.push(p.at_moment(end, f)) }
         let held_till_over = fn(s : LeaveShown) {
           let held = s.held
-          p.at_moment(s.way.v.at + dmax(leave, flex::move_most_ms), fn() {
+          end_at(s.way.v.at + dmax(leave, flex::move_most_ms), fn() {
             if changes.v == change && held.untracked() == 1 {
               held.set(0)
             }
           })
-          |> ignore
         }
         // (`s` comes (1) or goes (2) by change `by`: said once its place's way is set out for this change, or none is made,
         // as it is drawn by that way from there on, and not by the one before)
@@ -607,19 +615,37 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // left in its column, as a show's that is not there; not where a newer change took over. Still on a way then (one
         // made longer by what comes or goes beside it, or an older one that an answer left it on): asked again as that is
         // over, come_done. Something is in it by then: left as it is, what opens there seen only where its place is laid out)
+        let rest = fn() {
+          guard changes.v == change && p.live() is Some(n) && !n.coming() else { return }
+          n.flex.set_style_display(flex::Display::DisplayNone)
+          if !tree.flow_held_whole {
+            tree.flow_held_moved(p.at)
+          }
+          tree.layout_marked_at(p.at)
+        }
+        let last = signals::ref_new(at)
         let rests_nowhere = fn(ends : Double) {
           guard now.none else { return }
-          let rests = fn() {
-            guard changes.v == change && p.live() is Some(n) && !n.coming() && tree.cause_now() >= ends else { return }
-            n.flex.set_style_display(flex::Display::DisplayNone)
-            if !tree.flow_held_whole {
-              tree.flow_held_moved(p.at)
-            }
-            tree.layout_marked_at(p.at)
-          }
-          p.at_moment(ends, rests) |> ignore
-          tree.motion_aux().pick_rests.set(p.at, fn() { if tree.kid_count(now.fader.at) == 0 { rests() } })
+          last.v = ends
+          end_at(ends, rest)
         }
+        tree.motion_aux().pick_rests.set(p.at, fn() {
+          guard changes.v == change else { return }
+          // End the outgoing fade and the delayed handover with the place's way.
+          if signals::untracked(tree.by_host.motion_reduced) {
+            cancel()
+            for e in leaving_faders {
+              if e.0.alive() { p.leave(e.0, 0.0) }
+            }
+            leaving_faders.clear()
+            gone_by.v = -1.0 / 0.0
+            now.held.set(0)
+            now.seen_from.set(-1.0 / 0.0)
+          } else if tree.cause_now() < last.v {
+            return
+          }
+          if now.none && tree.kid_count(now.fader.at) == 0 { rest() }
+        })
         // (to one that made nothing: closing to nothing and staying there, its padding and gap with it, as a pick's)
         let to = if now.none { 0.0 } else { 1.0 }
         let way = !at_once && tree.makes_way(p.at) && slot.comes(p, from, to, stays=now.none)
@@ -674,7 +700,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
               // (and said anew then, as a way said at that moment: in the one way of what still goes down its column
               // then, alone the same way as this)
               let held_at = st.come_at()
-              p.at_moment(waits, fn() {
+              end_at(waits, fn() {
                 guard changes.v == change &&
                 p.live() is Some(n) &&
                 n.coming() &&
@@ -689,7 +715,6 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
                   }
                 })
               })
-              |> ignore
             }
             // (to a bigger: what comes is seen from the moment what faded out is gone (waits, said as it was made), its
             // place, cut to itself, still opening round it: no time between with neither seen)

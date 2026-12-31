@@ -16623,12 +16623,20 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           slot.tree.work.structure = slot.tree.work.structure + 1
           had.v = Option::None
           slot.goes(v, ms, false, swaps=true)
-          let off = slot.at_moment(slot.cause_at() + ms, fn() {
+          let finish = fn() {
             going.v = Option::None
             guard slot.alive() else { return }
             let now = signals::untracked(which)
             let nv = slot.branch_made(fn(n) { (now.make)(n) }, contents, loc=loc)
             had.v = Some((now, nv))
+          }
+          let off = slot.at_moment(slot.cause_at() + ms, finish)
+          // If reduced motion cuts the exit short, hand over to the current key now.
+          v.before_let_go(fn() {
+            if going.v is Some((_, old, _)) && old.id() == v.id() && v.is_motion_reduced() {
+              off()
+              finish()
+            }
           })
           going.v = Some((was, v, off))
           return
@@ -17939,7 +17947,10 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     let owner_depth = signals::push_owner(Option::None)
     let stop = tree.queued(fn() {
       said.get()
-      if tree.nodes[vat].coming() {
+      let m = tree.nodes[vat]
+      // A leaving node is disposed by the timeline, even if the preference
+      // changes before the clock advances.
+      if m.coming() && (m.left_at() >= 0.0 || !(tree.by_host.motion_reduced)()) {
         Some(tree.drawn_at())
       } else {
         None
@@ -17961,11 +17972,20 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
         Some(t) => t
         None => 0.0 / 0.0
       }
-      if now == was || (now != now && was != was) {
+      if now == was || (now != now && was != was && !m.coming()) {
         return
       }
-      m.flex.style_mut().come_mut().come_now = now
-      tree.layout_marked_at(vat)
+      // A reduced frame ends the way, including its timer and temporary clip.
+      // Still place every ground following the final height below.
+      if t is None && m.coming() {
+        come_over_now(tree, v, m)
+        tree.box_changed_at_once(v.at)
+        // The cancelled end would have told listeners what is now in sight.
+        tree.sight_owe(tree.logic_said())
+      } else {
+        m.flex.style_mut().come_mut().come_now = now
+        tree.layout_marked_at(vat)
+      }
       // (how it is cut told again only as that changes: as tall as it is laid out at each step of its way, it is made
       // again where it is placed, Tree::place)
       let clips = m.interact.motion.clips_said || (m.coming() && !m.interact.motion.come_uncut)
@@ -18683,11 +18703,19 @@ fn Tree::open_at_once(self : Tree, v : View) -> Unit {
   guard v.live() is Some(n) && n.coming() && n.flex.style.come_to() <= 0.0 else { return }
   // (all back from its leaving too: let go of again, it leaves from whole)
   n.set_back_at(-1.0)
-  // (in a transition too, a change done at once in the box that lays it out, for what judges how what moves goes:
-  // boxes_changed.pion)
-  let h = self.box_holder(v.at)
-  if self.box_change_kept(h) { self.box_changed(h, kid=v.at, at_once=true) }
+  self.box_changed_at_once(v.at)
   come_over_now(self, v, n)
+}
+
+///|
+/// A move that ends immediately changes the layout of its siblings even inside a transition.
+fn Tree::box_changed_at_once(self : Tree, at : Int) -> Unit {
+  if !self.boxes_kept { return }
+  let h = self.box_holder(at)
+  if self.box_change_kept(h) {
+    // An empty pick has already left the flow. Its holder lost a box.
+    if self.room_now(at) { self.box_changed(h, kid=at, at_once=true) } else { self.box_changed(h, at_once=true) }
+  }
 }
 
 ///|
@@ -20451,7 +20479,15 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         }
         _ => ()
       }
-      let at = self.due_at(d)
+      let due = self.due_at(d)
+      // A closing structure is removed by Leaves, not by the resize end timer.
+      // Keep its normal ordering and disposal, but do not wait out the move.
+      let at = if due > upto && d is .Leaves(id, _) && self.nodes[id.at].coming() &&
+      signals::untracked(self.by_host.motion_reduced) {
+        upto
+      } else {
+        due
+      }
       if at < 0.0 {
         // The prefix, including any candidate already selected, stays in place.
         // Move the live suffix once even below the bulk cancellation threshold.

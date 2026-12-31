@@ -208,8 +208,8 @@ test "list sight: keys come at its foot of a list whose keys move (flips) outsid
 }
 
 ///|
-/// A key come at its foot in a transition with motion, motion then reduced before the next frame: the way set out as it
-/// came goes on, and it is told whole at that way's end, not before; from then on keys come whole at once.
+/// Reduce motion before the next frame. An opening row settles on that frame;
+/// a list moving its keys by flips still reports them at the end of its move.
 fn lsr_reduced_late(flips : Bool) -> Unit {
   let clock = signals::ref_new(0.0)
   let reduced = signals::ref_new(false)
@@ -223,8 +223,12 @@ fn lsr_reduced_late(flips : Bool) -> Unit {
   lsr_say(t, clock, keys, [0, 1, 2, 3, 4])
   reduced.v = true
   lsr_step(t, clock, 16.0)
-  // (its way, set out as they came, goes on to its end: told whole then)
-  lsr_assert_on_way(place, 4)
+  if flips {
+    lsr_assert_on_way(place, 4)
+  } else {
+    lsr_assert(place.sight_live() is Some(sg) && sg.whole == Some(4) && sg.foot_whole && sg.at_foot, "live foot on the first reduced frame")
+    lsr_assert_foot(place, 4, "first reduced frame")
+  }
   lsr_step(t, clock, 2000.0)
   lsr_step(t, clock, 16.0)
   lsr_assert_foot(place, 4, "come with motion, its way's end with it reduced")
