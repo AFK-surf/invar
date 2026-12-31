@@ -1197,7 +1197,9 @@ fn struct_site_loc_from(s : String, start : Int) -> Bool {
     return false
   }
   let mut pos = start
-  let mut seen_colon = false
+  // phase: 0 = relative path ending in ".pion", 1 = @<pkg> (1..32 [a-zA-Z0-9_-]), 2 = :<digits>
+  let mut phase = 0
+  let mut pkg_len = 0
   let mut digits = 0
   let mut stem_len = 0
   let mut prev = ' '
@@ -1210,18 +1212,18 @@ fn struct_site_loc_from(s : String, start : Int) -> Bool {
     let is_first = pos == start
     let (ch, next) = utf16::cursor_step(s, pos)
     pos = next
-    if !seen_colon {
+    if phase == 0 {
       if is_first && ch == '/' {
         return false
       }
-      if ch == ':' {
+      if ch == ':' || ch == '@' {
         if stem_len < 6 {
           return false
         }
         if ring0 != '.' || ring1 != 'p' || ring2 != 'i' || ring3 != 'o' || ring4 != 'n' {
           return false
         }
-        seen_colon = true
+        phase = if ch == '@' { 1 } else { 2 }
       } else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-' {
         if (prev == '.' && ch == '.') || (prev == '/' && ch == '/') {
           return false
@@ -1240,13 +1242,27 @@ fn struct_site_loc_from(s : String, start : Int) -> Bool {
       } else {
         return false
       }
+    } else if phase == 1 {
+      if ch == ':' {
+        if pkg_len < 1 {
+          return false
+        }
+        phase = 2
+      } else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+        if pkg_len >= 32 {
+          return false
+        }
+        pkg_len += 1
+      } else {
+        return false
+      }
     } else if ch >= '0' && ch <= '9' {
       digits += 1
     } else {
       return false
     }
   }
-  seen_colon && digits > 0
+  (phase == 1 && pkg_len >= 1) || (phase == 2 && digits > 0)
 }
 
 ///|
