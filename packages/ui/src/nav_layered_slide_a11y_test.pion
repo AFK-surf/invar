@@ -14,6 +14,7 @@ fn layered_a11y_settle(t : Tester, nav : Nav[String], label : String) -> Unit {
 }
 
 test "layered slides tell the screen reader where both pages are on every frame" {
+  let motion_was = reduced_motion_override()
   set_reduced_motion(Some(false))
   for left in [false, true] {
     let nav = Nav::new("root", from_left=fn(_, _) { left })
@@ -48,6 +49,7 @@ test "layered slides tell the screen reader where both pages are on every frame"
     }
     t.dispose()
   }
+  set_reduced_motion(motion_was)
 }
 
 test "a sliding tree root keeps its children's accessible bounds current" {
