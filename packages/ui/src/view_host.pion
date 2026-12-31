@@ -5076,6 +5076,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let list_cull_ok = win_cut && list_tree_cull_enabled.v
   list_cull_win[0] = if list_cull_ok { win_w } else { 0.0 }
   list_cull_win[1] = if list_cull_ok { win_h } else { 0.0 }
+  // Owned by this `view_paint` walk so nested paints/snapshots never overwrite an outer node's glyph envelope.
+  let mut cull_glyph_env : Option[ListCullGlyphEnv] = Option::None
   // (and passed over with all it holds only where nothing in the tree flies, scatters or turns in perspective out of
   // the clip that holds it)
   let list_cull_sub_ok = !tree.flies_now() && !has_particles && !has_perspectives && !has_perspective_strips
@@ -6539,7 +6541,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         _ => ()
       }
       let k_block = self.ninst
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      let env_here = if lc_glyphs {
+        match cull_glyph_env {
+          Some(env) => {
+            env.k0 = -1
+            Some(env)
+          }
+          Option::None => {
+            let env = ListCullGlyphEnv::{ k0: -1, n: 0, y0: 0.0, y1: 0.0 }
+            cull_glyph_env = Some(env)
+            Some(env)
+          }
+        }
+      } else {
+        Option::None
+      }
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam, cull_glyph_env=env_here)
       // (its words' glyphs lying wholly outside the cut of the list it is in left out, as were each a node of its own:
       // ListCull, Ctx::list_cull_own_glyphs; never where anything names its instances by their place in it (its glass's
       // capture, its rings, a picture's spot, a cover it is, a fade's scope of what it drew), nor what is moved after it
@@ -6565,7 +6582,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
       (st.rare_open & rm_particling) == 0 {
         match list_now {
-          Some(l) => self.list_cull_own_glyphs(l, k_block)
+          Some(l) => self.list_cull_own_glyphs(l, k_block, cull_glyph_env=env_here)
           Option::None => ()
         }
       }
@@ -7609,7 +7626,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
 /// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, clip_glyphs~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> Int64 {
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, clip_glyphs~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0), cull_glyph_env~ : Option[ListCullGlyphEnv] = Option::None) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -7813,6 +7830,48 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       self.set_on = true
     }
     self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, fresh=!block_hit, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
+    match cull_glyph_env {
+      Some(env) if (block.bits & (vb_y_sorted_glyphs | vb_has_rot | vb_has_cut | vb_has_glass_at | vb_has_ring | vb_has_shapes | vb_has_inline_images | vb_has_run_lines)) == vb_y_sorted_glyphs &&
+      list_riding.v is Some(l) && l.cull.on && !l.spoiled => {
+        let gl_n = block.glyphs.len
+        if gl_n > 0 &&
+        i0 == self.ninst - gl_n &&
+        block.ground_n == 0 &&
+        block.extra.lines_at < 0 &&
+        !lined &&
+        s == 1.0 &&
+        turn == 0.0 &&
+        !has_turn &&
+        !ancestor_post_xform &&
+        !has_image &&
+        !ground_drawn.reshaped() &&
+        self.scale == prev_scale &&
+        self.scale == block.scale &&
+        self.scale >= 0.25 &&
+        self.scale <= 64.0 {
+          let words_y = if self.set_off { y + self.set_mid_y } else { y }
+          let base0 = block.glyphs.vals[2]
+          let base1 = block.glyphs.vals[(gl_n - 1) * 7 + 2]
+          let cl = block.extra.cut_l
+          let cr = block.extra.cut_r
+          if words_y.abs() < 1.0e6 &&
+          glyph_ly.abs() < 1.0e6 &&
+          base0.abs() < 1.0e6 &&
+          base1.abs() < 1.0e6 &&
+          cl.abs() < 1.0e6 &&
+          cr.abs() < 1.0e6 &&
+          base0 <= base1 &&
+          cl <= cr {
+            let pad = 2.0 + 1.0 / self.scale + 1.0
+            env.k0 = i0
+            env.n = gl_n
+            env.y0 = words_y + base0 + cl - pad
+            env.y1 = words_y + base1 + cr + pad
+          }
+        }
+      }
+      _ => ()
+    }
     if lined {
       self.set_lines = edge_lines_none
     }
