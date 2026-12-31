@@ -562,16 +562,19 @@ fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
 }
 
 /// Whether an unclipped header pair `(i, j)` (neither header carries its own clip 16..19) stays wholly within `cut`
-/// in both frames, so carrying its subtree by a shift of `clean` never moves or reveals pixels outside `cut`.
-fn Damage::span_head_within(self : Damage, prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, cut : Rect) -> Bool {
+/// in both frames, so carrying its subtree by a shift of `clean` never moves or reveals pixels outside `cut`. What of it
+/// lies outside `window` is seen in neither frame: a row edge to edge, its shadow past the side, stays within.
+fn Damage::span_head_within(self : Damage, prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, cut : Rect, window : Rect) -> Bool {
   let r = self.scratch.overlay_reach
   r.clear()
   self.reach_of(prev, i, r, old=true)
+  r.cut_to(window)
   if r.empty() || !cut.holds(r) {
     return false
   }
   r.clear()
   self.reach_of(inst, j, r, old=false)
+  r.cut_to(window)
   !r.empty() && cut.holds(r)
 }
 
@@ -932,7 +935,7 @@ fn Damage::span_find_cut(
     let in_cut = if shared {
       true
     } else if unclipped_head {
-      self.span_head_within(prev, i, inst, j, cut)
+      self.span_head_within(prev, i, inst, j, cut, window)
     } else {
       span_cut_within(prev, oi, cut) && span_cut_within(inst, oj, cut)
     }
