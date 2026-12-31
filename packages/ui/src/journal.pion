@@ -386,7 +386,7 @@ fn frame_note_name(what : String) -> String {
   match what {
     "build/nav_bar" | "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
     "tree words measured" |
-    "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
+    "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" | "paint/shape" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
     "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" |
     "msgs effects" => what
@@ -425,6 +425,44 @@ fn frame_notes_why(notes : Array[(String, Double)]) -> (String, Double, Double) 
 }
 
 ///|
+/// The top `journal_notes_kept` sanitized `(part, ms)` entries of a piece's notes, sorted descending by raw ms,
+/// excluding metadata keys (`cpu`, `late_ms`, `gpu_ms`, `gpu_dropped`).
+fn frame_notes_parts(notes : Array[(String, Double)]) -> Array[(String, Double)] {
+  if notes.is_empty() {
+    return []
+  }
+  let kept : Array[(String, Double)] = []
+  for n in notes {
+    if n.0 != "cpu" && n.0 != "late_ms" && n.0 != "gpu_ms" && n.0 != "gpu_dropped" {
+      kept.push(n)
+    }
+  }
+  if kept.is_empty() {
+    return []
+  }
+  collections::arr_sort_by(kept, fn(a, b) { b.1.compare(a.1) })
+  let limit = if kept.length() < journal_notes_kept { kept.length() } else { journal_notes_kept }
+  let parts : Array[(String, Double)] = Array::with_capacity(limit)
+  for i in 0..<limit {
+    let n = kept[i]
+    parts.push((frame_note_name(n.0), journal_ms(n.1)))
+  }
+  parts
+}
+
+///|
+fn frame_parts_json(parts : Array[(String, Double)]) -> codec::Json {
+  let out : Array[codec::Json] = Array::with_capacity(parts.length())
+  for pt in parts {
+    out.push(codec::Json::object(collections::ordered_map_from_array([
+      ("part", codec::Json::string(pt.0)),
+      ("ms", codec::Json::number(journal_ms(pt.1))),
+    ])))
+  }
+  codec::Json::array(out)
+}
+
+///|
 struct SummaryExtra {
   late_counts : Array[Int]
   late_worst : Double
@@ -432,6 +470,7 @@ struct SummaryExtra {
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
   worst_frame : Option[WorstFrame]
   worst_why : Option[WorstFrameWhy]
+  worst_parts : Array[(String, Double)]
   worst_glyphs : Option[WorstFrameGlyphs]
   worst_stages : Option[WorstFrameStages]
   // (the worst frame's runqueue wait in ms over its own work, -1 where the host does not say it)
@@ -813,6 +852,7 @@ fn journal_reset() -> Unit {
   journal_mlo8_took.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
+  journal_worst_parts.v = []
   journal_worst_glyphs.v = Option::None
   journal_worst_stages.v = Option::None
   journal_worst_run_delay_ms.v = -1.0
@@ -829,6 +869,7 @@ fn journal_reset() -> Unit {
   present_window_reset()
   frame_work_reset()
   paint_glyph_reset()
+  paint_shape_reset()
   journal_listens()
 }
 
@@ -1312,15 +1353,7 @@ fn journal_nonframe_note(what : String, wall_ms : Double, cpu_ms : Double, notes
   }
   if is_worst {
     let (note, note_ms, _) = frame_notes_why(notes)
-    let parts : Array[(String, Double)] = []
-    for n in notes {
-      if parts.length() >= journal_notes_kept {
-        break
-      }
-      if n.0 != "cpu" && n.0 != "late_ms" && n.0 != "gpu_ms" && n.0 != "gpu_dropped" {
-        parts.push((frame_note_name(n.0), journal_ms(n.1)))
-      }
-    }
+    let parts = frame_notes_parts(notes)
     let wait_ms = if cpu_ms >= 0.0 { dmax(0.0, wall_ms - cpu_ms) } else { -1.0 }
     journal_nonframe_worst.v = Some(WorstNonFrame::{
       kind,
@@ -1631,6 +1664,10 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
         invol_switches: if rusage { journal_count_delta(frame_rusage_began[1], frame_rusage_ended[1]) } else { -1 },
         major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
       })
+      journal_worst_parts.v = match frame_notes {
+        Some(ns) => frame_notes_parts(ns)
+        Option::None => []
+      }
       journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
       journal_worst_stages.v = Some(WorstFrameStages::{
         build_ms: build_ms,
@@ -1979,6 +2016,7 @@ fn journal_said_shown(at : Double) -> Unit {
     gpu_by_page: gpu_by_page,
     worst_frame: journal_worst_frame.v,
     worst_why: journal_worst_why.v,
+    worst_parts: journal_worst_parts.v,
     worst_glyphs: journal_worst_glyphs.v,
     worst_stages: journal_worst_stages.v,
     worst_run_delay_ms: journal_worst_run_delay_ms.v,
@@ -2059,6 +2097,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_mlo8_took.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
+  journal_worst_parts.v = []
   journal_worst_glyphs.v = Option::None
   journal_worst_stages.v = Option::None
   journal_worst_run_delay_ms.v = -1.0
@@ -2322,6 +2361,16 @@ pub fn HangSummary::worst_frame_why(self : HangSummary) -> Option[WorstFrameWhy]
   match summary_extra_of(self) {
     Some(e) => e.worst_why
     Option::None => Option::None
+  }
+}
+
+///|
+/// The top sanitized `(part, ms)` entries of the heaviest foreground presented frame of this summary window, sorted
+/// descending by ms (empty when no notes were kept or the summary is not one of the recent kept).
+pub fn HangSummary::worst_frame_parts(self : HangSummary) -> Array[(String, Double)] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_parts.copy()
+    Option::None => []
   }
 }
 
@@ -2604,6 +2653,9 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_cpu_ms", codec::Json::number(if w.cpu_ms < 0.0 { -1.0 } else { journal_ms(w.cpu_ms) }))
           o.set("worst_note", codec::Json::string(w.note))
           o.set("worst_note_ms", codec::Json::number(journal_ms(w.note_ms)))
+          if !e.worst_parts.is_empty() {
+            o.set("worst_parts", frame_parts_json(e.worst_parts))
+          }
           o.set("worst_glyph_ms", codec::Json::number(journal_ms(w.glyph_ms)))
           o.set("worst_vol_switches", codec::Json::number(w.vol_switches.to_double()))
           o.set("worst_invol_switches", codec::Json::number(w.invol_switches.to_double()))
@@ -2700,14 +2752,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
               o.set("nonframe_worst_note_ms", codec::Json::number(journal_ms(nw.note_ms)))
             }
             if !nw.parts.is_empty() {
-              let parts : Array[codec::Json] = Array::with_capacity(nw.parts.length())
-              for pt in nw.parts {
-                parts.push(codec::Json::object(collections::ordered_map_from_array([
-                  ("part", codec::Json::string(pt.0)),
-                  ("ms", codec::Json::number(journal_ms(pt.1))),
-                ])))
-              }
-              o.set("nonframe_worst_parts", codec::Json::array(parts))
+              o.set("nonframe_worst_parts", frame_parts_json(nw.parts))
             }
           }
           Option::None => ()

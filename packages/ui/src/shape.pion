@@ -1039,6 +1039,27 @@ fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
 }
 
 ///|
+/// Milliseconds spent on foreground shape rasterization double misses (both L1 `rasters` and L2 `persist_rasters`
+/// miss) during `frame_paint`. Reset at paint start and in `journal_reset`, flushed to journal notes as
+/// `"paint/shape"` before paint ends so sub-0.1 ms rasters are summed instead of dropped individually.
+// kept across runs: reset in `frame_paint` and `journal_reset`
+// moved to 00_init_order.pion: paint_shape_ms
+
+///|
+fn paint_shape_reset() -> Unit {
+  paint_shape_ms.v = 0.0
+}
+
+///|
+fn paint_shape_flush() -> Unit {
+  let ms = paint_shape_ms.v
+  if ms > 0.0 {
+    paint_shape_ms.v = 0.0
+    hostapi::work_took("paint/shape", ms)
+  }
+}
+
+///|
 /// Look up or rasterise a full shape (`tw * th <= shape_lru_bytes_max`) into the 8 MB L1 A8 LRU.
 fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int) -> Option[ShapeRaster] {
   let key = ShapeRasterKey::{
@@ -1096,6 +1117,7 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   } else {
     Option::None
   }
+  let t0 = hostapi::work_began()
   let rings = if px_q >= shape_exact_phase { shape_area_rings(content) } else { Option::None }
   let rows = if rings is Some(_) { FixedArray::make(th, 0) } else { empty_shape_rows }
   let cover = match shape_rasterize_subtile_pure(
@@ -1116,13 +1138,27 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     rows=rows,
   ) {
     Some(v) => v
-    Option::None => return Option::None
+    Option::None => {
+      if t0 >= 0.0 {
+        let dt = hostapi::work_began() - t0
+        if dt > 0.0 {
+          paint_shape_ms.v += dt
+        }
+      }
+      return Option::None
+    }
   }
   shapes_cache.rasterized += 1
   match persist_entry {
     Some((pkey, pbytes)) =>
     shapes_cache.persist_rasters.put_weighted(pkey, shape_clone_bytes(cover), pbytes.to_int64()) |> ignore
     Option::None => ()
+  }
+  if t0 >= 0.0 {
+    let dt = hostapi::work_began() - t0
+    if dt > 0.0 {
+      paint_shape_ms.v += dt
+    }
   }
   let r = ShapeRaster::{
     key: key,
@@ -1196,6 +1232,7 @@ fn shape_subtile_raster_get(
   } else {
     Option::None
   }
+  let t0 = hostapi::work_began()
   let rings = if px_q >= shape_exact_phase { shape_area_rings(content) } else { Option::None }
   let rows = if rings is Some(_) { FixedArray::make(sh, 0) } else { empty_shape_rows }
   let cover = match shape_rasterize_subtile_pure(
@@ -1217,13 +1254,27 @@ fn shape_subtile_raster_get(
     rows=rows,
   ) {
     Some(d) => d
-    Option::None => return Option::None
+    Option::None => {
+      if t0 >= 0.0 {
+        let dt = hostapi::work_began() - t0
+        if dt > 0.0 {
+          paint_shape_ms.v += dt
+        }
+      }
+      return Option::None
+    }
   }
   shapes_cache.rasterized += 1
   match persist_entry {
     Some((pkey, pbytes)) =>
     shapes_cache.persist_rasters.put_weighted(pkey, shape_clone_bytes(cover), pbytes.to_int64()) |> ignore
     Option::None => ()
+  }
+  if t0 >= 0.0 {
+    let dt = hostapi::work_began() - t0
+    if dt > 0.0 {
+      paint_shape_ms.v += dt
+    }
   }
   let r = ShapeRaster::{
     key: key,
