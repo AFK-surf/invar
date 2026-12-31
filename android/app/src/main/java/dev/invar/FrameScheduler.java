@@ -361,22 +361,20 @@ final class FrameScheduler {
                 if (fromPaced) picturedFromPaced = true;
             }
             boolean alreadyPendingForBeat = false;
-            if (aheadBeatSeq != 0L) {
+            if (forApp && aheadBeatSeq != 0L) {
                 long claimedBeat = aheadBeatSeq;
                 aheadBeatSeq = 0L;
                 long t = vsyncAt[0];
                 long age = p.nanoTime() - t;
                 if (age >= 0L && age < periodSource.framePeriodNs()) {
-                    if (forApp && appDispatchedBeatSeq == claimedBeat) {
+                    if (appDispatchedBeatSeq == claimedBeat) {
                         if (appDispatched) alreadyPendingForBeat = true;
                     } else {
-                        if (forApp) {
-                            appDispatchedBeatSeq = claimedBeat;
-                            activeDispatchToken = ++nextDispatchToken;
-                            appDispatchedBeatNs = t;
-                            appDispatchedFromWallClock = false;
-                            appDispatched = true;
-                        }
+                        appDispatchedBeatSeq = claimedBeat;
+                        activeDispatchToken = ++nextDispatchToken;
+                        appDispatchedBeatNs = t;
+                        appDispatchedFromWallClock = false;
+                        appDispatched = true;
                         act = ACT_RENDER;
                     }
                 }

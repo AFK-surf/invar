@@ -36,7 +36,30 @@ public final class CameraLumaTest {
 
         ByteBuffer wide = ByteBuffer.wrap(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
         frame(CameraLuma.copy(wide, 4, 1, 0, 0, 4, 3, 0, 2), 2, 2, 1, 3, 5, 7);
+        frame(CameraLuma.copy(wide, 4, 1, 0, 0, 4, 3, 90, 3), 2, 3, 9, 5, 10, 6, 11, 7);
+        frame(CameraLuma.copy(wide, 4, 1, 0, 0, 4, 3, 180, 2), 2, 2, 12, 10, 8, 6);
         frame(CameraLuma.copy(wide, 4, 1, 0, 0, 4, 3, 270, 3), 2, 3, 4, 8, 3, 7, 2, 6);
+        // Verify pixelStride=1 bulk-row path matches pixelStride=2 reference on a DirectByteBuffer with crop & padding.
+        ByteBuffer direct = ByteBuffer.allocateDirect(64);
+        for (int i = 0; i < 64; i++) direct.put(i, (byte) ((i * 37 + 11) & 0xFF));
+        direct.position(3);
+        int cw = 5, ch = 4, rs = 7;
+        ByteBuffer strided = ByteBuffer.allocateDirect(128);
+        for (int r = 0; r < ch + 2; r++) {
+            for (int c = 0; c < cw + 2; c++) {
+                strided.put((r * rs + c) * 2, direct.get(3 + r * rs + c));
+            }
+        }
+        for (int rot : new int[] {0, 90, 180, 270}) {
+            for (int md : new int[] {0, 3, 4}) {
+                CameraLuma.Frame a = CameraLuma.copy(direct, rs, 1, 1, 1, cw, ch, rot, md);
+                CameraLuma.Frame b = CameraLuma.copy(strided, rs * 2, 2, 1, 1, cw, ch, rot, md);
+                check(a != null && b != null && a.width == b.width && a.height == b.height
+                        && Arrays.equals(a.data, b.data),
+                        "bulk row copy mismatch rot=" + rot + " maxDim=" + md);
+            }
+        }
+        check(direct.position() == 3, "direct bulk copy advanced the plane position");
 
         y.limit(13);
         check(CameraLuma.copy(y, 8, 2, 0, 0, 3, 2, 0, 0) == null, "accepted truncated plane");

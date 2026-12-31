@@ -443,24 +443,28 @@ final class CameraView extends NativeViews.NView {
         void captureLuma() {
             if (lumaCapture == null || inFlight || !active() || luma.pending(epoch) == null) return;
             inFlight = true;
+            final Surface yuv = reader != null ? reader.getSurface() : null;
+            final Handler callbackHandler = readerHandler != null ? readerHandler : Host.main;
             try {
                 session.capture(lumaCapture, new CameraCaptureSession.CaptureCallback() {
                     @Override
                     public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
-                        failed("luma capture failed: " + failure.getReason());
+                        Host.main.post(() -> failed("luma capture failed: " + failure.getReason()));
                     }
 
                     @Override
                     public void onCaptureSequenceAborted(CameraCaptureSession session, int sequence) {
-                        failed("luma capture aborted");
+                        Host.main.post(() -> failed("luma capture aborted"));
                     }
 
                     @Override
                     public void onCaptureBufferLost(CameraCaptureSession session, CaptureRequest request,
                                                     Surface target, long frameNumber) {
-                        if (reader != null && reader.getSurface() == target) failed("luma buffer lost");
+                        if (yuv != null && yuv == target) {
+                            Host.main.post(() -> failed("luma buffer lost"));
+                        }
                     }
-                }, Host.main);
+                }, callbackHandler);
             } catch (CameraAccessException | RuntimeException e) {
                 failed(e.toString());
             }
