@@ -120,6 +120,7 @@ struct GapsSteady {
   mut ways : collections::OrderedMap[String, GapWay]
   mut found : collections::OrderedSet[String]
   mut window : (Double, Double)
+  mut bars : (Double, Double, Double, Double)
   mut words : Double
   mut motion_reduced : Bool
   // (the moment of the frame last judged)
@@ -148,7 +149,7 @@ fn gap_lines_none() -> GapLines {
 }
 
 ///|
-/// A change in window or font size, or a frame without words, breaks the history of the lines.
+/// A change in window size, system bars or font scale, or a frame without words, breaks the history of the lines.
 fn GapsSteady::unseen(self : GapsSteady) -> Unit {
   self.ways.clear()
   if !self.last.lines.is_empty() || !self.before_last.lines.is_empty() || !self.asked.1.lines.is_empty() {
@@ -233,6 +234,7 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
   gaps_steady.asked_seq = 0
   gaps_steady.found.clear()
   gaps_steady.window = (-1.0, -1.0)
+  gaps_steady.bars = (-1.0, -1.0, -1.0, -1.0)
   gaps_steady.words = -1.0
   gaps_steady.motion_reduced = false
   gaps_steady.judged = -1.0e9
@@ -325,12 +327,15 @@ fn gaps_push_tree_word(
 fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> Array[String] {
   let out : Array[String] = []
   let words = signals::untracked(font_scale)
+  let b = signals::untracked(system_bars)
+  let bars = (b.top, b.bottom, b.left, b.right)
   let motion = steady_motion_reduced()
   let motion_on = !gaps_steady.motion_reduced && motion
   gaps_steady.motion_reduced = motion
-  let resized = gaps_steady.window != (self.w, self.h) || gaps_steady.words != words || motion_on
+  let resized = gaps_steady.window != (self.w, self.h) || gaps_steady.words != words || gaps_steady.bars != bars || motion_on
   gaps_steady.judged = now
   gaps_steady.window = (self.w, self.h)
+  gaps_steady.bars = bars
   gaps_steady.words = words
   if resized {
     gaps_steady.unseen()

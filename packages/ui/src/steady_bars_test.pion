@@ -1,0 +1,131 @@
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn steady_bars_tell(t : Tester, posted : Bool) -> Unit {
+  if posted {
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":24,\"bottom\":56,\"left\":0,\"right\":0}}")
+  } else {
+    set_system_bars(24.0, 56.0, 0.0, 0.0)
+  }
+}
+
+///|
+fn steady_bars_rows(posted : Bool) -> Unit {
+  let extra = signals::signal(0.0)
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().box(fn(list) {
+      list.fill().scrolls_window(view::Scroll::list(), fn() { [0, 1, 2] }, fn(slot, _) {
+        slot.box(fn(row) {
+          rows.push(row)
+          row.height(40.0).ground(0x225577FFL)
+        })
+      }, est=40.0, from_end=true)
+    })
+    root.box(fn(foot) { foot.shrink(0.0).height(fn() { Some(40.0 + system_bars().bottom + extra.get()) }) })
+  }, w=320.0, h=400.0, transitions_only=false, corners_held=false)
+  t.check_looks(true)
+  for _ in 0..<12 { t.frame() }
+  let y = rows[0].rect().1
+  steady_bars_tell(t, posted)
+  t.frame()
+  debug_assert(rows[0].rect().1 == y - 56.0, "the list moved up with the footer")
+  for _ in 0..<3 { t.frame() }
+  debug_assert(rows_steady.found.is_empty())
+  // The same step with no change in the bars must still fail.
+  t.motion = MotionJudged::Count
+  steady_bars_tell(t, posted)
+  extra.set(56.0)
+  t.frame()
+  debug_assert(rows[0].rect().1 == y - 112.0)
+  t.frame()
+  debug_assert(rows_steady.found.length() == 1, "missed a real row jump")
+  t.dispose()
+}
+
+///|
+test "steady bars: rows follow the bottom inset" {
+  steady_bars_rows(false)
+}
+
+///|
+test "steady bars: rows follow the host's bottom inset" {
+  steady_bars_rows(true)
+}
+
+///|
+fn steady_bars_gaps(posted : Bool) -> Unit {
+  let step = signals::signal(0.0)
+  let lines : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for top in [true, false] {
+      root.box(fn(line) {
+        lines.push(line)
+        line.over(true, from_top=true).fixed(200.0, 20.0).offset(fn() {
+          let b = system_bars()
+          (20.0, if top { 100.0 + step.get() + b.top } else { 260.0 + 3.0 * step.get() - b.bottom })
+        }).words(if top { "Top" } else { "Bottom" }, look=view::words_plain)
+      })
+    }
+  }, w=320.0, h=400.0, transitions_only=false, corners_held=false)
+  t.check_looks(true)
+  for _ in 0..<12 { t.frame() }
+  let slide = fn(n : Double) {
+    step.set(n)
+    t.frame()
+  }
+  // Both lines move apart, then the bars close the gap by 80 points in one frame.
+  slide(1.0)
+  slide(2.0)
+  let gap = fn() { lines[1].rect().1 - lines[0].rect().1 }
+  let before = gap()
+  steady_bars_tell(t, posted)
+  t.frame()
+  debug_assert(gap() == before - 80.0 && gaps_steady.found.is_empty())
+  t.frame()
+  t.motion = MotionJudged::Count
+  slide(3.0)
+  slide(4.0)
+  debug_assert(gaps_steady.found.is_empty())
+  steady_bars_tell(t, posted)
+  slide(2.0)
+  debug_assert(gaps_steady.found.length() == 1, "missed a real gap reversal")
+  t.dispose()
+}
+
+///|
+test "steady bars: text follows the top and bottom insets" {
+  steady_bars_gaps(false)
+}
+
+///|
+test "steady bars: text follows the host's top and bottom insets" {
+  steady_bars_gaps(true)
+}
+
+///|
+test "steady bars: each window keeps its last sample and resets between runs" {
+  let fresh = (-1.0, -1.0, -1.0, -1.0)
+  let check = fn(expected : (Double, Double, Double, Double)) {
+    debug_assert(rows_steady.bars == expected && gaps_steady.bars == expected)
+  }
+  let t = Tester::tree(fn(root : view::View) { root.height(80.0) })
+  t.check_looks(true)
+  set_system_bars(24.0, 56.0, 7.0, 11.0)
+  t.frame()
+  check((24.0, 56.0, 7.0, 11.0))
+  as_window(1, fn() {
+    check(fresh)
+    set_system_bars(0.0, 21.0, 59.0, 58.0)
+    t.hold_rows_steady()
+    t.hold_gaps_steady()
+    check((0.0, 21.0, 59.0, 58.0))
+  })
+  check((24.0, 56.0, 7.0, 11.0))
+  as_window(1, fn() { check((0.0, 21.0, 59.0, 58.0)) })
+  t.dispose()
+  reset_globals()
+  check(fresh)
+}
