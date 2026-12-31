@@ -1,0 +1,392 @@
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn windows_with_face(make : (view::View) -> Unit) -> (Tester, Int) {
+  let t = Tester::tree(make, w=320.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_, _) { make })
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "open the second window")
+  t.set_window_beside_size(wid, 320.0, 160.0)
+  t.frame(ms=16.0)
+  (t, wid)
+}
+
+///|
+fn window_face_paragraphs(face : Int, both~ : Bool = true) -> (Tester, Int, Array[view::View]) {
+  let paragraphs : Array[view::View] = []
+  let (t, wid) = windows_with_face(fn(root) {
+    root.fill()
+    if both || current_window_id() != 0 {
+      root.words_face(Some(face))
+    }
+    root.box(fn(col) {
+      col.width(Some(96.0))
+      paragraphs.push(col.words_runs([text::span("four five")], look=view::WordsLook::of(16.0, line=24.0)))
+    }) |> ignore
+  })
+  debug_assert(paragraphs.length() == 2, "two paragraphs")
+  (t, wid, paragraphs)
+}
+
+///|
+fn window_face_paragraph(face : Int) -> Unit {
+  let (t, wid, paragraphs) = window_face_paragraphs(face)
+  let check = fn(h : Double) {
+    for i, p in paragraphs {
+      debug_assert(p.rect().3 == h, "face \{face} window \{i} paragraph height \{p.rect().3}, expected \{h}")
+    }
+  }
+  check(24.0)
+  t.face_wider(face, 0.5)
+  let added = face_add(face, "/fonts/wide.ttf")
+  debug_assert(added, "load the wider face")
+  t.frame(ms=16.0)
+  check(48.0)
+  let before = paragraphs[1].tree.work().measured
+  t.frame(ms=16.0)
+  debug_assert(paragraphs[1].tree.work().measured == before, "a steady frame measures nothing")
+  t.in_window(wid, fn() { face_clear(face) })
+  t.frame(ms=16.0)
+  check(24.0)
+  t.dispose()
+}
+
+///|
+test "window faces: a regular face reflows both paragraphs" {
+  window_face_paragraph(4)
+}
+
+///|
+test "window faces: a preview face reflows both paragraphs" {
+  window_face_paragraph(hostapi::face_try)
+}
+
+///|
+fn window_face_tracks(face : Int) -> Unit {
+  let cell = fn(s : String) { view::TrackCell::Said([text::span(s)], view::WordsLook::of(16.0), view::runs_plain) }
+  let first = [cell("abcd"), cell("a")]
+  let rows = signals::signal([first])
+  let tables : Array[(view::Tracks, view::View)] = []
+  let (t, wid) = windows_with_face(fn(root) {
+    root.fill().words_face(Some(face))
+    let tr = root.tracks(fn() { rows.get() }, fn() { 320.0 }, fn(extents, _) {
+      let mut a = 0.0
+      let mut b = 0.0
+      for row in extents {
+        a = dmax(a, row[0].whole)
+        b = dmax(b, row[1].whole)
+      }
+      ([a, b], a + b)
+    }, kept=view::TracksKept::new())
+    let table = root.box(fn(b) { b.width(fn() { Some((tr.widths)().1) }).height(Some(24.0)) |> ignore })
+    tables.push((tr, table))
+  })
+  let check = fn(a : Double, b : Double) {
+    for i, pair in tables {
+      let (tr, table) = pair
+      let (widths, _) = (tr.widths)()
+      debug_assert(widths == [a, b], "face \{face} window \{i} columns \{widths[0]}, \{widths[1]}, expected \{a}, \{b}")
+      debug_assert(table.rect().2 == a + b, "face \{face} window \{i} laid out at \{table.rect().2}")
+    }
+  }
+  debug_assert(tables.length() == 2, "two tables")
+  check(32.0, 8.0)
+  // The old row sets the first column, the appended row the second.
+  t.face_wider(face, 0.5)
+  let added = face_add(face, "/fonts/wide.ttf")
+  debug_assert(added, "load the wider face")
+  rows.set([first, [cell("b"), cell("xyz")]])
+  t.frame(ms=16.0)
+  check(64.0, 48.0)
+  let before = tables[1].1.tree.work().measured
+  t.frame(ms=16.0)
+  check(64.0, 48.0)
+  debug_assert(tables[1].1.tree.work().measured == before, "a steady frame reuses the rows")
+  t.in_window(wid, fn() { face_clear(face) })
+  t.frame(ms=16.0)
+  check(32.0, 24.0)
+  t.dispose()
+}
+
+///|
+test "window faces: a regular face resizes kept tracks on append" {
+  window_face_tracks(4)
+}
+
+///|
+test "window faces: the last preview face resizes kept tracks on append" {
+  window_face_tracks(view::words_face_most)
+}
+
+///|
+test "window faces: only the changed preview slots are redone across switches" {
+  let roots : Array[view::View] = []
+  let (t, wid) = windows_with_face(fn(root) {
+    roots.push(root)
+    root.words("unchanged") |> ignore
+  })
+  let secondary = roots[1].tree
+  let whole = roots[1].words_redone()
+  let measured = secondary.work().measured
+  // A switch without a frame must not consume the changes. Touch each slot exactly once.
+  for parity in 0..<2 {
+    faces_batch(fn() {
+      for face in hostapi::face_try..<hostapi::faces_most {
+        if face % 2 == parity { face_set_ligatures(face, false) }
+      }
+    })
+    t.in_window(wid, fn() { () })
+    t.frame(ms=16.0)
+    for face in hostapi::face_try..<hostapi::faces_most {
+      let expected = if face % 2 <= parity { 1 } else { 0 }
+      for root in roots {
+        debug_assert(root.tree.words_face_redone(face) == expected, "preview \{face} in round \{parity}")
+      }
+    }
+    debug_assert(roots[1].words_redone() == whole, "no global invalidation for previews")
+    debug_assert(secondary.work().measured == measured, "unrelated words stay measured")
+  }
+  t.dispose()
+}
+
+///|
+test "window faces: tracks measured before the first frame follow a font change" {
+  let t = Tester::tree(fn(_) { () }, windows_beside=true)
+  t.frame(ms=16.0)
+  let tracks : Array[view::Tracks] = []
+  set_window_tree(fn(_, _) {
+    fn(root) {
+      root.words_face(Some(4))
+      tracks.push(root.tracks(
+        fn() { [[view::TrackCell::Said([text::span("abcd")], view::WordsLook::of(16.0), view::runs_plain)]] },
+        fn() { 320.0 },
+        fn(e, _) { ([e[0][0].whole], e[0][0].whole) },
+        kept=view::TracksKept::new(),
+      ))
+    }
+  })
+  let wid = window_open_here("table")
+  t.in_window(wid, fn() {
+    debug_assert((tracks[0].widths)().1 == 32.0, "measured at build time")
+  })
+  t.face_wider(4, 0.5)
+  let added = face_add(4, "/fonts/wide.ttf")
+  debug_assert(added, "load between build and first frame")
+  t.frame(ms=16.0)
+  debug_assert((tracks[0].widths)().1 == 64.0, "the first frame must pick up the wider font")
+  t.dispose()
+}
+
+///|
+/// Keep the host request and the pending work independent. A host can coalesce a request
+/// with the frame in progress, even when one of the windows has already drawn.
+fn window_face_wake(face : Int, from_side~ : Bool, in_hook~ : Bool = false) -> Unit {
+  let (t, wid, paragraphs) = window_face_paragraphs(face, both=from_side)
+  let main = paragraphs[0]
+  let side = paragraphs[1]
+  let idle = !t.frame_as_host()
+  debug_assert(idle && main.rect().3 == 24.0 && side.rect().3 == 24.0, "two idle windows")
+  let before = main.tree.work().measured
+  let host = hostapi::host()
+  let saved_all = host.request_frame
+  let saved_for = host.request_frame_for
+  let mut broadcasts = 0
+  let mut targets = 0
+  host.request_frame = fn() { broadcasts += 1 }
+  host.request_frame_for = Some(fn(_) { targets += 1 })
+  t.face_wider(face, 0.5)
+  let load = fn() {
+    let added = face_add(face, "/fonts/wide.ttf")
+    debug_assert(added, "load the wider face")
+  }
+  if in_hook {
+    let hook = on_before_frame(fn() {
+      if current_window_id() == wid { load() }
+    })
+    t.set_frame_requested(true)
+    let drew = t.frame_as_host()
+    remove_before_frame(hook)
+    debug_assert(drew && main.rect().3 == 24.0 && side.rect().3 == 48.0, "only the second window saw the change")
+  } else if from_side {
+    t.in_window(wid, load)
+  } else {
+    load()
+  }
+  let requests = broadcasts
+  let targeted = targets
+  let woke = t.frame_as_host()
+  let expected = if from_side { 48.0 } else { 24.0 }
+  debug_assert(requests == 1 && targeted == 0 && woke && main.rect().3 == expected && side.rect().3 == 48.0,
+    "broadcasts \{requests}, targeted \{targeted}, woke \{woke}, heights \{main.rect().3}, \{side.rect().3}")
+  debug_assert(from_side || main.tree.work().measured == before, "unrelated text stays measured")
+  let measured = (main.tree.work().measured, side.tree.work().measured)
+  let again = t.frame_as_host()
+  debug_assert(!again, "the host can idle again")
+  t.frame(ms=16.0)
+  debug_assert(broadcasts == requests && targets == targeted, "no further requests")
+  debug_assert(measured == (main.tree.work().measured, side.tree.work().measured), "no further measurement")
+  host.request_frame = saved_all
+  host.request_frame_for = saved_for
+  t.dispose()
+}
+
+///|
+test "window faces: wake an idle window that alone uses the preview face" {
+  window_face_wake(hostapi::face_try, from_side=false)
+}
+
+///|
+test "window faces: preview loaded in the second window's frame wakes the first" {
+  window_face_wake(hostapi::face_try, from_side=true, in_hook=true)
+}
+
+///|
+test "window faces: a regular face wakes both windows on a targeted host" {
+  window_face_wake(4, from_side=true)
+}
+
+///|
+test "window faces: a batch of preview changes wakes the host once" {
+  let face = hostapi::face_try
+  let (t, _, paragraphs) = window_face_paragraphs(face, both=false)
+  let host = hostapi::host()
+  let saved = host.request_frame
+  let mut wakes = 0
+  host.request_frame = fn() { wakes += 1 }
+  t.face_wider(face, 0.5)
+  faces_batch(fn() {
+    let added = face_add(face, "/fonts/wide.ttf")
+    debug_assert(added, "load the wider face")
+    face_set_ligatures(view::words_face_most, false)
+  })
+  let woke = t.frame_as_host()
+  let again = t.frame_as_host()
+  debug_assert(wakes == 1 && woke && !again && paragraphs[1].rect().3 == 48.0, "one request and one frame for both slots")
+  host.request_frame = saved
+  t.dispose()
+}
+
+///|
+test "window faces: the second window sees a new host glyph generation first" {
+  let (t, wid, paragraphs) = window_face_paragraphs(4)
+  let added = face_add(4, "/fonts/regular.ttf")
+  debug_assert(added, "register the face")
+  t.frame(ms=16.0)
+  let idle = !t.frame_as_host()
+  debug_assert(idle, "both windows idle")
+  let host = hostapi::host()
+  let saved = host.request_frame
+  let generation = host.atlas_generation
+  let mut broadcasts = 0
+  host.request_frame = fn() { broadcasts += 1 }
+  let next = generation() + 1
+  host.atlas_generation = fn() {
+    if current_window_id() == wid {
+      t.fake.generation = next
+    }
+    generation()
+  }
+  t.face_wider(4, 0.5)
+  t.set_frame_requested(true)
+  let drew = t.frame_as_host()
+  host.atlas_generation = generation
+  debug_assert(drew && paragraphs[0].rect().3 == 24.0 && paragraphs[1].rect().3 == 48.0, "the second window drew with the new glyphs")
+  let woke = t.frame_as_host()
+  let again = t.frame_as_host()
+  debug_assert(broadcasts == 1 && woke && !again && paragraphs[0].rect().3 == 48.0, "the first window caught up once")
+  host.request_frame = saved
+  t.dispose()
+}
+
+///|
+test "window faces: a targeted tick after the first frames leaves the other window idle" {
+  let t = Tester::tree(fn(_) { () }, windows_beside=true)
+  set_window_tree(fn(_, label) { fn(root) { root.words(label) } })
+  let one = window_open_here("one")
+  let two = window_open_here("two")
+  debug_assert(one == 1 && two == 2, "two surfaces")
+  for wid in [one, two] {
+    t.set_window_beside_size(wid, 320.0, 160.0)
+    t.in_window(wid, fn() { () })
+  }
+  let host = hostapi::host()
+  let saved_for = host.request_frame_for
+  let saved_dirty = host.rn_dirty
+  let pending = [false, false, false]
+  host.request_frame_for = Some(fn(wid) { pending[wid] = true })
+  let ticks = [0, 0, 0]
+  let hook = on_before_frame(fn() {
+    let wid = current_window_id()
+    pending[wid] = false
+    ticks[wid] = ticks[wid] + 1
+  })
+  let added = face_add(4, "/fonts/regular.ttf")
+  debug_assert(added, "start with an existing glyph generation")
+  let before = words_forgotten_count()
+  t.fake.generation += 1
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(words_forgotten_count() == before + 1 && ticks[one] == 1 && ticks[two] == 1, "first tick takes the new glyphs")
+  // The tester draws all windows for a broadcast. Dispatch targeted requests separately
+  // so a stray broadcast after the first tick also runs the first window again.
+  let dirty : Array[Double] = []
+  host.rn_dirty = fn(_, _, w, _) { dirty.push(w) }
+  hostapi::request_frame_for(two)
+  t.run_as_host(16.0, skip_unasked=true)
+  for wid in [one, two] {
+    if pending[wid] { window_frame(wid, 320.0, 160.0, t.fake.scale, t.time()) }
+  }
+  debug_assert(ticks[one] == 1 && ticks[two] == 2 && dirty.length() == 1 && dirty[0] == 0.0,
+    "ticks \{ticks[one]}, \{ticks[two]}, damage reports \{dirty.length()}")
+  remove_before_frame(hook)
+  host.rn_dirty = saved_dirty
+  host.request_frame_for = saved_for
+  t.dispose()
+}
+
+///|
+test "window faces: only previously drawn surfaces need a font wake during another frame" {
+  let t = Tester::tree(fn(_) { () }, windows_beside=true)
+  let face = hostapi::face_try
+  let host = hostapi::host()
+  let attach = host.embed_attach
+  let mut next = 0
+  host.embed_attach = Some(fn(_, _) {
+    next += 1
+    next
+  })
+  embed_start(fn(_, label) { fn(root) { root.words_face(Some(face)).words(label) } })
+  let one = embed_attach(hostapi::NativeHandle::none(), "one")
+  let two = embed_attach(hostapi::NativeHandle::none(), "two")
+  let added = face_add(4, "/fonts/regular.ttf")
+  debug_assert(added && one == 1 && two == 2, "two surfaces")
+  // Embedded hosts never draw window zero. Both surfaces already have first frames due.
+  t.in_window(one, fn() { () })
+  t.in_window(two, fn() { () })
+  let saved_all = host.request_frame
+  let saved_for = host.request_frame_for
+  let log = hook_frame_requests()
+  t.fake.generation += 1
+  window_frame(one, 320.0, 160.0, 2.0, 16.0)
+  window_frame(two, 320.0, 160.0, 2.0, 16.0)
+  debug_assert(log.broadcasts == 0 && log.targets.is_empty(), "no extra demand after attach")
+  let hook = on_before_frame(fn() {
+    if current_window_id() == two { face_add(face, "/fonts/wide.ttf") |> ignore }
+  })
+  window_frame(two, 320.0, 160.0, 2.0, 32.0)
+  remove_before_frame(hook)
+  debug_assert(log.broadcasts == 0 && log.targets.length() == 1 && log.targets[0] == one, "only the first surface needs another tick")
+  log.clear()
+  t.fake.generation += 1
+  window_frame(one, 320.0, 160.0, 2.0, 48.0)
+  debug_assert(log.broadcasts == 0 && log.targets.length() == 1 && log.targets[0] == two, "the first surface sees a new generation")
+  log.clear()
+  window_frame(two, 320.0, 160.0, 2.0, 64.0)
+  debug_assert(log.broadcasts == 0 && log.targets.is_empty(), "idle again after catching up")
+  host.request_frame = saved_all
+  host.request_frame_for = saved_for
+  host.embed_attach = attach
+  t.dispose()
+}

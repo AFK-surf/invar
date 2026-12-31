@@ -2471,6 +2471,7 @@ pub fn Ctx::runs_extent(self : Ctx, runs : Array[text::Run], look : view::WordsL
 /// faces given, faces.pion words_forgotten; lines set as a browser sets them or not, set_web_lines): the words of the window's tree measured and drawn again so, as an old
 /// view's are laid out anew.
 fn view_words_rescaled() -> Unit {
+  view_words_shaped_seen.v = words_shaped_in.untracked()
   match view_app.v {
     Some(t) => t.words_again()
     Option::None => ()
@@ -2478,8 +2479,39 @@ fn view_words_rescaled() -> Unit {
 }
 
 ///|
-/// Surgically invalidate only tree nodes referencing preview `face` without disturbing global `words_redone`.
+/// Preview changes leave words_shaped_in alone. With other windows parked, share a new snapshot
+/// so each can pick up just the faces that changed, even across several changes between frames.
 fn view_words_rescaled_for_face(face : Int) -> Unit {
+  if window_slots.is_empty() || face < hostapi::face_try || face >= hostapi::faces_most {
+    view_remeasure_face(face)
+    return
+  }
+  let next = preview_face_versions.v.copy()
+  next[face] += 1
+  preview_face_versions.v = next
+  // The only window using this face may be parked, or may already have drawn this frame.
+  wake_windows_for_words()
+  sync_preview_faces()
+}
+
+///|
+fn sync_preview_faces() -> Unit {
+  let seen = view_preview_seen.v
+  let now = preview_face_versions.v
+  if physical_equal(seen, now) { return }
+  view_preview_seen.v = now
+  signals::batch(fn() {
+    for face in hostapi::face_try..<hostapi::faces_most {
+      if seen[face] != now[face] {
+        view_remeasure_face(face)
+      }
+    }
+  })
+}
+
+///|
+/// Surgically invalidate only tree nodes referencing preview `face` without disturbing global `words_redone`.
+fn view_remeasure_face(face : Int) -> Unit {
   for id in tree_fields.keys() {
     match tree_fields.get(id) {
       Some(tf) => {
@@ -2495,6 +2527,15 @@ fn view_words_rescaled_for_face(face : Int) -> Unit {
     Some(t) => t.words_again_for_face(face)
     Option::None => ()
   }
+}
+
+///|
+/// Both frame paths can bring a window back after another window changed the shared fonts.
+/// A tree can measure tracks while being built, so a fresh window takes its revisions before
+/// the build, not on the first frame. A full remeasurement records the revision it used.
+fn sync_window_words() -> Bool {
+  sync_preview_faces()
+  sync_web_lines_seen() || view_words_shaped_seen.v != words_shaped_in.untracked()
 }
 
 ///|
@@ -2534,9 +2575,9 @@ fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Dou
     // (the tree's own: its rows' grid, its room; where either changes, set with the rest in one batch)
     need_tree = tree.rows_grid != c.rows_grid_of(scale) || tree.line_grid != scale || tree.last_w != w || tree.last_h != h
   }
-  let web_changed = sync_web_lines_seen()
+  let words_changed = sync_window_words()
   if !(need_zoom || need_scale || need_ime || need_size || need_theme || need_corner || need_inset || need_tree) {
-    if web_changed {
+    if words_changed {
       view_words_rescaled()
     }
     if initial_tree is Some(tree) {
@@ -2553,7 +2594,7 @@ fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Dou
     if need_scale {
       c.scale_sig.set(scale)
     }
-    if web_changed || (need_scale && web_lines.v) {
+    if words_changed || (need_scale && web_lines.v) {
       view_words_rescaled()
     }
     if need_ime {

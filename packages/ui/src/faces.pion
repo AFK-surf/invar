@@ -88,6 +88,26 @@ fn face_fallback_dependents(face : Int) -> Int64 {
 }
 
 ///|
+/// Coalesce the requests from all changed slots and their tree callbacks.
+/// A host event already does this for its duration.
+fn begin_face_changes() -> Option[OutsideWokeSaved] {
+  if !window_slots.is_empty() && outside_event_woke.v < 0 {
+    signals::start_batch()
+    Some(outside_woke_begin())
+  } else {
+    None
+  }
+}
+
+///|
+fn end_face_changes(wake : Option[OutsideWokeSaved]) -> Unit {
+  if wake is Some(saved) {
+    signals::end_batch()
+    outside_woke_end(saved)
+  }
+}
+
+///|
 /// A face changed (`face`: a slot, or 0 for what changes every face, a CJK companion or auto-spacing): what was
 /// shaped and measured in it forgotten at once, or, inside faces_batch, once as the outermost batch ends. What falls
 /// back to it (face_set_fallback) changes with it: a face tried out alone, any other every word.
@@ -102,6 +122,7 @@ fn face_changed_notify(face : Int) -> Unit {
     faces_batch_try_mask.v = faces_batch_try_mask.v | tries
     return
   }
+  let wake = begin_face_changes()
   if !whole {
     forget_words_for_face(face)
     if deps != 0L {
@@ -122,6 +143,7 @@ fn face_changed_notify(face : Int) -> Unit {
       }
     }
   }
+  end_face_changes(wake)
 }
 
 ///|
@@ -140,6 +162,8 @@ pub fn faces_batch(f : () -> Unit) -> Unit {
   let try_mask = faces_batch_try_mask.v
   faces_batch_dirty.v = false
   faces_batch_try_mask.v = 0L
+  if !dirty && try_mask == 0L { return }
+  let wake = begin_face_changes()
   if dirty {
     words_forgotten()
     if try_mask != 0L {
@@ -149,7 +173,7 @@ pub fn faces_batch(f : () -> Unit) -> Unit {
         }
       }
     }
-  } else if try_mask != 0L {
+  } else {
     // (each face tried out forgotten alone; where the host's glyphs moved on meanwhile every word is forgotten once,
     // the faces after only their tree's words again)
     let mut whole = false
@@ -169,6 +193,7 @@ pub fn faces_batch(f : () -> Unit) -> Unit {
       }
     }
   }
+  end_face_changes(wake)
 }
 
 let face_load_log_max : Int = 256
@@ -839,10 +864,46 @@ pub fn words_forgotten_count() -> Int {
 }
 
 ///|
+/// A tree awaiting its first frame picks up the current fonts there. In embedded
+/// mode window zero is a placeholder whose tree never receives a frame.
+fn needs_font_frame(wid : Int) -> Bool {
+  match window_tree_of(wid) {
+    Some(tree) => tree.frame_seq() != 0
+    None => true
+  }
+}
+
+///|
+/// During a frame the current window takes the new measurements itself.
+/// Its slot is out of window_slots. Only the parked windows need waking.
+fn wake_windows_for_words() -> Unit {
+  if window_slots.is_empty() { return }
+  // A request for the primary window is a broadcast. Issue it before any
+  // targeted requests so each window is asked just once.
+  if !in_frame.v || (window_slots.contains(0) && needs_font_frame(0)) {
+    h_frame_owed_all()
+    return
+  }
+  for i in 0..<window_slots.slot_len() {
+    guard window_slots.slot_live(i) else { continue }
+    let wid = window_slots.slot_key(i)
+    if wid == 0 || !needs_font_frame(wid) { continue }
+    h_frame_owed_for(wid)
+    if hostapi::host().request_frame_for is None { return }
+  }
+}
+
+///|
+fn words_shaping_changed() -> Unit {
+  words_shaped_in.set(words_shaped_in.untracked() + 1)
+  wake_windows_for_words()
+}
+
+///|
 /// Everything shaped and measured forgotten (its faces changed): shaped again as it is next asked for; the window's
 /// tree's words measured and drawn again in them at once (view_words_rescaled), as an old view's are laid out again.
 fn words_forgotten() -> Unit {
-  words_shaped_in.set(words_shaped_in.untracked() + 1)
+  words_shaping_changed()
   clear_shapes()
   text_cache.fonts.clear()
   text_cache.metrics.clear()
