@@ -1,0 +1,193 @@
+import "signals"
+import "view"
+
+///|
+test "steady motion: enabling reduced motion settles a painted scroll on the first frame" {
+  let saved = reduced_motion_override()
+  for chosen in [false, true] {
+    for scale in [1.0, 2.0] {
+      for at in [0, 1, 2, 4, 7] {
+        set_motion_chosen(None)
+        let scroll = view::Scroll::new()
+        let rows : Array[view::View] = []
+        let t = Tester::tree(fn(root : view::View) {
+          root.scrolls(scroll, fn(held) {
+            for i in 0..<6 {
+              held.box(fn(row) {
+                rows.push(row)
+                row.height(60.0).ground(0x225577FFL)
+                // Scroll itself is discounted. This row also moves within the scrolled content.
+                if i == 2 {
+                  row.drawn_off(fn() { (0.0, -scroll.drawn_now()) }, exact=true)
+                }
+              })
+            }
+          })
+        }, w=240.0, h=240.0, scale~, platform=0, transitions_only=false)
+        t.host_says_finger(Some(false))
+        t.check_looks(true)
+        let step = fn() { t.frame(ms=1000.0 / 60.0) }
+        for _ in 0..<12 { step() }
+        debug_assert(t.judges_motion() && !reduced_motion() && rows[1].rect().1 == 60.0)
+        scroll.spring_to(40.0)
+        for _ in 0..<at { step() }
+        debug_assert(scroll.goes_by_code() && scroll.drawn_now() < 40.0 && (at == 0 || scroll.drawn_now() > 0.0), "expected a pending scroll at \{at}")
+        if chosen { set_motion_chosen(Some(true)) } else { t.set_reduce_motion(true) }
+        for _ in 0..<3 {
+          step()
+          let row = rows[2]
+          debug_assert(row.tree.drawn_of(row.id(), drawn=true) is Some(d) && d.y == 40.0, "expected the final painted position")
+          debug_assert(scroll.drawn_now() == 40.0 && !scroll.goes_on() && rows[1].rect().1 == 20.0, "after \{at}: \{scroll.drawn_now()} \{rows[1].rect().1}")
+        }
+        debug_assert(sizes_steady.found.is_empty() && rows_steady.found.is_empty() && gaps_steady.found.is_empty())
+        t.dispose()
+      }
+    }
+  }
+  set_motion_chosen(saved)
+}
+
+///|
+test "steady motion: only enabling reduced motion breaks a row's history" {
+  for pair in [(false, true), (true, false), (true, true), (false, false)] {
+    let (before, after) = pair
+    let height = signals::signal(40.0)
+    let t = Tester::new(fn(c) {
+      c.list("list", 8, 40.0, w=.Px(240.0), h=.Px(240.0), fn(i) {
+        c.box(h=.Px(if i == 0 { height.get() } else { 40.0 }), bg=0x225577FFL, fn() {})
+      })
+    }, w=240.0, h=240.0, transitions_only=false, corners_held=false)
+    t.motion = MotionJudged::Count
+    t.check_looks(true)
+    t.set_reduce_motion(before)
+    for _ in 0..<12 { t.frame() }
+    height.set(42.0)
+    t.frame()
+    height.set(44.0)
+    t.frame()
+    debug_assert(rows_steady.found.is_empty() && sizes_steady.found.is_empty())
+    t.set_reduce_motion(after)
+    height.set(80.0)
+    for _ in 0..<4 { t.frame() }
+    let enabled = !before && after
+    debug_assert(rows_steady.found.is_empty() == enabled, "rows \{before} to \{after}: \{rows_steady.found.length()}")
+    debug_assert(sizes_steady.found.is_empty() == enabled, "sizes \{before} to \{after}: \{sizes_steady.found.length()}")
+    t.dispose()
+  }
+}
+
+///|
+test "steady motion: only enabling reduced motion breaks a gap's history" {
+  for pair in [(false, true), (true, false), (true, true), (false, false)] {
+    let (before, after) = pair
+    let top = signals::signal(100.0)
+    let bottom = signals::signal(200.0)
+    let t = Tester::tree(fn(root : view::View) {
+      gsc_line(root, "Top", top, signals::signal(1.0))
+      gsc_line(root, "Bottom", bottom, signals::signal(1.0))
+    }, w=320.0, h=400.0, transitions_only=false, corners_held=false)
+    t.motion = MotionJudged::Count
+    t.check_looks(true)
+    t.set_reduce_motion(before)
+    for _ in 0..<12 { t.frame() }
+    let slide = fn(a : Double, b : Double) {
+      top.set(top.get() + a)
+      bottom.set(bottom.get() + b)
+      t.frame()
+    }
+    // Both lines move as the gap opens by six points and then closes again.
+    for _ in 0..<2 { slide(1.0, 4.0) }
+    debug_assert(gaps_steady.found.is_empty())
+    t.set_reduce_motion(after)
+    for _ in 0..<2 { slide(4.0, 1.0) }
+    debug_assert(gaps_steady.found.is_empty() == (!before && after), "gaps \{before} to \{after}: \{gaps_steady.found.length()}")
+    t.dispose()
+  }
+}
+
+///|
+test "steady motion: a stationary box may jump only on the enabling frame" {
+  for delay in [0, 1, 2] {
+    let shift = signals::signal(0.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(row) { row.height(48.0).ground(0x225577FFL).drawn_off(fn() { (0.0, shift.get()) }) })
+    }, transitions_only=false, corners_held=false)
+    t.motion = MotionJudged::Count
+    t.check_looks(true)
+    for _ in 0..<12 { t.frame() }
+    t.set_reduce_motion(true)
+    for _ in 0..<delay { t.frame() }
+    debug_assert(sizes_steady.found.is_empty())
+    shift.set(23.0)
+    for _ in 0..<3 { t.frame() }
+    debug_assert(sizes_steady.found.is_empty() == (delay == 0), "unexpected verdict at delay \{delay}")
+    t.dispose()
+  }
+}
+
+///|
+test "steady motion: both preference changes interrupt a steady skip" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row) { row.height(48.0).ground(0x225577FFL) })
+  }, transitions_only=false)
+  t.check_looks(true)
+  for on in [true, false, true] {
+    for _ in 0..<12 { t.frame() }
+    let before = t.sizes_steady_stats()
+    t.frame()
+    debug_assert(sizes_steady.steady_armed && t.sizes_steady_stats().1 == before.1 + 1, "skip was not armed")
+    t.set_reduce_motion(on)
+    t.frame()
+    debug_assert(t.sizes_steady_stats().0 == before.0 + 1, "skipped a toggle to \{on}")
+  }
+  t.dispose()
+}
+
+///|
+test "steady motion: the preference belongs to each window and resets between runs" {
+  let check = fn(on : Bool) {
+    debug_assert(sizes_steady.motion_reduced == on && rows_steady.motion_reduced == on && gaps_steady.motion_reduced == on)
+  }
+  let t = Tester::tree(fn(root : view::View) { root.height(80.0) })
+  t.check_looks(true)
+  for on in [true, false, true] {
+    for _ in 0..<12 { t.frame() }
+    t.set_reduce_motion(on)
+    t.frame()
+    check(on)
+    if on { debug_assert(!sizes_steady.steady_armed) }
+  }
+  as_window(1, fn() { check(false) })
+  check(true)
+  t.dispose()
+  check(true)
+  reset_globals()
+  check(false)
+}
+
+///|
+test "steady motion: the environment overrides the app and the app overrides the host without a first read" {
+  let saved = reduced_motion_override()
+  let t = Tester::tree(fn(root : view::View) { root.height(80.0) })
+  t.check_looks(true)
+  let check = fn(on : Bool) {
+    t.frame()
+    debug_assert(motion_reduced_said.said is None && reduce_env.v == -1)
+    debug_assert(sizes_steady.motion_reduced == on && rows_steady.motion_reduced == on && gaps_steady.motion_reduced == on)
+  }
+  t.set_reduce_motion(true)
+  set_motion_chosen(Some(false))
+  check(false)
+  t.set_env("INVAR_REDUCE_MOTION", "1")
+  check(true)
+  t.set_env("INVAR_REDUCE_MOTION", "")
+  check(false)
+  set_motion_chosen(None)
+  check(true)
+  t.set_reduce_motion(false)
+  check(false)
+  set_motion_chosen(Some(true))
+  check(true)
+  set_motion_chosen(saved)
+  t.dispose()
+}

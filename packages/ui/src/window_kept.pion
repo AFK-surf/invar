@@ -360,6 +360,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
       found: collections::ordered_set_new(),
       window: (-1.0, -1.0),
       words: -1.0,
+      motion_reduced: false,
       judged: -1.0e9,
       last: gap_lines_none(),
       before_last: gap_lines_none(),
@@ -474,6 +475,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         lists: collections::ordered_map_new(),
         window: (-1.0, -1.0),
         words: -1.0,
+        motion_reduced: false,
         turned: collections::ordered_map_new(),
         went: collections::ordered_map_new(),
         hand: -1.0e9,
@@ -499,6 +501,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         window: (-1.0, -1.0),
         bars: (-1.0, -1.0, -1.0, -1.0),
         words: -1.0,
+        motion_reduced: false,
         hand: -1.0e9,
         action_seq: 0,
         puts: collections::ordered_map_new(),
@@ -752,6 +755,7 @@ fn GapsSteady::window_put(self : GapsSteady, o : GapsSteady) -> Unit {
   self.found = o.found
   self.window = o.window
   self.words = o.words
+  self.motion_reduced = o.motion_reduced
   self.judged = o.judged
   self.last = o.last
   self.before_last = o.before_last
@@ -866,6 +870,7 @@ fn RowsSteady::window_put(self : RowsSteady, o : RowsSteady) -> Unit {
   self.lists = o.lists
   self.window = o.window
   self.words = o.words
+  self.motion_reduced = o.motion_reduced
   self.turned = o.turned
   self.went = o.went
   self.hand = o.hand
@@ -887,6 +892,7 @@ fn SizesSteady::window_put(self : SizesSteady, o : SizesSteady) -> Unit {
   self.window = o.window
   self.bars = o.bars
   self.words = o.words
+  self.motion_reduced = o.motion_reduced
   self.hand = o.hand
   self.action_seq = o.action_seq
   self.puts = o.puts

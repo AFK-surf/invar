@@ -306,6 +306,9 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   view_last_win_state.v = -1
   frame_end_sets.v = -1
   frame_quiet.v = false
+  sizes_steady.motion_reduced = false
+  rows_steady.motion_reduced = false
+  gaps_steady.motion_reduced = false
   corners_hold.v = true
   corners_known_now.v = []
   corners_steady_begin()
@@ -1998,6 +2001,22 @@ fn Tester::frame_nodes(self : Tester, tree : view::Tree) -> Array[view::Drawn] {
   match self.film_drawn {
     Some(pic) => pic.nodes
     None => tree.drawn()
+  }
+}
+
+///|
+/// Use the frame's setting without making a checker its first reader. Until the app reads it,
+/// follow the same precedence as motion_reduced_asked directly on the Tester's fake host.
+fn steady_motion_reduced() -> Bool {
+  if motion_reduced_said.said is Some(sig) {
+    return sig.untracked()
+  }
+  if reduce_env.v == 1 {
+    return true
+  }
+  match fake.v {
+    Some(f) => f.env("INVAR_REDUCE_MOTION") == "1" || motion_chosen.v.unwrap_or(f.reduce_motion)
+    None => motion_chosen.v == Some(true)
   }
 }
 
