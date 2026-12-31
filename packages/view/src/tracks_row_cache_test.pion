@@ -374,3 +374,80 @@ test "tracks_kept: two slices sharing one TracksKept measure once" {
   trc_check(w1b == w2b && tree.work.measured == 21, "append measured only 3 across both slices, got \{tree.work.measured}")
   tree.dispose()
 }
+
+test "tracks_kept: both slices follow word scale even when Wide extents stay equal" {
+  let scale = signals::signal(1.0)
+  let tree = Tree::new(fn(_) { })
+  tree.drawn_by(words_scale=fn() { scale.get() })
+  let view = tree.root()
+  let cells = fn() { [[TrackCell::Wide(80.0)]] }
+  let room = fn() { 300.0 }
+  let padded = fn(e : Array[Array[TrackExtent]], _ : Double) {
+    let w = e[0][0].whole + 10.0 * view.words_scale()
+    ([w], w)
+  }
+  let calls = signals::ref_new(0)
+  let share = fn(e : Array[Array[TrackExtent]], r : Double) {
+    calls.v += 1
+    padded(e, r)
+  }
+  let kept = TracksKept::new()
+  let first = view.tracks(cells, room, share, kept=kept)
+  let second = view.tracks(cells, room, share, kept=kept)
+  let a = signals::ref_new(([0.0], 0.0))
+  let b = signals::ref_new(([0.0], 0.0))
+  let stop_a = signals::effect(fn() { a.v = (first.widths)() })
+  let stop_b = signals::effect(fn() { b.v = (second.widths)() })
+  trc_check(a.v == ([90.0], 90.0) && b.v == a.v && calls.v == 1, "second slice must start with a cache hit")
+
+  scale.set(1.5)
+  let cold = view.tracks(cells, room, padded)
+  let expected = (cold.widths)()
+  trc_check(expected == ([95.0], 95.0), "cold widths reflect the new scale")
+  trc_check(a.v == expected && b.v == expected && calls.v == 2, "expected 95 on both slices and 2 shares, got \{a.v.1}, \{b.v.1} and \{calls.v}")
+
+  tree.words_again()
+  trc_check(a.v == expected && b.v == expected && calls.v == 2, "same scale, extents and room must reuse the share")
+  stop_a()
+  stop_b()
+  tree.dispose()
+}
+
+test "tracks_kept: equal revision sequences in different face slots invalidate unchanged rows" {
+  let bump = signals::ref_new(0.0)
+  let tree = trc_make_tree(fn(_) { }, bump)
+  let stable = trc_row("longest", 1, face=Some(9))
+  let rows = signals::signal([stable, trc_row("x", 1, face=Some(7))])
+  let tr = tree.root().tracks(fn() { rows.get() }, fn() { 300.0 }, trc_sum_share, kept=TracksKept::new())
+  tree.words_again_for_face(7)
+  let initial = (tr.widths)()
+  trc_check(initial.1 == 100.0 && tree.work.measured == 2, "face 9 sets the initial column width")
+
+  // [(7, 1), (9, 0)] and [(9, 1), (10, 0)] both folded to 63. Only the shorter row changes its text run.
+  bump.v = 5.0
+  signals::batch(fn() {
+    tree.words_again_for_face(9)
+    rows.set([stable, trc_row("x", 1, face=Some(10))])
+  })
+  let got = (tr.widths)()
+  let measured = tree.work.measured
+  let cold = (tr.of)(rows.untracked())
+  trc_check(cold.1 == 105.0, "reloaded face 9 changes the widest cell")
+  trc_check(got == cold && measured == 4, "expected width 105 and 4 measures, got \{got.1} and \{measured}")
+  tree.dispose()
+}
+
+test "tracks_kept: plain rows and unchanged face slots still reuse row measurements" {
+  for face in [Option::None, Some(9)] {
+    let tree = trc_make_tree(fn(_) { }, signals::ref_new(0.0))
+    let stable = trc_row("stable", 1, face~)
+    let rows = signals::signal([stable, trc_row("x", 1)])
+    let tr = tree.root().tracks(fn() { rows.get() }, fn() { 300.0 }, trc_sum_share, kept=TracksKept::new())
+    let initial = (tr.widths)()
+    tree.words_again_for_face(7)
+    rows.set([stable, trc_row("longer row", 1)])
+    let edited = (tr.widths)()
+    trc_check(edited.1 > initial.1 && tree.work.measured == 3, "only the edited row needs measuring after an unrelated face reload")
+    tree.dispose()
+  }
+}

@@ -5,7 +5,7 @@ import "text"
 // A table's columns sized by what their cells say (View::tracks): each cell measured as the tree measures the words it
 // draws (Tree's `measure_runs`, `measure_runs_least`: their pieces, how they are set, at the node's size of words),
 // once as what the cells say or the size of words changes, never as the room does; the room shared out among the
-// columns by its caller's rule from those measures, again only as the room or they change. Rows a page's list makes
+// columns by its caller's rule, again as the measures, room or size of words change. Rows a page's list makes
 // a few a block are sized by all of them, made or not.
 
 ///|
@@ -46,9 +46,9 @@ pub struct Tracks {
 /// piece may be let go of, or its block taken for another key's): what is asked anew of other cells, another room or
 /// another size of words is worked out anew.
 pub struct TracksKept {
-  priv mut measured : Option[((Array[Array[TrackCell]], Double, Int, Int, Int), Array[Array[TrackExtent]])]
-  priv mut row_cache : Option[((Double, Int, Int, Int), Array[(Array[TrackCell], Array[TrackExtent])])]
-  priv mut shared : Option[(Array[Array[TrackExtent]], Double, (Array[Double], Double))]
+  priv mut measured : Option[((Array[Array[TrackCell]], Double, Int, Int, Option[Array[(Int, Int)]]), Array[Array[TrackExtent]])]
+  priv mut row_cache : Option[((Double, Int, Int, Option[Array[(Int, Int)]]), Array[(Array[TrackCell], Array[TrackExtent])])]
+  priv mut shared : Option[(Array[Array[TrackExtent]], Double, Double, (Array[Double], Double))]
 }
 
 ///|
@@ -62,7 +62,8 @@ pub fn TracksKept::new() -> TracksKept {
 /// the widths of a table's columns and all of them together, as `share` gives them of each cell's extent (`cells`, as
 /// they change: a row each, the head's first, a cell each; measured at the size of words `self` is at, again as that
 /// changes) and the room (`room`, as it changes). Each cell is measured once as the cells or the size of words change
-/// (each counted as one measure, Tree's work: its words shaped once for both), never as the room does; `share` works again as either changes.
+/// (each counted as one measure, Tree's work: its words shaped once for both), never as the room does. `share` runs
+/// again as the measures, room or size of words change.
 /// `kept`: what the pieces of one table cut in pieces keep of it together (TracksKept), each piece's `share` the same
 /// rule as the others'.
 pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : () -> Double, share : (Array[Array[TrackExtent]], Double) -> (Array[Double], Double), kept? : TracksKept) -> Tracks {
@@ -89,9 +90,9 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
     tree.measuring_face = prev_face
     out
   }
-  let measured_kept = fn(kp : TracksKept, k : (Array[Array[TrackCell]], Double, Int, Int, Int)) {
-    let (rows, scale, redone, face, face_rev) = k
-    let env = (scale, redone, face, face_rev)
+  let measured_kept = fn(kp : TracksKept, k : (Array[Array[TrackCell]], Double, Int, Int, Option[Array[(Int, Int)]])) {
+    let (rows, scale, redone, face, face_revs) = k
+    let env = (scale, redone, face, face_revs)
     let prev_rows = match kp.row_cache {
       Some((was_env, entries)) if was_env == env => entries
       _ => []
@@ -170,38 +171,41 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
         }
       }
     }
-    let mut face_rev = 0
-    if mask != 0 {
+    // A row edit can change the set of slots while leaving their revision numbers in the same order.
+    let face_revs = if mask == 0 {
+      Option::None
+    } else {
+      let revs : Array[(Int, Int)] = []
       for f in 7..<32 {
         if (mask & (1 << f)) != 0 {
-          face_rev = face_rev * 31 + tree.face_redone[f].get() + 1
+          revs.push((f, tree.face_redone[f].get()))
         }
       }
+      Some(revs)
     }
-    (rows, self.words_scale(), self.tree.words_redone.get(), face, face_rev)
+    (rows, self.words_scale(), self.tree.words_redone.get(), face, face_revs)
   }, fn(k) {
     match kept {
-      // (the same cells another piece had measured, at the same size and shaping: what they came to)
-      // (the same cells another piece had measured, at the same size and shaping: what they came to)
-      Option::Some(payload_1) if (match payload_1.measured { Some((was, e)) => (was == k), _ => false }) => match payload_1.measured { Some((was, e)) => e, _ => panic("unreachable") }
-      Some(kp) => measured_kept(kp, k)
+      Some(kp) => match kp.measured {
+        Some((was, e)) if was == k => e
+        _ => measured_kept(kp, k)
+      }
       Option::None => measured(k.0, k.1, k.3)
-      _ => panic("unreachable")
     }
   }, loc="ui/src/view/tracks.pion:86:17")
   let widths = signals::computed(fn(_) {
-    let (e, r) = (extents.get(), room())
+    // Follow the scale even on a cache hit: fixed-width cells need not change when scaled padding does.
+    let (e, r, s) = (extents.get(), room(), self.words_scale())
     match kept {
-      // (what another piece shared out of the same measures in the same room)
-      // (what another piece shared out of the same measures in the same room)
-      Option::Some(payload_2) if (match payload_2.shared { Some((was, at, w)) => (at == r && was == e), _ => false }) => match payload_2.shared { Some((was, at, w)) => w, _ => panic("unreachable") }
-      Some(kp) => {
-        let w = share(e, r)
-        kp.shared = Some((e, r, w))
-        w
+      Some(kp) => match kp.shared {
+        Some((was, at, scale, w)) if at == r && scale == s && was == e => w
+        _ => {
+          let w = share(e, r)
+          kp.shared = Some((e, r, s, w))
+          w
+        }
       }
       Option::None => share(e, r)
-      _ => panic("unreachable")
     }
   }, loc="ui/src/view/tracks.pion:135:16")
   Tracks::{
