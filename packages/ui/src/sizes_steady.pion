@@ -453,10 +453,7 @@ struct SizesSteady {
   mut seen : collections::OrderedMap[Int, SizesSeen]
   mut found : collections::OrderedSet[String]
   mut found_across : collections::OrderedSet[String]
-  mut window : (Double, Double)
-  mut bars : (Double, Double, Double, Double)
-  mut words : Double
-  mut motion_reduced : Bool
+  mut env : SteadyEnv
   mut hand : Double
   mut action_seq : Int
   mut puts : collections::OrderedMap[Int, (Double, Double)]
@@ -851,10 +848,7 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.seen.clear()
   sizes_steady.found.clear()
   sizes_steady.found_across.clear()
-  sizes_steady.window = (-1.0, -1.0)
-  sizes_steady.bars = (-1.0, -1.0, -1.0, -1.0)
-  sizes_steady.words = -1.0
-  sizes_steady.motion_reduced = false
+  sizes_steady.env.reset()
   sizes_steady.hand = -1.0e9
   sizes_steady.action_seq = 0
   sizes_steady.puts.clear()
@@ -1390,17 +1384,7 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   if period != sizes_steady.steady_period || self.scale != sizes_steady.steady_scale {
     return false
   }
-  if sizes_steady.window != (self.width, self.height) {
-    return false
-  }
-  if sizes_steady.motion_reduced != steady_motion_reduced() {
-    return false
-  }
-  if sizes_steady.words != signals::untracked(font_scale) {
-    return false
-  }
-  let b = signals::untracked(system_bars)
-  if sizes_steady.bars != (b.top, b.bottom, b.left, b.right) {
+  if !sizes_steady.env.matches(self.width, self.height) {
     return false
   }
   if rows_steady.hand != sizes_steady.hand || rows_steady.action_seq != sizes_steady.action_seq {
@@ -3366,19 +3350,8 @@ fn Ctx::sizes_faults_prep(self : Ctx, now : Double) -> (Int, Int, Int, Bool, Boo
   sizes_steady.steady_armed = false
   sizes_steady.ran = sizes_steady.ran + 1
   let base_ctx_count = self.count
-  let words = signals::untracked(font_scale)
-  // (the system's bars said otherwise: the room they leave the window laid out anew at once, no motion of anything in
-  // it, as the window made another size is)
-  let b = signals::untracked(system_bars)
-  let bars = (b.top, b.bottom, b.left, b.right)
-  // Enabling reduced motion settles a move at once. Turning it off leaves the last frame in place.
-  let motion = steady_motion_reduced()
-  sizes_steady.scratch.motion_on = !sizes_steady.motion_reduced && motion
-  sizes_steady.motion_reduced = motion
-  let resized = sizes_steady.window != (self.width, self.height) || sizes_steady.words != words || sizes_steady.bars != bars
-  sizes_steady.window = (self.width, self.height)
-  sizes_steady.bars = bars
-  sizes_steady.words = words
+  let change = sizes_steady.env.record(self.width, self.height)
+  sizes_steady.scratch.motion_on = change.motion_on
   // (the hand did something since the frame before was judged (rows_steady_hand: the wheel, a key, a press, let go))
   let hand_now = rows_steady.hand != sizes_steady.hand
   sizes_steady.hand = rows_steady.hand
@@ -3389,7 +3362,7 @@ fn Ctx::sizes_faults_prep(self : Ctx, now : Double) -> (Int, Int, Int, Bool, Boo
   sizes_steady.frame_judged(now)
   sizes_visit_seq.v = sizes_visit_seq.v + 1
   let cur_visit_seq = sizes_visit_seq.v
-  (base_ctx_count, cur_action_seq, cur_visit_seq, resized, hand_now, action_now)
+  (base_ctx_count, cur_action_seq, cur_visit_seq, change.resized, hand_now, action_now)
 }
 
 ///|

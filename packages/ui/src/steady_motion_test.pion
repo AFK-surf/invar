@@ -146,7 +146,7 @@ test "steady motion: both preference changes interrupt a steady skip" {
 ///|
 test "steady motion: the preference belongs to each window and resets between runs" {
   let check = fn(on : Bool) {
-    debug_assert(sizes_steady.motion_reduced == on && rows_steady.motion_reduced == on && gaps_steady.motion_reduced == on)
+    debug_assert(sizes_steady.env.motion_reduced == on && rows_steady.env.motion_reduced == on && gaps_steady.env.motion_reduced == on)
   }
   let t = Tester::tree(fn(root : view::View) { root.height(80.0) })
   t.check_looks(true)
@@ -173,7 +173,7 @@ test "steady motion: the environment overrides the app and the app overrides the
   let check = fn(on : Bool) {
     t.frame()
     debug_assert(motion_reduced_said.said is None && reduce_env.v == -1)
-    debug_assert(sizes_steady.motion_reduced == on && rows_steady.motion_reduced == on && gaps_steady.motion_reduced == on)
+    debug_assert(sizes_steady.env.motion_reduced == on && rows_steady.env.motion_reduced == on && gaps_steady.env.motion_reduced == on)
   }
   t.set_reduce_motion(true)
   set_motion_chosen(Some(false))

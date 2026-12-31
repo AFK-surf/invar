@@ -1308,15 +1308,15 @@ let gaps_back_least : Double = 2.0
 
 let gaps_moving_least : Double = 0.25
 
+// invar-process-global: immutable sentinel for a window with no steady sample yet
+let steady_no_bars : SystemBars = SystemBars::{ top: -1.0, bottom: -1.0, left: -1.0, right: -1.0 }
+
 let gaps_steady : GapsSteady = GapsSteady::{
   held: true,
   file: "",
   ways: collections::ordered_map_new(),
   found: collections::ordered_set_new(),
-  window: (-1.0, -1.0),
-  bars: (-1.0, -1.0, -1.0, -1.0),
-  words: -1.0,
-  motion_reduced: false,
+  env: SteadyEnv::fresh(),
   judged: -1.0e9,
   last: gap_lines_none(),
   before_last: gap_lines_none(),
@@ -2627,10 +2627,7 @@ let rows_steady : RowsSteady = RowsSteady::{
   seen: collections::ordered_map_new(),
   found: collections::ordered_set_new(),
   lists: collections::ordered_map_new(),
-  window: (-1.0, -1.0),
-  bars: (-1.0, -1.0, -1.0, -1.0),
-  words: -1.0,
-  motion_reduced: false,
+  env: SteadyEnv::fresh(),
   turned: collections::ordered_map_new(),
   went: collections::ordered_map_new(),
   hand: -1.0e9,
@@ -2984,10 +2981,7 @@ let sizes_steady : SizesSteady = SizesSteady::{
   seen: collections::ordered_map_new(),
   found: collections::ordered_set_new(),
   found_across: collections::ordered_set_new(),
-  window: (-1.0, -1.0),
-  bars: (-1.0, -1.0, -1.0, -1.0),
-  words: -1.0,
-  motion_reduced: false,
+  env: SteadyEnv::fresh(),
   hand: -1.0e9,
   action_seq: 0,
   puts: collections::ordered_map_new(),

@@ -1,7 +1,6 @@
 import "halt"
 import "collections"
 import "utf16"
-import "signals"
 
 // Rows steady: no row of a list steps in one frame nor turns back again and again while what is in the list moves (2026-10-30
 // the user: ). A row's place in its list is where the rows before
@@ -66,10 +65,7 @@ struct RowsSteady {
   mut seen : collections::OrderedMap[String, RowSeen]
   mut found : collections::OrderedSet[String]
   mut lists : collections::OrderedMap[Int, Double]
-  mut window : (Double, Double)
-  mut bars : (Double, Double, Double, Double)
-  mut words : Double
-  mut motion_reduced : Bool
+  mut env : SteadyEnv
   mut turned : collections::OrderedMap[String, (Double, Int)]
   mut went : collections::OrderedMap[String, (Double, Double, Double, Double, Double, Bool, Bool)]
   mut hand : Double
@@ -214,10 +210,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
   rows_steady.laids.clear()
   rows_steady.tree_gens.clear()
   rows_steady.anchors.clear()
-  rows_steady.window = (-1.0, -1.0)
-  rows_steady.bars = (-1.0, -1.0, -1.0, -1.0)
-  rows_steady.words = -1.0
-  rows_steady.motion_reduced = false
+  rows_steady.env.reset()
   rows_steady.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -230,17 +223,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
 fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[String] {
   let out : Array[String] = []
   rows_steady.looks = rows_steady.looks + 1
-  // A change in window size, system bars or font scale can reposition the rows in one frame.
-  let words = signals::untracked(font_scale)
-  let b = signals::untracked(system_bars)
-  let bars = (b.top, b.bottom, b.left, b.right)
-  let motion = steady_motion_reduced()
-  let motion_on = !rows_steady.motion_reduced && motion
-  rows_steady.motion_reduced = motion
-  let resized = rows_steady.window != (self.width, self.height) || rows_steady.words != words || rows_steady.bars != bars || motion_on
-  rows_steady.window = (self.width, self.height)
-  rows_steady.bars = bars
-  rows_steady.words = words
+  let resized = rows_steady.env.record(self.width, self.height).breaks_history()
   for i in 0..<self.count {
     let ln = self.nodes[i]
     if ln.kind != kind_list {
