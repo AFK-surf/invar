@@ -309,6 +309,8 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   sizes_steady.motion_reduced = false
   rows_steady.motion_reduced = false
   gaps_steady.motion_reduced = false
+  rows_steady.bars = (-1.0, -1.0, -1.0, -1.0)
+  gaps_steady.bars = (-1.0, -1.0, -1.0, -1.0)
   corners_hold.v = true
   corners_known_now.v = []
   corners_steady_begin()
