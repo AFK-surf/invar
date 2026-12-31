@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Coalescing and ordering of Android ACTION_MOVE batches (TouchMoves): single batch with history, 20 consecutive moves
  * coalesced into one queued runnable, strict ordering across MOVE -> UP -> DOWN -> MOVE boundaries, fresh bucket after
- * drain, and multi-touch pointer ordering with 14/11 markers. Plain Java, no Android. Run: scripts/touchmoves_test.sh.
+ * drain, and multi-touch pointer ordering with 14/11 markers. Plain Java, no Android. Run: scripts/check-android-host.sh.
  */
 public final class TouchMovesTest {
     private static int failed;
@@ -35,7 +35,7 @@ public final class TouchMovesTest {
                 1,
                 2);
         check(b != null, "first batch opens a bucket");
-        tm.drain(b, (k, id, x, y, t) -> log.add(fmt(k, id, x, y, t)));
+        tm.drain(b, (k, id, x, y, t, pen) -> log.add(fmt(k, id, x, y, t)));
         check(log.equals(List.of("14:7@10,5@100", "14:7@20,6@104", "11:7@30,7@108")),
                 "single batch history + current: " + log);
     }
@@ -54,7 +54,7 @@ public final class TouchMovesTest {
                     1,
                     0);
             if (b != null) {
-                q.add(() -> tm.drain(b, (k, id, x, y, t) -> log.add(fmt(k, id, x, y, t))));
+                q.add(() -> tm.drain(b, (k, id, x, y, t, pen) -> log.add(fmt(k, id, x, y, t))));
             }
         }
         check(q.size() == 1, "20 moves should schedule exactly 1 runnable, got " + q.size());
@@ -72,7 +72,7 @@ public final class TouchMovesTest {
         TouchMoves tm = new TouchMoves();
         ArrayDeque<Runnable> q = new ArrayDeque<>();
         List<String> log = new ArrayList<>();
-        TouchMoves.Sink sink = (k, id, x, y, t) -> log.add(fmt(k, id, x, y, t));
+        TouchMoves.Sink sink = (k, id, x, y, t, pen) -> log.add(fmt(k, id, x, y, t));
 
         TouchMoves.Bucket b1 = tm.enqueue(new int[] {0}, new float[] {10f}, new float[] {0f}, new double[] {10.0}, 1, 0);
         if (b1 != null) q.add(() -> tm.drain(b1, sink));
@@ -80,9 +80,9 @@ public final class TouchMovesTest {
         check(b1b == null, "second move coalesces into b1");
 
         tm.seal();
-        q.add(() -> sink.touch(12, 0, 20f, 0f, 22.0)); // UP
+        q.add(() -> sink.touch(12, 0, 20f, 0f, 22.0, null)); // UP
         tm.seal();
-        q.add(() -> sink.touch(10, 0, 100f, 0f, 30.0)); // DOWN
+        q.add(() -> sink.touch(10, 0, 100f, 0f, 30.0, null)); // DOWN
 
         TouchMoves.Bucket b2 = tm.enqueue(new int[] {0}, new float[] {110f}, new float[] {0f}, new double[] {38.0}, 1, 0);
         check(b2 != null && b2 != b1, "move after seal opens new bucket");
@@ -103,7 +103,7 @@ public final class TouchMovesTest {
     static void newBucketAfterDrain() {
         TouchMoves tm = new TouchMoves();
         List<String> log = new ArrayList<>();
-        TouchMoves.Sink sink = (k, id, x, y, t) -> log.add(fmt(k, id, x, y, t));
+        TouchMoves.Sink sink = (k, id, x, y, t, pen) -> log.add(fmt(k, id, x, y, t));
 
         TouchMoves.Bucket b1 = tm.enqueue(new int[] {1}, new float[] {5f}, new float[] {5f}, new double[] {1.0}, 1, 0);
         check(b1 != null, "b1 opened");
@@ -138,7 +138,7 @@ public final class TouchMovesTest {
                 2,
                 0);
         check(b2 == null, "batch 2 coalesces into batch 1's bucket");
-        tm.drain(b1, (k, id, x, y, t) -> log.add(fmt(k, id, x, y, t)));
+        tm.drain(b1, (k, id, x, y, t, pen) -> log.add(fmt(k, id, x, y, t)));
         check(log.equals(List.of(
                 "14:10@1,10@100",
                 "14:20@101,110@100",
@@ -149,12 +149,43 @@ public final class TouchMovesTest {
                 "multi-touch order and 14/11 markers: " + log);
     }
 
+    static void stylusHistory() {
+        TouchMoves.Stylus tip = new TouchMoves.Stylus(1, .5f, 2, true, .25f, true, 0);
+        TouchMoves.Stylus mid = new TouchMoves.Stylus(1, 1.25f, 0, false, 0, false, 0);
+        TouchMoves.Stylus eraser = new TouchMoves.Stylus(2, 0, 1, true, 0, true, (float) -Math.PI);
+        check(tip.flags == 7 && tip.altitude == Math.PI / 2 - .25 && tip.azimuth == Math.PI / 2,
+                "tip up means cap down, tilt from normal");
+        check(mid.flags == 4 && mid.altitude == Math.PI / 2 && mid.azimuth == 0 && mid.force == 1.25 &&
+                mid.maximum == 0, "unknown maximum retains relative force, absent axes use defaults");
+        check(eraser.tool == 2 && eraser.force == 0 && Math.abs(eraser.azimuth - 1.5 * Math.PI) < .000001,
+                "eraser, true zero force and wrapped orientation");
+        TouchMoves tm = new TouchMoves();
+        TouchMoves.Bucket b = tm.enqueue(new int[]{7, 4}, new float[]{10, 11, 20, 21}, new float[4],
+                new double[]{100.25, 101}, 2, 1, new TouchMoves.Stylus[]{tip, mid, null, null});
+        // The pen changes index in the next event. The action pointer is still selected by id.
+        tm.enqueue(new int[]{4, 7}, new float[]{22, 12}, new float[2], new double[]{103}, 2, 0,
+                new TouchMoves.Stylus[]{null, eraser});
+        tm.seal();
+        List<String> log = new ArrayList<>();
+        List<TouchMoves.Stylus> readings = new ArrayList<>();
+        tm.drain(b, (k, id, x, y, t, pen) -> {
+            log.add(k + ":" + id + "@" + (int) x + "@" + t);
+            readings.add(pen);
+        });
+        check(log.equals(List.of("14:7@10@100.25", "14:4@20@100.25", "14:7@11@101.0", "14:4@21@101.0",
+                "14:4@22@103.0", "11:7@12@103.0")), "one tail after reordered pens and fingers: " + log);
+        check(readings.equals(java.util.Arrays.asList(tip, null, mid, null, null, eraser)), "per-sample pressure");
+        TouchMoves.Bucket next = tm.enqueue(new int[]{7}, new float[]{2}, new float[]{2}, new double[]{104}, 1, 0);
+        tm.drain(next, (k, id, x, y, t, pen) -> check(k == 11 && pen == null, "reused finger id has no pen"));
+    }
+
     public static void main(String[] args) {
         singleBatchWithHistory();
         twentyMovesCoalesce();
         boundaryOrdering();
         newBucketAfterDrain();
         multiTouchOrdering();
+        stylusHistory();
         if (failed > 0) {
             System.err.println("TouchMovesTest: " + failed + " failed");
             System.exit(1);

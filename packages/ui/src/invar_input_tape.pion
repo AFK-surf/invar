@@ -2,6 +2,10 @@
 // Zero third-party dependencies; replays timestamped pointer, wheel, keyboard, text, resize, and wait traces onto `Tester`.
 
 import "dmath"
+import "codec"
+import "collections"
+import "hostapi"
+import "view"
 
 /// A single timestamped input event in a deterministic `InputTape`.
 #derive(Eq)
@@ -9,6 +13,7 @@ pub enum RecEvent {
   Move(Double, Double, Double)
   Press(Double, Double, Double)
   Release(Double, Double, Double)
+  Touch(Int, Int, Double, Double, Double, Option[view::Stylus])
   Wheel(Double, Double, Double, Double, Int, Double)
   Key(Int, Int, Double)
   Text(String, Double)
@@ -39,6 +44,12 @@ pub fn InputTape::clear(self : InputTape) -> Unit {
 /// Record a pointer move to `(x, y)` at timestamp `at` (ms).
 pub fn InputTape::record_move(self : InputTape, x : Double, y : Double, at : Double) -> Unit {
   self.events.push(RecEvent::Move(x, y, at))
+}
+
+/// Record one physical contact with its pointer id and optional pen sample.
+/// As in touch_raw, phase 4 means another move follows in this batch.
+pub fn InputTape::record_touch(self : InputTape, phase : Int, id : Int, x : Double, y : Double, at : Double, stylus? : view::Stylus) -> Unit {
+  self.events.push(RecEvent::Touch(phase, id, x, y, at, if phase == 3 { None } else { stylus }))
 }
 
 /// Record a primary pointer press at `(x, y)` at timestamp `at` (ms).
@@ -144,6 +155,11 @@ pub fn InputTape::to_lines(self : InputTape) -> String {
       sb.write_char('\n')
     }
     match self.events[i] {
+      RecEvent::Touch(phase, id, x, y, at, stylus) => {
+        let args = [phase.to_double(), id.to_double(), x, y, at]
+        if stylus is Some(s) { stylus_append(args, s) }
+        sb.write_string("H " + codec::Json::array(collections::arr_map(args, fn(d) { codec::Json::number(d) })).stringify())
+      }
       RecEvent::Move(x, y, at) => sb.write_string("M \{x} \{y} \{at}")
       RecEvent::Press(x, y, at) => sb.write_string("P \{x} \{y} \{at}")
       RecEvent::Release(x, y, at) => sb.write_string("R \{x} \{y} \{at}")
@@ -302,6 +318,19 @@ pub fn InputTape::from_lines(raw : String) -> InputTape {
       continue
     }
     let tag = line.code_unit_at(0)
+    // H [phase,id,x,y,time] optionally followed inside the array by a full pen reading.
+    if tag == 72 && line.length() >= 3 && line.code_unit_at(1) == 32 {
+      guard codec::parse_json(slice_str(line, 2, line.length())) is Ok(.Array(values)) else { continue }
+      if values.length() != 5 && values.length() != 5 + hostapi::stylus_slots { continue }
+      let args : Array[Double] = []
+      for v in values {
+        if v is .Number(d, _) { args.push(d) }
+      }
+      if args.length() == values.length() && args[0] >= 0.0 && args[0] <= 4.0 {
+        tape.record_touch(args[0].to_int(), args[1].to_int(), args[2], args[3], args[4], stylus?=stylus_from_args(args, 5))
+      }
+      continue
+    }
     // Text event preserves spaces in payload: `T <at> <escaped_text>`
     if tag == 84 && line.length() >= 3 && line.code_unit_at(1) == 32 {
       let mut sp = 2
@@ -356,37 +385,58 @@ fn advance_tester_to(t : Tester, at : Double) -> Unit {
 
 /// Replay all events in this tape deterministically onto `t`, stepping the clock to each recorded timestamp.
 pub fn InputTape::replay(self : InputTape, t : Tester) -> Unit {
+  let mut in_batch = false
   for ev in self.events {
     match ev {
+      RecEvent::Touch(phase, id, x, y, at, stylus) => {
+        if in_batch {
+          // No extra frame between coalesced samples in the same batch.
+          if at > t.time() {
+            t.advance(at - t.time())
+          }
+        } else {
+          advance_tester_to(t, at)
+        }
+        t.touch_sample(phase, id, x, y, at, stylus)
+        in_batch = phase == 4
+      }
       RecEvent::Move(x, y, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.move_to(x, y)
       }
       RecEvent::Press(x, y, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.press_at(x, y)
       }
       RecEvent::Release(x, y, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.release(x, y)
       }
       RecEvent::Wheel(x, y, _dx, dy, _phase, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.wheel(x, y, dy)
       }
       RecEvent::Key(code, mods, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.key(code, mods=mods)
       }
       RecEvent::Text(text, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.type_text(text)
       }
       RecEvent::Resize(w, h, at) => {
+        in_batch = false
         advance_tester_to(t, at)
         t.resize(w, h)
       }
       RecEvent::Wait(ms) => {
+        in_batch = false
         if ms > 0.0 {
           t.run_shown(ms)
         }

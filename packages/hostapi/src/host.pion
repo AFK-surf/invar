@@ -110,6 +110,7 @@ pub struct Host {
   pub mut utc_offset_min : (Double) -> Int
   pub mut event_time : () -> Double
   pub mut event_finger : () -> Int
+  pub mut event_stylus : Option[(FixedArray[Double]) -> Int]
   pub mut frame_late : () -> Double
   pub mut platform : () -> Int
   pub mut request_frame : () -> Unit
@@ -581,6 +582,7 @@ pub fn Host::noop() -> Host {
     utc_offset_min: fn(_) { 0 },
     event_time: local_neg_double,
     event_finger: local_neg,
+    event_stylus: None,
     frame_late: local_zero_double,
     platform: local_zero,
     request_frame: local_unit,
@@ -2224,6 +2226,18 @@ pub fn clock_at_wall(ms : Double) -> Double {
 /// whatever this says.
 pub fn event_finger() -> Int {
   (current.v.event_finger)()
+}
+
+/// Slots in a stylus reading, shared by native input and recorded pointer events.
+pub let stylus_slots : Int = 7
+
+/// Fill a whole reading for the current pointer callback, returning the number of
+/// slots written (zero for another tool, a short buffer, or no sample). In order:
+/// tool (1 tip or 2 eraser), raw force, maximum (0 unknown), altitude and azimuth
+/// in radians, properties expecting updates, flags (1 tilt, 2 azimuth, 4 relative force).
+pub fn event_stylus(out : FixedArray[Double]) -> Int {
+  guard out.length() >= stylus_slots && current.v.event_stylus is Some(read) else { return 0 }
+  read(out)
 }
 
 ///|

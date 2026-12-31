@@ -20,6 +20,7 @@ pub struct Through {
   priv said : Int
   priv finger : Int
   priv down_at : Double
+  priv pen : Option[Stylus]
   priv x0 : Double
   priv y0 : Double
 }
@@ -69,15 +70,15 @@ pub fn Tree::hold_goes_through(self : Tree, id : NodeId) -> Bool {
 ///|
 /// Node `id` held down by `finger` at (x, y) in the window at `t`, its hold to go through: what lies under it there
 /// found now, kept by who it is (none there: its hold its own).
-fn Tree::through_found(self : Tree, id : NodeId, x : Double, y : Double, t : Double, finger : Int) -> Unit {
+fn Tree::through_found(self : Tree, id : NodeId, x : Double, y : Double, t : Double, finger : Int, stylus : Option[Stylus]) -> Unit {
   self.through = Option::None
   guard self.alive_id(id) && self.held == Some(id) else { return }
   let (under, token) = self.target_under(id, x, y)
   match under {
     Target::Dragged(u) =>
-    self.through = Some(Through::{ cover: id, under: under, token: token, said: self.nodes[u.at].drag_said(), finger: finger, down_at: t, x0: x, y0: y })
+    self.through = Some(Through::{ cover: id, under: under, token: token, said: self.nodes[u.at].drag_said(), finger: finger, down_at: t, pen: stylus, x0: x, y0: y })
     Target::Hosted(_) if token is Some(_) =>
-    self.through = Some(Through::{ cover: id, under: under, token: token, said: 0, finger: finger, down_at: t, x0: x, y0: y })
+    self.through = Some(Through::{ cover: id, under: under, token: token, said: 0, finger: finger, down_at: t, pen: stylus, x0: x, y0: y })
     _ => ()
   }
 }
@@ -147,7 +148,7 @@ fn Tree::through_takes(self : Tree, th : Through, x : Double, y : Double) -> Boo
 /// and what was found taking it, the cover's hold ended (told Off); what that did looked at again, the finger then that
 /// one's. `moved`: handed for a move past the slop before the cover's hold (Handed's Moved), what was found taking it
 /// where the finger went down; else held long (Held). Whether it was handed.
-fn Tree::hand_through(self : Tree, id : NodeId, x : Double, y : Double, moved? : Bool) -> Bool {
+fn Tree::hand_through(self : Tree, id : NodeId, x : Double, y : Double, stylus : Option[Stylus], moved? : Bool) -> Bool {
   let moved = moved.unwrap_or(false)
 
   guard self.through is Some(th) && th.cover == id else { return false }
@@ -167,12 +168,12 @@ fn Tree::hand_through(self : Tree, id : NodeId, x : Double, y : Double, moved? :
   match why {
     // (held: at its moment, on the timeline)
     // (held: at its moment, on the timeline)
-    Handed::Held => self.handle(0).at_moment(now, fn() { self.hand_on(th, why, x, y, now) }) |> ignore
+    Handed::Held => self.handle(0).at_moment(now, fn() { self.hand_on(th, why, x, y, now, stylus) }) |> ignore
     // (moved: once the move's event, the cover's end in it, is committed whole: what that end took away or put
     // in its place, or opened over it, so as it is looked at again)
     // (moved: once the move's event, the cover's end in it, is committed whole: what that end took away or put
     // in its place, or opened over it, so as it is looked at again)
-    Handed::Moved(_, _) => self.after_event(fn() { self.hand_on(th, why, x, y, now) })
+    Handed::Moved(_, _) => self.after_event(fn() { self.hand_on(th, why, x, y, now, stylus) })
   }
   true
 }
@@ -193,7 +194,7 @@ fn Tree::handed_takes(self : Tree, th : Through, why : Handed, x : Double, y : D
 /// told it went down where it is, as long held as since it went down. Moved: told it went down where it did, then moved
 /// to where it is, as one change of `now` (the move that handed it on its own). `found`: what it goes to found taking it
 /// where it is already (a hold handed in, Tree::hold_found: on it or in its room round it), not asked again here.
-fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double, now : Double, found? : Bool) -> Unit {
+fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double, now : Double, stylus : Option[Stylus], found? : Bool) -> Unit {
   let found = found.unwrap_or(false)
 
   self.laid_now(via=13)
@@ -234,6 +235,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
           w: n.flex.width,
           h: n.flex.height,
           speed: down_speed,
+          pen: if why is Handed::Moved(_, _) { th.pen } else { stylus },
         })
       })
       // (moved: the move that handed it its, from where it went down, while it holds it still)
@@ -259,6 +261,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
             w: self.nodes[u.at].flex.width,
             h: self.nodes[u.at].flex.height,
             speed: moved_speed,
+            pen: stylus,
           })
         })
       }

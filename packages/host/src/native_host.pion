@@ -107,6 +107,7 @@ pub fn native_host() -> hostapi::Host {
   h.utc_offset_min = utc_offset_min
   h.event_time = event_time
   h.event_finger = event_finger
+  h.event_stylus = Some(event_stylus)
   h.frame_late = frame_late
   h.platform = fn() -> Int { said_once(platform_said, platform) }
   h.request_frame = request_frame

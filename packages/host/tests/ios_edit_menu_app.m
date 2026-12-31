@@ -44,6 +44,7 @@ void mb_host_view_close(int32_t vid);
 void mb_host_request_frame(void);
 void mb_host_exit(int32_t code);
 int32_t mb_host_event_finger(void);
+int32_t mb_host_event_stylus(double *out, int32_t len);
 
 static int failed;
 static int step;
@@ -82,12 +83,18 @@ static void on_key(int32_t wid, int32_t code, int32_t mods) {
 static NSMutableArray<NSString *> *pointed;  // the pointer's events the host handed on: kind x y id/button by
 static double point_times[8];
 static int point_ids[8], point_kinds[8];
+static double point_pens[8][7], point_x[8];
+static int point_slots[8];
 static void on_pointer(int32_t wid, int32_t k, double x, double y, int32_t id) {
   (void)wid;
   if (pointed.count < 8) {
     point_times[pointed.count] = mb_host_event_time();
     point_ids[pointed.count] = id;
     point_kinds[pointed.count] = k;
+    point_x[pointed.count] = x;
+    point_slots[pointed.count] = mb_host_event_stylus(point_pens[pointed.count], 7);
+    double short_read[7] = {-1};
+    CHECK(mb_host_event_stylus(short_read, 6) == 0 && short_read[0] == -1, "no short pen read");
   }
   [pointed addObject:[NSString stringWithFormat:@"%d %.0f %.0f %d %d", k, x, y, id, mb_host_event_finger()]];
 }
@@ -100,12 +107,20 @@ static void on_wheel(int32_t wid, double a, double b, double c, double d, int32_
 @property(nonatomic) CGPoint at;
 @property(nonatomic) NSTimeInterval stamp;
 @property(nonatomic) UITouchPhase fakePhase;
+@property(nonatomic) CGFloat pressure, maximum, altitude, azimuth;
+@property(nonatomic) UITouchProperties pending;
 @end
 @implementation FakeTouch
 - (UITouchType)type { return self.fakeType; }
 - (UITouchPhase)phase { return self.fakePhase; }
 - (NSTimeInterval)timestamp { return self.stamp; }
 - (CGPoint)locationInView:(UIView *)v { return self.at; }
+- (CGPoint)preciseLocationInView:(UIView *)v { return CGPointMake(self.at.x + .25, self.at.y); }
+- (CGFloat)force { return self.pressure; }
+- (CGFloat)maximumPossibleForce { return self.maximum; }
+- (CGFloat)altitudeAngle { return self.altitude; }
+- (CGFloat)azimuthAngleInView:(UIView *)v { return self.azimuth; }
+- (UITouchProperties)estimatedPropertiesExpectingUpdates { return self.pending; }
 @end
 static FakeTouch *fake_touch(UITouchType type, double x, double y, double stamp) {
   FakeTouch *u = [FakeTouch new];
@@ -140,7 +155,60 @@ static NSString *sent(UIView *v, int phase, NSSet<UITouch *> *touches, FakeEvent
   if (phase == 2) [v touchesEnded:touches withEvent:e];
   if (phase == 3) [v touchesCancelled:touches withEvent:e];
   CHECK(mb_host_event_finger() == -1, "event_finger put back after the callback");
+  double out[7];
+  CHECK(mb_host_event_stylus(out, 7) == 0, "no stylus outside a pointer callback");
   return [pointed componentsJoinedByString:@" | "];
+}
+
+static void stylus_input(UIView *v) {
+  double t = CACurrentMediaTime() - .04;
+  FakeTouch *p = fake_touch(UITouchTypePencil, 20, 30, t);
+  FakeTouch *f = fake_touch(UITouchTypeDirect, 10, 15, t + .001);
+  p.pressure = 1;
+  p.maximum = 4;
+  p.pending = UITouchPropertyForce;
+  NSSet *both = [NSSet setWithObjects:p, f, nil];
+  FakeEvent *event = fake_event(both, 0);
+  sent(v, 0, both, event);
+  CHECK(pointed.count == 2 && point_slots[0] == 7 && point_slots[1] == 0 && point_pens[0][0] == 1 &&
+        point_x[0] == 20.25 && point_x[1] == 10 && point_pens[0][5] == 1, "precise Pencil down and direct finger");
+  int pen = point_ids[0], finger = point_ids[1];
+  FakeTouch *h = fake_touch(UITouchTypePencil, 21, 31, t + .005);
+  h.pressure = 2;
+  h.maximum = 5;
+  h.altitude = .625;
+  h.azimuth = 4;
+  h.pending = UITouchPropertyAltitude | UITouchPropertyAzimuth;
+  f.stamp = t + .006;
+  p.stamp = t + .009;
+  p.pressure = 3;
+  p.pending = 0;
+  p.azimuth = .5;
+  [event.coalesced setObject:@[ h, p ] forKey:p];
+  sent(v, 1, both, event);
+  CHECK(pointed.count == 3 && point_kinds[0] == 14 && point_kinds[1] == 14 && point_kinds[2] == 11 &&
+        point_ids[0] == pen && point_ids[1] == finger && point_ids[2] == pen && point_slots[0] == 7 &&
+        point_slots[1] == 0 && point_slots[2] == 7, "coalesced pencil, finger, pencil exactly once");
+  CHECK(point_x[0] == 21.25 && point_pens[0][1] == 2 && point_pens[0][2] == 5 && point_pens[0][3] == .625 &&
+        point_pens[0][4] == 4 && point_pens[0][5] == h.pending && point_pens[0][6] == 3 &&
+        point_pens[2][1] == 3 && point_pens[2][2] == 4 && point_pens[2][4] == .5 && !point_pens[2][5] &&
+        fabs(point_times[2] - point_times[0] - 4) < .01, "each point owns its axes, estimates and time");
+  p.pressure = 0;
+  sent(v, 2, both, event);
+  CHECK(pointed.count == 2 && !point_slots[0] && point_slots[1] == 7 && !point_pens[1][1], "zero force on lift");
+  p.maximum = 0;
+  p.pressure = 1;
+  sent(v, 0, both, event);
+  CHECK(point_slots[1] == 7 && point_pens[1][1] == 1 && !point_pens[1][2] && point_pens[1][6] == 3,
+        "Pencil without pressure range has no relative pressure");
+  f.stamp = t + .011;
+  p.stamp = t + .012;
+  double before = mb_now_ms();
+  sent(v, 3, both, event);
+  double after = mb_now_ms();
+  CHECK(pointed.count == 2 && !point_slots[0] && !point_slots[1] && point_times[0] >= before &&
+        point_times[1] >= point_times[0] && point_times[1] <= after, "cancel is dated now and carries no pen sample");
+  fprintf(stderr, "EDITMENU stylus down/history/finger/tail/up, missing pressure and cancellation checked\n");
 }
 
 static UIView<UITextInput> *field_view(void) {
@@ -245,6 +313,7 @@ static void page_input(UIView *v, int vid) {
     MBTakeTouch *take = page_recognizer(v);
     double t = CACurrentMediaTime();
     FakeTouch *first = fake_touch(i == Pencil ? UITouchTypePencil : UITouchTypeDirect, 100, 120, t);
+    first.pressure = .25;
     NSSet *one = [NSSet setWithObject:first];
     FakeEvent *e = fake_event(one, 0);
     [pointed removeAllObjects];
@@ -261,6 +330,7 @@ static void page_input(UIView *v, int vid) {
       else [take touchesCancelled:two withEvent:both];
     }
     CHECK(!pointed.count, "nothing sent until vertical takeover");
+    first.pressure = .75;
     first.at = CGPointMake(100, 165);
     first.fakePhase = UITouchPhaseMoved;
     [take touchesMoved:one withEvent:e];
@@ -270,8 +340,38 @@ static void page_input(UIView *v, int vid) {
     CHECK(pointed.count == 3 && point_kinds[0] == 10 && point_kinds[1] == 11 && point_kinds[2] == 12 &&
           point_ids[0] == point_ids[1] && point_ids[1] == point_ids[2],
           "first page contact should complete, %s", cases[i]);
+    if (i == Pencil) CHECK(point_pens[0][1] == .25 && point_pens[1][1] == .75, "delayed down keeps original force");
     [take.view removeGestureRecognizer:take];
   }
+  // The second contact's UITouch has also changed by the time the page lets go.
+  MBTakeTouch *take = page_recognizer(v);
+  double t = CACurrentMediaTime() - .05;
+  FakeTouch *f = fake_touch(UITouchTypeDirect, 100, 120, t);
+  FakeTouch *p = fake_touch(UITouchTypePencil, 145, 120, t + .001);
+  p.pressure = .25;
+  NSSet *both = [NSSet setWithObjects:f, p, nil];
+  FakeEvent *e = fake_event(both, 0);
+  [pointed removeAllObjects];
+  [take touchesBegan:[NSSet setWithObject:f] withEvent:e];
+  [take touchesBegan:[NSSet setWithObject:p] withEvent:e];
+  FakeTouch *h = fake_touch(UITouchTypePencil, 146, 120, t + .002);
+  h.pressure = .5;
+  p.pressure = .75;
+  p.at = CGPointMake(147, 120);
+  p.stamp = t + .004;
+  f.at = CGPointMake(100, 165);
+  f.stamp = t + .003;
+  f.fakePhase = p.fakePhase = UITouchPhaseMoved;
+  [e.coalesced setObject:@[ h, p ] forKey:p];
+  [take touchesMoved:both withEvent:e];
+  CHECK(pointed.count == 5 && !point_slots[0] && point_kinds[1] == 10 && point_x[1] == 145.25 &&
+        point_pens[1][1] == .25 && point_kinds[2] == 14 && point_pens[2][1] == .5 &&
+        !point_slots[3] && point_kinds[4] == 11 && point_pens[4][1] == .75 &&
+        fabs(point_times[4] - point_times[1] - 3) < .01, "second contact retains delayed down and history");
+  [take touchesCancelled:both withEvent:e];
+  CHECK(pointed.count == 7 && !point_slots[5] && !point_slots[6], "page cancels both contacts");
+  [take.view removeGestureRecognizer:take];
+  fprintf(stderr, "EDITMENU delayed secondary pencil down + coalesced history + cancel checked\n");
 }
 
 // The page finger stays still throughout a complete pointer click. It cannot submit its earlier down
@@ -384,6 +484,7 @@ static void page_clock(UIView *v, int vid, int index) {
     page_rejection(v, vid);
     page_input(v, vid);
     page_across_click(v, vid);
+    stylus_input(v);
     mb_host_view_close(vid);
     return finish();
   }

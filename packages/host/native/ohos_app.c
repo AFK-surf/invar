@@ -434,6 +434,11 @@ double mb_host_event_time(void) { return event_time; }
 // (what an event being told was made with: 0 a mouse; -1 not said, the fingers a phone is held to be used with)
 static int event_hand = -1;
 int32_t mb_host_event_finger(void) { return event_hand; }
+int32_t mb_host_event_stylus(double *out, int32_t len) {
+  (void)out;
+  (void)len;
+  return 0;
+}
 
 // (the app's thread) What the field held as it was asked last (ime_ask): how many its words are, what is picked of them,
 // and the words its input method shows there and has not put in yet (`shown`, at `a`), with the caret in them.

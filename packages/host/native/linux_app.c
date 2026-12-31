@@ -3931,6 +3931,11 @@ double mb_host_event_time(void) { return -1; }
 // on_event_here), the pointer GTK makes of a touch dropped there, so every pointer's event is a mouse's, a
 // touchpad's or a pen's.
 int32_t mb_host_event_finger(void) { return 0; }
+int32_t mb_host_event_stylus(double *out, int32_t len) {
+  (void)out;
+  (void)len;
+  return 0;
+}
 
 // (how late the frame before reached the screen: not told here)
 double mb_host_frame_late(void) { return 0; }

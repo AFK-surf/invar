@@ -1,0 +1,24 @@
+test "stylus: drag equality compares the event, its speed and its sample by value" {
+  let seen : Array[Drag] = []
+  let tree = Tree::new(fn(root) {
+    root.fill().on_drag(fn(d) { seen.push(d) }) |> ignore
+  }, time=fn() { 0.0 })
+  tree.frame(160.0, 80.0)
+  guard tree.target_at(20.0, 20.0) is Target::Dragged(id) else { panic("missing drag target") }
+  tree.drag_at(id, .Down, 20.0, 20.0, 10.0) |> ignore
+  tree.drag_at(id, .Moved, 40.0, 20.0, 20.0) |> ignore
+  let plain = seen[1]
+  let same = Drag::{ ..plain, pen: None }
+  debug_assert(plain == same && plain.stylus() == None, "legacy event")
+  debug_assert(plain != Drag::{ ..same, at: 21.0 } && plain != Drag::{ ..same, speed: drag_still }, "time and speed")
+  let sample = Stylus::{
+    end: .Tip, force: 1.0, max_force: 4.0, relative_force: false, altitude: 1.0,
+    azimuth: 0.5, has_tilt: true, has_azimuth: true, expecting_updates: 1,
+  }
+  let with_pen = Drag::{ ..plain, pen: Some(sample) }
+  debug_assert(with_pen == Drag::{ ..same, pen: Some(Stylus::{ ..sample, force: 1.0 }) }, "equal readings")
+  debug_assert(with_pen != plain && with_pen != Drag::{ ..same, pen: Some(Stylus::{ ..sample, force: 1.5 }) }, "distinct readings")
+  tree.drag_sample(id, .Off, 40.0, 20.0, 30.0, Some(sample)) |> ignore
+  debug_assert(seen[2].kind == .Off && seen[2].pen == None, "no residual reading on cancellation")
+  tree.dispose()
+}

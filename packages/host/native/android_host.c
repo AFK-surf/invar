@@ -10,6 +10,7 @@
 // an offscreen render's (MBView.ONE) have both on the GL thread, as before. Built by
 // scripts/android.sh.
 #include "web_auth.h"
+#include "stylus.h"
 #include <sys/resource.h>
 #include <dlfcn.h>
 #include <EGL/egl.h>
@@ -2556,7 +2557,8 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
 
 // A touch at its own time (MotionEvent.getEventTime, or a historical sample's: uptime ms, CLOCK_MONOTONIC as
 // mb_host_now), which the app asks for while handling it (mb_host_event_time).
-static double event_time = -1;
+static _Thread_local double event_time = -1;
+static _Thread_local const MBStylusSample *event_pen;
 
 static void drive_take_back(void) {
   if (!atomic_load_explicit(&drive_active, memory_order_acquire)) return;
@@ -2564,23 +2566,36 @@ static void drive_take_back(void) {
   mb_host_request_frame();
 }
 
+static void send_pointer(jint kind, jint id, jfloat x, jfloat y, jdouble t, const MBStylusSample *pen) {
+  drive_take_back();
+  const MBStylusSample *was_pen = event_pen;
+  double was_time = event_time;
+  event_pen = kind == 13 ? NULL : pen;
+  event_time = t;
+  if (cb.pointer) cb.pointer(0, kind, x, y, id);
+  event_time = was_time;
+  event_pen = was_pen;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint kind, jfloat x,
                                                    jfloat y, jdouble t) {
-  drive_take_back();
-  event_time = t;
-  if (cb.pointer) cb.pointer(0, kind, x, y, 0);
-  event_time = -1;
+  send_pointer(kind, 0, x, y, t, NULL);
 }
 
 // A touch screen's finger (kinds 10-14, touches.pion), by its pointer id (where a press's button goes), at its time.
 JNIEXPORT void JNICALL Java_dev_invar_Native_touch(JNIEnv *env, jclass c, jint kind, jint id, jfloat x, jfloat y,
                                                  jdouble t) {
-  drive_take_back();
-  event_time = t;
-  if (cb.pointer) cb.pointer(0, kind, x, y, id);
-  event_time = -1;
+  send_pointer(kind, id, x, y, t, NULL);
 }
 
+JNIEXPORT void JNICALL Java_dev_invar_Native_stylus(JNIEnv *env, jclass c, jint kind, jint id, jfloat x, jfloat y,
+                                                  jdouble t, jint tool, jfloat force, jfloat maximum,
+                                                  jdouble altitude, jdouble azimuth, jint flags) {
+  MBStylusSample pen = {tool, force, maximum, altitude, azimuth, 0, flags};
+  send_pointer(kind, id, x, y, t, &pen);
+}
+
+int32_t mb_host_event_stylus(double *out, int32_t len) { return mb_stylus_read(event_pen, out, len); }
 double mb_host_event_time(void) { return event_time; }
 
 // What a pointer's event came from (@hostapi.event_finger): a finger, as this system's are; not said.

@@ -13223,7 +13223,7 @@ fn view_scroll_claimers(tree : view::Tree, chain : Array[(view::NodeId, Int)]) -
 /// (Tree::claimer_of): what had it called off (a node's press let go unpressed; a gesture's told Off; the old view's told
 /// the press is called off, as the host calls one off), the rest of it that one's,
 /// down where it went down, moved to where it is now. Whether it was.
-fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double, released~ : Bool = false) -> Bool {
+fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double, stylus : Option[view::Stylus], released~ : Bool = false) -> Bool {
   guard view_down.v is Some((x0, y0, chain, events)) else { return false }
   let dx = x - x0
   let dy = y - y0
@@ -13318,7 +13318,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double, released
     // The normal Up below ends this same drag.
     tree.drag_at(id, .Moved, x, y, at, finger=0) |> ignore
   } else {
-    view_dragged(tree, id, x, y, at, 0)
+    view_dragged(tree, id, x, y, at, 0, stylus)
     h_frame_owed()
   }
   true
@@ -13329,7 +13329,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double, released
 /// chain (view_down's, cut to what scrolls) says it takes it as the second has moved so far (Tree::claimer_of), all
 /// other still-down fingers held on it too where each is now, the second leading it from where it went down, moved to
 /// where it is now. Whether it was.
-fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
+fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double, stylus : Option[view::Stylus]) -> Bool {
   guard view_down.v is Some((x1, y1, chain, events1)) && view_down2.v is Some((x2, y2, events2)) else {
     return false
   }
@@ -13385,7 +13385,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
     before.pop() |> ignore
   }
   view_with_pointer_down(fn() { tree.drag_at(id, .Down, x2, y2, at, finger=g2, track=before) })
-  view_dragged(tree, id, x, y, at, g2)
+  view_dragged(tree, id, x, y, at, g2, stylus)
   h_frame_owed()
   true
 }
@@ -13394,7 +13394,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
 /// An extra finger (`slot` in `view_down_extra`) moved to `(x, y)` at `at` before anything claimed the hold: taken over
 /// by what of `view_down`'s scroll chain claims it, with all other still-down fingers registered first and this finger
 /// leading. Whether it was.
-fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at : Double) -> Bool {
+fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at : Double, stylus : Option[view::Stylus]) -> Bool {
   guard view_down.v is Some((x1, y1, chain, events1)) else { return false }
   guard view_down_extra.get(slot) is Some((xe, ye, events_e)) else { return false }
   guard tree.claimer_of(chain, x - xe, y - ye) is Some(id) else { return false }
@@ -13468,7 +13468,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
     before.pop() |> ignore
   }
   view_with_pointer_down(fn() { tree.drag_at(id, .Down, xe, ye, at, finger=ge, track=before) })
-  view_dragged(tree, id, x, y, at, ge)
+  view_dragged(tree, id, x, y, at, ge, stylus)
   h_frame_owed()
   true
 }
@@ -13504,7 +13504,7 @@ fn view_caught_at(tree : view::Tree, x : Double, y : Double, at : Double) -> Boo
 /// swiped across, a code block scrolled sideways in it) it stops where it is and the hold waits as ever for what takes
 /// it. Not where the pointer drags nothing that scrolls (a desktop's mouse: Tree::pointer_drags_scroll), as its own
 /// claims are not. Whether it was caught.
-fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
+fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double, stylus : Option[view::Stylus]) -> Bool {
   guard tree.pointer_drags_scroll_now() else { return false }
   guard view_down.v is Some((_, _, chain, _)) else { return false }
   let mut k = 0
@@ -13527,14 +13527,14 @@ fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
     view_fingers[1] = -1
     view_fingers[2] = 1
     view_fingers_extra.clear()
-    view_with_pointer_down(fn() { tree.drag_at(id, .Down, x, y, at, finger=0) }) |> ignore
+    view_with_pointer_down(fn() { tree.drag_sample(id, .Down, x, y, at, stylus, finger=0) }) |> ignore
   } else {
     // (stopped where it is while held over an inner claimer; settled on lift/cancel or if another claimer wins;
     // custom claims(scrolls=true) nodes without a Scroll handle keep the original Down + Off stop)
     match tree.scroll_catch(id, at) {
       Some(s) => view_held.v = Some(Caught(id, s))
       Option::None => {
-        view_with_pointer_down(fn() { tree.drag_at(id, .Down, x, y, at, finger=0) }) |> ignore
+        view_with_pointer_down(fn() { tree.drag_sample(id, .Down, x, y, at, stylus, finger=0) }) |> ignore
         tree.drag_at(id, .Off, x, y, at, finger=0) |> ignore
         view_held.v = Some(Nowhere)
       }
@@ -13549,7 +13549,7 @@ fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
 /// has made it its own (a list or a box of its own scrolling by it, a field's words picked or its caret moved, a handle
 /// or a bar dragged, a page's edge, the press the app's: Ctx::take_press, a hold that picked a message's words, a
 /// handle of them), taken over by what of the tree's holds it as it may be (view_claimed).
-fn view_old_moved(x : Double, y : Double) -> Unit {
+fn view_old_moved(x : Double, y : Double, stylus : Option[view::Stylus]) -> Unit {
   guard view_held.v is Some(ViewHeld::Old(_, _)) && view_app.v is Some(tree) else { return }
   let c = g()
   if c.dragging || c.editor_drag || c.handle_drag != 0 || c.word_drag != 0 || c.bar_drag != 0 || c.edge > 0 ||
@@ -13558,7 +13558,7 @@ fn view_old_moved(x : Double, y : Double) -> Unit {
     view_forget_claims()
     return
   }
-  view_event(fn() { view_claimed(tree, x, y, view_moment()) |> ignore }, what="pointer")
+  view_event(fn() { view_claimed(tree, x, y, view_moment(), stylus) |> ignore }, what="pointer")
 }
 
 ///|
@@ -13573,7 +13573,7 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
 }
 
 ///|
-fn view_pointer_by(kind : Int, x : Double, y : Double, button : Int, mods? : Int, brings? : Bool, more? : Bool, by? : Int) -> Bool {
+fn view_pointer_by(kind : Int, x : Double, y : Double, button : Int, mods? : Int, brings? : Bool, more? : Bool, by? : Int, stylus? : view::Stylus) -> Bool {
   let mods = mods.unwrap_or(0)
   let brings = brings.unwrap_or(true)
   let more = more.unwrap_or(false)
@@ -13602,11 +13602,11 @@ fn view_pointer_by(kind : Int, x : Double, y : Double, button : Int, mods? : Int
       if !brings || defer_scroll_drag {
         // (taken unlaid as Tree::moves_unlaid takes it, nothing made for it)
         let was = tree.unlaid_begin()
-        let took = view_pointer_now(tree, kind, x, y, button, mods, false, more, by=by)
+        let took = view_pointer_now(tree, kind, x, y, button, mods, false, more, by=by, stylus?=stylus)
         tree.unlaid_end(was)
         took
       } else {
-        view_pointer_now(tree, kind, x, y, button, mods, true, more, by=by)
+        view_pointer_now(tree, kind, x, y, button, mods, true, more, by=by, stylus?=stylus)
       }
     }
     Option::None => false
@@ -13736,7 +13736,7 @@ fn pointer_is_foreign_to_active_hold(kind : Int, button : Int, by : Int) -> Bool
 }
 
 ///|
-fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool, more : Bool, by? : Int) -> Bool {
+fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool, more : Bool, by? : Int, stylus? : view::Stylus) -> Bool {
   let by = by.unwrap_or(-1)
   if kind < 0 {
     return false
@@ -13948,7 +13948,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     })
   } else if kind == 2 || kind == 3 || kind == 18 {
     // A single finger may first cross the scroll threshold in the Up sample itself.
-    if kind == 2 && by == 1 && !view_touch_joined.v && view_down_slot0.v && view_claimed(tree, x, y, at, released=true) {
+    if kind == 2 && by == 1 && !view_touch_joined.v && view_down_slot0.v && view_claimed(tree, x, y, at, None, released=true) {
       view_nothing_down.v = None
     } else {
       view_forget_claims()
@@ -14079,7 +14079,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // (a column under it gliding on by itself (flung, going back from past an end): the press catches it and presses
     // nothing, view_caught; words of the tree's a mouse picked let go all the same, as by any press that does not keep
     // them (keeps_picked), their pill with them)
-    (0, _) if button != 2 && view_caught(tree, x, y, at) => {
+    (0, _) if button != 2 && view_caught(tree, x, y, at, stylus) => {
       tree_field_menu_dismiss_if_outside(tree, x, y)
       if tree_picking() && !picked.finger && !tree_keeps_picked_at(tree, x, y) {
         select_none()
@@ -14139,7 +14139,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           view_fingers[1] = -1
           view_fingers[2] = 1
           view_fingers_extra.clear()
-          view_with_pointer_down(fn() { tree.drag_at(id, view::DragIs::Down, x, y, at, finger=0) })
+          view_with_pointer_down(fn() { tree.drag_sample(id, view::DragIs::Down, x, y, at, stylus, finger=0) })
           h_frame_owed()
           true
         }
@@ -14274,19 +14274,19 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // a finger went, where it waits for a tap: tree_field_moved)
     (1, Some(ViewHeld::Node(id))) if tree_field_moved(tree_field_pressing(id), x, y, at, more=more) => true
     (1, Some(ViewHeld::Node(id))) if doc_surface_hook_moved(id, x, y, more=more) => true
-    (1, Some(ViewHeld::Node(_))) | (1, Some(Nowhere)) | (1, Some(Caught(_, _))) if view_claimed(tree, x, y, at) => true
+    (1, Some(ViewHeld::Node(_))) | (1, Some(Nowhere)) | (1, Some(Caught(_, _))) if view_claimed(tree, x, y, at, stylus) => true
     // (held by a gesture waiting on a tap, a hold or its own slop: taken over as a press is, Tree::yields; what holds it
     // asked first, at the same move)
     // (held by a gesture waiting on a tap, a hold or its own slop: taken over as a press is, Tree::yields; what holds it
     // asked first, at the same move)
-    (1, Some(Dragging(id, _))) if tree.yields(id) && view_claimed(tree, x, y, at) => true
+    (1, Some(Dragging(id, _))) if tree.yields(id) && view_claimed(tree, x, y, at, stylus) => true
     (1, Some(ViewHeld::Old(part, _))) => {
       view_input_went(part)
       false
     }
     (1, Some(Dragging(id, _))) => {
       // (the hold called off meanwhile (the node gone, leaving, taking no press): the rest of it nobody's)
-      if !view_dragged(tree, id, x, y, at, view_fingers[0]) {
+      if !view_dragged(tree, id, x, y, at, view_fingers[0], stylus) {
         view_forget_claims()
         view_held.v = Some(Nowhere)
       }
@@ -14342,38 +14342,38 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         4 => {
           view_fingers[1] = view_fingers[2]
           view_fingers[2] = view_fingers[2] + 1
-          view_with_pointer_down(fn() { tree.drag_at(id, view::DragIs::Down, x, y, at, finger=view_fingers[1]) })
+          view_with_pointer_down(fn() { tree.drag_sample(id, view::DragIs::Down, x, y, at, stylus, finger=view_fingers[1]) })
         }
-        5 => view_dragged(tree, id, x, y, at, view_fingers[1])
+        5 => view_dragged(tree, id, x, y, at, view_fingers[1], stylus)
         // (the second let go; or the first, the second the host's first from here: the same finger, its id)
         // (the second let go; or the first, the second the host's first from here: the same finger, its id)
         6 => {
           let g = view_fingers[1]
           view_fingers[1] = -1
-          tree.drag_at(id, view::DragIs::Up, x, y, at, finger=g)
+          tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=g)
         }
         8 => {
           let g = view_fingers[0]
           view_fingers[0] = view_fingers[1]
           view_fingers[1] = -1
-          tree.drag_at(id, view::DragIs::Up, x, y, at, finger=g)
+          tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=g)
         }
         15 => {
           let g = view_fingers[2]
           view_fingers[2] = g + 1
           view_fingers_extra.set(button, g)
-          view_with_pointer_down(fn() { tree.drag_at(id, view::DragIs::Down, x, y, at, finger=g) })
+          view_with_pointer_down(fn() { tree.drag_sample(id, view::DragIs::Down, x, y, at, stylus, finger=g) })
         }
         16 =>
         match view_fingers_extra.get(button) {
-          Some(g) => view_dragged(tree, id, x, y, at, g)
+          Some(g) => view_dragged(tree, id, x, y, at, g, stylus)
           Option::None => true
         }
         17 =>
         match view_fingers_extra.get(button) {
           Some(g) => {
             view_fingers_extra.remove(button)
-            tree.drag_at(id, view::DragIs::Up, x, y, at, finger=g)
+            tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=g)
           }
           Option::None => true
         }
@@ -14382,7 +14382,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           let g = view_fingers[0]
           view_fingers[0] = -1
           if g >= 0 {
-            tree.drag_at(id, view::DragIs::Up, x, y, at, finger=g)
+            tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=g)
           } else {
             true
           }
@@ -14411,8 +14411,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     // (the second or extra finger moved before anything took the press: set scrolling by it where it says)
     // (the second or extra finger moved before anything took the press: set scrolling by it where it says)
-    (5, Some(Nowhere)) | (5, Some(Caught(_, _))) if view_claimed_second(tree, x, y, at) => true
-    (16, Some(Nowhere)) | (16, Some(Caught(_, _))) if view_claimed_extra(tree, button, x, y, at) => true
+    (5, Some(Nowhere)) | (5, Some(Caught(_, _))) if view_claimed_second(tree, x, y, at, stylus) => true
+    (16, Some(Nowhere)) | (16, Some(Caught(_, _))) if view_claimed_extra(tree, button, x, y, at, stylus) => true
     (4, Some(Nowhere)) | (5, Some(Nowhere)) | (6, Some(Nowhere)) | (8, Some(Nowhere)) | (15, Some(Nowhere)) | (16, Some(Nowhere)) | (17, Some(Nowhere)) | (19, Some(Nowhere)) | (4, Some(Caught(_, _))) | (5, Some(Caught(_, _))) | (6, Some(Caught(_, _))) | (8, Some(Caught(_, _))) | (15, Some(Caught(_, _))) | (16, Some(Caught(_, _))) | (17, Some(Caught(_, _))) | (19, Some(Caught(_, _))) => true
     (18, Some(Dragging(id, _))) => {
       let g = view_fingers_extra.get(button)
@@ -14420,7 +14420,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_held.v = None
       tree.gesture_tap_taken()
       match g {
-        Some(f) => tree.from_person(fn() { tree.drag_at(id, view::DragIs::Up, x, y, at, finger=f) |> ignore })
+        Some(f) => tree.from_person(fn() { tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=f) |> ignore })
         Option::None => ()
       }
       tapped.v = tree.gesture_tap_taken()
@@ -14442,7 +14442,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_fingers_extra.clear()
       tree.gesture_tap_taken()
       if kind == 2 {
-        tree.from_person(fn() { tree.drag_at(id, view::DragIs::Up, x, y, at, finger=view_fingers[0]) |> ignore })
+        tree.from_person(fn() { tree.drag_sample(id, view::DragIs::Up, x, y, at, stylus, finger=view_fingers[0]) |> ignore })
       } else {
         tree.drag_at(id, view::DragIs::Off, x, y, at, finger=view_fingers[0]) |> ignore
       }
@@ -15152,8 +15152,8 @@ fn view_release_active_hold(tree : view::Tree, at : Double, next : Option[ViewHe
 /// Finger `finger` moved to (x, y) at `at`, told to what holds the pointer (`id`; Tree::drag_at, whether it took it).
 /// Where that took the hold over, or caught what glides, and has this finger still once told, the host is told that
 /// something follows it: nothing it does from here makes it a tap, a hold or another's.
-fn view_dragged(tree : view::Tree, id : view::NodeId, x : Double, y : Double, at : Double, finger : Int) -> Bool {
-  let took = tree.drag_at(id, .Moved, x, y, at, finger~)
+fn view_dragged(tree : view::Tree, id : view::NodeId, x : Double, y : Double, at : Double, finger : Int, stylus : Option[view::Stylus]) -> Bool {
+  let took = tree.drag_sample(id, .Moved, x, y, at, stylus, finger~)
   if view_held.v is Some(Dragging(_, true)) && tree.drag_active_by(finger) {
     hostapi::finger_followed()
   }

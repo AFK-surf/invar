@@ -265,6 +265,7 @@ fn Tree::zoom_down(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
       w: n.flex.width,
       h: n.flex.height,
       speed: speed,
+      pen: None,
     })
   })
 }

@@ -241,6 +241,7 @@ struct PickWait {
 
 ///|
 pub struct Ctx {
+  priv stylus_buf : FixedArray[Double]
   space_held : signals::Signal[Bool]
   mut nodes : Array[Node]
   mut count : Int
@@ -552,6 +553,7 @@ pub struct Ctx {
 ///|
 fn Ctx::new() -> Ctx {
   Ctx::{
+    stylus_buf: FixedArray::make(hostapi::stylus_slots, 0.0),
     reveal: reveal_new(),
     space_held: signals::signal(false),
     nodes: [],

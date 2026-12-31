@@ -102,6 +102,8 @@ fn push_inst(
 
 test "native_host_install_and_system_probes" {
   install()
+  let pen = FixedArray::make(hostapi::stylus_slots, -1.0)
+  assert(hostapi::event_stylus(pen) == 0 && pen[0] == -1.0, "no sample outside a pen event")
   // macOS platform == 0, Linux platform == 5
   let plat = hostapi::platform()
   assert(plat == 0 || plat == 5, "native platform must be macOS (0) or Linux (5)")

@@ -17,6 +17,7 @@
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#include "stylus.h"
 #include "invar_env.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
@@ -584,6 +585,18 @@ static double event_time = -1;
 // trackpad's, its touches UITouchTypeIndirectPointer: gesture_send), -1 a finger's (the system's hand: touches.pion's
 // kinds 10-14 say a finger) or none being handled.
 static int event_by = -1;
+static _Thread_local const MBStylusSample *event_pen;
+static MBStylusSample touch_pen(UITouch *u, UIView *view) {
+  if (u.type != UITouchTypePencil) return (MBStylusSample){0};
+  // Each coalesced touch owns its own estimates. Later refinements never
+  // replay a point or mutate a stroke already being drawn.
+  return (MBStylusSample){MB_STYLUS_TIP, u.force, u.maximumPossibleForce, u.altitudeAngle,
+                          [u azimuthAngleInView:view], (int32_t)u.estimatedPropertiesExpectingUpdates,
+                          MB_STYLUS_TILT | MB_STYLUS_AZIMUTH};
+}
+static CGPoint touch_point(UITouch *u, UIView *view) {
+  return u.type == UITouchTypePencil ? [u preciseLocationInView:view] : [u locationInView:view];
+}
 // A touch's time on the frames' clock. A UITouch's timestamp is not always on it: an iPhone Duo's touches came some 665
 // ms behind CACurrentMediaTime for a while, all alike and however often the app began, then on it again (past
 // long_press_ms as they went down: every tap a long press). So as the first finger goes down, what
@@ -628,7 +641,9 @@ static MBCanvasPress *gesture_begin(UITouch *u, UIEvent *event, double shift) {
   if (pointer) abandon_pending_page();
   return p;
 }
-static void gesture_send(MBCanvasPress *p, int kind, CGPoint point, double time) {
+static void gesture_send(MBCanvasPress *p, int kind, CGPoint point, double time, MBStylusSample pen) {
+  const MBStylusSample *was_pen = event_pen;
+  event_pen = pen.tool ? &pen : NULL;
   int was_by = event_by;
   double was_time = event_time;
   event_by = p.pointer ? 0 : -1;
@@ -638,10 +653,11 @@ static void gesture_send(MBCanvasPress *p, int kind, CGPoint point, double time)
   mb_cb.pointer(0, p.pointer ? kind - 10 : kind, point.x, point.y, p.code);
   event_time = was_time;
   event_by = was_by;
+  event_pen = was_pen;
 }
 // One cancellation ends the whole gesture in touches.pion. Close every admitted id (including any extra fingers).
 static void gesture_cancel(void) {
-  for (MBCanvasPress *p in [presses copy]) gesture_send(p, 13, p.point, mb_now_ms());
+  for (MBCanvasPress *p in [presses copy]) gesture_send(p, 13, p.point, mb_now_ms(), (MBStylusSample){0});
 }
 // UIKit sets phases before dispatching the callbacks of one event. A begin may precede an end in that event:
 // leave that press to its own callback. A vanished touch, or an ended one absent from a later event, has lost
@@ -662,14 +678,14 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
     NSArray<UITouch *> *down = [t.allObjects sortedArrayUsingComparator:^NSComparisonResult(UITouch *a, UITouch *b) {
       if (a.timestamp != b.timestamp) return a.timestamp < b.timestamp ? NSOrderedAscending : NSOrderedDescending;
       if (touch_is_pointer(a) != touch_is_pointer(b)) return touch_is_pointer(a) ? NSOrderedDescending : NSOrderedAscending;
-      CGPoint pa = [a locationInView:v], pb = [b locationInView:v];
+      CGPoint pa = touch_point(a, v), pb = touch_point(b, v);
       if (pa.y != pb.y) return pa.y < pb.y ? NSOrderedAscending : NSOrderedDescending;
       if (pa.x != pb.x) return pa.x < pb.x ? NSOrderedAscending : NSOrderedDescending;
       return NSOrderedSame;
     }];
     for (UITouch *u in down) {
       MBCanvasPress *p = gesture_begin(u, e, touch_shift_at(u.timestamp));
-      if (p) gesture_send(p, kind, [u locationInView:v], touch_ms(u.timestamp));
+      if (p) gesture_send(p, kind, touch_point(u, v), touch_ms(u.timestamp), touch_pen(u, v));
     }
     return;
   }
@@ -684,7 +700,7 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
       return;
     }
     if (p.pointer) {
-      gesture_send(p, kind, [u locationInView:v], touch_ms(u.timestamp));
+      gesture_send(p, kind, touch_point(u, v), touch_ms(u.timestamp), touch_pen(u, v));
       return;
     }
     NSArray<UITouch *> *some = kind == 11 ? [e coalescedTouchesForTouch:u] : nil;
@@ -700,8 +716,8 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
   }];
   for (NSUInteger k = 0; k < all.count; k++) {
     UITouch *sample = all[k][1];
-    gesture_send(all[k][0], kind == 11 && k + 1 < all.count ? 14 : kind, [sample locationInView:v],
-                 touch_ms(sample.timestamp));
+    gesture_send(all[k][0], kind == 11 && k + 1 < all.count ? 14 : kind, touch_point(sample, v),
+                 touch_ms(sample.timestamp), touch_pen(sample, v));
   }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
@@ -1047,6 +1063,11 @@ static BOOL ios_paste_reads_html(MBIosPasteboardWrite *pending) {
 @property(nonatomic) CGPoint from;
 // when the first finger went down (its timestamp then: what the canvas is given as its down's time)
 @property(nonatomic) double fromTime;
+@property(nonatomic) MBStylusSample fromPen;  // the UITouch itself changes while the page decides
+// A second pen may also go down before vertical takeover.
+@property(nonatomic) MBStylusSample secondPen;
+@property(nonatomic) CGPoint secondFrom;
+@property(nonatomic) double secondTime;
 @property(nonatomic) double fromShift;  // applied only if this page starts the canvas gesture
 @property(nonatomic) double slop;
 @property(nonatomic, copy) NSString *mode;
@@ -1075,8 +1096,8 @@ static void abandon_pending_page(void) {
   if (kind == 10 && pending_page == self) pending_page = nil;
   MBCanvasPress *press = kind == 10 ? gesture_begin(u, nil, self.fromShift) : gesture_press(u);
   if (!press) return;
-  if (kind == 13) gesture_cancel();
-  else gesture_send(press, kind, p, touch_ms(t));
+  MBStylusSample pen = kind == 10 ? (self.one == u ? self.fromPen : self.secondPen) : touch_pen(u, self.canvas);
+  gesture_send(press, kind, p, touch_ms(t), pen);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
   gesture_recover(e);
@@ -1086,7 +1107,7 @@ static void abandon_pending_page(void) {
   }
   for (UITouch *u in t) {
     if (!self.one) {
-      CGPoint p = [u locationInView:self.canvas];
+      CGPoint p = touch_point(u, self.canvas);
       double slop = 0;
       const char *m = mb_views_touch_at(p.x, p.y, &slop);
       if (!m || (strcmp(m, "vertical") != 0 && strcmp(m, "pinch") != 0)) {
@@ -1097,18 +1118,25 @@ static void abandon_pending_page(void) {
       pending_page = self;
       self.from = p;
       self.fromTime = u.timestamp;
+      self.fromPen = touch_pen(u, self.canvas);
       self.fromShift = touch_shift_at(self.fromTime);
       self.slop = slop;
       self.mode = [NSString stringWithUTF8String:m];
     } else if (!self.two) {
       self.two = u;
+      self.secondPen = touch_pen(u, self.canvas);
+      if (self.secondPen.tool) {
+        self.secondFrom = touch_point(u, self.canvas);
+        self.secondTime = u.timestamp;
+      }
       if (self.state == UIGestureRecognizerStatePossible && [self.mode isEqualToString:@"pinch"]) {
         self.state = UIGestureRecognizerStateBegan;
         [self canvasTouch:10 of:self.one at:self.from time:self.fromTime];
-        [self canvasTouch:11 of:self.one at:[self.one locationInView:self.canvas] time:self.one.timestamp];
-        [self canvasTouch:10 of:u at:[u locationInView:self.canvas] time:u.timestamp];
+        if (!self.fromPen.tool || self.one.timestamp != self.fromTime)
+          [self canvasTouch:11 of:self.one at:touch_point(self.one, self.canvas) time:self.one.timestamp];
+        [self canvasTouch:10 of:u at:touch_point(u, self.canvas) time:u.timestamp];
       } else if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
-        [self canvasTouch:10 of:u at:[u locationInView:self.canvas] time:u.timestamp];
+        [self canvasTouch:10 of:u at:touch_point(u, self.canvas) time:u.timestamp];
       }
     }
   }
@@ -1116,7 +1144,7 @@ static void abandon_pending_page(void) {
 - (void)touchesMoved:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
   UITouch *u = self.one;
   if (!u) return;
-  CGPoint p = [u locationInView:self.canvas];
+  CGPoint p = touch_point(u, self.canvas);
   if (self.state == UIGestureRecognizerStatePossible) {
     if (presses.firstObject.pointer) {
       [self abandonPending];
@@ -1126,8 +1154,15 @@ static void abandon_pending_page(void) {
     if ([self.mode isEqualToString:@"vertical"] && fabs(dy) > self.slop && fabs(dy) > fabs(dx)) {
       self.state = UIGestureRecognizerStateBegan;
       [self canvasTouch:10 of:u at:self.from time:self.fromTime];
-      [self canvasTouch:11 of:u at:p time:u.timestamp];
-      if (self.two) [self canvasTouch:10 of:self.two at:[self.two locationInView:self.canvas] time:self.two.timestamp];
+      if (self.two && self.secondPen.tool) {
+        [self canvasTouch:10 of:self.two at:self.secondFrom time:self.secondTime];
+        NSSet *moved = [t containsObject:self.two] ? [NSSet setWithObjects:u, self.two, nil] : [NSSet setWithObject:u];
+        touches_sent(11, moved, e, self.canvas);
+      } else {
+        if (self.fromPen.tool) touches_sent(11, [NSSet setWithObject:u], e, self.canvas);
+        else [self canvasTouch:11 of:u at:p time:u.timestamp];
+        if (self.two) [self canvasTouch:10 of:self.two at:touch_point(self.two, self.canvas) time:self.two.timestamp];
+      }
     } else if ([self.mode isEqualToString:@"vertical"] && fabs(dx) > self.slop) {
       // sideways first: the page's
       [self abandonPending];
@@ -1138,12 +1173,17 @@ static void abandon_pending_page(void) {
   // (each finger's where it is now, the earlier first)
   UITouch *two = self.two && [t containsObject:self.two] ? self.two : nil;
   BOOL one = [t containsObject:u];
+  if ((one && u.type == UITouchTypePencil) || two.type == UITouchTypePencil) {
+    NSSet *moved = one && two ? [NSSet setWithObjects:u, two, nil] : [NSSet setWithObject:one ? u : two];
+    touches_sent(11, moved, e, self.canvas);
+    return;
+  }
   if (two && one && two.timestamp < u.timestamp) {
-    [self canvasTouch:11 of:two at:[two locationInView:self.canvas] time:two.timestamp];
+    [self canvasTouch:11 of:two at:touch_point(two, self.canvas) time:two.timestamp];
     two = nil;
   }
   if (one) [self canvasTouch:11 of:u at:p time:u.timestamp];
-  if (two) [self canvasTouch:11 of:two at:[two locationInView:self.canvas] time:two.timestamp];
+  if (two) [self canvasTouch:11 of:two at:touch_point(two, self.canvas) time:two.timestamp];
 }
 // `t` let go (12) or called off (13): taken, each handed on as it is; the first let go with the second down, the
 // second the first from then (as touches.pion has it), the touch the canvas's till it is let go too
@@ -1162,11 +1202,11 @@ static void abandon_pending_page(void) {
     return;
   }
   if (self.two && [t containsObject:self.two]) {
-    [self canvasTouch:kind of:self.two at:[self.two locationInView:self.canvas] time:self.two.timestamp];
+    [self canvasTouch:kind of:self.two at:touch_point(self.two, self.canvas) time:self.two.timestamp];
     self.two = nil;
   }
   if (self.one && [t containsObject:self.one]) {
-    [self canvasTouch:kind of:self.one at:[self.one locationInView:self.canvas] time:self.one.timestamp];
+    [self canvasTouch:kind of:self.one at:touch_point(self.one, self.canvas) time:self.one.timestamp];
     if (kind == 12 && self.two) {
       self.one = self.two;
       self.two = nil;
@@ -2738,6 +2778,7 @@ int32_t mb_host_utc_offset_min(double at_ms) {
 }
 
 double mb_host_event_time(void) { return event_time; }
+int32_t mb_host_event_stylus(double *out, int32_t len) { return mb_stylus_read(event_pen, out, len); }
 
 // What a pointer's event came from (@hostapi.event_finger): an iPad's pointer's a mouse's (0), a finger's not said
 // (-1, the system's hand): gesture_send.

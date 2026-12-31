@@ -1998,7 +1998,7 @@ fn on_pointer(kind : Int, x : Double, y : Double, button : Int) -> Unit {
   // of the same batch of samples after it (touches.pion: laid out once, at the batch's last)
   // (`touch_in` handles `idle_resume_after_hand` once on touch release/cancel so we never double-request here)
   if kind >= 10 && kind <= 14 {
-    touch_in(kind - 10, button, x, y)
+    touch_in(kind - 10, button, x, y, stylus?=if kind == 13 { None } else { h_event_stylus() })
     return
   }
   // the keys held as it goes down, read once and kept with it (a replay hands the same on); what the host says it
@@ -2084,7 +2084,7 @@ fn pointer_touch_slots_update(kind : Int, button : Int) -> Unit {
 /// A pointer's event, with the keys held as it went down (0 for an event other than a press), and what it came from
 /// where the host says (`by`: 1 a finger, 0 a mouse or a pen; the hand of the moment from it on: pointing). `more`: a
 /// move (1, 5) with more samples of the same batch after it (touches.pion), taken at its moment but not laid out.
-fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool) -> Unit {
+fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, stylus? : view::Stylus) -> Unit {
   let by = by.unwrap_or(-1)
   let more = more.unwrap_or(false)
 
@@ -2098,7 +2098,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   if by == 1 && view_window_held_source.v >= 0 && (kind != 0 || pointer_touch_slots.v != 0 || !pointer_extra_down.is_empty()) {
     pointer_touch_slots_update(kind, button)
     if taping() && !view_losing_focus.v {
-      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more, stylus))
     }
     if may_release {
       idle_resume_after_hand(was_down)
@@ -2131,7 +2131,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
       }
     }
     if taping() && !view_losing_focus.v {
-      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more, stylus))
     }
     if may_release {
       idle_resume_after_hand(was_down)
@@ -2160,7 +2160,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   })
   view_with_hold_guard(pointer_hold_guard_mode(kind, button), x, y, fn() {
     view_event_said(fn() { pointing_said_by_host(by) }, fn() {
-      pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched)
+      pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched, stylus?=stylus)
       if moved && (by == 1 || (by < 0 && pointing() is Pointing::Finger)) {
         match (view_app.v, view_held.v) {
           (Some(tree), Some(.Dragging(id, _))) if tree.claims_scroll(id) => tree.defer_event_settle()
@@ -2179,7 +2179,7 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
 }
 
 ///|
-fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
+fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool, stylus? : view::Stylus) -> Unit {
   let by = by.unwrap_or(-1)
   let more = more.unwrap_or(false)
   let batched = batched.unwrap_or(false)
@@ -2195,7 +2195,7 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
   }
   // (what the event does to the fields' selections, the old view's and the tree's: told each field's as the event
   // is taken, EditorState::typed_told)
-  pointed_edits(fn() { pointer_event_now(kind, x, y, button, mods, by=by, more=more, batched=batched) })
+  pointed_edits(fn() { pointer_event_now(kind, x, y, button, mods, by=by, more=more, batched=batched, stylus?=stylus) })
 }
 
 ///|
@@ -2245,20 +2245,23 @@ fn pointed_edits(f : () -> Unit) -> Unit {
 ///|
 /// A pointer event as the tape says it (pointer_event_now's): its kind, where, its button and keys held; who made it
 /// (`by`) where said or where `more` follows; 1 for a move with more of its batch after it (inputrec.pion).
-fn pointer_args(kind : Int, x : Double, y : Double, button : Int, mods : Int, by : Int, more : Bool) -> Array[Double] {
+fn pointer_args(kind : Int, x : Double, y : Double, button : Int, mods : Int, by : Int, more : Bool, stylus : Option[view::Stylus]) -> Array[Double] {
   let args = [kind.to_double(), x, y, button.to_double(), mods.to_double()]
-  if by >= 0 || more {
+  if by >= 0 || more || stylus is Some(_) {
     args.push(by.to_double())
   }
   // (a move with more of its batch after it: said on the tape, given again so: inputrec.pion)
-  if more {
-    args.push(1.0)
+  if more || stylus is Some(_) {
+    args.push(if more { 1.0 } else { 0.0 })
+  }
+  if stylus is Some(s) {
+    stylus_append(args, s)
   }
   args
 }
 
 ///|
-fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
+fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool, stylus? : view::Stylus) -> Unit {
   let by = by.unwrap_or(-1)
   let more = more.unwrap_or(false)
   let batched = batched.unwrap_or(false)
@@ -2270,7 +2273,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
       menu_taken()
     }
     if taping() {
-      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more, stylus))
     }
     view_slide_hand_settle()
     return
@@ -2282,12 +2285,12 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   view_point_said(kind, x, y)
   // (what the tree made once routes elsewhere than to the old view (a press on a node of its own, one outside the old
   // view's island) is no input of the old view's: taped alone, view_host.pion)
-  if (kind <= 3 || view_holds()) && view_pointer_by(kind, x, y, button, mods=mods, brings=!batched, more=more, by=by) {
+  if (kind <= 3 || view_holds()) && view_pointer_by(kind, x, y, button, mods=mods, brings=!batched, more=more, by=by, stylus?=stylus) {
     if !more {
       view_pointed(bring=moved)
     }
     if taping() {
-      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more, stylus))
     }
     // (a press the window's tree took is outside every layer of the old frame's: what it dismisses so, at its moment,
     // as one the old frame takes is: overlay.pion; skip when the press was cancelled/consumed before stack refresh)
@@ -2302,14 +2305,14 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
       }
     }
   } else {
-    took_input("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+    took_input("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more, stylus))
     if !more {
       view_pointed(bring=moved)
     }
     old_pointer_now(kind, x, y, button, mods, h_event_time(), more=more)
     // (a hold of the old view's it has not made its own, moved: what of the tree's holds it may take it over)
     if kind == 1 {
-      view_old_moved(x, y)
+      view_old_moved(x, y, stylus)
       // (what the old view found under the pointer as it moved, by its own targets, told it again as the tree finds it
       // there: nothing of its where something of the tree's is pointed at over it, View::points)
       if !more {

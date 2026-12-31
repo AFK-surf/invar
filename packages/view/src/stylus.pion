@@ -1,0 +1,48 @@
+/// The end touching the surface. A pen without a pressure sensor still has an end.
+#derive(Eq)
+pub enum StylusEnd {
+  Tip
+  Eraser
+}
+
+/// One sample from the pointer that produced this drag. Angles are in radians in window
+/// coordinates. The cap points right at zero azimuth and down at π/2. Missing axes
+/// read as upright (altitude π/2) and zero azimuth, with their presence bits clear.
+#derive(Eq)
+pub struct Stylus {
+  pub end : StylusEnd
+  /// Raw pressure and the reported maximum. A maximum of zero means none reported.
+  pub force : Double
+  pub max_force : Double
+  /// The host reports relative pressure even if it has no range to report.
+  pub relative_force : Bool
+  pub altitude : Double
+  pub azimuth : Double
+  pub has_tilt : Bool
+  pub has_azimuth : Bool
+  /// Properties awaiting refinement at sample time (UITouchProperties bits).
+  pub expecting_updates : Int
+}
+
+/// Divisor for pressure, or zero for a pen with no pressure reading. A relative
+/// reading without a reported maximum is already on a nominal unit scale.
+pub fn Stylus::pressure_scale(self : Stylus) -> Double {
+  if self.max_force > 0.0 { self.max_force } else if self.relative_force { 1.0 } else { 0.0 }
+}
+
+/// Pressure in 0…1 for drawing. Raw values, including those above the range, stay available.
+pub fn Stylus::pressure(self : Stylus) -> Double {
+  let scale = self.pressure_scale()
+  if scale <= 0.0 || !(self.force > 0.0) { 0.0 } else if self.force >= scale { 1.0 } else { self.force / scale }
+}
+
+/// Whether the system expects a later force reading for this sample.
+pub fn Stylus::expects_force_updates(self : Stylus) -> Bool {
+  (self.expecting_updates & 1) != 0
+}
+
+/// Snapshot for this sample alone. Fingers, mice, cancellation and synthetic events
+/// without a physical sample have no stylus.
+pub fn Drag::stylus(self : Drag) -> Option[Stylus] {
+  if self.kind == .Off { None } else { self.pen }
+}
