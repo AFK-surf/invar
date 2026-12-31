@@ -1,5 +1,6 @@
 // `lg::Segmented` and its owner: the thumb rests where `selected` says, whatever was asked for by hand or by key.
 
+import "headless"
 import "signals"
 import "ui"
 import "view"
@@ -31,6 +32,7 @@ fn seg_case(
 
 fn seg_done(t : ui::Tester) -> Unit {
   t.dispose()
+  set_dark(None)
   ui::set_reduced_motion(None)
 }
 
@@ -678,4 +680,227 @@ test "lg_segmented_turning_off_glass_during_a_press_drops_the_lens" {
   ui::set_glass_solid(None)
   seg_rests_on(t, "Month", "restoring glass after release")
   seg_done(t)
+}
+
+fn seg_drive_choice(t : ui::Tester, words : String, tab? : String) -> Unit {
+  let log = t.drive("timeout 150\ntap =\{words}")
+  debug_assert(log.contains("DRIVE PASS"), log.join("\n"))
+  seg_rests_on(t, tab.unwrap_or(words), "tap =\{words}")
+}
+
+test "lg_segmented_driven_taps_follow_visible_labels_as_items_change" {
+  for dark in [false, true] {
+    let labels = signals::signal(["Raw", "GIF", "Live"])
+    let selected = signals::signal(0)
+    let asked : Array[Int] = []
+    let t = lg_case(fn(p) {
+      liquid_segmented_node(p, fn() { labels.get() }, fn() { selected.get() }, fn(i) {
+        asked.push(i)
+        selected.set(i)
+      }, width=146.0, flat=true)
+    }, dark=dark, finger=true)
+    seg_drive_choice(t, "GIF")
+    seg_drive_choice(t, "Live")
+    seg_drive_choice(t, "Raw")
+    labels.set(["Raw", "Live"])
+    seg_drive_choice(t, "Live")
+    debug_assert(t.drawn_by_name("GIF", role=view::Role::Tab).is_none(), "the removed item must be gone")
+    labels.set(["Raw", "GIF", "Live"])
+    seg_drive_choice(t, "Live")
+    seg_drive_choice(t, "Live")
+    debug_assert(asked == [1, 2, 0, 1, 2] && selected.get() == 2, "each change asks once, reselecting asks nothing")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_segmented_driven_taps_find_custom_words_in_unequal_items" {
+  let selected = signals::signal(1)
+  let asked : Array[Int] = []
+  let t = lg_case(fn(p) {
+    liquid_segmented_node(p, fn() { seg_words }, fn() { selected.get() }, fn(i) {
+      asked.push(i)
+      selected.set(i)
+    }, widths=fn() { [52.0, 96.0, 72.0] }, gap=6.0, render_item=fn(slot, i, chosen) {
+      // The visible words differ from the accessible names, so only the custom content matches.
+      slot.box(fn(w) {
+        w.words(["1d", "7d", "30d"][i], look=words_at(ctrl_type_seg))
+        .ink(fn() { if chosen() { colors_in(w).accent } else { colors_in(w).content } })
+      })
+    })
+  })
+  seg_drive_choice(t, "1d", tab="Day")
+  seg_drive_choice(t, "30d", tab="Month")
+  seg_drive_choice(t, "7d", tab="Week")
+  debug_assert(asked == [0, 2, 1] && selected.get() == 1, "custom items must each take one tap")
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_segmented_driven_taps_cannot_reach_a_label_under_a_scrim" {
+  let covered = signals::signal(true)
+  let asked : Array[Int] = []
+  let selected = signals::signal(0)
+  let t = lg_case(fn(p) {
+    liquid_segmented_node(p, fn() { seg_words }, fn() { selected.get() }, fn(i) {
+      asked.push(i)
+      selected.set(i)
+    }, width=270.0)
+    p.show(fn() { covered.get() }, fn(scrim) {
+      scrim.over(true).ground(0x00000055L).says(view::said(.Button, label="Dismiss")).on_press(fn() { abort("a named tap must not press the scrim") })
+    })
+  }, finger=true)
+  let log = t.drive("timeout 150\ntap =Week")
+  debug_assert(log.contains("EXIT 1") && log.join("\n").contains("on screen but under something else to press"), log.join("\n"))
+  debug_assert(asked.is_empty() && selected.get() == 0, "the covered tab must not be pressed")
+  covered.set(false)
+  seg_drive_choice(t, "Week")
+  debug_assert(asked == [1] && selected.get() == 1, "the uncovered tab takes exactly one tap")
+  t.dispose()
+  set_dark(None)
+}
+
+fn seg_press_and_drag(t : ui::Tester, dd : DampedDrag, x : Double, y : Double, end : Double) -> Unit {
+  for drag in [false, true] {
+    t.press_at(x, y)
+    t.run_for(if drag { 200.0 } else { 40.0 })
+    debug_assert(dd.pressing(), "the tab must lift its lens on press")
+    if drag {
+      t.move_to(end, y)
+      t.run_for(250.0)
+    }
+    t.release(if drag { end } else { x }, y)
+    t.run_shown(springs_out)
+    debug_assert(!dd.pressing(), "the lens must settle after release")
+  }
+}
+
+test "lg_segmented_custom_content_leaves_taps_and_drags_to_the_tab" {
+  for finger in [false, true] {
+    for gesture in [false, true] {
+      let selected = signals::signal(0)
+      let asked : Array[Int] = []
+      let dd = seg_drag_of(0)
+      let t = seg_page(finger=finger, fn(p) {
+        liquid_segmented_node(p, fn() { seg_words }, fn() { selected.get() }, fn(i) {
+          debug_assert(dd.pressing(), "the tab lifted its lens before choosing")
+          asked.push(i)
+          selected.set(i)
+        }, width=290.0, drag=dd, render_item=fn(slot, i, _chosen) {
+          slot.box(fn(child) {
+            child.fixed(44.0, 32.0).words(["1d", "7d", "30d"][i]).says(view::said(.Button, label="Action \{i}"))
+            if gesture {
+              child.gesture(ui::touch_slop(), tap=fn(_) { abort("the child took the tap") })
+            } else {
+              child.on_press(fn() { abort("the child took the press") })
+            }
+          })
+        })
+      })
+      let (x, y) = seg_mid(t, "Week")
+      let (end, _) = seg_mid(t, "Month")
+      seg_press_and_drag(t, dd, x, y, end)
+      debug_assert(asked == [1, 2] && selected.get() == 2, "tap Week then drag to Month")
+      seg_drive_choice(t, "7d", tab="Week")
+      seg_drive_choice(t, "30d", tab="Month")
+      seg_drive_choice(t, "Week")
+      debug_assert(asked == [1, 2, 1, 2, 1] && selected.get() == 1, "one request for each gesture or named tap")
+      seg_done(t)
+    }
+  }
+}
+
+test "lg_segmented_expanded_hit_area_of_narrow_tabs_also_drags" {
+  for finger in [false, true] {
+    let asked : Array[Int] = []
+    let dd = seg_drag_of(0)
+    let t = seg_page(finger=finger, fn(p) {
+      liquid_segmented_node(p, fn() { ["A", "B", "C"] }, fn() { 0 }, fn(i) { asked.push(i) },
+        widths=fn() { [30.0, 30.0, 30.0] }, gap=8.0, drag=dd)
+    })
+    let b = require_drawn(t, "B", view::Role::Tab)
+    let c = require_drawn(t, "C", view::Role::Tab)
+    let y = b.y + b.h / 2.0
+    // Just inside the expanded target, on the gap side of B and the outer side of C.
+    for outer in [false, true] {
+      let x = if outer { c.x + c.w + 1.5 } else { b.x - 1.5 }
+      let end = if outer { b.x + b.w / 2.0 } else { c.x + c.w / 2.0 }
+      seg_press_and_drag(t, dd, x, y, end)
+    }
+    debug_assert(asked == [1, 2, 2, 1], "taps choose the starting tab and drags choose the destination")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_button_on_the_item_surface_cannot_take_input" {
+  for finger in [false, true] {
+    let off = signals::signal(false)
+    let selected = signals::signal(0)
+    let asked : Array[Int] = []
+    let dd = seg_drag_of(0)
+    let t = seg_page(finger=finger, fn(p) {
+      liquid_segmented_node(p, fn() { seg_words }, fn() { selected.get() }, fn(i) {
+        asked.push(i)
+        selected.set(i)
+      }, width=290.0, drag=dd, render_item=fn(slot, i, _chosen) {
+        headless::button(slot, fn() { "Action \{i}" }, fn(_) { abort("the button took the tap") }, fn(v, _) {
+          v.box(fn(w) { w.words(["1d", "7d", "30d"][i]) })
+        }, in_node=true, disabled=fn() { off.get() })
+      })
+    })
+    t.set_screen_reader(true)
+    t.set_a11y(true)
+    t.frame()
+    let (x, y) = seg_mid(t, "Week")
+    seg_press_and_drag(t, dd, x, y, seg_mid(t, "Month").0)
+    off.set(true)
+    t.frame()
+    seg_drive_choice(t, "7d", tab="Week")
+    off.set(false)
+    t.frame()
+    seg_drive_choice(t, "30d", tab="Month")
+    t.act(.Tab, .Activate, label="Week")
+    debug_assert(asked == [1, 2, 1, 2, 1] && selected.get() == 1, "only the tab handles each action")
+    debug_assert(!t.a11y_dump().contains("Action"), "the rendered button must stay out of the reader")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_only_the_tab_describes_its_custom_content" {
+  let t = seg_page(fn(p) {
+    liquid_segmented_node(p, fn() { seg_words }, fn() { 0 }, fn(_) { () }, width=290.0, render_item=fn(slot, i, _chosen) {
+      slot.box(fn(w) { w.words(["1d", "7d", "30d"][i]).says(view::said(.Text, label="Caption \{i}")) })
+    })
+  })
+  t.set_screen_reader(true)
+  t.set_a11y(true)
+  t.frame()
+  let dump = t.a11y_dump()
+  debug_assert(t.all(.Tab, disabled=false).length() == 3 && !dump.contains("Caption"), dump)
+  seg_done(t)
+}
+
+test "lg_segmented_custom_overlay_covers_the_whole_tab" {
+  let t = seg_page(fn(p) {
+    liquid_segmented_node(p, fn() { seg_words }, fn() { 0 }, fn(_) { () }, width=290.0, render_item=fn(slot, i, _chosen) {
+      if i == 1 { slot.box(fn(v) { v.over(true).ground(0x20806044L).radius(18.0) }) }
+      slot.box(fn(w) { w.words(["1d", "7d", "30d"][i]) })
+    })
+  })
+  let tab = require_drawn(t, "Week", .Tab)
+  let mut found = false
+  for d in t.drawn() {
+    if d.ground == 0x20806044L {
+      found = true
+      debug_assert((d.x, d.y, d.w, d.h) == (tab.x, tab.y, tab.w, tab.h), "the overlay must include the label padding")
+    }
+  }
+  debug_assert(found, "missing decoration")
+  seg_done(t)
+}
+
+test "lg_segmented_fixture_releases_the_theme_override" {
+  let t = seg_case(signals::signal(0), fn(_) { () })
+  seg_done(t)
+  debug_assert(dark_override() is None, "the following test must inherit the system theme")
 }
