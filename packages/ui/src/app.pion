@@ -1415,6 +1415,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   tree_theme_paint_cache.v = None
   paint_glyph_reset()
+  paint_shape_reset()
   text_atlas_painted()
   paint_base.wake = -1.0
   paint_clock_at.v = ""
@@ -1682,6 +1683,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     c.sync_edit_can()
     frame_hook_told(c)
     paint_glyph_flush()
+    paint_shape_flush()
     paint_ahead_clear()
   })
   inst_owners.track = tracked

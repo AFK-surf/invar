@@ -995,6 +995,7 @@ pub fn set_view_cull_enabled(on : Bool) -> Unit {
 
 pub fn reset_glyph_atlas() -> Unit {
   paint_glyph_reset()
+  paint_shape_reset()
   glyphs_lost.v = true
   glyph_moves.v += 1
   text_cache.glyphs.clear()
@@ -1056,6 +1057,7 @@ pub fn clear_text_cache() -> Unit {
   text_cache.metrics.clear()
   rich_kept.clear()
   paint_glyph_reset()
+  paint_shape_reset()
 }
 
 pub fn view_paint_work_now() -> ViewPaintWork {

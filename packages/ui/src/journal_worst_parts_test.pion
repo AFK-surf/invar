@@ -1,0 +1,496 @@
+// Unit and regression tests for `HangSummary::worst_frame_parts`, `worst_parts` JSON output,
+// `frame_notes_parts` sorting/sanitization, and `paint/shape` double-miss timing in `shape.pion`.
+
+import "codec"
+import "hostapi"
+import "paint"
+import "signals"
+import "view"
+
+///|
+fn jwp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("journal worst_parts: " + msg)
+  }
+}
+
+///|
+fn jwp_parts_eq(got : Array[(String, Double)], want : Array[(String, Double)], label : String) -> Unit {
+  jwp_check(got.length() == want.length(), "\{label}: len got=\{got.length()} want=\{want.length()}")
+  for i in 0..<want.length() {
+    jwp_check(got[i].0 == want[i].0, "\{label}[\{i}].part: got=\{got[i].0} want=\{want[i].0}")
+    jwp_check(got[i].1 == want[i].1, "\{label}[\{i}].ms: got=\{got[i].1} want=\{want[i].1}")
+  }
+}
+
+///|
+fn jwp_assert_json_parts(s : HangSummary, want : Array[(String, Double)], label : String) -> Unit {
+  match s.json() {
+    codec::Json::Object(o) =>
+    match o.get("worst_parts") {
+      Some(codec::Json::Array(arr)) => {
+        jwp_check(arr.length() == want.length(), "\{label} json len got=\{arr.length()} want=\{want.length()}")
+        for i in 0..<want.length() {
+          match arr[i] {
+            codec::Json::Object(po) => {
+              jwp_check(
+                po.get("part") == Some(codec::Json::string(want[i].0)),
+                "\{label} json[\{i}].part",
+              )
+              jwp_check(
+                po.get("ms") == Some(codec::Json::number(want[i].1)),
+                "\{label} json[\{i}].ms",
+              )
+            }
+            _ => jwp_check(false, "\{label} json[\{i}] must be Object")
+          }
+        }
+      }
+      _ => jwp_check(false, "\{label} expected worst_parts array in json")
+    }
+    _ => jwp_check(false, "\{label} HangSummary::json must be Object")
+  }
+}
+
+///|
+test "worst_frame_parts sorts descending, skips metadata, sanitizes unknown names, and matches json" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = Ctx::new()
+  c.t_paint = 15.0
+
+  // Frame 1: unsorted notes mixing inclusive paint/view, child notes, unknown name, and metadata keys.
+  let notes1 = [
+    ("cpu", 99.0),
+    ("late_ms", 88.0),
+    ("gpu_ms", 77.0),
+    ("gpu_dropped", 66.0),
+    ("paint/ahead", 4.81),
+    ("paint glyphs", 2.4),
+    ("paint/shape", 5.16),
+    ("paint/view", 12.34),
+    ("svg raster", 6.72),
+    ("secret/app/item", 3.2),
+  ]
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 102.0, 118.0, 119.0, frame_notes=Some(notes1), hidden=false)
+
+  // Frame 2: slower frame becomes new worst; unknown note is in top 4 and must sanitize to "other".
+  // Also mimics journal_take_notes() appending "paint glyphs" and "present/submit" past index 3.
+  let notes2 = [
+    ("paint/view", 11.04),
+    ("paint/shape", 5.56),
+    ("svg raster", 4.21),
+    ("paint/ahead", 1.1),
+    ("paint glyphs", 8.33),
+    ("present/submit", 6.12),
+    ("secret/app/item", 14.25),
+    ("cpu", 50.0),
+    ("late_ms", 40.0),
+    ("gpu_ms", 30.0),
+    ("gpu_dropped", 2.0),
+  ]
+  journal_dirty_at.v = 200.0
+  journal_frame(c, 200.0, 202.0, 230.0, 231.0, frame_notes=Some(notes2), hidden=false)
+
+  // Non-frame worst must share the exact same descending sort / filter / sanitize / cap logic.
+  journal_nonframe_note("touch-up", 250.0, 40.0, notes1)
+
+  journal_said_shown(240.0)
+  jwp_check(summaries.length() == 1, "expected 1 summary")
+  let s = summaries[0]
+  let want = [
+    ("other", 14.3),
+    ("paint/view", 11.0),
+    ("paint glyphs", 8.3),
+    ("present/submit", 6.1),
+  ]
+  let got = s.worst_frame_parts()
+  jwp_parts_eq(got, want, "worst_frame_parts")
+  // Mutating returned array must not affect stored summary or JSON output.
+  got.push(("injected", 999.0))
+  jwp_parts_eq(s.worst_frame_parts(), want, "worst_frame_parts isolated")
+  jwp_assert_json_parts(s, want, "worst_frame_parts")
+
+  // Verify nonframe_worst_parts uses the same ordering and truncation.
+  let want_nf = [
+    ("paint/view", 12.3),
+    ("svg raster", 6.7),
+    ("paint/shape", 5.2),
+    ("paint/ahead", 4.8),
+  ]
+  match s.nonframe_worst() {
+    Some(nw) => jwp_parts_eq(nw.parts, want_nf, "nonframe_worst_parts")
+    Option::None => jwp_check(false, "expected nonframe_worst")
+  }
+
+  // Verify frame_note_name allowlists "paint/shape" explicitly.
+  jwp_check(frame_note_name("paint/shape") == "paint/shape", "paint/shape allowlisted")
+
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "worst_parts omitted from json when notes are empty or metadata-only and cleared on reset" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = Ctx::new()
+  c.t_paint = 5.0
+
+  // Case 1: frame_notes = None.
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 101.0, 108.0, 109.0, frame_notes=Option::None, hidden=false)
+  journal_said_shown(110.0)
+  jwp_check(summaries[0].worst_frame_parts().is_empty(), "None notes -> empty parts")
+  match summaries[0].json() {
+    codec::Json::Object(o) => jwp_check(o.get("worst_parts") is None, "None notes omits worst_parts")
+    _ => jwp_check(false, "json must be Object")
+  }
+
+  // Case 2: frame_notes = Some([]).
+  journal_dirty_at.v = 120.0
+  journal_frame(c, 120.0, 121.0, 128.0, 129.0, frame_notes=Some([]), hidden=false)
+  journal_said_shown(130.0)
+  jwp_check(summaries[1].worst_frame_parts().is_empty(), "empty notes -> empty parts")
+  match summaries[1].json() {
+    codec::Json::Object(o) => jwp_check(o.get("worst_parts") is None, "empty notes omits worst_parts")
+    _ => jwp_check(false, "json must be Object")
+  }
+
+  // Case 3: metadata-only notes.
+  journal_dirty_at.v = 140.0
+  journal_frame(
+    c,
+    140.0,
+    141.0,
+    148.0,
+    149.0,
+    frame_notes=Some([("cpu", 6.0), ("late_ms", 2.0), ("gpu_ms", 5.0), ("gpu_dropped", 1.0)]),
+    hidden=false,
+  )
+  journal_said_shown(150.0)
+  jwp_check(summaries[2].worst_frame_parts().is_empty(), "metadata-only notes -> empty parts")
+  match summaries[2].json() {
+    codec::Json::Object(o) => jwp_check(o.get("worst_parts") is None, "metadata-only omits worst_parts")
+    _ => jwp_check(false, "json must be Object")
+  }
+
+  // Case 4: journal_reset clears pending worst_parts completely.
+  journal_dirty_at.v = 160.0
+  journal_frame(
+    c,
+    160.0,
+    161.0,
+    170.0,
+    171.0,
+    frame_notes=Some([("paint/shape", 4.5)]),
+    hidden=false,
+  )
+  jwp_check(journal_worst_parts.v.length() == 1, "pending worst_parts populated before reset")
+  journal_reset()
+  jwp_check(journal_worst_parts.v.is_empty(), "journal_reset clears journal_worst_parts")
+
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_said_shown(200.0)
+  jwp_check(summaries[3].worst_frame_parts().is_empty(), "post-reset summary has empty parts")
+  match summaries[3].json() {
+    codec::Json::Object(o) => jwp_check(o.get("worst_parts") is None, "post-reset json omits worst_parts")
+    _ => jwp_check(false, "json must be Object")
+  }
+
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "shape raster accumulates paint/shape only on L1 and persist_rasters double miss and flushes once" {
+  journal_reset()
+  hostapi::work_noted_by(None)
+  paint_shape_reset()
+  shapes_forget_all()
+  shapes_reset_run()
+  let pts : Array[Double] = [0.0, 0.0, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0]
+  let content = shape_content_intern([(pts, true)], true, 0.0, false)
+  let clock = signals::ref_new(10.0)
+  let tick = fn() -> Double {
+    let v = clock.v
+    clock.v += 1.5
+    v
+  }
+  let seen : Array[(String, Double)] = []
+  let take_seen = fn() -> Array[(String, Double)] {
+    let out = seen.copy()
+    seen.clear()
+    out
+  }
+
+  // With no listener installed, double miss does not accumulate and flush emits nothing.
+  let no_l = shape_raster_get(content, 1.0, 0, 0)
+  jwp_check(no_l is Some(_), "no-listener double miss succeeds")
+  jwp_check(paint_shape_ms.v == 0.0, "no listener leaves paint_shape_ms at 0")
+  paint_shape_flush()
+  shapes_forget_all()
+  shapes_reset_run()
+
+  let content2 = shape_content_intern([(pts, true)], true, 0.0, false)
+  hostapi::with_work_tap(tick, fn(what, ms) { seen.push((what, ms)) }, fn() {
+    // Full-shape path: cold double miss accumulates without emitting yet.
+    let r1 = shape_raster_get(content2, 1.0, 0, 0)
+    jwp_check(r1 is Some(_), "full double miss succeeds")
+    jwp_check(paint_shape_ms.v == 1.5, "full double miss accumulates 1.5ms")
+    jwp_check(take_seen().is_empty(), "full double miss does not flush immediately")
+
+    // Full-shape path: L1 hit adds nothing and emits nothing.
+    let r2 = shape_raster_get(content2, 1.0, 0, 0)
+    jwp_check(r2 is Some(_), "full L1 hit succeeds")
+    jwp_check(paint_shape_ms.v == 1.5, "full L1 hit leaves accumulator unchanged")
+    jwp_check(take_seen().is_empty(), "full L1 hit emits no paint/shape")
+
+    // Full-shape path: L2 persist_rasters hit (after clearing L1) adds nothing and emits nothing.
+    shapes_reset_run()
+    let r3 = shape_raster_get(content2, 1.0, 0, 0)
+    jwp_check(r3 is Some(_), "full L2 persist hit succeeds")
+    jwp_check(paint_shape_ms.v == 1.5, "full L2 hit leaves accumulator unchanged")
+    jwp_check(take_seen().is_empty(), "full L2 hit emits no paint/shape")
+
+    // Subtile path: cold double miss accumulates without emitting yet.
+    let st1 = shape_subtile_raster_get(content2, 1.0, 0, 0, 0, 0, 4, 4)
+    jwp_check(st1 is Some(_), "subtile double miss succeeds")
+    jwp_check(paint_shape_ms.v == 3.0, "subtile double miss accumulates to 3.0ms")
+    jwp_check(take_seen().is_empty(), "subtile double miss does not flush immediately")
+
+    // Subtile path: L1 hit adds nothing and emits nothing.
+    let st2 = shape_subtile_raster_get(content2, 1.0, 0, 0, 0, 0, 4, 4)
+    jwp_check(st2 is Some(_), "subtile L1 hit succeeds")
+    jwp_check(paint_shape_ms.v == 3.0, "subtile L1 hit leaves accumulator unchanged")
+    jwp_check(take_seen().is_empty(), "subtile L1 hit emits no paint/shape")
+
+    // Subtile path: L2 persist_rasters hit (after clearing L1) adds nothing and emits nothing.
+    shapes_reset_run()
+    let st3 = shape_subtile_raster_get(content2, 1.0, 0, 0, 0, 0, 4, 4)
+    jwp_check(st3 is Some(_), "subtile L2 persist hit succeeds")
+    jwp_check(paint_shape_ms.v == 3.0, "subtile L2 hit leaves accumulator unchanged")
+    jwp_check(take_seen().is_empty(), "subtile L2 hit emits no paint/shape")
+
+    // Subtile path: early Option::None return after miss still accumulates.
+    let st_none = shape_subtile_raster_get(content2, -1.0, 0, 0, 0, 0, 4, 4)
+    jwp_check(st_none is None, "invalid scale returns None")
+    jwp_check(paint_shape_ms.v == 4.5, "subtile None return accumulates to 4.5ms")
+    jwp_check(take_seen().is_empty(), "subtile None return does not flush immediately")
+
+    // One flush reports the accumulated total once and clears the accumulator.
+    paint_shape_flush()
+    let flushed = take_seen()
+    jwp_check(flushed.length() == 1 && flushed[0].0 == "paint/shape" && flushed[0].1 == 4.5, "flush emits single summed paint/shape")
+    jwp_check(paint_shape_ms.v == 0.0, "flush clears paint_shape_ms")
+
+    // Second flush with no new misses emits nothing.
+    paint_shape_flush()
+    jwp_check(take_seen().is_empty(), "empty flush emits nothing")
+  })
+
+  shapes_forget_all()
+  paint_shape_reset()
+  journal_reset()
+}
+
+///|
+test "paint/shape batches sub-0.1ms double misses past the journal note gate" {
+  journal_reset()
+  paint_shape_reset()
+  shapes_forget_all()
+  shapes_reset_run()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let clock = signals::ref_new(100.0)
+  let tick = fn() -> Double {
+    let v = clock.v
+    clock.v += 0.06
+    v
+  }
+  let epoch = journal_detail_epoch.v
+  hostapi::work_noted_by(Some((tick, fn(what, ms) {
+    if journal_detail_epoch.v == epoch {
+      journal_notes.set(what, journal_notes.get(what).unwrap_or(0.0) + ms)
+    }
+  })))
+
+  // Verify a single sub-0.1ms work_took call is dropped by hostapi::work_took's gate.
+  hostapi::work_took("paint/shape", 0.06)
+  jwp_check(journal_notes.get("paint/shape") is None, "single sub-0.1ms work_took must be dropped")
+
+  // 20 distinct shapes each taking 0.06ms (< 0.1ms) accumulate to 1.2ms and flush once past the gate.
+  for i in 0..<20 {
+    let x = i.to_double() + 6.0
+    let pts : Array[Double] = [0.0, 0.0, x, 0.0, x, 6.0, 0.0, 6.0]
+    let content = shape_content_intern([(pts, true)], true, 0.0, false)
+    let r = shape_raster_get(content, 1.0, 0, 0)
+    jwp_check(r is Some(_), "sub-0.1ms shape \{i} rasterizes")
+  }
+  jwp_check(paint_shape_ms.v >= 1.1, "accumulated paint_shape_ms >= 1.1 before flush")
+  jwp_check(journal_notes.get("paint/shape") is None, "nothing reported to journal before flush")
+  paint_shape_flush()
+  jwp_check(paint_shape_ms.v == 0.0, "paint_shape_flush clears accumulator")
+
+  let notes = journal_take_notes()
+  let mut saw_note = false
+  for n in notes {
+    if n.0 == "paint/shape" && n.1 >= 1.1 {
+      saw_note = true
+    }
+  }
+  jwp_check(saw_note, "journal_take_notes keeps batched paint/shape >= 1.1ms")
+
+  let c = Ctx::new()
+  c.t_paint = 5.0
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 101.0, 110.0, 111.0, frame_notes=Some(notes), hidden=false)
+  journal_said_shown(120.0)
+  jwp_check(summaries.length() == 1, "expected 1 summary")
+  let parts = summaries[0].worst_frame_parts()
+  jwp_check(parts.length() == 1 && parts[0].0 == "paint/shape" && parts[0].1 >= 1.1, "worst_frame_parts keeps batched paint/shape >= 1.1ms")
+
+  // journal_reset clears any unflushed accumulator.
+  paint_shape_ms.v = 5.0
+  journal_reset()
+  jwp_check(paint_shape_ms.v == 0.0, "journal_reset clears paint_shape_ms")
+
+  shapes_forget_all()
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "worst_parts keep the worst frame's own parts when a lighter frame follows" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = Ctx::new()
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 102.0, 140.0, 141.0, frame_notes=Some([("paint/view", 30.0), ("paint/shape", 22.0)]), hidden=false)
+  journal_dirty_at.v = 200.0
+  journal_frame(c, 200.0, 201.0, 209.0, 210.0, frame_notes=Some([("svg raster", 5.0)]), hidden=false)
+  journal_said_shown(240.0)
+  let s = summaries[0]
+  jwp_parts_eq(s.worst_frame_parts(), [("paint/view", 30.0), ("paint/shape", 22.0)], "parts of the worst frame")
+  jwp_check(s.worst_frame_why() is Some(w) && w.note == "paint/view", "worst_note is the first of the parts")
+
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "worst_parts start empty in the next summary window" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = Ctx::new()
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 102.0, 140.0, 141.0, frame_notes=Some([("paint/view", 30.0)]), hidden=false)
+  journal_said_shown(240.0)
+  journal_said_shown(300.0)
+  jwp_check(summaries.length() == 2, "two summaries")
+  jwp_parts_eq(summaries[0].worst_frame_parts(), [("paint/view", 30.0)], "first window")
+  jwp_check(summaries[1].worst_frame_parts().is_empty(), "nothing of the first window in the second")
+
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "paint/shape reads the clock twice on a double miss and never on a cache hit" {
+  journal_reset()
+  hostapi::work_noted_by(None)
+  paint_shape_reset()
+  shapes_forget_all()
+  shapes_reset_run()
+  let pts : Array[Double] = [0.0, 0.0, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0]
+  let content = shape_content_intern([(pts, true)], true, 0.0, false)
+  let reads = signals::ref_new(0)
+  let tick = fn() -> Double {
+    reads.v += 1
+    reads.v.to_double()
+  }
+  let take_reads = fn() -> Int {
+    let n = reads.v
+    reads.v = 0
+    n
+  }
+
+  hostapi::with_work_tap(tick, fn(_what, _ms) { () }, fn() {
+    shape_raster_get(content, 1.0, 0, 0) |> ignore
+    jwp_check(take_reads() == 2, "full double miss")
+    shape_raster_get(content, 1.0, 0, 0) |> ignore
+    jwp_check(take_reads() == 0, "full L1 hit")
+    shapes_reset_run()
+    shape_raster_get(content, 1.0, 0, 0) |> ignore
+    jwp_check(take_reads() == 0, "full L2 hit")
+
+    shape_subtile_raster_get(content, 1.0, 0, 0, 0, 0, 4, 4) |> ignore
+    jwp_check(take_reads() == 2, "subtile double miss")
+    shape_subtile_raster_get(content, 1.0, 0, 0, 0, 0, 4, 4) |> ignore
+    jwp_check(take_reads() == 0, "subtile L1 hit")
+    shapes_reset_run()
+    shape_subtile_raster_get(content, 1.0, 0, 0, 0, 0, 4, 4) |> ignore
+    jwp_check(take_reads() == 0, "subtile L2 hit")
+  })
+
+  shapes_forget_all()
+  paint_shape_reset()
+  journal_reset()
+}
+
+///|
+test "a drawn frame tells paint/shape once for all its rasters, and nothing where it makes none" {
+  let step = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page.row(true)
+        for k in 0..<5 {
+          page.box(fn(icon : view::View) {
+            icon.size(20.0, 20.0).shapes(fn() {
+              let x = 8.0 + k.to_double() + step.get().to_double() * 0.25
+              [paint::shape_of([([1.0, 1.0, x, 1.0, x, 9.0, 1.0, 9.0], true)], fill=0x1E222AFFL)]
+            })
+          })
+        }
+      })
+    },
+    w=100.0,
+    h=20.0,
+    scale=2.0,
+  )
+  t.frame()
+  hostapi::work_noted_by(None)
+  let clock = signals::ref_new(10.0)
+  // (each reading 0.06 ms after the last: a raster by itself is less than the journal is told of)
+  let tick = fn() -> Double {
+    clock.v += 0.06
+    clock.v
+  }
+  let told : Array[Double] = []
+  let draw = fn() -> Int {
+    told.clear()
+    let before = t.shape_stats().0
+    hostapi::with_work_tap(tick, fn(what, ms) { if what == "paint/shape" { told.push(ms) } }, fn() { t.frame(ms=16.0) })
+    t.shape_stats().0 - before
+  }
+
+  step.set(1)
+  jwp_check(draw() == 5, "five new outlines, five rasters")
+  jwp_check(told.length() == 1 && (told[0] - 0.3).abs() < 1.0e-6, "told once, all five: \{told.length()}x")
+  jwp_check(draw() == 0 && told.is_empty(), "no raster, nothing told: \{told.length()}x")
+
+  // What was left from outside of a frame is no part of the next one's.
+  paint_shape_ms.v = 50.0
+  step.set(2)
+  jwp_check(draw() == 5, "five rasters again")
+  jwp_check(told.length() == 1 && (told[0] - 0.3).abs() < 1.0e-6, "the frame's own rasters alone: \{told.length()}x")
+
+  t.dispose()
+  journal_reset()
+}
