@@ -1,0 +1,154 @@
+import "signals"
+import "view"
+
+fn sf_a11y_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("script_frame_a11y_test: " + msg, loc="script_frame_a11y_test.pion")
+  }
+}
+
+test "script_frame: tap toggling View::show on a11y pass frame" {
+  let shown = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(480.0)
+    root.box(fn(b : view::View) {
+      b.height(44.0).words("Toggle")
+      .says(Some(view::said(.Button, label="Toggle")))
+      .on_press(fn() { shown.toggle() })
+    })
+    root.show(fn() { shown.get() }, fn(panel : view::View) {
+      panel.box(fn(item : view::View) {
+        item.height(44.0).words("Details")
+        .says(Some(view::said(.Button, label="Details")))
+        .on_press(fn() { () })
+      })
+    })
+  }, w=320.0, h=480.0, platform=1)
+  t.frame()
+  // Enabling a11y right before drive ensures a11y_after_paint advances passes
+  // on the same frame whose drive_frame_hook delivers `tap` and mutates the tree.
+  t.set_a11y(true)
+  let passes_before = g().a11y.passes
+  let logs = t.drive("tap =Toggle\nuntil =Details\nexit", max=20)
+  sf_a11y_check(shown.get(), "tap toggled View::show branch")
+  sf_a11y_check(g().a11y.passes > passes_before, "a11y updated after branch switch")
+  sf_a11y_check(t.fake.a11y_held == g().a11y.passes, "a11y_held caught up with passes")
+  sf_a11y_check(t.a11y_dump().contains("Details"), "a11y dump includes newly mounted Details branch: " + logs.join("; "))
+  t.dispose()
+}
+
+test "script_frame: tap switching View::pick on a11y pass frame" {
+  let page = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(480.0)
+    root.box(fn(b : view::View) {
+      b.height(44.0).words("Switch")
+      .says(Some(view::said(.Button, label="Switch")))
+      .on_press(fn() { page.set(1 - page.get()) })
+    })
+    root.pick(fn() { page.get() }, fn(body : view::View, which : Int) {
+      if which == 0 {
+        body.box(fn(item : view::View) {
+          item.height(44.0).words("First")
+          .says(Some(view::said(.Button, label="First")))
+          .on_press(fn() { () })
+        })
+      } else {
+        body.box(fn(item : view::View) {
+          item.height(44.0).words("Second")
+          .says(Some(view::said(.Button, label="Second")))
+          .on_press(fn() { () })
+        })
+      }
+    })
+  }, w=320.0, h=480.0, platform=1)
+  t.frame()
+  t.set_a11y(true)
+  let passes_before = g().a11y.passes
+  let logs = t.drive("tap =Switch\nuntil =Second\nexit", max=20)
+  sf_a11y_check(page.get() == 1, "tap switched View::pick branch")
+  sf_a11y_check(g().a11y.passes > passes_before, "a11y updated after pick switch")
+  sf_a11y_check(t.fake.a11y_held == g().a11y.passes, "a11y_held caught up with passes")
+  let dump = t.a11y_dump()
+  sf_a11y_check(dump.contains("Second") && !dump.contains("First"), "a11y dump reflects Second branch only: " + logs.join("; "))
+  t.dispose()
+}
+
+test "hold_a11y_whole: tester_checks off skips check and preserves a11y_held" {
+  let shown = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(480.0)
+    root.box(fn(b : view::View) {
+      b.height(44.0).words("Toggle")
+      .says(Some(view::said(.Button, label="Toggle")))
+      .on_press(fn() { shown.toggle() })
+    })
+    root.show(fn() { shown.get() }, fn(panel : view::View) {
+      panel.box(fn(item : view::View) {
+        item.height(44.0).words("Details")
+        .says(Some(view::said(.Button, label="Details")))
+        .on_press(fn() { () })
+      })
+    })
+  }, w=320.0, h=480.0, platform=1, begun=tester_as_device)
+  sf_a11y_check(!tester_checks.v, "tester_checks starts false for tester_as_device")
+  t.set_a11y(true)
+  t.frame()
+  let held_before = t.fake.a11y_held
+  sf_a11y_check(g().a11y.passes > held_before, "a11y_after_paint still updates host when tester_checks is off")
+  t.fake.a11y_told.nodes.clear()
+  t.hold_a11y_whole()
+  sf_a11y_check(t.fake.a11y_held == held_before, "hold_a11y_whole must not advance a11y_held when tester_checks is off")
+  let _ = t.drive("tap =Toggle\nuntil =Details\nexit", max=20)
+  sf_a11y_check(shown.get(), "tap toggled View::show branch with tester_checks off")
+  sf_a11y_check(t.fake.a11y_held == held_before, "script_frame must not advance a11y_held when tester_checks is off")
+  t.dispose()
+}
+
+test "script_frame: set_a11y false has no a11y side effects" {
+  let shown = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(480.0)
+    root.box(fn(b : view::View) {
+      b.height(44.0).words("Toggle")
+      .says(Some(view::said(.Button, label="Toggle")))
+      .on_press(fn() { shown.toggle() })
+    })
+    root.show(fn() { shown.get() }, fn(panel : view::View) {
+      panel.box(fn(item : view::View) {
+        item.height(44.0).words("Details")
+        .says(Some(view::said(.Button, label="Details")))
+        .on_press(fn() { () })
+      })
+    })
+  }, w=320.0, h=480.0, platform=1)
+  t.set_a11y(false)
+  t.frame()
+  let passes_before = g().a11y.passes
+  let held_before = t.fake.a11y_held
+  let _ = t.drive("tap =Toggle\nuntil =Details\nexit", max=20)
+  sf_a11y_check(shown.get(), "tap toggled View::show branch with a11y off")
+  sf_a11y_check(g().a11y.passes == passes_before, "a11y.passes unchanged when a11y is off")
+  sf_a11y_check(t.fake.a11y_held == held_before, "a11y_held unchanged when a11y is off")
+  t.dispose()
+}
+
+test "hold_a11y_whole: stale told mirror still diverges from read out" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(480.0)
+    root.box(fn(b : view::View) {
+      b.height(44.0).words("Toggle")
+      .says(Some(view::said(.Button, label="Toggle")))
+      .on_press(fn() { () })
+    })
+  }, w=320.0, h=480.0, platform=1)
+  t.set_a11y(true)
+  t.frame()
+  let whole = g().a11y_lines()
+  let ok_has = t.fake.a11y_told.lines()
+  sf_a11y_check(ok_has == whole || a11y_lines_near(ok_has, whole, t.fake.a11y_told.depths()), "synced mirror matches read out")
+  t.fake.a11y_told.nodes.clear()
+  let stale_has = t.fake.a11y_told.lines()
+  sf_a11y_check(stale_has != whole && !a11y_lines_near(stale_has, whole, t.fake.a11y_told.depths()), "cleared mirror must be flagged as mismatch")
+  t.dispose()
+}

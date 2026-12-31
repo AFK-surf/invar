@@ -1978,6 +1978,7 @@ pub fn Tester::frame_shown_at(self : Tester, now : Double, shown : Double) -> Un
 fn Tester::script_frame(self : Tester, keep : Bool, picture~ : Bool = false) -> Unit {
   self.before_drive = Some(fn() {
     self.hold_frame_motion()
+    self.hold_a11y_whole()
     if keep {
       let nodes = self.drawn()
       // A press can remove a node or change its name before the observer runs.
@@ -2204,8 +2205,8 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
 }
 
 ///|
-/// The frame just drawn held to the Tester's checks, where they are on. `motion` false where how what moves goes was held
-/// before the script's step that came with the frame (Tester::script_frame).
+/// The frame just drawn held to the Tester's checks, where they are on. `motion` false where how what moves goes and
+/// accessibility were held before the script's step that came with the frame (Tester::script_frame).
 fn Tester::hold_frame(self : Tester, motion~ : Bool) -> Unit {
   guard tester_checks.v else { return }
   // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)

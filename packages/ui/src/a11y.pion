@@ -1644,6 +1644,7 @@ pub fn Tester::a11y_update(self : Tester) -> String {
 /// otherwise (a change a pass did not go through), the test fails at once, with both (Tester::frame_shown_at, while
 /// something reads them out).
 fn Tester::hold_a11y_whole(self : Tester) -> Unit {
+  guard tester_checks.v else { return }
   if !self.fake.a11y || self.fake.a11y_held == g().a11y.passes {
     return
   }
