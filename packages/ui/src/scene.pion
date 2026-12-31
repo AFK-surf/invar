@@ -2291,7 +2291,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
     if tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1 {
       let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
-      self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
+      self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets, s.adv, n, false, 0.0)
       return
     } else if glyph_scale_slot_peek(sc / zoom) >= 0 {
       self.emit_text_lines_core(s, tl, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
@@ -2640,15 +2640,20 @@ fn Ctx::emit_text_line_core(
   k : Int,
   mono_face : Bool,
   sets : Array[WordsSet],
-) -> Unit {
-  let n = s.count()
+  adv : Array[Double],
+  n : Int,
+  direct : Bool,
+  direct_y : Double,
+) -> Bool {
   // (as emit_text: a cluster clamped to its cell fitted wherever it is drawn, else only words with more than ASCII in a
   // monospaced face; read once)
   let has_clamped = s.has_mono_clamped()
   let check_fit = has_clamped || (s.keys.length() != n && (mono_face || sets_has_mono(sets)))
   let top = oy + 0.0 * line_h
   // (the line wholly above or below what cuts it: each glyph left out, as one at a time, left_out's)
-  if top > clip_stack[k + 3] || top + line_h < clip_stack[k + 1] {
+  // Blocks are made unclipped. Direct emission must keep the very same
+  // glyphs, even when their final rectangular clip hides them.
+  if !direct && (top > clip_stack[k + 3] || top + line_h < clip_stack[k + 1]) {
     if row_band.v is Some(_) {
       for c in 0..<n {
         if keys[c] >= 0 {
@@ -2656,7 +2661,7 @@ fn Ctx::emit_text_line_core(
         }
       }
     }
-    return
+    return true
   }
   let sc = self.scale
   let sc_z = sc / words_zoom.v
@@ -2666,7 +2671,7 @@ fn Ctx::emit_text_line_core(
   let unplaced_base = top + ascent
   let track = !physical_equal(unplaced, empty_unplaced_glyphs)
   // (glyphs wholly past the clip across left out: glyphs_cut_across, as Ctx::emit_text's)
-  let cut = glyphs_cut_across(k, track)
+  let cut = !direct && glyphs_cut_across(k, track)
   let cut_x0 = if cut { clip_stack[k] } else { 0.0 }
   let cut_x1 = if cut { clip_stack[k + 2] } else { 0.0 }
   let keep_owners = inst_owners_kept()
@@ -2695,13 +2700,13 @@ fn Ctx::emit_text_line_core(
   let summed = xs_raw.is_empty()
   let pad = s.extra.pad
   let a = self.inst
-  let adv = s.adv
   let shift = s.extra.shift
   let has_shift = !shift.is_empty()
   let has_lead = !lead.is_empty()
   let glyphs = text_cache.glyphs
   let sl = glyph_scale_slot_try(sc_z)
   if sl < 0 {
+    if direct { return false }
     if glyph_scale_valid(sc_z) && !dry_run_glyphs.v {
       let mut marked = false
       for c in 0..<n {
@@ -2717,17 +2722,21 @@ fn Ctx::emit_text_line_core(
         glyph_kept(base_key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       }
     }
-    return
+    return true
   }
   let scale_bits = sl << 28
   let kept = glyphs_kept.v
   let carried_y = glyphs_carried[1]
-  let row_t = (oy - carried_y) * sc
+  // Keep the local baseline intact until it is snapped relative to the
+  // node's origin, in view_blit's order, even at a half-pixel tie.
+  let row_t = (if direct { direct_y } else { oy - carried_y }) * sc
   let row_tp = row_t.round()
-  let row_base_px = row_tp + (row_t - row_tp + base * sc + 0.5 + tie_slack).floor()
+  let row_base = if direct { unplaced_base } else { base }
+  let row_base_px = row_tp + (row_t - row_tp + row_base * sc + 0.5 + tie_slack).floor()
   let origin_x = glyph_origin_x.v
   let carried_x = glyphs_carried[0]
   let m_x = carried_x - origin_x
+  let out_x = if direct { 0.0 } else { m_x }
   // With both translations in play, preserve the distinct addition orders
   // in glyph_sub and glyph_x at quarter-pixel boundaries.
   let same_x_assoc = (origin_x == 0.0 || carried_x == 0.0) && sc > 0.0
@@ -2763,6 +2772,9 @@ fn Ctx::emit_text_line_core(
     let slot = glyphs.find_slot(key)
     let cached = if slot >= 0 { glyphs.val_at(slot) } else { no_glyph }
     let g = if slot < 0 || glyph_other_scale(cached, sc_z) {
+      // A host call might reenter shaping or drop a glyph. Let the
+      // block path own the entire miss, including its short-frame flag.
+      if direct { return false }
       // A raster may create the atlas or recycle a shelf.
       let placed = glyph(key, sc_z)
       mono = text_cache.atlas
@@ -2782,6 +2794,7 @@ fn Ctx::emit_text_line_core(
         ready_hits += 1
       } else {
         no_glyph_hits += 1
+        if direct && cached.plot == -2 { return false }
         if cached.plot == -2 && shot_guard.v {
           atlas_ran_short(key, 0, 0)
         }
@@ -2799,7 +2812,7 @@ fn Ctx::emit_text_line_core(
         last_ox = g.ox
         last_ox_div = (g.ox * sc).round() / sc
       }
-      col_px / sc + last_ox_div + m_x
+      col_px / sc + last_ox_div + out_x
     } else {
       glyph_x(pen, g.ox, sc)
     }
@@ -2843,7 +2856,15 @@ fn Ctx::emit_text_line_core(
     if first < 0 {
       // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, its rounded
       // shapes' rects (60-63 and 40-51) among them, no picture, notch, turn or fade: push_inst's)
-      emit_text_first_clip(a, b, k)
+      if direct {
+        // view_blit writes only the square cut at tier zero.
+        square_glyph.blit_to(a, len=inst_size, dst_offset=b)
+        for j in 0..<4 {
+          a[b + 16 + j] = clip_stack[k + j].to_float()
+        }
+      } else {
+        emit_text_first_clip(a, b, k)
+      }
       first = b
     } else {
       a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
@@ -2884,7 +2905,11 @@ fn Ctx::emit_text_line_core(
   if no_glyph_hits > 0 {
     view::meter_add(view::WorkCount::GlyphNoGlyph, no_glyph_hits)
   }
+  true
 }
+
+// invar-process-global: immutable template with no rounded clip or effects
+let square_glyph : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
 
 fn emit_text_first_clip(a : FixedArray[Float], b : Int, k : Int) -> Unit {
   let cs = clip_stack
@@ -3232,7 +3257,8 @@ fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : 
     }
     paint_ahead_flush()
   }
-  self.emit_text_line_core(s, line_w, ascent, line_h, empty_shape_doubles, empty_shape_doubles, s.keys, ox, oy, color, alpha, center_in, unplaced, k, mono, empty_words_set)
+  self.emit_text_line_core(s, line_w, ascent, line_h, empty_shape_doubles, empty_shape_doubles, s.keys, ox, oy, color, alpha, center_in, unplaced, k, mono, empty_words_set, s.adv, n, false, 0.0)
+  ()
 }
 
 ///|

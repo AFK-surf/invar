@@ -1,0 +1,597 @@
+import "signals"
+import "view"
+
+///|
+/// The first two numbers warm both glyphs in each column. Later values
+/// change, then repeat. Their fixed boxes require no new measurement.
+fn direct_churn_frames(scale : Double, enabled : Bool) -> Array[Scene] {
+  let beat = signals::signal(0)
+  let ids : Array[view::NodeId] = []
+  let numbers = ["$121.21", "$212.12", "$111.22", "$222.11", "$111.22"]
+  let look = view::WordsLook::of(11.0, weight=400, wrap=false, tabular=Some(false))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(box : view::View) {
+      box.size(96.0, 192.0).clips(true)
+      box.box(fn(number : view::View) {
+        ids.push(number.id())
+        number.size(96.0, 24.0).offset((-3.125, -2.375))
+        number.words(fn() { numbers[beat.get()] }, look~)
+      })
+      for i in 0..<6 {
+        box.box(fn(cell : view::View) {
+          ids.push(cell.id())
+          cell.size(if i == 2 { 20.0 } else { 96.0 }, 24.0).radius(4.0)
+          cell.ground(fn() { if beat.get() % 2 == 0 { 0x773366FFL } else { 0x3A3405FFL } })
+          if i == 0 {
+            cell.words("Hello world", look~).words_centered(true).words_middle(true)
+          } else if i == 2 {
+            cell.words("Too wide to fit", look~)
+          } else if i == 3 {
+            cell.words("wrap this", look=view::WordsLook::of(11.0, wrap=true))
+          } else if i == 4 {
+            cell.edge((1.0, 0x778899FFL))
+          } else if i == 5 {
+            cell.box(fn(child : view::View) { child.size(12.0, 12.0).ground(0x332211FFL) })
+          }
+        })
+      }
+      box.box(fn(still : view::View) {
+        ids.push(still.id())
+        still.size(96.0, 24.0).ground(0x009977FFL)
+      })
+    })
+  }, w=160.0, h=210.0, scale~, begun=fn() {
+    tester_as_device()
+    set_view_blocks_enabled(enabled)
+  })
+  let style = view_words_style_for(None, look)
+  for i in 0..<num_table_probe_after {
+    shape("\{100000 + i}", 11.0, 400, style~)
+  }
+  let font = font_shape_entry(11.0, 400, style, 0.0, 0, 100, 0, false)
+  debug_assert(font.num_table is Some(nt) && nt.mode == 1, "warm numeric table")
+  let frames = [view_scene_last()]
+  let still = view_blocks.get(ids[7])
+  if enabled {
+    for id in ids {
+      debug_assert(view_blocks.contains(id), "first paint keeps each block")
+    }
+  }
+  for f in 1..=6 {
+    let before = view_paint_work.made
+    let cached = view_blocks.get(ids[0])
+    if f <= 4 { beat.set(f) }
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+    if enabled {
+      let direct = f >= 2 && f <= 4
+      for i in 0..<3 {
+        debug_assert(view_blocks.contains(ids[i]) != direct, "scale \{scale}, frame \{f}, leaf \{i}, direct \{direct}")
+      }
+      debug_assert(view_blocks.contains(ids[3]) && view_blocks.contains(ids[4]), "overflow and wrapping need blocks")
+      debug_assert(view_blocks.contains(ids[5]) && view_blocks.contains(ids[6]), "edges and parents need blocks")
+      debug_assert(still is Some(a) && view_blocks.get(ids[7]) is Some(b) && physical_equal(a, b), "static block reused")
+      if direct {
+        debug_assert(view_paint_work.made - before == 7, "count direct and ordinary makes once")
+        debug_assert(!font.map.contains(numbers[f]), "direct numbers never promoted")
+      }
+      if f == 6 {
+        debug_assert(cached is Some(a) && view_blocks.get(ids[0]) is Some(b) && physical_equal(a, b), "first still frame rebuilt")
+        debug_assert(view_paint_work.made == before, "no further makes at rest")
+      }
+    }
+  }
+  t.dispose()
+  frames
+}
+
+test "direct churn: three changing frames, first still frame and every instance bit" {
+  for scale in [1.0, 2.0, 3.0] {
+    let got = direct_churn_frames(scale, true)
+    let want = direct_churn_frames(scale, false)
+    for f in 0..<got.length() {
+      let a = got[f]
+      let b = want[f]
+      debug_assert(a.ninst > 0 && a.ninst == b.ninst, "scale \{scale}, frame \{f}, instance count")
+      for j in 0..<(a.ninst * inst_size) {
+        if a.inst[j].reinterpret_as_int() != b.inst[j].reinterpret_as_int() {
+          panic("scale \{scale}, frame \{f}, instance \{j / inst_size}, lane \{j % inst_size}: \{a.inst[j]} vs \{b.inst[j]}")
+        }
+      }
+    }
+  }
+}
+
+test "direct churn: changes are per paint and cleared with their node and window" {
+  let value = signals::signal(0)
+  let show = signals::signal(true)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v : view::View) {
+      ids.push(v.id())
+      v.size(20.0, 20.0).ground(fn() { 0x001122FFL + value.get().to_int64() * 256L })
+    }, at_once=true)
+  }, begun=tester_as_device)
+  let id = ids[0]
+  value.set(1)
+  t.frame()
+  t.frame()
+  value.set(2)
+  t.frame()
+  debug_assert(view_blocks.contains(id), "isolated change stays cached")
+  value.set(3)
+  t.frame()
+  debug_assert(!view_blocks.contains(id), "consecutive change goes direct")
+  show.set(false)
+  t.frame()
+  debug_assert(!view_changes.contains(id), "removed generation forgotten")
+  show.set(true)
+  t.frame()
+  let next = ids[1]
+  debug_assert(view_blocks.contains(next), "replacement starts cached")
+  value.set(4)
+  t.frame()
+  debug_assert(view_changes.contains(next), "replacement changed")
+  set_view_blocks_enabled(false)
+  debug_assert(view_changes.is_empty(), "forget with blocks")
+  view_block_changed(next, true)
+  view_block_changed(next, false)
+  debug_assert(view_changes.get(next) is Some(c) && !c.consecutive, "same-paint changes count once")
+  reset_globals()
+  debug_assert(view_changes.is_empty() && view_change_paint.v == 1, "reset all change history")
+  t.dispose()
+}
+
+test "direct churn: a late glyph miss rebuilds the entire block exactly once" {
+  let ink = signals::signal(0x336699FFL)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      ids.push(v.id())
+      v.size(100.0, 24.0).ground(ink).words("abcd", one_line=true)
+    })
+  }, begun=tester_as_device)
+  let id = ids[0]
+  ink.set(0x113355FFL)
+  t.frame()
+  let block = match view_blocks.get(id) {
+    Some(b) => b
+    None => panic("expected first change cached")
+  }
+  let last = block.kept.key[3]
+  text_cache.glyphs.remove(last)
+  let n = g().ninst
+  let made = view_paint_work.made
+  ink.set(0x224466FFL)
+  t.frame()
+  debug_assert(g().ninst == n && view_paint_work.made == made + 1, "no partial line or double count")
+  debug_assert(view_blocks.contains(id) && text_cache.glyphs.contains(last), "standard path rasterized and cached")
+  ink.set(0x335577FFL)
+  t.frame()
+  debug_assert(!view_blocks.contains(id) && g().ninst == n, "resident again")
+  t.dispose()
+}
+
+fn direct_assert_scenes_match(got : Scene, want : Scene, label : String) -> Unit {
+  debug_assert(got.ninst > 0 && got.ninst == want.ninst, "\{label}: instance count \{got.ninst} vs \{want.ninst}")
+  for j in 0..<(got.ninst * inst_size) {
+    let lane = j % inst_size
+    // (where in the atlas a glyph lies is no part of the picture)
+    if got.inst[j - lane + 5] == 1.0f && lane >= 12 && lane <= 15 { continue }
+    if got.inst[j].reinterpret_as_int() != want.inst[j].reinterpret_as_int() {
+      panic("\{label}, instance \{j / inst_size} (kind \{got.inst[j - lane + 5]}), lane \{lane}: \{got.inst[j]}, by its block \{want.inst[j]}")
+    }
+  }
+}
+
+///|
+/// A label told a few times running (from the second on drawn directly), then carried aside by part of a pixel while
+/// something moves, nothing of its own changing, then at rest: each paint's instances. `cleared`: what changed is
+/// forgotten before each paint, so that nothing is ever drawn directly.
+fn direct_then_carried(scale : Double, step : Double, cleared : Bool) -> Array[Scene] {
+  let beat = signals::signal(0)
+  let off = signals::signal(0.0)
+  let moving = signals::signal(false)
+  let texts = ["Loading 1", "Loading 2"]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clock : view::View) {
+      clock.width(fn() {
+        if moving.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    root.box(fn(card : view::View) {
+      card.size(160.0, 60.0).offset(fn() { (off.get(), off.get()) })
+      card.box(fn(label : view::View) {
+        label.size(96.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x773366FFL } else { 0x3A3405FFL } })
+        label.words(fn() { texts[beat.get() % 2] }, look=view::WordsLook::of(11.0, wrap=false))
+      })
+    })
+  }, w=220.0, h=160.0, scale~, begun=tester_as_device)
+  let frames : Array[Scene] = []
+  let paint = fn() {
+    if cleared { view_changes.clear() }
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+  }
+  // (both texts' glyphs drawn first)
+  beat.set(1)
+  paint()
+  paint()
+  for i in 2..=4 {
+    beat.set(i)
+    paint()
+  }
+  moving.set(true)
+  for i in 1..=5 {
+    off.set(i.to_double() * step / scale)
+    paint()
+  }
+  moving.set(false)
+  for _ in 0..<3 { paint() }
+  t.dispose()
+  frames
+}
+
+test "direct churn: a leaf drawn directly, then carried aside, moves as its block would" {
+  for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+    for step in [0.3, 0.5, 1.0] {
+      let got = direct_then_carried(scale, step, false)
+      let want = direct_then_carried(scale, step, true)
+      for f in 0..<got.length() {
+        direct_assert_scenes_match(got[f], want[f], "scale \{scale}, step \{step} px, frame \{f}")
+      }
+    }
+  }
+}
+
+///|
+/// A kept page whose label was drawn directly is switched away and brought back while moving off-pixel.
+/// Its edges must be treated as first seen (`take_held_again` -> `edges_anew`), matching the block path.
+fn direct_put_by_and_taken_back(scale : Double, step : Double, cleared : Bool) -> Array[Scene] {
+  let page = signals::signal(0)
+  let beat = signals::signal(0)
+  let off = signals::signal(0.0)
+  let moving = signals::signal(false)
+  let texts = ["Page A 1", "Page A 2"]
+  let label_id : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clock : view::View) {
+      clock.width(fn() {
+        if moving.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    root.pick(fn() { page.get() }, fn(v, k) {
+      if k == 0 {
+        label_id.push(v.id())
+        v.size(96.0, 24.0).offset(fn() { (off.get(), off.get()) })
+        v.ground(fn() { if beat.get() % 2 == 0 { 0x773366FFL } else { 0x3A3405FFL } })
+        v.words(fn() { texts[beat.get() % 2] }, look=view::WordsLook::of(11.0, wrap=false))
+      } else {
+        v.size(160.0, 60.0).ground(0x224466FFL)
+      }
+    }, keeps=true)
+  }, w=220.0, h=160.0, scale~, begun=tester_as_device)
+  let frames : Array[Scene] = []
+  let paint = fn() {
+    if cleared { view_changes.clear() }
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+  }
+  beat.set(1)
+  paint()
+  paint()
+  for i in 2..=4 {
+    beat.set(i)
+    paint()
+  }
+  if !cleared {
+    debug_assert(!view_blocks.contains(label_id[0]) && view_drawn_directly(label_id[0]), "label drawn directly before hiding")
+  }
+  page.set(1)
+  paint()
+  moving.set(true)
+  off.set(step / scale)
+  page.set(0)
+  paint()
+  for i in 2..=4 {
+    off.set(i.to_double() * step / scale)
+    paint()
+  }
+  moving.set(false)
+  for _ in 0..<2 { paint() }
+  t.dispose()
+  frames
+}
+
+test "direct churn: a leaf drawn directly, put by and held again, starts anew" {
+  for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+    for step in [0.3, 0.5, 1.0] {
+      let got = direct_put_by_and_taken_back(scale, step, false)
+      let want = direct_put_by_and_taken_back(scale, step, true)
+      for f in 0..<got.length() {
+        direct_assert_scenes_match(got[f], want[f], "held again scale \{scale}, step \{step} px, frame \{f}")
+      }
+    }
+  }
+}
+
+///|
+/// Fifty 12-character labels updated consecutively (so drawn directly), then shifted half a pixel at rest:
+/// rebuilding their blocks must respect `view_slide_budget` (32 glyphs/frame), matching the block path.
+test "direct churn: fifty leaves drawn directly keep the 32-glyph rephase budget" {
+  let beat = signals::signal(0)
+  let x = signals::signal(0.0)
+  let ids : Array[view::NodeId] = []
+  let texts : Array[String] = []
+  for i in 0..<50 {
+    texts.push(slide_unique(i, 12))
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.size(260.0, 1000.0).offset(fn() { (x.get(), 0.0) })
+      for i in 0..<50 {
+        let s = texts[i]
+        col.box(fn(label : view::View) {
+          ids.push(label.id())
+          label.size(220.0, 16.0).ground(fn() { if beat.get() % 2 == 0 { 0x334455FFL } else { 0x554433FFL } })
+          label.words(s, look=view::WordsLook::of(11.0, wrap=false))
+        })
+      }
+    })
+  }, w=280.0, h=1020.0, scale=2.0, begun=tester_as_device)
+  beat.set(1)
+  t.frame(ms=16.0)
+  beat.set(2)
+  t.frame(ms=16.0)
+  beat.set(3)
+  t.frame(ms=16.0)
+  for id in ids {
+    debug_assert(!view_blocks.contains(id) && view_drawn_directly(id), "expected direct leaf before shift")
+  }
+  let g0 = slide_glyph_count()
+  x.set(0.25) // 0.5 physical px at scale 2
+  let mut frames = 0
+  let mut most = 0
+  let mut first_drawn = 0
+  t.frame(ms=16.0)
+  first_drawn = slide_glyph_count() - g0
+  if first_drawn > most { most = first_drawn }
+  frames += 1
+  while slide_pending() > 0 && frames < 100 {
+    let before = slide_glyph_count()
+    t.frame(ms=16.0)
+    let drawn = slide_glyph_count() - before
+    if drawn > most { most = drawn }
+    frames += 1
+  }
+  debug_assert(most <= view_slide_budget, "expected <= \{view_slide_budget} glyphs/frame after direct draw, got \{most} (frames: \{frames}, first: \{first_drawn})")
+  debug_assert(slide_pending() == 0 && frames > 1, "expected settling spread over frames, pending=\{slide_pending()}, frames=\{frames}")
+  t.dispose()
+}
+
+test "direct churn: ineligible text cools down before ground emission and late miss stays retryable" {
+  let beat = signals::signal(0)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.size(160.0, 120.0)
+      col.box(fn(wraps : view::View) {
+        ids.push(wraps.id())
+        wraps.size(120.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } })
+        wraps.words(fn() { if beat.get() % 2 == 0 { "wrap 1" } else { "wrap 2" } }, look=view::WordsLook::of(11.0, wrap=true))
+      })
+      col.box(fn(wide : view::View) {
+        ids.push(wide.id())
+        wide.size(20.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } })
+        wide.words(fn() { if beat.get() % 2 == 0 { "Too wide 1" } else { "Too wide 2" } }, look=view::WordsLook::of(11.0, wrap=false))
+      })
+      col.box(fn(miss : view::View) {
+        ids.push(miss.id())
+        miss.size(120.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } })
+        miss.words("abcd", one_line=true)
+      })
+    })
+  }, w=180.0, h=140.0, scale=2.0, begun=tester_as_device)
+  beat.set(1)
+  t.frame(ms=16.0)
+  let miss_block = match view_blocks.get(ids[2]) {
+    Some(b) => b
+    None => panic("expected block for miss leaf")
+  }
+  let last_key = miss_block.kept.key[3]
+  text_cache.glyphs.remove(last_key)
+  beat.set(2)
+  t.frame(ms=16.0)
+  let now = view_change_paint.v
+  debug_assert(view_changes.get(ids[0]) is Some(c) && c.again > now, "wrapping text should cool down")
+  debug_assert(view_changes.get(ids[1]) is Some(c) && c.again > now, "overflowing text should cool down")
+  debug_assert(view_changes.get(ids[2]) is Some(c) && c.again == 0, "transient glyph miss should not cool down")
+  beat.set(3)
+  t.frame(ms=16.0)
+  debug_assert(!view_blocks.contains(ids[2]) && view_drawn_directly(ids[2]), "miss leaf goes direct once resident again")
+  t.dispose()
+}
+
+fn direct_fuzz_step(seed : Int) -> Int {
+  ((seed.to_int64() * 1103515245L + 12345L) & 0x7FFFFFFFL).to_int()
+}
+
+fn direct_device_fuzz(scale : Double, seed0 : Int, frames_n : Int, cleared : Bool) -> (Array[Scene], Int) {
+  let page = signals::signal(0)
+  let beat = signals::signal(0)
+  let off_x = signals::signal(0.0)
+  let off_y = signals::signal(0.0)
+  let moving = signals::signal(false)
+  let texts = ["Load 10", "Load 21", "987.65", "432.10"]
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clock : view::View) {
+      clock.width(fn() {
+        if moving.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    root.pick(fn() { page.get() }, fn(v, k) {
+      if k == 0 {
+        v.size(200.0, 90.0).offset(fn() { (off_x.get(), off_y.get()) })
+        for i in 0..<2 {
+          v.box(fn(label : view::View) {
+            ids.push(label.id())
+            label.size(110.0, 24.0).ground(fn() { if (beat.get() + i) % 2 == 0 { 0x663355FFL } else { 0x224433FFL } })
+            label.words(fn() { texts[(beat.get() + i) % 4] }, look=view::WordsLook::of(11.0, wrap=false))
+          })
+        }
+      } else {
+        v.size(200.0, 90.0).ground(0x112233FFL)
+      }
+    }, keeps=true)
+  }, w=240.0, h=140.0, scale~, begun=tester_as_device)
+  let frames : Array[Scene] = []
+  let mut seed = seed0
+  let mut direct_hits = 0
+  let paint = fn() {
+    if cleared { view_changes.clear() }
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+    if !cleared && page.untracked() == 0 {
+      for id in ids {
+        if view_drawn_directly(id) { direct_hits += 1 }
+      }
+    }
+  }
+  paint()
+  for f in 0..<frames_n {
+    seed = direct_fuzz_step(seed)
+    let op = (seed / 65536) % 10
+    if op < 5 {
+      beat.set(f + 1)
+    } else if op < 7 {
+      let s1 = direct_fuzz_step(seed)
+      seed = s1
+      let r = s1 / 65536
+      off_x.set((r % 7).to_double() * 0.3 / scale)
+      off_y.set(((r / 7) % 5).to_double() * 0.5 / scale)
+    } else if op == 7 {
+      moving.set(!moving.untracked())
+    } else {
+      page.set(1 - page.untracked())
+    }
+    paint()
+  }
+  t.dispose()
+  (frames, direct_hits)
+}
+
+test "direct churn: seeded device fuzz matches block path across motion and hiding" {
+  let mut total_direct = 0
+  for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+    for seed in [7, 42, 1337, 2027] {
+      let (got, hits) = direct_device_fuzz(scale, seed, 40, false)
+      let (want, _) = direct_device_fuzz(scale, seed, 40, true)
+      total_direct += hits
+      for f in 0..<got.length() {
+        direct_assert_scenes_match(got[f], want[f], "fuzz scale \{scale}, seed \{seed}, frame \{f}")
+      }
+    }
+  }
+  debug_assert(total_direct > 0, "expected fuzz to hit direct drawing")
+}
+// (to go at the end of view_direct_churn_test.pion, whose direct_assert_scenes_match it uses)
+
+///|
+/// A label told a few times running (from the second on drawn directly), its card then grown to `grown` and moved by
+/// part of a pixel in one and the same paint, as a card lifted under the pointer is, then moved on, then at rest: each
+/// paint's instances. `pictured`: a picture of another tree taken before it moves. `cleared`: what changed is forgotten
+/// before each paint, so that nothing is ever drawn directly.
+fn direct_then_lifted(scale : Double, step : Double, grown : Double, pictured : Bool, cleared : Bool) -> Array[Scene] {
+  let beat = signals::signal(0)
+  let off = signals::signal(0.0)
+  let big = signals::signal(1.0)
+  let moving = signals::signal(false)
+  let texts = ["Loading 1", "Loading 2"]
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clock : view::View) {
+      clock.width(fn() {
+        if moving.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    root.box(fn(card : view::View) {
+      card.size(160.0, 60.0).offset(fn() { (off.get(), off.get()) }).scale(fn() { big.get() })
+      card.box(fn(label : view::View) {
+        ids.push(label.id())
+        label.size(96.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x773366FFL } else { 0x3A3405FFL } })
+        label.words(fn() { texts[beat.get() % 2] }, look=view::WordsLook::of(11.0, wrap=false))
+      })
+    })
+  }, w=220.0, h=160.0, scale~, begun=tester_as_device)
+  let frames : Array[Scene] = []
+  let paint = fn() {
+    if cleared { view_changes.clear() }
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+  }
+  // (both texts' glyphs drawn first)
+  beat.set(1)
+  paint()
+  paint()
+  for i in 2..=4 {
+    beat.set(i)
+    paint()
+  }
+  if !cleared {
+    debug_assert(!view_blocks.contains(ids[0]) && view_drawn_directly(ids[0]), "the label drawn directly before its card moves")
+  }
+  if pictured {
+    // (its tree has more boxes that draw nothing than the window's has nodes: one of them has the label's index)
+    take_picture("direct churn", 40.0, fn(b : view::View) {
+      for _ in 0..<16 { b.box(fn(e) { e.size(2.0, 1.0) }) }
+      b.box(fn(e) { e.size(2.0, 1.0).ground(0x112233FFL) })
+    }, fn(_) { () })
+  }
+  moving.set(true)
+  big.set(grown)
+  for i in 1..=5 {
+    off.set(i.to_double() * step / scale)
+    paint()
+  }
+  moving.set(false)
+  for _ in 0..<3 { paint() }
+  t.dispose()
+  frames
+}
+
+fn direct_lifted_matches(grown : Double, pictured : Bool, label : String) -> Unit {
+  for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+    for step in [0.3, 0.5, 1.0] {
+      let got = direct_then_lifted(scale, step, grown, pictured, false)
+      let want = direct_then_lifted(scale, step, grown, pictured, true)
+      for f in 0..<got.length() {
+        direct_assert_scenes_match(got[f], want[f], "\{label}: scale \{scale}, step \{step} px, frame \{f}")
+      }
+    }
+  }
+}
+
+test "direct churn: a leaf drawn directly, then lifted (its card grown as it moves), moves as its block would" {
+  direct_lifted_matches(1.04, false, "lifted")
+}
+
+test "direct churn: a leaf drawn directly, then its card shrunk as it moves, moves as its block would" {
+  direct_lifted_matches(0.97, false, "shrunk")
+}
+
+test "direct churn: a picture of another tree taken before a leaf drawn directly moves leaves it as its block would" {
+  direct_lifted_matches(1.0, true, "a picture taken")
+}

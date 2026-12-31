@@ -4620,20 +4620,15 @@ fn num_text_fp(text : String, n : Int) -> Int64 {
   if h == 0L { 1L } else { h }
 }
 
-fn shape_num_fast_from_slots(
-  text : String,
-  n : Int,
-  nt : NumTable,
-  font : FontShapes,
-  shapes : collections::OrderedMap[String, Shaped],
-) -> Option[Shaped] {
+///|
+/// Expand the certified slots in the same order for shaping and painting.
+/// The last glyph of a pair-kerned line uses its single advance.
+fn num_expand_slots(n : Int, nt : NumTable, adv : Array[Double], keys : Array[Int]) -> Double {
   let alpha_n = nt.alpha_n
   let s_adv = nt.single_adv
   let s_key = nt.single_key
   let p_adv = nt.pair_adv
   let slots = num_slot_scratch
-  let adv = Array::make(n, 0.0)
-  let keys = Array::make(n, 0)
   let mut sum = 0.0
   let mut prev_ci = slots[0]
   if nt.mode == 2 {
@@ -4658,6 +4653,46 @@ fn shape_num_fast_from_slots(
       keys[i] = s_key[ci]
     }
   }
+  sum
+}
+
+// invar-process-global: borrowed only between num_direct_width and the
+// end of the resident-glyph loop. No host call can run while borrowed.
+let num_direct_adv : Array[Double] = Array::make(num_table_max_len, 0.0)
+// invar-process-global: the corresponding keys for that one line
+let num_direct_keys : Array[Int] = Array::make(num_table_max_len, 0)
+
+///|
+/// A warm, certified line that needs no layout, promotion or ahead work.
+/// Let shape handle existing entries (including host-shaped ones), stale
+/// certificates and probes. Nothing is inserted into the shapes map here.
+fn num_direct_width(words : String, size : Double, weight : Int, style : Int, spacing : Double) -> Double {
+  let n = words.length()
+  let st = shape_style(style, spacing)
+  guard !text_cache.read_only && num_table_admissible(false, 0, spacing, st) &&
+  !laid_ahead_enabled() else { return -1.0 }
+  words_shaped_in.get()
+  let (slot, pct, off) = match effective_cjk(st, Option::None) {
+    Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
+    None => (0, 100, 0)
+  }
+  guard font_shape_entry_peek(size, weight, st, spacing, slot, pct, off, false) is Some(font) &&
+  font.num_table is Some(nt) && nt.mode != 3 && num_table_host_valid(font) &&
+  !font.map.contains(words) && num_fill_slots(words, n, if nt.full { 16 } else { 10 }) else { return -1.0 }
+  num_expand_slots(n, nt, num_direct_adv, num_direct_keys)
+}
+
+fn shape_num_fast_from_slots(
+  text : String,
+  n : Int,
+  nt : NumTable,
+  font : FontShapes,
+  shapes : collections::OrderedMap[String, Shaped],
+) -> Option[Shaped] {
+  let adv = Array::make(n, 0.0)
+  let keys = Array::make(n, 0)
+  let alpha_n = nt.alpha_n
+  let sum = num_expand_slots(n, nt, adv, keys)
   let mut callback_ran = false
   if !text_cache.defer_glyphs && text_cache.fresh.length() < glyphs_ahead_most {
     callback_ran = true

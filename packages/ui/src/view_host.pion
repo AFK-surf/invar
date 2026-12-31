@@ -1678,7 +1678,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   old_box_owners.clear()
   old_whole.v = true
   old_around.v = false
-  view_blocks.clear()
+  view_blocks_clear()
   vb_spare_clear()
   view_slide_lost.clear()
   edge_sets.clear()
@@ -2892,20 +2892,71 @@ fn vb_take_kept(cap : Int) -> KeptGlyphs {
 }
 
 ///|
-/// What the tree changed of its instances since they were last taken, taken: each made again as it is painted, what was
-/// let go letting go of what it drew. Whoever brought the tree to its moment (view_brought, Tree::bring_to as an input
-/// finds things), what it changed is the paint's to take: whether it changed anything.
-fn view_changes_taken(tree : view::Tree) -> Bool {
-  let changed = tree.take_changed()
+/// A change to a previously painted block. Several inputs can bring the tree
+/// before a single paint. Count all of them once, and never count the mount.
+struct ViewChange {
+  mut paint : Int
+  mut consecutive : Bool
+  // (drawn directly since its block was let go: where its words were drawn from then, as its block would keep it)
+  mut drawn : Bool
+  mut ux : Double
+  mut uy : Double
+  // (what it draws cannot go directly as last checked: skip direct tries until this paint)
+  mut again : Int
+}
+
+///|
+/// Whether node `id` was drawn before, though no block of it is kept: directly (Ctx::view_direct_leaf).
+fn view_drawn_directly(id : view::NodeId) -> Bool {
+  !view_changes.is_empty() && view_changes.get_at(id.at, id.gen) is Some(c) && c.drawn
+}
+
+fn view_blocks_clear() -> Unit {
+  view_blocks.clear()
+  view_changes.clear()
+  view_change_paint.v = 1
+}
+
+///|
+fn view_block_changed(id : view::NodeId, had_block : Bool) -> Unit {
+  let paint = view_change_paint.v
+  match view_changes.get_at(id.at, id.gen) {
+    Some(c) => {
+      c.drawn = false
+      if c.paint != paint {
+        c.consecutive = c.paint == paint - 1
+        c.paint = paint
+      }
+    }
+    None => if had_block {
+      view_changes.put(id, ViewChange::{ paint, consecutive: false, drawn: false, ux: 0.0, uy: 0.0, again: 0 })
+    }
+  }
+}
+
+///|
+/// Only a nonempty batch can invalidate blocks or their retained tiles.
+fn view_blocks_changed(tree : view::Tree, changed : Array[view::NodeId]) -> Unit {
   let lp_tiled = last_paint.v.tiles_held != 0
+  let track = view_blocks_enabled.v && !inst_owners_kept() &&
+  !shooting.v && !looks_ref_pass.v && !dry_run_glyphs.v && dr.mode == 0
   for id in changed {
     if !view_block_poison.v {
       match view_blocks.take_at(id.at, id.gen) {
         Option::Some(b) =>
         if !view_slide_lost.contains_at(id.at, id.gen) {
+          // Ignore blocks already known to need a paragraph or a cut.
+          // A later plain line starts a fresh run of changes.
+          if track && (b.bits & (vb_y_sorted_glyphs | vb_has_cut)) == 0L &&
+          (!b.kept.shared || b.kept.is_empty()) {
+            view_block_changed(id, true)
+          }
           vb_recycle_block(b)
         }
-        Option::None => ()
+        // A directly drawn leaf has no block to invalidate.
+        Option::None => if track && !view_changes.is_empty() {
+          view_block_changed(id, false)
+        }
       }
     }
     if lp_tiled {
@@ -2921,13 +2972,24 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
       }
     }
   }
+}
+
+///|
+/// What the tree changed of its instances since they were last taken, taken: each made again as it is painted, what was
+/// let go letting go of what it drew. Whoever brought the tree to its moment (view_brought, Tree::bring_to as an input
+/// finds things), what it changed is the paint's to take: whether it changed anything.
+fn view_changes_taken(tree : view::Tree) -> Bool {
+  let changed = tree.take_changed()
+  if !changed.is_empty() {
+    view_blocks_changed(tree, changed)
+  }
   // (what is held again is drawn where it is now as what is made there is: its edges not kept as far from where they are
   // laid out as they were where it was last drawn)
   for id in tree.take_held_again() {
     edge_sets.remove_at(id.at, id.gen)
     line_sets.remove_at(id.at, id.gen)
     last_paint_remove_at(id.at, id.gen)
-    if view_blocks.contains_at(id.at, id.gen) {
+    if view_blocks.contains_at(id.at, id.gen) || view_drawn_directly(id) {
       edges_anew.put(id, true)
     }
   }
@@ -2938,6 +3000,9 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     let at = id.at
     let gen = id.gen
     view_blocks.remove_at(at, gen)
+    if !view_changes.is_empty() {
+      view_changes.remove_at(at, gen)
+    }
     edge_sets.remove_at(at, gen)
     line_sets.remove_at(at, gen)
     ride_let_go(id)
@@ -7253,6 +7318,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     view_slide_lost.clear()
   }
   if !self.edges_unkept() {
+    if view_change_paint.v == 2147483647 {
+      view_changes.clear()
+      view_change_paint.v = 1
+    } else {
+      view_change_paint.v += 1
+    }
     edges_drawn_at.v = self.clock
     if !view_slide_moving.v {
       edges_still_at.v = self.clock
@@ -7619,6 +7690,184 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   self.view_drawn_at(tree, p, x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap, pre_content=Some(c))
 }
 
+let direct_words_retry : Int = 0
+let direct_words_drawn : Int = 1
+let direct_words_never : Int = 2
+let direct_cooldown_paints : Int = 60
+
+///|
+/// Emit the leaf's ground fill in local coordinates before any words.
+fn Ctx::view_direct_ground(self : Ctx, p : view::PaintNode, x : Double, y : Double) -> Unit {
+  if (p.ground & 0xFFL) != 0L {
+    self.emit_rect(0.0 + x, 0.0 + y, p.w, p.h, p.radius, p.ground, 0.0, p.edge_color, 1.0)
+    self.apply_corners_last(p.corners)
+  }
+}
+
+///|
+/// The leaf will be drawn once, in its final clip. Anything that needs a
+/// second pass, a retained owner, a moving glyph phase or another clip
+/// stays on the block path. In particular a shot never borrows this state.
+fn Ctx::view_direct_leaf(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, change : ViewChange) -> Bool {
+  let id = p.id
+  let at = p.at
+  let k = clip_top()
+  guard view_blocks_enabled.v && !view_block_poison.v && !self.edges_unkept() && dr.mode == 0 &&
+  !rec_whole.v && halos.gather is None && glyph_look.v is None && glyphs_kept.v is None &&
+  !inst_owners_kept() && !self.set_off && !view_slide_moving.v && !view_slide_lost.contains(id) &&
+  row_riding.v is None && list_riding.v is None && row_band.v is None &&
+  glass_paint.ink_r == 0.0 && !glass_paint.ink_line && !glass_share_open() &&
+  lift_shadow_uncut.v is None && k >= 0 && clip_tier(k) == 0 && clip_out_top() < 0 &&
+  !p.has_image && !p.has_picture && !p.has_glass && !p.hosted && p.bones == 0L &&
+  p.blur == 0.0 && !p.has_shadow && p.shadow_blur == 0.0 && p.drop_reach == 0.0 &&
+  !p.has_runs && !p.has_extra_draw && !p.has_words_drawn && !p.adaptive_ink &&
+  p.edge_w == 0.0 && p.ring_w == 0.0 && !tree.has_notch_at(at) && !tree.has_words_edge_at(at) &&
+  tree.plain_paint_leaf_at(at, id.gen) && !tree_draws_overlay_at(at, id.gen) &&
+  !(tree.node_looks_n > 0 && tree.has_node_look(at)) && view_cycle_looks.is_empty() &&
+  !tree.node_cycles(id) && tree.magnifies_of(id) is None && tree.shadows_of(id).is_empty() &&
+  tree.gradient_of(id) is None && tree.inset_shadows_of(id).is_empty() else { return false }
+  if p.has_words_or_runs {
+    let status = self.view_direct_words(tree, p, x, y, k)
+    if status != direct_words_drawn {
+      if status == direct_words_never {
+        let cur = view_change_paint.v
+        change.again = if cur > 2147483647 - direct_cooldown_paints { 2147483647 } else { cur + direct_cooldown_paints }
+      }
+      return false
+    }
+  } else {
+    self.view_direct_ground(p, x, y)
+  }
+  view_plain_forget(id)
+  if !inst_owners.tree_words.is_empty() {
+    inst_owners.tree_words.remove(id)
+  }
+  true
+}
+
+///|
+/// One line, with its pen and baseline local until the final pixel snap.
+/// The numeric scratch is filled after metrics and consumed before any
+/// further host call. Ground is emitted only after eligibility passes.
+/// Returns `direct_words_drawn` on success, `direct_words_never` when the
+/// text itself is ineligible (caller may cool down retries), or
+/// `direct_words_retry` on a transient fallback such as a missing glyph.
+fn Ctx::view_direct_words(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, clip : Int) -> Int {
+  guard view_words_one_line.v && words_zoom.v == 1.0 && self.scale > 0.0 &&
+  glyphs_carried[0] == 0.0 && glyphs_carried[1] == 0.0 && !text_runs.on &&
+  !paint_faults.v.short && !paint_ahead_able() else { return direct_words_retry }
+  let pw = view_paint_words_cur
+  tree.fill_paint_words(p.at, pw)
+  let words = pw.words
+  let look = pw.words_look
+  guard words != "" && !look.wrap && !pw.ellipsis_past && !pw.words_rtl &&
+  !pw.words_trim && !pw.words_optical && !pw.words_optical_ink else { return direct_words_never }
+  let (tx, ty, tw, th, mid) = if p.words_framed {
+    words_box_of(tree, p.id, p.w, p.h)
+  } else {
+    (0.0, 0.0, p.w, p.h, false)
+  }
+  let scale = tree.words_scale_of(p.id)
+  let size = view_sp(scale, look.size)
+  let line = view_line(scale, look)
+  let style = view_words_style_for(pw.words_tabular, look, face=pw.words_face)
+  let spacing = view_spacing(scale, look)
+  let center = words_align_in(pw.words_center, false, tw)
+  let ink = if pw.ink < 0L { tree_theme_fg_untracked() } else { pw.ink }
+  let n = words.length()
+  if n >= 2 && n <= num_table_max_len && words.code_unit_at(0) < 128 && num_char_lut[words.code_unit_at(0)] >= 0 {
+    let set_at = words_line_set(size, look.weight, style, line, false)
+    let w = num_direct_width(words, size, look.weight, style, spacing)
+    if w > 0.0 {
+      if !(w <= tw + 0.5) { return direct_words_never }
+      let top = ty + words_mid(th, set_at.line_h + set_at.extra, mid) + 0.0
+      let from = self.ninst
+      self.view_direct_ground(p, x, y)
+      let prev = glyph_origin_x.v
+      glyph_origin_x.v = x
+      let drawn = self.emit_text_line_core(empty_shaped, w, set_at.ascent, set_at.line_h, empty_shape_doubles,
+        empty_shape_doubles, num_direct_keys, tx, top, ink, 1.0, center, empty_unplaced_glyphs,
+        clip, false, empty_words_set, num_direct_adv, n, true, y)
+      glyph_origin_x.v = prev
+      if drawn {
+        return direct_words_drawn
+      }
+      self.ninst = from
+      return direct_words_retry
+    }
+  }
+  if has_nl(words) { return direct_words_never }
+  let (s, w) = view_words_one_line_shaped_w(words, look, size, style, spacing, tw)
+  guard !physical_equal(s, empty_shaped) && !s.has_mono_clamped() &&
+  (s.keys.length() == s.count() || !style_is_mono(style)) else { return direct_words_never }
+  let set_at = words_line_set(size, look.weight, style, line, s.has_cjk())
+  let top = ty + words_mid(th, set_at.line_h + set_at.extra, mid) + 0.0
+  let from = self.ninst
+  self.view_direct_ground(p, x, y)
+  let prev = glyph_origin_x.v
+  glyph_origin_x.v = x
+  let drawn = self.emit_text_line_core(s, w, set_at.ascent, set_at.line_h, empty_shape_doubles,
+    empty_shape_doubles, s.keys, tx, top, ink, 1.0, center, empty_unplaced_glyphs,
+    clip, false, empty_words_set, s.adv, s.count(), true, y)
+  glyph_origin_x.v = prev
+  if drawn {
+    return direct_words_drawn
+  }
+  self.ninst = from
+  direct_words_retry
+}
+
+///|
+/// The block of what was drawn directly in the last paint, made as that paint would have made it: what it is drawn
+/// from now asks where it was, and how its glyphs lay there (Ctx::view_glyph_phase_ok).
+fn Ctx::view_direct_block(self : Ctx, tree : view::Tree, p : view::PaintNode, scale : Double, zoom : Double) -> Option[ViewBlock] {
+  guard !self.edges_unkept() && view_changes.get_at(p.id.at, p.id.gen) is Some(c) && c.drawn else { return None }
+  c.drawn = false
+  guard zoom == 1.0 else { return None }
+  // (as big as it was then, whatever it grows to now)
+  let now_scale = self.scale
+  let now_zoom = words_zoom.v
+  self.scale = scale
+  words_zoom.v = zoom
+  push_unclipped()
+  let prev = glyph_origin_x.v
+  glyph_origin_x.v = c.ux + glyphs_carried[0]
+  let ink_r = glass_paint.ink_r
+  let ink_line = glass_paint.ink_line
+  glass_paint.ink_r = 0.0
+  glass_paint.ink_line = false
+  let short_before = paint_faults.v.short
+  paint_faults.v.short = false
+  let b = self.view_made(tree, p, None, edge_after=false, edge_dashed=false, glyph_scale=self.scale, glyph_zoom=words_zoom.v, alpha=1.0, no_split_shapes=false, base_scale=self.scale, ring_seam=(0.0, 0.0), fills_at=None)
+  let short = paint_faults.v.short
+  paint_faults.v.short = short_before || short
+  glass_paint.ink_r = ink_r
+  glass_paint.ink_line = ink_line
+  glyph_origin_x.v = prev
+  pop_clip()
+  self.scale = now_scale
+  words_zoom.v = now_zoom
+  if short { return None }
+  b.uy = c.uy
+  b.set_want_uy(c.uy)
+  view_blocks.put(p.id, b)
+  Some(b)
+}
+
+///|
+/// A plain block replaces any pictures or animated shapes the node used to have.
+fn view_plain_forget(id : view::NodeId) -> Unit {
+  if !view_pictures.is_empty() {
+    view_pictures.remove(id)
+  }
+  if !view_shape_motion.is_empty() {
+    view_shape_motion.remove(id)
+  }
+  if !view_big_fills.is_empty() {
+    view_big_fills.remove(id)
+  }
+}
+
 ///|
 /// What node `p` draws itself where the tree is painted (Ctx::view_paint, Ctx::tree_shot_paint),
 /// drawn at (`x`, `y`) as big as `s`, laid out at (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground
@@ -7645,6 +7894,9 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   // what it holds drawn as ever)
   if !view_draws_at(draws_any, cat, cgen) {
     view_blocks.remove_at(cat, cgen)
+    if !view_changes.is_empty() {
+      view_changes.remove_at(cat, cgen)
+    }
     if last_paint.v.tiles_held != 0 {
       last_paint_clear_tiles_at(cat, cgen)
     }
@@ -7700,7 +7952,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     // is drawn, Ctx::transform_insts_clip)
     let slide_ok = s > 0.0 && turn == 0.0
     view_slide_deferred.v = false
-    let kept_block = if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }
+    let kept_block = if view_blocks_enabled.v && !has_image {
+      match view_blocks.get_at(cat, cgen) {
+        Some(b) => Some(b)
+        None => if view_drawn_directly(cid) { self.view_direct_block(tree, p, prev_scale, prev_zoom) } else { None }
+      }
+    } else {
+      Option::None
+    }
     // (taken at another phase in place: none of its own look on its glyphs (View::glyphs_by) nor a halo drawn of where they
     // were set (View::words_halo); slid as one piece: none of its own look on its glyphs, its halo moving with them. Asked
     // only where glyphs are drawn from what was kept or may be made: a kept block with none needs neither)
@@ -7709,6 +7968,21 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       _ => tree.glyphs_of(cid) is Option::None
     }
     let plain_glyphs = halo_w <= 0.0 && rigid_glyphs
+    if kept_block is None && !view_changes.is_empty() &&
+    view_changes.get_at(cat, cgen) is Some(change) && change.paint == view_change_paint.v && change.consecutive && change.paint >= change.again &&
+    s == 1.0 && a == 1.0 && turn == 0.0 && !has_turn && !ancestor_post_xform && allow_snap &&
+    !no_split_shapes && pre_content is None && !ground_drawn.reshaped() &&
+    plain_glyphs && !edge_after && !edge_dashed && ring_seam.0 == 0.0 && ring_seam.1 == 0.0 &&
+    x == ux && y == uy && self.view_direct_leaf(tree, p, x, y, change) {
+      // A reused subtree would skip the first still frame. Visit it once
+      // more then, so it gets its ordinary block back immediately.
+      last_paint_leans(-1)
+      view_paint_work.made += 1
+      change.drawn = true
+      change.ux = origin_x
+      change.uy = origin_y
+      return no_view_rings
+    }
     if kept_block is Some(b) && (b.bits & vb_y_sorted_glyphs) != 0L &&
     clip_glyphs && s == 1.0 && a == 1.0 && turn == 0.0 && !has_turn && !ancestor_post_xform &&
     plain_glyphs && !has_picture && !has_glass && !adaptive_ink && !edge_after && !edge_dashed &&
@@ -10880,17 +11154,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         }
       }
     }
-    Option::None => {
-      if !view_pictures.is_empty() {
-        view_pictures.remove(cid)
-      }
-      if !view_shape_motion.is_empty() {
-        view_shape_motion.remove(cid)
-      }
-      if !view_big_fills.is_empty() {
-        view_big_fills.remove(cid)
-      }
-    }
+    Option::None => view_plain_forget(cid)
   }
   inst_owners.painting = was
   inst_owners.tree_painting_at = was_tree_at
