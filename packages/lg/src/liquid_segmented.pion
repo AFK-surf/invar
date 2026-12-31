@@ -479,11 +479,16 @@ pub fn liquid_segmented_node(
                       let _ = seg
                       .grow(view::Live::Is(1.0))
                       .basis(view::Live::Is(Some(0.0)))
-                      .padding(view::Live::By(fn() {
+                    }
+                  }
+                  // Pad the content itself so overlays still span the full tab.
+                  let pad_content = fn(content : view::View) -> Unit {
+                    if widths is None {
+                      content.padding(fn() {
                         let sw = geom_of(idx).1
                         let px = if sw > 0.0 && sw < 86.0 { 4.0 } else { ctrl_seg_px }
                         (px, 0.0, px, 0.0)
-                      }))
+                      })
                     }
                   }
                   seg
@@ -499,8 +504,17 @@ pub fn liquid_segmented_node(
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
                   .lies_along(view::Live::Is(view::Lies::Middle))
                   match render_item {
-                    Some(draw_item) => draw_item(seg, idx, fn() { it.chosen() })
+                    Some(draw_item) => {
+                      let _ = seg.box(fn(face) {
+                        face.fill().fills_across(true).center()
+                        pad_content(face)
+                        draw_item(face, idx, fn() { it.chosen() })
+                        // A renderer can bind a button to the face itself. Only the tab owns input and semantics.
+                        face.presses(false).hides(true)
+                      })
+                    }
                     None => {
+                      pad_content(seg)
                       let _ = seg.box(fn(w : view::View) -> Unit {
                         let _ = w
                         .words(view::Live::By(fn() { item_sig.get().1 }))
@@ -519,30 +533,30 @@ pub fn liquid_segmented_node(
                       })
                     }
                   }
-                  seg.box(fn(hit : view::View) -> Unit {
-                    let _ = hit.over(view::Live::Is(true)).gesture(
-                      ui::touch_slop(),
-                      press=fn(d : view::Drag) -> Unit {
-                        dd.set_hi(last_fn())
-                        let (ix0, _, _) = geom_of(idx)
-                        strip_origin_x.v = d.wx - (ix0 + d.x)
-                        pressed_idx.v = idx
-                        did_drag.v = false
-                        lifted_before_press.v = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
-                        if !no_lens() {
-                          lifted.v = true
-                          holding.set(true)
-                          lift()
-                          dd.update_value(pos_at(d.wx))
-                        } else {
-                          lifted.v = false
-                        }
-                      },
-                      tap=fn(_d : view::Drag) -> Unit { end_on(Some(pressed_idx.v)) },
-                      hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
-                      drag=on_drag,
-                    )
-                  })
+                  // The item already spans the full hit area. Its gesture must hold the
+                  // visible words, including custom content, so a named tap can reach them.
+                  seg.gesture(
+                    ui::touch_slop(),
+                    press=fn(d : view::Drag) -> Unit {
+                      dd.set_hi(last_fn())
+                      let (ix0, _, _) = geom_of(idx)
+                      strip_origin_x.v = d.wx - (ix0 + d.x)
+                      pressed_idx.v = idx
+                      did_drag.v = false
+                      lifted_before_press.v = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
+                      if !no_lens() {
+                        lifted.v = true
+                        holding.set(true)
+                        lift()
+                        dd.update_value(pos_at(d.wx))
+                      } else {
+                        lifted.v = false
+                      }
+                    },
+                    tap=fn(_d : view::Drag) -> Unit { end_on(Some(pressed_idx.v)) },
+                    hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
+                    drag=on_drag,
+                  )
                   seg.show(fn() { it.focus_shown() }, fn(ring : view::View) -> Unit {
                     let _ = ring
                     .over(view::Live::Is(true))
