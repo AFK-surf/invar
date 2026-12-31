@@ -92,6 +92,29 @@ class DownstreamRedlines(unittest.TestCase):
         d = self.app.audit()
         return sorted((f, ln) for c, f, ln, _ in redlines(d) if c == code), d
 
+    def test_literal_filter(self):
+        self.app.write("native/public.h", "void WinHttpOpen();\n")
+        self.app.write("native/safe.c", "winhttpopen(); MOONBIT_INCREF(); MB_POST();\n")
+        self.app.write("src/safe.pion", 'let value = ui::ENV("__key")\n')
+        with mock.patch.object(CLI, "_blank_source", side_effect=AssertionError("no candidate")):
+            self.assertEqual(self.app.audit(), [])
+
+        # One candidate per file. A second rule must not hide a missing literal.
+        hits = []
+
+        def case(path, text, code):
+            self.app.write(path, text)
+            hits.append((code, path, 1, "error"))
+
+        case("native/import.h", '#import /* gap */ "sub/moonbit.h"', E019)
+        for name in (*CLI._E019_PRIVATE, "moonbit_incref", "moonbit_decref", "pion_mb_bytes_len", "pion_mb_string_x"):
+            case(f"src/{name}.pion", f'extern "C" fn f() -> Unit = "{name}"', E019)
+        for name in CLI._E020_FIX:
+            case(f"native/{name}.m", f"/* prefix */{name}();", E020)
+        case("src/lookup.pion", 'ui::env(/* a /* b */ c */\n"__q")', E022)
+        case("web/value.ts", 'hostapi::env( /* comment */ "__q")', E022)
+        self.assertEqual(redlines(self.app.audit()), sorted(hits))
+
     def test_e019_legacy_bridge_and_private_symbols(self):
         self.app.write("native/glue.c", "\n".join([
             '#include "moonbit.h"',                               # 1 hit
@@ -682,6 +705,31 @@ class GlassGate(unittest.TestCase):
         if locked_unreadable:
             self.assertFalse(out["locked"]["ok"])
             self.assertIn("INVAR_E013_UNUSED_DEPENDENCY", [x["code"] for x in out["locked"]["diagnostics"]])
+
+
+class ReactiveCallChains(unittest.TestCase):
+    def test_shared_calls_keep_first_shortest_path(self):
+        graph = {"left": ["right"], "right": ["left", "write"], "quiet": ["quiet", "leaf"],
+                 "other": ["write"], "leaf": []}
+        find = CLI._call_chain_finder(graph, lambda name: name == "write")
+
+        def calls(*names):
+            return [{"target": n} for n in names]
+
+        self.assertIsNone(find(calls("quiet")))
+        self.assertIsNone(find(calls("leaf", "quiet")))
+        self.assertEqual(find(calls("left", "other")), ["other", "write"])
+        # The previous search stopped before following right. Both cycle
+        # entries must remain reachable, including a tie in direct-call order.
+        self.assertEqual(find(calls("left")), ["left", "right", "write"])
+        self.assertEqual(find(calls("right", "other")), ["right", "write"])
+        self.assertEqual(find(calls("other", "right")), ["other", "write"])
+        self.assertEqual(find(calls("right", "write")), ["write"])
+        hidden = CLI._call_chain_finder(graph, lambda name: name == "write", {"right"})
+        self.assertIsNone(hidden(calls("left")))
+        self.assertEqual(find(calls("left")), ["left", "right", "write"])
+        self.assertEqual(CLI._call_chain_finder(graph, lambda name: name == "leaf")(calls("quiet")),
+                         ["quiet", "leaf"])
 
 
 class StructSignalsDep(unittest.TestCase):

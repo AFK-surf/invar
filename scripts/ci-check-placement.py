@@ -291,6 +291,8 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
             return next((i for i in range(start_at, len(seq)) if seq[i].startswith(prefix)), -1)
 
         if is_seed:
+            if '(cd packages/host_remote/tests && CC=clang "$PIONC" build ' not in job_text:
+                errors.append(f"ci.yml:{job_name} must use the same guest compiler as host_remote/tests/check.sh")
             warmup = 'python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" --json'
             start = position(warmup + " >")
             ready = position('wait "$CHILD"')
@@ -398,6 +400,10 @@ LINUX_EXACT_CAS = (
     "CAS_EXACT_HIT: ${{ startsWith(steps.cas-cache.outputs.cache-matched-key, "
     "format('{0}-full-', steps.pion-env.outputs.cas_base)) }}"
 )
+LINUX_FULL_RUN = (
+    "CAS_FULL_RUN: ${{ steps.cas-cache.outcome == 'success' && "
+    "contains(steps.cas-cache.outputs.cache-matched-key, '-full-run-') }}"
+)
 
 
 @functools.lru_cache(maxsize=32)
@@ -422,8 +428,16 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
 
     pure_run = position('PION_NO_FAST_LD=1 python3 scripts/invar test "${PURE_ARGS[@]}" --json >')
     apt_wait = position('while [ ! -f "${{ runner.temp }}/apt.rc" ]; do')
-    if not 0 <= position("export PION_JOBS=2") < position("export PION_NO_TEST_CACHE=1") < pure_run:
-        errors.append("ci.yml:linux-x86_64 must limit concurrent builds and avoid test result lookups in the pure suite")
+    if not 0 <= position("export PION_JOBS=2") < pure_run:
+        errors.append("ci.yml:linux-x86_64 must limit concurrent builds")
+    guard = 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then'
+    gate = position(guard)
+    pure_start = next((i for i, line in enumerate(lines)
+                       if line.startswith("SECONDS=0; trap ") and '"$CI_JSON_DIR/ws_test_pure.ready"' in line), -1)
+    if (LINUX_FULL_RUN not in lines or not 0 <= pure_start < gate < pure_run
+            or lines[gate:gate + 3] != [guard, "export PION_NO_TEST_CACHE=1", "fi"]
+            or job_text.count("PION_NO_TEST_CACHE") != 1):
+        errors.append("ci.yml:linux-x86_64 must allow pure test result lookups only after restoring a full run")
     if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
         errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
 
@@ -943,6 +957,8 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             problems.append(f"self-test: missing {job_name} job")
             continue
         if job_name == "macos-cas-seed":
+            broken = ci_text[:start] + ci_text[start:].replace('CC=clang "$PIONC" build', '"$PIONC" build', 1)
+            cases.append((f"{job_name} guest compiler changed", {**workflows, "ci.yml": broken}))
             for jobs in ("2", "1 --pkg film", '1 "${REST_ARGS[@]}"'):
                 broken = ci_text[:start] + ci_text[start:].replace(f"--no-run --jobs {jobs}", f"--jobs {jobs}", 1)
                 cases.append((f"{job_name} --no-run --jobs {jobs} removed", {**workflows, "ci.yml": broken}))
@@ -1034,7 +1050,10 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
             ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
             ("default build cap removed", "export PION_JOBS=2", "export PION_JOBS=4"),
-            ("pure result lookup restored", "export PION_NO_TEST_CACHE=1", "export PION_NO_TEST_CACHE=0"),
+            ("seed treated as prior run", LINUX_FULL_RUN, LINUX_FULL_RUN.replace("-full-run-", "-full-")),
+            ("pure result lookup unconditional", "export PION_NO_TEST_CACHE=1", "export PION_NO_TEST_CACHE=0"),
+            ("pure result lookup suppressed", 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then', "if true; then"),
+            ("pure result lookup inverted", 'if [ "${CAS_FULL_RUN:-}" != "true" ]; then', 'if [ "${CAS_FULL_RUN:-}" = "true" ]; then'),
             ("stage1 --run-jobs 4 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"'),
             ("stage1 --jobs 2 dropped", 'test --jobs 2 --run-jobs 4 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
             ("rest --jobs 2 dropped", 'test --jobs 2 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),

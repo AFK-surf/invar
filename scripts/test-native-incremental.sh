@@ -552,6 +552,20 @@ TIPROBE
 
   # Verify wait_for_any_gate_file unblocks as soon as any non-empty gate appears and warns on timeout.
   eval "$(awk '/^wait_for_any_gate_file\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  (
+    # Already-open and empty gate lists must not start an interpreter.
+    python3() { echo "FAIL: unexpected gate waiter" >&2; exit 1; }
+    wait_for_gate_files ready "" "$g1" "$g2"
+    wait_for_any_gate_file ready "$missing_gate" "" "$g2"
+    wait_for_any_gate_file ready "" ""
+  )
+  # An all-gate timeout releases only that gate. Each absent file gets a
+  # warning, even when another gate is open and the paths contain spaces.
+  both="$(INVAR_GPU_WAIT_TIMEOUT=0 wait_for_gate_files check "$sub/one missing" "$g1" "$sub/another missing" 2>&1)"
+  case "$both" in
+    *"waiting for $sub/one missing (at +"*"waiting for $sub/another missing (at +"*) ;;
+    *) echo "FAIL: expected both gate timeout warnings: $both" >&2; exit 1 ;;
+  esac
   for which in first second; do
     a1="$sub/any-$which-1.done"
     a2="$sub/any-$which-2.done"
@@ -576,6 +590,111 @@ TIPROBE
   grep -Fq 'wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"' "$ROOT/scripts/check-ios-host.sh" \
     || { echo "FAIL: check-ios-host.sh missing wait_for_any_gate_file for dual-lane apple_views_test --part 4" >&2; exit 1; }
   echo "OK: wait_for_any_gate_file unblocks on first gate and warns on timeout"
+)
+
+# Drive the real WebKit workers with explicit completions. A part can only
+# borrow a lane after the previous owner has finished. No WebKit required.
+for mode in apple both; do
+  (
+    set -euo pipefail
+    SLOT_DIR="$WORK/webkit-$mode"
+    TEST_LOG_DIR="$SLOT_DIR"
+    OUT_DIR="$SLOT_DIR"
+    INVAR_GPU_WAIT_FILE=""
+    INVAR_GPU_WAIT_TIMEOUT=5
+    BUILD_ONLY=0
+    mkdir -p "$SLOT_DIR"
+    cd "$SLOT_DIR"
+    if [ "$mode" = both ]; then
+      INVAR_GPU_WAIT_FILE="$SLOT_DIR/chrome.done"
+      : > mac-page-keys.done
+    fi
+    eval "$(awk '/^wait_for_gate_files\(\)/,/^}/; /^wait_for_any_gate_file\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+    build_one() { :; }
+    run_waiting() {
+      local part="${1##*/}-$3"
+      echo "$part" >> ran
+      : > "$part.started"
+      case "$part" in
+        apple_views_test-1|apple_views_test-2|apple_views_test-3|apple_views_test-4|apple_webview_test-2|apple_webview_test-5)
+          wait_for_gate_files "$part" "$part.release" ;;
+        apple_webview_test-6) return 9 ;;  # A borrowed lane must propagate failure.
+      esac
+    }
+    run_t() { run_waiting "$@"; }
+    started() {
+      wait_for_gate_files "$1" "$1.started"
+      [ -f "$1.started" ] || { echo "FAIL: $mode did not start $1" >&2; exit 1; }
+    }
+    eval "$(sed -n '/^  # apple_views_test waits /,/^  PID_APPLE_WEBVIEW=\$!/p' "$ROOT/scripts/check-ios-host.sh")"
+    started apple_views_test-1
+    if [ "$mode" = both ]; then
+      started apple_views_test-2
+      [ ! -f apple_views_test-4.started ] && [ ! -f apple_views_test-5.started ] || exit 1
+      : > chrome.done
+      started apple_views_test-4
+      : > apple_views_test-2.release
+    else
+      started apple_views_test-4
+      [ ! -f apple_views_test-2.started ] || exit 1
+      : > apple_views_test-4.release
+      started apple_views_test-2
+      [ ! -f apple_webview_test-5.started ] || exit 1
+      : > mac-page-keys.done
+    fi
+    : > apple_views_test-1.release
+    started apple_views_test-3
+    started apple_webview_test-2
+    started apple_webview_test-5
+    [ ! -f apple_webview_test-6.started ] && [ ! -f apple_webview_test-3.started ] || exit 1
+    : > apple_views_test-3.release
+    if [ "$mode" = both ]; then : > apple_views_test-4.release; else : > apple_views_test-2.release; fi
+    started apple_webview_test-6
+    started apple_webview_test-3
+    [ ! -f apple-webview.done ] || exit 1
+    : > apple_webview_test-2.release
+    : > apple_webview_test-5.release
+    wait "$PID_VIEWS"
+    rc=0
+    wait "$PID_APPLE_WEBVIEW" || rc=$?
+    [ "$rc" -eq 1 ] && [ -e apple-webview.done ] && [ -e apple-views.done ] || exit 1
+    printf '%s\n' apple_views_test-{1,2,3,4,5} apple_webview_test-{1,2,3,4,5,6} | LC_ALL=C sort > expected
+    LC_ALL=C sort ran | diff -u expected -
+    if grep -q 'timed out' ./*.log; then echo "FAIL: WebKit gate timed out" >&2; exit 1; fi
+    echo "OK: WebKit scheduling ($mode), all 11 parts and borrowed lane failure"
+  )
+done
+
+# Exercise the archive export check with the real list of required symbols.
+(
+  set -euo pipefail
+  sub="$WORK/export-check"
+  mkdir -p "$sub"
+  cd "$sub"
+  sed -n '/^REQUIRED_SYMS=(/,/^PY$/p' "$ROOT/scripts/check-ios-host.sh" > check.sh
+  cat > nm <<'NM'
+#!/bin/sh
+[ "$1" = -gU ] && [ "$2" = "test archive.a" ] || exit 2
+cat symbols
+exit "${NM_RC:-0}"
+NM
+  chmod +x nm
+  export LIB="test archive.a" PATH="$sub:$PATH"
+  awk '/^  _[[:alnum:]_]+$/ {print "00000000 T " $1}' check.sh > symbols
+  grep -q ' T _pion_host_app_scheme$' symbols
+  "$BASH" -e check.sh > ok
+  [ "$(grep -c '^  OK ' ok)" -eq "$(wc -l < symbols)" ]
+  if NM_RC=9 "$BASH" -e check.sh > log 2>&1; then
+    echo "FAIL: ignored nm failure after listing all symbols" >&2; exit 1
+  fi
+  sed '/ T _pion_host_app_scheme$/d' symbols > partial
+  printf '%s\n' '0000 D _pion_host_app_scheme' '0000 T _pion_host_app_scheme_extra' >> partial
+  mv partial symbols
+  if "$BASH" -e check.sh > log 2>&1; then
+    echo "FAIL: accepted a data symbol or prefix as a text export" >&2; exit 1
+  fi
+  grep -q '^  MISS _pion_host_app_scheme$' log
+  echo "OK: archive export checks require exact text symbols and successful nm"
 )
 
 # Verify critical-path trio (apple_views_test, apple_webview_test, mac_page_keys_test) scheduling:
@@ -628,25 +747,41 @@ assert pk_block.count("mac-page-keys-built.done") >= 2, "PID_MAC_PAGE_KEYS missi
 assert 'wait "$PID_APPLE_WEBVIEW_SYMS" || AN_FAIL=1' in text, "PID_APPLE_WEBVIEW_SYMS not awaited"
 assert '"$TEST_LOG_DIR/apple-webview-syms.log"' in text, "apple-webview-syms.log missing from aggregate output"
 
-# Every non-critical block (between previous PID assignment and its own) must wait for all 3 *-built.done gates.
-# Check both inline build_one blocks and ios_archive / mac_syntax.
+# The three priority workers register early and gate individually. Every
+# other worker, including the nested mac_syntax, must start strictly after
+# the foreground wait in the parent (not just mention the gate in its body).
+gates = ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done")
+priority = {"PID_TEXT", "PID_GPU3D_EXEC", "PID_MAC_TRAY_PANEL"}
+for gate, end in zip(gates, (p_views, p_wv, p_pk)):
+    # A failed build must release the shared wait just as a successful one does.
+    start = max(i for i in range(end) if lines[i] == "  (")
+    worker = lines[start:end]
+    assert any(line.startswith("    trap ") and gate in line for line in worker), gate
+    assert any(line.lstrip().startswith("touch ") and gate in line for line in worker), gate
+    assert text.count(gate) >= len(priority) + 3  # each priority worker, the parent, trap and touch
+barrier = line_of("  wait_for_gate_files native_builds ")
+assert lines[barrier - 1] == "  wait_for_gate_files native_builds \\"
+assert lines[barrier] == "    " + " ".join(f'"$SLOT_DIR/{gate}"' for gate in gates)
+tray = line_of("  PID_MAC_TRAY_PANEL=$!")
+assert tray < barrier and all(not line.strip() or line.lstrip().startswith("#") for line in lines[tray:barrier-1])
+assert {name for name, ln in non_crit_pids if ln < barrier} == priority
 prev_ln = p_pk
 for name, ln in non_crit_pids:
     block = "\n".join(lines[prev_ln:ln])
-    for gate in ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done"):
-        assert gate in block, f"{name} (L{ln}) missing gate {gate}"
+    if name in priority:
+        assert "run_big3_worker " in block
+        for gate in gates:
+            assert gate in block, f"{name} (L{ln}) missing gate {gate}"
+    else:
+        start = next(i for i in range(prev_ln, ln) if lines[i].strip() == "(")
+        assert start > barrier, f"{name} starts before all three critical builds"
+        assert "-built.done" not in "\n".join(lines[start:ln]), f"{name} repeats the common wait"
     prev_ln = ln
-
-# Check mac_syntax (nested inside if [ "$REUSE_ARCHIVE" != "1" ]) separately too.
 syn_start = line_of('  if [ "$REUSE_ARCHIVE" != "1" ]; then')
 syn_end = line_of("    PID_MAC_SYNTAX=$!")
-syn_block = "\n".join(lines[syn_start:syn_end])
-for gate in ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done"):
-    assert gate in syn_block, f"PID_MAC_SYNTAX missing gate {gate}"
+assert barrier < syn_start < syn_end
+assert 'build_one "mac-syntax-' in "\n".join(lines[syn_start:syn_end])
 
-# All wait_for_gate_files calls referencing *-built.done must precede their first build_one.
-assert text.count("apple-webview-built.done") >= len(non_crit_pids) + 2
-assert text.count("mac-page-keys-built.done") >= len(non_crit_pids) + 2
 PY
 
   sub="$WORK/crit-sched"
@@ -685,6 +820,11 @@ PY
     ) &
     nc_pids+=($!)
   done
+  # Check the foreground barrier alongside the five individual waiters.
+  eval "$(awk '/^  wait_for_gate_files native_builds / {print; getline; print}' "$ROOT/scripts/check-ios-host.sh")"
+  for gate in apple-views-built apple-webview-built mac-page-keys-built; do
+    [ -f "$SLOT_DIR/$gate.done" ] || { echo "FAIL: barrier missed $gate" >&2; exit 1; }
+  done
   for p in "${crit_pids[@]}" "${nc_pids[@]}"; do wait "$p"; done
   # The first 3 lines must all be critical-path trio builds, and all 8 targets must be built.
   first3="$(head -n 3 "$events" | sort | tr '\n' ' ')"
@@ -700,7 +840,7 @@ PY
     syms_block="$syms_sub/check.sh"
     awk '
       /PID_APPLE_WEBVIEW_SYMS/ { next }
-      /wait_for_gate_files apple_webview_syms/ { flag=1 }
+      /^    build_one apple_webview[.]o / { flag=1 }
       flag && /\) > "\$TEST_LOG_DIR\/apple-webview-syms.log"/ { flag=0; next }
       flag { print }
     ' "$ROOT/scripts/check-ios-host.sh" > "$syms_block"

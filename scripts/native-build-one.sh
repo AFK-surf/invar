@@ -116,9 +116,10 @@ build_one() {
   if [ "$REUSE_ARCHIVE" = "1" ] && { [ "$out" = "-" ] || [ -s "$out" ]; }; then
     return 0
   fi
+  # The fingerprint uses only the standard library. Skip site initialization for each target.
   local stamp="$STAMP_DIR/$name"
   if [ "$INCREMENTAL" = "1" ] && { [ "$out" = "-" ] || [ -s "$out" ]; } \
-    && python3 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" check "$stamp" "$COMPILER_ID" "$@"; then
+    && python3 -IS 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" check "$stamp" "$COMPILER_ID" "$@"; then
     echo "  FRESH   $name"
     return 0
   fi
@@ -133,7 +134,7 @@ build_one() {
   native_with_slot 7 "$@" ${deps[@]+"${deps[@]}"} || rc=$?
   # (after the slot: a dependency pass only preprocesses, and in the slot it doubled a cold build's time)
   if [ "$rc" -eq 0 ] && [ "$keep" = 1 ]; then
-    NATIVE_DEPS="$stamp.d" python3 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
+    NATIVE_DEPS="$stamp.d" python3 -IS 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
   fi
   rm -f "$stamp.d" 6<&- 7<&- 8<&- 9<&-
   if [ "$rc" -ne 0 ]; then
