@@ -14,6 +14,29 @@
 /// The journal listening, on its clock (`now`), told each part at least `work_noted_ms` long (`note`); None, none.
 pub fn work_noted_by(by : Option[(() -> Double, (String, Double) -> Unit)]) -> Unit {
   work_noting.v = by
+  work_noting_gen.v = work_noting_gen.v + 1
+}
+
+///|
+/// The generation of the listener currently installed via `work_noted_by`.
+pub fn work_noted_gen() -> Int {
+  work_noting_gen.v
+}
+
+///|
+/// Clear `work_noting` only when its generation still matches `expected_gen`, so removing a caller's own listener
+/// never clears one installed by someone else afterward.
+pub fn work_noted_clear_if(expected_gen : Int) -> Unit {
+  if expected_gen >= 0 && work_noting_gen.v == expected_gen {
+    work_noting.v = Option::None
+    work_noting_gen.v = work_noting_gen.v + 1
+  }
+}
+
+///|
+/// Whether any scoped `with_work_tap` listener is currently active.
+pub fn work_tap_active() -> Bool {
+  work_taps.length() > 0
 }
 
 ///|

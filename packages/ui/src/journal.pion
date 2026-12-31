@@ -326,6 +326,27 @@ pub struct WorstFrameGpu {
   pub compiling : Int
 }
 
+#derive(Eq)
+pub struct WorstNonFrame {
+  pub kind : String
+  pub ms : Double
+  pub cpu_ms : Double
+  pub wait_ms : Double
+  pub note : String
+  pub note_ms : Double
+  pub parts : Array[(String, Double)]
+}
+
+///|
+#derive(Eq)
+pub struct WorstTreeStruct {
+  pub site : String
+  pub ms : Double
+  pub made : Int
+  pub let_go : Int
+  pub changes : Int
+}
+
 ///|
 /// The WorstFrameGpu of what the host said as the frame began and as its own work ended (hostapi::gpu_waits' slots).
 fn worst_frame_gpu(began : FixedArray[Double], ended : FixedArray[Double]) -> WorstFrameGpu {
@@ -367,6 +388,7 @@ fn frame_note_name(what : String) -> String {
     "tree words measured" |
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
+    "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" |
     "msgs effects" => what
     _ =>
     if what.starts_with("part ") {
@@ -457,6 +479,12 @@ struct SummaryExtra {
   dmg_whole_rebind : Int
   dmg_whole_light : Int
   dmg_whole_capture : Int
+  nonframe_over_200 : Int
+  nonframe_by_kind : Array[(String, Int)]
+  nonframe_worst : Option[WorstNonFrame]
+  struct_slow_count : Int
+  struct_worst : Option[WorstTreeStruct]
+  struct_by_site : Array[(String, Int, Double)]
 }
 
 ///|
@@ -723,13 +751,14 @@ pub fn hangs_told(f : Option[(Hang) -> Unit]) -> Unit {
 /// or `hangs_told`. Pass None to remove it.
 pub fn hangs_told_with_count(f : Option[(Hang, Bool) -> Unit]) -> Unit {
   hang_tell.v = f
-  journal_listens()
+  journal_sync_listening()
 }
 
 ///|
 /// `f` told what the app did while it was shown as it is hidden (HangSummary): hangs per hour shown.
 pub fn hang_summary_told(f : Option[(HangSummary) -> Unit]) -> Unit {
   hang_summary_tell.v = f
+  journal_sync_listening()
 }
 
 ///|
@@ -760,8 +789,10 @@ fn journal_reset() -> Unit {
   journal_laid.v = false
   hang_tell.v = None
   hang_summary_tell.v = None
+  journal_detail_epoch.v += 1
+  journal_detail_active.v = false
   touch_move_tell.v = None
-  journal_notes.clear()
+  journal_clear_detail_state()
   journal_tree_work.v = (0, 0, 0, 0)
   journal_passes.v = 0
   journal_bindings.v = 0
@@ -802,10 +833,54 @@ fn journal_reset() -> Unit {
 }
 
 ///|
+fn journal_detail_listening() -> Bool {
+  hang_tell.v is Some(_) || hang_summary_tell.v is Some(_)
+}
+
+///|
+fn journal_clear_detail_state() -> Unit {
+  journal_notes.clear()
+  journal_nonframe_over_200.v = 0
+  journal_nonframe_by_kind.clear()
+  journal_nonframe_worst.v = Option::None
+  journal_struct_slow_count.v = 0
+  journal_struct_worst.v = Option::None
+  journal_struct_by_site.clear()
+}
+
+///|
 /// What a piece goes on told the journal by what runs it (@hostapi.work_part), on its clock: as a run begins and as an
 /// app listens for its hangs.
 fn journal_listens() -> Unit {
-  hostapi::work_noted_by(Some((work_now, fn(what, ms) { journal_notes.set(what, journal_notes.get(what).unwrap_or(0.0) + ms) })))
+  let epoch = journal_detail_epoch.v
+  hostapi::work_noted_by(Some((work_now, fn(what, ms) {
+    if journal_detail_epoch.v == epoch {
+      journal_notes.set(what, journal_notes.get(what).unwrap_or(0.0) + ms)
+    }
+  })))
+  journal_listening_gen.v = hostapi::work_noted_gen()
+}
+
+///|
+fn journal_sync_listening() -> Unit {
+  let now_active = journal_detail_listening()
+  let was_active = journal_detail_active.v
+  if now_active {
+    if !was_active {
+      journal_detail_epoch.v += 1
+      journal_clear_detail_state()
+      journal_detail_active.v = true
+      journal_listens()
+    }
+  } else if was_active {
+    journal_detail_epoch.v += 1
+    journal_clear_detail_state()
+    journal_detail_active.v = false
+    if journal_listening_gen.v >= 0 {
+      hostapi::work_noted_clear_if(journal_listening_gen.v)
+      journal_listening_gen.v = -1
+    }
+  }
 }
 
 ///|
@@ -860,13 +935,13 @@ fn journal_flush_small() -> Unit {
 /// parts that took at least `journal_floor_ms`. Also keep "paint glyphs" whenever it meets that floor, even outside
 /// the longest parts, so frame_notes_why and mlo8_dom_glyph can separate glyphs from the rest of painting.
 /// If none qualify, share empty_journal_notes (see journal_notes_own).
-fn journal_take_notes() -> Array[(String, Double)] {
+fn journal_take_notes(drop_away_event~ : Bool = false) -> Array[(String, Double)] {
   // (what the host kept of it: Android's waits on its GL thread)
   hostapi::work_tell_untold()
   if journal_notes.is_empty() {
     empty_journal_notes
   } else {
-    let all : Array[(String, Double)] = Array::with_capacity(journal_notes.length())
+    let mut all : Array[(String, Double)] = empty_journal_notes
     // (the host's parts of present/host: kept after the longest, never in their places)
     let mut parts : Array[(String, Double)] = empty_journal_notes
     for i in 0..<journal_notes.slot_len() {
@@ -874,35 +949,42 @@ fn journal_take_notes() -> Array[(String, Double)] {
         let ms = journal_notes.slot_val(i)
         if ms >= journal_floor_ms {
           let what = journal_notes.slot_key(i)
+          if drop_away_event && journal_note_is_event_or_device(what) {
+            continue
+          }
           if journal_note_is_present_part(what) {
             parts = journal_notes_own(parts)
             parts.push((what, ms))
           } else {
+            all = journal_notes_own(all)
             all.push((what, ms))
           }
         }
       }
     }
     journal_notes.clear()
-    if all.is_empty() && parts.is_empty() {
+    if physical_equal(all, empty_journal_notes) && physical_equal(parts, empty_journal_notes) {
       return empty_journal_notes
     }
-    collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
-    if all.length() > journal_notes_kept {
-      let mut glyphs : Option[(String, Double)] = None
-      for i in journal_notes_kept..<all.length() {
-        if all[i].0 == "paint glyphs" && glyphs is None {
-          glyphs = Some(all[i])
+    if !physical_equal(all, empty_journal_notes) {
+      collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
+      if all.length() > journal_notes_kept {
+        let mut glyphs : Option[(String, Double)] = None
+        for i in journal_notes_kept..<all.length() {
+          if all[i].0 == "paint glyphs" && glyphs is None {
+            glyphs = Some(all[i])
+          }
+        }
+        all.truncate(journal_notes_kept)
+        if glyphs is Some(pg) {
+          all.push(pg)
         }
       }
-      all.truncate(journal_notes_kept)
-      if glyphs is Some(pg) {
-        all.push(pg)
-      }
     }
-    if !parts.is_empty() {
+    if !physical_equal(parts, empty_journal_notes) {
       collections::arr_sort_by(parts, fn(a, b) { b.1.compare(a.1) })
       for pt in parts {
+        all = journal_notes_own(all)
         all.push(pt)
       }
     }
@@ -916,6 +998,14 @@ fn journal_take_notes() -> Array[(String, Double)] {
 fn journal_note_is_present_part(what : String) -> Bool {
   match what {
     "present/submit" | "present/call" | "present/commit" => true
+    _ => false
+  }
+}
+
+///|
+fn journal_note_is_event_or_device(what : String) -> Bool {
+  match what {
+    "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" => true
     _ => false
   }
 }
@@ -957,7 +1047,7 @@ fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, lat
   // (a part 1 ms in all at least: its pieces summed by where it was made, each as short as work_part tells)
   let mut notes : Array[(String, Double)] = match taken_notes {
     Some(ns) => ns
-    Option::None => journal_take_notes()
+    Option::None => journal_take_notes(drop_away_event=away)
   }
   if wall_ms >= 4.0 && cpu_ms >= 0.0 {
     notes = journal_notes_own(notes)
@@ -1040,7 +1130,7 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
   let wall_ms = end - start
   let mut notes : Array[(String, Double)] = match taken_notes {
     Some(ns) => ns
-    Option::None => journal_take_notes()
+    Option::None => journal_take_notes(drop_away_event=true)
   }
   let trigger = if wall_ms >= hang_stall_ms {
     Stall
@@ -1092,11 +1182,194 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
   }
 }
 
+fn nonframe_kind_name(what : String) -> String {
+  match what {
+    "touch-down" | "touch-move" | "touch-up" | "touch-off" | "pointer" | "key" | "wheel" | "pinch" | "text" | "modifiers" | "back" | "space" | "messages" | "app-state" | "event" => what
+    _ => "other"
+  }
+}
+
+///|
+fn struct_site_loc_from(s : String, start : Int) -> Bool {
+  let n = s.length()
+  let len = n - start
+  if len < 7 || len > 96 {
+    return false
+  }
+  let mut pos = start
+  let mut seen_colon = false
+  let mut digits = 0
+  let mut stem_len = 0
+  let mut prev = ' '
+  let mut ring0 = ' '
+  let mut ring1 = ' '
+  let mut ring2 = ' '
+  let mut ring3 = ' '
+  let mut ring4 = ' '
+  while pos < n {
+    let is_first = pos == start
+    let (ch, next) = utf16::cursor_step(s, pos)
+    pos = next
+    if !seen_colon {
+      if is_first && ch == '/' {
+        return false
+      }
+      if ch == ':' {
+        if stem_len < 6 {
+          return false
+        }
+        if ring0 != '.' || ring1 != 'p' || ring2 != 'i' || ring3 != 'o' || ring4 != 'n' {
+          return false
+        }
+        seen_colon = true
+      } else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-' {
+        if (prev == '.' && ch == '.') || (prev == '/' && ch == '/') {
+          return false
+        }
+        if ch == '/' {
+          stem_len = 0
+        } else {
+          stem_len += 1
+        }
+        ring0 = ring1
+        ring1 = ring2
+        ring2 = ring3
+        ring3 = ring4
+        ring4 = ch
+        prev = ch
+      } else {
+        return false
+      }
+    } else if ch >= '0' && ch <= '9' {
+      digits += 1
+    } else {
+      return false
+    }
+  }
+  seen_colon && digits > 0
+}
+
+///|
+fn struct_site_safe(raw : String) -> String {
+  let kind = if raw == "each_of" || raw.starts_with("each_of ") {
+    "each_of"
+  } else if raw == "show" || raw.starts_with("show ") {
+    "show"
+  } else if raw == "pick" || raw.starts_with("pick ") {
+    "pick"
+  } else if raw == "each" || raw.starts_with("each ") {
+    "each"
+  } else if raw == "react" || raw.starts_with("react ") {
+    "react"
+  } else {
+    "struct"
+  }
+  let loc_start = kind.length() + 1
+  if raw.starts_with(kind + " ") && struct_site_loc_from(raw, loc_start) {
+    raw
+  } else {
+    kind
+  }
+}
+
+///|
+fn journal_nonframe_note(what : String, wall_ms : Double, cpu_ms : Double, notes : Array[(String, Double)]) -> Unit {
+  if !journal_detail_listening() || !(wall_ms >= non_frame_slow_ms && wall_ms <= 600000.0) {
+    return
+  }
+  let kind = nonframe_kind_name(what)
+  journal_nonframe_over_200.v += 1
+  let mut found = false
+  for i in 0..<journal_nonframe_by_kind.length() {
+    if journal_nonframe_by_kind[i].0 == kind {
+      journal_nonframe_by_kind[i] = (kind, journal_nonframe_by_kind[i].1 + 1)
+      found = true
+      break
+    }
+  }
+  if !found && journal_nonframe_by_kind.length() < non_frame_kinds_most {
+    journal_nonframe_by_kind.push((kind, 1))
+  }
+  let is_worst = match journal_nonframe_worst.v {
+    Some(cur) => wall_ms > cur.ms
+    Option::None => true
+  }
+  if is_worst {
+    let (note, note_ms, _) = frame_notes_why(notes)
+    let parts : Array[(String, Double)] = []
+    for n in notes {
+      if parts.length() >= journal_notes_kept {
+        break
+      }
+      if n.0 != "cpu" && n.0 != "late_ms" && n.0 != "gpu_ms" && n.0 != "gpu_dropped" {
+        parts.push((frame_note_name(n.0), journal_ms(n.1)))
+      }
+    }
+    let wait_ms = if cpu_ms >= 0.0 { dmax(0.0, wall_ms - cpu_ms) } else { -1.0 }
+    journal_nonframe_worst.v = Some(WorstNonFrame::{
+      kind,
+      ms: wall_ms,
+      cpu_ms,
+      wait_ms,
+      note,
+      note_ms,
+      parts,
+    })
+  }
+}
+
+///|
+fn journal_struct_detail(site : String, wall_ms : Double, made : Int, let_go : Int, changes : Int) -> Unit {
+  if !journal_detail_listening() || !(wall_ms >= journal_floor_ms && wall_ms <= 600000.0) || journal_is_away() {
+    return
+  }
+  let safe_site = struct_site_safe(site)
+  journal_struct_slow_count.v += 1
+  let mut found = false
+  for i in 0..<journal_struct_by_site.length() {
+    let cur = journal_struct_by_site[i]
+    if cur.0 == safe_site {
+      journal_struct_by_site[i] = (safe_site, cur.1 + 1, cur.2 + wall_ms)
+      found = true
+      break
+    }
+  }
+  if !found {
+    if journal_struct_by_site.length() < struct_slow_sites_most {
+      journal_struct_by_site.push((safe_site, 1, wall_ms))
+    } else {
+      let mut min_i = 0
+      for i in 1..<journal_struct_by_site.length() {
+        if journal_struct_by_site[i].2 < journal_struct_by_site[min_i].2 {
+          min_i = i
+        }
+      }
+      if wall_ms > journal_struct_by_site[min_i].2 {
+        journal_struct_by_site[min_i] = (safe_site, 1, wall_ms)
+      }
+    }
+  }
+  let is_worst = match journal_struct_worst.v {
+    Some(cur) => wall_ms > cur.ms
+    Option::None => true
+  }
+  if is_worst {
+    journal_struct_worst.v = Some(WorstTreeStruct::{
+      site: safe_site,
+      ms: wall_ms,
+      made,
+      let_go,
+      changes,
+    })
+  }
+}
+
 ///|
 /// An event from outside, the outermost, handled from `start` to now: kept, and where it left no frame asked for, the
 /// interval closed (idle; hidden where it hid the app).
-fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
+fn journal_event(what : String, start : Double, c0? : Double, start_epoch? : Int) -> Unit {
   let c0 = c0.unwrap_or(-1.0)
+  let start_epoch = start_epoch.unwrap_or(journal_detail_epoch.v)
 
   let end = work_now()
   // (the thread's CPU read only where it is said: journal_work and journal_report_offscreen_piece note it from 4 ms)
@@ -1114,7 +1387,17 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
       signals::untracked(f)
     }
   }
-  journal_work(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1), away=away)
+  let cpu_ms = journal_cpu_delta(c0, c1)
+  let taken_notes = if away {
+    Some(journal_take_notes(drop_away_event=true))
+  } else if end - start >= non_frame_slow_ms && journal_detail_active.v && journal_detail_epoch.v == start_epoch {
+    let ns = journal_take_notes()
+    journal_nonframe_note(what, end - start, cpu_ms, ns)
+    Some(ns)
+  } else {
+    Option::None
+  }
+  journal_work(Done::Event(what), start, end, cpu_ms=cpu_ms, taken_notes=taken_notes, away=away)
   if journal_hidden.v {
     journal_hidden.v = false
     journal_dirty_at.v = -1.0
@@ -1718,6 +2001,12 @@ fn journal_said_shown(at : Double) -> Unit {
     dmg_whole_rebind: journal_dmg_whole[5],
     dmg_whole_light: journal_dmg_whole[6],
     dmg_whole_capture: journal_dmg_whole[7],
+    nonframe_over_200: journal_nonframe_over_200.v,
+    nonframe_by_kind: journal_nonframe_by_kind.copy(),
+    nonframe_worst: journal_nonframe_worst.v,
+    struct_slow_count: journal_struct_slow_count.v,
+    struct_worst: journal_struct_worst.v,
+    struct_by_site: journal_struct_by_site.copy(),
     present,
     // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
     digest: present_digest_now(present, gpu.dropped),
@@ -1759,6 +2048,12 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_worst_run_delay_ms.v = -1.0
   journal_worst_minor_faults.v = -1
   journal_worst_gpu.v = Option::None
+  journal_nonframe_over_200.v = 0
+  journal_nonframe_by_kind.clear()
+  journal_nonframe_worst.v = Option::None
+  journal_struct_slow_count.v = 0
+  journal_struct_worst.v = Option::None
+  journal_struct_by_site.clear()
   journal_atlas_resets.v = 0
   journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
@@ -2217,6 +2512,46 @@ pub fn HangSummary::moved_totals(self : HangSummary) -> (Int, Int) {
 }
 
 ///|
+/// Number of foreground non-frame events lasting at least 200 ms in this summary window.
+pub fn HangSummary::nonframe_over_200(self : HangSummary) -> Int {
+  match summary_extra_of(self) {
+    Some(e) => e.nonframe_over_200
+    Option::None => 0
+  }
+}
+
+///|
+/// Worst foreground non-frame event lasting at least 200 ms in this summary window, if any.
+pub fn HangSummary::nonframe_worst(self : HangSummary) -> Option[WorstNonFrame] {
+  match summary_extra_of(self) {
+    Some(e) =>
+    match e.nonframe_worst {
+      Some(nw) =>
+      Some(WorstNonFrame::{
+        kind: nw.kind,
+        ms: nw.ms,
+        cpu_ms: nw.cpu_ms,
+        wait_ms: nw.wait_ms,
+        note: nw.note,
+        note_ms: nw.note_ms,
+        parts: nw.parts.copy(),
+      })
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Worst outermost `tree structures` segment lasting at least 1 ms in this summary window, if any.
+pub fn HangSummary::tree_structures_worst(self : HangSummary) -> Option[WorstTreeStruct] {
+  match summary_extra_of(self) {
+    Some(e) => e.struct_worst
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The summary as JSON (reports.pion's): its counts by what was shown as `by_page`, each name's [frames, stalls, late
 /// frames, blocking] (none said yet: under ""); what the drawing side did as `gpu`, where its host said any (a GPU
 /// time known, a frame never drawn).
@@ -2328,6 +2663,63 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
       }
       if e.scale_changes > 0 {
         o.set("scale_changes", codec::Json::number(e.scale_changes.to_double()))
+      }
+      if e.nonframe_over_200 > 0 {
+        o.set("nonframe_over_200", codec::Json::number(e.nonframe_over_200.to_double()))
+        if !e.nonframe_by_kind.is_empty() {
+          let by_kind : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          for kv in e.nonframe_by_kind {
+            by_kind.set(kv.0, codec::Json::number(kv.1.to_double()))
+          }
+          o.set("nonframe_over_200_by_kind", codec::Json::object(by_kind))
+        }
+        match e.nonframe_worst {
+          Some(nw) => {
+            o.set("nonframe_worst_kind", codec::Json::string(nw.kind))
+            o.set("nonframe_worst_ms", codec::Json::number(journal_ms(nw.ms)))
+            o.set("nonframe_worst_cpu_ms", codec::Json::number(if nw.cpu_ms < 0.0 { -1.0 } else { journal_ms(nw.cpu_ms) }))
+            o.set("nonframe_worst_wait_ms", codec::Json::number(if nw.wait_ms < 0.0 { -1.0 } else { journal_ms(nw.wait_ms) }))
+            if nw.note != "" {
+              o.set("nonframe_worst_note", codec::Json::string(nw.note))
+              o.set("nonframe_worst_note_ms", codec::Json::number(journal_ms(nw.note_ms)))
+            }
+            if !nw.parts.is_empty() {
+              let parts : Array[codec::Json] = Array::with_capacity(nw.parts.length())
+              for pt in nw.parts {
+                parts.push(codec::Json::object(collections::ordered_map_from_array([
+                  ("part", codec::Json::string(pt.0)),
+                  ("ms", codec::Json::number(journal_ms(pt.1))),
+                ])))
+              }
+              o.set("nonframe_worst_parts", codec::Json::array(parts))
+            }
+          }
+          Option::None => ()
+        }
+      }
+      if e.struct_slow_count > 0 {
+        o.set("tree_struct_slow_count", codec::Json::number(e.struct_slow_count.to_double()))
+        if !e.struct_by_site.is_empty() {
+          let sites : Array[codec::Json] = Array::with_capacity(e.struct_by_site.length())
+          for st in e.struct_by_site {
+            sites.push(codec::Json::object(collections::ordered_map_from_array([
+              ("site", codec::Json::string(st.0)),
+              ("count", codec::Json::number(st.1.to_double())),
+              ("ms", codec::Json::number(journal_ms(st.2))),
+            ])))
+          }
+          o.set("tree_struct_by_site", codec::Json::array(sites))
+        }
+        match e.struct_worst {
+          Some(sw) => {
+            o.set("tree_struct_worst_site", codec::Json::string(sw.site))
+            o.set("tree_struct_worst_ms", codec::Json::number(journal_ms(sw.ms)))
+            o.set("tree_struct_worst_made", codec::Json::number(sw.made.to_double()))
+            o.set("tree_struct_worst_let_go", codec::Json::number(sw.let_go.to_double()))
+            o.set("tree_struct_worst_changes", codec::Json::number(sw.changes.to_double()))
+          }
+          Option::None => ()
+        }
       }
     }
     Option::None => ()

@@ -389,7 +389,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
     // holding nothing, as a pick's case that made nothing is)
     LeaveShown::{ fader: f, seen_from: seen_from, none: tree.structural(f, said.v), held: held, way: way, seen: seen, made: tree.drawn_revs }
   }
-  let stop = tree.structured(in_window=true, which, fn(k) {
+  let stop = tree.structured(in_window=true, site=tree.struct_site_intern(2, loc), which, fn(k) {
     guard slot.alive() else { return }
     match had.v {
       Some((was, _)) if was == k => ()

@@ -1777,6 +1777,39 @@ let journal_worst_minor_faults : signals::Ref[Int] = signals::ref_new(-1)
 // process (hostapi::gpu_waits over its own work; none where the host does not say), put back with journal_worst_stages
 let journal_worst_gpu : signals::Ref[Option[WorstFrameGpu]] = signals::ref_new(Option::None)
 
+let non_frame_slow_ms : Double = 200.0
+
+let non_frame_kinds_most : Int = 16
+
+let struct_slow_sites_most : Int = 8
+
+// invar-process-global: process-wide performance/telemetry/journal state: foreground non-frame events >= 200ms
+let journal_nonframe_over_200 : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: bounded sanitized non-frame >= 200ms counts
+let journal_nonframe_by_kind : Array[(String, Int)] = []
+
+// invar-process-global: process-wide performance/telemetry/journal state: worst foreground non-frame event >= 200ms
+let journal_nonframe_worst : signals::Ref[Option[WorstNonFrame]] = signals::ref_new(Option::None)
+
+// invar-process-global: process-wide performance/telemetry/journal state: outermost tree structures segments >= 1ms
+let journal_struct_slow_count : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: worst outermost tree structures segment >= 1ms
+let journal_struct_worst : signals::Ref[Option[WorstTreeStruct]] = signals::ref_new(Option::None)
+
+// invar-process-global: process-wide performance/telemetry/journal state: bounded sanitized tree structures site totals
+let journal_struct_by_site : Array[(String, Int, Double)] = []
+
+// invar-process-global: process-wide performance/telemetry/journal state: generation of work_noted_by owned by journal
+let journal_listening_gen : signals::Ref[Int] = signals::ref_new(-1)
+
+// invar-process-global: process-wide performance/telemetry/journal state: epoch invalidating in-flight work_part closures across unsubscribe/resubscribe
+let journal_detail_epoch : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: whether hang_tell or hang_summary_tell is currently subscribed
+let journal_detail_active : signals::Ref[Bool] = signals::ref_new(false)
+
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
 let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
