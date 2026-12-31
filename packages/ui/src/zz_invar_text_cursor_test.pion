@@ -1,0 +1,378 @@
+// Parity and regression tests for UTF-16 forward-cursor lookups, reused u16_len,
+// whole-string grapheme reuse, and L4 bidi mirroring in text.pion.
+
+import "hostapi"
+import "text"
+import "utf16"
+import "view"
+
+fn tc_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_invar_text_cursor_test.pion")
+  }
+}
+
+fn tc_shaped_eq(a : Shaped, b : Shaped, label : String) -> Unit {
+  tc_check(a.count() == b.count(), "\{label}: count \{a.count()} != \{b.count()}")
+  for i in 0..<a.count() {
+    tc_check(a.start_at(i) == b.start_at(i), "\{label}: start[\{i}]")
+    tc_check(a.len_at(i) == b.len_at(i), "\{label}: len[\{i}]")
+    tc_check(a.adv[i] == b.adv[i], "\{label}: adv[\{i}] \{a.adv[i]} != \{b.adv[i]}")
+    tc_check(a.keys[i] == b.keys[i], "\{label}: keys[\{i}] \{a.keys[i]} != \{b.keys[i]}")
+  }
+  tc_check((a.bidi() is Some(_)) == (b.bidi() is Some(_)), "\{label}: bidi presence")
+}
+
+fn tc_repeat(s : String, times : Int) -> String {
+  let b = StringBuilder()
+  for _ in 0..<times {
+    b.write_string(s)
+  }
+  b.to_string()
+}
+
+test "u16_cp_at matches cp_at on forward, repeated, out-of-order, surrogate, and past-end offsets" {
+  let sample = tc_repeat("A\u{4E2D}\u{0645}\u{0915}\u{1F600}\u{200D}\u{1F4BB}\u{2026}\u{3002}e\u{0301}", 16)
+  let len = utf16::len(sample)
+  tc_check(sample.length() >= 256, "sample should cross the UTF-16 cache threshold")
+
+  let mut p8 = 0
+  let mut p16 = 0
+  for i in 0..<len {
+    tc_check(u16_cp_at(sample, i, len, mut p8, mut p16) == cp_at(sample, i), "forward offset \{i}")
+    tc_check(u16_cp_at(sample, i, len, mut p8, mut p16) == cp_at(sample, i), "repeat offset \{i}")
+  }
+  tc_check(u16_cp_at(sample, len, len, mut p8, mut p16) == 0, "at len")
+  tc_check(u16_cp_at(sample, len + 5, len, mut p8, mut p16) == 0, "past len")
+
+  // Out-of-order walks hitting st < p16 fallback across BMP and surrogate-pair halves.
+  let mut rp8 = 0
+  let mut rp16 = 0
+  let jumps = [len - 1, 0, len / 2, 1, 5, 4, 6, 3, len - 2, 2, 7]
+  for idx in jumps {
+    tc_check(u16_cp_at(sample, idx, len, mut rp8, mut rp16) == cp_at(sample, idx), "jump offset \{idx}")
+  }
+  // Explicit surrogate pair check: high unit yields full scalar, low unit yields trailing surrogate.
+  let emoji = "\u{1F600}"
+  let mut ep8 = 0
+  let mut ep16 = 0
+  tc_check(u16_cp_at(emoji, 0, 2, mut ep8, mut ep16) == 0x1F600, "high surrogate full scalar")
+  tc_check(u16_cp_at(emoji, 1, 2, mut ep8, mut ep16) == 0xDE00, "low surrogate trailing unit")
+}
+
+test "width_mark_bit matches text::width_mark across all BMP code points" {
+  for cp in 0..<0xD800 {
+    let s = cp.unsafe_to_char().to_string()
+    tc_check((width_mark_bit(cp) != 0) == text::width_mark(s, 0), "BMP mark U+\{cp}")
+  }
+  for cp in 0xE000..=0xFFFF {
+    let s = cp.unsafe_to_char().to_string()
+    tc_check((width_mark_bit(cp) != 0) == text::width_mark(s, 0), "BMP mark U+\{cp}")
+  }
+}
+
+test "joining_at matches joining on BMP, SMP, ZWJ, digits, ASCII, and long mixed text" {
+  for cp in 0..<0xD800 {
+    let s = cp.unsafe_to_char().to_string()
+    let mut p8 = 0
+    let mut p16 = 0
+    let got = joining_at(s, 0, 1, cp < 0x80, mut p8, mut p16)
+    tc_check(got == joining(s, 0), "BMP joining U+\{cp}")
+  }
+  for cp in 0xE000..=0xFFFF {
+    let s = cp.unsafe_to_char().to_string()
+    let mut p8 = 0
+    let mut p16 = 0
+    let got = joining_at(s, 0, 1, false, mut p8, mut p16)
+    tc_check(got == joining(s, 0), "BMP joining U+\{cp}")
+  }
+  let smp = "\u{10D00}\u{10D20}\u{10D3F}\u{11000}\u{11100}\u{111FF}\u{1F600}"
+  let slen = utf16::len(smp)
+  let mut sp8 = 0
+  let mut sp16 = 0
+  for i in 0..<slen {
+    tc_check(joining_at(smp, i, slen, false, mut sp8, mut sp16) == joining(smp, i), "SMP joining \{i}")
+  }
+  let long_mix = tc_repeat("abc \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0660}\u{0661} \u{0915}\u{094D}\u{0937} \u{1F469}\u{200D}\u{1F4BB} ", 12)
+  let llen = utf16::len(long_mix)
+  tc_check(long_mix.length() >= 256, "long_mix should cross the UTF-16 cache threshold")
+  let mut lp8 = 0
+  let mut lp16 = 0
+  for i in 0..<llen {
+    tc_check(joining_at(long_mix, i, llen, false, mut lp8, mut lp16) == joining(long_mix, i), "long_mix joining \{i}")
+  }
+  tc_check(!joining_at(long_mix, llen, llen, false, mut lp8, mut lp16), "past end joining")
+}
+
+test "is_unconditional_gb_cur and stop_context_units_cur match original helpers" {
+  let sample = tc_repeat("a\u{3002}B\u{3002}\u{0301}\u{3002}\u{1F600}\u{3002}\n\u{4E2D}e\u{0301}", 14)
+  let len = utf16::len(sample)
+  let mut gp8 = 0
+  let mut gp16 = 0
+  for pos in 0..=len {
+    tc_check(
+      is_unconditional_gb_cur(sample, pos, len, false, mut gp8, mut gp16) == is_unconditional_gb(sample, pos),
+      "gb pos \{pos}",
+    )
+  }
+  let mut sp8 = 0
+  let mut sp16 = 0
+  for pos in 0..<len {
+    let cu = utf16::code_unit_at(sample, pos).to_int()
+    if cu >= 0xDC00 && cu < 0xE000 {
+      continue
+    }
+    tc_check(
+      stop_context_units_cur(sample, pos, len, mut sp8, mut sp16) == stop_context_units(sample, pos),
+      "stop context pos \{pos}",
+    )
+  }
+  let ascii = tc_repeat("abcdef", 50)
+  let alen = ascii.length()
+  let mut ap8 = 0
+  let mut ap16 = 0
+  for pos in 0..=alen {
+    tc_check(
+      is_unconditional_gb_cur(ascii, pos, alen, true, mut ap8, mut ap16) == is_unconditional_gb(ascii, pos),
+      "ascii gb pos \{pos}",
+    )
+  }
+}
+
+test "merge_clusters_into with whole_gbs matches lazy segmentation including out-of-order rows" {
+  let t = Tester::new(fn(_) { () }, w=400.0, h=200.0)
+  let sample = tc_repeat("\u{4E2D}e\u{0301}\u{1F44D}\u{1F3FD}a\r\nb\u{2705}", 12)
+  let len = utf16::len(sample)
+  let out = FixedArray::make(4 * len, 0.0)
+  let m = h_shape(sample, 14.0, 400, 0, out)
+  let gbs = text::graphemes(sample)
+
+  let s1 : Array[Int] = []
+  let l1 : Array[Int] = []
+  let a1 : Array[Double] = []
+  let k1 : Array[Int] = []
+  let c1 : Array[Int] = []
+  let f1 : Array[Bool] = []
+  let s2 : Array[Int] = []
+  let l2 : Array[Int] = []
+  let a2 : Array[Double] = []
+  let k2 : Array[Int] = []
+  let c2 : Array[Int] = []
+  let f2 : Array[Bool] = []
+  merge_clusters_into(
+    sample, out, m, false, false, [], [], [], [],
+    s1, l1, a1, k1, c1, f1, None, 14.0, 400, 0, 14.0, 400, 0,
+    u16_len=len, all_ascii=false, whole_gbs=None,
+  )
+  merge_clusters_into(
+    sample, out, m, false, false, [], [], [], [],
+    s2, l2, a2, k2, c2, f2, None, 14.0, 400, 0, 14.0, 400, 0,
+    u16_len=len, all_ascii=false, whole_gbs=Some(gbs),
+  )
+  tc_check(s1.length() == s2.length(), "merge count")
+  for i in 0..<s1.length() {
+    tc_check(s1[i] == s2[i] && l1[i] == l2[i] && a1[i] == a2[i] && k1[i] == k2[i] && c1[i] == c2[i], "merge item \{i}")
+  }
+
+  // Out-of-order cluster pair forces full_boundary and cursor rewind fallback.
+  if m >= 4 {
+    let oo = FixedArray::make(16, 0.0)
+    oo[0] = out[8]
+    oo[1] = out[9]
+    oo[2] = out[10]
+    oo[3] = out[11]
+    oo[4] = out[12]
+    oo[5] = out[13]
+    oo[6] = out[14]
+    oo[7] = out[15]
+    oo[8] = out[0]
+    oo[9] = out[1]
+    oo[10] = out[2]
+    oo[11] = out[3]
+    oo[12] = out[4]
+    oo[13] = out[5]
+    oo[14] = out[6]
+    oo[15] = out[7]
+    let os1 : Array[Int] = []
+    let ol1 : Array[Int] = []
+    let oa1 : Array[Double] = []
+    let ok1 : Array[Int] = []
+    let oc1 : Array[Int] = []
+    let of1 : Array[Bool] = []
+    let os2 : Array[Int] = []
+    let ol2 : Array[Int] = []
+    let oa2 : Array[Double] = []
+    let ok2 : Array[Int] = []
+    let oc2 : Array[Int] = []
+    let of2 : Array[Bool] = []
+    merge_clusters_into(
+      sample, oo, 4, false, false, [], [], [], [],
+      os1, ol1, oa1, ok1, oc1, of1, None, 14.0, 400, 0, 14.0, 400, 0,
+      u16_len=len, all_ascii=false, whole_gbs=None,
+    )
+    merge_clusters_into(
+      sample, oo, 4, false, false, [], [], [], [],
+      os2, ol2, oa2, ok2, oc2, of2, None, 14.0, 400, 0, 14.0, 400, 0,
+      u16_len=len, all_ascii=false, whole_gbs=Some(gbs),
+    )
+    tc_check(os1.length() == os2.length(), "ooo merge count")
+    for i in 0..<os1.length() {
+      tc_check(os1[i] == os2[i] && ol1[i] == ol2[i] && ok1[i] == ok2[i] && oc1[i] == oc2[i], "ooo merge item \{i}")
+    }
+  }
+  t.dispose()
+}
+
+test "L4 RTL mirroring works without utf16::code_unit_at for ASCII, Hebrew, Arabic, and non-BMP RTL" {
+  let t = Tester::new(fn(_) { () }, w=400.0, h=200.0)
+  let open_key = shape("(", 14.0, 400).keys[0]
+  let close_key = shape(")", 14.0, 400).keys[0]
+  tc_check(open_key != close_key, "bracket keys must differ")
+
+  // Pure ASCII with rtl=true exercises the ascii_cu -> cu materialization path.
+  let ascii_rtl = shape("(hello)", 14.0, 400, rtl=true)
+  tc_check(ascii_rtl.keys[0] == close_key, "ASCII RTL '(' mirrors to ')'")
+  tc_check(ascii_rtl.keys[6] == open_key, "ASCII RTL ')' mirrors to '('")
+
+  // Hebrew mixed (simple=false, !has_joining).
+  let he = "\u{05D0}\u{05D1}(\u{05D2})"
+  let he_sh = shape(he, 14.0, 400, rtl=true)
+  tc_check(he_sh.keys[2] == close_key, "Hebrew RTL '(' mirrors to ')'")
+  tc_check(he_sh.keys[4] == open_key, "Hebrew RTL ')' mirrors to '('")
+
+  // Arabic joining RTL.
+  let ar = "\u{0633}\u{0644}\u{0627}\u{0645}(\u{0645}\u{0631}\u{062D}\u{0628}\u{0627})"
+  let ar_sh = shape(ar, 14.0, 400, rtl=true)
+  let mut saw_mirrored_open = false
+  let mut saw_mirrored_close = false
+  for k in 0..<ar_sh.count() {
+    let st = ar_sh.start_at(k)
+    if ar_sh.len_at(k) == 1 && utf16::code_unit_at(ar, st).to_int() == 0x28 {
+      saw_mirrored_open = ar_sh.keys[k] == close_key
+    }
+    if ar_sh.len_at(k) == 1 && utf16::code_unit_at(ar, st).to_int() == 0x29 {
+      saw_mirrored_close = ar_sh.keys[k] == open_key
+    }
+  }
+  tc_check(saw_mirrored_open && saw_mirrored_close, "Arabic RTL brackets mirror")
+
+  // Non-BMP RTL with ASCII brackets (Adlam U+1E900).
+  let adlam = "\u{1E900}(\u{1E901})"
+  let adlam_sh = shape(adlam, 14.0, 400, rtl=true)
+  let mut saw_adlam_open = false
+  let mut saw_adlam_close = false
+  for k in 0..<adlam_sh.count() {
+    let st = adlam_sh.start_at(k)
+    if adlam_sh.len_at(k) == 1 && utf16::code_unit_at(adlam, st).to_int() == 0x28 {
+      saw_adlam_open = adlam_sh.keys[k] == close_key
+    }
+    if adlam_sh.len_at(k) == 1 && utf16::code_unit_at(adlam, st).to_int() == 0x29 {
+      saw_adlam_close = adlam_sh.keys[k] == open_key
+    }
+  }
+  tc_check(saw_adlam_open && saw_adlam_close, "Adlam RTL brackets mirror")
+  t.dispose()
+}
+
+test "shape read_only matches cached shaping across ASCII, CJK, joining RTL, emoji, composite fonts, and marks" {
+  let t = Tester::new(fn(_) { () }, w=600.0, h=300.0)
+  t.words_spaced_here()
+  t.cjk_face_marks()
+  if !face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf") { panic("missing companion face") }
+  let ov = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+
+  let samples = [
+    (tc_repeat("Hello world, 12345! ", 16), false),
+    (tc_repeat("\u{4E2D}\u{6587}Hello\u{201C}Test\u{201D}it\u{2019}s\u{00B7}\u{2026}\u{3002}ABC\u{FF08}\u{FF09}", 8), false),
+    (tc_repeat("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} (\u{0915}\u{094D}\u{0937}) ABC ", 10), true),
+    (tc_repeat("emoji \u{1F600} \u{1F469}\u{200D}\u{1F4BB} \u{1F44D}\u{1F3FD} \u{4E2D} ", 12), false),
+    ("(hello world)", true),
+    (tc_repeat("\u{05D0}\u{05D1}(hello)\u{05D2} \u{4E2D}\u{6587} ", 8), true),
+  ]
+
+  for mode_i in 0..<2 {
+    if mode_i == 1 {
+      t.words_spaced_here(by_host=true)
+    }
+    for item in samples {
+      let (sample, rtl) = item
+      clear_shapes()
+      text_cache.read_only = false
+      let s_rw = shape(sample, 14.0, 400, rtl=rtl, cjk_override=ov)
+      clear_shapes()
+      text_cache.read_only = true
+      let s_ro = shape(sample, 14.0, 400, rtl=rtl, cjk_override=ov)
+      text_cache.read_only = false
+      tc_shaped_eq(s_rw, s_ro, "mode=\{mode_i} rtl=\{rtl}")
+    }
+  }
+  t.dispose()
+}
+
+test "RichPrewarmer inline submit and prewarm_plan_shape preserve stop context on long repeated stops" {
+  let t = rpw_tester()
+  t.words_spaced_here()
+  let prev_cjk = face_cjk[hostapi::face_ui]
+  if !face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf") { panic("missing companion face") }
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+  tc_check(spaced_now() != hostapi::words_spaced_none, "words spacing enabled")
+  tc_check(cjk_autospace_on.v, "cjk autospace enabled")
+
+  // Verify stop_context_units_cur and stop_context_units agree on BMP, surrogate pair, combining mark, and newline.
+  let edge = tc_repeat("\u{3002}A\u{3002}\u{1F600}\u{3002}\u{0301}\u{3002}\n", 4)
+  let edge_len = utf16::len(edge)
+  let mut ep8 = 0
+  let mut ep16 = 0
+  let expect_units = [1, 2, 0, 0]
+  let mut pos = 0
+  for i in 0..<16 {
+    let sb = pos + 1
+    let got = stop_context_units_cur(edge, sb, edge_len, mut ep8, mut ep16)
+    let want = stop_context_units(edge, sb)
+    tc_check(got == want && got == expect_units[i % 4], "stop edge \{i}: got=\{got} want=\{want} expect=\{expect_units[i % 4]}")
+    pos = sb + (if i % 4 == 1 { 2 } else { 1 })
+  }
+
+  // Verify prewarm_plan_shape appends stop context for ASCII after full stop and stops at newline.
+  let plan_edge = tc_repeat("\u{3002}A\u{3002}\n", 4)
+  rpw_cold()
+  let edge_reqs : Array[RichPrewarmReq] = []
+  prewarm_plan_shape(plan_edge, 14.0, 400, 0, 0.0, None, false, edge_reqs)
+  let cjk_reqs : Array[String] = []
+  for req in edge_reqs {
+    if hostapi::face_of_style(req.style) == hostapi::face_ui_cjk {
+      cjk_reqs.push(req.text)
+    }
+  }
+  tc_check(cjk_reqs.length() == 8, "expected 8 CJK stop segments, got \{cjk_reqs.length()}")
+  for i in 0..<4 {
+    tc_check(cjk_reqs[i * 2] == "\u{3002}A", "BMP stop context \{i}: \{cjk_reqs[i * 2]}")
+    tc_check(cjk_reqs[i * 2 + 1] == "\u{3002}", "newline ends stop context \{i}: \{cjk_reqs[i * 2 + 1]}")
+  }
+
+  // Exact regression shape: single plain run of "。A" x 1,024 through RichPrewarmer::new_inline().submit.
+  let stops = tc_repeat("\u{3002}A", 1024)
+  rpw_cold()
+  let plan_reqs : Array[RichPrewarmReq] = []
+  prewarm_plan_shape(stops, 14.0, 400, 0, 0.0, None, false, plan_reqs)
+  tc_check(plan_reqs.length() == 2048, "expected 2048 segment requests, got \{plan_reqs.length()}")
+  for i in 0..<1024 {
+    tc_check(plan_reqs[i * 2].text == "\u{3002}A", "CJK stop segment \{i}")
+    tc_check(plan_reqs[i * 2 + 1].text == "A", "Latin segment \{i}")
+  }
+
+  rpw_cold()
+  let spec = RichPrewarmSpec::new([text::plain(stops)], max_w=640.0)
+  let p = RichPrewarmer::new_inline()
+  let taken = prewarm_shapes_taken()
+  let submitted = p.submit([spec])
+  let drained = p.drain()
+  let taken_after = prewarm_shapes_taken()
+  tc_check(submitted > 0 && drained == 1 && taken_after > taken, "prewarmed long stops")
+  let row = rich_kept_of(spec.rich()).lays[0].lay
+  tc_check(row.cluster_count() == 2048, "expected 2048 clusters, got \{row.cluster_count()}")
+  p.close()
+  face_cjk[hostapi::face_ui] = prev_cjk
+  t.detached_shaper(false)
+  t.dispose()
+}
