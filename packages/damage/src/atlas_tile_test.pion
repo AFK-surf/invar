@@ -51,3 +51,128 @@ test "damage: an atlas tile replaced in a group dirties it" {
   debug_assert(rects_eq(gd_next(d, frame), [(48.0, 58.0, 34.0, 12.0)]), "replaced group tile")
   debug_assert(rects_eq(gd_next(d, frame), []), "once")
 }
+
+test "atlas_tile: source overlaps, not touching edges, invalidate a still tile once" {
+  let a = atlas_tile()
+  let d = seen_frame(a)
+  debug_assert(next_frame(d, a).is_empty() && d.step() is Some(_), "stable baseline")
+  debug_assert(gd_moved(d, a, []) is Some(_), "moved accepts the same frame before eviction")
+  for edge in [(80.0, 32.0, 96.0, 48.0), (156.0, 32.0, 166.0, 48.0), (96.0, 16.0, 156.0, 32.0), (96.0, 48.0, 156.0, 64.0)] {
+    d.mark_atlas_rect_dirty(edge.0, edge.1, edge.2, edge.3)
+  }
+  debug_assert(next_frame(d, a).is_empty() && d.step() is None, "touching edges do not overlap")
+  for r in [(96.0, 32.0, 156.0, 48.0), (95.0, 24.0, 97.0, 33.0), (155.0, 47.0, 180.0, 60.0)] {
+    d.mark_atlas_rect_dirty(0.0, 0.0, 12.0, 12.0)
+    d.mark_atlas_rect_dirty(r.0, r.1, r.2, r.3)
+    debug_assert(gd_moved(d, a, []) is None, "moved must defer to the full comparison")
+    debug_assert(rects_eq(next_frame(d, a), [(48.0, 48.0, 34.0, 12.0)]), "moved did not consume the marks")
+    debug_assert(d.step() is None && d.dirty_atlas.is_empty(), "no step estimate on replacement")
+    debug_assert(next_frame(d, a).is_empty() && d.step() is Some(_), "consumed once")
+  }
+}
+
+test "atlas_tile: legacy bands and unrelated instances never sample a freed rectangle" {
+  for slot in [5, 14, 15] {
+    let a = atlas_tile()
+    a[slot] = f0
+    let d = seen_frame(a)
+    d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+    debug_assert(next_frame(d, a).is_empty(), "requires a tile kind and two positive dimensions")
+  }
+}
+
+test "atlas_tile: pending rectangles belong to one window and forget clears them" {
+  let a = atlas_tile()
+  let d = seen_frame(a)
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  let restore = d.window_take()
+  d.window_fresh()
+  debug_assert(d.dirty_atlas.is_empty(), "fresh window has no marks")
+  let _ = next_frame(d, a)
+  debug_assert(next_frame(d, a).is_empty(), "unrelated window is stable")
+  restore()
+  debug_assert(rects_eq(next_frame(d, a), [(48.0, 48.0, 34.0, 12.0)]), "restored pending damage")
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  d.forget()
+  debug_assert(d.dirty_atlas.is_empty(), "forget discards pending damage")
+}
+
+test "atlas_tile: nested frozen and mutable groups invalidate only the affected header" {
+  for frozen in [true, false] {
+    let d = Damage::new()
+    d.group_set(7, atlas_tile(), 1, frozen~)
+    let parent = make_floats(inst_size, f0)
+    gd_head(parent, 0, 7, 1, 0.0, 10.0)
+    d.group_set(8, parent, 1, frozen=true)
+    d.group_set(9, mk_frame([(200.0, 140.0, 80.0, 45.0, 0)]), 1)
+    let frame = gd_frame([(8, 0, 1, 5.0, 0.0), (9, 0, 1, 0.0, 0.0)])
+    let _ = gd_next(d, frame)
+    let local = [(53.0, 58.0, 34.0, 12.0)]
+    d.mark_atlas_rect_dirty(0.0, 0.0, 12.0, 12.0)
+    debug_assert(rects_eq(gd_next(d, frame), if frozen { [] } else { local }), "only frozen groups can rule out overlap")
+    d.mark_atlas_rect_dirty(155.0, 47.0, 200.0, 60.0)
+    debug_assert(rects_eq(gd_next(d, frame), local), "one nested tile changed")
+    debug_assert(gd_next(d, frame).is_empty(), "stable again")
+  }
+}
+
+test "atlas_tile: a frozen header samples only its drawn slice" {
+  let d = Damage::new()
+  let a = gd_rows()
+  blit_floats(atlas_tile(), 0, a, inst_size, inst_size)
+  d.group_set(7, a, 2, frozen=true)
+  let frame = gd_frame([(7, 0, 1, 0.0, 0.0)])
+  let _ = gd_next(d, frame)
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  debug_assert(gd_next(d, frame).is_empty(), "second tile is outside the header")
+}
+
+test "atlas_tile: expanded matching and insertions retain damage on equal tiles" {
+  let a = atlas_tile()
+  let d = Damage::new()
+  for id in [7, 8] {
+    d.group_set(id, a, 1, frozen=true)
+  }
+  let _ = gd_next(d, gd_frame([(7, 0, 1, 0.0, 0.0)]))
+  let frame = gd_frame([(8, 0, 1, 0.0, 0.0)])
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  debug_assert(rects_eq(gd_next(d, frame), [(48.0, 48.0, 34.0, 12.0)]), "different headers expanded to identical tiles")
+  let b = mk_frame([(0.0, 0.0, 0.0, 0.0, 0), (200.0, 80.0, 10.0, 10.0, 0)])
+  blit_floats(a, 0, b, 0, inst_size)
+  let flat = seen_frame(a)
+  flat.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  let parts = next_frame(flat, b)
+  debug_assert(parts.length() == 2 && (rect_eq(parts[0], (48.0, 48.0, 34.0, 12.0)) || rect_eq(parts[1], (48.0, 48.0, 34.0, 12.0))), "equal prefix redrawn beside insertion")
+}
+
+test "atlas_tile: replacing a list cannot hide a recycled tile in a kept row" {
+  let d = Damage::new()
+  d.group_set(7, atlas_tile(), 1, frozen=true)
+  d.group_set(8, mk_frame([(210.0, 100.0, 25.0, 20.0, 0)]), 1, frozen=true)
+  let list = make_floats(2 * inst_size, f0)
+  gd_head(list, 0, 7, 1, 0.0, 0.0)
+  gd_head(list, 1, 8, 1, 0.0, 0.0)
+  let frame = headed(9, 2, 0.0, 0.0)
+  d.group_set(9, list, 2, frozen=true)
+  let _ = gd_next(d, frame)
+  d.group_set(9, copy_frame(list), 2, frozen=true)
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  debug_assert(rects_eq(gd_next(d, frame), [(48.0, 48.0, 34.0, 12.0)]), "the unrelated row stays clean")
+}
+
+test "atlas_tile: a list can also hold a tile outside its rows" {
+  let d = Damage::new()
+  let list = make_floats(2 * inst_size, f0)
+  blit_floats(atlas_tile(), 0, list, 0, inst_size)
+  gd_head(list, 1, 8, 1, 0.0, 0.0)
+  d.group_set(8, mk_frame([(210.0, 100.0, 25.0, 20.0, 0)]), 1, frozen=true)
+  let frame = headed(9, 2, 0.0, 0.0)
+  d.group_set(9, list, 2, frozen=true)
+  let _ = gd_next(d, frame)
+  d.group_set(9, copy_frame(list), 2, frozen=true)
+  d.mark_atlas_rect_dirty(96.0, 32.0, 156.0, 48.0)
+  debug_assert(rects_eq(gd_next(d, frame), [(48.0, 48.0, 34.0, 12.0)]), "only the list's own tile")
+  d.group_set(9, copy_frame(list), 2)
+  d.mark_atlas_rect_dirty(0.0, 0.0, 1.0, 1.0)
+  debug_assert(!gd_next(d, frame).is_empty(), "a mutable list holding its own tile stays conservative")
+}

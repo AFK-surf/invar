@@ -39,6 +39,8 @@ struct GroupInfo {
   fixed_rot : Array[FixedPivotRot]
   is_glass : Bool
   has_inked : Bool
+  /// An atlas tile among this group's own instances. Child groups can be replaced independently.
+  has_atlas_tile : Bool
   has_bare_adaptive : Bool
   has_unhideable : Bool
   has_local_rot : Bool
@@ -259,6 +261,7 @@ fn Scratch::group_info(self : Scratch, inst : FixedArray[Float], n : Int, moves?
   let mut unsafe_reach = false
   let mut glass_here = false
   let mut inked_here = false
+  let mut atlas_here = false
   let mut bare_here = false
   let mut unhideable_here = false
   let mut local_rot_here = false
@@ -298,6 +301,7 @@ fn Scratch::group_info(self : Scratch, inst : FixedArray[Float], n : Int, moves?
     if !live { live = shift_live(inst, o, kind, m) }
     if kind == 17 || (is_glass(kind) && turned) || !place_told(inst, o) || !cuts_told(inst, o, kind) { unsafe_reach = true }
     if !inked_here { inked_here = inst_inked(inst, o, kind) }
+    if kind == 11 && atlas_tile_at(inst, o) { atlas_here = true }
     if (kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0 { bare_here = true }
     if kind == 9 || ((kind == 4 || kind == 17) && inst[o + 20].to_double() >= stream_tex_base) { unhideable_here = true }
     reach(inst, k, own, cut=false)
@@ -389,6 +393,7 @@ fn Scratch::group_info(self : Scratch, inst : FixedArray[Float], n : Int, moves?
     fixed_rot,
     is_glass: glass_here,
     has_inked: inked_here,
+    has_atlas_tile: atlas_here,
     has_bare_adaptive: bare_here,
     has_unhideable: unhideable_here,
     has_local_rot: local_rot_here,
@@ -499,8 +504,36 @@ fn GroupInfo::drawn(self : GroupInfo, at : GroupAt) -> (Int, Int) {
   (0, at.n - extra)
 }
 
+/// Only the portion drawn by this header can sample a recycled slot. Without
+/// frozen instances we know the group had a tile, but no longer know its UVs.
+fn Damage::group_atlas_dirty(self : Damage, at : GroupAt, depth : Int) -> Bool {
+  guard self.walk_info(at.id, false, depth) is Some(g) else { return false }
+  if g.has_atlas_tile {
+    guard g.given is Some(inst) else { return true }
+    let (first, end) = g.drawn(at)
+    for i in first..<(if end < g.n { end } else { g.n }) {
+      if self.atlas_tile_dirty(inst, i * inst_size) { return true }
+    }
+  }
+  if g.heads.is_empty() { return false }
+  let mut extra = 0
+  for it in g.items {
+    if it.kind == 13 {
+      let room = at.n - it.at - extra
+      if room <= 0 { break }
+      let inner = at.inner(g.heads[it.more], room)
+      if self.group_atlas_dirty(inner, depth + 1) { return true }
+      extra += inner.n - 1
+    }
+  }
+  false
+}
+
 /// Whether nothing header `u` of the kept frame `a` draws was set or let go since.
 fn Damage::group_same(self : Damage, a : FixedArray[Float], u : Int) -> Bool {
+  if !self.dirty_atlas.is_empty() && self.group_atlas_dirty(group_at(a, u), 0) {
+    return false
+  }
   if self.stale.length() == 0 {
     return true
   }
