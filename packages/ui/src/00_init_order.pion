@@ -3838,6 +3838,13 @@ let glyphs_held_shape_sc : signals::Ref[Double] = signals::ref_new(0.0)
 
 let view_web_lines_seen : signals::Ref[Int] = signals::ref_new(-1)
 
+let view_words_shaped_seen : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: immutable revisions of the host's preview faces, shared by all windows
+let preview_face_versions : signals::Ref[FixedArray[Int]] = signals::ref_new(FixedArray::make(hostapi::faces_most, 0))
+
+let view_preview_seen : signals::Ref[FixedArray[Int]] = signals::ref_new(preview_face_versions.v)
+
 let island_building : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
 
 // invar-process-global: process-wide shared runtime state
