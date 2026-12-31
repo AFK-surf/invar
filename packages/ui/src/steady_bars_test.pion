@@ -107,25 +107,34 @@ test "steady bars: text follows the host's top and bottom insets" {
 
 ///|
 test "steady bars: each window keeps its last sample and resets between runs" {
-  let fresh = (-1.0, -1.0, -1.0, -1.0)
-  let check = fn(expected : (Double, Double, Double, Double)) {
-    debug_assert(rows_steady.bars == expected && gaps_steady.bars == expected)
+  let fresh = SystemBars::{ top: -1.0, bottom: -1.0, left: -1.0, right: -1.0 }
+  let first = SystemBars::{ top: 24.0, bottom: 56.0, left: 7.0, right: 11.0 }
+  let other = SystemBars::{ top: 0.0, bottom: 21.0, left: 59.0, right: 58.0 }
+  let check = fn(expected : SystemBars) {
+    debug_assert(rows_steady.env.bars == expected && gaps_steady.env.bars == expected)
   }
   let t = Tester::tree(fn(root : view::View) { root.height(80.0) })
   t.check_looks(true)
-  set_system_bars(24.0, 56.0, 7.0, 11.0)
+  set_font_scale(Some(1.5))
+  set_system_bars(first.top, first.bottom, first.left, first.right)
   t.frame()
-  check((24.0, 56.0, 7.0, 11.0))
+  for env in [sizes_steady.env, rows_steady.env, gaps_steady.env] {
+    debug_assert(env.bars == first && env.font_scale == 1.5 && env.width == t.w && env.height == t.h)
+  }
   as_window(1, fn() {
     check(fresh)
-    set_system_bars(0.0, 21.0, 59.0, 58.0)
+    set_system_bars(other.top, other.bottom, other.left, other.right)
     t.hold_rows_steady()
+    debug_assert(rows_steady.env.bars == other && gaps_steady.env.bars == fresh && sizes_steady.env.bars == fresh)
     t.hold_gaps_steady()
-    check((0.0, 21.0, 59.0, 58.0))
+    check(other)
   })
-  check((24.0, 56.0, 7.0, 11.0))
-  as_window(1, fn() { check((0.0, 21.0, 59.0, 58.0)) })
+  check(first)
+  debug_assert(sizes_steady.env.bars == first)
+  as_window(1, fn() { check(other) })
   t.dispose()
   reset_globals()
-  check(fresh)
+  for env in [sizes_steady.env, rows_steady.env, gaps_steady.env] {
+    debug_assert(env.bars == fresh && env.font_scale == -1.0 && env.width == -1.0 && env.height == -1.0)
+  }
 }

@@ -1,0 +1,63 @@
+import "signals"
+
+///|
+/// Each checker keeps its own last judged frame in each window. SystemBars is immutable.
+struct SteadyEnv {
+  mut width : Double
+  mut height : Double
+  mut font_scale : Double
+  mut bars : SystemBars
+  mut motion_reduced : Bool
+}
+
+///|
+fn SteadyEnv::fresh() -> SteadyEnv {
+  SteadyEnv::{ width: -1.0, height: -1.0, font_scale: -1.0, bars: steady_no_bars, motion_reduced: false }
+}
+
+///|
+fn SteadyEnv::reset(self : SteadyEnv) -> Unit {
+  self.width = -1.0
+  self.height = -1.0
+  self.font_scale = -1.0
+  self.bars = steady_no_bars
+  self.motion_reduced = false
+}
+
+///|
+/// Enabling reduced motion can settle a move immediately. Sizes handles this separately
+/// from a layout change so it can still judge measurements that did not move.
+val struct SteadyChange {
+  resized : Bool
+  motion_on : Bool
+}
+
+///|
+fn SteadyChange::breaks_history(self : SteadyChange) -> Bool {
+  self.resized || self.motion_on
+}
+
+///|
+fn SteadyEnv::record(self : SteadyEnv, width : Double, height : Double) -> SteadyChange {
+  let scale = signals::untracked(font_scale)
+  let bars = signals::untracked(system_bars)
+  let motion = steady_motion_reduced()
+  let resized = self.width != width || self.height != height || self.font_scale != scale || self.bars != bars
+  let motion_on = !self.motion_reduced && motion
+  self.width = width
+  self.height = height
+  self.font_scale = scale
+  self.bars = bars
+  self.motion_reduced = motion
+  SteadyChange::{ resized, motion_on }
+}
+
+///|
+/// A skip needs an exact match in both directions. Leave the previous sample for record.
+fn SteadyEnv::matches(self : SteadyEnv, width : Double, height : Double) -> Bool {
+  self.width == width &&
+  self.height == height &&
+  self.motion_reduced == steady_motion_reduced() &&
+  self.font_scale == signals::untracked(font_scale) &&
+  self.bars == signals::untracked(system_bars)
+}

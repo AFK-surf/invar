@@ -358,10 +358,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
       file: "",
       ways: collections::ordered_map_new(),
       found: collections::ordered_set_new(),
-      window: (-1.0, -1.0),
-      bars: (-1.0, -1.0, -1.0, -1.0),
-      words: -1.0,
-      motion_reduced: false,
+      env: SteadyEnv::fresh(),
       judged: -1.0e9,
       last: gap_lines_none(),
       before_last: gap_lines_none(),
@@ -474,10 +471,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         seen: collections::ordered_map_new(),
         found: collections::ordered_set_new(),
         lists: collections::ordered_map_new(),
-        window: (-1.0, -1.0),
-        bars: (-1.0, -1.0, -1.0, -1.0),
-        words: -1.0,
-        motion_reduced: false,
+        env: SteadyEnv::fresh(),
         turned: collections::ordered_map_new(),
         went: collections::ordered_map_new(),
         hand: -1.0e9,
@@ -500,10 +494,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         seen: collections::ordered_map_new(),
         found: collections::ordered_set_new(),
         found_across: collections::ordered_set_new(),
-        window: (-1.0, -1.0),
-        bars: (-1.0, -1.0, -1.0, -1.0),
-        words: -1.0,
-        motion_reduced: false,
+        env: SteadyEnv::fresh(),
         hand: -1.0e9,
         action_seq: 0,
         puts: collections::ordered_map_new(),
@@ -755,10 +746,7 @@ fn GapsSteady::window_put(self : GapsSteady, o : GapsSteady) -> Unit {
   self.file = o.file
   self.ways = o.ways
   self.found = o.found
-  self.window = o.window
-  self.bars = o.bars
-  self.words = o.words
-  self.motion_reduced = o.motion_reduced
+  self.env = o.env
   self.judged = o.judged
   self.last = o.last
   self.before_last = o.before_last
@@ -871,10 +859,7 @@ fn RowsSteady::window_put(self : RowsSteady, o : RowsSteady) -> Unit {
   self.seen = o.seen
   self.found = o.found
   self.lists = o.lists
-  self.window = o.window
-  self.bars = o.bars
-  self.words = o.words
-  self.motion_reduced = o.motion_reduced
+  self.env = o.env
   self.turned = o.turned
   self.went = o.went
   self.hand = o.hand
@@ -893,10 +878,7 @@ fn SizesSteady::window_put(self : SizesSteady, o : SizesSteady) -> Unit {
   self.seen = o.seen
   self.found = o.found
   self.found_across = o.found_across
-  self.window = o.window
-  self.bars = o.bars
-  self.words = o.words
-  self.motion_reduced = o.motion_reduced
+  self.env = o.env
   self.hand = o.hand
   self.action_seq = o.action_seq
   self.puts = o.puts
