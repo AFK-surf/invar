@@ -404,6 +404,9 @@ test "view_blocks keeps exact scale/zoom matching under web_lines and whole_pixe
     }
     host.font_metrics = fn(size, _weight, style, out) { fill(size, style, out, true) }
     host.font_metrics_base = Some(fn(size, _weight, style, out) { fill(size, style, out, false) })
+    if !(face_add(7, "test-face-7.ttf") && face_given(7)) {
+      halt::saying("install_face7_non_whole_px: failed to register face 7", loc="glyph_zoom_test.pion")
+    }
     words_forgotten()
     fn() {
       host.font_metrics = metrics_was
