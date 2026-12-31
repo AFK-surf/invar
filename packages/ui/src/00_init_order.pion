@@ -3805,6 +3805,8 @@ let view_scroll_hits_seen : signals::Ref[Int] = signals::ref_new(0)
 let view_due_at : signals::Ref[String] = signals::ref_new("")
 
 let view_blocks : ByNode[ViewBlock] = ByNode::new()
+let view_changes : ByNode[ViewChange] = ByNode::new()
+let view_change_paint : signals::Ref[Int] = signals::ref_new(1)
 
 // Bounded spare buffers recycled from evicted non-sliding ViewBlocks (cleared in view_forget_inner)
 let vb_spare_inst_max_n : Int = 32

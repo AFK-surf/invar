@@ -1408,7 +1408,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   c.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
   if c.frame_p3 != c.last_frame_p3 {
-    view_blocks.clear()
+    view_blocks_clear()
     ride_let_go_all()
     c.sync_clear_for_gamut()
     c.last_frame_p3 = c.frame_p3

@@ -98,7 +98,7 @@ fn edge_sets_scaled(sc : Double) -> Unit {
     if edge_sets_scale.v != 0.0 {
       edge_sets.clear()
       line_sets.clear()
-      view_blocks.clear()
+      view_blocks_clear()
       view_slide_lost.clear()
     }
     edge_sets_scale.v = sc
@@ -226,7 +226,7 @@ fn Ctx::edges_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, 
         return n
       }
       n.fresh = view_slide_moving.v
-      if view_slide_moving.v && !rec_whole.v && !self.edges_scrolled(tree, id, scrolled, offsets) && draws && view_blocks.contains_at(id.at, id.gen) && !edges_anew.contains_at(id.at, id.gen) && !tree.draws_thumb_at(id.at, id.gen) {
+      if view_slide_moving.v && !rec_whole.v && !self.edges_scrolled(tree, id, scrolled, offsets) && draws && (view_blocks.contains_at(id.at, id.gen) || view_drawn_directly(id)) && !edges_anew.contains_at(id.at, id.gen) && !tree.draws_thumb_at(id.at, id.gen) {
         n.dx = 0.0
         n.dy = 0.0
         n.dw = 0.0
