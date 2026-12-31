@@ -1,0 +1,93 @@
+import "signals"
+import "view"
+
+// What is drawn at a scale of its own steps as far as what holds it does, whatever its own scale: a box put in at once
+// before it pushes it along by that box's size, as big as what holds both is drawn, no fault of its own.
+
+///|
+fn sipb_run(make : (view::View, signals::Signal[Bool]) -> Unit) -> Unit {
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(window : view::View) { make(window, on) })
+  t.resize(500.0, 500.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  on.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  t.dispose()
+}
+
+///|
+fn sipb_more(v : view::View, on : signals::Signal[Bool], h : Double) -> Unit {
+  v.show(fn() { on.get() }, fn(b : view::View) { b.width(100.0).height(h).ground(0x00AA00FFL) |> ignore }, at_once=true)
+}
+
+test "scaled in a pushed box: a card at 0.8 in a column, 40 put in at once above it" {
+  sipb_run(fn(window, on) {
+    window.box(fn(col : view::View) {
+      col.width(400.0).height(400.0) |> ignore
+      sipb_more(col, on, 40.0)
+      col.box(fn(card : view::View) {
+        card.width(120.0).height(60.0).ground(0x336699FFL).scale(0.8) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+test "scaled in a pushed box: a card at 0.8 in a row, 40 put in at once before it" {
+  sipb_run(fn(window, on) {
+    window.box(fn(line : view::View) {
+      line.row(true).width(400.0).height(100.0) |> ignore
+      sipb_more(line, on, 40.0)
+      line.box(fn(card : view::View) {
+        card.width(120.0).height(60.0).ground(0x336699FFL).scale(0.8) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+test "scaled in a pushed box: a card at 0.8 in a column at 0.8, 40 put in at once above it" {
+  sipb_run(fn(window, on) {
+    window.box(fn(col : view::View) {
+      col.width(400.0).height(400.0).scale(0.8, about=view::Pivot::At(0.0, 0.0)) |> ignore
+      sipb_more(col, on, 40.0)
+      col.box(fn(card : view::View) {
+        card.width(120.0).height(60.0).ground(0x336699FFL).scale(0.8) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+test "scaled in a pushed box: an overlay at 0.8 beside its anchor, 60 put in at once above what holds both" {
+  sipb_run(fn(window, on) {
+    window.box(fn(col : view::View) {
+      col.width(400.0).height(400.0) |> ignore
+      col.box(fn(b : view::View) { b.width(100.0).height(150.0).ground(0x999999FFL) |> ignore }) |> ignore
+      sipb_more(col, on, 60.0)
+      col.box(fn(holder : view::View) {
+        holder.width(300.0).height(60.0).ground(0xDDDDDDFFL) |> ignore
+        let id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+        holder.box(fn(a : view::View) {
+          id.v = a.id()
+          a.width(80.0).height(32.0).ground(0x2244CCFFL) |> ignore
+        })
+        |> ignore
+        holder.box(fn(pop : view::View) {
+          pop.beside(id.v, side=view::Side::Top, along=view::Along::Start, offset=4.0, flip=false).scale(0.8).ground(0xEEEEEEFFL) |> ignore
+          pop.box(fn(h : view::View) { h.width(120.0).height(24.0).ground(0x336699FFL) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}

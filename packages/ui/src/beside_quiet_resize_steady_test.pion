@@ -1,0 +1,477 @@
+import "signals"
+import "view"
+
+// End-to-end sizes_steady/sizes_across checks for beside overlays undergoing
+// quiet resize (including scaled overlays with non-zero pivots) and negative
+// guards ensuring all four flip directions, holds_side overflow flips, and
+// same-frame anchor teleports smaller than the size delta are still flagged.
+
+///|
+fn bqrs_flip_case(
+  shown_first : Bool,
+  ax : Double,
+  ay : Double,
+  aw : Double,
+  ah : Double,
+  side : view::Side,
+  is_row : Bool,
+  head : Double,
+  more : Double,
+  holds_side~ : Bool = false,
+) -> (Int, Int) {
+  let on = signals::signal(shown_first)
+  let t = Tester::tree(fn(window : view::View) {
+    let anchor = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor.v = a.id()
+      a.over(true, edges=(Some(ax), Some(ay), None, None)).width(aw).height(ah).ground(0x2244CCFFL) |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      if is_row {
+        pop.row(true) |> ignore
+      }
+      pop.beside(anchor.v, side=side, along=view::Along::Start, offset=4.0, holds_side=holds_side, flip=true)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(h : view::View) {
+        if is_row {
+          h.width(head).height(32.0).ground(0x336699FFL) |> ignore
+        } else {
+          h.width(120.0).height(head).ground(0x336699FFL) |> ignore
+        }
+      })
+      |> ignore
+      pop.show(fn() { on.get() }, fn(v : view::View) {
+        if is_row {
+          v.width(more).height(32.0).ground(0x00AA00FFL) |> ignore
+        } else {
+          v.width(120.0).height(more).ground(0x00AA00FFL) |> ignore
+        }
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  on.set(!shown_first)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let found = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  found
+}
+
+///|
+fn bqrs_scaled_case(
+  side : view::Side,
+  about : view::Pivot,
+  is_row : Bool,
+) -> (Int, Int) {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true, edges=(Some(180.0), Some(180.0), None, None))
+      .width(40.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      if is_row {
+        pop.row(true) |> ignore
+      }
+      pop.scale(0.8, about=about)
+      .beside(anchor_id.v, side=side, along=view::Along::Middle, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        if is_row {
+          hdr.width(30.0).height(24.0).ground(0x336699FFL) |> ignore
+        } else {
+          hdr.width(80.0).height(24.0).ground(0x336699FFL) |> ignore
+        }
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        if is_row {
+          v.width(50.0).height(24.0).ground(0x00AA00FFL) |> ignore
+        } else {
+          v.width(80.0).height(40.0).ground(0x00AA00FFL) |> ignore
+        }
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(false)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let found = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  found
+}
+
+test "beside quiet resize steady: Side::Top grow and shrink keep header steady" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true, edges=(Some(100.0), Some(300.0), None, None))
+      .width(80.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.beside(anchor_id.v, side=view::Side::Top, along=view::Along::Start, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        hdr.width(120.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        v.width(120.0).height(40.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(false)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let (fv, fa) = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  debug_assert(fv == 0 && fa == 0, "Side::Top faults: down \{fv}, across \{fa}")
+}
+
+test "beside quiet resize steady: Side::Left widen and narrow keep child steady" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true, edges=(Some(300.0), Some(120.0), None, None))
+      .width(40.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.row(true)
+      .beside(anchor_id.v, side=view::Side::Left, along=view::Along::Start, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(badge : view::View) {
+        badge.width(30.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        v.width(60.0).height(24.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(false)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let (fv, fa) = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  debug_assert(fv == 0 && fa == 0, "Side::Left faults: down \{fv}, across \{fa}")
+}
+
+test "beside quiet resize steady: Along::Middle widen and narrow keep child steady" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true, edges=(Some(180.0), Some(220.0), None, None))
+      .width(40.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.row(true)
+      .beside(anchor_id.v, side=view::Side::Top, along=view::Along::Middle, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(badge : view::View) {
+        badge.width(60.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        v.width(60.0).height(24.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(false)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let (fv, fa) = (sizes_steady.found.length(), sizes_steady.found_across.length())
+  t.dispose()
+  debug_assert(fv == 0 && fa == 0, "Along::Middle faults: down \{fv}, across \{fa}")
+}
+
+test "beside quiet resize steady: anchor jump with unchanged size is still flagged" {
+  let expanded = signals::signal(false)
+  let anchor_y = signals::signal(300.0)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true)
+      .over_at(view::Live::By(fn() { (Some(100.0), Some(anchor_y.get()), None, None) }))
+      .width(80.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.beside(anchor_id.v, side=view::Side::Top, along=view::Along::Start, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        hdr.width(120.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        v.width(120.0).height(0.0) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  anchor_y.set(270.0)
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let told = sizes_steady.found.length()
+  t.dispose()
+  debug_assert(told > 0, "anchor jump with dh=0 must still be flagged")
+}
+
+test "beside quiet resize steady: flip during quiet resize is still flagged" {
+  let expanded = signals::signal(false)
+  let t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true, edges=(Some(100.0), Some(290.0), None, None))
+      .width(80.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.beside(anchor_id.v, side=view::Side::Bottom, along=view::Along::Start, offset=4.0, flip=true)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        hdr.width(120.0).height(50.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded.get() }, fn(v : view::View) {
+        v.width(120.0).height(40.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t.motion = MotionJudged::Count
+  t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  expanded.set(true)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let told = sizes_steady.found.length()
+  t.dispose()
+  debug_assert(told > 0, "flip during quiet resize must still be flagged")
+}
+
+test "beside quiet resize steady: large-resize flips in all four directions and holds_side overflow are flagged" {
+  // Top -> Bottom (24 -> 124, head jumps +64 down)
+  let (fv, _) = bqrs_flip_case(false, 100.0, 100.0, 80.0, 32.0, view::Side::Top, false, 24.0, 100.0)
+  debug_assert(fv > 0, "Top -> Bottom large-resize flip must be flagged")
+
+  // Bottom -> Top (140 -> 50, head jumps -90 up)
+  let (fv2, _) = bqrs_flip_case(true, 100.0, 100.0, 80.0, 32.0, view::Side::Top, false, 50.0, 90.0)
+  debug_assert(fv2 > 0, "Bottom -> Top large-resize flip must be flagged")
+
+  // Left -> Right (24 -> 124, badge jumps +64 right)
+  let (_, fa3) = bqrs_flip_case(false, 100.0, 100.0, 32.0, 80.0, view::Side::Left, true, 24.0, 100.0)
+  debug_assert(fa3 > 0, "Left -> Right large-resize flip must be flagged")
+
+  // Right -> Left (24 -> 124, badge jumps -164 left)
+  let (_, fa4) = bqrs_flip_case(false, 268.0, 100.0, 32.0, 80.0, view::Side::Right, true, 24.0, 100.0)
+  debug_assert(fa4 > 0, "Right -> Left large-resize flip must be flagged")
+
+  // holds_side=true overflow flip (Top -> Bottom when growing past room above)
+  let (fv5, _) = bqrs_flip_case(false, 100.0, 100.0, 80.0, 32.0, view::Side::Top, false, 24.0, 100.0, holds_side=true)
+  debug_assert(fv5 > 0, "holds_side overflow flip must be flagged")
+}
+
+test "beside quiet resize steady: anchor jump smaller than size delta is still flagged" {
+  // Side::Bottom: anchor jumps +100 down while overlay grows +120.
+  let expanded_b = signals::signal(false)
+  let anchor_y_b = signals::signal(100.0)
+  let t_b = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true)
+      .over_at(view::Live::By(fn() { (Some(100.0), Some(anchor_y_b.get()), None, None) }))
+      .width(80.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.beside(anchor_id.v, side=view::Side::Bottom, along=view::Along::Start, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        hdr.width(120.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded_b.get() }, fn(v : view::View) {
+        v.width(120.0).height(120.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t_b.motion = MotionJudged::Count
+  t_b.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t_b.frame()
+  }
+  anchor_y_b.set(200.0)
+  expanded_b.set(true)
+  for _ in 0..<10 {
+    t_b.frame()
+  }
+  let told_b = sizes_steady.found.length()
+  t_b.dispose()
+  debug_assert(told_b > 0, "Side::Bottom anchor +100 with grow +120 must be flagged")
+
+  // Side::Top: anchor jumps +30 down while overlay grows +40.
+  let expanded_t = signals::signal(false)
+  let anchor_y_t = signals::signal(300.0)
+  let t_t = Tester::tree(transitions_only=true, fn(window : view::View) {
+    let anchor_id = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+    window.box(fn(a : view::View) {
+      anchor_id.v = a.id()
+      a.over(true)
+      .over_at(view::Live::By(fn() { (Some(100.0), Some(anchor_y_t.get()), None, None) }))
+      .width(80.0)
+      .height(32.0)
+      .ground(0x2244CCFFL)
+      |> ignore
+    })
+    |> ignore
+    window.box(fn(pop : view::View) {
+      pop.beside(anchor_id.v, side=view::Side::Top, along=view::Along::Start, offset=4.0, flip=false)
+      .ground(0xEEEEEEFFL)
+      |> ignore
+      pop.box(fn(hdr : view::View) {
+        hdr.width(120.0).height(24.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      pop.show(fn() { expanded_t.get() }, fn(v : view::View) {
+        v.width(120.0).height(40.0).ground(0x00AA00FFL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+  t_t.motion = MotionJudged::Count
+  t_t.resize(400.0, 400.0)
+  for _ in 0..<10 {
+    t_t.frame()
+  }
+  anchor_y_t.set(330.0)
+  expanded_t.set(true)
+  for _ in 0..<10 {
+    t_t.frame()
+  }
+  let told_t = sizes_steady.found.length()
+  t_t.dispose()
+  debug_assert(told_t > 0, "Side::Top anchor +30 with grow +40 must be flagged")
+}
+
+test "beside quiet resize steady: scaled overlay 0.8x across four sides and non-zero pivots stays steady" {
+  let sides : Array[(view::Side, Bool)] = [
+    (view::Side::Top, false),
+    (view::Side::Bottom, false),
+    (view::Side::Left, true),
+    (view::Side::Right, true),
+  ]
+  let pivots : Array[view::Pivot] = [
+    view::Pivot::At(0.5, 0.5),
+    view::Pivot::At(0.25, 0.75),
+    view::Pivot::FromBeside,
+  ]
+  for sp in sides {
+    for pv in pivots {
+      let (fv, fa) = bqrs_scaled_case(sp.0, pv, sp.1)
+      debug_assert(fv == 0 && fa == 0, "scaled 0.8x beside failed: fv=\{fv} fa=\{fa}")
+    }
+  }
+}

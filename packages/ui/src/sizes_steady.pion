@@ -2862,7 +2862,6 @@ fn Ctx::sizes_faults_from_buf(
             reach,
             tid,
             ya,
-            sx: sx_at,
             moves_as: Array::make(k, -2),
             within: Array::make(k, -1),
             way_now: Array::make(k, 0),
@@ -3593,14 +3592,13 @@ struct StepReach {
   // (each node's tree node, its own or what it hangs from)
   tid : Array[Int]
   ya : FixedArray[Double]
-  sx : FixedArray[Double]
   // (-2 not asked or told by none; -1 held straight, whole; else the box held straight it steps in its place under)
   moves_as : Array[Int]
   // (the column it is judged within)
   within : Array[Int]
   // (0 not asked; 1 on no way; 2 on a way, or told by none)
   way_now : Array[Int]
-  // (the real layout step `(dx, dy)` of each box held straight, cached from BoxesReach::hang_step)
+  // (the step `(dx, dy)` in the window of each box held straight, cached from BoxesReach::hang_step)
   moves_by : collections::OrderedMap[Int, Option[(Double, Double)]]
   ways : collections::OrderedMap[Int, view::WaysAt]
 }
@@ -3675,7 +3673,7 @@ fn StepReach::moved(self : StepReach, i : Int, m_kind : Int, d : Double, now : D
     }
     match step {
       Some((dx, dy)) => {
-        let expected = if m_kind == MEASURE_TOP { dy * self.ya[i] } else { dx * self.sx[i] }
+        let expected = if m_kind == MEASURE_TOP { dy * self.ya[i] } else { dx }
         (d - expected).abs() < 0.01
       }
       Option::None => false
