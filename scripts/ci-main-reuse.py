@@ -10,7 +10,7 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
      Fork PR runs are never trusted.
   3. In that PR run, the target job's status is `completed` and its
      conclusion is strictly `success` (`skipped` never qualifies), and a job
-     that a pull request may run in part (macos-smoke skips host_remote,
+     that a pull request may run in part (macos-smoke skips host_remote or update_kill,
      macos-native skips apple-native and
      web-shaders-metal, linux-native skips linux-host or gles_render_test,
      linux-static-js-java skips wire, web-js, or android-static/java when no
@@ -31,6 +31,9 @@ For partial macos-smoke PRs, a fresh full main run can supply the missing
 host_remote coverage if its complete input closure is unchanged. A skipped
 parent push can also be covered by its own verified full exact-tree PR.
 That proof is limited to the first parent and never follows another skip.
+The host_remote marker alone cannot waive update_kill. Both cache-only
+smoke runs and unrelated platform changes need separate update_kill
+coverage from the exact-tree PR or an unchanged main baseline (<2h).
 
 For macos-native PRs that passed web-shaders-metal on the exact tree (with or
 without apple-native), a fresh full-coverage main run (<2h) can supply the
@@ -337,6 +340,24 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
     "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
     "linux-static-js-java": "Full Linux static coverage (wire, web-js, and android-static/java ran)",
 }
+
+UPDATE_KILL_STEP = "Kill a macOS update at each step of its install"
+
+# Inputs of scripts/check-mac-update-kill.sh (kept in lockstep with ci-macos-relevant.py UPDATE_KILL;
+# self_test() verifies both pattern parity and the real include/dependency closure).
+UPDATE_KILL_INVALIDATE = (
+    "packages/host/tests/mac_update_kill_test.m",
+    "packages/host/tests/mac_kill_step.c",
+    "packages/host/tests/mac_app_stubs.h",
+    "packages/host/compat/**",
+    "packages/host/native/mac_app.m",
+    "packages/host/native/*.h",
+    "packages/updater_cli/**",
+    "packages/updater_sys/pion.toml",
+    "packages/updater_sys/src/**",
+    "scripts/check-mac-update-kill.sh",
+    "scripts/ci-macos-relevant.py",
+)
 
 PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
 PARTIAL_APPLE_NATIVE_STEP = "Apple native coverage (apple-native ran)"
@@ -695,6 +716,20 @@ def path_invalidates_apple_native(workflow: str, path: str) -> bool:
         any(fnmatch.fnmatchcase(norm, p) for p in APPLE_NATIVE_INVALIDATE)
         and not any(fnmatch.fnmatchcase(norm, p) for p in APPLE_NATIVE_EXCLUDES)
     )
+
+
+def path_invalidates_update_kill(workflow: str, path: str) -> bool:
+    """Return True if path affects macOS check-mac-update-kill.sh (fail-open closure)."""
+    norm = normalize_path(path).lower()
+    wf = normalize_path(workflow).lower()
+    if norm in (wf, f".github/workflows/{wf}"):
+        return True
+    if any(fnmatch.fnmatchcase(norm, p.lower()) for p in COMMON_INVALIDATE):
+        return True
+    if norm.startswith("packages/host/native/"):
+        if other_platform_file(norm.removeprefix("packages/host/native/")):
+            return False
+    return any(fnmatch.fnmatchcase(norm, p.lower()) for p in UPDATE_KILL_INVALIDATE)
 
 
 def path_invalidates_host_remote(workflow: str, path: str) -> bool:
@@ -1321,6 +1356,28 @@ def has_web_shaders_coverage(job_obj: dict) -> bool:
     )
 
 
+def has_update_kill_coverage(job_obj: dict) -> bool:
+    """Require exactly one completed, successful update_kill step on the PR."""
+    return update_kill_step_completed_at(job_obj)[0]
+
+
+def update_kill_step_completed_at(job_obj: dict) -> tuple[bool, float | None]:
+    """Return (present_and_ok, completed_epoch) for UPDATE_KILL_STEP on a succeeded job."""
+    steps = job_obj.get("steps")
+    if not isinstance(steps, list):
+        return False, None
+    matches = [st for st in steps if isinstance(st, dict) and st.get("name") == UPDATE_KILL_STEP]
+    if len(matches) != 1:
+        return False, None
+    st = matches[0]
+    if st.get("status") != "completed" or st.get("conclusion") != "success":
+        return False, None
+    if "completed_at" in st and st["completed_at"] is not None:
+        st_ts = parse_iso8601(st["completed_at"])
+        return (st_ts is not None), st_ts
+    return True, None
+
+
 def extract_compare_paths(compare_payload: object, *, allow_identical: bool = False) -> list[str] | None:
     if not isinstance(compare_payload, dict):
         return None
@@ -1653,6 +1710,7 @@ def evaluate_reuse(
     now_epoch: float | None = None,
     current_run_id: int | None = None,
     macos_native_lanes: dict[str, Decision] | None = None,
+    macos_smoke_lanes: dict[str, Decision] | None = None,
     macos_cache_warm_only: dict[str, Decision] | None = None,
 ) -> dict[str, Decision]:
     now = time.time() if now_epoch is None else now_epoch
@@ -1661,6 +1719,8 @@ def evaluate_reuse(
         if macos_native_lanes is not None:
             macos_native_lanes["apple_native"] = Decision(True, reason)
             macos_native_lanes["web_shaders"] = Decision(True, reason)
+        if macos_smoke_lanes is not None:
+            macos_smoke_lanes["update_kill"] = Decision(True, reason)
         if macos_cache_warm_only is not None:
             for wj in ("macos-arm64", "macos-smoke", "macos-native"):
                 macos_cache_warm_only[wj] = Decision(False, reason)
@@ -1807,6 +1867,8 @@ def evaluate_reuse(
         return res
 
     partial_smoke_pr: int | None = None
+    partial_smoke_direct_only = False
+    pr_smoke_needs_uk: tuple[int, str] | None = None
     partial_web_shaders_pr: int | None = None
     parent_proof = None
     cached_pr_runs: object | None = None
@@ -1815,8 +1877,8 @@ def evaluate_reuse(
     exact_pr_touched_paths: list[str] | None = None
 
     def run_pr_exact_tree_reuse() -> None:
-        nonlocal partial_smoke_pr, partial_web_shaders_pr, parent_proof, cached_pr_runs, current_pr_run_id
-        nonlocal exact_pr_succeeded, exact_pr_touched_paths
+        nonlocal partial_smoke_pr, partial_smoke_direct_only, pr_smoke_needs_uk, partial_web_shaders_pr, parent_proof
+        nonlocal cached_pr_runs, current_pr_run_id, exact_pr_succeeded, exact_pr_touched_paths
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
@@ -1933,15 +1995,38 @@ def evaluate_reuse(
                 if (
                     workflow == "ci.yml"
                     and job == "macos-smoke"
-                    and has_full_coverage(job, pr_succeeded[job])
                     and not any(path_blocks_cache_warm_only(workflow, p) for p in touched_paths)
                     and not any(path_invalidates_macos_cstub_cdylib(p) for p in touched_paths)
                 ):
-                    decisions[job] = Decision(
-                        False,
-                        f"reused tree {head_tree[:12]} from PR run {pr_run_id} "
-                        "(macos-smoke cstub-cdylib inputs unchanged)",
-                    )
+                    if has_full_coverage(job, pr_succeeded[job]):
+                        reuse_reason = (
+                            f"reused tree {head_tree[:12]} from PR run {pr_run_id} "
+                            "(macos-smoke cstub-cdylib inputs unchanged)"
+                        )
+                        if has_update_kill_coverage(pr_succeeded[job]):
+                            decisions[job] = Decision(False, reuse_reason)
+                        else:
+                            pr_smoke_needs_uk = (pr_run_id, reuse_reason)
+                            decisions[job] = Decision(
+                                True,
+                                f"exact-tree PR run {pr_run_id} passed host_remote, awaiting update_kill baseline",
+                            )
+                    elif (
+                        not any(path_invalidates_host_remote(workflow, p) for p in touched_paths)
+                        and not any(path_invalidates_update_kill(workflow, p) for p in touched_paths)
+                    ):
+                        decisions[job] = Decision(
+                            True,
+                            f"partial smoke coverage in PR run {pr_run_id} (non-cstub path {hit})",
+                        )
+                        steps = pr_succeeded[job].get("steps")
+                        if (complete_forward_paths(compare_payload) and isinstance(steps, list) and steps
+                                and all(isinstance(st, dict) and (st.get("name") != FULL_COVERAGE_STEPS[job]
+                                        or st.get("conclusion") == "skipped") for st in steps)):
+                            partial_smoke_pr = pr_run_id
+                            partial_smoke_direct_only = True
+                    else:
+                        decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
                 else:
                     decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
             elif job == "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
@@ -1953,10 +2038,19 @@ def evaluate_reuse(
                     partial_smoke_pr = pr_run_id
                     parent_proof = (compare_payload, pr_runs, pr_run_id, pr_pulls_payload, pr_jobs_payload)
             elif job in NO_ROLLING_CACHE_JOBS:
-                decisions[job] = Decision(
-                    False,
-                    f"reused tree {head_tree[:12]} from PR run {pr_run_id} (no rolling cache)",
-                )
+                reuse_reason = f"reused tree {head_tree[:12]} from PR run {pr_run_id} (no rolling cache)"
+                if (
+                    workflow == "ci.yml"
+                    and job == "macos-smoke"
+                    and not has_update_kill_coverage(pr_succeeded[job])
+                ):
+                    pr_smoke_needs_uk = (pr_run_id, reuse_reason)
+                    decisions[job] = Decision(
+                        True,
+                        f"exact-tree PR run {pr_run_id} passed host_remote, awaiting update_kill baseline",
+                    )
+                else:
+                    decisions[job] = Decision(False, reuse_reason)
             else:
                 need_freshness.append(job)
 
@@ -2016,8 +2110,123 @@ def evaluate_reuse(
     run_pr_exact_tree_reuse()
 
     # Step 5: share the same baseline scan and compare cache for partial PRs and Path B.
+    # Keep the verdict even when the caller doesn't request per-lane outputs.
+    lane_update_kill: Decision | None = None
     if workflow == "ci.yml":
-        native_unresolved = [j for j in candidates if j in (PURE_NATIVE_JOBS | MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS) and decisions[j].run]
+        def eval_update_kill_lane(wf_runs: list[dict] | None, wf_err: str | None) -> Decision:
+            nonlocal lane_update_kill
+            if lane_update_kill is not None:
+                return lane_update_kill
+            if "macos-smoke" not in candidates:
+                lane_update_kill = Decision(True, "macos-smoke not requested")
+                return lane_update_kill
+            if not decisions["macos-smoke"].run:
+                lane_update_kill = Decision(False, decisions["macos-smoke"].reason)
+                return lane_update_kill
+            pr_smoke_job = exact_pr_succeeded.get("macos-smoke")
+            if (
+                pr_smoke_job is not None
+                and has_update_kill_coverage(pr_smoke_job)
+                and exact_pr_touched_paths is not None
+                and not any(path_invalidates_update_kill(workflow, p) for p in exact_pr_touched_paths)
+            ):
+                lane_update_kill = Decision(
+                    False,
+                    f"exact-tree PR run {current_pr_run_id} passed update_kill",
+                )
+                return lane_update_kill
+            if wf_runs is None:
+                lane_update_kill = Decision(True, wf_err or "main runs unavailable")
+                return lane_update_kill
+            recent_uk_runs = collect_recent_main_runs(wf_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT)
+            uk_base: tuple[int, str] | None = None
+            for main_run_id, raw_head_sha in recent_uk_runs:
+                main_completed, jerr = get_main_completed_jobs(main_run_id)
+                if main_completed is None:
+                    lane_update_kill = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
+                    return lane_update_kill
+                job_obj = main_completed.get("macos-smoke")
+                if job_obj is None:
+                    lane_update_kill = Decision(True, f"missing macos-smoke in main run {main_run_id}")
+                    return lane_update_kill
+                if job_obj.get("conclusion") == "skipped":
+                    continue
+                if job_obj.get("status") != "completed" or job_obj.get("conclusion") != "success":
+                    lane_update_kill = Decision(
+                        True,
+                        f"latest macos-smoke main run {main_run_id} ended with {job_obj.get('conclusion')}",
+                    )
+                    return lane_update_kill
+                # A reported success with duplicate or malformed data must fail
+                # open here, not fall through as a skip to an older baseline.
+                if has_step(job_obj, UPDATE_KILL_STEP):
+                    st_ok, st_ts = update_kill_step_completed_at(job_obj)
+                    comp_ts = parse_iso8601(job_obj.get("completed_at"))
+                    if (
+                        not st_ok
+                        or comp_ts is None
+                        or not 0 <= now - comp_ts < MAIN_CACHE_MAX_AGE_S
+                        or (st_ts is not None and not 0 <= now - st_ts < MAIN_CACHE_MAX_AGE_S)
+                        or (st_ts is not None and st_ts > comp_ts)
+                    ):
+                        lane_update_kill = Decision(
+                            True,
+                            f"latest update_kill main run {main_run_id} completed_at missing or >2h old",
+                        )
+                        return lane_update_kill
+                    if not is_valid_sha(raw_head_sha) or is_all_zero_sha(raw_head_sha):
+                        lane_update_kill = Decision(
+                            True,
+                            f"latest update_kill main run {main_run_id} has invalid head_sha",
+                        )
+                        return lane_update_kill
+                    assert isinstance(raw_head_sha, str)
+                    uk_base = (main_run_id, raw_head_sha.lower())
+                    break
+                # Known partial/warm-only smoke runs do NOT refresh and do NOT mask an earlier <2h update_kill run.
+                if has_full_coverage("macos-smoke", job_obj) or has_step(job_obj, WARM_ONLY_SMOKE_MODE_STEP):
+                    continue
+                lane_update_kill = Decision(
+                    True,
+                    f"latest macos-smoke main run {main_run_id} lacked update_kill coverage step",
+                )
+                return lane_update_kill
+            if uk_base is None:
+                lane_update_kill = Decision(True, "no fresh (<2h) update_kill main baseline")
+                return lane_update_kill
+            rid, base_sha = uk_base
+            cmp_payload, cmp_err = get_compare_payload(base_sha)
+            if cmp_err is not None:
+                lane_update_kill = Decision(True, f"compare since update_kill main run {rid} failed: {cmp_err}")
+                return lane_update_kill
+            cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
+            if cmp_paths is None or not (
+                cmp_payload.get("status") == "identical" or complete_forward_paths(cmp_payload) is not None
+            ):
+                lane_update_kill = Decision(
+                    True,
+                    f"compare since update_kill main run {rid} incomplete or malformed",
+                )
+                return lane_update_kill
+            hit = next((p for p in cmp_paths if path_invalidates_update_kill(workflow, p)), None)
+            if hit is None:
+                lane_update_kill = Decision(
+                    False,
+                    f"no update_kill inputs changed since fresh (<2h) main run {rid} ({base_sha[:12]})",
+                )
+            else:
+                lane_update_kill = Decision(
+                    True,
+                    f"diff since main run {rid} touches update_kill input {hit}",
+                )
+            return lane_update_kill
+
+        native_unresolved = [
+            j for j in candidates
+            if j in (PURE_NATIVE_JOBS | MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS)
+            and decisions[j].run
+            and not (j == "macos-smoke" and pr_smoke_needs_uk is not None)
+        ]
         if native_unresolved:
             workflow_runs, err = get_main_runs()
             if workflow_runs is not None:
@@ -2102,11 +2311,25 @@ def evaluate_reuse(
                                 decisions[job] = Decision(True, f"possible {job} input changes since {baseline}")
                         elif (job == "macos-smoke" and partial_smoke_pr is not None
                               and not any(path_invalidates_host_remote(workflow, p) for p in paths)):
-                            decisions[job] = Decision(
-                                False, f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged since {baseline}",
-                            )
+                            uk_dec = eval_update_kill_lane(workflow_runs, err)
+                            if not uk_dec.run:
+                                decisions[job] = Decision(
+                                    False,
+                                    f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged since {baseline}; "
+                                    f"update_kill ({uk_dec.reason})",
+                                )
+                            else:
+                                decisions[job] = Decision(
+                                    True,
+                                    f"partial smoke PR {partial_smoke_pr} needs update_kill: {uk_dec.reason}",
+                                )
                         elif all(is_strictly_non_macos_path(p) for p in paths):
-                            decisions[job] = Decision(False, f"only non-macOS changes since {baseline}")
+                            reason = f"only non-macOS changes since {baseline}"
+                            if job == "macos-smoke":
+                                uk_dec = eval_update_kill_lane(workflow_runs, err)
+                                decisions[job] = Decision(uk_dec.run, f"{reason}; update_kill ({uk_dec.reason})")
+                            else:
+                                decisions[job] = Decision(False, reason)
                         else:
                             decisions[job] = Decision(True, f"possible {job} input changes since {baseline}")
                             if job == "macos-smoke":
@@ -2149,17 +2372,48 @@ def evaluate_reuse(
                 # Try a single hop only after normal reuse. A failed or malformed baseline
                 # must never be bypassed. An exhausted list of skips has no baseline.
                 smoke = "macos-smoke"
-                if parent_skipped and parent_proof and need_parent:
+                if parent_skipped and parent_proof and not partial_smoke_direct_only and need_parent:
                     try:
                         rid = parent_smoke_run(repo, head, head_tree, before, *parent_proof, now, fetcher)
                     except Exception as exc:
                         decisions[smoke] = Decision(True, f"parent smoke evidence unavailable: {exc}")
                     else:
                         if rid is not None:
-                            decisions[smoke] = Decision(
-                                False, f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged "
-                                f"since parent {before[:12]} covered by PR run {rid}",
-                            )
+                            uk_dec = eval_update_kill_lane(workflow_runs, err)
+                            if not uk_dec.run:
+                                decisions[smoke] = Decision(
+                                    False, f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged "
+                                    f"since parent {before[:12]} covered by PR run {rid}",
+                                )
+                            else:
+                                decisions[smoke] = Decision(
+                                    True,
+                                    f"partial smoke PR {partial_smoke_pr} needs update_kill: {uk_dec.reason}",
+                                )
+
+        if pr_smoke_needs_uk is not None:
+            pr_uk_rid, pr_uk_reason = pr_smoke_needs_uk
+            wf_runs, wf_err = get_main_runs()
+            uk_dec = eval_update_kill_lane(wf_runs, wf_err)
+            if not uk_dec.run:
+                decisions["macos-smoke"] = Decision(
+                    False,
+                    f"{pr_uk_reason}; update_kill ({uk_dec.reason})",
+                )
+            else:
+                decisions["macos-smoke"] = Decision(
+                    True,
+                    f"exact-tree PR run {pr_uk_rid} passed host_remote, needs update_kill: {uk_dec.reason}",
+                )
+
+        if "macos-smoke" in candidates:
+            if not decisions["macos-smoke"].run:
+                lane_update_kill = Decision(False, decisions["macos-smoke"].reason)
+            elif lane_update_kill is None:
+                wf_runs, wf_err = get_main_runs()
+                lane_update_kill = eval_update_kill_lane(wf_runs, wf_err)
+            if macos_smoke_lanes is not None:
+                macos_smoke_lanes["update_kill"] = lane_update_kill
 
         # Independent push:main sub-task baseline evaluation for macos-native:
         # apple-native uses <2h baseline with full or partial apple-native marker;
@@ -2344,6 +2598,11 @@ def evaluate_reuse(
             if macos_native_lanes is not None:
                 macos_native_lanes["apple_native"] = lane_apple
                 macos_native_lanes["web_shaders"] = lane_web
+    if macos_smoke_lanes is not None and workflow == "ci.yml" and "macos-smoke" in candidates:
+        if "update_kill" not in macos_smoke_lanes:
+            macos_smoke_lanes["update_kill"] = Decision(
+                decisions["macos-smoke"].run, decisions["macos-smoke"].reason
+            )
     if macos_native_lanes is not None and workflow == "ci.yml" and "macos-native" in candidates:
         if "apple_native" not in macos_native_lanes:
             macos_native_lanes["apple_native"] = Decision(
@@ -2390,10 +2649,14 @@ def evaluate_reuse(
                             (p for p in exact_pr_touched_paths if path_invalidates_macos_cstub_cdylib(p)),
                             None,
                         )
-                        if cstub_hit is not None:
+                        if not has_update_kill_coverage(pr_smoke) and (
+                            lane_update_kill is None or lane_update_kill.run
+                        ):
+                            macos_cache_warm_only["macos-smoke"] = Decision(False, "update_kill still required")
+                        elif cstub_hit is not None:
                             macos_cache_warm_only["macos-smoke"] = Decision(
                                 True,
-                                f"exact-tree PR run {current_pr_run_id} passed full smoke; "
+                                f"exact-tree PR run {current_pr_run_id} passed host_remote; update_kill covered; "
                                 f"warming cstub-cdylib for {cstub_hit}",
                             )
                         else:
@@ -2456,8 +2719,15 @@ def self_test() -> int:
             if d is None or d.run != want_run:
                 errors.append(f"{name} [{job}]: got {d}, expected run={want_run}")
 
-    def full_steps(job: str, conclusion: str = "success") -> list[dict]:
+    def full_steps(
+        job: str,
+        conclusion: str = "success",
+        *,
+        update_kill_conclusion: str | None = "success",
+    ) -> list[dict]:
         steps = [{"name": "Checkout invar", "status": "completed", "conclusion": "success"}]
+        if job == "macos-smoke" and update_kill_conclusion is not None:
+            steps.append({"name": UPDATE_KILL_STEP, "status": "completed", "conclusion": update_kill_conclusion})
         if job in FULL_COVERAGE_STEPS:
             steps.append({"name": FULL_COVERAGE_STEPS[job], "status": "completed", "conclusion": conclusion})
         return steps
@@ -3565,12 +3835,14 @@ def self_test() -> int:
         completed_at: str | None = iso_recent,
         with_full_step: bool = True,
         step_conclusion: str = "success",
+        update_kill_conclusion: object = ...,
     ) -> dict:
         j: dict = {"name": name, "status": "completed", "conclusion": conclusion}
         if completed_at is not None:
             j["completed_at"] = completed_at
         if with_full_step:
-            j["steps"] = full_steps(name, step_conclusion)
+            uk = step_conclusion if update_kill_conclusion is ... else update_kill_conclusion
+            j["steps"] = full_steps(name, step_conclusion, update_kill_conclusion=uk)  # type: ignore[arg-type]
         return j
 
     linux_jobs = sorted(LINUX_BASELINE_JOBS)
@@ -4828,14 +5100,16 @@ def self_test() -> int:
     # 10g. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
     # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh /
     # check-android-host.sh / packages/host/wire must invalidate its respective job.
+    from pathlib import Path
+
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = Path(repo_root)
+    linux_gate = root / "scripts/ci-linux-relevant.py"
     remote_sources = []
     if os.path.isfile(os.path.join(repo_root, "packages/host_remote/pion.toml")):
         import ast
-        from pathlib import Path
         import tomllib
 
-        root = Path(repo_root)
         remote = root / "packages/host_remote"
         guest = remote / "tests/guest"
         pending = [remote, guest]
@@ -4960,11 +5234,12 @@ def self_test() -> int:
                     errors.append(f"apple-native drift: {p} triggers needs_apple_native but not path_invalidates_apple_native")
                 if got_apple != want_apple and p not in intentional_apple_supersets:
                     errors.append(f"apple-native mismatch for {p}: reuse={got_apple} relevant={want_apple}")
-            linux = runpy.run_path(str(root / "scripts/ci-linux-relevant.py"))
-            for platform in ("linux", "android", "ios", "macos"):
-                _, sources, _ = linux["cstub_closure"](root, platform)
-                for source in set(sources).intersection((*WINDOWS_TESTS, WINDOWS_DEVICE)):
-                    errors.append(f"Windows-only input in {platform} manifest closure: {source}")
+            if linux_gate.is_file():
+                linux = runpy.run_path(str(linux_gate))
+                for platform in ("linux", "android", "ios", "macos"):
+                    _, sources, _ = linux["cstub_closure"](root, platform)
+                    for source in set(sources).intersection((*WINDOWS_TESTS, WINDOWS_DEVICE)):
+                        errors.append(f"Windows-only input in {platform} manifest closure: {source}")
             literal = re.compile(r'"(?:\.\.?/)*(packages/[^"\n]+)"')
             runtime_inputs = set()
             for spec in selected:
@@ -6292,6 +6567,612 @@ def self_test() -> int:
     if has_full_coverage("macos-native", c1_nat_job) or not has_apple_native_coverage(c1_nat_job):
         errors.append("c1-native-warm-only must satisfy apple-native lane only, not full coverage")
 
+    # (c1) push:main macos-smoke update_kill path gating + anti-2h-drift + static parity
+    def expect_smoke_lane(name: str, got: dict[str, Decision], smoke_lanes: dict[str, Decision],
+                          want_smoke: bool, want_uk: bool) -> None:
+        expect(name, got, {"macos-smoke": want_smoke})
+        scenarios_uk = smoke_lanes.get("update_kill")
+        if scenarios_uk is None or scenarios_uk.run != want_uk:
+            errors.append(f"{name} [macos-smoke:update_kill]: got {scenarios_uk}, expected run={want_uk}")
+
+    if workflow_text:
+        scenarios += 1
+        gate_body = re.search(r"^  macos-gate:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+        smoke_body = re.search(r"^  macos-smoke:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+        if not smoke_body or f"- name: {UPDATE_KILL_STEP}\n" not in smoke_body.group(1):
+            errors.append(f"ci.yml macos-smoke missing update_kill step {UPDATE_KILL_STEP!r}")
+        if not gate_body or 'if [ "$(field run_update_kill)" = false ]; then update_kill=false; fi' not in gate_body.group(1):
+            errors.append("ci.yml macos-gate missing push:main run_update_kill wiring")
+        if os.path.isfile(os.path.join(repo_root, "scripts/ci-macos-relevant.py")):
+            import runpy
+            mac_mod = runpy.run_path(str(root / "scripts/ci-macos-relevant.py"))
+            expected_uk = set(UPDATE_KILL_INVALIDATE) | {"pion.lock", "scripts/ci-main-reuse.py", ".github/workflows/ci.yml"}
+            if expected_uk != set(mac_mod["UPDATE_KILL"]):
+                errors.append(
+                    f"UPDATE_KILL_INVALIDATE drift vs ci-macos-relevant.py: {expected_uk ^ set(mac_mod['UPDATE_KILL'])}"
+                )
+            uk_inputs = [p.replace("**", "src/a.pion").replace("*", "mac_a") for p in mac_mod["UPDATE_KILL"]]
+            # Sparse checkouts can verify the patterns without the dependency walker or updater sources.
+            if linux_gate.is_file() and (root / "packages/updater_cli/pion.toml").is_file():
+                lin_mod = runpy.run_path(str(linux_gate))
+                uk_files, uk_unresolved = lin_mod["include_closure"](
+                    root, mac_mod["UPDATE_KILL"][:2], ("packages/host/compat", "packages/host/native")
+                )
+                uk_deps, uk_missing = lin_mod["pion_dep_closure"](root, ["packages/updater_cli"])
+                if uk_unresolved or uk_missing:
+                    errors.append(f"update_kill closure unresolved={uk_unresolved} missing={uk_missing}")
+                uk_inputs.extend(uk_files)
+                uk_inputs.extend(d + f for d in uk_deps for f in ("/pion.toml", "/src/a.pion"))
+            for p in uk_inputs:
+                if not path_invalidates_update_kill("ci.yml", p):
+                    errors.append(f"path_invalidates_update_kill missed closure input: {p}")
+
+    for uk_path, want_hit in (
+        ("packages/host/tests/mac_update_kill_test.m", True),
+        ("packages/host/tests/mac_kill_step.c", True),
+        ("packages/host/tests/mac_app_stubs.h", True),
+        ("packages/host/compat/moonbit.h", True),
+        ("packages/host/native/mac_app.m", True),
+        ("packages/host/native/apple.h", True),
+        ("packages/updater_cli/src/main.pion", True),
+        ("packages/updater_cli/pion.toml", True),
+        ("packages/updater_sys/pion.toml", True),
+        ("packages/updater_sys/src/updater_sys.pion", True),
+        ("scripts/check-mac-update-kill.sh", True),
+        ("scripts/ci-macos-relevant.py", True),
+        ("scripts/ci-main-reuse.py", True),
+        ("pion.lock", True),
+        ("pion.toml", True),
+        (".github/workflows/ci.yml", True),
+        ("packages/host/native/gles_render.h", False),
+        ("packages/host/native/linux_update.h", False),
+        ("packages/host/native/linux_app.c", False),
+        ("packages/ui/src/view_host.pion", False),
+        ("examples/jsx_app/src/main.pion", False),
+        ("README.md", False),
+    ):
+        scenarios += 1
+        if path_invalidates_update_kill("ci.yml", uk_path) != want_hit:
+            errors.append(f"path_invalidates_update_kill[{uk_path}] != {want_hit}")
+
+    # 90649efd-like: packages/ui/src/view_host.pion invalidates host_remote (runs smoke),
+    # but NOT update_kill -> fresh <2h update_kill baseline skips only update_kill.
+    uk_base_sha = "7" * 40
+    uk_mid_sha = "8" * 40
+    iso_90m = datetime.fromtimestamp(now - 5400, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    smoke_lanes_out: dict[str, Decision] = {}
+    got_90649 = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(910, uk_base_sha, ts=iso_recent)]},
+            main_jobs_by_id={910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+            compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]}},
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-ui-runs-smoke-skips-update-kill", got_90649, smoke_lanes_out, True, False)
+
+    # Touching update_kill input forces update_kill=True even with fresh <2h baseline.
+    for uk_trigger in (
+        "packages/host/native/mac_app.m",
+        "packages/updater_cli/src/main.pion",
+        "packages/updater_sys/pion.toml",
+        "packages/host/tests/mac_update_kill_test.m",
+        "scripts/check-mac-update-kill.sh",
+    ):
+        smoke_lanes_out = {}
+        got_uk_hit = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"],
+            fetcher=make_mock(
+                pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": uk_trigger}]},
+                main_runs={"workflow_runs": [native_main_run(910, uk_base_sha, ts=iso_recent)]},
+                main_jobs_by_id={910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+                compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": uk_trigger}]}},
+            ),
+            now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+        )
+        expect_smoke_lane(f"c1-trigger[{uk_trigger}]", got_uk_hit, smoke_lanes_out, True, True)
+
+    # Anti-2h-drift: recent update_kill=skipped run does NOT block an earlier <2h real run...
+    smoke_lanes_out = {}
+    got_skip_over = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [
+                native_main_run(911, uk_mid_sha, ts=iso_recent),
+                native_main_run(910, uk_base_sha, ts=iso_90m),
+            ]},
+            main_jobs_by_id={
+                911: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_90m)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+                uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-partial-recent-does-not-mask-fresh-uk", got_skip_over, smoke_lanes_out, True, False)
+
+    # ...and does NOT refresh an earlier >2h stale run (must fail-open update_kill=True)!
+    smoke_lanes_out = {}
+    got_anti_drift = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [
+                native_main_run(911, uk_mid_sha, ts=iso_recent),
+                native_main_run(910, uk_base_sha, ts=iso_stale),
+            ]},
+            main_jobs_by_id={
+                911: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_stale)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+                uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-anti-2h-drift-stale-uk-reruns", got_anti_drift, smoke_lanes_out, True, True)
+
+    # Stale update_kill step timestamp (even when job completed_at is recent) fails open.
+    smoke_lanes_out = {}
+    stale_step_job = {
+        "name": "macos-smoke", "status": "completed", "conclusion": "success", "completed_at": iso_recent,
+        "steps": [
+            {"name": UPDATE_KILL_STEP, "status": "completed", "conclusion": "success", "completed_at": iso_stale},
+            {"name": FULL_COVERAGE_STEPS["macos-smoke"], "status": "completed", "conclusion": "success", "completed_at": iso_recent},
+        ],
+    }
+    got_stale_step = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(910, uk_base_sha, ts=iso_recent)]},
+            main_jobs_by_id={910: {"jobs": [stale_step_job]}},
+            compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]}},
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-stale-uk-step-timestamp-reruns", got_stale_step, smoke_lanes_out, True, True)
+
+    # Unrecognized smoke success (no uk, no full coverage, no warm-only) fails open.
+    smoke_lanes_out = {}
+    got_unrec = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(911, uk_mid_sha, ts=iso_recent), native_main_run(910, uk_base_sha, ts=iso_90m)]},
+            main_jobs_by_id={
+                911: {"jobs": [{"name": "macos-smoke", "status": "completed", "conclusion": "success", "completed_at": iso_recent, "steps": []}]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_90m)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+                uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-unrecognized-smoke-blocks-earlier-uk", got_unrec, smoke_lanes_out, True, True)
+
+    # Failed smoke run blocks an earlier fresh update_kill baseline.
+    smoke_lanes_out = {}
+    got_uk_after_fail = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(911, uk_mid_sha, ts=iso_recent), native_main_run(910, uk_base_sha, ts=iso_90m)]},
+            main_jobs_by_id={
+                911: {"jobs": [native_main_job("macos-smoke", conclusion="failure", completed_at=iso_recent)]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_90m)]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-failed-smoke-blocks-earlier-uk", got_uk_after_fail, smoke_lanes_out, True, True)
+
+    # Warm-only smoke run does NOT refresh update_kill baseline.
+    smoke_lanes_out = {}
+    warm_smoke_job = {
+        "name": "macos-smoke", "status": "completed", "conclusion": "success", "completed_at": iso_recent,
+        "steps": [
+            {"name": WARM_ONLY_SMOKE_MODE_STEP, "status": "completed", "conclusion": "success"},
+            {"name": WARM_ONLY_SMOKE_STEP, "status": "completed", "conclusion": "success"},
+        ],
+    }
+    got_warm_no_uk = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(911, uk_mid_sha, ts=iso_recent), native_main_run(910, uk_base_sha, ts=iso_stale)]},
+            main_jobs_by_id={
+                911: {"jobs": [warm_smoke_job]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_stale)]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-warm-only-does-not-refresh-uk", got_warm_no_uk, smoke_lanes_out, True, True)
+
+    # Intermediate update_kill=skipped commit touching mac_app.m is caught by comparing against older uk baseline.
+    smoke_lanes_out = {}
+    got_mid_dirty = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(911, uk_mid_sha, ts=iso_recent), native_main_run(910, uk_base_sha, ts=iso_90m)]},
+            main_jobs_by_id={
+                911: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                910: {"jobs": [native_main_job("macos-smoke", completed_at=iso_90m)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/view_host.pion"}]},
+                uk_base_sha: {"status": "ahead", "total_commits": 2, "commits": [{}, {}], "files": [{"filename": "packages/host/native/mac_app.m"}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c1-mid-dirty-caught-by-older-uk-base", got_mid_dirty, smoke_lanes_out, True, True)
+
+    # (c2) exact-tree partial-smoke PR hitting non-cstub-cdylib smoke path routes into partial_smoke_pr
+    # only when host_remote AND update_kill BOTH have direct <2h real main baselines.
+    jsx_file = "examples/jsx_app/src/main.pion"
+    smoke_lanes_out = {}
+    got_c2_skip = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+            main_runs={"workflow_runs": [native_main_run(920, uk_base_sha, ts=iso_recent)]},
+            main_jobs_by_id={920: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+            compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]}},
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c2-partial-non-cstub-both-fresh-skips", got_c2_skip, smoke_lanes_out, False, False)
+
+    # (c2) host_remote fresh (<2h), update_kill skipped on recent run and fresh (<2h) on older run -> skips
+    smoke_lanes_out = {}
+    got_c2_split_fresh = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+            main_runs={"workflow_runs": [
+                native_main_run(921, uk_mid_sha, ts=iso_recent),
+                native_main_run(920, uk_base_sha, ts=iso_90m),
+            ]},
+            main_jobs_by_id={
+                921: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                920: {"jobs": [native_main_job("macos-smoke", completed_at=iso_90m)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+                uk_base_sha: {"status": "ahead", "total_commits": 2, "commits": [{}, {}], "files": [{"filename": jsx_file}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c2-partial-non-cstub-split-fresh-skips", got_c2_split_fresh, smoke_lanes_out, False, False)
+
+    # (c2) host_remote fresh (<2h) but update_kill >2h stale / missing -> MUST RUN smoke + update_kill
+    smoke_lanes_out = {}
+    got_c2_uk_stale = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+            main_runs={"workflow_runs": [
+                native_main_run(921, uk_mid_sha, ts=iso_recent),
+                native_main_run(920, uk_base_sha, ts=iso_stale),
+            ]},
+            main_jobs_by_id={
+                921: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                920: {"jobs": [native_main_job("macos-smoke", completed_at=iso_stale)]},
+            },
+            compare_by_base={
+                uk_mid_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+            },
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c2-partial-non-cstub-uk-stale-runs", got_c2_uk_stale, smoke_lanes_out, True, True)
+
+    # (c2) update_kill fresh (<2h) but host_remote >2h stale / missing -> MUST RUN smoke (skips update_kill)
+    smoke_lanes_out = {}
+    got_c2_hr_stale = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}]},
+            main_runs={"workflow_runs": [native_main_run(920, uk_base_sha, ts=iso_recent)]},
+            main_jobs_by_id={920: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, step_conclusion="skipped", update_kill_conclusion="success")]}},
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c2-partial-non-cstub-hr-missing-runs", got_c2_hr_stale, smoke_lanes_out, True, False)
+
+    # (c2) Blocked whenever diff touches cstub-cdylib, host_remote, update_kill, or WARM_ONLY_BLOCKING_PATHS
+    for extra in (
+        "packages/host/native/mac_app.m",
+        "packages/host/remote/iv_gpu.h",
+        "packages/ui/src/view_host.pion",
+        "packages/updater_cli/src/main.pion",
+        "scripts/test-invar-cli.sh",
+    ):
+        smoke_lanes_out = {}
+        got_c2_blk = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"],
+            fetcher=make_mock(
+                pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}, {"filename": extra}]},
+                main_runs={"workflow_runs": [native_main_run(920, uk_base_sha, ts=iso_recent)]},
+                main_jobs_by_id={920: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+                compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": jsx_file}, {"filename": extra}]}},
+            ),
+            now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+        )
+        expect(f"c2-blocked-by[{extra}]", got_c2_blk, {"macos-smoke": True})
+
+    # (c2) Never chains via parent_smoke_run hop when parent main push skipped smoke.
+    parent_tree_c2, parent_pr_c2 = "c" * 40, "9" * 40
+    tip_c2 = dict(sha=head, parents=[dict(sha=before)], commit=dict(tree=dict(sha=tree)))
+    base_c2 = dict(sha=before, parents=[dict(sha=base_sha)], commit=dict(tree=dict(sha=parent_tree_c2)))
+    diff_c2 = dict(status="ahead", total_commits=1, commits=[tip_c2], base_commit=base_c2,
+                   files=[dict(filename=jsx_file, status="modified")])
+    parent_push_c2 = native_main_run(930, before)
+    older_c2 = dict(status="ahead", total_commits=2, commits=[base_c2, tip_c2], files=[dict(filename=shared)])
+    cur_c2 = dict(
+        id=101, event="pull_request", status="completed", conclusion="success",
+        created_at=iso_recent, run_attempt=2, head_sha=pr_head,
+        head_commit=dict(tree_id=tree), head_repository=dict(full_name=repo),
+        pull_requests=[dict(number=101, url=f"https://api.github.com/repos/{repo}/pulls/101",
+                            base=dict(ref="main", repo=dict(url=f"https://api.github.com/repos/{repo}")),
+                            head=dict(sha=pr_head, repo=dict(url=f"https://api.github.com/repos/{repo}")))],
+    )
+    prior_c2 = dict(
+        id=102, event="pull_request", status="completed", conclusion="success",
+        created_at=iso_recent, run_attempt=2, head_sha=parent_pr_c2,
+        head_commit=dict(tree_id=parent_tree_c2), head_repository=dict(full_name=repo),
+        pull_requests=[dict(number=102, url=f"https://api.github.com/repos/{repo}/pulls/102",
+                            base=dict(ref="main", repo=dict(url=f"https://api.github.com/repos/{repo}")),
+                            head=dict(sha=parent_pr_c2, repo=dict(url=f"https://api.github.com/repos/{repo}")))],
+    )
+    cur_job_c2 = native_main_job("macos-smoke", step_conclusion="skipped")
+    cur_job_c2.update(run_id=101, head_sha=pr_head, run_attempt=2)
+    prior_job_c2 = native_main_job("macos-smoke", step_conclusion="success")
+    prior_job_c2.update(run_id=102, head_sha=parent_pr_c2, run_attempt=2)
+    prior_job_c2["steps"][-1]["completed_at"] = iso_recent
+    cur_gate_c2 = make_gate_job("ci.yml", run_id=101, head_sha=pr_head, run_attempt=1)
+    prior_gate_c2 = make_gate_job("ci.yml", run_id=102, head_sha=parent_pr_c2, run_attempt=1)
+    mock_c2_hop = make_mock(
+        pr_runs={"workflow_runs": [cur_c2, prior_c2]},
+        pr_pulls=[dict(number=101, url=f"https://api.github.com/repos/{repo}/pulls/101",
+                       head=dict(sha=pr_head, repo=dict(full_name=repo)),
+                       base=dict(sha=before, ref="main", repo=dict(full_name=repo)))],
+        pr_jobs=dict(jobs=[cur_gate_c2, cur_job_c2], total_count=2),
+        compare=diff_c2,
+        compare_by_base={base_sha: older_c2},
+        main_runs={"workflow_runs": [parent_push_c2, native_main_run(931, base_sha)]},
+        main_jobs_by_id={
+            930: {"jobs": [native_main_job("macos-smoke", conclusion="skipped")]},
+            931: {"jobs": [native_main_job("macos-smoke")]},
+        },
+    )
+    def fetch_c2_hop(path: str) -> object:
+        if path.endswith(f"commits/{parent_pr_c2}/pulls"):
+            return [dict(number=102, url=f"https://api.github.com/repos/{repo}/pulls/102",
+                         head=dict(sha=parent_pr_c2, repo=dict(full_name=repo)),
+                         base=dict(sha=base_sha, ref="main", repo=dict(full_name=repo)))]
+        if path.endswith(f"compare/{base_sha}...{parent_pr_c2}"):
+            return {"status": "ahead"}
+        if "runs/102/jobs" in path:
+            return dict(jobs=[prior_gate_c2, prior_job_c2], total_count=2)
+        return mock_c2_hop(path)
+    smoke_lanes_out = {}
+    got_c2_no_hop = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"], now_epoch=now, fetcher=fetch_c2_hop, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("c2-no-parent-smoke-hop", got_c2_no_hop, smoke_lanes_out, True, False)
+
+    # P1 regression: exact-tree PR with Full macOS smoke coverage=success AND update_kill=skipped
+    # (host_remote=true, update_kill=false) must STILL verify a fresh (<2h) real update_kill baseline
+    # on both the hit!=None non-cstub branch (examples/jsx_app/src/main.pion) and the hit==None
+    # NO_ROLLING_CACHE_JOBS branch (packages/hostapi/src/a.pion / README.md).
+    for branch_label, changed_file in (
+        ("non-cstub", jsx_file),
+        ("no-rolling-cache", "packages/hostapi/src/a.pion"),
+    ):
+        pr_hr_only_jobs = {
+            "jobs": [
+                make_gate_job("ci.yml"),
+                native_main_job("macos-smoke", step_conclusion="success", update_kill_conclusion="skipped"),
+            ]
+        }
+        # (a) fresh (<2h) real update_kill baseline on main -> skip (False, False)
+        smoke_lanes_out = {}
+        got_hr_fresh = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"],
+            fetcher=make_mock(
+                pr_jobs=pr_hr_only_jobs,
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": changed_file}]},
+                main_runs={"workflow_runs": [native_main_run(940, uk_base_sha, ts=iso_recent)]},
+                main_jobs_by_id={940: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+                compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": changed_file}]}},
+            ),
+            now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+        )
+        expect_smoke_lane(f"p1-pr-hr-only-{branch_label}-fresh-uk-skips", got_hr_fresh, smoke_lanes_out, False, False)
+
+        # (b1) stale (>2h) update_kill baseline on main -> MUST RUN (True, True)
+        smoke_lanes_out = {}
+        got_hr_stale = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"],
+            fetcher=make_mock(
+                pr_jobs=pr_hr_only_jobs,
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": changed_file}]},
+                main_runs={"workflow_runs": [native_main_run(940, uk_base_sha, ts=iso_stale)]},
+                main_jobs_by_id={940: {"jobs": [native_main_job("macos-smoke", completed_at=iso_stale)]}},
+            ),
+            now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+        )
+        expect_smoke_lane(f"p1-pr-hr-only-{branch_label}-stale-uk-runs", got_hr_stale, smoke_lanes_out, True, True)
+
+        # (b2) recent main run skipped update_kill and earlier run is >2h stale -> MUST RUN (True, True)
+        smoke_lanes_out = {}
+        got_hr_drift = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"],
+            fetcher=make_mock(
+                pr_jobs=pr_hr_only_jobs,
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": changed_file}]},
+                main_runs={"workflow_runs": [
+                    native_main_run(941, uk_mid_sha, ts=iso_recent),
+                    native_main_run(940, uk_base_sha, ts=iso_stale),
+                ]},
+                main_jobs_by_id={
+                    941: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent, update_kill_conclusion="skipped")]},
+                    940: {"jobs": [native_main_job("macos-smoke", completed_at=iso_stale)]},
+                },
+            ),
+            now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+        )
+        expect_smoke_lane(f"p1-pr-hr-only-{branch_label}-drift-uk-runs", got_hr_drift, smoke_lanes_out, True, True)
+
+    # P1 edge: exact-tree PR with Full macOS smoke coverage=success + update_kill=skipped touching updater_cli
+    # must fail open even when main has a fresh <2h update_kill baseline.
+    smoke_lanes_out = {}
+    got_hr_uk_input = evaluate_reuse(
+        repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+        jobs=["macos-smoke"],
+        fetcher=make_mock(
+            pr_jobs={
+                "jobs": [
+                    make_gate_job("ci.yml"),
+                    native_main_job("macos-smoke", step_conclusion="success", update_kill_conclusion="skipped"),
+                ]
+            },
+            compare={"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/updater_cli/src/main.pion"}]},
+            main_runs={"workflow_runs": [native_main_run(940, uk_base_sha, ts=iso_recent)]},
+            main_jobs_by_id={940: {"jobs": [native_main_job("macos-smoke", completed_at=iso_recent)]}},
+            compare_by_base={uk_base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/updater_cli/src/main.pion"}]}},
+        ),
+        now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+    )
+    expect_smoke_lane("p1-pr-hr-only-updater-input-runs", got_hr_uk_input, smoke_lanes_out, True, True)
+
+    # A cache-only run disables both smoke checks in ci.yml. The decision must be
+    # identical whether or not the caller collects the individual lane outputs.
+    wire_and_jsx = ["packages/host/wire/iv_wire.c", jsx_file]
+    for label, paths, pr_uk, main_result, ts, want_warm in (
+        ("host-stale", ["packages/host/remote/iv_host.c"], "skipped", "success", iso_stale, False),
+        ("text-failed", ["packages/host/native/apple_text.m"], "skipped", "failure", iso_recent, False),
+        ("wire-stale", wire_and_jsx, "skipped", "success", iso_stale, False),
+        ("wire-fresh", wire_and_jsx, "skipped", "success", iso_recent, True),
+        ("app-tested", ["packages/host/native/mac_app.m"], "success", "success", iso_stale, True),
+    ):
+        diff = {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": p} for p in paths]}
+        for collect in (True, False):
+            warm_res, smoke_lanes_out = {}, {}
+            name = f"smoke-warm-{label}-collect={collect}"
+            got = evaluate_reuse(
+                repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+                jobs=["macos-smoke"], now_epoch=now, macos_cache_warm_only=warm_res,
+                fetcher=make_mock(
+                    pr_jobs=make_pr_jobs_full(smoke_steps=full_steps("macos-smoke", update_kill_conclusion=pr_uk)),
+                    compare=diff, main_runs={"workflow_runs": [native_main_run(950, uk_base_sha, ts=ts)]},
+                    main_jobs_by_id={950: {"jobs": [
+                        native_main_job("macos-smoke", conclusion=main_result, completed_at=ts),
+                    ]}},
+                ),
+                **({"macos_smoke_lanes": smoke_lanes_out} if collect else {}),
+            )
+            expect_warm(name, got, warm_res, {"macos-smoke": True}, {"macos-smoke": want_warm})
+            if collect and pr_uk == "skipped":
+                lane = smoke_lanes_out.get("update_kill")
+                if lane is None or lane.run != (not want_warm):
+                    errors.append(f"{name} update_kill: got {lane}, expected run={not want_warm}")
+
+    # With no matching PR, a recent host_remote-only run cannot reset the
+    # update_kill clock, even when the next push only changes Android.
+    def expect_android_after(name: str, latest: dict, ts: str, want_run: bool) -> None:
+        smoke_lanes_out: dict[str, Decision] = {}
+        got = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"], now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+            fetcher=make_mock(
+                pr_runs={"workflow_runs": []},
+                compare={"status": "ahead", "total_commits": 1, "commits": [{}],
+                         "files": [{"filename": "android/app/src/Main.java"}]},
+                main_runs={"workflow_runs": [
+                    native_main_run(952, uk_mid_sha, ts=iso_recent), native_main_run(951, uk_base_sha, ts=ts),
+                ]},
+                main_jobs_by_id={
+                    952: {"jobs": [latest]},
+                    951: {"jobs": [native_main_job("macos-smoke", completed_at=ts)]},
+                },
+            ),
+        )
+        expect_smoke_lane(name, got, smoke_lanes_out, want_run, want_run)
+
+    iso_2h = datetime.fromtimestamp(now - 7200, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    host_only = native_main_job("macos-smoke", update_kill_conclusion="skipped")
+    expect_android_after("android-after-partial-stale", host_only, iso_stale, True)
+    expect_android_after("android-after-partial-at-limit", host_only, iso_2h, True)
+    expect_android_after("android-after-partial-fresh", host_only, iso_90m, False)
+
+    # A successful step with a duplicate name is ambiguous on PRs as well as main.
+    for duplicate in ("success", "skipped"):
+        ambiguous = native_main_job("macos-smoke")
+        ambiguous["steps"].append({"name": UPDATE_KILL_STEP, "status": "completed", "conclusion": duplicate})
+        scenarios += 1
+        if has_update_kill_coverage(ambiguous) or update_kill_step_completed_at(ambiguous)[0]:
+            errors.append(f"duplicate update_kill step accepted: {duplicate}")
+        smoke_lanes_out = {}
+        got = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+            jobs=["macos-smoke"], now_epoch=now, macos_smoke_lanes=smoke_lanes_out,
+            fetcher=make_mock(
+                pr_jobs={"jobs": [make_gate_job(), ambiguous]}, main_runs={"workflow_runs": []},
+            ),
+        )
+        expect_smoke_lane(f"duplicate-pr-update-kill-{duplicate}", got, smoke_lanes_out, True, True)
+
+        # A malformed main result cannot be treated as a skip to reach an older success.
+        expect_android_after(f"duplicate-main-update-kill-{duplicate}", ambiguous, iso_90m, True)
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
@@ -6340,6 +7221,7 @@ def main(argv: list[str] | None = None) -> int:
     current_run_id = int(current_run_id_raw) if current_run_id_raw.isdigit() else None
 
     macos_native_lanes: dict[str, Decision] = {}
+    macos_smoke_lanes: dict[str, Decision] = {}
     macos_cache_warm_only: dict[str, Decision] = {}
     if not token:
         decisions = {job: Decision(True, "missing GitHub token") for job in job_names}
@@ -6356,6 +7238,7 @@ def main(argv: list[str] | None = None) -> int:
             fetcher=fetcher,
             current_run_id=current_run_id,
             macos_native_lanes=macos_native_lanes,
+            macos_smoke_lanes=macos_smoke_lanes,
             macos_cache_warm_only=macos_cache_warm_only,
         )
 
@@ -6364,6 +7247,11 @@ def main(argv: list[str] | None = None) -> int:
         val = "true" if dec.run else "false"
         print(f"{key}={val}")
         print(f"ci-main-reuse: {job} -> {val} ({dec.reason})", file=sys.stderr)
+    if args.workflow == "ci.yml" and "macos-smoke" in job_names:
+        udec = macos_smoke_lanes.get("update_kill", Decision(True, "missing lane decision"))
+        uval = "true" if (decisions.get("macos-smoke", Decision(True, "")).run and udec.run) else "false"
+        print(f"run_update_kill={uval}")
+        print(f"ci-main-reuse: macos-smoke:update_kill -> {uval} ({udec.reason})", file=sys.stderr)
     if args.workflow == "ci.yml" and "macos-native" in job_names:
         for lane, key in (("apple_native", "run_apple_native"), ("web_shaders", "run_web_shaders")):
             ldec = macos_native_lanes.get(lane, Decision(True, "missing lane decision"))

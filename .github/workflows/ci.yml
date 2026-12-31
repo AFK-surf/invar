@@ -98,6 +98,7 @@ jobs:
               if [ "$(field run_native)" = false ]; then native=false; fi
               if [ "$(field run_apple_native)" = false ]; then apple_native=false; fi
               if [ "$(field run_web_shaders)" = false ]; then web_shaders=false; fi
+              if [ "$(field run_update_kill)" = false ]; then update_kill=false; fi
               if [ "$run" = true ] && [ "$(field arm64_cache_warm_only)" = true ]; then arm64_warm=true; fi
               if [ "$smoke" = true ] && [ "$(field smoke_cache_warm_only)" = true ]; then smoke_warm=true; host_remote=false; update_kill=false; fi
               if [ "$native" = true ] && [ "$(field native_cache_warm_only)" = true ]; then native_warm=true; fi
