@@ -1,0 +1,143 @@
+import "signals"
+import "view"
+
+///|
+/// The last glyph settles by start + 60 + 20 + 120 ms.
+fn idle_reveal(card : view::View, start : Double) -> Unit {
+  card.size(80.0, 40.0).ground(0x3366CCFFL)
+  .spatial_reveal(start, screen_most_ms=60.0, line_ms=20.0, glyph_ms=120.0, jitter_ms=0.0)
+}
+
+///|
+fn idle_reveal_tester(start : Double) -> Tester {
+  Tester::tree(fn(root) {
+    root.fill().box(fn(card) { idle_reveal(card, start) })
+  }, w=200.0, h=160.0, time=0.0)
+}
+
+///|
+test "painted motion: spatial_reveal rests at its declared end" {
+  let t = idle_reveal_tester(0.0)
+  t.frame_at(32.0)
+  let end = t.rest_of("")
+  debug_assert(end == 200.0, "active reveal ends at 200, got \{end}")
+  t.run_for(end - t.time())
+  t.assert_idle()
+  debug_assert(t.next_wake() is None, "no stale landing wake")
+  t.dispose()
+}
+
+///|
+test "painted motion: spatial_reveal names its live paint and wakes at the end" {
+  let t = idle_reveal_tester(0.0)
+  t.frame_at(32.0)
+  let why = t.idle_said().unwrap_or("")
+  debug_assert(why.contains("read going: ") && why.contains("spatial_reveal") && !why.contains("none named"), why)
+  debug_assert(t.next_wake() is Some((at, _)) && at == 200.0, "active reveal needs a landing wake")
+  t.frame_at(200.0)
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "painted motion: a delayed spatial_reveal wakes at start and end without spinning" {
+  let t = idle_reveal_tester(80.0)
+  t.draw()
+  debug_assert(t.next_wake() is Some((at, _)) && at == 80.0, "missing start wake")
+  debug_assert(t.idle_said() is Some(why) && why.contains("a wake in"), "waiting must not report idle")
+  debug_assert(t.rest_of("") == 280.0 && !g().motion_left, "wait for the end without asking for frames")
+  t.record_host()
+  t.run_as_host(40.0, skip_unasked=true)
+  debug_assert(t.host_frames().is_empty(), "no frames before start")
+  for at in [80.0, 280.0] {
+    guard t.next_wake() is Some((wake, _)) else { panic("missing wake at \{at}") }
+    debug_assert(wake == at && wake > t.time(), "next wake \{wake}, expected \{at}")
+    debug_assert(t.next_due() == wake, "the host and test must wake together")
+    t.run_for(wake - t.time())
+    if at == 80.0 {
+      debug_assert(g().motion_left && t.fake.clock_frame_wanted, "start asks for display frames")
+      debug_assert(t.rest_of("") == 280.0, "end survives the start frame")
+    }
+  }
+  debug_assert(t.next_wake() is None, "no more wakes")
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "painted motion: spatial_reveal only counts visible mounted nodes" {
+  let show = signals::signal(true)
+  let t = Tester::tree(fn(root) {
+    root.fill().clips(true)
+    root.box(fn(card) { idle_reveal(card, 0.0) })
+    root.box(fn(card) {
+      card.over_xy(0.0, 400.0)
+      idle_reveal(card, 600.0)
+    })
+    root.show(fn() { show.get() }, fn(card) { idle_reveal(card, 80.0) })
+  }, w=200.0, h=160.0, time=0.0)
+  t.frame_at(16.0)
+  guard view_tree() is Some(tree) else { panic("missing tree") }
+  debug_assert(tree.ways_end() == 280.0 && t.next_wake() is Some((at, _)) && at == 80.0, "latest end, earliest wake")
+  show.set(false)
+  t.frame_at(32.0)
+  debug_assert(tree.ways_end() == 200.0 && t.next_wake() is Some((at, _)) && at == 200.0, "unmounted deadline removed")
+  t.frame_at(200.0)
+  debug_assert(tree.ways_end() < 0.0 && t.next_wake() is None, "clipped reveal asks for nothing")
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "painted motion: reduced motion settles an active or delayed spatial_reveal" {
+  for start in [0.0, 80.0] {
+    let t = idle_reveal_tester(start)
+    t.frame_at(16.0)
+    t.set_reduce_motion(true)
+    t.frame_at(32.0)
+    t.assert_idle()
+    guard view_tree() is Some(tree) else { panic("missing tree") }
+    debug_assert(tree.ways_end() < 0.0 && t.rest_of("") <= t.time(), "reduced reveal left an end")
+    debug_assert(t.next_wake() is None && !t.wanted_after().is_finite(), "reduced reveal left a wake")
+    t.set_reduce_motion(false)
+    t.frame_at(48.0)
+    t.assert_idle()
+    t.dispose()
+  }
+}
+
+///|
+test "painted motion: flat slides name their source and settle at the reported wake" {
+  let t = Tester::tree(fn(root) {
+    root.fill().box(fn(card) {
+      card.size(80.0, 40.0).ground(0x3366CCFFL).slides(fn(now) { dmin(now, 100.0) }, fn() { 100.0 })
+    })
+  }, w=200.0, h=160.0, time=0.0)
+  t.set_groups(false)
+  t.frame_at(16.0)
+  let why = t.idle_said().unwrap_or("")
+  debug_assert(list_heads.is_empty() && why.contains("read going: ") && why.contains("glide") && !why.contains("none named"), why)
+  debug_assert(t.rest_of("") == 100.0 && t.next_wake() is Some((at, _)) && at == 100.0, "missing flat slide end")
+  t.frame_at(100.0)
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "painted motion: an earlier timer fires before a reveal lands, a later one survives it" {
+  let fired : Array[Int] = []
+  let t = Tester::tree(fn(root) {
+    root.fill().box(fn(card) { idle_reveal(card, 0.0) })
+    root.at_moment(64.0, fn() { fired.push(1) })
+    root.at_moment(240.0, fn() { fired.push(2) })
+  }, w=200.0, h=160.0, time=0.0)
+  t.frame_at(16.0)
+  for at in [64.0, 200.0, 240.0] {
+    guard t.next_wake() is Some((wake, _)) else { panic("no wake for \{at}") }
+    debug_assert(wake == at, "next wake \{wake}, expected \{at}")
+    t.run_for(wake - t.time())
+  }
+  debug_assert(fired.length() == 2 && fired[0] == 1 && fired[1] == 2)
+  t.assert_idle()
+  t.dispose()
+}

@@ -445,15 +445,27 @@ fn Ctx::now_before(self : Ctx, end : Double, loc~ : String = "") -> Double {
 }
 
 ///|
-/// A gliding offset (`Tree::glide_end_of`) that fell back to flat painting (`offsets_flat`): read the clock for paint
-/// invalidation and keep the host scheduling frames at display rate (with a final wake at `end`) when drawing live,
-/// matching `list_looks` so flattened `View::slides` animations do not stall on hosts without `Tester::frame_unasked`.
-fn Ctx::glide_flat_read(self : Ctx, end : Double, loc~ : String = "") -> Unit {
+fn live_way_paint() -> Bool {
+  dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v
+}
+
+///|
+/// A flat glide or visible reveal reads the clock for paint invalidation. Request display frames only
+/// once it starts. Keep its one-shot wake with the paint, apart from timers retained across repaints.
+fn Ctx::glide_flat_read(self : Ctx, end : Double, reveal_at~ : Double = -1.0, loc~ : String = "") -> Unit {
   if self.clock < end {
     self.now_before(end, loc~) |> ignore
-    if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v {
-      self.motion_read = true
-      self.wake_at_time(end, later=true, loc~)
+    if live_way_paint() {
+      let waiting = reveal_at >= 0.0 && self.clock < reveal_at
+      let wake = if waiting { reveal_at } else { end }
+      if !waiting {
+        self.motion_read = true
+        self.motion_read_said = if reveal_at >= 0.0 { "a spatial_reveal" } else { "a flat glide" }
+      }
+      if view_app.v is Some(tree) {
+        tree.painted_way(wake, end, loc)
+      }
+      self.wake_at_time(wake, later=true, loc~)
     }
   }
 }

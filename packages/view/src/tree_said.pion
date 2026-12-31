@@ -19,6 +19,9 @@ struct TreeSaid {
   mut list_feel : () -> (ListFeel, Double)
   mut drags_scroll : () -> Bool
   mut motion_reduced : () -> Bool
+  mut paint_wake : Double
+  mut paint_wake_by : String
+  mut paint_end : Double
   mut press_least : () -> Double
   mut twice_feel : () -> (Double, Double)
   mut old_scroll_here : () -> Bool
@@ -62,6 +65,9 @@ fn TreeSaid::none() -> TreeSaid {
     list_feel: fn() { (ListFeel::Desktop, 1.0) },
     drags_scroll: fn() { true },
     motion_reduced: fn() { false },
+    paint_wake: -1.0,
+    paint_wake_by: "",
+    paint_end: -1.0,
     press_least: fn() { 0.0 },
     twice_feel: fn() { (double_press_ms, double_press_slop) },
     old_scroll_here: fn() { false },

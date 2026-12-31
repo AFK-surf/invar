@@ -4536,6 +4536,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     view_brought(tree, told=false)
     self.moved_place()
   }
+  if live_way_paint() {
+    tree.begin_painted_ways()
+  }
   // (the frame's input targets, the old views' and what the old frame put over all of it, found before anything is
   // drawn (Ctx::view_targets); what a still pointer is over told as they say, the tree brought so: drawn as it is now)
   let layers_from = self.view_targets(root, tree)
@@ -5734,14 +5737,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           (pflags & view::PAINT_ROOT_STACK) != 0 ||
           (!off_window && !off_view && list_off < 0)
           if clip_ok && win_ok {
-            if self.clock == r.start_at {
-              self.glide_flat_read(r.end_at, loc="view_host.pion:5673")
-            } else {
-              self.now_before(r.end_at, loc="view_host.pion:5673") |> ignore
-              if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v {
-                self.wake_at_time(r.start_at, later=true, loc="view_host.pion:5673")
-              }
-            }
+            self.glide_flat_read(r.end_at, reveal_at=r.start_at, loc="view_host.pion:5673")
           }
         }
         _ => ()
