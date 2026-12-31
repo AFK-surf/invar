@@ -472,6 +472,7 @@ struct PerspectiveNodeState {
   mut last_pic_sigs : Array[(Int, Int, Int, Double)]
   mut last_eff_shader_id : Int
   mut last_eff_uniforms : Array[Double]
+  mut last_eff_inputs : Option[EffectInputCache]
   mut last_eff_epoch : Int
   mut last_eff_pw : Int
   mut last_eff_ph : Int
@@ -487,13 +488,14 @@ struct PerspectiveNodeState {
 }
 
 fn PerspectiveNodeState::new(wid : Int, is_effect_node : Bool) -> PerspectiveNodeState {
+  let empty = Effect::none()
   PerspectiveNodeState::{
     wid,
     is_effect_node,
     layer_id: 0,
     out_layer_id: 0,
     current: Perspective3D::of(),
-    effect: Effect::none(),
+    effect: empty,
     last_pw: 0,
     last_ph: 0,
     last_scale: 0.0,
@@ -503,7 +505,8 @@ fn PerspectiveNodeState::new(wid : Int, is_effect_node : Bool) -> PerspectiveNod
     last_tex_revs: [],
     last_pic_sigs: [],
     last_eff_shader_id: 0,
-    last_eff_uniforms: [],
+    last_eff_uniforms: empty.uniforms,
+    last_eff_inputs: Option::None,
     last_eff_epoch: -1,
     last_eff_pw: 0,
     last_eff_ph: 0,
@@ -1447,7 +1450,8 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     (phys_w < 1 ||
       phys_h < 1 ||
       phys_w > hostapi::layer_upload_max_edge ||
-      phys_h > hostapi::layer_upload_max_edge)) {
+      phys_h > hostapi::layer_upload_max_edge ||
+      (at.state.effect.inputs is Some(inputs) && !effect_inputs_ready(inputs.targets, at.state.out_layer_id)))) {
     if at.is_effect {
       at.state.effect_active = false
     }
@@ -1613,7 +1617,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   }
   if at.is_effect {
     let eff = at.state.effect
-    if eff.kind == 2 {
+    if eff.warp_frame is Some(_) {
       let frame = match eff.warp_frame {
         Some(f) if texture_warp_supported() && f.grid.is_valid() => f
         _ => {
@@ -1729,7 +1733,8 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     at.state.last_eff_pw != phys_w ||
     at.state.last_eff_ph != phys_h ||
     at.state.last_eff_shader_id != sh_id ||
-    !effect_doubles_eq(eff.uniforms, nu, at.state.last_eff_uniforms)
+    !effect_doubles_eq(eff.uniforms, nu, at.state.last_eff_uniforms) ||
+    (eff.inputs is Some(inputs) && !at.state.same_effect_inputs(inputs.targets))
     let out_id = if reused_out {
       at.state.out_layer_id
     } else {
@@ -1750,7 +1755,14 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
         effect_run_ubuf[i] = eff.uniforms[i]
       }
       effect_run_tbuf[0] = hostapi::layer_tex_base + layer_id
-      if !hostapi::shader_run(sh_id, out_id, phys_w, phys_h, effect_run_ubuf, nu, effect_run_tbuf, 1, 0) {
+      let mut nt = 1
+      if eff.inputs is Some(inputs) {
+        for i in 0..<inputs.targets.length() {
+          effect_run_tbuf[nt] = inputs.targets[i].texture_id()
+          nt += 1
+        }
+      }
+      if !hostapi::shader_run(sh_id, out_id, phys_w, phys_h, effect_run_ubuf, nu, effect_run_tbuf, nt, 0) {
         if !reused_out {
           free_effect_out_layer_id(out_id)
           at.state.out_layer_id = 0
@@ -1765,6 +1777,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       mark_window_tex_dirty(at.state.wid, out_tid)
       at.state.last_eff_shader_id = sh_id
       at.state.last_eff_uniforms = eff.uniforms
+      if eff.inputs is Some(inputs) {
+        at.state.remember_effect_inputs(inputs.targets)
+      }
       at.state.last_eff_epoch = gpu_epoch
       at.state.last_eff_pw = phys_w
       at.state.last_eff_ph = phys_h
