@@ -1899,6 +1899,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // measured height forgotten and it was taken out of it, held by no node (View::park): so many at most of each, the
   // rest let go; all let go with the list)
   let spare : collections::OrderedMap[Int, Array[(View, signals::Signal[Int], () -> Unit, Option[View], Bool, Bool)]] = collections::ordered_map_new()
+  // Let a window's entering rows take all its departing blocks before capping the leftovers.
+  let spare_hold : signals::Ref[Int] = signals::ref_new(0)
   // (what a slot past the end of one holds once a block is taken out of it: none of them. An array cut shorter keeps
   // what its slots held, counted as held (native's counting, moonbitlang/core's Array::remove and pop): the block, and
   // what wakes it, holding all it binds)
@@ -4816,6 +4818,46 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let pending_foot_old : signals::Ref[Bool] = signals::ref_new(false)
   let yielded_frame : signals::Ref[Int] = signals::ref_new(-1)
   let yielded_incomplete : signals::Ref[Bool] = signals::ref_new(false)
+  let spare_trim = fn() {
+    guard spare_hold.v == 0 && !yielded_incomplete.v && !spare.is_empty() else { return }
+    for kind in spare.keys() {
+      // Releasing a block can run user code. Take it out first and look up the pool again afterwards.
+      while spare_hold.v == 0 && !yielded_incomplete.v {
+        guard spare.get(kind) is Some(all) && !all.is_empty() else { break }
+        let mut gone = -1
+        for i, b in all {
+          // An attached block goes with its slot when its key leaves. A detached one has no such owner.
+          if !b.0.alive() || (b.3 is None && !laid_at.contains(b.1.untracked())) {
+            gone = i
+            break
+          }
+        }
+        if gone < 0 && all.length() <= spare_most { break }
+        let b = collections::arr_remove(all, if gone >= 0 { gone } else { 0 })
+        parked_blocks.remove(b.0.at)
+        superseded.remove(b.0.at)
+        if b.3 is Some(w) && w.alive() && b.0.live() is Some(m) && m.parent() == w.at {
+          w.drop(b.0)
+        } else if b.0.alive() {
+          b.0.let_go()
+        }
+      }
+    }
+  }
+  let spare_release = fn() {
+    spare_hold.v -= 1
+    spare_trim()
+  }
+  let with_spare_hold = fn(f : () -> Unit) {
+    if reused is None {
+      f()
+      return
+    }
+    spare_hold.v += 1
+    f()
+    // Slot watches in a surrounding batch can still be waiting for this change.
+    if spare_hold.v == 1 { signals::after_flush(spare_release) } else { spare_release() }
+  }
   // Scrolling can bring a measured row back before the budget admits its fill.
   // Keep the last contents of attached spares available until coverage catches up,
   // without claiming them or waking their bindings.
@@ -4838,6 +4880,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // A host can take a frame synchronously. Finish walking the pool before notifying it.
     if changed { self.tree.marked() }
+    if !pending && spare_hold.v == 0 { spare_trim() }
   }
   let yielded_this_frame = fn() -> Bool {
     let seq = self.tree.frame_seq()
@@ -6441,8 +6484,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       ways.push(w)
     }
     // (what it let go of made again as the next fill needs it)
-    slots_put(slots, found)
-    show_only(showed)
+    with_spare_hold(fn() {
+      slots_put(slots, found)
+      show_only(showed)
+    })
     capped.set(was_capped, loc="view/src/list_window.pion:overtaken")
     // (its anchor where its scroll is. Sent to its foot by that fill itself, as blocks came there or a limit was said
     // anew: no move of the hand's)
@@ -7297,7 +7342,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let keep_foot = keep_foot_now(true)
         let (keep_top, keep_vh) = trans_keep_span(top, vh, eff_vh, keep_foot)
         let visible = window(all, keep_top, keep_vh, all.length(), -1, true)
-        slots_cover(all, visible, keep_top, keep_vh, false, top, vh)
+        with_spare_hold(fn() { slots_cover(all, visible, keep_top, keep_vh, false, top, vh) })
         visible != shown_now
       } else {
         false
@@ -7328,7 +7373,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           keep.push(k)
         }
       }
-      slots_cover(all, keep, x, eff_vh, false, x, vh)
+      with_spare_hold(fn() { slots_cover(all, keep, x, eff_vh, false, x, vh) })
       laid_again()
       return
     }
@@ -7374,6 +7419,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     let visible = window(all, keep_top, keep_vh, lo, hi, true)
+    let short = window_short.v
     let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, false, keep_at_foot, cur_x)
     let now = match end_places {
       Some(_) => with_end(all, visible, end_kt, end_kv)
@@ -7403,22 +7449,30 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         self.tree.release_hydration_owner(self.at)
       }
     }
-    if place_at.sections is Some(_) {
-      slots_cover(all, now, keep_top, keep_vh, false, x, vh)
-    }
-    // (blocks on their way that show no more let go of, there whole at once: what shows held first from where it is now,
-    // by where they were till then, its fill moving the column by as much)
-    let ways_before = !ways.is_empty() && put_seen.v == s.put_rev.untracked()
-    if ways_before {
-      let scrolled = anchor_x.v is Some(was) && (signals::untracked(at) - was).abs() > 0.000001
-      (anchor_again.v)(laid.untracked())
-      // (scrolled there since its last fill: its next one's to know still)
-      if scrolled { scrolled_from_anchor.v = true }
-    }
-    show_only(now)
-    if ways_before && !physical_equal(places(laid.untracked()), all) { laid_again() }
-    slots_cover(all, now, keep_top, keep_vh, true, x, vh)
-    prune_prefetch(all, now, prefetch_dir.v)
+    with_spare_hold(fn() {
+      if place_at.sections is Some(_) {
+        slots_cover(all, now, keep_top, keep_vh, false, x, vh)
+      }
+      // (blocks on their way that show no more let go of, there whole at once: what shows held first from where it is now,
+      // by where they were till then, its fill moving the column by as much)
+      let ways_before = !ways.is_empty() && put_seen.v == s.put_rev.untracked()
+      if ways_before {
+        let scrolled = anchor_x.v is Some(was) && (signals::untracked(at) - was).abs() > 0.000001
+        (anchor_again.v)(laid.untracked())
+        // (scrolled there since its last fill: its next one's to know still)
+        if scrolled { scrolled_from_anchor.v = true }
+      }
+      show_only(now)
+      if ways_before && !physical_equal(places(laid.untracked()), all) { laid_again() }
+      slots_cover(all, now, keep_top, keep_vh, true, x, vh)
+      prune_prefetch(all, now, prefetch_dir.v)
+      // The scroll effect stops at the first unmeasured row. Keep the other
+      // departing blocks for the rest of this window, mounted by the following fill.
+      if reused is Some(_) && (short || window_short.v) {
+        spare_hold.v += 1
+        self.tree.once_laid_out(spare_release)
+      }
+    })
     made_now(all, visible)
     // A window cut short at an unmeasured row needs a fill even if its slot was already there.
     if trans_foot_flipped || raw_x < -0.5 || raw_x > max_x + 0.5 || past_made.untracked() is Some(_) {
@@ -7854,60 +7908,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // width, its height counted, the anchor kept where it was as what is over it comes out otherwise, again till what
   // shows is all measured and none of it comes out otherwise; then the scroll put where the anchor says.
   let last_h : signals::Ref[Option[(Option[Double], Double)]] = signals::ref_new(Option::None)
-  s.fill = fn(w, h, performing) {
-    // (how tall it shows as last told, where this fill is told none: one again in the same layout)
-    let h = match h {
-      Some(_) => {
-        last_h.v = h
-        h
-      }
-      Option::None => last_h.v
-    }
-    match w {
-      Some(w) =>
-      if performing {
-        room_w.set(Some(w), loc="ui/src/view/list_window.pion:4247:9")
-      }
-      Option::None => ()
-    }
-    // (as tall as it is given; what it asked for by what it holds, as tall as that comes to once it is more)
-    let shows = fn() {
-      match h {
-        Some((Some(exact), most)) if most <= exact => Some(exact)
-        Some((least, most)) => Some(dmax(least.unwrap_or(0.0), dmin(whole_now() - signals::untracked(pressed_room), most)))
-        Option::None => Option::None
-      }
-    }
-    // (blocks made and measured as it is laid out, at the width it is laid out at: not for a room it is only measured
-    // in first, which would count them at another)
-    guard performing && room_w.untracked() is Some(w) else {
-      self.tree.room_bindings_run()
-      return
-    }
-    if yielded_this_frame() {
-      if kept_slot_views is Some(_) && s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_vh.v > 0.0 || last_seen_vh.v > 0.0) {
-        let at_foot_now = s.at_foot()
-        let cur_x = signals::untracked(at)
-        let eff_vh = sync_trans_vh(vh, true, at_foot_now)
-        let all = places(laid.untracked())
-        sync_trans_foot_from_scroll(all, cur_x, vh) |> ignore
-        let x = if at_foot_now { foot_top(all, vh) } else { dclamp(top_now(all, cur_x), 0.0, foot_top(all, vh)) }
-        let keep_foot = keep_foot_now(at_foot_now)
-        let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_foot)
-        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, at_foot_now, keep_foot, cur_x)
-        set_deferred_reveal_geom(all, keep_top, keep_vh, end_places, end_kt, end_kv)
-      }
-      self.tree.room_bindings_run()
-      return
-    }
-    // A fill takes an offset the moment it reads its revision. A mark for this same
-    // list guarantees a fill with the new size, so leave that offset for it. A row
-    // request can still need this measurement to find the row or the space at its foot.
-    let put_was = s.put_rev.untracked()
-    if !self.tree.room_spill.is_empty() && put_seen.v != put_was && self.tree.room_spill.contains(self.id()) {
-      self.tree.room_bindings_run()
-      return
-    }
+  let fill_window = fn(w : Double, shows : () -> Option[Double], put_was : Int) -> () -> Bool {
     // (what it is asked and where its scroll was put or moved as it begins: what comes later than that, as its blocks
     // are made or let go of, is the next fill's, and this one then puts the list nowhere: PlacedList::overtaken)
     fill_due.v = false
@@ -9899,7 +9900,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // as much, a fling under way with it; at its foot where it follows it there, as it is)
     let in_view_moves = in_view_to is Some(_)
     let was_put = put_to
-    s.fill_put = fn() {
+    fn() {
       // (asked again or put elsewhere since this fill began, by what its blocks do as they are made or let go of, or by
       // what they hold as it is laid out: the later stands)
       if placed.overtaken(asked_was, moved_was) {
@@ -10167,6 +10168,64 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       true
     }
+  }
+  s.fill = fn(w, h, performing) {
+    // (how tall it shows as last told, where this fill is told none: one again in the same layout)
+    let h = match h {
+      Some(_) => {
+        last_h.v = h
+        h
+      }
+      Option::None => last_h.v
+    }
+    match w {
+      Some(w) =>
+      if performing {
+        room_w.set(Some(w), loc="ui/src/view/list_window.pion:4247:9")
+      }
+      Option::None => ()
+    }
+    // (as tall as it is given; what it asked for by what it holds, as tall as that comes to once it is more)
+    let shows = fn() {
+      match h {
+        Some((Some(exact), most)) if most <= exact => Some(exact)
+        Some((least, most)) => Some(dmax(least.unwrap_or(0.0), dmin(whole_now() - signals::untracked(pressed_room), most)))
+        Option::None => Option::None
+      }
+    }
+    // (blocks made and measured as it is laid out, at the width it is laid out at: not for a room it is only measured
+    // in first, which would count them at another)
+    guard performing && room_w.untracked() is Some(w) else {
+      self.tree.room_bindings_run()
+      return
+    }
+    if yielded_this_frame() {
+      if kept_slot_views is Some(_) && s.seen.untracked() is Some((_, vh)) && (vh > 0.0 || trans_vh.v > 0.0 || last_seen_vh.v > 0.0) {
+        let at_foot_now = s.at_foot()
+        let cur_x = signals::untracked(at)
+        let eff_vh = sync_trans_vh(vh, true, at_foot_now)
+        let all = places(laid.untracked())
+        sync_trans_foot_from_scroll(all, cur_x, vh) |> ignore
+        let x = if at_foot_now { foot_top(all, vh) } else { dclamp(top_now(all, cur_x), 0.0, foot_top(all, vh)) }
+        let keep_foot = keep_foot_now(at_foot_now)
+        let (keep_top, keep_vh) = trans_keep_span(x, vh, eff_vh, keep_foot)
+        let (end_places, end_kt, end_kv) = resolve_end_span(all, vh, eff_vh, at_foot_now, keep_foot, cur_x)
+        set_deferred_reveal_geom(all, keep_top, keep_vh, end_places, end_kt, end_kv)
+      }
+      self.tree.room_bindings_run()
+      return
+    }
+    // A fill takes an offset the moment it reads its revision. A mark for this same
+    // list guarantees a fill with the new size, so leave that offset for it. A row
+    // request can still need this measurement to find the row or the space at its foot.
+    let put_was = s.put_rev.untracked()
+    if !self.tree.room_spill.is_empty() && put_seen.v != put_was && self.tree.room_spill.contains(self.id()) {
+      self.tree.room_bindings_run()
+      return
+    }
+    let mut put = s.fill_put
+    with_spare_hold(fn() { put = fill_window(w, shows, put_was) })
+    s.fill_put = put
   }
   s.whole = Some((whole_now, pressed_room))
   let start_foot_release = fn(imm : Bool) {
@@ -12159,7 +12218,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 }
               }
               if back.length() != shown_now.length() {
-                show_only(back)
+                with_spare_hold(fn() { show_only(back) })
                 // (laid out again showing them, placed where they are drawn from)
                 laid_again()
                 self.tree.laid_now() |> ignore
@@ -13143,7 +13202,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     all
                   }
                 }
-                if all.length() < spare_most && v.alive() {
+                if (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) && v.alive() {
                   // (kept in its slot while the slot lives; if the slot is later let go on split/removal,
                   // `slot.before_let_go` parks it into `spare`; a slot counted at `est` parks immediately so a taller
                   // block cannot overflow `est` into sight)
@@ -13165,7 +13224,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     !collections::ordered_map_contains_mapkey(parked_blocks, v.at) &&
                     self.alive() &&
                     !self.tree.gone &&
-                    all.length() < spare_most {
+                    (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) {
                       parked_blocks.set(v.at, true)
                       all.push((v, key, wake, Option::None, stale, false))
                     } else if v.alive() && v.tree.nodes[v.at].parent() < 0 && !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
@@ -13206,7 +13265,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     all
                   }
                 }
-                if v.alive() && all.length() < spare_most {
+                if v.alive() && (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) {
                   let needs_back = slot_leave_told || v.tree.nodes[v.at].leave_told()
                   let cw = slot.take_come_wake()
                   let wake = slot.park(v)
@@ -13223,7 +13282,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   !collections::ordered_map_contains_mapkey(parked_blocks, v.at) &&
                   self.alive() &&
                   !self.tree.gone &&
-                  all.length() < spare_most {
+                  (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) {
                     parked_blocks.set(v.at, true)
                     all.push((v, key, full_wake, Option::None, stale, needs_back))
                   } else if v.alive() && v.tree.nodes[v.at].parent() < 0 && !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {

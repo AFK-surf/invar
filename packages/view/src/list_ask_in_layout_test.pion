@@ -164,7 +164,8 @@ fn lil_list(kind : LilKind) -> LilList {
         keeps_foot_room=kind.keeps_room,
         follows=fn() { kind.follows },
         from_end=kind.from_end,
-        reused=fn(_) { if kind.reuses { Some(0) } else { Option::None } },
+        // Only the row with the button builds that child. Its shape must stay distinct on reuse.
+        reused=fn(k) { if kind.reuses { Some(if k == kind.presses { 1 } else { 0 }) } else { Option::None } },
         make_reused=fn(v : View, key : () -> Int) {
           row(v, key)
           v.on_reused(fn() {
