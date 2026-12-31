@@ -1,0 +1,350 @@
+import "collections"
+import "signals"
+
+// The list has forty rows. A batch opens just above the last rows while the
+// reader asks for a point beyond the end. Also sample a following list where
+// the reader asks for the extent known one frame into the change.
+fn check_opening_end(n : Int, after : Int, start : Double, follows : Bool) -> Unit {
+  let keys = signals::signal(p4_keys(40))
+  let sc = Scroll::list()
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(400.0).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(40.0).words("row-\{k}") |> ignore
+      }, est=40.0, follows=fn() { follows })
+    })
+  })
+  sc.put(start)
+  for f in 0..<4 {
+    tree.frame(300.0, 400.0, now=f.to_double() * 16.0)
+  }
+  let next = p4_keys(40 - after)
+  for i in 0..<n { next.push(1000 + i) }
+  for i in (40 - after)..<40 { next.push(i) }
+  tree.event(56.0, fn() {
+    transition(fn() { keys.set(next) })
+    if !follows { sc.put(90000.0) }
+  })
+  let extent = (40 + n).to_double() * 40.0 - 400.0
+  let mut target = extent
+  for f in 0..<125 {
+    let now = 56.0 + f.to_double() * 8.0
+    if follows && f == 1 {
+      target = sc.most()
+      tree.event(now, fn() { sc.put(target) })
+    }
+    tree.frame(300.0, 400.0, now~)
+    let mut seen = false
+    tree.each_drawn(fn(c, _, y, alpha) {
+      if c.words.starts_with("row-") && alpha > 0.0 && y < 400.0 && y + 40.0 > 0.0 {
+        seen = true
+      }
+    })
+    assert(seen, "batch of \{n} has no visible row in frame \{f}")
+  }
+  let off = sc.drawn(tree)
+  let most = sc.most()
+  tree.dispose()
+  assert((most - extent).abs() < 0.01 && (off - target).abs() < 0.01,
+    "batch of \{n} ended at \{off} of \{most}, expected \{target} of \{extent}")
+}
+
+test "list opening: a put past the end still reaches it when 40 rows arrive above the last row" {
+  check_opening_end(40, 1, 1000.0, false)
+}
+
+test "list opening: a put past the end reaches it when 200 rows arrive above the last three" {
+  check_opening_end(200, 3, 600.0, false)
+}
+
+test "list opening: a put past the end keeps rows visible while a batch of 500 opens" {
+  check_opening_end(500, 1, 1000.0, false)
+}
+
+test "list opening: a following list shows rows through a put to its first measured end" {
+  for n in [40, 200, 500] {
+    check_opening_end(n, 0, 1200.0, true)
+  }
+}
+
+// Replay the edits of six failing random sequences, with their original
+// frame intervals. Each edit uses the indices at that moment. New keys
+// start at 1000 so variable heights follow the same rows through moves.
+fn check_opening_edits(seed : Int, n : Int, vh : Double, est~ : Double = 40.0, gap~ : Double = 0.0, start~ : Double = 0.0) -> Unit {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let keys = signals::signal(p4_keys(n))
+  let height = signals::signal(vh)
+  let row_height = fn(k : Int) {
+    match seed {
+      119 | 2466 => 30.0 + ((k * 37) % 5).to_double() * 10.0
+      462 if k % 9 == 4 => 170.0
+      _ => 40.0
+    }
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).box(fn(list : View) {
+      list.height(fn() { Some(height.get()) }).scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        row.width(300.0).height(row_height(k)).words("row-\{k}") |> ignore
+      }, est~, gap~, place~, follows=fn() { true })
+    })
+  })
+  let mut now = 0.0
+  for f in 0..<7 {
+    if f == 4 && start > 0.0 { sc.put(start) }
+    tree.frame(300.0, 700.0, now~)
+    now += 16.0
+  }
+  let advance = fn(ms : Int) {
+    for _ in 0..<(ms / 8) {
+      tree.frame(300.0, 700.0, now~)
+      now += 8.0
+    }
+  }
+  let change = fn(next : Array[Int]) {
+    tree.event(now, fn() { transition(fn() { keys.set(next) }) })
+  }
+  let mut fresh = 1000
+  let insert = fn(at : Int, count : Int) {
+    let was = keys.untracked()
+    let next = collections::array_slice_clamp(was, 0, at)
+    for _ in 0..<count {
+      next.push(fresh)
+      fresh += 1
+    }
+    next.extend(collections::array_slice_clamp(was, at, was.length()))
+    if seed == 119 {
+      tree.event(now, fn() { keys.set(next) })
+    } else {
+      change(next)
+    }
+  }
+  let remove = fn(at : Int, count : Int) {
+    let was = keys.untracked()
+    let next = collections::array_slice_clamp(was, 0, at)
+    next.extend(collections::array_slice_clamp(was, at + count, was.length()))
+    change(next)
+  }
+  let move_three = fn(at : Int, to : Int) {
+    let was = keys.untracked()
+    let next = collections::array_slice_clamp(was, 0, at)
+    next.extend(collections::array_slice_clamp(was, at + 3, was.length()))
+    for i in 0..<3 { next.insert(to + i, was[at + i]) }
+    change(next)
+  }
+  let wheel = fn(d : Double) { tree.wheel_at(150.0, 100.0, 0.0, d, 0, now) |> ignore }
+  let resize = fn(h : Double) { tree.event(now, fn() { height.set(h) }) }
+  match seed {
+    119 => {
+      resize(640.0)
+      advance(32)
+      tree.event(now, fn() { place.bring_in_view(1) })
+      advance(8)
+      insert(6, 150)
+      advance(8)
+      remove(103, 39)
+      advance(32)
+      wheel(-90.0)
+      advance(56)
+    }
+    462 => {
+      advance(16)
+      remove(1, 2)
+      advance(320)
+      insert(4, 300)
+      advance(16)
+      remove(119, 56)
+      advance(320)
+      wheel(-40.0)
+      advance(96)
+      move_three(84, 99)
+      advance(320)
+    }
+    939 => {
+      insert(9, 12)
+      advance(32)
+      insert(27, 60)
+      advance(56)
+      resize(640.0)
+      advance(16)
+      resize(250.0)
+      advance(16)
+      remove(51, 32)
+      advance(32)
+      tree.event(now, fn() { place.to_end() })
+      advance(8)
+    }
+    1012 => {
+      remove(10, 1)
+      advance(16)
+      insert(38, 300)
+      advance(16)
+      resize(640.0)
+      advance(96)
+      resize(400.0)
+      advance(16)
+      move_three(91, 87)
+      advance(8)
+      remove(128, 43)
+      advance(16)
+      insert(0, 3)
+      advance(320)
+    }
+    1674 => {
+      insert(5, 3)
+      advance(16)
+      resize(250.0)
+      advance(32)
+      remove(4, 5)
+      advance(8)
+      wheel(130.0)
+      advance(8)
+      wheel(400.0)
+      advance(32)
+      insert(2, 300)
+      advance(56)
+      move_three(249, 214)
+      advance(8)
+      remove(221, 3)
+      advance(32)
+    }
+    2466 => {
+      wheel(130.0)
+      advance(16)
+      insert(1, 12)
+      advance(96)
+      insert(17, 3)
+      advance(8)
+      insert(21, 300)
+      advance(8)
+      insert(256, 1)
+      advance(16)
+      insert(0, 3)
+      advance(32)
+      remove(102, 40)
+      advance(320)
+      insert(95, 3)
+      advance(56)
+    }
+    _ => abort("unknown sequence")
+  }
+  advance(1200)
+  let v = height.untracked()
+  let ks = keys.untracked()
+  let mut bottom = 0.0
+  let mut prev = -1
+  for row in tree.drawn() {
+    if !row.words.starts_with("row-") || row.y >= v || row.y + row.h <= 0.0 { continue }
+    let mut i = prev + 1
+    if prev < 0 {
+      while i < ks.length() && row.words != "row-\{ks[i]}" { i += 1 }
+      assert(row.y <= gap + 0.6, "seed \{seed} left space above the rows")
+    } else {
+      assert((row.y - bottom - gap).abs() <= 0.6, "seed \{seed} left a hole before \{row.words}")
+    }
+    assert(i < ks.length() && row.words == "row-\{ks[i]}" && row.alpha >= 0.999,
+      "seed \{seed} left an unexpected row \{row.words} after index \{prev}")
+    bottom = row.y + row.h
+    prev = i
+  }
+  let off = sc.drawn(tree)
+  let most = sc.most()
+  tree.dispose()
+  assert(prev >= 0, "seed \{seed} left the list blank at \{off} of \{most}")
+  assert(bottom + gap >= v - 0.6 && off >= -0.6 && off <= most + 0.6, "seed \{seed} left the list past its rows")
+  if seed == 939 || seed == 1012 {
+    let extent = ks.length().to_double() * (40.0 + gap) - gap - v
+    assert((most - extent).abs() < 0.01, "seed \{seed} ends at \{most}, expected \{extent}")
+  }
+}
+
+test "list opening: wheel after deleting part of a batch, seed 119" {
+  check_opening_edits(119, 6, 640.0)
+}
+
+test "list opening: mixed heights and a move after deletion, seed 462" {
+  check_opening_edits(462, 6, 400.0, start=34.0)
+}
+
+test "list opening: resize and ask for the end after deletion, seed 939" {
+  check_opening_edits(939, 15, 640.0)
+}
+
+test "list opening: move and remove rows between gaps, seed 1012" {
+  check_opening_edits(1012, 40, 640.0, gap=6.0)
+}
+
+test "list opening: overestimated rows followed by a move and deletion, seed 1674" {
+  check_opening_edits(1674, 6, 640.0, est=64.0, start=83.0)
+}
+
+test "list opening: prepend before deleting from a long batch, seed 2466" {
+  check_opening_edits(2466, 6, 250.0)
+}
+
+// Append sixty rows while following the foot. The stretch starts at key 5.
+// Every removal below leaves the last key, 65, in place.
+fn check_opening_trim(from : Int, end : Int, trim_head : Bool, unmarked : Int) -> Unit {
+  let keys = signals::signal(p4_keys(6))
+  let sc = Scroll::list()
+  let asked : Array[Int] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(240.0)
+    root.scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+      row.width(300.0).height(40.0).words("row-\{k}") |> ignore
+    }, est=40.0, follows=fn() { true }, leaves_room=fn(k) {
+      asked.push(k)
+      k >= 5 && k != unmarked
+    }) |> ignore
+  })
+  for f in 0..<5 {
+    tree.frame(300.0, 240.0, now=f.to_double() * 16.0)
+  }
+  tree.event(80.0, fn() { transition(fn() { keys.set(p4_keys(66)) }) })
+  for f in 0..<4 {
+    tree.frame(300.0, 240.0, now=80.0 + f.to_double() * 8.0)
+  }
+  let next : Array[Int] = []
+  for k in 0..<66 {
+    if !(trim_head && k < 2) && (k < from || k >= end) { next.push(k) }
+  }
+  let held = sc.most()
+  asked.clear()
+  tree.event(112.0, fn() { transition(fn() { keys.set(next) }) })
+  for f in 0..<85 {
+    tree.frame(300.0, 240.0, now=112.0 + f.to_double() * 8.0)
+  }
+  let most = sc.most()
+  let off = sc.drawn(tree)
+  let mut last = -1.0
+  tree.each_drawn(fn(c, _, y, a) { if c.words == "row-65" && a >= 0.999 { last = y } })
+  tree.dispose()
+  let extent = next.length().to_double() * 40.0 - 240.0
+  assert(!asked.contains(0) && !asked.contains(1), "a removal above the held row cannot release it")
+  if unmarked >= 0 {
+    assert((most - extent).abs() < 0.01 && (off - extent).abs() < 0.01 && (last - 200.0).abs() < 0.01,
+      "last row at \{last}, offset \{off} of \{most}, expected \{extent}")
+    assert(asked.contains(unmarked), "missed removed key \{unmarked}")
+  } else {
+    let kept = held - (if trim_head { 80.0 } else { 0.0 })
+    assert(kept > extent && most >= kept - 0.6, "the removed rows asked to leave room")
+  }
+}
+
+test "list opening: a trim ending at the last surviving row checks its final removed key" {
+  check_opening_trim(7, 65, false, 64)
+}
+
+test "list opening: removing the held key releases the stretch" {
+  check_opening_trim(5, 16, false, 5)
+  check_opening_trim(1, 11, false, 5)
+}
+
+test "list opening: a head trim and a separate removal below the held key release the stretch" {
+  check_opening_trim(18, 36, true, 18)
+}
+
+test "list opening: marked removals below the held key preserve room after a head trim" {
+  check_opening_trim(6, 20, false, -1)
+  check_opening_trim(18, 36, true, -1)
+}
