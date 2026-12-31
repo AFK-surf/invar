@@ -454,3 +454,359 @@ test "buffer swap ui: static siblings return to zero rotation on host via Tester
   debug_assert(n == 3 && turns.length() == 3 && turns[1] == 1.0f && turns[2] == 0.0f && slot == 0.0f, "static sibling inherited rotation")
   debug_assert(widths.length() > 0 && widths[0] != 0.0, "expected non-zero damage width")
 }
+
+fn bs_bits_equal(a : FixedArray[Float], b : FixedArray[Float], len : Int) -> Bool {
+  if a.length() < len || b.length() < len {
+    return false
+  }
+  for i in 0..<len {
+    if a[i].reinterpret_as_int() != b[i].reinterpret_as_int() {
+      return false
+    }
+  }
+  true
+}
+
+fn bs_install_raw_host(w : Double, h : Double, scale : Double) -> (FakeHost, hostapi::Host, hostapi::HostExt) {
+  let prev_ext = hostapi::host_ext()
+  let fake = FakeHost::new(width=w, height=h, scale=scale)
+  fake.groups = true
+  let prev_host = fake.install()
+  let hh = hostapi::host()
+  // Real GPU hosts consume kind-13 group headers directly without calling `flat_from(0)`.
+  hh.present = fn(_a, _n, _r, _g, _b) { () }
+  hh.rn_dirty = fn(_x, _y, _w, _h) { () }
+  (fake, prev_host, prev_ext)
+}
+
+fn bs_restore_host(prev_host : hostapi::Host, prev_ext : hostapi::HostExt) -> Unit {
+  view_forget()
+  hostapi::set_host(prev_host)
+  hostapi::set_host_ext(prev_ext)
+}
+
+test "lazy looks detach: full paint with list_heads, node_looks, and node_turns stays zero-copy and bit-exact" {
+  let s = view::Scroll::list()
+  let tick = signals::signal(0)
+  let angle = signals::signal(0.25)
+  let (fake, prev_host, prev_ext) = bs_install_raw_host(400.0, 400.0, 2.0)
+  let mut saw_present = false
+  let mut alias_at_present = false
+  hostapi::host().present = fn(_a, _n, _r, _g, _b) {
+    saw_present = true
+    alias_at_present = physical_equal(g().inst, last_paint.v.inst)
+  }
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(400.0).height(400.0).ground(0xFFFFFFFFL)
+    root.box(fn(hdr : view::View) {
+      hdr.width(400.0).height(28.0).as_row().ground(0xF3F4F6FFL)
+      hdr.box(fn(w : view::View) {
+        w.words(view::Live::By(fn() { "Tick \{tick.get()}" }), ink=0x111827FFL, look=view::words_plain) |> ignore
+      }) |> ignore
+      hdr.box(fn(lk : view::View) {
+        lk
+        .size(16.0, 16.0)
+        .ground(0x336699FFL)
+        .visual_look(alpha_only=false, pace_hz=30.0, fn(_) { (1.0, 0.0, 0.0, 1.0e300) })
+        |> ignore
+      }) |> ignore
+      hdr.box(fn(tn : view::View) {
+        tn.size(16.0, 16.0).ground(0xCC4433FFL).turn(fn() { angle.get() }) |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(body : view::View) {
+      body.fill()
+      body.list_uniform(fn() { 200 }, 40.0, fn(row : view::View, idx : () -> Int) {
+        row.width(400.0).height(40.0).as_row().ground(fn() {
+          if idx() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL }
+        })
+        row.words(view::Live::By(fn() { "Row \{idx()}" }), ink=0x111827FFL, look=view::words_plain) |> ignore
+      }, scroll=s) |> ignore
+    }) |> ignore
+  })
+  fake.time = 16.0
+  view_frame(400.0, 400.0, 2.0, 16.0)
+  for step in 2..=4 {
+    saw_present = false
+    alias_at_present = false
+    tick.set(step)
+    let ts = step.to_double() * 16.0
+    fake.time = ts
+    view_frame(400.0, 400.0, 2.0, ts)
+    let c = g()
+    debug_assert(saw_present, "step \{step}: expected present")
+    debug_assert(!list_heads.is_empty(), "step \{step}: expected list_heads")
+    debug_assert(!node_looks.is_empty(), "step \{step}: expected node_looks")
+    debug_assert(!node_turns.is_empty(), "step \{step}: expected node_turns")
+    debug_assert(alias_at_present && last_paint.v.stands && physical_equal(c.inst, last_paint.v.inst), "step \{step}: full paint must keep zero-copy alias with last_paint.v.inst")
+    let len = c.ninst * inst_size
+    let snap = inst_copy(c.inst, 0, len)
+    // Re-running looks directly must remain zero-copy and bit-identical, and restore missing ride_spans entries.
+    let head_at = list_heads[0].at
+    ride_spans.clear()
+    list_looks(c)
+    let nm = node_looks_apply(c)
+    let tm = turn_looks_apply(c)
+    debug_assert(!nm && !tm, "step \{step}: unchanged looks must report no mutation")
+    debug_assert(physical_equal(c.inst, last_paint.v.inst), "step \{step}: repeated unchanged looks must not detach")
+    debug_assert(bs_bits_equal(c.inst, snap, len), "step \{step}: repeated unchanged looks must preserve every float bit")
+    debug_assert(ride_spans.contains(head_at), "step \{step}: list_looks must still populate ride_spans when no rewrite is needed")
+  }
+  bs_restore_host(prev_host, prev_ext)
+}
+
+test "lazy looks detach: scroll_off, strip, fade, node_look, node_turn, and bit diffs detach safely" {
+  // 1) Group header (loose_moves < 0): scroll_off, strip, and signed-zero bit diffs must detach without mutating last_paint / prev.
+  let s = view::Scroll::list()
+  let (fake, prev_host, prev_ext) = bs_install_raw_host(400.0, 300.0, 2.0)
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(400.0).height(300.0).ground(0xFFFFFFFFL)
+    root.box(fn(body : view::View) {
+      body.fill()
+      body.list_uniform(fn() { 200 }, 40.0, fn(row : view::View, idx : () -> Int) {
+        row.width(400.0).height(40.0).as_row().ground(0xF7F9FCFFL)
+        row.words(view::Live::By(fn() { "Row \{idx()}" }), ink=0x111827FFL, look=view::words_plain) |> ignore
+      }, scroll=s) |> ignore
+    }) |> ignore
+  })
+  fake.time = 16.0
+  view_frame(400.0, 300.0, 2.0, 16.0)
+  let c = g()
+  debug_assert(!list_heads.is_empty() && list_heads[0].loose_moves < 0, "expected group list_head")
+  debug_assert(physical_equal(c.inst, last_paint.v.inst), "baseline full paint aliases last_paint")
+  // With `list_heads` non-empty, `Damage::next_inner` unfolds groups into `self.units`,
+  // so `presented.prev` does not alias `c.inst` here (covered in section 3 without groups).
+  let len = c.ninst * inst_size
+  let lp_before = last_paint.v.inst
+  let snap = inst_copy(c.inst, 0, len)
+  let alone0 = looks_drawn.v
+  s.put(20.0)
+  fake.time = 32.0
+  view_frame(400.0, 300.0, 2.0, 32.0)
+  debug_assert(looks_drawn.v || !physical_equal(c.inst, lp_before), "scroll_off change must detach from shared last_paint/prev buffer (alone0=\{alone0})")
+  debug_assert(!physical_equal(c.inst, lp_before), "scroll_off change must detach from shared last_paint/prev buffer")
+  debug_assert(bs_bits_equal(lp_before, snap, len), "scroll_off change must leave old last_paint/prev buffer untouched")
+
+  // Strip enter and exit via nav_clips on a freshly aliased group header.
+  s.put(20.0)
+  fake.time = 48.0
+  view_frame(400.0, 300.0, 2.0, 48.0)
+  debug_assert(physical_equal(c.inst, last_paint.v.inst), "fresh paint before strip check must alias last_paint")
+  let lp_strip = last_paint.v.inst
+  let snap_strip = inst_copy(c.inst, 0, c.ninst * inst_size)
+  let hid = list_heads[0].id
+  let hb = list_heads[0].at * inst_size
+  let orig_c16 = list_heads[0].head[16]
+  let orig_c18 = list_heads[0].head[18]
+  nav_clips.put(hid, fn(_x, _w, _now) { Some((10.0, 200.0, false)) })
+  list_looks(c)
+  debug_assert(!physical_equal(c.inst, lp_strip), "strip enter must detach from shared last_paint buffer")
+  debug_assert(c.inst[hb + 16] == 10.0f && c.inst[hb + 18] == 200.0f, "strip enter must write new clip bounds")
+  debug_assert(bs_bits_equal(lp_strip, snap_strip, c.ninst * inst_size), "strip enter must not corrupt old last_paint buffer")
+  // Strip exit on an aliased clamped buffer must detach and restore original clips.
+  let lp_strip_exit = c.inst
+  let snap_strip_exit = inst_copy(lp_strip_exit, 0, c.ninst * inst_size)
+  let saved_lp_strip = last_paint.v.inst
+  last_paint.v.inst = lp_strip_exit
+  nav_clips.remove(hid)
+  nav_clips_now.clear()
+  list_looks(c)
+  last_paint.v.inst = saved_lp_strip
+  debug_assert(!physical_equal(c.inst, lp_strip_exit), "strip exit must detach from shared last_paint buffer")
+  debug_assert(
+    c.inst[hb + 16].reinterpret_as_int() == orig_c16.reinterpret_as_int() &&
+    c.inst[hb + 18].reinterpret_as_int() == orig_c18.reinterpret_as_int(),
+    "strip exit must restore original clip bounds",
+  )
+  debug_assert(bs_bits_equal(lp_strip_exit, snap_strip_exit, c.ninst * inst_size), "strip exit must not corrupt old last_paint buffer")
+
+  // Flattened header restored by list_looks (re-group + ride_spans reinsertion) while aliased.
+  fake.time = 60.0
+  view_frame(400.0, 300.0, 2.0, 60.0)
+  debug_assert(!list_heads.is_empty(), "expected list_head before flatten check")
+  let hf = list_heads[0]
+  let hfb = hf.at * inst_size
+  let want_head = inst_copy(c.inst, hfb, inst_size)
+  c.flat_from(0)
+  debug_assert(!ride_spans.contains(hf.at), "flat_from must pop ride_spans entry")
+  let flat_buf = c.inst
+  let flat_snap = inst_copy(flat_buf, 0, c.ninst * inst_size)
+  let saved_lp = last_paint.v.inst
+  last_paint.v.inst = flat_buf
+  list_looks(c)
+  last_paint.v.inst = saved_lp
+  debug_assert(!physical_equal(c.inst, flat_buf), "re-grouping flattened header must detach from aliased buffer")
+  debug_assert(bs_bits_equal(flat_buf, flat_snap, c.ninst * inst_size), "re-grouping flattened header must not corrupt aliased buffer")
+  debug_assert(ride_spans.contains(hf.at), "re-grouping flattened header must re-insert ride_spans")
+  let restored_head = inst_copy(c.inst, hfb, inst_size)
+  debug_assert(bs_bits_equal(restored_head, want_head, inst_size), "re-grouping must restore exact header bits")
+
+  // Signed-zero / extra-slot bit difference in h.head must trigger detach and restore exact bits.
+  fake.time = 64.0
+  view_frame(400.0, 300.0, 2.0, 64.0)
+  debug_assert(physical_equal(c.inst, last_paint.v.inst) && !list_heads.is_empty(), "signed-zero setup aliases last_paint")
+  let h0 = list_heads[0]
+  let b0 = h0.at * inst_size
+  let lp_bit = last_paint.v.inst
+  let snap_bit = inst_copy(c.inst, 0, c.ninst * inst_size)
+  let orig_slot = h0.head[2]
+  h0.head[2] = Float::from_bits(0x80000000)
+  debug_assert(c.inst[b0 + 2].reinterpret_as_int() != h0.head[2].reinterpret_as_int(), "expected bit mismatch on slot 2")
+  list_looks(c)
+  h0.head[2] = orig_slot
+  debug_assert(!physical_equal(c.inst, lp_bit), "slot bit mismatch must detach from shared last_paint buffer")
+  debug_assert(c.inst[b0 + 2].reinterpret_as_int() == 0x80000000, "slot bit mismatch must write exact target bits")
+  debug_assert(bs_bits_equal(lp_bit, snap_bit, c.ninst * inst_size), "slot bit mismatch must not corrupt old last_paint buffer")
+  bs_restore_host(prev_host, prev_ext)
+
+  // 2) Loose list_head (loose_moves >= 0) with cycle_look: unchanged stays aliased, scroll detaches cleanly.
+  let s3 = view::Scroll::list()
+  let keys3 = collections::arr_makei(40, fn(i) { i })
+  let (fake3, prev_host3, prev_ext3) = bs_install_raw_host(300.0, 200.0, 2.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(200.0).shrink(0.0).clips(true)
+      panel.scrolls_reused(
+        s3,
+        fn() { keys3 },
+        fn(row : view::View, key : () -> Int) {
+          row.width(300.0).height(80.0).shrink(0.0).ground(0xF0F0F5FFL)
+          if row.reused_kind() == Some(1) {
+            row.box(fn(spin : view::View) {
+              spin.width(24.0).height(24.0).ground(0x2266EEFFL)
+              cycle_look(spin, 800.0, fn(p) { look(rot=p * 6.0) }, resident=true)
+            })
+          } else {
+            row.words(fn() { "Item " + key().to_string() })
+          }
+        },
+        shape=fn(k) { if k == 0 { 1 } else { 0 } },
+        est=80.0,
+        at_once=true,
+      )
+    })
+  })
+  fake3.time = 16.0
+  view_frame(300.0, 200.0, 2.0, 16.0)
+  let c3 = g()
+  let mut has_loose = false
+  for h in list_heads {
+    if h.loose_moves >= 0 { has_loose = true }
+  }
+  debug_assert(has_loose, "expected loose list_head")
+  // `cycle_looks_apply` detaches right after `list_looks`, so re-alias `last_paint.v.inst`
+  // here to isolate `list_looks` on an unchanged vs moved loose `ListHead`.
+  let lp_loose = c3.inst
+  let snap_loose = inst_copy(lp_loose, 0, c3.ninst * inst_size)
+  let saved_lp_loose = last_paint.v.inst
+  last_paint.v.inst = lp_loose
+  list_looks(c3)
+  debug_assert(physical_equal(c3.inst, lp_loose), "unchanged loose list_head must not detach")
+  s3.put(12.0)
+  list_looks(c3)
+  last_paint.v.inst = saved_lp_loose
+  debug_assert(!physical_equal(c3.inst, lp_loose), "moved loose list_head must detach")
+  debug_assert(bs_bits_equal(lp_loose, snap_loose, c3.ninst * inst_size), "moved loose list_head must not corrupt old last_paint buffer")
+  bs_restore_host(prev_host3, prev_ext3)
+
+  // 3) node_looks and node_turns mutation on aliased buffer detaches without corrupting last_paint / prev.
+  let angle = signals::signal(0.25)
+  let phase = signals::signal(0)
+  let (fake4, prev_host4, prev_ext4) = bs_install_raw_host(240.0, 160.0, 2.0)
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(240.0).height(160.0).ground(0xFFFFFFFFL)
+    root.box(fn(lk : view::View) {
+      lk
+      .size(20.0, 20.0)
+      .ground(0x336699FFL)
+      .visual_look(alpha_only=false, pace_hz=30.0, fn(now) {
+        if now >= 32.0 { (0.4, 14.0, 6.0, 1.0e300) } else { (1.0, 0.0, 0.0, 1.0e300) }
+      })
+      |> ignore
+    }) |> ignore
+    root.box(fn(tn : view::View) {
+      tn.size(20.0, 20.0).ground(0xCC4433FFL).turn(fn() { angle.get() }) |> ignore
+    }) |> ignore
+    root.box(fn(p : view::View) {
+      p.words(view::Live::By(fn() { "P\{phase.get()}" }), ink=0x111827FFL, look=view::words_plain) |> ignore
+    }) |> ignore
+  })
+  fake4.time = 16.0
+  view_frame(240.0, 160.0, 2.0, 16.0)
+  let c4 = g()
+  debug_assert(!node_looks.is_empty() && !node_turns.is_empty(), "expected node_looks and node_turns")
+  debug_assert(physical_equal(c4.inst, last_paint.v.inst), "node_looks/turns setup aliases last_paint")
+  debug_assert(presented.prev_is(c4.inst), "node_looks/turns setup without groups aliases presented.prev")
+  let lp_nl = last_paint.v.inst
+  let snap_nl = inst_copy(c4.inst, 0, c4.ninst * inst_size)
+  c4.clock = 32.0
+  let nm4 = node_looks_apply(c4)
+  debug_assert(nm4 && !physical_equal(c4.inst, lp_nl), "node_looks mutation must detach")
+  debug_assert(bs_bits_equal(lp_nl, snap_nl, c4.ninst * inst_size), "node_looks mutation must not corrupt old last_paint/prev buffer")
+
+  phase.set(1)
+  fake4.time = 16.0
+  view_frame(240.0, 160.0, 2.0, 16.0)
+  debug_assert(physical_equal(c4.inst, last_paint.v.inst), "turn setup aliases last_paint")
+  debug_assert(presented.prev_is(c4.inst), "turn setup without groups aliases presented.prev")
+  let lp_tn = last_paint.v.inst
+  let snap_tn = inst_copy(c4.inst, 0, c4.ninst * inst_size)
+  // Force a mismatch on `applied_r` to exercise `turn_looks_apply`'s lazy detach directly.
+  node_turns[0].applied_r = 0.0
+  let tm4 = turn_looks_apply(c4)
+  debug_assert(tm4 && !physical_equal(c4.inst, lp_tn), "node_turns mutation must detach")
+  debug_assert(bs_bits_equal(lp_tn, snap_tn, c4.ninst * inst_size), "node_turns mutation must not corrupt old last_paint/prev buffer")
+
+  // looks_ref_pass must still detach before mutating when c.inst aliases presented.prev.
+  phase.set(2)
+  fake4.time = 16.0
+  view_frame(240.0, 160.0, 2.0, 16.0)
+  debug_assert(presented.prev_is(c4.inst), "looks_ref_pass setup aliases presented.prev")
+  let prev_ref_buf = c4.inst
+  let snap_ref = inst_copy(prev_ref_buf, 0, c4.ninst * inst_size)
+  let saved_ref = looks_ref_pass.v
+  looks_ref_pass.v = true
+  c4.clock = 32.0
+  let nm_ref = node_looks_apply(c4)
+  looks_ref_pass.v = saved_ref
+  debug_assert(nm_ref && !physical_equal(c4.inst, prev_ref_buf), "looks_ref_pass mutation must still detach")
+  debug_assert(bs_bits_equal(prev_ref_buf, snap_ref, c4.ninst * inst_size), "looks_ref_pass mutation must not corrupt presented.prev")
+  bs_restore_host(prev_host4, prev_ext4)
+}
+
+test "lazy looks detach: group header fade change detaches safely" {
+  let prev_drive = self_drive_said.v
+  set_self_drive(None)
+  let (fake, prev_host, prev_ext) = bs_install_raw_host(300.0, 400.0, 2.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.width(300.0).height(400.0).ground(0xFFFFFFFFL) |> ignore
+      v.slides(fn(_t) { 0.0 }, fn() { -1.0 }, alpha=fn(now) { if now >= 32.0 { 0.5 } else { 1.0 } }) |> ignore
+      v.box(fn(col : view::View) {
+        col.width(300.0).height(400.0).scrolls(view::Scroll::list(), fn(held : view::View) {
+          for i in 0..<20 {
+            held.box(fn(row : view::View) { row.height(40.0).words("Row \{i}") |> ignore }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  fake.time = 16.0
+  view_frame(300.0, 400.0, 2.0, 16.0)
+  let c = g()
+  debug_assert(!list_heads.is_empty() && list_heads[0].loose_moves < 0, "expected group header")
+  debug_assert(physical_equal(c.inst, last_paint.v.inst), "fade setup aliases last_paint")
+  let lp_fade = last_paint.v.inst
+  let snap_fade = inst_copy(c.inst, 0, c.ninst * inst_size)
+  let h0 = list_heads[0]
+  let want_before = head_fade_of(h0.id, 16.0)
+  let want_after = head_fade_of(h0.id, 32.0)
+  debug_assert(want_before == 0.0f && want_after == 0.5f, "expected fade 0.0 -> 0.5, got \{want_before} -> \{want_after}")
+  c.clock = 32.0
+  list_looks(c)
+  debug_assert(!physical_equal(c.inst, lp_fade), "fade change must detach from shared last_paint buffer")
+  debug_assert(c.inst[h0.at * inst_size + 11] == want_after, "fade slot matches head_fade_of")
+  debug_assert(bs_bits_equal(lp_fade, snap_fade, c.ninst * inst_size), "fade change must not corrupt old last_paint buffer")
+  bs_restore_host(prev_host, prev_ext)
+  set_self_drive(prev_drive)
+}

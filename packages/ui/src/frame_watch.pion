@@ -774,8 +774,8 @@ fn turn_looks_apply(c : Ctx) -> Bool {
     Some(t) => t
     Option::None => return false
   }
-  c.detach_inst(keep=true)
-  let a = c.inst
+  let mut detached = false
+  let mut a = c.inst
   let mut mutated = false
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut cur_r = 0.0
@@ -788,6 +788,11 @@ fn turn_looks_apply(c : Ctx) -> Bool {
       cur_r = tree.turn_angle_of(h.id)
     }
     if cur_r != h.applied_r {
+      if !detached {
+        c.detach_inst(keep=true)
+        a = c.inst
+        detached = true
+      }
       let b = h.at * inst_size
       if cur_r == 0.0 {
         a[b + 32] = 0.0f
@@ -831,8 +836,8 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
       Option::None => return false
     }
   }
-  c.detach_inst(keep=true)
-  let a = c.inst
+  let mut detached = false
+  let mut a = c.inst
   let mut mutated = false
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut last_is_veil = false
@@ -866,6 +871,11 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
     guard cur is Some((alpha, dx, dy, _)) else { continue }
     let b = h.at * inst_size
     if alpha != h.applied_a {
+      if !detached {
+        c.detach_inst(keep=true)
+        a = c.inst
+        detached = true
+      }
       let to = h.base_a.to_double() * alpha
       // (a native view's hole cut by no more than the whole of it, nor less than none: look_inst)
       a[b + 11] = (if a[b + 5] == 9.0f { dmin(dmax(to, 0.0), 1.0) } else { to }).to_float()
@@ -892,6 +902,11 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
         h.applied_y = 0.0
       }
       if dx != h.applied_x || dy != h.applied_y {
+        if !detached {
+          c.detach_inst(keep=true)
+          a = c.inst
+          detached = true
+        }
         let dx_px = dx * h.s
         let dy_px = dy * h.s
         a[b] = (h.anchor_x + dx_px).to_float()
@@ -944,8 +959,8 @@ fn list_looks(c : Ctx) -> Unit {
     return
   }
   guard view_app.v is Some(tree) else { return }
-  c.detach_inst(keep=true)
-  let a = c.inst
+  let mut detached = false
+  let mut a = c.inst
   // All pieces from a mixed list share one offset and glide deadline.
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut offset : Option[(Double, Double)] = None
@@ -1015,6 +1030,11 @@ fn list_looks(c : Ctx) -> Unit {
       // looks_frame restored the final paint, including later material and
       // texture assignments. Replace only the geometry affected by list_put.
       if dx != h.applied_x || dy != h.applied_y || strip is Some(_) {
+        if !detached {
+          c.detach_inst(keep=true)
+          a = c.inst
+          detached = true
+        }
         let clip = h.loose_clip
         h.head.blit_to(a, len=2, dst_offset=b)
         h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
@@ -1029,12 +1049,48 @@ fn list_looks(c : Ctx) -> Unit {
             }
           }
         }
+        if strip is Some((l, r)) {
+          a[b + 16] = dmax(a[b + 16].to_double(), l).to_float()
+          a[b + 18] = dmin(a[b + 18].to_double(), r).to_float()
+        }
       }
     } else {
-      h.head.blit_to(a, len=inst_size, dst_offset=b)
-      a[b] = (h.bx + h.s * ox).to_float()
-      a[b + 1] = (h.by + h.s * oy).to_float()
-      a[b + 11] = head_fade_of(h.id, c.clock)
+      let head = h.head
+      let nx = (h.bx + h.s * ox).to_float()
+      let ny = (h.by + h.s * oy).to_float()
+      let nf = head_fade_of(h.id, c.clock)
+      let (nc16, nc18) = match strip {
+        Some((l, r)) => (dmax(head[16].to_double(), l).to_float(), dmin(head[18].to_double(), r).to_float())
+        Option::None => (head[16], head[18])
+      }
+      let mut same = a[b].reinterpret_as_int() == nx.reinterpret_as_int() &&
+      a[b + 1].reinterpret_as_int() == ny.reinterpret_as_int() &&
+      a[b + 11].reinterpret_as_int() == nf.reinterpret_as_int() &&
+      a[b + 16].reinterpret_as_int() == nc16.reinterpret_as_int() &&
+      a[b + 18].reinterpret_as_int() == nc18.reinterpret_as_int()
+      if same {
+        for j in 2..<inst_size {
+          if j != 11 && j != 16 && j != 18 && a[b + j].reinterpret_as_int() != head[j].reinterpret_as_int() {
+            same = false
+            break
+          }
+        }
+      }
+      if !same {
+        if !detached {
+          c.detach_inst(keep=true)
+          a = c.inst
+          detached = true
+        }
+        head.blit_to(a, len=inst_size, dst_offset=b)
+        a[b] = nx
+        a[b + 1] = ny
+        a[b + 11] = nf
+        if strip is Some(_) {
+          a[b + 16] = nc16
+          a[b + 18] = nc18
+        }
+      }
       if !ride_spans.contains(h.at) {
         let mut j = ride_spans.length()
         while j > 0 && ride_spans[j - 1] > h.at {
@@ -1042,10 +1098,6 @@ fn list_looks(c : Ctx) -> Unit {
         }
         collections::arr_insert(ride_spans, j, h.at)
       }
-    }
-    if strip is Some((l, r)) {
-      a[b + 16] = dmax(a[b + 16].to_double(), l).to_float()
-      a[b + 18] = dmin(a[b + 18].to_double(), r).to_float()
     }
   }
 }
