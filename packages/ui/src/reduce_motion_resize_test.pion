@@ -1,0 +1,144 @@
+import "signals"
+import "view"
+
+///|
+test "reduce motion mid-flight: resizes stops on the first reduced frame and can start again" {
+  for platform in [0, 3] {
+    for grow in [false, true] {
+      for reverse in [false, true] {
+        for at in [0, 2, 4, 6, 9, 14] {
+          let (a, b) = if grow { (67.0, 247.0) } else { (247.0, 67.0) }
+          let size = signals::signal(a)
+          let boxes : Array[view::View] = []
+          let t = Tester::tree(w=350.0, h=500.0, platform~, fn(root : view::View) {
+            root.box(fn(col) {
+              col.box(fn(v) {
+                boxes.push(v)
+                v.box(fn(child) { child.height(view::Live::By(fn() { Some(size.get()) })) |> ignore }) |> ignore
+              })
+              col.box(fn(v) {
+                boxes.push(v)
+                v.fixed(192.0, 32.0).ground(0x111111FFL).words("Under", ink=0xFFFFFFFFL, look=view::words_plain) |> ignore
+              }) |> ignore
+            }) |> ignore
+          })
+          t.check_looks(true)
+          let frame = boxes[0]
+          let step = fn() { t.frame(ms=1000.0 / 60.0) }
+          let go = fn(h : Double) {
+            t.by_hand(fn() {
+              view::transition(fn() {
+                frame.resizes()
+                size.set(h)
+              }, within=frame)
+            })
+          }
+          for _ in 0..<8 { step() }
+          go(b)
+          for i in 0..=(if at > 4 { at } else { 4 }) {
+            if reverse && i == 4 { go(a) }
+            if i == at { t.set_reduce_motion(true) }
+            step()
+            if i >= at {
+              let goal = size.untracked()
+              debug_assert(frame.height_going_now() == (goal, 0.0) && boxes[1].placed_now().1 == goal, "still moving at \{i} after \{at}")
+            }
+          }
+          t.set_reduce_motion(false)
+          step()
+          go(if reverse { b } else { a })
+          step()
+          let h = frame.placed_now().3
+          debug_assert(h > 67.0 && h < 247.0, "motion did not resume")
+          t.dispose()
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A painted sibling makes the abrupt end of a move observable to sizes_steady.
+fn reduced_sibling(shown : Bool, make : (view::View, signals::Signal[Bool]) -> Unit, frames~ : Int = 4, reduce~ : Bool = true) -> Unit {
+  let on = signals::signal(shown)
+  let boxes : Array[view::View] = []
+  let t = Tester::tree(w=350.0, h=500.0, fn(root : view::View) {
+    root.box(fn(col) {
+      boxes.push(col)
+      make(col, on)
+      col.box(fn(v) {
+        boxes.push(v)
+        v.fixed(192.0, 32.0).ground(0x111111FFL) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.check_looks(true)
+  let step = fn() { t.frame(ms=1000.0 / 60.0) }
+  for _ in 0..<8 { step() }
+  if frames == 0 { t.set_reduce_motion(true) }
+  t.by_hand(fn() { view::transition(fn() { on.toggle() }, within=boxes[0]) })
+  if frames != 0 {
+    for _ in 0..<frames { step() }
+    let y = boxes[1].placed_now().1
+    debug_assert(y > 0.0 && y < 180.0, "expected a moving sibling")
+    if !reduce {
+      step()
+      let next = boxes[1].placed_now().1
+      debug_assert(next > 0.0 && next < y, "the closing pick should keep moving")
+      for _ in 0..<60 { step() }
+    } else {
+      t.set_reduce_motion(true)
+    }
+  }
+  for _ in 0..<3 {
+    step()
+    debug_assert(boxes[1].placed_now().1 == (if shown { 0.0 } else { 180.0 }), "sibling did not settle")
+  }
+  t.dispose()
+}
+
+///|
+test "reduce motion mid-flight: a painted sibling under an opening show" {
+  reduced_sibling(false, fn(col, on) {
+    col.show(fn() { on.get() }, fn(v) { v.fixed(192.0, 180.0) |> ignore }) |> ignore
+  })
+}
+
+///|
+test "reduce motion mid-flight: a painted sibling under a closing show" {
+  reduced_sibling(true, fn(col, on) {
+    col.show(fn() { on.get() }, fn(v) { v.fixed(192.0, 180.0) |> ignore }) |> ignore
+  })
+}
+
+///|
+test "reduce motion mid-flight: a painted sibling under a removed item" {
+  reduced_sibling(true, fn(col, on) {
+    col.each(fn() { if on.get() { [1] } else { [] } }, fn(k : Int) { k }, fn(v, _) { v.fixed(192.0, 180.0) |> ignore }) |> ignore
+  })
+}
+
+///|
+fn delayed_pick(col : view::View, on : signals::Signal[Bool]) -> Unit {
+  col.pick(fn() { on.get() }, fn(v, show) { if show { v.fixed(192.0, 180.0) |> ignore } }, leave=100.0) |> ignore
+}
+
+///|
+test "reduce motion mid-flight: a painted sibling under a pick with a delayed exit" {
+  reduced_sibling(false, delayed_pick)
+}
+
+///|
+test "reduce motion mid-flight: a delayed pick closes to an empty branch" {
+  reduced_sibling(true, delayed_pick, frames=10)
+}
+
+///|
+test "reduce motion mid-flight: a delayed pick closes as motion is reduced" {
+  reduced_sibling(true, delayed_pick, frames=0)
+}
+
+///|
+test "reduce motion mid-flight: a delayed pick keeps closing with motion enabled" {
+  reduced_sibling(true, delayed_pick, frames=10, reduce=false)
+}

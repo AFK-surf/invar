@@ -331,3 +331,60 @@ test "back at once: not one let go of as it opens and brought back by an answer:
   }
   tree.dispose()
 }
+
+///|
+test "reduce motion mid-flight: a resize and a sibling settle together without an end timer" {
+  let reduced = signals::ref_new(false)
+  let tall = signals::signal(false)
+  let boxes : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.fixed(300.0, 400.0)
+      col.box(fn(b : View) {
+        boxes.push(b)
+        b.height(Live::By(fn() { if tall.get() { Some(120.0) } else { Some(40.0) } })) |> ignore
+      })
+      col.show(fn() { tall.get() }, fn(s : View) {
+        boxes.push(s)
+        s.fixed(300.0, 60.0) |> ignore
+      })
+    }) |> ignore
+  })
+  tree.reduces_motion(fn() { reduced.v })
+  tree.frame(320.0, 420.0, now=0.0)
+  for start in [100.0, 200.0] {
+    reduced.v = false
+    tree.event(start, fn() {
+      boxes[0].resizes(foot=true, uncut=true, open_top=true)
+      tall.toggle()
+    })
+    tree.frame(320.0, 420.0, now=start + 16.0)
+    let m = tree.nodes[boxes[0].at]
+    debug_assert(m.coming() && m.flex.style.come_group() is Some(_), "expected grouped motion")
+    reduced.v = true
+    tree.frame(320.0, 420.0, now=start + 32.0)
+    debug_assert(!m.coming() && m.flex.style.come_now().is_nan(), "clock still running")
+    debug_assert(!m.interact.motion.come_uncut && !m.interact.motion.come_open_top && !m.flex.style.come_foot(), "temporary flags")
+    debug_assert(boxes[1].alive() == tall.untracked(), "sibling not settled")
+    debug_assert(tree.wake() is None && !tree.clock_read(), "still awake")
+  }
+  tree.dispose()
+}
+
+///|
+test "reduce motion mid-flight: closing a row or column leaves no gap or timer" {
+  for lies in ["down a column", "along a row"] {
+    for kind in ["show", "each", "pick(leave_of=)", "pick(leave=)"] {
+      let p = back_page(kind, lies)
+      p.tree.event(100.0, fn() { p.shown.set(false) })
+      p.frame(116.0)
+      p.reduced.v = true
+      p.frame(132.0)
+      let seen = p.drawn(true)
+      debug_assert(p.tree.wake() is None && !p.tree.clock_read(), "still awake: \{kind} \{lies}")
+      p.frame(1000.0)
+      debug_assert(p.drawn(true) == seen, "late close: \{kind} \{lies}")
+      p.tree.dispose()
+    }
+  }
+}

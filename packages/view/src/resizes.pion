@@ -68,7 +68,13 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   }
   // (its way and its foot said with it: told outside a change, what comes is measured and its end fixed in
   // View::comes itself)
-  guard self.comes(self, from, 1.0, spec?=spec, foot=foot, uncut=uncut, open_top=open_top, across=across) else { return self }
+  guard self.comes(self, from, 1.0, spec?=spec, foot=foot, uncut=uncut, open_top=open_top, across=across) else {
+    // A new target set after motion was reduced has no step to report its final size.
+    if tree.boxes_kept && signals::untracked(tree.by_host.motion_reduced) {
+      tree.box_changed_at_once(self.at)
+    }
+    return self
+  }
   let at = st.come_at()
   // (in a page's list's foot on no way said: what a flight that carries a key in at this moment rises by, if one does
   // (Tree::feet_carried); those of another moment forgotten as one is said)

@@ -146,12 +146,16 @@ fn Tree::leave_quiet_said(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Whether node `at`, let go now, left quietly as its going was told (None: it was not leaving, or that was forgotten).
+/// Whether node `at` left quietly. Reducing motion can end a move that began with motion enabled.
 fn Tree::leave_quiet_taken(self : Tree, at : Int) -> Option[Bool] {
   match self.leave_quiet.get(at) {
     Some((gen, q)) => {
       self.leave_quiet.remove(at)
-      if gen == self.nodes[at].gen() { Some(q) } else { Option::None }
+      if gen == self.nodes[at].gen() {
+        Some(q || signals::untracked(self.by_host.motion_reduced))
+      } else {
+        Option::None
+      }
     }
     Option::None => Option::None
   }
