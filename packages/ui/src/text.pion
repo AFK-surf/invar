@@ -640,6 +640,7 @@ let empty_text_layout : TextLayout = TextLayout::{
   h: 0.0,
   ascent: 0.0,
   line_h: 0.0,
+  whole_px: false,
 }
 // invar-process-global: immutable shared empty sentinel
 let default_tl_lines : TextLayoutLines = TextLayoutLines::{
@@ -713,6 +714,7 @@ pub struct TextLayout {
   h : Double
   ascent : Double
   line_h : Double
+  whole_px : Bool
 }
 
 ///|
@@ -8522,6 +8524,7 @@ fn layout_text_made(
     h: lines.to_double() * line_h + extra,
     ascent: ascent,
     line_h: line_h,
+    whole_px: set_at.whole_px,
   }
   if text_cache.read_only {
     return tl
@@ -8581,6 +8584,7 @@ val struct LineSet {
   ascent : Double
   line_h : Double
   extra : Double
+  whole_px : Bool
 }
 
 ///|
@@ -8607,7 +8611,7 @@ fn line_set_memo_new() -> LineSetMemo {
     cjk: false,
     scale: 0L,
     web: false,
-    set_at: LineSet::{ ascent: 0.0, line_h: 0.0, extra: 0.0 },
+    set_at: LineSet::{ ascent: 0.0, line_h: 0.0, extra: 0.0, whole_px: false },
   }
 }
 
@@ -8698,7 +8702,7 @@ fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option
       extra = -room
     }
   }
-  LineSet::{ ascent: ascent, line_h: line_h, extra: extra }
+  LineSet::{ ascent: ascent, line_h: line_h, extra: extra, whole_px: m0.whole_px }
 }
 
 ///|

@@ -10429,14 +10429,14 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let set_at = if one {
         words_line_set(size, k.weight, style, line, one_s.has_cjk())
       } else {
-        LineSet::{ ascent: tl.ascent, line_h: tl.line_h, extra: 0.0 }
+        LineSet::{ ascent: tl.ascent, line_h: tl.line_h, extra: 0.0, whole_px: tl.whole_px }
       }
       let t_shaped = if one { one_s } else { tl.shaped }
       let t_w = if one { one_w } else { tl.w }
       let t_h = if one { 1.0 * set_at.line_h + set_at.extra } else { tl.h }
       let t_lines = if one { 1 } else { tl.line_count() }
       let halo_at = if halo_blur > 0.0 { self.halo_start(halo_blur, halo_ink) } else { -1 }
-      if halo_at >= 0 || (!draw_scale_exact && whole_pixel_lines(size, k.weight, style=0)) {
+      if halo_at >= 0 || (!draw_scale_exact && set_at.whole_px) {
         draw_scale_exact = true
       }
       let from = self.ninst - start
@@ -11687,7 +11687,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       let set_at = if one {
         words_line_set(size, k.weight, style, line, one_s.has_cjk())
       } else {
-        LineSet::{ ascent: tl.ascent, line_h: tl.line_h, extra: 0.0 }
+        LineSet::{ ascent: tl.ascent, line_h: tl.line_h, extra: 0.0, whole_px: tl.whole_px }
       }
       let t_h = if one { 1.0 * set_at.line_h + set_at.extra } else { tl.h }
       let one_w = if one { x_one_line(one_s, if k.wrap { tw } else { 1.0e9 }, k.wrap) } else { 0.0 }
