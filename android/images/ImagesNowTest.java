@@ -95,6 +95,16 @@ public final class ImagesNowTest {
         check(!draw().contains(102), "refused, not tried again in the same context");
         check(Native.told.equals(List.of(-102)), "a refused texture is told as failed, once: " + Native.told);
 
+        // ... next context succeeds: recovery MUST be told once, and subsequent clean contexts stay silent
+        contextAnew();
+        handOver();
+        check(draw().contains(102), "recovered icon drawn in the next context");
+        check(Native.told.equals(List.of(-102, 102)), "recovered now-image notifies imageTold once: " + Native.told);
+        contextAnew();
+        handOver();
+        check(draw().contains(102), "recovered icon stays drawn in later context");
+        check(Native.told.equals(List.of(-102, 102)), "no redundant imageTold after recovery: " + Native.told);
+
         System.out.println("ImagesNowTest: ok");
     }
 }

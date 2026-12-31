@@ -414,9 +414,10 @@ static moonbit_string_t mstr(JNIEnv *env, jstring s) {
 // told to the app after it (Native.imageTold).
 
 typedef struct {
-  int state;  // 0 decoding, 1 ready, -1 failed or freed
+  int state;  // 0 decoding, 1 ready, -1 failed
   int w, h, ow, oh;
-  int told;  // its decode told to the app (outside_cb), once: not again when decoded anew for a new context
+  int told;   // its decode told to the app (outside_cb), once: not again when decoded anew for a new context
+  int freed;  // let go by mb_host_image_free: later uploads are ignored (distinct from a recoverable -1 failure)
 } mb_image;
 
 // a stream's texture (Streams.java; its instances' image is MB_STREAM_TEX + its id: packages/hostapi/src/stream.pion), and a
@@ -586,7 +587,9 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_imagesUntold(JNIEnv *env, jclass c)
   // In two-thread mode the GL thread already bumped ctx_gen; do not bump it a second time here.
   if (one_thread) discard_context_layer_ops();
   else discard_context_layer_ops_keep_gen();
-  for (int i = 0; i < nimgs; i++) imgs[i].told = 0;
+  for (int i = 1; i < nimgs; i++) {
+    if (!imgs[i].freed) imgs[i].told = 0;
+  }
   if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
 }
 
@@ -1531,8 +1534,8 @@ static int image_log_scan(const float *f, int32_t count, int *shown) {
 static void image_log_made(const float *f, int32_t count) {
   int waiting = 0, failed = 0;
   for (int i = 1; i < nimgs; i++) {
-    waiting += imgs[i].state == 0;
-    failed += imgs[i].state == -1 && imgs[i].told;  // (one freed is not told)
+    waiting += !imgs[i].freed && imgs[i].state == 0;
+    failed += !imgs[i].freed && imgs[i].state == -1 && imgs[i].told;
   }
   LOG("image_log: ms=%.2f made images=%d waiting=%d failed=%d", image_log_ms(), image_log_scan(f, count, NULL), waiting,
       failed);
@@ -4124,7 +4127,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_snapshot(JNIEnv *env, jclass c,
 // mb_host_image_free. Told nothing: the app reads it failed as it asks (mb_host_image_info), at once.
 static int32_t image_unmade(JNIEnv *env, int id, const char *what) {
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-  imgs[id] = (mb_image){-1, 0, 0, 0, 0, 1};
+  imgs[id] = (mb_image){-1, 0, 0, 0, 0, 1, 0};
   LOG("image %d: no room in Java's heap for %s", id, what);
   return id;
 }
@@ -4150,14 +4153,14 @@ static int image_ready_now(int id, const uint8_t *data, size_t len, int max_px) 
   if (!mb_raw_premul_is(data, len)) return 0;
   int w = 0, h = 0, tw = 0, th = 0;
   if (!mb_raw_premul_parse(data, len, &w, &h)) {
-    imgs[id] = (mb_image){-1, 0, 0, 0, 0, 1};
+    imgs[id] = (mb_image){-1, 0, 0, 0, 0, 1, 0};
     return -1;
   }
   // (2048, the least any GLES3 context takes: the context's own is the GL thread's to know, and a size read now is
   // never shrunk as its texture is made)
   mb_raw_premul_target_size(w, h, max_px, 2048, &tw, &th);
   if (!mb_raw_premul_sync_ok(w, h, tw, th)) return 0;
-  imgs[id] = (mb_image){1, w, h, w, h, 1};
+  imgs[id] = (mb_image){1, w, h, w, h, 1, 0};
   return 1;
 }
 
@@ -4206,7 +4209,7 @@ int32_t mb_host_image_info(int32_t id, double *out) {
 // (its texture let go on the GL thread, after the frames handed over before it: Images.free, MBView.toRender)
 void mb_host_image_free(int32_t id) {
   if (id <= 0 || id >= nimgs) return;
-  imgs[id] = (mb_image){.state = -1};
+  imgs[id] = (mb_image){.state = -1, .freed = 1};
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, images_cls, m_img_free, id);
 }
@@ -4292,9 +4295,9 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_imageQueued(JNIEnv *env, jclass c, 
 // a new context), but for one said ready before its texture was made (image_ready_now) that then failed: always told
 JNIEXPORT void JNICALL Java_dev_invar_Native_imageTold(JNIEnv *env, jclass c, jint id, jboolean ok, jint w, jint h,
                                                      jint ow, jint oh) {
-  if (id <= 0 || id >= nimgs || imgs[id].state == -1) return;  // freed meanwhile
-  int told = imgs[id].told && !(imgs[id].state == 1 && !ok);
-  imgs[id] = (mb_image){ok ? 1 : -1, w, h, ow, oh, 1};
+  if (id <= 0 || id >= nimgs || imgs[id].freed) return;  // freed meanwhile
+  int told = imgs[id].told && !(imgs[id].state == 1 && !ok) && !(imgs[id].state == -1 && ok);
+  imgs[id] = (mb_image){ok ? 1 : -1, w, h, ow, oh, 1, 0};
   if (told) return;
   IMAGE_LOG("image_log: ms=%.2f image=%d told ok=%d", image_log_ms(), id, ok ? 1 : 0);
   if (outside_cb) outside_cb(MB_OUTSIDE_IMAGE, id, ok ? 1 : -1);

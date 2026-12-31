@@ -111,6 +111,8 @@ pub struct Media {
   priv mut view : Option[ui::NativeView]
   priv mut decode_failed : Bool
   priv mut start_at : Double
+  priv start_pending : signals::Signal[Bool]
+  priv mut start_reached : Bool
   priv mut started : Bool
   priv speed : signals::Signal[Double]
   priv mut subs_on : Bool
@@ -180,6 +182,8 @@ pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, do
     view: Option::None,
     decode_failed: false,
     start_at: 0.0,
+    start_pending: signals::signal(false, same=fn(a, b) { a == b }),
+    start_reached: false,
     started: false,
     speed: signals::signal(1.0, same=fn(a, b) { a == b }),
     subs_on: true,
@@ -224,12 +228,16 @@ pub fn Media::open(self : Media, track : MediaTrack, start? : Double, play? : Bo
     n.play()
   }
   self.view = Some(n)
-  self.view_told.set(self.view_told.untracked() + 1)
   self.track = Some(track)
   self.start_at = start
+  self.start_reached = false
   self.started = false
   self.scrub = -1.0
   self.scrub_sent = -1.0
+  signals::batch(fn() {
+    self.start_pending.set(start > 0.0)
+    self.view_told.set(self.view_told.untracked() + 1)
+  })
   // (how long its name is, not the name: a track is often the person's file)
   ui::log("player: open a track (name of \{track.name.length()}, \{track.mime}) from \{start.to_int()} ms")
 }
@@ -248,14 +256,18 @@ pub fn Media::retry(self : Media) -> Unit {
 
 ///|
 fn Media::close_view(self : Media) -> Unit {
-  match self.view {
-    Some(n) => n.close()
-    Option::None => ()
-  }
-  if self.view is Some(_) {
-    self.view = Option::None
-    self.view_told.set(self.view_told.untracked() + 1)
-  }
+  signals::batch(fn() {
+    self.start_reached = false
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.close()
+      Option::None => ()
+    }
+    if self.view is Some(_) {
+      self.view = Option::None
+      self.view_told.set(self.view_told.untracked() + 1)
+    }
+  })
 }
 
 ///|
@@ -279,6 +291,18 @@ pub fn Media::pin(self : Media, s : MediaStatus) -> Unit {
   self.pinned = Some(s)
 }
 
+fn Media::start_target(self : Media, duration : Double) -> Double {
+  if duration > 0.0 && self.start_at > duration {
+    duration
+  } else {
+    self.start_at
+  }
+}
+
+fn start_unreached(pos : Double, target : Double) -> Bool {
+  target > 0.0 && (pos <= 0.0 || pos < target - media_start_slack_ms)
+}
+
 ///|
 /// How it stands now.
 pub fn Media::status(self : Media) -> MediaStatus {
@@ -287,9 +311,28 @@ pub fn Media::status(self : Media) -> MediaStatus {
     Option::None => {
       // (followed as its view is opened or let go of, as its view's own signals are)
       self.view_told.get() |> ignore
+      let pending = self.start_pending.get()
       let s = media_status(self.view)
-      if self.decode_failed && self.view is Some(n) && n.state() == 2 {
-        { let base : MediaStatus = s; MediaStatus::{ state: -4, duration: base.duration, position: base.position, buffered: base.buffered, playing: base.playing, buffering: base.buffering, ended: base.ended, width: base.width, height: base.height } }
+      let s = if self.decode_failed && self.view is Some(n) && n.state() == 2 {
+        MediaStatus::{ ..s, state: -4 }
+      } else {
+        s
+      }
+      if pending && !self.start_reached && self.start_at > 0.0 {
+        if s.ended {
+          self.start_reached = true
+          s
+        } else {
+          let target = self.start_target(s.duration)
+          if start_unreached(s.position, target) {
+            MediaStatus::{ ..s, position: target }
+          } else {
+            if s.state == 1 && s.position != target {
+              self.start_reached = true
+            }
+            s
+          }
+        }
       } else {
         s
       }
@@ -401,7 +444,10 @@ pub fn Media::play_pause(self : Media) -> Unit {
       n.pause()
     } else {
       if s.ended {
-        n.seek(0.0)
+        signals::batch(fn() {
+          self.start_pending.set(false)
+          n.seek(0.0)
+        })
       }
       n.play()
     }
@@ -421,19 +467,25 @@ pub fn Media::pause(self : Media) -> Unit {
 ///|
 /// To `ms` in.
 pub fn Media::seek(self : Media, ms : Double) -> Unit {
-  match self.view {
-    Some(n) => n.seek(ms)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.seek(ms)
+      Option::None => ()
+    }
+  })
 }
 
 ///|
 /// To about `ms` in, at once (NativeView::seek_near: a jump, the very frame not waited for).
 pub fn Media::seek_near(self : Media, ms : Double) -> Unit {
-  match self.view {
-    Some(n) => n.seek_near(ms)
-    Option::None => ()
-  }
+  signals::batch(fn() {
+    self.start_pending.set(false)
+    match self.view {
+      Some(n) => n.seek_near(ms)
+      Option::None => ()
+    }
+  })
 }
 
 ///|
@@ -558,8 +610,17 @@ pub fn Media::take_ready(self : Media) -> Bool {
       Option::None => 0
     }
     ui::log("player: a track (name of \{name}) ready, \{s.duration.to_int()} ms long, \{read} bytes read")
-    if self.start_at > 0.0 && s.position < self.start_at - media_start_slack_ms {
-      self.seek(self.start_at)
+    let raw = media_status(self.view)
+    let target = self.start_target(raw.duration)
+    if self.start_pending.untracked() && !self.start_reached && target > 0.0 {
+      if raw.ended || (!start_unreached(raw.position, target) && raw.position != target) {
+        self.start_reached = true
+      } else if start_unreached(raw.position, target) {
+        match self.view {
+          Some(n) => n.seek(target)
+          Option::None => ()
+        }
+      }
     }
   }
   self.started

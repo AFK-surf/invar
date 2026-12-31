@@ -881,6 +881,7 @@
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
     for (const v of views.values()) if (isVideo(v)) {
+      dropGrab(v);
       freeVideoPicture(v);
       if (v.direct) {
         stopFrames(v);
@@ -16641,7 +16642,7 @@ void main() {
     if (v && what === 5) { v.clip.style.zIndex = String(++nextZ); return; }
     if (v && v.kind === 1 && what === 6) {
       if (stopped || v.direct || v.ready || v.url || typeof text !== 'string' ||
-          !text.trim() || /[\u0000-\u001f\u007f]/.test(text)) return;
+          !text.trim() || /[\u0000-\u001f\u007f"<>{}]/.test(text)) return;
       const page = v.el.ownerDocument;
       let url;
       try { url = new URL(text, page.baseURI); } catch { return; }
@@ -16747,25 +16748,34 @@ void main() {
       }
       el.style.cssText = 'position:absolute;object-fit:fill';
       el.addEventListener('loadedmetadata', () => {
-        v.state = 1;
+        if (v.state >= 0 && (v.direct || !v.url || el.readyState >= 2)) v.state = 1;
         v.info[0] = el.duration * 1000;
         v.info[3] = el.videoWidth;
         v.info[4] = el.videoHeight;
         stood(id);
       });
       // its first frame can be shown: ready for the app
-      el.addEventListener('loadeddata', () => { v.info[6] = 1; ready(id, v, 1); stood(id); });
+      el.addEventListener('loadeddata', () => {
+        if (v.state >= 0) v.state = 1;
+        v.info[6] = 1; ready(id, v, 1); stood(id);
+        tryFinishGrab(id, v);
+      });
       el.addEventListener('error', () => {
         if (v.state < 0) return; // a failed read was already reported, before the media element heard of it
         // A source or decode error can mean either an unsupported format or a damaged file.
         v.state = el.error?.code === 4 || el.error?.code === 3 ? -4 : -1;
         ready(id, v, -1);
         stood(id);
+        failPendingGrab(id, v);
       });
       // how it stands told as it changes: as it plays, waits, stops, jumps, has more; and each frame of its picture
       // shown as it plays (a sound's: each of the page's frames)
-      for (const e of ['play', 'playing', 'waiting', 'pause', 'stalled', 'canplay', 'ended', 'seeking',
+      for (const e of ['play', 'playing', 'waiting', 'pause', 'stalled', 'ended', 'seeking',
         'progress', 'durationchange', 'ratechange']) el.addEventListener(e, () => stood(id));
+      el.addEventListener('canplay', () => {
+        stood(id);
+        tryFinishGrab(id, v);
+      });
       el.addEventListener('seeked', () => {
         if (v.pendingSeek !== null) {
           const p = v.pendingSeek;
@@ -16775,6 +16785,7 @@ void main() {
           else el.currentTime = t;
         }
         stood(id);
+        tryFinishGrab(id, v);
       });
       followFrames(id, v, el);
       v.el = el;
@@ -17089,13 +17100,35 @@ void main() {
     else if (op === 4) v.el.playbackRate = value;
     // how loud, 0 to 1 (NativeView::volume)
     else if (op === 10) v.el.volume = Math.max(0, Math.min(1, value));
-    else if (op === 21) {
-      dropGrab(v);
-      grabbed(id, v, captureVideoPng(v));
-    }
+    else if (op === 21) grabFrame(id, v);
     else if (op === 22) grabShown(id, v, value);
     else if (op === 23) dropGrab(v);
   };
+  function tryFinishGrab(id, v) {
+    if (stopped || views.get(id) !== v || !v.grabWait || v.grabWait.gen !== v.grabGen) return;
+    if (v.el && v.el.readyState < 2) return;
+    v.grabWait = null;
+    grabbed(id, v, captureVideoPng(v));
+  }
+  function failPendingGrab(id, v) {
+    if (stopped || views.get(id) !== v || !v.grabWait || v.grabWait.gen !== v.grabGen) return;
+    v.grabWait = null;
+    grabbed(id, v, null);
+  }
+  function grabFrame(id, v) {
+    dropGrab(v);
+    if (v.kind === 1) {
+      if (v.state < 0) {
+        grabbed(id, v, null);
+        return;
+      }
+      if (v.el && v.el.readyState < 2) {
+        v.grabWait = { gen: v.grabGen };
+        return;
+      }
+    }
+    grabbed(id, v, captureVideoPng(v));
+  }
   // What a grab of `v` came to: its bytes, none where it could not be had; the app told of each (not by `tell`, which
   // tells an id once), but of none given up, asked again or closed before it is.
   function grabbed(id, v, bytes) {
@@ -17109,6 +17142,7 @@ void main() {
     v.grabGen = (v.grabGen || 0) + 1;
     v.grab = undefined;
     v.still = null;
+    v.grabWait = null;
   }
   // The frame `v` shows now, at most `side` pixels on its longer side (all of them where that says nothing), as a JPEG
   // (NativeView::grab_shown): drawn at once, encoded off the page's own work, told once it is there.
@@ -17237,7 +17271,13 @@ void main() {
     const r = v && v.waiting.get(req);
     if (!r) return;
     if (!more || total === -2) v.waiting.delete(req);
-    if (total === -2) { v.state = -1; ready(id, v, -1); stood(id); return; }
+    if (total === -2) {
+      v.state = -1;
+      ready(id, v, -1);
+      stood(id);
+      failPendingGrab(id, v);
+      return;
+    }
     const part = new Uint8Array(data);
     v.parts.push(part);
     v.have += part.length;
@@ -17251,7 +17291,9 @@ void main() {
     v.url = URL.createObjectURL(new Blob(v.parts, { type: v.type }));
     // (the Blob holds the bytes now: the parts let go of, not kept twice)
     v.parts.length = 0;
+    if (v.state === 0) v.state = 2;
     v.el.src = v.url;
+    stood(id);
   };
 
   // ---- images ----

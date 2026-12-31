@@ -542,3 +542,291 @@ test "player: open applies playback settings without subscribing to them" {
   m.close()
   t.dispose()
 }
+
+test "player: open with start keeps start position until host confirms or explicit seek/end clears it" {
+  let m = Media::new()
+  let t = ui::Tester::new(fn(_c : ui::Ctx) -> Unit {}, finish=false)
+  let track = video_track("resume.mp4", "video/mp4")
+  m.open(track, start=3200.0)
+  let id = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  // Before ready, host still reports 0.0 -> position stays at start 3200.0
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":0,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"), "host reports opening at 0")
+  t.draw()
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "position holds start before ready")
+
+  // Ready arrives with raw position 0.0 -> take_ready still retries seek(3200.0) using unmasked raw status
+  let before_ready = t.views().length()
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host reports ready at raw 0")
+  t.draw()
+  debug_assert(m.take_ready(), "take_ready fires")
+  let after_ready = t.views()
+  let mut retried_seek = false
+  for i = before_ready; i < after_ready.length(); i = i + 1 {
+    if after_ready[i] == "control \{id} 3 3200" {
+      retried_seek = true
+    }
+  }
+  debug_assert(retried_seek, "take_ready retries seek(3200) against raw 0.0")
+  // While the retry seek is still in flight and host reports 0.0, position remains masked at 3200.0
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "position holds start while retry seek is in flight")
+
+  // Playback past start reports actual position
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,3500,1,640,360,100,1,0,5000,0]}}"), "host reports playback at 3500")
+  t.draw()
+  debug_assert((m.position() - 3500.0).abs() < 0.01, "position reports 3500 after passing start")
+
+  // Explicit seek(0.0) clears start_pending
+  m.seek(0.0)
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host reports 0 after seek(0)")
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "seek(0) clears start protection")
+
+  // Explicit seek_near(0.0) clears start_pending
+  m.open(track, start=3200.0)
+  let id2 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view 2"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id2},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host 2 reports 0")
+  t.draw()
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "reopened track holds 3200")
+  m.seek_near(0.0)
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "seek_near(0) clears start protection")
+
+  // Explicit seek_by(-15000.0) clears start_pending
+  m.open(track, start=3200.0)
+  let id3 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view 3"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id3},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host 3 reports 0")
+  t.draw()
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "track 3 holds 3200")
+  m.seek_by(-15000.0)
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "seek_by(-15000) clears start protection")
+
+  // Explicit scrub_to(0.0) clears start_pending
+  m.open(track, start=3200.0)
+  let id4 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view 4"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id4},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host 4 reports 0")
+  t.draw()
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "track 4 holds 3200")
+  m.scrub_to(0.0)
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "scrub_to(0) clears start protection")
+
+  // Reaching ended releases the clamp and play_pause replays from 0.0 without masking back to 3200.0
+  m.open(track, start=3200.0)
+  let id5 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view 5"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id5},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,10000,1]}}"), "host 5 reports ended at 0")
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "ended does not clamp position to start")
+  let before_replay = t.views().length()
+  m.play_pause()
+  let after_replay = t.views()
+  let mut saw_replay_seek0 = false
+  for i = before_replay; i < after_replay.length(); i = i + 1 {
+    if after_replay[i] == "control \{id5} 3 0" {
+      saw_replay_seek0 = true
+    }
+  }
+  debug_assert(saw_replay_seek0, "play_pause when ended seeks to 0")
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id5},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,10000,0]}}"), "host 5 replays from 0")
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "replay from ended reports 0.0 without re-masking to 3200")
+
+  // start_at beyond finite duration clamps masked position to duration and take_ready retries clamped target
+  m.open(track, start=12000.0)
+  let id6 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view 6"); return }
+  }
+  let before_id6 = t.views().length()
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id6},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host 6 reports 0 with duration 10000")
+  t.draw()
+  debug_assert((m.position() - 10000.0).abs() < 0.01, "start beyond duration clamps to duration")
+  debug_assert(m.take_ready(), "take_ready 6 fires")
+  let after_id6 = t.views()
+  let mut saw_clamped_seek = false
+  let mut saw_unclamped_seek = false
+  for i = before_id6; i < after_id6.length(); i = i + 1 {
+    if after_id6[i] == "control \{id6} 3 10000" { saw_clamped_seek = true }
+    if after_id6[i] == "control \{id6} 3 12000" { saw_unclamped_seek = true }
+  }
+  debug_assert(saw_clamped_seek && !saw_unclamped_seek, "take_ready retries clamped duration 10000 instead of 12000")
+
+  m.close()
+  t.dispose()
+}
+
+test "player: start_pending latch, small starts, pre-ready cancel/ended, and reactive seek(0)" {
+  let m = Media::new()
+  let t = ui::Tester::new(fn(_c : ui::Ctx) -> Unit {}, finish=false)
+  let track = video_track("latch.mp4", "video/mp4")
+
+  // 1. After take_ready retries seek(3200), host reporting 0 again stays masked;
+  //    host advancing to 3500 latches start_reached so a direct native seek(0) is no longer masked.
+  m.open(track, start=3200.0)
+  let id = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host reports ready at 0")
+  t.draw()
+  debug_assert(m.take_ready(), "take_ready fires")
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "host reports 0 again after retry seek")
+  t.draw()
+  debug_assert((m.position() - 3200.0).abs() < 0.01, "position stays masked at 3200 after second host 0")
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id},\"state\":1,\"at\":[10000,3500,1,640,360,100,1,0,5000,0]}}"), "host reports 3500")
+  t.draw()
+  debug_assert((m.position() - 3500.0).abs() < 0.01, "position reports 3500")
+  match m.native() {
+    Some(n) => n.seek(0.0)
+    None => debug_assert(false, "expected native view")
+  }
+  t.draw()
+  debug_assert(m.position().abs() < 0.01, "start_reached latch releases protection for direct native seek(0)")
+
+  // 2. Small start positions (100ms and 50ms) still mask opening 0 and retry seek.
+  for s in [100.0, 50.0] {
+    m.open(track, start=s)
+    let sid = match m.native() {
+      Some(n) => n.id()
+      None => { debug_assert(false, "expected native view for small start"); return }
+    }
+    debug_assert(t.view_said("{\"info\":{\"view\":\{sid},\"state\":0,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"), "opening at 0 for small start")
+    t.draw()
+    debug_assert((m.position() - s).abs() < 0.01, "small start masks opening 0")
+    let before = t.views().length()
+    debug_assert(t.view_said("{\"info\":{\"view\":\{sid},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "ready at 0 for small start")
+    t.draw()
+    debug_assert(m.take_ready(), "take_ready fires for small start")
+    let log = t.views()
+    let target_str = "control \{sid} 3 \{s.to_int()}"
+    let mut saw_retry = false
+    for i = before; i < log.length(); i = i + 1 {
+      if log[i] == target_str { saw_retry = true }
+    }
+    debug_assert(saw_retry, "take_ready retries small start seek")
+  }
+
+  // 3. Explicit seek(0) or scrub_to(0) before first ready prevents take_ready from retrying 3200.
+  m.open(track, start=3200.0)
+  let id_seek = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  m.seek(0.0)
+  let before_s = t.views().length()
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_seek},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "ready at 0 after pre-ready seek")
+  t.draw()
+  debug_assert(m.take_ready(), "take_ready fires after seek")
+  let log_s = t.views()
+  for i = before_s; i < log_s.length(); i = i + 1 {
+    debug_assert(log_s[i] != "control \{id_seek} 3 3200", "must not retry 3200 after pre-ready seek(0)")
+  }
+
+  m.open(track, start=3200.0)
+  let id_scrub = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  m.scrub_to(0.0)
+  let before_sc = t.views().length()
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_scrub},\"state\":1,\"at\":[10000,0,1,640,360,100,1,0,5000,0]}}"), "ready at 0 after pre-ready scrub")
+  t.draw()
+  debug_assert(m.take_ready(), "take_ready fires after scrub")
+  let log_sc = t.views()
+  for i = before_sc; i < log_sc.length(); i = i + 1 {
+    debug_assert(log_sc[i] != "control \{id_scrub} 3 3200", "must not retry 3200 after pre-ready scrub_to(0)")
+  }
+
+  // 4. First ready already ended at 0 must not retry 3200.
+  m.open(track, start=3200.0)
+  let id_end = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  let before_e = t.views().length()
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_end},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,10000,1]}}"), "first ready already ended at 0")
+  t.draw()
+  debug_assert(m.take_ready(), "take_ready fires on ended")
+  let log_e = t.views()
+  for i = before_e; i < log_e.length(); i = i + 1 {
+    debug_assert(log_e[i] != "control \{id_end} 3 3200", "must not retry 3200 when first ready is ended")
+  }
+
+  // 5. Reactive subscriber to m.position() updates immediately from 3200 to 0 when paused and seek(0) runs.
+  m.open(track, start=3200.0, play=false)
+  let id_rx = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_rx},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host reports raw 0")
+  t.draw()
+  let seen : Array[Double] = []
+  let stop = signals::effect(fn() { seen.push(m.position()) })
+  debug_assert(seen.length() == 1 && (seen[0] - 3200.0).abs() < 0.01, "subscriber initially sees masked 3200")
+  m.seek(0.0)
+  debug_assert(seen.length() == 2 && seen[1].abs() < 0.01, "subscriber immediately notified of 0 on seek(0)")
+  stop()
+
+  // 6. Non-zero seek, seek_near, and close update atomically without intermediate 0.0 or stale-view frames.
+  m.open(track, start=3200.0, play=false)
+  let id_b1 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b1},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b1 reports raw 0")
+  t.draw()
+  let seen_seek : Array[Double] = []
+  let stop_seek = signals::effect(fn() { seen_seek.push(m.position()) })
+  debug_assert(seen_seek.length() == 1 && (seen_seek[0] - 3200.0).abs() < 0.01, "b1 starts at 3200")
+  m.seek(5000.0)
+  debug_assert(seen_seek.length() == 2 && (seen_seek[1] - 5000.0).abs() < 0.01, "seek(5000) jumps straight from 3200 to 5000 without intermediate 0")
+  stop_seek()
+
+  m.open(track, start=3200.0, play=false)
+  let id_b2 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b2},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b2 reports raw 0")
+  t.draw()
+  let seen_near : Array[Double] = []
+  let stop_near = signals::effect(fn() { seen_near.push(m.position()) })
+  debug_assert(seen_near.length() == 1 && (seen_near[0] - 3200.0).abs() < 0.01, "b2 starts at 3200")
+  m.seek_near(5000.0)
+  debug_assert(seen_near.length() == 2 && (seen_near[1] - 5000.0).abs() < 0.01, "seek_near(5000) jumps straight from 3200 to 5000 without intermediate 0")
+  stop_near()
+
+  m.open(track, start=3200.0, play=false)
+  let id_b3 = match m.native() {
+    Some(n) => n.id()
+    None => { debug_assert(false, "expected native view"); return }
+  }
+  debug_assert(t.view_said("{\"info\":{\"view\":\{id_b3},\"state\":1,\"at\":[10000,0,0,640,360,100,0,0,5000,0]}}"), "paused host b3 reports raw 0")
+  t.draw()
+  let seen_close : Array[(Int, Double)] = []
+  let stop_close = signals::effect(fn() {
+    let st = m.status()
+    seen_close.push((st.state, st.position))
+  })
+  debug_assert(seen_close.length() == 1 && seen_close[0].0 == 1 && (seen_close[0].1 - 3200.0).abs() < 0.01, "b3 starts ready at 3200")
+  m.close()
+  debug_assert(seen_close.length() == 2 && seen_close[1].0 == 0 && seen_close[1].1.abs() < 0.01, "close jumps straight to (0, 0.0) without stale (1, 0.0)")
+  stop_close()
+
+  t.dispose()
+}

@@ -118,6 +118,7 @@ int main(void) {
   outside_cb = tell;
   m_img_load = (jmethodID)&loads;
   m_img_load_now = (jmethodID)&loads_now;
+  m_img_free = (jmethodID)&an_object;
 
   ready_at_once(24, 24, 64);
   ready_at_once(63, 17, 0);
@@ -147,6 +148,45 @@ int main(void) {
     CHECK(mb_host_image_info(id, out) == 1);
     Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_FALSE, 0, 0, 24, 24);
     CHECK(told == 1 && told_state == -1);
+  }
+
+  // a failed upload is distinct from a freed image: it recovers on a later context upload (with or without imagesUntold),
+  // duplicate failures stay quiet, and a truly freed image ignores late uploads even after imagesUntold.
+  {
+    const uint8_t png[8] = {0x89, 'P', 'N', 'G'};
+    double out[4] = {0};
+    int id = mb_host_image_load_raw_bytes(png, sizeof png, 64);
+    told = told_state = 0;
+    Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_FALSE, 0, 0, 80, 60);
+    CHECK(told == 1 && told_state == -1 && mb_host_image_info(id, out) == -1 && !imgs[id].freed);
+    Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_FALSE, 0, 0, 80, 60);
+    CHECK(told == 1);
+    Java_dev_invar_Native_imagesUntold(&env, NULL);
+    CHECK(!imgs[id].freed && imgs[id].told == 0);
+    told = told_state = 0;
+    Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_TRUE, 40, 30, 80, 60);
+    CHECK(told == 1 && told_state == 1 && mb_host_image_info(id, out) == 1);
+    CHECK(out[0] == 40 && out[1] == 30 && out[2] == 80 && out[3] == 60);
+
+    // recovery also notifies when told is still 1 (failure -> success transition without imagesUntold)
+    told = told_state = 0;
+    Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_FALSE, 0, 0, 80, 60);
+    CHECK(told == 1 && told_state == -1 && mb_host_image_info(id, out) == -1);
+    told = told_state = 0;
+    Java_dev_invar_Native_imageTold(&env, NULL, id, JNI_TRUE, 40, 30, 80, 60);
+    CHECK(told == 1 && told_state == 1 && mb_host_image_info(id, out) == 1);
+
+    // truly freed image ignores late uploads even after imagesUntold
+    int freed_id = mb_host_image_load_raw_bytes(png, sizeof png, 64);
+    mb_host_image_free(freed_id);
+    CHECK(imgs[freed_id].freed == 1 && mb_host_image_info(freed_id, out) == -1);
+    Java_dev_invar_Native_imagesUntold(&env, NULL);
+    CHECK(imgs[freed_id].freed == 1);
+    told = told_state = 0;
+    Java_dev_invar_Native_imageTold(&env, NULL, freed_id, JNI_TRUE, 40, 30, 80, 60);
+    CHECK(told == 0 && mb_host_image_info(freed_id, out) == -1 && imgs[freed_id].freed == 1);
+    Java_dev_invar_Native_imageTold(&env, NULL, freed_id, JNI_FALSE, 0, 0, 80, 60);
+    CHECK(told == 0 && mb_host_image_info(freed_id, out) == -1 && imgs[freed_id].freed == 1);
   }
 
   no_room = 1;
