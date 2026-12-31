@@ -252,3 +252,577 @@ test "list_window spare hold: a release can reverse the scroll while the pool is
   tree.dispose()
   if made.v != dropped.v || signals::live_node_count() != base { abort("release during trim leaked blocks") }
 }
+
+test "list_window spare hold: room_spill deferral keeps departing spares until fill runs" {
+  let vh = 288.0
+  let row_h = 36.0
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let reused = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(vh).box(fn(vp) {
+      vp.width(320.0).height(vh)
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.on_reused(fn() { reused.v += 1 })
+          row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+        },
+        est=row_h,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  tree.frame(320.0, vh, now=0.0)
+  // At x=30, nine 36pt rows (0..8) are mounted and measured; 9..29 remain unmeasured.
+  scroll.put(30.0)
+  tree.frame(320.0, vh, now=16.0)
+  let m0 = made.v
+  let d0 = dropped.v
+  let r0 = reused.v
+  // Jump x=30 -> 246 (viewport [246, 534)): six rows depart (0..5), three stay (6..8),
+  // six rows enter (9..14). Row 9 enters unmeasured, leaving five spares parked (> spare_most=4)
+  // while window_short waits for fill_window. Deferring the fill via room_spill must not let
+  // laid_waits trim those spares early.
+  scroll.put(246.0)
+  if list_id.v is Some(id) {
+    tree.room_spill.push(id)
+  }
+  tree.laid_now() |> ignore
+  tree.frame(320.0, vh, now=32.0)
+  if made.v != m0 || dropped.v != d0 || reused.v - r0 != 6 {
+    abort("room_spill trimmed spare early: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r0}")
+  }
+  tree.dispose()
+  if dropped.v != made.v || signals::live_node_count() != base { abort("leaked block or binding") }
+}
+
+test "list_window spare hold: room_spill with full key replacement leaves no stale blocks or leak" {
+  let vh = 288.0
+  let row_h = 36.0
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let reused = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(vh).box(fn(vp) {
+      vp.width(320.0).height(vh)
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.on_reused(fn() { reused.v += 1 })
+          row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+        },
+        est=row_h,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  tree.frame(320.0, vh, now=0.0)
+  scroll.put(30.0)
+  tree.frame(320.0, vh, now=16.0)
+  // Defer fill via room_spill, jump to park >4 spares, then swap the entire key table to disjoint keys.
+  scroll.put(246.0)
+  if list_id.v is Some(id) {
+    tree.room_spill.push(id)
+  }
+  keys.set(collections::arr_makei(30, fn(i) { 100 + i }))
+  tree.laid_now() |> ignore
+  tree.frame(320.0, vh, now=32.0)
+  // Viewport [246, 534) holds 9 rows (keys 106..114). Pool cap stays 4 (at most 9 active + 4 spares alive).
+  spare_hold_drawn(tree, 106, 9)
+  let alive_after = made.v - dropped.v
+  if alive_after > 9 + spare_most || tree.reused_slots.length() != alive_after {
+    abort("full key swap overflowed pool: made=\{made.v}, dropped=\{dropped.v}, alive=\{alive_after}, slots=\{tree.reused_slots.length()}")
+  }
+  // Empty table must release every block without leaving any stale spare from the old key set.
+  keys.set([])
+  tree.frame(320.0, vh, now=48.0)
+  if dropped.v != made.v || !tree.reused_slots.is_empty() {
+    abort("empty table kept stale blocks: made=\{made.v}, dropped=\{dropped.v}, slots=\{tree.reused_slots.length()}")
+  }
+  tree.dispose()
+  if signals::live_node_count() != base { abort("leaked binding after full key swap") }
+}
+
+test "list_window spare hold: room_spill with sudden viewport and key shrink trims to spare_most" {
+  let row_h = 36.0
+  let vh = signals::signal(288.0)
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(fn() { Some(vh.get()) }).box(fn(vp) {
+      vp.fill()
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+        },
+        est=row_h,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  tree.frame(320.0, 288.0, now=0.0)
+  scroll.put(30.0)
+  tree.frame(320.0, 288.0, now=16.0)
+  // Trigger room_spill deferral while shrinking viewport from 8 visible rows to 2 rows (72pt).
+  scroll.put(246.0)
+  if list_id.v is Some(id) {
+    tree.room_spill.push(id)
+  }
+  vh.set(72.0)
+  tree.laid_now() |> ignore
+  tree.frame(320.0, 72.0, now=32.0)
+  let alive_shrunk = made.v - dropped.v
+  // Pool cap remains 4: at most 3 active (partial viewport) + 4 spares.
+  if !tree.scroll_faults().is_empty() || alive_shrunk > 3 + spare_most || tree.reused_slots.length() != alive_shrunk {
+    abort("sudden viewport shrink overflowed pool: alive=\{alive_shrunk}, slots=\{tree.reused_slots.length()}, faults=\{tree.scroll_faults().length()}")
+  }
+  // Now shrink keys to 2 items [0, 1] while holding room_spill deferral; all removed-key spares must go.
+  if list_id.v is Some(id) {
+    tree.room_spill.push(id)
+  }
+  scroll.put(0.0)
+  keys.set([0, 1])
+  tree.laid_now() |> ignore
+  tree.frame(320.0, 72.0, now=48.0)
+  spare_hold_drawn(tree, 0, 2)
+  let alive_two = made.v - dropped.v
+  if alive_two != 2 || tree.reused_slots.length() != 2 {
+    abort("sudden key shrink kept stale spares: alive=\{alive_two}, slots=\{tree.reused_slots.length()}")
+  }
+  tree.dispose()
+  if dropped.v != made.v || signals::live_node_count() != base { abort("leaked block or binding after shrink") }
+}
+
+test "list_window spare hold: cross-frame exit and laid_passes_most fail-open release hold cleanly" {
+  let vh = 288.0
+  let row_h = 36.0
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let base = signals::live_node_count()
+  // Part A: at the last runnable pass (laid_passes_most - 1), fail-open releases immediately without
+  // leaving a queued callback in `laid_waits` or parked spares over cap.
+  {
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let list_id = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      root.width(320.0).height(vh).box(fn(vp) {
+        vp.width(320.0).height(vh)
+        let lv = vp.scrolls_reused(
+          scroll,
+          fn() { keys },
+          fn(row : View, key : () -> Int) {
+            made.v += 1
+            row.owns(fn() { dropped.v += 1 })
+            row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+          },
+          est=row_h,
+          at_once=true,
+        )
+        list_id.v = Some(lv.id())
+      })
+      |> ignore
+    })
+    tree.frame(320.0, vh, now=0.0)
+    scroll.put(30.0)
+    tree.frame(320.0, vh, now=16.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    scroll.put(246.0)
+    if list_id.v is Some(id) {
+      tree.room_spill.push(id)
+    }
+    let waits_before = tree.laid_waits.length()
+    if waits_before < 1 || dropped.v != d0 {
+      abort("expected deferred wait and 0 drops before pass saturation: waits=\{waits_before}, +drop=\{dropped.v - d0}")
+    }
+    // Keep `laid_passes` at `laid_passes_most - 1` so `Tree::laid_out` does not reset it to 0.
+    // On this last runnable pass, fail-open must release instead of re-arming into pass 64.
+    tree.handing = true
+    tree.laid_passes = laid_passes_most - 1
+    tree.laid_now() |> ignore
+    tree.handing = false
+    let waits_saturated = tree.laid_waits.length()
+    let drops_saturated = dropped.v - d0
+    let made_saturated = made.v - m0
+    if drops_saturated != 1 || made_saturated != 1 {
+      abort("fail-open at laid_passes_most - 1 did not release: waits=\{waits_saturated}, +drop=\{drops_saturated}, +made=\{made_saturated}")
+    }
+    tree.room_spill.clear()
+    tree.laid_passes = 0
+    tree.frame(320.0, vh, now=32.0)
+    spare_hold_drawn(tree, 6, 9)
+    let alive = made.v - dropped.v
+    if alive > 9 + spare_most || tree.laid_waits.length() != 0 {
+      abort("fail-open left pool over cap or waits stuck: alive=\{alive}, waits=\{tree.laid_waits.length()}")
+    }
+    tree.dispose()
+    if dropped.v != made.v { abort("part A leaked blocks: made=\{made.v}, dropped=\{dropped.v}") }
+  }
+  // Part B: disposing the tree mid-room_spill deferral releases everything with zero leaks.
+  {
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let list_id = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      root.width(320.0).height(vh).box(fn(vp) {
+        vp.width(320.0).height(vh)
+        let lv = vp.scrolls_reused(
+          scroll,
+          fn() { keys },
+          fn(row : View, key : () -> Int) {
+            made.v += 1
+            row.owns(fn() { dropped.v += 1 })
+            row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+          },
+          est=row_h,
+          at_once=true,
+        )
+        list_id.v = Some(lv.id())
+      })
+      |> ignore
+    })
+    tree.frame(320.0, vh, now=0.0)
+    scroll.put(30.0)
+    tree.frame(320.0, vh, now=16.0)
+    scroll.put(246.0)
+    if list_id.v is Some(id) {
+      tree.room_spill.push(id)
+    }
+    tree.dispose()
+    if dropped.v != made.v { abort("part B dispose mid-room_spill leaked blocks: made=\{made.v}, dropped=\{dropped.v}") }
+  }
+  if signals::live_node_count() != base { abort("cross-frame exit leaked bindings") }
+}
+
+test "list_window spare hold: room_spill composes with #3229 removed-key dedup and cap of 4" {
+  let vh = 288.0
+  let row_h = 36.0
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(vh).box(fn(vp) {
+      vp.width(320.0).height(vh)
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys.get() },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.height(row_h).words(fn() { "row \{key()}" }) |> ignore
+        },
+        est=row_h,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  tree.frame(320.0, vh, now=0.0)
+  scroll.put(30.0)
+  tree.frame(320.0, vh, now=16.0)
+  let m0 = made.v
+  let d0 = dropped.v
+  // Park 6 rows (0..5) with room_spill deferral, remove key 0 (must be evicted by #3229 spare_trim
+  // without leaking), and scroll so only rows 6..13 are active (leaving extra spares capped at 4).
+  scroll.put(246.0)
+  if list_id.v is Some(id) {
+    tree.room_spill.push(id)
+  }
+  keys.set(collections::arr_makei(29, fn(i) { i + 1 }))
+  tree.laid_now() |> ignore
+  tree.frame(320.0, vh, now=32.0)
+  // After removing key 0, scroll=246 lands within rows 7..15 (exact alignment shifts by 36pt).
+  let mut drawn_count = 0
+  for d in tree.drawn() {
+    if d.words.starts_with("row ") && d.h > 0.0 {
+      if d.words == "row 0" { abort("removed key 0 still drawn") }
+      drawn_count += 1
+    }
+  }
+  let alive = made.v - dropped.v
+  if drawn_count == 0 || !tree.scroll_faults().is_empty() || alive > drawn_count + spare_most || tree.reused_slots.length() != alive {
+    abort("dedup + room_spill invariant failed: drawn=\{drawn_count}, alive=\{alive}, slots=\{tree.reused_slots.length()}, m0=\{m0}, d0=\{d0}")
+  }
+  // Remove all keys so #3229 trims every remaining attached/detached spare.
+  keys.set([])
+  tree.frame(320.0, vh, now=48.0)
+  if dropped.v != made.v || !tree.reused_slots.is_empty() {
+    abort("final clear leaked spares: made=\{made.v}, dropped=\{dropped.v}, slots=\{tree.reused_slots.length()}")
+  }
+  tree.dispose()
+  if signals::live_node_count() != base { abort("leaked binding in dedup + room_spill test") }
+}
+
+test "list_window spare hold: repeated jumps while fill re-marks room_spill keep waits and pool bounded" {
+  let vh = 288.0
+  let keys = collections::arr_makei(240, fn(i) { i })
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let live = signals::ref_new(true)
+  let count = signals::ref_new(0)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(vh).box(fn(vp) {
+      vp.width(320.0).height(vh)
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.height(36.0).words(fn() { "row \{key()}" }) |> ignore
+        },
+        shape=fn(k) { if k < 6 { 0 } else { 1 } },
+        est=36.0,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  let sibling = tree.root().box(fn(b) { b.height(0.0) |> ignore })
+  tree.frame(320.0, vh, now=0.0)
+  scroll.put(30.0)
+  tree.frame(320.0, vh, now=16.0)
+  guard list_id.v is Some(id) else { abort("no list") }
+  let old = scroll.fill
+  scroll.fill = fn(w, h, performing) {
+    old(w, h, performing)
+    if performing && live.v {
+      count.v += 1
+      tree.in_room(sibling.at, fn() { tree.room_marked_at(id.at) }) |> ignore
+    }
+  }
+  scroll.put(246.0)
+  tree.in_room(sibling.at, fn() { tree.room_marked_at(id.at) }) |> ignore
+  let held = signals::ref_new(0)
+  let waits = signals::ref_new(0)
+  let peak = signals::ref_new(0)
+  for n in 0..<16 {
+    if n > 0 { scroll.put(246.0 + 216.0 * n.to_double()) }
+    tree.frame(320.0, vh, now=32.0 + n.to_double() * 16.0)
+    spare_hold_drawn(tree, 6 + 6 * n, 9)
+    waits.v = tree.laid_waits.length()
+    peak.v = made.v - dropped.v
+    if peak.v > 9 + spare_most { held.v += 1 }
+  }
+  live.v = false
+  tree.frame(320.0, vh, now=304.0)
+  spare_hold_drawn(tree, 96, 9)
+  let settled = made.v - dropped.v
+  let left = tree.laid_waits.length()
+  tree.dispose()
+  if made.v != dropped.v || signals::live_node_count() != base { abort("leak after disposing") }
+  if count.v < 128 || held.v > 0 || settled > 9 + spare_most || left != 0 || waits.v != 0 {
+    abort("repeated jumps over cap/queued: held=\{held.v}, peak=\{peak.v}, waits=\{waits.v}, marks=\{count.v}, settled=\{settled}, left=\{left}")
+  }
+}
+
+test "list_window spare hold: repeated sibling measure room_spill releases cleanly at pass cap" {
+  let vh = 288.0
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let list_id = signals::ref_new(Option::None)
+  let live = signals::ref_new(false)
+  let count = signals::ref_new(0)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(vh).box(fn(vp) {
+      vp.width(320.0).height(vh)
+      let lv = vp.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.height(36.0).words(fn() { "row \{key()}" }) |> ignore
+        },
+        shape=fn(k) { if k < 6 { 0 } else { 1 } },
+        est=36.0,
+        at_once=true,
+      )
+      list_id.v = Some(lv.id())
+    })
+    |> ignore
+  })
+  guard list_id.v is Some(id) else { abort("no list") }
+  let sibling = tree.root().box(fn(b) {
+    guard b.live() is Some(node) else { abort("no sibling") }
+    b.width(80.0) |> ignore
+    node.flex.set_measure(fn(_, _, _, _) {
+      if live.v {
+        count.v += 1
+        tree.in_room(b.at, fn() {
+          tree.room_marked_at(id.at)
+          tree.in_room(id.at, fn() { tree.room_marked_at(b.at) }) |> ignore
+        }) |> ignore
+      }
+      (80.0, 0.0)
+    })
+  })
+  tree.frame(320.0, vh, now=0.0)
+  scroll.put(30.0)
+  tree.frame(320.0, vh, now=16.0)
+  tree.once_laid_out(fn() {
+    tree.once_laid_out(fn() {
+      live.v = true
+      tree.in_room(sibling.at, fn() { tree.room_marked_at(id.at) }) |> ignore
+      tree.layout_marked_at(sibling.at)
+    })
+  })
+  scroll.put(246.0)
+  tree.in_room(sibling.at, fn() { tree.room_marked_at(id.at) }) |> ignore
+  let held = signals::ref_new(0)
+  let waits = signals::ref_new(0)
+  let peak = signals::ref_new(0)
+  for n in 0..<4 {
+    tree.frame(320.0, vh, now=32.0 + n.to_double() * 16.0)
+    spare_hold_drawn(tree, 6, 9)
+    waits.v = tree.laid_waits.length()
+    peak.v = made.v - dropped.v
+    if peak.v > 9 + spare_most { held.v += 1 }
+  }
+  live.v = false
+  tree.frame(320.0, vh, now=96.0)
+  spare_hold_drawn(tree, 6, 9)
+  let settled = made.v - dropped.v
+  let left = tree.laid_waits.length()
+  tree.dispose()
+  if made.v != dropped.v || signals::live_node_count() != base { abort("leak after disposing") }
+  if count.v < 128 || held.v > 0 || settled > 9 + spare_most || left != 0 || waits.v != 0 {
+    abort("sibling measure over cap/queued: held=\{held.v}, peak=\{peak.v}, waits=\{waits.v}, marks=\{count.v}, settled=\{settled}, left=\{left}")
+  }
+}
+
+test "list_window spare hold: same-frame double jump via resize and near_foot keeps all departing spares" {
+  // Check both 288pt (30 -> 246 -> 462: 6+6=12 reuses) and 576pt (30 -> 606 -> 1182: 16+16=32 reuses).
+  for case_i in 0..<2 {
+    let vh = if case_i == 0 { 288.0 } else { 576.0 }
+    let root_h = vh + 72.0
+    let step = if case_i == 0 { 216.0 } else { 576.0 }
+    let expected_each = if case_i == 0 { 6 } else { 16 }
+    let expected_drawn = if case_i == 0 { 9 } else { 17 }
+    let first_row = if case_i == 0 { 12 } else { 32 }
+    let keys = collections::arr_makei(90, fn(i) { i })
+    let scroll = Scroll::list()
+    let more = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let resized = signals::ref_new(0)
+    let asked = signals::ref_new(0)
+    let at_resize = signals::ref_new(0)
+    let at_ask = signals::ref_new(0)
+    let expanded = signals::signal(false)
+    let base = signals::live_node_count()
+    let tree = Tree::new(fn(root : View) {
+      root.width(320.0).height(root_h).box(fn(vp) {
+        vp.width(320.0).height(vh).rigid()
+        let _ = vp.scrolls_reused(
+          scroll,
+          fn() { keys },
+          fn(row : View, key : () -> Int) {
+            made.v += 1
+            row.owns(fn() { dropped.v += 1 })
+            row.on_reused(fn() { reused.v += 1 })
+            row.height(36.0).words(fn() { "row \{key()}" }) |> ignore
+          },
+          est=36.0,
+          at_once=true,
+        )
+      })
+      |> ignore
+      root.box(fn(vp) {
+        vp.width(320.0).height(fn() { Some(if expanded.get() { 72.0 } else { 36.0 }) }).rigid()
+        vp.reacts(fn() { vp.laid_size_told() is Some((_, h)) && h > 60.0 }, fn(big) {
+          if big {
+            resized.v += 1
+            at_resize.v = reused.v
+            scroll.put(30.0 + step)
+          }
+        })
+        let _ = vp.scrolls_reused(
+          more,
+          fn() { [0, 1, 2] },
+          fn(row : View, _key : () -> Int) { row.height(36.0) |> ignore },
+          est=36.0,
+          at_once=true,
+          near_foot=(1.0, fn() { true }, fn() {
+            asked.v += 1
+            at_ask.v = reused.v
+            scroll.put(30.0 + step * 2.0)
+          }),
+        )
+      })
+      |> ignore
+    })
+    tree.frame(320.0, root_h, now=0.0)
+    scroll.put(30.0)
+    tree.frame(320.0, root_h, now=16.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    let r0 = reused.v
+    if asked.v != 0 || resized.v != 0 { abort("early callback") }
+    expanded.set(true)
+    tree.frame(320.0, root_h, now=32.0)
+    let m = made.v - m0
+    let d = dropped.v - d0
+    let r = reused.v - r0
+    if asked.v != 1 || resized.v != 1 || at_ask.v - r0 != expected_each || at_resize.v != r0 {
+      abort("case \{case_i} ordering: resize=\{resized.v}@\{at_resize.v - r0}, near_foot=\{asked.v}@\{at_ask.v - r0}, +made=\{m}, +drop=\{d}, +reused=\{r}")
+    }
+    let mut seen = 0
+    for drawn in tree.drawn() {
+      if drawn.words.starts_with("row ") && drawn.h > 0.0 {
+        if drawn.words != "row \{first_row + seen}" { abort("wrong row visible in case \{case_i}") }
+        seen += 1
+      }
+    }
+    if seen != expected_drawn || !tree.scroll_faults().is_empty() { abort("coverage or scroll fault in case \{case_i}") }
+    let waits_left = tree.laid_waits.length()
+    tree.dispose()
+    if dropped.v != made.v || signals::live_node_count() != base { abort("leaked blocks or signals in case \{case_i}") }
+    if m != 0 || d != 0 || r != expected_each * 2 || waits_left != 0 {
+      abort("case \{case_i} double jump lost spares: +made=\{m}, +drop=\{d}, +reused=\{r}, waits=\{waits_left}")
+    }
+  }
+}
