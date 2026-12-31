@@ -479,17 +479,52 @@ void mb_host_ime_action(int32_t kind) {
 void mb_host_ime_action(int32_t kind) { the_view.pasteTakesHtml = kind == IME_ACTION_RICH; }
 #endif
 
+#if TARGET_OS_IPHONE
+static UIImpactFeedbackGenerator *haptic_impact[5];
+static UISelectionFeedbackGenerator *haptic_selection;
+static UINotificationFeedbackGenerator *haptic_notification;
+
+static void ios_haptic_clear(void) {
+  for (int i = 0; i < 5; i++) haptic_impact[i] = nil;
+  haptic_selection = nil;
+  haptic_notification = nil;
+}
+
+static UIImpactFeedbackGenerator *ios_haptic_impact_for(int slot, UIImpactFeedbackStyle style) {
+  UIImpactFeedbackGenerator *g = haptic_impact[slot];
+  if (!g) {
+    g = [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
+    haptic_impact[slot] = g;
+  }
+  return g;
+}
+#endif
+
 void mb_host_haptic(int32_t kind) {
 #if TARGET_OS_IPHONE
+  if (kind < 0 || kind > 7) return;
+  if (![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{ mb_host_haptic(kind); });
+    return;
+  }
   switch (kind) {
-    case 0: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; break;
-    case 1: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleRigid] impactOccurred]; break;
-    case 2: [[UISelectionFeedbackGenerator new] selectionChanged]; break;
-    case 3: [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess]; break;
-    case 4: [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError]; break;
-    case 5: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred]; break;
-    case 6: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred]; break;
-    case 7: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred]; break;
+    case 0: [ios_haptic_impact_for(0, UIImpactFeedbackStyleMedium) impactOccurred]; break;
+    case 1: [ios_haptic_impact_for(1, UIImpactFeedbackStyleRigid) impactOccurred]; break;
+    case 2:
+      if (!haptic_selection) haptic_selection = [UISelectionFeedbackGenerator new];
+      [haptic_selection selectionChanged];
+      break;
+    case 3:
+      if (!haptic_notification) haptic_notification = [UINotificationFeedbackGenerator new];
+      [haptic_notification notificationOccurred:UINotificationFeedbackTypeSuccess];
+      break;
+    case 4:
+      if (!haptic_notification) haptic_notification = [UINotificationFeedbackGenerator new];
+      [haptic_notification notificationOccurred:UINotificationFeedbackTypeError];
+      break;
+    case 5: [ios_haptic_impact_for(2, UIImpactFeedbackStyleLight) impactOccurred]; break;
+    case 6: [ios_haptic_impact_for(3, UIImpactFeedbackStyleSoft) impactOccurred]; break;
+    case 7: [ios_haptic_impact_for(4, UIImpactFeedbackStyleHeavy) impactOccurred]; break;
     default: break;
   }
 #else
