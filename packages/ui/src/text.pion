@@ -2250,12 +2250,15 @@ fn is_ambiguous_cjk_punct(cp : Int) -> Bool {
   cp == 0x2027
 }
 
+fn is_cjk_cluster_cp(cp : Int, is_narrow_ctx : Bool) -> Bool {
+  is_cjk_cp(cp) || (!is_narrow_ctx && is_ambiguous_cjk_punct(cp))
+}
+
 ///|
 /// Whether the grapheme cluster starting at UTF-16 offset `start` in `text` routes to the CJK companion font, given
 /// whether `@text.width_runs` marked its context as narrow (Latin).
 fn is_cjk_cluster(text : String, start : Int, is_narrow_ctx : Bool) -> Bool {
-  let cp = cp_at(text, start)
-  is_cjk_cp(cp) || (!is_narrow_ctx && is_ambiguous_cjk_punct(cp))
+  is_cjk_cluster_cp(cp_at(text, start), is_narrow_ctx)
 }
 
 ///|
@@ -2707,8 +2710,7 @@ fn forget_words_for_face(face : Int) -> Unit {
 ///|
 /// The first scalar after a full stop, in UTF-16 units. A line break ends the context.
 /// A combining mark that joins the stop must stay entirely in its own run.
-fn stop_context_units(text : String, start : Int) -> Int {
-  let c = cp_at(text, start)
+fn stop_context_units_cp(text : String, start : Int, c : Int) -> Int {
   if is_nl(c) {
     return 0
   }
@@ -2722,13 +2724,21 @@ fn stop_context_units(text : String, start : Int) -> Int {
   units
 }
 
+fn stop_context_units(text : String, start : Int) -> Int {
+  stop_context_units_cp(text, start, cp_at(text, start))
+}
+
+fn stop_context_units_cur(text : String, start : Int, u16_len : Int, mut p8 : Int, mut p16 : Int) -> Int {
+  stop_context_units_cp(text, start, u16_cp_at(text, start, u16_len, mut p8, mut p16))
+}
+
 ///|
 /// The host's clusters of `text` (h_shape), shaped as they always were; and where the face drew a mark of ambiguous
 /// width a whole em among Latin letters , shaped again a piece at a time
 /// (@text.width_runs), the narrow pieces with @hostapi.style_proportional, their clusters put together. A face whose
 /// such marks are narrow already (Inter, Segoe UI, San Francisco, the system's) is asked nothing more, and words
 /// with none of those marks, or only marks the face was seen to draw narrow so (marks_narrow), are not cut at all.
-fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], has_ambig? : Bool, keep_stops? : Bool) -> Int {
+fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], has_ambig? : Bool, keep_stops? : Bool, u16_len? : Int, all_ascii? : Bool) -> Int {
   let has_ambig = has_ambig.unwrap_or(true)
   let keep_stops = keep_stops.unwrap_or(false)
 
@@ -2741,17 +2751,29 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
   let face = marks_face(weight, style)
   let known = marks_narrow.get(face).unwrap_or(0)
   let mut unknown = false
-  let text_u16_len = utf16::len(text)
-  for i in 0..<text_u16_len {
-    if text::width_mark(text, i) {
-      let bit = width_mark_bit(utf16::code_unit_at(text, i).to_int())
-      if bit == 0 || (known & bit) == 0 {
+  if !all_ascii.unwrap_or(false) {
+    let n8 = text.length()
+    let mut p = 0
+    while p < n8 {
+      let b = text.code_unit_at(p)
+      if b < 0x80 {
+        p = p + 1
+        continue
+      }
+      let (ch, next) = utf16::cursor_step(text, p)
+      let bit = width_mark_bit(ch.to_int())
+      if bit != 0 && (known & bit) == 0 {
         unknown = true
         break
       }
+      p = next
     }
   }
   guard unknown else { return k }
+  let text_u16_len = match u16_len {
+    Some(v) => v
+    Option::None => utf16::len(text)
+  }
   let runs = text::width_runs(text)
   guard runs.length() > 1 || runs[0].2 else { return k }
   // a quote, a middle dot or an ellipsis in a narrow piece drawn a whole em (@text.width_mark): the face is one that
@@ -2759,18 +2781,23 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
   let mut wide = false
   let mut seen = known
   let mut r = 0
+  let mut mp8 = 0
+  let mut mp16 = 0
   for j in 0..<k {
     let st = out[j * 4].to_int()
     while r < runs.length() - 1 && st >= runs[r].1 {
       r = r + 1
     }
-    if runs[r].2 && text::width_mark(text, st) {
-      if out[j * 4 + 2] >= size * 0.95 {
-        wide = true
-        break
-      }
-      if out[j * 4 + 2] < size * marks_narrow_under {
-        seen = seen | width_mark_bit(utf16::code_unit_at(text, st).to_int())
+    if runs[r].2 {
+      let bit = width_mark_bit(u16_unit_at(text, st, text_u16_len, mut mp8, mut mp16))
+      if bit != 0 {
+        if out[j * 4 + 2] >= size * 0.95 {
+          wide = true
+          break
+        }
+        if out[j * 4 + 2] < size * marks_narrow_under {
+          seen = seen | bit
+        }
       }
     }
   }
@@ -2793,12 +2820,14 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
     }
   }
   let mut k = 0
+  let mut rp8 = 0
+  let mut rp16 = 0
   for run in runs {
     let (a, b, narrow) = run
     let style = if narrow { style | hostapi::style_proportional } else { style }
     // Changing the width feature starts a shaping span, but does not end the line.
-    let extra = if keep_stops && b < text_u16_len && utf16::code_unit_at(text, b - 1) == 0x3002 {
-      stop_context_units(text, b)
+    let extra = if keep_stops && b < text_u16_len && u16_unit_at(text, b - 1, text_u16_len, mut rp8, mut rp16) == 0x3002 {
+      stop_context_units_cur(text, b, text_u16_len, mut rp8, mut rp16)
     } else {
       0
     }
@@ -3039,28 +3068,50 @@ fn spaced_mark_open_after(c : Int, m : Int, stop_style? : Int, stop_weight? : In
 /// a closing one (""). A mark a host set closer already (Windows' punct_solid) is no longer an em: left as it is.
 /// The text is not changed (what is copied is what was written) and a caret goes by the advances. Not in the code
 /// face, whose columns are a grid.
-fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : Int, space_words : Bool, shift? : Array[Double], trail? : Array[Double], lead? : Array[Double], cjk_em? : Double, stop_style? : Int, stop_weight? : Int) -> Unit {
+fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : Int, space_words : Bool, shift? : Array[Double], trail? : Array[Double], lead? : Array[Double], cjk_em? : Double, stop_style? : Int, stop_weight? : Int, u16_len? : Int, all_ascii? : Bool) -> Unit {
   let shift = match shift { Some(v) => v, None => [] }
   let trail = match trail { Some(v) => v, None => [] }
   let lead = match lead { Some(v) => v, None => [] }
   let cjk_em = match cjk_em { Some(v) => v, None => size }
   let stop_style = stop_style.unwrap_or(0)
   let stop_weight = stop_weight.unwrap_or(400)
+  let text_len = match u16_len {
+    Some(v) => v
+    Option::None => utf16::len(text)
+  }
+  let is_ascii = all_ascii.unwrap_or(false)
 
   let gap = size * 0.125
   let tol = cjk_em * 0.05
   let half = cjk_em / 2.0
   let mut original_next = if k > 0 { out[2] } else { 0.0 }
+  let mut p8 = 0
+  let mut p16 = 0
+  let mut prev_b = -1
+  let mut prev_cb = 0
   for j in 0..<(k - 1) {
     let original = original_next
     original_next = out[(j + 1) * 4 + 2]
     let a = out[j * 4].to_int()
     let b = out[(j + 1) * 4].to_int()
-    if a >= utf16::len(text) || b >= utf16::len(text) {
+    if a >= text_len || b >= text_len {
+      prev_b = -1
       continue
     }
-    let ca = utf16::code_unit_at(text, a).to_int()
-    let cb = utf16::code_unit_at(text, b).to_int()
+    let ca = if a == prev_b {
+      prev_cb
+    } else if is_ascii {
+      text.code_unit_at(a)
+    } else {
+      u16_unit_at(text, a, text_len, mut p8, mut p16)
+    }
+    let cb = if is_ascii {
+      text.code_unit_at(b)
+    } else {
+      u16_unit_at(text, b, text_len, mut p8, mut p16)
+    }
+    prev_b = b
+    prev_cb = cb
     if spaced_pair(ca, cb) {
       if space_words {
         out[j * 4 + 2] = out[j * 4 + 2] + gap
@@ -3101,12 +3152,18 @@ fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : I
     }
   }
   // (a mark still a whole em wide: the room a line's end or a wrapped line's start leaves out of it)
+  let mut p8_2 = 0
+  let mut p16_2 = 0
   for j in 0..<k {
     let a = out[j * 4].to_int()
-    if a >= utf16::len(text) || (out[j * 4 + 2] - cjk_em).abs() > tol {
+    if a >= text_len || (out[j * 4 + 2] - cjk_em).abs() > tol {
       continue
     }
-    let c = utf16::code_unit_at(text, a).to_int()
+    let c = if is_ascii {
+      text.code_unit_at(a)
+    } else {
+      u16_unit_at(text, a, text_len, mut p8_2, mut p16_2)
+    }
     let m = spaced_mark(c)
     if m == 2 {
       sparse_put(lead, j, half)
@@ -3599,6 +3656,18 @@ fn is_unconditional_gb(text : String, pos : Int) -> Bool {
   }
 }
 
+fn is_unconditional_gb_cur(text : String, pos : Int, text_len : Int, all_ascii : Bool, mut p8 : Int, mut p16 : Int) -> Bool {
+  if pos <= 0 || pos >= text_len {
+    pos == 0 || pos == text_len
+  } else if all_ascii {
+    is_unit_char(text.code_unit_at(pos - 1)) &&
+    is_unit_char(text.code_unit_at(pos))
+  } else {
+    is_unit_char(u16_unit_at(text, pos - 1, text_len, mut p8, mut p16)) &&
+    is_unit_char(u16_unit_at(text, pos, text_len, mut p8, mut p16))
+  }
+}
+
 fn text_key_for_seg(sub : String, is_c : Bool, size : Double, weight : Int, style : Int, cjk_size : Double, cjk_weight : Int, cjk_style : Int) -> Int {
   if is_c { h_text_key(sub, cjk_size, cjk_weight, cjk_style) } else { h_text_key(sub, size, weight, style) }
 }
@@ -3649,8 +3718,45 @@ fn emit_cluster_into(
   key_for : Option[(String, Bool) -> Int],
   size : Double, weight : Int, style : Int, cjk_size : Double, cjk_weight : Int, cjk_style : Int,
 ) -> Unit {
-  let text_len = utf16::len(text)
+  let mut p8 = 0
+  let mut p16 = 0
+  emit_cluster_into_cur(
+    text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+    starts, lens, adv, keys, cu, cjk_flags, key_for, size, weight, style, cjk_size, cjk_weight, cjk_style,
+    utf16::len(text), false, mut p8, mut p16,
+  )
+}
+
+fn emit_cluster_into_cur(
+  text : String,
+  out : FixedArray[Double],
+  ci : Int,
+  cj : Int,
+  all_cjk : Bool,
+  has_cjk_flags : Bool,
+  out_cjk : Array[Bool],
+  shift : Array[Double],
+  trail : Array[Double],
+  lead : Array[Double],
+  starts : Array[Int],
+  lens : Array[Int],
+  adv : Array[Double],
+  keys : Array[Int],
+  cu : Array[Int],
+  cjk_flags : Array[Bool],
+  key_for : Option[(String, Bool) -> Int],
+  size : Double, weight : Int, style : Int, cjk_size : Double, cjk_weight : Int, cjk_style : Int,
+  text_len : Int,
+  all_ascii : Bool,
+  mut p8 : Int,
+  mut p16 : Int,
+) -> Unit {
   let cst = out[ci * 4].to_int()
+  let cst_cu = if cst < text_len {
+    if all_ascii { text.code_unit_at(cst) } else { u16_unit_at(text, cst, text_len, mut p8, mut p16) }
+  } else {
+    0
+  }
   let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
   let dst = starts.length()
   if !shift.is_empty() {
@@ -3676,7 +3782,7 @@ fn emit_cluster_into(
     adv.push(a)
     keys.push(if k0 == -2 {
       -2
-    } else if drawn && !is_nl(utf16::code_unit_at(text, cst).to_int()) {
+    } else if drawn && !is_nl(cst_cu) {
       let sub = utf16::substr(text, start=cst, end=cend)
       match key_for {
         Some(f) => f(sub, is_c)
@@ -3691,7 +3797,7 @@ fn emit_cluster_into(
     adv.push(out[ci * 4 + 2])
     keys.push(k0)
   }
-  cu.push(if cst < text_len { utf16::code_unit_at(text, cst).to_int() } else { 0 })
+  cu.push(cst_cu)
   if has_cjk_flags {
     cjk_flags.push(is_c)
   }
@@ -3742,8 +3848,22 @@ fn merge_clusters_into(
   cjk_flags : Array[Bool],
   key_for : Option[(String, Bool) -> Int],
   size : Double, weight : Int, style : Int, cjk_size : Double, cjk_weight : Int, cjk_style : Int,
+  u16_len? : Int,
+  all_ascii? : Bool,
+  whole_gbs~ : Option[Array[Int]] = Option::None,
 ) -> Unit {
-  let text_len = utf16::len(text)
+  let text_len = match u16_len {
+    Some(v) => v
+    Option::None => utf16::len(text)
+  }
+  let is_ascii = all_ascii.unwrap_or(false)
+  let mut cp8 = 0
+  let mut cp16 = 0
+  let mut gp8 = 0
+  let mut gp16 = 0
+  let mut ep8 = 0
+  let mut ep16 = 0
+  let mut wgp = 0
   let mut full_boundary : Option[FixedArray[Bool]] = Option::None
   let mut i = 0
   while i < m {
@@ -3757,13 +3877,19 @@ fn merge_clusters_into(
       next_st == end &&
       next_st > 0 &&
       next_st < text_len &&
-      is_unit_char(utf16::code_unit_at(text, next_st - 1).to_int()) &&
-      is_unit_char(utf16::code_unit_at(text, next_st).to_int())
+      (if is_ascii {
+        is_unit_char(text.code_unit_at(next_st - 1)) &&
+        is_unit_char(text.code_unit_at(next_st))
+      } else {
+        is_unit_char(u16_unit_at(text, next_st - 1, text_len, mut cp8, mut cp16)) &&
+        is_unit_char(u16_unit_at(text, next_st, text_len, mut cp8, mut cp16))
+      })
     }
     if isolated_after {
-      emit_cluster_into(
+      emit_cluster_into_cur(
         text, out, i, i + 1, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
         starts, lens, adv, keys, cu, cjk_flags, key_for, size, weight, style, cjk_size, cjk_weight, cjk_style,
+        text_len, is_ascii, mut ep8, mut ep16,
       )
       i = i + 1
       continue
@@ -3771,15 +3897,20 @@ fn merge_clusters_into(
     // Find minimal span [i..span_end_c) ending at m or a verified (is_unit_char, is_unit_char) boundary.
     let mut span_end_c = i + 1
     let mut prev_end = end
-    let mut mono_span = st >= 0 && ln >= 0 && end <= text_len && is_unconditional_gb(text, st)
+    let mut mono_span = st >= 0 && ln >= 0 && end <= text_len && is_unconditional_gb_cur(text, st, text_len, is_ascii, mut gp8, mut gp16)
     while span_end_c < m {
       let cur_st = out[span_end_c * 4].to_int()
       let cur_ln = out[span_end_c * 4 + 1].to_int()
       if cur_st == prev_end &&
       cur_st > 0 &&
       cur_st < text_len &&
-      is_unit_char(utf16::code_unit_at(text, cur_st - 1).to_int()) &&
-      is_unit_char(utf16::code_unit_at(text, cur_st).to_int()) {
+      (if is_ascii {
+        is_unit_char(text.code_unit_at(cur_st - 1)) &&
+        is_unit_char(text.code_unit_at(cur_st))
+      } else {
+        is_unit_char(u16_unit_at(text, cur_st - 1, text_len, mut cp8, mut cp16)) &&
+        is_unit_char(u16_unit_at(text, cur_st, text_len, mut cp8, mut cp16))
+      }) {
         break
       }
       if cur_st != prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
@@ -3790,32 +3921,48 @@ fn merge_clusters_into(
     }
     let span_a = st
     let span_b = prev_end
-    if mono_span && span_a < span_b && is_unconditional_gb(text, span_b) {
-      let sub = if span_a == 0 && span_b == text_len {
-        text
-      } else {
-        utf16::substr(text, start=span_a, end=span_b)
+    if mono_span && span_a < span_b && is_unconditional_gb_cur(text, span_b, text_len, is_ascii, mut gp8, mut gp16) {
+      let (gbs, base) = match whole_gbs {
+        Some(g) => (g, 0)
+        Option::None => {
+          let sub = if span_a == 0 && span_b == text_len {
+            text
+          } else {
+            utf16::substr(text, start=span_a, end=span_b)
+          }
+          (text::graphemes(sub), span_a)
+        }
       }
-      let gbs = text::graphemes(sub)
-      let mut gp = 0
+      let mut gp = if base == 0 {
+        while wgp > 0 && gbs[wgp - 1] >= span_a {
+          wgp = wgp - 1
+        }
+        wgp
+      } else {
+        0
+      }
       let mut ci = i
       while ci < span_end_c {
         let mut cj = ci + 1
         while cj < span_end_c {
           let sj = out[cj * 4].to_int()
-          while gp < gbs.length() && span_a + gbs[gp] < sj {
+          while gp < gbs.length() && base + gbs[gp] < sj {
             gp = gp + 1
           }
-          if gp < gbs.length() && span_a + gbs[gp] == sj {
+          if gp < gbs.length() && base + gbs[gp] == sj {
             break
           }
           cj = cj + 1
         }
-        emit_cluster_into(
+        emit_cluster_into_cur(
           text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
           starts, lens, adv, keys, cu, cjk_flags, key_for, size, weight, style, cjk_size, cjk_weight, cjk_style,
+          text_len, is_ascii, mut ep8, mut ep16,
         )
         ci = cj
+      }
+      if base == 0 {
+        wgp = gp
       }
     } else {
       let boundary = match full_boundary {
@@ -3823,7 +3970,11 @@ fn merge_clusters_into(
         None => {
           let b = FixedArray::make(text_len + 1, m <= 1)
           if m > 1 {
-            for pos in text::graphemes(text) { b[pos] = true }
+            let g = match whole_gbs {
+              Some(g) => g
+              Option::None => text::graphemes(text)
+            }
+            for pos in g { b[pos] = true }
           }
           full_boundary = Some(b)
           b
@@ -3835,9 +3986,10 @@ fn merge_clusters_into(
         while cj < span_end_c && !boundary[out[cj * 4].to_int()] {
           cj = cj + 1
         }
-        emit_cluster_into(
+        emit_cluster_into_cur(
           text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
           starts, lens, adv, keys, cu, cjk_flags, key_for, size, weight, style, cjk_size, cjk_weight, cjk_style,
+          text_len, is_ascii, mut ep8, mut ep16,
         )
         ci = cj
       }
@@ -4843,8 +4995,8 @@ fn ShapeScratch::segment(self : ShapeScratch, a : Int, b : Int, cjk : Bool) -> U
   }
 }
 
-fn shape_segment_into(sub : String, size : Double, weight : Int, style : Int, buf : FixedArray[Double], ambig : Bool, stops : Bool, extra : Int, span : Int) -> Int {
-  let count = shape_widths(sub, size, weight, style, buf, has_ambig=ambig, keep_stops=stops)
+fn shape_segment_into(sub : String, size : Double, weight : Int, style : Int, buf : FixedArray[Double], ambig : Bool, stops : Bool, extra : Int, span : Int, sub_u16_len : Int, all_ascii : Bool) -> Int {
+  let count = shape_widths(sub, size, weight, style, buf, has_ambig=ambig, keep_stops=stops, u16_len=sub_u16_len, all_ascii=all_ascii)
   if extra > 0 && count > 0 && buf[(count - 1) * 4].to_int() == span { count - 1 } else { count }
 }
 
@@ -4969,13 +5121,14 @@ fn shape_made_opt(
   let mut all_cjk = false
   let mut seg_count = 1
   let mut seg_ends : Array[Int] = empty_shape_ints
+  let mut whole_gbs : Option[Array[Int]] = Option::None
   let m = if text.length() == 0 {
     0
   } else if cjk_slot == 0 {
-    shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
+    shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops, u16_len=u16_len, all_ascii=all_ascii)
   } else if !has_cjk && !has_ambig_seg {
     // Fast path 1: pure non-CJK with no ambiguous punctuation
-    shape_widths(text, size, weight, style, out, has_ambig=false)
+    shape_widths(text, size, weight, style, out, has_ambig=false, u16_len=u16_len, all_ascii=all_ascii)
   } else {
     // Composite font stack segmentation: 4-tier fast paths avoiding unnecessary width_runs/graphemes
     if simple && !has_ambig_seg {
@@ -4983,26 +5136,34 @@ fn shape_made_opt(
     } else if simple {
       let wruns = text::width_runs_in(text, width_mode)
       let mut r = 0
+      let mut sp8 = 0
+      let mut sp16 = 0
       for i in 0..<u16_len {
         while r < wruns.length() - 1 && i >= wruns[r].1 {
           r = r + 1
         }
         let is_narrow = if r < wruns.length() { wruns[r].2 } else { false }
-        let is_c = is_cjk_cluster(text, i, is_narrow)
+        let is_c = is_cjk_cluster_cp(u16_cp_at(text, i, u16_len, mut sp8, mut sp16), is_narrow)
         shape_scratch.segment(i, i + 1, is_c)
       }
     } else if !has_ambig_seg {
       let gbs = text::graphemes(text)
+      whole_gbs = Some(gbs)
+      let mut sp8 = 0
+      let mut sp16 = 0
       for gi in 0..<(gbs.length() - 1) {
         let cs = gbs[gi]
         let ce = gbs[gi + 1]
-        let is_c = is_cjk_cp(cp_at(text, cs))
+        let is_c = is_cjk_cp(u16_cp_at(text, cs, u16_len, mut sp8, mut sp16))
         shape_scratch.segment(cs, ce, is_c)
       }
     } else {
       let wruns = text::width_runs_in(text, width_mode)
       let gbs = text::graphemes(text)
+      whole_gbs = Some(gbs)
       let mut r = 0
+      let mut sp8 = 0
+      let mut sp16 = 0
       for gi in 0..<(gbs.length() - 1) {
         let cs = gbs[gi]
         let ce = gbs[gi + 1]
@@ -5010,16 +5171,16 @@ fn shape_made_opt(
           r = r + 1
         }
         let is_narrow = if r < wruns.length() { wruns[r].2 } else { false }
-        let is_c = is_cjk_cluster(text, cs, is_narrow)
+        let is_c = is_cjk_cluster_cp(u16_cp_at(text, cs, u16_len, mut sp8, mut sp16), is_narrow)
         shape_scratch.segment(cs, ce, is_c)
       }
     }
     seg_count = shape_scratch.seg_cjk.length()
     if seg_count == 1 && !shape_scratch.seg_cjk[0] {
-      shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
+      shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops, u16_len=u16_len, all_ascii=all_ascii)
     } else if seg_count == 1 && shape_scratch.seg_cjk[0] {
       all_cjk = true
-      shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig=has_ambig, keep_stops=keep_stops)
+      shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig=has_ambig, keep_stops=keep_stops, u16_len=u16_len, all_ascii=all_ascii)
     } else {
       out_cjk = shape_scratch.out_cjk
       seg_ends = shape_scratch.seg_ends
@@ -5038,22 +5199,25 @@ fn shape_made_opt(
       }
       let mut k = 0
       let text_u16_len = u16_len
+      let mut ep8 = 0
+      let mut ep16 = 0
       for si in 0..<seg_count {
         let sa = shape_scratch.seg_start[si]
         let sb = shape_scratch.seg_end[si]
         let is_c = shape_scratch.seg_cjk[si]
         // Give the CJK face context across a font boundary; the segment ends at sb.
-        let extra = if is_c && keep_stops && sb < text_u16_len && utf16::code_unit_at(text, sb - 1) == 0x3002 {
-          stop_context_units(text, sb)
+        let extra = if is_c && keep_stops && sb < text_u16_len && u16_unit_at(text, sb - 1, text_u16_len, mut ep8, mut ep16) == 0x3002 {
+          stop_context_units_cur(text, sb, text_u16_len, mut ep8, mut ep16)
         } else {
           0
         }
+        let sub_u16_len = sb + extra - sa
         let sub = utf16::substr(text, start=sa, end=sb + extra)
         let seg_size = if is_c { cjk_size } else { size }
         let seg_weight = if is_c { cjk_weight } else { weight }
         let seg_style = if is_c { cjk_style } else { style }
         // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
-        if !ro && extra == 0 && widths == 0 && utf16::len(sub) <= 64 {
+        if !ro && extra == 0 && widths == 0 && sub_u16_len <= 64 {
           let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
           match smap.get(sub) {
             Some(cached) => {
@@ -5072,7 +5236,7 @@ fn shape_made_opt(
               }
             }
             Option::None => {
-              let sm = shape_segment_into(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig, keep_stops, extra, sb - sa)
+              let sm = shape_segment_into(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig, keep_stops, extra, sb - sa, sub_u16_len, all_ascii)
               if sm < cap {
                 if text_cache.seg_shaped > seg_shapes_most {
                   seg_shapes_thin()
@@ -5123,7 +5287,7 @@ fn shape_made_opt(
             }
           }
         } else {
-          let sm = shape_segment_into(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig, keep_stops, extra, sb - sa)
+          let sm = shape_segment_into(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig, keep_stops, extra, sb - sa, sub_u16_len, all_ascii)
           for j in 0..<sm {
             if k >= cap {
               break
@@ -5151,17 +5315,21 @@ fn shape_made_opt(
     let s_lead = shape_scratch.lead
     let mode = spaced_now()
     let use_cjk_metrics = all_cjk || out_cjk.length() > 0
-    words_spaced_in(text, size, out, m, mode == hostapi::words_spaced_here && cjk_autospace_on.v, shift=s_shift, trail=s_trail, lead=s_lead, cjk_em=if use_cjk_metrics { cjk_size } else { size }, stop_style=if use_cjk_metrics { cjk_style } else { 0 }, stop_weight=if use_cjk_metrics { cjk_weight } else { 400 })
+    words_spaced_in(text, size, out, m, mode == hostapi::words_spaced_here && cjk_autospace_on.v, shift=s_shift, trail=s_trail, lead=s_lead, cjk_em=if use_cjk_metrics { cjk_size } else { size }, stop_style=if use_cjk_metrics { cjk_style } else { 0 }, stop_weight=if use_cjk_metrics { cjk_weight } else { 400 }, u16_len=u16_len, all_ascii=all_ascii)
     if mode == hostapi::words_spaced_by_host && seg_count >= 2 && cjk_autospace_on.v {
       // Cross-segment boundary spacing when host shaper only saw each segment individually
       let gap = size * 0.125
+      let mut sp8 = 0
+      let mut sp16 = 0
       for si in 0..<(seg_ends.length() - 1) {
         let idx = seg_ends[si]
         if idx > 0 && idx < m {
           let a = out[(idx - 1) * 4].to_int()
           let b = out[idx * 4].to_int()
           if a < u16_len && b < u16_len {
-            if spaced_pair(utf16::code_unit_at(text, a).to_int(), utf16::code_unit_at(text, b).to_int()) {
+            let ca = if all_ascii { text.code_unit_at(a) } else { u16_unit_at(text, a, u16_len, mut sp8, mut sp16) }
+            let cb = if all_ascii { text.code_unit_at(b) } else { u16_unit_at(text, b, u16_len, mut sp8, mut sp16) }
+            if spaced_pair(ca, cb) {
               out[(idx - 1) * 4 + 2] = out[(idx - 1) * 4 + 2] + gap
               sparse_put(s_trail, idx - 1, gap)
             }
@@ -5236,13 +5404,21 @@ fn shape_made_opt(
     merge_clusters_into(
       text, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
       starts, lens, adv, keys, cu, cjk_flags, None, size, weight, style, cjk_size, cjk_weight, cjk_style,
+      u16_len=u16_len, all_ascii=all_ascii, whole_gbs=whole_gbs,
     )
   } else {
     starts = Array::with_capacity(m)
     lens = Array::with_capacity(m)
     cu = Array::with_capacity(m)
     keys = Array::with_capacity(m)
-    let gb = if m > 1 { Some(text::graphemes(text)) } else { None }
+    let gb = if m > 1 {
+      match whole_gbs {
+        Some(g) => Some(g)
+        Option::None => Some(text::graphemes(text))
+      }
+    } else {
+      None
+    }
     let boundary = FixedArray::make(u16_len + 1, m <= 1)
     match gb {
       Some(g) =>
@@ -5251,12 +5427,16 @@ fn shape_made_opt(
       } }
       Option::None => ()
     }
+    let mut jp8 = 0
+    let mut jp16 = 0
+    let mut ep8 = 0
+    let mut ep16 = 0
     let mut i = 0
     while i < m {
       let st = out[i * 4].to_int()
       // what joins it: the rest of its grapheme cluster, and the rest of a word in a joining script (which ends
       // where a line may break)
-      let word = joining(text, st) && out[i * 4 + 3] != -1.0
+      let word = out[i * 4 + 3] != -1.0 && joining_at(text, st, u16_len, all_ascii, mut jp8, mut jp16)
       let mut j = i + 1
       while j < m {
         let sj = out[j * 4].to_int()
@@ -5275,14 +5455,15 @@ fn shape_made_opt(
             b
           }
         }
-        if b[sj] != 0 || out[j * 4 + 3] == -1.0 || !joining(text, sj) {
+        if b[sj] != 0 || out[j * 4 + 3] == -1.0 || !joining_at(text, sj, u16_len, all_ascii, mut jp8, mut jp16) {
           break
         }
         j = j + 1
       }
-      emit_cluster_into(
+      emit_cluster_into_cur(
         text, out, i, j, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
         starts, lens, adv, keys, cu, cjk_flags, None, size, weight, style, cjk_size, cjk_weight, cjk_style,
+        u16_len, all_ascii, mut ep8, mut ep16,
       )
       i = j
     }
@@ -5398,7 +5579,7 @@ fn shape_made_opt(
     Some(bd) => {
       for k in 0..<n {
         if lens[k] == 1 && bd.levels[starts[k]] % 2 == 1 && keys[k] >= 0 {
-          let c = utf16::code_unit_at(text, starts[k]).to_int()
+          let c = if cu.is_empty() { keys[n + k] } else { cu[k] }
           let m = text::mirror(c)
           if m != c {
             let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
@@ -5543,6 +5724,44 @@ fn u16_unit_at(text : String, st : Int, len : Int, mut p8 : Int, mut p16 : Int) 
 }
 
 ///|
+/// The scalar code point at UTF-16 offset `st` of `text`, `len` units long, as `cp_at` reads it (0 at or past `len`;
+/// low surrogate if `st` lands on the trailing unit of a surrogate pair), advancing `(p8, p16)` on forward walks and
+/// falling back to `cp_at` when `st < p16`.
+fn u16_cp_at(text : String, st : Int, len : Int, mut p8 : Int, mut p16 : Int) -> Int {
+  if st >= len {
+    return 0
+  }
+  if st < p16 {
+    return cp_at(text, st)
+  }
+  while p16 < st {
+    let b = text.code_unit_at(p8)
+    if b < 0x80 {
+      p8 = p8 + 1
+      p16 = p16 + 1
+      continue
+    }
+    let (ch, next) = utf16::cursor_step(text, p8)
+    let w = if ch.to_int() >= 0x10000 { 2 } else { 1 }
+    if p16 + w > st {
+      break
+    }
+    p8 = next
+    p16 = p16 + w
+  }
+  let b = text.code_unit_at(p8)
+  if b < 0x80 {
+    return b
+  }
+  let v = utf16::cursor_step(text, p8).0.to_int()
+  if v < 0x10000 || st == p16 {
+    v
+  } else {
+    0xDC00 + ((v - 0x10000) & 0x3FF)
+  }
+}
+
+///|
 /// The code point at UTF-16 offset i.
 fn cp_at(text : String, i : Int) -> Int {
   let c = utf16::code_unit_at(text, i).to_int()
@@ -5560,11 +5779,7 @@ fn cp_at(text : String, i : Int) -> Int {
 /// (cursive joining: Arabic, Syriac, N'Ko, Mongolian…; conjuncts and reordered vowel signs: the Indic scripts,
 /// Myanmar, Khmer, Tibetan) or joins them (ZWJ, ZWNJ): a word of them is drawn whole. Arabic's digits and number
 /// signs are not (they read left to right in a right-to-left line).
-fn joining(text : String, i : Int) -> Bool {
-  if i >= utf16::len(text) {
-    return false
-  }
-  let c = cp_at(text, i)
+fn joining_cp(c : Int) -> Bool {
   if c < 0x600 {
     return false
   }
@@ -5592,6 +5807,28 @@ fn joining(text : String, i : Int) -> Bool {
     (c >= 0x10D00 && c <= 0x10D3F) ||
     (c >= 0x11000 && c <= 0x111FF)
   }
+}
+
+fn joining_at(text : String, i : Int, u16_len : Int, all_ascii : Bool, mut p8 : Int, mut p16 : Int) -> Bool {
+  if all_ascii || i >= u16_len {
+    return false
+  }
+  joining_cp(u16_cp_at(text, i, u16_len, mut p8, mut p16))
+}
+
+fn joining(text : String, i : Int) -> Bool {
+  let u16_len = utf16::len(text)
+  if i >= u16_len {
+    return false
+  }
+  let c = utf16::code_unit_at(text, i).to_int()
+  if c >= 0xD800 && c < 0xDC00 && i + 1 < u16_len {
+    let d = utf16::code_unit_at(text, i + 1).to_int()
+    if d >= 0xDC00 && d < 0xE000 {
+      return joining_cp(0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00))
+    }
+  }
+  joining_cp(c)
 }
 
 ///|
