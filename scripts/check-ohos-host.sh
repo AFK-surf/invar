@@ -28,13 +28,13 @@ PY
 }
 
 # what the Pion side calls of the host by name (one with a body is the Pion side's own, which the host calls)
-python3 - packages/host/src/*.pion packages/hostapi/src/*.pion > "$OUT/declared" <<'PY'
+python3 - packages/host/src/*.pion packages/hostapi/src/*.pion packages/film/src/*.pion > "$OUT/declared" <<'PY'
 import re, sys
 names = set()
 for path in sys.argv[1:]:
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    for m in re.finditer(r'extern "C" fn \w+\([^"]*?\)[^"={]*=\s*"((?:mb|pion_host)_\w+)"(?!\s*\{)', text):
+    for m in re.finditer(r'extern "C" fn \w+\([^"]*?\)[^"={]*=\s*"((?:mb|pion_host|pion_film)_\w+)"(?!\s*\{)', text):
         names.add(m[1])
 print("\n".join(sorted(names)))
 PY
@@ -64,7 +64,7 @@ PY
 
 for triple in aarch64-linux-ohos x86_64-linux-ohos; do
   objs=()
-  for pkg in host hostapi; do
+  for pkg in host hostapi film; do
     flags=()
     while IFS= read -r f; do
       case "$f" in
@@ -86,7 +86,7 @@ for triple in aarch64-linux-ohos x86_64-linux-ohos; do
   # (what only the Pion runtime and the app's own code give is left open here; anything else missing is an error)
   "$NDK/llvm/bin/clang" --target="$triple" --sysroot="$NDK/sysroot" -shared -o "$OUT/$triple.so" "${objs[@]}" \
     "${libs[@]}"
-  open="$("$NDK/llvm/bin/llvm-nm" -D --undefined-only "$OUT/$triple.so" | awk '{print $NF}' | grep -E '^(mb_|iv_)' || true)"
+  open="$("$NDK/llvm/bin/llvm-nm" -D --undefined-only "$OUT/$triple.so" | awk '{print $NF}' | grep -E '^(mb_|iv_|pion_film_|mbf_)' || true)"
   if [ -n "$open" ]; then
     echo "ERROR: $triple: functions of the host with no body:" >&2
     echo "$open" >&2
