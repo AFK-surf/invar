@@ -1722,6 +1722,12 @@ let journal_mlo8_dom : FixedArray[Int] = FixedArray::make(5, 0)
 let journal_mlo8_cpu : FixedArray[Int] = FixedArray::make(2, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
+let journal_mo8_dom : FixedArray[Int] = FixedArray::make(5, 0)
+
+// invar-process-global: process-wide performance/telemetry/journal state
+let journal_mo8_cpu : FixedArray[Int] = FixedArray::make(2, 0)
+
+// invar-process-global: process-wide performance/telemetry/journal state
 let journal_dmg_whole : FixedArray[Int] = FixedArray::make(8, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
