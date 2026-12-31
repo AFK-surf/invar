@@ -130,6 +130,8 @@ static int heard_has(const std::string &line) {
 static const iv_remote_input_v1 *ax_register;  // set from within the next frame
 static int frames, put_gen = -1, draw_image, outputs, ax_hook, ax_on, ax_seen, flood_id, animate_id, animate_left, detach_on_cancel,
     reattached;
+static int single_tile_id, single_tile_want, single_tile_seen = -1, single_tile_placed_n;
+static uint8_t single_tile_placed[256];
 static int frames_of[8];
 static double frame_w, frame_h, frame_scale;
 static std::string ax_message;
@@ -169,6 +171,26 @@ extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
     for (int i = 0; i < 128; i++) {  // (a put takes the glyph drawn last: drawn again for each)
       mb_host_glyph(key, m);
       mb_host_glyph_put(key, (i % 32) * 128, (i / 32) * 128);
+    }
+  }
+  if (id == single_tile_id && single_tile_want > 0) {
+    int32_t gen = mb_host_atlas_generation();
+    if (gen != single_tile_seen) {
+      single_tile_seen = gen;
+      memset(single_tile_placed, 0, sizeof(single_tile_placed));
+      single_tile_placed_n = 0;
+    }
+    moonbit_string_t g = moonbit_make_string_raw(1);
+    g[0] = L'W';
+    int32_t key = mb_host_text_key(g, 15, 400, 0);
+    moonbit_decref(g);
+    double m[7];
+    for (int i = 0; i < single_tile_want; i++) {
+      if (single_tile_placed[i]) continue;
+      mb_host_glyph(key, m);
+      mb_host_glyph_put(key, (i % 32) * 128, (i / 32) * 128);
+      single_tile_placed[i] = 1;
+      single_tile_placed_n++;
     }
   }
   if (id == animate_id && animate_left > 0) {  // (a surface that asks for its next frame in each)
@@ -1983,6 +2005,35 @@ int main(void) {
   animate_id = 0;
   flood_id = 0;
   ivr_detach(other);
+
+  // 7b. a single surface exceeding the atlas budget stops within <= 3 frames, and completes all glyphs when shrunk
+  int single_s = ivr_attach(NULL, 0, 0);
+  CHECK(single_s > 0 && single_s < 8 && iv_remote_resize(single_s, 64, 32, 2) == IV_OK);
+  single_tile_id = single_s;
+  single_tile_want = 129;
+  single_tile_seen = -1;
+  frames_of[single_s] = 0;
+  iv_remote_invalidate(single_s);
+  int sq = 0, st = 0, slimited = 0;
+  for (; st < 20 && sq < 5; st++) {
+    size_t had = packets.size();
+    int drawn_before = frames;
+    LONG woke_before = wakes;
+    slimited += iv_remote_tick(ivr_now()) == IV_LIMIT;
+    for (size_t i = had; i < packets.size(); i++) iv_remote_retire(&packets[i].lease, IV_RELEASED);
+    sq = frames == drawn_before && wakes == woke_before ? sq + 1 : 0;
+  }
+  printf("single oversized: %d refused ticks, %d frames, quiet after %d ticks\n", slimited, frames_of[single_s], sq);
+  CHECK(slimited >= 1 && frames_of[single_s] >= 2 && frames_of[single_s] <= 3 && sq == 5);
+  single_tile_want = 10;
+  frames_of[single_s] = 0;
+  iv_remote_invalidate(single_s);
+  size_t had_fit = packets.size();
+  CHECK(iv_remote_tick(ivr_now()) == IV_OK && frames_of[single_s] == 1 && single_tile_placed_n == 10);
+  for (size_t i = had_fit; i < packets.size(); i++) iv_remote_retire(&packets[i].lease, IV_RELEASED);
+  single_tile_id = 0;
+  single_tile_want = 0;
+  ivr_detach(single_s);
 
   // 8. the last surface detached: no wake from another thread reaches the old sink, whose context may be gone
   LONG first_sink = 0, second_sink = 0;

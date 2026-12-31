@@ -947,7 +947,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     /** Apply the frame's density before the glyph workers are paused for foreground text. */
     private static boolean beginFrame(float d) {
-        mail.beginFrame();
+        if (mail.beginFrame()) Native.atlasRetry();
         boolean rescaled = d != appDensity;
         if (rescaled) {
             appDensity = d;

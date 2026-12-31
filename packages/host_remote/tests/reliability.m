@@ -90,12 +90,20 @@ static inline uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) |
 #define IVBlockedLayer ivo_blocked_layer
 
 extern int mb_atlas_upload(int, int, int, int, int, const void *);
+extern void mb_host_glyph(int32_t key, double *out);
+extern void mb_host_glyph_put(int32_t key, int32_t x, int32_t y);
+extern int32_t mb_host_atlas_generation(void);
+extern int32_t mb_host_text_key(uint16_t *text, double size, int32_t weight, int32_t style);
 extern void mb_render_atlas_reset(void);
 extern uint64_t mb_text_atlas_gen_calls_for_test(void);
 extern uint64_t iv_host_atlas_reset_count_for_test(void);
 extern void mb_text_set_scale(double);
 extern void mb_host_face_set_ligatures(int32_t, int32_t);
 static int glyphs, notify_calls, in_tick_reschedule, key_reschedule;
+static int glyph_put_tiles, glyph_put_seen = -1, glyph_put_placed_count, glyph_put_frames;
+static uint8_t glyph_put_placed[256];
+static int dual_put_tiles[4], dual_put_base[4], dual_put_seen[4] = {-1, -1, -1, -1}, dual_put_frames[4];
+static uint8_t dual_put_placed[4][256];
 static int outside_resets;
 static int shader_sync_val = -1;
 static int mesh_sync_val = -1;
@@ -218,6 +226,44 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
   uint8_t mask = 255;
   for (int i = 0; i < glyphs; i++)
     if (!mb_atlas_upload(0, 256 * (i % 8), 256 * (i / 8), 1, 1, &mask)) break;
+  if (glyph_put_tiles > 0) {
+    glyph_put_frames++;
+    int32_t gen = mb_host_atlas_generation();
+    if (gen != glyph_put_seen) {
+      glyph_put_seen = gen;
+      memset(glyph_put_placed, 0, sizeof(glyph_put_placed));
+      glyph_put_placed_count = 0;
+    }
+    static uint32_t w_str[3] = {1, 2, 'W'};
+    int32_t key = mb_host_text_key((uint16_t *)(w_str + 2), 15, 400, 0);
+    double m[7];
+    for (int i = 0; i < glyph_put_tiles; i++) {
+      if (glyph_put_placed[i]) continue;
+      mb_host_glyph(key, m);
+      mb_host_glyph_put(key, 256 * (i % 16), 256 * (i / 16));
+      glyph_put_placed[i] = 1;
+      glyph_put_placed_count++;
+    }
+  }
+  if (wid > 0 && wid < 4 && dual_put_tiles[wid] > 0) {
+    dual_put_frames[wid]++;
+    int32_t gen = mb_host_atlas_generation();
+    if (gen != dual_put_seen[wid]) {
+      dual_put_seen[wid] = gen;
+      memset(dual_put_placed[wid], 0, sizeof(dual_put_placed[wid]));
+    }
+    static uint32_t w_str[3] = {1, 2, 'W'};
+    int32_t key = mb_host_text_key((uint16_t *)(w_str + 2), 15, 400, 0);
+    double m[7];
+    int base = dual_put_base[wid];
+    for (int i = 0; i < dual_put_tiles[wid]; i++) {
+      if (dual_put_placed[wid][i]) continue;
+      mb_host_glyph(key, m);
+      int idx = base + i;
+      mb_host_glyph_put(key, 256 * (idx % 16), 256 * (idx / 16));
+      dual_put_placed[wid][i] = 1;
+    }
+  }
   if (lr_frame_mode) {
     float rect[IV_INSTANCE_FLOATS] = {0};
     rect[2] = 16; rect[3] = 16; rect[5] = 0; rect[11] = 1; rect[18] = 16; rect[19] = 16;
@@ -288,9 +334,9 @@ static void scanout(void) {
   assert(!iv_remote_take(1));
 }
 
-static int starved, failed, image_failed;
+static int starved, failed, image_failed, diag_allow_wid2;
 static void diagnostic(void *ctx, int wid, int kind, int detail, double elapsed) {
-  assert(wid == 1 && ctx == &failed);
+  assert((wid == 1 || (diag_allow_wid2 && wid == 2)) && ctx == &failed);
   if (kind == IV_DIAG_SLOT_STARVATION) {
     assert(elapsed >= 100 && detail == IV_SLOTS);
     starved++;
@@ -423,6 +469,85 @@ static void pictures(void *parent) {
   assert(iv_remote_tick(ivr_now()) == IV_LIMIT && surfaces[@1]->pending && failed == 2);
   assert(iv_remote_tick(ivr_now()) == IV_LIMIT && !surfaces[@1]->pending && failed == 3);
   glyphs = 0;
+  draw_images(2);
+  // Same check through mb_host_glyph_put (text.pion placement path): budget refusal must not rearm asked.
+  glyph_put_seen = -1;
+  glyph_put_frames = 0;
+  glyph_put_tiles = 129;
+  iv_remote_invalidate(1);
+  for (int t = 0; t < 10 && glyph_put_frames < 10; t++) {
+    iv_remote_tick(ivr_now());
+    if (!surfaces[@1]->pending && !t) continue;
+    if (!surfaces[@1]->pending) break;
+  }
+  assert(glyph_put_frames <= 3 && !surfaces[@1]->pending && failed >= 4);
+  glyph_put_tiles = 10;
+  glyph_put_frames = 0;
+  iv_remote_invalidate(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK && glyph_put_frames == 1 && glyph_put_placed_count == 10);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  glyph_put_tiles = 0;
+  // Dual-surface budget isolation: per-surface mb_text_window + targeted text_wake must stop both cases.
+  // Scenario A: surface 1 idle at 3 tiles, surface 2 oversized at 129 tiles -> surface 2 stops in 2 frames, 1 stays still.
+  assert(ivr_attach(parent, 0, 0) == 2);
+  diag_allow_wid2 = 1;
+  n = 0;
+  mb_render_atlas_reset();
+  dual_put_seen[1] = dual_put_seen[2] = -1;
+  dual_put_frames[1] = dual_put_frames[2] = 0;
+  dual_put_tiles[1] = 3;
+  dual_put_base[1] = 0;
+  dual_put_tiles[2] = 0;
+  iv_remote_invalidate(1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  assert(dual_put_frames[1] == 1);
+  dual_put_tiles[2] = 129;
+  dual_put_base[2] = 3;
+  iv_remote_invalidate(2);
+  for (int t = 0; t < 10; t++) {
+    int p1_b = packets[1], p2_b = packets[2];
+    iv_remote_tick(ivr_now());
+    if (packets[1] > p1_b) iv_remote_retire(&last[1], IV_RELEASED);
+    if (packets[2] > p2_b) iv_remote_retire(&last[2], IV_RELEASED);
+    if (!surfaces[@1]->pending && !surfaces[@2]->pending) break;
+  }
+  printf("dual-surface A: s1_frames=%d s2_frames=%d s1_pending=%d s2_pending=%d\n",
+         dual_put_frames[1], dual_put_frames[2], surfaces[@1]->pending, surfaces[@2]->pending);
+  assert(dual_put_frames[1] == 1 && dual_put_frames[2] == 2);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  // Scenario B: both surfaces draw 70 disjoint tiles each (140 > 128 budget) -> converge in finite frames with no
+  // ping-pong and both surfaces presenting a packet.
+  ivr_detach(2);
+  assert(ivr_attach(parent, 0, 0) == 2);
+  mb_render_atlas_reset();
+  dual_put_seen[1] = dual_put_seen[2] = -1;
+  dual_put_frames[1] = dual_put_frames[2] = 0;
+  dual_put_tiles[1] = 70;
+  dual_put_base[1] = 0;
+  dual_put_tiles[2] = 70;
+  dual_put_base[2] = 70;
+  int p1_dual = packets[1], p2_dual = packets[2];
+  iv_remote_invalidate(1);
+  iv_remote_invalidate(2);
+  for (int t = 0; t < 12; t++) {
+    int p1_b = packets[1], p2_b = packets[2];
+    iv_remote_tick(ivr_now());
+    if (packets[1] > p1_b) iv_remote_retire(&last[1], IV_RELEASED);
+    if (packets[2] > p2_b) iv_remote_retire(&last[2], IV_RELEASED);
+    if (!surfaces[@1]->pending && !surfaces[@2]->pending) break;
+  }
+  int s1_d = packets[1] - p1_dual, s2_d = packets[2] - p2_dual;
+  printf("dual-surface B: s1_frames=%d s2_frames=%d s1_pkts=%d s2_pkts=%d s1_pending=%d s2_pending=%d\n",
+         dual_put_frames[1], dual_put_frames[2], s1_d, s2_d, surfaces[@1]->pending, surfaces[@2]->pending);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+  assert(dual_put_frames[1] <= 4 && dual_put_frames[2] <= 4);
+  assert(s1_d >= 1 && s2_d >= 1);
+  dual_put_tiles[1] = dual_put_tiles[2] = 0;
+  diag_allow_wid2 = 0;
+  ivr_detach(2);
+  failed = 3;
+  mb_render_atlas_reset();
   draw_images(2);
   n = IV_MAX_UPDATES + 1;
   iv_remote_invalidate(1);

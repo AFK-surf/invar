@@ -156,6 +156,8 @@ public final class Native {
     static native boolean atlasPrepareUpload(boolean colour, int x, int y, int w, int h);
     /** GL thread. Check before writing pixels, consume when the failed batch ends. */
     static native boolean atlasLowered(boolean consume);
+    /** App thread. Invalidate glyph placements at the start of a replacement layout. */
+    static native void atlasRetry();
 
     static native int colourAtlasTexture();
 

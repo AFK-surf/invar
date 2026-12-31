@@ -869,7 +869,7 @@ linux_away_test() {
       -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
-      -Wl,--wrap=mb_atlas_put -Wl,--wrap=mb_host_request_frame \
+      -Wl,--wrap=mb_atlas_put -Wl,--wrap=mb_atlas_can_put -Wl,--wrap=mb_host_request_frame \
       $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   if [ -n "${DISPLAY:-}" ]; then

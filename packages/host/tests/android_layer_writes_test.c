@@ -306,6 +306,21 @@ int main(void) {
   CHECK(Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE) && gl_atlas_most(0) == 1);
   CHECK(!Java_dev_invar_Native_atlasPages(&env, NULL, JNI_FALSE, 2));
   CHECK(!Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+  // Rejected batches can still change the pages we report. They must not invalidate text
+  // when FrameMail is already presenting what fits and has not requested another layout.
+  atlas_told_sync();
+  int bumps = atomic_load(&atlas_lost_bumps);
+  Java_dev_invar_Native_atlasRetry(&env, NULL);
+  bumps++;
+  CHECK(atomic_load(&atlas_lost_bumps) == bumps);
+  for (int i = 0; i < 5; i++) {
+    CHECK(!Java_dev_invar_Native_atlasPages(&env, NULL, JNI_FALSE, 2));
+    CHECK(!Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+    atlas_told_sync();
+    CHECK(atomic_load(&atlas_lost_bumps) == bumps);
+  }
+  Java_dev_invar_Native_atlasRetry(&env, NULL);
+  CHECK(atomic_load(&atlas_lost_bumps) == bumps + 1);
 
   // A queued card is considered drawn by the app. Keep its ID through consecutive rejected
   // frames and intermediate syncs, then notify once even with no layer work on the accepted frame.

@@ -105,18 +105,31 @@ typedef struct {
 static atlas_put *puts_;
 static int n_puts, cap_puts;
 
-// 1 when queued; 0, nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
-int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
-  if (w <= 0 || h <= 0) return 0;
+static uint8_t *atlas_space(size_t bytes) {
   if (n_puts == cap_puts) {
     int cap = cap_puts ? cap_puts * 2 : 256;
     atlas_put *grown = realloc(puts_, sizeof *puts_ * (size_t)cap);
-    if (!grown) return 0;
+    if (!grown) return NULL;
     puts_ = grown;
     cap_puts = cap;
   }
+  return malloc(bytes);
+}
+
+// Try the same allocations without writing stale pixels or queuing a draw. Keep the pointer
+// observable: otherwise Clang can fold the malloc/free pair into an unconditional success.
+int mb_atlas_can_put(size_t bytes) {
+  uint8_t *volatile copy = atlas_space(bytes);
+  if (!copy) return 0;
+  free(copy);
+  return 1;
+}
+
+// 1 when queued; 0, nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
+int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
+  if (w <= 0 || h <= 0) return 0;
   size_t n = (size_t)w * h * (colour ? 4 : 1);
-  uint8_t *copy = malloc(n);
+  uint8_t *copy = atlas_space(n);
   if (!copy) return 0;
   memcpy(copy, px, n);
   puts_[n_puts++] = (atlas_put){colour, x, y, w, h, copy, 0};
@@ -335,16 +348,16 @@ void mb_render_setup(void) {
   int prev_side0 = gl_atlas_side_for(0), prev_side1 = gl_atlas_side_for(1);
   canvas_ctx = eglGetCurrentContext();
   gl_setup();
-  ready = 1;
   // what the atlases held is gone with the old context (the app draws its glyphs again: linux_text.c's generation),
   // their pages one again
   for (int i = 0; i < n_puts; i++) free(puts_[i].px);
   n_puts = 0;
-  if (atlas_told[0] > 1 || atlas_told[1] > 1 ||
+  if (ready || atlas_told[0] > 1 || atlas_told[1] > 1 ||
       gl_atlas_side_for(0) != prev_side0 || gl_atlas_side_for(1) != prev_side1) {
     atlas_told[0] = atlas_told[1] = 1;
     mb_text_atlas_lost();
   }
+  ready = 1;
   mb_images_lost();
   mb_streams_lost();
   mb_players_lost();

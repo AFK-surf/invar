@@ -579,9 +579,11 @@ final class FrameMail<G> {
         return t;
     }
 
-    /** App thread, before layout. */
-    void beginFrame() {
+    /** App thread. Invalidate glyph placements for the exact version this frame will carry. */
+    boolean beginFrame() {
+        int previous = buildingAtlas;
         buildingAtlas = atlasVersion;
+        return buildingAtlas != previous;
     }
 
     boolean needsAtlasFrame() {

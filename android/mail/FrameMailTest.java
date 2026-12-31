@@ -1374,18 +1374,18 @@ public final class FrameMailTest {
         m.contextTold(m.contextMade());
         Runnable retry = () -> log.add("wake");
         // The very first paint may already need a larger atlas. No resize or subsequent input to help it.
-        m.beginFrame();
+        check(!m.beginFrame(), "no replacement before the first paint");
         frame(m, n, 0, "cold growth");
         check(m.uploaded(m.take(), true, true, retry), "first paint rejects the old stride");
         check(log.equals(List.of("wake")), "cold loss wakes the app once");
-        m.beginFrame();
+        check(m.beginFrame(), "the smaller atlas needs a new layout");
         check(!m.uploaded(m.takeForNonWindowSync(), false, false, retry) && m.needsAtlasFrame(),
                 "a shader compiled during repair may render its layers without consuming the window retry");
         frame(m, n, 1, "second page");
         check(m.uploaded(m.take(), true, true, retry), "the smaller atlas also ran out of pages");
         check(log.equals(List.of("wake", "wake")), "a lower page cap needs one more frame");
         log.clear();
-        m.beginFrame();
+        check(m.beginFrame(), "the lower page cap needs another layout");
         frame(m, n, 10, "first");
         check(!m.uploaded(m.take(), false, false, retry), "draw the first complete frame");
 
@@ -1393,7 +1393,7 @@ public final class FrameMailTest {
         m.retire(() -> log.add("retire first"));
         frame(m, n, 20, "grow");
         FrameMail.Taken<String> failed = m.take();
-        m.beginFrame(); // the app started another frame before GL finished uploading
+        check(!m.beginFrame(), "a frame already started before GL finishes still uses the old atlas");
         check(m.uploaded(failed, true, false, retry), "replay the kept frame after growth fails");
         m.keepPictures(failed);
         m.runAll(failed.retire);
@@ -1405,7 +1405,7 @@ public final class FrameMailTest {
         check(m.uploaded(m.take(), false, false, retry), "an empty redraw cannot repair an atlas");
 
         for (int i = 0; i < 5; i++) {
-            m.beginFrame();
+            check(m.beginFrame() == (i == 0), "only the first retry invalidates glyphs");
             frame(m, n, 40 + i, "grow again");
             FrameMail.Taken<String> again = m.take();
             check(!m.uploaded(again, true, false, retry) && !m.needsAtlasFrame(),
@@ -1426,7 +1426,7 @@ public final class FrameMailTest {
         FrameMail.Taken<String> pending = m.take();
         check(pending.took && pending.glyphs.isEmpty() && m.uploaded(pending, false, false, retry),
                 "the pending window frame whose glyphs the read consumed is rejected too");
-        m.beginFrame();
+        check(m.beginFrame(), "a new loss after a clean frame invalidates glyphs again");
         frame(m, n, 70, "fits again");
         check(!m.uploaded(m.takeForSync(), false, false, retry), "a successful window read restores the kept frame");
         check(m.uploaded(m.take(), true, false, retry), "a glyph-only upload failure on redraw needs a repair");

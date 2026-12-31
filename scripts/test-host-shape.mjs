@@ -691,6 +691,11 @@ function faultyGl() {
     if (name === 'CONTEXT_LOST_WEBGL') return 0x9242;
     if (name === 'getError') return () => (st.errorReads++, st.errors.length ? st.errors.shift() : GL_NO_ERROR);
     if (name === 'isContextLost') return () => st.lost;
+    if (name === 'createTexture') return () => {
+      if (!st.noTexture) return {};
+      st.noTexture = false;
+      return null;
+    };
     if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
     if (name === 'checkFramebufferStatus') return () => 1;
     if (name === 'texStorage3D') return () => {
@@ -708,7 +713,7 @@ function faultyGl() {
 }
 
 // The page (and a popup beside it where `popup`), its frames drawn by the test (frame()), the app's frame `onFrame`.
-async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, popupStorageOom = 0 } = {}) {
+async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, popupStorageOom = 0, noPopupTexture = false } = {}) {
   const element = () => ({
     style: {}, attributes: [],
     addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
@@ -717,6 +722,7 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
   const mainGl = faultyGl(), popupGl = faultyGl();
   mainGl.st.storageOomNext = storageOom;
   popupGl.st.storageOomNext = popupStorageOom;
+  popupGl.st.noTexture = noPopupTexture;
   const clock = { t: 0 };
   // (the page's timers held for the test to run: fireTimers)
   const timers = [];
@@ -728,7 +734,7 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
     clearRect() {}, fillText() {},
     getImageData: (x, y, w, h) => { const data = new Uint8ClampedArray(w * h * 4); data[3] = 255; return { data, width: w, height: h }; },
   };
-  const canvasHeard = new Map();
+  const canvasHeard = new Map(), popupHeard = new Map();
   const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => mainGl,
     addEventListener(name, f) { canvasHeard.set(name, [...(canvasHeard.get(name) || []), f]); } };
   const document = {
@@ -740,7 +746,8 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
   const popupWin = {
     ...element(), devicePixelRatio: 1, closed: false, screenX: 0, screenY: 0,
     document: { ...element(), body: element(), head: element(), documentElement: element(), title: '',
-      createElement: () => ({ ...element(), width: 0, height: 0, getContext: (kind) => kind === 'webgl2' ? popupGl : ctx2d }) },
+      createElement: () => ({ ...element(), width: 0, height: 0, getContext: (kind) => kind === 'webgl2' ? popupGl : ctx2d,
+        addEventListener(name, f) { popupHeard.set(name, f); } }) },
     requestAnimationFrame(fn) { popupRaf = fn; return 1; },
     cancelAnimationFrame() {},
     close() { this.closed = true; },
@@ -754,7 +761,7 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
     requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
     cancelAnimationFrame() {},
     getComputedStyle: () => ({ backgroundColor: '#fff' }),
-    open: () => popupWin,
+    open: () => { popupWin.closed = false; return popupWin; },
   };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -782,11 +789,12 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
   const restore = () => { for (const f of canvasHeard.get('webglcontextrestored') || []) f({}); };
   const fireTimers = () => { const due = timers.splice(0); for (const f of due) f(); return due.length; };
   return { H, mainGl, popupGl, put, frame, rafs, clock, restore, timers, fireTimers,
+    restorePopup: () => popupHeard.get('webglcontextrestored')({}),
     popupFrame: () => { const f = popupRaf; popupRaf = null; if (f) f(16); return !!f; } };
 }
 
 test('H.glyphPut refused as WebGL loses the context or the upload throws: the generation moves on and a frame is asked for (#990)', async () => {
-  const { H, mainGl, put, rafs } = await atlasHost();
+  const { H, mainGl, put, rafs, frame } = await atlasHost();
   rafs.length = 0;
   let gen = H.atlasGeneration();
   const reads = mainGl.st.errorReads;
@@ -811,7 +819,10 @@ test('H.glyphPut refused as WebGL loses the context or the upload throws: the ge
   assert.equal(mainGl.st.uploads, ups, 'nothing uploaded to a lost context');
   assert.equal(rafs.length, 1, 'a frame asked for to put them again');
   mainGl.st.lost = false;
-  // the upload threw
+  // A clean retry, then a separate failure.
+  assert.equal(frame(), true);
+  H.requestFrame();
+  assert.equal(frame(), true);
   gen = H.atlasGeneration();
   mainGl.st.throwNext = 1;
   const threw = put('E', 80, 0);
@@ -854,13 +865,17 @@ test('H.glyphPut in a frame reads no GL error, asks one frame however many are r
   gen = H.atlasGeneration();
   assert.equal(frame(), true);
   assert.ok(said.every((v) => v === false), 'each refused');
-  assert.ok(H.atlasGeneration() > gen, 'refused in the frame');
+  assert.equal(H.atlasGeneration(), gen + 1, 'five refusals invalidate the atlas just once');
   assert.equal(rafs.length, 1, 'a frame asked for to put them again');
   // that frame refused too: nothing more asked (no frame drawn without end while the puts fail)
-  gen = H.atlasGeneration();
-  assert.equal(frame(), true);
-  assert.ok(H.atlasGeneration() > gen);
-  assert.equal(rafs.length, 0, 'not asked again while each frame refuses');
+  for (let i = 2; i <= 5; i++) {
+    if (i > 2) H.requestFrame(); // an unrelated input or timer
+    assert.equal(frame(), true);
+    assert.equal(said.length, i * 5);
+    assert.ok(said.every((v) => v === false));
+    assert.equal(H.atlasGeneration(), gen + 1, `no new generation in frame ${i}`);
+    assert.equal(rafs.length, 0, 'not asked again while each frame refuses');
+  }
   // a frame with none refused, then one refused: asked again
   plan = { puts: 2, fail: false };
   H.requestFrame();
@@ -868,8 +883,84 @@ test('H.glyphPut in a frame reads no GL error, asks one frame however many are r
   plan = { puts: 2, fail: true };
   H.requestFrame();
   assert.equal(frame(), true);
+  assert.equal(H.atlasGeneration(), gen + 2, 'a clean frame arms a new generation');
   assert.equal(rafs.length, 1, 'a refusal after a clean frame asks again');
   assert.equal(mainGl.st.errorReads, reads, 'no getError in any of these frames');
+});
+
+test('clean popup frames do not rearm the main window, and the popup gets its own retry', async () => {
+  let host, failing = false, refused = 0;
+  host = await atlasHost({ popup: true, onFrame: (put) => {
+    if (!failing) return;
+    host.mainGl.st.throwNext = 1;
+    assert.equal(put('A', 0, 0), false);
+    refused++;
+  } });
+  const { H, frame, popupFrame, rafs } = host;
+  const gen = H.atlasGeneration();
+  for (let i = 0; i < 5; i++) {
+    H.requestFrame();
+    failing = true;
+    assert.equal(frame(), true);
+    assert.equal(rafs.length, i ? 0 : 1);
+    failing = false;
+    assert.equal(popupFrame(), true);
+    assert.equal(refused, i + 1);
+    assert.equal(H.atlasGeneration(), gen + 1);
+  }
+  H.requestFrame();
+  failing = true;
+  assert.equal(popupFrame(), true);
+  assert.equal(refused, 6);
+  assert.equal(H.atlasGeneration(), gen + 2);
+  assert.equal(frame(), true);
+  assert.equal(refused, 7);
+  assert.equal(H.atlasGeneration(), gen + 2);
+  assert.equal(rafs.length, 0);
+});
+
+test('a new popup copies glyphs the page took while the old popup was lost', async () => {
+  const { H, put, frame, mainGl, popupGl } = await atlasHost({ popup: true });
+  popupGl.st.lost = true;
+  assert.equal(put('A', 0, 0), false);
+  assert.equal(frame(), true);
+  assert.equal(put('A', 0, 0), false);
+  assert.equal(mainGl.st.uploads, 2);
+  assert.equal(H.windows(3, 1), 1);
+  await Promise.resolve();
+  popupGl.st.lost = false;
+  assert.equal(H.windows(1, 0, '{}'), 1);
+  assert.equal(popupGl.st.uploads, 1, 'the page copied the glyph to the empty atlas');
+});
+
+test('a restored WebGL context replaces a refused atlas and has its own retry, in either window', async () => {
+  for (const popup of [false, true]) {
+    const { H, mainGl, popupGl, put, frame, rafs, restore, restorePopup } = await atlasHost({ popup });
+    const gl = popup ? popupGl : mainGl;
+    gl.st.lost = true;
+    assert.equal(put('A', 0, 0), false);
+    assert.equal(frame(), true);
+    assert.equal(put('B', 32, 0), false);
+    assert.equal(rafs.length, 0);
+    const gen = H.atlasGeneration();
+    gl.st.lost = false;
+    if (popup) {
+      gl.st.throwNext = 1; // even copying the page's pixels into the new texture can fail
+      restorePopup();
+      assert.equal(gl.st.throwNext, 0);
+    } else restore();
+    assert.equal(H.atlasGeneration(), gen + 1, 'the empty atlas needs all glyphs');
+    assert.equal(rafs.length, 1);
+    assert.equal(frame(), true);
+    const uploads = gl.st.uploads;
+    assert.equal(put('A', 0, 0), true);
+    assert.equal(gl.st.uploads, uploads + 1);
+    gl.st.throwNext = 1;
+    const restored = H.atlasGeneration();
+    assert.equal(put('B', 32, 0), false);
+    assert.equal(H.atlasGeneration(), restored + 1, 'the old refusal no longer suppresses a retry');
+    assert.equal(rafs.length, 1);
+  }
 });
 
 test('glyphs and covers put in a frame read no GL error (a synchronous GPU round trip on WebGL2)', async () => {
@@ -934,17 +1025,21 @@ async function atlasOomRecovers(host, gl, label) {
   // (not tried again within ATLAS_AGAIN_MS)
   const reads = gl.st.errorReads;
   assert.equal(put('B', 20, 0), false);
+  assert.equal(H.atlasGeneration(), gen + 1, `${label}: a second refusal left the generation alone`);
   assert.equal(gl.st.errorReads, reads, `${label}: no GL error read for a put while it waits to try again`);
   assert.equal(H.atlasPut(0, 64, 6, 4, new Uint8Array(24)), false, `${label}: a cover refused too`);
   // ATLAS_AGAIN_MS on, GL has the memory: made again, every glyph put again, this one taken
   clock.t += 600;
   gen = H.atlasGeneration();
   assert.equal(put('C', 40, 0), true, `${label}: the atlas made again takes the glyph`);
-  assert.ok(H.atlasGeneration() > gen, `${label}: every glyph put again in it`);
+  assert.equal(H.atlasGeneration(), gen + 1, `${label}: every glyph put again in it`);
   const after = gl.st.errorReads;
   assert.equal(put('D', 60, 0), true);
   assert.equal(H.atlasPut(0, 64, 6, 4, new Uint8Array(24)), true);
   assert.equal(gl.st.errorReads, after, `${label}: puts into the atlas made read no GL error`);
+  gl.st.throwNext = 1;
+  assert.equal(put('E', 80, 0), false);
+  assert.equal(H.atlasGeneration(), gen + 2, `${label}: a remade atlas has its own retry`);
 }
 
 test('the page\'s atlas GL ran out of memory for as its context was first made: puts refused, made again later (#990)', async () => {
@@ -989,6 +1084,18 @@ test('a popup opened with no atlas (out of memory) gets the page\'s glyphs back 
   assert.ok(mainGl.st.errorReads >= reads && popupGl.st.errorReads >= popupReads);
 });
 
+test('a popup whose createTexture returned null gets its atlas on a timer even without new puts', async () => {
+  const { H, clock, fireTimers, rafs, popupGl, put } = await atlasHost({ popup: true, noPopupTexture: true });
+  const gen = H.atlasGeneration();
+  clock.t += 600;
+  fireTimers();
+  assert.equal(H.atlasGeneration(), gen + 1);
+  assert.equal(rafs.length, 1);
+  const n = popupGl.st.uploads;
+  assert.equal(put('A', 0, 0), true);
+  assert.equal(popupGl.st.uploads, n + 1);
+});
+
 test('a popup opened with no atlas gets one on a timer though nothing is put, the page\'s glyphs put again; tried on while GL stays short (#990)', async () => {
   const host = await atlasHost({ popup: true, popupStorageOom: 2 });
   const { H, popupGl, put, clock, rafs } = host;
@@ -1019,7 +1126,7 @@ test('a popup opened with no atlas gets one on a timer though nothing is put, th
 });
 
 test('H.glyphPut and H.atlasPut with a popup beside the page: one window refusing refuses the put, every window put again (#990)', async () => {
-  const { H, mainGl, popupGl, put, rafs } = await atlasHost({ popup: true });
+  const { H, mainGl, popupGl, put, rafs, frame } = await atlasHost({ popup: true });
   rafs.length = 0;
   let gen = H.atlasGeneration();
   const reads = mainGl.st.errorReads, popupReads = popupGl.st.errorReads;
@@ -1035,6 +1142,9 @@ test('H.glyphPut and H.atlasPut with a popup beside the page: one window refusin
   assert.ok(H.atlasGeneration() > gen, 'the popup\'s upload that threw: the generation moved on for every window');
   assert.equal(threw, false, 'the popup\'s upload that threw refuses the put');
   assert.equal(rafs.length, 1, 'a frame asked for to put them again');
+  assert.equal(frame(), true);
+  H.requestFrame();
+  assert.equal(frame(), true);
   // the popup's context lost: refused, the page's still put
   gen = H.atlasGeneration();
   popupGl.st.lost = true;
@@ -1063,6 +1173,7 @@ test('H.atlasPut says false where WebGL lost the context or threw, reads no GL e
   rafs.length = 0;
   const reads = mainGl.st.errorReads;
   const px = new Uint8Array(24).fill(100);
+  const gen = H.atlasGeneration();
   assert.equal(H.atlasPut(5, 7, 6, 4, px), true);
   mainGl.st.errors.push(GL_INVALID_OPERATION);
   assert.equal(H.atlasPut(15, 7, 6, 4, px), true, 'another\'s INVALID_OPERATION is not read');
@@ -1074,6 +1185,7 @@ test('H.atlasPut says false where WebGL lost the context or threw, reads no GL e
   assert.equal(H.atlasPut(55, 7, 6, 4, px), true);
   assert.equal(mainGl.st.errorReads, reads, 'no getError for a cover\'s put');
   assert.equal(rafs.length, 0, 'a cover refused asks no frame: the app asks for it again (halo.pion)');
+  assert.equal(H.atlasGeneration(), gen, 'refused covers leave the glyph generation alone');
 });
 
 test('a glyph\'s picture trimmed to its ink with a pixel of room round it (glyphTrim): placed where it was drawn, none where it has no ink', () => {

@@ -377,6 +377,7 @@ void mb_atlas_lost(void);
 // lost), and what drops what it placed in the atlas as the generation moves on (win_text.cpp
 // mb_host_atlas_generation, as apple_text.m's)
 int32_t mb_render_atlas_lost_bumps(void);
+int32_t mb_render_atlas_rearm_bumps(void);
 void mb_render_atlas_reset(void);
 extern int mb_atlas_size;
 void *mb_render_device(void);  // ID3D11Device *

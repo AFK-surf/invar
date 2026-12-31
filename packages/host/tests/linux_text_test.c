@@ -55,6 +55,7 @@ int mb_render_atlas_side(int colour) { return colour ? MB_ATLAS_COLOR : MB_ATLAS
 static int put_n, put_colour, put_x, put_y, put_w, put_h, put_first, put_last;
 static int pages_now = 1;
 static int put_refuse;
+int mb_atlas_can_put(size_t bytes) { return bytes > 0 && !put_refuse; }
 int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
   if (put_refuse) return 0;
   put_n++;
@@ -1574,7 +1575,7 @@ static void atlas_put_and_picture(void) {
       put_refuse = 0;
     }
     int gen1 = mb_host_atlas_generation();
-    check(gen1 != gen0, "a glyph the queue refused left the generation as it was");
+    check(gen1 == gen0 + 1, "two refused in a frame advanced generation by %d", gen1 - gen0);
     check(frames_asked == asked0 + 1, "two refused in a frame asked %d frames", frames_asked - asked0);
     // (the frame asked for, refused too: nothing more asked)
     mb_text_set_scale(text_scale);
@@ -1584,9 +1585,21 @@ static void atlas_put_and_picture(void) {
     put_refuse = 0;
     check(frames_asked == asked0 + 1, "the frame drawn to put them back, refused too, asked %d more",
           frames_asked - asked0 - 1);
-    // (the next frame takes it: put, the generation as it was, nothing asked)
+    check(mb_host_atlas_generation() == gen1, "the refused retry advanced the generation");
+    // More input while memory is tight: neither a generation change nor another wake.
+    put_refuse = 1;
+    for (int frame = 3; frame <= 5; frame++) {
+      mb_text_set_scale(text_scale);
+      check(mb_host_atlas_generation() == gen1, "generation on input frame %d", frame);
+      mb_host_glyph(key, o);
+      mb_host_glyph_put(key, 0, 0);
+      check(mb_host_atlas_generation() == gen1 && frames_asked == asked0 + 1, "refused input frame %d", frame);
+    }
+    put_refuse = 0;
+    // The queue has room again: re-place the glyphs in this frame without asking for another one.
     mb_text_set_scale(text_scale);
     int gen2 = mb_host_atlas_generation();
+    check(gen2 == gen1 + 1, "the queue recovered without re-placing its glyphs");
     mb_host_glyph(key, o);
     put_n = 0;
     mb_host_glyph_put(key, 0, 0);
@@ -1601,6 +1614,7 @@ static void atlas_put_and_picture(void) {
     put_refuse = 0;
     check(frames_asked == asked0 + 2, "refused after a frame with none refused asked %d frames",
           frames_asked - asked0 - 1);
+    check(mb_host_atlas_generation() == gen2 + 1, "a clean frame did not rearm the generation");
     mb_text_set_scale(text_scale);
     mb_text_set_scale(text_scale);
   }
@@ -1609,9 +1623,11 @@ static void atlas_put_and_picture(void) {
   {
     mb_text_refusals a = {0}, b = {0};
     int asked0 = frames_asked;
+    int gen = mb_host_atlas_generation();
     for (int round = 0; round < 8; round++) {
       two_windows_frame(&a, key, 1);
       two_windows_frame(&b, key, 0);
+      check(mb_host_atlas_generation() == gen + 1, "generation after refused frame %d", round + 1);
     }
     check(frames_asked == asked0 + 1, "one window refused 8 frames between another's asked %d frames",
           frames_asked - asked0);
@@ -1623,11 +1639,30 @@ static void atlas_put_and_picture(void) {
     mb_text_set_scale(text_scale);
     mb_text_set_scale(text_scale);
   }
+  // Room for one copy need not mean the whole frame fits. Do not invalidate on every input
+  // if the queue fills up again after the capacity check.
+  {
+    mb_text_refusals a = {0};
+    int gen = mb_host_atlas_generation(), asked0 = frames_asked;
+    double o[8] = {0};
+    mb_text_window(&a);
+    for (int i = 0; i < 8; i++) {
+      mb_text_set_scale(text_scale);
+      check(mb_host_atlas_generation() == gen + (i < 2 ? i : 2), "partial recovery frame %d", i);
+      mb_host_glyph(key, o);
+      put_refuse = 1;
+      mb_host_glyph_put(key, 0, 0);
+      put_refuse = 0;
+    }
+    check(frames_asked == asked0 + 1, "partial recovery asked for more frames");
+    mb_text_window(NULL);
+  }
   // An empty flush after a failed layer does not heal that window. Another window's success and a context
   // rebuild neither spend its retry nor arm it again.
   {
     mb_text_refusals a = {0}, b = {0};
     int asked0 = frames_asked;
+    int gen = mb_host_atlas_generation();
     for (int i = 0; i < 3; i++) {
       mb_text_window(&a);
       mb_text_set_scale(text_scale);
@@ -1636,22 +1671,51 @@ static void atlas_put_and_picture(void) {
       mb_text_window(&b);
       mb_text_set_scale(text_scale);
       check(mb_text_atlas_uploaded(0, 0), "another window inherited a failed upload");
+      check(mb_host_atlas_generation() == gen + 1, "generation after failed layer %d", i + 1);
     }
     mb_text_atlas_lost();
+    check(mb_host_atlas_generation() == gen + 2, "a context rebuild did not invalidate the atlas");
     check(frames_asked == asked0 + 1, "a failed window asked %d frames", frames_asked - asked0);
     check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 2, "second window lost its retry");
     mb_text_window(&a);
     mb_text_set_scale(text_scale);
+    check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 3,
+          "a context rebuild on another window did not rearm this window");
+    mb_text_set_scale(text_scale);
     check(mb_text_atlas_uploaded(1, 0), "a persistent loss froze this window");
+    check(mb_host_atlas_generation() == gen + 4, "a persistent loss invalidated the atlas");
     check(!mb_text_atlas_uploaded(1, 1) && !mb_text_atlas_uploaded(1, 1) && !mb_text_atlas_uploaded(0, 0),
           "a second atlas lowered its limit during a later flush");
-    check(frames_asked == asked0 + 3, "lower limits need one replacement per frame");
+    check(frames_asked == asked0 + 4, "lower limits need one replacement per frame");
+    check(mb_host_atlas_generation() == gen + 5, "lower limits must invalidate exactly once per frame");
     mb_text_set_scale(text_scale);
-    check(!mb_text_atlas_uploaded(1, 1) && frames_asked == asked0 + 4, "a lower page cap needs another layout");
+    check(!mb_text_atlas_uploaded(1, 1) && frames_asked == asked0 + 5, "a lower page cap needs another layout");
+    check(mb_host_atlas_generation() == gen + 6, "a lower page cap did not invalidate the atlas");
     mb_text_set_scale(text_scale);
     check(mb_text_atlas_uploaded(0, 0), "clean replacement rejected");
     mb_text_set_scale(text_scale);
-    check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 5, "clean window did not reset the retry");
+    check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 6, "clean window did not reset the retry");
+    // Two glyphs refused in the first frame must not arm unrecovered backoff; a clean retry clears asked.
+    double o[8] = {0};
+    mb_text_refusals two_same = {0};
+    mb_text_window(&two_same);
+    mb_text_set_scale(text_scale);
+    int gen_s = mb_host_atlas_generation();
+    int asked_s = frames_asked;
+    mb_host_glyph(key, o);
+    put_refuse = 1;
+    mb_host_glyph_put(key, 0, 0);
+    mb_host_glyph(key, o);
+    mb_host_glyph_put(key, 0, 0);
+    put_refuse = 0;
+    check(frames_asked == asked_s + 1 && mb_host_atlas_generation() == gen_s + 1,
+          "two first-frame refusals asked %d frames", frames_asked - asked_s);
+    mb_text_set_scale(text_scale);  // clean retry frame
+    mb_text_set_scale(text_scale);  // clears asked because unrecovered was not armed
+    check(two_same.asked == 0 && !two_same.unrecovered, "two first-frame refusals prematurely armed backoff");
+    usleep(520 * 1000);
+    check(mb_host_atlas_generation() == gen_s + 1,
+          "generation spuriously advanced after clean retry of two first-frame refusals");
     mb_text_window(NULL);
   }
   printf("atlas_put_and_picture: %s\n", failures == before ? "ok" : "FAILED");

@@ -34,6 +34,7 @@ static iv_host *hosts, *drawing;
 static iv_frame begun;
 static uint64_t process_epoch, tickets;
 static int32_t lost;
+static int32_t rearm_bumps;
 static iv_update tiles[IV_MAX_UPDATES];
 static unsigned tile_count;
 static size_t tile_bytes;
@@ -46,6 +47,7 @@ int32_t mb_host_atlas_generation(void);
 int32_t mb_host_atlas_size(int32_t color);
 
 int32_t mb_render_atlas_lost_bumps(void) { return lost; }
+int32_t mb_render_atlas_rearm_bumps(void) { return rearm_bumps; }
 int iv_host_atlas_refused(void) { return refused; }
 uint64_t iv_host_atlas_reset_count_for_test(void) { return atlas_reset_count; }
 
@@ -200,6 +202,7 @@ iv_result iv_host_bind(iv_host *h, uint64_t epoch, uint64_t generation) {
   if (epoch != process_epoch || (h->epoch != epoch && !fits_replay(h, 0))) {
     process_epoch = epoch;
     lost = lost == INT32_MAX ? 1 : lost + 1;
+    rearm_bumps = rearm_bumps == INT32_MAX ? 1 : rearm_bumps + 1;
   }
   if (h->epoch != epoch) h->receipt.due = 0;
   h->receipt.armed = 0;
@@ -262,6 +265,7 @@ void iv_host_destroy(iv_host *h) {
   if (!hosts) {
     mb_render_atlas_reset();
     lost = lost == INT32_MAX ? 1 : lost + 1;
+    rearm_bumps = rearm_bumps == INT32_MAX ? 1 : rearm_bumps + 1;
   }
 }
 

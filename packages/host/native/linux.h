@@ -1,6 +1,7 @@
 // Shared by the Linux host files (scripts/linux.sh): the callbacks into the app, the GLES renderer in the window's
 // GtkGLArea (linux_render.c), the glyphs' atlases (linux_text.c) and the images (linux_image.c).
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include "moonbit.h"
 
@@ -69,6 +70,7 @@ int mb_render_snapshot(const char *path);
 // a glyph's picture put in its atlas (colour: the colour glyphs' RGBA one, else the words' one byte a pixel), uploaded
 // before the next frame is drawn
 int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px);
+int mb_atlas_can_put(size_t bytes);
 int mb_render_atlas_side(int colour);
 #define MB_ATLAS 4096
 #define MB_ATLAS_COLOR 1024
@@ -203,11 +205,60 @@ void mb_text_set_scale(double scale);
 // asked for though another's is waiting. Named by the host as a window's frame begins, before mb_text_set_scale (and
 // NULL after it, where the window may go); a host that names none (one window, film, offscreen) has the text's own.
 typedef struct {
-  int in_frame;     // glyphs refused in the frame being drawn
-  int asked;        // a frame asked for them, and none drawn since with nothing refused
-  int woke;         // this frame already requested a replacement
-  int upload_lost;  // keep the old window texture until the requested replacement frame
+  int in_frame;          // glyphs refused in the frame being drawn
+  int asked;             // a frame asked for them, and none drawn since with nothing refused
+  int woke;              // this frame already requested a replacement
+  int upload_lost;       // keep the old window texture until the requested replacement frame
+  int unrecovered;       // a retry frame refused again; keep asked until replay or global rearm
+  int replaying_backoff; // this frame is replaying after backoff or queue probe fired
+  int backoff_ms;        // current retry backoff in ms (500..16000)
+  uint64_t retry_at_ms;  // monotonic ms deadline for the next bounded retry
+  uint64_t rearm_epoch;  // global_rearm_epoch observed when this cycle started
+  size_t retry_bytes;    // largest glyph the CPU queue refused on the retry
 } mb_text_refusals;
+
+static inline void mb_text_refusal_clear(mb_text_refusals *r, uint64_t epoch) {
+  r->asked = 0;
+  r->unrecovered = 0;
+  r->replaying_backoff = 0;
+  r->backoff_ms = 0;
+  r->retry_at_ms = 0;
+  r->retry_bytes = 0;
+  r->rearm_epoch = epoch;
+}
+
+static inline void mb_text_refusal_backoff_arm(mb_text_refusals *r, uint64_t now_ms) {
+  if (r->unrecovered && !r->replaying_backoff) return;
+  r->unrecovered = 1;
+  r->replaying_backoff = 0;
+  r->backoff_ms = r->backoff_ms ? (r->backoff_ms < 8000 ? r->backoff_ms * 2 : 16000) : 500;
+  r->retry_at_ms = now_ms + (uint64_t)r->backoff_ms;
+}
+
+static inline int mb_text_backoff_due(mb_text_refusals *r, uint64_t now_ms) {
+  if (!r->asked || !r->unrecovered || !r->retry_at_ms || now_ms < r->retry_at_ms) return 0;
+  if (r->retry_bytes && r->retry_bytes != SIZE_MAX && !mb_atlas_can_put(r->retry_bytes)) return 0;
+  r->retry_at_ms = 0;
+  r->replaying_backoff = 1;
+  return 1;
+}
+
+// The CPU queue has no context-restored event. After a failed retry, check its capacity on a later
+// frame before laying out text. A single copy fitting does not promise the whole frame fits: even
+// a successful check may invalidate only once until a clean frame (SIZE_MAX) or bounded backoff.
+static inline int mb_text_queue_recovered(mb_text_refusals *r) {
+  if (r->in_frame || !r->retry_bytes || r->retry_bytes == SIZE_MAX || !mb_atlas_can_put(r->retry_bytes)) return 0;
+  r->retry_bytes = SIZE_MAX;
+  r->retry_at_ms = 0;
+  r->replaying_backoff = 1;
+  return 1;
+}
+
+static inline void mb_text_queue_refused(mb_text_refusals *r, int colour, int w, int h) {
+  size_t bytes = (size_t)w * h * (colour ? 4 : 1);
+  if (r->asked && !r->woke && bytes > r->retry_bytes) r->retry_bytes = bytes;
+}
+
 void mb_text_window(mb_text_refusals *r);
 void mb_text_atlas_lost(void);
 int mb_text_atlas_uploaded(int lost, int lowered);
