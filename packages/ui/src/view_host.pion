@@ -530,6 +530,8 @@ let vb_fill_unsplit : Int64 = 0x400000L
 let vb_big_fill_none : Int64 = 0x800000L
 // (strikes or underlines set on the pixels with their glyphs at composition)
 let vb_has_run_lines : Int64 = 0x1000000L
+// (built using unbucketed draw scale/zoom — picture, shapes, lines, halo, glyphs_by, rich grounds/lines, web_lines, whole_pixel_lines — so hits must match exact self.scale/words_zoom.v)
+let vb_draw_scale_exact : Int64 = 0x2000000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -7721,7 +7723,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     !(tree.node_looks_n > 0 && tree.has_node_look(cat) && !tree.node_look_alpha_only(cat)) &&
     !(!view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) && nodes.get(cid) is Some(Some(_)))
     let block = match kept_block {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (b.bits & lines_not) == 0L && ((b.bits & vb_big_fill) == 0L || (fills_pictured && big_fills_held(cid))) && ((b.bits & vb_big_fill_none) == 0L || !fills_pictured || big_fills_settled(cid, x, y, (b.bits & vb_big_fill) != 0L)) && ((b.bits & vb_fill_unsplit) == 0L || no_split_shapes) && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && ((!has_picture && (b.bits & vb_draw_scale_exact) == 0L) || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (b.bits & lines_not) == 0L && ((b.bits & vb_big_fill) == 0L || (fills_pictured && big_fills_held(cid))) && ((b.bits & vb_big_fill_none) == 0L || !fills_pictured || big_fills_settled(cid, x, y, (b.bits & vb_big_fill) != 0L)) && ((b.bits & vb_fill_unsplit) == 0L || no_split_shapes) && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (view_block_scale_zoom_ok(b, self.scale, words_zoom.v, glyph_scale, glyph_zoom) && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -7744,7 +7746,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
           Option::None
         }
         let slid_from = match slid_from {
-          Some(old) if !old.glyphs.is_empty() && old.scale == self.scale && !self.set_rests && (old.zoom - words_zoom.v).abs() < 1.0e-6 && (origin_x != old.want_ux() || origin_y != old.want_uy() || (old.rephase_pending() && view_slide_on(old.want_at(), self.clock))) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) && !(view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) && self.list_sets(cid)) => Some(old)
+          Some(old) if !old.glyphs.is_empty() && !self.set_rests && view_block_scale_zoom_ok(old, self.scale, words_zoom.v, glyph_scale, glyph_zoom) && (origin_x != old.want_ux() || origin_y != old.want_uy() || (old.rephase_pending() && view_slide_on(old.want_at(), self.clock))) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) && !(view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) && self.list_sets(cid)) => Some(old)
           _ => Option::None
         }
         let prev_origin_x = glyph_origin_x.v
@@ -8656,6 +8658,17 @@ fn view_block_ring_seam_matches(b : ViewBlock, ring_seam : (Double, Double)) -> 
     met && b.inst[6] == ring_seam.0.to_float() && -b.inst[15] == ring_seam.1.to_float()
   } else {
     !met
+  }
+}
+
+///|
+/// Whether cached block `b` matches the current raster scale/zoom: blocks tagged `vb_draw_scale_exact`
+/// depend on unbucketed draw scale/zoom; all others depend only on bucketed `glyph_scale`/`glyph_zoom`.
+fn view_block_scale_zoom_ok(b : ViewBlock, exact_scale : Double, exact_zoom : Double, glyph_scale : Double, glyph_zoom : Double) -> Bool {
+  if (b.bits & vb_draw_scale_exact) != 0L {
+    b.scale == exact_scale && (b.zoom - exact_zoom).abs() < 1.0e-6
+  } else {
+    b.scale == glyph_scale && (b.zoom - glyph_zoom).abs() < 1.0e-6
   }
 }
 
@@ -9767,6 +9780,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut cut_from = 0
   let mut cut_to = 0
   let has_text = bones == 0L && (has_run_content || pw_shown != "")
+  let mut draw_scale_exact = p.has_picture || p.halo_w > 0.0 || (has_text && web_lines.v)
   // (made as its words are laid out, as many as they place: none for words that place none, the shared empty ones kept)
   let mut glyphs = empty_unplaced_glyphs
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
@@ -10131,6 +10145,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     let mut color_locks_buf : Array[Int] = empty_view_marks
     let glyphs_was = match tree.glyphs_of(cid) {
       Some(f) => {
+        draw_scale_exact = true
         let was = (glyph_look.v, glyph_n.v, glyph_cut.v, glyph_x0.v)
         let k = clip_top()
         glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
@@ -10156,6 +10171,25 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(c) => c.halo
         Option::None => (0.0, 0L)
       }
+      if halo.0 > 0.0 {
+        draw_scale_exact = true
+      }
+      if !draw_scale_exact {
+        // text_line_set queries all_metrics(size, weight, 0).whole_px regardless of face/style.
+        let one = pw_look.one_line()
+        let base_size = view_sp(words_scale, one.size)
+        if whole_pixel_lines(base_size, one.weight, style=0) {
+          draw_scale_exact = true
+        } else {
+          for sp in spans {
+            let (ssize, sweight, _, _, _) = view_placed_set(sp, one, words_scale, pw_tabular, pw_face)
+            if whole_pixel_lines(ssize, sweight, style=0) {
+              draw_scale_exact = true
+              break
+            }
+          }
+        }
+      }
       let ink = if pw_ink < 0L { tree_theme_fg_untracked() } else { pw_ink }
       let (g, kp) = self.view_placed_made(spans, pw_words, pw_look, ink, pw_tabular, pw_face, pw_trim, pw_optical && !pw_optical_ink, words_scale, tx, ty, th, tmid, halo, glyph_scale, glyph_zoom, glyphs, kept)
       glyphs = g
@@ -10166,6 +10200,22 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
           let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
+          if !draw_scale_exact {
+            let mut all_mono = r.runs.length() > 0
+            for run in r.runs {
+              if !(run.mono && !run.code && run.face is Option::None && run.drawing is Option::None) {
+                all_mono = false
+                break
+              }
+            }
+            let mut base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
+            if all_mono && hostapi::face_of_style(base_face) == 0 {
+              base_face = base_face | hostapi::style_mono
+            }
+            if whole_pixel_lines(r.size, r.weight, style=base_face) {
+              draw_scale_exact = true
+            }
+          }
           let n_gl = lay.prep.starts.length()
           if has_text && n_gl > 0 {
             glyphs = UnplacedGlyphs::with_capacity(n_gl)
@@ -10230,6 +10280,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // (a capsule's ground on its words where they are moved to their line's middle: `dy`, words_optical; a torn one
           // takes its slot here too, emit_shape_or_defer, so it lies under the marks and the pick as a plain one does)
           if paint_grounds {
+            draw_scale_exact = true
             self.paint_run_grounds(r, lay, rx, ry, 1.0, held, Option::None, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
           }
           // (what of it is marked, over its grounds, under what is picked of it and its words: View::runs_marks, each part its ground and
@@ -10301,6 +10352,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           paint_cmd_hover(self, c, lay, center_in, ox=rx, oy=ry)
           // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
           let halo_at = self.halo_start(c.halo.0, c.halo.1)
+          if halo_at >= 0 {
+            draw_scale_exact = true
+          }
           self.scale = glyph_scale
           words_zoom.v = glyph_zoom
           self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult, mids=mids)
@@ -10311,6 +10365,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
             if run.strike || run.underline {
               run_lines = []
               self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in, mids=mids, unplaced=run_lines, block_start=start)
+              if !run_lines.is_empty() {
+                draw_scale_exact = true
+              }
               break
             }
           }
@@ -10383,6 +10440,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let t_h = if one { 1.0 * set_at.line_h + set_at.extra } else { tl.h }
       let t_lines = if one { 1 } else { tl.line_count() }
       let halo_at = if halo_blur > 0.0 { self.halo_start(halo_blur, halo_ink) } else { -1 }
+      if halo_at >= 0 || (!draw_scale_exact && whole_pixel_lines(size, k.weight, style=0)) {
+        draw_scale_exact = true
+      }
       let from = self.ninst - start
       // (the edge round them, under them: they in its colour, as far off each of the eight ways, each glyph its own look
       // as theirs (numbered again from where theirs are): View::words_edge)
@@ -10518,6 +10578,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(pic) => view_picture_shapes(cid, c.shapes, pic, cw, self.scale)
       }
       if bones == 0L && shapes.length() > 0 {
+        draw_scale_exact = true
         // (words placing no glyph still keep what their shapes draw from the atlas, as words placing some do)
         if has_text && physical_equal(kept, empty_kept_glyphs) {
           kept = KeptGlyphs::new()
@@ -10810,6 +10871,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       // (its lines over them, as an old view's box draws its own: Ctx::lines)
       if bones == 0L && !c.lines.is_empty() {
+        draw_scale_exact = true
         let faint = alpha < line_solid_alpha || no_split_shapes
         if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
           unplaced_shapes = []
@@ -10926,6 +10988,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   if !run_lines.is_empty() {
     bits = bits | vb_has_run_lines
   }
+  if draw_scale_exact {
+    bits = bits | vb_draw_scale_exact
+  }
   if content is Some(c) && view_runs_have_images(c.runs) {
     bits = bits | vb_has_inline_images
   }
@@ -10975,8 +11040,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     inst: inst,
     glyphs: glyphs,
     kept: kept,
-    scale: self.scale,
-    zoom: words_zoom.v,
+    scale: if draw_scale_exact { self.scale } else { glyph_scale },
+    zoom: if draw_scale_exact { words_zoom.v } else { glyph_zoom },
     ux: ux,
     // (where its words are set down, as made: each block made set at its origin down as it is first drawn,
     // view_drawn_at; asked from where set, `want_ux` and `want_uy` its own, no slide part)
@@ -11503,7 +11568,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
     let raster_zoom = zoom * glyph_bucket
     let draw_scale = sc * dmax(1.0, s)
     match view_blocks.get_at(cid.at, cid.gen) {
-      Some(b) if b.scale == draw_scale && (b.zoom - zoom * dmax(1.0, s)).abs() < 1.0e-6 => {
+      Some(b) if view_block_scale_zoom_ok(b, draw_scale, zoom * dmax(1.0, s), raster_sc, raster_zoom) => {
         if b.glyphs.is_empty() || ride_whole(origin_x - b.ux, sc) {
           return false
         }
