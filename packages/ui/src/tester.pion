@@ -499,6 +499,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   timers_reset()
   reset_drawing()
   let left = leaked_state()
+  view::scroll_batch_reset()
   view::hold_reset()
   view::untracked_read_reset()
   tester_fanout_reset()

@@ -820,6 +820,14 @@ pub fn batch_depth() -> Int {
   g.batch_depth
 }
 
+/// The nesting level of the current batch and its flush, or zero outside both.
+/// Nested batches share a level. An isolated turn has its own level until it returns.
+/// Use only with state cleared by `after_flush`, as later batches reuse the same level.
+pub fn batch_turn_depth() -> Int {
+  let st = g
+  if st.batch_depth > 0 || st.flushing > 0 || st.draining { st.turn_depth + 1 } else { 0 }
+}
+
 pub fn start_batch() -> Unit {
   g.batch_depth += 1
 }
@@ -913,7 +921,9 @@ pub fn isolate_turn[T](f : () -> T) -> T {
   st.batch_depth = 0
   st.flushing = 0
   st.draining = false
+  st.turn_depth += 1
   let out = f()
+  st.turn_depth -= 1
   st.batch_depth = batch_depth_was
   st.flushing = flushing_was
   st.draining = draining_was

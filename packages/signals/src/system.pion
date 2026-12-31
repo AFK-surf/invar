@@ -609,6 +609,7 @@ struct GraphState {
   mut cycle : Int
   mut run_depth : Int
   mut batch_depth : Int
+  mut turn_depth : Int
   mut notify_index : Int
   mut queued_length : Int
   mut active_sub : Int
@@ -703,6 +704,7 @@ let g : GraphState = GraphState::{
   cycle: 0,
   run_depth: 0,
   batch_depth: 0,
+  turn_depth: 0,
   notify_index: 0,
   queued_length: 0,
   active_sub: -1,

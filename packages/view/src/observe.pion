@@ -465,6 +465,10 @@ fn Tree::observed_told(self : Tree, upto : Double) -> Unit {
     self.laid_passes = self.laid_passes + 1
     self.again_said(3)
     self.laid_out(upto)
+    // This nested pass delivers the new layout to the next round of observers.
+    if !self.gone && !self.in_change() && !self.measuring_bound {
+      self.scroll_laid_rev = scroll_revs.v
+    }
   }
   book.telling = false
 }

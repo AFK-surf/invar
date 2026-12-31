@@ -1,0 +1,441 @@
+import "collections"
+import "signals"
+import "view"
+
+///|
+fn msl_check(ok : Bool, message : String) -> Unit {
+  if !ok { panic(message) }
+}
+
+///|
+fn msl_column(play : (Tester, view::Scroll, view::View, signals::Signal[Double]) -> Unit) -> Unit {
+  let s = view::Scroll::list()
+  let height = signals::signal(1200.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().scrolls(s, fn(held) {
+      held.box(fn(b) { b.height(fn() { Some(height.get()) }).rigid().bg(0x332211ffL) })
+    })
+  }, w=300.0, h=240.0)
+  t.draw()
+  guard s.shown_by() is Some(v) else { panic("missing scroll host") }
+  t.run_as_host(700.0, skip_unasked=true)
+  play(t, s, v, height)
+  t.dispose()
+}
+
+///|
+fn msl_idle(t : Tester) -> Unit {
+  t.record_host()
+  t.run_as_host(500.0, skip_unasked=true)
+  msl_check(t.host_frames().is_empty(), "an idle request woke the host")
+}
+
+///|
+test "moved_since_layout leaves later content growth alone after a stationary spring" {
+  for foot in [false, true] {
+    for reduced in [false, true] {
+      for drawn in [false, true] {
+        msl_column(fn(t, s, v, height) {
+          set_reduced_motion(Some(reduced))
+          let x = if foot { s.most() } else { 300.0 }
+          s.put(x)
+          t.run_as_host(700.0, skip_unasked=true)
+          let before = s.moved_since_layout()
+          msl_check(!before(), "starting position delivered")
+          if drawn {
+            after_drawn_frame(fn() { s.spring_to(x) })
+            v.after_layout(fn() { }) |> ignore
+            t.frame_as_host() |> ignore
+          } else {
+            s.spring_to(x)
+          }
+          msl_check(before(), "the original check must count the spring")
+          msl_idle(t)
+          let moved = s.moved_since_layout()
+          height.set(1210.0)
+          v.after_layout(fn() { if !moved() { s.grew_above(10.0) } }) |> ignore
+          t.run_as_host(500.0, skip_unasked=true)
+          msl_check(!moved() && s.drawn_now() == x + 10.0, "content grew above the reader")
+          msl_check(s.at_foot_now() == foot, "the foot must keep following")
+          set_reduced_motion(None)
+        })
+      }
+    }
+  }
+}
+
+///|
+test "moved_since_layout distinguishes a stationary put inside layout from one between frames" {
+  msl_column(fn(t, s, v, _) {
+    let before = s.moved_since()
+    v.after_layout(fn() { s.put(0.0) }) |> ignore
+    t.frame_as_host() |> ignore
+    msl_check(before() && !s.moved_since_layout()(), "put finished in this frame")
+    msl_idle(t)
+    s.put(0.0)
+    let pending = s.moved_since_layout()
+    msl_check(pending(), "a put between frames requests a new frame")
+    t.record_host()
+    t.run_as_host(500.0, skip_unasked=true)
+    msl_check(!t.host_frames().is_empty() && !s.moved_since_layout()() && pending(), "delivered on request")
+    s.spring_to(0.25)
+    msl_check(s.moved_since_layout()(), "even a fraction of a point is movement")
+    t.run_as_host(500.0, skip_unasked=true)
+    msl_check(s.drawn_now() == 0.25 && !s.moved_since_layout()(), "small move delivered")
+  })
+}
+
+///|
+fn msl_following_list(finite : Bool) -> Unit {
+  let s = view::Scroll::list()
+  let p : view::ListPlace[Int] = view::ListPlace::new()
+  let count = signals::signal(40)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().scrolls_window(s, fn() { collections::arr_makei(count.get(), fn(i) { i }) }, fn(row, _) {
+      row.box(fn(b) { b.height(30.0).rigid().bg(0x332211ffL) })
+    }, est=30.0, place=p, follows=fn() { true }, at_once=true)
+  }, w=300.0, h=240.0)
+  t.draw()
+  guard s.shown_by() is Some(v) else { panic("missing list") }
+  if finite { s.put(s.most()) } else { p.to_end() }
+  t.run_as_host(700.0, skip_unasked=true)
+  let before = s.moved_since_layout()
+  msl_check(!before() && s.at_foot_now() && s.drawn_now() == 960.0, "following at the end")
+  if finite {
+    v.after_layout(fn() { p.to_end(glide=true) }) |> ignore
+    t.frame_as_host() |> ignore
+  } else {
+    signals::batch(fn() {
+      p.to_end(glide=true)
+      msl_check(s.moved_since_layout()(), "asking to stay counts within the batch")
+    })
+  }
+  msl_idle(t)
+  msl_check(before() && !s.moved_since_layout()(), "no placement left after following")
+  count.set(41)
+  t.run_as_host(500.0, skip_unasked=true)
+  msl_check(s.at_foot_now() && s.drawn_now() == 990.0, "still following")
+  t.dispose()
+}
+
+///|
+test "moved_since_layout lets an idle list keep following its foot" {
+  msl_following_list(false)
+}
+
+///|
+test "moved_since_layout sees both orders of changes in a focused key handler" {
+  for first in [false, true] {
+    msl_column(fn(t, s, v, _) {
+      let choose = signals::signal(false)
+      let captured : Array[() -> Bool] = []
+      v.reacts(fn() { choose.get() }, fn(_) { captured.push(s.moved_since_layout()) }, at_start=false)
+      v.focusable(true).on_focused_key(fn(k) {
+        if k.code != 1106 { return false }
+        if first { s.spring_to(0.0) }
+        choose.set(true)
+        if !first { s.spring_to(0.0) }
+        true
+      })
+      msl_check(v.ask_focus(), "focused")
+      t.run_as_host(500.0, skip_unasked=true)
+      t.key(1106)
+      msl_check(captured.length() == 1 && captured[0]() && !s.moved_since_layout()(), "same event only")
+    })
+  }
+}
+
+///|
+test "moved_since_layout sees a frame-end put in either registration order" {
+  for first in [false, true] {
+    msl_column(fn(t, s, v, _) {
+      s.put(300.0)
+      t.run_as_host(700.0, skip_unasked=true)
+      let captured : Array[() -> Bool] = []
+      let put = fn() { after_frame(fn() { s.put(0.0) }) }
+      let read = fn() { after_frame(fn() { captured.push(s.moved_since_layout()) }) }
+      let a = on_before_frame(if first { put } else { read })
+      let b = on_before_frame(if first { read } else { put })
+      v.after_layout(fn() { }) |> ignore
+      t.frame_as_host() |> ignore
+      remove_before_frame(a)
+      remove_before_frame(b)
+      msl_check(captured.length() == 1 && captured[0](), "the end of the frame includes the put")
+      msl_check(s.moved_since_layout()(), "the next selection still sees the request")
+      t.run_as_host(500.0, skip_unasked=true)
+      msl_check(s.drawn_now() == 0.0 && !s.moved_since_layout()() && captured[0](), "the next layout delivers it")
+    })
+  }
+}
+
+///|
+/// The current frame can draw the new offset without asking for another layout.
+/// A later change above the viewport still has to move the reader with the text.
+fn msl_grow_later(t : Tester, s : view::Scroll, v : view::View, height : signals::Signal[Double], target : Double) -> Unit {
+  msl_idle(t)
+  msl_check(s.drawn_now() == target, "the frame drew the requested offset")
+  let moved = s.moved_since_layout()
+  let applied = signals::ref_new(false)
+  height.set(height.untracked() + 10.0)
+  v.after_layout(fn() {
+    if !moved() {
+      s.grew_above(10.0)
+      applied.v = true
+    }
+  }) |> ignore
+  t.run_as_host(500.0, skip_unasked=true)
+  msl_check(applied.v && !moved(), "a completed request blocked a later correction")
+  msl_check(s.drawn_now() == target + 10.0, "the reader lost the change above")
+  msl_check(s.at_foot_now() == (target + 10.0 == s.most()), "bottom alignment changed")
+}
+
+///|
+test "moved_since_layout delivers a put before drawing in either callback order" {
+  for first in [false, true] {
+    msl_column(fn(t, s, v, height) {
+      let seen : Array[() -> Bool] = []
+      let put = fn() { s.put(300.0) }
+      let read = fn() { seen.push(s.moved_since_layout()) }
+      v.after_layout(if first { put } else { read }) |> ignore
+      v.after_layout(if first { read } else { put }) |> ignore
+      t.frame_as_host() |> ignore
+      msl_check(seen.length() == 1 && seen[0](), "both orders see the same put")
+      msl_grow_later(t, s, v, height, 300.0)
+      msl_check(seen[0](), "the original check remains true")
+    })
+  }
+}
+
+///|
+test "moved_since_layout delivers a child's put on a later size change" {
+  for first in [false, true] {
+    msl_column(fn(t, s, v, height) {
+      let child = v.kids()[0]
+      let seen : Array[() -> Bool] = []
+      let put = fn(_x : Double, _y : Double, _w : Double, h : Double) { if h == 1210.0 { s.put(300.0) } }
+      let read = fn(_x : Double, _y : Double, _w : Double, h : Double) {
+        if h == 1210.0 { seen.push(s.moved_since_layout()) }
+      }
+      let a = child.on_layout(if first { put } else { read })
+      let b = child.on_layout(if first { read } else { put })
+      t.run_as_host(500.0, skip_unasked=true)
+      msl_check(seen.is_empty() && s.drawn_now() == 0.0, "no put on initial observation")
+      height.set(1210.0)
+      t.frame_as_host() |> ignore
+      msl_check(seen.length() == 1 && seen[0](), "both observers see the put")
+      a()
+      b()
+      msl_grow_later(t, s, v, height, 300.0)
+    })
+  }
+}
+
+///|
+test "moved_since_layout delivers a put beyond the bottom without an extra frame" {
+  msl_column(fn(t, s, v, height) {
+    s.put(s.most())
+    t.run_as_host(500.0, skip_unasked=true)
+    let before = s.moved_since_layout()
+    v.after_layout(fn() { s.put(9999.0) }) |> ignore
+    t.frame_as_host() |> ignore
+    msl_check(before() && s.at_foot_now(), "the put counts and stays at the bottom")
+    msl_grow_later(t, s, v, height, 960.0)
+  })
+}
+
+///|
+test "moved_since_layout delivers a spring with reduced motion in the current frame" {
+  msl_column(fn(t, s, v, height) {
+    set_reduced_motion(Some(true))
+    v.after_layout(fn() { s.spring_to(300.0) }) |> ignore
+    t.frame_as_host() |> ignore
+    msl_grow_later(t, s, v, height, 300.0)
+    set_reduced_motion(None)
+  })
+}
+
+///|
+test "moved_since_layout delivers a spring below half a point in the current frame" {
+  msl_column(fn(t, s, v, height) {
+    s.put(300.0)
+    t.run_as_host(500.0, skip_unasked=true)
+    v.after_layout(fn() { s.spring_to(300.25) }) |> ignore
+    t.frame_as_host() |> ignore
+    msl_grow_later(t, s, v, height, 300.25)
+  })
+}
+
+///|
+test "moved_since_layout delivers a request to follow from the exact finite end" {
+  msl_following_list(true)
+}
+
+///|
+test "moved_since_layout keeps a spring that still has to travel after layout" {
+  for target in [0.5, 300.0] {
+    for first in [false, true] {
+      msl_column(fn(t, s, v, _) {
+        let seen : Array[() -> Bool] = []
+        let before = s.moved_since()
+        let start = fn() { s.spring_to(target) }
+        let read = fn() { seen.push(s.moved_since_layout()) }
+        v.after_layout(if first { start } else { read }) |> ignore
+        v.after_layout(if first { read } else { start }) |> ignore
+        t.frame_as_host() |> ignore
+        msl_check(before() && s.goes_on() && seen.length() == 1 && seen[0](), "a new spring was accepted")
+        // The first frame has delivered the spring. Its continuation is not a second request.
+        let continuation = s.moved_since_layout()
+        msl_check(!continuation() && s.drawn_now() < target, "the spring is under way")
+        t.record_host()
+        t.run_as_host(1000.0, skip_unasked=true)
+        msl_check(t.host_frames().length() > 0 && !s.goes_on() && s.drawn_now() == target, "the spring ran")
+        msl_check(seen[0]() && before() && !continuation() && !s.moved_since_layout()(), "one request, now delivered")
+      })
+    }
+  }
+}
+
+///|
+test "moved_since_layout forgets batch marks when the test host resets" {
+  let s = view::Scroll::list()
+  // The host checks for open batches on reset. Drain this callback before the mark expires.
+  signals::batch(fn() {
+    signals::after_flush(fn() {
+      let before = s.moved_since_layout()
+      let next = s.moved_since()
+      reset_globals()
+      msl_check(before() && !s.moved_since_layout()(), "old marks do not cross a reset")
+      msl_check(!next(), "reset is not a new request")
+      s.put(23.0)
+      msl_check(next() && s.moved_since_layout()(), "a later request still counts")
+    })
+    s.put(12.0)
+  })
+  msl_check(!s.moved_since_layout()(), "no batch left open")
+}
+
+///|
+fn msl_from_sight(reduced : Bool) -> Unit {
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let s = view::Scroll::list()
+  let height = signals::signal(1200.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.width(300.0).height(120.0).rigid().ground(0x334455ffL)
+      v.scrolls_window(view::Scroll::list(), fn() { [0, 1, 2, 3, 4] }, fn(row, _) {
+        row.box(fn(b) { b.height(40.0).rigid().bg(0x335577ffL) })
+      }, est=40.0, at_once=true, place~)
+    })
+    root.box(fn(v) {
+      v.width(300.0).height(240.0).rigid().ground(0x223344ffL)
+      v.scrolls(s, fn(col) {
+        col.box(fn(b) { b.height(fn() { Some(height.get()) }).rigid().bg(0x332211ffL) })
+      })
+    })
+  }, w=300.0, h=360.0)
+  t.set_reduce_motion(reduced)
+  t.draw()
+  guard s.shown_by() is Some(v) else { panic("missing second column") }
+  if !reduced { v.on_layout(fn(_, _, _, _) { }) |> ignore }
+  t.run_as_host(700.0, skip_unasked=true)
+  let seen : Array[() -> Bool] = []
+  place.on_sight(fn(_) {
+    if reduced { s.spring_to(300.0) } else { s.put(300.0) }
+    seen.push(s.moved_since_layout())
+  })
+  t.resize_next(310.0, 360.0)
+  msl_check(t.frame_as_host() && seen.length() == 1 && seen[0](), "the list reported its sight in the frame")
+  msl_grow_later(t, s, v, height, 300.0)
+  msl_check(seen[0](), "the earlier request remains visible to the handler")
+  t.dispose()
+}
+
+///|
+test "moved_since_layout lets content grow after another list's sight handler puts the reader" {
+  msl_from_sight(false)
+}
+
+///|
+test "moved_since_layout lets content grow after a reduced spring from another list's sight handler" {
+  msl_from_sight(true)
+}
+
+///|
+test "moved_since_layout delivers a pointer callback between placement and paint" {
+  msl_column(fn(t, s, v, height) {
+    let seen : Array[() -> Bool] = []
+    v.points(true).on_pointer_moved(fn() {
+      msl_check(frame_running.v && paint_phase.v == 0 && !view_point_owed.v, "pointer resolved before paint")
+      s.put(300.0)
+      seen.push(s.moved_since_layout())
+    })
+    t.run_as_host(500.0, skip_unasked=true)
+    // A sample deferred until placement is ready. The frame resolves it after bringing the tree.
+    v.after_layout(fn() {
+      view_point.v = Some((20.0, 20.0))
+      view_point_owed.v = true
+    }) |> ignore
+    t.stepped()
+    msl_check(t.frame_as_host() && seen.length() == 1 && seen[0](), "the deferred pointer reached the column")
+    msl_grow_later(t, s, v, height, 300.0)
+  })
+}
+
+///|
+test "moved_since_layout keeps a put between frames across a paint of the previous build" {
+  msl_column(fn(t, s, _, _) {
+    s.put(300.0)
+    msl_check(s.moved_since_layout()(), "the put needs a frame")
+    paint_frame(g(), t.time()) |> ignore
+    msl_check(s.moved_since_layout()(), "a repaint cannot deliver a pending request")
+    t.run_as_host(500.0, skip_unasked=true)
+    msl_check(!s.moved_since_layout()() && s.drawn_now() == 300.0, "the next layout delivered the put")
+  })
+}
+
+///|
+test "moved_since_layout delivers an offset changed after the frame's build" {
+  msl_column(fn(t, s, v, height) {
+    let seen : Array[() -> Bool] = []
+    let slot = frame_built_hooks.length()
+    on_frame_built(fn(_) {
+      s.put(300.0)
+      seen.push(s.moved_since_layout())
+    })
+    v.after_layout(fn() { }) |> ignore
+    t.stepped()
+    let drew = t.frame_as_host()
+    frame_built_hooks.remove(slot) |> ignore
+    msl_check(drew && seen.length() == 1 && seen[0](), "the build issued one request")
+    msl_grow_later(t, s, v, height, 300.0)
+  })
+}
+
+///|
+test "moved_since_layout painting a second window delivers only its own tree's offset" {
+  msl_column(fn(t, s, _, _) {
+    t.set_windows_in_process(true)
+    let peer = s.beside()
+    set_window_tree(fn(_, _) {
+      fn(root : view::View) {
+        root.fill().scrolls(peer, fn(col) {
+          col.box(fn(b) { b.height(1200.0).rigid().bg(0x332211ffL) })
+        })
+      }
+    })
+    let wid = window_open_here("second")
+    msl_check(wid > 0, "second window opened")
+    let seen : Array[() -> Bool] = []
+    let slot = frame_built_hooks.length()
+    on_frame_built(fn(_) {
+      if current_window_id() == wid {
+        peer.put(300.0)
+        seen.push(peer.moved_since_layout())
+      }
+    })
+    let drew = window_frame(wid, 300.0, 240.0, 1.0, t.time() + 1.0)
+    frame_built_hooks.remove(slot) |> ignore
+    msl_check(drew && seen.length() == 1 && seen[0]() && peer.drawn_now() == 300.0, "the second window moved")
+    msl_check(!peer.moved_since_layout()() && s.moved_since_layout()(), "only the second window drew the offset")
+  })
+}

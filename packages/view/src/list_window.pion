@@ -5013,7 +5013,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if place_at.sight_heard() {
         (p.sight_listened)()
       }
-      p.glide = fn(ask) {
+      p.glide = fn(ask, previous) {
+        let rev = p.asked_rev
         // (its pinned foot not laid out as tall as it is yet: where all of it ends not known, nothing to glide to; the
         // fill takes the ask, keeping it till it is: foot_unbuilt)
         if foot_waiting() {
@@ -5071,8 +5072,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if to_end && follows_now && was_at_foot && !s.in_hand() && signals::untracked(fn() { s.rest_now() }) is Option::None {
               end_glide_set(Option::None)
               bring_glide.v = Option::None
+              s.quiet_request(rev, previous)
               return true
             }
+            let was_moving = s.has_motion()
             match (ask, end_glide.v, s.notch.untracked()) {
               // (back to its foot again while it glides there: on from where it is, as fast as it goes)
               // (back to its foot again while it glides there: on from where it is, as fast as it goes)
@@ -5082,16 +5085,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
             // With no glide to run, a list that follows stays at its foot. Otherwise keep the request through
             // layout if rows can still change in this batch or an entering row has yet to reach its full height.
-            if to_end && s.notch.untracked() is Option::None {
-              if follows_now {
-                if was_at_foot || foot_room.untracked() <= 0.5 {
-                  room_held.v = Option::None
-                  s.to_foot()
-                }
-              } else if signals::batch_depth() > 0 || dmax(0.0, whole_of(counted(laid.untracked())) - vh) > signals::untracked(at) + 0.000001 {
+            if s.notch.untracked() is Option::None {
+              if to_end && follows_now && (was_at_foot || foot_room.untracked() <= 0.5) {
+                room_held.v = Option::None
+                s.to_foot()
+              } else if to_end && !follows_now && (signals::batch_depth() > 0 || dmax(0.0, whole_of(counted(laid.untracked())) - vh) > signals::untracked(at) + 0.000001) {
                 end_glide_set(Option::None)
                 bring_glide.v = Option::None
                 return false
+              } else if !was_moving {
+                // Already at the destination, with neither a glide nor a placement to come.
+                s.quiet_request(rev, previous)
               }
             }
             end_glide_set(match ask {
@@ -5229,7 +5233,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         laid.dispose()
         p.laid_again = fn() { }
-        p.glide = fn(_) { false }
+        p.glide = fn(_, _) { false }
         p.bring_section = fn(_, _) { }
         p.section_state = fn(_) { SectionState::Flow }
         p.on_sections = fn() { }
@@ -13560,7 +13564,7 @@ struct PlacedList {
   mut from_met : Bool
   mut from_new : Bool
   mut laid_again : () -> Unit
-  mut glide : (ListAsk[Int]) -> Bool
+  mut glide : (ListAsk[Int], Int) -> Bool
   mut sight_of : () -> Option[Sight[Int]]
   mut sight_listened : () -> Unit
   mut sight_unheard : () -> Unit
@@ -13810,7 +13814,7 @@ fn PlacedList::new(slices~ : SliceIds = list_unsliced) -> PlacedList {
     from_met: false,
     from_new: false,
     laid_again: fn() { },
-    glide: fn(_) { false },
+    glide: fn(_, _) { false },
     sight_of: fn() { Option::None },
     sight_listened: fn() { },
     sight_unheard: fn() { },
@@ -13880,7 +13884,7 @@ fn PlacedList::asks(self : PlacedList, ask : ListAsk[Int], slice~ : Int = 0, by_
   self.asked_by = if by_end { Some(self.moved_rev) } else { Option::None }
   let rev = scroll_rev_next()
   self.asked_rev = rev
-  self.aim_rev.v = rev
+  scroll_aim(self.aim_rev, rev)
   self.handed = false
 }
 
@@ -13889,10 +13893,11 @@ fn PlacedList::asks(self : PlacedList, ask : ListAsk[Int], slice~ : Int = 0, by_
 fn PlacedList::glides(self : PlacedList, ask : ListAsk[Int]) -> Bool {
   self.asked = Option::None
   self.doing = Option::None
+  let previous = self.aim_rev.v
   let rev = scroll_rev_next()
   self.asked_rev = rev
-  self.aim_rev.v = rev
-  (self.glide)(ask)
+  scroll_aim(self.aim_rev, rev)
+  (self.glide)(ask, previous)
 }
 
 ///|

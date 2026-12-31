@@ -305,3 +305,35 @@ test "signals isolate_turn: outer real write between two isolate_turns reclaims 
   iso_assert(!g.has_batch_inner_dirtied && g.batch_inner_dirtied.length() == 0, "batch_inner_dirtied cleared after batch")
   stop()
 }
+
+test "batch_turn_depth follows a flush and separates isolated turns" {
+  let seen : Array[Int] = []
+  let record = fn() { seen.push(batch_turn_depth()) }
+  let n = signal(0)
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() { if n.get() > 0 { record() } })
+  })
+  record()
+  batch(fn() {
+    record()
+    batch(record)
+    n.set(1)
+    isolate_turn(fn() {
+      record()
+      batch(fn() {
+        record()
+        after_flush(record)
+      })
+      record()
+    })
+    record()
+    after_flush(fn() {
+      record()
+      isolate_turn(record)
+      record()
+    })
+  })
+  record()
+  cause_assert_ints(seen, [0, 1, 1, 0, 2, 2, 0, 1, 1, 1, 0, 1, 0], "batch, effect and drain")
+  stop()
+}

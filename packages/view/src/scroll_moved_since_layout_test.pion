@@ -1,0 +1,287 @@
+import "signals"
+
+///|
+test "moved_since_layout keeps a move until each tree delivers it, even without observers" {
+  let sc = Scroll::list()
+  let other = sc.beside()
+  let (tree, _, t) = sms_make_tree(sc, signals::signal(false), signals::signal(1600.0))
+  let (peer, _, _) = sms_make_tree(other, signals::signal(false), signals::signal(1600.0))
+  sms_check(tree.observe is None, "no layout observers installed")
+  let idle = sc.moved_since_layout()
+  sms_check(!idle(), "newly laid out")
+  other.put(200.0)
+  let frozen = sc.moved_since_layout()
+  sms_check(idle() && frozen() && other.moved_since_layout()(), "both snapshots see the request")
+  sms_check(!sc.moved_since()(), "the ordinary check still starts at the call")
+  // No later stationary request may swallow the movement, on either host.
+  sc.spring_to(200.0)
+  other.spring_to(200.0)
+  sms_step(peer, t + 16.0)
+  sms_check(!other.moved_since_layout()() && sc.moved_since_layout()(), "only the peer delivered")
+  tree.measuring_bound = true
+  tree.laid_out(t + 16.0)
+  tree.measuring_bound = false
+  sms_check(sc.moved_since_layout()(), "measuring cannot confirm a request")
+  tree.event(t + 16.0, fn() {
+    tree.laid_out(t + 16.0)
+    sms_check(sc.moved_since_layout()(), "a layout inside a change is provisional")
+  })
+  sms_step(tree, t + 32.0)
+  sms_check(!sc.moved_since_layout()() && frozen(), "a later layout cannot change the captured answer")
+  let next = other.moved_since_layout()
+  sc.grew_above(10.0)
+  sc.put_quiet(220.0)
+  sms_check(!next() && !sc.moved_since_layout()(), "content adjustments are quiet")
+  tree.dispose()
+  peer.dispose()
+}
+
+///|
+test "moved_since_layout freezes both orders through a batch flush and forgets idle intent after it" {
+  let sc = Scroll::list()
+  let (tree, id, _) = sms_make_tree(sc, signals::signal(false), signals::signal(1600.0))
+  guard tree.view_of(id) is Some(v) else { abort("missing host") }
+  let change = signals::signal(0)
+  let seen : Array[() -> Bool] = []
+  v.reacts(fn() { change.get() }, fn(_) { seen.push(sc.moved_since_layout()) }, at_start=false)
+  for first in [false, true] {
+    let before = sc.moved_since()
+    signals::batch(fn() {
+      if first { sc.spring_to(0.0) }
+      change.set(change.untracked() + 1)
+      if !first { sc.spring_to(0.0) }
+      sms_check(sc.moved_since_layout()(), "same batch")
+      sms_check(!Scroll::list().moved_since_layout()(), "unrelated scroll")
+    })
+    sms_check(before() && !sc.moved_since_layout()(), "only the old check sees a completed idle request")
+    sms_check(seen.length() == change.untracked() && seen[seen.length() - 1](), "the effect saw this request")
+  }
+  sms_check(seen.length() == 2 && seen[0]() && seen[1](), "effects kept both answers")
+  tree.dispose()
+  signals::batch(fn() {
+    sc.put(12.0)
+    sms_check(sc.moved_since_layout()(), "a detached scroll still knows its batch")
+  })
+  let later = sc.moved_since_layout()
+  sms_check(!later(), "unmounted scrolls have no pending layout")
+  sc.spring_to(45.0)
+  sms_check(!later(), "an unmounted spring is rejected")
+  sc.put(13.0)
+  sms_check(later(), "detached checks still see later requests")
+}
+
+///|
+test "moved_since_layout keeps a stop and a new destination across stationary requests" {
+  let sc = Scroll::list()
+  let (tree, _, t) = sms_make_tree(sc, signals::signal(false), signals::signal(1600.0))
+  sc.spring_to(600.0)
+  sms_step(tree, t + 16.0)
+  let check = sc.moved_since_layout()
+  sms_check(!check() && sc.has_motion(), "a delivered spring is in flight")
+  sc.spring_to(sc.drawn_now())
+  sms_check(check() && sc.moved_since_layout()(), "stopping a spring is a new request")
+  sms_step(tree, t + 32.0)
+  sms_check(!sc.moved_since_layout()(), "stop delivered")
+  for first in [false, true] {
+    signals::batch(fn() {
+      if first { sc.put(500.0) }
+      sc.spring_to(sc.drawn_now())
+      if !first { sc.put(200.0) }
+    })
+    sms_check(sc.moved_since_layout()(), "movement survives the end of the batch in both orders")
+    sms_step(tree, if first { t + 64.0 } else { t + 48.0 })
+    sms_check(!sc.moved_since_layout()(), "movement delivered")
+  }
+  tree.dispose()
+}
+
+///|
+test "moved_since_layout confirms each observer pass and the final offset drawn in the frame" {
+  let sc = Scroll::list()
+  let (tree, id, t) = sms_make_tree(sc, signals::signal(false), signals::signal(1600.0))
+  guard tree.view_of(id) is Some(v) else { abort("missing host") }
+  let seen : Array[Bool] = []
+  let _ = v.on_layout(fn(_, _, _, _) {
+    seen.push(sc.moved_since_layout()())
+    if seen.length() == 1 {
+      sc.put(200.0)
+      v.width(280.0)
+    }
+  })
+  sc.put(100.0)
+  sms_step(tree, t + 16.0)
+  sms_check(seen == [false, false], "each pass delivers its predecessor's request")
+  let during : Array[() -> Bool] = []
+  let _ = v.after_layout(fn() {
+    sc.put(300.0)
+    during.push(sc.moved_since_layout())
+  })
+  sms_step(tree, t + 32.0)
+  sms_check(during.length() == 1 && during[0](), "the callback saw the request")
+  sms_check(!sc.moved_since_layout()() && sc.drawn_now() == 300.0, "this frame delivered the offset")
+  tree.dispose()
+}
+
+///|
+test "moved_since_layout distinguishes a list request from an ongoing glide" {
+  let l = lam_list()
+  l.place.bring(15)
+  sms_check(l.sc.moved_since_layout()(), "the pending placement counts")
+  l.frames(1)
+  let idle = l.sc.moved_since_layout()
+  sms_check(!idle(), "placed")
+  l.place.bring(15, glide=true)
+  sms_check(idle() && !l.sc.moved_since_layout()(), "a glide already at its target needs no layout")
+  l.place.bring(17, glide=true)
+  sms_check(l.sc.moved_since_layout()(), "a new glide")
+  l.frames(1)
+  let during = l.sc.moved_since_layout()
+  l.settles()
+  sms_check(!during() && l.at() == 17.0 * 44.0, "continuing the glide is not a new request")
+  l.tree.dispose()
+}
+
+///|
+test "moved_since_layout isolates stationary requests from an outer batch" {
+  let a = Scroll::list()
+  let b = Scroll::list()
+  let (ta, _, _) = sms_make_tree(a, signals::signal(false), signals::signal(1600.0))
+  let (tb, _, _) = sms_make_tree(b, signals::signal(false), signals::signal(1600.0))
+  let older = b.moved_since()
+  let captured : Array[() -> Bool] = []
+  signals::batch(fn() {
+    a.spring_to(0.0)
+    captured.push(a.moved_since_layout())
+    let (outer, inner) = signals::isolate_turn(fn() {
+      let seen = a.moved_since_layout()()
+      b.spring_to(0.0)
+      (seen, b.moved_since_layout()())
+    })
+    sms_check(!outer && !inner, "isolated turn saw outer=\{outer}, unbatched spring=\{inner}")
+    sms_check(a.moved_since_layout()(), "resuming the batch restores its own request")
+    sms_check(!b.moved_since_layout()(), "an inner request is not part of the resumed batch")
+  })
+  sms_check(older() && captured[0]() && !a.moved_since_layout()() && !b.moved_since_layout()(), "both batches ended")
+  ta.dispose()
+  tb.dispose()
+}
+
+///|
+test "moved_since_layout keeps nested turns separate for the same scroll and its peer" {
+  let a = Scroll::list()
+  let b = a.beside()
+  let (tree, _, _) = sms_make_tree(a, signals::signal(false), signals::signal(1600.0))
+  signals::batch(fn() {
+    b.spring_to(0.0)
+    signals::isolate_turn(fn() {
+      signals::batch(fn() {
+        sms_check(!a.moved_since_layout()(), "outer peer request is suspended")
+        a.spring_to(0.0)
+        sms_check(b.moved_since_layout()(), "peers see this batch")
+        signals::isolate_turn(fn() { sms_check(!a.moved_since_layout()(), "nested turn starts fresh") })
+        sms_check(a.moved_since_layout()(), "inner batch resumes")
+      })
+      sms_check(!a.moved_since_layout()(), "inner batch is over")
+    })
+    sms_check(b.moved_since_layout()() && a.moved_since_layout()(), "outer batch resumes")
+  })
+  sms_check(!b.moved_since_layout()() && !a.moved_since_layout()(), "both stationary requests are over")
+  a.put(50.0)
+  signals::batch(fn() {
+    signals::isolate_turn(fn() {
+      sms_check(a.moved_since_layout()(), "real movement still awaits layout across turns")
+    })
+  })
+  tree.dispose()
+}
+
+///|
+test "moved_since_layout waits for a drawing frame when callbacks are still owed" {
+  let s = Scroll::list()
+  let (tree, id, t) = sms_make_tree(s, signals::signal(false), signals::signal(1600.0))
+  guard tree.view_of(id) is Some(v) else { abort("missing host") }
+  v.after_layout(fn() { s.put(220.0) }) |> ignore
+  tree.bring_to(t + 8.0)
+  sms_check(s.moved_since_layout()(), "bringing the tree to an event cannot draw the offset")
+  sms_step(tree, t + 16.0)
+  sms_check(!s.moved_since_layout()(), "the frame drew it")
+  let calls = signals::ref_new(0)
+  let again : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  again.v = fn() {
+    calls.v += 1
+    if calls.v == laid_passes_most { s.put(300.0) }
+    if calls.v <= laid_passes_most { v.after_layout(again.v) |> ignore }
+  }
+  v.after_layout(again.v) |> ignore
+  sms_step(tree, t + 32.0)
+  sms_check(calls.v == laid_passes_most && tree.due && s.moved_since_layout()(), "the queue still has work")
+  sms_step(tree, t + 48.0)
+  sms_check(calls.v == laid_passes_most + 1 && !s.moved_since_layout()(), "the next frame finished the queue")
+  again.v = fn() { }
+  tree.dispose()
+}
+
+///|
+/// A second column moves as the list reports its first sight. No host paint hook
+/// can deliver the move for a tree drawing its own frames.
+fn msl_sight_tree(observe~ : Bool = false, change~ : Bool = false, queue~ : Bool = false) -> Unit {
+  let place : ListPlace[Int] = ListPlace::new()
+  let s = Scroll::list()
+  let height = signals::signal(1200.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0)
+    root.box(fn(v) {
+      v.width(320.0).height(120.0).rigid().ground(0x334455ffL)
+      v.scrolls_window(Scroll::list(), fn() { [0, 1, 2, 3, 4] }, fn(row, _) {
+        row.height(40.0)
+      }, est=40.0, at_once=true, place~)
+    })
+    root.box(fn(v) {
+      v.width(320.0).height(280.0).rigid().ground(0x223344ffL)
+      v.scrolls(s, fn(col) {
+        col.box(fn(b) { b.height(fn() { Some(height.get()) }).rigid() })
+      })
+    })
+  })
+  tree.by_host.motion_reduced = fn() { true }
+  let v = tree.root()
+  if observe { v.on_layout(fn(_, _, _, _) { }) |> ignore }
+  sms_step(tree, 0.0)
+  sms_step(tree, 16.0)
+  sms_check((tree.observe is Some(_)) == observe, "layout observation must be optional")
+  let seen : Array[() -> Bool] = []
+  let ran = signals::ref_new(false)
+  place.on_sight(fn(_) {
+    if observe { s.put(300.0) } else { s.spring_to(300.0) }
+    seen.push(s.moved_since_layout())
+    if change { height.set(1210.0) }
+    if queue { v.after_layout(fn() { ran.v = true }) |> ignore }
+  })
+  sms_step(tree, 32.0)
+  sms_check(seen.length() == 1 && seen[0]() && s.drawn_now() == 300.0, "the sight handler moved the other column")
+  if change || queue {
+    sms_check(!ran.v && tree.after_pending() == queue, "the callback waits for the next layout")
+    sms_check(tree.due || tree.after_pending(), "still awaiting placement")
+    sms_check(s.moved_since_layout()(), "a sight handler left layout work")
+    sms_step(tree, 48.0)
+    sms_check(ran.v == queue, "queued work finished")
+  }
+  sms_check(!s.moved_since_layout()() && seen[0](), "the frame must deliver the sight handler's offset")
+  tree.dispose()
+}
+
+///|
+test "moved_since_layout delivers a sight handler's put after the observers" {
+  msl_sight_tree(observe=true)
+}
+
+///|
+test "moved_since_layout delivers a sight handler's reduced spring without observers" {
+  msl_sight_tree()
+}
+
+///|
+test "moved_since_layout waits for layout or a callback requested by a sight handler" {
+  msl_sight_tree(change=true)
+  msl_sight_tree(queue=true)
+}
