@@ -13199,14 +13199,39 @@ fn view_wants_extra_fingers() -> Bool {
 }
 
 ///|
+/// Only scrolling can begin on the last sample of a flick or with a second finger down.
+/// Keep the original order and generation of the candidates found at press time.
+fn view_scroll_claimers(tree : view::Tree, chain : Array[(view::NodeId, Int)]) -> Array[(view::NodeId, Int)] {
+  let open = match view_held.v {
+    Some(ViewHeld::Node(_)) | Some(.Nowhere) | Some(.Caught(_, _)) => true
+    Some(.Dragging(id, _)) => tree.yields(id)
+    _ => false
+  }
+  let scrolls : Array[(view::NodeId, Int)] = []
+  if open {
+    for e in chain { if tree.claims_scroll(e.0) { scrolls.push(e) } }
+  }
+  scrolls
+}
+
+///|
 /// The hold now (a press of a node's, a gesture's not its own yet, an old view's, nobody's) taken over at
 /// (x, y) at `at` by what holds what it went down on, where one says it takes it as it has moved so far
 /// (Tree::claimer_of): what had it called off (a node's press let go unpressed; a gesture's told Off; the old view's told
 /// the press is called off, as the host calls one off), the rest of it that one's,
 /// down where it went down, moved to where it is now. Whether it was.
-fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
+fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double, released~ : Bool = false) -> Bool {
   guard view_down.v is Some((x0, y0, chain, events)) else { return false }
-  guard tree.claimer_of(chain, x - x0, y - y0) is Some(id) else { return false }
+  let dx = x - x0
+  let dy = y - y0
+  let candidates = if released {
+    let slop = touch_slop()
+    if dx.abs() <= slop && dy.abs() <= slop { return false }
+    view_scroll_claimers(tree, chain)
+  } else {
+    chain
+  }
+  guard tree.claimer_of(candidates, dx, dy) is Some(id) else { return false }
   view_down.v = None
   view_down_slot0.v = false
   let scrolls = tree.claims_scroll(id)
@@ -13278,12 +13303,21 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   }
   // (down where it went down, its events since its own: how fast it goes from them, Drag's `vy`; this move told next)
   let before = events.copy()
-  if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
+  if released {
+    // A real move already took a slot in the bounded history. Reserve the same slot for Up.
+    if before.length() == view_down_most { collections::arr_remove(before, 0) |> ignore }
+  } else if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
   view_with_pointer_down(fn() { tree.drag_at(id, .Down, x0, y0, at, finger=0, track=before) })
-  view_dragged(tree, id, x, y, at, 0)
-  h_frame_owed()
+  if released {
+    // Feed the last displacement to the scroller without acknowledging a live move to the host.
+    // The normal Up below ends this same drag.
+    tree.drag_at(id, .Moved, x, y, at, finger=0) |> ignore
+  } else {
+    view_dragged(tree, id, x, y, at, 0)
+    h_frame_owed()
+  }
   true
 }
 
@@ -13910,36 +13944,27 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       Some((x, y, tree.claimers_at(x, y, from?=from, there=fn(id) { old_wheel_there(id, x, y) }), [(at, x, y)]))
     })
   } else if kind == 2 || kind == 3 || kind == 18 {
-    view_forget_claims()
+    // A single finger may first cross the scroll threshold in the Up sample itself.
+    if kind == 2 && by == 1 && !view_touch_joined.v && view_down_slot0.v && view_claimed(tree, x, y, at, released=true) {
+      view_nothing_down.v = None
+    } else {
+      view_forget_claims()
+    }
   } else if kind == 4 {
     // (a second finger down before anything took the press (a press's, a gesture's waiting on its slop, nobody's):
     // what of what may take it over scrolls kept for either finger to set scrolling as it moves (view_claimed,
     // view_claimed_second); nothing else (a page's edge, a row swiped across, a node's own drag) takes two fingers)
-    let open = match view_held.v {
-      Some(ViewHeld::Node(_)) | Some(.Nowhere) | Some(.Caught(_, _)) => true
-      Some(.Dragging(id, _)) => tree.yields(id)
-      _ => false
-    }
     match view_down.v {
-      Some((x0, y0, chain, events)) if open => {
-        let scrolls : Array[(view::NodeId, Int)] = []
-        for e in chain { if tree.claims_scroll(e.0) { scrolls.push(e) } }
-        if scrolls.length() > 0 {
+      Some((x0, y0, chain, events)) => {
+        let scrolls = view_scroll_claimers(tree, chain)
+        if !scrolls.is_empty() {
           view_down.v = Some((x0, y0, scrolls, events))
           view_down2.v = Some((x, y, [(at, x, y)]))
         } else {
-          view_down.v = None
-          view_down_slot0.v = false
-          view_down2.v = None
-          view_down_extra.clear()
+          view_forget_claims()
         }
       }
-      _ => {
-        view_down.v = None
-        view_down_slot0.v = false
-        view_down2.v = None
-        view_down_extra.clear()
-      }
+      Option::None => view_forget_claims()
     }
   } else if kind == 1 {
     // (its last events alone, as many as how fast it goes is told from: Tracker's; none where nothing may take it over)

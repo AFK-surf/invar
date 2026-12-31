@@ -1,0 +1,192 @@
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn flick_list(s : view::Scroll, row : (view::View) -> Unit, platform~ : Int = 1) -> Tester {
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, scroll=s, fn(col) {
+      col.box(fn(b) { row(b.height(2000.0).shrink(0.0)) })
+    })
+  }, w=300.0, h=400.0, platform=platform)
+  t.draw()
+  t
+}
+
+///|
+fn flick_released() -> Unit {
+  debug_assert(view_down.v is None && !view_down_slot0.v && view_down2.v is None && view_down_extra.is_empty(), "pending claim")
+  debug_assert(view_held.v is None && view_nothing_down.v is None && view_fingers_extra.is_empty(), "pointer still held")
+}
+
+///|
+fn flick_path(platform : Int, delay : Double, moved : Bool, samples~ : Int = 0) -> (Double, Double) {
+  let s = view::Scroll::new()
+  let t = flick_list(s, fn(_) { }, platform~)
+  let at = t.time()
+  t.touch_raw(0, 41, 150.0, 285.0, at)
+  for i in 0..<samples {
+    t.touch_raw(1, 41, 150.0, 285.0 - (i % 5).to_double(), at + (i + 1).to_double() * 4.0)
+  }
+  if moved { t.touch_raw(1, 41, 150.0, 215.0, at + delay) }
+  t.touch_raw(2, 41, 150.0, 215.0, at + delay)
+  flick_released()
+  t.frame_at(at + delay)
+  let start = s.drawn_now()
+  debug_assert(!s.in_hand(), "still scrolling by hand")
+  t.frame_at(at + delay + 64.0)
+  let after = s.drawn_now()
+  t.dispose()
+  (start, after)
+}
+
+test "fast flick: the up sample moves the list and flings just like a move at the same time" {
+  for platform in [1, 2] {
+    for delay in [14.0, 200.0] {
+      let (start, after) = flick_path(platform, delay, false)
+      debug_assert((start, after) == flick_path(platform, delay, true), "different path at \{delay} ms")
+      debug_assert(start > 0.0 && start < 70.0, "release at \{start}")
+      debug_assert(if delay == 14.0 { after > 70.0 } else { after == start }, "after \{delay} ms at \{after}")
+    }
+  }
+}
+
+test "fast flick: the last sample counts toward the same velocity history limit as a move" {
+  let samples = view_down_most - 1
+  let delay = samples.to_double() * 4.0 + 14.0
+  debug_assert(flick_path(1, delay, false, samples~) == flick_path(1, delay, true, samples~), "different fling after a full history")
+}
+
+test "fast flick: the same button taps inside slop and scrolls past it without reporting a move" {
+  let taps = signals::ref_new(0)
+  let moves = signals::ref_new(0)
+  let s = view::Scroll::new()
+  let t = flick_list(s, fn(b) { b.on_press(fn() { taps.v += 1 }) |> ignore })
+  hostapi::host().finger_followed = fn() { moves.v += 1 }
+  // A tap at the threshold, a cancelled flick, then a flick ending inside the same button.
+  for i, y in [285.0 - touch_slop(), 215.0, 215.0] {
+    let at = t.time()
+    t.touch_raw(0, 47, 150.0, 285.0, at)
+    t.touch_raw(1, 47, 150.0, 280.0, at + 6.0)
+    t.touch_raw(if i == 1 { 3 } else { 2 }, 47, 150.0, y, at + 14.0)
+    flick_released()
+    t.frame_at(at + 80.0)
+    debug_assert(taps.v == 1 && moves.v == 0, "taps=\{taps.v}, followed=\{moves.v}")
+    debug_assert(if i == 2 { s.drawn_now() > 70.0 } else { s.drawn_now() == 0.0 }, "scroll=\{s.drawn_now()}")
+  }
+  t.dispose()
+}
+
+test "fast flick: a diagonal move over a tap gesture can turn into a scroll on move or up" {
+  for moved in [false, true] {
+    let s = view::Scroll::new()
+    let t = flick_list(s, fn(b) { b.gesture(touch_slop(), tap=fn(_) { panic("unexpected tap") }) |> ignore })
+    let at = t.time()
+    t.touch_raw(0, 41, 150.0, 285.0, at)
+    t.touch_raw(1, 41, 160.0, 276.0, at + 6.0)
+    if moved { t.touch_raw(1, 41, 160.0, 230.0, at + 12.0) }
+    t.touch_raw(2, 41, 160.0, 215.0, at + 16.0)
+    flick_released()
+    t.frame_at(at + 80.0)
+    debug_assert(s.drawn_now() > 70.0, "scroll=\{s.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "fast flick: only the accepting scroll gets the last sample and a single end" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(root) {
+    root.fill().on_drag(fn(d) {
+      seen.push(d.kind.to_string())
+      if d.kind == view::DragIs::Up { debug_assert((d.vy() + 5.0).abs() < 1.0e-9, "velocity=\{d.vy()}") }
+    }, whole=true)
+    .claims(fn(_, dy) { dy < -10.0 }, scrolls=true)
+    .box(fn(row) {
+      row.fill().on_drag(fn(_) { panic("swipe") }, whole=true)
+      .claims(fn(_, _) { panic("asked for a swipe on up") }, before=true)
+      .box(fn(b) {
+        b.fill().gesture(touch_slop(), drag=fn(d) { seen.push("child \{d.kind.to_string()}") }) |> ignore
+      })
+    })
+  }, w=300.0, h=400.0, platform=1)
+  t.draw()
+  let at = t.time()
+  t.touch_raw(0, 41, 150.0, 285.0, at)
+  t.touch_raw(2, 41, 150.0, 215.0, at + 14.0)
+  flick_released()
+  debug_assert(seen == ["child Off", "Down", "Moved", "Up"], "events=\{seen.join(", ")}")
+  t.dispose()
+}
+
+test "fast flick: a drag or a recognized hold keeps its release" {
+  for hold in [false, true] {
+    let seen : Array[String] = []
+    let s = view::Scroll::new()
+    let t = flick_list(s, fn(b) {
+      b.gesture(touch_slop(), drag=fn(d) { seen.push(d.kind.to_string()) }, hold=(300.0, fn(_) { seen.push("hold") })) |> ignore
+    })
+    let at = t.time()
+    t.touch_raw(0, 41, 150.0, 285.0, at)
+    if hold {
+      t.frame_at(at + 320.0)
+    } else {
+      t.touch_raw(1, 41, 165.0, 284.0, at + 6.0)
+    }
+    t.touch_raw(2, 41, 165.0, 215.0, t.time() + 14.0)
+    flick_released()
+    t.frame_at(t.time() + 80.0)
+    debug_assert(seen == [if hold { "hold" } else { "Down" }, "Up"] && s.drawn_now() == 0.0, "events=\{seen.join(", ")}")
+    t.dispose()
+  }
+}
+
+test "fast flick: a raw drag keeps the pointer from its first sample" {
+  let seen : Array[String] = []
+  let s = view::Scroll::new()
+  let t = flick_list(s, fn(b) {
+    b.on_drag(fn(d) { seen.push(d.kind.to_string()) }) |> ignore
+  })
+  let at = t.time()
+  t.touch_raw(0, 41, 150.0, 285.0, at)
+  t.touch_raw(2, 41, 150.0, 215.0, at + 14.0)
+  flick_released()
+  t.frame_at(at + 80.0)
+  debug_assert(seen == ["Down", "Up"] && s.drawn_now() == 0.0, "events=\{seen.join(", ")}")
+  t.dispose()
+}
+
+test "fast flick: the last finger of a multi-touch sequence cannot start a scroll" {
+  for order in [[41, 42, 43], [43, 42, 41], [43, 41, 42]] {
+    let s = view::Scroll::new()
+    let t = flick_list(s, fn(_) { })
+    let at = t.time()
+    for i in 0..<3 { t.touch_raw(0, 41 + i, 100.0, 285.0, at + i.to_double()) }
+    debug_assert(view_down2.v is Some(_) && !view_down_extra.is_empty(), "three pending fingers")
+    for i, id in order { t.touch_raw(2, id, 100.0, 215.0, at + 10.0 + i.to_double()) }
+    flick_released()
+    t.frame_at(at + 80.0)
+    debug_assert(s.drawn_now() == 0.0, "scroll=\{s.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "fast flick: an input field keeps a word it has already selected" {
+  let s = view::Scroll::new()
+  let f = Field::new(text="hello world sample text")
+  let t = flick_list(s, fn(row) {
+    row.box(fn(b) {
+      b.over_xy(20.0, 200.0).width(260.0)
+      field(b, f, label="field", font_size=17.0, max_lines=4) |> ignore
+    })
+  }, platform=2)
+  let at = t.time()
+  t.touch_raw(0, 41, 80.0, 210.0, at)
+  t.run_for(long_press_ms + 20.0)
+  let word = f.selection()
+  debug_assert(word.0 != word.1, "long press selected nothing")
+  t.touch_raw(2, 41, 80.0, 135.0, t.time() + 12.0)
+  flick_released()
+  t.frame_at(t.time() + 80.0)
+  debug_assert(f.selection() == word && s.drawn_now() == 0.0, "field lost its hold")
+  t.dispose()
+}
