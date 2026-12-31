@@ -1166,7 +1166,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     // last said holding, as an old view's list is dragged; said before `make`, so what `make` says of it stands)
     root.tree.pointer_drags_scroll(fn() { desk.mouse_drags })
     view_focus_asks(tree)
-    make(root)
+    view::with_struct_site_tracking(fn() { make(root) })
     root.reacts(fn() { view_words_style() }, fn(_s) {
       match made.v {
         Some(tree) => tree.words_again()
@@ -1390,6 +1390,9 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   t.on_old_scroll(fn() { old_list_under_pointer(g()) != 0 }, there=fn(id, x, y) { old_wheel_there(id, x, y) })
   // (its work by part, for the hangs found in it: journal.pion, @hostapi.work_part's clock and note)
   t.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
+  t.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
   view_app.v = Some(t)
   view_hits_seen.v = t.covers_said()
   view_scroll_hits_seen.v = t.scroll_covers_said()
@@ -15004,6 +15007,7 @@ fn view_event_said(
   // (the outermost event between frames, into the window thread's journal: journal.pion; one in a frame is the frame's)
   let journaled = event_depth.v == 0 && !frame_running.v
   let start = if recording || journaled { work_now() } else { 0.0 }
+  let start_epoch = if journaled { journal_detail_epoch.v } else { 0 }
   let c0 = if journaled { work_thread_cpu() } else { -1.0 }
   let tree = if recording {
     match on {
@@ -15056,7 +15060,14 @@ fn view_event_said(
   // A resource whose readers changed between this event's separate signal flushes can be released only once all of
   // the event has run. An event inside a frame leaves its handovers for the frame's end instead.
   if event_depth.v == 0 && !frame_running.v {
-    frame_afters_run()
+    let note_event = journaled && (journal_detail_listening() || hostapi::work_tap_active())
+    if !frame_afters.v.is_empty() || !event_afters.is_empty() {
+      if note_event {
+        hostapi::work_part(fn() { "event/afters" }, fn() { frame_afters_run() })
+      } else {
+        frame_afters_run()
+      }
+    }
     let deferred = match on {
       Some((t, _)) => t.event_settle_deferred()
       Option::None =>
@@ -15066,16 +15077,24 @@ fn view_event_said(
       }
     }
     if !more && !deferred {
-      view_flush_glyphs_ahead()
+      if journaled && (journal_detail_listening() || hostapi::work_tap_active()) {
+        hostapi::work_part(fn() { "event/glyphs_ahead" }, fn() { view_flush_glyphs_ahead() })
+      } else {
+        view_flush_glyphs_ahead()
+      }
     }
   }
   // (what after_frame_app was told: as the outermost event ends outside any frame, app.pion app_afters_run)
   if event_depth.v == 0 && frame_depth.v == 0 && !frame_running.v && !app_afters.is_empty() {
-    app_afters_run()
+    if journaled && (journal_detail_listening() || hostapi::work_tap_active()) {
+      hostapi::work_part(fn() { "event/app_afters" }, fn() { app_afters_run() })
+    } else {
+      app_afters_run()
+    }
   }
   frame_meter_close(metered)
   if journaled {
-    journal_event(what, start, c0=c0)
+    journal_event(what, start, c0=c0, start_epoch=start_epoch)
   }
   if recording {
     let elapsed = work_now() - start

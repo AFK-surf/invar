@@ -1012,6 +1012,9 @@ pub struct Tree {
   frame_cursor : WorkCursor
   mut said_count : Int
   mut timed : Option[(() -> Double, (String, Double) -> Unit)]
+  mut struct_detail : Option[(String, Double, Int, Int, Int) -> Unit]
+  mut struct_sites : Option[Array[String]]
+  mut struct_site_map : Option[collections::OrderedMap[String, Int]]
   mut structuring : Int
   mut bindings_timing : Int
   mut measured_ms : Double
@@ -1860,6 +1863,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     after_boxes_next: 0,
     boxes_one_by_one: 0,
     timed: Option::None,
+    struct_detail: Option::None,
+    struct_sites: Option::None,
+    struct_site_map: Option::None,
     structuring: 0,
     bindings_timing: 0,
     measured_ms: 0.0,
@@ -3127,9 +3133,171 @@ fn Tree::part_ended(self : Tree, what : String, t0 : Double) -> Unit {
 }
 
 ///|
+let struct_sites_tracking : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Run `f` with structural builder site interning enabled for trees constructed inside `f` even before
+/// `Tree::structure_detailed_by` is attached.
+pub fn with_struct_site_tracking[T](f : () -> T) -> T {
+  struct_sites_tracking.v = struct_sites_tracking.v + 1
+  let r = f()
+  struct_sites_tracking.v = struct_sites_tracking.v - 1
+  r
+}
+
+///|
+/// Optional detail recorder for outermost `Tree::structure_done` segments (used by `ui`'s hang journal):
+/// `took` receives `(site, wall_ms, made, let_go, changes)` for segments lasting at least 1.0 ms.
+pub fn Tree::structure_detailed_by(
+  self : Tree,
+  by : Option[(String, Double, Int, Int, Int) -> Unit],
+) -> Unit {
+  self.struct_detail = by
+}
+
+///|
+let struct_sites_most : Int = 1024
+
+///|
+fn struct_site_kind_name(kind : Int) -> String {
+  match kind {
+    1 => "show"
+    2 => "pick"
+    3 => "each"
+    4 => "each_of"
+    5 => "react"
+    _ => "struct"
+  }
+}
+
+///|
+fn struct_loc_is_safe(loc : String) -> Bool {
+  let n = loc.length()
+  if n < 7 || n > 96 {
+    return false
+  }
+  let mut pos = 0
+  let mut seen_colon = false
+  let mut digits = 0
+  let mut stem_len = 0
+  let mut prev = ' '
+  let mut ring0 = ' '
+  let mut ring1 = ' '
+  let mut ring2 = ' '
+  let mut ring3 = ' '
+  let mut ring4 = ' '
+  while pos < n {
+    let is_first = pos == 0
+    let (ch, next) = utf16::cursor_step(loc, pos)
+    pos = next
+    if !seen_colon {
+      if is_first && ch == '/' {
+        return false
+      }
+      if ch == ':' {
+        if stem_len < 6 {
+          return false
+        }
+        if ring0 != '.' || ring1 != 'p' || ring2 != 'i' || ring3 != 'o' || ring4 != 'n' {
+          return false
+        }
+        seen_colon = true
+      } else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == '-' {
+        if (prev == '.' && ch == '.') || (prev == '/' && ch == '/') {
+          return false
+        }
+        if ch == '/' {
+          stem_len = 0
+        } else {
+          stem_len += 1
+        }
+        ring0 = ring1
+        ring1 = ring2
+        ring2 = ring3
+        ring3 = ring4
+        ring4 = ch
+        prev = ch
+      } else {
+        return false
+      }
+    } else if ch >= '0' && ch <= '9' {
+      digits += 1
+    } else {
+      return false
+    }
+  }
+  seen_colon && digits > 0
+}
+
+///|
+fn Tree::struct_site_intern(self : Tree, kind : Int, loc : String) -> Int {
+  if loc == "" {
+    return kind << 16
+  }
+  if self.struct_detail is None && struct_sites_tracking.v <= 0 {
+    return kind << 16
+  }
+  if !struct_loc_is_safe(loc) {
+    return kind << 16
+  }
+  let map = match self.struct_site_map {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+      self.struct_site_map = Some(m)
+      m
+    }
+  }
+  match map.get(loc) {
+    Some(id) => (kind << 16) | id
+    Option::None => {
+      let sites = match self.struct_sites {
+        Some(s) => s
+        Option::None => {
+          let s : Array[String] = []
+          self.struct_sites = Some(s)
+          s
+        }
+      }
+      if sites.length() >= struct_sites_most {
+        return kind << 16
+      }
+      sites.push(loc)
+      let id = sites.length()
+      map.set(loc, id)
+      (kind << 16) | id
+    }
+  }
+}
+
+///|
+fn Tree::struct_site_label(self : Tree, code : Int) -> String {
+  let kind = struct_site_kind_name((code >> 16) & 0xFFFF)
+  let id = code & 0xFFFF
+  match self.struct_sites {
+    Some(sites) if id >= 1 && id <= sites.length() => kind + " " + sites[id - 1]
+    _ => kind
+  }
+}
+
+///|
 /// `f`, a structure's change, done: timed as the tree's structures where it is the outermost.
 fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
-  let t0 = if self.structuring == 0 { self.part_began() } else { -1.0 }
+  self.structure_done_site(0, f)
+}
+
+///|
+fn Tree::structure_done_site(self : Tree, site : Int, f : () -> Unit) -> Unit {
+  let outer = self.structuring == 0
+  let t0 = if outer { self.part_began() } else { -1.0 }
+  let mut made0 = 0
+  let mut let_go0 = 0
+  let mut changes0 = 0
+  if t0 >= 0.0 && self.struct_detail is Some(_) {
+    made0 = self.work.made
+    let_go0 = self.work.let_go
+    changes0 = self.work.structure
+  }
   self.meter.enter()
   self.structuring += 1
   // (what it makes follows nothing the watch that told it follows, yet a bare read as a box is made in it is still
@@ -3139,7 +3307,22 @@ fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
   signals::pop_untracked(was_sub)
   self.structuring -= 1
   self.meter.exit()
-  self.part_ended("tree structures", t0)
+  guard t0 >= 0.0 else { return }
+  if self.timed is Some((now, took)) {
+    let ms = now() - t0
+    let detail_snap = if ms >= 1.0 {
+      match self.struct_detail {
+        Some(detail) => Some((detail, self.struct_site_label(site), self.work.made - made0, self.work.let_go - let_go0, self.work.structure - changes0))
+        Option::None => Option::None
+      }
+    } else {
+      Option::None
+    }
+    took("tree structures", ms)
+    if detail_snap is Some((detail, label, made_d, let_go_d, changes_d)) {
+      detail(label, ms, made_d, let_go_d, changes_d)
+    }
+  }
 }
 
 ///|
@@ -3184,6 +3367,7 @@ pub fn Tree::alive(self : Tree) -> Int {
 //   kept: time — the clock it was made with (Tree::new), of whoever made it
 //   kept: host_clock — whether advances are on the host's clock (Tree::new), a query holding nothing of the tree
 //   kept: timed — what times its work (Tree::timed_by), said and unsaid by whoever times it; read of a tree let go of
+//   kept: struct_detail — what records slow structure rebuild details (Tree::structure_detailed_by), said and unsaid by whoever times it
 ///|
 /// The whole tree let go: every node's scope stopped, what goes with it run, callbacks and measures dropped.
 pub fn Tree::dispose(self : Tree) -> Unit {
@@ -3257,6 +3441,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.owning_depth = 0
   self.owning_at.clear()
   self.owning_gen.clear()
+  self.struct_sites = Option::None
+  self.struct_site_map = Option::None
   // clear phys_id-keyed side tables on Tree::dispose so entries never leak
   glass_edge_solid_hooks.remove(self.phys_id)
   if self.has_words_commit_hook {
@@ -4842,6 +5028,7 @@ fn Tree::structured[T : Eq](
   react_at~ : Int = -1,
   react_gen~ : Int = 0,
   in_window~ : Bool = false,
+  site~ : Int = 0,
 ) -> () -> Unit {
   let at_start = at_start.unwrap_or(true)
   let draws = draws.unwrap_or(true)
@@ -4857,7 +5044,7 @@ fn Tree::structured[T : Eq](
     cell.read(v, same)
   }, fn(change) {
     then(cell.commit(change))
-  }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen, in_window=in_window)
+  }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen, in_window=in_window, site=site)
 }
 
 ///|
@@ -4901,7 +5088,8 @@ fn StructuredState::settle(self : StructuredState) -> Unit {
       st.set_last(v)
       if st.live() {
         let then = st.then
-        tree.structure_done(fn() {
+        let site_code = if st.react_at() >= 0 { 5 << 16 } else { st.react_gen() }
+        tree.structure_done_site(site_code, fn() {
           let was = answered.v
           answered.v = true
           w.in_context(fn() { st.invoke_then(then, v) })
@@ -4948,7 +5136,8 @@ fn StructuredState::on_changed(self : StructuredState, from_answer : Bool) -> Un
       st.set_last(v)
       if st.live() {
         let then = st.then
-        tree.structure_done(fn() {
+        let site_code = if st.react_at() >= 0 { 5 << 16 } else { st.react_gen() }
+        tree.structure_done_site(site_code, fn() {
           let was = answered.v
           answered.v = was || quiet
           transition_again(scopes, fn() { w.in_context(fn() { st.invoke_then(then, v) }) })
@@ -5013,14 +5202,16 @@ fn Tree::structured_by(
   react_at~ : Int = -1,
   react_gen~ : Int = 0,
   in_window~ : Bool = false,
+  site~ : Int = 0,
 ) -> () -> Unit {
+  let packed_gen = if react_at < 0 && site > 0 { site } else { react_gen }
   let st : StructuredState = StructuredState::{
     tree: self,
     read: read,
     then: then,
     watch: signals::Watch::none(),
     moved: empty_transition_scopes,
-    last_gen: pack_i32_pair(0, react_gen),
+    last_gen: pack_i32_pair(0, packed_gen),
     flags_at: pack_i32_pair(structured_live | (if draws { structured_draws } else { 0 }) | (if in_window { structured_in_window } else { 0 }), react_at),
   }
   // bind structured_by watch & callbacks inside owner tree room scope
@@ -5053,7 +5244,8 @@ fn Tree::structured_by(
   signals::start_batch()
   let prev_room_start = current_tree_room_ref.v
   current_tree_room_ref.v = self.room_some()
-  self.structure_done(fn() { w.in_context(fn() { st.invoke_then(then, v) }) })
+  let site_code = if st.react_at() >= 0 { 5 << 16 } else { st.react_gen() }
+  self.structure_done_site(site_code, fn() { w.in_context(fn() { st.invoke_then(then, v) }) })
   current_tree_room_ref.v = prev_room_start
   signals::end_batch()
   cause_open.v -= 1
@@ -16354,7 +16546,7 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
   let gone : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   // (made with what holds it: there at once)
   let first = signals::ref_new(true)
-  let stop = slot.tree.structured(in_window=true, when, fn(on) {
+  let stop = slot.tree.structured(in_window=true, site=slot.tree.struct_site_intern(1, loc), when, fn(on) {
     guard slot.alive() else { return }
     match (on, had.v) {
       (true, None) => {
@@ -16609,7 +16801,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
       Option::None => false
     }
   }
-  let stop = slot.tree.structured(in_window=true, which, fn(k) {
+  let stop = slot.tree.structured(in_window=true, site=slot.tree.struct_site_intern(2, loc), which, fn(k) {
     guard slot.alive() else { return }
     // (on its way out: back as what it showed is asked again; else what it shows now waits for that way's end)
     match going.v {
@@ -17172,11 +17364,12 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
     on_len(all.length())
     cur_all.v = prev
   }
+  let each_site = slot.tree.struct_site_intern(3, loc)
   let stop = match kept_hooks {
-    Option::None => slot.tree.structured(in_window=true, items, change)
+    Option::None => slot.tree.structured(in_window=true, site=each_site, items, change)
     // (what is kept read where the items are: a change of it is a change of them)
     Some((keys_of, set_keys)) =>
-    slot.tree.structured(in_window=true, fn() { (items(), keys_of()) }, fn(both) {
+    slot.tree.structured(in_window=true, site=each_site, fn() { (items(), keys_of()) }, fn(both) {
       set_keys(both.1)
       change(both.0)
     })
@@ -17515,7 +17708,7 @@ pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> 
   // (the rows leaving: one whose object comes back as it leaves is the same row, come back)
   let gone_rows : Array[(T, View)] = []
   let tree = st.slot.tree
-  let stop = tree.structured(in_window=true, fn() { TheseItems::{ _0: items() } }, fn(all) {
+  let stop = tree.structured(in_window=true, site=tree.struct_site_intern(4, loc), fn() { TheseItems::{ _0: items() } }, fn(all) {
     tree.holding_boxes_enter()
     each_of_change(st, all._0, rows, gone_rows, row, loc)
     tree.holding_boxes_leave()

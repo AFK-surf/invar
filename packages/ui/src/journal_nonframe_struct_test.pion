@@ -1,0 +1,859 @@
+// Unit and regression tests for non-frame >= 200 ms event attribution and `tree structures` detail attribution in `HangSummary`.
+
+import "codec"
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn jns_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("journal nonframe/struct: " + msg)
+  }
+}
+
+///|
+test "nonframe >= 200ms records touch-up counts, CPU-vs-wait split, and sanitized sub-parts" {
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  let cpu = signals::ref_new(10.0)
+  set_work_clock(Some(fn() { now.v }))
+  thread_cpu_clock.v = Some(fn() { cpu.v })
+
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+
+  // Fast event (< 200 ms) must not be counted.
+  let t_fast = now.v
+  let c_fast = cpu.v
+  now.v += 50.0
+  cpu.v += 40.0
+  journal_event("touch-up", t_fast, c0=c_fast)
+
+  // Slow touch-up (>= 200 ms) with sub-part notes and mostly wait time.
+  let t1 = now.v
+  let c1 = cpu.v
+  journal_notes.set("host/haptic", 180.0)
+  journal_notes.set("tree structures", 45.0)
+  journal_notes.set("private/secret/key", 5.0)
+  now.v += 250.0
+  cpu.v += 30.0
+  journal_event("touch-up", t1, c0=c1)
+
+  // Second slow event with unknown kind is bucketed under "other".
+  let t2 = now.v
+  let c2 = cpu.v
+  now.v += 210.0
+  cpu.v += 200.0
+  journal_event("custom/user-input", t2, c0=c2)
+
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary")
+  let s = summaries[0]
+  jns_check(s.nonframe_over_200() == 2, "two >=200ms events")
+  match s.nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "worst kind touch-up")
+      jns_check(nw.ms == 250.0, "worst ms")
+      jns_check(nw.cpu_ms == 30.0, "worst cpu_ms")
+      jns_check(nw.wait_ms == 220.0, "worst wait_ms")
+      jns_check(nw.note == "host/haptic", "worst note host/haptic")
+      jns_check(nw.note_ms == 180.0, "worst note_ms")
+      jns_check(nw.parts.length() == 3, "three parts kept")
+      jns_check(nw.parts[2].0 == "other", "unknown part sanitized")
+      // Mutating returned parts must not pollute subsequent json() serialization.
+      nw.parts.push(("injected-value", 9.0))
+    }
+    Option::None => jns_check(false, "expected nonframe_worst")
+  }
+  match s.json() {
+    codec::Json::Object(o) => {
+      jns_check(o.get("nonframe_over_200") == Some(codec::Json::number(2.0)), "json count")
+      jns_check(o.get("nonframe_worst_kind") == Some(codec::Json::string("touch-up")), "json worst kind")
+      jns_check(o.get("nonframe_worst_wait_ms") == Some(codec::Json::number(220.0)), "json wait_ms")
+      match o.get("nonframe_worst_parts") {
+        Some(codec::Json::Array(pts)) => {
+          jns_check(pts.length() == 3, "json parts stay isolated from caller mutation")
+        }
+        _ => jns_check(false, "expected nonframe_worst_parts array")
+      }
+      match o.get("nonframe_over_200_by_kind") {
+        Some(codec::Json::Object(bk)) => {
+          jns_check(bk.get("touch-up") == Some(codec::Json::number(1.0)), "by_kind touch-up")
+          jns_check(bk.get("other") == Some(codec::Json::number(1.0)), "by_kind other")
+        }
+        _ => jns_check(false, "expected nonframe_over_200_by_kind object")
+      }
+    }
+    _ => jns_check(false, "HangSummary::json must be Object")
+  }
+
+  // Subsequent clean summary omits nonframe_* keys.
+  journal_said_shown(now.v + 10.0)
+  jns_check(summaries.length() == 2, "second summary")
+  match summaries[1].json() {
+    codec::Json::Object(o) => {
+      jns_check(o.get("nonframe_over_200") is None, "clean summary omits nonframe_over_200")
+      jns_check(o.get("nonframe_worst_kind") is None, "clean summary omits nonframe_worst_kind")
+    }
+    _ => jns_check(false, "second json must be Object")
+  }
+
+  thread_cpu_clock.v = Option::None
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "nonframe buckets preserve all 15 allowlisted kinds plus other without renaming" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let kinds = [
+    "touch-down", "touch-move", "touch-up", "touch-off", "pointer",
+    "key", "wheel", "pinch", "text", "modifiers",
+    "back", "space", "messages", "app-state", "event",
+    "unknown-custom-kind",
+  ]
+  for k in kinds {
+    journal_nonframe_note(k, 210.0, 20.0, empty_journal_notes)
+  }
+  journal_said_shown(1000.0)
+  jns_check(summaries.length() == 1, "one summary")
+  jns_check(summaries[0].nonframe_over_200() == 16, "all 16 events counted")
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      match o.get("nonframe_over_200_by_kind") {
+        Some(codec::Json::Object(bk)) => {
+          jns_check(bk.length() == 16, "all 16 distinct buckets preserved")
+          for k in kinds {
+            let expected = if k == "unknown-custom-kind" { "other" } else { k }
+            jns_check(bk.get(expected) == Some(codec::Json::number(1.0)), "bucket " + expected)
+          }
+        }
+        _ => jns_check(false, "expected by_kind object")
+      }
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "tree structures detail records strictly sanitized site and node deltas" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+
+  journal_struct_detail("each app/chat.pion:42", 18.0, 12, 3, 1)
+  journal_struct_detail("show /Users/demo_user/app/a.pion:42:10 cust@example.pion:note", 10.0, 5, 1, 1)
+  journal_struct_detail("show cust@example.pion:note", 8.0, 4, 0, 1)
+  journal_struct_detail("show ../a.pion:1", 7.0, 3, 0, 1)
+  journal_struct_detail("show a.pion:abc", 6.0, 2, 0, 1)
+  journal_struct_detail("each app/chat.pion:42 user=secret", 5.0, 2, 1, 1)
+  journal_struct_detail("each app/chat.pion:42", 2.0, 2, 1, 1)
+  // Sub-1ms ignored.
+  journal_struct_detail("show app/tiny.pion:1", 0.4, 1, 0, 1)
+
+  jns_check(struct_site_safe("show app/panel.pion:99") == "show app/panel.pion:99", "valid relative path")
+  jns_check(struct_site_safe("show /Users/demo_user/app/a.pion:42:10 cust@example.pion:note") == "show", "abs path + @ rejected")
+  jns_check(struct_site_safe("show cust@example.pion:note") == "show", "@ + non-digit rejected")
+  jns_check(struct_site_safe("show ../a.pion:1") == "show", "dot-dot rejected")
+  jns_check(struct_site_safe("show a.pion:abc") == "show", "non-digit line rejected")
+  jns_check(struct_site_safe("show a.pion:42:10") == "show", "col suffix rejected")
+  jns_check(struct_site_safe("show a/.pion:1") == "show", "empty stem rejected")
+  jns_check(struct_site_safe("show a//b.pion:1") == "show", "double slash rejected")
+  jns_check(struct_site_safe("each app/chat.pion:42 user=secret") == "each", "trailing secret text rejected")
+  jns_check(struct_site_safe("show_other app/a.pion:1") == "struct", "unknown kind prefix")
+
+  journal_said_shown(500.0)
+  jns_check(summaries.length() == 1, "one summary")
+  let s = summaries[0]
+  match s.tree_structures_worst() {
+    Some(sw) => {
+      jns_check(sw.site == "each app/chat.pion:42", "sanitized site: " + sw.site)
+      jns_check(sw.ms == 18.0, "worst ms")
+      jns_check(sw.made == 12, "made")
+      jns_check(sw.let_go == 3, "let_go")
+      jns_check(sw.changes == 1, "changes")
+    }
+    Option::None => jns_check(false, "expected tree_structures_worst")
+  }
+  match s.json() {
+    codec::Json::Object(o) => {
+      jns_check(o.get("tree_struct_slow_count") == Some(codec::Json::number(7.0)), "slow count")
+      jns_check(o.get("tree_struct_worst_site") == Some(codec::Json::string("each app/chat.pion:42")), "json site")
+      jns_check(o.get("tree_struct_worst_made") == Some(codec::Json::number(12.0)), "json made")
+      jns_check(o.get("tree_struct_worst_let_go") == Some(codec::Json::number(3.0)), "json let_go")
+      jns_check(o.get("tree_struct_worst_cpu_ms") is None, "no per-segment cpu_ms")
+      jns_check(o.get("tree_struct_worst_wait_ms") is None, "no per-segment wait_ms")
+      match o.get("tree_struct_by_site") {
+        Some(codec::Json::Array(arr)) => {
+          jns_check(arr.length() == 3, "three distinct sanitized sites: each app/chat.pion:42, show, each")
+        }
+        _ => jns_check(false, "expected tree_struct_by_site array")
+      }
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+
+  // Clean summary omits tree_struct_* keys.
+  journal_said_shown(600.0)
+  match summaries[1].json() {
+    codec::Json::Object(o) => {
+      jns_check(o.get("tree_struct_slow_count") is None, "clean summary omits tree_struct_slow_count")
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "cold-start hang_summary_told activates listening and unsubscribe disables it" {
+  journal_reset()
+  hostapi::work_noted_by(None)
+  hang_tell.v = None
+  hang_summary_tell.v = None
+  let now = signals::ref_new(500.0)
+  set_work_clock(Some(fn() { now.v }))
+  jns_check(hostapi::work_began() < 0.0, "no listener -> work_began < 0")
+
+  // Scoped work tap works independently without subscribing journal listeners.
+  let tap_seen : Array[String] = []
+  hostapi::with_work_tap(fn() { now.v }, fn(w, _ms) { tap_seen.push(w) }, fn() {
+    jns_check(hostapi::work_began() >= 0.0, "tap alone provides clock")
+    hostapi::work_took("tap/only", 2.0)
+  })
+  jns_check(tap_seen.length() == 1 && tap_seen[0] == "tap/only", "tap saw event")
+  jns_check(hostapi::work_began() < 0.0, "after tap -> work_began < 0")
+
+  // Subscribing only hang_summary_told turns listening on.
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  jns_check(hostapi::work_began() >= 0.0, "hang_summary_told(Some) activates listening")
+
+  // Real view_wire_tree + view_event records both tree detail and event/haptic-style part.
+  let open = signals::signal(false)
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.show(fn() { open.get() }, fn(v : view::View) {
+        now.v += 3.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="app/cold.pion:8")
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  view_event(fn() {
+    open.set(true)
+    hostapi::work_part(fn() { "host/haptic" }, fn() { now.v += 210.0 })
+  }, what="touch-up")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one cold-start summary")
+  match summaries[0].tree_structures_worst() {
+    Some(sw) => {
+      jns_check(sw.site == "show app/cold.pion:8", "cold-start struct site: " + sw.site)
+      jns_check(sw.ms == 3.0, "cold-start struct ms")
+    }
+    Option::None => jns_check(false, "expected cold-start tree_structures_worst")
+  }
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "cold-start nonframe kind")
+      jns_check(nw.note == "host/haptic", "cold-start nonframe note: " + nw.note)
+    }
+    Option::None => jns_check(false, "expected cold-start nonframe_worst")
+  }
+
+  // Unsubscribing summary turns listening back off; hangs_told keeps it on until cleared.
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() < 0.0, "hang_summary_told(None) disables listening")
+  hangs_told(Some(fn(_) { () }))
+  jns_check(hostapi::work_began() >= 0.0, "hangs_told(Some) enables listening")
+  hang_summary_told(Some(fn(_) { () }))
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() >= 0.0, "hangs_told keeps listening on")
+  hangs_told(None)
+  jns_check(hostapi::work_began() < 0.0, "both cleared disables listening")
+
+  tree.dispose()
+  set_work_clock(Option::None)
+  journal_reset()
+}
+
+///|
+test "in-event after_frame is attributed to event/afters" {
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  frame_afters.v = []
+  event_afters.clear()
+  let ran = signals::ref_new(false)
+  view_event(fn() {
+    after_frame(fn() {
+      ran.v = true
+      now.v += 225.0
+    })
+  }, what="touch-up")
+  jns_check(ran.v, "after_frame callback ran")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary")
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "after_frame kind")
+      jns_check(nw.note == "event/afters", "after_frame note: " + nw.note)
+      jns_check(nw.note_ms == 225.0, "after_frame note_ms")
+    }
+    Option::None => jns_check(false, "expected nonframe_worst")
+  }
+  hang_summary_told(None)
+  set_work_clock(Option::None)
+  journal_reset()
+}
+
+///|
+test "departing pick with leave preserves pick site" {
+  journal_reset()
+  let now = signals::ref_new(3000.0)
+  let sel = signals::signal(0)
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.pick(fn() { sel.get() }, fn(v : view::View, _k : Int) {
+        now.v += 12.0
+        v.box(fn(_) { () }) |> ignore
+      }, leave=120.0, loc="app/pick_leave.pion:7")
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { now.v }, fn(_, _) { () })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  sel.set(1)
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary")
+  match summaries[0].tree_structures_worst() {
+    Some(sw) => {
+      jns_check(sw.site == "pick app/pick_leave.pion:7", "departing pick site: " + sw.site)
+    }
+    Option::None => jns_check(false, "expected pick tree_structures_worst")
+  }
+  tree.dispose()
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "fast rebuilds do zero CPU clock reads, short events allocate no notes array, away adds no ring notes, and took mutation does not skew counts" {
+  journal_reset()
+  let now = signals::ref_new(2000.0)
+  let cpu_calls = signals::ref_new(0)
+  set_work_clock(Some(fn() { now.v }))
+  thread_cpu_clock.v = Some(fn() {
+    cpu_calls.v += 1
+    10.0
+  })
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+
+  // Dirty dynamic loc in View::show degrades to bare "show" and fast rebuilds never call thread_cpu_clock.
+  let open = signals::signal(false)
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.show(fn() { open.get() }, fn(v : view::View) {
+        now.v += 0.2
+        v.box(fn(_) { () }) |> ignore
+      }, loc="/Users/demo_user/app/a.pion:42:10 cust@example.pion:note")
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  let cpu_before = cpu_calls.v
+  for i in 0..<20 {
+    open.set(i % 2 == 0)
+  }
+  jns_check(cpu_calls.v == cpu_before, "fast <1ms rebuilds must perform 0 thread CPU reads")
+  // Drain notes below 1.0 ms floor: must reuse shared empty_journal_notes (no array allocation).
+  journal_notes.clear()
+  journal_notes.set("event/app_afters", 0.25)
+  let short_notes = journal_take_notes()
+  jns_check(physical_equal(short_notes, empty_journal_notes), "sub-1ms notes reuse empty sentinel")
+
+  // Away background event must not record ring notes via event/app_afters.
+  journal_away.v = true
+  journal_hidden.v = false
+  let ring_before = journal_at[0]
+  view_event(fn() {
+    after_frame_app(fn() { now.v += 205.0 })
+  }, what="touch-up")
+  jns_check(journal_at[0] > ring_before, "away event recorded in ring")
+  let entries = journal()
+  let mut saw_away_work = false
+  let mut saw_event_note = false
+  for e in entries {
+    match e {
+      Entry::Work(w) => {
+        saw_away_work = true
+        for pt in w.notes {
+          if pt.0 == "event/app_afters" || pt.0 == "event/afters" || pt.0 == "event/glyphs_ahead" {
+            saw_event_note = true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  jns_check(saw_away_work, "expected Work entry for away event")
+  jns_check(!saw_event_note, "away event must not attach event/* ring notes")
+  journal_away.v = false
+
+  // Dirty dynamic loc degrades to bare "show" and snapshot happens before took() side effects.
+  let open2 = signals::signal(false)
+  let extra_nodes_in_took = signals::ref_new(false)
+  let tree2 = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.show(fn() { open2.get() }, fn(v : view::View) {
+        now.v += 14.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="/Users/demo_user/app/a.pion:42:10 cust@example.pion:note")
+    }, time=fn() { now.v })
+  })
+  let took_tree_opt : signals::Ref[Option[view::Tree]] = signals::ref_new(Some(tree2))
+  let made_at_took = signals::ref_new(0)
+  tree2.timed_by(Some((fn() { now.v }, fn(what, _ms) {
+    if what == "tree structures" && !extra_nodes_in_took.v {
+      extra_nodes_in_took.v = true
+      match took_tree_opt.v {
+        Some(t) => {
+          made_at_took.v = t.work().made
+          t.root().box(fn(c) {
+            c.box(fn(_) { () }) |> ignore
+            c.box(fn(_) { () }) |> ignore
+          }) |> ignore
+        }
+        Option::None => ()
+      }
+    }
+  })))
+  tree2.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  let made_before = tree2.work().made
+  open2.set(true)
+  let made_after = tree2.work().made
+  took_tree_opt.v = Option::None
+  jns_check(extra_nodes_in_took.v, "took callback ran")
+  jns_check(made_after > made_at_took.v, "took callback added extra nodes")
+  journal_said_shown(now.v)
+  match summaries[0].tree_structures_worst() {
+    Some(sw) => {
+      jns_check(sw.site == "show", "dirty loc degraded to bare show: " + sw.site)
+      jns_check(sw.ms == 14.0, "e2e ms")
+      jns_check(sw.made == made_at_took.v - made_before, "made snapshotted before took() side effects")
+      jns_check(sw.changes >= 1, "changes >= 1")
+    }
+    Option::None => jns_check(false, "expected tree_structures_worst")
+  }
+  tree.dispose()
+  tree2.dispose()
+  thread_cpu_clock.v = Option::None
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "unsubscribe isolates stale notes, in-flight work_part, unsubscribed events, and tap-only tree details" {
+  // (a) Unsubscribed 300ms wheel must not contaminate the next subscription's count or worst event.
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  hang_summary_told(None)
+  view_event(fn() { now.v += 300.0 }, what="wheel")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  view_event(fn() { now.v += 201.0 }, what="touch-up")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for cycle (a)")
+  jns_check(summaries[0].nonframe_over_200() == 1, "unsubscribed wheel excluded: got " + summaries[0].nonframe_over_200().to_string())
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "cycle (a) worst kind: " + nw.kind)
+      jns_check(nw.ms == 201.0, "cycle (a) worst ms: " + nw.ms.to_string())
+    }
+    Option::None => jns_check(false, "cycle (a) expected nonframe_worst")
+  }
+
+  // (b) Stale 330ms host/ime pending before unsubscribe must not become primary cause after resubscribe.
+  journal_reset()
+  now.v = 2000.0
+  set_work_clock(Some(fn() { now.v }))
+  summaries.clear()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  hostapi::work_part(fn() { "host/ime" }, fn() { now.v += 330.0 })
+  hang_summary_told(None)
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  frame_afters.v = []
+  event_afters.clear()
+  view_event(fn() { after_frame(fn() { now.v += 201.0 }) }, what="touch-up")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for cycle (b)")
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "cycle (b) worst kind: " + nw.kind)
+      jns_check(nw.note == "event/afters", "cycle (b) stale note leaked: " + nw.note)
+      jns_check(nw.note_ms == 201.0, "cycle (b) note_ms: " + nw.note_ms.to_string())
+      for p in nw.parts {
+        jns_check(p.0 != "host/ime", "cycle (b) stale host/ime remained in parts")
+      }
+    }
+    Option::None => jns_check(false, "cycle (b) expected nonframe_worst")
+  }
+
+  // (c) Unsubscribing inside an in-flight 280ms event/afters drops that work_part note.
+  journal_reset()
+  now.v = 3000.0
+  set_work_clock(Some(fn() { now.v }))
+  summaries.clear()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  frame_afters.v = []
+  event_afters.clear()
+  view_event(fn() {
+    after_frame(fn() {
+      now.v += 280.0
+      hang_summary_told(None)
+    })
+  }, what="wheel")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  view_event(fn() {
+    after_frame(fn() { now.v += 201.0 })
+  }, what="touch-up")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for cycle (c)")
+  jns_check(summaries[0].nonframe_over_200() == 1, "cycle (c) count: " + summaries[0].nonframe_over_200().to_string())
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "cycle (c) worst kind: " + nw.kind)
+      jns_check(nw.note == "event/afters", "cycle (c) note: " + nw.note)
+      jns_check(nw.note_ms == 201.0, "cycle (c) note_ms: " + nw.note_ms.to_string())
+    }
+    Option::None => jns_check(false, "cycle (c) expected nonframe_worst")
+  }
+
+  // (d) Unsubscribed with_work_tap + 3ms show keeps tap alive without polluting tree_structures_worst.
+  journal_reset()
+  now.v = 4000.0
+  set_work_clock(Some(fn() { now.v }))
+  summaries.clear()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  hang_summary_told(None)
+  let open = signals::signal(false)
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.show(fn() { open.get() }, fn(v : view::View) {
+        now.v += 3.0
+        v.box(fn(_) { () }) |> ignore
+      }, loc="app/tap_only.pion:12")
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  let tap_seen : Array[String] = []
+  hostapi::with_work_tap(fn() { now.v }, fn(w, _ms) { tap_seen.push(w) }, fn() {
+    open.set(true)
+  })
+  jns_check(tap_seen.length() >= 1, "cycle (d) tap still fired while unsubscribed")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for cycle (d)")
+  jns_check(summaries[0].tree_structures_worst() is None, "cycle (d) unsubscribed show leaked into tree_structures_worst")
+
+  tree.dispose()
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "background away and offscreen events drop added event/device notes while preserving other notes and tap" {
+  journal_reset()
+  let now = signals::ref_new(5000.0)
+  set_work_clock(Some(fn() { now.v }))
+  hang_summary_told(Some(fn(_) { () }))
+
+  // Stable background event: host/haptic and host/ime must not land on ring, while tree structures and tap stay.
+  journal_away.v = true
+  journal_hidden.v = false
+  let tap_seen : Array[String] = []
+  let ring_before = journal_at[0]
+  hostapi::with_work_tap(fn() { now.v }, fn(w, _ms) { tap_seen.push(w) }, fn() {
+    view_event(fn() {
+      hostapi::work_part(fn() { "host/haptic" }, fn() { now.v += 5.0 })
+      hostapi::work_part(fn() { "host/ime" }, fn() { now.v += 6.0 })
+      hostapi::work_part(fn() { "tree structures" }, fn() { now.v += 4.0 })
+    }, what="touch-up")
+  })
+  jns_check(tap_seen.length() == 3, "tap saw all 3 parts in background")
+  jns_check(journal_at[0] > ring_before, "background event recorded in ring")
+  let mut saw_bg_struct = false
+  for i in ring_before..<journal_at[0] {
+    match journal_ring.v[i % journal_cap] {
+      Entry::Work(w) => {
+        for pt in w.notes {
+          jns_check(pt.0 != "host/haptic" && pt.0 != "host/ime" && pt.0 != "event/afters" && pt.0 != "event/glyphs_ahead" && pt.0 != "event/app_afters",
+            "background ring leaked note: " + pt.0)
+          if pt.0 == "tree structures" {
+            saw_bg_struct = true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  jns_check(saw_bg_struct, "legitimate background note preserved")
+
+  // Mid-callback flip to away inside after_frame: final away state strips event/afters and host/ime.
+  journal_away.v = false
+  journal_hidden.v = false
+  frame_afters.v = []
+  event_afters.clear()
+  let ring_before2 = journal_at[0]
+  view_event(fn() {
+    hostapi::work_part(fn() { "host/ime" }, fn() { now.v += 4.0 })
+    after_frame(fn() {
+      now.v += 205.0
+      journal_away.v = true
+    })
+  }, what="touch-up")
+  for i in ring_before2..<journal_at[0] {
+    match journal_ring.v[i % journal_cap] {
+      Entry::Work(w) => {
+        for pt in w.notes {
+          jns_check(pt.0 != "host/haptic" && pt.0 != "host/ime" && pt.0 != "event/afters" && pt.0 != "event/glyphs_ahead" && pt.0 != "event/app_afters",
+            "mid-callback away ring leaked note: " + pt.0)
+        }
+      }
+      _ => ()
+    }
+  }
+
+  // Offscreen piece reporting drops added event/device notes while preserving other notes.
+  journal_away.v = false
+  journal_hidden.v = false
+  journal_notes.clear()
+  journal_notes.set("host/haptic", 210.0)
+  journal_notes.set("tree structures", 20.0)
+  let hangs_before = hangs_found.length()
+  journal_report_offscreen_piece(Done::Event("touch-up"), now.v, now.v + 230.0)
+  jns_check(hangs_found.length() == hangs_before + 1, "offscreen hang recorded")
+  let off_notes = hangs_found[hangs_found.length() - 1].contributors[0].notes
+  let mut saw_off_struct = false
+  for pt in off_notes {
+    jns_check(pt.0 != "host/haptic" && pt.0 != "host/ime" && pt.0 != "event/afters" && pt.0 != "event/glyphs_ahead" && pt.0 != "event/app_afters",
+      "offscreen hang leaked note: " + pt.0)
+    if pt.0 == "tree structures" {
+      saw_off_struct = true
+    }
+  }
+  jns_check(saw_off_struct, "offscreen hang kept non-event note")
+
+  journal_away.v = false
+  journal_hidden.v = false
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "hang_summary_told(None) preserves external work_noted_by listener" {
+  // (a) Never subscribed to UI summary: hang_summary_told(None) must not clear external listener.
+  journal_reset()
+  let now = signals::ref_new(100.0)
+  let ext_seen : Array[String] = []
+  hostapi::work_noted_by(Some((fn() { now.v }, fn(w, _ms) { ext_seen.push(w) })))
+  hostapi::work_part(fn() { "ext/one" }, fn() { now.v += 2.0 })
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() >= 0.0, "never-subscribed unsubscribe kept external clock")
+  hostapi::work_part(fn() { "ext/two" }, fn() { now.v += 2.0 })
+  jns_check(ext_seen.length() == 2, "never-subscribed unsubscribe kept external listener: got " + ext_seen.length().to_string())
+
+  // (b) Subscribed UI, then external replaced work_noted_by: hang_summary_told(None) must not clear later external.
+  journal_reset()
+  ext_seen.clear()
+  hang_summary_told(Some(fn(_) { () }))
+  hostapi::work_noted_by(Some((fn() { now.v }, fn(w, _ms) { ext_seen.push(w) })))
+  hostapi::work_part(fn() { "ext/three" }, fn() { now.v += 2.0 })
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() >= 0.0, "replaced listener kept clock after UI unsubscribe")
+  hostapi::work_part(fn() { "ext/four" }, fn() { now.v += 2.0 })
+  jns_check(ext_seen.length() == 2, "replaced listener kept receiving after UI unsubscribe: got " + ext_seen.length().to_string())
+
+  // (c) Subscribed UI, nobody replaced: hang_summary_told(None) still clears journal's own listener.
+  journal_reset()
+  set_work_clock(Some(fn() { now.v }))
+  hang_summary_told(Some(fn(_) { () }))
+  jns_check(hostapi::work_began() >= 0.0, "UI listener active")
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() < 0.0, "UI listener cleared when still owned")
+
+  hostapi::work_noted_by(None)
+  set_work_clock(Option::None)
+  journal_reset()
+}
+
+///|
+test "reacts_by is classified as react instead of struct" {
+  journal_reset()
+  let now = signals::ref_new(6000.0)
+  let sig = signals::signal(0)
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let tree = view::with_struct_site_tracking(fn() {
+    view::Tree::new(fn(root : view::View) {
+      root.reacts_by(fn() { sig.get() }, fn(a, b) { a == b }, fn(_v) {
+        now.v += 7.0
+      }, at_start=false)
+    }, time=fn() { now.v })
+  })
+  tree.timed_by(Some((fn() { now.v }, fn(_, _) { () })))
+  tree.structure_detailed_by(Some(fn(site, wall_ms, made, let_go, changes) {
+    journal_struct_detail(site, wall_ms, made, let_go, changes)
+  }))
+  sig.set(1)
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary for reacts_by")
+  match summaries[0].tree_structures_worst() {
+    Some(sw) => jns_check(sw.site == "react", "reacts_by site must be react, got: " + sw.site)
+    Option::None => jns_check(false, "expected tree_structures_worst for reacts_by")
+  }
+  tree.dispose()
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "background away event filtering happens before Top-4 truncation and covers frame-end" {
+  journal_reset()
+  let now = signals::ref_new(7000.0)
+  set_work_clock(Some(fn() { now.v }))
+  hang_summary_told(Some(fn(_) { () }))
+  journal_away.v = true
+  journal_hidden.v = false
+
+  // Event with 5 larger added event/device notes and 4 smaller legitimate notes:
+  // dropping before Top-4 keeps all 4 legitimate notes.
+  journal_notes.clear()
+  journal_notes.set("event/afters", 50.0)
+  journal_notes.set("event/glyphs_ahead", 40.0)
+  journal_notes.set("event/app_afters", 30.0)
+  journal_notes.set("host/haptic", 25.0)
+  journal_notes.set("host/ime", 20.0)
+  journal_notes.set("tree A", 4.0)
+  journal_notes.set("tree B", 3.0)
+  journal_notes.set("tree C", 2.0)
+  journal_notes.set("tree D", 1.0)
+  let ring_before = journal_at[0]
+  let t0 = now.v
+  now.v += 10.0
+  journal_event("touch-up", t0)
+  jns_check(journal_at[0] > ring_before, "away event recorded")
+  let mut tree_kept = 0
+  for i in ring_before..<journal_at[0] {
+    match journal_ring.v[i % journal_cap] {
+      Entry::Work(w) => {
+        for pt in w.notes {
+          jns_check(!journal_note_is_event_or_device(pt.0), "away event leaked note: " + pt.0)
+          if pt.0 == "tree A" || pt.0 == "tree B" || pt.0 == "tree C" || pt.0 == "tree D" {
+            tree_kept += 1
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  jns_check(tree_kept == 4, "all 4 tree notes must survive Top-4 truncation, got: " + tree_kept.to_string())
+
+  // Background frame-end path also strips added event/device notes before Top-4.
+  journal_notes.clear()
+  journal_notes.set("host/ime", 25.0)
+  journal_notes.set("host/haptic", 15.0)
+  journal_notes.set("tree E", 5.0)
+  let ring_before2 = journal_at[0]
+  let t1 = now.v
+  now.v += 10.0
+  journal_frame_ended(t1)
+  jns_check(journal_at[0] > ring_before2, "away frame-end recorded")
+  let mut saw_tree_e = false
+  for i in ring_before2..<journal_at[0] {
+    match journal_ring.v[i % journal_cap] {
+      Entry::Work(w) => {
+        for pt in w.notes {
+          jns_check(!journal_note_is_event_or_device(pt.0), "away frame-end leaked note: " + pt.0)
+          if pt.0 == "tree E" {
+            saw_tree_e = true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  jns_check(saw_tree_e, "away frame-end preserved legitimate tree E note")
+
+  journal_away.v = false
+  journal_hidden.v = false
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "dual subscription canceling one listener preserves external work_noted_by" {
+  journal_reset()
+  let now = signals::ref_new(8000.0)
+  let ext_seen : Array[String] = []
+  hangs_told(Some(fn(_) { () }))
+  hang_summary_told(Some(fn(_) { () }))
+  hostapi::work_noted_by(Some((fn() { now.v }, fn(w, _ms) { ext_seen.push(w) })))
+  hostapi::work_part(fn() { "ext/before" }, fn() { now.v += 2.0 })
+  hang_summary_told(None)
+  jns_check(hostapi::work_began() >= 0.0, "canceling one of two listeners kept external clock")
+  hostapi::work_part(fn() { "ext/after" }, fn() { now.v += 2.0 })
+  jns_check(ext_seen.length() == 2, "canceling one of two listeners kept external listener: got " + ext_seen.length().to_string())
+  hostapi::work_noted_by(None)
+  hangs_told(None)
+  journal_reset()
+}
+
+///|
+test "event that unsubscribes, sleeps >=200ms, and resubscribes before returning is excluded from nonframe stats" {
+  journal_reset()
+  let now = signals::ref_new(9000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  view_event(fn() {
+    hang_summary_told(None)
+    now.v += 300.0
+    hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  }, what="touch-up")
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary")
+  jns_check(summaries[0].nonframe_over_200() == 0, "epoch-crossed event must not count: got " + summaries[0].nonframe_over_200().to_string())
+  jns_check(summaries[0].nonframe_worst() is None, "epoch-crossed event must not set nonframe_worst")
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
+}

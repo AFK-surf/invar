@@ -57,7 +57,13 @@ fn dv_copy_shown() -> Int { unsafe { c_dv_copy_shown() } }
 fn dv_key_catch(on : Int) -> Unit { unsafe { c_dv_key_catch(on) } }
 fn dv_ime_inset() -> Double { unsafe { c_dv_ime_inset() } }
 fn dv_keep_awake(on : Int) -> Unit { unsafe { c_dv_keep_awake(on) } }
-fn dv_haptic(kind : Int) -> Unit { unsafe { c_dv_haptic(kind) } }
+fn dv_haptic(kind : Int) -> Unit {
+  hostapi::work_part(fn() { "host/haptic" }, fn() { unsafe { c_dv_haptic(kind) } })
+}
 fn dv_ime_action(kind : Int) -> Unit { unsafe { c_dv_ime_action(kind) } }
-fn dv_ime_let_go() -> Unit { unsafe { c_dv_ime_let_go() } }
-fn dv_ime_field_session(session : Int) -> Unit { unsafe { c_dv_ime_field_session(session) } }
+fn dv_ime_let_go() -> Unit {
+  hostapi::work_part(fn() { "host/ime" }, fn() { unsafe { c_dv_ime_let_go() } })
+}
+fn dv_ime_field_session(session : Int) -> Unit {
+  hostapi::work_part(fn() { "host/ime" }, fn() { unsafe { c_dv_ime_field_session(session) } })
+}
