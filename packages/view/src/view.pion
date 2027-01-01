@@ -25405,6 +25405,24 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
 }
 
 ///|
+/// Zero-Content twin of `Tree::drawn_one` for plain text nodes (no inline runs): fills `pw` via `fill_paint_words`
+/// and runs `drawn_one_into` without materializing a 512 B `Content` struct. Returns `None` if not drawn or if the
+/// node has inline runs (caller may fall back to `drawn_one` / `kept_one`).
+pub fn Tree::drawn_one_plain_words(self : Tree, id : NodeId, pw : PaintWords) -> Option[(Double, Double, Double, Double, Double, Double, Double, Double)] {
+  guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
+  let i = self.order_of[id.at]
+  guard i >= 0 && i < self.order.length() else { return Option::None }
+  let n = self.nodes[id.at]
+  match n.content(self, id.at) {
+    Some(c) => if !c.runs.is_empty() { return Option::None }
+    Option::None => if !n.effective_runs().is_empty() { return Option::None }
+  }
+  guard self.drawn_one_into(id) else { return Option::None }
+  self.fill_paint_words(id.at, pw)
+  Some((self.drawn_w, self.drawn_h, self.drawn_x, self.drawn_y, self.drawn_a, self.drawn_s, self.drawn_ux, self.drawn_uy))
+}
+
+///|
 /// Node `id` where it is kept out of sight in a list's row (keep_alive's, a spare slot's), in no order and so none of
 /// Tree::drawn_one's: its content, its laid place across, as drawn_one's, and its scale, as they will be once the row is
 /// shown. None where nothing that holds it is so hidden, or it is left out, lifted or a mark over what flies.

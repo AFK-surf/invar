@@ -388,6 +388,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   }
   prewarm_shapes.clear()
   text_cache.frame = 0
+  text_cache.evict_gen = 0
   text_cache.thinned = -1
   text_cache.seg_thinned = -1
   text_short_reset()

@@ -582,3 +582,68 @@ test "view cycle look resident phase wraps cleanly across zero, period, large mu
   }
   t.dispose()
 }
+
+fn midframe_cycle_run(register : Bool) -> (Bool, Bool, Double) {
+  let target_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let solid_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let registered = signals::ref_new(false)
+  let beat = signals::signal(0)
+  let txt = signals::signal("")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.over_xy(0.0, 0.0).size(200.0, 100.0)
+      col.box(fn(trigger : view::View) {
+        trigger.over_xy(0.0, 0.0).size(80.0, 24.0).words(fn() { txt.get() })
+      })
+      col.box(fn(solid : view::View) {
+        solid.over_xy(0.0, 40.0).size(20.0, 20.0).ground(fn() { 0x2266CCFFL + beat.get().to_int64() * 256L })
+        target_ref.v = Some(solid)
+        solid_id.v = Some(solid.id())
+      })
+    })
+  }, w=200.0, h=100.0, scale=2.0, time=0.0, begun=tester_as_device)
+  // First change frame marks the solid leaf as changing; second consecutive change enters view_direct_leaf.
+  beat.set(1)
+  t.frame_at(16.0)
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  if register {
+    h.glyph = fn(key : Int, out : FixedArray[Double]) {
+      if !registered.v {
+        registered.v = true
+        if target_ref.v is Some(solid) {
+          cycle_look(solid, 800.0, fn(p) { look(alpha=if p < 0.5 { 0.25 } else { 0.75 }) })
+        }
+      }
+      prev_glyph(key, out)
+    }
+  }
+  beat.set(2)
+  txt.set("Q")
+  t.frame_at(32.0)
+  h.glyph = prev_glyph
+  let in_blocks = match solid_id.v {
+    Some(id) => view_blocks.contains(id)
+    Option::None => panic("missing solid_id")
+  }
+  let mut alpha = -1.0
+  for u in t.drawn_instances() {
+    if u[5] == 0.0 && (u[2] - 20.0).abs() < 0.5 && (u[3] - 20.0).abs() < 0.5 && (u[1] - 40.0).abs() < 0.5 {
+      alpha = u[11]
+    }
+  }
+  t.dispose()
+  (registered.v, in_blocks, alpha)
+}
+
+test "view_direct_leaf observes cycle_look registered mid-frame on a subsequent solid leaf" {
+  // Unregistered control must genuinely enter view_direct_leaf on the second consecutive color change.
+  let (ctrl_reg, ctrl_in_blocks, ctrl_alpha) = midframe_cycle_run(false)
+  debug_assert(!ctrl_reg && !ctrl_in_blocks, "control solid leaf must bypass view_blocks via view_direct_leaf")
+  debug_assert((ctrl_alpha - 1.0).abs() < 0.01, "expected control alpha 1.0, got \{ctrl_alpha}")
+  // Mid-frame registration triggered by an earlier glyph must divert the subsequent solid leaf off view_direct_leaf.
+  let (got_reg, got_in_blocks, got_alpha) = midframe_cycle_run(true)
+  debug_assert(got_reg, "mid-frame cycle_look callback must run")
+  debug_assert(got_in_blocks, "mid-frame cycle_look must divert solid leaf back to the block path")
+  debug_assert((got_alpha - 0.25).abs() < 0.01, "expected mid-frame cycle_look alpha 0.25, got \{got_alpha}")
+}

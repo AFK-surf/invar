@@ -704,3 +704,36 @@ test "queued: then runs untracked under a live subscriber and gives it back as i
   stop2()
   t.dispose()
 }
+
+test "drawn_one_plain_words: committed rich-runs snapshot returns None after words mutation before layout" {
+  let node_ref : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(240.0).height(120.0)
+      let v = root.box(fn(b : View) {
+        b.width(120.0).height(32.0).words_runs([text::plain("rich")]) |> ignore
+      })
+      node_ref.v = Some(v)
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(240.0, 120.0, now=0.0)
+  let v = match node_ref.v {
+    Some(x) => x
+    Option::None => abort("missing view")
+  }
+  let id = v.id()
+  let pw = PaintWords::new()
+  debug_assert(t.drawn_one_plain_words(id, pw) is Option::None, "committed rich-runs node must return None")
+  // Mutate to plain words before the next layout pass; the cached snapshot still carries rich runs.
+  v.words("new") |> ignore
+  debug_assert(t.drawn_one_plain_words(id, pw) is Option::None, "dirty node with committed rich-runs snapshot must return None")
+  t.frame(240.0, 120.0, now=16.0)
+  // After clearing runs explicitly and setting plain words, drawn_one_plain_words succeeds.
+  v.words_runs([]) |> ignore
+  v.words("new") |> ignore
+  t.frame(240.0, 120.0, now=32.0)
+  debug_assert(t.drawn_one_plain_words(id, pw) is Some(_), "committed plain node without runs must return Some")
+  debug_assert(pw.words == "new", "expected committed plain words 'new', got \{pw.words}")
+  t.dispose()
+}

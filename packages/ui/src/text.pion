@@ -1138,6 +1138,7 @@ struct TextCache {
   fresh : Array[Int]
   mut generation : Int
   mut forget_gen : Int
+  mut evict_gen : Int
   mut frame : Int
   mut thinned : Int
   // each shape's most recently used layout (Shaped::lay0_id: its slot)
@@ -4247,6 +4248,12 @@ struct NumTable {
   pair_adv : FixedArray[Double]
   // 17-bit mask of alphabet slots already queued into `text_cache.fresh` during this table's lifetime.
   mut fresh_mask : Int
+  // 68-bit mask of (slot, quarter-pixel phase) pairs confirmed resident in `text_cache.glyphs`
+  // at `(fresh_sc, fresh_evict_gen)`: slots 0..15 in `fresh_phase_lo`, slot 16 in `fresh_phase_hi`.
+  mut fresh_phase_lo : Int64
+  mut fresh_phase_hi : Int
+  mut fresh_sc : Double
+  mut fresh_evict_gen : Int
 }
 
 struct NumTableProbeState {
@@ -4279,6 +4286,10 @@ let num_table_rejected : NumTable = NumTable::{
   single_key: FixedArray::make(0, 0),
   pair_adv: FixedArray::make(0, 0.0),
   fresh_mask: 0,
+  fresh_phase_lo: 0L,
+  fresh_phase_hi: 0,
+  fresh_sc: -1.0,
+  fresh_evict_gen: -1,
 }
 
 fn num_char_slot(c : Int, full : Bool) -> Int {
@@ -4499,6 +4510,10 @@ fn num_table_probe_alphabet(alphabet : String, full : Bool, size : Double, weigh
     single_key,
     pair_adv: if mode == 1 { num_table_rejected.pair_adv } else { pair_adv },
     fresh_mask: 0,
+    fresh_phase_lo: 0L,
+    fresh_phase_hi: 0,
+    fresh_sc: -1.0,
+    fresh_evict_gen: -1,
   })
 }
 
@@ -4507,7 +4522,13 @@ let num_table_probe_after : Int = 64
 fn num_table_clear_fresh_masks() -> Unit {
   for f in text_cache.fonts {
     match f.num_table {
-      Some(nt) => nt.fresh_mask = 0
+      Some(nt) => {
+        nt.fresh_mask = 0
+        nt.fresh_phase_lo = 0L
+        nt.fresh_phase_hi = 0
+        nt.fresh_sc = -1.0
+        nt.fresh_evict_gen = -1
+      }
       Option::None => ()
     }
   }
@@ -4525,11 +4546,13 @@ fn num_cert_same(
 }
 
 fn num_table_host_valid(font : FontShapes) -> Bool {
-  let shape_ok = match font.num_table_shape {
-    Some(saved) => physical_equal(hostapi::host().shape, saved)
+  match font.num_table_shape {
+    Some(saved) => {
+      let h = hostapi::host()
+      physical_equal(h.shape, saved) && num_cert_same(font.num_table_cert, h.shape_num_table_ok)
+    }
     Option::None => false
   }
-  shape_ok && num_cert_same(font.num_table_cert, hostapi::host().shape_num_table_ok)
 }
 
 fn num_table_admissible(rtl : Bool, widths : Int, spacing : Double, style : Int) -> Bool {
@@ -4679,8 +4702,7 @@ let num_direct_keys : Array[Int] = Array::make(num_table_max_len, 0)
 fn num_direct_width(words : String, size : Double, weight : Int, style : Int, spacing : Double) -> Double {
   let n = words.length()
   let st = shape_style(style, spacing)
-  guard !text_cache.read_only && num_table_admissible(false, 0, spacing, st) &&
-  !laid_ahead_enabled() else { return -1.0 }
+  guard !text_cache.read_only && num_table_admissible(false, 0, spacing, st) else { return -1.0 }
   words_shaped_in.get()
   let (slot, pct, off) = match effective_cjk(st, Option::None) {
     Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
@@ -4689,7 +4711,120 @@ fn num_direct_width(words : String, size : Double, weight : Int, style : Int, sp
   guard font_shape_entry_peek(size, weight, st, spacing, slot, pct, off, false) is Some(font) &&
   font.num_table is Some(nt) && nt.mode != 3 && num_table_host_valid(font) &&
   !font.map.contains(words) && num_fill_slots(words, n, if nt.full { 16 } else { 10 }) else { return -1.0 }
+  if !text_cache.defer_glyphs {
+    let mut all_fresh = nt.fresh_sc == glyph_draw_scale() && nt.fresh_evict_gen == text_cache.evict_gen
+    if all_fresh {
+      let mask = nt.fresh_mask
+      let slots = num_slot_scratch
+      for i in 0..<n {
+        if (mask & (1 << slots[i])) == 0 {
+          all_fresh = false
+          break
+        }
+      }
+    }
+    if !all_fresh {
+      if laid_ahead_enabled() {
+        return -1.0
+      }
+      // `laid_ahead_enabled()` calls into the host, which may re-enter `shape(...)`
+      // and overwrite `num_slot_scratch` or revoke/replace `font.num_table`.
+      guard !text_cache.read_only && num_table_admissible(false, 0, spacing, st) else { return -1.0 }
+      let (slot2, pct2, off2) = match effective_cjk(st, Option::None) {
+        Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
+        None => (0, 100, 0)
+      }
+      guard font_shape_entry_peek(size, weight, st, spacing, slot2, pct2, off2, false) is Some(font2) &&
+      font2.num_table is Some(nt2) && nt2.mode != 3 && num_table_host_valid(font2) &&
+      !font2.map.contains(words) && num_fill_slots(words, n, if nt2.full { 16 } else { 10 }) else { return -1.0 }
+      return num_expand_slots(n, nt2, num_direct_adv, num_direct_keys)
+    }
+  }
   num_expand_slots(n, nt, num_direct_adv, num_direct_keys)
+}
+
+///|
+/// Exact-phase check for `view_exact_ahead_one_in`: returns true only when `words` fits `tw + 0.5`
+/// and every glyph's exact `(scale slot, quarter-pixel phase)` is already resident in `text_cache.glyphs`.
+/// Verified pairs are cached in `nt.fresh_phase_lo` / `nt.fresh_phase_hi` (0 hash lookups on warm frames).
+fn num_direct_ahead_ready(
+  words : String,
+  size : Double,
+  weight : Int,
+  style : Int,
+  spacing : Double,
+  ox : Double,
+  center : Double,
+  tw : Double,
+  sc : Double,
+) -> Bool {
+  let n = words.length()
+  let st = shape_style(style, spacing)
+  guard !text_cache.read_only && num_table_admissible(false, 0, spacing, st) else { return false }
+  words_shaped_in.get()
+  let (slot, pct, off) = match effective_cjk(st, Option::None) {
+    Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
+    None => (0, 100, 0)
+  }
+  guard font_shape_entry_peek(size, weight, st, spacing, slot, pct, off, false) is Some(font) &&
+  font.num_table is Some(nt) && nt.mode != 3 && num_table_host_valid(font) &&
+  !font.map.contains(words) && num_fill_slots(words, n, if nt.full { 16 } else { 10 }) else { return false }
+  let draw_sc = glyph_draw_scale()
+  guard nt.fresh_sc == draw_sc && nt.fresh_evict_gen == text_cache.evict_gen else { return false }
+  let w_num = num_expand_slots(n, nt, num_direct_adv, num_direct_keys)
+  guard w_num > 0.0 && w_num <= tw + 0.5 else { return false }
+  if text_cache.defer_glyphs {
+    return true
+  }
+  let line_x = ox + words_line_dx(center, w_num)
+  let slots = num_slot_scratch
+  let keys = num_direct_keys
+  let adv = num_direct_adv
+  let mut lo = nt.fresh_phase_lo
+  let mut hi = nt.fresh_phase_hi
+  let mut sl = -1
+  let mut pen = 0.0
+  let mut dirty = false
+  for i in 0..<n {
+    let k = keys[i]
+    let a = adv[i]
+    if k < 0 {
+      pen = pen + a
+      continue
+    }
+    let ci = slots[i]
+    let ph = glyph_sub_of(glyph_qf((line_x + pen) * sc))
+    pen = pen + a
+    let has_bit = if ci < 16 { (lo & (1L << (ci * 4 + ph))) != 0L } else { (hi & (1 << ph)) != 0 }
+    if has_bit {
+      continue
+    }
+    if sl < 0 {
+      sl = glyph_scale_slot_peek(draw_sc)
+      if sl < 0 {
+        return false
+      }
+    }
+    let ck = (k & 0x03FFFFFF) | (sl << 28) | (ph << 26)
+    if !text_cache.glyphs.contains(ck) {
+      if dirty {
+        nt.fresh_phase_lo = lo
+        nt.fresh_phase_hi = hi
+      }
+      return false
+    }
+    if ci < 16 {
+      lo = lo | (1L << (ci * 4 + ph))
+    } else {
+      hi = hi | (1 << ph)
+    }
+    dirty = true
+  }
+  if dirty {
+    nt.fresh_phase_lo = lo
+    nt.fresh_phase_hi = hi
+  }
+  true
 }
 
 fn shape_num_fast_from_slots(
@@ -4724,6 +4859,15 @@ fn shape_num_fast_from_slots(
       return Option::None
     }
     if able && !text_cache.defer_glyphs {
+      let draw_sc = glyph_draw_scale()
+      let ev_gen = text_cache.evict_gen
+      if nt.fresh_sc != draw_sc || nt.fresh_evict_gen != ev_gen {
+        nt.fresh_mask = 0
+        nt.fresh_phase_lo = 0L
+        nt.fresh_phase_hi = 0
+        nt.fresh_sc = draw_sc
+        nt.fresh_evict_gen = ev_gen
+      }
       let lut = num_char_lut
       for i in 0..<n {
         let ci = lut[text.code_unit_at(i)]
@@ -6039,7 +6183,7 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
 
 ///|
 fn laid_ahead_enabled() -> Bool {
-  !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && paint_ahead_able())
+  !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && !text_recording() && hostapi::platform() == 3)
 }
 
 ///|
@@ -6661,6 +6805,7 @@ fn atlas_for(colour : Bool) -> (hostapi::PagedAtlas, Int) {
 fn glyph_gone(k : Int) -> Unit {
   text_cache.glyphs.remove(k)
   shape_glyph_gone(k)
+  text_cache.evict_gen += 1
   glyphs_lost.v = true
   glyph_moves.v += 1
 }

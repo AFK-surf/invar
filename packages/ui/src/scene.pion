@@ -2746,6 +2746,8 @@ fn Ctx::emit_text_line_core(
   let mut last_gy = 0.0
   let mut mono = text_cache.atlas
   let mut last_mono_plot = -1
+  let cs = clip_stack
+  let sq = square_glyph
   let mut ready_hits = 0
   let mut no_glyph_hits = 0
   let mut x_cur = 0.0
@@ -2858,9 +2860,9 @@ fn Ctx::emit_text_line_core(
       // shapes' rects (60-63 and 40-51) among them, no picture, notch, turn or fade: push_inst's)
       if direct {
         // view_blit writes only the square cut at tier zero.
-        square_glyph.blit_to(a, len=inst_size, dst_offset=b)
+        sq.blit_to(a, len=inst_size, dst_offset=b)
         for j in 0..<4 {
-          a[b + 16 + j] = clip_stack[k + j].to_float()
+          a[b + 16 + j] = cs[k + j].to_float()
         }
       } else {
         emit_text_first_clip(a, b, k)

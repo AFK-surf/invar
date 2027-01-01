@@ -1970,9 +1970,10 @@ fn view_exact_ahead(tree : view::Tree) -> Int {
   let prev_x = measuring_origin_x.v
   let prev_known = measuring_origin_known.v
   measuring_origin_known.v = false
+  let all_phases = glyphs_ahead_all_phases()
   let mut seen = 0
   for i, id in ids {
-    let n = view_exact_ahead_one(tree, id, w, h, prev, 0.0)
+    let n = view_exact_ahead_one_in(tree, id, w, h, prev, 0.0, all_phases)
     if n < 0 { far.set(id.at, (id, if i < unshaped { 1.0 } else { -1.0 })) } else { seen = seen + n }
   }
   // (a node with no glyph counted as one: walked to all the same. Those waiting from before come first and are placed
@@ -1984,7 +1985,7 @@ fn view_exact_ahead(tree : view::Tree) -> Int {
     if far.slot_live(i) {
       if done.length() < old && placed + ids.length() + done.length() >= view_ahead_most { break }
       let (id, past) = far.slot_val(i)
-      let n = view_exact_ahead_one(tree, id, w, h, prev, past)
+      let n = view_exact_ahead_one_in(tree, id, w, h, prev, past, all_phases)
       let idle = tree.perf.words_idle
       if n < 0 {
         idle.set(id.at, (id, 0.0, -1.0, 1.0))
@@ -2039,6 +2040,7 @@ fn view_idle_ahead(tree : view::Tree) -> Unit {
     measuring_origin_known.v = false
     let done : Array[Int] = []
     let mut seen = 0
+    let all_phases = glyphs_ahead_all_phases()
     for i in 0..<far.slot_len() {
       if seen >= view_idle_ahead_most || d.time_left() <= 0.0 { break }
       if far.slot_live(i) {
@@ -2047,7 +2049,7 @@ fn view_idle_ahead(tree : view::Tree) -> Unit {
         let n = match tree.drawn_one(id) {
           Some((c, _, _, a, s, ux, _, _)) if a > 0.0 => {
             let (tx, _, tw, _, _) = words_box_of(tree, id, c.w, c.h)
-            if ux + tx != was_x || tw != was_w || s != was_s { view_exact_ahead_one(tree, id, w, h, prev, -1.0) } else { 0 }
+            if ux + tx != was_x || tw != was_w || s != was_s { view_exact_ahead_one_in(tree, id, w, h, prev, -1.0, all_phases) } else { 0 }
           }
           _ => 0
         }
@@ -2101,63 +2103,122 @@ fn view_ahead_too_long(words : String) -> Bool {
 /// view_exact_ahead's for node `id`: how many glyphs it went through; -1, nothing asked for, where it stands past the
 /// window by more than `past` of its size (0: where none of it is seen now), below 0 wherever it stands.
 fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Double, prev : Bool, past : Double) -> Int {
+  view_exact_ahead_one_in(tree, id, w, h, prev, past, glyphs_ahead_all_phases())
+}
+
+///|
+fn view_exact_ahead_one_in(tree : view::Tree, id : view::NodeId, w : Double, h : Double, prev : Bool, past : Double, all_phases : Bool) -> Int {
   // (a list's row kept out of sight is drawn nowhere yet, and nothing in it is measured again as it is shown: asked for
   // now, wherever it is, in the turn of those out of sight)
-  let (c, x, y, a, s, ux, kept) = match tree.drawn_one(id) {
-    Some((c, x, y, a, s, ux, _, _)) => (c, x, y, a, s, ux, false)
-    None => match tree.kept_one(id) {
-      Some((c, ux, s)) => (c, 0.0, 0.0, 0.0, s, ux, true)
-      None => return 0
+  let pw = view_paint_words_cur
+  let mut cw = 0.0
+  let mut ch = 0.0
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut a = 0.0
+  let mut s = 0.0
+  let mut ux = 0.0
+  let mut kept = false
+  let mut runs_content : Option[view::Content] = Option::None
+  match tree.drawn_one_plain_words(id, pw) {
+    Some((w0, h0, x0, y0, a0, s0, ux0, _)) => {
+      cw = w0
+      ch = h0
+      x = x0
+      y = y0
+      a = a0
+      s = s0
+      ux = ux0
+    }
+    None => match tree.drawn_one(id) {
+      Some((c, x0, y0, a0, s0, ux0, _, _)) => {
+        cw = c.w
+        ch = c.h
+        x = x0
+        y = y0
+        a = a0
+        s = s0
+        ux = ux0
+        runs_content = Some(c)
+      }
+      None => match tree.kept_one(id) {
+        Some((c, ux0, s0)) => {
+          cw = c.w
+          ch = c.h
+          s = s0
+          ux = ux0
+          kept = true
+          runs_content = Some(c)
+        }
+        None => return 0
+      }
     }
   }
   if kept && past == 0.0 { return -1 }
   if !(s > 0.0) { return 0 }
-  let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
+  let (tx, ty, tw, th, _) = words_box_of(tree, id, cw, ch)
   view_ahead_laid[0] = ux + tx
   view_ahead_laid[1] = tw
   view_ahead_laid[2] = s
   if !(tw > 0.0 && th > 0.0) { return 0 }
-  if past > 0.0 && !(x < w * (1.0 + past) && y < h * (1.0 + past) && x + c.w * s > -w * past && y + c.h * s > -h * past) { return -1 }
+  if past > 0.0 && !(x < w * (1.0 + past) && y < h * (1.0 + past) && x + cw * s > -w * past && y + ch * s > -h * past) { return -1 }
   if past == 0.0 {
-    if !(a > 0.0 && x < w && y < h && x + c.w * s > 0.0 && y + c.h * s > 0.0) { return -1 }
+    if !(a > 0.0 && x < w && y < h && x + cw * s > 0.0 && y + ch * s > 0.0) { return -1 }
     let (x0, y0, x1, y1) = tree.draw_clip_bounds(id)
     if !(dmax(x + tx * s, dmax(x0, 0.0)) < dmin(x + (tx + tw) * s, dmin(x1, w)) &&
       dmax(y + ty * s, dmax(y0, 0.0)) < dmin(y + (ty + th) * s, dmin(y1, h))) { return -1 }
   }
   let scale = tree.words_scale_of(id)
-  let k = c.words_look
-  let center = words_align_in(c.words_center, c.words_rtl, tw)
+  let (k, w_center, w_rtl, w_breaks, w_tabular, w_face, w_words, w_drawn) = match runs_content {
+    Some(c) => (c.words_look, c.words_center, c.words_rtl, c.words_breaks, c.words_tabular, c.words_face, c.words, c.words_drawn)
+    None => (pw.words_look, pw.words_center, pw.words_rtl, pw.words_breaks, pw.words_tabular, pw.words_face, pw.words, pw.words_drawn)
+  }
+  let center = words_align_in(w_center, w_rtl, tw)
   let ox = ux - glyphs_carried[0] + tx
   let bucket = if s <= 1.0 { 1.0 } else { glyph_zoom_bucket(s) }
   let sc = g().scale * bucket
   let z = words_zoom.v
-  if !c.runs.is_empty() {
-    if c.words == "" || past != 0.0 && view_ahead_too_long(c.words) { return 0 }
-    text_cache.defer_glyphs = true
-    let (r, lay, _) = view_runs_laid(c.runs, k, c.runs_look, tw, scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
-    text_cache.defer_glyphs = prev
-    words_zoom.v = z * bucket
-    let zoomed = rich_zoomed_keys(r, lay)
-    words_zoom.v = z
-    let draw_sc = glyph_draw_scale()
-    for i in 0..<lay.keys.length() {
-      if glyphs_laid.length() >= glyphs_ahead_most { break }
-      if lay.keys[i] < 0 { continue }
-      let (key, at_zoom) = match zoomed {
-        Some(big) if big[i] >= 0 => (big[i], z * bucket)
-        _ => (lay.keys[i], 1.0)
+  match runs_content {
+    Some(c) if !c.runs.is_empty() => {
+      if c.words == "" || past != 0.0 && view_ahead_too_long(c.words) { return 0 }
+      text_cache.defer_glyphs = true
+      let (r, lay, _) = view_runs_laid(c.runs, k, c.runs_look, tw, scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+      text_cache.defer_glyphs = prev
+      words_zoom.v = z * bucket
+      let zoomed = rich_zoomed_keys(r, lay)
+      words_zoom.v = z
+      let draw_sc = glyph_draw_scale()
+      for i in 0..<lay.keys.length() {
+        if glyphs_laid.length() >= glyphs_ahead_most { break }
+        if lay.keys[i] < 0 { continue }
+        let (key, at_zoom) = match zoomed {
+          Some(big) if big[i] >= 0 => (big[i], z * bucket)
+          _ => (lay.keys[i], 1.0)
+        }
+        let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
+        let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
+        laid_ahead_enqueue(key, lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }), ox + dx, sc, at_zoom, draw_sc)
       }
-      let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
-      let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
-      laid_ahead_enqueue(key, lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }), ox + dx, sc, at_zoom, draw_sc)
+      laid_ahead_finish()
+      return lay.keys.length()
     }
-    laid_ahead_finish()
-    return lay.keys.length()
+    _ => ()
   }
-  let shown = c.words_drawn.unwrap_or(c.words)
+  let shown = w_drawn.unwrap_or(w_words)
   if shown == "" || past != 0.0 && view_ahead_too_long(shown) { return 0 }
+  if !k.wrap && s <= 1.0 && z == 1.0 && !w_breaks && !w_rtl && all_phases &&
+  shown.length() >= 2 && shown.length() <= num_table_max_len &&
+  shown.code_unit_at(0) < 128 && num_char_lut[shown.code_unit_at(0)] >= 0 {
+    let size = view_sp(scale, k.size)
+    let style = view_words_style_for(w_tabular, k, face=w_face)
+    let spacing = view_spacing(scale, k)
+    let n = shown.length()
+    if num_direct_ahead_ready(shown, size, k.weight, style, spacing, ox, center, tw, sc) {
+      return n
+    }
+  }
   text_cache.defer_glyphs = true
-  let tl = view_words_drawn_layout(shown, k, scale, tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  let tl = view_words_drawn_layout(shown, k, scale, tw, w_breaks, w_tabular, rtl=w_rtl, face=w_face)
   text_cache.defer_glyphs = prev
   if !k.wrap && tl.xs_raw.is_empty() && s <= 1.0 && z == 1.0 {
     measuring_origin_x.v = ox + words_line_dx(center, tl.w)
@@ -2165,7 +2226,7 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
     return tl.shaped.count()
   }
   words_zoom.v = z * bucket
-  let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
+  let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(w_tabular, k, face=w_face), view_spacing(scale, k))
   words_zoom.v = z
   let draw_sc = glyph_draw_scale()
   // Zoomed glyphs have their own keys. Still charge the full run against the ahead budget.
@@ -5282,6 +5343,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (the paint's own records, each the one there is: glass_paint, clip_stack)
   let gp = glass_paint
   let cs = clip_stack
+  let saved_direct_ok = self.direct_leaf_frame_ok
+  self.direct_leaf_frame_ok = view_blocks_enabled.v && !view_block_poison.v && dr.mode == 0 &&
+  !inst_owners_kept() && !view_slide_moving.v
   // (the window's own paint: what it draws of its sliding pages as their pictures stamped with it, nav_page_layer.pion)
   let npl_walk = if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v { nav_page_layer_walk_begin() } else { -1 }
   tree.each_drawn_paint_nodes_ord(fn(walk_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
@@ -7363,6 +7427,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     self.view_drop_off_window_insts(n0, win_w, win_h, kept=kept_paint && last.stands && glass_slots.length() < 2)
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
+  self.direct_leaf_frame_ok = saved_direct_ok
   view_paint_return(st)
 }
 
@@ -7735,11 +7800,12 @@ fn Ctx::view_direct_leaf(self : Ctx, tree : view::Tree, p : view::PaintNode, x :
   let id = p.id
   let at = p.at
   let k = clip_top()
-  guard view_blocks_enabled.v && !view_block_poison.v && !self.edges_unkept() && dr.mode == 0 &&
+  let gp = glass_paint
+  guard self.direct_leaf_frame_ok && !self.edges_unkept() &&
   !rec_whole.v && halos.gather is None && glyph_look.v is None && glyphs_kept.v is None &&
-  !inst_owners_kept() && !self.set_off && !view_slide_moving.v && !view_slide_lost.contains(id) &&
+  !self.set_off && !view_slide_lost.contains(id) &&
   row_riding.v is None && list_riding.v is None && row_band.v is None &&
-  glass_paint.ink_r == 0.0 && !glass_paint.ink_line && !glass_share_open() &&
+  gp.ink_r == 0.0 && !gp.ink_line && !glass_share_open() &&
   lift_shadow_uncut.v is None && k >= 0 && clip_tier(k) == 0 && clip_out_top() < 0 &&
   !p.has_image && !p.has_picture && !p.has_glass && !p.hosted && p.bones == 0L &&
   p.blur == 0.0 && !p.has_shadow && p.shadow_blur == 0.0 && p.drop_reach == 0.0 &&
