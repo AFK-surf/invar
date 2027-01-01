@@ -499,7 +499,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           had.v = Some((k, s))
           if tree.makes_way(p.at) && slot.comes(p, from, 1.0) {
             // (told again once the change's layout has measured where it goes, as below)
-            signals::after_flush(fn() { way_told.set(way_told.untracked() + 1) })
+            tree.enqueue_come_phase(1, fn() { way_told.set(way_told.untracked() + 1) })
           }
           goes_by(s, 1, by)
           return
@@ -675,12 +675,23 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           rests_nowhere(waits)
         }
         if way {
-          signals::after_flush(fn() {
-            tree.pick_waits.remove(p.at)
+          tree.enqueue_come_phase(1, fn() {
+            let remove_wait = match p.live() {
+              Some(m) => {
+                !m.coming() || (m.flex.style.come_at() == at &&
+                  match collections::ordered_map_get_mapkey(tree.pick_waits, p.at) {
+                    Some(w) => w == waits
+                    Option::None => false
+                })
+              }
+              Option::None => true
+            }
+            if remove_wait {
+              tree.pick_waits.remove(p.at)
+            }
             guard p.live() is Some(m) && m.coming() && now.fader.alive() else { return }
             let st = m.flex.style_mut()
             guard st.come_at() == at else { return }
-            tree.measured_now()
             if in_list {
               way_told.set(way_told.untracked() + 1)
             }
@@ -709,7 +720,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
                 }
                 slot.comes(p, tree.along_now(p.at, waits), to, stays=now.none)
                 // (its end, its group's where it is in one: known once the change is made)
-                signals::after_flush(fn() {
+                tree.enqueue_come_phase(3, fn() {
                   if p.live() is Some(n) && n.coming() {
                     rests_nowhere(dmax(n.flex.style.come_ends(), waits))
                   }

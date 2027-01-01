@@ -10763,7 +10763,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if m.interact.motion.is_owned() { m.interact.motion.come_off = come_off_none }
         list_remove_way(ways, sv.at)
         ways.push((sv, k, Option::None))
-        signals::after_flush(fn() { signals::after_flush(fn() { (ways_due.v)() }) })
+        self.tree.enqueue_come_phase(3, fn() { (ways_due.v)() })
       }
       _ => ()
     }
@@ -12739,10 +12739,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       list_remove_way(ways, row.at)
       ways.push((row, k, if coming { Option::None } else { collections::opt_bind(collections::ordered_map_get_mapkey(gone_from.v, k), fn(g) { g.1 }) }))
-      // (waited for once its end is said: this is asked before the each sets the row off (View::comes), which queues
-      // its own wait for the change told whole, the change's layout that measures it and its column's group then; this
-      // one queued after those, a wait inside a wait, so that it reads the end they said)
-      signals::after_flush(fn() { signals::after_flush(fn() { (ways_due.v)() }) })
+      // (waited for once its end is said: Phase D runs after come_group_settle (A), pick_leave (B), and come_set (C)
+      // in the same settle batch, so `blocks`, `come_ends`, and the settled group are ready before `ways_due` runs)
+      self.tree.enqueue_come_phase(3, fn() { (ways_due.v)() })
     }
     ok
   }

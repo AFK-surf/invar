@@ -1,0 +1,1086 @@
+import "signals"
+
+fn caf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_come_after_flush_perf_test: " + msg)
+  }
+}
+
+fn caf_linear(t : Double) -> Double {
+  t
+}
+
+fn caf_get(m : collections::OrderedMap[Int, View], k : Int) -> View {
+  match m.get(k) {
+    Some(v) => v
+    Option::None => panic("zz_come_after_flush_perf_test: missing view for key \{k}")
+  }
+}
+
+test "zz_come_after_flush: batch with by_room + list_window + 12 entering slices coalesces after_flush layout to at most one pass" {
+  let active = signals::signal(false)
+  let keys = signals::signal([0, 1, 2])
+  let s = Scroll::list()
+  let slice_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let now = signals::ref_new(10.0)
+  let ts_n = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.by_room(fn(c : View, room) {
+      c.as_col().width(room.width())
+      // 12 simultaneous entering slices exercising comes, come_way, and come_uncut
+      for idx in 0..<12 {
+        let i = idx
+        if i % 3 == 0 {
+          c.each(
+            fn() { if active.get() { [i] } else { [] } },
+            fn(k) { k },
+            fn(v : View, _) {
+              slice_views.set(i, v)
+              v.fixed(200.0, 20.0 + i.to_double()).ground(0x2266AAFFL)
+            },
+            uncut=true,
+            come_way=(240.0, caf_linear),
+          )
+        } else if i % 3 == 1 {
+          c.each(
+            fn() { if active.get() { [i] } else { [] } },
+            fn(k) { k },
+            fn(v : View, _) {
+              slice_views.set(i, v)
+              v.fixed(200.0, 20.0 + i.to_double()).ground(0x2266AAFFL)
+            },
+            uncut=true,
+          )
+        } else {
+          c.show(
+            fn() { active.get() },
+            fn(v : View) {
+              slice_views.set(i, v)
+              v.fixed(200.0, 20.0 + i.to_double()).ground(0x2266AAFFL)
+            },
+          )
+        }
+      }
+      // Sibling list_window whose rows react to room width and active state
+      c.box(fn(vp : View) {
+        vp.width(room.width()).height(240.0).scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(r : View, k : Int) {
+            row_views.set(k, r)
+            r.by_room(fn(rb : View, rroom) {
+              let rw = if rroom.width() > 250.0 { 260.0 } else { 180.0 }
+              rb.fixed(rw, 28.0).ground(0x448855FFL) |> ignore
+            }).fill()
+            |> ignore
+          },
+          est=28.0,
+          follows=fn() { false },
+          comes_way=fn(_) { Some((240.0, caf_linear)) },
+          goes_way=fn(_) { Some((240.0, caf_linear)) },
+          uncut=fn(_) { true },
+          at_once=true,
+        )
+        |> ignore
+      })
+    }).fill()
+  })
+  tree.timed_by(Some((fn() { now.v }, fn(what, _) {
+    if what == "tree structures" {
+      ts_n.v = ts_n.v + 1
+    }
+  })))
+  tree.frame(320.0, 600.0, now=0.0)
+  let c0 = tree.work.computes
+  let st0 = tree.work.structure
+  let l0 = tree.laids
+  ts_n.v = 0
+
+  // Trigger 12 slices + list_window row insertion in a single event batch before any frame()
+  tree.event(10.0, fn() {
+    now.v = 12.0
+    active.set(true)
+    keys.set([0, 1, 2, 3, 4])
+  })
+  let dc_after = tree.work.computes - c0
+  let ds_after = tree.work.structure - st0
+  let dl_after = tree.laids - l0
+  let ts_after = ts_n.v
+  caf_check(tree.come_groups.is_empty(), "come_groups must be drained before frame()")
+  caf_check(dc_after <= 1, "after_flush must coalesce to at most 1 flex compute, got \{dc_after}")
+  caf_check(dl_after <= 1, "after_flush must coalesce to at most 1 laid pass, got \{dl_after}")
+  caf_check(ds_after <= 15 && ts_after <= 14, "after_flush must not cascade extra structures: struct=\{ds_after} ts_n=\{ts_after}")
+
+  // First frame lays out, settles the ComeGroup, and schedules exact come_ends
+  tree.frame(320.0, 600.0, now=16.0)
+  let v0 = caf_get(slice_views, 0)
+  let v11 = caf_get(slice_views, 11)
+  let n0 = tree.nodes[v0.at]
+  let n11 = tree.nodes[v11.at]
+  let end0 = n0.flex.style.come_ends()
+  let end11 = n11.flex.style.come_ends()
+  caf_check(n0.coming() && n11.coming(), "slices must still be coming on first frame")
+  caf_check(n0.interact.motion.come_uncut, "even slice must keep come_uncut=true")
+  caf_check(!n0.look.clips(), "uncut slice must not clip")
+  caf_check(n11.look.clips(), "cut slice must clip while coming")
+  caf_check(end0 == end0 && end0 > 10.0, "come_ends must be measured on first frame, got \{end0}")
+  caf_check((end0 - end11).abs() < 1.0e-3, "grouped slices must share come_ends: \{end0} vs \{end11}")
+  let grouped = match (n0.flex.style.come_group(), n11.flex.style.come_group()) {
+    (Some(g), Some(h)) => physical_equal(g, h) && g.set
+    _ => false
+  }
+  caf_check(grouped, "simultaneous slices must form a settled ComeGroup")
+  caf_check(tree.come_groups.is_empty(), "come_groups must remain empty after first frame")
+  let mid_t = (10.0 + end0) * 0.5
+  let h_first = n0.lh
+  tree.frame(320.0, 600.0, now=mid_t)
+  let h_mid = tree.nodes[v0.at].lh
+  caf_check(h_mid > h_first && h_mid < 20.0, "slice 0 height must progress smoothly: first=\{h_first} mid=\{h_mid}")
+  // End frame settles cleanly
+  tree.frame(320.0, 600.0, now=end0 + 50.0)
+  caf_check(!tree.nodes[v0.at].coming() && !tree.nodes[v11.at].coming(), "slices must settle after end")
+  caf_check((tree.nodes[v0.at].lh - 20.0).abs() < 1.0e-3, "settled slice 0 height must be 20.0, got \{tree.nodes[v0.at].lh}")
+  caf_check((tree.nodes[v11.at].lh - 31.0).abs() < 1.0e-3, "settled slice 11 height must be 31.0, got \{tree.nodes[v11.at].lh}")
+  caf_check((tree.nodes[caf_get(row_views, 4).at].lh - 28.0).abs() < 1.0e-3, "settled list_window row 4 height must be 28.0")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: single node, uncut, and frame-triggered by_room settle accurately" {
+  // 1. Single node via signals::batch
+  let on1 = signals::signal(false)
+  let single_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t1 = Tree::new(fn(root : View) {
+    root.as_col().width(200.0).box(fn(col) {
+      col.as_col().width(200.0)
+      col.each(
+        fn() { if on1.get() { [1] } else { [] } },
+        fn(k) { k },
+        fn(v, _) {
+          single_ref.v = Some(v)
+          v.fixed(120.0, 48.0).ground(0x3366CCFFL) |> ignore
+        },
+        uncut=true,
+      )
+    })
+  })
+  t1.frame(200.0, 200.0, now=0.0)
+  let c0 = t1.work.computes
+  let l0 = t1.laids
+  signals::batch(fn() { on1.set(true) })
+  let dc1 = t1.work.computes - c0
+  let dl1 = t1.laids - l0
+  caf_check(dc1 <= 1 && dl1 <= 1, "single node after_flush must coalesce to at most 1 compute/laid, got \{dc1}/\{dl1}")
+  caf_check(t1.come_groups.is_empty(), "single node come_groups must be empty after batch")
+  t1.frame(200.0, 200.0, now=16.0)
+  let sv = match single_ref.v {
+    Some(v) => v
+    Option::None => panic("missing single node")
+  }
+  let sn = t1.nodes[sv.at]
+  let send = sn.flex.style.come_ends()
+  caf_check(sn.coming() && sn.interact.motion.come_uncut && !sn.look.clips(), "single uncut node must animate uncut")
+  caf_check(send == send && send > 16.0, "single node come_ends must be valid, got \{send}")
+  t1.frame(200.0, 200.0, now=send + 40.0)
+  caf_check(!t1.nodes[sv.at].coming() && (t1.nodes[sv.at].lh - 48.0).abs() < 1.0e-3, "single node must settle at 48.0")
+  t1.dispose()
+
+  // 2. Frame-triggered by_room entering siblings settle within the same frame
+  let room_rows : Array[View] = []
+  let t2 = Tree::new(fn(root : View) {
+    root.by_room(fn(c, room) {
+      c.as_col()
+      c.show(fn() { room.height().unwrap_or(0.0) > 260.0 }, fn(v) {
+        room_rows.push(v)
+        v.fixed(150.0, 100.0).ground(0x22AA44FFL)
+      })
+      c.each(
+        fn() { if room.width() > 280.0 { [1] } else { [] } },
+        fn(k) { k },
+        fn(v, _) {
+          room_rows.push(v)
+          v.fixed(150.0, 40.0).ground(0x1155CCFFL)
+        },
+        come_way=(400.0, caf_linear),
+      )
+      c.box(fn(v) { v.fixed(150.0, 6.0).ground(0xCC8822FFL) })
+    }).fill()
+  })
+  t2.frame(240.0, 220.0, now=0.0)
+  caf_check(room_rows.is_empty(), "setup")
+  t2.frame(320.0, 400.0, now=50.0)
+  t2.frame(320.0, 400.0, now=66.0)
+  caf_check(room_rows.length() == 2, "expected 2 room rows")
+  let ra = t2.nodes[room_rows[0].at].flex.style
+  let rb = t2.nodes[room_rows[1].at].flex.style
+  let rjoined = match (ra.come_group(), rb.come_group()) {
+    (Some(g), Some(h)) => physical_equal(g, h) && g.set
+    _ => false
+  }
+  caf_check(rjoined && (ra.come_ends() - 450.0).abs() < 1.0e-3 && (rb.come_ends() - 450.0).abs() < 1.0e-3, "by_room siblings must join at 450.0: joined=\{rjoined} ends=(\{ra.come_ends()}, \{rb.come_ends()})")
+  t2.frame(320.0, 400.0, now=500.0)
+  caf_check(!t2.nodes[room_rows[0].at].coming() && !t2.nodes[room_rows[1].at].coming(), "by_room siblings must settle")
+  t2.dispose()
+}
+
+test "zz_come_after_flush: list_window 12 entering rows with come_way + uncut coalesce after_flush computes" {
+  let keys = signals::signal([0, 1, 2])
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(300.0).height(500.0).scrolls_window(
+        s,
+        fn() { keys.get() },
+        fn(r : View, k : Int) {
+          rows.set(k, r)
+          r.fixed(280.0, 32.0).ground(0x3377AAFFL) |> ignore
+        },
+        est=32.0,
+        follows=fn() { false },
+        comes_way=fn(_) { Some((200.0, caf_linear)) },
+        uncut=fn(_) { true },
+      )
+      |> ignore
+    })
+  })
+  t.frame(300.0, 500.0, now=100.0)
+  t.frame(300.0, 500.0, now=116.0)
+  let c0 = t.work.computes
+  let l0 = t.laids
+  let st0 = t.work.structure
+  t.event(116.0, fn() {
+    keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+  })
+  let dc = t.work.computes - c0
+  let dl = t.laids - l0
+  let ds = t.work.structure - st0
+  caf_check(dc <= 1 && dl <= 1, "list_window 12 entering rows must coalesce to at most 1 compute/laid in after_flush, got \{dc}/\{dl}")
+  caf_check(ds <= 13, "list_window 12 entering rows must not cascade structures in after_flush, got \{ds}")
+  t.frame(300.0, 500.0, now=116.0)
+  let r3 = caf_get(rows, 3)
+  let r14 = caf_get(rows, 14)
+  let mut p3 = r3.at
+  while p3 >= 0 && !t.nodes[p3].coming() {
+    p3 = t.nodes[p3].parent()
+  }
+  let mut p14 = r14.at
+  while p14 >= 0 && !t.nodes[p14].coming() {
+    p14 = t.nodes[p14].parent()
+  }
+  caf_check(p3 >= 0 && p14 >= 0, "new rows must be coming")
+  caf_check((t.nodes[p3].flex.style.come_ends() - 316.0).abs() < 1.0e-3, "row 3 come_ends must be 316, got \{t.nodes[p3].flex.style.come_ends()}")
+  caf_check((t.nodes[p14].flex.style.come_ends() - 316.0).abs() < 1.0e-3, "row 14 come_ends must be 316, got \{t.nodes[p14].flex.style.come_ends()}")
+  t.frame(300.0, 500.0, now=216.0)
+  caf_check((t.nodes[p3].lh - 16.0).abs() < 1.5, "row 3 midpoint height must be ~16, got \{t.nodes[p3].lh}")
+  t.frame(300.0, 500.0, now=340.0)
+  caf_check(!t.nodes[p3].coming() && !t.nodes[p14].coming(), "rows must settle after 316ms")
+  t.dispose()
+}
+
+test "zz_come_after_flush: shrinking pick stays out of ComeGroup and waits for fade" {
+  let key = signals::signal(2)
+  let other = signals::signal(false)
+  let mark_color : Int64 = 0xAA6622FFL
+  let pick_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only().box(fn(page : View) {
+      page.fixed(340.0, 500.0).row(false).gap(14.0)
+      page.pick(
+        fn() { key.get() },
+        fn(v : View, k : Int) {
+          let long = 60.0 + k.to_double() * 20.0
+          v.box(fn(b : View) {
+            pick_ref.v = Some(b)
+            b.fixed(16.0, long).ground(0x004499FFL) |> ignore
+          }) |> ignore
+        },
+        leave=600.0,
+        along_row=false,
+      )
+      page.box(fn(v : View) { v.fixed(16.0, 16.0).ground(mark_color) |> ignore }) |> ignore
+      page.show(fn() { other.get() }, fn(v : View) { v.fixed(30.0, 30.0) |> ignore }, along_row=false) |> ignore
+    }) |> ignore
+  })
+  tree.frame(340.0, 500.0, now=0.0)
+  tree.event(100.0, fn() {
+    transition(fn() {
+      key.set(0)
+      other.set(true)
+    })
+  })
+  tree.frame(340.0, 500.0, now=100.0)
+  tree.frame(340.0, 500.0, now=400.0)
+  let mut mark_y = -1.0
+  for d in tree.drawn() {
+    if d.ground == mark_color { mark_y = d.y }
+  }
+  caf_check((mark_y - 114.0).abs() < 0.5, "pick mark at 400ms must stay at y=114.0, got \{mark_y}")
+  match pick_ref.v {
+    Some(pv) => {
+      let mut p = pv.at
+      while p >= 0 && !tree.nodes[p].coming() {
+        p = tree.nodes[p].parent()
+      }
+      if p >= 0 {
+        caf_check(tree.nodes[p].flex.style.come_group() is Option::None, "shrinking pick must not join ComeGroup")
+      }
+    }
+    Option::None => ()
+  }
+  tree.dispose()
+}
+
+test "zz_come_after_flush: leaving row stays alive for ComeGroup when jumping past leave timer" {
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.width(Some(300.0)).height(Some(400.0)) |> ignore
+      col.each(
+        fn() { items.get() },
+        fn(x) { x },
+        fn(r : View, item : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { item.get() })
+          row_views.set(k, r)
+          r.box(fn(b : View) { b.height(Some(40.0)).width(Some(300.0)) |> ignore }) |> ignore
+        },
+        uncut=true,
+        come_way=(240.0, caf_linear),
+        go_way=(60.0, caf_linear),
+      )
+    }) |> ignore
+  })
+  tree.frame(320.0, 420.0, now=100.0)
+  let v2 = caf_get(row_views, 2)
+  items.set([1, 3])
+  // Jump straight to 180ms past the original 160ms leave timer without an intermediate 100ms frame
+  tree.frame(320.0, 420.0, now=180.0)
+  caf_check(v2.alive(), "leaving key 2 must stay alive at t=180ms after joining 240ms ComeGroup")
+  caf_check((tree.nodes[v2.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "leaving key 2 come_ends must be 340.0, got \{tree.nodes[v2.at].flex.style.come_ends()}")
+  tree.frame(320.0, 420.0, now=320.0)
+  caf_check(v2.alive(), "leaving key 2 must stay alive at t=320ms")
+  tree.frame(320.0, 420.0, now=360.0)
+  caf_check(!v2.alive(), "leaving key 2 must unmount after t=340ms")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: in-flight row does not lag a frame when grouped" {
+  let empty : Array[Int] = []
+  let items = signals::signal(empty)
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        row_views.set(k, r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { items.set([1]) })
+  tree.frame(300.0, 400.0, now=100.0)
+  let va = caf_get(row_views, 1)
+  tree.event(200.0, fn() { items.set([1, 2]) })
+  tree.frame(300.0, 400.0, now=250.0)
+  let ha = tree.nodes[va.at].lh
+  caf_check((ha - 25.0).abs() < 0.5, "row A at 250ms must reach 25.0 (not lag at 20.0), got \{ha}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: zero-height member preserves ComeGroup spec for siblings" {
+  let on = signals::signal(false)
+  let show_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.fixed(300.0, 0.0) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+    root.show(fn() { on.get() }, fn(v : View) {
+      show_ref.v = Some(v)
+      v.fixed(300.0, 64.0).ground(0x33AA66FFL) |> ignore
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { on.set(true) })
+  tree.frame(300.0, 400.0, now=100.0)
+  tree.frame(300.0, 400.0, now=600.0)
+  let sv = match show_ref.v {
+    Some(v) => v
+    Option::None => panic("missing show node")
+  }
+  let sh = tree.nodes[sv.at].lh
+  caf_check((sh - 32.0).abs() < 0.5, "show height at 600ms must be 32.0 (preserving 1000ms spec), got \{sh}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: back-to-back events without intermediate frame animate reverse" {
+  let empty : Array[Int] = []
+  let items = signals::signal(empty)
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        row_views.set(k, r)
+        r.fixed(300.0, 40.0).ground(0x4477CCFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { items.set([1]) })
+  // Second event removes the row at 200ms with NO frame in between
+  tree.event(200.0, fn() { items.set([]) })
+  let va = caf_get(row_views, 1)
+  caf_check(va.alive(), "row must stay alive to reverse from 20.0 instead of unmounting immediately")
+  tree.frame(300.0, 400.0, now=200.0)
+  caf_check(va.alive(), "row must be alive at t=200ms frame")
+  let h200 = tree.nodes[va.at].lh
+  caf_check((h200 - 20.0).abs() < 1.0, "row must reverse from height ~20.0 at t=200ms, got \{h200}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: scroll clamps even when hidden during laid_size_told" {
+  let sc = Scroll::new()
+  let shown = signals::signal(true)
+  let vp_h = signals::signal(200.0)
+  let content_h = signals::signal(600.0)
+  let tree = Tree::new(fn(root : View) {
+    root.owns(signals::effect(fn() {
+      match root.laid_size_told() {
+        Some((_, h)) if h >= 300.0 && content_h.untracked() <= 600.0 => shown.set(false)
+        _ => ()
+      }
+    })) |> ignore
+    root.show(fn() { shown.get() }, fn(wrap : View) {
+      wrap.box(fn(vp : View) {
+        vp.width(300.0).height(fn() { Some(vp_h.get()) }).scrolls(sc, fn(c : View) {
+          c.width(300.0).height(fn() { Some(content_h.get()) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  sc.put(400.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  caf_check((sc.drawn(tree) - 400.0).abs() < 0.5, "setup scroll offset must be 400.0, got \{sc.drawn(tree)}")
+  vp_h.set(300.0)
+  tree.frame(300.0, 300.0, now=32.0)
+  caf_check(!shown.untracked(), "container must be hidden during laid_size_told")
+  // Restore at the same viewport size for one frame first, then grow content.
+  shown.set(true)
+  tree.frame(300.0, 300.0, now=48.0)
+  content_h.set(700.0)
+  tree.frame(300.0, 300.0, now=64.0)
+  let off = sc.drawn(tree)
+  caf_check(off <= 300.5, "scroll offset must have been clamped to 300.0, got \{off}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: advance settles sealed batch before crossing logic time or timers" {
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        row_views.set(k, r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      uncut=true,
+      come_way=(240.0, caf_linear),
+      go_way=(60.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=100.0)
+  let v2 = caf_get(row_views, 2)
+  // Replace 2 with 3 at t=100, then advance via an empty event at t=180 (past the 60ms leave timer)
+  tree.event(100.0, fn() { items.set([1, 3]) })
+  tree.event(180.0, fn() { () })
+  caf_check(v2.alive(), "leaving row 2 must stay alive when event advances past 160ms before frame")
+  caf_check((tree.nodes[v2.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "row 2 come_ends must be 340.0, got \{tree.nodes[v2.at].flex.style.come_ends()}")
+  tree.frame(300.0, 400.0, now=180.0)
+  caf_check(v2.alive(), "leaving row 2 must stay alive at t=180ms frame")
+  tree.frame(300.0, 400.0, now=360.0)
+  caf_check(!v2.alive(), "leaving row 2 must unmount after t=340ms")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: older pick batch does not erase newer pick_waits" {
+  let key = signals::signal(2)
+  let other = signals::signal(false)
+  let mark_color : Int64 = 0xAA6622FFL
+  let pick_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only().box(fn(page : View) {
+      page.fixed(340.0, 500.0).row(false).gap(14.0)
+      page.pick(
+        fn() { key.get() },
+        fn(v : View, k : Int) {
+          let long = 60.0 + k.to_double() * 20.0
+          v.box(fn(b : View) {
+            pick_ref.v = Some(b)
+            b.fixed(16.0, long).ground(0x004499FFL) |> ignore
+          }) |> ignore
+        },
+        leave=600.0,
+        along_row=false,
+      )
+      page.box(fn(v : View) { v.fixed(16.0, 16.0).ground(mark_color) |> ignore }) |> ignore
+      page.show(fn() { other.get() }, fn(v : View) { v.fixed(30.0, 30.0) |> ignore }, along_row=false) |> ignore
+    }) |> ignore
+  })
+  tree.frame(340.0, 500.0, now=0.0)
+  // Two back-to-back transitions with no intermediate frame: 2 -> 1, then 1 -> 0 + other=true
+  tree.event(100.0, fn() {
+    transition(fn() { key.set(1) })
+  })
+  tree.event(120.0, fn() {
+    transition(fn() {
+      key.set(0)
+      other.set(true)
+    })
+  })
+  tree.frame(340.0, 500.0, now=120.0)
+  tree.frame(340.0, 500.0, now=400.0)
+  match pick_ref.v {
+    Some(pv) => {
+      let mut p = pv.at
+      while p >= 0 && !tree.nodes[p].coming() {
+        p = tree.nodes[p].parent()
+      }
+      if p >= 0 {
+        caf_check(tree.nodes[p].flex.style.come_group() is Option::None, "shrinking pick must stay out of ComeGroup across consecutive transitions")
+      }
+    }
+    Option::None => ()
+  }
+  let mut mark_y = -1.0
+  for d in tree.drawn() {
+    if d.ground == mark_color { mark_y = d.y }
+  }
+  caf_check((mark_y - 114.0).abs() < 0.5, "pick mark at 400ms must stay at y=114.0, got \{mark_y}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: come_group_settle never rewinds come_now behind clock after empty event" {
+  let empty : Array[Int] = []
+  let items = signals::signal(empty)
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        row_views.set(k, r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { items.set([1]) })
+  tree.frame(300.0, 400.0, now=100.0)
+  let va = caf_get(row_views, 1)
+  tree.event(200.0, fn() { items.set([1, 2]) })
+  // Empty event at 250ms advances clock before frame(250ms) runs
+  tree.event(250.0, fn() { () })
+  tree.frame(300.0, 400.0, now=250.0)
+  let ha = tree.nodes[va.at].lh
+  caf_check((ha - 25.0).abs() < 0.5, "row A at 250ms after empty event must reach 25.0 (not lag at 20.0), got \{ha}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: along_now settles sealed ComeGroup even after laid_window_now" {
+  let on = signals::signal(false)
+  let row_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        row_ref.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.each(
+      fn() { if on.get() { [2] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { on.set(true) })
+  let rv = match row_ref.v {
+    Some(v) => v
+    Option::None => panic("missing row 1")
+  }
+  // External layout read makes come_goal non-NaN before Phase A settles the ComeGroup
+  rv.laid_window_now() |> ignore
+  // Query along_now at t=600ms (midpoint of the 1000ms group, past the 200ms solo way)
+  let h600 = tree.along_now(rv.at, 600.0)
+  caf_check((h600 - 20.0).abs() < 0.5, "along_now at 600ms must reflect 1000ms group (20.0, not solo 40.0), got \{h600}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: back-to-back resizes without frame reverse from in-flight height" {
+  let tall = signals::signal(false)
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.box(fn(b : View) {
+      box_ref.v = Some(b)
+      b.width(300.0).height(fn() { Some(if tall.get() { 120.0 } else { 40.0 }) }).ground(0x4477CCFFL) |> ignore
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  let bv = match box_ref.v {
+    Some(v) => v
+    Option::None => panic("missing box")
+  }
+  // 100ms: 40 -> 120 over 80ms linear (at 140ms, midpoint is 80.0)
+  tree.event(100.0, fn() {
+    bv.resizes(spec=(80.0, caf_linear)) |> ignore
+    tall.set(true)
+  })
+  // 140ms with NO frame in between: 120 -> 40, must reverse from 80.0 (not misjudge zero delta 40->40)
+  tree.event(140.0, fn() {
+    bv.resizes(spec=(80.0, caf_linear)) |> ignore
+    tall.set(false)
+  })
+  tree.frame(300.0, 400.0, now=140.0)
+  let h140 = tree.nodes[bv.at].lh
+  caf_check((h140 - 80.0).abs() < 1.5, "resizes reverse at 140ms must start near 80.0, got \{h140}")
+  caf_check(tree.nodes[bv.at].coming(), "resizes reverse at 140ms must still be coming")
+  tree.frame(300.0, 400.0, now=260.0)
+  caf_check((tree.nodes[bv.at].lh - 40.0).abs() < 0.5, "resizes must settle at 40.0, got \{tree.nodes[bv.at].lh}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: re-entrant advance_loop during event settle does not spin" {
+  let now = signals::ref_new(100.0)
+  let fired = signals::ref_new(false)
+  let on = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.at_moment(150.0, fn() { fired.v = true }) |> ignore
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+        r.reacts(fn() { r.tree.drawn_at() }, fn(_) {
+          if now.v >= 150.0 {
+            on.set(false)
+          }
+        }) |> ignore
+      },
+      uncut=true,
+      come_way=(200.0, caf_linear),
+    )
+  }, time=fn() { now.v })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { on.set(true) })
+  // Advance past the 150ms timer using `tree.at(106.0)` and an event whose settle reads `drawn_at()`.
+  now.v = 106.0
+  tree.at(106.0)
+  now.v = 160.0
+  tree.event(160.0, fn() { () })
+  caf_check(fired.v, "scheduled 150ms timer must fire without hanging in advance_loop")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: re-entrant advance_loop during frame settle with come_share_of does not spin" {
+  let now = signals::ref_new(100.0)
+  let fired = signals::ref_new(false)
+  let on = signals::signal(false)
+  let shares : signals::Ref[Array[Double]] = signals::ref_new([])
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.at_moment(150.0, fn() { fired.v = true }) |> ignore
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.box(fn(inner : View) {
+          inner.fixed(300.0, 40.0).ground(0x3366CCFFL) |> ignore
+          inner.reacts(fn() { r.come_share_of(inner) }, fn(s) {
+            shares.v.push(s)
+          }) |> ignore
+        }) |> ignore
+      },
+      uncut=true,
+      come_way=(200.0, caf_linear),
+    )
+  }, time=fn() { now.v })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { on.set(true) })
+  now.v = 160.0
+  tree.frame(300.0, 400.0, now=160.0)
+  caf_check(fired.v, "scheduled 150ms timer must fire during frame settle without hanging")
+  caf_check(!shares.v.is_empty(), "reacts reading come_share_of must have run")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: withins_owed survives when layout hits laid_passes_most" {
+  let step = signals::signal(0)
+  let show_t = signals::signal(false)
+  let over : signals::Ref[Array[Bool]] = signals::ref_new([])
+  let t_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only().as_col().width(300.0).height(400.0)
+    root.box(fn(b : View) {
+      b.width(100.0).height(fn() { Some(if step.get() % 2 == 0 { 40.0 } else { 44.0 }) }).ground(0x2255AAFFL) |> ignore
+      b.on_layout(fn(_, _, _, _) {
+        let s = step.untracked()
+        if s > 0 && s < 80 {
+          step.set(s + 1)
+          if s >= 65 {
+            show_t.set(true)
+          }
+        }
+      }) |> ignore
+    }) |> ignore
+    root.show(fn() { show_t.get() }, fn(t : View) {
+      t_ref.v = Some(t)
+      t.fixed(100.0, 120.0).ground(0xAA4422FFL) |> ignore
+      t.reacts(fn() { t.pointer_within() }, fn(_) { () }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.point_at(50.0, 100.0)
+  step.set(1)
+  tree.frame(300.0, 400.0, now=10.0)
+  caf_check(tree.withins_owed && tree.has_withins_work(), "withins_owed must remain true after laid_passes_most with pending hit work")
+  tree.event(11.0, fn() {
+    match t_ref.v {
+      Some(tv) => over.v.push(signals::untracked(fn() { tv.pointer_within() }))
+      Option::None => over.v.push(false)
+    }
+  })
+  caf_check(over.v.length() == 1 && over.v[0], "pointer_within must reflect true after laid_passes_most, got len=\{over.v.length()} first=\{if over.v.is_empty() { false } else { over.v[0] }}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: signal writes outside event settle sealed batch before height_going_now and resizes" {
+  let now = signals::ref_new(100.0)
+  let want = signals::signal(0)
+  let seen : signals::Ref[(Double, Double)] = signals::ref_new((-1.0, -1.0))
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.box(fn(b : View) {
+      box_ref.v = Some(b)
+      b.width(300.0).height(fn() { Some(if want.get() >= 1 { 120.0 } else { 40.0 }) }).ground(0x336699FFL) |> ignore
+      b.reacts(fn() { want.get() }, fn(w) {
+        if w == 1 {
+          b.resizes(spec=(80.0, caf_linear)) |> ignore
+        } else if w == 2 {
+          seen.v = b.height_going_now()
+        }
+      }) |> ignore
+    })
+  }, time=fn() { now.v })
+  tree.frame(300.0, 400.0, now=0.0)
+  want.set(1)
+  now.v = 140.0
+  want.set(2)
+  caf_check((seen.v.0 - 80.0).abs() < 1.5 && (seen.v.1 - 1.0).abs() < 0.1, "height_going_now at 140ms must be ~(80.0, 1.0), got (\{seen.v.0}, \{seen.v.1})")
+  // Follow-up resizes driven by a signal write outside tree.event (`tall.set` then `resizes`)
+  // must also settle the previous sealed batch before reading in-flight height.
+  let tall = signals::signal(false)
+  let step = signals::signal(0)
+  let box2_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t2 = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.box(fn(b : View) {
+      box2_ref.v = Some(b)
+      b.width(300.0).height(fn() { Some(if tall.get() { 120.0 } else { 40.0 }) }).ground(0x4477CCFFL) |> ignore
+      b.reacts(fn() { step.get() }, fn(s) {
+        if s == 1 {
+          tall.set(true)
+          b.resizes(spec=(80.0, caf_linear)) |> ignore
+        } else if s == 2 {
+          tall.set(false)
+          b.resizes(spec=(80.0, caf_linear)) |> ignore
+        }
+      }) |> ignore
+    })
+  }, time=fn() { now.v })
+  now.v = 0.0
+  t2.frame(300.0, 400.0, now=0.0)
+  let b2 = match box2_ref.v {
+    Some(v) => v
+    Option::None => panic("missing box2")
+  }
+  now.v = 100.0
+  step.set(1)
+  now.v = 140.0
+  step.set(2)
+  t2.frame(300.0, 400.0, now=140.0)
+  caf_check((t2.nodes[b2.at].lh - 80.0).abs() < 1.5, "outside-event resizes reverse must start near 80.0, got \{t2.nodes[b2.at].lh}")
+  tree.dispose()
+  t2.dispose()
+}
+
+test "zz_come_after_flush: mid-batch synchronous shown_across layout does not split open ComeGroup" {
+  let on = signals::signal(false)
+  let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let b_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        a_ref.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.reacts(fn() { on.get() }, fn(_) {
+      root.shown_across() |> ignore
+    }) |> ignore
+    root.each(
+      fn() { if on.get() { [2] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        b_ref.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() { on.set(true) })
+  tree.frame(300.0, 400.0, now=100.0)
+  let av = match a_ref.v {
+    Some(v) => v
+    Option::None => panic("missing row A")
+  }
+  let bv = match b_ref.v {
+    Some(v) => v
+    Option::None => panic("missing row B")
+  }
+  let ea = tree.nodes[av.at].flex.style.come_ends()
+  let eb = tree.nodes[bv.at].flex.style.come_ends()
+  caf_check((ea - 1100.0).abs() < 1.0e-3 && (eb - 1100.0).abs() < 1.0e-3, "open batch must not split across mid-batch shown_across: ends=(\{ea}, \{eb})")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: 20 entering rows coalesce after_flush to at most one layout and non-come flush runs zero" {
+  let active = signals::signal(false)
+  let label = signals::signal("a")
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(800.0)
+    root.words(fn() { label.get() }) |> ignore
+    for idx in 0..<20 {
+      let i = idx
+      root.each(
+        fn() { if active.get() { [i] } else { [] } },
+        fn(k) { k },
+        fn(r : View, _) {
+          rows.set(i, r)
+          r.fixed(280.0, 20.0 + i.to_double()).ground(0x2266AAFFL) |> ignore
+        },
+        uncut=true,
+        come_way=(240.0, caf_linear),
+      )
+    }
+  })
+  tree.frame(300.0, 800.0, now=0.0)
+  // Ordinary non-come signal change must run 0 computes and 0 laids in after_flush.
+  let c0 = tree.work.computes
+  let l0 = tree.laids
+  tree.event(10.0, fn() { label.set("b") })
+  caf_check(tree.work.computes - c0 == 0 && tree.laids - l0 == 0, "non-come after_flush must run 0 computes/laids, got \{tree.work.computes - c0}/\{tree.laids - l0}")
+  // 20 simultaneous entering rows must coalesce to at most 1 compute/laid in after_flush.
+  let c1 = tree.work.computes
+  let l1 = tree.laids
+  tree.event(20.0, fn() { active.set(true) })
+  let dc = tree.work.computes - c1
+  let dl = tree.laids - l1
+  caf_check(dc <= 1 && dl <= 1, "20 entering rows must coalesce to at most 1 compute/laid in after_flush, got \{dc}/\{dl}")
+  tree.frame(300.0, 800.0, now=20.0)
+  let r0 = caf_get(rows, 0)
+  let r19 = caf_get(rows, 19)
+  caf_check((tree.nodes[r0.at].flex.style.come_ends() - 260.0).abs() < 1.0e-3, "row 0 come_ends must be 260.0")
+  caf_check((tree.nodes[r19.at].flex.style.come_ends() - 260.0).abs() < 1.0e-3, "row 19 come_ends must be 260.0")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: clearing option signal outside event after creating coming row does not panic" {
+  let sel : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  let on = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.show(fn() { sel.get() is Some(_) }, fn(child : View) {
+      let h = match sel.get() {
+        Some(v) => v
+        Option::None => panic("child read cleared option signal before unmount")
+      }
+      child.fixed(200.0, h).ground(0x33AA66FFL) |> ignore
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.event(100.0, fn() {
+    on.set(true)
+    sel.set(Some(40.0))
+  })
+  // Clearing outside tree.event must unmount the show child before any measurement pulls it.
+  sel.set(Option::None)
+  tree.frame(300.0, 400.0, now=120.0)
+  tree.dispose()
+}
+
+test "zz_come_after_flush: toggling option signal across frames does not panic" {
+  let sel : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.show(fn() { sel.get() is Some(_) }, fn(child : View) {
+      child.box(fn(inner : View) {
+        inner.width(200.0).height(fn() {
+          match sel.get() {
+            Some(v) => Some(v)
+            Option::None => panic("inner read cleared option signal before unmount")
+          }
+        }).ground(0x4477CCFFL) |> ignore
+      }) |> ignore
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  sel.set(Some(40.0))
+  tree.frame(300.0, 400.0, now=16.0)
+  sel.set(Option::None)
+  tree.frame(300.0, 400.0, now=32.0)
+  sel.set(Some(60.0))
+  tree.frame(300.0, 400.0, now=48.0)
+  sel.set(Option::None)
+  tree.frame(300.0, 400.0, now=64.0)
+  tree.dispose()
+}
+
+test "zz_come_after_flush: drawn_at reacts with tree.at does not prematurely unmount leaving row" {
+  let now = signals::ref_new(100.0)
+  let items = signals::signal([1, 2])
+  let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let seen_at : signals::Ref[Array[Double]] = signals::ref_new([])
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.reacts(fn() { root.tree.drawn_at() }, fn(t) { seen_at.v.push(t) }) |> ignore
+    root.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        row_views.set(k, r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      uncut=true,
+      come_way=(240.0, caf_linear),
+      go_way=(60.0, caf_linear),
+    )
+  }, time=fn() { now.v })
+  tree.frame(300.0, 400.0, now=100.0)
+  let v2 = caf_get(row_views, 2)
+  tree.event(100.0, fn() { items.set([1, 3]) })
+  now.v = 106.0
+  tree.at(106.0)
+  now.v = 180.0
+  tree.event(180.0, fn() { () })
+  caf_check(v2.alive(), "leaving row 2 must stay alive at 180ms with drawn_at reacts and tree.at(106)")
+  caf_check((tree.nodes[v2.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "leaving row 2 come_ends must be 340.0, got \{tree.nodes[v2.at].flex.style.come_ends()}")
+  tree.frame(300.0, 400.0, now=180.0)
+  caf_check(v2.alive(), "leaving row 2 must stay alive at 180ms frame")
+  tree.frame(300.0, 400.0, now=360.0)
+  caf_check(!v2.alive(), "leaving row 2 must unmount after 340ms")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: on_layout dual each siblings join ComeGroup in the same frame" {
+  let on = signals::signal(false)
+  let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let b_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let triggered = signals::ref_new(false)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.box(fn(hdr : View) {
+      hdr.fixed(300.0, 20.0).ground(0x112233FFL) |> ignore
+      hdr.on_layout(fn(_, _, _, _) {
+        if !triggered.v {
+          triggered.v = true
+          on.set(true)
+        }
+      }) |> ignore
+    }) |> ignore
+    root.each(
+      fn() { if on.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        a_ref.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.each(
+      fn() { if on.get() { [2] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        b_ref.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=100.0)
+  let av = match a_ref.v {
+    Some(v) => v
+    Option::None => panic("missing row A")
+  }
+  let bv = match b_ref.v {
+    Some(v) => v
+    Option::None => panic("missing row B")
+  }
+  let ea = tree.nodes[av.at].flex.style.come_ends()
+  let eb = tree.nodes[bv.at].flex.style.come_ends()
+  let joined = match (tree.nodes[av.at].flex.style.come_group(), tree.nodes[bv.at].flex.style.come_group()) {
+    (Some(g), Some(h)) => physical_equal(g, h) && g.set
+    _ => false
+  }
+  caf_check(joined, "on_layout dual each siblings must join one ComeGroup in the same frame")
+  caf_check((ea - 1100.0).abs() < 1.0e-3 && (eb - 1100.0).abs() < 1.0e-3, "on_layout dual each siblings must share come_ends=1100.0, got (\{ea}, \{eb})")
+  tree.dispose()
+}
