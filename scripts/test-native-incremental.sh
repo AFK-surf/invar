@@ -1916,6 +1916,7 @@ for part in (1, 2, 3):
         if part == 1:
             blk = blk.replace("    build_one apple_render_batch_test", "    true #", 1)
             blk = blk.replace('      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \\\n      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \\\n      -o "$OUT_DIR/apple_render_batch_test"\n', "", 1)
+        ready_file = d / "slot.ready"
         script = f"""
 set -euo pipefail
 source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
@@ -1923,18 +1924,28 @@ eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' 
 NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
 SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
 BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
-export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=30
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=30 INVAR_SLOT_READY_FILE="{ready_file}"
 {blk}
-sleep 0.15
+for _i in $(seq 1 400); do [ -e "$INVAR_SLOT_READY_FILE" ] && break; sleep 0.02; done
+if [ ! -e "$INVAR_SLOT_READY_FILE" ]; then
+  kill -TERM "$PID_BATCH_{part}" 2>/dev/null || true
+  wait "$PID_BATCH_{part}" 2>/dev/null || true
+  echo "WAIT_NOT_READY"
+  exit 5
+fi
+t0="$("{PY}" -S -c 'import time; print(time.monotonic())')"
 kill -{sig_name} "$PID_BATCH_{part}"
 rc=0
 wait "$PID_BATCH_{part}" 2>/dev/null || rc=$?
+t1="$("{PY}" -S -c 'import time; print(time.monotonic())')"
 echo "WAIT_RC=$rc"
+echo "WAIT_T=$t0 $t1"
 """
-        t0 = time.monotonic()
         res = run_bash_block(script)
-        dt = time.monotonic() - t0
         assert f"WAIT_RC={want_rc}" in res.stdout, f"batch{part}-wait/{sig_name}: {res.stdout} {res.stderr}"
+        m_t = re.search(r"WAIT_T=([0-9.]+) ([0-9.]+)", res.stdout)
+        assert m_t, f"batch{part}-wait/{sig_name}: missing WAIT_T: {res.stdout} {res.stderr}"
+        dt = float(m_t.group(2)) - float(m_t.group(1))
         assert dt < 1.5, f"batch{part}-wait/{sig_name}: too slow ({dt:.3f}s)"
         assert (d / "slots" / f"apple-batch-{part}.done").exists()
         assert not (d / "child.running").exists()
@@ -2030,6 +2041,7 @@ for sig_name, want_rc in [("TERM", 143), ("INT", 130), ("HUP", 129)]:
     held_r0 = try_lock(d / "slots" / "locks" / "run.0")
     assert held_r0 is not None
     make_sig_child(d / "out" / "mac_page_keys_test", d, "SHOULD_NOT_RUN")
+    ready_file = d / "slot.ready"
     script = f"""
 set -euo pipefail
 source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
@@ -2037,16 +2049,30 @@ eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' 
 NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
 SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
 BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=1 GPU_JOBS=1
+export INVAR_SLOT_READY_FILE="{ready_file}"
 {keys_block}
-sleep 0.15
+for _i in $(seq 1 400); do [ -e "$INVAR_SLOT_READY_FILE" ] && break; sleep 0.02; done
+if [ ! -e "$INVAR_SLOT_READY_FILE" ]; then
+  kill -TERM "$PID_MAC_PAGE_KEYS" 2>/dev/null || true
+  wait "$PID_MAC_PAGE_KEYS" 2>/dev/null || true
+  echo "PK_WAIT_NOT_READY"
+  exit 5
+fi
+t0="$("{PY}" -S -c 'import time; print(time.monotonic())')"
 kill -{sig_name} "$PID_MAC_PAGE_KEYS"
 rc=0
 wait "$PID_MAC_PAGE_KEYS" 2>/dev/null || rc=$?
+t1="$("{PY}" -S -c 'import time; print(time.monotonic())')"
 echo "PK_WAIT_RC=$rc"
+echo "PK_WAIT_T=$t0 $t1"
 """
     res = run_bash_block(script)
     os.close(held_r0)
     assert f"PK_WAIT_RC={want_rc}" in res.stdout, f"pk-wait/{sig_name}: {res.stdout} {res.stderr}"
+    m_t = re.search(r"PK_WAIT_T=([0-9.]+) ([0-9.]+)", res.stdout)
+    assert m_t, f"pk-wait/{sig_name}: missing PK_WAIT_T: {res.stdout} {res.stderr}"
+    dt = float(m_t.group(2)) - float(m_t.group(1))
+    assert dt < 1.5, f"pk-wait/{sig_name}: too slow ({dt:.3f}s)"
     assert (d / "slots" / "mac-page-keys.done").exists() and (d / "slots" / "mac-page-keys-built.done").exists()
     assert not (d / "child.running").exists()
     assert_all_locks_free(d / "slots", 1, 1)
