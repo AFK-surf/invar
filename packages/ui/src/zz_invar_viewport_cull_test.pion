@@ -2073,3 +2073,150 @@ test "viewport cull: n0>0 prefix, straddling range, hi==n and held plain inst be
   t.dispose()
   vpc_check(pre_ok && straddle_ok && tail_ok && sandwich_ok && dropped_ok, "n0>0/straddle/hi==n/sandwich ok: pre=\{pre_ok} straddle=\{straddle_ok} tail=\{tail_ok} sandwich=\{sandwich_ok} dropped=\{dropped_ok}")
 }
+
+test "viewport cull: large-scale extra_draw keeps float32-rounded visible rect and preserves culling bounds" {
+  let node_x = 600003.0
+  let node_s = 128.0
+  let ex0 = -4682.095703125
+  let run = fn(cut : Bool) -> (Int64, Int, Array[Array[Float]]) {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel : view::View) {
+        vpc_at(panel, 0.0, 0.0, 700000.0, vpc_h).clips(true)
+        panel.box(fn(n : view::View) {
+          vpc_at(n, node_x, 40.0, 16.0, 16.0)
+          .scale(node_s, about=view::Pivot::At(0.0, 0.0))
+          .rects([paint::rect(ex0, 0.0, 0.05, 0.1, color=0xFF3B30FFL)])
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let h = t.frame_hash()
+    let dn = t.drawn().length()
+    let sl = vpc_slots()
+    t.dispose()
+    view_window_cut_enabled.v = true
+    (h, dn, sl)
+  }
+  let (hash_all, drawn_all, sl_all) = run(false)
+  let (hash_cut, drawn_cut, sl_cut) = run(true)
+  view_window_cut_enabled.v = true
+  let count_red = fn(sl : Array[Array[Float]]) -> Int {
+    let mut n = 0
+    for one in sl {
+      if one[5] == 0.0f && one[8] > 0.9f && one[9] < 0.3f && one[0].to_double() < vpc_w {
+        n += 1
+      }
+    }
+    n
+  }
+  let red_all = count_red(sl_all)
+  let red_cut = count_red(sl_cut)
+  vpc_check(red_all == 1 && red_cut == 1, "large-scale float32-rounded extra_draw rect stays visible: cut=\{red_cut} all=\{red_all}")
+  vpc_check(drawn_cut == drawn_all && hash_cut == hash_all, "large-scale extra_draw cut=true matches cut=false: drawn=\{drawn_cut}/\{drawn_all} hash=\{hash_cut}/\{hash_all}")
+
+  let in_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let far_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let std_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let far_ex0 = -4681.765625
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(n : view::View) {
+      in_id.v = n.id()
+      vpc_at(n, node_x, 40.0, 16.0, 16.0).rects([paint::rect(ex0, 0.0, 0.05, 0.1, color=0xFF3B30FFL)])
+    })
+    root.box(fn(n : view::View) {
+      far_id.v = n.id()
+      vpc_at(n, node_x, 40.0, 16.0, 16.0).rects([paint::rect(far_ex0, 0.0, 0.05, 0.1, color=0x0A84FFFFL)])
+    })
+    root.box(fn(n : view::View) {
+      std_id.v = n.id()
+      vpc_at(n, vpc_w + 10.0, 40.0, 16.0, 16.0).rects([paint::rect(0.0, 0.0, 8.0, 8.0, color=0x34C759FFL)])
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0)
+  t.frame_at(16.0)
+  match view_app.v {
+    Some(tree) => {
+      let p = view::PaintNode::of_content(tree.paint_content_at(in_id.v.at))
+      p.w = 16.0
+      p.h = 16.0
+      vpc_check(!view_extra_draw_off_window(tree, std_id.v.at, p, vpc_w + 10.0, 40.0, 0.5, vpc_w + 10.0, vpc_w + 18.0, vpc_w, vpc_h), "s=0.5 fails closed")
+      vpc_check(!view_extra_draw_off_window(tree, std_id.v.at, p, vpc_w + 10.0, 40.0, 2.0, vpc_w + 10.0, vpc_w + 42.0, vpc_w, vpc_h), "s=2.0 fails closed")
+      vpc_check(!view_extra_draw_off_window(tree, in_id.v.at, p, node_x, 40.0, node_s, node_x, node_x + 16.0 * node_s, vpc_w, vpc_h), "s=128 in-bound fails closed")
+      vpc_check(!view_extra_draw_off_window(tree, far_id.v.at, p, node_x, 40.0, node_s, node_x, node_x + 16.0 * node_s, vpc_w, vpc_h), "s=128 far fails closed")
+      vpc_check(view_extra_draw_off_window(tree, std_id.v.at, p, vpc_w + 10.0, 40.0, 1.0, vpc_w + 10.0, vpc_w + 26.0, vpc_w, vpc_h), "s=1.0 off window still returns true")
+      vpc_check(!view_extra_draw_off_window(tree, std_id.v.at, p, vpc_w + 2.0, 40.0, 1.0, vpc_w + 2.0, vpc_w + 18.0, vpc_w, vpc_h), "s=1.0 inside pad returns false")
+    }
+    None => vpc_check(false, "view_app missing")
+  }
+  t.dispose()
+}
+
+test "viewport cull: non-zero pivot scaled extra_draw fails closed in view_extra_draw_off_window" {
+  let pivot_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let x_scaled = 595004.0 - 4678.75 * 127.0
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      vpc_at(panel, 0.0, 0.0, 700000.0, vpc_h).clips(true)
+      panel.box(fn(n : view::View) {
+        pivot_id.v = n.id()
+        vpc_at(n, 595004.0, 40.0, 1.0, 16.0)
+        .scale(128.0, about=view::Pivot::At(4678.75, 0.0))
+        .rects([paint::rect(-0.84390625, 0.0, 0.05, 0.1, color=0xFF3B30FFL)])
+      })
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = true })
+  t.frame_at(16.0)
+  match view_app.v {
+    Some(tree) => {
+      let p = view::PaintNode::of_content(tree.paint_content_at(pivot_id.v.at))
+      p.w = 1.0
+      p.h = 16.0
+      // With post-pivot origin x_scaled = 802.75 and s = 128.0, view_extra_draw_off_window must fail closed
+      // so scaled transforms are decided solely by post-transform Float32 coordinates in view_drop_off_window_insts.
+      vpc_check(!view_extra_draw_off_window(tree, pivot_id.v.at, p, x_scaled, 40.0, 128.0, x_scaled, x_scaled + 128.0, vpc_w, vpc_h), "non-zero pivot s=128 fails closed")
+    }
+    None => vpc_check(false, "view_app missing")
+  }
+  t.dispose()
+  view_window_cut_enabled.v = true
+
+  // End-to-end check at the same non-zero pivot where the post-transform Float32 rect genuinely lands
+  // inside the window (`802.75 + (-0.86) * 128.0 = 692.67`, within view_drop_off_window_insts's 2pt pad).
+  let run_pivot = fn(cut : Bool) -> (Int64, Int, Array[Array[Float]]) {
+    let pt = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel : view::View) {
+        vpc_at(panel, 0.0, 0.0, 700000.0, vpc_h).clips(true)
+        panel.box(fn(n : view::View) {
+          vpc_at(n, 595004.0, 40.0, 1.0, 16.0)
+          .scale(128.0, about=view::Pivot::At(4678.75, 0.0))
+          .rects([paint::rect(-0.86, 0.0, 0.05, 0.1, color=0xFF3B30FFL)])
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    pt.frame_at(16.0)
+    pt.frame_at(32.0)
+    let h = pt.frame_hash()
+    let dn = pt.drawn().length()
+    let sl = vpc_slots()
+    pt.dispose()
+    view_window_cut_enabled.v = true
+    (h, dn, sl)
+  }
+  let (ph_all, pd_all, psl_all) = run_pivot(false)
+  let (ph_cut, pd_cut, psl_cut) = run_pivot(true)
+  let count_red_all = fn(sl : Array[Array[Float]]) -> Int {
+    let mut n = 0
+    for one in sl {
+      if one[5] == 0.0f && one[8] > 0.9f && one[9] < 0.3f {
+        n += 1
+      }
+    }
+    n
+  }
+  vpc_check(count_red_all(psl_all) == 1 && count_red_all(psl_cut) == 1, "non-zero pivot red rect kept: cut=\{count_red_all(psl_cut)} all=\{count_red_all(psl_all)}")
+  vpc_check(pd_cut == pd_all && ph_cut == ph_all, "non-zero pivot cut=true matches cut=false: drawn=\{pd_cut}/\{pd_all} hash=\{ph_cut}/\{ph_all}")
+}
