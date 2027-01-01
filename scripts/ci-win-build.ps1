@@ -330,7 +330,7 @@ $estBuildSec = @{
   'win_text_test' = 5.3
   'win_round_panel_test' = 7.5
   'win_a11y_test' = 7.2
-  'win_views_exit_dll' = 5.9
+  'win_views_exit_dll' = 26.0
   'win_a11y_compile' = 3.9
   'invar_live_launch' = 3.0
   'win_stream_test' = 2.9
@@ -483,7 +483,6 @@ $buildsOver = $false
 $buildFailed = $false
 if ($OverlapTests) {
   $testsRan = $true
-  $maxWebView = 2
   while ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0 -or $running.Count -gt 0) {
     # Fail closed: drop any pending test whose dependency build has already failed.
     for ($ti = $pendingTests.Count - 1; $ti -ge 0; $ti--) {
@@ -503,6 +502,13 @@ if ($OverlapTests) {
       if ($spec.ContainsKey('Desktop') -and $spec.Desktop) { $desktopEst += [double]$spec.EstSec }
     }
     while ($true) {
+      # While builds are running or queued, cap WebView2 concurrency at 2 (without
+      # counting WebView2 against $maxProcs) so compilers keep full slots on both
+      # 2-core and 4-core runners while avoiding the 7-browser spike. Once all builds
+      # complete (including 0-build runs), open the cap to 3..4 (4 on 4-core, 3 on 2-core).
+      $buildsRunning = @($running | Where-Object { $_.Kind -eq 'build' }).Count
+      $buildsActive = $pendingBuilds.Count + $buildsRunning
+      $webViewCap = if ($buildsActive -gt 0) { 2 } else { [Math]::Max(3, [Math]::Min(4, $maxProcs)) }
       $full = (Get-PlacesTaken $running) -ge $maxProcs
       $bestKind = $null
       $bestIdx = -1
@@ -521,7 +527,7 @@ if ($OverlapTests) {
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
         $wv = $spec.ContainsKey('WebView') -and $spec.WebView
-        if ($wv -and $webViewRunning -ge $maxWebView) { continue }
+        if ($wv -and $webViewRunning -ge $webViewCap) { continue }
         if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {

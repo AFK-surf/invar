@@ -257,11 +257,11 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     $firstPlayer = @{ Name = 'win_player_test'; Line = 'win_player_test: first media engine ready'; MaxSec = 35.0 }
     $cookieLive = '^win_views_cookie_test: (test_|first cookie written)|^view \d+: (open browser|web view made|first page asked for|page loaded|browser page failed)'
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 26.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = $webEnv; Live = $cookieLive }
-      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 30.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_views_cookie_test_kept'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 32.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=4'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_views_cookie_test_popups'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=5'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = $webEnv; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 26.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = $webEnv; Live = $cookieLive }
+      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 30.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_kept'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 32.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=4'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_popups'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=5'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = $webEnv; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_webview_test_1'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=1'); Env = $webEnv; After = $firstCookie.Clone() }
       @{ Name = 'win_webview_test_2'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=2'); Env = $webEnv; After = $firstCookie.Clone() }
       @{ Name = 'win_webview_test_3'; Deps = @('win_webview_test'); EstSec = 25.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=3'); Env = $webEnv; After = $firstCookie.Clone() }
@@ -374,7 +374,9 @@ $failedTests = [System.Collections.Generic.List[object]]::new()
 $failed = $false
 # Tests whose windows take the real desktop (made foreground, put in front, closed: Desktop) run one at a time,
 # the others beside them as before: two at once moved each other's windows (win_occlusion_test's).
-$maxWebView = 2
+# Cap all 9 WebView2 shards to 3..4 concurrent instances (4 on 4-core, 3 on 2-core)
+# so non-overlap runs stay within the 180s job timeout.
+$maxWebView = [Math]::Max(3, [Math]::Min(4, $maxProcs))
 $pending = [System.Collections.Generic.List[object]]::new()
 foreach ($t in $specs) { $pending.Add($t) }
 while ($pending.Count -gt 0 -or $running.Count -gt 0) {
