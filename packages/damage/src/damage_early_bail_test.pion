@@ -854,3 +854,218 @@ test "early bail: duplicate-look fallback replays saved uncovered index before t
   debug_assert(d.shift() is None, "expected no shift")
   debug_assert(d.whole_reason() == 4 || d.whole_reason() == 5, "unexpected whole reason: \{d.whole_reason()}")
 }
+
+fn eb_grid_3color(frame : Int, extra : Int, left_overflow~ : Double = 0.0, scale_w~ : Double = 800.0, scale_h~ : Double = 600.0) -> FixedArray[Float] {
+  let cols = 20
+  let rows = 30
+  let cw = scale_w / cols.to_double()
+  let ch = scale_h / rows.to_double()
+  let n = cols * rows * 6 + extra
+  let a = make_floats(n * inst_size, f0)
+  let mut k = 0
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let idx = r * cols + c
+      let x = c.to_double() * cw
+      let y = r.to_double() * ch
+      eb_put(a, k, x, y, cw, ch, 0, 1.0)
+      let o = k * inst_size
+      a[o + 18] = scale_w.to_float()
+      a[o + 19] = scale_h.to_float()
+      // Only 3 background colors, stationary across frames (mirrors real grid benchmark).
+      let bucket = idx % 3
+      if bucket == 0 {
+        a[o + 8] = 0.96
+        a[o + 9] = 0.79
+        a[o + 10] = 0.77
+      } else if bucket == 1 {
+        a[o + 8] = 0.96
+        a[o + 9] = 0.91
+        a[o + 10] = 0.72
+      } else {
+        a[o + 8] = 0.78
+        a[o + 9] = 0.91
+        a[o + 10] = 0.78
+      }
+      k += 1
+      let glyphs = if idx == 50 { 5 + extra } else { 5 }
+      for g in 0..<glyphs {
+        let dig = (idx * 7 + frame * 31 + g * 3) % 10
+        let gx = x + (if g == 0 { left_overflow } else { g.to_double() * 5.0 })
+        eb_put(a, k, gx, y + 3.0, 5.0, 12.0, 1, 1.0)
+        let go = k * inst_size
+        a[go + 12] = (dig + 1).to_double().to_float() * 0.05
+        a[go + 18] = scale_w.to_float()
+        a[go + 19] = scale_h.to_float()
+        k += 1
+      }
+    }
+  }
+  a
+}
+
+test "early bail: 3-color 600-cell grid var-count skips hashes_into via partition proof" {
+  let a = eb_grid_3color(0, 0, left_overflow=-1.0)
+  let b = eb_grid_3color(1, 2, left_overflow=-1.0)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  d.next(a, na, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch_ha.clear()
+  d.scratch.movers_now.begin()
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 800.0, y1: 600.0 }
+  let rc = d.span_impossible_range_kind0_run(a, na, 0, na, b, nb, 0, nb, 2.0, true, win, 240000.0)
+  debug_assert(rc == 0, "3-color stationary backgrounds must bypass kind0_run, got \{rc}")
+  let parts = d.next(b, nb, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.whole_reason() == 4, "expected whole_reason 4, got \{d.whole_reason()}")
+  debug_assert(d.scratch_ha.is_empty(), "3-color grid var-count must skip hashes_into")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "3-color grid var-count must skip span_movers")
+}
+
+test "early bail: 3-color 600-cell grid same-count skips span_movers via partition proof" {
+  let a = eb_grid_3color(0, 0, left_overflow=-1.0)
+  let b = eb_grid_3color(1, 0, left_overflow=-1.0)
+  let n = a.length() / inst_size
+  // Shift every glyph horizontally by +1pt so pair_diff reports slot 0 (enters span_find),
+  // while keeping every cell strictly separated in row-major x-order.
+  for k in 0..<n {
+    let o = k * inst_size
+    if b[o + 5] == f1 {
+      b[o] = b[o] + 1.0f
+    }
+  }
+  let d = Damage::new()
+  d.next(a, n, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  d.scratch.movers_now.begin()
+  d.scratch.part_scratch.row_wfull[0] = 0.0
+  let parts = d.next(b, n, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(parts), "expected whole redraw")
+  debug_assert(d.shift() is None, "expected no shift")
+  debug_assert(d.scratch.part_scratch.row_wfull[0] > 0.0, "expected same-count path to run partition proof")
+  debug_assert(d.scratch.movers_now.at.is_empty(), "3-color grid same-count must skip span_movers")
+}
+
+test "early bail: partition proof rejects corner radius, clip, and overlapping glyph x-origin" {
+  let a = eb_grid_3color(0, 0)
+  let na = a.length() / inst_size
+  let d = Damage::new()
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 800.0, y1: 600.0 }
+  debug_assert(d.span_impossible_range_partition(a, na, 0, na, eb_grid_3color(1, 1), na + 1, na + 1, 800.0, 600.0, 240000.0), "clean 3-color grid must bail")
+
+  // Slot 36 (corner radius) must opt out.
+  let b_rad = eb_grid_3color(1, 1)
+  b_rad[36] = 4.0
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b_rad, na + 1, na + 1, 800.0, 600.0, 240000.0), "rounded corner must not bail")
+
+  // Non-full-window hard clip must opt out.
+  let b_clip = eb_grid_3color(1, 1)
+  b_clip[18] = 700.0
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b_clip, na + 1, na + 1, 800.0, 600.0, 240000.0), "sub-window clip must not bail")
+
+  // Slot 20 (image/tex id) must opt out.
+  let b_tex = eb_grid_3color(1, 1)
+  b_tex[20] = 7.0
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b_tex, na + 1, na + 1, 800.0, 600.0, 240000.0), "image unit must not bail")
+
+  // Glyph x-origin overlapping previous cell on same row must opt out.
+  let b_ov = eb_grid_3color(1, 1, left_overflow=-40.0)
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b_ov, na + 1, na + 1, 800.0, 600.0, 240000.0), "overlapping glyph x-origin must not bail")
+
+  // Stationary k0 clip-bit difference must drop stat_area and avoid falsely counting the cell.
+  let a_c = eb_grid_3color(0, 0)
+  let b_c = eb_grid_3color(1, 1)
+  for r in 0..<30 {
+    for c in 0..<20 {
+      let base = (r * 20 + c) * 6 * inst_size
+      a_c[base + 16] = -1.0
+      b_c[base + 16] = 0.0
+    }
+  }
+  debug_assert(!d.span_impossible_range_partition(a_c, na, 0, na, b_c, na + 1, na + 1, 800.0, 600.0, 240000.0), "clip-differing k0 cells must not contribute stat_area")
+  let _ = win
+}
+
+test "early bail: partition proof rejects shifted rows inside a grid" {
+  // Build a frame where rows 0..9 stay in place with edited digits and rows 10..29 shift up by 20pt.
+  let a = eb_grid_3color(0, 0)
+  let b = eb_grid_3color(0, 0)
+  let na = a.length() / inst_size
+  for r in 0..<10 {
+    for c in 0..<20 {
+      let gbase = ((r * 20 + c) * 6 + 5) * inst_size
+      b[gbase + 12] = 0.95
+    }
+  }
+  for r in 10..<30 {
+    for c in 0..<20 {
+      for u in 0..<6 {
+        let base = ((r * 20 + c) * 6 + u) * inst_size
+        b[base + 1] = b[base + 1] - 20.0
+      }
+    }
+  }
+  let d = Damage::new()
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b, na, na, 800.0, 600.0, 240000.0), "mixed static + shifted rows must not bail")
+}
+
+test "early bail: partition proof rejects NaN most_area and invalid ranges" {
+  let a = eb_grid_3color(0, 0)
+  let b = eb_grid_3color(1, 1)
+  let na = a.length() / inst_size
+  let d = Damage::new()
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na, b, na + 1, na + 1, 800.0, 600.0, 0.0 / 0.0), "NaN most_area must not bail")
+  debug_assert(!d.span_impossible_range_partition(a, na, -1, na, b, na + 1, na + 1, 800.0, 600.0, 240000.0), "negative head must not bail")
+  debug_assert(!d.span_impossible_range_partition(a, na, 0, na + 1, b, na + 1, na + 1, 800.0, 600.0, 240000.0), "out-of-bounds end_old must not bail")
+}
+
+/// 20 x 30 cells of 40 x 20pt, all one colour, each followed by its glyphs: cells `first` to `first + 599` of one long run.
+fn eb_cells(first : Int, glyphs : (Int) -> Int) -> FixedArray[Float] {
+  let mut n = 0
+  for i in 0..<600 { n += 1 + glyphs(first + i) }
+  let a = make_floats(n * inst_size, f0)
+  let mut k = 0
+  for i in 0..<600 {
+    let t = first + i
+    let x = (i % 20).to_double() * 40.0
+    let y = (i / 20).to_double() * 20.0
+    eb_put(a, k, x, y, 40.0, 20.0, 0, 1.0)
+    k += 1
+    for g in 0..<glyphs(t) {
+      eb_put(a, k, x + 5.0 + g.to_double() * 5.0, y + 3.0, 5.0, 12.0, 1, 1.0)
+      a[k * inst_size + 12] = Float::from_int(t * 6 + g + 1) / 4096.0f
+      k += 1
+    }
+  }
+  a
+}
+
+test "early bail: partition proof keeps the shift of cells that flow into a closed one" {
+  // 3600 -> 3601 units. The first cell is highlighted, then gone; the rest move one place on; the last to come has 6 glyphs.
+  let glyphs = fn(t : Int) -> Int { if t == 600 { 6 } else { 5 } }
+  let a = eb_cells(0, glyphs)
+  a[8] = 0.9
+  let b = eb_cells(1, glyphs)
+  let d = Damage::new()
+  d.next(a, a.length() / inst_size, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, b.length() / inst_size, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  guard d.shift() is Some(s) else { panic("lost a valid shift, whole_reason=\{d.whole_reason()}") }
+  debug_assert(s.dx_px == -80 && s.dy_px == 0, "unexpected shift \{s.dx_px}, \{s.dy_px}")
+  debug_assert(!cr_whole(parts), "expected partial damage")
+}
+
+test "early bail: same-count partition proof keeps a table scrolled by one row" {
+  // 3599 -> 3599 units. Only the first cell of the row that leaves and of the row that comes has 4 glyphs, so that 580 of
+  // the 600 still cells are at another index.
+  let glyphs = fn(t : Int) -> Int { if t == 0 || t == 600 { 4 } else { 5 } }
+  let a = eb_cells(0, glyphs)
+  let b = eb_cells(20, glyphs)
+  debug_assert(a.length() == b.length(), "expected as many units in both")
+  let d = Damage::new()
+  d.next(a, a.length() / inst_size, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true) |> ignore
+  let parts = d.next(b, b.length() / inst_size, 800.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  guard d.shift() is Some(s) else { panic("lost a valid shift, whole_reason=\{d.whole_reason()}") }
+  debug_assert(s.dx_px == 0 && s.dy_px == -40, "unexpected shift \{s.dx_px}, \{s.dy_px}")
+  debug_assert(!cr_whole(parts), "expected partial damage")
+}

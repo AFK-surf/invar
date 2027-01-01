@@ -1179,3 +1179,569 @@ fn unseen(a : FixedArray[Float], o : Int, x : Float, y : Float, clip : Rect) -> 
   x + a[o + 2].to_double() < clip.x0 - 2.0 * reach_pad ||
   y + a[o + 3].to_double() < clip.y0 - 2.0 * reach_pad
 }
+
+/// Reusable fixed-capacity buffers for `Damage::span_impossible_range_partition` (zero per-frame alloc).
+let part_max_rows : Int = 64
+let part_max_cols : Int = 64
+
+struct PartScratch {
+  row_y0 : FixedArray[Double]
+  row_y1 : FixedArray[Double]
+  row_min_y0 : FixedArray[Double]
+  row_max_y1 : FixedArray[Double]
+  row_k0 : FixedArray[Double]
+  row_wfull : FixedArray[Double]
+  row_n_chg : FixedArray[Int]
+  // Single-row changed glyph x-intervals [lx, rx] (flushed at each row boundary)
+  gx0 : FixedArray[Double]
+  gx1 : FixedArray[Double]
+  gaps : FixedArray[Double]
+  gap_contrib : FixedArray[Double]
+}
+
+fn PartScratch::new() -> PartScratch {
+  PartScratch::{
+    row_y0: FixedArray::make(part_max_rows, 0.0),
+    row_y1: FixedArray::make(part_max_rows, 0.0),
+    row_min_y0: FixedArray::make(part_max_rows, 0.0),
+    row_max_y1: FixedArray::make(part_max_rows, 0.0),
+    row_k0: FixedArray::make(part_max_rows, 0.0),
+    row_wfull: FixedArray::make(part_max_rows, 0.0),
+    row_n_chg: FixedArray::make(part_max_rows, 0),
+    gx0: FixedArray::make(part_max_cols, 0.0),
+    gx1: FixedArray::make(part_max_cols, 0.0),
+    gaps: FixedArray::make(part_max_cols, 0.0),
+    gap_contrib: FixedArray::make(part_max_rows, 0.0),
+  }
+}
+
+/// Zero bits in all effect/transform/clip-round/fade/texture/tail slots of a plain kind-0 or kind-1 instance.
+/// Aligned 64-bit checks cover slots 20..27 (80..111), 32..39 (128..159), 44..47 (176..191), and 52..59 (208..239).
+unsafe fn plain_k01_extras_zero(p : Ptr) -> Bool {
+  (ptr_read_i64(p, 80L) | ptr_read_i64(p, 88L) |
+    ptr_read_i64(p, 96L) | ptr_read_i64(p, 104L) |
+    ptr_read_i64(p, 128L) | ptr_read_i64(p, 136L) |
+    ptr_read_i64(p, 144L) | ptr_read_i64(p, 152L) |
+    ptr_read_i64(p, 176L) | ptr_read_i64(p, 184L) |
+    ptr_read_i64(p, 208L) | ptr_read_i64(p, 216L) |
+    ptr_read_i64(p, 224L) | ptr_read_i64(p, 232L)) == 0L
+}
+
+/// Verify that `a[0..n)` contains only bit-exact kind-0 or kind-1 units with zero extra-effect bits.
+/// For `i in [clip_from, clip_to)`, also verify the hard clip covers the full window `[0, 0, w, h]`.
+unsafe fn check_plain_k01_frame(p : Ptr, n : Int, clip_from : Int, clip_to : Int, w : Double, h : Double) -> Bool {
+  for i in 0..<n {
+    let pp = ptr_offset(p, i.to_int64() * 256L)
+    let kv = Float::from_bits(ptr_read_i32(pp, 20L))
+    if kv != f0 && kv != f1 { return false }
+    if !plain_k01_extras_zero(pp) { return false }
+    if i >= clip_from && i < clip_to {
+      if Float::from_bits(ptr_read_i32(pp, 64L)) > f0 ||
+      Float::from_bits(ptr_read_i32(pp, 68L)) > f0 ||
+      Float::from_bits(ptr_read_i32(pp, 72L)).to_double() < w ||
+      Float::from_bits(ptr_read_i32(pp, 76L)).to_double() < h {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// Numeric-safe equality over slots 0..15 for plain kind-0/kind-1 units (handles -0.0f == +0.0f).
+/// When false, `pair_diff` / `unit_diff` is guaranteed to report a visual diff (`>= 0`).
+unsafe fn plain_unit_same(pa : Ptr, pb : Ptr) -> Bool {
+  let mut at = 0L
+  while at < 64L {
+    let lo = ptr_read_i64(pa, at)
+    let hi = ptr_read_i64(pb, at)
+    if lo != hi {
+      let a0 = Float::from_bits(ptr_read_i32(pa, at))
+      let b0 = Float::from_bits(ptr_read_i32(pb, at))
+      let a1 = Float::from_bits(ptr_read_i32(pa, at + 4L))
+      let b1 = Float::from_bits(ptr_read_i32(pb, at + 4L))
+      if a0 != b0 || a1 != b1 { return false }
+    }
+    at += 8L
+  }
+  true
+}
+
+/// Bit-exact equality over all non-zero-checked slots of a plain kind-0/kind-1 unit (0..19, 28..31, 40..43,
+/// 48..51, 60..63). Together with `plain_k01_extras_zero`, guarantees `inst_hash(a) == inst_hash(b)` and
+/// `unit_diff(a, b) == -2`, so `match_runs` matches stationary kind-0 cell backgrounds instead of carrying them.
+unsafe fn plain_unit_bits_eq(pa : Ptr, pb : Ptr) -> Bool {
+  ptr_read_i64(pa, 0L) == ptr_read_i64(pb, 0L) &&
+  ptr_read_i64(pa, 8L) == ptr_read_i64(pb, 8L) &&
+  ptr_read_i64(pa, 16L) == ptr_read_i64(pb, 16L) &&
+  ptr_read_i64(pa, 24L) == ptr_read_i64(pb, 24L) &&
+  ptr_read_i64(pa, 32L) == ptr_read_i64(pb, 32L) &&
+  ptr_read_i64(pa, 40L) == ptr_read_i64(pb, 40L) &&
+  ptr_read_i64(pa, 48L) == ptr_read_i64(pb, 48L) &&
+  ptr_read_i64(pa, 56L) == ptr_read_i64(pb, 56L) &&
+  ptr_read_i64(pa, 64L) == ptr_read_i64(pb, 64L) &&
+  ptr_read_i64(pa, 72L) == ptr_read_i64(pb, 72L) &&
+  ptr_read_i64(pa, 112L) == ptr_read_i64(pb, 112L) &&
+  ptr_read_i64(pa, 120L) == ptr_read_i64(pb, 120L) &&
+  ptr_read_i64(pa, 160L) == ptr_read_i64(pb, 160L) &&
+  ptr_read_i64(pa, 168L) == ptr_read_i64(pb, 168L) &&
+  ptr_read_i64(pa, 192L) == ptr_read_i64(pb, 192L) &&
+  ptr_read_i64(pa, 200L) == ptr_read_i64(pb, 200L) &&
+  ptr_read_i64(pa, 240L) == ptr_read_i64(pb, 240L) &&
+  ptr_read_i64(pa, 248L) == ptr_read_i64(pb, 248L)
+}
+
+/// Compute `W_full` for a single row from its `m` sorted-or-unsorted glyph reach x-intervals `[gx0, gx1]`.
+/// Merges any overlapping x-intervals first so counted intervals are strictly disjoint, then returns
+/// `sum(width_i) + sum of smallest max(0, k - most_parts) horizontal gaps`.
+fn part_row_wfull(gx0 : FixedArray[Double], gx1 : FixedArray[Double], off : Int, m : Int, gaps : FixedArray[Double]) -> Double {
+  if m <= 0 { return 0.0 }
+  // Insertion sort by gx0 (m <= 64)
+  for i in 1..<m {
+    let k0 = gx0[off + i]
+    let k1 = gx1[off + i]
+    let mut j = i - 1
+    while j >= 0 && gx0[off + j] > k0 {
+      gx0[off + j + 1] = gx0[off + j]
+      gx1[off + j + 1] = gx1[off + j]
+      j -= 1
+    }
+    gx0[off + j + 1] = k0
+    gx1[off + j + 1] = k1
+  }
+  // Coalesce overlapping intervals into strictly disjoint spans
+  let mut u = 0
+  let mut cur0 = gx0[off]
+  let mut cur1 = gx1[off]
+  let mut width_sum = 0.0
+  let mut n_gaps = 0
+  for i in 1..<m {
+    let a = gx0[off + i]
+    let b = gx1[off + i]
+    if a <= cur1 {
+      if b > cur1 { cur1 = b }
+    } else {
+      width_sum += cur1 - cur0
+      gaps[n_gaps] = a - cur1
+      n_gaps += 1
+      cur0 = a
+      cur1 = b
+    }
+  }
+  width_sum += cur1 - cur0
+  let n_comps = u + n_gaps + 1
+  let _ = u
+  let need_gaps = n_comps - most_parts
+  if need_gaps <= 0 { return width_sum }
+  // Sort gaps ascending and sum the smallest `need_gaps`
+  for i in 1..<n_gaps {
+    let kv = gaps[i]
+    let mut j = i - 1
+    while j >= 0 && gaps[j] > kv {
+      gaps[j + 1] = gaps[j]
+      j -= 1
+    }
+    gaps[j + 1] = kv
+  }
+  let mut gsum = 0.0
+  for i in 0..<need_gaps {
+    gsum += gaps[i]
+  }
+  width_sum + gsum
+}
+
+/// Sound lower bound on `|U|` for any `<= most_parts` axis-aligned boxes covering horizontal glyph row bands
+/// `[r0, r1)` (disjoint and sorted ascending in y). Each box has at most one bottom edge, so at most `most_parts`
+/// inter-row gaps can fail to be bridged across by all active boxes of the preceding row band.
+fn part_k1_range_lb(ps : PartScratch, r0 : Int, r1 : Int) -> Double {
+  if r1 <= r0 { return 0.0 }
+  let mut band_sum = 0.0
+  let mut n_gaps = 0
+  for r in r0..<r1 {
+    let wf = ps.row_wfull[r]
+    let h = ps.row_y1[r] - ps.row_y0[r]
+    if h > 0.0 && wf > 0.0 {
+      band_sum += wf * h
+    }
+    if r + 1 < r1 {
+      let g = ps.row_y0[r + 1] - ps.row_y1[r]
+      if g > 0.0 && wf > 0.0 {
+        ps.gap_contrib[n_gaps] = wf * g
+        n_gaps += 1
+      }
+    }
+  }
+  let keep = n_gaps - most_parts
+  if keep <= 0 { return band_sum }
+  // Sort gap contributions ascending and sum the `keep` smallest
+  for i in 1..<n_gaps {
+    let kv = ps.gap_contrib[i]
+    let mut j = i - 1
+    while j >= 0 && ps.gap_contrib[j] > kv {
+      ps.gap_contrib[j + 1] = ps.gap_contrib[j]
+      j -= 1
+    }
+    ps.gap_contrib[j + 1] = kv
+  }
+  let mut gsum = 0.0
+  for i in 0..<keep {
+    gsum += ps.gap_contrib[i]
+  }
+  band_sum + gsum
+}
+
+/// Pre-hash sound early bail for frames whose body partitions into pairwise interior-disjoint,
+/// row-major ordered plain kind-0 cells containing plain kind-1 glyphs (zero blur/glass/group/clip/effects).
+///
+/// Proof summary (modulo 64-bit `inst_hash` collision, same assumption as `span_impossible_range_kind0_run`):
+/// 1. All units are plain kind-0/kind-1 with full-window hard clip and zero extras, so `has_blur == false`,
+///    `span_find_cut` can only take `cut == window`, and `reach_kind` is the exact padded box clamped to `[0,w]x[0,h]`.
+/// 2. Cells `0..M-1` are strictly disjoint in row-major order, glyphs stay vertically inside their cell's `[y0, y1)`,
+///    and within each row every cell's glyph x-origins satisfy `gx > prev_gx_max`. Thus no glyph can match a glyph
+///    in another cell in `match_runs`, and every bit-identical stationary `kind == 0` cell (`plain_unit_bits_eq`,
+///    additionally requiring `ci == cj` when `delta == 0` because same-count pairs by index) is guaranteed stationary.
+///    On `count != n_old`, the caller also runs `linear_shift` before returning whole to preserve order-shifted runs.
+/// 3. For any non-shift result, `part_k1_range_lb(0, vr) >= limit`.
+/// 4. For a shift with `s_pre != 0 && s_suf != 0`, every stationary kind-0 cell is redrawn -> `stat_area >= limit`.
+/// 5. For a shift over any row interval `[r_lo, r_hi]` with `s_pre == 0 || s_suf == 0`, outer rows contribute their
+///    verified-changed glyph bands, interior rows `(r_lo, r_hi)` contribute `row_k0[r]`, and at most 2 boundary rows
+///    plus `most_parts + 3` inter-row gaps (3 touching `{r_lo, r_hi}` + `most_parts` box bottom edges) can be dropped.
+unsafe fn plain_k01_clip_ok(p : Ptr, w : Double, h : Double) -> Bool {
+  Float::from_bits(ptr_read_i32(p, 64L)) <= f0 &&
+  Float::from_bits(ptr_read_i32(p, 68L)) <= f0 &&
+  Float::from_bits(ptr_read_i32(p, 72L)).to_double() >= w &&
+  Float::from_bits(ptr_read_i32(p, 76L)).to_double() >= h
+}
+
+fn Damage::span_impossible_range_partition(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_old : Int,
+  head : Int,
+  end_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  end_new : Int,
+  w : Double,
+  h : Double,
+  most_area : Double,
+) -> Bool {
+  if !self.dirty_tids.is_empty() || !self.dirty_atlas.is_empty() ||
+  !(w > 0.0 && h > 0.0 && w - w == 0.0 && h - h == 0.0) ||
+  !(most_area >= 0.0 && most_area - most_area == 0.0) ||
+  head < 0 || end_old < head || end_new < head || end_old > n_old || end_new > count ||
+  !frame_fits(n_old, prev.length()) || !frame_fits(count, inst.length()) {
+    return false
+  }
+  let pa = unsafe { fixed_array_data_ptr(prev) }
+  let pb = unsafe { fixed_array_data_ptr(inst) }
+  // Check the small prefix [0..head) and suffix [end..n) once (usually 0..4 items).
+  unsafe {
+    if !check_plain_k01_frame(pa, head, 0, 0, w, h) ||
+    !check_plain_k01_frame(pb, head, 0, 0, w, h) ||
+    !check_plain_k01_frame(ptr_offset(pa, end_old.to_int64() * 256L), n_old - end_old, 0, 0, w, h) ||
+    !check_plain_k01_frame(ptr_offset(pb, end_new.to_int64() * 256L), count - end_new, 0, 0, w, h) {
+      return false
+    }
+  }
+  let delta = count - n_old
+  let slack = 1.0 + 1.0e-6
+  let limit = dmax(most_area + 1.0, most_area * slack)
+  let ps = self.scratch.part_scratch
+  // Single fused pass over [head, end_old) and [head, end_new): checks plain kind-0/1, zero extras,
+  // full-window clip, strict row-major disjoint cell order, glyph containment, and changed-glyph bounds.
+  let mut ci = head
+  let mut cj = head
+  let mut ry0 = -1.0e18
+  let mut ry1 = -1.0e18
+  let mut rx1 = -1.0e18
+  let mut prev_gx_max = -1.0e18
+  let mut cell_gx_max = -1.0e18
+  if (ci < end_old && unsafe { Float::from_bits(ptr_read_i32(pa, ci.to_int64() * 256L + 20L)) == f1 }) ||
+  (cj < end_new && unsafe { Float::from_bits(ptr_read_i32(pb, cj.to_int64() * 256L + 20L)) == f1 }) {
+    let mut lk = head - 1
+    let mut back = 0
+    while lk >= 0 && back < 16 && unsafe { Float::from_bits(ptr_read_i32(pb, lk.to_int64() * 256L + 20L)) != f0 } {
+      lk -= 1
+      back += 1
+    }
+    if lk < 0 || back >= 16 { return false }
+    let plk_a = unsafe { ptr_offset(pa, lk.to_int64() * 256L) }
+    let plk_b = unsafe { ptr_offset(pb, lk.to_int64() * 256L) }
+    if unsafe { ptr_read_i64(plk_a, 0L) != ptr_read_i64(plk_b, 0L) || ptr_read_i64(plk_a, 8L) != ptr_read_i64(plk_b, 8L) } {
+      return false
+    }
+    let lx0 = unsafe { Float::from_bits(ptr_read_i32(plk_b, 0L)).to_double() }
+    let ly0 = unsafe { Float::from_bits(ptr_read_i32(plk_b, 4L)).to_double() }
+    let lw = unsafe { Float::from_bits(ptr_read_i32(plk_b, 8L)).to_double() }
+    let lh = unsafe { Float::from_bits(ptr_read_i32(plk_b, 12L)).to_double() }
+    if !(lw > 0.0 && lh > 0.0 && lx0 - lx0 == 0.0 && ly0 - ly0 == 0.0 && lw - lw == 0.0 && lh - lh == 0.0) {
+      return false
+    }
+    let lx1 = lx0 + lw
+    let ly1 = ly0 + lh
+    while ci < end_old {
+      let gp = unsafe { ptr_offset(pa, ci.to_int64() * 256L) }
+      if unsafe { Float::from_bits(ptr_read_i32(gp, 20L)) != f1 } { break }
+      if unsafe { !plain_k01_extras_zero(gp) || !plain_k01_clip_ok(gp, w, h) } { return false }
+      let gx = unsafe { Float::from_bits(ptr_read_i32(gp, 0L)).to_double() }
+      let gy = unsafe { Float::from_bits(ptr_read_i32(gp, 4L)).to_double() }
+      let gw = unsafe { Float::from_bits(ptr_read_i32(gp, 8L)).to_double() }
+      let gh = unsafe { Float::from_bits(ptr_read_i32(gp, 12L)).to_double() }
+      if !(gy >= ly0 && gy < ly1 && gy + gh <= ly1 && gw >= 0.0 && gh >= 0.0 && gx - gx == 0.0 && gx > prev_gx_max) {
+        return false
+      }
+      if gx > cell_gx_max { cell_gx_max = gx }
+      ci += 1
+    }
+    while cj < end_new {
+      let gp = unsafe { ptr_offset(pb, cj.to_int64() * 256L) }
+      if unsafe { Float::from_bits(ptr_read_i32(gp, 20L)) != f1 } { break }
+      if unsafe { !plain_k01_extras_zero(gp) || !plain_k01_clip_ok(gp, w, h) } { return false }
+      let gx = unsafe { Float::from_bits(ptr_read_i32(gp, 0L)).to_double() }
+      let gy = unsafe { Float::from_bits(ptr_read_i32(gp, 4L)).to_double() }
+      let gw = unsafe { Float::from_bits(ptr_read_i32(gp, 8L)).to_double() }
+      let gh = unsafe { Float::from_bits(ptr_read_i32(gp, 12L)).to_double() }
+      if !(gy >= ly0 && gy < ly1 && gy + gh <= ly1 && gw >= 0.0 && gh >= 0.0 && gx - gx == 0.0 && gx > prev_gx_max) {
+        return false
+      }
+      if gx > cell_gx_max { cell_gx_max = gx }
+      cj += 1
+    }
+    ry0 = ly0
+    ry1 = ly1
+    rx1 = lx1
+    prev_gx_max = cell_gx_max
+  }
+  let mut stat_area = 0.0
+  let mut pre_miss_area = 0.0
+  let mut suf_miss_area = 0.0
+  let mut n_rows = 0
+  let mut cur_r = -1
+  let mut prev_y1 = -1.0e18
+  let mut total_k1_chg = 0
+  while ci < end_old && cj < end_new {
+    let pi = unsafe { ptr_offset(pa, ci.to_int64() * 256L) }
+    let pj = unsafe { ptr_offset(pb, cj.to_int64() * 256L) }
+    if unsafe {
+      Float::from_bits(ptr_read_i32(pi, 20L)) != f0 ||
+      Float::from_bits(ptr_read_i32(pj, 20L)) != f0 ||
+      !plain_k01_extras_zero(pi) || !plain_k01_extras_zero(pj) ||
+      !plain_k01_clip_ok(pi, w, h) || !plain_k01_clip_ok(pj, w, h) ||
+      ptr_read_i64(pi, 0L) != ptr_read_i64(pj, 0L) ||
+      ptr_read_i64(pi, 8L) != ptr_read_i64(pj, 8L)
+    } {
+      return false
+    }
+    let x0 = unsafe { Float::from_bits(ptr_read_i32(pj, 0L)).to_double() }
+    let y0 = unsafe { Float::from_bits(ptr_read_i32(pj, 4L)).to_double() }
+    let cw = unsafe { Float::from_bits(ptr_read_i32(pj, 8L)).to_double() }
+    let ch = unsafe { Float::from_bits(ptr_read_i32(pj, 12L)).to_double() }
+    if !(cw > 0.0 && ch > 0.0 && x0 - x0 == 0.0 && y0 - y0 == 0.0 && cw - cw == 0.0 && ch - ch == 0.0) {
+      return false
+    }
+    let x1 = x0 + cw
+    let y1 = y0 + ch
+    let new_row = if y0 >= ry1 {
+      ry0 = y0
+      ry1 = y1
+      rx1 = x1
+      true
+    } else if y0 >= ry0 && x0 >= rx1 {
+      rx1 = x1
+      if y1 > ry1 { ry1 = y1 }
+      false
+    } else {
+      return false
+    }
+    if new_row {
+      if cur_r >= 0 {
+        let nc = ps.row_n_chg[cur_r]
+        let ry0_c = ps.row_y0[cur_r]
+        let ry1_c = ps.row_y1[cur_r]
+        if nc <= 0 || !(ry1_c > ry0_c && ry0_c >= prev_y1) {
+          return false
+        }
+        ps.row_wfull[cur_r] = part_row_wfull(ps.gx0, ps.gx1, 0, nc, ps.gaps)
+        prev_y1 = ry1_c
+      }
+      prev_gx_max = -1.0e18
+      cell_gx_max = -1.0e18
+    }
+    if new_row || cur_r < 0 {
+      if n_rows >= part_max_rows { return false }
+      cur_r = n_rows
+      n_rows += 1
+      ps.row_y0[cur_r] = -1.0e18
+      ps.row_y1[cur_r] = 1.0e18
+      ps.row_min_y0[cur_r] = dmax(0.0, y0)
+      ps.row_max_y1[cur_r] = dmin(h, y1)
+      ps.row_k0[cur_r] = 0.0
+      ps.row_n_chg[cur_r] = 0
+    } else {
+      let cy0c = dmax(0.0, y0)
+      let cy1c = dmin(h, y1)
+      if cy0c < ps.row_min_y0[cur_r] { ps.row_min_y0[cur_r] = cy0c }
+      if cy1c > ps.row_max_y1[cur_r] { ps.row_max_y1[cur_r] = cy1c }
+    }
+    let cx0c = dmax(0.0, x0)
+    let cy0c = dmax(0.0, y0)
+    let cx1c = dmin(w, x1)
+    let cy1c = dmin(h, y1)
+    let c_area = if cx1c > cx0c && cy1c > cy0c { (cx1c - cx0c) * (cy1c - cy0c) } else { 0.0 }
+    // On the same-count path (delta == 0), units are paired by index rather than match_runs,
+    // so only index-aligned unchanged kind-0 cells (ci == cj) are guaranteed stationary.
+    if (delta != 0 || ci == cj) && unsafe { plain_unit_bits_eq(pi, pj) } {
+      stat_area += c_area
+      ps.row_k0[cur_r] = ps.row_k0[cur_r] + c_area
+      if ci != cj {
+        pre_miss_area += c_area
+      }
+      if cj - delta != ci {
+        suf_miss_area += c_area
+      }
+    }
+    let gi0 = ci + 1
+    let mut gi1 = gi0
+    while gi1 < end_old {
+      let gp = unsafe { ptr_offset(pa, gi1.to_int64() * 256L) }
+      if unsafe { Float::from_bits(ptr_read_i32(gp, 20L)) != f1 } { break }
+      if unsafe { !plain_k01_extras_zero(gp) || !plain_k01_clip_ok(gp, w, h) } { return false }
+      let gx = unsafe { Float::from_bits(ptr_read_i32(gp, 0L)).to_double() }
+      let gy = unsafe { Float::from_bits(ptr_read_i32(gp, 4L)).to_double() }
+      let gw = unsafe { Float::from_bits(ptr_read_i32(gp, 8L)).to_double() }
+      let gh = unsafe { Float::from_bits(ptr_read_i32(gp, 12L)).to_double() }
+      if !(gy >= y0 && gy < y1 && gy + gh <= y1 && gw >= 0.0 && gh >= 0.0 && gx - gx == 0.0 && gx > prev_gx_max) {
+        return false
+      }
+      if gx > cell_gx_max { cell_gx_max = gx }
+      gi1 += 1
+    }
+    let gj0 = cj + 1
+    let mut gj1 = gj0
+    while gj1 < end_new {
+      let gp = unsafe { ptr_offset(pb, gj1.to_int64() * 256L) }
+      if unsafe { Float::from_bits(ptr_read_i32(gp, 20L)) != f1 } { break }
+      if unsafe { !plain_k01_extras_zero(gp) || !plain_k01_clip_ok(gp, w, h) } { return false }
+      let gx = unsafe { Float::from_bits(ptr_read_i32(gp, 0L)).to_double() }
+      let gy = unsafe { Float::from_bits(ptr_read_i32(gp, 4L)).to_double() }
+      let gw = unsafe { Float::from_bits(ptr_read_i32(gp, 8L)).to_double() }
+      let gh = unsafe { Float::from_bits(ptr_read_i32(gp, 12L)).to_double() }
+      if !(gy >= y0 && gy < y1 && gy + gh <= y1 && gw >= 0.0 && gh >= 0.0 && gx - gx == 0.0 && gx > prev_gx_max) {
+        return false
+      }
+      if gx > cell_gx_max { cell_gx_max = gx }
+      gj1 += 1
+    }
+    if gj1 > gj0 {
+      let g_last = gj1 - 1
+      let p_last = unsafe { ptr_offset(pb, g_last.to_int64() * 256L) }
+      let mut matched_in_cell = false
+      for ii in gi0..<gi1 {
+        if unsafe { plain_unit_same(ptr_offset(pa, ii.to_int64() * 256L), p_last) } {
+          matched_in_cell = true
+          break
+        }
+      }
+      if !matched_in_cell {
+        let pre_ok = g_last < n_old && unsafe { plain_unit_same(ptr_offset(pa, g_last.to_int64() * 256L), p_last) }
+        let ti = g_last - delta
+        let suf_ok = ti >= 0 && ti < n_old && unsafe { plain_unit_same(ptr_offset(pa, ti.to_int64() * 256L), p_last) }
+        if !pre_ok && !suf_ok {
+          let rc = ps.row_n_chg[cur_r]
+          if rc < part_max_cols {
+            let gx = unsafe { Float::from_bits(ptr_read_i32(p_last, 0L)).to_double() }
+            let gy = unsafe { Float::from_bits(ptr_read_i32(p_last, 4L)).to_double() }
+            let gw = unsafe { Float::from_bits(ptr_read_i32(p_last, 8L)).to_double() }
+            let gh = unsafe { Float::from_bits(ptr_read_i32(p_last, 12L)).to_double() }
+            let ty = dmax(0.0, gy - reach_pad)
+            let by = dmin(h, gy + gh + reach_pad)
+            let lx = dmax(0.0, gx - reach_pad)
+            let rx = dmin(w, gx + gw + reach_pad)
+            if by > ty && rx > lx {
+              if ty > ps.row_y0[cur_r] { ps.row_y0[cur_r] = ty }
+              if by < ps.row_y1[cur_r] { ps.row_y1[cur_r] = by }
+              ps.gx0[rc] = lx
+              ps.gx1[rc] = rx
+              ps.row_n_chg[cur_r] = rc + 1
+              total_k1_chg += 1
+            }
+          }
+        }
+      }
+    }
+    prev_gx_max = cell_gx_max
+    ci = gi1
+    cj = gj1
+  }
+  if ci != end_old || cj != end_new || n_rows < 1 || stat_area < limit || total_k1_chg < 64 {
+    return false
+  }
+  let last_nc = ps.row_n_chg[cur_r]
+  let last_y0 = ps.row_y0[cur_r]
+  let last_y1 = ps.row_y1[cur_r]
+  if last_nc <= 0 || !(last_y1 > last_y0 && last_y0 >= prev_y1) {
+    return false
+  }
+  ps.row_wfull[cur_r] = part_row_wfull(ps.gx0, ps.gx1, 0, last_nc, ps.gaps)
+  let vr = n_rows
+  if part_k1_range_lb(ps, 0, vr) < limit {
+    return false
+  }
+  // Universal O(vr) bound over ALL shift intervals [r_lo, r_hi] in [0, vr) when s_pre == 0 or s_suf == 0:
+  // - Require each row's k0 vertical span [row_min_y0[r], row_max_y1[r]] to stay vertically disjoint from
+  //   adjacent rows' changed glyph bands [row_y0, row_y1].
+  // - Outer rows [0, r_lo) U (r_hi, vr) contribute band_r >= eff_r; interior rows (r_lo, r_hi) contribute
+  //   row_k0[r] >= eff_r + gap_r. At most 2 boundary rows (r_lo, r_hi) and at most (most_parts + 3) gaps
+  //   (3 touching {r_lo, r_hi} plus most_parts box bottom edges) can be omitted.
+  if pre_miss_area < limit || suf_miss_area < limit {
+    let mut eff_sum = 0.0
+    let mut max1 = 0.0
+    let mut max2 = 0.0
+    let mut n_gaps = 0
+    for r in 0..<vr {
+      if r > 0 && !(ps.row_min_y0[r] >= ps.row_y1[r - 1]) { return false }
+      if r + 1 < vr && !(ps.row_max_y1[r] <= ps.row_y0[r + 1]) { return false }
+      let wf = ps.row_wfull[r]
+      let h = ps.row_y1[r] - ps.row_y0[r]
+      let band = if h > 0.0 && wf > 0.0 { wf * h } else { 0.0 }
+      let gap = if r + 1 < vr {
+        let g = ps.row_y0[r + 1] - ps.row_y1[r]
+        if g > 0.0 && wf > 0.0 { wf * g } else { 0.0 }
+      } else {
+        0.0
+      }
+      if r + 1 < vr && gap > 0.0 {
+        ps.gap_contrib[n_gaps] = gap
+        n_gaps += 1
+      }
+      let eff = dmin(band, ps.row_k0[r] - gap)
+      eff_sum += eff
+      if eff > max1 {
+        max2 = max1
+        max1 = eff
+      } else if eff > max2 {
+        max2 = eff
+      }
+    }
+    let keep = n_gaps - (most_parts + 3)
+    let mut gsum = 0.0
+    if keep > 0 {
+      for i in 1..<n_gaps {
+        let kv = ps.gap_contrib[i]
+        let mut j = i - 1
+        while j >= 0 && ps.gap_contrib[j] > kv {
+          ps.gap_contrib[j + 1] = ps.gap_contrib[j]
+          j -= 1
+        }
+        ps.gap_contrib[j + 1] = kv
+      }
+      for i in 0..<keep {
+        gsum += ps.gap_contrib[i]
+      }
+    }
+    if eff_sum - max1 - max2 + gsum < limit {
+      return false
+    }
+  }
+  true
+}

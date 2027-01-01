@@ -88,6 +88,8 @@ struct Scratch {
   span_sample_cnt : FixedArray[Int]
   span_sample_first : FixedArray[Int]
   span_sample_uncov : FixedArray[Int]
+  /// Reusable fixed-capacity scratch buffers for `Damage::span_impossible_range_partition`.
+  part_scratch : PartScratch
   /// Reusable flat rectangle buffers for `Scratch::merge_near` / `parts_area_flat` (zero RC inside inner loops).
   mut merge_x0 : FixedArray[Double]
   mut merge_y0 : FixedArray[Double]
@@ -157,6 +159,7 @@ fn Scratch::new() -> Scratch {
     span_sample_cnt: FixedArray::make(12, 0),
     span_sample_first: FixedArray::make(12, -1),
     span_sample_uncov: FixedArray::make(16, 0),
+    part_scratch: PartScratch::new(),
     merge_x0: FixedArray::make(32, 0.0),
     merge_y0: FixedArray::make(32, 0.0),
     merge_x1: FixedArray::make(32, 0.0),

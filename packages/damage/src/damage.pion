@@ -3124,6 +3124,17 @@ fn Damage::changed(
         self.step_known = false
         self.scratch.list.reset()
         return [(0.0, 0.0, -1.0, -1.0)]
+      } else if self.span_impossible_range_partition(prev, n_old, head, n_old - tail, inst, count, count - tail, w, h, most_area) {
+        if count != n_old && self.linear_shift(prev, n_old, inst, count, span_first, window, scale, most_area) {
+          return part_rects(self.scratch.span_more_parts)
+        }
+        self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 4 }
+        if self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
+        self.why = 5
+        self.step_known = false
+        self.scratch.list.reset()
+        return [(0.0, 0.0, -1.0, -1.0)]
       } else if rc == 1 {
         range_bailed_checked = true
       }
