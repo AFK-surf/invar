@@ -973,24 +973,12 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-page-keys.log" 2>&1 &
   PID_MAC_PAGE_KEYS=$!
 
-  # Launch the longest CPU-bound tests right after the critical-path trio so they register their priority
-  # wait locks early without starving mac_page_keys_test. Wait for all three *-built.done gates (including
-  # mac-page-keys-built.done): zero cost on cache hit, and avoids dragging a mac_app.m cold rebuild of
-  # mac_page_keys_test from ~3s to 27s when both 100%-CPU workers preempt 2 of 3 cores.
+  # Launch the executor test right after the critical-path trio so it registers its priority wait lock early
+  # without starving mac_page_keys_test. The full 10s CPU fuzz pass runs in linux-native on the same pure-C11
+  # code; keep a 1.0s (~1.1M iter) arm64 ASan/UBSan fuzz pass here alongside all 24 unit/differential/thread tests.
   (
     set -euo pipefail
-    run_big3_worker apple-text apple_text_test "$OUT_DIR/apple_text_test" \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-      -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-      -o "$OUT_DIR/apple_text_test"
-  ) > "$TEST_LOG_DIR/text.log" 2>&1 &
-  PID_TEXT=$!
-
-  # The executor fuzz loop needs ten CPU seconds. Start it independently
-  # of the short C tests so it can overlap the window and Metal checks.
-  (
-    set -euo pipefail
+    export GPU3D_FUZZ_SECS="${INVAR_MACOS_GPU3D_FUZZ_SECS:-1.0}"
     run_big3_worker gpu3d-exec gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
@@ -1000,14 +988,31 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   PID_GPU3D_EXEC=$!
 
   # All remaining workers need the same three builds. Wait in the parent
-  # without holding a slot, after the two CPU-bound priority workers have registered.
+  # without holding a slot, after the priority worker has registered.
   # Each critical worker also opens its gate on exit, even on failure.
   wait_for_gate_files native_builds \
     "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
 
+  # apple_text_test is pure CoreText (zero Metal/WebKit) and spends ~30 core-s (7 threads in detached_stress).
+  # In non-BUILD_ONLY runs, wait for the WebKit gate before calling run_big3_worker (holding no big3.*.wait lock
+  # or priority ticket while WebKit runs) so it overlaps the CPU-light Metal tail instead of starving WebKit.
+  (
+    set -euo pipefail
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_text_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
+    run_big3_worker apple-text apple_text_test "$OUT_DIR/apple_text_test" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+      -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+      -o "$OUT_DIR/apple_text_test"
+  ) > "$TEST_LOG_DIR/text.log" 2>&1 &
+  PID_TEXT=$!
+
   # mac_tray_panel_test is mostly AppKit/timer/runloop wait (1.7-4.8 core-s over 29-57s on CI),
   # so it runs with run_waiting instead of occupying a RUN_JOBS slot in big3. Keeping at most
-  # two CPU-bound big3 workers prevents starving short tests past INVAR_PRIO_WAIT_TIMEOUT.
+  # one active CPU-bound big3 worker during WebKit prevents starving short tests past INVAR_PRIO_WAIT_TIMEOUT.
   # Wait for mac-page-keys.done before running so the two tests do not overlap on NSApp.activationPolicy.
   (
     set -euo pipefail

@@ -6350,22 +6350,27 @@ static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
   [v mouseMoved:moved];
   [v mouseExited:moved];
   CHECK(tip_pointer_calls > 0);
-  // (activated as a run is, waited for: AppKit shows no tool tip for an app not active)
-  tip_pump(^BOOL { return NSApp.isActive; }, 2.0);
   MBTipProbe *probe = [MBTipProbe new];
-  NSTrackingArea *ta = [[NSTrackingArea alloc]
-      initWithRect:NSMakeRect(300, 100, 60, 60)
-           options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
-             owner:probe
-          userInfo:nil];
-  [v addTrackingArea:ta];
-  tip_pump(^BOOL { return NO; }, 0.3);
-  // (whether a person's move reaches this view: the app's pointer callback called by AppKit for a real event)
-  int calls_before = tip_pointer_calls;
-  tip_point(v, NSMakePoint(330, 130));
-  tip_pump(^BOOL { return tip_pointer_calls > calls_before; }, 2.0);
-  int real_calls = tip_pointer_calls - calls_before;
-  [v removeTrackingArea:ta];
+  int real_calls = 0;
+  // Without Accessibility permission, CGEventPost(kCGHIDEventTap, ...) cannot deliver real events,
+  // so avoid waiting through two 2s timeouts before taking the existing SKIP path below.
+  if (AXIsProcessTrusted()) {
+    // (activated as a run is, waited for: AppKit shows no tool tip for an app not active)
+    tip_pump(^BOOL { return NSApp.isActive; }, 2.0);
+    NSTrackingArea *ta = [[NSTrackingArea alloc]
+        initWithRect:NSMakeRect(300, 100, 60, 60)
+             options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+               owner:probe
+            userInfo:nil];
+    [v addTrackingArea:ta];
+    tip_pump(^BOOL { return NO; }, 0.3);
+    // (whether a person's move reaches this view: the app's pointer callback called by AppKit for a real event)
+    int calls_before = tip_pointer_calls;
+    tip_point(v, NSMakePoint(330, 130));
+    tip_pump(^BOOL { return tip_pointer_calls > calls_before; }, 2.0);
+    real_calls = tip_pointer_calls - calls_before;
+    [v removeTrackingArea:ta];
+  }
   void (^diag)(const char *) = ^(const char *at) {
     NSDictionary *sd = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     NSPoint m = NSEvent.mouseLocation;
