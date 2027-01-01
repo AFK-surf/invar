@@ -6,6 +6,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@ int mb_render_snapshot_plain(void);
 int mb_png_write_bgra_fast(const uint8_t *px, int w, int h, const char *path);
 int32_t mb_render_color_gamut_requested(void);
 void mb_render_set_offscreen_gamut(int32_t mode);
+void mb_render_gpu_log_line(const char *msg);
 
 static NSString *ns(moonbit_string_t s) {
   return [NSString stringWithCharacters:(const unichar *)s length:(NSUInteger)Moonbit_array_length(s)];
@@ -655,10 +657,10 @@ int32_t mbf_snapshot_drawn(moonbit_string_t path) {
 // to `path` as a PNG (`transparent`: over a transparent ground), with no frame handed to be shown between. With
 // `async_write` not 0 the pixels are read here and the PNG written behind (above): 1 then says it was taken,
 // mbf_flush_snapshots whether it was written. 1, or 0.
-int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
-                          int32_t async_write, moonbit_string_t path) {
+static int32_t mbf_snapshot_inst_path(const float *inst, int32_t count, double r, double g, double b,
+                                      int32_t transparent, int32_t async_write, NSString *path) {
   @autoreleasepool {
-    NSURL *destination = [NSURL fileURLWithPath:ns(path)];
+    NSURL *destination = [NSURL fileURLWithPath:path];
     NSString *name = [NSString stringWithFormat:@".%@.%@.tmp.png", destination.lastPathComponent, NSUUID.UUID.UUIDString];
     NSURL *temporary = [[destination URLByDeletingLastPathComponent] URLByAppendingPathComponent:name];
     int w = 0, h = 0;
@@ -669,6 +671,10 @@ int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, 
       char *temp_path = strdup(temporary.fileSystemRepresentation);
       char *dest_path = strdup(destination.fileSystemRepresentation);
       if (!temp_path || !dest_path) {
+        char msg[1024];
+        snprintf(msg, sizeof(msg), "film: mbf_snapshot_inst: strdup failed (%dx%d) for %s", w, h,
+                 destination.fileSystemRepresentation);
+        mb_render_gpu_log_line(msg);
         free(temp_path);
         free(dest_path);
         free(px);
@@ -678,10 +684,20 @@ int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, 
       dispatch_group_async(snap_group, snap_q, ^{
         int ok = mb_png_write_bgra_fast(px, w, h, temp_path);
         free(px);
-        if (ok && rename(temp_path, dest_path) != 0) ok = 0;
+        if (!ok) {
+          char msg[1024];
+          snprintf(msg, sizeof(msg), "film: mbf_snapshot_inst: async png write failed (%dx%d) for %s", w, h, temp_path);
+          mb_render_gpu_log_line(msg);
+        } else if (rename(temp_path, dest_path) != 0) {
+          int err = errno;
+          char msg[1024];
+          snprintf(msg, sizeof(msg), "film: mbf_snapshot_inst: async rename failed (errno=%d: %s) for %s", err,
+                   strerror(err), dest_path);
+          mb_render_gpu_log_line(msg);
+          ok = 0;
+        }
         if (!ok) {
           unlink(temp_path);
-          fprintf(stderr, "film: could not write %s\n", dest_path);
           atomic_store(&snap_failed, 1);
         }
         free(temp_path);
@@ -693,9 +709,28 @@ int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, 
     snap_drain();
     const char *temp_path = temporary.fileSystemRepresentation;
     int ok = mb_render_snapshot_px(px, w, h, temp_path);
-    if (ok && rename(temp_path, destination.fileSystemRepresentation) != 0) ok = 0;
+    if (!ok) {
+      char msg[1024];
+      snprintf(msg, sizeof(msg), "film: mbf_snapshot_inst: mb_render_snapshot_px failed (%dx%d) for %s", w, h,
+               temp_path ? temp_path : "(null)");
+      mb_render_gpu_log_line(msg);
+    } else if (rename(temp_path, destination.fileSystemRepresentation) != 0) {
+      int err = errno;
+      char msg[1024];
+      snprintf(msg, sizeof(msg), "film: mbf_snapshot_inst: rename failed (errno=%d: %s) for %s", err, strerror(err),
+               destination.fileSystemRepresentation);
+      mb_render_gpu_log_line(msg);
+      ok = 0;
+    }
     if (!ok) [[NSFileManager defaultManager] removeItemAtURL:temporary error:nil];
     return ok;
+  }
+}
+
+int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
+                          int32_t async_write, moonbit_string_t path) {
+  @autoreleasepool {
+    return mbf_snapshot_inst_path(inst, count, r, g, b, transparent, async_write, ns(path));
   }
 }
 
