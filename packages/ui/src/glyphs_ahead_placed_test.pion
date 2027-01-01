@@ -563,3 +563,114 @@ test "view_exact_ahead plain and rich zoom fallback checks glyph_draw_scale slot
   }
   t.dispose()
 }
+
+///|
+fn gap_fill_phases(s : Shaped, slot : Int) -> Unit {
+  for i in 0..<s.count() {
+    let key = s.keys[i]
+    if key < 0 { continue }
+    for phase in 0..<4 {
+      text_cache.glyphs.set((key & 0x03FFFFFF) | (slot << 28) | (phase << 26), no_glyph)
+    }
+  }
+}
+
+///|
+test "all phases ahead: two widths share coverage until the scale or the glyph map changes" {
+  let t = Tester::new(fn(_c) { () }, scale=2.0)
+  fake_ahead.v = Some([])
+  let words = "A bc de fg hi jk lm \u{6F22}"
+  let a = layout_text(words, 13.0, 400, 48.0, true)
+  let s = a.shaped
+  let sc = glyph_draw_scale()
+  let slot = glyph_scale_slot_try(sc)
+  gap_fill_phases(s, slot)
+  debug_assert(!s.all_phases_ready(sc), "no extra scan for the first layout")
+  let b = layout_text(words, 13.0, 400, 90.0, true)
+  debug_assert(physical_equal(s, b.shaped) && a.line_count() > b.line_count(), "same shape, different breaks")
+  glyphs_laid.clear()
+  let old_x = measuring_origin_x.v
+  let glyphs = text_cache.glyphs
+  for phase in 0..<4 {
+    let key = (s.keys[0] & 0x03FFFFFF) | (phase << 26)
+    let ck = key | (slot << 28)
+    measuring_origin_x.v = phase.to_double() / (4.0 * sc) - a.pen_x_at(0, a.xs_raw[0])
+    let full = laid_ahead_layout(b)
+    debug_assert(full && s.extra.phases_ready && glyphs_laid.is_empty(), "all phases across widths")
+    glyphs.remove(ck)
+    let part = laid_ahead_layout(a)
+    debug_assert(part && !s.extra.phases_ready && glyphs_laid == [key], "missing phase {phase}")
+    glyphs_laid.clear()
+    glyphs.set(ck, no_glyph)
+  }
+  measuring_origin_x.v = old_x
+  let other = sc * 2.0
+  debug_assert(s.all_phases_ready(sc) && !s.all_phases_ready(other), "no slot")
+  let second = glyph_scale_slot_try(other)
+  debug_assert(slot != second && !s.all_phases_ready(other) && s.all_phases_ready(sc), "same revision, different slots")
+  glyphs.clear()
+  debug_assert(!s.all_phases_ready(sc), "cleared atlas")
+  gap_fill_phases(s, slot)
+  let before = s.extra.phases_rev
+  text_cache.read_only = true
+  let read = s.all_phases_ready(sc)
+  text_cache.read_only = false
+  debug_assert(!read && before == s.extra.phases_rev && s.all_phases_ready(sc), "read-only query did not cache")
+  for _i in 0..<glyphs_ahead_most { glyphs_laid.push(s.keys[0]) }
+  let truncated = !laid_ahead_layout(a)
+  debug_assert(truncated && glyphs_laid.is_empty(), "a full queue is still truncated and flushed")
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "all phases ahead: a placed paragraph keeps its budget and retries an evicted phase" {
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  let words = "A walk by the river and back"
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root) {
+    let p = root.box(fn(v) {
+      v.width(103.0).height(120.0).offset((0.125, 0.0)).words(words, look=look).words_centered(true)
+    })
+    id.v = Some(p.id())
+  }, w=320.0, h=200.0, scale=2.0)
+  guard (view_app.v, id.v) is (Some(tree), Some(cid)) else { panic("missing words") }
+  let s = view_words_drawn_layout(words, look, 1.0, 66.0, false, None).shaped
+  let wide = view_words_drawn_layout(words, look, 1.0, 103.0, false, None)
+  debug_assert(physical_equal(s, wide.shaped) && s.lay_count() > 1, "shared shape")
+  let slot = glyph_scale_slot_try(glyph_draw_scale())
+  let glyphs = text_cache.glyphs
+  glyphs.clear()
+  glyphs_laid.clear()
+  let n = view_exact_ahead_one(tree, cid, 320.0, 200.0, false, 0.0)
+  debug_assert(n == s.count() && !glyphs_laid.is_empty(), "cold placement")
+  let key = glyphs_laid[0]
+  glyphs_laid.clear()
+  gap_fill_phases(s, slot)
+  let hit = view_exact_ahead_one(tree, cid, 320.0, 200.0, false, 0.0)
+  debug_assert(hit == n && glyphs_laid.is_empty() && s.extra.phases_ready, "hot placement charged the same budget")
+  // Give this font a distinct key at double size. The fake host normally keys by code point alone.
+  let style = view_words_style_for(Option::None, look)
+  let big = shape("Z walk by the river and back", 26.0, 400, style=style)
+  let font = font_shapes(26.0, 400, shape_style(style, 0.0), 0.0, 0, 100, 0, false)
+  let saved = font.get(words)
+  font.set(words, big)
+  let z = words_zoom.v
+  words_zoom.v = 2.0
+  let other = glyph_scale_slot_try(glyph_draw_scale())
+  gap_fill_phases(s, other)
+  debug_assert(s.all_phases_ready(glyph_draw_scale()), "all base phases at the zoomed draw scale")
+  let zoomed = view_exact_ahead_one(tree, cid, 320.0, 200.0, false, 0.0)
+  words_zoom.v = z
+  match saved {
+    Some(old) => font.set(words, old)
+    None => font.remove(words)
+  }
+  debug_assert(zoomed == n && glyphs_laid == [big.keys[0]], "a distinct zoomed key still goes ahead")
+  glyphs_laid.clear()
+  glyphs.remove((key & glyph_key_mask) | (slot << 28))
+  let miss = view_exact_ahead_one(tree, cid, 320.0, 200.0, false, 0.0)
+  debug_assert(miss == n && glyphs_laid == [key], "retry at the centred line's exact phase")
+  glyphs_laid.clear()
+  t.dispose()
+}

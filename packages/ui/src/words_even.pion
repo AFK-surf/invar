@@ -170,7 +170,7 @@ fn unrunted(tl : TextLayout, size : Double, max_w : Double) -> TextLayout {
     out.line_set(l, b, end, max_w, false)
   }
   if !physical_equal(out, tl) {
-    laid_ahead_layout(s.keys, out)
+    laid_ahead_layout(out)
   }
   out
 }

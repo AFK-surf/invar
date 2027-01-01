@@ -304,7 +304,7 @@ test "measure words fast: glyphs handed ahead as layout_words hands them" {
             let a = laid_ahead_single(s)
             let one = glyphs_laid.copy()
             glyphs_laid.clear()
-            let b = laid_ahead_layout(s.keys, tl)
+            let b = laid_ahead_layout(tl)
             mwf_check(a == b && one == glyphs_laid, tag + ": laid_ahead_single vs laid_ahead_layout")
           }
           glyphs_laid.clear()
