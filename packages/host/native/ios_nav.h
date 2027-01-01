@@ -486,6 +486,8 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, copy) NSString *moreIconData;
 @property(nonatomic) BOOL hasActionTab;
 @property(nonatomic) BOOL tabBarHasMatchedPlace;
+@property(nonatomic) BOOL actionWashEnabled;
+@property(nonatomic) BOOL appliedActionWash;
 @property(nonatomic) BOOL appliedActionInkValid;
 @property(nonatomic) uint64_t appliedActionInkVal;
 @property(nonatomic) BOOL appliedColorsValid;
@@ -752,6 +754,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 #endif
     [s washAction];
     [s scheduleOverflowReconcile];
+    for (MBSlot *slot in s.slotsById.allValues) slot.appliedActsKey = nil;
+    NSString *activeIdent = s.selectedTab.identifier;
+    if (activeIdent.length) [s ensureSlotBarItemsForIdent:activeIdent animate:NO];
     dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
   }];
   [self applyNone];
@@ -1092,7 +1097,13 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   // button on the inner one. Shown with none it takes no room: there, its items are the column's.
   // Nor with no title either (fullscreen content): put away, the column showed the view's actions under it; shown,
   // it is told they are gone)
-  BOOL navHidden = (bare && made.count + lead.count == 0 && title.length > 0);
+  BOOL isVerticalBar = NO;
+#ifdef __IPHONE_27_1
+  if (@available(iOS 27.1, *)) {
+    isVerticalBar = (self.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified);
+  }
+#endif
+  BOOL navHidden = mb_ios_nav_bar_hidden(isVerticalBar, bare, made.count + lead.count, title.length > 0);
   if (nav.navigationBarHidden != navHidden) [nav setNavigationBarHidden:navHidden animated:(bare && allowAnimate)];
 }
 - (void)ensureSlotBarItemsForIdent:(NSString *)ident animate:(BOOL)allowAnimate {
@@ -1440,7 +1451,10 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   // come first; the slot is there whatever fits)
   if (self.moreSpec) overflow = [overflow arrayByAddingObjectsFromArray:self.menuPlaces ?: @[]];
   NSDictionary *act = self.actSpec;
+  UIColor *ink = self.barInk ?: UIColor.labelColor;
   UIColor *accent = self.barAccent ?: UIColor.tintColor;
+  BOOL actionWash = self.actionWashEnabled;
+  uint64_t nextActionColorVal = actionWash ? self.appliedAccentVal : self.appliedInkVal;
   NSString *key = mb_ios_nav_tabs_key(visible, overflow.count > 0, nav_more_id, act);
   BOOL tabsChanged = ![key isEqualToString:self.tabsKey];
   self.overflowPlaces = overflow;
@@ -1469,21 +1483,32 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
       [seen addObject:nav_more_id];
     }
     // (the action a tab of its own the system sets apart at the bar's end, on the system's glass, with an accent
-    // glyph (iOS 27: white on its glass washed with the accent, washAction): never chosen, shouldSelectTab says it)
+    // glyph (iOS 27: white on its glass washed with the accent, washAction; or untinted clear glass with `ink` when
+    // `action_wash` is false): never chosen, shouldSelectTab says it)
     self.action = act[@"id"];
     self.actionInk = nil;
     self.hasActionTab = NO;
     self.appliedActionInkValid = NO;
+    if (!actionWash) {
+      [self.actionWash removeFromSuperview];
+      self.actionWashInk = nil;
+    }
     if (act && ![seen containsObject:act[@"id"]]) {
       self.hasActionTab = YES;
-      UIImage *image = [nav_icon(act[@"icon"], 26) imageWithTintColor:accent renderingMode:UIImageRenderingModeAlwaysOriginal];
+      UIImage *image = nil;
+      if (!actionWash) {
+        image = [nav_icon(act[@"icon"], 26) imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal];
+      } else {
+        image = [nav_icon(act[@"icon"], 26) imageWithTintColor:accent renderingMode:UIImageRenderingModeAlwaysOriginal];
 #ifdef __IPHONE_27_0
-      if (@available(iOS 27.0, *)) {
-        image = [nav_icon(act[@"icon"], 26) imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
-        self.actionInk = accent;
-      }
+        if (@available(iOS 27.0, *)) {
+          image = [nav_icon(act[@"icon"], 26) imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+          self.actionInk = accent;
+        }
 #endif
-      self.appliedActionInkVal = self.appliedAccentVal;
+      }
+      self.appliedActionInkVal = nextActionColorVal;
+      self.appliedActionWash = actionWash;
       self.appliedActionInkValid = YES;
       UITab *x = [self tabFor:act[@"id"] title:act[@"title"] image:image];
       x.preferredPlacement = UITabPlacementPinned;
@@ -1501,19 +1526,29 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     self.customizableViewControllers = @[];
     self.choosing = NO;
   } else if (self.hasActionTab && act &&
-             mb_ios_nav_color_changed(self.appliedActionInkValid, self.appliedActionInkVal, self.appliedAccentVal)) {
-    BOOL tintedWash = NO;
+             mb_ios_nav_action_style_changed(self.appliedActionInkValid, self.appliedActionWash, actionWash,
+                                             self.appliedActionInkVal, nextActionColorVal)) {
+    UITab *x = self.tabsById[act[@"id"]];
+    if (!actionWash) {
+      self.actionInk = nil;
+      [self.actionWash removeFromSuperview];
+      self.actionWashInk = nil;
+      if (x) x.image = [nav_icon(act[@"icon"], 26) imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal];
+    } else {
+      BOOL tintedWash = NO;
 #ifdef __IPHONE_27_0
-    if (@available(iOS 27.0, *)) {
-      tintedWash = YES;
-      self.actionInk = accent;
-    }
+      if (@available(iOS 27.0, *)) {
+        tintedWash = YES;
+        self.actionInk = accent;
+        if (x) x.image = [nav_icon(act[@"icon"], 26) imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+      }
 #endif
-    if (!tintedWash) {
-      UITab *x = self.tabsById[act[@"id"]];
-      if (x) x.image = [nav_icon(act[@"icon"], 26) imageWithTintColor:accent renderingMode:UIImageRenderingModeAlwaysOriginal];
+      if (!tintedWash) {
+        if (x) x.image = [nav_icon(act[@"icon"], 26) imageWithTintColor:accent renderingMode:UIImageRenderingModeAlwaysOriginal];
+      }
     }
-    self.appliedActionInkVal = self.appliedAccentVal;
+    self.appliedActionInkVal = nextActionColorVal;
+    self.appliedActionWash = actionWash;
     self.appliedActionInkValid = YES;
   }
   if (!self.icons) self.icons = [NSMutableDictionary dictionary];
@@ -1693,9 +1728,12 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   self.action = nil;
   self.actionInk = nil;
   self.hasActionTab = NO;
+  self.actionWashEnabled = YES;
+  self.appliedActionWash = YES;
   self.appliedActionInkValid = NO;
   self.appliedActionInkVal = 0;
   [self.actionWash removeFromSuperview];
+  self.actionWashInk = nil;
   self.selectedPlaceId = nil;
   self.overflowPlaces = @[];
   self.visibleRegularCap = 0;
@@ -1781,6 +1819,8 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     self.tabBar.unselectedItemTintColor = ink;
     self.appliedInkVal = inkVal;
   }
+  BOOL actionWash = mb_ios_nav_action_wash_enabled(b[@"action_wash"]);
+  self.actionWashEnabled = actionWash;
   self.appliedColorsValid = YES;
   self.barInk = ink;
   self.barAccent = accent;

@@ -195,7 +195,7 @@ pub let view_op_glass_appearance : Int = 51
 /// `view_control`'s op setting a system glass piece's tint colour (packed `0xRRGGBBAA` as Double; 0 = none).
 pub let view_op_glass_tint : Int = 52
 
-let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
+let nav_said : collections::Cell[Option[(NavBar, Bool, Bool)]] = collections::cell(Option::None)
 
 // Keep the optional tables together. Reads and clears before the first write
 // need neither an ordered map nor its key storage.
