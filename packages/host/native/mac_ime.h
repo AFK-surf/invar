@@ -8,6 +8,11 @@
 #ifndef MB_IME_COMMITTED
 #define MB_IME_COMMITTED(win_num) ((void)0)
 #endif
+// Called when setMarkedText: sets or updates non-empty marked text; nothing where the host that includes this says
+// nothing of it.
+#ifndef MB_IME_MARKED
+#define MB_IME_MARKED() ((void)0)
+#endif
 - (void)clearMarkedState {
   self.markedLen = 0;
   self.markedText = nil;
@@ -101,6 +106,7 @@
     self.markedLen = s.length;
     self.markedSel = NSMakeRange(loc, len);
     send_text(wid, 1, s, (int)loc, (int)len);
+    MB_IME_MARKED();
   }
 }
 - (void)unmarkText {
