@@ -1654,8 +1654,18 @@ fn FakeHost::glyph(self : FakeHost, key : Int, out : FixedArray[Double]) -> Unit
   // a glyph box per cluster, so painting is exercised
   out[0] = 0.0
   out[1] = 0.0
-  out[2] = self.glyph_box.0
-  out[3] = self.glyph_box.1
+  // a glyph box per cluster, so painting is exercised; snap the default box to
+  // integer physical pixels (at least 1 px) at fractional scales (like real native hosts).
+  let s = self.scale
+  let gw = self.glyph_box.0
+  let gh = self.glyph_box.1
+  if !self.glyph_box_explicit && s > 0.0 && s != s.floor() {
+    out[2] = dmax(1.0, (gw * s).round()) / s
+    out[3] = dmax(1.0, (gh * s).round()) / s
+  } else {
+    out[2] = gw
+    out[3] = gh
+  }
   out[4] = 0.0
   out[5] = -10.0
   let color = (key & 0x00800000) == 0 && ((key & 0x01000000) != 0 || fake_cp_is_color_emoji(key & 0x007FFFFF))

@@ -172,6 +172,7 @@ pub struct Damage {
   mut has : Bool
   mut why : Int
   mut whole_sub : Int
+  mut whole_diff_sub : Int
   mut seen : Array[String]
   mut telling : Bool
   /// What is known of each group a host keeps (`Damage::group_set`), what it holds of others asked as it is asked.
@@ -290,6 +291,7 @@ pub fn Damage::new() -> Damage {
     has: false,
     why: 0,
     whole_sub: 0,
+    whole_diff_sub: 0,
     seen: [],
     telling: false,
     groups: Map::new(),
@@ -379,6 +381,7 @@ pub fn Damage::occlude_moved_hits(self : Damage) -> Int {
 pub fn Damage::forget(self : Damage) -> Unit {
   self.has = false
   self.whole_sub = 0
+  self.whole_diff_sub = 0
   self.dirty_tids.clear()
   self.dirty_atlas.clear()
 }
@@ -530,6 +533,7 @@ fn Damage::next_inner(
   swap_ok~ : Bool = false,
 ) -> Array[(Double, Double, Double, Double)] {
   self.whole_sub = 0
+  self.whole_diff_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -793,6 +797,7 @@ pub fn Damage::moved(
   step_skip? : Array[Int],
 ) -> Option[Array[(Double, Double, Double, Double)]] {
   self.whole_sub = 0
+  self.whole_diff_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -1299,6 +1304,17 @@ fn add_fixed_rot_moved(
 /// Why the last frame was drawn whole: 0 no, 1 none before it, 3 frame changed, 5 > half window.
 pub fn Damage::why(self : Damage) -> Int {
   self.why
+}
+
+///|
+/// Sub-reason when `whole_reason()` is 4 (`dmg_whole_diff`): 0 none,
+/// 1 `l_posx`, 2 `l_inner_clip`, 3 `l_glyph_tile`, 4 `sfcm_area`, 5 `span_fail`, 6 `other`.
+pub fn Damage::whole_diff_reason(self : Damage) -> Int {
+  if self.whole_sub == 4 {
+    if self.whole_diff_sub > 0 { self.whole_diff_sub } else { 6 }
+  } else {
+    0
+  }
 }
 
 ///|
@@ -3035,6 +3051,7 @@ fn Damage::changed(
             if news.length() >= 256 {
               let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
               if self.span_impossible_news_kind0(prev, n_old, inst, count, news, scale, span_exact, window, most_area) {
+                if self.scratch_whole && self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
                 self.scratch.list.reset()
                 span_possible = false
                 break
@@ -3102,6 +3119,7 @@ fn Damage::changed(
       if rc == 2 {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 4 }
+        if self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
         self.why = 5
         self.step_known = false
         self.scratch.list.reset()
@@ -3190,6 +3208,9 @@ fn Damage::changed(
       return part_rects(self.scratch.span_more_parts)
     }
     spanned = self.span_find(prev, n_old, inst, count, span_first, span_end, scale, window, most_area, step_skip, known_has_blur=any_layer_now, blur_known=count == n_old, skip_impossible=range_bailed_checked)
+    if !spanned && self.scratch_whole && self.whole_sub == 4 && self.whole_diff_sub == 0 {
+      self.whole_diff_sub = 5
+    }
     if spanned {
       if count != n_old {
         old_prefix = common_prefix
@@ -4209,6 +4230,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     has: self.has,
     why: self.why,
     whole_sub: self.whole_sub,
+    whole_diff_sub: self.whole_diff_sub,
     seen: if self.seen.is_empty() { [] } else { self.seen.copy() },
     telling: self.telling,
     groups: self.groups,
@@ -4312,6 +4334,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.has = o.has
   self.why = o.why
   self.whole_sub = o.whole_sub
+  self.whole_diff_sub = o.whole_diff_sub
   self.seen = o.seen
   self.telling = o.telling
   self.groups = o.groups

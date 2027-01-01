@@ -274,7 +274,8 @@ fn span_qpx(c : Float, scale : Double) -> Float {
 /// moved with it to the pixel and kept off the pixels' middles or left where it is clear of `clean` across the way it
 /// moves; each fade moved with it, or left where it is (its ramp noted in `keep`). Its corners noted in `keep` (set back
 /// first).
-fn span_loose_fits(
+/// Returns 0 on fit, or a `Damage::whole_diff_reason` code: 1 origin x/y, 2 clip, 3 glyph/tile edge, 5 other.
+fn span_loose_fits_code(
   prev : FixedArray[Float],
   ka : Int,
   inst : FixedArray[Float],
@@ -288,7 +289,7 @@ fn span_loose_fits(
   exact : Bool,
   keep : ShiftKeep,
   clip_checked~ : Bool = false,
-) -> Bool {
+) -> Int {
   keep.reset()
   let oa = ka * inst_size
   let ob = kb * inst_size
@@ -298,13 +299,13 @@ fn span_loose_fits(
     !span_px_shift_exact(prev, ka, inst, kb, dx_px, dy_px, scale) ||
     span_pic_inside(prev, oa, scale) != span_pic_inside(inst, ob, scale)
   ) {
-    return false
+    return 5
   }
   // (where it is: moved with it along each way it moves, the same along one it does not)
   let sampled = kind != f0
   if span_edge_moved(prev, oa, inst, ob, 0, dx, dx_px, scale, exact, false, sampled=sampled) != (if dx == 0.0 { 0 } else { 1 }) ||
   span_edge_moved(prev, oa, inst, ob, 1, dy, dy_px, scale, exact, false, sampled=sampled) != (if dy == 0.0 { 0 } else { 1 }) {
-    return false
+    return 1
   }
   // (a glyph's or a tile's edges, drawn with no ramp, kept off the pixels' middles along each way it moves, as a hard
   // clip's are: one on a middle covers the pixel in one frame and not in the other)
@@ -325,10 +326,10 @@ fn span_loose_fits(
       )
     )
   ) {
-    return false
+    return 3
   }
   if !clip_checked && !span_clip_moved(prev, oa, inst, ob, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact, check_reach=true) {
-    return false
+    return 2
   }
   // (a rounded shape moves whole or not at all, as ride_moves moves it)
   let outer = prev[oa + 40] != f0 || prev[oa + 41] != f0 || prev[oa + 42] != f0 || prev[oa + 43] != f0 ||
@@ -338,29 +339,29 @@ fn span_loose_fits(
     // is as the unit moves: the hole stays as the pixels moved carry it. Either drawn again)
     if shift_reveal_dithered(prev, oa) || shift_reveal_dithered(inst, ob) ||
     (nums_same(prev, oa, inst, ob, 40, 44) && (shift_outer_excludes(prev, oa) || shift_outer_excludes(inst, ob))) {
-      return false
+      return 2
     }
     if !span_clip_moved(prev, oa, inst, ob, 40, true, clean, dx, dy, dx_px, dy_px, scale, exact) {
-      return false
+      return 2
     }
     keep.round = dmax(keep.round, span_round(prev, oa, 44))
   } else if inst[ob + 40] != f0 || inst[ob + 41] != f0 || inst[ob + 42] != f0 || inst[ob + 43] != f0 {
-    return false
+    return 2
   }
   let inner = prev[oa + 24] != f0 || prev[oa + 25] != f0 || prev[oa + 26] != f0 || prev[oa + 27] != f0
   if inner {
     if !span_clip_moved(prev, oa, inst, ob, 60, true, clean, dx, dy, dx_px, dy_px, scale, exact) {
-      return false
+      return 2
     }
     keep.round = dmax(keep.round, span_round(prev, oa, 24))
   } else if !nums_same(prev, oa, inst, ob, 60, 64) {
-    return false
+    return 2
   }
   // (its fades: those moving with it to the pixel, a sharp one kept off the pixels' middles; those left where they are
   // fading the pixels moved, drawn again where either frame has them fade: ShiftKeep's clean)
   if prev[oa + 53] == f0 && prev[oa + 55] == f0 && prev[oa + 57] == f0 && prev[oa + 59] == f0 &&
   inst[ob + 53] == f0 && inst[ob + 55] == f0 && inst[ob + 57] == f0 && inst[ob + 59] == f0 {
-    return true
+    return 0
   }
   for f in 0..<4 {
     let at = 52 + 2 * f
@@ -368,7 +369,7 @@ fn span_loose_fits(
     if width != inst[ob + at + 1] {
       // (across the way it moves, the fade is over the whole of what is carried: drawn again. Along it, one growing or
       // going: what is carried is past both)
-      if (if f < 2 { dy } else { dx }) == 0.0 { return false }
+      if (if f < 2 { dy } else { dx }) == 0.0 { return 5 }
       span_fade_clear(prev, oa + at, f, keep.clean)
       span_fade_clear(inst, ob + at, f, keep.clean)
       continue
@@ -383,13 +384,31 @@ fn span_loose_fits(
       span_edge_moved(prev, oa, inst, ob, at, dx, dx_px, scale, exact, width.to_double().abs() < 1.0)
     }
     if m == 2 {
-      return false
+      return 5
     }
     if m == 0 {
       span_fade_clear(prev, oa + at, f, keep.clean)
     }
   }
-  true
+  0
+}
+
+fn span_loose_fits(
+  prev : FixedArray[Float],
+  ka : Int,
+  inst : FixedArray[Float],
+  kb : Int,
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact : Bool,
+  keep : ShiftKeep,
+  clip_checked~ : Bool = false,
+) -> Bool {
+  span_loose_fits_code(prev, ka, inst, kb, clean, dx, dy, dx_px, dy_px, scale, exact, keep, clip_checked=clip_checked) == 0
 }
 
 /// `clean` cut to where the fade at `at` of `a` (its place, its width: 0 none), the `f`th (from the top, the foot, the
@@ -647,7 +666,10 @@ fn Damage::span_find(
   let end_old = end + n_old - count
   match self.span_find_cut(prev, n_old, inst, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, true) {
     1 => true
-    2 => self.span_find_cut(prev, n_old, inst, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, false) == 1
+    2 => {
+      self.whole_diff_sub = 0
+      self.span_find_cut(prev, n_old, inst, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, false) == 1
+    }
     _ => false
   }
 }
@@ -908,6 +930,9 @@ fn Damage::span_find_cut(
   // Block both sides of a pair if either belongs to a layer. Only matching
   // intervals in the ordered run can carry a layer without changing z order.
   let mut n_carried = 0
+  let mut fail_posx = 0
+  let mut fail_clip = 0
+  let mut fail_glyph = 0
   let mut b = 0
   for layer in new_layers {
     for p in layer.first..<layer.after { carried[p] = -1 }
@@ -960,12 +985,19 @@ fn Damage::span_find_cut(
           unit_keep,
         )
       }
-    } else if span_loose_fits(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, unit_keep, clip_checked=shared) {
-      0
     } else {
-      1
+      let code = span_loose_fits_code(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, unit_keep, clip_checked=shared)
+      if code == 0 {
+        0
+      } else {
+        if code == 1 { fail_posx += 1 }
+        else if code == 2 { fail_clip += 1 }
+        else if code == 3 { fail_glyph += 1 }
+        1
+      }
     }
     if verdict == 2 {
+      if miss == 0 && self.scratch_whole && self.whole_sub == 4 { self.whole_diff_sub = 5 }
       return miss
     }
     carried[p] = if verdict == 0 { 1 } else { 0 }
@@ -975,6 +1007,14 @@ fn Damage::span_find_cut(
     }
   }
   if n_carried < 2 {
+    if miss == 0 && self.scratch_whole && self.whole_sub == 4 {
+      let mut best_code = 5
+      let mut best_n = 0
+      if fail_posx > best_n { best_n = fail_posx; best_code = 1 }
+      if fail_clip > best_n { best_n = fail_clip; best_code = 2 }
+      if fail_glyph > best_n { best_code = 3 }
+      self.whole_diff_sub = best_code
+    }
     return miss
   }
   let more = self.scratch_shift_more
@@ -1062,6 +1102,7 @@ fn Damage::span_find_cut(
     merged_area = self.scratch.parts_area(merged)
   }
   if merged_area >= limit {
+    if miss == 0 && self.scratch_whole && self.whole_sub == 4 { self.whole_diff_sub = 4 }
     return miss
   }
   // (said: the parts compared before set anew)
@@ -1076,6 +1117,7 @@ fn Damage::span_find_cut(
   self.scratch_whole = false
   self.scratch_area = 0.0
   self.whole_sub = 0
+  self.whole_diff_sub = 0
   self.step_known = false
   for c in 0..<chg_old.length() {
     if self.scratch_whole {

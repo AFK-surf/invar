@@ -1158,3 +1158,53 @@ test "nonframe buckets preserve all 16 allowlisted kinds including present plus 
   hang_summary_told(None)
   journal_reset()
 }
+
+///|
+test "list_window held each_by reports view/src/list_window.pion:12849 instead of anonymous each" {
+  let keys = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let sc = view::Scroll::list()
+  let sites : Array[String] = []
+  let now = signals::ref_new(1000.0)
+  let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let t = view::with_struct_site_tracking(fn() {
+    Tester::tree(fn(root : view::View) {
+      tree_ref.v = Some(root.tree)
+      root.fill().scrolls_window(
+        sc,
+        fn() { keys.get() },
+        est=40.0,
+        fn(slot : view::View, k : Int) {
+          now.v += 3.0
+          slot.height(40.0).words("row " + k.to_string()) |> ignore
+        },
+      ) |> ignore
+    }, w=360.0, h=400.0)
+  })
+  t.draw()
+  guard tree_ref.v is Some(tree) else {
+    t.dispose()
+    jns_check(false, "expected tree")
+    return
+  }
+  tree.timed_by(Some((fn() { now.v }, fn(_what, _ms) { () })))
+  tree.structure_detailed_by(Some(fn(site, _ms, _made, _gone, _total) { sites.push(site) }))
+  let next = collections::arr_makei(40, fn(i) { i + 100 })
+  keys.set(next)
+  sc.put(120.0)
+  t.frame(ms=16.0)
+  tree.timed_by(Option::None)
+  tree.structure_detailed_by(Option::None)
+  t.dispose()
+  let mut saw_named = false
+  let mut saw_anon = false
+  for s in sites {
+    let safe = struct_site_safe(s)
+    if safe == "each view/src/list_window.pion:12849" {
+      saw_named = true
+    } else if safe == "each" {
+      saw_anon = true
+    }
+  }
+  jns_check(saw_named, "expected list_window held each_by site, got: " + sites.join(", "))
+  jns_check(!saw_anon, "unexpected anonymous each site in: " + sites.join(", "))
+}
