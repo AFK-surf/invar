@@ -665,6 +665,81 @@ for mode in apple both; do
   )
 done
 
+# Verify dual-lane WebKit concurrency caps under both Chrome/views completion orders.
+for order in views-first chrome-first; do
+  (
+    set -euo pipefail
+    SLOT_DIR="$WORK/webkit-cap-$order"
+    TEST_LOG_DIR="$SLOT_DIR"
+    OUT_DIR="$SLOT_DIR"
+    INVAR_GPU_WAIT_FILE="$SLOT_DIR/chrome.done"
+    INVAR_GPU_WAIT_TIMEOUT=5
+    BUILD_ONLY=0
+    mkdir -p "$SLOT_DIR"
+    cd "$SLOT_DIR"
+    : > mac-page-keys.done
+    eval "$(awk '/^wait_for_gate_files\(\)/,/^}/; /^wait_for_any_gate_file\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+    build_one() { :; }
+    run_waiting() {
+      local part="${1##*/}-$3"
+      : > "$part.started"
+      case "$part" in
+        apple_views_test-1|apple_views_test-2|apple_views_test-3|apple_views_test-4|apple_webview_test-2|apple_webview_test-5)
+          wait_for_gate_files "$part" "$part.release" ;;
+      esac
+    }
+    run_t() { run_waiting "$@"; }
+    started() {
+      wait_for_gate_files "$1" "$1.started"
+      [ -f "$1.started" ] || { echo "FAIL: $order did not start $1" >&2; exit 1; }
+    }
+    eval "$(sed -n '/^  # apple_views_test waits /,/^  PID_APPLE_WEBVIEW=\$!/p' "$ROOT/scripts/check-ios-host.sh")"
+    started apple_views_test-1
+    started apple_views_test-2
+    if [ "$order" = views-first ]; then
+      # Chrome still pending: even after views 1 & 2 finish, no apple_webview_test lane may start (<=2 WebKit).
+      : > apple_views_test-1.release
+      : > apple_views_test-2.release
+      started apple_views_test-3
+      sleep 0.25
+      for w in 1 2 3 4 5 6; do
+        [ ! -e "apple_webview_test-$w.started" ] || { echo "FAIL: $order started apple_webview_test-$w before chrome.done" >&2; exit 1; }
+      done
+      : > chrome.done
+      started apple_views_test-4
+      started apple_webview_test-2
+      started apple_webview_test-5
+      : > apple_views_test-3.release
+      : > apple_views_test-4.release
+      : > apple_webview_test-2.release
+      : > apple_webview_test-5.release
+    else
+      # Chrome finishes while views 1 & 2 still run: only views-4 may borrow a lane (<=4 WebKit incl. page_keys);
+      # apple_webview_test must wait until views 1 & 2 finish.
+      : > chrome.done
+      started apple_views_test-4
+      sleep 0.25
+      for w in 1 2 3 4 5 6; do
+        [ ! -e "apple_webview_test-$w.started" ] || { echo "FAIL: $order started apple_webview_test-$w while views 1/2 still running" >&2; exit 1; }
+      done
+      : > apple_views_test-1.release
+      started apple_views_test-3
+      started apple_webview_test-2
+      [ ! -e apple_webview_test-5.started ] || { echo "FAIL: $order started apple_webview_test-5 before views 2 finished" >&2; exit 1; }
+      : > apple_views_test-2.release
+      started apple_webview_test-5
+      : > apple_views_test-3.release
+      : > apple_views_test-4.release
+      : > apple_webview_test-2.release
+      : > apple_webview_test-5.release
+    fi
+    wait "$PID_VIEWS"
+    wait "$PID_APPLE_WEBVIEW"
+    if grep -q 'timed out' ./*.log; then echo "FAIL: $order gate timed out" >&2; exit 1; fi
+    echo "OK: dual-lane WebKit concurrency cap ($order)"
+  )
+done
+
 # Exercise the archive export check with the real list of required symbols.
 (
   set -euo pipefail
@@ -747,11 +822,12 @@ assert pk_block.count("mac-page-keys-built.done") >= 2, "PID_MAC_PAGE_KEYS missi
 assert 'wait "$PID_APPLE_WEBVIEW_SYMS" || AN_FAIL=1' in text, "PID_APPLE_WEBVIEW_SYMS not awaited"
 assert '"$TEST_LOG_DIR/apple-webview-syms.log"' in text, "apple-webview-syms.log missing from aggregate output"
 
-# The three priority workers register early and gate individually. Every
-# other worker, including the nested mac_syntax, must start strictly after
-# the foreground wait in the parent (not just mention the gate in its body).
+# The two CPU-bound priority workers register early and gate individually.
+# mac_tray_panel_test is mostly AppKit/timer wait and runs with run_waiting after
+# the shared critical-build barrier. Every other worker, including the nested
+# mac_syntax, must start strictly after the foreground wait in the parent.
 gates = ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done")
-priority = {"PID_TEXT", "PID_GPU3D_EXEC", "PID_MAC_TRAY_PANEL"}
+priority = {"PID_TEXT", "PID_GPU3D_EXEC"}
 for gate, end in zip(gates, (p_views, p_wv, p_pk)):
     # A failed build must release the shared wait just as a successful one does.
     start = max(i for i in range(end) if lines[i] == "  (")
@@ -762,9 +838,15 @@ for gate, end in zip(gates, (p_views, p_wv, p_pk)):
 barrier = line_of("  wait_for_gate_files native_builds ")
 assert lines[barrier - 1] == "  wait_for_gate_files native_builds \\"
 assert lines[barrier] == "    " + " ".join(f'"$SLOT_DIR/{gate}"' for gate in gates)
-tray = line_of("  PID_MAC_TRAY_PANEL=$!")
-assert tray < barrier and all(not line.strip() or line.lstrip().startswith("#") for line in lines[tray:barrier-1])
+gpu3d = line_of("  PID_GPU3D_EXEC=$!")
+assert gpu3d < barrier and all(not line.strip() or line.lstrip().startswith("#") for line in lines[gpu3d:barrier-1])
 assert {name for name, ln in non_crit_pids if ln < barrier} == priority
+tray = line_of("  PID_MAC_TRAY_PANEL=$!")
+assert tray > barrier, "PID_MAC_TRAY_PANEL should start after native_builds barrier"
+tray_start = max(i for i in range(tray) if lines[i] == "  (")
+tray_block = "\n".join(lines[tray_start:tray])
+assert 'wait_for_gate_files mac_tray_panel_test "$SLOT_DIR/mac-page-keys.done"' in tray_block
+assert 'run_waiting "$OUT_DIR/mac_tray_panel_test"' in tray_block
 prev_ln = p_pk
 for name, ln in non_crit_pids:
     block = "\n".join(lines[prev_ln:ln])
@@ -775,7 +857,9 @@ for name, ln in non_crit_pids:
     else:
         start = next(i for i in range(prev_ln, ln) if lines[i].strip() == "(")
         assert start > barrier, f"{name} starts before all three critical builds"
-        assert "-built.done" not in "\n".join(lines[start:ln]), f"{name} repeats the common wait"
+        block_text = "\n".join(lines[start:ln])
+        for gate in gates:
+            assert gate not in block_text, f"{name} repeats the common wait ({gate})"
     prev_ln = ln
 syn_start = line_of('  if [ "$REUSE_ARCHIVE" != "1" ]; then')
 syn_end = line_of("    PID_MAC_SYNTAX=$!")
@@ -1160,6 +1244,20 @@ os.close(g_fd)
 assert p_x.wait(timeout=30) == 0
 assert_all_locks_free(d, 2, 2)
 
+# 4b) --no-run-slot: gpu and gpu_excl hold only GPU_JOBS locks, proceed while all run.* slots are held,
+#     and create no priority ticket.
+d = sub / "gpu-no-run-slot"
+(d / "locks").mkdir(parents=True)
+(d / "prio").mkdir()
+held_runs = [try_lock(d / "locks" / f"run.{i}") for i in range(2)]
+assert all(fd is not None for fd in held_runs)
+assert subprocess.run(sr_cmd(d, "gpu", 2, 2, extra=["--no-run-slot"], cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+assert subprocess.run(sr_cmd(d, "gpu_excl", 2, 2, extra=["--no-run-slot"], cmd=[PY, "-c", "pass"]), timeout=30).returncode == 0
+assert not list((d / "prio").glob("p.*")), "--no-run-slot left priority tickets"
+for fd in held_runs:
+    os.close(fd)
+assert_all_locks_free(d, 2, 2)
+
 # 5) Signal resilience: single TERM/INT/HUP, 5x double TERM, and SIGKILL kernel recovery.
 for sig_name, sig_num, want_rc in [
     ("TERM", signal.SIGTERM, 143),
@@ -1234,25 +1332,19 @@ for i, ln in enumerate(lines):
         break
 assert sleep_block, "could not extract PID_SLEEP block"
 
-for stop_at in ("gpu.0", "run.0"):
+for stop_at in ("gpu.0",):
     for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
         d = sub / f"sleep-{stop_at.replace('.', '')}-{sig_name.lower()}"
         (d / "slots" / "locks").mkdir(parents=True)
         (d / "out").mkdir()
         (d / "logs").mkdir()
-        for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys"):
+        for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys", "apple-batch-1"):
             (d / "slots" / f"{f}.done").touch()
         fake = d / "out" / "apple_render_sleep_test"
         fake.write_text("#!/bin/sh\necho unexpected > " + str(d / "ran") + "\n")
         os.chmod(fake, 0o755)
         held = [try_lock(d / "slots" / "locks" / stop_at)]
-        if stop_at == "run.0":
-            held.append(try_lock(d / "slots" / "locks" / "run.1"))
-        ready_check = (
-            f'[ -d "{d / "slots" / "prio"}" ]'
-            if stop_at == "gpu.0"
-            else f'for _t in "{d / "slots" / "prio"}"/p.*; do [ -e "$_t" ] && break; done; [ -e "${{_t:-}}" ]'
-        )
+        ready_check = f'[ -d "{d / "slots" / "prio"}" ]'
         script = f"""
 set -euo pipefail
 source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
@@ -1293,7 +1385,7 @@ for sig_name, want_rc, do_double in [("HUP", 129, False), ("TERM", 143, False), 
     (d / "slots" / "locks").mkdir(parents=True)
     (d / "out").mkdir()
     (d / "logs").mkdir()
-    for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys"):
+    for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys", "apple-batch-1"):
         (d / "slots" / f"{f}.done").touch()
     fake = d / "out" / "apple_render_sleep_test"
     running_mark = d / "running"
@@ -1418,7 +1510,413 @@ assert os.path.exists(t_path) and mod._has_live_waiter(d / "locks", d / "prio"),
 mod._remove_ticket(t_fd, t_path)
 assert_all_locks_free(d, 1, 1)
 
-print("OK: flock slot runner (priority, crit first, big3-check-or-run, mixed, signals, double-TERM, SIGKILL, PID_SLEEP, timeouts, crash, ticket)")
+# 11) Real check-ios-host.sh call chain for --no-run-slot: with all run.* slots held,
+#     run_gpu_t (via PID_SLEEP) and run_gpu_exclusive_t must acquire GPU locks and leave zero priority tickets.
+d = sub / "shell-no-run-slot"
+for x in ("slots/locks", "slots/prio", "out", "logs"):
+    (d / x).mkdir(parents=True)
+for f in ("apple-views-built", "apple-webview-built", "mac-page-keys-built", "apple-views", "apple-webview", "mac-page-keys", "apple-batch-1"):
+    (d / "slots" / f"{f}.done").touch()
+held_runs = [try_lock(d / "slots" / "locks" / f"run.{i}") for i in range(2)]
+assert all(fd is not None for fd in held_runs)
+gpu_check = d / "out" / "apple_render_sleep_test"
+gpu_check.write_text(f"""#!{PY}
+import fcntl, os, pathlib, sys
+slot_dir = pathlib.Path({str(d / 'slots')!r})
+tickets = list((slot_dir / "prio").glob("p.*"))
+assert not tickets, f"unexpected priority tickets: {{tickets}}"
+locked = []
+for name in ("gpu.0", "gpu.1"):
+    p = slot_dir / "locks" / name
+    if p.exists():
+        fd = os.open(str(p), os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            locked.append(name)
+        finally:
+            os.close(fd)
+assert len(locked) == 1, f"expected 1 gpu lock held, got {{locked}}"
+pathlib.Path({str(d / 'gpu_ok')!r}).write_text("ok")
+""")
+os.chmod(gpu_check, 0o755)
+excl_check = d / "out" / "fake_gpu_excl"
+excl_check.write_text(f"""#!{PY}
+import fcntl, os, pathlib
+slot_dir = pathlib.Path({str(d / 'slots')!r})
+tickets = list((slot_dir / "prio").glob("p.*"))
+assert not tickets, f"unexpected priority tickets: {{tickets}}"
+for name in ("gpu_excl.lock", "gpu.0", "gpu.1"):
+    p = slot_dir / "locks" / name
+    fd = os.open(str(p), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        raise AssertionError(f"{{name}} was not locked")
+    except BlockingIOError:
+        pass
+    finally:
+        os.close(fd)
+pathlib.Path({str(d / 'excl_ok')!r}).write_text("ok")
+""")
+os.chmod(excl_check, 0o755)
+script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}"
+OUT_DIR="{d / 'out'}"
+TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
+export INVAR_GPU_TEST_TIMEOUT=5 INVAR_GPU_WAIT_TIMEOUT=1
+{sleep_block}
+wait "$PID_SLEEP"
+run_gpu_exclusive_t "$OUT_DIR/fake_gpu_excl"
+"""
+res = subprocess.run(["/bin/bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+for fd in held_runs:
+    os.close(fd)
+assert res.returncode == 0, f"shell-no-run-slot failed: rc={res.returncode} out={res.stdout} err={res.stderr}"
+assert (d / "gpu_ok").exists() and (d / "excl_ok").exists(), f"shell-no-run-slot did not run checks: {res.stdout} {res.stderr}"
+assert_all_locks_free(d / "slots", 2, 2)
+
+# 12) Real PID_BATCH_1/2/3 regressions:
+#     - Static check: no bash signal-forwarding wrappers left; all 5 gpu_excl tail tests gate on batch 1/2/3.
+#     - Running TERM/INT/HUP directly on PID_BATCH_1/2/3 forwards to child, frees GPU locks, writes .done, logs once.
+#     - Waiting on missing apple-views.done hit with TERM/INT/HUP exits <1s, writes .done, leaves zero orphans.
+#     - Missing apple-batch-built.ok causes PID_BATCH_2/3 to exit 0 cleanly without running.
+for forbidden in ("forward_batch_sig", "forward_pk_sig", "flush_pk_log", "mac-page-keys.out"):
+    assert forbidden not in text, f"stale wrapper symbol left in check-ios-host.sh: {forbidden}"
+assert text.count('"$SLOT_DIR/apple-batch-1.done" "$SLOT_DIR/apple-batch-2.done" "$SLOT_DIR/apple-batch-3.done"') == 5
+assert 'wait "$PID_BATCH_1" || AN_FAIL=1' in text
+assert 'wait "$PID_BATCH_2" || AN_FAIL=1' in text
+assert 'wait "$PID_BATCH_3" || AN_FAIL=1' in text
+
+def extract_block(pid_var):
+    idx = next(i for i, ln in enumerate(lines) if ln.startswith(f"  {pid_var}=$!"))
+    start = max(i for i in range(idx) if lines[i] == "  (")
+    return "\n".join(lines[start:idx + 1])
+
+batch_blocks = {
+    1: extract_block("PID_BATCH_1"),
+    2: extract_block("PID_BATCH_2"),
+    3: extract_block("PID_BATCH_3"),
+}
+
+def make_sig_child(path, out_dir, marker, print_line=True, exit_rc=0):
+    body = f'print("{marker}", flush=True)\n' if print_line else ""
+    path.write_text(f"""#!{PY}
+import os, pathlib, signal, sys, time
+out = pathlib.Path({str(out_dir)!r})
+{body}def _h(s, _f):
+    (out / "child.sig").write_text(str(s))
+    sys.exit(128 + s)
+signal.signal(signal.SIGTERM, _h)
+signal.signal(signal.SIGINT, _h)
+signal.signal(signal.SIGHUP, _h)
+(out / "child.pid").write_text(str(os.getpid()))
+(out / "child.running").touch()
+time.sleep(30)
+sys.exit({exit_rc})
+""")
+    os.chmod(path, 0o755)
+
+def run_bash_block(script, timeout=15):
+    return subprocess.run(
+        ["/bin/bash", "-c", script],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout,
+        preexec_fn=lambda: (signal.signal(signal.SIGHUP, signal.SIG_DFL), signal.signal(signal.SIGINT, signal.SIG_DFL)),
+    )
+
+# 12a) Running PID_BATCH_1/2/3 with TERM/INT/HUP (also covers PID_BATCH_1 via already-built binary).
+for part in (1, 2, 3):
+    for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
+        d = sub / f"batch{part}-run-{sig_name.lower()}"
+        for x in ("slots/locks", "slots/prio", "out", "logs"):
+            (d / x).mkdir(parents=True)
+        for f in ("apple-views", "apple-webview", "mac-page-keys", "apple-batch-built"):
+            (d / "slots" / f"{f}.done").touch()
+        (d / "slots" / "apple-batch-built.ok").touch()
+        if part == 3:
+            (d / "slots" / "apple-batch-1.done").touch()
+        marker = f"BATCH_SENTINEL_P{part}_{sig_name}"
+        make_sig_child(d / "out" / "apple_render_batch_test", d, marker)
+        blk = batch_blocks[part]
+        if part == 1:
+            # Skip clang compile in isolated test; build_one is already covered by incremental tests.
+            blk = blk.replace("    build_one apple_render_batch_test", "    true #", 1)
+            blk = blk.replace('      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \\\n      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \\\n      -o "$OUT_DIR/apple_render_batch_test"\n', "", 1)
+        script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=1
+{blk}
+for _i in $(seq 1 400); do [ -e "{d / 'child.running'}" ] && break; sleep 0.02; done
+[ -e "{d / 'child.running'}" ] || {{ echo "NOT_RUNNING"; exit 5; }}
+kill -{sig_name} "$PID_BATCH_{part}"
+rc=0
+wait "$PID_BATCH_{part}" 2>/dev/null || rc=$?
+echo "BATCH_RC=$rc"
+"""
+        res = run_bash_block(script)
+        log_txt = (d / "logs" / f"apple-render-batch-{part}.log").read_text()
+        assert f"BATCH_RC={want_rc}" in res.stdout, f"batch{part}/{sig_name}: {res.stdout} {res.stderr} log={log_txt}"
+        assert (d / "child.sig").read_text().strip() == str(int(sig_num)), f"batch{part}/{sig_name}: child did not receive {sig_name}"
+        assert log_txt.count(marker) == 1, f"batch{part}/{sig_name}: expected 1 marker, got {log_txt!r}"
+        assert (d / "slots" / f"apple-batch-{part}.done").exists()
+        assert_all_locks_free(d / "slots", 2, 2)
+
+# 12b) Waiting on missing apple-views.done: TERM/INT/HUP exits <1s, writes .done, child never runs.
+import re
+for part in (1, 2, 3):
+    for sig_name, want_rc in [("TERM", 143), ("INT", 130), ("HUP", 129)]:
+        d = sub / f"batch{part}-wait-{sig_name.lower()}"
+        for x in ("slots/locks", "slots/prio", "out", "logs"):
+            (d / x).mkdir(parents=True)
+        (d / "slots" / "apple-batch-built.done").touch()
+        (d / "slots" / "apple-batch-built.ok").touch()
+        make_sig_child(d / "out" / "apple_render_batch_test", d, "SHOULD_NOT_RUN")
+        blk = batch_blocks[part]
+        if part == 1:
+            blk = blk.replace("    build_one apple_render_batch_test", "    true #", 1)
+            blk = blk.replace('      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \\\n      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \\\n      -o "$OUT_DIR/apple_render_batch_test"\n', "", 1)
+        script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=30
+{blk}
+sleep 0.15
+kill -{sig_name} "$PID_BATCH_{part}"
+rc=0
+wait "$PID_BATCH_{part}" 2>/dev/null || rc=$?
+echo "WAIT_RC=$rc"
+"""
+        t0 = time.monotonic()
+        res = run_bash_block(script)
+        dt = time.monotonic() - t0
+        assert f"WAIT_RC={want_rc}" in res.stdout, f"batch{part}-wait/{sig_name}: {res.stdout} {res.stderr}"
+        assert dt < 1.5, f"batch{part}-wait/{sig_name}: too slow ({dt:.3f}s)"
+        assert (d / "slots" / f"apple-batch-{part}.done").exists()
+        assert not (d / "child.running").exists()
+        assert_all_locks_free(d / "slots", 2, 2)
+
+# 12c) Failed batch build (apple-batch-built.done without .ok): PID_BATCH_2/3 exit 0, touch .done, never run.
+for part in (2, 3):
+    d = sub / f"batch{part}-build-fail"
+    for x in ("slots/locks", "slots/prio", "out", "logs"):
+        (d / x).mkdir(parents=True)
+    for f in ("apple-views", "apple-webview", "mac-page-keys", "apple-batch-built"):
+        (d / "slots" / f"{f}.done").touch()
+    make_sig_child(d / "out" / "apple_render_batch_test", d, "SHOULD_NOT_RUN")
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=5
+{batch_blocks[part]}
+wait "$PID_BATCH_{part}"
+"""
+    res = run_bash_block(script)
+    assert res.returncode == 0, f"batch{part}-build-fail: {res.stdout} {res.stderr}"
+    assert (d / "slots" / f"apple-batch-{part}.done").exists()
+    assert not (d / "child.running").exists()
+
+# 12d) Slow build gate timeout (INVAR_GPU_WAIT_TIMEOUT=1, apple-batch-built.done absent):
+#      PID_BATCH_2/3 MUST return non-zero with ERROR (never silently return 0 and skip 40/57 checks).
+for part in (2, 3):
+    d = sub / f"batch{part}-build-timeout"
+    for x in ("slots/locks", "slots/prio", "out", "logs"):
+        (d / x).mkdir(parents=True)
+    make_sig_child(d / "out" / "apple_render_batch_test", d, "SHOULD_NOT_RUN")
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=2 GPU_JOBS=2
+export INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_WAIT_TIMEOUT=1
+{batch_blocks[part]}
+rc=0
+wait "$PID_BATCH_{part}" 2>/dev/null || rc=$?
+echo "BTO_RC=$rc"
+"""
+    res = run_bash_block(script)
+    log_txt = (d / "logs" / f"apple-render-batch-{part}.log").read_text()
+    assert "BTO_RC=1" in res.stdout and "ERROR:" in log_txt, f"batch{part}-build-timeout: {res.stdout} {res.stderr} log={log_txt}"
+    assert (d / "slots" / f"apple-batch-{part}.done").exists()
+    assert not (d / "child.running").exists()
+
+# 13) Real PID_MAC_PAGE_KEYS regressions: TERM/INT/HUP (running + waiting + >256KB exit log),
+#     close-stdout-and-keep-running (holds lock & .done until exit + responds to cancel),
+#     strict single-CR line matching, and exact-once log.
+for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
+    d = sub / f"pk-sig-{sig_name.lower()}"
+    for x in ("slots/locks", "slots/prio", "out", "logs"):
+        (d / x).mkdir(parents=True)
+    marker = f"PK_MARKER_{sig_name}"
+    make_sig_child(d / "out" / "mac_page_keys_test", d, marker)
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=1 GPU_JOBS=1
+{keys_block}
+for _i in $(seq 1 400); do [ -e "{d / 'child.running'}" ] && break; sleep 0.02; done
+[ -e "{d / 'child.running'}" ] || {{ echo "PK_NOT_READY"; exit 5; }}
+kill -{sig_name} "$PID_MAC_PAGE_KEYS"
+rc=0
+wait "$PID_MAC_PAGE_KEYS" 2>/dev/null || rc=$?
+echo "PK_RC=$rc"
+"""
+    res = run_bash_block(script)
+    pk_log = (d / "logs" / "mac-page-keys.log").read_text()
+    assert f"PK_RC={want_rc}" in res.stdout, f"pk-sig/{sig_name}: {res.stdout} {res.stderr} log={pk_log}"
+    assert (d / "child.sig").read_text().strip() == str(int(sig_num)), f"pk-sig/{sig_name}: child did not receive {sig_name}"
+    assert pk_log.count(marker) == 1, f"pk-sig/{sig_name}: expected 1 marker, got {pk_log!r}"
+    assert (d / "slots" / "mac-page-keys.done").exists() and (d / "slots" / "mac-page-keys-built.done").exists()
+    assert_all_locks_free(d / "slots", 1, 1)
+
+# 13b) Waiting for run.0 when signaled with TERM/INT/HUP must touch both .done files promptly.
+for sig_name, want_rc in [("TERM", 143), ("INT", 130), ("HUP", 129)]:
+    d = sub / f"pk-wait-{sig_name.lower()}"
+    for x in ("slots/locks", "slots/prio", "out", "logs"):
+        (d / x).mkdir(parents=True)
+    held_r0 = try_lock(d / "slots" / "locks" / "run.0")
+    assert held_r0 is not None
+    make_sig_child(d / "out" / "mac_page_keys_test", d, "SHOULD_NOT_RUN")
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=1 GPU_JOBS=1
+{keys_block}
+sleep 0.15
+kill -{sig_name} "$PID_MAC_PAGE_KEYS"
+rc=0
+wait "$PID_MAC_PAGE_KEYS" 2>/dev/null || rc=$?
+echo "PK_WAIT_RC=$rc"
+"""
+    res = run_bash_block(script)
+    os.close(held_r0)
+    assert f"PK_WAIT_RC={want_rc}" in res.stdout, f"pk-wait/{sig_name}: {res.stdout} {res.stderr}"
+    assert (d / "slots" / "mac-page-keys.done").exists() and (d / "slots" / "mac-page-keys-built.done").exists()
+    assert not (d / "child.running").exists()
+    assert_all_locks_free(d / "slots", 1, 1)
+
+# 13c) Single-forward signal check on TERM/INT/HUP with >256 KB exit log:
+#      child must receive the signal EXACTLY ONCE, lock must be held while running
+#      (strict BlockingIOError probe), full log drained without truncation, and locks freed.
+big_bytes = 270 * 1024
+for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
+    d = sub / f"pk-once-{sig_name.lower()}"
+    for x in ("slots/locks", "slots/prio", "out", "logs"):
+        (d / x).mkdir(parents=True)
+    fake = d / "out" / "mac_page_keys_test"
+    fake.write_text(f"""#!{PY}
+import os, pathlib, signal, sys, time
+out = pathlib.Path({str(d)!r})
+sigs = []
+def _h(s, _f):
+    sigs.append(str(int(s)))
+    (out / "child.sigs").write_text("\\n".join(sigs))
+    if len(sigs) == 1:
+        sys.stdout.write("X" * {big_bytes} + "\\nEND_OF_BIG_LOG_{sig_name}\\n")
+        sys.stdout.flush()
+        time.sleep(0.15)
+        sys.exit(128 + s)
+signal.signal(signal.SIGTERM, _h)
+signal.signal(signal.SIGINT, _h)
+signal.signal(signal.SIGHUP, _h)
+(out / "child.running").touch()
+time.sleep(30)
+""")
+    os.chmod(fake, 0o755)
+    script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+NATIVE_SLOT_RUN="{slot_run}" NATIVE_SLOT_RUN_DIR="{d / 'slots'}"
+SLOT_DIR="{d / 'slots'}" OUT_DIR="{d / 'out'}" TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 CC_JOBS=1 RUN_JOBS=1 GPU_JOBS=1
+{keys_block}
+for _i in $(seq 1 400); do [ -e "{d / 'child.running'}" ] && break; sleep 0.02; done
+[ -e "{d / 'child.running'}" ] || {{ echo "PK_ONCE_NOT_READY"; exit 5; }}
+{PY} -c 'import errno, fcntl, os, sys
+p = sys.argv[1]
+fd = os.open(p, os.O_RDWR)
+try:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+            sys.exit(0)
+        raise
+    raise SystemExit("lock was NOT held")
+finally:
+    os.close(fd)
+' "{d / 'slots' / 'locks' / 'run.0'}"
+kill -{sig_name} "$PID_MAC_PAGE_KEYS"
+rc=0
+wait "$PID_MAC_PAGE_KEYS" 2>/dev/null || rc=$?
+echo "ONCE_RC=$rc"
+"""
+    res = run_bash_block(script)
+    pk_log = (d / "logs" / "mac-page-keys.log").read_text()
+    assert f"ONCE_RC={want_rc}" in res.stdout, f"pk-once/{sig_name}: {res.stdout} {res.stderr}"
+    got_sigs = (d / "child.sigs").read_text().splitlines()
+    assert got_sigs == [str(int(sig_num))], f"pk-once/{sig_name}: expected single signal {int(sig_num)}, got {got_sigs}"
+    assert pk_log.count("X") == big_bytes, f"pk-once/{sig_name}: truncated X count {pk_log.count('X')} != {big_bytes}"
+    assert f"END_OF_BIG_LOG_{sig_name}" in pk_log, f"pk-once/{sig_name}: missing final sentinel"
+    assert (d / "slots" / "mac-page-keys.done").exists() and (d / "slots" / "mac-page-keys-built.done").exists()
+    assert_all_locks_free(d / "slots", 1, 1)
+
+# 13d) Parent wait + grep -Fxq "mac_page_keys_test: OK" gate from check-ios-host.sh.
+pk_wait_start = next(i for i, ln in enumerate(lines) if ln == '  if ! wait "$PID_MAC_PAGE_KEYS"; then')
+pk_wait_end = next(i for i in range(pk_wait_start, len(lines)) if lines[i] == "  fi")
+pk_wait_block = "\n".join(lines[pk_wait_start:pk_wait_end + 1])
+for label, build_only, out_line, child_rc, want_fail, want_err in [
+    ("missing-ok", "0", "mac_page_keys_test: OK extra", 0, 1, True),
+    ("exact-ok", "0", "mac_page_keys_test: OK", 0, 0, False),
+    ("nonzero-rc", "0", "mac_page_keys_test: OK", 3, 1, False),
+    ("build-only", "1", "built only", 0, 0, False),
+]:
+    d = sub / f"pk-parent-{label}"
+    (d / "logs").mkdir(parents=True)
+    script = f"""
+set -euo pipefail
+TEST_LOG_DIR="{d / 'logs'}"
+BUILD_ONLY="{build_only}"
+AN_FAIL=0
+( printf '%s\\n' '{out_line}'; exit {child_rc} ) > "$TEST_LOG_DIR/mac-page-keys.log" 2>&1 &
+PID_MAC_PAGE_KEYS=$!
+{pk_wait_block}
+echo "AN_FAIL=$AN_FAIL"
+"""
+    res = run_bash_block(script)
+    pk_log = (d / "logs" / "mac-page-keys.log").read_text()
+    assert f"AN_FAIL={want_fail}" in res.stdout, f"pk-parent/{label}: {res.stdout} {res.stderr} log={pk_log}"
+    assert ("ERROR:" in pk_log) == want_err, f"pk-parent/{label}: unexpected ERROR state in {pk_log!r}"
+
+print("OK: flock slot runner (priority, crit first, big3-check-or-run, mixed, signals, double-TERM, SIGKILL, PID_SLEEP, shell-no-run-slot, PID_BATCH_1/2/3, PID_MAC_PAGE_KEYS, timeouts, crash, ticket)")
 FLOCK_PY
 )
 
