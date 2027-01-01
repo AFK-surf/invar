@@ -2310,12 +2310,15 @@ jobs:
               IOS_HOST_ARGS+=(--incremental)
             fi
             RC=0
+            APPLE_NICE=()
             if [ -n "$WEB_SHADERS_GPU_DONE" ]; then
               export INVAR_GPU_WAIT_FILE="$WEB_SHADERS_GPU_DONE"
+              # Keep web-shaders-metal (nice 0, gates WebKit->Metal) ahead of background compiles/CPU tests on 3-core runners.
+              APPLE_NICE=(nice -n 10)
             else
               unset INVAR_GPU_WAIT_FILE
             fi
-            INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 168 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 168 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 ${APPLE_NICE[@]+"${APPLE_NICE[@]}"} bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
               ELAPSED_NOW=$(( $(date +%s) - JOB_START_EPOCH ))
               if [ "$RC" -ne 0 ] || [ "$ELAPSED_NOW" -ge 160 ]; then
