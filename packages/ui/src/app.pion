@@ -713,6 +713,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   let rd1 = if rd0 >= 0.0 && might_be_worst { hostapi::thread_run_delay_ms() } else { -1.0 }
   let gpu_waits = gw && might_be_worst && hostapi::gpu_waits(frame_gpu_waits_ended)
   let frame_notes = journal_take_notes(drop_away_event=frame_away)
+  let present_epoch = journal_detail_epoch.v
   // Read tree clock/cycle state once so `h_present` (`Damage::pair_step_from` gating) and `view_frame_end` share it
   // without walking `cycle_readers` twice per frame.
   let (tree_clock, tree_cycle) = match view_app.v {
@@ -769,7 +770,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
   // (its parts kept before the journal, whose sealing a window may end in: frame_meter.pion)
   frame_work_parts(c, tree, work, c.t_present)
-  journal_frame(c, tw.0, t0.0, t3.0, t4.0, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, gpu_waits=gpu_waits, hidden=frame_hidden)
+  journal_frame(c, tw.0, t0.0, t3.0, t4.0, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, gpu_waits=gpu_waits, hidden=frame_hidden, present_epoch=present_epoch)
   let tree_only = dmax(0.0, tree - probe_arrive_msgs_ms.v)
   slow_probe(c, t, work - tree, c.t_present, tree=tree_only)
   perf_log(c, t, tree_only, work, c.t_present)

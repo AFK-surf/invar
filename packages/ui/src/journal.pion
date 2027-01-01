@@ -1225,7 +1225,7 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
 
 fn nonframe_kind_name(what : String) -> String {
   match what {
-    "touch-down" | "touch-move" | "touch-up" | "touch-off" | "pointer" | "key" | "wheel" | "pinch" | "text" | "modifiers" | "back" | "space" | "messages" | "app-state" | "event" => what
+    "touch-down" | "touch-move" | "touch-up" | "touch-off" | "pointer" | "key" | "wheel" | "pinch" | "text" | "modifiers" | "back" | "space" | "messages" | "app-state" | "event" | "present" => what
     _ => "other"
   }
 }
@@ -1487,11 +1487,12 @@ fn journal_away_with(hidden : Bool) -> Bool {
 ///|
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
-fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double, gpu_waits~ : Bool = false, hidden? : Bool) -> Unit {
+fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double, gpu_waits~ : Bool = false, hidden? : Bool, present_epoch? : Int) -> Unit {
   let cw = cw.unwrap_or(-1.0)
   let c3 = c3.unwrap_or(-1.0)
   let c4 = c4.unwrap_or(-1.0)
   let frame_notes = match frame_notes { Some(v) => v, None => Option::None }
+  let present_epoch = present_epoch.unwrap_or(journal_detail_epoch.v)
   // (the thread's counts as the frame began and as its own work ended, frame_rusage_began/_ended: both said)
   let rusage = rusage.unwrap_or(false)
   // (the thread's runqueue wait as the frame began and as its own work ended, hostapi::thread_run_delay_ms: -1 unsaid)
@@ -1620,7 +1621,16 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     return
   }
   journal_work(frame_done, tw, t3, cpu_ms=journal_cpu_delta(cw, c3), late_ms=if away { -1.0 } else { late }, gpu_ms=gms, gpu_dropped=gdrop, taken_notes=frame_notes, away=away)
-  journal_work(Done::Present, t3, t4, cpu_ms=journal_cpu_delta(c3, c4), away=away)
+  let present_cpu = journal_cpu_delta(c3, c4)
+  let present_ms = t4 - t3
+  let present_notes = if !away && present_ms >= non_frame_slow_ms && journal_detail_active.v && journal_detail_epoch.v == present_epoch {
+    let ns = journal_take_notes()
+    journal_nonframe_note("present", present_ms, present_cpu, ns)
+    Some(ns)
+  } else {
+    Option::None
+  }
+  journal_work(Done::Present, t3, t4, cpu_ms=present_cpu, taken_notes=present_notes, away=away)
   if away {
     journal_seal(Seal::Hidden, t4, away=true, hidden=hidden)
   } else {
