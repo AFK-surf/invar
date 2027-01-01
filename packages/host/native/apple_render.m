@@ -3424,12 +3424,18 @@ void mb_render_set_bands(double top, double bottom, uint32_t ground) {
 // caller frees them. On the main thread, what present_q holds drawn first (its state is then the main thread's), every
 // glyph kept put in, no native view's frost through it, the pictures' textures as they are now.
 // ad_mode: 1 = update adaptive state (film/read), 0 = read-only (snapshot/drawn_pixels), -1 = stateless (pixels_of)
+static void mb_gpu_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+
 static uint8_t *read_of(const float *f, int32_t count, const double bg[3], double alpha, double sw, double sh,
                         double scale, int ad_mode, int *pw, int *ph) {
   if (pw) *pw = 0;
   if (ph) *ph = 0;
   present_drain();
-  if (!atlas_flush(UINT64_MAX, 0)) return NULL;
+  if (!atlas_flush(UINT64_MAX, 0)) {
+    mb_gpu_log(@"apple_render: read_of failed: atlas_flush timed out (count=%d size=%dx%d)", count,
+               (int)round(sw * scale), (int)round(sh * scale));
+    return NULL;
+  }
   at_w = sw;
   at_h = sh;
   at_scale = scale;
@@ -3458,6 +3464,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   }
   id<MTLTexture> tex = read_tex;
   if (!tex) {
+    mb_gpu_log(@"apple_render: read_of failed: read_tex %dx%d nil (count=%d)", w, h, count);
     at_gamut_p3 = saved_gamut_p3;
     at_clear_bg = saved_clear_bg;
     at_win = NULL;
@@ -3466,6 +3473,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   id<MTLBuffer> buf = mb_new_buf_bytes(f, (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   if (!buf || !cb) {
+    mb_gpu_log(@"apple_render: read_of failed: buf=%d cb=%d (count=%d size=%dx%d)", buf != nil, cb != nil, count, w, h);
     at_gamut_p3 = saved_gamut_p3;
     at_clear_bg = saved_clear_bg;
     at_win = NULL;
@@ -3489,13 +3497,16 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   [cb commit];
   [cb waitUntilCompleted];
   if (cb.status != MTLCommandBufferStatusCompleted) {
-    fprintf(stderr, "apple_render: read_of command buffer failed (status=%ld): %s\n", (long)cb.status,
-            cb.error ? cb.error.localizedDescription.UTF8String : "unknown");
+    mb_gpu_log(@"apple_render: read_of command buffer failed (status=%ld count=%d size=%dx%d): %@", (long)cb.status,
+               count, w, h, cb.error ? cb.error.localizedDescription : @"unknown");
     return NULL;
   }
   size_t bpr = (size_t)w * 4;
   uint8_t *px = malloc(bpr * h);
-  if (!px) return NULL;
+  if (!px) {
+    mb_gpu_log(@"apple_render: read_of failed: malloc(%zu) nil (size=%dx%d)", bpr * (size_t)h, w, h);
+    return NULL;
+  }
   [tex getBytes:px bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
   if (pw) *pw = w;
   if (ph) *ph = h;
@@ -3511,7 +3522,10 @@ static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph) {
   present_drain();
   int w = (int)src.width, h = (int)src.height;
   uint8_t *px = malloc((size_t)w * h * 4);
-  if (!px) return NULL;
+  if (!px) {
+    mb_gpu_log(@"apple_render: read_texture failed: malloc(%zu) nil (size=%dx%d)", (size_t)w * h * 4, w, h);
+    return NULL;
+  }
   @autoreleasepool {
     MTLTextureDescriptor *td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
@@ -3523,10 +3537,16 @@ static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph) {
     id<MTLTexture> tex = mb_new_tex(td);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!tex || !cb) {
+      mb_gpu_log(@"apple_render: read_texture failed: tex=%d cb=%d (size=%dx%d)", tex != nil, cb != nil, w, h);
       free(px);
       return NULL;
     }
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    if (!bl) {
+      mb_gpu_log(@"apple_render: read_texture failed: blitCommandEncoder nil (size=%dx%d)", w, h);
+      free(px);
+      return NULL;
+    }
     [bl copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
              sourceSize:MTLSizeMake(w, h, 1) toTexture:tex destinationSlice:0 destinationLevel:0
       destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -3536,6 +3556,12 @@ static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph) {
     [bl endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+      mb_gpu_log(@"apple_render: read_texture command buffer failed (status=%ld size=%dx%d): %@", (long)cb.status,
+                 w, h, cb.error ? cb.error.localizedDescription : @"unknown");
+      free(px);
+      return NULL;
+    }
     [tex getBytes:px bytesPerRow:(size_t)w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
   }
   *pw = w;
@@ -3554,7 +3580,10 @@ uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, do
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
-    if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
+    if (!f) {
+      mb_gpu_log(@"apple_render: mb_render_read failed: next_room(%d) nil", count);
+      return NULL;  // (memory out: no pixels, the last frame as it was)
+    }
     keep_offscreen(f, inst, count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
   }
@@ -3576,7 +3605,10 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
-    if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
+    if (!f) {
+      mb_gpu_log(@"apple_render: mb_render_read_snapshot_inst failed: next_room(%d) nil", count);
+      return NULL;  // (memory out: no pixels, the last frame as it was)
+    }
     keep_offscreen(f, inst, count, r, g, b);
     static const double clear[3] = {0, 0, 0};
     uint8_t *px = read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0,
@@ -3831,6 +3863,10 @@ static int png_write_cgimage(CGImageRef img, const char *path) {
 // Pixels `px` (read_of's, w × h, freed here) into a PNG at `path`, the native views under them and the bands round
 // them as the window shows them, tagged with `gamut_p3` (0 sRGB, 1 Display P3).
 static int snapshot_of_gamut(uint8_t *px, int w, int h, const char *path, int gamut_p3) {
+  if (!px || w <= 0 || h <= 0) {
+    free(px);
+    return 0;
+  }
   if (!gamut_p3 && mb_views_count() == 0 && !(band_top > 0 || band_bottom > 0)) {
     int ok = mb_png_write_bgra_fast(px, w, h, path);
     free(px);
@@ -4403,7 +4439,6 @@ void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
   layer_destroy_hook = fn;
 }
 
-static void mb_gpu_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void mb_gpu_log(NSString *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -4440,6 +4475,11 @@ static void mb_gpu_log(NSString *fmt, ...) {
     while (write(fd, &nl, 1) < 0 && errno == EINTR) {}
   }
   close(fd);
+}
+
+void mb_render_gpu_log_line(const char *msg) {
+  if (!msg) return;
+  mb_gpu_log(@"%s", msg);
 }
 
 // Copies `phys_w` x `phys_h` top-down 8-bit pixels (`row_bytes` apart) into layer `layer_id` as BGRA8, swapping

@@ -725,6 +725,53 @@ int main(void) {
       mb_render_set_offscreen_gamut(-1);
     }
 
+    // 12. mbf_snapshot_inst writes nothing to INVAR_GPU_LOG_FILE on success and logs errno on rename failure.
+    {
+      NSFileManager *fm = NSFileManager.defaultManager;
+      NSString *tmp_dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+          [NSString stringWithFormat:@"invar_snap_log_%@", NSUUID.UUID.UUIDString]];
+      NSString *log_path = [tmp_dir stringByAppendingPathComponent:@"gpu.log"];
+      NSString *ok_png = [tmp_dir stringByAppendingPathComponent:@"ok.png"];
+      NSString *existing_dir = [tmp_dir stringByAppendingPathComponent:@"dest_is_dir"];
+      CHECK([fm createDirectoryAtPath:existing_dir withIntermediateDirectories:YES attributes:nil error:NULL]);
+      const char *prev_env = getenv("INVAR_GPU_LOG_FILE");
+      NSString *saved_env = prev_env ? [NSString stringWithUTF8String:prev_env] : nil;
+      setenv("INVAR_GPU_LOG_FILE", log_path.fileSystemRepresentation, 1);
+
+      CHECK(mb_render_init_offscreen(32.0, 32.0, 1.0) == 1);
+      float rect[MB_INST];
+      memset(rect, 0, sizeof(rect));
+      rect[0] = 0; rect[1] = 0; rect[2] = 32; rect[3] = 32; rect[5] = 0;
+      rect[8] = 1; rect[9] = 0; rect[10] = 0; rect[11] = 1;
+      rect[18] = 32; rect[19] = 32;
+
+      CHECK(mbf_snapshot_inst_path(rect, 1, 1.0, 1.0, 1.0, 0, 0, ok_png) == 1);
+      CHECK(![fm fileExistsAtPath:log_path]);
+
+      CHECK(mbf_snapshot_inst_path(rect, 1, 1.0, 1.0, 1.0, 0, 0, existing_dir) == 0);
+      NSString *logged = [NSString stringWithContentsOfFile:log_path encoding:NSUTF8StringEncoding error:NULL];
+      CHECK(logged != nil &&
+            [logged rangeOfString:@"film: mbf_snapshot_inst: rename failed (errno="].location != NSNotFound);
+
+      // P3 snapshot_of_gamut guard and read_texture failure must return 0 without creating a file.
+      NSString *p3_fail_png = [tmp_dir stringByAppendingPathComponent:@"p3_fail.png"];
+      CHECK(snapshot_of_gamut(NULL, 0, 0, p3_fail_png.fileSystemRepresentation, 1) == 0);
+      CHECK(![fm fileExistsAtPath:p3_fail_png]);
+      int saved_off_gamut = off_gamut_p3;
+      off_gamut_p3 = 1;
+      atomic_store(&mb_test_fail_alloc, 1);
+      CHECK(mb_render_snapshot_drawn(p3_fail_png.fileSystemRepresentation) == 0);
+      atomic_store(&mb_test_fail_alloc, 0);
+      off_gamut_p3 = saved_off_gamut;
+      CHECK(![fm fileExistsAtPath:p3_fail_png]);
+      NSString *logged_p3 = [NSString stringWithContentsOfFile:log_path encoding:NSUTF8StringEncoding error:NULL];
+      CHECK(logged_p3 != nil && [logged_p3 rangeOfString:@"apple_render: read_texture failed:"].location != NSNotFound);
+
+      [fm removeItemAtPath:tmp_dir error:NULL];
+      if (saved_env) setenv("INVAR_GPU_LOG_FILE", saved_env.UTF8String, 1);
+      else unsetenv("INVAR_GPU_LOG_FILE");
+    }
+
     unlink(tmp_p3);
     unlink(tmp_srgb);
     test_images[1] = nil;

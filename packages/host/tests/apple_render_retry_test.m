@@ -714,6 +714,43 @@ static void test_picture_of_one_window(void) {
   if (failed == f0) printf("apple_render_retry_test: picture_of_one_window ok\n");
 }
 
+static void test_gpu_log_on_read_of_failure(void) {
+  int f0 = failed;
+  NSString *log_path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+      [NSString stringWithFormat:@"invar_gpu_log_retry_%@.log", NSUUID.UUID.UUIDString]];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  [fm removeItemAtPath:log_path error:NULL];
+  const char *prev_env = getenv("INVAR_GPU_LOG_FILE");
+  NSString *saved_env = prev_env ? [NSString stringWithUTF8String:prev_env] : nil;
+  setenv("INVAR_GPU_LOG_FILE", log_path.fileSystemRepresentation, 1);
+
+  Scene plain = {.n = 0};
+  add(&plain, 0, 0, 60, 60, 0, 1, 0, 0);
+  double bg[3] = {1.0, 1.0, 1.0};
+  int pw = 0, ph = 0;
+
+  // Normal path must write nothing to INVAR_GPU_LOG_FILE.
+  uint8_t *ok_px = read_of(plain.d, plain.n, bg, 1.0, 60.0, 60.0, 1.0, 0, &pw, &ph);
+  CHECK(ok_px != NULL && pw == 60 && ph == 60);
+  free(ok_px);
+  CHECK(![fm fileExistsAtPath:log_path]);
+
+  // Forced allocation failure in read_of must return NULL and record a diagnostic line.
+  atomic_store(&mb_test_fail_alloc, 1);
+  uint8_t *fail_px = read_of(plain.d, plain.n, bg, 1.0, 60.0, 60.0, 1.0, 0, &pw, &ph);
+  atomic_store(&mb_test_fail_alloc, 0);
+  CHECK(fail_px == NULL);
+  NSString *logged = [NSString stringWithContentsOfFile:log_path encoding:NSUTF8StringEncoding error:NULL];
+  CHECK(logged != nil && [logged rangeOfString:@"apple_render: read_of failed:"].location != NSNotFound);
+  CHECK(logged != nil && [logged rangeOfString:@"buf=0"].location != NSNotFound);
+
+  // Clean up and restore environment.
+  [fm removeItemAtPath:log_path error:NULL];
+  if (saved_env) setenv("INVAR_GPU_LOG_FILE", saved_env.UTF8String, 1);
+  else unsetenv("INVAR_GPU_LOG_FILE");
+  if (failed == f0) printf("apple_render_retry_test: gpu_log_on_read_of_failure ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -734,6 +771,7 @@ int main(void) {
     test_picture_of_one_window();
     test_ccb_pcb_completion_order();
     test_ad_rb_buffer_no_sync_readback();
+    test_gpu_log_on_read_of_failure();
   }
   if (failed) {
     fprintf(stderr, "apple_render_retry_test: %d failed\n", failed);
