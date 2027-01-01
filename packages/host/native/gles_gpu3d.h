@@ -684,7 +684,7 @@ static int gl3d_call(GL3DRequest a) {
     if (ok || gl3d_last_err != -1) return ok;
     // Oversized create/update (> MB_LAYER_OP_MAX_SINGLE_BYTES): fall back to gl_sync, which
     // drains the async queue first so FIFO order is preserved.
-    int sync_ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+    int sync_ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, a.out);
     gl3d_last_err = sync_ok ? 0 : 2;
     if (sync_ok && (a.op == G3_PIPE || a.op == G3_BATCH)) {
       MB_GL3D_ASYNC_MARK_PIPES_READY(&a);
@@ -692,7 +692,7 @@ static int gl3d_call(GL3DRequest a) {
     return sync_ok;
   }
 #endif
-  int ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  int ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, a.out);
   gl3d_last_err = ok ? 0 : (a.op == G3_CAPS ? 3 : 2);
   return ok;
 #else
