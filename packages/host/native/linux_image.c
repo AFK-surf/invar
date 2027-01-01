@@ -1,4 +1,4 @@
-// Images on Linux: gdk-pixbuf decodes them on a small pool of threads straight to the size asked for (its loader told
+// Images on Linux: Cairo reads plain PNGs at full size. Otherwise gdk-pixbuf decodes on the same small pool (its loader told
 // the size as it learns the picture's: the JPEG loader then decodes at a reduced size), turned by the EXIF
 // orientation, premultiplied; the texture made from that in the GL context as the next frame begins, and only then
 // the image ready (its decode told). A file's path (file:// too), or http(s) through libsoup; or bytes. What it was
@@ -59,13 +59,16 @@ typedef struct {
   int max_px, sw, sh;
 } sizing;
 
+// Largest side we keep at full resolution. Clamp before doubling, even for INT_MAX.
+static int full_size_limit(int max_px) { return max_px > 0 ? MIN(max_px, 2048) * 2 : 0; }
+
 // the size to decode at (gdk-pixbuf's loader, as it learns the picture's): at most max_px a side
 static void size_prepared(GdkPixbufLoader *l, int w, int h, gpointer data) {
   sizing *s = data;
   s->sw = w;
   s->sh = h;
   int big = w > h ? w : h;
-  double k = (big <= 4096 && s->max_px > 0 && big <= s->max_px * 2) ? 1.0 : fmin(1.0, s->max_px / (double)big);
+  double k = big <= full_size_limit(s->max_px) ? 1.0 : fmin(1.0, s->max_px / (double)big);
   if (k < 1) {
     int tw = (int)lround(w * k), th = (int)lround(h * k);
     gdk_pixbuf_loader_set_size(l, tw > 0 ? tw : 1, th > 0 ? th : 1);
@@ -92,8 +95,63 @@ static GBytes *fetch(const char *url) {
   return b;
 }
 
-// decoded: premultiplied RGBA, upright; NULL when it is not a picture gdk-pixbuf reads
-static uint8_t *decode(GBytes *bytes, int max_px, int *w, int *h, int *ow, int *oh) {
+static uint32_t png_u32(const uint8_t *p) {
+  uint32_t v;
+  memcpy(&v, p, sizeof v);
+  return GUINT32_FROM_BE(v);
+}
+
+// Avoid starting a decoder process for a snapshot. Leave orientation, color profiles,
+// animation, 16-bit samples and anything needing a resize to the usual loader.
+static int plain_png(const uint8_t *p, size_t n, uint32_t limit) {
+  if (n < 33 || memcmp(p, "\x89PNG\r\n\x1a\n", 8) || png_u32(p + 8) != 13 || memcmp(p + 12, "IHDR", 4)) return 0;
+  uint32_t w = png_u32(p + 16), h = png_u32(p + 20);
+  if (!w || !h || w > limit || h > limit || p[24] > 8) return 0;
+  p += 33;
+  n -= 33;
+  int pixels = 0;
+  while (n >= 12) {
+    size_t len = png_u32(p);
+    if (len > n - 12) return 0;
+    const uint8_t *type = p + 4;
+    if (!memcmp(type, "IEND", 4)) return pixels && !len && n == 12;
+    if (!memcmp(type, "IDAT", 4)) {
+      if (len) pixels = 1;
+    } else if (memcmp(type, "PLTE", 4) && memcmp(type, "tRNS", 4) && memcmp(type, "bKGD", 4)) {
+      return 0;
+    }
+    p += len + 12;
+    n -= len + 12;
+  }
+  return 0;
+}
+
+typedef struct {
+  const uint8_t *p;
+  size_t left;
+} png_input;
+
+static cairo_status_t read_png(void *closure, unsigned char *dst, unsigned int len) {
+  png_input *in = closure;
+  if (len > in->left) return CAIRO_STATUS_READ_ERROR;
+  memcpy(dst, in->p, len);
+  in->p += len;
+  in->left -= len;
+  return CAIRO_STATUS_SUCCESS;
+}
+
+static cairo_surface_t *png_surface(const uint8_t *p, size_t n, uint32_t limit) {
+  if (!plain_png(p, n, limit)) return NULL;
+  png_input in = {p, n};
+  cairo_surface_t *sf = cairo_image_surface_create_from_png_stream(read_png, &in);
+  cairo_format_t fmt = cairo_image_surface_get_format(sf);
+  if (cairo_surface_status(sf) == CAIRO_STATUS_SUCCESS && (fmt == CAIRO_FORMAT_ARGB32 || fmt == CAIRO_FORMAT_RGB24))
+    return sf;
+  cairo_surface_destroy(sf);
+  return NULL;
+}
+
+static uint8_t *decode_pixbuf(GBytes *bytes, int max_px, int *w, int *h, int *ow, int *oh) {
   sizing s = {max_px, 0, 0};
   GdkPixbufLoader *l = gdk_pixbuf_loader_new();
   g_signal_connect(l, "size-prepared", G_CALLBACK(size_prepared), &s);
@@ -129,6 +187,36 @@ static uint8_t *decode(GBytes *bytes, int max_px, int *w, int *h, int *ow, int *
     g_object_unref(up);
   }
   g_object_unref(l);
+  return out;
+}
+
+// Native-endian Cairo words are already premultiplied. RGB24's top byte is unused.
+static uint8_t *decode(GBytes *bytes, int max_px, int *w, int *h, int *ow, int *oh) {
+  gsize n;
+  const uint8_t *d = g_bytes_get_data(bytes, &n);
+  cairo_surface_t *sf = png_surface(d, n, full_size_limit(max_px));
+  if (!sf) return decode_pixbuf(bytes, max_px, w, h, ow, oh);
+  cairo_surface_flush(sf);
+  *w = *ow = cairo_image_surface_get_width(sf);
+  *h = *oh = cairo_image_surface_get_height(sf);
+  int rgb = cairo_image_surface_get_format(sf) == CAIRO_FORMAT_RGB24;
+  const uint8_t *src = cairo_image_surface_get_data(sf);
+  int stride = cairo_image_surface_get_stride(sf);
+  uint8_t *out = malloc((size_t)*w * *h * 4);
+  if (out) {
+    uint8_t *dst = out;
+    for (int y = 0; y < *h; y++) {
+      const uint32_t *row = (const uint32_t *)(src + (size_t)y * stride);
+      for (int x = 0; x < *w; x++) {
+        uint32_t p = row[x];
+        *dst++ = (uint8_t)(p >> 16);
+        *dst++ = (uint8_t)(p >> 8);
+        *dst++ = (uint8_t)p;
+        *dst++ = rgb ? 255 : (uint8_t)(p >> 24);
+      }
+    }
+  }
+  cairo_surface_destroy(sf);
   return out;
 }
 
@@ -818,34 +906,19 @@ static PangoLayout *mk_make_layout(PangoContext *pctx, cairo_t *cr, const char *
   return layout;
 }
 
-static uint8_t *mk_draw_linux(const uint8_t *img_data, size_t img_len, const char *marks_utf8, size_t *out_len) {
-  *out_len = 0;
-  if (!img_data || img_len == 0 || !marks_utf8 || !marks_utf8[0]) return NULL;
-
-  jv root;
-  memset(&root, 0, sizeof root);
-  const char *jp = marks_utf8;
-  if (!jparse(&jp, &root, 0) || root.kind != 'o') {
-    jv_free(&root);
-    return NULL;
-  }
-
+static cairo_surface_t *mk_pixbuf_surface(const uint8_t *img_data, size_t img_len) {
   GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
   int ok = gdk_pixbuf_loader_write(loader, img_data, img_len, NULL);
   ok = gdk_pixbuf_loader_close(loader, NULL) && ok;
   GdkPixbuf *pb = ok ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
   GdkPixbuf *up = pb ? gdk_pixbuf_apply_embedded_orientation(pb) : NULL;
   g_object_unref(loader);
-  if (!up) {
-    jv_free(&root);
-    return NULL;
-  }
+  if (!up) return NULL;
 
   int W = gdk_pixbuf_get_width(up);
   int H = gdk_pixbuf_get_height(up);
   if (W <= 0 || H <= 0 || W > 16384 || H > 16384) {
     g_object_unref(up);
-    jv_free(&root);
     return NULL;
   }
 
@@ -853,7 +926,6 @@ static uint8_t *mk_draw_linux(const uint8_t *img_data, size_t img_len, const cha
   if (cairo_surface_status(sf) != CAIRO_STATUS_SUCCESS) {
     cairo_surface_destroy(sf);
     g_object_unref(up);
-    jv_free(&root);
     return NULL;
   }
 
@@ -882,6 +954,29 @@ static uint8_t *mk_draw_linux(const uint8_t *img_data, size_t img_len, const cha
   }
   cairo_surface_mark_dirty(sf);
   g_object_unref(up);
+  return sf;
+}
+
+static uint8_t *mk_draw_linux(const uint8_t *img_data, size_t img_len, const char *marks_utf8, size_t *out_len) {
+  *out_len = 0;
+  if (!img_data || img_len == 0 || !marks_utf8 || !marks_utf8[0]) return NULL;
+
+  jv root;
+  memset(&root, 0, sizeof root);
+  const char *jp = marks_utf8;
+  if (!jparse(&jp, &root, 0) || root.kind != 'o') {
+    jv_free(&root);
+    return NULL;
+  }
+
+  cairo_surface_t *sf = png_surface(img_data, img_len, 16384);
+  if (!sf) sf = mk_pixbuf_surface(img_data, img_len);
+  if (!sf) {
+    jv_free(&root);
+    return NULL;
+  }
+  int W = cairo_image_surface_get_width(sf);
+  int H = cairo_image_surface_get_height(sf);
 
   double nw = jnum(&root, "w", (double)W);
   double nh = jnum(&root, "h", (double)H);
