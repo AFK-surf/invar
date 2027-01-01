@@ -1,0 +1,165 @@
+// An insertion, a deletion or a scroll can leave consecutive draws in
+// the same paint order at a new index. Match one run in the two complete
+// frames, including units that happen to equal their old neighbours at
+// the same index. Only replace an otherwise whole redraw.
+
+// A flat box or glyph, without a texture, turn, cut corner, outer clip or
+// fade. The caller has checked both complete frames before taking pointers.
+// Require zero even in unused slots. The only remaining payload is 2..19
+// and the box's own radii at 36..39.
+unsafe fn linear_extras(p : Ptr, off : Int64) -> Int64 {
+  fill_extras(p, off) |
+  ptr_read_i64(p, off + 112L) | ptr_read_i64(p, off + 120L) |
+  ptr_read_i64(p, off + 160L) | ptr_read_i64(p, off + 168L) |
+  ptr_read_i64(p, off + 192L) | ptr_read_i64(p, off + 200L) |
+  ptr_read_i64(p, off + 240L) | ptr_read_i64(p, off + 248L)
+}
+
+unsafe fn linear_alike(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  (linear_extras(pa, off) | linear_extras(pb, off)) == 0L &&
+  !slots_differ_2(pa, pb, off + 8L) && !slots_differ_4(pa, pb, off + 16L) &&
+  !slots_differ_8(pa, pb, off + 32L) && !slots_differ_4(pa, pb, off + 64L) &&
+  !slots_differ_4(pa, pb, off + 144L)
+}
+
+// After linear_alike only the two origins can differ. Both scale and its
+// reciprocal are exact Floats. With integer pixel bounds in qpx range even
+// the far edge of a sampled glyph is exact. A fixed square clip must cover
+// the entire canvas in both frames.
+fn linear_box(a : FixedArray[Float], o : Int, b : FixedArray[Float], p : Int, window : Rect, scale : Double) -> Bool {
+  let x = a[o].to_double() * scale
+  let y = a[o + 1].to_double() * scale
+  let u = b[p].to_double() * scale
+  let v = b[p + 1].to_double() * scale
+  let w = a[o + 2].to_double() * scale
+  let h = a[o + 3].to_double() * scale
+  (a[o + 5] == f0 || a[o + 5] == f1) && a[o + 6] == f0 && a[o + 7] == f0 &&
+  w > 0.0 && h > 0.0 && dmax(x.abs(), u.abs()) + w <= f_q64_reach.to_double() && dmax(y.abs(), v.abs()) + h <= f_q64_reach.to_double() &&
+  x == x.floor() && y == y.floor() && u == u.floor() && v == v.floor() && w == w.floor() && h == h.floor() &&
+  a[o + 16] <= f0 && a[o + 17] <= f0 && a[o + 18].to_double() >= window.x1 && a[o + 19].to_double() >= window.y1 &&
+  rect_told(a, o + 8) && rect_told(a, o + 12) && rect_told(a, o + 16) &&
+  rect_told(a, o + 36) && a[o + 4] - a[o + 4] == f0
+}
+
+// Propose the leading box in the other list at the same distance from
+// the end (insertion or deletion), or at the next box past the leading
+// glyphs. Do not search unrelated boxes or try another alignment after
+// validating a run. Repeated colours can only cause a missed opportunity.
+fn linear_start(a : FixedArray[Float], n : Int, b : FixedArray[Float], m : Int, head : Int) -> Int {
+  if n > m && look_same(a, head + (n - m), b, head) { return head + (n - m) }
+  let mut k = head + 1
+  while k < n && a[k * inst_size + 5] == f1 { k += 1 }
+  if k < n && look_same(a, k, b, head) { k } else { -1 }
+}
+
+// All paint before and after the aligned run must be ordinary too. Include
+// every unmatched unit in its side's repaint bounds.
+fn linear_outside(a : FixedArray[Float], from : Int, to : Int, window : Rect, scale : Double, box : Rect) -> Bool {
+  let p = unsafe { fixed_array_data_ptr(a) }
+  for k in from..<to {
+    if !linear_box(a, k * inst_size, a, k * inst_size, window, scale) || unsafe { linear_extras(p, k.to_int64() * 256L) != 0L } {
+      return false
+    }
+    reach(a, k, box, cut=false)
+  }
+  true
+}
+
+// Damage::changed only calls this for an unchanged canvas and clear,
+// with no caller-supplied damage. On success span_more_parts holds the
+// repaint. On failure only temporary bounds and work arrays were touched.
+fn Damage::linear_shift(
+  self : Damage,
+  prev : FixedArray[Float],
+  n_old : Int,
+  inst : FixedArray[Float],
+  count : Int,
+  head : Int,
+  window : Rect,
+  scale : Double,
+  most_area : Double,
+) -> Bool {
+  guard head >= 0 && head < n_old && head < count &&
+  frame_fits(n_old, prev.length()) && frame_fits(count, inst.length()) else { return false }
+  let o = head * inst_size
+  guard prev[o + 5] == f0 && inst[o + 5] == f0 &&
+  prev[o] == inst[o] && prev[o + 1] == inst[o + 1] &&
+  !self.telling && !self.prev_grouped && self.heads_at.is_empty() && self.stale.is_empty() &&
+  self.dirty_tids.is_empty() && self.dirty_atlas.is_empty() && self.shift_now is None &&
+  scale.to_float() >= f_q64_scale_lo && scale.to_float() <= f_q64_scale_hi &&
+  scale.to_float().to_double() == scale && (1.0 / scale).to_float().to_double() * scale == 1.0 &&
+  window.x1 * scale <= f_q64_reach.to_double() && window.y1 * scale <= f_q64_reach.to_double() &&
+  (window.x1 * scale).floor() == window.x1 * scale && (window.y1 * scale).floor() == window.y1 * scale else { return false }
+  let start = linear_start(prev, n_old, inst, count, head)
+  let a = if start < 0 { head } else { start }
+  let b = if start < 0 { linear_start(inst, count, prev, n_old, head) } else { head }
+  if b < 0 { return false }
+  let n = if n_old - a < count - b { n_old - a } else { count - b }
+  let sx = px_moved(prev[a * inst_size], inst[b * inst_size], scale, true)
+  let sy = px_moved(prev[a * inst_size + 1], inst[b * inst_size + 1], scale, true)
+  if sx == px_apart || sy == px_apart || (sx == 0 && sy == 0) { return false }
+  let px = sx.to_double()
+  let py = sy.to_double()
+  let dx = px / scale
+  let dy = py / scale
+  let pixels = match shift_pixels(window, scale, px, py) {
+    Some(p) => p
+    None => return false
+  }
+  // The prefix is fixed and uniformly coloured, or the unchanged clear.
+  for k in 0..<head {
+    if !paints_one_colour(prev, k, window) || !place_told(prev, k * inst_size) || pair_diff(prev, k, inst, k) != -1 { return false }
+  }
+  let old = self.scratch.dmg_was
+  let now = self.scratch.dmg_now
+  old.clear()
+  now.clear()
+  let pa = unsafe { ptr_offset(fixed_array_data_ptr(prev), a.to_int64() * 256L) }
+  let pb = unsafe { ptr_offset(fixed_array_data_ptr(inst), b.to_int64() * 256L) }
+  // As for span_find, require at least two draws moving together.
+  let mut carried = 0
+  for k in 0..<n {
+    let u = (a + k) * inst_size
+    let v = (b + k) * inst_size
+    guard unsafe { linear_alike(pa, pb, k.to_int64() * 256L) } &&
+    linear_box(prev, u, inst, v, window, scale) else { return false }
+    if inst[v].to_double() - prev[u].to_double() == dx &&
+    inst[v + 1].to_double() - prev[u + 1].to_double() == dy {
+      carried += 1
+    } else {
+      reach(prev, a + k, old, cut=false)
+      reach(inst, b + k, now, cut=false)
+    }
+  }
+  guard carried >= 2 &&
+  linear_outside(prev, head, a, window, scale, old) &&
+  linear_outside(prev, a + n, n_old, window, scale, old) &&
+  linear_outside(inst, head, b, window, scale, now) &&
+  linear_outside(inst, b + n, count, window, scale, now) else { return false }
+
+  // Repaint both the translated old exceptions and the new ones, including
+  // any overlap with carried ink. Everywhere else in the copied area the
+  // same draws contribute in the same order over the same ground.
+  let more = self.scratch_shift_more
+  let at = self.scratch_shift_more_at
+  more.clear()
+  at.clear()
+  let keep = self.scratch_shift_keep
+  keep.reset()
+  if !self.shift_parts(prev, n_old, inst, count, count - 1, window, pixels, dx, dy, px, py, scale, keep, more, at, k_old=n_old - 1) { return false }
+  put_shift_part(window, more, at, old.x0 + dx, old.y0 + dy, old.x1 + dx, old.y1 + dy, 0)
+  put_shift_part(window, more, at, now.x0, now.y0, now.x1, now.y1, 0)
+  let merged = self.scratch.span_more_parts
+  let orders = self.scratch.span_more_orders
+  merged.clear()
+  orders.clear()
+  self.scratch.add_parts_batch(merged, more, orders, at, limit=most_area)
+  if merged.is_empty() || self.scratch.parts_area(merged) >= most_area { return false }
+  self.scratch.list.reset()
+  self.scratch_whole = false
+  self.whole_sub = 0
+  self.scratch_area = 0.0
+  self.step_known = false
+  self.shift_now = Some(ScrollShift::{ clip_x: window.x0, clip_y: window.y0, clip_w: window.x1, clip_h: window.y1, dx_px: sx, dy_px: sy })
+  true
+}

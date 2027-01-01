@@ -3025,14 +3025,20 @@ fn Damage::changed(
           ()
         } else {
           self.next_changed(prev, inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
-          // Runs at most once per frame: the guard above skips this branch once `self.scratch_whole` is true,
-          // and `self.scratch_whole` is never reset to false inside this loop.
-          if self.scratch_whole && span_possible && span_moves > 0 && news.length() >= 256 {
-            let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-            if self.span_impossible_news_kind0(prev, n_old, inst, count, news, scale, span_exact, window, most_area) {
-              self.scratch.list.reset()
-              span_possible = false
-              break
+          // Only on reaching a whole redraw. If the proof fails, the guard above
+          // skips this branch for the rest of the scan.
+          if self.scratch_whole && span_possible && span_moves > 0 {
+            // A proof over both complete frames needs no further index pairs.
+            if self.linear_shift(prev, n_old, inst, count, span_first, window, scale, most_area) {
+              return part_rects(self.scratch.span_more_parts)
+            }
+            if news.length() >= 256 {
+              let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+              if self.span_impossible_news_kind0(prev, n_old, inst, count, news, scale, span_exact, window, most_area) {
+                self.scratch.list.reset()
+                span_possible = false
+                break
+              }
             }
           }
         }
@@ -3180,6 +3186,9 @@ fn Damage::changed(
   self.runs_end(most_area)
   // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
   if span_possible && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+    if count != n_old && self.scratch_whole && self.linear_shift(prev, n_old, inst, count, span_first, window, scale, most_area) {
+      return part_rects(self.scratch.span_more_parts)
+    }
     spanned = self.span_find(prev, n_old, inst, count, span_first, span_end, scale, window, most_area, step_skip, known_has_blur=any_layer_now, blur_known=count == n_old, skip_impossible=range_bailed_checked)
     if spanned {
       if count != n_old {
@@ -3337,6 +3346,10 @@ fn Damage::changed(
       }
     }
   }
+  part_rects(parts)
+}
+
+fn part_rects(parts : Array[Rect]) -> Array[(Double, Double, Double, Double)] {
   let res : Array[(Double, Double, Double, Double)] = []
   for p in parts {
     res.push((p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0))

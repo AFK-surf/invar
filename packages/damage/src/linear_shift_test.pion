@@ -1,0 +1,199 @@
+// Overlapping translucent strips. Each is distinguishable, including
+// where it partly covers the one drawn before it.
+fn stripe_frame(first : Int, n : Int, vertical~ : Bool = false) -> FixedArray[Float] {
+  let frame = make_floats((n + 1) * inst_size, f0)
+  ss_rect(frame, 0, 0.0, 0.0, 80.0, 80.0)
+  for i in 0..<n {
+    let tag = first + i
+    let at = (i * 8).to_double()
+    let width = (10 + tag % 2).to_double()
+    if vertical {
+      ss_rect(frame, i + 1, 0.0, at, 80.0, width, alpha=0.5)
+    } else {
+      ss_rect(frame, i + 1, at, 0.0, width, 80.0, alpha=0.5)
+    }
+    frame[(i + 1) * inst_size + 8] = Float::from_int(tag + 1) / 16.0f
+  }
+  frame
+}
+
+// One channel suffices: only red and coverage vary. Composite the entire
+// draw list at the pixel centre, independently of damage and reach.
+fn stripe_red(a : FixedArray[Float], x : Double, y : Double) -> Double {
+  let mut red = 0.0
+  for i in 0..<(a.length() / inst_size) {
+    let o = i * inst_size
+    let l = a[o].to_double()
+    let t = a[o + 1].to_double()
+    if x >= l && y >= t && x < l + a[o + 2].to_double() && y < t + a[o + 3].to_double() &&
+    x >= a[o + 16].to_double() && y >= a[o + 17].to_double() && x < a[o + 18].to_double() && y < a[o + 19].to_double() {
+      let alpha = a[o + 11].to_double()
+      red = red * (1.0 - alpha) + a[o + 8].to_double() * alpha
+    }
+  }
+  red
+}
+
+fn stripe_check(a : FixedArray[Float], b : FixedArray[Float], scale : Double, dx : Int, dy : Int) -> Unit {
+  let d = Damage::new()
+  let n = b.length() / inst_size
+  let _ = d.next(a, a.length() / inst_size, 80.0, 80.0, scale, 0.0, 0.0, 0.0, shift_ok=true)
+  let parts = d.next(b, n, 80.0, 80.0, scale, 0.0, 0.0, 0.0, shift_ok=true)
+  guard d.shift() is Some(s) else { abort("missing shift for \{a.length()} -> \{b.length()}") }
+  debug_assert(s.dx_px == dx && s.dy_px == dy && s.clip_x == 0.0 && s.clip_y == 0.0 && s.clip_w == 80.0 && s.clip_h == 80.0, "wrong shift")
+  debug_assert(d.whole_reason() == 0 && d.step() is None && !cr_whole(parts), "invalid partial result")
+  let side = (80.0 * scale).to_int()
+  let mut kept = 0
+  for j in 0..<side {
+    for i in 0..<side {
+      let x = (i.to_double() + 0.5) / scale
+      let y = (j.to_double() + 0.5) / scale
+      if ss_covers(parts, x, y, x, y) { continue }
+      let u = x - dx.to_double() / scale
+      let v = y - dy.to_double() / scale
+      debug_assert(u >= 0.0 && v >= 0.0 && u < 80.0 && v < 80.0, "copied outside clip")
+      debug_assert(stripe_red(a, u, v) == stripe_red(b, x, y), "wrong paint at \{x},\{y}")
+      kept += 1
+    }
+  }
+  debug_assert(kept > 0, "nothing copied")
+  debug_assert(d.next(b, n, 80.0, 80.0, scale, 0.0, 0.0, 0.0, shift_ok=true).is_empty() && d.shift() is None, "did not retain entire frame")
+}
+
+test "a consecutive shift carries overlapping strips in both directions through insertions and deletions" {
+  let a = stripe_frame(0, 10)
+  for n in [9, 10, 11] {
+    let b = stripe_frame(1, n)
+    stripe_check(a, b, 1.0, -8, 0)
+    stripe_check(b, a, 1.0, 8, 0)
+  }
+  let shorter = stripe_frame(2, 8)
+  stripe_check(a, shorter, 1.0, -16, 0)
+  stripe_check(shorter, a, 1.0, 16, 0)
+  let v = stripe_frame(0, 10, vertical=true)
+  let w = stripe_frame(1, 9, vertical=true)
+  stripe_check(v, w, 2.0, 0, -16)
+  stripe_check(w, v, 2.0, 0, 16)
+}
+
+fn stripe_try(d : Damage, a : FixedArray[Float], b : FixedArray[Float], scale~ : Double = 1.0) -> Bool {
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: 80.0, y1: 80.0 }
+  d.scratch_whole = true
+  d.whole_sub = 4
+  let ok = d.linear_shift(a, a.length() / inst_size, b, b.length() / inst_size, 1, window, scale, window.area() * whole_share)
+  if !ok {
+    debug_assert(d.shift() is None && d.scratch_whole && d.whole_reason() == 4, "failed proof left a partial answer")
+  }
+  ok
+}
+
+test "a stationary overlapping draw is repainted both where it lands and where it stays" {
+  let a = stripe_frame(0, 10)
+  let b = stripe_frame(1, 9)
+  // Leave one intermediate strip in place as its neighbours move.
+  b[2 * inst_size] = a[3 * inst_size]
+  let d = Damage::new()
+  debug_assert(stripe_try(d, a, b), "could not isolate the overlap")
+  let parts = part_rects(d.scratch.span_more_parts)
+  debug_assert(ss_covers(parts, 8.0, 0.0, 19.0, 80.0) && ss_covers(parts, 16.0, 0.0, 27.0, 80.0), "missing overlap")
+  stripe_check(a, b, 1.0, -8, 0)
+}
+
+test "a late reversal of two overlapping draws cannot pass on a matching prefix" {
+  let a = stripe_frame(0, 10)
+  let b = stripe_frame(1, 10)
+  let d = Damage::new()
+  for slot in 0..<inst_size {
+    let x = 6 * inst_size + slot
+    let y = 7 * inst_size + slot
+    let temp = b[x]
+    b[x] = b[y]
+    b[y] = temp
+  }
+  debug_assert(!stripe_try(d, a, b), "changed paint order")
+  debug_assert(stripe_red(a, 56.5, 1.5) != stripe_red(b, 48.5, 1.5), "order must affect colour")
+}
+
+test "a consecutive shift requires a stable opaque ground and whole pixels in both frames" {
+  let a = stripe_frame(0, 10)
+  let d = Damage::new()
+  for slot in [0, 1, 2, 3, 16, 17, 18, 19] {
+    let b = stripe_frame(1, 10)
+    let off = 5 * inst_size + slot
+    b[off] = if slot == 18 || slot == 19 { 79.0f } else { b[off] + 0.5f }
+    debug_assert(!stripe_try(d, a, b), "changed edge at \{slot}")
+  }
+  let b = stripe_frame(1, 10)
+  b[8] = 0.25
+  debug_assert(!stripe_try(d, a, b), "different ground")
+  a[8] = b[8]
+  a[11] = 0.75
+  b[11] = 0.75
+  debug_assert(!stripe_try(d, a, b), "translucent ground")
+  a[11] = f1
+  b[11] = f1
+  debug_assert(!stripe_try(d, a, b, scale=1.2), "inexact scale")
+  a[4 * inst_size] += 0.5f
+  b[3 * inst_size] += 0.5f
+  debug_assert(!stripe_try(d, a, b), "half-pixel origin")
+  debug_assert(stripe_try(d, a, b, scale=2.0), "integer physical origin")
+}
+
+test "a consecutive shift leaves cuts, transforms, textures and composite layers to span matching" {
+  for slot in [16, 17, 18, 19, 20, 21, 23, 24, 32, 40, 44, 52, 57, 60] {
+    let a = stripe_frame(0, 10)
+    let b = stripe_frame(1, 10)
+    let value = if slot == 18 || slot == 19 { 79.0f } else { 1.0f }
+    a[6 * inst_size + slot] = value
+    b[5 * inst_size + slot] = value
+    debug_assert(!stripe_try(Damage::new(), a, b), "matching but unsafe slot \{slot}")
+  }
+  for kind in [4, 5, 6, 7, 8, 11, 13, 14, 15] {
+    let a = stripe_frame(0, 10)
+    let b = stripe_frame(1, 10)
+    a[5 * inst_size + 5] = Float::from_int(kind)
+    b[4 * inst_size + 5] = Float::from_int(kind)
+    debug_assert(!stripe_try(Damage::new(), a, b), "carried kind \{kind}")
+    let clean = stripe_frame(1, 10)
+    clean[10 * inst_size + 5] = Float::from_int(kind)
+    debug_assert(!stripe_try(Damage::new(), stripe_frame(0, 10), clean), "unpaired kind \{kind}")
+  }
+}
+
+test "dirty resources and changed clears bypass a consecutive shift" {
+  let a = stripe_frame(0, 10)
+  let b = stripe_frame(1, 10)
+  let d = Damage::new()
+  d.mark_tex_dirty(layer_tex_base.to_int())
+  debug_assert(!stripe_try(d, a, b), "dirty texture")
+  let e = Damage::new()
+  e.mark_atlas_rect_dirty(0.0, 0.0, 1.0, 1.0)
+  debug_assert(!stripe_try(e, a, b), "invalidated atlas")
+  let f = Damage::new()
+  let _ = f.next(a, 11, 80.0, 80.0, 1.0, 0.0, 0.0, 0.0, shift_ok=true)
+  let out = f.next(b, 11, 80.0, 80.0, 1.0, 1.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(out) && f.shift() is None, "changed clear")
+  f.forget()
+  let after = f.next(a, 11, 80.0, 80.0, 1.0, 1.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(after) && f.shift() is None, "lost retained pixels")
+}
+
+test "every payload slot matters, including the last glyph and its atlas coordinates" {
+  let a = stripe_frame(0, 10)
+  let b = stripe_frame(1, 10)
+  let d = Damage::new()
+  let i = 10 * inst_size
+  let j = 9 * inst_size
+  a[i + 5] = f1
+  b[j + 5] = f1
+  debug_assert(stripe_try(Damage::new(), a, b), "plain glyph")
+  for q in 2..<inst_size {
+    b[j + q] += f1
+    debug_assert(!stripe_try(d, a, b), "overlooked payload slot \{q}")
+    b[j + q] = a[i + q]
+  }
+  let nan = Float::from_bits(0x7fc00001)
+  a[i + 12] = nan
+  b[j + 12] = nan
+  debug_assert(!stripe_try(d, a, b), "NaN in matching atlas coordinates")
+}
