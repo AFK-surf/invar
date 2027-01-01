@@ -463,6 +463,39 @@ void mb_render_trim_window(void) {
   render_trim_window_calls++;
   render_trim_window_last_wid = trim_wid;
 }
+static int render_try_trim_window_calls;
+static int render_try_trim_busy_left;
+static void (^on_render_try_trim_busy)(void);
+int mb_render_try_trim_window(void) {
+  render_try_trim_window_calls++;
+  if (render_try_trim_busy_left > 0) {
+    render_try_trim_busy_left--;
+    if (on_render_try_trim_busy) {
+      void (^hook)(void) = on_render_try_trim_busy;
+      on_render_try_trim_busy = nil;
+      hook();
+    }
+    return 0;
+  }
+  mb_render_trim_window();
+  return 1;
+}
+static dispatch_queue_t test_present_q;
+static void test_ensure_present_q(void) {
+  if (!test_present_q) {
+    test_present_q = dispatch_queue_create("invar.test.present", DISPATCH_QUEUE_SERIAL);
+  }
+}
+void mb_render_after_present(void (*cb)(void *), void *ctx) {
+  if (!cb) return;
+  test_ensure_present_q();
+  dispatch_async(test_present_q, ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
+      cb(ctx);
+    });
+  });
+}
+static void drain_present_and_main(void);
 static CFTimeInterval main_text_trim_at;
 void mb_text_trim(void) {
   main_text_trim_at = NSThread.isMainThread ? CACurrentMediaTime() : 0;
@@ -636,6 +669,19 @@ static void drain_main_queue(void) {
   for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
   CHECK(drained);
+}
+
+static void drain_present_and_main(void) {
+  test_ensure_present_q();
+  __block BOOL done = NO;
+  dispatch_async(test_present_q, ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
+      done = YES;
+    });
+  });
+  for (double deadline = CACurrentMediaTime() + 5.0; !done && CACurrentMediaTime() < deadline;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  CHECK(done);
 }
 
 static void pump_until(BOOL (^cond)(void), double timeoutSec);
@@ -7751,12 +7797,13 @@ static void test_rounded_keep_warm_panel(void) {
     int trims = render_trim_window_calls;
     mb_host_window_set_visible(rw, 0);
     CHECK(rs.hiddenByApp == YES && !rs.win.isVisible);
+    drain_present_and_main();
     CHECK(render_trim_window_calls == trims);
     mb_host_window_set_visible(rw, 1);
     CHECK(rs.hiddenByApp == NO);
   }
 
-  // an ordinary transparent panel: square, no backdrop behind its transparent ground, its hide trims its drawing
+  // an ordinary transparent panel: square, no backdrop behind its transparent ground, its hide trims asynchronously
   NSString *plain = @"{\"panel\":true,\"visible\":true,\"x\":60,\"y\":60,\"w\":200,\"h\":100}";
   int pw = mb_host_windows(1, 0, mb_string_from_ns(plain));
   CHECK(pw > 0 && pw != rw);
@@ -7770,6 +7817,8 @@ static void test_rounded_keep_warm_panel(void) {
     win_use(back);
     int trims = render_trim_window_calls;
     mb_host_window_set_visible(pw, 0);
+    CHECK(render_trim_window_calls == trims);
+    drain_present_and_main();
     CHECK(render_trim_window_calls == trims + 1);
     mb_host_window_set_visible(pw, 1);
   }
@@ -18142,6 +18191,203 @@ static void test_mac_framework_overlay_window(void) {
   printf("mac_tray_panel: framework overlay window checks ok\n");
 }
 
+static void test_async_hide_trim(void) {
+  test_ensure_present_q();
+  drain_present_and_main();
+  NSString *spec = @"{\"panel\":true,\"visible\":true,\"x\":80,\"y\":80,\"w\":220,\"h\":140}";
+  int pw = mb_host_windows(1, 0, mb_string_from_ns(spec));
+  CHECK(pw > 0);
+  MBWinSlot *ps = win_slots[@(pw)];
+  CHECK(ps != nil && !ps.keepWarm && ps.win.isVisible);
+  if (!ps) return;
+
+  // 1. A panel hidden while present_q is blocked returns immediately without stalling the main thread,
+  //    hides the NSWindow right away, and trims only after present_q drains back onto the main queue.
+  {
+    int trims0 = render_trim_window_calls;
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    __block atomic_int blocker_done = 0;
+    dispatch_async(test_present_q, ^{
+      dispatch_semaphore_signal(entered);
+      (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+      atomic_store_explicit(&blocker_done, 1, memory_order_release);
+    });
+    CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+    double t0 = CACurrentMediaTime();
+    mb_host_window_set_visible(pw, 0);
+    double hide_ms = (CACurrentMediaTime() - t0) * 1000.0;
+    CHECK(hide_ms < 50.0);
+    CHECK(!ps.win.isVisible && ps.hiddenByApp == YES);
+    CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
+    CHECK(render_trim_window_calls == trims0);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
+    CHECK(render_trim_window_calls == trims0);
+    dispatch_semaphore_signal(release);
+    drain_present_and_main();
+    CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 1);
+    CHECK(render_trim_window_calls == trims0 + 1 && render_trim_window_last_wid == pw);
+  }
+
+  // 2. Race: hide while present_q is blocked, then immediately re-show before the queue drains.
+  //    The stale hideGen must be invalidated so the re-shown window is never trimmed.
+  {
+    mb_host_window_set_visible(pw, 1);
+    drain_present_and_main();
+    CHECK(ps.win.isVisible && !ps.hiddenByApp);
+    int trims0 = render_trim_window_calls;
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    __block atomic_int blocker_done = 0;
+    dispatch_async(test_present_q, ^{
+      dispatch_semaphore_signal(entered);
+      (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+      atomic_store_explicit(&blocker_done, 1, memory_order_release);
+    });
+    CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+    double t0 = CACurrentMediaTime();
+    mb_host_window_set_visible(pw, 0);
+    double hide_ms = (CACurrentMediaTime() - t0) * 1000.0;
+    uint64_t hide_gen = ps.hideGen;
+    CHECK(hide_ms < 50.0 && !ps.win.isVisible);
+    mb_host_window_set_visible(pw, 1);
+    CHECK(ps.hideGen > hide_gen && !ps.hiddenByApp && ps.win.isVisible);
+    CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
+    dispatch_semaphore_signal(release);
+    drain_present_and_main();
+    CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 1);
+    CHECK(render_trim_window_calls == trims0);
+  }
+
+  // 3. Double-hide while present_q is blocked coalesces to a single trim (older generation dropped).
+  {
+    int trims0 = render_trim_window_calls;
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    dispatch_async(test_present_q, ^{
+      dispatch_semaphore_signal(entered);
+      (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+    });
+    CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+    mb_host_window_set_visible(pw, 0);
+    uint64_t gen1 = ps.hideGen;
+    mb_host_window_set_visible(pw, 0);
+    CHECK(ps.hideGen > gen1);
+    dispatch_semaphore_signal(release);
+    drain_present_and_main();
+    CHECK(render_trim_window_calls == trims0 + 1 && render_trim_window_last_wid == pw);
+  }
+
+  // 4. Hide while present_q is blocked, then close before the queue drains: deferred trim is dropped safely.
+  {
+    mb_host_window_set_visible(pw, 1);
+    drain_present_and_main();
+    int trims0 = render_trim_window_calls;
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    dispatch_async(test_present_q, ^{
+      dispatch_semaphore_signal(entered);
+      (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+    });
+    CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+    mb_host_window_set_visible(pw, 0);
+    uint64_t gen_before_close = ps.hideGen;
+    setenv("INVAR_WINDOW", "1", 1);
+    mb_host_windows(3, pw, mb_string_from_ns(@""));
+    CHECK(wait_until(^BOOL{ return win_slot_of(pw) == nil; }, MB_TEST_WAIT_MOST, "async hide close", nil));
+    unsetenv("INVAR_WINDOW");
+    CHECK(ps.hideGen > gen_before_close);
+    dispatch_semaphore_signal(release);
+    drain_present_and_main();
+    CHECK(render_trim_window_calls == trims0);
+  }
+
+  // 5. Busy retry: when mb_render_try_trim_window returns 0, apply_deferred_hide_trim re-queues under the same
+  //    hideGen. (a) It trims once a retry returns 1. (b) A reveal while the retry is pending invalidates that
+  //    hideGen so the re-shown window is never trimmed.
+  {
+    NSString *spec2 = @"{\"panel\":true,\"visible\":true,\"x\":100,\"y\":100,\"w\":220,\"h\":140}";
+    int rw = mb_host_windows(1, 0, mb_string_from_ns(spec2));
+    CHECK(rw > 0);
+    MBWinSlot *rs = win_slots[@(rw)];
+    CHECK(rs != nil && !rs.keepWarm && rs.win.isVisible);
+    if (rs) {
+      // (a) Busy once, then idle -> trims on the second attempt under the same hideGen.
+      //     Hold test_present_q inside on_render_try_trim_busy (ahead of the re-queued retry) so the first
+      //     attempt is deterministically observed before the second runs.
+      int trims0 = render_trim_window_calls;
+      int tries0 = render_try_trim_window_calls;
+      dispatch_semaphore_t entered_a = dispatch_semaphore_create(0);
+      dispatch_semaphore_t release_a = dispatch_semaphore_create(0);
+      __block atomic_int busy_entered_a = 0;
+      __block atomic_int *busy_entered_ap = &busy_entered_a;
+      on_render_try_trim_busy = ^{
+        atomic_store_explicit(busy_entered_ap, 1, memory_order_release);
+        dispatch_async(test_present_q, ^{
+          dispatch_semaphore_signal(entered_a);
+          (void)dispatch_semaphore_wait(release_a, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+        });
+      };
+      render_try_trim_busy_left = 1;
+      mb_host_window_set_visible(rw, 0);
+      uint64_t gen_a = rs.hideGen;
+      CHECK(wait_until(^BOOL { return atomic_load_explicit(busy_entered_ap, memory_order_acquire) == 1; },
+                       5.0, "try_trim busy hook 5a", nil));
+      CHECK(dispatch_semaphore_wait(entered_a, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+      CHECK(render_try_trim_window_calls == tries0 + 1);
+      CHECK(render_trim_window_calls == trims0);
+      CHECK(rs.hideGen == gen_a);
+      dispatch_semaphore_signal(release_a);
+      drain_present_and_main();
+      CHECK(render_try_trim_window_calls == tries0 + 2);
+      CHECK(render_trim_window_calls == trims0 + 1 && render_trim_window_last_wid == rw);
+      CHECK(rs.hideGen == gen_a);
+
+      // (b) Busy once, then re-shown before the retry runs -> stale hideGen rejected without trimming.
+      mb_host_window_set_visible(rw, 1);
+      drain_present_and_main();
+      CHECK(rs.win.isVisible && !rs.hiddenByApp);
+      trims0 = render_trim_window_calls;
+      tries0 = render_try_trim_window_calls;
+      dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+      dispatch_semaphore_t release = dispatch_semaphore_create(0);
+      __block atomic_int busy_entered = 0;
+      __block atomic_int *busy_entered_p = &busy_entered;
+      on_render_try_trim_busy = ^{
+        atomic_store_explicit(busy_entered_p, 1, memory_order_release);
+        dispatch_async(test_present_q, ^{
+          dispatch_semaphore_signal(entered);
+          (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+        });
+      };
+      render_try_trim_busy_left = 1;
+      mb_host_window_set_visible(rw, 0);
+      uint64_t gen_b = rs.hideGen;
+      // Pump the main runloop so apply_deferred_hide_trim runs on main and invokes on_render_try_trim_busy.
+      CHECK(wait_until(^BOOL { return atomic_load_explicit(busy_entered_p, memory_order_acquire) == 1; },
+                       5.0, "try_trim busy hook", nil));
+      CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC)) == 0);
+      CHECK(render_try_trim_window_calls == tries0 + 1);
+      CHECK(render_trim_window_calls == trims0);
+      CHECK(rs.hideGen == gen_b);
+      mb_host_window_set_visible(rw, 1);
+      CHECK(rs.hideGen > gen_b && rs.win.isVisible && !rs.hiddenByApp);
+      dispatch_semaphore_signal(release);
+      drain_present_and_main();
+      CHECK(render_try_trim_window_calls == tries0 + 1);
+      CHECK(render_trim_window_calls == trims0);
+
+      setenv("INVAR_WINDOW", "1", 1);
+      mb_host_windows(3, rw, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL{ return win_slot_of(rw) == nil; }, MB_TEST_WAIT_MOST, "busy retry close", nil));
+      unsetenv("INVAR_WINDOW");
+    }
+  }
+  printf("mac_tray_panel: async hide trim ok\n");
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -19186,6 +19432,7 @@ int main(int argc, char **argv) {
       test_first_press_by_window();
       test_warm_reopen();
       test_rounded_keep_warm_panel();
+      test_async_hide_trim();
       test_backdrop_rect_material_and_sync();
       test_role_sizes();
       test_primary_window_placement();

@@ -254,6 +254,14 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count) {
 }
 void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
+void mb_render_after_present(void (*cb)(void *), void *ctx) {
+  if (!cb) return;
+  dispatch_async(dispatch_get_main_queue(), ^{ cb(ctx); });
+}
+int mb_render_try_trim_window(void) {
+  mb_render_trim_window();
+  return 1;
+}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) { (void)wid, (void)on; }
 int mb_render_set_window_screen_p3(int wid, int screen_p3) { (void)wid, (void)screen_p3; return 0; }

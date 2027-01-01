@@ -191,6 +191,10 @@ static id<MTLBuffer> bufs[3];
 static size_t buf_cap[3];
 static int buf_i;
 static dispatch_semaphore_t inflight;
+// Count of permits currently acquired by draw_frame() and not yet returned via dispatch_semaphore_signal(inflight).
+// Incremented after acquire succeeds; decremented strictly AFTER dispatch_semaphore_signal so observing 0 guarantees
+// all permits are already back in `inflight` without calling dispatch_semaphore_wait from the main thread.
+static atomic_int inflight_out;
 // A frame's instances as floats, once made read only (keep_last): the window's last frame and each frame handed to be
 // shown with them hold the one buffer, never a copy of it, and it goes back to the pool (pool_give) as the last of them
 // lets go of it. Nothing writes into `inst` once it is here: the presenting queue reads it as the main thread compares
@@ -2102,6 +2106,62 @@ void mb_render_trim_window(void) {
   }
 }
 
+// Non-zero while any window has a frame queued for or actively drawing on present_q (under present_mu, matching
+// present_job's single handoff from w->queued = 1 to present_drawing_wid = wid).
+static int present_frames_busy(void) {
+  int busy = 0;
+  os_unfair_lock_lock(&present_mu);
+  if (present_drawing_wid >= 0) {
+    busy = 1;
+  } else {
+    for (int i = 0; i < MB_WINS; i++) {
+      if (render_wins[i].queued) {
+        busy = 1;
+        break;
+      }
+    }
+  }
+  os_unfair_lock_unlock(&present_mu);
+  return busy;
+}
+
+// Schedules cb(ctx) on the main queue after work already queued on present_q finishes. When present_q has no queued
+// or drawing frames but a submitted GPU command buffer still holds an inflight permit, wait 16 ms before retrying to
+// avoid spinning the main thread while waiting for Metal's completion handler.
+void mb_render_after_present(void (*cb)(void *), void *ctx) {
+  if (!cb) return;
+  if (present_q) {
+    if (!present_frames_busy() && atomic_load_explicit(&inflight_out, memory_order_acquire) > 0) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), present_q, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+          cb(ctx);
+        });
+      });
+      return;
+    }
+    dispatch_async(present_q, ^{
+      dispatch_async(dispatch_get_main_queue(), ^{
+        cb(ctx);
+      });
+    });
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    cb(ctx);
+  });
+}
+
+// Trims the active window's own buffers without blocking on another window's in-flight frame or GPU permit.
+// Returns 1 if trimmed (or already trimmed / no layer), 0 if present_q has a frame queued/drawing or a GPU permit is
+// still out.
+int mb_render_try_trim_window(void) {
+  if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return 1;
+  if (present_frames_busy()) return 0;
+  if (atomic_load_explicit(&inflight_out, memory_order_acquire) > 0) return 0;
+  mb_render_trim_window();
+  return 1;
+}
+
 // iOS background entry: block new drawable acquisitions/command buffers immediately so no background-rejected command
 // buffer can replace CAMetalLayer's front buffer with an unrendered (#FF00FF) IOSurface or poison glass cache slots,
 // wait (bounded) for already-committed foreground GPU work so SpringBoard Watchdog (`0x8badf00d`) is never tripped under
@@ -2382,7 +2442,10 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   atomic_store(&w->missed, 1);
   atomic_fetch_add_explicit(why == DROP_BUSY ? &present_busy : &present_resource_failed, 1, memory_order_relaxed);
   atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-  if (release_permit && inflight) dispatch_semaphore_signal(inflight);
+  if (release_permit && inflight) {
+    dispatch_semaphore_signal(inflight);
+    atomic_fetch_sub_explicit(&inflight_out, 1, memory_order_release);
+  }
   int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
   if (oom) gpu_mark_unhealthy();
   gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
@@ -2543,9 +2606,15 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
-  if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0, DROP_BUSY);
+  if (inflight) {
+    if (dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0, DROP_BUSY);
+    atomic_fetch_add_explicit(&inflight_out, 1, memory_order_release);
+  }
   if (atomic_load(&render_bg)) {
-    if (inflight) dispatch_semaphore_signal(inflight);
+    if (inflight) {
+      dispatch_semaphore_signal(inflight);
+      atomic_fetch_sub_explicit(&inflight_out, 1, memory_order_release);
+    }
     return 0;
   }
   double p1 = CACurrentMediaTime();
@@ -2824,7 +2893,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
       }
     }
-    if (sem) dispatch_semaphore_signal(sem);
+    if (sem) {
+      dispatch_semaphore_signal(sem);
+      atomic_fetch_sub_explicit(&inflight_out, 1, memory_order_release);
+    }
   };
   if (ccb_join) {
     ccb_join->frame_done = frame_done;
