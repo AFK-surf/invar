@@ -454,6 +454,9 @@ class Runner:
                     pass
             self.locks_dir.mkdir(parents=True, exist_ok=True)
             self.prio_dir.mkdir(parents=True, exist_ok=True)
+            ready_file = os.environ.get("INVAR_SLOT_READY_FILE", "")
+            if ready_file:
+                Path(ready_file).touch()
             mode = self.args.mode
             cmd = self.args.cmd
             if cmd and cmd[0] == "--":
