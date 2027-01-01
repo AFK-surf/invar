@@ -1,0 +1,180 @@
+import "signals"
+import "view"
+
+/// A 24pt title, 4pt gap and 16pt detail have a 44pt bounding box.
+/// Extra top or bottom padding moves the ink relative to its container.
+fn fl_block(lines : Int, limit : Int, offset : Double) -> Array[String] {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).align_items(.BlockMiddle(limit))
+      row.box(fn(block) {
+        block.gap(4.0).padding((0.0, offset, 0.0, 0.0))
+        block.box(fn(w) { w.words("Title", look=view::WordsLook::of(16.0, line=24.0)) })
+        for _ in 1..<lines {
+          block.box(fn(w) { w.words("Detail", look=view::WordsLook::of(12.0, line=16.0)) })
+        }
+      })
+      row.box(fn(b) { b.fixed(48.0, 24.0).words("Edit").words_middle(true).on_press(fn() { () }) })
+    })
+  })
+  let faults = t.first_line_faults()
+  t.dispose()
+  faults
+}
+
+test "first_line: block middle checks the actual span and line limit" {
+  fld_check(fl_block(1, 2, 0.0), 0, "one line")
+  fld_check(fl_block(2, 2, 0.0), 0, "unequal line heights")
+  fld_check(fl_block(3, 3, 0.0), 0, "explicit three-line block")
+  fld_check(fl_block(7, 0, 0.0), 0, "free wrapping")
+  fld_check(fl_block(7, 0, 8.4), 1, "even a free-wrapping block must be centred")
+  let count = fl_block(3, 2, 0.0)
+  fld_check(count, 1, "three lines exceed the limit even when centred")
+  debug_assert(count[0].contains("3 lines") && count[0].contains("max_lines=2"), count[0])
+}
+
+test "first_line: block middle tests the ink even when the control sits on the first line" {
+  fld_check(fl_block(2, 2, 4.0), 0, "at the 2pt tolerance")
+  let faults = fl_block(2, 2, 20.0)
+  fld_check(faults, 1, "the control follows the first line instead of the block")
+  debug_assert(faults[0].contains("-10pt") && faults[0].contains("block middle"), faults[0])
+  debug_assert(!faults[0].contains(" of the 2 lines beside it "), "an invalid declaration cannot receive the mobile two-line allowance")
+  let single = fl_block(1, 2, 8.4)
+  fld_check(single, 1, "short caption with an inset")
+  debug_assert(single[0].contains("-4.2pt"), single[0])
+}
+
+test "first_line: block middle is reactive and plain middle still uses the mobile audit protocol" {
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).align_items(fn() { if on.get() { .BlockMiddle(2) } else { .Place(.Middle) } })
+      row.box(fn(w) { w.words("Title\nDetail", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+      row.box(fn(b) { b.fixed(44.0, 28.0).words("Go").words_middle(true).on_press(fn() { () }) })
+    })
+  })
+  for enabled in [false, true, false] {
+    on.set(enabled)
+    t.frame()
+    let faults = t.first_line_faults()
+    fld_check(faults, if enabled { 0 } else { 1 }, "declared=\{enabled}")
+    for f in faults {
+      debug_assert(f.contains("10pt off the first of the 2 lines beside it ") && f.contains("(at "), f)
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "first_line: a press target around a single-line editor keeps its drawn text as the block" {
+  for inset in [0.0, 8.4] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).align_items(.BlockMiddle(2))
+        row.box(fn(wrap) {
+          wrap.on_press(fn() { () }).padding((0.0, inset, 0.0, 0.0))
+          field(wrap, Field::new(text="Example"), font_size=14.0, line=20.0, max_lines=4, label="Message").width(128.0)
+        })
+        row.box(fn(b) { b.fixed(40.0, 28.0).words("Go").words_middle(true).on_press(fn() { () }) })
+      })
+    })
+    let faults = t.first_line_faults()
+    fld_check(faults, if inset == 0.0 { 0 } else { 1 }, "pressable editor, inset=\{inset}")
+    for f in faults { debug_assert(f.contains("-4.2pt") && f.contains("1 line"), f) }
+    t.dispose()
+  }
+}
+
+test "first_line: returning to the top of a long draft counts only rows in the field" {
+  for visible in [4, 5] {
+    let f = Field::new()
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).align_items(.BlockMiddle(4))
+        field(row, f, font_size=14.0, line=20.0, max_lines=visible, label="Message").width(128.0)
+        row.box(fn(b) { b.fixed(40.0, 28.0).words("Go").words_middle(true).on_press(fn() { () }) })
+      })
+    })
+    f.set("One\nTwo\nThree\nFour\nFive\nSix")
+    t.frame()
+    debug_assert(f.st.scroll > 0.0, "caret follows the end of the draft")
+    f.set_selection(0, 0)
+    t.frame()
+    debug_assert(f.st.scroll == 0.0, "the first line is visible again")
+    let faults = t.first_line_faults()
+    fld_check(faults, if visible == 4 { 0 } else { 1 }, "field shows \{visible} lines")
+    for fault in faults { debug_assert(fault.contains("5 lines, max_lines=4"), fault) }
+    t.dispose()
+  }
+}
+
+test "first_line: an action wrapped below a label contributes its ink to the checked block" {
+  for limit in [0, 2] {
+    for pad in [0.0, 8.4] {
+      let t = Tester::tree(fn(root) {
+        root.box(fn(row) {
+          row.row(true).align_items(.BlockMiddle(limit))
+          row.box(fn(message) {
+            message.box(fn(w) { w.words("Title", look=view::WordsLook::of(14.0, line=20.0)) })
+            message.box(fn(actions) {
+              actions.row(true).wraps(4.0).padding((0.0, 0.0, 0.0, pad))
+              actions.box(fn(b) { b.fixed(64.0, 24.0).words("Details").on_press(fn() { () }) })
+            })
+          })
+          row.box(fn(b) { b.fixed(44.0, 24.0).words("Close").on_press(fn() { () }) })
+        })
+      })
+      let faults = t.first_line_faults()
+      fld_check(faults, if pad > 0.0 { 1 } else { 0 }, "wrapped action with padding \{pad}")
+      for fault in faults { debug_assert(fault.contains("4.2pt off the block middle"), fault) }
+      t.dispose()
+    }
+  }
+}
+
+///|
+/// The message wraps its next item below the title. Its visible span is
+/// 20pt of text, a 10pt line gap and a 24pt action, without outer padding.
+fn fl_wrapped_message(grouped : Bool) -> Unit {
+  for pad in [0.0, 8.4] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).align_items(.BlockMiddle(0))
+        row.box(fn(message) {
+          message.row(true).width(132.0).wraps(10.0)
+          message.box(fn(w) { w.width(110.0).words("Title", look=view::WordsLook::of(14.0, line=20.0)) })
+          let action = fn(b : view::View) -> Unit {
+            b.fixed(56.0, 24.0).words("Details", look=view::WordsLook::of(14.0, line=24.0)).on_press(fn() { () })
+          }
+          if grouped {
+            message.box(fn(bar) {
+              bar.row(true).gap(4.0).padding((0.0, 0.0, 0.0, pad))
+              bar.box(action)
+              bar.box(fn(b) { b.fixed(48.0, 24.0).words("Edit").on_press(fn() { () }) })
+            })
+          } else {
+            message.padding((0.0, 0.0, 0.0, pad)).box(action)
+          }
+        })
+        row.box(fn(b) { b.fixed(44.0, 24.0).words("Close").on_press(fn() { () }) })
+      })
+    })
+    guard t.rect_of("Title") is Some((_, top, _, _)) else { panic("missing title") }
+    guard t.rect_of("Details") is Some((_, y, _, h)) else { panic("missing action") }
+    debug_assert((y + h - top - 54.0).abs() < 0.01, "action wrapped below title: \{top} \{y} \{h}")
+    let faults = t.first_line_faults()
+    fld_check(faults, if pad == 0.0 { 0 } else { 1 }, "grouped=\{grouped}, padding=\{pad}")
+    for fault in faults {
+      debug_assert(fault.contains("middle 4.2pt off the block middle") && t.ui_craft_audit().contains(fault), fault)
+    }
+    t.dispose()
+  }
+}
+
+test "first_line: a wrapped message includes a direct action" {
+  fl_wrapped_message(false)
+}
+
+test "first_line: a wrapped message includes a non-wrapping group of actions" {
+  fl_wrapped_message(true)
+}

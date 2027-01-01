@@ -1,15 +1,11 @@
 import "collections"
 import "utf16"
 
-// A mark on the first line (Tester::first_line_faults), measured on the frame just built as the corner, the spacing
-// and the one height rules are (corners.pion, gaps.pion, heights.pion): beside a block of several lines, an icon, a mark
-// or a chevron sits on its first line, aligned with it, never centred on the block's height (the user, 2026-11-14:
-// , said before; a terminal's row, its icon between its two lines,
-// , which no check said). A mark: what a box holding no words draws (a drawing, a picture, a ground of its own),
-// no larger than `first_line_mark_most` (an avatar, a tile, is no mark), not pressed on its own (a bar's tool by a
-// title of two lines is a control; a row's icon and chevron are pressed with the row). Its block: what lies beside it
-// in the box that holds both, its words on two lines or more (one set wrapped, or several one under another). Each
-// fault a line naming the mark, how far its middle is off the first line's and the block.
+import "view"
+
+// First-line alignment, on the frame as drawn. A small decorative mark sits on the first
+// of several lines. A compact control (possibly with a label of its own) sits on the
+// first line of its neighbour even when that neighbour fits on one line.
 
 ///|
 /// How large a mark is at most, either way, to be held to the rule (an icon's 16 or 20 in a button's room, a dot, a
@@ -25,9 +21,8 @@ import "utf16"
 // moved to 00_init_order.pion: first_line_share
 
 ///|
-/// Where the last frame breaks the rule of the first line (see the file's head): one line for each mark beside a
-/// block of several lines whose middle is off that block's first line's, the window's tree's nodes among the frame's
-/// as drawn, their words laid out as drawn (Ctx::with_tree_nodes `facts`).
+/// Marks and inline controls whose vertical centres miss the first line beside them.
+/// The signed distance is in points, positive downwards.
 pub fn Tester::first_line_faults(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
@@ -124,6 +119,136 @@ fn Ctx::first_line_words_box(self : Ctx, i : Int) -> (Double, Double, Double, Do
 }
 
 ///|
+/// A field can have a 36pt hit area for an 18.9pt line. Use the line supplied to flex
+/// by editor_words_laid, including its trim and font scale, even while composing.
+fn Ctx::first_line_field(self : Ctx, i : Int) -> (Int, Double, Double) {
+  let fb = match tree_field_boxes.get(i) {
+    Some(fb) => fb
+    None => self.nodes[i].field_box()
+  }
+  let top = fb.y + fb.pad_t
+  if self.editors.get(fb.id) is Some(st) {
+    if st.text == "" && st.marked == "" && fb.hint == "" {
+      return (0, top, 0.0)
+    }
+    // A scrolled document has no visible first line to align against.
+    if st.scroll > 0.0 { return (0, top, 0.0) }
+    if st.tl is Some(tl) && !field_is_single_line(fb, tl) {
+      // At the top of a long draft the layout still contains the hidden tail.
+      // Count the lines that fit in the field, independently of the row's limit.
+      let room = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
+      if tl.line_h > 0.0 && tl.h > room + height_slack {
+        let visible = imax(1, ((room + height_slack) / tl.line_h).to_int())
+        return (imin(visible, tl.line_count()), top, tl.line_h)
+      }
+      return (tl.line_count(), top, tl.line_h)
+    }
+  }
+  let m = text_line_set(fb.font_size, fb.weight, fb.hint_style(), None, fb.line_h, fb.trim, false)
+  (1, top, m.line_h)
+}
+
+///|
+/// A disabled control still has a role. Bare on_press boxes carry only hit facts.
+/// A tab owns its caption, even when the tab is too tall to be an inline control.
+fn Ctx::first_line_action(self : Ctx, k : Int, role_only~ : Bool = false) -> Bool {
+  let d = self.nodes[k]
+  if d.kind != kind_box { return false }
+  if view_tree() is Some(tree) && tree_frame_ids.get(k) is Some(id) {
+    // A press on a field label can forward to the field without owning a target.
+    if tree.is_ground(id) { return false }
+    if tree.said_of(id) is Some(s) {
+      match s.role {
+        Button | Checkbox | Radio | Switch | Link | Tab => return true
+        Group => ()
+        _ => return false
+      }
+    }
+  }
+  !role_only && d.hit && !d.points
+}
+
+///|
+/// The control in a row item, looking through single-child slots (show, pick, etc.).
+/// Follow transparent slots even when stretched. Stop at panels, scroll areas
+/// and multi-item groups, except when looking for one row of actions.
+/// 44pt is the height of a standard touch target.
+fn Ctx::first_line_control(self : Ctx, item : Int, kids : Array[Array[Int]], whole : Array[Bool], layer : Array[Int], group~ : Bool = false) -> Int {
+  let mut k = item
+  while whole[k] && layer[k] == layer[item] {
+    let d = self.nodes[k]
+    if d.kind != kind_box || d.fh <= 0.0 || d.fw <= 0.0 || d.tree_scrolls || d.layer || d.portal || d.placed_at() || d.moved_off() {
+      break
+    }
+    if self.first_line_action(k) {
+      return if d.fh <= 44.0 + height_slack { k } else { -1 }
+    }
+    if d.hit && !d.points { break }
+    if kids[k].length() != 1 {
+      if group && d.dir == Dir::Row && !d.flow && d.fh <= 44.0 + height_slack { return k }
+      break
+    }
+    if d.fh > 44.0 + height_slack && (tree_fixed_h_at.contains(k) || self.first_line_draws(k)) {
+      break
+    }
+    k = kids[k][0]
+  }
+  -1
+}
+
+///|
+/// Add the visible lines in one text node to a block, merging runs on the same line.
+fn Ctx::first_line_add(self : Ctx, w : Int, lines : Array[(Double, Double, Double)]) -> Unit {
+  if !self.first_line_words(w) || !self.first_line_inked(w) {
+    return
+  }
+  let t = self.nodes[w]
+  // Use the same first line as view_baseline. Only its height includes the extra room.
+  let mut top = self.first_line_words_box(w).1
+  let (count, pitch, rich, first_h) = match (self.words_trim_h(w), t.tl, t.rl) {
+    _ if t.kind == kind_editor => {
+      let (count, y, h) = self.first_line_field(w)
+      top = y
+      (count, h, None, h)
+    }
+    (Some(h), _, _) if h > 0.0 => (1, h, None, h)
+    (_, Some(tl), _) if t.kind == kind_text && tl.line_h > 0.0 => {
+      let count = tl.line_count()
+      let h = if count > 0 && tl.h > count.to_double() * tl.line_h {
+        tl.h - (count - 1).to_double() * tl.line_h
+      } else { tl.line_h }
+      (count, tl.line_h, None, h)
+    }
+    // A single line in pieces is already trimmed in rl.h. Its baseline may put the full line above the box.
+    (_, _, Some(rl)) if t.kind == kind_rich && rl.lines.length() == 1 => (1, rl.h, None, rl.h)
+    (_, _, Some(rl)) if t.kind == kind_rich && !rl.lines.is_empty() => {
+      (rl.lines.length(), 0.0, t.rl, rl.lines[0].h + rich_first_extra(rl))
+    }
+    _ => (1, t.fh, None, t.fh)
+  }
+  for li in 0..<count {
+    // Runs can give successive lines different heights and offsets.
+    let (y, h) = match rich {
+      Some(rl) => (top + rl.lines[li].y, rl.lines[li].h)
+      None => (top + li.to_double() * pitch, pitch)
+    }
+    let lh = if li == 0 { first_h } else { h }
+    if lh <= 0.0 { continue }
+    // (one already there whose middle is within half a line of this one's: the same line)
+    let mut same = false
+    for l in lines {
+      if (l.0 + l.1 - (y + y + lh)).abs() / 2.0 < dmin(l.2, lh) / 2.0 {
+        same = true
+        break
+      }
+    }
+    if !same {
+      lines.push((y, y + lh, lh))
+    }
+  }
+}
+
+///|
 fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
   let out : Array[String] = []
   let n = self.count
@@ -131,10 +256,19 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
   // (what each holds, by what it says holds it: an old view's boxes held by the tree's node they are drawn in too)
   let kids : Array[Array[Int]] = Array::with_capacity(n)
   for _ in 0..<n { kids.push([]) }
+  // Drawn alpha does not include group_alpha. Tree nodes are appended after
+  // their parents, including the synthetic text nodes for words on a box.
+  let from = tree_nodes_from.v
+  let tree = view_tree()
   for i in 0..<n {
     let p = self.nodes[i].parent
     if p >= 0 && p < n {
       kids[p].push(i)
+    }
+    if from >= 0 && i >= from && whole[i] && tree is Some(t) {
+      if (p >= from && !whole[p]) || (tree_frame_ids.get(i) is Some(id) && t.group_alpha_of(id) <= 0.01) {
+        whole[i] = false
+      }
     }
   }
   // (whether each holds words shown, itself or in what it holds)
@@ -152,11 +286,14 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
     let b = self.nodes[i]
     b.layer || b.portal || b.placed_at() || b.moved_off()
   }
-  // (each of what `i` holds and itself, depth first)
-  let under = fn(i : Int) -> Array[Int] {
+  // A nested button label belongs to that button. It must neither change
+  // the first line of the paragraph beside it nor add a line of its own.
+  let under = fn(i : Int, labels : Bool) -> Array[Int] {
     let all : Array[Int] = []
     let todo = [i]
     while todo.pop() is Some(k) {
+      if !whole[k] || layer[k] != layer[i] || (k != i && aside(k)) { continue }
+      if !labels && k != i && self.first_line_action(k) { continue }
       all.push(k)
       for ch in kids[k] {
         todo.push(ch)
@@ -164,135 +301,216 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
     }
     all
   }
+  // Check each action independently. A group box can be centred while one
+  // child is displaced, and merging their captions can look like a wrap.
+  let compact = fn(k : Int) -> Bool {
+    let lines : Array[(Double, Double, Double)] = []
+    let mut drawn = false
+    for w in under(k, true) {
+      // A pressable wrapper can simply focus the editor it contains.
+      if self.nodes[w].kind == kind_editor || (w != k && self.first_line_action(w)) { return false }
+      if self.first_line_draws(w) { drawn = true }
+      self.first_line_add(w, lines)
+      if lines.length() > 1 { return false }
+    }
+    drawn || !lines.is_empty()
+  }
+  let actions = fn(item : Int) -> Array[Int] {
+    let k = self.first_line_control(item, kids, whole, layer, group=true)
+    if k < 0 { return [] }
+    if self.first_line_action(k) { return if compact(k) { [k] } else { [] } }
+    let group : Array[Int] = []
+    for ch in kids[k] {
+      if !whole[ch] || aside(ch) || layer[ch] != layer[item] { continue }
+      let member = self.first_line_control(ch, kids, whole, layer)
+      if member < 0 || !compact(member) { return [] }
+      group.push(member)
+    }
+    group
+  }
   for p in 0..<n {
     if !worded[p] || !whole[p] || kids[p].length() < 2 {
       continue
     }
+    let row = self.nodes[p]
+    let end = match (tree, tree_frame_ids.get(p)) {
+      (Some(t), Some(id)) => t.lines_up_at_end(id)
+      _ => row.align is Align::AEnd
+    }
+    if end { continue }
+    let block_limit = match (tree, tree_frame_ids.get(p)) {
+      (Some(t), Some(id)) if row.dir == Dir::Row => t.block_middle_lines(id)
+      _ => None
+    }
     // (the lines of words each block in it is drawn on: (top, foot, line's height), top first)
-    let blocks : Array[(Int, Array[(Double, Double, Double)])] = []
+    let blocks : Array[(Int, Array[(Double, Double, Double)], Option[(Double, Double)], Int, Double)] = []
+    // Row item and the control it holds, or -1 for a decorative mark.
+    let marks : Array[(Int, Int)] = []
     for b in kids[p] {
-      if !worded[b] || !whole[b] || aside(b) || layer[b] != layer[p] {
+      if !whole[b] || aside(b) || layer[b] != layer[p] {
+        continue
+      }
+      if row.dir == Dir::Row {
+        let buttons = actions(b)
+        if !buttons.is_empty() {
+          for button in buttons { marks.push((b, button)) }
+          continue
+        }
+      }
+      // A control owns its label at every size. A bare pressable list item
+      // can still be the paragraph beside an action.
+      if self.first_line_action(b, role_only=true) { continue }
+      if !worded[b] {
+        marks.push((b, -1))
         continue
       }
       let lines : Array[(Double, Double, Double)] = []
-      for w in under(b) {
-        if !whole[w] || !self.first_line_words(w) {
-          continue
-        }
-        let t = self.nodes[w]
-        // Use the same first line as view_baseline. Only its height includes the extra room.
-        let (count, pitch, rich, first_h) = match (self.words_trim_h(w), t.tl, t.rl) {
-          (Some(h), _, _) if h > 0.0 => (1, h, None, h)
-          (_, Some(tl), _) if t.kind == kind_text && tl.line_h > 0.0 => {
-            let count = tl.line_count()
-            let h = if count > 0 && tl.h > count.to_double() * tl.line_h {
-              tl.h - (count - 1).to_double() * tl.line_h
-            } else { tl.line_h }
-            (count, tl.line_h, None, h)
-          }
-          // A single line in pieces is already trimmed in rl.h. Its baseline may put the full line above the box.
-          (_, _, Some(rl)) if t.kind == kind_rich && rl.lines.length() == 1 => (1, rl.h, None, rl.h)
-          (_, _, Some(rl)) if t.kind == kind_rich && !rl.lines.is_empty() => {
-            (rl.lines.length(), 0.0, t.rl, rl.lines[0].h + rich_first_extra(rl))
-          }
-          _ => (1, t.fh, None, t.fh)
-        }
-        let top = t.y + t.pad_t
-        for li in 0..<count {
-          // Runs can give successive lines different heights and offsets.
-          let (y, h) = match rich {
-            Some(rl) => (top + rl.lines[li].y, rl.lines[li].h)
-            None => (top + li.to_double() * pitch, pitch)
-          }
-          let lh = if li == 0 { first_h } else { h }
-          if lh <= 0.0 { continue }
-          // (one already there whose middle is within half a line of this one's: the same line)
-          let mut same = false
-          for l in lines {
-            if (l.0 + l.1 - (y + y + lh)).abs() / 2.0 < dmin(l.2, lh) / 2.0 {
-              same = true
-              break
+      let mut editor = false
+      let mut toolbar = -1
+      let mut picture : Option[(Double, Double)] = None
+      let content = under(b, false)
+      for w in content {
+        if self.nodes[w].kind == kind_editor { editor = true }
+        if w != b && block_limit is None {
+          let d = self.nodes[w]
+          if d.dir == Dir::Row && (toolbar < 0 || d.y < self.nodes[toolbar].y) {
+            for ch in kids[w] {
+              if whole[ch] && !aside(ch) && layer[ch] == layer[p] && self.first_line_control(ch, kids, whole, layer) >= 0 {
+                toolbar = w
+                break
+              }
             }
           }
-          if !same {
-            lines.push((y, y + lh, lh))
+          // A thin rule above an illustration is not itself the illustration.
+          if d.fh > 4.0 && self.first_line_draws(w) {
+            let foot = d.y + d.fh
+            if picture is None || (picture is Some((_, old)) && foot < old) {
+              picture = Some((d.y + d.fh / 2.0, foot))
+            }
           }
         }
+        self.first_line_add(w, lines)
       }
-      if lines.length() >= 2 {
+      if !lines.is_empty() && (editor || lines.length() > 1 || !self.first_line_action(b)) {
         collections::arr_sort_by(lines, fn(a, b) { a.0.compare(b.0) })
-        blocks.push((b, lines))
+        // A wrapping row can be the message itself or a row inside it. It
+        // can wrap one action or a whole group. Measure the buttons, not
+        // their padded containers, and keep their captions out of the line count.
+        let text_bottom = lines[lines.length() - 1].1
+        let mut bottom = text_bottom
+        if block_limit is Some(_) {
+          for w in content {
+            if self.nodes[w].dir != Dir::Row || !self.nodes[w].flow { continue }
+            for ch in kids[w] {
+              if !whole[ch] || aside(ch) || layer[ch] != layer[p] { continue }
+              for k in actions(ch) {
+                let button = self.nodes[k]
+                if button.y >= text_bottom - height_slack { bottom = dmax(bottom, button.y + button.fh) }
+              }
+            }
+          }
+        }
+        blocks.push((b, lines, picture, toolbar, bottom))
       }
     }
     if blocks.is_empty() {
       continue
     }
-    for a in kids[p] {
-      if worded[a] || !whole[a] || aside(a) || layer[a] != layer[p] {
-        continue
-      }
-      // (what it draws, as one: none larger than a mark)
+    for item in marks {
+      let (a, control) = item
+      // Compare the whole button, including its padding, rather than its icon or label.
       let mut x0 = 1.0e9
       let mut y0 = 1.0e9
       let mut x1 = -1.0e9
       let mut y1 = -1.0e9
       let mut mark = -1
       let mut big = false
-      for k in under(a) {
-        // (a control of its own, a bar's tool, is no mark of the block: a row's icon is pressed with the row)
-        if self.nodes[k].hit && !self.nodes[k].points {
-          big = true
-          break
+      if control >= 0 {
+        let d = self.nodes[control]
+        x0 = d.x
+        y0 = d.y
+        x1 = d.x + d.fw
+        y1 = d.y + d.fh
+        mark = control
+      } else {
+        for k in under(a, true) {
+          // (a control of its own, a bar's tool, is no mark of the block: a row's icon is pressed with the row)
+          if self.nodes[k].hit && !self.nodes[k].points {
+            big = true
+            break
+          }
+          if !self.first_line_draws(k) {
+            continue
+          }
+          let d = self.nodes[k]
+          if d.fw > first_line_mark_most + height_slack || d.fh > first_line_mark_most + height_slack {
+            big = true
+            break
+          }
+          x0 = dmin(x0, d.x)
+          y0 = dmin(y0, d.y)
+          x1 = dmax(x1, d.x + d.fw)
+          y1 = dmax(y1, d.y + d.fh)
+          if mark < 0 || d.fw * d.fh > self.nodes[mark].fw * self.nodes[mark].fh {
+            mark = k
+          }
         }
-        if !whole[k] || !self.first_line_draws(k) {
+        if big || mark < 0 {
           continue
         }
-        let d = self.nodes[k]
-        if d.fw > first_line_mark_most + height_slack || d.fh > first_line_mark_most + height_slack {
-          big = true
-          break
+        // (no larger than a mark either way as one: a rating's stars side by side are none)
+        let most = first_line_mark_most + height_slack
+        if x1 - x0 > most || y1 - y0 > most {
+          continue
         }
-        x0 = dmin(x0, d.x)
-        y0 = dmin(y0, d.y)
-        x1 = dmax(x1, d.x + d.fw)
-        y1 = dmax(y1, d.y + d.fh)
-        if mark < 0 || d.fw * d.fh > self.nodes[mark].fw * self.nodes[mark].fh {
-          mark = k
-        }
-      }
-      if big || mark < 0 {
-        continue
-      }
-      // (no larger than a mark either way as one: a rating's stars side by side are none)
-      let most = first_line_mark_most + height_slack
-      if x1 - x0 > most || y1 - y0 > most {
-        continue
       }
       // Thin vertical splitter / drag handle (e.g. 4x24): not a leading icon mark.
       let mw = x1 - x0
       let mh = y1 - y0
-      if mw <= 6.0 && mh >= mw * 3.0 {
+      if control < 0 && mw <= 6.0 && mh >= mw * 3.0 {
         continue
       }
       let mid = (y0 + y1) / 2.0
       for blk in blocks {
-        let (b, lines) = blk
+        let (b, lines, picture, toolbar, bottom) = blk
+        if a == b || (control < 0 && lines.length() == 1 && block_limit is None) { continue }
         let bn = self.nodes[b]
+        // A list item filling one of two independently growing columns belongs to
+        // its own column. Do not compare it with the heading in the other one.
+        if control >= 0 && control != a && self.nodes[a].w is Size::Fill(_) && bn.w is Size::Fill(_) && mw >= self.nodes[a].fw - self.nodes[a].pad_l - self.nodes[a].pad_r - height_slack {
+          continue
+        }
         // (beside it: not over or under it, and its middle among the block's lines)
         let apart = x1 <= bn.x + height_slack || x0 >= bn.x + bn.fw - height_slack
         let last = lines[lines.length() - 1]
-        if !apart || mid < lines[0].0 || mid > last.1 {
+        let beside = if block_limit is Some(_) {
+          !row.flow || (y0 < bottom && y1 > lines[0].0)
+        } else if control >= 0 {
+          // A child aligned at the opposite end of a tall, unwrapped row can
+          // miss the words altogether. Do not cross a wrap to find a label.
+          // A caption under a graphic in a dialog or tab is on another line.
+          // Its neighbour can be beside that graphic instead.
+          let by_picture = picture is Some((middle, bottom)) &&
+          bottom <= lines[0].0 + height_slack && (mid - middle).abs() <= first_line_slack
+          // A tool beside a panel's header is not beside the body below that header.
+          let by_header = if toolbar >= 0 {
+            let hd = self.nodes[toolbar]
+            hd.y + hd.fh <= lines[0].0 + height_slack && mid >= hd.y && mid <= hd.y + hd.fh
+          } else { false }
+          !by_header && !by_picture && (!row.flow || (y0 < last.1 && y1 > lines[0].0))
+        } else {
+          mid >= lines[0].0 && mid <= last.1
+        }
+        if !apart || !beside {
           continue
         }
-        // Bottom-aligned mark beside a multi-line block (e.g. chat bubble avatar in Align::AEnd / Along::End):
-        // exempt when the row is explicitly end-aligned or the mark sits flush with the block's bottom
-        // while clearly offset from its top (ruling out centered or full-height icons).
-        let explicit_end = self.nodes[p].align is Align::AEnd
+        // Keep the geometric exemption for a bottom-aligned decorative mark
+        // (e.g. a chat avatar). A control can land here by overriding its row.
         let bn_bot = bn.y + bn.fh
         let bot_gap = dmin((y1 - bn_bot).abs(), (y1 - last.1).abs())
         let top_gap = y0 - bn.y
         let geom_end = bot_gap <= 2.0 && top_gap > 2.0 && top_gap > bot_gap + 2.0
-        if explicit_end || geom_end {
+        if control < 0 && block_limit is None && geom_end {
           continue
         }
         // (words seen between them in the same row, on the same line of it: the mark beside those words, not beside
@@ -310,7 +528,7 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
           // the rest, moved off or of another layer)
           let todo : Array[(Int, Double, Double, Double, Double)] = [(c, -1.0e9, -1.0e9, 1.0e9, 1.0e9)]
           while todo.pop() is Some((k, cx0, cy0, cx1, cy1)) {
-            if !whole[k] || aside(k) || layer[k] != layer[p] {
+            if !whole[k] || aside(k) || layer[k] != layer[p] || self.first_line_action(k) {
               continue
             }
             let nk = self.nodes[k]
@@ -349,10 +567,30 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
           continue
         }
         let first = lines[0]
+        if block_limit is Some(limit) {
+          let off = mid - (first.0 + bottom) / 2.0
+          let too_many = limit > 0 && lines.length() > limit
+          if too_many || off.abs() > first_line_slack {
+            let dy = ((off * 10.0).round() / 10.0).to_string()
+            let count = if lines.length() == 1 { "1 line" } else { "\{lines.length()} lines" }
+            let cap = if limit > 0 { ", max_lines=\{limit}" } else { "" }
+            let hint = if too_many { "The text exceeds the declared line limit. Use <ui::Row align={.FirstLine}> for longer text." } else { "Centre on the block. Remove unequal insets and lined_up overrides." }
+            out.push("first line: \{self.named(mark)} its middle \{dy}pt off the block middle (positive down, \{count}\{cap}), \{self.named(b)}, row \{p}. \{hint}")
+            break
+          }
+          continue
+        }
         let first_mid = (first.0 + first.1) / 2.0
         let off = mid - first_mid
-        if off.abs() > dmax(first_line_slack, first.2 * first_line_share) {
-          out.push("first line: \{self.named(mark)} its middle \{((off * 10.0).round() / 10.0).to_string()} off the first of the \{lines.length()} lines beside it (its \{first.2.to_string()} high, at \{first.0.round().to_string()}), \{self.named(b)}, in \{self.named(p)}",)
+        // The 25% allowance for small drawings would hide a 4.2pt offset on a 19.6pt line.
+        let slack = if control >= 0 { first_line_slack } else { dmax(first_line_slack, first.2 * first_line_share) }
+        if off.abs() > slack {
+          // Consumers check the line count and the first two "(at ...)" rectangles.
+          // Preserve them when adding the repair hint.
+          let target = if lines.length() == 1 { "first line" } else { "first of the \{lines.length()} lines" }
+          let dy = ((off * 10.0).round() / 10.0).to_string()
+          let line_h = ((first.2 * 10.0).round() / 10.0).to_string()
+          out.push("first line: \{self.named(mark)} its middle \{dy}pt off the \{target} beside it (positive down, height \{line_h}pt, y=\{first.0.round().to_string()}), \{self.named(b)}, row \{p}. Use <ui::Row align={.FirstLine}> or .lines_up_first_line(true). Remove child lined_up Start/End.")
           break
         }
       }

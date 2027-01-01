@@ -1,0 +1,133 @@
+import "signals"
+import "ui"
+import "view"
+
+test "lg_first_line: PageShell centres its actions on the title and optional subtitle together" {
+  for finger in [false, true] {
+    let detail = signals::signal("")
+    let t = lg_case(
+      fn(page) {
+        page_shell_node(
+          page,
+          fn(_) { () },
+          title=fn() { "Inbox" },
+          subtitle=fn() { detail.get() },
+          leading=fn(slot) { liquid_back_button_node(slot, fn() { () }) },
+          trailing=fn(slot) {
+            liquid_bar_pill_group_node(slot, fn(group) {
+              liquid_icon_button_node(
+                group,
+                fn() { "Settings" },
+                fn(ic, ink) { icon_node(ic, IconKind::Settings, size=15.0, ink=ink) },
+                fn() { () },
+                side=32.0,
+                flat=true,
+                ghost=true,
+              )
+            })
+          },
+        ).width(390.0)
+      },
+      finger=finger,
+    )
+    for status in ["", "Updated", ""] {
+      detail.set(status)
+      t.frame()
+      guard t.rect_of("Inbox") is Some((_, y, _, h)) else { panic("no title") }
+      let bottom = if status == "" {
+        y + h
+      } else {
+        guard t.rect_of(status) is Some((_, top, _, height)) else { panic("no subtitle") }
+        top + height
+      }
+      for name in ["Back", "Settings"] {
+        let b = require_drawn(t, name, view::Role::Button)
+        let dy = b.y + b.h / 2.0 - (y + bottom) / 2.0
+        debug_assert(dy.abs() < 0.51, "\{name} offset from the title block = \{dy}pt")
+      }
+      assert_apple_ui(t, label="page shell header")
+    }
+    t.dispose()
+    set_dark(None)
+  }
+}
+
+test "lg_first_line: wide Sheet reserves space for its handle above the entire row" {
+  for detents in [false, true] {
+    let title = signals::signal("Display")
+    let stepped = signals::signal(false)
+    let t = lg_case(
+      fn(page) {
+        liquid_sheet_node(
+          page,
+          fn() { true },
+          fn() { () },
+          fn() { title.get() },
+          fn(body) { body.box(fn(w) { w.words("Choose a setting") }) },
+          on_back=fn() { stepped.set(false) },
+          can_back=fn() { stepped.get() },
+          subtitle=fn() { "Options for this device" },
+          detents=detents,
+        )
+      },
+      w=900.0,
+      h=700.0,
+    )
+    t.run_shown(springs_out)
+    guard t.rect_of(title.get()) is Some((_, _, _, line)) else { panic("no title") }
+    for step in [false, true] {
+      stepped.set(step)
+      title.set(if step { "Display options for this device and all connected displays" } else { "Display" })
+      t.frame()
+      t.run_shown(springs_out)
+      guard t.rect_of(title.get()) is Some((_, y, _, h)) else { panic("missing title") }
+      debug_assert((h > line * 1.5) == step, "the second title wraps")
+      let mid = y + line / 2.0
+      for name in (if step { ["Back", "Close"] } else { ["Close"] }) {
+        let b = require_drawn(t, name, view::Role::Button)
+        let dy = b.y + b.h / 2.0 - mid
+        debug_assert(dy.abs() < 0.51, "\{name} offset from the first title line = \{dy}pt")
+      }
+      let mut grab = false
+      for d in t.drawn() {
+        if d.w == ovl_sheet_grabber_w && d.h == ovl_sheet_grabber_h {
+          debug_assert(y >= d.y + d.h + 4.0, "the handle has clear space above the title")
+          grab = true
+        }
+      }
+      debug_assert(grab, "visible grabber")
+      if detents {
+        let handle = require_drawn(t, "Expand Sheet", view::Role::Button)
+        debug_assert(handle.h == 24.0, "full handle hit area")
+      }
+      assert_apple_ui(t, label="wide sheet")
+    }
+    t.dispose()
+    set_dark(None)
+  }
+}
+
+test "lg_first_line: composer controls centre on each visible input height" {
+  let f = ui::Field::new()
+  let t = lg_case(fn(page) {
+    composer_bar_node(page, f, fn() { () }, on_attach=fn() { () }).width(300.0)
+  })
+  for text in ["One", "One\nTwo", "One\nTwo\nThree", "One\nTwo\nThree\nFour"] {
+    f.set(text)
+    t.frame()
+    let (_, _, input) = ps_composer_parts(t)
+    for name in ["Add", "Attach", "Send"] {
+      let b = require_drawn(t, name, view::Role::Button)
+      let dy = b.y + b.h / 2.0 - (input.y + input.h / 2.0)
+      debug_assert(dy.abs() < 0.51, "\{name} must stay centred on the field, got \{dy}pt")
+    }
+    assert_apple_ui(t, label="composer")
+  }
+  f.set("One\nTwo\nThree\nFour\nFive\nSix")
+  t.frame()
+  f.set_selection(0, 0)
+  t.frame()
+  assert_apple_ui(t, label="composer scrolled back to the start")
+  t.dispose()
+  set_dark(None)
+}

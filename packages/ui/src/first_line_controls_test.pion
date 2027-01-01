@@ -1,0 +1,432 @@
+import "view"
+
+/// A 40pt row with a 28pt control. At the top inset the label sits 4.2pt above the control.
+fn flc_row(first : Bool, override : Bool, detail : Bool, action : Bool) -> Tester {
+  Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).gap(8.0).padding((12.0, 6.0, 12.0, 6.0))
+      if first {
+        row.lines_up_first_line(true)
+      } else {
+        row.lines_up(Some(view::Along::Start))
+      }
+      row.box(fn(label) {
+        label.box(fn(v) { v.words("Saved", look=view::WordsLook::of(14.0, line=19.6)) })
+        if detail { label.box(fn(v) { v.words("Synced") }) }
+      })
+      row.show(fn() { true }, fn(slot) {
+        if override { slot.lined_up(Some(view::Along::Start)) }
+        slot.box(fn(btn) {
+          btn.fixed(if action { 60.0 } else { 28.0 }, 28.0).center().on_press(fn() { () })
+          btn.says(Some(view::said(.Button, label=if action { "Undo" } else { "Dismiss" })))
+          if action {
+            btn.box(fn(v) { v.words("Undo") })
+          } else {
+            btn.box(fn(v) { v.fixed(12.0, 12.0).bg(0x2266CCFFL) })
+          }
+        })
+      })
+    })
+  }, w=320.0, h=140.0)
+}
+
+test "first_line: compact actions follow both a single line and the first of several through a slot" {
+  for detail in [false, true] {
+    for action in [false, true] {
+      for mode in [(false, false), (true, true), (true, false)] {
+        let (first, over) = mode
+        let t = flc_row(first, over, detail, action)
+        let faults = t.first_line_faults()
+        if first && !over {
+          debug_assert(faults.is_empty(), faults.join("; "))
+        } else {
+          debug_assert(faults.length() == 1 && faults[0].contains("4.2pt"), "action=\{action} detail=\{detail} first=\{first} got \{faults.join("; ")}")
+          for hint in ["<ui::Row align={.FirstLine}>", ".lines_up_first_line(true)", "Start/End", "lined_up"] {
+            debug_assert(faults[0].contains(hint), "missing fix: " + hint)
+          }
+          debug_assert(t.ui_craft_audit().contains(faults[0]), "also checked by the default policy")
+        }
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "first_line: measure small roles to 44pt, keep the 2pt slack, respect explicit row end" {
+  for role in [view::Role::Checkbox, .Radio, .Switch, .Button] {
+    for h in [16.0, 18.0, 24.0, 25.0, 44.0, 52.0] {
+      for align in [view::Along::Start, .End] {
+        let t = Tester::tree(fn(root) {
+          root.box(fn(r) {
+            r.row(true).lines_up(Some(align)).gap(8.0)
+            r.box(fn(b) {
+              b.fixed(44.0, h).bg(0x2266CCFFL)
+              b.says(Some(view::said(role, label="Choose", disabled=true)))
+            })
+            r.box(fn(v) { v.words("Title", look=view::WordsLook::of(14.0, line=20.0)) })
+          })
+        }, w=320.0, h=100.0)
+        let faults = t.first_line_faults()
+        let expect = align is view::Along::Start && h > 24.0 && h <= 44.0
+        debug_assert(faults.length() == (if expect { 1 } else { 0 }), "h=\{h} expect=\{expect} got \{faults.join("; ")}")
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "first_line: child end is an override, a multiline button is its own block" {
+  for multiline in [false, true] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up_first_line(true)
+        row.box(fn(l) { l.words("Title\nDetail", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+        row.box(fn(b) {
+          b.fixed(84.0, 28.0).lined_up(Some(view::Along::End)).says(Some(view::said(.Button, label="Undo")))
+          if multiline {
+            b.box(fn(v) { v.words("First\nSecond", look=view::WordsLook::of(10.0, line=14.0, wrap=true)) })
+          } else {
+            b.bg(0x2266CCFFL)
+          }
+        })
+      })
+    })
+    let faults = t.first_line_faults()
+    debug_assert(faults.length() == (if multiline { 0 } else { 1 }), "multiline=\{multiline} got \{faults.join("; ")}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a tall field uses its drawn line and two growing columns keep their own content" {
+  for gap in [0.0, 5.0] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Start))
+        field(row, Field::new(text="Name"), font_size=14.0, line=20.0, max_lines=1, label="Name").width(180.0).min_height(36.0)
+        row.box(fn(b) {
+          b.fixed(20.0, 20.0).bg(0x2266CCFFL).margin((0.0, gap, 0.0, 0.0)).says(Some(view::said(.Button, label="Clear")))
+        })
+      })
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Start))
+        row.box(fn(left) {
+          left.fill()
+          left.box(fn(item) { item.height(40.0).words("List item").says(Some(view::said(.Button, label="Choose"))) })
+        })
+        row.box(fn(right) {
+          right.fill()
+          right.box(fn(label) { label.words("Column heading") })
+        })
+      })
+    }, w=480.0, h=160.0)
+    let faults = t.first_line_faults()
+    debug_assert(faults.length() == (if gap > 0.0 { 1 } else { 0 }), "gap=\{gap} got \{faults.join("; ")}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a drag handle counts only in the frames that show its group" {
+  for seen in [false, true] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Start))
+        row.box(fn(lane) {
+          lane.group_alpha(if seen { 1.0 } else { 0.0 })
+          lane.box(fn(h) { h.fixed(24.0, 24.0).bg(0x2266CCFFL).says(Some(view::said(.Button, label="Move"))) })
+        })
+        row.box(fn(w) { w.words("Block", look=view::WordsLook::of(13.0, line=18.0)) })
+      })
+    })
+    let faults = t.first_line_faults()
+    debug_assert(faults.length() == (if seen { 1 } else { 0 }), "seen=\{seen} got \{faults.join("; ")}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a press in a stretched slot still belongs to its row, even beyond its label" {
+  for wraps in [false, true] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Start)).gap(8.0)
+        if wraps {
+          row.width(160.0).wraps(Some(8.0))
+        } else {
+          row.height(80.0)
+        }
+        row.box(fn(label) {
+          label.width(120.0).words("Title", look=view::WordsLook::of(14.0, line=20.0))
+        })
+        row.box(fn(slot) {
+          slot.width(60.0).fills_across(true).lies_along(view::Lies::End)
+          slot.box(fn(b) { b.fixed(60.0, 28.0).words("Go").words_middle(true).on_press(fn() { () }) })
+        })
+      })
+    }, w=320.0, h=140.0)
+    let faults = t.first_line_faults()
+    debug_assert(faults.length() == (if wraps { 0 } else { 1 }), "wraps=\{wraps} got \{faults.join("; ")}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a real label between a control and a distant paragraph takes precedence" {
+  for label in [false, true] {
+    let faults = fld_faults(fn(row) {
+      row.box(fn(b) { b.fixed(44.0, 28.0).words("Go").words_middle(true).on_press(fn() { () }) })
+      if label { fld_title(row) }
+      fld_spacer(row)
+      fld_two(row)
+    })
+    fld_check(faults, if label { 0 } else { 1 }, "near title=\{label}")
+  }
+}
+
+///|
+test "first_line: fixed panes and nested actions do not lend their labels to siblings" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).height(160.0)
+      for text in ["Left", "Right"] {
+        row.box(fn(pane) {
+          pane.fixed(150.0, 160.0)
+          pane.box(fn(b) { b.fixed(150.0, 44.0).words(text).on_press(fn() { () }) })
+          if text == "Left" { pane.box(fn(divider) { divider.fixed(2.0, 100.0) }) }
+        })
+      }
+    })
+    root.box(fn(row) {
+      row.row(true).lines_up(Some(view::Along::Start))
+      row.box(fn(group) {
+        group.row(true).lines_up(Some(view::Along::Start))
+        group.box(fn(label) { label.words("Name\nDetail", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+        group.box(fn(b) { b.fixed(64.0, 28.0).words("Open").words_middle(true).on_press(fn() { () }) })
+      })
+      row.box(fn(b) { b.fixed(50.0, 28.0).words("Edit").words_middle(true).on_press(fn() { () }) })
+    })
+  }, w=320.0, h=240.0)
+  let faults = t.first_line_faults()
+  fld_check(faults, 2, "Open and Edit")
+  // The mobile audit verifies the mark and block rectangles against this two-line signal.
+  for f in faults { debug_assert(f.contains(" of the 2 lines beside it ") && f.contains("(at "), f) }
+  t.dispose()
+}
+
+///|
+test "first_line: a close button beside an illustration above a caption and a toolbar of buttons" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).lines_up_first_line(true)
+      row.box(fn(block) {
+        block.gap(12.0)
+        block.box(fn(icon) { icon.fixed(36.0, 36.0).bg(0x2266CCFFL) })
+        block.box(fn(label) { label.words("Title\nMessage", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+      })
+      row.box(fn(button) { button.fixed(44.0, 44.0).words("X").words_middle(true).on_press(fn() { () }) })
+    })
+    root.box(fn(row) {
+      row.row(true).gap(12.0)
+      row.box(fn(b) { b.fixed(100.0, 50.0).words("Share").words_middle(true).on_press(fn() { () }) })
+      row.box(fn(b) { b.fixed(44.0, 44.0).words("Pin").words_middle(true).on_press(fn() { () }) })
+    })
+    root.box(fn(bar) {
+      bar.row(true).lines_up(Some(view::Along::Middle))
+      bar.box(fn(tab) {
+        tab.fixed(60.0, 49.0).says(Some(view::said(.Tab, label="Profile")))
+        tab.box(fn(icon) { icon.fixed(24.0, 24.0).bg(0x2266CCFFL) })
+        tab.box(fn(name) { name.words("Profile", look=view::WordsLook::of(12.0, line=16.0)) })
+      })
+      bar.box(fn(b) {
+        b.fixed(44.0, 44.0).bg(0x2266CCFFL).on_press(fn() { () })
+        b.says(Some(view::said(.Button, label="Add")))
+      })
+    })
+  }, w=320.0, h=240.0)
+  fld_check(t.first_line_faults(), 0, "caption and separate controls")
+  t.dispose()
+}
+
+///|
+test "first_line: a label forwarding a press to a field has no control box of its own" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).lines_up(Some(view::Along::Start))
+      row.box(fn(label) { label.words("Email").on_press(fn() { () }).as_ground() })
+      row.box(fn(field) {
+        field.box(fn(room) { room.fixed(140.0, 32.0) })
+        field.box(fn(hint) { hint.words("Optional") })
+      })
+    })
+  })
+  fld_check(t.first_line_faults(), 0, "forwarded press")
+  t.dispose()
+}
+
+///|
+test "first_line: a panel's toolbar stands between its neighbour and the text below it" {
+  for tools in [false, true] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Start))
+        row.box(fn(handle) {
+          handle.fixed(24.0, 24.0).bg(0x2266CCFFL).on_press(fn() { () })
+          handle.says(Some(view::said(.Button, label="Move")))
+        })
+        row.box(fn(body) {
+          body.box(fn(head) {
+            head.row(true).fixed(144.0, 28.0).lines_up(Some(view::Along::Middle))
+            if tools {
+              head.box(fn(b) { b.fixed(76.0, 24.0).words("Language").on_press(fn() { () }) })
+            }
+          })
+          body.box(fn(w) { w.words("let a = 1", look=view::WordsLook::of(14.0, line=20.0)) })
+        })
+      })
+    }, w=280.0, h=120.0)
+    fld_check(t.first_line_faults(), if tools { 0 } else { 1 }, "toolbar=\{tools}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a single row of actions beside a title follows its first line" {
+  for two in [false, true] {
+    for aligned in [false, true] {
+      let t = Tester::tree(fn(root) {
+        root.box(fn(r) {
+          r.row(true).gap(6.0)
+          if aligned {
+            r.lines_up_first_line(true)
+          } else {
+            r.lines_up(Some(if two { view::Along::Middle } else { view::Along::Start }))
+          }
+          r.box(fn(title) {
+            title.words(if two { "Title\nDetail" } else { "Saved" }, look=view::WordsLook::of(14.0, line=if two { 20.0 } else { 19.6 }, wrap=true))
+          })
+          r.box(fn(actions) {
+            actions.row(true).gap(6.0).lines_up(Some(view::Along::Middle))
+            actions.box(fn(b) { b.fixed(46.0, 28.0).words("Undo").words_middle(true).on_press(fn() { () }) })
+            actions.box(fn(b) { b.fixed(28.0, 28.0).bg(0x2266CCFFL).says(Some(view::said(.Button, label="Close"))) })
+          })
+        })
+      }, w=320.0, h=100.0)
+      let fs = t.first_line_faults()
+      fld_check(fs, if aligned { 0 } else { 2 }, "group, two=\{two} aligned=\{aligned}")
+      for f in fs { debug_assert(f.contains(if two { "10pt off" } else { "4.2pt off" }), f) }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "first_line: a tall multiline control owns its caption, a pressable article keeps its text" {
+  for role in [view::Role::Button, .Tab, .Checkbox, .Radio, .Switch, .Link, .Group] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Middle))
+        row.box(fn(v) {
+          v.fixed(112.0, 52.0).on_press(fn() { () })
+          v.says(Some(view::said(role, label="Export")))
+          v.box(fn(w) { w.words("Export\nPDF", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+        })
+        row.box(fn(b) { b.fixed(44.0, 44.0).words("Pin").words_middle(true).on_press(fn() { () }) })
+      })
+    })
+    fld_check(t.first_line_faults(), if role is view::Role::Group { 1 } else { 0 }, "multiline control")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: independent growing columns use their inner width" {
+  for full in [true, false] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(r) {
+        r.row(true).lines_up(Some(view::Along::Start))
+        r.box(fn(left) {
+          left.fill().padding((6.0, 8.0, 10.0, 8.0))
+          left.box(fn(b) {
+            if !full { b.width(60.0) }
+            b.height(40.0).words("Item").on_press(fn() { () })
+          })
+        })
+        r.box(fn(right) {
+          right.fill().pad(8.0)
+          right.box(fn(w) { w.words("Heading", look=view::WordsLook::of(14.0, line=20.0)) })
+        })
+      })
+    }, w=480.0, h=100.0)
+    fld_check(t.first_line_faults(), if full { 0 } else { 1 }, "column full=\{full}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: a thin rule above an illustration cannot mask its centre" {
+  for height in [2.0, 4.0] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(r) {
+        r.row(true).lines_up(Some(view::Along::Start))
+        r.box(fn(block) {
+          block.box(fn(rule) { rule.fixed(112.0, height).bg(0x2266CCFFL) })
+          block.box(fn(icon) { icon.fixed(36.0, 36.0).bg(0x2266CCFFL) })
+          block.box(fn(label) { label.words("Title\nDetail", look=view::WordsLook::of(14.0, line=20.0, wrap=true)) })
+        })
+        r.box(fn(b) { b.fixed(44.0, 44.0).words("X").words_middle(true).on_press(fn() { () }) })
+      })
+    })
+    fld_check(t.first_line_faults(), 0, "rule height=\{height}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: effective visibility respects the group alpha threshold" {
+  for alpha in [0.005, 0.01, 0.02] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(r) {
+        r.row(true).lines_up(Some(view::Along::Start))
+        r.box(fn(w) { w.words("Text", look=view::WordsLook::of(14.0, line=20.0)) })
+        r.box(fn(v) {
+          v.group_alpha(alpha)
+          v.box(fn(b) { b.fixed(28.0, 28.0).bg(0x2266CCFFL).says(Some(view::said(.Button, label="Go"))) })
+        })
+      })
+    })
+    fld_check(t.first_line_faults(), if alpha > 0.01 { 1 } else { 0 }, "alpha=\{alpha}")
+    t.dispose()
+  }
+}
+
+///|
+test "first_line: check each compact action and leave independent toolbars alone" {
+  for mode in ["group", "wrapped", "tall", "panel"] {
+    let t = Tester::tree(fn(root) {
+      root.box(fn(row) {
+        row.row(true).lines_up(Some(view::Along::Middle))
+        row.box(fn(w) { w.words("Title", look=view::WordsLook::of(14.0, line=20.0)) })
+        row.show(fn() { true }, fn(slot) {
+          slot.box(fn(bar) {
+            bar.row(true).lines_up(Some(view::Along::Middle))
+            if mode == "wrapped" { bar.wraps(Some(4.0)) }
+            if mode == "tall" { bar.height(62.0) }
+            if mode == "panel" { bar.box(fn(room) { room.fixed(80.0, 16.0) }) }
+            bar.box(fn(b) { b.fixed(44.0, 36.0).words("Go").words_middle(true).on_press(fn() { () }) })
+            bar.box(fn(b) {
+              b.fixed(24.0, 24.0).bg(0x2266CCFFL).lined_up(Some(view::Along::End))
+              b.says(Some(view::said(.Button, label="Close")))
+            })
+          })
+        })
+      })
+    })
+    let faults = t.first_line_faults()
+    fld_check(faults, if mode == "group" { 1 } else { 0 }, "mode=\{mode}")
+    for f in faults { debug_assert(f.contains("6pt off"), f) }
+    t.dispose()
+  }
+}

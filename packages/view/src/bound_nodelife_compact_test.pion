@@ -329,3 +329,15 @@ test "bound nodelife compact: the extra part is made only as written, the shared
   debug_assert(shared_defaults_intact(), "intact again")
   shared_mends.v = mends
 }
+
+test "bound nodelife compact: a block line limit alone makes the extra part non-default" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let row = held[0].row(true)
+  row.align_items(.BlockMiddle(0))
+  let e = t.nodes[row.at].life.extra
+  debug_assert(e.block_lines == Some(0) && !e.holds_defaults(), "free wrapping is an explicit block alignment")
+  row.align_items(.Middle)
+  debug_assert(e.block_lines is None && e.holds_defaults(), "ordinary centring clears the only extra value")
+  t.dispose()
+}

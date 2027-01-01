@@ -256,10 +256,11 @@ pub fn page_shell_node(
         .points(view::Live::Is(false))
         .padding(view::Live::Is((14.0, safe_top + 10.0, 14.0, 0.0)))
         let _ = top_overlay.box(fn(bar : view::View) -> Unit {
+          // The actions flank a single heading of up to two lines: title and subtitle.
           bar
           .row(view::Live::Is(true))
           .height(view::Live::Is(Some(header_height)))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .align_items(.BlockMiddle(2))
           .lies_along(view::Live::Is(view::Lies::Between))
           .gap(view::Live::Is(10.0))
           .points(view::Live::Is(false))
@@ -561,10 +562,12 @@ pub fn composer_bar_node(
       on_send()
     }
   }
+  // The actions follow the visible input block as the field grows.
+  let visible_lines = 4
   parent.box(loc=loc, fn(cap : view::View) -> Unit {
     cap
     .row(view::Live::Is(true))
-    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .align_items(.BlockMiddle(visible_lines))
     .min_height(view::Live::Is(Some(44.0)))
     .radius(view::Live::Is(22.0))
     .padding(view::Live::Is((5.0, 5.0, 5.0, 5.0)))
@@ -626,7 +629,7 @@ pub fn composer_bar_node(
         placeholder=placeholder,
         placeholder_by?=placeholder_by,
         font_size=14.5,
-        max_lines=4,
+        max_lines=visible_lines,
         enter_sends=true,
         label=signals::untracked(label),
         submitted=fn(_s : String) -> Unit { trigger_send() },

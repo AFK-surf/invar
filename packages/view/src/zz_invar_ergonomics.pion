@@ -85,11 +85,6 @@ pub fn View::gap_px(self : View, g : Double, loc~ : String = "") -> View {
   self.gap(Is(g), loc=loc)
 }
 
-/// Set static cross-axis alignment for children: equivalent to `self.lines_up(Is(Some(a)))`.
-pub fn View::align_items(self : View, a : Along, loc~ : String = "") -> View {
-  self.lines_up(Is(Some(a)), loc=loc)
-}
-
 /// Set static main-axis alignment for children: equivalent to `self.lies_along(Is(l))`.
 pub fn View::justify(self : View, l : Lies, loc~ : String = "") -> View {
   self.lies_along(Is(l), loc=loc)

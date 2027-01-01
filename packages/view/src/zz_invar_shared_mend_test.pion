@@ -115,3 +115,13 @@ test "shared defaults: what says_over keeps on the input part (its source, its o
   debug_assert(shared_defaults_untouched(), "all as made again")
   t.dispose()
 }
+
+test "shared defaults: a block line limit is detected and cleared in place" {
+  debug_assert(shared_defaults_untouched(), "initial defaults")
+  no_node_life_extra.block_lines = Some(2)
+  debug_assert(!shared_defaults_intact() && !shared_defaults_untouched(), "a shared line limit is visible")
+  let said = shared_defaults_mended()
+  debug_assert(said == "life" && no_node_life.extra.block_lines is None, "the shared limit is cleared")
+  debug_assert(shared_defaults_intact() && shared_mends.v == 1, "mended once")
+  shared_mends.v = 0
+}

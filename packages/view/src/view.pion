@@ -8101,6 +8101,9 @@ fn Tree::lined_up_by_first_line(self : Tree, at : Int) -> Bool {
   let mut q = at
   while q >= 0 && q < self.nodes.length() {
     let n = self.nodes[q]
+    // An overlay cannot supply its parent's first line. Its own rows still
+    // align their in-flow children before this walk reaches the overlay.
+    if n.flex.style.position() is .Absolute { return false }
     let p = n.parent()
     if by_first(n.flex.style.align_self()) || (p >= 0 && p < self.nodes.length() && by_first(self.nodes[p].flex.style.align_items())) {
       return true

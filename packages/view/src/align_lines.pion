@@ -14,7 +14,7 @@ import "flex"
 
 pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(tree, at, on) {
-    tree.nodes[at].flex.set_style_align_items(if on { flex::Baseline } else { flex::FlexStart })
+    tree.nodes[at].align_children(if on { flex::Baseline } else { flex::FlexStart })
   })
   self
 }
@@ -29,7 +29,75 @@ pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String 
 
 pub fn View::lines_up_first_line(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(tree, at, on) {
-    tree.nodes[at].flex.set_style_align_items(if on { flex::FirstLineCenter } else { flex::Center })
+    tree.nodes[at].align_children(if on { flex::FirstLineCenter } else { flex::Center })
   })
   self
+}
+
+///|
+/// A row has one cross-axis alignment. Start, Middle and End remain ordinary
+/// Along values, also used for placement and for an individual child's position.
+#derive(Eq)
+pub enum RowAlign {
+  Place(Along)
+  FirstLine
+  Baseline
+  BlockMiddle(Int)
+}
+
+///|
+#into
+pub fn RowAlign::of_along(a : Along) -> RowAlign {
+  RowAlign::Place(a)
+}
+
+///|
+/// The limit lives with this binding on the node. Only a checked block needs an
+/// extra part. Replacing the binding clears the limit even if layout stays centred.
+fn Node::align_children(self : Node, align : flex::Align, block_lines? : Int) -> Unit {
+  if self.life.extra.block_lines != block_lines {
+    self.life_extra_mut().block_lines = block_lines
+  }
+  self.flex.set_style_align_items(align)
+}
+
+///|
+/// Accept the same Along values as before, including a typed value.
+#into
+pub fn Live::of_row_along(a : Along) -> Live[RowAlign] {
+  Is(RowAlign::of_along(a))
+}
+
+///|
+/// Line up controls with the first line of text, align text baselines, or
+/// centre controls on a block of at most n lines. As in WordsLook, zero lets
+/// the text wrap freely. The drawn span is checked at every length.
+pub fn View::align_items(self : View, into a : Live[RowAlign], loc~ : String = "") -> View {
+  self.bind(loc=loc, .LinesUp, a, .Layout, fn(tree, at, mode) {
+    let n = tree.nodes[at]
+    match mode {
+      Place(along) => apply_lines_up(tree, at, Some(along))
+      FirstLine => n.align_children(flex::FirstLineCenter)
+      Baseline => n.align_children(flex::Baseline)
+      BlockMiddle(limit) => {
+        if limit < 0 { panic("BlockMiddle requires a non-negative line limit") }
+        n.align_children(flex::Center, block_lines=limit)
+      }
+    }
+  })
+  self
+}
+
+///|
+/// Whether this container aligns its children at the cross-axis end.
+/// A child's own lined_up override leaves the container's choice unchanged.
+pub fn Tree::lines_up_at_end(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.nodes[id.at].flex.style.align_items() == flex::FlexEnd
+}
+
+///|
+/// The line limit of the active block alignment, if any.
+pub fn Tree::block_middle_lines(self : Tree, id : NodeId) -> Option[Int] {
+  guard self.alive_id(id) else { return None }
+  self.nodes[id.at].life.extra.block_lines
 }

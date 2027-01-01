@@ -261,21 +261,25 @@ test "words repaint: a cut run is selected again" {
 test "words repaint: NaN width" { repaint_words("NaN width", false) }
 test "words repaint: NaN height" { repaint_words("NaN height", false) }
 
+fn repaint_shifted(w : view::View, changed : signals::Signal[Bool]) -> Unit {
+  w.box(fn(v : view::View) {
+    v.size(100.0, 40.0).says(Some(view::said(.Text)))
+    v.words(fn() { if changed.get() { "new" } else { "old" } }, one_line=true)
+    // Give the two strings distinct first lines even with the test font.
+    v.measured(1, fn(_, _) {
+      let base = if changed.untracked() { 18.0 } else { 2.0 }
+      flex::first_line_told(base, base / 2.0)
+      (100.0, 40.0)
+    })
+  })
+}
+
 fn repaint_later(name : String) -> Unit {
   let align = signals::signal(true)
   repaint_case(name, true, align=align, fn(root, changed) {
     if name == "late baseline" { root.lines_up_baseline(align) } else { root.lines_up_first_line(align) }
     root.box(fn(w : view::View) {
-      w.box(fn(v : view::View) {
-        v.size(100.0, 40.0).says(Some(view::said(.Text)))
-        v.words(fn() { if changed.get() { "new" } else { "old" } }, one_line=true)
-        // Give the two strings distinct first lines even with the test font.
-        v.measured(1, fn(_, _) {
-          let base = if changed.untracked() { 18.0 } else { 2.0 }
-          flex::first_line_told(base, base / 2.0)
-          (100.0, 40.0)
-        })
-      })
+      repaint_shifted(w, changed)
     })
     root.box(fn(v : view::View) { v.size(20.0, 32.0) })
   })
@@ -283,6 +287,20 @@ fn repaint_later(name : String) -> Unit {
 
 test "words repaint: late baseline" { repaint_later("late baseline") }
 test "words repaint: late middle" { repaint_later("late middle") }
+
+test "first_line: a fixed overlay supplies no line outside it, but its own row still aligns" {
+  for inside in [false, true] {
+    repaint_case("overlay, inner alignment=\{inside}", !inside, fn(root, changed) {
+      root.align_items(.FirstLine)
+      root.box(fn(layer) {
+        layer.over(true).row(true)
+        if inside { layer.align_items(.FirstLine) }
+        repaint_shifted(layer, changed)
+        layer.box(fn(v) { v.size(20.0, 32.0) })
+      })
+    })
+  }
+}
 
 test "words repaint: scaled ancestor" {
   repaint_case("drawn side", true, row=false, place=true, fn(root, changed) {

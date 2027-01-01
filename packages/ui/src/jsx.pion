@@ -8,7 +8,10 @@ import "text"
 import "view"
 
 ///|
-/// Core flex container JSX component. Reactive props accept static values, signals, or closures
+/// Core flex container. Choose one alignment: Start, Middle or End on either axis,
+/// FirstLine, Baseline or BlockMiddle(max_lines) on a row. Use center alone for
+/// both axes, or along and align to set them independently.
+/// Reactive props accept static values, signals, or closures
 /// via `into view::Live[...]` (`width`, `height`, `aspect`, `basis`, `fills_across`, `lined_up`,
 /// `order`, `margin_auto`, `over`, `offset`, `bg`, `gradient`, `shapes`, `border_color`, `alpha`,
 /// `group_alpha`, `blur`, `shown`).
@@ -59,7 +62,7 @@ pub fn Box(
   padding? : (Double, Double, Double, Double),
   gap? : Double,
   along? : view::Lies,
-  align? : view::Along,
+  into align? : view::RowAlign,
   into over? : view::Live[(view::Edge, view::Edge, view::Edge, view::Edge)],
   into offset? : view::Live[(Double, Double)],
   into bg? : view::Live[Int64],
@@ -86,6 +89,12 @@ pub fn Box(
   children? : (view::View) -> Unit,
   loc~ : String = "",
 ) -> view::View {
+  if center && (align is Some(_) || along is Some(_)) {
+    panic("Box: center sets both axes. Use along and align without center.")
+  }
+  if !row && align is Some(a) && !(a is view::RowAlign::Place(_)) {
+    panic("Box: FirstLine, Baseline and BlockMiddle require a row.")
+  }
   parent.box(fn(v : view::View) {
     if row {
       let _ = v.row(view::Live::Is(true), loc=loc)
@@ -224,12 +233,7 @@ pub fn Box(
       }
       None => ()
     }
-    match align {
-      Some(a) => {
-        let _ = v.lines_up(view::Live::Is(Some(a)), loc=loc)
-      }
-      None => ()
-    }
+    if align is Some(a) { v.align_items(a, loc=loc) }
     match over {
       Some(e) => v.over_edges(e, loc=loc) |> ignore
       None => ()
@@ -357,6 +361,9 @@ pub fn Box(
 
 ///|
 /// Horizontal flex row JSX component (equivalent to `<Box row ...>`).
+/// Use `<Row align={.FirstLine}>` for a control beside wrapping text,
+/// `<Row align={.Baseline}>` for words of different sizes and
+/// `<Row align={.BlockMiddle(2)}>` for a title and subtitle treated as a unit.
 pub fn Row(
   parent : view::View,
   fill~ : Bool = false,
@@ -389,7 +396,7 @@ pub fn Row(
   padding? : (Double, Double, Double, Double),
   gap? : Double,
   along? : view::Lies,
-  align? : view::Along,
+  into align? : view::RowAlign,
   into over? : view::Live[(view::Edge, view::Edge, view::Edge, view::Edge)],
   into offset? : view::Live[(Double, Double)],
   into bg? : view::Live[Int64],
@@ -572,7 +579,7 @@ pub fn Col(
     padding?=padding,
     gap?=gap,
     along?=along,
-    align?=align,
+    align?=if align is Some(a) { Some(view::RowAlign::Place(a)) } else { None },
     over?=over,
     offset?=offset,
     bg?=bg,
