@@ -4644,6 +4644,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (whether each shows, by its key: told only to those that come to show or stop, not each block reading the window,
   // all of them run again each time the column is scrolled)
   let shown : collections::OrderedMap[Int, signals::Signal[Bool]] = collections::ordered_map_new()
+  // Keys currently flushing deferred pin/kept departures after leaving `laid_at`, so they drop immediately
+  // instead of parking into `spare` while `show_only_core` keeps its in-place replacement reuse.
+  let pin_drop_deleted_keys : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let pin_drop_clear_armed : signals::Ref[Bool] = signals::ref_new(false)
+  let mark_pin_drop_deleted = fn(old : Int) {
+    pin_drop_deleted_keys.set(old, true)
+    if !pin_drop_clear_armed.v {
+      pin_drop_clear_armed.v = true
+      signals::on_flush_end(fn() {
+        pin_drop_clear_armed.v = false
+        pin_drop_deleted_keys.clear()
+      })
+    }
+  }
   // (a key in slices whose first slice is kept while a later one of its shows (`keep_first`): that first slice, where
   // the first that shows is a later one of such a key, and it is counted, as the slots are found (slots_cover); slotted
   // over where it rests, taking no room, so the slots stay one run and what lies between them and it has none. Only of
@@ -6342,47 +6356,79 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let prev_kept = pinned_kept.untracked()
     guard next_kept != prev_kept else { return }
     let prev_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(prev_kept)
-    for k in next_kept {
-      if !prev_set.contains(k) {
-        if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
-          bind()
-        }
-        if !fill_keeps.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
-          c.set(true, loc="ui/src/view/list_window.pion:kept_on")
-        }
-      }
-    }
+    let next_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(next_kept)
     let pk = pinned_key.untracked()
     let secs = pinned_sections.untracked()
-    let next_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(next_kept)
-    for old in prev_kept {
-      if !next_set.contains(old) {
-        if kept_slot_views is Some(slots) && collections::ordered_map_get_mapkey(slots, old) is Some(sv) {
-          if sv.set_spare_hidden(false) {
-            self.tree.marked()
-          }
-        }
-        if !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
-          if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
-            c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+    with_spare_hold(fn() {
+      for k in next_kept {
+        if !prev_set.contains(k) {
+          if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
+            bind()
           }
         }
       }
-    }
-    let next_mounted = slot_keys.untracked().copy()
-    match pk {
-      Some(x) => next_mounted.push(x)
-      Option::None => ()
-    }
-    for x in secs {
-      next_mounted.push(x)
-    }
-    for x in next_kept {
-      next_mounted.push(x)
-    }
-    keep_leaving(next_mounted)
-    pinned_kept.set(next_kept, loc="ui/src/view/list_window.pion:kept_set")
-    sync_kept_hidden()
+      signals::start_batch()
+      let mut has_deleted_kept = false
+      for old in prev_kept {
+        if !next_set.contains(old) {
+          if !laid_at.contains(old) {
+            has_deleted_kept = true
+            continue
+          }
+          if kept_slot_views is Some(slots) && collections::ordered_map_get_mapkey(slots, old) is Some(sv) {
+            if sv.set_spare_hidden(false) {
+              self.tree.marked()
+            }
+          }
+          if !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
+            if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+              c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+            }
+          }
+        }
+      }
+      for k in next_kept {
+        if !prev_set.contains(k) {
+          if !fill_keeps.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+            c.set(true, loc="ui/src/view/list_window.pion:kept_on")
+          }
+        }
+      }
+      signals::end_batch()
+      let next_mounted = slot_keys.untracked().copy()
+      match pk {
+        Some(x) => next_mounted.push(x)
+        Option::None => ()
+      }
+      for x in secs {
+        next_mounted.push(x)
+      }
+      for x in next_kept {
+        next_mounted.push(x)
+      }
+      keep_leaving(next_mounted)
+      pinned_kept.set(next_kept, loc="ui/src/view/list_window.pion:kept_set")
+      if has_deleted_kept {
+        signals::start_batch()
+        for old in prev_kept {
+          if !next_set.contains(old) && !laid_at.contains(old) {
+            if kept_slot_views is Some(slots) && collections::ordered_map_get_mapkey(slots, old) is Some(sv) {
+              if sv.set_spare_hidden(false) {
+                self.tree.marked()
+              }
+            }
+            if !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
+              if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+                mark_pin_drop_deleted(old)
+                c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+              }
+            }
+          }
+        }
+        signals::end_batch()
+      }
+      sync_kept_hidden()
+    })
   }
   let sync_pinned_kept = fn() {
     guard keep_alive is Some(_) || !fill_keeps.is_empty() else { return }
@@ -6575,25 +6621,45 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if pin && pinned_key.untracked() != pinned {
       let was = pinned_key.untracked()
       match pinned {
-        Some(s0) => {
-          match collections::ordered_map_get_mapkey(pin_unbound, s0) {
-            Some(bind) => {
-              pin_unbound.remove(s0)
-              bind()
-            }
-            Option::None => ()
+        Some(s0) =>
+        match collections::ordered_map_get_mapkey(pin_unbound, s0) {
+          Some(bind) => {
+            pin_unbound.remove(s0)
+            bind()
           }
-          if collections::ordered_map_get_mapkey(shown, s0) is Some(c) {
-            c.set(true, loc="ui/src/view/list_window.pion:3635:13")
+          Option::None => ()
+        }
+        None => ()
+      }
+      signals::start_batch()
+      let mut deleted_was : Option[Int] = Option::None
+      match was {
+        Some(old) if !shown_now.contains(old) && !prefetch_keys.contains(old) && !pinned_sections.untracked().contains(old) && !pinned_kept.untracked().contains(old) =>
+        if laid_at.contains(old) {
+          if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+            c.set(false, loc="ui/src/view/list_window.pion:3644:11")
           }
+        } else {
+          deleted_was = Some(old)
+        }
+        _ => ()
+      }
+      match pinned {
+        Some(s0) =>
+        if collections::ordered_map_get_mapkey(shown, s0) is Some(c) {
+          c.set(true, loc="ui/src/view/list_window.pion:3635:13")
         }
         None => ()
       }
       pinned_key.set(pinned, loc="ui/src/view/list_window.pion:3640:7")
-      match was {
+      signals::end_batch()
+      match deleted_was {
         Some(old) if !shown_now.contains(old) && !prefetch_keys.contains(old) && !pinned_sections.untracked().contains(old) && !pinned_kept.untracked().contains(old) =>
         if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+          signals::start_batch()
+          mark_pin_drop_deleted(old)
           c.set(false, loc="ui/src/view/list_window.pion:3644:11")
+          signals::end_batch()
         }
         _ => ()
       }
@@ -6725,19 +6791,39 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let prev_secs = pinned_sections.untracked()
       if next_secs != prev_secs {
+        let pk = pinned_key.untracked()
+        let pkept = pinned_kept.untracked()
+        signals::start_batch()
+        let mut has_deleted_sec = false
+        for old in prev_secs {
+          if !next_secs.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !pkept.contains(old) {
+            if laid_at.contains(old) {
+              if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+                c.set(false, loc="ui/src/view/list_window.pion:3766:15")
+              }
+            } else {
+              has_deleted_sec = true
+            }
+          }
+        }
         for sk in next_secs {
           if collections::ordered_map_get_mapkey(shown, sk) is Some(c) {
             c.set(true, loc="ui/src/view/list_window.pion:3758:13")
           }
         }
         pinned_sections.set(next_secs, loc="ui/src/view/list_window.pion:3761:9")
-        let pk = pinned_key.untracked()
-        for old in prev_secs {
-          if !next_secs.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !pinned_kept.untracked().contains(old) {
-            if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
-              c.set(false, loc="ui/src/view/list_window.pion:3766:15")
+        signals::end_batch()
+        if has_deleted_sec {
+          signals::start_batch()
+          for old in prev_secs {
+            if !next_secs.contains(old) && !laid_at.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !pkept.contains(old) {
+              if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+                mark_pin_drop_deleted(old)
+                c.set(false, loc="ui/src/view/list_window.pion:3766:15")
+              }
             }
           }
+          signals::end_batch()
         }
         sync_kept_hidden()
       }
@@ -13180,13 +13266,28 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   {
                     let mut found_i = -1
                     for let mut ai = 0; ai < all.length(); ai = ai + 1 {
-                      if !all[ai].4 && all[ai].1.untracked() == k {
+                      if all[ai].0.alive() && !all[ai].4 && all[ai].1.untracked() == k {
                         found_i = ai
                         break
                       }
                     }
-                    let t = if found_i >= 0 { Some(collections::arr_remove(all, found_i)) } else { all.pop() }
-                    ()
+                    let t = if found_i >= 0 {
+                      Some(collections::arr_remove(all, found_i))
+                    } else {
+                      let mut pick_i = -1
+                      for let mut ai = all.length() - 1; ai >= 0; ai = ai - 1 {
+                        if !all[ai].0.alive() { continue }
+                        pick_i = ai
+                        break
+                      }
+                      if pick_i == all.length() - 1 {
+                        all.pop()
+                      } else if pick_i >= 0 {
+                        Some(collections::arr_remove(all, pick_i))
+                      } else {
+                        Option::None
+                      }
+                    }
                     t
                   }
                   _ => Option::None
@@ -13242,6 +13343,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 self.tree.list_mount_closed(mark, 1, !ahead)
               }
               (false, Some((v, key))) => {
+                let drop_deleted_pin = collections::ordered_map_contains_mapkey(pin_drop_deleted_keys, k) && !laid_at.contains(k)
+                if drop_deleted_pin {
+                  pin_drop_deleted_keys.remove(k)
+                }
                 slot.tree.work.structure = slot.tree.work.structure + 1
                 mine.v = Option::None
                 let cur_k = key.untracked()
@@ -13262,7 +13367,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     all
                   }
                 }
-                if (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) && v.alive() {
+                if !drop_deleted_pin && (all.length() < spare_most || spare_hold.v > 0 || yielded_incomplete.v) && v.alive() {
                   // (kept in its slot while the slot lives; if the slot is later let go on split/removal,
                   // `slot.before_let_go` parks it into `spare`; a slot counted at `est` parks immediately so a taller
                   // block cannot overflow `est` into sight)
@@ -13570,6 +13675,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     showing_block.clear()
     superseded.clear()
     parked_blocks.clear()
+    pin_drop_deleted_keys.clear()
     slot_oob_bind.clear()
     oob_cells.clear()
     if kept_slot_views is Some(_) {

@@ -826,3 +826,577 @@ test "list_window spare hold: same-frame double jump via resize and near_foot ke
     }
   }
 }
+
+fn spare_hold_same_int_set(got : Array[Int], want : Array[Int]) -> Bool {
+  if got.length() != want.length() { return false }
+  let seen : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  for x in got {
+    if seen.contains(x) || !want.contains(x) { return false }
+    seen.insert(x)
+  }
+  true
+}
+
+fn spare_hold_same_str_set(got : Array[String], want : Array[String]) -> Bool {
+  if got.length() != want.length() { return false }
+  let seen : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  for x in got {
+    if seen.contains(x) || !want.contains(x) { return false }
+    seen.insert(x)
+  }
+  true
+}
+
+test "list_window spare hold: keep_alive swaps leave before enter and hold past spare_most" {
+  let base = signals::live_node_count()
+  // (slotted 2, slotted 5 > spare_most=4 within natural top slots 0..20, offscreen unslotted 10 > spare_most=4, mixed kind=None)
+  let run = fn(label : String, from_ks : Array[Int], to_ks : Array[Int], mixed : Bool) {
+    let keys = collections::arr_makei(80, fn(i) { i })
+    let kept = signals::signal(from_ks)
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let trace : Array[String] = []
+    let left_keys : Array[Int] = []
+    let reused_getters : Array[() -> Int] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(320.0).height(400.0)
+        vp.scrolls_window(
+          scroll,
+          fn() { keys },
+          fn(v : View, k : Int) { v.height(40.0).words("row \{k}") |> ignore },
+          est=40.0,
+          at_once=true,
+          reused=fn(k : Int) { if mixed && k % 3 == 0 { Option::None } else { Some(0) } },
+          make_reused=fn(row : View, key : () -> Int) {
+            made.v += 1
+            trace.push("M")
+            row.owns(fn() {
+              dropped.v += 1
+              trace.push("D")
+            })
+            row.on_rest(fn() {
+              left_keys.push(signals::untracked(key))
+              trace.push("L")
+            })
+            row.on_reused(fn() {
+              reused.v += 1
+              reused_getters.push(key)
+              trace.push("R")
+            })
+            row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+          },
+          keep_alive=fn() { kept.get() },
+        ) |> ignore
+      }) |> ignore
+    })
+    tree.frame(320.0, 400.0, now=0.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    let r0 = reused.v
+    trace.clear()
+    left_keys.clear()
+    reused_getters.clear()
+    kept.set(to_ks)
+    tree.frame(320.0, 400.0, now=16.0)
+    let want_left : Array[Int] = []
+    for k in from_ks {
+      if !mixed || k % 3 != 0 { want_left.push(k) }
+    }
+    let want_reused : Array[Int] = []
+    for k in to_ks {
+      if !mixed || k % 3 != 0 { want_reused.push(k) }
+    }
+    let got_reused : Array[Int] = []
+    for g in reused_getters {
+      got_reused.push(signals::untracked(g))
+    }
+    let mut first_enter = -1
+    let mut last_leave = -1
+    let mut leave_count = 0
+    for i, ev in trace {
+      if (ev == "M" || ev == "R") && first_enter < 0 { first_enter = i }
+      if ev == "L" {
+        leave_count += 1
+        last_leave = i
+      }
+    }
+    if made.v - m0 != 0 ||
+    dropped.v - d0 != 0 ||
+    reused.v - r0 != want_reused.length() ||
+    leave_count != want_left.length() ||
+    last_leave < 0 ||
+    first_enter <= last_leave ||
+    !spare_hold_same_int_set(left_keys, want_left) ||
+    !spare_hold_same_int_set(got_reused, want_reused) {
+      let joined = trace.join(",")
+      abort("\{label}: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r0} (want \{want_reused.length()}), left=\{leave_count} (want \{want_left.length()}), first_enter=\{first_enter}, last_leave=\{last_leave}, trace=\{joined}")
+    }
+    spare_hold_drawn(tree, 0, 10)
+    tree.dispose()
+    if dropped.v != made.v { abort("\{label}: leaked blocks") }
+  }
+  run("slotted_2", [12, 13], [17, 18], false)
+  run("slotted_5", [11, 12, 13, 14, 15], [16, 17, 18, 19, 20], false)
+  run("offscreen_10", collections::arr_makei(10, fn(i) { 50 + i }), collections::arr_makei(10, fn(i) { 65 + i }), false)
+  run("offscreen_mixed", [50, 51, 52, 53, 54, 55], [62, 63, 64, 65, 66, 67], true)
+  if signals::live_node_count() != base { abort("keep_alive swap leaked signals") }
+}
+
+test "list_window spare hold: deleted keep_alive row releases with its slot instead of cross-key reuse" {
+  let base = signals::live_node_count()
+  let run = fn(delete_79 : Bool) {
+    let keys = signals::signal(collections::arr_makei(80, fn(i) { i }))
+    let kept = signals::signal([79])
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let made_17 = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let dropped_79 = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let reused_79 = signals::ref_new(0)
+    let left_keys : Array[Int] = []
+    let reused_getters : Array[() -> Int] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(320.0).height(400.0)
+        vp.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(v : View, k : Int) { v.height(40.0).words("row \{k}") |> ignore },
+          est=40.0,
+          at_once=true,
+          reused=fn(k : Int) { if k == 79 || k == 17 { Some(1) } else { Some(0) } },
+          make_reused=fn(row : View, key : () -> Int) {
+            let init_k = signals::untracked(key)
+            made.v += 1
+            if init_k == 17 { made_17.v += 1 }
+            row.owns(fn() {
+              dropped.v += 1
+              if init_k == 79 { dropped_79.v += 1 }
+            })
+            row.on_rest(fn() { left_keys.push(signals::untracked(key)) })
+            row.on_reused(fn() {
+              reused.v += 1
+              if init_k == 79 { reused_79.v += 1 }
+              reused_getters.push(key)
+            })
+            row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+          },
+          keep_alive=fn() { kept.get() },
+        ) |> ignore
+      }) |> ignore
+    })
+    tree.frame(320.0, 400.0, now=0.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    let r0 = reused.v
+    left_keys.clear()
+    reused_getters.clear()
+    signals::batch(fn() {
+      if delete_79 {
+        keys.set(collections::arr_makei(79, fn(i) { i }))
+      }
+      kept.set([17])
+    })
+    tree.frame(320.0, 400.0, now=16.0)
+    let got_reused : Array[Int] = []
+    for g in reused_getters {
+      got_reused.push(signals::untracked(g))
+    }
+    if delete_79 {
+      if reused_79.v != 0 || reused.v - r0 != 0 || dropped_79.v != 1 || made_17.v != 1 || made.v - m0 != 1 {
+        abort("delete_79: reused_79=\{reused_79.v}, +reused=\{reused.v - r0}, dropped_79=\{dropped_79.v}, made_17=\{made_17.v}, +made=\{made.v - m0}")
+      }
+    } else {
+      if reused_79.v != 1 ||
+      reused.v - r0 != 1 ||
+      dropped_79.v != 0 ||
+      made.v - m0 != 0 ||
+      dropped.v - d0 != 0 ||
+      !spare_hold_same_int_set(left_keys, [79]) ||
+      !spare_hold_same_int_set(got_reused, [17]) {
+        abort("control: reused_79=\{reused_79.v}, +reused=\{reused.v - r0}, dropped_79=\{dropped_79.v}, +made=\{made.v - m0}, +drop=\{dropped.v - d0}")
+      }
+    }
+    spare_hold_drawn(tree, 0, 10)
+    tree.dispose()
+    if dropped.v != made.v { abort("delete_79=\{delete_79}: leaked blocks") }
+  }
+  run(true)
+  run(false)
+  if signals::live_node_count() != base { abort("deleted keep_alive test leaked signals") }
+}
+
+test "list_window spare hold: keep_first and pinned_sections recycle same-kind slots on swap" {
+  let base = signals::live_node_count()
+  // Part A: keep_first slice-0 swap with dedicated kind 1 and empty spare[1].
+  {
+    let keys = collections::arr_makei(40, fn(i) { i })
+    let sc = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let trace : Array[String] = []
+    let left_tags : Array[String] = []
+    let reused_pairs : Array[(String, () -> Int, () -> Int)] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(320.0).height(40.0)
+        vp.scrolls_window(
+          sc,
+          fn() { keys },
+          fn(v : View, k : Int) { v.height(40.0).words("n\{k}") |> ignore },
+          est=40.0,
+          at_once=true,
+          slices=fn(k : Int) { if k == 0 || k == 1 { 3 } else { 1 } },
+          make_slice=fn(v : View, k : Int, sl : Int) { v.height(40.0).words("s\{k}-\{sl}") |> ignore },
+          reused_slice=fn(_ : Int, sl : Int) { Some(if sl == 0 { 1 } else { 0 }) },
+          make_reused_slice=fn(row : View, key : () -> Int, sl : () -> Int) {
+            let init_tag = "\{signals::untracked(key)}.\{signals::untracked(sl)}"
+            made.v += 1
+            trace.push("M")
+            row.owns(fn() {
+              dropped.v += 1
+              trace.push("D")
+            })
+            row.on_rest(fn() {
+              left_tags.push("\{signals::untracked(key)}.\{signals::untracked(sl)}")
+              trace.push("L")
+            })
+            row.on_reused(fn() {
+              reused.v += 1
+              reused_pairs.push((init_tag, key, sl))
+              trace.push("R")
+            })
+            row.height(40.0).words(fn() { "s\{key()}-\{sl()}" }) |> ignore
+          },
+          keep_first_slice=fn(k : Int) { k == 0 || k == 1 },
+        ) |> ignore
+      }) |> ignore
+    })
+    tree.frame(320.0, 40.0, now=0.0)
+    sc.put(40.0)
+    tree.frame(320.0, 40.0, now=16.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    let r0 = reused.v
+    trace.clear()
+    left_tags.clear()
+    reused_pairs.clear()
+    sc.put(160.0)
+    tree.frame(320.0, 40.0, now=32.0)
+    let mut got_00 = ""
+    let mut got_01 = ""
+    for p in reused_pairs {
+      let now_tag = "\{signals::untracked(p.1)}.\{signals::untracked(p.2)}"
+      if p.0 == "0.0" { got_00 = now_tag }
+      if p.0 == "0.1" { got_01 = now_tag }
+    }
+    let mut first_enter = -1
+    let mut last_leave = -1
+    let mut leave_count = 0
+    for i, ev in trace {
+      if (ev == "M" || ev == "R") && first_enter < 0 { first_enter = i }
+      if ev == "L" {
+        leave_count += 1
+        last_leave = i
+      }
+    }
+    if made.v - m0 != 0 ||
+    dropped.v - d0 != 0 ||
+    reused.v - r0 != 2 ||
+    leave_count != 2 ||
+    last_leave < 0 ||
+    first_enter <= last_leave ||
+    !spare_hold_same_str_set(left_tags, ["0.1", "0.0"]) ||
+    got_00 != "1.0" ||
+    got_01 != "1.1" {
+      let joined = trace.join(",")
+      let left_s = left_tags.join(",")
+      abort("keep_first swap: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r0}, left=[\{left_s}], 0.0->\{got_00}, 0.1->\{got_01}, trace=\{joined}")
+    }
+    tree.dispose()
+    if dropped.v != made.v { abort("keep_first swap leaked blocks") }
+  }
+  // Part B: pinned_sections swap with dedicated kind 1 and empty spare[1].
+  {
+    let keys = collections::arr_makei(80, fn(i) { i })
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    place.set_sections(fn(k : Int) { k % 10 == 0 }, rows=fn() { (1, 0) })
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let reused = signals::ref_new(0)
+    let trace : Array[String] = []
+    let left_keys : Array[Int] = []
+    let reused_getters : Array[() -> Int] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(320.0).height(400.0)
+        vp.scrolls_window(
+          sc,
+          fn() { keys },
+          fn(v : View, k : Int) { v.height(40.0).words("n\{k}") |> ignore },
+          est=40.0,
+          at_once=true,
+          place=place,
+          reused=fn(k : Int) { if k % 5 == 0 { Some(1) } else { Some(0) } },
+          make_reused=fn(row : View, key : () -> Int) {
+            made.v += 1
+            trace.push("M")
+            row.owns(fn() {
+              dropped.v += 1
+              trace.push("D")
+            })
+            row.on_rest(fn() {
+              left_keys.push(signals::untracked(key))
+              trace.push("L")
+            })
+            row.on_reused(fn() {
+              reused.v += 1
+              reused_getters.push(key)
+              trace.push("R")
+            })
+            row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+          },
+        ) |> ignore
+      }) |> ignore
+    })
+    tree.frame(320.0, 400.0, now=0.0)
+    sc.put(1040.0)
+    tree.frame(320.0, 400.0, now=16.0)
+    let m0 = made.v
+    let d0 = dropped.v
+    let r0 = reused.v
+    trace.clear()
+    left_keys.clear()
+    reused_getters.clear()
+    place.set_sections(fn(k : Int) { k % 10 == 5 }, rows=fn() { (1, 0) })
+    tree.frame(320.0, 400.0, now=32.0)
+    let got_keys : Array[Int] = []
+    for g in reused_getters {
+      got_keys.push(signals::untracked(g))
+    }
+    let mut first_enter = -1
+    let mut last_leave = -1
+    let mut leave_count = 0
+    for i, ev in trace {
+      if (ev == "M" || ev == "R") && first_enter < 0 { first_enter = i }
+      if ev == "L" {
+        leave_count += 1
+        last_leave = i
+      }
+    }
+    if made.v - m0 != 0 ||
+    dropped.v - d0 != 0 ||
+    reused.v - r0 != 1 ||
+    leave_count != 1 ||
+    last_leave < 0 ||
+    first_enter <= last_leave ||
+    !spare_hold_same_int_set(left_keys, [20]) ||
+    !spare_hold_same_int_set(got_keys, [25]) {
+      let joined = trace.join(",")
+      abort("pinned_sections swap: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r0}, left=\{leave_count}, trace=\{joined}")
+    }
+    tree.dispose()
+    if dropped.v != made.v { abort("pinned_sections swap leaked blocks") }
+  }
+  if signals::live_node_count() != base { abort("pin swap leaked signals") }
+}
+
+// Control test for the plain show_only_core path (not a regression for the pinned/kept paths changed here).
+test "list_window spare hold: top prepend reuses tail spare slots without rebuild" {
+  let keys = signals::signal(collections::arr_makei(40, fn(i) { 100 + i }))
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let reused = signals::ref_new(0)
+  let base = signals::live_node_count()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(320.0).height(400.0)
+      vp.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(v : View, k : Int) { v.height(40.0).words("n\{k}") |> ignore },
+        est=40.0,
+        at_once=true,
+        place=place,
+        reused=fn(_) { Some(0) },
+        make_reused=fn(row : View, key : () -> Int) {
+          made.v += 1
+          row.owns(fn() { dropped.v += 1 })
+          row.on_reused(fn() { reused.v += 1 })
+          row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+        },
+      ) |> ignore
+    }) |> ignore
+  })
+  tree.frame(320.0, 400.0, now=0.0)
+  spare_hold_drawn(tree, 100, 10)
+  let m0 = made.v
+  let d0 = dropped.v
+  let r0 = reused.v
+  // Prepend 5 rows and scroll to top: 5 tail rows return to spare before 5 new top rows mount.
+  keys.set(collections::arr_makei(45, fn(i) { 95 + i }))
+  sc.put(0.0)
+  tree.frame(320.0, 400.0, now=16.0)
+  spare_hold_drawn(tree, 95, 10)
+  if made.v != m0 || dropped.v != d0 || reused.v - r0 != 5 {
+    abort("top prepend 5 rebuilt: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r0}")
+  }
+  // Prepend 10 more and bring new top row: full viewport swap reuses all 10 blocks.
+  let r1 = reused.v
+  keys.set(collections::arr_makei(55, fn(i) { 85 + i }))
+  place.bring(85, offset=0.0, glide=false)
+  tree.frame(320.0, 400.0, now=32.0)
+  spare_hold_drawn(tree, 85, 10)
+  if made.v != m0 || dropped.v != d0 || reused.v - r1 != 10 {
+    abort("top prepend 10 rebuilt: +made=\{made.v - m0}, +drop=\{dropped.v - d0}, +reused=\{reused.v - r1}")
+  }
+  tree.dispose()
+  if dropped.v != made.v || signals::live_node_count() != base { abort("top prepend leaked blocks or signals") }
+}
+
+test "list_window spare hold: budgeted delete with kept clear drops deleted row before later keep_alive swap" {
+  let base = signals::live_node_count()
+  for init_kept in [[12, 13], [13, 12]] {
+    let keys = signals::signal(collections::arr_makei(80, fn(i) { i }))
+    let kept = signals::signal(init_kept)
+    let scroll = Scroll::list()
+    let made = signals::ref_new(0)
+    let dropped = signals::ref_new(0)
+    let dropped_12 = signals::ref_new(0)
+    let reused_12 = signals::ref_new(0)
+    let reused_13 = signals::ref_new(0)
+    let reused_13_getter : signals::Ref[Option[() -> Int]] = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(vp : View) {
+        vp.width(320.0).height(400.0)
+        vp.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(v : View, k : Int) { v.height(40.0).words("row \{k}") |> ignore },
+          est=40.0,
+          at_once=true,
+          reused=fn(k : Int) { if k == 12 || k == 13 || k == 17 { Some(1) } else { Some(0) } },
+          make_reused=fn(row : View, key : () -> Int) {
+            let init_k = signals::untracked(key)
+            made.v += 1
+            row.owns(fn() {
+              dropped.v += 1
+              if init_k == 12 { dropped_12.v += 1 }
+            })
+            row.on_reused(fn() {
+              if init_k == 12 { reused_12.v += 1 }
+              if init_k == 13 {
+                reused_13.v += 1
+                reused_13_getter.v = Some(key)
+              }
+            })
+            row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+          },
+          keep_alive=fn() { kept.get() },
+        ) |> ignore
+      }) |> ignore
+    })
+    tree.frame(320.0, 400.0, now=0.0)
+    tree.begin_frame_budget(1000.0, fn() { 0.0 })
+    // Batch 1: replace visible key 8 with 500, delete key 12, and clear kept.
+    signals::batch(fn() {
+      let next = collections::arr_makei(80, fn(i) { i })
+      next[8] = 500
+      let filtered : Array[Int] = []
+      for k in next {
+        if k != 12 { filtered.push(k) }
+      }
+      keys.set(filtered)
+      kept.set([])
+    })
+    // Assert deleted row 12 dropped before running the next frame.
+    if dropped_12.v != 1 {
+      let label = if init_kept[0] == 12 { "12,13" } else { "13,12" }
+      abort("budgeted [\{label}] pre-frame: dropped_12=\{dropped_12.v}")
+    }
+    // Before running a frame, activate key 17 (same kind=1), then render.
+    kept.set([17])
+    tree.frame(320.0, 400.0, now=16.0)
+    tree.end_frame_budget()
+    let got_13_key = match reused_13_getter.v {
+      Some(g) => signals::untracked(g)
+      Option::None => -1
+    }
+    if reused_13.v != 1 || got_13_key != 17 || reused_12.v != 0 || dropped_12.v != 1 {
+      let label = if init_kept[0] == 12 { "12,13" } else { "13,12" }
+      abort("budgeted [\{label}]: reused_13=\{reused_13.v} (key=\{got_13_key}), reused_12=\{reused_12.v}, dropped_12=\{dropped_12.v}")
+    }
+    tree.dispose()
+    if dropped.v != made.v { abort("budgeted test leaked blocks") }
+  }
+  if signals::live_node_count() != base { abort("budgeted test leaked signals") }
+}
+
+test "list_window spare hold: dead same-key spare entry is skipped for live spare reuse" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(80, fn(i) { i })
+  let kept = signals::signal([50, 51])
+  let scroll = Scroll::list()
+  let made = signals::ref_new(0)
+  let dropped = signals::ref_new(0)
+  let reused_51 = signals::ref_new(0)
+  let reused_51_getter : signals::Ref[Option[() -> Int]] = signals::ref_new(Option::None)
+  let row_50 : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(vp : View) {
+      vp.width(320.0).height(400.0)
+      vp.scrolls_window(
+        scroll,
+        fn() { keys },
+        fn(v : View, k : Int) { v.height(40.0).words("row \{k}") |> ignore },
+        est=40.0,
+        at_once=true,
+        reused=fn(k : Int) { if k == 50 || k == 51 { Some(1) } else { Some(0) } },
+        make_reused=fn(row : View, key : () -> Int) {
+          let init_k = signals::untracked(key)
+          made.v += 1
+          if init_k == 50 { row_50.v = Some(row) }
+          row.owns(fn() { dropped.v += 1 })
+          row.on_reused(fn() {
+            if init_k == 51 {
+              reused_51.v += 1
+              reused_51_getter.v = Some(key)
+            }
+          })
+          row.height(40.0).words(fn() { "row \{key()}" }) |> ignore
+        },
+        keep_alive=fn() { kept.get() },
+      ) |> ignore
+    }) |> ignore
+  })
+  tree.frame(320.0, 400.0, now=0.0)
+  // Park both 50 and 51 into spare[1] while keeping both keys in the list.
+  kept.set([])
+  tree.frame(320.0, 400.0, now=16.0)
+  // Kill only row 50's parked block, leaving row 51 alive in spare[1].
+  match row_50.v {
+    Some(v) => v.let_go()
+    Option::None => abort("missing row 50")
+  }
+  let m0 = made.v
+  let r51 = reused_51.v
+  kept.set([50])
+  tree.frame(320.0, 400.0, now=32.0)
+  let got_51_key = match reused_51_getter.v {
+    Some(g) => signals::untracked(g)
+    Option::None => -1
+  }
+  if made.v - m0 != 0 || reused_51.v - r51 != 1 || got_51_key != 50 {
+    abort("dead same-key spare blocked live reuse: +made=\{made.v - m0}, reused_51=\{reused_51.v - r51}, key=\{got_51_key}")
+  }
+  tree.dispose()
+  if dropped.v != made.v || signals::live_node_count() != base { abort("dead same-key spare test leaked") }
+}
