@@ -272,35 +272,6 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
 }
 
 ///|
-/// What its parts keep now, by path, as the block it is of (node `root`) leaves the key it shows (put by, let go, or
-/// taken for another): how far each that scrolls is (stopped there: nothing goes on by itself in a block out of sight),
-/// those scrolled past half a point; each switch not at its default.
-fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections::OrderedMap[String, Double], collections::OrderedMap[String, Bool]) {
-  let xs : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-  let bools : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for e in self.scrolls.to_array() {
-    let (at, part_1) = e; let (v, s) = part_1
-    guard v.alive() else { continue }
-    let x = s.rebind_take()
-    if x > 0.5 {
-      xs.set(tree.reused_path(root, at), x)
-    }
-  }
-  for e in self.bools.to_array() {
-    let (at, part_2) = e; let (v, sigs) = part_2
-    guard v.alive() else { continue }
-    let path = tree.reused_path(root, at)
-    for i, sb in sigs {
-      let now = sb.0.untracked()
-      if now != sb.1 {
-        bools.set(path + "#" + i.to_string(), now)
-      }
-    }
-  }
-  (xs, bools)
-}
-
-///|
 /// Merges this block's currently registered scroll and bool paths into `kept[k]`,
 /// preserving entries for paths this block does not own. Removes `k` from `kept`
 /// when all paths return to default. Returns whether `kept[k]` changed.
@@ -533,7 +504,7 @@ fn Scroll::rebind_still(self : Scroll) -> Unit {
 }
 
 ///|
-/// As the block of a page's list it is in leaves the key it shows (ReusedSlot::taken): where it is at the logic's
+/// As the block of a page's list it is in leaves the key it shows (ReusedSlot::keep_into): where it is at the logic's
 /// moment, stopped there, quietly.
 fn Scroll::rebind_take(self : Scroll) -> Double {
   let t = match self.host {
