@@ -125,6 +125,15 @@ static NSDictionary *system_event_until(NSString *kind, int32_t request, double 
   return nil;
 }
 
+// Poll run loop sources immediately (returnAfterSourceHandled=true) up to a wall-clock
+// deadline so completed WebKit/dispatch callbacks never stall behind coalesced timer ticks.
+static void views_pump_until(BOOL (^done)(void), double secs) {
+  CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + secs;
+  while (!done() && CFAbsoluteTimeGetCurrent() < end) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+  }
+}
+
 @interface MBFakeSnapshotWeb : NSObject
 @property(nonatomic, strong) NSMutableArray<void (^)(PImage *, NSError *)> *handlers;
 @end
@@ -903,7 +912,7 @@ static void set_cookie(WKWebsiteDataStore *store, NSString *name, NSString *valu
   [store.httpCookieStore setCookie:c completionHandler:^{
     done = YES;
   }];
-  for (int i = 0; i < 200 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return done; }, 10.0);
   CHECK(done);
 }
 
@@ -913,7 +922,7 @@ static int cookies_of(WKWebsiteDataStore *store) {
   [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
     n = (int)all.count;
   }];
-  for (int i = 0; i < 200 && n < 0; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return n >= 0; }, 10.0);
   return n;
 }
 
@@ -1026,8 +1035,8 @@ static void run_browser_more(void) {
     CHECK(deleting(@"carol"));
     // removeDataOfTypes: completes asynchronously in WebKit's NetworkProcess; wait for cookies to drain.
     int carol_left = cookies_of(carol);
-    for (int i = 0; i < 200 && carol_left > 0; i++) {
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 10.0; carol_left > 0 && CFAbsoluteTimeGetCurrent() < end;) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
       carol_left = cookies_of(carol);
     }
     CHECK(carol_left == 0);
@@ -1045,7 +1054,7 @@ static void run_browser_more(void) {
     mb_host_view_close(p5);
   }
   // (deleted once WebKit has let go of it: waited on, not guessed)
-  for (int i = 0; i < 200 && deleting(@"carol"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return !deleting(@"carol"); }, 10.0);
   CHECK(!deleting(@"carol") && browser_stores[browser_store_key(@"carol", YES)] == nil);
   @autoreleasepool {
     // deleted: kept on the device anew, with nothing of the old sign-in's, the run's store of the new one untouched
@@ -1064,7 +1073,7 @@ static void run_browser_more(void) {
   // in this process aside
   mb_host_browser_drop_partition(u16(@"dave"));
   CHECK(deleting(@"dave"));
-  for (int i = 0; i < 200 && deleting(@"dave"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return !deleting(@"dave"); }, 10.0);
   CHECK(!deleting(@"dave"));
   // dropped again while its deletion is under way: one deletion at a time, done again after (what it did may be what
   // was before the second drop), then no longer being deleted
@@ -1072,7 +1081,7 @@ static void run_browser_more(void) {
   mb_host_browser_drop_partition(u16(@"frank"));
   NSString *frank = browser_store_id(@"frank").UUIDString;
   if (@available(macOS 14.0, *)) CHECK([browser_deleting_now containsObject:frank] && browser_drops_of[frank].intValue == 2);
-  for (int i = 0; i < 200 && deleting(@"frank"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return !deleting(@"frank"); }, 10.0);
   CHECK(!deleting(@"frank") && ![browser_deleting_now containsObject:frank] && ![browser_tombstones() containsObject:frank]);
   // a run that ended before its deletion was done (its tombstone left, a cookie still in the store): the next run
   // never takes it up again, deletes it as it starts using browsers, and keeps it anew once that is done
@@ -1086,7 +1095,7 @@ static void run_browser_more(void) {
     int32_t g1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"gina\",\"persistent\":true}"));
     CHECK(g1 > 0 && !views[@(g1)].persistent && deleting(@"gina"));
     mb_host_view_close(g1);
-    for (int i = 0; i < 200 && deleting(@"gina"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    views_pump_until(^BOOL { return !deleting(@"gina"); }, 10.0);
     CHECK(!deleting(@"gina") && ![browser_tombstones() containsObject:gina]);
     @autoreleasepool {
       int32_t g2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"gina\",\"persistent\":true}"));
@@ -1095,7 +1104,7 @@ static void run_browser_more(void) {
     }
   }
   for (NSString *p in @[ @"carol", @"erin", @"gina" ]) mb_host_browser_drop_partition(u16(p));
-  for (int i = 0; i < 200 && browser_deleting.count; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return browser_deleting.count == 0; }, 10.0);
   CHECK(browser_deleting.count == 0);
   for (NSString *p in mine) CHECK(![browser_tombstones() containsObject:browser_store_id(p).UUIDString]);
   mb_host_view_close(p2);
@@ -1273,7 +1282,7 @@ static NSDictionary *dl_load(MBNative *v, int port, NSString *path, double secs,
   CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), idle = 0;
   BOOL saw_loading = v.web.loading;
   while (v.said.count == 0 && CFAbsoluteTimeGetCurrent() - start < secs) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
     if (v.web.loading) {
       saw_loading = YES;
       idle = 0;
@@ -1323,8 +1332,7 @@ static void run_download_choices(int port, NSString *home) {
   int32_t vid = mb_host_view_open(5, u16([home stringByAppendingString:@"\n{\"download_ask\":true}"]));
   MBNative *v = views[@(vid)];
   CHECK(vid > 0 && v.downloads);
-  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); v.web.loading && CFAbsoluteTimeGetCurrent() - t < 5;)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return !v.web.loading; }, 5.0);
   for (NSString *path in @[ @"/att", @"/blob", @"/data" ]) {
     NSDictionary *ask = dl_load(v, port, path, 10, YES);
     NSNumber *key = ask[@"download_ask"];
@@ -1335,7 +1343,7 @@ static void run_download_choices(int port, NSString *home) {
     mb_host_view_tell(vid, 11, u16([NSString stringWithFormat:@"%@\n%@\nitem.bin", key, dir]));
     BOOL completed = NO, terminal = NO;
     for (CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - start < 8;) {
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
       for (NSString *line in v.said) {
         NSDictionary *e = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding]
                                                          options:0 error:nil];
@@ -1371,9 +1379,7 @@ static void run_browser_downloads(void) {
   CHECK(told > 0 && quiet > 0);
   MBNative *vt = views[@(told)], *vq = views[@(quiet)];
   CHECK(vt.downloadTold && !vq.downloadTold);
-  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
-       (vt.web.loading || vq.web.loading) && CFAbsoluteTimeGetCurrent() - t < 5;)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return !vt.web.loading && !vq.web.loading; }, 5.0);
   // an attachment, a type no web view shows, a link with `download`: cancelled, told with its http(s) address and a
   // safe name
   NSDictionary *e = dl_load(vt, port, @"/att", 10, YES);
@@ -1413,8 +1419,7 @@ static NSArray<NSHTTPCookie *> *all_cookies_of(WKWebsiteDataStore *store) {
     got = [cs copy];
     done = YES;
   }];
-  NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
-  while (!done && [end timeIntervalSinceNow] > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  views_pump_until(^BOOL { return done; }, 5.0);
   return got ?: @[];
 }
 
@@ -1432,10 +1437,11 @@ static void run_browser_set_cookies(void) {
   WKWebsiteDataStore *s1 = views[@(b1)].web.configuration.websiteDataStore;
   WKWebsiteDataStore *s2 = views[@(b2)].web.configuration.websiteDataStore;
   NSArray<NSHTTPCookie *> *c1 = nil;
-  for (int i = 0; i < 100; i++) {
+  CFAbsoluteTime c1_end = CFAbsoluteTimeGetCurrent() + 2.0;
+  for (int tries = 0; tries < 2 || (tries < 2000 && CFAbsoluteTimeGetCurrent() < c1_end); tries++) {
     c1 = all_cookies_of(s1);
     if (c1.count >= 2) break;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   CHECK(c1.count == 2);
   CHECK(all_cookies_of(s2).count == 0);
@@ -1456,11 +1462,12 @@ static void run_browser_set_cookies(void) {
                     @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"strict\"}]";
   CHECK(mb_host_browser_set_cookies(u16(@"cookie-inj"), 0, u16(json2)) == 1);
   BOOL updated = NO;
-  for (int i = 0; i < 100 && !updated; i++) {
+  CFAbsoluteTime upd_end = CFAbsoluteTimeGetCurrent() + 2.0;
+  for (int tries = 0; !updated && (tries < 2 || (tries < 2000 && CFAbsoluteTimeGetCurrent() < upd_end)); tries++) {
     for (NSHTTPCookie *c in all_cookies_of(s1)) {
       if ([c.name isEqualToString:@"sid"] && [c.value isEqualToString:@"v2"]) updated = YES;
     }
-    if (!updated) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    if (!updated) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   CHECK(updated);
 
@@ -1472,7 +1479,7 @@ static void run_browser_set_cookies(void) {
   CHECK(sidCookie != nil);
   __block BOOL deleted = NO;
   [s1.httpCookieStore deleteCookie:sidCookie completionHandler:^{ deleted = YES; }];
-  for (int i = 0; i < 100 && !deleted; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return deleted; }, 2.0);
   CHECK(deleted);
   int32_t b1b = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"cookie-inj\"}"));
   CHECK(b1b > 0);
@@ -1503,8 +1510,8 @@ static void run_browser_set_cookies(void) {
   // 5. browser_drop_partition wipes injected cookies cleanly.
   mb_host_browser_drop_partition(u16(@"cookie-inj"));
   int left = (int)all_cookies_of(s1).count;
-  for (int i = 0; i < 200 && left > 0; i++) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 10.0; left > 0 && CFAbsoluteTimeGetCurrent() < end;) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
     left = (int)all_cookies_of(s1).count;
   }
   CHECK(left == 0);
@@ -1521,11 +1528,12 @@ static void run_browser_set_cookies(void) {
   CHECK(pb > 0);
   WKWebsiteDataStore *ps = views[@(pb)].web.configuration.websiteDataStore;
   BOOL sawPsid = NO;
-  for (int i = 0; i < 100 && !sawPsid; i++) {
+  CFAbsoluteTime psid_end = CFAbsoluteTimeGetCurrent() + 2.0;
+  for (int tries = 0; !sawPsid && (tries < 2 || (tries < 2000 && CFAbsoluteTimeGetCurrent() < psid_end)); tries++) {
     for (NSHTTPCookie *c in all_cookies_of(ps)) {
       if ([c.name isEqualToString:@"psid"] && [c.value isEqualToString:@"pv1"]) sawPsid = YES;
     }
-    if (!sawPsid) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    if (!sawPsid) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   CHECK(sawPsid);
   mb_host_browser_drop_partition(u16(ppart));
@@ -1550,7 +1558,7 @@ static void run_browser_set_cookies(void) {
       created_noexist = [ids containsObject:noexist_uuid];
       fetched_ids = YES;
     }];
-    for (int i = 0; i < 250 && !fetched_ids; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    views_pump_until(^BOOL { return fetched_ids; }, 5.0);
     CHECK(fetched_ids && !created_noexist);
 
     // 7b. Unspecified SameSite policy reports "unspecified" rather than silently claiming "lax".
@@ -1886,7 +1894,7 @@ static void run_stream_leaves(void) {
   CHECK(!vb.hidden);
   mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   CHECK(!vb.hidden);
-  for (int i = 0; i < 200 && !vb.hidden; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return vb.hidden; }, 4.0);
   CHECK(vb.hidden && !va.hidden);
   // its corners round, then gone, then back square: square, whatever it was told on its way out
   for (int round = 1; round >= 0; round--) {
@@ -2286,8 +2294,8 @@ static void run_page_site_leave(void) {
   CHECK(opener > 0);
   MBNative *vo = views[@(opener)];
   NSDictionary *opened = nil;
-  for (int i = 0; i < 200 && !opened; i++) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 10.0; !opened && CFAbsoluteTimeGetCurrent() < end;) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
     for (NSString *said in vo.said) {
       NSDictionary *e = [NSJSONSerialization JSONObjectWithData:[said dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
       if (e[@"leave"]) opened = e;
@@ -2680,14 +2688,13 @@ static NSString *page_eval(MBNative *v, NSString *js) {
             out = [r isKindOfClass:NSString.class] ? r : @"";
             done = YES;
           }];
-  for (int i = 0; i < 200 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return done; }, 10.0);
   return out ?: @"";
 }
 
 // What browser `v` said, each as JSON, once at least `n` came or `secs` went by.
 static NSArray<NSDictionary *> *said_wait(MBNative *v, NSUInteger n, double secs) {
-  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); v.said.count < n && CFAbsoluteTimeGetCurrent() - t < secs;)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return v.said.count >= n; }, secs);
   NSMutableArray<NSDictionary *> *out = [NSMutableArray new];
   for (NSString *s in v.said) {
     id o = [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
@@ -2717,7 +2724,7 @@ static void run_browser_bridge(void) {
   CHECK(d > 0);
   MBNative *dv = views[@(d)];
   CHECK(dv && !dv.browserBridge && !dv.browserBridged && dv.web.configuration.userContentController.userScripts.count == 0);
-  for (int i = 0; i < 300 && (dv.web.loading || !dv.there); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return !dv.web.loading && dv.there; }, 15.0);
   CHECK([page_eval(dv, @"(typeof window.invarHost)+'|'+(typeof (window.webkit&&window.webkit.messageHandlers&&"
                        @"window.webkit.messageHandlers.invar))+'|'+window.__pageSaw") isEqualToString:@"undefined|undefined|undefined|undefined|undefined"]);
   mb_host_view_tell(d, 1, u16(@"document.title='ran'"));
@@ -2762,11 +2769,12 @@ static void run_browser_bridge(void) {
   int32_t p = mb_host_view_open(5, u16(arg));
   MBNative *pv = views[@(p)];
   CHECK(p > 0 && pv && !pv.browserBridge && pv.browserBridged && pv.web.configuration.userContentController.userScripts.count == 1);
-  for (int i = 0; i < 300 && (pv.web.loading || !pv.there); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return !pv.web.loading && pv.there; }, 15.0);
   CHECK([page_eval(pv, @"(typeof window.__preloadRan)+'|'+(typeof window.invarHost)") isEqualToString:@"number|undefined"]);
   mb_host_view_tell(p, 1, u16(@"document.title='ran'"));
-  for (int i = 0; i < 40 && ![page_eval(pv, @"document.title") isEqualToString:@"ran"]; i++)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 2.0;
+       ![page_eval(pv, @"document.title") isEqualToString:@"ran"] && CFAbsoluteTimeGetCurrent() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   CHECK([page_eval(pv, @"document.title") isEqualToString:@"ran"]);
   mb_host_view_close(p);
   // settings no host reads: refused, none opened
@@ -2834,7 +2842,7 @@ static int egress_close(EgressProbe *p) {
 // so or `secs` went by.
 static void site_serve(MBNative *v, NSDictionary<NSString *, NSString *> *pages, double secs, BOOL (^until)(void)) {
   for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
     NSArray<NSString *> *said = [v.said copy];
     [v.said removeAllObjects];
     for (NSString *s in said) {
@@ -3422,7 +3430,7 @@ static NSString *address_of(int32_t vid) { return json_of(mb_host_view_site_stat
 static BOOL address_until(int32_t vid, NSString *want, double secs) {
   for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
     if ([address_of(vid) isEqualToString:want]) return YES;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   fprintf(stderr, "  wanted %s, told %s\n", want.UTF8String, json_of(mb_host_view_site_state(vid)).description.UTF8String);
   return NO;
@@ -3436,7 +3444,7 @@ static BOOL address_stays(int32_t vid, NSString *want, double secs) {
               json_of(mb_host_view_site_state(vid)).description.UTF8String);
       return NO;
     }
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   return YES;
 }
@@ -3468,7 +3476,7 @@ static void run_browser_address(BOOL public_only) {
   {
     double stop_end = CFAbsoluteTimeGetCurrent() + 5.0;
     while (v.web.isLoading && [address_of(vid) isEqualToString:at(@"/app")] && CFAbsoluteTimeGetCurrent() < stop_end)
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
     CHECK(!v.web.isLoading && [address_of(vid) isEqualToString:at(@"/app")]);
   }
 
@@ -3491,15 +3499,17 @@ static void run_browser_address(BOOL public_only) {
   CHECK(address_stays(vid, at(@"/slow-2"), 0.4));
   js(@"history.pushState({},'','/slow-3')");
   if (!public_only) CHECK(address_until(vid, at(@"/slow-3"), 5));
-  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 0.2; CFAbsoluteTimeGetCurrent() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   mb_host_view_control(vid, 12, 0);
   CHECK(address_until(vid, at(@"/slow-3"), 5));
 
   // A redirect: only where it ends. A load that fails: nothing. The history walked: as it commits.
   load(at(@"/redir"));
-  for (int i = 0; i < 500 && ![address_of(vid) isEqualToString:at(@"/two")]; i++) {
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 5.0;
+       ![address_of(vid) isEqualToString:at(@"/two")] && CFAbsoluteTimeGetCurrent() < end;) {
     CHECK([address_of(vid) isEqualToString:at(@"/slow-3")]);
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
   }
   CHECK([address_of(vid) isEqualToString:at(@"/two")]);
   // (a refused connection, not a port WebKit itself lets nobody load, as 1: macOS 15 shows about:blank in its place, a
@@ -3508,16 +3518,17 @@ static void run_browser_address(BOOL public_only) {
   NSString *(^failed_at)(void) = ^{ return (NSString *)json_of(mb_host_view_site_state(vid))[@"error_url"]; };
   CHECK([failed_at() isEqualToString:@""]);
   load(down);
-  for (int i = 0; i < 250 && v.pageErrorKind != 1; i++) {
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 5.0;
+       v.pageErrorKind != 1 && CFAbsoluteTimeGetCurrent() < end;) {
     if (![address_of(vid) isEqualToString:at(@"/two")]) break;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   CHECK(v.pageErrorKind == 1 && address_stays(vid, at(@"/two"), 0.3));
   // (which address that was, told with the error)
   CHECK([failed_at() isEqualToString:down]);
   // (a redirect to one that fails: that one, not the one asked for)
   load(at([@"/redir-down?" stringByAppendingString:[down componentsSeparatedByString:@":"][2]]));
-  for (int i = 0; i < 250 && ![failed_at() hasSuffix:@"/redirected"]; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return [failed_at() hasSuffix:@"/redirected"]; }, 5.0);
   CHECK([failed_at() isEqualToString:[down stringByReplacingOccurrencesOfString:@"/fail" withString:@"/redirected"]] &&
         [address_of(vid) isEqualToString:at(@"/two")]);
   js(@"history.pushState({},'','/three')");
@@ -3720,8 +3731,9 @@ static void run_browser_focus_fullscreen_error(void) {
   [v.web evaluateJavaScript:@"history.pushState({}, '', '/two');" completionHandler:^(id r, NSError *e) {
     (void)r; (void)e; pushed = YES;
   }];
-  for (int i = 0; i < 100 && !pushed; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  views_pump_until(^BOOL { return pushed; }, 2.0);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 0.05; CFAbsoluteTimeGetCurrent() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   NSDictionary *st1 = json_of(mb_host_view_site_state(vid));
   CHECK([st1[@"path"] isEqualToString:@"https://example.invalid/two"]);
 
@@ -3777,7 +3789,7 @@ static double page_number(MBNative *v, NSString *js) {
     if (e && e.code != WKErrorJavaScriptResultTypeIsUnsupported) fprintf(stderr, "page: no number: %s\n", e.localizedDescription.UTF8String);
     done = YES;
   }];
-  for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return done; }, 5.0);
   if (!done) page_silent(v.web, "a number asked of it, 5 s");
   return got;
 }
@@ -3789,8 +3801,7 @@ static void run_browser_reload_past_cache(void) {
   MBNative *v = views[@(vid)];
   CHECK(port && v);
   BOOL (^loaded)(int) = ^BOOL(int asked) {
-    for (int i = 0; i < 500 && (cache_ask(0).asked < asked || v.web.loading); i++)
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    views_pump_until(^BOOL { return cache_ask(0).asked >= asked && !v.web.loading; }, 10.0);
     return cache_ask(0).asked == asked && !v.web.loading && page_number(v, @"window.ran") == 1;
   };
   CHECK(loaded(1) && cache_ask(1).asked == 1);
@@ -3852,12 +3863,14 @@ static void run_page_sound_out_of_sight(void) {
     v[k] = views[@(vid)];
     CHECK(v[k] != nil);
     mb_host_view_place(vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, 1);
-    for (int i = 0; i < 500 && !v[k].there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    MBNative *vk = v[k];
+    views_pump_until(^BOOL { return vk.there; }, 10.0);
     CHECK(v[k].there);
     page_number(v[k], @"window.c=new AudioContext();{const o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
                        "o.connect(g);g.connect(c.destination);o.start();c.resume();}0");
-    for (int i = 0; i < 100 && page_number(v[k], @"c.state=='running'?1:0") != 1; i++)
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 2.0;
+         page_number(v[k], @"c.state=='running'?1:0") != 1 && CFAbsoluteTimeGetCurrent() < end;)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   enum { SHOWN, MINIMIZED, HIDDEN, APP_HIDDEN, PUT_AWAY, BACK, CASES };
   const char *said[] = {"shown", "window minimized", "window hidden", "app hidden", "put away by the app", "shown again"};
@@ -3938,7 +3951,7 @@ static double page_number_no_gesture(MBNative *v, NSString *js) {
     done = YES;
   };
   ((void (*)(id, SEL, NSString *, void (^)(id, NSError *)))objc_msgSend)(v.web, sel, js, cb);
-  for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return done; }, 5.0);
   if (!done) page_silent(v.web, "a number asked of it without a gesture, 5 s");
   return got;
 }
@@ -3992,7 +4005,7 @@ static void run_page_needs_tap(void) {
     MBNative *v = views[@(vid)];
     CHECK(v != nil && v.kind == 2 && v.htmlLen == (int)body.length);
     mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, k != AWAY);
-    for (int i = 0; i < 1000 && !v.there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    views_pump_until(^BOOL { return v.there; }, 20.0);
     CHECK(v.there);
     if (k == AWAY) {
       // put away before anyone pressed it: confirm JS actually observed `suspend` with isActive === false, run a
@@ -4337,8 +4350,7 @@ static void run_browser_background_playback_mute(void) {
     mb_host_view_place(vp, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
     CHECK(address_until(vp, [NSString stringWithFormat:@"http://127.0.0.1:%d/one", port], 10));
     BOOL (^told)(NSString *) = ^BOOL(NSString *want) {
-      for (int i = 0; i < 500 && ![np.said containsObject:want]; i++)
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      views_pump_until(^BOOL { return [np.said containsObject:want]; }, 10.0);
       return [np.said containsObject:want];
     };
     [np.web evaluateJavaScript:@"window.c=new AudioContext();const o=c.createOscillator();o.connect(c.destination);"
@@ -4580,7 +4592,7 @@ static BOOL find_wait_sel(WKWebView *wv, NSString *wantSel, NSString *wantCtxSub
       BOOL ctxOk = wantCtxSub ? [ctx containsString:wantCtxSub] : YES;
       if (selOk && ctxOk) return YES;
     }
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
   }
   return NO;
 }
@@ -4606,7 +4618,7 @@ static void run_browser_find_in_page(void) {
   MBNative *v = views[@(vid)];
   CHECK(v != nil && v.web != nil);
   CHECK(address_until(vid, u1, 10));
-  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return v.loaded; }, 4.0);
   CHECK(v.loaded);
 
   // 1. Malformed payloads (length 1 or invalid direction) are ignored and leave state untouched.
@@ -4643,14 +4655,15 @@ static void run_browser_find_in_page(void) {
   NSString *u1b = [NSString stringWithFormat:@"http://127.0.0.1:%d/find?fresh=1", port];
   mb_host_view_site_load(vid, u16(u1b));
   CHECK(address_until(vid, u1b, 10));
-  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return v.loaded; }, 4.0);
   CHECK(v.loaded && v.findQuery == nil);
   mb_host_view_tell(vid, 9, u16(@"fno-such-hit"));
   CHECK([v.findQuery isEqualToString:@"no-such-hit"]);
   uint64_t g2 = v.findGen;
   mb_host_view_tell(vid, 9, u16(@""));
   CHECK(v.findQuery == nil && v.findGen > g2);
-  for (int i = 0; i < 15; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 0.30; CFAbsoluteTimeGetCurrent() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   CHECK([find_eval_str(v.web, @"window.getSelection().toString()") isEqualToString:@""]);
   CHECK([find_eval_str(v.web, @"String(Math.round(window.scrollY))") isEqualToString:@"0"]);
   mb_host_view_tell(vid, 9, u16(@"fneedle"));
@@ -4661,7 +4674,7 @@ static void run_browser_find_in_page(void) {
   NSString *u1c = [NSString stringWithFormat:@"http://127.0.0.1:%d/find?back=1", port];
   mb_host_view_site_load(vid, u16(u1c));
   CHECK(address_until(vid, u1c, 10));
-  for (int i = 0; i < 200 && !v.loaded; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  views_pump_until(^BOOL { return v.loaded; }, 4.0);
   CHECK(v.loaded && v.findQuery == nil);
   mb_host_view_tell(vid, 9, u16(@"bneedle"));
   CHECK([v.findQuery isEqualToString:@"needle"]);
@@ -5171,12 +5184,11 @@ static void run_web_slow_snap_ends(void) {
   mb_host_view_close(vid);
 }
 
-// Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks,
-// rebalanced so Lane A (part 1 -> part 3) and Lane B (mac_page_keys_test -> part 2 -> part 4) keep total WebKit
-// processes including mac_page_keys_test at <= 2 while WebGL shader checks run in dual-lane CI, and start parts 3
-// and 4 immediately once WebGL finishes (<= 4 total)
-// (and in single-lane CI, where LPT starts parts 1, 2, 3 immediately and runs the shorter part 4 once
-// mac_page_keys_test or part 2 frees a lane);
+// Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks in
+// LPT wave order: Wave 1 (part 1 and part 2) carries the two heaviest groups while WebGL shader checks run
+// (keeping total WebKit processes including mac_page_keys_test at <= 2), and Wave 2 (part 3 and part 4) carries
+// the two lightest balanced groups starting as soon as WebGL finishes (<= 4 total); in single-lane CI, parts 1..3
+// start immediately and part 4 waits for whichever lane mac_page_keys_test or part 2 frees first.
 // part 5 holds the pure camera/stream/look and fake-WebView snapshot/mask checks that never spawn WebKit (gated behind
 // WebGL in dual-lane CI so AVFoundation/IOSurface/NSWindow work stays out of the Chrome window, and running immediately
 // in single-lane CI).
@@ -5204,21 +5216,21 @@ static const struct {
     C(4, run_browser_set_cookies),
     C(1, run_browser_delete_cookies),
     C(2, run_browser_popups),
-    C(1, run_browser_isolated),
+    C(2, run_browser_isolated),
     C(4, run_browser_focus_fullscreen_error),
-    C(3, run_browser_address_anywhere),
-    C(4, run_browser_address_public),
+    C(1, run_browser_address_anywhere),
+    C(1, run_browser_address_public),
     C(4, run_browser_fullscreen_windows),
     C(4, run_browser_background_playback_mute),
-    C(3, run_page_sound_out_of_sight),
+    C(1, run_page_sound_out_of_sight),
     C(4, run_browser_reload_past_cache),
-    C(2, run_page_needs_tap),
-    C(3, run_page_sound_covered),
-    C(3, run_page_reader_press),
+    C(3, run_page_needs_tap),
+    C(1, run_page_sound_covered),
+    C(1, run_page_reader_press),
     C(1, run_native_view_backing),
     C(1, run_browser_dialogs),
     C(1, run_site_media_and_input),
-    C(1, run_browser_find_in_page),
+    C(4, run_browser_find_in_page),
     C(4, run_page_site_leave),
     C(4, run_unbridged_site_frames),
     C(3, run_unbridged_site_offline),
