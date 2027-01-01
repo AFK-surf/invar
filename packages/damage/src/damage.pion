@@ -469,7 +469,9 @@ pub fn Damage::next(
 /// not alias `self.units` or `self.shown` (never borrowed from `Damage`'s own scratch buffers).
 /// While stored as `self.prev`, `prev_owned` stays `false` so `Damage` allocates an exclusive buffer
 /// before mutating it in place; once displaced by a later frame, the old buffer is offered to
-/// `spare_inst`.
+/// `spare_inst`. `fills` may name grounds as they were drawn. Only a proof from
+/// the final instances that the ordinary diff must draw the whole frame can
+/// supply known damage, and never while tracking a step.
 pub fn Damage::next_taking(
   self : Damage,
   inst : FixedArray[Float],
@@ -486,6 +488,7 @@ pub fn Damage::next_taking(
   track_step~ : Bool = true,
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
+  fills? : FillChanges,
 ) -> Array[(Double, Double, Double, Double)] {
   self.next_inner(
     inst,
@@ -502,6 +505,7 @@ pub fn Damage::next_taking(
     track_step=track_step,
     shift_ok=shift_ok,
     step_skip?=step_skip,
+    fills?=fills,
     swap_ok=true,
   )
 }
@@ -522,6 +526,7 @@ fn Damage::next_inner(
   track_step~ : Bool = true,
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
+  fills? : FillChanges,
   swap_ok~ : Bool = false,
 ) -> Array[(Double, Double, Double, Double)] {
   self.whole_sub = 0
@@ -560,16 +565,25 @@ fn Damage::next_inner(
   self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty() && self.dirty_atlas.is_empty()
   self.diff_whole = false
   self.paper_moved = false
+  let fill = match fills {
+    Some(f) if same_frame && !track_step && !groups && !light_changed && known_arr.is_empty() => f.known(self, inst, count)
+    _ => None
+  }
+  let regions = match fill {
+    Some(box) => [box]
+    None => known_arr
+  }
   let out = if same_frame {
     self.changed(
       inst,
       count,
       w,
       h,
-      known_arr,
+      regions,
       light_changed,
+      from_fills=fill is Some(_),
       scale=scale,
-      shift_ok=shift_ok && known_arr.length() == 0,
+      shift_ok=shift_ok && regions.is_empty(),
       step_skip?=step_skip,
     )
   } else {
@@ -2812,6 +2826,7 @@ fn Damage::changed(
   h : Double,
   known : Array[(Double, Double, Double, Double)],
   light_changed : Bool,
+  from_fills~ : Bool = false,
   scale~ : Double = 0.0,
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
@@ -2838,7 +2853,8 @@ fn Damage::changed(
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
     if self.scratch.add_part(parts, p, orders=orders, limit=most_area) && self.scratch.parts_area(parts) > most_area {
-      self.whole_sub = 3
+      // An inferred region is still a whole diff, not caller-supplied damage.
+      self.whole_sub = if from_fills { 4 } else { 3 }
       self.why = 5
       self.step_known = false
       return [(0.0, 0.0, -1.0, -1.0)]

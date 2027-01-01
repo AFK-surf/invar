@@ -1,0 +1,48 @@
+import "damage"
+import "signals"
+import "view"
+
+test "fill changes: scaled and faded grounds followed by a quiet frame and a small edit" {
+  let alpha = signals::signal(0.7)
+  let size = signals::signal(0.96)
+  let mark = signals::signal(0.4)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().bg(0xFFFFFFFFL)
+    for _ in 0..<3 {
+      root.box(fn(row) {
+        row.size(240.0, 80.0).r(6.0).bg(0xAACCEEFFL).alpha(alpha).scale(size)
+        row.box(fn(dot) {
+          dot.size(10.0, 10.0).bg(0x224466FFL).alpha(mark)
+        })
+      })
+    }
+  }, w=240.0, h=240.0, scale=2.0)
+  let full = damage::Damage::new()
+  for i in 0..<7 {
+    match i {
+      1 => alpha.set(0.8)
+      3 => mark.set(0.6)
+      4 => size.set(0.92)
+      6 => alpha.set(1.0)
+      _ => ()
+    }
+    if i > 0 { t.frame() }
+    let (a, n, clear) = t.presented()
+    let parts = full.next(a, n, 240.0, 240.0, 2.0, clear.0, clear.1, clear.2, track_step=false, shift_ok=true)
+    debug_assert(presented.why() == full.why() && presented.whole_reason() == full.whole_reason(), "frame \{i} reason \{presented.why()} / \{presented.whole_reason()} vs \{full.why()} / \{full.whole_reason()} for \{n}")
+    debug_assert(presented.shift() is None && full.shift() is None, "no shift")
+    guard presented.last_frame() is Some(kept) else {
+      debug_assert(false, "nothing kept")
+      continue
+    }
+    debug_assert(n == kept.1 && bs_bits_equal(a, kept.0, n * inst_size), "frame kept")
+    if i == 1 || i == 4 || i == 6 {
+      debug_assert(presented_share.v == 1.0 && full.why() == 5, "changed grounds fill the window")
+    } else if i == 2 || i == 5 {
+      debug_assert(parts.is_empty() && presented_share.v == 0.0, "nothing left to redraw")
+    } else if i == 3 {
+      debug_assert(!parts.is_empty() && presented_share.v > 0.0 && presented_share.v < 0.5, "small edits stay local")
+    }
+  }
+  t.dispose()
+}

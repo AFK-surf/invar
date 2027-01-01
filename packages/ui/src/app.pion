@@ -1424,6 +1424,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.moved_place()
   c.detach_inst()
   c.ninst = 0
+  c.fill_changes.clear()
   // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
   c.reveal.replayed = false
   // (and whether it draws the picture kept of it: Ctx::reveal_snapshot_paint says so as it does)
