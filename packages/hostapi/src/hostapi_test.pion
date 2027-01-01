@@ -515,9 +515,25 @@ test "system_said JSON decoding and NavBar JSON serialization + dedup" {
     _ => ()
   }
   debug_assert(checked_dots, "verified groups[0].items[0].dot and menu[0..1].dot JSON paths")
+  debug_assert(!sent[0].contains("\"action_wash\""), "default nav_bar(bar) omits action_wash")
+  debug_assert(sent[0] == bar.to_json(), "default nav_bar(bar) JSON matches bar.to_json()")
+
+  // Toggling action_wash=false must bypass nav_said dedup and append `"action_wash":false`.
+  let nb_no_wash = nav_bar(bar, action_wash=false)
+  debug_assert(nb_no_wash, "nav_bar(bar, action_wash=false) returns true")
+  debug_assert(sent.length() == 2, "action_wash=false triggers resend")
+  debug_assert(sent[1].contains("\"action_wash\":false"), "action_wash=false emits JSON field")
+  let nb_no_wash_dup = nav_bar(bar, action_wash=false)
+  debug_assert(nb_no_wash_dup && sent.length() == 2, "repeated action_wash=false deduped")
+
+  // Toggling back to default action_wash=true must resend and omit `"action_wash"`.
+  let nb_wash_back = nav_bar(bar)
+  debug_assert(nb_wash_back && sent.length() == 3, "action_wash=true after false triggers resend")
+  debug_assert(!sent[2].contains("\"action_wash\""), "restored action_wash=true omits JSON field")
+
   nav_bar_again()
   let _ = nav_bar(bar)
-  debug_assert(sent.length() == 2, "nav_bar_again forces resend")
+  debug_assert(sent.length() == 4, "nav_bar_again forces resend")
   set_host(Host::noop())
 }
 

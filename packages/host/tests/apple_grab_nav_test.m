@@ -1246,6 +1246,61 @@ static void test_ios_nav_more_art_kept(void) {
   CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, nil, NO, ink));
 }
 
+static void test_ios_nav_bar_hidden_and_action_style(void) {
+  // Non-empty bar is always visible on both standard iPhone and vertical-bar hosts.
+  CHECK(!mb_ios_nav_bar_hidden(NO, NO, 1, NO));
+  CHECK(!mb_ios_nav_bar_hidden(NO, YES, 1, YES));
+  CHECK(!mb_ios_nav_bar_hidden(YES, NO, 2, NO));
+  CHECK(!mb_ios_nav_bar_hidden(YES, YES, 1, YES));
+
+  // Standard iPhone (`isVerticalBar == NO`): empty bar is always hidden so it never reserves top safe area.
+  CHECK(mb_ios_nav_bar_hidden(NO, NO, 0, NO));
+  CHECK(mb_ios_nav_bar_hidden(NO, NO, 0, YES));
+  CHECK(mb_ios_nav_bar_hidden(NO, YES, 0, NO));
+  CHECK(mb_ios_nav_bar_hidden(NO, YES, 0, YES));
+
+  // Vertical-bar host (`isVerticalBar == YES`): empty bar stays visible except when `bare && hasTitle`.
+  CHECK(!mb_ios_nav_bar_hidden(YES, NO, 0, NO));
+  CHECK(!mb_ios_nav_bar_hidden(YES, NO, 0, YES));
+  CHECK(!mb_ios_nav_bar_hidden(YES, YES, 0, NO));
+  CHECK(mb_ios_nav_bar_hidden(YES, YES, 0, YES));
+
+  // Prominent action tab style refresh: triggers on first init, wash toggle, or ink/accent change.
+  CHECK(mb_ios_nav_action_style_changed(NO, YES, YES, 0x112233FFULL, 0x112233FFULL));
+  CHECK(!mb_ios_nav_action_style_changed(YES, YES, YES, 0x112233FFULL, 0x112233FFULL));
+  CHECK(!mb_ios_nav_action_style_changed(YES, NO, NO, 0xFFFFFFFFULL, 0xFFFFFFFFULL));
+  CHECK(mb_ios_nav_action_style_changed(YES, YES, NO, 0x112233FFULL, 0x112233FFULL));
+  CHECK(mb_ios_nav_action_style_changed(YES, NO, YES, 0x112233FFULL, 0x112233FFULL));
+  CHECK(mb_ios_nav_action_style_changed(YES, NO, NO, 0x000000FFULL, 0xFFFFFFFFULL));
+  CHECK(mb_ios_nav_action_style_changed(YES, YES, YES, 0x007AFFFFULL, 0x0A84FFFFULL));
+
+  // Action wash boolean parsing: only explicit JSON boolean `false` (`@NO` / `kCFBooleanFalse`) disables wash.
+  CHECK(mb_ios_nav_action_wash_enabled(nil));
+  CHECK(mb_ios_nav_action_wash_enabled(@YES));
+  CHECK(!mb_ios_nav_action_wash_enabled(@NO));
+  CHECK(mb_ios_nav_action_wash_enabled([NSNull null]));
+  CHECK(mb_ios_nav_action_wash_enabled(@[]));
+  CHECK(mb_ios_nav_action_wash_enabled(@{}));
+  CHECK(mb_ios_nav_action_wash_enabled(@0));
+  CHECK(mb_ios_nav_action_wash_enabled(@"junk"));
+
+  NSError *jsonErr = nil;
+  NSDictionary *jFalse = [NSJSONSerialization JSONObjectWithData:[@"{\"action_wash\":false}" dataUsingEncoding:NSUTF8StringEncoding]
+                                                         options:0 error:&jsonErr];
+  CHECK(jsonErr == nil && [jFalse isKindOfClass:NSDictionary.class]);
+  CHECK(!mb_ios_nav_action_wash_enabled(jFalse[@"action_wash"]));
+
+  NSDictionary *jZero = [NSJSONSerialization JSONObjectWithData:[@"{\"action_wash\":0}" dataUsingEncoding:NSUTF8StringEncoding]
+                                                        options:0 error:&jsonErr];
+  CHECK(jsonErr == nil && [jZero isKindOfClass:NSDictionary.class]);
+  CHECK(mb_ios_nav_action_wash_enabled(jZero[@"action_wash"]));
+
+  NSDictionary *jNull = [NSJSONSerialization JSONObjectWithData:[@"{\"action_wash\":null}" dataUsingEncoding:NSUTF8StringEncoding]
+                                                        options:0 error:&jsonErr];
+  CHECK(jsonErr == nil && [jNull isKindOfClass:NSDictionary.class]);
+  CHECK(mb_ios_nav_action_wash_enabled(jNull[@"action_wash"]));
+}
+
 int main(void) {
   @autoreleasepool {
     test_apple_grab();
@@ -1253,6 +1308,7 @@ int main(void) {
     test_ios_nav_state();
     test_ios_nav_overflow();
     test_ios_nav_more_art_kept();
+    test_ios_nav_bar_hidden_and_action_style();
   }
   if (!failed) printf("apple_grab_nav_test: ok\n");
   return failed;

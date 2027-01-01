@@ -79,6 +79,10 @@ fn nav_item_json(i : NavItem) -> codec::Json {
 ///|
 /// The bars as JSON for the host (ios_app.m mb_host_nav_bar).
 pub fn NavBar::to_json(self : NavBar) -> String {
+  self.to_json_with_wash(true)
+}
+
+fn NavBar::to_json_with_wash(self : NavBar, action_wash : Bool) -> String {
   let groups : Array[codec::Json] = Array::with_capacity(self.groups.length())
   for g in self.groups {
     let items : Array[codec::Json] = Array::with_capacity(g.items.length())
@@ -117,6 +121,9 @@ pub fn NavBar::to_json(self : NavBar) -> String {
       codec::Json::number((self.chosen_ink & 0xFFL).to_double() / 255.0),
     ])))
   }
+  if !action_wash {
+    fields.push(("action_wash", codec::Json::boolean(false)))
+  }
   let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array(fields))
   j.stringify()
 }
@@ -128,15 +135,16 @@ pub fn NavBar::to_json(self : NavBar) -> String {
 ///|
 /// The system's controls as `bar` has them, where the host has them: true when it shows them (the app then draws none
 /// of its own for them), false where it has none. Said to the host only as it changes, whatever the frames.
-pub fn nav_bar(bar : NavBar) -> Bool {
+/// Set `action_wash=false` to render the prominent action tab on clear untinted glass with `ink` instead of an accent wash.
+pub fn nav_bar(bar : NavBar, action_wash~ : Bool = true) -> Bool {
   // (compared as it is, written out only as it changes: the frames hand it each time, the host rarely needs it)
   match nav_said.v {
-    Some((was, shown)) if was == bar => return shown
+    Some((was, was_wash, shown)) if was == bar && was_wash == action_wash => return shown
     _ => ()
   }
   // (timed as a part of the frame's build, only where it is handed: unchanged, nothing is timed)
-  let shown = work_part(fn() { "build/nav_bar" }, fn() { nv_bar(bar.to_json()) }) != 0
-  nav_said.v = Some((bar, shown))
+  let shown = work_part(fn() { "build/nav_bar" }, fn() { nv_bar(bar.to_json_with_wash(action_wash)) }) != 0
+  nav_said.v = Some((bar, action_wash, shown))
   shown
 }
 

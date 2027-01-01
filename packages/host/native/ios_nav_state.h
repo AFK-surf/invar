@@ -1,5 +1,6 @@
 // Pure Foundation/CoreGraphics state helpers for ios_nav.h, kept UIKit-free so macOS unit tests can verify them.
 #import <CommonCrypto/CommonDigest.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <math.h>
@@ -252,6 +253,29 @@ static inline NSString *mb_ios_nav_floating_item_key(NSDictionary *d, uint64_t i
 // Whether a tint/ink color value needs to be applied to UIKit (always true before initialization, then only on change).
 static inline BOOL mb_ios_nav_color_changed(BOOL initialized, uint64_t prevVal, uint64_t nextVal) {
   return !initialized || prevVal != nextVal;
+}
+
+// Whether a tab slot's UINavigationBar should be hidden. Non-empty bars are always shown;
+// on vertical-bar hosts (iOS 27.1+), empty bars stay shown unless `bare && hasTitle` so the
+// side column clears stale items; on standard iPhones, empty bars hide immediately so they do
+// not reserve top navigation bar safe area.
+static inline BOOL mb_ios_nav_bar_hidden(BOOL isVerticalBar, BOOL bare, NSUInteger itemCount, BOOL hasTitle) {
+  if (itemCount > 0) return NO;
+  if (isVerticalBar) return bare && hasTitle;
+  return YES;
+}
+
+// Whether the prominent action tab's glass wash is enabled. Defaults to YES unless the JSON field
+// is explicitly boolean `false` (`kCFBooleanFalse`), safely ignoring `nil`, `NSNull`, numbers, strings,
+// arrays, or dictionaries without throwing unrecognized-selector exceptions.
+static inline BOOL mb_ios_nav_action_wash_enabled(id value) {
+  return value != (id)kCFBooleanFalse;
+}
+
+// Whether the prominent action tab's glyph image or glass wash needs refreshing in place without rebuilding tabs.
+static inline BOOL mb_ios_nav_action_style_changed(BOOL initialized, BOOL prevWash, BOOL nextWash,
+                                                   uint64_t prevVal, uint64_t nextVal) {
+  return !initialized || prevWash != nextWash || prevVal != nextVal;
 }
 
 // Single source of truth for matching a tab bar platter rect against `[UITab frameInView:]` in root coordinates
