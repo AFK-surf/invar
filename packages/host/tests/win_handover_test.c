@@ -86,7 +86,13 @@ static void one_run(void) {
   a_start s[2];
   memset(s, 0, sizeof s);
   for (int i = 0; i < 2; i++) s[i].thread = CreateThread(NULL, 0, start_main, &s[i], 0, NULL);
-  expect("two starts wait for it", !over(&s[0], 200) && !over(&s[1], 0) && looked > 2);
+  for (ULONGLONG began = GetTickCount64();
+       InterlockedCompareExchange(&looked, 0, 0) <= 2 && GetTickCount64() - began < 5000;) {
+    if (over(&s[0], 0) || over(&s[1], 0)) break;
+    Sleep(10);
+  }
+  int polled = InterlockedCompareExchange(&looked, 0, 0) > 2;
+  expect("two starts wait for it", polled && !over(&s[0], 200) && !over(&s[1], 0));
   CloseHandle(going);
   CloseHandle(going_up);
   HANDLE both[2] = {s[0].thread, s[1].thread};
