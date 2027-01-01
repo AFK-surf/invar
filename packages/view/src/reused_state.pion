@@ -301,6 +301,92 @@ fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections
 }
 
 ///|
+/// Merges this block's currently registered scroll and bool paths into `kept[k]`,
+/// preserving entries for paths this block does not own. Removes `k` from `kept`
+/// when all paths return to default. Returns whether `kept[k]` changed.
+fn ReusedSlot::keep_into[K : collections::Hash + Eq + collections::MapKey](
+  self : ReusedSlot,
+  tree : Tree,
+  root : Int,
+  kept : ReusedKept[K],
+  k : K,
+) -> Bool {
+  let prev_xs = kept.xs.get(k)
+  let prev_bools = kept.bools.get(k)
+  let mut xs : Option[collections::OrderedMap[String, Double]] = prev_xs
+  let mut bools : Option[collections::OrderedMap[String, Bool]] = prev_bools
+  let mut changed = false
+  for e in self.scrolls.to_array() {
+    let (at, part_1) = e; let (v, s) = part_1
+    guard v.alive() else { continue }
+    let x = s.rebind_take()
+    let path = tree.reused_path(root, at)
+    if x > 0.5 {
+      let m = match xs {
+        Some(existing) => existing
+        Option::None => {
+          let created : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+          xs = Some(created)
+          created
+        }
+      }
+      let same = match collections::ordered_map_get_mapkey(m, path) {
+        Some(prev) => prev == x
+        Option::None => false
+      }
+      if !same {
+        m.set(path, x)
+        changed = true
+      }
+    } else if xs is Some(m) && collections::ordered_map_contains_mapkey(m, path) {
+      m.remove(path)
+      changed = true
+    }
+  }
+  for e in self.bools.to_array() {
+    let (at, part_2) = e; let (v, sigs) = part_2
+    guard v.alive() else { continue }
+    let path = tree.reused_path(root, at)
+    for i, sb in sigs {
+      let key_path = path + "#" + i.to_string()
+      let now = sb.0.untracked()
+      if now != sb.1 {
+        let m = match bools {
+          Some(existing) => existing
+          Option::None => {
+            let created : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+            bools = Some(created)
+            created
+          }
+        }
+        let same = match collections::ordered_map_get_mapkey(m, key_path) {
+          Some(prev) => prev == now
+          Option::None => false
+        }
+        if !same {
+          m.set(key_path, now)
+          changed = true
+        }
+      } else if bools is Some(m) && collections::ordered_map_contains_mapkey(m, key_path) {
+        m.remove(key_path)
+        changed = true
+      }
+    }
+  }
+  guard changed else { return false }
+  let out_xs = match xs {
+    Some(m) => m
+    Option::None => collections::ordered_map_new()
+  }
+  let out_bools = match bools {
+    Some(m) => m
+    Option::None => collections::ordered_map_new()
+  }
+  kept.keep(k, out_xs, out_bools)
+  true
+}
+
+///|
 /// Stops live scrolls in this block without overwriting `ReusedKept`.
 fn ReusedSlot::stop_scrolls(self : ReusedSlot) -> Unit {
   for e in self.scrolls.to_array() {

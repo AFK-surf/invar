@@ -1,0 +1,959 @@
+import "collections"
+import "signals"
+
+fn dyn_reused_has_word(tree : Tree, word : String) -> Bool {
+  for d in tree.drawn() {
+    if d.words == word && d.h > 0.0 {
+      return true
+    }
+  }
+  false
+}
+
+fn dyn_reused_kids_count(tree : Tree, at : Int) -> Int {
+  let mut c = 0
+  let k0 = tree.kid0(at)
+  if k0 >= 0 {
+    return 1
+  }
+  for k in tree.nodes[at].kids_arr() {
+    if k >= 0 && k < tree.nodes.length() && tree.nodes[k].is_live() {
+      c += 1
+    }
+  }
+  c
+}
+
+test "list_window dynamic reused: None at creation and first mount promotes into spare pool after settling" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let animating : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  animating.set(0, true)
+  let scroll = Scroll::list()
+  let plain_made = signals::ref_new(0)
+  let plain_dropped = signals::ref_new(0)
+  let plain_left = signals::ref_new(0)
+  let plain_had_struct_box = signals::ref_new(false)
+  let reused_made = signals::ref_new(0)
+  let reused_dropped = signals::ref_new(0)
+  let reused_hits = signals::ref_new(0)
+  let row0_slot = signals::ref_new(-1)
+  let row0_reused_kind : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        plain_made.v += 1
+        if k == 0 {
+          plain_had_struct_box.v = row.tree.nodes[row.at].draw_flag(node_structure_box)
+          if row.live() is Some(n) {
+            row0_slot.v = n.parent()
+          }
+        }
+        if row.reused_kind() is Some(_) {
+          abort("plain make must have reused_kind == None for key \{k}")
+        }
+        row.on_leaving(fn() { plain_left.v += 1 })
+        row.owns(fn() { plain_dropped.v += 1 })
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) {
+        if animating.get(k).unwrap_or(false) {
+          Option::None
+        } else {
+          Some(0)
+        }
+      },
+      make_reused=fn(row : View, key : () -> Int) {
+        reused_made.v += 1
+        let kind = row.reused_kind()
+        if kind != Some(0) {
+          abort("make_reused must have reused_kind == Some(0), got \{kind.unwrap_or(-1)}")
+        }
+        let k0 = signals::untracked(key)
+        if k0 == 0 {
+          row0_reused_kind.v = kind
+        }
+        row.on_reused(fn() {
+          reused_hits.v += 1
+        })
+        row.owns(fn() { reused_dropped.v += 1 })
+        row.height(20.0).words(fn() {
+          let kk = key()
+          if kk == 0 {
+            row0_reused_kind.v = kind
+          }
+          "reused \{kk}"
+        })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Frame 0: row 0 starts animating (kind_of == None), rows 1..4 are reusable.
+  tree.frame(320.0, 100.0, now=0.0)
+  let initial_slot0 = row0_slot.v
+  if initial_slot0 < 0 || !dyn_reused_has_word(tree, "plain 0") {
+    abort("expected row 0 mounted via plain make initially")
+  }
+  if plain_made.v != 1 || plain_dropped.v != 0 || reused_made.v != 4 {
+    abort("frame 0 counts mismatch: plain_made=\{plain_made.v} plain_dropped=\{plain_dropped.v} reused_made=\{reused_made.v}")
+  }
+  if !plain_had_struct_box.v {
+    abort("plain make block must preserve node_structure_box")
+  }
+  // Animation settles: key 0 is now reusable as kind 0.
+  animating.set(0, false)
+  // Scroll row 0 out of view within slots_margin so the exact same slot stays alive.
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  if !tree.nodes[initial_slot0].is_live() {
+    abort("expected slot 0 to stay alive within slots_margin")
+  }
+  if plain_left.v != 1 || plain_dropped.v != 1 {
+    abort("expected plain block on_leaving and drop once on scroll out, got left=\{plain_left.v} dropped=\{plain_dropped.v}")
+  }
+  // Scroll back to top: the SAME surviving slot must promote into reused pool.
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  if !dyn_reused_has_word(tree, "reused 0") {
+    abort("expected row 0 promoted to reused block after settling")
+  }
+  if plain_made.v != 1 || row0_reused_kind.v != Some(0) {
+    abort("row 0 did not promote cleanly: plain_made=\{plain_made.v} kind=\{row0_reused_kind.v.unwrap_or(-1)}")
+  }
+  // Subsequent scroll-out / scroll-in cycles: 0 new constructions, 0 drops, 100% pool hits.
+  let made_stable = reused_made.v
+  let dropped_stable = reused_dropped.v
+  let hits_before = reused_hits.v
+  for round in 0..<5 {
+    let base_t = (round + 2).to_double() * 32.0
+    scroll.put(80.0)
+    tree.frame(320.0, 100.0, now=base_t)
+    scroll.put(0.0)
+    tree.frame(320.0, 100.0, now=base_t + 16.0)
+    if !dyn_reused_has_word(tree, "reused 0") {
+      abort("round \{round}: expected row 0 rendered from reused pool")
+    }
+    if plain_made.v != 1 || reused_made.v != made_stable || reused_dropped.v != dropped_stable {
+      abort("round \{round}: unexpected churn plain=\{plain_made.v} reused_made=\{reused_made.v}/\{made_stable} reused_dropped=\{reused_dropped.v}/\{dropped_stable}")
+    }
+  }
+  if reused_hits.v <= hits_before {
+    abort("expected reused pool hits to grow across cycles")
+  }
+  if !tree.scroll_faults().is_empty() {
+    abort("unexpected scroll faults: \{tree.scroll_faults().length()}")
+  }
+  tree.dispose()
+  if reused_dropped.v != reused_made.v || plain_dropped.v != plain_made.v || signals::live_node_count() != base {
+    abort("leak on dispose: reused=\{reused_dropped.v}/\{reused_made.v} plain=\{plain_dropped.v}/\{plain_made.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: k1->k2->k1 restores latest reused_bool without firing on_reused" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let kinds : collections::OrderedMap[Int, Option[Int]] = collections::ordered_map_new()
+  for i in 0..<30 {
+    // Keep rows 5..8 on kind 3 so row 0's k1 block stays parked in slot 0 when scrolled to 80.0.
+    if i >= 5 && i <= 8 {
+      kinds.set(i, Some(3))
+    } else if i == 0 {
+      kinds.set(i, Some(1))
+    } else {
+      kinds.set(i, Some(2))
+    }
+  }
+  let scroll = Scroll::list()
+  let bool_by_kind : collections::OrderedMap[Int, signals::Signal[Bool]] = collections::ordered_map_new()
+  let k1_on_reused = signals::ref_new(0)
+  let made_k1 = signals::ref_new(0)
+  let made_k2 = signals::ref_new(0)
+  let made_k3 = signals::ref_new(0)
+  let dropped_k1 = signals::ref_new(0)
+  let dropped_k2 = signals::ref_new(0)
+  let dropped_k3 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) { kinds.get(k).unwrap_or(Option::None) },
+      make_reused=fn(row : View, key : () -> Int) {
+        let kind = row.reused_kind().unwrap_or(-99)
+        let flag = row.reused_bool(default=false)
+        if kind == 1 {
+          made_k1.v += 1
+          bool_by_kind.set(1, flag)
+          row.on_reused(fn() { k1_on_reused.v += 1 })
+          row.owns(fn() { dropped_k1.v += 1 })
+        } else if kind == 2 {
+          made_k2.v += 1
+          row.owns(fn() { dropped_k2.v += 1 })
+        } else if kind == 3 {
+          made_k3.v += 1
+          row.owns(fn() { dropped_k3.v += 1 })
+        } else {
+          abort("unexpected reused_kind \{kind}")
+        }
+        row.height(20.0).words(fn() {
+          let kk = key()
+          if kind == 2 && kk == 0 {
+            bool_by_kind.set(2, flag)
+          }
+          "k\{kind} \{kk} flag=\{flag.get()}"
+        })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Phase 1: key 0 mounts as k1 with flag=false, then scrolls out (parks in slot 0).
+  tree.frame(320.0, 100.0, now=0.0)
+  if !dyn_reused_has_word(tree, "k1 0 flag=false") {
+    abort("expected k1 0 flag=false initially")
+  }
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  // Switch key 0 to k2, scroll back, set flag=true, scroll out (saves true into kept[0]).
+  kinds.set(0, Some(2))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  if !dyn_reused_has_word(tree, "k2 0 flag=false") {
+    abort("expected k2 0 flag=false after k1->k2")
+  }
+  let k2_flag = match bool_by_kind.get(2) {
+    Some(s) => s
+    Option::None => abort("expected k2 flag signal for key 0")
+  }
+  k2_flag.set(true)
+  tree.frame(320.0, 100.0, now=48.0)
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=64.0)
+  // Switch back to k1: must restore latest true without firing on_reused or rebuilding k1.
+  let k1_made_before = made_k1.v
+  let k1_reused_before = k1_on_reused.v
+  kinds.set(0, Some(1))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=80.0)
+  if made_k1.v != k1_made_before {
+    abort("expected k1 block reused on k1->k2->k1")
+  }
+  if k1_on_reused.v != k1_reused_before {
+    abort("same-key kept sync must not fire on_reused, got \{k1_on_reused.v}/\{k1_reused_before}")
+  }
+  if !dyn_reused_has_word(tree, "k1 0 flag=true") {
+    abort("expected k1 0 to restore latest flag=true from kept")
+  }
+  // Scroll k1 out and back: kept[0] must stay true (not overwritten with stale false).
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=96.0)
+  kinds.set(0, Some(2))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=112.0)
+  if !dyn_reused_has_word(tree, "k2 0 flag=true") {
+    abort("expected k2 0 to still observe flag=true after k1 left")
+  }
+  // Phase 2 (reverse): flip flag back to default false on k2, return to k1, verify false is restored.
+  let k2_flag2 = match bool_by_kind.get(2) {
+    Some(s) => s
+    Option::None => abort("expected k2 flag signal in phase 2")
+  }
+  k2_flag2.set(false)
+  tree.frame(320.0, 100.0, now=128.0)
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=144.0)
+  let k1_reused_before2 = k1_on_reused.v
+  kinds.set(0, Some(1))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=160.0)
+  if k1_on_reused.v != k1_reused_before2 {
+    abort("reverse same-key kept sync must not fire on_reused")
+  }
+  if !dyn_reused_has_word(tree, "k1 0 flag=false") {
+    abort("expected k1 0 to restore reset flag=false from kept")
+  }
+  tree.dispose()
+  if dropped_k1.v != made_k1.v || dropped_k2.v != made_k2.v || dropped_k3.v != made_k3.v || signals::live_node_count() != base {
+    abort("leak on dispose: k1=\{dropped_k1.v}/\{made_k1.v} k2=\{dropped_k2.v}/\{made_k2.v} k3=\{dropped_k3.v}/\{made_k3.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: detach_parked reentry keeps stolen block ownership and wake intact" {
+  let base = signals::live_node_count()
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let kinds : collections::OrderedMap[Int, Option[Int]] = collections::ordered_map_new()
+  for i in 0..<30 {
+    if i == 0 {
+      kinds.set(i, Some(1))
+    } else {
+      kinds.set(i, Some(3))
+    }
+  }
+  let scroll = Scroll::list()
+  let label_sig = signals::signal(0)
+  let k1_view : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let made_k1 = signals::ref_new(0)
+  let made_k2 = signals::ref_new(0)
+  let made_k3 = signals::ref_new(0)
+  let dropped_k1 = signals::ref_new(0)
+  let dropped_k2 = signals::ref_new(0)
+  let dropped_k3 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(row : View, k : Int) {
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) { kinds.get(k).unwrap_or(Option::None) },
+      make_reused=fn(row : View, key : () -> Int) {
+        let kind = row.reused_kind().unwrap_or(-99)
+        if kind == 1 {
+          made_k1.v += 1
+          k1_view.v = Some(row)
+          row.owns(fn() { dropped_k1.v += 1 })
+        } else if kind == 2 {
+          made_k2.v += 1
+          row.owns(fn() { dropped_k2.v += 1 })
+        } else if kind == 3 {
+          made_k3.v += 1
+          row.owns(fn() { dropped_k3.v += 1 })
+        } else {
+          abort("unexpected reused_kind \{kind}")
+        }
+        row.height(20.0).words(fn() { "k\{kind} \{key()} v\{label_sig.get()}" })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Mount row 0 as kind 1 (`v1`), subscribe `laid_size_told()` so `size_cell` is populated on layout.
+  tree.frame(320.0, 100.0, now=0.0)
+  let v1 = match k1_view.v {
+    Some(v) => v
+    Option::None => abort("expected k1 view mounted")
+  }
+  let armed = signals::ref_new(false)
+  let fired = signals::ref_new(false)
+  let slot_stolen = signals::ref_new(-1)
+  let w = signals::watch(fn() { })
+  let initial_sz = w.read(fn() { v1.laid_size_told() })
+  if initial_sz is None {
+    tree.frame(320.0, 100.0, now=8.0)
+  }
+  let sz_before = w.read(fn() { v1.laid_size_told() })
+  if sz_before is None {
+    abort("expected v1 size_cell populated before parking")
+  }
+  // Scroll to 80.0 so `v1` stays parked inside slot 0 (no `slot.park` yet, size_cell remains Some).
+  let slot0 = match v1.live() {
+    Some(n) => n.parent()
+    Option::None => abort("expected v1 alive")
+  }
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  // Re-read to keep `w` subscribed cleanly to `size_cell` right before `detach_parked(1)`.
+  let _ = w.read(fn() { v1.laid_size_told() })
+  // Switch key 0 from kind 1 to kind 2 and scroll back to 0.0, triggering `detach_parked(1)`.
+  armed.v = true
+  kinds.set(0, Some(2))
+  // First trigger reentry where key 99 enters at visible scroll=80, steals `v1`, then parks `v1` in slot 99.
+  let stolen_parent = signals::ref_new(-1)
+  w.on_marked(fn() {
+    if armed.v && !fired.v {
+      fired.v = true
+      signals::isolate_turn(fn() {
+        kinds.set(99, Some(1))
+        let with_99 = [99, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+        keys.set(with_99)
+        // Steal `v1` into slot 99, then scroll to 80.0 so `v1` re-parks inside slot 99 with a fresh wake closure.
+        scroll.put(10.0)
+        tree.frame(320.0, 100.0, now=24.0)
+        if v1.live() is Some(n) {
+          slot_stolen.v = n.parent()
+        }
+        scroll.put(80.0)
+        tree.frame(320.0, 100.0, now=28.0)
+        if v1.live() is Some(n) {
+          stolen_parent.v = n.parent()
+        }
+      })
+    }
+  })
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  w.stop()
+  if !fired.v {
+    abort("expected reentry watch on laid_size_told to fire during detach_parked")
+  }
+  if slot_stolen.v < 0 || slot_stolen.v == slot0 || stolen_parent.v != slot_stolen.v {
+    abort("expected v1 stolen from slot0=\{slot0} and re-parked in slot99=\{slot_stolen.v}, got parent=\{stolen_parent.v}")
+  }
+  if made_k1.v != 1 {
+    abort("reentry must not force extra k1 allocation, made_k1=\{made_k1.v}")
+  }
+  // Scroll back to 0.0 so key 99 is visible again: `v1` must be cleanly mounted and wakeable there.
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=40.0)
+  if !dyn_reused_has_word(tree, "k1 99 v0") {
+    abort("expected k1 99 v0 mounted from preserved slot ownership after reentry")
+  }
+  if v1.live() is None || slot_stolen.v < 0 {
+    abort("expected v1 alive and stolen during reentry")
+  }
+  // Confirm `wake` was preserved: updating `label_sig` must re-render `v1`.
+  label_sig.set(1)
+  tree.frame(320.0, 100.0, now=48.0)
+  if !dyn_reused_has_word(tree, "k1 99 v1") {
+    abort("expected v1 wake preserved after detach_parked reentry")
+  }
+  // Scroll 99 out, add another kind-1 key 100 in view, verify it cleanly takes `v1` with 0 new makes.
+  kinds.set(100, Some(1))
+  let with_100 = [99, 0, 1, 2, 3, 100, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+  keys.set(with_100)
+  scroll.put(100.0)
+  tree.frame(320.0, 100.0, now=64.0)
+  if made_k1.v != 1 || !dyn_reused_has_word(tree, "k1 100 v1") {
+    abort("expected key 100 to reuse v1 cleanly: made_k1=\{made_k1.v}")
+  }
+  tree.dispose()
+  if dropped_k1.v != made_k1.v || dropped_k2.v != made_k2.v || dropped_k3.v != made_k3.v || signals::live_node_count() != base {
+    abort("leak on dispose: k1=\{dropped_k1.v}/\{made_k1.v} k2=\{dropped_k2.v}/\{made_k2.v} k3=\{dropped_k3.v}/\{made_k3.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: pre-created slot with shows=false settles before first mount" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(20, fn(i) { i })
+  let animating = signals::ref_new(true)
+  let kind_calls = signals::ref_new(0)
+  let scroll = Scroll::list()
+  let plain_made = signals::ref_new(0)
+  let reused_made = signals::ref_new(0)
+  let reused_dropped = signals::ref_new(0)
+  let row_slots : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        plain_made.v += 1
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) {
+        if k == 3 {
+          kind_calls.v += 1
+        }
+        if animating.v {
+          Option::None
+        } else {
+          Some(0)
+        }
+      },
+      make_reused=fn(row : View, key : () -> Int) {
+        reused_made.v += 1
+        let k0 = signals::untracked(key)
+        if row.reused_kind() != Some(0) {
+          abort("expected reused_kind == Some(0) for \{k0}")
+        }
+        if row.live() is Some(n) {
+          row_slots.set(k0, n.parent())
+        }
+        row.owns(fn() { reused_dropped.v += 1 })
+        row.height(20.0).words(fn() { "reused \{key()}" })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Budget limits frame 0 to 1 mounted row while slots for the whole viewport (0..4) are created.
+  tree.begin_frame_budget(1.0, fn() { tree.frame_rows_mounted().to_double() })
+  tree.frame(320.0, 100.0, now=0.0)
+  tree.end_frame_budget()
+  if plain_made.v != 1 || reused_made.v != 0 || kind_calls.v != 0 {
+    abort("frame 0 expected only row 0 mounted and key 3 kind_of not called yet: plain=\{plain_made.v} reused=\{reused_made.v} calls=\{kind_calls.v}")
+  }
+  // Flip state so kind_of returns Some(0) before pre-created slot for key 3 ever mounts.
+  animating.v = false
+  // Mount the rest of the viewport.
+  for step in 1..<6 {
+    tree.frame(320.0, 100.0, now=step.to_double() * 16.0)
+  }
+  if plain_made.v != 1 {
+    abort("expected deferred slots 1..4 to mount via make_reused with 0 extra plain makes, got plain_made=\{plain_made.v}")
+  }
+  if !dyn_reused_has_word(tree, "reused 3") || kind_calls.v < 1 || reused_made.v != 4 {
+    abort("expected key 3 mounted via make_reused: reused_made=\{reused_made.v} kind_calls=\{kind_calls.v}")
+  }
+  tree.dispose()
+  if reused_dropped.v != reused_made.v || signals::live_node_count() != base {
+    abort("leak on dispose: reused=\{reused_dropped.v}/\{reused_made.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: kind switching k1->k2 and k1->None->k1 detaches stale parked children and cleans up" {
+  let base = signals::live_node_count()
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let kinds : collections::OrderedMap[Int, Option[Int]] = collections::ordered_map_new()
+  for i in 0..<30 {
+    // Keep rows 5..8 on kind 3 so row 0's parked k1/k2 block stays inside slot 0
+    // while scrolled to 80.0 (directly exercising detach_parked on kind switch).
+    if i >= 5 && i <= 8 {
+      kinds.set(i, Some(3))
+    } else if i % 2 == 0 {
+      kinds.set(i, Some(1))
+    } else {
+      kinds.set(i, Some(2))
+    }
+  }
+  let scroll = Scroll::list()
+  let plain_made = signals::ref_new(0)
+  let plain_left = signals::ref_new(0)
+  let plain_dropped = signals::ref_new(0)
+  let made_k1 = signals::ref_new(0)
+  let made_k2 = signals::ref_new(0)
+  let made_k3 = signals::ref_new(0)
+  let dropped_k1 = signals::ref_new(0)
+  let dropped_k2 = signals::ref_new(0)
+  let dropped_k3 = signals::ref_new(0)
+  let row0_slot = signals::ref_new(-1)
+  let row0_kind = signals::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(row : View, k : Int) {
+        plain_made.v += 1
+        if k == 0 && row.live() is Some(n) {
+          row0_slot.v = n.parent()
+          row0_kind.v = -1
+        }
+        row.on_leaving(fn() { plain_left.v += 1 })
+        row.owns(fn() { plain_dropped.v += 1 })
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) { kinds.get(k).unwrap_or(Option::None) },
+      make_reused=fn(row : View, key : () -> Int) {
+        let kind = row.reused_kind().unwrap_or(-99)
+        if kind == 1 {
+          made_k1.v += 1
+          row.owns(fn() { dropped_k1.v += 1 })
+        } else if kind == 2 {
+          made_k2.v += 1
+          row.owns(fn() { dropped_k2.v += 1 })
+        } else if kind == 3 {
+          made_k3.v += 1
+          row.owns(fn() { dropped_k3.v += 1 })
+        } else {
+          abort("unexpected reused_kind \{kind}")
+        }
+        let k0 = signals::untracked(key)
+        if k0 == 0 && row.live() is Some(n) {
+          row0_slot.v = n.parent()
+          row0_kind.v = kind
+        }
+        row.height(20.0).words(fn() {
+          let kk = key()
+          if kk == 0 && row.live() is Some(n) {
+            row0_slot.v = n.parent()
+            row0_kind.v = kind
+          }
+          "k\{kind} \{kk}"
+        })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Frame 0: viewport 0..4 (keys 0:k1, 1:k2, 2:k1, 3:k2, 4:k1).
+  tree.frame(320.0, 100.0, now=0.0)
+  if row0_kind.v != 1 || !dyn_reused_has_word(tree, "k1 0") {
+    abort("expected row 0 mounted as k1")
+  }
+  let slot0 = row0_slot.v
+  if slot0 < 0 || dyn_reused_kids_count(tree, slot0) != 1 {
+    abort("expected slot 0 to hold exactly 1 child")
+  }
+  // Scroll away within slots_margin: row 0's k1 block stays parked inside slot 0.
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  if !tree.nodes[slot0].is_live() || dyn_reused_kids_count(tree, slot0) != 1 {
+    abort("expected slot 0 alive with parked k1 child, got \{dyn_reused_kids_count(tree, slot0)} children")
+  }
+  // Switch key 0 from Some(1) -> Some(2) and scroll back on the exact same slot.
+  kinds.set(0, Some(2))
+  let k1_before = made_k1.v
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  if row0_slot.v != slot0 || row0_kind.v != 2 || !dyn_reused_has_word(tree, "k2 0") {
+    abort("expected row 0 switched to k2 on same slot, got slot=\{row0_slot.v}/\{slot0} kind=\{row0_kind.v}")
+  }
+  if dyn_reused_kids_count(tree, slot0) != 1 {
+    abort("slot 0 must detach old k1 child on k1->k2 switch, got \{dyn_reused_kids_count(tree, slot0)} children")
+  }
+  if made_k1.v != k1_before {
+    abort("k1->k2 switch must not construct extra k1 blocks")
+  }
+  // Scroll away within slots_margin: row 0's k2 block stays parked inside slot 0.
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=48.0)
+  // Switch key 0 from Some(2) -> None and scroll back on the exact same slot.
+  // First verify row 0's k2 block is genuinely parked inside slot 0.
+  if !tree.nodes[slot0].is_live() || dyn_reused_kids_count(tree, slot0) != 1 {
+    abort("expected slot 0 alive with parked k2 child, got \{dyn_reused_kids_count(tree, slot0)} children")
+  }
+  kinds.set(0, Option::None)
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=64.0)
+  if row0_slot.v != slot0 || row0_kind.v != -1 || !dyn_reused_has_word(tree, "plain 0") {
+    abort("expected row 0 switched to plain None block on same slot")
+  }
+  if dyn_reused_kids_count(tree, slot0) != 1 {
+    abort("slot 0 must detach old k2 child on k2->None switch, got \{dyn_reused_kids_count(tree, slot0)} children")
+  }
+  // Scroll away within slots_margin: one-shot plain block drops, and slot 0 stays empty (no parked block).
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=80.0)
+  if plain_left.v != 1 || plain_dropped.v != 1 {
+    abort("expected plain block left and dropped once on k2->None scroll out")
+  }
+  if dyn_reused_kids_count(tree, slot0) != 0 {
+    abort("slot 0 must be empty after one-shot plain block dropped, got \{dyn_reused_kids_count(tree, slot0)}")
+  }
+  // Switch key 0 back to Some(2) and scroll back: must reuse pooled k2 block with 0 new makes.
+  let k2_before = made_k2.v
+  let k1_before2 = made_k1.v
+  kinds.set(0, Some(2))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=96.0)
+  let child_back = tree.kid0(slot0)
+  let kind_back = if child_back >= 0 { tree.handle(child_back).reused_kind().unwrap_or(-1) } else { -99 }
+  if !tree.nodes[slot0].is_live() || dyn_reused_kids_count(tree, slot0) != 1 || kind_back != 2 || !dyn_reused_has_word(tree, "k2 0") {
+    abort("expected row 0 switched back to k2 on same slot: kids=\{dyn_reused_kids_count(tree, slot0)} kind=\{kind_back} word=\{dyn_reused_has_word(tree, "k2 0")}")
+  }
+  if made_k2.v != k2_before || made_k1.v != k1_before2 {
+    abort("expected k2 block reused from spare on None->Some(2): k2=\{made_k2.v}/\{k2_before} k1=\{made_k1.v}/\{k1_before2}")
+  }
+  // Cover before_let_go when slot is parked with Some(kind) after kind_of became None,
+  // and when slot is evicted by scrolling far past slots_margin.
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=112.0)
+  kinds.set(0, Option::None)
+  scroll.put(300.0)
+  tree.frame(320.0, 100.0, now=128.0)
+  // Remove key 0 and key 1 while out of view, then show a None row (key 2) and remove it while showing.
+  keys.set(collections::arr_makei(28, fn(i) { i + 2 }))
+  tree.frame(320.0, 100.0, now=144.0)
+  if dyn_reused_has_word(tree, "k2 0") || dyn_reused_has_word(tree, "plain 0") {
+    abort("removed key 0 must not remain drawn")
+  }
+  if tree.nodes[slot0].is_live() {
+    abort("evicted slot 0 must be disposed once key 0 is removed")
+  }
+  kinds.set(2, Option::None)
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=160.0)
+  if !dyn_reused_has_word(tree, "plain 2") {
+    abort("expected key 2 mounted as plain None block")
+  }
+  let plain_made_before_rm = plain_made.v
+  let plain_left_before_rm = plain_left.v
+  keys.set(collections::arr_makei(27, fn(i) { i + 3 }))
+  tree.frame(320.0, 100.0, now=176.0)
+  if dyn_reused_has_word(tree, "plain 2") {
+    abort("removed key 2 must depart immediately")
+  }
+  if plain_dropped.v != plain_made_before_rm || plain_left.v != plain_left_before_rm + 1 {
+    abort("expected showing None row 2 dropped on removal: dropped=\{plain_dropped.v}/\{plain_made_before_rm} left=\{plain_left.v}/\{plain_left_before_rm + 1}")
+  }
+  if !tree.scroll_faults().is_empty() {
+    abort("unexpected scroll faults: \{tree.scroll_faults().length()}")
+  }
+  tree.dispose()
+  if plain_dropped.v != plain_made.v || dropped_k1.v != made_k1.v || dropped_k2.v != made_k2.v || dropped_k3.v != made_k3.v || signals::live_node_count() != base {
+    abort("leak on dispose: plain=\{plain_dropped.v}/\{plain_made.v} k1=\{dropped_k1.v}/\{made_k1.v} k2=\{dropped_k2.v}/\{made_k2.v} k3=\{dropped_k3.v}/\{made_k3.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused_slice: None at mount promotes into spare pool after settling" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(20, fn(i) { i })
+  let animating = signals::ref_new(true)
+  let scroll = Scroll::list()
+  let plain_made = signals::ref_new(0)
+  let plain_dropped = signals::ref_new(0)
+  let reused_made = signals::ref_new(0)
+  let reused_dropped = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(20.0).words(fn() { "unused \{k}" })
+      },
+      slices=fn(_) { 1 },
+      make_slice=fn(row : View, k : Int, s : Int) {
+        plain_made.v += 1
+        row.owns(fn() { plain_dropped.v += 1 })
+        row.height(20.0).words(fn() { "pslice \{k}:\{s}" })
+      },
+      reused_slice=fn(k : Int, s : Int) {
+        if k == 0 && s == 0 && animating.v {
+          Option::None
+        } else {
+          Some(0)
+        }
+      },
+      make_reused_slice=fn(row : View, key : () -> Int, slice : () -> Int) {
+        reused_made.v += 1
+        if row.reused_kind() != Some(0) {
+          abort("expected reused_kind == Some(0) on slice")
+        }
+        row.owns(fn() { reused_dropped.v += 1 })
+        row.height(20.0).words(fn() { "rslice \{key()}:\{slice()}" })
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  tree.frame(320.0, 100.0, now=0.0)
+  if !dyn_reused_has_word(tree, "pslice 0:0") || plain_made.v != 1 {
+    abort("expected slice 0:0 mounted via make_slice initially")
+  }
+  animating.v = false
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  if plain_dropped.v != 1 {
+    abort("expected plain slice dropped on scroll out")
+  }
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  if !dyn_reused_has_word(tree, "rslice 0:0") {
+    abort("expected slice 0:0 promoted to make_reused_slice after settling")
+  }
+  let stable = reused_made.v
+  for r in 0..<3 {
+    scroll.put(80.0)
+    tree.frame(320.0, 100.0, now=48.0 + r.to_double() * 32.0)
+    scroll.put(0.0)
+    tree.frame(320.0, 100.0, now=64.0 + r.to_double() * 32.0)
+    if reused_made.v != stable || plain_made.v != 1 {
+      abort("slice round \{r}: expected 0 new constructions, reused=\{reused_made.v}/\{stable} plain=\{plain_made.v}")
+    }
+  }
+  tree.dispose()
+  if reused_dropped.v != reused_made.v || plain_dropped.v != plain_made.v || signals::live_node_count() != base {
+    abort("leak on dispose: reused=\{reused_dropped.v}/\{reused_made.v} plain=\{plain_dropped.v}/\{plain_made.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: k1->k2 without reused_bool preserves k1 kept state without firing on_reused" {
+  let base = signals::live_node_count()
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let kinds : collections::OrderedMap[Int, Option[Int]] = collections::ordered_map_new()
+  for i in 0..<30 {
+    if i >= 5 && i <= 8 {
+      kinds.set(i, Some(3))
+    } else if i == 0 {
+      kinds.set(i, Some(1))
+    } else {
+      kinds.set(i, Some(2))
+    }
+  }
+  let scroll = Scroll::list()
+  let k1_flag : signals::Ref[Option[signals::Signal[Bool]]] = signals::ref_new(Option::None)
+  let k1_on_reused = signals::ref_new(0)
+  let made_k1 = signals::ref_new(0)
+  let made_k2 = signals::ref_new(0)
+  let made_k3 = signals::ref_new(0)
+  let dropped_k1 = signals::ref_new(0)
+  let dropped_k2 = signals::ref_new(0)
+  let dropped_k3 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) { kinds.get(k).unwrap_or(Option::None) },
+      make_reused=fn(row : View, key : () -> Int) {
+        let kind = row.reused_kind().unwrap_or(-99)
+        if kind == 1 {
+          made_k1.v += 1
+          let flag = row.reused_bool(default=false)
+          k1_flag.v = Some(flag)
+          row.on_reused(fn() { k1_on_reused.v += 1 })
+          row.owns(fn() { dropped_k1.v += 1 })
+          row.height(20.0).words(fn() { "k1 \{key()} flag=\{flag.get()}" })
+        } else if kind == 2 {
+          made_k2.v += 1
+          row.owns(fn() { dropped_k2.v += 1 })
+          // Intentionally registers no reused_bool or scroll.
+          row.height(20.0).words(fn() { "k2 \{key()}" })
+        } else if kind == 3 {
+          made_k3.v += 1
+          row.owns(fn() { dropped_k3.v += 1 })
+          row.height(20.0).words(fn() { "k3 \{key()}" })
+        } else {
+          abort("unexpected reused_kind \{kind}")
+        }
+      },
+      est=20.0,
+      at_once=true,
+    )
+  })
+  // Mount key 0 as k1, set flag=true, scroll out.
+  tree.frame(320.0, 100.0, now=0.0)
+  let f1 = match k1_flag.v {
+    Some(s) => s
+    Option::None => abort("expected k1 flag")
+  }
+  f1.set(true)
+  tree.frame(320.0, 100.0, now=16.0)
+  if !dyn_reused_has_word(tree, "k1 0 flag=true") {
+    abort("expected k1 0 flag=true before leaving")
+  }
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  // Switch key 0 to k2 (no reused_bool registered), scroll back and out.
+  kinds.set(0, Some(2))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=48.0)
+  if !dyn_reused_has_word(tree, "k2 0") {
+    abort("expected k2 0 mounted")
+  }
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=64.0)
+  // Switch key 0 back to k1: flag=true must survive and on_reused must not fire.
+  let k1_made_before = made_k1.v
+  let k1_reused_before = k1_on_reused.v
+  kinds.set(0, Some(1))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=80.0)
+  if made_k1.v != k1_made_before {
+    abort("expected k1 reused without rebuild")
+  }
+  if k1_on_reused.v != k1_reused_before {
+    abort("must not fire on_reused on same-key return: \{k1_on_reused.v}/\{k1_reused_before}")
+  }
+  if !dyn_reused_has_word(tree, "k1 0 flag=true") {
+    abort("expected k1 0 flag=true preserved across stateless k2 roundtrip")
+  }
+  tree.dispose()
+  if dropped_k1.v != made_k1.v || dropped_k2.v != made_k2.v || dropped_k3.v != made_k3.v || signals::live_node_count() != base {
+    abort("leak on dispose: k1=\{dropped_k1.v}/\{made_k1.v} k2=\{dropped_k2.v}/\{made_k2.v} k3=\{dropped_k3.v}/\{made_k3.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
+
+test "list_window dynamic reused: keep_leaving ignores stale pooled block when saving removed key" {
+  let base = signals::live_node_count()
+  let keys = signals::signal(collections::arr_makei(30, fn(i) { i }))
+  let kinds : collections::OrderedMap[Int, Option[Int]] = collections::ordered_map_new()
+  for i in 0..<30 {
+    if i == 0 {
+      kinds.set(i, Some(2))
+    } else if i == 1 {
+      kinds.set(i, Some(1))
+    } else {
+      kinds.set(i, Some(3))
+    }
+  }
+  let scroll = Scroll::list()
+  let row1_k2_flag : signals::Ref[Option[signals::Signal[Bool]]] = signals::ref_new(Option::None)
+  let made_k1 = signals::ref_new(0)
+  let made_k2 = signals::ref_new(0)
+  let made_k3 = signals::ref_new(0)
+  let dropped_k1 = signals::ref_new(0)
+  let dropped_k2 = signals::ref_new(0)
+  let dropped_k3 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(row : View, k : Int) {
+        row.height(20.0).words(fn() { "plain \{k}" })
+      },
+      reused=fn(k : Int) { kinds.get(k).unwrap_or(Option::None) },
+      make_reused=fn(row : View, key : () -> Int) {
+        let kind = row.reused_kind().unwrap_or(-99)
+        let flag = row.reused_bool(default=false)
+        if kind == 1 {
+          made_k1.v += 1
+          row.owns(fn() { dropped_k1.v += 1 })
+        } else if kind == 2 {
+          made_k2.v += 1
+          row.owns(fn() { dropped_k2.v += 1 })
+        } else if kind == 3 {
+          made_k3.v += 1
+          row.owns(fn() { dropped_k3.v += 1 })
+        } else {
+          abort("unexpected reused_kind \{kind}")
+        }
+        row.height(20.0).words(fn() {
+          let kk = key()
+          if kind == 2 && kk == 1 {
+            row1_k2_flag.v = Some(flag)
+          }
+          "k\{kind} \{kk} flag=\{flag.get()}"
+        })
+      },
+      est=20.0,
+    )
+  })
+  // Frame 0: row 0 built first as k2, row 1 built second as k1 (so k2 precedes k1 in `blocks`).
+  tree.frame(320.0, 100.0, now=0.0)
+  if !dyn_reused_has_word(tree, "k2 0 flag=false") || !dyn_reused_has_word(tree, "k1 1 flag=false") {
+    abort("expected initial k2 0 and k1 1 mounted")
+  }
+  // Scroll away to park both blocks (keep row 0 and row 1 slots alive within slots_margin).
+  scroll.put(80.0)
+  tree.frame(320.0, 100.0, now=16.0)
+  // Switch row 0 -> k3 and row 1 -> k2, then scroll back so row 1 reuses earlier-built k2 block
+  // while row 1's old k1 block (with flag=false) stays parked later in `blocks`.
+  kinds.set(0, Some(3))
+  kinds.set(1, Some(2))
+  scroll.put(0.0)
+  tree.frame(320.0, 100.0, now=32.0)
+  if !dyn_reused_has_word(tree, "k2 1 flag=false") {
+    abort("expected row 1 switched to k2")
+  }
+  let f2 = match row1_k2_flag.v {
+    Some(s) => s
+    Option::None => abort("expected row 1 k2 flag")
+  }
+  f2.set(true)
+  tree.frame(320.0, 100.0, now=48.0)
+  if !dyn_reused_has_word(tree, "k2 1 flag=true") {
+    abort("expected k2 1 flag=true before removing key 1")
+  }
+  // Remove key 1 (triggers keep_leaving); advance frames so exit finishes.
+  let without_1 : Array[Int] = []
+  for i in 0..<30 {
+    if i != 1 {
+      without_1.push(i)
+    }
+  }
+  keys.set(without_1)
+  for step in 0..<40 {
+    tree.frame(320.0, 100.0, now=64.0 + step.to_double() * 20.0)
+  }
+  if dyn_reused_has_word(tree, "k2 1 flag=true") || dyn_reused_has_word(tree, "k2 1 flag=false") {
+    abort("expected removed key 1 gone after exit")
+  }
+  // Re-add key 1: kept state must still be true (stale parked k1 block must not have overwritten it).
+  keys.set(collections::arr_makei(30, fn(i) { i }))
+  tree.frame(320.0, 100.0, now=1000.0)
+  if !dyn_reused_has_word(tree, "k2 1 flag=true") {
+    abort("expected k2 1 flag=true restored after re-adding key 1")
+  }
+  tree.dispose()
+  if dropped_k1.v != made_k1.v || dropped_k2.v != made_k2.v || dropped_k3.v != made_k3.v || signals::live_node_count() != base {
+    abort("leak on dispose: k1=\{dropped_k1.v}/\{made_k1.v} k2=\{dropped_k2.v}/\{made_k2.v} k3=\{dropped_k3.v}/\{made_k3.v} nodes=\{signals::live_node_count()}/\{base}")
+  }
+}
