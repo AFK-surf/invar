@@ -1581,7 +1581,7 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
   if (cond()) return;
   CFTimeInterval deadline = CACurrentMediaTime() + timeoutSec;
   do {
-    [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
   } while (!cond() && CACurrentMediaTime() < deadline);
 }
 // The main run loop run till `cond` holds, `most` seconds at most: YES as soon as it does (a loaded runner waits as
@@ -18394,6 +18394,14 @@ int main(int argc, char **argv) {
   if (argc == 3 && strncmp(argv[1], "--child-exit-", 13) == 0) {
     return run_exit_child_mode(argv[1], argv[2]);
   }
+  BOOL is_role_child = (argc == 3 && !strncmp(argv[1], "--role-", 7));
+  BOOL is_primary_child = (argc == 3 && !strncmp(argv[1], "--primary-", 10));
+  BOOL is_child = is_role_child || is_primary_child;
+  int part = (argc == 3 && !strcmp(argv[1], "--part")) ? atoi(argv[2]) : 0;
+  if (argc == 3 && !strcmp(argv[1], "--part") && part != 1 && part != 2) {
+    fprintf(stderr, "usage: mac_tray_panel_test [--part 1|2]\n");
+    return 2;
+  }
   install_crash_handlers();
   @autoreleasepool {
     if (argc == 2 && !strcmp(argv[1], "--checked-menu-only")) {
@@ -18406,9 +18414,11 @@ int main(int argc, char **argv) {
       test_hidden_trim();
       return failed;
     }
-    test_clip_files();
-    test_clip_folders();
-    test_clip_html();
+    if (!is_child && part != 2) {
+      test_clip_files();
+      test_clip_folders();
+      test_clip_html();
+    }
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
@@ -18421,7 +18431,7 @@ int main(int argc, char **argv) {
     // The first window's exclusion from capture said before mb_host_run makes it: kept, put as it is made; another
     // window's before it is there refused.
     CHECK(win_slots == nil);
-    if (argc == 1) test_hidden_trim();
+    if (argc == 1 || part == 1) test_hidden_trim();
     CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1 && first_exclude_capture_said == 1);
     CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1 && first_exclude_capture_said == 0);
     CHECK(mb_host_window_set_exclude_from_capture(1, 1) == 0);
@@ -18461,12 +18471,36 @@ int main(int argc, char **argv) {
     s0.a11yElements = [NSMutableDictionary new];
     win_slot_set(0, s0);
 
-    if (argc == 1) test_main_reveal(v0);
+    if (argc == 1 || part == 1) test_main_reveal(v0);
 
-    if (argc == 3 && !strncmp(argv[1], "--role-", 7))
+    if (is_role_child)
       return role_child(@(argv[1]), @(argv[2]));
-    if (argc == 3 && !strncmp(argv[1], "--primary-", 10))
+    if (is_primary_child)
       return primary_child(@(argv[1]), @(argv[2]));
+
+    if (part == 2) {
+      crash_stage = 8;
+      test_away_frame(v0, s0);
+      test_away_outside_wakes(v0, s0);
+      test_embed_away_frames();
+      TestClock live = save_clock();
+      double live_drawn = v0.drawnFor;
+      test_media_held = 60;
+      v0.drawnFor = 60000;
+      test_mac_reentrant_win_slots_close(v0, s0);
+      CHECK(v0.drawnFor == 60000);
+      test_mac_embed_paced_wake();
+      CHECK(v0.drawnFor == 60000);
+      v0.drawnFor = live_drawn;
+      restore_clock(live);
+      test_mac_half_way_to_full_screen();
+      mac_primary_reset_state(nil, nil);
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:procPrimaryNormalKey];
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:procPrimaryStateKey];
+      if (failed) return 1;
+      printf("mac_tray_panel_test: ok (part 2)\n");
+      return 0;
+    }
 
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
     crash_stage = 2;
@@ -19380,9 +19414,11 @@ int main(int argc, char **argv) {
       mb_host_set_outside(NULL);
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
-      test_away_frame(v0, s0);
-      test_away_outside_wakes(v0, s0);
-      test_embed_away_frames();
+      if (part != 1) {
+        test_away_frame(v0, s0);
+        test_away_outside_wakes(v0, s0);
+        test_embed_away_frames();
+      }
       test_window_act(s0);
       test_relaunch();
       test_panel_a11y_isolation(v0, s0);
@@ -19415,18 +19451,20 @@ int main(int argc, char **argv) {
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);
-      // A fresh runner's clock can be younger than the 400 s reentry fixture.
-      TestClock live = save_clock();
-      double live_drawn = v0.drawnFor;
-      test_media_held = 60;
-      v0.drawnFor = 60000;
-      test_mac_reentrant_win_slots_close(v0, s0);
-      CHECK(v0.drawnFor == 60000);
-      test_mac_embed_paced_wake();
-      CHECK(v0.drawnFor == 60000);
-      v0.drawnFor = live_drawn;
-      restore_clock(live);
-      test_mac_half_way_to_full_screen();
+      if (part != 1) {
+        // A fresh runner's clock can be younger than the 400 s reentry fixture.
+        TestClock live = save_clock();
+        double live_drawn = v0.drawnFor;
+        test_media_held = 60;
+        v0.drawnFor = 60000;
+        test_mac_reentrant_win_slots_close(v0, s0);
+        CHECK(v0.drawnFor == 60000);
+        test_mac_embed_paced_wake();
+        CHECK(v0.drawnFor == 60000);
+        v0.drawnFor = live_drawn;
+        restore_clock(live);
+        test_mac_half_way_to_full_screen();
+      }
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();
       test_first_press_by_window();

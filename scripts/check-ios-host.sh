@@ -1037,7 +1037,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     if [ "$BUILD_ONLY" != "1" ]; then
       wait_for_gate_files mac_tray_panel_test "$SLOT_DIR/mac-page-keys.done"
     fi
-    run_waiting "$OUT_DIR/mac_tray_panel_test"
+    (
+      run_waiting "$OUT_DIR/mac_tray_panel_test" --part 2
+    ) > "$SLOT_DIR/mac-tray-panel-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+    pid_tp2=$!
+    rc_tp=0
+    run_waiting "$OUT_DIR/mac_tray_panel_test" --part 1 || rc_tp=1
+    wait "$pid_tp2" || rc_tp=1
+    cat "$SLOT_DIR/mac-tray-panel-2.log" 6<&- 7<&- 8<&- 9<&- || rc_tp=1
+    exit "$rc_tp"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
