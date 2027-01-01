@@ -5090,7 +5090,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       offsets_flat.push(by)
       // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
       match tree.glide_end_of(by) {
-        Some(end) => self.glide_flat_read(end, loc="view_host.pion:1969")
+        Some(end) => {
+          self.glide_flat_read(end, loc="view_host.pion:1969")
+          // (moved so each frame with nothing told: what holds it kept of this paint would stand still)
+          if self.clock < end {
+            ride_spoil()
+            list_drawn_anew()
+          }
+        }
         None => ()
       }
       true
@@ -19469,6 +19476,13 @@ fn view_draws_at(draws_any : Bool, at : Int, gen : Int) -> Bool {
 /// what it moves in the window's terms (offsets_flat), that paint done again, said so.
 fn view_offset_moved(col : view::NodeId) -> Unit {
   view_offset_rev.v = view_offset_rev.v + 1
+  // (no header of its own moves it: every copy of it kept by what holds it, a row, a list or the last paint, is of where
+  // it was, and tells nothing of its move: drawn again; a self-sliding View::slides node moves via looks alone)
+  match view_app.v {
+    Some(tree) if tree.scroll_off_by(col) != col.at &&
+    !arr_any(list_heads, fn(h) { tree.scroll_off_by(h.id) == col.at }) => tree.repaint_node(col)
+    _ => ()
+  }
   if offsets_flat.contains(col.at) {
     paint_watch_of().touch()
     if frame_running.v && paint_phase.v != 0 {
