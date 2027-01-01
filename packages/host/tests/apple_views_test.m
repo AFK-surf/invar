@@ -2962,7 +2962,27 @@ static void cam_permit(id self, SEL cmd, int gen) {
 }
 
 static void cam_turn_loop(void) {
-  for (int i = 0; i < 4; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  // FIFO barrier: drain every block already queued on the main queue without coalesced idle sleeps.
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+  double end = CFAbsoluteTimeGetCurrent() + 1.0;
+  while (!drained && CFAbsoluteTimeGetCurrent() < end) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  }
+}
+
+static void cam_wait_still_done(MBNative *v) {
+  double end = CFAbsoluteTimeGetCurrent() + 4.0;
+  while (v.stillState == 1 && CFAbsoluteTimeGetCurrent() < end) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  }
+}
+
+static void cam_rest(double secs) {
+  double end = CFAbsoluteTimeGetCurrent() + secs;
+  while (CFAbsoluteTimeGetCurrent() < end) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+  }
 }
 
 static MBFakeConnection *cam_conn(void) {
@@ -3140,7 +3160,7 @@ static void run_camera(void) {
   mb_host_view_control(id, 21, 0);
   CHECK(v.stillState == 1);
   cam_frame(c, conn, 200, 2);
-  for (int i = 0; i < 200 && v.stillState == 1; i++) cam_turn_loop();
+  cam_wait_still_done(v);
   CHECK(v.stillState == 2 && v.still.length > 0);
   NSBitmapImageRep *rep = v.still ? [NSBitmapImageRep imageRepWithData:v.still] : nil;
   CHECK(rep.pixelsWide == 200 && [rep colorAtX:2 y:0].redComponent > [rep colorAtX:197 y:0].redComponent + 0.3);
@@ -3187,7 +3207,7 @@ static void cam_agrees(MBNative *v, MBFakeConnection *conn, BOOL side) {
   CHECK(((MBFakeConnection *)((MBFakeLayer *)(id)c.layer).connection).videoOrientation == conn.videoOrientation);
   CHECK(mb_host_view_info(v.vid, info) == 1 && info[3] == (side ? 6 : 4) && info[4] == (side ? 4 : 6));
   CHECK(cam_take(v.vid, NULL) == (side ? 60004 : 40006));
-  for (int i = 0; i < 200 && v.stillState == 1; i++) cam_turn_loop();
+  cam_wait_still_done(v);
   NSBitmapImageRep *rep = v.still ? [NSBitmapImageRep imageRepWithData:v.still] : nil;
   CHECK(v.stillState == 2 && rep.pixelsWide == (side ? 6 : 4) && rep.pixelsHigh == (side ? 4 : 6));
 }
@@ -3245,7 +3265,7 @@ static void run_camera_races(void) {
   dispatch_sync(c.fq, ^{});
   [c turnTo:3];
   dispatch_sync(c.cq, ^{});
-  for (int i = 0; i < 20; i++) cam_turn_loop();
+  cam_rest(0.4);
   CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 6 && info[4] == 4);
   cam_frame(c, conn, 6, 4);
   cam_agrees(v, conn, YES);
@@ -3256,7 +3276,7 @@ static void run_camera_races(void) {
   mb_host_view_control(vid, 21, 0);
   cam_frame(c, conn, 6, 4);
   cam_frame(c, conn, 6, 4);
-  for (int i = 0; i < 20; i++) cam_turn_loop();
+  cam_rest(0.4);
   CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
   cam_frame(c, conn, 4, 6);
   cam_agrees(v, conn, NO);
@@ -3268,7 +3288,7 @@ static void run_camera_races(void) {
   mb_host_view_control(vid, 31, 0);
   mb_host_view_control(vid, 21, 0);
   cam_frame(c, conn, 6, 4);
-  for (int i = 0; i < 20; i++) cam_turn_loop();
+  cam_rest(0.4);
   CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
   cam_frame(c, conn, 4, 6);
   cam_agrees(v, conn, NO);
@@ -4344,7 +4364,7 @@ typedef int pt_socket;
 #define PT_CHECK CHECK
 static void pt_turn(void) {
   @autoreleasepool {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
   }
 }
 static double pt_now(void) { return CFAbsoluteTimeGetCurrent(); }
@@ -5178,7 +5198,7 @@ static const struct {
     C(5, run_canvas_hover_sync),
     C(4, run_browser),
     C(4, run_browser_partitions),
-    C(1, run_browser_more),
+    C(2, run_browser_more),
     C(4, run_browser_downloads),
     C(4, run_browser_bridge),
     C(4, run_browser_set_cookies),
@@ -5187,7 +5207,7 @@ static const struct {
     C(1, run_browser_isolated),
     C(4, run_browser_focus_fullscreen_error),
     C(3, run_browser_address_anywhere),
-    C(1, run_browser_address_public),
+    C(4, run_browser_address_public),
     C(4, run_browser_fullscreen_windows),
     C(4, run_browser_background_playback_mute),
     C(3, run_page_sound_out_of_sight),

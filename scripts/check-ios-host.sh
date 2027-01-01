@@ -1117,8 +1117,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     # Keep -O2 here so ARC lifetime optimization remains exercised for the readback completion handler test.
+    # Skip auto-vectorizers to trim backend compile time without changing ARC optimization passes.
     build_one apple_render_retry_test "$OUT_DIR/apple_render_retry_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
+      cc -Wall -Werror -O2 -fno-slp-vectorize -fno-vectorize -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
     # Wait for all WebKit-using tests and shared batch+sleep+baked lanes while holding zero slots; run exclusively on the GPU.
