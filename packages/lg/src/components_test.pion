@@ -2661,3 +2661,26 @@ test "headless_drawer_handle_child_and_self_default_from_presses_false_no_regres
   debug_assert(!open_p.get(), "dragging from child button past threshold must dismiss drawer")
   tp.dispose()
 }
+
+test "lg_panel_glass_matches_liquid_panel_glass_light_and_dark" {
+  for dark in [false, true] {
+    let a = lg_panel_glass(dark)
+    let b = liquid_panel_glass(dark=dark)
+    debug_assert(a == b, "lg_panel_glass must match liquid_panel_glass for all fields")
+    let expected_tint = if dark { 0x20202080L } else { 0xFDFCFD80L }
+    let expected_solid = if dark { 0x1C1C1EFFL } else { 0xF7F7FAFFL }
+    debug_assert(
+      a.blur == 14.0 &&
+      a.tint == expected_tint &&
+      a.solid == expected_solid &&
+      a.saturation == 1.0 &&
+      a.rim == 0.6 &&
+      a.bezel == 20.0 &&
+      a.refraction == 16.0 &&
+      a.chroma == 0.0 &&
+      a.merge == 0.0 &&
+      !a.adaptive,
+      "lg_panel_glass must keep exact unified panel recipe literals",
+    )
+  }
+}

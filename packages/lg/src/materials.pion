@@ -71,24 +71,8 @@ pub fn lg_scroll_edge_glass() -> paint::Glass {
 
 /// Unified floating panel / menu / popover / list / disclosure / dialog Liquid Glass
 /// (symmetric 50% `0x20202080L` dark / `0xFDFCFD80L` light, `blur=14.0`, `20/16` bevel refraction, `chroma=0.0`).
-fn lg_panel_glass(
-  dark : Bool,
-  bezel~ : Double = 20.0,
-  refraction~ : Double = 16.0,
-) -> paint::Glass {
-  let d = dark
-  paint::Glass::liquid(
-    blur=14.0,
-    tint=if d { 0x20202080L } else { 0xFDFCFD80L },
-    solid=if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
-    saturation=1.0,
-    rim=0.6,
-    bezel=bezel,
-    refraction=refraction,
-    chroma=0.0,
-    merge=0.0,
-    adaptive=false,
-  )
+fn lg_panel_glass(dark : Bool) -> paint::Glass {
+  liquid_panel_glass(dark=dark)
 }
 
 /// Unified detached floating sheet / action sheet Liquid Glass (80% symmetric veil `0xCC`).

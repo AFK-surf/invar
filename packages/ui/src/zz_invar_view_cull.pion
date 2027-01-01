@@ -488,35 +488,37 @@ fn view_extra_draw_in_box(tree : view::Tree, node_at : Int, w : Double, h : Doub
 
 ///|
 /// Whether a node's own box (expanded for `drawn_off` pixel-snap and AA) unioned with its `extra_draw` bounds
-/// lies wholly off `(0, 0, ww, wh)` with `pad = max(2.0, 2.0 / s + 1.0)` pt clearance. Fails closed when `s < 1.0`,
-/// any box/origin/extra-draw coordinate exceeds `view_extra_coord_ok`, or `view_extra_draw_bounds` returns `None`.
+/// lies wholly off `(0, 0, ww, wh)` with `pad = 3.0` pt clearance. Fails closed when `s != 1.0` (so scaled
+/// transforms cannot amplify Float32 rounding back into the window; `view_drop_off_window_insts` handles them
+/// using post-transform Float32 coordinates), any box/origin/extra-draw coordinate exceeds
+/// `view_extra_coord_ok`, or `view_extra_draw_bounds` returns `None`.
 fn view_extra_draw_off_window(tree : view::Tree, node_at : Int, p : view::PaintNode, x : Double, y : Double, s : Double, px0 : Double, px1 : Double, ww : Double, wh : Double) -> Bool {
-  if !(ww > 0.0 && wh > 0.0 && s >= 1.0) {
+  if !(ww > 0.0 && wh > 0.0 && s == 1.0) {
     return false
   }
-  if !view_extra_coord_ok(x) || !view_extra_coord_ok(y) || !view_extra_coord_ok(s) ||
+  if !view_extra_coord_ok(x) || !view_extra_coord_ok(y) ||
   !view_extra_coord_ok(p.w) || !view_extra_coord_ok(p.h) ||
   !view_extra_coord_ok(px0) || !view_extra_coord_ok(px1) {
     return false
   }
   let mut bx0 = dmin(x, px0)
   let mut by0 = y
-  let mut bx1 = dmax(x + p.w * s, px1)
-  let mut by1 = y + p.h * s
+  let mut bx1 = dmax(x + p.w, px1)
+  let mut by1 = y + p.h
   if !(bx1 >= bx0 && by1 >= by0) {
     return false
   }
-  let pad = dmax(2.0, 2.0 / s + 1.0)
+  let pad = 3.0
   if !(bx0 - pad >= ww || by0 - pad >= wh || bx1 + pad <= 0.0 || by1 + pad <= 0.0) {
     return false
   }
   match view_extra_draw_bounds(tree, node_at) {
     Some((ex0, ey0, ex1, ey1)) => {
       if ex1 >= ex0 {
-        let ex0w = x + ex0 * s
-        let ey0w = y + ey0 * s
-        let ex1w = x + ex1 * s
-        let ey1w = y + ey1 * s
+        let ex0w = x + ex0
+        let ey0w = y + ey0
+        let ex1w = x + ex1
+        let ey1w = y + ey1
         if !view_extra_coord_ok(ex0w) || !view_extra_coord_ok(ey0w) || !view_extra_coord_ok(ex1w) || !view_extra_coord_ok(ey1w) {
           return false
         }
