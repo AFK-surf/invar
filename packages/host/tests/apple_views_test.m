@@ -3898,6 +3898,35 @@ static void tap_press(MBNative *v, NSWindow *w) {
     else [v.web mouseDown:e];
   }
 }
+// A page's number read without granting WebKit a user gesture (for media_needs_tap checks, where plain
+// evaluateJavaScript: would otherwise unlock media as if a person had pressed the page). Never falls back to
+// evaluateJavaScript:, which would pollute userActivation state on subsequent checks.
+static double page_number_no_gesture(MBNative *v, NSString *js) {
+  SEL sel = NSSelectorFromString(@"_evaluateJavaScriptWithoutUserGesture:completionHandler:");
+  BOOL has = [v.web respondsToSelector:sel];
+  CHECK(has);
+  if (!has) {
+    fprintf(stderr, "page: missing _evaluateJavaScriptWithoutUserGesture:completionHandler:\n");
+    return NAN;
+  }
+  __block double got = NAN;
+  __block BOOL done = NO;
+  void (^cb)(id, NSError *) = ^(id r, NSError *e) {
+    if ([r isKindOfClass:NSNumber.class]) got = [r doubleValue];
+    if (e && e.code != WKErrorJavaScriptResultTypeIsUnsupported)
+      fprintf(stderr, "page: no number: %s\n", e.localizedDescription.UTF8String);
+    done = YES;
+  };
+  ((void (*)(id, SEL, NSString *, void (^)(id, NSError *)))objc_msgSend)(v.web, sel, js, cb);
+  for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  if (!done) page_silent(v.web, "a number asked of it without a gesture, 5 s");
+  return got;
+}
+static BOOL page_no_gesture_reaches(MBNative *v, NSString *js) {
+  for (double t0 = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t0 < 8; pump_for(0.02))
+    if (page_number_no_gesture(v, js) == 1) return YES;
+  return NO;
+}
 static void run_page_needs_tap(void) {
   mb_views_forget(9);
   NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 200)
@@ -3911,34 +3940,72 @@ static void run_page_needs_tap(void) {
   enum { PLAIN, SAID_NO, NEEDS_TAP, AWAY, CASES };
   const char *said[] = {"no settings", "media_needs_tap false", "media_needs_tap true", "media_needs_tap true, put away"};
   NSString *page = @MEDIA_TAP_PAGE;
+  // Probe injected only for AWAY: wraps a's native paused and muted getters (forwarded unchanged) and a.play.
+  // In web_audio_hook.h, `suspend` reads a.paused; the verified second go() under S === true adds a to M; and only
+  // `unheard` (not `suspend`, `resume`, or the 2 s hold) reads M elements' `muted`. Any non-false (active or missing)
+  // navigator.userActivation.isActive during either host call sets susBad/unhBad.
+  NSString *const away_probe =
+      @"<script>(function(){"
+       "const P={armed:1,sus:0,unh:0,goA:0,susBad:0,unhBad:0,ready:0};"
+       "window.__tapProbe=P;"
+       "const gd=(o,k)=>{for(let p=o;p;p=Object.getPrototypeOf(p)){"
+       "const d=Object.getOwnPropertyDescriptor(p,k);if(d&&d.get)return d.get;}return null;};"
+       "const ua=()=>navigator.userActivation&&typeof navigator.userActivation.isActive==='boolean'"
+       "?(navigator.userActivation.isActive?1:0):-1;"
+       "const ap=gd(a,'paused'),am=gd(a,'muted');"
+       "if(ap&&am){"
+       "Object.defineProperty(a,'paused',{get(){if(P.armed){P.sus++;if(ua()!==0)P.susBad=1;}"
+       "return ap.call(this);}});"
+       "Object.defineProperty(a,'muted',{get(){if(P.armed){P.unh++;if(ua()!==0)P.unhBad=1;}"
+       "return am.call(this);}});"
+       "const op=a.play.bind(a);a.play=function(){P.goA++;return op();};"
+       "P.ready=1;}"
+       "})()</script>";
   NSString *const quiet = @"c.state=='suspended'&&c.currentTime==0&&a.paused&&document.getElementById('v').paused?1:0";
+  NSString *const ever_js = @"navigator.userActivation&&typeof navigator.userActivation.hasBeenActive==='boolean'"
+                             "?(navigator.userActivation.hasBeenActive?1:0):-1";
   for (int k = 0; k < CASES; k++) {
     BOOL tap = k >= NEEDS_TAP;
-    NSString *arg = k == PLAIN ? page : [NSString stringWithFormat:@"{\"media_needs_tap\":%@}\n%@", tap ? @"true" : @"false", page];
+    NSString *body = k == AWAY ? [page stringByAppendingString:away_probe] : page;
+    NSString *arg = k == PLAIN ? body : [NSString stringWithFormat:@"{\"media_needs_tap\":%@}\n%@", tap ? @"true" : @"false", body];
     int32_t vid = mb_host_view_open(k == PLAIN ? 2 : 7, u16(arg));
     MBNative *v = views[@(vid)];
-    CHECK(v != nil && v.kind == 2 && v.htmlLen == (int)page.length);
+    CHECK(v != nil && v.kind == 2 && v.htmlLen == (int)body.length);
     mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, k != AWAY);
     for (int i = 0; i < 1000 && !v.there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     CHECK(v.there);
     if (k == AWAY) {
-      // put away before anyone pressed it, its page asking to sound meanwhile, and shown again: still nothing (what the
-      // host runs in a page to start its sound again counts as a press in WebKit)
+      // put away before anyone pressed it: confirm JS actually observed `suspend` with isActive === false, run a
+      // second go() without a person's gesture (and verify it ran), then show it and confirm JS actually observed
+      // `unheard` with isActive === false.
       CHECK(v.mediaSuspended && !v.hasInput);
-      page_number(v, @"go();1");
+      CHECK(page_no_gesture_reaches(v, @"window.__tapProbe&&window.__tapProbe.ready===1&&window.__tapProbe.sus>=1?1:0"));
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.susBad") == 0);
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.goA") == 0);
+      CHECK(page_number_no_gesture(v, @"go();1") == 1);
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.goA") == 1);
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.unh") == 0);
       mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, 1);
       CHECK(!v.mediaSuspended);
+      CHECK(page_no_gesture_reaches(v, @"window.__tapProbe.unh>=1?1:0"));
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.susBad") == 0);
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.unhBad") == 0);
+      CHECK(page_number_no_gesture(v, @"window.__tapProbe.armed=0;1") == 1);
     }
     int want = (tap ? TAP_REFUSED : TAP_SOUNDS) | (k == AWAY ? 0 : TAP_MUTED_PLAYS), n = tap_until(v, 0, want);
     fprintf(stderr, "page needs a tap: %s: %d before a press\n", said[k], n);
     CHECK((n & want) == want && !(n & (tap ? TAP_SOUNDS : TAP_REFUSED)));
     if (tap) {
-      if (k == AWAY) pump_for(0.5);
-      CHECK(page_number(v, quiet) == 1);
+      if (k == AWAY) {
+        pump_for(0.5);
+        CHECK(page_number_no_gesture(v, ever_js) == 0);
+      }
+      CHECK(page_number_no_gesture(v, quiet) == 1);
       tap_press(v, w);
       n = tap_until(v, n, TAP_PRESSED | TAP_SOUNDS);
       fprintf(stderr, "page needs a tap: %s: %d after it\n", said[k], n);
       CHECK((n & (TAP_PRESSED | TAP_SOUNDS)) == (TAP_PRESSED | TAP_SOUNDS) && !(n & TAP_EARLY));
+      if (k == AWAY) CHECK(page_number_no_gesture(v, ever_js) == 1);
       CHECK(page_clock_goes(v) >= 0.2);
     }
     mb_host_view_close(vid);

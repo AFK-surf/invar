@@ -1230,6 +1230,16 @@ static NSString *const kBrowserIconJS =
 static void eval_page_audio(MBNative *v, NSString *mode) {
   if (!v || !v.web || !v.audioTok.length) return;
   NSString *js = [NSString stringWithFormat:@"window.__invarAudio&&window.__invarAudio('%@','%@')", mode, v.audioTok];
+#if TARGET_OS_OSX
+  // Never grant a transient or sticky user gesture to page scripts when the host suspends, closes, or resumes media
+  // (e.g. a getter observed during `unheard` on a `media_needs_tap` page). Matches WKWebView private-selector guards
+  // elsewhere in this file; iOS stays on public APIs.
+  SEL noGesture = NSSelectorFromString(@"_evaluateJavaScriptWithoutUserGesture:completionHandler:");
+  if ([v.web respondsToSelector:noGesture]) {
+    ((void (*)(id, SEL, NSString *, void (^)(id, NSError *)))objc_msgSend)(v.web, noGesture, js, nil);
+    return;
+  }
+#endif
   [v.web evaluateJavaScript:js completionHandler:nil];
 }
 
