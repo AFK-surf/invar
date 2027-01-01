@@ -1783,7 +1783,7 @@ let journal_worst_gpu : signals::Ref[Option[WorstFrameGpu]] = signals::ref_new(O
 
 let non_frame_slow_ms : Double = 200.0
 
-let non_frame_kinds_most : Int = 16
+let non_frame_kinds_most : Int = 17
 
 let struct_slow_sites_most : Int = 8
 

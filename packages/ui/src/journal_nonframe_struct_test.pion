@@ -992,3 +992,169 @@ test "struct_site_safe and View show/pick/each preserve *.pion@<pkg> and *.pion@
   hang_summary_told(None)
   journal_reset()
 }
+
+///|
+test "present >= 200ms records nonframe present bucket and present/submit|call|commit parts without double-draining" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = Ctx::new()
+
+  // Fast present (< 200 ms) must not enter nonframe_over_200.
+  journal_notes.set("present/host", 40.0)
+  journal_notes.set("present/call", 38.0)
+  journal_dirty_at.v = 100.0
+  journal_frame(c, 100.0, 102.0, 110.0, 150.0, cw=10.0, c3=15.0, c4=20.0, frame_notes=Some([]), hidden=false)
+
+  // Offscreen present (>= 200 ms) must not enter foreground nonframe_over_200.
+  journal_notes.set("present/host", 260.0)
+  journal_notes.set("present/call", 255.0)
+  journal_dirty_at.v = 200.0
+  journal_frame(c, 200.0, 202.0, 210.0, 470.0, cw=20.0, c3=25.0, c4=27.0, frame_notes=Some([]), hidden=true)
+
+  // Away present (>= 200 ms) must not enter foreground nonframe_over_200.
+  journal_away.v = true
+  journal_notes.set("present/host", 280.0)
+  journal_notes.set("present/call", 275.0)
+  journal_dirty_at.v = 500.0
+  journal_frame(c, 500.0, 502.0, 510.0, 790.0, cw=27.0, c3=30.0, c4=32.0, frame_notes=Some([]), hidden=false)
+  journal_away.v = false
+
+  // Epoch-crossed present (>= 200 ms) must not enter foreground nonframe_over_200.
+  let stale_epoch = journal_detail_epoch.v - 1
+  journal_notes.set("present/host", 300.0)
+  journal_notes.set("present/call", 295.0)
+  journal_dirty_at.v = 800.0
+  journal_frame(
+    c,
+    800.0,
+    802.0,
+    810.0,
+    1110.0,
+    cw=32.0,
+    c3=35.0,
+    c4=38.0,
+    frame_notes=Some([]),
+    hidden=false,
+    present_epoch=stale_epoch,
+  )
+
+  // Foreground slow present (>= 200 ms) carrying existing host present/submit|call|commit notes.
+  journal_notes.set("present/host", 1935.0)
+  journal_notes.set("present/submit", 3.0)
+  journal_notes.set("present/call", 1930.0)
+  journal_notes.set("present/commit", 1.5)
+  journal_dirty_at.v = 1200.0
+  journal_frame(c, 1200.0, 1202.0, 1210.0, 3148.0, cw=38.0, c3=40.0, c4=52.0, frame_notes=Some([]), hidden=false)
+
+  // Hang ring entry for Done::Present must still hold the same notes (no double-drain).
+  let found_hangs = hangs()
+  jns_check(found_hangs.length() > 0, "expected hang for slow present")
+  let last_hang = found_hangs[found_hangs.length() - 1]
+  let mut saw_present_call_in_hang = false
+  for w in last_hang.contributors {
+    if w.what is Done::Present {
+      for n in w.notes {
+        if n.0 == "present/call" && (n.1 - 1930.0).abs() < 0.01 {
+          saw_present_call_in_hang = true
+        }
+      }
+    }
+  }
+  jns_check(saw_present_call_in_hang, "Done::Present hang contributor retained present/call note")
+
+  journal_said_shown(3200.0)
+  jns_check(summaries.length() == 1, "expected 1 summary")
+  let s = summaries[0]
+  jns_check(s.nonframe_over_200() == 1, "only foreground non-stale present counted: got " + s.nonframe_over_200().to_string())
+  match s.nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "present", "worst kind present: " + nw.kind)
+      jns_check((nw.ms - 1938.0).abs() < 0.01, "worst ms: " + nw.ms.to_string())
+      jns_check((nw.cpu_ms - 12.0).abs() < 0.01, "worst cpu_ms: " + nw.cpu_ms.to_string())
+      jns_check((nw.wait_ms - 1926.0).abs() < 0.01, "worst wait_ms: " + nw.wait_ms.to_string())
+      jns_check(nw.note == "present/host", "worst note present/host: " + nw.note)
+      jns_check((nw.note_ms - 1935.0).abs() < 0.01, "worst note_ms: " + nw.note_ms.to_string())
+      jns_check(nw.parts.length() == 4, "expected 4 parts: got " + nw.parts.length().to_string())
+      jns_check(nw.parts[0].0 == "present/host" && nw.parts[0].1 == 1935.0, "part[0]")
+      jns_check(nw.parts[1].0 == "present/call" && nw.parts[1].1 == 1930.0, "part[1]")
+      jns_check(nw.parts[2].0 == "present/submit" && nw.parts[2].1 == 3.0, "part[2]")
+      jns_check(nw.parts[3].0 == "present/commit" && nw.parts[3].1 == 1.5, "part[3]")
+    }
+    Option::None => jns_check(false, "expected nonframe_worst for slow present")
+  }
+  match s.json() {
+    codec::Json::Object(o) => {
+      jns_check(o.get("nonframe_over_200") == Some(codec::Json::number(1.0)), "json count")
+      jns_check(o.get("nonframe_worst_kind") == Some(codec::Json::string("present")), "json worst kind")
+      jns_check(o.get("nonframe_worst_ms") == Some(codec::Json::number(1938.0)), "json worst ms")
+      jns_check(o.get("nonframe_worst_cpu_ms") == Some(codec::Json::number(12.0)), "json cpu_ms")
+      jns_check(o.get("nonframe_worst_wait_ms") == Some(codec::Json::number(1926.0)), "json wait_ms")
+      jns_check(o.get("nonframe_worst_note") == Some(codec::Json::string("present/host")), "json note")
+      jns_check(o.get("nonframe_worst_note_ms") == Some(codec::Json::number(1935.0)), "json note_ms")
+      match o.get("nonframe_over_200_by_kind") {
+        Some(codec::Json::Object(bk)) => {
+          jns_check(bk.get("present") == Some(codec::Json::number(1.0)), "by_kind present")
+        }
+        _ => jns_check(false, "expected nonframe_over_200_by_kind")
+      }
+      match o.get("nonframe_worst_parts") {
+        Some(codec::Json::Array(pts)) => {
+          jns_check(pts.length() == 4, "json parts len")
+        }
+        _ => jns_check(false, "expected nonframe_worst_parts array")
+      }
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+
+  // Unsubscribed slow present must not record nonframe stats.
+  hang_summary_told(None)
+  journal_notes.set("present/host", 500.0)
+  journal_notes.set("present/call", 490.0)
+  journal_dirty_at.v = 4000.0
+  journal_frame(c, 4000.0, 4001.0, 4005.0, 4505.0, cw=52.0, c3=53.0, c4=55.0, frame_notes=Some([]), hidden=false)
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_said_shown(4600.0)
+  jns_check(summaries.length() == 2, "expected 2nd summary")
+  jns_check(summaries[1].nonframe_over_200() == 0, "unsubscribed present excluded")
+
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "nonframe buckets preserve all 16 allowlisted kinds including present plus other" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let kinds = [
+    "touch-down", "touch-move", "touch-up", "touch-off", "pointer",
+    "key", "wheel", "pinch", "text", "modifiers",
+    "back", "space", "messages", "app-state", "event",
+    "present", "unknown-custom-kind",
+  ]
+  for k in kinds {
+    journal_nonframe_note(k, 210.0, 20.0, empty_journal_notes)
+  }
+  journal_said_shown(1000.0)
+  jns_check(summaries.length() == 1, "one summary")
+  jns_check(summaries[0].nonframe_over_200() == 17, "all 17 events counted")
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      match o.get("nonframe_over_200_by_kind") {
+        Some(codec::Json::Object(bk)) => {
+          jns_check(bk.length() == 17, "all 17 distinct buckets preserved: got " + bk.length().to_string())
+          for k in kinds {
+            let expected = if k == "unknown-custom-kind" { "other" } else { k }
+            jns_check(bk.get(expected) == Some(codec::Json::number(1.0)), "bucket " + expected)
+          }
+        }
+        _ => jns_check(false, "expected by_kind object")
+      }
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+  hang_summary_told(None)
+  journal_reset()
+}
