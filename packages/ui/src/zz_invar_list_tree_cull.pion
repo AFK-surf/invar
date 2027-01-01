@@ -96,6 +96,8 @@ let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
 struct ListCullGlyphEnv {
   mut k0 : Int
   mut n : Int
+  mut x0 : Double
+  mut x1 : Double
   mut y0 : Double
   mut y1 : Double
 }
@@ -700,11 +702,15 @@ fn list_cull_clip_void(k : Int) -> Bool {
 fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int, cull_glyph_env~ : Option[ListCullGlyphEnv] = Option::None) -> Unit {
   let n = self.ninst
   let mut env_match = false
+  let mut env_x0 = 0.0
+  let mut env_x1 = 0.0
   let mut env_y0 = 0.0
   let mut env_y1 = 0.0
   match cull_glyph_env {
     Some(env) => {
       env_match = env.k0 >= 0 && env.k0 == k0 && env.n == n - k0
+      env_x0 = env.x0
+      env_x1 = env.x1
       env_y0 = env.y0
       env_y1 = env.y1
       env.k0 = -1
@@ -726,17 +732,17 @@ fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int, cull_glyph_en
     o.pad_to(n)
   }
   // Vertical list fast path: if the block just emitted at [k0, n) is an untransformed `vb_y_sorted_glyphs` block whose
-  // conservative vertical ink envelope cannot lie wholly outside either vertical cut (clip or window), and horizontal
-  // culling cannot fire (`list_cull_off_window_across` returns false whenever the clip lies inside `win_across`), no
-  // glyph can be culled. Uses monotone IEEE 754 addition/subtraction to match `ListCull::side_along`.
+  // conservative vertical ink envelope cannot lie wholly outside either vertical cut (clip or window), and whose
+  // horizontal box lies inside `win_across` (so `list_cull_off_window_across` cannot fire even when the root clip
+  // clamped `c.cut[0]` to 0), no glyph can be culled. Uses monotone IEEE 754 addition/subtraction to match
+  // `ListCull::side_along`.
   if env_match && list_cull_glyph_env_on.v && !c.across {
     let w = c.win_across
-    if w.length() < 2 || (c.cut[0] >= w[0] && c.cut[1] <= w[1]) {
-      let m = list_cull_room
-      if env_y0 + m >= c.cut[2] && env_y1 - m <= c.cut[3] && env_y0 + m >= c.cut[6] && env_y1 - m <= c.cut[7] {
-        list_cull_glyph_env_hits[0] += 1
-        return
-      }
+    let m = list_cull_room
+    if (w.length() < 2 || (c.cut[0] >= w[0] && c.cut[1] <= w[1] && env_x0 + m >= w[0] && env_x1 - m <= w[1])) &&
+    env_y0 + m >= c.cut[2] && env_y1 - m <= c.cut[3] && env_y0 + m >= c.cut[6] && env_y1 - m <= c.cut[7] {
+      list_cull_glyph_env_hits[0] += 1
+      return
     }
   }
   // (each way it was left out by: told the rows round it once, ListCull::leave)
@@ -834,19 +840,24 @@ fn list_cull_row_holds_unseen(k : RideKept, dx : Double, dy : Double) -> Bool {
   let lo = c.cut[4 + ax * 2]
   let hi = c.cut[4 + ax * 2 + 1]
   let ca = k.extra.cut_across
+  let by = if c.across { dy } else { dx }
+  let w = c.win_across
+  let clip_cut = lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m
+  // The root clip clamps left/top to 0, so a cached row slid past the window edge also needs checking against win_across.
+  let win_moved = w.length() >= 2 && by != 0.0
   // (kept with a cut across already, one no narrower than its list's now (list_cull_row_fits), or what shows of its
-  // clip across no narrower than that clip: nothing more left out so)
-  if ca.length() == 4 || !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
+  // clip across no narrower than that clip and not slid: nothing more left out so)
+  if ca.length() == 4 || (!clip_cut && !win_moved) {
     return false
   }
-  let by = if c.across { dy } else { dx }
   // (kept whole where it was walked in a cut across no wider than what shows now, what lay off it never left out (a
   // ring round its words, list_cull_row_whole_cut): walked anew it would be kept the same)
   let want_across = if c.across { 1.0 } else { 0.0 }
   if ca.length() >= 5 && ca[4] == want_across && !(lo - by > ca[2] + m || hi - by < ca[3] - m) {
     return false
   }
-  list_cull_glyph_off(k.inst, 0, k.out(), by, ax, lo - m, hi + m, 0)
+  let (ck_lo, ck_hi) = if clip_cut { (lo, hi) } else { (w[0], w[1]) }
+  list_cull_glyph_off(k.inst, 0, k.out(), by, ax, ck_lo - m, ck_hi + m, 0)
 }
 
 ///|
@@ -862,10 +873,16 @@ fn list_cull_row_whole_cut(inst : FixedArray[Float], n : Int) -> Array[Double] {
   let ax = if c.across { 1 } else { 0 }
   let lo = c.cut[4 + ax * 2]
   let hi = c.cut[4 + ax * 2 + 1]
-  if !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
+  let w = c.win_across
+  let clip_cut = lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m
+  let (ck_lo, ck_hi) = if clip_cut {
+    (lo, hi)
+  } else if w.length() >= 2 {
+    (w[0], w[1])
+  } else {
     return empty_ride_doubles
   }
-  if !list_cull_glyph_off(inst, 0, n, 0.0, ax, lo - m, hi + m, 0) {
+  if !list_cull_glyph_off(inst, 0, n, 0.0, ax, ck_lo - m, ck_hi + m, 0) {
     return empty_ride_doubles
   }
   let ac = c.across_cut
@@ -899,10 +916,6 @@ fn list_cull_list_narrowed(k : RideKept, dx : Double, dy : Double, cs : Array[Do
   let ax = if across { 1 } else { 0 }
   let d = if across { dy } else { dx }
   let win = if across { wh } else { ww }
-  // (its clip within the window across: what shows of it is all of it, nothing left out so)
-  if !(cs[at + ax] < 0.0 || cs[at + ax + 2] > win) {
-    return false
-  }
   let lo = dmax(0.0, cs[at + ax]) - d
   let hi = dmin(win, cs[at + ax + 2]) - d
   if !(hi > lo) {
@@ -910,10 +923,18 @@ fn list_cull_list_narrowed(k : RideKept, dx : Double, dy : Double, cs : Array[Do
   }
   let m = list_cull_room
   let (was_lo, was_hi) = if ka.length() >= 5 { (ka[2], ka[3]) } else { (-1.0e300, 1.0e300) }
+  // The root clip clamps left/top to 0, so also test the window edge itself in list coords when a panel slides past it.
+  let clip_past = cs[at + ax] < 0.0 || cs[at + ax + 2] > win
+  let wlo = -d
+  let whi = win - d
+  let win_narrowed = wlo > was_lo + m || whi < was_hi - m
+  if !clip_past && !win_narrowed {
+    return false
+  }
   if !(lo > was_lo + m || hi < was_hi - m) {
     return false
   }
-  list_cull_glyph_off(k.inst, 0, k.out(), 0.0, ax, lo - m, hi + m, 0)
+  list_cull_glyph_off(k.inst, 0, k.out(), 0.0, ax, (if clip_past { lo } else { wlo }) - m, (if clip_past { hi } else { whi }) + m, 0)
 }
 
 ///|
@@ -955,16 +976,10 @@ fn list_cull_glyph_off(s : FixedArray[Float], from : Int, count : Int, by : Doub
 
 ///|
 /// Whether box (x0, y0, x1, y1) in a list's own terms lies wholly off the window the way the list never scrolls, by
-/// list_cull_room, where the list's clip reaches past the window that way (a page slid half off it).
+/// list_cull_room. Checks `win_across` directly because the root clip clamps left/top to 0, hiding leftward overhang.
 fn list_cull_off_window_across(c : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
   let w = c.win_across
   if w.length() < 2 {
-    return false
-  }
-  let ax = if c.across { 1 } else { 0 }
-  // (its clip within the window that way: nothing of it lies off the window but what its clip cuts, drawing nothing,
-  // left as a node within it is)
-  if !(c.cut[ax * 2] < w[0] || c.cut[ax * 2 + 1] > w[1]) {
     return false
   }
   let (lo, hi) = if c.across { (y0, y1) } else { (x0, x1) }

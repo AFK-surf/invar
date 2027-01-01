@@ -617,9 +617,11 @@ fn lcg_env_run(env_on : Bool, mode : Int) -> LcgEnvSnap {
     match view_blocks.get(target_id.v) {
       Some(b) => {
         ltc_check((b.bits & vb_y_sorted_glyphs) != 0L, "mode 5 starts with vb_y_sorted_glyphs")
+        ltc_check((b.bits & vb_x_within_block) != 0L, "mode 5 starts with vb_x_within_block")
         let key0 = b.kept.key[0]
         rephased(b, 0, key0, sc, 1.0) |> ignore
         ltc_check((b.bits & vb_y_sorted_glyphs) == 0L, "rephased clears vb_y_sorted_glyphs")
+        ltc_check((b.bits & vb_x_within_block) == 0L, "rephased clears vb_x_within_block")
       }
       Option::None => ltc_check(false, "mode 5 missing ViewBlock")
     }
@@ -636,27 +638,24 @@ fn lcg_env_run(env_on : Bool, mode : Int) -> LcgEnvSnap {
 }
 
 test "list cull glyph envelope: enclosed hits fast path and matches per-glyph cull identically" {
-  for entry in [(0, "enclosed"), (6, "negative offset with clip inside win_across")] {
-    let (mode, label) = entry
-    let on = lcg_env_run(true, mode)
-    let off = lcg_env_run(false, mode)
-    ltc_check((on.node_bits & vb_y_sorted_glyphs) != 0L, "\{label}: has vb_y_sorted_glyphs")
-    ltc_check(on.hits > 0, "\{label}: expected fast-path hit, got \{on.hits}")
-    ltc_check(off.hits == 0, "\{label}: expected disabled fast path to record 0 hits")
-    ltc_check(on.left == 0, "\{label}: should cull 0 glyphs, got \{on.left}")
-    lcg_env_same(on, off, label)
-  }
+  let on = lcg_env_run(true, 0)
+  let off = lcg_env_run(false, 0)
+  ltc_check((on.node_bits & vb_y_sorted_glyphs) != 0L, "enclosed: has vb_y_sorted_glyphs")
+  ltc_check(on.hits > 0, "enclosed: expected fast-path hit, got \{on.hits}")
+  ltc_check(off.hits == 0, "enclosed: expected disabled fast path to record 0 hits")
+  ltc_check(on.left == 0, "enclosed: should cull 0 glyphs, got \{on.left}")
+  lcg_env_same(on, off, "enclosed")
 }
 
 test "list cull glyph envelope: vertical overflow, horizontal overflow, scale, and rephased fall back identically" {
-  let modes = [(1, "vertical crossing"), (2, "wrap=false wide slid right"), (3, "negative offset past left with clip right"), (4, "scale != 1.0"), (5, "rephased")]
+  let modes = [(1, "vertical crossing"), (2, "wrap=false wide slid right"), (3, "negative offset past left with clip right"), (4, "scale != 1.0"), (5, "rephased"), (6, "negative offset with clamped root clip")]
   for entry in modes {
     let (mode, label) = entry
     let on = lcg_env_run(true, mode)
     let off = lcg_env_run(false, mode)
     ltc_check(on.hits == 0, "\{label}: expected fallback (0 hits), got \{on.hits}")
     ltc_check(off.hits == 0, "\{label}: disabled fast path recorded \{off.hits}")
-    if mode == 1 || mode == 2 || mode == 3 {
+    if mode == 1 || mode == 2 || mode == 3 || mode == 6 {
       ltc_check(on.left > 0, "\{label}: expected glyphs culled, got \{on.left}")
     }
     lcg_env_same(on, off, label)
@@ -697,7 +696,7 @@ test "list cull glyph envelope: early exit preserves inst_owners.pad_to and List
   let nid = view::NodeId::{ at: -1, gen: -1 }
   let l_on = ListRiding::{ id: nid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0, dy: 0.0, ax: 0.0, ay: 0.0, hc, clip: [], cycle_marks: false, spoiled: false, anew: false, layers: false, fields: [], slide_deferred: false, nodes: 0, kept: [], told: false, pictures: [], cull: cull_on }
   let l_off = ListRiding::{ id: nid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0, dy: 0.0, ax: 0.0, ay: 0.0, hc, clip: [], cycle_marks: false, spoiled: false, anew: false, layers: false, fields: [], slide_deferred: false, nodes: 0, kept: [], told: false, pictures: [], cull: cull_off }
-  let env_on = ListCullGlyphEnv::{ k0: 100, n: 100, y0: 50.0, y1: 250.0 }
+  let env_on = ListCullGlyphEnv::{ k0: 100, n: 100, x0: 20.0, x1: 28.0, y0: 50.0, y1: 250.0 }
   list_cull_glyph_env_on.v = true
   let hits0 = list_cull_glyph_env_hits[0]
   let left_pos0 = walk_counts.list_left
@@ -706,7 +705,7 @@ test "list cull glyph envelope: early exit preserves inst_owners.pad_to and List
   let culled_on = walk_counts.list_left - left_pos0
   let padded_len = o.owner.length()
   let ninst_on = c.ninst
-  let env_off = ListCullGlyphEnv::{ k0: 100, n: 100, y0: 50.0, y1: 250.0 }
+  let env_off = ListCullGlyphEnv::{ k0: 100, n: 100, x0: 20.0, x1: 28.0, y0: 50.0, y1: 250.0 }
   list_cull_glyph_env_on.v = false
   let left_off0 = walk_counts.list_left
   c.list_cull_own_glyphs(l_off, 100, cull_glyph_env=Some(env_off))
@@ -735,7 +734,7 @@ test "list cull glyph envelope: early exit preserves inst_owners.pad_to and List
   c.ninst = 101
   let left0 = walk_counts.list_left
   let hits_l0 = list_cull_glyph_env_hits[0]
-  let env_left_on = ListCullGlyphEnv::{ k0: 100, n: 1, y0: 50.0, y1: 250.0 }
+  let env_left_on = ListCullGlyphEnv::{ k0: 100, n: 1, x0: -80.0, x1: -70.0, y0: 50.0, y1: 250.0 }
   list_cull_glyph_env_on.v = true
   c.list_cull_own_glyphs(l_left_on, 100, cull_glyph_env=Some(env_left_on))
   let hits_left = list_cull_glyph_env_hits[0] - hits_l0
@@ -746,7 +745,7 @@ test "list cull glyph envelope: early exit preserves inst_owners.pad_to and List
   c.inst[left_b + 2] = 10.0f
   c.inst[left_b + 3] = 12.0f
   c.inst[left_b + 5] = 1.0f
-  let env_left_off = ListCullGlyphEnv::{ k0: 100, n: 1, y0: 50.0, y1: 250.0 }
+  let env_left_off = ListCullGlyphEnv::{ k0: 100, n: 1, x0: -80.0, x1: -70.0, y0: 50.0, y1: 250.0 }
   list_cull_glyph_env_on.v = false
   c.list_cull_own_glyphs(l_left_off, 100, cull_glyph_env=Some(env_left_off))
   ltc_check(hits_left == 0, "left clip past win_across must fall back, got \{hits_left}")
@@ -854,4 +853,208 @@ test "list cull glyph envelope: nested capture_subtree_snapshot inside field sel
   ltc_check(on.hits == 0, "nested snapshot must not cause false fast-path hit, got \{on.hits}")
   ltc_check(on.left > 0 && on.left == off.left, "expected out-of-band glyphs culled identically: \{on.left} vs \{off.left}")
   lcg_env_same(on, off, "nested snapshot")
+}
+
+test "list cull glyphs: left peeking sidebar culls offscreen glyphs on static and slid frames and restores on return" {
+  let prev_cull = view_cull_enabled.v
+  let prev_ltc = list_tree_cull_enabled.v
+  list_tree_cull_enabled.v = true
+  let w = 692.0
+  let h = 400.0
+  let ks = collections::arr_makei(12, fn(i) { i })
+  let count_off_x = fn() -> (Int, Int) {
+    let inst = g().inst
+    let mut tot = 0
+    let mut off_x = 0
+    for i in 0..<g().ninst {
+      let b = i * inst_size
+      let kind = inst[b + 5]
+      if kind == 13.0f || kind == 14.0f || kind == 15.0f { continue }
+      tot += 1
+      let x0 = inst[b].to_double()
+      let x1 = x0 + inst[b + 2].to_double()
+      if x1 <= 0.0 || x0 >= w { off_x += 1 }
+    }
+    (tot, off_x)
+  }
+  // Static peeking left sidebar (root clip clamps left edge to 0).
+  let ts = Tester::new(fn(_) { () }, platform=1, w=w, h=h, scale=2.0, time=0.0)
+  ts.set_groups(true)
+  ts.set_rows_on_pixels(true)
+  set_view_cull_enabled(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(side : view::View) {
+      side.over(true, edges=(Some(-200.0), Some(0.0), None, None)).width(300.0).height(h).clips(true).ground(0xF2F2F7FFL)
+      side.scrolls_window(view::Scroll::list(), fn() { ks }, fn(slot : view::View, k : Int) {
+        slot.height(44.0).width(300.0).box(fn(r : view::View) {
+          r.width(300.0).height(44.0).ground(0xFFFFFFFFL).words("Long straddling sidebar row title \{k} end")
+        })
+      }, est=44.0, at_once=true)
+    })
+  })
+  let left0 = walk_counts.list_left
+  ts.frame_at(16.0)
+  let (st_tot, st_off) = count_off_x()
+  let st_left = walk_counts.list_left - left0
+  ts.dispose()
+  ltc_check(st_off == 0, "static left peek must emit 0 off-window glyphs, got \{st_off} of \{st_tot}")
+  ltc_check(st_left > 0, "static left peek must cull glyphs via list_cull_own_glyphs, got \{st_left}")
+
+  // Dynamic slide: open (dx=0) -> peek (dx=-200) -> open again (dx=0).
+  let dx = signals::signal(0.0)
+  let td = Tester::new(fn(_) { () }, platform=1, w=w, h=h, scale=2.0, time=0.0)
+  td.set_groups(true)
+  td.set_rows_on_pixels(true)
+  set_view_cull_enabled(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(side : view::View) {
+      side.over(true, edges=(Some(0.0), Some(0.0), None, None)).offset(view::Live::By(fn() { (dx.get(), 0.0) })).width(300.0).height(h).clips(true).ground(0xF2F2F7FFL)
+      side.scrolls_window(view::Scroll::list(), fn() { ks }, fn(slot : view::View, k : Int) {
+        slot.height(44.0).width(300.0).box(fn(r : view::View) {
+          r.width(300.0).height(44.0).ground(0xFFFFFFFFL).words("Long straddling sidebar row title \{k} end")
+        })
+      }, est=44.0, at_once=true)
+    })
+  })
+  td.frame_at(16.0)
+  let (open_tot, open_off) = count_off_x()
+  ltc_check(open_off == 0 && open_tot > st_tot, "open sidebar renders more than peek: \{open_tot} vs \{st_tot}")
+  let left1 = walk_counts.list_left
+  dx.set(-200.0)
+  td.frame_at(32.0)
+  let (peek_tot, peek_off) = count_off_x()
+  let peek_left = walk_counts.list_left - left1
+  ltc_check(peek_off == 0, "slid left peek must emit 0 off-window glyphs, got \{peek_off} of \{peek_tot}")
+  ltc_check(peek_tot == st_tot && peek_left > 0, "slid left peek matches static peek: \{peek_tot} vs \{st_tot}, left=\{peek_left}")
+  dx.set(0.0)
+  td.frame_at(48.0)
+  let (back_tot, back_off) = count_off_x()
+  td.dispose()
+  ltc_check(back_off == 0 && back_tot == open_tot, "slide back restores every glyph: \{back_tot} vs \{open_tot}")
+  set_view_cull_enabled(prev_cull)
+  list_tree_cull_enabled.v = prev_ltc
+}
+
+fn lcg_fullwidth_overflow_run(env_on : Bool, mode : Int) -> LcgEnvSnap {
+  let prev_on = list_cull_glyph_env_on.v
+  let prev_track = inst_owners.track
+  list_cull_glyph_env_on.v = env_on
+  set_view_cull_enabled(true)
+  let w = 360.0
+  let h = 480.0
+  let sc = 2.0
+  let scroll = view::Scroll::list()
+  let dx = signals::signal(0.0)
+  let tick = signals::signal(0)
+  let target_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let wrapped = lcg_env_paragraph(0, 4)
+  let t = Tester::new(fn(_) { () }, platform=1, w~, h~, scale=sc, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    // Full-width list at x=0: c.cut lies inside win_across [0, w], so only vb_x_within_block proves glyphs stay inside.
+    root.box(fn(top : view::View) {
+      top.over(true).width(w).height(h).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col().gap(8.0)
+        held.box(fn(hdr : view::View) {
+          hdr.words(view::Live::By(fn() { "Tick \{tick.get()}" })) |> ignore
+        })
+        held.box(fn(row : view::View) {
+          row.shrink(0.0).width(w - 24.0)
+          row.offset(view::Live::By(fn() { (dx.get(), if tick.get() > 0 { 1.0 } else { 0.0 }) })) |> ignore
+          row.box(fn(p : view::View) {
+            p.shrink(0.0).width(w - 24.0)
+            target_id.v = p.id()
+            if mode == 1 {
+              p.words_centered(true) |> ignore
+            }
+            p.words(wrapped) |> ignore
+          })
+        })
+        for i in 0..<2 {
+          held.box(fn(row : view::View) {
+            row.shrink(0.0).height(44.0).words("Row \{i}") |> ignore
+          })
+        }
+      })
+    })
+  })
+  inst_owners.track = true
+  t.draw()
+  t.frame_at(16.0)
+  if mode == 0 || mode == 1 {
+    // Re-run vb_with_glyph_bounds with a narrower block width so glyphs overflow [0, b.w] while keeping vb_y_sorted_glyphs.
+    match view_blocks.get(target_id.v) {
+      Some(b) => {
+        let narrow = vb_with_glyph_bounds(ViewBlock::{ ..b, w: 40.0 })
+        ltc_check((narrow.bits & vb_y_sorted_glyphs) != 0L, "narrowed block keeps vb_y_sorted_glyphs")
+        ltc_check((narrow.bits & vb_x_within_block) == 0L, "narrowed overflowing block clears vb_x_within_block")
+        view_blocks.put(target_id.v, narrow)
+      }
+      Option::None => ltc_check(false, "missing ViewBlock for mode \{mode}")
+    }
+  } else if mode == 2 {
+    // Fractional horizontal slide on an enclosed block triggers view_slide_deferred (glyph_lx != words_ux).
+    dx.set(0.35)
+  }
+  tick.set(tick.untracked() + 1)
+  let hits0 = list_cull_glyph_env_hits[0]
+  let left0 = walk_counts.list_left
+  t.frame_at(32.0)
+  let snap = lcg_env_snap(g(), w, h, hits0, left0, target_id.v)
+  inst_owners.track = prev_track
+  list_cull_glyph_env_on.v = prev_on
+  t.dispose()
+  snap
+}
+
+test "list cull glyph envelope: full-width overflowing text, negative bearing, and slide defer fall back identically" {
+  // End-to-end full-width list (c.cut inside win_across [0, w]) with cleared vb_x_within_block and horizontal slide defer.
+  let modes = [(0, "full-width right overflow"), (1, "full-width centered overflow"), (2, "horizontal slide defer")]
+  for entry in modes {
+    let (mode, label) = entry
+    let on = lcg_fullwidth_overflow_run(true, mode)
+    let off = lcg_fullwidth_overflow_run(false, mode)
+    if mode == 2 {
+      // Fractional horizontal slide either rephases (clearing both bits) or defers (glyph_lx != words_ux); either way it falls back cleanly.
+      ltc_check(on.hits == 0, "\{label}: fractional horizontal slide must fall back (0 hits), got \{on.hits}")
+    } else {
+      ltc_check((on.node_bits & vb_y_sorted_glyphs) != 0L, "\{label}: must have vb_y_sorted_glyphs so regression guards real fast path")
+      ltc_check((on.node_bits & vb_x_within_block) == 0L, "\{label}: overflowing block must clear vb_x_within_block")
+      ltc_check(on.hits == 0, "\{label}: expected fallback (0 hits), got \{on.hits}")
+      ltc_check(off.hits == 0, "\{label}: disabled fast path recorded \{off.hits}")
+    }
+    lcg_env_same(on, off, label)
+  }
+  // Direct vb_with_glyph_bounds invariant checks: contained, negative left bearing, right overflow, nonzero dx.
+  let on0 = lcg_env_run(true, 0)
+  let base_bits = on0.node_bits
+  ltc_check((base_bits & (vb_y_sorted_glyphs | vb_x_within_block)) == (vb_y_sorted_glyphs | vb_x_within_block), "baseline enclosed block sets both bits")
+  let mk_block = fn(gx0 : Double, ox0 : Double, gw0 : Double, dx0 : Double, bw : Double) -> ViewBlock {
+    let inst = FixedArray::make(inst_size, 0.0f)
+    inst[2] = gw0.to_float()
+    inst[3] = 10.0f
+    inst[5] = 1.0f
+    inst[12] = 0.25f
+    inst[13] = 0.5f
+    let vals : FixedArray[Double] = [gx0, ox0, 12.0, -8.0, dx0, 0.0, 1.0]
+    let meta : FixedArray[Int] = [0, 7]
+    let kept = KeptGlyphs::{ len: 1, key: FixedArray::make(1, 7), uv: FixedArray::make(4, 0.0), gen: 0, shape_base_sc: 0.0, shared: false }
+    kept.uv[0] = 0.25
+    kept.uv[1] = 0.5
+    let glyphs = UnplacedGlyphs::{ len: 1, vals, meta, fit: [] }
+    ViewBlock::{ inst, glyphs, kept, scale: 2.0, zoom: 1.0, ux: 0.0, uy: 0.0, w: bw, h: 20.0, ground_n: 0, bits: vb_y_sorted_glyphs, extra: no_view_block_extra, slide: no_view_block_slide }
+  }
+  let ok_b = vb_with_glyph_bounds(mk_block(2.0, 0.5, 8.0, 0.0, 20.0))
+  ltc_check((ok_b.bits & vb_y_sorted_glyphs) != 0L && (ok_b.bits & vb_x_within_block) != 0L, "contained glyph sets vb_x_within_block")
+  let neg_b = vb_with_glyph_bounds(mk_block(0.0, -0.5, 8.0, 0.0, 20.0))
+  ltc_check((neg_b.bits & vb_y_sorted_glyphs) != 0L && (neg_b.bits & vb_x_within_block) == 0L, "negative left bearing clears vb_x_within_block")
+  let over_b = vb_with_glyph_bounds(mk_block(15.0, 0.0, 8.0, 0.0, 20.0))
+  ltc_check((over_b.bits & vb_y_sorted_glyphs) != 0L && (over_b.bits & vb_x_within_block) == 0L, "right overflow clears vb_x_within_block")
+  let dx_b = vb_with_glyph_bounds(mk_block(2.0, 0.0, 8.0, 0.25, 20.0))
+  ltc_check((dx_b.bits & vb_y_sorted_glyphs) != 0L && (dx_b.bits & vb_x_within_block) == 0L, "nonzero glyph dx clears vb_x_within_block")
 }
