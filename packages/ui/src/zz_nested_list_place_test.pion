@@ -1,0 +1,317 @@
+// A nested list is drawn where its scroll has it: scrolled after something else was painted, or in an outer list that is
+// drawn flat for a reason of its own (a sticky head, glass in it).
+
+// The y of the one rect `h` points high in the frame as the host draws it out (kept groups unfolded, the frame put back).
+fn nlp_drawn_y(h : Double) -> Double {
+  let c = g()
+  let n = c.ninst
+  let kept = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(kept, len=n * inst_size)
+  let spans = ride_spans.copy()
+  c.flat_from(0)
+  let mut y = -1.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f && (c.inst[b + 3].to_double() - h).abs() < 0.01 { y = c.inst[b + 1].to_double() }
+  }
+  kept.blit_to(c.inst, len=n * inst_size)
+  c.ninst = n
+  ride_spans.clear()
+  for s in spans { ride_spans.push(s) }
+  y
+}
+
+// outer: 0 plain rows, 1 a sticky head over them, 2 a pane of glass among them
+fn nlp_case(outer : Int, repaint_first : Bool) -> Unit {
+  let tick = signals::signal(0)
+  let s_out = view::Scroll::list()
+  let s_in = view::Scroll::new()
+  let t = Tester::new(fn(_) { () }, platform=1, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_col()
+    root.box(fn(b : view::View) { b.height(20.0).shrink(0.0).words(fn() { "tick \{tick.get()}" }) })
+    root.box(fn(page : view::View) {
+      page.fill()
+      page.scrolls(s_out, fn(o : view::View) {
+        o.as_col().pad(4.0)
+        if outer == 1 { o.box(fn(b : view::View) { b.height(24.0).shrink(0.0).ground(0xDDE3EAFFL).sticky(Some(0.0)) }) }
+        if outer == 2 { o.box(fn(b : view::View) { b.height(24.0).shrink(0.0).glass(Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL))) }) }
+        o.box(fn(card : view::View) {
+          card.height(200.0).shrink(0.0).as_col()
+          card.box(fn(b : view::View) {
+            b.fill()
+            b.scrolls(s_in, fn(inner : view::View) {
+              inner.as_col()
+              for j in 0..<20 {
+                inner.box(fn(row : view::View) { row.height(if j == 2 { 21.0 } else { 30.0 }).shrink(0.0).ground(0xE5E5EAFFL) })
+              }
+            }, fades=false)
+          })
+        })
+        for _ in 0..<20 { o.box(fn(row : view::View) { row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL) }) }
+      }, fades=false)
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  if repaint_first {
+    tick.set(1)
+    t.frame_at(48.0)
+  }
+  let y0 = nlp_drawn_y(21.0)
+  let mut said = ""
+  for k in 1..=4 {
+    let by = 10.0 * k.to_double()
+    s_in.put(by)
+    t.frame_at(48.0 + 16.0 * k.to_double())
+    let y = nlp_drawn_y(21.0)
+    if (y - (y0 - by)).abs() > 0.6 { said = said + " [scrolled by \{by}: drawn at \{y}, wanted \{y0 - by}]" }
+  }
+  t.dispose()
+  if said != "" { halt::saying("the nested list is not drawn where it is scrolled:\{said}", loc="zz_nested_list_place_test.pion") }
+}
+
+// The nested list as `scroll_box` makes it (its ends faded), flung by a finger and let go, nothing else painted: each
+// frame of its glide drawn where its scroll has it. Every row is of a height of its own, to tell them apart.
+fn nlp_fling(platform : Int) -> Unit {
+  let s_in = view::Scroll::new()
+  let t = Tester::new(fn(_) { () }, platform=platform, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  let tall = fn(j : Int) { 24.0 + 0.5 * j.to_double() }
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_col()
+    root.box(fn(page : view::View) {
+      page.fill()
+      page.scrolls(view::Scroll::list(), fn(o : view::View) {
+        o.as_col().pad(4.0)
+        o.box(fn(card : view::View) {
+          card.height(200.0).shrink(0.0).as_col()
+          card.box(fn(b : view::View) {
+            b.fill()
+            b.scrolls(s_in, fn(inner : view::View) {
+              inner.as_col()
+              for j in 0..<40 {
+                inner.box(fn(row : view::View) { row.height(tall(j)).shrink(0.0).ground(0xE5E5EAFFL) })
+              }
+            }, slop=touch_slop(), bar=tree_scroll_bar())
+          })
+        })
+        for _ in 0..<20 { o.box(fn(row : view::View) { row.height(60.0).shrink(0.0).ground(0xF2F2F7FFL) }) }
+      }, slop=touch_slop(), bar=tree_scroll_bar())
+    })
+  })
+  t.draw()
+  let mut now = 16.0
+  t.frame_at(now)
+  let top = nlp_drawn_y(tall(0))
+  let y = top + 150.0
+  t.touch(0, 160.0, y)
+  for k in 0..<4 {
+    now += 16.0
+    t.frame_at(now)
+    t.touch(1, 160.0, y - 9.0 * (k + 1).to_double())
+  }
+  now += 16.0
+  t.frame_at(now)
+  t.touch(2, 160.0, y - 36.0)
+  let mut wrong = 0
+  let mut said = ""
+  for k in 1..=40 {
+    now += 16.0
+    t.frame_at(now)
+    let off = s_in.drawn_now()
+    // (the row in the middle of what shows)
+    let mut j = 0
+    let mut at = 0.0
+    while at + tall(j) < off + 100.0 {
+      at += tall(j)
+      j += 1
+    }
+    let drawn = nlp_drawn_y(tall(j))
+    if (drawn - (top + at - off)).abs() > 0.6 {
+      wrong += 1
+      if wrong <= 3 { said = said + " [frame \{k}, scrolled by \{off}: row \{j} drawn at \{drawn}, wanted \{top + at - off}]" }
+    }
+  }
+  let went = s_in.drawn_now()
+  t.dispose()
+  if went < 60.0 { halt::saying("the finger did not fling the nested list: \{went}", loc="zz_nested_list_place_test.pion") }
+  if wrong > 0 { halt::saying("\{wrong} of 40 frames after the finger was lifted are not drawn where the nested list is:\{said}", loc="zz_nested_list_place_test.pion") }
+}
+
+test "nested_list_place: plain outer, inner scrolled at once" { nlp_case(0, false) }
+
+test "nested_list_place: plain outer, something else painted first" { nlp_case(0, true) }
+
+test "nested_list_place: outer with a sticky head, inner scrolled at once" { nlp_case(1, false) }
+
+test "nested_list_place: outer with a sticky head, something else painted first" { nlp_case(1, true) }
+
+test "nested_list_place: outer holding glass, inner scrolled at once" { nlp_case(2, false) }
+
+test "nested_list_place: outer holding glass, something else painted first" { nlp_case(2, true) }
+
+test "nested_list_place: default ends, flung by a finger (iOS)" { nlp_fling(1) }
+
+test "nested_list_place: default ends, flung by a finger (Android)" { nlp_fling(2) }
+
+// After flinging a default-ended nested list, tapping the middle row stops inertia if gliding and the settled tap hits
+// the row drawn at that y (not a stale pre-scroll row).
+test "nested_list_place: tap after fling hits the drawn row" {
+  let s_in = view::Scroll::new()
+  let clicked = signals::ref_new(-1)
+  let tall = fn(j : Int) { 24.0 + 0.5 * j.to_double() }
+  let t = Tester::new(fn(_) { () }, platform=1, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_col()
+    root.box(fn(page : view::View) {
+      page.fill()
+      page.scrolls(view::Scroll::list(), fn(o : view::View) {
+        o.as_col().pad(4.0)
+        o.box(fn(card : view::View) {
+          card.height(200.0).shrink(0.0).as_col()
+          card.box(fn(b : view::View) {
+            b.fill()
+            b.scrolls(s_in, fn(inner : view::View) {
+              inner.as_col()
+              for j in 0..<40 {
+                let idx = j
+                inner.box(fn(row : view::View) {
+                  row.height(tall(idx)).shrink(0.0).ground(0xE5E5EAFFL).on_press(fn() { clicked.v = idx })
+                })
+              }
+            }, slop=touch_slop(), bar=tree_scroll_bar())
+          })
+        })
+        for _ in 0..<20 { o.box(fn(row : view::View) { row.height(60.0).shrink(0.0).ground(0xF2F2F7FFL) }) }
+      }, slop=touch_slop(), bar=tree_scroll_bar())
+    })
+  })
+  t.draw()
+  let mut now = 16.0
+  t.frame_at(now)
+  let top = nlp_drawn_y(tall(0))
+  let y = top + 150.0
+  t.touch(0, 160.0, y)
+  for k in 0..<4 {
+    now += 16.0
+    t.frame_at(now)
+    t.touch(1, 160.0, y - 20.0 * (k + 1).to_double())
+  }
+  now += 16.0
+  t.frame_at(now)
+  t.touch(2, 160.0, y - 80.0)
+  for _ in 0..<12 {
+    now += 1000.0 / 120.0
+    t.frame_at(now)
+  }
+  let off = s_in.drawn_now()
+  let tap_y = top + 100.25
+  let mut want = 0
+  let mut at = 0.0
+  while at + tall(want) <= off + 100.25 {
+    at += tall(want)
+    want += 1
+  }
+  let drawn = nlp_drawn_y(tall(want))
+  clicked.v = -1
+  t.tap(160.25, tap_y)
+  if clicked.v < 0 {
+    now += 1000.0 / 120.0
+    t.frame_at(now)
+    t.tap(160.25, tap_y)
+  }
+  let got = clicked.v
+  t.dispose()
+  if off < 40.0 { halt::saying("the finger did not fling the nested list: \{off}", loc="zz_nested_list_place_test.pion") }
+  if (drawn - (top + at - off)).abs() > 0.6 {
+    halt::saying("row \{want} drawn at \{drawn}, wanted \{top + at - off} (off=\{off})", loc="zz_nested_list_place_test.pion")
+  }
+  if got != want {
+    halt::saying("tap hit row \{got}, wanted drawn row \{want} (off=\{off})", loc="zz_nested_list_place_test.pion")
+  }
+}
+
+// Nested scrollers that cannot hold their own group (across, plain, own fades, scaled, ancestor fades, alpha 0) must not
+// cause outer group upload churn.
+test "nested_list_place: ungroupable nested scrollers avoid outer group upload churn" {
+  let kinds = ["across", "plain", "own", "scaled", "ancestor", "transparent"]
+  let mut bad = ""
+  for kind in kinds {
+    for mode in 0..<2 {
+      let tick = signals::signal(0)
+      let outer = view::Scroll::list()
+      let inner = match kind {
+        "across" => view::Scroll::across()
+        "plain" => view::Scroll::plain()
+        _ => view::Scroll::new()
+      }
+      let t = Tester::new(fn(_) { () }, platform=1, w=320.0, h=480.0, scale=2.0, time=0.0)
+      t.set_groups(true)
+      t.set_rows_on_pixels(true)
+      t.check_looks(true)
+      set_view_app(fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL).as_col()
+        root.box(fn(a : view::View) {
+          a.height(20.0).shrink(0.0).ground(fn() { if tick.get() % 2 == 0 { 0x228844FFL } else { 0x442288FFL } })
+        })
+        root.box(fn(v : view::View) {
+          v.fill().scrolls(outer, fn(o : view::View) {
+            o.as_col().pad(4.0)
+            o.box(fn(card : view::View) {
+              card.height(200.0).shrink(0.0).as_col()
+              if kind == "ancestor" { card.fades((0.0, 16.0, 0.0, 16.0)) }
+              card.box(fn(b : view::View) {
+                b.fill().scrolls(inner, fn(col : view::View) {
+                  if kind == "scaled" { col.scale(0.95) }
+                  if kind == "transparent" { col.alpha(0.0) }
+                  if kind == "across" {
+                    col.as_row()
+                    for _ in 0..<40 { col.box(fn(r : view::View) { r.width(40.0).height(180.0).shrink(0.0).ground(0xE5E5EAFFL) }) }
+                  } else {
+                    col.as_col()
+                    for _ in 0..<40 { col.box(fn(r : view::View) { r.height(30.0).shrink(0.0).ground(0xE5E5EAFFL) }) }
+                  }
+                }, fades=kind == "own")
+              })
+            })
+            for _ in 0..<60 { o.box(fn(r : view::View) { r.height(40.0).shrink(0.0).ground(0xF2F2F7FFL) }) }
+          }, fades=false)
+        })
+      })
+      t.draw()
+      t.frame_at(16.0)
+      let h = hostapi::host()
+      let orig_set = h.group_set
+      let calls = signals::ref_new(0)
+      h.group_set = fn(g, a, b, n) {
+        calls.v = calls.v + 1
+        orig_set(g, a, b, n)
+      }
+      for k in 1..=40 {
+        tick.set(k)
+        if mode == 1 || k % 2 == 1 { inner.put(k.to_double() * 9.0) }
+        if mode == 1 && k % 2 == 0 { outer.put(k.to_double()) }
+        t.frame_at(16.0 * (k + 1).to_double())
+      }
+      h.group_set = orig_set
+      let n = calls.v
+      t.dispose()
+      // check_looks(true) runs the reference pass alongside the real pass, so allow 2x the single-pass baseline bound.
+      let limit = if mode == 0 { 100 } else { 180 }
+      if n > limit {
+        bad = bad + " [\{kind} mode=\{mode}: group_set=\{n} > \{limit}]"
+      }
+    }
+  }
+  if bad != "" { halt::saying("outer group upload churn:\{bad}", loc="zz_nested_list_place_test.pion") }
+}

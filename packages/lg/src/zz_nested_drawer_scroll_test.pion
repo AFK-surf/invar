@@ -1,0 +1,115 @@
+// Inside liquid_drawer_node, flinging a default ui::scroll_box nested inside an outer Scroll::list must repaint on every
+// moving 120 Hz frame, match the tapped row callback once settled, and avoid group_set upload churn.
+fn lg_nds_run(platform : Int, label : String) -> Unit {
+  let outer = view::Scroll::list()
+  let inner = view::Scroll::new()
+  let clicked = signals::ref_new(-1)
+  let tall = fn(j : Int) { 24.0 + 0.5 * j.to_double() }
+  let t = ui::Tester::new(fn(_) { () }, platform=platform, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  let content = fn(col : view::View) {
+    col.as_col()
+    for j in 0..<40 {
+      let idx = j
+      col.box(fn(row : view::View) {
+        row.height(tall(idx)).shrink(0.0).ground(0x283859FFL + idx.to_int64() * 0x04000000L).on_press(fn() { clicked.v = idx })
+      })
+    }
+  }
+  let page = fn(p : view::View) {
+    p.fill().as_col()
+    p.box(fn(a : view::View) { a.height(20.0).shrink(0.0).ground(0x228844FFL) })
+    p.box(fn(vp : view::View) {
+      let _ = vp.fill().scrolls(outer, fn(o : view::View) {
+        o.as_col().pad(4.0)
+        o.box(fn(card : view::View) {
+          card.height(200.0).shrink(0.0).as_col()
+          ui::scroll_box(card, content, scroll=inner, bar=true)
+        })
+        for _ in 0..<60 {
+          o.box(fn(row : view::View) { row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL) })
+        }
+      }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
+    })
+    ()
+  }
+  ui::set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_col()
+    let _ = liquid_drawer_node(root, fn() { true }, fn() { () }, fn() { "Rows" }, page, show_header=false)
+  })
+  t.draw()
+  for k in 1..=60 { t.frame_at(k.to_double() * 16.0) }
+  let mut now = 976.0
+  t.frame_at(now)
+  let top = 46.0
+  let y = top + 150.0
+  t.touch(0, 160.0, y)
+  for k in 1..=4 {
+    now += 16.0
+    t.frame_at(now)
+    t.touch(1, 160.0, y - 24.0 * k.to_double())
+  }
+  now += 16.0
+  t.frame_at(now)
+  t.touch(2, 160.0, y - 96.0)
+  let h = hostapi::host()
+  let orig_set = h.group_set
+  let sets = signals::ref_new(0)
+  h.group_set = fn(g, a, b, n) {
+    sets.v = sets.v + 1
+    orig_set(g, a, b, n)
+  }
+  let mut moved = 0
+  let mut unpainted = 0
+  let mut prev_off = inner.drawn_now()
+  for _ in 1..=40 {
+    now += 1000.0 / 120.0
+    t.frame_at(now)
+    let off = inner.drawn_now()
+    if (off - prev_off).abs() >= 0.5 {
+      moved += 1
+      if t.painted_why() == "" {
+        unpainted += 1
+      }
+    }
+    prev_off = off
+  }
+  h.group_set = orig_set
+  let upload_calls = sets.v
+  let off_end = inner.drawn_now()
+  // Also verify tapping the middle visible row after settling (stopping inertia first if needed) hits the right callback.
+  let tap_y = top + 100.25
+  let mut want = 0
+  let mut at = 0.0
+  while at + tall(want) <= off_end + 100.25 {
+    at += tall(want)
+    want += 1
+  }
+  clicked.v = -1
+  t.tap(160.25, tap_y)
+  if clicked.v < 0 {
+    now += 1000.0 / 120.0
+    t.frame_at(now)
+    t.tap(160.25, tap_y)
+  }
+  let got = clicked.v
+  t.dispose()
+  if moved < 10 || off_end < 40.0 {
+    halt::saying("\{label}: drawer nested list did not fling: moved=\{moved} off=\{off_end}", loc="zz_nested_drawer_scroll_test.pion")
+  }
+  if unpainted > 0 {
+    halt::saying("\{label}: drawer nested list did not repaint on \{unpainted} of \{moved} moving frames (off=\{off_end})", loc="zz_nested_drawer_scroll_test.pion")
+  }
+  if got != want {
+    halt::saying("\{label}: drawer tap hit row \{got}, wanted \{want} (off=\{off_end})", loc="zz_nested_drawer_scroll_test.pion")
+  }
+  if upload_calls > 120 {
+    halt::saying("\{label}: drawer nested list thrashed group_set: \{upload_calls}", loc="zz_nested_drawer_scroll_test.pion")
+  }
+}
+
+test "liquid_drawer_node: nested scroll fling repaints every frame (iOS)" { lg_nds_run(1, "iOS") }
+
+test "liquid_drawer_node: nested scroll fling repaints every frame (Android)" { lg_nds_run(2, "Android") }
