@@ -14478,6 +14478,587 @@ static void test_mac_panel_outside_click_global_own_window(void) {
   if (before == failed) printf("mac_tray_panel: global monitor ignores own windowNumber ok\n");
 }
 
+static NSArray<NSDictionary *> *test_ext_ime_cg_windows = nil;
+static NSString *test_ext_ime_active_bid = nil;
+static CGFloat test_ext_ime_main_h = 1080.0;
+static pid_t test_ext_ime_self_pid = 4242;
+static NSDictionary<NSNumber *, NSDictionary<NSString *, NSString *> *> *test_ext_ime_pids = nil;
+
+static CFArrayRef test_ext_ime_copy_cg_windows(CGWindowListOption option, CGWindowID window_id) {
+  if (!test_ext_ime_cg_windows) return NULL;
+  if (option & kCGWindowListOptionIncludingWindow) {
+    for (NSDictionary *d in test_ext_ime_cg_windows) {
+      if ([d[(__bridge NSString *)kCGWindowNumber] unsignedIntValue] == window_id) {
+        return (__bridge_retained CFArrayRef)@[d];
+      }
+    }
+    return NULL;
+  }
+  return (__bridge_retained CFArrayRef)[test_ext_ime_cg_windows copy];
+}
+
+static CGFloat test_ext_ime_read_main_h(void) { return test_ext_ime_main_h; }
+static NSString *test_ext_ime_read_active_bid(void) { return test_ext_ime_active_bid; }
+static pid_t test_ext_ime_read_self_pid(void) { return test_ext_ime_self_pid; }
+static BOOL test_ext_ime_read_pid_is_ime(pid_t pid, NSString *active_bid) {
+  NSDictionary<NSString *, NSString *> *app = test_ext_ime_pids[@(pid)];
+  if (!app) return NO;
+  return mac_outside_app_is_input_method(app[@"bid"], app[@"path"], active_bid);
+}
+
+static NSDictionary *test_ext_ime_win_dict(NSInteger wn, pid_t pid, int32_t layer, CGRect cg_rect, BOOL onscreen,
+                                           double alpha) {
+  CFDictionaryRef bounds_ref = CGRectCreateDictionaryRepresentation(cg_rect);
+  NSDictionary *d = @{
+    (__bridge NSString *)kCGWindowNumber : @(wn),
+    (__bridge NSString *)kCGWindowOwnerPID : @(pid),
+    (__bridge NSString *)kCGWindowLayer : @(layer),
+    (__bridge NSString *)kCGWindowBounds : CFBridgingRelease(bounds_ref),
+    (__bridge NSString *)kCGWindowIsOnscreen : @(onscreen),
+    (__bridge NSString *)kCGWindowAlpha : @(alpha),
+  };
+  return d;
+}
+
+static void test_mac_panel_outside_click_third_party_ime(void) {
+  int before = failed;
+  @autoreleasepool {
+    mb_text_fn saved_text = mb_cb.text;
+    uint64_t (*saved_clock)(void) = mac_outside_now_ns_fn;
+    CFArrayRef (*saved_cg)(CGWindowListOption, CGWindowID) = mac_outside_cg_window_info_fn;
+    CGFloat (*saved_h)(void) = mac_outside_main_display_height_fn;
+    NSString *(*saved_bid)(void) = mac_outside_current_input_source_bundle_id_fn;
+    BOOL (*saved_pid)(pid_t, NSString *) = mac_outside_pid_is_input_method_fn;
+    pid_t (*saved_self)(void) = mac_outside_self_pid_fn;
+
+    test_outside_fake_clock_ns = 200ULL * NSEC_PER_SEC;
+    test_ext_ime_main_h = 1080.0;
+    test_ext_ime_self_pid = 4242;
+    test_ext_ime_active_bid = @"im.rime.inputmethod.Squirrel";
+    test_ext_ime_pids = @{
+      @(5001) : @{@"bid" : @"im.rime.inputmethod.Squirrel", @"path" : @"/Library/Input Methods/Squirrel.app"},
+      @(5002) : @{@"bid" : @"com.example.other-ime", @"path" : @"/Users/test/Library/Input Methods/OtherIME.app"},
+      @(5003) : @{@"bid" : @"com.apple.inputmethod.SCIM", @"path" : @"/System/Library/Input Methods/SCIM.app"},
+      @(6001) : @{@"bid" : @"com.apple.finder", @"path" : @"/System/Library/CoreServices/Finder.app"},
+      @(6002) : @{@"bid" : @"com.apple.Terminal", @"path" : @"/System/Applications/Utilities/Terminal.app"},
+      @(4242) : @{@"bid" : @"im.rime.inputmethod.Squirrel", @"path" : @"/Library/Input Methods/Squirrel.app"},
+    };
+    test_ext_ime_cg_windows = @[];
+
+    mac_outside_now_ns_fn = test_outside_read_clock_ns;
+    mac_outside_cg_window_info_fn = test_ext_ime_copy_cg_windows;
+    mac_outside_main_display_height_fn = test_ext_ime_read_main_h;
+    mac_outside_current_input_source_bundle_id_fn = test_ext_ime_read_active_bid;
+    mac_outside_pid_is_input_method_fn = test_ext_ime_read_pid_is_ime;
+    mac_outside_self_pid_fn = test_ext_ime_read_self_pid;
+    mb_cb.text = non_mod_test_text_cb;
+
+    CHECK(mac_outside_app_is_input_method(@"im.rime.inputmethod.Squirrel", @"/Applications/Helper.app",
+                                          @"im.rime.inputmethod.Squirrel"));
+    CHECK(mac_outside_app_is_input_method(@"com.example.ime", @"/Library/Input Methods/Foo.app",
+                                          @"im.rime.inputmethod.Squirrel"));
+    CHECK(mac_outside_app_is_input_method(@"com.example.ime", @"/Users/test/Library/Input Methods/Foo.app",
+                                          @"im.rime.inputmethod.Squirrel"));
+    CHECK(mac_outside_app_is_input_method(@"com.apple.inputmethod.SCIM", @"/System/Library/Input Methods/SCIM.app",
+                                          @"im.rime.inputmethod.Squirrel"));
+    CHECK(!mac_outside_app_is_input_method(@"com.apple.finder", @"/System/Library/CoreServices/Finder.app",
+                                           @"im.rime.inputmethod.Squirrel"));
+
+    NSString *spec_a = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":100,\"y\":120,\"w\":200,\"h\":150}";
+    NSString *spec_b = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":420,\"y\":120,\"w\":180,\"h\":120}";
+    int a = mb_host_windows(1, 0, mb_string_from_ns(spec_a));
+    int b = mb_host_windows(1, 0, mb_string_from_ns(spec_b));
+    MBWinSlot *as = a > 0 ? win_slots[@(a)] : nil;
+    MBWinSlot *bs = b > 0 ? win_slots[@(b)] : nil;
+    NSWindow *orig_a_win = as ? as.win : nil;
+    NSWindow *orig_b_win = bs ? bs.win : nil;
+    MockOutsideClickWindow *panel_win = nil;
+    MockOutsideClickWindow *panel_b_win = nil;
+
+    CHECK(a > 0 && as && b > 0 && bs);
+    if (!as || !bs) goto cleanup_ext;
+
+    panel_win = [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(100, 120, 200, 150)
+                                                          styleMask:NSWindowStyleMaskBorderless
+                                                            backing:NSBackingStoreBuffered
+                                                              defer:NO];
+    panel_win.releasedWhenClosed = NO;
+    panel_win.mockVisible = YES;
+    panel_win.mockCanBecomeKey = YES;
+    as.win = panel_win;
+    as.hiddenByApp = NO;
+
+    panel_b_win = [[MockOutsideClickWindow alloc] initWithContentRect:NSMakeRect(420, 120, 180, 120)
+                                                            styleMask:NSWindowStyleMaskBorderless
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:NO];
+    panel_b_win.releasedWhenClosed = NO;
+    panel_b_win.mockVisible = YES;
+    panel_b_win.mockCanBecomeKey = YES;
+    panel_b_win.mockKey = NO;
+    bs.win = panel_b_win;
+    bs.hiddenByApp = NO;
+    bs.outsideArmed = NO;
+    bs.blurSaid = NO;
+
+    {
+      int32_t floating = CGWindowLevelForKey(kCGFloatingWindowLevelKey);
+      int32_t desktop_layer = CGWindowLevelForKey(kCGDesktopWindowLevelKey);
+      // Main display height = 1080.
+      // Candidate on main display: CG rect (300, 680, 240, 40) -> Cocoa rect (300, 360, 240, 40).
+      CGRect cand_cg = CGRectMake(300, 680, 240, 40);
+      NSPoint cand_pt = NSMakePoint(350, 380);
+      // Candidate on upper secondary display: CG rect (200, -252, 220, 32) -> Cocoa rect (200, 1300, 220, 32).
+      CGRect upper_cg = CGRectMake(200, -252, 220, 32);
+      // Candidate on lower secondary display: CG rect (100, 1350, 200, 30) -> Cocoa rect (100, -300, 200, 30).
+      CGRect lower_cg = CGRectMake(100, 1350, 200, 30);
+
+      NSDictionary *ext_cand = test_ext_ime_win_dict(9101, 5001, floating + 1, cand_cg, YES, 1.0);
+      NSDictionary *ext_user_ime = test_ext_ime_win_dict(9102, 5002, floating + 1, cand_cg, YES, 1.0);
+      NSDictionary *ext_sys_ime = test_ext_ime_win_dict(9103, 5003, floating + 1, cand_cg, YES, 1.0);
+      NSDictionary *ext_floating = test_ext_ime_win_dict(9110, 5001, floating, cand_cg, YES, 1.0);
+      NSDictionary *ime_prefs_normal = test_ext_ime_win_dict(9111, 5001, 0, cand_cg, YES, 1.0);
+      NSDictionary *ext_floating_offscreen = test_ext_ime_win_dict(9112, 5001, floating, cand_cg, NO, 1.0);
+      NSDictionary *ext_floating_offscreen_zero = test_ext_ime_win_dict(9113, 5001, floating, CGRectZero, NO, 0.0);
+      NSDictionary *ext_status_bar =
+          test_ext_ime_win_dict(9120, 5001, floating, CGRectMake(900, 900, 120, 28), YES, 1.0);
+      NSDictionary *finder_normal = test_ext_ime_win_dict(9201, 6001, 0, cand_cg, YES, 1.0);
+      NSDictionary *finder_desktop =
+          test_ext_ime_win_dict(9206, 6001, desktop_layer, CGRectMake(0, 0, 1920, 1080), YES, 1.0);
+      NSDictionary *terminal_high = test_ext_ime_win_dict(9202, 6002, floating + 2, cand_cg, YES, 1.0);
+      NSDictionary *self_high = test_ext_ime_win_dict(9203, 4242, floating + 2, cand_cg, YES, 1.0);
+      NSDictionary *ext_alpha0 = test_ext_ime_win_dict(9204, 5001, floating + 1, cand_cg, YES, 0.0);
+      NSDictionary *ext_offscreen = test_ext_ime_win_dict(9205, 5001, floating + 1, cand_cg, NO, 1.0);
+      NSDictionary *ext_upper = test_ext_ime_win_dict(9301, 5001, floating + 1, upper_cg, YES, 1.0);
+      NSDictionary *ext_lower = test_ext_ime_win_dict(9302, 5001, floating + 1, lower_cg, YES, 1.0);
+
+      void (^arm_panel)(void) = ^{
+        panel_win.mockKey = YES;
+        as.ignoresMouseEvents = NO;
+        as.outsideArmed = YES;
+        as.blurSaid = NO;
+        mac_outside_sync_monitors();
+        drain_system_posts();
+      };
+      MockOutsideClickEvent *(^make_ev)(NSInteger, NSPoint) = ^MockOutsideClickEvent *(NSInteger wn, NSPoint pt) {
+        MockOutsideClickEvent *ev = [[MockOutsideClickEvent alloc] init];
+        ev.window = nil;
+        ev.windowNumber = wn;
+        ev.locationInWindow = pt;
+        return ev;
+      };
+
+      // 1. Order A (hasMarkedText == YES): live external IME candidate allowed for windowNumber > 0 and == 0,
+      //    matching active bundle ID as well as user/system "/Input Methods/" paths.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9101, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+
+      mac_outside_clear_recent_ime();
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.win.isKeyWindow && as.outsideArmed && !as.blurSaid);
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_user_ime];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9102, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_sys_ime];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+
+      // 2. Order B (snapshot at setMarkedText:, candidate closes, insertText: commits, mouseDown arrives 10 ms later):
+      //    allowed for both remembered windowNumber > 0, unseen windowNumber > 0 (CG nil), and windowNumber == 0.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"nihao" selectedRange:NSMakeRange(5, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      test_ext_ime_cg_windows = @[finder_normal];
+      test_outside_fake_clock_ns += 5ULL * NSEC_PER_SEC;  // user paused > 2 s reading candidates before clicking
+      [as.view insertText:@"\u4f60\u597d" replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(![as.view hasMarkedText]);
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9101, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      mac_outside_handle_global_event((NSEvent *)make_ev(9999, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      // Second click of a double-click 120 ms after commit still stays open.
+      test_outside_fake_clock_ns += 110ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      // Exact 250 ms commit grace boundary passes; 251 ms blurs.
+      test_outside_fake_clock_ns += 130ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      test_outside_fake_clock_ns += 1ULL;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 3. Order B snapshot taken at insertText: (candidate window appeared after first setMarkedText:).
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[];
+      [as.view setMarkedText:@"a" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view insertText:@"\u554a" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      // Click outside candidate rect 10 ms after commit blurs immediately.
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(50, 50)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 3b. Order B with empty snapshot (async-shown candidate ordered out before insertText:):
+      //     windowNumber > 0 returning kCGWindowIsOnscreen == NO (or alpha == 0 with zeroed bounds) at
+      //     kCGFloatingWindowLevel is allowed inside recent_commit, remembering only win_num when bounds are empty.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[];
+      [as.view setMarkedText:@"y" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u6709" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_floating_offscreen];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9112, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+      CHECK(mac_outside_is_recent_ext_ime_window(9112, mac_outside_now_ns()));
+
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[];
+      [as.view setMarkedText:@"z" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u5728" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_floating_offscreen_zero];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9113, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+      CHECK(mac_outside_is_recent_ext_ime_window(9113, mac_outside_now_ns()));
+      CHECK(!mac_outside_point_in_recent_ext_ime(cand_pt, mac_outside_now_ns()));
+
+      // 3c. Double-click second click <= 250 ms landing on desktop wallpaper (kCGDesktopWindowLevel, win_num > 0):
+      //     allowed at the remembered candidate point, blurs outside the candidate rect, and blurs on a normal-layer
+      //     application window at the same point.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_floating];
+      [as.view setMarkedText:@"d" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u7684" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[finder_desktop, finder_normal];
+      test_outside_fake_clock_ns += 80ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9206, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      mac_outside_handle_global_event((NSEvent *)make_ev(9206, NSMakePoint(50, 50)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_floating];
+      [as.view setMarkedText:@"d" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u7684" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[finder_normal];
+      test_outside_fake_clock_ns += 80ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9201, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.win.isKeyWindow && !as.outsideArmed && as.blurSaid);
+
+      // 3d. Order B with a persistent floating IME status bar (9120) still on screen when candidate (9101) closes:
+      //     commit must merge rather than wiping 9101, and refresh seen_ns even past the 2 s TTL so both wn == 0 (in
+      //     candidate rect) and wn == 9101 (already removed from CG list) keep the panel open 10 ms later.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand, ext_status_bar];
+      [as.view setMarkedText:@"s" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      CHECK(mac_outside_is_recent_ext_ime_window(9120, mac_outside_now_ns()));
+      test_ext_ime_cg_windows = @[ext_status_bar, finder_normal];
+      test_outside_fake_clock_ns += 5ULL * NSEC_PER_SEC;
+      [as.view insertText:@"\u662f" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+      mac_outside_handle_global_event((NSEvent *)make_ev(9101, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      // 4. Level threshold and negative cases:
+      //    kCGFloatingWindowLevel (3) candidate windows are allowed in Order A (wn > 0 and == 0), while
+      //    normal-layer (0) IME preferences windows blur even within 250 ms post-commit grace on overlapping rect.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_floating];
+      [as.view setMarkedText:@"f" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9110, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+      mac_outside_clear_recent_ime();
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed && !as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"b" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ime_prefs_normal];
+      [as.view insertText:@"\u4e0d" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9111, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"c" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ime_prefs_normal];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9111, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"c" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ime_prefs_normal];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"d" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[finder_normal];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9201, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"e" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[terminal_high];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9202, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"f" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[terminal_high];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Self PID must never match even with high layer and matching bundle ID.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"g" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[self_high];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9203, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Invisible / offscreen candidate windows must blur in Order A.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"h" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_alpha0];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9204, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"h" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_offscreen];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9205, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Offscreen floating IME candidate must also blur when !recent_commit even with hasMarkedText == YES.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"h" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[ext_floating_offscreen];
+      mac_outside_handle_global_event((NSEvent *)make_ev(9112, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Front-to-back hit-testing stops at Finder on top of the candidate window.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"i" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[finder_normal, ext_cand];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // 5. Negative: non-key or ignoresMouseEvents=YES panel disables external IME allowance (Order A and Order B).
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"j" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      panel_win.mockKey = NO;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9101, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      [as.view setMarkedText:@"k" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      as.ignoresMouseEvents = YES;
+      mac_outside_handle_global_event((NSEvent *)make_ev(9101, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"l" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u4e86" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      as.ignoresMouseEvents = YES;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // 6. Disarm clears snapshot and commit grace timestamp, including when a second non-key panel keeps monitors live.
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"m" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u5417" replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      CHECK(mac_outside_has_recent_ime_commit(mac_outside_now_ns()));
+      mac_outside_disarm(as);
+      CHECK(!mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      CHECK(!mac_outside_has_recent_ime_commit(mac_outside_now_ns()));
+      test_ext_ime_cg_windows = @[];
+      arm_panel();
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, cand_pt));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Two-panel disarm: A is key, B is non-key and stays watched so monitors are not torn down.
+      arm_panel();
+      bs.outsideArmed = YES;
+      bs.blurSaid = NO;
+      panel_b_win.mockKey = NO;
+      mac_outside_sync_monitors();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_cand];
+      [as.view setMarkedText:@"n" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u5462" replacementRange:NSMakeRange(NSNotFound, 0)];
+      CHECK(mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      CHECK(mac_outside_has_recent_ime_commit(mac_outside_now_ns()));
+      mac_outside_disarm(as);
+      CHECK(mac_outside_global_monitor != nil);
+      CHECK(!mac_outside_is_recent_ext_ime_window(9101, mac_outside_now_ns()));
+      CHECK(!mac_outside_has_recent_ime_commit(mac_outside_now_ns()));
+      bs.outsideArmed = NO;
+      bs.blurSaid = NO;
+      mac_outside_sync_monitors();
+      CHECK(mac_outside_global_monitor == nil);
+
+      // 7. Multi-display Y-axis conversion boundaries (above & below main display).
+      // Upper display: CG (200, -252, 220, 32) <-> Cocoa (200, 1300, 220, 32), half-open [1300, 1332).
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_upper];
+      [as.view setMarkedText:@"u" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(200, 1300)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(419, 1331)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+      // 1 pt below bottom edge blurs in Order A.
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(250, 1299)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Top exclusive boundary (y = 1332) blurs in Order A.
+      arm_panel();
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(250, 1332)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Order B on upper display using remembered Cocoa rect [1300, 1332).
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_upper];
+      [as.view setMarkedText:@"u" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      [as.view insertText:@"\u4e0a" replacementRange:NSMakeRange(NSNotFound, 0)];
+      test_ext_ime_cg_windows = @[];
+      test_outside_fake_clock_ns += 10ULL * NSEC_PER_MSEC;
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(200, 1300)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(419, 1331)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(200, 1332)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+
+      // Lower display: CG (100, 1350, 200, 30) <-> Cocoa (100, -300, 200, 30).
+      arm_panel();
+      mac_outside_clear_recent_ime();
+      test_ext_ime_cg_windows = @[ext_lower];
+      [as.view setMarkedText:@"l" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(150, -285)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+      mac_outside_handle_global_event((NSEvent *)make_ev(0, NSMakePoint(150, -301)));
+      CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+      [as.view unmarkText];
+    }
+
+  cleanup_ext:
+    mac_outside_now_ns_fn = saved_clock;
+    mac_outside_cg_window_info_fn = saved_cg;
+    mac_outside_main_display_height_fn = saved_h;
+    mac_outside_current_input_source_bundle_id_fn = saved_bid;
+    mac_outside_pid_is_input_method_fn = saved_pid;
+    mac_outside_self_pid_fn = saved_self;
+    test_ext_ime_cg_windows = nil;
+    test_ext_ime_active_bid = nil;
+    test_ext_ime_pids = nil;
+
+    if (as) {
+      [as.view unmarkText];
+      if (orig_a_win) as.win = orig_a_win;
+      as.ignoresMouseEvents = NO;
+      as.outsideArmed = NO;
+      as.blurSaid = NO;
+    }
+    if (bs) {
+      if (orig_b_win) bs.win = orig_b_win;
+      bs.ignoresMouseEvents = NO;
+      bs.outsideArmed = NO;
+      bs.blurSaid = NO;
+    }
+    mac_outside_sync_monitors();
+    if (panel_win) {
+      [panel_win orderOut:nil];
+      [panel_win close];
+      panel_win.mockVisible = NO;
+    }
+    if (panel_b_win) {
+      [panel_b_win orderOut:nil];
+      [panel_b_win close];
+      panel_b_win.mockVisible = NO;
+    }
+    NSMutableArray<NSNumber *> *opened = [NSMutableArray array];
+    if (a > 0) [opened addObject:@(a)];
+    if (b > 0) [opened addObject:@(b)];
+    if (opened.count > 0) {
+      setenv("INVAR_WINDOW", "1", 1);
+      for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL {
+              for (NSNumber *k in opened)
+                if (win_slots[k] != nil) return NO;
+              return YES;
+            }, MB_TEST_WAIT_MOST, "third-party IME panel slots gone as they close",
+            ^NSString * { return slots_left(opened); }));
+      unsetenv("INVAR_WINDOW");
+    }
+    CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil &&
+          mac_outside_occlusion_observer == nil);
+    drain_system_posts();
+    mb_cb.text = saved_text;
+  }
+  drain_main_queue();
+  if (before == failed) printf("mac_tray_panel: outside click on third-party IME candidate window ok\n");
+}
+
 // What a display stream still sees of the app: every window but those kept out of capture and the owner's own,
 // given to the running streams again as windows open, close or are kept out or no longer.
 static void test_mac_stream_kept_windows(void) {
@@ -17255,6 +17836,7 @@ int main(int argc, char **argv) {
       test_mac_panel_outside_click();
       test_mac_panel_outside_click_ime_candidate();
       test_mac_panel_outside_click_global_own_window();
+      test_mac_panel_outside_click_third_party_ime();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
       test_mac_key_down_watchdog_reentry();
