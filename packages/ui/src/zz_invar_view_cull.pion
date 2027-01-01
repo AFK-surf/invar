@@ -255,10 +255,20 @@ fn view_box_across_window(x : Double, y : Double, w : Double, h : Double, ww : D
 }
 
 ///|
-/// How many entries the frame's records that name its instances by their place hold now (turned, looks, bones,
-/// shapes drawn in tiles, raised tops, over a scrim, glyphs of a colour of their own): a node drawing none of them
-/// leaves this as it was (view_drop_off_window_insts asks none).
-fn view_compact_held_n(c : Ctx) -> Int {
+/// Whether an old view's deferred strata layers remain to be painted after the tree (`dr.overlay`, `dr.raised`,
+/// `dr.over_cover`, `dr.over_layers`): their glass may share a capture from instances already drawn, so
+/// `view_drop_off_window_insts` keeps the frame intact while any is pending.
+fn view_legacy_layers_pending() -> Bool {
+  !dr.overlay.is_empty() ||
+  !dr.raised.is_empty() ||
+  !dr.over_cover.is_empty() ||
+  !dr.over_layers.is_empty()
+}
+
+///|
+/// How many entries the frame's instance-index/range tables hold now (turned, looks, bones, shapes drawn in tiles,
+/// pending/raised tops, over a scrim, glyphs of a colour of their own).
+fn view_held_inst_refs_n(c : Ctx) -> Int {
   node_turns.length() +
   node_looks.length() +
   bone_insts.length() +
@@ -266,15 +276,259 @@ fn view_compact_held_n(c : Ctx) -> Int {
   dr.tops.length() +
   dr.raised_tops.length() +
   tree_over_scrim.length() +
-  // (an old view's layers drawn after the tree, over it or among its layers: they read what it drew as it is)
-  dr.overlay.length() +
-  dr.raised.length() +
-  dr.over_cover.length() +
-  dr.over_layers.length() +
   (match glyph_color_locks.v {
     Some(l) => l.length()
     Option::None => 0
   })
+}
+
+///|
+/// How many entries the frame's records that name its instances by their place hold now (turned, looks, bones,
+/// shapes drawn in tiles, raised tops, over a scrim, glyphs of a colour of their own) plus pending old-view layers.
+fn view_compact_held_n(c : Ctx) -> Int {
+  view_held_inst_refs_n(c) +
+  dr.overlay.length() +
+  dr.raised.length() +
+  dr.over_cover.length() +
+  dr.over_layers.length()
+}
+
+///|
+/// Marks a single instance index in `[n0, n)` as pinned so `view_drop_off_window_insts` never drops it; if it belongs
+/// to a glass capture group, keeps that entire capture group intact instead of splitting it.
+fn view_pin_inst(idx : Int, n0 : Int, n : Int, groups : Array[Int], shown : Array[Bool]) -> Unit {
+  if idx >= n0 && idx < n {
+    let g = groups[idx - n0]
+    if g >= 0 {
+      shown[g] = true
+    } else {
+      groups[idx - n0] = -2
+    }
+  }
+}
+
+///|
+/// Marks every instance in half-open range `[r.0, r.1)` overlapping `[n0, n)` as pinned so the range stays contiguous
+/// and shifts as one rigid block under `view_inst_remap`.
+fn view_pin_range(r : (Int, Int), n0 : Int, n : Int, groups : Array[Int], shown : Array[Bool]) -> Unit {
+  let lo = if r.0 > n0 { r.0 } else { n0 }
+  let hi = if r.1 < n { r.1 } else { n }
+  for idx in lo..<hi {
+    view_pin_inst(idx, n0, n, groups, shown)
+  }
+}
+
+///|
+/// Pins every instance referenced by the 8 instance-index/range tables in `[n0, n)`.
+fn view_pin_held(c : Ctx, n0 : Int, n : Int, groups : Array[Int], shown : Array[Bool]) -> Unit {
+  for h in node_turns {
+    view_pin_inst(h.at, n0, n, groups, shown)
+  }
+  for h in node_looks {
+    view_pin_inst(h.at, n0, n, groups, shown)
+  }
+  if !bone_insts.is_empty() {
+    for k in bone_insts.to_array() {
+      view_pin_inst(k, n0, n, groups, shown)
+    }
+  }
+  for r in c.shape_tile_spans {
+    view_pin_range(r, n0, n, groups, shown)
+  }
+  for r in dr.tops {
+    view_pin_range(r, n0, n, groups, shown)
+  }
+  for r in dr.raised_tops {
+    view_pin_range(r, n0, n, groups, shown)
+  }
+  for r in tree_over_scrim {
+    view_pin_range(r, n0, n, groups, shown)
+  }
+  match glyph_color_locks.v {
+    Some(locks) => {
+      for idx in locks {
+        view_pin_inst(idx, n0, n, groups, shown)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Rejects NaN, Inf, and coordinates past `1e6` where Float32 cancellation can exceed the culling pad
+/// (at `1e6`, Float32 ULP is `<= 0.0625`, far smaller than `pad >= 2.0`).
+fn view_extra_coord_ok(v : Double) -> Bool {
+  v == v && v.abs() <= 1.0e6
+}
+
+///|
+/// Conservative local bounds `(x0, y0, x1, y1)` of a node's `extra_draw` (`rects`, `lines`, `shapes`).
+/// Returns `Some((1.0, 1.0, 0.0, 0.0))` (`x1 < x0`) when none of its extra draw items emit visible geometry.
+/// Returns `None` when the node has a `picture` (converted to shapes later), non-finite/huge coordinates, or exceeds
+/// the 256-vertex scan cap so callers fail closed (keep the node).
+fn view_extra_draw_bounds(tree : view::Tree, node_at : Int) -> Option[(Double, Double, Double, Double)] {
+  let c = tree.paint_content_at(node_at)
+  if c.picture is Some(_) {
+    return Option::None
+  }
+  let mut has = false
+  let mut x0 = 1.0e300
+  let mut y0 = 1.0e300
+  let mut x1 = -1.0e300
+  let mut y1 = -1.0e300
+  let mut pts_left = 256
+  for r in c.rects {
+    if !view_extra_coord_ok(r.x) || !view_extra_coord_ok(r.y) || !view_extra_coord_ok(r.w) || !view_extra_coord_ok(r.h) {
+      return Option::None
+    }
+    if r.w <= 0.0 || r.h <= 0.0 || r.color == 0L {
+      continue
+    }
+    has = true
+    x0 = dmin(x0, r.x)
+    y0 = dmin(y0, r.y)
+    x1 = dmax(x1, r.x + r.w)
+    y1 = dmax(y1, r.y + r.h)
+  }
+  for ln in c.lines {
+    if !view_extra_coord_ok(ln.width) || !(ln.upto == ln.upto) {
+      return Option::None
+    }
+    if ln.upto <= 0.0 || ln.width <= 0.0 {
+      continue
+    }
+    let hw = ln.width * 0.5
+    match ln.arc {
+      Some(a) => {
+        if !view_extra_coord_ok(a.cx) || !view_extra_coord_ok(a.cy) || !view_extra_coord_ok(a.r) {
+          return Option::None
+        }
+        if a.r < 0.0 {
+          continue
+        }
+        has = true
+        x0 = dmin(x0, a.cx - a.r - hw)
+        y0 = dmin(y0, a.cy - a.r - hw)
+        x1 = dmax(x1, a.cx + a.r + hw)
+        y1 = dmax(y1, a.cy + a.r + hw)
+      }
+      Option::None => {
+        let pts = ln.points
+        if pts.is_empty() {
+          continue
+        }
+        if pts_left < pts.length() {
+          return Option::None
+        }
+        pts_left -= pts.length()
+        for pt in pts {
+          let (px, py) = pt
+          if !view_extra_coord_ok(px) || !view_extra_coord_ok(py) {
+            return Option::None
+          }
+          has = true
+          x0 = dmin(x0, px - hw)
+          y0 = dmin(y0, py - hw)
+          x1 = dmax(x1, px + hw)
+          y1 = dmax(y1, py + hw)
+        }
+      }
+    }
+  }
+  for sh in c.shapes {
+    let has_fill = sh.fill != 0L || shape_has_fill_gradient(sh.fill_gradient)
+    let stroked = sh.stroke != 0L && sh.width > 0.0
+    if !has_fill && !stroked {
+      continue
+    }
+    if !view_extra_coord_ok(sh.width) {
+      return Option::None
+    }
+    let hw = if stroked { sh.width * 0.5 } else { 0.0 }
+    for o in sh.outlines {
+      let pts = o.0
+      let n = pts.length() / 2
+      if n == 0 {
+        continue
+      }
+      if pts_left < n {
+        return Option::None
+      }
+      pts_left -= n
+      for j in 0..<n {
+        let px = pts[2 * j]
+        let py = pts[2 * j + 1]
+        if !view_extra_coord_ok(px) || !view_extra_coord_ok(py) {
+          return Option::None
+        }
+        has = true
+        x0 = dmin(x0, px - hw)
+        y0 = dmin(y0, py - hw)
+        x1 = dmax(x1, px + hw)
+        y1 = dmax(y1, py + hw)
+      }
+    }
+  }
+  if !has {
+    Some((1.0, 1.0, 0.0, 0.0))
+  } else {
+    Some((x0, y0, x1, y1))
+  }
+}
+
+///|
+/// Whether a node's `extra_draw` is proven to stay within its own `[0, w] x [0, h]` box (so `ListCull`'s `4.0pt` room
+/// covers AA, subpixel phase, pixel-snap and line pads at `s >= 1.0`).
+fn view_extra_draw_in_box(tree : view::Tree, node_at : Int, w : Double, h : Double) -> Bool {
+  match view_extra_draw_bounds(tree, node_at) {
+    Some((x0, y0, x1, y1)) => x1 < x0 || (x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h)
+    Option::None => false
+  }
+}
+
+///|
+/// Whether a node's own box (expanded for `drawn_off` pixel-snap and AA) unioned with its `extra_draw` bounds
+/// lies wholly off `(0, 0, ww, wh)` with `pad = max(2.0, 2.0 / s + 1.0)` pt clearance. Fails closed when `s < 1.0`,
+/// any box/origin/extra-draw coordinate exceeds `view_extra_coord_ok`, or `view_extra_draw_bounds` returns `None`.
+fn view_extra_draw_off_window(tree : view::Tree, node_at : Int, p : view::PaintNode, x : Double, y : Double, s : Double, px0 : Double, px1 : Double, ww : Double, wh : Double) -> Bool {
+  if !(ww > 0.0 && wh > 0.0 && s >= 1.0) {
+    return false
+  }
+  if !view_extra_coord_ok(x) || !view_extra_coord_ok(y) || !view_extra_coord_ok(s) ||
+  !view_extra_coord_ok(p.w) || !view_extra_coord_ok(p.h) ||
+  !view_extra_coord_ok(px0) || !view_extra_coord_ok(px1) {
+    return false
+  }
+  let mut bx0 = dmin(x, px0)
+  let mut by0 = y
+  let mut bx1 = dmax(x + p.w * s, px1)
+  let mut by1 = y + p.h * s
+  if !(bx1 >= bx0 && by1 >= by0) {
+    return false
+  }
+  let pad = dmax(2.0, 2.0 / s + 1.0)
+  if !(bx0 - pad >= ww || by0 - pad >= wh || bx1 + pad <= 0.0 || by1 + pad <= 0.0) {
+    return false
+  }
+  match view_extra_draw_bounds(tree, node_at) {
+    Some((ex0, ey0, ex1, ey1)) => {
+      if ex1 >= ex0 {
+        let ex0w = x + ex0 * s
+        let ey0w = y + ey0 * s
+        let ex1w = x + ex1 * s
+        let ey1w = y + ey1 * s
+        if !view_extra_coord_ok(ex0w) || !view_extra_coord_ok(ey0w) || !view_extra_coord_ok(ex1w) || !view_extra_coord_ok(ey1w) {
+          return false
+        }
+        bx0 = dmin(bx0, ex0w)
+        by0 = dmin(by0, ey0w)
+        bx1 = dmax(bx1, ex1w)
+        by1 = dmax(by1, ey1w)
+      }
+      bx0 - pad >= ww || by0 - pad >= wh || bx1 + pad <= 0.0 || by1 + pad <= 0.0
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -707,9 +961,10 @@ fn view_loose_past_band(s : FixedArray[Float], b : Int, w : Double, h : Double, 
 /// same window. The rest alone is looked through.
 fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double, kept~ : Bool = false) -> Unit {
   let n = self.ninst
-  if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 {
+  if !(w > 0.0 && h > 0.0) || n <= n0 || view_legacy_layers_pending() {
     return
   }
+  let held = view_held_inst_refs_n(self) != 0
   view_drop_passes.v = view_drop_passes.v + 1
   let s = self.inst
   // (looked through once first: never where a lens or blur scopes what is drawn (view_glass_groups'); where no glass
@@ -750,7 +1005,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double,
   } else if first >= 0 {
     first
   } else {
-    if kept {
+    if kept && !held {
       last.plain = true
     }
     return
@@ -764,7 +1019,10 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double,
   let shown = view_drop_shown
   shown.clear()
   for _ in 0..<tags.length() {
-    shown.push(false)
+    shown.push(held)
+  }
+  if held {
+    view_pin_held(self, n0, n, groups, shown)
   }
   // (what a list's header names by its place, its loose rows among them: moved into the window by its looks alone the
   // frames after (list_looks), kept as a head's room is; a glass of a capture so named keeps that capture whole. A loose
@@ -840,7 +1098,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double,
   }
   list_cull_bands_trim()
   for i in n0..<n {
-    if !glassy {
+    if !glassy || held {
       break
     }
     let g = groups[i - n0]
@@ -924,7 +1182,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double,
     }
     list_heads.truncate(keep)
   }
-  view_inst_remap(n0, n, remap)
+  view_inst_remap(self, n0, n, remap)
   view_insts_dropped.v = view_insts_dropped.v + (n - out)
 }
 
@@ -1008,7 +1266,21 @@ fn glass_open_by() -> Int {
 /// list_heads; what moves or turns them by their place is never there where instances are left out:
 /// view_compact_held_n) told where each of those from `n0` up to `n` went once some were left out: `remap[i - n0]`,
 /// where the instance at `i` now is (one left out: where the next kept now is), as merge_liquid_layers tells them.
-fn view_inst_remap(n0 : Int, n : Int, remap : Array[Int]) -> Unit {
+fn view_remap_ranges(ranges : Array[(Int, Int)], n0 : Int, n : Int, remap : Array[Int]) -> Unit {
+  for j in 0..<ranges.length() {
+    let r = ranges[j]
+    if r.0 >= n0 && r.0 < r.1 && r.1 <= n {
+      let ns0 = remap[r.0 - n0]
+      ranges[j] = (ns0, ns0 + (r.1 - r.0))
+    }
+  }
+}
+
+///|
+/// Single source of truth updating every frame record that names instances by index after compaction of `[n0, n)` via
+/// `remap[i - n0]`. Held single-index entries and half-open ranges are pinned beforehand by `view_pin_held`, so pinned
+/// entries never drop and pinned ranges shift rigidly.
+fn view_inst_remap(c : Ctx, n0 : Int, n : Int, remap : Array[Int]) -> Unit {
   for j in 0..<ride_spans.length() {
     let idx = ride_spans[j]
     if idx >= n0 && idx < n {
@@ -1020,6 +1292,51 @@ fn view_inst_remap(n0 : Int, n : Int, remap : Array[Int]) -> Unit {
     if idx >= n0 && idx < n {
       list_heads[j].at = remap[idx - n0]
     }
+  }
+  for j in 0..<node_turns.length() {
+    let idx = node_turns[j].at
+    if idx >= n0 && idx < n {
+      node_turns[j].at = remap[idx - n0]
+    }
+  }
+  for j in 0..<node_looks.length() {
+    let idx = node_looks[j].at
+    if idx >= n0 && idx < n {
+      node_looks[j].at = remap[idx - n0]
+    }
+  }
+  if !bone_insts.is_empty() {
+    let arr = bone_insts.to_array()
+    let mut moved = false
+    for j in 0..<arr.length() {
+      let idx = arr[j]
+      if idx >= n0 && idx < n && remap[idx - n0] != idx {
+        moved = true
+        break
+      }
+    }
+    if moved {
+      bone_insts.clear()
+      for j in 0..<arr.length() {
+        let idx = arr[j]
+        bone_insts.insert(if idx >= n0 && idx < n { remap[idx - n0] } else { idx })
+      }
+    }
+  }
+  view_remap_ranges(c.shape_tile_spans, n0, n, remap)
+  view_remap_ranges(dr.tops, n0, n, remap)
+  view_remap_ranges(dr.raised_tops, n0, n, remap)
+  view_remap_ranges(tree_over_scrim, n0, n, remap)
+  match glyph_color_locks.v {
+    Some(locks) => {
+      for j in 0..<locks.length() {
+        let idx = locks[j]
+        if idx >= n0 && idx < n {
+          locks[j] = remap[idx - n0]
+        }
+      }
+    }
+    Option::None => ()
   }
 }
 

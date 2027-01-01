@@ -265,13 +265,24 @@ test "viewport cull: turned, shadowed, glass edges and a list's rows reaching in
   vpc_check(cut_glyphs <= all_glyphs && cut_glyphs > 0, "a list's rows' glyphs drawn: \{cut_glyphs} of \{all_glyphs}")
   let mut j = 0
   let mut hidden_ok = true
+  let mut rot_red_kept = false
+  for one in cut {
+    if one[5] == 0.0f && one[32] != 0.0f && (one[0] - 697.0f).abs() < 0.01f && (one[1] - 10.0f).abs() < 0.01f {
+      rot_red_kept = true
+    }
+  }
   for one in all {
     if j < cut.length() && vpc_same(one, cut[j]) {
       j = j + 1
-    } else if !(one[5] == 1.0f && vpc_hidden(one)) {
+    } else if one[5] == 1.0f && vpc_hidden(one) {
+      ()
+    } else if one[5] == 0.0f && one[32] == 0.0f && (one[0] - 703.0f).abs() < 0.01f && (one[1] - 90.0f).abs() < 0.01f && vpc_hidden(one) {
+      ()
+    } else {
       hidden_ok = false
     }
   }
+  vpc_check(rot_red_kept, "rotated 0.6 rad red block at x=697 kept")
   vpc_check(j == cut.length() && hidden_ok, "what is left out shows nothing, the rest as ever: \{j} of \{cut.length()}")
 }
 
@@ -1516,4 +1527,549 @@ test "viewport cull: a shadow of no opacity is none: nothing is drawn for it, on
   t.frame(ms=16.0)
   vpc_check(none == 0 && some == 2 && cast() == 0, "shadows drawn: \{none} at first, \{some} seen, \{cast()} gone again")
   t.dispose()
+}
+
+test "viewport cull: held instance tables pin and remap while plain off-window instances drop" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, 1200.0, vpc_h)
+  let c = g()
+  let n0 = c.ninst
+  let saved_turns = node_turns.copy()
+  let saved_looks = node_looks.copy()
+  let saved_bones = bone_insts.to_array()
+  let saved_tiles = c.shape_tile_spans.copy()
+  let saved_tops = dr.tops.copy()
+  let saved_rtops = dr.raised_tops.copy()
+  let saved_scrim = tree_over_scrim.copy()
+  let saved_locks = glyph_color_locks.v
+  let saved_overlay = dr.overlay.copy()
+  let saved_raised = dr.raised.copy()
+  let saved_cover = dr.over_cover.copy()
+  let saved_layers = dr.over_layers.copy()
+  node_turns.clear()
+  node_looks.clear()
+  bone_insts.clear()
+  c.shape_tile_spans.clear()
+  dr.tops.clear()
+  dr.raised_tops.clear()
+  tree_over_scrim.clear()
+  glyph_color_locks.v = None
+  dr.overlay.clear()
+  dr.raised.clear()
+  dr.over_cover.clear()
+  dr.over_layers.clear()
+
+  let _ = vpc_put(c, 800.0, 10.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_turn = vpc_put(c, 20.0, 20.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = vpc_put(c, 810.0, 20.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_look_off = vpc_put(c, 820.0, 30.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // off-window BUT held -> PIN
+  let i_bone = vpc_put(c, 40.0, 40.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = vpc_put(c, 830.0, 40.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_tile0 = vpc_put(c, 50.0, 50.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = vpc_put(c, 840.0, 50.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // inside shape_tile_spans -> PIN
+  let i_tile_end = c.ninst
+  let _ = vpc_put(c, 850.0, 60.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_top0 = vpc_put(c, 60.0, 60.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_top_end = c.ninst
+  let i_rtop0 = vpc_put(c, 70.0, 70.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_rtop_end = c.ninst
+  let i_scrim0 = vpc_put(c, 80.0, 80.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_scrim_end = c.ninst
+  let _ = vpc_put(c, 860.0, 80.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_lock = vpc_put(c, 90.0, 90.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = vpc_put(c, 870.0, 90.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let before = c.ninst - n0
+
+  node_turns.push(NodeTurnHead::{ at: i_turn, id: view::NodeId::{ at: 1, gen: 0 }, px: 0.0f, py: 0.0f, screen: 0.0f, has_outer: false, outer: FixedArray::make(12, 0.0f), orig_outer: FixedArray::make(12, 0.0f), base_r: 0.0, applied_r: 0.0 })
+  node_looks.push(NodeLookHead::{ is_nav_veil: false, at: i_look_off, base_a: 1.0f, id: view::NodeId::{ at: 2, gen: 0 }, s: 1.0, alpha_only: true, pace_hz: 0.0, anchor_valid: false, anchor_x: 0.0, anchor_y: 0.0, anchor_px: 0.0, anchor_py: 0.0, anchor_quad: None, applied_a: 1.0, applied_x: 0.0, applied_y: 0.0 })
+  bone_insts.insert(i_bone)
+  c.shape_tile_spans.push((i_tile0, i_tile_end))
+  dr.tops.push((i_top0, i_top_end))
+  dr.raised_tops.push((i_rtop0, i_rtop_end))
+  tree_over_scrim.push((i_scrim0, i_scrim_end))
+  glyph_color_locks.v = Some([i_lock])
+
+  // Pending legacy layers must still block compaction completely.
+  dr.overlay.push((1, 1.0, [], 1.0, 1.0))
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let kept_overlay = c.ninst - n0
+  dr.overlay.clear()
+  dr.raised.push((1, 1.0, 1.0, 1.0))
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let kept_raised = c.ninst - n0
+  dr.raised.clear()
+  dr.over_cover.push((1, 1.0, 1.0, 1.0))
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let kept_cover = c.ninst - n0
+  dr.over_cover.clear()
+  dr.over_layers.push((1, 1.0, 1.0, 1.0))
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let kept_layers = c.ninst - n0
+  dr.over_layers.clear()
+
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = c.ninst - n0
+  let s = c.inst
+  let turn_x = s[node_turns[0].at * inst_size]
+  let look_x = s[node_looks[0].at * inst_size]
+  let bones_now = bone_insts.to_array()
+  let bone_ok = bones_now.length() == 1 && s[bones_now[0] * inst_size] == 40.0f
+  let tile_r = c.shape_tile_spans[0]
+  let tile_ok = tile_r.1 - tile_r.0 == 2 && s[tile_r.0 * inst_size] == 50.0f && s[(tile_r.0 + 1) * inst_size] == 840.0f
+  let top_r = dr.tops[0]
+  let top_ok = top_r.1 - top_r.0 == 1 && s[top_r.0 * inst_size] == 60.0f
+  let rtop_r = dr.raised_tops[0]
+  let rtop_ok = rtop_r.1 - rtop_r.0 == 1 && s[rtop_r.0 * inst_size] == 70.0f
+  let scrim_r = tree_over_scrim[0]
+  let scrim_ok = scrim_r.1 - scrim_r.0 == 1 && s[scrim_r.0 * inst_size] == 80.0f
+  let lock_ok = match glyph_color_locks.v {
+    Some(l) => l.length() == 1 && s[l[0] * inst_size] == 90.0f
+    None => false
+  }
+
+  node_turns.clear()
+  node_turns.extend(saved_turns)
+  node_looks.clear()
+  node_looks.extend(saved_looks)
+  bone_insts.clear()
+  for v in saved_bones { bone_insts.insert(v) }
+  c.shape_tile_spans.clear()
+  c.shape_tile_spans.extend(saved_tiles)
+  dr.tops.clear()
+  dr.tops.extend(saved_tops)
+  dr.raised_tops.clear()
+  dr.raised_tops.extend(saved_rtops)
+  tree_over_scrim.clear()
+  tree_over_scrim.extend(saved_scrim)
+  glyph_color_locks.v = saved_locks
+  dr.overlay.clear()
+  dr.overlay.extend(saved_overlay)
+  dr.raised.clear()
+  dr.raised.extend(saved_raised)
+  dr.over_cover.clear()
+  dr.over_cover.extend(saved_cover)
+  dr.over_layers.clear()
+  dr.over_layers.extend(saved_layers)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+
+  vpc_check(kept_overlay == before && kept_raised == before && kept_cover == before && kept_layers == before, "legacy pending layers still block compaction")
+  vpc_check(after == before - 6, "dropped 6 plain off-window insts while keeping all held: \{after} of \{before}")
+  vpc_check(turn_x == 20.0f, "node_turns remapped accurately: \{turn_x}")
+  vpc_check(look_x == 820.0f, "off-window node_looks pinned and remapped: \{look_x}")
+  vpc_check(bone_ok, "bone_insts remapped accurately")
+  vpc_check(tile_ok, "shape_tile_spans stayed contiguous and remapped")
+  vpc_check(top_ok, "dr.tops remapped accurately")
+  vpc_check(rtop_ok, "dr.raised_tops remapped accurately")
+  vpc_check(scrim_ok, "tree_over_scrim remapped accurately")
+  vpc_check(lock_ok, "glyph_color_locks remapped accurately")
+}
+
+test "viewport cull: held node_looks keeps glass capture intact while dropping plain off-window insts" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, 1200.0, vpc_h)
+  let c = g()
+  let n0 = c.ninst
+  let saved_looks = node_looks.copy()
+  node_looks.clear()
+  let _ = vpc_put(c, 800.0, 10.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  let i_glass = vpc_put(c, 820.0, 40.0, 80.0, 32.0, 5.0f, -1.0f, 0.0f) // glass off-window -> KEEP while held
+  let _ = vpc_put(c, 830.0, 46.0, 20.0, 12.0, 7.0f, 0.0f, 1.0f) // adaptive text in same capture -> KEEP
+  let _ = vpc_put(c, 920.0, 80.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f) // plain off-window -> DROP
+  node_looks.push(NodeLookHead::{ is_nav_veil: false, at: i_glass, base_a: 1.0f, id: view::NodeId::{ at: 3, gen: 0 }, s: 1.0, alpha_only: true, pace_hz: 0.0, anchor_valid: false, anchor_x: 0.0, anchor_y: 0.0, anchor_px: 0.0, anchor_py: 0.0, anchor_quad: None, applied_a: 1.0, applied_x: 0.0, applied_y: 0.0 })
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = c.ninst - n0
+  let glass_at = node_looks[0].at
+  let glass_ok = glass_at == n0 && c.inst[glass_at * inst_size + 5] == 5.0f && c.inst[(glass_at + 1) * inst_size + 5] == 7.0f
+  node_looks.clear()
+  node_looks.extend(saved_looks)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+  vpc_check(after == 2 && glass_ok, "plain off-window insts dropped and glass capture + look kept intact: after=\{after}")
+}
+
+test "viewport cull: live turn + visual_look frame drops off-window plain glyphs and rects with zero diff" {
+  let angle = signals::signal(0.25)
+  let run = fn(cut : Bool) -> (Array[Array[Float]], Int) {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(strip : view::View) {
+        vpc_at(strip, 311.0, 0.0, 564.0, vpc_h).clips(true).ground(0xFAFAFAFFL)
+        strip.box(fn(spinner : view::View) {
+          vpc_at(spinner, 20.0, 20.0, 24.0, 24.0).ground(0x0A84FFFFL).turn(view::Live::By(fn() { angle.get() }))
+        })
+        strip.box(fn(dot : view::View) {
+          vpc_at(dot, 60.0, 20.0, 12.0, 12.0).ground(0x34C759FFL).visual_look(alpha_only=true, fn(_ : Double) { (0.8, 0.0, 0.0, 1.0e300) })
+        })
+        for i in 0..<4 {
+          strip.box(fn(cell : view::View) {
+            vpc_at(cell, 420.0, 120.0 + i.to_double() * 44.0, 120.0, 32.0).ground(0xE0E0E0FFL).radius(8.0).words("Off right \{i}")
+          })
+        }
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.check_looks(true)
+    let d0 = view_insts_dropped.v
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let dropped = view_insts_dropped.v - d0
+    let out = vpc_slots()
+    t.dispose()
+    (out, dropped)
+  }
+  let (all, _) = run(false)
+  let (cut, dropped) = run(true)
+  vpc_check(dropped > 0 && cut.length() < all.length(), "plain off-window glyphs/rects dropped despite turn+visual_look: dropped=\{dropped}, cut=\{cut.length()} vs all=\{all.length()}")
+  let mut j = 0
+  let mut hidden_ok = true
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j += 1
+    } else if !vpc_hidden_in(one, vpc_w, vpc_h) {
+      hidden_ok = false
+    }
+  }
+  vpc_check(j == cut.length() && hidden_ok, "kept instances match full frame slot-for-slot and dropped draw nothing inside window: j=\{j}/\{cut.length()}, hidden_ok=\{hidden_ok}")
+}
+
+fn vpc_dot_shape(cx : Double, cy : Double, r : Double) -> Array[paint::Shape] {
+  [paint::shape_of([([cx - r, cy - r, cx + r, cy - r, cx + r, cy + r, cx - r, cy + r], true)], fill=0x0A84FFFFL)]
+}
+
+fn vpc_overflow_shape() -> Array[paint::Shape] {
+  [paint::shape_of([([-40.0, 2.0, -4.0, 2.0, -4.0, 14.0, -40.0, 14.0], true)], fill=0xFF3B30FFL)]
+}
+
+fn vpc_nan_shape() -> Array[paint::Shape] {
+  let nan = 0.0 / 0.0
+  [paint::shape_of([([nan, 2.0, 12.0, 2.0, 12.0, 12.0], true)], fill=0x34C759FFL)]
+}
+
+test "viewport cull: in-box k=11 icon off window is culled while overflowing extra_draw and NaN stay intact" {
+  let run = fn(cut : Bool) -> Array[Array[Float]] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel : view::View) {
+        vpc_at(panel, 0.0, 0.0, 900.0, vpc_h).clips(true)
+        panel.box(fn(icon : view::View) {
+          vpc_at(icon, vpc_w + 8.0, 40.0, 16.0, 16.0).shapes(vpc_dot_shape(8.0, 8.0, 5.0))
+        })
+        panel.box(fn(ov : view::View) {
+          vpc_at(ov, vpc_w + 8.0, 80.0, 16.0, 16.0).shapes(vpc_overflow_shape())
+        })
+        panel.box(fn(ln : view::View) {
+          vpc_at(ln, vpc_w + 8.0, 120.0, 16.0, 16.0).lines([paint::line([(-36.0, 8.0), (-2.0, 8.0)], width=2.0, color=0x5856D6FFL)])
+        })
+        panel.box(fn(rc : view::View) {
+          vpc_at(rc, vpc_w + 8.0, 160.0, 16.0, 16.0).rects([paint::rect(-30.0, 2.0, 24.0, 12.0, color=0xFF9500FFL)])
+        })
+        panel.box(fn(ns : view::View) {
+          vpc_at(ns, vpc_w + 8.0, 200.0, 16.0, 16.0).shapes(vpc_nan_shape())
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let out = vpc_slots()
+    t.dispose()
+    out
+  }
+  let all = run(false)
+  let cut = run(true)
+  let count_at = fn(sl : Array[Array[Float]], y0 : Double, y1 : Double) -> Int {
+    let mut n = 0
+    for one in sl {
+      let y = one[1].to_double()
+      let kind = one[5]
+      if (kind == 11.0f || kind == 10.0f || kind == 0.0f) && y >= y0 && y <= y1 {
+        n += 1
+      }
+    }
+    n
+  }
+  vpc_check(count_at(all, 36.0, 60.0) > 0 && count_at(cut, 36.0, 60.0) == 0, "in-box off-window k=11 icon culled")
+  vpc_check(count_at(cut, 76.0, 100.0) == count_at(all, 76.0, 100.0) && count_at(cut, 76.0, 100.0) > 0, "overflowing shape kept")
+  vpc_check(count_at(cut, 116.0, 140.0) == count_at(all, 116.0, 140.0) && count_at(cut, 116.0, 140.0) > 0, "overflowing line kept")
+  vpc_check(count_at(cut, 156.0, 180.0) == count_at(all, 156.0, 180.0) && count_at(cut, 156.0, 180.0) > 0, "overflowing rect kept")
+  let nan_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let nan_t = Tester::tree(fn(root : view::View) {
+    root.box(fn(ns : view::View) {
+      nan_id.v = ns.id()
+      vpc_at(ns, vpc_w + 8.0, 200.0, 16.0, 16.0).shapes(vpc_nan_shape())
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0)
+  nan_t.frame_at(16.0)
+  let nan_none = match view_app.v {
+    Some(tree) => view_extra_draw_bounds(tree, nan_id.v.at) is None
+    None => false
+  }
+  nan_t.dispose()
+  vpc_check(nan_none, "view_extra_draw_bounds returns None for NaN shape")
+}
+
+test "viewport cull: list seen_ok culls off-window in-box k=11 icon and keeps overflowing shape" {
+  // Use a vertical scroll_box wider than the window so there is zero horizontal scroll-axis band margin.
+  let lc = list_cull_new([0.0, 0.0, vpc_w + 120.0, vpc_h], 0.0, 0.0, vpc_w, vpc_h, false)
+  let icon_x0 = vpc_w + 16.0
+  let icon_x1 = icon_x0 + 16.0
+  vpc_check(lc.side(icon_x0, 0.0, icon_x1, 16.0, false) < 0 && lc.side(icon_x0, 0.0, icon_x1, 16.0, true) >= 0, "vertical wide list distinguishes clip vs window side")
+  let run = fn(cut : Bool) -> Array[Array[Float]] {
+    let sc = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      scroll_box(root, scroll=sc, bar=false, fill=false, fn(col : view::View) {
+        col.as_col().width(vpc_w + 120.0)
+        col.box(fn(row : view::View) {
+          row.row(true).height(80.0).shrink(0.0)
+          row.box(fn(pad : view::View) { pad.size(vpc_w + 16.0, 40.0).shrink(0.0).ground(0xF2F2F7FFL) })
+          row.box(fn(icon : view::View) {
+            icon.size(16.0, 16.0).shrink(0.0).shapes(vpc_dot_shape(8.0, 8.0, 5.0))
+          })
+          row.box(fn(ov : view::View) {
+            ov.size(16.0, 16.0).shrink(0.0).shapes([paint::shape_of([([-60.0, 2.0, -30.0, 2.0, -30.0, 14.0, -60.0, 14.0], true)], fill=0xFF3B30FFL)])
+          })
+        })
+      }).width(vpc_w + 120.0).height(vpc_h)
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let out = vpc_slots()
+    t.dispose()
+    out
+  }
+  let all = run(false)
+  let cut = run(true)
+  let count_color = fn(sl : Array[Array[Float]], r : Float, b : Float) -> Int {
+    let mut n = 0
+    for one in sl {
+      if one[5] == 11.0f && (one[8] - r).abs() < 0.02f && (one[10] - b).abs() < 0.02f {
+        n += 1
+      }
+    }
+    n
+  }
+  vpc_check(count_color(all, 0.039f, 1.0f) > 0 && count_color(cut, 0.039f, 1.0f) == 0, "list seen_ok culled in-box off-window k=11 icon")
+  vpc_check(count_color(cut, 1.0f, 0.188f) == count_color(all, 1.0f, 0.188f) && count_color(cut, 1.0f, 0.188f) > 0, "list seen_ok kept overflowing shape")
+}
+
+test "viewport cull: spatial_reveal keeps negative rise_px rect and preserves jitter indices" {
+  let run_rise = fn(cut : Bool) -> Array[Array[Float]] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(box : view::View) {
+        vpc_at(box, 0.0, 700.0, 300.0, 100.0).clips(true)
+        .spatial_reveal(0.0, line_ms=0.0, glyph_ms=200.0, rise_px=-32.0)
+        box.box(fn(r : view::View) {
+          vpc_at(r, 20.0, 67.0, 40.0, 8.0).ground(0xFF3B30FFL).rects([paint::rect(2.0, 2.0, 8.0, 4.0, color=0x0A84FFFFL)])
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(20.0)
+    let out = vpc_slots()
+    t.dispose()
+    out
+  }
+  let all_rise = run_rise(false)
+  let cut_rise = run_rise(true)
+  let mut red_in_win = 0
+  for one in cut_rise {
+    if one[5] == 0.0f && (one[8] - 1.0f).abs() < 0.02f && one[1].to_double() < vpc_h && one[11] > 0.0f {
+      red_in_win += 1
+    }
+  }
+  vpc_check(red_in_win > 0 && cut_rise.length() == all_rise.length(), "negative rise_px rect rises into window and stays unculled: red=\{red_in_win}, \{cut_rise.length()} vs \{all_rise.length()}")
+  for i in 0..<cut_rise.length() {
+    vpc_check(vpc_same(cut_rise[i], all_rise[i]), "negative rise_px slot \{i} matches full frame")
+  }
+
+  let run_jitter = fn(cut : Bool) -> Array[Array[Float]] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(box : view::View) {
+        vpc_at(box, 0.0, 100.0, 900.0, 120.0).clips(true)
+        .spatial_reveal(0.0, line_ms=0.0, glyph_ms=200.0, jitter_ms=50.0, salt=2)
+        box.box(fn(off : view::View) {
+          vpc_at(off, 700.0, 10.0, 40.0, 16.0).ground(0xFF3B30FFL).rects([paint::rect(2.0, 2.0, 8.0, 8.0, color=0x0A84FFFFL)])
+        })
+        box.box(fn(w : view::View) {
+          vpc_at(w, 20.0, 10.0, 100.0, 24.0).words("A")
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(10.0)
+    let out = vpc_slots()
+    t.dispose()
+    out
+  }
+  let all_jit = run_jitter(false)
+  let cut_jit = run_jitter(true)
+  // After spatial_reveal computes with the off-window node present (preserving `k - at.k0` jitter),
+  // `view_drop_off_window_insts` may drop the two off-window plain rects at `x >= 700`, while every
+  // visible glyph in `cut_jit` must match `all_jit` slot-for-slot (same alpha, y, jitter timing).
+  let glyphs_of = fn(sl : Array[Array[Float]]) -> Array[Array[Float]] {
+    let out : Array[Array[Float]] = []
+    for one in sl {
+      if one[5] == 1.0f || one[5] == 3.0f || one[5] == 7.0f {
+        out.push(one)
+      }
+    }
+    out
+  }
+  let all_g = glyphs_of(all_jit)
+  let cut_g = glyphs_of(cut_jit)
+  vpc_check(!all_g.is_empty() && cut_g.length() == all_g.length(), "jitter reveal kept same visible glyphs: \{cut_g.length()} vs \{all_g.length()}")
+  for i in 0..<cut_g.length() {
+    vpc_check(vpc_same(cut_g[i], all_g[i]), "jitter glyph \{i} matches full frame (alpha/y/jitter unchanged)")
+  }
+  // Every instance dropped from `all_jit` must be a plain off-window rect from `off` (`x >= 700`).
+  let mut j = 0
+  let mut dropped_ok = true
+  for one in all_jit {
+    if j < cut_jit.length() && vpc_same(one, cut_jit[j]) {
+      j += 1
+    } else if !(one[5] == 0.0f && one[0].to_double() >= 700.0) {
+      dropped_ok = false
+    }
+  }
+  vpc_check(j == cut_jit.length() && dropped_ok, "jitter reveal kept all non-off-window slots intact: \{j}/\{cut_jit.length()}")
+}
+
+test "viewport cull: drawn_off exact red ground touching right edge keeps its visible pixel column" {
+  let run = fn(cut : Bool) -> Array[Array[Float]] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(panel : view::View) {
+        vpc_at(panel, 0.0, 0.0, 900.0, vpc_h).clips(true)
+        panel.box(fn(n : view::View) {
+          vpc_at(n, 691.1875, 40.0, 40.0, 20.0)
+          .drawn_off((0.875, 0.0), exact=true)
+          .ground(0xFF3B30FFL)
+          .rects([paint::rect(8.0, 2.0, 8.0, 8.0, color=0x0A84FFFFL)])
+        })
+      })
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let out = vpc_slots()
+    t.dispose()
+    out
+  }
+  let all = run(false)
+  let cut = run(true)
+  // The red ground (snapped left edge 691.875 overlapping pixel column 691.75) MUST survive;
+  // only the off-window blue local rect at x >= 699 is dropped by `view_drop_off_window_insts`.
+  let mut red_all = 0
+  let mut red_cut = 0
+  for one in all {
+    if one[5] == 0.0f && one[8] > 0.9f && one[9] < 0.3f { red_all += 1 }
+  }
+  for one in cut {
+    if one[5] == 0.0f && one[8] > 0.9f && one[9] < 0.3f { red_cut += 1 }
+  }
+  vpc_check(red_all == 1 && red_cut == 1, "drawn_off exact red ground kept: \{red_cut} vs \{red_all}")
+  let mut j = 0
+  let mut dropped_ok = true
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j += 1
+    } else if !(one[5] == 0.0f && one[10] > 0.9f && one[0].to_double() >= vpc_w + 6.0) {
+      dropped_ok = false
+    }
+  }
+  vpc_check(j == cut.length() && dropped_ok, "drawn_off exact dropped only off-window local rect: \{j}/\{cut.length()}")
+}
+
+test "viewport cull: large coordinate cancellation, Inf, stroke cap, arc and scale<1 fail closed" {
+  let cancel_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let inf_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let arc_in_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let arc_ov_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let stroke_ov_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      vpc_at(panel, 0.0, 0.0, 900.0, vpc_h).clips(true)
+      panel.box(fn(n : view::View) {
+        cancel_id.v = n.id()
+        vpc_at(n, 134218752.0, 20.0, 16.0, 16.0).rects([paint::rect(-134218057.0, 0.0, 16.0, 16.0, color=0xFF3B30FFL)])
+      })
+      panel.box(fn(n : view::View) {
+        inf_id.v = n.id()
+        let inf = 1.0 / 0.0
+        vpc_at(n, vpc_w + 10.0, 40.0, 16.0, 16.0).shapes([paint::shape_of([([inf, 2.0, 12.0, 2.0, 12.0, 12.0], true)], fill=0x34C759FFL)])
+      })
+      panel.box(fn(n : view::View) {
+        arc_in_id.v = n.id()
+        vpc_at(n, vpc_w + 10.0, 80.0, 20.0, 20.0).lines([paint::arc_line(10.0, 10.0, 6.0, from=0.0, sweep=3.14, width=2.0, color=0x0A84FFFFL)])
+      })
+      panel.box(fn(n : view::View) {
+        arc_ov_id.v = n.id()
+        vpc_at(n, vpc_w + 10.0, 120.0, 20.0, 20.0).lines([paint::arc_line(2.0, 10.0, 12.0, from=0.0, sweep=3.14, width=2.0, color=0xFF9500FFL)])
+      })
+      panel.box(fn(n : view::View) {
+        stroke_ov_id.v = n.id()
+        vpc_at(n, vpc_w + 10.0, 160.0, 16.0, 16.0).shapes([paint::shape_of([([2.0, 8.0, 14.0, 8.0], false)], stroke=0x5856D6FFL, width=6.0)])
+      })
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0)
+  t.frame_at(16.0)
+  match view_app.v {
+    Some(tree) => {
+      vpc_check(view_extra_draw_bounds(tree, cancel_id.v.at) is None, "large coord cancellation fails closed")
+      vpc_check(view_extra_draw_bounds(tree, inf_id.v.at) is None, "Inf coord fails closed")
+      vpc_check(view_extra_draw_in_box(tree, arc_in_id.v.at, 20.0, 20.0), "in-box arc admitted")
+      vpc_check(!view_extra_draw_in_box(tree, arc_ov_id.v.at, 20.0, 20.0), "overflowing arc rejected")
+      vpc_check(!view_extra_draw_in_box(tree, stroke_ov_id.v.at, 16.0, 16.0), "round-cap stroke reaching outside box rejected")
+      let p_small = view::PaintNode::of_content(tree.paint_content_at(arc_in_id.v.at))
+      p_small.w = 20.0
+      p_small.h = 20.0
+      vpc_check(!view_extra_draw_off_window(tree, arc_in_id.v.at, p_small, vpc_w + 10.0, 80.0, 0.5, vpc_w + 10.0, vpc_w + 20.0, vpc_w, vpc_h), "scale < 1.0 fails closed")
+    }
+    None => vpc_check(false, "view_app missing")
+  }
+  t.dispose()
+}
+
+test "viewport cull: n0>0 prefix, straddling range, hi==n and held plain inst between glass and adaptive text" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, 1200.0, vpc_h)
+  let c = g()
+  let base = c.ninst
+  let saved_looks = node_looks.copy()
+  let saved_tiles = c.shape_tile_spans.copy()
+  node_looks.clear()
+  c.shape_tile_spans.clear()
+  let i_pre = vpc_put(c, 800.0, 10.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let n0 = c.ninst
+  let _ = vpc_put(c, 810.0, 20.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_drop = vpc_put(c, 820.0, 30.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = i_drop
+  let i_glass = vpc_put(c, 830.0, 40.0, 40.0, 20.0, 5.0f, -1.0f, 0.0f)
+  let i_mid_held = vpc_put(c, 840.0, 44.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let _ = vpc_put(c, 850.0, 46.0, 16.0, 12.0, 7.0f, 0.0f, 1.0f)
+  let _ = vpc_put(c, 860.0, 60.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_tail0 = vpc_put(c, 870.0, 70.0, 10.0, 10.0, 0.0f, 0.0f, 0.0f)
+  let i_tail_end = c.ninst
+  c.shape_tile_spans.push((i_pre, n0 + 1))
+  c.shape_tile_spans.push((i_tail0, i_tail_end))
+  node_looks.push(NodeLookHead::{ is_nav_veil: false, at: i_mid_held, base_a: 1.0f, id: view::NodeId::{ at: 4, gen: 0 }, s: 1.0, alpha_only: true, pace_hz: 0.0, anchor_valid: false, anchor_x: 0.0, anchor_y: 0.0, anchor_px: 0.0, anchor_py: 0.0, anchor_quad: None, applied_a: 1.0, applied_x: 0.0, applied_y: 0.0 })
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let s = c.inst
+  let pre_ok = s[i_pre * inst_size] == 800.0f
+  let straddle_ok = c.shape_tile_spans[0].0 == i_pre && c.shape_tile_spans[0].1 == n0 + 1 && s[n0 * inst_size] == 810.0f
+  let tail_r = c.shape_tile_spans[1]
+  let tail_ok = tail_r.1 == c.ninst && tail_r.1 - tail_r.0 == 1 && s[tail_r.0 * inst_size] == 870.0f
+  let mid_at = node_looks[0].at
+  let sandwich_ok = mid_at > 0 && s[mid_at * inst_size] == 840.0f && s[(mid_at - 1) * inst_size + 5] == 5.0f && s[(mid_at + 1) * inst_size + 5] == 7.0f
+  let dropped_ok = c.ninst - base == 6 && i_glass > 0
+  node_looks.clear()
+  node_looks.extend(saved_looks)
+  c.shape_tile_spans.clear()
+  c.shape_tile_spans.extend(saved_tiles)
+  vpc_reset(c, base)
+  pop_clip()
+  t.dispose()
+  vpc_check(pre_ok && straddle_ok && tail_ok && sandwich_ok && dropped_ok, "n0>0/straddle/hi==n/sandwich ok: pre=\{pre_ok} straddle=\{straddle_ok} tail=\{tail_ok} sandwich=\{sandwich_ok} dropped=\{dropped_ok}")
 }

@@ -5639,14 +5639,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       _ => ()
     }
+    // (never skip a node while it or an ancestor is running a `spatial_reveal`: negative `rise_px` can pull an
+    // off-window box into the window, and skipping any node shifts `k - at.k0` jitter indices for later glyphs)
+    let unveiling_here = (st.rare_open & rm_unveiling) != 0 || (reveals && tree.spatial_reveal_of(cid, self.clock) is Some(_))
     match list_now {
       Some(l) if lc_glyphs && !glass_share_open() => {
         lc_here = true
         // (what draws nothing past its own box, as off_view has it: asked against what the window shows as well)
-        let seen_ok = !p.has_glass &&
-        !p.has_extra_draw &&
+        let base_seen_ok = !p.has_glass &&
+        !unveiling_here &&
         (pflags & view::PAINT_GROUND_DRAWN) == 0 &&
         ((p.clips_self && p.clips_way == 0) || (!p.has_words_or_runs && !p.has_words_drawn))
+        let seen_ok = base_seen_ok && !p.has_extra_draw
         // (what clips all it holds to its box both ways, drawing nothing of its own past it nor apart from the order)
         let sub = list_cull_sub_ok &&
         (p.clips || p.clips_self) &&
@@ -5668,7 +5672,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           lb1 = b[1]
           lb2 = b[2]
           lb3 = b[3]
-          let at = l.cull.side(lb0, lb1, lb2, lb3, seen_ok)
+          let at = if !p.has_extra_draw || !base_seen_ok {
+            l.cull.side(lb0, lb1, lb2, lb3, seen_ok)
+          } else {
+            let at0 = l.cull.side(lb0, lb1, lb2, lb3, false)
+            if at0 >= 0 {
+              at0
+            } else if s >= 1.0 && view_extra_coord_ok(x) && view_extra_coord_ok(y) && view_extra_coord_ok(p.w) && view_extra_coord_ok(p.h) {
+              let at1 = l.cull.side(lb0, lb1, lb2, lb3, true)
+              if at1 >= 0 && view_extra_draw_in_box(tree, node_at, p.w, p.h) { at1 } else { -1 }
+            } else {
+              -1
+            }
+          }
           if at >= 0 {
             list_near = l.cull.near(lb0, lb1, lb2, lb3, s)
             if sub && !list_near {
@@ -5701,16 +5717,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let off_view_geom = !off_window &&
     win_here &&
     !cycle_mark &&
+    !unveiling_here &&
     // (never glass: a glass off the window may yet share its capture or merge with one in it, glass_layer.pion; one
     // wholly off it, with all it shares, is left out once the frame is drawn, view_drop_off_window_insts)
     !p.has_glass &&
-    // (nor what draws of its own past its box: View::rects, shapes, lines; nor words not cut to its own box both ways,
+    // (nor words not cut to its own box both ways,
     // which may stand above, below or beside it (View::words_middle, a large size, lines past its height; cut across
     // alone as it grows, View::resizes across: clips_way): left out by where each glyph is drawn, once the frame is
     // drawn, view_drop_off_window_insts)
-    !p.has_extra_draw &&
     ((p.clips_self && p.clips_way == 0) || (!p.has_words_or_runs && !p.has_words_drawn)) &&
     view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h) &&
+    // (View::rects, shapes, lines: only when the node's own box unioned with every drawn piece, plus AA/snap/line pad,
+    // lies wholly off the window)
+    (!p.has_extra_draw || view_extra_draw_off_window(tree, node_at, p, x, y, s, px0, px0 + pw, win_w, win_h)) &&
     // (nothing moving or showing what it draws elsewhere: view_off_window_held)
     !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
     // (one wholly outside its clip too culled by that as ever, a row begun and kept for it as ever: kept by that clip)
