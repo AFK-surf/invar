@@ -1926,10 +1926,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   // (those of a kind another may take put by as they no more show (`reused`), each with what says its key now, what
-  // wakes what it binds (View::rests) and the slot it is still in, none once that slot left what has slots or had its
-  // measured height forgotten and it was taken out of it, held by no node (View::park): so many at most of each, the
-  // rest let go; all let go with the list)
-  let spare : collections::OrderedMap[Int, Array[(View, signals::Signal[Int], () -> Unit, Option[View], Bool, Bool)]] = collections::ordered_map_new()
+  // wakes what it binds (View::rests) and the slot it is still in with that slot's `parked_kind` ref, none once that
+  // slot left what has slots or had its measured height forgotten and it was taken out of it, held by no node
+  // (View::park): so many at most of each, the rest let go; all let go with the list)
+  let spare : collections::OrderedMap[Int, Array[(View, signals::Signal[Int], () -> Unit, Option[(View, signals::Ref[Option[Int]])], Bool, Bool)]] = collections::ordered_map_new()
   // Let a window's entering rows take all its departing blocks before capping the leftovers.
   let spare_hold : signals::Ref[Int] = signals::ref_new(0)
   // At most one deferred hold (active iff `gen != filled`) and one queued `once_laid_out` callback per list.
@@ -1939,16 +1939,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (what a slot past the end of one holds once a block is taken out of it: none of them. An array cut shorter keeps
   // what its slots held, counted as held (native's counting, moonbitlang/core's Array::remove and pop): the block, and
   // what wakes it, holding all it binds)
-  let _spare_gone : (View, signals::Signal[Int], () -> Unit, Option[View], Bool, Bool) = (self, signals::signal(-1), run_gone, Option::None, false, false)
+  let _spare_gone : (View, signals::Signal[Int], () -> Unit, Option[(View, signals::Ref[Option[Int]])], Bool, Bool) = (self, signals::signal(-1), run_gone, Option::None, false, false)
   // (what the parts of those blocks keep of each key, kept by it as a block leaves it and given back as a block is
   // taken for it or made anew for it: reused_state.pion)
   let kept : ReusedKept[Int] = ReusedKept::new()
+  // Last block `(v.at, v.gen)` that wrote `kept` for each key, so a stale pooled block of another
+  // kind returning to the same key restores the latest state without firing `on_reused`.
+  let kept_owner : collections::OrderedMap[Int, (Int, Int)] = collections::ordered_map_new()
   let kept_keys = fn() { kept.length() }
-  // (block `v` leaving key `k` (put by, let go, or taken for another): what its parts keep now kept by `k`)
+  // (block `v` leaving key `k` (put by, let go, or taken for another): what its parts keep now merged into `k`)
   let keep_from = fn(v : View, k : Int) {
     guard v.alive() && collections::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else { return }
-    let (xs, bools) = rs.taken(self.tree, v.at)
-    kept.keep(k, xs, bools)
+    if rs.keep_into(self.tree, v.at, kept, k) {
+      kept_owner.set(k, (v.at, v.gen))
+    }
   }
   // (blocks made for a first slice while keep_first was false or slices was 1, or reused blocks not yet bound for
   // sticky_foot_extra: bound lazily as soon as their key becomes a kept multi-slice first slice)
@@ -1996,7 +2000,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let taken_for = fn(v : View, was : Int, k : Int, wake : () -> Unit, key : signals::Signal[Int], stale_key : Bool) {
     measured_clean.remove(was)
     measured_clean.remove(k)
-    guard (stale_key || was != k) && v.alive() && collections::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else {
+    let key_changed = stale_key || was != k
+    let owner_stale = !key_changed && match collections::ordered_map_get_mapkey(kept_owner, k) {
+      Some((oat, ogen)) => oat != v.at || ogen != v.gen
+      Option::None => false
+    }
+    guard (key_changed || owner_stale) && v.alive() && collections::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else {
       answering(within=v, fn() {
         wake()
         key.set(k, loc="ui/src/view/list_window.pion:1111:9")
@@ -2016,8 +2025,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     rs.kept_x = fn(path) { kept.x_of(k, path) }
     rs.kept_bool = fn(path) { kept.bool_of(k, path) }
     answering(within=v, fn() {
-      // pass tree so told_reused invalidates cached reused_epoch_val
-      rs.told_reused(self.tree)
+      if key_changed {
+        // pass tree so told_reused invalidates cached reused_epoch_val
+        rs.told_reused(self.tree)
+      }
       wake()
       key.set(k, loc="ui/src/view/list_window.pion:1124:7")
     })
@@ -2031,6 +2042,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       for snapshot_key in spare.keys() {
         guard spare.get(snapshot_key) is Some(all) else { continue }
         for b in all {
+          if b.3 is Some((_, was_pk)) && was_pk.v == Some(snapshot_key) {
+            was_pk.v = Option::None
+          }
           parked_blocks.remove(b.0.at)
           superseded.remove(b.0.at)
           b.0.let_go()
@@ -2105,7 +2119,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           guard spare.get(snapshot_key) is Some(those) else { continue }
           for sp in those.copy() {
             match sp {
-              (v, key, _, Some(was_in), stale, needs_back) => {
+              (v, key, _, Some((was_in, was_pk)), stale, needs_back) => {
                 let k = key.untracked()
                 if !collections::ordered_map_contains_mapkey(showing, k) &&
                 !collections::ordered_map_contains_mapkey(heights, k) &&
@@ -2113,23 +2127,28 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 v.tree.nodes[v.at].parent() == was_in.at {
                   let mut found_in = false
                   for let mut ti = 0; ti < those.length(); ti = ti + 1 {
-                    if those[ti].0.same(v) && those[ti].3 is Some(w) && physical_equal(w, was_in) {
+                    if those[ti].0.same(v) && those[ti].3 is Some((w, _)) && physical_equal(w, was_in) {
                       found_in = true
                       break
                     }
                   }
                   if found_in {
                     was_in.park(v, rest=false)
-                    let mut idx = -1
-                    for let mut ti = 0; ti < those.length(); ti = ti + 1 {
-                      if those[ti].0.same(v) && those[ti].3 is Some(w) && physical_equal(w, was_in) {
-                        idx = ti
-                        break
+                    if v.alive() && v.tree.nodes[v.at].parent() < 0 {
+                      let mut idx = -1
+                      for let mut ti = 0; ti < those.length(); ti = ti + 1 {
+                        if those[ti].0.same(v) && those[ti].3 is Some((w, _)) && physical_equal(w, was_in) {
+                          idx = ti
+                          break
+                        }
                       }
-                    }
-                    if idx >= 0 {
-                      let cur = those[idx]
-                      those[idx] = (cur.0, cur.1, cur.2, Option::None, cur.4 || stale, cur.5 || needs_back)
+                      if idx >= 0 {
+                        if was_pk.v == Some(snapshot_key) {
+                          was_pk.v = Option::None
+                        }
+                        let cur = those[idx]
+                        those[idx] = (cur.0, cur.1, cur.2, Option::None, cur.4 || stale, cur.5 || needs_back)
+                      }
                     }
                   }
                 }
@@ -4883,9 +4902,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         if gone < 0 && all.length() <= spare_most { break }
         let b = collections::arr_remove(all, if gone >= 0 { gone } else { 0 })
+        if b.3 is Some((_, was_pk)) && was_pk.v == Some(kind) {
+          was_pk.v = Option::None
+        }
         parked_blocks.remove(b.0.at)
         superseded.remove(b.0.at)
-        if b.3 is Some(w) && w.alive() && b.0.live() is Some(m) && m.parent() == w.at {
+        if b.3 is Some((w, _)) && w.alive() && b.0.live() is Some(m) && m.parent() == w.at {
           w.drop(b.0)
         } else if b.0.alive() {
           b.0.let_go()
@@ -4920,7 +4942,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let all = spare.slot_val(i)
         for entry in all {
           let v = entry.0
-          if entry.3 is Some(slot) && slot.alive() && v.live() is Some(n) && n.parent() == slot.at &&
+          if entry.3 is Some((slot, _)) && slot.alive() && v.live() is Some(n) && n.parent() == slot.at &&
           collections::ordered_map_contains_mapkey(parked_blocks, v.at) && v.set_spare_hidden(!pending) {
             changed = true
           }
@@ -6319,7 +6341,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let keep_leaving = fn(ks : Array[Int]) {
     for bl in blocks {
       let bk = signals::untracked(bl.1)
-      if bl.0.alive() && collections::ordered_map_contains_mapkey(showing, bk) && !ks.contains(bk) {
+      if bl.0.alive() && collections::ordered_map_contains_mapkey(showing, bk) && is_showing_owner(bk, bl.0) && !ks.contains(bk) {
         keep_from(bl.0, bk)
       }
     }
@@ -6871,7 +6893,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         guard spare.get(snapshot_key) is Some(those) else { continue }
         for sp in those.copy() {
           match sp {
-            (v, key, _, Some(was_in), stale, needs_back) => {
+            (v, key, _, Some((was_in, was_pk)), stale, needs_back) => {
               // (its key still among the keys and out of those kept: parked; gone from the list, let go with its slot,
               // as were every slot kept)
               let at = laid_at.get(key.untracked())
@@ -6881,23 +6903,28 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               v.tree.nodes[v.at].parent() == was_in.at {
                 let mut found_in = false
                 for let mut ti = 0; ti < those.length(); ti = ti + 1 {
-                  if those[ti].0.same(v) && those[ti].3 is Some(w) && physical_equal(w, was_in) {
+                  if those[ti].0.same(v) && those[ti].3 is Some((w, _)) && physical_equal(w, was_in) {
                     found_in = true
                     break
                   }
                 }
                 if found_in {
                   was_in.park(v, rest=false)
-                  let mut idx = -1
-                  for let mut ti = 0; ti < those.length(); ti = ti + 1 {
-                    if those[ti].0.same(v) && those[ti].3 is Some(w) && physical_equal(w, was_in) {
-                      idx = ti
-                      break
+                  if v.alive() && v.tree.nodes[v.at].parent() < 0 {
+                    let mut idx = -1
+                    for let mut ti = 0; ti < those.length(); ti = ti + 1 {
+                      if those[ti].0.same(v) && those[ti].3 is Some((w, _)) && physical_equal(w, was_in) {
+                        idx = ti
+                        break
+                      }
                     }
-                  }
-                  if idx >= 0 {
-                    let cur = those[idx]
-                    those[idx] = (cur.0, cur.1, cur.2, Option::None, cur.4 || stale, cur.5 || needs_back)
+                    if idx >= 0 {
+                      if was_pk.v == Some(snapshot_key) {
+                        was_pk.v = Option::None
+                      }
+                      let cur = those[idx]
+                      those[idx] = (cur.0, cur.1, cur.2, Option::None, cur.4 || stale, cur.5 || needs_back)
+                    }
                   }
                 }
               }
@@ -13249,100 +13276,198 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (one of a kind another may take: made, or taken from those of its kind put by, as it comes to show; put by as
       // it no more does, for the next of its kind to show)
       match (reused, make_reused) {
-        (Some(kind_of), Some(make_by)) if kind_of(k) is Some(kind) => {
-          let mine : signals::Ref[Option[(View, signals::Signal[Int])]] = signals::ref_new(Option::None)
+        (Some(kind_of), Some(make_by)) => {
+          let mine : signals::Ref[Option[(View, Option[(signals::Signal[Int], Int)])]] = signals::ref_new(Option::None)
+          let parked_kind : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+          let detach_parked = fn(pk : Int) -> Unit {
+            if parked_kind.v == Some(pk) {
+              parked_kind.v = Option::None
+            }
+            guard collections::ordered_map_get_mapkey(spare, pk) is Some(all) else { return }
+            let mut found_i = -1
+            for let mut ai = 0; ai < all.length(); ai = ai + 1 {
+              if all[ai].3 is Some((w, _)) && physical_equal(w, slot) {
+                found_i = ai
+                break
+              }
+            }
+            guard found_i >= 0 else { return }
+            let (pv, pkey, _, _, pstale, pneeds_back) = all[found_i]
+            guard pv.alive() else {
+              let b = collections::arr_remove(all, found_i)
+              parked_blocks.remove(b.0.at)
+              superseded.remove(b.0.at)
+              return
+            }
+            let needs_back = pneeds_back || slot.tree.nodes[slot.at].leave_told() || pv.tree.nodes[pv.at].leave_told()
+            if pv.live() is Some(pn) && pn.parent() == slot.at {
+              slot.park(pv, rest=false) |> ignore
+            }
+            // Re-verify `pv` is still detached and still owned by `slot` before writing back.
+            // A reentrant callback triggered by `slot.park` may have already taken and re-parked `pv`.
+            guard pv.alive() && pv.tree.nodes[pv.at].parent() < 0 else { return }
+            guard collections::ordered_map_get_mapkey(spare, pk) is Some(all2) else { return }
+            let mut found_idx = -1
+            for let mut ai = 0; ai < all2.length(); ai = ai + 1 {
+              if all2[ai].0.same(pv) && all2[ai].3 is Some((w, _)) && physical_equal(w, slot) {
+                found_idx = ai
+                break
+              }
+            }
+            if found_idx >= 0 {
+              let cur = all2[found_idx]
+              all2[found_idx] = (pv, pkey, cur.2, Option::None, cur.4 || pstale, needs_back || cur.5)
+            }
+          }
           let stop = slot.tree.structured(in_window=true, site=slot.tree.struct_site_intern(0, "view/src/list_window.pion:13168"), shows, fn(on) {
             guard slot.alive() else { return }
             match (on, mine.v) {
               (true, None) => {
-                // (a row mounted, made or taken again: counted and timed, ListMountPerf)
-                let mark = self.tree.list_mount_opened()
-                let ahead = prefetch_keys.contains(k)
-                slot.tree.work.structure = slot.tree.work.structure + 1
-                // (its own if it was put by (gone and come again at once, the window told twice): where it was, as it
-                // was; else the last put by)
-                let taken = match collections::ordered_map_get_mapkey(spare, kind) {
-                  Some(all) if all.length() > 0 =>
-                  {
-                    let mut found_i = -1
-                    for let mut ai = 0; ai < all.length(); ai = ai + 1 {
-                      if all[ai].0.alive() && !all[ai].4 && all[ai].1.untracked() == k {
-                        found_i = ai
-                        break
+                // Re-evaluate `kind_of(k)` on each mount so a row that started non-reusable (e.g. animating) can join `spare`.
+                let next_kind = signals::untracked(fn() { kind_of(k) })
+                match next_kind {
+                  Some(kind) => {
+                    if parked_kind.v is Some(pk) && pk != kind {
+                      detach_parked(pk)
+                      guard slot.alive() && mine.v is None else { return }
+                    }
+                    // (a row mounted, made or taken again: counted and timed, ListMountPerf)
+                    let mark = self.tree.list_mount_opened()
+                    let ahead = prefetch_keys.contains(k)
+                    slot.tree.work.structure = slot.tree.work.structure + 1
+                    let mut mounted = 1
+                    // (its own if it was put by (gone and come again at once, the window told twice): where it was, as it
+                    // was; else the last put by)
+                    let taken = match collections::ordered_map_get_mapkey(spare, kind) {
+                      Some(all) if all.length() > 0 =>
+                      {
+                        let mut found_i = -1
+                        for let mut ai = 0; ai < all.length(); ai = ai + 1 {
+                          if all[ai].0.alive() && !all[ai].4 && all[ai].1.untracked() == k {
+                            found_i = ai
+                            break
+                          }
+                        }
+                        let t = if found_i >= 0 {
+                          Some(collections::arr_remove(all, found_i))
+                        } else {
+                          let mut pick_i = -1
+                          for let mut ai = all.length() - 1; ai >= 0; ai = ai - 1 {
+                            if !all[ai].0.alive() { continue }
+                            pick_i = ai
+                            break
+                          }
+                          if pick_i == all.length() - 1 {
+                            all.pop()
+                          } else if pick_i >= 0 {
+                            Some(collections::arr_remove(all, pick_i))
+                          } else {
+                            Option::None
+                          }
+                        }
+                        t
+                      }
+                      _ => Option::None
+                    }
+                    match taken {
+                      // (still in this slot, out of sight: as it was, what it binds read again)
+                      Some((v, key, wake, Some((was_in, _)), stale_key, needs_back)) if v.alive() && physical_equal(was_in, slot) => {
+                        parked_kind.v = Option::None
+                        claim_showing(k, v)
+                        if (needs_back || slot.tree.nodes[v.at].leave_told()) && !slot.tree.nodes[slot.at].leave_told() {
+                          slot.tree.tell_back_reused(v.at)
+                        }
+                        // (a block given another key, woken: what that makes or lets go in it so at once, as were the
+                        // block made anew, answering.pion; what its parts keep that key's: reused_state.pion)
+                        taken_for(v, key.untracked(), k, wake, key, stale_key)
+                        mine.v = Some((v, Some((key, kind))))
+                        if !collections::ordered_map_contains_mapkey(heights, k) {
+                          self.tree.layout_marked_at(v.at)
+                          self.tree.place_marked_at(v.at)
+                        }
+                      }
+                      // (in another's slot, out of sight there, or held by no node since that slot left what has slots: taken
+                      // into this one, made this one's)
+                      Some((v, key, wake, was_in, stale_key, needs_back)) if v.alive() => {
+                        if parked_kind.v is Some(pk) {
+                          detach_parked(pk)
+                        }
+                        if !slot.alive() || mine.v is Some(_) {
+                          mounted = 0
+                        } else if v.alive() {
+                          match was_in {
+                            Some((w, was_pk)) => {
+                              if was_pk.v == Some(kind) {
+                                was_pk.v = Option::None
+                              }
+                              w.park(v, rest=false) |> ignore
+                            }
+                            None => ()
+                          }
+                          slot.take_in(v)
+                          claim_showing(k, v)
+                          if needs_back || slot.tree.nodes[v.at].leave_told() {
+                            slot.tree.tell_back_reused(v.at)
+                          }
+                          // (a block given another key, woken: what that makes or lets go in it so at once, as were the
+                          // block made anew, answering.pion; what its parts keep that key's: reused_state.pion)
+                          taken_for(v, key.untracked(), k, wake, key, stale_key)
+                          mine.v = Some((v, Some((key, kind))))
+                        } else {
+                          let key = signals::signal_by(k, same=view_eq_same)
+                          let v = slot.box(fn(v) {
+                            // (its kind lent to all of it, the same for its life: View::reused_kind)
+                            v.lends(reused_kind_lent, kind)
+                            // (what its parts keep of its key: what was kept of it given back as each is made, reused_state.pion)
+                            self.tree.reused_made(v, fn(path) { kept.x_of(k, path) }, fn(path) { kept.bool_of(k, path) }, kept_keys)
+                            block(v, fn() { key.get() }, fn(v) { make_by(v, fn() { key.get() }) })
+                          })
+                          mine.v = Some((v, Some((key, kind))))
+                        }
+                      }
+                      _ => {
+                        if parked_kind.v is Some(pk) {
+                          detach_parked(pk)
+                        }
+                        if !slot.alive() || mine.v is Some(_) {
+                          mounted = 0
+                        } else {
+                          let key = signals::signal_by(k, same=view_eq_same)
+                          let v = slot.box(fn(v) {
+                            // (its kind lent to all of it, the same for its life: View::reused_kind)
+                            v.lends(reused_kind_lent, kind)
+                            // (what its parts keep of its key: what was kept of it given back as each is made, reused_state.pion)
+                            self.tree.reused_made(v, fn(path) { kept.x_of(k, path) }, fn(path) { kept.bool_of(k, path) }, kept_keys)
+                            block(v, fn() { key.get() }, fn(v) { make_by(v, fn() { key.get() }) })
+                          })
+                          mine.v = Some((v, Some((key, kind))))
+                        }
                       }
                     }
-                    let t = if found_i >= 0 {
-                      Some(collections::arr_remove(all, found_i))
-                    } else {
-                      let mut pick_i = -1
-                      for let mut ai = all.length() - 1; ai >= 0; ai = ai - 1 {
-                        if !all[ai].0.alive() { continue }
-                        pick_i = ai
-                        break
-                      }
-                      if pick_i == all.length() - 1 {
-                        all.pop()
-                      } else if pick_i >= 0 {
-                        Some(collections::arr_remove(all, pick_i))
-                      } else {
-                        Option::None
-                      }
-                    }
-                    t
+                    self.tree.list_mount_closed(mark, mounted, !ahead)
                   }
-                  _ => Option::None
-                }
-                match taken {
-                  // (still in this slot, out of sight: as it was, what it binds read again)
-                  // (still in this slot, out of sight: as it was, what it binds read again)
-                  Some((v, key, wake, Some(was_in), stale_key, needs_back)) if v.alive() && physical_equal(was_in, slot) => {
-                    claim_showing(k, v)
-                    if (needs_back || slot.tree.nodes[v.at].leave_told()) && !slot.tree.nodes[slot.at].leave_told() {
-                      slot.tree.tell_back_reused(v.at)
+                  Option::None => {
+                    if parked_kind.v is Some(pk) {
+                      detach_parked(pk)
+                      guard slot.alive() && mine.v is None else { return }
                     }
-                    // (a block given another key, woken: what that makes or lets go in it so at once, as were the
-                    // block made anew, answering.pion; what its parts keep that key's: reused_state.pion)
-                    taken_for(v, key.untracked(), k, wake, key, stale_key)
-                    mine.v = Some((v, key))
-                    if !collections::ordered_map_contains_mapkey(heights, k) {
-                      self.tree.layout_marked_at(v.at)
-                      self.tree.place_marked_at(v.at)
-                    }
-                  }
-                  // (in another's slot, out of sight there, or held by no node since that slot left what has slots: taken
-                  // into this one, made this one's)
-                  // (in another's slot, out of sight there, or held by no node since that slot left what has slots: taken
-                  // into this one, made this one's)
-                  Some((v, key, wake, was_in, stale_key, needs_back)) if v.alive() => {
-                    match was_in {
-                      Some(w) => w.park(v, rest=false) |> ignore
-                      None => ()
-                    }
-                    slot.take_in(v)
-                    claim_showing(k, v)
-                    if needs_back || slot.tree.nodes[v.at].leave_told() {
-                      slot.tree.tell_back_reused(v.at)
-                    }
-                    // (a block given another key, woken: what that makes or lets go in it so at once, as were the
-                    // block made anew, answering.pion; what its parts keep that key's: reused_state.pion)
-                    taken_for(v, key.untracked(), k, wake, key, stale_key)
-                    mine.v = Some((v, key))
-                  }
-                  _ => {
-                    let key = signals::signal_by(k, same=view_eq_same)
-                    let v = slot.box(fn(v) {
-                      // (its kind lent to all of it, the same for its life: View::reused_kind)
-                      v.lends(reused_kind_lent, kind)
-                      // (what its parts keep of its key: what was kept of it given back as each is made, reused_state.pion)
-                      self.tree.reused_made(v, fn(path) { kept.x_of(k, path) }, fn(path) { kept.bool_of(k, path) }, kept_keys)
-                      block(v, fn() { key.get() }, fn(v) { make_by(v, fn() { key.get() }) })
+                    slot.tree.work.structure = slot.tree.work.structure + 1
+                    let said = slot.tree.said_count
+                    let v = slot.structure_box(fn(v) {
+                      // (a row mounted: counted and timed, ListMountPerf)
+                      let mark = self.tree.list_mount_opened()
+                      let ahead = prefetch_keys.contains(k)
+                      block(v, fn() { k }, fn(v) { make(v, k) })
+                      self.tree.list_mount_closed(mark, 1, !ahead)
                     })
-                    mine.v = Some((v, key))
+                    slot.tree.structural(v, said) |> ignore
+                    if slot.alive() {
+                      mine.v = Some((v, Option::None))
+                    }
                   }
                 }
-                self.tree.list_mount_closed(mark, 1, !ahead)
               }
-              (false, Some((v, key))) => {
+              (false, Some((v, Some((key, kind))))) => {
                 let drop_deleted_pin = collections::ordered_map_contains_mapkey(pin_drop_deleted_keys, k) && !laid_at.contains(k)
                 if drop_deleted_pin {
                   pin_drop_deleted_keys.remove(k)
@@ -13377,7 +13502,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     if slot.alive() && v.live() is Some(n) && n.parent() == slot.at &&
                     !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
                       parked_blocks.set(v.at, true)
-                      all.push((v, key, wake, Some(slot), stale, false))
+                      all.push((v, key, wake, Some((slot, parked_kind)), stale, false))
+                      parked_kind.v = Some(kind)
                       if v.set_spare_hidden(!yielded_incomplete.v) { self.tree.marked() }
                     }
                   } else {
@@ -13400,6 +13526,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   slot.drop(v)
                 }
               }
+              (false, Some((v, Option::None))) => {
+                if collections::ordered_map_contains_mapkey(pin_drop_deleted_keys, k) && !laid_at.contains(k) {
+                  pin_drop_deleted_keys.remove(k)
+                }
+                slot.tree.work.structure = slot.tree.work.structure + 1
+                mine.v = Option::None
+                slot.goes(v, 0.0, true, swaps=true) |> ignore
+              }
               _ => ()
             }
           })
@@ -13411,7 +13545,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             guard self.alive() && !self.tree.gone else { return }
             let slot_leave_told = slot.tree.nodes[slot.at].leave_told()
             match mine.v {
-              Some((v, key)) => {
+              Some((v, Some((key, kind)))) => {
                 let cur_k = key.untracked()
                 guard laid_at.contains(cur_k) else { return }
                 mine.v = Option::None
@@ -13455,51 +13589,60 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   }
                 }
               }
+              Some((_, Option::None)) => {
+                mine.v = Option::None
+              }
               Option::None =>
-              match collections::ordered_map_get_mapkey(spare, kind) {
-                Some(all) =>
-                match ({
-                  let mut found_i = -1
-                  for let mut ai = 0; ai < all.length(); ai = ai + 1 {
-                    if all[ai].3 is Some(w) && physical_equal(w, slot) {
-                      found_i = ai
-                      break
-                    }
-                  }
-                  if found_i >= 0 { Some(found_i) } else { None }
-                }) {
-                  Some(i) => {
-                    let (v, key, prev_wake, _, prev_stale, prev_needs_back) = all[i]
-                    guard laid_at.contains(key.untracked()) else { return }
-                    if v.alive() {
-                      let needs_back = prev_needs_back || slot_leave_told || v.tree.nodes[v.at].leave_told()
-                      let cw = slot.take_come_wake()
-                      slot.park(v, rest=false)
-                      slot.bump_going()
-                      let combined_wake = match cw {
-                        Some(c) => fn() {
-                          c()
-                          prev_wake()
-                        }
-                        Option::None => prev_wake
-                      }
-                      let mut found_idx = -1
-                      for let mut ai = 0; ai < all.length(); ai = ai + 1 {
-                        if all[ai].0.same(v) {
-                          found_idx = ai
-                          break
-                        }
-                      }
-                      match (if found_idx >= 0 { Some(found_idx) } else { None }) {
-                        Some(idx) => {
-                          let cur = all[idx]
-                          all[idx] = (v, key, combined_wake, Option::None, cur.4 || prev_stale, needs_back || cur.5)
-                        }
-                        Option::None => ()
+              match parked_kind.v {
+                Some(kind) =>
+                match collections::ordered_map_get_mapkey(spare, kind) {
+                  Some(all) =>
+                  match ({
+                    let mut found_i = -1
+                    for let mut ai = 0; ai < all.length(); ai = ai + 1 {
+                      if all[ai].3 is Some((w, _)) && physical_equal(w, slot) {
+                        found_i = ai
+                        break
                       }
                     }
+                    if found_i >= 0 { Some(found_i) } else { None }
+                  }) {
+                    Some(i) => {
+                      let (v, key, _, _, prev_stale, prev_needs_back) = all[i]
+                      guard laid_at.contains(key.untracked()) else { return }
+                      if v.alive() {
+                        if parked_kind.v == Some(kind) {
+                          parked_kind.v = Option::None
+                        }
+                        let needs_back = prev_needs_back || slot_leave_told || v.tree.nodes[v.at].leave_told()
+                        let cw = slot.take_come_wake()
+                        slot.park(v, rest=false)
+                        slot.bump_going()
+                        guard v.alive() && v.tree.nodes[v.at].parent() < 0 else { return }
+                        guard collections::ordered_map_get_mapkey(spare, kind) is Some(all2) else { return }
+                        let mut found_idx = -1
+                        for let mut ai = 0; ai < all2.length(); ai = ai + 1 {
+                          if all2[ai].0.same(v) && all2[ai].3 is Some((w, _)) && physical_equal(w, slot) {
+                            found_idx = ai
+                            break
+                          }
+                        }
+                        if found_idx >= 0 {
+                          let cur = all2[found_idx]
+                          let keep_wake = match cw {
+                            Some(c) => fn() {
+                              c()
+                              (cur.2)()
+                            }
+                            Option::None => cur.2
+                          }
+                          all2[found_idx] = (v, key, keep_wake, Option::None, cur.4 || prev_stale, needs_back || cur.5)
+                        }
+                      }
+                    }
+                    None => ()
                   }
-                  None => ()
+                  Option::None => ()
                 }
                 Option::None => ()
               }
@@ -13508,30 +13651,42 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           // (its slot let go: what shows in it let go with it, as what it holds)
           slot.owns(fn() {
             stop()
-            if mine.v is Some((v, key)) {
-              release_showing(key.untracked(), v)
-              mine.v = Option::None
+            match mine.v {
+              Some((v, Some((key, _)))) => {
+                release_showing(key.untracked(), v)
+                mine.v = Option::None
+              }
+              Some((_, Option::None)) => {
+                mine.v = Option::None
+              }
+              Option::None => ()
             }
             // (what was put by in it let go with it)
-            match collections::ordered_map_get_mapkey(spare, kind) {
-              Some(all) =>
-              match ({
-                let mut found_i = -1
-                for let mut ai = 0; ai < all.length(); ai = ai + 1 {
-                  if all[ai].3 is Some(w) && physical_equal(w, slot) {
-                    found_i = ai
-                    break
+            match parked_kind.v {
+              Some(kind) => {
+                parked_kind.v = Option::None
+                match collections::ordered_map_get_mapkey(spare, kind) {
+                  Some(all) =>
+                  match ({
+                    let mut found_i = -1
+                    for let mut ai = 0; ai < all.length(); ai = ai + 1 {
+                      if all[ai].3 is Some((w, _)) && physical_equal(w, slot) {
+                        found_i = ai
+                        break
+                      }
+                    }
+                    if found_i >= 0 { Some(found_i) } else { None }
+                  }) {
+                    Some(i) => {
+                      let b = collections::arr_remove(all, i)
+                      parked_blocks.remove(b.0.at)
+                      superseded.remove(b.0.at)
+                      ()
+                    }
+                    None => ()
                   }
+                  Option::None => ()
                 }
-                if found_i >= 0 { Some(found_i) } else { None }
-              }) {
-                Some(i) => {
-                  let b = collections::arr_remove(all, i)
-                  parked_blocks.remove(b.0.at)
-                  superseded.remove(b.0.at)
-                  ()
-                }
-                None => ()
               }
               Option::None => ()
             }
@@ -13673,6 +13828,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     pin_unbound.clear()
     sticky_unbound.clear()
     showing_block.clear()
+    kept_owner.clear()
     superseded.clear()
     parked_blocks.clear()
     pin_drop_deleted_keys.clear()
