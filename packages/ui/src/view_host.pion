@@ -1881,7 +1881,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
   }
   // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
   // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
-  laid_ahead_layout(tl.shaped.keys, tl)
+  laid_ahead_layout(tl)
   measuring_origin_x.v = prev_x
   measuring_origin_known.v = prev_known
   tl.w
@@ -2166,6 +2166,11 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
   let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
   words_zoom.v = z
   let draw_sc = glyph_draw_scale()
+  // Zoomed glyphs have their own keys. Still charge the full run against the ahead budget.
+  if keys is Option::None && tl.shaped.all_phases_ready(draw_sc) {
+    laid_ahead_finish()
+    return tl.shaped.count()
+  }
   let at_zoom = if keys is Some(_) { z * bucket } else { 1.0 }
   let mut xc = 0.0
   for i in 0..<tl.shaped.count() {

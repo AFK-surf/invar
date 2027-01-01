@@ -97,6 +97,10 @@ struct ShapedExtra {
   starts_raw : Array[Int]
   lens_raw : Array[Int]
   mut lays_more : Array[KeptTextLay]
+  // All its layouts share phase coverage for one scale slot until the next glyph map write.
+  mut phases_rev : Int
+  mut phases_slot : Int
+  mut phases_ready : Bool
   // half its letter spacing: where each cluster's piece is drawn from its cell's start (shape's `spacing`)
   pad : Double
   bidi : Option[text::Bidi]
@@ -560,7 +564,7 @@ fn lay0_ahead(tab : Lay0Table, s : Shaped, id : Int, tl : TextLayout, e : Lay0) 
   (flags >> 32).to_int() != glyph_moves.v ||
   ((flags & 8L) != 0L) != zoomed ||
   (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
-    if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(tab.tl[id], tl) {
+    if laid_ahead_layout(tl) && s.lay0_id() == id && physical_equal(tab.tl[id], tl) {
       tab.lay0[id] = Lay0::{
         ..e,
         ahead_ox: measuring_origin_x.v,
@@ -611,6 +615,9 @@ let no_shaped_extra : ShapedExtra = ShapedExtra::{
   starts_raw: empty_shape_ints,
   lens_raw: empty_shape_ints,
   lays_more: empty_kept_lays,
+  phases_rev: 0,
+  phases_slot: -1,
+  phases_ready: false,
   pad: 0.0,
   bidi: Option::None,
   brk: empty_shape_ints,
@@ -4109,6 +4116,9 @@ fn shaped_make(
       starts_raw: if unit { empty_shape_ints } else { starts },
       lens_raw: if unit { empty_shape_ints } else { lens },
       lays_more: empty_kept_lays,
+      phases_rev: 0,
+      phases_slot: -1,
+      phases_ready: false,
       pad: pad, bidi: bd, brk: brk, word_brk: Option::None, shift: shift, trail: trail, lead: lead, inl: inl,
       mono_clamped: empty_shape_ints,
     }
@@ -6104,14 +6114,49 @@ fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -
 }
 
 ///|
+/// Across layouts of the same shape, line breaks, alignment and origins can change the phase but never
+/// the base key. Once all four phases of each key are present, laid_ahead_enqueue cannot push anything.
+/// Only check shapes already keeping multiple layouts, so a first layout pays no scan or allocation.
+fn Shaped::all_phases_ready(self : Shaped, draw_sc : Double) -> Bool {
+  let e = self.extra
+  if e.lays_more.is_empty() || text_cache.read_only || glyphs_laid.length() >= glyphs_ahead_most {
+    return false
+  }
+  let sl = glyph_scale_slot_peek(draw_sc)
+  if sl < 0 { return false }
+  let glyphs = text_cache.glyphs
+  if e.phases_rev == glyphs.rev && e.phases_slot == sl {
+    return e.phases_ready
+  }
+  e.phases_rev = glyphs.rev
+  e.phases_slot = sl
+  e.phases_ready = false
+  for i in 0..<self.count() {
+    let k = self.keys[i]
+    if k < 0 { continue }
+    let base = (k & 0x03FFFFFF) | (sl << 28)
+    for phase in 0..<4 {
+      if !glyphs.contains(base | (phase << 26)) { return false }
+    }
+  }
+  e.phases_ready = true
+  true
+}
+
+///|
 /// Zero-closure twin of `laid_ahead` for `TextLayout::pen_x`, avoiding per-call closure allocation in `layout_text` and `words_ahead`.
-fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
+fn laid_ahead_layout(tl : TextLayout) -> Bool {
   if !laid_ahead_enabled() {
     return false
   }
   let sc = g().scale
   let z = words_zoom.v
   let draw_sc = glyph_draw_scale()
+  if tl.shaped.all_phases_ready(draw_sc) {
+    laid_ahead_finish()
+    return true
+  }
+  let keys = tl.shaped.keys
   let ox = measuring_origin_x.v
   let mut complete = true
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -8156,7 +8201,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
           (e.flags >> 32).to_int() != glyph_moves.v ||
           ((e.flags & 8L) != 0L) != zoomed ||
           (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
-            if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
+            if laid_ahead_layout(tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
               c.lay0[id] = Lay0::{
                 ..e,
                 ahead_ox: measuring_origin_x.v,
@@ -8211,7 +8256,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
       (e.flags >> 32).to_int() != glyph_moves.v ||
       ((e.flags & 8L) != 0L) != zoomed ||
       (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
-        if laid_ahead_layout(s.keys, tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
+        if laid_ahead_layout(tl) && s.lay0_id() == id && physical_equal(c.tl[id], tl) {
           c.lay0[id] = Lay0::{
             ..e,
             ahead_ox: measuring_origin_x.v,
@@ -8590,7 +8635,7 @@ fn layout_text_made(
   } else if here && still {
     ahead_known = true
   } else {
-    let complete = laid_ahead_layout(s.keys, tl)
+    let complete = laid_ahead_layout(tl)
     ahead_known = complete && here
   }
   if indent == 0.0 {
