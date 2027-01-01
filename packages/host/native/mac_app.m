@@ -569,8 +569,14 @@ static void mac_apply_clear_surface(NSWindow *w, NSView *box, NSView *under, MBV
 }
 
 // App-managed window helpers (borderless floating bars, transparent overlays, rounded panels).
+static void mac_mission_control_sync_timer(void);
 NSWindow *mb_app_window_of(int wid) { return win_slot_of(wid).win; }
-void mb_app_manage_window(int wid) { win_slot_of(wid).view.held = NO; }
+void mb_app_manage_window(int wid) {
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot) return;
+  slot.view.held = NO;
+  mac_mission_control_sync_timer();
+}
 void mb_app_window_clear(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   NSWindow *w = slot.win;
@@ -5511,7 +5517,6 @@ static uint64_t mac_mission_control_generation = 0;
 static NSRunningApplication *mac_mission_control_dock_app = nil;
 static NSMutableArray *mac_mission_control_app_observers = nil;
 static void *kMBMissionControlVisCtx = &kMBMissionControlVisCtx;
-static void mac_mission_control_sync_timer(void);
 static void mac_mission_control_remove_app_observers(void);
 
 @interface MBMissionControlVisibilityObserver : NSObject
@@ -9404,6 +9409,8 @@ static CFRunLoopObserverRef tray_pressed_runloop_observer;
 static BOOL tray_pressed_restore_pending;
 static void tray_hover_teardown(void);
 static void tray_hover_reconcile(void);
+static void tray_hover_exit_recheck_cancel(void);
+static void tray_hover_exit_recheck_reset_if_armed(uint64_t delay_ns);
 static NSImage *tray_overlay_image;
 static CGFloat tray_explicit_length;
 
@@ -9553,6 +9560,8 @@ static __weak NSWindow *tray_resize_pending_win = nil;
 static CGFloat tray_resize_anchor_right = 0.0;
 static NSRect tray_resize_pending_frame = { {0, 0}, {0, 0} };
 static uint64_t tray_resize_pending_ns = 0;
+static int tray_resize_in_progress = 0;
+static BOOL tray_hover_reconcile_deferred = NO;
 static const uint64_t TRAY_RESIZE_PENDING_TTL_NS = 1ULL * NSEC_PER_SEC;
 static uint64_t (*tray_place_now_ns_fn)(void) = NULL;
 
@@ -9575,7 +9584,33 @@ static BOOL tray_resize_pending_matches(NSWindow *bw, uint64_t now) {
          now - tray_resize_pending_ns <= TRAY_RESIZE_PENDING_TTL_NS;
 }
 
-static BOOL tray_resize_begin(NSStatusBarButton *btn, CGFloat *out_anchor_right) {
+static BOOL tray_resize_pending_offset_at(NSWindow *bw, uint64_t now, CGFloat *out_dx) {
+  if (out_dx) *out_dx = 0.0;
+  if (!bw || !tray_resize_pending) return NO;
+  if (tray_resize_pending_matches(bw, now)) {
+    if (out_dx) *out_dx = tray_resize_anchor_right - NSMaxX(bw.frame);
+    return YES;
+  }
+  tray_resize_clear();
+  return NO;
+}
+
+static BOOL tray_mouse_in_button_with_dx(NSStatusBarButton *btn, NSWindow *bw, NSPoint mouse, CGFloat dx) {
+  if (!btn || !bw) return NO;
+  NSRect vis = btn.visibleRect;
+  if (NSIsEmptyRect(vis)) return NO;
+  NSRect vis_sr = [bw convertRectToScreen:[btn convertRect:vis toView:nil]];
+  if (NSIsEmptyRect(vis_sr)) return NO;
+  vis_sr.origin.x += dx;
+  return NSMouseInRect(mouse, vis_sr, NO);
+}
+
+static BOOL tray_resize_begin(NSStatusBarButton *btn, CGFloat *out_anchor_right, NSWindow *__autoreleasing *out_win,
+                              NSRect *out_frame, BOOL *out_had_pending) {
+  tray_resize_in_progress++;
+  if (out_win) *out_win = nil;
+  if (out_frame) *out_frame = NSZeroRect;
+  if (out_had_pending) *out_had_pending = NO;
   if (!btn || !out_anchor_right) return NO;
   if (NSApp && NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) return NO;
   NSWindow *bw = btn.window;
@@ -9585,40 +9620,58 @@ static BOOL tray_resize_begin(NSStatusBarButton *btn, CGFloat *out_anchor_right)
   NSScreen *sc = bw.screen;
   if (!sc || NSMinX(f) <= NSMinX(sc.frame) + 1.0) return NO;
   uint64_t now = tray_place_now_ns();
-  *out_anchor_right = tray_resize_pending_matches(bw, now) ? tray_resize_anchor_right : NSMaxX(f);
+  BOOL had_pending = tray_resize_pending_matches(bw, now);
+  *out_anchor_right = had_pending ? tray_resize_anchor_right : NSMaxX(f);
+  if (out_win) *out_win = bw;
+  if (out_frame) *out_frame = f;
+  if (out_had_pending) *out_had_pending = had_pending;
   return YES;
 }
 
-static void tray_resize_end(NSStatusBarButton *btn, BOOL have_anchor, CGFloat anchor_right) {
+static void tray_resize_end(NSStatusBarButton *btn, BOOL have_anchor, CGFloat anchor_right, NSWindow *begin_win,
+                            NSRect begin_frame, BOOL begin_had_pending) {
+  if (tray_resize_in_progress > 0) tray_resize_in_progress--;
   NSWindow *bw = btn ? btn.window : nil;
-  if (!have_anchor || !bw) {
+  if (!have_anchor || !bw || !begin_win || bw != begin_win) {
     tray_resize_clear();
-    return;
-  }
-  NSRect after = bw.frame;
-  if (fabs(NSMaxX(after) - anchor_right) > 0.5) {
-    tray_resize_pending = YES;
-    tray_resize_pending_win = bw;
-    tray_resize_anchor_right = anchor_right;
-    tray_resize_pending_frame = after;
-    tray_resize_pending_ns = tray_place_now_ns();
   } else {
-    tray_resize_clear();
-  }
-}
-
-static BOOL tray_read_place(NSStatusBarButton *btn, MBTrayPlace *out, BOOL require_window) {
-  if (!btn || !out) return NO;
-  NSWindow *bw = btn.window;
-  if (require_window && !bw) return NO;
-  NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
-  if (bw && tray_resize_pending) {
-    uint64_t now = tray_place_now_ns();
-    if (tray_resize_pending_matches(bw, now)) {
-      sr_cocoa.origin.x += (tray_resize_anchor_right - NSMaxX(bw.frame));
+    NSRect after = bw.frame;
+    if (fabs(NSMaxX(after) - anchor_right) > 0.5) {
+      uint64_t now = tray_place_now_ns();
+      BOOL unchanged_pending = begin_had_pending && NSEqualRects(after, begin_frame);
+      BOOL same_live_entry = tray_resize_pending && tray_resize_pending_win == bw &&
+                             tray_resize_anchor_right == anchor_right &&
+                             NSEqualRects(after, tray_resize_pending_frame);
+      if (unchanged_pending || same_live_entry) {
+        if (!(tray_resize_pending_matches(bw, now) && tray_resize_anchor_right == anchor_right &&
+              NSEqualRects(after, tray_resize_pending_frame))) {
+          tray_resize_clear();
+        }
+      } else {
+        tray_resize_pending = YES;
+        tray_resize_pending_win = bw;
+        tray_resize_anchor_right = anchor_right;
+        tray_resize_pending_frame = after;
+        tray_resize_pending_ns = now;
+        tray_hover_exit_recheck_reset_if_armed(TRAY_RESIZE_PENDING_TTL_NS + 20ULL * NSEC_PER_MSEC);
+      }
     } else {
       tray_resize_clear();
     }
+  }
+  if (tray_resize_in_progress == 0 && tray_hover_reconcile_deferred) {
+    tray_hover_reconcile_deferred = NO;
+    tray_hover_reconcile();
+  }
+}
+
+static BOOL tray_read_place_with_dx(NSStatusBarButton *btn, NSWindow *bw, BOOL has_dx, CGFloat dx, MBTrayPlace *out,
+                                    BOOL require_window) {
+  if (!btn || !out) return NO;
+  if (require_window && !bw) return NO;
+  NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+  if (bw && has_dx) {
+    sr_cocoa.origin.x += dx;
   }
   NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
   NSRect vf_cocoa = sc ? sc.visibleFrame : NSZeroRect;
@@ -9631,6 +9684,15 @@ static BOOL tray_read_place(NSStatusBarButton *btn, MBTrayPlace *out, BOOL requi
   ]];
   out->dark = [best isEqualToString:NSAppearanceNameDarkAqua];
   return YES;
+}
+
+static BOOL tray_read_place(NSStatusBarButton *btn, MBTrayPlace *out, BOOL require_window) {
+  if (!btn || !out) return NO;
+  NSWindow *bw = btn.window;
+  if (require_window && !bw) return NO;
+  CGFloat dx = 0.0;
+  BOOL anchored = bw ? tray_resize_pending_offset_at(bw, tray_place_now_ns(), &dx) : NO;
+  return tray_read_place_with_dx(btn, bw, anchored, dx, out, require_window);
 }
 
 // A panel of the run shown (the tray's, brought front by its click): the tray button not left pressed under it unless held.
@@ -10197,7 +10259,10 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
       tray_bottom_line = bottom_line;
       if (tray_overlay_image) return;
       CGFloat anchor_right = 0.0;
-      BOOL have_anchor = tray_resize_begin(button, &anchor_right);
+      NSWindow *begin_win = nil;
+      NSRect begin_frame = NSZeroRect;
+      BOOL begin_had_pending = NO;
+      BOOL have_anchor = tray_resize_begin(button, &anchor_right, &begin_win, &begin_frame, &begin_had_pending);
       if (top_line.length || bottom_line.length) {
         tray_draw_lines(button, top_line, bottom_line);
       } else {
@@ -10205,7 +10270,7 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
         button.title = tray_base_title;
         if (tray_explicit_length <= 0) tray_item.length = NSVariableStatusItemLength;
       }
-      tray_resize_end(button, have_anchor, anchor_right);
+      tray_resize_end(button, have_anchor, anchor_right, begin_win, begin_frame, begin_had_pending);
       if (tray_pressed_hold) {
         tray_apply_button_highlight(button);
         tray_schedule_pressed_restore();
@@ -10294,7 +10359,11 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
     BOOL may_resize = has_icon || has_length;
     BOOL button_changed = may_resize;
     CGFloat anchor_right = 0.0;
-    BOOL have_anchor = may_resize ? tray_resize_begin(btn, &anchor_right) : NO;
+    NSWindow *begin_win = nil;
+    NSRect begin_frame = NSZeroRect;
+    BOOL begin_had_pending = NO;
+    BOOL have_anchor =
+        may_resize ? tray_resize_begin(btn, &anchor_right, &begin_win, &begin_frame, &begin_had_pending) : NO;
     if (has_icon) {
       if (clear_icon) {
         tray_overlay_image = nil;
@@ -10314,7 +10383,7 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
       tray_item.length = want_length > 0.0 ? (CGFloat)want_length : NSVariableStatusItemLength;
     }
     if (may_resize) {
-      tray_resize_end(btn, have_anchor, anchor_right);
+      tray_resize_end(btn, have_anchor, anchor_right, begin_win, begin_frame, begin_had_pending);
     }
     if (has_pressed) {
       tray_set_pressed_hold(want_pressed);
@@ -10415,6 +10484,50 @@ static __weak NSStatusBarButton *tray_hover_button;
 static id tray_hover_owner;
 static id tray_hover_screen_observer;
 static BOOL tray_hover_window_observed;
+static dispatch_source_t tray_hover_exit_recheck_timer;
+static uint64_t tray_hover_exit_recheck_gen;
+
+static void tray_hover_exit_recheck_cancel(void) {
+  tray_hover_exit_recheck_gen++;
+  if (tray_hover_exit_recheck_timer) {
+    dispatch_source_cancel(tray_hover_exit_recheck_timer);
+    tray_hover_exit_recheck_timer = nil;
+  }
+}
+
+static void tray_hover_exit_recheck_fire(uint64_t gen) {
+  if (gen != tray_hover_exit_recheck_gen || !tray_hover_exit_recheck_timer) return;
+  tray_hover_exit_recheck_cancel();
+  tray_hover_reconcile();
+}
+
+static void tray_hover_exit_recheck_arm(uint64_t delay_ns) {
+  if (tray_hover_exit_recheck_timer) return;
+  uint64_t gen = ++tray_hover_exit_recheck_gen;
+  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  if (!timer) return;
+  tray_hover_exit_recheck_timer = timer;
+  dispatch_source_set_event_handler(timer, ^{
+    tray_hover_exit_recheck_fire(gen);
+  });
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay_ns),
+                            DISPATCH_TIME_FOREVER, 10ULL * NSEC_PER_MSEC);
+  dispatch_activate(timer);
+}
+
+static void tray_hover_exit_recheck_reset_if_armed(uint64_t delay_ns) {
+  if (!tray_hover_exit_recheck_timer) return;
+  tray_hover_exit_recheck_cancel();
+  tray_hover_exit_recheck_arm(delay_ns);
+}
+
+static void tray_hover_arm_recheck(uint64_t now) {
+  uint64_t elapsed = (now >= tray_resize_pending_ns) ? (now - tray_resize_pending_ns) : 0;
+  uint64_t delay_ns = (elapsed < TRAY_RESIZE_PENDING_TTL_NS)
+                          ? (TRAY_RESIZE_PENDING_TTL_NS - elapsed + 20ULL * NSEC_PER_MSEC)
+                          : 20ULL * NSEC_PER_MSEC;
+  tray_hover_exit_recheck_arm(delay_ns);
+}
 
 static MBTrayPlace tray_hover_fallback_place(void) {
   if (tray_hover_has_place) return tray_hover_last_place;
@@ -10463,6 +10576,8 @@ static void tray_hover_remove_observer(void) {
 }
 
 static void tray_hover_teardown(void) {
+  tray_hover_reconcile_deferred = NO;
+  tray_hover_exit_recheck_cancel();
   tray_hover_remove_area();
   tray_hover_remove_observer();
   tray_hovered = NO;
@@ -10473,6 +10588,8 @@ static void tray_hover_teardown(void) {
 }
 
 static void tray_hover_clear(void) {
+  tray_hover_reconcile_deferred = NO;
+  tray_hover_exit_recheck_cancel();
   tray_hover_remove_area();
   tray_hover_remove_observer();
   if (tray_hovered) {
@@ -10488,6 +10605,7 @@ static void tray_hover_clear(void) {
 
 static void tray_hover_switch_button(NSStatusBarButton *btn) {
   if (tray_hover_button && tray_hover_button != btn) {
+    tray_hover_exit_recheck_cancel();
     tray_hover_remove_area();
     if (tray_hovered) {
       MBTrayPlace place = tray_hover_fallback_place();
@@ -10498,32 +10616,46 @@ static void tray_hover_switch_button(NSStatusBarButton *btn) {
 }
 
 static void tray_hover_reconcile(void) {
+  if (tray_resize_in_progress > 0) {
+    tray_hover_reconcile_deferred = YES;
+    return;
+  }
   if (!tray_hovered) return;
   NSStatusBarButton *btn = tray_item.button;
   NSWindow *bw = btn.window;
   if (!tray_hover_event || !btn || !bw || !bw.isVisible) {
     MBTrayPlace place = tray_hover_fallback_place();
     tray_hovered = NO;
+    tray_hover_exit_recheck_cancel();
     tray_hover_emit(NO, place);
     return;
   }
+  uint64_t now = tray_place_now_ns();
+  CGFloat dx = 0.0;
+  BOOL anchored = tray_resize_pending_offset_at(bw, now, &dx);
   NSPoint mouse = MB_MAC_MOUSE_LOCATION();
-  NSPoint local = [btn convertPoint:[bw convertPointFromScreen:mouse] fromView:nil];
-  if (![btn mouse:local inRect:btn.visibleRect]) {
+  BOOL inside = tray_mouse_in_button_with_dx(btn, bw, mouse, dx) ||
+                (anchored && tray_mouse_in_button_with_dx(btn, bw, mouse, 0.0));
+  if (!inside) {
     MBTrayPlace place;
-    if (tray_read_place(btn, &place, YES)) {
+    if (tray_read_place_with_dx(btn, bw, anchored, dx, &place, YES)) {
       tray_hover_last_place = place;
       tray_hover_has_place = YES;
     } else {
       place = tray_hover_fallback_place();
     }
     tray_hovered = NO;
+    tray_hover_exit_recheck_cancel();
     tray_hover_emit(NO, place);
     return;
   }
+  if (!anchored) {
+    tray_hover_exit_recheck_cancel();
+  }
   MBTrayPlace place;
-  if (!tray_read_place(btn, &place, YES)) {
+  if (!tray_read_place_with_dx(btn, bw, anchored, dx, &place, YES)) {
     tray_hovered = NO;
+    tray_hover_exit_recheck_cancel();
     tray_hover_emit(NO, tray_hover_fallback_place());
     return;
   }
@@ -10542,16 +10674,32 @@ static void tray_hover_set_entered(BOOL entered, NSEvent *event) {
   NSStatusBarButton *btn = tray_item.button;
   if (entered) {
     if (tray_hovered || !btn) return;
+    NSWindow *bw = btn.window;
+    uint64_t now = tray_place_now_ns();
+    CGFloat dx = 0.0;
+    BOOL anchored = bw ? tray_resize_pending_offset_at(bw, now, &dx) : NO;
     MBTrayPlace place;
-    if (!tray_read_place(btn, &place, NO)) return;
+    if (!tray_read_place_with_dx(btn, bw, anchored, dx, &place, NO)) return;
     tray_hovered = YES;
     tray_hover_last_place = place;
     tray_hover_has_place = YES;
+    if (!anchored) {
+      tray_hover_exit_recheck_cancel();
+    }
     tray_hover_emit(YES, place);
   } else {
     if (!tray_hovered) return;
+    NSWindow *bw = btn ? btn.window : nil;
+    uint64_t now = tray_place_now_ns();
+    CGFloat dx = 0.0;
+    BOOL anchored = bw ? tray_resize_pending_offset_at(bw, now, &dx) : NO;
+    if (anchored && bw && bw.isVisible && tray_mouse_in_button_with_dx(btn, bw, MB_MAC_MOUSE_LOCATION(), dx)) {
+      tray_hover_arm_recheck(now);
+      return;
+    }
+    tray_hover_exit_recheck_cancel();
     MBTrayPlace place;
-    if (btn && tray_read_place(btn, &place, YES)) {
+    if (btn && tray_read_place_with_dx(btn, bw, anchored, dx, &place, YES)) {
       tray_hover_last_place = place;
       tray_hover_has_place = YES;
     } else {
@@ -10679,7 +10827,10 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   tray_base_title = base_title;
   tray_base_a11y_desc = a11y_name;
   CGFloat anchor_right = 0.0;
-  BOOL have_anchor = tray_resize_begin(btn, &anchor_right);
+  NSWindow *begin_win = nil;
+  NSRect begin_frame = NSZeroRect;
+  BOOL begin_had_pending = NO;
+  BOOL have_anchor = tray_resize_begin(btn, &anchor_right, &begin_win, &begin_frame, &begin_had_pending);
   if (tray_overlay_image) {
     NSString *desc = btn.toolTip.length ? btn.toolTip : (tray_base_title.length ? tray_base_title : tray_base_a11y_desc);
     tray_overlay_image.accessibilityDescription = desc.length ? desc : nil;
@@ -10688,7 +10839,7 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   } else {
     tray_restore_base(btn);
   }
-  tray_resize_end(btn, have_anchor, anchor_right);
+  tray_resize_end(btn, have_anchor, anchor_right, begin_win, begin_frame, begin_had_pending);
   if (tray_pressed_hold) {
     tray_apply_button_highlight(btn);
     tray_schedule_pressed_restore();
