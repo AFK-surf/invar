@@ -13530,17 +13530,20 @@ static void test_mac_tray_place_resize_anchor(void) {
   [win.contentView addSubview:btn];
 
   CGFloat anchor = 0.0;
+  NSWindow *begin_win = nil;
+  NSRect begin_frame = NSZeroRect;
+  BOOL begin_had_pending = NO;
   MBTrayPlace p;
 
   // 1. Widening keeps the original right edge (1663) anchored until WindowServer moves the window.
   test_tray_place_clock_ns = 10ULL * NSEC_PER_SEC;
   win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  BOOL ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  BOOL ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && !begin_had_pending && fabs(anchor - 1663.0) < 0.01);
   win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
   CHECK(fabs(p.sr.origin.x - 1573.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
   CHECK(tray_resize_pending);
@@ -13550,11 +13553,11 @@ static void test_mac_tray_place_resize_anchor(void) {
   test_tray_place_clock_ns = 20ULL * NSEC_PER_SEC;
   win.mockFrame = NSMakeRect(1565, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && !begin_had_pending && fabs(anchor - 1663.0) < 0.01);
   win.mockFrame = NSMakeRect(1565, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
   CHECK(fabs(p.sr.origin.x - 1629.0) < 0.01 && fabs(p.sr.size.width - 34.0) < 0.01);
 
@@ -13563,17 +13566,17 @@ static void test_mac_tray_place_resize_anchor(void) {
   test_tray_place_clock_ns = 30ULL * NSEC_PER_SEC;
   win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && !begin_had_pending && fabs(anchor - 1663.0) < 0.01);
   win.mockFrame = NSMakeRect(1629, 1056, 58, 24);
   btn.frame = NSMakeRect(4, 0, 50, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   test_tray_place_clock_ns += 50ULL * NSEC_PER_MSEC;
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && begin_had_pending && fabs(anchor - 1663.0) < 0.01);
   win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
   CHECK(fabs(p.sr.origin.x - 1573.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
 
@@ -13588,11 +13591,11 @@ static void test_mac_tray_place_resize_anchor(void) {
   test_tray_place_clock_ns = 40ULL * NSEC_PER_SEC;
   win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && fabs(anchor - 1663.0) < 0.01);
   win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(tray_resize_pending);
   test_tray_place_clock_ns += 1001ULL * NSEC_PER_MSEC;
   CHECK(tray_read_place(btn, &p, YES));
@@ -13603,25 +13606,93 @@ static void test_mac_tray_place_resize_anchor(void) {
   test_tray_place_clock_ns = 50ULL * NSEC_PER_SEC;
   win.mockFrame = NSMakeRect(0, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(!ok);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(!ok && begin_win == nil);
   win.mockFrame = NSMakeRect(0, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(!tray_resize_pending && tray_read_place(btn, &p, YES));
   CHECK(fabs(p.sr.origin.x - 8.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
 
   win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
   btn.frame = NSMakeRect(0, 0, 34, 24);
-  ok = tray_resize_begin(btn, &anchor);
-  CHECK(ok);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win);
   win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
   btn.frame = NSMakeRect(8, 0, 82, 24);
-  tray_resize_end(btn, ok, anchor);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
   CHECK(tray_resize_pending);
   tray_resize_clear();
   CHECK(!tray_resize_pending && tray_read_place(btn, &p, YES));
   CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 7. Unchanged frame with the same window and anchor does not refresh the 1s TTL.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 60ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
+  CHECK(tray_resize_pending && tray_resize_pending_ns == 60ULL * NSEC_PER_SEC);
+  test_tray_place_clock_ns += 600ULL * NSEC_PER_MSEC;
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && begin_had_pending && fabs(anchor - 1663.0) < 0.01);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
+  CHECK(tray_resize_pending && tray_resize_pending_ns == 60ULL * NSEC_PER_SEC);
+  // Advance past 1s from the original resize (only 401ms after the unchanged update).
+  test_tray_place_clock_ns += 401ULL * NSEC_PER_MSEC;
+  CHECK(tray_read_place(btn, &p, YES));
+  CHECK(!tray_resize_pending);
+  CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 8. Crossing TTL expiry between begin (+999ms) and end (+1001ms) with unchanged frame clears instead of renewing,
+  //    even if a mid-update tray_read_place() already cleared the expired entry.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 70ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
+  CHECK(tray_resize_pending && tray_resize_pending_ns == 70ULL * NSEC_PER_SEC);
+  test_tray_place_clock_ns += 999ULL * NSEC_PER_MSEC;
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win && begin_had_pending && fabs(anchor - 1663.0) < 0.01);
+  test_tray_place_clock_ns += 2ULL * NSEC_PER_MSEC;
+  CHECK(tray_read_place(btn, &p, YES));
+  CHECK(!tray_resize_pending);
+  CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
+  CHECK(!tray_resize_pending);
+  CHECK(tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 9. Changing button window between begin and end clears pending rather than carrying anchor across windows.
+  MockTrayPlaceWindow *win2 =
+      [[MockTrayPlaceWindow alloc] initWithContentRect:NSMakeRect(0, 0, 34, 24)
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  win2.releasedWhenClosed = NO;
+  win2.mockScreen = sc;
+  win2.mockFrame = NSMakeRect(900, 1056, 98, 24);
+  test_tray_place_clock_ns = 80ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor, &begin_win, &begin_frame, &begin_had_pending);
+  CHECK(ok && begin_win == win);
+  [btn removeFromSuperview];
+  [win2.contentView addSubview:btn];
+  tray_resize_end(btn, ok, anchor, begin_win, begin_frame, begin_had_pending);
+  CHECK(!tray_resize_pending && tray_resize_in_progress == 0);
+  [btn removeFromSuperview];
+  [win.contentView addSubview:btn];
+  [win2 close];
 
   tray_resize_clear();
   tray_place_now_ns_fn = saved_now;
@@ -15439,6 +15510,15 @@ static void test_mac_mission_control(void) {
     CHECK(!test_mc_classify(arr, 0));
   }
 
+  // Three entries all having NSNull PID must be rejected and never fall back to ownerName.
+  NSArray *all_null_pids = @[
+    test_mc_win(@"Dock", [NSNull null], @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", [NSNull null], @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", [NSNull null], @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(all_null_pids, 4242));
+  CHECK(!test_mc_classify(all_null_pids, 0));
+
   // Invalid bounds / layers / offscreen / zero alpha.
   NSMutableDictionary *missing_bounds = [test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080) mutableCopy];
   [missing_bounds removeObjectForKey:(__bridge NSString *)kCGWindowBounds];
@@ -15630,6 +15710,23 @@ static void test_mac_mission_control(void) {
   CHECK(ps.win.isVisible && ps.hiddenByApp && mac_mission_control_timer == nil);
   full_screen_did_fail_exit(ps.win);
   CHECK(!ps.hiddenByApp && mac_mission_control_timer != nil);
+
+  // pending_hide -> op 2 (bring_slot_front) -> DidExit keeps the window visible and timer alive.
+  ps.fullScreenExiting = YES;
+  mb_host_window_set_visible(pw, 0);
+  CHECK(ps.hideAfterFullScreenExit && ps.hiddenByApp && ps.win.isVisible && mac_mission_control_timer == nil);
+  mb_host_windows(2, pw, mb_string_from_ns(@""));
+  CHECK(!ps.hideAfterFullScreenExit && !ps.hiddenByApp && ps.win.isVisible && mac_mission_control_timer != nil);
+  full_screen_did_exit(ps.win);
+  CHECK(ps.win.isVisible && !ps.hiddenByApp && mac_mission_control_timer != nil);
+
+  // mb_app_manage_window clears held and starts the Mission Control timer for a visible eligible panel.
+  mb_host_window_set_visible(pw, 0);
+  CHECK(mac_mission_control_timer == nil);
+  mb_host_window_set_visible(pw, 1);
+  CHECK(ps.view.held && mac_mission_control_timer == nil);
+  mb_app_manage_window(pw);
+  CHECK(!ps.view.held && ps.win.isVisible && mac_mission_control_timer != nil);
 
   // Pure panel (noActivate:false) keeps timer alive when noActivate-only window closes; stops when both gone.
   NSString *pure_panel_spec = @"{\"panel\":true,\"noActivate\":false,\"visible\":false,\"x\":260,\"y\":120,\"w\":180,\"h\":140}";
@@ -16679,6 +16776,32 @@ static void check_tray_ax_help(NSStatusBarButton *btn, NSString *want_tip, NSStr
 @interface MBFakeTrayHoverItem : NSObject
 @property(nonatomic, strong) NSStatusBarButton *button;
 @property(nonatomic) CGFloat length;
+@property(nonatomic) BOOL resizeWindowFrame;
+@property(nonatomic) BOOL postResizeInSetLength;
+@end
+@interface MBFakeTrayHoverWindow : MockTrayWindow
+@property(nonatomic, strong) id mockScreen;
+@property(nonatomic) NSRect mockFrame;
+@end
+@implementation MBFakeTrayHoverWindow
+- (NSRect)frame {
+  return self.mockScreen ? self.mockFrame : [super frame];
+}
+- (NSScreen *)screen {
+  return self.mockScreen ? (NSScreen *)self.mockScreen : [super screen];
+}
+- (NSRect)convertRectToScreen:(NSRect)rect {
+  return self.mockScreen ? NSOffsetRect(rect, self.mockFrame.origin.x, self.mockFrame.origin.y)
+                         : [super convertRectToScreen:rect];
+}
+- (NSPoint)convertPointFromScreen:(NSPoint)point {
+  return self.mockScreen ? NSMakePoint(point.x - self.mockFrame.origin.x, point.y - self.mockFrame.origin.y)
+                         : [super convertPointFromScreen:point];
+}
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+  (void)s;
+  return r;
+}
 @end
 @implementation MBFakeTrayHoverItem
 - (void)setLength:(CGFloat)length {
@@ -16687,16 +16810,30 @@ static void check_tray_ax_help(NSStatusBarButton *btn, NSString *want_tip, NSStr
     NSRect f = self.button.frame;
     f.size.width = length;
     self.button.frame = f;
+    if (self.resizeWindowFrame) {
+      NSView *sup = self.button.superview;
+      if (sup) {
+        NSRect sf = sup.frame;
+        sf.size.width = length;
+        sup.frame = sf;
+      }
+      if ([self.button.window isKindOfClass:MBFakeTrayHoverWindow.class]) {
+        MBFakeTrayHoverWindow *fw = (MBFakeTrayHoverWindow *)self.button.window;
+        if (fw.mockScreen) {
+          NSRect wf = fw.mockFrame;
+          wf.size.width = length;
+          fw.mockFrame = wf;
+          id saved_screen = fw.mockScreen;
+          fw.mockScreen = nil;
+          [fw setContentSize:NSMakeSize(length, wf.size.height)];
+          fw.mockScreen = saved_screen;
+          if (self.postResizeInSetLength) {
+            [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResizeNotification object:fw];
+          }
+        }
+      }
+    }
   }
-}
-@end
-
-@interface MBFakeTrayHoverWindow : MockTrayWindow
-@end
-@implementation MBFakeTrayHoverWindow
-- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
-  (void)s;
-  return r;
 }
 @end
 
@@ -16835,6 +16972,7 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   if (posts.count == 1) check_tray_hover_payload(posts[0], NO, enter_place);
 
   // 4c. Anti-stick: mb_host_tray_update keeps hovered when mouse is inside, clears when outside.
+  tray_resize_clear();
   test_tray_menu(@"\"title\":\"HoverResize\",\"hover\":\"event\"");
   btn = tray_item.button;
   owner = (MBTrayHoverOwner *)tray_hover_owner;
@@ -16894,6 +17032,7 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   }
 
   // 4d. Anti-stick: NSApplicationDidChangeScreenParametersNotification clears hovered when mouse outside.
+  tray_resize_clear();
   [owner mouseEntered:fake_ev];
   CHECK(tray_hovered && drain_system_posts().count == 1);
   sr_cocoa = [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]];
@@ -17251,6 +17390,314 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   }
   CHECK(app_in && app_changes == 1 && app_turns < 8);
   CHECK(tray_hovered && hb.frame.size.width == 48.0);
+
+  // 4k. Right-edge anchored resize hover regressions (wide -> narrow before WindowServer moves bw):
+  uint64_t (*saved_now)(void) = tray_place_now_ns_fn;
+  tray_place_now_ns_fn = test_tray_place_now_ns;
+  test_tray_place_clock_ns = 100ULL * NSEC_PER_SEC;
+  tray_resize_clear();
+  MockTrayPlaceScreen *anchor_sc = [MockTrayPlaceScreen new];
+  anchor_sc.frame = NSMakeRect(0.0, 0.0, 1920.0, 1080.0);
+  anchor_sc.visibleFrame = NSMakeRect(0.0, 0.0, 1920.0, 1056.0);
+  anchor_sc.backingScaleFactor = 2.0;
+  hw.mockScreen = anchor_sc;
+  fake_item.resizeWindowFrame = YES;
+
+  // 4k-1. Pointer stays inside right-edge anchored narrowed button (with synchronous NSWindowDidResizeNotification
+  //       firing inside setLength:, plus a nested non-resizing update inside a resize observer):
+  //       mb_host_tray_update does NOT emit entered:false, keeps tray_hovered=YES,
+  //       ignores AppKit's spurious mouseExited:, and WindowServer move emits zero duplicate entered:true.
+  fake_item.postResizeInSetLength = YES;
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  tray_resize_clear();
+  drain_system_posts();
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1645.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+
+  __block BOOL nested_update_ran = NO;
+  id nested_resize_obs = [NSNotificationCenter.defaultCenter
+      addObserverForName:NSWindowDidResizeNotification
+                  object:hw
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                (void)note;
+                if (nested_update_ran) return;
+                nested_update_ran = YES;
+                CHECK(tray_resize_in_progress > 0);
+                CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+                CHECK(tray_hover_reconcile_deferred && tray_hovered);
+                CHECK(drain_system_posts().count == 0);
+              }];
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  [NSNotificationCenter.defaultCenter removeObserver:nested_resize_obs];
+  CHECK(nested_update_ran);
+  CHECK(tray_resize_in_progress == 0 && !tray_hover_reconcile_deferred);
+  CHECK(tray_resize_pending && fabs(hw.mockFrame.origin.x - 1565.0) < 0.01 &&
+        fabs(hw.mockFrame.size.width - 34.0) < 0.01);
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    CHECK(fabs(want.sr.origin.x - 1629.0) < 0.01 && fabs(want.sr.size.width - 34.0) < 0.01);
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+  fake_item.postResizeInSetLength = NO;
+
+  // Spurious mouseExited: from AppKit's unshifted tracking area is ignored and arms the one-shot fallback.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+  dispatch_source_t armed_timer = tray_hover_exit_recheck_timer;
+  CHECK(armed_timer != nil);
+
+  // WindowServer shifts bw to the anchored position and notifies: pending clears, fallback cancels, zero duplicate entered:true.
+  hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:hw];
+  CHECK(!tray_resize_pending);
+  CHECK(tray_hover_exit_recheck_timer == nil && dispatch_source_testcancel(armed_timer));
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+
+  // 4k-2. Pointer on the left half (1580) stays inside the unshifted visual rect during the resize transition,
+  //       then emits entered:false once WindowServer moves bw to [1629,1663); a pointer outside both rects exits immediately.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  drain_system_posts();
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1580.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  CHECK(tray_resize_pending && tray_hovered);
+  drain_system_posts();
+  hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:hw];
+  CHECK(!tray_resize_pending && !tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    CHECK(fabs(want.sr.origin.x - 1629.0) < 0.01 && fabs(want.sr.size.width - 34.0) < 0.01);
+    check_tray_hover_payload(posts[0], NO, want);
+  }
+
+  // Pointer outside both anchored and raw rects exits immediately on mb_host_tray_update.
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1580.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  test_fake_mouse = NSMakePoint(1580.0, 1000.0);
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  CHECK(!tray_hovered && tray_hover_exit_recheck_timer == nil);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+
+  // 4k-3. P1 regression: read-time TTL expiry (test_tray_place_dict()) clears geometry anchor
+  //       WITHOUT canceling the armed exit-recheck timer; real timer firing emits entered:false.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 110ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1645.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  drain_system_posts();
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  CHECK(tray_hovered && tray_hover_exit_recheck_timer != nil);
+  armed_timer = tray_hover_exit_recheck_timer;
+  uint64_t armed_gen = tray_hover_exit_recheck_gen;
+  test_fake_mouse = NSMakePoint(1645.0, 1000.0);
+  test_tray_place_clock_ns += 1001ULL * NSEC_PER_MSEC;
+  CHECK(test_tray_place_dict() != nil);
+  CHECK(!tray_resize_pending);
+  CHECK(tray_hover_exit_recheck_timer == armed_timer && !dispatch_source_testcancel(armed_timer));
+  CHECK(wait_until(^BOOL { return !tray_hovered && tray_hover_exit_recheck_timer == nil; }, 2.0,
+                   "tray_hover exit recheck fallback", nil));
+  CHECK(dispatch_source_testcancel(armed_timer));
+  posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+
+  // 4k-4. tray_hover_clear and tray_hover_teardown cancel armed fallback with no late callback.
+  for (int use_teardown = 0; use_teardown <= 1; use_teardown++) {
+    tray_hover_install(hb);
+    harea = hb.trackingAreas.firstObject;
+    howner = harea.owner;
+    hev.trackingArea = harea;
+    tray_resize_clear();
+    test_tray_place_clock_ns = (120ULL + (uint64_t)use_teardown * 10ULL) * NSEC_PER_SEC;
+    hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+    [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+    [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+    test_fake_mouse = NSMakePoint(1645.0, 1068.0);
+    hev.type = NSEventTypeMouseEntered;
+    [howner mouseEntered:(NSEvent *)hev];
+    CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+    drain_system_posts();
+    hev.type = NSEventTypeMouseExited;
+    [howner mouseExited:(NSEvent *)hev];
+    armed_timer = tray_hover_exit_recheck_timer;
+    armed_gen = tray_hover_exit_recheck_gen;
+    CHECK(armed_timer != nil);
+    if (use_teardown) {
+      tray_hover_teardown();
+      CHECK(drain_system_posts().count == 0);
+    } else {
+      tray_hover_clear();
+      posts = drain_system_posts();
+      CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+    }
+    CHECK(tray_hover_exit_recheck_timer == nil && dispatch_source_testcancel(armed_timer));
+    tray_hover_exit_recheck_fire(armed_gen);
+    CHECK(!tray_hovered && drain_system_posts().count == 0);
+  }
+
+  // 4k-5. Generation guard: resizing to a new width (+600ms, 34 -> 46) re-arms a new timer;
+  //       replaying the old generation does not cancel the new timer, and expiry emits entered:false once.
+  tray_hover_install(hb);
+  harea = hb.trackingAreas.firstObject;
+  howner = harea.owner;
+  hev.trackingArea = harea;
+  tray_resize_clear();
+  test_tray_place_clock_ns = 140ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1645.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  drain_system_posts();
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  dispatch_source_t old_recheck = tray_hover_exit_recheck_timer;
+  uint64_t old_gen = tray_hover_exit_recheck_gen;
+  CHECK(old_recheck != nil);
+  test_tray_place_clock_ns += 600ULL * NSEC_PER_MSEC;
+  CHECK(test_tray_update_ns(@"{\"length\":46}") == 1);
+  dispatch_source_t new_recheck = tray_hover_exit_recheck_timer;
+  uint64_t new_gen = tray_hover_exit_recheck_gen;
+  CHECK(new_recheck != nil && new_recheck != old_recheck && new_gen != old_gen);
+  CHECK(dispatch_source_testcancel(old_recheck) && !dispatch_source_testcancel(new_recheck));
+  drain_system_posts();
+  tray_hover_exit_recheck_fire(old_gen);
+  CHECK(tray_hover_exit_recheck_timer == new_recheck && !dispatch_source_testcancel(new_recheck));
+  CHECK(tray_hovered && drain_system_posts().count == 0);
+  test_fake_mouse = NSMakePoint(1645.0, 1000.0);
+  test_tray_place_clock_ns += 1001ULL * NSEC_PER_MSEC;
+  tray_hover_exit_recheck_fire(new_gen);
+  CHECK(!tray_hovered && !tray_resize_pending);
+  CHECK(tray_hover_exit_recheck_timer == nil && dispatch_source_testcancel(new_recheck));
+  posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+  tray_hover_exit_recheck_fire(new_gen);
+  CHECK(drain_system_posts().count == 0);
+
+  // 4k-6. Hidden tray window does not suppress mouseExited: even while anchored.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 150ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1645.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  drain_system_posts();
+  hw.mockVisible = NO;
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  CHECK(!tray_hovered && tray_hover_exit_recheck_timer == nil);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_hover"][@"entered"] isEqual:@NO]);
+  hw.mockVisible = YES;
+
+  // 4k-7. Narrowing 2pt slide does not drop hover: hovered wide [1617,1663) at 1628 -> shrink to 34
+  //       (raw [1617,1651), anchored [1629,1663)) -> slide 2pt to 1630 -> settle to [1629,1663): stays hovered, zero false.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 160ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1617.0, 1056.0, 46.0, 24.0);
+  [clip setFrameSize:NSMakeSize(46.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 46.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1628.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  CHECK(tray_hovered && tray_resize_pending);
+  posts = drain_system_posts();
+  for (NSDictionary *p in posts) {
+    CHECK([p[@"tray_hover"][@"entered"] boolValue] == YES);
+  }
+  test_fake_mouse = NSMakePoint(1630.0, 1068.0);
+  hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:hw];
+  CHECK(!tray_resize_pending && tray_hovered);
+  CHECK(drain_system_posts().count == 0);
+
+  // 4k-8. Reverse-resize oscillation regression: fixed mouse (1628, 1068) while app toggles
+  //       true -> length 34 / false -> length 46 converges with zero sustained oscillation.
+  hev.type = NSEventTypeMouseExited;
+  [howner mouseExited:(NSEvent *)hev];
+  drain_system_posts();
+  tray_resize_clear();
+  test_tray_place_clock_ns = 170ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1617.0, 1056.0, 46.0, 24.0);
+  [clip setFrameSize:NSMakeSize(46.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 46.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1628.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  BOOL rev_in = NO;
+  int rev_changes = 0, rev_turns = 0;
+  for (; rev_turns < 8 && (posts = drain_system_posts()).count > 0; rev_turns++) {
+    for (NSDictionary *p in posts) {
+      BOOL in = [p[@"tray_hover"][@"entered"] boolValue];
+      if (in == rev_in) continue;
+      rev_in = in;
+      rev_changes++;
+      CHECK(test_tray_update_ns(in ? @"{\"length\":34}" : @"{\"length\":46}") == 1);
+    }
+  }
+  CHECK(rev_in && rev_changes == 1 && rev_turns < 8);
+  CHECK(tray_hovered && fabs(hw.mockFrame.size.width - 34.0) < 0.01);
+  // After WindowServer moves bw to [1629,1663), pointer at 1628 exits once and widening never synthesizes true.
+  hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:hw];
+  for (int t = 0; t < 8 && (posts = drain_system_posts()).count > 0; t++) {
+    for (NSDictionary *p in posts) {
+      BOOL in = [p[@"tray_hover"][@"entered"] boolValue];
+      if (in == rev_in) continue;
+      rev_in = in;
+      rev_changes++;
+      CHECK(test_tray_update_ns(in ? @"{\"length\":34}" : @"{\"length\":46}") == 1);
+    }
+  }
+  CHECK(!rev_in && rev_changes == 2 && !tray_hovered);
+
+  fake_item.postResizeInSetLength = NO;
+  fake_item.resizeWindowFrame = NO;
+  hw.mockScreen = nil;
+  tray_resize_clear();
+  tray_place_now_ns_fn = saved_now;
 
   // Clean up completely so subsequent tests see pristine state.
   test_fake_screen_active = NO;
