@@ -19,6 +19,23 @@ fn dmg_summary_json(s : HangSummary, counts : Array[Int]) -> Unit {
   }
 }
 
+fn dmg_diff_summary_json(s : HangSummary, counts : Array[Int]) -> Unit {
+  let names = ["l_posx", "l_inner_clip", "l_glyph_tile", "sfcm_area", "span_fail", "other"]
+  match s.json() {
+    codec::Json::Object(o) => {
+      for i, name in names {
+        let key = "dmg_whole_diff_" + name
+        match o.get(key) {
+          Some(codec::Json::Number(n, _)) => debug_assert(counts[i] > 0 && n == counts[i].to_double(), key)
+          Some(_) => panic(key)
+          None => debug_assert(counts[i] == 0, key)
+        }
+      }
+    }
+    _ => panic("expected summary object")
+  }
+}
+
 test "damage whole reasons count once in foreground and roll with the summary" {
   let t = Tester::tree(fn(_root : view::View) { () })
   t.check_looks(false)
@@ -29,56 +46,118 @@ test "damage whole reasons count once in foreground and roll with the summary" {
   let c = g()
   let was = hostapi::host().frame_hidden
   hostapi::host().frame_hidden = Some(fn() { true })
-  presented_whole_reason.v = 8
+  presented_whole_reason.v = 4
+  presented_whole_diff_reason.v = 3
   journal_frame(c, 80.0, 81.0, 82.0, 83.0)
-  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[7] == 0, "offscreen")
+  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[3] == 0, "offscreen")
+  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[2] == 0, "offscreen diff")
   hostapi::host().frame_hidden = Some(fn() { false })
   let unseen = frame_unseen.v
   frame_unseen.v = true
-  presented_whole_reason.v = 5
+  presented_whole_reason.v = 4
+  presented_whole_diff_reason.v = 2
   journal_frame(c, 90.0, 91.0, 92.0, 93.0)
   frame_unseen.v = unseen
-  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[4] == 0, "not presented")
+  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[3] == 0, "not presented")
+  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[1] == 0, "not presented diff")
   presented.forget()
   h_present(c.inst, 0)
-  debug_assert(presented_whole_reason.v == 1, "first presentation")
+  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0, "first presentation")
   journal_frame(c, 100.0, 101.0, 102.0, 103.0)
   let mut at = 116.0
   for reason in 2..=8 {
     for _ in 0..<reason {
       presented_whole_reason.v = reason
+      presented_whole_diff_reason.v = if reason == 4 { 3 } else { 0 }
       journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
-      debug_assert(presented_whole_reason.v == 0, "consumed")
+      debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0, "consumed")
       at += 16.0
     }
   }
   let counters = journal_dmg_whole
   let pending = presented_whole_reason
+  let diff_counters = journal_dmg_whole_diff
+  let diff_pending = presented_whole_diff_reason
   for _ in 0..<8 {
     h_present(c.inst, 0)
-    debug_assert(pending.v == 0, "unchanged frame")
+    debug_assert(pending.v == 0 && diff_pending.v == 0, "unchanged frame")
     journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
     at += 16.0
   }
   debug_assert(physical_equal(counters, journal_dmg_whole) && physical_equal(pending, presented_whole_reason), "reuse existing storage")
+  debug_assert(physical_equal(diff_counters, journal_dmg_whole_diff) && physical_equal(diff_pending, presented_whole_diff_reason), "reuse existing diff storage")
   presented_whole_reason.v = 3
+  presented_whole_diff_reason.v = 5
   journal_said_shown(at)
-  debug_assert(pending.v == 0 && summaries.length() == 1, "roll")
+  debug_assert(pending.v == 0 && diff_pending.v == 0 && summaries.length() == 1, "roll")
   let s = summaries[0]
   debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "reason order")
   dmg_summary_json(s, [1, 2, 3, 4, 5, 6, 7, 8])
+  debug_assert(s.damage_whole_diff_reasons() == (0, 0, 4, 0, 0, 0), "diff sub-reason order")
+  dmg_diff_summary_json(s, [0, 0, 4, 0, 0, 0])
+  for sub in 1..=6 {
+    for _ in 0..<sub {
+      presented_whole_reason.v = 4
+      presented_whole_diff_reason.v = sub
+      journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+      at += 16.0
+    }
+  }
   presented_whole_reason.v = 4
+  presented_whole_diff_reason.v = 0
   journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
   journal_said_shown(at + 16.0)
-  dmg_summary_json(summaries[1], [0, 0, 0, 1, 0, 0, 0, 0])
+  debug_assert(summaries[1].damage_whole_diff_reasons() == (1, 2, 3, 4, 5, 7), "all diff sub-reasons + zero->other")
+  dmg_diff_summary_json(summaries[1], [1, 2, 3, 4, 5, 7])
+  dmg_summary_json(summaries[1], [0, 0, 0, 22, 0, 0, 0, 0])
   debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "stable snapshot")
+  debug_assert(s.damage_whole_diff_reasons() == (0, 0, 4, 0, 0, 0), "stable diff snapshot")
   hostapi::host().frame_hidden = was
   hang_summary_told(None)
   journal_dmg_whole_note(5)
+  journal_dmg_whole_diff_note(2)
   presented_whole_reason.v = 6
+  presented_whole_diff_reason.v = 4
   journal_reset()
   debug_assert(pending.v == 0 && counters[4] == 0, "reset")
+  debug_assert(diff_pending.v == 0 && diff_counters[1] == 0, "reset diff")
   debug_assert(s.damage_whole_reasons() == (0, 0, 0, 0, 0, 0, 0, 0), "expired")
+  debug_assert(s.damage_whole_diff_reasons() == (0, 0, 0, 0, 0, 0), "expired diff")
   dmg_summary_json(s, [0, 0, 0, 0, 0, 0, 0, 0])
+  dmg_diff_summary_json(s, [0, 0, 0, 0, 0, 0])
+  t.dispose()
+}
+
+test "h_present propagates non-zero presented_whole_diff_reason" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=300.0, scale=1.0)
+  t.draw()
+  journal_reset()
+  let c = g()
+  let buf = FixedArray::make(128, 0.0f)
+  for k in 0..<2 {
+    let o = k * 64
+    buf[o] = 10.0f
+    buf[o + 1] = if k == 0 { 10.0f } else { 140.0f }
+    buf[o + 2] = 300.0f
+    buf[o + 3] = 120.5f
+    buf[o + 5] = 1.0f
+    for j in 8..<12 {
+      buf[o + j] = 1.0f
+    }
+    buf[o + 16] = 0.0f
+    buf[o + 17] = 0.0f
+    buf[o + 18] = 400.0f
+    buf[o + 19] = 300.0f
+  }
+  presented.forget()
+  h_present(buf, 2)
+  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0, "first present")
+  journal_frame(c, 100.0, 101.0, 102.0, 103.0)
+  buf[1] = 11.0f
+  buf[64 + 1] = 141.0f
+  h_present(buf, 2)
+  debug_assert(presented_whole_reason.v == 4 && presented_whole_diff_reason.v == 3, "h_present must propagate l_glyph_tile (3), got \{presented_whole_reason.v}/\{presented_whole_diff_reason.v}")
+  journal_frame(c, 116.0, 117.0, 118.0, 119.0)
+  debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[2] == 1, "consumed into journal_dmg_whole_diff[2]")
   t.dispose()
 }

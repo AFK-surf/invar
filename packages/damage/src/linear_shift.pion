@@ -158,6 +158,7 @@ fn Damage::linear_shift(
   self.scratch.list.reset()
   self.scratch_whole = false
   self.whole_sub = 0
+  self.whole_diff_sub = 0
   self.scratch_area = 0.0
   self.step_known = false
   self.shift_now = Some(ScrollShift::{ clip_x: window.x0, clip_y: window.y0, clip_w: window.x1, clip_h: window.y1, dx_px: sx, dy_px: sy })

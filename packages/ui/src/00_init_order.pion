@@ -1532,6 +1532,9 @@ let presented_parts : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide performance/telemetry/journal state
 let presented_whole_reason : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: process-wide performance/telemetry/journal state
+let presented_whole_diff_reason : signals::Ref[Int] = signals::ref_new(0)
+
 struct SecretClipboardState {
   mut highest_confirmed_seq : Int
   mut active_seq : Int
@@ -1743,6 +1746,9 @@ let journal_mo8_cpu : FixedArray[Int] = FixedArray::make(2, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_dmg_whole : FixedArray[Int] = FixedArray::make(8, 0)
+
+// invar-process-global: process-wide performance/telemetry/journal state
+let journal_dmg_whole_diff : FixedArray[Int] = FixedArray::make(6, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_mlo8_took : FixedArray[Double] = FixedArray::make(5, 0.0)

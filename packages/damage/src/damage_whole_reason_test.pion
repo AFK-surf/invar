@@ -19,8 +19,10 @@ test "whole reason follows the last result and survives a window snapshot" {
   a[2] = 370.0
   a[3] = 270.0
   check_whole_reason(d, d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 4)
-  debug_assert(d.moved(a, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, []) is None && d.whole_reason() == 0, "declined move")
+  debug_assert(d.whole_diff_reason() == 6, "single grown box falls back to other, got \{d.whole_diff_reason()}")
+  debug_assert(d.moved(a, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, []) is None && d.whole_reason() == 0 && d.whole_diff_reason() == 0, "declined move")
   check_whole_reason(d, next_frame(d, a), 2)
+  debug_assert(d.whole_diff_reason() == 0, "non-diff whole clears diff sub-reason")
   d.forget()
   debug_assert(d.whole_reason() == 0, "forgotten")
   check_whole_reason(d, next_frame(d, a), 1)
@@ -90,4 +92,68 @@ test "whole reason on a moved header when a distant layer rebinds a large glass 
   cr_far_set(d, true)
   let parts = gd_moved(d, cr_headed(h=220.0), [2, 3])
   check_whole_reason(d, parts.unwrap_or([]), 6)
+}
+
+test "whole diff sub-reason does not leak from local span probe into lenses_changed" {
+  let d = Damage::new()
+  let a = mk_frame([
+    (10.0, 10.0, 20.0, 10.5, 1),
+    (10.0, 30.0, 20.0, 10.5, 1),
+    (10.0, 60.0, 10.0, 10.0, 8),
+    (0.0, 0.0, 400.0, 300.0, 0),
+  ])
+  a[2 * 64 + 12] = 1.0
+  a[16] = 0.0; a[17] = 0.0; a[18] = 400.0; a[19] = 300.0
+  a[64 + 16] = 0.0; a[64 + 17] = 0.0; a[64 + 18] = 400.0; a[64 + 19] = 300.0
+  check_whole_reason(d, d.next(a, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 1)
+  let b = copy_frame(a)
+  b[1] = 11.0
+  b[64 + 1] = 31.0
+  b[2 * 64 + 12] = 0.0
+  check_whole_reason(d, d.next(b, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 4)
+  debug_assert(d.whole_diff_reason() == 6, "local l_glyph_tile probe must not leak into lenses_changed whole frame, got \{d.whole_diff_reason()}")
+}
+
+test "whole diff sub-reasons report l_glyph_tile and sfcm_area and survive window snapshot" {
+  // l_glyph_tile (3): two large half-pixel-tall glyphs shifted 1pt cover >50% and fail midpoint edge check.
+  let d = Damage::new()
+  let a = mk_frame([
+    (10.0, 10.0, 300.0, 120.5, 1),
+    (10.0, 140.0, 300.0, 120.5, 1),
+  ])
+  a[18] = 400.0; a[19] = 300.0
+  a[64 + 18] = 400.0; a[64 + 19] = 300.0
+  check_whole_reason(d, d.next(a, 2, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 1)
+  let b = copy_frame(a)
+  b[1] = 11.0
+  b[64 + 1] = 141.0
+  check_whole_reason(d, d.next(b, 2, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 4)
+  debug_assert(d.whole_diff_reason() == 3, "expected l_glyph_tile (3), got \{d.whole_diff_reason()}")
+
+  // clone_state and window_take/window_put preserve non-zero whole_diff_reason.
+  let snap = d.clone_state()
+  let restore = d.window_take()
+  d.forget()
+  debug_assert(d.whole_diff_reason() == 0, "forget clears whole_diff_reason")
+  check_whole_reason(d, d.next(b, 2, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 1)
+  debug_assert(d.whole_diff_reason() == 0, "first frame has whole_diff_reason 0")
+  debug_assert(snap.whole_diff_reason() == 3, "clone_state preserves whole_diff_reason, got \{snap.whole_diff_reason()}")
+  restore()
+  debug_assert(d.whole_reason() == 4 && d.whole_diff_reason() == 3, "window_put restores whole_diff_reason, got \{d.whole_reason()}/\{d.whole_diff_reason()}")
+
+  // sfcm_area (4): two large carried boxes shifted 160pt vertically over a solid ground expose >50% strip.
+  let e = Damage::new()
+  let f1 = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (10.0, 10.0, 380.0, 90.0, 0),
+    (10.0, 110.0, 380.0, 90.0, 0),
+  ])
+  f1[64 + 18] = 400.0; f1[64 + 19] = 300.0
+  f1[128 + 18] = 400.0; f1[128 + 19] = 300.0
+  check_whole_reason(e, e.next(f1, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 1)
+  let f2 = copy_frame(f1)
+  f2[64 + 1] = 170.0
+  f2[128 + 1] = 270.0
+  check_whole_reason(e, e.next(f2, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 4)
+  debug_assert(e.whole_diff_reason() == 4, "expected sfcm_area (4), got \{e.whole_diff_reason()}")
 }

@@ -12846,7 +12846,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       row_numbers.set(k, row_numbered.v)
       true
     }
-    held.each_by(fn() { with_pinned(slot_keys.get()) }, fn(k) { k }, way_of=way_of, from_of=from_of, splits=splits, fn(slot, item) {
+    held.each_by(fn() { with_pinned(slot_keys.get()) }, fn(k) { k }, way_of=way_of, from_of=from_of, splits=splits, loc="view/src/list_window.pion:12849", fn(slot, item) {
       let k = item.untracked()
       let cell = signals::signal_by(shown_now.contains(k) || prefetch_keys.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k) || pinned_kept.untracked().contains(k), same=view_eq_same)
       shown.set(k, cell)

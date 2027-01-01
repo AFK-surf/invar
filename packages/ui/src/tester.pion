@@ -861,6 +861,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     cjk_marks: false,
     words_spaced: hostapi::words_spaced_none,
     glyph_box: (6.0, 10.0),
+    glyph_box_explicit: false,
     atlas_pages_most: 8,
     atlas_pages_now: 1,
     atlas_pages_said: [],
@@ -4600,6 +4601,7 @@ pub fn Tester::use_inter_advances(self : Tester) -> Unit {
 /// Each glyph's picture `w` by `h` points from now on (6 by 10 till said: the fake host's), so few fill the atlas.
 pub fn Tester::glyph_box(self : Tester, w : Double, h : Double) -> Unit {
   self.fake.glyph_box = (w, h)
+  self.fake.glyph_box_explicit = true
 }
 
 ///|
