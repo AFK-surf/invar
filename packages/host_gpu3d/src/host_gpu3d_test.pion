@@ -2103,3 +2103,205 @@ test "host_gpu3d: ui::gpu3d HLSL pipeline descriptor matches gpu v0.4 wire forma
   h3d_check(b_no_hlsl_none.length() < b_no_hlsl_def.length(), "no-hlsl None opts omits v0.2 tail")
   hostapi::reset_gpu3d_hooks()
 }
+
+test "host_gpu3d: depth-only shadow target renders and differentiates shadow vs lit pixels" {
+  if !setup_host_gpu3d() {
+    return
+  }
+  if !ui::gpu3d_caps().depth_sample {
+    return
+  }
+  ui::shader_clear_all()
+  // Pass 1: left-half occluder at depth 0.25 (clear depth 1.0).
+  let occ_verts = pack_f32s([
+    -1.0, -1.0, 0.25,
+    0.0, -1.0, 0.25,
+    0.0, 1.0, 0.25,
+    -1.0, -1.0, 0.25,
+    0.0, 1.0, 0.25,
+    -1.0, 1.0, 0.25,
+  ])
+  // Pass 2: fullscreen quad covering [-1, 1] x [-1, 1] with top-down UVs.
+  let fs_verts = pack_f32s([
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, -1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, 1.0, 0.0, 0.0,
+  ])
+  let occ_vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, occ_verts) {
+    Some(b) => b
+    None => panic("occ_vb")
+  }
+  let fs_vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, fs_verts) {
+    Some(b) => b
+    None => panic("fs_vb")
+  }
+  let cmp_samp = match ui::Gpu3dSampler::new(ui::Gpu3dSamplerDesc::{
+    wrap_s: ui::Gpu3dAddressMode::ClampToEdge,
+    wrap_t: ui::Gpu3dAddressMode::ClampToEdge,
+    mag_filter: ui::Gpu3dFilterMode::Nearest,
+    min_filter: ui::Gpu3dFilterMode::Nearest,
+    compare: ui::Gpu3dCompareFunc::Less,
+  }) {
+    Some(s) => s
+    None => panic("cmp_samp")
+  }
+  let shadow_msl =
+  "#include <metal_stdlib>\nusing namespace metal;\n" +
+  "struct VIn { float3 pos [[attribute(0)]]; };\n" +
+  "vertex float4 vs_shadow(VIn in [[stage_in]]) { return float4(in.pos, 1.0); }\n"
+  let shadow_glsl_vs =
+  "#version 300 es\nlayout(location = 0) in vec3 a_pos;\n" +
+  "void main() { gl_Position = vec4(a_pos.x, a_pos.y, a_pos.z * 2.0 - 1.0, 1.0); }\n"
+  let shadow_glsl_fs = "#version 300 es\nprecision highp float;\nvoid main() {}\n"
+  let shadow_hlsl = "float4 vs_shadow(float3 pos : ATTR0) : SV_Position { return float4(pos, 1.0); }\n"
+  let shadow_pipe = h3d_ready(match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(
+      msl=shadow_msl,
+      msl_vertex_entry="vs_shadow",
+      msl_fragment_entry="",
+      glsl_vertex=shadow_glsl_vs,
+      glsl_fragment=shadow_glsl_fs,
+      hlsl=shadow_hlsl,
+      hlsl_vertex_entry="vs_shadow",
+      hlsl_fragment_entry="",
+    ),
+    vertex_layout: ui::Gpu3dVertexLayout::{
+      stride: 12,
+      attrs: [ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x3, offset: 0 }],
+    },
+    color_format: ui::Gpu3dTargetFormat::DepthOnly,
+    has_depth: true,
+    sample_count: 1,
+    depth_state: ui::Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("shadow_pipe failed")
+  })
+
+  let lit_msl =
+  "#include <metal_stdlib>\nusing namespace metal;\n" +
+  "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n" +
+  "struct VOut { float4 pos [[position]]; float2 uv; };\n" +
+  "vertex VOut vs_lit(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o; }\n" +
+  "fragment float4 fs_lit(VOut in [[stage_in]], depth2d<float> sm [[texture(0)]], sampler cs [[sampler(0)]]) {\n" +
+  "  float lit = sm.sample_compare(cs, in.uv, 0.5);\n" +
+  "  return float4(lit, lit, lit, 1.0);\n" +
+  "}\n"
+  let lit_glsl_vs =
+  "#version 300 es\nlayout(location = 0) in vec2 a_pos;\nlayout(location = 1) in vec2 a_uv;\n" +
+  "out vec2 v_uv;\nvoid main() { v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\n"
+  let lit_glsl_fs =
+  "#version 300 es\nprecision highp float;\nprecision highp sampler2DShadow;\nuniform sampler2DShadow u_shadow;\n" +
+  "in vec2 v_uv;\nout vec4 out_col;\nvoid main() { float lit = texture(u_shadow, vec3(v_uv, 0.5)); out_col = vec4(lit, lit, lit, 1.0); }\n"
+  let lit_hlsl =
+  "struct VIn { float2 pos : ATTR0; float2 uv : ATTR1; };\n" +
+  "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n" +
+  "VOut vs_lit(VIn i) { VOut o; o.pos = float4(i.pos, 0.0, 1.0); o.uv = i.uv; return o; }\n" +
+  "Texture2D<float> sm : register(t0);\n" +
+  "SamplerComparisonState cs : register(s0);\n" +
+  "float4 ps_lit(VOut i) : SV_Target { float lit = sm.SampleCmpLevelZero(cs, i.uv, 0.5); return float4(lit, lit, lit, 1.0); }\n"
+  let lit_pipe = h3d_ready(match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(
+      msl=lit_msl,
+      msl_vertex_entry="vs_lit",
+      msl_fragment_entry="fs_lit",
+      glsl_vertex=lit_glsl_vs,
+      glsl_fragment=lit_glsl_fs,
+      hlsl=lit_hlsl,
+      hlsl_vertex_entry="vs_lit",
+      hlsl_fragment_entry="ps_lit",
+    ),
+    texture_bindings: [(0, 0, "u_shadow")],
+    vertex_layout: ui::Gpu3dVertexLayout::{
+      stride: 16,
+      attrs: [
+        ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 },
+        ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x2, offset: 8 },
+      ],
+    },
+    color_format: ui::Gpu3dTargetFormat::Rgba8,
+    has_depth: false,
+    sample_count: 1,
+    depth_state: ui::Gpu3dDepthState::disabled(),
+  }) {
+    Some(p) => p
+    None => panic("lit_pipe failed")
+  })
+
+  let shadow = ui::ShaderTarget::new(64, 64, depth_only=true)
+  let shadow1 = ui::ShaderTarget::new(1, 1, depth_only=true)
+  let color = ui::ShaderTarget::new(64, 64)
+  h3d_check(shadow.is_depth_only() && shadow.texture_id() == 0, "shadow is depth-only")
+  let bad_1x1_pass = Bytes::new(48)
+  bad_1x1_pass.write_i32_le(0, 0)
+  bad_1x1_pass.write_i32_le(20, 1)
+  bad_1x1_pass.write_f32_le(24, 1.0)
+  bad_1x1_pass.write_i32_le(28, 0)
+  bad_1x1_pass.write_i32_le(32, 0)
+  bad_1x1_pass.write_i32_le(36, 1)
+  bad_1x1_pass.write_i32_le(40, 1)
+  bad_1x1_pass.write_i32_le(44, 0)
+  h3d_check(
+    !hostapi::gpu3d_pass_run(
+      shadow1.layer_id(),
+      1,
+      1,
+      hostapi::gpu3d_target_depth_only | hostapi::gpu3d_target_depth | hostapi::gpu3d_target_mipmaps,
+      bad_1x1_pass,
+    ),
+    "1x1 depth-only with mipmaps flag must fail",
+  )
+  shadow1.destroy()
+  let ok1 = shadow.draw_3d(ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    has_depth: true,
+    sample_count: 1,
+    clear_depth: Some(1.0),
+    draws: [ui::Gpu3dDrawCall::{
+      ..ui::Gpu3dDrawCall::default(),
+      pipeline: shadow_pipe,
+      vertex_buffers: [occ_vb],
+      count: 6,
+    }],
+  })
+  h3d_check(ok1, "shadow pass failed")
+  let ok2 = color.draw_3d(ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    has_depth: false,
+    sample_count: 1,
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    draws: [ui::Gpu3dDrawCall::{
+      ..ui::Gpu3dDrawCall::default(),
+      pipeline: lit_pipe,
+      vertex_buffers: [fs_vb],
+      count: 6,
+      textures: [(0, 0, shadow.depth_texture_id(), cmp_samp)],
+    }],
+  })
+  h3d_check(ok2, "lit pass failed")
+
+  let (rw, rh, rgba) = match color.read_rgba() {
+    Some(r) => r
+    None => panic("read_rgba failed")
+  }
+  h3d_check(rw == 64 && rh == 64, "read_rgba dims")
+  let left_i = (32 * 64 + 16) * 4
+  let right_i = (32 * 64 + 48) * 4
+  let left_r = rgba[left_i].to_int()
+  let right_r = rgba[right_i].to_int()
+  h3d_check(left_r < 10 && right_r > 245, "shadow vs lit mismatch: left=" + left_r.to_string() + " right=" + right_r.to_string())
+
+  color.destroy()
+  shadow.destroy()
+  lit_pipe.release()
+  shadow_pipe.release()
+  cmp_samp.release()
+  fs_vb.release()
+  occ_vb.release()
+  ui::shader_clear_all()
+}

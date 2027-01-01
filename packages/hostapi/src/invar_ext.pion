@@ -569,6 +569,7 @@ pub let gpu3d_fmt_rgba8_unorm : Int = 0
 pub let gpu3d_fmt_rgba8_unorm_srgb : Int = 1
 pub let gpu3d_fmt_rg16_float : Int = 2
 pub let gpu3d_fmt_rgba16_float : Int = 3
+pub let gpu3d_fmt_depth32_float : Int = 5
 pub let gpu3d_fmt_rgba32_float : Int = 6
 
 /// Flag bit for `shader_run`: request an `RGBA16F` half-float offscreen target texture
@@ -603,6 +604,7 @@ pub let gpu3d_target_float16 : Int = 1
 pub let gpu3d_target_depth : Int = 2
 pub let gpu3d_target_msaa_4x : Int = 4
 pub let gpu3d_target_mipmaps : Int = 8
+pub let gpu3d_target_depth_only : Int = 16
 
 /// Blend & single-channel write-mask modes for `mesh_draw_batch`.
 pub let mesh_blend_premul : Int = 0

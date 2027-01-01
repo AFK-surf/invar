@@ -9997,6 +9997,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const GPU3D_TARGET_DEPTH = 2;
   const GPU3D_TARGET_MSAA_4X = 4;
   const GPU3D_TARGET_MIPMAPS = 8;
+  const GPU3D_TARGET_DEPTH_ONLY = 16;
   const GPU3D_MAX_DRAWS = 65536;
   const GPU3D_MAX_VERTEX_BUFFERS = 8;
   const GPU3D_MAX_INSTANCES = 16777216;
@@ -10203,7 +10204,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (L.unsure) layerCheckNow(false, id);
       return layers.get(id) === L;
     };
-    if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
+    if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps || L.depthOnly || !L.tex || !L.fb) {
       if (L) layerFree(L);
       layers.delete(id);
       layerVideos.delete(id);
@@ -10659,9 +10660,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const L = layers.get(lid);
     if (!L || !(L.w > 0 && L.h > 0)) return 0;
     const w = L.w | 0, h = L.h | 0;
-    const reqId = nextLayerReadReq++;
     if (isWgpuActive()) {
       if (!L.wgpuTex) return 0;
+      const reqId = nextLayerReadReq++;
       const entry = { layerId: lid, layerGen: L.layerGen, deviceGen, cancelled: false, notified: false, data: null, w, h };
       layerReadReqs.set(reqId, entry);
       wgpuLayerReadRgbaAsync(lid).then((res) => {
@@ -10686,6 +10687,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       });
       return reqId;
     }
+    if (!L.fb) return 0;
+    const reqId = nextLayerReadReq++;
     const px = new Uint8Array(w * h * 4);
     const n = H.layerReadRgba(lid, px);
     if (n !== px.byteLength) return 0;
@@ -10722,7 +10725,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.layerReadRgbaAsync = async (id) => {
     if (isWgpuActive()) return wgpuLayerReadRgbaAsync(id | 0);
     const L = layers.get(id | 0);
-    if (!L || !(L.w > 0) || !(L.h > 0)) return null;
+    if (!L || !L.fb || !(L.w > 0) || !(L.h > 0)) return null;
     const px = new Uint8Array(L.w * L.h * 4);
     const n = H.layerReadRgba(id | 0, px);
     return n > 0 ? { w: L.w, h: L.h, px } : null;
@@ -10880,7 +10883,7 @@ void main() {
     }
     layerNow(targetLayerId);
     let L = layerOver(targetLayerId, physW, physH);
-    const resized = !L || L.w !== physW || L.h !== physH;
+    const resized = !L || L.w !== physW || L.h !== physH || !L.tex || !L.fb;
     const f16Oom = !resized && !!L.f16Oom;
     const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
     const mipmaps = (flags & 2) !== 0;
@@ -11143,7 +11146,7 @@ void main() {
     let L = layerOver(targetLayerId, physW, physH);
     if (L && L.isF16) return 0;
     let fresh = false;
-    if (!L || L.w !== physW || L.h !== physH) {
+    if (!L || L.w !== physW || L.h !== physH || !L.tex || !L.fb) {
       fresh = true;
       if (L) {
         glGpu3dDestroyAttachments(L);
@@ -11372,8 +11375,9 @@ void main() {
     const blendEnabled = r.bool();
     const srcRgb = r.i32(), dstRgb = r.i32(), opRgb = r.i32();
     const srcAlpha = r.i32(), dstAlpha = r.i32(), opAlpha = r.i32();
-    if (colorFormat === null || (colorFormat !== 0 && colorFormat !== 3 && colorFormat !== 7)) return null;
+    if (colorFormat === null || (colorFormat !== 0 && colorFormat !== 3 && colorFormat !== 5 && colorFormat !== 7)) return null;
     if (hasDepth === null || (sampleCount !== 1 && sampleCount !== 4)) return null;
+    if (colorFormat === 5 && (!hasDepth || sampleCount !== 1)) return null;
     if (topology === null || topology < 0 || topology > 2) return null;
     if (cullMode === null || cullMode < 0 || cullMode > 2) return null;
     if (frontFace === null || frontFace < 0 || frontFace > 1) return null;
@@ -11470,9 +11474,10 @@ void main() {
     return pos === flen ? descs : null;
   }
 
-  function parseGpu3dPass(bytes, targetW, targetH, targetLayerId, hasDepth, sampleCount, capsBits) {
+  function parseGpu3dPass(bytes, targetW, targetH, targetLayerId, hasDepth, sampleCount, capsBits, depthOnly) {
     if (!bytes || !(bytes.byteLength > 0) || targetW <= 0 || targetH <= 0 || targetLayerId <= 0) return null;
     if (sampleCount !== 1 && sampleCount !== 4) return null;
+    if (depthOnly && (sampleCount !== 1 || !hasDepth)) return null;
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength);
     const r = gpu3dReader(u8);
     const hasCc = r.i32();
@@ -11482,6 +11487,7 @@ void main() {
     const hasCd = r.i32();
     const cd = r.f32();
     if ((hasCd !== 0 && hasCd !== 1) || cd === null || !Number.isFinite(cd) || cd < 0 || cd > 1) return null;
+    if (depthOnly && hasCc !== 0) return null;
     if (sampleCount === 4 && hasCc !== 1) return null;
     if (hasDepth && hasCd !== 1) return null;
     const vx = r.i32(), vy = r.i32(), vw = r.i32(), vh = r.i32();
@@ -12299,13 +12305,16 @@ void main() {
 
   // What can be said against a pipeline without its compile, or a new one: `prog` null until it is asked for.
   function glGpu3dNewPipeline(desc) {
-    if (!desc.glslVs || !desc.glslFs) return null;
+    const depthOnly = desc.colorFormat === 5;
+    if (!desc.glslVs || (!desc.glslFs && !depthOnly)) return null;
+    if (depthOnly && (!desc.hasDepth || desc.sampleCount !== 1)) return null;
     if (desc.colorFormat === 3 && !shaderF16Ok) return null;
     if (desc.sampleCount === 4 && glGpu3dMaxSamples < 4) return null;
     if (desc.colorFormat === 3 && desc.sampleCount === 4 && !glGpu3dProbeF16Msaa()) return null;
     const vsSrc = glGpu3dWrapVertex(desc.glslVs);
     if (!vsSrc) return null;
-    const fsSrc = glGpu3dWrapFragment(desc.glslFs);
+    const fsRaw = desc.glslFs || '#version 300 es\nprecision highp float;\nvoid main() {}\n';
+    const fsSrc = glGpu3dWrapFragment(fsRaw);
     if (!fsSrc) return null;
     return { prog: null, desc, job: null, was: null, src: [vsSrc, fsSrc], shaders: null, fence: null, since: 0, step: GL3_ASK };
   }
@@ -12575,12 +12584,20 @@ void main() {
       else gl.renderbufferStorage(gl.RENDERBUFFER, fmt, 1, 1);
       gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
     };
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     try {
       if (!glGpu3dVao) glGpu3dVao = gl.createVertexArray();
       gl.bindVertexArray(null);
       made.fb = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, made.fb);
-      attach(gl.COLOR_ATTACHMENT0, pd.colorFormat === 3 ? gl.RGBA16F : gl.RGBA8);
+      if (!made.fb) return;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, made.fb);
+      if (pd.colorFormat === 5) {
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+      } else {
+        attach(gl.COLOR_ATTACHMENT0, pd.colorFormat === 3 ? gl.RGBA16F : gl.RGBA8);
+      }
       if (pd.hasDepth) attach(gl.DEPTH_ATTACHMENT, glGpu3dDepthFmt);
       gl.viewport(0, 0, 1, 1);
       gl.disable(gl.SCISSOR_TEST);
@@ -12608,6 +12625,8 @@ void main() {
     } catch (err) {
       H.log('invar webgl2 gpu3d first draw ahead: ' + err);
     } finally {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
       glGpu3dBaseline(slots, units);
       progNow = null;
       progGen++;
@@ -12660,28 +12679,37 @@ void main() {
     return tex;
   }
 
-  function glGpu3dEnsureAttachments(L, w, h, isF16, mips, hasDepth, sampleCount) {
-    if (!hasDepth && sampleCount === 1) {
+  function glGpu3dEnsureAttachments(L, w, h, isF16, mips, hasDepth, sampleCount, depthOnly) {
+    if (!depthOnly && !hasDepth && sampleCount === 1) {
       glGpu3dDestroyAttachments(L);
       return true;
     }
     const g3 = L.gpu3dGl;
     if (g3 && g3.w === w && g3.h === h && g3.isF16 === isF16 && g3.mips === mips &&
-        g3.hasDepth === hasDepth && g3.sampleCount === sampleCount && g3.colorTex === L.tex) {
+        g3.hasDepth === hasDepth && g3.sampleCount === sampleCount && !!g3.depthOnly === !!depthOnly &&
+        g3.colorTex === (depthOnly ? null : L.tex)) {
       return true;
     }
     glGpu3dDestroyAttachments(L);
     const out = {
-      w, h, isF16, mips, hasDepth, sampleCount, colorTex: L.tex,
+      w, h, isF16, mips, hasDepth, sampleCount, depthOnly: !!depthOnly, colorTex: depthOnly ? null : L.tex,
       passFb: null, depthTex: null, depthFb: null,
       msaaColorRb: null, msaaDepthRb: null, resolvedDepthTex: null, resolvedDepthFb: null,
     };
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     let ok = false;
     try {
       glDrainError(gl);
       out.passFb = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, out.passFb);
-      if (sampleCount === 4) {
+      if (!out.passFb) return false;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out.passFb);
+      if (depthOnly) {
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+        out.depthTex = glGpu3dMakeDepthTex(w, h);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, out.depthTex, 0);
+      } else if (sampleCount === 4) {
         out.msaaColorRb = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, out.msaaColorRb);
         gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, isF16 ? gl.RGBA16F : gl.RGBA8, w, h);
@@ -12715,6 +12743,9 @@ void main() {
       while (gl.getError() !== gl.NO_ERROR) {}
     } catch {
       ok = false;
+    } finally {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
     }
     if (!ok) {
       L.gpu3dGl = out;
@@ -12924,9 +12955,10 @@ void main() {
 
   function glGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
     if (targetLayerId <= 0 || targetLayerId >= (LAYER_DEPTH_TEX - LAYER_TEX)) return 0;
+    const depthOnly = (targetFlags & GPU3D_TARGET_DEPTH_ONLY) !== 0;
     const invalidateTarget = () => {
       const curL = layers.get(targetLayerId);
-      if (curL) glGpu3dDestroyAttachments(curL);
+      if (curL && !!curL.depthOnly === depthOnly) glGpu3dDestroyAttachments(curL);
     };
     const fail = () => { invalidateTarget(); return 0; };
     if (!glGpu3dEnsureCtx()) return fail();
@@ -12936,18 +12968,21 @@ void main() {
     const hasDepth = (targetFlags & GPU3D_TARGET_DEPTH) !== 0;
     const sampleCount = (targetFlags & GPU3D_TARGET_MSAA_4X) !== 0 ? 4 : 1;
     const mipmaps = (targetFlags & GPU3D_TARGET_MIPMAPS) !== 0;
+    if (depthOnly && targetFlags !== (GPU3D_TARGET_DEPTH_ONLY | GPU3D_TARGET_DEPTH)) return fail();
     const caps = glGpu3dCaps();
     if (sampleCount === 4 && !(caps & GPU3D_CAP_MSAA_4X)) return fail();
     if (wantF16 && !(caps & GPU3D_CAP_FLOAT_TARGETS)) return fail();
     if (wantF16 && sampleCount === 4 && !(caps & GPU3D_CAP_FLOAT_MSAA)) return fail();
 
-    const pass = parseGpu3dPass(passBytes, physW, physH, targetLayerId, hasDepth, sampleCount, caps);
+    const pass = parseGpu3dPass(passBytes, physW, physH, targetLayerId, hasDepth, sampleCount, caps, depthOnly);
     if (!pass) return fail();
 
     const levels = mipmaps ? mipCount(physW, physH) : 1;
     layerNow(targetLayerId);
-    let L = layerOver(targetLayerId, physW, physH);
-    const needNew = !L || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels;
+    let L = depthOnly ? layers.get(targetLayerId) : layerOver(targetLayerId, physW, physH);
+    const needNew = depthOnly
+      ? (!L || !L.depthOnly || L.w !== physW || L.h !== physH)
+      : (!L || L.depthOnly || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels);
 
     const resolvedDraws = [];
     let waits = false;
@@ -12958,7 +12993,7 @@ void main() {
       if (status < 0) return fail();
       if (status === 0) waits = true;
       const pd = pipe.desc;
-      if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
+      if ((pd.colorFormat === 5) !== depthOnly || (!depthOnly && (pd.colorFormat === 3) !== wantF16) || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
       if (dr.vbIds.length < pd.streams.length) return fail();
       const vbs = [];
       for (let k = 0; k < dr.vbIds.length; k++) {
@@ -13067,7 +13102,10 @@ void main() {
           const srcLid = te.tid - LAYER_DEPTH_TEX;
           const srcL = layerNow(srcLid);
           const sg = srcL && srcL.gpu3dGl;
-          if (!srcL || !sg || !sg.hasDepth || sg.colorTex !== srcL.tex || sg.w !== srcL.w || sg.h !== srcL.h || sg.isF16 !== !!srcL.isF16 || sg.mips !== (srcL.mips || 1)) {
+          const srcMatch = sg && sg.depthOnly
+            ? (srcL.depthOnly && sg.colorTex === null && srcL.tex === null && sg.w === srcL.w && sg.h === srcL.h)
+            : (sg && sg.colorTex === srcL.tex && sg.w === srcL.w && sg.h === srcL.h && sg.isF16 === !!srcL.isF16 && sg.mips === (srcL.mips || 1));
+          if (!srcL || !sg || !sg.hasDepth || !srcMatch) {
             if (srcL) glGpu3dDestroyAttachments(srcL);
             return fail();
           }
@@ -13089,7 +13127,7 @@ void main() {
           }
         }
         // Reject feedback loops against the target's color or depth attachments by GL object identity.
-        if (L && (texObj === L.tex || (L.gpu3dGl && (texObj === L.gpu3dGl.depthTex || texObj === L.gpu3dGl.resolvedDepthTex)))) return fail();
+        if (L && ((L.tex && texObj === L.tex) || (L.gpu3dGl && (texObj === L.gpu3dGl.depthTex || texObj === L.gpu3dGl.resolvedDepthTex)))) return fail();
         tMap.set(te.tslot, texObj);
         tFmtMap.set(te.tslot, texFmt);
         tKindMap.set(te.tslot, texKind);
@@ -13121,6 +13159,11 @@ void main() {
     // Nothing against it but a pipeline still compiled: the target stays as it is.
     if (waits) return GPU3D_PASS_WAITS;
 
+    if (depthOnly && needNew && L && !L.depthOnly && layerJobs.size) {
+      layerJobsBefore((job, j) => j !== targetLayerId && job.tids.has(LAYER_TEX + targetLayerId));
+      L = layers.get(targetLayerId);
+    }
+
     const dbg = glGpu3dDebug();
     const usedTexUnits = new Set();
     const usedUboSlots = new Set();
@@ -13134,6 +13177,17 @@ void main() {
     };
 
     let ok = false;
+    let candL = null;
+    let prevColorL = null;
+    const failDraw = () => {
+      if (candL) {
+        glGpu3dDestroyAttachments(candL);
+        candL = null;
+      } else {
+        invalidateTarget();
+      }
+      return 0;
+    };
     try {
       if (dbg) glDrainError(gl);
 
@@ -13156,7 +13210,19 @@ void main() {
         }
       }
 
-      if (needNew) {
+      if (depthOnly) {
+        if (needNew) {
+          usedTexUnits.add(0);
+          candL = { tex: null, fb: null, w: physW, h: physH, isF16: false, depthOnly: true, mipmaps: false, mips: 1, f16Oom: false, topDown: true };
+          if (!glGpu3dEnsureAttachments(candL, physW, physH, wantF16, levels, hasDepth, sampleCount, true)) {
+            candL = null;
+            invalidateTarget();
+            return 0;
+          }
+          prevColorL = L || null;
+          L = candL;
+        }
+      } else if (needNew) {
         usedTexUnits.add(0);
         gl.activeTexture(gl.TEXTURE0);
         glDrainError(gl);
@@ -13194,7 +13260,7 @@ void main() {
           if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
           else slotsInvalidateLayer(LAYER_TEX + targetLayerId);
         }
-        L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
+        L = { tex, fb, w: physW, h: physH, isF16: wantF16, depthOnly: false, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
       } else if (!pass.hasCc && !L.topDown) {
         usedTexUnits.add(0);
@@ -13207,29 +13273,29 @@ void main() {
       if (hasDepth || sampleCount === 4) {
         usedTexUnits.add(0);
       }
-      if (!glGpu3dEnsureAttachments(L, physW, physH, wantF16, levels, hasDepth, sampleCount)) {
-        invalidateTarget();
-        return 0;
+      if (!glGpu3dEnsureAttachments(L, physW, physH, wantF16, levels, hasDepth, sampleCount, depthOnly)) {
+        return failDraw();
       }
 
       if (!glGpu3dVao) glGpu3dVao = gl.createVertexArray();
       if (!glGpu3dVao) {
-        invalidateTarget();
-        return 0;
+        return failDraw();
       }
       const passFb = L.gpu3dGl ? L.gpu3dGl.passFb : L.fb;
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, passFb);
       gl.viewport(pass.vx, pass.vy, pass.vw, pass.vh);
       gl.disable(gl.SCISSOR_TEST);
-      gl.colorMask(true, true, true, true);
+      gl.colorMask(!depthOnly, !depthOnly, !depthOnly, !depthOnly);
       gl.depthMask(true);
       let clearMask = 0;
-      if (pass.hasCc) {
-        gl.clearColor(pass.cc[0], pass.cc[1], pass.cc[2], pass.cc[3]);
-        clearMask |= gl.COLOR_BUFFER_BIT;
-      } else if (needNew) {
-        gl.clearColor(0, 0, 0, 0);
-        clearMask |= gl.COLOR_BUFFER_BIT;
+      if (!depthOnly) {
+        if (pass.hasCc) {
+          gl.clearColor(pass.cc[0], pass.cc[1], pass.cc[2], pass.cc[3]);
+          clearMask |= gl.COLOR_BUFFER_BIT;
+        } else if (needNew) {
+          gl.clearColor(0, 0, 0, 0);
+          clearMask |= gl.COLOR_BUFFER_BIT;
+        }
       }
       if (hasDepth && pass.hasCd) {
         gl.clearDepth(pass.cd);
@@ -13237,8 +13303,7 @@ void main() {
       }
       if (clearMask) gl.clear(clearMask);
       if (!checkGlErr('clear')) {
-        invalidateTarget();
-        return 0;
+        return failDraw();
       }
 
       if (usedTexUnits.has(0)) {
@@ -13318,8 +13383,7 @@ void main() {
         }
       }
       if (!drewOk) {
-        invalidateTarget();
-        return 0;
+        return failDraw();
       }
 
       if (sampleCount === 4 && L.gpu3dGl) {
@@ -13353,7 +13417,7 @@ void main() {
       ok = true;
     } catch (err) {
       H.log('invar webgl2 gpu3d pass error: ' + err);
-      invalidateTarget();
+      failDraw();
       ok = false;
     } finally {
       if (!(gl.isContextLost && gl.isContextLost())) {
@@ -13363,6 +13427,16 @@ void main() {
       progGen++;
     }
     if (!ok) return 0;
+    if (candL) {
+      if (prevColorL) {
+        glGpu3dDestroyAttachments(prevColorL);
+        glLayerDropFlip(prevColorL);
+        if (prevColorL.fb) gl.deleteFramebuffer(prevColorL.fb);
+        if (prevColorL.tex) gl.deleteTexture(prevColorL.tex);
+        layerVideos.delete(targetLayerId);
+      }
+      layers.set(targetLayerId, candL);
+    }
     L.topDown = true;
     L.gamutP3 = undefined;
     if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
@@ -13495,7 +13569,9 @@ void main() {
     const ran = inWin(0, () => {
       if (activeBackendKind === 'webgpu') {
         const b = wgpuGpu3dBackend();
-        return b ? b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) : 0;
+        const ok = b ? b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) : 0;
+        if (ok && ok !== GPU3D_PASS_WAITS && (targetFlags & GPU3D_TARGET_DEPTH_ONLY)) layerVideos.delete(targetLayerId | 0);
+        return ok;
       }
       if (activeBackendKind === 'pending') return 0;
       return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes);
@@ -25218,6 +25294,7 @@ void main() {
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_TARGET_DEPTH_ONLY,
       GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,

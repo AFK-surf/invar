@@ -84,6 +84,7 @@ _Static_assert(MB_GPU3D_TEX_MAX_ID == (1 << 22) - 1, "MB_GPU3D_TEX_MAX_ID must e
 #define MB_GPU3D_TARGET_DEPTH 2
 #define MB_GPU3D_TARGET_MSAA_4X 4
 #define MB_GPU3D_TARGET_MIPMAPS 8
+#define MB_GPU3D_TARGET_DEPTH_ONLY 16
 
 typedef struct mb_gpu3d_host_device {
   uint32_t struct_size;
@@ -405,7 +406,7 @@ static inline void mb_gpu3d_map_free(mb_gpu3d_id_map *m) {
 static inline uint64_t mb_gpu3d_calc_rt_mem(int w, int h, int fmt, int depth_fmt, int samples, int depth_resolve_4x) {
   if (w <= 0 || h <= 0) return 0;
   uint64_t px = (uint64_t)w * (uint64_t)h;
-  uint64_t bpp = (fmt == MB_GPU3D_FMT_RGBA16_FLOAT) ? 8u : 4u;
+  uint64_t bpp = (fmt == MB_GPU3D_FMT_NONE) ? 0u : (fmt == MB_GPU3D_FMT_RGBA16_FLOAT) ? 8u : 4u;
   uint64_t bytes = 0;
   if (samples == 4) bytes += px * 4u * bpp;
   if (depth_fmt != MB_GPU3D_FMT_NONE) {
@@ -1597,13 +1598,87 @@ static inline int64_t mb_gpu3d_exec_get_or_wrap_rt(mb_gpu3d_exec *ex, int32_t la
 // exposed. Input textures are wrapped transiently and destroyed immediately after
 // `render_pass_host` returns so freed host textures are never retained.
 // On any validation, lookup, or backend failure, encodes nothing into `host_cmd` and returns 0.
+static inline int mb_gpu3d_rt_is_depth_only(const mb_gpu3d_rt_entry *e, int w, int h, int depth_fmt) {
+  return e->native_tex == NULL && e->fmt == MB_GPU3D_FMT_NONE && e->w == w && e->h == h && e->levels == 1 &&
+         e->depth_fmt == depth_fmt && e->samples == 1;
+}
+
+static inline int mb_gpu3d_exec_rt_depth_ready(const mb_gpu3d_exec *ex, int32_t layer_id, int w, int h,
+                                               int depth_fmt) {
+  if (!ex || depth_fmt == MB_GPU3D_FMT_NONE) return 0;
+  for (size_t i = 0; i < ex->rt_len; i++) {
+    if (ex->rts[i].layer_id == layer_id) return mb_gpu3d_rt_is_depth_only(&ex->rts[i], w, h, depth_fmt);
+  }
+  return 0;
+}
+
+static inline int64_t mb_gpu3d_exec_get_or_create_depth_rt(mb_gpu3d_exec *ex, int32_t layer_id, int w, int h,
+                                                           int depth_fmt) {
+  if (!ex || !ex->api || !ex->api->rt_new_ex || ex->dev <= 0 || w <= 0 || h <= 0 ||
+      depth_fmt == MB_GPU3D_FMT_NONE) {
+    return 0;
+  }
+  for (size_t i = 0; i < ex->rt_len;) {
+    mb_gpu3d_rt_entry *e = &ex->rts[i];
+    if (e->layer_id == layer_id) {
+      if (mb_gpu3d_rt_is_depth_only(e, w, h, depth_fmt)) return e->rt_handle;
+      if (e->rt_handle > 0) ex->api->rt_destroy(ex->dev, e->rt_handle);
+      if (ex->rt_mem_bytes >= e->mem_bytes) ex->rt_mem_bytes -= e->mem_bytes;
+      else ex->rt_mem_bytes = 0;
+      ex->rts[i] = ex->rts[ex->rt_len - 1u];
+      ex->rt_len--;
+      continue;
+    }
+    i++;
+  }
+
+  char *err = NULL;
+  int64_t rt = ex->api->rt_new_ex(ex->dev, w, h, MB_GPU3D_FMT_NONE, depth_fmt, 1, 0, &err);
+  if (err && ex->api->free_fn) ex->api->free_fn(err);
+  if (rt <= 0) return 0;
+
+  if (ex->rt_len == ex->rt_cap) {
+    size_t nc = ex->rt_cap ? ex->rt_cap * 2u : 16u;
+    mb_gpu3d_rt_entry *nr = (mb_gpu3d_rt_entry *)realloc(ex->rts, nc * sizeof(mb_gpu3d_rt_entry));
+    if (!nr) {
+      ex->api->rt_destroy(ex->dev, rt);
+      return 0;
+    }
+    ex->rts = nr;
+    ex->rt_cap = nc;
+  }
+  uint64_t mem = mb_gpu3d_calc_rt_mem(w, h, MB_GPU3D_FMT_NONE, depth_fmt, 1, 0);
+  mb_gpu3d_rt_entry *e = &ex->rts[ex->rt_len++];
+  e->layer_id = layer_id;
+  e->native_tex = NULL;
+  e->w = w;
+  e->h = h;
+  e->fmt = MB_GPU3D_FMT_NONE;
+  e->levels = 1;
+  e->depth_fmt = depth_fmt;
+  e->samples = 1;
+  e->rt_handle = rt;
+  e->mem_bytes = mem;
+  ex->rt_mem_bytes += mem;
+  return rt;
+}
+
 static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id, const mb_gpu3d_host_texture *target,
                                      int target_is_new, int depth_fmt, int samples, const void *pass_bytes,
                                      int64_t pass_len, mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx,
                                      void *host_cmd) {
-  if (!ex || !ex->api || ex->dev <= 0 || target_layer_id <= 0 || !target || !target->texture || !pass_bytes ||
+  if (!ex || !ex->api || ex->dev <= 0 || target_layer_id <= 0 || !target || !pass_bytes ||
       pass_len <= 0 || ((host_cmd == NULL) != (ex->backend == MB_GPU3D_HOST_GLES3))) {
     return 0;
+  }
+  int depth_only = (target->fmt == MB_GPU3D_FMT_NONE);
+  if (depth_only) {
+    if (target->texture != NULL || samples != 1 || depth_fmt == MB_GPU3D_FMT_NONE || target->levels != 1 ||
+        target->w <= 0 || target->h <= 0) {
+      return 0;
+    }
+  } else {
+    if (!target->texture) return 0;
   }
   if (samples != 1 && samples != 4) return 0;
   if (samples == 4 && !ex->caps.msaa_4x) return 0;
@@ -1622,11 +1697,12 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
   }
   if (!mb_gpu3d_read_i32(in, len, &rpos, &has_cd) || (has_cd != 0 && has_cd != 1)) return 0;
   if (!mb_gpu3d_read_f32(in, len, &rpos, &cd) || !isfinite(cd) || cd < 0.0f || cd > 1.0f) return 0;
+  if (depth_only && has_cc) return 0;
   // Wrapped target internal attachments are not preserved across passes: enforce clears.
   if (samples == 4 && !has_cc) return 0;
   if (depth_fmt != MB_GPU3D_FMT_NONE && !has_cd) return 0;
-  // Freshly allocated target textures must never expose uninitialized VRAM on load.
-  if (target_is_new && !has_cc) {
+  // Freshly allocated color target textures must never expose uninitialized VRAM on load.
+  if (!depth_only && target_is_new && !has_cc) {
     has_cc = 1;
     cc[0] = 0.0f;
     cc[1] = 0.0f;
@@ -1749,7 +1825,6 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
         if (th <= 0) goto done;
         // Owned by `ex->textures`: must NOT be pushed into `tmp_texs`.
       } else if (ex->layer_depth_tex_base > 0 && tid >= ex->layer_depth_tex_base) {
-        if (!lookup_tex) goto done;
         if (tid == ex->layer_depth_tex_base) goto done;
         int32_t src_lid = tid - ex->layer_depth_tex_base;
         if (src_lid <= 0 || src_lid == target_layer_id) goto done;
@@ -1764,19 +1839,22 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
         }
         if (!e || e->rt_handle <= 0 || e->depth_fmt == MB_GPU3D_FMT_NONE) goto done;
         if (e->samples == 4 && !ex->caps.depth_resolve_4x) goto done;
-        void *exp_tex = e->native_tex;
-        int exp_w = e->w, exp_h = e->h, exp_fmt = e->fmt, exp_levels = e->levels;
         int64_t src_rt = e->rt_handle;
-        mb_gpu3d_host_texture src_color;
-        memset(&src_color, 0, sizeof(src_color));
-        src_color.struct_size = (uint32_t)sizeof(src_color);
-        if (!lookup_tex(lookup_ctx, ex->layer_tex_base + src_lid, &src_color) || !src_color.texture ||
-            src_color.texture != exp_tex || src_color.w != exp_w || src_color.h != exp_h ||
-            src_color.fmt != exp_fmt || src_color.levels != exp_levels) {
-          mb_gpu3d_exec_invalidate_layer(ex, src_lid);
-          goto done;
+        if (e->fmt != MB_GPU3D_FMT_NONE) {
+          if (!lookup_tex) goto done;
+          void *exp_tex = e->native_tex;
+          int exp_w = e->w, exp_h = e->h, exp_fmt = e->fmt, exp_levels = e->levels;
+          mb_gpu3d_host_texture src_color;
+          memset(&src_color, 0, sizeof(src_color));
+          src_color.struct_size = (uint32_t)sizeof(src_color);
+          if (!lookup_tex(lookup_ctx, ex->layer_tex_base + src_lid, &src_color) || !src_color.texture ||
+              src_color.texture != exp_tex || src_color.w != exp_w || src_color.h != exp_h ||
+              src_color.fmt != exp_fmt || src_color.levels != exp_levels) {
+            mb_gpu3d_exec_invalidate_layer(ex, src_lid);
+            goto done;
+          }
+          if (target->texture && src_color.texture == target->texture) goto done;
         }
-        if (src_color.texture == target->texture) goto done;
         char *derr = NULL;
         th = ex->api->rt_depth_texture(ex->dev, src_rt, &derr);
         if (derr && ex->api->free_fn) ex->api->free_fn(derr);
@@ -1788,7 +1866,7 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
         memset(&htex, 0, sizeof(htex));
         htex.struct_size = (uint32_t)sizeof(htex);
         if (!lookup_tex(lookup_ctx, tid, &htex) || !htex.texture) goto done;
-        if (htex.texture == target->texture) goto done;
+        if (target->texture && htex.texture == target->texture) goto done;
         char *werr = NULL;
         th = ex->api->texture_wrap(ex->dev, &htex, &werr);
         if (werr && ex->api->free_fn) ex->api->free_fn(werr);
@@ -1829,7 +1907,8 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
     }
   }
 
-  rt = mb_gpu3d_exec_get_or_wrap_rt(ex, target_layer_id, target, depth_fmt, samples);
+  rt = depth_only ? mb_gpu3d_exec_get_or_create_depth_rt(ex, target_layer_id, target->w, target->h, depth_fmt)
+                  : mb_gpu3d_exec_get_or_wrap_rt(ex, target_layer_id, target, depth_fmt, samples);
   if (rt <= 0) goto done;
 
   err = NULL;
@@ -1992,14 +2071,15 @@ typedef int (*mb_gpu3d_pass_scan_cb)(void *ctx, int kind, int32_t id);
 // On success, writes the pass's raw `has_cc` flag (0 or 1) to `*out_has_cc`
 // when non-NULL and returns 1. On any validation failure or callback returning
 // 0, leaves `*out_has_cc` untouched and returns 0.
-static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
-                                     int target_w, int target_h,
-                                     int depth_fmt, int samples, int32_t target_tid,
-                                     int *out_has_cc,
-                                     mb_gpu3d_pass_scan_cb cb, void *cb_ctx) {
+static inline int mb_gpu3d_pass_scan_ex(const void *pass_bytes, int64_t pass_len,
+                                        int target_w, int target_h,
+                                        int depth_fmt, int samples, int depth_only, int32_t target_tid,
+                                        int *out_has_cc,
+                                        mb_gpu3d_pass_scan_cb cb, void *cb_ctx) {
   if (!pass_bytes || pass_len <= 0) return 0;
   if (samples != 1 && samples != 4) return 0;
   if (target_w <= 0 || target_h <= 0) return 0;
+  if (depth_only && (samples != 1 || depth_fmt == MB_GPU3D_FMT_NONE)) return 0;
 
   const uint8_t *in = (const uint8_t *)pass_bytes;
   size_t len = (size_t)pass_len;
@@ -2015,6 +2095,7 @@ static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
   }
   if (!mb_gpu3d_read_i32(in, len, &rpos, &has_cd) || (has_cd != 0 && has_cd != 1)) return 0;
   if (!mb_gpu3d_read_f32(in, len, &rpos, &cd) || !isfinite(cd) || cd < 0.0f || cd > 1.0f) return 0;
+  if (depth_only && has_cc) return 0;
   if (samples == 4 && !has_cc) return 0;
   if (depth_fmt != MB_GPU3D_FMT_NONE && !has_cd) return 0;
 
@@ -2098,6 +2179,15 @@ static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
   return 1;
 }
 
+static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
+                                     int target_w, int target_h,
+                                     int depth_fmt, int samples, int32_t target_tid,
+                                     int *out_has_cc,
+                                     mb_gpu3d_pass_scan_cb cb, void *cb_ctx) {
+  return mb_gpu3d_pass_scan_ex(pass_bytes, pass_len, target_w, target_h, depth_fmt, samples, 0, target_tid,
+                               out_has_cc, cb, cb_ctx);
+}
+
 typedef struct {
   const mb_gpu3d_exec *ex;
   mb_gpu3d_lookup_tex_fn lookup_tex;
@@ -2132,14 +2222,22 @@ static inline int mb_gpu3d_waits_cb(void *ctx, int kind, int32_t id) {
 // something else against it (a resource the host does not have, bytes that do not validate). 0: with none.
 // `mb_gpu3d_exec_pass` refuses the first two anyway: a host asks first, so as not to make a target or start a command
 // buffer for it, frame after frame, and to say of the first that it waits (`MB_GPU3D_ERR_WAITS`).
+static inline int mb_gpu3d_exec_pass_waits_ex(const mb_gpu3d_exec *ex, const void *pass_bytes, int64_t pass_len,
+                                              int target_w, int target_h, int depth_fmt, int samples, int depth_only,
+                                              int32_t target_tid, mb_gpu3d_lookup_tex_fn lookup_tex,
+                                              void *lookup_ctx) {
+  if (!ex || ex->waiting.count == 0) return 0;
+  mb_gpu3d_waits_ctx c = {ex, lookup_tex, lookup_ctx, 0};
+  int fine = mb_gpu3d_pass_scan_ex(pass_bytes, pass_len, target_w, target_h, depth_fmt, samples, depth_only,
+                                   target_tid, NULL, mb_gpu3d_waits_cb, &c);
+  return !c.found ? 0 : fine ? 1 : -1;
+}
+
 static inline int mb_gpu3d_exec_pass_waits(const mb_gpu3d_exec *ex, const void *pass_bytes, int64_t pass_len,
                                            int target_w, int target_h, int depth_fmt, int samples, int32_t target_tid,
                                            mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx) {
-  if (!ex || ex->waiting.count == 0) return 0;
-  mb_gpu3d_waits_ctx c = {ex, lookup_tex, lookup_ctx, 0};
-  int fine = mb_gpu3d_pass_scan(pass_bytes, pass_len, target_w, target_h, depth_fmt, samples, target_tid, NULL,
-                                mb_gpu3d_waits_cb, &c);
-  return !c.found ? 0 : fine ? 1 : -1;
+  return mb_gpu3d_exec_pass_waits_ex(ex, pass_bytes, pass_len, target_w, target_h, depth_fmt, samples, 0, target_tid,
+                                     lookup_tex, lookup_ctx);
 }
 
 #ifdef __cplusplus

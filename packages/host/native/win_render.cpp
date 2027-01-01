@@ -8335,14 +8335,17 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     return 0;
   if (!win_gpu3d_ensure_ready()) return 0;
 
+  int depth_only = (target_flags & MB_GPU3D_TARGET_DEPTH_ONLY) != 0 ? 1 : 0;
+  if (depth_only && target_flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) return 0;
   int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0 ? 1 : 0;
   int has_depth = (target_flags & MB_GPU3D_TARGET_DEPTH) != 0 ? 1 : 0;
   int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
   int mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0 && (phys_w > 1 || phys_h > 1)) ? 1 : 0;
-  int gpu_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
-  int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
-  int waits = mb_gpu3d_exec_pass_waits(&win_gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
-                                       MB_LAYER_TEX + target_layer_id, win_gpu3d_lookup_tex, NULL);
+  int gpu_fmt = depth_only ? MB_GPU3D_FMT_NONE : want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+  int depth_fmt = depth_only ? MB_GPU3D_FMT_DEPTH32_FLOAT
+                             : (has_depth ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE);
+  int waits = mb_gpu3d_exec_pass_waits_ex(&win_gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
+                                          depth_only, MB_LAYER_TEX + target_layer_id, win_gpu3d_lookup_tex, NULL);
   if (waits) {
     if (waits > 0) win_gpu3d_last_err = MB_GPU3D_ERR_WAITS;
     return 0;
@@ -8353,31 +8356,34 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   ID3D11RenderTargetView *new_rt = NULL;
   ID3D11ShaderResourceView *dst_srv = NULL;
   int allocated_new = 0;
-  for (int i = 0; i < win_layers_n; i++) {
-    if (win_layers[i].id == target_layer_id) {
-      if (win_layers[i].t && win_layers[i].pw == phys_w && win_layers[i].ph == phys_h &&
-          win_layers[i].is_f16 == want_f16 && win_layers[i].mipmaps == mips) {
-        dst = win_layers[i].t;
-        dst_srv = win_layers[i].srv;
-      }
-      break;
-    }
-  }
-  if (!dst) {
-    if (!win_layer_alloc_3d(phys_w, phys_h, want_f16, mips, &dst, &new_rt, &dst_srv)) return 0;
-    allocated_new = 1;
-  }
-
-  D3D11_TEXTURE2D_DESC td = {};
-  dst->GetDesc(&td);
   mb_gpu3d_host_texture target_htex;
   memset(&target_htex, 0, sizeof(target_htex));
   target_htex.struct_size = (uint32_t)sizeof(target_htex);
-  target_htex.texture = (void *)dst;
   target_htex.w = phys_w;
   target_htex.h = phys_h;
   target_htex.fmt = gpu_fmt;
-  target_htex.levels = (int)td.MipLevels;
+  target_htex.levels = 1;
+  if (!depth_only) {
+    for (int i = 0; i < win_layers_n; i++) {
+      if (win_layers[i].id == target_layer_id) {
+        if (win_layers[i].t && win_layers[i].pw == phys_w && win_layers[i].ph == phys_h &&
+            win_layers[i].is_f16 == want_f16 && win_layers[i].mipmaps == mips) {
+          dst = win_layers[i].t;
+          dst_srv = win_layers[i].srv;
+        }
+        break;
+      }
+    }
+    if (!dst) {
+      if (!win_layer_alloc_3d(phys_w, phys_h, want_f16, mips, &dst, &new_rt, &dst_srv)) return 0;
+      allocated_new = 1;
+    }
+
+    D3D11_TEXTURE2D_DESC td = {};
+    dst->GetDesc(&td);
+    target_htex.texture = (void *)dst;
+    target_htex.levels = (int)td.MipLevels;
+  }
 
   LARGE_INTEGER qf = {}, q0 = {}, q1 = {};
   QueryPerformanceFrequency(&qf);
@@ -8425,18 +8431,36 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     return 0;
   }
 
-  if (allocated_new) {
-    if (!win_layer_commit_3d(target_layer_id, phys_w, phys_h, want_f16, mips, dst, new_rt, dst_srv)) {
-      win_layer_tex_dropped(target_layer_id);
-      if (dst_srv) dst_srv->Release();
-      if (new_rt) new_rt->Release();
-      if (dst) dst->Release();
-      return 0;
+  if (depth_only) {
+    for (int i = 0; i < win_layers_n; i++) {
+      if (win_layers[i].id != target_layer_id) continue;
+      if (ctx) {
+        ID3D11ShaderResourceView *none = NULL;
+        ctx->PSSetShaderResources(1, 1, &none);
+      }
+      if (win_layers[i].srv) win_layers[i].srv->Release();
+      if (win_layers[i].rt) win_layers[i].rt->Release();
+      if (win_layers[i].t) win_layers[i].t->Release();
+      win_layers[i] = win_layers[--win_layers_n];
+      win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
+      for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+      off_ok = 0;
+      break;
     }
+  } else {
+    if (allocated_new) {
+      if (!win_layer_commit_3d(target_layer_id, phys_w, phys_h, want_f16, mips, dst, new_rt, dst_srv)) {
+        win_layer_tex_dropped(target_layer_id);
+        if (dst_srv) dst_srv->Release();
+        if (new_rt) new_rt->Release();
+        if (dst) dst->Release();
+        return 0;
+      }
+    }
+    win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
+    for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+    off_ok = 0;
   }
-  win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
-  off_ok = 0;
   win_gpu3d_last_err = MB_GPU3D_ERR_NONE;
   return 1;
 }

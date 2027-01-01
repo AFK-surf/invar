@@ -2473,7 +2473,10 @@ static void gpu3d_guest_tests(NSView *parent) {
     // and releases on LAYER_DROP, non-3D rebuild (LAYER_RENDER / 8-bit SHADER_RUN / MESH_DRAW), and G3D_RESET.
     test_rep_g3d_caps = full_caps;
     feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
-    assert(ivr_gpu3d_pass_run(1, 330, 64, 64, IV_G3D_PASS_FLAGS_MASK, pass_cc_cd, (int)pos_cd) == 1);
+    assert(ivr_gpu3d_pass_run(1, 330, 64, 64,
+                              IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH |
+                                  IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS,
+                              pass_cc_cd, (int)pos_cd) == 1);
     uint64_t exp_rt = mb_gpu3d_calc_rt_mem(64, 64, MB_GPU3D_FMT_RGBA16_FLOAT, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
     assert(g3d_live_rt_bytes == (size_t)exp_rt && g3d_live_rt_bytes > 0);
     ivr_layer_destroy(1, 330);

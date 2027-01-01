@@ -4998,7 +4998,8 @@ static void test_gpu3d_v2(void) {
       // Rebuild layer 50 as FLOAT16 | MIPMAPS | DEPTH | MSAA_4X -> RGBA16F, mips > 1, old RT invalidated.
       int rtd0 = fake_g3d.rt_destroys;
       iv_op p_all = p_dm;
-      p_all.u.g3d_pass.flags = IV_G3D_PASS_FLAGS_MASK;
+      p_all.u.g3d_pass.flags = IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH |
+                               IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS;
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_all;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);

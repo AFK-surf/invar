@@ -92,11 +92,13 @@ enum {
   IV_G3D_TARGET_FLOAT16 = 1,
   IV_G3D_TARGET_DEPTH = 2,
   IV_G3D_TARGET_MSAA_4X = 4,
-  IV_G3D_TARGET_MIPMAPS = 8
+  IV_G3D_TARGET_MIPMAPS = 8,
+  IV_G3D_TARGET_DEPTH_ONLY = 16
 };
 enum {
   IV_G3D_PASS_FLAGS_MASK =
-      IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS
+      IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS |
+      IV_G3D_TARGET_DEPTH_ONLY
 };
 
 // Shared pure-C admission check for IV_OP_G3D_PASS.flags against runtime gpu3d_caps (used by both
@@ -104,6 +106,11 @@ enum {
 static inline int iv_gpu3d_target_flags_allowed(uint32_t flags, uint32_t caps) {
   if ((flags & ~(uint32_t)IV_G3D_PASS_FLAGS_MASK) != 0) return 0;
   if ((caps & (uint32_t)IV_G3D_CAP_SUPPORTED) == 0) return 0;
+  if ((flags & (uint32_t)IV_G3D_TARGET_DEPTH_ONLY) != 0 &&
+      ((flags & (uint32_t)(IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS)) != 0 ||
+       (flags & (uint32_t)IV_G3D_TARGET_DEPTH) == 0 ||
+       (caps & (uint32_t)IV_G3D_CAP_DEPTH_SAMPLE) == 0))
+    return 0;
   if ((flags & (uint32_t)IV_G3D_TARGET_MSAA_4X) != 0 &&
       (caps & (uint32_t)IV_G3D_CAP_MSAA_4X) == 0)
     return 0;

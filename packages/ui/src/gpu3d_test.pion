@@ -1359,3 +1359,201 @@ test "ui: outside_layer_lost resets ShaderTarget rendered state and bumps rev" {
   tgt.destroy()
   t.dispose()
 }
+
+test "ui: depth-only ShaderTarget and DepthOnly pipeline validation" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let last_flags : signals::Ref[Int] = signals::ref_new(-1)
+  let pass_calls : signals::Ref[Int] = signals::ref_new(0)
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_depth_sample },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, flags, _) {
+      last_flags.v = flags
+      pass_calls.v = pass_calls.v + 1
+      true
+    },
+    fn() { () },
+  )
+  // Depth-only forces float16=false and mipmaps=false.
+  let shadow = ShaderTarget::new(64, 64, float16=true, mipmaps=true, depth_only=true)
+  g3d_check(shadow.is_depth_only(), "is_depth_only must be true")
+  g3d_check(!shadow.is_float16(), "depth_only must force float16=false")
+  g3d_check(!shadow.mipmaps, "depth_only must force mipmaps=false")
+  g3d_check(shadow.texture_id() == 0, "depth_only texture_id must be 0")
+  g3d_check(shadow.src() == "", "depth_only src must be empty")
+  g3d_check(
+    shadow.depth_texture_id() == hostapi::layer_depth_tex_base + shadow.layer_id(),
+    "depth_only depth_texture_id must match layer_depth_tex_base + lid",
+  )
+  g3d_check(shader_target_entry(shader_target_src_prefix + shadow.layer_id().to_string()) is None, "depth_only hidden from image lookup")
+  g3d_check(shadow.bytes_at(64, 64) == 0L, "depth_only color bytes must be 0")
+
+  // Reject 2D/CPU/capture/import operations cleanly.
+  g3d_check(!shadow.upload_rgba(Bytes::new(64 * 64 * 4), 64, 64), "upload_rgba rejected on depth_only")
+  g3d_check(shadow.read_rgba() is None, "read_rgba rejected on depth_only")
+  let async_got : signals::Ref[Bool] = signals::ref_new(true)
+  shadow.read_rgba_async(fn(r) { async_got.v = r is Some(_) })
+  g3d_check(!async_got.v, "read_rgba_async returns None on depth_only")
+  g3d_check(
+    !shadow.draw_mesh_batch(true, FixedArray::make(0, 0.0), 0, FixedArray::make(0, 0), 0, FixedArray::make(0, 0.0), 0),
+    "draw_mesh_batch rejected on depth_only",
+  )
+  g3d_check(display_capture_to_target(0, shadow) == 0, "display_capture_to_target rejected on depth_only")
+  g3d_check(display_capture_at_cursor_to_target(shadow) == 0, "display_capture_at_cursor_to_target rejected on depth_only")
+  g3d_check(display_capture_stream_start(0, shadow) == 0, "display_capture_stream_start rejected on depth_only")
+  g3d_check(display_capture_stream_at_cursor(shadow) == 0, "display_capture_stream_at_cursor rejected on depth_only")
+  g3d_check(!texture_import_to_target(1, 64, 64, shadow, fn(_) { () }), "texture_import_to_target rejected on depth_only")
+
+  // DepthOnly pipeline validation: requires has_depth=true and sample_count=1.
+  let bad_p1 = Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    color_format: Gpu3dTargetFormat::DepthOnly,
+    has_depth: false,
+  })
+  g3d_check(bad_p1 is None && gpu3d_last_error() == Some(Gpu3dError::Invalid), "DepthOnly without has_depth rejected")
+  let bad_p2 = Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    color_format: Gpu3dTargetFormat::DepthOnly,
+    has_depth: true,
+    sample_count: 4,
+  })
+  g3d_check(bad_p2 is None && gpu3d_last_error() == Some(Gpu3dError::Invalid), "DepthOnly with sample_count=4 rejected")
+
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("vb")
+  }
+  let samp = match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::ClampToEdge,
+    mag_filter: Gpu3dFilterMode::Nearest,
+    min_filter: Gpu3dFilterMode::Nearest,
+    compare: Gpu3dCompareFunc::Less,
+  }) {
+    Some(s) => s
+    None => panic("samp")
+  }
+  let depth_pipe = match Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    color_format: Gpu3dTargetFormat::DepthOnly,
+    has_depth: true,
+    sample_count: 1,
+    depth_state: Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("depth_pipe")
+  }
+  let color_pipe = match Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    color_format: Gpu3dTargetFormat::Rgba8,
+    has_depth: true,
+    sample_count: 1,
+    depth_state: Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("color_pipe")
+  }
+  let draw_d = Gpu3dDrawCall::{ ..Gpu3dDrawCall::default(), pipeline: depth_pipe, vertex_buffers: [vb], count: 3 }
+  let draw_c = Gpu3dDrawCall::{ ..Gpu3dDrawCall::default(), pipeline: color_pipe, vertex_buffers: [vb], count: 3 }
+
+  // Target/pass/pipeline validation matrix.
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{ ..Gpu3dPassDesc::default(), has_depth: false, clear_depth: Some(1.0), draws: [draw_d] }),
+    "depth_only without has_depth rejected",
+  )
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      draws: [draw_d],
+    }),
+    "depth_only with clear_color rejected",
+  )
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{ ..Gpu3dPassDesc::default(), has_depth: true, clear_depth: None, draws: [draw_d] }),
+    "depth_only without clear_depth rejected",
+  )
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_depth: Some(1.0),
+      draws: [draw_d],
+    }),
+    "depth_only with sample_count=4 rejected",
+  )
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{ ..Gpu3dPassDesc::default(), has_depth: true, clear_depth: Some(1.0), draws: [draw_c] }),
+    "color pipeline rejected on depth_only target",
+  )
+  let color_tgt = ShaderTarget::new(64, 64)
+  g3d_check(
+    !color_tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      draws: [draw_d],
+    }),
+    "DepthOnly pipeline rejected on color target",
+  )
+  // Self-sampling depth_texture_id rejected.
+  let self_draw = Gpu3dDrawCall::{
+    ..draw_d,
+    textures: [(0, 0, shadow.depth_texture_id(), samp)],
+  }
+  g3d_check(
+    !shadow.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_depth: Some(1.0),
+      draws: [self_draw],
+    }),
+    "depth_only self-sample rejected",
+  )
+  // Valid DepthOnly pass succeeds with depth_only | depth flags.
+  g3d_check(
+    shadow.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_depth: Some(1.0),
+      draws: [draw_d],
+    }),
+    "valid depth_only draw_3d succeeds",
+  )
+  g3d_check(
+    pass_calls.v == 1 && last_flags.v == (hostapi::gpu3d_target_depth_only | hostapi::gpu3d_target_depth),
+    "depth_only passes expected flags",
+  )
+  // Sampling shadow.depth_texture_id() from color target succeeds.
+  let lit_draw = Gpu3dDrawCall::{
+    ..draw_c,
+    textures: [(0, 0, shadow.depth_texture_id(), samp)],
+  }
+  g3d_check(
+    color_tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      draws: [lit_draw],
+    }),
+    "color target can sample depth_only depth_texture_id",
+  )
+  color_tgt.destroy()
+  shadow.destroy()
+  depth_pipe.release()
+  color_pipe.release()
+  samp.release()
+  vb.release()
+  t.dispose()
+}

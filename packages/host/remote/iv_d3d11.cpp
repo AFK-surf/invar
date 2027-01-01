@@ -41,7 +41,8 @@ static_assert(IV_G3D_CAP_SUPPORTED == MB_GPU3D_CAP_SUPPORTED &&
 static_assert(IV_G3D_TARGET_FLOAT16 == MB_GPU3D_TARGET_FLOAT16 &&
                   IV_G3D_TARGET_DEPTH == MB_GPU3D_TARGET_DEPTH &&
                   IV_G3D_TARGET_MSAA_4X == MB_GPU3D_TARGET_MSAA_4X &&
-                  IV_G3D_TARGET_MIPMAPS == MB_GPU3D_TARGET_MIPMAPS,
+                  IV_G3D_TARGET_MIPMAPS == MB_GPU3D_TARGET_MIPMAPS &&
+                  IV_G3D_TARGET_DEPTH_ONLY == MB_GPU3D_TARGET_DEPTH_ONLY,
               "wire 3D target flag bits must match gpu3d_exec.h");
 
 enum {
