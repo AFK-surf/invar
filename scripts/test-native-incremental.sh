@@ -846,12 +846,19 @@ assert tray > barrier, "PID_MAC_TRAY_PANEL should start after native_builds barr
 tray_start = max(i for i in range(tray) if lines[i] == "  (")
 tray_block = "\n".join(lines[tray_start:tray])
 assert 'wait_for_gate_files mac_tray_panel_test "$SLOT_DIR/mac-page-keys.done"' in tray_block
+assert "apple-webview.done" not in tray_block, "PID_MAC_TRAY_PANEL must not wait on apple-webview.done"
 assert 'run_waiting "$OUT_DIR/mac_tray_panel_test"' in tray_block
 prev_ln = p_pk
 for name, ln in non_crit_pids:
     block = "\n".join(lines[prev_ln:ln])
     if name in priority:
         assert "run_big3_worker " in block
+        assert "INVAR_BIG3_RESERVE_GATE" not in block, f"{name} (L{ln}) must not set INVAR_BIG3_RESERVE_GATE"
+        m_big3 = re.search(
+            r'run_big3_worker\s+\S+\s+\S+\s+\S+\s+\\\n\s+"\$SLOT_DIR/apple-views-built\.done"\s+"\$SLOT_DIR/apple-webview-built\.done"\s+"\$SLOT_DIR/mac-page-keys-built\.done"\s+\\',
+            block,
+        )
+        assert m_big3, f"{name} (L{ln}) must pass mac-page-keys-built.done as the 3rd gate arg to run_big3_worker"
         for gate in gates:
             assert gate in block, f"{name} (L{ln}) missing gate {gate}"
     else:
@@ -865,6 +872,30 @@ syn_start = line_of('  if [ "$REUSE_ARCHIVE" != "1" ]; then')
 syn_end = line_of("    PID_MAC_SYNTAX=$!")
 assert barrier < syn_start < syn_end
 assert 'build_one "mac-syntax-' in "\n".join(lines[syn_start:syn_end])
+
+# Deferred short mac_app.m targets must wait on apple-webview.done before their first build_one
+# when BUILD_ONLY != 1, while PID_MAC_TRAY_PANEL stays un-deferred.
+deferred = (
+    ("PID_MAC_BEFORE_QUIT", "mac_before_quit_test"),
+    ("PID_MAC_LINK_WATCHDOG", "mac_link_watchdog_test"),
+    ("PID_MAC_UPDATER", "mac_updater_test"),
+    ("PID_MAC_SYNTAX", "mac_syntax"),
+)
+for pid_var, label in deferred:
+    end = line_of(f"{pid_var}=$!")
+    start = max(i for i in range(end) if lines[i].strip() == "(")
+    blk = "\n".join(lines[start:end])
+    guard = (
+        'if [ "$BUILD_ONLY" != "1" ]; then\n'
+        f'      wait_for_gate_files {label} "$SLOT_DIR/apple-webview.done"\n'
+        '    fi'
+    )
+    guard_norm = re.sub(r"[ \t]+", " ", guard)
+    blk_norm = re.sub(r"[ \t]+", " ", blk)
+    g_pos = blk_norm.find(guard_norm)
+    b_pos = blk_norm.find("build_one ")
+    assert g_pos != -1, f"{pid_var} missing BUILD_ONLY guard waiting on apple-webview.done"
+    assert b_pos != -1 and g_pos < b_pos, f"{pid_var} must wait on apple-webview.done before its first build_one"
 
 PY
 
@@ -962,7 +993,91 @@ PY
     run_syms_case 'void other_sym(void) {}' 'void iv_views_only(void) {}' >/dev/null 2>&1 || miss_rc=$?
     [ "$miss_rc" -ne 0 ] || { echo "FAIL: apple_webview_syms passed despite missing _iv_web_create" >&2; exit 1; }
   fi
-  echo "OK: critical-path trio gating, BUILD_ONLY=1 completion, and apple_webview_syms fail-closed check"
+
+  # Behavioral simulation: the 4 deferred mac_app.m targets wait for apple-webview.done before
+  # calling build_one when BUILD_ONLY != 1, and build immediately without waiting when BUILD_ONLY=1.
+  python3 - "$ROOT/scripts/check-ios-host.sh" "$WORK/deferred-mac-app" "$BASH" <<'DEF_PY'
+import pathlib, subprocess, sys, time
+
+check_sh, work_raw, bash_bin = sys.argv[1:]
+lines = pathlib.Path(check_sh).read_text(encoding="utf-8").splitlines()
+targets = [
+    ("PID_MAC_BEFORE_QUIT", "mac_before_quit_test"),
+    ("PID_MAC_LINK_WATCHDOG", "mac_link_watchdog_test"),
+    ("PID_MAC_UPDATER", "mac_updater_test"),
+    ("PID_MAC_SYNTAX", "mac_syntax"),
+]
+
+def extract_subshell(pid_var):
+    end = next(i for i, ln in enumerate(lines) if ln.strip() == f"{pid_var}=$!")
+    start = max(i for i in range(end) if lines[i].strip() == "(")
+    body = lines[start + 1 : end - 1]
+    return "\n".join(body)
+
+def run_mode(build_only: int):
+    d = pathlib.Path(work_raw) / f"mode-{build_only}"
+    slots = d / "slots"
+    out = d / "out"
+    logs = d / "logs"
+    for p in (slots, out, logs):
+        p.mkdir(parents=True, exist_ok=True)
+    events = d / "events"
+    events.write_text("")
+    wv_gate = slots / "apple-webview.done"
+
+    procs = []
+    for pid_var, label in targets:
+        body = extract_subshell(pid_var)
+        script = f"""
+set -euo pipefail
+SLOT_DIR="{slots}"
+OUT_DIR="{out}"
+TEST_LOG_DIR="{logs}"
+BUILD_ONLY="{build_only}"
+REUSE_ARCHIVE=0
+INVAR_GPU_WAIT_TIMEOUT=15
+eval "$(awk '/^wait_for_gate_files\\(\\)/,/^}}/' "{check_sh}")"
+build_one() {{
+  echo "built:$1" >> "{events}"
+  return 0
+}}
+run_t() {{
+  case "${{1##*/}}" in
+    mac_before_quit_test) echo "mac_before_quit_test: OK" ;;
+    mac_link_watchdog_test) echo "mac_link_watchdog_test: OK" ;;
+  esac
+  return 0
+}}
+{body}
+"""
+        procs.append((pid_var, label, subprocess.Popen([bash_bin, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)))
+
+    if build_only == 0:
+        time.sleep(0.25)
+        early = events.read_text().strip()
+        assert early == "", f"deferred targets built before apple-webview.done: {early!r}"
+        wv_gate.touch()
+        for pid_var, label, p in procs:
+            so, se = p.communicate(timeout=15)
+            assert p.returncode == 0, f"{pid_var} failed (rc={p.returncode}): {so}\n{se}"
+    else:
+        for pid_var, label, p in procs:
+            so, se = p.communicate(timeout=5)
+            assert p.returncode == 0, f"{pid_var} BUILD_ONLY=1 failed (rc={p.returncode}): {so}\n{se}"
+        assert not wv_gate.exists(), "BUILD_ONLY=1 unexpectedly created apple-webview.done"
+
+    ev_lines = events.read_text().splitlines()
+    for pid_var, label in targets:
+        if label == "mac_syntax":
+            assert any(ln == "built:mac-syntax-mac_app" for ln in ev_lines), f"missing mac-syntax-mac_app in {ev_lines}"
+        else:
+            assert f"built:{label}" in ev_lines, f"missing {label} in {ev_lines}"
+
+run_mode(0)
+run_mode(1)
+DEF_PY
+
+  echo "OK: critical-path trio gating, deferred mac_app.m gating, BUILD_ONLY=1 completion, and apple_webview_syms fail-closed check"
 )
 
 # Verify kernel-managed Python fcntl.flock slot runner (scripts/native-slot-run.py):
@@ -1138,6 +1253,122 @@ assert hit42_cnt.read_text() == "x", f"expected single run, got {hit42_cnt.read_
 assert not (d / "hit42.rebuilt").exists(), "cache hit returning 42 wrongly triggered rebuild"
 assert not (d / "big3-hit42.miss").exists(), "stale .miss file left behind"
 assert_all_locks_free(d, 2, 1)
+
+# Signal forwarding in run_big3_worker while blocked on g3 (mac-page-keys-built.done):
+# sending SIGTERM/SIGHUP directly to the Bash worker must terminate native-slot-run.py,
+# release big3.<key>.wait and all locks/tickets, and prevent running the test after g3 opens.
+def list_slot_py_pids(slot_path: pathlib.Path):
+    out = subprocess.check_output(["ps", "-eo", "pid=,command="], text=True)
+    needle = str(slot_path)
+    pids = []
+    for ln in out.splitlines():
+        parts = ln.strip().split(None, 1)
+        if len(parts) == 2 and "native-slot-run.py" in parts[1] and needle in parts[1]:
+            pids.append(int(parts[0]))
+    return pids
+
+def _restore_sig_dfl():
+    # Ensure non-interactive bash can trap TERM/INT/HUP even when the test runner inherits SIG_IGN.
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_DFL)
+
+for sig_name, sig_num, want_rc in [("TERM", signal.SIGTERM, 143), ("INT", signal.SIGINT, 130), ("HUP", signal.SIGHUP, 129)]:
+    sd = sub / f"big3-sig-{sig_name.lower()}"
+    (sd / "locks").mkdir(parents=True)
+    (sd / "prio").mkdir()
+    g1 = sd / "apple-views-built.done"
+    g2 = sd / "apple-webview-built.done"
+    g3 = sd / "mac-page-keys-built.done"
+    g1.touch()
+    g2.touch()
+    ran_flag = sd / "should-not-run"
+    sig_bin = sd / "apple_text_test"
+    sig_bin.write_text(f"#!{PY}\nimport pathlib\npathlib.Path({str(ran_flag)!r}).touch()\n")
+    os.chmod(sig_bin, 0o755)
+    sig_script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+build_one() {{ echo "unexpected rebuild" > "{sd / 'rebuilt'}"; exit 99; }}
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{sd}"
+SLOT_DIR="{sd}"
+STAMP_DIR="{sd}"
+COMPILER_ID="cc"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 RUN_JOBS=2 GPU_JOBS=1
+run_big3_worker apple-text apple_text_test "{sig_bin}" "{g1}" "{g2}" "{g3}" true
+"""
+    p_w = subprocess.Popen(
+        ["/bin/bash", "-c", sig_script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=_restore_sig_dfl,
+    )
+    try:
+        wait_for(lambda: is_locked(sd / "locks" / "big3.apple-text.wait"),
+                 msg=f"big3-sig-{sig_name}: native-slot-run.py did not acquire wait lock")
+        live_before = list_slot_py_pids(sd)
+        assert live_before, f"big3-sig-{sig_name}: expected live native-slot-run.py process"
+        os.kill(p_w.pid, sig_num)
+        so, se = p_w.communicate(timeout=15)
+        assert p_w.returncode == want_rc, f"big3-sig-{sig_name}: rc={p_w.returncode}, want {want_rc}\n{so}\n{se}"
+        wait_for(lambda: not list_slot_py_pids(sd), timeout=5.0,
+                 msg=f"big3-sig-{sig_name}: orphaned native-slot-run.py still running: {list_slot_py_pids(sd)}")
+        assert_all_locks_free(sd, 2, 1)
+        assert not (sd / "big3-apple-text.miss").exists(), f"big3-sig-{sig_name}: stale miss file"
+        assert not (sd / "rebuilt").exists(), f"big3-sig-{sig_name}: unexpected rebuild"
+        g3.touch()
+        time.sleep(0.15)
+        assert not ran_flag.exists(), f"big3-sig-{sig_name}: test ran after g3 opened following signal"
+    finally:
+        for opid in list_slot_py_pids(sd):
+            try:
+                os.kill(opid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if p_w.poll() is None:
+            try:
+                os.kill(p_w.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            p_w.wait(timeout=5)
+
+# Cache miss path through real run_big3_worker: writes miss_file, clears it, builds, and runs.
+md = sub / "big3-miss-ok"
+(md / "locks").mkdir(parents=True)
+(md / "prio").mkdir()
+mg = md / "built.done"
+mg.touch()
+miss_out = md / "rebuilt_big3"
+miss_ran = md / "miss.ran"
+miss_built = md / "miss.built"
+miss_script = f"""
+set -euo pipefail
+source "{pathlib.Path(check_sh).parent / 'native-build-one.sh'}"
+eval "$(awk '/^wait_for_gate_files\\(\\)/{{x=1}} /^IOS_ARCHIVE_LOG=/{{exit}} x' "{check_sh}")"
+build_one() {{
+  touch "{miss_built}"
+  cat > "{miss_out}" <<'BIN'
+#!{PY}
+import pathlib
+pathlib.Path({str(miss_ran)!r}).touch()
+BIN
+  chmod +x "{miss_out}"
+}}
+NATIVE_SLOT_RUN="{slot_run}"
+NATIVE_SLOT_RUN_DIR="{md}"
+SLOT_DIR="{md}"
+STAMP_DIR="{md}"
+COMPILER_ID="cc"
+BUILD_ONLY=0 REUSE_ARCHIVE=1 INCREMENTAL=0 RUN_JOBS=2 GPU_JOBS=1
+run_big3_worker apple-text apple_text_test "{miss_out}" "{mg}" "{mg}" "{mg}" true
+"""
+miss_res = subprocess.run(["/bin/bash", "-c", miss_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+assert miss_res.returncode == 0, f"miss path failed (rc={miss_res.returncode}): {miss_res.stdout}\n{miss_res.stderr}"
+assert miss_built.exists() and miss_ran.exists(), "miss path did not build and run target"
+assert not (md / "big3-apple-text.miss").exists(), "miss path left stale .miss file"
+assert_all_locks_free(md, 2, 1)
 
 # Incremental check hit prints FRESH and runs binary.
 fp_stub = d / "fp_stub.py"

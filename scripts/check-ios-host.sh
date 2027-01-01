@@ -756,7 +756,15 @@ run_big3_worker() {
   [ -n "${INVAR_BIG3_RESERVE_GATE:-}" ] && py_args+=(--reserve-slot-gate "$INVAR_BIG3_RESERVE_GATE")
   [ "$REUSE_ARCHIVE" = "1" ] && py_args+=(--reuse-archive)
   [ "$INCREMENTAL" = "1" ] && py_args+=(--incremental)
-  python3 -S "${py_args[@]}" -- "$@" || rc=$?
+  local _big3_py_pid=""
+  trap 'trap "" TERM INT HUP; if [ -n "${_big3_py_pid:-}" ]; then kill -TERM "$_big3_py_pid" 2>/dev/null || true; wait "$_big3_py_pid" 2>/dev/null || true; fi; rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-; exit 143' TERM
+  trap 'trap "" TERM INT HUP; if [ -n "${_big3_py_pid:-}" ]; then kill -INT "$_big3_py_pid" 2>/dev/null || true; wait "$_big3_py_pid" 2>/dev/null || true; fi; rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-; exit 130' INT
+  trap 'trap "" TERM INT HUP; if [ -n "${_big3_py_pid:-}" ]; then kill -HUP "$_big3_py_pid" 2>/dev/null || true; wait "$_big3_py_pid" 2>/dev/null || true; fi; rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-; exit 129' HUP
+  python3 -S "${py_args[@]}" -- "$@" 6<&- 7<&- 8<&- 9<&- &
+  _big3_py_pid=$!
+  wait "$_big3_py_pid" || rc=$?
+  trap - TERM INT HUP
+  _big3_py_pid=""
   if [ "$rc" -ne 0 ]; then
     rm -f "$miss_file" 6<&- 7<&- 8<&- 9<&-
     return "$rc"
@@ -965,14 +973,14 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-page-keys.log" 2>&1 &
   PID_MAC_PAGE_KEYS=$!
 
-  # Launch the longest CPU-bound tests right after the critical-path trio so they claim CC_JOBS/RUN_JOBS early
-  # instead of stalling the Metal tail. Each checks cache under its flock wait lock and holds a priority
-  # ticket until it acquires a RUN_JOBS slot; short run_t tests yield while either is held.
+  # Launch the longest CPU-bound tests right after the critical-path trio so they register their priority
+  # wait locks early without starving mac_page_keys_test. Wait for all three *-built.done gates (including
+  # mac-page-keys-built.done): zero cost on cache hit, and avoids dragging a mac_app.m cold rebuild of
+  # mac_page_keys_test from ~3s to 27s when both 100%-CPU workers preempt 2 of 3 cores.
   (
     set -euo pipefail
-    INVAR_BIG3_RESERVE_GATE="$SLOT_DIR/mac-page-keys-built.done" \
     run_big3_worker apple-text apple_text_test "$OUT_DIR/apple_text_test" \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
       -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
       -o "$OUT_DIR/apple_text_test"
@@ -983,9 +991,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # of the short C tests so it can overlap the window and Metal checks.
   (
     set -euo pipefail
-    INVAR_BIG3_RESERVE_GATE="$SLOT_DIR/mac-page-keys-built.done" \
     run_big3_worker gpu3d-exec gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
-      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "" \
+      "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
       -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
       -lm -o "$OUT_DIR/gpu3d_exec_test"
@@ -1267,6 +1274,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files mac_before_quit_test "$SLOT_DIR/apple-webview.done"
+    fi
     build_one mac_before_quit_test "$OUT_DIR/mac_before_quit_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_before_quit_test.m \
@@ -1287,6 +1297,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files mac_link_watchdog_test "$SLOT_DIR/apple-webview.done"
+    fi
     build_one mac_link_watchdog_test "$OUT_DIR/mac_link_watchdog_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_link_watchdog_test.m \
@@ -1330,6 +1343,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files mac_updater_test "$SLOT_DIR/apple-webview.done"
+    fi
     build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_updater_test.m \
@@ -1670,6 +1686,9 @@ PY
   if [ "$REUSE_ARCHIVE" != "1" ]; then
     (
       set -euo pipefail
+      if [ "$BUILD_ONLY" != "1" ]; then
+        wait_for_gate_files mac_syntax "$SLOT_DIR/apple-webview.done"
+      fi
       # Verify every macOS Objective-C host source compiles cleanly against a macOS 13.0 deployment target.
       SYN_PIDS=()
       SYN_FAIL=0
