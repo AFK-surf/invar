@@ -2256,6 +2256,10 @@ test "host_gpu3d: depth-only shadow target renders and differentiates shadow vs 
     ),
     "1x1 depth-only with mipmaps flag must fail",
   )
+  h3d_check(
+    hostapi::gpu3d_last_error() == hostapi::gpu3d_err_invalid,
+    "1x1 depth-only with mipmaps flag must report gpu3d_err_invalid",
+  )
   shadow1.destroy()
   let ok1 = shadow.draw_3d(ui::Gpu3dPassDesc::{
     ..ui::Gpu3dPassDesc::default(),

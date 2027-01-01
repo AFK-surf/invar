@@ -807,7 +807,10 @@ int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t n, const uint8
   return mb_host_gpu3d_pipelines_create(ids, n, frame, len);
 }
 int32_t mb_host_gpu3d_pass_run(int32_t id, int32_t w, int32_t h, int32_t flags, const uint8_t *pass, int64_t len) {
-  if ((flags & MB_GPU3D_TARGET_DEPTH_ONLY) && flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) return 0;
+  if ((flags & MB_GPU3D_TARGET_DEPTH_ONLY) && flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) {
+    gl3d_last_err = MB_GPU3D_ERR_INVALID;
+    return 0;
+  }
   return gl3d_call((GL3DRequest){.op=G3_PASS, .id=id, .w=w, .h=h, .flags=flags, .data=pass, .len=len});
 }
 void mb_host_gpu3d_buffer_destroy(int32_t id) { gl3d_release(G3_DROP_BUFFER, id); }

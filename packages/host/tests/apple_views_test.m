@@ -5196,6 +5196,7 @@ static void run_web_slow_snap_ends(void) {
 // and WebKit keep on the device under the program's is the other's no more than another app's: the first browser a
 // program opens deletes every partition it finds left to delete. The checks that count or make files in the one
 // temporary folder (run_browser_downloads, run_keep_save_path) stay together in part 4.
+static void run_web_audio_hook(void);
 enum { PARTS = 5 };
 static const struct {
   const char *name;
@@ -5204,6 +5205,7 @@ static const struct {
 } checks[] = {
 #define C(part, name) {#name, name, part}
     C(1, run),
+    C(1, run_web_audio_hook),
     C(5, run_stream_leaves),
     C(5, run_held_look),
     C(5, run_picture_of_one_window),
@@ -5243,6 +5245,142 @@ static const struct {
     C(5, run_web_slow_snap_ends),
 #undef C
 };
+
+static void run_web_audio_hook(void) {
+  NSString *hookSrc = [NSString stringWithFormat:@"%s('tok1');", MB_WEB_AUDIO_HOOK_JS];
+  JSContext *ctx = [JSContext new];
+  __block NSString *jsErr = nil;
+  ctx.exceptionHandler = ^(JSContext *c, JSValue *e) {
+    (void)c;
+    jsErr = [e toString];
+  };
+  [ctx evaluateScript:
+           @"var __timers = [], __nextTimer = 1, __iframes = [];\n"
+            "function setTimeout(fn, ms) { var id = __nextTimer++; __timers.push({id:id, fn:fn, ms:ms}); return id; }\n"
+            "function clearTimeout(id) { __timers = __timers.filter(function(t){ return t.id !== id; }); }\n"
+            "function __fireTimers() { var q = __timers.slice(); __timers.length = 0; q.forEach(function(t){ t.fn(); }); }\n"
+            "function Document() {}\n"
+            "Document.prototype.querySelectorAll = function(sel) { return sel === 'iframe' ? __iframes : []; };\n"
+            "var document = new Document();\n"
+            "function HTMLIFrameElement() {}\n"
+            "Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {\n"
+            "  get: function() { return this._cw || null; }, configurable: true\n"
+            "});\n"
+            "function AudioContext() { this.state = 'running'; this.susCalls = 0; this.resCalls = 0; this.holdSus = false; this.holdRes = false; }\n"
+            "AudioContext.prototype.suspend = function() {\n"
+            "  var self = this; self.susCalls++;\n"
+            "  if (self.holdSus) return new Promise(function(){});\n"
+            "  self.state = 'suspended'; return Promise.resolve();\n"
+            "};\n"
+            "AudioContext.prototype.resume = function() {\n"
+            "  var self = this; self.resCalls++;\n"
+            "  if (self.holdRes) return new Promise(function(){});\n"
+            "  self.state = 'running'; return Promise.resolve();\n"
+            "};\n"
+            "var window = { AudioContext: AudioContext };\n"];
+  [ctx evaluateScript:hookSrc];
+  CHECK(jsErr == nil);
+
+  // 1a. With a pre-suspend resume held by hold(2000ms), two synchronous suspend calls only invoke raw suspend once
+  //     (no stacked second Z entry), and unheard + user resume runs right after the single suspend finishes.
+  [ctx evaluateScript:
+           @"var c1 = new window.AudioContext();\n"
+            "c1.holdRes = true;\n"
+            "c1.resume();\n"
+            "c1.holdRes = false;\n"
+            "window.__invarAudio('suspend', 'tok1');\n"
+            "window.__invarAudio('suspend', 'tok1');\n"];
+  CHECK(jsErr == nil);
+  [ctx evaluateScript:@"__fireTimers();"];
+  CHECK(jsErr == nil);
+  CHECK([[ctx evaluateScript:@"c1.susCalls"] toInt32] == 1);
+  CHECK([[[ctx evaluateScript:@"c1.state"] toString] isEqualToString:@"suspended"]);
+  [ctx evaluateScript:
+           @"window.__invarAudio('unheard', 'tok1');\n"
+            "c1.resume();\n"];
+  CHECK(jsErr == nil);
+  CHECK([[ctx evaluateScript:@"c1.resCalls"] toInt32] == 2);
+  CHECK([[[ctx evaluateScript:@"c1.state"] toString] isEqualToString:@"running"]);
+
+  // 1b. After the first suspend completes, a second suspend does not re-enqueue rawSus / Z, so unheard + resume
+  //     runs immediately without waiting on hold(2000ms).
+  [ctx evaluateScript:
+           @"__timers.length = 0;\n"
+            "var c2 = new window.AudioContext();\n"
+            "window.__invarAudio('suspend', 'tok1');\n"];
+  CHECK([[ctx evaluateScript:@"c2.susCalls"] toInt32] == 1);
+  CHECK([[[ctx evaluateScript:@"c2.state"] toString] isEqualToString:@"suspended"]);
+  [ctx evaluateScript:
+           @"c2.holdSus = true;\n"
+            "window.__invarAudio('suspend', 'tok1');\n"];
+  CHECK([[ctx evaluateScript:@"c2.susCalls"] toInt32] == 1);
+  CHECK([[ctx evaluateScript:@"__timers.length"] toInt32] == 0);
+  [ctx evaluateScript:
+           @"window.__invarAudio('unheard', 'tok1');\n"
+            "c2.resume();\n"];
+  CHECK([[ctx evaluateScript:@"c2.susCalls"] toInt32] == 1);
+  CHECK([[ctx evaluateScript:@"c2.resCalls"] toInt32] == 1);
+  CHECK([[[ctx evaluateScript:@"c2.state"] toString] isEqualToString:@"running"]);
+
+  // 1c. A late-inserted same-origin iframe (whose own S === false) is still suspended on the parent's second suspend.
+  [ctx evaluateScript:
+           @"__timers.length = 0;\n"
+            "var c3 = new window.AudioContext();\n"
+            "window.__invarAudio('suspend', 'tok1');\n"];
+  CHECK([[ctx evaluateScript:@"c3.susCalls"] toInt32] == 1);
+  JSContext *childCtx = [[JSContext alloc] initWithVirtualMachine:ctx.virtualMachine];
+  childCtx.exceptionHandler = ^(JSContext *c, JSValue *e) {
+    (void)c;
+    jsErr = [e toString];
+  };
+  [childCtx evaluateScript:
+                @"var __timers = [], __nextTimer = 1;\n"
+                 "function setTimeout(fn, ms) { var id = __nextTimer++; __timers.push({id:id, fn:fn, ms:ms}); return id; }\n"
+                 "function clearTimeout(id) {}\n"
+                 "function AudioContext() { this.state = 'running'; this.susCalls = 0; this.resCalls = 0; }\n"
+                 "AudioContext.prototype.suspend = function() { this.susCalls++; this.state = 'suspended'; return Promise.resolve(); };\n"
+                 "AudioContext.prototype.resume = function() { this.resCalls++; this.state = 'running'; return Promise.resolve(); };\n"
+                 "var window = { AudioContext: AudioContext };\n"];
+  [childCtx evaluateScript:hookSrc];
+  [childCtx evaluateScript:@"var ic = new window.AudioContext();"];
+  CHECK(jsErr == nil);
+  CHECK([[childCtx evaluateScript:@"ic.susCalls"] toInt32] == 0);
+  JSValue *childWin = [childCtx evaluateScript:@"window"];
+  JSValue *iframe = [ctx evaluateScript:@"var f = new HTMLIFrameElement(); __iframes.push(f); f;"];
+  iframe[@"_cw"] = childWin;
+  [ctx evaluateScript:@"window.__invarAudio('suspend', 'tok1');"];
+  CHECK(jsErr == nil);
+  CHECK([[ctx evaluateScript:@"c3.susCalls"] toInt32] == 1);
+  CHECK([[childCtx evaluateScript:@"ic.susCalls"] toInt32] == 1);
+  CHECK([[[childCtx evaluateScript:@"ic.state"] toString] isEqualToString:@"suspended"]);
+
+  // 1d. State transitions: suspend -> suspend -> resume, suspend -> new AudioContext -> suspend,
+  //     and suspend -> explicit c.suspend() -> suspend.
+  [ctx evaluateScript:
+           @"__iframes.length = 0;\n"
+            "__timers.length = 0;\n"
+            "window.__invarAudio('resume', 'tok1');\n"];
+  CHECK([[ctx evaluateScript:@"c3.resCalls"] toInt32] == 1);
+  CHECK([[[ctx evaluateScript:@"c3.state"] toString] isEqualToString:@"running"]);
+  [ctx evaluateScript:
+           @"window.__invarAudio('suspend', 'tok1');\n"
+            "var c4 = new window.AudioContext();\n"];
+  CHECK([[ctx evaluateScript:@"c4.susCalls"] toInt32] == 1);
+  [ctx evaluateScript:@"window.__invarAudio('suspend', 'tok1');"];
+  CHECK([[ctx evaluateScript:@"c4.susCalls"] toInt32] == 1);
+  CHECK([[[ctx evaluateScript:@"c4.state"] toString] isEqualToString:@"suspended"]);
+  [ctx evaluateScript:
+           @"var c5 = new window.AudioContext();\n"
+            "c5.suspend();\n"];
+  int32_t c5Pre = [[ctx evaluateScript:@"c5.susCalls"] toInt32];
+  [ctx evaluateScript:@"window.__invarAudio('suspend', 'tok1');"];
+  [ctx evaluateScript:@"window.__invarAudio('resume', 'tok1');"];
+  CHECK([[ctx evaluateScript:@"c5.susCalls"] toInt32] == c5Pre);
+  CHECK([[ctx evaluateScript:@"c5.resCalls"] toInt32] == 0);
+  CHECK([[[ctx evaluateScript:@"c5.state"] toString] isEqualToString:@"suspended"]);
+  // Cleanly leave the hook un-suspended and assert no JS exceptions.
+  CHECK(jsErr == nil);
+}
 
 // apple_views_test [--part 1|2|3|4|5]: every check without it
 int main(int argc, char **argv) {
