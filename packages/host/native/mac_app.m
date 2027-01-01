@@ -9126,11 +9126,81 @@ typedef struct {
   BOOL dark;
 } MBTrayPlace;
 
+// AppKit widens or narrows an NSStatusItem window while keeping origin.x fixed until
+// WindowServer shifts it back to its right edge. Anchor the right edge across the resize
+// so tray_read_place stays aligned during the transition.
+static BOOL tray_resize_pending = NO;
+static __weak NSWindow *tray_resize_pending_win = nil;
+static CGFloat tray_resize_anchor_right = 0.0;
+static NSRect tray_resize_pending_frame = { {0, 0}, {0, 0} };
+static uint64_t tray_resize_pending_ns = 0;
+static const uint64_t TRAY_RESIZE_PENDING_TTL_NS = 1ULL * NSEC_PER_SEC;
+static uint64_t (*tray_place_now_ns_fn)(void) = NULL;
+
+static uint64_t tray_place_now_ns(void) {
+  return tray_place_now_ns_fn ? tray_place_now_ns_fn() : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static void tray_resize_clear(void) {
+  tray_resize_pending = NO;
+  tray_resize_pending_win = nil;
+  tray_resize_anchor_right = 0.0;
+  tray_resize_pending_frame = NSZeroRect;
+  tray_resize_pending_ns = 0;
+}
+
+static BOOL tray_resize_pending_matches(NSWindow *bw, uint64_t now) {
+  return tray_resize_pending && bw && tray_resize_pending_win == bw &&
+         NSEqualRects(bw.frame, tray_resize_pending_frame) &&
+         now >= tray_resize_pending_ns &&
+         now - tray_resize_pending_ns <= TRAY_RESIZE_PENDING_TTL_NS;
+}
+
+static BOOL tray_resize_begin(NSStatusBarButton *btn, CGFloat *out_anchor_right) {
+  if (!btn || !out_anchor_right) return NO;
+  if (NSApp && NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) return NO;
+  NSWindow *bw = btn.window;
+  if (!bw) return NO;
+  NSRect f = bw.frame;
+  if (NSIsEmptyRect(f)) return NO;
+  NSScreen *sc = bw.screen;
+  if (!sc || NSMinX(f) <= NSMinX(sc.frame) + 1.0) return NO;
+  uint64_t now = tray_place_now_ns();
+  *out_anchor_right = tray_resize_pending_matches(bw, now) ? tray_resize_anchor_right : NSMaxX(f);
+  return YES;
+}
+
+static void tray_resize_end(NSStatusBarButton *btn, BOOL have_anchor, CGFloat anchor_right) {
+  NSWindow *bw = btn ? btn.window : nil;
+  if (!have_anchor || !bw) {
+    tray_resize_clear();
+    return;
+  }
+  NSRect after = bw.frame;
+  if (fabs(NSMaxX(after) - anchor_right) > 0.5) {
+    tray_resize_pending = YES;
+    tray_resize_pending_win = bw;
+    tray_resize_anchor_right = anchor_right;
+    tray_resize_pending_frame = after;
+    tray_resize_pending_ns = tray_place_now_ns();
+  } else {
+    tray_resize_clear();
+  }
+}
+
 static BOOL tray_read_place(NSStatusBarButton *btn, MBTrayPlace *out, BOOL require_window) {
   if (!btn || !out) return NO;
   NSWindow *bw = btn.window;
   if (require_window && !bw) return NO;
   NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+  if (bw && tray_resize_pending) {
+    uint64_t now = tray_place_now_ns();
+    if (tray_resize_pending_matches(bw, now)) {
+      sr_cocoa.origin.x += (tray_resize_anchor_right - NSMaxX(bw.frame));
+    } else {
+      tray_resize_clear();
+    }
+  }
   NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
   NSRect vf_cocoa = sc ? sc.visibleFrame : NSZeroRect;
   out->sr = cocoa_to_top_left(sr_cocoa);
@@ -9708,6 +9778,8 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
       tray_top_line = top_line;
       tray_bottom_line = bottom_line;
       if (tray_overlay_image) return;
+      CGFloat anchor_right = 0.0;
+      BOOL have_anchor = tray_resize_begin(button, &anchor_right);
       if (top_line.length || bottom_line.length) {
         tray_draw_lines(button, top_line, bottom_line);
       } else {
@@ -9715,6 +9787,7 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
         button.title = tray_base_title;
         if (tray_explicit_length <= 0) tray_item.length = NSVariableStatusItemLength;
       }
+      tray_resize_end(button, have_anchor, anchor_right);
     };
     if (NSThread.isMainThread) update();
     else dispatch_async(dispatch_get_main_queue(), update);
@@ -9796,6 +9869,9 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
     }
 
     // All validation passed; apply atomically.
+    BOOL may_resize = has_icon || has_length;
+    CGFloat anchor_right = 0.0;
+    BOOL have_anchor = may_resize ? tray_resize_begin(btn, &anchor_right) : NO;
     if (has_icon) {
       if (clear_icon) {
         tray_overlay_image = nil;
@@ -9812,6 +9888,9 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
     if (has_length) {
       tray_explicit_length = want_length > 0.0 ? (CGFloat)want_length : 0.0;
       tray_item.length = want_length > 0.0 ? (CGFloat)want_length : NSVariableStatusItemLength;
+    }
+    if (may_resize) {
+      tray_resize_end(btn, have_anchor, anchor_right);
     }
     if (has_pressed) {
       tray_set_pressed_hold(want_pressed);
@@ -10166,6 +10245,8 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   tray_base_image = base_img;
   tray_base_title = base_title;
   tray_base_a11y_desc = a11y_name;
+  CGFloat anchor_right = 0.0;
+  BOOL have_anchor = tray_resize_begin(btn, &anchor_right);
   if (tray_overlay_image) {
     NSString *desc = btn.toolTip.length ? btn.toolTip : (tray_base_title.length ? tray_base_title : tray_base_a11y_desc);
     tray_overlay_image.accessibilityDescription = desc.length ? desc : nil;
@@ -10174,6 +10255,7 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   } else {
     tray_restore_base(btn);
   }
+  tray_resize_end(btn, have_anchor, anchor_right);
   tray_hover_switch_button(btn);
   tray_hover_reconcile();
 }
@@ -10232,6 +10314,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
 
   if (mac_tray) {
     if (!tray_item) {
+      tray_resize_clear();
       tray_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     }
     NSStatusBarButton *btn = tray_item.button;
@@ -10295,6 +10378,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     tray_right_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
+    tray_resize_clear();
     // (no tray icon to bring the window back by: the app back in the Dock, whose icon does)
     mac_tray_promote();
     tray_base_image = nil;
