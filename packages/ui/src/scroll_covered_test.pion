@@ -53,6 +53,6 @@ test "scroll covered: what the keys come to rests under the bar over a column's 
     t.frames(30, ms=16.0)
   }
   let (row, _, foot) = scv_keyed(t)
-  debug_assert((foot - 844.0).abs() < 0.5, "with none there: \{row} down to \{foot} of 844")
+  debug_assert((foot - 820.0).abs() < 0.5, "with none there: \{row} down to \{foot} of 844 (clear of 24pt bottom fade)")
   t.dispose()
 }

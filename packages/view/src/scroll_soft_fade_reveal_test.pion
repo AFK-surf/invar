@@ -1,0 +1,646 @@
+// Soft edge fade avoidance in `View::scrolls`' `.shows_with_ring`: default fading containers
+// keep revealed items clear of active `scroll_soft_most` (24pt) edge fades, snap cleanly to `top_min`
+// / `most` near ends, leave items already inside the clear safe zone untouched, degrade smoothly on
+// narrow viewports and oversized items without oscillating, and leave `fades=false`, `rows_list=true`,
+// and custom `View::fades(...)` unchanged.
+
+///|
+fn sf_near(got : Double, want : Double, what : String) -> Unit {
+  if got.is_nan() || want.is_nan() || (got - want).abs() > 0.01 {
+    abort("scroll_soft_fade_reveal: \{what}: got \{got}, want \{want}")
+  }
+}
+
+///|
+/// Builds a scroller (`across` horizontal or vertical) of size `vp` holding `count` rigid items of
+/// length `item_len`. `mode`: 0 = default soft fades, 1 = fades=false, 2 = custom View::fades,
+/// 3 = Scroll::list() (vertical only).
+fn sf_build(
+  across : Bool,
+  rtl : Bool,
+  vp : Double,
+  count : Int,
+  item_len : Double,
+  mode : Int,
+  top_cov~ : Double = 0.0,
+  foot_cov~ : Double = 0.0,
+) -> (Tree, Scroll, View, Array[View]) {
+  let s = if mode == 3 {
+    Scroll::list()
+  } else if across {
+    Scroll::across()
+  } else {
+    Scroll::new()
+  }
+  let items : Array[View] = []
+  let port_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    if rtl {
+      root.dir(Some(Direction::Rtl)) |> ignore
+    }
+    root.box(fn(port : View) {
+      port_ref.v = Some(port)
+      if across {
+        port.width(Some(vp)).height(Some(44.0)).rigid() |> ignore
+      } else {
+        port.width(Some(200.0)).height(Some(vp)).rigid() |> ignore
+      }
+      if mode == 2 {
+        let f = if across { (12.0, 0.0, 12.0, 0.0) } else { (0.0, 12.0, 0.0, 12.0) }
+        port.fades(f) |> ignore
+      }
+      port.scrolls(
+        s,
+        fn(body : View) {
+          body.row(across) |> ignore
+          for _ in 0..<count {
+            let v = body.box(fn(it : View) {
+              if across {
+                it.width(Some(item_len)).height(Some(36.0)).rigid() |> ignore
+              } else {
+                it.width(Some(200.0)).height(Some(item_len)).rigid() |> ignore
+              }
+            })
+            items.push(v)
+          }
+        },
+        fades=mode != 1,
+        top_covered=fn() { top_cov },
+        foot_covered=fn() { foot_cov },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(if across { vp } else { 200.0 }, if across { 44.0 } else { vp }, now=0.0) |> ignore
+  match port_ref.v {
+    Some(p) => (tree, s, p, items)
+    None => abort("missing scroll port")
+  }
+}
+
+test "soft fade reveal: horizontal row LTR and RTL avoid 24pt fades and snap at ends" {
+  for rtl in [false, true] {
+    let (tree, s, port, items) = sf_build(true, rtl, 200.0, 10, 50.0, 0)
+    // Content 500pt, viewport 200pt, most 300pt.
+    sf_near(s.most(), 300.0, "rtl=\{rtl} most")
+
+    // Item 5 spans content [250, 300]: from x=0, foot=300 > 200-24=176 -> x=124.
+    tree.show_in_sight(items[5].id())
+    tree.frame(200.0, 44.0, now=16.0) |> ignore
+    sf_near(s.at(tree), 124.0, "rtl=\{rtl} middle item clears end fade")
+    let (fl, _, fr, _) = tree.fades_of(port.id())
+    sf_near(fl, 24.0, "rtl=\{rtl} left fade active at 124")
+    sf_near(fr, 24.0, "rtl=\{rtl} right fade active at 124")
+    // Calling show_in_sight again on the same item must not move.
+    tree.show_in_sight(items[5].id())
+    tree.frame(200.0, 44.0, now=32.0) |> ignore
+    sf_near(s.at(tree), 124.0, "rtl=\{rtl} idempotent after clearing end fade")
+
+    // Item 2 spans [100, 150]: from x=124, top=-24 < 24 -> x=76 (top'=24).
+    tree.show_in_sight(items[2].id())
+    tree.frame(200.0, 44.0, now=48.0) |> ignore
+    sf_near(s.at(tree), 76.0, "rtl=\{rtl} middle item clears start fade")
+
+    // First item spans [0, 50]: from x=76, snaps to 0 so fade_a == 0.
+    tree.show_in_sight(items[0].id())
+    tree.frame(200.0, 44.0, now=64.0) |> ignore
+    sf_near(s.at(tree), 0.0, "rtl=\{rtl} first item snaps to 0")
+    let (fl0, _, fr0, _) = tree.fades_of(port.id())
+    sf_near(if rtl { fr0 } else { fl0 }, 0.0, "rtl=\{rtl} start fade is 0 at offset 0")
+
+    // Last item spans [450, 500]: from x=0, snaps to most=300 so fade_b == 0.
+    tree.show_in_sight(items[9].id())
+    tree.frame(200.0, 44.0, now=80.0) |> ignore
+    sf_near(s.at(tree), 300.0, "rtl=\{rtl} last item snaps to most")
+    let (fl1, _, fr1, _) = tree.fades_of(port.id())
+    sf_near(if rtl { fl1 } else { fr1 }, 0.0, "rtl=\{rtl} end fade is 0 at most")
+
+    // Already clear at x=8: item 1 spans [50, 100] -> viewport [42, 92], clear of [8, 176].
+    s.put(8.0)
+    tree.frame(200.0, 44.0, now=96.0) |> ignore
+    tree.show_in_sight(items[1].id())
+    tree.frame(200.0, 44.0, now=112.0) |> ignore
+    sf_near(s.at(tree), 8.0, "rtl=\{rtl} clear item at x=8 does not scroll")
+    tree.dispose()
+  }
+}
+
+test "soft fade reveal: vertical column avoids fades, snaps ends, and respects x=8 safe zone" {
+  let (tree, s, port, items) = sf_build(false, false, 200.0, 10, 50.0, 0)
+  // Item 5 spans [250, 300]: clears 24pt bottom fade -> 300 - 176 = 124.
+  tree.show_in_sight(items[5].id())
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s.at(tree), 124.0, "middle item clears bottom fade")
+
+  // Item 2 spans [100, 150]: clears 24pt top fade -> 100 - 24 = 76.
+  tree.show_in_sight(items[2].id())
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s.at(tree), 76.0, "middle item clears top fade")
+
+  // Near-start item [0, 50] from x=76 snaps to 0 (top fade == 0).
+  tree.show_in_sight(items[0].id())
+  tree.frame(200.0, 200.0, now=48.0) |> ignore
+  sf_near(s.at(tree), 0.0, "first item snaps to 0")
+  sf_near(tree.fades_of(port.id()).1, 0.0, "top fade is 0 at offset 0")
+
+  // Near-end item [450, 500] snaps to most=300 (bottom fade == 0).
+  tree.show_in_sight(items[9].id())
+  tree.frame(200.0, 200.0, now=64.0) |> ignore
+  sf_near(s.at(tree), 300.0, "last item snaps to most")
+  sf_near(tree.fades_of(port.id()).3, 0.0, "bottom fade is 0 at most")
+
+  // At x=8, fade_a=8 and item 1 is at [42, 92] inside [8, 176]: must not scroll.
+  s.put(8.0)
+  tree.frame(200.0, 200.0, now=80.0) |> ignore
+  tree.show_in_sight(items[1].id())
+  tree.frame(200.0, 200.0, now=96.0) |> ignore
+  sf_near(s.at(tree), 8.0, "clear item at x=8 does not scroll")
+
+  // At x=8, item 0 spans [-8, 42]: enters start fade -> snaps to 0.
+  tree.show_in_sight(items[0].id())
+  tree.frame(200.0, 200.0, now=112.0) |> ignore
+  sf_near(s.at(tree), 0.0, "start-faded item at x=8 snaps to 0")
+  tree.dispose()
+}
+
+test "soft fade reveal: fades=false, custom fades, and Scroll::list stay unchanged" {
+  // mode 1: fades=false, mode 2: custom View::fades, mode 3: Scroll::list (rows_list=true)
+  for mode in [1, 2, 3] {
+    let (tree, s, _, items) = sf_build(false, false, 200.0, 10, 50.0, mode)
+    tree.show_in_sight(items[5].id())
+    tree.frame(200.0, 200.0, now=16.0) |> ignore
+    sf_near(s.at(tree), 100.0, "mode=\{mode} end reveal flush at 200")
+    tree.show_in_sight(items[2].id())
+    tree.frame(200.0, 200.0, now=32.0) |> ignore
+    sf_near(s.at(tree), 100.0, "mode=\{mode} start reveal flush at 0")
+    tree.dispose()
+  }
+  // Horizontal fades=false and custom fades stay unchanged too.
+  for mode in [1, 2] {
+    let (tree, s, _, items) = sf_build(true, false, 200.0, 10, 50.0, mode)
+    tree.show_in_sight(items[5].id())
+    tree.frame(200.0, 44.0, now=16.0) |> ignore
+    sf_near(s.at(tree), 100.0, "across mode=\{mode} end reveal flush at 200")
+    tree.dispose()
+  }
+}
+
+test "soft fade reveal: narrow viewport and oversized item degrade smoothly without oscillation" {
+  // Narrow viewport (44pt <= 2 * 24pt) with 20pt items: spare=24 -> pad_a=12, pad_b=12.
+  let (t1, s1, _, items1) = sf_build(true, false, 44.0, 10, 20.0, 0)
+  // Item 5 spans [100, 120] -> centered at [12, 32] => x = 88.
+  t1.show_in_sight(items1[5].id())
+  t1.frame(44.0, 44.0, now=16.0) |> ignore
+  sf_near(s1.at(t1), 88.0, "narrow viewport centers fitting item")
+  t1.show_in_sight(items1[5].id())
+  t1.frame(44.0, 44.0, now=32.0) |> ignore
+  sf_near(s1.at(t1), 88.0, "narrow viewport idempotent")
+  t1.dispose()
+
+  // Oversized item (60pt > 44pt viewport): leading edge wins, no oscillation.
+  let (t2, s2, _, items2) = sf_build(false, false, 44.0, 6, 60.0, 0)
+  // Item 2 spans [120, 180] -> leading edge at 0 => x = 120.
+  t2.show_in_sight(items2[2].id())
+  t2.frame(200.0, 44.0, now=16.0) |> ignore
+  sf_near(s2.at(t2), 120.0, "oversized item keeps leading edge")
+  t2.show_in_sight(items2[2].id())
+  t2.frame(200.0, 44.0, now=32.0) |> ignore
+  sf_near(s2.at(t2), 120.0, "oversized item idempotent")
+  t2.dispose()
+}
+
+test "soft fade reveal: partial cover adds only remaining clearance and full cover adds none" {
+  // Partial covers (10pt each): remaining fade clearance is 14pt each.
+  let (t1, s1, _, items1) = sf_build(false, false, 200.0, 10, 50.0, 0, top_cov=10.0, foot_cov=10.0)
+  // Item 5 spans [250, 300]: safe_foot = 190 - 14 = 176 -> x = 124.
+  t1.show_in_sight(items1[5].id())
+  t1.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s1.at(t1), 124.0, "partial foot cover clears 24pt fade without double-padding")
+  // Item 2 spans [100, 150]: safe_top = 10 + 14 = 24 -> x = 76.
+  t1.show_in_sight(items1[2].id())
+  t1.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s1.at(t1), 76.0, "partial top cover clears 24pt fade without double-padding")
+  t1.dispose()
+
+  // Full covers (40pt each >= 24pt): fade is hidden under cover, so 0pt extra margin.
+  let (t2, s2, _, items2) = sf_build(false, false, 200.0, 10, 50.0, 0, top_cov=40.0, foot_cov=40.0)
+  // Item 5 spans [250, 300]: safe_foot = 160 -> x = 140.
+  t2.show_in_sight(items2[5].id())
+  t2.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s2.at(t2), 140.0, "full foot cover adds zero extra fade margin")
+  // Item 2 spans [100, 150]: safe_top = 40 -> x = 60.
+  t2.show_in_sight(items2[2].id())
+  t2.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s2.at(t2), 60.0, "full top cover adds zero extra fade margin")
+  t2.dispose()
+}
+
+test "soft fade reveal: tucked non-list header stays shut when dodging a start fade" {
+  let s = Scroll::new()
+  let rows : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(120.0).rigid().scrolls(s, fn(body : View) {
+        body.box(fn(bar : View) {
+          bar.height(60.0).rigid() |> ignore
+          rows.push(bar)
+          s.tucks(bar, fn() { 0.0 })
+        })
+        body.box(fn(r : View) {
+          r.height(40.0).rigid() |> ignore
+          rows.push(r)
+        })
+        body.box(fn(v : View) { v.height(300.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 120.0, now=0.0) |> ignore
+  tree.frame(200.0, 120.0, now=16.0) |> ignore
+  sf_near(s.at(tree), 60.0, "tucked bar shut at 60")
+  // Scroll down past the tucked bar so row 1 ([60, 100]) enters the start fade.
+  s.put(70.0)
+  tree.frame(200.0, 120.0, now=32.0) |> ignore
+  tree.show_in_sight(rows[1].id())
+  tree.frame(200.0, 120.0, now=48.0) |> ignore
+  sf_near(s.at(tree), 60.0, "row 1 snaps to top_min=60 without opening tucked bar")
+  // Explicitly showing the tucked bar itself still opens it to 0.
+  tree.show_in_sight(rows[0].id())
+  tree.frame(200.0, 120.0, now=64.0) |> ignore
+  sf_near(s.at(tree), 0.0, "showing tucked bar opens it to 0")
+  tree.dispose()
+}
+
+test "soft fade reveal: holds_now clears the 24pt bottom fade when the viewport shrinks" {
+  let s = Scroll::new()
+  let h = signals::signal(140.0)
+  let target : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(fn() { Some(h.get()) }).rigid().scrolls(s, fn(body : View) {
+        body.box(fn(v : View) { v.height(80.0).rigid() |> ignore })
+        body.box(fn(v : View) {
+          v.height(30.0).rigid().focusable(true) |> ignore
+          target.v = Some(v.id())
+        })
+        body.box(fn(v : View) { v.height(200.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 140.0, now=0.0) |> ignore
+  // Target spans [80, 110]: clear of [0, 116] (fade_b = 24), stays at 0.
+  debug_assert(tree.focus_to(target.v, visible=true, show_in_sight=true), "focus target")
+  tree.frame(200.0, 140.0, now=16.0) |> ignore
+  sf_near(s.at(tree), 0.0, "clear before shrink")
+  // Shrink to 120: target [80, 110] is inside [0, 120] geometrically, but inside the 24pt bottom fade [96, 120].
+  h.set(120.0)
+  tree.frame(200.0, 120.0, now=32.0) |> ignore
+  sf_near(s.at(tree), 14.0, "resize reveals target past bottom fade")
+  tree.dispose()
+}
+
+test "soft fade reveal: closed-form interval moves minimally near ends and from endpoints" {
+  // Content 500pt, viewport 200pt, most 300pt.
+  let (tree, s, _, items) = sf_build(false, false, 200.0, 1, 500.0, 0)
+  let target = items[0].id()
+  // P1-1a: at x=4, within=(21, 181) shows as [17, 177]; clear zone is [4, 176], so move 4 -> 5.
+  s.put(4.0)
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  tree.show_in_sight(target, within=fn() { Some((21.0, 181.0)) })
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s.at(tree), 5.0, "near-start moves 4 -> 5, never backwards to 1")
+  // Already in [5.0, 10.5]: idempotent.
+  tree.show_in_sight(target, within=fn() { Some((21.0, 181.0)) })
+  tree.frame(200.0, 200.0, now=48.0) |> ignore
+  sf_near(s.at(tree), 5.0, "near-start idempotent at 5")
+
+  // P1-1b: mirror near end: at x=296, within=(319, 479) shows as [23, 183] -> move 296 -> 295.
+  s.put(296.0)
+  tree.frame(200.0, 200.0, now=64.0) |> ignore
+  tree.show_in_sight(target, within=fn() { Some((319.0, 479.0)) })
+  tree.frame(200.0, 200.0, now=80.0) |> ignore
+  sf_near(s.at(tree), 295.0, "near-end moves 296 -> 295, never backwards to 299")
+
+  // P1-1c: at x=0, within=(17, 177) -> move 0 -> 1.
+  s.put(0.0)
+  tree.frame(200.0, 200.0, now=96.0) |> ignore
+  tree.show_in_sight(target, within=fn() { Some((17.0, 177.0)) })
+  tree.frame(200.0, 200.0, now=112.0) |> ignore
+  sf_near(s.at(tree), 1.0, "from start endpoint moves 0 -> 1")
+
+  // P1-1d: at x=300, within=(323, 483) -> move 300 -> 299.
+  s.put(300.0)
+  tree.frame(200.0, 200.0, now=128.0) |> ignore
+  tree.show_in_sight(target, within=fn() { Some((323.0, 483.0)) })
+  tree.frame(200.0, 200.0, now=144.0) |> ignore
+  sf_near(s.at(tree), 299.0, "from end endpoint moves 300 -> 299")
+  tree.dispose()
+}
+
+test "soft fade reveal: tucked non-list header stays shut without a ring (before=0)" {
+  let s = Scroll::new()
+  let rows : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s, fn(body : View) {
+        body.box(fn(bar : View) {
+          bar.height(60.0).rigid() |> ignore
+          rows.push(bar)
+          s.tucks(bar, fn() { 0.0 })
+        })
+        body.box(fn(content : View) {
+          content.height(500.0).rigid() |> ignore
+          rows.push(content)
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s.at(tree), 60.0, "tucked bar shut at 60")
+  // P1-2: content starts at 60; within=(17, 177) inside content is [77, 237] -> moves 60 -> 61, never opens header.
+  tree.show_in_sight(rows[1].id(), within=fn() { Some((17.0, 177.0)) })
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s.at(tree), 61.0, "moves 60 -> 61 without opening tucked header")
+  debug_assert(s.tuck_height() == 60.0, "tucked header remains shut")
+  // Even a target starting at top_min=60 and spanning 190pt keeps the header shut.
+  s.put(60.0)
+  tree.frame(200.0, 200.0, now=48.0) |> ignore
+  tree.show_in_sight(rows[1].id(), within=fn() { Some((0.0, 190.0)) })
+  tree.frame(200.0, 200.0, now=64.0) |> ignore
+  debug_assert(s.at(tree) >= 60.0 && s.tuck_height() == 60.0, "target at bound keeps header shut: at=\{s.at(tree)}")
+  tree.dispose()
+}
+
+test "soft fade reveal: pixel grid convergence has zero 1px oscillation with or without ring" {
+  // P1-3a: viewport 200, pixel_grid=1, ring target [124.75, 276.25] => [lo_y, hi_y]=[100.25, 100.75] (no whole pixel).
+  let s1 = Scroll::new()
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t1 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s1, fn(body : View) {
+        body.box(fn(sp : View) { sp.height(126.75).rigid() |> ignore })
+        body.box(fn(it : View) {
+          box_ref.v = Some(it)
+          it.height(147.5).rigid().focusable(true).focus_ring(Some((1.0, 1.0, 0x2288ffffL))) |> ignore
+        })
+        body.box(fn(sp : View) { sp.height(225.75).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t1.pixel_grid = 1.0
+  t1.frame(200.0, 200.0, now=0.0) |> ignore
+  let it = match box_ref.v { Some(v) => v, None => abort("missing item") }
+  debug_assert(t1.focus_to(Some(it.id()), visible=true, show_in_sight=true), "focus ring item")
+  t1.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s1.at(t1), 100.0, "no whole pixel in [100.25, 100.75] picks leading 100")
+  for i in 1..<6 {
+    t1.show_in_sight(it.id(), holds=fn() { true })
+    t1.frame(200.0, 200.0, now=16.0 + i.to_double() * 16.0) |> ignore
+    sf_near(s1.at(t1), 100.0, "repeated reveal stays at 100 (step \{i})")
+  }
+  s1.put(101.0)
+  t1.frame(200.0, 200.0, now=128.0) |> ignore
+  t1.show_in_sight(it.id(), holds=fn() { true })
+  t1.frame(200.0, 200.0, now=144.0) |> ignore
+  sf_near(s1.at(t1), 100.0, "from 101 settles to the same fixed point 100")
+  t1.dispose()
+
+  // P1-3b: no ring, narrow viewport 45, target [113, 133], pixel_grid=1.
+  let s2 = Scroll::new()
+  let narrow_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t2 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(45.0).rigid().scrolls(s2, fn(body : View) {
+        body.box(fn(sp : View) { sp.height(113.0).rigid() |> ignore })
+        body.box(fn(it : View) {
+          narrow_ref.v = Some(it)
+          it.height(20.0).rigid() |> ignore
+        })
+        body.box(fn(sp : View) { sp.height(267.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t2.pixel_grid = 1.0
+  t2.frame(200.0, 45.0, now=0.0) |> ignore
+  let nit = match narrow_ref.v { Some(v) => v, None => abort("missing narrow item") }
+  t2.show_in_sight(nit.id())
+  t2.frame(200.0, 45.0, now=16.0) |> ignore
+  let landed = s2.at(t2)
+  sf_near(landed, 100.0, "narrow viewport no-ring lands on deterministic pixel 100")
+  for i in 1..<6 {
+    t2.show_in_sight(nit.id())
+    t2.frame(200.0, 45.0, now=16.0 + i.to_double() * 16.0) |> ignore
+    sf_near(s2.at(t2), landed, "narrow viewport no-ring idempotent (step \{i})")
+  }
+  t2.dispose()
+}
+
+test "soft fade reveal: post-scrolls fades override disables fade avoidance" {
+  // Both Live::Is and Live::By overrides after `.scrolls(...)` clear bound_soft_fades.
+  for live_by in [false, true] {
+    let s = Scroll::new()
+    let items : Array[View] = []
+    let f_sig = signals::signal((0.0, 0.0, 0.0, 0.0))
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(port : View) {
+        port.width(200.0).height(200.0).rigid().scrolls(s, fn(body : View) {
+          for _ in 0..<10 {
+            items.push(body.box(fn(it : View) { it.width(200.0).height(50.0).rigid() |> ignore }))
+          }
+        }) |> ignore
+        if live_by {
+          port.fades(Live::By(fn() { f_sig.get() })) |> ignore
+        } else {
+          port.fades((0.0, 0.0, 0.0, 0.0)) |> ignore
+        }
+      })
+      |> ignore
+    })
+    tree.frame(200.0, 200.0, now=0.0) |> ignore
+    // Item 5 spans [250, 300]; without soft fades, flush reveal lands at 100 (not 124).
+    tree.show_in_sight(items[5].id())
+    tree.frame(200.0, 200.0, now=16.0) |> ignore
+    sf_near(s.at(tree), 100.0, "post-scrolls fades override (live_by=\{live_by}) reveals flush at 100")
+    tree.dispose()
+  }
+}
+
+test "soft fade reveal: holds_now works in signals::batch and keeps custom fades 0.5 tolerance" {
+  // P2-2a: default soft-fade scroller shrunk inside signals::batch before rare.fades refreshes.
+  let s1 = Scroll::new()
+  let h1 = signals::signal(240.0)
+  let target1 : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t1 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(fn() { Some(h1.get()) }).rigid().scrolls(s1, fn(body : View) {
+        body.box(fn(v : View) { v.height(150.0).rigid() |> ignore })
+        body.box(fn(v : View) {
+          v.height(40.0).rigid().focusable(true) |> ignore
+          target1.v = Some(v.id())
+        })
+        body.box(fn(v : View) { v.height(50.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t1.frame(200.0, 240.0, now=0.0) |> ignore
+  debug_assert(t1.focus_to(target1.v, visible=true, show_in_sight=true), "focus batch target")
+  t1.frame(200.0, 240.0, now=16.0) |> ignore
+  sf_near(s1.at(t1), 0.0, "batch target starts at 0")
+  signals::batch(fn() {
+    h1.set(200.0)
+    t1.frame(200.0, 200.0, now=32.0) |> ignore
+    sf_near(s1.at(t1), 14.0, "batch shrink clears 24pt bottom fade on same frame")
+  })
+  t1.frame(200.0, 200.0, now=48.0) |> ignore
+  sf_near(s1.at(t1), 14.0, "batch shrink stays at 14 on next frame")
+  t1.dispose()
+
+  // P2-2b: custom View::fades keeps original 0.5pt tolerance in holds_now.
+  let s2 = Scroll::new()
+  let h2 = signals::signal(140.0)
+  let target2 : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t2 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(fn() { Some(h2.get()) }).rigid().fades((0.0, 12.0, 0.0, 12.0)).scrolls(s2, fn(body : View) {
+        body.box(fn(v : View) { v.height(80.0).rigid() |> ignore })
+        body.box(fn(v : View) {
+          v.height(30.0).rigid().focusable(true) |> ignore
+          target2.v = Some(v.id())
+        })
+        body.box(fn(v : View) { v.height(200.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t2.frame(200.0, 140.0, now=0.0) |> ignore
+  debug_assert(t2.focus_to(target2.v, visible=true, show_in_sight=true), "focus custom target")
+  t2.frame(200.0, 140.0, now=16.0) |> ignore
+  // Shrink to 109.7: target [80, 110] is 0.3pt past vh (within original 0.5pt tolerance).
+  h2.set(109.7)
+  t2.frame(200.0, 109.7, now=32.0) |> ignore
+  sf_near(s2.at(t2), 0.0, "custom fades keeps 0.5pt holds_now tolerance")
+  t2.dispose()
+}
+
+test "soft fade reveal: fractional most with pixel_grid converges without 1px oscillation" {
+  // R3 P1-1: viewport 200, content 300.75 (most=100.75), pixel_grid=1, within=[101, 300.75].
+  let s = Scroll::new()
+  let content_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s, fn(body : View) {
+        content_ref.v = Some(body.box(fn(c : View) { c.height(300.75).rigid() |> ignore }))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.pixel_grid = 1.0
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  sf_near(s.most(), 100.75, "fractional most is 100.75")
+  let c = match content_ref.v { Some(v) => v, None => abort("missing content") }
+  s.put(100.0)
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  tree.show_in_sight(c.id(), within=fn() { Some((101.0, 300.75)) })
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  let settled = s.at(tree)
+  sf_near(settled, 100.75, "moves to clamped endpoint 100.75 (drawn at 101)")
+  for i in 1..<6 {
+    tree.show_in_sight(c.id(), within=fn() { Some((101.0, 300.75)) })
+    tree.frame(200.0, 200.0, now=32.0 + i.to_double() * 16.0) |> ignore
+    sf_near(s.at(tree), settled, "repeated reveal stays fixed at \{settled} (step \{i})")
+  }
+  tree.dispose()
+}
+
+test "soft fade reveal: target inside tucked header opens in one step with or without cover" {
+  // R3 P1-2A: header 60, tuck cover=20, top_covered=20, shut at 40, target [40, 60] => opens to 20.
+  let s1 = Scroll::new()
+  let rows1 : Array[View] = []
+  let t1 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s1, fn(body : View) {
+        body.box(fn(bar : View) {
+          bar.height(60.0).rigid() |> ignore
+          rows1.push(bar)
+          s1.tucks(bar, fn() { 20.0 })
+        })
+        body.box(fn(content : View) { content.height(400.0).rigid() |> ignore })
+      }, top_covered=fn() { 20.0 })
+      |> ignore
+    })
+    |> ignore
+  })
+  t1.frame(200.0, 200.0, now=0.0) |> ignore
+  t1.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s1.at(t1), 40.0, "tucked bar shut at 40 with cover=20")
+  t1.show_in_sight(rows1[0].id(), within=fn() { Some((40.0, 60.0)) })
+  t1.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s1.at(t1), 20.0, "opens header in one step to expose [40, 60] below top_covered=20")
+  t1.dispose()
+
+  // R3 P1-2B: header 60, cover=0, shut at 60, target [30, 50] => opens straight to 15 in one step.
+  let s2 = Scroll::new()
+  let rows2 : Array[View] = []
+  let t2 = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s2, fn(body : View) {
+        body.box(fn(bar : View) {
+          bar.height(60.0).rigid() |> ignore
+          rows2.push(bar)
+          s2.tucks(bar, fn() { 0.0 })
+        })
+        body.box(fn(content : View) { content.height(400.0).rigid() |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t2.frame(200.0, 200.0, now=0.0) |> ignore
+  t2.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s2.at(t2), 60.0, "tucked bar shut at 60 with cover=0")
+  t2.show_in_sight(rows2[0].id(), within=fn() { Some((30.0, 50.0)) })
+  t2.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s2.at(t2), 15.0, "opens header and clears top fade in one step to 15")
+  t2.dispose()
+}
+
+test "soft fade reveal: empty soft pixel interval respects hard cover bounds" {
+  // R3 P2-1: viewport 200, foot_covered=40 (vh=160), pixel_grid=1, target [124.75, 260.75].
+  // Soft interval collapses to 100.75 (no whole pixel); hard bound requires >= 100.75 -> 101.
+  let s = Scroll::new()
+  let content_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(port : View) {
+      port.width(200.0).height(200.0).rigid().scrolls(s, fn(body : View) {
+        content_ref.v = Some(body.box(fn(c : View) { c.height(500.0).rigid() |> ignore }))
+      }, foot_covered=fn() { 40.0 })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.pixel_grid = 1.0
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let c = match content_ref.v { Some(v) => v, None => abort("missing content") }
+  tree.show_in_sight(c.id(), within=fn() { Some((124.75, 260.75)) })
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  sf_near(s.at(tree), 101.0, "picks 101 to keep target clear of foot_covered=40")
+  tree.show_in_sight(c.id(), within=fn() { Some((124.75, 260.75)) })
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  sf_near(s.at(tree), 101.0, "idempotent at 101")
+  tree.dispose()
+}

@@ -36,7 +36,7 @@ test "scroll keyboard inset: full-height scroll view does not subtract kb from s
   kb_near(s.at(tree), 0.0, "in-view control inside [0, 508] stays at 0")
   debug_assert(tree.focus_to(Some(b), visible=true), "focus below")
   let _ = tree.frame(390.0, 508.0, now=32.0)
-  kb_near(s.at(tree), 152.0, "below-fold control stops at 508 bottom, not 508-336")
+  kb_near(s.at(tree), 176.0, "below-fold control stops clear of the 24pt bottom fade at 508, not 508-336")
   tree.dispose()
 }
 
@@ -73,7 +73,7 @@ test "scroll keyboard inset: short bottom-anchored scroll box has positive viewp
   kb_near(s.at(tree), 0.0, "mid control inside [0, 280] stays at 0")
   debug_assert(tree.focus_to(Some(b), visible=true), "focus bot")
   let _ = tree.frame(390.0, 508.0, now=32.0)
-  kb_near(s.at(tree), 160.0, "bottom control scrolls cleanly into [0, 280]")
+  kb_near(s.at(tree), 184.0, "bottom control scrolls clear of the 24pt bottom fade inside [0, 280]")
   tree.dispose()
 }
 
@@ -115,14 +115,16 @@ test "scroll keyboard inset: foot_covered clears only the floating bar when kb i
   tree.dispose()
 }
 
-test "scroll keyboard inset: fixed-height scroll box past shrunk window clips focus on arrival" {
+test "scroll keyboard inset: scroll box with shrink=1 shrinks to 408 and clears bottom fade on arrival" {
   let kb = signals::signal(336.0)
   let s = Scroll::new()
   let field : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let port_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root : View) {
     root.width(390.0).height(508.0)
     root.box(fn(head : View) { head.width(390.0).height(100.0).rigid() |> ignore }) |> ignore
     root.box(fn(port : View) {
+      port_ref.v = Some(port)
       port.width(390.0).height(500.0).rigid().scrolls(s, fn(body : View) {
         body.box(fn(v : View) { v.width(390.0).height(420.0).rigid() |> ignore }) |> ignore
         body.box(fn(v : View) {
@@ -135,12 +137,13 @@ test "scroll keyboard inset: fixed-height scroll box past shrunk window clips fo
   })
   tree.drawn_by(keyboard_inset=fn() { kb.get() })
   let _ = tree.frame(390.0, 508.0, now=0.0)
+  let port = match port_ref.v { Some(p) => p, None => abort("missing port") }
+  kb_near(port.rect().3, 408.0, "scrolls() resets shrink=1 so port shrinks to 408")
   let id = match field.v { Some(i) => i, None => abort("missing field") }
   debug_assert(tree.focus_to(Some(id), visible=true), "focus field")
   let _ = tree.frame(390.0, 508.0, now=16.0)
-  // Scroll box spans y=100..600; shrunk window bottom is 508 (cover=92, vh=408).
-  // Field spans content y=420..460, so it must scroll by 460 - 408 = 52 to put bottom at 508.
-  kb_near(s.at(tree), 52.0, "oversized scroll box puts focused field bottom at 508")
+  // Field spans content y=420..460, so clearing the 24pt bottom fade stops at 460 - (408 - 24) = 76.
+  kb_near(s.at(tree), 76.0, "shrunk scroll box puts focused field clear of the 24pt bottom fade")
   guard tree.drawn_of(id) is Some(d) else { abort("missing drawn field") }
   if d.y + d.h > 508.5 {
     abort("focused field bottom extends under keyboard: \{d.y + d.h} > 508")

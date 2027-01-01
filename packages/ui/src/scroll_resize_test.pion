@@ -120,7 +120,7 @@ fn reveal_self(across : Bool, looks : Bool) -> Unit {
   if !(size() > 48.0 && size() < 240.0) { panic("no growth: \{size()}") }
   if !rows[5].ask_focus() { panic("sixth row did not take focus") }
   t.draw()
-  reveal_near(scroll.at(rows[0].tree), 0.0, "sixth row")
+  reveal_near(scroll.at(rows[0].tree), 24.0, "sixth row")
   if !rows[9].ask_focus() { panic("last row did not take focus") }
   t.draw()
   for frame in 0..<100 {

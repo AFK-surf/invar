@@ -2636,6 +2636,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       }
     }))
     |> ignore
+    if self.live() is Some(n) {
+      n.mark_soft_fades()
+    }
   }
   // (how far it can go told otherwise as it is laid out: where it is put within that, then and after, a fling under way
   // stopped where it is then; as an old view's box kept to a height is, sideways_after_layout)
@@ -2996,26 +2999,111 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (right to left: its start and its end from its right, and what it holds moved right as it scrolls on)
     let rtl = across && signals::untracked(fn() { self.dir_is_rtl() })
     let (top, foot) = if rtl { (vh - foot, vh - top) } else { (top, foot) }
-    if top >= tc && foot <= vh { return 0.0 }
-    let leading = top - tc
-    let delta = if leading < 0.0 { leading } else { dmin(leading, foot - vh) }
-    let ring = before > 0.0 || after > 0.0
-    // A list draws its offset on the pixel grid. Round a ring's movement towards
-    // the edge that needs room, with the leading edge winning on a tall control.
-    let grid = if ring && s.as_list && !across {
-      if s.rows_list && self.tree.rows_grid > 0.0 { self.tree.rows_grid } else { self.tree.pixel_grid }
-    } else { 0.0 }
-    let to = if grid > 0.0 {
-      let pixels = delta * grid
-      x + (if delta == leading { pixels.floor() } else { pixels.ceil() }) / grid
-    } else { x + delta }
-    // Only a target inside the tucked header can open it. A ring alone cannot.
-    let to = if before > 0.0 && !across && s.tuck_shut.untracked() {
-      let bound = s.top_now()
-      if x + leading + before >= bound - 0.5 { dmax(to, bound) } else { to }
-    } else { to }
+    let most = s.most()
+    let to = if n.has_soft_fades() {
+      let grid = if s.as_list && !across && self.tree.pixel_grid > 0.0 {
+        self.tree.pixel_grid
+      } else {
+        0.0
+      }
+      // Recover content coordinates using the same rounded offset `held_dy` draws with.
+      let drawn_x = if grid > 0.0 { -((-x * grid).round() / grid) } else { x }
+      let ct = drawn_x + top
+      let cb = drawn_x + foot
+      let tuck_shut = !across && s.tuck_shut.untracked()
+      let bound = if tuck_shut { signals::untracked(fn() { s.top_now() }) } else { 0.0 }
+      let opens_tuck = tuck_shut && ct + before < bound + tc - 0.5
+      let top_min = if across || opens_tuck {
+        0.0
+      } else if tuck_shut {
+        bound
+      } else {
+        signals::untracked(fn() { s.top_now() })
+      }
+      let m = scroll_soft_most
+      // Solve for destination offsets y where [ct - y, cb - y] clears both covers and the fades active at y.
+      let hi_fade = if ct >= top_min + 2.0 * m {
+        ct - m
+      } else if ct >= top_min {
+        0.5 * (ct + top_min)
+      } else {
+        ct
+      }
+      let hi_y = dmin(ct - tc, hi_fade)
+      let end_off = cb - room
+      let lo_fade = if end_off <= most - 2.0 * m {
+        end_off + m
+      } else if end_off <= most {
+        0.5 * (end_off + most)
+      } else {
+        end_off
+      }
+      let lo_y = dmax(cb - vh, lo_fade)
+      let raw_to = if lo_y <= hi_y {
+        if x >= lo_y && x <= hi_y { return 0.0 }
+        if grid > 0.0 {
+          let lo_px = (lo_y * grid).ceil()
+          let hi_px = (hi_y * grid).floor()
+          if lo_px <= hi_px {
+            dclamp(x * grid, lo_px, hi_px) / grid
+          } else {
+            // No whole pixel clears both soft fades; stay within hard cover limits when feasible.
+            let lo_hard_px = ((cb - vh) * grid).ceil()
+            let hi_hard_px = ((ct - tc) * grid).floor()
+            if lo_hard_px <= hi_hard_px {
+              dclamp(hi_px, lo_hard_px, hi_hard_px) / grid
+            } else {
+              hi_hard_px / grid
+            }
+          }
+        } else {
+          dclamp(x, lo_y, hi_y)
+        }
+      } else if cb - vh <= ct - tc {
+        let mid = dclamp(0.5 * (lo_y + hi_y), cb - vh, ct - tc)
+        if grid > 0.0 {
+          let lo_hard_px = ((cb - vh) * grid).ceil()
+          let hi_hard_px = ((ct - tc) * grid).floor()
+          if lo_hard_px <= hi_hard_px {
+            dclamp((mid * grid).floor(), lo_hard_px, hi_hard_px) / grid
+          } else {
+            hi_hard_px / grid
+          }
+        } else {
+          mid
+        }
+      } else {
+        let raw = ct - tc
+        if grid > 0.0 { (raw * grid).floor() / grid } else { raw }
+      }
+      // Never open a tucked header for a fade or a ring; only a bare target inside it can.
+      if tuck_shut && !opens_tuck {
+        dmax(raw_to, bound)
+      } else {
+        raw_to
+      }
+    } else {
+      if top >= tc && foot <= vh { return 0.0 }
+      let leading = top - tc
+      let delta = if leading < 0.0 { leading } else { dmin(leading, foot - vh) }
+      let ring = before > 0.0 || after > 0.0
+      // A list draws its offset on the pixel grid. Round a ring's movement towards
+      // the edge that needs room, with the leading edge winning on a tall control.
+      let grid = if ring && s.as_list && !across {
+        if s.rows_list && self.tree.rows_grid > 0.0 { self.tree.rows_grid } else { self.tree.pixel_grid }
+      } else { 0.0 }
+      let raw_to = if grid > 0.0 {
+        let pixels = delta * grid
+        x + (if delta == leading { pixels.floor() } else { pixels.ceil() }) / grid
+      } else { x + delta }
+      // Only a target inside the tucked header can open it. A ring alone cannot.
+      if before > 0.0 && !across && s.tuck_shut.untracked() {
+        let bound = s.top_now()
+        if x + leading + before >= bound - 0.5 { dmax(raw_to, bound) } else { raw_to }
+      } else { raw_to }
+    }
     // A clipped ring at a limit must not interrupt a fling or a following foot.
-    if dclamp(to, 0.0, s.most()) == x { return 0.0 }
+    if dclamp(to, 0.0, most) == x { return 0.0 }
     // (at once, as a scroll key moves it: no step of its rows' own, Tree::scroll_put_at)
     if s.sent(t, to) {
       if self.tree.in_shown_now {

@@ -45,25 +45,25 @@ fn reveal_entrance(across : Bool, modal : Bool, start : Double, finish : Double,
 }
 
 test "reveal motion: a sheet arrives from the bottom" {
-  reveal_entrance(false, true, 90.0, 0.0, 0.0)
+  reveal_entrance(false, true, 90.0, 0.0, 4.0)
 }
 
 test "reveal motion: a page slides in from the side" {
-  reveal_entrance(true, false, 90.0, 0.0, 0.0)
+  reveal_entrance(true, false, 90.0, 0.0, 4.0)
 }
 
 test "reveal motion: a row ends at a nonzero offset" {
-  reveal_entrance(false, false, 90.0, 50.0, 30.0)
+  reveal_entrance(false, false, 90.0, 50.0, 54.0)
 }
 
 test "reveal motion: a modal that ends below the window needs scrolling" {
-  reveal_entrance(false, true, 90.0, 50.0, 30.0)
+  reveal_entrance(false, true, 90.0, 50.0, 54.0)
 }
 
 test "reveal motion: the room shrinks during entrance" {
-  reveal_entrance(false, false, 10.0, 0.0, 20.0, resize=true)
+  reveal_entrance(false, false, 10.0, 0.0, 44.0, resize=true)
 }
 
 test "reveal motion: keyboard cover uses the scroll view's destination" {
-  reveal_entrance(false, true, 90.0, 0.0, 0.0, keyboard=true)
+  reveal_entrance(false, true, 90.0, 0.0, 24.0, keyboard=true)
 }

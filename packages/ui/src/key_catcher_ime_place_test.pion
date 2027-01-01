@@ -86,7 +86,7 @@ test "a key catcher's input method follows it as it is scrolled, never out of th
   kcip_at(t, 30.0, 0.0, "scrolled out above")
   scroll.put(0.0)
   t.resize(400.0, 90.0)
-  kcip_at(t, 30.0, 10.0, "scrolled into the room above the keyboard as that came up")
+  kcip_at(t, 30.0, 5.0, "scrolled into the room above the keyboard as that came up")
   let still = kcip_rig(4, 2)
   still.resize(400.0, 90.0)
   kcip_at(still, 30.0, 89.0, "under the keyboard, nothing to scroll it")

@@ -154,14 +154,14 @@ test "scroll across rtl: its bar's thumb from its right, and what is brought int
     } else {
       debug_assert(e1 > 280.0 && e0 > 150.0, "ltr: the thumb at the right at its end: \{e0}..\{e1}")
     }
-    // (the sixth chip brought into sight from its start: no further than that takes, at its far side)
+    // (the sixth chip brought into sight from its start: cleared of the 24pt end fade)
     s.put(0.0)
     tree.frame(300.0, 200.0, now=32.0)
     tree.show_in_sight(chips[5].id())
     tree.frame(300.0, 200.0, now=48.0)
-    debug_assert(rtl_near(s.at(tree), 300.0), "rtl=\{rtl}: scrolled as far as it takes: \{s.at(tree)}")
+    debug_assert(rtl_near(s.at(tree), 324.0), "rtl=\{rtl}: scrolled as far as it takes: \{s.at(tree)}")
     let x5 = rtl_x(chips[5])
-    debug_assert(rtl_near(x5, if rtl { 0.0 } else { 200.0 }), "rtl=\{rtl}: the sixth chip in sight at its far side: \{x5}")
+    debug_assert(rtl_near(x5, if rtl { 24.0 } else { 176.0 }), "rtl=\{rtl}: the sixth chip in sight at its far side: \{x5}")
     tree.dispose()
   }
 }

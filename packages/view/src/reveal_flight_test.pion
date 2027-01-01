@@ -28,7 +28,7 @@ test "reveal motion: a flying row receives focus at its destination" {
   debug_assert(tree.placed(id.at).1 == 40.0, "still in flight")
   debug_assert(tree.focus_to(Some(id), visible=true), "focused the returning row")
   tree.shown_now()
-  debug_assert(page.at(tree) == 60.0, "reveal the row at rest")
+  debug_assert(page.at(tree) == 84.0, "reveal the row at rest")
   n.motion_mut().lift = None
   tree.dispose()
 }

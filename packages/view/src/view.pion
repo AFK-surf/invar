@@ -1137,6 +1137,7 @@ let bound_affects_sel : Int = 2048
 let bound_is_turn : Int = 4096
 let bound_as_placed : Int = 8192
 let bound_stays_id : Int = 16384
+let bound_soft_fades : Int = 32768
 
 ///|
 /// What View::bind's property `prop` set in phase `phase` is, kept in its binding's flags (no field more, nothing more
@@ -14484,6 +14485,49 @@ fn Node::prop_set(self : Node, ord : Int, stop : () -> Unit) -> Unit {
 }
 
 ///|
+/// Marks this node's active `Prop::Fades` binding as the default soft edge fade installed by `View::scrolls`.
+/// Any subsequent `View::fades(...)` call replaces the binding, clearing this mark automatically without adding node fields.
+fn Node::mark_soft_fades(self : Node) -> Unit {
+  let ord = Prop::Fades.ord()
+  if !self.prop_has(ord) {
+    return
+  }
+  if self.life.prop0_ord() == ord {
+    if self.life.prop0_bound is Some(b) {
+      b.flags = b.flags | bound_soft_fades
+    }
+    return
+  }
+  for p in self.life.extra.bounds {
+    if p.0 == ord {
+      p.1.flags = p.1.flags | bound_soft_fades
+      return
+    }
+  }
+}
+
+///|
+/// Whether this node's currently active `Prop::Fades` binding is still the default soft edge fade from `View::scrolls`.
+fn Node::has_soft_fades(self : Node) -> Bool {
+  let ord = Prop::Fades.ord()
+  if !self.prop_has(ord) {
+    return false
+  }
+  if self.life.prop0_ord() == ord {
+    return match self.life.prop0_bound {
+      Some(b) => (b.flags & bound_soft_fades) != 0
+      Option::None => false
+    }
+  }
+  for p in self.life.extra.bounds {
+    if p.0 == ord {
+      return (p.1.flags & bound_soft_fades) != 0
+    }
+  }
+  false
+}
+
+///|
 /// Whether its property `ord` (Prop::ord) is bound.
 fn Node::prop_has(self : Node, ord : Int) -> Bool {
   if ord >= 0 && ord < 64 {
@@ -22454,7 +22498,8 @@ fn Tree::holds_now(self : Tree) -> Bool {
     let s = if vs > 0.0 { vs } else { 1.0 }
     let top = (y0 - pad.1 - vy) / s
     let foot = (y1 + pad.3 - vy) / s
-    if top >= top_cover - 0.5 && foot <= vh - foot_cover + 0.5 {
+    let fade_margin = if n.has_soft_fades() { scroll_soft_most } else { 0.0 }
+    if top >= dmax(top_cover, fade_margin) - 0.5 && foot <= dmin(vh - foot_cover, vh - fade_margin) + 0.5 {
       continue
     }
     if signals::untracked(fn() { f(top, foot, pad.1 / s, pad.3 / s) }) != 0.0 {

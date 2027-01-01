@@ -85,14 +85,14 @@ fn ring_stop(configure : (view::View) -> Unit, want : Double, height~ : Double =
 }
 
 test "scroll focus ring: keep the ring in view when the room shrinks" {
-  ring_stop(fn(v) { v.focus_ring(Some((2.0, 2.0, 0x2288ffffL))) }, 24.0, resize=true)
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, 2.0, 0x2288ffffL))) }, 48.0, resize=true)
 }
 
 test "scroll focus ring: no extra movement without a visible outer ring" {
-  ring_stop(fn(_) { () }, 20.0)
-  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ff00L)) }, 20.0)
-  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)).ring_inset(true) }, 20.0)
-  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 20.0, touch=true)
+  ring_stop(fn(_) { () }, 44.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ff00L)) }, 44.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)).ring_inset(true) }, 44.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 44.0, touch=true)
 }
 
 test "scroll focus ring: prefer the leading edge of a tall control" {
@@ -100,17 +100,17 @@ test "scroll focus ring: prefer the leading edge of a tall control" {
 }
 
 test "scroll focus ring: a keyboard ring overrides the ordinary ring" {
-  ring_stop(fn(v) { v.ring((5.0, 2.0, 0x2288ffffL)).focus_ring(Some((2.0, -1.0, 0x2288ffffL))) }, 21.0)
-  ring_stop(fn(v) { v.focus_ring(Some((2.0, -2.0, 0x2288ffffL))) }, 20.0)
-  ring_stop(fn(v) { v.focus_ring(Some((2.0, -3.0, 0x2288ffffL))) }, 20.0)
+  ring_stop(fn(v) { v.ring((5.0, 2.0, 0x2288ffffL)).focus_ring(Some((2.0, -1.0, 0x2288ffffL))) }, 45.0)
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, -2.0, 0x2288ffffL))) }, 44.0)
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, -3.0, 0x2288ffffL))) }, 44.0)
 }
 
 test "scroll focus ring: use the host theme for the default ring" {
-  ring_stop(fn(v) { v.focus_ring_theme() }, 24.0)
+  ring_stop(fn(v) { v.focus_ring_theme() }, 48.0)
 }
 
 test "scroll focus ring: an explicit range inside a document stays exact" {
-  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 10.0, height=160.0, within=true)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 34.0, height=160.0, within=true)
 }
 
 test "scroll focus ring: an inner clip limits what the outer scroll can reveal" {
@@ -148,7 +148,7 @@ test "scroll focus ring: an inner clip limits what the outer scroll can reveal" 
     let tree = rows[0].tree
     tree.focus_to(Some(rows[0].id()), visible=true)
     t.frame()
-    reveal_near(outer.at(tree), 50.0, "clipped top in mode \{mode}")
+    reveal_near(outer.at(tree), 26.0, "clipped top in mode \{mode}")
     if mode == 0 || mode == 3 {
       tree.focus_to(Some(rows[5].id()), visible=true)
       t.frame()
@@ -157,7 +157,7 @@ test "scroll focus ring: an inner clip limits what the outer scroll can reveal" 
         t.frame()
       }
       reveal_near(inner.at(tree), 80.0, "inner reached its foot")
-      reveal_near(outer.at(tree), 50.0, "clipped foot in mode \{mode}")
+      reveal_near(outer.at(tree), 74.0, "clipped foot in mode \{mode}")
     }
     t.dispose()
   }
@@ -241,7 +241,7 @@ test "scroll focus ring: an empty clip leaves the bare target on either axis" {
     let v = targets[0]
     v.tree.focus_to(Some(v.id()), visible=true)
     t.frame()
-    reveal_near(outer.at(v.tree), 150.0, "no leading ring beyond the clip, across=\{across}")
+    reveal_near(outer.at(v.tree), 126.0, "no leading ring beyond the clip, across=\{across}")
     t.dispose()
   }
 }
@@ -267,9 +267,9 @@ test "scroll focus ring: a sliding clip and its contents use the same destinatio
   t.frame()
   t.tab()
   t.frame()
-  reveal_near(page.at(targets[0].tree), 4.0, "ring at the destination")
+  reveal_near(page.at(targets[0].tree), 28.0, "ring at the destination")
   t.frame_at(600.0)
-  reveal_near(page.at(targets[0].tree), 4.0, "after the slide")
+  reveal_near(page.at(targets[0].tree), 28.0, "after the slide")
   t.dispose()
 }
 
@@ -348,8 +348,8 @@ fn nested_reveal(custom_inside : Bool) -> Unit {
   t.tab()
   t.frame()
   let tree = targets[0].tree
-  reveal_near(inner.at(tree), 24.0, "inner reveal")
-  reveal_near(outer.at(tree), 50.0, "outer reveal")
+  reveal_near(inner.at(tree), if custom_inside { 24.0 } else { 48.0 }, "inner reveal")
+  reveal_near(outer.at(tree), if custom_inside { 74.0 } else { 26.0 }, "outer reveal")
   t.dispose()
 }
 

@@ -519,15 +519,15 @@ test "scroll moved_since: viewport and keyboard changes keep focus in sight quie
   let reveal = sc.moved_since()
   sms_check(tree.focus_to(field.v, visible=true, show_in_sight=true), "focus the field")
   tree.frame(300.0, 400.0, now=16.0)
-  sms_check(reveal() && sc.at(tree) == 240.0, "explicit focus reveals the field")
+  sms_check(reveal() && sc.at(tree) == 264.0, "explicit focus reveals the field")
   let own = sc.moved_since()
   let other = sc.beside().moved_since()
   height.set(320.0)
   tree.frame(300.0, 400.0, now=32.0)
-  sms_check(sc.at(tree) == 320.0 && !own() && !other(), "shorter viewport")
+  sms_check(sc.at(tree) == 344.0 && !own() && !other(), "shorter viewport")
   kb.set(160.0)
   tree.frame(300.0, 240.0, now=48.0)
-  sms_check(sc.at(tree) == 400.0 && !own() && !other(), "keyboard covers the bottom")
+  sms_check(sc.at(tree) == 424.0 && !own() && !other(), "keyboard covers the bottom")
   tree.dispose()
 }
 

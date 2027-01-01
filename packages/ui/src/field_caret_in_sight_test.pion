@@ -84,7 +84,7 @@ test "field_caret_in_sight: the focus given to a field taller than the page show
   fits.f.focus()
   fits.t.frame()
   let (top, _, scrolled) = fits.now()
-  debug_assert(scrolled == 60 && top == 100, "200 tall at 160 of 300: scrolled \{scrolled}, its first line at \{top}")
+  debug_assert(scrolled == 84 && top == 76, "200 tall at 160 of 300: scrolled \{scrolled}, its first line at \{top}")
   fits.t.dispose()
 }
 
