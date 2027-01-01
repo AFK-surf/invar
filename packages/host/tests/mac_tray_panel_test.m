@@ -13480,6 +13480,150 @@ static void test_mac_tray_custom_icon(void) {
   if (before == failed) printf("mac_tray_panel: tray icon_png / icon_path / template / title fallbacks ok\n");
 }
 
+static uint64_t test_tray_place_clock_ns = 0;
+static uint64_t test_tray_place_now_ns(void) { return test_tray_place_clock_ns; }
+
+@interface MockTrayPlaceScreen : NSObject
+@property(nonatomic) NSRect frame;
+@property(nonatomic) NSRect visibleFrame;
+@property(nonatomic) CGFloat backingScaleFactor;
+@end
+@implementation MockTrayPlaceScreen
+@end
+
+@interface MockTrayPlaceWindow : NSWindow
+@property(nonatomic) NSRect mockFrame;
+@property(nonatomic, strong) id mockScreen;
+@end
+@implementation MockTrayPlaceWindow
+- (NSRect)frame { return self.mockFrame; }
+- (NSScreen *)screen { return (NSScreen *)self.mockScreen; }
+- (NSRect)convertRectToScreen:(NSRect)rect {
+  return NSOffsetRect(rect, self.mockFrame.origin.x, self.mockFrame.origin.y);
+}
+@end
+
+static void test_mac_tray_place_resize_anchor(void) {
+  int before = failed;
+  uint64_t (*saved_now)(void) = tray_place_now_ns_fn;
+  tray_place_now_ns_fn = test_tray_place_now_ns;
+  tray_resize_clear();
+
+  MockTrayPlaceScreen *sc = [MockTrayPlaceScreen new];
+  sc.frame = NSMakeRect(0, 0, 1920, 1080);
+  sc.visibleFrame = NSMakeRect(0, 0, 1920, 1056);
+  sc.backingScaleFactor = 2.0;
+
+  MockTrayPlaceWindow *win =
+      [[MockTrayPlaceWindow alloc] initWithContentRect:NSMakeRect(0, 0, 34, 24)
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  win.releasedWhenClosed = NO;
+  win.mockScreen = sc;
+  NSStatusBarButton *btn = [[NSStatusBarButton alloc] initWithFrame:NSMakeRect(0, 0, 34, 24)];
+  [win.contentView addSubview:btn];
+
+  CGFloat anchor = 0.0;
+  MBTrayPlace p;
+
+  // 1. Widening keeps the original right edge (1663) anchored until WindowServer moves the window.
+  test_tray_place_clock_ns = 10ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  BOOL ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 1573.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+  CHECK(tray_resize_pending);
+
+  // 2. Narrowing keeps the original right edge (1663) anchored while still left-aligned.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 20ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1565, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1565, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 1629.0) < 0.01 && fabs(p.sr.size.width - 34.0) < 0.01);
+
+  // 3. Chained resizes (34 -> 58 -> 98) before WindowServer settles reuse the initial anchor.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 30ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 58, 24);
+  btn.frame = NSMakeRect(4, 0, 50, 24);
+  tray_resize_end(btn, ok, anchor);
+  test_tray_place_clock_ns += 50ULL * NSEC_PER_MSEC;
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(tray_resize_pending && tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 1573.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 4. Once WindowServer moves the window, pending clears immediately without double shifting.
+  win.mockFrame = NSMakeRect(1565, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  CHECK(tray_read_place(btn, &p, YES));
+  CHECK(!tray_resize_pending);
+  CHECK(fabs(p.sr.origin.x - 1573.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 5. After the 1s TTL expires, pending clears and the raw frame is returned.
+  test_tray_place_clock_ns = 40ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok && fabs(anchor - 1663.0) < 0.01);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(tray_resize_pending);
+  test_tray_place_clock_ns += 1001ULL * NSEC_PER_MSEC;
+  CHECK(tray_read_place(btn, &p, YES));
+  CHECK(!tray_resize_pending);
+  CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  // 6. Unplaced initial window (origin.x at screen minX) is not anchored; tray_resize_clear() drops pending.
+  test_tray_place_clock_ns = 50ULL * NSEC_PER_SEC;
+  win.mockFrame = NSMakeRect(0, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(!ok);
+  win.mockFrame = NSMakeRect(0, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(!tray_resize_pending && tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 8.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  win.mockFrame = NSMakeRect(1629, 1056, 34, 24);
+  btn.frame = NSMakeRect(0, 0, 34, 24);
+  ok = tray_resize_begin(btn, &anchor);
+  CHECK(ok);
+  win.mockFrame = NSMakeRect(1629, 1056, 98, 24);
+  btn.frame = NSMakeRect(8, 0, 82, 24);
+  tray_resize_end(btn, ok, anchor);
+  CHECK(tray_resize_pending);
+  tray_resize_clear();
+  CHECK(!tray_resize_pending && tray_read_place(btn, &p, YES));
+  CHECK(fabs(p.sr.origin.x - 1637.0) < 0.01 && fabs(p.sr.size.width - 82.0) < 0.01);
+
+  tray_resize_clear();
+  tray_place_now_ns_fn = saved_now;
+  [win close];
+  if (before == failed) printf("mac_tray_panel: tray_read_place resize anchor ok\n");
+}
+
 static int test_blurs_of(NSArray<NSDictionary *> *posts, int wid) {
   int n = 0;
   for (NSDictionary *p in posts)
@@ -17252,6 +17396,7 @@ int main(int argc, char **argv) {
       test_mac_closed_loop_present(v0, s0);
       test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
       test_mac_tray_custom_icon();
+      test_mac_tray_place_resize_anchor();
       test_mac_panel_outside_click();
       test_mac_panel_outside_click_ime_candidate();
       test_mac_panel_outside_click_global_own_window();
