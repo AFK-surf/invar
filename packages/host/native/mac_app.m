@@ -9031,10 +9031,19 @@ static BOOL tray_right_event;
 static BOOL tray_pressed_hold;
 static id tray_pressed_monitor;
 static id tray_pressed_menu_observer;
+static CFRunLoopObserverRef tray_pressed_runloop_observer;
+static BOOL tray_pressed_restore_pending;
 static void tray_hover_teardown(void);
 static void tray_hover_reconcile(void);
 static NSImage *tray_overlay_image;
 static CGFloat tray_explicit_length;
+
+static BOOL tray_button_needs_highlight(NSStatusBarButton *btn) {
+  if (!btn) return NO;
+  if (!btn.highlighted || btn.state != NSControlStateValueOn) return YES;
+  NSCell *cell = btn.cell;
+  return cell != nil && !cell.highlighted;
+}
 
 static void tray_apply_button_highlight(NSStatusBarButton *btn) {
   if (!btn) return;
@@ -9061,6 +9070,27 @@ static void tray_sync_button_highlight(NSStatusBarButton *btn) {
   else tray_clear_button_highlight(btn);
 }
 
+// Schedule highlight restoration on kCFRunLoopDefaultMode so it waits for AppKit's nested
+// NSEventTrackingRunLoopMode tracking loop to exit (for any click duration) instead of firing
+// prematurely via dispatch_async on the main queue (which runs in common modes).
+static void tray_schedule_pressed_restore(void) {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      tray_schedule_pressed_restore();
+    });
+    return;
+  }
+  if (!tray_pressed_hold || !tray_item.button || tray_pressed_restore_pending) return;
+  tray_pressed_restore_pending = YES;
+  CFRunLoopRef rl = CFRunLoopGetMain();
+  CFRunLoopPerformBlock(rl, kCFRunLoopDefaultMode, ^{
+    tray_pressed_restore_pending = NO;
+    NSStatusBarButton *b = tray_item.button;
+    if (tray_pressed_hold && b && tray_button_needs_highlight(b)) tray_apply_button_highlight(b);
+  });
+  CFRunLoopWakeUp(rl);
+}
+
 static void tray_install_pressed_monitor(void) {
   if (!tray_pressed_monitor) {
     NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp;
@@ -9068,11 +9098,7 @@ static void tray_install_pressed_monitor(void) {
       if (tray_pressed_hold && tray_item.button) {
         NSWindow *bw = tray_item.button.window;
         if (!ev.window || !bw || ev.window == bw) {
-          __weak NSStatusBarButton *weakBtn = tray_item.button;
-          dispatch_async(dispatch_get_main_queue(), ^{
-            NSStatusBarButton *b = weakBtn;
-            if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
-          });
+          tray_schedule_pressed_restore();
         }
       }
       return ev;
@@ -9080,7 +9106,7 @@ static void tray_install_pressed_monitor(void) {
   }
   if (!tray_pressed_menu_observer) {
     // Any menu ending tracking (the tray's own, a replaced older menu, or the app's menu bar) restores
-    // the held pressed look idempotently on the next main-queue turn.
+    // the held pressed look idempotently on the default run loop mode.
     tray_pressed_menu_observer = [NSNotificationCenter.defaultCenter
         addObserverForName:NSMenuDidEndTrackingNotification
                     object:nil
@@ -9088,12 +9114,28 @@ static void tray_install_pressed_monitor(void) {
                 usingBlock:^(NSNotification *note) {
                   (void)note;
                   if (!tray_pressed_hold || !tray_item.button) return;
-                  __weak NSStatusBarButton *weakBtn = tray_item.button;
-                  dispatch_async(dispatch_get_main_queue(), ^{
-                    NSStatusBarButton *b = weakBtn;
-                    if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
-                  });
+                  tray_schedule_pressed_restore();
                 }];
+  }
+  if (!tray_pressed_runloop_observer) {
+    // Run only in kCFRunLoopDefaultMode at order 0 (before AppKit display and Core Animation commit)
+    // while pressed hold is active, so highlight drops inside tracking or delayed relayout are
+    // restored immediately on return to the default mode with zero polling or redraws when already lit.
+    tray_pressed_runloop_observer = CFRunLoopObserverCreateWithHandler(
+        kCFAllocatorDefault,
+        kCFRunLoopBeforeWaiting | kCFRunLoopExit,
+        true,
+        0,
+        ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+          (void)observer;
+          (void)activity;
+          if (!tray_pressed_hold) return;
+          NSStatusBarButton *b = tray_item.button;
+          if (b && tray_button_needs_highlight(b)) tray_apply_button_highlight(b);
+        });
+    if (tray_pressed_runloop_observer) {
+      CFRunLoopAddObserver(CFRunLoopGetMain(), tray_pressed_runloop_observer, kCFRunLoopDefaultMode);
+    }
   }
 }
 
@@ -9106,13 +9148,21 @@ static void tray_remove_pressed_monitor(void) {
     [NSNotificationCenter.defaultCenter removeObserver:tray_pressed_menu_observer];
     tray_pressed_menu_observer = nil;
   }
+  if (tray_pressed_runloop_observer) {
+    CFRunLoopObserverInvalidate(tray_pressed_runloop_observer);
+    CFRelease(tray_pressed_runloop_observer);
+    tray_pressed_runloop_observer = NULL;
+  }
 }
 
 static void tray_set_pressed_hold(BOOL hold) {
   tray_pressed_hold = hold;
   if (hold) {
     tray_install_pressed_monitor();
-    if (tray_item.button) tray_apply_button_highlight(tray_item.button);
+    if (tray_item.button) {
+      tray_apply_button_highlight(tray_item.button);
+      tray_schedule_pressed_restore();
+    }
   } else {
     tray_remove_pressed_monitor();
     if (tray_item.button) tray_clear_button_highlight(tray_item.button);
@@ -9245,22 +9295,19 @@ static void tray_panel_shown(MBWinSlot *slot) {
       }
     }
     tray_sync_button_highlight(btn);
-    if (tray_pressed_hold) {
-      __weak NSStatusBarButton *weakBtn = btn;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        NSStatusBarButton *b = weakBtn;
-        if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
-      });
-    }
+    if (tray_pressed_hold) tray_schedule_pressed_restore();
     return;
   }
   // (cleared now, and again once AppKit's mouseDown: that sent this has returned: it may light the button after;
-  // when pressed hold is active, kept lit in both places instead)
+  // when pressed hold is active, restored on kCFRunLoopDefaultMode after tracking exits instead.
+  // Always keep a clear-only main-queue check so a pressed:true -> click -> pressed:false transition
+  // cannot leave the button stuck lit if AppKit re-lights it after the action returns.)
   tray_sync_button_highlight(btn);
+  if (tray_pressed_hold) tray_schedule_pressed_restore();
   __weak NSStatusBarButton *weakBtn = btn;
   dispatch_async(dispatch_get_main_queue(), ^{
     NSStatusBarButton *b = weakBtn;
-    if (tray_left_event && b && b == tray_item.button) tray_sync_button_highlight(b);
+    if (tray_left_event && !tray_pressed_hold && b && b == tray_item.button) tray_clear_button_highlight(b);
   });
   MBTrayPlace place;
   if (!tray_read_place(btn, &place, NO)) return;
@@ -9788,6 +9835,10 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
         if (tray_explicit_length <= 0) tray_item.length = NSVariableStatusItemLength;
       }
       tray_resize_end(button, have_anchor, anchor_right);
+      if (tray_pressed_hold) {
+        tray_apply_button_highlight(button);
+        tray_schedule_pressed_restore();
+      }
     };
     if (NSThread.isMainThread) update();
     else dispatch_async(dispatch_get_main_queue(), update);
@@ -9870,6 +9921,7 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
 
     // All validation passed; apply atomically.
     BOOL may_resize = has_icon || has_length;
+    BOOL button_changed = may_resize;
     CGFloat anchor_right = 0.0;
     BOOL have_anchor = may_resize ? tray_resize_begin(btn, &anchor_right) : NO;
     if (has_icon) {
@@ -9881,9 +9933,10 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
         btn.image = tray_overlay_image;
         btn.title = @"";
       }
-    } else if (has_template && tray_overlay_image) {
+    } else if (has_template && tray_overlay_image && tray_overlay_image.template != want_template) {
       tray_overlay_image.template = want_template;
       [btn setNeedsDisplay:YES];
+      button_changed = YES;
     }
     if (has_length) {
       tray_explicit_length = want_length > 0.0 ? (CGFloat)want_length : 0.0;
@@ -9894,6 +9947,9 @@ int32_t mb_host_tray_update(const char *json, int64_t len) {
     }
     if (has_pressed) {
       tray_set_pressed_hold(want_pressed);
+    } else if (tray_pressed_hold && (button_changed || tray_button_needs_highlight(btn))) {
+      tray_apply_button_highlight(btn);
+      tray_schedule_pressed_restore();
     }
     tray_hover_reconcile();
     return 1;
@@ -10144,7 +10200,13 @@ static void tray_hover_set_entered(BOOL entered, NSEvent *event) {
 @implementation MBTrayHoverOwner
 // The menu bar moves the item's window over some 20 ms after its width changed, and for a neighbour's width: its place then.
 - (void)windowPlaced:(NSNotification *)note {
-  if (note.object == tray_item.button.window) tray_hover_reconcile();
+  if (note.object == tray_item.button.window) {
+    if (tray_pressed_hold && tray_item.button && tray_button_needs_highlight(tray_item.button)) {
+      tray_apply_button_highlight(tray_item.button);
+      tray_schedule_pressed_restore();
+    }
+    tray_hover_reconcile();
+  }
 }
 - (void)mouseEntered:(NSEvent *)event {
   tray_hover_set_entered(YES, event);
@@ -10256,6 +10318,10 @@ static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
     tray_restore_base(btn);
   }
   tray_resize_end(btn, have_anchor, anchor_right);
+  if (tray_pressed_hold) {
+    tray_apply_button_highlight(btn);
+    tray_schedule_pressed_restore();
+  }
   tray_hover_switch_button(btn);
   tray_hover_reconcile();
 }
@@ -10360,9 +10426,18 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       if (btn) {
         btn.target = nil;
         btn.action = NULL;
-        tray_sync_button_highlight(btn);
       }
       tray_item.menu = tmenu;
+    }
+    if (btn) {
+      if (tray_pressed_hold) {
+        if (tray_button_needs_highlight(btn)) {
+          tray_apply_button_highlight(btn);
+          tray_schedule_pressed_restore();
+        }
+      } else if (!want_left_event) {
+        tray_clear_button_highlight(btn);
+      }
     }
     made_tray_menu = tmenu;
     made_tray_items = titems;
