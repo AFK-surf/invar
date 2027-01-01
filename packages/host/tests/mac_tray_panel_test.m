@@ -12156,6 +12156,24 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
     drain_main_queue();
     pump_until(^BOOL { return NO; }, 0.12);
     CHECK(!rv.wantFrame && pw_frames[rv.wid] == rdrawn && unseen_presents[rv.wid] == rshown);
+    // (c3) Covered window still inside the occWordBy grace period queues embedSeenFrame = YES; when the grace expires
+    //      before embedSeenSoon drains, window_is_seen(v.window) is NO so embedSeenSoon must not call requestFrame.
+    double saved_held = test_media_held;
+    [rv drawFrame];
+    quiet_link(rv);
+    CHECK(!rv.wantFrame);
+    rdrawn = pw_frames[rv.wid], rshown = unseen_presents[rv.wid];
+    unseen_said(rw, 2, YES);
+    rw.mockCovered = YES;
+    unseen_said(rw, 2, NO);
+    [window_words objectForKey:rw].occWordBy += 0.001;
+    CHECK(rv.embedSeenFrame && !rv.wantFrame);
+    test_media_held += 1.01;
+    drain_main_queue();
+    CHECK(!rv.embedSeenFrame && !rv.wantFrame);
+    pump_until(^BOOL { return NO; }, 0.12);
+    CHECK(!rv.wantFrame && pw_frames[rv.wid] == rdrawn && unseen_presents[rv.wid] == rshown);
+    test_media_held = saved_held;
     mb_embed_detach(rv.wid);
     [rw close];
     mb_embed_detach(rv_seen.wid);
@@ -17614,6 +17632,26 @@ static void test_mac_tray_hover_and_a11y_help(void) {
     check_tray_hover_payload(posts[0], NO, want);
   }
 
+  // Pointer in the same-height gap (1610, 1068) between raw [1565,1599) and anchored [1629,1663) exits immediately.
+  hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
+  [clip setFrameSize:NSMakeSize(98.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 98.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1580.0, 1068.0);
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered && drain_system_posts().count == 1);
+  test_fake_mouse = NSMakePoint(1610.0, 1068.0);
+  CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
+  CHECK(!tray_hovered && tray_hover_exit_recheck_timer == nil);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    CHECK(fabs(want.sr.origin.x - 1629.0) < 0.01 && fabs(want.sr.size.width - 34.0) < 0.01);
+    check_tray_hover_payload(posts[0], NO, want);
+  }
+
   // Pointer outside both anchored and raw rects exits immediately on mb_host_tray_update.
   hw.mockFrame = NSMakeRect(1565.0, 1056.0, 98.0, 24.0);
   [clip setFrameSize:NSMakeSize(98.0, 24.0)];
@@ -17765,8 +17803,12 @@ static void test_mac_tray_hover_and_a11y_help(void) {
   CHECK(test_tray_update_ns(@"{\"length\":34}") == 1);
   CHECK(tray_hovered && tray_resize_pending);
   posts = drain_system_posts();
-  for (NSDictionary *p in posts) {
-    CHECK([p[@"tray_hover"][@"entered"] boolValue] == YES);
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    CHECK(fabs(want.sr.origin.x - 1629.0) < 0.01 && fabs(want.sr.size.width - 34.0) < 0.01);
+    check_tray_hover_payload(posts[0], YES, want);
   }
   test_fake_mouse = NSMakePoint(1630.0, 1068.0);
   hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
@@ -17813,6 +17855,36 @@ static void test_mac_tray_hover_and_a11y_help(void) {
     }
   }
   CHECK(!rev_in && rev_changes == 2 && !tray_hovered);
+
+  // 4k-9. Widening 34 -> 46: first enter in raw-only zone [1663,1675) at (1668, 1068) stays hovered
+  //       on a non-resizing update, then slides into anchored [1617,1663) at (1640, 1068) and settles cleanly.
+  tray_resize_clear();
+  test_tray_place_clock_ns = 180ULL * NSEC_PER_SEC;
+  hw.mockFrame = NSMakeRect(1629.0, 1056.0, 34.0, 24.0);
+  [clip setFrameSize:NSMakeSize(34.0, 24.0)];
+  [hb setFrame:NSMakeRect(0.0, 0.0, 34.0, 24.0)];
+  test_fake_mouse = NSMakePoint(1668.0, 1068.0);
+  CHECK(test_tray_update_ns(@"{\"length\":46}") == 1);
+  CHECK(tray_resize_pending && !tray_hovered);
+  CHECK(fabs(hw.mockFrame.origin.x - 1629.0) < 0.01 && fabs(hw.mockFrame.size.width - 46.0) < 0.01);
+  drain_system_posts();
+  hev.type = NSEventTypeMouseEntered;
+  [howner mouseEntered:(NSEvent *)hev];
+  CHECK(tray_hovered);
+  posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  if (posts.count == 1) {
+    MBTrayPlace want = {0};
+    CHECK(tray_read_place(hb, &want, YES));
+    CHECK(fabs(want.sr.origin.x - 1617.0) < 0.01 && fabs(want.sr.size.width - 46.0) < 0.01);
+    check_tray_hover_payload(posts[0], YES, want);
+  }
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(tray_hovered && tray_resize_pending && drain_system_posts().count == 0);
+  test_fake_mouse = NSMakePoint(1640.0, 1068.0);
+  hw.mockFrame = NSMakeRect(1617.0, 1056.0, 46.0, 24.0);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:hw];
+  CHECK(!tray_resize_pending && tray_hovered && drain_system_posts().count == 0);
 
   fake_item.postResizeInSetLength = NO;
   fake_item.resizeWindowFrame = NO;

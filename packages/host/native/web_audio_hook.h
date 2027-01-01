@@ -86,7 +86,9 @@
   "if(tok!==T)return;"                                                                                               \
   "if(mode==='close'){C=true;S=true;each(L,function(c){H.delete(c);R.delete(c);try{c.close();}catch(_){}},true);"    \
   "allMedia(function(m){try{(oPause||m.pause).call(m);m.muted=true;}catch(_){}});}"                                  \
-  "else if(mode==='suspend'){S=true;each(L,function(c){if(c.state==='running'||R.has(c)||H.has(c)){"                 \
+  "else if(mode==='suspend'){var wasS=S;S=true;each(L,function(c){"                                                  \
+  "if(wasS&&H.has(c)&&(Z.get(c)||(c.state!=='running'&&!R.has(c))))return;"                                          \
+  "if(c.state==='running'||R.has(c)||H.has(c)){"                                                                     \
   "H.add(c);away(c,enqueue(c,function(){if(S&&!C&&c.state!=='closed'){"                                              \
   "try{var fn=rawSus(c);if(fn)return fn.call(c);}catch(_){}}}));}},true);"                                           \
   "allMedia(function(m){if(!m.paused){M.add(m);try{(oPause||m.pause).call(m);}catch(_){}}});}"                       \
