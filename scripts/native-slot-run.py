@@ -11,21 +11,14 @@ import signal
 import sys
 
 _GOT_SIGNAL = 0
-_ACTIVE_PID = 0
 
 
 def _on_signal(signum: int, _frame: object) -> None:
-    # Single module-level handler installed before the rest of stdlib imports so
-    # there is no early->instance handoff window. Override inherited SIG_IGN too.
+    # Record the signal only; _run_child performs the single os.killpg forward
+    # so signal handlers stay reentrancy-safe and never double-signal or hit a recycled PID.
     global _GOT_SIGNAL
     if _GOT_SIGNAL == 0:
         _GOT_SIGNAL = signum
-    pid = _ACTIVE_PID
-    if pid > 0:
-        try:
-            os.killpg(pid, signum)
-        except (ProcessLookupError, PermissionError):
-            pass
 
 
 for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -144,6 +137,7 @@ class Runner:
         self.held_fds: List[int] = []
         self.ticket: Optional[Tuple[int, str]] = None
         self.wait_fd: Optional[int] = None
+        self.slot_touched = False
         self.wait_timeout = float(os.environ.get("INVAR_GPU_WAIT_TIMEOUT", "150") or "150")
         self.prio_timeout = float(os.environ.get("INVAR_PRIO_WAIT_TIMEOUT", "60") or "60")
 
@@ -167,6 +161,12 @@ class Runner:
         self._release_ticket()
         self._release_wait_lock()
         self._release_locks()
+        if not self.slot_touched:
+            for path in self.args.on_slot_touch:
+                try:
+                    Path(path).touch()
+                except OSError:
+                    pass
         for path in self.args.on_exit_touch:
             try:
                 Path(path).touch()
@@ -180,20 +180,43 @@ class Runner:
         return _GOT_SIGNAL == 0
 
     def _wait_for_files(self, label: str, files: List[str]) -> bool:
+        ok, _timed_out = self._wait_for_files_ex(label, files)
+        return ok
+
+    def _wait_for_files_ex(self, label: str, files: List[str]) -> Tuple[bool, bool]:
+        timed_out = False
         for gate in files:
             if not gate:
                 continue
             start = time.monotonic()
             while not os.path.exists(gate):
                 if _GOT_SIGNAL:
-                    return False
+                    return False, timed_out
                 if time.monotonic() - start >= self.wait_timeout:
+                    timed_out = True
                     ts = _now_ts()
                     suffix = f" (at +{ts}s)" if os.environ.get("INVAR_STEP_START_EPOCH", "").isdigit() else ""
                     _warn(f"{label}: timed out after {int(self.wait_timeout)}s waiting for {gate}{suffix}; proceeding")
                     break
                 if not self._sleep():
-                    return False
+                    return False, timed_out
+        return _GOT_SIGNAL == 0, timed_out
+
+    def _wait_for_any_file(self, label: str, files: List[str]) -> bool:
+        gates = [g for g in files if g]
+        if not gates:
+            return True
+        start = time.monotonic()
+        while not any(os.path.exists(g) for g in gates):
+            if _GOT_SIGNAL:
+                return False
+            if time.monotonic() - start >= self.wait_timeout:
+                ts = _now_ts()
+                suffix = f" (at +{ts}s)" if os.environ.get("INVAR_STEP_START_EPOCH", "").isdigit() else ""
+                _warn(f"{label}: timed out after {int(self.wait_timeout)}s waiting for any of {' '.join(gates)}{suffix}; proceeding")
+                break
+            if not self._sleep():
+                return False
         return _GOT_SIGNAL == 0
 
     def _acquire_any(
@@ -270,7 +293,6 @@ class Runner:
             pass
 
     def _run_child(self, cmd: List[str], limit: int = 0, deadline_epoch: int = 0) -> int:
-        global _ACTIVE_PID
         label = os.path.basename(cmd[0]) if cmd else "cmd"
         eff_limit = limit
         if deadline_epoch > 0:
@@ -284,7 +306,6 @@ class Runner:
 
         start = time.monotonic()
         proc = subprocess.Popen(cmd, start_new_session=True, close_fds=True)
-        _ACTIVE_PID = proc.pid
         try:
             if _GOT_SIGNAL != 0:
                 self._stop_group(proc, _GOT_SIGNAL)
@@ -327,7 +348,6 @@ class Runner:
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
                     pass
-            _ACTIVE_PID = 0
 
         if _GOT_SIGNAL != 0:
             return 128 + _GOT_SIGNAL
@@ -448,6 +468,32 @@ class Runner:
 
             label = os.path.basename(cmd[0])
 
+            if self.args.require_file:
+                if self.args.gate_file:
+                    ok, timed_out = self._wait_for_files_ex(label, [self.args.gate_file[0]])
+                    if not ok:
+                        return 128 + _GOT_SIGNAL
+                    if not os.path.exists(self.args.require_file):
+                        if timed_out:
+                            sys.stderr.write(
+                                f"ERROR: {label}: timed out waiting for {self.args.gate_file[0]} before {self.args.require_file} appeared\n"
+                            )
+                            sys.stderr.flush()
+                            return 1
+                        return 0
+                    remaining_gates = self.args.gate_file[1:]
+                elif not os.path.exists(self.args.require_file):
+                    return 0
+                else:
+                    remaining_gates = []
+            else:
+                remaining_gates = self.args.gate_file
+            if remaining_gates:
+                if not self._wait_for_files(label, remaining_gates):
+                    return 128 + _GOT_SIGNAL
+            if self.args.gate_any_file:
+                if not self._wait_for_any_file(label, self.args.gate_any_file):
+                    return 128 + _GOT_SIGNAL
             if mode in ("gpu", "gpu_excl") and self.args.gpu_wait_file:
                 if not self._wait_for_files(label, [self.args.gpu_wait_file]):
                     return 128 + _GOT_SIGNAL
@@ -464,6 +510,7 @@ class Runner:
                 self.held_fds.append(run_fd)
                 for path in self.args.on_slot_touch:
                     Path(path).touch()
+                self.slot_touched = True
             elif mode == "big3":
                 self.ticket = _create_ticket(self.prio_dir)
                 run_fd = self._acquire_any("run", self.args.run_jobs)
@@ -476,12 +523,13 @@ class Runner:
                 if gpu_fd is None:
                     return 128 + _GOT_SIGNAL
                 self.held_fds.append(gpu_fd)
-                self.ticket = _create_ticket(self.prio_dir)
-                run_fd = self._acquire_any("run", self.args.run_jobs)
-                if run_fd is None:
-                    return 128 + _GOT_SIGNAL
-                self.held_fds.append(run_fd)
-                self._release_ticket()
+                if not self.args.no_run_slot:
+                    self.ticket = _create_ticket(self.prio_dir)
+                    run_fd = self._acquire_any("run", self.args.run_jobs)
+                    if run_fd is None:
+                        return 128 + _GOT_SIGNAL
+                    self.held_fds.append(run_fd)
+                    self._release_ticket()
             elif mode == "gpu_excl":
                 if self.args.gpu_jobs <= 0:
                     return 1
@@ -490,12 +538,13 @@ class Runner:
                 for i in range(self.args.gpu_jobs):
                     if not self._acquire_exact(self.locks_dir / f"gpu.{i}"):
                         return 128 + _GOT_SIGNAL
-                self.ticket = _create_ticket(self.prio_dir)
-                run_fd = self._acquire_any("run", self.args.run_jobs)
-                if run_fd is None:
-                    return 128 + _GOT_SIGNAL
-                self.held_fds.append(run_fd)
-                self._release_ticket()
+                if not self.args.no_run_slot:
+                    self.ticket = _create_ticket(self.prio_dir)
+                    run_fd = self._acquire_any("run", self.args.run_jobs)
+                    if run_fd is None:
+                        return 128 + _GOT_SIGNAL
+                    self.held_fds.append(run_fd)
+                    self._release_ticket()
             else:
                 sys.stderr.write(f"ERROR: unknown mode '{mode}'\n")
                 return 2
@@ -525,6 +574,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--gpu-wait-file", default="")
     parser.add_argument("--gpu-timeout", type=int, default=0)
     parser.add_argument("--gpu-deadline", type=int, default=0)
+    parser.add_argument(
+        "--no-run-slot",
+        action="store_true",
+        help="gpu/gpu_excl: hold only GPU_JOBS locks without acquiring a RUN_JOBS slot or creating a priority ticket",
+    )
     parser.add_argument("--on-exit-touch", action="append", default=[])
     parser.add_argument("--on-slot-touch", action="append", default=[], help="crit: touched once its slot is held")
     parser.add_argument("--print-run-timing", action="store_true")
@@ -532,6 +586,8 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--name", default="")
     parser.add_argument("--out", default="")
     parser.add_argument("--gate-file", action="append", default=[])
+    parser.add_argument("--gate-any-file", action="append", default=[])
+    parser.add_argument("--require-file", default="")
     parser.add_argument(
         "--reserve-slot-gate",
         default="",

@@ -7125,7 +7125,7 @@ int main(int argc, char **argv) {
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     count_encoders();
-    // Part 1 (17 of 56): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
+    // Part 1 (17 of 57): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
     if (part == 0 || part == 1) {
       test_lookahead(); ran++;
       test_settle_not_dropped(layer); ran++;
@@ -7149,7 +7149,7 @@ int main(int argc, char **argv) {
       test_low_power_effective_max_hz(layer); ran++;
       test_present_window_causes(); ran++;
     }
-    // Part 2 (38 of 56): functional, pixel parity, GPU3D (except pass_lost), clipping, text, glass, and backdrop checks.
+    // Part 2 (31 of 57): functional, pixel parity, clipping, text, glass, and backdrop checks.
     if (part == 0 || part == 2) {
       test_blur_into(); ran++;
       test_backdrop_back(); ran++;
@@ -7182,6 +7182,9 @@ int main(int argc, char **argv) {
       test_single_cb_partial_and_rp_reuse(layer); ran++;
       test_fused_scan(); ran++;
       test_inst_buf_zero_copy(layer); ran++;
+    }
+    // Part 3 (9 of 57): GPU3D and capture-refused checks (balanced with part 2 on GPU_JOBS=2).
+    if (part == 0 || part == 3) {
       test_gpu3d_set_api_and_slot_invalidation(); ran++;
       test_gpu3d_pipelines_aside(layer); ran++;
       {
@@ -7194,9 +7197,6 @@ int main(int argc, char **argv) {
       test_gpu3d_beside_mips(layer); ran++;
       test_capture_refused(); ran++;
       test_gpu3d_background(); ran++;
-    }
-    // Part 3 (1 of 56): GPU3D pass-lost recovery (packed behind part 1 while sleep -> part 2 runs on the second GPU slot).
-    if (part == 0 || part == 3) {
       test_gpu3d_pass_lost(); ran++;
     }
   }
