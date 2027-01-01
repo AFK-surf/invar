@@ -2048,6 +2048,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   if (!w) {
+    self.embedSeenFrame = NO;
     int32_t wid = view_wid(self);
     mac_pinch_cancel_view(self, wid);
     if (embed_mode && win_slots && wid > 0 && wid < MB_WINS) {
@@ -2091,7 +2092,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     // two drew one frame for the window and one more for what the app was told of it)
     BOOL frame = v.embedSeenFrame;
     v.embedSeenFrame = NO;
-    if (frame && win_slot_of(v.wid) == slot) [v requestFrame];
+    if (frame && win_slot_of(v.wid) == slot && window_is_seen(v.window)) [v requestFrame];
     // (out of sight with a frame asked for from outside not drawn yet, or none ever: built there)
     away_frame_soon();
   });
@@ -2100,7 +2101,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 - (void)hostWindowTold:(NSNotification *)n {
   if (n.object != self.window) return;
   window_looked_at(self.window, [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]);
-  if (self.window.occlusionState & NSWindowOcclusionStateVisible) self.embedSeenFrame = YES;
+  self.embedSeenFrame = window_is_seen(self.window);
   [self embedSeenSoon];
 }
 
@@ -2111,7 +2112,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   }
   if (o != self.window) return;
   window_looked_at(self.window, NO);
-  if (self.window.visible) self.embedSeenFrame = YES;
+  self.embedSeenFrame = window_is_seen(self.window);
   [self embedSeenSoon];
 }
 
@@ -2356,9 +2357,11 @@ static double record_t0 = -1;
   if (ml.contentsScale != scale) ml.contentsScale = scale;
   mb_text_window(&_refusals);
   mb_text_set_scale(scale * window_content_zoom);
-  if (view_window_shown_slot(self, slot))
+  BOOL seen_frame = view_window_shown_slot(self, slot);
+  if (seen_frame)
     mb_render_set_size(s.width / window_content_zoom, s.height / window_content_zoom, scale * window_content_zoom);
   self.wantFrame = NO;
+  if (seen_frame) self.embedSeenFrame = NO;
   self.linkAskedAt = 0;
   lat_frame_begins();
   if (record_dir) {
@@ -8895,6 +8898,7 @@ static void pause_all_links(void) {
     the_view.link.paused = YES;
     the_view.linkAskedAt = 0;
     the_view.lastTick = -1.0;
+    the_view.embedSeenFrame = NO;
     return;
   }
   for (NSNumber *k in win_slots) {
@@ -8902,6 +8906,7 @@ static void pause_all_links(void) {
     v.link.paused = YES;
     v.linkAskedAt = 0;
     v.lastTick = -1.0;
+    v.embedSeenFrame = NO;
     embed_fallback_sync(v);
   }
 }
