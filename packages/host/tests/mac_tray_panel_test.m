@@ -15654,8 +15654,8 @@ static void test_tray_pressed_over_real_click(NSStatusBarButton *btn) {
   }
   int activations = (int)got.count;
   NSString *kind = activations > 0 ? got[0][@"tray_activate"][@"kind"] : nil;
-  // Both the local event monitor and trayClicked: restore the held pressed look via
-  // dispatch_async(dispatch_get_main_queue(), ...) after mouseUp; drain that turn first.
+  // The local event monitor, trayClicked:, and the default-mode run loop observer restore
+  // the held pressed look on kCFRunLoopDefaultMode after tracking ends; drain that turn first.
   drain_main_queue_once();
   BOOL held = tray_button_pressed(btn);
   printf("mac_tray_real_click: delivered: activations=%d kind=%s held after mouse up=%d\n", activations,
@@ -15667,6 +15667,218 @@ static void test_tray_pressed_over_real_click(NSStatusBarButton *btn) {
   }
   CHECK(activations == 1 && [kind isEqual:@"primary"]);
   CHECK(held);
+}
+
+static void test_tray_pressed_hold_runloop_and_updates(void) {
+  NSString *base_b64 = test_png_b64(36, 36);
+  NSString *ov_b64 = test_png_b64(72, 36);
+  NSString *both = [NSString stringWithFormat:@"\"left\":\"event\",\"right\":\"event\",\"hover\":\"event\",\"icon_png\":\"%@\",\"title\":\"Base\"", base_b64];
+  test_tray_menu(both);
+  NSStatusBarButton *btn = tray_item.button;
+  CHECK(btn != nil && tray_left_event && tray_hover_event);
+
+  // 1. RunLoop-mode restoration across realistic click hold durations (120 ms and 335 ms):
+  //    - pressed=true set during NSEventTrackingRunLoopMode schedules restoration on kCFRunLoopDefaultMode
+  //      only (must not fire prematurely while tracking is still active);
+  //    - once tracking ends and clears the button highlight, entering NSDefaultRunLoopMode immediately
+  //      restores highlighted == YES, cell.highlighted == YES, state == NSControlStateValueOn.
+  const double hold_secs[] = {0.120, 0.335};
+  for (int i = 0; i < 2; i++) {
+    CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+    drain_main_queue_once();
+    CHECK(!tray_pressed_hold && tray_pressed_runloop_observer == NULL && !tray_pressed_restore_pending);
+
+    CFTimeInterval end_at = CACurrentMediaTime() + hold_secs[i];
+    __block BOOL saw_tracking_deferred = NO;
+    // Simulate AppKit's nested NSEventTrackingRunLoopMode loop while mouse is held down.
+    if (i == 0) {
+      // Fresh click: pressed=false at mouseDown, app sets pressed=true inside tracking.
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), (__bridge CFStringRef)NSEventTrackingRunLoopMode, ^{
+        check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+        CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+        CHECK(tray_pressed_hold && tray_pressed_runloop_observer != NULL && tray_pressed_restore_pending);
+      });
+    } else {
+      // Already-held click: trayClicked: runs while pressed=true inside tracking.
+      CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+      drain_main_queue_once();
+      CHECK(!tray_pressed_restore_pending);
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), (__bridge CFStringRef)NSEventTrackingRunLoopMode, ^{
+        check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+        CHECK(tray_pressed_hold && tray_pressed_runloop_observer != NULL && tray_pressed_restore_pending);
+      });
+    }
+    while (CACurrentMediaTime() < end_at) {
+      CFRunLoopRunInMode((__bridge CFStringRef)NSEventTrackingRunLoopMode, 0.02, false);
+    }
+    // Simulate AppKit clearing the highlight on mouseUp just before leaving tracking.
+    [btn highlight:NO];
+    btn.cell.highlighted = NO;
+    btn.state = NSControlStateValueOff;
+    CHECK(tray_button_released(btn));
+    // Pumping NSEventTrackingRunLoopMode must NOT fire the default-mode restore prematurely.
+    CFRunLoopRunInMode((__bridge CFStringRef)NSEventTrackingRunLoopMode, 0.01, false);
+    saw_tracking_deferred = (tray_pressed_restore_pending && tray_button_released(btn));
+    CHECK(saw_tracking_deferred);
+
+    // Exiting tracking to NSDefaultRunLoopMode restores the pressed look immediately with no delay.
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    CHECK(tray_button_pressed(btn) && !tray_pressed_restore_pending);
+  }
+
+  // 1a. Block-only path: without tray_pressed_runloop_observer, CFRunLoopPerformBlock on
+  //     kCFRunLoopDefaultMode alone waits out NSEventTrackingRunLoopMode and restores highlight.
+  CHECK(tray_pressed_hold && tray_pressed_runloop_observer != NULL && !tray_pressed_restore_pending);
+  CFRunLoopObserverInvalidate(tray_pressed_runloop_observer);
+  CFRelease(tray_pressed_runloop_observer);
+  tray_pressed_runloop_observer = NULL;
+  tray_schedule_pressed_restore();
+  CHECK(tray_pressed_restore_pending);
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  CHECK(tray_button_released(btn));
+  CFRunLoopRunInMode((__bridge CFStringRef)NSEventTrackingRunLoopMode, 0.01, false);
+  CHECK(tray_pressed_restore_pending && tray_button_released(btn));
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  CHECK(tray_button_pressed(btn) && !tray_pressed_restore_pending);
+  tray_install_pressed_monitor();
+  CHECK(tray_pressed_runloop_observer != NULL);
+
+  // 1b. Observer-only path: with no queued restore block, verify tray_pressed_runloop_observer
+  //     (order 0) restores highlight specifically during kCFRunLoopBeforeWaiting (before an
+  //     order 1 probe observer, not merely on kCFRunLoopExit).
+  CHECK(tray_pressed_hold && tray_pressed_runloop_observer != NULL && !tray_pressed_restore_pending);
+  __block BOOL probe_saw_before_waiting = NO;
+  __block BOOL probe_saw_pressed = NO;
+  CFRunLoopObserverRef probe = CFRunLoopObserverCreateWithHandler(
+      kCFAllocatorDefault,
+      kCFRunLoopBeforeWaiting,
+      true,
+      1,
+      ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+        (void)observer;
+        (void)activity;
+        probe_saw_before_waiting = YES;
+        probe_saw_pressed = tray_button_pressed(btn);
+      });
+  CHECK(probe != NULL);
+  CFRunLoopAddObserver(CFRunLoopGetMain(), probe, kCFRunLoopDefaultMode);
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  CHECK(tray_button_released(btn));
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  CFRunLoopObserverInvalidate(probe);
+  CFRelease(probe);
+  CHECK(probe_saw_before_waiting && probe_saw_pressed && tray_button_pressed(btn));
+
+  // 1c. No-op update `{}` while already lit must not schedule a restore or wake up the run loop.
+  drain_main_queue_once();
+  CHECK(tray_pressed_hold && tray_button_pressed(btn) && !tray_pressed_restore_pending);
+  CHECK(test_tray_update_ns(@"{}") == 1);
+  CHECK(tray_pressed_hold && tray_button_pressed(btn) && !tray_pressed_restore_pending);
+  // No-op template update on an overlay with the same template value must also skip scheduling.
+  NSString *tpl_on = [NSString stringWithFormat:@"{\"icon_png\":\"%@\"}", ov_b64];
+  CHECK(test_tray_update_ns(tpl_on) == 1);
+  drain_main_queue_once();
+  CHECK(tray_overlay_image != nil && tray_overlay_image.isTemplate == YES && !tray_pressed_restore_pending);
+  CHECK(test_tray_update_ns(@"{\"template\":true}") == 1);
+  CHECK(tray_button_pressed(btn) && !tray_pressed_restore_pending);
+  CHECK(test_tray_update_ns(@"{\"icon_png\":\"\"}") == 1);
+  drain_main_queue_once();
+  CHECK(tray_overlay_image == nil && !tray_pressed_restore_pending);
+  // Empty `{}` still restores if the button had lost highlight.
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  CHECK(test_tray_update_ns(@"{}") == 1);
+  CHECK(tray_pressed_hold && tray_button_pressed(btn));
+  drain_main_queue_once();
+  CHECK(!tray_pressed_restore_pending);
+
+  // 1d. P1 regression: pressed=true -> left click -> pressed=false -> AppKit re-lights after
+  //     trayClicked: returns -> deferred clear must release the button.
+  check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(!tray_pressed_hold && tray_pressed_runloop_observer == NULL);
+  tray_button_press_look(btn);
+  CHECK(!tray_button_released(btn));
+  drain_main_queue_once();
+  CHECK(!tray_pressed_hold && tray_button_released(btn));
+  CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+  drain_main_queue_once();
+  CHECK(tray_pressed_hold && tray_button_pressed(btn) && !tray_pressed_restore_pending);
+
+  // 2. Updates without a `pressed` field must keep/re-apply highlight while tray_pressed_hold == YES.
+  NSString *ov_json = [NSString stringWithFormat:@"{\"icon_png\":\"%@\"}", ov_b64];
+  NSString *updates[] = {
+    @"{\"length\":44}",
+    @"{\"length\":0}",
+    ov_json,
+    @"{\"template\":false}",
+    @"{\"icon_png\":\"\"}",
+  };
+  for (int i = 0; i < 5; i++) {
+    [btn highlight:NO];
+    btn.cell.highlighted = NO;
+    btn.state = NSControlStateValueOff;
+    CHECK(test_tray_update_ns(updates[i]) == 1);
+    CHECK(tray_pressed_hold && tray_button_pressed(btn));
+    drain_main_queue_once();
+    CHECK(tray_button_pressed(btn));
+  }
+  CHECK(tray_overlay_image == nil && tray_item.length == NSVariableStatusItemLength);
+
+  // tray_set_lines preserves pressed hold.
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  mb_host_tray_set_lines("12", 2, "34", 2);
+  CHECK(tray_pressed_hold && tray_button_pressed(btn));
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  mb_host_tray_set_lines("", 0, "", 0);
+  CHECK(tray_pressed_hold && tray_button_pressed(btn));
+
+  // Re-running menu_setup with a new shape preserves pressed hold on the button.
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  NSString *rebuilt = [NSString stringWithFormat:@"\"left\":\"event\",\"right\":\"event\",\"hover\":\"event\",\"icon_png\":\"%@\",\"title\":\"Base2\"", base_b64];
+  test_tray_menu(rebuilt);
+  btn = tray_item.button;
+  CHECK(btn != nil && tray_pressed_hold && tray_button_pressed(btn));
+
+  // Delayed status-item window move notification preserves pressed hold.
+  if (btn.window) {
+    [btn highlight:NO];
+    btn.cell.highlighted = NO;
+    btn.state = NSControlStateValueOff;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMoveNotification object:btn.window];
+    CHECK(tray_pressed_hold && tray_button_pressed(btn));
+  }
+
+  // 3. pressed:false clears highlight and unregisters monitor + menu observer + run-loop observer.
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(!tray_pressed_hold && tray_button_released(btn));
+  CHECK(tray_pressed_monitor == nil && tray_pressed_menu_observer == nil && tray_pressed_runloop_observer == NULL);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  drain_main_queue_once();
+  CHECK(tray_button_released(btn) && !tray_pressed_restore_pending);
+
+  // Removing tray item while held also cleans up all observers/monitors.
+  CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+  CHECK(tray_pressed_hold && tray_pressed_monitor != nil && tray_pressed_menu_observer != nil &&
+        tray_pressed_runloop_observer != NULL);
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && !tray_pressed_hold);
+  CHECK(tray_pressed_monitor == nil && tray_pressed_menu_observer == nil && tray_pressed_runloop_observer == NULL);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  drain_main_queue_once();
+  CHECK(!tray_pressed_restore_pending);
+  printf("mac_tray_panel: pressed hold runloop tracking (120/335ms), keep-on-update, and teardown ok\n");
 }
 
 static void test_tray_update_and_place(void) {
@@ -17126,6 +17338,7 @@ int main(int argc, char **argv) {
 
     test_tray_press_releases_button();
     test_tray_update_and_place();
+    test_tray_pressed_hold_runloop_and_updates();
     test_mac_tray_hover_and_a11y_help();
     test_checked_menu();
 
