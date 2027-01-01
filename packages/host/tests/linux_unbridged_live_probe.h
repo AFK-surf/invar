@@ -1203,15 +1203,20 @@ static int live_reader_press_in(GDBusConnection *bus, const char *to, const char
   }
   g_free(own);
   // (a child at a time, as libatspi asks: of GetChildren GTK 4.14 gives its own stand-in for a web page, not the page)
+  // GTK can return the same window at all 64 indices. Still ask each index, but walk each child once per
+  // parent on this visit. A D-Bus name has no slash and an object path starts with one.
+  GHashTable *children = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   for (int i = 0; !done && deep < 20 && i < 64; i++) {
     const char *n, *p;
     if (!(r = live_bus_call(bus, to, at, "org.a11y.atspi.Accessible", "GetChildAtIndex", g_variant_new("(i)", i), "((so))"))) break;
     g_variant_get(r, "((&s&o))", &n, &p);
     int none = !*n || g_str_has_suffix(p, "/null");
-    if (!none) done = live_reader_press_in(bus, n, p, name, deep + 1);
+    if (!none && g_hash_table_add(children, g_strconcat(n, p, NULL)))
+      done = live_reader_press_in(bus, n, p, name, deep + 1);
     g_variant_unref(r);
     if (none) break;
   }
+  g_hash_table_unref(children);
   return done;
 }
 typedef struct {
