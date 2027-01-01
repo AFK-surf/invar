@@ -822,12 +822,13 @@ assert pk_block.count("mac-page-keys-built.done") >= 2, "PID_MAC_PAGE_KEYS missi
 assert 'wait "$PID_APPLE_WEBVIEW_SYMS" || AN_FAIL=1' in text, "PID_APPLE_WEBVIEW_SYMS not awaited"
 assert '"$TEST_LOG_DIR/apple-webview-syms.log"' in text, "apple-webview-syms.log missing from aggregate output"
 
-# The two CPU-bound priority workers register early and gate individually.
-# mac_tray_panel_test is mostly AppKit/timer wait and runs with run_waiting after
-# the shared critical-build barrier. Every other worker, including the nested
+# The single early CPU-bound priority worker (PID_GPU3D_EXEC) registers early and gates individually.
+# PID_TEXT waits for the WebKit gate before entering run_big3_worker so it overlaps the idle Metal tail
+# without holding big3.apple-text.wait or starving WebKit. mac_tray_panel_test is mostly AppKit/timer wait
+# and runs with run_waiting after the shared critical-build barrier. Every other worker, including the nested
 # mac_syntax, must start strictly after the foreground wait in the parent.
 gates = ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done")
-priority = {"PID_TEXT", "PID_GPU3D_EXEC"}
+priority = {"PID_GPU3D_EXEC"}
 for gate, end in zip(gates, (p_views, p_wv, p_pk)):
     # A failed build must release the shared wait just as a successful one does.
     start = max(i for i in range(end) if lines[i] == "  (")
@@ -841,6 +842,8 @@ assert lines[barrier] == "    " + " ".join(f'"$SLOT_DIR/{gate}"' for gate in gat
 gpu3d = line_of("  PID_GPU3D_EXEC=$!")
 assert gpu3d < barrier and all(not line.strip() or line.lstrip().startswith("#") for line in lines[gpu3d:barrier-1])
 assert {name for name, ln in non_crit_pids if ln < barrier} == priority
+text_ln = line_of("  PID_TEXT=$!")
+assert text_ln > barrier, "PID_TEXT must start after native_builds barrier and wait for WebKit before big3 lock"
 tray = line_of("  PID_MAC_TRAY_PANEL=$!")
 assert tray > barrier, "PID_MAC_TRAY_PANEL should start after native_builds barrier"
 tray_start = max(i for i in range(tray) if lines[i] == "  (")
@@ -854,6 +857,10 @@ for name, ln in non_crit_pids:
     if name in priority:
         assert "run_big3_worker " in block
         assert "INVAR_BIG3_RESERVE_GATE" not in block, f"{name} (L{ln}) must not set INVAR_BIG3_RESERVE_GATE"
+        if name == "PID_GPU3D_EXEC":
+            assert 'export GPU3D_FUZZ_SECS="${INVAR_MACOS_GPU3D_FUZZ_SECS:-1.0}"' in block, (
+                "PID_GPU3D_EXEC must default GPU3D_FUZZ_SECS via INVAR_MACOS_GPU3D_FUZZ_SECS:-1.0"
+            )
         m_big3 = re.search(
             r'run_big3_worker\s+\S+\s+\S+\s+\S+\s+\\\n\s+"\$SLOT_DIR/apple-views-built\.done"\s+"\$SLOT_DIR/apple-webview-built\.done"\s+"\$SLOT_DIR/mac-page-keys-built\.done"\s+\\',
             block,
@@ -861,6 +868,26 @@ for name, ln in non_crit_pids:
         assert m_big3, f"{name} (L{ln}) must pass mac-page-keys-built.done as the 3rd gate arg to run_big3_worker"
         for gate in gates:
             assert gate in block, f"{name} (L{ln}) missing gate {gate}"
+    elif name == "PID_TEXT":
+        start = max(i for i in range(prev_ln, ln) if lines[i].strip() == "(")
+        assert start > barrier, "PID_TEXT starts before all three critical builds"
+        block_text = "\n".join(lines[start:ln])
+        assert "INVAR_BIG3_RESERVE_GATE" not in block_text, "PID_TEXT must not set INVAR_BIG3_RESERVE_GATE"
+        wk_guard = (
+            'if [ "$BUILD_ONLY" != "1" ]; then\n'
+            '      wait_for_gate_files apple_text_test \\\n'
+            '        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"\n'
+            '    fi'
+        )
+        wk_pos = re.sub(r"[ \t]+", " ", block_text).find(re.sub(r"[ \t]+", " ", wk_guard))
+        b3_pos = re.sub(r"[ \t]+", " ", block_text).find("run_big3_worker apple-text apple_text_test")
+        assert wk_pos != -1, "PID_TEXT missing BUILD_ONLY guard waiting on WebKit .done gates"
+        assert b3_pos != -1 and wk_pos < b3_pos, "PID_TEXT must wait on WebKit .done gates before run_big3_worker"
+        m_big3 = re.search(
+            r'run_big3_worker\s+apple-text\s+apple_text_test\s+\S+\s+\\\n\s+"\$SLOT_DIR/apple-views-built\.done"\s+"\$SLOT_DIR/apple-webview-built\.done"\s+"\$SLOT_DIR/mac-page-keys-built\.done"\s+\\',
+            block_text,
+        )
+        assert m_big3, "PID_TEXT must pass all three *-built.done gates to run_big3_worker"
     else:
         start = next(i for i in range(prev_ln, ln) if lines[i].strip() == "(")
         assert start > barrier, f"{name} starts before all three critical builds"
