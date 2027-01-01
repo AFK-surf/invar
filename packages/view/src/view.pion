@@ -3448,6 +3448,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   // (what followed where its nodes were laid out and seen: observe.pion)
+  self.observe_clear()
   self.observe = Option::None
   self.cycle_readers_clear()
   self.step_cycles.clear()
@@ -15080,6 +15081,7 @@ pub fn View::owns_while(self : View, stop : () -> Unit) -> () -> Unit {
   let at = self.at
   let gen = self.gen
   fn() {
+    if at < 0 || at >= tree.nodes.length() { return }
     let m = tree.nodes[at]
     if m.gen() == gen {
       m.life.drop_remove(key) |> ignore
