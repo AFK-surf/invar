@@ -3565,7 +3565,9 @@ static int shift_down(void) {
     if (NSApp.currentEvent.type == NSEventTypeKeyDown) [NSCursor setHiddenUntilMouseMoves:YES]; \
   } while (0)
 static void mac_outside_note_ime_commit(NSInteger event_win_num);
+static void mac_outside_note_ime_marked(void);
 #define MB_IME_COMMITTED(win_num) mac_outside_note_ime_commit(win_num)
+#define MB_IME_MARKED() mac_outside_note_ime_marked()
 #include "mac_ime.h"
 
 @end
@@ -4876,11 +4878,25 @@ static id mac_outside_occlusion_observer = nil;
 static uint64_t (*mac_outside_now_ns_fn)(void) = NULL;
 enum { MAC_OUTSIDE_RECENT_IME_CAP = 8 };
 static const uint64_t MAC_OUTSIDE_RECENT_IME_TTL_NS = 2ULL * NSEC_PER_SEC;
+static const uint64_t MAC_OUTSIDE_IME_COMMIT_GRACE_NS = 250ULL * NSEC_PER_MSEC;
 typedef struct {
   NSInteger win_num;
   uint64_t seen_ns;
 } MBRecentImeWin;
+typedef struct {
+  NSInteger win_num;
+  NSRect bounds;  // Cocoa screen coordinates
+  uint64_t seen_ns;
+} MBRecentExtImeWin;
 static MBRecentImeWin mac_outside_recent_ime[MAC_OUTSIDE_RECENT_IME_CAP];
+static MBRecentExtImeWin mac_outside_recent_ext_ime[MAC_OUTSIDE_RECENT_IME_CAP];
+static uint64_t mac_outside_last_ime_commit_ns = 0;
+// Optional test seams (NULL in production; match mac_outside_now_ns_fn).
+static CFArrayRef (*mac_outside_cg_window_info_fn)(CGWindowListOption option, CGWindowID window_id) = NULL;
+static CGFloat (*mac_outside_main_display_height_fn)(void) = NULL;
+static NSString *(*mac_outside_current_input_source_bundle_id_fn)(void) = NULL;
+static BOOL (*mac_outside_pid_is_input_method_fn)(pid_t pid, NSString *active_bundle_id) = NULL;
+static pid_t (*mac_outside_self_pid_fn)(void) = NULL;
 static NSWindow *mac_tray_button_window(void);
 static void tray_panel_shown(MBWinSlot *slot);
 static void say_system(NSDictionary *said);
@@ -4889,8 +4905,14 @@ static uint64_t mac_outside_now_ns(void) {
   return mac_outside_now_ns_fn ? mac_outside_now_ns_fn() : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
+static void mac_outside_clear_external_ime(void) {
+  memset(mac_outside_recent_ext_ime, 0, sizeof(mac_outside_recent_ext_ime));
+  mac_outside_last_ime_commit_ns = 0;
+}
+
 static void mac_outside_clear_recent_ime(void) {
   memset(mac_outside_recent_ime, 0, sizeof(mac_outside_recent_ime));
+  mac_outside_clear_external_ime();
 }
 
 static void mac_outside_remember_ime_window(NSInteger win_num, uint64_t now_ns) {
@@ -4921,22 +4943,264 @@ static BOOL mac_outside_is_recent_ime_window(NSInteger win_num, uint64_t now_ns)
   return NO;
 }
 
+static void mac_outside_remember_ext_ime_window(NSInteger win_num, NSRect cocoa_bounds, uint64_t now_ns) {
+  if (win_num <= 0) return;
+  int empty = -1;
+  int oldest = 0;
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ext_ime[i].win_num == win_num) {
+      mac_outside_recent_ext_ime[i].bounds = cocoa_bounds;
+      mac_outside_recent_ext_ime[i].seen_ns = now_ns;
+      return;
+    }
+    if (empty < 0 && mac_outside_recent_ext_ime[i].win_num <= 0) empty = i;
+    if (mac_outside_recent_ext_ime[i].seen_ns < mac_outside_recent_ext_ime[oldest].seen_ns) oldest = i;
+  }
+  int dst = empty >= 0 ? empty : oldest;
+  mac_outside_recent_ext_ime[dst].win_num = win_num;
+  mac_outside_recent_ext_ime[dst].bounds = cocoa_bounds;
+  mac_outside_recent_ext_ime[dst].seen_ns = now_ns;
+}
+
+static BOOL mac_outside_is_recent_ext_ime_window(NSInteger win_num, uint64_t now_ns) {
+  if (win_num <= 0) return NO;
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ext_ime[i].win_num == win_num) {
+      uint64_t seen = mac_outside_recent_ext_ime[i].seen_ns;
+      return now_ns >= seen && now_ns - seen <= MAC_OUTSIDE_RECENT_IME_TTL_NS;
+    }
+  }
+  return NO;
+}
+
+static BOOL mac_outside_point_in_recent_ext_ime(NSPoint cocoa_pt, uint64_t now_ns) {
+  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+    if (mac_outside_recent_ext_ime[i].win_num <= 0) continue;
+    uint64_t seen = mac_outside_recent_ext_ime[i].seen_ns;
+    if (now_ns < seen || now_ns - seen > MAC_OUTSIDE_RECENT_IME_TTL_NS) continue;
+    if (!NSIsEmptyRect(mac_outside_recent_ext_ime[i].bounds) &&
+        NSPointInRect(cocoa_pt, mac_outside_recent_ext_ime[i].bounds))
+      return YES;
+  }
+  return NO;
+}
+
+static BOOL mac_outside_has_recent_ime_commit(uint64_t now_ns) {
+  return mac_outside_last_ime_commit_ns > 0 && now_ns >= mac_outside_last_ime_commit_ns &&
+         now_ns - mac_outside_last_ime_commit_ns <= MAC_OUTSIDE_IME_COMMIT_GRACE_NS;
+}
+
+static BOOL mac_outside_eligible(MBWinSlot *slot);
+static BOOL mac_outside_watched(MBWinSlot *slot);
+
+static BOOL mac_outside_has_watched_key_panel(void) {
+  __block BOOL found = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (found) return;
+    if (mac_outside_watched(slot) && !slot.ignoresMouseEvents && slot.win.isKeyWindow && slot.view) found = YES;
+  });
+  return found;
+}
+
+static BOOL mac_outside_has_ime_candidate_guard(uint64_t now_ns) {
+  BOOL recent_commit = mac_outside_has_recent_ime_commit(now_ns);
+  __block BOOL active = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (active) return;
+    if (!mac_outside_watched(slot) || slot.ignoresMouseEvents || !slot.win.isKeyWindow || !slot.view) return;
+    if ([slot.view hasMarkedText] || recent_commit) active = YES;
+  });
+  return active;
+}
+
+static CFArrayRef mac_outside_cg_window_info(CGWindowListOption option, CGWindowID window_id) {
+  return mac_outside_cg_window_info_fn ? mac_outside_cg_window_info_fn(option, window_id)
+                                       : CGWindowListCopyWindowInfo(option, window_id);
+}
+
+static CGFloat mac_outside_main_display_height(void) {
+  return mac_outside_main_display_height_fn ? mac_outside_main_display_height_fn()
+                                            : CGDisplayBounds(CGMainDisplayID()).size.height;
+}
+
+static NSString *mac_outside_current_input_source_bundle_id(void) {
+  if (mac_outside_current_input_source_bundle_id_fn) return mac_outside_current_input_source_bundle_id_fn();
+  typedef CFTypeRef (*tis_copy_fn)(void);
+  typedef CFTypeRef (*tis_prop_fn)(CFTypeRef, CFStringRef);
+  static tis_copy_fn fn_copy = NULL;
+  static tis_prop_fn fn_prop = NULL;
+  static CFStringRef *sym_bundle_id = NULL;
+  static int looked = 0;
+  if (!looked) {
+    looked = 1;
+    void *lib = dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", RTLD_LAZY);
+    if (lib) {
+      fn_copy = (tis_copy_fn)dlsym(lib, "TISCopyCurrentKeyboardInputSource");
+      fn_prop = (tis_prop_fn)dlsym(lib, "TISGetInputSourceProperty");
+      sym_bundle_id = (CFStringRef *)dlsym(lib, "kTISPropertyBundleID");
+    }
+  }
+  if (!fn_copy || !fn_prop || !sym_bundle_id || !*sym_bundle_id) return nil;
+  CFTypeRef src = fn_copy();
+  if (!src) return nil;
+  CFTypeRef bid = fn_prop(src, *sym_bundle_id);
+  NSString *out = nil;
+  if (bid && CFGetTypeID(bid) == CFStringGetTypeID()) out = [(__bridge NSString *)bid copy];
+  CFRelease(src);
+  return out;
+}
+
+static BOOL mac_outside_app_is_input_method(NSString *bundle_id, NSString *bundle_path, NSString *active_bundle_id) {
+  if (active_bundle_id.length > 0 && bundle_id.length > 0 && [bundle_id isEqualToString:active_bundle_id]) return YES;
+  return bundle_path.length > 0 && [bundle_path containsString:@"/Input Methods/"];
+}
+
+static BOOL mac_outside_pid_is_input_method(pid_t pid, NSString *active_bundle_id) {
+  pid_t self_pid = mac_outside_self_pid_fn ? mac_outside_self_pid_fn() : getpid();
+  if (pid <= 0 || pid == self_pid) return NO;
+  if (mac_outside_pid_is_input_method_fn) return mac_outside_pid_is_input_method_fn(pid, active_bundle_id);
+  NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  if (!app) return NO;
+  return mac_outside_app_is_input_method(app.bundleIdentifier, app.bundleURL.path, active_bundle_id);
+}
+
+static BOOL mac_outside_cg_dict_visible(NSDictionary *info) {
+  if (![info isKindOfClass:[NSDictionary class]]) return NO;
+  id onscreen = info[(__bridge NSString *)kCGWindowIsOnscreen];
+  if ([onscreen isKindOfClass:[NSNumber class]] && ![onscreen boolValue]) return NO;
+  id alpha = info[(__bridge NSString *)kCGWindowAlpha];
+  if ([alpha isKindOfClass:[NSNumber class]] && [alpha doubleValue] <= 0.0) return NO;
+  return YES;
+}
+
+static BOOL mac_outside_cg_dict_cg_rect(NSDictionary *info, CGRect *out_rect) {
+  if (![info isKindOfClass:[NSDictionary class]]) return NO;
+  id bounds_obj = info[(__bridge NSString *)kCGWindowBounds];
+  if (!bounds_obj || CFGetTypeID((__bridge CFTypeRef)bounds_obj) != CFDictionaryGetTypeID()) return NO;
+  CGRect cg_rect = CGRectZero;
+  if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds_obj, &cg_rect)) return NO;
+  if (!isfinite(cg_rect.origin.x) || !isfinite(cg_rect.origin.y) || !isfinite(cg_rect.size.width) ||
+      !isfinite(cg_rect.size.height) || cg_rect.size.width <= 0.0 || cg_rect.size.height <= 0.0)
+    return NO;
+  if (out_rect) *out_rect = cg_rect;
+  return YES;
+}
+
+static BOOL mac_outside_cg_dict_is_external_ime(NSDictionary *info, NSString *active_bundle_id, CGFloat main_h,
+                                                BOOL require_visible, NSInteger *out_win_num,
+                                                NSRect *out_cocoa_bounds) {
+  if (main_h <= 0.0 || ![info isKindOfClass:[NSDictionary class]]) return NO;
+  if (require_visible && !mac_outside_cg_dict_visible(info)) return NO;
+  id wn_obj = info[(__bridge NSString *)kCGWindowNumber];
+  id layer_obj = info[(__bridge NSString *)kCGWindowLayer];
+  id pid_obj = info[(__bridge NSString *)kCGWindowOwnerPID];
+  if (![wn_obj isKindOfClass:[NSNumber class]] || ![layer_obj isKindOfClass:[NSNumber class]] ||
+      ![pid_obj isKindOfClass:[NSNumber class]])
+    return NO;
+  NSInteger wn = [wn_obj integerValue];
+  if (wn <= 0) return NO;
+  if ([layer_obj longLongValue] < (long long)CGWindowLevelForKey(kCGFloatingWindowLevelKey)) return NO;
+  pid_t pid = (pid_t)[pid_obj intValue];
+  if (!mac_outside_pid_is_input_method(pid, active_bundle_id)) return NO;
+  CGRect cg_rect = CGRectZero;
+  NSRect cocoa_bounds = NSZeroRect;
+  if (mac_outside_cg_dict_cg_rect(info, &cg_rect)) {
+    cocoa_bounds = NSMakeRect(cg_rect.origin.x, main_h - cg_rect.origin.y - cg_rect.size.height,
+                              cg_rect.size.width, cg_rect.size.height);
+  } else if (require_visible) {
+    return NO;
+  }
+  if (out_win_num) *out_win_num = wn;
+  if (out_cocoa_bounds) *out_cocoa_bounds = cocoa_bounds;
+  return YES;
+}
+
+static int mac_outside_snapshot_external_ime(uint64_t now_ns, BOOL replace_if_found) {
+  CGFloat main_h = mac_outside_main_display_height();
+  if (main_h <= 0.0) return 0;
+  CFArrayRef list =
+      mac_outside_cg_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  if (!list) return 0;
+  NSArray *arr = (__bridge NSArray *)list;
+  NSString *active_bundle_id = nil;
+  BOOL queried_input_source = NO;
+  MBRecentExtImeWin found[MAC_OUTSIDE_RECENT_IME_CAP];
+  int found_n = 0;
+  for (id item in arr) {
+    if (found_n >= MAC_OUTSIDE_RECENT_IME_CAP) break;
+    if (![item isKindOfClass:[NSDictionary class]]) continue;
+    NSDictionary *info = (NSDictionary *)item;
+    if (!queried_input_source) {
+      queried_input_source = YES;
+      active_bundle_id = mac_outside_current_input_source_bundle_id();
+    }
+    NSInteger wn = 0;
+    NSRect bounds = NSZeroRect;
+    if (mac_outside_cg_dict_is_external_ime(info, active_bundle_id, main_h, YES, &wn, &bounds)) {
+      found[found_n].win_num = wn;
+      found[found_n].bounds = bounds;
+      found[found_n].seen_ns = now_ns;
+      found_n++;
+    }
+  }
+  CFRelease(list);
+  if (found_n > 0) {
+    if (replace_if_found) memset(mac_outside_recent_ext_ime, 0, sizeof(mac_outside_recent_ext_ime));
+    for (int i = 0; i < found_n; i++)
+      mac_outside_remember_ext_ime_window(found[i].win_num, found[i].bounds, found[i].seen_ns);
+  }
+  return found_n;
+}
+
+static void mac_outside_note_ime_marked(void) {
+  if (!mac_outside_has_watched_key_panel()) return;
+  mac_outside_snapshot_external_ime(mac_outside_now_ns(), YES);
+}
+
 // Called from insertText:replacementRange: when active marked text is committed. Refreshing the matching entry (or all
 // remembered candidate entries when currentEvent carries no matching candidate windowNumber) keeps a candidate panel
 // remembered on occlusion valid for the ~8-12 ms late global-monitor event even if the user stared at the candidate bar
-// for longer than the 2 s TTL before committing.
+// for longer than the 2 s TTL before committing. Also records the commit timestamp and snapshots out-of-process IMKit
+// candidate windows for late global events whose windowNumber is 0 or whose window has already closed.
 static void mac_outside_note_ime_commit(NSInteger event_win_num) {
   uint64_t now_ns = mac_outside_now_ns();
+  BOOL matched_inproc = NO;
   if (event_win_num > 0) {
     for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
       if (mac_outside_recent_ime[i].win_num == event_win_num) {
         mac_outside_recent_ime[i].seen_ns = now_ns;
-        return;
+        matched_inproc = YES;
+        break;
       }
     }
   }
-  for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
-    if (mac_outside_recent_ime[i].win_num > 0) mac_outside_recent_ime[i].seen_ns = now_ns;
+  if (!matched_inproc) {
+    for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+      if (mac_outside_recent_ime[i].win_num > 0) mac_outside_recent_ime[i].seen_ns = now_ns;
+    }
+  }
+  if (!mac_outside_has_watched_key_panel()) return;
+  mac_outside_last_ime_commit_ns = now_ns;
+  // Merge rather than replace so a persistent floating IME status bar still on screen cannot wipe a candidate window
+  // recorded during setMarkedText: that already ordered out before insertText:. Always refresh existing entries so a
+  // candidate stared at past the 2 s TTL stays valid for the late global event even when a status bar is present.
+  mac_outside_snapshot_external_ime(now_ns, NO);
+  BOOL matched_ext = NO;
+  if (event_win_num > 0) {
+    for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+      if (mac_outside_recent_ext_ime[i].win_num == event_win_num) {
+        mac_outside_recent_ext_ime[i].seen_ns = now_ns;
+        matched_ext = YES;
+        break;
+      }
+    }
+  }
+  if (!matched_ext) {
+    for (int i = 0; i < MAC_OUTSIDE_RECENT_IME_CAP; i++) {
+      if (mac_outside_recent_ext_ime[i].win_num > 0) mac_outside_recent_ext_ime[i].seen_ns = now_ns;
+    }
   }
 }
 
@@ -4979,9 +5243,10 @@ static BOOL mac_outside_click_in_any_host_window(NSWindow *ewin) {
 // another app's click (the global monitor's: AppKit gives it clicks sent to other apps, and on macOS 26 also clicks in
 // in-process ViewBridge remote-view candidate panels whose event carries e.window == nil and a local windowNumber —
 // sometimes ~8-12 ms after insertText: has already closed the panel, so mac_outside_handle_global_event skips any live
-// NSApp window and any recently observed in-process IME candidate windowNumber; third-party out-of-process IMKit
-// candidate windows are not covered here), any other window of the app's (one over the panel's frame too); while the
-// panel lets clicks through (window_set_ignores_mouse, or its click regions' outside under the pointer), wherever. A
+// NSApp window, any recently observed in-process IME candidate windowNumber, and out-of-process IMKit candidate windows
+// while a watched key panel is composing or immediately after an IME commit), any other window of the app's (one over
+// the panel's frame too); while the panel lets clicks through (window_set_ignores_mouse, or its click regions' outside
+// under the pointer), wherever. A
 // click of the app's own with no window (the local monitor's) in its frame where it takes clicks (in a click region
 // where it has them) is its own.
 static BOOL mac_outside_is_ime_candidate_window(MBWinSlot *slot, NSWindow *ewin) {
@@ -5070,20 +5335,97 @@ static NSPoint mac_outside_event_point(NSEvent *e) {
   return w ? [w convertPointToScreen:e.locationInWindow] : e.locationInWindow;
 }
 
+static BOOL mac_outside_event_hits_external_ime(NSInteger win_num, NSPoint pt, uint64_t now_ns) {
+  if (!mac_outside_has_ime_candidate_guard(now_ns)) return NO;
+  if (win_num > 0 && mac_outside_is_recent_ext_ime_window(win_num, now_ns)) return YES;
+  BOOL recent_commit = mac_outside_has_recent_ime_commit(now_ns);
+  CGFloat main_h = mac_outside_main_display_height();
+  if (main_h <= 0.0) return recent_commit && mac_outside_point_in_recent_ext_ime(pt, now_ns);
+  long long desktop_icon_layer = (long long)CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
+  if (win_num > 0 && win_num <= (NSInteger)UINT32_MAX) {
+    CFArrayRef list = mac_outside_cg_window_info(kCGWindowListOptionIncludingWindow, (CGWindowID)win_num);
+    BOOL found_live_window = NO;
+    BOOL matched_ime = NO;
+    if (list) {
+      NSArray *arr = (__bridge NSArray *)list;
+      NSString *active_bundle_id = nil;
+      BOOL queried_input_source = NO;
+      for (id item in arr) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *info = (NSDictionary *)item;
+        BOOL visible = mac_outside_cg_dict_visible(info);
+        id layer_obj = info[(__bridge NSString *)kCGWindowLayer];
+        if (visible && [layer_obj isKindOfClass:[NSNumber class]] && [layer_obj longLongValue] > desktop_icon_layer)
+          found_live_window = YES;
+        if (!visible && !recent_commit) continue;
+        if (!queried_input_source) {
+          queried_input_source = YES;
+          active_bundle_id = mac_outside_current_input_source_bundle_id();
+        }
+        NSInteger hit_wn = 0;
+        NSRect hit_bounds = NSZeroRect;
+        if (mac_outside_cg_dict_is_external_ime(info, active_bundle_id, main_h, !recent_commit, &hit_wn,
+                                                &hit_bounds)) {
+          mac_outside_remember_ext_ime_window(hit_wn, hit_bounds, now_ns);
+          matched_ime = YES;
+        }
+        break;
+      }
+      CFRelease(list);
+    }
+    if (matched_ime) return YES;
+    // A live non-IME window above desktop icon layer (e.g. Finder, Terminal, or an IME preferences window) must still
+    // blur even within the short post-commit grace window.
+    if (found_live_window) return NO;
+    return recent_commit && mac_outside_point_in_recent_ext_ime(pt, now_ns);
+  }
+  CFArrayRef list =
+      mac_outside_cg_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  if (list) {
+    NSArray *arr = (__bridge NSArray *)list;
+    BOOL matched_ime = NO;
+    for (id item in arr) {
+      if (![item isKindOfClass:[NSDictionary class]]) continue;
+      NSDictionary *info = (NSDictionary *)item;
+      if (!mac_outside_cg_dict_visible(info)) continue;
+      CGRect cg_rect = CGRectZero;
+      if (!mac_outside_cg_dict_cg_rect(info, &cg_rect)) continue;
+      NSRect cocoa_rect = NSMakeRect(cg_rect.origin.x, main_h - cg_rect.origin.y - cg_rect.size.height,
+                                     cg_rect.size.width, cg_rect.size.height);
+      if (!NSPointInRect(pt, cocoa_rect)) continue;
+      NSString *active_bundle_id = mac_outside_current_input_source_bundle_id();
+      NSInteger hit_wn = 0;
+      NSRect hit_bounds = NSZeroRect;
+      if (mac_outside_cg_dict_is_external_ime(info, active_bundle_id, main_h, YES, &hit_wn, &hit_bounds)) {
+        mac_outside_remember_ext_ime_window(hit_wn, hit_bounds, now_ns);
+        matched_ime = YES;
+      }
+      break;
+    }
+    CFRelease(list);
+    if (matched_ime) return YES;
+  }
+  return recent_commit && mac_outside_point_in_recent_ext_ime(pt, now_ns);
+}
+
 static void mac_outside_handle_global_event(NSEvent *e) {
   // On macOS 26, ViewBridge NSRemoteView windows owned by this process (e.g. system input-method candidate panels) can
   // also deliver a global-monitor event with e.window == nil and a local windowNumber, sometimes before the local
   // monitor sees the synthesized event or ~8-12 ms after insertText: has already closed the panel. Skip live in-process
-  // windows (so the local monitor and mac_outside_click_is_inside decide) and recently seen in-process IME candidate
-  // windowNumbers. Third-party IMKit candidate windows hosted in a separate process are not covered here.
+  // windows (so the local monitor and mac_outside_click_is_inside decide), recently seen in-process IME candidate
+  // windowNumbers, and out-of-process IMKit candidate windows (both live during composition and immediately after
+  // insertText: closes them).
   NSWindow *own = mac_outside_event_window(e);
   if (own) {
     if (mac_outside_any_watched_ime_candidate_window(own))
       mac_outside_remember_ime_window(own.windowNumber, mac_outside_now_ns());
     return;
   }
-  if (e.windowNumber > 0 && mac_outside_is_recent_ime_window(e.windowNumber, mac_outside_now_ns())) return;
-  mac_outside_click(mac_outside_event_point(e), nil, YES);
+  uint64_t now_ns = mac_outside_now_ns();
+  if (e.windowNumber > 0 && mac_outside_is_recent_ime_window(e.windowNumber, now_ns)) return;
+  NSPoint pt = mac_outside_event_point(e);
+  if (mac_outside_event_hits_external_ime(e.windowNumber, pt, now_ns)) return;
+  mac_outside_click(pt, nil, YES);
 }
 
 static void mac_outside_sync_monitors(void) {
@@ -5149,6 +5491,7 @@ static void mac_outside_arm(MBWinSlot *slot) {
 // key AppKit posts late, after the app has hidden it on that blur, says none more.
 static void mac_outside_disarm(MBWinSlot *slot) {
   if (slot) slot.outsideArmed = NO;
+  if (!slot || slot.win.isKeyWindow || !mac_outside_has_watched_key_panel()) mac_outside_clear_external_ime();
   mac_outside_sync_monitors();
 }
 
