@@ -11949,6 +11949,7 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
       [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
       unseen_said(w[0], 0, NO);
       CHECK(displays_off() && state_cb_calls == 1);
+      CHECK(!v[0].embedSeenFrame);
       for (int i = 0; i < N; i++) {
         CHECK(v[i].wantFrame && !v[i].embedFallbackSet && pw_frames[v[i].wid] == drawn[i] &&
               unseen_presents[v[i].wid] == shown[i]);
@@ -11989,6 +11990,7 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
     // (nor told how long it was away: its host's to say)
     for (NSDictionary *post in drain_system_posts()) CHECK(!post[@"shown"]);
     for (int i = 0; i < hid; i++) CHECK(v[i].embedFallbackSet);
+    if (round) [v[0] tick:v[0].link];
     pump_until(^BOOL {
       for (int i = 0; i < hid; i++)
         if (each[i].wantFrame) return NO;
@@ -12105,6 +12107,59 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
   for (int i = 0; i < 3; i++) {
     mb_embed_detach(v[i].wid);
     [w[i] close];
+  }
+  // Regression: when an occluded embedded canvas already wants a frame and is uncovered, a display-link tick running
+  // before the queued embedSeenSoon block draws the single frame and consumes embedSeenFrame so embedSeenSoon does not
+  // request a second frame. With wantFrame == NO, uncover still draws one frame via embedSeenSoon; uncover immediately
+  // followed by occlusion in the same turn draws none.
+  {
+    // Keep a visible sibling window so window_seen stays 1 and tell_state() does not call mb_host_request_frame()
+    // on a 0 -> 1 transition; this isolates the embedSeenFrame set/consume/clear contract in (b), (c1), and (c2).
+    MockStateWindow *rw_seen = hosts_window(host);
+    MBView *rv_seen = hosts_canvas(rw_seen);
+    MockStateWindow *rw = hosts_window(host);
+    MBView *rv = hosts_canvas(rw);
+    drain_main_queue();
+    quiet_link(rv_seen);
+    quiet_link(rv);
+    // (b) Occluded with wantFrame == YES, uncovered, link ticks before embedSeenSoon drains.
+    unseen_said(rw, 0, YES);
+    drain_main_queue();
+    [rv requestFrame];
+    CHECK(rv.wantFrame && !rv.embedFallbackSet);
+    int rdrawn = pw_frames[rv.wid], rshown = unseen_presents[rv.wid];
+    unseen_said(rw, 0, NO);
+    [rv tick:rv.link];
+    CHECK(!rv.wantFrame && !rv.embedSeenFrame && pw_frames[rv.wid] == rdrawn + 1 &&
+          unseen_presents[rv.wid] == rshown + 1);
+    drain_main_queue();
+    pump_until(^BOOL { return NO; }, 0.12);
+    CHECK(!rv.wantFrame && pw_frames[rv.wid] == rdrawn + 1 && unseen_presents[rv.wid] == rshown + 1);
+    // (c1) Occluded with wantFrame == NO, uncovered -> embedSeenSoon draws 1 frame.
+    unseen_said(rw, 0, YES);
+    drain_main_queue();
+    CHECK(!rv.wantFrame);
+    rdrawn = pw_frames[rv.wid], rshown = unseen_presents[rv.wid];
+    unseen_said(rw, 0, NO);
+    drain_main_queue();
+    pump_until(^BOOL { return !rv.wantFrame; }, 5.0);
+    pump_until(^BOOL { return NO; }, 0.12);
+    CHECK(!rv.wantFrame && pw_frames[rv.wid] == rdrawn + 1 && unseen_presents[rv.wid] == rshown + 1);
+    // (c2) Occluded with wantFrame == NO, uncovered then re-occluded in the same turn -> 0 frames.
+    unseen_said(rw, 0, YES);
+    drain_main_queue();
+    CHECK(!rv.wantFrame);
+    rdrawn = pw_frames[rv.wid], rshown = unseen_presents[rv.wid];
+    unseen_said(rw, 0, NO);
+    unseen_said(rw, 0, YES);
+    CHECK(!rv.embedSeenFrame);
+    drain_main_queue();
+    pump_until(^BOOL { return NO; }, 0.12);
+    CHECK(!rv.wantFrame && pw_frames[rv.wid] == rdrawn && unseen_presents[rv.wid] == rshown);
+    mb_embed_detach(rv.wid);
+    [rw close];
+    mb_embed_detach(rv_seen.wid);
+    [rw_seen close];
   }
   test_display_on = YES;
   told_state = was_told;
