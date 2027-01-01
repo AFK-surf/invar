@@ -91,6 +91,51 @@ static int canvas_as_whole(void) {
   return same;
 }
 
+static dispatch_semaphore_t sleep_draw_entered, sleep_draw_release;
+static atomic_int sleep_draw_point;
+static void sleep_draw_gate(int at) {
+  int want = at;
+  if (!atomic_compare_exchange_strong(&sleep_draw_point, &want, -1)) return;
+  dispatch_semaphore_signal(sleep_draw_entered);
+  (void)dispatch_semaphore_wait(sleep_draw_release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+}
+
+static dispatch_semaphore_t sleep_job_entered, sleep_job_release;
+static atomic_int sleep_job_wid = -1;
+static void sleep_job_gate(int wid) {
+  int want = wid;
+  if (!atomic_compare_exchange_strong(&sleep_job_wid, &want, -1)) return;
+  dispatch_semaphore_signal(sleep_job_entered);
+  (void)dispatch_semaphore_wait(sleep_job_release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+}
+
+static dispatch_semaphore_t sleep_rec_at, sleep_rec_go, sleep_rec_done;
+static atomic_int sleep_rec_armed;
+static int sleep_rec_gate(int wid, int done) {
+  if (done) {
+    dispatch_semaphore_signal(sleep_rec_done);
+    return 0;
+  }
+  if (wid != 0 || !atomic_exchange(&sleep_rec_armed, 0)) return 0;
+  dispatch_semaphore_signal(sleep_rec_at);
+  (void)dispatch_semaphore_wait(sleep_rec_go, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+  return 1;
+}
+
+typedef struct {
+  atomic_int called;
+  atomic_int on_main;
+  atomic_int seen_after_release;
+  atomic_int *release_flag;
+} AfterPresentTestCtx;
+
+static void after_present_test_cb(void *raw) {
+  AfterPresentTestCtx *ctx = (AfterPresentTestCtx *)raw;
+  atomic_store(&ctx->on_main, NSThread.isMainThread ? 1 : 0);
+  atomic_store(&ctx->seen_after_release, ctx->release_flag ? atomic_load(ctx->release_flag) : 1);
+  atomic_store(&ctx->called, 1);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -1446,6 +1491,207 @@ int main(void) {
       mb_render_trim();
       CHECK(shared_trimmed() && mb_render_atlas_lost_bumps() == gen + 1);
       printf("apple_render_sleep_test: last surface trimmed through layerless slot 0 ok\n");
+    }
+
+    // 16. mb_render_after_present returns immediately while present_q is blocked and runs on the main queue
+    //     only after queued present_q work completes (also safe with NULL callback or nil present_q).
+    {
+      mb_render_after_present(NULL, NULL);
+      atomic_int release_flag = 0;
+      atomic_int blocker_done = 0;
+      atomic_int *blocker_done_p = &blocker_done;
+      AfterPresentTestCtx ctx = {.release_flag = &release_flag};
+      AfterPresentTestCtx *ctxp = &ctx;
+      dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+      dispatch_semaphore_t release = dispatch_semaphore_create(0);
+      dispatch_async(present_q, ^{
+        dispatch_semaphore_signal(entered);
+        (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+        atomic_store_explicit(blocker_done_p, 1, memory_order_release);
+      });
+      sem_wait_or_die(entered, kSemWaitMs, "present_q blocker entered", __LINE__);
+      double t0 = CACurrentMediaTime();
+      mb_render_after_present(after_present_test_cb, ctxp);
+      double call_ms = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(call_ms < 50.0);
+      // Pump the main queue while present_q is still blocked: the callback must NOT bypass present_q.
+      pump_main_ms(20.0);
+      CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
+      CHECK(atomic_load(&ctx.called) == 0);
+      atomic_store(&release_flag, 1);
+      dispatch_semaphore_signal(release);
+      CHECK(pump_main_until(^{ return atomic_load(&ctxp->called) == 1; }, 5000.0));
+      CHECK(atomic_load(&ctx.on_main) == 1 && atomic_load(&ctx.seen_after_release) == 1);
+
+      AfterPresentTestCtx nil_ctx = {0};
+      AfterPresentTestCtx *nil_ctxp = &nil_ctx;
+      dispatch_queue_t saved_q = present_q;
+      present_q = nil;
+      mb_render_after_present(after_present_test_cb, nil_ctxp);
+      present_q = saved_q;
+      CHECK(pump_main_until(^{ return atomic_load(&nil_ctxp->called) == 1; }, 5000.0));
+      CHECK(atomic_load(&nil_ctx.on_main) == 1);
+      printf("apple_render_sleep_test: mb_render_after_present ok\n");
+    }
+
+    // 17. Cross-window busy retry: when window A is held on present_q (both before dequeuing in present_job_test_gate
+    //     and inside draw_frame at MB_TEST_DRAWABLE), mb_render_try_trim_window() on window B returns 0 without
+    //     blocking or shrinking B, and succeeds once A finishes draining present_q.
+    {
+      CAMetalLayer *layerA = [CAMetalLayer layer];
+      CAMetalLayer *layerB = [CAMetalLayer layer];
+      mb_render_use(0);
+      mb_render_init(layerA);
+      layerA.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      mb_render_use(1);
+      mb_render_init(layerB);
+      layerB.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      float fa[2 * MB_INST], fb[2 * MB_INST];
+      rect_at(fa, 0, 0, 400, 300, 0, 0.2, 0.3, 0.4, 0);
+      rect_at(fa + MB_INST, 40, 40, 120, 48, 6, 1, 1, 1, -1);
+      fa[MB_INST + 4] = 24.0f; fa[MB_INST + 6] = 1.0f; fa[MB_INST + 7] = 2.0f; fa[MB_INST + 11] = 0.404f;
+      rect_at(fb, 0, 0, 400, 300, 0, 0.4, 0.3, 0.2, 0);
+      rect_at(fb + MB_INST, 40, 40, 120, 48, 6, 1, 1, 1, -1);
+      fb[MB_INST + 4] = 24.0f; fb[MB_INST + 6] = 1.0f; fb[MB_INST + 7] = 2.0f; fb[MB_INST + 11] = 0.404f;
+      mb_render_use(0);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fa, 2, 0.2, 0.3, 0.4);
+      mb_render_use(1);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fb, 2, 0.4, 0.3, 0.2);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(800, 600)) && render_wins[1].cv != nil);
+
+      // (a) Window A queued in present_job_test_gate (w->queued == 1, present_drawing_wid == -1).
+      sleep_job_entered = dispatch_semaphore_create(0);
+      sleep_job_release = dispatch_semaphore_create(0);
+      atomic_store(&sleep_job_wid, 0);
+      present_job_test_gate = sleep_job_gate;
+      rect_at(fa, 0, 0, 400, 300, 0, 0.6, 0.2, 0.2, 0);
+      mb_render_use(0);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fa, 1, 0.6, 0.2, 0.2);
+      sem_wait_or_die(sleep_job_entered, kSemWaitMs, "window A present_job_test_gate entered", __LINE__);
+      mb_render_use(1);
+      double t0 = CACurrentMediaTime();
+      int got_q = mb_render_try_trim_window();
+      double ms_q = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(got_q == 0 && ms_q < 50.0);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(800, 600)) && render_wins[1].cv != nil);
+      dispatch_semaphore_signal(sleep_job_release);
+      present_drain();
+      present_job_test_gate = NULL;
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // (b) Window A actively drawing at MB_TEST_DRAWABLE (w->queued == 0, present_drawing_wid == 0).
+      sleep_draw_entered = dispatch_semaphore_create(0);
+      sleep_draw_release = dispatch_semaphore_create(0);
+      atomic_store(&sleep_draw_point, MB_TEST_DRAWABLE);
+      atomic_store(&mb_test_draw_gate, sleep_draw_gate);
+      rect_at(fa, 0, 0, 400, 300, 0, 0.1, 0.7, 0.3, 0);
+      mb_render_use(0);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fa, 1, 0.1, 0.7, 0.3);
+      sem_wait_or_die(sleep_draw_entered, kSemWaitMs, "window A MB_TEST_DRAWABLE entered", __LINE__);
+      mb_render_use(1);
+      t0 = CACurrentMediaTime();
+      int got_d = mb_render_try_trim_window();
+      double ms_d = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(got_d == 0 && ms_d < 50.0);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(800, 600)) && render_wins[1].cv != nil);
+      AfterPresentTestCtx retry_ctx = {0};
+      AfterPresentTestCtx *retry_ctxp = &retry_ctx;
+      mb_render_after_present(after_present_test_cb, retry_ctxp);
+      pump_main_ms(20.0);
+      CHECK(atomic_load(&retry_ctx.called) == 0);
+      dispatch_semaphore_signal(sleep_draw_release);
+      CHECK(pump_main_until(^{ return atomic_load(&retry_ctxp->called) == 1; }, 5000.0));
+      atomic_store(&mb_test_draw_gate, NULL);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+      CHECK(mb_render_try_trim_window() == 1);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(1, 1)) && render_wins[1].cv == nil);
+      // Idempotent once already shrunk to 1x1.
+      CHECK(mb_render_try_trim_window() == 1);
+      mb_render_use(0);
+      mb_render_trim();
+      printf("apple_render_sleep_test: cross_window_try_trim_window ok\n");
+    }
+
+    // 18. Cross-window inflight GPU permit guard: after window A's frame drains off present_q (queued == 0 and
+    //     present_drawing_wid == -1) while A's completion handler still holds an inflight permit,
+    //     mb_render_try_trim_window() on window B must return 0 in <50ms without waiting in inflight_drain_bounded
+    //     (500ms) or shrinking B, and succeed once A's completion handler returns the permit.
+    {
+      CAMetalLayer *layerA = [CAMetalLayer layer];
+      CAMetalLayer *layerB = [CAMetalLayer layer];
+      mb_render_use(0);
+      mb_render_init(layerA);
+      layerA.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      mb_render_use(1);
+      mb_render_init(layerB);
+      layerB.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      float fa[2 * MB_INST], fb[2 * MB_INST];
+      rect_at(fa, 0, 0, 400, 300, 0, 0.1, 0.2, 0.5, 0);
+      rect_at(fa + MB_INST, 40, 40, 120, 48, 6, 1, 1, 1, -1);
+      fa[MB_INST + 4] = 24.0f; fa[MB_INST + 6] = 1.0f; fa[MB_INST + 7] = 2.0f; fa[MB_INST + 11] = 0.404f;
+      rect_at(fb, 0, 0, 400, 300, 0, 0.5, 0.2, 0.1, 0);
+      rect_at(fb + MB_INST, 40, 40, 120, 48, 6, 1, 1, 1, -1);
+      fb[MB_INST + 4] = 24.0f; fb[MB_INST + 6] = 1.0f; fb[MB_INST + 7] = 2.0f; fb[MB_INST + 11] = 0.404f;
+      mb_render_use(0);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fa, 2, 0.1, 0.2, 0.5);
+      mb_render_use(1);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fb, 2, 0.5, 0.2, 0.1);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(800, 600)) && render_wins[1].cv != nil);
+
+      sleep_rec_at = dispatch_semaphore_create(0);
+      sleep_rec_go = dispatch_semaphore_create(0);
+      sleep_rec_done = dispatch_semaphore_create(0);
+      atomic_store(&sleep_rec_armed, 1);
+      atomic_store_explicit(&cb_record_test_gate, sleep_rec_gate, memory_order_release);
+      rect_at(fa, 0, 0, 400, 300, 0, 0.8, 0.1, 0.2, 0);
+      mb_render_use(0);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(fa, 2, 0.8, 0.1, 0.2);
+      sem_wait_or_die(sleep_rec_at, kSemWaitMs, "window A completion gate entered", __LINE__);
+      // Ensure present_q itself has drained while A's completion handler still holds an inflight permit.
+      present_drain();
+      CHECK(present_frames_busy() == 0);
+      CHECK(atomic_load_explicit(&inflight_out, memory_order_acquire) > 0);
+      mb_render_use(1);
+      double t0 = CACurrentMediaTime();
+      int got_busy = mb_render_try_trim_window();
+      double ms_busy = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(got_busy == 0 && ms_busy < 50.0);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(800, 600)) && render_wins[1].cv != nil);
+      AfterPresentTestCtx retry_ctx = {0};
+      AfterPresentTestCtx *retry_ctxp = &retry_ctx;
+      mb_render_after_present(after_present_test_cb, retry_ctxp);
+      dispatch_semaphore_signal(sleep_rec_go);
+      sem_wait_or_die(sleep_rec_done, kSemWaitMs, "window A completion gate done", __LINE__);
+      atomic_store_explicit(&cb_record_test_gate, NULL, memory_order_release);
+      CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+      CHECK(pump_main_until(^{ return atomic_load(&retry_ctxp->called) == 1; }, 5000.0));
+      CHECK(mb_render_try_trim_window() == 1);
+      CHECK(CGSizeEqualToSize(layerB.drawableSize, CGSizeMake(1, 1)) && render_wins[1].cv == nil);
+      mb_render_use(0);
+      mb_render_trim();
+      printf("apple_render_sleep_test: cross_window_inflight_try_trim_window ok\n");
     }
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");

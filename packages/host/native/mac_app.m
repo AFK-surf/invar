@@ -259,6 +259,9 @@ static NSView *the_box;
 // kept warm while hidden (its spec's "keepWarm"): its hide gives back none of its drawing (trim_render_window passed
 // by); a forced trim on display sleep or wake still takes it
 @property(nonatomic) BOOL keepWarm;
+// Monotonically incremented on hide, reveal, and close so a deferred hide trim cannot trim a re-shown, re-hidden,
+// or replacement window.
+@property(nonatomic) uint64_t hideGen;
 @property(nonatomic) int desiredLevel;
 @property(nonatomic) BOOL stepDownOnResign;
 @property(nonatomic) BOOL noActivate;
@@ -7913,6 +7916,7 @@ static void win_closed(int wid) {
   BOOL was_app_closing = slot.closing;
   mac_stream_window_closed(wid);
   mac_mission_control_detach_window(slot);
+  slot.hideGen++;
   win_slot_remove(wid);
   mac_hit_rects_sync_monitors();
   mac_outside_disarm(nil);
@@ -8811,6 +8815,9 @@ static void trim_pion_runtime(void) {
   if (fn) fn();
 }
 
+extern void mb_render_after_present(void (*cb)(void *), void *ctx);
+extern int mb_render_try_trim_window(void);
+
 static void trim_render_window(int wid) {
   if (wid < 0 || wid >= MB_WINS) return;
   // (one window hidden while others may stay shown: only what it alone holds; trim_all_renders gives back the shared
@@ -8819,6 +8826,52 @@ static void trim_render_window(int wid) {
   mb_render_use(wid);
   mb_render_trim_window();
   mb_render_use(back);
+}
+
+static int try_trim_render_window(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 1;
+  int back = win_active;
+  mb_render_use(wid);
+  int done = mb_render_try_trim_window();
+  mb_render_use(back);
+  return done;
+}
+
+@interface MBHideTrimCtx : NSObject {
+ @public
+  int wid;
+  uint64_t gen;
+  __weak MBWinSlot *slot;
+  __weak NSWindow *win;
+}
+@end
+@implementation MBHideTrimCtx
+@end
+
+static void apply_deferred_hide_trim(void *raw) {
+  MBHideTrimCtx *ctx = CFBridgingRelease(raw);
+  if (!ctx) return;
+  MBWinSlot *slot = ctx->slot;
+  NSWindow *w = ctx->win;
+  if (!slot || !w) return;
+  if (win_slot_of(ctx->wid) != slot || slot.wid != ctx->wid || slot.win != w) return;
+  if (w.isVisible || slot.hideGen != ctx->gen || slot.keepWarm) return;
+  if (!try_trim_render_window(ctx->wid)) {
+    // Another window submitted a frame to present_q before this callback ran; re-queue under the same hideGen
+    // so a reveal, close, or newer hide still invalidates it.
+    mb_render_after_present(apply_deferred_hide_trim, (void *)CFBridgingRetain(ctx));
+  }
+}
+
+static void schedule_hide_trim(int wid, NSWindow *w, MBWinSlot *slot) {
+  if (!slot || !w || slot.keepWarm) return;
+  uint64_t gen = ++slot.hideGen;
+  MBHideTrimCtx *ctx = [MBHideTrimCtx new];
+  ctx->wid = wid;
+  ctx->gen = gen;
+  ctx->slot = slot;
+  ctx->win = w;
+  mb_render_after_present(apply_deferred_hide_trim, (void *)CFBridgingRetain(ctx));
 }
 
 static void trim_all_renders(BOOL force_all) {
@@ -9017,6 +9070,7 @@ static BOOL window_is_full_screen(NSWindow *w) {
 #define MB_REVEAL_GRACE 0.5
 static void slot_revealed(MBWinSlot *slot) {
   if (slot) {
+    slot.hideGen++;
     slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
     slot.cachedOccVisible = -1;
     // A held first frame draws even while the displays sleep. Give its resources back on the next tell_state too.
@@ -9026,6 +9080,7 @@ static void slot_revealed(MBWinSlot *slot) {
 
 static void cancel_pending_hide(MBWinSlot *slot) {
   if (!slot) return;
+  slot.hideGen++;
   slot.hideAfterFullScreenExit = NO;
   slot.putAwayAfterFullScreenExit = NO;
 }
@@ -9059,8 +9114,9 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   }
   if (wid >= 0) {
     mb_views_set_window_visible(wid, 0);
-    // (kept warm: shown again at once, its drawing kept; a forced trim still takes it)
-    if (!(slot && slot.keepWarm)) trim_render_window(wid);
+    // Defer trim until present_q drains so hiding inside a frame callback never stalls the main thread
+    // behind nextDrawable() before the orderOut CATransaction commits.
+    if (slot && !slot.keepWarm) schedule_hide_trim(wid, w, slot);
   }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
   mac_mission_control_sync_timer();
@@ -11868,6 +11924,7 @@ void mb_embed_detach(int32_t wid) {
   mb_hit_rects_free(&slot->hitRects);
   mac_embed_hit_clear_drag(slot);
   mac_stream_window_closed(wid);
+  slot.hideGen++;
   win_slot_remove(wid);
   mac_page_keys_sync_embed_monitor();
   mac_hit_rects_sync_monitors();
