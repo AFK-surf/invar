@@ -190,6 +190,7 @@ fn reset_feature_switches() -> Unit {
 /// end asks this and nothing else of them; of a run that is not the one under way, nothing: those are another's by then.
 fn tester_lines_over(of : FakeHost) -> Unit {
   guard fake.v is Some(now) && physical_equal(now, of) else { return }
+  of.film_consumed(finish=true)
   sizes_steady_over()
   tester_diag_buf.v = []
   tester_diag_sink.v = Option::None
@@ -329,6 +330,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   app_on_said.set(true)
   driver.v = None
   image_wait_hook.v = None
+  film_layer_held_hook.v = None
   image_wait_settled.clear()
   image_settle_repaint.v = false
   probe_fx_ms.v = 0.0
@@ -1049,6 +1051,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     pixels_of_src: collections::ordered_map_new(),
     pixels_of: collections::ordered_map_new(),
     live: live,
+    film_textures: None,
     live_images: collections::ordered_map_new(),
     shots: [],
     shot_sizes: [],
@@ -2094,7 +2097,7 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
 ///|
 /// The first window's frame of frame_shown_at's, with every check the Tester holds it to.
 fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Unit {
-  self.film_drawn = None
+  if self.film_drawn is Some(_) || self.fake.has_stopped_film_picture() { self.forget_script_picture() }
   let at = now
   // (a frame nothing asks for draws what the screen shows before it: tester_unasked.pion)
   let unasked = self.unasked_before(now)

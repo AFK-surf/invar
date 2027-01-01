@@ -1,0 +1,937 @@
+import "host"
+import "hostapi"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+// The tap removes the owned target, replaces the image at the same key, and turns off the effect.
+// The host has already seen all three by then. The picture after the tap belongs to the next frame.
+fn presented_texture_tree(root : view::View, on_exit~ : Bool, drop_at? : Double) -> Unit {
+  let shown = signals::signal(true)
+  let key = "mem:film-presented"
+  let image = fn(col : Int64) -> Unit {
+    let canvas = pixels::Canvas::new(16, 16)
+    canvas.fill(col)
+    ui::add_image(key, pixels::png(16, 16, canvas.pixels()))
+  }
+  image(ui::rgba(24, 72, 240, 255))
+  root.fill().ground(ui::rgba(28, 28, 28, 255))
+  root.show(fn() { shown.get() }, fn(v) {
+    let target = ui::ShaderTarget::new(1, 1)
+    let red = Bytes::new(4)
+    red[0] = 230.to_byte()
+    red[1] = 48.to_byte()
+    red[2] = 32.to_byte()
+    red[3] = 255.to_byte()
+    film_check(target.upload_rgba(red, 1, 1), "upload red")
+    target.bind(v)
+    ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), target)
+  }, at_once=true)
+  root.box(fn(v) {
+    v.over_xy(48.0, 0.0).size(48.0, 48.0).image_fades(false).image(Some((key, "", 0)))
+  })
+  root.box(fn(v) {
+    v.over_xy(96.0, 0.0).size(48.0, 48.0).ground(ui::rgba(32, 88, 184, 255))
+    let swap = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv).bgra; }")
+    let _ = ui::effect_layer(v, fn() {
+      if shown.get() && swap.get(v) is Some(sh) { ui::Effect::shader(sh) } else { ui::Effect::none() }
+    })
+  })
+  root.box(fn(b) {
+    b.over_xy(144.0, 0.0).size(48.0, 48.0).ground(ui::rgba(32, 180, 88, 255))
+    b.says(Some(view::said(view::Role::Button, label="Remove")))
+    let drop = fn() -> Unit {
+      shown.set(false)
+      ui::forget_image(key)
+      image(ui::rgba(236, 192, 24, 255))
+    }
+    if on_exit {
+      // Run after the presentation of the following step, just before the driver exits.
+      let next : ui::FrameOutbox[Int] = ui::FrameOutbox::new()
+      let _ = next.bind(fn(_) { ui::after_drawn_frame(drop) }, most=1)
+      b.on_press(fn() { next.tell(1) })
+      if drop_at is Some(ms) { let _ = ui::after(b, ms, fn() { next.tell(1) }) }
+    } else {
+      b.on_press(drop)
+    }
+  })
+}
+
+test "film_presented_textures_survive_a_scripted_tap" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=false) }
+  let script = "tap Remove\nwait 50"
+  let paths : Array[String] = []
+  for k in 0..<3 {
+    let path = film_test_tmp("presented-\{k}.png")
+    film_check(picture(tree, path~, w=192.0, h=48.0, scale=3.0, script~, frame=k), "picture \{k}")
+    paths.push(path)
+  }
+  let movie = film_test_tmp("presented.mp4")
+  let last = film_test_tmp("presented-last.png")
+  film_check(film(tree, script~, out=movie, last~, w=192.0, h=48.0, scale=3.0), "record")
+  paths.push(last)
+  let frames : Array[FixedArray[Byte]] = []
+  for path in paths {
+    frames.push(decode_png_rgba(path, 576, 144))
+  }
+  let before = frames[0]
+  let after = frames[2]
+  let left = (72 * 576 + 72) * 4
+  let middle = left + 144 * 4
+  let right = middle + 144 * 4
+  film_check(before[left].to_int() > 210 && before[middle + 2].to_int() > 220 && before[right].to_int() > 160, "three textures")
+  film_check(after[left].to_int() < 50 && after[middle].to_int() > 210 && after[right + 2].to_int() > 160, "new image and plain view")
+  film_check(el_max_channel_diff(after, frames[3]) == 0, "last picture")
+  film_check(el_max_channel_diff(before, frames[1]) == 0, "presented picture lost a texture")
+}
+
+test "film_presented_layers_reach_the_final_snapshot_after_the_last_draw" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=true) }
+  let control = film_test_tmp("before-exit.png")
+  let last = film_test_tmp("at-exit.png")
+  let out = film_test_tmp("at-exit.mp4")
+  film_check(picture(tree, path=control, w=192.0, h=48.0, scale=3.0), "before exit")
+  film_check(film(tree, script="tap Remove\nexit", out~, last~, w=192.0, h=48.0, scale=3.0), "last step")
+  let before = decode_png_rgba(control, 576, 144)
+  film_check(el_max_channel_diff(before, decode_png_rgba(last, 576, 144)) == 0, "last snapshot lost a texture")
+}
+
+// The last frame is visually identical to the previous one. Its draw can be skipped while its PNG
+// still has to sample the old image after the app replaced the key.
+test "film_presented_image_is_available_to_a_repeated_last_frame" {
+  let key = "mem:film-static"
+  let dropped = ui::ref_new(0)
+  let tree = fn(root : view::View) -> Unit {
+    let load = fn(col : Int64) {
+      let c = pixels::Canvas::new(16, 16)
+      c.fill(col)
+      ui::add_image(key, pixels::png(16, 16, c.pixels()))
+    }
+    load(ui::rgba(24, 72, 240, 255))
+    let next : ui::FrameOutbox[Int] = ui::FrameOutbox::new()
+    let _ = next.bind(fn(_) {
+      ui::after_drawn_frame(fn() {
+        ui::forget_image(key)
+        load(ui::rgba(236, 192, 24, 255))
+        dropped.v += 1
+      })
+    }, most=1)
+    root.fill().ground(ui::rgba(28, 28, 28, 255))
+    root.box(fn(v) {
+      v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false).image(Some((key, "", 0)))
+      v.says(Some(view::said(view::Role::Button, label="Replace"))).on_press(fn() { next.tell(1) })
+    })
+  }
+  let last = film_test_tmp("repeated.png")
+  let movie = film_test_tmp("repeated.mp4")
+  let run = fn(script : String, path : String, output : String) {
+    film(tree, script~, out=output, last=path, w=48.0, h=48.0, scale=2.0)
+  }
+  let end = "tap Replace\nexit"
+  film_check(run(end, last, movie), "record")
+  film_check(dropped.v == 1, "replaced on the final step")
+  film_check(film_frames_asked.v == 3 && film_frames_drawn.v == 1, "repeat \{film_frames_asked.v}/\{film_frames_drawn.v}")
+  let blue = decode_png_rgba(last, 96, 96)
+  let at = (48 * 96 + 48) * 4
+  film_check(blue[at + 2].to_int() > 220, "repeated picture lost the presented image")
+  let failed = film_test_tmp("cancelled.mp4")
+  film_check(!run("tap Replace\nunknown-command", last, failed), "script failed")
+  film_check(read_file_bytes(failed) is None, "cancelled movie not published")
+  film_check(el_max_channel_diff(blue, decode_png_rgba(last, 96, 96)) == 0, "previous snapshot survived")
+  let _ = film_test_tmp("snapshot-directory/unused")
+  film_check(!run(end, film_test_tmp("snapshot-directory"), failed), "cannot write a PNG over a directory")
+  film_check(read_file_bytes(failed) is None, "movie with a failed snapshot not published")
+  film_check(run("tap Replace\nwait 50", last, movie), "record after cancellation")
+  let yellow = decode_png_rgba(last, 96, 96)
+  film_check(yellow[at].to_int() > 225 && yellow[at + 2].to_int() < 36, "next run sees replacement")
+}
+
+fn presented_preview_env(out : String, script : String, frames : String, video : Bool) -> (String) -> String {
+  preview_map_env([
+    ("INVAR_SHOT_OUT", out),
+    ("INVAR_SHOT_NAME", "p"),
+    ("INVAR_SHOT_SIZES", "192x48"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_SCALE", "3"),
+    ("INVAR_SHOT_DRIVE", script),
+    ("INVAR_SHOT_FRAMES", frames),
+    ("INVAR_SHOT_VIDEO", if video { "1" } else { "0" }),
+    ("INVAR_SHOT_AUDIT", "0"),
+  ])
+}
+
+fn presented_rgba_pixel(r : Int, g : Int, b : Int) -> Bytes {
+  let px = Bytes::new(4)
+  px[0] = r.to_byte()
+  px[1] = g.to_byte()
+  px[2] = b.to_byte()
+  px[3] = 255.to_byte()
+  px
+}
+
+test "film_preview_frame_pngs_match_picture_across_video_and_still_continuation" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=false) }
+  let script = "tap Remove\nwait 50"
+  let refs : Array[FixedArray[Byte]] = []
+  for k in 0..<3 {
+    let path = film_test_tmp("preview-ref-\{k}.png")
+    film_check(picture(tree, path~, w=192.0, h=48.0, scale=3.0, script~, frame=k), "picture \{k}")
+    refs.push(decode_png_rgba(path, 576, 144))
+  }
+  for video in [false, true] {
+    let tag = if video { "vid" } else { "png" }
+    let out = film_test_tmp("preview-frames-\{tag}")
+    let rc = preview_with_env(tree, presented_preview_env(out, script, "0,1,2", video), name="p")
+    film_check(rc == 0, "preview \{tag} rc=\{rc}")
+    for k in 0..<3 {
+      let got = decode_png_rgba(out + "/p_192x48_light_f\{k}.png", 576, 144)
+      film_check(el_max_channel_diff(refs[k], got) == 0, "preview \{tag} frame \{k}")
+    }
+  }
+  // Static continuation: frames 0..2 are visually identical until a timer at 40 ms releases all three textures,
+  // and wanted_frames requests only frame 2 (not 0 or 1).
+  let timer_tree = fn(root : view::View) -> Unit {
+    let shown = signals::signal(true)
+    let key = "mem:film-timer-cont"
+    let image = fn(col : Int64) -> Unit {
+      let canvas = pixels::Canvas::new(16, 16)
+      canvas.fill(col)
+      ui::add_image(key, pixels::png(16, 16, canvas.pixels()))
+    }
+    image(ui::rgba(24, 72, 240, 255))
+    root.fill().ground(ui::rgba(28, 28, 28, 255))
+    root.show(fn() { shown.get() }, fn(v) {
+      let target = ui::ShaderTarget::new(1, 1)
+      film_check(target.upload_rgba(presented_rgba_pixel(230, 48, 32), 1, 1), "upload red")
+      target.bind(v)
+      ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), target)
+    }, at_once=true)
+    root.box(fn(v) {
+      v.over_xy(48.0, 0.0).size(48.0, 48.0).image_fades(false).image(Some((key, "", 0)))
+    })
+    root.box(fn(v) {
+      v.over_xy(96.0, 0.0).size(48.0, 48.0).ground(ui::rgba(32, 88, 184, 255))
+      let swap = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv).bgra; }")
+      let _ = ui::effect_layer(v, fn() {
+        if shown.get() && swap.get(v) is Some(sh) { ui::Effect::shader(sh) } else { ui::Effect::none() }
+      })
+    })
+    let _ = ui::after(root, 40.0, fn() {
+      shown.set(false)
+      ui::forget_image(key)
+      image(ui::rgba(236, 192, 24, 255))
+    })
+  }
+  let timer_script = "wait 100"
+  let timer_refs : Array[FixedArray[Byte]] = []
+  for k in 0..<5 {
+    let path = film_test_tmp("timer-ref-\{k}.png")
+    film_check(picture(timer_tree, path~, w=192.0, h=48.0, scale=3.0, script=timer_script, frame=k), "timer picture \{k}")
+    timer_refs.push(decode_png_rgba(path, 576, 144))
+  }
+  let out_all = film_test_tmp("timer-all")
+  film_check(preview_with_env(timer_tree, presented_preview_env(out_all, timer_script, "0,1,2,3,4", false), name="p") == 0, "timer all")
+  for k in 0..<5 {
+    let got = decode_png_rgba(out_all + "/p_192x48_light_f\{k}.png", 576, 144)
+    film_check(el_max_channel_diff(timer_refs[k], got) == 0, "timer frame \{k}")
+  }
+  for video in [false, true] {
+    let tag = if video { "vid" } else { "png" }
+    let out_single = film_test_tmp("timer-only2-\{tag}")
+    film_check(preview_with_env(timer_tree, presented_preview_env(out_single, timer_script, "2", video), name="p") == 0, "timer only 2 \{tag}")
+    let got = decode_png_rgba(out_single + "/p_192x48_light_f2.png", 576, 144)
+    film_check(el_max_channel_diff(timer_refs[2], got) == 0, "timer only frame 2 \{tag}")
+  }
+}
+
+test "film_preview_perspective_card_settling_flat_keeps_last_turned_frame" {
+  let card = fn(root : view::View) -> Unit {
+    let turn = signals::signal(0.8)
+    root.fill().ground(ui::rgba(28, 28, 28, 255))
+    root.box(fn(v) {
+      v.over_xy(32.0, 16.0).size(128.0, 64.0).ground(ui::rgba(230, 48, 32, 255))
+      ui::perspective_3d(v, fn() { ui::Perspective3D::of(rotate_y=turn.get(), perspective=600.0) })
+    })
+    for i in 1..<5 {
+      let to = if i == 4 { 0.0 } else { 0.8 - 0.2 * i.to_double() }
+      let _ = ui::after(root, 16.0 * i.to_double(), fn() { turn.set(to) })
+    }
+  }
+  let script = "wait 150"
+  let out = film_test_tmp("card-flat")
+  let env = preview_map_env([
+    ("INVAR_SHOT_OUT", out),
+    ("INVAR_SHOT_NAME", "p"),
+    ("INVAR_SHOT_SIZES", "192x96"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_SCALE", "2"),
+    ("INVAR_SHOT_DRIVE", script),
+    ("INVAR_SHOT_FRAMES", "0,1,2,3,4,5,6,7"),
+    ("INVAR_SHOT_AUDIT", "0"),
+  ])
+  film_check(preview_with_env(card, env, name="p") == 0, "card preview")
+  for k in 0..<8 {
+    let ref_path = film_test_tmp("card-ref-\{k}.png")
+    film_check(picture(card, path=ref_path, w=192.0, h=96.0, scale=2.0, script~, frame=k), "card picture \{k}")
+    let a = decode_png_rgba(ref_path, 384, 192)
+    let b = decode_png_rgba(out + "/p_192x96_light_f\{k}.png", 384, 192)
+    film_check(el_max_channel_diff(a, b) == 0, "card frame \{k}")
+  }
+}
+
+test "film_picture_preview_and_film_last_keep_final_presented_textures" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=true) }
+  let control = film_test_tmp("final-control.png")
+  film_check(picture(tree, path=control, w=192.0, h=48.0, scale=3.0), "control")
+  let expected = decode_png_rgba(control, 576, 144)
+
+  // preview final PNG
+  let out = film_test_tmp("preview-final")
+  film_check(preview_with_env(tree, presented_preview_env(out, "tap Remove\nexit", "", false), name="p") == 0, "preview final")
+  film_check(el_max_channel_diff(expected, decode_png_rgba(out + "/p_192x48_light.png", 576, 144)) == 0, "preview final PNG")
+
+  // picture(script) / picture(prepare) / picture(prepare, frame=0)
+  let pic_cases : Array[(String, String, String)] = [
+    ("script-exit", "", "tap Remove\nexit"),
+    ("script-end", "", "tap Remove"),
+    ("prepare-only", "tap Remove", ""),
+  ]
+  for c in pic_cases {
+    let p = film_test_tmp("pic-\{c.0}.png")
+    film_check(picture(tree, path=p, w=192.0, h=48.0, scale=3.0, prepare=c.1, script=c.2), c.0)
+    film_check(el_max_channel_diff(expected, decode_png_rgba(p, 576, 144)) == 0, "picture \{c.0}")
+  }
+  let zero = film_test_tmp("pic-prepare-frame0.png")
+  film_check(picture(tree, path=zero, w=192.0, h=48.0, scale=3.0, prepare="tap Remove", script="wait 50", frame=0), "prepare frame=0")
+  film_check(el_max_channel_diff(expected, decode_png_rgba(zero, 576, 144)) == 0, "prepare frame=0 diff")
+
+  // film(last=) on every termination mode
+  let film_cases : Array[(String, String, String, Int)] = [
+    ("exit", "", "tap Remove\nexit", 3000),
+    ("natural", "", "tap Remove", 3000),
+    ("linger-max", "", "tap Remove\nlinger 5000", 2),
+    ("prepare-script", "wait 34", "tap Remove", 3000),
+    ("after-still", "", "wait 1000\ntap Remove", 3000),
+  ]
+  for c in film_cases {
+    let last = film_test_tmp("film-last-\{c.0}.png")
+    let mp4 = film_test_tmp("film-last-\{c.0}.mp4")
+    film_check(film(tree, prepare=c.1, script=c.2, out=mp4, last~, w=192.0, h=48.0, scale=3.0, max=c.3), "film \{c.0}")
+    film_check(el_max_channel_diff(expected, decode_png_rgba(last, 576, 144)) == 0, "film last \{c.0}")
+  }
+}
+
+test "film_manual_layer_destroyed_and_reuploaded_in_same_step_renders_new_pixels" {
+  let id = 42
+  let make_tree = fn(by_destroy : Bool) {
+    fn(root : view::View) -> Unit {
+      film_check(hostapi::layer_upload_rgba(id, 1, 1, presented_rgba_pixel(230, 48, 32)), "first pixels")
+      root.fill().ground(ui::rgba(28, 28, 28, 255))
+      root.box(fn(v) {
+        v.over_xy(0.0, 0.0).size(64.0, 64.0)
+        v.says(Some(view::said(view::Role::Button, label="Again")))
+        v.on_press(fn() {
+          if by_destroy { hostapi::layer_destroy(id) }
+          film_check(hostapi::layer_upload_rgba(id, 1, 1, presented_rgba_pixel(32, 200, 64)), "pixels anew")
+        })
+        ui::perspective_strips(v, fn(x, y, w, h) {
+          let q = ui::PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.0, perspective=600.0, aa_pad=0.0)
+          [ui::PerspectiveStrip::of(q, ui::PerspectiveSource::Layer(id))]
+        })
+      })
+    }
+  }
+  let paths : Array[String] = []
+  for i in 0..<2 {
+    let last = film_test_tmp("manual-layer-\{i}.png")
+    let ok = film(make_tree(i == 1), script="tap Again\nwait 100", out=film_test_tmp("manual-layer-\{i}.mp4"), last~, w=64.0, h=64.0, scale=3.0)
+    film_check(ok, "manual layer \{i}")
+    paths.push(last)
+  }
+  let a = decode_png_rgba(paths[0], 192, 192)
+  let b = decode_png_rgba(paths[1], 192, 192)
+  film_check(el_max_channel_diff(a, b) == 0, "manual layer recreated in same step lost its new pixels")
+}
+
+test "film_all_texture_sources_survive_scripted_tap_and_release_cleanly" {
+  let key = "mem:film-all-ways"
+  let image = fn() -> Unit {
+    let c = pixels::Canvas::new(16, 16)
+    c.fill(ui::rgba(24, 72, 240, 255))
+    ui::add_image(key, pixels::png(16, 16, c.pixels()))
+  }
+  let turned = fn(x : Double, y : Double, w : Double, h : Double) {
+    ui::PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.3, perspective=600.0)
+  }
+  let nothing = fn() -> Unit { () }
+  let ways : Array[(String, (view::View) -> Unit, () -> Unit)] = [
+    ("shader target", fn(v) {
+      let t = ui::ShaderTarget::new(1, 1)
+      film_check(t.upload_rgba(presented_rgba_pixel(230, 48, 32), 1, 1), "upload")
+      t.bind(v)
+      ui::shader_view(v, t)
+    }, nothing),
+    ("perspective_3d", fn(v) {
+      v.ground(ui::rgba(230, 48, 32, 255))
+      ui::perspective_3d(v, fn() { ui::Perspective3D::of(rotate_y=0.3, perspective=600.0) })
+    }, nothing),
+    ("perspective_strips image", fn(v) {
+      image()
+      v.box(fn(b) { b.over_xy(0.0, 0.0).size(8.0, 8.0).image_fades(false).image(Some((key, "", 0))) |> ignore }) |> ignore
+      ui::perspective_strips(v, fn(x, y, w, h) { [ui::PerspectiveStrip::of(turned(x, y, w, h), ui::PerspectiveSource::Image(key))] })
+    }, fn() { ui::forget_image(key) }),
+    ("perspective_strips snapshot", fn(v) {
+      guard ui::capture_subtree_snapshot(64.0, 64.0, fn(b) { b.ground(ui::rgba(230, 48, 32, 255)) |> ignore }) is Some(s) else { panic("snapshot") }
+      s.bind(v) |> ignore
+      ui::perspective_strips(v, fn(x, y, w, h) { [ui::PerspectiveStrip::of(turned(x, y, w, h), ui::PerspectiveSource::Snapshot(s))] })
+    }, nothing),
+    ("snapshot in image", fn(v) {
+      guard ui::capture_subtree_snapshot(64.0, 64.0, fn(b) { b.ground(ui::rgba(230, 48, 32, 255)) |> ignore }) is Some(s) else { panic("snapshot") }
+      s.bind(v) |> ignore
+      v.image(Some((s.src(), "", 0))) |> ignore
+    }, nothing),
+    ("texture warp", fn(v) {
+      let t = ui::ShaderTarget::new(1, 1)
+      film_check(t.upload_rgba(presented_rgba_pixel(230, 48, 32), 1, 1), "upload")
+      t.bind(v)
+      guard ui::TextureWarp::new(64, 64, cols=4, rows=4) is Some(tw) else { panic("warp") }
+      film_check(tw.set(ui::TextureSource::of_target(t), ui::WarpFrame::new(ui::WarpGrid::identity(4, 4))), "set")
+      tw.bind(v) |> ignore
+      ui::shader_view(v, tw.target())
+    }, nothing),
+    ("effect shader", fn(v) {
+      v.ground(ui::rgba(32, 88, 184, 255))
+      let swap = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv).bgra; }")
+      let _ = ui::effect_layer(v, fn() { if swap.get(v) is Some(sh) { ui::Effect::shader(sh) } else { ui::Effect::none() } })
+    }, nothing),
+    ("effect warp", fn(v) {
+      v.ground(ui::rgba(32, 88, 184, 255))
+      let _ = ui::effect_layer(v, fn() { ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4))) })
+    }, nothing),
+    ("image", fn(v) {
+      image()
+      v.image(Some((key, "", 0))) |> ignore
+    }, fn() { ui::forget_image(key) }),
+    ("rounded image", fn(v) {
+      image()
+      v.radius(12.0).image(Some((key, "", 0))) |> ignore
+    }, fn() { ui::forget_image(key) }),
+  ]
+  for i, way in ways {
+    let (name, make, dropped) = way
+    let tree = fn(root : view::View) -> Unit {
+      let shown = signals::signal(true)
+      root.fill().ground(ui::rgba(28, 28, 28, 255))
+      root.show(fn() { shown.get() }, fn(r) {
+        r.over_xy(0.0, 0.0).size(64.0, 64.0)
+        r.box(fn(v) { make(v.over_xy(0.0, 0.0).size(64.0, 64.0).image_fades(false)) })
+      }, at_once=true)
+      root.box(fn(b) {
+        b.over_xy(64.0, 0.0).size(32.0, 64.0).says(Some(view::said(view::Role::Button, label="Remove")))
+        b.on_press(fn() {
+          shown.set(false)
+          dropped()
+        })
+      })
+    }
+    let px : Array[FixedArray[Byte]] = []
+    for k in 0..<3 {
+      let path = film_test_tmp("way-\{i}-\{k}.png")
+      film_check(picture(tree, path~, w=96.0, h=64.0, scale=2.0, script="tap Remove\nwait 50", frame=k), "\{name} \{k}")
+      px.push(decode_png_rgba(path, 192, 128))
+    }
+    film_check(el_max_channel_diff(px[0], px[2]) > 40, "\{name} drew nothing")
+    film_check(el_max_channel_diff(px[0], px[1]) == 0, "\{name} lost texture on frame 1")
+  }
+
+  // Verify every released layer & image is gone from the native renderer after film returns.
+  let _ = film_test_tmp("leak-dir/unused")
+  let runs : Array[(String, String, String, String, Int)] = [
+    ("exit-last", "tap Remove\nexit", "leak-0.png", "", 3000),
+    ("natural-last", "tap Remove", "leak-1.png", "", 3000),
+    ("no-last", "tap Remove\nwait 50", "", "", 3000),
+    ("script-fail", "tap Remove\nunknown-directive", "leak-3.png", "", 3000),
+    ("bad-last", "tap Remove\nexit", "leak-dir", "", 3000),
+    ("prepare-fail", "wait 50", "leak-5.png", "tap Remove\nunknown-directive", 3000),
+    ("cut-max", "tap Remove\nwait 5000", "leak-6.png", "", 2),
+  ]
+  for i, r in runs {
+    let gone : Array[Int] = []
+    let size : Array[Int] = []
+    let freed : Array[Int] = []
+    let buf = FixedArray::make(4 * 1024 * 1024, 0 as Byte)
+    let tree = fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      let ext = hostapi::host_ext()
+      let free = h.image_free
+      h.image_free = fn(id) { freed.push(id); free(id) }
+      let destroy = ext.layer_destroy
+      ext.layer_destroy = fn(id) {
+        gone.push(id)
+        size.push(host::layer_read_rgba(id, buf, buf.length()))
+        destroy(id)
+      }
+      presented_texture_tree(root, on_exit=true)
+    }
+    let last = if r.2 == "" { "" } else { film_test_tmp(r.2) }
+    let _ = film(tree, prepare=r.3, script=r.1, out=film_test_tmp("leak-\{i}.mp4"), last~, w=192.0, h=48.0, scale=3.0, max=r.4)
+    let mut there = 0
+    let mut after = 0
+    for j in 0..<gone.length() {
+      if size[j] > 0 { there += 1 }
+      if host::layer_read_rgba(gone[j], buf, buf.length()) > 0 { after += 1 }
+    }
+    let native = host::native_host()
+    let mut alive = 0
+    for id in freed {
+      let info = FixedArray::make(4, 0.0)
+      if (native.image_info)(id, info) >= 0 { alive += 1 }
+    }
+    film_check(there > 0 && after == 0 && alive == 0, "leak check \{r.0}: there=\{there} after=\{after} alive=\{alive}")
+  }
+}
+
+test "film_picture_hold_lets_each_texture_go_once_and_in_turn" {
+  let gone : Array[Int] = []
+  let empty : FixedArray[Float] = FixedArray::make(0, 0.0f)
+  let hold = PictureHold::new()
+  let free = fn(id : Int) -> Unit { hold.release_image(fn() { gone.push(id) }) }
+  hold.movie = true
+  free(1)
+  hold.presented(empty, 0)
+  free(2)
+  film_check(gone.is_empty(), "the picture before is not written yet")
+  hold.written()
+  hold.written()
+  film_check(gone == [1], "that one written")
+  hold.presented(empty, 0)
+  hold.written()
+  film_check(gone == [1, 2], "the next one written")
+  hold.movie = false
+  free(3)
+  hold.presented(empty, 0)
+  hold.presented(empty, 0)
+  film_check(gone == [1, 2, 3], "no movie, another picture")
+  free(4)
+  hold.end()
+  free(5)
+  hold.end()
+  film_check(gone == [1, 2, 3, 4, 5], "no picture drawn again")
+}
+
+// No script ends here: the clock stops at a moment, and the frame drawn last may have let its textures go.
+test "film_picture_at_any_moment_shows_a_whole_frame" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=true, drop_at=40.0) }
+  let refs : Array[FixedArray[Byte]] = []
+  for at in [1.0, 400.0] {
+    let path = film_test_tmp("at-ref-\{refs.length()}.png")
+    film_check(picture(tree, path~, w=192.0, h=48.0, scale=3.0, at~), "reference at \{at.to_string()}")
+    refs.push(decode_png_rgba(path, 576, 144))
+  }
+  film_check(el_max_channel_diff(refs[0], refs[1]) > 40, "the drop shows")
+  let seen = [0, 0]
+  for k in 0..<8 {
+    let at = 10.0 + 16.0 * k.to_double()
+    let path = film_test_tmp("at-\{k}.png")
+    film_check(picture(tree, path~, w=192.0, h=48.0, scale=3.0, at~), "picture at \{at.to_string()}")
+    let got = decode_png_rgba(path, 576, 144)
+    let which = if el_max_channel_diff(refs[0], got) == 0 { 0 } else if el_max_channel_diff(refs[1], got) == 0 { 1 } else { -1 }
+    film_check(which >= 0, "picture at \{at.to_string()} lost a texture")
+    seen[which] += 1
+  }
+  film_check(seen[0] > 0 && seen[1] > 0, "moments before \{seen[0]} and after \{seen[1]} the drop")
+}
+
+// A failed run's picture is what people look at to see why: it shows its last frame whole too.
+test "film_preview_final_png_of_a_failed_script_shows_a_whole_frame" {
+  let tree = fn(root : view::View) -> Unit { presented_texture_tree(root, on_exit=true) }
+  let control = film_test_tmp("failed-control.png")
+  film_check(picture(tree, path=control, w=192.0, h=48.0, scale=3.0), "control")
+  let out = film_test_tmp("failed-final")
+  film_check(preview_with_env(tree, presented_preview_env(out, "tap Remove\nunknown-command", "", false), name="p") != 0, "script failed")
+  film_check(
+    el_max_channel_diff(decode_png_rgba(control, 576, 144), decode_png_rgba(out + "/p_192x48_light.png", 576, 144)) == 0,
+    "final PNG of a failed script lost a texture",
+  )
+}
+
+// A movie's frame is written once the next one is presented, and drawn again then while glass in it still settles.
+// Until that, whatever it shows has to be there: the last picture of `prepare` is the movie's first.
+test "film_movie_keeps_each_picture_until_it_is_written" {
+  let control = film_test_tmp("written-control.png")
+  film_check(picture(fn(root) { presented_texture_tree(root, on_exit=true) }, path=control, w=192.0, h=48.0, scale=3.0), "control")
+  let native = host::native_host()
+  let there = fn(id : Int) -> Bool { (native.image_info)(id, FixedArray::make(4, 0.0)) >= 0 }
+  for name in ["prepare", "script", "preview"] {
+    let first = film_test_tmp("written-\{name}-first.png")
+    // let go since the last picture presented, and before that
+    let fresh : Array[Int] = []
+    let older : Array[Int] = []
+    let counts = [0, 0, 0]
+    let tree = fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      let free = h.image_free
+      h.image_free = fn(id) { fresh.push(id); free(id) }
+      let present = h.present
+      h.present = fn(buf, n, r, g, b) {
+        present(buf, n, r, g, b)
+        // (a movie that has drawn nothing yet has no picture to write)
+        if name != "prepare" || film_frames_asked.v > 0 {
+          for id in fresh { counts[if there(id) { 0 } else { 1 }] += 1 }
+          for id in older { if there(id) { counts[2] += 1 } }
+          // (what the movie's first picture draws as: nothing is drawn over it yet)
+          if name == "prepare" && film_frames_asked.v == 1 { film_check(save_snapshot(first), "first picture read back") }
+        }
+        older.clear()
+        for id in fresh { older.push(id) }
+        fresh.clear()
+      }
+      presented_texture_tree(root, on_exit=name == "prepare")
+    }
+    film_frames_asked.v = 0
+    let script = "wait 34\ntap Remove\nwait 100"
+    let ok = if name == "preview" {
+      preview_with_env(tree, presented_preview_env(film_test_tmp("written-preview"), script, "", true), name="p") == 0
+    } else {
+      let (prepare, script) = if name == "prepare" { ("tap Remove", "wait 100") } else { ("", script) }
+      film(tree, prepare~, script~, out=film_test_tmp("written-\{name}.mp4"), w=192.0, h=48.0, scale=3.0)
+    }
+    film_check(ok, "movie \{name}")
+    film_check(counts[0] > 0 && counts[1] == 0, "\{name}: \{counts[1]} images gone before their picture was written, \{counts[0]} there")
+    film_check(counts[2] == 0, "\{name}: \{counts[2]} images kept after their picture was written")
+    if name == "prepare" {
+      film_check(
+        el_max_channel_diff(decode_png_rgba(control, 576, 144), decode_png_rgba(first, 576, 144)) == 0,
+        "the movie's first picture lost a texture",
+      )
+    }
+  }
+}
+
+test "film_pictures_and_previews_leave_no_texture_behind" {
+  let png = film_test_tmp("left.png")
+  let shot = fn(tree : (view::View) -> Unit, script : String, video : Bool) -> Bool {
+    preview_with_env(tree, presented_preview_env(film_test_tmp("left-preview"), script, "0,1", video), name="p") == 0
+  }
+  let runs : Array[(String, Bool, ((view::View) -> Unit) -> Bool)] = [
+    ("picture, script", true, fn(tree) { picture(tree, path=png, w=192.0, h=48.0, scale=3.0, script="tap Remove") }),
+    ("picture, prepare", true, fn(tree) { picture(tree, path=png, w=192.0, h=48.0, scale=3.0, prepare="tap Remove") }),
+    ("picture, frame", true, fn(tree) { picture(tree, path=png, w=192.0, h=48.0, scale=3.0, script="tap Remove\nwait 50", frame=2) }),
+    ("picture, failed", false, fn(tree) { picture(tree, path=png, w=192.0, h=48.0, scale=3.0, script="tap Remove\nunknown-command") }),
+    ("preview", true, fn(tree) { shot(tree, "tap Remove\nwait 50", false) }),
+    ("preview, movie", true, fn(tree) { shot(tree, "tap Remove\nwait 50", true) }),
+    ("preview, failed movie", false, fn(tree) { shot(tree, "tap Remove\nunknown-command", true) }),
+  ]
+  let native = host::native_host()
+  let buf = FixedArray::make(4 * 1024 * 1024, 0 as Byte)
+  for r in runs {
+    let gone : Array[Int] = []
+    let freed : Array[Int] = []
+    let there = ui::ref_new(0)
+    let ok = (r.2)(fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      let ext = hostapi::host_ext()
+      let free = h.image_free
+      h.image_free = fn(id) { freed.push(id); free(id) }
+      let destroy = ext.layer_destroy
+      ext.layer_destroy = fn(id) {
+        gone.push(id)
+        if host::layer_read_rgba(id, buf, buf.length()) > 0 { there.v += 1 }
+        destroy(id)
+      }
+      presented_texture_tree(root, on_exit=true)
+    })
+    film_check(ok == r.1, "\{r.0}: \{ok}")
+    let mut left = 0
+    for id in gone { if host::layer_read_rgba(id, buf, buf.length()) > 0 { left += 1 } }
+    for id in freed { if (native.image_info)(id, FixedArray::make(4, 0.0)) >= 0 { left += 1 } }
+    film_check(there.v > 0 && freed.length() > 0 && left == 0, "\{r.0}: \{left} left behind")
+  }
+}
+
+fn rollover_pixel(red : Int, green : Int) -> Bytes {
+  let b = Bytes::new(4)
+  b[0] = red.to_byte()
+  b[1] = green.to_byte()
+  b[2] = 40.to_byte()
+  b[3] = 255.to_byte()
+  b
+}
+
+test "film_shader_target_rollover_keeps_new_layer_after_wrap" {
+  let log : Array[String] = []
+  for roll in [false, true] {
+    let ids : Array[Int] = []
+    let tree = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(22, 22, 22, 255))
+      let epoch = signals::signal(0)
+      let first = ui::ShaderTarget::new(1, 1)
+      film_check(first.upload_rgba(rollover_pixel(231, 25), 1, 1), "initial red")
+      ids.push(first.layer_id())
+      if roll {
+        for _i in 0..<194302 {
+          let discarded = ui::ShaderTarget::new(1, 1)
+          discarded.destroy()
+        }
+      }
+      let shown = ui::ref_new(first)
+      root.pick(fn() { epoch.get() }, fn(v, _) {
+        ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), shown.v)
+      }, at_once=true)
+      root.box(fn(v) {
+        v.over_xy(48.0, 0.0).size(48.0, 48.0).ground(ui::rgba(45, 90, 240, 255))
+        v.says(Some(view::said(view::Role::Button, label="Swap")))
+        v.on_press(fn() {
+          first.destroy()
+          let next = ui::ShaderTarget::new(1, 1)
+          ids.push(next.layer_id())
+          film_check(next.upload_rgba(rollover_pixel(32, 220), 1, 1), "new green")
+          film_check(next.read_rgba() is Some(_), "new green read back")
+          shown.v = next
+          epoch.set(1)
+        })
+      })
+    }
+    let path = film_test_tmp(if roll { "rollover-wrap.png" } else { "rollover-normal.png" })
+    film_check(picture(tree, path~, w=96.0, h=48.0, scale=3.0, script="tap Swap\nwait 100", perf_sidecar=false), "shot")
+    let px = decode_png_rgba(path, 288, 144)
+    let i = 4 * (72 * 288 + 72)
+    log.push("roll=\{roll} old=\{ids[0]} new=\{ids[1]} rgb=\{px[i].to_int()},\{px[i + 1].to_int()},\{px[i + 2].to_int()}")
+  }
+  let a = decode_png_rgba(film_test_tmp("rollover-normal.png"), 288, 144)
+  let b = decode_png_rgba(film_test_tmp("rollover-wrap.png"), 288, 144)
+  film_check(el_max_channel_diff(a, b) == 0 && b[4 * (72 * 288 + 72) + 1].to_int() > 200, log.join(" vs "))
+}
+
+test "film_delayed_shader_target_rollover_across_all_modes" {
+  let log : Array[String] = []
+  let mut bad = 0
+  for case in ["prepare", "film", "preview", "video", "frame"] {
+    let ids : Array[Int] = []
+    let tree = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(22, 22, 22, 255))
+      let epoch = signals::signal(0)
+      let first = ui::ShaderTarget::new(1, 1)
+      film_check(first.upload_rgba(rollover_pixel(231, 25), 1, 1), "initial red")
+      ids.push(first.layer_id())
+      for _i in 0..<194302 {
+        let discarded = ui::ShaderTarget::new(1, 1)
+        discarded.destroy()
+      }
+      let shown = ui::ref_new(first)
+      root.pick(fn() { epoch.get() }, fn(v, _) {
+        ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), shown.v)
+      }, at_once=true)
+      root.box(fn(v) {
+        v.over_xy(48.0, 0.0).size(48.0, 48.0).ground(ui::rgba(45, 90, 240, 255))
+        v.says(Some(view::said(view::Role::Button, label="Swap")))
+        v.on_press(fn() {
+          first.destroy()
+          let _ = ui::after(v, 1.0, fn() {
+            let next = ui::ShaderTarget::new(1, 1)
+            ids.push(next.layer_id())
+            film_check(next.upload_rgba(rollover_pixel(32, 220), 1, 1), "new green")
+            film_check(next.read_rgba() is Some(_), "new green read back")
+            shown.v = next
+            epoch.set(1)
+          })
+        })
+      })
+    }
+    let root = film_test_tmp("delayed-rollover-" + case)
+    let path = if case == "preview" || case == "video" { root + "/p_96x48_light.png" } else { root + ".png" }
+    let ok = if case == "preview" || case == "video" {
+      let env = preview_map_env([
+        ("INVAR_SHOT_OUT", root),
+        ("INVAR_SHOT_NAME", "p"),
+        ("INVAR_SHOT_SIZES", "96x48"),
+        ("INVAR_SHOT_THEMES", "light"),
+        ("INVAR_SHOT_SCALE", "3"),
+        ("INVAR_SHOT_DRIVE", "tap Swap\nwait 100"),
+        ("INVAR_SHOT_FRAMES", "0,1,2,3,4"),
+        ("INVAR_SHOT_VIDEO", if case == "video" { "1" } else { "0" }),
+        ("INVAR_SHOT_AUDIT", "0"),
+      ])
+      preview_with_env(tree, env, name="p") == 0
+    } else if case == "frame" {
+      picture(tree, path~, w=96.0, h=48.0, scale=3.0, script="tap Swap\nwait 100", frame=4)
+    } else {
+      let (prepare, script) = if case == "film" { ("", "tap Swap\nwait 100") } else { ("tap Swap\nwait 100", "wait 50") }
+      film(tree, prepare~, script~, out=root + ".mp4", last=path, w=96.0, h=48.0, scale=3.0)
+    }
+    film_check(ok, "result \{case}")
+    let px = decode_png_rgba(path, 288, 144)
+    let i = 4 * (72 * 288 + 72)
+    if px[i + 1].to_int() < 200 { bad += 1 }
+    log.push("\{case} old=\{ids[0]} new=\{ids[1]} rgb=\{px[i].to_int()},\{px[i + 1].to_int()},\{px[i + 2].to_int()}")
+  }
+  film_check(bad == 0, log.join(" / "))
+}
+
+test "film_unpresented_temp_targets_in_press_do_not_exhaust_allocator" {
+  let ids : Array[Int] = []
+  let tree = fn(root : view::View) -> Unit {
+    root.fill().ground(ui::rgba(22, 22, 22, 255))
+    let epoch = signals::signal(0)
+    let first = ui::ShaderTarget::new(1, 1)
+    film_check(first.upload_rgba(rollover_pixel(231, 25), 1, 1), "initial red")
+    ids.push(first.layer_id())
+    let shown = ui::ref_new(first)
+    root.pick(fn() { epoch.get() }, fn(v, _) {
+      ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), shown.v)
+    }, at_once=true)
+    root.box(fn(v) {
+      v.over_xy(48.0, 0.0).size(48.0, 48.0).ground(ui::rgba(45, 90, 240, 255))
+      v.says(Some(view::said(view::Role::Button, label="Churn")))
+      v.on_press(fn() {
+        first.destroy()
+        for _i in 0..<194302 {
+          let tmp = ui::ShaderTarget::new(1, 1)
+          tmp.destroy()
+        }
+        let next = ui::ShaderTarget::new(1, 1)
+        ids.push(next.layer_id())
+        film_check(next.upload_rgba(rollover_pixel(32, 220), 1, 1), "new green")
+        shown.v = next
+        epoch.set(1)
+      })
+    })
+  }
+  let path = film_test_tmp("press-churn.png")
+  film_check(picture(tree, path~, w=96.0, h=48.0, scale=3.0, script="tap Churn\nwait 100", perf_sidecar=false), "shot")
+  let px = decode_png_rgba(path, 288, 144)
+  let i = 4 * (72 * 288 + 72)
+  film_check(ids.length() == 2 && ids[0] != ids[1] && px[i + 1].to_int() > 200, "old=\{ids[0]} new=\{ids[1]} rgb=\{px[i].to_int()},\{px[i + 1].to_int()},\{px[i + 2].to_int()}")
+}
+
+test "film_movie_and_video_preview_unpresented_temp_targets_do_not_exhaust_allocator" {
+  let log : Array[String] = []
+  let mut bad = 0
+  for case in ["film", "video"] {
+    let ids : Array[Int] = []
+    let uploaded = ui::ref_new(false)
+    let tree = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(22, 22, 22, 255))
+      let epoch = signals::signal(0)
+      let first = ui::ShaderTarget::new(1, 1)
+      film_check(first.upload_rgba(rollover_pixel(231, 25), 1, 1), "initial red")
+      ids.push(first.layer_id())
+      let shown = ui::ref_new(first)
+      root.pick(fn() { epoch.get() }, fn(v, _) {
+        ui::shader_view(v.over_xy(0.0, 0.0).size(48.0, 48.0).image_fades(false), shown.v)
+      }, at_once=true)
+      root.box(fn(v) {
+        v.over_xy(48.0, 0.0).size(48.0, 48.0).ground(ui::rgba(45, 90, 240, 255))
+        v.says(Some(view::said(view::Role::Button, label="Churn")))
+        v.on_press(fn() {
+          first.destroy()
+          for _i in 0..<194302 {
+            let tmp = ui::ShaderTarget::new(1, 1)
+            tmp.destroy()
+          }
+          let next = ui::ShaderTarget::new(1, 1)
+          ids.push(next.layer_id())
+          uploaded.v = next.upload_rgba(rollover_pixel(32, 220), 1, 1)
+          shown.v = next
+          epoch.set(1)
+        })
+      })
+    }
+    let root = film_test_tmp("movie-churn-" + case)
+    let path = if case == "video" { root + "/p_96x48_light.png" } else { root + ".png" }
+    let ok = if case == "video" {
+      let env = preview_map_env([
+        ("INVAR_SHOT_OUT", root),
+        ("INVAR_SHOT_NAME", "p"),
+        ("INVAR_SHOT_SIZES", "96x48"),
+        ("INVAR_SHOT_THEMES", "light"),
+        ("INVAR_SHOT_SCALE", "3"),
+        ("INVAR_SHOT_DRIVE", "wait 34\ntap Churn\nwait 100"),
+        ("INVAR_SHOT_VIDEO", "1"),
+        ("INVAR_SHOT_AUDIT", "0"),
+      ])
+      preview_with_env(tree, env, name="p") == 0
+    } else {
+      film(tree, script="wait 34\ntap Churn\nwait 100", out=root + ".mp4", last=path, w=96.0, h=48.0, scale=3.0)
+    }
+    film_check(ok, "result \{case}")
+    let px = decode_png_rgba(path, 288, 144)
+    let i = 4 * (72 * 288 + 72)
+    if ids.length() != 2 || ids[1] <= 0 || !uploaded.v || px[i + 1].to_int() < 200 { bad += 1 }
+    log.push("\{case} old=\{ids[0]} new=\{ids[1]} upload=\{uploaded.v} rgb=\{px[i].to_int()},\{px[i + 1].to_int()},\{px[i + 2].to_int()}")
+  }
+  film_check(bad == 0, log.join(" / "))
+}
+
+test "film_picture_hold_keeps_prev_frame_layer_until_written_and_drops_unpresented" {
+  let gone : Array[Int] = []
+  let h = PictureHold::new()
+  let buf = FixedArray::make(inst_size, 0.0f)
+  buf[5] = 4.0f
+  buf[20] = (hostapi::layer_tex_base + 4_000_001).to_float()
+  // Frame 0 presented before movie starts; begin_movie eagerly snapshots curr_used.
+  h.presented(buf, 1)
+  h.begin_movie()
+  // Reuse the same mutable instance buffer for Frame 1 with a different layer id.
+  buf[20] = (hostapi::layer_tex_base + 4_000_002).to_float()
+  h.presented(buf, 1)
+  // While Frame 0 is still pending write, unpresented temp layer releases immediately.
+  h.release_layer(4_000_003, fn() { gone.push(4_000_003) })
+  film_check(gone.length() == 1 && gone[0] == 4_000_003 && !h.holds_layer(4_000_003), "unpresented temp layer must release immediately")
+  // Layer used in Frame 0 (prev) but removed in Frame 1 (curr) must still be held until written.
+  h.release_layer(4_000_001, fn() { gone.push(4_000_001) })
+  film_check(gone.length() == 1 && h.holds_layer(4_000_001), "prev-frame layer must stay held while pending_prev")
+  h.written()
+  // After Frame 0 is written, another release of 4_000_001 is no longer in prev or curr.
+  h.release_layer(4_000_004, fn() { gone.push(4_000_004) })
+  film_check(gone.length() == 2 && gone[1] == 4_000_004, "unreferenced layer after written releases immediately")
+  // Next present + written releases the held 4_000_001 cleanly once.
+  h.presented(buf, 1)
+  h.written()
+  film_check(gone.length() == 3 && gone[2] == 4_000_001 && !h.holds_layer(4_000_001), "prev-frame layer released once after written")
+  h.end()
+  film_check(gone.length() == 3, "no extra releases on end")
+}
+
+test "film_direct_stopped_frame_keeps_textures_into_movie_and_zero" {
+  let tree = fn(root : view::View) -> Unit {
+    presented_texture_tree(root, on_exit=false)
+  }
+  let file = fn(s : String) { film_test_tmp("direct-stopped-" + s + ".png") }
+  film_check(picture(tree, path=file("reference"), w=192.0, h=48.0, scale=3.0), "reference")
+  let snap = fn(f : ui::Tester, s : String) {
+    film_check(snapshot_tester(f, 192.0, 48.0, 3.0, false, file(s), false, false), "snapshot \{s}")
+  }
+  let bad : Array[String] = []
+  for kind in ["movie", "zero"] {
+    let t = native_tester(tree, 192.0, 48.0, 3.0, None, false, 0, false, false, 0.0)
+    t.set_frame_period(1000.0 / 60.0)
+    let (ok, _) = t.film_frame("tap Remove\nwait 50", 1)
+    film_check(ok, "selected")
+    snap(t, kind + "-held")
+    if kind == "movie" {
+      let draws = ui::ref_new(0)
+      let r = t.film("wait 34", draw=fn(f) {
+        snap(f, "movie-\{draws.v}")
+        draws.v += 1
+        true
+      }, put=fn(_) { true })
+      film_check(r.failure is None, "run")
+    } else {
+      let (reached, _) = t.film_frame("", 0)
+      film_check(reached, "reached zero")
+      snap(t, "zero-0")
+    }
+    dispose_keeping_atlas(t, 3.0)
+    let ref0 = decode_png_rgba(file("reference"), 576, 144)
+    let held = decode_png_rgba(file(kind + "-held"), 576, 144)
+    film_check(el_max_channel_diff(ref0, held) == 0, "precondition: first still correct")
+    let start = decode_png_rgba(file(kind + "-0"), 576, 144)
+    let next = decode_png_rgba(file("movie-1"), 576, 144)
+    if el_max_channel_diff(held, start) != 0 && el_max_channel_diff(next, start) != 0 {
+      bad.push(kind + " first picture lost its textures")
+    }
+  }
+  film_check(bad.is_empty(), bad.join(" / "))
+}

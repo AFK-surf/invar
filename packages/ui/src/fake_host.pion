@@ -2695,6 +2695,12 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
   }
   match (self.live, self.live_images.get(id)) {
     (Some(l), Some(mine)) => {
+      if self.film_textures is Some(pic) && pic.keep(id, fn() {
+        self.live_images.remove(id)
+        (l.host.image_free)(mine)
+      }) {
+        return
+      }
       self.live_images.remove(id)
       (l.host.image_free)(mine)
     }

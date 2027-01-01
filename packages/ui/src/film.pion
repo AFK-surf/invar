@@ -1,4 +1,5 @@
 import "collections"
+import "hostapi"
 import "signals"
 
 // A scripted run as a film (Tester::film): the film's frames at its own rate from the Tester's first frame on, each
@@ -34,30 +35,38 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   let fps = fps.unwrap_or(60.0)
   let max = max.unwrap_or(3000)
 
-  self.film_drawn = None
   let t0 = self.fake.time
   let first = self.fake.logs_copy()
   // the film's frame the picture drawn last is
   let shown = signals::ref_new(0)
   let failure : signals::Ref[Option[FilmFailure]] = signals::ref_new(None)
-  if !draw(self) {
+  let drawn0 = draw(self)
+  self.forget_script_picture()
+  if !drawn0 {
     return FilmRun::{ logs: first, failure: Some(FilmFailure::Draw) }
   }
+  self.fake.film_begin()
   let logs = self.drive_while(script, max=max, keep=true, each=fn(t) {
     let k = ((t.fake.time - t0) * fps / 1000.0).round().to_int()
     while shown.v < k {
       if !put(shown.v) {
+        t.fake.film_consumed()
         failure.v = Some(Write(shown.v))
         return false
       }
       shown.v = shown.v + 1
     }
-    if !draw(t) {
+    let drawn = draw(t)
+    t.fake.film_consumed()
+    // (a frame that `draw` drew itself took the hold off: frame_shown_first)
+    if t.fake.film_textures is None { t.fake.film_begin() }
+    if !drawn {
       failure.v = Some(Draw)
       return false
     }
     true
   })
+  self.fake.film_consumed(finish=true)
   if failure.v is Option::None && !put(shown.v) {
     failure.v = Some(Write(shown.v))
   }
@@ -72,22 +81,37 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
 pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : Int) -> (Bool, Array[String]) {
   let max = max.unwrap_or(3000)
 
-  self.film_drawn = None
   self.fake.clear_logs()
   if frame < 0 || frame > max {
+    self.forget_script_picture()
     return (false, self.fake.logs_copy())
   }
+  if frame == 0 {
+    self.film_drawn = None
+    driver.v = None
+    if self.fake.film_textures is None {
+      self.fake.film_begin(stopped=true, capture_current=true)
+    }
+    return (true, self.fake.logs_copy())
+  }
+  self.forget_script_picture()
   drive_start(script, "")
   let mut n = 0
   while n < frame && driver.v is Some(_) {
-    self.script_frame(n + 1 == frame, picture=true)
+    if n + 1 == frame {
+      self.fake.film_begin()
+      self.script_frame(true, picture=true)
+      if self.fake.film_textures is Some(pic) { pic.stopped = true }
+    } else {
+      self.script_frame(false, picture=true)
+    }
     n = n + 1
   }
   let logs = self.fake.logs_copy()
   let failed = collections::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
   // This is a requested prefix, not a failure of the script and not an instruction to quit the app.
   driver.v = None
-  if failed { self.film_drawn = None }
+  if failed { self.forget_script_picture() }
   (n == frame && !failed, logs)
 }
 
@@ -107,4 +131,160 @@ pub fn Tester::presented(self : Tester) -> (FixedArray[Float], Int, (Double, Dou
 /// instance of it by; None for one it has not (a stream's frame, a picture a test made up, one that did not decode).
 pub fn Tester::live_image(self : Tester, id : Int) -> Option[Int] {
   self.fake.live_images.get(id)
+}
+
+// The driver runs after present and before the film reads the picture. An image can already be forgotten
+// or a layer unmounted then. Keep only its host texture, and only while this picture still needs it.
+struct FilmTextures {
+  mut stopped : Bool
+  mut inst : FixedArray[Float]
+  mut count : Int
+  // Built only for a release or a layer allocation. True once the texture's release is waiting.
+  mut used : Option[Map[Int, Bool]]
+  mut releases : Array[(Int, () -> Unit)]
+  pending_layers : Map[Int, Int]
+  restore : () -> Unit
+}
+
+///|
+/// Hook for an offscreen film recorder (`packages/film`) to report framework layer ids whose
+/// deferred native destroy has not yet run, so layer allocators skip them until freed.
+pub fn set_film_layer_held_hook(hook : Option[(Int) -> Bool]) -> Unit {
+  film_layer_held_hook.v = hook
+}
+
+///|
+fn FilmTextures::index(self : FilmTextures) -> Map[Int, Bool] {
+  if self.used is Some(ids) { return ids }
+  let ids : Map[Int, Bool] = Map::new()
+  for i in 0..<self.count {
+    let b = i * inst_size
+    let kind = self.inst[b + 5]
+    if kind == 4.0f || kind == 17.0f {
+      let id = self.inst[b + 20].to_int()
+      if (id > 0 && id < hostapi::stream_tex_base) || id > hostapi::layer_tex_base {
+        ids.set(id, false)
+      }
+    }
+  }
+  self.used = Some(ids)
+  ids
+}
+
+///|
+fn FilmTextures::keep(self : FilmTextures, tid : Int, release : () -> Unit, layer_id~ : Int = 0) -> Bool {
+  if self.count == 0 { return false }
+  let used = self.index()
+  guard used.get(tid) is Some(waiting) else { return false }
+  if !waiting {
+    used.set(tid, true)
+    self.releases.push((layer_id, release))
+    if layer_id > 0 {
+      self.pending_layers.set(layer_id, self.pending_layers.get(layer_id).unwrap_or(0) + 1)
+    }
+  }
+  true
+}
+
+///|
+/// These are the Tester's own hooks, including those a film installed on its fake for native rendering.
+/// The first window's picture is the one the film reads, with ride groups drawn out by FakeHost::present.
+/// Windows beside it present afterwards and must not replace it.
+fn FakeHost::film_begin(self : FakeHost, stopped~ : Bool = false, capture_current~ : Bool = false) -> Unit {
+  guard fake.v is Some(f) && physical_equal(f, self) else { return }
+  let h = hostapi::host()
+  let ext = hostapi::host_ext()
+  let present = h.present
+  let free = h.image_free
+  let destroy = ext.layer_destroy
+  let snap = signals::ref_new((g().inst, 0))
+  if capture_current {
+    as_window(0, fn() {
+      let c = g()
+      snap.v = (c.inst, c.ninst)
+    })
+  }
+  let pic = FilmTextures::{
+    stopped,
+    inst: snap.v.0,
+    count: snap.v.1,
+    used: None,
+    releases: [],
+    pending_layers: Map::new(),
+    restore: fn() {
+      h.present = present
+      if self.live is None { h.image_free = free }
+      ext.layer_destroy = destroy
+    },
+  }
+  self.film_textures = Some(pic)
+  h.present = fn(buf, n, r, green, b) {
+    present(buf, n, r, green, b)
+    if current_window_id() == 0 {
+      let c = g()
+      pic.inst = c.inst
+      pic.count = c.ninst
+      pic.used = None
+    }
+  }
+  // Live images have a separate host id. FakeHost::image_free keeps that mapping after forgetting the
+  // logical image. A native film uses the renderer's ids directly and bypasses FakeHost::image_free.
+  if self.live is None {
+    h.image_free = fn(id) {
+      if !self.images.contains(id) && pic.keep(id, fn() { free(id) }) { return }
+      free(id)
+    }
+  }
+  ext.layer_destroy = fn(id) {
+    // A number an app gave itself is let go at once: it may be rendered into again in the same step. The allocators
+    // never hand out a held one (film_holds_layer).
+    if id >= nav_page_layer_id_min && pic.keep(hostapi::layer_tex_base + id, fn() { destroy(id) }, layer_id=id) { return }
+    destroy(id)
+  }
+}
+
+///|
+fn FakeHost::has_stopped_film_picture(self : FakeHost) -> Bool {
+  self.film_textures is Some(pic) && pic.stopped
+}
+
+///|
+/// A stopped picture lives until the next frame or run. A movie consumes one at each draw.
+fn FakeHost::film_consumed(self : FakeHost, finish~ : Bool = false) -> Unit {
+  if self.film_textures is Some(pic) {
+    if finish {
+      self.film_textures = None
+      (pic.restore)()
+    }
+    pic.count = 0
+    pic.used = None
+    if !pic.releases.is_empty() {
+      let releases = pic.releases
+      pic.releases = []
+      for item in releases {
+        (item.1)()
+        if item.0 > 0 {
+          let rem = pic.pending_layers.get(item.0).unwrap_or(0) - 1
+          if rem <= 0 { ignore(pic.pending_layers.remove(item.0)) } else { pic.pending_layers.set(item.0, rem) }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Layer ids wrap. A new layer may not write to one whose old pixels a film still reads.
+fn film_holds_layer(id : Int) -> Bool {
+  if fake.v is Some(f) && f.film_textures is Some(pic) {
+    if !pic.pending_layers.is_empty() && pic.pending_layers.contains(id) { return true }
+    if pic.count > 0 && pic.index().contains(hostapi::layer_tex_base + id) { return true }
+  }
+  if film_layer_held_hook.v is Some(check) { return check(id) }
+  false
+}
+
+///|
+fn Tester::forget_script_picture(self : Tester) -> Unit {
+  self.film_drawn = None
+  self.fake.film_consumed(finish=true)
 }

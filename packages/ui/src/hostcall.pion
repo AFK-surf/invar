@@ -320,6 +320,7 @@ pub struct FakeHost {
   priv pixels_of_src : collections::OrderedMap[String, FixedArray[Byte]]
   priv pixels_of : collections::OrderedMap[Int, FixedArray[Byte]]
   priv live : Option[Live]
+  priv mut film_textures : Option[FilmTextures]
   priv live_images : collections::OrderedMap[Int, Int]
   priv shots : Array[Array[String]]
   priv shot_sizes : Array[(Int, Int)]

@@ -1819,6 +1819,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     pixels_of_src: collections::ordered_map_new(),
     pixels_of: collections::ordered_map_new(),
     live: Option::None,
+    film_textures: None,
     live_images: collections::ordered_map_new(),
     shots: [],
     shot_sizes: [],

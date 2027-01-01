@@ -252,7 +252,7 @@ fn nav_page_layer_alloc() -> Option[Int] {
         break
       }
     }
-    if !taken {
+    if !taken && !film_holds_layer(id) {
       return Some(id)
     }
     tries += 1
