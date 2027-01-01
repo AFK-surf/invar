@@ -206,7 +206,8 @@ pub fn Ctx::own_colours(self : Ctx, node : Int) -> Unit {
 ///|
 /// Whether each instance's owner is kept (`on` or `track`).
 fn inst_owners_kept() -> Bool {
-  inst_owners.track || inst_owners.on
+  let io = inst_owners
+  io.track || io.on
 }
 
 ///|

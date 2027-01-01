@@ -258,6 +258,7 @@ pub struct Ctx {
   mut whole_px : Bool
   mut frame_p3 : Bool
   mut last_frame_p3 : Bool
+  mut direct_leaf_frame_ok : Bool
   mut corners_round : Bool
   /// How far the edges of the node being drawn are moved to lie on whole pixels, and how much its box is grown by it
   /// (EdgeSet's); `set_off` whether any is not 0, all of them 0 where it is not (Ctx::edges_now). `set_mid_x`,
@@ -572,6 +573,7 @@ fn Ctx::new() -> Ctx {
     whole_px: false,
     frame_p3: false,
     last_frame_p3: false,
+    direct_leaf_frame_ok: false,
     corners_round: false,
     set_off: false,
     set_rests: false,

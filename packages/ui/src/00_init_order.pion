@@ -3391,6 +3391,7 @@ let text_cache : TextCache = TextCache::{
   fresh: [],
   generation: -1,
   forget_gen: 0,
+  evict_gen: 0,
   frame: 0,
   thinned: -1,
   lay0s: Lay0Table::{ lay0: [], tl: [], free: [] },

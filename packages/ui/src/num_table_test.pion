@@ -1012,3 +1012,184 @@ test "partial ahead: a certificate taken back leaves no cursor of the shapes it 
     panic("\{left} cursors left of shapes dropped")
   }
 }
+
+test "num_direct_width: re-entrant glyphs_ahead_able callback cannot corrupt slots or bypass revocation" {
+  let t = Tester::new(fn(_c) { () }, w=200.0, h=100.0, scale=1.0)
+  let h = hostapi::host()
+  let prev_able = h.glyphs_ahead_able
+  let prev_cert = h.shape_num_table_ok
+  let prev_defer = text_cache.defer_glyphs
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { true })
+  clear_shapes()
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  text_cache.defer_glyphs = true
+  let want_w = num_direct_width("12", 14.0, 400, 0, 0.0)
+  nt_check(want_w > 0.0, "warm num_direct_width baseline must succeed, got \{want_w}")
+  let want_k0 = num_direct_keys[0]
+  let want_k1 = num_direct_keys[1]
+  let want_a0 = num_direct_adv[0]
+  let want_a1 = num_direct_adv[1]
+
+  // 1. Re-entrant callback shapes a longer string with higher slots and returns false.
+  num_table_clear_fresh_masks()
+  text_cache.defer_glyphs = false
+  let re_entered = signals::ref_new(false)
+  h.glyphs_ahead_able = fn() {
+    if !re_entered.v {
+      re_entered.v = true
+      ignore(shape("$84,611.20+3.88%-#10217-0.05", 14.0, 400))
+    }
+    false
+  }
+  let got_w = num_direct_width("12", 14.0, 400, 0, 0.0)
+  nt_check(re_entered.v, "re-entrant glyphs_ahead_able must have fired")
+  nt_check(
+    got_w == want_w &&
+    num_direct_keys[0] == want_k0 &&
+    num_direct_keys[1] == want_k1 &&
+    num_direct_adv[0] == want_a0 &&
+    num_direct_adv[1] == want_a1,
+    "re-entrant callback corrupted num_direct_width slots: got_w=\{got_w} want_w=\{want_w}",
+  )
+
+  // 2. Re-entrant callback revoking shape_num_table_ok and returning false must bail out with -1.0.
+  num_table_clear_fresh_masks()
+  let revoked = signals::ref_new(false)
+  h.glyphs_ahead_able = fn() {
+    if !revoked.v {
+      revoked.v = true
+      h.shape_num_table_ok = None
+    }
+    false
+  }
+  let after_revoke = num_direct_width("12", 14.0, 400, 0, 0.0)
+  nt_check(revoked.v && after_revoke == -1.0, "revocation in callback must return -1.0, got \{after_revoke}")
+
+  h.shape_num_table_ok = prev_cert
+  h.glyphs_ahead_able = prev_able
+  text_cache.defer_glyphs = prev_defer
+  clear_shapes()
+  t.dispose()
+}
+
+test "num_table: fresh_mask invalidates on partial phase, scale switch, and single-glyph eviction" {
+  let num_id1 : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let num_id2 : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.size(200.0, 100.0)
+      root.box(fn(lbl : view::View) {
+        lbl
+        .over_xy(0.0, 0.0)
+        .size(160.0, 32.0)
+        .words("12345", look=view::WordsLook::of(14.0, weight=400, wrap=false))
+        .words_tabular(Some(false))
+        num_id1.v = Some(lbl.id())
+      })
+      root.box(fn(lbl2 : view::View) {
+        lbl2
+        .over_xy(0.0, 40.0)
+        .size(160.0, 32.0)
+        .words("23451", look=view::WordsLook::of(14.0, weight=400, wrap=false))
+        .words_tabular(Some(false))
+        num_id2.v = Some(lbl2.id())
+      })
+    },
+    w=200.0,
+    h=100.0,
+    scale=1.0,
+    platform=0,
+  )
+  let h = hostapi::host()
+  let prev_able = h.glyphs_ahead_able
+  let prev_ahead = h.glyphs_ahead
+  let prev_cert = h.shape_num_table_ok
+  let prev_defer = text_cache.defer_glyphs
+  h.glyphs_ahead_able = fn() { true }
+  h.glyphs_ahead = fn(_k, _n) { () }
+  h.shape_num_table_ok = Some(fn(_, _, _, _) { true })
+  text_cache.defer_glyphs = false
+  let put_phases = fn(sc : Double, keys : Array[Int], phases : Array[Int]) {
+    let sl = glyph_scale_slot(sc)
+    for k in keys {
+      if k < 0 { continue }
+      let base = (k & 0x03FFFFFF) | (sl << 28)
+      for ph in phases {
+        text_cache.glyphs.set(base | (ph << 26), Glyph::{ u: 0.0, v: 0.0, gw: 1.0, gh: 1.0, ox: 0.0, oy: 0.0, color: false, plot: 0, in_colour: false, sc })
+      }
+    }
+  }
+  clear_shapes()
+  glyphs_forget()
+  nt_warm_misses(14.0, 400, 0, num_table_probe_after)
+  // Get digit base keys via defer_glyphs=true first, then populate ONLY phase 0 before warming fresh_mask.
+  text_cache.defer_glyphs = true
+  let w_keys = num_direct_width("12345", 14.0, 400, 0, 0.0)
+  nt_check(w_keys > 0.0, "expected defer_glyphs num_direct_width at 1x, got \{w_keys}")
+  let digit_keys = [num_direct_keys[0], num_direct_keys[1], num_direct_keys[2], num_direct_keys[3], num_direct_keys[4]]
+  put_phases(1.0, digit_keys, [0])
+  text_cache.defer_glyphs = false
+  // Warm fresh_mask at 1x scale while only phase 0 is in the atlas (keep "12345" and "23451" out of font.map).
+  ignore(shape("54321", 14.0, 400))
+  let w1 = num_direct_width("12345", 14.0, 400, 0, 0.0)
+  nt_check(w1 > 0.0, "expected warm num_direct_width at 1x, got \{w1}")
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => panic("missing view_app")
+  }
+  let nid1 = match num_id1.v {
+    Some(id) => id
+    Option::None => panic("missing num_id1")
+  }
+  let nid2 = match num_id2.v {
+    Some(id) => id
+    Option::None => panic("missing num_id2")
+  }
+
+  // 1. Same-scale single phase only (phase 0): exact-phase check must reject shifted phase and enqueue missing exact phases.
+  // Place node at a quarter-pixel x offset so phase != 0 is missing.
+  glyphs_carried[0] = -0.25
+  nt_check(!num_direct_ahead_ready("12345", 14.0, 400, 0, 0.0, 0.25, 0.0, 160.0, 1.0), "phase-0-only atlas must reject non-zero phase")
+  glyphs_laid.clear()
+  let partial_count = view_exact_ahead_one(tree, nid1, 200.0, 100.0, false, 0.0)
+  nt_check(partial_count == 5 && !glyphs_laid.is_empty(), "phase-0-only must enqueue missing exact phases: count=\{partial_count} laid=\{glyphs_laid.length()}")
+  glyphs_carried[0] = 0.0
+
+  // 2. All 4 phases resident at 1x: view_exact_ahead_one must hit the fast path with zero enqueues.
+  put_phases(1.0, digit_keys, [0, 1, 2, 3])
+  nt_check(num_direct_ahead_ready("12345", 14.0, 400, 0, 0.0, 0.0, 0.0, 160.0, 1.0), "expected num_direct_ahead_ready hit at 1x")
+  glyphs_laid.clear()
+  let fast1 = view_exact_ahead_one(tree, nid1, 200.0, 100.0, false, 0.0)
+  nt_check(fast1 == 5 && glyphs_laid.is_empty(), "expected 1x fast path hit with 0 enqueues: fast1=\{fast1} laid=\{glyphs_laid.length()}")
+
+  // 3. Switching scale 1x -> 2x must invalidate fresh_mask so view_exact_ahead_one enqueues glyphs.
+  the_ctx.v.scale = 2.0
+  nt_check(!num_direct_ahead_ready("12345", 14.0, 400, 0, 0.0, 0.0, 0.0, 160.0, 2.0), "scale switch 1x->2x must invalidate num_direct_ahead_ready")
+  glyphs_laid.clear()
+  ignore(view_exact_ahead_one(tree, nid1, 200.0, 100.0, false, 0.0))
+  nt_check(!glyphs_laid.is_empty(), "scale switch 1x->2x must enqueue glyphs in view_exact_ahead_one")
+
+  // 4. Re-warm all 4 phases at 2x, confirm fast-path hit on nid2 ("23451"), then evict its real scaled+phased key.
+  ignore(shape("13524", 14.0, 400))
+  put_phases(2.0, digit_keys, [0, 1, 2, 3])
+  nt_check(num_direct_ahead_ready("23451", 14.0, 400, 0, 0.0, 0.0, 0.0, 160.0, 2.0), "expected warm num_direct_ahead_ready at 2x")
+  glyphs_laid.clear()
+  let fast2 = view_exact_ahead_one(tree, nid2, 200.0, 100.0, false, 0.0)
+  nt_check(fast2 == 5 && glyphs_laid.is_empty(), "expected 2x fast path hit with 0 enqueues: fast2=\{fast2} laid=\{glyphs_laid.length()}")
+  let sl2 = glyph_scale_slot_peek(2.0)
+  let evicted_phased = glyph_sub_at(digit_keys[1], 0.0, 2.0, 1.0)
+  let evicted_ck = (evicted_phased & glyph_key_mask) | (sl2 << 28)
+  glyph_gone(evicted_ck)
+  nt_check(!num_direct_ahead_ready("23451", 14.0, 400, 0, 0.0, 0.0, 0.0, 160.0, 2.0), "single-glyph eviction must invalidate num_direct_ahead_ready")
+  glyphs_laid.clear()
+  ignore(view_exact_ahead_one(tree, nid2, 200.0, 100.0, false, 0.0))
+  nt_check(glyphs_laid.contains(evicted_phased), "single-glyph eviction must re-enqueue exact phased key \{evicted_phased}, laid=\{glyphs_laid.length()}")
+
+  glyphs_laid.clear()
+  h.shape_num_table_ok = prev_cert
+  h.glyphs_ahead_able = prev_able
+  h.glyphs_ahead = prev_ahead
+  text_cache.defer_glyphs = prev_defer
+  clear_shapes()
+  t.dispose()
+}
