@@ -8929,6 +8929,7 @@ static void say_shown(uint64_t since) {
 static void clear_stale_sleep_if_active(NSWindow *w) {
   if (!displays_off()) return;
   NSWindow *check = w ?: win_slot_of(0).win ?: the_view.window;
+  for (int k = 1; !check && k < MB_WINS; k++) check = win_slot_of(k).win;  // (an embedder's: a canvas's)
   if (check && !MB_HOST_DISPLAY_ACTIVE(check)) return;
   uint64_t since = asleep_at;
   asleep_at = 0;

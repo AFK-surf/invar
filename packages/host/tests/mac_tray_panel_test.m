@@ -11861,6 +11861,7 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
     told_state = -1;
     state_cb = round ? count_state : no_state;
     (void)drain_system_posts();
+    if (round) test_display_on = NO;
     if (round == 2) unseen_said(nil, 4, YES);
     if (round) unseen_said(nil, 3, YES);
     else for (int i = 0; i < hid; i++) unseen_said(w[i], i, YES);
@@ -11889,6 +11890,22 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
       CHECK(v[i].wantFrame && pw_frames[v[i].wid] == drawn[i] && unseen_presents[v[i].wid] == shown[i]);
       CHECK(!timer_did(v[i], "set") && !timer_did(v[i], "put off") && !timer_did(v[i], "come"));
     }
+    if (round) {
+      // Regression: in embedded mode slot 0 has no NSWindow and the_view is nil. Calling
+      // clear_stale_sleep_if_active(nil) (as NSApplicationDidBecomeActiveNotification does),
+      // posting DidBecomeActive, or receiving an occlusion update while displays are asleep
+      // must keep sleep active without firing state callbacks, timers, or draws.
+      CHECK(win_slot_of(0).win == nil && the_view.window == nil);
+      clear_stale_sleep_if_active(nil);
+      [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+      unseen_said(w[0], 0, NO);
+      CHECK(displays_off() && state_cb_calls == 1);
+      for (int i = 0; i < N; i++) {
+        CHECK(v[i].wantFrame && !v[i].embedFallbackSet && pw_frames[v[i].wid] == drawn[i] &&
+              unseen_presents[v[i].wid] == shown[i]);
+        CHECK(!timer_did(v[i], "set") && !timer_did(v[i], "put off") && !timer_did(v[i], "come"));
+      }
+    }
 
     // What its host has drawn there and then is, covered or ordered out, a frame asked for in it left waiting; what
     // comes from outside is built, nothing presented.
@@ -11909,14 +11926,13 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
     for (int i = 0; i < N; i++) quiet_link(v[i]).paused = i < hid;
     count();
     if (round == 2) {
-      test_display_on = NO;
       unseen_said(nil, 4, NO);
-      test_display_on = YES;
       CHECK(displays_off() && state_cb_calls == 1);
       for (int i = 0; i < N; i++) CHECK(v[i].wantFrame && !v[i].embedFallbackSet && pw_frames[v[i].wid] == drawn[i]);
     }
     const unsigned trims = trims_by_window[v[0].wid];
     if (round == 2) watch_displays();
+    if (round) test_display_on = YES;
     if (round) unseen_said(nil, 3, NO);
     else for (int i = 0; i < hid; i++) unseen_said(w[i], i, NO);
     CHECK(trims_by_window[v[0].wid] == trims + (round > 0) && !displays_off());
@@ -12041,6 +12057,7 @@ static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
     mb_embed_detach(v[i].wid);
     [w[i] close];
   }
+  test_display_on = YES;
   told_state = was_told;
   told_windows = was_windows;
   mb_cb.frame = pw_frame;
