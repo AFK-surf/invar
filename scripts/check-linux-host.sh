@@ -335,6 +335,30 @@ fi
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
 
+C_TEST_FAIL=0
+declare -A HOST_PIDS=()
+wait_host_job() {
+  local pid="" rc=0
+  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    wait -n -p pid "${!HOST_PIDS[@]}" || rc=$?
+  fi
+  # Older bash, or all remaining jobs already finished before wait -n.
+  if [ -z "${pid:-}" ]; then
+    for pid in "${!HOST_PIDS[@]}"; do break; done
+    rc=0
+    wait "$pid" || rc=$?
+  fi
+  unset "HOST_PIDS[$pid]"
+  [ "$rc" -eq 0 ] || C_TEST_FAIL=1
+}
+
+MAX_JOBS="${INVAR_LINUX_CC_JOBS:-0}"
+wait_linux_slot() {
+  if [ "$MAX_JOBS" -gt 0 ] && [ "${#HOST_PIDS[@]}" -ge "$MAX_JOBS" ]; then
+    wait_host_job
+  fi
+}
+
 if [ "$REUSE_OK" -eq 1 ]; then
   echo "==> Reusing cached Linux host archive + native C tests ($LIB)"
   OBJS_LABEL="cached archive"
@@ -355,23 +379,25 @@ else
   )
 
   OBJS=()
-  CC_PIDS=()
-  CC_FAIL=0
-  MAX_JOBS="${INVAR_LINUX_CC_JOBS:-0}"
-  wait_linux_slot() {
-    if [ "$MAX_JOBS" -gt 0 ]; then
-      while [ "${#CC_PIDS[@]}" -ge "$MAX_JOBS" ]; do
-        local first="${CC_PIDS[0]}"
-        CC_PIDS=("${CC_PIDS[@]:1}")
-        wait "$first" || CC_FAIL=1
-      done
-    fi
-  }
   if [ "$MAX_JOBS" -gt 0 ]; then
     echo "==> Linux host CC=$CC ($(uname -m)) (parallel, max=$MAX_JOBS)"
   else
     echo "==> Linux host CC=$CC ($(uname -m)) (parallel)"
   fi
+  # The live WebKit probe needs only this program. Build it in the first compiler slot
+  # so it can run during the archive build and C tests, even on a cache miss.
+  (
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_grab_page_test.c "$OUT_DIR/linux_grab_page_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
+    if [ -n "$GRAB_READY_FILE" ]; then
+      printf 'ready\n' > "${GRAB_READY_FILE}.tmp" && mv -f "${GRAB_READY_FILE}.tmp" "$GRAB_READY_FILE"
+    fi
+  ) &
+  HOST_PIDS[$!]=linux_grab_page_test
   for src in "${C_SOURCES[@]}"; do
     wait_linux_slot
     base="$(basename "$src" .c)"
@@ -382,16 +408,12 @@ else
     else
       $CC -O2 -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS -c "$src" -o "$obj" &
     fi
-    CC_PIDS+=($!)
+    HOST_PIDS[$!]=$src
     OBJS+=("$obj")
   done
 
-  for pid in "${CC_PIDS[@]}"; do
-    if ! wait "$pid"; then
-      CC_FAIL=1
-    fi
-  done
-  if [ "$CC_FAIL" -ne 0 ]; then
+  while [ "${#HOST_PIDS[@]}" -gt 0 ]; do wait_host_job; done
+  if [ "$C_TEST_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Linux host C compilations failed!" >&2
     exit 1
   fi
@@ -723,17 +745,6 @@ compat_int32_stride_test() {
   fi
   run_t "$OUT_DIR/compat_int32_stride_test"
   echo "==> Linux grab_page / player op 23 cancel (linux_views.c / linux_player.h) unit test"
-  if [ "$REUSE_OK" -ne 1 ]; then
-    # shellcheck disable=SC2046,SC2086
-    cc_link "$CC" packages/host/tests/linux_grab_page_test.c "$OUT_DIR/linux_grab_page_test" \
-      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
-      -fsanitize=address,undefined -fno-sanitize-recover=all \
-      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
-  fi
-  if [ -n "$GRAB_READY_FILE" ] && [ ! -f "$GRAB_READY_FILE" ] && [ -x "$OUT_DIR/linux_grab_page_test" ]; then
-    printf 'ready\n' > "${GRAB_READY_FILE}.tmp" && mv -f "${GRAB_READY_FILE}.tmp" "$GRAB_READY_FILE"
-  fi
   run_t "$OUT_DIR/linux_grab_page_test"
   echo "==> Linux page_keys dedup & held-key repeat (linux_page_keys.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -1106,36 +1117,17 @@ EOF
 
 # Start the long window test first. Keep each compile/link/run sequence in one
 # subshell so a failed command stops that group and the others still report.
-C_TEST_FAIL=0
 TEST_LOGS=()
-declare -A TEST_PIDS=()
-wait_test() {
-  local pid="" rc=0
-  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
-    wait -n -p pid "${!TEST_PIDS[@]}" || rc=$?
-  fi
-  # Older bash, or all remaining jobs already finished before wait -n.
-  if [ -z "${pid:-}" ]; then
-    for pid in "${!TEST_PIDS[@]}"; do break; done
-    rc=0
-    wait "$pid" || rc=$?
-  fi
-  unset "TEST_PIDS[$pid]"
-  [ "$rc" -eq 0 ] || C_TEST_FAIL=1
-}
-
 for group in linux_role_size_test linux_frame_sni_test linux_away_test pace_launch_test \
     linux_single_instance_test compat_int32_stride_test linux_env_test raw_premul_test \
     groups_test app_calls_post_utf8_test linux_text_test linux_image_test; do
-  if [ "${INVAR_LINUX_CC_JOBS:-0}" -gt 0 ] && [ "${#TEST_PIDS[@]}" -ge "$INVAR_LINUX_CC_JOBS" ]; then
-    wait_test
-  fi
+  wait_linux_slot
   log="$TEST_LOG_DIR/$group.log"
   TEST_LOGS+=("$log")
   "$group" > "$log" 2>&1 &
-  TEST_PIDS[$!]=$group
+  HOST_PIDS[$!]=$group
 done
-while [ "${#TEST_PIDS[@]}" -gt 0 ]; do wait_test; done
+while [ "${#HOST_PIDS[@]}" -gt 0 ]; do wait_host_job; done
 # Every other program is built and passed: once gles_render_test is linked too, the build is whole and may be saved,
 # whether or not this run lives to see gles_render_test's end (it is the last to end by far).
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ] && [ "$SKIP_GLES" != "1" ]; then
