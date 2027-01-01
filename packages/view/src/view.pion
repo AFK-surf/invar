@@ -18270,8 +18270,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   tree.look_marked_at(v.at, words=true, state=true)
   if to >= 1.0 {
     // (there as its way, as long as a Move as far as it is laid out first, ends: Style's come_ends)
-    // Deferred via the phased pending_come_settle queue (Phase C) so `after_flush` never runs
-    // synchronous `measured_now()` / `flex::compute` / `rooms_after_layout`.
+    // Deferred via the phased come queue (Phase C) so `after_flush` settles the coalesced batch once
+    // instead of running synchronous `measured_now()` / `flex::compute` / `rooms_after_layout` per callback.
     tree.enqueue_come_phase(2, fn() {
       guard v.live() is Some(m) && m.coming() && st.come_at() == at && st.come_to() >= 1.0 else { return }
       if m.interact.motion.come_uncut || m.interact.motion.come_open_top {
@@ -18709,7 +18709,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at { live.push(w) }
   }
   // (what comes measured at the group's moment, how tall it goes to known: come_height's; in the middle of a layout,
-  // none is, and the group waits for it; once settled via `pending_come_settle`, layout has already run)
+  // none is, and the group waits for it; once settled via `settle_pending_comes`, layout has already run)
   if !waited {
     self.measured_now()
   }

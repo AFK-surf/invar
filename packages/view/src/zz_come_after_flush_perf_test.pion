@@ -491,7 +491,7 @@ test "zz_come_after_flush: scroll clamps even when hidden during laid_size_told"
   tree.dispose()
 }
 
-test "zz_come_after_flush: advance settles sealed batch before crossing logic time or timers" {
+test "zz_come_after_flush: after_flush settles batch before subsequent event advances past leave timer" {
   let items = signals::signal([1, 2])
   let row_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
   let tree = Tree::new(fn(root : View) {
@@ -610,7 +610,7 @@ test "zz_come_after_flush: come_group_settle never rewinds come_now behind clock
   tree.dispose()
 }
 
-test "zz_come_after_flush: along_now settles sealed ComeGroup even after laid_window_now" {
+test "zz_come_after_flush: after_flush settles ComeGroup before external laid_window_now and along_now" {
   let on = signals::signal(false)
   let row_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root : View) {
@@ -786,7 +786,7 @@ test "zz_come_after_flush: withins_owed survives when layout hits laid_passes_mo
   tree.dispose()
 }
 
-test "zz_come_after_flush: signal writes outside event settle sealed batch before height_going_now and resizes" {
+test "zz_come_after_flush: signal writes outside event settle via after_flush before height_going_now and resizes" {
   let now = signals::ref_new(100.0)
   let want = signals::signal(0)
   let seen : signals::Ref[(Double, Double)] = signals::ref_new((-1.0, -1.0))
@@ -1082,5 +1082,174 @@ test "zz_come_after_flush: on_layout dual each siblings join ComeGroup in the sa
   }
   caf_check(joined, "on_layout dual each siblings must join one ComeGroup in the same frame")
   caf_check((ea - 1100.0).abs() < 1.0e-3 && (eb - 1100.0).abs() < 1.0e-3, "on_layout dual each siblings must share come_ends=1100.0, got (\{ea}, \{eb})")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: blocked measurement keeps cross-flush split and same-flush ComeGroup consistent" {
+  // Sub-check A: separate event(100.0) flushes split into separate groups on both blocked and measurable paths.
+  let run_separate = fn(blocked : Bool) -> (Double, Double, Int) {
+    let show_a = signals::signal(false)
+    let show_b = signals::signal(false)
+    let ref_a : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let ref_b : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      root.as_col().width(300.0).height(400.0)
+      root.each(
+        fn() { if show_a.get() { [1] } else { [] } },
+        fn(x) { x },
+        fn(r : View, _) {
+          ref_a.v = Some(r)
+          r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+        },
+        come_way=(200.0, caf_linear),
+      )
+      root.each(
+        fn() { if show_b.get() { [2] } else { [] } },
+        fn(x) { x },
+        fn(r : View, _) {
+          ref_b.v = Some(r)
+          r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+        },
+        come_way=(1000.0, caf_linear),
+      )
+    })
+    tree.frame(300.0, 400.0, now=0.0)
+    if blocked {
+      tree.pointer_probing = 1
+    }
+    tree.event(100.0, fn() { show_a.set(true) })
+    tree.event(100.0, fn() { show_b.set(true) })
+    let open_groups = tree.come_groups.length()
+    if blocked {
+      tree.pointer_probing = 0
+    }
+    tree.frame(300.0, 400.0, now=100.0)
+    let va = match ref_a.v {
+      Some(v) => v
+      Option::None => panic("missing row a")
+    }
+    let vb = match ref_b.v {
+      Some(v) => v
+      Option::None => panic("missing row b")
+    }
+    let out = (tree.nodes[va.at].flex.style.come_ends(), tree.nodes[vb.at].flex.style.come_ends(), open_groups)
+    tree.dispose()
+    out
+  }
+  let (ba, bb, b_groups) = run_separate(true)
+  let (ma, mb, _) = run_separate(false)
+  caf_check(b_groups == 0, "blocked after_flush must close come_groups for subsequent flushes, got \{b_groups}")
+  caf_check((ba - 300.0).abs() < 1.0e-3 && (bb - 1100.0).abs() < 1.0e-3, "blocked separate flushes must stay split (a=300.0, b=1100.0), got a=\{ba} b=\{bb}")
+  caf_check((ma - 300.0).abs() < 1.0e-3 && (mb - 1100.0).abs() < 1.0e-3, "measurable separate flushes must stay split (a=300.0, b=1100.0), got a=\{ma} b=\{mb}")
+  caf_check((ba - ma).abs() < 1.0e-3 && (bb - mb).abs() < 1.0e-3, "blocked and measurable paths must match, got blocked=(\{ba}, \{bb}) measurable=(\{ma}, \{mb})")
+
+  // Sub-check B: same event(100.0) flush while blocked still settles siblings together via Phase A closure.
+  let show_a = signals::signal(false)
+  let show_b = signals::signal(false)
+  let ref_a : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let ref_b : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if show_a.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        ref_a.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.each(
+      fn() { if show_b.get() { [2] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        ref_b.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.pointer_probing = 1
+  tree.event(100.0, fn() {
+    show_a.set(true)
+    show_b.set(true)
+  })
+  let same_flush_groups = tree.come_groups.length()
+  tree.pointer_probing = 0
+  caf_check(same_flush_groups == 0, "blocked same-flush after_flush must close come_groups map entry, got \{same_flush_groups}")
+  tree.frame(300.0, 400.0, now=100.0)
+  let va = match ref_a.v {
+    Some(v) => v
+    Option::None => panic("missing row a")
+  }
+  let vb = match ref_b.v {
+    Some(v) => v
+    Option::None => panic("missing row b")
+  }
+  let ea = tree.nodes[va.at].flex.style.come_ends()
+  let eb = tree.nodes[vb.at].flex.style.come_ends()
+  caf_check((ea - 1100.0).abs() < 1.0e-3 && (eb - 1100.0).abs() < 1.0e-3, "same-flush siblings must still settle in 1000ms group (come_ends=1100.0), got a=\{ea} b=\{eb}")
+  tree.dispose()
+}
+
+test "zz_come_after_flush: settle_pending_comes measures layout_due before round 2 Phase A" {
+  let show_a = signals::signal(false)
+  let show_bc = signals::signal(false)
+  let ref_b : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let ref_c : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(300.0).height(400.0)
+    root.each(
+      fn() { if show_a.get() { [1] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        r.fixed(300.0, 40.0).ground(0x114477FFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.each(
+      fn() { if show_bc.get() { [2] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        ref_b.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x2266AAFFL) |> ignore
+      },
+      come_way=(200.0, caf_linear),
+    )
+    root.each(
+      fn() { if show_bc.get() { [3] } else { [] } },
+      fn(x) { x },
+      fn(r : View, _) {
+        ref_c.v = Some(r)
+        r.fixed(300.0, 40.0).ground(0x33AA66FFL) |> ignore
+      },
+      come_way=(1000.0, caf_linear),
+    )
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.pointer_probing = 1
+  tree.event(100.0, fn() {
+    show_a.set(true)
+    tree.enqueue_come_phase(2, fn() {
+      show_bc.set(true)
+    })
+  })
+  tree.pointer_probing = 0
+  tree.frame(300.0, 400.0, now=100.0)
+  let vb = match ref_b.v {
+    Some(v) => v
+    Option::None => panic("missing row b")
+  }
+  let vc = match ref_c.v {
+    Some(v) => v
+    Option::None => panic("missing row c")
+  }
+  let gb = tree.nodes[vb.at].flex.style.come_goal()
+  let gc = tree.nodes[vc.at].flex.style.come_goal()
+  let eb = tree.nodes[vb.at].flex.style.come_ends()
+  let ec = tree.nodes[vc.at].flex.style.come_ends()
+  caf_check(gb == gb && (gb - 40.0).abs() < 1.0e-3 && gc == gc && (gc - 40.0).abs() < 1.0e-3, "round 2 must measure non-NaN goal 40.0, got b=\{gb} c=\{gc}")
+  caf_check((eb - 1100.0).abs() < 1.0e-3 && (ec - 1100.0).abs() < 1.0e-3, "round 2 members must join 1000ms group (come_ends=1100.0), got b=\{eb} c=\{ec}")
   tree.dispose()
 }

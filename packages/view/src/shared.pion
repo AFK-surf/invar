@@ -3961,6 +3961,11 @@ fn Tree::restore_open_come_batch(self : Tree, saved : Option[ComeSettleBatch]) -
 }
 
 ///|
+fn Tree::can_measure_comes_now(self : Tree) -> Bool {
+  self.last_w > 0.0 && !self.measuring && !self.moves_asking && !self.withins_passing && self.pointer_probing == 0
+}
+
+///|
 /// Enqueue a deferred come callback into the current batch's phase:
 /// - 0 (Phase A): `come_group_settle`
 /// - 1 (Phase B): `pick_leave` shrink check, `pick_waits.remove`, `way_told`, `rests_nowhere`
@@ -3970,11 +3975,6 @@ fn Tree::restore_open_come_batch(self : Tree, saved : Option[ComeSettleBatch]) -
 /// A single `signals::after_flush` seals the batch into `come_batches` and, when measurement is
 /// available, settles it once (`measured_now()` + Phase A -> B -> C -> D + `pull()`) instead of
 /// cascading one `measured_now()` per callback.
-fn Tree::can_measure_comes_now(self : Tree) -> Bool {
-  self.last_w > 0.0 && !self.measuring && !self.moves_asking && !self.withins_passing && self.pointer_probing == 0
-}
-
-///|
 fn Tree::enqueue_come_phase(self : Tree, phase : Int, f : () -> Unit) -> Unit {
   let aux = self.motion_aux()
   let b = match aux.come_open {
@@ -4052,6 +4052,13 @@ fn Tree::settle_pending_comes(self : Tree, measure~ : Bool = true, include_open~
   let mut rounds = 0
   while rounds < 8 && !aux.come_batches.is_empty() {
     rounds += 1
+    if rounds > 1 && measure && !self.gone && self.layout_due && self.measured_gen < 0 {
+      self.measured_now()
+      if include_open && aux.come_open is Some(sealed) {
+        aux.come_open = Option::None
+        aux.come_batches.push(sealed)
+      }
+    }
     // Pop pending batches BEFORE running callbacks so any re-entrant check or `advance_loop`
     // sees an empty queue instead of spinning while `come_settling` is true.
     let batch_list : Array[ComeSettleBatch] = []

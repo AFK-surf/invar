@@ -1950,7 +1950,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (block `v` leaving key `k` (put by, let go, or taken for another): what its parts keep now merged into `k`)
   let keep_from = fn(v : View, k : Int) {
     guard v.alive() && collections::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else { return }
-    if rs.keep_into(self.tree, v.at, kept, k) {
+    if rs.keep_into(self.tree, v.at, kept, k) || collections::ordered_map_contains_mapkey(kept_owner, k) {
       kept_owner.set(k, (v.at, v.gen))
     }
   }
