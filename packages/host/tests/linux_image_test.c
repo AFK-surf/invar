@@ -1,6 +1,6 @@
 // linux_image.c's MBRAWPRE loads, their textures made on a headless EGL/GLES3 (llvmpipe) context:
 //   cc -O1 -g -Wall -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native
-//     packages/host/tests/linux_image_test.c $(pkg-config --cflags --libs gdk-pixbuf-2.0 cairo epoxy gio-2.0)
+//     packages/host/tests/linux_image_test.c $(pkg-config --cflags --libs gdk-pixbuf-2.0 cairo pangocairo epoxy gio-2.0)
 //     -ldl -lm -pthread -o target/linux_image_test
 //   LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe target/linux_image_test
 // Verifies:
@@ -14,6 +14,7 @@
 // 4. A new context (mb_images_lost): one ready at once, its texture not made yet, made from the pixels it has (not
 //    decoded again); one whose texture was made, decoded again from its kept bytes; each ready again and told once.
 #include <epoxy/egl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -208,6 +209,87 @@ static void check_async(uint32_t ow, uint32_t oh, int max_px, int w, int h) {
   free(raw);
 }
 
+// Losslessly encoded 3 x 2 samples. The RGBA, indexed and Adam7 variants share
+// alpha values 255, 0, 127, 193, 42 and 1. The 16-bit sample has distinct low bytes.
+static const char rgb_png[] =
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAGElEQVR4nGP4z8DAAMH/39sLKhk/avgPAEWQB/IqvOTiAAAAAElF"
+    "TkSuQmCC";
+
+static void check_png(const char *encoded, int max_px, int fast) {
+  gsize n;
+  uint8_t *p = g_base64_decode(encoded, &n);
+  GBytes *bytes = g_bytes_new_take(p, n);
+  cairo_surface_t *sf = png_surface(p, n, full_size_limit(max_px));
+  CHECK((sf != NULL) == fast);
+  if (sf) cairo_surface_destroy(sf);
+
+  int w, h, ow, oh, rw, rh, ref_ow, ref_oh;
+  uint8_t *ref = decode_pixbuf(bytes, max_px, &rw, &rh, &ref_ow, &ref_oh);
+  uint8_t *px = decode(bytes, max_px, &w, &h, &ow, &oh);
+  CHECK(ref && px);
+  if (ref && px) {
+    CHECK(w == rw && h == rh && ow == ref_ow && oh == ref_oh);
+    CHECK(w == rw && h == rh && !memcmp(px, ref, (size_t)w * h * 4));
+    if (max_px == 1) CHECK(w == 1 && h == 1 && ow == 3 && oh == 2);
+  }
+  free(px);
+  free(ref);
+  g_bytes_unref(bytes);
+}
+
+static void check_png_error(const uint8_t *data, size_t len) {
+  int id = mb_host_image_load_raw_bytes(data, len, 512);
+  double out[4];
+  CHECK(id > 0);
+  CHECK_STATE(settle(id, out), -1);
+  mb_host_image_free(id);
+}
+
+static void check_png_loads(void) {
+  CHECK(full_size_limit(INT_MAX) == 4096);
+  CHECK(full_size_limit(512) == 1024);
+  check_png(rgb_png, INT_MAX, 1);
+  check_png(rgb_png, 1, 0);  // downscale
+  check_png(rgb_png, 0, 0);  // retain the loader's size for a nonpositive request
+  check_png(  // RGBA
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAIElEQVR4nGP4z8DwHwiB4H89w//39gcFlYy1HjX8ZwQAgrMKXCZj"
+      "hgwAAAAASUVORK5CYII=",
+      2, 1);
+  check_png(  // grayscale
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR4nGNgYExkaPj3HwAGbgLgVmVS9AAAAABJRU5ErkJggg==",
+      2, 1);
+  check_png(  // palette with tRNS
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAMAAACqqpYoAAAAElBMVEX/AAAA/wAAAP//7z8RIjPigP/P/pdmAAAABnRSTlP/AH/B"
+      "KgExPxxeAAAAEElEQVR4nGNgYGRiYGZhBQAALgAQEtlogwAAAABJRU5ErkJggg==",
+      2, 1);
+  check_png(  // Adam7
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAAHqc1aMAAAAHklEQVR4nGP4z8AARAz/66H0e/uDgkrGWo8a/jMCAIorClxd/Pod"
+      "AAAAAElFTkSuQmCC",
+      2, 1);
+  check_png(  // 16-bit RGBA
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACEAYAAADN5LpZAAAAL0lEQVR4nGP4z8Dwn+E/iISwILz6BiD9XsD+wEE7wXdKd43PaF19"
+      "JNtQ/5+B8R8AVF8X6Z2gAYMAAAAASUVORK5CYII=",
+      2, 0);
+  check_png(  // eXIf orientation 6 after IDAT, applied by loaders supporting PNG orientation
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAGElEQVR4nGP4z8DAAMH/39sLKhk/avgPAEWQB/IqvOTiAAAAGmVY"
+      "SWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAAASUVORK5CYII=",
+      2, 0);
+
+  gsize n;
+  uint8_t *p = g_base64_decode(rgb_png, &n);
+  for (size_t i = 0; i < n; i++) CHECK(!plain_png(p, i, 4096));
+  CHECK(!plain_png(p, n, 2));  // largest side is 3
+  CHECK(plain_png(p, n, 3));
+  check_png_error(p, 20);  // truncated IHDR
+  p[41] ^= 1;  // invalid compressed data, intact chunk boundaries
+  CHECK(plain_png(p, n, 4096));
+  CHECK(png_surface(p, n, 4096) == NULL);
+  check_png_error(p, n);
+  memset(p + 33, 0xff, 4);  // oversized IDAT length
+  CHECK(!plain_png(p, n, 4096));
+  g_free(p);
+}
+
 int main(void) {
   EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
@@ -339,6 +421,8 @@ int main(void) {
     free(raw);
   }
 
+  check_png_loads();
+
   // 5. draw_marks: all mark kinds (box, arrow, pen, words) + numbered pins, scaled coordinates,
   //    determinism, MB_OUTSIDE_MARKS notification, and invalid-input error paths.
   {
@@ -353,6 +437,7 @@ int main(void) {
     CHECK(cairo_surface_write_to_png_stream(base, mk_png_write, src_png) == CAIRO_STATUS_SUCCESS);
     cairo_surface_destroy(base);
     CHECK(src_png->len > 8);
+    CHECK(plain_png(src_png->data, src_png->len, 16384));
 
     const char *spec =
         "{\"w\":60,\"h\":40,\"marks\":["
