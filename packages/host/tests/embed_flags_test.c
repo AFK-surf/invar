@@ -472,7 +472,8 @@ int main(void) {
   // The values the C ABI and hostapi (embed_non_activating, embed_click_through) share.
   CHECK(MB_EMBED_NON_ACTIVATING == 1);
   CHECK(MB_EMBED_CLICK_THROUGH == 2);
-  CHECK(MB_EMBED_FLAGS_MASK == 3);
+  CHECK(MB_EMBED_WINDOW_CLICK_THROUGH == 4);
+  CHECK(MB_EMBED_FLAGS_MASK == 7);
   CHECK(MB_EMBED_MA_DEFAULT == 0);
   CHECK(MB_EMBED_MA_NOACTIVATE == 3);  // winuser.h MA_NOACTIVATE
 
@@ -481,21 +482,25 @@ int main(void) {
   CHECK(mb_embed_flags_sanitize(1) == 1);
   CHECK(mb_embed_flags_sanitize(2) == 2);
   CHECK(mb_embed_flags_sanitize(3) == 3);
-  CHECK(mb_embed_flags_sanitize(4) == 0);
+  CHECK(mb_embed_flags_sanitize(4) == 4);
+  CHECK(mb_embed_flags_sanitize(7) == 7);
+  CHECK(mb_embed_flags_sanitize(8) == 0);
   CHECK(mb_embed_flags_sanitize(0x7FFFFFF0) == 0);
   CHECK(mb_embed_flags_sanitize(0x7FFFFFF2) == 2);
-  CHECK(mb_embed_flags_sanitize(-1) == 3);
+  CHECK(mb_embed_flags_sanitize(-1) == 7);
   CHECK(mb_embed_flags_sanitize(INT32_MIN) == 0);
 
   // Every combination, embedded or not, with and without unknown high bits.
   for (int embedded = 0; embedded <= 1; embedded++) {
-    for (int32_t f = 0; f <= 3; f++) {
+    for (int32_t f = 0; f <= 7; f++) {
       for (int hi = 0; hi <= 1; hi++) {
-        int32_t flags = f | (hi ? (int32_t)0x40000000 : 0) | (hi ? 4 : 0);
+        int32_t flags = f | (hi ? (int32_t)0x40000000 : 0) | (hi ? 8 : 0);
         int na = embedded && (f & MB_EMBED_NON_ACTIVATING);
         int ct = embedded && (f & MB_EMBED_CLICK_THROUGH);
+        int wc = embedded && (f & MB_EMBED_WINDOW_CLICK_THROUGH);
         CHECK(mb_embed_is_non_activating(embedded, flags) == (na ? 1 : 0));
         CHECK(mb_embed_is_click_through(embedded, flags) == (ct ? 1 : 0));
+        CHECK(mb_embed_owns_window_click_through(embedded, flags) == (wc ? 1 : 0));
         CHECK(mb_embed_should_focus(embedded, flags) == (na ? 0 : 1));
         CHECK(mb_embed_win_mouse_activate(embedded, flags) == (na ? MB_EMBED_MA_NOACTIVATE : MB_EMBED_MA_DEFAULT));
         // the first press: a non-activating surface's always; otherwise the platform's own answer
@@ -509,9 +514,11 @@ int main(void) {
   // A window of the app's own: flags never apply, whatever its field holds.
   CHECK(mb_embed_should_focus(0, MB_EMBED_FLAGS_MASK));
   CHECK(!mb_embed_is_click_through(0, MB_EMBED_FLAGS_MASK));
+  CHECK(!mb_embed_owns_window_click_through(0, MB_EMBED_FLAGS_MASK));
   CHECK(mb_embed_win_mouse_activate(0, MB_EMBED_NON_ACTIVATING) == MB_EMBED_MA_DEFAULT);
   // An embedded surface is any nonzero `embedded`.
   CHECK(mb_embed_is_click_through(5, MB_EMBED_CLICK_THROUGH));
+  CHECK(mb_embed_owns_window_click_through(5, MB_EMBED_WINDOW_CLICK_THROUGH | 8));
   CHECK(!mb_embed_should_focus(-1, MB_EMBED_NON_ACTIVATING));
 
   // The keys taken from the surface only as non-activating is turned on.

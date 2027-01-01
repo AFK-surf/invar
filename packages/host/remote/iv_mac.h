@@ -33,6 +33,10 @@ typedef struct {
 // Attach on the main thread to an existing NSView. Detach before releasing
 // the callback context. The host positions the input view independently of
 // the cropped output, and owns its accessibility tree.
+// Pass MB_EMBED_WINDOW_CLICK_THROUGH (in flags, via iv_mac_attach or iv_mac_flags)
+// to authorize hit_rects to toggle window.ignoresMouseEvents on a transparent
+// borderless overlay window even when non-interactive backdrop views share the
+// window; without that flag, only pure IVInputView-only overlays toggle it.
 iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void **view);
 typedef void (*iv_mac_unhandled_key_fn)(int id, int keycode, int mods);
 typedef int (*iv_mac_unhandled_key_handler_fn)(int id, int keycode, int mods, void *context);

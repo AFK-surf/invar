@@ -86,11 +86,15 @@ static void hit_spy_restore_remove(void) {
 }
 // A window whose occlusion the test sets, so passive forwarding runs the same on locked and headless machines.
 @interface IVTestWindow : NSWindow
-@property BOOL fakeOcclusion, testVisible;
+@property BOOL fakeOcclusion, testVisible, sawIgnoresMouseYes;
 @end
 @implementation IVTestWindow
 - (NSWindowOcclusionState)occlusionState {
   return !self.fakeOcclusion ? [super occlusionState] : self.testVisible ? NSWindowOcclusionStateVisible : 0;
+}
+- (void)setIgnoresMouseEvents:(BOOL)flag {
+  if (flag) self.sawIgnoresMouseYes = YES;
+  [super setIgnoresMouseEvents:flag];
 }
 @end
 // Runs the captured local monitor on a pointer event at window point (x, 40).
@@ -139,6 +143,318 @@ static void test_hover(NSView *v) {
   assert(moves == 3 && exits == 4);
   iv_mac_flags(view, 0);
   puts("hover: inactive tracking, first responder, hit policy, sibling and drag release ok");
+}
+
+static IVTestWindow *make_overlay_window(NSWindowStyleMask styleMask, BOOL opaque) {
+  IVTestWindow *win = [[IVTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 80)
+                                                      styleMask:styleMask
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+  win.releasedWhenClosed = NO;
+  win.opaque = opaque;
+  win.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 80)];
+  win.ignoresMouseEvents = NO;
+  return win;
+}
+
+static void test_window_click_through_flag(const iv_mac_input *input) {
+  double farRect[4] = {-100000.0, -100000.0, 1.0, 1.0};
+  double allRect[4] = {-1000000.0, -1000000.0, 2000000.0, 2000000.0};
+
+  // A) Without MB_EMBED_WINDOW_CLICK_THROUGH, any non-IVInputView sibling keeps ignoresMouseEvents == NO.
+  IVTestWindow *win = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+  NSView *content = win.contentView;
+  NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:content.bounds];
+  [content addSubview:vev];
+  void *view = NULL;
+  assert(iv_mac_attach((__bridge void *)content, input, 0, &view) == IV_OK);
+  NSView *iv = (__bridge NSView *)view;
+  iv_mac_set_hit_rects(view, farRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+
+  // Also verify NSButton, NSMenu-bearing view, and NSViewController view stay clickable without the flag.
+  [vev removeFromSuperview];
+  NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
+  btn.menu = [[NSMenu alloc] initWithTitle:@"ctx"];
+  [content addSubview:btn];
+  iv_mac_set_hit_rects(view, farRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+  [btn removeFromSuperview];
+
+  NSViewController *vc = [[NSViewController alloc] init];
+  vc.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
+  [content addSubview:vc.view];
+  iv_mac_set_hit_rects(view, farRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+  [vc.view removeFromSuperview];
+
+  // B) Dynamic iv_mac_flags toggle with NSVisualEffectView sibling: opt-in toggles, clear restores.
+  [content addSubview:vev];
+  iv_mac_flags(view, MB_EMBED_WINDOW_CLICK_THROUGH);
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_set_hit_rects(view, allRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_set_hit_rects(view, farRect, 1);
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_flags(view, 0);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_flags(view, MB_EMBED_WINDOW_CLICK_THROUGH);
+  assert(win.ignoresMouseEvents == YES);
+  iv.hidden = YES;
+  assert(win.ignoresMouseEvents == NO);
+  iv.hidden = NO;
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_set_hit_rects(view, NULL, 0);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_set_hit_rects(view, farRect, 1);
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_detach(view);
+  assert(win.ignoresMouseEvents == NO);
+
+  // Initial ignoresMouseEvents == YES restores to YES when flag/hit_rects clear or view detaches.
+  win.ignoresMouseEvents = YES;
+  void *initYes = NULL;
+  assert(iv_mac_attach((__bridge void *)content, input, MB_EMBED_WINDOW_CLICK_THROUGH, &initYes) == IV_OK);
+  iv_mac_set_hit_rects(initYes, allRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_flags(initYes, 0);
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_flags(initYes, MB_EMBED_WINDOW_CLICK_THROUGH);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_detach(initYes);
+  assert(win.ignoresMouseEvents == YES);
+  win.ignoresMouseEvents = NO;
+
+  // C) Sibling non-hit-rect IVInputView still keeps the window clickable even with the flag.
+  void *owned = NULL, *sib = NULL;
+  assert(iv_mac_attach((__bridge void *)vev, input, MB_EMBED_WINDOW_CLICK_THROUGH, &owned) == IV_OK);
+  assert(iv_mac_attach((__bridge void *)content, input, 0, &sib) == IV_OK);
+  iv_mac_set_hit_rects(owned, farRect, 1);
+  assert(win.ignoresMouseEvents == NO);
+  iv_mac_detach(sib);
+  assert(win.ignoresMouseEvents == YES);
+  iv_mac_detach(owned);
+  assert(win.ignoresMouseEvents == NO);
+
+  // D) Dual IVInputView where the second sits inside a plain NSView wrapper: attaching the clickable
+  //    sibling must never transiently flip ignoresMouseEvents to YES, and detaching restores cleanly.
+  IVTestWindow *dualWin = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+  NSView *secondWrap = [[NSView alloc] initWithFrame:dualWin.contentView.bounds];
+  [dualWin.contentView addSubview:secondWrap];
+  void *firstIv = NULL, *secondIv = NULL;
+  assert(iv_mac_attach((__bridge void *)dualWin.contentView, input, 0, &firstIv) == IV_OK);
+  iv_mac_set_hit_rects(firstIv, farRect, 1);
+  assert(dualWin.ignoresMouseEvents == NO);
+  dualWin.sawIgnoresMouseYes = NO;
+  assert(iv_mac_attach((__bridge void *)secondWrap, input, 0, &secondIv) == IV_OK);
+  assert(!dualWin.sawIgnoresMouseYes && dualWin.ignoresMouseEvents == NO);
+  iv_mac_detach(secondIv);
+  assert(dualWin.ignoresMouseEvents == NO);
+  [secondWrap removeFromSuperview];
+  iv_mac_set_hit_rects(firstIv, farRect, 1);
+  assert(dualWin.ignoresMouseEvents == YES);
+  iv_mac_detach(firstIv);
+  assert(dualWin.ignoresMouseEvents == NO);
+  [dualWin close];
+
+  // D2) Off-window prebuilt subtrees mounted via w.contentView = root or addSubview:subRoot must never
+  //     transiently flip ignoresMouseEvents to YES while AppKit walks viewDidMoveToWindow recursively.
+  for (int mode = 0; mode < 3; ++mode) {
+    IVTestWindow *preWin = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+    NSView *root = [[NSView alloc] initWithFrame:preWin.contentView.bounds];
+    if (mode == 2) {
+      [root addSubview:[[NSVisualEffectView alloc] initWithFrame:root.bounds]];
+    }
+    void *preA = NULL, *preB = NULL;
+    int aFlags = (mode == 2) ? MB_EMBED_WINDOW_CLICK_THROUGH : 0;
+    assert(iv_mac_attach((__bridge void *)root, input, aFlags, &preA) == IV_OK);
+    iv_mac_set_hit_rects(preA, farRect, 1);
+    assert(iv_mac_attach((__bridge void *)root, input, 0, &preB) == IV_OK);
+    preWin.sawIgnoresMouseYes = NO;
+    if (mode == 1) [preWin.contentView addSubview:root];
+    else preWin.contentView = root;
+    assert(!preWin.sawIgnoresMouseYes && preWin.ignoresMouseEvents == NO);
+    // Once B detaches, A alone resumes hit-rect passthrough; replacing contentView restores NO immediately.
+    iv_mac_detach(preB);
+    assert(preWin.ignoresMouseEvents == YES);
+    preWin.contentView = [[NSButton alloc] initWithFrame:preWin.contentView.bounds];
+    assert(preWin.ignoresMouseEvents == NO);
+    iv_mac_detach(preA);
+    assert(preWin.ignoresMouseEvents == NO);
+    [preWin close];
+  }
+
+  // D3) Direct cross-window move (src -> dst without removing first) across both sibling orders,
+  //     pure/mixed overlays, and addSubview: vs contentView = must never flip either window to YES.
+  for (int mixed = 0; mixed < 2; ++mixed) {
+    for (int order = 0; order < 2; ++order) {
+      for (int mountMode = 0; mountMode < 2; ++mountMode) {
+        IVTestWindow *src = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+        IVTestWindow *dst = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+        NSView *root = [[NSView alloc] initWithFrame:src.contentView.bounds];
+        if (mixed) [root addSubview:[[NSVisualEffectView alloc] initWithFrame:root.bounds]];
+        void *a = NULL, *b = NULL;
+        int aFlags = mixed ? MB_EMBED_WINDOW_CLICK_THROUGH : 0;
+        if (order == 0) {
+          assert(iv_mac_attach((__bridge void *)root, input, aFlags, &a) == IV_OK);
+          assert(iv_mac_attach((__bridge void *)root, input, 0, &b) == IV_OK);
+        } else {
+          assert(iv_mac_attach((__bridge void *)root, input, 0, &b) == IV_OK);
+          assert(iv_mac_attach((__bridge void *)root, input, aFlags, &a) == IV_OK);
+        }
+        iv_mac_set_hit_rects(a, farRect, 1);
+        [src.contentView addSubview:root];
+        assert(!src.sawIgnoresMouseYes && src.ignoresMouseEvents == NO);
+        src.sawIgnoresMouseYes = NO;
+        dst.sawIgnoresMouseYes = NO;
+        if (mountMode == 0) [dst.contentView addSubview:root];
+        else dst.contentView = root;
+        assert(!src.sawIgnoresMouseYes && !dst.sawIgnoresMouseYes);
+        assert(src.ignoresMouseEvents == NO && dst.ignoresMouseEvents == NO);
+        iv_mac_detach(b);
+        assert(dst.ignoresMouseEvents == YES);
+        iv_mac_detach(a);
+        assert(dst.ignoresMouseEvents == NO);
+        [src close];
+        [dst close];
+      }
+    }
+  }
+
+  // D4) Replacing contentView with a button or removing root while B is still attached (mixed B->A)
+  //     must never transiently flip ignoresMouseEvents to YES.
+  for (int op = 0; op < 2; ++op) {
+    IVTestWindow *remWin = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+    NSView *root = [[NSView alloc] initWithFrame:remWin.contentView.bounds];
+    [root addSubview:[[NSVisualEffectView alloc] initWithFrame:root.bounds]];
+    void *a = NULL, *b = NULL;
+    assert(iv_mac_attach((__bridge void *)root, input, 0, &b) == IV_OK);
+    assert(iv_mac_attach((__bridge void *)root, input, MB_EMBED_WINDOW_CLICK_THROUGH, &a) == IV_OK);
+    iv_mac_set_hit_rects(a, farRect, 1);
+    [remWin.contentView addSubview:root];
+    remWin.sawIgnoresMouseYes = NO;
+    if (op == 0) remWin.contentView = [[NSButton alloc] initWithFrame:remWin.contentView.bounds];
+    else [root removeFromSuperview];
+    assert(!remWin.sawIgnoresMouseYes && remWin.ignoresMouseEvents == NO);
+    iv_mac_detach(b);
+    iv_mac_detach(a);
+    assert(remWin.ignoresMouseEvents == NO);
+    [remWin close];
+  }
+
+  // D5) Hiding/unhiding parent container (B->A hide, A->B show) in pure and mixed overlays must never
+  //     transiently flip ignoresMouseEvents to YES.
+  for (int mixed = 0; mixed < 2; ++mixed) {
+    for (int order = 0; order < 2; ++order) {
+      IVTestWindow *hidWin = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+      NSView *root = [[NSView alloc] initWithFrame:hidWin.contentView.bounds];
+      if (mixed) [root addSubview:[[NSVisualEffectView alloc] initWithFrame:root.bounds]];
+      void *a = NULL, *b = NULL;
+      int aFlags = mixed ? MB_EMBED_WINDOW_CLICK_THROUGH : 0;
+      if (order == 0) {
+        assert(iv_mac_attach((__bridge void *)root, input, aFlags, &a) == IV_OK);
+        assert(iv_mac_attach((__bridge void *)root, input, 0, &b) == IV_OK);
+      } else {
+        assert(iv_mac_attach((__bridge void *)root, input, 0, &b) == IV_OK);
+        assert(iv_mac_attach((__bridge void *)root, input, aFlags, &a) == IV_OK);
+      }
+      iv_mac_set_hit_rects(a, farRect, 1);
+      [hidWin.contentView addSubview:root];
+      hidWin.sawIgnoresMouseYes = NO;
+      root.hidden = YES;
+      assert(!hidWin.sawIgnoresMouseYes && hidWin.ignoresMouseEvents == NO);
+      hidWin.sawIgnoresMouseYes = NO;
+      root.hidden = NO;
+      assert(!hidWin.sawIgnoresMouseYes && hidWin.ignoresMouseEvents == NO);
+      iv_mac_detach(b);
+      iv_mac_detach(a);
+      assert(hidWin.ignoresMouseEvents == NO);
+      [hidWin close];
+    }
+  }
+
+  // E) Opaque or titled windows never toggle ignoresMouseEvents even with MB_EMBED_WINDOW_CLICK_THROUGH.
+  IVTestWindow *opaqueWin = make_overlay_window(NSWindowStyleMaskBorderless, YES);
+  void *opaqueView = NULL;
+  assert(iv_mac_attach((__bridge void *)opaqueWin.contentView, input, MB_EMBED_WINDOW_CLICK_THROUGH, &opaqueView) == IV_OK);
+  iv_mac_set_hit_rects(opaqueView, farRect, 1);
+  assert(opaqueWin.ignoresMouseEvents == NO);
+  iv_mac_detach(opaqueView);
+  [opaqueWin close];
+
+  IVTestWindow *titledWin = make_overlay_window(NSWindowStyleMaskTitled, NO);
+  void *titledView = NULL;
+  assert(iv_mac_attach((__bridge void *)titledWin.contentView, input, MB_EMBED_WINDOW_CLICK_THROUGH, &titledView) == IV_OK);
+  iv_mac_set_hit_rects(titledView, farRect, 1);
+  assert(titledWin.ignoresMouseEvents == NO);
+  iv_mac_detach(titledView);
+  [titledWin close];
+
+  // F) Replacing w.contentView immediately restores ignoresMouseEvents and stays NO after detach/clear.
+  IVTestWindow *repWin = make_overlay_window(NSWindowStyleMaskBorderless, NO);
+  [repWin.contentView addSubview:[[NSVisualEffectView alloc] initWithFrame:repWin.contentView.bounds]];
+  void *repView = NULL;
+  assert(iv_mac_attach((__bridge void *)repWin.contentView, input, MB_EMBED_WINDOW_CLICK_THROUGH, &repView) == IV_OK);
+  iv_mac_set_hit_rects(repView, farRect, 1);
+  assert(repWin.ignoresMouseEvents == YES);
+  repWin.contentView = [[NSButton alloc] initWithFrame:repWin.contentView.bounds];
+  assert(repWin.ignoresMouseEvents == NO);
+  iv_mac_set_hit_rects(repView, NULL, 0);
+  assert(repWin.ignoresMouseEvents == NO);
+  iv_mac_detach(repView);
+  assert(repWin.ignoresMouseEvents == NO);
+  [repWin close];
+
+  // G) Runtime NSGlassEffectView / NSGlassEffectContainerView (macOS 26+): denied without flag, allowed with flag.
+  Class glassCls = NSClassFromString(@"NSGlassEffectView");
+  Class glassContainerCls = NSClassFromString(@"NSGlassEffectContainerView");
+  if (glassCls) {
+    [vev removeFromSuperview];
+    NSView *glass = [[glassCls alloc] initWithFrame:content.bounds];
+    NSView *glassContent = [[NSView alloc] initWithFrame:content.bounds];
+    [glass setValue:glassContent forKey:@"contentView"];
+    [content addSubview:glass];
+    [glass layoutSubtreeIfNeeded];
+    void *glassSib = NULL;
+    assert(iv_mac_attach((__bridge void *)content, input, 0, &glassSib) == IV_OK);
+    iv_mac_set_hit_rects(glassSib, farRect, 1);
+    assert(win.ignoresMouseEvents == NO);
+    iv_mac_flags(glassSib, MB_EMBED_WINDOW_CLICK_THROUGH);
+    assert(win.ignoresMouseEvents == YES);
+    iv_mac_set_hit_rects(glassSib, allRect, 1);
+    assert(win.ignoresMouseEvents == NO);
+    iv_mac_detach(glassSib);
+    assert(win.ignoresMouseEvents == NO);
+
+    void *glassInner = NULL;
+    assert(iv_mac_attach((__bridge void *)glassContent, input, MB_EMBED_WINDOW_CLICK_THROUGH, &glassInner) == IV_OK);
+    iv_mac_set_hit_rects(glassInner, farRect, 1);
+    assert(win.ignoresMouseEvents == YES);
+    iv_mac_detach(glassInner);
+    assert(win.ignoresMouseEvents == NO);
+    [glass removeFromSuperview];
+
+    if (glassContainerCls) {
+      NSView *container = [[glassContainerCls alloc] initWithFrame:content.bounds];
+      NSView *nestedGlass = [[glassCls alloc] initWithFrame:content.bounds];
+      NSView *nestedContent = [[NSView alloc] initWithFrame:content.bounds];
+      [nestedGlass setValue:nestedContent forKey:@"contentView"];
+      [container setValue:nestedGlass forKey:@"contentView"];
+      [content addSubview:container];
+      [container layoutSubtreeIfNeeded];
+      void *containerInner = NULL;
+      assert(iv_mac_attach((__bridge void *)nestedContent, input, MB_EMBED_WINDOW_CLICK_THROUGH, &containerInner) == IV_OK);
+      iv_mac_set_hit_rects(containerInner, farRect, 1);
+      assert(win.ignoresMouseEvents == YES);
+      iv_mac_detach(containerInner);
+      assert(win.ignoresMouseEvents == NO);
+      [container removeFromSuperview];
+    }
+  } else {
+    [vev removeFromSuperview];
+  }
+  [win close];
+  printf("overlay window click-through flag: opt-in, guards, replace, dual-wrap, glass=%d ok\n", glassCls != Nil);
 }
 
 static void test_input(void) {
@@ -335,6 +651,8 @@ static void test_input(void) {
   hostWin.fakeOcclusion = NO;
   ctxA = ctxB = NULL;
   [hostWin close];
+
+  test_window_click_through_flag(&input);
 
   puts("headless view: input, focus, hit policy, accessibility, IME ok");
 }

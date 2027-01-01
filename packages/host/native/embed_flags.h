@@ -5,6 +5,10 @@
 //                            keys in the embedding host keeps them
 //   MB_EMBED_CLICK_THROUGH   the pointer goes through the surface to what is under it (the Mac's hitTest: nil,
 //                            Windows' HTTRANSPARENT), the app seeing none of it
+//   MB_EMBED_WINDOW_CLICK_THROUGH
+//                            remote macOS overlay opt-in: lets hit_rects toggle window-level ignoresMouseEvents on a
+//                            transparent borderless window even when non-interactive backdrop views (e.g.
+//                            NSVisualEffectView / NSGlassEffectView) share the window with IVInputView
 // Flags beyond MB_EMBED_FLAGS_MASK are dropped (a host built against a later Invar asking for what this one does not
 // know gets the surface as it was), and only an embedded surface has any: a window of the app's own is never asked.
 #ifndef MB_EMBED_FLAGS_H
@@ -14,7 +18,8 @@
 
 #define MB_EMBED_NON_ACTIVATING 1
 #define MB_EMBED_CLICK_THROUGH 2
-#define MB_EMBED_FLAGS_MASK (MB_EMBED_NON_ACTIVATING | MB_EMBED_CLICK_THROUGH)
+#define MB_EMBED_WINDOW_CLICK_THROUGH 4
+#define MB_EMBED_FLAGS_MASK (MB_EMBED_NON_ACTIVATING | MB_EMBED_CLICK_THROUGH | MB_EMBED_WINDOW_CLICK_THROUGH)
 
 // What WM_MOUSEACTIVATE / WM_POINTERACTIVATE answer: 0 defers to DefWindowProc, else MA_NOACTIVATE / PA_NOACTIVATE
 // (winuser.h; win_app.c checks they agree).
@@ -33,6 +38,12 @@ static inline int mb_embed_is_click_through(int embedded, int32_t flags) {
 // Whether surface `embedded` with `flags` never takes the keys nor activates its window.
 static inline int mb_embed_is_non_activating(int embedded, int32_t flags) {
   return embedded && (mb_embed_flags_sanitize(flags) & MB_EMBED_NON_ACTIVATING) != 0;
+}
+
+// Whether an embedded surface explicitly authorizes window-level ignoresMouseEvents driven by hit_rects on a
+// transparent borderless overlay window (allowing non-interactive backdrop views without guessing the view tree).
+static inline int mb_embed_owns_window_click_through(int embedded, int32_t flags) {
+  return embedded && (mb_embed_flags_sanitize(flags) & MB_EMBED_WINDOW_CLICK_THROUGH) != 0;
 }
 
 // Whether a press on the surface gives it the keys (the Mac's makeFirstResponder:, Windows' SetFocus): every window
