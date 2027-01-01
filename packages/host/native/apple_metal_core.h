@@ -3722,6 +3722,11 @@ typedef struct {
   MBContained edge;
 } Grab;
 
+// A different slot rules out a nonzero ID. An equal one can still be a shadow's arrow or a gradient's t0.
+static inline int matches_capture(const float *b, float tid) {
+  return (tid == 0.0f || b[20] == tid) && mb_inst_tid(b) == tid;
+}
+
 // The capture the run [start, end) of glass makes, of a target tw × th pixels; 0 when none of it shows.
 // Frosted glass of the same capture further on (glass.pion shares_capture) is under it too.
 static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int tw, int th,
@@ -3730,7 +3735,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   const float *a = f + start * MB_INST;
   // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
   int kind = (int)(a[5] + 0.5f);
-  float capture_tid = mb_inst_tid(a);
+  float capture_tid = mb_inst_tid_f(kind, a[20]);
   int is_contained = (kind == 5 && a[7] < 0.0f);
   int is_progressive = (kind == 5 && a[22] < -0.5f);
   int is_clear_liq = (kind == 6 && a[7] >= -0.001f && a[7] <= 0.1f && a[11] < 0.12f);
@@ -3795,7 +3800,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (kind == 5 || unmerged_liquid) {
     for (int32_t i = end; i < count; i++) {
       const float *b = f + i * MB_INST;
-      if (mb_inst_tid(b) != capture_tid) continue;
+      if (!matches_capture(b, capture_tid)) continue;
       if (unmerged_liquid) {
         float m23 = fmaxf(b[23], 0.0f) + (b[23] <= -2.5f ? 13.0f : (b[23] < -0.5f ? 8.0f : 0.0f));
         x0 = fminf(x0, b[0] - m23); y0 = fminf(y0, b[1] - m23);
@@ -3831,7 +3836,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       i += 1 + child_n;
       continue;
     }
-    float btid = mb_inst_tid(b);
+    float btid = mb_inst_tid_f(bk, b[20]);
     if ((bk == 5 || bk == 6) && btid < 0.0f && btid != capture_tid) break;
     if ((bk == 2 || bk == 7 || bk == 10 || bk == 11 || bk == 18) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
       float cx, cy, hx, hy;
@@ -5336,8 +5341,9 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     int fwd = (pass & 1) != 0;
     for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
-      float tid = mb_inst_tid(bi);
       int k = (int)(bi[5] + 0.5f);
+      // Kinds 0–3 can be under the glass, but never widen its dependencies.
+      if (k < 4) continue;
       if (k == 8) {
         int32_t cn = (int32_t)(bi[12] + 0.5f);
         if (cn < 0) cn = 0;
@@ -5365,12 +5371,13 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         }
         continue;
       }
+      float tid = mb_inst_tid_f(k, bi[20]);
       int is_glass = tid < 0.0f;
       int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && mb_inst_tid(f + (size_t)(run - 1) * MB_INST) == tid) run--;
+        while (run > 0 && matches_capture(f + (size_t)(run - 1) * MB_INST, tid)) run--;
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -5383,10 +5390,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (mb_inst_tid(f + (size_t)j * MB_INST) == tid) { first_i = j; break; }
+          if (matches_capture(f + (size_t)j * MB_INST, tid)) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && mb_inst_tid(f + (size_t)run_end * MB_INST) == tid) {
+        while (run_end < count && matches_capture(f + (size_t)run_end * MB_INST, tid)) {
           int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
           if (ek == 8 || ek == 14 || ek == 15) break;
           run_end++;
@@ -5430,13 +5437,16 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   uint64_t rev = 0;
   MBGlassCopies copies = {0};
   int32_t picked = 0, run = 0;
+  float prev_tid = 0.0f;
   for (int32_t i = 0; i < start; i++) {
-    float tid = mb_inst_tid(f + (size_t)i * MB_INST);
-    if (i > 0 && tid != mb_inst_tid(f + (size_t)(i - 1) * MB_INST)) run = i;
-    int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
+    const float *bi = f + (size_t)i * MB_INST;
+    int k = (int)(bi[5] + 0.5f);
+    float tid = mb_inst_tid_f(k, bi[20]);
+    if (tid != prev_tid) run = i;
+    prev_tid = tid;
     mb_glass_copy_step(&copies, k, tid, picked);
     if (k == 8) {
-      int32_t cn = (int32_t)(f[(size_t)i * MB_INST + 12] + 0.5f);
+      int32_t cn = (int32_t)(bi[12] + 0.5f);
       if (cn < 0) cn = 0;
       if (i + 1 + cn > start) cn = start - i - 1;
       if (blur_hit || reaches(f, i, run, dep)) {
@@ -5471,7 +5481,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (!tex_of(itid)) return 0;
       rev = MAX(rev, tex_rev_of(itid));
     } else if (itid > MB_STREAM_TEX) return 0;
-    memcpy(under_now + off, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
+    memcpy(under_now + off, bi, MB_INST * sizeof(float));
     off += MB_INST;
     picked++;
   }

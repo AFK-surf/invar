@@ -2005,6 +2005,26 @@ static void test_kept_blur_copy_boundaries(void) {
   mb_render_init_offscreen(W, H, scale);
   at_w = W; at_h = H; at_scale = scale; at_through_n = 0;
   ensure_canvas(rw, W * scale, H * scale);
+  // A gradient before and a shadow after the first glass share its slot value. Only the second glass
+  // widens the capture. The gradient under that second glass must be kept with its own t0 intact.
+  {
+    Scene s = {.W = W, .H = H};
+    add(&s, 4, 60, 12, 12, 11, 1, 0, 0, -3);
+    add(&s, 124, 60, 12, 12, 11, 0, 1, 0, MB_STREAM_TEX + 1);
+    frosted(&s, 52, 56, 24, 20, 2, -3);
+    add(&s, 206, 60, 12, 12, 2, 0, 0, 0, -3);
+    frosted(&s, 120, 56, 24, 20, 2, -3);
+    frosted(&s, 52, 56, 24, 20, 2, -4);
+    Grab shared, outer;
+    CHECK(grab_of_with_donors(&shared, s.d, 2, 3, s.n, W, H, NULL));
+    CHECK(shared.g.gb[0] == 50 && shared.g.gb[2] == 146);
+    CHECK(grab_of_with_donors(&outer, s.d, 5, 6, s.n, W, H, NULL));
+    CHECK(under_take(s.d, 5, s.n, s.n, &outer, W, H));
+    CHECK(under_picked == 3 && under_now_n == 3 * MB_INST &&
+          !memcmp(under_now, s.d + MB_INST, 2 * MB_INST * sizeof(float)) &&
+          !memcmp(under_now + 2 * MB_INST, s.d + 4 * MB_INST, MB_INST * sizeof(float)));
+    free(s.d);
+  }
   MBDirty whole = {.told = 1, .whole = 1};
   uint8_t *(^draw_one)(Scene *) = ^(Scene *s) {
     id<MTLBuffer> buf = ring_put(s->d, s->n, 0.96, 0.96, 0.96, 1);
