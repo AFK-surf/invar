@@ -1,0 +1,651 @@
+import "hostapi"
+import "signals"
+import "view"
+
+/// The two layers die together. Only the first is in the picture, twice.
+fn film_target_test(gone : Array[Int], targets : Array[ShaderTarget], tapped : () -> Unit) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    let shown = signals::signal(true)
+    let a = ShaderTarget::new(8, 8)
+    let b = ShaderTarget::new(8, 8)
+    targets.push(a)
+    targets.push(b)
+    root.show(fn() { shown.get() }, fn(r) {
+      r.over_xy(0.0, 0.0).size(96.0, 48.0)
+      for i in 0..<2 {
+        r.box(fn(v) { shader_view(v.over_xy(i.to_double() * 48.0, 0.0).size(48.0, 48.0).image_fades(false), a) })
+      }
+    }, at_once=true)
+    root.box(fn(button) {
+      button.over_xy(96.0, 0.0).size(48.0, 48.0).says(Some(view::said(view::Role::Button, label="Drop")))
+      button.on_press(fn() {
+        shown.set(false)
+        a.destroy()
+        b.destroy()
+        tapped()
+      })
+    })
+  }, w=144.0, h=48.0, windows_beside=true)
+  hostapi::host_ext().layer_destroy = fn(id) { gone.push(id) }
+  t.set_frame_period(1000.0 / 60.0)
+  t
+}
+
+test "film texture: only presented layers wait, across windows and allocator wrap" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let id = signals::ref_new(0)
+  let t = film_target_test(gone, targets, fn() {
+    shader_next_layer_id.v = id.v
+    targets.push(ShaderTarget::new(8, 8))
+  })
+  id.v = targets[0].layer_id()
+  let other = targets[1].layer_id()
+  set_window_tree(fn(_, _) { fn(root : view::View) { root.fill().ground(0xFFFFFFFFL) } })
+  let beside = window_open_here("other")
+  debug_assert(beside > 0, "open beside")
+  let events : Array[String] = []
+  let run = t.film("tap Drop\nwait 50", max=12, draw=fn(f) {
+    events.push("draw")
+    if !targets[0].is_alive() {
+      let (buf, n, _) = f.presented()
+      let mut seen = 0
+      for i in 0..<n {
+        if buf[i * inst_size + 20].to_int() == hostapi::layer_tex_base + id.v { seen += 1 }
+      }
+      debug_assert(seen == 2 && targets[0].layer_id() == 0, "reads the old picture and the new state")
+      debug_assert(gone.length() == 1 && gone[0] == other, "only the unseen texture goes immediately")
+      debug_assert(targets[2].layer_id() != id.v, "picture still owns the old id")
+      return false
+    }
+    true
+  }, put=fn(_) { events.push("put"); true })
+  debug_assert(run.failure is Some(Draw) && events.join(",") == "draw,put,draw", "draw stopped")
+  debug_assert(gone.length() == 2 && gone[1] == id.v && targets[2].is_alive(), "released once on early stop")
+  shader_next_layer_id.v = id.v
+  let next = ShaderTarget::new(8, 8)
+  debug_assert(next.layer_id() == id.v, "may reuse after consumption")
+  next.destroy()
+  targets[2].destroy()
+  t.close_window_beside(beside)
+  t.dispose()
+  debug_assert(gone.length() == 4, "no double release")
+}
+
+test "film texture: a failed put gives the picture back before the next run" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let id = targets[0].layer_id()
+  let run = t.film("tap Drop\nwait 200", draw=fn(_) { targets[0].is_alive() }, put=fn(_) {
+    debug_assert(gone.length() == 1, "pending draw still owns its layer")
+    false
+  })
+  debug_assert(run.failure is Some(Write(0)) && gone.length() == 2 && gone[1] == id, "failed write unwinds")
+  let next = t.film("wait 50", draw=fn(_) { true }, put=fn(_) { true })
+  t.dispose()
+  debug_assert(next.failure is None && gone.length() == 2, "clean second run")
+}
+
+test "film texture: a stopped picture lasts until the next frame or run" {
+  for mode in 0..<5 {
+    let gone : Array[Int] = []
+    let targets : Array[ShaderTarget] = []
+    let t = film_target_test(gone, targets, fn() { () })
+    let id = targets[0].layer_id()
+    let (ok, _) = t.film_frame("tap Drop\nwait 50", 1)
+    debug_assert(ok && gone.length() == 1 && !targets[0].is_alive(), "held frame \{mode}")
+    match mode {
+      0 => t.frame()
+      1 => t.drive("wait 20") |> ignore
+      2 => t.film_frame("wait 20", 1) |> ignore
+      3 => t.dispose()
+      _ => {
+        let other = Tester::tree(fn(_root : view::View) { () })
+        other.dispose()
+      }
+    }
+    debug_assert(gone.length() == 2 && gone[1] == id, "gave back frame \{mode}")
+    if mode < 3 { t.dispose() }
+  }
+}
+
+test "film texture: no hold for an ordinary drive observer or an unselected frame" {
+  for ordinary in [true, false] {
+    let gone : Array[Int] = []
+    let targets : Array[ShaderTarget] = []
+    let released = signals::ref_new(false)
+    let t = film_target_test(gone, targets, fn() { released.v = gone.length() == 2 })
+    if ordinary {
+      let _ = t.drive("tap Drop", each=fn(_) { () })
+    } else {
+      let _ = t.film_frame("tap Drop\nwait 50", 2)
+    }
+    t.dispose()
+    debug_assert(released.v && gone.length() == 2, "only the selected film frame holds textures")
+  }
+}
+
+test "film texture: live images lose their cache entry at once and their host id after draw" {
+  let h = hostapi::Host::noop()
+  let free : Array[Int] = []
+  h.image_load = fn(_, _) { 413 }
+  h.image_info = fn(_, a) {
+    for i in 0..<4 { a[i] = 16.0 }
+    1
+  }
+  h.image_free = fn(id) { free.push(id) }
+  let key = "film-live.png"
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.size(48.0, 48.0).image_fades(false).image(Some((key, "", 0)))
+      v.says(Some(view::said(view::Role::Button, label="Drop"))).on_press(fn() { forget_image(key) })
+    })
+  }, w=48.0, h=48.0, live=Live::{ host: h, turn: fn() { () } })
+  t.frame()
+  let scene = t.scene()
+  let mut id = 0
+  for i in 0..<scene.ninst {
+    if scene.inst[i * inst_size + 5] == 4.0f { id = scene.inst[i * inst_size + 20].to_int() }
+  }
+  debug_assert(id > 0 && t.live_image(id) == Some(413), "live id mapped")
+  let (ok, _) = t.film_frame("tap Drop", 1)
+  debug_assert(ok && t.images_kept() == 0 && free.is_empty() && t.live_image(id) == Some(413), "logical release, live pixels")
+  t.dispose()
+  debug_assert(free.length() == 1 && free[0] == 413 && t.live_image(id) is None, "live image freed once")
+}
+
+test "film texture: a stopped picture is still readable when the app lets go after the step" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let id = targets[0].layer_id()
+  let (ok, _) = t.film_frame("wait 100", 1)
+  targets[0].destroy()
+  targets[0].destroy()
+  layer_lost_heard(id)
+  gpu_surface_reset()
+  layer_lost_heard(0)
+  debug_assert(ok && !targets[0].is_alive() && gone.is_empty(), "texture outlives the stopped step")
+  t.frame()
+  debug_assert(gone.length() == 1 && gone[0] == id, "loss and reset did not release twice")
+  targets[1].destroy()
+  t.dispose()
+  debug_assert(gone.length() == 2, "ordinary destruction after playback")
+}
+
+test "film texture: a rejected step gives back a texture dropped after presentation" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let id = targets[0].layer_id()
+  let waiting = signals::ref_new(false)
+  after_drawn_frame(fn() {
+    targets[0].destroy()
+    waiting.v = gone.is_empty()
+  })
+  let (ok, log) = t.film_frame("unknown-directive", 1)
+  debug_assert(!ok && log.contains("DRIVE END 1") && waiting.v, "held through the rejected step")
+  debug_assert(gone.length() == 1 && gone[0] == id, "no consumer after rejection")
+  targets[1].destroy()
+  t.dispose()
+  debug_assert(gone.length() == 2, "no lingering hook")
+}
+
+test "film texture: the first draw and the final put do not own a scripted picture" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let fail = t.film("tap Drop", draw=fn(_) { false }, put=fn(_) { panic("unexpected write") })
+  debug_assert(fail.failure is Some(Draw) && targets[0].is_alive(), "no step after a failed first draw")
+  let writes = signals::ref_new(0)
+  let result = t.film("tap Drop", max=1, draw=fn(_) { true }, put=fn(k) {
+    writes.v += 1
+    if k == 0 { return true }
+    debug_assert(gone.length() == 2, "release by the end of draw without another reader")
+    false
+  })
+  t.dispose()
+  debug_assert(result.failure is Some(Write(1)) && writes.v == 2 && gone.length() == 2, "final write failed")
+}
+
+fn film_presented_reads_layer(t : Tester, id : Int) -> Bool {
+  let (buf, n, _) = t.presented()
+  for i in 0..<n {
+    let k = buf[i * inst_size + 5]
+    if (k == 4.0f || k == 17.0f) && buf[i * inst_size + 20].to_int() == hostapi::layer_tex_base + id { return true }
+  }
+  false
+}
+
+fn film_run_drop_probe(script : String, late : Bool, at_draw : (Tester, Int) -> Unit) -> (Array[Int], Array[String]) {
+  let log : Array[String] = []
+  let ids : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let shown = signals::signal(true)
+    let a = ShaderTarget::new(8, 8)
+    ids.push(a.layer_id())
+    root.show(fn() { shown.get() }, fn(r) {
+      r.over_xy(0.0, 0.0).size(48.0, 48.0)
+      shader_view(r.image_fades(false), a)
+    }, at_once=true)
+    root.box(fn(button) {
+      button.over_xy(48.0, 0.0).size(48.0, 48.0).says(Some(view::said(view::Role::Button, label="Drop")))
+      let drop = fn() {
+        shown.set(false)
+        a.destroy()
+      }
+      button.on_press(fn() { if late { after_drawn_frame(drop) } else { drop() } })
+    })
+  }, w=96.0, h=48.0)
+  hostapi::host_ext().layer_destroy = fn(id) { log.push("gone \{id}") }
+  t.set_frame_period(1000.0 / 60.0)
+  let id = ids[0]
+  let lost : Array[Int] = []
+  let draws = signals::ref_new(0)
+  let run = t.film(script, draw=fn(f) {
+    at_draw(f, draws.v)
+    if film_presented_reads_layer(f, id) && log.contains("gone \{id}") { lost.push(draws.v) }
+    log.push("draw \{draws.v}")
+    draws.v += 1
+    true
+  }, put=fn(_) { true })
+  t.dispose()
+  debug_assert(run.failure is None, "run")
+  (lost, log)
+}
+
+test "film texture: still scene keeps its texture after half a second of nothing" {
+  for late in [false, true] {
+    let (lost, log) = film_run_drop_probe("wait 500\ntap Drop\nwait 50", late, fn(_, _) { () })
+    debug_assert(lost.is_empty(), "late=\{late} drawn without its texture at \{lost.length()} draws: \{log.join(",")}")
+    let mut gone = 0
+    for l in log { if l.starts_with("gone") { gone += 1 } }
+    debug_assert(gone == 1, "let go \{gone} times")
+  }
+}
+
+test "film texture: a frame drawn inside the draw callback does not drop the hold" {
+  let (lost, log) = film_run_drop_probe("wait 100\ntap Drop\nwait 50", false, fn(f, k) { if k == 2 { f.frame() } })
+  debug_assert(lost.is_empty(), "drawn without its texture: \{log.join(",")}")
+}
+
+test "film texture: a manual layer destroyed and re-rendered in one step stays alive" {
+  let there : Map[Int, Int] = Map::new()
+  let log : Array[String] = []
+  let id = 42
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.over_xy(0.0, 0.0).size(48.0, 48.0)
+      v.says(Some(view::said(view::Role::Button, label="Again"))).on_press(fn() {
+        hostapi::layer_destroy(id)
+        ignore(hostapi::layer_render(id, 8, 8, 1.0, FixedArray::make(inst_size, 0.0f), 1))
+      })
+      perspective_strips(v, fn(x, y, w, h) {
+        let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.0, perspective=600.0, aa_pad=0.0)
+        [PerspectiveStrip::of(q, PerspectiveSource::Layer(id))]
+      })
+    })
+  }, w=48.0, h=48.0)
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(i, _, _, _, _, _) { there.set(i, 1); log.push("render \{i}"); true }
+  ext.layer_destroy = fn(i) { there.remove(i); log.push("destroy \{i}") }
+  ignore(hostapi::layer_render(id, 8, 8, 1.0, FixedArray::make(inst_size, 0.0f), 1))
+  t.set_frame_period(1000.0 / 60.0)
+  t.frame()
+  debug_assert(film_presented_reads_layer(t, id), "the manual layer is in the picture")
+  let missing = signals::ref_new(0)
+  let run = t.film("tap Again\nwait 100", draw=fn(f) {
+    log.push("draw")
+    if film_presented_reads_layer(f, id) && !there.contains(id) { missing.v += 1 }
+    true
+  }, put=fn(_) { true })
+  let kept = there.contains(id)
+  t.dispose()
+  debug_assert(run.failure is None && kept && missing.v == 0, "layer made anew is \{if kept { "there" } else { "gone" }}, \{missing.v} pictures drawn without it: \{log.join(",")}")
+}
+
+test "film texture: a window beside releasing window 0's layer still holds until draw" {
+  let log : Array[String] = []
+  let tick = signals::signal(0)
+  let held : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let shown = signals::signal(true)
+    let a = ShaderTarget::new(8, 8)
+    held.v = Some(a)
+    root.show(fn() { shown.get() }, fn(r) {
+      r.over_xy(0.0, 0.0).size(48.0, 48.0)
+      shader_view(r.image_fades(false), a)
+    }, at_once=true)
+    root.box(fn(button) {
+      button.over_xy(48.0, 0.0).size(48.0, 48.0).says(Some(view::said(view::Role::Button, label="Drop")))
+      button.on_press(fn() {
+        shown.set(false)
+        tick.set(1)
+      })
+    })
+  }, w=96.0, h=48.0, windows_beside=true)
+  guard held.v is Some(a) else { panic("no target") }
+  let id = a.layer_id()
+  hostapi::host_ext().layer_destroy = fn(x) { log.push("gone \{x}") }
+  t.set_frame_period(1000.0 / 60.0)
+  set_window_tree(fn(_, _) {
+    fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.reacts_by(fn() { tick.get() }, fn(p, q) { p == q }, fn(n) {
+        if n == 1 {
+          after_drawn_frame(fn() {
+            a.destroy()
+            log.push("dropped in window \{current_window_id()}")
+          })
+        }
+      })
+    }
+  })
+  let beside = window_open_here("other")
+  debug_assert(beside > 0, "open beside")
+  let lost = signals::ref_new(0)
+  let n = signals::ref_new(0)
+  let run = t.film("wait 50\ntap Drop\nwait 50", draw=fn(f) {
+    let reads = film_presented_reads_layer(f, id)
+    if reads && log.contains("gone \{id}") { lost.v += 1 }
+    log.push("draw \{n.v}\{if reads { " reads" } else { "" }}")
+    n.v += 1
+    true
+  }, put=fn(_) { true })
+  t.close_window_beside(beside)
+  t.dispose()
+  let said = log.join(", ")
+  debug_assert(run.failure is None && log.contains("dropped in window \{beside}"), "the scene: \{said}")
+  debug_assert(lost.v == 0 && log.contains("gone \{id}"), "lost \{lost.v}: \{said}")
+}
+
+test "film texture: every layer allocator skips held layers for kind 4 and kind 17" {
+  let t = Tester::tree(fn(root : view::View) { root.fill() |> ignore })
+  guard fake.v is Some(f) else { panic("no fake host") }
+  let hold = fn(id : Int, kind : Float) {
+    let inst = FixedArray::make(inst_size, 0.0f)
+    inst[5] = kind
+    inst[20] = (hostapi::layer_tex_base + id).to_float()
+    f.film_textures = Some(FilmTextures::{ inst, count: 1, used: None, stopped: false, pending_layers: Map::new(), releases: [], restore: fn() { () } })
+  }
+  let faults : Array[String] = []
+  let bands : Array[(String, Int, Int, (Int) -> Option[Int])] = [
+    ("nav page", nav_page_layer_id_min, nav_page_layer_id_max, fn(id) { nav_page_layer_next.v = id; nav_page_layer_alloc() }),
+    ("frame snapshot", frame_snapshot_id_min, frame_snapshot_id_max, fn(id) { snapshot_next_id.v = id; alloc_snapshot_layer_id(frame=true) }),
+    ("view snapshot", view_snapshot_id_min, view_snapshot_id_max, fn(id) { view_snapshot_next_id.v = id; alloc_snapshot_layer_id(frame=false) }),
+    ("perspective", perspective_id_min, perspective_id_max, fn(id) { perspective_next_id.v = id; alloc_perspective_layer_id(0) }),
+    ("effect source", perspective_id_min, perspective_id_max, fn(id) { perspective_next_id.v = id; alloc_perspective_layer_id(0, is_effect=true) }),
+    ("shader target", shader_layer_id_min, shader_layer_id_max, fn(id) { shader_next_layer_id.v = id; alloc_shader_layer_id() }),
+    ("effect out", shader_layer_id_min, shader_layer_id_max, fn(id) { shader_next_layer_id.v = id; alloc_effect_out_layer_id(0) }),
+  ]
+  for b in bands {
+    for kind in [4.0f, 17.0f] {
+      for id in [b.1 + 1000, b.2] {
+        hold(id, kind)
+        let got = (b.3)(id)
+        let want = if id == b.2 { b.1 } else { id + 1 }
+        if got != Some(want) { faults.push("\{b.0} kind \{kind.to_double()} held \{id}: got \{got.unwrap_or(-1)}") }
+        f.film_textures = None
+        match got {
+          Some(g) => {
+            perspective_live_layers.remove(g)
+            effect_live_layers.remove(g)
+            effect_live_out_layers.remove(g)
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  t.dispose()
+  debug_assert(faults.is_empty(), faults.join("; "))
+}
+
+struct FilmTextureStateTracker {
+  gone : Map[Int, Int]
+  made : Map[Int, Int]
+  ids : Array[Int]
+  wrong : Array[String]
+  mut reads : Int
+  mut held : Int
+}
+
+fn film_state_count(m : Map[Int, Int], id : Int) -> Int { m.get(id).unwrap_or(0) }
+
+fn FilmTextureStateTracker::check(self : FilmTextureStateTracker, t : Tester, live : signals::Ref[Int], at : String) -> Unit {
+  let (buf, n, _) = t.presented()
+  for i in 0..<n {
+    let k = buf[i * inst_size + 5]
+    let id = buf[i * inst_size + 20].to_int() - hostapi::layer_tex_base
+    if (k == 4.0f || k == 17.0f) && id > 0 {
+      self.reads += 1
+      let there = film_state_count(self.made, id) - film_state_count(self.gone, id)
+      if there < 1 { self.wrong.push("\{at}: reads layer \{id} let go") }
+      if there > 1 { self.wrong.push("\{at}: reads layer \{id} handed out anew") }
+      if live.v != id { self.held += 1 }
+    }
+  }
+}
+
+fn film_state_fuzz_one(seed : Int, late : Bool, wrap : Bool) -> FilmTextureStateTracker {
+  let h = FilmTextureStateTracker::{ gone: Map::new(), made: Map::new(), ids: [], wrong: [], reads: 0, held: 0 }
+  let live = signals::ref_new(0)
+  let rnd = signals::ref_new(seed * 919 + 13)
+  let next = fn(n : Int) -> Int {
+    rnd.v = (rnd.v * 1103 + 12345) % 1000003
+    (rnd.v / 7) % n
+  }
+  let kept : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let make = fn() -> Unit {
+    if wrap && next(3) > 0 { shader_next_layer_id.v = shader_layer_id_min }
+    let a = ShaderTarget::new(8, 8)
+    let id = a.layer_id()
+    if !h.made.contains(id) { h.ids.push(id) }
+    h.made.set(id, film_state_count(h.made, id) + 1)
+    live.v = id
+    kept.v = Some(a)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    let turn = signals::signal(0)
+    make()
+    root.pick(fn() { turn.get() }, fn(r, _) {
+      r.over_xy(0.0, 0.0).size(48.0, 48.0)
+      if kept.v is Some(a) { shader_view(r.image_fades(false), a) }
+    }, at_once=true)
+    root.box(fn(b) {
+      b.over_xy(48.0, 0.0).size(48.0, 48.0).says(Some(view::said(view::Role::Button, label="Swap")))
+      let swap = fn() -> Unit {
+        if kept.v is Some(old) { old.destroy() }
+        make()
+        turn.set(turn.untracked() + 1)
+      }
+      b.on_press(fn() { if late { after_drawn_frame(swap) } else { swap() } })
+    })
+  }, w=96.0, h=48.0)
+  hostapi::host_ext().layer_destroy = fn(id) {
+    h.gone.set(id, film_state_count(h.gone, id) + 1)
+    if film_state_count(h.gone, id) > film_state_count(h.made, id) { h.wrong.push("layer \{id} let go more often than made") }
+  }
+  t.set_frame_period(1000.0 / 60.0)
+  t.frame()
+  let script = "tap Swap\nwait 34\ntap Swap\nwait 17"
+  let mut frame_valid = true
+  for step in 0..<24 {
+    let at = "seed \{seed} late \{late} wrap \{wrap} step \{step}"
+    let mut may_hold = false
+    match next(10) {
+      0 | 1 | 2 => {
+        let k = 1 + next(6)
+        let (ok, _) = t.film_frame(script, k)
+        if ok {
+          may_hold = true
+          frame_valid = true
+          h.check(t, live, "\{at} film_frame \{k}")
+        } else {
+          frame_valid = false
+        }
+      }
+      3 => {
+        let n = signals::ref_new(0)
+        let check0 = frame_valid
+        ignore(t.film(script, draw=fn(f) {
+          n.v += 1
+          if n.v > 1 || check0 { h.check(f, live, "\{at} film draw \{n.v}") }
+          true
+        }, put=fn(_) { true }))
+        frame_valid = false
+      }
+      4 => {
+        let stop = 1 + next(6)
+        let n = signals::ref_new(0)
+        let check0 = frame_valid
+        ignore(t.film(script, draw=fn(f) {
+          n.v += 1
+          if n.v > 1 || check0 { h.check(f, live, "\{at} stopped film draw \{n.v}") }
+          n.v < stop
+        }, put=fn(_) { true }))
+        frame_valid = false
+      }
+      5 => {
+        let stop = next(6)
+        let n = signals::ref_new(0)
+        let check0 = frame_valid
+        ignore(t.film(script, max=1 + next(6), draw=fn(f) {
+          n.v += 1
+          if n.v > 1 || check0 { h.check(f, live, "\{at} cut film draw \{n.v}") }
+          true
+        }, put=fn(k) { k < stop }))
+        frame_valid = false
+      }
+      6 => {
+        ignore(t.drive(script))
+        frame_valid = false
+      }
+      7 => {
+        t.frame()
+        frame_valid = true
+      }
+      8 => {
+        let (ok, _) = t.film_frame(script, 0)
+        if ok {
+          may_hold = true
+          if frame_valid { h.check(t, live, "\{at} film_frame 0") }
+        }
+      }
+      _ => {
+        match next(3) {
+          0 => {
+            ignore(t.film_frame(script, -1))
+            frame_valid = false
+          }
+          1 => {
+            ignore(t.film_frame(script, 9, max=3))
+            frame_valid = false
+          }
+          _ => {
+            let (ok, _) = t.film_frame("tap Swap\nno-such-step", 2 + next(2))
+            if ok { h.wrong.push("\{at}: a failed step passed") }
+            frame_valid = false
+          }
+        }
+      }
+    }
+    if may_hold {
+      let exit_pick = next(3)
+      if exit_pick == 0 {
+        t.frame()
+        may_hold = false
+        frame_valid = true
+      } else if exit_pick == 1 {
+        ignore(t.drive("wait 17"))
+        may_hold = false
+        frame_valid = true
+      }
+    }
+    if !may_hold && t.fake.film_textures is Some(_) { h.wrong.push("\{at}: a hold is left") }
+  }
+  if kept.v is Some(a) { a.destroy() }
+  t.dispose()
+  for id in h.ids {
+    if film_state_count(h.gone, id) != film_state_count(h.made, id) {
+      h.wrong.push("seed \{seed} late \{late} wrap \{wrap}: layer \{id} made \{film_state_count(h.made, id)}, let go \{film_state_count(h.gone, id)}")
+    }
+  }
+  h
+}
+
+test "film texture: first draw of film keeps textures from prior film_frame" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let id = targets[0].layer_id()
+  let (ok, _) = t.film_frame("tap Drop\nwait 50", 1)
+  debug_assert(ok && film_presented_reads_layer(t, id) && !gone.contains(id), "stopped frame holds layer")
+  let frames : Array[String] = []
+  let run = t.film("wait 50", draw=fn(f) {
+    frames.push("draw\{frames.length()} samples=\{film_presented_reads_layer(f, id)} freed=\{gone.contains(id)}")
+    true
+  }, put=fn(_) { true })
+  t.dispose()
+  debug_assert(run.failure is None && !frames[0].contains("samples=true freed=true"), frames.join(", "))
+  debug_assert(gone.contains(id), "held layer released after draw0")
+}
+
+test "film texture: film_frame zero keeps textures from prior film_frame" {
+  let gone : Array[Int] = []
+  let targets : Array[ShaderTarget] = []
+  let t = film_target_test(gone, targets, fn() { () })
+  let id = targets[0].layer_id()
+  let (ok, _) = t.film_frame("tap Drop\nwait 50", 1)
+  debug_assert(ok && film_presented_reads_layer(t, id) && !gone.contains(id), "stopped frame holds layer")
+  let (ok2, _) = t.film_frame("", 0)
+  let seen = film_presented_reads_layer(t, id)
+  let released = gone.contains(id)
+  t.dispose()
+  debug_assert(ok2 && !(seen && released), "zero reached=\{ok2} samples=\{seen} freed=\{released}")
+  debug_assert(gone.contains(id), "held layer released on dispose")
+}
+
+test "film texture: destroy after film_frame zero holds until next frame or drive" {
+  for use_drive in [false, true] {
+    let gone : Array[Int] = []
+    let targets : Array[ShaderTarget] = []
+    let t = film_target_test(gone, targets, fn() { () })
+    let id = targets[0].layer_id()
+    let (ok, _) = t.film_frame("wait 50", 0)
+    debug_assert(ok && film_presented_reads_layer(t, id) && !gone.contains(id), "frame zero holds layer")
+    targets[0].destroy()
+    let seen = film_presented_reads_layer(t, id)
+    let released_during = gone.contains(id)
+    debug_assert(seen && !released_during, "frame zero samples=\{seen} freed=\{released_during}")
+    if use_drive {
+      ignore(t.drive("wait 17"))
+    } else {
+      t.frame()
+    }
+    let released_after = gone.contains(id)
+    let hold_left = t.fake.film_textures is Some(_)
+    t.dispose()
+    debug_assert(released_after && !hold_left, "use_drive=\{use_drive} released_after=\{released_after} hold_left=\{hold_left}")
+  }
+}
+
+test "film texture: randomized runs never read released textures, double-free, or leak" {
+  let mut reads = 0
+  let mut held = 0
+  let wrong : Array[String] = []
+  for seed in 0..<24 {
+    for late in [false, true] {
+      for wrap in [false, true] {
+        let h = film_state_fuzz_one(seed, late, wrap)
+        reads += h.reads
+        held += h.held
+        for w in h.wrong { wrong.push(w) }
+      }
+    }
+  }
+  let first = if wrong.is_empty() { "" } else { wrong[0] }
+  debug_assert(reads > 400 && held > 80, "reads \{reads}, held \{held}")
+  debug_assert(wrong.is_empty(), "\{wrong.length()} wrong of \{reads} reads (\{held} held): \{first}")
+}

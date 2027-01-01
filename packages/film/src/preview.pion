@@ -897,6 +897,7 @@ fn preview_run_viewport(
   let fault_scope = view::faults_enter()
   let prev_pointing = enter_pointing(cfg.pointing)
   let preview_fanout_faults : Array[String] = []
+  let hold = PictureHold::new()
   let t = native_tester(
     tree,
     vp.w,
@@ -912,6 +913,7 @@ fn preview_run_viewport(
     nav_able=nav_able,
     font_scale=cfg.font_scale,
     pointing=cfg.pointing,
+    hold=hold,
     on_begun=fn() {
       if cfg.audit && effective_policy.a11y {
         hostapi::host().a11y_on = fn() { true }
@@ -983,13 +985,31 @@ fn preview_run_viewport(
       let last_drawn_count = ui::ref_new(0)
       let total_frames_ref = ui::ref_new(0)
       let frame_write_err : signals::Ref[String] = ui::ref_new("")
+      let taken = ui::ref_new(-1)
+      let take_frame = fn(k : Int, inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Bool {
+        let frame_path = cfg.out_dir + "/" + stem + "_f" + k.to_string() + ".png"
+        if !ensure_parent_dir(frame_path) {
+          frame_write_err.v = "could not create directory for \{frame_path}"
+          return false
+        }
+        if !save_snapshot_inst(inst, count, r, g, b, frame_path, transparent=false, async_write=false) {
+          frame_write_err.v = "could not write frame \{k} to \{frame_path}"
+          return false
+        }
+        taken.v = k
+        true
+      }
 
       let draw_frame = fn(tt : ui::Tester) -> Bool {
+        hold.written()
         let (r, g, b) = clear_rgb_from_theme(dark)
         let scene = tt.scene()
         let (app_inst, app_count) = prepare_metal_instances(scene)
         let (inst, count) = bars.over(tt, vp.w, vp.h, vp.scale, dark, app_inst, app_count)
         last_drawn_count.v = tt.drawn().length()
+        // A wanted frame's PNG is taken as it is drawn: by its `put` the next frame has drawn its layers over.
+        let k = total_frames_ref.v
+        if wanted_frames.contains(k) && !take_frame(k, inst, count, r, g, b) { return false }
         if cfg.video {
           let prev_h = hostapi::host()
           hostapi::set_host(offscreen_native_host(prev_h))
@@ -1040,29 +1060,12 @@ fn preview_run_viewport(
           written.v = k + 1
         }
         if wanted_frames.contains(k) {
-          let frame_path = cfg.out_dir + "/" + stem + "_f" + k.to_string() + ".png"
-          if !ensure_parent_dir(frame_path) {
-            frame_write_err.v = "could not create directory for \{frame_path}"
-            return false
-          }
-          let ok_snap = save_snapshot_inst(
-            last_inst.v,
-            last_count.v,
-            last_r.v,
-            last_g.v,
-            last_b.v,
-            frame_path,
-            transparent=false,
-            async_write=false,
-          )
-          if !ok_snap {
-            frame_write_err.v = "could not write frame \{k} to \{frame_path}"
-            return false
-          }
+          // (a picture that lasts several film frames was drawn as the first of them)
+          if taken.v != k && !take_frame(k, last_inst.v, last_count.v, last_r.v, last_g.v, last_b.v) { return false }
           seen_frames.set(k, true)
           captured_frames.push(PreviewFrameCapture::{
             frame: k,
-            file: frame_path,
+            file: cfg.out_dir + "/" + stem + "_f" + k.to_string() + ".png",
             drawn_count: last_drawn_count.v,
           })
           emit_shot_font_report()
@@ -1070,6 +1073,7 @@ fn preview_run_viewport(
         true
       }
 
+      if cfg.video { hold.begin_movie() }
       let run = t.film(cfg.script, fps=fps.to_double(), max=max, draw=draw_frame, put=put_frame)
       total_frames = total_frames_ref.v
       drawn_count = t.drawn().length()
@@ -1170,7 +1174,7 @@ fn preview_run_viewport(
   }
 
   bars.release()
-  dispose_keeping_atlas(t, vp.scale)
+  dispose_keeping_atlas(t, vp.scale, hold=hold)
   restore_pointing(cfg.pointing, prev_pointing)
   if cfg.audit && effective_policy.fanout {
     signals::fanout_limit.v = 0

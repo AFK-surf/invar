@@ -109,9 +109,157 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Float], Int) {
   (out, n)
 }
 
+// An app may let a texture go as soon as its frame is presented, and whoever takes that picture draws it after. What is
+// let go waits here for the next picture presented, and in a movie until the one before it was written: its writer
+// comes a frame later, and draws it again while glass in it still settles.
+struct PictureHold {
+  mut on : Bool
+  mut movie : Bool
+  mut has_picture : Bool
+  mut pending_prev : Bool
+  mut curr_inst : FixedArray[Float]
+  mut curr_n : Int
+  mut curr_used : Option[Map[Int, Bool]]
+  mut prev_used : Option[Map[Int, Bool]]
+  // let go since the last picture was presented, and before that (0: image, >0: framework layer id)
+  since : Array[(Int, () -> Unit)]
+  before : Array[(Int, () -> Unit)]
+  held_layers : Map[Int, Int]
+}
+
+fn PictureHold::new() -> PictureHold {
+  PictureHold::{
+    on: true,
+    movie: false,
+    has_picture: false,
+    pending_prev: false,
+    curr_inst: FixedArray::make(0, 0.0f),
+    curr_n: 0,
+    curr_used: None,
+    prev_used: None,
+    since: [],
+    before: [],
+    held_layers: Map::new(),
+  }
+}
+
+fn index_layer_ids(buf : FixedArray[Float], n : Int) -> Map[Int, Bool] {
+  let m : Map[Int, Bool] = Map::new()
+  for i in 0..<n {
+    let b = i * inst_size
+    let kind = buf[b + 5]
+    if kind == 4.0f || kind == 17.0f {
+      let id = buf[b + 20].to_int()
+      if id > hostapi::layer_tex_base {
+        m.set(id, true)
+      }
+    }
+  }
+  m
+}
+
+fn PictureHold::begin_movie(self : PictureHold) -> Unit {
+  self.movie = true
+  if self.has_picture && self.curr_used is None {
+    self.curr_used = Some(index_layer_ids(self.curr_inst, self.curr_n))
+  }
+}
+
+fn PictureHold::curr_uses(self : PictureHold, tid : Int) -> Bool {
+  if self.curr_n <= 0 { return false }
+  let ids = match self.curr_used {
+    Some(m) => m
+    None => {
+      let m = index_layer_ids(self.curr_inst, self.curr_n)
+      self.curr_used = Some(m)
+      m
+    }
+  }
+  ids.contains(tid)
+}
+
+fn PictureHold::release_image(self : PictureHold, release : () -> Unit) -> Unit {
+  if self.on { self.since.push((0, release)) } else { release() }
+}
+
+fn PictureHold::release_layer(self : PictureHold, id : Int, release : () -> Unit) -> Unit {
+  if !self.on || !self.has_picture {
+    release()
+    return
+  }
+  let tid = hostapi::layer_tex_base + id
+  let prev_has = match self.prev_used {
+    Some(m) => m.contains(tid)
+    None => false
+  }
+  if !(self.curr_uses(tid) || (self.pending_prev && prev_has)) {
+    release()
+    return
+  }
+  self.since.push((id, release))
+  self.held_layers.set(id, self.held_layers.get(id).unwrap_or(0) + 1)
+}
+
+fn PictureHold::holds_layer(self : PictureHold, id : Int) -> Bool {
+  !self.held_layers.is_empty() && self.held_layers.contains(id)
+}
+
+/// A picture is presented: what was let go before it is not on it.
+fn PictureHold::presented(self : PictureHold, buf : FixedArray[Float], n : Int) -> Unit {
+  for item in self.since { self.before.push(item) }
+  self.since.clear()
+  let valid_n = if n > 0 && n * inst_size <= buf.length() { n } else { 0 }
+  if self.movie {
+    self.prev_used = self.curr_used
+    self.pending_prev = self.has_picture
+    self.has_picture = true
+    self.curr_inst = buf
+    self.curr_n = valid_n
+    self.curr_used = Some(index_layer_ids(buf, valid_n))
+  } else {
+    self.prev_used = None
+    self.has_picture = true
+    self.curr_inst = buf
+    self.curr_n = valid_n
+    self.curr_used = None
+    self.written()
+  }
+}
+
+/// The picture before the last one presented is not drawn again.
+fn PictureHold::written(self : PictureHold) -> Unit {
+  for item in self.before {
+    (item.1)()
+    if item.0 > 0 {
+      let rem = self.held_layers.get(item.0).unwrap_or(0) - 1
+      if rem <= 0 { ignore(self.held_layers.remove(item.0)) } else { self.held_layers.set(item.0, rem) }
+    }
+  }
+  self.before.clear()
+  self.pending_prev = false
+  self.prev_used = None
+}
+
+/// No picture is drawn again: what waits is let go, and what comes after it at once.
+fn PictureHold::end(self : PictureHold) -> Unit {
+  self.on = false
+  self.movie = false
+  self.has_picture = false
+  self.curr_n = 0
+  self.curr_used = None
+  self.prev_used = None
+  for item in self.since { self.before.push(item) }
+  self.since.clear()
+  self.written()
+  ui::set_film_layer_held_hook(None)
+}
+
+// (`ui::Scene::emit_layer`: an app's own layers are `1..1_000_000`, the framework's above)
+let app_layer_id_most : Int = 1_000_000
+
 /// The native host's text and pictures put in the Tester's fake host `cur` before its tree is built
 /// (`ui::Tester::tree`'s `host_patch`), so the tree is measured, shaped and drawn by them from its first frame.
-fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
+fn patch_native_text_and_images(cur : hostapi::Host, hold? : PictureHold) -> Unit {
   let native = host::native_host()
   cur.font_metrics = native.font_metrics
   cur.font_metrics_base = native.font_metrics_base
@@ -146,7 +294,6 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   ext.atlas_initial_size = native_ext.atlas_initial_size
   ext.layer_supported = native_ext.layer_supported
   ext.layer_render = native_ext.layer_render
-  ext.layer_destroy = native_ext.layer_destroy
   ext.glyph_ink_bbox = native_ext.glyph_ink_bbox
   hostapi::set_shader_hooks(host::shader_create, host::shader_destroy, host::shader_run)
   hostapi::set_gpu3d_hooks(
@@ -185,6 +332,26 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.image_load_bytes = native.image_load_bytes
   cur.image_info = native.image_info
   cur.image_free = native.image_free
+  ext.layer_destroy = native_ext.layer_destroy
+  if hold is Some(held) {
+    ui::set_film_layer_held_hook(Some(fn(id) { held.holds_layer(id) }))
+    let present = cur.present
+    cur.present = fn(buf, n, r, g, b) {
+      present(buf, n, r, g, b)
+      if ui::current_window_id() == 0 {
+        held.presented(buf, n)
+      }
+    }
+    cur.image_free = fn(id) { held.release_image(fn() { (native.image_free)(id) }) }
+    ext.layer_destroy = fn(id) {
+      // (a number the app gave itself may be made again in the same step: let go at once)
+      if id <= app_layer_id_most {
+        (native_ext.layer_destroy)(id)
+      } else {
+        held.release_layer(id, fn() { (native_ext.layer_destroy)(id) })
+      }
+    }
+  }
   cur.image_pixels = native.image_pixels
   cur.drawn_pixels = native.drawn_pixels
   cur.drawn_pixels_of = native.drawn_pixels_of
@@ -299,10 +466,11 @@ fn native_tester(
   font_scale~ : Double = 0.0,
   pointing~ : Option[ui::Pointing] = None,
   on_begun? : () -> Unit,
+  hold? : PictureHold,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
   let run_begun = fn() {
-    patch_native_text_and_images(hostapi::host())
+    patch_native_text_and_images(hostapi::host(), hold?=hold)
     if is_pos_finite_d(font_scale) {
       hostapi::host().font_scale = fn() { font_scale }
     }
@@ -387,7 +555,8 @@ fn native_tester(
 }
 
 /// The Tester disposed with its glyph atlas kept for the next picture or film at `scale`.
-fn dispose_keeping_atlas(t : ui::Tester, scale : Double) -> Unit {
+fn dispose_keeping_atlas(t : ui::Tester, scale : Double, hold? : PictureHold) -> Unit {
+  if hold is Some(held) { held.end() }
   ui::set_image_wait_hook(None)
   t.dispose(keep_glyph_atlas=true)
   // Flush ride-groups queued for drop during dispose against the native host immediately
@@ -837,6 +1006,7 @@ pub fn picture(
   let prev_pointing = enter_pointing(pointing)
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
+  let hold = PictureHold::new()
   let t = native_tester(
     tree,
     w,
@@ -852,6 +1022,7 @@ pub fn picture(
     nav_able=nav_able,
     font_scale=font_scale,
     pointing=pointing,
+    hold=hold,
   )
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
@@ -928,7 +1099,7 @@ pub fn picture(
   let pic_frames = t.frames_on()
   let pic_elapsed = now_ms() - t_perf_start
   bars.release()
-  dispose_keeping_atlas(t, scale)
+  dispose_keeping_atlas(t, scale, hold=hold)
   restore_pointing(pointing, prev_pointing)
   let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
   if saved && !ok_faults && !async_write {
@@ -1154,6 +1325,7 @@ pub fn film(
   let prev_pointing = enter_pointing(pointing)
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
+  let hold = PictureHold::new()
   let t = native_tester(
     tree,
     w,
@@ -1170,6 +1342,7 @@ pub fn film(
     nav_able=nav_able,
     font_scale=font_scale,
     pointing=pointing,
+    hold=hold,
   )
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
@@ -1177,7 +1350,7 @@ pub fn film(
     if !drive_passed_said(setup) {
       say("film: preparation did not pass")
       host::set_offscreen_gamut(None)
-      dispose_keeping_atlas(t, scale)
+      dispose_keeping_atlas(t, scale, hold=hold)
       restore_pointing(pointing, prev_pointing)
       let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
       emit_shot_font_report()
@@ -1188,7 +1361,7 @@ pub fn film(
   host::set_offscreen_gamut(Some(init_p3))
   if !film_open(out, pw, ph, fps) {
     host::set_offscreen_gamut(None)
-    dispose_keeping_atlas(t, scale)
+    dispose_keeping_atlas(t, scale, hold=hold)
     restore_pointing(pointing, prev_pointing)
     let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
     emit_shot_font_report()
@@ -1207,6 +1380,7 @@ pub fn film(
   film_frames_drawn.v = 0
   let bars = SystemBarSketch::new(nav_able)
   let draw_frame = fn(t : ui::Tester) -> Bool {
+    hold.written()
     film_frames_asked.v = film_frames_asked.v + 1
     let scene = t.scene()
     let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
@@ -1255,6 +1429,7 @@ pub fn film(
       false
     }
   }
+  hold.begin_movie()
   let run = t.film(script, fps=fps.to_double(), max=max, draw=draw_frame, put=put_frame)
   let ok_run = match run.failure {
     Some(_) => {
@@ -1297,7 +1472,7 @@ pub fn film(
   let film_sp = ui::perf_budget_surface_part()
   let film_elapsed = now_ms() - t_perf_start
   bars.release()
-  dispose_keeping_atlas(t, scale)
+  dispose_keeping_atlas(t, scale, hold=hold)
   restore_pointing(pointing, prev_pointing)
   let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
   if saved_last && !ok_faults {

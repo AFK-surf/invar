@@ -240,7 +240,7 @@ fn alloc_snapshot_layer_id(frame~ : Bool) -> Option[Int] {
     let id = if next.v < lo || next.v > hi { lo } else { next.v }
     next.v = if id >= hi { lo } else { id + 1 }
     let key = snapshot_src_prefix + id.to_string()
-    if !snapshot_entries.contains(key) {
+    if !snapshot_entries.contains(key) && !film_holds_layer(id) {
       return Some(id)
     }
     tries += 1

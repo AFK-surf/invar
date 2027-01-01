@@ -713,7 +713,7 @@ fn alloc_perspective_layer_id(wid : Int, is_effect~ : Bool = false) -> Option[In
   while tries < span {
     let id = perspective_next_id.v
     perspective_next_id.v = if id >= perspective_id_max { perspective_id_min } else { id + 1 }
-    if !perspective_live_layers.contains(id) && !effect_live_layers.contains(id) {
+    if !perspective_live_layers.contains(id) && !effect_live_layers.contains(id) && !film_holds_layer(id) {
       if is_effect {
         effect_live_layers.set(id, wid)
       } else {
