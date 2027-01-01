@@ -1,12 +1,12 @@
-// Regression tests for NodeWay::go / go_ms / put_at / go_from snapping immediately inside
-// view::answering_now() (direct view::answering, reused list row key swaps, and scoped
-// answering(within=row)) while keeping normal motion outside answering and on unheld siblings.
+// Contract regression tests: view::answering(...) must not make NodeWay::go / go_ms / put_at /
+// go_from snap or cancel in-flight ways, while opt-in controls like hover_fade / hover_fade_keyed
+// continue to snap immediately inside view::answering(...).
 
 import "signals"
 import "ui"
 import "view"
 
-test "node_way: go, go_ms, put_at, and go_from snap immediately inside view::answering" {
+test "node_way: go, go_ms, put_at, and go_from animate inside view::answering" {
   ui::set_reduced_motion(Some(false))
   let nodes : Array[view::View] = []
   let w_go = NodeWay::new(0.0)
@@ -36,32 +36,42 @@ test "node_way: go, go_ms, put_at, and go_from snap immediately inside view::ans
       w_from.go_from(n, 20.0, 100.0, tween(240.0, ease=ui::Ease::Out), at=at)
     })
   })
-  debug_assert(ways_said() == before, "answering must not launch any Way::go")
-  debug_assert(w_go.target() == 40.0 && w_go.value_at(t.time()) == 40.0 && w_go.ends_at() == -1.0 && !w_go.goes(n), "go must snap to 40.0 with no flight")
-  debug_assert(w_ms.target() == 60.0 && w_ms.value_at(t.time()) == 60.0 && w_ms.ends_at() == -1.0 && !w_ms.goes(n), "go_ms must snap to 60.0 with no flight")
-  debug_assert(w_put_at.target() == 80.0 && w_put_at.value_at(t.time()) == 80.0 && w_put_at.ends_at() == -1.0 && !w_put_at.goes(n), "put_at must snap to target 80.0 (not from 10.0) with no flight")
-  debug_assert(w_from.target() == 100.0 && w_from.value_at(t.time()) == 100.0 && w_from.ends_at() == -1.0 && !w_from.goes(n), "go_from must snap to target 100.0 (not from 20.0) with no flight")
-  // Axis registration passed to go() inside answering must be preserved (owned cleanup registered on n).
+  debug_assert(ways_said() > before, "answering must still launch NodeWay animations")
+  debug_assert(w_go.target() == 40.0 && w_go.goes(n) && w_go.ends_at() > 0.0 && w_go.value_at(t.time()) < 39.0, "go must animate inside view::answering")
+  debug_assert(w_ms.target() == 60.0 && w_ms.goes(n) && w_ms.ends_at() > 0.0 && w_ms.value_at(t.time()) < 59.0, "go_ms must animate inside view::answering")
+  debug_assert(w_put_at.target() == 80.0 && w_put_at.goes(n) && w_put_at.ends_at() > 0.0 && w_put_at.value_at(t.time()) < 79.0, "put_at must animate inside view::answering")
+  debug_assert(w_from.target() == 100.0 && w_from.goes(n) && w_from.ends_at() > 0.0 && w_from.value_at(t.time()) < 99.0, "go_from must animate inside view::answering")
   debug_assert(n.owned_count() > 0, "axis registration from go inside answering must remain registered")
   debug_assert(!view::answer_marks_left(), "no answer marks left after answering")
-  t.draw()
+
+  t.run_for(60.0)
+  let mid_go = w_go.shown(n)
+  let mid_ms = w_ms.shown(n)
+  let mid_put_at = w_put_at.shown(n)
+  let mid_from = w_from.shown(n)
+  debug_assert(mid_go > 1.0 && mid_go < 39.0, "go must be mid-flight at 60ms, got \{mid_go}")
+  debug_assert(mid_ms > 1.0 && mid_ms < 59.0, "go_ms must be mid-flight at 60ms, got \{mid_ms}")
+  debug_assert(mid_put_at > 10.0 && mid_put_at < 79.0, "put_at must be mid-flight at 60ms, got \{mid_put_at}")
+  debug_assert(mid_from > 20.0 && mid_from < 99.0, "go_from must be mid-flight at 60ms, got \{mid_from}")
+
+  t.run_for(1200.0)
+  debug_assert(w_go.shown(n) == 40.0 && w_ms.shown(n) == 60.0 && w_put_at.shown(n) == 80.0 && w_from.shown(n) == 100.0, "all ways must settle at targets")
+  debug_assert(w_go.end_count() == 1 && w_ms.end_count() == 1 && w_put_at.end_count() == 1 && w_from.end_count() == 1, "each way must report one end moment")
   t.assert_idle()
-  t.run_for(400.0)
-  debug_assert(w_go.end_count() == 0 && w_ms.end_count() == 0 && w_put_at.end_count() == 0 && w_from.end_count() == 0, "no deferred end moments may fire")
   t.dispose()
   ui::set_reduced_motion(None)
 }
 
-test "node_way: go and put_at inside view::answering cancel an in-flight way even with the same target" {
+test "node_way: redirecting an in-flight way with go inside view::answering continues animating" {
   ui::set_reduced_motion(Some(false))
   let nodes : Array[view::View] = []
+  let w_redir = NodeWay::new(0.0)
   let w_same = NodeWay::new(0.0)
-  let w_put_same = NodeWay::new(0.0)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     nodes.push(root)
     let _ = root.alpha(view::Live::By(fn() -> Double {
+      let _ = w_redir.shown(root)
       let _ = w_same.shown(root)
-      let _ = w_put_same.shown(root)
       1.0
     }))
   }, w=200.0, h=100.0)
@@ -69,190 +79,84 @@ test "node_way: go and put_at inside view::answering cancel an in-flight way eve
   t.draw()
 
   t.by_hand(fn() {
-    w_same.go(n, 100.0, tween(300.0, ease=ui::Ease::Linear), axis=view::WayAxis::OwnLeft)
-    w_put_same.go_from(n, 0.0, 100.0, tween(300.0, ease=ui::Ease::Linear))
+    w_redir.go(n, 100.0, tween(240.0, ease=ui::Ease::Out))
+    w_same.go(n, 100.0, tween(240.0, ease=ui::Ease::Out))
   })
-  let owned_mid = n.owned_count()
   t.run_for(60.0)
-  debug_assert(w_same.ends_at() > 0.0 && w_same.value_at(t.time()) > 10.0 && w_same.value_at(t.time()) < 90.0, "w_same must be mid-flight before answering")
-  debug_assert(w_put_same.ends_at() > 0.0 && w_put_same.value_at(t.time()) > 10.0 && w_put_same.value_at(t.time()) < 90.0, "w_put_same must be mid-flight before answering")
+  let mid_redir_before = w_redir.shown(n)
+  let mid_same_before = w_same.shown(n)
+  debug_assert(mid_redir_before > 1.0 && mid_redir_before < 99.0, "w_redir must be mid-flight before redirect")
+  debug_assert(mid_same_before > 1.0 && mid_same_before < 99.0, "w_same must be mid-flight before same-target go")
 
-  let said_before = ways_said()
   t.by_hand(fn() {
-    let at = n.cause_at()
     view::answering(fn() {
-      // Same target as the in-flight way: must NOT early-return and leave the old flight alive.
-      w_same.go(n, 100.0, tween(300.0, ease=ui::Ease::Linear))
-      // Distinct from != to while targeting the same destination: must brake and snap to `to`.
-      w_put_same.put_at(n, 10.0, 100.0, tween(300.0, ease=ui::Ease::Linear), at)
+      w_redir.go(n, 200.0, tween(240.0, ease=ui::Ease::Out))
+      w_same.go(n, 100.0, tween(240.0, ease=ui::Ease::Out))
     })
   })
-  debug_assert(ways_said() == said_before, "braking in-flight ways inside answering must not call Way::go")
-  debug_assert(w_same.value_at(t.time()) == 100.0 && w_same.ends_at() == -1.0 && !w_same.goes(n), "in-flight go with same target must snap immediately to 100.0")
-  debug_assert(w_put_same.value_at(t.time()) == 100.0 && w_put_same.ends_at() == -1.0 && !w_put_same.goes(n), "in-flight put_at must snap immediately to 100.0")
-  debug_assert(n.owned_count() < owned_mid, "cancelled end moments must drop their owned callbacks")
-  t.draw()
-  t.assert_idle()
-  t.run_for(500.0)
-  debug_assert(w_same.end_count() == 0 && w_put_same.end_count() == 0, "cancelled flights must not emit end notifications")
+  debug_assert(w_redir.target() == 200.0 && w_redir.goes(n) && w_redir.ends_at() > 0.0 && w_redir.value_at(t.time()) < 199.0, "redirected go inside answering must keep animating")
+  debug_assert(w_same.target() == 100.0 && w_same.goes(n) && w_same.ends_at() > 0.0 && w_same.value_at(t.time()) < 99.0, "same-target go inside answering must not snap or cancel")
 
-  // Axis registered before answering must remain usable for subsequent normal motion.
-  t.by_hand(fn() {
-    w_same.go(n, 0.0, spring(ratio=0.9, stiffness=300.0), marks_turn=true)
-  })
-  t.run_for(40.0)
-  debug_assert(w_same.ends_at() > 0.0 && w_same.value_at(t.time()) < 100.0 && w_same.value_at(t.time()) > 0.0, "post-answering go must animate normally")
-  t.run_for(1500.0)
-  debug_assert(w_same.value_at(t.time()) == 0.0 && w_same.end_count() == 1, "post-answering go must reach 0.0 and fire end once (val=\{w_same.value_at(t.time())}, end_count=\{w_same.end_count()}, ends_at=\{w_same.ends_at()}, now=\{t.time()})")
-  t.dispose()
-  ui::set_reduced_motion(None)
-}
-
-test "node_way: scrolls_reused key swap snaps row ways silently, later user toggle animates" {
-  ui::set_reduced_motion(Some(false))
-  let keys : Array[Int] = []
-  for i in 0..<40 { keys.push(i) }
-  let place : view::ListPlace[Int] = view::ListPlace::new()
-  let sc = view::Scroll::list()
-  let clicked = signals::signal(false)
-  let ways_on_reuse : Array[(NodeWay, NodeWay, NodeWay, view::View)] = []
-  let reused_count = signals::ref_new(0)
-  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = root.box(fn(list : view::View) -> Unit {
-      list.fill()
-      list.scrolls_reused(sc, fn() { keys }, fn(row : view::View, key : () -> Int) -> Unit {
-        row.height(40.0).row(true)
-        let w_go = NodeWay::new(if signals::untracked(key) % 2 == 0 { 0.0 } else { 1.0 })
-        let w_ms = NodeWay::new(if signals::untracked(key) % 2 == 0 { 0.0 } else { 1.0 })
-        let w_from = NodeWay::new(if signals::untracked(key) % 2 == 0 { 0.0 } else { 1.0 })
-        row.reacts(fn() { (key(), clicked.get()) }, at_start=false, fn(st) {
-          let (k, on) = st
-          let target = if (k % 2 == 1) || on { 1.0 } else { 0.0 }
-          w_go.go(row, target, tween(200.0, ease=ui::Ease::Out))
-          w_ms.go_ms(row, target, 200.0, ease=ui::Ease::Out)
-          w_from.go_from(row, 1.0 - target, target, tween(200.0, ease=ui::Ease::Out))
-        })
-        let _ = row.alpha(view::Live::By(fn() -> Double {
-          let _ = w_go.shown(row)
-          let _ = w_ms.shown(row)
-          let _ = w_from.shown(row)
-          1.0
-        }))
-        row.on_reused(fn() {
-          reused_count.v += 1
-          ways_on_reuse.push((w_go, w_ms, w_from, row))
-        })
-        let _ = <ui::Text in={row} size={14.0} text_by=>{"Row \{key()}"} />
-      }, est_by=fn() { 40.0 }, place~)
-    })
-  }, w=280.0, h=200.0)
-  t.run_for(200.0)
-  t.assert_idle()
-
-  let said_before = ways_said()
-  // Scroll far enough to guarantee recycled slots take new keys with flipped parity.
-  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
-  t.by_hand(fn() {
-    sc.put(sc.at(tree) + 40.0 * 9.0)
-  })
-  t.draw()
-  debug_assert(reused_count.v > 0, "expected recycled rows during scroll jump")
-  debug_assert(ways_said() == said_before, "scrolls_reused key swap must not launch NodeWay animations (delta=\{ways_said() - said_before})")
-  for entry in ways_on_reuse {
-    let (w_go, w_ms, w_from, row) = entry
-    debug_assert(w_go.ends_at() == -1.0 && !w_go.goes(row), "reused row w_go must settle with no flight")
-    debug_assert(w_ms.ends_at() == -1.0 && !w_ms.goes(row), "reused row w_ms must settle with no flight")
-    debug_assert(w_from.ends_at() == -1.0 && !w_from.goes(row), "reused row w_from must settle with no flight")
-  }
-  t.assert_idle()
-
-  // After recycling settles, a normal user state change must still animate.
-  let said_click = ways_said()
-  clicked.set(true)
-  t.draw()
-  debug_assert(ways_said() > said_click, "user toggle after reuse must launch NodeWay animation")
   t.run_for(60.0)
-  let mut saw_mid = false
-  for entry in ways_on_reuse {
-    let (w_go, _, _, row) = entry
-    let v = w_go.shown(row)
-    if w_go.ends_at() > 0.0 && v > 0.05 && v < 0.95 {
-      saw_mid = true
-    }
-  }
-  debug_assert(saw_mid, "expected at least one even-keyed row animating mid-flight after user toggle")
-  t.run_for(250.0)
+  let mid_redir_after = w_redir.shown(n)
+  let mid_same_after = w_same.shown(n)
+  debug_assert(mid_redir_after > mid_redir_before && mid_redir_after < 199.0, "w_redir must advance smoothly after redirect, got \{mid_redir_after}")
+  debug_assert(mid_same_after > mid_same_before && mid_same_after < 99.0, "w_same must advance smoothly after same-target go, got \{mid_same_after}")
+
+  t.run_for(400.0)
+  debug_assert(w_redir.shown(n) == 200.0 && w_same.shown(n) == 100.0, "both ways must settle at targets")
+  debug_assert(w_redir.end_count() == 1 && w_same.end_count() == 1, "each way must settle once")
   t.assert_idle()
   t.dispose()
   ui::set_reduced_motion(None)
 }
 
-test "node_way: answering(within=row) snaps row ways while unheld sibling still animates" {
+test "hover_fade and hover_fade_keyed still snap immediately inside view::answering" {
   ui::set_reduced_motion(Some(false))
-  let trigger = signals::signal(0)
-  let row_sig = signals::signal(0)
-  let sib_sig = signals::signal(0)
-  let row_way = NodeWay::new(0.0)
-  let sib_way = NodeWay::new(0.0)
-  let row_saw_answering = signals::ref_new(false)
-  let sib_saw_answering = signals::ref_new(true)
-  let row_ref : Array[view::View] = []
-  let child_ref : Array[view::View] = []
-  let sib_ref : Array[view::View] = []
+  let active = signals::signal(false)
+  let keyed_active = signals::signal(false)
+  let row_key = signals::signal("row-a")
+  let fade_ref : Array[() -> Double] = []
+  let keyed_ref : Array[() -> Double] = []
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = root.box(fn(row : view::View) -> Unit {
-      row_ref.push(row)
-      let _ = row.box(fn(child : view::View) -> Unit {
-        child_ref.push(child)
-        child.reacts(fn() { row_sig.get() }, at_start=false, fn(v) {
-          row_saw_answering.v = view::answering_now()
-          row_way.go(child, v.to_double() * 50.0, tween(200.0, ease=ui::Ease::Out))
-        })
-        let _ = child.alpha(view::Live::By(fn() -> Double {
-          let _ = row_way.shown(child)
-          1.0
-        }))
-      })
-    })
-    let _ = root.box(fn(sib : view::View) -> Unit {
-      sib_ref.push(sib)
-      sib.reacts(fn() { sib_sig.get() }, at_start=false, fn(v) {
-        sib_saw_answering.v = view::answering_now()
-        sib_way.go(sib, v.to_double() * 50.0, tween(200.0, ease=ui::Ease::Out))
-      })
-      let _ = sib.alpha(view::Live::By(fn() -> Double {
-        let _ = sib_way.shown(sib)
-        1.0
-      }))
-    })
-    root.reacts(fn() { trigger.get() }, at_start=false, fn(_) {
-      // Runs inside Tree::at_cause (cause_open > 0): hold `row` as answered for the rest of this cause;
-      // mutate both `row_sig` and `sib_sig` outside the answering closure.
-      let row = row_ref[0]
-      view::answering(within=row, fn() { () })
-      row_sig.set(1)
-      sib_sig.set(1)
-    })
+    let f = hover_fade(root, fn() { active.get() }, duration_ms=200.0)
+    let kf = hover_fade_keyed(root, fn() { row_key.get() }, fn() { keyed_active.get() }, duration_ms=200.0)
+    fade_ref.push(f)
+    keyed_ref.push(kf)
+    let _ = root.alpha(view::Live::By(fn() -> Double {
+      let _ = f()
+      let _ = kf()
+      1.0
+    }))
   }, w=200.0, h=100.0)
+  let fade = fade_ref[0]
+  let keyed_fade = keyed_ref[0]
   t.draw()
-  let child = child_ref[0]
-  let sib = sib_ref[0]
+  debug_assert(fade() == 0.0 && keyed_fade() == 0.0, "initial fades must start at 0.0")
 
   t.by_hand(fn() {
-    trigger.set(1)
+    view::answering(fn() {
+      active.set(true)
+      keyed_active.set(true)
+    })
   })
   t.draw()
-  debug_assert(row_saw_answering.v, "descendant inside answering(within=row) must observe answering_now() == true")
-  debug_assert(!sib_saw_answering.v, "sibling outside answering(within=row) must observe answering_now() == false")
-  debug_assert(row_way.target() == 50.0 && row_way.value_at(t.time()) == 50.0 && row_way.ends_at() == -1.0 && !row_way.goes(child), "held row descendant way must snap silently")
-  debug_assert(sib_way.target() == 50.0 && sib_way.ends_at() > 0.0, "unheld sibling way must animate")
-  debug_assert(!view::answer_marks_left(), "no answer marks left after cause")
+  debug_assert(fade() == 1.0, "hover_fade must still snap to 1.0 inside view::answering")
+  debug_assert(keyed_fade() == 1.0, "hover_fade_keyed must still snap to 1.0 inside view::answering")
+  t.assert_idle()
 
-  t.run_for(50.0)
-  let mid = sib_way.shown(sib)
-  debug_assert(mid > 2.0 && mid < 48.0, "sibling must be mid-flight at 50ms, got \{mid}")
+  t.by_hand(fn() {
+    active.set(false)
+    keyed_active.set(false)
+  })
+  t.run_for(60.0)
+  let mid_fade = fade()
+  let mid_keyed = keyed_fade()
+  debug_assert(mid_fade > 0.0 && mid_fade < 1.0, "hover_fade must animate outside view::answering, got \{mid_fade}")
+  debug_assert(mid_keyed > 0.0 && mid_keyed < 1.0, "hover_fade_keyed must animate outside view::answering, got \{mid_keyed}")
+
   t.run_for(250.0)
-  debug_assert(sib_way.shown(sib) == 50.0 && sib_way.end_count() == 1, "sibling must settle at 50.0")
+  debug_assert(fade() == 0.0 && keyed_fade() == 0.0, "both fades must settle at 0.0")
   t.assert_idle()
   t.dispose()
   ui::set_reduced_motion(None)
