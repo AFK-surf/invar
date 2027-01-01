@@ -1583,25 +1583,37 @@ static void test_live_webview2_e2e(void) {
     }
     printf("  live unbridged environment: state %d (%llu ms)\n", unbridged_env_state, GetTickCount64() - t_uenv);
     CHECK(unbridged_env_state == 2 && unbridged_env != NULL);
-    ComPtr<ICoreWebView2Controller> site_ctrl;
-    ComPtr<ICoreWebView2> site_web;
-    bool site_created = false;
+    struct SiteCreateState {
+      bool done = false;
+      bool abandoned = false;
+      ComPtr<ICoreWebView2Controller> ctrl;
+      ComPtr<ICoreWebView2> web;
+    };
+    auto site_st = std::make_shared<SiteCreateState>();
     CHECK(unbridged_env != NULL && SUCCEEDED(unbridged_env->CreateCoreWebView2Controller(
         site_hwnd,
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [&site_ctrl, &site_web, &site_created](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
-              if (SUCCEEDED(r) && c) {
-                site_ctrl = c;
-                c->get_CoreWebView2(&site_web);
+            [site_st](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
+              if (site_st->abandoned) {
+                if (c) c->Close();
+                return S_OK;
               }
-              site_created = true;
+              if (SUCCEEDED(r) && c) {
+                site_st->ctrl = c;
+                c->get_CoreWebView2(&site_st->web);
+              }
+              site_st->done = true;
               return S_OK;
             }).Get())));
     ULONGLONG dl = GetTickCount64() + 15000;
-    while (!site_created && GetTickCount64() < dl) {
+    while (!site_st->done && GetTickCount64() < dl) {
       drain_calls_and_messages();
-      if (!site_created) wait_for_ui_event(10);
+      if (!site_st->done) wait_for_ui_event(10);
     }
+    if (!site_st->done) site_st->abandoned = true;
+    ComPtr<ICoreWebView2Controller> site_ctrl = site_st->ctrl;
+    ComPtr<ICoreWebView2> site_web = site_st->web;
+    bool site_created = site_st->done;
     CHECK(site_created && site_ctrl != NULL && site_web != NULL);
     if (site_ctrl && site_web) {
       RECT rc = {0, 0, 400, 300};
@@ -2050,9 +2062,9 @@ static void test_live_webview2_e2e(void) {
       site_web.Reset();
       site_ctrl->Close();
       site_ctrl.Reset();
-      DestroyWindow(site_hwnd);
-      drain_calls_and_messages();
     }
+    if (site_hwnd) DestroyWindow(site_hwnd);
+    drain_calls_and_messages();
   }
 
   // E. Cleanup persistent test partition.
@@ -3407,21 +3419,33 @@ static void test_live_secondary_window_webview_place(void) {
     if (hw1) DestroyWindow(hw1);
     return;
   }
-  ComPtr<ICoreWebView2CompositionController> cc;
-  bool cc_done = false;
+  struct CompCreateState {
+    bool done = false;
+    bool abandoned = false;
+    ComPtr<ICoreWebView2CompositionController> cc;
+  };
+  auto cc_st = std::make_shared<CompCreateState>();
   CHECK(SUCCEEDED(e3->CreateCoreWebView2CompositionController(
       hw0,
       Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
-          [&cc, &cc_done](HRESULT r, ICoreWebView2CompositionController *c) -> HRESULT {
-            if (SUCCEEDED(r) && c) cc = c;
-            cc_done = true;
+          [cc_st](HRESULT r, ICoreWebView2CompositionController *c) -> HRESULT {
+            if (cc_st->abandoned) {
+              ComPtr<ICoreWebView2Controller> late;
+              if (c && SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&late))) && late) late->Close();
+              return S_OK;
+            }
+            if (SUCCEEDED(r) && c) cc_st->cc = c;
+            cc_st->done = true;
             return S_OK;
           }).Get())));
   ULONGLONG dl = GetTickCount64() + 15000;
-  while (!cc_done && GetTickCount64() < dl) {
+  while (!cc_st->done && GetTickCount64() < dl) {
     drain_calls_and_messages();
-    if (!cc_done) wait_for_ui_event(10);
+    if (!cc_st->done) wait_for_ui_event(10);
   }
+  if (!cc_st->done) cc_st->abandoned = true;
+  ComPtr<ICoreWebView2CompositionController> cc = cc_st->cc;
+  bool cc_done = cc_st->done;
   CHECK(cc_done && cc != NULL);
   if (cc) {
     D3D_FEATURE_LEVEL fl;
@@ -9396,32 +9420,39 @@ static void test_win_web_ensure_com(void) {
         }
       };
 
-      std::atomic<bool> ctrl_done{false};
-      std::atomic<HRESULT> ctrl_cb_hr{E_FAIL};
+      struct EnvCreateState {
+        std::atomic<bool> done{false};
+        std::atomic<bool> abandoned{false};
+        std::atomic<HRESULT> hr{E_FAIL};
+      };
+      auto ctrl_st = std::make_shared<EnvCreateState>();
       auto ctrl_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
-            ctrl_cb_hr.store(r);
-            ctrl_done.store(true);
+          [ctrl_st](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            if (ctrl_st->abandoned.load()) return S_OK;
+            ctrl_st->hr.store(r);
+            ctrl_st->done.store(true);
             return S_OK;
           });
       HRESULT ctrl_hr = CreateCoreWebView2EnvironmentWithOptions(runtime_dir(), ctrl_dir.c_str(), nullptr, ctrl_cb.Get());
-      if (SUCCEEDED(ctrl_hr)) pump_until(ctrl_done, 15000);
+      if (SUCCEEDED(ctrl_hr)) pump_until(ctrl_st->done, 15000);
+      if (!ctrl_st->done.load()) ctrl_st->abandoned.store(true);
       RemoveDirectoryW(ctrl_dir.c_str());
 
       // Now call win_create_env with an invalid user-data path so no browser subprocess is needed.
-      std::atomic<bool> env_done{false};
-      std::atomic<HRESULT> env_cb_hr{E_FAIL};
+      auto env_st = std::make_shared<EnvCreateState>();
       auto env_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
-            env_cb_hr.store(r);
-            env_done.store(true);
+          [env_st](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            if (env_st->abandoned.load()) return S_OK;
+            env_st->hr.store(r);
+            env_st->done.store(true);
             return S_OK;
           });
       HRESULT env_hr = win_create_env(L"NUL\\invar-no-such-dir", nullptr, env_cb.Get());
       if (SUCCEEDED(env_hr)) {
-        pump_until(env_done, 15000);
-        CHECK(env_done.load());
-        CHECK(env_cb_hr.load() != CO_E_NOTINITIALIZED);
+        pump_until(env_st->done, 15000);
+        if (!env_st->done.load()) env_st->abandoned.store(true);
+        CHECK(env_st->done.load());
+        CHECK(env_st->hr.load() != CO_E_NOTINITIALIZED);
       } else {
         CHECK(env_hr != CO_E_NOTINITIALIZED);
       }
@@ -9432,8 +9463,8 @@ static void test_win_web_ensure_com(void) {
       CHECK(CoInitializeEx(NULL, COINIT_MULTITHREADED) == RPC_E_CHANGED_MODE);
       printf("win_views_cookie_test: ensure_com uninit apt_hr=0x%08lx ctrl=0x%08lx ctrl_cb=0x%08lx(done=%d) "
              "env=0x%08lx env_cb=0x%08lx(done=%d) apt=%d qual=%d\n",
-             (unsigned long)apt_hr, (unsigned long)ctrl_hr, (unsigned long)ctrl_cb_hr.load(), ctrl_done.load() ? 1 : 0,
-             (unsigned long)env_hr, (unsigned long)env_cb_hr.load(), env_done.load() ? 1 : 0, (int)apt, (int)qual);
+             (unsigned long)apt_hr, (unsigned long)ctrl_hr, (unsigned long)ctrl_st->hr.load(), ctrl_st->done.load() ? 1 : 0,
+             (unsigned long)env_hr, (unsigned long)env_st->hr.load(), env_st->done.load() ? 1 : 0, (int)apt, (int)qual);
 
       ctrl_cb.Reset();
       env_cb.Reset();
