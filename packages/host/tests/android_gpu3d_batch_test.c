@@ -129,7 +129,32 @@ static void JNICALL call_void(JNIEnv *e, jclass c, jmethodID m, ...) {
   va_end(ap);
 }
 static jboolean JNICALL thrown(JNIEnv *e) { return JNI_FALSE; }
-static const struct JNINativeInterface_ table = {.CallStaticVoidMethod = call_void, .ExceptionCheck = thrown};
+static int32_t g3d_sync_calls;
+static JNIEnv env;
+static void *run_gl_sync_job_thread(void *arg) {
+  jlong job_ptr = (jlong)(intptr_t)arg;
+  Java_dev_invar_Native_glSyncBegan(&env, NULL, job_ptr);
+  Java_dev_invar_Native_glSyncRun(&env, NULL, job_ptr, JNI_FALSE);
+  Java_dev_invar_Native_glSyncFinish(&env, NULL, job_ptr, JNI_FALSE);
+  return NULL;
+}
+static jint JNICALL call_int(JNIEnv *e, jclass c, jmethodID m, ...) {
+  (void)e;
+  (void)c;
+  if (m != m_gl_sync_job) return 0;
+  va_list ap;
+  va_start(ap, m);
+  jlong job_ptr = va_arg(ap, jlong);
+  (void)va_arg(ap, jint);
+  va_end(ap);
+  g3d_sync_calls++;
+  pthread_t th;
+  if (pthread_create(&th, NULL, run_gl_sync_job_thread, (void *)(intptr_t)job_ptr) != 0) return GL_SYNC_REFUSED;
+  pthread_join(th, NULL);
+  return GL_SYNC_DONE;
+}
+static const struct JNINativeInterface_ table = {
+    .CallStaticVoidMethod = call_void, .CallStaticIntMethod = call_int, .ExceptionCheck = thrown};
 static JNIEnv env = &table;
 static jint JNICALL get_env(JavaVM *v, void **out, jint version) {
   *out = &env;
@@ -202,9 +227,11 @@ static int render_pass(int64_t dev, int64_t rt, const void *pass, int64_t len, v
   if (after_pass) after_pass();
   return MB_GPU3D_OK;
 }
+static const char *backend_name(void) { return "GLES3"; }
 static mb_gpu3d_host_api gpu = {
     .struct_size = sizeof gpu,
     .version = 1,
+    .backend_name = backend_name,
     .free_fn = free_said,
     .device_adopt = adopt,
     .device_caps = caps,
@@ -515,6 +542,37 @@ int main(void) {
   CHECK(!gl3d_run(&update) && did_say("] ") && !in_batch && gl3d_batch_off && freed == 1);
   CHECK(gl3d_run(&update) && did_say("u3 "));
   one_thread = 0;
+
+  // Two-thread MB_GL3D_SYNC output copy-out: G3_NAME, G3_MEMORY, and G3_COUNTS.
+  begin_again();
+  mbview_cls = (jclass)&a_context;
+  m_gl_sync_job = (jmethodID)&g3d_sync_calls;
+  g3d_sync_calls = 0;
+  CHECK(pass_in(7, 1, 32, MB_GPU3D_TARGET_DEPTH, 1, 0) && drain());
+  static const uint8_t tex_px[2 * 2 * 4] = {0};
+  CHECK(mb_host_gpu3d_texture_create(1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 1, tex_px, sizeof tex_px));
+  CHECK(drain());
+  char bname[16];
+  memset(bname, 'z', sizeof bname);
+  CHECK(mb_host_gpu3d_backend_name(bname, (int32_t)sizeof bname) == 5);
+  CHECK(memcmp(bname, "gles3", sizeof "gles3") == 0 && bname[6] == 'z');
+  memset(bname, 'z', sizeof bname);
+  CHECK(mb_host_gpu3d_backend_name(bname, 6) == 5);
+  CHECK(memcmp(bname, "gles3", sizeof "gles3") == 0 && bname[6] == 'z');
+  memset(bname, 'z', sizeof bname);
+  CHECK(mb_host_gpu3d_backend_name(bname, 5) == 0 && bname[0] == 'z');
+  CHECK(mb_host_gpu3d_backend_name(NULL, 16) == 0);
+  CHECK(mb_host_gpu3d_backend_name(bname, 0) == 0);
+  CHECK(mb_host_gpu3d_rt_mem_bytes() == (uint64_t)(32u * 32u * 4u));
+  int32_t counts[5] = {-1, -1, -1, -1, -1};
+  mb_host_gpu3d_live_counts(counts);
+  CHECK(counts[0] == 3 && counts[1] == 1 && counts[2] == 1 && counts[3] == 4 && counts[4] == 1);
+  CHECK(g3d_sync_calls == 7);
+  mb_host_gpu3d_texture_destroy(1);
+  mb_host_layer_destroy(7);
+  CHECK(drain());
+  mbview_cls = NULL;
+  m_gl_sync_job = NULL;
 
   static char with[4000], without[4000];
   batches = 0;
