@@ -8184,12 +8184,17 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       ring_count = ((bb >> vb_ring_count_shift) & vb_ring_count_most.to_int64()).to_int()
     }
     has_shapes = (bb & vb_has_shapes) != 0L
+    if s != 1.0 {
+      self.transform_insts_clip(i0, self.ninst, x, y, s, s, 0.0, 0.0, clip_top())
+    }
+    // A fill normally follows its shadows. Offer only the last ground,
+    // after composition, whether its block was fresh or played again.
+    if (s != 1.0 || a != 1.0) && block.ground_n > 0 && i0 + block.ground_n <= self.ninst {
+      self.fill_changes.note(presented, self.inst, i0 + block.ground_n - 1)
+    }
   } else {
     self.scale = prev_scale
     words_zoom.v = prev_zoom
-  }
-  if s != 1.0 {
-    self.transform_insts_clip(i0, self.ninst, x, y, s, s, 0.0, 0.0, clip_top())
   }
   // (what the frame drew before it round where it says, larger, over its ground: View::magnifies; drawn anew each
   // frame, as a field is: no row it is in kept, nor a list drawn whole as one it is in)

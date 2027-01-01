@@ -1,0 +1,164 @@
+// One host takes the frame with the grounds noted, one without. Compare
+// what each host draws now and the exact input kept for the next diff.
+fn fc_frame(
+  a : Damage,
+  b : Damage,
+  fills : FillChanges,
+  f : FixedArray[Float],
+  track~ : Bool = false,
+  groups~ : Bool = false,
+  known~ : Array[(Double, Double, Double, Double)] = [],
+  fast~ : Bool = false,
+) -> Int {
+  let n = f.length() / inst_size
+  let ref = copy_frame(f)
+  fills.clear()
+  for k in 0..<n { fills.note(a, f, k) }
+  // An empty worklist distinguishes an early whole frame from one reached by comparing units.
+  if fast { a.scratch_diff.clear() }
+  let pa = a.next_taking(f, n, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups~, track_step=track, shift_ok=true, known~, fills~)
+  let pb = b.next_taking(ref, n, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups~, track_step=track, shift_ok=true, known~)
+  debug_assert(msx_same_parts(pa, pb), "parts " + msx_show(pa) + " vs " + msx_show(pb))
+  debug_assert(msx_same_shift(a.shift(), b.shift()), "shift")
+  debug_assert(a.why() == b.why() && a.whole_reason() == b.whole_reason(), "whole reason")
+  debug_assert(a.step_known == b.step_known && a.step_far == b.step_far && a.step_ink == b.step_ink, "pace")
+  debug_assert(a.n == b.n && a.prev_owned == b.prev_owned && a.prev_grouped == b.prev_grouped &&
+    msx_same_floats(a.prev, b.prev, b.n * inst_size), "kept frame")
+  if fast {
+    debug_assert(cr_whole(pa) && a.scratch_diff.is_empty() && !b.scratch_diff.is_empty(), "whole before comparing units")
+  } else if !groups && !b.scratch_diff.is_empty() && b.whole_reason() == 4 {
+    debug_assert(!a.scratch_diff.is_empty(), "ordinary whole diff")
+  }
+  let (sa, na) = a.occlude(f, n, msx_w, msx_h)
+  let (sb, nb) = b.occlude(ref, n, msx_w, msx_h)
+  debug_assert(na == nb && msx_same_floats(sa, sb, nb * inst_size), "shown frame")
+  na
+}
+
+fn fc_tiles(alpha : Float, width~ : Double = 188.0, mark~ : Double = 0.2) -> FixedArray[Float] {
+  let a = make_floats(5 * inst_size, f0)
+  msx_box(a, 0, 30.0, 20.0, 16.0, 16.0, c=mark)
+  for i in 0..<4 {
+    let k = i + 1
+    msx_box(a, k, 4.0 + 200.0 * (i % 2).to_double(), 4.0 + 300.0 * (i / 2).to_double(), width, 288.0)
+    a[k * inst_size + 11] = alpha
+  }
+  a
+}
+
+test "fill changes: fade, stop, local edit, resize, cover and reveal keep identical history" {
+  let a = Damage::new()
+  let b = Damage::new()
+  let fills = FillChanges::new()
+  fc_frame(a, b, fills, fc_tiles(0.5f))
+  fc_frame(a, b, fills, fc_tiles(0.7f), fast=true)
+  fc_frame(a, b, fills, fc_tiles(0.7f))
+  debug_assert(a.why() == 0 && a.scratch_diff.is_empty(), "stopped on the very next frame")
+  fc_frame(a, b, fills, fc_tiles(0.7f, mark=0.6))
+  debug_assert(a.whole_reason() == 0 && a.scratch_diff.length() == 1, "one small edit")
+  fc_frame(a, b, fills, fc_tiles(0.7f, width=177.0), fast=true)
+  debug_assert(fc_frame(a, b, fills, fc_tiles(1.0f), fast=true) == 4, "mark covered")
+  debug_assert(fc_frame(a, b, fills, fc_tiles(0.6f), fast=true) == 5, "mark revealed")
+  fc_frame(a, b, fills, fc_tiles(0.5f), track=true)
+  fc_frame(a, b, fills, fc_tiles(0.5f, mark=0.4), track=true)
+  debug_assert(a.step() is Some(_), "still tracking small steps")
+  fc_frame(a, b, fills, fc_tiles(0.8f), known=[(0.0, 0.0, 2.0, 3.0)])
+  for d in [a, b] { d.mark_atlas_rect_dirty(0.0, 0.0, 5.0, 5.0) }
+  fc_frame(a, b, fills, fc_tiles(0.7f))
+  for d in [a, b] { d.mark_tex_dirty(12582915) }
+  fc_frame(a, b, fills, fc_tiles(0.6f))
+  for d in [a, b] { d.tell(true) }
+  fc_frame(a, b, fills, fc_tiles(0.5f))
+  debug_assert(a.told() == b.told() && !a.seen.is_empty(), "diagnostics still list the changed units")
+  for d in [a, b] { d.tell(false) }
+  fc_frame(a, b, fills, fc_tiles(0.7f), fast=true)
+  fc_frame(a, b, fills, fc_tiles(0.8f), known=[(0.0, 0.0, msx_w, msx_h)])
+  debug_assert(a.whole_reason() == 3, "known damage supplied by the caller")
+}
+
+test "fill changes: a different row at each index can still move as one span or a list" {
+  let a = Damage::new()
+  let b = Damage::new()
+  let fills = FillChanges::new()
+  for frame in 0..<3 {
+    let f = make_floats(10 * inst_size, f0)
+    for i in 0..<10 {
+      msx_box(f, i, 4.0, 4.0 + (i * 60 - frame).to_double(), 392.0, 52.0)
+      f[i * inst_size + 11] = (0.2 + 0.04 * (i + frame).to_double()).to_float()
+    }
+    fc_frame(a, b, fills, f)
+    if frame > 0 {
+      debug_assert(fills.area > msx_w * msx_h * whole_share, "more than half changed at the same indices")
+      debug_assert(a.shift() is Some(_), "cross-index span retained")
+    }
+  }
+  for d in [a, b] { msx_set_rows(d, 1) }
+  fc_frame(a, b, fills, msx_list_frame(0.0, 0.0), groups=true)
+  fc_frame(a, b, fills, msx_list_frame(0.0, -15.5), groups=true)
+  debug_assert(a.shift() is Some(_), "grouped list shift retained")
+  fc_frame(a, b, fills, fc_tiles(0.7f))
+  fc_frame(a, b, fills, fc_tiles(0.6f), fast=true)
+}
+
+test "fill changes: no credit for overlaps, late transforms or complex units in either frame" {
+  let fills = FillChanges::new()
+  let d = Damage::new()
+  d.next_taking(fc_tiles(0.4f), 5, msx_w, msx_h, 1.0, 0.0, 0.0, 0.0)
+  let f = fc_tiles(0.8f)
+  for _ in 0..<8 { fills.note(d, f, 1) }
+  fills.note(d, f, 4)
+  debug_assert(fills.known(d, f, 5) is None, "two disjoint corners counted once")
+  fills.clear()
+  for i in 0..<5 { fills.note(d, f, i) }
+  let moved = copy_frame(f)
+  moved[2 * inst_size] = moved[inst_size]
+  debug_assert(fills.known(d, moved, 5) is None, "overlap introduced after drawing")
+  for slot in [5, 20, 21, 24, 27, 32, 35, 44, 47, 53, 59] {
+    for old in [false, true] {
+      let a = Damage::new()
+      let b = Damage::new()
+      let first = fc_tiles(0.4f)
+      let second = fc_tiles(0.8f)
+      let other = if old { first } else { second }
+      other[slot] = if slot == 5 { 5.0f } else if slot == 20 { 4194305.0f } else { 2.0f }
+      fc_frame(a, b, fills, first)
+      fc_frame(a, b, fills, second)
+      fc_frame(a, b, fills, fc_tiles(0.8f))
+    }
+  }
+}
+
+test "fill changes: the final disjoint area must exceed half, with no incompatible unit" {
+  let d = Damage::new()
+  let fills = FillChanges::new()
+  let first = make_floats(2 * inst_size, f0)
+  msx_box(first, 0, 0.0, 0.0, msx_w, msx_h)
+  msx_box(first, 1, 0.0, 0.0, 16.0, 16.0)
+  let f = copy_frame(first)
+  d.next_taking(first, 2, msx_w, msx_h, 1.0, 0.0, 0.0, 0.0)
+  f[11] = 0.5f
+  f[2] = (msx_w * 0.5).to_float()
+  fills.note(d, f, 0)
+  debug_assert(fills.area == msx_w * msx_h * 0.5 && fills.known(d, f, 2) is None, "exactly half")
+  f[2] = msx_w.to_float()
+  fills.clear()
+  fills.note(d, f, 0)
+  debug_assert(fills.known(d, f, 2) is Some(_), "full window")
+  debug_assert(fills.known(d, f, 1) is None, "different count")
+  for kind in [5, 8, 11, 13, 14, 15, 17] {
+    f[inst_size + 5] = Float::from_int(kind)
+    debug_assert(fills.known(d, f, 2) is None, "unrelated special unit")
+  }
+  f[inst_size + 5] = f0
+  for slot in [0, 2, 11, 18, 36] {
+    let bad = copy_frame(f)
+    bad[slot] = if slot == 18 { 50.0f } else if slot == 36 { 4.0f } else { Float::from_bits(0x7f800000) }
+    fills.clear()
+    fills.note(d, bad, 0)
+    debug_assert(fills.area == 0.0, "clipped, asymmetric or non-finite")
+  }
+  fills.clear()
+  fills.note(d, f, 0)
+  f[2] = 50.0f
+  debug_assert(fills.known(d, f, 2) is None, "shrank after drawing")
+}

@@ -1,0 +1,133 @@
+// A lower bound on the area of changed fills, collected as they are drawn.
+// Only the completed frame can certify it (an ancestor can transform the
+// ground again, a layer can replace it, or a group can take its place).
+pub struct FillChanges {
+  priv units : Array[Int]
+  priv mut top : Double
+  priv mut bottom : Double
+  priv mut right : Double
+  priv mut area : Double
+}
+
+pub fn FillChanges::new() -> FillChanges {
+  FillChanges::{ units: [], top: 0.0, bottom: 0.0, right: 0.0, area: 0.0 }
+}
+
+pub fn FillChanges::clear(self : FillChanges) -> Unit {
+  self.units.clear()
+  self.reset_rows()
+}
+
+fn FillChanges::reset_rows(self : FillChanges) -> Unit {
+  self.top = 0.0
+  self.bottom = 0.0
+  self.right = 0.0
+  self.area = 0.0
+}
+
+// Size or alpha differs in the first sixteen slots, so neither idle_cuts
+// nor paper_pair can trim this fill. Stay within the inscribed rectangle
+// even at the corners (1 - sqrt(1/2) < 0.30), the hard cut and the window.
+fn Damage::changed_fill(self : Damage, a : FixedArray[Float], k : Int, into : Rect) -> Bool {
+  let p = self.prev
+  let o = k * inst_size
+  guard a[o + 5] == f0 && p[o + 5] == f0 &&
+  (a[o + 11] != p[o + 11] || a[o + 2] != p[o + 2] || a[o + 3] != p[o + 3]) &&
+  a[o + 11] > f0 && a[o + 11] <= f1 && p[o + 11] > f0 && p[o + 11] <= f1 &&
+  a[o + 6] == f0 && a[o + 7] == f0 && p[o + 6] == f0 && p[o + 7] == f0 &&
+  place_told(a, o) && place_told(p, o) else { return false }
+  let r = a[o + 4]
+  guard r >= f0 && r == a[o + 36] && r == a[o + 37] && r == a[o + 38] && r == a[o + 39] &&
+  r + r <= a[o + 2] && r + r <= a[o + 3] else { return false }
+  let x = a[o].to_double()
+  let y = a[o + 1].to_double()
+  let x1 = x + a[o + 2].to_double()
+  let y1 = y + a[o + 3].to_double()
+  guard x >= a[o + 16].to_double() && y >= a[o + 17].to_double() &&
+  x1 <= a[o + 18].to_double() && y1 <= a[o + 19].to_double() else { return false }
+  let inset = 0.30 * r.to_double()
+  into.x0 = dmax(0.0, x + inset)
+  into.y0 = dmax(0.0, y + inset)
+  into.x1 = dmin(self.w, x1 - inset)
+  into.y1 = dmin(self.h, y1 - inset)
+  into.x0 < into.x1 && into.y0 < into.y1
+}
+
+/// Offer a ground just drawn, once its opacity and size have been applied.
+/// All earlier rows end above top. In this row all accepted boxes end left
+/// of right. Out-of-order or overlapping grounds can only lose coverage.
+pub fn FillChanges::note(self : FillChanges, d : Damage, inst : FixedArray[Float], k : Int) -> Unit {
+  guard d.has && !d.prev_grouped && k >= 0 && k < d.n && k < inst.length() / inst_size && k < d.prev.length() / inst_size else { return }
+  let r = d.scratch.dmg_now
+  if d.changed_fill(inst, k, r) && self.take(r) { self.units.push(k) }
+}
+
+fn FillChanges::take(self : FillChanges, r : Rect) -> Bool {
+  if r.y0 >= self.bottom {
+    self.top = self.bottom
+    self.right = 0.0
+  }
+  if r.y0 < self.top || r.x0 < self.right { return false }
+  self.right = r.x1
+  self.bottom = dmax(self.bottom, r.y1)
+  self.area += r.area()
+  true
+}
+
+// Both complete frames are checked before taking pointers. A nonzero
+// bit here (even negative zero) declines this proof. Check texture and
+// notch (20..23), both rounded cuts (24..27 and 44..47), turn and pivot (32..35)
+// and fades (52..59) in aligned pairs, including unused fade origins.
+unsafe fn fill_extras(p : Ptr, off : Int64) -> Int64 {
+  ptr_read_i64(p, off + 80L) | ptr_read_i64(p, off + 88L) |
+  ptr_read_i64(p, off + 96L) | ptr_read_i64(p, off + 104L) |
+  ptr_read_i64(p, off + 128L) | ptr_read_i64(p, off + 136L) |
+  ptr_read_i64(p, off + 176L) | ptr_read_i64(p, off + 184L) |
+  ptr_read_i64(p, off + 208L) | ptr_read_i64(p, off + 216L) |
+  ptr_read_i64(p, off + 224L) | ptr_read_i64(p, off + 232L)
+}
+
+// A span may pair different indices. Require that NONE of the selected
+// fills could be carried from ANY old unit (look_same implies an equal
+// canonical hash, a collision merely declines the shortcut). Thus even
+// after a shift, span_find_cut must redraw more than half the window.
+fn FillChanges::known(self : FillChanges, d : Damage, inst : FixedArray[Float], count : Int) -> Option[(Double, Double, Double, Double)] {
+  // Keep the same margin as the span impossibility proof.
+  let half = whole_share * d.w * d.h
+  let limit = dmax(half + 1.0, half * (1.0 + 1.0e-6))
+  guard self.area > limit &&
+  count == d.n && !d.prev_grouped && !d.telling && d.stale.is_empty() &&
+  d.dirty_tids.is_empty() && d.dirty_atlas.is_empty() &&
+  frame_fits(count, inst.length()) && frame_fits(count, d.prev.length()) else { return None }
+  let (keys, _, gen, stamp, mask) = d.scratch.list.own_ht_begin(self.units.length())
+  let r = d.scratch.dmg_now
+  let bounds = d.scratch.dmg_was
+  bounds.clear()
+  self.reset_rows()
+  for k in self.units {
+    guard k < count && d.changed_fill(inst, k, r) && self.take(r) else { return None }
+    bounds.add(r.x0, r.y0, r.x1, r.y1)
+    let key = span_hash_mix(canon_look_hash(inst, k))
+    let at = own_ht_find(keys, gen, stamp, mask, key)
+    keys[at] = key
+    gen[at] = stamp
+  }
+  guard self.area > limit else { return None }
+  let prev = d.prev
+  let pa = unsafe { fixed_array_data_ptr(prev) }
+  let pb = unsafe { fixed_array_data_ptr(inst) }
+  for k in 0..<count {
+    let o = k * inst_size
+    let kind = inst[o + 5]
+    let off = k.to_int64() * 256L
+    guard kind == prev[o + 5] && (kind == f0 || kind == f1 || kind == 2.0f) &&
+    unsafe { (fill_extras(pa, off) | fill_extras(pb, off)) == 0L } else { return None }
+    if kind == f0 {
+      let key = span_hash_mix(canon_look_hash(prev, k))
+      if gen[own_ht_find(keys, gen, stamp, mask, key)] == stamp { return None }
+    }
+  }
+  // Only after the disjoint *area* proves a whole diff can its bounds
+  // be submitted together. No gap between fills contributes to the proof.
+  Some((bounds.x0, bounds.y0, bounds.x1, bounds.y1))
+}
