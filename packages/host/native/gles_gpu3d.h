@@ -45,9 +45,28 @@ static int gl_layer_flip(int tid) {
 }
 
 static void gl3d_layer_written_2d(MBOffLayer *l) {
-  if (!l->top_down) return;
-  gl3d_rows(l, 0);
+  if (l->top_down) gl3d_rows(l, 0);
   mb_gpu3d_exec_invalidate_layer(&gl3d, l->id);
+}
+
+static int gl3d_retired;
+
+static void gl3d_retire_depth_layer(int id) {
+  if (id <= 0) return;
+  if (gl3d_batch_open) {
+    for (size_t i = 0; i < gl3d.rt_len; i++) {
+      if (gl3d.rts[i].layer_id == id) {
+        gl3d.rts[i].layer_id = -id;
+        gl3d_retired = 1;
+      }
+    }
+    return;
+  }
+  mb_gpu3d_exec_invalidate_layer(&gl3d, id);
+}
+
+static void gl3d_layer_destroyed(int id) {
+  gl3d_retire_depth_layer(id);
 }
 
 static void gl3d_dispose(MBOffLayer *l) {
@@ -58,7 +77,6 @@ static void gl3d_dispose(MBOffLayer *l) {
 // A failed batch may have left old or partial pixels. Dropping the bridge's wrapper alone would still let
 // the window sample them and a read back return them. Hide the layer immediately, even if the context is
 // away. A negative id holds its names for deletion on that context only, without allocating on failure.
-static int gl3d_retired;
 static void gl3d_remove_target(MBOffLayer *l, int id) {
   mb_gpu3d_exec_invalidate_layer(&gl3d, id);
   gl3d_dispose(l);
@@ -66,8 +84,12 @@ static void gl3d_remove_target(MBOffLayer *l, int id) {
 }
 
 static void gl3d_batch_lost_layer(int id) {
+  if (id <= 0) return;
   MBOffLayer *l = gl_layer_find(id);
-  if (!l || id <= 0) return;
+  if (!l) {
+    gl3d_retire_depth_layer(id);
+    return;
+  }
   gl3d_rows(l, 0);
   layer_changed(id);
   if (gl3d_batch_open) {
@@ -85,6 +107,17 @@ static void gl3d_collect_retired(int lost) {
     if (l->id >= 0) continue;
     if (lost) *l = gl_layers[--gl_layers_n];
     else gl3d_remove_target(l, -l->id);
+  }
+  if (!lost) {
+    for (size_t i = gl3d.rt_len; i > 0; --i) {
+      mb_gpu3d_rt_entry *e = &gl3d.rts[i - 1u];
+      if (e->layer_id >= 0) continue;
+      if (e->rt_handle > 0 && gl3d.api && gl3d.api->rt_destroy && gl3d.dev > 0)
+        gl3d.api->rt_destroy(gl3d.dev, e->rt_handle);
+      if (gl3d.rt_mem_bytes >= e->mem_bytes) gl3d.rt_mem_bytes -= e->mem_bytes;
+      else gl3d.rt_mem_bytes = 0;
+      gl3d.rts[i - 1u] = gl3d.rts[--gl3d.rt_len];
+    }
   }
   gl3d_retired = 0;
 }
@@ -296,14 +329,41 @@ static int gl3d_reads_ready(void *ready, int kind, int32_t id) {
 // `queued`: the caller ends the batch, and is told -1, with nothing done, of a pass that cannot go into one.
 static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len, int queued) {
   if (id <= 0 || id >= MB_LAYER_DEPTH_TEX - MB_LAYER_TEX || w <= 0 || h <= 0 ||
-      w > gl3d.caps.max_texture_dim || h > gl3d.caps.max_texture_dim || (flags & ~15)) return 0;
-  int depth = flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
+      w > gl3d.caps.max_texture_dim || h > gl3d.caps.max_texture_dim || (flags & ~31)) return 0;
+  int depth_only = !!(flags & MB_GPU3D_TARGET_DEPTH_ONLY);
+  if (depth_only && flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) return 0;
+  int depth = depth_only ? MB_GPU3D_FMT_DEPTH32_FLOAT
+                         : (flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE);
   int samples = flags & MB_GPU3D_TARGET_MSAA_4X ? 4 : 1;
-  int has_clear = 0, batch = 1;
-  if (!mb_gpu3d_pass_scan(data, len, w, h, depth, samples, MB_LAYER_TEX + id, &has_clear, gl3d_reads_ready, &batch))
-    return 0;
   int f16 = !!(flags & MB_GPU3D_TARGET_FLOAT16);
   int mips = (flags & MB_GPU3D_TARGET_MIPMAPS) && (w > 1 || h > 1);
+  int has_clear = 0, batch = 1;
+  if (!mb_gpu3d_pass_scan_ex(data, len, w, h, depth, samples, depth_only, MB_LAYER_TEX + id, &has_clear,
+                             gl3d_reads_ready, &batch))
+    return 0;
+  if (depth_only) {
+    MBOffLayer *old_l = gl_layer_find(id);
+    batch = batch && !old_l && mb_gpu3d_exec_rt_depth_ready(&gl3d, id, w, h, depth) && gl3d_batch_begin();
+    if (!batch && queued) return -1;
+    mb_gpu3d_host_texture target = gl3d_texture(0, w, h, MB_GPU3D_FMT_NONE, 1);
+    int ok = mb_gpu3d_exec_pass(&gl3d, id, &target, 0, depth, 1, data, len, gl3d_lookup, NULL, NULL);
+    if (batch && !queued && !gl3d_batch_end()) {
+      gl3d_retire_depth_layer(id);
+      return 0;
+    }
+    if (!ok) {
+      gl3d_retire_depth_layer(id);
+      return 0;
+    }
+    old_l = gl_layer_find(id);
+    if (old_l) {
+      gl3d_rows(old_l, 0);
+      gl3d_dispose(old_l);
+      *old_l = gl_layers[--gl_layers_n];
+      layer_changed(id);
+    }
+    return 1;
+  }
   MBOffLayer *l = gl_layer_find(id);
   if (!l && gl_layers_n == gl_layers_cap) {
     int cap = gl_layers_cap ? gl_layers_cap * 2 : 16;
@@ -747,6 +807,7 @@ int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t n, const uint8
   return mb_host_gpu3d_pipelines_create(ids, n, frame, len);
 }
 int32_t mb_host_gpu3d_pass_run(int32_t id, int32_t w, int32_t h, int32_t flags, const uint8_t *pass, int64_t len) {
+  if ((flags & MB_GPU3D_TARGET_DEPTH_ONLY) && flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) return 0;
   return gl3d_call((GL3DRequest){.op=G3_PASS, .id=id, .w=w, .h=h, .flags=flags, .data=pass, .len=len});
 }
 void mb_host_gpu3d_buffer_destroy(int32_t id) { gl3d_release(G3_DROP_BUFFER, id); }

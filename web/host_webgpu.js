@@ -30,6 +30,7 @@
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_TARGET_DEPTH_ONLY,
       GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,
@@ -11704,6 +11705,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           wgpuGpu3dDestroyAttachments(prevL);
           st.cancelPendingMipmap(prevL.wgpuTex);
           try { prevL.wgpuTex.destroy(); } catch {}
+        } else if (prevL) {
+          wgpuGpu3dDestroyAttachments(prevL);
         }
         layers.set(id, L);
       }
@@ -11765,6 +11768,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           wgpuGpu3dDestroyAttachments(prevL);
           st.cancelPendingMipmap(prevL.wgpuTex);
           try { prevL.wgpuTex.destroy(); } catch {}
+        } else if (prevL) {
+          wgpuGpu3dDestroyAttachments(prevL);
         }
         const view = created.createView();
         L = {
@@ -11916,6 +11921,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           wgpuGpu3dDestroyAttachments(prevL);
           st.cancelPendingMipmap(prevL.wgpuTex);
           try { prevL.wgpuTex.destroy(); } catch {}
+        } else if (prevL) {
+          wgpuGpu3dDestroyAttachments(prevL);
         }
         L = {
           tex: null, fb: null,
@@ -12154,6 +12161,8 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           wgpuGpu3dDestroyAttachments(prevL);
           st.cancelPendingMipmap(prevL.wgpuTex);
           try { prevL.wgpuTex.destroy(); } catch {}
+        } else if (prevL) {
+          wgpuGpu3dDestroyAttachments(prevL);
         }
         const view = created.createView();
         L = {
@@ -13062,6 +13071,8 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       const maxStride = limits.maxVertexBufferArrayStride || 2048;
       const maxAttrs = limits.maxVertexAttributes || 16;
       const maxBufs = limits.maxVertexBuffers || 8;
+      const depthOnly = desc.colorFormat === 5;
+      if (depthOnly && (!desc.hasDepth || desc.sampleCount !== 1)) return null;
       if (desc.colorFormat === 3 && st.customF16Ok === false) return null;
       if (desc.streams.length > maxBufs || desc.attrs.length > maxAttrs) return null;
       for (let s = 0; s < desc.streams.length; s++) {
@@ -13094,8 +13105,9 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         if (!sampUsedByColor.has(ss) && sampSlots.get(ss) !== 'comparison') sampSlots.set(ss, 'non-filtering');
       }
 
+      const hasFrag = !depthOnly || !!desc.wgslFs;
       const bglEntries = [];
-      const vis = WGPU_STAGE_VERT | WGPU_STAGE_FRAG;
+      const vis = hasFrag ? (WGPU_STAGE_VERT | WGPU_STAGE_FRAG) : WGPU_STAGE_VERT;
       let unverifiedUniform = false;
       for (const ub of desc.uniformBlocks) {
         const minBytes = uniformMinSizes.get(ub.slot) || 0;
@@ -13126,25 +13138,28 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         })),
       }));
 
-      const target = { format: desc.colorFormat === 3 ? 'rgba16float' : 'rgba8unorm' };
-      if (desc.blendEnabled) {
-        const opRgb = WGPU_G3D_BLEND_OP[desc.opRgb];
-        const opAlpha = WGPU_G3D_BLEND_OP[desc.opAlpha];
-        const isMinMaxRgb = opRgb === 'min' || opRgb === 'max';
-        const isMinMaxA = opAlpha === 'min' || opAlpha === 'max';
-        target.blend = {
-          color: {
-            operation: opRgb,
-            srcFactor: isMinMaxRgb ? 'one' : WGPU_G3D_BLEND_FAC[desc.srcRgb],
-            dstFactor: isMinMaxRgb ? 'one' : WGPU_G3D_BLEND_FAC[desc.dstRgb],
-          },
-          alpha: {
-            operation: opAlpha,
-            srcFactor: isMinMaxA ? 'one' : WGPU_G3D_BLEND_FAC[desc.srcAlpha],
-            dstFactor: isMinMaxA ? 'one' : WGPU_G3D_BLEND_FAC[desc.dstAlpha],
-          },
-        };
-      }
+      const targets = depthOnly ? [] : (() => {
+        const target = { format: desc.colorFormat === 3 ? 'rgba16float' : 'rgba8unorm' };
+        if (desc.blendEnabled) {
+          const opRgb = WGPU_G3D_BLEND_OP[desc.opRgb];
+          const opAlpha = WGPU_G3D_BLEND_OP[desc.opAlpha];
+          const isMinMaxRgb = opRgb === 'min' || opRgb === 'max';
+          const isMinMaxA = opAlpha === 'min' || opAlpha === 'max';
+          target.blend = {
+            color: {
+              operation: opRgb,
+              srcFactor: isMinMaxRgb ? 'one' : WGPU_G3D_BLEND_FAC[desc.srcRgb],
+              dstFactor: isMinMaxRgb ? 'one' : WGPU_G3D_BLEND_FAC[desc.dstRgb],
+            },
+            alpha: {
+              operation: opAlpha,
+              srcFactor: isMinMaxA ? 'one' : WGPU_G3D_BLEND_FAC[desc.srcAlpha],
+              dstFactor: isMinMaxA ? 'one' : WGPU_G3D_BLEND_FAC[desc.dstAlpha],
+            },
+          };
+        }
+        return [target];
+      })();
 
       const pipeDesc = {
         label: 'invar-gpu3d-' + idForLabel,
@@ -13153,11 +13168,6 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           entryPoint: desc.wgslVs || 'vs_main',
           buffers,
         },
-        fragment: {
-          module: null,
-          entryPoint: desc.wgslFs || 'fs_main',
-          targets: [target],
-        },
         primitive: {
           topology: WGPU_G3D_TOP[desc.topology],
           cullMode: WGPU_G3D_CULL[desc.cullMode],
@@ -13165,6 +13175,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         },
         multisample: { count: desc.sampleCount },
       };
+      if (hasFrag) {
+        pipeDesc.fragment = {
+          module: null,
+          entryPoint: desc.wgslFs || 'fs_main',
+          targets,
+        };
+      }
       if (desc.hasDepth) {
         const ds = {
           format: 'depth32float',
@@ -13192,7 +13209,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         const mod = device.createShaderModule({ label: 'invar-gpu3d-mod-' + idForLabel, code: desc.wgslSrc });
         pipeDesc.layout = layout;
         pipeDesc.vertex.module = mod;
-        pipeDesc.fragment.module = mod;
+        if (pipeDesc.fragment) pipeDesc.fragment.module = mod;
         rec.bgl = bgl;
         rec.mod = mod;
         rec.pipeDescBase = pipeDesc;
@@ -13347,27 +13364,31 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       wgpuGpu3dPipelines.delete(id);
     }
 
-    function wgpuGpu3dEnsureAttachments(L, w, h, format, hasDepth, sampleCount, wantResolveDepth) {
-      if (!hasDepth && sampleCount === 1) {
+    function wgpuGpu3dEnsureAttachments(L, w, h, format, hasDepth, sampleCount, wantResolveDepth, depthOnly) {
+      if (!depthOnly && !hasDepth && sampleCount === 1) {
         wgpuGpu3dDestroyAttachments(L);
         return true;
       }
       const g3 = L.gpu3dWgpu;
-      if (g3 && g3.w === w && g3.h === h && g3.format === format && g3.colorTex === L.wgpuTex &&
+      if (g3 && g3.w === w && g3.h === h && g3.format === format && !!g3.depthOnly === !!depthOnly &&
+          g3.colorTex === (depthOnly ? null : L.wgpuTex) &&
           g3.hasDepth === hasDepth && g3.sampleCount === sampleCount &&
           (!hasDepth || sampleCount !== 4 || !!g3.resolvedDepthTex === wantResolveDepth)) {
         return true;
       }
       wgpuGpu3dDestroyAttachments(L);
       const out = {
-        w, h, format, colorTex: L.wgpuTex, mips: L.mips || 1, hasDepth, sampleCount,
+        w, h, format, depthOnly: !!depthOnly, colorTex: depthOnly ? null : L.wgpuTex, mips: L.mips || 1, hasDepth, sampleCount,
         depthTex: null, depthView: null,
         msaaColorTex: null, msaaColorView: null,
         msaaDepthTex: null, msaaDepthView: null,
         resolvedDepthTex: null, resolvedDepthView: null,
       };
       try {
-        if (sampleCount === 4) {
+        if (depthOnly) {
+          out.depthTex = device.createTexture({ size: [w, h, 1], sampleCount: 1, format: 'depth32float', usage: WGPU_TEX_RENDER | WGPU_TEX_BINDING });
+          out.depthView = out.depthTex.createView({ aspect: 'depth-only' });
+        } else if (sampleCount === 4) {
           out.msaaColorTex = device.createTexture({ size: [w, h, 1], sampleCount: 4, format, usage: WGPU_TEX_RENDER });
           out.msaaColorView = out.msaaColorTex.createView();
           if (hasDepth) {
@@ -13394,9 +13415,11 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
 
     function wgpuGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
       if (targetLayerId <= 0 || targetLayerId >= (LAYER_DEPTH_TEX - LAYER_TEX)) return false;
+      const depthOnly = (targetFlags & GPU3D_TARGET_DEPTH_ONLY) !== 0;
+      let retiredPrev = null;
       const invalidateTarget = () => {
         const curL = layers.get(targetLayerId);
-        if (curL) wgpuGpu3dDestroyAttachments(curL);
+        if (curL && curL !== retiredPrev && !!curL.depthOnly === depthOnly) wgpuGpu3dDestroyAttachments(curL);
       };
       const fail = () => { invalidateTarget(); return false; };
       if (st.lost || physW <= 0 || physH <= 0) return fail();
@@ -13406,20 +13429,23 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       const hasDepth = (targetFlags & GPU3D_TARGET_DEPTH) !== 0;
       const sampleCount = (targetFlags & GPU3D_TARGET_MSAA_4X) !== 0 ? 4 : 1;
       const mipmaps = (targetFlags & GPU3D_TARGET_MIPMAPS) !== 0;
+      if (depthOnly && targetFlags !== (GPU3D_TARGET_DEPTH_ONLY | GPU3D_TARGET_DEPTH)) return fail();
       const caps = wgpuGpu3dCaps();
       if (sampleCount === 4 && !(caps & GPU3D_CAP_MSAA_4X)) return fail();
       if (wantF16 && !(caps & GPU3D_CAP_FLOAT_TARGETS)) return fail();
       if (wantF16 && sampleCount === 4 && !(caps & GPU3D_CAP_FLOAT_MSAA)) return fail();
       const resolveDepthOk = (caps & GPU3D_CAP_DEPTH_RESOLVE_4X) !== 0;
 
-      const pass = parseGpu3dPass(passBytes, physW, physH, targetLayerId, hasDepth, sampleCount, caps);
+      const pass = parseGpu3dPass(passBytes, physW, physH, targetLayerId, hasDepth, sampleCount, caps, depthOnly);
       if (!pass) return fail();
 
-      const format = wantF16 ? 'rgba16float' : 'rgba8unorm';
+      const format = depthOnly ? 'depth32float' : (wantF16 ? 'rgba16float' : 'rgba8unorm');
       const mips = mipmaps ? mipCount(physW, physH) : 1;
       let prevL = layers.get(targetLayerId);
       let L = prevL;
-      const needNew = !L || !L.wgpuTex || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== mips;
+      const needNew = depthOnly
+        ? (!L || !L.depthOnly || L.w !== physW || L.h !== physH)
+        : (!L || L.depthOnly || !L.wgpuTex || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== mips);
 
       // Pre-validate every draw, binding, index bounds, and sampled depth texture before touching target layer.
       const resolvedDraws = [];
@@ -13431,7 +13457,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         if (status < 0) return fail();
         if (status === 0) waits = true;
         const pd = rec.desc;
-        if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
+        if ((pd.colorFormat === 5) !== depthOnly || (!depthOnly && (pd.colorFormat === 3) !== wantF16) || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
         if (dr.vbIds.length < pd.streams.length) return fail();
         const vbs = [];
         for (let k = 0; k < pd.streams.length; k++) {
@@ -13517,7 +13543,10 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
             const srcLid = entry.tid - LAYER_DEPTH_TEX;
             const srcL = layers.get(srcLid);
             const sg = srcL && srcL.gpu3dWgpu;
-            if (!srcL || !sg || !sg.hasDepth || sg.colorTex !== srcL.wgpuTex || sg.w !== srcL.w || sg.h !== srcL.h || sg.mips !== (srcL.mips || 1)) {
+            const srcMatch = sg && sg.depthOnly
+              ? (srcL.depthOnly && sg.colorTex === null && srcL.wgpuTex === null && sg.w === srcL.w && sg.h === srcL.h)
+              : (sg && sg.colorTex === srcL.wgpuTex && sg.w === srcL.w && sg.h === srcL.h && sg.mips === (srcL.mips || 1));
+            if (!srcL || !sg || !sg.hasDepth || !srcMatch) {
               if (srcL) wgpuGpu3dDestroyAttachments(srcL);
               return fail();
             }
@@ -13636,37 +13665,45 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       let mipEncodedSet = null;
       let scopesPushed = false;
       let created = null;
+      let nextL = null;
       let scopePromise = null;
       try {
         pushScopes();
         scopesPushed = customScopes;
         if (needNew) {
-          const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
-          created = device.createTexture({ size: [physW, physH, 1], mipLevelCount: mips, format, usage });
-          const view = created.createView();
-          const renderView = mips > 1 ? created.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : view;
-          const nextL = {
-            tex: null, fb: null,
-            wgpuTex: created,
-            wgpuView: view,
-            wgpuRenderView: renderView,
-            w: physW, h: physH,
-            isF16: wantF16, mipmaps, mips,
-            layerGen: ++B.wgpuLayerGen,
-          };
-          if (prevL && prevL.wgpuTex) {
-            wgpuGpu3dDestroyAttachments(prevL);
-            st.cancelPendingMipmap(prevL.wgpuTex);
-            try { prevL.wgpuTex.destroy(); } catch {}
-            slotsForget(LAYER_TEX + targetLayerId);
-            slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+          if (depthOnly) {
+            nextL = {
+              tex: null, fb: null,
+              wgpuTex: null,
+              wgpuView: null,
+              wgpuRenderView: null,
+              w: physW, h: physH,
+              isF16: false, depthOnly: true, mipmaps: false, mips: 1,
+              layerGen: ++B.wgpuLayerGen,
+            };
+          } else {
+            const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+            created = device.createTexture({ size: [physW, physH, 1], mipLevelCount: mips, format, usage });
+            const view = created.createView();
+            const renderView = mips > 1 ? created.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : view;
+            nextL = {
+              tex: null, fb: null,
+              wgpuTex: created,
+              wgpuView: view,
+              wgpuRenderView: renderView,
+              w: physW, h: physH,
+              isF16: wantF16, depthOnly: false, mipmaps, mips,
+              layerGen: ++B.wgpuLayerGen,
+            };
           }
-          created = null;
+          if (!wgpuGpu3dEnsureAttachments(nextL, physW, physH, format, hasDepth, sampleCount, resolveDepthOk, depthOnly)) {
+            if (created) { try { created.destroy(); } catch {} created = null; }
+            return fail();
+          }
+          retiredPrev = prevL || null;
           L = nextL;
           curL = L;
-          layers.set(targetLayerId, L);
-        }
-        if (!wgpuGpu3dEnsureAttachments(L, physW, physH, format, hasDepth, sampleCount, resolveDepthOk)) {
+        } else if (!wgpuGpu3dEnsureAttachments(L, physW, physH, format, hasDepth, sampleCount, resolveDepthOk, depthOnly)) {
           return fail();
         }
         myDepthSeq = (L.depthSubmitSeq = (L.depthSubmitSeq || 0) + 1);
@@ -13678,22 +13715,24 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           if (mipEncoded.length > 0) mipEncodedSet = new Set(mipEncoded.map((x) => x.tex));
         }
         const g3 = L.gpu3dWgpu;
-        const targetView = L.wgpuRenderView || L.wgpuView;
-        const colorAtt = sampleCount === 4
-          ? {
-              view: g3.msaaColorView,
-              resolveTarget: targetView,
-              loadOp: 'clear',
-              storeOp: 'discard',
-              clearValue: { r: pass.cc[0], g: pass.cc[1], b: pass.cc[2], a: pass.cc[3] },
-            }
-          : {
-              view: targetView,
-              loadOp: (pass.hasCc || needNew) ? 'clear' : 'load',
-              storeOp: 'store',
-              clearValue: pass.hasCc ? { r: pass.cc[0], g: pass.cc[1], b: pass.cc[2], a: pass.cc[3] } : { r: 0, g: 0, b: 0, a: 0 },
-            };
-        const rpDesc = { colorAttachments: [colorAtt] };
+        const rpDesc = depthOnly ? { colorAttachments: [] } : (() => {
+          const targetView = L.wgpuRenderView || L.wgpuView;
+          const colorAtt = sampleCount === 4
+            ? {
+                view: g3.msaaColorView,
+                resolveTarget: targetView,
+                loadOp: 'clear',
+                storeOp: 'discard',
+                clearValue: { r: pass.cc[0], g: pass.cc[1], b: pass.cc[2], a: pass.cc[3] },
+              }
+            : {
+                view: targetView,
+                loadOp: (pass.hasCc || needNew) ? 'clear' : 'load',
+                storeOp: 'store',
+                clearValue: pass.hasCc ? { r: pass.cc[0], g: pass.cc[1], b: pass.cc[2], a: pass.cc[3] } : { r: 0, g: 0, b: 0, a: 0 },
+              };
+          return { colorAttachments: [colorAtt] };
+        })();
         if (hasDepth) {
           rpDesc.depthStencilAttachment = {
             view: sampleCount === 4 ? g3.msaaDepthView : g3.depthView,
@@ -13765,12 +13804,27 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
 
         queue.submit([enc.finish()]);
+        if (needNew) {
+          if (retiredPrev && retiredPrev.wgpuTex) {
+            wgpuGpu3dDestroyAttachments(retiredPrev);
+            st.cancelPendingMipmap(retiredPrev.wgpuTex);
+            try { retiredPrev.wgpuTex.destroy(); } catch {}
+            slotsForget(LAYER_TEX + targetLayerId);
+            slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+            invalidateWgpuSurfaces(true);
+          } else if (retiredPrev) {
+            wgpuGpu3dDestroyAttachments(retiredPrev);
+          }
+          created = null;
+          layers.set(targetLayerId, L);
+        }
         mipBatch = null;
         if (scopesPushed) {
           scopePromise = popScopesAll();
           scopesPushed = false;
         }
       } catch (err) {
+        if (nextL) wgpuGpu3dDestroyAttachments(nextL);
         if (created) { try { created.destroy(); } catch {} created = null; }
         if (mipBatch) { requeueFailedMipmaps(st, mipBatch); mipBatch = null; }
         H.log('invar webgpu gpu3d pass error: ' + err);
@@ -13787,8 +13841,12 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           if (st.lost || B.deviceGen !== submitGen || wgpuGpu3dResetGen !== submitResetGen) return;
           H.log('invar webgpu gpu3d pass scope ' + why);
           if (layers.get(targetLayerId) !== curL) return;
-          if (curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) wgpuGpu3dDestroyAttachments(curL);
-          layerLost(targetLayerId);
+          if (curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) {
+            wgpuGpu3dDestroyAttachments(curL);
+            layerLost(targetLayerId);
+          } else if (!depthOnly) {
+            layerLost(targetLayerId);
+          }
         };
         scopePromise.then((errs) => {
           const hit = errs.find(Boolean);
@@ -13796,12 +13854,19 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }, (err) => passFailed('rejected: ' + err));
       }
       if (mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
-      if (mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
-      if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, format);
-      L.gamutP3 = undefined;
-      slotsForget(LAYER_TEX + targetLayerId);
-      slotsInvalidateLayer(LAYER_TEX + targetLayerId);
-      invalidateWgpuSurfaces(true);
+      if (mipFailed.length > 0) {
+        const keep = (retiredPrev && retiredPrev.wgpuTex)
+          ? mipFailed.filter((x) => x && x.tex !== retiredPrev.wgpuTex)
+          : mipFailed;
+        if (keep.length > 0) requeueFailedMipmaps(st, keep);
+      }
+      if (!depthOnly) {
+        if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, format);
+        L.gamutP3 = undefined;
+        slotsForget(LAYER_TEX + targetLayerId);
+        slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+        invalidateWgpuSurfaces(true);
+      }
       return true;
     }
 

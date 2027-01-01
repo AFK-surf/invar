@@ -111,7 +111,16 @@ fn shader_target_entry(src : String) -> Option[ImageEntry] {
   if !is_shader_target_src(src) {
     return Option::None
   }
-  shader_target_entries.get(shader_target_base_key(src))
+  let key = shader_target_base_key(src)
+  match shader_target_ids.get(key) {
+    Some(lid) =>
+    match shader_targets_by_lid.get(lid) {
+      Some(t) if t.depth_only => return Option::None
+      _ => ()
+    }
+    Option::None => ()
+  }
+  shader_target_entries.get(key)
 }
 
 fn alloc_shader_prog_id() -> Int {
@@ -284,6 +293,7 @@ pub struct ShaderTarget {
   mut attached : Int64
   f16 : Bool
   mipmaps : Bool
+  depth_only : Bool
   mut stream : Int
   mut rev_n : Int
   rev_sig : signals::Signal[Int]
@@ -296,9 +306,20 @@ pub struct ShaderTarget {
 /// Set `float16=true` to request an `RGBA16F` half-float target for signed simulation state
 /// (gracefully falls back to `RGBA8` if the GPU does not support float render targets).
 /// Set `mipmaps=true` to generate all levels after each custom shader pass or stream update.
-pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mipmaps~ : Bool = false) -> ShaderTarget {
+/// Set `depth_only=true` for a depth-only render target (e.g. shadow map) with zero color
+/// attachment (`float16` and `mipmaps` are forced `false`). Depth-only targets return `0`
+/// from `texture_id()`, `""` from `src()`, and expose only `depth_texture_id()` for 3D passes.
+pub fn ShaderTarget::new(
+  phys_w : Int,
+  phys_h : Int,
+  float16~ : Bool = false,
+  mipmaps~ : Bool = false,
+  depth_only~ : Bool = false,
+) -> ShaderTarget {
   let w = if phys_w > 0 { phys_w } else { 1 }
   let h = if phys_h > 0 { phys_h } else { 1 }
+  let eff_f16 = if depth_only { false } else { float16 }
+  let eff_mipmaps = if depth_only { false } else { mipmaps }
   let lid = match alloc_shader_layer_id() {
     Some(id) => id
     None => 0
@@ -338,8 +359,9 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     pass_failed: false,
     owed_failed: false,
     attached: 0L,
-    f16: float16,
-    mipmaps,
+    f16: eff_f16,
+    mipmaps: eff_mipmaps,
+    depth_only,
     stream: 0,
     rev_n: 0,
     rev_sig: signals::signal(0),
@@ -357,8 +379,9 @@ pub fn ShaderTarget::layer_id(self : ShaderTarget) -> Int {
 }
 
 /// GPU texture id (`hostapi::layer_tex_base + layer_id`) suitable for `CustomShader::run(..., inputs=[...])`.
+/// Returns `0` for destroyed or depth-only targets so depth-only targets cannot be bound as 2D color textures.
 pub fn ShaderTarget::texture_id(self : ShaderTarget) -> Int {
-  if self.alive && self.lid > 0 { hostapi::layer_tex_base + self.lid } else { 0 }
+  if self.alive && self.lid > 0 && !self.depth_only { hostapi::layer_tex_base + self.lid } else { 0 }
 }
 
 /// GPU texture id (`hostapi::layer_depth_tex_base + layer_id`) for sampling this target's depth
@@ -379,6 +402,11 @@ pub fn ShaderTarget::height(self : ShaderTarget) -> Int {
 
 pub fn ShaderTarget::is_float16(self : ShaderTarget) -> Bool {
   self.f16
+}
+
+/// Whether this target was created as a depth-only render target (`depth_only=true`).
+pub fn ShaderTarget::is_depth_only(self : ShaderTarget) -> Bool {
+  self.depth_only
 }
 
 pub fn ShaderTarget::is_alive(self : ShaderTarget) -> Bool {
@@ -411,7 +439,7 @@ pub fn ShaderTarget::draw_mesh_batch(
   n_cmds : Int,
 ) -> Bool {
   gpu3d_clear_error()
-  if !self.alive || self.lid <= 0 || self.f16 {
+  if !self.alive || self.lid <= 0 || self.f16 || self.depth_only {
     gpu3d_fail_invalid()
     return false
   }
@@ -516,6 +544,7 @@ pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int,
   if !self.alive ||
   self.lid <= 0 ||
   self.f16 ||
+  self.depth_only ||
   width <= 0 ||
   height <= 0 ||
   width > edge ||
@@ -574,7 +603,7 @@ fn ShaderTarget::run_upload(self : ShaderTarget, lid : Int, rgba : Bytes, width 
 /// without allocating a new `images_said` entry per frame).
 pub fn ShaderTarget::src(self : ShaderTarget) -> String {
   self.rev_sig.get()
-  if !self.alive || self.lid <= 0 {
+  if !self.alive || self.lid <= 0 || self.depth_only {
     return ""
   }
   shader_target_src_prefix + self.lid.to_string()
@@ -628,7 +657,7 @@ pub fn ShaderTarget::bind(self : ShaderTarget, v : view::View) -> Unit {
 pub fn ShaderTarget::read_rgba(self : ShaderTarget) -> Option[(Int, Int, FixedArray[Byte])] {
   let rw = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_w } else { self.pw }
   let rh = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_h } else { self.ph }
-  if !self.alive || self.lid <= 0 || rw <= 0 || rh <= 0 {
+  if !self.alive || self.lid <= 0 || self.depth_only || rw <= 0 || rh <= 0 {
     return Option::None
   }
   if rw > 536870911 / rh {
@@ -660,7 +689,7 @@ pub fn ShaderTarget::read_rgba_async(
   self : ShaderTarget,
   on_done : (Option[(Int, Int, FixedArray[Byte])]) -> Unit,
 ) -> Unit {
-  if !self.alive || self.lid <= 0 {
+  if !self.alive || self.lid <= 0 || self.depth_only {
     on_done(Option::None)
     return
   }
@@ -689,7 +718,7 @@ fn ShaderTarget::bytes(self : ShaderTarget) -> Int64 {
 
 /// The bytes of its picture alone at `w` x `h`.
 fn ShaderTarget::bytes_at(self : ShaderTarget, w : Int, h : Int) -> Int64 {
-  gpu_picture_bytes(w, h, if self.f16 { 8 } else { 4 }, self.mipmaps)
+  if self.depth_only { 0L } else { gpu_picture_bytes(w, h, if self.f16 { 8 } else { 4 }, self.mipmaps) }
 }
 
 /// Release the underlying GPU offscreen texture immediately (idempotent).
@@ -812,7 +841,7 @@ pub fn texture_import_to_target(
   on_done : (Bool) -> Unit,
   mipmaps~ : Bool = false,
 ) -> Bool {
-  if !target.alive || target.lid <= 0 || target.f16 || target.stream > 0 || frame <= 0 || width <= 0 || height <= 0 {
+  if !target.alive || target.lid <= 0 || target.f16 || target.depth_only || target.stream > 0 || frame <= 0 || width <= 0 || height <= 0 {
     return false
   }
   if texture_import_on(target.lid) is Some(_) {
@@ -890,7 +919,7 @@ fn shader_on_layer_import(req_id : Int, state : Int) -> Unit {
 }
 
 fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, mips : Bool) -> Int {
-  if !target.alive || target.f16 || target.stream > 0 { return 0 }
+  if !target.alive || target.f16 || target.depth_only || target.stream > 0 { return 0 }
   let handle = if wid == -1 {
     hostapi::display_capture_stream_at_cursor(target.lid, max_fps=fps, max_dim=dim, mipmaps=mips || target.mipmaps)
   } else {
@@ -965,7 +994,7 @@ pub fn system_display_capture(json : String) -> Option[hostapi::DisplayCaptureRe
 /// arguments are invalid, another capture is already in flight for `target`, OS screen-recording
 /// permission is missing, or the host does not support display capture.
 pub fn display_capture_to_target(wid : Int, target : ShaderTarget, max_dim~ : Int = 0) -> Int {
-  if !target.alive || target.lid <= 0 || target.f16 || wid < 0 || max_dim < 0 {
+  if !target.alive || target.lid <= 0 || target.f16 || target.depth_only || wid < 0 || max_dim < 0 {
     return 0
   }
   let req_id = hostapi::display_capture_to_layer(wid, target.lid, max_dim=max_dim)
@@ -980,7 +1009,7 @@ pub fn display_capture_to_target(wid : Int, target : ShaderTarget, max_dim~ : In
 /// directly into `target` (same resize, reactive revision, and orphan-cleanup behavior as
 /// `display_capture_to_target`).
 pub fn display_capture_at_cursor_to_target(target : ShaderTarget, max_dim~ : Int = 0) -> Int {
-  if !target.alive || target.lid <= 0 || target.f16 || max_dim < 0 {
+  if !target.alive || target.lid <= 0 || target.f16 || target.depth_only || max_dim < 0 {
     return 0
   }
   let req_id = hostapi::display_capture_at_cursor_to_layer(target.lid, max_dim=max_dim)
@@ -1120,7 +1149,7 @@ pub fn CustomShader::run(
   inputs~ : Array[Int] = [],
 ) -> Bool {
   gpu3d_clear_error()
-  if !self.alive || self.pid <= 0 || !target.alive || target.lid <= 0 {
+  if !self.alive || self.pid <= 0 || !target.alive || target.lid <= 0 || target.depth_only {
     gpu3d_fail_invalid()
     return false
   }

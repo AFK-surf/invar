@@ -4498,11 +4498,14 @@ int32_t mb_host_layer_upload_rgba(int32_t layer_id, int32_t phys_w, int32_t phys
 void mb_host_layer_destroy(int32_t layer_id) {
   if (layer_id <= 0) return;
   if (layer_destroy_hook) layer_destroy_hook(layer_id);
-  if (!layer_table_used) return;
+  [pass_layers removeObjectForKey:@(layer_id)];
+  if (!layer_table_used) {
+    if (gpu3d_exec.rt_len) mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
+    return;
+  }
   present_drain();
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   tex_set(&layer_texs, layer_id, nil);
-  [pass_layers removeObjectForKey:@(layer_id)];
   slots_invalidate_layer(layer_id);
   shown_forget_all();
 }
@@ -5211,61 +5214,88 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   }
   int32_t ok = 0;
   @autoreleasepool {
+    int depth_only = (target_flags & MB_GPU3D_TARGET_DEPTH_ONLY) != 0;
+    if (depth_only && target_flags != (MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH)) return 0;
     int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0;
     int has_depth = (target_flags & MB_GPU3D_TARGET_DEPTH) != 0;
     int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
     BOOL mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (phys_w > 1 || phys_h > 1);
     MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
-    int waits = mb_gpu3d_exec_pass_waits(&gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
-                                         MB_LAYER_TEX + target_layer_id, apple_gpu3d_lookup_tex, NULL);
+    int waits = mb_gpu3d_exec_pass_waits_ex(&gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
+                                            depth_only, MB_LAYER_TEX + target_layer_id, apple_gpu3d_lookup_tex, NULL);
     if (waits) {
       if (waits > 0) gpu3d_last_err = MB_GPU3D_ERR_WAITS;
       return 0;
     }
 
     // (no wait for the presenting queue: the frames it still has to draw keep their picture, layer_keep_for_frames)
-    id<MTLTexture> dst = layer_tex_of(target_layer_id);
+    id<MTLTexture> dst = nil;
     int allocated_new = 0;
-    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
-        (dst.mipmapLevelCount > 1) != mips) {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
-                                                                                    width:(NSUInteger)phys_w
-                                                                                   height:(NSUInteger)phys_h
-                                                                                mipmapped:mips];
-      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-      td.storageMode = MTLStorageModePrivate;
-      dst = mb_new_tex(td);
-      if (!dst) return 0;
-      allocated_new = 1;
+    if (!depth_only) {
+      dst = layer_tex_of(target_layer_id);
+      if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
+          (dst.mipmapLevelCount > 1) != mips) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                      width:(NSUInteger)phys_w
+                                                                                     height:(NSUInteger)phys_h
+                                                                                  mipmapped:mips];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        dst = mb_new_tex(td);
+        if (!dst) return 0;
+        allocated_new = 1;
+      }
     }
 
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!cb) return 0;
 
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    ok = apple_gpu3d_pass_encode(&gpu3d_exec, target_layer_id, dst, allocated_new, depth_fmt, samples, mips,
-                                 pass_bytes, pass_len, apple_gpu3d_lookup_tex, NULL, cb);
+    if (depth_only) {
+      mb_gpu3d_host_texture target_htex;
+      memset(&target_htex, 0, sizeof(target_htex));
+      target_htex.struct_size = (uint32_t)sizeof(target_htex);
+      target_htex.texture = NULL;
+      target_htex.w = phys_w;
+      target_htex.h = phys_h;
+      target_htex.fmt = MB_GPU3D_FMT_NONE;
+      target_htex.levels = 1;
+      ok = mb_gpu3d_exec_pass(&gpu3d_exec, target_layer_id, &target_htex, 0, depth_fmt, 1,
+                              pass_bytes, pass_len, apple_gpu3d_lookup_tex, NULL, (__bridge void *)cb);
+    } else {
+      ok = apple_gpu3d_pass_encode(&gpu3d_exec, target_layer_id, dst, allocated_new, depth_fmt, samples, mips,
+                                   pass_bytes, pass_len, apple_gpu3d_lookup_tex, NULL, cb);
+    }
     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
     if (!ok) {
       mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
       return 0;
     }
 
-    if (allocated_new) {
-      layer_table_used = 1;
-      if (!tex_set(&layer_texs, target_layer_id, dst)) {
-        mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
-        return 0;
+    if (depth_only) {
+      if (layer_tex_of(target_layer_id)) {
+        present_drain();
+        tex_set(&layer_texs, target_layer_id, nil);
+        slots_invalidate_layer(target_layer_id);
       }
+      layer_replaced(target_layer_id);
+    } else {
+      if (allocated_new) {
+        layer_table_used = 1;
+        if (!tex_set(&layer_texs, target_layer_id, dst)) {
+          mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
+          return 0;
+        }
+      }
+      if (!allocated_new) layer_keep_for_frames(dst);
+      dst.label = nil;
+      // (its first word: whether it clears the picture first; the pass was read whole above. Its depth it always clears: one
+      // that does not is refused there)
+      int32_t clears = 0;
+      memcpy(&clears, pass_bytes, sizeof clears);
+      if (allocated_new || clears) layer_replaced(target_layer_id);
     }
-    if (!allocated_new) layer_keep_for_frames(dst);
-    dst.label = nil;
-    // (its first word: whether it clears the picture first; the pass was read whole above. Its depth it always clears: one
-    // that does not is refused there)
-    int32_t clears = 0;
-    memcpy(&clears, pass_bytes, sizeof clears);
-    if (allocated_new || clears) layer_replaced(target_layer_id);
     if (!pass_layers) pass_layers = [NSMutableDictionary new];
     MBPassLayer *l = pass_layers[@(target_layer_id)];
     if (!l) pass_layers[@(target_layer_id)] = l = [MBPassLayer new];

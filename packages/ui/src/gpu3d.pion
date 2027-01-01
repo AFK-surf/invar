@@ -357,12 +357,16 @@ pub enum Gpu3dTargetFormat {
   Rgba8
   /// 16-bit half-float color target (`ShaderTarget::new(..., float16=true)`).
   Rgba16Float
+  /// Depth-only render target (`ShaderTarget::new(..., depth_only=true)`).
+  /// Encoded as `DEPTH32_FLOAT` (`5`) on the wire; requires `has_depth == true` and `sample_count == 1`.
+  DepthOnly
 }
 
 fn gpu3d_target_format_code(f : Gpu3dTargetFormat) -> Int {
   match f {
     Rgba8 => 0
     Rgba16Float => 3
+    DepthOnly => hostapi::gpu3d_fmt_depth32_float
   }
 }
 
@@ -1135,6 +1139,7 @@ pub fn Gpu3dTexture::release(self : Gpu3dTexture) -> Unit {
 pub struct Gpu3dPipeline {
   priv mut rid : Int
   priv mut alive : Bool
+  priv color_format : Gpu3dTargetFormat
   priv state : signals::Signal[Option[Gpu3dPipelineStatus]]
 }
 
@@ -1153,7 +1158,7 @@ pub enum Gpu3dPipelineStatus {
 let gpu3d_no_pipeline : signals::Signal[Option[Gpu3dPipelineStatus]] = signals::signal(Option::None)
 
 fn Gpu3dPipeline::invalid() -> Gpu3dPipeline {
-  Gpu3dPipeline::{ rid: 0, alive: false, state: gpu3d_no_pipeline }
+  Gpu3dPipeline::{ rid: 0, alive: false, color_format: Gpu3dTargetFormat::Rgba8, state: gpu3d_no_pipeline }
 }
 
 fn Gpu3dPipeline::mark_dead(self : Gpu3dPipeline) -> Unit {
@@ -1163,12 +1168,12 @@ fn Gpu3dPipeline::mark_dead(self : Gpu3dPipeline) -> Unit {
 }
 
 /// The handles of the pipelines the host accepted together under `ids`, followed until the host is done with them.
-fn gpu3d_pipelines_made(ids : Array[Int]) -> Array[Gpu3dPipeline] {
+fn gpu3d_pipelines_made(ids : Array[Int], fmts : Array[Gpu3dTargetFormat]) -> Array[Gpu3dPipeline] {
   let status = gpu3d_ids_status(ids)
   let wid = window_now.now
   let pipes : Array[Gpu3dPipeline] = Array::with_capacity(ids.length())
-  for id in ids {
-    let p = Gpu3dPipeline::{ rid: id, alive: true, state: signals::signal(Some(status)) }
+  for i, id in ids {
+    let p = Gpu3dPipeline::{ rid: id, alive: true, color_format: fmts[i], state: signals::signal(Some(status)) }
     gpu3d_live.set(
       id,
       Gpu3dLiveEntry::{ kind: Gpu3dResKind::Pipeline, owner_wid: wid, mark_dead: fn() { p.mark_dead() }, size: 0L, held: true },
@@ -1482,6 +1487,10 @@ pub fn Gpu3dPipeline::new(
     gpu3d_fail_invalid()
     return Option::None
   }
+  if desc.color_format == Gpu3dTargetFormat::DepthOnly && (!desc.has_depth || desc.sample_count != 1) {
+    gpu3d_fail_invalid()
+    return Option::None
+  }
   let id = alloc_gpu3d_id()
   if id <= 0 {
     gpu3d_fail_invalid()
@@ -1492,7 +1501,7 @@ pub fn Gpu3dPipeline::new(
     gpu3d_record_host_error()
     return Option::None
   }
-  Some(gpu3d_pipelines_made([id])[0])
+  Some(gpu3d_pipelines_made([id], [desc.color_format])[0])
 }
 
 fn gpu3d_bytes_append(enc : Gpu3dEnc, b : Bytes) -> Unit {
@@ -1532,6 +1541,14 @@ fn gpu3d_new_batch_with_limits(
   }
   if total == 0 {
     return Some([])
+  }
+  let fmts : Array[Gpu3dTargetFormat] = Array::with_capacity(total)
+  for d in descs {
+    if d.color_format == Gpu3dTargetFormat::DepthOnly && (!d.has_depth || d.sample_count != 1) {
+      gpu3d_fail_invalid()
+      return Option::None
+    }
+    fmts.push(d.color_format)
   }
   let has_batch_hook = hostapi::gpu3d_has_pipelines_create()
   let seen_ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -1621,7 +1638,7 @@ fn gpu3d_new_batch_with_limits(
     rollback_created_pipelines(created_ids)
     return Option::None
   }
-  Some(gpu3d_pipelines_made(created_ids))
+  Some(gpu3d_pipelines_made(created_ids, fmts))
 }
 
 /// Asks the host for a batch of 3D GPU pipelines atomically (all succeed or all roll back).
@@ -1974,25 +1991,44 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     gpu3d_fail_invalid()
     return false
   }
-  if pass.sample_count == 4 && pass.clear_color is None {
-    gpu3d_fail_invalid()
-    return false
-  }
-  if pass.has_depth && pass.clear_depth is None {
-    gpu3d_fail_invalid()
-    return false
-  }
-  if pass.sample_count == 4 && !caps.msaa_4x {
-    gpu3d_fail_invalid()
-    return false
-  }
-  if self.f16 && !caps.float_targets {
-    gpu3d_fail_invalid()
-    return false
-  }
-  if self.f16 && pass.sample_count == 4 && !caps.float_msaa {
-    gpu3d_fail_invalid()
-    return false
+  if self.depth_only {
+    if !pass.has_depth || pass.clear_color is Some(_) || pass.clear_depth is None || pass.sample_count != 1 || !caps.depth_sample {
+      gpu3d_fail_invalid()
+      return false
+    }
+    for d in pass.draws {
+      if d.pipeline.color_format != Gpu3dTargetFormat::DepthOnly {
+        gpu3d_fail_invalid()
+        return false
+      }
+    }
+  } else {
+    if pass.sample_count == 4 && pass.clear_color is None {
+      gpu3d_fail_invalid()
+      return false
+    }
+    if pass.has_depth && pass.clear_depth is None {
+      gpu3d_fail_invalid()
+      return false
+    }
+    if pass.sample_count == 4 && !caps.msaa_4x {
+      gpu3d_fail_invalid()
+      return false
+    }
+    if self.f16 && !caps.float_targets {
+      gpu3d_fail_invalid()
+      return false
+    }
+    if self.f16 && pass.sample_count == 4 && !caps.float_msaa {
+      gpu3d_fail_invalid()
+      return false
+    }
+    for d in pass.draws {
+      if d.pipeline.color_format == Gpu3dTargetFormat::DepthOnly {
+        gpu3d_fail_invalid()
+        return false
+      }
+    }
   }
   let tid = hostapi::layer_tex_base + self.lid
   let depth_tid = hostapi::layer_depth_tex_base + self.lid
@@ -2004,6 +2040,9 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     }
   }
   let mut flags = 0
+  if self.depth_only {
+    flags = flags | hostapi::gpu3d_target_depth_only
+  }
   if self.f16 {
     flags = flags | hostapi::gpu3d_target_float16
   }
@@ -2025,8 +2064,15 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   }
   let (pw, ph) = (self.pw, self.ph)
   let lid = self.lid
-  let px = if self.f16 { 8 } else { 4 }
-  let attached = gpu_attached_bytes(pw, ph, px, pass.has_depth, pass.sample_count, caps.depth_resolve_4x)
+  let px = if self.depth_only { 0 } else if self.f16 { 8 } else { 4 }
+  let attached = gpu_attached_bytes(
+    pw,
+    ph,
+    px,
+    pass.has_depth,
+    pass.sample_count,
+    if self.depth_only { false } else { caps.depth_resolve_4x },
+  )
   let pending = !gpu3d_pending.v.is_empty() && collections::arr_iter(pass.draws).any(fn(d) {
     d.pipeline.state.untracked() == Some(Gpu3dPipelineStatus::Pending)
   })
@@ -2069,7 +2115,7 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   let owed = GpuOwedDraw::{
     target: Some(self),
     lid,
-    whole: pass.clear_color is Some(_),
+    whole: if self.depth_only { pass.clear_depth is Some(_) } else { pass.clear_color is Some(_) },
     bytes: (0, 0),
     reads,
     uses,

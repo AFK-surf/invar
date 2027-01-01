@@ -3468,6 +3468,310 @@ static void test_jobs_threads(void) {
   jt_end();
 }
 
+static int g_do_rt_new_calls;
+static int g_do_rt_wrap_calls;
+static int g_do_last_color_fmt;
+static int g_do_last_depth_fmt;
+static int g_do_last_samples;
+static int g_do_last_mipmaps;
+static int g_do_lookup_calls;
+static int32_t g_do_last_pipe_fmt;
+static struct { int64_t h; int fmt; int depth_fmt; int samples; } g_do_rt_fmts[16];
+static int g_do_rt_fmts_n;
+static struct { int64_t h; int fmt; int has_depth; int samples; } g_do_pipe_fmts[16];
+static int g_do_pipe_fmts_n;
+
+static void w_full_pipe_do(wbuf_t *pd, int32_t color_fmt, int32_t has_depth, int32_t sample_count) {
+  pd->n = 0;
+  w_str(pd, "");
+  w_str(pd, "");
+  w_str(pd, "vertex void v() {}");
+  w_str(pd, "v");
+  w_str(pd, "f");
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, color_fmt);
+  w_i32(pd, has_depth);
+  w_i32(pd, sample_count);
+  for (int i = 0; i < 13; i++) w_i32(pd, 0);
+}
+
+static void do_record_rt(int64_t h, int fmt, int depth_fmt, int samples) {
+  for (int i = 0; i < g_do_rt_fmts_n; i++) {
+    if (g_do_rt_fmts[i].h == h) {
+      g_do_rt_fmts[i].fmt = fmt;
+      g_do_rt_fmts[i].depth_fmt = depth_fmt;
+      g_do_rt_fmts[i].samples = samples;
+      return;
+    }
+  }
+  if (g_do_rt_fmts_n < 16) {
+    g_do_rt_fmts[g_do_rt_fmts_n].h = h;
+    g_do_rt_fmts[g_do_rt_fmts_n].fmt = fmt;
+    g_do_rt_fmts[g_do_rt_fmts_n].depth_fmt = depth_fmt;
+    g_do_rt_fmts[g_do_rt_fmts_n++].samples = samples;
+  }
+}
+
+static void do_record_pipe(int64_t h, int fmt, int has_depth, int samples) {
+  for (int i = 0; i < g_do_pipe_fmts_n; i++) {
+    if (g_do_pipe_fmts[i].h == h) {
+      g_do_pipe_fmts[i].fmt = fmt;
+      g_do_pipe_fmts[i].has_depth = has_depth;
+      g_do_pipe_fmts[i].samples = samples;
+      return;
+    }
+  }
+  if (g_do_pipe_fmts_n < 16) {
+    g_do_pipe_fmts[g_do_pipe_fmts_n].h = h;
+    g_do_pipe_fmts[g_do_pipe_fmts_n].fmt = fmt;
+    g_do_pipe_fmts[g_do_pipe_fmts_n].has_depth = has_depth;
+    g_do_pipe_fmts[g_do_pipe_fmts_n++].samples = samples;
+  }
+}
+
+static int64_t mock_rt_new_ex_do(int64_t dev, int w, int h, int color_fmt, int depth_fmt, int samples, int mipmaps,
+                                 char **err) {
+  (void)dev;
+  (void)w;
+  (void)h;
+  (void)err;
+  g_do_rt_new_calls++;
+  g_do_last_color_fmt = color_fmt;
+  g_do_last_depth_fmt = depth_fmt;
+  g_do_last_samples = samples;
+  g_do_last_mipmaps = mipmaps;
+  int64_t rh = mock_mk(4);
+  do_record_rt(rh, color_fmt, depth_fmt, samples);
+  return rh;
+}
+
+static int64_t mock_rt_wrap_do(int64_t dev, const mb_gpu3d_host_texture *c, int depth_fmt, int samples, char **err) {
+  g_do_rt_wrap_calls++;
+  int64_t rh = mock_rt_wrap(dev, c, depth_fmt, samples, err);
+  do_record_rt(rh, c ? c->fmt : -99, depth_fmt, samples);
+  return rh;
+}
+
+static int64_t mock_pipe_new_do(int64_t dev, const void *d, int64_t l, char **err) {
+  int32_t fmt = -99, has_depth = -1, samples = -1;
+  size_t off = 0;
+  CHECK(l > 0 && mb_gpu3d_find_pipeline_color_fmt_offset((const uint8_t *)d, (size_t)l, &off));
+  CHECK((size_t)l - off == 64u);
+  size_t pos = off;
+  CHECK(mb_gpu3d_read_i32((const uint8_t *)d, (size_t)l, &pos, &fmt));
+  CHECK(mb_gpu3d_read_i32((const uint8_t *)d, (size_t)l, &pos, &has_depth));
+  CHECK(mb_gpu3d_read_i32((const uint8_t *)d, (size_t)l, &pos, &samples));
+  g_do_last_pipe_fmt = fmt;
+  int64_t ph = mock_pipe_new(dev, d, l, err);
+  do_record_pipe(ph, fmt, has_depth, samples);
+  return ph;
+}
+
+static int mock_render_pass_do(int64_t dev, int64_t rt, const void *pass, int64_t len, void *cmd, char **err) {
+  int rt_idx = -1;
+  for (int i = 0; i < g_do_rt_fmts_n; i++) {
+    if (g_do_rt_fmts[i].h == rt) { rt_idx = i; break; }
+  }
+  if (rt_idx < 0) return -1;
+  int rt_fmt = g_do_rt_fmts[rt_idx].fmt;
+  int rt_has_depth = g_do_rt_fmts[rt_idx].depth_fmt != MB_GPU3D_FMT_NONE;
+  int rt_samples = g_do_rt_fmts[rt_idx].samples;
+  const uint8_t *p = (const uint8_t *)pass;
+  int64_t pos = 0;
+  (void)m_rd32(p, len, &pos);
+  for (int i = 0; i < 4; i++) (void)m_rd32(p, len, &pos);
+  (void)m_rd32(p, len, &pos);
+  (void)m_rd32(p, len, &pos);
+  for (int i = 0; i < 4; i++) (void)m_rd32(p, len, &pos);
+  int32_t nd = m_rd32(p, len, &pos);
+  for (int d = 0; d < nd; d++) {
+    int64_t ph = m_rd64(p, len, &pos);
+    int pi = -1;
+    for (int i = 0; i < g_do_pipe_fmts_n; i++) {
+      if (g_do_pipe_fmts[i].h == ph) { pi = i; break; }
+    }
+    if (pi < 0) return -1;
+    int pf = g_do_pipe_fmts[pi].fmt;
+    if (rt_fmt == MB_GPU3D_FMT_NONE ? (pf != MB_GPU3D_FMT_DEPTH32_FLOAT) : (pf != rt_fmt)) return -1;
+    if (g_do_pipe_fmts[pi].has_depth != rt_has_depth || g_do_pipe_fmts[pi].samples != rt_samples) return -1;
+    (void)m_rd64(p, len, &pos);
+    (void)m_rd64(p, len, &pos);
+    (void)m_rd32(p, len, &pos);
+    (void)m_rd32(p, len, &pos);
+    (void)m_rd32(p, len, &pos);
+    int32_t nu = m_rd32(p, len, &pos);
+    for (int u = 0; u < nu; u++) { (void)m_rd32(p, len, &pos); (void)m_rd64(p, len, &pos); }
+    int32_t nt = m_rd32(p, len, &pos);
+    for (int t = 0; t < nt; t++) {
+      (void)m_rd32(p, len, &pos);
+      (void)m_rd32(p, len, &pos);
+      (void)m_rd64(p, len, &pos);
+      (void)m_rd64(p, len, &pos);
+    }
+    for (int i = 0; i < 5; i++) (void)m_rd32(p, len, &pos);
+  }
+  return mock_render_pass_depth(dev, rt, pass, len, cmd, err);
+}
+
+static int do_lookup_counting(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  (void)ctx;
+  (void)tid;
+  (void)out;
+  g_do_lookup_calls++;
+  return 0;
+}
+
+static void test_depth_only_target(void) {
+  mock_reset_state();
+  g_do_rt_new_calls = 0;
+  g_do_rt_wrap_calls = 0;
+  g_do_last_color_fmt = -99;
+  g_do_last_depth_fmt = -99;
+  g_do_last_samples = -1;
+  g_do_last_mipmaps = -1;
+  g_do_lookup_calls = 0;
+  g_do_last_pipe_fmt = -99;
+  g_do_rt_fmts_n = 0;
+  g_do_pipe_fmts_n = 0;
+
+  // RT memory ledger: zero color bytes for depth-only targets.
+  CHECK(mb_gpu3d_calc_rt_mem(64, 32, MB_GPU3D_FMT_NONE, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 0) == 64u * 32u * 4u);
+  CHECK(mb_gpu3d_calc_rt_mem(64, 32, MB_GPU3D_FMT_NONE, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 0) == 64u * 32u * 16u);
+
+  mb_gpu3d_host_api api = MOCK_API;
+  api.rt_new_ex = mock_rt_new_ex_do;
+  api.rt_wrap = mock_rt_wrap_do;
+  api.rt_depth_texture = mock_rt_depth_tex;
+  api.pipeline_new = mock_pipe_new_do;
+  api.render_pass_host = mock_render_pass_do;
+
+  int dummy_dev = 1, dummy_cmd = 1;
+  const int32_t layer_tex_base = 12582912;
+  mb_gpu3d_exec ex = {0};
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, layer_tex_base));
+
+  // DEPTH32_FLOAT pipeline format must NOT be patched to BGRA8_UNORM.
+  wbuf_t pd = {0};
+  w_full_pipe_do(&pd, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 1);
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, pd.b, (int64_t)pd.n));
+  CHECK(g_do_last_pipe_fmt == MB_GPU3D_FMT_DEPTH32_FLOAT);
+
+  // RGBA8_UNORM pipeline format is patched to BGRA8_UNORM on Metal.
+  w_full_pipe_do(&pd, MB_GPU3D_FMT_RGBA8_UNORM, 0, 1);
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 2, pd.b, (int64_t)pd.n));
+  CHECK(g_do_last_pipe_fmt == MB_GPU3D_FMT_BGRA8_UNORM);
+
+  uint8_t data[16] = {1};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0, 0, 0));
+
+  // pass_scan_ex depth_only validation.
+  wbuf_t wp = {0};
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 0);
+  CHECK(mb_gpu3d_pass_scan_ex(wp.b, (int64_t)wp.n, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 1, layer_tex_base + 1, NULL,
+                              NULL, NULL));
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 1, 1.0f, 0, 0, 32, 16, 0);
+  CHECK(!mb_gpu3d_pass_scan_ex(wp.b, (int64_t)wp.n, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 1, layer_tex_base + 1, NULL,
+                               NULL, NULL));
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 0, 1.0f, 0, 0, 32, 16, 0);
+  CHECK(!mb_gpu3d_pass_scan_ex(wp.b, (int64_t)wp.n, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 1, layer_tex_base + 1, NULL,
+                               NULL, NULL));
+  CHECK(!mb_gpu3d_pass_scan_ex(wp.b, (int64_t)wp.n, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1, layer_tex_base + 1, NULL,
+                               NULL, NULL));
+  CHECK(!mb_gpu3d_pass_scan_ex(wp.b, (int64_t)wp.n, 32, 16, MB_GPU3D_FMT_NONE, 1, 1, layer_tex_base + 1, NULL, NULL,
+                               NULL));
+
+  // Create depth-only RT via rt_new_ex (never rt_wrap), reuse on second pass, and reject invalid args.
+  int32_t vb1[1] = {1}, ts1[1] = {0}, ss1[1] = {0}, tid1[1] = {MB_LAYER_DEPTH_TEX + 1}, sid1[1] = {1};
+  mb_gpu3d_host_texture dt = {sizeof(mb_gpu3d_host_texture), NULL, 32, 16, MB_GPU3D_FMT_NONE, 1};
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                           NULL, &dummy_cmd));
+  CHECK(g_do_rt_new_calls == 1 && g_do_rt_wrap_calls == 0);
+  CHECK(g_do_last_color_fmt == MB_GPU3D_FMT_NONE && g_do_last_depth_fmt == MB_GPU3D_FMT_DEPTH32_FLOAT);
+  CHECK(g_do_last_samples == 1 && g_do_last_mipmaps == 0);
+  CHECK(mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+  CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 32u * 16u * 4u);
+
+  // Reuse cached depth-only RT without recreating.
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                           NULL, &dummy_cmd));
+  CHECK(g_do_rt_new_calls == 1);
+
+  // Color pass with color pipeline sampling depth-only target's depth texture succeeds without lookup_tex.
+  int color_obj = 7;
+  mb_gpu3d_host_texture ct = {sizeof(mb_gpu3d_host_texture), &color_obj, 32, 16, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 2, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, ts1, ss1, tid1, sid1, 0, 0, 0, 0, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 2, &ct, 1, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n, do_lookup_counting, NULL,
+                           &dummy_cmd));
+  CHECK(g_do_lookup_calls == 0);
+  CHECK(g_do_rt_wrap_calls == 1);
+
+  // Self-sampling depth-only target is rejected without invalidating the valid RT.
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, ts1, ss1, tid1, sid1, 0, 0, 0, 0, 0);
+  CHECK(!mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                            NULL, &dummy_cmd));
+  CHECK(mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+
+  // Bidirectional same-layer_id switching: depth-only (1) -> color (1) -> depth-only (1).
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 2, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &ct, 1, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n, do_lookup_counting, NULL,
+                           &dummy_cmd));
+  CHECK(!mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+  CHECK(g_do_rt_wrap_calls == 2);
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                           NULL, &dummy_cmd));
+  CHECK(mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+  CHECK(g_do_rt_new_calls == 2);
+  CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 32u * 16u * 4u);
+
+  // Format mismatch: color pipeline on depth-only target must fail (and invalidates target 1).
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 2, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(!mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                            NULL, &dummy_cmd));
+  CHECK(!mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+
+  // Sampling destroyed/invalidated depth target must fail.
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 2, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, ts1, ss1, tid1, sid1, 0, 0, 0, 0, 0);
+  CHECK(!mb_gpu3d_exec_pass(&ex, 2, &ct, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n, do_lookup_counting, NULL,
+                            &dummy_cmd));
+
+  // Format mismatch: depth-only pipeline on color target must fail (and invalidates target 2).
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(!mb_gpu3d_exec_pass(&ex, 2, &ct, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n, do_lookup_counting, NULL,
+                            &dummy_cmd));
+  CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 0u);
+
+  // Explicit invalidate_layer after recreate also blocks sampling.
+  w_pass_hdr(&wp, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &dt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n, do_lookup_counting,
+                           NULL, &dummy_cmd));
+  mb_gpu3d_exec_invalidate_layer(&ex, 1);
+  CHECK(!mb_gpu3d_exec_rt_depth_ready(&ex, 1, 32, 16, MB_GPU3D_FMT_DEPTH32_FLOAT));
+  CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 0u);
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 16, 1);
+  w_draw_simple(&wp, 2, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, ts1, ss1, tid1, sid1, 0, 0, 0, 0, 0);
+  CHECK(!mb_gpu3d_exec_pass(&ex, 2, &ct, 1, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n, do_lookup_counting, NULL,
+                            &dummy_cmd));
+  CHECK(mb_gpu3d_exec_rt_mem_bytes(&ex) == 0u);
+
+  mb_gpu3d_exec_reset(&ex);
+  printf("gpu3d_exec_test: depth_only_target OK\n");
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -3480,6 +3784,7 @@ int main(void) {
   test_snapshot_deferred_restore();
   test_pass_scan_limit_edges();
   test_depth_sample_and_batch_pipelines();
+  test_depth_only_target();
   test_pipeline_v05_wgsl_strip();
   test_texture_and_backend_name();
   test_jobs_compile_aside();

@@ -10232,6 +10232,7 @@ static void gl_layer_destroy(int32_t id) {
     layer_changed(id);
     return;
   }
+  gl3d_layer_destroyed(id);
 }
 
 static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
