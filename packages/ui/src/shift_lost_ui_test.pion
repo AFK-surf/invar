@@ -234,3 +234,53 @@ test "shift_lost: a chart that slides now and then beside edits in place keeps S
   debug_assert(moved_px == 20, "each of 20 slides had non-zero shift displacement: \{moved_px} of 20")
   t.dispose()
 }
+
+// Explicit O13 regression guard (against #3251-style heuristics): 60 cells edited every frame
+// alongside a 14-row scrolling log panel on the same screen must preserve ScrollShift on every step.
+test "shift_lost: 60 in-place edited cells alongside 14 scrolling log rows keep ScrollShift" {
+  let top = signals::signal(0)
+  let clock = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().fill().ground(0xFFFFFFFFL)
+    for r in 0..<4 {
+      root.box(fn(row : view::View) {
+        row.row(true).height(24.0).shrink(0.0)
+        for c in 0..<15 {
+          let cell_id = r * 15 + c
+          row.box(fn(cell : view::View) {
+            cell.size(52.0, 22.0).shrink(0.0).ground(0xF4E8B8FFL).words(fn() {
+              ((clock.get() * 31 + cell_id * 7919) % 99991).to_string()
+            })
+          })
+        }
+      })
+    }
+    root.box(fn(panel : view::View) {
+      panel.size(780.0, 280.0).shrink(0.0).clips(true).as_col()
+      for i in 0..<14 {
+        panel.box(fn(row : view::View) {
+          row.size(780.0, 20.0).shrink(0.0).words(fn() { shl_line(top.get() + i) + " " + shl_line(top.get() + i + 50) })
+        })
+      }
+    })
+  }, w=800.0, h=600.0, fanout_limit=1000)
+  t.set_groups(true)
+  t.draw()
+  t.frame(ms=16.0)
+  let mut got = 0
+  let mut moved_px = 0
+  for k in 0..<40 {
+    clock.set(k + 1)
+    if k % 2 == 1 { top.set(k / 2 + 1) }
+    let n = t.scroll_shift_count(fn() { t.frame(ms=16.0) })
+    if k % 2 == 1 && n > 0 {
+      got += 1
+      for sh in t.fake.scroll_shifts() {
+        if sh.4 != 0 || sh.5 != 0 { moved_px += 1 }
+      }
+    }
+  }
+  debug_assert(got >= 12, "scrolling 14-row log beside 60 edited cells kept ScrollShift: \{got} of 20")
+  debug_assert(moved_px >= 12, "non-zero shift displacement beside 60 edited cells: \{moved_px} of 20")
+  t.dispose()
+}

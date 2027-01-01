@@ -649,6 +649,9 @@ fn Damage::span_find(
     if self.span_impossible_whole(prev, olds, n_old, inst, count, self.scratch.span_news, scale, exact, window, most_area, has_blur) {
       return false
     }
+    if same_n && !self.telling && window.x0 == 0.0 && window.y0 == 0.0 && self.span_impossible_range_partition(prev, n_old, head, end, inst, count, end, window.x1, window.y1, most_area) {
+      return false
+    }
   }
   let (win_x, win_y) = match self.moved_as_one_with(prev, olds, inst, self.scratch.span_news, scale, exact, in_place, held) {
     Some(w) => w
