@@ -16,7 +16,7 @@ import "signals"
 struct LayoutWatch {
   id : NodeId
   key : Int
-  told : (Double, Double, Double, Double) -> Unit
+  mut told : Option[(Double, Double, Double, Double) -> Unit]
   mut last : Option[(Double, Double, Double, Double)]
   mut on : Bool
 }
@@ -27,7 +27,7 @@ struct LayoutWatch {
 struct SightWatch {
   id : NodeId
   key : Int
-  told : (Bool, Option[(Double, Double, Double, Double)]) -> Unit
+  mut told : Option[(Bool, Option[(Double, Double, Double, Double)]) -> Unit]
   margin : Double
   every_rect : Bool
   mut said : Bool
@@ -42,7 +42,7 @@ struct SightWatch {
 struct WithinWatch {
   id : NodeId
   key : Int
-  told : () -> Unit
+  mut told : Option[() -> Unit]
   mut last : Option[(Double, Double, ShownWithin)]
   mut on : Bool
 }
@@ -53,7 +53,7 @@ struct WithinWatch {
 struct PointerWatch {
   id : NodeId
   key : Int
-  told : (Option[(Double, Double)]) -> Unit
+  mut told : Option[(Option[(Double, Double)]) -> Unit]
   mut on : Bool
 }
 
@@ -81,6 +81,42 @@ struct ObserveBook {
 ///|
 fn ObserveBook::any(self : ObserveBook) -> Bool {
   self.layouts.length() > 0 || self.sights.length() > 0 || self.withins.length() > 0
+}
+
+///|
+/// Break any watcher RC cycles before releasing the tree's ObserveBook.
+fn Tree::observe_clear(self : Tree) -> Unit {
+  if self.observe is Some(book) {
+    for w in book.layouts {
+      w.on = false
+      w.told = Option::None
+    }
+    book.layouts.clear()
+    for w in book.sights {
+      w.on = false
+      w.told = Option::None
+    }
+    book.sights.clear()
+    for w in book.withins {
+      w.on = false
+      w.told = Option::None
+    }
+    book.withins.clear()
+    for w in book.pointers {
+      w.on = false
+      w.told = Option::None
+    }
+    book.pointers.clear()
+    if book.after is Some(queue) {
+      for entry in queue {
+        entry.run = Option::None
+      }
+      book.after = Option::None
+    }
+    book.focus_visible = Option::None
+    book.moved_over = Option::None
+    book.pressed_in = Option::None
+  }
 }
 
 ///|
@@ -240,12 +276,13 @@ pub fn View::on_layout(self : View, cb : (Double, Double, Double, Double) -> Uni
   let book = self.tree.observe_book()
   let key = book.next
   book.next = book.next + 1
-  let w = LayoutWatch::{ id: self.id(), key: key, told: cb, last: Option::None, on: true }
+  let w = LayoutWatch::{ id: self.id(), key: key, told: Some(cb), last: Option::None, on: true }
   book.layouts.push(w)
   let tree = self.tree
   let stop = fn() {
     guard w.on else { return }
     w.on = false
+    w.told = Option::None
     match tree.observe {
       Some(b) =>
       match collections::arr_search_by(b.layouts, fn(x) { x.key == key }) {
@@ -283,7 +320,7 @@ pub fn View::on_visibility(self : View, cb : (Bool, Option[(Double, Double, Doub
   let w = SightWatch::{
     id: self.id(),
     key: key,
-    told: cb,
+    told: Some(cb),
     margin: if margin > 0.0 { margin } else { 0.0 },
     every_rect: every_rect,
     said: false,
@@ -296,6 +333,7 @@ pub fn View::on_visibility(self : View, cb : (Bool, Option[(Double, Double, Doub
   let stop = fn() {
     guard w.on else { return }
     w.on = false
+    w.told = Option::None
     match tree.observe {
       Some(b) =>
       match collections::arr_search_by(b.sights, fn(x) { x.key == key }) {
@@ -322,12 +360,13 @@ pub fn View::on_shown_within(self : View, cb : () -> Unit) -> () -> Unit {
   let book = self.tree.observe_book()
   let key = book.next
   book.next = book.next + 1
-  let w = WithinWatch::{ id: self.id(), key: key, told: cb, last: Option::None, on: true }
+  let w = WithinWatch::{ id: self.id(), key: key, told: Some(cb), last: Option::None, on: true }
   book.withins.push(w)
   let tree = self.tree
   let stop = fn() {
     guard w.on else { return }
     w.on = false
+    w.told = Option::None
     match tree.observe {
       Some(b) =>
       match collections::arr_search_by(b.withins, fn(x) { x.key == key }) {
@@ -355,12 +394,13 @@ pub fn View::on_window_pointer(self : View, cb : (Option[(Double, Double)]) -> U
   let book = self.tree.observe_book()
   let key = book.next
   book.next = book.next + 1
-  let w = PointerWatch::{ id: self.id(), key: key, told: cb, on: true }
+  let w = PointerWatch::{ id: self.id(), key: key, told: Some(cb), on: true }
   book.pointers.push(w)
   let tree = self.tree
   let stop = fn() {
     guard w.on else { return }
     w.on = false
+    w.told = Option::None
     match tree.observe {
       Some(b) =>
       match collections::arr_search_by(b.pointers, fn(x) { x.key == key }) {
@@ -395,7 +435,8 @@ fn Tree::pointer_watchers_tell(self : Tree) -> Unit {
       signals::batch(fn() {
         for w in book.pointers.copy() {
           guard !self.gone && w.on && self.alive_id(w.id) else { continue }
-          (w.told)(self.pointer_in(w.id.at))
+          guard w.told is Some(cb) else { continue }
+          cb(self.pointer_in(w.id.at))
         }
       })
     })
@@ -485,10 +526,11 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
       match self.observed_rect(w.id) {
         Some(r) =>
         if w.last != Some(r) {
+          guard w.told is Some(cb) else { continue }
           w.last = Some(r)
           told = true
           let (x, y, rw, rh) = r
-          (w.told)(x, y, rw, rh)
+          cb(x, y, rw, rh)
         }
         // (laid out nowhere: told nothing, and told where it is once it is laid out again)
         Option::None => w.last = Option::None
@@ -503,9 +545,10 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
       let (_, _, pw, ph) = v.placed_now()
       let now = v.shown_within_now()
       if !(w.last is Some((lw, lh, was)) && lw == pw && lh == ph && was.same(now)) {
+        guard w.told is Some(cb) else { continue }
         w.last = Some((pw, ph, now))
         told = true
-        (w.told)()
+        cb()
       }
     }
   }
@@ -523,11 +566,12 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
       }
       let seen = part is Some(_)
       if !w.said || seen != w.seen || (w.every_rect && part != w.part) {
+        guard w.told is Some(cb) else { continue }
         w.said = true
         w.seen = seen
         w.part = part
         told = true
-        (w.told)(seen, part)
+        cb(seen, part)
       } else {
         w.part = part
       }

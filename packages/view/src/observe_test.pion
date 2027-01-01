@@ -724,3 +724,245 @@ test "on_layout size: a live query pulls a binding without leaving its box at th
   ob_check(placed == 160.0 && next == 160.0, "mirror widths \{placed}, \{next}, read \{reads[0]} on \{reads.length()} runs")
   tree.dispose()
 }
+
+// ---- watcher RC cycle breaking (self-unsubscribe, idempotent stop, unmount, dispose)
+
+fn ob_watch_count(t : Tree) -> Int {
+  match t.observe {
+    Some(b) => b.layouts.length() + b.sights.length() + b.withins.length() + b.pointers.length()
+    None => 0
+  }
+}
+
+fn ob_attach_self_stop(
+  node : View,
+  kind : Int,
+  fired : signals::Ref[Int],
+) -> Weak[Int] {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let stop_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let stop = match kind {
+    0 =>
+    node.on_layout(fn(_, _, _, _) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      (stop_ref.v)()
+      (stop_ref.v)()
+    })
+    1 =>
+    node.on_visibility(fn(_, _) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      (stop_ref.v)()
+      (stop_ref.v)()
+    }, every_rect=true)
+    2 =>
+    node.on_shown_within(fn() {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      (stop_ref.v)()
+      (stop_ref.v)()
+    })
+    _ =>
+    node.on_window_pointer(fn(_) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      (stop_ref.v)()
+      (stop_ref.v)()
+    })
+  }
+  stop_ref.v = stop
+  seen
+}
+
+fn ob_attach_cycle_only(
+  node : View,
+  kind : Int,
+  fired : signals::Ref[Int],
+) -> Weak[Int] {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let stop_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let stop = match kind {
+    0 =>
+    node.on_layout(fn(_, _, _, _) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      if false { (stop_ref.v)() }
+    })
+    1 =>
+    node.on_visibility(fn(_, _) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      if false { (stop_ref.v)() }
+    }, every_rect=true)
+    2 =>
+    node.on_shown_within(fn() {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      if false { (stop_ref.v)() }
+    })
+    _ =>
+    node.on_window_pointer(fn(_) {
+      ignore(mark.get())
+      fired.v = fired.v + 1
+      if false { (stop_ref.v)() }
+    })
+  }
+  stop_ref.v = stop
+  seen
+}
+
+fn ob_dispose_with_cycle(kind : Int) -> Weak[Int] {
+  let fired = signals::ref_new(0)
+  let seen_ref : signals::Ref[Option[Weak[Int]]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b : View) { b.size(80.0, 20.0) })
+    seen_ref.v = Some(ob_attach_cycle_only(b, kind, fired))
+  })
+  tree.dispose()
+  ob_check(tree.observe is None, "dispose clears observe book for kind \{kind}")
+  match seen_ref.v {
+    Some(w) => w
+    None => halt::saying("observe_test: missing weak mark")
+  }
+}
+
+test "observe watches: self-unsubscribing callbacks stop idempotently and release RC cycle" {
+  let names = ["on_layout", "on_visibility", "on_shown_within", "on_window_pointer"]
+  for kind in 0..<4 {
+    let w = signals::signal(80.0)
+    let fired = signals::ref_new(0)
+    let seen_ref : signals::Ref[Option[Weak[Int]]] = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      let b = root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(20.0)) |> ignore })
+      seen_ref.v = Some(ob_attach_self_stop(b, kind, fired))
+    })
+    let seen = match seen_ref.v {
+      Some(s) => s
+      None => halt::saying("observe_test: missing weak mark")
+    }
+    ob_check(seen.is_alive(), "\{names[kind]}: alive while registered")
+    if kind == 3 {
+      tree.frame(200.0, 200.0, now=0.0)
+      tree.point_at(10.0, 10.0)
+    } else {
+      tree.frame(200.0, 200.0, now=0.0)
+    }
+    ob_check(fired.v == 1, "\{names[kind]}: fired once before self-stop: \{fired.v}")
+    ob_check(ob_watch_count(tree) == 0, "\{names[kind]}: unregistered after self-stop")
+    ob_check(!seen.is_alive(), "\{names[kind]}: cycle broken while tree stays alive")
+    w.set(140.0)
+    tree.frame(240.0, 200.0, now=16.0)
+    if kind == 3 {
+      tree.point_at(20.0, 10.0)
+      tree.point_at(-1.0, -1.0)
+    }
+    ob_check(fired.v == 1, "\{names[kind]}: does not fire again after self-stop: \{fired.v}")
+    tree.dispose()
+  }
+}
+
+test "observe watches: node unmount and tree dispose break RC cycles and stop firing" {
+  let names = ["on_layout", "on_visibility", "on_shown_within", "on_window_pointer"]
+  for kind in 0..<4 {
+    let shown = signals::signal(true)
+    let w = signals::signal(80.0)
+    let fired = signals::ref_new(0)
+    let seen_ref : signals::Ref[Option[Weak[Int]]] = signals::ref_new(Option::None)
+    let tree = Tree::new(fn(root : View) {
+      root.show(fn() { shown.get() }, fn(s : View) {
+        let b = s.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(20.0)) |> ignore })
+        seen_ref.v = Some(ob_attach_cycle_only(b, kind, fired))
+      }, at_once=true)
+    })
+    let seen = match seen_ref.v {
+      Some(s) => s
+      None => halt::saying("observe_test: missing weak mark")
+    }
+    tree.frame(200.0, 200.0, now=0.0)
+    if kind == 3 { tree.point_at(10.0, 10.0) }
+    ob_check(fired.v == 1, "\{names[kind]}: fired while mounted: \{fired.v}")
+    ob_check(seen.is_alive(), "\{names[kind]}: alive while mounted")
+    shown.set(false)
+    tree.frame(200.0, 200.0, now=16.0)
+    ob_check(ob_watch_count(tree) == 0, "\{names[kind]}: removed on unmount")
+    ob_check(!seen.is_alive(), "\{names[kind]}: cycle broken on unmount while tree stays alive")
+    w.set(140.0)
+    tree.frame(240.0, 200.0, now=32.0)
+    if kind == 3 { tree.point_at(20.0, 10.0) }
+    ob_check(fired.v == 1, "\{names[kind]}: does not fire after unmount: \{fired.v}")
+    tree.dispose()
+
+    let disposed_seen = ob_dispose_with_cycle(kind)
+    ob_check(!disposed_seen.is_alive(), "\{names[kind]}: cycle broken on tree dispose")
+  }
+}
+
+fn ob_dispose_parked_with_cycle(kind : Int) -> Weak[Int] {
+  let fired = signals::ref_new(0)
+  let seen_ref : signals::Ref[Option[Weak[Int]]] = signals::ref_new(Option::None)
+  let child_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b : View) { b.size(80.0, 20.0) })
+    ob_check(b.at >= 1, "parked child has non-root index")
+    child_ref.v = Some(b)
+    seen_ref.v = Some(ob_attach_cycle_only(b, kind, fired))
+  })
+  let b = match child_ref.v {
+    Some(v) => v
+    None => halt::saying("observe_test: missing child view")
+  }
+  let _wake = tree.root().park(b, rest=false)
+  let seen = match seen_ref.v {
+    Some(w) => w
+    None => halt::saying("observe_test: missing weak mark")
+  }
+  ob_check(ob_watch_count(tree) == 1, "parked watcher still registered before dispose for kind \{kind}")
+  ob_check(seen.is_alive(), "parked watcher alive before dispose for kind \{kind}")
+  tree.dispose()
+  ob_check(tree.observe is None, "dispose clears observe book for parked kind \{kind}")
+  seen
+}
+
+test "observe watches: tree dispose clears parked node watcher RC cycles" {
+  let names = ["on_layout", "on_visibility", "on_shown_within", "on_window_pointer"]
+  for kind in 0..<4 {
+    let seen = ob_dispose_parked_with_cycle(kind)
+    ob_check(!seen.is_alive(), "\{names[kind]}: parked cycle broken by observe_clear on dispose")
+  }
+}
+
+test "observe watches: disposer after tree dispose is safe and idempotent" {
+  let names = ["on_layout", "on_visibility", "on_shown_within", "on_window_pointer"]
+  for kind in 0..<4 {
+    let stop_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let tree = Tree::new(fn(root : View) {
+      let b = root.box(fn(b : View) { b.size(80.0, 20.0) })
+      ob_check(b.at >= 1, "\{names[kind]}: child node has non-root index")
+      stop_ref.v = match kind {
+        0 => b.on_layout(fn(_, _, _, _) { () })
+        1 => b.on_visibility(fn(_, _) { () })
+        2 => b.on_shown_within(fn() { () })
+        _ => b.on_window_pointer(fn(_) { () })
+      }
+    })
+    tree.dispose()
+    ob_check(tree.gone && tree.nodes.length() <= 1, "\{names[kind]}: tree disposed and nodes shrunk")
+    (stop_ref.v)()
+    (stop_ref.v)()
+  }
+}
+
+test "observe watches: owns_while cancel runs across sibling teardown during tree dispose" {
+  let hits = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    let a = root.box(fn(a : View) { a.size(20.0, 20.0) })
+    let b = root.box(fn(b : View) { b.size(20.0, 20.0) })
+    let cancel = b.owns_while(fn() { hits.v = hits.v + 1 })
+    a.owns(cancel) |> ignore
+  })
+  tree.dispose()
+  ob_check(hits.v == 0, "sibling owns_while cancel removed b's callback during dispose: \{hits.v}")
+}
