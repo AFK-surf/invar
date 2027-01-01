@@ -15210,6 +15210,545 @@ static void test_mac_panel_outside_click_third_party_ime(void) {
 
 // What a display stream still sees of the app: every window but those kept out of capture and the owner's own,
 // given to the running streams again as windows open, close or are kept out or no longer.
+static NSDictionary *test_mc_win(id owner, id pid, id layer, double x, double y, double w, double h) {
+  NSMutableDictionary *d = [NSMutableDictionary dictionary];
+  if (owner) d[(__bridge NSString *)kCGWindowOwnerName] = owner;
+  if (pid) d[(__bridge NSString *)kCGWindowOwnerPID] = pid;
+  if (layer) d[(__bridge NSString *)kCGWindowLayer] = layer;
+  NSDictionary *bounds = (__bridge_transfer NSDictionary *)CGRectCreateDictionaryRepresentation(CGRectMake(x, y, w, h));
+  d[(__bridge NSString *)kCGWindowBounds] = bounds;
+  return d;
+}
+
+static NSArray *test_mc_posts(NSArray<NSDictionary *> *posts) {
+  NSMutableArray *out = [NSMutableArray array];
+  for (NSDictionary *p in posts) {
+    id mc = p[@"mission_control"];
+    if ([mc isKindOfClass:NSDictionary.class]) [out addObject:mc];
+  }
+  return out;
+}
+
+static int test_mc_cg_calls = 0;
+static NSArray *test_mc_cg_snapshot = nil;
+static BOOL test_mc_cg_return_null = NO;
+static pid_t test_mc_dock_pid = 4242;
+
+static BOOL test_mc_app_hidden = NO;
+static BOOL test_mc_get_app_hidden(void) { return test_mc_app_hidden; }
+static BOOL test_mc_bump_gen_in_read = NO;
+
+static BOOL test_mc_classify(NSArray *windows, pid_t dock_pid) {
+  BOOL active = NO;
+  BOOL ok = mac_mission_control_classify_windows(windows, dock_pid, &active);
+  CHECK(ok);
+  return ok && active;
+}
+
+static CFArrayRef test_mc_cg_info(CGWindowListOption option, CGWindowID window_id) {
+  if (option != kCGWindowListOptionOnScreenOnly || window_id != kCGNullWindowID) abort();
+  test_mc_cg_calls++;
+  if (test_mc_bump_gen_in_read) mac_mission_control_generation++;
+  if (test_mc_cg_return_null) return NULL;
+  NSArray *snap = test_mc_cg_snapshot ?: @[];
+  return (__bridge_retained CFArrayRef)[snap copy];
+}
+
+static pid_t test_mc_get_dock_pid(void) { return test_mc_dock_pid; }
+
+static NSArray *test_mc_idle_single(void) {
+  return @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+  ];
+}
+
+static NSArray *test_mc_active_single(void) {
+  return @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+  ];
+}
+
+static void test_mac_mission_control(void) {
+  int before = failed;
+  drain_system_posts();
+
+  // ---- Pure classifier tests ----
+  CHECK(!test_mc_classify(nil, 4242));
+  CHECK(!test_mc_classify(@[], 4242));
+  CHECK(!test_mc_classify(test_mc_idle_single(), 4242));
+  CHECK(test_mc_classify(test_mc_active_single(), 4242));
+
+  // Order-independence: A is L18 center, B and C are each <= 4 pt from A but 5 pt apart from each other.
+  // All 6 permutations must return YES.
+  NSDictionary *perm_a = test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080);
+  NSDictionary *perm_b = test_mc_win(@"Dock", @4242, @20, 4, 0, 1920, 1080);
+  NSDictionary *perm_c = test_mc_win(@"Dock", @4242, @20, -1, 0, 1920, 1080);
+  NSDictionary *items[3] = {perm_a, perm_b, perm_c};
+  const int perms[6][3] = {
+    {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
+  };
+  for (int i = 0; i < 6; i++) {
+    NSArray *arr = @[ items[perms[i][0]], items[perms[i][1]], items[perms[i][2]] ];
+    CHECK(test_mc_classify(arr, 4242));
+  }
+
+  // Tolerance > 4 pt from L18 center must return NO.
+  NSArray *jitter_too_far = @[
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 5, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(jitter_too_far, 4242));
+
+  // Exact size boundaries with all 3 windows at the same size.
+  NSArray *size_319x200 = @[
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 319, 200),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 319, 200),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 319, 200),
+  ];
+  NSArray *size_320x199 = @[
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 320, 199),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 320, 199),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 320, 199),
+  ];
+  NSArray *size_320x200 = @[
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 320, 200),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 320, 200),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 320, 200),
+  ];
+  CHECK(!test_mc_classify(size_319x200, 4242));
+  CHECK(!test_mc_classify(size_320x199, 4242));
+  CHECK(test_mc_classify(size_320x200, 4242));
+
+  // App Expose / Show Desktop (single screen): idle + L18 (only one L20) -> NO.
+  NSArray *single_expose = @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(single_expose, 4242));
+
+  // Space switch transition (10 windows, no L18) -> NO.
+  NSMutableArray *space_switch = [NSMutableArray array];
+  for (int i = 0; i < 6; i++)
+    [space_switch addObject:test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080)];
+  for (int i = 0; i < 4; i++)
+    [space_switch addObject:test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080)];
+  CHECK(!test_mc_classify(space_switch, 4242));
+
+  // Exit transition (second L20 still present, L18 already gone) -> NO.
+  NSArray *exit_transition = @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(exit_transition, 4242));
+
+  // Dual-screen idle -> NO.
+  NSArray *dual_idle = @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @(-2147483624), 1920, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 1920, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(dual_idle, 4242));
+
+  // Dual-screen Expose / Show Desktop: global L20 == 2, L18 == 1, but each screen has only 1 L20 -> MUST be NO.
+  NSArray *dual_expose = @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @(-2147483624), 1920, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 1920, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(dual_expose, 4242));
+
+  // Dual-screen Mission Control: Screen B has L18 + 2x L20 -> YES.
+  NSArray *dual_active = @[
+    test_mc_win(@"Dock", @4242, @(-2147483624), 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @(-2147483624), 1920, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 1920, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18, 1920, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 1920, 0, 1920, 1080),
+  ];
+  CHECK(test_mc_classify(dual_active, 4242));
+
+  // Non-Dock interference and spoofed ownerName with wrong positive PID -> NO.
+  NSArray *non_dock = @[
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Finder", @100, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Finder", @100, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @999, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @999, @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(non_dock, 4242));
+
+  // Localized Dock ownerName matched via PID -> YES.
+  NSArray *localized_dock = @[
+    test_mc_win(@"DockLocalized", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"DockLocalized", @4242, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"DockLocalized", @4242, @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(test_mc_classify(localized_dock, 4242));
+
+  // Fallback to ownerName == "Dock" when dock_pid == 0 or PID is omitted.
+  NSArray *name_only = @[
+    test_mc_win(@"Dock", nil, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", nil, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", nil, @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(test_mc_classify(name_only, 0));
+  CHECK(test_mc_classify(name_only, 4242));
+
+  // Name-fallback mode (dock_pid == 0) must not stitch entries with differing or mixed PIDs.
+  NSArray *fallback_mixed_pids = @[
+    test_mc_win(@"Dock", @100, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @100, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @200, @20, 0, 0, 1920, 1080),
+  ];
+  NSArray *fallback_nil_and_pid = @[
+    test_mc_win(@"Dock", nil, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @100, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @100, @20, 0, 0, 1920, 1080),
+  ];
+  NSArray *fallback_same_pid = @[
+    test_mc_win(@"Dock", @100, @18, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @100, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @100, @20, 0, 0, 1920, 1080),
+  ];
+  CHECK(!test_mc_classify(fallback_mixed_pids, 0));
+  CHECK(!test_mc_classify(fallback_nil_and_pid, 0));
+  CHECK(!test_mc_classify(fallback_nil_and_pid, 100));
+  CHECK(test_mc_classify(fallback_same_pid, 0));
+
+  // Malformed non-missing PIDs (including NSNull) must be rejected and never fall back to ownerName.
+  long long overflow_pid = (1LL << 32) + 4242LL;
+  NSArray *bad_pids = @[ [NSNull null], @4242.5, @YES, @0, @(-1), @"4242", @(overflow_pid) ];
+  for (id bad_pid in bad_pids) {
+    NSArray *arr = @[
+      test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+      test_mc_win(@"Dock", bad_pid, @18, 0, 0, 1920, 1080),
+      test_mc_win(@"Dock", bad_pid, @20, 0, 0, 1920, 1080),
+    ];
+    CHECK(!test_mc_classify(arr, 4242));
+    CHECK(!test_mc_classify(arr, 0));
+  }
+
+  // Invalid bounds / layers / offscreen / zero alpha.
+  NSMutableDictionary *missing_bounds = [test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080) mutableCopy];
+  [missing_bounds removeObjectForKey:(__bridge NSString *)kCGWindowBounds];
+  NSMutableDictionary *offscreen_l18 = [test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080) mutableCopy];
+  offscreen_l18[(__bridge NSString *)kCGWindowIsOnscreen] = @NO;
+  NSMutableDictionary *alpha0_l18 = [test_mc_win(@"Dock", @4242, @18, 0, 0, 1920, 1080) mutableCopy];
+  alpha0_l18[(__bridge NSString *)kCGWindowAlpha] = @0.0;
+  NSArray *invalid = @[
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @20, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @18.5, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @YES, 0, 0, 1920, 1080),
+    test_mc_win(@"Dock", @4242, @"18", 0, 0, 1920, 1080),
+    missing_bounds,
+    offscreen_l18,
+    alpha0_l18,
+    @"not-a-dict",
+  ];
+  CHECK(!test_mc_classify(invalid, 4242));
+
+  // 33+ entries (exercises both malloc beyond 16 and realloc beyond 32).
+  NSMutableArray *many = [NSMutableArray array];
+  for (int i = 0; i < 36; i++) {
+    [many addObject:test_mc_win(@"Dock", @4242, @20, i * 1920, 0, 1920, 1080)];
+  }
+  for (int i = 0; i < 35; i++) {
+    [many addObject:test_mc_win(@"Dock", @4242, @18, i * 1920, 0, 1920, 1080)];
+  }
+  CHECK(!test_mc_classify(many, 4242));
+  [many addObject:test_mc_win(@"Dock", @4242, @20, 35 * 1920, 0, 1920, 1080)];
+  [many addObject:test_mc_win(@"Dock", @4242, @18, 35 * 1920, 0, 1920, 1080)];
+  CHECK(test_mc_classify(many, 4242));
+
+  // ---- Lifecycle and edge-triggered state machine tests ----
+  CFArrayRef (*saved_cg_fn)(CGWindowListOption, CGWindowID) = mac_mission_control_cg_window_info_fn;
+  pid_t (*saved_pid_fn)(void) = mac_mission_control_dock_pid_fn;
+  BOOL (*saved_hidden_fn)(void) = mac_mission_control_app_hidden_fn;
+  BOOL saved_terminated = mac_terminated;
+  BOOL saved_quitting = mac_quitting;
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  mac_mission_control_stop_timer();
+  mac_mission_control_cg_window_info_fn = test_mc_cg_info;
+  mac_mission_control_dock_pid_fn = test_mc_get_dock_pid;
+  mac_mission_control_app_hidden_fn = test_mc_get_app_hidden;
+  test_mc_cg_calls = 0;
+  test_mc_cg_return_null = NO;
+  test_mc_app_hidden = NO;
+  test_mc_bump_gen_in_read = NO;
+  test_mc_dock_pid = 4242;
+  test_mc_cg_snapshot = test_mc_idle_single();
+
+  // No panel open (main window only): timer stays stopped, zero CG calls.
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer == nil && test_mc_cg_calls == 0);
+
+  // Normal secondary window alone must not start polling.
+  NSString *normal_spec = @"{\"visible\":false,\"x\":100,\"y\":100,\"w\":240,\"h\":180}";
+  int norm_wid = mb_host_windows(1, 0, mb_string_from_ns(normal_spec));
+  MBWinSlot *norm_slot = win_slots[@(norm_wid)];
+  CHECK(norm_wid > 0 && norm_slot);
+  mb_host_window_set_visible(norm_wid, 1);
+  if (norm_slot.view.held) held_shown(norm_slot.view);
+  CHECK(mac_mission_control_timer == nil && test_mc_cg_calls == 0);
+  mb_host_windows(3, norm_wid, mb_string_from_ns(@""));
+  drain_main_queue();
+
+  // Panel with dismissOnOutsideClick=false (independent of outside-click monitors), hidden initially.
+  NSString *panel_spec = @"{\"panel\":true,\"noActivate\":true,\"dismissOnOutsideClick\":false,\"visible\":false,\"x\":120,\"y\":120,\"w\":200,\"h\":150}";
+  int pw = mb_host_windows(1, 0, mb_string_from_ns(panel_spec));
+  MBWinSlot *ps = win_slots[@(pw)];
+  CHECK(pw > 0 && ps && ps.outsideDismiss == 0);
+  CHECK(mac_mission_control_timer == nil && test_mc_cg_calls == 0);
+
+  // Showing while still held must not start polling until held_shown reveals it.
+  mb_host_window_set_visible(pw, 1);
+  CHECK(ps.view.held && mac_mission_control_timer == nil);
+  held_shown(ps.view);
+  // Synchronous initial baseline runs immediately on start with 0 emitted messages.
+  CHECK(ps.win.isVisible && !ps.view.held && mac_mission_control_timer != nil);
+  CHECK(test_mc_cg_calls == 1 && mac_mission_control_baseline_set && !mac_mission_control_active);
+  CHECK(test_mc_posts(drain_system_posts()).count == 0);
+
+  // Verify repeating 80 ms cadence actually ticks again on real GCD timer.
+  CHECK(wait_until(^BOOL { return test_mc_cg_calls >= 2; }, 1.0, "mission_control repeat tick", nil));
+
+  // Deterministic edge sequence: false -> true -> true -> NULL -> false -> false.
+  uint64_t gen = mac_mission_control_generation;
+  test_mc_cg_snapshot = test_mc_active_single();
+  mac_mission_control_poll_tick(gen);
+  NSArray *msgs = test_mc_posts(drain_system_posts());
+  CHECK(msgs.count == 1 && [msgs[0][@"active"] isEqual:@YES]);
+
+  mac_mission_control_poll_tick(gen);
+  CHECK(test_mc_posts(drain_system_posts()).count == 0);
+
+  test_mc_cg_return_null = YES;
+  mac_mission_control_poll_tick(gen);
+  CHECK(mac_mission_control_active && test_mc_posts(drain_system_posts()).count == 0);
+  test_mc_cg_return_null = NO;
+
+  // Stale generation injected directly is ignored without calling CG.
+  int calls_before_stale = test_mc_cg_calls;
+  test_mc_cg_snapshot = test_mc_idle_single();
+  mac_mission_control_poll_tick(gen - 1);
+  CHECK(test_mc_cg_calls == calls_before_stale && mac_mission_control_active);
+  CHECK(test_mc_posts(drain_system_posts()).count == 0);
+
+  // Mid-read generation change discards the stale sample before apply_sample.
+  uint64_t pre_bump_gen = mac_mission_control_generation;
+  test_mc_bump_gen_in_read = YES;
+  mac_mission_control_poll_tick(pre_bump_gen);
+  test_mc_bump_gen_in_read = NO;
+  CHECK(mac_mission_control_active && test_mc_posts(drain_system_posts()).count == 0);
+  // Restore live generation by restarting timer cleanly via hide/show.
+  dispatch_source_t old_timer = mac_mission_control_timer;
+  mb_host_window_set_visible(pw, 0);
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  CHECK(!mac_mission_control_baseline_set && !mac_mission_control_active);
+  CHECK(test_mc_posts(drain_system_posts()).count == 0);
+  int calls_after_hide = test_mc_cg_calls;
+  drain_main_queue();
+  CHECK(test_mc_cg_calls == calls_after_hide);
+
+  // Start while already in Mission Control: synchronous baseline silently syncs to YES, then exit emits NO.
+  test_mc_cg_snapshot = test_mc_active_single();
+  mb_host_window_set_visible(pw, 1);
+  if (ps.view.held) held_shown(ps.view);
+  CHECK(mac_mission_control_timer != nil && mac_mission_control_baseline_set && mac_mission_control_active);
+  CHECK(test_mc_posts(drain_system_posts()).count == 0);
+  test_mc_cg_snapshot = test_mc_idle_single();
+  mac_mission_control_poll_tick(mac_mission_control_generation);
+  msgs = test_mc_posts(drain_system_posts());
+  CHECK(msgs.count == 1 && [msgs[0][@"active"] isEqual:@NO]);
+
+  // App hide/unhide/reactivation notifications (installed on demand without mb_host_run) stop/restart polling.
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  CHECK(mac_mission_control_app_observers != nil);
+  old_timer = mac_mission_control_timer;
+  test_mc_app_hidden = YES;
+  [nc postNotificationName:NSApplicationDidHideNotification object:NSApp];
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer == nil);
+  test_mc_app_hidden = NO;
+  [nc postNotificationName:NSApplicationDidUnhideNotification object:NSApp];
+  CHECK(mac_mission_control_timer != nil);
+  old_timer = mac_mission_control_timer;
+  [nc postNotificationName:NSApplicationDidHideNotification object:NSApp];
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  [nc postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+  CHECK(mac_mission_control_timer != nil);
+
+  // External [w orderOut:nil] -> [w orderFrontRegardless] (without hiding app) stops and restarts polling via KVO.
+  test_mc_cg_snapshot = test_mc_idle_single();
+  mb_host_window_set_visible(pw, 0);
+  mb_host_window_set_visible(pw, 1);
+  if (ps.view.held) held_shown(ps.view);
+  CHECK(mac_mission_control_timer != nil && !mac_mission_control_active);
+  drain_system_posts();
+  old_timer = mac_mission_control_timer;
+  [ps.win orderOut:nil];
+  CHECK(!ps.win.isVisible && mac_mission_control_timer == nil && old_timer != nil &&
+        dispatch_source_testcancel(old_timer));
+  int calls_while_ordered_out = test_mc_cg_calls;
+  drain_main_queue();
+  CHECK(test_mc_cg_calls == calls_while_ordered_out);
+  [ps.win orderFrontRegardless];
+  CHECK(ps.win.isVisible && mac_mission_control_timer != nil);
+  test_mc_cg_snapshot = test_mc_active_single();
+  mac_mission_control_poll_tick(mac_mission_control_generation);
+  msgs = test_mc_posts(drain_system_posts());
+  CHECK(msgs.count == 1 && [msgs[0][@"active"] isEqual:@YES]);
+  test_mc_cg_snapshot = test_mc_idle_single();
+  mac_mission_control_poll_tick(mac_mission_control_generation);
+  drain_system_posts();
+
+  // set_visible(0) followed by op 2 (bring_slot_front) clears hiddenByApp and restarts timer.
+  mb_host_window_set_visible(pw, 0);
+  CHECK(ps.hiddenByApp && mac_mission_control_timer == nil);
+  mb_host_windows(2, pw, mb_string_from_ns(@""));
+  CHECK(!ps.hiddenByApp && mac_mission_control_timer != nil);
+
+  // Fullscreen exit failure recovery (window stayed visible while hide was deferred) clears hiddenByApp and restarts.
+  ps.hiddenByApp = YES;
+  ps.hideAfterFullScreenExit = YES;
+  ps.fullScreenExiting = YES;
+  mac_mission_control_sync_timer();
+  CHECK(ps.win.isVisible && ps.hiddenByApp && mac_mission_control_timer == nil);
+  full_screen_did_fail_exit(ps.win);
+  CHECK(!ps.hiddenByApp && mac_mission_control_timer != nil);
+
+  // Pure panel (noActivate:false) keeps timer alive when noActivate-only window closes; stops when both gone.
+  NSString *pure_panel_spec = @"{\"panel\":true,\"noActivate\":false,\"visible\":false,\"x\":260,\"y\":120,\"w\":180,\"h\":140}";
+  int ppw = mb_host_windows(1, 0, mb_string_from_ns(pure_panel_spec));
+  MBWinSlot *pps = win_slots[@(ppw)];
+  CHECK(ppw > 0 && pps && pps.panel && !pps.noActivate);
+  mb_host_window_set_visible(ppw, 1);
+  if (pps.view.held) held_shown(pps.view);
+  mb_host_window_set_visible(pw, 0);
+  CHECK(mac_mission_control_timer != nil);
+
+  // Second non-activating window (panel:false) keeps timer alive after pure panel hides.
+  NSString *noact_spec = @"{\"noActivate\":true,\"visible\":false,\"x\":360,\"y\":120,\"w\":180,\"h\":140}";
+  int nw = mb_host_windows(1, 0, mb_string_from_ns(noact_spec));
+  MBWinSlot *ns = win_slots[@(nw)];
+  CHECK(nw > 0 && ns && !ns.panel && ns.noActivate);
+  mb_host_window_set_visible(nw, 1);
+  if (ns.view.held) held_shown(ns.view);
+  mb_host_window_set_visible(ppw, 0);
+  CHECK(mac_mission_control_timer != nil);
+
+  // Closing last eligible window via mb_host_windows(3, ...) stops immediately.
+  old_timer = mac_mission_control_timer;
+  mb_host_windows(3, nw, mb_string_from_ns(@""));
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  drain_main_queue();
+
+  // applicationWillTerminate: stops timer even with a visible eligible panel, and blocks restart.
+  mb_host_window_set_visible(pw, 1);
+  if (ps.view.held) held_shown(ps.view);
+  CHECK(mac_mission_control_timer != nil);
+  old_timer = mac_mission_control_timer;
+  [app_delegate applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                       object:NSApp]];
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  CHECK(mac_mission_control_app_observers == nil);
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer == nil && mac_mission_control_app_observers == nil);
+  mac_terminated = saved_terminated;
+  mac_quitting = saved_quitting;
+
+  // Close via [win close] -> win_closed stops timer and removes app observers once last eligible panel closes.
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer != nil && mac_mission_control_app_observers != nil);
+  old_timer = mac_mission_control_timer;
+  [ps.win close];
+  CHECK(mac_mission_control_timer == nil && old_timer != nil && dispatch_source_testcancel(old_timer));
+  CHECK(mac_mission_control_app_observers != nil);
+  [pps.win close];
+  CHECK(mac_mission_control_app_observers == nil);
+
+  // Miniaturize / deminiaturize stops / starts polling for an eligible panel.
+  int mw = mb_host_windows(1, 0, mb_string_from_ns(panel_spec));
+  MBWinSlot *ms = win_slots[@(mw)];
+  CHECK(mw > 0 && ms);
+  if (ms) {
+    MockStateWindow *mock_panel = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(120, 120, 160, 120)
+                                                                     styleMask:NSWindowStyleMaskBorderless
+                                                                       backing:NSBackingStoreBuffered
+                                                                         defer:NO];
+    mock_panel.releasedWhenClosed = NO;
+    mock_panel.mockVisible = YES;
+    mock_panel.mockMini = NO;
+    NSWindow *orig_win = ms.win;
+    ms.win = mock_panel;
+    ms.hiddenByApp = NO;
+    ms.view.held = NO;
+    mac_mission_control_sync_timer();
+    CHECK(mac_mission_control_timer != nil);
+    mock_panel.mockMini = YES;
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidMiniaturizeNotification object:orig_win];
+    CHECK(mac_mission_control_timer == nil);
+    mock_panel.mockMini = NO;
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidDeminiaturizeNotification object:orig_win];
+    CHECK(mac_mission_control_timer != nil);
+    ms.win = orig_win;
+    [orig_win close];
+    [mock_panel close];
+    drain_main_queue();
+  }
+
+  // Overlay and embedded slots must not start polling.
+  NSWindow *ov_win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                                                 styleMask:NSWindowStyleMaskBorderless
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
+  ov_win.releasedWhenClosed = NO;
+  [ov_win orderFrontRegardless];
+  MBWinSlot *ov_slot = [MBWinSlot new];
+  ov_slot.wid = 15;
+  ov_slot.win = ov_win;
+  ov_slot.overlay = YES;
+  ov_slot.panel = YES;
+  ov_slot.noActivate = YES;
+  win_slot_set(15, ov_slot);
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer == nil);
+  ov_slot.overlay = NO;
+  ov_slot.embedded = YES;
+  mac_mission_control_sync_timer();
+  CHECK(mac_mission_control_timer == nil);
+  win_slot_remove(15);
+  [ov_win close];
+
+  mac_terminated = saved_terminated;
+  mac_quitting = saved_quitting;
+  fake_in_bundle = saved_in_bundle;
+  mac_mission_control_cg_window_info_fn = saved_cg_fn;
+  mac_mission_control_dock_pid_fn = saved_pid_fn;
+  mac_mission_control_app_hidden_fn = saved_hidden_fn;
+  test_mc_cg_snapshot = nil;
+  test_mc_cg_return_null = NO;
+  test_mc_app_hidden = NO;
+  test_mc_bump_gen_in_read = NO;
+  mac_mission_control_stop_timer();
+  drain_system_posts();
+  printf("mac_tray_panel: mission_control classifier + lifecycle %s\n", failed == before ? "ok" : "FAILED");
+}
+
 static void test_mac_stream_kept_windows(void) {
   int before = failed;
   int n = mb_host_windows(1, 0, mb_string_from_ns(@"{\"title\":\"Main\",\"visible\":false,\"w\":300,\"h\":200}"));
@@ -18200,6 +18739,7 @@ int main(int argc, char **argv) {
       test_mac_panel_outside_click_ime_candidate();
       test_mac_panel_outside_click_global_own_window();
       test_mac_panel_outside_click_third_party_ime();
+      test_mac_mission_control();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
       test_mac_key_down_watchdog_reentry();

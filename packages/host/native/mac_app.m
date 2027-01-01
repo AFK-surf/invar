@@ -276,6 +276,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL outsideArmed;
 @property(nonatomic) BOOL blurSaid;
 @property(nonatomic) BOOL hiddenByApp;
+@property(nonatomic, weak) NSWindow *missionControlObservedWin;
 // A regular window explicitly brought back by the app activates it once its new frame is visible.
 @property(nonatomic) BOOL activateOnReveal;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
@@ -5495,6 +5496,358 @@ static void mac_outside_disarm(MBWinSlot *slot) {
   mac_outside_sync_monitors();
 }
 
+// ---- Mission Control detection for visible popup panels ({"mission_control":{"active":bool}}) ----
+// Public WindowServer probe (zero private APIs, zero permissions): while the app is not hidden and at least one
+// non-embedded, non-overlay popup panel or non-activating window is visible, unheld, and not miniaturized, poll
+// onscreen Dock windows every 80 ms (20 ms leeway). Mission Control is active iff some Dock layer-18 window of size
+// >= 320x200 acts as a common geometry center (<= 4 pt tolerance on x, y, w, h) for >= 2 distinct Dock layer-20 windows
+// (order-independent; avoids false positives in multi-monitor App Expose / Show Desktop).
+static const uint64_t MAC_MISSION_CONTROL_INTERVAL_NS = 80ULL * NSEC_PER_MSEC;
+static const uint64_t MAC_MISSION_CONTROL_LEEWAY_NS = 20ULL * NSEC_PER_MSEC;
+static dispatch_source_t mac_mission_control_timer = nil;
+static BOOL mac_mission_control_baseline_set = NO;
+static BOOL mac_mission_control_active = NO;
+static uint64_t mac_mission_control_generation = 0;
+static NSRunningApplication *mac_mission_control_dock_app = nil;
+static NSMutableArray *mac_mission_control_app_observers = nil;
+static void *kMBMissionControlVisCtx = &kMBMissionControlVisCtx;
+static void mac_mission_control_sync_timer(void);
+static void mac_mission_control_remove_app_observers(void);
+
+@interface MBMissionControlVisibilityObserver : NSObject
+@end
+@implementation MBMissionControlVisibilityObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+  if (context != kMBMissionControlVisCtx) {
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    return;
+  }
+  (void)keyPath;
+  (void)object;
+  (void)change;
+  if (NSThread.isMainThread) mac_mission_control_sync_timer();
+  else dispatch_async(dispatch_get_main_queue(), ^{ mac_mission_control_sync_timer(); });
+}
+@end
+static MBMissionControlVisibilityObserver *mac_mission_control_vis_observer = nil;
+// Optional test seams (NULL in production; match mac_outside_*_fn).
+static CFArrayRef (*mac_mission_control_cg_window_info_fn)(CGWindowListOption option, CGWindowID window_id) = NULL;
+static pid_t (*mac_mission_control_dock_pid_fn)(void) = NULL;
+static BOOL (*mac_mission_control_app_hidden_fn)(void) = NULL;
+
+typedef struct {
+  CGRect rect;
+  BOOL has_pid;
+  pid_t pid;
+} MBMissionControlEntry;
+
+static BOOL mac_mission_control_push_entry(MBMissionControlEntry **arr, MBMissionControlEntry *stack_arr,
+                                           size_t *count, size_t *cap, MBMissionControlEntry entry) {
+  if (*count == *cap) {
+    if (*cap > SIZE_MAX / (2 * sizeof(**arr))) return NO;
+    size_t next_cap = (*cap) * 2;
+    MBMissionControlEntry *next = NULL;
+    if (*arr == stack_arr) {
+      next = (MBMissionControlEntry *)malloc(next_cap * sizeof(*next));
+      if (!next) return NO;
+      memcpy(next, stack_arr, (*count) * sizeof(*next));
+    } else {
+      next = (MBMissionControlEntry *)realloc(*arr, next_cap * sizeof(*next));
+      if (!next) return NO;
+    }
+    *arr = next;
+    *cap = next_cap;
+  }
+  (*arr)[(*count)++] = entry;
+  return YES;
+}
+
+static inline BOOL mac_mission_control_rects_close(CGRect a, CGRect b) {
+  static const double kGeomTol = 4.0;
+  return fabs(a.origin.x - b.origin.x) <= kGeomTol &&
+         fabs(a.origin.y - b.origin.y) <= kGeomTol &&
+         fabs(a.size.width - b.size.width) <= kGeomTol &&
+         fabs(a.size.height - b.size.height) <= kGeomTol;
+}
+
+// Returns YES if classification succeeded (*out_active holds the result); returns NO on allocation failure so the
+// caller skips the sample instead of emitting a bogus false edge.
+static BOOL mac_mission_control_classify_windows(NSArray *windows, pid_t dock_pid, BOOL *out_active) {
+  if (out_active) *out_active = NO;
+  if (![windows isKindOfClass:[NSArray class]] || windows.count == 0) return YES;
+  static const double kMinScreenW = 320.0;
+  static const double kMinScreenH = 200.0;
+  MBMissionControlEntry stack_l18[16];
+  MBMissionControlEntry stack_l20[16];
+  MBMissionControlEntry *l18s = stack_l18;
+  MBMissionControlEntry *l20s = stack_l20;
+  size_t l18_count = 0, l18_cap = 16;
+  size_t l20_count = 0, l20_cap = 16;
+  BOOL ok = YES;
+  BOOL active = NO;
+  NSString *layer_key = (__bridge NSString *)kCGWindowLayer;
+  NSString *owner_key = (__bridge NSString *)kCGWindowOwnerName;
+  NSString *pid_key = (__bridge NSString *)kCGWindowOwnerPID;
+  for (id item in windows) {
+    if (![item isKindOfClass:[NSDictionary class]]) continue;
+    NSDictionary *info = (NSDictionary *)item;
+    if (!mac_outside_cg_dict_visible(info)) continue;
+    id pid_obj = info[pid_key];
+    BOOL has_pid = NO;
+    pid_t win_pid = 0;
+    BOOL pid_invalid = NO;
+    if (pid_obj != nil) {
+      if ([pid_obj isKindOfClass:[NSNumber class]] &&
+          CFGetTypeID((__bridge CFTypeRef)pid_obj) != CFBooleanGetTypeID()) {
+        double pid_d = [pid_obj doubleValue];
+        if (isfinite(pid_d) && floor(pid_d) == pid_d && pid_d > 0.0 && pid_d <= (double)INT_MAX) {
+          has_pid = YES;
+          win_pid = (pid_t)pid_d;
+        } else {
+          pid_invalid = YES;
+        }
+      } else {
+        pid_invalid = YES;
+      }
+    }
+    if (pid_invalid) continue;
+    BOOL is_dock = NO;
+    if (dock_pid > 0 && has_pid) {
+      is_dock = (win_pid == dock_pid);
+    } else {
+      id owner = info[owner_key];
+      is_dock = ([owner isKindOfClass:[NSString class]] && [(NSString *)owner isEqualToString:@"Dock"]);
+    }
+    if (!is_dock) continue;
+    id layer_obj = info[layer_key];
+    if (![layer_obj isKindOfClass:[NSNumber class]] ||
+        CFGetTypeID((__bridge CFTypeRef)layer_obj) == CFBooleanGetTypeID())
+      continue;
+    double layer_d = [layer_obj doubleValue];
+    if (!isfinite(layer_d) || (layer_d != 18.0 && layer_d != 20.0)) continue;
+    int layer = (int)layer_d;
+    CGRect rect = CGRectZero;
+    if (!mac_outside_cg_dict_cg_rect(info, &rect)) continue;
+    if (rect.size.width < kMinScreenW || rect.size.height < kMinScreenH) continue;
+    MBMissionControlEntry entry = {rect, has_pid, win_pid};
+    if (layer == 18) {
+      if (!mac_mission_control_push_entry(&l18s, stack_l18, &l18_count, &l18_cap, entry)) {
+        ok = NO;
+        break;
+      }
+    } else {
+      if (!mac_mission_control_push_entry(&l20s, stack_l20, &l20_count, &l20_cap, entry)) {
+        ok = NO;
+        break;
+      }
+    }
+  }
+  if (ok && l18_count > 0 && l20_count >= 2) {
+    for (size_t i = 0; i < l18_count && !active; i++) {
+      MBMissionControlEntry c = l18s[i];
+      int matches = 0;
+      for (size_t j = 0; j < l20_count; j++) {
+        MBMissionControlEntry w = l20s[j];
+        if (c.has_pid != w.has_pid) continue;
+        if (c.has_pid && c.pid != w.pid) continue;
+        if (mac_mission_control_rects_close(c.rect, w.rect)) {
+          matches++;
+          if (matches >= 2) {
+            active = YES;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (l18s != stack_l18) free(l18s);
+  if (l20s != stack_l20) free(l20s);
+  if (ok && out_active) *out_active = active;
+  return ok;
+}
+
+static pid_t mac_mission_control_dock_pid(void) {
+  if (mac_mission_control_dock_pid_fn) return mac_mission_control_dock_pid_fn();
+  if (!mac_mission_control_dock_app || mac_mission_control_dock_app.terminated) {
+    NSArray<NSRunningApplication *> *apps =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
+    mac_mission_control_dock_app = apps.firstObject;
+  }
+  return mac_mission_control_dock_app ? mac_mission_control_dock_app.processIdentifier : 0;
+}
+
+static BOOL mac_mission_control_app_hidden(void) {
+  return mac_mission_control_app_hidden_fn ? mac_mission_control_app_hidden_fn() : (NSApp != nil && NSApp.isHidden);
+}
+
+static BOOL mac_mission_control_read_active(BOOL *out_active) {
+  CFArrayRef list = mac_mission_control_cg_window_info_fn
+                        ? mac_mission_control_cg_window_info_fn(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
+                        : CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+  if (!list) return NO;
+  BOOL active = NO;
+  BOOL ok = mac_mission_control_classify_windows((__bridge NSArray *)list, mac_mission_control_dock_pid(), &active);
+  CFRelease(list);
+  if (ok && out_active) *out_active = active;
+  return ok;
+}
+
+static BOOL mac_mission_control_eligible(MBWinSlot *slot) {
+  return slot && slot.win && !slot.embedded && !slot.overlay && (slot.panel || slot.noActivate);
+}
+
+static BOOL mac_mission_control_watched(MBWinSlot *slot) {
+  return !mac_mission_control_app_hidden() && mac_mission_control_eligible(slot) && !slot.hiddenByApp &&
+         !slot.closing && slot.win.isVisible && !slot.win.isMiniaturized && !slot.view.held;
+}
+
+static BOOL mac_mission_control_has_eligible_panel(void) {
+  __block BOOL found = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (found) return;
+    if (mac_mission_control_eligible(slot)) found = YES;
+  });
+  return found;
+}
+
+static void mac_mission_control_attach_window(MBWinSlot *slot) {
+  if (!mac_mission_control_eligible(slot) || slot.missionControlObservedWin) return;
+  if (!mac_mission_control_vis_observer) mac_mission_control_vis_observer = [MBMissionControlVisibilityObserver new];
+  NSWindow *w = slot.win;
+  slot.missionControlObservedWin = w;
+  [w addObserver:mac_mission_control_vis_observer
+      forKeyPath:@"visible"
+         options:NSKeyValueObservingOptionNew
+         context:kMBMissionControlVisCtx];
+}
+
+static void mac_mission_control_detach_window(MBWinSlot *slot) {
+  if (!slot) return;
+  NSWindow *w = slot.missionControlObservedWin;
+  if (!w) return;
+  slot.missionControlObservedWin = nil;
+  if (mac_mission_control_vis_observer) {
+    [w removeObserver:mac_mission_control_vis_observer forKeyPath:@"visible" context:kMBMissionControlVisCtx];
+  }
+}
+
+static void mac_mission_control_handle_app_notification(NSNotificationName name);
+
+static void mac_mission_control_remove_app_observers(void) {
+  if (!mac_mission_control_app_observers) return;
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  for (id obs in mac_mission_control_app_observers) [nc removeObserver:obs];
+  mac_mission_control_app_observers = nil;
+}
+
+static void mac_mission_control_sync_app_observers(void) {
+  if (mac_terminated || !mac_mission_control_has_eligible_panel()) {
+    mac_mission_control_remove_app_observers();
+    return;
+  }
+  if (mac_mission_control_app_observers) return;
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  NSMutableArray *arr = [NSMutableArray arrayWithCapacity:3];
+  NSArray<NSNotificationName> *names = @[
+    NSApplicationDidHideNotification,
+    NSApplicationDidUnhideNotification,
+    NSApplicationDidBecomeActiveNotification,
+  ];
+  for (NSNotificationName name in names) {
+    id obs = [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      (void)n;
+      mac_mission_control_handle_app_notification(name);
+    }];
+    if (obs) [arr addObject:obs];
+  }
+  mac_mission_control_app_observers = arr.count > 0 ? arr : nil;
+}
+
+static BOOL mac_mission_control_has_visible_panel(void) {
+  if (mac_mission_control_app_hidden()) return NO;
+  __block BOOL found = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (found) return;
+    if (mac_mission_control_watched(slot)) found = YES;
+  });
+  return found;
+}
+
+static void mac_mission_control_stop_timer(void) {
+  mac_mission_control_generation++;
+  if (mac_mission_control_timer) {
+    dispatch_source_cancel(mac_mission_control_timer);
+    mac_mission_control_timer = nil;
+  }
+  mac_mission_control_baseline_set = NO;
+  mac_mission_control_active = NO;
+  mac_mission_control_dock_app = nil;
+}
+
+static void mac_mission_control_apply_sample(BOOL active) {
+  if (!mac_mission_control_baseline_set) {
+    mac_mission_control_baseline_set = YES;
+    mac_mission_control_active = active;
+    return;
+  }
+  if (active == mac_mission_control_active) return;
+  mac_mission_control_active = active;
+  say_system(@{@"mission_control" : @{@"active" : @(active)}});
+}
+
+static void mac_mission_control_poll_tick(uint64_t generation) {
+  if (mac_terminated || !mac_mission_control_timer || generation != mac_mission_control_generation) return;
+  if (!mac_mission_control_has_visible_panel()) {
+    mac_mission_control_stop_timer();
+    return;
+  }
+  BOOL active = NO;
+  if (!mac_mission_control_read_active(&active)) return;
+  if (mac_terminated || !mac_mission_control_timer || generation != mac_mission_control_generation) return;
+  mac_mission_control_apply_sample(active);
+}
+
+static void mac_mission_control_sync_timer(void) {
+  mac_mission_control_sync_app_observers();
+  if (mac_terminated || !mac_mission_control_has_visible_panel()) {
+    mac_mission_control_stop_timer();
+    return;
+  }
+  if (mac_mission_control_timer) return;
+  uint64_t generation = ++mac_mission_control_generation;
+  mac_mission_control_baseline_set = NO;
+  mac_mission_control_active = NO;
+  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  if (!timer) return;
+  mac_mission_control_timer = timer;
+  dispatch_source_set_event_handler(timer, ^{
+    mac_mission_control_poll_tick(generation);
+  });
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)MAC_MISSION_CONTROL_INTERVAL_NS),
+                            MAC_MISSION_CONTROL_INTERVAL_NS, MAC_MISSION_CONTROL_LEEWAY_NS);
+  dispatch_activate(timer);
+  // Take the initial baseline synchronously so entering Mission Control within the first 80 ms still fires the edge.
+  BOOL baseline = NO;
+  if (mac_mission_control_read_active(&baseline) &&
+      !mac_terminated && mac_mission_control_timer == timer && generation == mac_mission_control_generation) {
+    mac_mission_control_apply_sample(baseline);
+  }
+}
+
+static void mac_mission_control_handle_app_notification(NSNotificationName name) {
+  if ([name isEqualToString:NSApplicationDidHideNotification]) {
+    mac_mission_control_stop_timer();
+  } else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
+             [name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
+    mac_mission_control_sync_timer();
+  }
+}
+
 // Whether window `wid` is kept out of what is captured of the screen (@hostapi.window_set_exclude_from_capture: as
 // window_open_id's "excludeFromCapture", at any time): its sharing none, or read only again as AppKit makes a window,
 // and display_capture_* leaving it out (excludeFromCapture). The first window's said before mb_host_run makes it: kept
@@ -5860,6 +6213,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     }
     mac_hit_rects_sync_monitors();
     mac_outside_disarm(slot);
+    mac_mission_control_sync_timer();
     return;
   }
   slot.hiddenByApp = NO;
@@ -5912,6 +6266,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (!slot.embedded && slot->hitRects.active) mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
   mac_hit_rects_sync_monitors();
   mac_outside_arm(slot);
+  mac_mission_control_sync_timer();
   mac_streams_refilter();
   [slot.view requestFrame];
   tell_state();
@@ -7552,9 +7907,11 @@ static void win_closed(int wid) {
   mac_embed_hit_clear_drag(slot);
   BOOL was_app_closing = slot.closing;
   mac_stream_window_closed(wid);
+  mac_mission_control_detach_window(slot);
   win_slot_remove(wid);
   mac_hit_rects_sync_monitors();
   mac_outside_disarm(nil);
+  mac_mission_control_sync_timer();
   mac_streams_refilter();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
   wake_recount();
@@ -8087,6 +8444,7 @@ static int win_open(NSString *what) {
                                                                               if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
                                                                                 [seen requestFrame];
                                                                               tell_state();
+                                                                              if (!isOcc) mac_mission_control_sync_timer();
                                                                             }]];
   slot.hasOccObserver = YES;
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification
@@ -8106,6 +8464,8 @@ static int win_open(NSString *what) {
   // frame of the window on its own, as soon as the app has said what it shows, the run's frames not waited for; never
   // in the call that opens it, from the app's own handler or frame, which has not yet said what the window shows)
   v.held = YES;
+  mac_mission_control_attach_window(slot);
+  mac_mission_control_sync_app_observers();
   w.alphaValue = 0;
   w.ignoresMouseEvents = YES;
   [w orderFront:nil];
@@ -8140,6 +8500,7 @@ static void held_shown(MBView *v) {
     mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
     w.alphaValue = 1;
     mb_views_set_window_visible(slot.wid, 0);
+    mac_mission_control_sync_timer();
     tell_state();
     return;
   }
@@ -8171,6 +8532,7 @@ static void held_shown(MBView *v) {
   }
   tray_panel_shown(slot);
   if (slot) mac_outside_arm(slot);
+  mac_mission_control_sync_timer();
   mac_streams_refilter();
   tell_state();
 }
@@ -8261,6 +8623,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
   tray_panel_shown(slot);
   // (focused: a click outside it its blur, though AppKit, the app in the background, may never resign its key)
   mac_outside_arm(slot);
+  mac_mission_control_sync_timer();
   mac_streams_refilter();
   [slot.view requestFrame];
   tell_state();
@@ -8334,6 +8697,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (slot && !slot.closing) {
         role_keep(slot, NO);
         slot.closing = YES;
+        mac_mission_control_sync_timer();
         dispatch_async(dispatch_get_main_queue(), ^{
           if (win_slot_of(wid) == slot) [slot.win close];
         });
@@ -8693,6 +9057,7 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
     if (!(slot && slot.keepWarm)) trim_render_window(wid);
   }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
+  mac_mission_control_sync_timer();
   tell_state();
   // (out of the Dock only now: after a full-screen window has left its Space and is ordered out; or the last window
   // shown beside the first in the tray hidden)
@@ -8802,6 +9167,7 @@ static void full_screen_did_fail_exit(NSWindow *w) {
     else slot.hiddenByApp = NO;
     if (wid >= 0) mb_views_set_window_visible(wid, 1);
     mac_hit_rects_sync_monitors();
+    mac_mission_control_sync_timer();
     tell_state();
   }
 }
@@ -8811,6 +9177,8 @@ static void bring_slot_front(MBWinSlot *slot) {
   // (a window of the run's own brought out while the first is in the tray: the app back in the Dock with it; the tray's
   // panel leaves it out)
   front_gen++;
+  slot.hiddenByApp = NO;
+  cancel_pending_hide(slot);
   if (!slot.panel && !slot.embedded) mac_tray_promote();
   if (slot.win.miniaturized) [slot.win deminiaturize:nil];
   if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
@@ -8825,6 +9193,7 @@ static void bring_slot_front(MBWinSlot *slot) {
   }
   clear_stale_sleep_if_active(slot.win);
   mac_streams_refilter();
+  mac_mission_control_sync_timer();
   // (its frame asked for now: its link woken as it is brought out, not when the window server says it is uncovered)
   [slot.view requestFrame];
   tell_state();
@@ -9355,6 +9724,8 @@ static void tray_panel_shown(MBWinSlot *slot) {
   (void)n;
   mac_terminated = YES;
   cancel_hidden_trim();
+  mac_mission_control_stop_timer();
+  mac_mission_control_remove_app_observers();
   tray_remove_pressed_monitor();
   tray_hover_teardown();
   mac_cancel_quit_fallback_timer();
