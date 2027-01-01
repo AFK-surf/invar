@@ -532,6 +532,8 @@ let vb_big_fill_none : Int64 = 0x800000L
 let vb_has_run_lines : Int64 = 0x1000000L
 // (built using unbucketed draw scale/zoom — picture, shapes, lines, halo, glyphs_by, rich grounds/lines, web_lines, whole_pixel_lines — so hits must match exact self.scale/words_zoom.v)
 let vb_draw_scale_exact : Int64 = 0x2000000L
+// (every glyph's horizontal envelope [gx + ox, gx + ox + w] lies within [0, block.w] with dx == 0; paired with vb_y_sorted_glyphs)
+let vb_x_within_block : Int64 = 0x4000000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -6627,7 +6629,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             Some(env)
           }
           Option::None => {
-            let env = ListCullGlyphEnv::{ k0: -1, n: 0, y0: 0.0, y1: 0.0 }
+            let env = ListCullGlyphEnv::{ k0: -1, n: 0, x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0 }
             cull_glyph_env = Some(env)
             Some(env)
           }
@@ -8128,7 +8130,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     }
     self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, fresh=!block_hit, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     match cull_glyph_env {
-      Some(env) if (block.bits & (vb_y_sorted_glyphs | vb_has_rot | vb_has_cut | vb_has_glass_at | vb_has_ring | vb_has_shapes | vb_has_inline_images | vb_has_run_lines)) == vb_y_sorted_glyphs &&
+      Some(env) if (block.bits & (vb_y_sorted_glyphs | vb_x_within_block | vb_has_rot | vb_has_cut | vb_has_glass_at | vb_has_ring | vb_has_shapes | vb_has_inline_images | vb_has_run_lines)) == (vb_y_sorted_glyphs | vb_x_within_block) &&
       list_riding.v is Some(l) && l.cull.on && !l.spoiled => {
         let gl_n = block.glyphs.len
         if gl_n > 0 &&
@@ -8142,17 +8144,23 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         !ancestor_post_xform &&
         !has_image &&
         !ground_drawn.reshaped() &&
+        glyph_lx == words_ux &&
         self.scale == prev_scale &&
         self.scale == block.scale &&
         self.scale >= 0.25 &&
         self.scale <= 64.0 {
+          let words_x = if self.set_off { x + self.set_mid_x } else { x }
           let words_y = if self.set_off { y + self.set_mid_y } else { y }
           let base0 = block.glyphs.vals[2]
           let base1 = block.glyphs.vals[(gl_n - 1) * 7 + 2]
           let cl = block.extra.cut_l
           let cr = block.extra.cut_r
-          if words_y.abs() < 1.0e6 &&
+          if words_x.abs() < 1.0e6 &&
+          words_y.abs() < 1.0e6 &&
+          glyph_lx.abs() < 1.0e6 &&
           glyph_ly.abs() < 1.0e6 &&
+          block.w >= 0.0 &&
+          block.w < 1.0e6 &&
           base0.abs() < 1.0e6 &&
           base1.abs() < 1.0e6 &&
           cl.abs() < 1.0e6 &&
@@ -8162,6 +8170,8 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
             let pad = 2.0 + 1.0 / self.scale + 1.0
             env.k0 = i0
             env.n = gl_n
+            env.x0 = words_x - pad
+            env.x1 = words_x + block.w + pad
             env.y0 = words_y + base0 + cl - pad
             env.y1 = words_y + base1 + cr + pad
           }
@@ -11414,7 +11424,7 @@ fn vb_multiline_bits(glyphs : UnplacedGlyphs, first : Int) -> Int64 {
 fn vb_with_glyph_bounds(b : ViewBlock) -> ViewBlock {
   let e = b.extra
   let n = b.glyphs.len
-  b.bits = b.bits & vb_y_sorted_glyphs.lnot()
+  b.bits = b.bits & (vb_y_sorted_glyphs | vb_x_within_block).lnot()
   guard b.kept.len == n && e.marks.is_empty() && e.glyph_color_locked.is_empty() &&
   (b.bits & (vb_has_cut | vb_has_glass_at | vb_has_ring | vb_has_shapes | vb_has_inline_images)) == 0L else { return b }
   let inst = b.inst
@@ -11424,21 +11434,30 @@ fn vb_with_glyph_bounds(b : ViewBlock) -> ViewBlock {
   let uv = b.kept.uv
   let mut low = v[3]
   let mut high = v[3]
+  let mut x_within = b.w >= 0.0 && b.w < 1.0e8
   for i in 0..<n {
     let at = i * inst_size
     let j = i * 2
-    let oy = v[i * 7 + 3]
+    let p = i * 7
+    let gx = v[p]
+    let ox = v[p + 1]
+    let oy = v[p + 3]
+    let w = inst[at + 2].to_double()
     let h = inst[at + 3].to_double()
     guard (meta[j + 1] & 0x03FFFFFF) == (keys[i] & 0x03FFFFFF) &&
     inst[at + 12] == uv[j].to_float() && inst[at + 13] == uv[j + 1].to_float() &&
     oy.abs() < 1.0e8 && h >= 0.0 && h < 1.0e8 &&
     (inst[at + 5] == 1.0f || inst[at + 5] == 3.0f) && inst[at + 6] == 0.0f &&
     inst[at + 7] == 0.0f && view_plain_inst(inst, at) else { return b }
+    if x_within && !(gx.abs() < 1.0e8 && ox.abs() < 1.0e8 && w >= 0.0 && w < 1.0e8 && v[p + 4] == 0.0 && gx + ox >= 0.0 && gx + ox + w <= b.w) {
+      x_within = false
+    }
     low = dmin(low, oy)
     high = dmax(high, oy + h)
   }
   let extra = ViewBlockExtra::{ ..e, cut_l: low, cut_r: high }
-  ViewBlock::{ ..b, bits: b.bits | vb_y_sorted_glyphs, extra: extra }
+  let bits = b.bits | vb_y_sorted_glyphs | (if x_within { vb_x_within_block } else { 0L })
+  ViewBlock::{ ..b, bits: bits, extra: extra }
 }
 
 ///|
@@ -11693,7 +11712,7 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   // (its middle as made kept before its instances are written: ViewBlock::drawn_mid)
   b.keep_mid()
   // Another raster phase may change the bearing and the quad height.
-  b.bits = b.bits & vb_y_sorted_glyphs.lnot()
+  b.bits = b.bits & (vb_y_sorted_glyphs | vb_x_within_block).lnot()
   let gls = b.glyphs
   let vp = i * 7
   let z = gls.vals[vp + 6]

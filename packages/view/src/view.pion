@@ -3313,7 +3313,7 @@ fn Tree::structure_done_site(self : Tree, site : Int, f : () -> Unit) -> Unit {
   let mut made0 = 0
   let mut let_go0 = 0
   let mut changes0 = 0
-  if t0 >= 0.0 && self.struct_detail is Some(_) {
+  if t0 >= 0.0 && self.timed is Some(_) {
     made0 = self.work.made
     let_go0 = self.work.let_go
     changes0 = self.work.structure
@@ -3330,9 +3330,15 @@ fn Tree::structure_done_site(self : Tree, site : Int, f : () -> Unit) -> Unit {
   guard t0 >= 0.0 else { return }
   if self.timed is Some((now, took)) {
     let ms = now() - t0
+    let made_d = self.work.made - made0
+    let let_go_d = self.work.let_go - let_go0
+    let changes_d = self.work.structure - changes0
+    if made_d == 0 && let_go_d == 0 && changes_d == 0 && ms < 1.0 {
+      return
+    }
     let detail_snap = if ms >= 1.0 {
       match self.struct_detail {
-        Some(detail) => Some((detail, self.struct_site_label(site), self.work.made - made0, self.work.let_go - let_go0, self.work.structure - changes0))
+        Some(detail) => Some((detail, self.struct_site_label(site), made_d, let_go_d, changes_d))
         Option::None => Option::None
       }
     } else {
@@ -18845,8 +18851,6 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       g.members.push(m.flex.style_mut())
     }
   }
-  // (what comes measured at the group's moment, how tall it goes to known: come_height's)
-  self.measured_now()
   flex::come_group_set(g)
   // invalidate comes_end_flow / come_set_out_in caches after come_group_settle
   self.comes_invalidate()

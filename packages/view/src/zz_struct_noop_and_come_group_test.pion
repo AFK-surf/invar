@@ -1,0 +1,181 @@
+import "collections"
+import "signals"
+
+test "tree structures skips noop reacts and attributes reused list slot mounts" {
+  let trig = signals::signal(0)
+  let show_on = signals::signal(false)
+  let ks = signals::signal([0, 1])
+  let took_n = signals::ref_new(0)
+  let details : Array[String] = []
+  let sink = signals::ref_new(0)
+  let now = signals::ref_new(10.0)
+  let tree = with_struct_site_tracking(fn() {
+    Tree::new(fn(root : View) {
+      root.box(fn(b : View) {
+        b.reacts(fn() { trig.get() }, fn(v) { sink.v = v }, at_start=false)
+        b.show(fn() { show_on.get() }, fn(v) { v.size(10.0, 10.0) |> ignore }, at_once=true)
+        b.scrolls_window(
+          Scroll::list(),
+          fn() { ks.get() },
+          fn(slot, k) { slot.size(100.0, 20.0).words("r\{k}") |> ignore },
+          est=20.0,
+          reused=fn(_) { Some(0) },
+          make_reused=fn(slot, key) {
+            now.v += 2.0
+            slot.size(100.0, 20.0).words(fn() { "u\{key()}" }) |> ignore
+          },
+          at_once=true,
+        )
+      })
+    }, sources=true)
+  })
+  tree.timed_by(Some((fn() { now.v }, fn(what, _) {
+    if what == "tree structures" {
+      took_n.v += 1
+    }
+  })))
+  tree.structure_detailed_by(Some(fn(site, _ms, _made, _let_go, _changes) {
+    details.push(site)
+  }))
+  tree.frame(200.0, 200.0, now=0.0)
+  took_n.v = 0
+  details.clear()
+  // No-op reacts must emit neither "tree structures" nor struct_detail entries.
+  for i in 1..<6 {
+    now.v += 2.0
+    trig.set(i)
+  }
+  debug_assert(sink.v == 5, "react callback still ran")
+  debug_assert(took_n.v == 0, "noop reacts must not emit tree structures, got \{took_n.v}")
+  debug_assert(details.is_empty(), "noop reacts must not emit struct_detail, got \{details.length()}")
+
+  // Real structural show change still reports "tree structures" and detail when >= 1 ms.
+  now.v += 1.0
+  signals::start_batch()
+  show_on.set(true)
+  now.v += 2.0
+  signals::end_batch()
+  debug_assert(took_n.v >= 1, "real show must emit tree structures, got \{took_n.v}")
+  took_n.v = 0
+  details.clear()
+
+  // Reused list slot mount advancing the clock past 1 ms must report exact list_window site (not bare "struct").
+  ks.set([0, 1, 2])
+  tree.frame(200.0, 200.0, now=16.0)
+  let mut saw_list_site = false
+  for s in details {
+    if s == "struct view/src/list_window.pion:13168" {
+      saw_list_site = true
+    }
+  }
+  debug_assert(took_n.v >= 1 && saw_list_site, "expected struct view/src/list_window.pion:13168 in details, got: \{details.join(", ")}")
+  tree.dispose()
+}
+
+test "come_group_settle settles single and simultaneous coming nodes cleanly" {
+  let on1 = signals::signal(false)
+  let on2 = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col().width(200.0).box(fn(col) {
+      col.as_col().width(200.0)
+      col.show(fn() { on1.get() }, fn(v) { v.size(100.0, 30.0) |> ignore })
+      col.show(fn() { on2.get() }, fn(v) { v.size(100.0, 40.0) |> ignore })
+    })
+  }, sources=true)
+  tree.frame(200.0, 200.0, now=0.0)
+  signals::batch(fn() { on1.set(true) })
+  debug_assert(tree.come_groups.is_empty(), "come_groups cleaned up after single node")
+
+  // Two simultaneous coming nodes still form and settle a ComeGroup.
+  signals::batch(fn() {
+    on1.set(false)
+    on2.set(true)
+  })
+  tree.frame(200.0, 200.0, now=16.0)
+  debug_assert(tree.come_groups.is_empty(), "come_groups cleaned up after group settle")
+  tree.dispose()
+}
+
+test "come_group_settle joins a newly visible show onto its sibling key motion" {
+  let a = signals::signal(false)
+  let hidden = signals::signal(true)
+  let keys : signals::Signal[Array[Int]] = signals::signal([])
+  let rows : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(c) {
+      c.as_col().fixed(300.0, 400.0)
+      c.show(fn() { a.get() }, fn(v) {
+        rows.push(v)
+        v.fixed(150.0, 130.0).ground(0x008833FFL).laid_nowhere(fn() { hidden.get() })
+      })
+      c.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+        rows.push(v)
+        v.fixed(150.0, 30.0).ground(0x0066CCFFL)
+      }, come_way=(500.0, fn(x) { x }))
+      c.box(fn(v) { v.fixed(150.0, 5.0).ground(0xAA7711FFL) })
+    })
+  })
+  t.frame(320.0, 460.0, now=0.0)
+  t.event(10.0, fn() { a.set(true) })
+  t.frame(320.0, 460.0, now=16.0)
+  let n = t.nodes[rows[0].at]
+  let f = n.flex.style
+  debug_assert(n.coming() && f.come_ends().is_nan() && f.come_goal().is_nan(), "setup")
+  t.event(56.0, fn() {
+    hidden.set(false)
+    keys.set([1])
+  })
+  t.frame(320.0, 460.0, now=64.0)
+  let s = t.nodes[rows[1].at].flex.style
+  let joined = match (f.come_group(), s.come_group()) {
+    (Some(g), Some(h)) => physical_equal(g, h) && g.set
+    _ => false
+  }
+  let ends = (f.come_ends(), s.come_ends())
+  let mut marker = -1.0
+  t.frame(320.0, 460.0, now=160.0)
+  for d in t.drawn() {
+    if d.ground == 0xAA7711FFL { marker = d.y }
+  }
+  let h = n.lh
+  let j = t.nodes[rows[1].at].lh
+  t.frame(320.0, 460.0, now=600.0)
+  debug_assert(!n.coming() && !t.nodes[rows[1].at].coming(), "still coming")
+  t.dispose()
+  debug_assert(joined && ends.0 == 556.0 && ends.1 == 556.0 && (marker - 65.73926).abs() < 1.0e-4, "joined=\{joined} endA=\{ends.0} endB=\{ends.1} A=\{h} B=\{j} markerY=\{marker}")
+}
+
+test "come_group_settle joins responsive room height and width siblings at one layout instant" {
+  let rows : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.by_room(fn(c, room) {
+      c.as_col()
+      c.show(fn() { room.height().unwrap_or(0.0) > 300.0 }, fn(v) {
+        rows.push(v)
+        v.fixed(150.0, 130.0).ground(0x33EE11FFL)
+      })
+      c.each(fn() { if room.width() > 280.0 { [1] } else { [] } }, fn(k) { k }, fn(v, _) {
+        rows.push(v)
+        v.fixed(150.0, 30.0).ground(0x1144CCFFL)
+      }, come_way=(500.0, fn(x) { x }))
+      c.box(fn(v) { v.fixed(150.0, 5.0).ground(0xAA7711FFL) })
+    }).fill()
+  })
+  t.frame(240.0, 220.0, now=0.0)
+  debug_assert(rows.is_empty(), "setup")
+  t.frame(340.0, 420.0, now=56.0)
+  t.frame(340.0, 420.0, now=64.0)
+  debug_assert(rows.length() == 2, "should have two rows; got \{rows.length()}")
+  let a = t.nodes[rows[0].at].flex.style
+  let b = t.nodes[rows[1].at].flex.style
+  let joined = match (a.come_group(), b.come_group()) {
+    (Some(g), Some(h)) => physical_equal(g, h) && g.set
+    _ => false
+  }
+  let data = "at \{a.come_at()} \{b.come_at()} goal \{a.come_goal()} \{b.come_goal()} end \{a.come_ends()} \{b.come_ends()}"
+  t.frame(340.0, 420.0, now=160.0)
+  let mut marker = 0.0
+  for d in t.drawn() { if d.ground == 0xAA7711FFL { marker = d.y } }
+  t.dispose()
+  debug_assert(joined && a.come_ends() == 556.0 && b.come_ends() == 556.0 && (marker - 33.28).abs() < 1.0e-6, "joined=\{joined}: \{data} marker=\{marker}")
+}
