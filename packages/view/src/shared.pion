@@ -3778,6 +3778,13 @@ fn Tree::flying_of(self : Tree, at : Int) -> Option[Flying] {
   Option::None
 }
 
+struct ComeSettleBatch {
+  phase_a : Array[() -> Unit]
+  phase_b : Array[() -> Unit]
+  phase_c : Array[() -> Unit]
+  phase_d : Array[() -> Unit]
+}
+
 ///|
 /// Per-tree flight, `flips` list and foot-resize tables kept off `pub struct Tree` and `struct Node` so extending them
 /// keeps `Tree`'s C layout unchanged across downstream packages.
@@ -3802,6 +3809,10 @@ struct TreeMotionAux {
   rested : collections::OrderedMap[Int, (Int, String, Bool)]
   // (what came back as it left since the last pass was over, Tree::shared_back_told)
   back : Array[NodeId]
+  come_batches : Array[ComeSettleBatch]
+  mut come_open : Option[ComeSettleBatch]
+  mut come_seal_queued : Bool
+  mut come_settling : Bool
 }
 
 ///|
@@ -3840,6 +3851,10 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     fade_out: collections::ordered_map_new(),
     rested: collections::ordered_map_new(),
     back: [],
+    come_batches: [],
+    come_open: Option::None,
+    come_seal_queued: false,
+    come_settling: false,
   }
   tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
@@ -3876,7 +3891,200 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     aux.fade_out.clear()
     aux.rested.clear()
     aux.back.clear()
+    aux.come_batches.clear()
+    aux.come_open = Option::None
+    aux.come_seal_queued = false
+    aux.come_settling = false
   }
+}
+
+///|
+fn Tree::motion_aux_if_any(self : Tree) -> Option[TreeMotionAux] {
+  let tid = self.phys_id
+  if tree_motion_last.v is Some(last) && last.tree_id == tid {
+    return Some(last)
+  }
+  if tree_motion_auxs.v.is_empty() {
+    return Option::None
+  }
+  for aux in tree_motion_auxs.v {
+    if aux.tree_id == tid {
+      tree_motion_last.v = Some(aux)
+      return Some(aux)
+    }
+  }
+  Option::None
+}
+
+///|
+fn Tree::come_in_layout(self : Tree) -> Bool {
+  self.room_depth > 0 || self.laid_depth > 0 || self.rooming >= 0 || self.measuring
+}
+
+///|
+fn Tree::has_pending_come_settle(self : Tree, include_open~ : Bool = true) -> Bool {
+  match self.motion_aux_if_any() {
+    Some(aux) => !aux.come_settling && (!aux.come_batches.is_empty() || (include_open && aux.come_open is Some(_)))
+    Option::None => false
+  }
+}
+
+///|
+/// Temporarily detach the currently open (unsealed) batch before a synchronous layout pass so
+/// `laid_out_inner` only settles batches created inside that layout pass, never splitting an
+/// unfinished outer flush's `ComeGroup`.
+fn Tree::take_open_come_batch(self : Tree) -> Option[ComeSettleBatch] {
+  match self.motion_aux_if_any() {
+    Some(aux) => {
+      let saved = aux.come_open
+      aux.come_open = Option::None
+      saved
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn Tree::restore_open_come_batch(self : Tree, saved : Option[ComeSettleBatch]) -> Unit {
+  guard saved is Some(outer) && !self.gone else { return }
+  let aux = self.motion_aux()
+  match aux.come_open {
+    Option::None => aux.come_open = Some(outer)
+    Some(inner) => {
+      for f in inner.phase_a { outer.phase_a.push(f) }
+      for f in inner.phase_b { outer.phase_b.push(f) }
+      for f in inner.phase_c { outer.phase_c.push(f) }
+      for f in inner.phase_d { outer.phase_d.push(f) }
+      aux.come_open = Some(outer)
+    }
+  }
+}
+
+///|
+/// Enqueue a deferred come callback into the current batch's phase:
+/// - 0 (Phase A): `come_group_settle`
+/// - 1 (Phase B): `pick_leave` shrink check, `pick_waits.remove`, `way_told`, `rests_nowhere`
+/// - 2 (Phase C): `View::comes` `come_said`, `come_schedule_end` / `come_done`, `note_way_brake`
+/// - 3 (Phase D): `list_window` `ways_due` and post-group `rests_nowhere`
+///
+/// A single `signals::after_flush` seals the batch into `come_batches` and, when measurement is
+/// available, settles it once (`measured_now()` + Phase A -> B -> C -> D + `pull()`) instead of
+/// cascading one `measured_now()` per callback.
+fn Tree::can_measure_comes_now(self : Tree) -> Bool {
+  self.last_w > 0.0 && !self.measuring && !self.moves_asking && !self.withins_passing && self.pointer_probing == 0
+}
+
+///|
+fn Tree::enqueue_come_phase(self : Tree, phase : Int, f : () -> Unit) -> Unit {
+  let aux = self.motion_aux()
+  let b = match aux.come_open {
+    Some(cur) => cur
+    Option::None => {
+      let cur = ComeSettleBatch::{
+        phase_a: [],
+        phase_b: [],
+        phase_c: [],
+        phase_d: [],
+      }
+      aux.come_open = Some(cur)
+      cur
+    }
+  }
+  match phase {
+    0 => b.phase_a.push(f)
+    1 => b.phase_b.push(f)
+    2 => b.phase_c.push(f)
+    _ => b.phase_d.push(f)
+  }
+  if !aux.come_seal_queued {
+    aux.come_seal_queued = true
+    signals::after_flush(fn() {
+      aux.come_seal_queued = false
+      // While `measured_now()` is already running, keep callbacks in `come_open` for the
+      // enclosing settle pass / layout pass to drain together.
+      if self.measuring {
+        return
+      }
+      if aux.come_open is Some(sealed) {
+        aux.come_open = Option::None
+        aux.come_batches.push(sealed)
+      }
+      // All outer reactive notifications have completed and stale children are gone.
+      // Settle the coalesced batch ONCE now (at most one `measured_now()` + Phase A -> B -> C -> D).
+      // If measurement is currently unavailable, leave the sealed batch for `Tree::brought`.
+      if self.can_measure_comes_now() {
+        if self.settle_pending_comes(measure=true, include_open=false) {
+          self.pull()
+        }
+      }
+    })
+  }
+}
+
+///|
+/// Settle queued come batches in FIFO order, running Phase A -> B -> C -> D per batch.
+/// Normally run once at the tail of `signals::after_flush`, with two natural fallback exits:
+/// (1) batches opened inside a layout pass settle in `Tree::laid_out_inner` before `moves_run()` / `walk()`,
+/// (2) batches that could not be measured during `after_flush` settle in `Tree::brought` before `advance(upto)`.
+/// Returns `true` if at least one batch was drained.
+fn Tree::settle_pending_comes(self : Tree, measure~ : Bool = true, include_open~ : Bool = true) -> Bool {
+  guard !self.gone && self.nodes.length() > 0 && self.nodes[0].is_live() else { return false }
+  guard self.motion_aux_if_any() is Some(aux) else { return false }
+  if aux.come_settling {
+    return false
+  }
+  if aux.come_batches.is_empty() && !(include_open && aux.come_open is Some(_)) {
+    return false
+  }
+  aux.come_settling = true
+  let mut did_settle = false
+  if include_open && aux.come_open is Some(sealed) {
+    aux.come_open = Option::None
+    aux.come_batches.push(sealed)
+  }
+  if measure {
+    self.measured_now()
+    if include_open && aux.come_open is Some(sealed) {
+      aux.come_open = Option::None
+      aux.come_batches.push(sealed)
+    }
+  }
+  let mut rounds = 0
+  while rounds < 8 && !aux.come_batches.is_empty() {
+    rounds += 1
+    // Pop pending batches BEFORE running callbacks so any re-entrant check or `advance_loop`
+    // sees an empty queue instead of spinning while `come_settling` is true.
+    let batch_list : Array[ComeSettleBatch] = []
+    for b in aux.come_batches {
+      batch_list.push(b)
+    }
+    aux.come_batches.clear()
+    did_settle = true
+    for b in batch_list {
+      if self.gone {
+        break
+      }
+      for f in b.phase_a { f() }
+      if self.gone {
+        break
+      }
+      for f in b.phase_b { f() }
+      if self.gone {
+        break
+      }
+      for f in b.phase_c { f() }
+      if self.gone {
+        break
+      }
+      for f in b.phase_d { f() }
+    }
+    if include_open && aux.come_open is Some(sealed) {
+      aux.come_open = Option::None
+      aux.come_batches.push(sealed)
+    }
+  }
+  aux.come_settling = false
+  did_settle
 }
 
 ///|

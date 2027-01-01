@@ -18270,9 +18270,10 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   tree.look_marked_at(v.at, words=true, state=true)
   if to >= 1.0 {
     // (there as its way, as long as a Move as far as it is laid out first, ends: Style's come_ends)
-    signals::after_flush(fn() {
+    // Deferred via the phased pending_come_settle queue (Phase C) so `after_flush` never runs
+    // synchronous `measured_now()` / `flex::compute` / `rooms_after_layout`.
+    tree.enqueue_come_phase(2, fn() {
       guard v.live() is Some(m) && m.coming() && st.come_at() == at && st.come_to() >= 1.0 else { return }
-      tree.measured_now()
       if m.interact.motion.come_uncut || m.interact.motion.come_open_top {
         match m.interact.motion.come_said {
           Some(s) => s.set(s.untracked() + 1)
@@ -18281,7 +18282,11 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       }
       let ends = if st.come_ends() == st.come_ends() { st.come_ends() } else { at + flex::move_most_ms }
       // (one asked before, by this way said twice in its change or its group: let go, so no end of before is waited for)
-      come_schedule_end(tree, v, m, ends)
+      if ends <= at + 0.001 {
+        come_done(tree, v, m)
+      } else {
+        come_schedule_end(tree, v, m, ends)
+      }
     })
   } else if stays {
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
@@ -18289,7 +18294,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   }
   if come.come_v != 0.0 && come.come_at == at && (to > 0.0 || come.come_v > 0.0) {
     // (turned back on its way: when it turns, told once how far it goes and with what are known: View::note_way_brake)
-    signals::after_flush(fn() {
+    tree.enqueue_come_phase(2, fn() {
       guard v.live() is Some(m) && m.coming() && st.come_at() == at else { return }
       v.note_way_brake(at, at + flex::come_brake_ms(st))
     })
@@ -18340,7 +18345,47 @@ fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -
       let g = flex::ComeGroup::new(at)
       let views : Array[View] = []
       self.come_groups.set(col, (g, views))
-      signals::after_flush(fn() { self.come_group_settle(col, g, views) })
+      self.enqueue_come_phase(0, fn() {
+        guard !g.set else { return }
+        let mut any_live = false
+        for w in views {
+          if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at {
+            any_live = true
+            break
+          }
+        }
+        if any_live {
+          self.come_group_settle(col, g, views, waited=true, defer_nan=self.come_in_layout())
+        } else {
+          match collections::ordered_map_get_mapkey(self.come_groups, col) {
+            Some((h, _)) if physical_equal(h, g) => self.come_groups.remove(col)
+            _ => ()
+          }
+        }
+      })
+      signals::after_flush(fn() {
+        guard !g.set else { return }
+        if !self.come_in_layout() {
+          match collections::ordered_map_get_mapkey(self.come_groups, col) {
+            Some((h, _)) if physical_equal(h, g) => self.come_groups.remove(col)
+            _ => ()
+          }
+        } else {
+          let mut any_live = false
+          for w in views {
+            if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at {
+              any_live = true
+              break
+            }
+          }
+          if !any_live {
+            match collections::ordered_map_get_mapkey(self.come_groups, col) {
+              Some((h, _)) if physical_equal(h, g) => self.come_groups.remove(col)
+              _ => ()
+            }
+          }
+        }
+      })
       (g, views)
     }
   }
@@ -18653,7 +18698,7 @@ fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
 /// makes there, View::by_room), what comes is not measured till that layout lays it out: the group is said once it has,
 /// in the same pass (`waited`), never of heights not known yet (each in it laid out none all the way, then all of it
 /// at its end: a chat's rows' gaps picked by its list's width).
-fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : Array[View], waited? : Bool) -> Unit {
+fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : Array[View], waited? : Bool, defer_nan~ : Bool = false) -> Unit {
   let waited = waited.unwrap_or(false)
 
   guard !g.set else { return }
@@ -18664,10 +18709,12 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at { live.push(w) }
   }
   // (what comes measured at the group's moment, how tall it goes to known: come_height's; in the middle of a layout,
-  // none is, and the group waits for it)
-  self.measured_now()
-  let mut any_nan_goal = false
+  // none is, and the group waits for it; once settled via `pending_come_settle`, layout has already run)
   if !waited {
+    self.measured_now()
+  }
+  let mut any_nan_goal = false
+  if !waited || defer_nan {
     for let mut li = 0; li < live.length(); li = li + 1 {
       if live[li].live() is Some(m) && m.flex.style.come_to() > 0.0 && m.flex.style.come_goal() != m.flex.style.come_goal() {
         any_nan_goal = true
@@ -18788,6 +18835,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       }
     }
   }
+  let now_at = dmax(at, self.clock.untracked())
   for k in under_way {
     let ms = self.nodes[k].flex.style_mut()
     let come = ms.come_mut()
@@ -18805,7 +18853,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
         come.come_from = run.slot_height_on(idx, 0.0)
         come.come_v = 0.0
         come.come_at = at
-        come.come_now = at
+        come.come_now = now_at
         come.come_ends = run.ends
         come.come_group = Option::None
         live.push(self.handle(k))
@@ -18815,7 +18863,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
         come.come_from = h
         come.come_v = sp
         come.come_at = at
-        come.come_now = at
+        come.come_now = now_at
         come.come_plan = come.come_goal
         come.come_ends = at + flex::come_way_ms(h, sp, come.come_goal)
         come.come_group = Option::None
@@ -21361,6 +21409,13 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   let via = via.unwrap_or(0)
 
   let had_unsettled = self.unsettled_at >= 0.0
+  // Settle any deferred come batches BEFORE advance(upto) so ComeGroups see pre-eviction leaving
+  // rows and live pick_waits, and clock advancement immediately updates newly grouped members.
+  if self.has_pending_come_settle() {
+    if self.settle_pending_comes(measure=true) {
+      self.pull()
+    }
+  }
   // what is due by now done (and the logic at `upto`, nothing due or not: what is said next is of then)
   self.advance(upto)
   let laying_was = self.laying
@@ -21375,6 +21430,11 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   self.laid_out(upto)
   self.settling_unsettled = settling_was
   self.laying = laying_was
+  // Any `withins_owed` raised by callbacks (e.g. `laid_waits`) during `laid_out(upto)` was
+  // settled by that pass once nothing remains dirty; don't leak it into the next event/set.
+  if !self.has_withins_work() {
+    self.withins_owed = false
+  }
   self.layout_finished(upto)
   if self.hand_moved && self.in_frame && !self.hand_ran {
     self.hand_as_moved(upto)
@@ -21571,6 +21631,14 @@ fn Tree::laid_more(self : Tree, upto : Double) -> Unit {
 /// What was marked laid out and drawn at `upto`, the logic not moved: no moment's work done, nothing due run (for where
 /// things are as an event finds them in the middle of its change: Tree::laid_now).
 fn Tree::laid_out(self : Tree, upto : Double, passes~ : Int = 0) -> Unit {
+  // Stash any unsealed outer batch only at the outermost `laid_out` so a mid-flush
+  // synchronous layout (e.g. `shown_across()`) never splits an unfinished outer `ComeGroup`,
+  // while nested layout passes triggered by `on_layout` still settle same-column siblings together.
+  let outer_open = if self.laid_depth == 0 {
+    self.take_open_come_batch()
+  } else {
+    Option::None
+  }
   if self.laid_depth == 0 {
     // what every node shares until it writes its own, as made: one found written is put back (and told) before this
     // layout reads it (a test's tree fails on it as it is let go: Tree::dispose)
@@ -21608,6 +21676,9 @@ fn Tree::laid_out(self : Tree, upto : Double, passes~ : Int = 0) -> Unit {
     if book.after is Some(_) && !self.laying && !book.running_after && !self.gone {
       self.due = true
     }
+  }
+  if self.laid_depth == 1 {
+    self.restore_open_come_batch(outer_open)
   }
   self.meter.exit()
   self.laid_depth = self.laid_depth - 1
@@ -21810,6 +21881,31 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     }
     self.measured_gen = -1
     self.walk_from = -1
+    // Settle any come callbacks queued during rooms_after_layout / by_room (or timers in advance)
+    // before moves_run() and walk() so only one full walk + placement pass runs per frame.
+    let mut settle_rounds = 0
+    while self.has_pending_come_settle() && settle_rounds < 4 {
+      settle_rounds += 1
+      self.settle_pending_comes(measure=false) |> ignore
+      if self.layout_due && self.nodes[0].is_live() {
+        self.layout_due = false
+        self.alone_laid_out()
+        guard self.nodes[0].is_live() else {
+          self.defer_lifted_active = prev_defer_active
+          self.defer_lifted = prev_defer_lifted
+          return
+        }
+        let root = self.nodes[0].flex
+        if root.dirty() || !root.p_ok() || root.p_kw() != w || root.p_kh() != h {
+          self.work.computes = self.work.computes + 1
+          self.laids = self.laids + 1
+          self.boxes_snapshot_prev()
+          self.room_depth += 1
+          flex::compute(root, width=w, height=h, round=false, reuse=true)
+          self.rooms_after_layout(0, -1)
+        }
+      }
+    }
     // (what moves nodes, told: asked by this layout, before any is placed by it)
     self.moves_run()
     guard self.nodes[0].is_live() else {
