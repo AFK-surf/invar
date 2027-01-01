@@ -801,8 +801,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # RUN_JOBS slot and never blocks the WebKit->Metal gate; with INVAR_GPU_WAIT_FILE set (dual-lane CI alongside
   # web-shaders-metal) it waits for INVAR_GPU_WAIT_FILE so AVFoundation/IOSurface/NSWindow work stays out of the Chrome
   # window, and runs immediately in single-lane CI. Parts 1..4 run outside the slots. While Chrome runs there
-  # are two WebKit lanes: 1 -> 3 and mac_page_keys_test -> 2 -> 4. Otherwise there are four, shared with
-  # apple_webview_test below. The views tests take the focus from no other test (no activation policy).
+  # are two WebKit lanes: 1 -> 3 and mac_page_keys_test -> 2 -> 4; once Chrome ends, parts 3 and 4 start
+  # immediately alongside parts 1 and 2 (<= 4 total). Otherwise there are four lanes, shared with
+  # apple_webview_test below: longest-first (LPT) starts parts 1, 2, 3 immediately alongside mac_page_keys_test,
+  # and starts the shortest part 4 once either mac_page_keys_test or part 2 frees a lane. The views tests take the
+  # focus from no other test (no activation policy).
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-views-1.done" "$SLOT_DIR/apple-views-2.done" "$SLOT_DIR/apple-views-3.done" "$SLOT_DIR/apple-views-4.done" "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-' EXIT
@@ -850,25 +853,30 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         exit "$rc_4"
       ) > "$SLOT_DIR/apple-views-4.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
       pid_v4=$!
+      (
+        rc_3=0
+        if [ "$BUILD_ONLY" != "1" ]; then
+          # Stay at <=2 WebKit processes while Chrome runs; once Chrome ends, start --part 3 immediately.
+          wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-1.done"
+        fi
+        run_waiting "$OUT_DIR/apple_views_test" --part 3 || rc_3=1
+        touch "$SLOT_DIR/apple-views-3.done" 6<&- 7<&- 8<&- 9<&- || rc_3=1
+        exit "$rc_3"
+      ) > "$SLOT_DIR/apple-views-3.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_v3=$!
       rc=0
       run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
       touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&- || rc=1
-      run_waiting "$OUT_DIR/apple_views_test" --part 3 || rc=1
-      touch "$SLOT_DIR/apple-views-3.done" 6<&- 7<&- 8<&- 9<&- || rc=1
+      wait "$pid_v3" || rc=1
       wait "$pid_vb" || rc=1
       wait "$pid_v4" || rc=1
       touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&- || rc=1
       wait "$pid_v5" || rc=1
-      cat "$SLOT_DIR/apple-views-b.log" "$SLOT_DIR/apple-views-4.log" "$SLOT_DIR/apple-views-5.log" 6<&- 7<&- 8<&- 9<&- || rc=1
+      cat "$SLOT_DIR/apple-views-3.log" "$SLOT_DIR/apple-views-b.log" "$SLOT_DIR/apple-views-4.log" "$SLOT_DIR/apple-views-5.log" 6<&- 7<&- 8<&- 9<&- || rc=1
       exit "$rc"
     else
       (
         rc_p=0
-        if [ "$BUILD_ONLY" != "1" ]; then
-          # A rebuild can delay page keys. Part 2 takes the first lane
-          # released by keys or part 4. The WebView checks take the other.
-          wait_for_any_gate_file apple_views_test "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-4.done"
-        fi
         run_waiting "$OUT_DIR/apple_views_test" --part 2 || rc_p=1
         touch "$SLOT_DIR/apple-views-2.done" 6<&- 7<&- 8<&- 9<&- || rc_p=1
         exit "$rc_p"
@@ -883,6 +891,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       pid_v3=$!
       (
         rc_p=0
+        if [ "$BUILD_ONLY" != "1" ]; then
+          # LPT order: start parts 1, 2, 3 immediately and defer the shortest part 4 behind
+          # whichever lane mac_page_keys_test or part 2 frees first (keeping total WebKit <= 4).
+          wait_for_any_gate_file apple_views_test "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-2.done"
+        fi
         run_waiting "$OUT_DIR/apple_views_test" --part 4 || rc_p=1
         touch "$SLOT_DIR/apple-views-4.done" 6<&- 7<&- 8<&- 9<&- || rc_p=1
         exit "$rc_p"
@@ -939,7 +952,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       if [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
         webview_lane 5 4 3 "$SLOT_DIR/apple-views-4.done" "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"
       else
-        webview_lane 5 4 3 "$SLOT_DIR/apple-views-2.done" "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-4.done"
+        webview_lane 5 4 3 "$SLOT_DIR/apple-views-4.done" "$SLOT_DIR/mac-page-keys.done" "$SLOT_DIR/apple-views-2.done"
       fi
     ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
     pid_wv2=$!

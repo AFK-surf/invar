@@ -587,6 +587,8 @@ TIPROBE
     *"WARN   apple_views_test: timed out after 1s waiting for any of "*" (at +"*"s); proceeding"*) ;;
     *) echo "FAIL: unexpected wait_for_any_gate_file timeout warning: $any_warn" >&2; exit 1 ;;
   esac
+  grep -Fq 'wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-1.done"' "$ROOT/scripts/check-ios-host.sh" \
+    || { echo "FAIL: check-ios-host.sh missing wait_for_any_gate_file for dual-lane apple_views_test --part 3" >&2; exit 1; }
   grep -Fq 'wait_for_any_gate_file apple_views_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"' "$ROOT/scripts/check-ios-host.sh" \
     || { echo "FAIL: check-ios-host.sh missing wait_for_any_gate_file for dual-lane apple_views_test --part 4" >&2; exit 1; }
   echo "OK: wait_for_any_gate_file unblocks on first gate and warns on timeout"
@@ -594,7 +596,7 @@ TIPROBE
 
 # Drive the real WebKit workers with explicit completions. A part can only
 # borrow a lane after the previous owner has finished. No WebKit required.
-for mode in apple both; do
+for mode in apple apple-keys-first both; do
   (
     set -euo pipefail
     SLOT_DIR="$WORK/webkit-$mode"
@@ -630,25 +632,35 @@ for mode in apple both; do
     started apple_views_test-1
     if [ "$mode" = both ]; then
       started apple_views_test-2
-      [ ! -f apple_views_test-4.started ] && [ ! -f apple_views_test-5.started ] || exit 1
+      [ ! -f apple_views_test-3.started ] && [ ! -f apple_views_test-4.started ] && [ ! -f apple_views_test-5.started ] || exit 1
       : > chrome.done
+      started apple_views_test-3
       started apple_views_test-4
       : > apple_views_test-2.release
-    else
-      started apple_views_test-4
-      [ ! -f apple_views_test-2.started ] || exit 1
-      : > apple_views_test-4.release
+    elif [ "$mode" = apple-keys-first ]; then
       started apple_views_test-2
+      started apple_views_test-3
+      [ ! -f apple_views_test-4.started ] || exit 1
+      : > mac-page-keys.done
+      started apple_views_test-4
+      sleep 0.15
+      [ ! -f apple_webview_test-5.started ] || exit 1
+      : > apple_views_test-2.release
+    else
+      started apple_views_test-2
+      started apple_views_test-3
+      [ ! -f apple_views_test-4.started ] || exit 1
+      : > apple_views_test-2.release
+      started apple_views_test-4
       [ ! -f apple_webview_test-5.started ] || exit 1
       : > mac-page-keys.done
     fi
     : > apple_views_test-1.release
-    started apple_views_test-3
     started apple_webview_test-2
     started apple_webview_test-5
     [ ! -f apple_webview_test-6.started ] && [ ! -f apple_webview_test-3.started ] || exit 1
     : > apple_views_test-3.release
-    if [ "$mode" = both ]; then : > apple_views_test-4.release; else : > apple_views_test-2.release; fi
+    : > apple_views_test-4.release
     started apple_webview_test-6
     started apple_webview_test-3
     [ ! -f apple-webview.done ] || exit 1
@@ -697,16 +709,17 @@ for order in views-first chrome-first; do
     started apple_views_test-1
     started apple_views_test-2
     if [ "$order" = views-first ]; then
-      # Chrome still pending: even after views 1 & 2 finish, no apple_webview_test lane may start (<=2 WebKit).
+      # Chrome still pending: even after views 1 & 2 finish, only views 3 & 4 take their lanes (<=2 WebKit).
       : > apple_views_test-1.release
-      : > apple_views_test-2.release
       started apple_views_test-3
+      [ ! -e apple_webview_test-2.started ] || { echo "FAIL: $order started apple_webview_test-2 before chrome.done" >&2; exit 1; }
+      : > apple_views_test-2.release
+      started apple_views_test-4
       sleep 0.25
       for w in 1 2 3 4 5 6; do
         [ ! -e "apple_webview_test-$w.started" ] || { echo "FAIL: $order started apple_webview_test-$w before chrome.done" >&2; exit 1; }
       done
       : > chrome.done
-      started apple_views_test-4
       started apple_webview_test-2
       started apple_webview_test-5
       : > apple_views_test-3.release
@@ -714,16 +727,16 @@ for order in views-first chrome-first; do
       : > apple_webview_test-2.release
       : > apple_webview_test-5.release
     else
-      # Chrome finishes while views 1 & 2 still run: only views-4 may borrow a lane (<=4 WebKit incl. page_keys);
+      # Chrome finishes while views 1 & 2 still run: only views 3 & 4 may borrow lanes (<=4 WebKit incl. page_keys);
       # apple_webview_test must wait until views 1 & 2 finish.
       : > chrome.done
+      started apple_views_test-3
       started apple_views_test-4
       sleep 0.25
       for w in 1 2 3 4 5 6; do
         [ ! -e "apple_webview_test-$w.started" ] || { echo "FAIL: $order started apple_webview_test-$w while views 1/2 still running" >&2; exit 1; }
       done
       : > apple_views_test-1.release
-      started apple_views_test-3
       started apple_webview_test-2
       [ ! -e apple_webview_test-5.started ] || { echo "FAIL: $order started apple_webview_test-5 before views 2 finished" >&2; exit 1; }
       : > apple_views_test-2.release

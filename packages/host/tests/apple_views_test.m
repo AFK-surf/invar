@@ -5153,8 +5153,10 @@ static void run_web_slow_snap_ends(void) {
 
 // Every check, once, in order, and the part (--part 1..5) that runs it: parts 1..4 hold the WebKit checks,
 // rebalanced so Lane A (part 1 -> part 3) and Lane B (mac_page_keys_test -> part 2 -> part 4) keep total WebKit
-// processes including mac_page_keys_test at <= 2 while WebGL shader checks run in dual-lane CI and <= 4 afterwards
-// (and in single-lane CI, where all four WebKit parts run once mac_page_keys_test releases part 2);
+// processes including mac_page_keys_test at <= 2 while WebGL shader checks run in dual-lane CI, and start parts 3
+// and 4 immediately once WebGL finishes (<= 4 total)
+// (and in single-lane CI, where LPT starts parts 1, 2, 3 immediately and runs the shorter part 4 once
+// mac_page_keys_test or part 2 frees a lane);
 // part 5 holds the pure camera/stream/look and fake-WebView snapshot/mask checks that never spawn WebKit (gated behind
 // WebGL in dual-lane CI so AVFoundation/IOSurface/NSWindow work stays out of the Chrome window, and running immediately
 // in single-lane CI).
@@ -5185,7 +5187,7 @@ static const struct {
     C(1, run_browser_isolated),
     C(4, run_browser_focus_fullscreen_error),
     C(3, run_browser_address_anywhere),
-    C(4, run_browser_address_public),
+    C(1, run_browser_address_public),
     C(4, run_browser_fullscreen_windows),
     C(4, run_browser_background_playback_mute),
     C(3, run_page_sound_out_of_sight),
@@ -5199,7 +5201,7 @@ static const struct {
     C(1, run_browser_find_in_page),
     C(4, run_page_site_leave),
     C(4, run_unbridged_site_frames),
-    C(4, run_unbridged_site_offline),
+    C(3, run_unbridged_site_offline),
     C(4, run_keep_save_path),
     C(5, run_camera_luma),
     C(5, run_camera),
