@@ -22,6 +22,7 @@
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
+int64_t mb_views_z(int32_t vid) { return vid > 0 ? (int64_t)vid : 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
 // (the native views under a window's canvas, while there are some: red all over in the first window, green in the second)
 static int views_open;

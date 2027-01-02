@@ -21,6 +21,7 @@
 
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
+int64_t mb_views_z(int32_t vid) { return vid > 0 ? (int64_t)vid : 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n; (void)frosts; return 0; }
 void mb_host_outside_event(int32_t kind, int32_t a, int32_t b) { (void)kind; (void)a; (void)b; }
 void mb_host_gpu_failed(void) {}

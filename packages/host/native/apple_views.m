@@ -3367,6 +3367,14 @@ static void clear_frosts_of_window(int wid) {
 }
 
 // (the window in place's: the one presenting its frame now; with none in place, none)
+int64_t mb_views_z(int32_t vid) {
+  int wid = current_wid();
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  PView *root = views_roots[wid];
+  MBNative *v = views ? views[@(vid)] : nil;
+  return (v && !v.closed && root && v.box.superview == root) ? v.z : 0;
+}
+
 int mb_views_frost(int n, const double *d) {
   int wid = current_wid();
   if (wid < 0) return 0;

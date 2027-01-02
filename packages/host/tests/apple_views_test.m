@@ -629,6 +629,43 @@ static void run(void) {
     moved(0);
   }
 
+  // mb_views_z tracks live mounted z-order across creation, mb_host_view_tell(..., 5) raise, window scope, and close.
+  {
+    mb_views_use(0);
+    int32_t v_old = open_stream();
+    int32_t v_new = open_stream();
+    CHECK(v_new > v_old);
+    CHECK(mb_views_z(v_old) == 0 && mb_views_z(v_new) == 0);  // unmounted -> 0
+    place(v_old, 40, 40);
+    place(v_new, 10, 10);
+    CHECK(mb_views_z(v_new) > mb_views_z(v_old));
+    // Prepending v_new before v_old in paint order raises v_old above v_new (what == 5 / VIEWSTACK):
+    // full-window frost placed over the higher-z view sits above both native subviews.
+    mb_host_view_tell(v_new, 5, NULL);
+    mb_host_view_tell(v_old, 5, NULL);
+    CHECK(mb_views_z(v_old) > mb_views_z(v_new));
+    int32_t top_vid = mb_views_z(v_old) >= mb_views_z(v_new) ? v_old : v_new;
+    double full_f[MB_FROST_N];
+    frost_of(full_f, top_vid, 100, 100);
+    CHECK(mb_views_frost(1, full_f) == 1);
+    CHECK_ORDER(r0, @"v10 v40 f100");
+    PView *r1_z = mb_views_root_of(1, fr);
+    CHECK(r1_z != nil);
+    mb_views_use(1);
+    CHECK(current_wid() == 1);
+    CHECK(mb_views_z(v_old) == 0 && mb_views_z(v_new) == 0);  // scoped to current_wid()
+    mb_views_use(0);
+    CHECK(current_wid() == 0);
+    mb_views_forget(1);
+    CHECK(views_roots[1] == nil);
+    mb_host_view_close(v_old);
+    CHECK(mb_views_z(v_old) == 0 && mb_views_z(v_new) > 0);
+    mb_host_view_close(v_new);
+    CHECK(mb_views_frost(0, NULL) == 1);
+    CHECK(r0.subviews.count == 0);
+    moved(0);
+  }
+
   // apple_webm.h: execute the real embedded <script> in JavaScriptCore to verify `waiting` clears whenever
   // the player is paused, ended, or in quiet-seek mode (never leaving a stuck buffering spinner).
   NSRange s0 = [kWebVideoHTML rangeOfString:@"<script>"];

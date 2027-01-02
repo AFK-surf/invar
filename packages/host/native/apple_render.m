@@ -1148,13 +1148,14 @@ static float through_tid[MB_THROUGH];
 static int is_through(float tid) { return in_through(through_tid, through_n, tid); }
 
 // The frame's frosted and liquid glass over holes (kind 9) painted before it: its captures through, and every instance
-// of them a backdrop placed over the highest-vid intersecting preceding hole (capped at MB_HOLES, with a conservative
-// max fallback on overflow). This aligns with creation-order v.z in views_root.subviews without changing apple.h (it
-// does not track mb_host_view_raise reordering across holes). Told to the views (which say whether they can frost:
-// else none is through, the glass as before). Returns whether any hole shows in this frame.
+// of them a backdrop placed over the highest-z intersecting preceding hole mounted in the window's views_root
+// (mb_views_z, tracking both creation order and mb_host_view_tell raise reordering; first MB_HOLES cached in-register
+// and any additional holes scanned in-place with exact intersection). Told to the views (which say whether they can
+// frost: else none is through, the glass as before). Returns whether any hole shows in this frame.
 static int glass_through(const float *f, int32_t count) {
   float holes[MB_HOLES][4];
   int nh = 0, has_hole = 0;
+  int32_t overflow_from = -1;
   through_n = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + i * MB_INST;
@@ -1164,29 +1165,50 @@ static int glass_through(const float *f, int32_t count) {
       if (shows_of(b, r)) {
         has_hole = 1;
         int32_t vid = (int32_t)mb_inst_tid(b) - MB_VIEW_TEX;
-        if (vid > 0 && nh < MB_HOLES) memcpy(holes[nh++], r, sizeof r);
+        if (vid > 0 && mb_views_z(vid) > 0) {
+          if (nh < MB_HOLES) memcpy(holes[nh++], r, sizeof r);
+          else if (overflow_from < 0) overflow_from = i;
+        }
       }
       continue;
     }
     float tid = mb_inst_tid(b);
-    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || tid >= 0 || !nh || through_n >= MB_THROUGH ||
-        is_through(tid) || !shows_of(b, r))
+    if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || tid >= 0 || !nh ||
+        through_n >= MB_THROUGH || is_through(tid) || !shows_of(b, r))
       continue;
     // (its blur and liquid refraction reach a hole near it too)
     float m = glass_reach_of(b);
+    int hit = 0;
     for (int h = 0; h < nh; h++)
       if (holes[h][0] < r[2] + m && r[0] - m < holes[h][2] && holes[h][1] < r[3] + m && r[1] - m < holes[h][3]) {
-        through_tid[through_n++] = tid;
+        hit = 1;
         break;
       }
+    if (!hit && overflow_from >= 0) {
+      for (int32_t j = overflow_from; j < i; j++) {
+        const float *fb = f + j * MB_INST;
+        if ((int)(fb[5] + 0.5f) != 9) continue;
+        float hr[4];
+        if (!shows_of(fb, hr)) continue;
+        if (hr[0] < r[2] + m && r[0] - m < hr[2] && hr[1] < r[3] + m && r[1] - m < hr[3]) {
+          int32_t ov_vid = (int32_t)mb_inst_tid(fb) - MB_VIEW_TEX;
+          if (ov_vid > 0 && mb_views_z(ov_vid) > 0) {
+            hit = 1;
+            break;
+          }
+        }
+      }
+    }
+    if (hit) through_tid[through_n++] = tid;
   }
   double frosts[MB_FROSTS * MB_FROST_N];
   float frost_tid[MB_FROSTS];
   int n = 0;
   float hole_rects[MB_HOLES][4];
   int32_t hole_vids[MB_HOLES];
+  int64_t hole_zs[MB_HOLES];
   int n_holes = 0;
-  int32_t overflow_under = 0;
+  int32_t overflow_from2 = -1;
   int overflowed = 0;
   // Instances are in content points; the system views underneath are placed in window points (the layer's scale read
   // only where glass is through: none, no Core Animation asked).
@@ -1201,30 +1223,52 @@ static int glass_through(const float *f, int32_t count) {
       // b[20] >= MB_VIEW_TEX (2^23) has float32 ULP == 1.0, so adding 0.5f would round odd view IDs up to even!
       if (shows_of(b, r)) {
         int32_t vid = (int32_t)tid - MB_VIEW_TEX;
-        if (vid > 0) {
+        int64_t hz = vid > 0 ? mb_views_z(vid) : 0;
+        if (hz > 0) {
           if (n_holes < MB_HOLES) {
             memcpy(hole_rects[n_holes], r, sizeof r);
             hole_vids[n_holes] = vid;
+            hole_zs[n_holes] = hz;
             n_holes++;
-          } else if (vid > overflow_under) {
-            overflow_under = vid;
+          } else if (overflow_from2 < 0) {
+            overflow_from2 = i;
           }
         }
       }
       continue;
     }
     if ((kind != 5 && kind != 6) || (kind == 5 && b[22] < -0.5f) || !is_through(tid) ||
-        (!n_holes && overflow_under <= 0) || !shows_of(b, r))
+        !n_holes || !shows_of(b, r))
       continue;
     float m = glass_reach_of(b);
     int32_t under = 0;
+    int64_t under_z = 0;
     for (int h = 0; h < n_holes; h++) {
       if (hole_rects[h][0] < r[2] + m && r[0] - m < hole_rects[h][2] &&
           hole_rects[h][1] < r[3] + m && r[1] - m < hole_rects[h][3]) {
-        if (hole_vids[h] > under) under = hole_vids[h];
+        int64_t hz = hole_zs[h];
+        if (hz > under_z || (hz == under_z && hole_vids[h] > under)) {
+          under = hole_vids[h];
+          under_z = hz;
+        }
       }
     }
-    if (overflow_under > under) under = overflow_under;
+    if (overflow_from2 >= 0) {
+      for (int32_t j = overflow_from2; j < i; j++) {
+        const float *fb = f + j * MB_INST;
+        if ((int)(fb[5] + 0.5f) != 9) continue;
+        float hr[4];
+        if (!shows_of(fb, hr)) continue;
+        if (hr[0] < r[2] + m && r[0] - m < hr[2] && hr[1] < r[3] + m && r[1] - m < hr[3]) {
+          int32_t ov_vid = (int32_t)mb_inst_tid(fb) - MB_VIEW_TEX;
+          int64_t ov_z = ov_vid > 0 ? mb_views_z(ov_vid) : 0;
+          if (ov_z > 0 && (ov_z > under_z || (ov_z == under_z && ov_vid > under))) {
+            under = ov_vid;
+            under_z = ov_z;
+          }
+        }
+      }
+    }
     if (under <= 0) continue;
     if (n >= MB_FROSTS) {
       // Drop any tid that could not fit all its instances within MB_FROSTS so it never renders transparent without a CABackdropLayer.

@@ -463,3 +463,4 @@ int mb_views_take_moved(void);
 #define MB_FROSTS 16
 #define MB_FROST_N 16
 int mb_views_frost(int n, const double *frosts);
+int64_t mb_views_z(int32_t vid);

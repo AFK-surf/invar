@@ -72,6 +72,7 @@ int mb_views_take_moved(void) {
   *moved = 0;
   return was;
 }
+int64_t mb_views_z(int32_t vid) { return vid > 0 ? (int64_t)vid : 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
 // (those of every window)
 int mb_views_count(void) {
