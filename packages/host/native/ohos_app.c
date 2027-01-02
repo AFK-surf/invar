@@ -29,6 +29,7 @@
 #include "locale_parse.h"
 #include "post.h"
 #include "term.h"
+#include "ohos_system.h"
 
 // the app's own entry (pionc --entry-symbol invar_main): its main, on the app's thread, over only as the app ends
 extern int invar_main(int argc, char **argv) __attribute__((weak));
@@ -65,7 +66,7 @@ uint8_t *mb_ohos_read_file(const char *path, size_t *len) {
 // ---- what the app's thread waits for ----
 
 enum { EV_TOUCH, EV_MOUSE, EV_WHEEL, EV_STATE, EV_BACK, EV_KEY, EV_TEXT, EV_PASTE, EV_PREVIEW, EV_DELETE,
-       EV_KEY_UP, EV_BRIDGE };
+       EV_KEY_UP, EV_BRIDGE, EV_CLIP_READ, EV_CLIP_WRITTEN, EV_TOUCH_RESET, EV_TOUCH_GONE };
 
 typedef struct {
   int type;
@@ -124,6 +125,16 @@ static void events_push(const event *e, int n) {
   n_events += n;
   pthread_cond_signal(&cond);
   pthread_mutex_unlock(&mu);
+}
+
+void mb_ohos_clip_read(int id) {
+  event e = {.type = EV_CLIP_READ, .a = id};
+  events_push(&e, 1);
+}
+
+void mb_ohos_clip_written(int request, int ok) {
+  event e = {.type = EV_CLIP_WRITTEN, .a = request, .b = ok};
+  events_push(&e, 1);
 }
 
 static void bridge_event(int kind, int id, int state, uint64_t token) {
@@ -537,7 +548,8 @@ static void event_run(event *e) {
       double previous_time = event_time;
       event_pen = e->a == 13 ? NULL : &e->pen;
       event_time = e->t;
-      if (mb_cb.pointer) mb_cb.pointer(0, e->a, e->x / frame_scale, e->y / frame_scale, e->b);
+      if (!mb_ohos_pinch(e->a, e->b, e->x / frame_scale, e->y / frame_scale, e->c) && mb_cb.pointer)
+        mb_cb.pointer(0, e->a, e->x / frame_scale, e->y / frame_scale, e->b);
       event_time = previous_time;
       event_pen = previous;
       break;
@@ -576,7 +588,20 @@ static void event_run(event *e) {
     case EV_PREVIEW:
       ime_show_in(e);
       break;
+    case EV_TOUCH_RESET:
+      mb_ohos_pinch_cancel();
+      break;
+    case EV_TOUCH_GONE:
+      mb_ohos_pinch_surface_gone();
+      break;
+    case EV_CLIP_READ:
+      if (outside_cb) outside_cb(MB_OUTSIDE_CLIP, e->a, 1);
+      break;
+    case EV_CLIP_WRITTEN:
+      if (outside_cb) outside_cb(26, e->a, e->b);
+      break;
     case EV_STATE:
+      if (!(e->a & 2)) mb_ohos_pinch_cancel();
       if (state_cb) state_cb(e->a);
       break;
     case EV_PASTE:
@@ -737,6 +762,8 @@ static int shell_ask(const char *what, const char *arg) {
   return 0;
 }
 
+int mb_ohos_system_ask(const char *what, const char *arg) { return shell_ask(what, arg); }
+
 int32_t mb_host_tilt_start(void) {
   pthread_mutex_lock(&mu);
   oh_tilt_reset(&tilt, has_tilt ? OH_TILT_STARTING : OH_TILT_UNAVAILABLE);
@@ -852,6 +879,7 @@ static void on_surface(OH_NativeXComponent *c, void *w) {
 
 // (the window may be freed as this returns: the app's thread has let go of it by then)
 static void on_surface_gone(OH_NativeXComponent *c, void *w) {
+  events_push(&(event){.type = EV_TOUCH_GONE}, 1);
   (void)c, (void)w;
   pthread_mutex_lock(&mu);
   surface = NULL;
@@ -920,6 +948,8 @@ static void on_touch(OH_NativeXComponent *c, void *w) {
       e[n++] = (event){.type = EV_TOUCH, .a = 11, .b = p->id, .x = p->x, .y = p->y,
                        .t = at_ms(t.timeStamp), .pen = touch_pen(c, i, p->force)};
     }
+    // Mark intermediate points so a move yields just one pinch sample.
+    for (int i = 0; i + 1 < n; i++) e[i].c = 1;
     if (n) events_push(e, n);
     return;
   }
@@ -1057,6 +1087,7 @@ static void held_press(int key, int code, int mods) {
 }
 
 static void on_blur(OH_NativeXComponent *c, void *w) {
+  events_push(&(event){.type = EV_TOUCH_RESET}, 1);
   (void)c, (void)w;
   __atomic_store_n(&held_sides, 0, __ATOMIC_RELAXED);
   while (n_held) held_let_go(held_keys[n_held - 1].key, 0);
@@ -1569,38 +1600,6 @@ void mb_host_text_menu(int32_t shown, double x, double y, double w, double h, in
   shell_ask("menu", words);
 }
 
-int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
-  char *words = mb_ohos_utf8_of(s);
-  OH_Pasteboard *board = OH_Pasteboard_Create();
-  OH_UdmfData *data = OH_UdmfData_Create();
-  OH_UdmfRecord *record = OH_UdmfRecord_Create();
-  OH_UdsPlainText *plain = OH_UdsPlainText_Create();
-  int ok = words && board && data && record && plain && OH_UdsPlainText_SetContent(plain, words) == 0 &&
-           OH_UdmfRecord_AddPlainText(record, plain) == 0 && OH_UdmfData_AddRecord(data, record) == 0 &&
-           OH_Pasteboard_SetData(board, data) == 0;
-  if (plain) OH_UdsPlainText_Destroy(plain);
-  if (record) OH_UdmfRecord_Destroy(record);
-  if (data) OH_UdmfData_Destroy(data);
-  if (board) OH_Pasteboard_Destroy(board);
-  free(words);
-  return ok;
-}
-
-void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
-
-// (of words with their look, or with a picture: the words, for now)
-int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
-  (void)html;
-  return mb_host_clipboard_set_result(text);
-}
-void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
-  (void)mb_host_clipboard_set_html_result(text, html);
-}
-void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string_t label) {
-  (void)png, (void)label;
-  if (Moonbit_array_length(text)) (void)mb_host_clipboard_set_result(text);
-}
-
 // ---- what the app asks of the run and the machine ----
 
 // (scripted runs: the GL context made anew, as when it is lost, 10; whether it has been since, 11)
@@ -1848,6 +1847,7 @@ static napi_value module_init(napi_env env, napi_value exports) {
   };
   bridge_exports(env, exports);
   napi_define_properties(env, exports, sizeof calls / sizeof *calls, calls);
+  mb_ohos_system_init(env, exports);
   // (asked for again as the page's XComponent is made, which hands itself over here)
   napi_value held = NULL;
   OH_NativeXComponent *c = NULL;

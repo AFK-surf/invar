@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { haptic, Hardware } from './Hardware';
 import { Bridge } from './Bridge';
 import invar from 'libinvar_app.so';
+import { SystemBridge } from './SystemBridge';
 
 const SHOWN = 1;
 const IN_FRONT = 2;
@@ -42,6 +43,7 @@ function rightInset(rect: window.Rect, winW: number): number {
 export default class EntryAbility extends UIAbility {
   private hardware: Hardware = new Hardware();
   private bridge: Bridge = new Bridge();
+  private systemBridge = new SystemBridge();
   private main?: window.Window;
   private density: number = 1;
   private refreshRate: number = 0;
@@ -85,6 +87,7 @@ export default class EntryAbility extends UIAbility {
     try {
       stage.on('windowStageEvent', (event) => {
         if (event === window.WindowStageEventType.ACTIVE) {
+          this.systemBridge.refresh();
           invar.state(SHOWN | IN_FRONT);
           this.reportBars();
         } else if (event === window.WindowStageEventType.INACTIVE) {
@@ -104,6 +107,7 @@ export default class EntryAbility extends UIAbility {
         this.main = win;
         this.hardware.windowChanged(win);
         this.bridge.windowChanged(win);
+        this.systemBridge.attach(win);
         this.fullScreen = false;
         this.lastBars = '';
         // (the page made shorter by the keyboard, not pushed up under the status bar)
@@ -182,6 +186,7 @@ export default class EntryAbility extends UIAbility {
       }
     }
     this.bridge.windowChanged(undefined);
+    this.systemBridge.detach();
     this.main = undefined;
     this.hardware.windowChanged(undefined);
     this.lastBars = '';
@@ -332,6 +337,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private tell(what: string, words: string): void {
+    this.systemBridge.tell(this.context, what, words);
     if (what === 'tilt') {
       this.hardware.tilt(Number(words));
     } else if (what === 'haptic') {
