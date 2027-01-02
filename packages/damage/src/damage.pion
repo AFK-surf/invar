@@ -173,6 +173,7 @@ pub struct Damage {
   mut why : Int
   mut whole_sub : Int
   mut whole_diff_sub : Int
+  mut span_fail_sub : Int
   mut seen : Array[String]
   mut telling : Bool
   /// What is known of each group a host keeps (`Damage::group_set`), what it holds of others asked as it is asked.
@@ -292,6 +293,7 @@ pub fn Damage::new() -> Damage {
     why: 0,
     whole_sub: 0,
     whole_diff_sub: 0,
+    span_fail_sub: 0,
     seen: [],
     telling: false,
     groups: Map::new(),
@@ -382,6 +384,7 @@ pub fn Damage::forget(self : Damage) -> Unit {
   self.has = false
   self.whole_sub = 0
   self.whole_diff_sub = 0
+  self.span_fail_sub = 0
   self.dirty_tids.clear()
   self.dirty_atlas.clear()
 }
@@ -534,6 +537,7 @@ fn Damage::next_inner(
 ) -> Array[(Double, Double, Double, Double)] {
   self.whole_sub = 0
   self.whole_diff_sub = 0
+  self.span_fail_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -798,6 +802,7 @@ pub fn Damage::moved(
 ) -> Option[Array[(Double, Double, Double, Double)]] {
   self.whole_sub = 0
   self.whole_diff_sub = 0
+  self.span_fail_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -1312,6 +1317,18 @@ pub fn Damage::why(self : Damage) -> Int {
 pub fn Damage::whole_diff_reason(self : Damage) -> Int {
   if self.whole_sub == 4 {
     if self.whole_diff_sub > 0 { self.whole_diff_sub } else { 6 }
+  } else {
+    0
+  }
+}
+
+///|
+/// Sub-reason when `whole_reason()` is 4 (`dmg_whole_diff`) and `whole_diff_reason()` is 5 (`span_fail`):
+/// 0 none, 1 `impossible`, 2 `lone_covers`, 3 `in_place_parted`, 4 `moved_none`,
+/// 5 `no_cut_or_ground`, 6 `verdict_or_low`.
+pub fn Damage::span_fail_reason(self : Damage) -> Int {
+  if self.whole_sub == 4 && self.whole_diff_sub == 5 {
+    if self.span_fail_sub >= 1 && self.span_fail_sub <= 6 { self.span_fail_sub } else { 6 }
   } else {
     0
   }
@@ -3051,7 +3068,10 @@ fn Damage::changed(
             if news.length() >= 256 {
               let span_exact = (1.0 / scale).to_float().to_double() * scale == 1.0
               if self.span_impossible_news_kind0(prev, n_old, inst, count, news, scale, span_exact, window, most_area) {
-                if self.scratch_whole && self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
+                if self.scratch_whole && self.whole_sub == 4 && self.whole_diff_sub == 0 {
+                  self.whole_diff_sub = 5
+                  self.span_fail_sub = 1
+                }
                 self.scratch.list.reset()
                 span_possible = false
                 break
@@ -3119,7 +3139,10 @@ fn Damage::changed(
       if rc == 2 {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 4 }
-        if self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
+        if self.whole_sub == 4 && self.whole_diff_sub == 0 {
+          self.whole_diff_sub = 5
+          self.span_fail_sub = 1
+        }
         self.why = 5
         self.step_known = false
         self.scratch.list.reset()
@@ -3130,7 +3153,10 @@ fn Damage::changed(
         }
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 4 }
-        if self.whole_sub == 4 && self.whole_diff_sub == 0 { self.whole_diff_sub = 5 }
+        if self.whole_sub == 4 && self.whole_diff_sub == 0 {
+          self.whole_diff_sub = 5
+          self.span_fail_sub = 1
+        }
         self.why = 5
         self.step_known = false
         self.scratch.list.reset()
@@ -4242,6 +4268,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     why: self.why,
     whole_sub: self.whole_sub,
     whole_diff_sub: self.whole_diff_sub,
+    span_fail_sub: self.span_fail_sub,
     seen: if self.seen.is_empty() { [] } else { self.seen.copy() },
     telling: self.telling,
     groups: self.groups,
@@ -4346,6 +4373,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.why = o.why
   self.whole_sub = o.whole_sub
   self.whole_diff_sub = o.whole_diff_sub
+  self.span_fail_sub = o.span_fail_sub
   self.seen = o.seen
   self.telling = o.telling
   self.groups = o.groups

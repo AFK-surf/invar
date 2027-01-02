@@ -36,6 +36,23 @@ fn dmg_diff_summary_json(s : HangSummary, counts : Array[Int]) -> Unit {
   }
 }
 
+fn dmg_span_fail_summary_json(s : HangSummary, counts : Array[Int]) -> Unit {
+  let names = ["impossible", "lone_covers", "in_place_parted", "moved_none", "no_cut_or_ground", "verdict_or_low"]
+  match s.json() {
+    codec::Json::Object(o) => {
+      for i, name in names {
+        let key = "dmg_span_fail_" + name
+        match o.get(key) {
+          Some(codec::Json::Number(n, _)) => debug_assert(counts[i] > 0 && n == counts[i].to_double(), key)
+          Some(_) => panic(key)
+          None => debug_assert(counts[i] == 0, key)
+        }
+      }
+    }
+    _ => panic("expected summary object")
+  }
+}
+
 test "damage whole reasons count once in foreground and roll with the summary" {
   let t = Tester::tree(fn(_root : view::View) { () })
   t.check_looks(false)
@@ -47,30 +64,35 @@ test "damage whole reasons count once in foreground and roll with the summary" {
   let was = hostapi::host().frame_hidden
   hostapi::host().frame_hidden = Some(fn() { true })
   presented_whole_reason.v = 4
-  presented_whole_diff_reason.v = 3
+  presented_whole_diff_reason.v = 5
+  presented_span_fail_reason.v = 2
   journal_frame(c, 80.0, 81.0, 82.0, 83.0)
   debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[3] == 0, "offscreen")
-  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[2] == 0, "offscreen diff")
+  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[4] == 0, "offscreen diff")
+  debug_assert(presented_span_fail_reason.v == 0 && journal_dmg_span_fail[1] == 0, "offscreen span_fail")
   hostapi::host().frame_hidden = Some(fn() { false })
   let unseen = frame_unseen.v
   frame_unseen.v = true
   presented_whole_reason.v = 4
-  presented_whole_diff_reason.v = 2
+  presented_whole_diff_reason.v = 5
+  presented_span_fail_reason.v = 4
   journal_frame(c, 90.0, 91.0, 92.0, 93.0)
   frame_unseen.v = unseen
   debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[3] == 0, "not presented")
-  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[1] == 0, "not presented diff")
+  debug_assert(presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[4] == 0, "not presented diff")
+  debug_assert(presented_span_fail_reason.v == 0 && journal_dmg_span_fail[3] == 0, "not presented span_fail")
   presented.forget()
   h_present(c.inst, 0)
-  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0, "first presentation")
+  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0 && presented_span_fail_reason.v == 0, "first presentation")
   journal_frame(c, 100.0, 101.0, 102.0, 103.0)
   let mut at = 116.0
   for reason in 2..=8 {
     for _ in 0..<reason {
       presented_whole_reason.v = reason
       presented_whole_diff_reason.v = if reason == 4 { 3 } else { 0 }
+      presented_span_fail_reason.v = if reason == 4 { 2 } else { 0 }
       journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
-      debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0, "consumed")
+      debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0 && presented_span_fail_reason.v == 0, "consumed")
       at += 16.0
     }
   }
@@ -78,57 +100,90 @@ test "damage whole reasons count once in foreground and roll with the summary" {
   let pending = presented_whole_reason
   let diff_counters = journal_dmg_whole_diff
   let diff_pending = presented_whole_diff_reason
+  let sf_counters = journal_dmg_span_fail
+  let sf_pending = presented_span_fail_reason
   for _ in 0..<8 {
     h_present(c.inst, 0)
-    debug_assert(pending.v == 0 && diff_pending.v == 0, "unchanged frame")
+    debug_assert(pending.v == 0 && diff_pending.v == 0 && sf_pending.v == 0, "unchanged frame")
     journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
     at += 16.0
   }
   debug_assert(physical_equal(counters, journal_dmg_whole) && physical_equal(pending, presented_whole_reason), "reuse existing storage")
   debug_assert(physical_equal(diff_counters, journal_dmg_whole_diff) && physical_equal(diff_pending, presented_whole_diff_reason), "reuse existing diff storage")
+  debug_assert(physical_equal(sf_counters, journal_dmg_span_fail) && physical_equal(sf_pending, presented_span_fail_reason), "reuse existing span_fail storage")
   presented_whole_reason.v = 3
   presented_whole_diff_reason.v = 5
+  presented_span_fail_reason.v = 1
   journal_said_shown(at)
-  debug_assert(pending.v == 0 && diff_pending.v == 0 && summaries.length() == 1, "roll")
+  debug_assert(pending.v == 0 && diff_pending.v == 0 && sf_pending.v == 0 && summaries.length() == 1, "roll")
   let s = summaries[0]
   debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "reason order")
   dmg_summary_json(s, [1, 2, 3, 4, 5, 6, 7, 8])
   debug_assert(s.damage_whole_diff_reasons() == (0, 0, 4, 0, 0, 0), "diff sub-reason order")
   dmg_diff_summary_json(s, [0, 0, 4, 0, 0, 0])
+  debug_assert(s.damage_span_fail_reasons() == (0, 0, 0, 0, 0, 0), "span_fail only counted when wdr == 5")
+  dmg_span_fail_summary_json(s, [0, 0, 0, 0, 0, 0])
   for sub in 1..=6 {
     for _ in 0..<sub {
       presented_whole_reason.v = 4
       presented_whole_diff_reason.v = sub
+      presented_span_fail_reason.v = if sub == 5 { 0 } else { 3 }
       journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
       at += 16.0
     }
   }
   presented_whole_reason.v = 4
   presented_whole_diff_reason.v = 0
+  presented_span_fail_reason.v = 4
   journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+  at += 16.0
+  // Record all 6 span_fail buckets (1..6) under wr == 4, wdr == 5.
+  for sf in 1..=6 {
+    for _ in 0..<sf {
+      presented_whole_reason.v = 4
+      presented_whole_diff_reason.v = 5
+      presented_span_fail_reason.v = sf
+      journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+      debug_assert(sf_pending.v == 0, "span_fail consumed")
+      at += 16.0
+    }
+  }
   journal_said_shown(at + 16.0)
-  debug_assert(summaries[1].damage_whole_diff_reasons() == (1, 2, 3, 4, 5, 7), "all diff sub-reasons + zero->other")
-  dmg_diff_summary_json(summaries[1], [1, 2, 3, 4, 5, 7])
-  dmg_summary_json(summaries[1], [0, 0, 0, 22, 0, 0, 0, 0])
+  let s1 = summaries[1]
+  // wdr==5 got 5 (with sf=0 -> bucket 6) + 21 (sf=1..6) = 26 frames.
+  debug_assert(s1.damage_whole_diff_reasons() == (1, 2, 3, 4, 26, 7), "all diff sub-reasons + zero->other")
+  dmg_diff_summary_json(s1, [1, 2, 3, 4, 26, 7])
+  debug_assert(s1.damage_span_fail_reasons() == (1, 2, 3, 4, 5, 11), "all 6 span_fail buckets + zero->verdict_or_low")
+  dmg_span_fail_summary_json(s1, [1, 2, 3, 4, 5, 11])
+  let sf_t = s1.damage_span_fail_reasons()
+  debug_assert(sf_t.0 + sf_t.1 + sf_t.2 + sf_t.3 + sf_t.4 + sf_t.5 == s1.damage_whole_diff_reasons().4, "sum == dmg_whole_diff_span_fail")
+  dmg_summary_json(s1, [0, 0, 0, 43, 0, 0, 0, 0])
   debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "stable snapshot")
   debug_assert(s.damage_whole_diff_reasons() == (0, 0, 4, 0, 0, 0), "stable diff snapshot")
+  debug_assert(s.damage_span_fail_reasons() == (0, 0, 0, 0, 0, 0), "stable span_fail snapshot")
   hostapi::host().frame_hidden = was
   hang_summary_told(None)
   journal_dmg_whole_note(5)
   journal_dmg_whole_diff_note(2)
+  journal_dmg_span_fail_note(3)
   presented_whole_reason.v = 6
   presented_whole_diff_reason.v = 4
-  journal_reset()
+  presented_span_fail_reason.v = 5
+  reset_globals()
   debug_assert(pending.v == 0 && counters[4] == 0, "reset")
   debug_assert(diff_pending.v == 0 && diff_counters[1] == 0, "reset diff")
+  debug_assert(sf_pending.v == 0 && sf_counters[2] == 0, "reset span_fail")
+  debug_assert(physical_equal(sf_counters, journal_dmg_span_fail) && physical_equal(sf_pending, presented_span_fail_reason), "reset_globals reuses span_fail storage")
   debug_assert(s.damage_whole_reasons() == (0, 0, 0, 0, 0, 0, 0, 0), "expired")
   debug_assert(s.damage_whole_diff_reasons() == (0, 0, 0, 0, 0, 0), "expired diff")
+  debug_assert(s.damage_span_fail_reasons() == (0, 0, 0, 0, 0, 0), "expired span_fail")
   dmg_summary_json(s, [0, 0, 0, 0, 0, 0, 0, 0])
   dmg_diff_summary_json(s, [0, 0, 0, 0, 0, 0])
+  dmg_span_fail_summary_json(s, [0, 0, 0, 0, 0, 0])
   t.dispose()
 }
 
-test "h_present propagates non-zero presented_whole_diff_reason" {
+test "h_present propagates non-zero presented_whole_diff_reason and presented_span_fail_reason" {
   let t = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=300.0, scale=1.0)
   t.draw()
   journal_reset()
@@ -151,13 +206,39 @@ test "h_present propagates non-zero presented_whole_diff_reason" {
   }
   presented.forget()
   h_present(buf, 2)
-  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0, "first present")
+  debug_assert(presented_whole_reason.v == 1 && presented_whole_diff_reason.v == 0 && presented_span_fail_reason.v == 0, "first present")
   journal_frame(c, 100.0, 101.0, 102.0, 103.0)
   buf[1] = 11.0f
   buf[64 + 1] = 141.0f
   h_present(buf, 2)
-  debug_assert(presented_whole_reason.v == 4 && presented_whole_diff_reason.v == 3, "h_present must propagate l_glyph_tile (3), got \{presented_whole_reason.v}/\{presented_whole_diff_reason.v}")
+  debug_assert(presented_whole_reason.v == 4 && presented_whole_diff_reason.v == 3 && presented_span_fail_reason.v == 0, "h_present must propagate l_glyph_tile (3) with span_fail 0, got \{presented_whole_reason.v}/\{presented_whole_diff_reason.v}/\{presented_span_fail_reason.v}")
   journal_frame(c, 116.0, 117.0, 118.0, 119.0)
-  debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0 && journal_dmg_whole_diff[2] == 1, "consumed into journal_dmg_whole_diff[2]")
+  debug_assert(presented_whole_reason.v == 0 && presented_whole_diff_reason.v == 0 && presented_span_fail_reason.v == 0 && journal_dmg_whole_diff[2] == 1, "consumed into journal_dmg_whole_diff[2]")
+
+  // Trigger span_fail (no_cut_or_ground = 5) via 3 translucent large kind-0 boxes moving over a translucent ground.
+  let sf_buf = FixedArray::make(256, 0.0f)
+  sf_buf[0] = 0.0f; sf_buf[1] = 0.0f; sf_buf[2] = 400.0f; sf_buf[3] = 300.0f; sf_buf[8] = 0.1f; sf_buf[11] = 0.5f; sf_buf[18] = 400.0f; sf_buf[19] = 300.0f
+  for k in 0..<3 {
+    let o = (k + 1) * 64
+    sf_buf[o] = 10.0f
+    sf_buf[o + 1] = (10.0 + k.to_double() * 95.0).to_float()
+    sf_buf[o + 2] = 300.0f
+    sf_buf[o + 3] = 80.0f
+    sf_buf[o + 5] = 0.0f
+    sf_buf[o + 8] = (0.2 + k.to_double() * 0.3).to_float()
+    sf_buf[o + 11] = 0.5f
+    sf_buf[o + 18] = 399.0f
+    sf_buf[o + 19] = 299.0f
+  }
+  presented.forget()
+  h_present(sf_buf, 4)
+  journal_frame(c, 132.0, 133.0, 134.0, 135.0)
+  sf_buf[64 + 1] = 18.0f
+  sf_buf[128 + 1] = 113.0f
+  sf_buf[192 + 1] = 208.0f
+  h_present(sf_buf, 4)
+  debug_assert(presented_whole_reason.v == 4 && presented_whole_diff_reason.v == 5 && presented_span_fail_reason.v == 5, "h_present must propagate span_fail no_cut_or_ground (5), got \{presented_whole_reason.v}/\{presented_whole_diff_reason.v}/\{presented_span_fail_reason.v}")
+  journal_frame(c, 148.0, 149.0, 150.0, 151.0)
+  debug_assert(presented_span_fail_reason.v == 0 && journal_dmg_whole_diff[4] == 1 && journal_dmg_span_fail[4] == 1, "consumed into journal_dmg_span_fail[4]")
   t.dispose()
 }

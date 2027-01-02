@@ -980,6 +980,7 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   c.fill_changes.clear()
   presented_whole_reason.v = presented.whole_reason()
   presented_whole_diff_reason.v = presented.whole_diff_reason()
+  presented_span_fail_reason.v = presented.span_fail_reason()
   damage_known.clear()
   presented_ms.v = h_now() - t0
   presented_parts.v = parts.length()
