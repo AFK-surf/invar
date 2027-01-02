@@ -89,7 +89,10 @@ import re
 import sys
 import time
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, localcontext
 
+NS_PER_SEC = 1_000_000_000
+EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 PRESEED_MARK = "-seed-preseed-"
 PRESEED_GROUP_RE = re.compile(r"-[0-9a-f]{64}-(?:full|partial)-seed-preseed-.*$")
 PRESEED_FALLBACK_RE = re.compile(r"-seed-preseed-.*$")
@@ -105,13 +108,28 @@ def parse_utc_epoch(value):
     if not m:
         return None
     y, mo, d, h, mi, s, frac = m.groups()
-    us = int((frac or "").ljust(6, "0")[:6])
+    ns = int((frac or "").ljust(9, "0")[:9])
     try:
-        return datetime(
-            int(y), int(mo), int(d), int(h), int(mi), int(s), us, tzinfo=timezone.utc
-        ).timestamp()
+        dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(s), tzinfo=timezone.utc)
     except ValueError:
         return None
+    delta = dt - EPOCH_UTC
+    whole_sec = delta.days * 86400 + delta.seconds
+    return whole_sec * NS_PER_SEC + ns
+
+
+def parse_secs_ns(raw, name, allow_negative):
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ValueError("invalid {}".format(name))
+    if not value.is_finite():
+        raise ValueError("invalid {}".format(name))
+    if not allow_negative and value < 0:
+        raise ValueError("invalid {}".format(name))
+    with localcontext() as ctx:
+        ctx.rounding = ROUND_FLOOR
+        return int((value * NS_PER_SEC).to_integral_value(rounding=ROUND_FLOOR))
 
 
 def preseed_group(key):
@@ -127,13 +145,18 @@ def main():
     if keep < 0:
         raise ValueError("keep must be non-negative")
     grace_raw = os.environ.get("PRUNE_PRESEED_GRACE_SECS", "")
-    grace = float(grace_raw) if grace_raw != "" else 86400.0
-    if grace != grace or grace < 0 or grace == float("inf"):
-        raise ValueError("invalid PRUNE_PRESEED_GRACE_SECS")
+    grace_ns = (
+        parse_secs_ns(grace_raw, "PRUNE_PRESEED_GRACE_SECS", allow_negative=False)
+        if grace_raw != ""
+        else 86400 * NS_PER_SEC
+    )
     now_raw = os.environ.get("PRUNE_NOW_EPOCH", "")
-    now = float(now_raw) if now_raw != "" else time.time()
-    if now != now or now == float("inf") or now == float("-inf"):
-        raise ValueError("invalid PRUNE_NOW_EPOCH")
+    if now_raw != "":
+        now_ns = parse_secs_ns(now_raw, "PRUNE_NOW_EPOCH", allow_negative=True)
+    elif hasattr(time, "time_ns"):
+        now_ns = time.time_ns()
+    else:
+        now_ns = parse_secs_ns(str(time.time()), "time.time()", allow_negative=True)
 
     with open(json_path, "r", encoding="utf-8") as fh:
         payload = json.load(fh)
@@ -143,6 +166,7 @@ def main():
     if not isinstance(caches, list):
         raise ValueError("API response missing actions_caches list")
 
+    seen_ids = set()
     fresh_groups = {}
     normal_pool = []
     for entry in caches:
@@ -160,11 +184,14 @@ def main():
             or not isinstance(key, str)
         ):
             raise ValueError("cache entry missing valid id, size_in_bytes, or key")
-        ts = parse_utc_epoch(created_at)
-        sort_ts = ts if ts is not None else float("-inf")
-        item = (sort_ts, ident, size, key.replace("\r", " ").replace("\n", " "))
+        if ident in seen_ids:
+            raise ValueError("duplicate cache id: {}".format(ident))
+        seen_ids.add(ident)
+        ts_ns = parse_utc_epoch(created_at)
+        sort_key = (ts_ns is not None, ts_ns if ts_ns is not None else 0, ident)
+        item = (sort_key, ident, size, key.replace("\r", " ").replace("\n", " "))
         # Treat slight clock skew (created_at > now) as fresh as well.
-        if PRESEED_MARK in key and ts is not None and (now - ts) < grace:
+        if PRESEED_MARK in key and ts_ns is not None and (now_ns - ts_ns) < grace_ns:
             group = preseed_group(key)
             fresh_groups.setdefault(group, []).append(item)
         else:
@@ -172,13 +199,13 @@ def main():
 
     to_delete = []
     for items in fresh_groups.values():
-        items.sort(key=lambda r: (r[0], r[1]), reverse=True)
+        items.sort(key=lambda r: r[0], reverse=True)
         to_delete.extend(items[1:])
 
-    normal_pool.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    normal_pool.sort(key=lambda r: r[0], reverse=True)
     to_delete.extend(normal_pool[keep:])
 
-    to_delete.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    to_delete.sort(key=lambda r: r[0], reverse=True)
     for _, ident, size, key in to_delete:
         print("{} {} {}".format(ident, size, key))
 
@@ -309,18 +336,23 @@ JSON
           -a "$(grep -c 'would delete 102 ' <<< "$out")" = 0 \
           -a "$(grep -c 'would delete 103 ' <<< "$out")" = 0
 
-      # 2. Two newer normal entries + one <24h preseed entry: fresh preseed is preserved.
+      # 2. Two newer normal entries + one older normal entry + one <24h preseed entry:
+      #    fresh preseed and newest 2 normal entries are preserved; only the 3rd normal entry is deleted.
       cat > "$tmp/case2.json" <<JSON
 {"actions_caches":[
-  {"id":202,"size_in_bytes":1048576,"created_at":"2025-12-31T23:30:00Z","key":"${tc_a}-${src_1}-full-run-3-1"},
-  {"id":201,"size_in_bytes":1048576,"created_at":"2025-12-31T23:00:00Z","key":"${tc_a}-${src_2}-full-run-2-1"},
+  {"id":203,"size_in_bytes":1048576,"created_at":"2025-12-31T23:30:00Z","key":"${tc_a}-${src_1}-full-run-3-1"},
+  {"id":202,"size_in_bytes":1048576,"created_at":"2025-12-31T23:00:00Z","key":"${tc_a}-${src_2}-full-run-2-1"},
+  {"id":201,"size_in_bytes":1048576,"created_at":"2025-12-31T22:00:00Z","key":"${tc_a}-${src_3}-full-run-1-1"},
   {"id":200,"size_in_bytes":1048576,"created_at":"2025-12-31T21:00:00Z","key":"${tc_b}-${src_3}-full-seed-preseed-10-1"}
 ]}
 JSON
       out=$(run_case "$tmp/case2.json" 2)
       rc=$?
       check "fresh preseed under 24h is preserved behind 2 newer normal entries" \
-        test "$rc" = 0 -a "$(grep -c 'would delete' <<< "$out")" = 0
+        test "$rc" = 0 \
+          -a "$(grep -c 'would delete 201 ' <<< "$out")" = 1 \
+          -a "$(grep -c 'would delete' <<< "$out")" = 1 \
+          -a "$(grep -c '::warning' <<< "$out")" = 0
 
       # 3. Same toolchain with two <24h preseed entries: keep only newest, delete older duplicate.
       cat > "$tmp/case3.json" <<JSON
@@ -338,19 +370,24 @@ JSON
           -a "$(grep -c 'would delete 300 ' <<< "$out")" = 1 \
           -a "$(grep -c 'would delete' <<< "$out")" = 1
 
-      # 4. Different toolchains with one <24h preseed each: both are preserved (including slight clock skew).
+      # 4. Different toolchains with one <24h preseed each + one older normal entry:
+      #    both fresh preseeds (including slight clock skew) and newest 2 normal entries are preserved.
       cat > "$tmp/case4.json" <<JSON
 {"actions_caches":[
-  {"id":403,"size_in_bytes":1048576,"created_at":"2025-12-31T23:50:00Z","key":"${tc_a}-${src_1}-full-run-4-1"},
-  {"id":402,"size_in_bytes":1048576,"created_at":"2025-12-31T23:40:00Z","key":"${tc_a}-${src_2}-full-run-3-1"},
-  {"id":401,"size_in_bytes":1048576,"created_at":"2026-01-01T00:00:05Z","key":"${tc_a}-${src_3}-full-seed-preseed-31-1"},
+  {"id":404,"size_in_bytes":1048576,"created_at":"2025-12-31T23:50:00Z","key":"${tc_a}-${src_1}-full-run-4-1"},
+  {"id":403,"size_in_bytes":1048576,"created_at":"2025-12-31T23:40:00Z","key":"${tc_a}-${src_2}-full-run-3-1"},
+  {"id":402,"size_in_bytes":1048576,"created_at":"2026-01-01T00:00:05Z","key":"${tc_a}-${src_3}-full-seed-preseed-31-1"},
+  {"id":401,"size_in_bytes":1048576,"created_at":"2025-12-31T22:00:00Z","key":"${tc_a}-${src_3}-full-run-2-1"},
   {"id":400,"size_in_bytes":1048576,"created_at":"2025-12-31T20:00:00Z","key":"${tc_b}-${src_3}-full-seed-preseed-30-1"}
 ]}
 JSON
       out=$(run_case "$tmp/case4.json" 2)
       rc=$?
       check "different toolchains each keep their fresh preseed" \
-        test "$rc" = 0 -a "$(grep -c 'would delete' <<< "$out")" = 0
+        test "$rc" = 0 \
+          -a "$(grep -c 'would delete 401 ' <<< "$out")" = 1 \
+          -a "$(grep -c 'would delete' <<< "$out")" = 1 \
+          -a "$(grep -c '::warning' <<< "$out")" = 0
 
       # 5. Expired (>=24h) preseed entry + 2 newer normal entries: expired preseed is deleted.
       cat > "$tmp/case5.json" <<JSON
@@ -387,6 +424,51 @@ JSON
       rc=$?
       check "malformed API JSON warns and exits 0" \
         test "$rc" = 0 -a "$(grep -c '::warning title=Cache prune::filtering ' <<< "$out")" = 1
+
+      # 7. Exact 24h boundary at nanosecond precision (keep=0): +999ns is still fresh, +0ns is expired.
+      cat > "$tmp/case7.json" <<JSON
+{"actions_caches":[
+  {"id":701,"size_in_bytes":1048576,"created_at":"2025-12-31T00:00:00.000000000Z","key":"${tc_b}-${src_2}-full-seed-preseed-61-1"},
+  {"id":700,"size_in_bytes":1048576,"created_at":"2025-12-31T00:00:00.000000999+00:00","key":"${tc_b}-${src_1}-full-seed-preseed-60-1"}
+]}
+JSON
+      out=$(run_case "$tmp/case7.json" 0)
+      rc=$?
+      check "exact 24h boundary preserves 999ns newer preseed and deletes 0ns preseed" \
+        test "$rc" = 0 \
+          -a "$(grep -c 'would delete 701 ' <<< "$out")" = 1 \
+          -a "$(grep -c 'would delete' <<< "$out")" = 1 \
+          -a "$(grep -c '::warning' <<< "$out")" = 0
+
+      # 8. Same-microsecond fresh preseeds sort by nanoseconds before id.
+      cat > "$tmp/case8.json" <<JSON
+{"actions_caches":[
+  {"id":801,"size_in_bytes":1048576,"created_at":"2025-12-31T23:00:00.123456001Z","key":"${tc_b}-${src_2}-full-seed-preseed-71-1"},
+  {"id":800,"size_in_bytes":1048576,"created_at":"2025-12-31T23:00:00.123456999Z","key":"${tc_b}-${src_1}-full-seed-preseed-70-1"}
+]}
+JSON
+      out=$(run_case "$tmp/case8.json" 0)
+      rc=$?
+      check "same-microsecond fresh preseeds keep newer nanosecond timestamp over larger id" \
+        test "$rc" = 0 \
+          -a "$(grep -c 'would delete 801 ' <<< "$out")" = 1 \
+          -a "$(grep -c 'would delete' <<< "$out")" = 1 \
+          -a "$(grep -c '::warning' <<< "$out")" = 0
+
+      # 9. Duplicate cache id fails open with warning and deletes nothing.
+      cat > "$tmp/case9.json" <<JSON
+{"actions_caches":[
+  {"id":900,"size_in_bytes":1048576,"created_at":"2025-12-31T23:30:00Z","key":"${tc_a}-${src_1}-full-run-9-1"},
+  {"id":900,"size_in_bytes":1048576,"created_at":"2025-12-31T22:30:00Z","key":"${tc_a}-${src_2}-full-run-8-1"}
+]}
+JSON
+      out=$(run_case "$tmp/case9.json" 0)
+      rc=$?
+      check "duplicate cache id warns and exits 0 without deleting" \
+        test "$rc" = 0 \
+          -a "$(grep -c '::warning title=Cache prune::filtering ' <<< "$out")" = 1 \
+          -a "$(grep -c 'duplicate cache id: 900' <<< "$out")" = 1 \
+          -a "$(grep -c 'would delete' <<< "$out")" = 0
       ;;
   esac
 
