@@ -108,6 +108,11 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
 /// as it changes). No old frame is built around it. `transitions_only` defaults to true so changes settle at once
 /// unless wrapped in `@view.transition`. On Windows under `INVAR_SINGLE_INSTANCE=gui`, `run` also starts the host log
 /// file and flushes any lines buffered before startup.
+///
+/// Platform lifecycle: on desktop hosts (`macOS` / `Windows` / `Linux`), `run` blocks until the window closes; on
+/// **Android** (`android_host.c` `mb_host_run`) and `wasm32`, `run` registers callbacks and returns immediately to
+/// the host event loop. On Android, do not wrap `run` in a local `scope` + `worker.close()` inside `invar_main`
+/// (closing kills the worker on frame 0; joining the scope deadlocks `Native.start` on the startup/caller thread).
 pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
   let transitions_only = transitions_only.unwrap_or(true)
 

@@ -1071,13 +1071,14 @@ EOF
   "$JAVA_RUN" -cp "$JAVAC_TMP/a11y-dispatch:$ANDROID_JAR" dev.invar.A11yDispatchTest
 
   if [ -x "$JAVAP_BIN" ]; then
-    # C -> Java: all method and field lookups on dev/invar classes must resolve by name, descriptor and staticness.
+    # C -> Java: all method and field lookups on dev/invar classes (android_host.c + android_device.h)
+    # must resolve by name, descriptor and staticness.
     JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'
 import collections, os, re, subprocess, sys
 
 javap, classes = os.environ["JAVAP_BIN"], os.environ["CLASSES_DIR"]
 stubbed = set() if os.environ.get("HAS_AARS") == "1" else {"dev/invar/Folds", "dev/invar/NativeViews"}
-src = open("packages/host/native/android_host.c").read()
+src = open("packages/host/native/android_host.c").read() + "\n" + open("packages/host/native/android_device.h").read()
 cls = {}
 for m in re.finditer(r'(\w+)\s*=\s*(?:\(\w+\))?\(\*env\)->NewGlobalRef\(env,\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)\)', src):
     cls[m.group(1)] = m.group(2)
@@ -1116,10 +1117,36 @@ for c, items in sorted(need.items()):
                 cur = (static, "Field", l[:-1].split()[-1])
     missing += [(c, it) for it in sorted(items) if it not in have]
 for c, (st, kind, name, sig) in missing:
-    print(f"ERROR: android_host.c looks up {'static ' if st else ''}{kind.lower()} {c}.{name} {sig}, which the Java side does not have", file=sys.stderr)
+    print(f"ERROR: android_host.c/android_device.h looks up {'static ' if st else ''}{kind.lower()} {c}.{name} {sig}, which the Java side does not have", file=sys.stderr)
 if missing:
     sys.exit(1)
-print(f"  OK   all {sum(len(v) for v in need.values())} C->Java method/field lookups resolve across {len(need)} dev.invar.* classes")
+print(f"  OK   all {sum(len(v) for v in need.values())} C->Java method/field lookups (android_host.c + android_device.h) resolve across {len(need)} dev.invar.* classes")
+PY
+  fi
+
+  if [ -x "$JAVAP_BIN" ] && [ "$HAS_AARS" -eq 1 ]; then
+    # Verify @JavascriptInterface runtime annotation exists on the compiled WebView bridge method.
+    JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" python3 - <<'PY'
+import os, re, subprocess, sys
+
+javap, classes = os.environ["JAVAP_BIN"], os.environ["CLASSES_DIR"]
+out = subprocess.check_output(
+    [javap, "-J-XX:TieredStopAtLevel=1", "-v", "-p", "-cp", classes, "dev.invar.NativeViews$NView$Bridge"],
+    text=True,
+)
+m = re.search(
+    r"public void post\(java\.lang\.String\);.*?(?=\n  [a-z]|\n\})",
+    out,
+    re.S,
+)
+if not m or not re.search(
+    r"RuntimeVisibleAnnotations:.*?(?:android\.webkit\.JavascriptInterface|Landroid/webkit/JavascriptInterface;)",
+    m.group(0),
+    re.S,
+):
+    print("ERROR: dev.invar.NativeViews$NView$Bridge.post(String) is missing runtime @JavascriptInterface annotation", file=sys.stderr)
+    sys.exit(1)
+print("  OK   javap verified @JavascriptInterface runtime annotation on NativeViews$NView$Bridge.post(String)")
 PY
   fi
 
@@ -1232,6 +1259,388 @@ else
   fi
   echo "  SKIP: javac or Android SDK android.jar not found on this machine"
 fi
+fi
+
+python3 - <<'PY'
+import collections, pathlib, re, sys
+
+pg_path = pathlib.Path("android/app/proguard-rules.pro")
+if not pg_path.is_file():
+    print("ERROR: android/app/proguard-rules.pro is missing", file=sys.stderr)
+    sys.exit(1)
+pg = pg_path.read_text()
+active_lines = [line.split("#", 1)[0].strip() for line in pg.splitlines()]
+active = "\n".join(line for line in active_lines if line)
+
+errors = []
+if not re.search(r"(?m)^-keepattributes\b.*\bRuntimeVisibleAnnotations\b", active):
+    errors.append("-keepattributes must include RuntimeVisibleAnnotations (required for @JavascriptInterface on target API >= 17)")
+if re.search(r"(?m)^-dontobfuscate\b", active):
+    errors.append("must not set global -dontobfuscate (disables obfuscation for unrelated app classes)")
+if re.search(r"-keep\s+class\s+dev\.invar\.\*\*\s*\{\s*\*\s*;\s*\}", active):
+    errors.append("must not use blanket '-keep class dev.invar.** { *; }'; keep narrowed entry points only")
+if not re.search(r"-keep(?:classeswithmembers|classmembers)\s+class\s+dev\.invar\.\*\*\s*\{[^}]*@android\.webkit\.JavascriptInterface\s+<methods>\s*;", active, re.S):
+    errors.append("must keep @android.webkit.JavascriptInterface <methods> under dev.invar.**")
+if not re.search(r"-keepclasseswithmembers\s+class\s+dev\.invar\.\*\*\s*\{[^}]*native\s+<methods>\s*;", active, re.S):
+    errors.append("must keep native <methods> under dev.invar.**")
+
+keep_blocks = collections.defaultdict(set)
+for m in re.finditer(r"-keep\s+(?:public\s+)?(?:class|interface)\s+([\w.$]+)\s*\{([^}]*)\}", active, re.S):
+    cls_name = m.group(1)
+    for raw in m.group(2).split(";"):
+        stmt = " ".join(raw.split())
+        if stmt:
+            keep_blocks[cls_name].add(stmt)
+
+def has_member(cls_name, expected_stmt):
+    stmts = keep_blocks.get(cls_name, set())
+    if expected_stmt in stmts:
+        return True
+    norm_exp = re.sub(r"\bpublic\s+", "", expected_stmt)
+    return any(re.sub(r"\bpublic\s+", "", s) == norm_exp for s in stmts)
+
+# 1. AndroidManifest.xml dev.invar.* components
+manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml").read_text()
+manifest_classes = sorted(set(re.findall(r'android:name="(dev\.invar\.[^"]+)"', manifest)))
+for mc in manifest_classes:
+    if mc not in keep_blocks or "public <init>();" not in keep_blocks[mc]:
+        if mc not in keep_blocks or "public <init>()" not in keep_blocks[mc]:
+            errors.append(f"AndroidManifest.xml component {mc} missing '-keep ... class {mc} {{ public <init>(); }}'")
+
+# 2. C -> Java JNI lookups (android_host.c + android_device.h)
+def desc_to_pg_type(d):
+    arr = ""
+    while d.startswith("["):
+        arr += "[]"
+        d = d[1:]
+    prim = {"V":"void","Z":"boolean","B":"byte","C":"char","S":"short","I":"int","J":"long","F":"float","D":"double"}
+    if d in prim:
+        return prim[d] + arr
+    return d[1:-1].replace("/", ".") + arr
+
+def sig_to_pg_args(sig):
+    inner, ret = sig[1:].split(")", 1)
+    i, args = 0, []
+    while i < len(inner):
+        arr = ""
+        while inner[i] == "[":
+            arr += "["
+            i += 1
+        if inner[i] == "L":
+            j = inner.index(";", i)
+            args.append(desc_to_pg_type(arr + inner[i:j+1]))
+            i = j + 1
+        else:
+            args.append(desc_to_pg_type(arr + inner[i]))
+            i += 1
+    return ", ".join(args), desc_to_pg_type(ret)
+
+c_src = (
+    pathlib.Path("packages/host/native/android_host.c").read_text()
+    + "\n"
+    + pathlib.Path("packages/host/native/android_device.h").read_text()
+)
+cls_map = {}
+for m in re.finditer(r'(\w+)\s*=\s*(?:\(\w+\))?\(\*env\)->NewGlobalRef\(env,\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)\)', c_src):
+    cls_map[m.group(1)] = m.group(2)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)', c_src):
+    cls_map[m.group(1)] = m.group(2)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\);\s*(?:[^;]*;\s*){0,3}?(\w+)\s*=\s*\(\*env\)->NewGlobalRef\(env,\s*\1\)', c_src):
+    cls_map[m.group(3)] = m.group(2)
+jni_need = set()
+for st, kind, cv, name, sig in re.findall(r'Get(Static)?(Method|Field)ID\(env,\s*(\w+),\s*"(\w+|<init>)",\s*"([^"]+)"\)', c_src):
+    c = cls_map.get(cv)
+    if c and c.startswith("dev/invar/"):
+        jni_need.add((c.replace("/", "."), bool(st), kind, name, sig))
+jni_missing = []
+for jc, st, kind, name, sig in sorted(jni_need):
+    if kind == "Method":
+        args, ret = sig_to_pg_args(sig)
+        exp = f"{'static ' if st else ''}{ret} {name}({args})"
+        if not has_member(jc, exp):
+            jni_missing.append((jc, exp))
+    else:
+        exp = f"{'static ' if st else ''}{desc_to_pg_type(sig)} {name}"
+        if not has_member(jc, exp):
+            jni_missing.append((jc, exp))
+if jni_missing:
+    errors.append(f"{len(jni_missing)} JNI lookups missing from proguard-rules.pro: {jni_missing[:5]}")
+
+# 3. Public extension API allowlist coverage (shared directly from check-android-host.sh)
+check_sh = pathlib.Path("scripts/check-android-host.sh").read_text()
+start = check_sh.index("allowlist = {")
+end = check_sh.index("\n# (one javap for all of them", start)
+ns = {"has_aars": 1}
+exec(check_sh[start:end], ns)
+api_total, api_missing = 0, []
+for short_cls, members in sorted(ns["allowlist"].items()):
+    jc = f"dev.invar.{short_cls}"
+    for sig in sorted(members):
+        api_total += 1
+        s = re.sub(r"\s+throws\s+.*$", "", sig.rstrip(";")).strip()
+        s = re.sub(r"<[^>]*>", "", s)
+        s = re.sub(r"\bpublic\s+dev\.invar\." + re.escape(short_cls) + r"\(\)", "public <init>()", s)
+        s = re.sub(r"\bnative\s+", "", s)
+        if not any(re.sub(r"\s+", " ", k) == re.sub(r"\s+", " ", s) for k in keep_blocks.get(jc, set())):
+            api_missing.append((jc, s))
+if api_missing:
+    errors.append(f"{len(api_missing)} public API allowlist entries missing from proguard-rules.pro: {api_missing[:5]}")
+
+if errors:
+    for e in errors:
+        print(f"ERROR: android/app/proguard-rules.pro: {e}", file=sys.stderr)
+    sys.exit(1)
+print(
+    f"  OK   android/app/proguard-rules.pro verified: RuntimeVisibleAnnotations, no global -dontobfuscate, "
+    f"{len(manifest_classes)} manifest components, {len(jni_need)} JNI lookups, {api_total} public API entries"
+)
+PY
+
+if [ "$STATIC_ONLY" -eq 0 ] && [ "${HAS_AARS:-0}" -eq 1 ] && [ -n "${JAVAC_TMP:-}" ] && [ -d "${JAVAC_TMP:-/nonexistent}/classes" ]; then
+  R8_JAR=""
+  for cand in \
+    "${INVAR_R8_JAR:-/nonexistent}" \
+    "${ANDROID_HOME:-/nonexistent}/cmdline-tools/latest/lib/r8.jar" \
+    "${ANDROID_SDK_ROOT:-/nonexistent}/cmdline-tools/latest/lib/r8.jar" \
+    "$HOME/Library/Android/sdk/cmdline-tools/latest/lib/r8.jar" \
+    "$HOME/android-sdk/cmdline-tools/latest/lib/r8.jar" \
+    "$HOME/Android/Sdk/cmdline-tools/latest/lib/r8.jar" \
+    /opt/android-sdk/cmdline-tools/latest/lib/r8.jar; do
+    if [ -f "$cand" ]; then
+      R8_JAR="$cand"
+      break
+    fi
+  done
+  if [ -n "$R8_JAR" ] && [ -n "${ANDROID_JAR:-}" ]; then
+    R8_TMP="$(mktemp -d /tmp/invar-android-r8.XXXXXX)"
+    TMP_DIRS+=("$R8_TMP")
+    JAVA_RUN="${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}"
+    R8_JAR="$R8_JAR" JAVA_RUN="$JAVA_RUN" ANDROID_JAR="$ANDROID_JAR" HOST_CP="$CP" \
+      CLASSES_DIR="$JAVAC_TMP/classes" R8_TMP="$R8_TMP" python3 - <<'PY'
+import os, pathlib, re, struct, subprocess, sys, zipfile
+
+r8_jar = os.environ["R8_JAR"]
+java_run = os.environ["JAVA_RUN"]
+android_jar = os.environ["ANDROID_JAR"]
+host_cp = os.environ["HOST_CP"]
+classes_dir = pathlib.Path(os.environ["CLASSES_DIR"])
+r8_tmp = pathlib.Path(os.environ["R8_TMP"])
+
+in_jar = r8_tmp / "host-in.jar"
+with zipfile.ZipFile(in_jar, "w", compression=zipfile.ZIP_STORED) as zf:
+    for p in sorted(classes_dir.rglob("*.class")):
+        zf.write(p, p.relative_to(classes_dir).as_posix())
+
+# Ignore missing transitive deps of the compile-only AndroidX/Media3 --lib jars.
+harness_pg = r8_tmp / "harness.pro"
+harness_pg.write_text("-dontwarn com.google.common.**\n-dontwarn kotlinx.coroutines.**\n")
+
+out_dir = r8_tmp / "dex"
+out_dir.mkdir(parents=True, exist_ok=True)
+cmd = [java_run, "-cp", r8_jar, "com.android.tools.r8.R8", "--release", "--min-api", "26", "--lib", android_jar]
+for entry in host_cp.split(":"):
+    if entry and entry != android_jar and entry.endswith(".jar") and pathlib.Path(entry).is_file():
+        cmd += ["--lib", entry]
+cmd += ["--pg-conf", "android/app/proguard-rules.pro", "--pg-conf", str(harness_pg), "--output", str(out_dir), str(in_jar)]
+res = subprocess.run(cmd, capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"ERROR: R8 verification failed:\n{res.stdout}\n{res.stderr}", file=sys.stderr)
+    sys.exit(res.returncode)
+
+dex_path = out_dir / "classes.dex"
+data = dex_path.read_bytes()
+
+def uleb(pos):
+    val = shift = 0
+    while True:
+        b = data[pos]; pos += 1
+        val |= (b & 0x7F) << shift
+        if (b & 0x80) == 0:
+            return val, pos
+        shift += 7
+
+string_ids_size, string_ids_off = struct.unpack_from("<II", data, 56)
+type_ids_size, type_ids_off = struct.unpack_from("<II", data, 64)
+proto_ids_size, proto_ids_off = struct.unpack_from("<II", data, 72)
+field_ids_size, field_ids_off = struct.unpack_from("<II", data, 80)
+method_ids_size, method_ids_off = struct.unpack_from("<II", data, 88)
+class_defs_size, class_defs_off = struct.unpack_from("<II", data, 96)
+
+strings = []
+for i in range(string_ids_size):
+    off = struct.unpack_from("<I", data, string_ids_off + i * 4)[0]
+    _, p = uleb(off)
+    strings.append(data[p:data.index(b"\x00", p)].decode("utf-8", errors="replace"))
+types = [strings[struct.unpack_from("<I", data, type_ids_off + i * 4)[0]] for i in range(type_ids_size)]
+protos = []
+for i in range(proto_ids_size):
+    _, ret_idx, params_off = struct.unpack_from("<III", data, proto_ids_off + i * 12)
+    params = []
+    if params_off:
+        psz = struct.unpack_from("<I", data, params_off)[0]
+        params = [types[struct.unpack_from("<H", data, params_off + 4 + j * 2)[0]] for j in range(psz)]
+    protos.append(f"({''.join(params)}){types[ret_idx]}")
+fields = [(types[c], strings[n], types[t]) for c, t, n in (struct.unpack_from("<HHI", data, field_ids_off + i * 8) for i in range(field_ids_size))]
+methods = [(types[c], strings[n], protos[p]) for c, p, n in (struct.unpack_from("<HHI", data, method_ids_off + i * 8) for i in range(method_ids_size))]
+
+ACC_PUBLIC, ACC_STATIC, ACC_NATIVE = 0x0001, 0x0008, 0x0100
+dex_classes, dex_methods, dex_methods_acc = set(), set(), {}
+dex_fields, dex_fields_acc, dex_native, js_rt = set(), {}, set(), []
+
+def ann_set(off):
+    if not off:
+        return []
+    sz = struct.unpack_from("<I", data, off)[0]
+    out = []
+    for i in range(sz):
+        ioff = struct.unpack_from("<I", data, off + 4 + i * 4)[0]
+        tidx, _ = uleb(ioff + 1)
+        out.append((data[ioff], types[tidx]))
+    return out
+
+for i in range(class_defs_size):
+    cidx, _, _, _, _, ann_off, data_off, _ = struct.unpack_from("<IIIIIIII", data, class_defs_off + i * 32)
+    cdesc = types[cidx]
+    cls = cdesc[1:-1] if cdesc.startswith("L") and cdesc.endswith(";") else cdesc
+    dex_classes.add(cls)
+    if data_off:
+        p = data_off
+        sf_sz, p = uleb(p); if_sz, p = uleb(p); dm_sz, p = uleb(p); vm_sz, p = uleb(p)
+        for sz in (sf_sz, if_sz):
+            fidx = 0
+            for _ in range(sz):
+                diff, p = uleb(p); facc, p = uleb(p); fidx += diff
+                _, fn, ft = fields[fidx]
+                dex_fields.add((cls, bool(facc & ACC_STATIC), fn, ft))
+                dex_fields_acc[(cls, fn, ft)] = facc
+        for sz in (dm_sz, vm_sz):
+            midx = 0
+            for _ in range(sz):
+                diff, p = uleb(p); macc, p = uleb(p); _, p = uleb(p); midx += diff
+                _, mn, md = methods[midx]
+                dex_methods.add((cls, bool(macc & ACC_STATIC), mn, md))
+                dex_methods_acc[(cls, mn, md)] = macc
+                if macc & ACC_NATIVE:
+                    dex_native.add((cls, mn))
+    if ann_off:
+        _, fs_sz, ms_sz, _ = struct.unpack_from("<IIII", data, ann_off)
+        p = ann_off + 16 + fs_sz * 8
+        for _ in range(ms_sz):
+            midx, mset_off = struct.unpack_from("<II", data, p); p += 8
+            _, mn, md = methods[midx]
+            for vis, atype in ann_set(mset_off):
+                if vis == 1 and atype == "Landroid/webkit/JavascriptInterface;":
+                    js_rt.append((cls, mn, md))
+
+errors = []
+# 1. @JavascriptInterface runtime annotations
+src_js = sum(
+    len(re.findall(r"@JavascriptInterface\s+(?:public\s+)?[\w<>\[\]]+\s+\w+\s*\(", jp.read_text()))
+    for jp in pathlib.Path("android/app/src/main/java/dev/invar").glob("*.java")
+)
+if len(js_rt) != src_js or src_js == 0:
+    errors.append(f"@JavascriptInterface runtime annotations: {len(js_rt)}/{src_js} ({js_rt})")
+
+# 2. JNI lookups (android_host.c + android_device.h)
+c_src = (
+    pathlib.Path("packages/host/native/android_host.c").read_text()
+    + "\n"
+    + pathlib.Path("packages/host/native/android_device.h").read_text()
+)
+cls_map = {}
+for m in re.finditer(r'(\w+)\s*=\s*(?:\(\w+\))?\(\*env\)->NewGlobalRef\(env,\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)\)', c_src):
+    cls_map[m.group(1)] = m.group(2)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)', c_src):
+    cls_map[m.group(1)] = m.group(2)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\);\s*(?:[^;]*;\s*){0,3}?(\w+)\s*=\s*\(\*env\)->NewGlobalRef\(env,\s*\1\)', c_src):
+    cls_map[m.group(3)] = m.group(2)
+jni_need = set()
+for st, kind, cv, name, sig in re.findall(r'Get(Static)?(Method|Field)ID\(env,\s*(\w+),\s*"(\w+|<init>)",\s*"([^"]+)"\)', c_src):
+    c = cls_map.get(cv)
+    if c and c.startswith("dev/invar/"):
+        jni_need.add((c, bool(st), kind, name, sig))
+jni_missing = [
+    x for x in sorted(jni_need)
+    if (x[2] == "Method" and (x[0], x[1], x[3], x[4]) not in dex_methods)
+    or (x[2] == "Field" and (x[0], x[1], x[3], x[4]) not in dex_fields)
+]
+if jni_missing:
+    errors.append(f"JNI lookups missing from R8 DEX: {len(jni_missing)}/{len(jni_need)} -> {jni_missing[:5]}")
+
+# 3. native methods
+java_native = set()
+for jp in pathlib.Path("android/app/src/main/java/dev/invar").glob("*.java"):
+    cls = f"dev/invar/{jp.stem}"
+    for m in re.finditer(r'\bnative\s+[\w<>\[\], ]+\s+(\w+)\s*\(', jp.read_text()):
+        java_native.add((cls, m.group(1)))
+native_missing = sorted(java_native - dex_native)
+if native_missing:
+    errors.append(f"native methods missing from R8 DEX: {len(native_missing)}/{len(java_native)} -> {native_missing[:5]}")
+
+# 4. AndroidManifest.xml components
+manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml").read_text()
+manifest_cls = sorted(set(re.findall(r'android:name="(dev\.invar\.[^"]+)"', manifest)))
+manifest_missing = [
+    mc for mc in manifest_cls
+    if mc.replace(".", "/") not in dex_classes
+    or not (dex_methods_acc.get((mc.replace(".", "/"), "<init>", "()V"), 0) & ACC_PUBLIC)
+]
+if manifest_missing:
+    errors.append(f"AndroidManifest.xml components missing from R8 DEX: {manifest_missing}")
+
+# 5. Public extension API allowlist
+def jtype_desc(t):
+    t = re.sub(r"<.*>", "", t.strip()).strip()
+    arr = ""
+    while t.endswith("[]"):
+        arr += "["
+        t = t[:-2].strip()
+    prim = {"void":"V","boolean":"Z","byte":"B","char":"C","short":"S","int":"I","long":"J","float":"F","double":"D"}
+    return arr + (prim[t] if t in prim else "L" + t.replace(".", "/") + ";")
+
+check_sh = pathlib.Path("scripts/check-android-host.sh").read_text()
+start = check_sh.index("allowlist = {")
+end = check_sh.index("\n# (one javap for all of them", start)
+ns = {"has_aars": 1}
+exec(check_sh[start:end], ns)
+api_total, api_missing = 0, []
+for short_cls, members in sorted(ns["allowlist"].items()):
+    cls = f"dev/invar/{short_cls}"
+    for sig in sorted(members):
+        api_total += 1
+        s = sig.rstrip(";")
+        is_static = " static " in (" " + s)
+        if "(" in s:
+            bp, rest = s.split("(", 1)
+            ps, _ = rest.split(")", 1)
+            toks = bp.split()
+            mn = "<init>" if toks[-1] == f"dev.invar.{short_cls}" else toks[-1]
+            rdesc = "V" if mn == "<init>" else jtype_desc(toks[-2])
+            desc = f"({''.join(jtype_desc(p) for p in ps.split(',') if p.strip())}){rdesc}"
+            if (cls, is_static, mn, desc) not in dex_methods or not (dex_methods_acc.get((cls, mn, desc), 0) & ACC_PUBLIC):
+                api_missing.append((cls, mn, desc))
+        else:
+            toks = s.split()
+            fn, fdesc = toks[-1], jtype_desc(toks[-2])
+            if (cls, is_static, fn, fdesc) not in dex_fields or not (dex_fields_acc.get((cls, fn, fdesc), 0) & ACC_PUBLIC):
+                api_missing.append((cls, fn, fdesc))
+if api_missing:
+    errors.append(f"public API allowlist entries missing from R8 DEX: {api_missing[:5]}")
+
+if errors:
+    for e in errors:
+        print(f"ERROR: {e}", file=sys.stderr)
+    sys.exit(1)
+print(
+    f"  OK   R8 DEX verified ({len(data)} bytes / {len(data)/1000:.3f} KB): "
+    f"@JavascriptInterface {len(js_rt)}/{src_js}, JNI {len(jni_need)}/{len(jni_need)}, "
+    f"native {len(java_native)}/{len(java_native)}, manifest {len(manifest_cls)}/{len(manifest_cls)}, "
+    f"public API {api_total}/{api_total}"
+)
+PY
+  else
+    echo "  SKIP: R8 DEX verification (r8.jar not found)"
+  fi
 fi
 
 echo "==> [5/5] Brand hygiene gate"
