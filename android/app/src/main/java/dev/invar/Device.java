@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
-import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 
@@ -406,23 +405,11 @@ final class Device {
         imeAction = kind;
     }
 
-    /** hostapi's haptic_*: 0..5 use Compose's AndroidHapticFeedback constants; 6 is soft (CLOCK_TICK), 7 is heavy (LONG_PRESS). */
     static void haptic(int kind) {
-        int constant;
-        switch (kind) {
-            case 0: constant = HapticFeedbackConstants.LONG_PRESS; break;
-            case 1: constant = HapticFeedbackConstants.CONTEXT_CLICK; break;
-            case 2: constant = HapticFeedbackConstants.TEXT_HANDLE_MOVE; break;
-            case 3: constant = Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY; break;
-            case 4: constant = Build.VERSION.SDK_INT >= 30 ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS; break;
-            case 5: constant = HapticFeedbackConstants.KEYBOARD_TAP; break;
-            case 6: constant = HapticFeedbackConstants.CLOCK_TICK; break;
-            case 7: constant = HapticFeedbackConstants.LONG_PRESS; break;
-            default: return;
-        }
+        if (kind < 0 || kind > 7) return;
         Host.main.post(() -> {
             MBView v = Host.view;
-            if (v != null) v.performHapticFeedback(constant);
+            if (v != null) Haptics.perform(v, kind, Build.VERSION.SDK_INT);
         });
     }
 }

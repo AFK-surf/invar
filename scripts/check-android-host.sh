@@ -1048,6 +1048,13 @@ EOF
   "$JAVA_RUN" -cp "$JAVAC_TMP/ime-kinds" dev.invar.ImeKindsTest
   echo "  OK   ImeKinds: every ime_action's EditorInfo input type and action"
 
+  # Exercise the SDK-compiled haptics code with a recording vibrator on the JVM.
+  mkdir -p "$JAVAC_TMP/haptics"
+  "${JAVAC[@]}" -proc:none -cp "$JAVAC_TMP/classes:$ANDROID_JAR" -d "$JAVAC_TMP/haptics" \
+    android/haptics/stubs/android/*/*.java android/haptics/stubs/android/os/vibrator/*.java \
+    android/haptics/HapticsTest.java
+  "$JAVA_RUN" -cp "$JAVAC_TMP/haptics:$JAVAC_TMP/classes:$ANDROID_JAR" dev.invar.HapticsTest
+
   # A page's icons all in the first frame that asks for them (Images.loadNow): Images over the real FrameMail and
   # ImageUploadQueue, GLES30 and the rest of the host stubs ahead of android.jar.
   mkdir -p "$JAVAC_TMP/images-now"
