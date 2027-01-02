@@ -12847,7 +12847,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
   int32_t s = start;
   for (int32_t i = start; i < end; i++) {
     if (!mb_band_kind(fbuf, i)) continue;
-    int n = mb_bands(fbuf, i, count, (float)cur_scale, to, st);
+    int n = mb_bands_in(fbuf, i, count, band_lv_on ? end : count, (float)cur_scale, to, st);
     if (n < 0) continue;
     int has_flat = 0;
     for (int k = 0; k < n; k++)

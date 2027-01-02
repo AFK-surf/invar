@@ -731,6 +731,9 @@ static void oracle_verify_bands(const float *f, int32_t i, int32_t count, float 
   }
 }
 
+static void oracle_verify_occluded(const float *f, int32_t i, int32_t count, int32_t occl_end,
+                                   float scale, MBStrip to, const char *label);
+
 static void test_692_overdraw_and_negatives(void) {
   const float scale = 2.25f;
   MBStrip to = mb_strip(0, 0, (int)ceilf(692.0f * scale), (int)ceilf(763.0f * scale));
@@ -759,13 +762,18 @@ static void test_692_overdraw_and_negatives(void) {
   check(nr1 > 0 && sr1 < 150000L, "Red-1 rounded-clip shadow bands <0.150 MP");
   oracle_verify_bands(pair, 0, 2, scale, to, 1, "Red-1-oracle");
 
-  // Negative controls for Red-1 (must strictly return -1).
+  // Negative controls for Red-1 single-instance shadow-under-next-box path (mb_cut_alike == 0):
+  // With occl_end == 1 (cross-instance occlusion off), must strictly return -1.
+  // With cross-instance occlusion enabled (count == 2), `b` itself is a valid opaque kind-0 occluder
+  // whose own clip is strictly enforced, so carving `pair` inside `b`'s guaranteed region is exact.
   b[24] = b[25] = b[26] = b[27] = 12.0f;
-  check(mb_cut_alike(pair, b) == 0 && mb_bands(pair, 0, 2, scale, to, out) == -1,
-        "Red-1 neg: mismatched rounded clip radii");
+  check(mb_cut_alike(pair, b) == 0 && mb_bands_in(pair, 0, 2, 1, scale, to, out) == -1,
+        "Red-1 neg: mismatched rounded clip radii (single-instance gate)");
+  oracle_verify_occluded(pair, 0, 2, 2, scale, to, "Red-1-mismatched-rc-cross-occl");
   b[24] = b[25] = b[26] = b[27] = 0.0f; b[28] = b[29] = b[30] = b[31] = 0.0f;
-  check(mb_cut_alike(pair, b) == 0 && mb_bands(pair, 0, 2, scale, to, out) == -1,
-        "Red-1 neg: clipped shadow with unclipped card");
+  check(mb_cut_alike(pair, b) == 0 && mb_bands_in(pair, 0, 2, 1, scale, to, out) == -1,
+        "Red-1 neg: clipped shadow with unclipped card (single-instance gate)");
+  oracle_verify_occluded(pair, 0, 2, 2, scale, to, "Red-1-unclipped-card-cross-occl");
   set_rounded_clip(b, cx0, cy0, cx1, cy1, cr, cr, cr, cr, 1.0f, 1.0f, 1.0f, 1.0f);
   b[32] = 0.25f;
   check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: rotation on card only");
@@ -1077,6 +1085,497 @@ static void test_pixel_oracle_matrix(void) {
   printf("bands_test oracle: %ld pixels checked, %d violations\n", g_oracle_pixels, g_oracle_violations);
 }
 
+static long g_occl_oracle_pixels = 0;
+static int g_occl_oracle_violations = 0;
+
+static int ref_is_barrier_inst(const float *b) {
+  if (!isfinite(b[5]) || b[5] < -0.5f || b[5] > 18.5f) return 1;
+  int kj = (int)(b[5] + 0.5f);
+  if (kj == 12) return 0;
+  if (kj == 5 || kj == 6 || kj == 7 || kj == 8 || kj == 9 ||
+      kj == 13 || kj == 14 || kj == 15 || kj == 17) return 1;
+  if (!isfinite(b[22]) || !isfinite(b[23])) return 1;
+  if (kj == 4) {
+    if (!isfinite(b[20]) || b[20] < 0.0f || b[20] > 4194304.0f) return 1;
+  }
+  if (kj == 10 || kj == 11 || kj == 18) {
+    if (b[23] != 0.0f) return 1;
+  }
+  if (kj == 0 && b[23] < 0.0f) {
+    int is_tail = isfinite(b[21]) && b[21] == 0.0f && b[22] == 0.0f &&
+                  b[23] < -0.5f && b[23] > -2.5f;
+    return is_tail ? 0 : 1;
+  }
+  if (b[23] < 0.0f) return 1;
+  return 0;
+}
+
+static int oracle_covers_pixel_by_any_occluder(const float *f, int32_t i, int32_t occl_end,
+                                               float fpx, float fpy, float scale) {
+  int32_t scanned = 0;
+  for (int32_t j = i + 1; j < occl_end && scanned < 640; j++, scanned++) {
+    const float *b = f + (size_t)j * MB_BAND_INST;
+    if (ref_is_barrier_inst(b)) break;
+    int kj = (int)(b[5] + 0.5f);
+    if (kj != 0) continue;
+    if (b[20] != 0.0f || b[11] != 1.0f || b[32] != 0.0f || b[35] > 0.5f || b[22] > 0.0f || b[23] != 0.0f) continue;
+    if (!(b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f)) continue;
+    if (!(b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) continue;
+    float sq0 = ref_qpx(b[16], scale), sq1 = ref_qpx(b[17], scale);
+    float sq2 = ref_qpx(b[18], scale), sq3 = ref_qpx(b[19], scale);
+    if (fpx < sq0 || fpy < sq1 || fpx > sq2 || fpy > sq3) continue;
+    float border_in = (b[6] > 0.0f && b[15] != 1.0f) ? b[6] : 0.0f;
+    float hx = b[2] * 0.5f, hy = b[3] * 0.5f;
+    float qx = fpx / scale - (b[0] + hx);
+    float qy = fpy / scale - (b[1] + hy);
+    float rr[4] = {b[36], b[37], b[38], b[39]};
+    float rad = ref_corner_of(qx, qy, rr);
+    float band = 1.0f + 2.0f / scale + (b[6] > 0.0f ? b[6] : 0.0f);
+    float d_box = ref_sd_box(qx, qy, hx, hy, rad, band);
+    if (d_box > -(border_in + 0.5f / scale)) continue;
+    int has_rc = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f);
+    if (has_rc) {
+      float cx0 = ref_qpx(b[60], scale), cy0 = ref_qpx(b[61], scale);
+      float cx1 = ref_qpx(b[62], scale), cy1 = ref_qpx(b[63], scale);
+      float c[4] = {0.0f, 0.0f, (cx1 - cx0) / scale, (cy1 - cy0) / scale};
+      float rc[4] = {b[24], b[25], b[26], b[27]};
+      float rs[4] = {b[28], b[29], b[30], b[31]};
+      for (int k = 0; k < 4; k++)
+        if (rs[k] < 0.0f && rs[k] > -0.5f) rs[k] = 0.0f;
+      float d_clip = ref_sd_clip((fpx - cx0) / scale, (fpy - cy0) / scale, c, rc, rs, 1.0f + 2.0f / scale);
+      if (d_clip > -0.5f / scale) continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+
+static void oracle_verify_occluded(const float *f, int32_t i, int32_t count, int32_t occl_end,
+                                   float scale, MBStrip to, const char *label) {
+  MBStrip out[MB_STRIPS];
+  int n = mb_bands_in(f, i, count, occl_end, scale, to, out);
+  check(n >= 0, label);
+  if (n < 0) return;
+  const float *a = f + (size_t)i * MB_BAND_INST;
+  int kind = (int)(a[5] + 0.5f);
+  MBStrip whole = mb_whole(a, kind, scale, to);
+  check(strips_non_overlapping(out, n), label);
+  int seen_nonflat = 0;
+  for (int k = 0; k < n; k++) {
+    check(out[k].x0 >= whole.x0 && out[k].x1 <= whole.x1 &&
+          out[k].y0 >= whole.y0 && out[k].y1 <= whole.y1, label);
+    if (out[k].flat) check(!seen_nonflat, "flat strips must be grouped before non-flat strips");
+    else seen_nonflat = 1;
+  }
+  // Check every pixel in `whole` omitted by `out` (covered by an opaque occluder before first barrier),
+  // and every flat pixel against subject `a`'s oracle.
+  XSpan spans[MB_STRIPS];
+  for (int y = whole.y0; y < whole.y1; y++) {
+    int ns = 0;
+    for (int k = 0; k < n; k++) {
+      if (out[k].flat && out[k].y0 <= y && y < out[k].y1) {
+        int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
+        float bw = a[6] > 0.0f ? a[6] : 0.0f;
+        for (int x = out[k].x0; x < out[k].x1; x += 4) {
+          check_oracle_pixel(a, 0.0f, bw, has_rc, 0, (float)x + 0.5f, (float)y + 0.5f, scale, label);
+        }
+      }
+      if (out[k].y0 <= y && y < out[k].y1) {
+        spans[ns].x0 = out[k].x0;
+        spans[ns].x1 = out[k].x1;
+        ns++;
+      }
+    }
+    if (ns > 1) qsort(spans, (size_t)ns, sizeof(XSpan), cmp_xspan);
+    int cur = whole.x0;
+    for (int s = 0; s <= ns; s++) {
+      int end = (s < ns) ? spans[s].x0 : whole.x1;
+      for (int x = cur; x < end; x++) {
+        g_occl_oracle_pixels++;
+        if (!oracle_covers_pixel_by_any_occluder(f, i, occl_end, (float)x + 0.5f, (float)y + 0.5f, scale)) {
+          if (g_occl_oracle_violations < 5) {
+            fprintf(stderr, "FAIL OCCL ORACLE [%s] scale=%.3f px=(%d,%d)\n", label, scale, x, y);
+          }
+          g_occl_oracle_violations++;
+          g_failures++;
+        }
+      }
+      if (s < ns && spans[s].x1 > cur) cur = spans[s].x1;
+    }
+  }
+}
+
+static void test_p2_clamp_and_band_kind_ub(void) {
+  check(mb_clamp_px_f(INFINITY) == 1.0e8f, "mb_clamp_px_f(+inf) must clamp to +1e8f");
+  check(mb_clamp_px_f(-INFINITY) == -1.0e8f, "mb_clamp_px_f(-inf) must clamp to -1e8f");
+  check(mb_clamp_px_f(NAN) == 0.0f, "mb_clamp_px_f(NaN) must return 0.0f");
+  check(mb_clamp_px_f(123.5f) == 123.5f, "mb_clamp_px_f(finite) unchanged");
+
+  float inst[MB_BAND_INST];
+  MBStrip to = mb_strip(0, 0, 1000, 1000);
+  MBStrip out[MB_STRIPS];
+  float bad_kinds[5] = {NAN, INFINITY, -INFINITY, 1.0e30f, -1.0e30f};
+  for (int k = 0; k < 5; k++) {
+    init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, bad_kinds[k]);
+    check(mb_band_kind(inst, 0) == 0, "mb_band_kind rejects non-finite/huge kind");
+    check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "mb_bands rejects non-finite/huge kind");
+  }
+  init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
+  check(mb_band_kind(inst, 0) == 1, "mb_band_kind accepts kind 0");
+  init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 2.0f);
+  check(mb_band_kind(inst, 0) == 1, "mb_band_kind accepts kind 2");
+  init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 4.0f);
+  check(mb_band_kind(inst, 0) == 0, "mb_band_kind rejects kind 4");
+}
+
+static void test_cross_instance_full_and_partial_occlusion(void) {
+  const float scale = 2.0f;
+  MBStrip to = mb_strip(0, 0, 2000, 2000);
+  MBStrip out[MB_STRIPS];
+  float scene[4 * MB_BAND_INST];
+
+  // 1a. Single large opaque card fully covering base panel -> n == 0.
+  init_rc_inst(scene, 100.0f, 100.0f, 300.0f, 200.0f, 0.0f, 0.0f);
+  init_rc_inst(scene + MB_BAND_INST, 90.0f, 90.0f, 320.0f, 220.0f, 0.0f, 0.0f);
+  check(mb_bands(scene, 0, 2, scale, to, out) == 0,
+        "single oversized opaque card fully covering panel must return 0");
+  oracle_verify_occluded(scene, 0, 2, 2, scale, to, "single-full-occl");
+
+  // 1b. Two overlapping side-by-side opaque panes fully covering base panel -> n == 0.
+  init_rc_inst(scene, 100.0f, 100.0f, 400.0f, 300.0f, 0.0f, 0.0f);
+  init_rc_inst(scene + MB_BAND_INST, 90.0f, 90.0f, 220.0f, 320.0f, 0.0f, 0.0f);
+  init_rc_inst(scene + 2 * MB_BAND_INST, 290.0f, 90.0f, 220.0f, 320.0f, 0.0f, 0.0f);
+  check(mb_bands(scene, 0, 3, scale, to, out) == 0,
+        "two overlapping opaque panes fully covering panel must return 0");
+  oracle_verify_occluded(scene, 0, 3, 3, scale, to, "two-pane-full-occl");
+
+  // 1c. band_lv_on / occl_end cap prevents using occluder at >= occl_end.
+  int n_cap = mb_bands_in(scene, 0, 3, 2, scale, to, out);
+  check(n_cap > 0, "mb_bands_in with occl_end=2 must not return 0 (right pane excluded)");
+  oracle_verify_occluded(scene, 0, 3, 2, scale, to, "occl-end-cap");
+
+  // 2. Large panel partially occluded by opaque rounded card: retains .flat == 1 and reduces area.
+  init_rc_inst(scene, 40.0f, 40.0f, 560.0f, 600.0f, 24.0f, 0.0f);
+  init_rc_inst(scene + MB_BAND_INST, 80.0f, 140.0f, 480.0f, 300.0f, 20.0f, 0.0f);
+  MBStrip base_out[MB_STRIPS];
+  int nb = mb_bands(scene, 0, 1, scale, to, base_out);
+  int no = mb_bands(scene, 0, 2, scale, to, out);
+  long ab = sum_strip_area(base_out, nb);
+  long ao = sum_strip_area(out, no);
+  int flat_cnt = 0;
+  for (int k = 0; k < no; k++) if (out[k].flat) flat_cnt++;
+  check(nb > 0 && no > 0, "partial occlusion should split panel");
+  check(flat_cnt > 0, "partial occlusion must preserve .flat == 1 interior strips");
+  check(ao < ab, "partial occlusion must strictly reduce shaded area");
+  oracle_verify_occluded(scene, 0, 2, 2, scale, to, "partial-rounded-retain-flat");
+
+  // 3. Rounded-clip occluder, non-opaque border inset vs opaque border, and rejected occluders.
+  init_rc_inst(scene, 40.0f, 40.0f, 560.0f, 600.0f, 16.0f, 0.0f);
+  init_rc_inst(scene + MB_BAND_INST, 80.0f, 120.0f, 480.0f, 360.0f, 16.0f, 0.0f);
+  set_rounded_clip(scene + MB_BAND_INST, 100.0f, 140.0f, 540.0f, 460.0f, 36.0f, 36.0f, 36.0f, 36.0f,
+                   -1e-6f, 0.5f, 1.0f, -1.0f);
+  oracle_verify_occluded(scene, 0, 2, 2, scale, to, "rc-occluder-snorm16");
+
+  // Non-opaque border (translucent or cutout): inner hole shrunk by border width.
+  init_rc_inst(scene, 40.0f, 40.0f, 560.0f, 600.0f, 0.0f, 0.0f);
+  init_rc_inst(scene + MB_BAND_INST, 30.0f, 30.0f, 580.0f, 620.0f, 0.0f, 0.0f);
+  scene[MB_BAND_INST + 6] = 20.0f;
+  scene[MB_BAND_INST + 12] = 0.2f; scene[MB_BAND_INST + 13] = 0.2f; scene[MB_BAND_INST + 14] = 0.2f;
+  scene[MB_BAND_INST + 15] = 0.5f;
+  int n_tb = mb_bands(scene, 0, 2, scale, to, out);
+  check(n_tb > 0, "translucent border occluder leaves border ring uncovered (not 0)");
+  oracle_verify_occluded(scene, 0, 2, 2, scale, to, "translucent-border-occluder");
+  scene[MB_BAND_INST + 15] = -1.0f;
+  check(mb_bands(scene, 0, 2, scale, to, out) > 0, "cutout border occluder leaves border ring uncovered");
+  oracle_verify_occluded(scene, 0, 2, 2, scale, to, "cutout-border-occluder");
+  scene[MB_BAND_INST + 15] = 1.0f;
+  check(mb_bands(scene, 0, 2, scale, to, out) == 0, "opaque border occluder fully covers panel");
+
+  // Rejected occluders (must yield identical result to single-instance baseline).
+  int base_only = mb_bands(scene, 0, 1, scale, to, base_out);
+  long base_only_area = sum_strip_area(base_out, base_only);
+  const char *rej_names[11] = {
+    "rej-outer-clip-pos", "rej-outer-clip-neg", "rej-rotated", "rej-rot-anc-clip",
+    "rej-fade-53", "rej-fade-55", "rej-fade-57", "rej-fade-59",
+    "rej-alpha-lt1", "rej-tid-nonzero", "rej-kind4-matte"
+  };
+  for (int ri = 0; ri < 11; ri++) {
+    float *o = scene + MB_BAND_INST;
+    init_rc_inst(o, 30.0f, 30.0f, 580.0f, 620.0f, 0.0f, 0.0f);
+    switch (ri) {
+      case 0: o[40] = 30; o[41] = 30; o[42] = 610; o[43] = 650; o[44] = 8; break;
+      case 1: o[40] = 30; o[41] = 30; o[42] = 610; o[43] = 650; o[44] = -8; break;
+      case 2: o[32] = 0.25f; break;
+      case 3: o[35] = 1.0f; break;
+      case 4: o[53] = 10.0f; break;
+      case 5: o[55] = 10.0f; break;
+      case 6: o[57] = 10.0f; break;
+      case 7: o[59] = 10.0f; break;
+      case 8: o[11] = 0.99f; break;
+      case 9: o[20] = 1.0f; break;
+      case 10: o[5] = 4.0f; o[20] = 1.0f; o[21] = 1.0f; o[22] = 1.0f; o[23] = 1.0f; break;
+    }
+    int nr = mb_bands(scene, 0, 2, scale, to, out);
+    check(nr == base_only && sum_strip_area(out, nr) == base_only_area, rej_names[ri]);
+  }
+
+  // Large kind==2 drop shadow occluded by non-adjacent opaque panel after a harmless glyph.
+  // Shadow blur 10pt grows quad by 32pt to [8, 8, 572, 472] pt; occluder [0, 0, 620, 520] covers it past MB_BAND_MARGIN.
+  init_rc_inst(scene, 40.0f, 40.0f, 500.0f, 400.0f, 16.0f, 2.0f);
+  scene[7] = 10.0f; scene[12] = 0.0f;
+  init_rc_inst(scene + MB_BAND_INST, 10.0f, 10.0f, 20.0f, 20.0f, 0.0f, 1.0f);
+  scene[MB_BAND_INST + 23] = 16.0f;
+  init_rc_inst(scene + 2 * MB_BAND_INST, 0.0f, 0.0f, 620.0f, 520.0f, 0.0f, 0.0f);
+  check(mb_bands(scene, 0, 3, scale, to, out) == 0,
+        "shadow occluded by non-adjacent oversized opaque panel returns 0");
+
+  // Shadow with next box opaque AND later covering panel.
+  init_rc_inst(scene, 80.0f, 80.0f, 400.0f, 300.0f, 16.0f, 2.0f);
+  scene[7] = 16.0f; scene[12] = 0.0f;
+  init_rc_inst(scene + MB_BAND_INST, 80.0f, 80.0f, 400.0f, 300.0f, 16.0f, 0.0f);
+  init_rc_inst(scene + 2 * MB_BAND_INST, 0.0f, 0.0f, 700.0f, 600.0f, 0.0f, 0.0f);
+  check(mb_bands(scene, 0, 3, scale, to, out) == 0,
+        "shadow banded under next box then fully covered by later panel returns 0");
+
+  // P1 regressions: base_n == 0 (dirty rect `to` completely inside single hole) must return 0, not -1.
+  // (a) kind==2 outside-only shadow (a[12] = 1) + adjacent semi-transparent card (a[11] = 0.5).
+  init_rc_inst(scene, 40.0f, 40.0f, 500.0f, 400.0f, 16.0f, 2.0f);
+  scene[7] = 10.0f; scene[12] = 1.0f; scene[13] = 0.0f;
+  init_rc_inst(scene + MB_BAND_INST, 40.0f, 40.0f, 500.0f, 400.0f, 16.0f, 0.0f);
+  scene[MB_BAND_INST + 11] = 0.5f;
+  MBStrip inner_to = mb_strip(300, 300, 700, 600);
+  check(mb_bands(scene, 0, 2, scale, inner_to, out) == 0,
+        "P1 base_n==0: outside-only shadow with dirty rect inside box must return 0");
+
+  // (b) kind==0 border-only ring (a[11] == 0, a[6] > 0) with dirty rect strictly inside ring hole.
+  init_rc_inst(scene, 40.0f, 40.0f, 500.0f, 400.0f, 16.0f, 0.0f);
+  scene[11] = 0.0f; scene[6] = 4.0f; scene[12] = 0.2f; scene[13] = 0.2f; scene[14] = 0.2f; scene[15] = 1.0f;
+  check(mb_bands(scene, 0, 1, scale, inner_to, out) == 0,
+        "P1 base_n==0: border-only ring with dirty rect inside hole must return 0");
+
+  // Fractional & integer scale matrix for cross-instance occlusion oracle (no violations across scales).
+  const float scales[5] = {1.5f, 2.0f, 2.25f, 2.625f, 3.0f};
+  for (int si = 0; si < 5; si++) {
+    float sc = scales[si];
+    MBStrip sto = mb_strip(0, 0, (int)ceilf(700.0f * sc), (int)ceilf(700.0f * sc));
+    init_rc_inst(scene, 40.0f, 40.0f, 560.0f, 560.0f, 20.0f, 0.0f);
+    init_rc_inst(scene + MB_BAND_INST, 80.0f, 100.0f, 440.0f, 240.0f, 22.0f, 0.0f);
+    set_rounded_clip(scene + MB_BAND_INST, 96.0f, 116.0f, 504.0f, 324.0f, 28.0f, 28.0f, 28.0f, 28.0f,
+                     -1e-6f, 0.5f, 1.0f, -1.0f);
+    init_rc_inst(scene + 2 * MB_BAND_INST, 120.0f, 360.0f, 380.0f, 180.0f, 16.0f, 0.0f);
+    scene[2 * MB_BAND_INST + 6] = 6.0f; scene[2 * MB_BAND_INST + 15] = 0.5f;
+    char lbl[96];
+    snprintf(lbl, sizeof(lbl), "scale-matrix-%.3f", sc);
+    oracle_verify_occluded(scene, 0, 3, 3, sc, sto, lbl);
+    // Also verify base_n == 0 at every scale.
+    int ix0 = (int)ceilf(120.0f * sc), iy0 = (int)ceilf(120.0f * sc);
+    int ix1 = (int)floorf(480.0f * sc), iy1 = (int)floorf(400.0f * sc);
+    MBStrip rto = mb_strip(ix0, iy0, ix1, iy1);
+    init_rc_inst(scene, 40.0f, 40.0f, 560.0f, 560.0f, 16.0f, 0.0f);
+    scene[11] = 0.0f; scene[6] = 4.0f; scene[12] = 0.2f; scene[13] = 0.2f; scene[14] = 0.2f; scene[15] = 1.0f;
+    check(mb_bands(scene, 0, 1, sc, rto, out) == 0, "P1 base_n==0 ring across scale matrix");
+  }
+}
+
+static void test_cross_instance_barriers(void) {
+  const float scale = 2.0f;
+  MBStrip to = mb_strip(0, 0, 2000, 2000);
+  MBStrip out[MB_STRIPS], base_out[MB_STRIPS];
+  float scene[3 * MB_BAND_INST];
+
+  init_rc_inst(scene, 100.0f, 100.0f, 300.0f, 200.0f, 0.0f, 0.0f);
+  int base_n = mb_bands(scene, 0, 1, scale, to, base_out);
+  long base_area = sum_strip_area(base_out, base_n);
+  init_rc_inst(scene + 2 * MB_BAND_INST, 80.0f, 80.0f, 340.0f, 240.0f, 0.0f, 0.0f);
+
+  // Every barrier placed between panel 0 and full-cover occluder 2 must block occlusion.
+  for (int bi = 0; bi < 19; bi++) {
+    float *bar = scene + MB_BAND_INST;
+    init_rc_inst(bar, 100.0f, 100.0f, 40.0f, 40.0f, 0.0f, 0.0f);
+    const char *label = "barrier";
+    switch (bi) {
+      case 0: bar[5] = 5.0f; bar[22] = -1.0f; label = "barrier kind=5 progressive blur"; break;
+      case 1: bar[5] = 5.0f; bar[23] = -1.0f; label = "barrier kind=5 pad.w<0"; break;
+      case 2: bar[5] = 5.0f; label = "barrier kind=5 frosted"; break;
+      case 3: bar[5] = 6.0f; bar[20] = -1.0f; label = "barrier kind=6 liquid glass"; break;
+      case 4: bar[5] = 7.0f; bar[23] = -40960.0f; label = "barrier kind=7 adaptive text"; break;
+      case 5: bar[5] = 8.0f; label = "barrier kind=8 content_lens"; break;
+      case 6: bar[5] = 9.0f; label = "barrier kind=9 hole"; break;
+      case 7: bar[5] = 10.0f; bar[23] = 12.0f; label = "barrier kind=10 adaptive stroke"; break;
+      case 8: bar[5] = 11.0f; bar[23] = 12.0f; label = "barrier kind=11 adaptive shape"; break;
+      case 9: bar[5] = 18.0f; bar[23] = 12.0f; label = "barrier kind=18 adaptive quad"; break;
+      case 10: bar[5] = 10.0f; bar[23] = -12.0f; label = "barrier kind=10 bare adaptive stroke"; break;
+      case 11: bar[5] = 13.0f; label = "barrier kind=13 group head"; break;
+      case 12: bar[5] = 14.0f; label = "barrier kind=14 push blur layer"; break;
+      case 13: bar[5] = 15.0f; label = "barrier kind=15 pop blur layer"; break;
+      case 14: bar[5] = 17.0f; label = "barrier kind=17 perspective quad"; break;
+      case 15: bar[5] = 0.0f; bar[21] = 10.0f; bar[23] = -1.0f; label = "barrier kind=0 adaptive b[23]<0"; break;
+      case 16: bar[5] = NAN; label = "barrier kind=NaN"; break;
+      case 17: bar[5] = INFINITY; label = "barrier kind=Inf"; break;
+      case 18: bar[5] = 4.0f; bar[20] = 5000000.0f; label = "barrier kind=4 stream/layer tid"; break;
+    }
+    int n = mb_bands(scene, 0, 3, scale, to, out);
+    check(n == base_n && sum_strip_area(out, n) == base_area, label);
+  }
+
+  // Non-barriers placed between panel 0 and full-cover occluder 2 must NOT block occlusion.
+  for (int ni = 0; ni < 7; ni++) {
+    float *mid = scene + MB_BAND_INST;
+    init_rc_inst(mid, 100.0f, 100.0f, 40.0f, 40.0f, 0.0f, 1.0f);
+    const char *label = "non-barrier";
+    switch (ni) {
+      case 0: mid[5] = 1.0f; mid[23] = 16.0f; label = "non-barrier kind=1 glyph"; break;
+      case 1: mid[5] = 3.0f; mid[23] = 16.0f; label = "non-barrier kind=3 color glyph"; break;
+      case 2: mid[5] = 10.0f; mid[23] = 0.0f; label = "non-barrier kind=10 non-adaptive"; break;
+      case 3: mid[5] = 11.0f; mid[23] = 0.0f; label = "non-barrier kind=11 non-adaptive"; break;
+      case 4: mid[5] = 12.0f; mid[22] = NAN; mid[23] = INFINITY; label = "non-barrier kind=12 payload"; break;
+      case 5: mid[5] = 16.0f; mid[23] = 1.0f; label = "non-barrier kind=16 gradient"; break;
+      case 6: mid[5] = 0.0f; mid[21] = 0.0f; mid[22] = 0.0f; mid[23] = -1.0f; label = "non-barrier kind=0 tail_05"; break;
+    }
+    check(mb_bands(scene, 0, 3, scale, to, out) == 0, label);
+  }
+
+  printf("bands_test occlusion oracle: %ld pixels checked, %d violations\n",
+         g_occl_oracle_pixels, g_occl_oracle_violations);
+}
+
+static void test_692_overdraw_and_1000_inst(void) {
+  // Representative 692x763@2.25 multi-panel scene:
+  //   [0] main panel backdrop (564x750 pt @ 2.25 = 1269x1688 px ~ 2.14 MP) or 622x751 (~2.365 MP)
+  //   [1..5] opaque rounded message cards before barrier
+  //   [6] progressive blur scrim barrier (kind=5, b[22]=-1)
+  //   [7] composer bar after barrier (must NOT occlude panel [0])
+  const float scale = 2.25f;
+  MBStrip to = mb_strip(0, 0, (int)ceilf(692.0f * scale), (int)ceilf(763.0f * scale));
+  const int N = 8;
+  float scene[8 * MB_BAND_INST];
+  init_rc_inst(scene + 0 * MB_BAND_INST, 64.0f, 6.0f, 622.2f, 750.7f, 16.0f, 0.0f);
+  set_rounded_clip(scene + 0 * MB_BAND_INST, 64.0f, 6.0f, 686.2f, 756.7f, 16, 16, 16, 16, 1, 1, 1, 1);
+  // 5 opaque cards covering ~35% of panel before the progressive blur barrier.
+  float cards[5][4] = {
+    {84.0f, 56.0f, 440.0f, 108.0f},
+    {184.0f, 180.0f, 480.0f, 120.0f},
+    {84.0f, 316.0f, 460.0f, 136.0f},
+    {200.0f, 468.0f, 464.0f, 112.0f},
+    {84.0f, 594.0f, 420.0f, 92.0f},
+  };
+  for (int c = 0; c < 5; c++) {
+    float *p = scene + (c + 1) * MB_BAND_INST;
+    init_rc_inst(p, cards[c][0], cards[c][1], cards[c][2], cards[c][3], 18.0f, 0.0f);
+    set_rounded_clip(p, 64.0f, 6.0f, 686.2f, 756.7f, 16, 16, 16, 16, 1, 1, 1, 1);
+  }
+  init_rc_inst(scene + 6 * MB_BAND_INST, 64.0f, 680.0f, 622.2f, 76.7f, 0.0f, 5.0f);
+  scene[6 * MB_BAND_INST + 22] = -1.0f;
+  init_rc_inst(scene + 7 * MB_BAND_INST, 80.0f, 692.0f, 590.0f, 52.0f, 26.0f, 0.0f);
+
+  MBStrip out[MB_STRIPS];
+  long before_panel = 0, after_panel = 0, before_total = 0, after_total = 0;
+  int before_strips = 0, after_strips = 0;
+  for (int i = 0; i < N; i++) {
+    int kind = (int)(scene[i * MB_BAND_INST + 5] + 0.5f);
+    MBStrip whole = mb_whole(scene + i * MB_BAND_INST, kind, scale, to);
+    long wa = mb_strip_area(whole);
+    int nb = (i == 0 || (i >= 1 && i <= 5)) ? mb_bands_in(scene, i, N, i + 1, scale, to, out) : -1;
+    long ba = nb >= 0 ? sum_strip_area(out, nb) : wa;
+    int na = mb_bands(scene, i, N, scale, to, out);
+    long aa = na >= 0 ? sum_strip_area(out, na) : wa;
+    if (i == 0) {
+      before_panel = ba;
+      after_panel = aa;
+      before_strips = nb >= 0 ? nb : 1;
+      after_strips = na >= 0 ? na : 1;
+    }
+    before_total += ba;
+    after_total += aa;
+  }
+  printf("bench 692x763@2.25 panel[0]: before=%ld px (%d strips) after=%ld px (%d strips) delta=%ld px (%.2f%%)\n",
+         before_panel, before_strips, after_panel, after_strips,
+         after_panel - before_panel, 100.0 * (double)(after_panel - before_panel) / (double)before_panel);
+  printf("bench 692x763@2.25 total:    before=%ld px after=%ld px delta=%ld px (%.2f%%)\n",
+         before_total, after_total,
+         after_total - before_total, 100.0 * (double)(after_total - before_total) / (double)before_total);
+
+  // Verify panel[0] pixels strictly match oracle.
+  oracle_verify_occluded(scene, 0, N, N, scale, to, "bench-692-panel0");
+
+  // 1,000-instance high-density realistic frame (main panel + 15 cards + 983 glyphs + barrier + bar)
+  // AND adversarial 1,000 non-overlapping large panels without barriers.
+  const int M = 1000;
+  float *dense = (float *)calloc((size_t)M * MB_BAND_INST, sizeof(float));
+  float *adv = (float *)calloc((size_t)M * MB_BAND_INST, sizeof(float));
+  check(dense != NULL && adv != NULL, "calloc bench buffers");
+  if (!dense || !adv) { free(dense); free(adv); return; }
+  init_rc_inst(dense, 0.0f, 0.0f, 692.0f, 763.0f, 16.0f, 0.0f);
+  for (int i = 1; i <= 15; i++) {
+    init_rc_inst(dense + (size_t)i * MB_BAND_INST, 20.0f, (float)(i * 44), 480.0f, 38.0f, 10.0f, 0.0f);
+  }
+  for (int i = 16; i < 998; i++) {
+    init_rc_inst(dense + (size_t)i * MB_BAND_INST, (float)((i * 37) % 660), (float)((i * 19) % 740), 10.0f, 14.0f, 0.0f, 1.0f);
+    dense[(size_t)i * MB_BAND_INST + 23] = 14.0f;
+  }
+  init_rc_inst(dense + 998 * MB_BAND_INST, 0.0f, 690.0f, 692.0f, 73.0f, 0.0f, 5.0f);
+  dense[998 * MB_BAND_INST + 22] = -1.0f;
+  init_rc_inst(dense + 999 * MB_BAND_INST, 10.0f, 700.0f, 672.0f, 52.0f, 26.0f, 0.0f);
+
+  for (int i = 0; i < M; i++) {
+    int col = i % 40, row = i / 40;
+    init_rc_inst(adv + (size_t)i * MB_BAND_INST, (float)(col * 100), (float)(row * 100), 90.0f, 90.0f, 0.0f, 0.0f);
+  }
+  MBStrip big_to = mb_strip(0, 0, 10000, 10000);
+  long sink = 0;
+  for (int i = 0; i < M; i++) {
+    if (mb_band_kind(dense, i)) {
+      int n = mb_bands(dense, i, M, scale, to, out);
+      check(n >= -1 && n <= MB_STRIPS, "1000-inst dense valid band count");
+      if (n > 0) check(strips_non_overlapping(out, n), "1000-inst dense non-overlapping");
+      sink += n;
+    }
+  }
+  for (int i = 0; i < M; i++) {
+    if (mb_band_kind(adv, i)) {
+      int n = mb_bands(adv, i, M, 2.0f, big_to, out);
+      check(n >= -1 && n <= MB_STRIPS, "1000-inst adv valid band count");
+      sink += n;
+    }
+  }
+  // Verify deterministic overdraw reduction on the representative 692x763@2.25 fixture.
+  check(after_panel < before_panel, "692x763@2.25 panel[0] must strictly reduce shaded pixels");
+  check(after_total < before_total, "692x763@2.25 total must strictly reduce shaded pixels");
+  // Verify scan cap (MB_OCCL_SCAN_LIMIT == 640): an occluder beyond 640 non-barrier slots is ignored.
+  {
+    const int L = 660;
+    float *capped = (float *)calloc((size_t)L * MB_BAND_INST, sizeof(float));
+    check(capped != NULL, "calloc scan-cap buffer");
+    if (capped) {
+      init_rc_inst(capped, 100.0f, 100.0f, 300.0f, 200.0f, 0.0f, 0.0f);
+      for (int i = 1; i < L - 1; i++) {
+        init_rc_inst(capped + (size_t)i * MB_BAND_INST, 10.0f, 10.0f, 8.0f, 8.0f, 0.0f, 1.0f);
+        capped[(size_t)i * MB_BAND_INST + 23] = 8.0f;
+      }
+      init_rc_inst(capped + (size_t)(L - 1) * MB_BAND_INST, 80.0f, 80.0f, 340.0f, 240.0f, 0.0f, 0.0f);
+      MBStrip base_c[MB_STRIPS];
+      int nb_c = mb_bands(capped, 0, 1, 2.0f, to, base_c);
+      int nc = mb_bands(capped, 0, L, 2.0f, to, out);
+      check(nc == nb_c && sum_strip_area(out, nc) == sum_strip_area(base_c, nb_c),
+            "MB_OCCL_SCAN_LIMIT=640 stops scanning before slot 659");
+      // Exact boundary: slot 640 (640th scanned instance) hits and carves to 0; slot 641 does not.
+      init_rc_inst(capped + (size_t)640 * MB_BAND_INST, 80.0f, 80.0f, 340.0f, 240.0f, 0.0f, 0.0f);
+      check(mb_bands(capped, 0, 641, 2.0f, to, out) == 0,
+            "MB_OCCL_SCAN_LIMIT=640 exact boundary: slot 640 included");
+      init_rc_inst(capped + (size_t)640 * MB_BAND_INST, 10.0f, 10.0f, 8.0f, 8.0f, 0.0f, 1.0f);
+      capped[(size_t)640 * MB_BAND_INST + 23] = 8.0f;
+      init_rc_inst(capped + (size_t)641 * MB_BAND_INST, 80.0f, 80.0f, 340.0f, 240.0f, 0.0f, 0.0f);
+      int n641 = mb_bands(capped, 0, 642, 2.0f, to, out);
+      check(n641 == nb_c && sum_strip_area(out, n641) == sum_strip_area(base_c, nb_c),
+            "MB_OCCL_SCAN_LIMIT=640 exact boundary: slot 641 excluded");
+      free(capped);
+    }
+  }
+  printf("bench 1000-inst dense & adversarial functional checks: OK (sink=%ld)\n", sink);
+  free(dense);
+  free(adv);
+}
+
 int main(void) {
   test_plain_rect_pieces();
   test_tailed_bubble_pieces_and_adaptive_bypass();
@@ -1088,6 +1587,10 @@ int main(void) {
   test_shadow_under_box_with_border_not_opaque();
   test_692_overdraw_and_negatives();
   test_pixel_oracle_matrix();
+  test_p2_clamp_and_band_kind_ub();
+  test_cross_instance_full_and_partial_occlusion();
+  test_cross_instance_barriers();
+  test_692_overdraw_and_1000_inst();
   if (g_failures > 0) {
     fprintf(stderr, "bands_test: %d FAILED\n", g_failures);
     return 1;
