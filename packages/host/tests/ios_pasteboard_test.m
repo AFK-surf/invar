@@ -380,12 +380,594 @@ static void test_concurrent_enqueue_preserves_shadow_and_fifo_order(void) {
         applied.lastObject.UTF8String, shadowLastText.UTF8String);
 }
 
+static void test_probe_coalescing_staleness_and_write_snapshot_sync(void) {
+  dispatch_semaphore_t enteredProbe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseProbe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredWrite = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseWrite = dispatch_semaphore_create(0);
+  __block _Atomic int probeCalls = 0;
+  __block _Atomic int probeSawMain = 0;
+  __block _Atomic int probeShouldFail = 0;
+  __block _Atomic int probeBlockFirst = 1;
+  __block _Atomic int probeStr = 1;
+  __block _Atomic int probeImg = 0;
+  __block _Atomic int probeHtml = 0;
+  __block _Atomic int writeShouldFail = 0;
+  __block _Atomic int writeBlock = 0;
+  __block _Atomic int writeNum = 0;
+  dispatch_semaphore_t enteredWrite2 = dispatch_semaphore_create(0);
+
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.probe"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            if (atomic_load(&writeBlock)) {
+              int wn = atomic_fetch_add(&writeNum, 1) + 1;
+              if (wn == 1) dispatch_semaphore_signal(enteredWrite);
+              if (wn == 2) dispatch_semaphore_signal(enteredWrite2);
+              dispatch_semaphore_wait(releaseWrite, DISPATCH_TIME_FOREVER);
+            }
+            return atomic_load(&writeShouldFail) == 0;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            int n = atomic_fetch_add(&probeCalls, 1) + 1;
+            if (pthread_main_np() != 0) atomic_store(&probeSawMain, 1);
+            // Sample before blocking so probe 1 captures the pre-mutation values (str=1) and
+            // coalesced follow-up probe 2 captures the post-mutation values (img=1, html=1).
+            BOOL s = atomic_load(&probeStr) != 0;
+            BOOL im = atomic_load(&probeImg) != 0;
+            BOOL h = atomic_load(&probeHtml) != 0;
+            if (n == 1 && atomic_load(&probeBlockFirst)) {
+              dispatch_semaphore_signal(enteredProbe);
+              dispatch_semaphore_wait(releaseProbe, DISPATCH_TIME_FOREVER);
+            }
+            if (atomic_load(&probeShouldFail)) return NO;
+            outProbe->hasStrings = s;
+            outProbe->hasImages = im;
+            outProbe->hasHtml = h;
+            return YES;
+          }
+          complete:nil];
+
+  // Cold state before first probe completes.
+  MBIosPasteboardProbe cold = [q probeSnapshot];
+  CHECK(!cold.probed && !cold.stale && !cold.hasStrings && !cold.hasImages && !cold.hasHtml && cold.probeSeq == 0,
+        "initial snapshot is unprobed");
+
+  // Trigger probe 1 (sampled str=1, then blocks on semaphore), then burst 20 more scheduleProbe calls.
+  CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
+  [q scheduleProbe];
+  CHECK(dispatch_semaphore_wait(enteredProbe, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "probe 1 started off-main");
+  for (int i = 0; i < 20; i++) [q scheduleProbe];
+  CFTimeInterval elapsed = CFAbsoluteTimeGetCurrent() - t0;
+  CHECK(elapsed < 0.5, "scheduleProbe burst stayed non-blocking (elapsed=%.4fs)", elapsed);
+  CHECK(![q probeSnapshot].probed, "snapshot stays unprobed while probe 1 is blocked");
+
+  // Mutate simulated pasteboard before releasing probe 1: probe 1 already sampled old values (str=1),
+  // coalesced follow-up probe 2 must observe the new values (img=1, html=1).
+  atomic_store(&probeStr, 0);
+  atomic_store(&probeImg, 1);
+  atomic_store(&probeHtml, 1);
+  dispatch_semaphore_signal(releaseProbe);
+  [q waitUntilDrained];
+
+  CHECK(atomic_load(&probeSawMain) == 0, "probe never ran on main thread");
+  CHECK(atomic_load(&probeCalls) == 2, "burst coalesced to exactly 2 probes, got %d", atomic_load(&probeCalls));
+  MBIosPasteboardProbe afterBurst = [q probeSnapshot];
+  CHECK(afterBurst.probed && !afterBurst.stale && !afterBurst.hasStrings && afterBurst.hasImages &&
+            afterBurst.hasHtml && afterBurst.probeSeq > 0,
+        "coalesced follow-up probe captured latest state");
+
+  // Failed probe preserves previous valid snapshot.
+  atomic_store(&probeShouldFail, 1);
+  [q scheduleProbe];
+  [q waitUntilDrained];
+  MBIosPasteboardProbe afterFail = [q probeSnapshot];
+  CHECK(afterFail.probed && !afterFail.stale && !afterFail.hasStrings && afterFail.hasImages && afterFail.hasHtml &&
+            afterFail.probeSeq == afterBurst.probeSeq,
+        "failed probe must not clobber previous snapshot");
+  atomic_store(&probeShouldFail, 0);
+
+  // Pending write takes priority over cached snapshot; snapshot updates atomically on apply.
+  atomic_store(&writeBlock, 1);
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"pending-str") reqId:0] == 1, "write 1 queued");
+  CHECK(dispatch_semaphore_wait(enteredWrite, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "write 1 blocked");
+  MBIosPasteboardWrite *pending = nil;
+  CHECK([q copyPendingWrite:&pending] && [mb_ios_pasteboard_shadow_strings(pending) isEqualToString:@"pending-str"],
+        "pending shadow overrides stale cache");
+  // Queue a second write (html-only) while write 1 is blocked.
+  CHECK([q enqueue:mb_ios_pasteboard_write_html(@"", @"<p>only</p>") reqId:0] == 1, "write 2 queued");
+  dispatch_semaphore_signal(releaseWrite);
+  CHECK(dispatch_semaphore_wait(enteredWrite2, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "write 2 entered apply");
+  // Write 1 finished, write 2 is still blocked: shadow must still be write 2 and cache must not show write 1.
+  CHECK([q copyPendingWrite:&pending] && mb_ios_pasteboard_shadow_html_data(pending) != nil,
+        "write 2 stays in pending shadow while blocked");
+  MBIosPasteboardProbe midSnap = [q probeSnapshot];
+  CHECK(midSnap.probeSeq == afterBurst.probeSeq, "earlier write must not overwrite snapshot before latest write");
+  atomic_store(&writeBlock, 0);
+  dispatch_semaphore_signal(releaseWrite);
+  [q waitUntilDrained];
+  CHECK(![q copyPendingWrite:&pending], "drained after write 2");
+  MBIosPasteboardProbe afterHtml = [q probeSnapshot];
+  CHECK(afterHtml.probed && !afterHtml.stale && !afterHtml.hasStrings && !afterHtml.hasImages && afterHtml.hasHtml &&
+            afterHtml.probeSeq > afterBurst.probeSeq,
+        "snapshot updated atomically to html-only write 2");
+
+  // Empty string clear updates snapshot to empty.
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"") reqId:0] == 1, "clear queued");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe afterClear = [q probeSnapshot];
+  CHECK(afterClear.probed && !afterClear.stale && !afterClear.hasStrings && !afterClear.hasImages &&
+            !afterClear.hasHtml && afterClear.probeSeq > afterHtml.probeSeq,
+        "empty clear updates snapshot to empty");
+
+  // Expiring secret applied succeeds; simulate system clearing the item when expirationDate fires.
+  atomic_store(&probeStr, 1);
+  atomic_store(&probeImg, 0);
+  atomic_store(&probeHtml, 0);
+  CHECK([q enqueue:mb_ios_pasteboard_write_secret(@"temp-secret", 60.0, kPlainUTI, kLocalOnlyOpt, kExpirationOpt)
+             reqId:0] == 1,
+        "secret queued");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe secretLive = [q probeSnapshot];
+  CHECK(secretLive.probed && !secretLive.stale && secretLive.hasStrings && !secretLive.hasImages &&
+            !secretLive.hasHtml,
+        "freshly applied secret visible in snapshot");
+  int callsBeforeSecretExpiry = atomic_load(&probeCalls);
+  atomic_store(&probeStr, 0);
+  atomic_store(&probeImg, 0);
+  atomic_store(&probeHtml, 0);
+  // Wait for the expiry-scheduled background re-probe to run (bounded poll via short usleep).
+  for (int i = 0; i < 200 && atomic_load(&probeCalls) == callsBeforeSecretExpiry; i++) {
+    usleep(10000);
+  }
+  [q waitUntilDrained];
+  CHECK(atomic_load(&probeCalls) == callsBeforeSecretExpiry + 1, "expiry timer triggered one re-probe");
+  MBIosPasteboardProbe secretGone = [q probeSnapshot];
+  CHECK(secretGone.probed && !secretGone.stale && !secretGone.hasStrings && !secretGone.hasImages &&
+            !secretGone.hasHtml,
+        "expiry re-probe cleared snapshot once system pasteboard expired");
+
+  // Failing write schedules a background re-probe so snapshot reconciles with pasteboard.
+  atomic_store(&probeStr, 0);
+  atomic_store(&probeImg, 1);
+  atomic_store(&probeHtml, 0);
+  int callsBeforeFailWrite = atomic_load(&probeCalls);
+  atomic_store(&writeShouldFail, 1);
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"nope") reqId:0] == 1, "failing write queued");
+  [q waitUntilDrained];
+  // Wait for the follow-up probe enqueued inside the failing write completion.
+  [q waitUntilDrained];
+  atomic_store(&writeShouldFail, 0);
+  CHECK(atomic_load(&probeCalls) == callsBeforeFailWrite + 1, "failing write triggered one re-probe");
+  MBIosPasteboardProbe afterFailWrite = [q probeSnapshot];
+  CHECK(afterFailWrite.probed && !afterFailWrite.stale && !afterFailWrite.hasStrings && afterFailWrite.hasImages &&
+            !afterFailWrite.hasHtml,
+        "re-probe reconciled snapshot after failing write");
+
+  // Stale probe started before a local write must be rejected BEFORE the write finishes.
+  dispatch_semaphore_t enteredStale = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseStale = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredClear = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseClear = dispatch_semaphore_create(0);
+  __block _Atomic int staleCalls = 0;
+  __block _Atomic int clearCalls = 0;
+  MBIosPasteboardQueue *sq =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.stale"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            if (atomic_fetch_add(&clearCalls, 1) == 1) {
+              dispatch_semaphore_signal(enteredClear);
+              dispatch_semaphore_wait(releaseClear, DISPATCH_TIME_FOREVER);
+            }
+            return YES;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            outProbe->hasStrings = YES;
+            outProbe->hasImages = NO;
+            outProbe->hasHtml = NO;
+            if (atomic_fetch_add(&staleCalls, 1) == 0) {
+              dispatch_semaphore_signal(enteredStale);
+              dispatch_semaphore_wait(releaseStale, DISPATCH_TIME_FOREVER);
+            }
+            return YES;
+          }
+          complete:nil];
+  // Seed snapshot to empty (probed=YES, hasStrings=NO).
+  CHECK([sq enqueue:mb_ios_pasteboard_write_string(@"") reqId:0] == 1, "seed clear queued");
+  [sq waitUntilDrained];
+  MBIosPasteboardProbe seedSnap = [sq probeSnapshot];
+  CHECK(seedSnap.probed && !seedSnap.stale && !seedSnap.hasStrings, "seed snapshot empty");
+  [sq scheduleProbe];
+  CHECK(dispatch_semaphore_wait(enteredStale, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "stale probe entered");
+  // Enqueue a clear write while the stale probe is in flight.
+  CHECK([sq enqueue:mb_ios_pasteboard_write_string(@"") reqId:0] == 1, "clear queued during stale probe");
+  dispatch_semaphore_signal(releaseStale);
+  // Waiting for enteredClear proves the stale probe has already returned while the clear write has NOT finished.
+  CHECK(dispatch_semaphore_wait(enteredClear, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "clear write entered after stale probe returned");
+  MBIosPasteboardProbe rejectedCheck = [sq probeSnapshot];
+  CHECK(rejectedCheck.probed && !rejectedCheck.stale && !rejectedCheck.hasStrings &&
+            rejectedCheck.probeSeq == seedSnap.probeSeq,
+        "stale probe rejected before clear write completed");
+  dispatch_semaphore_signal(releaseClear);
+  [sq waitUntilDrained];
+  MBIosPasteboardProbe staleCheck = [sq probeSnapshot];
+  CHECK(staleCheck.probed && !staleCheck.stale && !staleCheck.hasStrings && !staleCheck.hasImages &&
+            !staleCheck.hasHtml,
+        "final snapshot remains empty after clear write");
+}
+
+static void test_probe_invalidation_fail_open_and_failed_write_stale(void) {
+  dispatch_semaphore_t enteredP2 = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseP2 = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredP3 = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseP3 = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredReprobe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseReprobe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredBarrier = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseBarrier = dispatch_semaphore_create(0);
+
+  __block _Atomic int probeCall = 0;
+  __block _Atomic int probeStr = 0;
+  __block _Atomic int probeImg = 0;
+  __block _Atomic int writeMode = 0;  // 0=ok, 1=fail, 2=barrier
+
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.invalidate"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            int mode = atomic_load(&writeMode);
+            if (mode == 2) {
+              dispatch_semaphore_signal(enteredBarrier);
+              dispatch_semaphore_wait(releaseBarrier, DISPATCH_TIME_FOREVER);
+              return YES;
+            }
+            return mode == 0;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            int n = atomic_fetch_add(&probeCall, 1) + 1;
+            BOOL s = atomic_load(&probeStr) != 0;
+            BOOL im = atomic_load(&probeImg) != 0;
+            if (n == 2) {
+              dispatch_semaphore_signal(enteredP2);
+              dispatch_semaphore_wait(releaseP2, DISPATCH_TIME_FOREVER);
+            } else if (n == 3) {
+              dispatch_semaphore_signal(enteredP3);
+              dispatch_semaphore_wait(releaseP3, DISPATCH_TIME_FOREVER);
+            } else if (n == 5) {
+              dispatch_semaphore_signal(enteredReprobe);
+              dispatch_semaphore_wait(releaseReprobe, DISPATCH_TIME_FOREVER);
+            }
+            outProbe->hasStrings = s;
+            outProbe->hasImages = im;
+            outProbe->hasHtml = NO;
+            return YES;
+          }
+          complete:nil];
+
+  // Probe 1 establishes confirmed empty snapshot (NO).
+  [q scheduleProbe];
+  [q waitUntilDrained];
+  MBIosPasteboardProbe p1 = [q probeSnapshot];
+  CHECK(p1.probed && !p1.stale && !p1.hasStrings, "initial empty snapshot confirmed");
+
+  // External change / activation invalidates old NO immediately so canPerformAction: fails open.
+  [q invalidateAndScheduleProbe];
+  MBIosPasteboardProbe afterInv = [q probeSnapshot];
+  CHECK(afterInv.probed && afterInv.stale && !afterInv.hasStrings, "invalidation marks old NO stale immediately");
+
+  // Probe 2 started with old NO; another notification arrives while probe 2 is blocked in XPC.
+  CHECK(dispatch_semaphore_wait(enteredP2, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "probe 2 entered");
+  atomic_store(&probeStr, 1);
+  [q invalidateAndScheduleProbe];
+  dispatch_semaphore_signal(releaseP2);
+  // Waiting for probe 3 to enter proves probe 2 returned without publishing before probe 3 finishes.
+  CHECK(dispatch_semaphore_wait(enteredP3, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "follow-up probe 3 entered after probe 2 returned");
+  MBIosPasteboardProbe midInv = [q probeSnapshot];
+  CHECK(midInv.probed && midInv.stale && !midInv.hasStrings && midInv.probeSeq == p1.probeSeq,
+        "superseded probe 2 must not clear stale or clobber snapshot");
+  dispatch_semaphore_signal(releaseP3);
+  [q waitUntilDrained];
+  MBIosPasteboardProbe p3 = [q probeSnapshot];
+  CHECK(p3.probed && !p3.stale && p3.hasStrings && p3.probeSeq > p1.probeSeq,
+        "probe 3 published fresh YES and cleared stale");
+
+  // Queued invalidation before probe starts must be satisfied by that probe (no dropped probe leaving stale=YES).
+  atomic_store(&writeMode, 2);
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"") reqId:0] == 1, "barrier write queued");
+  CHECK(dispatch_semaphore_wait(enteredBarrier, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "barrier write entered");
+  [q scheduleProbe];
+  atomic_store(&probeStr, 1);
+  [q invalidateAndScheduleProbe];
+  CHECK([q probeSnapshot].stale, "invalidation behind barrier marks snapshot stale");
+  atomic_store(&writeMode, 0);
+  dispatch_semaphore_signal(releaseBarrier);
+  [q waitUntilDrained];
+  [q waitUntilDrained];
+  MBIosPasteboardProbe p4 = [q probeSnapshot];
+  CHECK(p4.probed && !p4.stale && p4.hasStrings, "queued probe satisfied invalidation and cleared stale");
+
+  // Failed write invalidates cached snapshot immediately until the re-probe completes.
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"") reqId:0] == 1, "clear write queued");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe beforeFail = [q probeSnapshot];
+  CHECK(beforeFail.probed && !beforeFail.stale && !beforeFail.hasStrings, "empty snapshot before failing write");
+  atomic_store(&probeStr, 0);
+  atomic_store(&probeImg, 1);
+  atomic_store(&writeMode, 1);
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"fail") reqId:0] == 1, "failing write queued");
+  CHECK(dispatch_semaphore_wait(enteredReprobe, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "re-probe entered after failing write");
+  MBIosPasteboardProbe duringReprobe = [q probeSnapshot];
+  CHECK(duringReprobe.probed && duringReprobe.stale && !duringReprobe.hasStrings,
+        "failing write marks snapshot stale while re-probe is pending");
+  dispatch_semaphore_signal(releaseReprobe);
+  [q waitUntilDrained];
+  MBIosPasteboardProbe afterReprobe = [q probeSnapshot];
+  CHECK(afterReprobe.probed && !afterReprobe.stale && !afterReprobe.hasStrings && afterReprobe.hasImages,
+        "re-probe after failing write cleared stale and published images");
+}
+
+static void test_write_does_not_clobber_invalidation_during_apply(void) {
+  dispatch_semaphore_t enteredClear = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseClear = dispatch_semaphore_create(0);
+  dispatch_semaphore_t clearDone = dispatch_semaphore_create(0);
+  dispatch_semaphore_t enteredReprobe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseReprobe = dispatch_semaphore_create(0);
+  dispatch_semaphore_t reprobeDone = dispatch_semaphore_create(0);
+  __block _Atomic int probeNum = 0;
+  __block _Atomic int probeStr = 0;
+  __block _Atomic int probeFail = 0;
+
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.wgen"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            dispatch_semaphore_signal(enteredClear);
+            dispatch_semaphore_wait(releaseClear, DISPATCH_TIME_FOREVER);
+            return YES;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            int n = atomic_fetch_add(&probeNum, 1) + 1;
+            BOOL s = atomic_load(&probeStr) != 0;
+            BOOL shouldFail = atomic_load(&probeFail) != 0;
+            if (n == 1) {
+              dispatch_semaphore_signal(enteredReprobe);
+              dispatch_semaphore_wait(releaseReprobe, DISPATCH_TIME_FOREVER);
+              dispatch_semaphore_signal(reprobeDone);
+            }
+            if (shouldFail) return NO;
+            outProbe->hasStrings = s;
+            outProbe->hasImages = NO;
+            outProbe->hasHtml = NO;
+            return YES;
+          }
+          complete:^(int32_t reqId, BOOL ok) {
+            (void)reqId;
+            (void)ok;
+            dispatch_semaphore_signal(clearDone);
+          }];
+
+  // Enqueue a clear write and block inside apply.
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"") reqId:1] == 1, "clear write queued");
+  CHECK(dispatch_semaphore_wait(enteredClear, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "clear write entered apply");
+
+  // External copy notification arrives while clear write is in apply.
+  atomic_store(&probeStr, 1);
+  atomic_store(&probeFail, 1);
+  [q invalidateAndScheduleProbe];
+
+  // Release clear write; completion fires before the blocked re-probe finishes.
+  dispatch_semaphore_signal(releaseClear);
+  CHECK(dispatch_semaphore_wait(clearDone, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "clear write completed");
+  CHECK([q probeSnapshot].stale, "clear write must NOT stamp stale=NO over invalidation during apply");
+
+  // Let the blocked re-probe run and fail; snapshot must stay stale=YES.
+  CHECK(dispatch_semaphore_wait(enteredReprobe, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "re-probe entered after clear write");
+  dispatch_semaphore_signal(releaseReprobe);
+  CHECK(dispatch_semaphore_wait(reprobeDone, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "failing re-probe finished");
+  [q waitUntilDrained];
+  CHECK([q probeSnapshot].stale, "failed re-probe must leave snapshot stale=YES");
+
+  // Valid follow-up probe completes -> stale clears and external copy becomes visible.
+  atomic_store(&probeFail, 0);
+  [q scheduleProbe];
+  [q waitUntilDrained];
+  MBIosPasteboardProbe finalSnap = [q probeSnapshot];
+  CHECK(finalSnap.probed && !finalSnap.stale && finalSnap.hasStrings,
+        "valid re-probe cleared stale and published external text");
+}
+
+static void test_expiring_secret_timer_survives_failed_trailing_write(void) {
+  dispatch_semaphore_t enteredA = dispatch_semaphore_create(0);
+  dispatch_semaphore_t releaseA = dispatch_semaphore_create(0);
+  dispatch_semaphore_t bDone = dispatch_semaphore_create(0);
+  dispatch_semaphore_t p1Entered = dispatch_semaphore_create(0);
+  dispatch_semaphore_t p2Done = dispatch_semaphore_create(0);
+  __block _Atomic int writeNum = 0;
+  __block _Atomic int probeNum = 0;
+  __block _Atomic int mockHasStrings = 1;
+
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.expfail"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            int wn = atomic_fetch_add(&writeNum, 1) + 1;
+            if (wn == 1) {
+              dispatch_semaphore_signal(enteredA);
+              dispatch_semaphore_wait(releaseA, DISPATCH_TIME_FOREVER);
+              return YES;
+            }
+            // Trailing write B fails.
+            return NO;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            int pn = atomic_fetch_add(&probeNum, 1) + 1;
+            outProbe->hasStrings = atomic_load(&mockHasStrings) != 0;
+            outProbe->hasImages = NO;
+            outProbe->hasHtml = NO;
+            if (pn == 1) {
+              dispatch_semaphore_signal(p1Entered);
+            } else if (pn == 2) {
+              dispatch_semaphore_signal(p2Done);
+            }
+            return YES;
+          }
+          complete:^(int32_t reqId, BOOL ok) {
+            if (reqId == 11) {
+              CHECK(!ok, "trailing write B completed with ok=NO");
+              dispatch_semaphore_signal(bDone);
+            }
+          }];
+
+  // Enqueue expiring secret A (250ms) and block it in apply.
+  CHECK([q enqueue:mb_ios_pasteboard_write_secret(@"otp-a", 250.0, kPlainUTI, kLocalOnlyOpt, kExpirationOpt)
+             reqId:10] == 1,
+        "secret A queued");
+  CHECK(dispatch_semaphore_wait(enteredA, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "secret A entered apply");
+
+  // Queue failing trailing write B while A is still in apply.
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"write-b-fail") reqId:11] == 1, "trailing write B queued");
+  dispatch_semaphore_signal(releaseA);
+
+  // Wait for B to fail and its re-probe P1 to run while A is still unexpired.
+  CHECK(dispatch_semaphore_wait(bDone, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "trailing write B completed");
+  CHECK(dispatch_semaphore_wait(p1Entered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "re-probe P1 started after failing write B");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe beforeExp = [q probeSnapshot];
+  CHECK(beforeExp.probed && !beforeExp.stale && beforeExp.hasStrings,
+        "secret A still visible before expiry after trailing B failed");
+
+  // Simulate iOS expiring secret A, then wait for A's expiry timer re-probe P2.
+  atomic_store(&mockHasStrings, 0);
+  CHECK(dispatch_semaphore_wait(p2Done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "secret A expiry timer triggered re-probe P2 despite failed trailing write B");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe afterExp = [q probeSnapshot];
+  CHECK(afterExp.probed && !afterExp.stale && !afterExp.hasStrings && !afterExp.hasImages && !afterExp.hasHtml,
+        "snapshot cleared after secret A expiry re-probe");
+}
+
+static void test_expiring_secret_timer_preserves_external_ordinary_text(void) {
+  dispatch_semaphore_t timerProbeDone = dispatch_semaphore_create(0);
+  __block _Atomic int mockHasStrings = 1;
+  __block _Atomic int probeCalls = 0;
+
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.expord"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            return YES;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            atomic_fetch_add(&probeCalls, 1);
+            outProbe->hasStrings = atomic_load(&mockHasStrings) != 0;
+            outProbe->hasImages = NO;
+            outProbe->hasHtml = NO;
+            dispatch_semaphore_signal(timerProbeDone);
+            return YES;
+          }
+          complete:nil];
+
+  // Write expiring secret A (120ms); keep mockHasStrings=1 simulating external ordinary text copied before expiry.
+  CHECK([q enqueue:mb_ios_pasteboard_write_secret(@"otp-123", 120.0, kPlainUTI, kLocalOnlyOpt, kExpirationOpt)
+             reqId:0] == 1,
+        "expiring secret queued");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe live = [q probeSnapshot];
+  CHECK(live.probed && !live.stale && live.hasStrings, "secret snapshot initially visible");
+
+  CHECK(dispatch_semaphore_wait(timerProbeDone, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0,
+        "expiry timer fired re-probe");
+  [q waitUntilDrained];
+  MBIosPasteboardProbe ordinary = [q probeSnapshot];
+  CHECK(ordinary.probed && !ordinary.stale && ordinary.hasStrings,
+        "expiry timer re-probe must NOT falsely mask external ordinary text");
+
+  // Confirm a newer successful write supersedes an older expiring secret's timer (no-op).
+  int callsBeforeSuperseded = atomic_load(&probeCalls);
+  CHECK([q enqueue:mb_ios_pasteboard_write_secret(@"otp-old", 120.0, kPlainUTI, kLocalOnlyOpt, kExpirationOpt)
+             reqId:0] == 1,
+        "old secret queued");
+  CHECK([q enqueue:mb_ios_pasteboard_write_string(@"ordinary-new") reqId:0] == 1, "newer write queued");
+  [q waitUntilDrained];
+  usleep(220000);
+  CHECK(atomic_load(&probeCalls) == callsBeforeSuperseded,
+        "superseded expiring secret timer must be a no-op");
+}
+
+static void test_concurrent_probe_and_write_stress(void) {
+  __block _Atomic int counter = 0;
+  MBIosPasteboardQueue *q =
+      [[MBIosPasteboardQueue alloc] initWithLabel:"dev.invar.pasteboard.test.stress"
+          apply:^BOOL(MBIosPasteboardWrite *write) {
+            (void)write;
+            return YES;
+          }
+          probe:^BOOL(MBIosPasteboardProbe *outProbe) {
+            int v = atomic_fetch_add(&counter, 1);
+            outProbe->hasStrings = (v & 1) != 0;
+            outProbe->hasImages = (v & 2) != 0;
+            outProbe->hasHtml = (v & 4) != 0;
+            return YES;
+          }
+          complete:nil];
+
+  dispatch_group_t grp = dispatch_group_create();
+  for (int t = 0; t < 4; t++) {
+    dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      for (int i = 0; i < 100; i++) {
+        int m = (i + t) % 4;
+        if (m == 0) {
+          [q scheduleProbe];
+        } else if (m == 1) {
+          [q invalidateAndScheduleProbe];
+        } else {
+          NSString *s = (i % 2 == 0) ? @"x" : @"";
+          [q enqueue:mb_ios_pasteboard_write_string(s) reqId:0];
+        }
+        MBIosPasteboardWrite *p = nil;
+        (void)[q copyPendingWrite:&p];
+        (void)[q probeSnapshot];
+      }
+    });
+  }
+  dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+  [q waitUntilDrained];
+  MBIosPasteboardWrite *after = nil;
+  CHECK(![q copyPendingWrite:&after], "stress drained with no pending shadow");
+  MBIosPasteboardProbe finalSnap = [q probeSnapshot];
+  CHECK(finalSnap.probed && !finalSnap.stale && finalSnap.probeSeq > 0,
+        "stress finished with valid non-stale probed snapshot");
+}
+
 int main(void) {
   @autoreleasepool {
     test_invalid_inputs_rejected_without_enqueue();
     test_nonblocking_fifo_serial_shadow_and_completion();
     test_shadow_kinds_clear_ms_and_expired_secret_skip();
     test_concurrent_enqueue_preserves_shadow_and_fifo_order();
+    test_probe_coalescing_staleness_and_write_snapshot_sync();
+    test_probe_invalidation_fail_open_and_failed_write_stale();
+    test_write_does_not_clobber_invalidation_during_apply();
+    test_expiring_secret_timer_survives_failed_trailing_write();
+    test_expiring_secret_timer_preserves_external_ordinary_text();
+    test_concurrent_probe_and_write_stress();
     int failCount = atomic_load(&failed);
     if (failCount) {
       fprintf(stderr, "ios_pasteboard_test: %d check(s) failed\n", failCount);
