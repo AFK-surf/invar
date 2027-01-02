@@ -41,10 +41,10 @@ public class MainActivity extends Activity {
         // Resolve these before publishing the activity. Both lookups can touch storage.
         keepCache = getCacheDir();
         keepLabel = getApplicationInfo().loadLabel(getPackageManager()).toString();
+        // a phone upright only (Folds.wantsPortraitLock), but while the app turns it for a film
+        Host.holdUpright(this);
         Host.activity = this;
         Notices.init(this);
-        // a phone upright only (Host.upright), but while the app turns it for a film
-        Host.holdUpright(this);
         // `--es env K=V;K2=V2`: environment variables for the app (as a desktop run has them: the core
         // demo's INVAR_AUTH_BEGIN, INVAR_CORE_DUMP…), set before it starts.
         // The test hooks (env, script, bench, shot_at) come in an intent any app on the device may send this exported
@@ -128,6 +128,10 @@ public class MainActivity extends Activity {
         MBView view = new MBView(this);
         mbView = view;
         folds = new Folds(this, view);
+        // The window can outgrow a portrait compatibility frame after the last configuration or insets callback.
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) folds.laidOut();
+        });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         root.addView(view, lp);
@@ -640,6 +644,12 @@ public class MainActivity extends Activity {
     private FrameLayout layer;
     /** The window's size classes and the device's fold as the system says them (Folds). */
     private Folds folds;
+    /** Main-thread policy snapshot for setTurnable on the app thread, independent of rotation overrides. */
+    volatile boolean portraitByDefault;
+
+    boolean hasVerticalFold() {
+        return folds != null && folds.hasVerticalFold();
+    }
 
     /** Whether this is the app over another app (OverActivity, a subclass: a share sheet over the app it came from). */
     boolean over() {
@@ -987,7 +997,7 @@ public class MainActivity extends Activity {
     public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
         syncDensity();
-        // a fold opened or closed: a phone's screen upright only, a tablet's as turned (Host.upright)
+        // a fold opened or closed: a phone's screen upright only, a tablet's as turned (Folds.wantsPortraitLock)
         Host.holdUpright(this);
         applySystemBars();
         // the system's size of words changed (configChanges has fontScale): the next frame draws words at it
@@ -1031,6 +1041,7 @@ public class MainActivity extends Activity {
         Host.attachView(this, mbView);
         applySystemBars();
         syncDensity();
+        Host.holdUpright(this);
         // (changed while paused: read again; not followed yet: registered again)
         Host.attachReduceMotion(this);
         Host.attachContrast(this);

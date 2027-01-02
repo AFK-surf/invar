@@ -3,6 +3,7 @@ package dev.invar;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -480,9 +481,8 @@ public final class Host {
      * offers none to a fixed portrait); off, upright only again. Whether the device is one held upright (a phone).
      */
     static boolean setTurnable(boolean on) {
-        android.app.Activity a = activity;
-        boolean phone = a != null && upright(a.getResources().getConfiguration())
-                == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        MainActivity a = activity;
+        boolean phone = a != null && a.portraitByDefault;
         main.post(() -> {
             orientation.setTurnable(on);
             if (activity != null) holdUpright(activity);
@@ -491,30 +491,19 @@ public final class Host {
     }
 
     /**
-     * Which way the activity asks to be held while the app has not turned it (setSideways off): a phone upright only
-     * (a touch device whose short side is under 600 dp: a phone, a fold's outer screen), a tablet or an opened fold's
-     * inner screen as the person turns it. Android 16 lets a large screen ignore it, as is meant.
-     */
-    static int upright(android.content.res.Configuration c) {
-        return c.smallestScreenWidthDp < 600 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-    }
-
-    /**
      * The activity's held way set again as its screen may have changed (made, a fold opened or closed), or as the app
      * sets sideways / lets it turn (setSideways / setTurnable).
      */
-    static void holdUpright(android.app.Activity a) {
-        boolean over = a instanceof MainActivity && ((MainActivity) a).over();
-        int mode = orientation.modeFor(over);
+    static void holdUpright(MainActivity a) {
+        a.portraitByDefault = Folds.wantsPortraitLock(a);
+        int mode = orientation.modeFor(a.over());
         if (mode == OrientationState.MODE_KEEP) return;
-        if (mode == OrientationState.MODE_SIDEWAYS) {
-            a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-            return;
-        }
-        a.setRequestedOrientation(mode == OrientationState.MODE_USER
-                ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
-                : upright(a.getResources().getConfiguration()));
+        int target;
+        if (mode == OrientationState.MODE_SIDEWAYS) target = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        else if (mode == OrientationState.MODE_USER) target = ActivityInfo.SCREEN_ORIENTATION_USER;
+        else target = a.portraitByDefault ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if (a.getRequestedOrientation() != target) a.setRequestedOrientation(target);
     }
 
     /**

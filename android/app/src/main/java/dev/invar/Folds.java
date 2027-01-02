@@ -1,8 +1,6 @@
 package dev.invar;
 
-import android.app.Activity;
 import android.graphics.Rect;
-import android.view.View;
 import androidx.core.util.Consumer;
 import androidx.window.core.layout.WindowSizeClass;
 import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter;
@@ -10,6 +8,7 @@ import androidx.window.layout.DisplayFeature;
 import androidx.window.layout.FoldingFeature;
 import androidx.window.layout.WindowInfoTracker;
 import androidx.window.layout.WindowLayoutInfo;
+import androidx.window.layout.WindowMetrics;
 import androidx.window.layout.WindowMetricsCalculator;
 
 /**
@@ -23,7 +22,7 @@ import androidx.window.layout.WindowMetricsCalculator;
  * a folded phone). A device that never had a fold in the window is said none of it.
  */
 final class Folds {
-    private final Activity activity;
+    private final MainActivity activity;
     private final MBView view;
     private final WindowInfoTrackerCallbackAdapter tracker;
     private final Consumer<WindowLayoutInfo> took = this::took;
@@ -32,24 +31,47 @@ final class Folds {
     /** The window's layout as the tracker last said it: null none yet. */
     private WindowLayoutInfo layout;
 
-    Folds(Activity activity, MBView view) {
+    Folds(MainActivity activity, MBView view) {
         this.activity = activity;
         this.view = view;
         tracker = new WindowInfoTrackerCallbackAdapter(WindowInfoTracker.Companion.getOrCreate(activity));
     }
 
+    /** The activity may still have the cover screen's density when the maximum bounds change. */
+    static boolean wantsPortraitLock(MainActivity activity) {
+        WindowMetrics metrics = WindowMetricsCalculator.Companion.getOrCreate().computeMaximumWindowMetrics(activity);
+        Rect bounds = metrics.getBounds();
+        float density = DisplayDensity.updated(activity.getResources().getDisplayMetrics().density, metrics.getDensity());
+        return OrientationState.wantsPortraitLock(activity.getResources().getConfiguration().smallestScreenWidthDp,
+                bounds.width(), bounds.height(), density, activity.hasVerticalFold());
+    }
+
+    // A horizontal fold can belong to a narrow clamshell phone.
+    boolean hasVerticalFold() {
+        if (layout == null) return false;
+        for (DisplayFeature feature : layout.getDisplayFeatures()) {
+            if (feature instanceof FoldingFeature
+                    && ((FoldingFeature) feature).getOrientation() == FoldingFeature.Orientation.VERTICAL) return true;
+        }
+        return false;
+    }
+
     /** While the activity is on screen: the fold's changes followed (the first said at once). */
     void start() {
-        tracker.addWindowLayoutInfoListener(activity, Runnable::run, took);
+        tracker.addWindowLayoutInfoListener(activity, activity::runOnUiThread, took);
         sizeClasses();
     }
 
     void stop() {
         tracker.removeWindowLayoutInfoListener(took);
+        // Discard the old geometry but keep saidFold so the next report can clear the hinge.
+        layout = null;
     }
 
     private void took(WindowLayoutInfo info) {
+        boolean hadVerticalFold = hasVerticalFold();
         layout = info;
+        if (hasVerticalFold() != hadVerticalFold) Host.holdUpright(activity);
         sayFold();
     }
 
