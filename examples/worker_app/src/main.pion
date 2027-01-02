@@ -1,5 +1,8 @@
-// Standard dual-thread Invar application entry point.
+// Standard dual-thread Invar application entry point (desktop hosts).
 // Render thread runs `ui::run`; background OS thread holds `World` and runs `WorkerCtx::run_loop`.
+// Note: on desktop, `ui::run` blocks until the window closes so `worker.close()` + `scope` join cleanly.
+// On Android, `ui::run` returns immediately to `Native.start`: keep the worker process-lived instead of
+// closing or joining a local `scope` right after `ui::run`.
 
 import "host"
 import "lg"

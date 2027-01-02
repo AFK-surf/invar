@@ -260,6 +260,10 @@ pub struct Worker[Cmd, Ev] {
 
 /// Create a paired render-thread `Worker` and background-thread `WorkerCtx`.
 /// Uses an unbounded channel (`Channel::new(0)`) so `send` never blocks the render thread.
+///
+/// Lifecycle note: on desktop hosts, `ui::run` blocks until exit so a local `scope` + `worker.close()` joins cleanly.
+/// On **Android**, `ui::run` returns immediately to `Native.start`; keep the worker thread process-lived rather than
+/// closing or joining it at the end of `invar_main`.
 pub fn Worker::pair[Cmd : Send, Ev : Send]() -> (Worker[Cmd, Ev], WorkerCtx[Cmd, Ev]) {
   let cmds : Channel[(causal::CauseId, Cmd)] = Channel::new(0)
   let events : EventQueue[Ev] = EventQueue::new()

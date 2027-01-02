@@ -21,7 +21,7 @@ This file holds rules only and stays under 16 KB, because every rules file a ses
 - Always isolate IO/compute in a background OS thread using `ui::Worker::pair()` + `ui::WorkerCtx::run_loop()` + `worker.bind()` + `ui::wake_now()` (and mark render-thread view code with `#render_thread`).
 - For `wasm32` and deterministic `ui::Tester` unit tests, use `ui::Worker::inline(handle_cmd)` so view and command logic are 100% shared without OS threads.
 
-Start from [the dual-thread template](examples/worker_app/). A command that starts tasks of its own needs `ctx.run_loop_in(s, fn(s, cmd, reply) { ... })`: a closure may not capture the outer `Scope`, nor a task an `emit` closure.
+Start from [worker_app](examples/worker_app/); use `ctx.run_loop_in(s, fn(s, cmd, reply) { ... })` to spawn tasks (closures cannot capture `Scope`/`emit`). On Android/`wasm32`, `ui::run()` returns immediately; keep Android workers process-lived (never `worker.close()` or join `scope` in `invar_main`), and pass `android/app/proguard-rules.pro` to R8.
 
 ### 1.2 Never hand-roll `Glass::liquid` in downstream app code
 - Downstream application and business packages **MUST NEVER** call `paint::Glass::liquid(...)` directly.
