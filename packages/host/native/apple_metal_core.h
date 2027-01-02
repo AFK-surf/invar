@@ -2972,7 +2972,7 @@ static __attribute__((unused)) _Atomic int mb_test_baked_retry_count;
 static __attribute__((unused)) id<MTLLibrary> (*mb_test_wrap_baked_lib)(id<MTLLibrary>);
 #endif
 static BOOL mb_no_baked_shaders(void) {
-#if !TARGET_OS_IPHONE
+#if MB_APPLE_SHADERS_BAKED_AVAILABLE
   const char *v = invar_getenv("INVAR_APPLE_NO_BAKED_SHADERS");
   return v && v[0] != '\0' && strcmp(v, "0") != 0;
 #else
