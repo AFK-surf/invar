@@ -1342,3 +1342,379 @@ test "span shift: unclipped kind-13 headers clip reach to window and reject out-
   let _ = sp_next(d_spill, mk_rows(ys_in, inner_clip, -8.0, 0.4, true), 2.0)
   debug_assert(d_spill.shift() is None, "header spilling past interior cut must be rejected")
 }
+
+test "span shift: winning container clip at index 9 of 12 distinct clips is retained" {
+  // 9 distinct static small clips appear before the main scrolling container clip (10th, index 9),
+  // followed by 2 more distinct small clips (12 distinct clip pairs total).
+  // Under the old 8-slot cap, the winning container clip at index 9 was dropped and span_find failed.
+  let container_clip = (48.0, 40.0, 344.0, 600.0)
+  let mk_frame = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    // First 9 distinct small clips (left gutter).
+    for i in 0..<9 {
+      let y0 = 40.0 + i.to_double() * 60.0
+      let clip = (4.0, y0, 40.0, y0 + 50.0)
+      let _ = f.put(0, 8.0, y0 + 16.0 + off, 24.0, 20.0, 0.2 + i.to_double() * 0.03, clip)
+    }
+    // 10th distinct clip (index 9): main scrolling container holding 10 tall rows (>50% of window).
+    for r in 0..<10 {
+      let y = 50.0 + r.to_double() * 52.0 + off
+      let _ = f.put(0, 56.0, y, 280.0, 44.0, 0.5 + r.to_double() * 0.02, container_clip)
+    }
+    // 11th and 12th distinct small clips (right gutter).
+    for i in 0..<2 {
+      let y0 = 40.0 + i.to_double() * 80.0
+      let clip = (346.0, y0, 358.0, y0 + 60.0)
+      let _ = f.put(0, 348.0, y0 + 20.0 + off, 8.0, 20.0, 0.75 + i.to_double() * 0.05, clip)
+    }
+    f.done()
+  }
+  let a = mk_frame(0.0)
+  let b = mk_frame(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected shift with winning clip at index 9 of 12: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "expected dy_px=-16, got (\{sh.dx_px}, \{sh.dy_px})")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "expected partial shift, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "pixel-exact parity")
+}
+
+test "span shift: outer full-window clip at index 8 falls back to inner scrolling container" {
+  let container_clip = (48.0, 40.0, 344.0, 600.0)
+  let mk_frame = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 56.0, 40.0 + off, 280.0, 240.0, 0.5, container_clip)
+    let _ = f.put(0, 56.0, 360.0 + off, 280.0, 240.0, 0.5, container_clip)
+    for i in 0..<8 {
+      let x = 8.0 + 24.0 * i.to_double()
+      let clip = if i < 7 { (x, 16.0, x + 16.0, 36.0) } else { (0.0, 0.0, sp_w, sp_h) }
+      let _ = f.put(0, x, 16.0 + off, 16.0, 20.0, 0.5, clip)
+    }
+    f.done()
+  }
+  let a = mk_frame(0.0)
+  let b = mk_frame(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected fallback shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "expected dy_px=-16, got (\{sh.dx_px}, \{sh.dy_px})")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.10, "expected low share, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "pixel-exact parity")
+}
+
+test "span shift: 64th distinct clip is retained and 64 fixed plus 2 moving clips overflow cleanly" {
+  // Part 1: 63 distinct small clips (indices 0..62) before the winning container clip (index 63).
+  let container_clip = (84.0, 40.0, 344.0, 600.0)
+  let mk_64 = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for i in 0..<63 {
+      let col = i % 3
+      let row = i / 3
+      let x0 = 4.0 + col.to_double() * 24.0
+      let y0 = 20.0 + row.to_double() * 28.0
+      let _ = f.put(0, x0 + 2.0, y0 + 2.0 + off, 14.0, 14.0, 0.2 + (i % 7).to_double() * 0.04, (x0, y0, x0 + 20.0, y0 + 24.0))
+    }
+    for r in 0..<8 {
+      let _ = f.put(0, 92.0, 48.0 + r.to_double() * 68.0 + off, 240.0, 56.0, 0.55 + r.to_double() * 0.02, container_clip)
+    }
+    f.done()
+  }
+  let a64 = mk_64(0.0)
+  let b64 = mk_64(-8.0)
+  let d64 = Damage::new()
+  let _ = sp_next(d64, a64, 2.0)
+  let p64 = sp_next(d64, b64, 2.0)
+  guard d64.shift() is Some(sh64) else {
+    panic("expected shift with winning clip at index 63 of 64: whole=\{d64.whole_reason()} diff=\{d64.whole_diff_reason()} span_fail=\{d64.span_fail_reason()}")
+  }
+  debug_assert(sh64.dx_px == 0 && sh64.dy_px == -16, "64-clip dy_px: \{sh64.dy_px}")
+  debug_assert(!sp_whole(p64) && sp_share(p64) < 0.35, "64-clip share: \{sp_share(p64)}")
+  debug_assert(sp_kept_differs(a64, b64, p64, d64.shift(), 2.0, Map::new()) == 0, "64-clip pixel parity")
+
+  // Part 2: 64 fixed small clips on the left (indices 0..63) followed by 2 moving large clips
+  // on the right (indices 64 and 65, overflowed with carried[p] == cuts_cap). Both the
+  // overflow n_moving loop and the overflow weight loop are required for the moving-clip union
+  // to beat score=1 with n_moving=2 and weight=2. Under the legacy 8-slot pass, clips 8..65
+  // overflow cuts_cap=8 and the moving-clip union succeeds directly.
+  let mk_66 = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for i in 0..<64 {
+      let col = i % 4
+      let row = i / 4
+      let x0 = 4.0 + col.to_double() * 20.0
+      let y0 = 20.0 + row.to_double() * 36.0
+      let _ = f.put(0, x0 + 2.0, y0 + 2.0 + off, 12.0, 14.0, 0.2 + (i % 9).to_double() * 0.05, (x0, y0, x0 + 16.0, y0 + 20.0))
+    }
+    let _ = f.put(0, 108.0, 48.0 + off, 220.0, 220.0, 0.55, (100.0, 40.0 + off, 340.0, 276.0 + off))
+    let _ = f.put(0, 108.0, 328.0 + off, 220.0, 220.0, 0.72, (100.0, 320.0 + off, 340.0, 556.0 + off))
+    f.done()
+  }
+  let a66 = mk_66(0.0)
+  let b66 = mk_66(-8.0)
+  let d66 = Damage::new()
+  let _ = sp_next(d66, a66, 2.0)
+  let p66 = sp_next(d66, b66, 2.0)
+  guard d66.shift() is Some(sh66) else {
+    panic("expected moving-union shift from overflowed clips 64 and 65: whole=\{d66.whole_reason()} diff=\{d66.whole_diff_reason()} span_fail=\{d66.span_fail_reason()}")
+  }
+  debug_assert(sh66.dx_px == 0 && sh66.dy_px == -16, "66-clip dy_px: \{sh66.dy_px}")
+  debug_assert(sh66.clip_x >= 100.0, "expected right-side moving-union clip, got x=\{sh66.clip_x}")
+  debug_assert(!sp_whole(p66) && sp_share(p66) < 0.35, "66-clip share: \{sp_share(p66)}")
+  debug_assert(sp_kept_differs(a66, b66, p66, d66.shift(), 2.0, Map::new()) == 0, "66-clip pixel parity")
+}
+
+test "span shift: legacy 8-slot pass selects inner container directly" {
+  // 14 moving elements / 11 distinct clips: inner scrolling container (index 0, cut_n=2)
+  // and 7 small fixed-edge clips (indices 1..7) fit in the legacy 8-slot table. Outer panel
+  // (index 8, cut_n=1), the 3-element shared fixed decoy clip (index 9, cut_n=3), and outer
+  // window (index 10, cut_n=1) all fall past slot 8, so the legacy 8-slot pass picks inner
+  // directly and shifts both large blocks.
+  let inner_clip = (48.0, 40.0, 344.0, 600.0)
+  let panel_clip = (16.0, 12.0, 352.0, 628.0)
+  let decoy_clip = (200.0, 8.0, 272.0, 32.0)
+  let win_clip = (0.0, 0.0, sp_w, sp_h)
+  let mk_frame = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 56.0, 40.0 + off, 280.0, 240.0, 0.5, inner_clip)
+    let _ = f.put(0, 56.0, 368.0 + off, 280.0, 240.0, 0.5, inner_clip)
+    for i in 0..<7 {
+      let x = 24.0 + i.to_double() * 24.0
+      let _ = f.put(0, x, 16.0 + off, 16.0, 20.0, 0.5, (x, 16.0, x + 16.0, 36.0))
+    }
+    // Index 8: outer panel clip.
+    let _ = f.put(0, 18.0, 12.0 + off, 10.0, 20.0, 0.5, panel_clip)
+    // Index 9: 3-element decoy clip outside panel.
+    for j in 0..<3 {
+      let _ = f.put(0, 200.0 + 24.0 * j.to_double(), 8.0 + off, 10.0, 20.0, 0.5, decoy_clip)
+    }
+    // Index 10: outer window clip.
+    let _ = f.put(0, 4.0, 0.0 + off, 10.0, 20.0, 0.5, win_clip)
+    f.done()
+  }
+  let a = mk_frame(0.0)
+  let b = mk_frame(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected legacy 8-slot shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "expected dy_px=-16, got (\{sh.dx_px}, \{sh.dy_px})")
+  debug_assert(sh.clip_x == 48.0 && sh.clip_y == 40.0 && sh.clip_w == 296.0 && sh.clip_h == 560.0, "expected inner_clip shift, got (\{sh.clip_x},\{sh.clip_y},\{sh.clip_w},\{sh.clip_h})")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.10, "expected low share, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "pixel-exact parity")
+}
+
+test "span shift: suppressed moving union rescues shift when 9th full-window clip scores total" {
+  // Two fixed translucent edge bars share the full-window clip with a small moving block at
+  // index 8. The 8 moving row clips (indices 0..7) formed a winning moving union under the
+  // legacy 8-slot cap (2,704 / 230,400 = 1.17%), whereas the 9th full-window clip hits
+  // score == total, skips the union, and fails ground checks on the translucent bars.
+  let win_clip = (0.0, 0.0, sp_w, sp_h)
+  let mk_frame = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let b0 = f.put(0, 0.0, 0.0, sp_w, 4.0, 0.5, win_clip)
+    f.set(b0, 11, 0.5)
+    let b1 = f.put(0, 0.0, 636.0, sp_w, 4.0, 0.5, win_clip)
+    f.set(b1, 11, 0.5)
+    for i in 0..<8 {
+      let t = 40.0 + 68.0 * i.to_double() + off
+      let _ = f.put(0, 40.0, t + 4.0, 280.0, 56.0, 0.5, (32.0, t, 328.0, t + 64.0))
+    }
+    let _ = f.put(0, 4.0, 16.0 + off, 10.0, 12.0, 0.5, win_clip)
+    f.done()
+  }
+  let a = mk_frame(0.0)
+  let b = mk_frame(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected suppressed moving union fallback: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "expected dy_px=-16, got (\{sh.dx_px}, \{sh.dy_px})")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.02, "expected ~1.17% share, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "pixel-exact parity")
+}
+
+test "span shift: counterexample C preserves legacy overflow moving union across 66 clips" {
+  let mk_c = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for i in 0..<64 {
+      let col = i % 4
+      let row = i / 4
+      let x0 = 4.0 + col.to_double() * 20.0
+      let y0 = 20.0 + row.to_double() * 36.0
+      let clip = if i == 8 { (0.0, 0.0, 90.0, 640.0) } else { (x0, y0, x0 + 16.0, y0 + 20.0) }
+      let _ = f.put(0, x0 + 2.0, y0 + 2.0 + off, 12.0, 14.0, 0.2 + (i % 9).to_double() * 0.05, clip)
+    }
+    let _ = f.put(0, 108.0, 48.0 + off, 220.0, 220.0, 0.55, (100.0, 40.0 + off, 340.0, 276.0 + off))
+    let _ = f.put(0, 108.0, 328.0 + off, 220.0, 220.0, 0.72, (100.0, 320.0 + off, 340.0, 556.0 + off))
+    f.done()
+  }
+  let a = mk_c(0.0)
+  let b = mk_c(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected counterexample C shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "counterexample C dy_px: \{sh.dy_px}")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "counterexample C share: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "counterexample C pixel parity")
+}
+
+test "span shift: counterexample D preserves legacy per-element overflow moving union" {
+  let shared_fixed = (20.0, 92.0, 80.0, 112.0)
+  let mk_d = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for i in 0..<64 {
+      let col = i % 4
+      let row = i / 4
+      let x0 = 4.0 + col.to_double() * 20.0
+      let y0 = 20.0 + row.to_double() * 36.0
+      let clip = if i == 8 {
+        (0.0, 0.0, 90.0, 640.0)
+      } else if i == 9 || i == 10 || i == 11 {
+        shared_fixed
+      } else {
+        (x0, y0, x0 + 16.0, y0 + 20.0)
+      }
+      let _ = f.put(0, x0 + 2.0, y0 + 2.0 + off, 12.0, 14.0, 0.2 + (i % 9).to_double() * 0.05, clip)
+    }
+    let shared_moving = (100.0, 40.0 + off, 340.0, 556.0 + off)
+    let _ = f.put(0, 108.0, 48.0 + off, 220.0, 220.0, 0.55, shared_moving)
+    let _ = f.put(0, 108.0, 328.0 + off, 220.0, 220.0, 0.72, shared_moving)
+    f.done()
+  }
+  let a = mk_d(0.0)
+  let b = mk_d(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected counterexample D shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "counterexample D dy_px: \{sh.dy_px}")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "counterexample D share: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "counterexample D pixel parity")
+}
+
+test "span shift: counterexample E keeps inner clip and avoids glass capture whole escalation" {
+  let container_clip = (48.0, 40.0, 344.0, 600.0)
+  let win_clip = (0.0, 0.0, sp_w, sp_h)
+  let mk_e = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 56.0, 60.0 + off, 280.0, 240.0, 0.5, container_clip)
+    let _ = f.put(0, 56.0, 330.0 + off, 280.0, 240.0, 0.5, container_clip)
+    for i in 0..<8 {
+      let x = 8.0 + 24.0 * i.to_double()
+      let clip = if i < 7 { (x, 16.0, x + 16.0, 36.0) } else { win_clip }
+      let _ = f.put(0, x, 16.0 + off, 16.0, 20.0, 0.5, clip)
+    }
+    let g0 = f.put(5, 4.0, 80.0, 6.0, 6.0, 0.5, win_clip)
+    f.set(g0, 20, -1.0)
+    f.set(g0, 11, 0.5)
+    let g1 = f.put(5, 350.0, 500.0, 6.0, 6.0, 0.5, win_clip)
+    f.set(g1, 20, -1.0)
+    f.set(g1, 11, 0.5)
+    f.done()
+  }
+  let a = mk_e(0.0)
+  let b = mk_e(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  debug_assert(d.whole_reason() != 8, "counterexample E must not escalate to glass whole_reason=8")
+  guard d.shift() is Some(sh) else {
+    panic("expected counterexample E shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.clip_x == 48.0 && sh.clip_w == 296.0, "expected inner clip (48,296), got (\{sh.clip_x},\{sh.clip_w})")
+  debug_assert(!sp_whole(parts), "counterexample E must stay partial, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "counterexample E pixel parity")
+}
+
+test "span shift: 64-slot overflow weight loop rescues right-side container clip" {
+  // Clips 0..62 are fixed small clips on the left; clip 0 holds 3 elements touching its fixed
+  // top edge (weight = 3, fails the area gate with diff=4 when chosen). Clip 63 is the
+  // right-side fixed container holding 2 large moving blocks (direct cut_n = 2). Clips 64 and
+  // 65 overflow cuts_cap=64 and sit strictly inside clip 63 both before and after scrolling,
+  // pushing clip 63's weight to 4 > 3. Under the 8-slot pass, clip 0 (3) beats the 2-clip
+  // moving union (2) and fails, triggering the 64-slot retry where the overflow weight loop
+  // is required for clip 63 to win.
+  let decoy_clip = (4.0, 12.0, 88.0, 32.0)
+  let container_clip = (100.0, 40.0, 340.0, 600.0)
+  let mk_ovw = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for j in 0..<3 {
+      let _ = f.put(0, 6.0 + 28.0 * j.to_double(), 12.0 + off, 20.0, 20.0, 0.3 + j.to_double() * 0.05, decoy_clip)
+    }
+    for i in 0..<62 {
+      let col = i % 4
+      let row = i / 4
+      let x0 = 4.0 + col.to_double() * 22.0
+      let y0 = 40.0 + row.to_double() * 36.0
+      let _ = f.put(0, x0 + 2.0, y0 + 2.0 + off, 14.0, 14.0, 0.2 + (i % 9).to_double() * 0.04, (x0, y0, x0 + 18.0, y0 + 24.0))
+    }
+    let _ = f.put(0, 108.0, 60.0 + off, 220.0, 160.0, 0.55, container_clip)
+    let _ = f.put(0, 108.0, 360.0 + off, 220.0, 160.0, 0.72, container_clip)
+    let _ = f.put(0, 108.0, 244.0 + off, 200.0, 20.0, 0.61, (104.0, 240.0 + off, 336.0, 268.0 + off))
+    let _ = f.put(0, 108.0, 294.0 + off, 200.0, 20.0, 0.66, (104.0, 290.0 + off, 336.0, 318.0 + off))
+    f.done()
+  }
+  let a = mk_ovw(0.0)
+  let b = mk_ovw(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected 64-slot overflow weight shift: whole=\{d.whole_reason()} diff=\{d.whole_diff_reason()} span_fail=\{d.span_fail_reason()} share=\{sp_share(parts)}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "overflow weight dy_px: \{sh.dy_px}")
+  debug_assert(sh.clip_x == 100.0 && sh.clip_w == 240.0, "expected container_clip (100,240), got (\{sh.clip_x},\{sh.clip_w})")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "overflow weight share: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "overflow weight pixel parity")
+}
+
+test "span shift: counterexample F skips 64-slot retry when frame already has partial damage" {
+  // When self.scratch_whole == false, the legacy 8-slot path already allows a cheap partial
+  // repaint (~6.03%). Retrying with 64 slots would select the full-window clip (index 8) and
+  // let glass capture expansion escalate the frame to whole_reason=8.
+  let win_clip = (0.0, 0.0, sp_w, sp_h)
+  let mk_f = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    for i in 0..<9 {
+      let x = 8.0 + 36.0 * i.to_double()
+      let clip = if i < 8 { (x - 4.0, 530.0, x + 28.0, 600.0) } else { win_clip }
+      let _ = f.put(0, x, 552.0 + off, 24.0, 32.0, 0.5, clip)
+    }
+    let g0 = f.put(5, 4.0, 80.0, 6.0, 6.0, 0.5, win_clip)
+    f.set(g0, 20, -1.0)
+    f.set(g0, 11, 0.5)
+    let g1 = f.put(5, 350.0, 500.0, 6.0, 6.0, 0.5, win_clip)
+    f.set(g1, 20, -1.0)
+    f.set(g1, 11, 0.5)
+    f.done()
+  }
+  let a = mk_f(0.0)
+  let b = mk_f(-8.0)
+  let d = Damage::new()
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  debug_assert(d.whole_reason() != 8, "counterexample F must not escalate to glass whole_reason=8")
+  debug_assert(!sp_whole(parts) && sp_share(parts) < 0.10, "counterexample F expected low partial share, got share=\{sp_share(parts)}")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "counterexample F pixel parity")
+}

@@ -156,4 +156,209 @@ test "whole diff sub-reasons report l_glyph_tile and sfcm_area and survive windo
   f2[128 + 1] = 270.0
   check_whole_reason(e, e.next(f2, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 4)
   debug_assert(e.whole_diff_reason() == 4, "expected sfcm_area (4), got \{e.whole_diff_reason()}")
+  debug_assert(e.span_fail_reason() == 0, "non-span_fail whole_diff must return span_fail_reason 0")
+}
+
+test "span_fail_reason reports all 6 buckets, returns 0 outside span_fail, and survives window snapshot" {
+  // Non-diff whole and non-span_fail whole_diff return 0.
+  let d0 = Damage::new()
+  let base = mk_frame([(10.0, 10.0, 5.0, 5.0, 0)])
+  check_whole_reason(d0, d0.next(base, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 1)
+  debug_assert(d0.span_fail_reason() == 0, "first frame span_fail_reason must be 0")
+  base[2] = 370.0; base[3] = 270.0
+  check_whole_reason(d0, d0.next(base, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 4)
+  debug_assert(d0.whole_diff_reason() == 6 && d0.span_fail_reason() == 0, "other whole_diff must return span_fail_reason 0")
+
+  // Bucket 1 (impossible): >256 distinct kind-0 rects + large color-changing rect triggers span_impossible_news_kind0/whole.
+  let b1_make = fn(seed : Int) -> FixedArray[Float] {
+    let small = 520
+    let n = 1 + small + 1
+    let f = make_floats(n * inst_size, f0)
+    eb_put(f, 0, 0.0, 0.0, 1200.0, 800.0, 0, 1.0)
+    for i in 0..<small {
+      let col = i % 40
+      let row = i / 40
+      eb_put(f, 1 + i, col.to_double() * 20.0 + (if seed == 1 && i < 2 { 0.5 } else { 0.0 }), row.to_double() * 14.0, 8.0, 8.0, 0, 1.0)
+      let o = (1 + i) * inst_size
+      f[o + 8] = (0.1 + ((i * 19 + seed * 37) % 97).to_double() * 0.008).to_float()
+      f[o + 9] = (0.2 + ((i * 13 + seed * 23) % 89).to_double() * 0.008).to_float()
+      f[o + 10] = (0.3 + ((i * 11 + seed * 29) % 83).to_double() * 0.008).to_float()
+    }
+    eb_put(f, 1 + small, 0.0, 0.0, 1000.0, 600.0, 0, 1.0)
+    f[(1 + small) * inst_size + 8] = if seed == 0 { 0.25 } else { 0.75 }
+    f
+  }
+  let d1 = Damage::new()
+  let b1a = b1_make(0)
+  let b1b = b1_make(1)
+  let b1_n = b1a.length() / inst_size
+  let _ = d1.next(b1a, b1_n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  check_whole_reason(d1, d1.next(b1b, b1_n, 1200.0, 800.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true), 4)
+  debug_assert(d1.whole_diff_reason() == 5 && d1.span_fail_reason() == 1, "expected impossible (1), got wdr=\{d1.whole_diff_reason()} sfr=\{d1.span_fail_reason()}")
+
+  // Bucket 2 (lone_covers): two small boxes move first (so span_moves >= 2 before scratch_whole)
+  // while one large box (>50% area) changes look (no look_same match in prev).
+  let d2 = Damage::new()
+  let b2a = mk_frame([
+    (10.0, 240.0, 40.0, 20.0, 0),
+    (60.0, 240.0, 40.0, 20.0, 0),
+    (10.0, 10.0, 360.0, 220.0, 0),
+  ])
+  b2a[8] = 0.5; b2a[18] = 399.0; b2a[19] = 299.0
+  b2a[64 + 8] = 0.7; b2a[64 + 18] = 399.0; b2a[64 + 19] = 299.0
+  b2a[128 + 8] = 0.2; b2a[128 + 18] = 399.0; b2a[128 + 19] = 299.0
+  let _ = d2.next(b2a, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let b2b = copy_frame(b2a)
+  b2b[1] = 248.0
+  b2b[64 + 1] = 248.0
+  b2b[128 + 8] = 0.9
+  let p2 = d2.next(b2b, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(cr_whole(p2) && d2.whole_reason() == 4 && d2.whole_diff_reason() == 5 && d2.span_fail_reason() == 2, "b2 lone_covers: wr=\{d2.whole_reason()} wdr=\{d2.whole_diff_reason()} sfr=\{d2.span_fail_reason()} " + cr_say(p2))
+
+  // Bucket 3 (in_place_parted): 4 identical-look large translucent rects with 3 fractional moves and 1 whole-pixel move.
+  let b3_make = fn(phase : Int) -> FixedArray[Float] {
+    let f = make_floats(4 * inst_size, f0)
+    for k in 0..<4 {
+      let y = 20.0 + k.to_double() * 140.0
+      let dy = if phase == 0 { 0.0 } else if k == 3 { -10.0 } else { -0.25 }
+      eb_put(f, k, 20.0, y + dy, 360.0, 120.0, 0, 0.5)
+      f[k * inst_size + 8] = 0.4
+      f[k * inst_size + 18] = 399.0
+      f[k * inst_size + 19] = 599.0
+    }
+    f
+  }
+  let d3 = Damage::new()
+  let _ = d3.next(b3_make(0), 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  let p3 = d3.next(b3_make(1), 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, shift_ok=true)
+  debug_assert(cr_whole(p3) && d3.whole_reason() == 4 && d3.whole_diff_reason() == 5 && d3.span_fail_reason() == 3, "b3 in_place_parted: wr=\{d3.whole_reason()} wdr=\{d3.whole_diff_reason()} sfr=\{d3.span_fail_reason()} " + cr_say(p3))
+
+  // Bucket 4 (moved_none): 3 large translucent rects with distinct looks moving by incompatible offsets.
+  let d4 = Damage::new()
+  let b4a = mk_frame([
+    (10.0, 10.0, 300.0, 80.0, 0),
+    (10.0, 105.0, 300.0, 80.0, 0),
+    (10.0, 200.0, 300.0, 80.0, 0),
+  ])
+  b4a[8] = 0.2; b4a[11] = 0.5; b4a[18] = 399.0; b4a[19] = 299.0
+  b4a[64 + 8] = 0.5; b4a[64 + 11] = 0.5; b4a[64 + 18] = 399.0; b4a[64 + 19] = 299.0
+  b4a[128 + 8] = 0.8; b4a[128 + 11] = 0.5; b4a[128 + 18] = 399.0; b4a[128 + 19] = 299.0
+  let _ = d4.next(b4a, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let b4b = copy_frame(b4a)
+  b4b[1] = 20.0
+  b4b[64 + 1] = 125.0
+  b4b[128 + 1] = 240.0
+  let p4 = d4.next(b4b, 3, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(cr_whole(p4) && d4.whole_reason() == 4 && d4.whole_diff_reason() == 5 && d4.span_fail_reason() == 4, "b4 moved_none: wr=\{d4.whole_reason()} wdr=\{d4.whole_diff_reason()} sfr=\{d4.span_fail_reason()} " + cr_say(p4))
+
+  // Bucket 5 (no_cut_or_ground): 3 large translucent rects moving over a translucent full-window ground
+  // (clip < window skips linear_shift; unchanged unit 0 lets span_moves reach 3; shift_ground_clean returns None).
+  let d5 = Damage::new()
+  let b5a = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (10.0, 10.0, 300.0, 80.0, 0),
+    (10.0, 105.0, 300.0, 80.0, 0),
+    (10.0, 200.0, 300.0, 80.0, 0),
+  ])
+  b5a[8] = 0.1; b5a[11] = 0.5
+  for k in 1..<4 {
+    let o = k * 64
+    b5a[o + 8] = 0.2 + (k - 1).to_double().to_float() * 0.3
+    b5a[o + 11] = 0.5
+    b5a[o + 18] = 399.0
+    b5a[o + 19] = 299.0
+  }
+  let _ = d5.next(b5a, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let b5b = copy_frame(b5a)
+  b5b[64 + 1] = 18.0
+  b5b[128 + 1] = 113.0
+  b5b[192 + 1] = 208.0
+  let p5 = d5.next(b5b, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(cr_whole(p5) && d5.whole_reason() == 4 && d5.whole_diff_reason() == 5 && d5.span_fail_reason() == 5, "b5 no_cut_or_ground: wr=\{d5.whole_reason()} wdr=\{d5.whole_diff_reason()} sfr=\{d5.span_fail_reason()} " + cr_say(p5))
+
+  // Bucket 6 (verdict_or_low): 2 clipped kind-13 headers with no group_set (!group_same -> verdict 1 -> n_carried < 2, best_code 5)
+  // plus 2 changing translucent boxes (each <=50% area so lone_covers does not fire) to trigger whole redraw.
+  let d6 = Damage::new()
+  let f6a = SpFrame::new()
+  let h0 = f6a.put(13, 0.0, 20.0, 0.0, 0.0, 0.0, (0.0, 0.0, 400.0, 300.0))
+  f6a.set(h0, 12, 701.0); f6a.set(h0, 14, 1.0)
+  let h1 = f6a.put(13, 0.0, 150.0, 0.0, 0.0, 0.0, (0.0, 0.0, 400.0, 300.0))
+  f6a.set(h1, 12, 702.0); f6a.set(h1, 14, 1.0)
+  let bg0 = f6a.put(2, 10.0, 10.0, 200.0, 200.0, 0.3, (0.0, 0.0, 400.0, 300.0))
+  f6a.set(bg0, 11, 0.5)
+  let bg1 = f6a.put(2, 220.0, 10.0, 170.0, 200.0, 0.6, (0.0, 0.0, 400.0, 300.0))
+  f6a.set(bg1, 11, 0.5)
+  let b6a = f6a.done()
+  let b6b = copy_frame(b6a)
+  b6b[1] = 28.0
+  b6b[64 + 1] = 158.0
+  b6b[128 + 2] = 190.0
+  b6b[192 + 2] = 160.0
+  let _ = d6.next(b6a, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let p6 = d6.next(b6b, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(cr_whole(p6) && d6.whole_reason() == 4 && d6.whole_diff_reason() == 5 && d6.span_fail_reason() == 6, "b6 verdict_or_low: wr=\{d6.whole_reason()} wdr=\{d6.whole_diff_reason()} sfr=\{d6.span_fail_reason()} " + cr_say(p6))
+
+  // clone_state, window_take/window_put, and forget preserve/clear span_fail_reason.
+  let snap = d5.clone_state()
+  let restore = d5.window_take()
+  d5.forget()
+  debug_assert(d5.span_fail_reason() == 0, "forget clears span_fail_reason")
+  check_whole_reason(d5, d5.next(b5b, 4, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true), 1)
+  debug_assert(d5.span_fail_reason() == 0, "first frame after forget has span_fail_reason 0")
+  debug_assert(snap.span_fail_reason() == 5, "clone_state preserves span_fail_reason, got \{snap.span_fail_reason()}")
+  restore()
+  debug_assert(d5.whole_reason() == 4 && d5.whole_diff_reason() == 5 && d5.span_fail_reason() == 5, "window_put restores span_fail_reason")
+}
+
+test "span_find resets span_fail_sub when miss == 2 retries bounds=false" {
+  // Reuse the paper_sweeps two-pass geometry where bounds=true returns miss == 2 and retries bounds=false.
+  let make_scene = fn(off : Double, bad_ground : Bool) -> FixedArray[Float] {
+    let a = make_floats((1 + 10) * inst_size, f0)
+    let base = 0
+    a[base] = 0.0; a[base + 1] = 0.0; a[base + 2] = 600.0; a[base + 3] = 400.0
+    a[base + 8] = if bad_ground { 0.35 } else { 0.93 }
+    a[base + 11] = f1
+    let put = fn(k : Int, x : Double, y : Double, w : Double, h : Double, left : Double, right : Double) -> Unit {
+      let i = (k + 1) * inst_size
+      a[i] = x.to_float(); a[i + 1] = y.to_float(); a[i + 2] = w.to_float(); a[i + 3] = h.to_float()
+      a[i + 8] = (0.15 + 0.05 * k.to_double()).to_float(); a[i + 11] = f1
+      a[i + 16] = left.to_float(); a[i + 17] = 20.0; a[i + 18] = right.to_float(); a[i + 19] = 360.0
+    }
+    put(0, -30.0 - off, 35.0, 680.0, 315.0, 240.0, 525.0)
+    for k in 1..<9 {
+      put(k, 14.0 + off, 24.0 + 36.0 * k.to_double(), 160.0, 18.0, off, 200.0 + off)
+    }
+    put(9, 550.0 + off, 324.0, 14.0, 14.0, 540.0 + off, 580.0 + off)
+    a
+  }
+  let d = Damage::new()
+  let a = make_scene(0.0, false)
+  let b = make_scene(6.0, false)
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 600.0, y1: 400.0 }
+  d.scratch.span_news.clear()
+  for k in 1..<11 { d.scratch.span_news.push(k) }
+  d.scratch.list.reset()
+  d.scratch_whole = true
+  d.whole_sub = 4
+  d.whole_diff_sub = 2
+  d.span_fail_sub = 3
+  // Force miss == 2 retry by calling span_find directly with stale whole_diff_sub/span_fail_sub.
+  let ok = d.span_find(a, 11, b, 11, 1, 11, 1.0, win, 120000.0, None)
+  debug_assert(ok, "expected miss == 2 retry to succeed")
+  debug_assert(d.whole_diff_reason() == 0 && d.span_fail_reason() == 0 && d.span_fail_sub == 0, "miss == 2 retry must clear span_fail_sub, got sub=\{d.span_fail_sub}")
+
+  // Also force miss == 2 retry into a failing bounds=false path that does NOT overwrite span_fail_sub
+  // (merged_area >= limit sets whole_diff_sub = 4 and leaves span_fail_sub untouched).
+  let d_fail = Damage::new()
+  d_fail.scratch.span_news.clear()
+  for k in 1..<11 { d_fail.scratch.span_news.push(k) }
+  d_fail.scratch.list.reset()
+  d_fail.scratch_whole = true
+  d_fail.whole_sub = 4
+  d_fail.whole_diff_sub = 2
+  d_fail.span_fail_sub = 3
+  let ok_fail = d_fail.span_find(a, 11, b, 11, 1, 11, 1.0, win, 1.0, None)
+  debug_assert(!ok_fail, "expected tiny most_area to fail bounds=false retry")
+  debug_assert(d_fail.whole_diff_reason() == 4, "expected sfcm_area (4), got \{d_fail.whole_diff_reason()}")
+  debug_assert(d_fail.span_fail_sub == 0 && d_fail.span_fail_reason() == 0, "miss == 2 retry must clear stale span_fail_sub even when bounds=false fails without rewriting it, got sub=\{d_fail.span_fail_sub}")
 }
