@@ -356,27 +356,40 @@ fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
 /// One registered carry motion on a node (View::carried_by).
 struct CarryEntry {
   ends : () -> Double
+  in_window : Bool
 }
 
 ///|
 /// Node `self` carried, with what it holds, by a way over at `ends` (-1 at rest): multiple carries registered on the
-/// same live making of the node aggregate by latest end, each removed when its owning view is let go.
-fn View::carried_by(self : View, ends : () -> Double) -> Unit {
+/// same live making of the node aggregate by latest end, each removed when its owning view is let go. When `in_window`
+/// is true, the motion compensates in window coordinates rather than relative to an enclosing row.
+fn View::carried_by(self : View, ends : () -> Double, in_window? : Bool) -> Unit {
+  let in_window = in_window.unwrap_or(false)
   guard self.live() is Some(n) else { return }
   let m = self.tree.carried
   let gen = n.gen()
   let at = self.at
-  let entry = CarryEntry::{ ends }
+  let entry = CarryEntry::{ ends, in_window }
+  if in_window {
+    n.set_input_bit(input_window_carry, true)
+  }
   match collections::ordered_map_get_mapkey(m, at) {
     Some((g, es)) if g == gen => es.push(entry)
     _ => m.set(at, (gen, [entry]))
   }
   self.owns(fn() {
+    let mut still_window = false
     match collections::ordered_map_get_mapkey(m, at) {
       Some((g, es)) if g == gen => {
         for i in 0..<es.length() {
           if physical_equal(es[i], entry) {
             collections::arr_remove(es, i)
+            break
+          }
+        }
+        for e in es {
+          if e.in_window {
+            still_window = true
             break
           }
         }
@@ -386,8 +399,62 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
       }
       _ => ()
     }
+    if in_window && !still_window && at >= 0 && at < self.tree.nodes.length() {
+      let cur = self.tree.nodes[at]
+      if cur.is_live() && cur.gen() == gen {
+        cur.set_input_bit(input_window_carry, false)
+      }
+    }
   })
   |> ignore
+}
+
+///|
+/// Fast empty check so pure-tree audit loops skip per-node carry lookups when unused.
+fn Tree::has_carried(self : Tree) -> Bool {
+  !self.carried.is_empty()
+}
+
+///|
+/// Whether any live node has an active window-space carry ending after `t` (sizes_steady keeps its plain fast path
+/// when all registered carries are non-window or at rest).
+pub fn Tree::has_window_carry_at(self : Tree, t : Double) -> Bool {
+  if self.carried.is_empty() {
+    return false
+  }
+  for si in 0..<self.carried.slot_len() {
+    guard self.carried.slot_live(si) else { continue }
+    let at = self.carried.slot_key(si)
+    guard at >= 0 && at < self.nodes.length() else { continue }
+    let n = self.nodes[at]
+    let (g, es) = self.carried.slot_val(si)
+    guard n.is_live() && n.gen() == g && n.interact.input.bit(input_window_carry) else { continue }
+    for entry in es {
+      if entry.in_window && signals::untracked(entry.ends) > t {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+/// Whether node `at` has an active window-space carry ending after `t` (sizes_steady measures it in window coordinates).
+pub fn Tree::window_carried_at(self : Tree, at : Int, t : Double) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  guard n.is_live() && n.interact.input.bit(input_window_carry) else { return false }
+  match collections::ordered_map_get_mapkey(self.carried, at) {
+    Some((g, es)) if n.gen() == g => {
+      for entry in es {
+        if entry.in_window && signals::untracked(entry.ends) > t {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
 }
 
 ///|

@@ -196,7 +196,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
   |> ignore
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
   // (what it holds carried with its shape while that goes: said for what judges a step inside it, Tree::on_way_at)
-  v.carries_until(fn() { dmax(s.pending_end, s.ends_at()) }) |> ignore
+  v.carries_until(fn() { dmax(s.pending_end, s.ends_at()) }, in_window=true) |> ignore
   // A pooled block sleeps. A row kept alive beyond the window is only hidden and can still
   // move into view. It needs to follow the same clock as its neighbours.
   if v.row_named() is Some(_) {
@@ -317,7 +317,7 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
       m = b
     }
     m
-  })
+  }, in_window=true)
   |> ignore
 }
 

@@ -5037,6 +5037,8 @@ let input_typed_in : Int64 = 1L << 56
 // Windowed slots also move as rows when measured, even without a page list's pixel grid.
 let input_window_rows : Int64 = 1L << 57
 let input_rows_for_sizes : Int64 = input_list_rows | input_window_rows
+// (its motion carries what it holds in window coordinates, e.g. moves_for FLIP: sizes_steady measures it outside its row)
+let input_window_carry : Int64 = 1L << 58
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)
