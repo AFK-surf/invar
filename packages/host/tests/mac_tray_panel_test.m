@@ -770,6 +770,13 @@ static void asleep_frame(int32_t wid, double w, double h, double scale, double t
   if (wid == 1 && displays_off()) trim_log_add('F');
 }
 
+static void held_retry_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
+  static float retry_inst[64];
+  frame_calls++;
+  mb_host_present(retry_inst, 1, 0, 0, 0);
+}
+
 // A surface can leave while its host's visibility notice is still queued, or after that notice has started
 // the wait. In either case the run still owns the shared resources through its layerless slot 0.
 static void test_last_surface_trim(NSWindow *w) {
@@ -1198,16 +1205,61 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     CHECK(render_skip_hidden_calls == 0);
     v5.held = NO;
 
-    // One-shot slot.revealing allows presenting before WindowServer posts async occlusionState, and clears after
-    // drawFrameHere (while preserving a re-entrant revealing set inside mb_cb.frame).
-    s5.revealing = YES;
-    render_present_calls = 0;
-    render_skip_hidden_calls = 0;
-    win_use(5);
-    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
-    CHECK(render_present_calls == 1 && render_skip_hidden_calls == 0);
-    [v5 drawFrameHere];
-    CHECK(s5.revealing == NO);
+    // P1-4: When mb_host_present returns 0 (timed out / busy), a held window stays hidden and click-through and
+    // requests a retry, and slot.revealing stays armed; once retry succeeds, held_shown() reveals and clears revealing.
+    {
+      __typeof__(mb_cb) saved_held_cb = mb_cb;
+      int saved_held_calls = frame_calls;
+      CGFloat saved_alpha = v5.window.alphaValue;
+      BOOL saved_ignores = v5.window.ignoresMouseEvents;
+      BOOL saved_hidden = s5.hiddenByApp;
+      mb_cb.frame = held_retry_frame;
+      frame_calls = 0;
+      s5.hiddenByApp = NO;
+      v5.held = YES;
+      v5.window.alphaValue = 0.0;
+      v5.window.ignoresMouseEvents = YES;
+      v5.wantFrame = NO;
+      s5.revealing = YES;
+      render_present_fail = 1;
+      [v5 drawFrame];
+      CHECK(frame_calls == 1);
+      CHECK(v5.held == YES);
+      CHECK(v5.window.alphaValue == 0.0);
+      CHECK(v5.window.ignoresMouseEvents == YES);
+      CHECK(v5.wantFrame == YES);
+      CHECK(s5.revealing == YES);
+      render_present_fail = 0;
+      [v5 drawFrame];
+      CHECK(frame_calls == 2);
+      CHECK(v5.held == NO);
+      CHECK(v5.window.alphaValue == 1.0);
+      CHECK(s5.revealing == NO);
+      v5.window.alphaValue = saved_alpha;
+      v5.window.ignoresMouseEvents = saved_ignores;
+      s5.hiddenByApp = saved_hidden;
+      mb_cb = saved_held_cb;
+      frame_calls = saved_held_calls;
+    }
+
+    // One-shot slot.revealing allows presenting before WindowServer posts async occlusionState, forces spin_changed == 1
+    // (avoiding same_as_shown_tx short-circuit on an already-shown static window), and clears after drawFrameHere.
+    {
+      __typeof__(mb_cb) saved_rev_cb = mb_cb;
+      mb_cb.frame = held_retry_frame;
+      render_present_calls = 0;
+      render_skip_hidden_calls = 0;
+      render_last_layers_changed = 0;
+      render_present_fail = 0;
+      s5.revealing = YES;
+      win_use(5);
+      mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+      CHECK(render_present_calls == 1 && render_skip_hidden_calls == 0 && render_last_layers_changed == 1);
+      render_last_layers_changed = 0;
+      [v5 drawFrameHere];
+      CHECK(render_last_layers_changed == 1 && s5.revealing == NO);
+      mb_cb = saved_rev_cb;
+    }
 
     // rebind_all_links() must only arm linkAskedAt on visible windows, leaving occluded v5 with linkAskedAt == 0.
     v0.wantFrame = YES;
@@ -7899,17 +7951,26 @@ static void backdrop_rect_frame_cb(int32_t wid, double w, double h, double scale
   if (backdrop_rect_after_present) backdrop_rect_after_present();
 }
 
-static void run_backdrop_rect_frame_ex(MBWinSlot *slot, BOOL do_present, BOOL force_revealing,
+static void run_backdrop_rect_frame_ex(MBWinSlot *slot, BOOL do_present, BOOL force_visible,
                                        void (^before_present)(void), void (^after_present)(void)) {
   mb_frame_fn saved = mb_cb.frame;
+  BOOL saved_has_occ = slot.hasOccObserver;
+  int saved_occ = slot.cachedOccVisible;
   backdrop_rect_before_present = before_present;
   backdrop_rect_after_present = after_present;
   backdrop_rect_do_present = do_present;
   render_last_layers_changed = -1;
-  if (force_revealing) slot.revealing = YES;
+  // Simulate an already-visible, non-revealing window on headless runners without tripping slot.revealing's
+  // one-shot spin_changed=1 force flag.
+  if (force_visible) {
+    slot.hasOccObserver = YES;
+    slot.cachedOccVisible = 1;
+  }
   mb_cb.frame = backdrop_rect_frame_cb;
   [slot.view drawFrame];
   mb_cb.frame = saved;
+  slot.hasOccObserver = saved_has_occ;
+  slot.cachedOccVisible = saved_occ;
   backdrop_rect_before_present = nil;
   backdrop_rect_after_present = nil;
 }

@@ -2900,7 +2900,8 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   present_rgb[0] = r;
   present_rgb[1] = g;
   present_rgb[2] = b;
-  mb_render_present_frame(buf, count, r, g, b, 0, mb_spin_tx_dirty(0));
+  int presented = mb_render_present_frame(buf, count, r, g, b, 0, mb_spin_tx_dirty(0));
+  mb_spin_on_present(0, presented);
 }
 
 // It draws a slide's frames alone (@hostapi.ways_here): not in a scripted run, whose frames are its steps.

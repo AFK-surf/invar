@@ -30,6 +30,7 @@ static int inflight_wait_atlas_ms = 1500;
 static int gpu_backoff_base_ms = 50;
 static int gpu_backoff_max_ms = 1000;
 static double tx_rest_s = 0.1;
+static int tx_drawable_wait_ms = 50;
 static atomic_int mb_test_fail_alloc;
 // (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
 static atomic_int mb_test_cb_fail;
@@ -77,6 +78,20 @@ static _Atomic(ccb_defer_fn) mb_test_ccb_defer;
 // (optional hook invoked after the paired presentation command buffer records its own completion into `MBFrameJoin`)
 typedef void (*pcb_arrived_fn)(int wid);
 static _Atomic(pcb_arrived_fn) mb_test_pcb_arrived;
+// (optional hook replacing `[layer nextDrawable]` on `tx_drawable_q` for deterministic timeout/late-drop tests)
+typedef id<CAMetalDrawable> (*tx_next_drawable_fn)(CAMetalLayer *layer, int wid);
+typedef void (*tx_worker_start_fn)(int wid);
+typedef void (*tx_after_dispatch_fn)(int wid);
+typedef uint64_t (*tx_now_ns_fn)(void);
+typedef void (*tx_present_hook_fn)(CAMetalLayer *layer, int wid);
+static _Atomic(tx_next_drawable_fn) mb_test_tx_next_drawable;
+static _Atomic(tx_worker_start_fn) mb_test_tx_worker_start;
+static _Atomic(tx_after_dispatch_fn) mb_test_tx_after_dispatch;
+static _Atomic(tx_now_ns_fn) mb_test_tx_now_ns;
+static _Atomic(tx_present_hook_fn) mb_test_tx_present;
+static atomic_int mb_test_drawable_calls;
+static atomic_int mb_test_tx_late_dropped;
+static atomic_int mb_test_pcb_nil;
 #else
 #define MB_TEST_AT(at) ((void)0)
 #define MB_TEST_WHY(...) ((void)0)
@@ -88,6 +103,9 @@ static const int gpu_backoff_base_ms = 50;
 static const int gpu_backoff_max_ms = 1000;
 // (for how long after a frame of the main thread's transaction the next go with it too: mb_render_present_frame)
 static const double tx_rest_s = 0.1;
+// (bounded main-thread wait for a transaction frame's `nextDrawable` and `present_drain` before dropping the frame so
+// a compositor holding drawables cannot stall the main thread for CAMetalLayer's 1 s timeout)
+static const int tx_drawable_wait_ms = 50;
 #endif
 
 // Each occupied slot owns one retain (or NULL for a texture not decoded yet). Moving slots
@@ -329,11 +347,253 @@ double mb_render_held_till(int wid) {
 // opacity changed) or checked (INVAR_PARTIAL_CHECK) is drawn on the main thread as before, once the queue has drawn what
 // it holds (present_drain); so is all that reads back or lets go of what drawing holds.
 static dispatch_queue_t present_q;
+// Concurrent helper queue for bounded `[CAMetalLayer nextDrawable]` calls on main-thread transaction frames so a
+// compositor withholding drawables (1 s semaphore timeout) never stalls AppKit or blocks other windows head-of-line.
+static dispatch_queue_t tx_drawable_q;
+
+// Per-window ref-counted gate kept outside `MBRenderWin` (like `win_forget_epoch`) so `mb_render_forget()` and layer
+// replacement (`mb_render_init(fresh)`) swap in a new gate without touching memory owned by an in-flight worker block
+// on `tx_drawable_q`.
+@interface MBTxDrawableGate : NSObject {
+ @public
+  atomic_int busy;
+  uintptr_t layer_id;
+}
+@end
+@implementation MBTxDrawableGate
+@end
+
+@interface MBTxDrawableReq : NSObject {
+ @public
+  atomic_int state;  // 0 = pending, 1 = worker produced drawable, 2 = main timed out
+  id<CAMetalDrawable> drawable;
+  dispatch_semaphore_t wait_sem;
+}
+@end
+@implementation MBTxDrawableReq
+@end
+
+static MBTxDrawableGate *tx_drawable_gates[MB_WINS];
+// Per-window deferred resize and transaction-retry state kept outside `MBRenderWin`.
+static CGSize win_want_drawable_size[MB_WINS];
+static int win_drawable_size_pending[MB_WINS];
+static int retry_with_tx[MB_WINS];
+static int pending_drop_lat[MB_WINS];
+static uint8_t pending_drop_lat_has[MB_WINS];
+// Count of renderer blocks queued/running on `present_q` (`present_job`, `forget_wind_down`, `atlas_flush`) so
+// `present_drain_bounded_until()` takes a zero-dispatch fast path when the queue is idle.
+static atomic_int present_q_active;
+
+static int present_frames_busy(void);
+static int partial_checking(void);
+static _Atomic uintptr_t win_layer_id[MB_WINS];
+int mb_latency_built(void);
+void mb_latency_merged(int from, int to);
+void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, double p2, double p3);
+
+static uint64_t tx_now_ns(void) {
+#ifdef MB_RENDER_TEST_HOOKS
+  tx_now_ns_fn fn = atomic_load_explicit(&mb_test_tx_now_ns, memory_order_acquire);
+  if (fn) return fn();
+#endif
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static uint64_t tx_deadline_after_ms(int wait_ms) {
+  return tx_now_ns() + (uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC;
+}
+
+static void present_q_run_async(void (^block)(void)) {
+  atomic_fetch_add_explicit(&present_q_active, 1, memory_order_acq_rel);
+  dispatch_async(present_q, ^{
+    @autoreleasepool {
+      block();
+    }
+    atomic_fetch_sub_explicit(&present_q_active, 1, memory_order_release);
+  });
+}
+
+static int drop_lat_take(int wid, int lat) {
+  if (wid < 0 || wid >= MB_WINS || !pending_drop_lat_has[wid]) return lat;
+  int prev = pending_drop_lat[wid];
+  pending_drop_lat[wid] = -1;
+  pending_drop_lat_has[wid] = 0;
+  if (lat >= 0) {
+    mb_latency_merged(prev, lat);
+    return lat;
+  }
+  return prev;
+}
+
+static void drop_lat_save(int wid, int lat) {
+  if (wid < 0 || wid >= MB_WINS || lat < 0) return;
+  if (pending_drop_lat_has[wid]) mb_latency_merged(pending_drop_lat[wid], lat);
+  pending_drop_lat[wid] = lat;
+  pending_drop_lat_has[wid] = 1;
+}
+
+static MBTxDrawableGate *tx_gate_for_layer(int wid, uintptr_t layer_id) {
+  if (wid < 0 || wid >= MB_WINS) return nil;
+  uintptr_t cur_lid = layer_id ? layer_id : atomic_load_explicit(&win_layer_id[wid], memory_order_relaxed);
+  __attribute__((objc_precise_lifetime)) MBTxDrawableGate *old = nil;
+  os_unfair_lock_lock(&present_mu);
+  MBTxDrawableGate *g = tx_drawable_gates[wid];
+  if (!g) {
+    g = [MBTxDrawableGate new];
+    g->layer_id = cur_lid;
+    tx_drawable_gates[wid] = g;
+  } else if (cur_lid && !g->layer_id) {
+    g->layer_id = cur_lid;
+  } else if (cur_lid && g->layer_id != cur_lid) {
+    old = g;
+    g = [MBTxDrawableGate new];
+    g->layer_id = cur_lid;
+    tx_drawable_gates[wid] = g;
+  }
+  os_unfair_lock_unlock(&present_mu);
+  old = nil;
+  return g;
+}
+
+#ifdef MB_RENDER_TEST_HOOKS
+__attribute__((unused)) static MBTxDrawableGate *tx_gate_for(int wid) {
+  return tx_gate_for_layer(wid, 0);
+}
+#endif
+
+static int tx_gate_busy(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  os_unfair_lock_lock(&present_mu);
+  MBTxDrawableGate *g = tx_drawable_gates[wid];
+  int busy = g ? atomic_load_explicit(&g->busy, memory_order_acquire) != 0 : 0;
+  os_unfair_lock_unlock(&present_mu);
+  return busy;
+}
+
+static int any_tx_gate_busy(void) {
+  int busy = 0;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) {
+    if (tx_drawable_gates[i] && atomic_load_explicit(&tx_drawable_gates[i]->busy, memory_order_acquire) != 0) {
+      busy = 1;
+      break;
+    }
+  }
+  os_unfair_lock_unlock(&present_mu);
+  return busy;
+}
+
+// Acquires a drawable for a main-thread transaction frame with a bounded wait up to `deadline_ns`.
+// Ownership transfer uses a single release/acquire CAS on `req->state` (no secondary `DISPATCH_TIME_FOREVER` wait):
+// - If worker wins `0 -> 1`, main owns `req->drawable` and clears `gate->busy = 0` before returning it.
+// - If main wins `0 -> 2` (timeout), main returns nil immediately and worker discards any late drawable before
+//   clearing `gate->busy = 0`.
+static id<CAMetalDrawable> tx_acquire_drawable(MBRenderWin *w, int wid, uint64_t deadline_ns, int *out_timed_out) {
+  *out_timed_out = 0;
+  CAMetalLayer *layer = w ? w->layer : nil;
+  if (!layer) return nil;
+  if (!tx_drawable_q) {
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add_explicit(&mb_test_drawable_calls, 1, memory_order_relaxed);
+#endif
+    return [layer nextDrawable];
+  }
+  MBTxDrawableGate *gate = tx_gate_for_layer(wid, (uintptr_t)(__bridge void *)layer);
+  if (!gate) return nil;
+  int expected = 0;
+  if (!atomic_compare_exchange_strong_explicit(&gate->busy, &expected, 1, memory_order_acq_rel, memory_order_acquire)) {
+    *out_timed_out = 1;
+    return nil;
+  }
+  uint64_t now = tx_now_ns();
+  if (now >= deadline_ns) {
+    atomic_store_explicit(&gate->busy, 0, memory_order_release);
+    *out_timed_out = 1;
+    return nil;
+  }
+  dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(deadline_ns - now));
+  MBTxDrawableReq *req = [MBTxDrawableReq new];
+  req->wait_sem = dispatch_semaphore_create(0);
+  dispatch_async(tx_drawable_q, ^{
+    @autoreleasepool {
+#ifdef MB_RENDER_TEST_HOOKS
+      tx_worker_start_fn start_hook = atomic_load_explicit(&mb_test_tx_worker_start, memory_order_acquire);
+      if (start_hook) start_hook(wid);
+#endif
+      if (atomic_load_explicit(&req->state, memory_order_acquire) != 0) {
+        atomic_store_explicit(&gate->busy, 0, memory_order_release);
+        return;
+      }
+      id<CAMetalDrawable> d = nil;
+#ifdef MB_RENDER_TEST_HOOKS
+      tx_next_drawable_fn hook = atomic_load_explicit(&mb_test_tx_next_drawable, memory_order_acquire);
+      atomic_fetch_add_explicit(&mb_test_drawable_calls, 1, memory_order_relaxed);
+      d = hook ? hook(layer, wid) : [layer nextDrawable];
+#else
+      d = [layer nextDrawable];
+#endif
+      req->drawable = d;
+      int exp = 0;
+      if (atomic_compare_exchange_strong_explicit(&req->state, &exp, 1, memory_order_release, memory_order_relaxed)) {
+        // Ownership of `req->drawable` and clearing `gate->busy` transferred to main.
+        dispatch_semaphore_signal(req->wait_sem);
+      } else {
+#ifdef MB_RENDER_TEST_HOOKS
+        if (d) atomic_fetch_add_explicit(&mb_test_tx_late_dropped, 1, memory_order_relaxed);
+#endif
+        req->drawable = nil;
+        d = nil;
+        atomic_store_explicit(&gate->busy, 0, memory_order_release);
+      }
+    }
+  });
+#ifdef MB_RENDER_TEST_HOOKS
+  tx_after_dispatch_fn dispatched = atomic_load_explicit(&mb_test_tx_after_dispatch, memory_order_acquire);
+  if (dispatched) dispatched(wid);
+#endif
+  if (dispatch_semaphore_wait(req->wait_sem, dl) == 0) {
+    id<CAMetalDrawable> d = req->drawable;
+    req->drawable = nil;
+    atomic_store_explicit(&gate->busy, 0, memory_order_release);
+    return d;
+  }
+  int exp = 0;
+  if (atomic_compare_exchange_strong_explicit(&req->state, &exp, 2, memory_order_acq_rel, memory_order_acquire)) {
+    *out_timed_out = 1;
+    return nil;
+  }
+  // Worker already committed `req->drawable` with release ordering before winning `0 -> 1`.
+  id<CAMetalDrawable> d = req->drawable;
+  req->drawable = nil;
+  atomic_store_explicit(&gate->busy, 0, memory_order_release);
+  return d;
+}
+
 // Everything handed to present_q drawn, its state the caller's (the main thread's) till it hands more.
 static void present_drain(void) {
   gpu3d_batch_flush();
   if (present_q) dispatch_sync(present_q, ^{
                  });
+}
+
+// Bounded variant sharing a caller deadline. Takes a zero-dispatch fast path when `present_q` is idle.
+static int present_drain_bounded_until(uint64_t deadline_ns) {
+  if (!present_q) return 1;
+  if (!present_frames_busy() && atomic_load_explicit(&present_q_active, memory_order_acquire) == 0) return 1;
+  uint64_t now = tx_now_ns();
+  if (now >= deadline_ns) return 0;
+  dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(deadline_ns - now));
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_signal(done);
+  });
+  return dispatch_semaphore_wait(done, dl) == 0 ? 1 : 0;
+}
+
+static int present_drain_bounded(int wait_ms) {
+  if (!present_q) return 1;
+  if (!present_frames_busy() && atomic_load_explicit(&present_q_active, memory_order_acquire) == 0) return 1;
+  return present_drain_bounded_until(tx_deadline_after_ms(wait_ms));
 }
 
 // Cached Display P3 colorspace for opt-in wide-gamut layers and offscreen PNG exports.
@@ -566,12 +826,11 @@ static os_unfair_lock ps_acc_mu = OS_UNFAIR_LOCK_INIT;
 //   win_ps_said   what Metal's threads said of them (presented and completed handlers), each slot its own atomics
 //   win_ps_seq    the frames' numbers, never begun again for a slot given to a new window: a completed handler late for
 //                 a frame of the window before names a number no frame of the new one has
-//   win_layer_id  each window's layer as an address alone (mb_render_init, 0 once let go of): a presented handler finds
-//                 its window by it with an atomic read, never touching render_wins
+//   win_layer_id  each window's layer as an address alone (defined above; mb_render_init, 0 once let go of): a presented
+//                 handler finds its window by it with an atomic read, never touching render_wins
 static MBPresentTracker win_ps[MB_WINS];
 static MBPresentSaid win_ps_said[MB_WINS];
 static int64_t win_ps_seq[MB_WINS];
-static _Atomic uintptr_t win_layer_id[MB_WINS];
 // (fires 150 ms after the last frame drawn with frames still kept, on the presenting queue: what the system said of the
 // last frames of a burst settled before the summary window is sealed, not only as the next frame is drawn). Armed only
 // as frames are kept and it is not armed already; a frame drawn meanwhile only notes its time (ps_last_drawn), and the
@@ -767,6 +1026,8 @@ __attribute__((constructor)) static void prepare(void) {
   for (int i = 0; i < MB_WINS; i++) mb_ps_said_clear(&win_ps_said[i]);
   present_q = dispatch_queue_create("invar.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                                            QOS_CLASS_USER_INTERACTIVE, 0));
+  tx_drawable_q = dispatch_queue_create(
+      "invar.tx_drawable", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INTERACTIVE, 0));
   ps_settle_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, present_q);
   dispatch_source_set_event_handler(ps_settle_timer, ^{
     ps_settle_all();
@@ -783,8 +1044,28 @@ __attribute__((constructor)) static void prepare(void) {
 void mb_render_init(CAMetalLayer *layer) {
   gpu3d_batch_flush();
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  int wid = (int)(rw - render_wins);
+  uintptr_t lid = (uintptr_t)(__bridge void *)layer;
+  if (wid >= 0 && wid < MB_WINS) {
+    uintptr_t prev_lid = atomic_load_explicit(&win_layer_id[wid], memory_order_relaxed);
+    __attribute__((objc_precise_lifetime)) MBTxDrawableGate *old_gate = nil;
+    os_unfair_lock_lock(&present_mu);
+    MBTxDrawableGate *cur = tx_drawable_gates[wid];
+    if (cur && cur->layer_id != lid) {
+      old_gate = cur;
+      tx_drawable_gates[wid] = nil;
+    }
+    os_unfair_lock_unlock(&present_mu);
+    old_gate = nil;
+    if (prev_lid != lid) {
+      win_want_drawable_size[wid] = CGSizeZero;
+      win_drawable_size_pending[wid] = 0;
+      retry_with_tx[wid] = 0;
+    }
+  }
   mlayer = layer;
-  atomic_store_explicit(&win_layer_id[rw - render_wins], (uintptr_t)(__bridge void *)layer, memory_order_release);
+  atomic_store_explicit(&win_layer_id[wid], lid, memory_order_release);
+  if (!layer) return;
   layer.device = dev;
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   // frames are drawn into canvas (where glass copies out what is drawn so far) and copied into the drawable by a
@@ -804,12 +1085,29 @@ void mb_render_set_size(double w, double h, double scale) {
   vw = w;
   vh = h;
   vscale = scale;
+  int wid = (int)(rw - render_wins);
+  if (!mlayer) return;
   CGSize want = CGSizeMake(round(w * scale), round(h * scale));
   if (!CGSizeEqualToSize(mlayer.drawableSize, want)) {
-    // (not while the queue may be asking the layer for a drawable)
-    present_drain();
-    mlayer.drawableSize = want;
-    shown_ok = 0;
+    if (partial_checking()) {
+      present_drain();
+      mlayer.drawableSize = want;
+      shown_ok = 0;
+      if (wid >= 0 && wid < MB_WINS) win_drawable_size_pending[wid] = 0;
+      return;
+    }
+    uint64_t dl = tx_deadline_after_ms(tx_drawable_wait_ms);
+    if (!tx_gate_busy(wid) && present_drain_bounded_until(dl)) {
+      mlayer.drawableSize = want;
+      shown_ok = 0;
+      if (wid >= 0 && wid < MB_WINS) win_drawable_size_pending[wid] = 0;
+    } else if (wid >= 0 && wid < MB_WINS) {
+      win_want_drawable_size[wid] = want;
+      win_drawable_size_pending[wid] = 1;
+      shown_ok = 0;
+    }
+  } else if (wid >= 0 && wid < MB_WINS && win_drawable_size_pending[wid]) {
+    win_drawable_size_pending[wid] = 0;
   }
 }
 
@@ -1884,12 +2182,14 @@ __attribute__((weak)) void mb_host_gpu_failed(void) {}
 // another before it was drawn (the other's events are its), and its drawable about to be presented, on whatever thread
 // draws it: when the frame asked for a buffer of the ring (p0), had one (p1), asked for the drawable (p2) and had it
 // (p3), CACurrentMediaTime's seconds.
+#ifndef MB_TEST_LATENCY_OVERRIDES
 __attribute__((weak)) int mb_latency_built(void) { return -1; }
 __attribute__((weak)) void mb_latency_merged(int from, int to) { (void)from, (void)to; }
 __attribute__((weak)) void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, double p2,
                                                  double p3) {
   (void)d, (void)k, (void)p0, (void)p1, (void)p2, (void)p3;
 }
+#endif
 
 static void present_probe(double ring, double upload_s, double drawable, double encode_s) {
   if (present_probing < 0) {
@@ -1982,8 +2282,13 @@ void mb_render_forget(int wid) {
   // (what the screen did with its frames let go of on the presenting queue, which alone keeps them; no handler late for
   // one of its drawables finds the window again, nor writes into the table of the window given its slot)
   atomic_store_explicit(&win_layer_id[wid], 0, memory_order_release);
+  win_want_drawable_size[wid] = CGSizeZero;
+  win_drawable_size_pending[wid] = 0;
+  retry_with_tx[wid] = 0;
+  pending_drop_lat[wid] = -1;
+  pending_drop_lat_has[wid] = 0;
   if (present_q) {
-    dispatch_async(present_q, ^{
+    present_q_run_async(^{
       forget_wind_down(wid);
     });
   }
@@ -1991,10 +2296,12 @@ void mb_render_forget(int wid) {
   // each of its objects held by `gone` till after the lock, so nothing is freed under it)
   last_set(w, nil);
   {
-    enum { GONE_N = 4 + 2 + 1 + 2 * MB_AD_RB_N + 2 };
+    enum { GONE_N = 4 + 2 + 1 + 2 * MB_AD_RB_N + 2 + 1 };
     __attribute__((objc_precise_lifetime)) id gone[GONE_N];
     int g = 0;
     os_unfair_lock_lock(&present_mu);
+    gone[g++] = tx_drawable_gates[wid];
+    tx_drawable_gates[wid] = nil;
     gone[g++] = w->layer;
     gone[g++] = w->cv;
     gone[g++] = w->pending;
@@ -2117,6 +2424,9 @@ void mb_render_trim(void) {
   shown_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
   if (layer_trimmed) return;
+  int wid = (int)(rw - render_wins);
+  if (wid >= 0 && wid < MB_WINS && tx_gate_busy(wid)) return;
+  if (wid >= 0 && wid < MB_WINS) win_drawable_size_pending[wid] = 0;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   mlayer.drawableSize = CGSizeMake(1, 1);
@@ -2153,10 +2463,14 @@ void mb_render_trim_window(void) {
   canvas_ok = 0;
   shown_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
-  mlayer.drawableSize = CGSizeMake(1, 1);
-  [CATransaction commit];
+  int trim_wid = (int)(rw - render_wins);
+  if (trim_wid < 0 || trim_wid >= MB_WINS || !tx_gate_busy(trim_wid)) {
+    if (trim_wid >= 0 && trim_wid < MB_WINS) win_drawable_size_pending[trim_wid] = 0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mlayer.drawableSize = CGSizeMake(1, 1);
+    [CATransaction commit];
+  }
   // Release shared glass/blur scratch pyramids and transient ring buffers when no remaining visible
   // window is actively using adaptive glass at this size (e.g. a full-window overlay hiding while a
   // narrower static sidebar stays shown at 0 Hz, where frame-based glass_idle_tick never advances).
@@ -2210,7 +2524,8 @@ static int present_frames_busy(void) {
 void mb_render_after_present(void (*cb)(void *), void *ctx) {
   if (!cb) return;
   if (present_q) {
-    if (!present_frames_busy() && atomic_load_explicit(&inflight_out, memory_order_acquire) > 0) {
+    if (!present_frames_busy() &&
+        (atomic_load_explicit(&inflight_out, memory_order_acquire) > 0 || any_tx_gate_busy())) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), present_q, ^{
         dispatch_async(dispatch_get_main_queue(), ^{
           cb(ctx);
@@ -2235,6 +2550,7 @@ void mb_render_after_present(void (*cb)(void *), void *ctx) {
 // still out.
 int mb_render_try_trim_window(void) {
   if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return 1;
+  if (tx_gate_busy((int)(rw - render_wins))) return 0;
   if (present_frames_busy()) return 0;
   if (atomic_load_explicit(&inflight_out, memory_order_acquire) > 0) return 0;
   mb_render_trim_window();
@@ -2532,6 +2848,52 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   return 0;
 }
 
+// Main-thread fast-drop when `present_q` or `tx_drawable_q` is still busy: resets dirty/shown state so the retry
+// frame draws whole instead of splicing stale canvas with newer `last_buf`. Leaves `cv_ok` untouched because an
+// in-flight `present_job` on `present_q` may still be reading or writing it.
+static int tx_busy_drop_frame(MBRenderWin *w) {
+  MB_TEST_WHY("  window %d: dropped, tx busy\n", (int)(w - render_wins));
+  w->win_shown_ok = 0;
+  w->said.told = 1;
+  w->said.whole = 1;
+  atomic_store(&w->missed, 1);
+  atomic_fetch_add_explicit(&present_busy, 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
+  int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+  gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
+  return 0;
+}
+
+// Shared early-abort cleanup for `draw_frame_tx` after `draw_parts` may have armed `w->ad_rb_cur` / `ccb_join`.
+// Detaches the readback slot synchronously and hands its busy token to `ccb_join` so the slot is released only after
+// the already-committed canvas command buffer finishes (safe even if `mb_render_forget` clears the token first).
+static int abort_frame_with_join(MBRenderWin *w, MBFrameJoin *ccb_join, NSString *err, int why, int oom) {
+  atomic_uint *rb_busy = NULL;
+  unsigned rb_tok = 0;
+  if (w && w->ad_rb_cur >= 0) {
+    rb_busy = ad_rb_busy_slot(w, w->ad_rb_cur);
+    rb_tok = w->ad_rb_cur_tok;
+    w->ad_rb_cur = -1;
+    w->ad_rb_cur_tok = 0;
+    w->ad_track_mask = 0;
+  }
+  if (ccb_join) {
+    dispatch_semaphore_t sem = inflight;
+    ccb_join->frame_done = ^(const MBFrameDone *fd) {
+      (void)fd;
+      if (rb_busy) ad_rb_give(rb_busy, rb_tok);
+      if (sem) {
+        dispatch_semaphore_signal(sem);
+        atomic_fetch_sub_explicit(&inflight_out, 1, memory_order_release);
+      }
+    };
+    mb_frame_join_record_pcb(ccb_join, MTLCommandBufferStatusError, err, 0.0, 0, 0.0);
+    return drop_frame(w, 0, oom, why);
+  }
+  if (rb_busy) ad_rb_give(rb_busy, rb_tok);
+  return drop_frame(w, 1, oom, why);
+}
+
 // Frame `fr` drawn for window `w` and presented: on present_q, or on the main thread once the queue is drained (`tx`:
 // presented with the main thread's Core Animation transaction, once its commands are scheduled, as Core Animation
 // asks; `check`: INVAR_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
@@ -2666,7 +3028,7 @@ static void mb_frame_join_complete_ccb(MBFrameJoin *join, int wid, id<MTLCommand
   mb_frame_join_record_ccb(join, st, err, g_sec, bad);
 }
 
-static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
+static int draw_frame_tx(MBRenderWin *w, MBFrame *fr, int tx, int check, int set_opaque, uint64_t deadline_ns) {
   // (a settle step's frame once all its glass has settled, read back as such since it was asked for: nothing of it
   // would differ from the frame on the screen, so nothing is drawn, the settling ended)
   if (fr->is_settle && w->cv_ok && !atomic_load(&w->gpu_failed) && !atomic_load(&w->missed) && ad_settled(w)) {
@@ -2682,6 +3044,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   int track = MB_PS_SHOWN && !tx && fr->held_till <= 0 && fr->top_hz > 60.0;
   int64_t cpu0 = track ? ps_cpu_ns() : -1;
   int ps_wid = (int)(w - render_wins);
+  if (!tx && tx_gate_busy(ps_wid)) return drop_frame(w, 0, 0, DROP_BUSY);
   // Poll earlier frames on the presenting queue even if this frame won't be tracked.
   if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
@@ -2808,14 +3171,27 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // this one's place meanwhile: mb_render_present_busy_of. A frame drawn in the main thread's transaction is not)
   if (!tx) atomic_store_explicit(&w->waiting_drawable, 1, memory_order_release);
   MB_TEST_AT(MB_TEST_DRAWABLE);
-  id<CAMetalDrawable> drawable = [w->layer nextDrawable];
+  int tx_timed_out = 0;
+  id<CAMetalDrawable> drawable = nil;
+  if (tx && !partial_checking()) {
+    uint64_t dl = deadline_ns ? deadline_ns : tx_deadline_after_ms(tx_drawable_wait_ms);
+    drawable = tx_acquire_drawable(w, ps_wid, dl, &tx_timed_out);
+  } else {
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add_explicit(&mb_test_drawable_calls, 1, memory_order_relaxed);
+#endif
+    drawable = [w->layer nextDrawable];
+  }
   if (!tx) atomic_store_explicit(&w->waiting_drawable, 0, memory_order_release);
 #ifdef MB_RENDER_TEST_HOOKS
   if (drawable && atomic_load(&mb_test_no_drawable) > 0 && atomic_fetch_sub(&mb_test_no_drawable, 1) > 0) drawable = nil;
 #endif
   double p3 = CACurrentMediaTime();
   id<MTLCommandBuffer> pcb = [queue commandBuffer];
-  if (!pcb) return drop_frame(w, 1, 0, DROP_RESOURCE);
+#ifdef MB_RENDER_TEST_HOOKS
+  if (pcb && atomic_load(&mb_test_pcb_nil) > 0 && atomic_fetch_sub(&mb_test_pcb_nil, 1) > 0) pcb = nil;
+#endif
+  if (!pcb) return abort_frame_with_join(w, ccb_join, @"commandBuffer returned nil", DROP_RESOURCE, 0);
   if (at_texs) os_unfair_lock_lock(texs_held = &frame_texs_mu);
   if (drawable && direct) {
     encode(pcb, drawable.texture, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
@@ -2829,12 +3205,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       fr->texs_state = MB_TEXS_NEEDED;
       os_unfair_lock_unlock(&present_mu);
       // (resized in that very wait and a layer of it written: not shown with the newer picture, a new frame asked for)
-      if (gone) return drop_frame(w, 1, 0, DROP_BUSY);
+      if (gone) return abort_frame_with_join(w, ccb_join, @"frame superseded during resize", DROP_BUSY, 0);
       if (defer_ring) {
         double start = CACurrentMediaTime();
         buf = ring_put(fr->inst, count, r, g, b, (float)ga);
         late_upload = CACurrentMediaTime() - start;
-        if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
+        if (!buf) return abort_frame_with_join(w, ccb_join, @"ring buffer allocation failed", DROP_RESOURCE, 1);
       }
       ensure_canvas(w, dw, dh);
       if (w->cv) {
@@ -2881,7 +3257,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
             buf = ring_put_parts(fr->inst, count, sx, sy, x0, y0, x1, y1, r, g, b, (float)ga, &kept);
           }
           late_upload = CACurrentMediaTime() - start;
-          if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
+          if (!buf) return abort_frame_with_join(w, ccb_join, @"ring buffer allocation failed", DROP_RESOURCE, 1);
           donor_plan_ok = donor_elig_n = donor_delegated_count = 0;
           donor_plan_ready = 1;
           damage_pins.mask = 0;
@@ -2909,7 +3285,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else if (!drawable) {
     MB_TEST_WHY("  window %d: no drawable after %.1f ms\n", (int)(w - render_wins), (p3 - p2) * 1e3);
-    if (single_cb_partial) w->cv_ok = 0;
+    if (single_cb_partial || tx || tx_timed_out) w->cv_ok = 0;
     slots_invalidate();
     atomic_store(&w->missed, 1);
     int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
@@ -3031,8 +3407,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
 #endif
   if (texs_held) MB_TEST_AT(MB_TEST_READING);
   if (drawable && tx) {
+    if (set_opaque >= 0) w->layer.opaque = (BOOL)set_opaque;
     [pcb commit];
     [pcb waitUntilScheduled];
+#ifdef MB_RENDER_TEST_HOOKS
+    tx_present_hook_fn ph = atomic_load_explicit(&mb_test_tx_present, memory_order_acquire);
+    if (ph) ph(w->layer, ps_wid);
+#endif
     [drawable present];
   } else {
     // (the first of those held till one time is presented for it, and the next wait behind it: of two for one time the
@@ -3100,6 +3481,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_through_n = 0;
   at_clear_bg = 0;
   return drawable != nil;
+}
+
+static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
+  return draw_frame_tx(w, fr, tx, check, -1, 0);
 }
 
 #ifdef MB_RENDER_TEST_HOOKS
@@ -3227,17 +3612,55 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   // None made while the window is held (mb_render_hold) is shown with it for that: a transaction knows no time, and what
   // it puts elsewhere under the canvas looks till then as it did. The next ones are, which lets go of those that still
   // wait then: the layer shows one a refresh, so that they and all after them would be seen a refresh late.
-  double now = CACurrentMediaTime(), held_till = mb_render_held_till((int)(rw - render_wins));
+  int wid = (int)(rw - render_wins);
+  int bounded_tx = !partial_checking();
+  uint64_t tx_deadline_ns = bounded_tx ? tx_deadline_after_ms(tx_drawable_wait_ms) : 0;
+  double now = CACurrentMediaTime(), held_till = mb_render_held_till(wid);
+  double prev_with_tx_at = rw->with_tx_at;
+  int retry_tx_now = (wid >= 0 && wid < MB_WINS && retry_with_tx[wid]) ? 1 : 0;
   if (held_till > 0) moved = 0, rw->with_tx_at = held_till;
   else if (tx_now || moved) rw->with_tx_at = now;
   else if (has_hole && now - rw->with_tx_at < tx_rest_s) moved = 1;
-  int with_views = (moved || opaque_changed || spin_changed) && !tx_now;
+  int with_views = (moved || opaque_changed || spin_changed || (retry_tx_now && held_till <= 0)) && !tx_now;
+  // Apply any deferred `drawableSize` change before either the tx or async path draws; if the layer or queue is still
+  // busy within the shared frame budget, fast-drop cleanly and never draw against a stale drawableSize.
+  if (wid >= 0 && wid < MB_WINS && win_drawable_size_pending[wid]) {
+    int ready = 0;
+    if (!bounded_tx) {
+      present_drain();
+      ready = 1;
+    } else if (!tx_gate_busy(wid) && present_drain_bounded_until(tx_deadline_ns)) {
+      ready = 1;
+    }
+    if (ready) {
+      mlayer.drawableSize = win_want_drawable_size[wid];
+      dsz = mlayer.drawableSize;
+      shown_ok = 0;
+      win_drawable_size_pending[wid] = 0;
+    } else {
+      int cur_lat = drop_lat_take(wid, mb_latency_built());
+      drop_lat_save(wid, cur_lat);
+      if (tx_now || with_views || retry_tx_now) retry_with_tx[wid] = 1;
+      rw->with_tx_at = prev_with_tx_at;
+      tx_busy_drop_frame(rw);
+      keep_last(count, r, g, b, has_ext_tex, sf);
+      shown_ok = 0;
+      shown_w = vw;
+      shown_h = vh;
+      shown_scale = vscale;
+      shown_streams = streams;
+      ps_next_clear(rw);
+      through_n = 0;
+      mb_text_flush_ahead();
+      return 0;
+    }
+  }
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
   // (a receipt's frame is presented even if it is the one shown: what it tells is a present of its own)
-  if (!spin_changed && !opaque_changed && !receipt && same_as_shown_tx(f, count, r, g, b, tx_now)) {
+  if (!spin_changed && !opaque_changed && !receipt && !retry_tx_now && same_as_shown_tx(f, count, r, g, b, tx_now)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;
@@ -3306,24 +3729,45 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   memcpy(rw->last_through_tid, through_tid, sizeof through_tid);
   fr->atlas_seq = atlas_seq;
   rw->last_atlas_seq = fr->atlas_seq;
-  fr->lat = mb_latency_built();
+  fr->lat = drop_lat_take(wid, mb_latency_built());
   through_n = 0;
   int result = 0;
   if (tx_now || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
     @autoreleasepool {
-      present_drain();
-      if (opaque_changed) mlayer.opaque = want_opaque;
-      if (with_views) mlayer.presentsWithTransaction = YES;
-      fr->inst = f;
-      int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
-      fr->inst = NULL;
-      if (with_views) mlayer.presentsWithTransaction = NO;
-      keep_last(count, r, g, b, has_ext_tex, sf);
-      shown_ok = had;
-      result = had;
+      if (bounded_tx && (tx_gate_busy(wid) || !present_drain_bounded_until(tx_deadline_ns))) {
+        drop_lat_save(wid, fr->lat);
+        if (wid >= 0 && wid < MB_WINS) retry_with_tx[wid] = 1;
+        rw->with_tx_at = prev_with_tx_at;
+        tx_busy_drop_frame(rw);
+        keep_last(count, r, g, b, has_ext_tex, sf);
+        shown_ok = 0;
+        result = 0;
+      } else {
+        if (!bounded_tx) present_drain();
+        if (with_views) mlayer.presentsWithTransaction = YES;
+        fr->inst = f;
+        int had = draw_frame_tx(rw, fr, mlayer.presentsWithTransaction, 1,
+                                opaque_changed ? (want_opaque ? 1 : 0) : -1, tx_deadline_ns);
+        fr->inst = NULL;
+        if (with_views) mlayer.presentsWithTransaction = NO;
+        keep_last(count, r, g, b, has_ext_tex, sf);
+        if (!had) {
+          drop_lat_save(wid, fr->lat);
+          if (wid >= 0 && wid < MB_WINS) retry_with_tx[wid] = 1;
+          rw->with_tx_at = prev_with_tx_at;
+          rw->said.told = 1;
+          rw->said.whole = 1;
+        } else if (wid >= 0 && wid < MB_WINS) {
+          if (retry_tx_now) rw->with_tx_at = fmax(rw->with_tx_at, CACurrentMediaTime());
+          retry_with_tx[wid] = 0;
+        }
+        shown_ok = had;
+        result = had;
+      }
     }
   } else {
+    if (wid >= 0 && wid < MB_WINS && retry_tx_now) retry_with_tx[wid] = 0;
     result = 1;
     if (has_ext_tex) frame_texs(&fr->texs, f, count);
     // (the frame's floats handed over as they are, the window's last frame's buffer, read only: nothing copied)
@@ -3362,7 +3806,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
       fprintf(stderr, "invar.trace replaced wid=%d merged=%d\n", (int)(w - render_wins), merged);
     was = nil;
     if (merged >= 0) mb_latency_merged(merged, lat);
-    if (go) dispatch_async(present_q, ^{
+    if (go) present_q_run_async(^{
       present_job(w);
     });
   }
@@ -3430,7 +3874,7 @@ int mb_render_adaptive_step(int wid) {
   @autoreleasepool {
     if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
     MBRenderWin *w = &render_wins[wid];
-    if (!w->inst || !w->layer) return 0;
+    if (!w->inst || !w->layer || !w->win_shown_ok || win_drawable_size_pending[wid]) return 0;
     if (!atomic_load(&w->ad_settling)) {
       if (atomic_load(&w->ad_has_adaptive)) {
         os_unfair_lock_lock(&present_mu);
@@ -3459,6 +3903,7 @@ int mb_render_adaptive_step(int wid) {
     fr->has_veil = 1;
     fr->is_settle = 1;
     fr->handed_at = CACurrentMediaTime();
+    fr->held_till = mb_render_held_till(wid);
     fr->ps_gen = w->ps_gen;
     fr->parts = sd;
     fr->through_n = w->last_through_n;
@@ -3485,7 +3930,7 @@ int mb_render_adaptive_step(int wid) {
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
     was = nil;
-    if (go) dispatch_async(present_q, ^{
+    if (go) present_q_run_async(^{
       present_job(w);
     });
     return 1;
@@ -4438,7 +4883,12 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
   if (!mb_render_spin_ready(inst, count)) return 0;
   int32_t ok = 0;
   @autoreleasepool {
-    present_drain();
+    gpu3d_batch_flush();
+    if (!partial_checking()) {
+      if (!present_drain_bounded(tx_drawable_wait_ms)) return -1;
+    } else {
+      present_drain();
+    }
     if (!atlas_flush(UINT64_MAX, 0)) return 0;
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                 width:(NSUInteger)pw
@@ -5090,10 +5540,8 @@ static void atlas_ops_kick(void) {
   int owed = atlas_ops_owed;
   uint64_t upto = atlas_seq;
   os_unfair_lock_unlock(&present_mu);
-  if (owed > 0 && present_q) dispatch_async(present_q, ^{
-    @autoreleasepool {
-      atlas_flush(upto, 0);
-    }
+  if (owed > 0 && present_q) present_q_run_async(^{
+    atlas_flush(upto, 0);
   });
 }
 

@@ -147,6 +147,8 @@ static int go_back(int wid);
 @property(nonatomic) double drawnFor;
 // a window of the run beside the first, out of sight till its first frame is drawn (win_open: held_shown)
 @property(nonatomic) BOOL held;
+// whether the view's latest frame called mb_host_present and the renderer returned 0 (timed out / busy)
+@property(nonatomic) BOOL lastPresentFailed;
 // whether the canvas currently owns pointer hover (cleared when moving onto an embedded native view,
 // non-canvas window chrome, or outside the window)
 @property(nonatomic) BOOL canvasHovered;
@@ -1225,6 +1227,7 @@ static BOOL app_wants;             // the app (or the host for it) asked for a f
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
 static MBView *frame_view;         // the view whose frame is currently being built (nil outside a frame)
 static BOOL frame_presented;       // whether the current frame asked the renderer to present
+static BOOL frame_present_failed;  // whether mb_host_present ran and returned 0 in the current frame
 static BOOL frame_tx;              // whether the current frame has an explicit CATransaction open
 static BOOL mac_backdrop_rect_owed(MBWinSlot *slot);
 static void mac_backdrop_rect_apply(MBWinSlot *slot);
@@ -2323,12 +2326,19 @@ static double record_t0 = -1;
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
   BOOL was = l.presentsWithTransaction;
   if (sync_present) l.presentsWithTransaction = YES;
+  BOOL was_failed = self.lastPresentFailed;
+  self.lastPresentFailed = NO;
   win_use(self.wid);
   [self drawFrameHereFor:target];
+  BOOL drew_failed = self.lastPresentFailed;
+  self.lastPresentFailed = was_failed;
   mb_text_window(NULL);
   win_use(back);
   if (sync_present) l.presentsWithTransaction = was;
-  if (first) held_shown(self);
+  if (first) {
+    if (!drew_failed) held_shown(self);
+    else [self requestFrame];
+  }
 }
 
 - (void)drawFrameHere {
@@ -2392,10 +2402,12 @@ static double record_t0 = -1;
   BOOL outer_in_app_frame = in_app_frame;
   MBView *outer_frame_view = frame_view;
   BOOL outer_frame_presented = frame_presented;
+  BOOL outer_frame_present_failed = frame_present_failed;
   BOOL outer_frame_tx = frame_tx;
   in_app_frame = YES;
   frame_view = self;
   frame_presented = NO;
+  frame_present_failed = NO;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends. Only where something
   // goes in it: native views, a drawable presented with the transaction (a held window's first frame, presentNow), or
@@ -2424,6 +2436,8 @@ static double record_t0 = -1;
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
   mb_spin_frame_end(outer_spin);
   building_for = outer_building_for;
+  BOOL drew_present_failed = frame_present_failed;
+  self.lastPresentFailed = drew_present_failed;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
   // the timer stopped now rather than coming for nothing; a paced window's wake kept a backstop: wake_rearm)
   if (!settle) wake_rearm();
@@ -2431,6 +2445,7 @@ static double record_t0 = -1;
   in_app_frame = outer_in_app_frame;
   frame_view = outer_frame_view;
   frame_presented = outer_frame_presented;
+  frame_present_failed = outer_frame_present_failed;
   frame_tx = outer_frame_tx;
   if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
   // (a receipt presented while the frame was built, in a loop run inside it: told once the outermost frame ends)
@@ -2448,7 +2463,7 @@ static double record_t0 = -1;
   }
   // Only clear revealing if it was already armed before mb_cb.frame: if the callback itself called
   // mb_host_window_set_visible(wid, 1), keep revealing armed for the next frame that actually presents it.
-  if (was_revealing && drawn_slot) drawn_slot.revealing = NO;
+  if (was_revealing && drawn_slot && !drew_present_failed) drawn_slot.revealing = NO;
   if (!embed_mode) {
     if (self.wid == 0) window_shown_now();
     update_commit_health_once();
@@ -12825,7 +12840,10 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     else own_tx = YES;
   }
   if (frame_view == v) frame_presented = YES;
-  int presented = mb_render_present_frame(buf, count, r, g, b, receipt, mb_spin_tx_dirty(win_active) || owed);
+  int presented = mb_render_present_frame(buf, count, r, g, b, receipt,
+                                          mb_spin_tx_dirty(win_active) || owed || (slot && slot.revealing));
+  mb_spin_on_present(win_active, presented);
+  if (frame_view == v) frame_present_failed = (presented == 0);
   if (owed && presented) mac_backdrop_rect_apply(slot);
   if (win_active == 0 && main_starting) {
     main_presented = presented != 0;

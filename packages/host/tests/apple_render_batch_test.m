@@ -7455,10 +7455,11 @@ int main(int argc, char **argv) {
     for (int k = 0; k < MB_KINDS; k++) CHECK(atomic_load(&kpipe_state[k]) == 0 && kpipe[k] == nil);
     CHECK(shader_lib != nil);
     // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
-    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 50ms / 1500ms).
     layer.allowsNextDrawableTimeout = NO;
     inflight_wait_frame_ms = 10000;
     inflight_wait_tx_ms = 10000;
+    tx_drawable_wait_ms = 10000;
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     count_encoders();
