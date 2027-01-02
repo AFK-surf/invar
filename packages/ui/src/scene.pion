@@ -2971,6 +2971,8 @@ fn Ctx::emit_text_lines_core(
   k : Int,
   mono_face : Bool,
   sets : Array[WordsSet],
+  direct~ : Bool = false,
+  direct_y~ : Double = 0.0,
 ) -> Unit {
   let n = s.count()
   let lines = tl.lines.line_start.length()
@@ -3013,9 +3015,10 @@ fn Ctx::emit_text_lines_core(
   let white_a = (255.0 / 255.0 * a_eff).to_float()
   let sl = glyph_scale_slot_peek(sc_z)
   // Reserve conservatively for visible lines only (no over-allocation on tall offscreen paragraphs).
+  let clip_dy = if direct { direct_y } else { 0.0 }
   let mut vis_cap = 0
   for l in 0..<lines {
-    let top = oy + l.to_double() * line_h
+    let top = clip_dy + oy + l.to_double() * line_h
     if !(top > cy1 || top + line_h < cy0) {
       vis_cap = vis_cap + (line_end[l] - line_start[l])
     }
@@ -3038,6 +3041,7 @@ fn Ctx::emit_text_lines_core(
   let origin_x = glyph_origin_x.v
   let carried_x = glyphs_carried[0]
   let m_x = carried_x - origin_x
+  let out_x = if direct { 0.0 } else { m_x }
   let same_x_assoc = (origin_x == 0.0 || carried_x == 0.0) && sc > 0.0
   let pad = s.extra.pad
   let mut a = self.inst
@@ -3048,20 +3052,37 @@ fn Ctx::emit_text_lines_core(
   let has_lead = !lead.is_empty()
   let glyphs = text_cache.glyphs
   let mut first = -1
+  let mut sq_clip = clip_tier(k) == 0
+  if sq_clip {
+    for j in 8..<clip_n {
+      if clip_stack[k + j].to_bits() != 0L {
+        sq_clip = false
+        break
+      }
+    }
+  }
+  let c0f = clip_stack[k].to_float()
+  let c1f = clip_stack[k + 1].to_float()
+  let c2f = clip_stack[k + 2].to_float()
+  let c3f = clip_stack[k + 3].to_float()
+  let c01 = (c0f.to_bits().to_int64() & 0xffffffffL) | ((c1f.to_bits().to_int64() & 0xffffffffL) << 32)
+  let c23 = (c2f.to_bits().to_int64() & 0xffffffffL) | ((c3f.to_bits().to_int64() & 0xffffffffL) << 32)
+  let mut has_last_ox = false
   let mut last_ox = 0.0
   let mut last_ox_div = 0.0
   let mut mono = text_cache.atlas
   let mut last_mono_plot = -1
   let mut ready_hits = 0
   let mut no_glyph_hits = 0
-  let row_t = (oy - carried_y) * sc
+  let row_t = (if direct { direct_y } else { oy - carried_y }) * sc
   let row_tp = row_t.round()
   for l in 0..<lines {
     let ls = line_start[l]
     let le = line_end[l]
     let lf = l.to_double()
     let top = oy + lf * line_h
-    if top > cy1 || top + line_h < cy0 {
+    let top_w = clip_dy + top
+    if top_w > cy1 || top_w + line_h < cy0 {
       if row_band.v is Some(_) {
         for c in ls..<le {
           if keys[c] >= 0 {
@@ -3075,7 +3096,8 @@ fn Ctx::emit_text_lines_core(
     let x_line = ox + dx
     let base = lf * line_h + ascent
     let unplaced_base = top + ascent
-    let row_base_px = row_tp + (row_t - row_tp + base * sc + 0.5 + tie_slack).floor()
+    let row_base = if direct { unplaced_base } else { base }
+    let row_base_px = row_tp + (row_t - row_tp + row_base * sc + 0.5 + tie_slack).floor()
     let mut has_last_oy = false
     let mut last_oy = 0.0
     let mut last_gy = 0.0
@@ -3130,11 +3152,12 @@ fn Ctx::emit_text_lines_core(
         continue
       }
       let gx0 = if same_x_assoc {
-        if first < 0 || last_ox.reinterpret_as_int64() != g.ox.reinterpret_as_int64() {
+        if !has_last_ox || last_ox.reinterpret_as_int64() != g.ox.reinterpret_as_int64() {
+          has_last_ox = true
           last_ox = g.ox
           last_ox_div = (g.ox * sc).round() / sc
         }
-        col_px / sc + last_ox_div + m_x
+        col_px / sc + last_ox_div + out_x
       } else {
         glyph_x(pen, g.ox, sc)
       }
@@ -3179,7 +3202,37 @@ fn Ctx::emit_text_lines_core(
         a_cap = a.length() / inst_size
       }
       let b = i * inst_size
-      if first < 0 {
+      if sq_clip && inst_size == 64 {
+        unsafe {
+          let pb = ptr_offset(fixed_array_data_ptr(a), b.to_int64() * 4L)
+          ptr_write_i64(pb, 16L, 0L)
+          ptr_write_i64(pb, 24L, 0L)
+          ptr_write_i64(pb, 64L, c01)
+          ptr_write_i64(pb, 72L, c23)
+          ptr_write_i64(pb, 80L, 0L)
+          ptr_write_i64(pb, 88L, 0L)
+          ptr_write_i64(pb, 96L, 0L)
+          ptr_write_i64(pb, 104L, 0L)
+          ptr_write_i64(pb, 112L, 0L)
+          ptr_write_i64(pb, 120L, 0L)
+          ptr_write_i64(pb, 128L, 0L)
+          ptr_write_i64(pb, 136L, 0L)
+          ptr_write_i64(pb, 144L, 0L)
+          ptr_write_i64(pb, 152L, 0L)
+          ptr_write_i64(pb, 160L, 0L)
+          ptr_write_i64(pb, 168L, 0L)
+          ptr_write_i64(pb, 176L, 0L)
+          ptr_write_i64(pb, 184L, 0L)
+          ptr_write_i64(pb, 192L, 0L)
+          ptr_write_i64(pb, 200L, 0L)
+          ptr_write_i64(pb, 208L, 0L)
+          ptr_write_i64(pb, 216L, 0L)
+          ptr_write_i64(pb, 224L, 0L)
+          ptr_write_i64(pb, 232L, 0L)
+          ptr_write_i64(pb, 240L, 0L)
+          ptr_write_i64(pb, 248L, 0L)
+        }
+      } else if first < 0 {
         emit_text_first_clip(a, b, k)
         first = b
       } else {

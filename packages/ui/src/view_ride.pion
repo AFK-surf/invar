@@ -4657,9 +4657,25 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
   let (h0, h2) = nav_flat_strip(l.id, self.clock, h0, h2)
   self.flat_from(l.k0)
   let s = self.inst
-  for i in 0..<n {
-    let b = (l.k0 + i) * inst_size
-    list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+  if l.dx == 0.0 && l.dy == 0.0 {
+    if !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0) {
+      let h0f = h0.to_float()
+      let h1f = h1.to_float()
+      let h2f = h2.to_float()
+      let h3f = h3.to_float()
+      for i in 0..<n {
+        let b = (l.k0 + i) * inst_size
+        if !(s[b + 16] > h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] > h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] < h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] < h3f) { s[b + 19] = h3f }
+      }
+    }
+  } else {
+    for i in 0..<n {
+      let b = (l.k0 + i) * inst_size
+      list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+    }
   }
   // Deferred edits address the instances by their original index.
   let spans = self.shape_tile_spans

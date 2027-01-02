@@ -68,7 +68,8 @@ fn direct_churn_frames(scale : Double, enabled : Bool) -> Array[Scene] {
       for i in 0..<3 {
         debug_assert(view_blocks.contains(ids[i]) != direct, "scale \{scale}, frame \{f}, leaf \{i}, direct \{direct}")
       }
-      debug_assert(view_blocks.contains(ids[3]) && view_blocks.contains(ids[4]), "overflow and wrapping need blocks")
+      debug_assert(view_blocks.contains(ids[3]), "overflow needs block")
+      debug_assert(view_blocks.contains(ids[4]) != direct, "scale \{scale}, frame \{f}, wrapped leaf direct \{direct}")
       debug_assert(view_blocks.contains(ids[5]) && view_blocks.contains(ids[6]), "edges and parents need blocks")
       debug_assert(still is Some(a) && view_blocks.get(ids[7]) is Some(b) && physical_equal(a, b), "static block reused")
       if direct {
@@ -381,10 +382,10 @@ test "direct churn: ineligible text cools down before ground emission and late m
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(col : view::View) {
       col.size(160.0, 120.0)
-      col.box(fn(wraps : view::View) {
-        ids.push(wraps.id())
-        wraps.size(120.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } })
-        wraps.words(fn() { if beat.get() % 2 == 0 { "wrap 1" } else { "wrap 2" } }, look=view::WordsLook::of(11.0, wrap=true))
+      col.box(fn(trimmed : view::View) {
+        ids.push(trimmed.id())
+        trimmed.size(120.0, 24.0).ground(fn() { if beat.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } })
+        trimmed.words(fn() { if beat.get() % 2 == 0 { "trim 1" } else { "trim 2" } }, look=view::WordsLook::of(11.0, wrap=true)).words_trim(true)
       })
       col.box(fn(wide : view::View) {
         ids.push(wide.id())
@@ -409,7 +410,7 @@ test "direct churn: ineligible text cools down before ground emission and late m
   beat.set(2)
   t.frame(ms=16.0)
   let now = view_change_paint.v
-  debug_assert(view_changes.get(ids[0]) is Some(c) && c.again > now, "wrapping text should cool down")
+  debug_assert(view_changes.get(ids[0]) is Some(c) && c.again > now, "trimmed text should cool down")
   debug_assert(view_changes.get(ids[1]) is Some(c) && c.again > now, "overflowing text should cool down")
   debug_assert(view_changes.get(ids[2]) is Some(c) && c.again == 0, "transient glyph miss should not cool down")
   beat.set(3)
@@ -594,4 +595,217 @@ test "direct churn: a leaf drawn directly, then its card shrunk as it moves, mov
 
 test "direct churn: a picture of another tree taken before a leaf drawn directly moves leaves it as its block would" {
   direct_lifted_matches(1.0, true, "a picture taken")
+}
+
+fn direct_wrapped_scroll_frames(scale : Double, scroll_y : Double, inner_clip : Bool, enabled : Bool) -> (Array[Scene], Array[Bool], Array[Bool]) {
+  let width = signals::signal(180.0)
+  let scroll = view::Scroll::list()
+  let ids : Array[view::NodeId] = []
+  let para = "The quick brown fox jumps over the lazy dog again and again so it wraps cleanly across several lines while column width changes every frame."
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(260.0, 120.0).scroll_y(fn(sc) {
+      sc.box(fn(col) {
+        col.as_col().pad_all(8.0).gap_px(6.0).width(fn() { Some(width.get()) })
+        if inner_clip {
+          col.box(fn(clip_box) {
+            clip_box.width(fn() { Some(width.get() - 16.0) }).height(64.0).clips(true)
+            clip_box.box(fn(pv) {
+              ids.push(pv.id())
+              pv.words(para, ink=0x112233FFL, look~)
+            })
+          })
+        } else {
+          for _ in 0..<3 {
+            col.box(fn(pv) {
+              ids.push(pv.id())
+              pv.words(para, ink=0x112233FFL, look~)
+            })
+          }
+        }
+      })
+    }, scroll~)
+  }, w=260.0, h=120.0, scale~, begun=fn() {
+    tester_as_device()
+    set_view_blocks_enabled(enabled)
+  })
+  if scroll_y != 0.0 {
+    scroll.put(scroll_y)
+    t.frame(ms=16.0)
+  }
+  let frames = [view_scene_last()]
+  let direct_seen : Array[Bool] = []
+  let blocks_seen : Array[Bool] = []
+  let widths = [170.0, 155.0, 140.0, 155.0, 170.0, 155.0, 140.0, 155.0, 155.0, 155.0]
+  for w in widths {
+    width.set(w)
+    t.frame(ms=16.0)
+    frames.push(view_scene_last())
+    direct_seen.push(view_drawn_directly(ids[0]))
+    blocks_seen.push(view_blocks.contains(ids[0]))
+  }
+  t.dispose()
+  (frames, direct_seen, blocks_seen)
+}
+
+fn direct_visible_insts(sc : Scene, w : Double, h : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    let kind = sc.inst[b + 5]
+    if kind == 13.0f {
+      continue
+    }
+    if list_leaf_outside(sc.inst, b, kind, w, h) {
+      continue
+    }
+    for j in 0..<inst_size {
+      out.push(sc.inst[b + j].reinterpret_as_int())
+    }
+  }
+  out
+}
+
+test "direct churn: wrapped text inside scroll_y bypasses blocks on reflow, matches bit-for-bit, and recovers on rest" {
+  for scale in [1.0, 1.5, 2.0, 3.0] {
+    for cfg in [(0.0, false), (28.0, false), (0.0, true)] {
+      let (sy, ic) = cfg
+      let (got, direct_seen, blocks_seen) = direct_wrapped_scroll_frames(scale, sy, ic, true)
+      let (want, _, _) = direct_wrapped_scroll_frames(scale, sy, ic, false)
+      for f in 0..<got.length() {
+        let gv = direct_visible_insts(got[f], 260.0, 120.0)
+        let wv = direct_visible_insts(want[f], 260.0, 120.0)
+        debug_assert(gv.length() > 0 && gv.length() == wv.length(), "wrapped scroll scale=\{scale} sy=\{sy} inner_clip=\{ic} f=\{f}: visible slots \{gv.length()} != \{wv.length()}")
+        for j in 0..<gv.length() {
+          if gv[j] != wv[j] {
+            panic("wrapped scroll scale=\{scale} sy=\{sy} inner_clip=\{ic} f=\{f} inst=\{j / inst_size} lane=\{j % inst_size}: \{gv[j]} != \{wv[j]}")
+          }
+        }
+      }
+      debug_assert(direct_seen[6] && !blocks_seen[6], "scale=\{scale} sy=\{sy} ic=\{ic}: reflow frame should draw directly")
+      debug_assert(direct_seen[7] && !blocks_seen[7], "scale=\{scale} sy=\{sy} ic=\{ic}: consecutive reflow frame should draw directly")
+      let last = direct_seen.length() - 1
+      debug_assert(blocks_seen[last] && !direct_seen[last], "scale=\{scale} sy=\{sy} ic=\{ic}: resting frame should restore ViewBlock")
+    }
+  }
+}
+
+test "direct churn: emit_text_lines_core direct=true matches direct=false under non-zero origin, clip, and cold glyph miss" {
+  clear_shapes()
+  let t = etf_tester()
+  let c = g()
+  let saved_scale = c.scale
+  let saved_gx = glyph_origin_x.v
+  let sample = "Line one wraps across enough words to produce multiple lines for direct origin and vertical clip parity checks."
+  let tl = layout_text(sample, 13.0, 400, 140.0, true, line=18.0)
+  debug_assert(tl.line_count() >= 3, "expected multiline layout")
+  for scale in [1.0, 1.5, 2.0] {
+    c.scale = scale
+    push_clip(0.0, 10.0, 220.0, 95.0)
+    let k = clip_top()
+    let ox = 24.5
+    let oy = 32.25
+    let n0 = c.ninst
+    glyph_origin_x.v = 0.0
+    c.emit_text_lines_core(tl.shaped, tl, tl.shaped.keys, ox, oy, 0x112233FFL, 1.0, -1.0, empty_unplaced_glyphs, k, false, empty_words_set)
+    let n1 = c.ninst
+    let want_n = n1 - n0
+    let want : Array[Int] = []
+    for i in (n0 * inst_size)..<(n1 * inst_size) {
+      want.push(c.inst[i].reinterpret_as_int())
+    }
+    c.ninst = n0
+    glyph_origin_x.v = ox
+    c.emit_text_lines_core(tl.shaped, tl, tl.shaped.keys, 0.0, 0.0, 0x112233FFL, 1.0, -1.0, empty_unplaced_glyphs, k, false, empty_words_set, direct=true, direct_y=oy)
+    let got_n = c.ninst - n0
+    debug_assert(got_n == want_n, "direct count \{got_n} != \{want_n} at scale=\{scale}")
+    for i in 0..<want.length() {
+      let g_i = c.inst[n0 * inst_size + i].reinterpret_as_int()
+      if g_i != want[i] {
+        panic("direct emit_text_lines_core mismatch scale=\{scale} slot=\{i}: \{g_i} != \{want[i]}")
+      }
+    }
+    c.ninst = n0
+    text_cache.glyphs.clear()
+    c.emit_text_lines_core(tl.shaped, tl, tl.shaped.keys, 0.0, 0.0, 0x112233FFL, 1.0, -1.0, empty_unplaced_glyphs, k, false, empty_words_set, direct=true, direct_y=oy)
+    debug_assert(c.ninst - n0 == want_n, "cold glyph miss should rasterize and emit all visible glyphs at scale=\{scale}")
+    c.ninst = n0
+    pop_clip()
+  }
+  c.scale = saved_scale
+  glyph_origin_x.v = saved_gx
+  etf_done(t)
+}
+
+test "direct churn: list_ride_flat zero-delta fast path matches inst_cut_to for zero and nonzero clips including NaN" {
+  let t = Tester::new(fn(_c) { () }, w=200.0, h=100.0, scale=1.0)
+  let c = g()
+  let saved_cull = view_cull_enabled.v
+  view_cull_enabled.v = false
+  let nan_f = (0.0 / 0.0).to_float()
+  let clips = [
+    (0.0, 0.0, 0.0, 0.0),
+    (10.0, 5.0, 80.0, 60.0),
+    (0.0, 12.25, 100.0, 99.75),
+  ]
+  for cl in clips {
+    let (h0, h1, h2, h3) = cl
+    let l = ListRiding::{
+      id: view::NodeId::{ at: -1, gen: -1 },
+      by: -1,
+      rev: 0,
+      k0: 0,
+      clips0: 0,
+      rings0: 0,
+      x: 0.0,
+      y: 0.0,
+      a: 1.0,
+      ux: 0.0,
+      uy: 0.0,
+      s: 1.0,
+      dx: 0.0,
+      dy: 0.0,
+      ax: 0.0,
+      ay: 0.0,
+      hc: [h0, h1, h2, h3],
+      cycle_marks: false,
+      clip: FixedArray::make(clip_n, 0.0),
+      spoiled: true,
+      anew: false,
+      layers: false,
+      fields: nav_page_no_fields,
+      slide_deferred: false,
+      nodes: 0,
+      kept: empty_ride_kept,
+      told: true,
+      pictures: empty_ride_spots,
+      cull: list_cull_none,
+    }
+    c.ensure_inst(2 * inst_size)
+    let want = FixedArray::make(2 * inst_size, 0.0f)
+    for i in 0..<(2 * inst_size) {
+      c.inst[i] = 0.0f
+      want[i] = 0.0f
+    }
+    c.inst[16] = 2.0f
+    c.inst[17] = 20.0f
+    c.inst[18] = 90.0f
+    c.inst[19] = 40.0f
+    c.inst[inst_size + 16] = nan_f
+    c.inst[inst_size + 17] = -0.0f
+    c.inst[inst_size + 18] = nan_f
+    c.inst[inst_size + 19] = 200.0f
+    c.inst.blit_to(want, len=2 * inst_size, src_offset=0, dst_offset=0)
+    inst_cut_to(want, 0, h0, h1, h2, h3)
+    inst_cut_to(want, inst_size, h0, h1, h2, h3)
+    c.ninst = 2
+    c.list_ride_flat(l, false, 2, l.clip, h0, h1, h2, h3)
+    for i in 0..<(2 * inst_size) {
+      if c.inst[i].reinterpret_as_int() != want[i].reinterpret_as_int() {
+        panic("list_ride_flat zero-delta mismatch clip=(\{h0},\{h1},\{h2},\{h3}) slot=\{i}: \{c.inst[i]} != \{want[i]}")
+      }
+    }
+  }
+  view_cull_enabled.v = saved_cull
+  t.dispose()
 }

@@ -3806,7 +3806,8 @@ static void ahead_let_go(MBAhead *a) {
 // The oldest asked no phase of which is being drawn now, let go with what of it is not begun; false where there is none
 // (the oldest of all is most often the one ahead_rest_q is at: passed over, or a glyph a frame is about to need would
 // not be asked at all while the phases of those before it are caught up with, as on a phone's few cores).
-// What of it was drawn and never taken, or never drawn, may be asked again.
+// Only phases never drawn (a.want) may be asked again; phases already drawn and never taken (a.have) stay marked in
+// subs_queued so repeatedly evicted offscreen prefetches do not re-trigger background Core Text draws every frame.
 static BOOL drop_oldest_drawn(void) {
   MBAhead *a = nil;
   pthread_mutex_lock(&ahead_lock);
@@ -3816,7 +3817,7 @@ static BOOL drop_oldest_drawn(void) {
       break;
     }
   }
-  uint8_t left = (uint8_t)(a.have | a.want);
+  uint8_t left = a.want;
   if (a) {
     a.gone = YES;
     a.drawn = nil;
@@ -4091,7 +4092,7 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
           continue;
         }
       }
-      uint8_t want = (uint8_t)(bit | (SUB_ALL & ~entry_at(k)->subs_queued));
+      uint8_t want = (uint8_t)(SUB_ALL & ~entry_at(k)->subs_queued);
       if (!ahead_ask(k, want, (uint8_t)(want & bit), asked)) continue;
     }
     ahead_go(asked, firsts);
