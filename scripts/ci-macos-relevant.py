@@ -190,8 +190,12 @@ WEB_SHADERS = (
 WEB_SHADERS_OTHER = (
     "web/pion_host_bridge.mjs",
     "web/pion_wasm_rt_web.mjs",
+    "web/pion_wasm_rt_web.min.mjs",
     "**/*.md",
 )
+CI_WORKFLOW = ".github/workflows/ci.yml"
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
+PION_SHA_LINE = re.compile(r"(  PION_SHA:[ \t]+)([0-9a-f]{40})([ \t]*)")
 # check-ios-host.sh is on that list for what it runs on the GPU while Chrome does: that alone has turned the Web check
 # red with apple-native green (#2930, #3080). A pull request that only adds registrations there (no deletions, a required
 # symbol, a build_one with its flags and no system framework or -F, a run_t, a comment) leaves the Web check out. Any
@@ -275,14 +279,73 @@ def only_registers(rec):
     )
 
 
+def only_pion_sha(rec):
+    """Does this record's complete single-hunk patch replace only a top-level env PION_SHA 40-hex value?"""
+    if not isinstance(rec, dict) or rec.get("status") != "modified" or rec.get("previous_filename") is not None:
+        return False
+    if (
+        type(rec.get("changes")) is not int or rec["changes"] != 2
+        or type(rec.get("additions")) is not int or rec["additions"] != 1
+        or type(rec.get("deletions")) is not int or rec["deletions"] != 1
+    ):
+        return False
+    patch = rec.get("patch")
+    if not isinstance(patch, str) or not patch:
+        return False
+    lines = patch.split("\n")
+    hm = HUNK_HEADER_RE.fullmatch(lines[0])
+    if hm is None:
+        return False
+    old_count = int(hm.group(2)) if hm.group(2) is not None else 1
+    new_count = int(hm.group(4)) if hm.group(4) is not None else 1
+    body = lines[1:]
+    if not body or any(line[:1] not in (" ", "-", "+") for line in body):
+        return False
+    if sum(1 for line in body if line[:1] in (" ", "-")) != old_count:
+        return False
+    if sum(1 for line in body if line[:1] in (" ", "+")) != new_count:
+        return False
+    changed = [(idx, line) for idx, line in enumerate(body) if line[:1] in ("+", "-")]
+    if len(changed) != 2:
+        return False
+    (i0, l0), (i1, l1) = changed
+    if i1 != i0 + 1 or l0[:1] != "-" or l1[:1] != "+":
+        return False
+    # Prove the changed line sits directly inside the top-level YAML env: mapping.
+    in_top_env = False
+    for k in range(i0 - 1, -1, -1):
+        ctx = body[k][1:]
+        if ctx == "env:":
+            in_top_env = True
+            break
+        if ctx == "" or ctx.startswith("#"):
+            continue
+        if ctx.startswith("  ") and not ctx.startswith(("   ", "  \t")):
+            continue
+        return False
+    if not in_top_env:
+        return False
+    m_old = PION_SHA_LINE.fullmatch(l0[1:])
+    m_new = PION_SHA_LINE.fullmatch(l1[1:])
+    if not (m_old and m_new):
+        return False
+    return (
+        m_old.group(1) == m_new.group(1)
+        and m_old.group(3) == m_new.group(3)
+        and m_old.group(2) != m_new.group(2)
+    )
+
+
 def parse_pr_files(text):
     """Every page of `gh api --paginate`, concatenated: returns (record count, paths incl. previous names, whether
-    check-ios-host.sh only registers programs)."""
+    check-ios-host.sh only registers programs, whether ci.yml appears once and only replaces top-level PION_SHA)."""
     dec = json.JSONDecoder()
     i, n = 0, len(text)
     count = 0
     paths = []
     registers = False
+    ci_workflow_count = 0
+    ci_workflow_only_pion_sha = True
     while True:
         while i < n and text[i].isspace():
             i += 1
@@ -297,9 +360,14 @@ def parse_pr_files(text):
             fn = rec.get("filename")
             if not isinstance(fn, str) or not fn.strip():
                 raise ValueError("a record has no filename")
+            fn_stripped = fn.strip()
             count += 1
-            paths.append(fn.strip())
-            registers = registers or (fn.strip() == IOS_HOST_SCRIPT and only_registers(rec))
+            paths.append(fn_stripped)
+            registers = registers or (fn_stripped == IOS_HOST_SCRIPT and only_registers(rec))
+            if fn_stripped == CI_WORKFLOW:
+                ci_workflow_count += 1
+                if not only_pion_sha(rec):
+                    ci_workflow_only_pion_sha = False
             prev = rec.get("previous_filename")
             if rec.get("status") == "renamed" and (not isinstance(prev, str) or not prev.strip()):
                 raise ValueError("a renamed record has no previous_filename")
@@ -307,13 +375,17 @@ def parse_pr_files(text):
                 if not isinstance(prev, str):
                     raise ValueError("a previous_filename is not a string")
                 if prev.strip():
-                    paths.append(prev.strip())
-    return count, paths, registers
+                    prev_stripped = prev.strip()
+                    paths.append(prev_stripped)
+                    if prev_stripped == CI_WORKFLOW:
+                        ci_workflow_count += 1
+                        ci_workflow_only_pion_sha = False
+    return count, paths, registers, (ci_workflow_count == 1 and ci_workflow_only_pion_sha)
 
 
 def pr_files_decision(text):
     try:
-        count, paths, registers = parse_pr_files(text)
+        count, paths, registers, pion_sha_only = parse_pr_files(text)
     except ValueError as exc:  # json.JSONDecodeError is a ValueError
         count, paths, failopen = 0, [], f"changed files unparsable: {exc}"
     else:
@@ -327,8 +399,17 @@ def pr_files_decision(text):
         return {"count": count, "failopen": failopen, "macos": True, "hits": [],
                 "apple_native": True, "web_shaders": True, "host_remote": True, "update_kill": True}
     sc = scopes(paths)
+    skip_apple = set()
+    skip_web = set()
     if registers:
-        sc["web_shaders"] = any(needs_web_shaders(p) for p in paths if p != IOS_HOST_SCRIPT)
+        skip_web.add(IOS_HOST_SCRIPT)
+    if pion_sha_only:
+        skip_apple.add(CI_WORKFLOW)
+        skip_web.add(CI_WORKFLOW)
+    if skip_apple:
+        sc["apple_native"] = any(needs_apple_native(p) for p in paths if p not in skip_apple)
+    if skip_web:
+        sc["web_shaders"] = any(needs_web_shaders(p) for p in paths if p not in skip_web)
     hits = [p for p in paths if needs_macos(p)]
     return {"count": count, "failopen": "", "macos": bool(hits), "hits": hits, **sc}
 
@@ -359,6 +440,42 @@ def _ios_host(*lines):
     return {**_rec(IOS_HOST_SCRIPT), "changes": len(lines), "patch": "\n".join(["@@ -1 +1 @@", " (", *lines])}
 
 
+_OLD_PION_SHA = "3cb7c3430756d6d51a1ae7295fc5c5b1ada21c6f"
+_NEW_PION_SHA = "a373670c584a6c49c6fd0844a981f9f375821387"
+
+
+def _ci_yml_pion_sha(old=f"  PION_SHA: {_OLD_PION_SHA}", new=f"  PION_SHA: {_NEW_PION_SHA}", **extra):
+    # Matches the exact 7/7-line GitHub API patch shape from PR #3308.
+    rec = {
+        **_rec(CI_WORKFLOW),
+        "changes": 2,
+        "additions": 1,
+        "deletions": 1,
+        "patch": "\n".join([
+            "@@ -14,7 +14,7 @@ permissions:",
+            " ",
+            " env:",
+            "   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock",
+            f"-{old}",
+            f"+{new}",
+            '   GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+            '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+            " ",
+        ]),
+    }
+    rec.update(extra)
+    return rec
+
+
+_PION_SHA_BUMP_FILES = [
+    _ci_yml_pion_sha(),
+    _rec(".github/workflows/ci-policy.yml"),
+    _rec(".github/workflows/win-shaders.yml"),
+    _rec("web/pion_wasm_rt_web.mjs"),
+    _rec("web/pion_wasm_rt_web.min.mjs"),
+]
+
+
 REGISTERS = (
     "+  _mb_host_a",
     "+    # what it holds",
@@ -376,6 +493,132 @@ PR_FILES_SELF_TEST = {
     "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), False, False, True, False),
     "web pion_host_bridge.mjs": (json.dumps([_rec("web/pion_host_bridge.mjs")]), False, False, False, False),
     "web pion_wasm_rt_web.mjs": (json.dumps([_rec("web/pion_wasm_rt_web.mjs")]), False, False, False, False),
+    "web pion_wasm_rt_web.min.mjs": (json.dumps([_rec("web/pion_wasm_rt_web.min.mjs")]), False, False, False, False),
+    "pion sha bump (#3308 shape)": (json.dumps(_PION_SHA_BUMP_FILES), True, False, False, False),
+    "ci.yml pure pion sha beside ios host register": (
+        json.dumps([_ci_yml_pion_sha(), _ios_host(*REGISTERS)]), True, True, False, False),
+    "ci.yml pure pion sha beside web/host.js": (
+        json.dumps([_ci_yml_pion_sha(), _rec("web/host.js")]), True, False, True, False),
+    "ci.yml pure pion sha beside apple_render.m": (
+        json.dumps([_ci_yml_pion_sha(), _rec("packages/host/native/apple_render.m")]), True, True, False, False),
+    "ci.yml pure pion sha beside bake_apple_shaders.py": (
+        json.dumps([_ci_yml_pion_sha(), _rec("packages/host/tools/bake_apple_shaders.py")]), True, True, False, False),
+    "ci.yml pure pion sha beside macos-ready.yml": (
+        json.dumps([_ci_yml_pion_sha(), _rec(".github/workflows/macos-ready.yml")]), True, True, True, False),
+    "ci.yml without patch": (json.dumps([_rec(CI_WORKFLOW)]), True, True, True, False),
+    "ci.yml with changes != 2": (json.dumps([_ci_yml_pion_sha(changes=4)]), True, True, True, False),
+    "ci.yml missing additions/deletions": (
+        json.dumps([{k: v for k, v in _ci_yml_pion_sha().items() if k not in ("additions", "deletions")}]),
+        True, True, True, False),
+    "ci.yml truncated hunk": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml no-newline marker": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                "   CAS_LOCKS: pion.lock",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+                '   GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+                '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+                " ",
+                "\\ No newline at end of file",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml same sha replacement": (
+        json.dumps([_ci_yml_pion_sha(new=f"  PION_SHA: {_OLD_PION_SHA}")]), True, True, True, False),
+    "ci.yml whitespace-only change after colon": (
+        json.dumps([_ci_yml_pion_sha(new=f"  PION_SHA:  {_NEW_PION_SHA}")]), True, True, True, False),
+    "ci.yml non-top-level env": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -200,5 +200,5 @@ jobs:",
+                "   some-job:",
+                "     env:",
+                f"-      PION_SHA: {_OLD_PION_SHA}",
+                f"+      PION_SHA: {_NEW_PION_SHA}",
+                "     steps:",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml two-space env under jobs": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -20,5 +20,5 @@",
+                " jobs:",
+                "   env:",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+                "   steps:",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml with extra line changed": (
+        json.dumps([_ci_yml_pion_sha(
+            changes=4, additions=2, deletions=2,
+            patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                "   CAS_LOCKS: pion.lock",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+                '-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+                '+  GIT_HTTP_LOW_SPEED_LIMIT: "2000"',
+                '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+                " ",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml with non-40-hex pion sha": (
+        json.dumps([_ci_yml_pion_sha(new="  PION_SHA: 3cb7c343")]), True, True, True, False),
+    "ci.yml with uppercase hex pion sha": (
+        json.dumps([_ci_yml_pion_sha(new=f"  PION_SHA: {_NEW_PION_SHA.upper()}")]), True, True, True, False),
+    "ci.yml with trailing comment on pion sha": (
+        json.dumps([_ci_yml_pion_sha(new=f"  PION_SHA: {_NEW_PION_SHA} # bump")]), True, True, True, False),
+    "ci.yml with changed indent on pion sha": (
+        json.dumps([_ci_yml_pion_sha(new=f"    PION_SHA: {_NEW_PION_SHA}")]), True, True, True, False),
+    "ci.yml with two hunks": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -14,3 +14,3 @@ permissions:",
+                " env:",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+                " ",
+                "@@ -20,2 +20,2 @@",
+                " env:",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml with non-adjacent minus and plus": (
+        json.dumps([_ci_yml_pion_sha(
+            patch="\n".join([
+                "@@ -14,4 +14,4 @@ permissions:",
+                " env:",
+                f"-  PION_SHA: {_OLD_PION_SHA}",
+                "   CAS_LOCKS: pion.lock",
+                f"+  PION_SHA: {_NEW_PION_SHA}",
+            ]),
+        )]), True, True, True, False),
+    "ci.yml renamed in": (
+        json.dumps([{**_ci_yml_pion_sha(), "status": "renamed", "previous_filename": ".github/workflows/old.yml"}]),
+        True, True, True, False),
+    "ci.yml renamed out beside valid edit": (
+        json.dumps([_ci_yml_pion_sha(), _rec(".github/workflows/old.yml", CI_WORKFLOW)]),
+        True, True, True, False),
+    "ci.yml duplicate record with one invalid": (
+        json.dumps([_ci_yml_pion_sha(), _rec(CI_WORKFLOW)]),
+        True, True, True, False),
+    "ci.yml duplicate valid records": (
+        json.dumps([_ci_yml_pion_sha(), _ci_yml_pion_sha()]),
+        True, True, True, False),
     "web unknown shader helper": (json.dumps([_rec("web/new_shader_helper.js")]), False, False, True, False),
     "ios host script registers a program": (json.dumps([_ios_host(*REGISTERS)]), True, True, False, False),
     "ios host script registers a program beside web/host.js": (
@@ -517,6 +760,7 @@ SCOPE_SELF_TEST = {
     "web/host_webgpu.js": (False, True),
     "web/pion_host_bridge.mjs": (False, False),
     "web/pion_wasm_rt_web.mjs": (False, False),
+    "web/pion_wasm_rt_web.min.mjs": (False, False),
     "web/new_shader_helper.js": (False, True),
     "web/README.md": (False, False),
     "scripts/check-web-shaders.mjs": (False, True),
@@ -1414,6 +1658,12 @@ def main(argv):
                 bad.append(f"pr-files {name}: update_kill must fail open")
             if "\n" in d["failopen"]:
                 bad.append(f"pr-files {name}: failopen spans lines")
+        bump = pr_files_decision(json.dumps(_PION_SHA_BUMP_FILES))
+        if (bump["macos"], bump["host_remote"], bump["update_kill"],
+                bump["apple_native"], bump["web_shaders"], bump["failopen"]) != (
+            True, True, True, False, False, ""
+        ):
+            bad.append(f"pion sha bump (#3308 shape) unexpected decision: {bump}")
         for b in bad:
             print(f"FAIL: {b}", file=sys.stderr)
         if not bad:
