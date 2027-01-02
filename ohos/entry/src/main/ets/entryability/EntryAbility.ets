@@ -2,6 +2,7 @@ import { AbilityConstant, bundleManager, Configuration, ConfigurationConstant, U
 import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { haptic, Hardware } from './Hardware';
 import invar from 'libinvar_app.so';
 
 const SHOWN = 1;
@@ -38,6 +39,7 @@ function rightInset(rect: window.Rect, winW: number): number {
 }
 
 export default class EntryAbility extends UIAbility {
+  private hardware: Hardware = new Hardware();
   private main?: window.Window;
   private density: number = 1;
   private lastBars: string = '';
@@ -58,6 +60,7 @@ export default class EntryAbility extends UIAbility {
     }
     invar.start(this.context.filesDir, this.context.cacheDir, languages, version,
       (what: string, words: string) => this.tell(what, words));
+    this.hardware.init();
     // (the system's dark look followed, and told as it changes)
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
@@ -69,6 +72,7 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(config: Configuration): void {
     this.device(config);
+    this.hardware.windowChanged(this.main);
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
@@ -92,6 +96,7 @@ export default class EntryAbility extends UIAbility {
       try {
         const win = stage.getMainWindowSync();
         this.main = win;
+        this.hardware.windowChanged(win);
         this.fullScreen = false;
         this.lastBars = '';
         // (the page made shorter by the keyboard, not pushed up under the status bar)
@@ -100,6 +105,11 @@ export default class EntryAbility extends UIAbility {
         // Only hide the system title bar / window buttons when not in freeform/split/maximized desktop mode.
         if (canIUse('SystemCapability.Window.SessionManager')) {
           hilog.info(0x1A7A, 'invar', 'window SessionManager=true');
+          try {
+            win.on('windowStatusChange', () => this.hardware.windowChanged(win));
+          } catch (err) {
+            // A phone without window modes need not offer this listener.
+          }
           let status: window.WindowStatusType = window.WindowStatusType.UNDEFINED;
           try {
             status = win.getWindowStatus();
@@ -153,16 +163,30 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       hilog.warn(0x1A7A, 'invar', 'avoidAreaChange off failed: %{public}s', String(err));
     }
+    if (canIUse('SystemCapability.Window.SessionManager')) {
+      try {
+        this.main?.off('windowStatusChange');
+      } catch (err) {
+        // Not registered on all devices.
+      }
+    }
     this.main = undefined;
+    this.hardware.windowChanged(undefined);
     this.lastBars = '';
     this.fullScreen = false;
   }
 
+  onDestroy(): void {
+    this.hardware.destroy();
+  }
+
   onForeground(): void {
+    this.hardware.show(true);
     invar.state(SHOWN);
   }
 
   onBackground(): void {
+    this.hardware.show(false);
     invar.state(0);
   }
 
@@ -240,7 +264,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   private tell(what: string, words: string): void {
-    if (what === 'openUrl') {
+    if (what === 'tilt') {
+      this.hardware.tilt(Number(words));
+    } else if (what === 'haptic') {
+      haptic(Number(words));
+    } else if (what === 'turnable') {
+      this.hardware.setTurnable(this.main, words === '1');
+    } else if (what === 'openUrl') {
       this.context.openLink(words).catch((err: Error) => {
         hilog.warn(0x1A7A, 'invar', 'not opened: %{public}s', err.message);
       });

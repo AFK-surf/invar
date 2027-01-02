@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include "linux.h"
 #include "ohos.h"
+#include "ohos_hardware.h"
 #include "app_calls.h"
 #include "invar_env.h"
 #include "locale_parse.h"
@@ -67,15 +68,16 @@ enum { EV_TOUCH, EV_MOUSE, EV_WHEEL, EV_STATE, EV_BACK, EV_KEY, EV_TEXT, EV_PAST
 
 typedef struct {
   int type;
-  // touch: kind, finger · mouse: kind, button · wheel: phase, modifiers · key: code, modifiers, 1 where it
-  // is let go of at once (a key up is an event of its own) · text: kind, a, b ·
-  // preview: the words it takes the place of, from a to b · delete: characters before the caret, after it · state: which
+  // touch: kind, finger | mouse: kind, button | wheel: phase, modifiers | key: code, modifiers, 1 where it
+  // is let go of at once (a key up is an event of its own) | text: kind, a, b |
+  // preview: the words it takes the place of, from a to b | delete: characters before the caret, after it | state: which
   int a, b, c;
   int tied, session;  // meant for the field of this session alone (mb_host_ime_field_session): dropped in another
   double x, y, t, dx, dy;
   uint16_t *s;  // a text's, malloc'd
   char *words;  // a paste's, malloc'd UTF-8
   int32_t len;
+  MBStylusSample pen;
 } event;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -97,6 +99,9 @@ static int surface_held;   // the app's thread has an EGL surface on one
 static int surface_w, surface_h;
 static double density = 1.0;
 static int app_started;
+static OhosTilt tilt;
+static int has_tilt, phone;
+static double window_radius;
 
 static void events_push(const event *e, int n) {
   pthread_mutex_lock(&mu);
@@ -389,6 +394,11 @@ static void frame(double now, int app_wanted) {
   // what was decoded meanwhile made textures, then told: the app finds them ready
   mb_images_upload();
   mb_images_tell(outside_cb);
+  pthread_mutex_lock(&mu);
+  int tell = tilt.dirty, state = tilt.state, seq = tilt.seq;
+  tilt.dirty = 0;
+  pthread_mutex_unlock(&mu);
+  if (tell && outside_cb) outside_cb(MB_OUTSIDE_TILT, state, seq);
   mb_text_window(&refusals);
   mb_text_set_scale(frame_scale);
   mb_render_target(frame_pw, frame_ph, w, h, frame_scale);
@@ -433,10 +443,9 @@ double mb_host_event_time(void) { return event_time; }
 // (what an event being told was made with: 0 a mouse; -1 not said, the fingers a phone is held to be used with)
 static int event_hand = -1;
 int32_t mb_host_event_finger(void) { return event_hand; }
+static _Thread_local const MBStylusSample *event_pen;
 int32_t mb_host_event_stylus(double *out, int32_t len) {
-  (void)out;
-  (void)len;
-  return 0;
+  return mb_stylus_read(event_pen, out, len);
 }
 
 // (the app's thread) What the field held as it was asked last (ime_ask): how many its words are, what is picked of them,
@@ -486,11 +495,16 @@ static void event_run(event *e) {
     return;
   }
   switch (e->type) {
-    case EV_TOUCH:
+    case EV_TOUCH: {
+      const MBStylusSample *previous = event_pen;
+      double previous_time = event_time;
+      event_pen = e->a == 13 ? NULL : &e->pen;
       event_time = e->t;
       if (mb_cb.pointer) mb_cb.pointer(0, e->a, e->x / frame_scale, e->y / frame_scale, e->b);
-      event_time = -1.0;
+      event_time = previous_time;
+      event_pen = previous;
       break;
+    }
     case EV_MOUSE: {
       int inside = e->a != 3 && e->a != 7;  // (called off, or gone from the window: at no place)
       event_time = e->t, event_hand = 0;
@@ -665,6 +679,56 @@ static int shell_ask(const char *what, const char *arg) {
   return 0;
 }
 
+int32_t mb_host_tilt_start(void) {
+  pthread_mutex_lock(&mu);
+  oh_tilt_reset(&tilt, has_tilt ? OH_TILT_STARTING : OH_TILT_UNAVAILABLE);
+  char gen[16];
+  snprintf(gen, sizeof gen, "%d", tilt.gen);
+  int ok = has_tilt && shell_ask("tilt", gen);
+  if (!ok) tilt.state = OH_TILT_UNAVAILABLE;
+  pthread_mutex_unlock(&mu);
+  return ok;
+}
+
+void mb_host_tilt_stop(void) {
+  pthread_mutex_lock(&mu);
+  oh_tilt_reset(&tilt, OH_TILT_OFF);
+  shell_ask("tilt", "0");
+  pthread_mutex_unlock(&mu);
+}
+
+int32_t mb_host_tilt_poll(double *out, int32_t len) {
+  pthread_mutex_lock(&mu);
+  int32_t n = oh_tilt_read(&tilt, out, len);
+  pthread_mutex_unlock(&mu);
+  return n;
+}
+
+void mb_host_haptic(int32_t kind) {
+  if (kind < 0 || kind > 7) return;
+  char arg[] = {(char)('0' + kind), 0};
+  shell_ask("haptic", arg);
+}
+
+int32_t mb_host_set_turnable(int32_t on) {
+  pthread_mutex_lock(&mu);
+  int supported = phone;
+  pthread_mutex_unlock(&mu);
+  return shell_ask("turnable", on ? "1" : "0") && supported;
+}
+
+double mb_host_window_corner(void) {
+  pthread_mutex_lock(&mu);
+  double r = window_radius;
+  pthread_mutex_unlock(&mu);
+  return r;
+}
+
+double mb_host_window_corner_at(int k) {
+  (void)k;  // one radius for the whole floating window, already in vp
+  return mb_host_window_corner();
+}
+
 int32_t mb_host_open_url(moonbit_string_t url) {
   char *u = mb_ohos_utf8_of(url);
   int ok = u && shell_ask("openUrl", u);
@@ -745,6 +809,28 @@ static double at_ms(int64_t ns) {
   return fabs(now - t) < 5000.0 ? t : now;
 }
 
+static int pen_tool(OH_NativeXComponent_TouchPointToolType tool) {
+  switch (tool) {
+    case OH_NATIVEXCOMPONENT_TOOL_TYPE_RUBBER: return MB_STYLUS_ERASER;
+    case OH_NATIVEXCOMPONENT_TOOL_TYPE_PEN:
+    case OH_NATIVEXCOMPONENT_TOOL_TYPE_BRUSH:
+    case OH_NATIVEXCOMPONENT_TOOL_TYPE_PENCIL:
+    case OH_NATIVEXCOMPONENT_TOOL_TYPE_AIRBRUSH: return MB_STYLUS_TIP;
+    default: return 0;
+  }
+}
+
+static MBStylusSample touch_pen(OH_NativeXComponent *c, uint32_t index, float force) {
+  OH_NativeXComponent_TouchPointToolType type;
+  if (OH_NativeXComponent_GetTouchPointToolType(c, index, &type) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS ||
+      !pen_tool(type)) return (MBStylusSample){0};
+  float x, y;
+  if (OH_NativeXComponent_GetTouchPointTiltX(c, index, &x) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS ||
+      OH_NativeXComponent_GetTouchPointTiltY(c, index, &y) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS)
+    return oh_pen(pen_tool(type), force, NAN, NAN);
+  return oh_pen(pen_tool(type), force, x, y);
+}
+
 // Touches as @hostapi's kinds 10-14 (touches.pion): down, moved, up, called off, and moved with more of its batch after.
 static void on_touch(OH_NativeXComponent *c, void *w) {
   OH_NativeXComponent_TouchEvent t;
@@ -754,6 +840,8 @@ static void on_touch(OH_NativeXComponent *c, void *w) {
   if (OH_NativeXComponent_GetTouchEventSourceType(c, t.id, &by) == OH_NATIVEXCOMPONENT_RESULT_SUCCESS &&
       by == OH_NATIVEXCOMPONENT_SOURCE_TYPE_MOUSE)
     return;
+  uint32_t points = t.numPoints;
+  if (points > OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER) points = OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER;
   if (t.type == OH_NATIVEXCOMPONENT_MOVE) {
     event e[64 + OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER];
     int n = 0;
@@ -762,15 +850,17 @@ static void on_touch(OH_NativeXComponent *c, void *w) {
     if (OH_NativeXComponent_GetHistoricalPoints(c, w, &past, &h) == OH_NATIVEXCOMPONENT_RESULT_SUCCESS && h) {
       for (int i = past > 64 ? past - 64 : 0; i < past; i++) {
         if (h[i].timeStamp >= t.timeStamp) continue;  // (the event's own point is among them on some versions)
-        e[n++] = (event){.type = EV_TOUCH, .a = 14, .b = h[i].id, .x = h[i].x, .y = h[i].y, .t = at_ms(h[i].timeStamp)};
+        // Historical source tools use the same values as touch point tools.
+        int tool = pen_tool((OH_NativeXComponent_TouchPointToolType)h[i].sourceTool);
+        e[n++] = (event){.type = EV_TOUCH, .a = 14, .b = h[i].id, .x = h[i].x, .y = h[i].y,
+                         .t = at_ms(h[i].timeStamp), .pen = oh_pen(tool, h[i].force, h[i].titlX, h[i].titlY)};
       }
     }
-    int points = (int)t.numPoints;
-    if (points > OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER) points = OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER;
-    for (int i = 0; i < points; i++) {
+    for (uint32_t i = 0; i < points; i++) {
       const OH_NativeXComponent_TouchPoint *p = &t.touchPoints[i];
       if (!p->isPressed) continue;
-      e[n++] = (event){.type = EV_TOUCH, .a = 11, .b = p->id, .x = p->x, .y = p->y, .t = at_ms(t.timeStamp)};
+      e[n++] = (event){.type = EV_TOUCH, .a = 11, .b = p->id, .x = p->x, .y = p->y,
+                       .t = at_ms(t.timeStamp), .pen = touch_pen(c, i, p->force)};
     }
     if (n) events_push(e, n);
     return;
@@ -779,6 +869,11 @@ static void on_touch(OH_NativeXComponent *c, void *w) {
              : t.type == OH_NATIVEXCOMPONENT_CANCEL ? 13 : 0;
   if (!kind) return;
   event e = {.type = EV_TOUCH, .a = kind, .b = t.id, .x = t.x, .y = t.y, .t = at_ms(t.timeStamp)};
+  for (uint32_t i = 0; kind != 13 && i < points; i++) {
+    if (t.touchPoints[i].id != t.id) continue;
+    e.pen = touch_pen(c, i, t.force);
+    break;
+  }
   events_push(&e, 1);
 }
 
@@ -1575,6 +1670,40 @@ static napi_value js_device(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+static napi_value js_hardware(napi_env env, napi_callback_info info) {
+  napi_value v[3];
+  bool sensor, upright;
+  double radius;
+  if (!js_args(env, info, v, 3) || napi_get_value_bool(env, v[0], &sensor) != napi_ok ||
+      napi_get_value_bool(env, v[1], &upright) != napi_ok || napi_get_value_double(env, v[2], &radius) != napi_ok)
+    return NULL;
+  pthread_mutex_lock(&mu);
+  has_tilt = sensor;
+  if (!sensor && tilt.state != OH_TILT_OFF) oh_tilt_reset(&tilt, OH_TILT_OFF);
+  phone = upright;
+  double before = window_radius;
+  window_radius = oh_window_radius(radius);
+  int changed = window_radius != before;
+  pthread_mutex_unlock(&mu);
+  if (changed) mb_app_wake();
+  return NULL;
+}
+
+static napi_value js_tilt(napi_env env, napi_callback_info info) {
+  napi_value v[6];
+  int32_t gen, state;
+  double q[4];
+  if (!js_args(env, info, v, 6) || napi_get_value_int32(env, v[0], &gen) != napi_ok ||
+      napi_get_value_int32(env, v[1], &state) != napi_ok) return NULL;
+  for (int i = 0; i < 4; i++)
+    if (napi_get_value_double(env, v[i + 2], &q[i]) != napi_ok) return NULL;
+  pthread_mutex_lock(&mu);
+  int changed = oh_tilt_update(&tilt, gen, state, q[0], q[1], q[2], q[3]);
+  pthread_mutex_unlock(&mu);
+  if (changed) mb_app_wake();
+  return NULL;
+}
+
 // state(n): the app in front or not (@hostapi.set_app_state's)
 static napi_value js_state(napi_env env, napi_callback_info info) {
   napi_value v[1];
@@ -1634,6 +1763,8 @@ static napi_value js_menu(napi_env env, napi_callback_info info) {
 static napi_value module_init(napi_env env, napi_value exports) {
   static const napi_property_descriptor calls[] = {
       {"start", NULL, js_start, NULL, NULL, NULL, napi_default, NULL},
+      {"hardware", NULL, js_hardware, NULL, NULL, NULL, napi_default, NULL},
+      {"tilt", NULL, js_tilt, NULL, NULL, NULL, napi_default, NULL},
       {"device", NULL, js_device, NULL, NULL, NULL, napi_default, NULL},
       {"state", NULL, js_state, NULL, NULL, NULL, napi_default, NULL},
       {"back", NULL, js_back, NULL, NULL, NULL, napi_default, NULL},
