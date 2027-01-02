@@ -3126,6 +3126,12 @@ jobs:
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+          if [ -r /proc/cpuinfo ]; then
+            cpu_model=$(awk -F: '/^model name[[:space:]]*:/{sub(/^[[:space:]]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+            cpu_step=$(awk -F: '/^stepping[[:space:]]*:/{sub(/^[[:space:]]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+            cpu_cores=$(nproc 2>/dev/null || true)
+            echo "Runner CPU: ${cpu_model:-unknown} (stepping ${cpu_step:-unknown}, ${cpu_cores:-unknown} cores)"
+          fi
 
       - name: Sample CPU use for the timing report
         run: |
@@ -3147,6 +3153,10 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Use single-threaded ffmpeg for parallel film tests
+        # Single-threaded libx264 avoids parallel encoder thread futex contention alongside --run-jobs 4 on 4-core CI.
+        run: echo "INVAR_FFMPEG=$GITHUB_WORKSPACE/scripts/ci-ffmpeg-single-thread.sh" >> "$GITHUB_ENV"
 
       - name: Restore Linux apt .deb cache
         id: apt-cache
@@ -4134,6 +4144,12 @@ jobs:
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+          if [ -r /proc/cpuinfo ]; then
+            cpu_model=$(awk -F: '/^model name[[:space:]]*:/{sub(/^[[:space:]]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+            cpu_step=$(awk -F: '/^stepping[[:space:]]*:/{sub(/^[[:space:]]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+            cpu_cores=$(nproc 2>/dev/null || true)
+            echo "Runner CPU: ${cpu_model:-unknown} (stepping ${cpu_step:-unknown}, ${cpu_cores:-unknown} cores)"
+          fi
 
       - name: Sample CPU use for the timing report
         run: |
