@@ -1,6 +1,6 @@
 // The HarmonyOS host's app: the ArkTS shell's XComponent (ohos/) gives the surface, the touches and the keys on the
 // system's main thread; the app, its frames and its GL are all on one thread of its own (app_main), which that thread
-// only hands events to. A frame is drawn as the display's next refresh is told (OH_NativeVSync), only while one is
+// only hands events to. A frame is drawn as the display's next refresh is told, only while one is
 // wanted. What this host does not have yet is in ohos_absent.c.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -13,6 +13,7 @@
 #include <math.h>
 #include <napi/native_api.h>
 #include <native_vsync/native_vsync.h>
+#include "ohos_refresh.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,8 @@ static event *events;
 static int n_events, events_cap;
 static int want_frame;     // a frame is wanted (any thread)
 static int posted;         // a message is posted that the app was not told of
+static int display_rate, shown = 1;
+static uintptr_t vsync_tag;
 static int vsync_asked;    // a refresh asked for and not told yet
 static int64_t vsync_ns;   // the refresh told, its frame not begun: 0 none
 static pthread_cond_t answer_cond = PTHREAD_COND_INITIALIZER;  // for who asks what the field holds (ime_settled)
@@ -154,10 +157,6 @@ void mb_app_wake(void) {
 void mb_app_outside_frame(void) { mb_app_wake(); }
 void mb_host_request_frame(void) { mb_app_wake(); }
 void mb_host_wake_now(void) { mb_app_wake(); }
-void mb_host_frames_paced(double hz) {
-  (void)hz;
-  mb_app_wake();
-}
 
 static void mb_post_wake(void) {
   pthread_mutex_lock(&mu);
@@ -168,6 +167,7 @@ static void mb_post_wake(void) {
 
 // (the app's thread) the soonest moment a frame was asked for; each frame asks again for what it still waits on
 static double wake_at = INFINITY;
+static double frame_began = -1.0;
 
 void mb_host_wake_after(double ms) {
   if (!isfinite(ms)) return;
@@ -421,18 +421,36 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
 static OH_NativeVSync *vsync;
 
 static void on_vsync(long long at, void *data) {
-  (void)data;
   pthread_mutex_lock(&mu);
+  if (!vsync_asked || (uintptr_t)data != vsync_tag) {
+    pthread_mutex_unlock(&mu);
+    return;
+  }
   vsync_asked = 0;
   vsync_ns = at > 0 ? at : 1;
   pthread_cond_signal(&cond);
   pthread_mutex_unlock(&mu);
 }
 
+static void on_refresh(long long at, long long target, void *data) {
+  (void)target;
+  on_vsync(at, data);
+}
+
 double mb_host_display_hz(void) {
+  // GetPeriod only updates on NativeVSync callbacks. Its last sample can
+  // belong to a different display while DisplaySoloist drives the frames.
+  pthread_mutex_lock(&mu);
+  int hz = display_rate;
+  pthread_mutex_unlock(&mu);
+  if (hz > 0) return hz;
   long long period = 0;
   if (!vsync || OH_NativeVSync_GetPeriod(vsync, &period) != 0 || period <= 0) return 0.0;
   return 1e9 / (double)period;
+}
+
+void mb_host_frames_paced(double hz) {
+  if (!oh_refresh_pace(frame_began, mb_host_display_hz(), hz, &wake_at)) mb_app_wake();
 }
 
 // ---- the app's thread ----
@@ -571,7 +589,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame_fn, mb_pointer_fn poi
   mb_cb = (mb_callbacks){frame_fn, pointer, wheel, key, text};
   static const char name[] = "invar";
   vsync = OH_NativeVSync_Create(name, sizeof name - 1);
-  if (!vsync) LOG("no display refreshes to draw at: frames by the clock");
+  if (!vsync) LOG("no NativeVSync: one-shot frames by the clock");
+  OhosRefresh refresh = {0};
   event *batch = NULL;
   int batch_cap = 0;
   pthread_mutex_lock(&mu);
@@ -583,10 +602,27 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame_fn, mb_pointer_fn poi
     pthread_mutex_lock(&mu);
     if (mb_now_ms() >= wake_at) want_frame = 1, wake_at = INFINITY;
     int visible = win_surf != EGL_NO_SURFACE;
-    if (visible && (want_frame || settling) && !vsync_asked && !vsync_ns) {
-      vsync_asked = 1;
+    int drawing = visible && (want_frame || settling);
+    int hz = oh_refresh_rate(display_rate, shown, drawing);
+    if (refresh.running && refresh.running != hz) {
+      vsync_asked = 0;
       pthread_mutex_unlock(&mu);
-      if (!vsync || OH_NativeVSync_RequestFrame(vsync, on_vsync, NULL) != 0) {
+      oh_refresh_stop(&refresh);
+      continue;
+    }
+    if (!drawing) refresh.failed = 0;
+    if (drawing && !vsync_asked && !vsync_ns) {
+      vsync_asked = 1;
+      vsync_tag = oh_refresh_tag(&refresh, hz);
+      pthread_mutex_unlock(&mu);
+      // A stream only supplies ticks we have asked for. Fall back to the
+      // original one-shot clock if this display cannot honor the range.
+      if (vsync_tag && !oh_refresh_start(&refresh, hz, on_refresh)) {
+        pthread_mutex_lock(&mu);
+        vsync_tag = 0;
+        pthread_mutex_unlock(&mu);
+      }
+      if (!vsync_tag && (!vsync || OH_NativeVSync_RequestFrame(vsync, on_vsync, NULL) != 0)) {
         usleep(16000);
         on_vsync(mono_ns(), NULL);
       }
@@ -626,7 +662,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame_fn, mb_pointer_fn poi
     if (!at) continue;
     double now = mb_now_ms(), told = (double)at / 1e6;
     // (a refresh told in another clock, or long ago: now)
-    frame(fabs(now - told) < 100.0 ? told : now, app_wanted);
+    frame_began = fabs(now - told) < 100.0 ? told : now;
+    frame(frame_began, app_wanted);
+    frame_began = -1.0;
     ime_say();
   }
 }
@@ -642,6 +680,7 @@ static void *app_main(void *arg) {
 // ---- the shell (ohos/): what it says of itself and the device as it starts, and what it is asked for ----
 
 static int system_dark;
+static int device_told;  // under mu
 static double font_scale = 1.0;  // under mu
 static int back_wanted;  // under mu
 static napi_threadsafe_function shell_fn;
@@ -1651,21 +1690,33 @@ static napi_value js_start(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-// device(density, dark, fontScale): as it starts and as any of them changes
+// device(density, dark, fontScale, refreshRate): as it starts and as any of them changes
 static napi_value js_device(napi_env env, napi_callback_info info) {
-  napi_value v[3];
-  if (!js_args(env, info, v, 3)) return NULL;
+  napi_value v[4];
+  size_t n = 4;
+  if (napi_get_cb_info(env, info, &n, v, NULL, NULL) != napi_ok || n < 3) return NULL;
+  int32_t hz = 0;
+  if (n >= 4) napi_get_value_int32(env, v[3], &hz);
   double scale = 0, font = 0;
   bool dark = false;
   napi_get_value_double(env, v[0], &scale);
   napi_get_value_bool(env, v[1], &dark);
   napi_get_value_double(env, v[2], &font);
-  __atomic_store_n(&system_dark, dark ? 1 : 0, __ATOMIC_RELAXED);
   pthread_mutex_lock(&mu);
-  if (scale > 0 && scale != density) density = scale, surface_gen++;
-  if (font > 0) font_scale = font;
-  want_frame = 1;
-  pthread_cond_signal(&cond);
+  int rate = hz > 0 ? hz : 0;
+  int rate_changed = display_rate != rate;
+  display_rate = rate;
+  OhosAppearance old = {density, font_scale, mb_host_system_dark()};
+  OhosAppearance next = {scale > 0 ? scale : density, font > 0 ? font : font_scale, dark};
+  int redraw = oh_device_redraw(device_told, old, next);
+  device_told = 1;
+  if (redraw) {
+    __atomic_store_n(&system_dark, next.dark, __ATOMIC_RELAXED);
+    if (density != next.density) density = next.density, surface_gen++;
+    font_scale = next.font;
+    want_frame = 1;
+  }
+  if (redraw || rate_changed) pthread_cond_signal(&cond);
   pthread_mutex_unlock(&mu);
   return NULL;
 }
@@ -1710,6 +1761,9 @@ static napi_value js_state(napi_env env, napi_callback_info info) {
   int32_t n = 0;
   if (!js_args(env, info, v, 1)) return NULL;
   napi_get_value_int32(env, v[0], &n);
+  pthread_mutex_lock(&mu);
+  shown = n & 1;
+  pthread_mutex_unlock(&mu);
   event e = {.type = EV_STATE, .a = n};
   events_push(&e, 1);
   return NULL;

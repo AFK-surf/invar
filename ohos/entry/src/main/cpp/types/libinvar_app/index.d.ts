@@ -6,8 +6,8 @@
  * `tilt` (generation, 0 to stop), `haptic` (kind 0-7), `turnable` (1 to follow rotation, 0 upright). */
 export const start: (files: string, cache: string, languages: string, version: string,
   tell: (what: string, words: string) => void) => void;
-/** As the app starts and as any changes: pixels a point, the system's dark look, its font scale. */
-export const device: (density: number, dark: boolean, fontScale: number) => void;
+/** As the app starts and as any changes: pixels a point, the system's dark look, its font scale and display rate in Hz. */
+export const device: (density: number, dark: boolean, fontScale: number, refreshRate?: number) => void;
 /** The app shown (1), also in front (3), or neither (0): @hostapi.set_app_state's. */
 export const state: (n: number) => void;
 /** The system's back: whether the app takes it. */
