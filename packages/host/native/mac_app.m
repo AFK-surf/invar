@@ -58,6 +58,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "notice_front.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
 #import "apple_spin.h"      // spinners turned by the compositor (@hostapi.spin_layers_*)
+#import "apple_views_tx.h"  // native view staging committed on presented frame
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of Invar's links what its
 // own moon.pkg names, which need not be Network)
@@ -2433,7 +2434,9 @@ static double record_t0 = -1;
   if (!settle) self.drawnFor = MAX(target, self.drawnFor);
   building_for = settle ? -1 : self.drawnFor;
   MBSpinFrame outer_spin = mb_spin_frame_begin(self.wid);
+  MBViewsFrame outer_views = mb_views_frame_begin(self.wid);
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
+  mb_views_frame_end(outer_views);
   mb_spin_frame_end(outer_spin);
   building_for = outer_building_for;
   BOOL drew_present_failed = frame_present_failed;
@@ -12820,6 +12823,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (v's window's slot: the one just looked up where v is of the window in place, as it is)
   MBWinSlot *v_slot = v && v.wid == win_active ? slot : (v ? win_slot_of(v.wid) : nil);
   if (!view_window_shown_slot(v, v_slot)) {
+    mb_views_on_present(win_active, 1);
     mb_render_skip_hidden();
     return;
   }
@@ -12833,8 +12837,9 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // that replaces the canvas; if the renderer could not present a drawable, it stays owed to the next frame that
   // presents)
   BOOL owed = slot && slot.view == v && mac_backdrop_rect_owed(slot);
+  BOOL views_dirty = mb_views_tx_dirty(win_active) != 0;
   BOOL own_tx = NO;
-  if (owed && !(frame_view == v && frame_tx)) {
+  if ((owed || views_dirty) && !(frame_view == v && frame_tx)) {
     [CATransaction begin];
     if (frame_view == v) frame_tx = YES;
     else own_tx = YES;
@@ -12843,6 +12848,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   int presented = mb_render_present_frame(buf, count, r, g, b, receipt,
                                           mb_spin_tx_dirty(win_active) || owed || (slot && slot.revealing));
   mb_spin_on_present(win_active, presented);
+  mb_views_on_present(win_active, presented);
   if (frame_view == v) frame_present_failed = (presented == 0);
   if (owed && presented) mac_backdrop_rect_apply(slot);
   if (win_active == 0 && main_starting) {

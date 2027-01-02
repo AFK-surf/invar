@@ -43,6 +43,7 @@
 #include "frame_late.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
 #import "apple_spin.h"      // spinners turned by the compositor (@hostapi.spin_layers_*)
+#import "apple_views_tx.h"  // native view staging committed on presented frame
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 
@@ -562,7 +563,9 @@ static int windows_said;
     mb_ios_wake_frame_begin(&wk, target);
     in_frame = YES;
     MBSpinFrame outer_spin = mb_spin_frame_begin(0);
+    MBViewsFrame outer_views = mb_views_frame_begin(0);
     mb_cb.frame(0, s.width, h, scale, target);
+    mb_views_frame_end(outer_views);
     mb_spin_frame_end(outer_spin);
     in_frame = NO;
     // (the wake's timer armed for what the frame asked: a backstop after it where the frame is paced and its link runs
@@ -2902,6 +2905,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   present_rgb[2] = b;
   int presented = mb_render_present_frame(buf, count, r, g, b, 0, mb_spin_tx_dirty(0));
   mb_spin_on_present(0, presented);
+  mb_views_on_present(0, presented);
 }
 
 // It draws a slide's frames alone (@hostapi.ways_here): not in a scripted run, whose frames are its steps.

@@ -617,6 +617,18 @@ static int test_views_count;
 int mb_views_count(void) { return test_views_count; }
 static int test_views_said;
 int mb_views_said_count(int32_t wid) { return (void)wid, test_views_said; }
+static int test_views_tx_dirty_override;
+static int test_views_on_present_calls;
+static int test_views_on_present_last_wid;
+static int test_views_on_present_last_presented;
+MBViewsFrame mb_views_frame_begin(int wid) { return (MBViewsFrame){.active = 1, .wid = wid, .present_attempted = 0}; }
+int mb_views_tx_dirty(int wid) { return (void)wid, test_views_tx_dirty_override; }
+void mb_views_on_present(int wid, int presented) {
+  test_views_on_present_calls++;
+  test_views_on_present_last_wid = wid;
+  test_views_on_present_last_presented = presented;
+}
+void mb_views_frame_end(MBViewsFrame outer) { (void)outer; }
 
 static int frame_calls;
 static int close_cb_calls;
@@ -8193,6 +8205,66 @@ static void test_backdrop_rect_material_and_sync(void) {
   CHECK(NSEqualRects(ps.backdropRectView.frame, zoomFrame));
   CHECK(ps.backdropRectX == 10.0 && ps.backdropRectW == 60.0);
   mb_host_set_window_zoom(1.0);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+  CHECK(mac_backdrop_rect_owed(ps) == NO);
+
+  // 9. Native view staging sync in mb_host_present:
+  //    - views_dirty == 1 with owed == NO MUST NOT pollute spin_changed (preserves mb_render_hold contract),
+  //      while still calling mb_views_on_present(pw, 0/1);
+  //    - with owed == YES, spin_changed == 1 and failed present does not apply backdrop rect;
+  //    - hidden early return commits via mb_views_on_present(pw, 1) without calling renderer.
+  win_use(pw);
+  test_views_tx_dirty_override = 1;
+  test_views_on_present_calls = 0;
+  test_views_on_present_last_wid = -1;
+  test_views_on_present_last_presented = -1;
+  render_present_fail = 1;
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(render_last_layers_changed == 0);
+  CHECK(test_views_on_present_calls == 1 && test_views_on_present_last_wid == pw &&
+        test_views_on_present_last_presented == 0);
+
+  render_present_fail = 0;
+  test_views_on_present_calls = 0;
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(render_last_layers_changed == 0);
+  CHECK(test_views_on_present_calls == 1 && test_views_on_present_last_wid == pw &&
+        test_views_on_present_last_presented == 1);
+
+  test_views_on_present_calls = 0;
+  test_views_on_present_last_wid = -1;
+  test_views_on_present_last_presented = -1;
+  render_present_fail = 1;
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(22.0, 26.0, 80.0, 48.0, 10.0) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(test_views_on_present_calls == 1 && test_views_on_present_last_wid == pw &&
+        test_views_on_present_last_presented == 0);
+  CHECK(mac_backdrop_rect_owed(ps) == YES);
+
+  render_present_fail = 0;
+  test_views_on_present_calls = 0;
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY9 = ps.box.isFlipped ? 26.0 : (boxH - 26.0 - 48.0);
+  NSRect wantFrame9 = NSMakeRect(22.0, wantY9, 80.0, 48.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(test_views_on_present_calls == 1 && test_views_on_present_last_wid == pw &&
+        test_views_on_present_last_presented == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame9));
+
+  mb_host_window_set_visible(pw, 0);
+  test_views_on_present_calls = 0;
+  test_views_on_present_last_presented = -1;
+  run_backdrop_rect_frame_ex(ps, YES, NO, nil, nil);
+  CHECK(render_last_layers_changed == -1);
+  CHECK(test_views_on_present_calls == 1 && test_views_on_present_last_wid == pw &&
+        test_views_on_present_last_presented == 1);
+  mb_host_window_set_visible(pw, 1);
+  test_views_tx_dirty_override = 0;
+  // Restore wantFrame6 for checks 14-15 below.
+  CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
   run_backdrop_rect_frame(ps, YES, nil, nil);
   CHECK(render_last_layers_changed == 1);
   CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));

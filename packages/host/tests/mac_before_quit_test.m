@@ -165,6 +165,10 @@ void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
 int mb_views_count(void) { return 0; }
 int mb_views_said_count(int32_t wid) { return (void)wid, 0; }
+MBViewsFrame mb_views_frame_begin(int wid) { return (MBViewsFrame){.active = 1, .wid = wid, .present_attempted = 0}; }
+int mb_views_tx_dirty(int wid) { return (void)wid, 0; }
+void mb_views_on_present(int wid, int presented) { (void)wid, (void)presented; }
+void mb_views_frame_end(MBViewsFrame outer) { (void)outer; }
 
 static int g_failed;
 #define CHECK(c)                                                      \
