@@ -3,6 +3,7 @@ import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { haptic, Hardware } from './Hardware';
+import { Bridge } from './Bridge';
 import invar from 'libinvar_app.so';
 
 const SHOWN = 1;
@@ -40,6 +41,7 @@ function rightInset(rect: window.Rect, winW: number): number {
 
 export default class EntryAbility extends UIAbility {
   private hardware: Hardware = new Hardware();
+  private bridge: Bridge = new Bridge();
   private main?: window.Window;
   private density: number = 1;
   private refreshRate: number = 0;
@@ -61,6 +63,7 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       hilog.warn(0x1A7A, 'invar', 'language lookup failed: %{public}s', String(err));
     }
+    this.bridge.install(this.context);
     invar.start(this.context.filesDir, this.context.cacheDir, languages, version,
       (what: string, words: string) => this.tell(what, words));
     this.hardware.init();
@@ -100,6 +103,7 @@ export default class EntryAbility extends UIAbility {
         const win = stage.getMainWindowSync();
         this.main = win;
         this.hardware.windowChanged(win);
+        this.bridge.windowChanged(win);
         this.fullScreen = false;
         this.lastBars = '';
         // (the page made shorter by the keyboard, not pushed up under the status bar)
@@ -177,6 +181,7 @@ export default class EntryAbility extends UIAbility {
         // Not registered on all devices.
       }
     }
+    this.bridge.windowChanged(undefined);
     this.main = undefined;
     this.hardware.windowChanged(undefined);
     this.lastBars = '';

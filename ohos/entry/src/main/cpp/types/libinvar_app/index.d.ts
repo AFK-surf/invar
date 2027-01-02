@@ -20,3 +20,14 @@ export const post: (channel: string, json: string) => void;
 export const hardware: (sensor: boolean, phone: boolean, radius: number) => void;
 /** Rotation vector (state 2) or a subscription failure (3 denied, 4 unavailable, 5 error). */
 export const tilt: (gen: number, state: number, x: number, y: number, z: number, w: number) => void;
+/** Install once before start. The native reply token is a decimal uint64 string. */
+export const bridge: (cache: string, downloads: string, files: string,
+  send: (op: string, id: number, option: number, name: string, mime: string, path: string, text: string) => void) => void;
+export const registerNative: (name: string, enabled: boolean) => void;
+export const reply: (id: number, token: string, ok: boolean, payload: string) => void;
+/** 1 accepted, 0 skipped, -1 already ended. */
+export const picked: (id: number, name: string, fd: number, size: number, data: ArrayBuffer) => number;
+export const pickDone: (id: number) => boolean;
+export const kept: (id: number, state: number, where: string) => void;
+/** A message with binary data. Both the JSON and the buffer are copied before return. */
+export const postBytes: (channel: string, json: string, bytes: ArrayBuffer) => boolean;
