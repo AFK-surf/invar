@@ -1,0 +1,44 @@
+import "hostapi"
+
+// Measure CPU staging only. Both hooks read the same final word, without a driver or a GPU copy.
+fn gpu3d_upload_bench_setup() -> (Gpu3dBuffer, FixedArray[Float], () -> Unit) {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let data = FixedArray::make(16384, Float::from_double(1.0))
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, bytes) { unsafe { ptr_read_i32(bytes_data_ptr(bytes), 65532L) } == 0x3f800000 },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { false },
+    fn(_) { () },
+    fn(_, _) { false },
+    fn(_) { () },
+    fn(_, _, _, _, _) { false },
+    fn() { () },
+    buffer_update_floats=Some(fn(_, _, src, start, count) {
+      unsafe { ptr_read_i32(array_data_ptr(src), (start + count - 1).to_int64() * 4L) } == 0x3f800000
+    }),
+  )
+  guard Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(65536)) is Some(buf) else { panic("buffer") }
+  (buf, data, fn() { buf.release(); t.dispose() })
+}
+
+bench "gpu3d staging 64 KiB: pack float32 bytes" {
+  let (buf, data, done) = gpu3d_upload_bench_setup()
+  bench_loop {
+    let bytes = Bytes::new(data.length() * 4)
+    for i in 0..<data.length() {
+      bytes.write_i32_le(i * 4, data[i].to_bits())
+    }
+    if !buf.update(0, bytes) { panic("update") }
+  }
+  done()
+}
+
+bench "gpu3d staging 64 KiB: borrow float32 slice" {
+  let (buf, data, done) = gpu3d_upload_bench_setup()
+  bench_loop {
+    if !buf.update_floats(0, data) { panic("update") }
+  }
+  done()
+}

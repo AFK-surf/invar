@@ -307,6 +307,7 @@ fn patch_native_text_and_images(cur : hostapi::Host, hold? : PictureHold) -> Uni
     host::gpu3d_pipeline_destroy,
     host::gpu3d_pass_run,
     host::gpu3d_reset,
+    buffer_update_floats=Some(host::gpu3d_buffer_update_floats),
     pipelines_create=Some(host::gpu3d_pipelines_create),
     texture_create=Some(host::gpu3d_texture_create),
     texture_destroy=Some(host::gpu3d_texture_destroy),

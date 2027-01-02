@@ -235,6 +235,7 @@ struct Gpu3dHooks {
   mut caps : () -> Int
   mut buffer_create : (Int, Int, Bytes) -> Bool
   mut buffer_update : (Int, Int, Bytes) -> Bool
+  mut buffer_update_floats : Option[(Int, Int, FixedArray[Float], Int, Int) -> Bool]
   mut buffer_destroy : (Int) -> Unit
   mut texture_create : (Int, Int, Int, Int, Bool, Bytes) -> Bool
   mut texture_destroy : (Int) -> Unit
@@ -452,6 +453,7 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
     caps: fn() { 0 },
     buffer_create: fn(_, _, _) { false },
     buffer_update: fn(_, _, _) { false },
+    buffer_update_floats: None,
     buffer_destroy: noop_unit_int,
     texture_create: fn(_, _, _, _, _, _) { false },
     texture_destroy: noop_unit_int,
@@ -830,6 +832,7 @@ pub fn restore_mesh_hook() -> Unit {
 }
 
 /// Installs the active 3D pass GPU hooks alongside `HostExt`.
+/// `buffer_update_floats` borrows `(id, byte offset, data, first float, float count)` only until return.
 pub fn set_gpu3d_hooks(
   caps : () -> Int,
   buffer_create : (Int, Int, Bytes) -> Bool,
@@ -849,10 +852,12 @@ pub fn set_gpu3d_hooks(
   backend_name~ : Option[() -> String] = None,
   last_error~ : Option[() -> Int] = None,
   take_failures~ : Option[(FixedArray[Int], Int) -> Int] = None,
+  buffer_update_floats~ : Option[(Int, Int, FixedArray[Float], Int, Int) -> Bool] = None,
 ) -> Unit {
   gpu3d_hooks.caps = caps
   gpu3d_hooks.buffer_create = buffer_create
   gpu3d_hooks.buffer_update = buffer_update
+  gpu3d_hooks.buffer_update_floats = buffer_update_floats
   gpu3d_hooks.buffer_destroy = buffer_destroy
   gpu3d_hooks.texture_create = match texture_create {
     Some(f) => f
@@ -894,6 +899,7 @@ pub fn reset_gpu3d_hooks() -> Unit {
   gpu3d_hooks.caps = n.caps
   gpu3d_hooks.buffer_create = n.buffer_create
   gpu3d_hooks.buffer_update = n.buffer_update
+  gpu3d_hooks.buffer_update_floats = None
   gpu3d_hooks.buffer_destroy = n.buffer_destroy
   gpu3d_hooks.texture_create = n.texture_create
   gpu3d_hooks.texture_destroy = n.texture_destroy
@@ -917,6 +923,7 @@ pub fn save_gpu3d_hooks() -> Unit {
     caps: gpu3d_hooks.caps,
     buffer_create: gpu3d_hooks.buffer_create,
     buffer_update: gpu3d_hooks.buffer_update,
+    buffer_update_floats: gpu3d_hooks.buffer_update_floats,
     buffer_destroy: gpu3d_hooks.buffer_destroy,
     texture_create: gpu3d_hooks.texture_create,
     texture_destroy: gpu3d_hooks.texture_destroy,
@@ -942,6 +949,7 @@ pub fn restore_gpu3d_hooks() -> Unit {
   gpu3d_hooks.caps = saved.caps
   gpu3d_hooks.buffer_create = saved.buffer_create
   gpu3d_hooks.buffer_update = saved.buffer_update
+  gpu3d_hooks.buffer_update_floats = saved.buffer_update_floats
   gpu3d_hooks.buffer_destroy = saved.buffer_destroy
   gpu3d_hooks.texture_create = saved.texture_create
   gpu3d_hooks.texture_destroy = saved.texture_destroy
@@ -5164,6 +5172,21 @@ pub fn gpu3d_buffer_update(id : Int, offset : Int, data : Bytes) -> Bool {
     return false
   }
   (gpu3d_hooks.buffer_update)(id, offset, data)
+}
+
+/// Upload a float32 slice at a byte offset. Older hosts receive a snapshot via the byte hook.
+pub fn gpu3d_buffer_update_floats(id : Int, offset : Int, data : FixedArray[Float], start : Int, count : Int) -> Bool {
+  if id <= 0 || offset < 0 || start < 0 || count <= 0 || count > data.length() - start || count > (2147483647 - offset) / 4 {
+    return false
+  }
+  match gpu3d_hooks.buffer_update_floats {
+    Some(update) => update(id, offset, data, start, count)
+    None => {
+      let bytes = unsafe { bytes_from_ptr(ptr_offset(array_data_ptr(data), start.to_int64() * 4L), count * 4) }
+      let _ = data.length()
+      (gpu3d_hooks.buffer_update)(id, offset, bytes)
+    }
+  }
 }
 
 /// Releases 3D GPU buffer `id` (`> 0`), if any.

@@ -1204,6 +1204,14 @@ pub fn install() -> Unit {
       ok
     },
     fn() -> Unit { unsafe { web_gpu3d_reset() } },
+    buffer_update_floats=Some(fn(id, offset, data, start, count) {
+      let ok = unsafe {
+        let ptr = ptr_offset(array_data_ptr(data), start.to_int64() * 4L)
+        web_gpu3d_buffer_update(id, offset, ptr, count * 4)
+      } != 0
+      let _ = data.length()
+      ok
+    }),
     pipelines_create=Some(fn(ids : Array[Int], batch_blob : Bytes) -> Bool {
       let n = ids.length()
       if n == 0 {

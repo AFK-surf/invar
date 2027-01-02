@@ -484,6 +484,7 @@ pub fn install() -> Unit {
     gpu3d_pipeline_destroy,
     gpu3d_pass_run,
     gpu3d_reset,
+    buffer_update_floats=Some(gpu3d_buffer_update_floats),
     pipelines_create=Some(gpu3d_pipelines_start),
     pipeline_status=Some(gpu3d_pipeline_status),
     texture_create=Some(gpu3d_texture_create),

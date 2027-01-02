@@ -23,6 +23,15 @@ fn assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
+test "gpu3d float updates reject invalid arguments before entering the native renderer" {
+  let data = FixedArray::make(2, 1.0f)
+  let before = gpu3d_last_error()
+  assert(!gpu3d_buffer_update_floats(0, 0, data, 0, 1), "invalid id")
+  assert(!gpu3d_buffer_update_floats(1, -1, data, 0, 1), "negative byte offset")
+  assert(!gpu3d_buffer_update_floats(1, 0, data, 1, 2), "source overflow")
+  assert(gpu3d_last_error() == before, "no native error state change")
+}
+
 fn push_inst(
   a : Array[Double],
   x : Double,

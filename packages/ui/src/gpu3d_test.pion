@@ -1168,6 +1168,71 @@ test "ui: Gpu3dTexture lifecycle, validation, pass depth-gate isolation, and gpu
   t.dispose()
 }
 
+test "ui: gpu3d straight alpha and additive blend wire factors" {
+  let a = Gpu3dBlendState::alpha()
+  let b = Gpu3dBlendState::additive()
+  for s in [a, b] {
+    g3d_check(s.enabled && gpu3d_blend_op_code(s.op_rgb) == 0 && gpu3d_blend_op_code(s.op_alpha) == 0, "add")
+    g3d_check(gpu3d_blend_code(s.src_alpha) == 1, "source alpha unscaled")
+  }
+  g3d_check(gpu3d_blend_code(a.src_rgb) == 4 && gpu3d_blend_code(a.dst_rgb) == 5 && gpu3d_blend_code(a.dst_alpha) == 5, "straight over")
+  g3d_check(gpu3d_blend_code(b.src_rgb) == 1 && gpu3d_blend_code(b.dst_rgb) == 1 && gpu3d_blend_code(b.dst_alpha) == 1, "sum")
+}
+
+test "ui: gpu3d float updates borrow a slice or fall back to exact bytes" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let data = FixedArray::make(4, Float::from_double(0.0))
+  data[1] = Float::from_double(1.0)
+  data[2] = Float::from_double(-2.5)
+  let calls = signals::ref_new(0)
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { panic("unexpected byte fallback") },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { false },
+    fn(_) { () },
+    fn(_, _) { false },
+    fn(_) { () },
+    fn(_, _, _, _, _) { false },
+    fn() { () },
+    buffer_update_floats=Some(fn(_, off, src, start, count) {
+      calls.v = calls.v + 1
+      off == 0 && start == 1 && count == 3 && src[2] == data[2]
+    }),
+    last_error=Some(fn() { hostapi::gpu3d_err_full }),
+  )
+  guard Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(12)) is Some(b) else { panic("buffer") }
+  for invalid in [(-1, 0, 1), (0, -1, 1), (0, 4, -1), (0, 0, 0), (0, 3, 2), (0, 1, 2147483647), (2147483647, 0, 1), (5, 1, 2)] {
+    let (off, start, count) = invalid
+    g3d_check(!b.update_floats(off, data, start=start, count=count) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "invalid slice")
+  }
+  g3d_check(calls.v == 0 && b.update_floats(0, data, start=1) && calls.v == 1, "borrow remaining values")
+  g3d_check(!b.update_floats(4, data, start=1, count=2) && gpu3d_last_error() == Some(Gpu3dError::QueueFull) && calls.v == 2, "no retry on refusal")
+  b.release()
+  g3d_check(!b.update_floats(0, data, count=1) && calls.v == 2, "dead")
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, off, bytes) {
+      off == 4 && bytes.length() == 8 && bytes[0].to_int() == 0 && bytes[1].to_int() == 0 &&
+      bytes[2].to_int() == 128 && bytes[3].to_int() == 63 && bytes[4].to_int() == 0 &&
+      bytes[5].to_int() == 0 && bytes[6].to_int() == 32 && bytes[7].to_int() == 192
+    },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { false },
+    fn(_) { () },
+    fn(_, _) { false },
+    fn(_) { () },
+    fn(_, _, _, _, _) { false },
+    fn() { () },
+  )
+  guard Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(12)) is Some(old) else { panic("buffer") }
+  g3d_check(old.update_floats(4, data, start=1, count=2), "little-endian float32 fallback")
+  old.release()
+  t.dispose()
+}
+
 test "ui: gpu3d error distinction, buffer bounds check, and async per-object failures" {
   let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
   let err_code : signals::Ref[Int] = signals::ref_new(0)
