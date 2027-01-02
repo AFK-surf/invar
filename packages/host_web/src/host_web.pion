@@ -1081,6 +1081,13 @@ fn web_ws_host() -> hostapi::WsHost {
   }
 }
 
+// Older bridges ignore both arguments and return 0/1. Never send them a new opcode.
+unsafe fn web_audio_out_v1() -> Bool { dispatch_query(50, 1, 0) == 2 }
+
+unsafe fn audio_out_control(action : Int, id : Int) -> Int {
+  web_audio_out(action, id, 0, 0, ptr_null(), 0)
+}
+
 /// Installs the browser WebGL2 host and Invar host extensions into `hostapi`.
 pub fn install() -> Unit {
   hostapi::set_host(web_host())
@@ -1089,27 +1096,27 @@ pub fn install() -> Unit {
     hostapi::set_audio_out_hooks(
       fn() { unsafe { web_audio_out_v1() } },
       fn(rate, channels, capacity) {
-        unsafe { dispatch_buffer(20, 0, rate, channels, capacity, 0, ptr_null(), 0) }
+        unsafe { web_audio_out(0, rate, channels, capacity, ptr_null(), 0) }
       },
       fn(id, samples, start, count) {
         let frames = unsafe {
           let ptr = ptr_offset(array_data_ptr(samples), start.to_int64() * 4L)
-          dispatch_buffer(20, 1, id, 0, 0, 0, ptr, count)
+          web_audio_out(1, id, 0, 0, ptr, count)
         }
         let _ = samples.length()
         frames
       },
-      fn(id) { unsafe { web_audio_out(2, id) } },
+      fn(id) { unsafe { audio_out_control(2, id) } },
       fn(id) {
-        match unsafe { web_audio_out(3, id) } {
+        match unsafe { audio_out_control(3, id) } {
           0 => hostapi::AudioOutState::Initializing
           1 => hostapi::AudioOutState::Suspended
           2 => hostapi::AudioOutState::Running
           _ => hostapi::AudioOutState::Failed
         }
       },
-      fn(id) { let _ = unsafe { web_audio_out(4, id) } },
-      fn(id) { let _ = unsafe { web_audio_out(5, id) } },
+      fn(id) { let _ = unsafe { audio_out_control(4, id) } },
+      fn(id) { let _ = unsafe { audio_out_control(5, id) } },
     )
   }
   hostapi::set_shader_hooks(

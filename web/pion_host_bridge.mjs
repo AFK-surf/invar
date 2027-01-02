@@ -1760,29 +1760,30 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 17: return bridge.mb_web_image_pixels(a, data, len);
         case 18: return bridge.mb_web_pdf_page_load(a, b, c);
         case 19: return bridge.mb_web_gpu_waits(data);
-        case 20: {
-          if (a === 0) {
-            if (dead || !audioOutSupported() || b <= 0 || c !== 2 || d <= 0 || d > 1048576) return 0;
-            const out = openAudioOut(b, d);
-            if (!out) return 0;
-            const id = nextAudioOutput++;
-            audioOutputs.set(id, out);
-            return id;
-          }
-          const out = audioOutputs.get(b);
-          if (!out) return a === 3 ? 3 : 0;
-          if (a === 1) return len > 0 && !(len % 2) ? out.write(f32View(data, len)) : 0;
-          if (a === 2) return out.queued();
-          if (a === 3) return out.state();
-          if (a === 4) out.resume();
-          if (a === 5) {
-            audioOutputs.delete(b);
-            out.close();
-          }
-          return 0;
-        }
+        case 20: return bridge.mb_web_audio_out(a, b, c, d, data, len);
         default: throw new RangeError(`mb_web_dispatch_buffer: unknown opcode ${op}`);
       }
+    },
+    mb_web_audio_out(action, rateOrId, channels, capacity, data, len) {
+      if (action === 0) {
+        if (dead || !audioOutSupported() || rateOrId <= 0 || channels !== 2 || capacity <= 0 || capacity > 1048576) return 0;
+        const out = openAudioOut(rateOrId, capacity);
+        if (!out) return 0;
+        const id = nextAudioOutput++;
+        audioOutputs.set(id, out);
+        return id;
+      }
+      const out = audioOutputs.get(rateOrId);
+      if (!out) return action === 3 ? 3 : 0;
+      if (action === 1) return len > 0 && !(len % 2) ? out.write(f32View(data, len)) : 0;
+      if (action === 2) return out.queued();
+      if (action === 3) return out.state();
+      if (action === 4) out.resume();
+      if (action === 5) {
+        audioOutputs.delete(rateOrId);
+        out.close();
+      }
+      return 0;
     },
     mb_web_dispatch_output(op, a, b, size, out) {
       switch (op) {
