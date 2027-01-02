@@ -195,6 +195,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
     "macos-native": (
         "packages/hostapi/native/**",
         "packages/host_gpu3d/pion.toml",
+        "packages/host/tools/bake_apple_shaders.py",
         "scripts/check-ios-host.sh",
         "scripts/native-slot-run.py",
         "scripts/test-ios-edit-menu.sh",
@@ -202,6 +203,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/check-web-shaders.mjs",
         "scripts/test-web-shaders-retry.mjs",
         "scripts/ci-macos-relevant.py",
+        ".github/workflows/macos-ready.yml",
         "packages/film/native/**",
         "packages/film/pion.toml",
         "packages/film/src/film_native.pion",
@@ -441,7 +443,11 @@ PR_MAIN_TARGET_MARKER_IF = "steps.main-target.outputs.ok == 'true'"
 WEB_SHADERS_EXEMPT = frozenset({
     "web/pion_host_bridge.mjs",
     "web/pion_wasm_rt_web.mjs",
+    "web/pion_wasm_rt_web.min.mjs",
 })
+CI_WORKFLOW = ".github/workflows/ci.yml"
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
+PION_SHA_LINE = re.compile(r"(  PION_SHA:[ \t]+)([0-9a-f]{40})([ \t]*)")
 
 WEB_SHADERS_INVALIDATE = (
     "web/**",
@@ -472,6 +478,7 @@ APPLE_NATIVE_INVALIDATE = (
     "scripts/native-slot-run.py",
     "scripts/test-native-incremental.sh",
     "scripts/test-ios-edit-menu.sh",
+    "packages/host/tools/bake_apple_shaders.py",
     "scripts/ci-macos-relevant.py",
     ".github/workflows/ci.yml",
     ".github/workflows/macos-ready.yml",
@@ -626,7 +633,13 @@ def native_path_jobs(norm: str) -> frozenset[str]:
     return ALL_NATIVE_JOBS
 
 
-def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
+def path_invalidates_job(
+    job: str,
+    workflow: str,
+    path: str,
+    *,
+    pion_sha_only_ci_workflow: bool = False,
+) -> bool:
     patterns = JOB_INVALIDATE.get(job)
     if patterns is None:
         return True
@@ -637,6 +650,13 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
         if any(fnmatch.fnmatchcase(norm_cmp, p.lower()) for p in common_patterns + patterns):
             return True
     else:
+        if (
+            pion_sha_only_ci_workflow
+            and job == "macos-native"
+            and workflow == "ci.yml"
+            and norm == CI_WORKFLOW
+        ):
+            return False
         if any(fnmatch.fnmatchcase(norm, p) for p in common_patterns):
             return True
         if job == "macos-native" and norm in WEB_SHADERS_EXEMPT:
@@ -674,6 +694,15 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
             return norm.rsplit("/", 1)[1] in NATIVE_TEST_WIN_HEADERS
     if job in native_path_jobs(norm):
         return True
+    if job == "macos-native":
+        return (
+            path_invalidates_apple_native(
+                workflow, path, pion_sha_only_ci_workflow=pion_sha_only_ci_workflow
+            )
+            or path_invalidates_web_shaders(
+                workflow, path, pion_sha_only_ci_workflow=pion_sha_only_ci_workflow
+            )
+        )
     return False
 
 
@@ -692,8 +721,100 @@ def other_platform_file(name: str) -> bool:
             and not name.endswith((".m", ".mm", ".metal", ".swift")))
 
 
-def path_invalidates_web_shaders(workflow: str, path: str) -> bool:
+def only_pion_sha(rec: object) -> bool:
+    """Return True iff rec's complete single-hunk patch replaces only a top-level env PION_SHA 40-hex value."""
+    if not isinstance(rec, dict) or rec.get("status") != "modified" or rec.get("previous_filename") is not None:
+        return False
+    if (
+        type(rec.get("changes")) is not int or rec["changes"] != 2
+        or type(rec.get("additions")) is not int or rec["additions"] != 1
+        or type(rec.get("deletions")) is not int or rec["deletions"] != 1
+    ):
+        return False
+    patch = rec.get("patch")
+    if not isinstance(patch, str) or not patch:
+        return False
+    lines = patch.split("\n")
+    hm = HUNK_HEADER_RE.fullmatch(lines[0])
+    if hm is None:
+        return False
+    old_count = int(hm.group(2)) if hm.group(2) is not None else 1
+    new_count = int(hm.group(4)) if hm.group(4) is not None else 1
+    body = lines[1:]
+    if not body or any(line[:1] not in (" ", "-", "+") for line in body):
+        return False
+    if sum(1 for line in body if line[:1] in (" ", "-")) != old_count:
+        return False
+    if sum(1 for line in body if line[:1] in (" ", "+")) != new_count:
+        return False
+    changed = [(idx, line) for idx, line in enumerate(body) if line[:1] in ("+", "-")]
+    if len(changed) != 2:
+        return False
+    (i0, l0), (i1, l1) = changed
+    if i1 != i0 + 1 or l0[:1] != "-" or l1[:1] != "+":
+        return False
+    # Prove the changed line sits directly inside the top-level YAML env: mapping.
+    in_top_env = False
+    for k in range(i0 - 1, -1, -1):
+        ctx = body[k][1:]
+        if ctx == "env:":
+            in_top_env = True
+            break
+        if ctx == "" or ctx.startswith("#"):
+            continue
+        if ctx.startswith("  ") and not ctx.startswith(("   ", "  \t")):
+            continue
+        return False
+    if not in_top_env:
+        return False
+    m_old = PION_SHA_LINE.fullmatch(l0[1:])
+    m_new = PION_SHA_LINE.fullmatch(l1[1:])
+    if not (m_old and m_new):
+        return False
+    return (
+        m_old.group(1) == m_new.group(1)
+        and m_old.group(3) == m_new.group(3)
+        and m_old.group(2) != m_new.group(2)
+    )
+
+
+def compare_waives_ci_workflow_pion_sha(workflow: str, compare_payload: object) -> bool:
+    """Return True when a non-truncated ci.yml compare lists ci.yml once and only bumps top-level PION_SHA."""
+    if workflow != "ci.yml" or not isinstance(compare_payload, dict):
+        return False
+    if compare_payload.get("truncated") not in (None, False):
+        return False
+    files = compare_payload.get("files")
+    if not isinstance(files, list) or not files or len(files) >= 300:
+        return False
+    ci_count = 0
+    for entry in files:
+        if not isinstance(entry, dict):
+            return False
+        fn = entry.get("filename")
+        if not isinstance(fn, str) or not fn.strip():
+            return False
+        prev = entry.get("previous_filename")
+        if prev is not None and not isinstance(prev, str):
+            return False
+        if isinstance(prev, str) and prev.strip() and normalize_path(prev.strip()) == CI_WORKFLOW:
+            return False
+        if normalize_path(fn.strip()) == CI_WORKFLOW:
+            ci_count += 1
+            if ci_count != 1 or not only_pion_sha(entry):
+                return False
+    return ci_count == 1
+
+
+def path_invalidates_web_shaders(
+    workflow: str,
+    path: str,
+    *,
+    pion_sha_only_ci_workflow: bool = False,
+) -> bool:
     norm = normalize_path(path)
+    if pion_sha_only_ci_workflow and workflow == "ci.yml" and norm == CI_WORKFLOW:
+        return False
     if any(fnmatch.fnmatchcase(norm, p) for p in (workflow, f".github/workflows/{workflow}") + COMMON_INVALIDATE):
         return True
     if norm.lower().endswith(".md") or norm in WEB_SHADERS_EXEMPT:
@@ -701,8 +822,15 @@ def path_invalidates_web_shaders(workflow: str, path: str) -> bool:
     return any(fnmatch.fnmatchcase(norm, p) for p in WEB_SHADERS_INVALIDATE)
 
 
-def path_invalidates_apple_native(workflow: str, path: str) -> bool:
+def path_invalidates_apple_native(
+    workflow: str,
+    path: str,
+    *,
+    pion_sha_only_ci_workflow: bool = False,
+) -> bool:
     norm = normalize_path(path)
+    if pion_sha_only_ci_workflow and workflow == "ci.yml" and norm == CI_WORKFLOW:
+        return False
     if any(fnmatch.fnmatchcase(norm, p) for p in (workflow, f".github/workflows/{workflow}") + COMMON_INVALIDATE):
         return True
     if norm.lower().endswith(".md"):
@@ -1644,8 +1772,9 @@ def parent_web_shaders_run(repo: str, head: str, head_tree: str, before: str, co
         return None
     paths = complete_forward_paths(compare)
     commits = compare.get("commits")
+    pion_sha_only_cmp = compare_waives_ci_workflow_pion_sha("ci.yml", compare)
     if (not paths or not isinstance(commits, list) or len(commits) != 1
-            or any(path_invalidates_web_shaders("ci.yml", p) for p in paths)):
+            or any(path_invalidates_web_shaders("ci.yml", p, pion_sha_only_ci_workflow=pion_sha_only_cmp) for p in paths)):
         return None
     tip = commits[0]
     parent = compare.get("base_commit")
@@ -1989,8 +2118,13 @@ def evaluate_reuse(
         exact_pr_touched_paths = touched_paths
 
         need_freshness: list[str] = []
+        pion_sha_only_pr = compare_waives_ci_workflow_pion_sha(workflow, compare_payload)
         for job in after_pr:
-            hit = next((p for p in touched_paths if path_invalidates_job(job, workflow, p)), None)
+            hit = next(
+                (p for p in touched_paths if path_invalidates_job(
+                    job, workflow, p, pion_sha_only_ci_workflow=pion_sha_only_pr)),
+                None,
+            )
             if hit is not None:
                 if (
                     workflow == "ci.yml"
@@ -2350,7 +2484,12 @@ def evaluate_reuse(
                             f"compare since green main run {rid} incomplete or malformed for partial web-shaders reuse",
                         )
                         continue
-                    hit = next((p for p in cmp_paths if path_invalidates_job(job, workflow, p)), None)
+                    pion_sha_only_cmp = compare_waives_ci_workflow_pion_sha(workflow, cmp_payload)
+                    hit = next(
+                        (p for p in cmp_paths if path_invalidates_job(
+                            job, workflow, p, pion_sha_only_ci_workflow=pion_sha_only_cmp)),
+                        None,
+                    )
                     if hit is None:
                         decisions[job] = Decision(
                             False,
@@ -2359,7 +2498,10 @@ def evaluate_reuse(
                     elif (
                         job == "macos-native"
                         and partial_web_shaders_pr is not None
-                        and not any(path_invalidates_apple_native(workflow, p) for p in cmp_paths)
+                        and not any(
+                            path_invalidates_apple_native(workflow, p, pion_sha_only_ci_workflow=pion_sha_only_cmp)
+                            for p in cmp_paths
+                        )
                     ):
                         decisions[job] = Decision(
                             False,
@@ -2544,7 +2686,12 @@ def evaluate_reuse(
                         ):
                             lane_apple = Decision(True, f"compare since apple-native main run {rid} incomplete or malformed for partial web-shaders reuse")
                         else:
-                            hit = next((p for p in cmp_paths if path_invalidates_apple_native(workflow, p)), None)
+                            pion_sha_only_cmp = compare_waives_ci_workflow_pion_sha(workflow, cmp_payload)
+                            hit = next(
+                                (p for p in cmp_paths if path_invalidates_apple_native(
+                                    workflow, p, pion_sha_only_ci_workflow=pion_sha_only_cmp)),
+                                None,
+                            )
                             if hit is None:
                                 lane_apple = Decision(False, f"no apple-native inputs changed since main run {rid} ({base_sha[:12]})")
                             else:
@@ -2559,7 +2706,12 @@ def evaluate_reuse(
                         if cmp_paths is None:
                             lane_web = Decision(True, f"compare since web-shaders main run {rid} not ahead/identical or >=300 files or malformed")
                         else:
-                            hit = next((p for p in cmp_paths if path_invalidates_web_shaders(workflow, p)), None)
+                            pion_sha_only_cmp = compare_waives_ci_workflow_pion_sha(workflow, cmp_payload)
+                            hit = next(
+                                (p for p in cmp_paths if path_invalidates_web_shaders(
+                                    workflow, p, pion_sha_only_ci_workflow=pion_sha_only_cmp)),
+                                None,
+                            )
                             if hit is None:
                                 lane_web = Decision(False, f"no web-shaders inputs changed since main run {rid} ({base_sha[:12]})")
                             else:
@@ -3500,7 +3652,8 @@ def self_test() -> int:
         ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native", "macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "web/pion_wasm_rt_web.mjs", ["linux-static-js-java"], True),
         ("ci.yml", "web/pion_wasm_rt_web.mjs", ["macos-native", "macos-arm64", "linux-x86_64", "linux-web-android"], False),
-        ("ci.yml", "web/pion_wasm_rt_web.min.mjs", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "web/pion_wasm_rt_web.min.mjs", ["linux-static-js-java"], True),
+        ("ci.yml", "web/pion_wasm_rt_web.min.mjs", ["macos-native", "macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "web/new_shader_helper.js", ["macos-native", "linux-static-js-java"], True),
         ("ci.yml", "web/new_shader_helper.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "packages/host_gpu3d/pion.toml", ["macos-native"], True),
@@ -4049,6 +4202,7 @@ def self_test() -> int:
         ("native-diff-shared-win-hdr", [{"filename": "packages/host/native/win_backdrop.h"}], True, True),
         ("native-diff-web-bridge", [{"filename": "web/pion_host_bridge.mjs"}], False, False),
         ("native-diff-web-rt", [{"filename": "web/pion_wasm_rt_web.mjs"}], False, False),
+        ("native-diff-web-rt-min", [{"filename": "web/pion_wasm_rt_web.min.mjs"}], False, False),
         ("native-diff-web-unknown", [{"filename": "web/new_shader_helper.js"}], True, False),
         ("native-diff-identical", [], False, False),
     ):
@@ -5200,6 +5354,7 @@ def self_test() -> int:
                     "scripts/native-build-one.sh",
                     "scripts/test-native-incremental.sh",
                     "scripts/test-ios-edit-menu.sh",
+                    "packages/host/tools/bake_apple_shaders.py",
                     "scripts/ci-macos-relevant.py",
                     "scripts/ci-main-reuse.py",
                     ".github/workflows/ci.yml",
@@ -5234,6 +5389,23 @@ def self_test() -> int:
                     errors.append(f"apple-native drift: {p} triggers needs_apple_native but not path_invalidates_apple_native")
                 if got_apple != want_apple and p not in intentional_apple_supersets:
                     errors.append(f"apple-native mismatch for {p}: reuse={got_apple} relevant={want_apple}")
+            # Full macos-native union invariant: anything invalidating apple_native or web_shaders
+            # (here or in ci-macos-relevant.py) must also invalidate the whole macos-native job.
+            union_check_paths = sorted(
+                set(web_check_paths)
+                | set(apple_check_paths)
+                | set(mac["SELF_TEST"])
+                | set(mac["SCOPE_SELF_TEST"])
+                | set(COMMON_INVALIDATE)
+            )
+            for p in union_check_paths:
+                if (
+                    path_invalidates_apple_native("ci.yml", p)
+                    or path_invalidates_web_shaders("ci.yml", p)
+                    or mac["needs_apple_native"](p)
+                    or mac["needs_web_shaders"](p)
+                ) and not path_invalidates_job("macos-native", "ci.yml", p):
+                    errors.append(f"macos-native union invariant broken for {p}")
             if linux_gate.is_file():
                 linux = runpy.run_path(str(linux_gate))
                 for platform in ("linux", "android", "ios", "macos"):
@@ -7172,6 +7344,372 @@ def self_test() -> int:
 
         # A malformed main result cannot be treated as a skip to reach an older success.
         expect_android_after(f"duplicate-main-update-kill-{duplicate}", ambiguous, iso_90m, True)
+
+    # Pure PION_SHA bumps in ci.yml waive only macos-native (apple_native + web_shaders),
+    # while macos-arm64, macos-smoke, host_remote, and update_kill stay invalidated.
+    old_pion = "3cb7c3430756d6d51a1ae7295fc5c5b1ada21c6f"
+    new_pion = "a373670c584a6c49c6fd0844a981f9f375821387"
+
+    def pion_ci_rec(
+        old_line: str = f"  PION_SHA: {old_pion}",
+        new_line: str = f"  PION_SHA: {new_pion}",
+        **extra: object,
+    ) -> dict:
+        # Matches the exact 7/7-line GitHub API patch shape from PR #3308.
+        rec: dict = {
+            "filename": CI_WORKFLOW,
+            "status": "modified",
+            "changes": 2,
+            "additions": 1,
+            "deletions": 1,
+            "patch": "\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                "   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock",
+                f"-{old_line}",
+                f"+{new_line}",
+                '   GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+                '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+                " ",
+            ]),
+        }
+        rec.update(extra)
+        return rec
+
+    bump_files = [
+        pion_ci_rec(),
+        {"filename": ".github/workflows/ci-policy.yml", "status": "modified"},
+        {"filename": ".github/workflows/win-shaders.yml", "status": "modified"},
+        {"filename": "web/pion_wasm_rt_web.mjs", "status": "modified"},
+        {"filename": "web/pion_wasm_rt_web.min.mjs", "status": "modified"},
+    ]
+
+    def make_pion_bump_cmp(
+        files: list[dict],
+        *,
+        base_sha: str = before,
+        total_commits: int = 1,
+    ) -> dict:
+        if total_commits == 1:
+            commits = [{
+                "sha": head,
+                "commit": {"tree": {"sha": tree}},
+                "parents": [{"sha": base_sha}],
+            }]
+        else:
+            mid = "c" * 40
+            commits = [
+                {"sha": mid, "commit": {"tree": {"sha": "f" * 40}}, "parents": [{"sha": base_sha}]},
+                {"sha": head, "commit": {"tree": {"sha": tree}}, "parents": [{"sha": mid}]},
+            ]
+        return {
+            "status": "ahead",
+            "total_commits": total_commits,
+            "ahead_by": total_commits,
+            "behind_by": 0,
+            "base_commit": {
+                "sha": base_sha,
+                "commit": {"tree": {"sha": "b" * 40}},
+                "parents": [{"sha": "0" * 39 + "1"}],
+            },
+            "commits": commits,
+            "files": files,
+        }
+
+    if (root / "scripts/ci-macos-relevant.py").is_file():
+        import runpy
+        mac_mod = runpy.run_path(str(root / "scripts/ci-macos-relevant.py"))
+        for rec, want in (
+            (pion_ci_rec(), True),
+            ({"filename": CI_WORKFLOW, "status": "modified"}, False),
+            (pion_ci_rec(changes=4), False),
+            (pion_ci_rec(additions=2, deletions=0), False),
+            ({k: v for k, v in pion_ci_rec().items() if k != "additions"}, False),
+            ({k: v for k, v in pion_ci_rec().items() if k != "deletions"}, False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                f"-  PION_SHA: {old_pion}",
+                f"+  PION_SHA: {new_pion}",
+            ])), False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                "   CAS_LOCKS: pion.lock",
+                f"-  PION_SHA: {old_pion}",
+                f"+  PION_SHA: {new_pion}",
+                '   GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+                '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+                " ",
+                "\\ No newline at end of file",
+            ])), False),
+            (pion_ci_rec(new_line=f"  PION_SHA: {old_pion}"), False),
+            (pion_ci_rec(new_line=f"  PION_SHA:  {new_pion}"), False),
+            (pion_ci_rec(new_line="  PION_SHA: 3cb7c343"), False),
+            (pion_ci_rec(new_line=f"  PION_SHA: {new_pion.upper()}"), False),
+            (pion_ci_rec(new_line=f"  PION_SHA: {new_pion} # extra"), False),
+            (pion_ci_rec(new_line=f"    PION_SHA: {new_pion}"), False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -200,5 +200,5 @@ jobs:",
+                "   some-job:",
+                "     env:",
+                f"-      PION_SHA: {old_pion}",
+                f"+      PION_SHA: {new_pion}",
+                "     steps:",
+            ])), False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -20,5 +20,5 @@",
+                " jobs:",
+                "   env:",
+                f"-  PION_SHA: {old_pion}",
+                f"+  PION_SHA: {new_pion}",
+                "   steps:",
+            ])), False),
+            (pion_ci_rec(status="renamed", previous_filename=".github/workflows/old.yml"), False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -14,3 +14,3 @@",
+                " env:",
+                f"-  PION_SHA: {old_pion}",
+                f"+  PION_SHA: {new_pion}",
+                "-  X: 1",
+                "+  X: 2",
+            ]), changes=4, additions=2, deletions=2), False),
+            (pion_ci_rec(patch="\n".join([
+                "@@ -14,3 +14,3 @@",
+                " env:",
+                f"-  PION_SHA: {old_pion}",
+                "   CAS_LOCKS: pion.lock",
+                f"+  PION_SHA: {new_pion}",
+            ])), False),
+        ):
+            scenarios += 1
+            if only_pion_sha(rec) != want or mac_mod["only_pion_sha"](rec) != want:
+                errors.append(f"only_pion_sha mismatch for {rec}: want {want}")
+
+    # Default path checks remain strictly fail-open without the verified compare waiver.
+    if (
+        not path_invalidates_job("macos-native", "ci.yml", CI_WORKFLOW)
+        or not path_invalidates_apple_native("ci.yml", CI_WORKFLOW)
+        or not path_invalidates_web_shaders("ci.yml", CI_WORKFLOW)
+        or not path_invalidates_job("macos-arm64", "ci.yml", CI_WORKFLOW, pion_sha_only_ci_workflow=True)
+        or not path_invalidates_job("macos-smoke", "ci.yml", CI_WORKFLOW, pion_sha_only_ci_workflow=True)
+        or not path_invalidates_update_kill("ci.yml", CI_WORKFLOW)
+        or not path_invalidates_host_remote("ci.yml", CI_WORKFLOW)
+    ):
+        errors.append("default/non-native PION_SHA waiver failed open check")
+
+    # End-to-end push:main Path B baseline reuse on #3308 shape and negative fail-open cases.
+    main_runs_pion = {
+        "workflow_runs": [{
+            "id": 901,
+            "event": "push",
+            "head_branch": "main",
+            "head_sha": before,
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": iso_recent,
+            "updated_at": iso_recent,
+            "run_attempt": 1,
+            "repository": {"full_name": repo},
+        }]
+    }
+    main_jobs_pion = {
+        901: {
+            "total_count": 3,
+            "jobs": [
+                {**native_main_job("macos-arm64"), "run_id": 901, "run_attempt": 1, "head_sha": before},
+                {**native_main_job("macos-smoke"), "run_id": 901, "run_attempt": 1, "head_sha": before},
+                {**native_main_job("macos-native"), "run_id": 901, "run_attempt": 1, "head_sha": before},
+            ],
+        }
+    }
+    for case_name, files, total_commits, want_native, want_apple, want_web in (
+        ("pion-sha-bump-reuses-macos-native", bump_files, 1, False, False, False),
+        ("pion-sha-bump-missing-patch", [{"filename": CI_WORKFLOW, "status": "modified"}], 1, True, True, True),
+        ("pion-sha-bump-changes-not-2", [pion_ci_rec(changes=4)], 1, True, True, True),
+        ("pion-sha-bump-extra-line", [pion_ci_rec(
+            changes=4, additions=2, deletions=2,
+            patch="\n".join([
+                "@@ -14,7 +14,7 @@ permissions:",
+                " ",
+                " env:",
+                "   CAS_LOCKS: pion.lock",
+                f"-  PION_SHA: {old_pion}",
+                f"+  PION_SHA: {new_pion}",
+                '-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"',
+                '+  GIT_HTTP_LOW_SPEED_LIMIT: "2000"',
+                '   GIT_HTTP_LOW_SPEED_TIME: "15"',
+                " ",
+            ]),
+        )], 1, True, True, True),
+        ("pion-sha-bump-bad-hex", [pion_ci_rec(new_line="  PION_SHA: xyz")], 1, True, True, True),
+        ("pion-sha-bump-renamed-in", [pion_ci_rec(
+            status="renamed", previous_filename=".github/workflows/old.yml")], 1, True, True, True),
+        ("pion-sha-bump-renamed-out", [
+            pion_ci_rec(),
+            {"filename": ".github/workflows/old.yml", "status": "renamed", "previous_filename": CI_WORKFLOW},
+        ], 1, True, True, True),
+        ("pion-sha-bump-duplicate-valid", [pion_ci_rec(), pion_ci_rec()], 1, True, True, True),
+        ("pion-sha-bump-with-web-host", [*bump_files, {"filename": "web/host.js", "status": "modified"}],
+         1, True, False, True),
+        ("pion-sha-bump-with-apple-render", [
+            *bump_files, {"filename": "packages/host/native/apple_render.m", "status": "modified"}],
+         1, True, True, False),
+        ("pion-sha-bump-with-bake-apple-shaders", [
+            *bump_files, {"filename": "packages/host/tools/bake_apple_shaders.py", "status": "modified"}],
+         2, True, True, False),
+        ("pion-sha-bump-with-macos-ready", [
+            *bump_files, {"filename": ".github/workflows/macos-ready.yml", "status": "modified"}],
+         2, True, True, True),
+    ):
+        lanes_out: dict[str, Decision] = {}
+        smoke_out: dict[str, Decision] = {}
+        got = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-arm64", "macos-smoke", "macos-native"],
+            now_epoch=now,
+            macos_native_lanes=lanes_out,
+            macos_smoke_lanes=smoke_out,
+            fetcher=make_mock(
+                pr_runs={"workflow_runs": []},
+                main_runs=main_runs_pion,
+                main_jobs_by_id=main_jobs_pion,
+                compare=make_pion_bump_cmp(files, total_commits=total_commits),
+            ),
+        )
+        expect(
+            case_name,
+            got,
+            {"macos-arm64": True, "macos-smoke": True, "macos-native": want_native},
+        )
+        if smoke_out.get("update_kill", Decision(False, "")).run is not True:
+            errors.append(f"{case_name}: update_kill must stay True, got {smoke_out.get('update_kill')}")
+        if (lanes_out.get("apple_native", Decision(not want_apple, "")).run != want_apple
+                or lanes_out.get("web_shaders", Decision(not want_web, "")).run != want_web):
+            errors.append(
+                f"{case_name}: lanes got {lanes_out}, want apple={want_apple} web={want_web}"
+            )
+
+    # Path A (exact-tree PR reuse) with pure PION_SHA bump: macos-native reuses while arm64/smoke stay invalidated.
+    lanes_pa: dict[str, Decision] = {}
+    smoke_pa: dict[str, Decision] = {}
+    got_pa = evaluate_reuse(
+        repo=repo,
+        workflow="ci.yml",
+        before=before,
+        head=head,
+        head_tree=tree,
+        jobs=["macos-arm64", "macos-smoke", "macos-native"],
+        now_epoch=now,
+        macos_native_lanes=lanes_pa,
+        macos_smoke_lanes=smoke_pa,
+        fetcher=make_mock(
+            main_runs=main_runs_pion,
+            main_jobs_by_id=main_jobs_pion,
+            compare=make_pion_bump_cmp(bump_files),
+        ),
+    )
+    expect(
+        "pion-sha-bump-path-a-exact-tree",
+        got_pa,
+        {"macos-arm64": True, "macos-smoke": True, "macos-native": False},
+    )
+    if (lanes_pa.get("apple_native", Decision(True, "")).run is not False
+            or lanes_pa.get("web_shaders", Decision(True, "")).run is not False
+            or smoke_pa.get("update_kill", Decision(False, "")).run is not True):
+        errors.append(f"pion-sha-bump-path-a-exact-tree: lanes={lanes_pa} smoke={smoke_pa}")
+
+    # Separated apple_base (<2h) and web_base (<6h) baselines with pure PION_SHA bumps.
+    sha_apple = "5" * 40
+    sha_web = "6" * 40
+    main_runs_split = {
+        "workflow_runs": [
+            {
+                "id": 910, "event": "push", "head_branch": "main", "head_sha": sha_apple,
+                "status": "completed", "conclusion": "success",
+                "created_at": iso_recent, "updated_at": iso_recent, "run_attempt": 1,
+                "repository": {"full_name": repo},
+            },
+            {
+                "id": 909, "event": "push", "head_branch": "main", "head_sha": sha_web,
+                "status": "completed", "conclusion": "success",
+                "created_at": iso_4h, "updated_at": iso_4h, "run_attempt": 1,
+                "repository": {"full_name": repo},
+            },
+        ]
+    }
+    main_jobs_split = {
+        910: {
+            "total_count": 1,
+            "jobs": [{
+                "name": "macos-native", "status": "completed", "conclusion": "success",
+                "completed_at": iso_recent, "run_id": 910, "run_attempt": 1, "head_sha": sha_apple,
+                "steps": [
+                    {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                    {"name": PARTIAL_APPLE_NATIVE_STEP, "status": "completed", "conclusion": "success",
+                     "completed_at": iso_recent},
+                ],
+            }],
+        },
+        909: {
+            "total_count": 1,
+            "jobs": [{
+                "name": "macos-native", "status": "completed", "conclusion": "success",
+                "completed_at": iso_4h, "run_id": 909, "run_attempt": 1, "head_sha": sha_web,
+                "steps": [
+                    {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                    {"name": PARTIAL_WEB_SHADERS_STEP, "status": "completed", "conclusion": "success",
+                     "completed_at": iso_4h},
+                ],
+            }],
+        },
+    }
+    for split_name, web_extra, want_native, want_apple, want_web in (
+        ("pion-sha-bump-split-baselines-clean", [], False, False, False),
+        ("pion-sha-bump-split-baselines-web-dirty", [{"filename": "web/host.js", "status": "modified"}],
+         True, False, True),
+    ):
+        lanes_sp: dict[str, Decision] = {}
+        got_sp = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=sha_apple,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            macos_native_lanes=lanes_sp,
+            fetcher=make_mock(
+                pr_runs={"workflow_runs": []},
+                main_runs=main_runs_split,
+                main_jobs_by_id=main_jobs_split,
+                compare_by_base={
+                    sha_apple: make_pion_bump_cmp(bump_files, base_sha=sha_apple),
+                    sha_web: make_pion_bump_cmp([*bump_files, *web_extra], base_sha=sha_web, total_commits=2),
+                },
+            ),
+        )
+        expect(split_name, got_sp, {"macos-native": want_native})
+        if (lanes_sp.get("apple_native", Decision(not want_apple, "")).run != want_apple
+                or lanes_sp.get("web_shaders", Decision(not want_web, "")).run != want_web):
+            errors.append(f"{split_name}: lanes={lanes_sp}, want apple={want_apple} web={want_web}")
+
+    # parent_web_shaders_run with a pure PION_SHA commit on top of a PR-covered parent.
+    check_parent_web_shaders(
+        "valid",
+        head_files=bump_files,
+        before_mode="skipped",
+        older_mode="skipped",
+        want_tuple=(True, True, False),
+        expect_parent_id=True,
+    )
 
     if errors:
         for err in errors:
