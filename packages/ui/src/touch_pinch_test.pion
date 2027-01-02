@@ -1,0 +1,368 @@
+// Adversarial end-to-end ui::Tester tests for unified two-finger touch pinch synthesis in `touches.pion`.
+
+import "signals"
+import "view"
+
+fn tp_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("touch_pinch_test: " + what)
+  }
+}
+
+fn tp_near(a : Double, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+test "touch_pinch: full lifecycle, batched moves, finger-1 cancel, residual swallow, and tap recovery" {
+  let pinch_log : Array[String] = []
+  let ptr_log : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill()
+    .gesture(
+      touch_slop(),
+      tap=fn(_) { ptr_log.push("tap") },
+      drag=fn(d : view::Drag) { ptr_log.push("drag:\{d.kind.to_string()}") },
+    )
+    .on_pinch(fn(ev) {
+      pinch_log.push("\{ev.phase.to_string()}:mx=\{ev.wx.to_int()},\{ev.wy.to_int()}:s=\{ev.scale}")
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  // Finger 1 down -> finger 2 down claims pinch and cancels finger 1 (no tap/drag).
+  touch_in(0, 10, 100.0, 150.0)
+  touch_in(0, 20, 200.0, 150.0)
+  tp_check(pinch_log.length() == 1 && pinch_log[0] == "Began:mx=150,150:s=1", "Began: \{pinch_log.join(" | ")}")
+  tp_check(ptr_log.join(",") == "drag:Off" || ptr_log.is_empty(), "finger 1 cancelled without tap: \{ptr_log.join(",")}")
+
+  // Batched move (phase=4, more=true) followed by final move (phase=1, more=false): single Changed sample.
+  touch_in(4, 20, 250.0, 150.0)
+  tp_check(pinch_log.length() == 1, "more=true does not emit Changed yet")
+  touch_in(1, 20, 300.0, 150.0)
+  tp_check(pinch_log.length() == 2, "batch tail emits exactly one Changed: \{pinch_log.join(" | ")}")
+  tp_check(pinch_log[1] == "Changed:mx=200,150:s=2", "Changed span 100->200 gives scale 2: \{pinch_log[1]}")
+
+  // One finger lifts -> Ended; residual finger moves and lifts without leaking drag or tap.
+  let ptr_before_lift = ptr_log.length()
+  touch_in(2, 20, 300.0, 150.0)
+  tp_check(pinch_log.length() == 3 && pinch_log[2] == "Ended:mx=200,150:s=2", "Ended on first lift: \{pinch_log.join(" | ")}")
+  touch_in(1, 10, 100.0, 220.0)
+  touch_in(2, 10, 100.0, 220.0)
+  tp_check(pinch_log.length() == 3, "residual finger does not emit extra pinch events")
+  tp_check(ptr_log.length() == ptr_before_lift, "residual finger leaks no drag/tap: \{ptr_log.join(",")}")
+
+  // After all fingers lift, single-finger tap works normally again.
+  ptr_log.clear()
+  touch_in(0, 30, 80.0, 80.0)
+  touch_in(2, 30, 80.0, 80.0)
+  tp_check(ptr_log.join(",") == "tap", "tap recovered after full lift: \{ptr_log.join(",")}")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: coexisting View::on_pinch and Scroll::zoom_hand do not conflict" {
+  let zoom_seen : Array[String] = []
+  let pinch_seen = signals::ref_new(0)
+  let s = view::Scroll::new()
+  let t = Tester::tree(fn(r) {
+    r.box(fn(row) {
+      row.row(view::Live::Is(true)).width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(300.0))) |> ignore
+      // Left: View::on_pinch target
+      row.box(fn(p) {
+        p.width(view::Live::Is(Some(250.0))).height(view::Live::Is(Some(300.0))).on_pinch(fn(_) {
+          pinch_seen.v = pinch_seen.v + 1
+          true
+        }) |> ignore
+      }) |> ignore
+      // Right: Scroll::zoom_hand list
+      row.box(fn(l) {
+        l.width(view::Live::Is(Some(350.0))).height(view::Live::Is(Some(300.0))) |> ignore
+        l.scrolls(s, fn(c) {
+          c.box(fn(h) {
+            h.width(view::Live::Is(Some(350.0))).height(view::Live::Is(Some(1200.0))).gesture(
+              touch_slop(),
+              tap=fn(_) { () },
+              drag=fn(_) { () },
+            ) |> ignore
+          }) |> ignore
+        }) |> ignore
+        l.zooms(s, fn() { false }, fn(h : view::ScrollHand) {
+          match h {
+            view::ScrollHand::HandPinch(k, _, _, apart, _) => zoom_seen.push("\{k.to_string()}:\{apart.to_int()}")
+            _ => ()
+          }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=600.0, h=300.0)
+  t.draw()
+  t.drawn_now()
+
+  // Two fingers over the Scroll::zoom_hand area: on_pinch declines, falls through to zoom_hand.
+  touch_in(0, 1, 350.0, 120.0)
+  touch_in(0, 2, 450.0, 120.0)
+  touch_in(1, 2, 500.0, 120.0)
+  touch_in(2, 2, 500.0, 120.0)
+  touch_in(2, 1, 350.0, 120.0)
+  tp_check(pinch_seen.v == 0, "on_pinch declined over zoom_hand: \{pinch_seen.v}")
+  tp_check(zoom_seen.join(",") == "Down:100,Moved:150,Up:150", "zoom_hand received pinch: \{zoom_seen.join(",")}")
+
+  // Two fingers over the on_pinch target still claim cleanly.
+  zoom_seen.clear()
+  touch_in(0, 3, 50.0, 100.0)
+  touch_in(0, 4, 150.0, 100.0)
+  touch_in(2, 4, 150.0, 100.0)
+  touch_in(2, 3, 50.0, 100.0)
+  tp_check(pinch_seen.v == 2, "on_pinch received Began+Ended: \{pinch_seen.v}")
+  tp_check(zoom_seen.is_empty(), "zoom_hand unaffected by on_pinch region")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: 3rd finger cancels and swallows until all lift; touches_off cancels" {
+  let phases : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      phases.push(ev.phase.to_string())
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  // 3rd finger interrupts active pinch -> Cancelled, swallowed until all 3 lift.
+  touch_in(0, 1, 100.0, 100.0)
+  touch_in(0, 2, 200.0, 100.0)
+  touch_in(0, 3, 150.0, 180.0)
+  tp_check(phases.join(",") == "Began,Cancelled", "3rd finger Cancelled: \{phases.join(",")}")
+  touch_in(1, 2, 250.0, 100.0)
+  touch_in(2, 3, 150.0, 180.0)
+  touch_in(2, 2, 250.0, 100.0)
+  touch_in(1, 1, 120.0, 100.0)
+  touch_in(2, 1, 120.0, 100.0)
+  tp_check(phases.join(",") == "Began,Cancelled", "no stray events while crowded")
+
+  // Fresh pinch after all lift, then touches_off() cancels once.
+  touch_in(0, 4, 100.0, 100.0)
+  touch_in(0, 5, 200.0, 100.0)
+  touches_off()
+  touches_off()
+  tp_check(phases.join(",") == "Began,Cancelled,Began,Cancelled", "touches_off Cancelled once: \{phases.join(",")}")
+  tp_check(!touch_pinch.claimed && !touch_pinch.active, "touch_pinch reset by touches_off")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: coincident span=0 produces no NaN/Inf and subsequent move scales cleanly" {
+  let mags : Array[Double] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      mags.push(ev.scale)
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  touch_in(0, 1, 150.0, 150.0)
+  touch_in(0, 2, 150.0, 150.0)
+  touch_in(1, 2, 250.0, 150.0)
+  touch_in(1, 2, 350.0, 150.0)
+  touch_in(2, 2, 350.0, 150.0)
+  touch_in(2, 1, 150.0, 150.0)
+  tp_check(mags.length() == 4, "4 events: \{mags.length()}")
+  for s in mags {
+    tp_check(s == s && s > 0.0 && s < 1.0e6, "finite positive scale: \{s}")
+  }
+  tp_check(tp_near(mags[0], 1.0) && tp_near(mags[1], 1.0) && tp_near(mags[2], 2.0), "0-span move gives scale 1 then 100->200 gives 2")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: host_pointer under window_zoom=2 does not double-divide coordinates" {
+  let got_x = signals::ref_new(0.0)
+  let got_y = signals::ref_new(0.0)
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      got_x.v = ev.wx
+      got_y.v = ev.wy
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  window_zoom_drawn.v = 2.0
+  // Raw host coordinates (200, 100) and (400, 300) at zoom=2 -> content (100, 50) and (200, 150) -> mid (150, 100).
+  host_pointer(10, 200.0, 100.0, 1)
+  host_pointer(10, 400.0, 300.0, 2)
+  host_pointer(12, 400.0, 300.0, 2)
+  host_pointer(12, 200.0, 100.0, 1)
+  window_zoom_drawn.v = 1.0
+  tp_check(tp_near(got_x.v, 150.0) && tp_near(got_y.v, 100.0), "no double-division: (\{got_x.v}, \{got_y.v})")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: non-finger hold blocks pinch, kind==8 keeps promoted coords, and self-cancel swallows" {
+  let got : Array[view::Pinch] = []
+  let show_pinch = signals::signal(true)
+  let t = Tester::tree(fn(r) {
+    r.show(fn() { show_pinch.get() }, fn(host) {
+      host.fill().on_pinch(fn(ev) {
+        got.push(ev)
+        if ev.phase == view::PinchIs::Changed {
+          show_pinch.set(false)
+        }
+        true
+      }) |> ignore
+    })
+  }, w=400.0, h=300.0)
+
+  // Foreign non-finger hold (view_window_held_source >= 0) when finger 2 arrives must not start on_pinch.
+  let saved_hold = view_window_held_source.v
+  touch_in(0, 1, 100.0, 100.0)
+  view_window_held_source.v = 0
+  touch_in(0, 2, 200.0, 100.0)
+  touch_in(2, 2, 200.0, 100.0)
+  touch_in(2, 1, 100.0, 100.0)
+  view_window_held_source.v = saved_hold
+  tp_check(got.is_empty(), "non-finger hold prevented on_pinch")
+
+  // Self-cancel during Changed (unmounting node via show(false)) keeps swallowing until all lift.
+  touch_in(0, 3, 100.0, 100.0)
+  touch_in(0, 4, 200.0, 100.0)
+  touch_in(1, 4, 250.0, 100.0)
+  t.frame()
+  tp_check(touch_pinch.claimed, "still claimed while fingers are down after unmount")
+  touch_in(1, 3, 120.0, 100.0)
+  touch_in(2, 4, 250.0, 100.0)
+  touch_in(2, 3, 120.0, 100.0)
+  tp_check(!touch_pinch.claimed && !touch_pinch.active, "reset after all fingers lift")
+  t.dispose()
+
+  // Declined pinch + finger-0 lift promotion (kind==8) preserves finger-1 coordinates for next pinch.
+  let mid_x = signals::ref_new(0.0)
+  let decl_once = signals::ref_new(true)
+  let t2 = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      if decl_once.v {
+        decl_once.v = false
+        return false
+      }
+      mid_x.v = ev.wx
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+  touch_in(0, 10, 40.0, 100.0)
+  touch_in(0, 11, 200.0, 100.0) // declined
+  touch_in(1, 11, 240.0, 100.0) // kind == 5 moves finger 1 to x=240
+  touch_in(2, 10, 40.0, 100.0) // kind == 8 promotes finger 1 (x=240) to slot 0
+  touch_in(0, 12, 340.0, 100.0) // new 2nd finger at x=340 -> midpoint (240+340)/2 = 290
+  tp_check(tp_near(mid_x.v, 290.0), "kind==8 preserved x=240 so midpoint is 290: \{mid_x.v}")
+  touch_in(2, 12, 340.0, 100.0)
+  touch_in(2, 11, 240.0, 100.0)
+  t2.dispose()
+}
+
+///|
+test "touch_pinch: multi-window isolation" {
+  let a_phases : Array[String] = []
+  let b_phases : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      a_phases.push(ev.phase.to_string())
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(r) {
+      r.fill().on_pinch(fn(ev) {
+        b_phases.push(ev.phase.to_string())
+        true
+      }) |> ignore
+    }
+  })
+  let wid_b = window_open_here("pinch-b")
+  tp_check(wid_b > 0, "opened secondary window")
+  window_frame(wid_b, 400.0, 300.0, 1.0, 10.0)
+  t.frame()
+
+  in_host_window_id(0, fn() {
+    touch_in(0, 1, 100.0, 100.0)
+    touch_in(0, 2, 200.0, 100.0)
+  })
+  tp_check(a_phases.join(",") == "Began", "window A claimed pinch")
+
+  in_host_window_id(wid_b, fn() {
+    tp_check(!touch_pinch.claimed, "window B touch_pinch starts clean")
+    touch_in(0, 1, 50.0, 50.0)
+    touch_in(0, 2, 150.0, 50.0)
+    touch_in(2, 2, 150.0, 50.0)
+    touch_in(2, 1, 50.0, 50.0)
+  })
+  tp_check(b_phases.join(",") == "Began,Ended", "window B ran independent pinch")
+  tp_check(a_phases.join(",") == "Began", "window A pinch undisturbed by window B")
+
+  in_host_window_id(0, fn() {
+    tp_check(touch_pinch.claimed && touch_pinch.active, "window A kept claimed state")
+    touch_in(2, 2, 200.0, 100.0)
+    touch_in(2, 1, 100.0, 100.0)
+  })
+  tp_check(a_phases.join(",") == "Began,Ended", "window A ended cleanly")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: non-finger hold during active pinch emits Cancelled once and resets cleanly" {
+  let phases : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      phases.push(ev.phase.to_string())
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  let saved_hold = view_window_held_source.v
+  touch_in(0, 1, 100.0, 100.0)
+  touch_in(0, 2, 200.0, 100.0)
+  tp_check(phases.join(",") == "Began", "pinch started: \{phases.join(",")}")
+
+  // Foreign non-finger hold takes over while pinch is active; next contact event cancels once.
+  view_window_held_source.v = 0
+  touch_in(1, 2, 240.0, 100.0)
+  tp_check(phases.join(",") == "Began,Cancelled", "active pinch cancelled on non-finger hold: \{phases.join(",")}")
+  tp_check(!touch_pinch.active && touch_pinch.crowded, "active cleared and crowded set")
+
+  touch_in(2, 2, 240.0, 100.0)
+  touch_in(2, 1, 100.0, 100.0)
+  view_window_held_source.v = saved_hold
+  tp_check(phases.join(",") == "Began,Cancelled", "no duplicate cancel or trailing event: \{phases.join(",")}")
+  tp_check(!touch_pinch.claimed && !touch_pinch.active && !touch_pinch.crowded, "state reset after all lift")
+  t.dispose()
+}
+
+///|
+test "touch_pinch: when_idle waits while pinch is claimed and resumes immediately after last lift" {
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(_ev) { true }) |> ignore
+  }, w=400.0, h=300.0)
+  t.frame(ms=16.0)
+  let mut idle_runs = 0
+  let task = when_idle(fn(_d) {
+    idle_runs = idle_runs + 1
+    true
+  })
+
+  touch_in(0, 1, 100.0, 100.0)
+  touch_in(0, 2, 200.0, 100.0)
+  t.frame(ms=16.0)
+  tp_check(touch_pinch.claimed && !touch_down[0] && !touch_down[1], "pinch claimed after cancelling touch_down")
+  tp_check(idle_runs == 0 && task.waits(), "when_idle must not run while pinch is claimed: \{idle_runs}")
+
+  // Lift first finger: residual finger still holds pinch claimed, idle stays blocked.
+  touch_in(2, 2, 200.0, 100.0)
+  t.frame(ms=16.0)
+  tp_check(touch_pinch.claimed && idle_runs == 0 && task.waits(), "when_idle waits for residual finger lift")
+
+  // Lift last finger: idle_resume_after_hand requests a frame and runs queued when_idle.
+  touch_in(2, 1, 100.0, 100.0)
+  t.run_as_host(200.0, skip_unasked=true)
+  tp_check(!touch_pinch.claimed && idle_runs == 1 && !task.waits(), "when_idle resumed after last lift: \{idle_runs}")
+  t.dispose()
+}

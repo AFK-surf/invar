@@ -41,6 +41,177 @@ import "view"
 // kept across runs: put back as a run begins (touches_forget)
 // moved to 00_init_order.pion: touch_extra_next
 
+struct TouchPinch {
+  mut id0 : Int
+  mut x0 : Double
+  mut y0 : Double
+  mut has0 : Bool
+  mut id1 : Int
+  mut x1 : Double
+  mut y1 : Double
+  mut has1 : Bool
+  mut span : Double
+  mut claimed : Bool
+  mut active : Bool
+  mut crowded : Bool
+  extras : Array[Int]
+}
+
+fn touch_pinch_fresh() -> TouchPinch {
+  TouchPinch::{
+    id0: 0,
+    x0: 0.0,
+    y0: 0.0,
+    has0: false,
+    id1: 0,
+    x1: 0.0,
+    y1: 0.0,
+    has1: false,
+    span: 0.0,
+    claimed: false,
+    active: false,
+    crowded: false,
+    extras: [],
+  }
+}
+
+fn TouchPinch::window_put(self : TouchPinch, other : TouchPinch) -> Unit {
+  self.id0 = other.id0
+  self.x0 = other.x0
+  self.y0 = other.y0
+  self.has0 = other.has0
+  self.id1 = other.id1
+  self.x1 = other.x1
+  self.y1 = other.y1
+  self.has1 = other.has1
+  self.span = other.span
+  self.claimed = other.claimed
+  self.active = other.active
+  self.crowded = other.crowded
+  self.extras.clear()
+  for id in other.extras {
+    self.extras.push(id)
+  }
+}
+
+fn touch_pinch_reset() -> Unit {
+  touch_pinch.id0 = 0
+  touch_pinch.x0 = 0.0
+  touch_pinch.y0 = 0.0
+  touch_pinch.has0 = false
+  touch_pinch.id1 = 0
+  touch_pinch.x1 = 0.0
+  touch_pinch.y1 = 0.0
+  touch_pinch.has1 = false
+  touch_pinch.span = 0.0
+  touch_pinch.claimed = false
+  touch_pinch.active = false
+  touch_pinch.crowded = false
+  touch_pinch.extras.clear()
+}
+
+fn touch_pinch_hypot(dx : Double, dy : Double) -> Double {
+  (dx * dx + dy * dy).sqrt()
+}
+
+fn touch_pinch_has_id(id : Int) -> Bool {
+  (touch_pinch.has0 && touch_pinch.id0 == id) ||
+  (touch_pinch.has1 && touch_pinch.id1 == id) ||
+  touch_pinch.extras.contains(id)
+}
+
+fn touch_pinch_finish(phase : Int) -> Unit {
+  if !touch_pinch.active {
+    return
+  }
+  let mx = (touch_pinch.x0 + touch_pinch.x1) / 2.0
+  let my = (touch_pinch.y0 + touch_pinch.y1) / 2.0
+  touch_pinch.active = false
+  on_pinch(phase, mx, my, 0.0, mods_held()) |> ignore
+}
+
+fn touch_pinch_handle_claimed(phase : Int, id : Int, x : Double, y : Double, more : Bool) -> Unit {
+  match phase {
+    0 => {
+      if touch_pinch_has_id(id) {
+        return
+      }
+      if !touch_pinch.has0 {
+        touch_pinch.id0 = id
+        touch_pinch.x0 = x
+        touch_pinch.y0 = y
+        touch_pinch.has0 = true
+      } else if !touch_pinch.has1 {
+        touch_pinch.id1 = id
+        touch_pinch.x1 = x
+        touch_pinch.y1 = y
+        touch_pinch.has1 = true
+      } else {
+        touch_pinch.extras.push(id)
+      }
+      touch_pinch.crowded = true
+      touch_pinch_finish(4)
+    }
+    1 => {
+      let is0 = touch_pinch.has0 && touch_pinch.id0 == id
+      let is1 = touch_pinch.has1 && touch_pinch.id1 == id
+      if is0 {
+        touch_pinch.x0 = x
+        touch_pinch.y0 = y
+      } else if is1 {
+        touch_pinch.x1 = x
+        touch_pinch.y1 = y
+      } else {
+        return
+      }
+      if touch_pinch.active && !more {
+        let span = touch_pinch_hypot(touch_pinch.x0 - touch_pinch.x1, touch_pinch.y0 - touch_pinch.y1)
+        let prev = touch_pinch.span
+        let mag = if prev > 0.0 { span / prev - 1.0 } else { 0.0 }
+        touch_pinch.span = span
+        let mx = (touch_pinch.x0 + touch_pinch.x1) / 2.0
+        let my = (touch_pinch.y0 + touch_pinch.y1) / 2.0
+        on_pinch(2, mx, my, mag, mods_held()) |> ignore
+      }
+    }
+    2 | 3 => {
+      let is0 = touch_pinch.has0 && touch_pinch.id0 == id
+      let is1 = touch_pinch.has1 && touch_pinch.id1 == id
+      let mut extra_idx = -1
+      if !is0 && !is1 {
+        extra_idx = collections::arr_search_by(touch_pinch.extras, fn(e) { e == id }).unwrap_or(-1)
+        if extra_idx < 0 {
+          return
+        }
+      }
+      if is0 {
+        touch_pinch.x0 = x
+        touch_pinch.y0 = y
+      } else if is1 {
+        touch_pinch.x1 = x
+        touch_pinch.y1 = y
+      }
+      if phase == 3 {
+        touch_pinch.crowded = true
+        touch_pinch_finish(4)
+      } else if is0 || is1 {
+        touch_pinch_finish(3)
+      }
+      if is0 {
+        touch_pinch.has0 = false
+      } else if is1 {
+        touch_pinch.has1 = false
+      } else if extra_idx >= 0 {
+        let _ = collections::arr_remove(touch_pinch.extras, extra_idx)
+      }
+      if !touch_pinch.has0 && !touch_pinch.has1 && touch_pinch.extras.is_empty() {
+        touch_pinch_reset()
+      }
+    }
+    _ => ()
+  }
+}
+
 ///|
 /// As a run begins, or the window is no longer the app's: no finger down of the app's.
 fn touches_forget() -> Unit {
@@ -48,6 +219,7 @@ fn touches_forget() -> Unit {
   touch_down[1] = false
   touch_extra.clear()
   touch_extra_next.v = 2
+  touch_pinch_reset()
   moves_batched.v = false
   perf_touch_at.v = -1.0
 }
@@ -185,6 +357,12 @@ fn touch_kind_in(phase : Int, id : Int, allow_extra : Bool) -> (Int, Int) {
 fn touches_off() -> Unit {
   // A frame after the app returns is not an answer to a touch from before it left the foreground.
   perf_touch_at.v = -1.0
+  if touch_pinch.active {
+    touch_pinch_finish(4)
+  }
+  if touch_pinch.claimed || touch_pinch.has0 || touch_pinch.has1 || !touch_pinch.extras.is_empty() {
+    touch_pinch_reset()
+  }
   if touch_down[0] || touch_down[1] || !touch_extra.is_empty() {
     if view_window_held_source.v >= 0 {
       touches_forget()
@@ -217,6 +395,53 @@ fn touches_off() -> Unit {
 fn touch_in(phase : Int, id : Int, x : Double, y : Double, stylus? : view::Stylus) -> Unit {
   let more = phase == 4
   let phase = if more { 1 } else { phase }
+  // Consume the remainder of a claimed touch-pinch sequence until every contact lifts (or cancels),
+  // never leaking a trailing single-finger drag or tap.
+  if touch_pinch.claimed {
+    let may_release = phase == 2 || phase == 3
+    let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
+    let saved_woke = if may_release && outside_event_woke.v < 0 {
+      Some(outside_woke_begin())
+    } else {
+      Option::None
+    }
+    if view_window_held_source.v >= 0 {
+      if touch_pinch.active {
+        touch_pinch.crowded = true
+        touch_pinch_finish(4)
+      }
+      if may_release {
+        if touch_pinch.has0 && touch_pinch.id0 == id {
+          touch_pinch.has0 = false
+        } else if touch_pinch.has1 && touch_pinch.id1 == id {
+          touch_pinch.has1 = false
+        } else {
+          match collections::arr_search_by(touch_pinch.extras, fn(e) { e == id }) {
+            Some(i) => { let _ = collections::arr_remove(touch_pinch.extras, i) }
+            Option::None => ()
+          }
+        }
+        if !touch_pinch.has0 && !touch_pinch.has1 && touch_pinch.extras.is_empty() {
+          touch_pinch_reset()
+        }
+        idle_resume_after_hand(was_down)
+      }
+      match saved_woke {
+        Some(saved) => outside_woke_end(saved)
+        Option::None => ()
+      }
+      return
+    }
+    touch_pinch_handle_claimed(phase, id, x, y, more)
+    if may_release {
+      idle_resume_after_hand(was_down)
+    }
+    match saved_woke {
+      Some(saved) => outside_woke_end(saved)
+      Option::None => ()
+    }
+    return
+  }
   let first = touch_down[0] && touch_slots[0] == id
   let second = touch_down[1] && touch_slots[1] == id
   let extra = collections::arr_iter(touch_extra).any(fn(e) { e.0 == id })
@@ -228,6 +453,58 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double, stylus? : view::Stylu
       journal_event("touch-move", start, c0=c0)
     }
     return
+  }
+  // Unified two-finger touch pinch synthesis for all touch hosts when the active tree has `View::on_pinch`.
+  // Zero cost when `!tree.has_pinch()`. Note: `(x, y)` here are already divided by `window_zoom_drawn.v`
+  // by `host_pointer`, matching `on_pinch`'s coordinate space.
+  if phase == 0 &&
+  touch_down[0] &&
+  !touch_down[1] &&
+  touch_extra.is_empty() &&
+  !first &&
+  view_window_held_source.v < 0 &&
+  (match view_app.v {
+    Some(tree) => tree.has_pinch()
+    Option::None => false
+  }) {
+    let id0 = touch_slots[0]
+    let x0 = last_touch_x.v
+    let y0 = last_touch_y.v
+    let span = touch_pinch_hypot(x - x0, y - y0)
+    let mx = (x0 + x) / 2.0
+    let my = (y0 + y) / 2.0
+    touch_pinch.id0 = id0
+    touch_pinch.x0 = x0
+    touch_pinch.y0 = y0
+    touch_pinch.has0 = true
+    touch_pinch.id1 = id
+    touch_pinch.x1 = x
+    touch_pinch.y1 = y
+    touch_pinch.has1 = true
+    touch_pinch.span = span
+    let took = on_pinch(1, mx, my, 0.0, mods_held())
+    if took {
+      // Guard against a re-entrant teardown/reset during `on_pinch(1)`.
+      if touch_pinch.has0 && touch_pinch.has1 && touch_pinch.id0 == id0 && touch_pinch.id1 == id && !touch_pinch.crowded {
+        touch_pinch.claimed = true
+        touch_pinch.active = true
+        if touch_down[0] && touch_slots[0] == id0 {
+          touch_down[0] = false
+          moves_batched.v = false
+          let fx = touch_pinch.x0
+          let fy = touch_pinch.y0
+          view_with_hold_guard(2, fx, fy, fn() {
+            view_event_said(fn() { pointing_said_by_host(1) }, fn() {
+              pointer_in(3, fx, fy, 0, 0, by=1)
+            }, what="touch-off", more=false)
+          })
+        }
+      }
+      return
+    }
+    if touch_pinch.has0 && touch_pinch.has1 && touch_pinch.id0 == id0 && touch_pinch.id1 == id && !touch_pinch.claimed {
+      touch_pinch_reset()
+    }
   }
   // (the one finger down, or the first of more, moved; the one let go or called off)
   if first && view_window_held_source.v < 0 && (phase == 1 || (phase > 1 && !touch_down[1] && touch_extra.is_empty())) {
@@ -287,6 +564,12 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double, stylus? : view::Stylu
       if kind >= 0 && kind <= 3 {
         last_touch_x.v = x
         last_touch_y.v = y
+      } else if kind == 4 || kind == 5 {
+        touch_pinch.x1 = x
+        touch_pinch.y1 = y
+      } else if kind == 8 {
+        last_touch_x.v = touch_pinch.x1
+        last_touch_y.v = touch_pinch.y1
       }
       if kind >= 0 {
         // (in this event: at its moment)

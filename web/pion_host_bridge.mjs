@@ -2007,6 +2007,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
             if (!dead) H.requestFrame();
           });
         }
+        if (H && typeof H.setPinch === "function") {
+          H.setPinch((phase, wx, wy, mag, mods) => {
+            const exp = wasm();
+            if (!exp || typeof exp.web_pinch !== "function") return false;
+            const claimed = !!exp.web_pinch(curWid(), phase | 0, wx, wy, mag, mods | 0);
+            if (!dead && (claimed || phase >= 3)) H.requestFrame();
+            return claimed;
+          });
+        }
         if (H && typeof H.setIdlePrewarm === "function") {
           const rawExp = rt.getExports();
           if (rawExp && typeof rawExp.web_idle_prewarm === "function") {

@@ -3615,6 +3615,22 @@ let last_touch_x : signals::Ref[Double] = signals::ref_new(0.0)
 
 let last_touch_y : signals::Ref[Double] = signals::ref_new(0.0)
 
+let touch_pinch : TouchPinch = TouchPinch::{
+  id0: 0,
+  x0: 0.0,
+  y0: 0.0,
+  has0: false,
+  id1: 0,
+  x1: 0.0,
+  y1: 0.0,
+  has1: false,
+  span: 0.0,
+  claimed: false,
+  active: false,
+  crowded: false,
+  extras: [],
+}
+
 let cmd_pick_scopes : collections::OrderedMap[view::NodeId, CmdPickScope] = collections::ordered_map_new()
 
 let cmd_hover : signals::Ref[Option[CmdHover]] = signals::ref_new(None)

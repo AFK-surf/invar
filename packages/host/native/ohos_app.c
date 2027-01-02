@@ -66,7 +66,7 @@ uint8_t *mb_ohos_read_file(const char *path, size_t *len) {
 // ---- what the app's thread waits for ----
 
 enum { EV_TOUCH, EV_MOUSE, EV_WHEEL, EV_STATE, EV_BACK, EV_KEY, EV_TEXT, EV_PASTE, EV_PREVIEW, EV_DELETE,
-       EV_KEY_UP, EV_BRIDGE, EV_CLIP_READ, EV_CLIP_WRITTEN, EV_TOUCH_RESET, EV_TOUCH_GONE };
+       EV_KEY_UP, EV_BRIDGE, EV_CLIP_READ, EV_CLIP_WRITTEN, EV_TOUCH_CANCEL_ALL };
 
 typedef struct {
   int type;
@@ -514,6 +514,39 @@ static void ime_answer(unsigned asked);
 static int ime_put_in(int32_t keep);
 static void ime_show_in(event *e);
 
+// (the app's thread) Active touch contacts so on_surface_gone/on_blur can cancel every contact cleanly.
+static struct {
+  int id;
+  double x, y;
+} active_touches[OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER];
+static int n_active_touches;
+
+static void active_touch_set(int id, double x, double y) {
+  for (int i = 0; i < n_active_touches; i++) {
+    if (active_touches[i].id == id) {
+      active_touches[i].x = x;
+      active_touches[i].y = y;
+      return;
+    }
+  }
+  if (n_active_touches < OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER) {
+    active_touches[n_active_touches].id = id;
+    active_touches[n_active_touches].x = x;
+    active_touches[n_active_touches].y = y;
+    n_active_touches++;
+  }
+}
+
+static void active_touch_remove(int id) {
+  for (int i = 0; i < n_active_touches; i++) {
+    if (active_touches[i].id == id) {
+      n_active_touches--;
+      active_touches[i] = active_touches[n_active_touches];
+      return;
+    }
+  }
+}
+
 static void event_run(event *e) {
   if (e->type >= EV_KEY && e->type <= EV_DELETE) {
     ime_ask();
@@ -544,12 +577,30 @@ static void event_run(event *e) {
       else mb_app_wake();
       break;
     case EV_TOUCH: {
+      if (e->a == 10 || e->a == 11 || e->a == 14) active_touch_set(e->b, e->x, e->y);
+      else if (e->a == 12 || e->a == 13) active_touch_remove(e->b);
       const MBStylusSample *previous = event_pen;
       double previous_time = event_time;
       event_pen = e->a == 13 ? NULL : &e->pen;
       event_time = e->t;
-      if (!mb_ohos_pinch(e->a, e->b, e->x / frame_scale, e->y / frame_scale, e->c) && mb_cb.pointer)
+      if (mb_cb.pointer)
         mb_cb.pointer(0, e->a, e->x / frame_scale, e->y / frame_scale, e->b);
+      event_time = previous_time;
+      event_pen = previous;
+      break;
+    }
+    case EV_TOUCH_CANCEL_ALL: {
+      const MBStylusSample *previous = event_pen;
+      double previous_time = event_time;
+      event_pen = NULL;
+      event_time = mb_now_ms();
+      if (mb_cb.pointer) {
+        for (int i = 0; i < n_active_touches; i++) {
+          mb_cb.pointer(0, 13, active_touches[i].x / frame_scale, active_touches[i].y / frame_scale,
+                        active_touches[i].id);
+        }
+      }
+      n_active_touches = 0;
       event_time = previous_time;
       event_pen = previous;
       break;
@@ -588,12 +639,6 @@ static void event_run(event *e) {
     case EV_PREVIEW:
       ime_show_in(e);
       break;
-    case EV_TOUCH_RESET:
-      mb_ohos_pinch_cancel();
-      break;
-    case EV_TOUCH_GONE:
-      mb_ohos_pinch_surface_gone();
-      break;
     case EV_CLIP_READ:
       if (outside_cb) outside_cb(MB_OUTSIDE_CLIP, e->a, 1);
       break;
@@ -601,7 +646,6 @@ static void event_run(event *e) {
       if (outside_cb) outside_cb(26, e->a, e->b);
       break;
     case EV_STATE:
-      if (!(e->a & 2)) mb_ohos_pinch_cancel();
       if (state_cb) state_cb(e->a);
       break;
     case EV_PASTE:
@@ -879,8 +923,8 @@ static void on_surface(OH_NativeXComponent *c, void *w) {
 
 // (the window may be freed as this returns: the app's thread has let go of it by then)
 static void on_surface_gone(OH_NativeXComponent *c, void *w) {
-  events_push(&(event){.type = EV_TOUCH_GONE}, 1);
   (void)c, (void)w;
+  events_push(&(event){.type = EV_TOUCH_CANCEL_ALL}, 1);
   pthread_mutex_lock(&mu);
   surface = NULL;
   surface_gen++;
@@ -948,8 +992,8 @@ static void on_touch(OH_NativeXComponent *c, void *w) {
       e[n++] = (event){.type = EV_TOUCH, .a = 11, .b = p->id, .x = p->x, .y = p->y,
                        .t = at_ms(t.timeStamp), .pen = touch_pen(c, i, p->force)};
     }
-    // Mark intermediate points so a move yields just one pinch sample.
-    for (int i = 0; i + 1 < n; i++) e[i].c = 1;
+    // Mark intermediate points as batched moves so layout and pinch synthesis run once per frame.
+    for (int i = 0; i + 1 < n; i++) e[i].a = 14;
     if (n) events_push(e, n);
     return;
   }
@@ -1087,8 +1131,8 @@ static void held_press(int key, int code, int mods) {
 }
 
 static void on_blur(OH_NativeXComponent *c, void *w) {
-  events_push(&(event){.type = EV_TOUCH_RESET}, 1);
   (void)c, (void)w;
+  events_push(&(event){.type = EV_TOUCH_CANCEL_ALL}, 1);
   __atomic_store_n(&held_sides, 0, __ATOMIC_RELAXED);
   while (n_held) held_let_go(held_keys[n_held - 1].key, 0);
 }
