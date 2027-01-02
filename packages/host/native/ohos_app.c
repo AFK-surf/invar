@@ -65,7 +65,7 @@ uint8_t *mb_ohos_read_file(const char *path, size_t *len) {
 // ---- what the app's thread waits for ----
 
 enum { EV_TOUCH, EV_MOUSE, EV_WHEEL, EV_STATE, EV_BACK, EV_KEY, EV_TEXT, EV_PASTE, EV_PREVIEW, EV_DELETE,
-       EV_KEY_UP };
+       EV_KEY_UP, EV_BRIDGE };
 
 typedef struct {
   int type;
@@ -76,6 +76,7 @@ typedef struct {
   int tied, session;  // meant for the field of this session alone (mb_host_ime_field_session): dropped in another
   double x, y, t, dx, dy;
   uint16_t *s;  // a text's, malloc'd
+  uint64_t token;  // a native call generation
   char *words;  // a paste's, malloc'd UTF-8
   int32_t len;
   MBStylusSample pen;
@@ -124,6 +125,20 @@ static void events_push(const event *e, int n) {
   pthread_cond_signal(&cond);
   pthread_mutex_unlock(&mu);
 }
+
+static void bridge_event(int kind, int id, int state, uint64_t token) {
+  event e = {.type = EV_BRIDGE, .a = kind, .b = id, .c = state, .token = token};
+  events_push(&e, 1);
+}
+
+static int on_app_thread(void) {
+  pthread_mutex_lock(&mu);
+  int on = app_runs && pthread_equal(pthread_self(), app_thread);
+  pthread_mutex_unlock(&mu);
+  return on;
+}
+
+#include "ohos_bridge.h"
 
 static void text_event(event e, const uint16_t *s, size_t len) {
   if (len) {
@@ -513,6 +528,10 @@ static void event_run(event *e) {
     return;
   }
   switch (e->type) {
+    case EV_BRIDGE:
+      if (outside_cb && bridge_live(e->a, e->b, e->token)) outside_cb(e->a, e->b, e->c);
+      else mb_app_wake();
+      break;
     case EV_TOUCH: {
       const MBStylusSample *previous = event_pen;
       double previous_time = event_time;
@@ -1674,6 +1693,8 @@ static int js_args(napi_env env, napi_callback_info info, napi_value *args, size
   return napi_get_cb_info(env, info, &n, args, NULL, NULL) == napi_ok && n >= want;
 }
 
+#include "ohos_bridge_napi.h"
+
 // start(files, cache, languages, version, tell): once, before the page is loaded; `tell(what, words)` is what the
 // shell does for the app
 static napi_value js_start(napi_env env, napi_callback_info info) {
@@ -1825,6 +1846,7 @@ static napi_value module_init(napi_env env, napi_value exports) {
       {"menu", NULL, js_menu, NULL, NULL, NULL, napi_default, NULL},
       {"post", NULL, js_post, NULL, NULL, NULL, napi_default, NULL},
   };
+  bridge_exports(env, exports);
   napi_define_properties(env, exports, sizeof calls / sizeof *calls, calls);
   // (asked for again as the page's XComponent is made, which hands itself over here)
   napi_value held = NULL;

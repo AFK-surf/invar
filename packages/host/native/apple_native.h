@@ -29,7 +29,10 @@
 //   when actually enqueued.
 #pragma once
 
+// Hosts with their own event loop provide mb_native_dispatch_outside.
+#ifndef MB_NATIVE_CUSTOM_DISPATCH
 #include <dispatch/dispatch.h>
+#endif
 #include <limits.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -93,6 +96,7 @@ static mb_native_call_slot *mb_native_find_slot_gen_locked(int32_t id, uint64_t 
   return (s && s->gen == token) ? s : NULL;
 }
 
+#ifndef MB_NATIVE_CUSTOM_DISPATCH
 static void mb_native_dispatch_outside(int32_t id, uint64_t token, int32_t state) {
   dispatch_async(dispatch_get_main_queue(), ^{
     pthread_mutex_lock(&g_mb_native_lock);
@@ -101,6 +105,7 @@ static void mb_native_dispatch_outside(int32_t id, uint64_t token, int32_t state
     if (live) mb_host_outside(MB_OUTSIDE_NATIVE, id, state);
   });
 }
+#endif
 
 static mb_native_handler_entry *mb_native_find_handler_locked(const char *name) {
   for (mb_native_handler_entry *e = g_mb_native_handlers; e; e = e->next) {

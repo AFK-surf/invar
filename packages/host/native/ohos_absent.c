@@ -155,39 +155,7 @@ int32_t mb_host_install_package_append(int32_t handle, moonbit_bytes_t data) { (
 int32_t mb_host_install_package_begin(moonbit_string_t name) { (void)name; return 0; }
 void mb_host_install_package_end(int32_t handle) { (void)handle; }
 void mb_host_install_package_finish(int32_t handle) { (void)handle; }
-int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data) { (void)id, (void)data; return 0; }
-void mb_host_keep_awake(int32_t on) { (void)on; }
-int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
-  (void)name, (void)mime, (void)way;
-  return 0;
-}
-void mb_host_keep_end(int32_t id) { (void)id; }
-void mb_host_keep_finish(int32_t id) { (void)id; }
-int32_t mb_host_keep_state(int32_t id) { (void)id; return 0; }
-moonbit_string_t mb_host_keep_where(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
-moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_bytes(0, 0); }
-int32_t mb_host_pick_count(int32_t id) { (void)id; return 0; }
-void mb_host_pick_end(int32_t id) { (void)id; }
-moonbit_string_t mb_host_pick_info(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_string_raw(0); }
-moonbit_string_t mb_host_pick_name(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_string_raw(0); }
-int32_t mb_host_pick_photo(moonbit_string_t src) { (void)src; return 0; }
-int32_t mb_host_pick_start(int32_t kind) { (void)kind; return 0; }
-int32_t mb_host_pick_state(int32_t id) { (void)id; return 0; }
-int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
-  (void)file, (void)start, (void)end, (void)out, (void)out_len;
-  return 0;
-}
-void mb_host_picked_release(int32_t file) { (void)file; }
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) { (void)s, (void)go; return 0; }
-int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) { (void)name, (void)data; return 0; }
-int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
-  (void)text, (void)name, (void)mime, (void)data;
-  return 0;
-}
-int32_t mb_host_share_append(int32_t handle, moonbit_bytes_t data) { (void)handle, (void)data; return 0; }
-int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime) { (void)name, (void)mime; return 0; }
-void mb_host_share_end(int32_t handle) { (void)handle; }
-int32_t mb_host_share_finish(int32_t handle) { (void)handle; return 0; }
 moonbit_string_t mb_host_shared_in(void) { return moonbit_make_string_raw(0); }
 moonbit_bytes_t mb_host_shared_in_file(int32_t i) { (void)i; return moonbit_make_bytes(0, 0); }
 
@@ -363,11 +331,7 @@ int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t
   (void)locale, (void)len;
   return mb_locale_bytes(a, (size_t)al, b, (size_t)bl);
 }
-int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) { (void)name, (void)params; return 0; }
-void mb_host_native_end(int32_t id) { (void)id; }
 int32_t mb_host_native_pointing(void) { return 0; }
-moonbit_string_t mb_host_native_result(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
-int32_t mb_host_native_state(int32_t id) { (void)id; return 0; }
 int32_t mb_host_nav_able(void) { return 0; }
 int32_t mb_host_nav_bar(moonbit_string_t spec) { (void)spec; return 0; }
 int32_t mb_host_non_mod_key_down_seq(void) { return 0; }
