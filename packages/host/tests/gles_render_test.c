@@ -12564,9 +12564,13 @@ int main(int argc, char **argv) {
     CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL + 1);
     CHECK(off.passes == 0 && off.skipped == 0 && off.folds == 0);
     if (on.mpx >= 0.0 && off.mpx >= 0.0) {
-      // (the floor and the window's ground the screen each, the page under besides)
+      // Cross-instance occlusion already carves instance 0's interior and instances 2..3 out of
+      // main_floor_off, leaving FL (one screen), instance 1 (60x30 pt, below the occlusion threshold),
+      // and instance 0's uncarved outer margin ring (at least 1 px wide along each edge).
       double screen = (double)fb_w * fb_h / 1e6;
-      CHECK(off.mpx - on.mpx >= 2.0 * screen - 1e-9);
+      double small_under = (60.0 * cur_scale) * (30.0 * cur_scale) / 1e6;
+      double outer_ring = (2.0 * (double)(fb_w + fb_h) - 4.0) / 1e6;
+      CHECK(off.mpx - on.mpx >= screen + small_under + outer_ring - 1e-9);
       printf("gles_render: main_floor whole %.4f -> %.4f Mpx (%d -> %d draws)\n", off.mpx, on.mpx, off.draws, on.draws);
     }
     // (b) in part, two parts at once and one alone: each cleared to the floor, the pass begun after it
