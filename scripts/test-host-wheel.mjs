@@ -47,6 +47,8 @@ const ctx = vm.createContext({
     },
   },
   withSignal: (opts, signal) => ({ ...opts, signal }),
+  handleWheelPinch: () => false,
+  endWheelPinch: () => {},
   onInput: (_el, type, fn, opts) => {
     registered = { type, fn, opts };
   },

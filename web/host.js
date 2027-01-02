@@ -22552,6 +22552,122 @@ void main() {
       modsNow = mods;
       if (known && cb && (force || mods !== modifiersSaid)) cb.key(0, mods);
     };
+    const PINCH_WHEEL_IDLE_MS = 160;
+    let safariPinch = null, wheelPinch = null, pinchGen = 0;
+    const pinchSend = (phase, x, y, mag, mods) => typeof pinchHandler === 'function' && !!pinchHandler(phase, x, y, mag, mods);
+    const pinchNoteActivity = () => {
+      if (prewarmPlan) prewarmPlan.wheelUntil = performance.now() + PREWARM_DELAY_MS;
+      glyphAheadWheelUntil = performance.now() + GLYPH_AHEAD_WHEEL_MS;
+    };
+    const clearWheelPinchTimer = (st) => {
+      if (st && st.timer != null) { win.clearTimeout(st.timer); st.timer = null; }
+    };
+    const endWheelPinch = (phase = 3) => {
+      const st = wheelPinch;
+      if (!st) return;
+      wheelPinch = null;
+      clearWheelPinchTimer(st);
+      if (st.active && st.claimed) pinchSend(phase, st.x, st.y, 0, st.mods);
+    };
+    const endSafariPinch = (phase = 4) => {
+      const st = safariPinch;
+      if (!st) return;
+      safariPinch = null;
+      if (st.active && st.claimed) pinchSend(phase, st.x, st.y, 0, st.mods);
+    };
+    const scheduleWheelPinchEnd = (st) => {
+      clearWheelPinchTimer(st);
+      st.timer = win.setTimeout(() => inWin(wid, () => {
+        if (wheelPinch === st) endWheelPinch(3);
+      }), PINCH_WHEEL_IDLE_MS);
+    };
+    const handleWheelPinch = (e, x, y, dy, mods) => {
+      if (safariPinch && safariPinch.claimed) {
+        if (e.cancelable !== false) e.preventDefault();
+        return true;
+      }
+      if (typeof pinchHandler !== 'function') return false;
+      const mag = Number.isFinite(dy) ? Math.exp(Math.max(-5, Math.min(5, -dy / 100.0))) - 1.0 : 0;
+      let st = wheelPinch;
+      if (!st) {
+        st = { active: true, claimed: false, x, y, mods, timer: null, gen: ++pinchGen };
+        wheelPinch = st;
+        const began = pinchSend(1, x, y, 0, mods);
+        if (wheelPinch !== st) {
+          pinchNoteActivity();
+          if (e.cancelable !== false) e.preventDefault();
+          return true;
+        }
+        if (!began) {
+          wheelPinch = null;
+          return false;
+        }
+        st.claimed = true;
+        if (dy !== 0) pinchSend(2, x, y, mag, mods);
+      } else {
+        clearWheelPinchTimer(st);
+        st.x = x;
+        st.y = y;
+        st.mods = mods;
+        pinchSend(2, x, y, mag, mods);
+      }
+      if (wheelPinch === st) scheduleWheelPinchEnd(st);
+      pinchNoteActivity();
+      if (e.cancelable !== false) e.preventDefault();
+      return true;
+    };
+    const hasActiveTouch = () => {
+      for (const p of activePointers.values()) {
+        if (p && p.isTouch) return true;
+      }
+      return false;
+    };
+    const onGestureStart = (e) => {
+      endWheelPinch(3);
+      endSafariPinch(4);
+      if (hasActiveTouch()) return;
+      if (typeof pinchHandler !== 'function') return;
+      const [x, y] = pos(e);
+      const mods = modsOf(e);
+      const scale = e.scale > 0 ? e.scale : 1;
+      const st = { active: true, claimed: false, scale, x, y, mods, gen: ++pinchGen };
+      safariPinch = st;
+      const claimed = pinchSend(1, x, y, 0, mods);
+      if (safariPinch !== st || st.gen !== pinchGen) return;
+      if (!claimed) {
+        safariPinch = null;
+        return;
+      }
+      st.claimed = true;
+      pinchNoteActivity();
+      if (e.cancelable !== false) e.preventDefault();
+    };
+    const onGestureChange = (e) => {
+      const st = safariPinch;
+      if (!st || !st.claimed) return;
+      const [x, y] = pos(e);
+      const mods = modsOf(e);
+      const scale = e.scale > 0 ? e.scale : st.scale;
+      const mag = st.scale > 0 ? scale / st.scale - 1 : 0;
+      st.scale = scale;
+      st.x = x;
+      st.y = y;
+      st.mods = mods;
+      pinchNoteActivity();
+      pinchSend(2, x, y, mag, mods);
+      if (e.cancelable !== false) e.preventDefault();
+    };
+    const onGestureEnd = (e) => {
+      const st = safariPinch;
+      if (!st) return;
+      safariPinch = null;
+      const [x, y] = pos(e);
+      const mods = modsOf(e);
+      if (st.active && st.claimed) {
+        pinchSend(3, x, y, 0, mods);
+        if (e.cancelable !== false) e.preventDefault();
+      }
+    };
     // The browser's own menu: shown where the app took nothing of the press or key that asks for it. The app answers as it
     // is handed that press or key (H.menuKept, @hostapi.menu_kept), and the answer is kept here for the `contextmenu`
     // that follows: at once after the press on macOS and Linux, after the button is let go on Windows, as the ContextMenu
@@ -22573,6 +22689,7 @@ void main() {
       // (Control with the primary button is macOS's secondary click, as mac_app.m takes it)
       const btnOf = (e) => (e.button === 2 || (e.button === 0 && e.ctrlKey && keysCmd() === 8 && !touch(e)) ? 2 : e.button === 1 ? 3 : 0);
       onInput(el, 'pointerdown', (e) => {
+        endWheelPinch(3);
         e.preventDefault();
         // A key may have been held before the browser gained focus.
         tellModifiers(modsOf(e));
@@ -22689,6 +22806,11 @@ void main() {
         const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 | 16 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
         let dx = e.deltaX * k;
         let dy = e.deltaY * k;
+        if (e.ctrlKey) {
+          if (handleWheelPinch(e, x, y, dy, mods & 15)) return;
+        } else {
+          endWheelPinch(3);
+        }
         // Shift turns a vertical wheel sideways where the browser has not already mapped it (Windows / Linux).
         if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && dx === 0 && dy !== 0) {
           dx = dy;
@@ -22701,6 +22823,12 @@ void main() {
         // a pinch the app zoomed nothing by (@hostapi.wheel_kept: a picture, a remote screen) zooms the page
         if (!e.ctrlKey || H.wheelKept) e.preventDefault();
       }, withSignal({ passive: false }, signal));
+      onInput(el, 'gesturestart', onGestureStart, withSignal({ passive: false }, signal));
+      onInput(el, 'gesturechange', onGestureChange, withSignal({ passive: false }, signal));
+      onInput(el, 'gestureend', onGestureEnd, withSignal({ passive: false }, signal));
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', () => inWin(wid, () => { endWheelPinch(4); endSafariPinch(4); }), { once: true });
+      }
     };
     takePresses = presses;
     const keymap = { Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6, Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18, ContextMenu: 54 };
@@ -22804,7 +22932,11 @@ void main() {
       }
       modifierKey(e);
     }, true);
-    onInput(win, 'keyup', (e) => { physUp(e); modifierKey(e); }, true);
+    onInput(win, 'keyup', (e) => {
+      if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight') endWheelPinch(3);
+      physUp(e);
+      modifierKey(e);
+    }, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
@@ -22911,7 +23043,7 @@ void main() {
     });
     // (an answer no menu came of goes with the focus. A pointer called off keeps its own: a held finger's menu may
     // come after its pointercancel.)
-    on(win, 'blur', () => { menuAsk = null; resetKeys(); });
+    on(win, 'blur', () => { endWheelPinch(4); endSafariPinch(4); menuAsk = null; resetKeys(); });
     // Files dragged in from outside (the system's file manager) over this window and let go on it, said on `invar.drop`
     // as the desktop hosts say them (packages/ui/src/drop.pion): {"type":"over","x","y","wid"} as they move (where, as
     // a pointer's is: pos), {"type":"left","wid"} as they leave it (dragenter / dragleave come for each element they
@@ -22980,8 +23112,8 @@ void main() {
       else dropSay({ type: 'left' });
     });
     on(win, 'blur', () => dragEnd(true));
-    on(win, 'pagehide', () => { physNonModKeys.clear(); nonModKeysByWin.delete(wid); });
-    on(doc, 'visibilitychange', () => { if (doc.hidden) { resetKeys(); holdLeaves(wid); } });
+    on(win, 'pagehide', () => { endWheelPinch(4); endSafariPinch(4); physNonModKeys.clear(); nonModKeysByWin.delete(wid); });
+    on(doc, 'visibilitychange', () => { if (doc.hidden) { endWheelPinch(4); endSafariPinch(4); resetKeys(); holdLeaves(wid); } });
     on(win, 'blur', () => holdLeaves(wid));
     on(win, 'pagehide', () => holdLeaves(wid));
     on(doc, 'freeze', () => holdLeaves(wid));
@@ -27104,10 +27236,11 @@ void main() {
   // A key catcher's focus (keyCatch: the textarea's keys, above); the soft keyboard's height (keyboardOver); the
   // clipboard read and written where the page may (navigator.clipboard: a picture of another kind made a PNG through a
   // canvas; refused or absent, read as empty); the screen kept on (a wake lock); no haptics.
-  let catching = false, catchingPhysical = false, keyPhysical = null;
+  let catching = false, catchingPhysical = false, keyPhysical = null, pinchHandler = null;
   // (`mode`: hostapi's key_catch_mode, its 4 the keys as the keyboard has them too)
   H.keyCatch = (mode) => { catching = (mode & ~4) !== 0; catchingPhysical = (mode & 4) !== 0; };
   H.setKeyPhysical = (f) => { keyPhysical = f; };
+  H.setPinch = (f) => { pinchHandler = f; };
   // How far the soft keyboard reaches over the canvas's foot, in points. A phone's browser puts it over the page and
   // leaves the page's size alone (Safari always, Chrome since 108): only the visual viewport ends above it. None while
   // the page is pinched in (less of it shown, with no keyboard), nor for less than a point (a browser zoomed to a

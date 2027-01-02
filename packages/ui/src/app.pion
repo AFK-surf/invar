@@ -1963,7 +1963,8 @@ fn pointer_or_touch_down(c : Ctx) -> Bool {
   !pointer_extra_down.is_empty() ||
   touch_down[0] ||
   touch_down[1] ||
-  !touch_extra.is_empty()
+  !touch_extra.is_empty() ||
+  touch_pinch.claimed
 }
 
 ///|

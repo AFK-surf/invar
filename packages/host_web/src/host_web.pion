@@ -17,6 +17,7 @@ struct WebCbSlots {
   mut back : (Int, Int, Double, Double, Int) -> Unit
   mut app_state : (Int) -> Unit
   mut key_physical : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit
+  mut pinch : (Int, Int, Double, Double, Double, Int) -> Bool
   mut idle_prewarm : (Int) -> Int
 }
 
@@ -31,6 +32,7 @@ let cb_slots : WebCbSlots = WebCbSlots::{
   back: fn(_wid : Int, _k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
   app_state: fn(_st : Int) -> Unit { () },
   key_physical: fn(_, _, _, _, _, _, _, _) { () },
+  pinch: fn(_wid : Int, _p : Int, _x : Double, _y : Double, _m : Double, _mods : Int) -> Bool { false },
   idle_prewarm: fn(_step : Int) -> Int { 0 },
 }
 
@@ -119,6 +121,10 @@ extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
 
 extern "C" fn web_cb_idle_prewarm(step : Int) -> Int = "web_idle_prewarm" {
   (cb_slots.idle_prewarm)(step)
+}
+
+extern "C" fn web_cb_pinch(wid : Int, phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> Int = "web_pinch" {
+  if (cb_slots.pinch)(wid, phase, wx, wy, mag, mods) { 1 } else { 0 }
 }
 
 // ---- Words put on the clipboard with the browser's answer (`hostapi::clipboard_set_then`) ----
@@ -912,6 +918,7 @@ pub fn web_host() -> hostapi::Host {
   }
   h.back_enabled = fn(on : Bool) -> Unit { unsafe { mb_web_back_enabled(if on { 1 } else { 0 }) } }
   h.set_key_physical = fn(f) { cb_slots.key_physical = f }
+  h.set_pinch = fn(f) { cb_slots.pinch = f }
   h.set_app_state = fn(f : (Int) -> Unit) -> Unit {
     cb_slots.app_state = f
     unsafe { mb_web_set_app_state() }
