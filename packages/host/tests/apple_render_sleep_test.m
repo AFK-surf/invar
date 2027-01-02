@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #define MB_RENDER_TEST_HOOKS 1
+#define MB_TEST_LATENCY_OVERRIDES 1
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import "apple_render.m"
@@ -137,6 +138,73 @@ static void after_present_test_cb(void *raw) {
   atomic_store(&ctx->called, 1);
 }
 
+static dispatch_semaphore_t tx_hook_entered, tx_hook_release;
+static dispatch_semaphore_t tx_start_entered, tx_start_release;
+static atomic_int tx_hook_block_armed;
+static atomic_int tx_start_block_armed;
+static atomic_int tx_worker_start_calls;
+static void *tx_hook_block_layer;
+static id<CAMetalDrawable> tx_next_drawable_test_hook(CAMetalLayer *layer, int wid) {
+  (void)wid;
+  if (layer && (__bridge void *)layer == tx_hook_block_layer && atomic_exchange(&tx_hook_block_armed, 0)) {
+    dispatch_semaphore_signal(tx_hook_entered);
+    (void)dispatch_semaphore_wait(tx_hook_release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+  }
+  return [layer nextDrawable];
+}
+static void tx_worker_start_test_hook(int wid) {
+  (void)wid;
+  atomic_fetch_add(&tx_worker_start_calls, 1);
+  if (atomic_exchange(&tx_start_block_armed, 0)) {
+    dispatch_semaphore_signal(tx_start_entered);
+    (void)dispatch_semaphore_wait(tx_start_release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+  }
+}
+static void tx_after_dispatch_wait_hook(int wid) {
+  (void)wid;
+  sem_wait_or_die(tx_hook_entered, kSemWaitMs, "tx nextDrawable hook entered (barrier)", __LINE__);
+}
+static void tx_after_dispatch_wait_start(int wid) {
+  (void)wid;
+  sem_wait_or_die(tx_start_entered, kSemWaitMs, "tx worker start hook entered (barrier)", __LINE__);
+}
+static uint64_t tx_frozen_now_ns(void) { return 1000000000ULL; }
+static dispatch_semaphore_t pcb_defer_entered;
+static void (^pcb_defer_finish)(void);
+static int pcb_defer_once(int wid, void (^finish_ccb)(void)) {
+  (void)wid;
+  pcb_defer_finish = [finish_ccb copy];
+  dispatch_semaphore_signal(pcb_defer_entered);
+  return 1;
+}
+
+static atomic_int test_lat_next = -1;
+static int test_lat_merged_count;
+static int test_lat_last_merged_from = -1;
+static int test_lat_last_merged_to = -1;
+static atomic_int test_lat_presented_count;
+static atomic_int test_lat_last_presented = -1;
+int mb_latency_built(void) { return atomic_exchange(&test_lat_next, -1); }
+void mb_latency_merged(int from, int to) {
+  test_lat_merged_count++;
+  test_lat_last_merged_from = from;
+  test_lat_last_merged_to = to;
+}
+void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, double p2, double p3) {
+  (void)d, (void)p0, (void)p1, (void)p2, (void)p3;
+  if (k >= 0) {
+    atomic_store(&test_lat_last_presented, k);
+    atomic_fetch_add(&test_lat_presented_count, 1);
+  }
+}
+static atomic_int test_receipt_count;
+static atomic_ullong test_receipt_last;
+static void test_presented_receipt_hook(int wid, uint64_t ticket) {
+  (void)wid;
+  atomic_store(&test_receipt_last, ticket);
+  atomic_fetch_add(&test_receipt_count, 1);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -156,10 +224,12 @@ int main(void) {
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
     // Keep normal (non-timeout-injection) sections deterministic without an attached window under
-    // heavily loaded virtualized CI runners; wedged-GPU test blocks still explicitly override to 25-35ms.
+    // heavily loaded virtualized CI runners; wedged-GPU and bounded-tx test blocks explicitly override
+    // their timeouts and restore them (production tx_drawable_wait_ms default remains 50ms).
     layer.allowsNextDrawableTimeout = NO;
     inflight_wait_frame_ms = 10000;
     inflight_wait_tx_ms = 10000;
+    tx_drawable_wait_ms = 10000;
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     CHECK(mlayer == layer);
@@ -1693,6 +1763,628 @@ int main(void) {
       mb_render_use(0);
       mb_render_trim();
       printf("apple_render_sleep_test: cross_window_inflight_try_trim_window ok\n");
+    }
+
+    // 19. Bounded main-thread transaction `nextDrawable` & `present_drain`:
+    //     Prevents CAMetalLayer's 1 s nextDrawable stall from freezing the main thread on `tx` frames (normal frames
+    //     still commit synchronously in the same transaction; timeouts drop cleanly within tx_drawable_wait_ms, reject
+    //     subsequent tx/async frames in <5 ms while busy, bound present_drain, survive mb_render_forget slot reuse,
+    //     and defer mb_render_try_trim_window).
+    {
+      int sv_tx_wait = tx_drawable_wait_ms;
+      int sv_base = gpu_backoff_base_ms;
+      tx_drawable_wait_ms = 70;
+      gpu_backoff_base_ms = 25;
+
+      CAMetalLayer *tx_layer0 = [CAMetalLayer layer];
+      mb_render_use(0);
+      mb_render_init(tx_layer0);
+      tx_layer0.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      tx_hook_entered = dispatch_semaphore_create(0);
+      tx_hook_release = dispatch_semaphore_create(0);
+      tx_hook_block_layer = (__bridge void *)tx_layer0;
+      atomic_store(&tx_hook_block_armed, 0);
+      atomic_store_explicit(&mb_test_tx_next_drawable, tx_next_drawable_test_hook, memory_order_release);
+
+      // Case 1: Normal tx frame fast path returns drawable synchronously in same transaction (had == 1).
+      int calls0 = atomic_load(&mb_test_drawable_calls);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.71f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_ok = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_ok == 1);
+      CHECK(atomic_load(&mb_test_drawable_calls) == calls0 + 1);
+      CHECK(tx_gate_busy(0) == 0);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_as_whole());
+
+      // Case 2: Hung tx nextDrawable times out within bound, drops cleanly, returns inflight permit, schedules retry.
+      // Main thread must return well under CAMetalLayer's 1 s timeout while the hook is still blocked on tx_hook_release.
+      // (500 ms bound absorbs Utility-QoS / virtualized-CI timer coalescing while staying strictly below 1 s.)
+      static const double kTxWaitBoundMs = 500.0;
+      int retry0 = atomic_load(&gpu_retry_calls);
+      int late0 = atomic_load(&mb_test_tx_late_dropped);
+      atomic_store(&rw->missed, 0);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      gpu_retry_state[0].due_us = 0;
+      os_unfair_lock_unlock(&gpu_retry_mu);
+      calls0 = atomic_load(&mb_test_drawable_calls);
+      atomic_store(&tx_hook_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_hook, memory_order_release);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.72f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      double t0 = CACurrentMediaTime();
+      int had_to = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      double dt_to = (CACurrentMediaTime() - t0) * 1000.0;
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_to == 0);
+      CHECK(dt_to < kTxWaitBoundMs);
+      CHECK(atomic_load(&rw->missed) == 1);
+      CHECK(rw->cv_ok == 0);
+      CHECK(tx_gate_busy(0) == 1);
+      CHECK(atomic_load(&mb_test_drawable_calls) == calls0 + 1);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint64_t retry_due = gpu_retry_state[0].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
+      CHECK(retry_due > 0);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 3: While gate->busy == 1, another tx frame AND an async present_q frame both fast-fail without calling
+      // nextDrawable a second time.
+      calls0 = atomic_load(&mb_test_drawable_calls);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.73f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      t0 = CACurrentMediaTime();
+      int had_fast_tx = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      double dt_fast_tx = (CACurrentMediaTime() - t0) * 1000.0;
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_fast_tx == 0 && dt_fast_tx < 5.0);
+      CHECK(atomic_load(&mb_test_drawable_calls) == calls0);
+
+      // Clear retry_with_tx so this frame takes the async present_q path instead of the tx path.
+      retry_with_tx[0] = 0;
+      atomic_store(&rw->gpu_backoff_until_us, 0);
+      sc[4 * MB_INST + 8] = 0.74f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      t0 = CACurrentMediaTime();
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      double dt_fast_async = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_fast_async < 5.0);
+      CHECK(atomic_load(&mb_test_drawable_calls) == calls0);
+      CHECK(atomic_load(&rw->missed) == 1);
+
+      // Case 6: mb_render_try_trim_window() returns 0 while this window's tx gate is busy.
+      t0 = CACurrentMediaTime();
+      int trim_busy = mb_render_try_trim_window();
+      double dt_trim_busy = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(trim_busy == 0 && dt_trim_busy < 5.0);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(800, 600)));
+
+      // Unblock worker -> late drawable discarded, gate->busy returns to 0, retry fires, normal tx frame recovers.
+      dispatch_semaphore_signal(tx_hook_release);
+      CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+      CHECK(atomic_load(&mb_test_tx_late_dropped) == late0 + 1);
+      CHECK(pump_main_until(^{ return atomic_load(&gpu_retry_calls) > retry0; }, 3000.0));
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.75f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_rec = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_rec == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_as_whole());
+      CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+      CHECK(mb_render_try_trim_window() == 1);
+
+      // Case 4: When present_q is blocked in MB_TEST_DRAWABLE, a tx frame bounds present_drain and drops cleanly.
+      mb_render_set_size(400, 300, 2.0);
+      sleep_draw_entered = dispatch_semaphore_create(0);
+      sleep_draw_release = dispatch_semaphore_create(0);
+      atomic_store(&sleep_draw_point, MB_TEST_DRAWABLE);
+      atomic_store(&mb_test_draw_gate, sleep_draw_gate);
+      sc[4 * MB_INST + 8] = 0.76f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      sem_wait_or_die(sleep_draw_entered, kSemWaitMs, "case4 MB_TEST_DRAWABLE entered", __LINE__);
+      atomic_store(&rw->missed, 0);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.77f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      t0 = CACurrentMediaTime();
+      int had_drain_to = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      double dt_drain_to = (CACurrentMediaTime() - t0) * 1000.0;
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_drain_to == 0);
+      CHECK(dt_drain_to < kTxWaitBoundMs);
+      CHECK(atomic_load(&rw->missed) == 1);
+      dispatch_semaphore_signal(sleep_draw_release);
+      present_drain();
+      atomic_store(&mb_test_draw_gate, NULL);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 5: mb_render_forget(1) while slot 1's tx_drawable_q worker is blocked; reused slot 1 renders independently
+      // with a new gate, then unblocking the old worker discards the late drawable cleanly with zero UAF.
+      CAMetalLayer *tx_layer1_old = [CAMetalLayer layer];
+      CAMetalLayer *tx_layer1_new = [CAMetalLayer layer];
+      mb_render_use(1);
+      mb_render_init(tx_layer1_old);
+      tx_layer1_old.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      MBTxDrawableGate *old_gate = tx_gate_for(1);
+      late0 = atomic_load(&mb_test_tx_late_dropped);
+      tx_hook_entered = dispatch_semaphore_create(0);
+      tx_hook_release = dispatch_semaphore_create(0);
+      tx_hook_block_layer = (__bridge void *)tx_layer1_old;
+      atomic_store(&tx_hook_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_hook, memory_order_release);
+      tx_layer1_old.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.78f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_old = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      tx_layer1_old.presentsWithTransaction = NO;
+      CHECK(had_old == 0 && atomic_load(&old_gate->busy) == 1);
+
+      mb_render_forget(1);
+      mb_render_use(1);
+      mb_render_init(tx_layer1_new);
+      tx_layer1_new.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      CHECK(tx_gate_busy(1) == 0);
+      tx_layer1_new.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.79f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_new = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      tx_layer1_new.presentsWithTransaction = NO;
+      CHECK(had_new == 1);
+      CHECK(tx_gate_for(1) != old_gate);
+      CHECK(atomic_load(&old_gate->busy) == 1);
+
+      dispatch_semaphore_signal(tx_hook_release);
+      CHECK(pump_main_until(^{ return atomic_load(&old_gate->busy) == 0; }, 5000.0));
+      CHECK(atomic_load(&mb_test_tx_late_dropped) == late0 + 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 7a (P2-4): Expired BEFORE dispatch (tx_drawable_wait_ms == 0) never dispatches worker
+      // and leaves gate->busy == 0 immediately.
+      mb_render_use(0);
+      mb_render_set_size(400, 300, 2.0);
+      present_drain();
+      atomic_store(&tx_worker_start_calls, 0);
+      atomic_store_explicit(&mb_test_tx_worker_start, tx_worker_start_test_hook, memory_order_release);
+      calls0 = atomic_load(&mb_test_drawable_calls);
+      tx_drawable_wait_ms = 0;
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.795f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_predisp = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      tx_layer0.presentsWithTransaction = NO;
+      tx_drawable_wait_ms = 70;
+      CHECK(had_predisp == 0 && tx_gate_busy(0) == 0);
+      CHECK(atomic_load(&tx_worker_start_calls) == 0 && atomic_load(&mb_test_drawable_calls) == calls0);
+
+      // Case 7b (P2-3): Freeze the test clock prior to dispatch so slow hosts cannot trip the
+      // pre-dispatch expiry check before dispatching the worker; then hold the worker before
+      // checking req->state (via dispatch barrier), let the real 70 ms wait time out, and verify
+      // nextDrawable is skipped entirely.
+      tx_start_entered = dispatch_semaphore_create(0);
+      tx_start_release = dispatch_semaphore_create(0);
+      calls0 = atomic_load(&mb_test_drawable_calls);
+      atomic_store(&tx_worker_start_calls, 0);
+      atomic_store(&tx_start_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_now_ns, tx_frozen_now_ns, memory_order_release);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_start, memory_order_release);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.80f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_cancel = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      atomic_store_explicit(&mb_test_tx_now_ns, NULL, memory_order_release);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(had_cancel == 0 && tx_gate_busy(0) == 1 && atomic_load(&tx_worker_start_calls) == 1);
+      dispatch_semaphore_signal(tx_start_release);
+      CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+      CHECK(atomic_load(&mb_test_drawable_calls) == calls0);
+      atomic_store_explicit(&mb_test_tx_worker_start, NULL, memory_order_release);
+      // Recover retry_with_tx[0] via a normal tx frame before Case 8 queues an async frame onto present_q.
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.805f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0) == 1);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(retry_with_tx[0] == 0);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 8 (P1-1): mb_render_set_size is bounded under BOTH present_q blocked AND tx_drawable_q blocked;
+      // deferred drawableSize is applied only once idle (neither async nor tx draws on stale size).
+      mb_render_use(0);
+      mb_render_set_size(400, 300, 2.0);
+      present_drain();
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(800, 600)));
+      sleep_draw_entered = dispatch_semaphore_create(0);
+      sleep_draw_release = dispatch_semaphore_create(0);
+      atomic_store(&sleep_draw_point, MB_TEST_DRAWABLE);
+      atomic_store(&mb_test_draw_gate, sleep_draw_gate);
+      sc[4 * MB_INST + 8] = 0.81f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      sem_wait_or_die(sleep_draw_entered, kSemWaitMs, "case8 present_q blocked", __LINE__);
+      t0 = CACurrentMediaTime();
+      mb_render_set_size(500, 350, 2.0);
+      double dt_sz_pq = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_sz_pq < kTxWaitBoundMs);
+      CHECK(win_drawable_size_pending[0] == 1);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(800, 600)));
+      // Async frame while pending size cannot drain fast-drops cleanly without drawing stale size.
+      sc[4 * MB_INST + 8] = 0.82f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      int had_async_stale = mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0);
+      CHECK(had_async_stale == 0 && win_drawable_size_pending[0] == 1);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(800, 600)));
+      dispatch_semaphore_signal(sleep_draw_release);
+      present_drain();
+      atomic_store(&mb_test_draw_gate, NULL);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      // Next frame applies deferred (1000, 700) before drawing.
+      sc[4 * MB_INST + 8] = 0.83f;
+      mb_host_render_dirty(0, 0, 500, 350);
+      CHECK(mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0) == 1);
+      present_drain();
+      CHECK(win_drawable_size_pending[0] == 0);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(1000, 700)));
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Now block tx_drawable_q and call mb_render_set_size -> <5 ms, deferred, zero concurrent drawableSize write.
+      tx_hook_entered = dispatch_semaphore_create(0);
+      tx_hook_release = dispatch_semaphore_create(0);
+      tx_hook_block_layer = (__bridge void *)tx_layer0;
+      atomic_store(&tx_hook_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_hook, memory_order_release);
+      tx_layer0.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.84f;
+      mb_host_render_dirty(0, 0, 500, 350);
+      CHECK(mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0) == 0);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      tx_layer0.presentsWithTransaction = NO;
+      t0 = CACurrentMediaTime();
+      mb_render_set_size(450, 320, 2.0);
+      double dt_sz_tx = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_sz_tx < 5.0 && win_drawable_size_pending[0] == 1);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(1000, 700)));
+      // Case 10 (P2-1): mb_render_after_present while tx_gate_busy uses 16 ms backoff instead of spinning immediately.
+      AfterPresentTestCtx ap_ctx = {0};
+      AfterPresentTestCtx *ap_ctxp = &ap_ctx;
+      CHECK(present_frames_busy() == 0);
+      CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+      double ap_t0 = CACurrentMediaTime();
+      mb_render_after_present(after_present_test_cb, ap_ctxp);
+      CHECK(pump_main_until(^{ return atomic_load(&ap_ctxp->called) == 1; }, 3000.0));
+      double ap_dt_ms = (CACurrentMediaTime() - ap_t0) * 1000.0;
+      CHECK(ap_dt_ms >= 12.0);
+      dispatch_semaphore_signal(tx_hook_release);
+      CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+      sc[4 * MB_INST + 8] = 0.85f;
+      mb_host_render_dirty(0, 0, 450, 320);
+      CHECK(mb_render_present_frame(sc, 5, bg[0], bg[1], bg[2], 0, 0) == 1);
+      present_drain();
+      CHECK(win_drawable_size_pending[0] == 0);
+      CHECK(CGSizeEqualToSize(tx_layer0.drawableSize, CGSizeMake(900, 640)));
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 9 (P1-2): With a real adaptive-glass scene actively settling (`ad_settling == 1`), block `present_q`
+      // via another window so window 0's tx frame hits `tx_busy_drop_frame`; verify `mb_render_adaptive_step(0) == 0`
+      // while `ad_settling == 1`, and retrying with identical content + small dirty rect draws whole.
+      {
+        CAMetalLayer *blocker_layer = [CAMetalLayer layer];
+        mb_render_use(1);
+        mb_render_init(blocker_layer);
+        blocker_layer.allowsNextDrawableTimeout = NO;
+        mb_render_set_size(400, 300, 2.0);
+        mb_render_use(0);
+        mb_render_set_size(400, 300, 2.0);
+        mb_render_adaptive_reset();
+        float ad_ws[4 * MB_INST];
+        for (int f = 0; f < 2; f++) {
+          double band = f == 0 ? 1.0 : 0.02;
+          rect_at(ad_ws, 0, 0, 400, 300, 0, 0.97, 0.97, 0.97, 0);
+          rect_at(ad_ws + MB_INST, 0, 0, 400, 110, 0, band, band, band, 0);
+          float *g = ad_ws + 2 * MB_INST;
+          rect_at(g, 120, 30, 160, 48, 6, 1, 1, 1, -1);
+          g[4] = 24.0f; g[6] = 1.0f; g[7] = 2.0f; g[11] = 0.404f; g[14] = -1.0f; g[15] = 1.0f; g[21] = 4.0f;
+          // Patch outside both the tiny dirty rect (0,0,4,4) and the gradient band (0,0,400,110).
+          rect_at(ad_ws + 3 * MB_INST, 350, 250, 20, 20, 0, 0.97, 0.97, 0.97, 0);
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(ad_ws, 4, 1, 1, 1);
+          present_drain();
+          CHECK(inflight_drain_bounded(3, 3000) == 1);
+        }
+        CHECK(mb_render_adaptive_settling_of(0) == 1);
+
+        // Hold present_q using sibling window 1 so window 0's tx frame hits present_drain timeout.
+        sleep_draw_entered = dispatch_semaphore_create(0);
+        sleep_draw_release = dispatch_semaphore_create(0);
+        atomic_store(&sleep_draw_point, MB_TEST_DRAWABLE);
+        atomic_store(&mb_test_draw_gate, sleep_draw_gate);
+        mb_render_use(1);
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(ad_ws, 1, 1, 1, 1);
+        sem_wait_or_die(sleep_draw_entered, kSemWaitMs, "case9 sibling present_q blocked", __LINE__);
+
+        // Mutate patch at (350, 250) to bright red while reporting only tiny dirty rect (0, 0, 4, 4).
+        rect_at(ad_ws + 3 * MB_INST, 350, 250, 20, 20, 0, 1.0, 0.0, 0.0, 0);
+        mb_render_use(0);
+        tx_layer0.presentsWithTransaction = YES;
+        mb_host_render_dirty(0, 0, 4, 4);
+        CHECK(mb_render_present_frame(ad_ws, 4, 1, 1, 1, 0, 0) == 0);
+        tx_layer0.presentsWithTransaction = NO;
+        CHECK(rw->win_shown_ok == 0);
+        CHECK(rw->said.told == 1 && rw->said.whole == 1);
+        CHECK(mb_render_adaptive_settling_of(0) == 1);
+        CHECK(mb_render_adaptive_step(0) == 0);
+
+        dispatch_semaphore_signal(sleep_draw_release);
+        present_drain();
+        atomic_store(&mb_test_draw_gate, NULL);
+        mb_render_forget(1);
+        mb_render_use(0);
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        // Retry with identical content and tiny dirty rect: must draw whole including red patch at (360, 260).
+        mb_host_render_dirty(0, 0, 4, 4);
+        CHECK(mb_render_present_frame(ad_ws, 4, 1, 1, 1, 0, 0) == 1);
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(canvas_as_whole());
+        int cw = 0, ch = 0;
+        uint8_t *cpx = read_texture(canvas, &cw, &ch);
+        CHECK(cpx && cw == 800 && ch == 600);
+        if (cpx && cw == 800 && ch == 600) {
+          const uint8_t *p = cpx + (520 * cw + 720) * 4;
+          CHECK(p[2] > 200 && p[1] < 40 && p[0] < 40);
+        }
+        free(cpx);
+        mb_render_adaptive_reset();
+      }
+
+      // Case 9b (P2-2): `!pcb` error abort releases adaptive readback slot safely in BOTH completion orders
+      // (order 0: cb finishes first, order 1: join finishes first) and stays safe when `mb_render_forget(1)`
+      // reuses the slot with a fresh token before the old deferred callback runs (order 2).
+      {
+        double sv_fixed_dt = ad_fixed_dt;
+        int sv_rb_off = ad_rb_force_off;
+        mb_render_set_fixed_dt(1.0 / 60.0);
+        ad_rb_force_off = 0;
+
+        float ad_ws[3 * MB_INST];
+        for (int order = 0; order < 3; order++) {
+          int wid = (order == 2) ? 1 : 0;
+          CAMetalLayer *case_layer = tx_layer0;
+          if (wid == 1) {
+            case_layer = [CAMetalLayer layer];
+            mb_render_use(1);
+            mb_render_init(case_layer);
+            case_layer.allowsNextDrawableTimeout = NO;
+          } else {
+            mb_render_use(0);
+          }
+          mb_render_set_size(400, 300, 2.0);
+          present_drain();
+          CHECK(inflight_drain_bounded(3, 3000) == 1);
+          CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+          mb_render_adaptive_reset();
+
+          // Warmup frame 1 creates the active adaptive slot so frame 2 arms readback (`ad_rb_cur >= 0`).
+          rect_at(ad_ws, 0, 0, 400, 300, 0, 0.97, 0.97, 0.97, 0);
+          rect_at(ad_ws + MB_INST, 0, 0, 400, 110, 0, 1.0, 1.0, 1.0, 0);
+          float *g = ad_ws + 2 * MB_INST;
+          rect_at(g, 120, 30, 160, 48, 6, 1, 1, 1, -1);
+          g[4] = 24.0f; g[6] = 1.0f; g[7] = 2.0f; g[11] = 0.404f; g[14] = -1.0f; g[15] = 1.0f; g[21] = 4.0f;
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(ad_ws, 3, 1, 1, 1);
+          present_drain();
+          CHECK(inflight_drain_bounded(3, 3000) == 1);
+          CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+
+          // Frame 2 mutates the band under glass and aborts with `pcb = nil`.
+          rect_at(ad_ws + MB_INST, 0, 0, 400, 110, 0, 0.02, 0.02, 0.02, 0);
+          pcb_defer_entered = dispatch_semaphore_create(0);
+          pcb_defer_finish = nil;
+          atomic_store_explicit(&mb_test_ccb_defer, pcb_defer_once, memory_order_release);
+          sleep_draw_entered = dispatch_semaphore_create(0);
+          sleep_draw_release = dispatch_semaphore_create(0);
+          atomic_store(&sleep_draw_point, MB_TEST_DRAWABLE);
+          atomic_store(&mb_test_draw_gate, sleep_draw_gate);
+          atomic_store(&mb_test_pcb_nil, 1);
+
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(ad_ws, 3, 1, 1, 1);
+          sem_wait_or_die(sleep_draw_entered, kSemWaitMs, "case9b MB_TEST_DRAWABLE entered", __LINE__);
+          int rb_slot = render_wins[wid].ad_rb_cur;
+          unsigned rb_tok = render_wins[wid].ad_rb_cur_tok;
+          CHECK(rb_slot >= 0 && rb_tok != 0);
+          if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[wid][rb_slot]) == rb_tok);
+
+          if (order == 0) {
+            // Order A: canvas cb finishes BEFORE record_pcb runs.
+            sem_wait_or_die(pcb_defer_entered, kSemWaitMs, "case9b orderA ccb finished", __LINE__);
+            void (^fin)(void) = pcb_defer_finish;
+            pcb_defer_finish = nil;
+            fin();
+            dispatch_semaphore_signal(sleep_draw_release);
+            present_drain();
+            CHECK(render_wins[wid].ad_rb_cur == -1 && render_wins[wid].ad_rb_cur_tok == 0);
+            CHECK(render_wins[wid].ad_track_mask == 0);
+            CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+            if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[wid][rb_slot]) == 0);
+          } else if (order == 1) {
+            // Order B: record_pcb runs BEFORE canvas cb completes; slot must remain busy until cb finishes.
+            dispatch_semaphore_signal(sleep_draw_release);
+            present_drain();
+            CHECK(render_wins[wid].ad_rb_cur == -1 && render_wins[wid].ad_rb_cur_tok == 0);
+            CHECK(render_wins[wid].ad_track_mask == 0);
+            sem_wait_or_die(pcb_defer_entered, kSemWaitMs, "case9b orderB ccb deferred", __LINE__);
+            if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[wid][rb_slot]) == rb_tok);
+            void (^fin)(void) = pcb_defer_finish;
+            pcb_defer_finish = nil;
+            fin();
+            CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+            if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[wid][rb_slot]) == 0);
+          } else {
+            // Order B + forget/reuse on wid=1: old deferred callback must NOT clear a reused slot token.
+            dispatch_semaphore_signal(sleep_draw_release);
+            present_drain();
+            CHECK(render_wins[1].ad_rb_cur == -1 && render_wins[1].ad_rb_cur_tok == 0);
+            CHECK(render_wins[1].ad_track_mask == 0);
+            sem_wait_or_die(pcb_defer_entered, kSemWaitMs, "case9b order2 ccb deferred", __LINE__);
+            if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[1][rb_slot]) == rb_tok);
+            mb_render_forget(1);
+            if (rb_slot >= 0) CHECK(atomic_load(&win_ad_rb_busy[1][rb_slot]) == 0);
+            unsigned new_tok = (rb_slot >= 0) ? ad_rb_take(&win_ad_rb_busy[1][rb_slot]) : 0;
+            CHECK(new_tok != 0 && new_tok != rb_tok);
+            void (^fin)(void) = pcb_defer_finish;
+            pcb_defer_finish = nil;
+            fin();
+            CHECK(pump_main_until(^{ return atomic_load_explicit(&inflight_out, memory_order_acquire) == 0; }, 5000.0));
+            if (rb_slot >= 0) {
+              CHECK(atomic_load(&win_ad_rb_busy[1][rb_slot]) == new_tok);
+              ad_rb_give(&win_ad_rb_busy[1][rb_slot], new_tok);
+              CHECK(atomic_load(&win_ad_rb_busy[1][rb_slot]) == 0);
+            }
+          }
+          atomic_store(&mb_test_draw_gate, NULL);
+          atomic_store_explicit(&mb_test_ccb_defer, NULL, memory_order_release);
+          if (wid == 1) {
+            mb_render_forget(1);
+          } else {
+            mb_render_trim_window();
+            mb_render_set_size(400, 300, 2.0);
+          }
+        }
+        mb_render_use(0);
+        mb_render_adaptive_reset();
+        ad_rb_force_off = sv_rb_off;
+        mb_render_set_fixed_dt(sv_fixed_dt);
+      }
+
+      // Case 11 (P1-4 & P2-3): Dropped tx frame keeps opaque unchanged, keeps retry_with_tx armed, does not emit
+      // receipt, merges/preserves pending_drop_lat, and delivers receipt + latency once on retry.
+      // (Uses wid = 1 because presented_say() only emits receipts for embedded windows wid > 0.)
+      CAMetalLayer *tx_layer1_rc = [CAMetalLayer layer];
+      mb_render_use(1);
+      mb_render_init(tx_layer1_rc);
+      tx_layer1_rc.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      mb_render_set_presented_hook(test_presented_receipt_hook);
+      atomic_store(&test_receipt_count, 0);
+      atomic_store(&test_receipt_last, 0);
+      atomic_store(&test_lat_presented_count, 0);
+      atomic_store(&test_lat_last_presented, -1);
+      test_lat_merged_count = 0;
+      tx_layer1_rc.opaque = YES;
+      float ad_sc[5 * MB_INST];
+      memcpy(ad_sc, sc, sizeof ad_sc);
+      ad_sc[4 * MB_INST + 8] = 0.88f;
+      // Enable clear window briefly to trigger opaque_changed (YES -> NO) on this frame.
+      mb_render_set_clear(1, 1);
+      tx_hook_entered = dispatch_semaphore_create(0);
+      tx_hook_release = dispatch_semaphore_create(0);
+      tx_hook_block_layer = (__bridge void *)tx_layer1_rc;
+      atomic_store(&tx_hook_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_hook, memory_order_release);
+      atomic_store(&test_lat_next, 11);
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0xABCDULL, 0) == 0);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      CHECK(tx_layer1_rc.opaque == YES);
+      CHECK(retry_with_tx[1] == 1);
+      CHECK(pending_drop_lat_has[1] == 1 && pending_drop_lat[1] == 11);
+      CHECK(atomic_load(&test_receipt_count) == 0);
+      // Second dropped frame with lat 22 merges (11, 22) and keeps 22.
+      atomic_store(&test_lat_next, 22);
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0xABCDULL, 0) == 0);
+      CHECK(test_lat_merged_count == 1 && test_lat_last_merged_from == 11 && test_lat_last_merged_to == 22);
+      CHECK(pending_drop_lat_has[1] == 1 && pending_drop_lat[1] == 22);
+      dispatch_semaphore_signal(tx_hook_release);
+      CHECK(pump_main_until(^{ return tx_gate_busy(1) == 0; }, 5000.0));
+      // Retry with lat -1 (no new input): must deliver preserved lat 22, flip opaque -> NO, emit receipt once,
+      // and refresh with_tx_at (P1-4).
+      render_wins[1].with_tx_at = 0.0;
+      double before_retry_tx = CACurrentMediaTime();
+      atomic_store(&test_lat_next, -1);
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0xABCDULL, 0) == 1);
+      CHECK(tx_layer1_rc.opaque == NO);
+      CHECK(retry_with_tx[1] == 0);
+      CHECK(render_wins[1].with_tx_at >= before_retry_tx);
+      CHECK(pending_drop_lat_has[1] == 0);
+      CHECK(pump_main_until(^{ return atomic_load(&test_receipt_count) == 1; }, 5000.0));
+      CHECK(atomic_load(&test_receipt_last) == 0xABCDULL);
+      CHECK(atomic_load(&test_lat_presented_count) == 1 && atomic_load(&test_lat_last_presented) == 22);
+      mb_render_set_clear(1, 0);
+      mb_render_set_presented_hook(NULL);
+      mb_render_forget(1);
+
+      // Case 12 (P1-3): Replacing CAMetalLayer via mb_render_init(fresh) WITHOUT mb_render_forget does not inherit
+      // the old layer's busy gate or pending size.
+      mb_render_use(0);
+      mb_render_init(tx_layer0);
+      mb_render_set_size(400, 300, 2.0);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      MBTxDrawableGate *old_g0 = tx_gate_for(0);
+      CHECK(tx_gate_busy(0) == 0);
+      tx_hook_entered = dispatch_semaphore_create(0);
+      tx_hook_release = dispatch_semaphore_create(0);
+      tx_hook_block_layer = (__bridge void *)tx_layer0;
+      atomic_store(&tx_hook_block_armed, 1);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, tx_after_dispatch_wait_hook, memory_order_release);
+      tx_layer0.presentsWithTransaction = YES;
+      ad_sc[4 * MB_INST + 8] = 0.89f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0) == 0);
+      atomic_store_explicit(&mb_test_tx_after_dispatch, NULL, memory_order_release);
+      tx_layer0.presentsWithTransaction = NO;
+      CHECK(atomic_load(&old_g0->busy) == 1);
+      win_drawable_size_pending[0] = 1;
+      retry_with_tx[0] = 1;
+      CAMetalLayer *tx_layer0_fresh = [CAMetalLayer layer];
+      mb_render_init(tx_layer0_fresh);
+      // Assert cleared immediately by mb_render_init BEFORE mb_render_set_size.
+      CHECK(tx_gate_busy(0) == 0 && win_drawable_size_pending[0] == 0 && retry_with_tx[0] == 0);
+      tx_layer0_fresh.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      tx_layer0_fresh.presentsWithTransaction = YES;
+      ad_sc[4 * MB_INST + 8] = 0.90f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0) == 1);
+      tx_layer0_fresh.presentsWithTransaction = NO;
+      dispatch_semaphore_signal(tx_hook_release);
+      CHECK(pump_main_until(^{ return atomic_load(&old_g0->busy) == 0; }, 5000.0));
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      atomic_store_explicit(&mb_test_tx_next_drawable, NULL, memory_order_release);
+      tx_hook_block_layer = NULL;
+      mb_render_forget(1);
+      mb_render_use(0);
+      mb_render_trim();
+      tx_drawable_wait_ms = sv_tx_wait;
+      gpu_backoff_base_ms = sv_base;
+      printf("apple_render_sleep_test: bounded_tx_drawable_and_drain ok (dt_to=%.1f ms, dt_fast_tx=%.2f ms, "
+             "dt_fast_async=%.2f ms, dt_drain_to=%.1f ms, dt_trim_busy=%.2f ms, dt_sz_pq=%.1f ms, dt_sz_tx=%.2f ms, "
+             "ap_dt=%.1f ms)\n",
+             dt_to, dt_fast_tx, dt_fast_async, dt_drain_to, dt_trim_busy, dt_sz_pq, dt_sz_tx, ap_dt_ms);
     }
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");

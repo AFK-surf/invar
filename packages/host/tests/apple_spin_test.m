@@ -357,18 +357,23 @@ static void layer_order(const float *inst) {
   mb_spin_drop(10);
 }
 
-// Observe the real Metal path without a window. The drawable must be acquired in
-// the still-open transaction that changed the layers, even with identical pixels.
+// Observe the real Metal path without a window. The drawable must be presented on the
+// main thread in the still-open transaction that changed the layers, even with identical
+// pixels (acquisition runs on `tx_drawable_q` for bounded waits).
 @interface SpinMetalLayer : CAMetalLayer
 @property(nonatomic) int synchronizedDraws;
-@property(nonatomic) int transactionDraws;  // drawn on the main thread, shown with its transaction
+@property(nonatomic) int transactionDraws;  // presented on the main thread, shown with its transaction
 @end
+static void spin_tx_present_hook(CAMetalLayer *layer, int wid) {
+  (void)wid;
+  if ([layer isKindOfClass:[SpinMetalLayer class]] && layer.presentsWithTransaction && [NSThread isMainThread]) {
+    SpinMetalLayer *sl = (SpinMetalLayer *)layer;
+    sl.transactionDraws++;
+    if ([CATransaction disableActions] && transactions == 1 && commits == 0) sl.synchronizedDraws++;
+  }
+}
 @implementation SpinMetalLayer
 - (id<CAMetalDrawable>)nextDrawable {
-  if (self.presentsWithTransaction && [NSThread isMainThread]) {
-    self.transactionDraws++;
-    if ([CATransaction disableActions] && transactions == 1 && commits == 0) self.synchronizedDraws++;
-  }
   // (the layer waits for one as long as it takes, see main; none all the same where the system cannot make one, as on a
   // Mac short of memory: asked for again, 5 s in all. Frames meant to have none: mb_test_no_drawable)
   static atomic_int more = 500;
@@ -527,10 +532,16 @@ static void frames_after_a_move(SpinMetalLayer *host, const float *inst) {
         l.presentsWithTransaction = YES;
         mb_render_set_size(100 + i, 100, 2);
       }
-      CHECK(mb_render_present_frame(f + bare * MB_INST, 2 - bare, 0, 0, 0, 0, 0) == 1);
+      int ok = mb_render_present_frame(f + bare * MB_INST, 2 - bare, 0, 0, 0, 0, 0);
+      if (ok != 1) {
+        fprintf(stderr, "frame %d: mb_render_present_frame returned %d\n", i, ok);
+        say_why();
+        failed++;
+      }
       present_drain();
       if (l.transactionDraws != before + steps[i].tx) {
         fprintf(stderr, "frame %d: %d shown with the transaction\n", i, l.transactionDraws - before);
+        say_why();
         failed++;
       }
       CHECK(l.presentsWithTransaction == ((how & SIZED) != 0));
@@ -705,6 +716,93 @@ static void frames_while_held(SpinMetalLayer *host, const float *inst) {
   // (the one that was given no drawable asks for another frame)
   for (const double end = CACurrentMediaTime() + 5; gpu_retry_state[0].due_us && CACurrentMediaTime() < end;)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+
+  // P2-1: A retry_with_tx leftover from a dropped tx frame must NOT bypass timed async
+  // presentation while held (no immediate sync tx, uses presentDrawable:atTime:, clears
+  // retry_with_tx on enqueue), and must still preserve tx follow on the first OVER frame.
+  {
+    frames_over();
+    tx_rest_s = 0.1;
+    rw->clear = 1;
+    host.opaque = NO;
+    test_views[0] = 1;
+    const double hold_till = mb_render_hold(0, start + 3600.0 + 100.0);
+    CHECK(hold_till > CACurrentMediaTime() + 100.0 && hold_till > rw->presented_for);
+    retry_with_tx[0] = 1;
+    f[MB_INST + 1] = 11.0f;
+    with_tx = host.transactionDraws, by_queue = presented;
+    presented_from = 0;
+    [CATransaction begin];
+    CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 0) == 1);
+    present_drain();
+    [CATransaction commit];
+    [CATransaction flush];
+    CHECK(host.transactionDraws == with_tx);
+    CHECK(presented - by_queue == 1 && presented_from == hold_till);
+    CHECK(retry_with_tx[0] == 0 && rw->with_tx_at >= hold_till);
+
+    const double gone = hold_till - CACurrentMediaTime() + 0.001;
+    rw->held_till -= gone;
+    rw->with_tx_at -= gone;
+    with_tx = host.transactionDraws;
+    f[MB_INST + 1] = 12.0f;
+    [CATransaction begin];
+    CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 0) == 1);
+    present_drain();
+    [CATransaction commit];
+    [CATransaction flush];
+    CHECK(host.transactionDraws == with_tx + 1 && !host.presentsWithTransaction);
+    rw->held_till = 0;
+    rw->with_tx_at = 0;
+
+    // R5 P2: HELD + retry_with_tx -> first frame LOST (no drawable) -> SETTLES frame while still
+    // held must carry fr->held_till and present atTime: hold_till, then OVER still follows with tx.
+    frames_over();
+    const double hold2 = mb_render_hold(0, start + 3600.0 + 200.0);
+    CHECK(hold2 > CACurrentMediaTime() + 100.0 && hold2 > rw->presented_for);
+    retry_with_tx[0] = 1;
+    f[MB_INST + 1] = 13.0f;
+    with_tx = host.transactionDraws, by_queue = presented;
+    presented_from = 0;
+    atomic_store(&mb_test_no_drawable, 1);
+    [CATransaction begin];
+    CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 0) == 1);
+    present_drain();
+    [CATransaction commit];
+    [CATransaction flush];
+    CHECK(host.transactionDraws == with_tx && presented == by_queue);
+    CHECK(retry_with_tx[0] == 0 && rw->presented_for < hold2);
+
+    os_unfair_lock_lock(&present_mu);
+    rw->ad_settle_dirty = (MBDirty){.told = 1, .whole = 1};
+    os_unfair_lock_unlock(&present_mu);
+    atomic_store(&rw->ad_settling, 1);
+    with_tx = host.transactionDraws, by_queue = presented;
+    presented_from = 0;
+    CHECK(mb_render_adaptive_step(0) == 1);
+    present_drain();
+    atomic_store(&rw->ad_settling, 0);
+    CHECK(host.transactionDraws == with_tx);
+    CHECK(presented - by_queue == 1 && presented_from == hold2);
+    CHECK(rw->presented_for == hold2);
+
+    const double gone2 = hold2 - CACurrentMediaTime() + 0.001;
+    rw->held_till -= gone2;
+    rw->with_tx_at -= gone2;
+    with_tx = host.transactionDraws;
+    f[MB_INST + 1] = 14.0f;
+    [CATransaction begin];
+    CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 0) == 1);
+    present_drain();
+    [CATransaction commit];
+    [CATransaction flush];
+    CHECK(host.transactionDraws == with_tx + 1 && !host.presentsWithTransaction);
+    for (const double end = CACurrentMediaTime() + 5; gpu_retry_state[0].due_us && CACurrentMediaTime() < end;)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    rw->held_till = 0;
+    rw->with_tx_at = 0;
+  }
+
   mb_render_forget(1);
   mb_render_use(0);
   test_views[0] = 0;
@@ -714,6 +812,57 @@ static void frames_while_held(SpinMetalLayer *host, const float *inst) {
   tx_rest_s = rest;
   class_replaceMethod(buffers, @selector(presentDrawable:), (IMP)present_drawable, method_getTypeEncoding(plain));
   class_replaceMethod(buffers, @selector(presentDrawable:atTime:), present_at, method_getTypeEncoding(timed));
+}
+
+// A retry succeeding while a window is held must preserve the future `held_till` follow timestamp
+// rather than clamping `with_tx_at` back to `now` (which would drop tx follow on the first OVER frame).
+static void held_retry_preserves_follow(SpinMetalLayer *host, const float *inst) {
+  frames_over();
+  const double rest = tx_rest_s;
+  const int clear = rw->clear;
+  const BOOL opaque = host.opaque;
+  tx_rest_s = 0.1;
+  rw->clear = 1;
+  host.opaque = NO;
+  test_views[0] = 1;
+  float f[2 * MB_INST];
+  memcpy(f, inst, MB_INST * sizeof *f);
+  memcpy(f + MB_INST, inst, MB_INST * sizeof *f);
+  f[5] = 9;
+  f[18] = 1e9f;
+  f[20] = MB_VIEW_TEX + 1;
+
+  // Explicit tx retry (e.g. opaque_changed / spin_changed) while held still preserves held_till via fmax.
+  const double till = mb_render_hold(0, CACurrentMediaTime() + 3600.0);
+  CHECK(till > CACurrentMediaTime() + 100.0);
+  retry_with_tx[0] = 1;
+  f[MB_INST + 1] = 1.0f;
+  [CATransaction begin];
+  CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 1) == 1);
+  [CATransaction commit];
+  [CATransaction flush];
+  CHECK(retry_with_tx[0] == 0);
+  CHECK(rw->with_tx_at >= till);
+
+  // Move straight past held_till into OVER; first hole-content change must still follow with tx.
+  const double gone = till - CACurrentMediaTime() + 0.001;
+  rw->held_till -= gone;
+  rw->with_tx_at -= gone;
+  const int before = host.transactionDraws;
+  f[MB_INST + 1] = 2.0f;
+  [CATransaction begin];
+  CHECK(mb_render_present_frame(f, 2, 0, 0, 0, 0, 0) == 1);
+  [CATransaction commit];
+  [CATransaction flush];
+  CHECK(host.transactionDraws == before + 1);
+  CHECK(!host.presentsWithTransaction);
+
+  rw->held_till = 0;
+  rw->with_tx_at = 0;
+  test_views[0] = 0;
+  rw->clear = clear;
+  host.opaque = opaque;
+  tx_rest_s = rest;
 }
 
 // Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
@@ -798,8 +947,9 @@ static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
     mb_spin_begin(set);
     CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
     mb_spin_end(set);
-    CHECK(mb_spin_tx_dirty(11) == YES && transactions == 1 && commits == 0 && mb_spin_count(11) == 1);
+    CHECK(mb_spin_tx_dirty(11) == YES && transactions == 1 && commits == 0 && mb_spin_count(11) == 0);
     mb_spin_frame_end(outer);
+    CHECK(mb_spin_count(11) == 1);
     [CATransaction flush];
   }
   for (int i = 0; i < 2; i++) {
@@ -866,6 +1016,340 @@ static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
   CHECK(mb_spin_sets[@11] == nil);
 }
 
+static void present_failure_staging(SpinMetalLayer *hostLayer, const float *inst) {
+  CALayer *host = [CALayer layer];
+  host.bounds = CGRectMake(0, 0, 100, 100);
+  double g1[] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
+  double g2[] = {30, 0, 20, 20, 40, 10, 0, 0, 100, 100, 800, 2};
+
+  // Frame 1: mount key 1 staged; zero CALayer/root mutation before mb_spin_on_present(11, 1) (P3).
+  MBSpinFrame f1 = mb_spin_frame_begin(11);
+  MBSpinSet *set = mb_spin_set(11, host);
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 1, 9001, g1, 1, inst, 1, NULL, 0) == 1);
+  mb_spin_end(set);
+  CHECK(set.root.superlayer == nil && host.sublayers.count == 0);
+  CHECK(set.marks[@1] == nil && set.root.sublayers.count == 0);
+  CHECK(mb_spin_tx_dirty(11) == YES);
+  mb_spin_on_present(11, 1);
+  MBSpinMark *m1 = set.marks[@1];
+  CHECK(set.root.superlayer == host && host.sublayers.count == 1);
+  CHECK(m1 && m1.clip.superlayer == set.root && set.root.sublayers.count == 1);
+  mb_spin_frame_end(f1);
+  CHECK(set.deferredWants == nil);
+
+  // Frame 2: omit key 1 and add key 2, then fail present (0) -> zero CALayer mutation.
+  MBSpinFrame f2 = mb_spin_frame_begin(11);
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 2, 9002, g2, 1, inst, 1, NULL, 0) == 1);
+  mb_spin_end(set);
+  CHECK(set.marks[@1] == m1 && set.marks[@2] == nil && m1.clip.superlayer == set.root);
+  mb_spin_on_present(11, 0);
+  CHECK(set.marks[@1] == m1 && set.marks[@2] == nil && m1.clip.superlayer == set.root);
+  CHECK(set.deferredWants != nil && mb_spin_tx_dirty(11));
+  mb_spin_frame_end(f2);
+
+  // Frame 3: retry succeeds (present == 1): key 1 removed, key 2 added.
+  MBSpinFrame f3 = mb_spin_frame_begin(11);
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 2, 9002, g2, 1, inst, 1, NULL, 0) == 1);
+  mb_spin_end(set);
+  CHECK(set.marks[@1] == m1 && set.marks[@2] == nil);
+  mb_spin_on_present(11, 1);
+  CHECK(m1.clip.superlayer == nil && set.marks[@1] == nil);
+  CHECK(set.marks[@2] != nil && set.marks[@2].clip.superlayer == set.root);
+  CHECK(set.deferredWants == nil);
+  mb_spin_frame_end(f3);
+  mb_spin_drop(11);
+
+  // (a) Deleting the last spinner fails present -> next frame skips begin/end entirely,
+  //     yet mb_spin_on_present(12, 1) still removes A cleanly.
+  {
+    MBSpinSet *s = mb_spin_set(12, host);
+    MBSpinFrame fa = mb_spin_frame_begin(12);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9101, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(12, 1);
+    mb_spin_frame_end(fa);
+    MBSpinMark *a = s.marks[@1];
+    CHECK(a && a.clip.superlayer == s.root);
+
+    // Declare empty list and fail present.
+    MBSpinFrame fb = mb_spin_frame_begin(12);
+    mb_spin_begin(s);
+    mb_spin_end(s);
+    CHECK(mb_spin_tx_dirty(12) == YES);
+    mb_spin_on_present(12, 0);
+    CHECK(s.marks[@1] == a && a.clip.superlayer == s.root);
+    CHECK(s.deferredWants != nil);
+    mb_spin_frame_end(fb);
+    CHECK(mb_spin_tx_dirty(12) == YES);
+
+    // Retry frame does NOT call mb_spin_begin/end at all.
+    MBSpinFrame fc = mb_spin_frame_begin(12);
+    CHECK(mb_spin_tx_dirty(12) == YES);
+    mb_spin_on_present(12, 1);
+    CHECK(s.marks.count == 0 && s.root.sublayers.count == 0 && a.clip.superlayer == nil);
+    CHECK(s.deferredWants == nil);
+    mb_spin_frame_end(fc);
+    CHECK(!mb_spin_tx_dirty(12));
+    mb_spin_drop(12);
+  }
+
+  // (b) Existing A & B: image change, move/period change, and reorder fail present ->
+  //     original image/position/order stay intact until retry succeeds.
+  {
+    float inst2[MB_INST];
+    memcpy(inst2, inst, sizeof inst2);
+    inst2[8] = 0.0f;
+    inst2[10] = 1.0f;
+    MBSpinSet *s = mb_spin_set(13, host);
+    MBSpinFrame fa = mb_spin_frame_begin(13);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9201, g1, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(s, 2, 9202, g2, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(13, 1);
+    mb_spin_frame_end(fa);
+    MBSpinMark *a = s.marks[@1], *b = s.marks[@2];
+    id origImg = a.turn.contents;
+    int64_t origHash = a.drawn;
+    double origPeriod = a.period;
+    CGPoint origPos = a.clip.position;
+    CHECK(([s.root.sublayers isEqualToArray:@[a.clip, b.clip]]));
+
+    // Swap order (B before A), change A's hash/image and period, then fail present.
+    double g1_period[12];
+    memcpy(g1_period, g1, sizeof g1_period);
+    g1_period[10] = 1200.0;
+    MBSpinFrame fb = mb_spin_frame_begin(13);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 2, 9202, g2, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(s, 1, 9203, g1_period, 1, inst2, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    CHECK(mb_spin_tx_dirty(13) == YES);
+    mb_spin_on_present(13, 0);
+    CHECK(a.turn.contents == origImg && a.drawn == origHash && a.period == origPeriod);
+    CHECK(CGPointEqualToPoint(a.clip.position, origPos));
+    CHECK(([s.root.sublayers isEqualToArray:@[a.clip, b.clip]]));
+    mb_spin_frame_end(fb);
+
+    // Retry succeeds -> updates image, period, and order together.
+    MBSpinFrame fc = mb_spin_frame_begin(13);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 2, 9202, g2, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(s, 1, 9203, g1_period, 1, inst2, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(13, 1);
+    CHECK(a.drawn == 9203 && a.turn.contents != origImg && a.period == 1200.0);
+    CHECK(([s.root.sublayers isEqualToArray:@[b.clip, a.clip]]));
+    mb_spin_frame_end(fc);
+
+    // Also verify geometry move fallback failing present leaves A intact at original position.
+    double g1_moved[12];
+    memcpy(g1_moved, g1_period, sizeof g1_moved);
+    g1_moved[0] += 8.0;
+    g1_moved[4] += 8.0;
+    MBSpinFrame fd = mb_spin_frame_begin(13);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 2, 9202, g2, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(s, 1, 9203, g1_moved, 1, inst2, 1, NULL, 0) == 0);
+    mb_spin_end(s);
+    mb_spin_on_present(13, 0);
+    CHECK(s.marks[@1] == a && a.clip.superlayer == s.root);
+    CHECK(CGPointEqualToPoint(a.clip.position, origPos));
+    mb_spin_frame_end(fd);
+
+    MBSpinFrame fe = mb_spin_frame_begin(13);
+    mb_spin_on_present(13, 1);
+    CHECK(s.marks[@1] == nil && a.clip.superlayer == nil && s.marks[@2] == b);
+    mb_spin_frame_end(fe);
+    mb_spin_drop(13);
+  }
+
+  // (c) Nested same-wid frames: outer declares A, inner only runs begin/end (empty) with no present ->
+  //     must not prematurely reveal A or clear outer staging; outer failing present keeps A absent
+  //     and leaves root unattached (P3).
+  {
+    MBSpinFrame outer = mb_spin_frame_begin(14);
+    MBSpinSet *s = mb_spin_set(14, host);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9301, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    CHECK(s.marks.count == 0 && s.root.superlayer == nil && mb_spin_tx_dirty(14) == YES);
+
+    MBSpinFrame inner = mb_spin_frame_begin(14);
+    mb_spin_begin(s);
+    mb_spin_end(s);
+    mb_spin_frame_end(inner);
+
+    CHECK(s.marks.count == 0 && s.root.sublayers.count == 0 && s.root.superlayer == nil);
+    CHECK(mb_spin_tx_dirty(14) == YES);
+    mb_spin_on_present(14, 0);
+    CHECK(s.marks.count == 0 && s.root.sublayers.count == 0 && s.root.superlayer == nil && s.deferredWants != nil);
+    mb_spin_frame_end(outer);
+    mb_spin_drop(14);
+  }
+
+  // (e) P1-1: Add A fails -> next frame declares empty list with NO present ->
+  //     third frame with no declarations succeeds; A must NOT resurrect.
+  {
+    MBSpinFrame f_add = mb_spin_frame_begin(16);
+    MBSpinSet *s = mb_spin_set(16, host);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9501, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(16, 0);
+    CHECK(s.deferredWants != nil && s.marks.count == 0 && s.root.superlayer == nil);
+    mb_spin_frame_end(f_add);
+
+    MBSpinFrame f_empty = mb_spin_frame_begin(16);
+    mb_spin_begin(s);
+    mb_spin_end(s);
+    mb_spin_frame_end(f_empty);
+    CHECK(s.deferredWants == nil && s.marks.count == 0 && s.root.superlayer == nil);
+
+    MBSpinFrame f_none = mb_spin_frame_begin(16);
+    CHECK(mb_spin_tx_dirty(16) == NO);
+    mb_spin_on_present(16, 1);
+    CHECK(s.marks.count == 0 && s.root.sublayers.count == 0 && s.deferredWants == nil);
+    mb_spin_frame_end(f_none);
+    mb_spin_drop(16);
+  }
+
+  // (f) P1-2: A is shown -> outer declares A (clean) -> inner same-wid switches to B and succeeds ->
+  //     outer resumes, mb_spin_tx_dirty diffs live [B] vs [A], opens tx, and switches atomically back to A.
+  {
+    frames_over();
+    MBSpinSet *s = mb_spin_set(17, hostLayer);
+    MBSpinFrame f_init = mb_spin_frame_begin(17);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9601, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(17, 1);
+    mb_spin_frame_end(f_init);
+    CHECK(s.marks[@1] != nil && s.marks[@2] == nil);
+
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(17);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9601, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    CHECK(mb_spin_tx_dirty(17) == NO && transactions == 0);
+
+    MBSpinFrame inner = mb_spin_frame_begin(17);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 2, 9602, g2, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    CHECK(mb_spin_tx_dirty(17) == YES);
+    mb_spin_on_present(17, 1);
+    mb_spin_frame_end(inner);
+    CHECK(s.marks[@1] == nil && s.marks[@2] != nil);
+
+    reset_counts();
+    int syncBefore = hostLayer.synchronizedDraws;
+    BOOL txDirty = mb_spin_tx_dirty(17);
+    CHECK(txDirty == YES && transactions == 1 && commits == 0);
+    float f_a[MB_INST];
+    memcpy(f_a, inst, sizeof f_a);
+    f_a[1] = 3.0f;
+    int ok = mb_render_present_frame(f_a, 1, 0, 0, 0, 0, txDirty);
+    CHECK(ok == 1 && hostLayer.synchronizedDraws == syncBefore + 1);
+    mb_spin_on_present(17, ok);
+    mb_spin_frame_end(outer);
+    CHECK(s.marks[@1] != nil && s.marks[@2] == nil && s.deferredWants == nil);
+    [CATransaction flush];
+    mb_spin_drop(17);
+  }
+
+  // (g) P2-1: Three consecutive identical skipped frames (presented == 0 with zero layer diff)
+  //     must never set deferredWants or trigger sync tx on frames 2 and 3.
+  {
+    MBSpinSet *s = mb_spin_set(18, host);
+    MBSpinFrame f_init = mb_spin_frame_begin(18);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9701, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(18, 1);
+    mb_spin_frame_end(f_init);
+
+    for (int i = 0; i < 3; i++) {
+      reset_counts();
+      MBSpinFrame fs = mb_spin_frame_begin(18);
+      mb_spin_begin(s);
+      CHECK(mb_spin_put(s, 1, 9701, g1, 1, inst, 1, NULL, 0) == 1);
+      mb_spin_end(s);
+      CHECK(mb_spin_tx_dirty(18) == NO && transactions == 0);
+      mb_spin_on_present(18, 0);
+      CHECK(s.deferredWants == nil);
+      mb_spin_frame_end(fs);
+    }
+    mb_spin_drop(18);
+  }
+
+  // (h) P3: Reparenting an existing root layer on a failing frame keeps original superlayer.
+  {
+    CALayer *host2 = [CALayer layer];
+    host2.bounds = CGRectMake(0, 0, 100, 100);
+    MBSpinSet *s = mb_spin_set(19, host);
+    MBSpinFrame f_init = mb_spin_frame_begin(19);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9801, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    mb_spin_on_present(19, 1);
+    mb_spin_frame_end(f_init);
+    CHECK(s.root.superlayer == host);
+
+    MBSpinFrame f_reparent = mb_spin_frame_begin(19);
+    mb_spin_set(19, host2);
+    CHECK(s.root.superlayer == host && host2.sublayers.count == 0);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9801, g1, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(s);
+    CHECK(mb_spin_tx_dirty(19) == YES);
+    mb_spin_on_present(19, 0);
+    CHECK(s.root.superlayer == host && host2.sublayers.count == 0 && s.deferredWants != nil);
+    mb_spin_frame_end(f_reparent);
+
+    MBSpinFrame f_retry = mb_spin_frame_begin(19);
+    mb_spin_on_present(19, 1);
+    CHECK(s.root.superlayer == host2 && host2.sublayers.count == 1 && host.sublayers.count == 0);
+    mb_spin_frame_end(f_retry);
+    mb_spin_drop(19);
+  }
+
+  // (d) Single-frame pixel drain timeout budget (P1-5): once the first uncached spinner hits a busy
+  //     present_q drain timeout (-1), subsequent uncached misses in the same frame skip in < 5 ms.
+  {
+    int sv_wait = tx_drawable_wait_ms;
+    tx_drawable_wait_ms = 20;
+    present_drain();
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    present_q_run_async(^{
+      dispatch_semaphore_signal(entered);
+      (void)dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+    });
+    dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5000 * NSEC_PER_MSEC));
+    MBSpinSet *s = mb_spin_set(15, host);
+    MBSpinFrame fb = mb_spin_frame_begin(15);
+    mb_spin_begin(s);
+    CHECK(mb_spin_put(s, 1, 9401, g1, 1, inst, 1, NULL, 0) == 0);
+    CHECK(mb_spin_frame.pixelsTimedOut == YES);
+    double t0 = CACurrentMediaTime();
+    CHECK(mb_spin_put(s, 2, 9402, g2, 1, inst, 1, NULL, 0) == 0);
+    double dt_ms = (CACurrentMediaTime() - t0) * 1000.0;
+    CHECK(dt_ms < 5.0);
+    mb_spin_end(s);
+    mb_spin_frame_end(fb);
+    dispatch_semaphore_signal(release);
+    present_drain();
+    tx_drawable_wait_ms = sv_wait;
+    mb_spin_drop(15);
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     id<MTLDevice> d = MTLCreateSystemDefaultDevice();
@@ -877,9 +1361,10 @@ int main(void) {
     mb_render_init(layer);
     layer.allowsNextDrawableTimeout = NO;
     // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
-    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 50ms / 1500ms).
     inflight_wait_frame_ms = 10000;
     inflight_wait_tx_ms = 10000;
+    tx_drawable_wait_ms = 10000;
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     mb_render_set_size(100, 100, 2);
@@ -889,12 +1374,16 @@ int main(void) {
     marker(inst);
     fake_spin_now = 10.0;
     mb_spin_now_fn = test_spin_now;
+    atomic_store_explicit(&mb_test_tx_present, spin_tx_present_hook, memory_order_release);
     handoff(layer, inst);
     sync_no_drawable_retry(layer, inst);
     frames_after_a_move(layer, inst);
     frames_while_held(layer, inst);
+    held_retry_preserves_follow(layer, inst);
     layer_order(inst);
     scroll_fallback(layer, inst);
+    present_failure_staging(layer, inst);
+    atomic_store_explicit(&mb_test_tx_present, NULL, memory_order_release);
     uint8_t bgra[40 * 40 * 4];
     memset(bgra, 0x55, sizeof bgra);
     CHECK(mb_render_spin_pixels(inst, 1, 40, 40, 2.0, bgra) == 1);

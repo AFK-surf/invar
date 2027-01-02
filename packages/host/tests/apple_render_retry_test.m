@@ -763,7 +763,10 @@ int main(void) {
       layers[i].allowsNextDrawableTimeout = NO;
     }
     mb_render_init(layers[0]);
+    // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
+    // under heavily loaded virtualized CI runners (production tx_drawable_wait_ms default remains 50ms).
     inflight_wait_frame_ms = inflight_wait_tx_ms = inflight_wait_drain_ms = inflight_wait_atlas_ms = 10000;
+    tx_drawable_wait_ms = 10000;
     mb_render_set_retry_hook(ask_window);
     test_failed_window_alone();
     test_easing_glass_ends();

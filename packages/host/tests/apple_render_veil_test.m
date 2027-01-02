@@ -101,10 +101,11 @@ int main(void) {
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
     // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
-    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 50ms / 1500ms).
     layer.allowsNextDrawableTimeout = NO;
     inflight_wait_frame_ms = 10000;
     inflight_wait_tx_ms = 10000;
+    tx_drawable_wait_ms = 10000;
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     mb_render_set_size(400, 300, 2);
