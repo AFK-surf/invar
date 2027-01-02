@@ -1879,19 +1879,24 @@ def evaluate_reuse(
 
     main_runs_fetched = False
     main_runs_list: list[dict] | None = None
+    main_runs_total_count: object = None
     main_runs_err: str | None = None
+    main_runs_since_ts = int(now) - WEB_SHADERS_CACHE_MAX_AGE_S - 3600
+    main_runs_since_iso = datetime.fromtimestamp(
+        main_runs_since_ts, tz=timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
     main_jobs_cache: dict[int, tuple[dict[str, dict] | None, str | None]] = {}
     main_jobs_raw_cache: dict[int, object] = {}
     compare_cache: dict[str, tuple[object | None, str | None]] = {}
 
     def get_main_runs() -> tuple[list[dict] | None, str | None]:
-        nonlocal main_runs_fetched, main_runs_list, main_runs_err
+        nonlocal main_runs_fetched, main_runs_list, main_runs_total_count, main_runs_err
         if not main_runs_fetched:
             main_runs_fetched = True
             try:
                 payload = fetcher(
                     f"repos/{repo}/actions/workflows/{workflow}/runs"
-                    "?event=push&branch=main&status=completed&per_page=20"
+                    f"?event=push&branch=main&status=completed&created=%3E%3D{main_runs_since_iso}&per_page=100"
                 )
             except Exception as exc:
                 main_runs_err = f"main runs query failed: {exc}"
@@ -1900,6 +1905,7 @@ def evaluate_reuse(
                     main_runs_err = "main runs payload malformed"
                 else:
                     main_runs_list = payload["workflow_runs"]
+                    main_runs_total_count = payload.get("total_count")
         return main_runs_list, main_runs_err
 
     def collect_recent_main_runs(
@@ -1932,33 +1938,60 @@ def evaluate_reuse(
         return recent
 
     def collect_recent_main_runs_strict(
-        workflow_runs: list[dict], limit: int, max_age_s: float = MAIN_CACHE_MAX_AGE_S,
-    ) -> tuple[list[tuple[int, object]], bool]:
-        recent, complete, saw_older = [], True, False
+        workflow_runs: list[dict],
+        total_count: object,
+        limit: int,
+        max_age_s: float = MAIN_CACHE_MAX_AGE_S,
+    ) -> tuple[list[tuple[int, object, float]], bool, list[float], list[float]]:
+        recent_rows: list[tuple[int, object, float]] = []
+        overflow_ts: list[float] = []
+        older_ts: list[float] = []
+        seen_ids: set[int] = set()
+        list_complete = (
+            type(total_count) is int
+            and total_count == len(workflow_runs)
+            and len(workflow_runs) < 100
+        )
         for run in workflow_runs:
             if not isinstance(run, dict):
-                complete = False
+                list_complete = False
                 continue
-            if run.get("event") != "push" or run.get("status") != "completed" or run.get("head_branch") != "main":
+            if (
+                run.get("event") != "push"
+                or run.get("status") != "completed"
+                or run.get("head_branch") != "main"
+            ):
+                list_complete = False
                 continue
-            run_id, raw_created = run.get("id"), run.get("created_at")
+            run_id = run.get("id")
             if type(run_id) is not int or run_id <= 0:
-                complete = False
+                list_complete = False
+                continue
+            if run_id in seen_ids:
+                list_complete = False
+            else:
+                seen_ids.add(run_id)
+            raw_created = run.get("created_at")
+            created_ts = parse_iso8601(raw_created) if raw_created not in (None, "") else None
+            if created_ts is None or created_ts > now:
+                list_complete = False
+            ts = (
+                created_ts
+                if created_ts is not None
+                else (parse_iso8601(run.get("updated_at")) if raw_created in (None, "") else None)
+            )
+            if ts is None:
                 continue
             if current_run_id is not None and run_id == current_run_id:
                 continue
-            ts = parse_iso8601(raw_created if raw_created not in (None, "") else run.get("updated_at"))
-            if ts is None:
-                complete = False
-                continue
             if (now - ts) > max_age_s:
-                saw_older = True
+                older_ts.append(ts)
                 continue
-            if len(recent) < limit:
-                recent.append((run_id, run.get("head_sha")))
+            if len(recent_rows) < limit:
+                recent_rows.append((run_id, run.get("head_sha"), ts))
             else:
-                complete = False
-        return recent, complete and not (len(workflow_runs) >= 20 and not saw_older)
+                overflow_ts.append(ts)
+        return recent_rows, list_complete, overflow_ts, older_ts
 
     def get_main_completed_jobs(main_run_id: int) -> tuple[dict[str, dict] | None, str | None]:
         cached = main_jobs_cache.get(main_run_id)
@@ -2567,11 +2600,22 @@ def evaluate_reuse(
                 lane_apple = Decision(False, decisions["macos-native"].reason)
                 lane_web = Decision(False, decisions["macos-native"].reason)
             elif workflow_runs is not None:
-                recent_6h_runs, web_window_complete = collect_recent_main_runs_strict(
-                    workflow_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT, max_age_s=WEB_SHADERS_CACHE_MAX_AGE_S
+                (
+                    recent_6h_runs,
+                    web_list_complete,
+                    web_overflow_ts,
+                    web_older_ts,
+                ) = collect_recent_main_runs_strict(
+                    workflow_runs,
+                    main_runs_total_count,
+                    MAX_NATIVE_MAIN_RUNS_TO_INSPECT,
+                    max_age_s=WEB_SHADERS_CACHE_MAX_AGE_S,
                 )
+                web_window_complete = web_list_complete and not web_overflow_ts
                 apple_base: tuple[int, str] | None = None
                 web_base: tuple[int, str] | None = None
+                web_base_idx: int | None = None
+                web_base_ts: float | None = None
                 apple_done = False
                 web_done = partial_web_shaders_pr is not None
                 web_parent_eligible = False
@@ -2579,7 +2623,7 @@ def evaluate_reuse(
                 web_strict_ok = True
                 if web_done:
                     lane_web = Decision(False, f"exact-tree PR run {partial_web_shaders_pr} passed web-shaders-metal")
-                for main_run_id, raw_head_sha in recent_6h_runs:
+                for idx, (main_run_id, raw_head_sha, row_ts) in enumerate(recent_6h_runs):
                     if apple_done and web_done:
                         break
                     main_completed, jerr = get_main_completed_jobs(main_run_id)
@@ -2666,6 +2710,8 @@ def evaluate_reuse(
                         else:
                             assert isinstance(raw_head_sha, str)
                             web_base = (main_run_id, raw_head_sha.lower())
+                            web_base_idx = idx
+                            web_base_ts = row_ts
                             web_done = True
                 if not apple_done:
                     lane_apple = Decision(True, "no fresh (<2h) apple-native main baseline")
@@ -2716,7 +2762,17 @@ def evaluate_reuse(
                                 lane_web = Decision(False, f"no web-shaders inputs changed since main run {rid} ({base_sha[:12]})")
                             else:
                                 lane_web = Decision(True, f"diff since main run {rid} touches web-shaders input {hit}")
-                                if web_window_complete and _validate_strict_compare(
+                                web_base_covers_tail = (
+                                    web_list_complete
+                                    and web_base_idx is not None
+                                    and web_base_ts is not None
+                                    and web_base_ts > main_runs_since_ts
+                                    and all(row_ts >= web_base_ts for _, _, row_ts in recent_6h_runs[:web_base_idx])
+                                    and all(row_ts < web_base_ts for _, _, row_ts in recent_6h_runs[web_base_idx + 1:])
+                                    and all(ts < web_base_ts for ts in web_overflow_ts)
+                                    and all(ts < web_base_ts for ts in web_older_ts)
+                                )
+                                if web_base_covers_tail and _validate_strict_compare(
                                     cmp_payload,
                                     expected_base=base_sha,
                                     expected_head=head,
@@ -2996,6 +3052,7 @@ def self_test() -> int:
             }
         if main_runs is None:
             main_runs = {
+                "total_count": 1,
                 "workflow_runs": [
                     {
                         "id": 201,
@@ -3006,7 +3063,7 @@ def self_test() -> int:
                         "created_at": iso_recent,
                         "updated_at": iso_recent,
                     }
-                ]
+                ],
             }
         if main_jobs_by_id is None:
             main_jobs_by_id = {
@@ -6206,7 +6263,7 @@ def self_test() -> int:
         calls: list[str] = []
         base_mock = make_mock(
             pr_runs={"workflow_runs": pr_runs_list},
-            main_runs={"workflow_runs": main_runs_list},
+            main_runs={"workflow_runs": main_runs_list, "total_count": len(main_runs_list)},
             main_jobs_by_id=main_jobs_map,
             compare_by_base={before: cmp_before, ws_gp: cmp_older},
             calls_out=calls,
@@ -7710,6 +7767,283 @@ def self_test() -> int:
         want_tuple=(True, True, False),
         expect_parent_id=True,
     )
+
+    # High-velocity main (13+ or 20+ push runs within the 7h created>= window) must still allow
+    # single-hop parent web-shaders-metal PR reuse when total_count matches a single complete page
+    # (< 100), every row is a unique push:main run with valid non-future created_at, and every row
+    # after web_base (in-list, overflow, and older) is strictly older than web_base.
+    def check_parent_web_shaders_busy_main(
+        name: str,
+        case_mode: str,
+        want_web_run: bool,
+    ) -> None:
+        nonlocal scenarios
+        scenarios += 1
+        hv_parent_tree = "d" * 40
+        hv_parent_pr = "7" * 40
+        hv_gp = "e" * 40
+        iso_3h = datetime.fromtimestamp(now - 3 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso_5h = datetime.fromtimestamp(now - 5 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso_future = datetime.fromtimestamp(now + 600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pr_run = {
+            "id": 202,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": iso_recent,
+            "run_attempt": 1,
+            "head_sha": hv_parent_pr,
+            "repository": {"full_name": repo},
+            "head_commit": {"id": hv_parent_pr, "tree_id": hv_parent_tree},
+            "head_repository": {"full_name": repo},
+            "pull_requests": [],
+        }
+        pr_pull = {
+            "number": 202,
+            "url": f"https://api.github.com/repos/{repo}/pulls/202",
+            "head": {"sha": hv_parent_pr, "repo": {"full_name": repo}},
+            "base": {"sha": hv_gp, "ref": "main", "repo": {"full_name": repo}},
+        }
+        pr_native = web_shaders_pr_job(full_conclusion="skipped", web_conclusion="success")
+        pr_native.update(run_id=202, head_sha=hv_parent_pr, run_attempt=1, completed_at=iso_recent)
+        pr_native["steps"].insert(-1, {
+            "name": MACOS_NATIVE_EXEC_STEP,
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": iso_recent,
+        })
+        pr_native["steps"][-1]["completed_at"] = iso_recent
+        pr_gate = make_gate_job("ci.yml", run_id=202, head_sha=hv_parent_pr, run_attempt=1)
+        h_files = [{"filename": "packages/host/native/apple_render.m", "status": "modified"}]
+        p_files = [{"filename": "web/host.js", "status": "modified"}]
+        tip = {"sha": head, "parents": [{"sha": before}], "commit": {"tree": {"sha": tree}}}
+        base = {"sha": before, "parents": [{"sha": hv_gp}], "commit": {"tree": {"sha": hv_parent_tree}}}
+        cmp_before = {
+            "status": "ahead", "total_commits": 1, "ahead_by": 1, "behind_by": 0,
+            "commits": [tip], "base_commit": base, "files": h_files,
+        }
+        cmp_older = {
+            "status": "ahead", "total_commits": 2, "ahead_by": 2, "behind_by": 0,
+            "commits": [base, tip], "base_commit": {"sha": hv_gp}, "files": p_files + h_files,
+        }
+        ancestry = {
+            "status": "ahead", "total_commits": 1, "ahead_by": 1, "behind_by": 0,
+            "commits": [{"sha": hv_parent_pr, "parents": [{"sha": hv_gp}], "commit": {"tree": {"sha": hv_parent_tree}}}],
+            "base_commit": {"sha": hv_gp}, "files": list(p_files),
+        }
+
+        def make_main_row(eid: int, sha: str, ts: str, conclusion: str = "skipped") -> tuple[dict, dict]:
+            r = native_main_run(eid, sha, ts=ts)
+            r.update(repository={"full_name": repo}, run_attempt=1)
+            j = native_main_job("macos-native", conclusion=conclusion, completed_at=ts if ts else iso_5h)
+            j.update(run_id=eid, head_sha=sha, run_attempt=1)
+            return r, {"jobs": [j], "total_count": 1}
+
+        before_ts = iso_5h if case_mode == "prefix_older_than_base" else iso_recent
+        before_push, before_jobs = make_main_row(1501, before, before_ts, conclusion="skipped")
+        older_push, older_jobs = make_main_row(1502, hv_gp, iso_4h, conclusion="success")
+        main_runs_list: list[object] = [before_push, older_push]
+        main_jobs_map: dict[int, object] = {1501: before_jobs, 1502: older_jobs}
+
+        def add_extra(idx: int, eid: int | None = None, ts: str = iso_5h, conclusion: str = "skipped") -> dict:
+            rid = 1600 + idx if eid is None else eid
+            sha = f"{0x1000 + idx:040x}"
+            r, j = make_main_row(rid, sha, ts, conclusion=conclusion)
+            main_runs_list.append(r)
+            if rid not in main_jobs_map:
+                main_jobs_map[rid] = j
+            return r
+
+        if case_mode == "web_base_at_index_11":
+            main_runs_list = [before_push]
+            for i in range(10):
+                r, j = make_main_row(1550 + i, f"{0x2000 + i:040x}", iso_3h)
+                main_runs_list.append(r)
+                main_jobs_map[1550 + i] = j
+            main_runs_list.append(older_push)
+            for i in range(2):
+                add_extra(i, ts=iso_5h)
+        elif case_mode == "web_base_at_index_12":
+            main_runs_list = [before_push]
+            for i in range(11):
+                r, j = make_main_row(1550 + i, f"{0x2000 + i:040x}", iso_3h)
+                main_runs_list.append(r)
+                main_jobs_map[1550 + i] = j
+            main_runs_list.append(older_push)
+            add_extra(0, ts=iso_5h)
+        elif case_mode == "missing_head_branch_between":
+            bad_r, bad_j = make_main_row(1550, f"{0x2000:040x}", iso_3h, conclusion="failure")
+            del bad_r["head_branch"]
+            main_runs_list = [before_push, bad_r, older_push]
+            main_jobs_map[1550] = bad_j
+            for i in range(11):
+                add_extra(i, ts=iso_5h)
+        elif case_mode == "non_push_event_between":
+            bad_r, bad_j = make_main_row(1550, f"{0x2000:040x}", iso_3h, conclusion="failure")
+            bad_r["event"] = "pull_request"
+            main_runs_list = [before_push, bad_r, older_push]
+            main_jobs_map[1550] = bad_j
+            for i in range(11):
+                add_extra(i, ts=iso_5h)
+        else:
+            if case_mode == "20_older":
+                extra_count = 18
+            elif case_mode == "len_100_page":
+                extra_count = 98
+            else:
+                extra_count = 12
+            for i in range(extra_count):
+                ts = iso_5h
+                eid = 1600 + i
+                conclusion = "skipped"
+                if case_mode == "dup_run_id" and i == 1:
+                    eid = 1600
+                elif case_mode == "suffix_tie" and i == 0:
+                    ts = iso_4h
+                    conclusion = "failure"
+                elif case_mode == "overflow_tie" and i == extra_count - 1:
+                    ts = iso_4h
+                elif case_mode == "suffix_newer_than_base" and i == 0:
+                    ts = iso_3h
+                elif case_mode == "overflow_newer_than_base" and i == extra_count - 1:
+                    ts = iso_3h
+                row = add_extra(i, eid=eid, ts=ts, conclusion=conclusion)
+                if case_mode == "absent_created_at_only_updated" and i == extra_count - 1:
+                    row["created_at"] = None
+                    row["updated_at"] = iso_5h
+            if case_mode == "future_created_at":
+                add_extra(extra_count, eid=1599, ts=iso_future, conclusion="skipped")
+            if case_mode == "nondict_row":
+                main_runs_list.append("bad-row")
+
+        main_runs_payload: dict[str, object] = {"workflow_runs": main_runs_list}
+        if case_mode == "missing_total_count":
+            pass
+        elif case_mode == "total_count_greater":
+            main_runs_payload["total_count"] = len(main_runs_list) + 1
+        else:
+            main_runs_payload["total_count"] = len(main_runs_list)
+
+        calls: list[str] = []
+        base_mock = make_mock(
+            pr_runs={"workflow_runs": [pr_run]},
+            main_runs=main_runs_payload,
+            main_jobs_by_id=main_jobs_map,
+            compare_by_base={before: cmp_before, hv_gp: cmp_older},
+            calls_out=calls,
+        )
+
+        def fetch(path: str) -> object:
+            if path.endswith(f"commits/{hv_parent_pr}/pulls"):
+                calls.append(path)
+                return [pr_pull]
+            if path.endswith(f"compare/{hv_gp}...{hv_parent_pr}"):
+                calls.append(path)
+                return ancestry
+            if "runs/202/jobs" in path:
+                calls.append(path)
+                return {"jobs": [pr_gate, pr_native], "total_count": 2}
+            return base_mock(path)
+
+        lanes: dict[str, Decision] = {}
+        got = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            current_run_id=1599 if case_mode == "future_created_at" else None,
+            macos_native_lanes=lanes,
+            fetcher=fetch,
+        )
+        got_tuple = (got["macos-native"].run, lanes["apple_native"].run, lanes["web_shaders"].run)
+        want_tuple = (True, True, want_web_run)
+        if got_tuple != want_tuple:
+            errors.append(f"busy-main {name}: got {got_tuple} ({got['macos-native']}, {lanes}), want {want_tuple}")
+        elif not want_web_run and "202" not in lanes["web_shaders"].reason:
+            errors.append(f"busy-main {name}: missing parent PR id in {lanes['web_shaders'].reason!r}")
+        if want_web_run:
+            parent_calls = [
+                c for c in calls
+                if f"commits/{hv_parent_pr}/pulls" in c
+                or f"compare/{hv_gp}...{hv_parent_pr}" in c
+                or "runs/202/jobs" in c
+            ]
+            if parent_calls:
+                errors.append(f"busy-main {name}: unexpectedly queried parent PR endpoints {parent_calls}")
+
+    check_parent_web_shaders_busy_main("14 in-window strictly older", "14_older", False)
+    check_parent_web_shaders_busy_main("20 in-window strictly older", "20_older", False)
+    check_parent_web_shaders_busy_main("web_base at index 11 strictly older tail", "web_base_at_index_11", False)
+    check_parent_web_shaders_busy_main("duplicate run_id across suffix rows", "dup_run_id", True)
+    check_parent_web_shaders_busy_main("suffix same-second tie", "suffix_tie", True)
+    check_parent_web_shaders_busy_main("overflow same-second tie", "overflow_tie", True)
+    check_parent_web_shaders_busy_main("missing head_branch between 1501 and 1502", "missing_head_branch_between", True)
+    check_parent_web_shaders_busy_main("non-push event between 1501 and 1502", "non_push_event_between", True)
+    check_parent_web_shaders_busy_main("missing total_count", "missing_total_count", True)
+    check_parent_web_shaders_busy_main("total_count greater than rows", "total_count_greater", True)
+    check_parent_web_shaders_busy_main("len 100 full page", "len_100_page", True)
+    check_parent_web_shaders_busy_main("future created_at on current_run_id", "future_created_at", True)
+    check_parent_web_shaders_busy_main("absent created_at only updated_at row", "absent_created_at_only_updated", True)
+    check_parent_web_shaders_busy_main("prefix older than web_base", "prefix_older_than_base", True)
+    check_parent_web_shaders_busy_main("suffix newer than web_base", "suffix_newer_than_base", True)
+    check_parent_web_shaders_busy_main("overflow newer than web_base", "overflow_newer_than_base", True)
+    check_parent_web_shaders_busy_main("web_base at index 12 overflow", "web_base_at_index_12", True)
+    check_parent_web_shaders_busy_main("14 older with non-dict row", "nondict_row", True)
+
+    # Direct-reuse regression: a duplicate run_id whose first row is stale (>6h) or has
+    # invalid created_at must NOT cause the second newer failure row to be swallowed.
+    def check_direct_dup_id_failure(name: str, first_ts: str) -> None:
+        nonlocal scenarios
+        scenarios += 1
+        dd_sha_fail = f"{0x3001:040x}"
+        dd_sha_ok = f"{0x3002:040x}"
+        iso_6h30 = datetime.fromtimestamp(now - int(6.5 * 3600), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso_3h = datetime.fromtimestamp(now - 3 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        r_first = native_main_run(1550, dd_sha_fail, ts=iso_6h30 if first_ts == "stale" else "invalid")
+        r_first.update(repository={"full_name": repo}, run_attempt=1, conclusion="success")
+        r_fail = native_main_run(1550, dd_sha_fail, ts=iso_3h)
+        r_fail.update(repository={"full_name": repo}, run_attempt=1, conclusion="failure")
+        r_ok = native_main_run(1502, dd_sha_ok, ts=iso_4h)
+        r_ok.update(repository={"full_name": repo}, run_attempt=1, conclusion="success")
+        j_fail = native_main_job("macos-native", conclusion="failure", completed_at=iso_3h)
+        j_fail.update(run_id=1550, head_sha=dd_sha_fail, run_attempt=1)
+        j_ok = native_main_job("macos-native", conclusion="success", completed_at=iso_4h)
+        j_ok.update(run_id=1502, head_sha=dd_sha_ok, run_attempt=1)
+        dd_calls: list[str] = []
+        dd_lanes: dict[str, Decision] = {}
+        dd_got = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            macos_native_lanes=dd_lanes,
+            fetcher=make_mock(
+                pr_runs={"workflow_runs": []},
+                main_runs={"workflow_runs": [r_first, r_fail, r_ok], "total_count": 3},
+                main_jobs_by_id={
+                    1550: {"jobs": [j_fail], "total_count": 1},
+                    1502: {"jobs": [j_ok], "total_count": 1},
+                },
+                compare_by_base={
+                    dd_sha_ok: {"status": "ahead", "files": [{"filename": "packages/host/native/apple_render.m"}]},
+                },
+                calls_out=dd_calls,
+            ),
+        )
+        got_tuple = (dd_got["macos-native"].run, dd_lanes["apple_native"].run, dd_lanes["web_shaders"].run)
+        if got_tuple != (True, True, True):
+            errors.append(f"direct-dup-id {name}: got {got_tuple} ({dd_got['macos-native']}, {dd_lanes}), want (True, True, True)")
+        if not any("runs/1550/jobs" in c for c in dd_calls):
+            errors.append(f"direct-dup-id {name}: expected runs/1550/jobs query in {dd_calls}")
+
+    check_direct_dup_id_failure("stale first row then 3h failure", "stale")
+    check_direct_dup_id_failure("invalid created_at first row then 3h failure", "invalid")
 
     if errors:
         for err in errors:
