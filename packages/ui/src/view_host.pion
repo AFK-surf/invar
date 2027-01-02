@@ -3015,8 +3015,7 @@ fn view_blocks_changed(tree : view::Tree, changed : Array[view::NodeId]) -> Unit
         if !view_slide_lost.contains_at(id.at, id.gen) {
           // Ignore blocks already known to need a paragraph or a cut.
           // A later plain line starts a fresh run of changes.
-          if track && (b.bits & (vb_y_sorted_glyphs | vb_has_cut)) == 0L &&
-          (!b.kept.shared || b.kept.is_empty()) {
+          if track && (b.bits & vb_has_cut) == 0L {
             view_block_changed(id, true)
           }
           vb_recycle_block(b)
@@ -7823,7 +7822,15 @@ fn Ctx::view_direct_leaf(self : Ctx, tree : view::Tree, p : view::PaintNode, x :
   guard self.direct_leaf_frame_ok && !self.edges_unkept() &&
   !rec_whole.v && halos.gather is None && glyph_look.v is None && glyphs_kept.v is None &&
   !self.set_off && !view_slide_lost.contains(id) &&
-  row_riding.v is None && list_riding.v is None && row_band.v is None &&
+  row_band.v is None &&
+  (match row_riding.v {
+    Some(r) => !r.island
+    None => true
+  }) &&
+  (match list_riding.v {
+    Some(l) => !l.layers && l.fields.is_empty() && !l.cycle_marks && !list_riding_moving_gif.v && l.s == 1.0 && l.a == 1.0 && !l.anew && !l.cull.across
+    None => true
+  }) &&
   gp.ink_r == 0.0 && !gp.ink_line && !glass_share_open() &&
   lift_shadow_uncut.v is None && k >= 0 && clip_tier(k) == 0 && clip_out_top() < 0 &&
   !p.has_image && !p.has_picture && !p.has_glass && !p.hosted && p.bones == 0L &&
@@ -7834,6 +7841,7 @@ fn Ctx::view_direct_leaf(self : Ctx, tree : view::Tree, p : view::PaintNode, x :
   !(tree.node_looks_n > 0 && tree.has_node_look(at)) && view_cycle_looks.is_empty() &&
   !tree.node_cycles(id) && tree.magnifies_of(id) is None && tree.shadows_of(id).is_empty() &&
   tree.gradient_of(id) is None && tree.inset_shadows_of(id).is_empty() else { return false }
+  let riding = row_riding.v is Some(_) || list_riding.v is Some(_)
   if p.has_words_or_runs {
     let status = self.view_direct_words(tree, p, x, y, k)
     if status != direct_words_drawn {
@@ -7843,8 +7851,16 @@ fn Ctx::view_direct_leaf(self : Ctx, tree : view::Tree, p : view::PaintNode, x :
       }
       return false
     }
+  } else if riding {
+    return false
   } else {
     self.view_direct_ground(p, x, y)
+  }
+  if row_riding.v is Some(_) {
+    ride_spoil()
+  }
+  if list_riding.v is Some(l) {
+    l.spoiled = true
   }
   view_plain_forget(id)
   if !inst_owners.tree_words.is_empty() {
@@ -7868,8 +7884,56 @@ fn Ctx::view_direct_words(self : Ctx, tree : view::Tree, p : view::PaintNode, x 
   tree.fill_paint_words(p.at, pw)
   let words = pw.words
   let look = pw.words_look
-  guard words != "" && !look.wrap && !pw.ellipsis_past && !pw.words_rtl &&
+  guard words != "" && !pw.ellipsis_past && !pw.words_rtl &&
   !pw.words_trim && !pw.words_optical && !pw.words_optical_ink else { return direct_words_never }
+  if look.wrap {
+    guard glyph_scale_slot_peek(self.scale / words_zoom.v) >= 0 else { return direct_words_retry }
+    let (tx, ty, tw, th, mid) = if p.words_framed {
+      words_box_of(tree, p.id, p.w, p.h)
+    } else {
+      (0.0, 0.0, p.w, p.h, false)
+    }
+    let scale = tree.words_scale_of(p.id)
+    let style = view_words_style_for(pw.words_tabular, look, face=pw.words_face)
+    let tl = view_words_drawn_layout(words, look, scale, tw, pw.words_breaks, pw.words_tabular, rtl=false, face=pw.words_face)
+    let s = tl.shaped
+    guard s.count() > 0 && !s.has_mono_clamped() &&
+    (s.keys.length() == s.count() || !style_is_mono(style)) else { return direct_words_never }
+    let ink = if pw.ink < 0L { tree_theme_fg_untracked() } else { pw.ink }
+    let center = words_align_in(pw.words_center, false, tw)
+    let top = ty + words_mid(th, tl.h, mid) + 0.0
+    let from = self.ninst
+    self.view_direct_ground(p, x, y)
+    let prev = glyph_origin_x.v
+    glyph_origin_x.v = x
+    let mut pushed = false
+    let mut use_clip = clip
+    match list_riding.v {
+      Some(l) => {
+        if !(l.hc[0] == 0.0 && l.hc[1] == 0.0 && l.hc[2] == 0.0 && l.hc[3] == 0.0) {
+          let pad = 2.0 + 1.0 / self.scale + 1.0
+          push_clip_intersect(l.hc[0] - l.dx - pad, l.hc[1] - l.dy - pad, l.hc[2] - l.dx + pad, l.hc[3] - l.dy + pad)
+          use_clip = clip_top()
+          pushed = true
+        }
+      }
+      None => ()
+    }
+    if tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1 {
+      let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
+      let ok = self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, s.keys, tx, top, ink, 1.0, center, empty_unplaced_glyphs, use_clip, style_is_mono(style), empty_words_set, s.adv, s.count(), true, y)
+      if pushed { pop_clip() }
+      glyph_origin_x.v = prev
+      if ok { return direct_words_drawn }
+      self.ninst = from
+      return direct_words_retry
+    }
+    self.emit_text_lines_core(s, tl, s.keys, tx, top, ink, 1.0, center, empty_unplaced_glyphs, use_clip, style_is_mono(style), empty_words_set, direct=true, direct_y=y)
+    if pushed { pop_clip() }
+    glyph_origin_x.v = prev
+    return direct_words_drawn
+  }
+  if row_riding.v is Some(_) || list_riding.v is Some(_) { return direct_words_retry }
   let (tx, ty, tw, th, mid) = if p.words_framed {
     words_box_of(tree, p.id, p.w, p.h)
   } else {

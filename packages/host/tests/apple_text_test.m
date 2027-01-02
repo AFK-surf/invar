@@ -276,6 +276,48 @@ static void full_asked(void) {
   printf("full_asked: ok\n");
 }
 
+// Evicting an entry whose phases were already drawn (a.have) keeps those bits in subs_queued while clearing only
+// never-drawn phases (a.want), and a later mb_host_glyphs_ahead call does not re-enqueue phases already in subs_queued.
+static void evicted_have_not_requeued(void) {
+  ahead_ensure();
+  drain_ahead_queues();
+  ahead_forget();
+  dispatch_suspend(ahead_q);
+  dispatch_suspend(ahead_rest_q);
+  unichar c = 0x5600;
+  int32_t k = key_of([NSString stringWithCharacters:&c length:1], 18, 0);
+  entry_at(k)->subs_queued = 0x5;
+  MBAhead *a = [MBAhead new];
+  a.key = k;
+  a.cluster = text_at(k);
+  font_entry *fe = font_entry_for(entry_at(k)->size, entry_at(k)->weight, entry_at(k)->style);
+  a.attrs = (__bridge NSDictionary *)line_attrs_for(fe, 0);
+  a.style = entry_at(k)->style;
+  a.dx = entry_at(k)->dx;
+  a.scale = text_scale;
+  a.have = 0x1;
+  a.want = 0x4;
+  a.drawn = [NSMutableArray arrayWithObjects:NSNull.null, NSNull.null, NSNull.null, NSNull.null, nil];
+  ahead_of[@(k)] = a;
+  [ahead_order addObject:a];
+  CHECK(drop_oldest_drawn(), "drawn entry not evicted");
+  CHECK(ahead_of[@(k)] == nil, "evicted entry still present");
+  CHECK(entry_at(k)->subs_queued == 0x1, "subs_queued after evict: got 0x%x, want 0x1", entry_at(k)->subs_queued);
+  int32_t req = k;
+  mb_host_glyphs_ahead(&req, 1);
+  CHECK(ahead_of[@(k)] != nil, "missing phases not queued");
+  CHECK(ahead_of[@(k)].want == 0xE, "re-queued already-drawn phase: got 0x%x, want 0xE", ahead_of[@(k)].want);
+  ahead_forget();
+  entry_at(k)->subs_queued = SUB_ALL;
+  mb_host_glyphs_ahead(&req, 1);
+  CHECK(ahead_of[@(k)] == nil, "re-queued glyph with all phases in subs_queued");
+  dispatch_resume(ahead_q);
+  dispatch_resume(ahead_rest_q);
+  drain_ahead_queues();
+  ahead_forget();
+  printf("evicted_have_not_requeued: ok\n");
+}
+
 // What is drawn ahead at once: each asked for once, taken in order, on no more threads than ahead_width.
 static void bounded_width(void) {
   enum { MANY = 200 };
@@ -3831,6 +3873,7 @@ int main(void) {
     flush_batched();
     skip_mask();
     full_asked();
+    evicted_have_not_requeued();
     bounded_width();
     scale_change();
     racing();
