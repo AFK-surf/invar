@@ -44,7 +44,7 @@ id<MTLTexture> mb_image_texture(int iid) { return iid == 42 ? test_dark_pic : ni
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
 // (what the frames tell the views of their frosts: counted, the last count and entries kept)
-static int test_views_frost_calls, test_views_frost_last_n = -1;
+static int test_views_frost_calls, test_views_frost_last_n = -1, test_views_frost_able;
 static double test_views_frost_last[MB_FROSTS * MB_FROST_N];
 int mb_views_frost(int n, const double *frosts) {
   test_views_frost_calls++;
@@ -53,7 +53,7 @@ int mb_views_frost(int n, const double *frosts) {
     int copy_n = n < MB_FROSTS ? n : MB_FROSTS;
     memcpy(test_views_frost_last, frosts, (size_t)copy_n * MB_FROST_N * sizeof(double));
   }
-  return 0;
+  return test_views_frost_able;
 }
 int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
@@ -4769,6 +4769,68 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
   }
   CHECK(test_views_frost_calls == c1 + 1 && rw->had_frost == 0 && through_n == 0);
   present_drain();
+
+  // 6. non-progressive kind == 5 frosted glass with in_through == 1 over a hole: runs Pass 1 destination-out so sharp
+  //    canvas overlays drawn over or near the hole are erased into the blur rather than ghosting sharp underneath,
+  //    legalizes premultiplied alpha under saturation > 1, keeps empty transparent hole pixels strictly zero across
+  //    positive and negative dither phases, and matches true sub-canvas partial-scissor redraw pixel-for-pixel.
+  test_views_frost_able = 1;
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+  add(&s, 60, 50, 280, 200, 9, 0, 0, 0, MB_VIEW_TEX + 2);
+  add(&s, 110, 180, 180, 36, 0, 1.0, 0.0, 0.0, 0);         // sharp red control bar over the hole
+  float *veil = frosted(&s, 90, 60, 220, 180, 12, -1);     // sub-canvas clear frosted glass (ta == 0, sat == 1.5)
+  veil[6] = 1.5f;
+  veil[8] = veil[9] = veil[10] = 0.0f;
+  veil[11] = 0.0f;
+  veil[12] = veil[13] = veil[14] = 0.0f;
+  glass_forget();
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  int cw = 0, ch = 0;
+  uint8_t *whole = read_texture(canvas, &cw, &ch);
+  CHECK(whole != NULL && cw == 800 && ch == 600);
+  if (whole && cw == 800 && ch == 600) {
+    // Deep inside empty hole (x=198..201pt, y=98..101pt -> px 396..403, 196..203, >36pt from borders and bar):
+    // every dither phase stays exact premul zero.
+    int empty_nonzero = 0;
+    for (int py = 196; py < 204; py++) {
+      for (int px = 396; px < 404; px++) {
+        size_t at = ((size_t)py * (size_t)cw + (size_t)px) * 4;
+        if (whole[at + 0] | whole[at + 1] | whole[at + 2] | whole[at + 3]) empty_nonzero++;
+      }
+    }
+    CHECK(empty_nonzero == 0);
+    // Across the red bar's former razor-sharp top edge (y=180pt -> py 359 vs 360 at px 400): destination-out erased
+    // the sharp dst_0 edge (step <= 12 instead of > 100) and saturation=1.5 keeps premul R <= A (on baseline R=174 > A=125).
+    size_t edge_above = ((size_t)359 * (size_t)cw + 400) * 4;
+    size_t edge_below = ((size_t)360 * (size_t)cw + 400) * 4;
+    int r_above = whole[edge_above + 2], a_above = whole[edge_above + 3];
+    int r_below = whole[edge_below + 2], a_below = whole[edge_below + 3];
+    CHECK(r_above <= a_above && r_below <= a_below);
+    CHECK(r_below > 20 && abs(r_below - r_above) <= 12);
+    // Perturb the bar, then partial-redraw back with a sub-canvas scissor and verify pixel-for-pixel equality.
+    s.d[2 * MB_INST + 8] = 0.0f;
+    s.d[2 * MB_INST + 9] = 1.0f;
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+    s.d[2 * MB_INST + 8] = 1.0f;
+    s.d[2 * MB_INST + 9] = 0.0f;
+    mb_host_render_dirty(105, 175, 190, 46);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+    CHECK(sc.width > 0 && sc.height > 0 && sc.width < (NSUInteger)cw && sc.height < (NSUInteger)ch);
+    int pw = 0, ph = 0;
+    uint8_t *parts = read_texture(canvas, &pw, &ph);
+    CHECK(parts != NULL && pw == cw && ph == ch && memcmp(whole, parts, (size_t)cw * (size_t)ch * 4) == 0);
+    free(parts);
+  }
+  free(whole);
+  test_views_frost_able = 0;
+  through_n = 0;
+  rw->had_frost = 0;
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: scan_holes_and_frost ok\n");
 }
