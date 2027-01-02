@@ -3305,6 +3305,16 @@ static MBFrost *new_frost(void) {
   CALayer *l = [backdrop_class layer];
   // (blurred at a quarter of its pixels, as the system's own: the blur is wide)
   if ([l respondsToSelector:NSSelectorFromString(@"setScale:")]) [l setValue:@0.25 forKey:@"scale"];
+#if TARGET_OS_OSX
+  if ([l respondsToSelector:NSSelectorFromString(@"setWindowServerAware:")]) {
+    [l setValue:@YES forKey:@"windowServerAware"];
+  }
+  if ([l respondsToSelector:NSSelectorFromString(@"setAllowsGroupBlending:")]) {
+    [l setValue:@YES forKey:@"allowsGroupBlending"];
+  }
+  NSNull *no_action = [NSNull null];
+  l.actions = @{@"position" : no_action, @"bounds" : no_action, @"frame" : no_action, @"filters" : no_action};
+#endif
   [c.layer addSublayer:l];
   f.box = b;
   f.content = c;
@@ -3315,8 +3325,9 @@ static MBFrost *new_frost(void) {
 
 // Frost f put as d says (apple.h), in the frame's transaction.
 static void put_frost(MBFrost *f, const double *d) {
+  double cw = fmax(0, d[6]), ch = fmax(0, d[7]);
   f.box.frame = CGRectMake(d[0], d[1], fmax(0, d[2] - d[0]), fmax(0, d[3] - d[1]));
-  f.content.frame = CGRectMake(d[4] - d[0], d[5] - d[1], fmax(0, d[6]), fmax(0, d[7]));
+  f.content.frame = CGRectMake(d[4] - d[0], d[5] - d[1], cw, ch);
 #if TARGET_OS_OSX
   f.box.alphaValue = d[14];
 #else
@@ -3324,9 +3335,11 @@ static void put_frost(MBFrost *f, const double *d) {
 #endif
   round_layer(f.content, d[8], d[9], d[10], d[11]);
   if (d[8] == 0 && d[9] == 0 && d[10] == 0 && d[11] == 0) f.content.layer.masksToBounds = YES;
-  // (what it blurs reaches past its edge, as the glass's copy does)
+  // (what it blurs reaches past its edge, as the glass's copy does; derive from target size rather than
+  // layer.bounds, which can lag view.frame before AppKit attaches or lays out the view)
   double reach = 3 * d[12];
-  f.backdrop.frame = CGRectInset(f.content.layer.bounds, -reach, -reach);
+  CGRect contentBounds = CGRectMake(0, 0, cw, ch);
+  f.backdrop.frame = CGRectInset(contentBounds, -reach, -reach);
   if (d[12] != f->told[12] || d[13] != f->told[13]) {
     id blur = frost_filter(@"gaussianBlur");
     [blur setValue:@(d[12]) forKey:@"inputRadius"];
@@ -3365,8 +3378,7 @@ int mb_views_frost(int n, const double *d) {
   if (!frosts) frosts = views_frosts[wid] = [NSMutableArray new];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  PView *last = nil;
-  int32_t last_under = 0;
+  NSMutableDictionary<NSNumber *, PView *> *last_by_vid = n > 0 ? [NSMutableDictionary dictionary] : nil;
   for (int i = 0; i < n; i++) {
     const double *e = d + i * MB_FROST_N;
     if (i >= (int)frosts.count) [frosts addObject:new_frost()];
@@ -3382,8 +3394,9 @@ int mb_views_frost(int n, const double *d) {
       put_frost(f, e);
       mark_views_moved(wid);
     }
-    // just over the view it frosts, over the frosts of that view before it
-    PView *below = last && last_under == vid ? last : under.box;
+    // just over the view it frosts, over any earlier frosts of that same view in this frame
+    NSNumber *vidKey = @(vid);
+    PView *below = last_by_vid[vidKey] ?: under.box;
     NSArray<PView *> *sv = views_root.subviews;
     NSUInteger k = [sv indexOfObjectIdenticalTo:f.box];
     if (k == NSNotFound || k == 0 || sv[k - 1] != below) {
@@ -3394,8 +3407,7 @@ int mb_views_frost(int n, const double *d) {
 #endif
       mark_views_moved(wid);
     }
-    last = f.box;
-    last_under = vid;
+    last_by_vid[vidKey] = f.box;
   }
   for (int i = n; i < (int)frosts.count; i++) {
     MBFrost *f = frosts[i];

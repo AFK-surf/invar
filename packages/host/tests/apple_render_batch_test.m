@@ -43,12 +43,16 @@ static id<MTLTexture> test_dark_pic;
 id<MTLTexture> mb_image_texture(int iid) { return iid == 42 ? test_dark_pic : nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
-// (what the frames tell the views of their frosts: counted, the last count of frosts told)
+// (what the frames tell the views of their frosts: counted, the last count and entries kept)
 static int test_views_frost_calls, test_views_frost_last_n = -1;
+static double test_views_frost_last[MB_FROSTS * MB_FROST_N];
 int mb_views_frost(int n, const double *frosts) {
-  (void)frosts;
   test_views_frost_calls++;
   test_views_frost_last_n = n;
+  if (n > 0 && frosts) {
+    int copy_n = n < MB_FROSTS ? n : MB_FROSTS;
+    memcpy(test_views_frost_last, frosts, (size_t)copy_n * MB_FROST_N * sizeof(double));
+  }
   return 0;
 }
 int mb_views_count(void) { return 0; }
@@ -4688,6 +4692,67 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
   s.n = 2;
   CHECK(glass_through(s.d, s.n) == 1);
   CHECK(test_views_frost_calls == c0 + 2 && test_views_frost_last_n == 0 && rw->had_frost == 0);
+  through_n = 0;
+  // 4b. multiple holes out of vid order: full-window glass takes max intersecting vid,
+  // local glass takes only the intersecting hole, non-intersecting glass emits no empty frost,
+  // and > MB_HOLES overflow falls back conservatively to max overflow vid.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 200, 0, 200, 300, 9, 0, 0, 0, MB_VIEW_TEX + 2);
+  add(&s, 0, 0, 150, 300, 9, 0, 0, 0, MB_VIEW_TEX + 1);
+  frosted(&s, 0, 0, 400, 300, 12, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 2);
+  through_n = 0;
+
+  // Local glass intersecting only vid=1 must pick vid=1 (not jump over vid=2).
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 200, 0, 200, 300, 9, 0, 0, 0, MB_VIEW_TEX + 2);
+  add(&s, 0, 0, 150, 300, 9, 0, 0, 0, MB_VIEW_TEX + 1);
+  frosted(&s, 10, 20, 120, 60, 4, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 1);
+  through_n = 0;
+
+  // Local glass intersecting only vid=2 must pick vid=2.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 200, 0, 200, 300, 9, 0, 0, 0, MB_VIEW_TEX + 2);
+  add(&s, 0, 0, 150, 300, 9, 0, 0, 0, MB_VIEW_TEX + 1);
+  frosted(&s, 220, 20, 140, 60, 4, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 2);
+  through_n = 0;
+
+  // Two glass instances sharing the same tid: the non-intersecting one emits no empty frost.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 0, 0, 100, 100, 9, 0, 0, 0, MB_VIEW_TEX + 1);
+  frosted(&s, 10, 10, 60, 60, 4, -1);
+  frosted(&s, 320, 220, 60, 60, 4, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 1);
+  through_n = 0;
+
+  // Overflow past MB_HOLES falls back conservatively to the max overflow vid.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  for (int h = 0; h < MB_HOLES; h++) add(&s, 0, 0, 10, 10, 9, 0, 0, 0, MB_VIEW_TEX + h + 1);
+  add(&s, 300, 0, 40, 40, 9, 0, 0, 0, MB_VIEW_TEX + 50);
+  add(&s, 340, 0, 40, 40, 9, 0, 0, 0, MB_VIEW_TEX + 12);
+  frosted(&s, 0, 0, 400, 300, 12, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 50);
+  through_n = 0;
+
+  // Non-positive view id holes do not mark glass through or emit frosts.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 0, 0, 120, 120, 9, 0, 0, 0, 99);
+  frosted(&s, 10, 10, 80, 80, 8, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(through_n == 0 && test_views_frost_last_n == 0);
   through_n = 0;
   // 5. frames with no hole: the frosts the last frame told let go of once, nothing asked after
   rw->had_frost = 1;
