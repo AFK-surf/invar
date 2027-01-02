@@ -14,18 +14,19 @@ function replaceGlobal(t, key, value) {
   t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
 }
 
-test('direct host stop closes queued and loading audio without another Wasm entry', async t => {
-  const { host } = errorBrowser();
+for (const end of ['stop', 'exit']) test(`host ${end} closes queued and loading audio without another Wasm entry`, async t => {
+  const { host, win } = errorBrowser();
   replaceGlobal(t, '__mbhost', host);
   const events = new EventTarget();
-  const listeners = new Set();
-  replaceGlobal(t, 'addEventListener', (name, fn) => {
-    listeners.add(fn);
-    events.addEventListener(name, fn);
+  const listeners = [];
+  replaceGlobal(t, 'addEventListener', (name, fn, capture) => {
+    listeners.push({ name, fn, capture });
+    events.addEventListener(name, fn, { capture });
   });
-  replaceGlobal(t, 'removeEventListener', (name, fn) => {
-    listeners.delete(fn);
-    events.removeEventListener(name, fn);
+  replaceGlobal(t, 'removeEventListener', (name, fn, capture) => {
+    const i = listeners.findIndex(l => l.name === name && l.fn === fn && l.capture === capture);
+    if (i >= 0) listeners.splice(i, 1);
+    events.removeEventListener(name, fn, { capture });
   });
   const contexts = [], loads = [];
   let nodes = 0, ports = 0, disconnected = 0, resumes = 0;
@@ -50,18 +51,25 @@ test('direct host stop closes queued and loading audio without another Wasm entr
   assert.equal(call(1, active), 3);
   assert.equal(call(2, active), 3);
   assert.equal(call(3, loading), 0);
-  assert.equal(listeners.size, 2);
-  host.stop();
+  assert.deepEqual(listeners.map(l => l.name).sort(), ['keydown', 'keydown', 'pointerup', 'pointerup']);
+  assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 2);
+  if (end === 'exit') {
+    bridge.mb_web_dispatch_command(24, 0, 0);
+    assert.equal(win.__done, 0);
+    assert.equal(win.document.title, 'DONE 0');
+    assert.equal(host.stopped(), false);
+  } else host.stop();
   assert.deepEqual(contexts.map(c => c.closes), [1, 1]);
   assert.equal(call(2, active), 0);
-  assert.equal(listeners.size, 0);
-  host.stop();
+  assert.equal(listeners.length, 0);
   loads[1]();
   await tick();
   for (const name of ['pointerup', 'keydown']) events.dispatchEvent(new Event(name));
   assert.deepEqual([nodes, disconnected, ports, resumes], [1, 1, 1, 0]);
-  assert.deepEqual(contexts.map(c => c.closes), [1, 1]);
+  assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 0);
   assert.equal(call(0, 48000), 0);
+  host.stop();
+  assert.deepEqual(contexts.map(c => c.closes), [1, 1]);
 });
 
 test('stereo output: bounded writes, silence, wrap, failure and close during load', async t => {
@@ -258,7 +266,7 @@ function errorBrowser({ onConfigure, onDecode, isConfigSupported } = {}) {
     for (let e = host.streamNext(id); e; e = host.streamNext(id)) out.push(e);
     return out;
   };
-  return { host, document, decoders, drainEvents, getFrameRequests: () => frameRequests };
+  return { host, win, document, decoders, drainEvents, getFrameRequests: () => frameRequests };
 }
 
 test('video view info writes ten doubles in Wasm memory and clears buffered and ended on replay', () => {
