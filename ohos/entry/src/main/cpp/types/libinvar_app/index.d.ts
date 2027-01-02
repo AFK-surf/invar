@@ -31,3 +31,8 @@ export const pickDone: (id: number) => boolean;
 export const kept: (id: number, state: number, where: string) => void;
 /** A message with binary data. Both the JSON and the buffer are copied before return. */
 export const postBytes: (channel: string, json: string, bytes: ArrayBuffer) => boolean;
+/** Window keyboard height in physical pixels. */
+export const keyboardHeight: (px: number) => void;
+export const screenReader: (enabled: boolean) => void;
+/** SystemPermission wire codes, 0 when undeclared. */
+export const permissionStates: (microphone: number, camera: number) => void;

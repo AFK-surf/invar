@@ -120,23 +120,13 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
 int32_t mb_host_notice_state(int32_t what) { (void)what; return 0; }
 moonbit_string_t mb_host_notice_text(int32_t what) { (void)what; return moonbit_make_string_raw(0); }
 
-// ---- the clipboard but for its words put on it ----
+// ---- clipboard files and timed clearing ----
 
-void mb_host_clip_end(int32_t id) { (void)id; }
 moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_bytes(0, 0); }
 moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_string_raw(0); }
 int32_t mb_host_clip_files(int32_t id) { (void)id; return 0; }
 moonbit_string_t mb_host_clip_folder(int32_t id, int32_t i) { (void)id, (void)i; return moonbit_make_string_raw(0); }
-moonbit_string_t mb_host_clip_html(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
-int32_t mb_host_clip_picture(int32_t id) { (void)id; return 0; }
-moonbit_bytes_t mb_host_clip_png(int32_t id) { (void)id; return moonbit_make_bytes(0, 0); }
-int32_t mb_host_clip_read(void) { return 0; }
-int32_t mb_host_clip_state(int32_t id) { (void)id; return 0; }
-moonbit_string_t mb_host_clip_text(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
 int32_t mb_host_clipboard_files_supported(void) { return 0; }
-int64_t mb_host_clipboard_gen(void) { return -1; }
-void mb_host_clipboard_image(moonbit_bytes_t data) { (void)data; }
-int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) { (void)data; return 0; }
 void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) { (void)s, (void)clear_ms; }
 void mb_host_clipboard_secret_off(void) {}
 int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) { (void)s, (void)clear_ms; return 0; }
@@ -177,7 +167,6 @@ int32_t mb_host_hotkey_set(moonbit_string_t id, moonbit_string_t accel) { (void)
 void mb_host_menu_setup(moonbit_string_t json) { (void)json; }
 int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) { (void)wid, (void)out4; return 0; }
 int32_t mb_host_screen_full_bounds_at_cursor(double *out4) { (void)out4; return 0; }
-int32_t mb_host_screen_reader_on(void) { return 0; }
 int32_t mb_host_screen_work_area(int32_t wid, double *out4) { (void)wid, (void)out4; return 0; }
 int32_t mb_host_screen_work_area_at_cursor(double *out4) { (void)out4; return 0; }
 void mb_host_set_cursor(int32_t kind) { (void)kind; }
@@ -324,7 +313,6 @@ moonbit_string_t mb_host_charset_decode(moonbit_bytes_t data, moonbit_string_t c
 int32_t mb_host_charset_known(moonbit_string_t charset) { (void)charset; return 0; }
 int32_t mb_host_copy_shown(void) { return 0; }
 void mb_host_edit_can(int32_t can) { (void)can; }
-double mb_host_ime_inset(void) { return 0.0; }
 int32_t mb_host_increase_contrast(void) { return 0; }
 int32_t mb_host_keyboard(void) { return 0; }
 int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl, const char *locale, int64_t len) {
@@ -338,9 +326,6 @@ int32_t mb_host_non_mod_key_down_seq(void) { return 0; }
 int32_t mb_host_non_mod_keys_held(void) { return 0; }
 void mb_host_over_done(int32_t open_app) { (void)open_app; }
 int32_t mb_host_own_clock(void) { return 0; }
-int32_t mb_host_permission_open_settings(int32_t kind) { (void)kind; return 0; }
-int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) { (void)kind, (void)target; return 0; }
-int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) { (void)kind, (void)target; return 0; }
 void mb_host_pointer_delta(double *out) { out[0] = out[1] = 0.0; }
 void mb_host_pointer_lock(int32_t on) { (void)on; }
 int32_t mb_host_pointer_locked(void) { return 0; }
@@ -350,9 +335,7 @@ void mb_host_selected_text(moonbit_string_t text) { (void)text; }
 int32_t mb_host_set_auto_launch(int32_t enabled) { (void)enabled; return 0; }
 void mb_host_set_badge(int32_t n) { (void)n; }
 void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
-void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 void mb_host_set_sideways(int32_t on) { (void)on; }
-void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
 int32_t mb_host_system_glass_supported(void) { return 0; }
 double mb_host_system_idle_seconds(void) { return -1.0; }
 void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
