@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@4d1d8fb41710 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@4c61d493d25f runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
