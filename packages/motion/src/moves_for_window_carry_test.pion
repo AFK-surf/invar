@@ -1,0 +1,532 @@
+import "signals"
+import "ui"
+import "view"
+
+fn wc_diag_faults(t : ui::Tester) -> Array[String] {
+  let faults : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      faults.push(l)
+    }
+  }
+  faults
+}
+
+fn wc_assert_steady(t : ui::Tester, label : String) -> Unit {
+  let (checked, _, _) = t.sizes_steady_stats()
+  debug_assert(checked > 0, "\{label}: sizes_steady did not check any frames")
+  let faults = wc_diag_faults(t)
+  let sep = "; "
+  debug_assert(faults.is_empty(), "\{label}: unexpected sizes_steady faults: \{faults.join(sep)}")
+}
+
+///|
+// Row 0 changes height by `delta` when `state` flips, shifting row 1's slot inside
+// `scrolls_window` by `delta`. The child inside row 1 carries `moves_with`, which
+// compensates in window coordinates via FLIP (`placed_window_now -> laid_window_now`).
+// In row-relative coordinates (`top0 - row_top`), `sizes_steady` falsely sees `-delta`.
+fn wc_run_moves_with_slot_shift(
+  s : view::Scroll,
+  delta : Double,
+  label : String,
+) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let state = signals::signal(false)
+  let retained : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=tween(240.0, ease=ui::Ease::Move))
+    root.scrolls_window(s, fn() { [0, 1, 2, 3, 4] }, fn(slot, k) {
+      slot.box(fn(row) {
+        row.height(fn() {
+          Some(if k == 0 {
+            if state.get() { 120.0 + delta } else { 120.0 }
+          } else {
+            80.0
+          })
+        })
+        if k == 1 {
+          row.box(fn(item) {
+            item.width(80.0).height(40.0).ground(0x225577FFL)
+            moves.moves_with(item)
+            retained.push(item)
+          })
+        }
+      })
+    }, est=80.0, gap=0.0, at_once=true)
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "\{label}: steady before shift")
+  state.set(true)
+  for _ in 0..<30 { t.frame(ms=16.0) }
+  debug_assert(retained[0].alive(), "\{label}: row 1 item stayed mounted")
+  wc_assert_steady(t, label)
+  t.dispose()
+}
+
+///|
+test "sizes_steady: moves_with FLIP in a jumping scrolls_window slot stays steady (start + -80pt)" {
+  wc_run_moves_with_slot_shift(view::Scroll::new(), -80.0, "Scroll::new -80")
+  wc_run_moves_with_slot_shift(view::Scroll::plain(), -80.0, "Scroll::plain -80")
+  wc_run_moves_with_slot_shift(view::Scroll::list(), -80.0, "Scroll::list -80")
+}
+
+///|
+test "sizes_steady: moves_with reversal during a +88pt scrolls_window slot jump stays steady" {
+  ui::set_reduced_motion(Some(false))
+  for s in [view::Scroll::new(), view::Scroll::plain(), view::Scroll::list()] {
+    let state = signals::signal(false)
+    let jump = signals::signal(false)
+    let retained : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let moves = moves_for(root, fn() { state.get() }, spec=tween(300.0, ease=ui::Ease::Move))
+      root.scrolls_window(s, fn() { [0, 1, 2, 3, 4] }, fn(slot, k) {
+        slot.box(fn(row) {
+          row.height(fn() {
+            Some(if k == 0 {
+              if jump.get() { 128.0 } else { 40.0 }
+            } else {
+              80.0
+            })
+          })
+          if k == 1 {
+            row.box(fn(item) {
+              item.width(80.0).height(40.0).ground(0x225577FFL)
+              item.offset(fn() { (if state.get() { 36.0 } else { 0.0 }, 0.0) })
+              moves.moves_with(item)
+              retained.push(item)
+            })
+          }
+        })
+      }, est=80.0, gap=0.0, at_once=true)
+    }, w=240.0, h=420.0, platform=0, transitions_only=false)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<8 { t.frame(ms=16.0) }
+    debug_assert(wc_diag_faults(t).is_empty(), "steady before start")
+    state.set(true)
+    for _ in 0..<4 { t.frame(ms=16.0) }
+    signals::batch(fn() {
+      jump.set(true)
+      state.set(false)
+    })
+    for _ in 0..<35 { t.frame(ms=16.0) }
+    debug_assert(retained[0].alive(), "row 1 item stayed mounted on reversal")
+    wc_assert_steady(t, "reversal +88")
+    t.dispose()
+  }
+}
+
+///|
+test "sizes_steady: reshapes card ground in a jumping scrolls_window slot stays steady" {
+  ui::set_reduced_motion(Some(false))
+  for s in [view::Scroll::new(), view::Scroll::plain(), view::Scroll::list()] {
+    let state = signals::signal(false)
+    let retained : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let moves = moves_for(root, fn() { state.get() }, spec=tween(240.0, ease=ui::Ease::Move))
+      root.scrolls_window(s, fn() { [0, 1, 2, 3, 4] }, fn(slot, k) {
+        slot.box(fn(row) {
+          row.height(fn() {
+            Some(if k == 0 {
+              if state.get() { 40.0 } else { 120.0 }
+            } else {
+              80.0
+            })
+          })
+          if k == 1 {
+            // Also exercises row_ground requiring in_row[i] on a reshaped direct child of t_tree_rows.
+            row.ground(0x336699FFL)
+            row.width(fn() { Some(if state.get() { 140.0 } else { 80.0 }) })
+            moves.reshapes(row)
+            retained.push(row)
+          }
+        })
+      }, est=80.0, gap=0.0, at_once=true)
+    }, w=240.0, h=420.0, platform=0, transitions_only=false)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<8 { t.frame(ms=16.0) }
+    debug_assert(wc_diag_faults(t).is_empty(), "steady before reshape")
+    state.set(true)
+    for _ in 0..<30 { t.frame(ms=16.0) }
+    debug_assert(retained[0].alive(), "card stayed mounted")
+    wc_assert_steady(t, "reshapes -80")
+    t.dispose()
+  }
+}
+
+///|
+// P1-2 counterexamples: an anchor adjustment (`grew_above` / `put_quiet`) cancels an 88pt height
+// change above the viewport so the visible row stays still in window coordinates while scroll_off
+// shifts by +88pt. Using true window coords (row_at = 0) prevents a false -88pt fault both during
+// steady flight and when coinciding with a mid-flight reversal.
+fn wc_run_grew_above(s : view::Scroll, reverse_same_frame : Bool, label : String) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let state = signals::signal(false)
+  let grew = signals::signal(false)
+  let retained : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=if reverse_same_frame { spring(threshold=0.05) } else { tween(300.0, ease=ui::Ease::Move) })
+    root.scrolls(s, fn(held) {
+      held.box(fn(row0) {
+        row0.width(240.0).height(fn() { Some(if grew.get() { 248.0 } else { 160.0 }) })
+      })
+      held.box(fn(row1) {
+        row1.width(240.0).height(100.0)
+      })
+      held.box(fn(row2) {
+        row2.width(240.0).height(100.0)
+        row2.box(fn(item) {
+          item.width(80.0).height(40.0).ground(0x225577FFL)
+          item.offset(fn() { (if state.get() { 44.0 } else { 0.0 }, 0.0) })
+          moves.moves_with(item)
+          retained.push(item)
+        })
+      })
+      held.box(fn(rest) {
+        rest.width(240.0).height(400.0)
+      })
+    })
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  // Scroll down past row 0 so row 2 sits at y = 100 in view.
+  t.by_hand(fn() { s.put(160.0) })
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "\{label}: steady before grew_above")
+  guard ui::view_tree() is Some(tree) else { debug_assert(false, "no tree"); return }
+  let scroll_before = s.at(tree)
+  let top_before = retained[0].rect().1
+  state.set(true)
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  // Grow row 0 by +88pt and adjust scroll_off via grew_above(88) (no put_rev bump).
+  // In window coords row 2 stays at y = 100 continuously while scroll_off shifts +88pt.
+  // Measuring in row-relative coordinates would falsely report -88pt here.
+  signals::batch(fn() {
+    grew.set(true)
+    s.grew_above(88.0)
+    if reverse_same_frame {
+      state.set(false)
+    }
+  })
+  for _ in 0..<35 { t.frame(ms=16.0) }
+  debug_assert(retained[0].alive(), "\{label}: row 2 item stayed mounted")
+  debug_assert((s.at(tree) - scroll_before - 88.0).abs() <= 1.0, "\{label}: scroll_off should shift +88pt (was \{scroll_before}, now \{s.at(tree)})")
+  debug_assert((retained[0].rect().1 - top_before).abs() <= 1.0, "\{label}: row 2 should stay steady in window coords (was \{top_before}, now \{retained[0].rect().1})")
+  wc_assert_steady(t, label)
+  t.dispose()
+}
+
+///|
+test "sizes_steady: anchor grew_above during active moves_with stays steady" {
+  wc_run_grew_above(view::Scroll::list(), false, "Scroll::list grew_above")
+  wc_run_grew_above(view::Scroll::new(), false, "Scroll::new grew_above")
+  wc_run_grew_above(view::Scroll::plain(), false, "Scroll::plain grew_above")
+}
+
+///|
+test "sizes_steady: grew_above same frame as mid-flight reversal stays steady" {
+  wc_run_grew_above(view::Scroll::list(), true, "Scroll::list grew_above reversal")
+  wc_run_grew_above(view::Scroll::new(), true, "Scroll::new grew_above reversal")
+  wc_run_grew_above(view::Scroll::plain(), true, "Scroll::plain grew_above reversal")
+}
+
+///|
+// P2-1: nested windowed scrollers. Outer vertical list row jumps -80pt while an inner
+// horizontal/nested scroller holds a carried item; dropping all ancestor row baselines
+// keeps the inner item steady in true window coordinates.
+test "sizes_steady: nested scrolls_window stays steady when outer row jumps" {
+  ui::set_reduced_motion(Some(false))
+  let outer_s = view::Scroll::list()
+  let inner_s = view::Scroll::new()
+  let state = signals::signal(false)
+  let retained : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=tween(240.0, ease=ui::Ease::Move))
+    root.scrolls_window(outer_s, fn() { [0, 1, 2, 3] }, fn(outer_slot, ok) {
+      outer_slot.box(fn(outer_row) {
+        outer_row.height(fn() {
+          Some(if ok == 0 {
+            if state.get() { 40.0 } else { 120.0 }
+          } else {
+            100.0
+          })
+        })
+        if ok == 1 {
+          outer_row.box(fn(wrap) {
+            wrap.height(100.0).width(240.0)
+            wrap.scrolls_window(inner_s, fn() { [0, 1] }, fn(inner_slot, ik) {
+              inner_slot.box(fn(inner_row) {
+                inner_row.height(48.0).width(240.0)
+                if ik == 0 {
+                  inner_row.box(fn(item) {
+                    item.width(80.0).height(32.0).ground(0x4477AAFFL)
+                    moves.moves_with(item)
+                    retained.push(item)
+                  })
+                }
+              })
+            }, est=48.0, gap=0.0, at_once=true)
+          })
+        }
+      })
+    }, est=100.0, gap=0.0, at_once=true)
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "nested: steady before jump")
+  state.set(true)
+  for _ in 0..<30 { t.frame(ms=16.0) }
+  debug_assert(retained[0].alive(), "nested: inner item stayed mounted")
+  wc_assert_steady(t, "nested scrolls_window -80")
+  t.dispose()
+}
+
+///|
+test "sizes_steady: explicit Scroll::put resets only that frame and later jumps are still caught" {
+  ui::set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let state = signals::signal(false)
+  let jump = signals::signal(0.0)
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6])
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=tween(320.0, ease=ui::Ease::Move))
+    root.scrolls_window(s, fn() { keys.get() }, fn(slot, k) {
+      slot.box(fn(row) {
+        row.height(100.0)
+        if k == 2 {
+          row.box(fn(item) {
+            item.width(80.0).height(40.0).ground(0x225577FFL)
+            item.offset(fn() { (if state.get() { 40.0 } else { 0.0 }, jump.get()) })
+            moves.moves_with(item)
+          })
+        }
+      })
+    }, est=100.0, gap=0.0, at_once=true)
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  state.set(true)
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "steady before explicit put")
+  // Explicit Scroll::put during active moves_with resets that single frame only.
+  s.put(80.0)
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "explicit put frame reset cleanly")
+  // Explicit key-list change during active moves_with also resets that single frame only.
+  keys.set([-1, 0, 1, 2, 3, 4, 5, 6])
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "keys change frame reset cleanly")
+  // A subsequent real jump with no put or keys change must still be caught.
+  jump.set(30.0)
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  debug_assert(!wc_diag_faults(t).is_empty(), "real jump after explicit put/keys must still be caught")
+  t.dispose()
+}
+
+///|
+test "sizes_steady: real window-coordinate jump during active moves_with is still caught" {
+  for use_drawn_off in [false, true] {
+    ui::set_reduced_motion(Some(false))
+    let state = signals::signal(false)
+    let jump = signals::signal(0.0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let moves = moves_for(root, fn() { state.get() }, spec=tween(320.0, ease=ui::Ease::Move))
+      root.scrolls_window(view::Scroll::new(), fn() { [0, 1, 2] }, fn(slot, k) {
+        slot.box(fn(row) {
+          row.height(140.0)
+          if k == 0 {
+            row.box(fn(item) {
+              item.width(80.0).height(40.0).ground(0x225577FFL)
+              if use_drawn_off {
+                item.offset(fn() { (if state.get() { 40.0 } else { 0.0 }, 0.0) })
+                // Put drawn_off on a child so moves_with does not overwrite the jump offset.
+                item.box(fn(sub) {
+                  sub.width(40.0).height(20.0).ground(0x4488AAFFL)
+                  sub.drawn_off(fn() { (0.0, jump.get()) })
+                })
+              } else {
+                item.offset(fn() { (if state.get() { 40.0 } else { 0.0 }, jump.get()) })
+              }
+              moves.moves_with(item)
+            })
+          }
+        })
+      }, est=140.0, gap=0.0, at_once=true)
+    }, w=240.0, h=420.0, platform=0, transitions_only=false)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame(ms=16.0) }
+    debug_assert(wc_diag_faults(t).is_empty(), "steady before move (drawn_off=\{use_drawn_off})")
+    state.set(true)
+    for _ in 0..<4 { t.frame(ms=16.0) }
+    debug_assert(wc_diag_faults(t).is_empty(), "steady before 30pt jump (drawn_off=\{use_drawn_off})")
+    jump.set(30.0)
+    for _ in 0..<6 { t.frame(ms=16.0) }
+    debug_assert(!wc_diag_faults(t).is_empty(), "expected real 30pt window jump to be caught (drawn_off=\{use_drawn_off})")
+    t.dispose()
+  }
+}
+
+///|
+// P3-1: scrolls_window variant of grew_above during active moves_with.
+test "sizes_steady: scrolls_window anchor grew_above during active moves_with stays steady" {
+  ui::set_reduced_motion(Some(false))
+  for s in [view::Scroll::list(), view::Scroll::new(), view::Scroll::plain()] {
+    let state = signals::signal(false)
+    let grew = signals::signal(false)
+    let retained : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let moves = moves_for(root, fn() { state.get() }, spec=tween(300.0, ease=ui::Ease::Move))
+      root.scrolls_window(s, fn() { [0, 1, 2, 3, 4, 5, 6] }, fn(slot, k) {
+        slot.box(fn(row) {
+          row.height(fn() {
+            Some(if k == 0 {
+              if grew.get() { 288.0 } else { 200.0 }
+            } else {
+              100.0
+            })
+          })
+          if k == 2 {
+            row.box(fn(item) {
+              item.width(80.0).height(40.0).ground(0x225577FFL)
+              item.offset(fn() { (if state.get() { 44.0 } else { 0.0 }, 0.0) })
+              moves.moves_with(item)
+              retained.push(item)
+            })
+          }
+        })
+      }, est=100.0, gap=0.0, at_once=true)
+    }, w=240.0, h=420.0, platform=0, transitions_only=false)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<8 { t.frame(ms=16.0) }
+    // Keep row 0 partially in view even after grew_above(+88): 80 + 88 = 168 < 200.
+    t.by_hand(fn() { s.put(80.0) })
+    for _ in 0..<8 { t.frame(ms=16.0) }
+    debug_assert(wc_diag_faults(t).is_empty(), "scrolls_window grew_above: steady before move")
+    guard ui::view_tree() is Some(tree) else { debug_assert(false, "no tree"); return }
+    let scroll_before = s.at(tree)
+    let top_before = retained[0].rect().1
+    state.set(true)
+    for _ in 0..<4 { t.frame(ms=16.0) }
+    signals::batch(fn() {
+      grew.set(true)
+      s.grew_above(88.0)
+    })
+    for _ in 0..<35 { t.frame(ms=16.0) }
+    debug_assert(retained[0].alive(), "scrolls_window grew_above: row 2 stayed mounted")
+    let scroll_after = s.at(tree)
+    let top_after = retained[0].rect().1
+    debug_assert((scroll_after - scroll_before - 88.0).abs() <= 1.0, "scrolls_window grew_above: scroll shifted +88pt (was \{scroll_before}, now \{scroll_after}, top \{top_before} -> \{top_after})")
+    debug_assert((top_after - top_before).abs() <= 1.0, "scrolls_window grew_above: row 2 stayed steady in window (was \{top_before}, now \{top_after})")
+    wc_assert_steady(t, "scrolls_window grew_above")
+    t.dispose()
+  }
+}
+
+///|
+// R3 P1: scrolling via wheel during active moves_with must not false-alarm in window coords,
+// and once scrolling stops a real 30pt window jump in the remaining animation frames is still caught.
+fn wc_run_wheel_during_moves_with(s : view::Scroll, label : String) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let state = signals::signal(false)
+  let jump = signals::signal(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=tween(600.0, ease=ui::Ease::Move))
+    root.scrolls(s, fn(held) {
+      held.box(fn(lead) {
+        lead.width(240.0).height(260.0)
+      })
+      held.box(fn(top) {
+        top.width(240.0).height(100.0)
+        top.box(fn(item) {
+          item.width(80.0).height(40.0).ground(0x225577FFL)
+          item.offset(fn() { (if state.get() { 48.0 } else { 0.0 }, jump.get()) })
+          moves.moves_with(item)
+        })
+      })
+      held.box(fn(rest) {
+        rest.width(240.0).height(900.0)
+      })
+    })
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "\{label}: steady before move")
+  guard ui::view_tree() is Some(tree) else { debug_assert(false, "no tree"); return }
+  state.set(true)
+  for _ in 0..<3 { t.frame(ms=16.0) }
+  let before = s.at(tree)
+  let mut max_step = 0.0
+  for _ in 0..<4 {
+    let p0 = s.at(tree)
+    t.wheel(120.0, 200.0, 48.0)
+    t.frame(ms=16.0)
+    let step = (s.at(tree) - p0).abs()
+    if step > max_step { max_step = step }
+  }
+  debug_assert(max_step >= 30.0, "\{label}: expected wheel step >= 30pt (got \{max_step})")
+  debug_assert((s.at(tree) - before).abs() >= 120.0, "\{label}: expected total scroll >= 120pt")
+  wc_assert_steady(t, "\{label} wheel scroll")
+  // Wait a few frames for scroll to settle, then inject a real 30pt window jump while moves_with is still active.
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  debug_assert(wc_diag_faults(t).is_empty(), "\{label}: still steady before real jump")
+  jump.set(30.0)
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  debug_assert(!wc_diag_faults(t).is_empty(), "\{label}: real 30pt jump after wheel scroll must still be caught")
+  t.dispose()
+}
+
+///|
+test "sizes_steady: wheel scroll during active moves_with stays steady and still catches later jump" {
+  wc_run_wheel_during_moves_with(view::Scroll::new(), "Scroll::new")
+  wc_run_wheel_during_moves_with(view::Scroll::plain(), "Scroll::plain")
+  wc_run_wheel_during_moves_with(view::Scroll::list(), "Scroll::list")
+}
+
+///|
+// R3 P1: non-anchor put_quiet (triggered via Scroll::tucks without bumping put_rev) during
+// active moves_with must not false-alarm in window coords.
+fn wc_run_put_quiet_tuck_during_moves_with(s : view::Scroll, label : String) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let state = signals::signal(false)
+  let tall = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let moves = moves_for(root, fn() { state.get() }, spec=tween(360.0, ease=ui::Ease::Move))
+    root.scrolls(s, fn(held) {
+      held.box(fn(hdr) {
+        hdr.width(240.0).height(80.0).ground(0x112233FFL)
+        s.tucks(hdr, fn() { 0.0 }, kept=fn() { tall.get() })
+      })
+      held.box(fn(lead) {
+        lead.width(240.0).height(100.0)
+      })
+      held.box(fn(item) {
+        item.width(80.0).height(40.0).ground(0x225577FFL)
+        item.offset(fn() { (if state.get() { 44.0 } else { 0.0 }, 0.0) })
+        moves.moves_with(item)
+      })
+      held.box(fn(rest) {
+        rest.width(240.0).height(fn() { Some(if tall.get() { 700.0 } else { 100.0 }) })
+      })
+    })
+  }, w=240.0, h=420.0, platform=0, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame(ms=16.0) }
+  guard ui::view_tree() is Some(tree) else { debug_assert(false, "no tree"); return }
+  let before = s.at(tree)
+  debug_assert(wc_diag_faults(t).is_empty(), "\{label}: steady before tuck shift")
+  state.set(true)
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  tall.set(true)
+  for _ in 0..<30 { t.frame(ms=16.0) }
+  let after = s.at(tree)
+  debug_assert(after - before >= 30.0, "\{label}: expected tuck put_quiet shift >= 30pt (was \{before}, now \{after})")
+  wc_assert_steady(t, "\{label} put_quiet tuck")
+  t.dispose()
+}
+
+///|
+test "sizes_steady: non-anchor put_quiet via Scroll::tucks during active moves_with stays steady" {
+  wc_run_put_quiet_tuck_during_moves_with(view::Scroll::new(), "Scroll::new")
+  wc_run_put_quiet_tuck_during_moves_with(view::Scroll::plain(), "Scroll::plain")
+  wc_run_put_quiet_tuck_during_moves_with(view::Scroll::list(), "Scroll::list")
+}

@@ -117,7 +117,7 @@ struct SizesScratch {
   up : Array[Int]
   gone : Array[Int]
   rehead : Array[(Int, SizesSeen)]
-  puts_now : collections::OrderedMap[Int, (Double, Double)]
+  puts_now : collections::OrderedMap[Int, (Double, Double, Double)]
   laids_now : collections::OrderedMap[Int, Double]
 }
 
@@ -456,7 +456,7 @@ struct SizesSteady {
   mut env : SteadyEnv
   mut hand : Double
   mut action_seq : Int
-  mut puts : collections::OrderedMap[Int, (Double, Double)]
+  mut puts : collections::OrderedMap[Int, (Double, Double, Double)]
   mut laids : collections::OrderedMap[Int, Double]
   mut judged : Double
   mut skip_enabled : Bool
@@ -2453,6 +2453,10 @@ fn Ctx::sizes_faults_from_buf(
     Some(tr) => tr.has_lifted()
     Option::None => false
   }
+  let has_window_carry = match tree {
+    Some(tr) => tr.has_window_carry_at(now)
+    Option::None => false
+  }
   let has_particles = match tree {
     Some(tr) => tr.has_particle_flights()
     Option::None => false
@@ -2466,7 +2470,7 @@ fn Ctx::sizes_faults_from_buf(
   // (a place that stands as the last judged frame had it, what holds it too, is worked out as it was: gone by, where
   // nothing but the places' own records told of any of them, then and now)
   // A particle flight can hide a node without changing its place. Check both the flight and the frame after it.
-  let plain = !(has_legacy || has_way_rev || has_way_rev_measure || has_sticks || has_shakes || has_laids || has_lifted || has_particles || has_placed)
+  let plain = !(has_legacy || has_way_rev || has_way_rev_measure || has_sticks || has_shakes || has_laids || has_lifted || has_window_carry || has_particles || has_placed)
   let quick = kept && plain && scratch.plain && unique_idents && tb.known > 0 && sizes_steady.skip_enabled && !scratch.motion_on
   scratch.plain = plain
   let mut scroll_on = quick && scratch.scrolled
@@ -2591,7 +2595,7 @@ fn Ctx::sizes_faults_from_buf(
         hung = hangs_put
         match tree {
           Some(tr) => {
-            let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
+            let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by), 0.0)
             puts_now.set(by, at)
             if sizes_steady.puts.get(by) is Some(was) && was != at {
               put_now[i] = true
@@ -2780,9 +2784,10 @@ fn Ctx::sizes_faults_from_buf(
         steady_flags[3] = true
         scratch.any_stuck = true
       }
-      if has_lifted && has_fid {
+      if (has_lifted || has_window_carry) && has_fid {
         match tree {
-          Some(tr) if tr.lifted_at(fat) => {
+          Some(tr) =>
+          if has_lifted && tr.lifted_at(fat) {
             row_at[i] = 0.0
             col_at[i] = 0.0
             if scroll_on {
@@ -2797,6 +2802,53 @@ fn Ctx::sizes_faults_from_buf(
             if has_way_rev_measure {
               crest_tx[i] = tr.way_turn_translate_at(fat, 0)
               crest_ty[i] = tr.way_turn_translate_at(fat, 1)
+            }
+          } else if has_window_carry && tr.window_carried_at(fat, now) {
+            row_at[i] = 0.0
+            col_at[i] = 0.0
+            if scroll_on {
+              scroll_x_at[i] = 0.0
+              scroll_y_at[i] = 0.0
+              held_x_at[i] = 0.0
+              held_y_at[i] = 0.0
+            }
+            in_row[i] = false
+            set_out[i] = -1.0
+            rev_at[i] = own_rev
+            if has_way_rev_measure {
+              crest_tx[i] = tr.way_turn_translate_at(fat, 0)
+              crest_ty[i] = tr.way_turn_translate_at(fat, 1)
+            }
+            // An explicit Scroll::put, key-list change, or scroll offset move (wheel, drag,
+            // fling, or non-anchor put_quiet) on any ancestor scroller shifts carried nodes in
+            // window space on that frame. Reset this carried node's window on that frame only,
+            // using negative keys so they do not collide with positive scrollbar-thumb entries
+            // in sizes_steady.puts.
+            let mut a = p
+            while a >= 0 && a < k {
+              let sid = if t_scroll_by[a] >= 0 {
+                t_scroll_by[a]
+              } else if (t_tree_rows[a] || t_scroll_held[a]) && t_parent[a] >= 0 && t_parent[a] < k {
+                t_fid_at[t_parent[a]]
+              } else if t_is_scroller[a] {
+                t_fid_at[a]
+              } else {
+                -1
+              }
+              if sid >= 0 {
+                let rev = tr.scroll_put_rev_at(sid)
+                if rev >= 0 {
+                  let pkey = -(sid + 1)
+                  let at = (rev.to_double(), tr.scroll_keys_at(sid), tr.scroll_pos_at(sid, now))
+                  puts_now.set(pkey, at)
+                  if sizes_steady.puts.get(pkey) is Some(was) && was != at {
+                    put_now[i] = true
+                    steady_flags[0] = true
+                    scratch.any_put = true
+                  }
+                }
+              }
+              a = t_parent[a]
             }
           }
           _ => ()
@@ -3079,7 +3131,7 @@ fn Ctx::sizes_faults_from_buf(
     left0 + nw > 0.0 &&
     left0 < win_w
     // (a list's row's own ground, measured from where its row stands: asked each frame)
-    let row_ground = !words && has_fid && p >= 0 && p < k && t_tree_rows[p]
+    let row_ground = in_row[i] && !words && has_fid && p >= 0 && p < k && t_tree_rows[p]
     let row_top = if row_ground {
       let holder_at = t_fid_at[p]
       if holder_at >= 0 &&

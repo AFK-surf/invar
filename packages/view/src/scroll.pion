@@ -3369,6 +3369,32 @@ pub fn Tree::scroll_put_at(self : Tree, at : Int) -> Double {
 }
 
 ///|
+/// How many times column `at` was explicitly repositioned by `Scroll::put` (never bumped by
+/// `put_quiet`, wheel/drag input, or initial row measurement).
+pub fn Tree::scroll_put_rev_at(self : Tree, at : Int) -> Int {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return -1 }
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
+    Some(s) => s.put_rev.untracked()
+    Option::None => -1
+  }
+}
+
+///|
+/// Drawn scroll offset along column `at`'s scroll axis at `t`, including overscroll rubber-band
+/// offset (`past_moved`), or `0.0` when missing or non-finite.
+pub fn Tree::scroll_pos_at(self : Tree, at : Int, t : Double) -> Double {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return 0.0 }
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
+    Some(s) =>
+    signals::untracked(fn() {
+      let v = s.where_at(t) + s.past_moved(t)
+      if v.is_finite() { v } else { 0.0 }
+    })
+    Option::None => 0.0
+  }
+}
+
+///|
 /// The keys of the page's list it scrolls changed by data (View::scrolls_window, as it takes them), at the logic's
 /// moment of the tree it scrolls in: what it holds another length, its bar's thumb another length and elsewhere along
 /// its track in the frame that takes it, where the reader is in what it holds (Tree::scroll_keys_at).

@@ -9303,9 +9303,10 @@ pub fn View::shift(self : View, into d : Live[(Double, Double)], ends? : () -> D
 ///|
 /// Declare when a motion of this node carrying what it holds (an entrance offset or scale, a place switch) ends (-1 at
 /// rest, infinity as it sets off, its end not known yet), so Tree::on_way_at treats a layout jump inside it while it
-/// goes as a mid-motion jolt.
-pub fn View::carries_until(self : View, ends : () -> Double) -> View {
-  self.carried_by(ends)
+/// goes as a mid-motion jolt. Pass `in_window=true` when the motion compensates in window coordinates (e.g. a FLIP
+/// carry inside a windowed row).
+pub fn View::carries_until(self : View, ends : () -> Double, in_window? : Bool) -> View {
+  self.carried_by(ends, in_window?=in_window)
   self
 }
 

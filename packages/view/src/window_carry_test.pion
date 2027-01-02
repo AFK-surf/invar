@@ -1,0 +1,114 @@
+import "signals"
+
+///|
+test "window_carry: default carries_until does not mark input_window_carry" {
+  let ends = signals::signal(100.0)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      b.height(40.0).carries_until(fn() { ends.get() })
+      held.push(b)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let b = held[0]
+  debug_assert(t.has_carried(), "carried map should be non-empty")
+  debug_assert(!t.has_window_carry_at(50.0), "non-window carry must not disable plain fast path")
+  debug_assert(t.on_way_at(b.at, 50.0), "on_way_at still sees non-window carry")
+  debug_assert(!t.nodes[b.at].interact.input.bit(input_window_carry), "default carry must not set input_window_carry")
+  debug_assert(!t.window_carried_at(b.at, 50.0), "default carry must not report window_carried_at")
+  t.dispose()
+  debug_assert(!t.has_carried(), "dispose clears carried map")
+}
+
+///|
+test "window_carry: resting in_window carry keeps has_window_carry_at false and tracks exact end" {
+  let ends = signals::signal(-1.0)
+  let show_c = signals::signal(true)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(target : View) {
+      target.height(40.0).carries_until(fn() { ends.get() }, in_window=true)
+      held.push(target)
+      root.show(fn() { show_c.get() }, fn(sc : View) {
+        sc.height(20.0).carries_until(fn() { 150.0 }, in_window=true)
+        held.push(sc)
+      }, at_once=true)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let target = held[0]
+  let child = held[1]
+  // Child is active at t=0, target is resting at ends=-1.
+  debug_assert(t.has_window_carry_at(0.0), "active child reports has_window_carry_at")
+  debug_assert(!t.window_carried_at(target.at, 0.0), "resting target is not active at t=0")
+  debug_assert(t.window_carried_at(child.at, 100.0), "child active at 100")
+  debug_assert(!t.window_carried_at(child.at, 150.0), "child inactive at exact landing t == ends")
+  // Disposing child leaves only resting target: has_window_carry_at must turn false so plain fast path stays on.
+  show_c.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(t.has_carried(), "resting target entry remains in carried map")
+  debug_assert(t.nodes[target.at].interact.input.bit(input_window_carry), "resting target keeps bit")
+  debug_assert(!t.has_window_carry_at(0.0), "only resting target left: has_window_carry_at must be false")
+  debug_assert(!t.window_carried_at(child.at, 100.0), "disposed child is not window-carried")
+  // Activating target flips has_window_carry_at back to true until exact end.
+  ends.set(200.0)
+  debug_assert(t.has_window_carry_at(0.0), "active target turns has_window_carry_at true")
+  debug_assert(t.has_window_carry_at(199.9), "active just before end")
+  debug_assert(!t.has_window_carry_at(200.0), "false at exact landing now == ends")
+  debug_assert(!t.window_carried_at(target.at, 200.0), "target false at exact landing now == ends")
+  // Bounds checks.
+  debug_assert(!t.window_carried_at(-1, 0.0), "negative index returns false")
+  debug_assert(!t.window_carried_at(999999, 0.0), "out-of-bounds index returns false")
+  t.dispose()
+  debug_assert(!t.has_carried(), "dispose clears carried map")
+  debug_assert(!t.has_window_carry_at(0.0), "dispose clears has_window_carry_at")
+}
+
+///|
+// White-box test: reads NodeLife's internal drop0_fn/extra.drops slots in registration order
+// to invoke each real registered carry cleanup closure directly while the node remains live.
+test "window_carry: multiple carries on live node preserve bit until last real in_window cleanup runs" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      b.height(40.0)
+      b.carries_until(fn() { 100.0 })
+      b.carries_until(fn() { 200.0 }, in_window=true)
+      b.carries_until(fn() { 300.0 }, in_window=true)
+      held.push(b)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let b = held[0]
+  let n = t.nodes[b.at]
+  debug_assert(n.is_live(), "target node is live")
+  debug_assert(n.life.drops_count() == 3, "three real carry cleanups registered")
+  debug_assert(n.interact.input.bit(input_window_carry), "bit set with two in_window carries")
+  debug_assert(t.window_carried_at(b.at, 250.0), "second in_window carry active")
+  debug_assert(t.has_window_carry_at(250.0), "has_window_carry_at sees second carry")
+  let drop_plain = n.life.drop0_fn
+  let drop_win1 = n.life.extra.drops[0].1
+  let drop_win2 = n.life.extra.drops[1].1
+  // Run the real cleanup closure for the first in_window carry while the node remains live.
+  drop_win1()
+  debug_assert(n.is_live(), "node stays live after first drop")
+  debug_assert(n.interact.input.bit(input_window_carry), "bit preserved while second in_window carry remains")
+  debug_assert(t.window_carried_at(b.at, 250.0), "second carry still active")
+  debug_assert(t.has_window_carry_at(250.0), "has_window_carry_at still true")
+  // Run the real cleanup closure for the second in_window carry while the node remains live.
+  drop_win2()
+  debug_assert(n.is_live(), "node stays live after second drop")
+  debug_assert(!n.interact.input.bit(input_window_carry), "bit cleared on live node once last in_window carry drops")
+  debug_assert(!t.window_carried_at(b.at, 50.0), "window_carried_at false once only plain carry remains")
+  debug_assert(!t.has_window_carry_at(50.0), "has_window_carry_at false once only plain carry remains")
+  debug_assert(t.has_carried(), "plain carry entry still kept in map")
+  debug_assert(t.on_way_at(b.at, 50.0), "on_way_at still sees plain carry")
+  // Run the real cleanup closure for the plain carry: map entry is removed cleanly.
+  drop_plain()
+  debug_assert(!t.has_carried(), "carried map empty after last carry drops")
+  t.dispose()
+}
