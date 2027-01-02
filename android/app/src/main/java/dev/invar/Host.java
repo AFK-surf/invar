@@ -449,27 +449,27 @@ public final class Host {
         captureState.syncToTarget(captureTarget(a));
     }
 
-    /** Apply transient immersive system-bar visibility for {@link #setSideways}. */
-    static void applySidewaysBars(android.app.Activity a, boolean on) {
-        android.view.WindowInsetsController c = a.getWindow().getInsetsController();
-        if (c != null) {
-            c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            if (on) c.hide(android.view.WindowInsets.Type.systemBars());
-            else c.show(android.view.WindowInsets.Type.systemBars());
-        }
+    /** Explicit immersion without changing the requested orientation. */
+    static void setSystemBarsHidden(boolean hidden) {
+        main.post(() -> {
+            orientation.setSystemBarsHidden(hidden);
+            MainActivity a = activity;
+            if (a != null) a.applySystemBars();
+        });
     }
 
     /**
      * Turned sideways for a film (@hostapi.set_sideways): landscape asked for (a phone with rotation
-     * locked turns too) and the system bars away, a swipe bringing them for a while; off, upright and the bars back.
+     * locked turns too) and the system bars away, a swipe bringing them back briefly.
+     * On exit, restore the independent bar preference.
      */
     static void setSideways(boolean on) {
         main.post(() -> {
             orientation.setSideways(on);
-            if (activity == null) return;
-            boolean over = activity instanceof MainActivity && ((MainActivity) activity).over();
-            if (!over) applySidewaysBars(activity, on);
-            holdUpright(activity);
+            MainActivity a = activity;
+            if (a == null) return;
+            a.applySystemBars();
+            holdUpright(a);
             log(on ? "sideways: landscape, the system bars away" : "sideways: upright");
         });
     }

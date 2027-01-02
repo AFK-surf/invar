@@ -16,6 +16,11 @@ final class OrientationState {
 
     private volatile boolean sideways;
     private volatile boolean turnable;
+    private volatile boolean systemBarsHidden;
+
+    void setSystemBarsHidden(boolean hidden) {
+        systemBarsHidden = hidden;
+    }
 
     void setSideways(boolean on) {
         sideways = on;
@@ -48,8 +53,8 @@ final class OrientationState {
         return MODE_UPRIGHT;
     }
 
-    /** Whether an Activity with {@code over} should hide system bars for sideways mode. */
-    boolean hidesSidewaysBars(boolean over) {
-        return modeFor(over) == MODE_SIDEWAYS;
+    /** Either request keeps the bars hidden on the main window, never on a share sheet. */
+    boolean hidesSystemBars(boolean over) {
+        return !over && (sideways || systemBarsHidden);
     }
 }

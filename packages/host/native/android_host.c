@@ -86,6 +86,7 @@ static jmethodID m_tell;
 static jmethodID m_gl_sync_job;
 static jmethodID m_bbox, m_bbox_detached;
 static jmethodID m_reduce_motion, m_increase_contrast;
+static jmethodID m_set_system_bars_hidden;
 static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
@@ -218,6 +219,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   if (a11y_env && strcmp(a11y_env, "1") == 0) atomic_store_explicit(&g_a11y_enabled, 1, memory_order_release);
   m_set_dark = (*env)->GetStaticMethodID(env, host_cls, "setDark", "(Z)V");
   m_set_sideways = (*env)->GetStaticMethodID(env, host_cls, "setSideways", "(Z)V");
+  m_set_system_bars_hidden = (*env)->GetStaticMethodID(env, host_cls, "setSystemBarsHidden", "(Z)V");
+  if (!m_set_system_bars_hidden && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   m_set_turnable = (*env)->GetStaticMethodID(env, host_cls, "setTurnable", "(Z)Z");
   m_window_set_exclude_from_capture =
       (*env)->GetStaticMethodID(env, host_cls, "windowSetExcludeFromCapture", "(IZ)Z");
@@ -2835,8 +2838,14 @@ int32_t mb_host_set_turnable(int32_t on) {
   return (*env)->CallStaticBooleanMethod(env, host_cls, m_set_turnable, (jboolean)(on != 0)) ? 1 : 0;
 }
 
-// Explicit system-bar hiding (@hostapi.set_system_bars_hidden): iOS-only for now.
-void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
+// Hide system bars independently of landscape mode (@hostapi.set_system_bars_hidden).
+void mb_host_set_system_bars_hidden(int32_t hidden) {
+  if (!vm || !host_cls || !m_set_system_bars_hidden) return;
+  JNIEnv *env = post_env();
+  if (!env) return;
+  (*env)->CallStaticVoidMethod(env, host_cls, m_set_system_bars_hidden, (jboolean)(hidden != 0));
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
 
 // The word around an offset as ICU finds it (Host.wordAt, @hostapi.word_at): start × 2³² + end, or -1.
 double mb_host_word_at(moonbit_string_t text, int32_t off) {

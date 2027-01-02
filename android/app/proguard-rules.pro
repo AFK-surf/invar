@@ -197,6 +197,7 @@
     static void setDark(boolean);
     static void setIme(boolean, double, double, double, double, java.lang.String, int, int);
     static void setSideways(boolean);
+    static void setSystemBarsHidden(boolean);
     static boolean setTurnable(boolean);
     static boolean startDrive(long);
     static boolean systemDark();

@@ -23,6 +23,7 @@ public final class OrientationStateTest {
         OrientationState s = new OrientationState();
         check(!s.sideways(), "default sideways false");
         check(!s.turnable(), "default turnable false");
+        check(!s.hidesSystemBars(false), "default bars visible");
         eq(s.mode(), OrientationState.MODE_UPRIGHT, "default mode");
 
         // setTurnable(true) before Activity -> MODE_USER.
@@ -42,24 +43,24 @@ public final class OrientationStateTest {
         eq(s.mode(), OrientationState.MODE_SIDEWAYS, "sideways beats turnable");
         // Overlay (OverActivity) must not lock landscape or hide system bars when sideways is active.
         eq(s.modeFor(true), OrientationState.MODE_KEEP, "over keeps orientation when sideways and turnable");
-        check(!s.hidesSidewaysBars(true), "over does not hide system bars when sideways and turnable");
+        check(!s.hidesSystemBars(true), "over does not hide system bars when sideways and turnable");
         eq(s.modeFor(false), OrientationState.MODE_SIDEWAYS, "non-over keeps MODE_SIDEWAYS");
-        check(s.hidesSidewaysBars(false), "non-over hides system bars when sideways");
+        check(s.hidesSystemBars(false), "non-over hides system bars when sideways");
 
         // Turning turnable off while sideways keeps MODE_SIDEWAYS for MainActivity and MODE_KEEP for OverActivity.
         s.setTurnable(false);
         eq(s.mode(), OrientationState.MODE_SIDEWAYS, "turnable false keeps MODE_SIDEWAYS");
         eq(s.modeFor(true), OrientationState.MODE_KEEP, "over keeps orientation when sideways only");
-        check(!s.hidesSidewaysBars(true), "over does not hide system bars when sideways only");
-        check(s.hidesSidewaysBars(false), "non-over hides system bars when sideways only");
+        check(!s.hidesSystemBars(true), "over does not hide system bars when sideways only");
+        check(s.hidesSystemBars(false), "non-over hides system bars when sideways only");
 
         // Exiting sideways with turnable true restores MODE_USER (and bars are not hidden).
         s.setTurnable(true);
         s.setSideways(false);
         eq(s.mode(), OrientationState.MODE_USER, "exiting sideways falls back to MODE_USER");
         eq(s.modeFor(true), OrientationState.MODE_USER, "over follows turnable when sideways off");
-        check(!s.hidesSidewaysBars(false), "non-over does not hide system bars when sideways off");
-        check(!s.hidesSidewaysBars(true), "over does not hide system bars when sideways off");
+        check(!s.hidesSystemBars(false), "non-over does not hide system bars when sideways off");
+        check(!s.hidesSystemBars(true), "over does not hide system bars when sideways off");
 
         // Exiting turnable restores MODE_UPRIGHT.
         s.setTurnable(false);
@@ -70,6 +71,27 @@ public final class OrientationStateTest {
         s.setSideways(true);
         s.setSideways(false);
         eq(s.mode(), OrientationState.MODE_UPRIGHT, "sideways toggled off restores MODE_UPRIGHT");
+
+        // An explicit request before attach survives rotation policy changes and window recreation.
+        s.setSystemBarsHidden(true);
+        s.setSystemBarsHidden(false);
+        check(!s.hidesSystemBars(false), "withdraw immersion before attach");
+        s.setSystemBarsHidden(true);
+        check(s.hidesSystemBars(false), "portrait immersion before attach");
+        eq(s.mode(), OrientationState.MODE_UPRIGHT, "immersion does not force landscape");
+        check(!s.hidesSystemBars(true), "share sheet ignores explicit immersion");
+        s.setTurnable(true);
+        eq(s.mode(), OrientationState.MODE_USER, "immersion allows user rotation");
+        s.setSideways(true);
+        s.setSideways(false);
+        check(s.hidesSystemBars(false), "leaving landscape preserves explicit immersion");
+        s.setSideways(true);
+        s.setSystemBarsHidden(false);
+        check(s.hidesSystemBars(false), "clearing immersion keeps landscape bars hidden");
+        check(!s.hidesSystemBars(true), "share sheet ignores landscape immersion");
+        s.setSideways(false);
+        check(!s.hidesSystemBars(false), "last request cleared restores bars");
+        eq(s.mode(), OrientationState.MODE_USER, "restoring bars preserves user rotation");
 
         if (failed > 0) {
             System.err.println("OrientationStateTest: " + failed + " failed");
