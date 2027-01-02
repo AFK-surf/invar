@@ -317,7 +317,7 @@ public class MainActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             c.setSystemBarsAppearance(dark ? 0 : bars, bars);
         }
-        if (Host.orientation.hidesSidewaysBars(over())) Host.applySidewaysBars(this, true);
+        applySystemBars();
         Host.applyExcludeFromCapture(this);
         Host.attachView(this, view);
         Host.systemDark = night(getResources().getConfiguration());
@@ -646,6 +646,28 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    // Only restore bars this window hid. A share sheet may have been active when the request changed.
+    private Integer previousBarsBehavior;
+
+    void applySystemBars() {
+        boolean hide = Host.orientation.hidesSystemBars(over());
+        if (!hide && previousBarsBehavior == null) return;
+        android.view.Window window = getWindow();
+        if (window == null || isFinishing() || isDestroyed()) return;
+        WindowInsetsController c = window.getInsetsController();
+        if (c == null) return;
+        if (hide) {
+            // Focus and configuration changes can reveal the bars. Keep the original behavior across retries.
+            if (previousBarsBehavior == null) previousBarsBehavior = c.getSystemBarsBehavior();
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsets.Type.systemBars());
+        } else {
+            c.setSystemBarsBehavior(previousBarsBehavior);
+            c.show(WindowInsets.Type.systemBars());
+            previousBarsBehavior = null;
+        }
+    }
+
     /** What was last said of being over another app (src/hostapi/system.mbt `over`): null nothing yet. */
     private static Boolean saidOver;
 
@@ -967,6 +989,7 @@ public class MainActivity extends Activity {
         syncDensity();
         // a fold opened or closed: a phone's screen upright only, a tablet's as turned (Host.upright)
         Host.holdUpright(this);
+        applySystemBars();
         // the system's size of words changed (configChanges has fontScale): the next frame draws words at it
         if (c.fontScale != Host.fontScale) {
             Host.fontScale = c.fontScale;
@@ -1006,6 +1029,7 @@ public class MainActivity extends Activity {
         Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
+        applySystemBars();
         syncDensity();
         // (changed while paused: read again; not followed yet: registered again)
         Host.attachReduceMotion(this);
@@ -1047,6 +1071,7 @@ public class MainActivity extends Activity {
         if (Host.view != mbView) return;
         Host.focused = has;
         if (has) {
+            applySystemBars();
             NativeViews.focused();
             syncImeInsetsFromRoot();
             if (rootLayout != null) rootLayout.requestApplyInsets();
