@@ -1742,21 +1742,25 @@ fn set_ime(
   sel_start : Int,
   sel_end : Int,
 ) -> Unit {
-  unsafe { c_set_ime(
-    if active { 1 } else { 0 },
-    x,
-    y,
-    w,
-    h,
-    str_data_ptr(text),
-    text.length().to_int64(),
-    sel_start,
-    sel_end,
-  ) }
+  hostapi::work_part(fn() { "host/ime" }, fn() {
+    unsafe { c_set_ime(
+      if active { 1 } else { 0 },
+      x,
+      y,
+      w,
+      h,
+      str_data_ptr(text),
+      text.length().to_int64(),
+      sel_start,
+      sel_end,
+    ) }
+  })
 }
 
 fn text_menu(shown : Bool, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit {
-  unsafe { c_text_menu(if shown { 1 } else { 0 }, x, y, w, h, can) }
+  hostapi::work_part(fn() { "host/text_menu" }, fn() {
+    unsafe { c_text_menu(if shown { 1 } else { 0 }, x, y, w, h, can) }
+  })
 }
 
 fn text_menu_own(words : String) -> Unit {
@@ -1951,8 +1955,12 @@ fn perf_open(go : Bool) -> Bool { unsafe { c_perf_open(if go { 1 } else { 0 }) }
 fn reveal_file(path : String, go : Bool) -> Bool {
   unsafe { c_reveal_file(str_data_ptr(path), path.length().to_int64(), if go { 1 } else { 0 }) } != 0
 }
-fn perf_size() -> Double { unsafe { c_perf_size() } }
-fn perf_read() -> Bytes { unsafe { take_mb_bytes(c_perf_read()) } }
+fn perf_size() -> Double {
+  hostapi::work_part(fn() { "host/perf" }, fn() { unsafe { c_perf_size() } })
+}
+fn perf_read() -> Bytes {
+  hostapi::work_part(fn() { "host/perf" }, fn() { unsafe { take_mb_bytes(c_perf_read()) } })
+}
 fn env(name : String) -> String { unsafe { take_c_str(c_env(str_data_ptr(name), name.length().to_int64())) } }
 
 fn set_app_state(f : (Int) -> Unit) -> Unit {

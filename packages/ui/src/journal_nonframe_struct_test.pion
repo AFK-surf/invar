@@ -655,6 +655,8 @@ test "background away and offscreen events drop added event/device notes while p
   journal_hidden.v = false
   journal_notes.clear()
   journal_notes.set("host/haptic", 210.0)
+  journal_notes.set("host/text_menu", 190.0)
+  journal_notes.set("host/perf", 170.0)
   journal_notes.set("tree structures", 20.0)
   let hangs_before = hangs_found.length()
   journal_report_offscreen_piece(Done::Event("touch-up"), now.v, now.v + 230.0)
@@ -662,7 +664,7 @@ test "background away and offscreen events drop added event/device notes while p
   let off_notes = hangs_found[hangs_found.length() - 1].contributors[0].notes
   let mut saw_off_struct = false
   for pt in off_notes {
-    jns_check(pt.0 != "host/haptic" && pt.0 != "host/ime" && pt.0 != "event/afters" && pt.0 != "event/glyphs_ahead" && pt.0 != "event/app_afters",
+    jns_check(!journal_note_is_event_or_device(pt.0),
       "offscreen hang leaked note: " + pt.0)
     if pt.0 == "tree structures" {
       saw_off_struct = true
@@ -753,7 +755,7 @@ test "background away event filtering happens before Top-4 truncation and covers
   journal_away.v = true
   journal_hidden.v = false
 
-  // Event with 5 larger added event/device notes and 4 smaller legitimate notes:
+  // Event with 7 larger added event/device notes and 4 smaller legitimate notes:
   // dropping before Top-4 keeps all 4 legitimate notes.
   journal_notes.clear()
   journal_notes.set("event/afters", 50.0)
@@ -761,6 +763,8 @@ test "background away event filtering happens before Top-4 truncation and covers
   journal_notes.set("event/app_afters", 30.0)
   journal_notes.set("host/haptic", 25.0)
   journal_notes.set("host/ime", 20.0)
+  journal_notes.set("host/text_menu", 18.0)
+  journal_notes.set("host/perf", 16.0)
   journal_notes.set("tree A", 4.0)
   journal_notes.set("tree B", 3.0)
   journal_notes.set("tree C", 2.0)
@@ -789,6 +793,8 @@ test "background away event filtering happens before Top-4 truncation and covers
   // Background frame-end path also strips added event/device notes before Top-4.
   journal_notes.clear()
   journal_notes.set("host/ime", 25.0)
+  journal_notes.set("host/text_menu", 22.0)
+  journal_notes.set("host/perf", 18.0)
   journal_notes.set("host/haptic", 15.0)
   journal_notes.set("tree E", 5.0)
   let ring_before2 = journal_at[0]
@@ -1207,4 +1213,71 @@ test "list_window held each_by reports view/src/list_window.pion:12849 instead o
   }
   jns_check(saw_named, "expected list_window held each_by site, got: " + sites.join(", "))
   jns_check(!saw_anon, "unexpected anonymous each site in: " + sites.join(", "))
+}
+
+///|
+test "nonframe touch-up preserves host/ime, host/text_menu, and host/perf without collapsing to other" {
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  let cpu = signals::ref_new(10.0)
+  set_work_clock(Some(fn() { now.v }))
+  thread_cpu_clock.v = Some(fn() { cpu.v })
+
+  // Without any listener or tap, work_part executes f directly and skips naming.
+  hostapi::work_noted_by(None)
+  let mut name_evals = 0
+  let out = hostapi::work_part(fn() { name_evals += 1; "host/text_menu" }, fn() { 42 })
+  jns_check(out == 42 && name_evals == 0, "work_part skips name closure when no listener")
+
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+
+  let t0 = now.v
+  let c0 = cpu.v
+  hostapi::work_part(fn() { "host/ime" }, fn() { now.v += 120.0 })
+  hostapi::work_part(fn() { "host/text_menu" }, fn() { now.v += 80.0 })
+  hostapi::work_part(fn() { "host/perf" }, fn() { now.v += 30.0 })
+  cpu.v += 2.0
+  journal_event("touch-up", t0, c0=c0)
+
+  journal_said_shown(now.v)
+  jns_check(summaries.length() == 1, "one summary")
+  match summaries[0].nonframe_worst() {
+    Some(nw) => {
+      jns_check(nw.kind == "touch-up", "worst kind touch-up")
+      jns_check(nw.note == "host/ime", "worst note host/ime, got: " + nw.note)
+      jns_check(nw.note_ms == 120.0, "worst note_ms")
+      jns_check(nw.parts.length() == 3, "three host parts preserved")
+      jns_check(nw.parts[0].0 == "host/ime" && nw.parts[0].1 == 120.0, "part[0] host/ime")
+      jns_check(nw.parts[1].0 == "host/text_menu" && nw.parts[1].1 == 80.0, "part[1] host/text_menu")
+      jns_check(nw.parts[2].0 == "host/perf" && nw.parts[2].1 == 30.0, "part[2] host/perf")
+    }
+    Option::None => jns_check(false, "expected nonframe_worst")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      match o.get("nonframe_worst_parts") {
+        Some(codec::Json::Array(pts)) => {
+          jns_check(pts.length() == 3, "json has 3 parts")
+          let expected = [("host/ime", 120.0), ("host/text_menu", 80.0), ("host/perf", 30.0)]
+          for i in 0..<expected.length() {
+            match pts[i] {
+              codec::Json::Object(pt) => {
+                jns_check(pt.get("part") == Some(codec::Json::string(expected[i].0)), "json part " + expected[i].0)
+                jns_check(pt.get("ms") == Some(codec::Json::number(expected[i].1)), "json ms " + expected[i].0)
+              }
+              _ => jns_check(false, "expected part object")
+            }
+          }
+        }
+        _ => jns_check(false, "expected nonframe_worst_parts array")
+      }
+    }
+    _ => jns_check(false, "json must be Object")
+  }
+
+  thread_cpu_clock.v = Option::None
+  set_work_clock(Option::None)
+  hang_summary_told(None)
+  journal_reset()
 }

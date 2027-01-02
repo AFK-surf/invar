@@ -389,6 +389,7 @@ fn frame_note_name(what : String) -> String {
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" | "paint/shape" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
     "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" |
+    "host/text_menu" | "host/perf" |
     "msgs effects" => what
     _ =>
     if what.starts_with("part ") {
@@ -1062,7 +1063,8 @@ fn journal_note_is_present_part(what : String) -> Bool {
 ///|
 fn journal_note_is_event_or_device(what : String) -> Bool {
   match what {
-    "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" => true
+    "event/afters" | "event/glyphs_ahead" | "event/app_afters" | "host/haptic" | "host/ime" |
+    "host/text_menu" | "host/perf" => true
     _ => false
   }
 }

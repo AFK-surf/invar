@@ -23,6 +23,7 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
 void mb_host_text_menu(int32_t shown, double x, double y, double w, double h, int32_t can);
 void mb_host_ime_action(int32_t kind);
 void mb_host_ime_let_go(void);
+BOOL mb_ios_pasteboard_probe_status(uint64_t *outSeq, BOOL *outProbed, BOOL *outStale);
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html);
 int32_t mb_host_clip_read(void);
 int32_t mb_host_clip_state(int32_t id);
@@ -614,14 +615,28 @@ static void frame(int32_t wid, double w, double h, double scale, double at) {
       NSData *html = [@"<b>W</b>" dataUsingEncoding:NSUTF8StringEncoding];
       NSArray *clips = @[ @{@"public.utf8-plain-text" : @"W", @"public.html" : html}, @{@"public.html" : html} ];
       for (int i = 0; i < 2; i++) {
+        uint64_t seqBefore = 0;
+        mb_ios_pasteboard_probe_status(&seqBefore, NULL, NULL);
         UIPasteboard.generalPasteboard.items = @[ clips[i] ];
+        uint64_t seqAfter = 0;
+        BOOL probed = NO, stale = YES;
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+        while ([deadline timeIntervalSinceNow] > 0.0) {
+          mb_ios_pasteboard_probe_status(&seqAfter, &probed, &stale);
+          if (probed && !stale && seqAfter > seqBefore) break;
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        CHECK(probed && !stale && seqAfter > seqBefore,
+              "async probe advanced after pasteboard write %d: seq %llu -> %llu probed=%d stale=%d",
+              i, (unsigned long long)seqBefore, (unsigned long long)seqAfter, probed, stale);
         for (int rich = 0; rich < 2; rich++) {
           field_says(@"hello world", 11, rich ? 8 : 0);
           NSString *said = UIPasteboard.generalPasteboard.string;
           CHECK(i || [said isEqualToString:@"W"], "the words beside it: %s", said.UTF8String);
           NSString *typed = [NSString stringWithFormat:@"text 8 '%@' 0 0", said];
+          BOOL expected = (rich || said.length > 0);
           BOOL offered = [v canPerformAction:@selector(paste:) withSender:nil];
-          CHECK(offered == (rich || said.length > 0), "Paste offered, HTML%s, document %d: %d", i ? " alone" : " and words", rich, offered);
+          CHECK(offered == expected, "Paste offered, HTML%s, document %d: %d", i ? " alone" : " and words", rich, offered);
           [told removeAllObjects];
           [v paste:nil];
           NSString *got = [told componentsJoinedByString:@" | "];

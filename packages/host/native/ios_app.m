@@ -971,12 +971,21 @@ static BOOL ios_paste_reads_html(MBIosPasteboardWrite *pending) {
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
   if (!self.imeActive || key_catching) return NO;
   if (action == @selector(paste:)) {
+    MBIosPasteboardQueue *pbq = mb_ios_pasteboard_shared();
     MBIosPasteboardWrite *pending = nil;
-    if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
+    if ([pbq copyPendingWrite:&pending]) {
       return mb_ios_pasteboard_shadow_has_pasteable(pending) || ios_paste_reads_html(pending);
     }
-    return UIPasteboard.generalPasteboard.hasStrings || UIPasteboard.generalPasteboard.hasImages ||
-           ios_paste_reads_html(nil);
+    // Never touch UIPasteboard.generalPasteboard on the main thread (Universal Clipboard /
+    // pasteboardd XPC can stall for >1s). Read the background-probed snapshot instead; before the
+    // first probe finishes or while an invalidation awaits refresh, kick off an async probe and
+    // fail open so cold-start or post-switch paste/Cmd+V is never blocked by a stale NO.
+    MBIosPasteboardProbe snap = [pbq probeSnapshot];
+    if (!snap.probed || snap.stale) {
+      [pbq scheduleProbe];
+      return YES;
+    }
+    return snap.hasStrings || snap.hasImages || (ime_action_kind == IME_ACTION_RICH && snap.hasHtml);
   }
   if (action == @selector(cut:)) return (menu_can & 1) != 0;
   if (action == @selector(copy:)) return (menu_can & 2) != 0;
@@ -2043,6 +2052,7 @@ static void notice_start(void);
 static void push_got(NSData *token);
 static void network_start(void);
 static void watch_shown(void);
+static void watch_pasteboard(void);
 static void watch_keyboard(void);
 
 double mb_host_cpu_ms(void);
@@ -2672,6 +2682,7 @@ static uint64_t background_launch_at;
   notice_start();
   network_start();
   watch_shown();
+  watch_pasteboard();
   watch_keyboard();
   return YES;
 }
@@ -3671,6 +3682,30 @@ static void watch_shown(void) {
     background_launch_at = 0;
     say_system(@{@"shown" : @{@"away" : @(away)}});
   }];
+}
+
+BOOL mb_ios_pasteboard_probe_status(uint64_t *outSeq, BOOL *outProbed, BOOL *outStale) {
+  MBIosPasteboardProbe snap = [mb_ios_pasteboard_shared() probeSnapshot];
+  if (outSeq) *outSeq = snap.probeSeq;
+  if (outProbed) *outProbed = snap.probed;
+  if (outStale) *outStale = snap.stale;
+  return snap.probed && !snap.stale;
+}
+
+static void watch_pasteboard(void) {
+  MBIosPasteboardQueue *pb = mb_ios_pasteboard_shared();
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  for (NSNotificationName name in @[
+         UIPasteboardChangedNotification,
+         UIPasteboardRemovedNotification,
+         UIApplicationDidBecomeActiveNotification,
+       ]) {
+    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      (void)n;
+      [pb invalidateAndScheduleProbe];
+    }];
+  }
+  [pb scheduleProbe];
 }
 
 static void kb_said(double y) {
