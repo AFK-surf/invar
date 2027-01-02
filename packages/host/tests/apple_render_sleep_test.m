@@ -1830,7 +1830,12 @@ int main(void) {
       CHECK(dt_to < kTxWaitBoundMs);
       CHECK(atomic_load(&rw->missed) == 1);
       CHECK(rw->cv_ok == 0);
+      CHECK(atomic_load(&rw->waiting_drawable) == 0);
       CHECK(tx_gate_busy(0) == 1);
+      CHECK(mb_render_present_busy_of(-1) == 0);
+      CHECK(mb_render_present_busy_of(MB_WINS) == 0);
+      CHECK(mb_render_present_busy_of(0) == 1);
+      CHECK(mb_render_present_busy_of(1) == 0);
       CHECK(atomic_load(&mb_test_drawable_calls) == calls0 + 1);
       os_unfair_lock_lock(&gpu_retry_mu);
       uint64_t retry_due = gpu_retry_state[0].due_us;
@@ -1874,6 +1879,7 @@ int main(void) {
       // Unblock worker -> late drawable discarded, gate->busy returns to 0, retry fires, normal tx frame recovers.
       dispatch_semaphore_signal(tx_hook_release);
       CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+      CHECK(mb_render_present_busy_of(0) == 0);
       CHECK(atomic_load(&mb_test_tx_late_dropped) == late0 + 1);
       CHECK(pump_main_until(^{ return atomic_load(&gpu_retry_calls) > retry0; }, 3000.0));
       tx_layer0.presentsWithTransaction = YES;
@@ -2415,6 +2421,10 @@ int main(void) {
         CHECK(atomic_load(&render_wins[0].missed) == 1);
         CHECK(atomic_load(&render_wins[0].waiting_drawable) == 0);
         CHECK(tx_gate_busy(0) == 1);
+        CHECK(mb_render_present_busy_of(-1) == 0);
+        CHECK(mb_render_present_busy_of(MB_WINS) == 0);
+        CHECK(mb_render_present_busy_of(0) == 1);
+        CHECK(mb_render_present_busy_of(1) == 0);
         CHECK(atomic_load(&mb_test_drawable_calls) == async_calls0 + 1);
 
         // While window 0's tx_drawable_q worker is still blocked (gate->busy == 1):
@@ -2455,6 +2465,7 @@ int main(void) {
         // Unblock worker -> late drawable discarded, gate->busy clears, next async frame recovers cleanly.
         dispatch_semaphore_signal(tx_hook_release);
         CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+        CHECK(mb_render_present_busy_of(0) == 0);
         CHECK(atomic_load(&mb_test_tx_late_dropped) == async_late0 + 1);
         atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
         atomic_store(&render_wins[0].missed, 0);

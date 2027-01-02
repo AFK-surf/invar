@@ -3840,8 +3840,10 @@ int mb_render_present_busy_of(int wid) {
   if (atomic_load_explicit(&w->waiting_drawable, memory_order_acquire) != 0) return 1;
   os_unfair_lock_lock(&present_mu);
   // (a settle step's frame is the last frame drawn again for glass easing out: the app's next frame takes its place,
-  // never held back for it)
-  int busy = (w->pending != nil && !w->pending->is_settle) ? 1 : 0;
+  // never held back for it; a timed-out nextDrawable worker still holds tx_drawable_gates[wid]->busy)
+  MBTxDrawableGate *g = tx_drawable_gates[wid];
+  int gate_busy = g ? atomic_load_explicit(&g->busy, memory_order_acquire) != 0 : 0;
+  int busy = (gate_busy || (w->pending != nil && !w->pending->is_settle)) ? 1 : 0;
   os_unfair_lock_unlock(&present_mu);
   return busy;
 }
