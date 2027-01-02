@@ -8,19 +8,70 @@ import vm from 'node:vm';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 import { createPionRuntime } from '../web/pion_wasm_rt_web.mjs';
 
+function replaceGlobal(t, key, value) {
+  const old = Object.getOwnPropertyDescriptor(globalThis, key);
+  Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+}
+
+test('direct host stop closes queued and loading audio without another Wasm entry', async t => {
+  const { host } = errorBrowser();
+  replaceGlobal(t, '__mbhost', host);
+  const events = new EventTarget();
+  const listeners = new Set();
+  replaceGlobal(t, 'addEventListener', (name, fn) => {
+    listeners.add(fn);
+    events.addEventListener(name, fn);
+  });
+  replaceGlobal(t, 'removeEventListener', (name, fn) => {
+    listeners.delete(fn);
+    events.removeEventListener(name, fn);
+  });
+  const contexts = [], loads = [];
+  let nodes = 0, ports = 0, disconnected = 0, resumes = 0;
+  replaceGlobal(t, 'AudioContext', class {
+    constructor() { contexts.push(this); }
+    sampleRate = 48000;
+    closes = 0;
+    get audioWorklet() { return { addModule: () => new Promise(resolve => loads.push(resolve)) }; }
+    async resume() { resumes++; }
+    async close() { this.closes++; }
+  });
+  replaceGlobal(t, 'AudioWorkletNode', class {
+    port = { postMessage() {}, close() { ports++; } };
+    connect() { nodes++; }
+    disconnect() { disconnected++; }
+  });
+  const { bridge } = attachHostBridge(createPionRuntime({ memory: new WebAssembly.Memory({ initial: 16 }) }));
+  const call = (action, id) => bridge.mb_web_dispatch_buffer(20, action, id, 2, 3, 0, 32, 6);
+  const active = call(0, 48000), loading = call(0, 48000);
+  loads[0]();
+  await tick();
+  assert.equal(call(1, active), 3);
+  assert.equal(call(2, active), 3);
+  assert.equal(call(3, loading), 0);
+  assert.equal(listeners.size, 2);
+  host.stop();
+  assert.deepEqual(contexts.map(c => c.closes), [1, 1]);
+  assert.equal(call(2, active), 0);
+  assert.equal(listeners.size, 0);
+  host.stop();
+  loads[1]();
+  await tick();
+  for (const name of ['pointerup', 'keydown']) events.dispatchEvent(new Event(name));
+  assert.deepEqual([nodes, disconnected, ports, resumes], [1, 1, 1, 0]);
+  assert.deepEqual(contexts.map(c => c.closes), [1, 1]);
+  assert.equal(call(0, 48000), 0);
+});
+
 test('stereo output: bounded writes, silence, wrap, failure and close during load', async t => {
   const memory = new WebAssembly.Memory({ initial: 16 });
   const { bridge } = attachHostBridge(createPionRuntime({ memory }));
   const samples = new Float32Array(memory.buffer, 32, 8);
-  const call = (action, id, length = 8) =>
-    bridge.mb_web_dispatch_buffer(20, action, id, 2, 3, 0, 32, length);
+  const call = (action, id, length = 8, capacity = 3) =>
+    bridge.mb_web_dispatch_buffer(20, action, id, 2, capacity, 0, 32, length);
   let processor, closed = 0, mode = 'ok', nodes = 0;
-  const replace = (key, value) => {
-    const old = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { value, configurable: true });
-    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
-  };
-  replace('AudioContext', class {
+  replaceGlobal(t, 'AudioContext', class {
     state = 'suspended';
     sampleRate = 48000;
     async resume() { this.state = 'running'; }
@@ -38,14 +89,20 @@ test('stereo output: bounded writes, silence, wrap, failure and close during loa
   });
   assert.equal(bridge.mb_web_dispatch_query(50, 0, 0), 1);
   assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 0);
-  let render;
-  replace('AudioWorkletNode', class {
+  let render, currentNode;
+  const acks = [];
+  replaceGlobal(t, 'AudioWorkletNode', class {
     constructor(_, optionsName, options) {
+      currentNode = this;
       nodes++;
       const p = new processor(options);
       const port = this.port = { close() {} };
       port.postMessage = (data, transfer) => p.port.onmessage({ data: structuredClone(data, { transfer }) });
-      p.port.postMessage = (data, transfer) => port.onmessage({ data: structuredClone(data, { transfer }) });
+      p.port.postMessage = (data, transfer) => {
+        const message = { data: structuredClone(data, { transfer }) };
+        if (mode === 'delay') acks.push(() => port.onmessage(message));
+        else port.onmessage(message);
+      };
       render = n => {
         const out = [new Float32Array(n).fill(9), new Float32Array(n).fill(9)];
         p.process([], [out]);
@@ -57,8 +114,9 @@ test('stereo output: bounded writes, silence, wrap, failure and close during loa
   });
   assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 2);
   const tick = () => new Promise(resolve => setImmediate(resolve));
+  replaceGlobal(t, 'crossOriginIsolated', true);
   for (const isolated of [true, false]) {
-    replace('crossOriginIsolated', isolated);
+    globalThis.crossOriginIsolated = isolated;
     const id = call(0, 48000);
     assert.equal(call(3, id), 0);
     assert.equal(call(1, id), 0);
@@ -72,6 +130,7 @@ test('stereo output: bounded writes, silence, wrap, failure and close during loa
     assert.equal(call(1, id), 0);
     assert.equal(call(2, id), 3);
     assert.deepEqual(render(2), [[1, 2], [-1, -2]]);
+    assert.equal(call(2, id), isolated ? 1 : 3);
     assert.deepEqual(render(2), [[3, 0], [-3, 0]]);
     assert.equal(call(2, id), 0);
     samples.set([5, -5, 6, -6]);
@@ -90,6 +149,25 @@ test('stereo output: bounded writes, silence, wrap, failure and close during loa
   assert.equal(call(1, failed), 0);
   call(5, failed);
   assert.equal(closed, 4);
+  assert.equal(call(0, 44100), 0);
+  assert.equal(closed, 5);
+  mode = 'delay';
+  const pooled = call(0, 48000, 0, 16);
+  await tick();
+  for (let i = 0; i < 8; i++) assert.equal(call(1, pooled, 2), 1);
+  assert.equal(call(1, pooled, 2), 0);
+  render(8);
+  assert.equal(call(2, pooled), 8);
+  assert.equal(call(1, pooled, 2), 0);
+  acks.shift()();
+  assert.equal(call(2, pooled), 7);
+  assert.equal(call(1, pooled, 2), 1);
+  currentNode.onprocessorerror();
+  assert.equal(call(3, pooled), 3);
+  assert.equal(call(2, pooled), 0);
+  assert.equal(call(1, pooled), 0);
+  call(5, pooled);
+  assert.equal(closed, 6);
 });
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');

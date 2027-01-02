@@ -860,8 +860,11 @@
   let idlePrewarmWaitAhead = false;
   let idlePrewarmWaitTimer = 0;
   let idleGlyphCacheOnly = false;
+  H.audioOutStops = new Set();
   H.stop = () => {
     stopped = true;
+    for (const close of H.audioOutStops) close();
+    H.audioOutStops.clear();
     contextLoser = null;
     if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
     if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }

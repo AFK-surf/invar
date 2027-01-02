@@ -339,8 +339,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
   const guarded = new WeakMap();
   const markStopped = (error) => {
     if (!dead) dead = { error: error || new Error("host stopped") };
-    for (const output of audioOutputs.values()) output.close();
-    audioOutputs.clear();
+    closeAudioOutputs();
     try { clearClipImagePending(); } catch {}
     try { clearBridgeFontScale(); } catch {}
     lastHangLogMs = -Infinity;
@@ -1415,6 +1414,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
   // WebAudio PCM playback per stream id
   const audioOutputs = new Map();
+  function closeAudioOutputs() {
+    for (const output of audioOutputs.values()) output.close();
+    audioOutputs.clear();
+    host()?.audioOutStops?.delete(closeAudioOutputs);
+  }
   let nextAudioOutput = 1;
   const audioStreams = new Map();
   function getAudioStream(id) {
@@ -1621,7 +1625,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 47: return bridge.mb_web_st_h265_here();
         case 48: return bridge.mb_web_st_av1_here();
         case 49: return bridge.mb_web_st_feeds();
-        case 50: return a === 1 ? (!dead && audioOutSupported() ? 2 : 0) : bridge.mb_web_st_audio_here();
+        case 50: return a === 1 ? (!dead && !host()?.stopped?.() && audioOutSupported() ? 2 : 0) : bridge.mb_web_st_audio_here();
         case 51: return bridge.mb_web_st_layers();
         case 52: return bridge.mb_web_tm_open(a, b);
         case 53: return bridge.mb_web_tm_modes(a);
@@ -1766,11 +1770,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_audio_out(action, rateOrId, channels, capacity, data, len) {
       if (action === 0) {
-        if (dead || !audioOutSupported() || rateOrId <= 0 || channels !== 2 || capacity <= 0 || capacity > 1048576) return 0;
+        if (dead || host()?.stopped?.() || !audioOutSupported() || rateOrId <= 0 || channels !== 2 || capacity <= 0 || capacity > 1048576) return 0;
         const out = openAudioOut(rateOrId, capacity);
         if (!out) return 0;
         const id = nextAudioOutput++;
         audioOutputs.set(id, out);
+        host()?.audioOutStops?.add(closeAudioOutputs);
         return id;
       }
       const out = audioOutputs.get(rateOrId);
@@ -1781,6 +1786,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (action === 4) out.resume();
       if (action === 5) {
         audioOutputs.delete(rateOrId);
+        if (!audioOutputs.size) host()?.audioOutStops?.delete(closeAudioOutputs);
         out.close();
       }
       return 0;

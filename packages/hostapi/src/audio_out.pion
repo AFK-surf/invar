@@ -8,8 +8,8 @@ pub enum AudioOutState {
 
 /// Single-producer output. Close explicitly, including after asynchronous failure.
 pub struct AudioOut {
-  hooks : AudioOutHooks
-  mut id : Int
+  priv hooks : AudioOutHooks
+  priv mut id : Int
 }
 
 /// A capability probe, not a guarantee of device access or autoplay permission.

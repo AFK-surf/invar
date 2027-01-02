@@ -1,0 +1,16 @@
+test "Tester isolates and restores the outer audio output hooks" {
+  hostapi::set_audio_out_hooks(
+    fn() { true },
+    fn(_, _, _) { 7 },
+    fn(_, _, _, _) { 0 },
+    fn(_) { 0 },
+    fn(_) { hostapi::AudioOutState::Running },
+    fn(_) { () },
+    fn(_) { () },
+  )
+  let t = Tester::new(fn(_) { () })
+  debug_assert(!hostapi::audio_out_supported(), "Tester must not open the outer device")
+  t.dispose()
+  debug_assert(hostapi::audio_out_supported(), "dispose restores the outer device")
+  hostapi::reset_audio_out_hooks()
+}
