@@ -5320,6 +5320,7 @@ static void run_web_slow_snap_ends(void) {
 // program opens deletes every partition it finds left to delete. The checks that count or make files in the one
 // temporary folder (run_browser_downloads, run_keep_save_path) stay together in part 4.
 static void run_web_audio_hook(void);
+static void run_views_tx_staging(void);
 enum { PARTS = 5 };
 static const struct {
   const char *name;
@@ -5328,6 +5329,7 @@ static const struct {
 } checks[] = {
 #define C(part, name) {#name, name, part}
     C(1, run),
+    C(1, run_views_tx_staging),
     C(1, run_web_audio_hook),
     C(5, run_stream_leaves),
     C(5, run_held_look),
@@ -5503,6 +5505,215 @@ static void run_web_audio_hook(void) {
   CHECK([[[ctx evaluateScript:@"c5.state"] toString] isEqualToString:@"suspended"]);
   // Cleanly leave the hook un-suspended and assert no JS exceptions.
   CHECK(jsErr == nil);
+}
+
+static void run_views_tx_staging(void) {
+  CGRect fr = CGRectMake(0, 0, 800, 600);
+  PView *r0 = mb_views_root_of(0, fr);
+  PView *r1 = mb_views_root_of(1, fr);
+  mb_views_use(0);
+  (void)mb_views_take_moved();
+
+  // Helper view (kind 8 glass box; falls back to plain NSView content if running on macOS < 26).
+  int32_t gid = mb_host_view_open(8, NULL);
+  MBNative *gv = nil;
+  if (gid > 0) {
+    gv = views[@(gid)];
+  } else {
+    if (!views) views = [NSMutableDictionary new];
+    gid = 9500;
+    gv = [MBNative new];
+    gv.vid = gid;
+    gv.kind = 8;
+    gv.wid = -1;
+    gv.z = ++next_z;
+    gv.box = new_glass_box();
+    gv.content = [[NSView alloc] initWithFrame:NSZeroRect];
+    gv.glassAlpha = 1.0;
+    gv.glassLook = 0;
+    gv.glassTint = 0;
+    [gv.box addSubview:gv.content];
+    views[@(gid)] = gv;
+  }
+  CHECK(gv != nil);
+
+  // 1. Outside a host frame: place + glass controls + frost apply immediately.
+  mb_host_view_place(gid, 10, 20, 100, 40, 0, 0, 800, 600, 8, 8, 8, 8, 1);
+  mb_host_view_control(gid, 50, 0.8);
+  mb_host_view_control(gid, 51, 2.0);
+  uint32_t tint1 = 0x112233FFu;
+  mb_host_view_control(gid, 52, (double)tint1);
+  CHECK(gv.box.superview == r0 && !gv.box.hidden);
+  CHECK(fabs(gv.content.frame.size.width - 100.0) < 1e-4);
+  CHECK(fabs(gv.content.alphaValue - 0.8) < 1e-4);
+  CHECK(gv.glassLook == 2 && gv.glassTint == tint1);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  CHECK(mb_views_take_moved() == 1);
+
+  int32_t sid = open_stream();
+  mb_host_view_place(sid, 20, 30, 120, 80, 0, 0, 800, 600, 0, 0, 0, 0, 1);
+  double f0[MB_FROST_N], f1[MB_FROST_N];
+  frost_of(f0, sid, 0, 0);
+  frost_of(f1, sid, 40, 20);
+  CHECK(mb_views_frost(1, f0) == 1);
+  CHECK(views_frosts[0].count == 1);
+  CHECK(fabs(views_frosts[0][0].box.frame.origin.x - f0[0]) < 1e-4);
+  (void)mb_views_take_moved();
+
+  // 2. Inside a host frame: place + glass controls + frost stay staged until presented != 0.
+  MBViewsFrame outer = mb_views_frame_begin(0);
+  mb_host_view_place(gid, 50, 60, 160, 50, 0, 0, 800, 600, 12, 12, 12, 12, 1);
+  mb_host_view_control(gid, 50, 0.25);
+  mb_host_view_control(gid, 51, 1.0);
+  uint32_t tint2 = 0xAABBCCDDu;
+  mb_host_view_control(gid, 52, (double)tint2);
+  CHECK(mb_views_frost(1, f1) == 1);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  CHECK(mb_views_z(gid) == gv.z);
+  // Live views MUST remain untouched before mb_views_on_present.
+  CHECK(fabs(gv.x - 10.0) < 1e-4 && fabs(gv.w - 100.0) < 1e-4);
+  CHECK(fabs(gv.content.frame.size.width - 100.0) < 1e-4);
+  CHECK(fabs(gv.content.alphaValue - 0.8) < 1e-4);
+  CHECK(gv.glassLook == 2 && gv.glassTint == tint1);
+  CHECK(fabs(views_frosts[0][0].box.frame.origin.x - f0[0]) < 1e-4);
+
+  // Consume views_moved as mb_render_present_frame does, then simulate presented == 0.
+  CHECK(mb_views_take_moved() == 1);
+  mb_views_on_present(0, 0);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  CHECK(mb_views_take_moved() == 1);
+  CHECK(fabs(gv.x - 10.0) < 1e-4 && fabs(gv.w - 100.0) < 1e-4);
+  CHECK(fabs(gv.content.alphaValue - 0.8) < 1e-4);
+  CHECK(gv.glassLook == 2 && gv.glassTint == tint1);
+  CHECK(fabs(views_frosts[0][0].box.frame.origin.x - f0[0]) < 1e-4);
+
+  // 3. Next frame succeeds (presented == 1): all staged updates commit atomically and clear dirty/moved.
+  outer = mb_views_frame_begin(0);
+  mb_host_view_place(gid, 70, 80, 180, 56, 0, 0, 800, 600, 14, 14, 14, 14, 1);
+  mb_host_view_control(gid, 50, 0.5);
+  CHECK(mb_views_take_moved() == 1);
+  mb_views_on_present(0, 1);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  CHECK(mb_views_take_moved() == 0);
+  CHECK(fabs(gv.x - 70.0) < 1e-4 && fabs(gv.w - 180.0) < 1e-4);
+  CHECK(fabs(gv.content.frame.size.width - 180.0) < 1e-4);
+  CHECK(fabs(gv.content.alphaValue - 0.5) < 1e-4);
+  CHECK(gv.glassLook == 1 && gv.glassTint == tint2);
+  CHECK(fabs(views_frosts[0][0].box.frame.origin.x - f1[0]) < 1e-4);
+
+  // 4. Frame that never calls mb_host_present flushes on mb_views_frame_end.
+  outer = mb_views_frame_begin(0);
+  mb_host_view_place(gid, 24, 28, 140, 44, 0, 0, 800, 600, 8, 8, 8, 8, 1);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  CHECK(fabs(gv.x - 24.0) < 1e-4 && fabs(gv.w - 140.0) < 1e-4);
+
+  // 5. Revert-to-live inside a frame clears pending state cleanly.
+  outer = mb_views_frame_begin(0);
+  mb_host_view_place(gid, 90, 90, 200, 60, 0, 0, 800, 600, 8, 8, 8, 8, 1);
+  mb_host_view_control(gid, 50, 0.1);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  mb_host_view_place(gid, 24, 28, 140, 44, 0, 0, 800, 600, 8, 8, 8, 8, 1);
+  mb_host_view_control(gid, 50, 0.5);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  mb_views_on_present(0, 1);
+  mb_views_frame_end(outer);
+
+  // 5b. Outside-frame direct writes clear stale staged values so a later present cannot revert them.
+  double f2[MB_FROST_N];
+  frost_of(f2, sid, 72, 36);
+  uint32_t tint3 = 0x445566FFu;
+  outer = mb_views_frame_begin(0);
+  mb_host_view_place(gid, 99, 88, 150, 48, 0, 0, 800, 600, 10, 10, 10, 10, 1);
+  mb_host_view_control(gid, 50, 0.15);
+  mb_host_view_control(gid, 51, 2.0);
+  mb_host_view_control(gid, 52, (double)0xDEADBEEFu);
+  CHECK(mb_views_frost(1, f0) == 1);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  mb_views_on_present(0, 0);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(0) == 1);
+  mb_host_view_place(gid, 32, 36, 128, 46, 0, 0, 800, 600, 9, 9, 9, 9, 1);
+  mb_host_view_control(gid, 50, 0.72);
+  mb_host_view_control(gid, 51, 0.0);
+  mb_host_view_control(gid, 52, (double)tint3);
+  CHECK(mb_views_frost(1, f2) == 1);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  mb_views_on_present(0, 1);
+  CHECK(fabs(gv.x - 32.0) < 1e-4 && fabs(gv.w - 128.0) < 1e-4);
+  CHECK(fabs(gv.content.alphaValue - 0.72) < 1e-4);
+  CHECK(gv.glassLook == 0 && gv.glassTint == tint3);
+  CHECK(fabs(views_frosts[0][0].box.frame.origin.x - f2[0]) < 1e-4);
+
+  // 6. Nested begin/end + cross-window move + detach on old window + mb_views_forget.
+  MBViewsFrame o0 = mb_views_frame_begin(0);
+  mb_views_use(1);
+  MBViewsFrame o1 = mb_views_frame_begin(1);
+  mb_host_view_place(gid, 12, 16, 110, 42, 0, 0, 800, 600, 6, 6, 6, 6, 1);
+  CHECK(mb_views_tx_dirty(0) == 1 && mb_views_tx_dirty(1) == 1);
+  CHECK(mb_views_z(gid) == gv.z);
+  mb_views_use(0);
+  CHECK(mb_views_z(gid) == 0);
+  mb_views_use(1);
+  // Old window 0 presents first -> detaches gid from r0, leaves pending move to window 1 intact.
+  mb_views_on_present(0, 1);
+  CHECK(gv.box.superview == nil && mb_views_tx_dirty(0) == 0 && mb_views_tx_dirty(1) == 1);
+  // Updating the pending place on window 1 after window 0 already detached MUST NOT re-dirty window 0.
+  mb_host_view_place(gid, 18, 22, 112, 44, 0, 0, 800, 600, 6, 6, 6, 6, 1);
+  CHECK(gv.box.superview == nil && mb_views_tx_dirty(0) == 0 && mb_views_tx_dirty(1) == 1);
+  // Window 1 forgets before presenting -> clears pending state without leaking.
+  mb_views_forget(1);
+  CHECK(mb_views_tx_dirty(1) == 0 && !gv.hasPendingPlace);
+  mb_views_on_present(1, 0);
+  mb_views_frame_end(o1);
+  mb_views_on_present(0, 1);
+  mb_views_frame_end(o0);
+  (void)r1;
+
+  // 7. Close while staged clears pending place and glass state cleanly.
+  mb_views_use(0);
+  outer = mb_views_frame_begin(0);
+  mb_host_view_place(sid, 4, 8, 90, 70, 0, 0, 800, 600, 0, 0, 0, 0, 1);
+  mb_host_view_control(gid, 50, 0.2);
+  mb_host_view_close(sid);
+  mb_host_view_close(gid);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  mb_views_on_present(0, 0);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(0) == 0);
+  mb_views_frost(0, NULL);
+  (void)mb_views_take_moved();
+
+  // 8. Held window (mb_render_hold / held_till > 0): staging inside frame and committing on presented == 1
+  //    installs the invar.look animation per held_till and clears mb_views_tx_dirty(7).
+  (void)mb_views_root_of(7, fr);
+  int32_t hsid = open_stream();
+  mb_views_use(7);
+  held_till = 0;
+  mb_host_view_place(hsid, 10, 20, 120, 60, 0, 0, 800, 600, 0, 0, 0, 0, 1);
+  (void)mb_views_take_moved();
+  double now7 = CACurrentMediaTime();
+  held_till = now7 + 5.0;
+  outer = mb_views_frame_begin(7);
+  mb_host_view_place(hsid, 40, 50, 160, 80, 0, 0, 800, 600, 0, 0, 0, 0, 1);
+  CHECK(mb_views_tx_dirty(7) == 1);
+  CHECK(![box_of(hsid).layer animationForKey:@"invar.look"]);
+  mb_views_on_present(7, 1);
+  mb_views_frame_end(outer);
+  CHECK(mb_views_tx_dirty(7) == 0);
+  CABasicAnimation *look7 = (CABasicAnimation *)[box_of(hsid).layer animationForKey:@"invar.look"];
+  CHECK(look7 != nil);
+  if (look7) {
+    CHECK([look7.keyPath isEqual:@"transform"] && [look7.fromValue isEqual:look7.toValue]);
+    CHECK(look7.beginTime < now7 && fabs(look7.beginTime + look7.duration - held_till) < 1e-6);
+  }
+  held_till = 0;
+  mb_host_view_close(hsid);
+  mb_views_forget(7);
+  mb_views_use(0);
 }
 
 // apple_views_test [--part 1|2|3|4|5]: every check without it

@@ -6626,6 +6626,8 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
     // (INVAR_PARTIAL_CHECK draws every frame on the main thread, in its transaction: nothing then waits on the queue,
     // and the layer is never armed, or the main thread would hold itself)
     int on_queue = !partial_checking();
+    int sv_tx_wait = tx_drawable_wait_ms;
+    tx_drawable_wait_ms = 5000;
     MockBlockingDrawableLayer *busy_layer = [MockBlockingDrawableLayer layer];
     mb_render_init(busy_layer);
     mb_render_set_size(400, 300, 2);
@@ -6659,6 +6661,7 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
     }
     present_drain();
     CHECK(atomic_load(&render_wins[0].waiting_drawable) == 0 && mb_render_present_busy_of(0) == 0);
+    tx_drawable_wait_ms = sv_tx_wait;
   }
   mb_render_init(layer);
   mb_render_set_size(400, 300, 2);

@@ -10,6 +10,7 @@
 // (lq); the loading requests are only touched there, the reads the app
 // answers only on the main thread.
 #import "apple.h"
+#import "apple_views_tx.h"
 #include "invar_env.h"
 #import "apple_grab.h"
 #import "apple_layer_look.h"
@@ -363,6 +364,18 @@ static BOOL app_hidden;
 // closed, gone to or from it): that frame is presented in the transaction that puts it there (apple.h
 // mb_views_take_moved)
 static int views_moved[MB_WINS];
+static MBViewsFrame views_frame;
+static BOOL pending_frost_has[MB_WINS];
+static int pending_frost_n[MB_WINS];
+static double *pending_frost_data[MB_WINS];
+
+static void clear_pending_frost_of_window(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  pending_frost_has[wid] = NO;
+  pending_frost_n[wid] = 0;
+  free(pending_frost_data[wid]);
+  pending_frost_data[wid] = NULL;
+}
 
 static void mark_views_moved(int wid) {
   if (wid >= 0 && wid < MB_WINS) views_moved[wid] = 1;
@@ -436,6 +449,7 @@ void mb_views_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   detach_views_of_window(wid);
   // (its frosts and what it had moved gone with it: a window made again in its slot starts with none)
+  clear_pending_frost_of_window(wid);
   clear_frosts_of_window(wid);
   views_moved[wid] = 0;
 #if TARGET_OS_OSX
@@ -493,6 +507,14 @@ void mb_views_forget(int wid) {
 #if MB_CAMERA
 @class MBCamera;
 #endif
+typedef struct {
+  int wid;
+  double x, y, w, h;
+  double cx0, cy0, cx1, cy1;
+  double r0, r1, r2, r3;
+  BOOL shown;
+} MBViewPlace;
+
 @interface MBNative : MBWebView
 @property(nonatomic) double r0, r1, r2, r3;  // its corners (top left, then round it)
 // A player's failure: -2 unsupported format, -3 unreadable structure, -1 another failure.
@@ -555,10 +577,20 @@ void mb_views_forget(int wid) {
 @property(nonatomic, copy) NSString *frames;
 @property(nonatomic) BOOL framesAsked;
 @property(nonatomic) BOOL told;      // its readiness told to the app (mb_host_outside)
+
 // a system glass piece's (kind 8): last applied alpha (0..1), appearance code (0/1/2), and packed RGBA tint (0 = none)
 @property(nonatomic) double glassAlpha;
 @property(nonatomic) int glassLook;
 @property(nonatomic) uint32_t glassTint;
+@property(nonatomic) BOOL hasPendingPlace;
+@property(nonatomic) MBViewPlace pendingPlace;
+@property(nonatomic) int pendingPlaceFromWid;
+#if TARGET_OS_OSX
+@property(nonatomic) BOOL hasPendingGlassAlpha, hasPendingGlassLook, hasPendingGlassTint;
+@property(nonatomic) double pendingGlassAlpha;
+@property(nonatomic) int pendingGlassLook;
+@property(nonatomic) uint32_t pendingGlassTint;
+#endif
 // how it stands (mb_host_view_info) as the app was last told (stood); a player's clock's observer (stood as it plays)
 @property(nonatomic) BOOL stoodTold;
 @property(nonatomic) int32_t stoodState;
@@ -1793,7 +1825,21 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
 
 static void detach_views_of_window(int wid) {
   for (MBNative *v in views.allValues) {
-    if (v.closed || v.wid != wid) continue;
+    if (v.closed) continue;
+    if (v.hasPendingPlace && v.pendingPlace.wid == wid) {
+      v.hasPendingPlace = NO;
+      v.pendingPlaceFromWid = -1;
+    } else if (v.hasPendingPlace && v.pendingPlaceFromWid == wid) {
+      v.pendingPlaceFromWid = -1;
+    }
+    if (v.wid != wid) continue;
+#if TARGET_OS_OSX
+    if (!v.hasPendingPlace) {
+      v.hasPendingGlassAlpha = NO;
+      v.hasPendingGlassLook = NO;
+      v.hasPendingGlassTint = NO;
+    }
+#endif
     if (is_page(v)) {
 #if TARGET_OS_OSX
       if (@available(macOS 11.3, *)) {
@@ -2121,23 +2167,25 @@ static BOOL pictures_read(void) {
          invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_RECORD");
 }
 
-void mb_host_view_place(int32_t vid, double x, double y, double w, double h, double cx0, double cy0, double cx1,
-                        double cy1, double r0, double r1, double r2, double r3, int32_t shown) {
-  MBNative *v = views[@(vid)];
-  if (!v) return;
-  BOOL s = shown != 0;
-  int wid = active_wid();
+static BOOL place_matches_live(MBNative *v, int wid, double x, double y, double w, double h, double cx0, double cy0,
+                               double cx1, double cy1, double r0, double r1, double r2, double r3, BOOL s) {
+  PView *target_root = (wid >= 0 && wid < MB_WINS) ? views_roots[wid] : views_root;
   // (where it is as it should be: a hidden page out of every root, else in the one in place; one placed before any
   // root was made is put in it now, though told the same)
   BOOL attached_ok =
 #if TARGET_OS_OSX
       (is_page(v) && !s) ? (v.box.superview == nil) :
 #endif
-      (v.box.superview == views_root);
-  if (v.placed && attached_ok && v.shown == s && v.wid == wid && v.x == x && v.y == y && v.w == w && v.h == h &&
-      v.cx0 == cx0 && v.cy0 == cy0 && v.cx1 == cx1 && v.cy1 == cy1 && v.r0 == r0 && v.r1 == r1 && v.r2 == r2 &&
-      v.r3 == r3)
-    return;
+      (v.box.superview == target_root);
+  return v.placed && attached_ok && v.shown == s && v.wid == wid && v.x == x && v.y == y && v.w == w && v.h == h &&
+         v.cx0 == cx0 && v.cy0 == cy0 && v.cx1 == cx1 && v.cy1 == cy1 && v.r0 == r0 && v.r1 == r1 && v.r2 == r2 &&
+         v.r3 == r3;
+}
+
+static void apply_view_place(MBNative *v, int32_t vid, int wid, double x, double y, double w, double h, double cx0,
+                             double cy0, double cx1, double cy1, double r0, double r1, double r2, double r3, BOOL s,
+                             BOOL from_tx) {
+  if (!from_tx && place_matches_live(v, wid, x, y, w, h, cx0, cy0, cx1, cy1, r0, r1, r2, r3, s)) return;
   BOOL resized = !v.placed || v.w != w || v.h != h;
   BOOL cornersChanged = !v.placed || v.r0 != r0 || v.r1 != r1 || v.r2 != r2 || v.r3 != r3;
   BOOL wasReady = v.placed && v.shown && v.box.superview == views_root && v.w > 0 && v.h > 0;
@@ -2149,10 +2197,10 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   int oldWid = v.wid;
   BOOL movedWin = v.placed && oldWid != wid;
   // (gone from the window it was in, its hole there gone with it)
-  if (movedWin) mark_views_moved(oldWid);
+  if (!from_tx && movedWin) mark_views_moved(oldWid);
   // (the same view, its web view kept: never made again as it moves between windows)
   if (oldWid != wid) vlog(@"view %d: to window %d from %d (web view %p)", vid, wid, oldWid, (__bridge void *)v.web);
-  mark_views_moved(wid);
+  if (!from_tx) mark_views_moved(wid);
 #if TARGET_OS_OSX
   if (is_page(v) && movedWin) {
     leave_page_hover(v, nil);
@@ -2300,6 +2348,45 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
 }
 
+void mb_host_view_place(int32_t vid, double x, double y, double w, double h, double cx0, double cy0, double cx1,
+                        double cy1, double r0, double r1, double r2, double r3, int32_t shown) {
+  MBNative *v = views[@(vid)];
+  if (!v) return;
+  BOOL s = shown != 0;
+  int wid = active_wid();
+  if (!views_frame.active) {
+    v.hasPendingPlace = NO;
+    v.pendingPlaceFromWid = -1;
+    apply_view_place(v, vid, wid, x, y, w, h, cx0, cy0, cx1, cy1, r0, r1, r2, r3, s, NO);
+    return;
+  }
+  if (place_matches_live(v, wid, x, y, w, h, cx0, cy0, cx1, cy1, r0, r1, r2, r3, s)) {
+    v.hasPendingPlace = NO;
+    v.pendingPlaceFromWid = -1;
+    return;
+  }
+  if (v.hasPendingPlace) {
+    MBViewPlace p = v.pendingPlace;
+    if (p.wid == wid && p.shown == s && p.x == x && p.y == y && p.w == w && p.h == h && p.cx0 == cx0 &&
+        p.cy0 == cy0 && p.cx1 == cx1 && p.cy1 == cy1 && p.r0 == r0 && p.r1 == r1 && p.r2 == r2 && p.r3 == r3) {
+      return;
+    }
+  }
+  int oldWid = v.wid;
+  BOOL movedWin = v.placed && oldWid != wid;
+  BOOL stillAttachedOld =
+      movedWin && oldWid >= 0 && oldWid < MB_WINS && views_roots[oldWid] && v.box.superview == views_roots[oldWid];
+  if (stillAttachedOld) mark_views_moved(oldWid);
+  mark_views_moved(wid);
+  v.pendingPlace = (MBViewPlace){.wid = wid,
+                                 .x = x, .y = y, .w = w, .h = h,
+                                 .cx0 = cx0, .cy0 = cy0, .cx1 = cx1, .cy1 = cy1,
+                                 .r0 = r0, .r1 = r1, .r2 = r2, .r3 = r3,
+                                 .shown = s};
+  v.pendingPlaceFromWid = stillAttachedOld ? oldWid : -1;
+  v.hasPendingPlace = YES;
+}
+
 #if TARGET_OS_IOS
 // from apple_stream.m (apple_audio_session.h): the media views playing now are told to the one owner of the audio
 // session, which sets it for the microphone, the stream sound and these together (a call on its own queue, never here).
@@ -2359,6 +2446,13 @@ void mb_host_view_close(int32_t vid) {
   if (!v) return;
   [views removeObjectForKey:@(vid)];
   v.closed = YES;
+  v.hasPendingPlace = NO;
+  v.pendingPlaceFromWid = -1;
+#if TARGET_OS_OSX
+  v.hasPendingGlassAlpha = NO;
+  v.hasPendingGlassLook = NO;
+  v.hasPendingGlassTint = NO;
+#endif
   v.snapAgain = NO;
   v.snapTimerGen++;
 #if TARGET_OS_OSX
@@ -2423,6 +2517,56 @@ void mb_host_view_close(int32_t vid) {
   v.content = nil;
   v.bg = nil;
 }
+
+#if TARGET_OS_OSX
+static BOOL apply_glass_control(MBNative *v, int32_t op, double value) {
+  BOOL changed = NO;
+  switch (op) {
+    case 50: {  // view_op_glass_alpha
+      double a = isfinite(value) ? fmax(0.0, fmin(1.0, value)) : 1.0;
+      if (a != v.glassAlpha) {
+        v.glassAlpha = a;
+        v.content.alphaValue = (CGFloat)a;
+        changed = YES;
+      }
+      break;
+    }
+    case 51: {  // view_op_glass_appearance
+      int code = isfinite(value) ? (int)llround(value) : 0;
+      if (code != 1 && code != 2) code = 0;
+      if (code != v.glassLook) {
+        v.glassLook = code;
+        NSAppearance *app = nil;
+        if (code == 1) app = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        else if (code == 2) app = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        v.content.appearance = app;
+        changed = YES;
+      }
+      break;
+    }
+    case 52: {  // view_op_glass_tint
+      uint32_t c = (isfinite(value) && value > 0.0 && value <= 4294967295.0) ? (uint32_t)llround(value) : 0;
+      if (c != v.glassTint) {
+        v.glassTint = c;
+        NSColor *tint = nil;
+        if (c != 0) {
+          CGFloat r = ((c >> 24) & 0xFF) / 255.0;
+          CGFloat g = ((c >> 16) & 0xFF) / 255.0;
+          CGFloat b = ((c >> 8) & 0xFF) / 255.0;
+          CGFloat a = (c & 0xFF) / 255.0;
+          tint = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+        }
+        if ([v.content respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
+          [v.content setValue:tint forKey:@"tintColor"];
+        }
+        changed = YES;
+      }
+      break;
+    }
+  }
+  return changed;
+}
+#endif
 
 void mb_host_view_control(int32_t vid, int32_t op, double value) {
   MBNative *v = views[@(vid)];
@@ -2504,54 +2648,58 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
 #endif
 #if TARGET_OS_OSX
   if (v && v.kind == 8) {
-    BOOL changed = NO;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    if (op != 50 && op != 51 && op != 52) return;
+    if (!views_frame.active) {
+      if (op == 50) v.hasPendingGlassAlpha = NO;
+      else if (op == 51) v.hasPendingGlassLook = NO;
+      else if (op == 52) v.hasPendingGlassTint = NO;
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      BOOL changed = apply_glass_control(v, op, value);
+      [CATransaction commit];
+      if (changed && v.box.superview && !v.box.hidden) mark_views_moved(v.wid);
+      return;
+    }
+    int effWid = v.hasPendingPlace ? v.pendingPlace.wid : v.wid;
+    BOOL effVis = v.hasPendingPlace ? v.pendingPlace.shown : (v.box.superview && !v.box.hidden);
+    BOOL dirty = NO;
     switch (op) {
-      case 50: {  // view_op_glass_alpha
+      case 50: {
         double a = isfinite(value) ? fmax(0.0, fmin(1.0, value)) : 1.0;
-        if (a != v.glassAlpha) {
-          v.glassAlpha = a;
-          v.content.alphaValue = (CGFloat)a;
-          changed = YES;
+        if (a == v.glassAlpha) {
+          v.hasPendingGlassAlpha = NO;
+        } else {
+          if (!v.hasPendingGlassAlpha || v.pendingGlassAlpha != a) dirty = YES;
+          v.pendingGlassAlpha = a;
+          v.hasPendingGlassAlpha = YES;
         }
         break;
       }
-      case 51: {  // view_op_glass_appearance
+      case 51: {
         int code = isfinite(value) ? (int)llround(value) : 0;
         if (code != 1 && code != 2) code = 0;
-        if (code != v.glassLook) {
-          v.glassLook = code;
-          NSAppearance *app = nil;
-          if (code == 1) app = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-          else if (code == 2) app = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-          v.content.appearance = app;
-          changed = YES;
+        if (code == v.glassLook) {
+          v.hasPendingGlassLook = NO;
+        } else {
+          if (!v.hasPendingGlassLook || v.pendingGlassLook != code) dirty = YES;
+          v.pendingGlassLook = code;
+          v.hasPendingGlassLook = YES;
         }
         break;
       }
-      case 52: {  // view_op_glass_tint
+      case 52: {
         uint32_t c = (isfinite(value) && value > 0.0 && value <= 4294967295.0) ? (uint32_t)llround(value) : 0;
-        if (c != v.glassTint) {
-          v.glassTint = c;
-          NSColor *tint = nil;
-          if (c != 0) {
-            CGFloat r = ((c >> 24) & 0xFF) / 255.0;
-            CGFloat g = ((c >> 16) & 0xFF) / 255.0;
-            CGFloat b = ((c >> 8) & 0xFF) / 255.0;
-            CGFloat a = (c & 0xFF) / 255.0;
-            tint = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
-          }
-          if ([v.content respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
-            [v.content setValue:tint forKey:@"tintColor"];
-          }
-          changed = YES;
+        if (c == v.glassTint) {
+          v.hasPendingGlassTint = NO;
+        } else {
+          if (!v.hasPendingGlassTint || v.pendingGlassTint != c) dirty = YES;
+          v.pendingGlassTint = c;
+          v.hasPendingGlassTint = YES;
         }
         break;
       }
     }
-    [CATransaction commit];
-    if (changed && v.box.superview && !v.box.hidden) mark_views_moved(v.wid);
+    if (dirty && effVis) mark_views_moved(effWid);
     return;
   }
 #endif
@@ -3372,17 +3520,67 @@ int64_t mb_views_z(int32_t vid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   PView *root = views_roots[wid];
   MBNative *v = views ? views[@(vid)] : nil;
-  return (v && !v.closed && root && v.box.superview == root) ? v.z : 0;
+  if (!v || v.closed || !root) return 0;
+  if (v.hasPendingPlace) {
+    BOOL vis = (v.pendingPlace.wid == wid) &&
+#if TARGET_OS_OSX
+               !(is_page(v) && !v.pendingPlace.shown);
+#else
+               YES;
+#endif
+    return vis ? v.z : 0;
+  }
+  return (v.box.superview == root) ? v.z : 0;
 }
 
-int mb_views_frost(int n, const double *d) {
-  int wid = current_wid();
-  if (wid < 0) return 0;
-  if (n < 0 || !d) n = 0;
-  int can = frost_able();
-  if (!can) n = 0;
+static BOOL frost_differs_from_live(int wid, int n, const double *d) {
+  if (wid < 0 || wid >= MB_WINS) return NO;
+  PView *root = views_roots[wid];
   NSMutableArray<MBFrost *> *frosts = views_frosts[wid];
-  if (!n && !frosts.count) return can;
+  int cur_n = frosts ? (int)frosts.count : 0;
+  if (n != cur_n) return YES;
+  if (n == 0) return NO;
+  NSArray<PView *> *sv = root ? root.subviews : nil;
+  NSMutableDictionary<NSNumber *, PView *> *last_by_vid = [NSMutableDictionary dictionary];
+  for (int i = 0; i < n; i++) {
+    MBFrost *f = frosts[i];
+    const double *e = d + i * MB_FROST_N;
+    int32_t vid = (int32_t)e[15];
+    MBNative *under = views[@(vid)];
+    BOOL will_be_in_root = NO;
+    if (under && !under.closed && root) {
+      if (under.hasPendingPlace) {
+        will_be_in_root = (under.pendingPlace.wid == wid) &&
+#if TARGET_OS_OSX
+                          !(is_page(under) && !under.pendingPlace.shown);
+#else
+                          YES;
+#endif
+      } else {
+        will_be_in_root = (under.box.superview == root);
+      }
+    }
+    if (!will_be_in_root) {
+      if (f.box.superview != nil) return YES;
+      continue;
+    }
+    if (under.hasPendingPlace) return YES;
+    if (memcmp(f->told, e, sizeof f->told) != 0) return YES;
+    NSNumber *vidKey = @(vid);
+    PView *below = last_by_vid[vidKey] ?: under.box;
+    NSUInteger k = sv ? [sv indexOfObjectIdenticalTo:f.box] : NSNotFound;
+    if (k == NSNotFound || k == 0 || sv[k - 1] != below) return YES;
+    last_by_vid[vidKey] = f.box;
+  }
+  return NO;
+}
+
+static void apply_views_frost(int wid, int n, const double *d, BOOL from_tx) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  PView *root = views_roots[wid];
+  NSMutableArray<MBFrost *> *frosts = views_frosts[wid];
+  if (!n && !frosts.count) return;
+  if (!root) return;
   if (!frosts) frosts = views_frosts[wid] = [NSMutableArray new];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -3393,38 +3591,201 @@ int mb_views_frost(int n, const double *d) {
     MBFrost *f = frosts[i];
     int32_t vid = (int32_t)e[15];
     MBNative *under = views[@(vid)];
-    if (!under || under.box.superview != views_root) {
-      if (f.box.superview) mark_views_moved(wid);
+    if (!under || under.box.superview != root) {
+      if (!from_tx && f.box.superview) mark_views_moved(wid);
       [f.box removeFromSuperview];
       continue;
     }
     if (memcmp(f->told, e, sizeof f->told) != 0) {
       put_frost(f, e);
-      mark_views_moved(wid);
+      if (!from_tx) mark_views_moved(wid);
     }
     // just over the view it frosts, over any earlier frosts of that same view in this frame
     NSNumber *vidKey = @(vid);
     PView *below = last_by_vid[vidKey] ?: under.box;
-    NSArray<PView *> *sv = views_root.subviews;
+    NSArray<PView *> *sv = root.subviews;
     NSUInteger k = [sv indexOfObjectIdenticalTo:f.box];
     if (k == NSNotFound || k == 0 || sv[k - 1] != below) {
 #if TARGET_OS_OSX
-      [views_root addSubview:f.box positioned:NSWindowAbove relativeTo:below];
+      [root addSubview:f.box positioned:NSWindowAbove relativeTo:below];
 #else
-      [views_root insertSubview:f.box aboveSubview:below];
+      [root insertSubview:f.box aboveSubview:below];
 #endif
-      mark_views_moved(wid);
+      if (!from_tx) mark_views_moved(wid);
     }
     last_by_vid[vidKey] = f.box;
   }
   for (int i = n; i < (int)frosts.count; i++) {
     MBFrost *f = frosts[i];
-    if (f.box.superview) mark_views_moved(wid);
+    if (!from_tx && f.box.superview) mark_views_moved(wid);
     [f.box removeFromSuperview];
   }
   if ((int)frosts.count > n) [frosts removeObjectsInRange:NSMakeRange((NSUInteger)n, frosts.count - (NSUInteger)n)];
   [CATransaction commit];
+}
+
+int mb_views_frost(int n, const double *d) {
+  int wid = current_wid();
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  if (n < 0 || !d) n = 0;
+  int can = frost_able();
+  if (!can) n = 0;
+  if (!views_frame.active) {
+    clear_pending_frost_of_window(wid);
+    apply_views_frost(wid, n, d, NO);
+    return can;
+  }
+  if (!frost_differs_from_live(wid, n, d)) {
+    clear_pending_frost_of_window(wid);
+    return can;
+  }
+  double *copy = NULL;
+  if (n > 0) {
+    size_t bytes = (size_t)n * MB_FROST_N * sizeof(double);
+    copy = malloc(bytes);
+    if (!copy) return can;
+    memcpy(copy, d, bytes);
+  }
+  free(pending_frost_data[wid]);
+  pending_frost_data[wid] = copy;
+  pending_frost_n[wid] = n;
+  pending_frost_has[wid] = YES;
+  mark_views_moved(wid);
   return can;
+}
+
+static void commit_views_tx(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  PView *saved_root = views_root;
+  views_root = views_roots[wid];
+  NSMutableArray<NSNumber *> *place_vids = nil;
+  NSMutableArray<NSNumber *> *detach_vids = nil;
+  NSMutableArray<NSNumber *> *glass_vids = nil;
+  for (NSNumber *key in views) {
+    MBNative *v = views[key];
+    if (v.closed) continue;
+    if (v.hasPendingPlace) {
+      if (v.pendingPlace.wid == wid) {
+        if (!place_vids) place_vids = [NSMutableArray new];
+        [place_vids addObject:key];
+      } else if (v.pendingPlaceFromWid == wid) {
+        if (!detach_vids) detach_vids = [NSMutableArray new];
+        [detach_vids addObject:key];
+      }
+    }
+#if TARGET_OS_OSX
+    if (v.kind == 8 && (v.hasPendingGlassAlpha || v.hasPendingGlassLook || v.hasPendingGlassTint)) {
+      int effWid = v.hasPendingPlace ? v.pendingPlace.wid : v.wid;
+      if (effWid == wid) {
+        if (!glass_vids) glass_vids = [NSMutableArray new];
+        [glass_vids addObject:key];
+      }
+    }
+#endif
+  }
+  BOOL has_frost = pending_frost_has[wid];
+  if (!place_vids.count && !detach_vids.count && !glass_vids.count && !has_frost) {
+    views_root = saved_root;
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (NSNumber *key in detach_vids) {
+    MBNative *v = views[key];
+    if (!v || v.closed || !v.hasPendingPlace || v.pendingPlaceFromWid != wid) continue;
+    if (views_roots[wid] && v.box.superview == views_roots[wid]) {
+#if TARGET_OS_OSX
+      if (is_page(v)) {
+        leave_page_hover(v, nil);
+        resign_page_focus(v);
+        set_page_ignores_mouse_move(v, YES);
+      }
+#endif
+      v.box.hidden = YES;
+      [v.box removeFromSuperview];
+    }
+    v.pendingPlaceFromWid = -1;
+  }
+  for (NSNumber *key in place_vids) {
+    MBNative *v = views[key];
+    if (!v || v.closed || !v.hasPendingPlace || v.pendingPlace.wid != wid) continue;
+    MBViewPlace p = v.pendingPlace;
+    v.hasPendingPlace = NO;
+    v.pendingPlaceFromWid = -1;
+    apply_view_place(v, key.intValue, p.wid, p.x, p.y, p.w, p.h, p.cx0, p.cy0, p.cx1, p.cy1, p.r0, p.r1, p.r2,
+                     p.r3, p.shown, YES);
+  }
+#if TARGET_OS_OSX
+  for (NSNumber *key in glass_vids) {
+    MBNative *v = views[key];
+    if (!v || v.closed) continue;
+    if (v.hasPendingGlassAlpha) {
+      double a = v.pendingGlassAlpha;
+      v.hasPendingGlassAlpha = NO;
+      apply_glass_control(v, 50, a);
+    }
+    if (v.hasPendingGlassLook) {
+      int l = v.pendingGlassLook;
+      v.hasPendingGlassLook = NO;
+      apply_glass_control(v, 51, (double)l);
+    }
+    if (v.hasPendingGlassTint) {
+      uint32_t t = v.pendingGlassTint;
+      v.hasPendingGlassTint = NO;
+      apply_glass_control(v, 52, (double)t);
+    }
+  }
+#endif
+  if (has_frost) {
+    int fn = pending_frost_n[wid];
+    double *fd = pending_frost_data[wid];
+    pending_frost_has[wid] = NO;
+    pending_frost_n[wid] = 0;
+    pending_frost_data[wid] = NULL;
+    apply_views_frost(wid, fn, fd, YES);
+    free(fd);
+  }
+  [CATransaction commit];
+  views_root = saved_root;
+}
+
+MBViewsFrame mb_views_frame_begin(int wid) {
+  MBViewsFrame outer = views_frame;
+  views_frame = (MBViewsFrame){.active = 1, .wid = wid, .present_attempted = 0};
+  return outer;
+}
+
+int mb_views_tx_dirty(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  if (pending_frost_has[wid]) return 1;
+  for (MBNative *v in views.objectEnumerator) {
+    if (v.closed) continue;
+    if (v.hasPendingPlace && (v.pendingPlace.wid == wid || v.pendingPlaceFromWid == wid)) return 1;
+#if TARGET_OS_OSX
+    if (v.kind == 8 && (v.hasPendingGlassAlpha || v.hasPendingGlassLook || v.hasPendingGlassTint)) {
+      int effWid = v.hasPendingPlace ? v.pendingPlace.wid : v.wid;
+      if (effWid == wid) return 1;
+    }
+#endif
+  }
+  return 0;
+}
+
+void mb_views_on_present(int wid, int presented) {
+  if (views_frame.active && views_frame.wid == wid) views_frame.present_attempted = 1;
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (presented) {
+    commit_views_tx(wid);
+  } else if (mb_views_tx_dirty(wid)) {
+    mark_views_moved(wid);
+  }
+}
+
+void mb_views_frame_end(MBViewsFrame outer) {
+  if (views_frame.active && !views_frame.present_attempted) {
+    commit_views_tx(views_frame.wid);
+  }
+  views_frame = outer;
 }
 
 // Whether a page's picture for snapshots is being taken (apple.h).

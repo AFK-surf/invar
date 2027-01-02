@@ -3044,7 +3044,7 @@ static int draw_frame_tx(MBRenderWin *w, MBFrame *fr, int tx, int check, int set
   int track = MB_PS_SHOWN && !tx && fr->held_till <= 0 && fr->top_hz > 60.0;
   int64_t cpu0 = track ? ps_cpu_ns() : -1;
   int ps_wid = (int)(w - render_wins);
-  if (!tx && tx_gate_busy(ps_wid)) return drop_frame(w, 0, 0, DROP_BUSY);
+  if (!partial_checking() && tx_gate_busy(ps_wid)) return drop_frame(w, 0, 0, DROP_BUSY);
   // Poll earlier frames on the presenting queue even if this frame won't be tracked.
   if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
@@ -3173,7 +3173,7 @@ static int draw_frame_tx(MBRenderWin *w, MBFrame *fr, int tx, int check, int set
   MB_TEST_AT(MB_TEST_DRAWABLE);
   int tx_timed_out = 0;
   id<CAMetalDrawable> drawable = nil;
-  if (tx && !partial_checking()) {
+  if (!partial_checking()) {
     uint64_t dl = deadline_ns ? deadline_ns : tx_deadline_after_ms(tx_drawable_wait_ms);
     drawable = tx_acquire_drawable(w, ps_wid, dl, &tx_timed_out);
   } else {
@@ -3602,6 +3602,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
   int moved = mb_views_take_moved();
+  int raw_moved = moved;
   // Shortly after a frame shown with the main thread's transaction (the window sized, a native view of its moved) the
   // next ones are shown with it too, where a native view is seen through them. A frame presented by itself is shown
   // when the GPU has drawn it, not in order with the transactions before and after it: between two steps of a window
@@ -3660,7 +3661,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
   // (a receipt's frame is presented even if it is the one shown: what it tells is a present of its own)
-  if (!spin_changed && !opaque_changed && !receipt && !retry_tx_now && same_as_shown_tx(f, count, r, g, b, tx_now)) {
+  if (!raw_moved && !spin_changed && !opaque_changed && !receipt && !retry_tx_now && same_as_shown_tx(f, count, r, g, b, tx_now)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;

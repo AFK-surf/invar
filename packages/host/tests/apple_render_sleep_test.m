@@ -38,7 +38,8 @@ static int pump_main_until(int (^cond)(void), double ms) {
 
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
-int mb_views_take_moved(void) { return 0; }
+static int test_views_moved;
+int mb_views_take_moved(void) { int m = test_views_moved; test_views_moved = 0; return m; }
 int64_t mb_views_z(int32_t vid) { return vid > 0 ? (int64_t)vid : 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
 int mb_views_count(void) { return 0; }
@@ -2373,6 +2374,114 @@ int main(void) {
       dispatch_semaphore_signal(tx_hook_release);
       CHECK(pump_main_until(^{ return atomic_load(&old_g0->busy) == 0; }, 5000.0));
       CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Case 11: Non-tx async frame (!tx) uses bounded tx_acquire_drawable on present_q so a 1 s nextDrawable
+      // stall cannot wedge present_q, main-thread present_drain(), mb_host_layer_render/destroy, or window 1's tx frame.
+      {
+        mb_render_use(0);
+        mb_render_init(tx_layer0);
+        mb_render_set_size(400, 300, 2.0);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+        // Warm up window 1 on tx_layer1 with normal drawable delivery.
+        CAMetalLayer *tx_layer1 = [CAMetalLayer layer];
+        tx_layer1.allowsNextDrawableTimeout = NO;
+        mb_render_use(1);
+        mb_render_init(tx_layer1);
+        mb_render_set_size(400, 300, 2.0);
+        mb_render_use(0);
+
+        tx_drawable_wait_ms = 50;
+        tx_hook_entered = dispatch_semaphore_create(0);
+        tx_hook_release = dispatch_semaphore_create(0);
+        tx_hook_block_layer = (__bridge void *)tx_layer0;
+        int async_late0 = atomic_load(&mb_test_tx_late_dropped);
+        int async_calls0 = atomic_load(&mb_test_drawable_calls);
+        atomic_store(&render_wins[0].missed, 0);
+        atomic_store(&tx_hook_block_armed, 1);
+
+        // Submit non-tx frame on window 0; wait until tx_drawable_q enters the blocked nextDrawable hook.
+        ad_sc[4 * MB_INST + 8] = 0.91f;
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(ad_sc, 5, bg[0], bg[1], bg[2]);
+        sem_wait_or_die(tx_hook_entered, kSemWaitMs, "case11 async nextDrawable entered", __LINE__);
+
+        // present_q releases window 0 within ~tx_drawable_wait_ms (not 1 s) even while tx_drawable_q stays blocked.
+        double t_drain = CACurrentMediaTime();
+        present_drain();
+        double dt_async_drain = (CACurrentMediaTime() - t_drain) * 1000.0;
+        CHECK(dt_async_drain < kTxWaitBoundMs);
+        CHECK(atomic_load(&render_wins[0].missed) == 1);
+        CHECK(atomic_load(&render_wins[0].waiting_drawable) == 0);
+        CHECK(tx_gate_busy(0) == 1);
+        CHECK(atomic_load(&mb_test_drawable_calls) == async_calls0 + 1);
+
+        // While window 0's tx_drawable_q worker is still blocked (gate->busy == 1):
+        // - a second async frame on window 0 fast-drops immediately without calling nextDrawable;
+        // - window 1's with_views=1 transaction frame succeeds without head-of-line starvation.
+        int calls_before_fast = atomic_load(&mb_test_drawable_calls);
+        uint64_t busy_before_fast = atomic_load(&present_busy);
+        atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
+        ad_sc[4 * MB_INST + 8] = 0.93f;
+        mb_host_render_dirty(0, 0, 400, 300);
+        double t_fast = CACurrentMediaTime();
+        mb_render_present(ad_sc, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+        double dt_fast_drop = (CACurrentMediaTime() - t_fast) * 1000.0;
+        CHECK(dt_fast_drop < 20.0);
+        CHECK(atomic_load(&mb_test_drawable_calls) == calls_before_fast);
+        CHECK(atomic_load(&present_busy) > busy_before_fast);
+
+        mb_render_use(1);
+        tx_layer1.presentsWithTransaction = YES;
+        ad_sc[4 * MB_INST + 8] = 0.92f;
+        mb_host_render_dirty(0, 0, 400, 300);
+        double t_w1 = CACurrentMediaTime();
+        int w1_ok = mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 1);
+        double dt_w1 = (CACurrentMediaTime() - t_w1) * 1000.0;
+        tx_layer1.presentsWithTransaction = NO;
+        mb_render_use(0);
+        CHECK(w1_ok == 1 && dt_w1 < 100.0);
+
+        // Main-thread present_drain(), mb_host_layer_render(), and mb_host_layer_destroy() finish in <100 ms.
+        double t_ops = CACurrentMediaTime();
+        present_drain();
+        int32_t l_ok = mb_host_layer_render(777, 16, 16, 1.0, ad_sc, 1);
+        mb_host_layer_destroy(777);
+        double dt_ops = (CACurrentMediaTime() - t_ops) * 1000.0;
+        CHECK(l_ok == 1 && dt_ops < 100.0);
+
+        // Unblock worker -> late drawable discarded, gate->busy clears, next async frame recovers cleanly.
+        dispatch_semaphore_signal(tx_hook_release);
+        CHECK(pump_main_until(^{ return tx_gate_busy(0) == 0; }, 5000.0));
+        CHECK(atomic_load(&mb_test_tx_late_dropped) == async_late0 + 1);
+        atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
+        atomic_store(&render_wins[0].missed, 0);
+        ad_sc[4 * MB_INST + 8] = 0.94f;
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(ad_sc, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+        CHECK(atomic_load(&render_wins[0].missed) == 0);
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+        // Identical canvas + views_moved == 1 must bypass same_as_shown_tx and return 1 so staged native view
+        // changes (e.g. glass look/tint) commit; the following identical frame with views_moved == 0 still exits 0.
+        test_views_moved = 0;
+        ad_sc[4 * MB_INST + 8] = 0.95f;
+        mb_host_render_dirty(0, 0, 400, 300);
+        CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0) == 1);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0) == 0);
+        test_views_moved = 1;
+        int moved_ok = mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0);
+        CHECK(moved_ok == 1);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        test_views_moved = 0;
+        CHECK(mb_render_present_frame(ad_sc, 5, bg[0], bg[1], bg[2], 0, 0) == 0);
+      }
 
       atomic_store_explicit(&mb_test_tx_next_drawable, NULL, memory_order_release);
       tx_hook_block_layer = NULL;
