@@ -1697,7 +1697,8 @@ jobs:
           progress "start pipelined checks (macos-smoke, cas_exact=${CAS_EXACT_HIT:-false})"
 
           # check_metal.sh was already started right after checkout (early-metal.sh) so it overlaps pion-env and cache
-          # restores on an idle runner. We reap it below before closing embed-host's hold FIFO (fd 4).
+          # restores on an idle runner. We reap it and every other concurrent Metal task below before closing
+          # embed-host's hold FIFO (fd 4).
 
           # Warm the non-test CAS first on partial/cold runs. On exact -full- hits, consumers are already released at T=0.
           (
@@ -1758,10 +1759,12 @@ jobs:
           PID_CLI_MAC=$!
 
           # The windowed host's exit tears down its GPU contexts, which on the shared Apple Paravirtual device has stalled
-          # the concurrent iv_metal_test past its command-buffer timeout (kIOGPUCommandBufferCallbackErrorHang ~0.4 s
-          # after embed_host exited, 3 of 3 hangs). The host holds its exit (surfaces detached, windows closed) until its
-          # stdin, a FIFO whose only writer is this shell's fd 4, reaches end of file: fd 4 closes right after
-          # metal-remote-check is reaped, however it ended. Started last so no other task inherits fd 4 or 5.
+          # concurrent Metal tests past their command-buffer timeout (kIOGPUCommandBufferCallbackErrorHang ~0.4-0.9 s
+          # after embed_host exited: iv_metal_test 3 of 3 hangs, and host-remote's consumer.m). The host holds its exit
+          # (surfaces detached, windows closed) until its stdin, a FIFO whose only writer is this shell's fd 4, reaches
+          # end of file: fd 4 closes only after all concurrent Metal tasks (metal-remote-check, cli-macos-native, and
+          # host-remote) and the other siblings reaped alongside them have exited, however they ended. Started last so
+          # no other task inherits fd 4 or 5.
           HOLD_FIFO="${{ runner.temp }}/embed_hold.fifo"
           rm -f "$HOLD_FIFO"
           mkfifo "$HOLD_FIFO"
@@ -1894,20 +1897,24 @@ jobs:
               fi
               ;;
           esac
-          exec 4>&-
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
           wait "$PID_RESTORE_CACHES" || { echo "::error::scripts/ci-caches test failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
+          if [ -n "${PID_HOST_REMOTE:-}" ]; then
+            wait "$PID_HOST_REMOTE" || { echo "::error::Dual-process Metal host check failed"; FAIL=1; }
+          fi
+          if [ -n "${PID_UPDATE_KILL:-}" ]; then
+            wait "$PID_UPDATE_KILL" || { echo "::error::Building the macOS update kill test failed"; FAIL=1; }
+          fi
+          exec 4>&-
           wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
           if [ -n "${PID_HOST_REMOTE:-}" ]; then
-            wait "$PID_HOST_REMOTE" || { echo "::error::Dual-process Metal host check failed"; FAIL=1; }
             echo "=== Dual-process Metal host ==="
             cat "${{ runner.temp }}/ci-logs/host-remote.log"
           fi
           if [ -n "${PID_UPDATE_KILL:-}" ]; then
-            wait "$PID_UPDATE_KILL" || { echo "::error::Building the macOS update kill test failed"; FAIL=1; }
             echo "=== Update kill test build ==="
             cat "${{ runner.temp }}/ci-logs/update-kill-build.log"
           fi
