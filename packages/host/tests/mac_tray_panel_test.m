@@ -18420,6 +18420,14 @@ static void test_mac_framework_overlay_window(void) {
   printf("mac_tray_panel: framework overlay window checks ok\n");
 }
 
+static void check_hide_ms(double hide_ms, BOOL is_visible, int blocker_done, const char *label, int line) {
+  if (!(hide_ms < 50.0)) {
+    fprintf(stderr, "%s:%d: failed: hide_ms < 50.0 (%s: hide_ms=%.2f ms, isVisible=%d, blocker_done=%d)\n",
+            __FILE__, line, label, hide_ms, is_visible ? 1 : 0, blocker_done);
+    failed = 1;
+  }
+}
+
 static void test_async_hide_trim(void) {
   test_ensure_present_q();
   drain_present_and_main();
@@ -18446,7 +18454,9 @@ static void test_async_hide_trim(void) {
     double t0 = CACurrentMediaTime();
     mb_host_window_set_visible(pw, 0);
     double hide_ms = (CACurrentMediaTime() - t0) * 1000.0;
-    CHECK(hide_ms < 50.0);
+    check_hide_ms(hide_ms, ps.win.isVisible,
+                  atomic_load_explicit(&blocker_done, memory_order_acquire),
+                  "test_async_hide_trim case 1", __LINE__);
     CHECK(!ps.win.isVisible && ps.hiddenByApp == YES);
     CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
     CHECK(render_trim_window_calls == trims0);
@@ -18479,7 +18489,10 @@ static void test_async_hide_trim(void) {
     mb_host_window_set_visible(pw, 0);
     double hide_ms = (CACurrentMediaTime() - t0) * 1000.0;
     uint64_t hide_gen = ps.hideGen;
-    CHECK(hide_ms < 50.0 && !ps.win.isVisible);
+    check_hide_ms(hide_ms, ps.win.isVisible,
+                  atomic_load_explicit(&blocker_done, memory_order_acquire),
+                  "test_async_hide_trim case 2", __LINE__);
+    CHECK(!ps.win.isVisible);
     mb_host_window_set_visible(pw, 1);
     CHECK(ps.hideGen > hide_gen && !ps.hiddenByApp && ps.win.isVisible);
     CHECK(atomic_load_explicit(&blocker_done, memory_order_acquire) == 0);
