@@ -2,7 +2,8 @@
 
 /** Once, before the page is loaded: the app's directories, the user's languages ("zh-Hans-CN,en-US"), its version, and
  * what the shell does for the app: `openUrl` (a URL), `dark` ("1": light words on the bars), `menu` (the text menu over
- * "x,y,w,h,offers,session,plain" in pixels, offers 1 cut, 2 copy, 4 paste, 8 select all; "": put away), `exit`. */
+ * "x,y,w,h,offers,session,plain" in pixels, offers 1 cut, 2 copy, 4 paste, 8 select all; "": put away), `exit`,
+ * `tilt` (generation, 0 to stop), `haptic` (kind 0-7), `turnable` (1 to follow rotation, 0 upright). */
 export const start: (files: string, cache: string, languages: string, version: string,
   tell: (what: string, words: string) => void) => void;
 /** As the app starts and as any changes: pixels a point, the system's dark look, its font scale. */
@@ -15,3 +16,7 @@ export const back: () => boolean;
 export const menu: (what: number, session: number, plain: number) => void;
 /** What the system says, for the app's handler of `channel`. */
 export const post: (channel: string, json: string) => void;
+/** Sensor availability, phone orientation policy and floating window radius in vp. */
+export const hardware: (sensor: boolean, phone: boolean, radius: number) => void;
+/** Rotation vector (state 2) or a subscription failure (3 denied, 4 unavailable, 5 error). */
+export const tilt: (gen: number, state: number, x: number, y: number, z: number, w: number) => void;

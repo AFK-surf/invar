@@ -201,6 +201,7 @@ int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
   (void)layer_id, (void)max_dim;
   return 0;
 }
+// API 18 exposes cutout and waterfall rectangles, not the physical radii.
 double mb_host_display_corner_at(int k) { (void)k; return 0.0; }
 int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_hotkey_clear(moonbit_string_t id) { (void)id; }
@@ -238,8 +239,6 @@ int32_t mb_host_window_backdrop_supported(void) { return 0; }
 void mb_host_window_buttons_down(double by, double ms) { (void)by, (void)ms; }
 void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { (void)wid, (void)by, (void)ms; }
 void mb_host_window_center(void) {}
-double mb_host_window_corner(void) { return 0.0; }
-double mb_host_window_corner_at(int k) { (void)k; return 0.0; }
 void mb_host_window_drag(void) {}
 int32_t mb_host_window_front(moonbit_string_t what) { (void)what; return 0; }
 void mb_host_window_hide(void) {}
@@ -269,7 +268,6 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) { (void)
 // ---- sound and sensors ----
 
 int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
-void mb_host_haptic(int32_t kind) { (void)kind; }
 int32_t mb_host_mic_poll(double *out, int32_t max_len) { (void)out, (void)max_len; return 0; }
 int32_t mb_host_mic_read_pcm(uint8_t *out, int32_t max_len) { (void)out, (void)max_len; return 0; }
 int32_t mb_host_mic_start(int32_t bands) { (void)bands; return 0; }
@@ -280,9 +278,6 @@ int32_t mb_host_midi_open(const char *id) { (void)id; return 0; }
 int32_t mb_host_midi_poll(double *out, int32_t max_len) { (void)out, (void)max_len; return 0; }
 int32_t mb_host_midi_start(void) { return 0; }
 void mb_host_midi_stop(void) {}
-int32_t mb_host_tilt_poll(double *out, int32_t max_len) { (void)out, (void)max_len; return 0; }
-int32_t mb_host_tilt_start(void) { return 0; }
-void mb_host_tilt_stop(void) {}
 
 // ---- sign-ins ----
 
@@ -394,7 +389,6 @@ void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 void mb_host_set_sideways(int32_t on) { (void)on; }
 void mb_host_set_system_bars_hidden(int32_t hidden) { (void)hidden; }
-int32_t mb_host_set_turnable(int32_t on) { (void)on; return 0; }
 int32_t mb_host_system_glass_supported(void) { return 0; }
 double mb_host_system_idle_seconds(void) { return -1.0; }
 void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {

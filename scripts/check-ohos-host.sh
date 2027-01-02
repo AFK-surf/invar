@@ -18,6 +18,10 @@ fi
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
+"${HOST_CC:-cc}" -std=c11 -Wall -Wextra -Werror -Ipackages/host/native \
+  packages/host/tests/ohos_hardware_test.c -lm -o "$OUT/ohos_hardware_test"
+"$OUT/ohos_hardware_test"
+
 # the strings of the array KEY of [link.ohos] in packages/$1/pion.toml, a line each
 of_toml() {
   python3 - "packages/$1/pion.toml" "$2" <<'PY'
