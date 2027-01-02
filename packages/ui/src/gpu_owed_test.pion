@@ -671,11 +671,14 @@ test "ui: gpu3d owed: an upload and a buffer's new bytes keep their place among 
   let vb = pass.draws[0].vertex_buffers[0]
   vb.update(0, god_bytes(1, 100)) |> ignore
   a.draw_3d(pass) |> ignore
-  god_check(vb.update(0, god_bytes(1, 50)) && gpu3d_last_error() is None && h.holds.get(vb.id()) == Some(100), "waits")
-  b.draw_3d(pass) |> ignore
-  let bytes = god_bytes(1, 25)
-  vb.update(0, bytes) |> ignore
+  let bytes = god_bytes(1, 50)
+  god_check(vb.update(0, bytes) && gpu3d_last_error() is None && h.holds.get(vb.id()) == Some(100), "waits")
   bytes[0] = 0.to_byte()
+  b.draw_3d(pass) |> ignore
+  let values = FixedArray::make(3, Float::from_double(0.0))
+  values[1] = Float::from_bits(0x3f800019)
+  god_check(vb.update_floats(0, values, start=1, count=1), "queued float slice")
+  values[1] = Float::from_double(0.0)
   god_check(god_upload(pic, 41, w=8) && gpu3d_last_error() is None && h.on(pic) == 40, "waits too")
   god_check(pic.width() == 8 && pic.rendered_w == 16, "its size the app's already")
   pic.resize(4, 4)

@@ -616,6 +616,20 @@ pub fn Gpu3dBlendState::premul_alpha() -> Gpu3dBlendState {
   }
 }
 
+/// Straight-alpha source over destination: `src.rgb * src.a + dst.rgb * (1 - src.a)`.
+pub fn Gpu3dBlendState::alpha() -> Gpu3dBlendState {
+  Gpu3dBlendState::{ ..Gpu3dBlendState::premul_alpha(), src_rgb: Gpu3dBlendFactor::SrcAlpha }
+}
+
+/// Sum source and destination in all four channels. The shader supplies the contribution directly.
+pub fn Gpu3dBlendState::additive() -> Gpu3dBlendState {
+  Gpu3dBlendState::{
+    ..Gpu3dBlendState::premul_alpha(),
+    dst_rgb: Gpu3dBlendFactor::One,
+    dst_alpha: Gpu3dBlendFactor::One,
+  }
+}
+
 pub struct Gpu3dDepthState {
   pub test_enabled : Bool
   pub write_enabled : Bool
@@ -846,7 +860,42 @@ pub fn Gpu3dBuffer::update(self : Gpu3dBuffer, offset : Int, data : Bytes) -> Bo
     return gpu3d_run_update(self.rid, offset, data)
   }
   // (it may have to come after a draw that waits: gpu_owed.pion)
-  gpu_owed_update(self.rid, offset, data)
+  let bytes = Bytes::new(data.length())
+  data.blit_to(bytes, 0, 0, bytes.length())
+  gpu_owed_update(self.rid, offset, bytes)
+}
+
+/// Like `update`, with a destination byte offset and `start` and `count` in float32 elements.
+/// A negative count selects the rest. The slice must be nonempty. Immediate uploads borrow
+/// the array on native and web hosts; waiting draws and byte-only hosts need a snapshot.
+/// The caller can reuse the array as soon as this returns.
+pub fn Gpu3dBuffer::update_floats(
+  self : Gpu3dBuffer,
+  offset : Int,
+  data : FixedArray[Float],
+  start~ : Int = 0,
+  count~ : Int = -1,
+) -> Bool {
+  gpu3d_clear_error()
+  if !self.alive || self.rid <= 0 || offset < 0 || offset > self.byte_len || start < 0 || start >= data.length() {
+    gpu3d_fail_invalid()
+    return false
+  }
+  let n = if count < 0 { data.length() - start } else { count }
+  if n <= 0 || n > data.length() - start || n > (self.byte_len - offset) / 4 {
+    gpu3d_fail_invalid()
+    return false
+  }
+  if !gpu_owed.v.is_empty() {
+    let bytes = unsafe { bytes_from_ptr(ptr_offset(array_data_ptr(data), start.to_int64() * 4L), n * 4) }
+    let _ = data.length()
+    return gpu_owed_update(self.rid, offset, bytes)
+  }
+  if !hostapi::gpu3d_buffer_update_floats(self.rid, offset, data, start, n) {
+    gpu3d_record_host_error()
+    return false
+  }
+  true
 }
 
 fn gpu3d_run_update(id : Int, offset : Int, data : Bytes) -> Bool {

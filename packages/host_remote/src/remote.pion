@@ -264,6 +264,14 @@ fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
         if len <= 0 { false } else { unsafe { gpu3d_pass_run(ui::current_window_id(), layer, pw, ph, flags, bytes_data_ptr(pass), len) } != 0 }
       },
       fn() { unsafe { gpu3d_reset(ui::current_window_id()) } },
+      buffer_update_floats=Some(fn(id, offset, data, start, count) {
+        let ok = unsafe {
+          let ptr = ptr_offset(array_data_ptr(data), start.to_int64() * 4L)
+          gpu3d_buffer_update(ui::current_window_id(), id, offset, ptr, count * 4)
+        } != 0
+        let _ = data.length()
+        ok
+      }),
       pipeline_status=Some(fn(a) { unsafe { gpu3d_pipeline_status(a) } }),
       // (no standalone textures over the wire yet: refused for that, not for what the call before was)
       texture_create=Some(fn(_, _, _, _, _, _) {

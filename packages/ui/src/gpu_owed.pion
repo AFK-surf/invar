@@ -126,10 +126,8 @@ fn gpu_owed_use_texture(uses : Array[(Gpu3dResKind, Int)], tid : Int) -> Unit {
   }
 }
 
-/// `Gpu3dBuffer::update` while something is owed.
-fn gpu_owed_update(id : Int, offset : Int, data : Bytes) -> Bool {
-  let bytes = Bytes::new(data.length())
-  data.blit_to(bytes, 0, 0, bytes.length())
+/// Takes ownership of the update's snapshot while something is owed.
+fn gpu_owed_update(id : Int, offset : Int, bytes : Bytes) -> Bool {
   gpu_draw_or_owe(GpuOwedDraw::{
     target: Option::None,
     lid: -id,

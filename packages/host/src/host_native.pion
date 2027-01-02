@@ -1515,6 +1515,17 @@ pub fn gpu3d_buffer_update(id : Int, offset : Int, data : Bytes) -> Bool {
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
+pub fn gpu3d_buffer_update_floats(id : Int, offset : Int, data : FixedArray[Float], start : Int, count : Int) -> Bool {
+  if id <= 0 || offset < 0 || start < 0 || count <= 0 || count > data.length() - start { return false }
+  let ok = unsafe {
+    let ptr = ptr_offset(array_data_ptr(data), start.to_int64() * 4L)
+    c_gpu3d_buffer_update(id, offset.to_int64(), ptr, count.to_int64() * 4L)
+  } != 0
+  let _ = data.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
 pub fn gpu3d_buffer_destroy(id : Int) -> Unit {
   unsafe { c_gpu3d_buffer_destroy(id) }
 }
