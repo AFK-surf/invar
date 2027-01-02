@@ -1,4 +1,4 @@
-// Verifies precompiled macOS Metal shader embedding, hash integrity, INVAR_APPLE_NO_BAKED_SHADERS=1
+// Verifies precompiled Apple Metal shader embedding, hash integrity, INVAR_APPLE_NO_BAKED_SHADERS=1
 // fallback, full-batch source retry on baked pipeline failure (no bad library cached, no nil pipe),
 // real non-zero blur / Liquid Glass / adaptive / veil / hole / partial-damage execution,
 // 3-way byte-for-byte offscreen parity (baked vs source vs full-dirty), and a negative control:
@@ -603,7 +603,84 @@ static int child_fault_inject(void) {
   }
 }
 
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+// Exercise both library paths in one process. A whitespace edit preserves the
+// shader semantics and byte length while making the embedded hash stale.
+static int ios_library_test(void) {
+  @autoreleasepool {
+    dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+    if (!dev && !MTLCreateSystemDefaultDevice()) {
+      printf("apple_baked_shaders_test: skipped (no Metal device)\n");
+      return 0;
+    }
+    if (!dev || !mb_shader_lib_from_baked) {
+      fprintf(stderr, "initial setup did not produce a device and a baked library\n");
+      return 1;
+    }
+    NSString *original = shader_src;
+    NSString *edited = [original stringByReplacingOccurrencesOfString:@"using namespace metal;"
+                                                            withString:@"using\tnamespace metal;"];
+    CHECK([edited length] == [original length] && ![edited isEqualToString:original]);
+    uint8_t *reference = NULL;
+    int width = 0, height = 0;
+    for (int i = 0; i < 16; i++) {
+      @autoreleasepool {
+        BOOL baked = i % 4 == 0 || i % 4 == 3;
+        reset_render_globals_for_test();
+        shader_src = baked ? original : edited;
+        double start = CACurrentMediaTime();
+        if (!prepare_pipelines()) {
+          fprintf(stderr, "prepare_pipelines failed at sample %d\n", i);
+          failed++;
+          break;
+        }
+        double ms = (CACurrentMediaTime() - start) * 1000.0;
+        CHECK(mb_shader_lib_from_baked == baked);
+        printf("prepare_pipelines sample=%d from_baked=%d ms=%.3f\n", i, (int)mb_shader_lib_from_baked, ms);
+        if (i < 2) {
+          int w = 0, h = 0;
+          uint8_t *px = render_parity_scene(1, 0, &w, &h);
+          if (!px) {
+            fprintf(stderr, "parity scene returned no pixels at sample %d\n", i);
+            failed++;
+            break;
+          }
+          if (i == 0) {
+            reference = px;
+            width = w;
+            height = h;
+          } else {
+            CHECK(width == w && height == h);
+            if (width == w && height == h) {
+              size_t diff = 0;
+              for (size_t j = 0; j < (size_t)w * h; j++)
+                diff += memcmp(px + 4*j, reference + 4*j, 4) != 0;
+              printf("baked vs stale hash: %dx%d differing_pixels=%zu\n", w, h, diff);
+              CHECK(diff == 0);
+            }
+            free(px);
+          }
+        }
+      }
+    }
+    free(reference);
+    shader_src = original;
+    if (!failed) {
+      reset_render_globals_for_test();
+      CHECK(setenv("INVAR_APPLE_NO_BAKED_SHADERS", "1", 1) == 0);
+      CHECK(prepare_pipelines() && shader_lib && !mb_shader_lib_from_baked);
+      unsetenv("INVAR_APPLE_NO_BAKED_SHADERS");
+      if (!failed) puts("iOS baked opt-out: source library loaded");
+    }
+    return failed ? 1 : 0;
+  }
+}
+#endif
+
 int main(int argc, char **argv) {
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+  return ios_library_test();
+#endif
   if (argc == 5 && strcmp(argv[1], "--child-baked") == 0) return child_baked_mode(argv[2], argv[3], argv[4]);
   if (argc == 3 && strcmp(argv[1], "--child-source") == 0) return child_mode(0, 1, 0, argv[2]);
   if (argc == 2 && strcmp(argv[1], "--child-fault-inject") == 0) return child_fault_inject();

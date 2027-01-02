@@ -36,6 +36,8 @@ for arg in "$@"; do
   esac
 done
 
+python3 packages/host/tools/bake_apple_shaders.py --check
+
 SDK="${INVAR_IOS_SDK:-iphonesimulator}"
 ARCH="${INVAR_IOS_ARCH:-arm64}"
 MIN_VER="${INVAR_IOS_MIN:-16.0}"
@@ -1262,7 +1264,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     trap 'touch "$SLOT_DIR/apple-baked.done" 6<&- 7<&- 8<&- 9<&-' EXIT
-    python3 packages/host/tools/bake_apple_shaders.py --check
     build_one apple_baked_shaders_test "$OUT_DIR/apple_baked_shaders_test" \
       cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_baked_shaders_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
