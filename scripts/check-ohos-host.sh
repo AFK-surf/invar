@@ -66,6 +66,11 @@ print(f"API levels: {len(since)} of {len(used)} system functions read, none past
 PY
 }
 
+# Exercise the real clock policy with a fake display and the SDK's declarations.
+"${HOST_CC:-cc}" -std=c11 -Wall -Wextra -Werror -Ipackages/host/native -idirafter "$NDK/sysroot/usr/include" \
+  packages/host/tests/ohos_refresh_test.c -lm -o "$OUT/ohos_refresh_test"
+"$OUT/ohos_refresh_test"
+
 for triple in aarch64-linux-ohos x86_64-linux-ohos; do
   objs=()
   for pkg in host hostapi film; do

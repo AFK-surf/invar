@@ -246,6 +246,7 @@ libs = [
   "image_source",
   "pixelmap",
   "native_drawing",
+  "native_display_soloist",
   "native_vsync",
   "native_window",
   "ohinputmethod",

@@ -42,6 +42,9 @@ export default class EntryAbility extends UIAbility {
   private hardware: Hardware = new Hardware();
   private main?: window.Window;
   private density: number = 1;
+  private refreshRate: number = 0;
+  private watched?: window.Window;
+  private onDisplayChange?: () => void;
   private lastBars: string = '';
   private fullScreen: boolean = false;
 
@@ -138,10 +141,13 @@ export default class EntryAbility extends UIAbility {
           hilog.info(0x1A7A, 'invar', 'window SessionManager=false');
         }
         win.setWindowLayoutFullScreen(true).then(() => {
+          if (this.main !== win) return;
           this.fullScreen = true;
           this.reportBars();
         }).catch((fsErr: Error) => {
+          if (this.main !== win) return;
           this.fullScreen = false;
+          this.reportBars();
           hilog.warn(0x1A7A, 'invar', 'setWindowLayoutFullScreen failed: %{public}s', String(fsErr));
         });
         try {
@@ -158,6 +164,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.unwatchWindow();
     try {
       this.main?.off('avoidAreaChange');
     } catch (err) {
@@ -190,37 +197,95 @@ export default class EntryAbility extends UIAbility {
     invar.state(0);
   }
 
-  private currentDensity(): number {
+  private currentDisplay(): display.Display | undefined {
     const win = this.main;
     if (win) {
       try {
-        const displayId = win.getWindowProperties().displayId;
-        if (displayId !== undefined && displayId >= 0) {
-          const d = display.getDisplayByIdSync(displayId).densityPixels;
-          if (d > 0) return d;
-        }
+        const id = win.getWindowProperties().displayId;
+        if (id !== undefined && id >= 0) return display.getDisplayByIdSync(id);
       } catch (err) {
         hilog.warn(0x1A7A, 'invar', 'window display lookup failed: %{public}s', String(err));
       }
     }
     try {
-      const d = display.getDefaultDisplaySync().densityPixels;
-      if (d > 0) return d;
+      return display.getDefaultDisplaySync();
     } catch (err) {
       hilog.warn(0x1A7A, 'invar', 'display lookup failed: %{public}s', String(err));
+      return undefined;
     }
-    return this.density > 0 ? this.density : 1;
+  }
+
+  // XComponent supplies pixel sizes. A move to a different screen can
+  // change the scale and the refresh rate without resizing the surface.
+  private watchWindow(win: window.Window): void {
+    if (this.watched === win) return;
+    if (this.watched) this.unwatchWindow();
+    this.watched = win;
+    const changed = (): void => {
+      if (this.main === win && this.onDisplayChange === changed) this.reportBars();
+    };
+    this.onDisplayChange = changed;
+    try {
+      display.on('change', changed);
+    } catch (err) {
+      hilog.warn(0x1A7A, 'invar', 'display change listener failed: %{public}s', String(err));
+    }
+    try {
+      win.on('windowSizeChange', changed);
+    } catch (err) {
+      hilog.warn(0x1A7A, 'invar', 'windowSizeChange listener failed: %{public}s', String(err));
+    }
+    if (canIUse('SystemCapability.Window.SessionManager')) {
+      try {
+        win.on('displayIdChange', changed);
+      } catch (err) {
+        hilog.warn(0x1A7A, 'invar', 'displayIdChange listener failed: %{public}s', String(err));
+      }
+    }
+  }
+
+  private unwatchWindow(): void {
+    const win = this.watched;
+    const changed = this.onDisplayChange;
+    this.watched = undefined;
+    this.onDisplayChange = undefined;
+    if (!win || !changed) return;
+    try {
+      display.off('change', changed);
+    } catch (err) {
+      hilog.warn(0x1A7A, 'invar', 'display change off failed: %{public}s', String(err));
+    }
+    try {
+      win.off('windowSizeChange', changed);
+    } catch (err) {
+      hilog.warn(0x1A7A, 'invar', 'windowSizeChange off failed: %{public}s', String(err));
+    }
+    if (canIUse('SystemCapability.Window.SessionManager')) {
+      try {
+        win.off('displayIdChange', changed);
+      } catch (err) {
+        hilog.warn(0x1A7A, 'invar', 'displayIdChange off failed: %{public}s', String(err));
+      }
+    }
   }
 
   private device(config: Configuration): void {
-    const dark = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    this.density = this.currentDensity();
-    invar.device(this.density, dark, config.fontSizeScale ?? 1);
-    this.reportBars();
+    this.reportBars(config);
   }
 
-  private reportBars(): void {
+  private reportBars(config?: Configuration): void {
     const win = this.main;
+    if (win) this.watchWindow(win);
+    const screen = this.currentDisplay();
+    const d = screen && screen.densityPixels > 0 ? screen.densityPixels : this.density;
+    const hz = screen?.refreshRate ?? 0;
+    if (config || d !== this.density || hz !== this.refreshRate) {
+      const settings = config ?? this.context.config;
+      const dark = settings.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      this.density = d;
+      this.refreshRate = hz;
+      invar.device(d, dark, settings.fontSizeScale ?? 1, hz);
+    }
     if (!win || !this.fullScreen) return;
     try {
       const rect = win.getWindowProperties().windowRect;
@@ -230,8 +295,6 @@ export default class EntryAbility extends UIAbility {
       const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
       const cut = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-      const d = this.currentDensity();
-      this.density = d;
       const top = Math.max(
         topInset(sys.topRect, winH),
         topInset(cut.topRect, winH),
