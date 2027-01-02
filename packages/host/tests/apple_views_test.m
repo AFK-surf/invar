@@ -543,6 +543,92 @@ static void run(void) {
   CHECK(views_root == r0 && r0.subviews.count == 0);
   for (int w = 1; w < MB_WINS; w++) CHECK(views_roots[w] == nil);
 
+  // Full-window frost backdrop geometry, resize/translate sync, duplicate-frame stability, and macOS CABackdropLayer setup.
+  {
+    mb_views_use(0);
+    int32_t fv = open_stream();
+    place(fv, 0, 0);
+    double big[MB_FROST_N] = {0, 0, 1400, 900, 0, 0, 1400, 900, 0, 0, 0, 0, 12, 1.5, 1, fv};
+    CHECK(mb_views_frost(1, big) == 1);
+    CHECK(views_frosts[0].count == 1);
+    MBFrost *mf = views_frosts[0][0];
+    CGRect wantBig = CGRectInset(CGRectMake(0, 0, 1400, 900), -36, -36);
+    CHECK(CGRectEqualToRect(mf.backdrop.frame, wantBig));
+    CHECK(CGRectEqualToRect(mf.content.frame, CGRectMake(0, 0, 1400, 900)));
+    CHECK(moved(0) == 1);
+    // Identical frame skips put_frost and reports nothing moved.
+    CHECK(mb_views_frost(1, big) == 1);
+    CHECK(moved(0) == 0);
+    CHECK(CGRectEqualToRect(mf.backdrop.frame, wantBig));
+#if TARGET_OS_OSX
+    NSNumber *sc = [mf.backdrop valueForKey:@"scale"];
+    CHECK(sc && fabs(sc.doubleValue - 0.25) < 1e-6);
+    if ([mf.backdrop respondsToSelector:NSSelectorFromString(@"setWindowServerAware:")]) {
+      NSNumber *wsa = [mf.backdrop valueForKey:@"windowServerAware"];
+      CHECK(wsa && wsa.boolValue);
+    }
+    if ([mf.backdrop respondsToSelector:NSSelectorFromString(@"setAllowsGroupBlending:")]) {
+      NSNumber *agb = [mf.backdrop valueForKey:@"allowsGroupBlending"];
+      CHECK(agb && agb.boolValue);
+    }
+    NSDictionary *acts = mf.backdrop.actions;
+    NSNull *no_action = [NSNull null];
+    CHECK(acts && acts[@"position"] == no_action && acts[@"bounds"] == no_action &&
+          acts[@"frame"] == no_action && acts[@"filters"] == no_action);
+#endif
+    NSArray *flts12 = mf.backdrop.filters;
+    CHECK(flts12.count >= 1);
+    NSNumber *rad12 = [flts12[0] valueForKey:@"inputRadius"];
+    CHECK(rad12 && fabs(rad12.doubleValue - 12.0) < 1e-6);
+
+    // Resize and translate with clipped box: backdrop.frame tracks content size + reach immediately.
+    double movedRect[MB_FROST_N] = {100, 50, 900, 650, 80, 40, 840, 620, 0, 0, 0, 0, 8, 1.0, 1, fv};
+    CHECK(mb_views_frost(1, movedRect) == 1);
+    CGRect wantMoved = CGRectInset(CGRectMake(0, 0, 840, 620), -24, -24);
+    CHECK(CGRectEqualToRect(mf.content.frame, CGRectMake(-20, -10, 840, 620)));
+    CHECK(CGRectEqualToRect(mf.backdrop.frame, wantMoved));
+    CHECK(moved(0) == 1);
+    NSArray *flts8 = mf.backdrop.filters;
+    CHECK(flts8.count == 1);
+    NSNumber *rad8 = [flts8[0] valueForKey:@"inputRadius"];
+    CHECK(rad8 && fabs(rad8.doubleValue - 8.0) < 1e-6);
+    CHECK(mb_views_frost(1, movedRect) == 1);
+    CHECK(moved(0) == 0);
+
+    // Cleanup so following checks start with an empty root.
+    mb_host_view_close(fv);
+    CHECK(mb_views_frost(0, NULL) == 1);
+    CHECK(r0.subviews.count == 0);
+    moved(0);
+  }
+
+  // Interleaved frost order [f0(va), f1(vb), f2(va)]: preserves draw order per vid and stays idle on repeat frames.
+  {
+    mb_views_use(0);
+    int32_t va_i = open_stream();
+    int32_t vb_i = open_stream();
+    place(va_i, 10, 10);
+    place(vb_i, 30, 30);
+    double aba[3 * MB_FROST_N];
+    frost_of(aba, va_i, 10, 10);
+    frost_of(aba + MB_FROST_N, vb_i, 30, 30);
+    frost_of(aba + 2 * MB_FROST_N, va_i, 20, 20);
+    CHECK(mb_views_frost(3, aba) == 1);
+    CHECK_ORDER(r0, @"v10 f10 f20 v30 f30");
+    moved(0);
+    CHECK(mb_views_frost(3, aba) == 1);
+    CHECK(moved(0) == 0);
+    CHECK_ORDER(r0, @"v10 f10 f20 v30 f30");
+    CHECK(mb_views_frost(3, aba) == 1);
+    CHECK(moved(0) == 0);
+    CHECK_ORDER(r0, @"v10 f10 f20 v30 f30");
+    mb_host_view_close(va_i);
+    mb_host_view_close(vb_i);
+    CHECK(mb_views_frost(0, NULL) == 1);
+    CHECK(r0.subviews.count == 0);
+    moved(0);
+  }
+
   // apple_webm.h: execute the real embedded <script> in JavaScriptCore to verify `waiting` clears whenever
   // the player is paused, ended, or in quiet-seek mode (never leaving a stuck buffering spinner).
   NSRange s0 = [kWebVideoHTML rangeOfString:@"<script>"];
