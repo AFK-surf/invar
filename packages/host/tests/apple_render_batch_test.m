@@ -46,6 +46,12 @@ int mb_views_take_moved(void) { return 0; }
 // (what the frames tell the views of their frosts: counted, the last count and entries kept)
 static int test_views_frost_calls, test_views_frost_last_n = -1, test_views_frost_able;
 static double test_views_frost_last[MB_FROSTS * MB_FROST_N];
+static int64_t test_views_z[128];
+int64_t mb_views_z(int32_t vid) {
+  if (vid <= 0) return 0;
+  if (vid < 128 && test_views_z[vid] != 0) return test_views_z[vid] > 0 ? test_views_z[vid] : 0;
+  return (int64_t)vid;
+}
 int mb_views_frost(int n, const double *frosts) {
   test_views_frost_calls++;
   test_views_frost_last_n = n;
@@ -4753,6 +4759,48 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
   frosted(&s, 10, 10, 80, 80, 8, -1);
   CHECK(glass_through(s.d, s.n) == 1);
   CHECK(through_n == 0 && test_views_frost_last_n == 0);
+  through_n = 0;
+
+  // Raised smaller-vid view (VIEWSTACK: vid=3 painted first at z=3, vid=2 raised after it at z=4)
+  // selects vid=2 (highest z) rather than vid=3 (highest vid), unmounted holes (z <= 0) are ignored,
+  // and > MB_HOLES overflow checks exact intersection instead of marking distant glasses through.
+  int prev_frost_able = test_views_frost_able;
+  test_views_frost_able = 1;
+  test_views_z[3] = 3;
+  test_views_z[2] = 4;
+  test_views_z[9] = -1;
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 40, 20, 320, 100, 9, 0, 0, 0, MB_VIEW_TEX + 3);
+  add(&s, 40, 160, 320, 100, 9, 0, 0, 0, MB_VIEW_TEX + 2);
+  add(&s, 0, 0, 400, 300, 9, 0, 0, 0, MB_VIEW_TEX + 9);
+  frosted(&s, 0, 0, 400, 300, 12, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(through_n == 1 && is_through(-1) && test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 2);
+  through_n = 0;
+
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 0, 0, 120, 120, 9, 0, 0, 0, MB_VIEW_TEX + 9);
+  frosted(&s, 10, 10, 80, 80, 8, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(through_n == 0 && test_views_frost_last_n == 0);
+  through_n = 0;
+
+  // Past MB_HOLES (33 distant holes at top-left + 1 intersecting hole vid=60 at bottom-right + 1 unmounted intersecting hole vid=9):
+  // 16 distant non-intersecting glasses (tid=-2) must emit zero frosts and never evict the real intersecting glass (tid=-1).
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  for (int h = 0; h < MB_HOLES + 1; h++) add(&s, 0, 0, 10, 10, 9, 0, 0, 0, MB_VIEW_TEX + 10 + h);
+  add(&s, 300, 220, 60, 60, 9, 0, 0, 0, MB_VIEW_TEX + 60);
+  add(&s, 120, 120, 80, 80, 9, 0, 0, 0, MB_VIEW_TEX + 9);
+  for (int g = 0; g < MB_FROSTS; g++) frosted(&s, 130, 130, 40, 40, 4, -2);
+  frosted(&s, 305, 225, 50, 50, 4, -1);
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(!is_through(-2) && is_through(-1) && through_n == 1);
+  CHECK(test_views_frost_last_n == 1 && (int32_t)test_views_frost_last[15] == 60);
+  test_views_frost_able = prev_frost_able;
+  memset(test_views_z, 0, sizeof test_views_z);
   through_n = 0;
   // 5. frames with no hole: the frosts the last frame told let go of once, nothing asked after
   rw->had_frost = 1;

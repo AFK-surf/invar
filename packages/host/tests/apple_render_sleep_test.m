@@ -38,6 +38,7 @@ static int pump_main_until(int (^cond)(void), double ms) {
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
+int64_t mb_views_z(int32_t vid) { return vid > 0 ? (int64_t)vid : 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
 int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
