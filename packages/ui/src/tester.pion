@@ -1093,6 +1093,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_mesh_hook()
     hostapi::save_gpu3d_hooks()
     hostapi::save_mic_hooks()
+    hostapi::save_audio_out_hooks()
     hostapi::save_layer_read_hook()
     hostapi::save_layer_import_hooks()
     hostapi::save_tilt_hooks()

@@ -474,6 +474,7 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
 
 // Snapshot live fields only on save. A restore consumes the snapshot and releases its callbacks.
 struct SavedExtHooks {
+  mut audio_out : Option[Option[AudioOutHooks]]
   mut mic_hooks : Option[(MicHooks, MicPcmHook)]
   mut shader_hooks : Option[ShaderHooks]
   mut mesh_hook : Option[MeshHooks]
@@ -492,6 +493,7 @@ struct SavedExtHooks {
 }
 
 let saved_ext : SavedExtHooks = SavedExtHooks::{
+  audio_out: None,
   mic_hooks: None,
   shader_hooks: None,
   mesh_hook: None,
@@ -544,6 +546,7 @@ let render_log_hook : RenderLogHook = render_log_hook_noop()
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let gpu3d_hooks : Gpu3dHooks = gpu3d_hooks_noop()
+let audio_out_slot : AudioOutSlot = AudioOutSlot::{ hooks: None }
 let mic_hooks : MicHooks = mic_hooks_noop()
 let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
@@ -712,6 +715,47 @@ pub fn set_mic_hooks(
   mic_hooks.start = start
   mic_hooks.stop = stop
   mic_hooks.poll = poll
+}
+
+struct AudioOutSlot {
+  mut hooks : Option[AudioOutHooks]
+}
+
+struct AudioOutHooks {
+  supported : () -> Bool
+  open : (Int, Int, Int) -> Int
+  write : (Int, FixedArray[Float], Int, Int) -> Int
+  queued : (Int) -> Int
+  state : (Int) -> AudioOutState
+  resume : (Int) -> Unit
+  close : (Int) -> Unit
+}
+
+/// Positive handles belong to the opening host. Write borrows only until return.
+pub fn set_audio_out_hooks(
+  supported : () -> Bool,
+  open : (Int, Int, Int) -> Int,
+  write : (Int, FixedArray[Float], Int, Int) -> Int,
+  queued : (Int) -> Int,
+  state : (Int) -> AudioOutState,
+  resume : (Int) -> Unit,
+  close : (Int) -> Unit,
+) -> Unit {
+  audio_out_slot.hooks = Some(AudioOutHooks::{ supported, open, write, queued, state, resume, close })
+}
+
+pub fn reset_audio_out_hooks() -> Unit {
+  audio_out_slot.hooks = None
+}
+
+pub fn save_audio_out_hooks() -> Unit {
+  saved_ext.audio_out = Some(audio_out_slot.hooks)
+}
+
+pub fn restore_audio_out_hooks() -> Unit {
+  guard saved_ext.audio_out is Some(saved) else { return }
+  saved_ext.audio_out = None
+  audio_out_slot.hooks = saved
 }
 
 /// Installs the active microphone raw PCM16 (16 kHz mono LE) read hook alongside `set_mic_hooks`.
@@ -2480,6 +2524,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_mesh_hook()
   reset_gpu3d_hooks()
   reset_mic_hooks()
+  reset_audio_out_hooks()
   reset_layer_read_hook()
   reset_layer_import_hooks()
   reset_tilt_hooks()

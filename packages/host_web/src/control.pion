@@ -60,6 +60,8 @@ unsafe fn mb_web_st_h265_here() -> Int { dispatch_query(47, 0, 0) }
 unsafe fn mb_web_st_av1_here() -> Int { dispatch_query(48, 0, 0) }
 unsafe fn mb_web_st_feeds() -> Int { dispatch_query(49, 0, 0) }
 unsafe fn mb_web_st_audio_here() -> Int { dispatch_query(50, 0, 0) }
+// Older bridges ignore both arguments and return 0/1. Never send them a new opcode.
+unsafe fn web_audio_out_v1() -> Bool { dispatch_query(50, 1, 0) == 2 }
 unsafe fn mb_web_st_layers() -> Int { dispatch_query(51, 0, 0) }
 unsafe fn mb_web_tm_open(cols : Int, rows : Int) -> Int { dispatch_query(52, cols, rows) }
 unsafe fn mb_web_tm_modes(id : Int) -> Int { dispatch_query(53, id, 0) }
@@ -235,6 +237,9 @@ unsafe fn mb_web_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int {
   dispatch_buffer(18, doc, page, max_px, 0, 0, ptr_null(), 0)
 }
 unsafe fn mb_web_gpu_waits(out : Ptr) -> Int { dispatch_buffer(19, 0, 0, 0, 0, 0, out, 0) }
+unsafe fn web_audio_out(action : Int, id : Int) -> Int {
+  dispatch_buffer(20, action, id, 0, 0, 0, ptr_null(), 0)
+}
 
 extern "C" fn dispatch_output(op : Int, a : Int, b : Int, size : Double, out : Ptr) -> Unit = "mb_web_dispatch_output"
 

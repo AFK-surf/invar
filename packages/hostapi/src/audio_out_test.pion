@@ -1,0 +1,47 @@
+test "audio output binds its opening host and accepts only whole stereo frames" {
+  set_host_ext(HostExt::noop())
+  debug_assert(!audio_out_supported(), "absent")
+  debug_assert(AudioOut::open(48000, 2, 4) is None, "absent open")
+  let calls = FixedArray::make(3, 0)
+  set_audio_out_hooks(
+    fn() { true },
+    fn(rate, channels, capacity) {
+      debug_assert(rate == 48000 && channels == 2 && capacity == 4, "format")
+      7
+    },
+    fn(id, samples, start, count) {
+      debug_assert(id == 7 && start == 2 && count == 4 && samples[start] == 1.0f, "slice")
+      calls[0] += 1
+      1
+    },
+    fn(_) { 1 },
+    fn(_) { Running },
+    fn(_) { calls[1] += 1 },
+    fn(_) { calls[2] += 1 },
+  )
+  debug_assert(AudioOut::open(0, 2, 4) is None, "rate")
+  debug_assert(AudioOut::open(48000, 1, 4) is None, "channels")
+  debug_assert(AudioOut::open(48000, 2, 2147483647) is None, "capacity")
+  guard AudioOut::open(48000, 2, 4) is Some(out) else { panic("open") }
+  save_audio_out_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(!audio_out_supported(), "host reset")
+  let data = FixedArray::make(6, 1.0f)
+  debug_assert(out.write_floats(data, start=-2) == 0, "negative")
+  debug_assert(out.write_floats(data, start=1, count=2) == 0, "alignment")
+  debug_assert(out.write_floats(data, start=8) == 0, "past end")
+  debug_assert(out.write_floats(data, count=-2) == 0, "sentinel")
+  debug_assert(out.write_floats(data, count=3) == 0, "partial frame")
+  debug_assert(out.write_floats(data, start=2, count=2147483646) == 0, "overflow")
+  debug_assert(out.write_floats(data, start=2) == 1, "short write")
+  debug_assert(out.state() is Running && out.queued_frames() == 1, "live")
+  out.resume()
+  out.close()
+  out.close()
+  out.resume()
+  debug_assert(out.state() is Closed && out.queued_frames() == 0 && out.write_floats(data) == 0, "closed")
+  debug_assert(calls[0] == 1 && calls[1] == 1 && calls[2] == 1, "dispatch")
+  restore_audio_out_hooks()
+  debug_assert(audio_out_supported(), "restored")
+  reset_audio_out_hooks()
+}

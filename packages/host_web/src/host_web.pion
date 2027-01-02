@@ -1085,6 +1085,33 @@ fn web_ws_host() -> hostapi::WsHost {
 pub fn install() -> Unit {
   hostapi::set_host(web_host())
   hostapi::set_host_ext(web_host_ext())
+  if unsafe { web_audio_out_v1() } {
+    hostapi::set_audio_out_hooks(
+      fn() { unsafe { web_audio_out_v1() } },
+      fn(rate, channels, capacity) {
+        unsafe { dispatch_buffer(20, 0, rate, channels, capacity, 0, ptr_null(), 0) }
+      },
+      fn(id, samples, start, count) {
+        let frames = unsafe {
+          let ptr = ptr_offset(array_data_ptr(samples), start.to_int64() * 4L)
+          dispatch_buffer(20, 1, id, 0, 0, 0, ptr, count)
+        }
+        let _ = samples.length()
+        frames
+      },
+      fn(id) { unsafe { web_audio_out(2, id) } },
+      fn(id) {
+        match unsafe { web_audio_out(3, id) } {
+          0 => hostapi::AudioOutState::Initializing
+          1 => hostapi::AudioOutState::Suspended
+          2 => hostapi::AudioOutState::Running
+          _ => hostapi::AudioOutState::Failed
+        }
+      },
+      fn(id) { let _ = unsafe { web_audio_out(4, id) } },
+      fn(id) { let _ = unsafe { web_audio_out(5, id) } },
+    )
+  }
   hostapi::set_shader_hooks(
     fn(id : Int, _msl : String, glsl : String, _hlsl : String) -> Bool {
       unsafe { web_shader_create(id, str_data_ptr(glsl), glsl.length().to_int64()) } != 0

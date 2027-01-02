@@ -1,11 +1,96 @@
 // Regression tests for WebCodecs VideoDecoder error handling, lazy keyframe restart,
 // broken-event coalescing, and O(1) event queue draining in web/host.js.
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 import { createPionRuntime } from '../web/pion_wasm_rt_web.mjs';
+
+test('stereo output: bounded writes, silence, wrap, failure and close during load', async t => {
+  const memory = new WebAssembly.Memory({ initial: 16 });
+  const { bridge } = attachHostBridge(createPionRuntime({ memory }));
+  const samples = new Float32Array(memory.buffer, 32, 8);
+  const call = (action, id, length = 8) =>
+    bridge.mb_web_dispatch_buffer(20, action, id, 2, 3, 0, 32, length);
+  let processor, closed = 0, mode = 'ok', nodes = 0;
+  const replace = (key, value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  };
+  replace('AudioContext', class {
+    state = 'suspended';
+    sampleRate = 48000;
+    async resume() { this.state = 'running'; }
+    async close() { closed++; }
+    get audioWorklet() {
+      return { async addModule(url) {
+        if (mode === 'reject') throw new Error('blocked');
+        const source = await resolveObjectURL(url).text();
+        vm.runInNewContext(source, {
+          AudioWorkletProcessor: class { port = {}; },
+          registerProcessor(_, Processor) { processor = Processor; },
+        });
+      } };
+    }
+  });
+  assert.equal(bridge.mb_web_dispatch_query(50, 0, 0), 1);
+  assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 0);
+  let render;
+  replace('AudioWorkletNode', class {
+    constructor(_, optionsName, options) {
+      nodes++;
+      const p = new processor(options);
+      const port = this.port = { close() {} };
+      port.postMessage = (data, transfer) => p.port.onmessage({ data: structuredClone(data, { transfer }) });
+      p.port.postMessage = (data, transfer) => port.onmessage({ data: structuredClone(data, { transfer }) });
+      render = n => {
+        const out = [new Float32Array(n).fill(9), new Float32Array(n).fill(9)];
+        p.process([], [out]);
+        return out.map(channel => [...channel]);
+      };
+    }
+    connect() {}
+    disconnect() {}
+  });
+  assert.equal(bridge.mb_web_dispatch_query(50, 1, 0), 2);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  for (const isolated of [true, false]) {
+    replace('crossOriginIsolated', isolated);
+    const id = call(0, 48000);
+    assert.equal(call(3, id), 0);
+    assert.equal(call(1, id), 0);
+    await tick();
+    assert.equal(call(3, id), 1);
+    call(4, id);
+    assert.equal(call(3, id), 2);
+    samples.set([1, -1, 2, -2, 3, -3, 4, -4]);
+    assert.equal(call(1, id), 3);
+    samples.fill(0);
+    assert.equal(call(1, id), 0);
+    assert.equal(call(2, id), 3);
+    assert.deepEqual(render(2), [[1, 2], [-1, -2]]);
+    assert.deepEqual(render(2), [[3, 0], [-3, 0]]);
+    assert.equal(call(2, id), 0);
+    samples.set([5, -5, 6, -6]);
+    assert.equal(call(1, id, 4), 2);
+    assert.deepEqual(render(3), [[5, 6, 0], [-5, -6, 0]]);
+    call(5, id);
+    call(5, id);
+  }
+  call(5, call(0, 48000));
+  await tick();
+  assert.equal(nodes, 2);
+  mode = 'reject';
+  const failed = call(0, 48000);
+  await tick();
+  assert.equal(call(3, failed), 3);
+  assert.equal(call(1, failed), 0);
+  call(5, failed);
+  assert.equal(closed, 4);
+});
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const AVCC = [1, 0x64, 0x00, 0x2a];

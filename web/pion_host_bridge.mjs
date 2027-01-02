@@ -126,6 +126,157 @@ function a11yMorePut(el, flags) {
   }
 }
 
+// The processor never calls into Wasm. In isolated pages each end owns one
+// cursor (one spare frame distinguishes full from empty). Else every packet
+// stays charged to the producer until its last frame has been consumed.
+const audioOutSource = `
+class AudioOutProcessor extends AudioWorkletProcessor {
+  constructor({processorOptions: {shared}}) {
+    super();
+    if (shared) {
+      this.cursor = new Int32Array(shared, 0, 2);
+      this.ring = new Float32Array(shared, 8);
+    } else {
+      this.blocks = [];
+      this.offset = 0;
+      this.port.onmessage = ({data}) => this.blocks.push(data);
+    }
+  }
+  process(_, outputs) {
+    const left = outputs[0][0], right = outputs[0][1];
+    let i = 0;
+    if (this.cursor) {
+      let read = Atomics.load(this.cursor, 0);
+      const write = Atomics.load(this.cursor, 1);
+      while (read !== write && i < left.length) {
+        left[i] = this.ring[read++];
+        right[i++] = this.ring[read++];
+        if (read === this.ring.length) read = 0;
+      }
+      Atomics.store(this.cursor, 0, read);
+    } else {
+      while (this.blocks.length && i < left.length) {
+        const block = this.blocks[0];
+        while (this.offset < block.length && i < left.length) {
+          left[i] = block.samples[this.offset++];
+          right[i++] = block.samples[this.offset++];
+        }
+        if (this.offset === block.length) {
+          this.offset = 0;
+          this.blocks.shift();
+          this.port.postMessage(block, [block.samples.buffer]);
+        }
+      }
+    }
+    left.fill(0, i);
+    right.fill(0, i);
+    return true;
+  }
+}
+registerProcessor("invar-audio-out", AudioOutProcessor);`;
+
+function audioOutSupported() {
+  return typeof AudioContext === "function" && "audioWorklet" in AudioContext.prototype
+    && typeof AudioWorkletNode === "function" && typeof Blob === "function"
+    && typeof URL?.createObjectURL === "function";
+}
+
+function openAudioOut(rate, capacity) {
+  let ctx, node, url, cursor, ring;
+  const pool = [];
+  let pending = 0;
+  const revoke = () => {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+  };
+  const resume = () => {
+    if (ctx && ctx.state !== "running") ctx.resume().catch(() => {
+      if (ctx?.state === "closed") close();
+    });
+  };
+  const close = () => {
+    if (!ctx) return;
+    globalThis.removeEventListener?.("pointerup", resume, true);
+    globalThis.removeEventListener?.("keydown", resume, true);
+    revoke();
+    if (node) {
+      node.onprocessorerror = node.port.onmessage = null;
+      node.port.close();
+      node.disconnect();
+    }
+    if (ctx.state !== "closed") ctx.close().catch(() => {});
+    ctx = node = ring = cursor = null;
+    pending = pool.length = 0;
+  };
+  try {
+    ctx = new AudioContext({ sampleRate: rate, latencyHint: "interactive" });
+    if (ctx.sampleRate !== rate) {
+      close();
+      return null;
+    }
+    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer === "function") {
+      const shared = new SharedArrayBuffer(8 + (capacity + 1) * 8);
+      cursor = new Int32Array(shared, 0, 2);
+      ring = new Float32Array(shared, 8);
+    } else {
+      const size = Math.min(1024, capacity);
+      for (let i = 0; i < Math.max(8, Math.ceil(capacity / size)); i++) {
+        pool.push({ samples: new Float32Array(size * 2), length: 0 });
+      }
+    }
+    globalThis.addEventListener?.("pointerup", resume, true);
+    globalThis.addEventListener?.("keydown", resume, true);
+    url = URL.createObjectURL(new Blob([audioOutSource], { type: "text/javascript" }));
+    ctx.audioWorklet.addModule(url).then(() => {
+      revoke();
+      if (!ctx) return;
+      node = new AudioWorkletNode(ctx, "invar-audio-out", {
+        numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+        processorOptions: { shared: ring?.buffer },
+      });
+      node.onprocessorerror = close;
+      if (!ring) node.port.onmessage = ({data}) => {
+        if (!ctx) return;
+        pending -= data.length / 2;
+        pool.push(data);
+      };
+      node.connect(ctx.destination);
+    }).catch(close);
+  } catch {
+    close();
+    return null;
+  }
+  const queued = () => cursor
+    ? (Atomics.load(cursor, 1) - Atomics.load(cursor, 0) + ring.length) % ring.length / 2
+    : pending;
+  return {
+    close, resume, queued,
+    state: () => !ctx || ctx.state === "closed" ? 3 : !node ? 0 : ctx.state === "running" ? 2 : 1,
+    write(src) {
+      if (!node || ctx.state === "closed") return 0;
+      const n = Math.min(src.length, (capacity - queued()) * 2);
+      if (ring) {
+        let write = Atomics.load(cursor, 1);
+        for (let i = 0; i < n; i++) {
+          ring[write++] = src[i];
+          if (write === ring.length) write = 0;
+        }
+        Atomics.store(cursor, 1, write);
+        return n / 2;
+      }
+      let i = 0;
+      while (i < n && pool.length) {
+        const block = pool.pop();
+        block.length = Math.min(n - i, block.samples.length);
+        for (let j = 0; j < block.length; j++) block.samples[j] = src[i++];
+        pending += block.length / 2;
+        node.port.postMessage(block, [block.samples.buffer]);
+      }
+      return i / 2;
+    },
+  };
+}
+
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
   // ---- fail-stop: an instance that threw runs nothing again ----
@@ -188,6 +339,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
   const guarded = new WeakMap();
   const markStopped = (error) => {
     if (!dead) dead = { error: error || new Error("host stopped") };
+    for (const output of audioOutputs.values()) output.close();
+    audioOutputs.clear();
     try { clearClipImagePending(); } catch {}
     try { clearBridgeFontScale(); } catch {}
     lastHangLogMs = -Infinity;
@@ -1261,6 +1414,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
   }
 
   // WebAudio PCM playback per stream id
+  const audioOutputs = new Map();
+  let nextAudioOutput = 1;
   const audioStreams = new Map();
   function getAudioStream(id) {
     let s = audioStreams.get(id);
@@ -1466,7 +1621,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 47: return bridge.mb_web_st_h265_here();
         case 48: return bridge.mb_web_st_av1_here();
         case 49: return bridge.mb_web_st_feeds();
-        case 50: return bridge.mb_web_st_audio_here();
+        case 50: return a === 1 ? (!dead && audioOutSupported() ? 2 : 0) : bridge.mb_web_st_audio_here();
         case 51: return bridge.mb_web_st_layers();
         case 52: return bridge.mb_web_tm_open(a, b);
         case 53: return bridge.mb_web_tm_modes(a);
@@ -1605,6 +1760,27 @@ export function attachHostBridge(rt, perfHooks = {}) {
         case 17: return bridge.mb_web_image_pixels(a, data, len);
         case 18: return bridge.mb_web_pdf_page_load(a, b, c);
         case 19: return bridge.mb_web_gpu_waits(data);
+        case 20: {
+          if (a === 0) {
+            if (dead || !audioOutSupported() || b <= 0 || c !== 2 || d <= 0 || d > 1048576) return 0;
+            const out = openAudioOut(b, d);
+            if (!out) return 0;
+            const id = nextAudioOutput++;
+            audioOutputs.set(id, out);
+            return id;
+          }
+          const out = audioOutputs.get(b);
+          if (!out) return a === 3 ? 3 : 0;
+          if (a === 1) return len > 0 && !(len % 2) ? out.write(f32View(data, len)) : 0;
+          if (a === 2) return out.queued();
+          if (a === 3) return out.state();
+          if (a === 4) out.resume();
+          if (a === 5) {
+            audioOutputs.delete(b);
+            out.close();
+          }
+          return 0;
+        }
         default: throw new RangeError(`mb_web_dispatch_buffer: unknown opcode ${op}`);
       }
     },

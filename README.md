@@ -48,6 +48,8 @@ scope(world, fn(s : Scope) -> Unit {
 
 Web 发布时可用 `invar web build --no-auto-tools --precompress`，避免因机器上恰好安装了工具而改变产物。此时只生成 gzip 压缩副本，跳过 Brotli。需要优化时，把 `PION_WASM_OPT` 和 `INVAR_ESBUILD` 分别设为固定版本的可执行文件绝对路径。省略该选项时仍按原有规则自动探测工具。
 
+**可选 PCM 输出**：先问 `hostapi::audio_out_supported()`，再用 `hostapi::AudioOut::open(48000, 2, 2048)` 请求 48 kHz、容量 2048 帧的交错立体声。旧桥与未安装输出钩子的原生宿主返回 `None`。Web 需要安全上下文、AudioWorklet 和允许加载 Blob 模块的 CSP；跨源隔离时使用共享环形缓冲，否则使用有界消息队列。`Initializing` 时写入返回 0，`Suspended` 时可在用户手势内调用 `resume()`。`write_floats` 的 `start` 和 `count` 按 Float 元素计，返回已接收的**帧数**，短写后按返回值的两倍推进偏移。`queued_frames()` 包含尚未确认消费的帧。用完或进入 `Failed` 后调用 `close()`。
+
 iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](https://developer.apple.com/documentation/bundleresources/information-property-list/uiapplicationsupportsindirectinputevents) 配置。设为 `YES` 时，UIKit 将鼠标或触控板的按键事件标为 `UITouchTypeIndirectPointer`，宿主按鼠标处理。设为 `NO` 时，UIKit 按直接触摸兼容派发，宿主无法据此区分指针和手指。应用未声明该键时，iOS 17 及以后默认开启，此前默认关闭。
 
 ---
