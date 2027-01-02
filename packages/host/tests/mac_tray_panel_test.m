@@ -17,6 +17,7 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <execinfo.h>
 #include <math.h>
@@ -13633,6 +13634,18 @@ static uint64_t test_tray_place_now_ns(void) { return test_tray_place_clock_ns; 
 @property(nonatomic) CGFloat backingScaleFactor;
 @end
 @implementation MockTrayPlaceScreen
+- (NSScreen *)realFallbackScreen {
+  return [NSScreen mainScreen] ?: NSScreen.screens.firstObject;
+}
+- (id)forwardingTargetForSelector:(SEL)sel {
+  NSScreen *real = [self realFallbackScreen];
+  if (real && [real respondsToSelector:sel]) return real;
+  return [super forwardingTargetForSelector:sel];
+}
+- (BOOL)respondsToSelector:(SEL)sel {
+  NSScreen *real = [self realFallbackScreen];
+  return [super respondsToSelector:sel] || (real != nil && [real respondsToSelector:sel]);
+}
 @end
 
 @interface MockTrayPlaceWindow : NSWindow
@@ -13641,7 +13654,7 @@ static uint64_t test_tray_place_now_ns(void) { return test_tray_place_clock_ns; 
 @end
 @implementation MockTrayPlaceWindow
 - (NSRect)frame { return self.mockFrame; }
-- (NSScreen *)screen { return (NSScreen *)self.mockScreen; }
+- (NSScreen *)screen { return self.mockScreen ? (NSScreen *)self.mockScreen : [super screen]; }
 - (NSRect)convertRectToScreen:(NSRect)rect {
   return NSOffsetRect(rect, self.mockFrame.origin.x, self.mockFrame.origin.y);
 }
@@ -13831,10 +13844,38 @@ static void test_mac_tray_place_resize_anchor(void) {
   CHECK(!tray_resize_pending && tray_resize_in_progress == 0);
   [btn removeFromSuperview];
   [win.contentView addSubview:btn];
+  win2.mockScreen = nil;
   [win2 close];
+
+  // 10. AppKit screen-change notifications (e.g., _reactToDockChanged -> _screenChanged:) query private
+  //     NSScreen selectors such as _screenNumber on win.screen; mockScreen must forward safely.
+  NSScreen *real_sc = [NSScreen mainScreen] ?: NSScreen.screens.firstObject;
+  SEL screen_changed_sel = NSSelectorFromString(@"_screenChanged:");
+  SEL screen_number_sel = NSSelectorFromString(@"_screenNumber");
+  if ((real_sc && [real_sc respondsToSelector:screen_number_sel]) ||
+      [win respondsToSelector:screen_changed_sel]) {
+    NSException *caught = nil;
+    @try {
+      if ([win respondsToSelector:screen_changed_sel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(win, screen_changed_sel, nil);
+      }
+      if (real_sc && [real_sc respondsToSelector:screen_number_sel]) {
+        ((NSInteger (*)(id, SEL))objc_msgSend)(win.screen, screen_number_sel);
+      }
+    } @catch (NSException *ex) {
+      caught = ex;
+    }
+    if (caught) {
+      fprintf(stderr, "mac_tray_panel: screen change raised %s: %s\n",
+              caught.name.UTF8String, caught.reason.UTF8String);
+    }
+    CHECK(caught == nil);
+  }
 
   tray_resize_clear();
   tray_place_now_ns_fn = saved_now;
+  [btn removeFromSuperview];
+  win.mockScreen = nil;
   [win close];
   if (before == failed) printf("mac_tray_panel: tray_read_place resize anchor ok\n");
 }
