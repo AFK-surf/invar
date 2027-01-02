@@ -860,8 +860,16 @@
   let idlePrewarmWaitAhead = false;
   let idlePrewarmWaitTimer = 0;
   let idleGlyphCacheOnly = false;
+  H.audioOutStops = new Set();
+  function stopAudioOutputs() {
+    const stops = H.audioOutStops;
+    if (!stops) return;
+    H.audioOutStops = null;
+    for (const close of stops) close();
+  }
   H.stop = () => {
     stopped = true;
+    stopAudioOutputs();
     contextLoser = null;
     if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
     if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
@@ -23632,7 +23640,11 @@ void main() {
   };
   H.benchMode = () => Number(params.get('bench') || 0);
   // the app's end: no frame after it (a page cannot close itself; whoever drives it reads __done)
-  H.exit = (code) => { window.__done = code; document.title = 'DONE ' + code; };
+  H.exit = (code) => {
+    window.__done = code;
+    stopAudioOutputs();
+    document.title = 'DONE ' + code;
+  };
   H.eventTime = () => evT;
   // The page's media queries the host reads as each frame begins (the system's dark, reduced motion and transparency,
   // contrast; what pointing devices the machine has): each one's MediaQueryList made once, as its change is listened

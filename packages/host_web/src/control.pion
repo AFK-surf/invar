@@ -235,6 +235,9 @@ unsafe fn mb_web_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int {
   dispatch_buffer(18, doc, page, max_px, 0, 0, ptr_null(), 0)
 }
 unsafe fn mb_web_gpu_waits(out : Ptr) -> Int { dispatch_buffer(19, 0, 0, 0, 0, 0, out, 0) }
+unsafe fn web_audio_out(action : Int, rate_or_id : Int, channels : Int, capacity : Int, data : Ptr, count : Int) -> Int {
+  dispatch_buffer(20, action, rate_or_id, channels, capacity, 0, data, count)
+}
 
 extern "C" fn dispatch_output(op : Int, a : Int, b : Int, size : Double, out : Ptr) -> Unit = "mb_web_dispatch_output"
 

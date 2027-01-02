@@ -1,0 +1,66 @@
+pub enum AudioOutState {
+  Initializing
+  Suspended
+  Running
+  Failed
+  Closed
+}
+
+/// Single-producer output. Close explicitly, including after asynchronous failure.
+pub struct AudioOut {
+  priv hooks : AudioOutHooks
+  priv mut id : Int
+}
+
+/// A capability probe, not a guarantee of device access or autoplay permission.
+pub fn audio_out_supported() -> Bool {
+  guard audio_out_slot.hooks is Some(h) else { return false }
+  (h.supported)()
+}
+
+/// Interleaved stereo F32 at the requested rate in Hz. Capacity is in frames.
+pub fn AudioOut::open(rate : Int, channels : Int, buffer_frames : Int) -> Option[AudioOut] {
+  guard rate > 0 && channels == 2 && buffer_frames > 0 && buffer_frames <= 1048576 else { return None }
+  guard audio_out_slot.hooks is Some(h) else { return None }
+  guard (h.supported)() else { return None }
+  let id = (h.open)(rate, channels, buffer_frames)
+  guard id > 0 else { return None }
+  Some(AudioOut::{ hooks: h, id })
+}
+
+/// Offsets and lengths count floats; -1 means the remainder. Returns whole
+/// frames accepted without blocking. Retry the unwritten suffix on a short write.
+pub fn AudioOut::write_floats(
+  self : AudioOut,
+  samples : FixedArray[Float],
+  start~ : Int = 0,
+  count~ : Int = -1,
+) -> Int {
+  guard self.id > 0 && start >= 0 && start <= samples.length() && start % 2 == 0 else { return 0 }
+  let left = samples.length() - start
+  let n = if count == -1 { left } else { count }
+  guard n > 0 && n <= left && n % 2 == 0 else { return 0 }
+  (self.hooks.write)(self.id, samples, start, n)
+}
+
+/// May include frames consumed but not yet acknowledged by the audio thread.
+pub fn AudioOut::queued_frames(self : AudioOut) -> Int {
+  if self.id == 0 { 0 } else { (self.hooks.queued)(self.id) }
+}
+
+pub fn AudioOut::state(self : AudioOut) -> AudioOutState {
+  if self.id == 0 { AudioOutState::Closed } else { (self.hooks.state)(self.id) }
+}
+
+/// Request playback from a user gesture. Check state for asynchronous completion.
+pub fn AudioOut::resume(self : AudioOut) -> Unit {
+  if self.id > 0 { (self.hooks.resume)(self.id) }
+}
+
+pub fn AudioOut::close(self : AudioOut) -> Unit {
+  let id = self.id
+  if id > 0 {
+    self.id = 0
+    (self.hooks.close)(id)
+  }
+}
