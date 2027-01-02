@@ -1,0 +1,563 @@
+// Differential tests verifying Tester::has_pending, single next_due() in frame_as_host,
+// exact O(1) quiet grid jumping in Tester::host_frames_over / Tester::run_for / Tester::run_as_host,
+// and equivalence with naive tick-by-tick frame_as_host() loops.
+
+import "signals"
+import "view"
+
+fn fah_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("frame_as_host_fast_test failed: " + msg)
+  }
+}
+
+fn fah_naive_host_frames_over(t : Tester, ms : Double) -> Int {
+  let mut drew = 0
+  let end = t.fake.time + ms
+  while t.fake.time < end {
+    if t.frame_as_host() {
+      drew = drew + 1
+    }
+  }
+  drew
+}
+
+fn fah_naive_run_for_host(t : Tester, ms : Double) -> Unit {
+  let end = t.on_grid(t.fake.time + ms)
+  while t.fake.time < end - 1.0e-9 {
+    t.frame_as_host() |> ignore
+  }
+  if ms > 0.0 && end > t.fake.time + 1.0e-9 {
+    t.clock_frame()
+  }
+}
+
+fn fah_naive_run_as_host(t : Tester, ms : Double, skip_unasked : Bool) -> Unit {
+  let end = t.on_grid(t.fake.time + ms)
+  let mut on = t.fake.frames_on
+  let mut first = true
+  while t.fake.time < end - 1.0e-9 {
+    let next = t.tick_after(t.fake.time)
+    let woken = t.fake.wake >= 0.0 && t.fake.wake <= next + 1.0e-9
+    let asked = if first {
+      t.wanted_after() == 0.0 || woken
+    } else {
+      t.fake.wanted() || t.fake.clock_frame_wanted || t.fake.frames_on != on || woken
+    }
+    first = false
+    if woken {
+      t.fake.wake = -1.0
+    }
+    on = t.fake.frames_on
+    if skip_unasked && !asked {
+      t.fake.time = next
+      continue
+    }
+    host_asked_next.v = asked
+    t.frame_at(next)
+  }
+}
+
+fn fah_assert_same_state(
+  label : String,
+  fast_drew : Int,
+  ref_drew : Int,
+  fast_bits : Int64,
+  ref_bits : Int64,
+  fast_inst : Array[Float],
+  ref_inst : Array[Float],
+  fast_scroll : Int,
+  ref_scroll : Int,
+  fast_corner : Int,
+  ref_corner : Int,
+  fast_words : Int,
+  ref_words : Int,
+) -> Unit {
+  fah_check(fast_drew == ref_drew, "\{label}: drew fast=\{fast_drew} ref=\{ref_drew}")
+  fah_check(fast_bits == ref_bits, "\{label}: time bits fast=\{fast_bits} ref=\{ref_bits}")
+  fah_check(fast_inst.length() == ref_inst.length(), "\{label}: inst len fast=\{fast_inst.length()} ref=\{ref_inst.length()}")
+  for i in 0..<fast_inst.length() {
+    fah_check(fast_inst[i].to_bits() == ref_inst[i].to_bits(), "\{label}: inst[\{i}] mismatch")
+  }
+  fah_check(fast_scroll == ref_scroll, "\{label}: scroll faults fast=\{fast_scroll} ref=\{ref_scroll}")
+  fah_check(fast_corner == ref_corner, "\{label}: corner faults fast=\{fast_corner} ref=\{ref_corner}")
+  fah_check(fast_words == ref_words, "\{label}: words faults fast=\{fast_words} ref=\{ref_words}")
+}
+
+fn fah_assert_host_frames_eq(fast : Array[HostFrame], ref_fs : Array[HostFrame], label : String) -> Unit {
+  fah_check(fast.length() == ref_fs.length(), "\{label}: host_frames len fast=\{fast.length()} ref=\{ref_fs.length()}")
+  for i in 0..<fast.length() {
+    let a = fast[i]
+    let b = ref_fs[i]
+    fah_check(a.at.to_bits() == b.at.to_bits(), "\{label}: host_frames[\{i}].at mismatch")
+    fah_check(a.asked == b.asked, "\{label}: host_frames[\{i}].asked mismatch")
+    fah_check(a.changed == b.changed, "\{label}: host_frames[\{i}].changed mismatch")
+  }
+}
+
+fn fah_idle_tester(period : Double, origin : Double) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().box(fn(card) {
+      card.size(80.0, 40.0).ground(0x3366CCFFL)
+      card.words("Idle", look=view::words_plain)
+    })
+  }, w=320.0, h=240.0, time=origin)
+  t.set_frame_period(period)
+  t.origin = origin
+  t.frame()
+  t.run_for(100.0)
+  t
+}
+
+test "frame_as_host_fast: pure idle differential across rates, origins, and durations" {
+  let periods = [1000.0 / 60.0, 1000.0 / 120.0, 1000.0 / 240.0, 10.0, 7.3]
+  let origins = [0.0, 13.75, 100000.25]
+  let spans = [0.0, 1.0, 500.0, 1000.0, 2000.0, 503.456]
+  for period in periods {
+    for origin in origins {
+      for ms in spans {
+        let label = "idle p=\{period} o=\{origin} ms=\{ms}"
+        let t_fast = fah_idle_tester(period, origin)
+        let fast_drew = t_fast.host_frames_over(ms)
+        let fast_bits = t_fast.time().to_bits()
+        let fast_inst = t_fast.presented_instances()
+        let fast_s = t_fast.scroll_faults().length()
+        let fast_c = t_fast.corner_faults().length()
+        let fast_w = t_fast.words_over_faults().length()
+        t_fast.dispose()
+
+        let t_ref = fah_idle_tester(period, origin)
+        let ref_drew = fah_naive_host_frames_over(t_ref, ms)
+        let ref_bits = t_ref.time().to_bits()
+        let ref_inst = t_ref.presented_instances()
+        let ref_s = t_ref.scroll_faults().length()
+        let ref_c = t_ref.corner_faults().length()
+        let ref_w = t_ref.words_over_faults().length()
+        t_ref.dispose()
+
+        fah_assert_same_state(label, fast_drew, ref_drew, fast_bits, ref_bits, fast_inst, ref_inst, fast_s, ref_s, fast_c, ref_c, fast_w, ref_w)
+      }
+    }
+  }
+}
+
+test "frame_as_host_fast: run_for host_frames differential matches naive loop" {
+  let periods = [1000.0 / 60.0, 1000.0 / 120.0, 1000.0 / 240.0]
+  let spans = [0.0, 4.0, 500.0, 1000.0, 2000.0, 333.7]
+  for period in periods {
+    for ms in spans {
+      let label = "run_for p=\{period} ms=\{ms}"
+      let t_fast = fah_idle_tester(period, 17.5)
+      t_fast.run_for(ms)
+      let fast_bits = t_fast.time().to_bits()
+      let fast_inst = t_fast.presented_instances()
+      let fast_s = t_fast.scroll_faults().length()
+      let fast_c = t_fast.corner_faults().length()
+      let fast_w = t_fast.words_over_faults().length()
+      t_fast.dispose()
+
+      let t_ref = fah_idle_tester(period, 17.5)
+      fah_naive_run_for_host(t_ref, ms)
+      let ref_bits = t_ref.time().to_bits()
+      let ref_inst = t_ref.presented_instances()
+      let ref_s = t_ref.scroll_faults().length()
+      let ref_c = t_ref.corner_faults().length()
+      let ref_w = t_ref.words_over_faults().length()
+      t_ref.dispose()
+
+      fah_assert_same_state(label, 0, 0, fast_bits, ref_bits, fast_inst, ref_inst, fast_s, ref_s, fast_c, ref_c, fast_w, ref_w)
+    }
+  }
+}
+
+test "frame_as_host_fast: has_pending matches pending().is_empty() and blocks quiet skip" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().box(fn(card) {
+      card.size(80.0, 40.0).ground(0x3366CCFFL)
+    })
+  }, w=320.0, h=240.0, time=0.0, finish=false)
+  t.set_frame_period(1000.0 / 240.0)
+  t.frame()
+  fah_check(!t.has_pending() && t.pending().is_empty(), "initially empty")
+
+  // Resolved and failed images must not be considered pending.
+  t.fake.images.set(10, FakeImage::{ state: 1, w: 8.0, h: 8.0, ow: 8.0, oh: 8.0 })
+  t.fake.images.set(11, FakeImage::{ state: -1, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  fah_check(!t.has_pending() && t.pending().is_empty(), "done/failed images not pending")
+
+  // Pending image must report true and prevent frame_as_host from skipping.
+  t.fake.images.set(12, FakeImage::{ state: 0, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  fah_check(t.has_pending() && !t.pending().is_empty(), "state==0 image is pending")
+  fah_check(t.frame_as_host(), "pending image must not skip as quiet")
+  t.fake.images.set(12, FakeImage::{ state: 1, w: 8.0, h: 8.0, ow: 8.0, oh: 8.0 })
+  fah_check(!t.has_pending() && t.pending().is_empty(), "resolved image clears pending")
+
+  // Pending native view must report true and prevent skipping.
+  t.fake.view_ids = 2
+  t.fake.view_ready.set(1, 1)
+  fah_check(t.has_pending() && !t.pending().is_empty(), "unready native view 2 is pending")
+  fah_check(t.frame_as_host(), "pending native view must not skip as quiet")
+  t.fake.view_ready.set(2, 1)
+  fah_check(!t.has_pending() && t.pending().is_empty(), "all native views ready")
+  t.dispose()
+}
+
+test "frame_as_host_fast: fx timer wakes at exact tick" {
+  let build = fn(fired : signals::Ref[Bool]) -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().box(fn(card) {
+        card.size(80.0, 40.0).ground(0x3366CCFFL)
+      })
+    }, w=320.0, h=240.0, time=0.0)
+    t.set_frame_period(1000.0 / 240.0)
+    t.frame()
+    let _ = t
+    fx.v.after(250, fn() { fired.v = true }, who="test")
+    t
+  }
+  let fired_fast = signals::ref_new(false)
+  let t_fast = build(fired_fast)
+  let fast_drew = t_fast.host_frames_over(600.0)
+  let fast_bits = t_fast.time().to_bits()
+  let fast_inst = t_fast.presented_instances()
+  let fast_s = t_fast.scroll_faults().length()
+  let fast_c = t_fast.corner_faults().length()
+  let fast_w = t_fast.words_over_faults().length()
+  t_fast.dispose()
+
+  let fired_ref = signals::ref_new(false)
+  let t_ref = build(fired_ref)
+  let ref_drew = fah_naive_host_frames_over(t_ref, 600.0)
+  let ref_bits = t_ref.time().to_bits()
+  let ref_inst = t_ref.presented_instances()
+  let ref_s = t_ref.scroll_faults().length()
+  let ref_c = t_ref.corner_faults().length()
+  let ref_w = t_ref.words_over_faults().length()
+  t_ref.dispose()
+
+  fah_check(fired_fast.v == fired_ref.v && fired_fast.v, "fx timer must fire")
+  fah_check(fast_drew > 0, "fx timer must draw at least one frame")
+  fah_assert_same_state("fx_timer", fast_drew, ref_drew, fast_bits, ref_bits, fast_inst, ref_inst, fast_s, ref_s, fast_c, ref_c, fast_w, ref_w)
+}
+
+test "frame_as_host_fast: Ctx wake_in and tree at_moment wake identically" {
+  let make_legacy = fn(woke : signals::Ref[Int]) -> Tester {
+    let once = signals::ref_new(false)
+    let t = Tester::new(fn(c : Ctx) {
+      if !once.v {
+        once.v = true
+        c.wake_in(180.0)
+      } else {
+        woke.v += 1
+      }
+      c.box(fn() { () }, bg=0x3366CCFFL)
+    }, w=200.0, h=160.0, time=0.0)
+    t.set_frame_period(1000.0 / 120.0)
+    t.frame()
+    t
+  }
+  let w_fast = signals::ref_new(0)
+  let t_fast = make_legacy(w_fast)
+  let fast_drew = t_fast.host_frames_over(500.0)
+  let fast_bits = t_fast.time().to_bits()
+  let fast_inst = t_fast.presented_instances()
+  let fast_s = t_fast.scroll_faults().length()
+  let fast_c = t_fast.corner_faults().length()
+  let fast_w = t_fast.words_over_faults().length()
+  t_fast.dispose()
+
+  let w_ref = signals::ref_new(0)
+  let t_ref = make_legacy(w_ref)
+  let ref_drew = fah_naive_host_frames_over(t_ref, 500.0)
+  let ref_bits = t_ref.time().to_bits()
+  let ref_inst = t_ref.presented_instances()
+  let ref_s = t_ref.scroll_faults().length()
+  let ref_c = t_ref.corner_faults().length()
+  let ref_w = t_ref.words_over_faults().length()
+  t_ref.dispose()
+
+  fah_check(w_fast.v == w_ref.v && w_fast.v >= 1, "legacy wake_in fired")
+  fah_assert_same_state("wake_in", fast_drew, ref_drew, fast_bits, ref_bits, fast_inst, ref_inst, fast_s, ref_s, fast_c, ref_c, fast_w, ref_w)
+
+  let make_tree = fn(done : signals::Ref[Bool]) -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      let at = root.cause_at()
+      let _ = root.at_moment(at + 200.0, fn() { done.v = true })
+      root.fill().box(fn(card) { card.size(40.0, 40.0).ground(0x3366CCFFL) })
+    }, w=200.0, h=160.0, time=0.0)
+    t.set_frame_period(1000.0 / 240.0)
+    t.frame()
+    t
+  }
+  let d_fast = signals::ref_new(false)
+  let tf = make_tree(d_fast)
+  let fd = tf.host_frames_over(500.0)
+  let fb = tf.time().to_bits()
+  let fi = tf.presented_instances()
+  let fs = tf.scroll_faults().length()
+  let fc = tf.corner_faults().length()
+  let fw = tf.words_over_faults().length()
+  tf.dispose()
+
+  let d_ref = signals::ref_new(false)
+  let tr = make_tree(d_ref)
+  let rd = fah_naive_host_frames_over(tr, 500.0)
+  let rb = tr.time().to_bits()
+  let ri = tr.presented_instances()
+  let rs = tr.scroll_faults().length()
+  let rc = tr.corner_faults().length()
+  let rw = tr.words_over_faults().length()
+  tr.dispose()
+
+  fah_check(d_fast.v && d_ref.v, "tree at_moment fired")
+  fah_assert_same_state("at_moment", fd, rd, fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+}
+
+test "frame_as_host_fast: animation end with due_hair snap and decode_after" {
+  // Delayed spatial_reveal snaps to exact start/end wakes within due_hair.
+  let make_anim = fn() -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().box(fn(card) {
+        card.size(80.0, 40.0).ground(0x3366CCFFL)
+        .spatial_reveal(100.0 + 3.0e-7, screen_most_ms=40.0, line_ms=10.0, glyph_ms=50.0, jitter_ms=0.0)
+      })
+    }, w=200.0, h=160.0, time=0.0)
+    t.set_frame_period(10.0)
+    t.frame()
+    t
+  }
+  let tf = make_anim()
+  let fd = tf.host_frames_over(500.0)
+  let fb = tf.time().to_bits()
+  let fi = tf.presented_instances()
+  let fs = tf.scroll_faults().length()
+  let fc = tf.corner_faults().length()
+  let fw = tf.words_over_faults().length()
+  tf.dispose()
+
+  let tr = make_anim()
+  let rd = fah_naive_host_frames_over(tr, 500.0)
+  let rb = tr.time().to_bits()
+  let ri = tr.presented_instances()
+  let rs = tr.scroll_faults().length()
+  let rc = tr.corner_faults().length()
+  let rw = tr.words_over_faults().length()
+  tr.dispose()
+
+  fah_check(fd > 0, "animation must draw frames")
+  fah_assert_same_state("anim_due_hair", fd, rd, fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+
+  // decode_after mid-span wake
+  let make_decode = fn() -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().box(fn(card) {
+        card.size(80.0, 40.0).ground(0x3366CCFFL)
+      })
+    }, w=200.0, h=160.0, time=0.0, finish=false)
+    t.set_frame_period(1000.0 / 240.0)
+    t.decode_after("slow.png", 150.0)
+    t.frame()
+    t.fake.images.set(42, FakeImage::{ state: 0, w: 16.0, h: 16.0, ow: 16.0, oh: 16.0 })
+    t.fake.decode_due.set(42, t.time() + 150.0)
+    t
+  }
+  let df = make_decode()
+  let dfd = df.host_frames_over(400.0)
+  let dfb = df.time().to_bits()
+  let dfi = df.presented_instances()
+  let dfs = df.scroll_faults().length()
+  let dfc = df.corner_faults().length()
+  let dfw = df.words_over_faults().length()
+  df.dispose()
+
+  let dr = make_decode()
+  let drd = fah_naive_host_frames_over(dr, 400.0)
+  let drb = dr.time().to_bits()
+  let dri = dr.presented_instances()
+  let drs = dr.scroll_faults().length()
+  let drc = dr.corner_faults().length()
+  let drw = dr.words_over_faults().length()
+  dr.dispose()
+
+  fah_assert_same_state("decode_after", dfd, drd, dfb, drb, dfi, dri, dfs, drs, dfc, drc, dfw, drw)
+}
+
+test "frame_as_host_fast: upkeep wake and self_drive differential" {
+  let make_upkeep = fn(wake_name : String) -> Tester {
+    let t = fah_idle_tester(1000.0 / 240.0, 0.0)
+    prev_frame_wake.v = wake_name
+    t.fake.wake = t.time() + 120.0
+    t
+  }
+  for name in [wake_atlas_pages, wake_runtime_trim] {
+    let tf = make_upkeep(name)
+    let fd = tf.host_frames_over(400.0)
+    let fb = tf.time().to_bits()
+    let fi = tf.presented_instances()
+    let fs = tf.scroll_faults().length()
+    let fc = tf.corner_faults().length()
+    let fw = tf.words_over_faults().length()
+    tf.dispose()
+
+    let tr = make_upkeep(name)
+    let rd = fah_naive_host_frames_over(tr, 400.0)
+    let rb = tr.time().to_bits()
+    let ri = tr.presented_instances()
+    let rs = tr.scroll_faults().length()
+    let rc = tr.corner_faults().length()
+    let rw = tr.words_over_faults().length()
+    tr.dispose()
+
+    fah_assert_same_state("upkeep \{name}", fd, rd, fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+  }
+
+  // self_drive with ways_on true and false (drive_stop must not reuse stale due).
+  for ways_on in [true, false] {
+    let make_drive = fn() -> Tester {
+      let t = fah_idle_tester(1000.0 / 120.0, 0.0)
+      t.set_self_drive(ways_on)
+      t.fake.drive_until = t.time() + 80.0
+      t
+    }
+    let tf = make_drive()
+    let fd = tf.host_frames_over(300.0)
+    let fb = tf.time().to_bits()
+    let fi = tf.presented_instances()
+    let fs = tf.scroll_faults().length()
+    let fc = tf.corner_faults().length()
+    let fw = tf.words_over_faults().length()
+    tf.dispose()
+
+    let tr = make_drive()
+    let rd = fah_naive_host_frames_over(tr, 300.0)
+    let rb = tr.time().to_bits()
+    let ri = tr.presented_instances()
+    let rs = tr.scroll_faults().length()
+    let rc = tr.corner_faults().length()
+    let rw = tr.words_over_faults().length()
+    tr.dispose()
+
+    fah_assert_same_state("self_drive ways_on=\{ways_on}", fd, rd, fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+  }
+}
+
+test "frame_as_host_fast: windows_beside wake on secondary window" {
+  let make_multi = fn(fired : signals::Ref[Bool]) -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().box(fn(card) { card.size(40.0, 40.0).ground(0x3366CCFFL) })
+    }, w=200.0, h=160.0, time=0.0, windows_beside=true)
+    t.set_frame_period(1000.0 / 240.0)
+    t.frame()
+    set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+      fn(root : view::View) {
+        let at = root.cause_at()
+        let _ = root.at_moment(at + 180.0, fn() { fired.v = true })
+        root.fill().box(fn(card) { card.size(40.0, 40.0).ground(0xCC6633FFL) })
+      }
+    })
+    let sec = window_open_here("beside")
+    fah_check(sec > 0, "secondary window opened")
+    window_frame(sec, 160.0, 120.0, 1.0, t.time())
+    t.frame()
+    t
+  }
+  let f1 = signals::ref_new(false)
+  let tf = make_multi(f1)
+  let fd = tf.host_frames_over(450.0)
+  let fb = tf.time().to_bits()
+  let fi = tf.presented_instances()
+  let fs = tf.scroll_faults().length()
+  let fc = tf.corner_faults().length()
+  let fw = tf.words_over_faults().length()
+  tf.dispose()
+
+  let f2 = signals::ref_new(false)
+  let tr = make_multi(f2)
+  let rd = fah_naive_host_frames_over(tr, 450.0)
+  let rb = tr.time().to_bits()
+  let ri = tr.presented_instances()
+  let rs = tr.scroll_faults().length()
+  let rc = tr.corner_faults().length()
+  let rw = tr.words_over_faults().length()
+  tr.dispose()
+
+  fah_check(f1.v && f2.v, "secondary window wake must fire")
+  fah_assert_same_state("windows_beside", fd, rd, fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+}
+
+test "frame_as_host_fast: run_as_host skip_unasked with and without wake" {
+  for wake_offset in [-1.0, 0.0, 120.0, 499.0] {
+    let make_t = fn() -> Tester {
+      let t = fah_idle_tester(1000.0 / 240.0, 0.0)
+      t.record_host()
+      if wake_offset >= 0.0 {
+        t.fake.wake = t.time() + wake_offset
+      } else {
+        t.fake.wake = -1.0
+      }
+      t
+    }
+    let tf = make_t()
+    tf.run_as_host(500.0, skip_unasked=true)
+    let fb = tf.time().to_bits()
+    let fh = tf.host_frames()
+    let fi = tf.presented_instances()
+    let fs = tf.scroll_faults().length()
+    let fc = tf.corner_faults().length()
+    let fw = tf.words_over_faults().length()
+    tf.dispose()
+
+    let tr = make_t()
+    fah_naive_run_as_host(tr, 500.0, true)
+    let rb = tr.time().to_bits()
+    let rh = tr.host_frames()
+    let ri = tr.presented_instances()
+    let rs = tr.scroll_faults().length()
+    let rc = tr.corner_faults().length()
+    let rw = tr.words_over_faults().length()
+    tr.dispose()
+
+    let label = "run_as_host wake_offset=\{wake_offset}"
+    fah_assert_host_frames_eq(fh, rh, label)
+    fah_assert_same_state(label, fh.length(), rh.length(), fb, rb, fi, ri, fs, rs, fc, rc, fw, rw)
+  }
+}
+
+test "frame_as_host_fast: edge cases with custom frame times and negative/zero spans" {
+  let t_fast = fah_idle_tester(1000.0 / 240.0, 0.0)
+  t_fast.set_frame_times([t_fast.time() + 10.0, t_fast.time() + 25.0, t_fast.time() + 80.0])
+  let fd = t_fast.host_frames_over(100.0)
+  let fb = t_fast.time().to_bits()
+  t_fast.dispose()
+
+  let t_ref = fah_idle_tester(1000.0 / 240.0, 0.0)
+  t_ref.set_frame_times([t_ref.time() + 10.0, t_ref.time() + 25.0, t_ref.time() + 80.0])
+  let rd = fah_naive_host_frames_over(t_ref, 100.0)
+  let rb = t_ref.time().to_bits()
+  t_ref.dispose()
+
+  fah_check(fd == rd && fb == rb, "custom frame_times mismatch")
+
+  let t_neg = fah_idle_tester(1000.0 / 240.0, 0.0)
+  let t0 = t_neg.time().to_bits()
+  fah_check(t_neg.host_frames_over(-50.0) == 0 && t_neg.time().to_bits() == t0, "negative span is no-op")
+  fah_check(t_neg.host_frames_over(0.0) == 0 && t_neg.time().to_bits() == t0, "zero span is no-op")
+  t_neg.dispose()
+
+  // Wake falling strictly between end and the first tick >= end must still fire on that crossing tick.
+  for wake_off in [0.0, 2.0e-6, 108.0] {
+    let tf = fah_idle_tester(10.0, 0.0)
+    tf.fake.wake = tf.time() + wake_off
+    let fd2 = tf.host_frames_over(105.0)
+    let fb2 = tf.time().to_bits()
+    tf.dispose()
+
+    let tr = fah_idle_tester(10.0, 0.0)
+    tr.fake.wake = tr.time() + wake_off
+    let rd2 = fah_naive_host_frames_over(tr, 105.0)
+    let rb2 = tr.time().to_bits()
+    tr.dispose()
+
+    fah_check(fd2 == rd2 && fb2 == rb2, "wake boundary wake_off=\{wake_off} mismatch: fast=(\{fd2},\{fb2}) ref=(\{rd2},\{rb2})")
+  }
+}

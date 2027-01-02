@@ -1274,6 +1274,29 @@ pub fn Tester::pending(self : Tester) -> Array[(Int, Int)] {
 }
 
 ///|
+/// Whether the fake host has any pending image decode or native view not yet ready (same condition as
+/// `!self.pending().is_empty()`, without allocating or sorting).
+fn Tester::has_pending(self : Tester) -> Bool {
+  let images = self.fake.images
+  if !images.is_empty() {
+    let n = images.slot_len()
+    for i in 0..<n {
+      if images.slot_live(i) && images.slot_val(i).state == 0 {
+        return true
+      }
+    }
+  }
+  if self.fake.view_ids > 0 {
+    for id in 1..=self.fake.view_ids {
+      if !self.fake.view_ready.contains(id) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Images the host could not decode, by the id it gave them. `image_src` says each one's source. Unlike `pending`,
 /// these will not become ready; a picture exporter can refuse to write an incomplete image.
 pub fn Tester::failed_images(self : Tester) -> Array[Int] {
@@ -1503,9 +1526,105 @@ fn Tester::clock_frame(self : Tester, ms? : Double) -> Unit {
 /// (set_frame_period). Whether it drew: false too for a wake that only gave memory back (an atlas's page, 10 s after
 /// nothing on it was last shown), so a screen at rest reads as at rest.
 pub fn Tester::frame_as_host(self : Tester) -> Bool {
-  let at = self.at_due(self.tick_after(self.fake.time))
+  self.frame_as_host_impl(0.0, false)
+}
+
+///|
+/// How many frames an idle host draws over the next `ms`, matching:
+/// `let end = t.time() + ms; while t.time() < end { if t.frame_as_host() { drew += 1 } }`,
+/// jumping across quiet grid ticks in O(1) when nothing can wake before `end`.
+pub fn Tester::host_frames_over(self : Tester, ms : Double) -> Int {
+  let mut drew = 0
+  let end = self.fake.time + ms
+  while self.fake.time < end {
+    if self.frame_as_host_impl(end, true) {
+      drew = drew + 1
+    }
+  }
+  drew
+}
+
+///|
+fn Tester::frame_as_host_draw(self : Tester, at : Double, due : Option[Double]) -> Bool {
+  // (woken for upkeep alone, an atlas page or freed memory given back, nothing asking for a frame in any window: a
+  // host's wake that shows nothing new)
+  let upkeep = (prev_frame_wake.v == wake_atlas_pages || prev_frame_wake.v == wake_runtime_trim) &&
+  self.frame_unasked_core(at, ignore_wake=true, due=due)
+  let shown = if upkeep { windows_drawn() } else { [] }
+  self.frame_at(at)
+  // (what the frame itself came to change, in any window, a before-frame hook's too, is in what each drew. Not in
+  // the damage it told: a page given back tells the whole window anew, with nothing in it changed)
+  !(upkeep && windows_drawn() == shown && built_why.v == "" && painted_why.v == "" && cycle_frame.is_empty())
+}
+
+///|
+/// Earliest moment strictly after `self.fake.time + due_hair` (already confirmed quiet through `at`) at which
+/// any time-dependent predicate in `frame_unasked_core` or `window_unasked_here` can flip false.
+fn Tester::earliest_quiet_wake(self : Tester, due : Double) -> Double {
+  let mut wake = due
+  if self.fake.wake > self.fake.time + due_hair && self.fake.wake < wake {
+    wake = self.fake.wake
+  }
+  match fx.v.next_timer() {
+    Some(ms) => {
+      let t = ms.to_double()
+      if t < wake {
+        wake = t
+      }
+    }
+    Option::None => ()
+  }
+  if windows_beside.is_empty() {
+    let w = g().waited_at()
+    if w >= 0.0 && w < wake {
+      wake = w
+    }
+  } else {
+    let cur = window_now.now
+    if cur == 0 {
+      let w0 = g().waited_at()
+      if w0 >= 0.0 && w0 < wake {
+        wake = w0
+      }
+    } else {
+      as_window(0, fn() {
+        let w0 = g().waited_at()
+        if w0 >= 0.0 && w0 < wake {
+          wake = w0
+        }
+      })
+    }
+    for wid in windows_all_beside_ids() {
+      if !window_slots.contains(wid) {
+        return wake
+      }
+      if wid == cur {
+        let w = g().waited_at()
+        if w >= 0.0 && w < wake {
+          wake = w
+        }
+      } else {
+        as_window(wid, fn() {
+          let w = g().waited_at()
+          if w >= 0.0 && w < wake {
+            wake = w
+          }
+        })
+      }
+    }
+  }
+  wake
+}
+
+///|
+/// Shared body of `frame_as_host`, `host_frames_over`, and `run_for` (host-frame period mode).
+/// When `has_end` is true and the frame is quiet on a uniform finite grid with no active self-drive,
+/// jumps directly to the last quiet grid moment strictly before `jump_end`, `earliest_quiet_wake - due_hair`,
+/// and `due - due_hair` so the caller loop finishes with the exact same `self.fake.time` bit-for-bit.
+fn Tester::frame_as_host_impl(self : Tester, jump_end : Double, has_end : Bool) -> Bool {
   // (drawing its own frames (@hostapi.self_drive): one more of them where the app owes none, else the app woken)
   if self.fake.drive_until >= 0.0 {
+    let at = self.at_due(self.tick_after(self.fake.time))
     let mine = at < self.fake.drive_until - due_hair
     if mine && self.fake.ways_on && self.frame_unasked(at) {
       self.fake.time = at
@@ -1519,20 +1638,38 @@ pub fn Tester::frame_as_host(self : Tester) -> Bool {
       self.frame_at(at)
       return true
     }
+    if self.frame_unasked(at) {
+      self.fake.time = at
+      return false
+    }
+    return self.frame_as_host_draw(at, None)
   }
-  if self.frame_unasked(at) {
-    self.fake.time = at
+  let due = self.next_due()
+  let t0 = self.fake.time
+  let use_grid = has_end &&
+  self.times.is_empty() &&
+  self.period > 0.0 &&
+  self.period - self.period == 0.0 &&
+  self.origin - self.origin == 0.0 &&
+  t0 - t0 == 0.0 &&
+  jump_end - jump_end == 0.0
+  let (k1, tick) = if use_grid {
+    let k = self.tick_after_k(t0)
+    (k, grid_moment(self.origin, k, self.period))
+  } else {
+    (0.0, self.tick_after(t0))
+  }
+  let at = self.at_due_with(tick, due)
+  if self.frame_unasked_core(at, due=Some(due)) {
+    if use_grid && at == tick && at < jump_end {
+      let wake = self.earliest_quiet_wake(due)
+      self.fake.time = self.quiet_jump_target(k1, at, jump_end, wake, due_hair, due, due_hair)
+    } else {
+      self.fake.time = at
+    }
     false
   } else {
-    // (woken for upkeep alone, an atlas page or freed memory given back, nothing asking for a frame in any window: a
-    // host's wake that shows nothing new)
-    let upkeep = (prev_frame_wake.v == wake_atlas_pages || prev_frame_wake.v == wake_runtime_trim) &&
-    self.frame_unasked_core(at, ignore_wake=true)
-    let shown = if upkeep { windows_drawn() } else { [] }
-    self.frame_at(at)
-    // (what the frame itself came to change, in any window, a before-frame hook's too, is in what each drew. Not in
-    // the damage it told: a page given back tells the whole window anew, with nothing in it changed)
-    !(upkeep && windows_drawn() == shown && built_why.v == "" && painted_why.v == "" && cycle_frame.is_empty())
+    self.frame_as_host_draw(at, Some(due))
   }
 }
 
@@ -1664,6 +1801,7 @@ fn Tester::frame_unasked_core(
   at : Double,
   ignore_host_rf~ : Bool = false,
   ignore_wake~ : Bool = false,
+  due~ : Option[Double] = None,
 ) -> Bool {
   let hair = at + due_hair
   if !(self.frames > 0 &&
@@ -1690,7 +1828,7 @@ fn Tester::frame_unasked_core(
       Some(ms) => ms.to_double() > hair
       Option::None => true
     }) &&
-    self.pending().is_empty() &&
+    !self.has_pending() &&
     self.window_unasked_here(at)) {
     return false
   }
@@ -1717,7 +1855,11 @@ fn Tester::frame_unasked_core(
       }
     }
   }
-  self.next_due() > hair
+  let d = match due {
+    Some(v) => v
+    Option::None => self.next_due()
+  }
+  d > hair
 }
 
 ///|
@@ -1732,12 +1874,88 @@ fn Tester::frame_unasked_core(
 /// frame drawn of its looks alone kept what the whole build let go). What is due a hair before the frame is past at it:
 /// the frame stays on the grid, the same double whatever is due (an old view's list and the window's tree's, each its
 /// own ease's end summed from its own moments: unit tests). run_for's on_grid holds the same the other way.
-fn Tester::at_due(self : Tester, t : Double) -> Double {
-  let due = self.next_due()
+fn Tester::at_due_with(self : Tester, t : Double, due : Double) -> Double {
   if due > self.fake.time && due > t && due - t < due_hair {
     due
   } else {
     t
+  }
+}
+
+///|
+fn Tester::at_due(self : Tester, t : Double) -> Double {
+  self.at_due_with(t, self.next_due())
+}
+
+///|
+/// Grid index `k` for the uniform display period's first frame after `t` (same math as `tick_after`).
+fn Tester::tick_after_k(self : Tester, t : Double) -> Double {
+  let hair = grid_hair * self.period
+  let mut k = ((t - self.origin) / self.period).floor() - 1.0
+  while grid_moment(self.origin, k, self.period) <= t + hair {
+    k = k + 1.0
+  }
+  k
+}
+
+///|
+/// Last grid moment strictly below `end_stop`, `wake_limit - wake_pad` (checked as `tk + wake_pad < wake_limit`),
+/// and `due_limit - due_pad` (checked as `due_limit - tk >= due_pad`), starting from grid index `k1` at `at`.
+/// Returns `at` when any guard fails.
+fn Tester::quiet_jump_target(
+  self : Tester,
+  k1 : Double,
+  at : Double,
+  end_stop : Double,
+  wake_limit : Double,
+  wake_pad : Double,
+  due_limit : Double,
+  due_pad : Double,
+) -> Double {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  if !self.times.is_empty() ||
+  !(self.period > 0.0) ||
+  self.period - self.period != 0.0 ||
+  self.origin - self.origin != 0.0 ||
+  at - at != 0.0 ||
+  end_stop - end_stop != 0.0 {
+    return at
+  }
+  let max_t = if at.abs() > end_stop.abs() { at.abs() } else { end_stop.abs() }
+  if max_t * 1.0e-13 >= self.period {
+    return at
+  }
+  let cap = if wake_limit < inf { dmin(end_stop, wake_limit - wake_pad) } else { end_stop }
+  if cap <= at {
+    return at
+  }
+  let hair = grid_hair * self.period
+  let mut k = k1 + ((cap - at) / self.period).floor()
+  while k > k1 {
+    let tk = grid_moment(self.origin, k, self.period)
+    if tk < end_stop &&
+    (wake_limit >= inf || tk + wake_pad < wake_limit) &&
+    (due_limit >= inf || due_limit - tk >= due_pad) {
+      break
+    }
+    k = k - 1.0
+  }
+  while true {
+    let tk = grid_moment(self.origin, k, self.period)
+    let tk1 = grid_moment(self.origin, k + 1.0, self.period)
+    if tk1 > tk + hair &&
+    tk1 < end_stop &&
+    (wake_limit >= inf || tk1 + wake_pad < wake_limit) &&
+    (due_limit >= inf || due_limit - tk1 >= due_pad) {
+      k = k + 1.0
+    } else {
+      break
+    }
+  }
+  if k > k1 {
+    grid_moment(self.origin, k, self.period)
+  } else {
+    at
   }
 }
 
@@ -1759,12 +1977,7 @@ fn Tester::tick_after(self : Tester, t : Double) -> Double {
       // (counted on the frames' times as they are summed, not by dividing a moment back into periods: on a clock of days,
       // as a device's frames' is from its start, a frame's own time divided comes out short of its count by more than
       // the hair, and the frame after it would be that frame again: frames after it never drawn)
-      let hair = grid_hair * self.period
-      let mut k = ((t - self.origin) / self.period).floor() - 1.0
-      while grid_moment(self.origin, k, self.period) <= t + hair {
-        k = k + 1.0
-      }
-      grid_moment(self.origin, k, self.period)
+      grid_moment(self.origin, self.tick_after_k(t), self.period)
     }
   }
 }

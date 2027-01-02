@@ -141,10 +141,25 @@ pub fn Tester::run_as_host(self : Tester, ms : Double, skip_unasked? : Bool) -> 
   let skip_unasked = skip_unasked.unwrap_or(false)
 
   let end = self.on_grid(self.fake.time + ms)
+  let end_stop = end - 1.0e-9
+  let inf = Double::from_bits(0x7ff0000000000000L)
   let mut on = self.fake.frames_on
   let mut first = true
-  while self.fake.time < end - 1.0e-9 {
-    let next = self.tick_after(self.fake.time)
+  while self.fake.time < end_stop {
+    let t0 = self.fake.time
+    let use_grid = skip_unasked &&
+    self.times.is_empty() &&
+    self.period > 0.0 &&
+    self.period - self.period == 0.0 &&
+    self.origin - self.origin == 0.0 &&
+    t0 - t0 == 0.0 &&
+    end_stop - end_stop == 0.0
+    let (k1, next) = if use_grid {
+      let k = self.tick_after_k(t0)
+      (k, grid_moment(self.origin, k, self.period))
+    } else {
+      (0.0, self.tick_after(t0))
+    }
     let woken = self.fake.wake >= 0.0 && self.fake.wake <= next + 1.0e-9
     // (the first: what was asked between frames as well, a test's input or a host's callback; a wake only as the host
     // was told it, h_wake_after, never what the app holds of it alone)
@@ -159,7 +174,12 @@ pub fn Tester::run_as_host(self : Tester, ms : Double, skip_unasked? : Bool) -> 
     }
     on = self.fake.frames_on
     if skip_unasked && !asked {
-      self.fake.time = next
+      if use_grid && next < end_stop {
+        let wake = if self.fake.wake >= 0.0 { self.fake.wake } else { inf }
+        self.fake.time = self.quiet_jump_target(k1, next, end_stop, wake, 1.0e-9, inf, 0.0)
+      } else {
+        self.fake.time = next
+      }
       continue
     }
     host_asked_next.v = asked

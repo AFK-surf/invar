@@ -280,9 +280,10 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
     // (a run's tape's frames each as the tape had them; a period's, those something asks for, as an idle host draws
     // them: Tester::frame_as_host)
     let as_host = self.times.is_empty()
-    while self.fake.time < end - 1.0e-9 {
+    let end_stop = end - 1.0e-9
+    while self.fake.time < end_stop {
       if as_host {
-        self.frame_as_host() |> ignore
+        self.frame_as_host_impl(end_stop, true) |> ignore
       } else {
         self.clock_frame()
       }
@@ -567,11 +568,18 @@ fn Tester::next_due(self : Tester) -> Double {
     }
   }
   // (and a decode said to take a while, at its moment: Tester::decode_after)
-  { let iter_3 = collections::ordered_map_iter_lazy(self.fake.decode_due); while true { match (iter_3.next)() { Some((id, at)) => {
-    if at > now && at < due && self.fake.images.get(id) is Option::Some(im) && im.state == 0 {
-      due = at
+  if !self.fake.decode_due.is_empty() {
+    let n = self.fake.decode_due.slot_len()
+    for i in 0..<n {
+      if self.fake.decode_due.slot_live(i) {
+        let id = self.fake.decode_due.slot_key(i)
+        let at = self.fake.decode_due.slot_val(i)
+        if at > now && at < due && self.fake.images.get(id) is Option::Some(im) && im.state == 0 {
+          due = at
+        }
+      }
     }
-  }, None => break } } }
+  }
   // (and what the fake host does at a moment of its own: FakeHost::due)
   let own = fake_due_next(now)
   if own < due {
